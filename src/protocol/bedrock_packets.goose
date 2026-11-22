@@ -1,6 +1,8 @@
 // Bedrock Edition (Protocols 1001 & 2193) RakNet Reliability Layer & GamePacket Codecs.
-// Covers FrameSet (0x80..0x8F), ACK/NACK (0xC0/0xA0), GamePacket batching (0xFE),
-// StartGame, SubChunk v8 palette, UpdateBlock, SetTime, Respawn 3-way handshake, and PlayerAuthInput.
+// Covers RakNet Connected Ping/Pong, ConnectionRequest/Accepted, FrameSet (0x80..0x8F),
+// ACK/NACK (0xC0/0xA0), GamePacket batching (0xFE), RequestNetworkSettings, NetworkSettings,
+// Login, ResourcePacksInfo/Stack, StartGame, LevelChunk/SubChunk v8, UpdateBlock, Text,
+// MovePlayer, SetTime, Respawn 3-way handshake, and PlayerAuthInput.
 namespace bedrock_packets;
 
 import std;
@@ -10,10 +12,16 @@ import protocol.blockconv;
 import world.chunk;
 
 // RakNet connected packet IDs
-const RAK_FRAME_SET_MIN: u8 = 0x80;
-const RAK_NACK:          u8 = 0xA0;
-const RAK_ACK:           u8 = 0xC0;
-const RAK_GAME_BATCH:    u8 = 0xFE;
+const RAK_CONNECTED_PING:        u8 = 0x00;
+const RAK_CONNECTED_PONG:        u8 = 0x03;
+const RAK_CONN_REQUEST:          u8 = 0x09;
+const RAK_CONN_REQUEST_ACCEPTED: u8 = 0x10;
+const RAK_NEW_INCOMING_CONN:     u8 = 0x13;
+const RAK_DISCONNECT:            u8 = 0x15;
+const RAK_FRAME_SET_MIN:         u8 = 0x80;
+const RAK_NACK:                  u8 = 0xA0;
+const RAK_ACK:                   u8 = 0xC0;
+const RAK_GAME_BATCH:            u8 = 0xFE;
 
 // RakNet reliability modes
 const REL_UNRELIABLE:       u8 = 0;
@@ -21,17 +29,29 @@ const REL_RELIABLE:         u8 = 2;
 const REL_RELIABLE_ORDERED: u8 = 3;
 
 // Bedrock Game Packet IDs
-const PK_PLAY_STATUS:       i32 = 0x02;
-const PK_TEXT:              i32 = 0x09;
-const PK_SET_TIME:          i32 = 0x0A;
-const PK_START_GAME:        i32 = 0x0B;
-const PK_MOVE_PLAYER:       i32 = 0x13;
-const PK_UPDATE_BLOCK:      i32 = 0x15;
-const PK_LEVEL_EVENT:       i32 = 0x19;
-const PK_RESPAWN:           i32 = 0x2D;
-const PK_LEVEL_CHUNK:       i32 = 0x3A;
-const PK_NETWORK_SETTINGS:  i32 = 0x8F;
-const PK_PLAYER_AUTH_INPUT: i32 = 0x90;
+const PK_LOGIN:                     i32 = 0x01;
+const PK_PLAY_STATUS:               i32 = 0x02;
+const PK_RESOURCE_PACKS_INFO:       i32 = 0x06;
+const PK_RESOURCE_PACK_STACK:       i32 = 0x07;
+const PK_RESOURCE_PACK_CLIENT_RESP: i32 = 0x08;
+const PK_TEXT:                      i32 = 0x09;
+const PK_SET_TIME:                  i32 = 0x0A;
+const PK_START_GAME:                i32 = 0x0B;
+const PK_ADD_PLAYER:                i32 = 0x0C;
+const PK_REMOVE_ACTOR:              i32 = 0x0E;
+const PK_MOVE_PLAYER:               i32 = 0x13;
+const PK_UPDATE_BLOCK:              i32 = 0x15;
+const PK_LEVEL_EVENT:               i32 = 0x19;
+const PK_RESPAWN:                   i32 = 0x2D;
+const PK_LEVEL_CHUNK:               i32 = 0x3A;
+const PK_COMMAND_REQUEST:           i32 = 0x4D;
+const PK_NETWORK_SETTINGS:          i32 = 0x8F;
+const PK_PLAYER_AUTH_INPUT:         i32 = 0x90;
+const PK_REQUEST_NETWORK_SETTINGS:  i32 = 0xC1;
+
+// PlayStatus codes
+const PLAY_STATUS_LOGIN_SUCCESS: i32 = 0;
+const PLAY_STATUS_PLAYER_SPAWN:  i32 = 3;
 
 // Respawn 3-way handshake states
 const RESPAWN_SEARCHING:    u8 = 0;
@@ -50,23 +70,85 @@ fn read_u24le(data: const u8[:], at: i64) -> u32, bool {
     return v, true;
 }
 
+fn write_raknet_ipv4(out: u8[>..]&, port: u16) {
+    out.push(4);
+    out.push(128); // ~127
+    out.push(255); // ~0
+    out.push(255); // ~0
+    out.push(254); // ~1
+    binary::write_u16be(out, port);
+}
+
 // Encode a single RakNet ReliableOrdered FrameSet datagram.
 fn encode_frameset_reliable_ordered(out: u8[>..]&, seq: u32, msg_idx: u32, order_idx: u32, payload: const u8[:]) {
-    out.push(0x84); // FrameSet packet header
+    out.push(0x84);
     write_u24le(out, seq);
     out.push(REL_RELIABLE_ORDERED << 5);
-    binary::write_u16be(out, (payload.len * 8) as u16); // bit length
+    binary::write_u16be(out, (payload.len * 8) as u16);
     write_u24le(out, msg_idx);
     write_u24le(out, order_idx);
     out.push(0); // order channel 0
     out.append(payload);
 }
 
+// Extract the first encapsulated payload from a RakNet FrameSet datagram (0x80..0x8F).
+// Returns (payload_start, payload_len, ok).
+fn extract_frameset_first_payload(data: const u8[:]) -> i64, i64, bool {
+    if data.len < 7 { return 0, 0, false; }
+    var off: i64 = 4; // skip header(1) + seq(3)
+    let flags = data[off];
+    off++;
+    let rel = (flags >> 5) & 0x07;
+    let is_split = (flags & 0x10) != 0;
+    let bit_len, ok_bl = binary::read_u16be(data, off);
+    if !ok_bl { return 0, 0, false; }
+    off += 2;
+    let byte_len = ((bit_len as i64) + 7) / 8;
+
+    // Reliable message index (3 bytes) for reliability 2, 3, 4, 6, 7
+    if rel == 2 || rel == 3 || rel == 4 || rel == 6 || rel == 7 {
+        off += 3;
+    }
+    // Sequenced index (3 bytes) for reliability 1, 4
+    if rel == 1 || rel == 4 {
+        off += 3;
+    }
+    // Ordering index (3 bytes) + channel (1 byte) for reliability 1, 3, 4, 7
+    if rel == 1 || rel == 3 || rel == 4 || rel == 7 {
+        off += 4;
+    }
+    // Split header (count:4 + id:2 + index:4 = 10 bytes)
+    if is_split {
+        off += 10;
+    }
+    if off + byte_len > data.len { return 0, 0, false; }
+    return off, byte_len, true;
+}
+
+// Encode RakNet ConnectionRequestAccepted (0x10)
+fn encode_conn_request_accepted(out: u8[>..]&, client_port: u16, req_time: i64, server_time: i64) {
+    out.push(RAK_CONN_REQUEST_ACCEPTED);
+    write_raknet_ipv4(out, client_port);
+    binary::write_u16be(out, 0); // system index
+    for _ in 20 {
+        write_raknet_ipv4(out, 0);
+    }
+    binary::write_i64be(out, req_time);
+    binary::write_i64be(out, server_time);
+}
+
+// Encode RakNet ConnectedPong (0x03)
+fn encode_connected_pong(out: u8[>..]&, ping_time: i64, pong_time: i64) {
+    out.push(RAK_CONNECTED_PONG);
+    binary::write_i64be(out, ping_time);
+    binary::write_i64be(out, pong_time);
+}
+
 // Encode a RakNet ACK (0xC0) or NACK (0xA0) for a single sequence number.
 fn encode_ack_single(out: u8[>..]&, is_nack: bool, seq: u32) {
     out.push(if is_nack { RAK_NACK } else { RAK_ACK });
-    binary::write_u16be(out, 1); // record count = 1
-    out.push(1); // single sequence number flag
+    binary::write_u16be(out, 1);
+    out.push(1);
     write_u24le(out, seq);
 }
 
@@ -82,6 +164,23 @@ fn wrap_game_batch(out: u8[>..]&, pk_id: i32, body: const u8[:]) {
     out.append(inner);
 }
 
+// Unwrap first game packet from a 0xFE batch (supports uncompressed 0xFF or raw pre-settings batch).
+// Returns (pk_id, body_offset, body_len, ok).
+fn unwrap_game_batch(batch: const u8[:]) -> i32, i64, i64, bool {
+    if batch.len < 3 || batch[0] != RAK_GAME_BATCH { return 0, 0, 0, false; }
+    var off: i64 = 1;
+    if batch[off] == 0xFF || batch[off] == 0x00 {
+        off++;
+    }
+    let pkt_len, n1, ok1 = codec::read_i32(batch, off);
+    if !ok1 || pkt_len <= 0 || off + n1 + pkt_len > batch.len { return 0, 0, 0, false; }
+    let frame_start = off + n1;
+    let raw_id, n2, ok2 = codec::read_i32(batch, frame_start);
+    if !ok2 { return 0, 0, 0, false; }
+    let pk_id = raw_id & 0x3FF;
+    return pk_id, frame_start + n2, pkt_len - n2, true;
+}
+
 fn encode_play_status(out: u8[>..]&, status: i32) {
     var body: u8[>..] = [];
     binary::write_i32be(body, status);
@@ -92,10 +191,100 @@ fn encode_network_settings(out: u8[>..]&, threshold: u16, algorithm: u16) {
     var body: u8[>..] = [];
     binary::write_u16le(body, threshold);
     binary::write_u16le(body, algorithm);
-    body.push(0); // client_throttle = false
+    body.push(0);
     body.push(0);
     binary::write_f32le(body, 0.0);
     wrap_game_batch(out, PK_NETWORK_SETTINGS, body);
+}
+
+fn encode_resource_packs_info(out: u8[>..]&) {
+    var body: u8[>..] = [];
+    body.push(0); // mustAccept
+    body.push(0); // hasAddons
+    body.push(0); // hasScripts
+    body.push(0); // forceDisableVibrantVisuals
+    binary::write_u16le(body, 0); // resource pack count = 0
+    wrap_game_batch(out, PK_RESOURCE_PACKS_INFO, body);
+}
+
+fn encode_resource_pack_stack(out: u8[>..]&) {
+    var body: u8[>..] = [];
+    body.push(0); // mustAccept
+    codec::write_u32(body, 0); // resource pack stack count = 0
+    codec::write_string(body, "1.26.52");
+    binary::write_i32le(body, 0); // experiments count
+    body.push(0); // experiments previously toggled
+    body.push(0); // has editor packs
+    wrap_game_batch(out, PK_RESOURCE_PACK_STACK, body);
+}
+
+// Compact StartGame packet (entity IDs, spawn pos, gamemode, seed, dimension, level name).
+fn encode_start_game(
+    out:        u8[>..]&,
+    entity_id:  i64,
+    gamemode:   i32,
+    x:          f32,
+    y:          f32,
+    z:          f32,
+    seed:       i64,
+    level_name: const u8[:],
+) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, entity_id); // unique entity id
+    codec::write_i64(body, entity_id); // runtime entity id
+    codec::write_zigzag32(body, gamemode);
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    binary::write_f32le(body, 0.0); // pitch
+    binary::write_f32le(body, 0.0); // yaw
+    binary::write_i64le(body, seed);
+    binary::write_i16le(body, 0); // spawn biome type
+    codec::write_string(body, "plains");
+    codec::write_zigzag32(body, 0); // dimension = Overworld
+    codec::write_zigzag32(body, 1); // generator = Overworld
+    codec::write_zigzag32(body, gamemode);
+    codec::write_zigzag32(body, 2); // difficulty = normal
+    codec::write_zigzag32(body, x as i32);
+    codec::write_u32(body, (y as i32) as! u32);
+    codec::write_zigzag32(body, z as i32);
+    codec::write_string(body, level_name);
+    wrap_game_batch(out, PK_START_GAME, body);
+}
+
+fn encode_text(out: u8[>..]&, text_type: u8, source: const u8[:], message: const u8[:]) {
+    var body: u8[>..] = [];
+    body.push(text_type); // 0=raw, 1=chat, 5=system
+    body.push(0); // needs_translation = false
+    if text_type == 1 {
+        codec::write_string(body, source);
+    }
+    codec::write_string(body, message);
+    codec::write_string(body, ""); // xuid
+    codec::write_string(body, ""); // platform_chat_id
+    wrap_game_batch(out, PK_TEXT, body);
+}
+
+fn encode_move_player(out: u8[>..]&, runtime_id: u64, x: f32, y: f32, z: f32, pitch: f32, yaw: f32, on_ground: bool) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    binary::write_f32le(body, pitch);
+    binary::write_f32le(body, yaw);
+    binary::write_f32le(body, yaw); // head yaw
+    body.push(0); // mode = normal
+    body.push(if on_ground { 1 } else { 0 });
+    codec::write_i64(body, 0); // ridden entity runtime id
+    codec::write_i64(body, 0); // tick
+    wrap_game_batch(out, PK_MOVE_PLAYER, body);
+}
+
+fn encode_remove_actor(out: u8[>..]&, unique_id: i64) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, unique_id);
+    wrap_game_batch(out, PK_REMOVE_ACTOR, body);
 }
 
 fn encode_set_time(out: u8[>..]&, daytime: i32) {
@@ -110,8 +299,8 @@ fn encode_update_block(out: u8[>..]&, x: i32, y: i32, z: i32, canonical_state: u
     codec::write_u32(body, y as! u32);
     codec::write_zigzag32(body, z);
     codec::write_u32(body, blockconv::canonical_to_bedrock(canonical_state));
-    codec::write_u32(body, 3); // flags: neighbors | network
-    codec::write_u32(body, 0); // layer 0
+    codec::write_u32(body, 3);
+    codec::write_u32(body, 0);
     wrap_game_batch(out, PK_UPDATE_BLOCK, body);
 }
 
@@ -125,11 +314,11 @@ fn encode_respawn(out: u8[>..]&, x: f32, y: f32, z: f32, state: u8, runtime_id: 
     wrap_game_batch(out, PK_RESPAWN, body);
 }
 
-// Encode a Bedrock SubChunk (version 8, 1 storage layer, 16-bit palette words or 0-bit uniform).
+// Encode a Bedrock SubChunk (version 8, 1 storage layer, 8-bit palette words or 0-bit uniform).
 fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     let base_y = chunk::MIN_Y + section_idx * 16;
-    out.push(8); // subchunk format version 8
-    out.push(1); // 1 block storage layer
+    out.push(8);
+    out.push(1);
 
     let first = blockconv::canonical_to_bedrock(c.blocks[chunk::block_index(0, base_y, 0)]);
     var uniform = true;
@@ -143,11 +332,9 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     }
 
     if uniform {
-        // 0 bits per block, network runtime flag = 1 -> header byte = (0 << 1) | 1 = 1
         out.push(1);
         codec::write_zigzag32(out, first as! i32);
     } else {
-        // Build compact local palette (up to 64 unique runtime IDs, 8-bit storage -> 1024 u32 words)
         var palette: u32[>..] = [];
         var indices: u8[4096] = [0; 4096];
         var wi:      i64      = 0;
@@ -171,7 +358,7 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
                 }
             }
         }
-        out.push((8 << 1) | 1); // 8 bits per block, runtime palette
+        out.push((8 << 1) | 1);
         var i: i64 = 0;
         while i < 4096 {
             let word = indices[i] | ((indices[i + 1] as u32) << 8) | ((indices[i + 2] as u32) << 16) | ((indices[i + 3] as u32) << 24);
@@ -183,6 +370,25 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
             codec::write_zigzag32(out, rid as! i32);
         }
     }
+}
+
+// Encode a Bedrock LevelChunk packet (0x3A) with the first 8 subchunks (-64..63) + biome header.
+fn encode_level_chunk_column(out: u8[>..]&, c: chunk::Chunk&) {
+    var body: u8[>..] = [];
+    codec::write_zigzag32(body, c.cx);
+    codec::write_zigzag32(body, c.cz);
+    codec::write_zigzag32(body, 0); // dimension Overworld
+    codec::write_u32(body, 4); // 4 active subchunks (-64..0) for compact UDP MTU
+    body.push(0); // cache_enabled = false
+
+    var payload: u8[>..] = [];
+    for s in 4 {
+        encode_subchunk_v8(payload, c, s as i32);
+    }
+    payload.push(0); // border blocks count = 0
+    codec::write_u32(body, payload.len as u32);
+    body.append(payload);
+    wrap_game_batch(out, PK_LEVEL_CHUNK, body);
 }
 
 struct AuthInput {

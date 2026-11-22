@@ -289,12 +289,17 @@ fn test_bedrock_udp_raknet_ping() {
     cfg.bedrock.port = 39132;
 
     var bsrv = bedrock_proto::Server {};
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 77);
     var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
     assert(bedrock_proto::start(bsrv, cfg));
 
     let cli = net::udp_bind("127.0.0.1", 39133);
     assert(cli >= 0);
 
+    // 1. Unconnected Ping -> Unconnected Pong
     var ping: u8[>..] = [];
     ping.push(bedrock_proto::ID_UNCONNECTED_PING);
     binary::write_i64be(ping, 123456789);
@@ -306,11 +311,52 @@ fn test_bedrock_udp_raknet_ping() {
     var pong_data: u8[>..] = [];
     var tries = 0;
     while pong_data.len == 0 && tries < 100 {
-        bedrock_proto::poll(bsrv, pmgr);
+        bedrock_proto::poll(bsrv, w, pmgr, perms);
         let _ = net::udp_recvfrom(cli, pong_peer, pong_data);
         tries++;
     }
     assert(pong_data.len > 35 && pong_data[0] == bedrock_proto::ID_UNCONNECTED_PONG);
+
+    // 2. RakNet FrameSet -> Login GamePacket -> spawns Bedrock player
+    var login_body: u8[>..] = [];
+    binary::write_i32be(login_body, 2193);
+    codec::write_string(login_body, "AlexBedrock");
+    var login_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(login_batch, bedrock_packets::PK_LOGIN, login_body);
+    var login_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(login_fs, 1, 1, 1, login_batch);
+    assert(net::udp_sendto(cli, "127.0.0.1", 39132, login_fs) == login_fs.len);
+
+    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms); }
+    assert(player::online_count(pmgr) == 1);
+    assert(player::find_by_name(pmgr, "AlexBedrock") == 0);
+
+    // 3. ResourcePackClientResponse(status=4 COMPLETED) -> triggers StartGame + LevelChunk + PlayStatus(SPAWN)
+    var rp_body: u8[>..] = [];
+    rp_body.push(4);
+    var rp_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(rp_batch, bedrock_packets::PK_RESOURCE_PACK_CLIENT_RESP, rp_body);
+    var rp_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(rp_fs, 2, 2, 2, rp_batch);
+    assert(net::udp_sendto(cli, "127.0.0.1", 39132, rp_fs) == rp_fs.len);
+    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms); }
+
+    // 4. PlayerAuthInput -> updates Bedrock player coordinates
+    var ai_body: u8[>..] = [];
+    binary::write_f32le(ai_body, 5.0);
+    binary::write_f32le(ai_body, 45.0);
+    binary::write_f32le(ai_body, 22.5);
+    binary::write_f32le(ai_body, -60.0);
+    binary::write_f32le(ai_body, -11.5);
+    codec::write_i64(ai_body, 0);
+    codec::write_i64(ai_body, 10);
+    var ai_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(ai_batch, bedrock_packets::PK_PLAYER_AUTH_INPUT, ai_body);
+    var ai_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(ai_fs, 3, 3, 3, ai_batch);
+    assert(net::udp_sendto(cli, "127.0.0.1", 39132, ai_fs) == ai_fs.len);
+    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms); }
+    assert(pmgr.players[0].x == 22.5 && pmgr.players[0].z == -11.5);
     let echoed_ts, ok = binary::read_i64be(pong_data, 1);
     assert(ok && echoed_ts == 123456789);
 

@@ -115,7 +115,7 @@ fn tick_once(
     java_srv:   java_proto::Server&,
 ) {
     java_proto::poll(java_srv, w, players, perms, drop_store);
-    bedrock_proto::poll(rt.bedrock_srv, players);
+    bedrock_proto::poll(rt.bedrock_srv, w, players, perms);
     world::tick(w);
     randomticks::tick_world(w, w.rng_state, 1);
     player::tick_all(players, w.difficulty);
