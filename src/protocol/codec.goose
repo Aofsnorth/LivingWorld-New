@@ -1,0 +1,121 @@
+// Minecraft VarInt, VarLong, ZigZag, UTF-8 String, and 64-bit Block Position codecs.
+namespace codec;
+
+import std;
+import binary;
+
+// Write unsigned 32-bit VarInt (up to 5 bytes).
+fn write_u32(out: u8[>..]&, value: u32) {
+    var v = value;
+    while true {
+        if (v & 0xFFFFFF80) == 0 {
+            out.push(v as u8);
+            return;
+        }
+        out.push(((v & 0x7F) | 0x80) as u8);
+        v = v >> 7;
+    }
+}
+
+fn write_i32(out: u8[>..]&, value: i32) {
+    write_u32(out, value as! u32);
+}
+
+// Read signed 32-bit VarInt. Returns (value, bytes_consumed, ok).
+fn read_i32(data: const u8[:], at: i64) -> i32, i64, bool {
+    var num_read: i64 = 0;
+    var result:   u32 = 0;
+    while num_read < 5 {
+        if at + num_read >= data.len { return 0, 0, false; }
+        let b = data[at + num_read];
+        result = result | (((b & 0x7F) as u32) << ((num_read * 7) as u32));
+        num_read++;
+        if (b & 0x80) == 0 {
+            return result as! i32, num_read, true;
+        }
+    }
+    return 0, 0, false;
+}
+
+// ZigZag VarInt32 (used by Bedrock Edition protocol).
+fn write_zigzag32(out: u8[>..]&, value: i32) {
+    let u = ((value << 1) ^ (value >> 31)) as! u32;
+    write_u32(out, u);
+}
+
+fn read_zigzag32(data: const u8[:], at: i64) -> i32, i64, bool {
+    let raw, n, ok = read_i32(data, at);
+    if !ok { return 0, 0, false; }
+    let u = raw as! u32;
+    let decoded = ((u >> 1) ^ (0 - (u & 1))) as! i32;
+    return decoded, n, true;
+}
+
+// Write signed 64-bit VarLong (up to 10 bytes).
+fn write_i64(out: u8[>..]&, value: i64) {
+    var v = value as! u64;
+    while true {
+        if (v & 0xFFFFFFFFFFFFFF80) == 0 {
+            out.push(v as u8);
+            return;
+        }
+        out.push(((v & 0x7F) | 0x80) as u8);
+        v = v >> 7;
+    }
+}
+
+fn read_i64(data: const u8[:], at: i64) -> i64, i64, bool {
+    var num_read: i64 = 0;
+    var result:   u64 = 0;
+    while num_read < 10 {
+        if at + num_read >= data.len { return 0, 0, false; }
+        let b = data[at + num_read];
+        result = result | (((b & 0x7F) as u64) << ((num_read * 7) as u64));
+        num_read++;
+        if (b & 0x80) == 0 {
+            return result as! i64, num_read, true;
+        }
+    }
+    return 0, 0, false;
+}
+
+fn write_string(out: u8[>..]&, s: const u8[:]) {
+    write_i32(out, s.len as i32);
+    out.append(s);
+}
+
+fn read_string(data: const u8[:], at: i64, max_len: i32) -> const u8[:], i64, bool {
+    let slen, vn, ok = read_i32(data, at);
+    if !ok || slen < 0 || slen > max_len { return data[..0], 0, false; }
+    let start = at + vn;
+    let end = start + slen;
+    if end > data.len { return data[..0], 0, false; }
+    return data[start..end], vn + slen, true;
+}
+
+// Minecraft 1.14+ 64-bit packed block position: X (26 bits) | Z (26 bits) | Y (12 bits).
+fn pack_pos(x: i32, y: i32, z: i32) -> u64 {
+    let ux = (x as! u64) & 0x3FFFFFF;
+    let uz = (z as! u64) & 0x3FFFFFF;
+    let uy = (y as! u64) & 0xFFF;
+    return (ux << 38) | (uz << 12) | uy;
+}
+
+fn unpack_pos(v: u64) -> i32, i32, i32 {
+    let rx = ((v >> 38) as! i64);
+    let rz = (((v >> 12) & 0x3FFFFFF) as! i64);
+    let ry = (v & 0xFFF) as! i64;
+    let x = if rx >= 0x2000000 { (rx - 0x4000000) as i32 } else { rx as i32 };
+    let z = if rz >= 0x2000000 { (rz - 0x4000000) as i32 } else { rz as i32 };
+    let y = if ry >= 0x800 { (ry - 0x1000) as i32 } else { ry as i32 };
+    return x, y, z;
+}
+
+// Frame a Java Edition packet: [VarInt(len(id+body))] [VarInt(id)] [body]
+fn frame_java_packet(out: u8[>..]&, packet_id: i32, body: const u8[:]) {
+    var id_buf: u8[>..] = [];
+    write_i32(id_buf, packet_id);
+    write_i32(out, (id_buf.len + body.len) as i32);
+    out.append(id_buf);
+    out.append(body);
+}
