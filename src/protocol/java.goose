@@ -4,6 +4,7 @@
 namespace java_proto;
 
 import std;
+import os;
 import binary;
 import math;
 import core.net;
@@ -98,11 +99,12 @@ fn build_slp_json(s: Server&, online: i32, out: u8[>..]&) {
 fn send_all_bytes(fd: i64, data: const u8[:]) {
     var off: i64 = 0;
     var tries = 0;
-    while off < data.len && tries < 64 {
+    while off < data.len && tries < 500 {
         let n = net::tcp_send(fd, data[off..]);
         if n < 0 { return; }
         if n == 0 {
             tries++;
+            sleep_ms(1);
             continue;
         }
         off += n;
@@ -279,11 +281,19 @@ fn handle_packet(
                 let sy = world::surface_y(w, 0, 0) + 1.0;
                 let pidx = player::spawn_player(pmgr, uname, version::Edition.Java, 0.5, sy, 0.5, 0);
                 c.player_idx = pidx;
-                // Login Success (0x02): UUID (16) + Username + Properties count (0)
+                // Login Success / login_finished (0x02):
+                // UUID (16) + Username + Properties count (0) +
+                //   protocol >= 777 (26.3): 16-byte sessionId UUID
+                //   protocol <= 776 (26.1-26.2): 1-byte strictErrorHandling bool (false)
                 var body: u8[>..] = [];
                 for i in 16 { body.push(pmgr.players[pidx].uuid[i]); }
                 codec::write_string(body, uname);
                 codec::write_i32(body, 0);
+                if c.protocol_version >= 777 {
+                    for i in 16 { body.push(pmgr.players[pidx].uuid[i] ^ 0xA5); }
+                } else {
+                    body.push(0);
+                }
                 var pkt: u8[>..] = [];
                 codec::frame_java_packet(pkt, 0x02, body);
                 send_all_bytes(c.fd, pkt);

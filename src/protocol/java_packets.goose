@@ -184,10 +184,13 @@ fn encode_set_chunk_cache_center(out: u8[>..]&, cx: i32, cz: i32) {
     codec::frame_java_packet(out, CB_PLAY_SET_CHUNK_CENTER, body);
 }
 
+// MC 26.1+ SetDefaultSpawnPosition: RespawnData = GlobalPos{Identifier, Position} + yaw + pitch
 fn encode_set_default_spawn(out: u8[>..]&, x: i32, y: i32, z: i32, angle: f32) {
     var body: u8[>..] = [];
+    codec::write_string(body, "minecraft:overworld");
     binary::write_u64be(body, codec::pack_pos(x, y, z));
     binary::write_f32be(body, angle);
+    binary::write_f32be(body, 0.0);
     codec::frame_java_packet(out, CB_PLAY_SET_DEFAULT_SPAWN, body);
 }
 
@@ -234,11 +237,16 @@ fn encode_set_experience(out: u8[>..]&, progress: f32, level: i32, total_xp: i32
     codec::frame_java_packet(out, CB_PLAY_SET_EXPERIENCE, body);
 }
 
+// MC 26.1+ SetTime (WorldClock format):
+// Long gameTime + VarInt(1) + VarInt(0 clockId=overworld) + VarLong(totalTicks) + Float(0) + Float(rate)
 fn encode_update_time(out: u8[>..]&, world_age: i64, daytime: i64, advance: bool) {
     var body: u8[>..] = [];
     binary::write_i64be(body, world_age);
-    binary::write_i64be(body, daytime);
-    body.push(if advance { 1 } else { 0 });
+    codec::write_i32(body, 1);
+    codec::write_i32(body, 0);
+    codec::write_i64(body, daytime);
+    binary::write_f32be(body, 0.0);
+    binary::write_f32be(body, if advance { 1.0 } else { 0.0 });
     codec::frame_java_packet(out, CB_PLAY_UPDATE_TIME, body);
 }
 
@@ -356,21 +364,42 @@ fn encode_player_metadata(out: u8[>..]&, p: player::Player&) {
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
 
-// Encode full 24-section Java Chunk Data & Update Light packet (single-value or direct 15-bit palette).
+fn write_codec_bitset_u32(out: u8[>..]&, bits: u32) {
+    if bits == 0 {
+        codec::write_i32(out, 0);
+        return;
+    }
+    var raw: u8[4] = [
+        (bits & 0xFF) as u8,
+        ((bits >> 8) & 0xFF) as u8,
+        ((bits >> 16) & 0xFF) as u8,
+        ((bits >> 24) & 0xFF) as u8,
+    ];
+    var end: i64 = 4;
+    while end > 0 && raw[end - 1] == 0 { end--; }
+    codec::write_i32(out, end as i32);
+    for i in end { out.push(raw[i]); }
+}
+
+// Encode full 24-section Java 26.3 Chunk Data & Update Light packet:
+// - Protocol 774+ VarInt heightmaps array (empty)
+// - Section header: Short(non_air) + Short(fluid_count)
+// - Protocol 1.21.5+ PaletteContainer (no VarInt long-array length prefix)
+// - Protocol 777 codecBitSet sky/block light masks + nibble arrays + above-world full-sky section
 fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
     var body: u8[>..] = [];
     binary::write_i32be(body, c.cx);
     binary::write_i32be(body, c.cz);
 
-    // Heightmaps compound (minimal empty network NBT)
-    nbt::begin_network_compound(body);
-    nbt::end_compound(body);
+    // Protocol 774+ heightmaps: VarInt count = 0 (no NBT compound)
+    codec::write_i32(body, 0);
 
     // Build section byte array (24 sections)
     var sec_data: u8[>..] = [];
     for s in chunk::SECTIONS {
         let base_y = chunk::MIN_Y + s * 16;
-        var non_air: i16 = 0;
+        var non_air:   i16 = 0;
+        var fluid_cnt: i16 = 0;
         let first = c.blocks[chunk::block_index(0, base_y, 0)];
         var uniform = true;
 
@@ -378,19 +407,23 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
             for dz in 16 {
                 for dx in 16 {
                     let b = c.blocks[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)];
-                    if b != 0 { non_air++; }
+                    if b != 0 {
+                        non_air++;
+                        if b == 80 || b == 96 { fluid_cnt++; }
+                    }
                     if b != first { uniform = false; }
                 }
             }
         }
         binary::write_i16be(sec_data, non_air);
+        binary::write_i16be(sec_data, fluid_cnt);
         if uniform {
+            // Single-value palette (1.21.5+: bits=0 + VarInt(value), no data length)
             sec_data.push(0);
             codec::write_i32(sec_data, blockconv::canonical_to_java(first));
-            codec::write_i32(sec_data, 0);
         } else {
+            // Direct 15-bit palette (1.21.5+: bits=15 + 1024 raw Longs, no data length)
             sec_data.push(15);
-            codec::write_i32(sec_data, 1024);
             var cur_long: u64 = 0;
             var bit_pos:  u64 = 0;
             var entry_in_long = 0;
@@ -411,23 +444,47 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
                 }
             }
         }
-        // Single-valued biome palette (plains = 41 in vanilla 26.3 order)
+        // Single-valued biome palette (plains = 41 in vanilla 26.3 order, no data length)
         sec_data.push(0);
         codec::write_i32(sec_data, 41);
-        codec::write_i32(sec_data, 0);
     }
 
     codec::write_i32(body, sec_data.len as i32);
     body.append(sec_data);
     codec::write_i32(body, 0); // block entities count
 
-    // Light data: empty bitsets (client uses default ambient light)
-    codec::write_i32(body, 0); // sky light mask
-    codec::write_i32(body, 0); // block light mask
-    codec::write_i32(body, 0); // empty sky mask
-    codec::write_i32(body, 0); // empty block mask
-    codec::write_i32(body, 0); // sky arrays count
-    codec::write_i32(body, 0); // block arrays count
+    // Light data: 26 mask bits (bit 0 = below world, bits 1..24 = 24 sections, bit 25 = above world)
+    // Emit sky light for all 24 sections + above-world full-sky section (bits 1..25 = 0x03FFFFFE)
+    let all_bits:       u32 = 0x03FFFFFF;
+    let sky_mask:       u32 = 0x03FFFFFE;
+    let empty_sky_mask: u32 = all_bits ^ sky_mask;
+    write_codec_bitset_u32(body, sky_mask);       // sky light mask
+    write_codec_bitset_u32(body, 0);              // block light mask
+    write_codec_bitset_u32(body, empty_sky_mask); // empty sky mask
+    write_codec_bitset_u32(body, all_bits);       // empty block mask
+
+    // 25 sky light arrays (24 sections + 1 above-world full sky)
+    codec::write_i32(body, 25);
+    for s in chunk::SECTIONS {
+        let base_y = chunk::MIN_Y + s * 16;
+        codec::write_i32(body, 2048);
+        for dy in 16 {
+            for dz in 16 {
+                var dx: i32 = 0;
+                while dx < 16 {
+                    let lo = c.sky_light[chunk::block_index(dx, base_y + dy as i32, dz as i32)] & 0x0F;
+                    let hi = c.sky_light[chunk::block_index(dx + 1, base_y + dy as i32, dz as i32)] & 0x0F;
+                    body.push(lo | (hi << 4));
+                    dx += 2;
+                }
+            }
+        }
+    }
+    // Above-world virtual section (full sky = 15)
+    codec::write_i32(body, 2048);
+    for _ in 2048 { body.push(0xFF); }
+
+    codec::write_i32(body, 0); // block light arrays count
 
     codec::frame_java_packet(out, CB_PLAY_CHUNK_DATA, body);
 }
