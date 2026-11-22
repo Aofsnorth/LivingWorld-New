@@ -5,13 +5,45 @@ import std;
 import lw.core.version;
 import lw.core.config;
 import lw.core.net;
+import lw.core.auth;
 
 fn run_all() {
     test_version_resolution();
     test_config_parser();
     test_crypto_and_crc();
+    test_online_crypto_and_auth();
     test_loopback_tcp_udp();
     print("[PASS] test_core");
+}
+
+fn test_online_crypto_and_auth() {
+    // Official Minecraft signed-hex SHA-1 test vectors
+    var h_notch: u8[>..] = [];
+    auth::mc_sha1_hex("Notch", h_notch);
+    assert(h_notch == "4ed1f46bbe04bc756bcb17c0c7ce3e4632f06a48");
+
+    var h_jeb: u8[>..] = [];
+    auth::mc_sha1_hex("jeb_", h_jeb);
+    assert(h_jeb == "-7c9d5b0044c130109a5d7b5fb5c317c02b4e28c1");
+
+    // AES-128-CFB8 encrypt -> decrypt roundtrip (Java online-mode TCP encryption)
+    let key = "0123456789abcdef";
+    let iv = "fedcba9876543210";
+    let msg = "LivingWorld Goose Protocol 777";
+    var enc: u8[>..] = [];
+    var dec: u8[>..] = [];
+    assert(auth::aes128_cfb8_encrypt(key, iv, msg, enc));
+    assert(enc.len == msg.len && enc != msg);
+    assert(auth::aes128_cfb8_decrypt(key, iv, enc, dec));
+    assert(dec == msg);
+
+    // Bedrock Xbox Live JWT Base64URL identity claim parsing
+    // Payload: {"displayName":"Aofsnorth","XUID":"2535412345678901"}
+    let jwt = "eyJhbGciOiJFUzM4NCJ9.eyJkaXNwbGF5TmFtZSI6IkFvZnNub3J0aCIsIlhVSUQiOiIyNTM1NDEyMzQ1Njc4OTAxIn0.sig";
+    var dname: u8[>..] = [];
+    var xuid:  u8[>..] = [];
+    assert(auth::parse_bedrock_jwt_identity(jwt, dname, xuid));
+    assert(dname == "Aofsnorth" && xuid == "2535412345678901");
 }
 
 fn test_version_resolution() {

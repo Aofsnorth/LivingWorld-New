@@ -1,4 +1,4 @@
 // LivingWorld native C99 FFI sidecar (sockets, signals, CRC-32, SHA-256)
-c_sources = ["../native/lw_net.c", "../native/lw_java_26_3_sync.c"];
+c_sources = ["../native/lw_net.c", "../native/lw_java_26_3_sync.c", "../native/lw_crypto.c"];
 c_libs_windows = ["ws2_32"];
 c_libs_linux = ["m", "pthread"];
