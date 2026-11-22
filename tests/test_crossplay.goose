@@ -1,24 +1,32 @@
-// Protocol & Cross-Play tests: VarInt/ZigZag/Pos, NBT, blockconv, skinbridge, Java TCP SLP/Login, Bedrock UDP RakNet.
+// Protocol & Cross-Play tests: VarInt/ZigZag/Pos, NBT, blockconv, skinbridge,
+// Java 775-777 SLP/Login/Config/Play/Chunk/Metadata, and Bedrock RakNet/SubChunk/Respawn/AuthInput.
 namespace test_crossplay;
 
 import std;
 import binary;
 import lw.core.net;
 import lw.core.config;
+import lw.core.version;
 import lw.gameplay.blocks;
+import lw.world.chunk;
+import lw.world.terrain;
 import lw.entity.player;
 import lw.protocol.codec;
 import lw.protocol.nbt;
 import lw.protocol.blockconv;
 import lw.protocol.skinbridge;
 import lw.protocol.java;
+import lw.protocol.java_packets;
 import lw.protocol.bedrock;
+import lw.protocol.bedrock_packets;
 
 fn run_all() {
     test_varint_and_pos();
     test_nbt_and_blockconv();
     test_skinbridge();
+    test_java_play_packets_and_chunk_wire();
     test_java_tcp_slp_and_login();
+    test_bedrock_raknet_and_subchunk_packets();
     test_bedrock_udp_raknet_ping();
     print("[PASS] test_crossplay");
 }
@@ -49,7 +57,6 @@ fn test_nbt_and_blockconv() {
     nbt::end_compound(nb);
     assert(nb[0] == nbt::TAG_COMPOUND && nb[nb.len - 1] == nbt::TAG_END);
 
-    // Bijective canonical <-> Java <-> Bedrock roundtrip
     let sample_blocks: u16[8] = [
         blocks::AIR, blocks::STONE, blocks::GRASS_BLOCK, blocks::DIRT,
         blocks::BEDROCK, blocks::TORCH, blocks::DIAMOND_ORE, blocks::DEEPSLATE,
@@ -61,7 +68,6 @@ fn test_nbt_and_blockconv() {
 }
 
 fn test_skinbridge() {
-    // 128x128 RGBA skin -> compressed to 64x64 (16384 bytes) with opaque base head alpha
     var hd: u8[>..] = [];
     for _ in 128 * 128 {
         hd.push(100); hd.push(150); hd.push(200); hd.push(0);
@@ -69,12 +75,37 @@ fn test_skinbridge() {
     var out: u8[>..] = [];
     assert(skinbridge::compress_bedrock_skin_rgba(hd, 128, 128, out));
     assert(out.len == skinbridge::JAVA_SKIN_BYTES);
-    // Pixel (8, 0) in base head region must be sanitized to alpha = 255
     assert(out[(8 * 4) + 3] == 255);
 
     var key: u8[>..] = [];
     skinbridge::cache_key(out, key);
     assert(key.len == 64);
+}
+
+fn test_java_play_packets_and_chunk_wire() {
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 1.5, 64.0, -2.5, 0);
+
+    // 26.1+ metadata packet
+    var meta_pkt: u8[>..] = [];
+    java_packets::encode_player_metadata(meta_pkt, pmgr.players[idx]);
+    assert(meta_pkt.len > 10 && meta_pkt[meta_pkt.len - 1] == 0xFF);
+
+    // Full 24-section Java Chunk Data + Light wire encoding
+    var c = chunk::Chunk {};
+    terrain::generate_superflat(c, 0, 0);
+    var chunk_pkt: u8[>..] = [];
+    java_packets::encode_chunk_data_with_light(chunk_pkt, c);
+    assert(chunk_pkt.len > 100);
+
+    // MovePos & PlayerAction decoders
+    var mp: u8[>..] = [];
+    binary::write_f64be(mp, 12.5);
+    binary::write_f64be(mp, 65.0);
+    binary::write_f64be(mp, -8.25);
+    mp.push(1);
+    let x, y, z, og, ok = java_packets::decode_move_pos(mp);
+    assert(ok && x == 12.5 && y == 65.0 && z == -8.25 && og);
 }
 
 fn test_java_tcp_slp_and_login() {
@@ -89,7 +120,6 @@ fn test_java_tcp_slp_and_login() {
     let cli = net::tcp_connect("127.0.0.1", 39255);
     assert(cli >= 0);
 
-    // Send Handshake (proto=777, next_state=1 Status) + Status Request (0x00)
     var hs_body: u8[>..] = [];
     codec::write_i32(hs_body, 777);
     codec::write_string(hs_body, "127.0.0.1");
@@ -121,6 +151,46 @@ fn test_java_tcp_slp_and_login() {
     java_proto::stop(jsrv);
 }
 
+fn test_bedrock_raknet_and_subchunk_packets() {
+    // RakNet FrameSet + ACK
+    var fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(fs, 42, 1, 0, "hello");
+    assert(fs[0] == 0x84);
+    let seq, ok_seq = bedrock_packets::read_u24le(fs, 1);
+    assert(ok_seq && seq == 42);
+
+    var ack: u8[>..] = [];
+    bedrock_packets::encode_ack_single(ack, false, 42);
+    assert(ack[0] == bedrock_packets::RAK_ACK);
+
+    // SubChunk v8 encoding (uniform air section & non-uniform ground section)
+    var c = chunk::Chunk {};
+    terrain::generate_superflat(c, 0, 0);
+    var sub0: u8[>..] = [];
+    bedrock_packets::encode_subchunk_v8(sub0, c, 0);
+    assert(sub0[0] == 8 && sub0.len > 4096);
+    var sub5: u8[>..] = [];
+    bedrock_packets::encode_subchunk_v8(sub5, c, 5);
+    assert(sub5[0] == 8 && sub5.len < 16); // uniform air section
+
+    // Respawn 3-way handshake packet
+    var rsp: u8[>..] = [];
+    bedrock_packets::encode_respawn(rsp, 0.0, 64.0, 0.0, bedrock_packets::RESPAWN_READY, 100);
+    assert(rsp[0] == bedrock_packets::RAK_GAME_BATCH);
+
+    // PlayerAuthInput decoder
+    var ai_buf: u8[>..] = [];
+    binary::write_f32le(ai_buf, 10.0);
+    binary::write_f32le(ai_buf, 90.0);
+    binary::write_f32le(ai_buf, 5.5);
+    binary::write_f32le(ai_buf, 64.0);
+    binary::write_f32le(ai_buf, -3.5);
+    codec::write_i64(ai_buf, 0x10);
+    codec::write_i64(ai_buf, 200);
+    let ai, ok_ai = bedrock_packets::decode_player_auth_input(ai_buf);
+    assert(ok_ai && ai.x == 5.5 && ai.tick == 200);
+}
+
 fn test_bedrock_udp_raknet_ping() {
     var cfg = config::default_config();
     cfg.bedrock.bind = "127.0.0.1";
@@ -133,7 +203,6 @@ fn test_bedrock_udp_raknet_ping() {
     let cli = net::udp_bind("127.0.0.1", 39133);
     assert(cli >= 0);
 
-    // RakNet Unconnected Ping (0x01) + ping_time(8) + MAGIC(16) + client_guid(8)
     var ping: u8[>..] = [];
     ping.push(bedrock_proto::ID_UNCONNECTED_PING);
     binary::write_i64be(ping, 123456789);

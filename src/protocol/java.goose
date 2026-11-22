@@ -1,5 +1,5 @@
 // Native Minecraft: Java Edition TCP Server (Protocols 775-777).
-// Handles Handshake, Status (Server List Ping + Ping/Pong), Login, Configuration, and Play.
+// Handles Handshake, Status (SLP + Ping/Pong), Login, Configuration, and Play.
 namespace java_proto;
 
 import std;
@@ -9,6 +9,7 @@ import core.version;
 import core.config;
 import core.logging;
 import protocol.codec;
+import protocol.java_packets;
 import entity.player;
 
 enum ConnState {
@@ -26,6 +27,7 @@ struct JavaConn {
     protocol_version: i32        = 0,
     username:         u8[..32]   = "",
     player_idx:       i64        = -1,
+    keep_alive_tick:  i64        = 0,
     rx_buf:           u8[..4096] = [],
 }
 
@@ -34,12 +36,16 @@ root struct Server {
     port:      i32           = 25565,
     motd:      u8[..128]     = "LivingWorld Server (Goose)",
     max_p:     i32           = 20,
+    view_dist: i32           = 10,
+    sim_dist:  i32           = 10,
     conns:     JavaConn[>..] = [],
 }
 
 fn start(s: Server&, cfg: config::Config) -> bool {
     s.port = cfg.java.port;
     s.max_p = cfg.java.max_players;
+    s.view_dist = cfg.java.view_distance;
+    s.sim_dist = cfg.java.simulation_distance;
     s.motd.clear();
     for i in cfg.motd.len {
         if i < 128 { s.motd.push(cfg.motd[i]); }
@@ -74,6 +80,40 @@ fn build_slp_json(s: Server&, online: i32, out: u8[>..]&) {
     format(out, "{\"version\":{\"name\":\"LivingWorld ", cur.java_builds, "\",\"protocol\":", cur.java_protocol, "},\"players\":{\"max\":", s.max_p, ",\"online\":", online, "},\"description\":{\"text\":\"", s.motd, "\"}}");
 }
 
+fn broadcast_play(s: Server&, pkt: const u8[:]) {
+    for c in s.conns {
+        if c.fd >= 0 {
+            match c.state {
+                Play => { let _ = net::tcp_send(c.fd, pkt); },
+                _ => {},
+            }
+        }
+    }
+}
+
+fn broadcast_block_update(s: Server&, x: i32, y: i32, z: i32, state: u16) {
+    var pkt: u8[>..] = [];
+    java_packets::encode_block_update(pkt, x, y, z, state);
+    broadcast_play(s, pkt);
+}
+
+fn broadcast_system_chat(s: Server&, message: const u8[:]) {
+    var pkt: u8[>..] = [];
+    java_packets::encode_system_chat(pkt, message, false);
+    broadcast_play(s, pkt);
+}
+
+fn send_initial_play(s: Server&, c: JavaConn&, pmgr: player::Manager&) {
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
+    let p = pmgr.players[c.player_idx];
+    var wire: u8[>..] = [];
+    java_packets::encode_login_play(wire, p.entity_id, s.max_p, s.view_dist, s.sim_dist, p.gamemode as u8, 0);
+    java_packets::encode_sync_player_pos(wire, p.x, p.y, p.z, p.yaw, p.pitch, 1);
+    java_packets::encode_set_health(wire, p.health, p.hunger_state.food, p.hunger_state.saturation);
+    java_packets::encode_set_experience(wire, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
+    let _ = net::tcp_send(c.fd, wire);
+}
+
 fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr: player::Manager&) {
     match c.state {
         Handshake => {
@@ -95,7 +135,6 @@ fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr:
         },
         Status => {
             if pid == 0x00 {
-                // Status Request -> Status Response (0x00)
                 var json_buf: u8[>..] = [];
                 build_slp_json(s, player::online_count(pmgr), json_buf);
                 var body: u8[>..] = [];
@@ -104,7 +143,6 @@ fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr:
                 codec::frame_java_packet(pkt, 0x00, body);
                 let _ = net::tcp_send(c.fd, pkt);
             } else if pid == 0x01 {
-                // Ping Request -> Pong Response (0x01)
                 let ts, ok = binary::read_i64be(payload, 0);
                 if ok {
                     var body: u8[>..] = [];
@@ -117,12 +155,10 @@ fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr:
         },
         Login => {
             if pid == 0x00 {
-                // Login Start
                 let uname, _, ok = codec::read_string(payload, 0, 16);
                 if !ok { return; }
                 let _, ver_ok = version::resolve(version::Edition.Java, c.protocol_version);
                 if !ver_ok {
-                    // Disconnect (0x00)
                     var body: u8[>..] = [];
                     codec::write_string(body, "{\"text\":\"Unsupported Java protocol version\"}");
                     var pkt: u8[>..] = [];
@@ -139,7 +175,6 @@ fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr:
                 }
                 let pidx = player::spawn_player(pmgr, uname, version::Edition.Java, 0.0, 64.0, 0.0, 0);
                 c.player_idx = pidx;
-                // Login Success (0x02): UUID (16) + Username (String) + Properties count (0)
                 var body: u8[>..] = [];
                 for i in 16 { body.push(pmgr.players[pidx].uuid[i]); }
                 codec::write_string(body, uname);
@@ -147,20 +182,40 @@ fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr:
                 var pkt: u8[>..] = [];
                 codec::frame_java_packet(pkt, 0x02, body);
                 let _ = net::tcp_send(c.fd, pkt);
-                c.state = ConnState.Configuration;
             } else if pid == 0x03 {
-                // Login Acknowledged
+                // Login Acknowledged -> enter Configuration and send KnownPacks + FinishConfiguration
                 c.state = ConnState.Configuration;
+                var cfg_wire: u8[>..] = [];
+                java_packets::encode_known_packs(cfg_wire);
+                java_packets::encode_finish_configuration(cfg_wire);
+                let _ = net::tcp_send(c.fd, cfg_wire);
             }
         },
         Configuration => {
             if pid == 0x03 {
-                // Acknowledge Finish Configuration -> enter Play
                 c.state = ConnState.Play;
+                send_initial_play(s, c, pmgr);
             }
         },
         Play => {
-            // KeepAlive & movement/chat hooks handled here
+            if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
+            if pid == java_packets::SB_PLAY_MOVE_POS || pid == java_packets::SB_PLAY_MOVE_POS_ROT {
+                let nx, ny, nz, on_ground, ok = java_packets::decode_move_pos(payload);
+                if ok {
+                    let _ = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
+                }
+            } else if pid == java_packets::SB_PLAY_CLIENT_CMD {
+                let action, _, ok = codec::read_i32(payload, 0);
+                if ok && action == 0 && !pmgr.players[c.player_idx].alive {
+                    player::respawn(pmgr.players[c.player_idx], 0.0, 64.0, 0.0);
+                    send_initial_play(s, c, pmgr);
+                }
+            } else if pid == java_packets::SB_PLAY_SET_HELD {
+                let slot, ok = binary::read_i16be(payload, 0);
+                if ok && slot >= 0 && slot < 9 {
+                    pmgr.players[c.player_idx].selected_slot = slot as u8;
+                }
+            }
         },
         Closed => {},
     }
@@ -168,7 +223,6 @@ fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr:
 
 fn poll(s: Server&, pmgr: player::Manager&) {
     if s.listen_fd < 0 { return; }
-    // 1. Accept any pending connections
     var accepted = 0;
     while accepted < 16 {
         let cfd = net::tcp_accept(s.listen_fd);
@@ -177,7 +231,6 @@ fn poll(s: Server&, pmgr: player::Manager&) {
         accepted++;
     }
 
-    // 2. Read & frame packets for active connections
     for &c in s.conns {
         if c.fd < 0 { continue; }
         var tmp: u8[>..] = [];
@@ -196,7 +249,6 @@ fn poll(s: Server&, pmgr: player::Manager&) {
                 if c.rx_buf.len < 4096 { c.rx_buf.push(tmp[i]); }
             }
         }
-        // Drain complete VarInt-framed packets
         var consumed: i64 = 0;
         while consumed < c.rx_buf.len {
             let plen, vn, ok = codec::read_i32(c.rx_buf, consumed);
