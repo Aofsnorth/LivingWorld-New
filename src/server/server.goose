@@ -20,6 +20,7 @@ import entity.player;
 import entity.mob;
 import protocol.java;
 import protocol.bedrock;
+import protocol.crossplay;
 import plugin.plugin;
 
 const TICK_INTERVAL_NS: i64 = 50000000; // 20 Hz = 50 ms
@@ -123,6 +124,9 @@ fn tick_once(
     }
     drops::tick(drop_store);
     rt.ticks_executed++;
+    if (rt.ticks_executed % 20) == 0 {
+        crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
+    }
 
     let autosave_ticks = (rt.cfg.world.autosave_seconds as i64) * 20;
     if rt.cfg.world.persistence && autosave_ticks > 0 && (rt.ticks_executed % autosave_ticks) == 0 {

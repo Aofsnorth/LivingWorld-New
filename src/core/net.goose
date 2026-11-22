@@ -20,4 +20,7 @@ extern fn udp_sendto(fd: i64, host: const u8[:], port: i32, data: const u8[:]) -
 extern fn close(fd: i64) = "lw_sock_close";
 
 extern fn crc32(data: const u8[:]) -> u32 = "lw_crc32";
+extern fn adler32(data: const u8[:]) -> u32 = "lw_adler32";
+extern fn zlib_wrap(data: const u8[:], out: u8[>..]&) = "lw_zlib_wrap";
+extern fn png_encode_rgba(rgba: const u8[:], width: i32, height: i32, out: u8[>..]&) -> bool = "lw_png_encode_rgba";
 extern fn sha256_hex(data: const u8[:], out: u8[>..]&) = "lw_sha256_hex";

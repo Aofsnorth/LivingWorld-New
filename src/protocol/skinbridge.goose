@@ -40,3 +40,8 @@ fn compress_bedrock_skin_rgba(src: const u8[:], width: i32, height: i32, out: u8
 fn cache_key(rgba: const u8[:], out_hex: u8[>..]&) {
     net::sha256_hex(rgba, out_hex);
 }
+
+// Encode a normalized 64x64 RGBA skin buffer to a valid standard PNG byte stream.
+fn encode_skin_png(rgba64: const u8[:], out_png: u8[>..]&) -> bool {
+    return net::png_encode_rgba(rgba64, JAVA_SKIN_DIM, JAVA_SKIN_DIM, out_png);
+}

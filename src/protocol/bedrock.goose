@@ -1,5 +1,6 @@
 // Native Minecraft: Bedrock Edition UDP / RakNet Server (Protocols 1001 & 2193).
-// Handles RakNet Unconnected Ping/Pong MOTD, Open Connection 1/2, and session tracking.
+// Handles RakNet Unconnected Ping/Pong MOTD, Open Connection 1/2, connected peer
+// tracking, FrameSet ACK replies, and GamePacket broadcasting.
 namespace bedrock_proto;
 
 import std;
@@ -8,6 +9,7 @@ import core.net;
 import core.version;
 import core.config;
 import core.logging;
+import protocol.bedrock_packets;
 import entity.player;
 
 const RAKNET_MAGIC: u8[16] = [
@@ -23,13 +25,23 @@ const ID_OPEN_CONN_REQ_2:       u8 = 0x07;
 const ID_OPEN_CONN_REPLY_2:     u8 = 0x08;
 const ID_UNCONNECTED_PONG:      u8 = 0x1C;
 
+struct BedrockPeer {
+    host:      u8[..32] = "",
+    port:      i32      = 0,
+    send_seq:  u32      = 0,
+    msg_idx:   u32      = 0,
+    order_idx: u32      = 0,
+    active:    bool     = true,
+}
+
 struct Server {
-    udp_fd:      i64       = -1,
-    port:        i32       = 19132,
-    server_guid: u64       = 0x4C57474F4F534501,
-    motd:        u8[..128] = "LivingWorld Server (Goose)",
-    world_name:  u8[..64]  = "LivingWorld",
-    max_p:       i32       = 20,
+    udp_fd:      i64               = -1,
+    port:        i32               = 19132,
+    server_guid: u64               = 0x4C57474F4F534501,
+    motd:        u8[..128]         = "LivingWorld Server (Goose)",
+    world_name:  u8[..64]          = "LivingWorld",
+    max_p:       i32               = 20,
+    peers:       BedrockPeer[..32] = [],
 }
 
 fn start(s: Server&, cfg: config::Config) -> bool {
@@ -51,9 +63,35 @@ fn start(s: Server&, cfg: config::Config) -> bool {
 }
 
 fn stop(s: Server&) {
+    s.peers.clear();
     if s.udp_fd >= 0 {
         net::close(s.udp_fd);
         s.udp_fd = -1;
+    }
+}
+
+fn ensure_peer(s: Server&, host: const u8[:], port: i32) {
+    for p in s.peers {
+        if p.active && p.port == port && p.host == host { return; }
+    }
+    if s.peers.len < 32 {
+        var peer = BedrockPeer { host: "", port: port, active: true };
+        let n = if host.len < 32 { host.len } else { 32 };
+        for i in n { peer.host.push(host[i]); }
+        s.peers.push(peer);
+    }
+}
+
+fn broadcast_game_packet(s: Server&, batch_payload: const u8[:]) {
+    if s.udp_fd < 0 { return; }
+    for &p in s.peers {
+        if !p.active || p.port <= 0 { continue; }
+        var frame: u8[>..] = [];
+        bedrock_packets::encode_frameset_reliable_ordered(frame, p.send_seq, p.msg_idx, p.order_idx, batch_payload);
+        p.send_seq++;
+        p.msg_idx++;
+        p.order_idx++;
+        let _ = net::udp_sendto(s.udp_fd, p.host, p.port, frame);
     }
 }
 
@@ -118,28 +156,35 @@ fn poll(s: Server&, pmgr: player::Manager&) {
                 let _ = net::udp_sendto(s.udp_fd, host, rport, resp);
             }
         } else if pkt_id == ID_OPEN_CONN_REQ_1 && data.len >= 18 && has_magic(data, 1) {
-            // Open Connection Reply 1 (0x06): id(1) + magic(16) + server_guid(8) + security(1=0) + mtu(2)
             var resp: u8[>..] = [];
             resp.push(ID_OPEN_CONN_REPLY_1);
             for b in RAKNET_MAGIC { resp.push(b); }
             binary::write_u64be(resp, s.server_guid);
-            resp.push(0); // use_security = false
+            resp.push(0);
             let mtu: u16 = if data.len < 1492 { data.len as u16 } else { 1492 };
             binary::write_u16be(resp, mtu);
             let _ = net::udp_sendto(s.udp_fd, host, rport, resp);
         } else if pkt_id == ID_OPEN_CONN_REQ_2 && data.len >= 26 && has_magic(data, 1) {
-            // Open Connection Reply 2 (0x08)
+            ensure_peer(s, host, rport);
             var resp: u8[>..] = [];
             resp.push(ID_OPEN_CONN_REPLY_2);
             for b in RAKNET_MAGIC { resp.push(b); }
             binary::write_u64be(resp, s.server_guid);
-            // Client address IPv4 (type=4, 4 bytes inverted IP, 2 bytes port)
             resp.push(4);
             resp.push(128); resp.push(255); resp.push(255); resp.push(254);
             binary::write_u16be(resp, rport as u16);
             binary::write_u16be(resp, 1400);
-            resp.push(0); // encryption = false
+            resp.push(0);
             let _ = net::udp_sendto(s.udp_fd, host, rport, resp);
+        } else if pkt_id >= 0x80 && pkt_id <= 0x8F && data.len >= 4 {
+            // RakNet FrameSet received -> immediately acknowledge sequence number
+            ensure_peer(s, host, rport);
+            let seq, ok_seq = bedrock_packets::read_u24le(data, 1);
+            if ok_seq {
+                var ack: u8[>..] = [];
+                bedrock_packets::encode_ack_single(ack, false, seq);
+                let _ = net::udp_sendto(s.udp_fd, host, rport, ack);
+            }
         }
     }
 }

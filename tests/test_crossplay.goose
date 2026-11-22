@@ -19,6 +19,7 @@ import lw.protocol.java;
 import lw.protocol.java_packets;
 import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
+import lw.protocol.crossplay;
 
 fn run_all() {
     test_varint_and_pos();
@@ -80,6 +81,19 @@ fn test_skinbridge() {
     var key: u8[>..] = [];
     skinbridge::cache_key(out, key);
     assert(key.len == 64);
+
+    // Encode 64x64 RGBA to valid standard PNG (\x89PNG\r\n\x1a\n + IHDR + IDAT + IEND)
+    var png: u8[>..] = [];
+    assert(skinbridge::encode_skin_png(out, png));
+    assert(png.len > 16400);
+    assert(png[0] == 137 && png[1] == 80 && png[2] == 78 && png[3] == 71);
+    assert(png[12] == 'I' && png[13] == 'H' && png[14] == 'D' && png[15] == 'R');
+
+    // Adler-32 test vector: "Wikipedia" -> 0x11E60398
+    assert(net::adler32("Wikipedia") == 0x11E60398);
+    var zbuf: u8[>..] = [];
+    net::zlib_wrap("LivingWorld", zbuf);
+    assert(zbuf.len == 2 + 5 + 11 + 4 && zbuf[0] == 0x78 && zbuf[1] == 0x01);
 }
 
 fn test_java_play_packets_and_chunk_wire() {
@@ -224,4 +238,10 @@ fn test_bedrock_udp_raknet_ping() {
 
     net::close(cli);
     bedrock_proto::stop(bsrv);
+
+    // Cross-edition broadcast helper smoke test
+    var jsrv = java_proto::Server {};
+    crossplay::broadcast_block_change(jsrv, bsrv, 1, 64, 1, blocks::STONE);
+    crossplay::broadcast_chat(jsrv, bsrv, "Aofsnorth", "Cross-play online!");
+    crossplay::broadcast_time(jsrv, bsrv, 100, 6000, true);
 }

@@ -361,3 +361,143 @@ void lw_sha256_hex(lw_sl_u8 data, gs_rref out) {
     }
     gs_bld_append(out, digest, 64);
 }
+
+/* Adler-32 checksum (RFC 1950) for zlib framing. */
+uint32_t lw_adler32(lw_sl_u8 data) {
+    uint32_t a = 1, b = 0;
+    for (int64_t i = 0; i < data.len; i++) {
+        a = (a + data.data[i]) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return (b << 16) | a;
+}
+
+/* RFC 1950 zlib stream using valid stored DEFLATE blocks (no external zlib dep). */
+static void lw_zlib_store_raw(const uint8_t *src, int64_t len, gs_rref out) {
+    uint8_t hdr[2] = { 0x78, 0x01 };
+    gs_bld_append(out, hdr, 2);
+    int64_t pos = 0;
+    do {
+        int64_t rem = len - pos;
+        uint16_t blk = (rem > 65535) ? 65535u : (uint16_t)rem;
+        uint8_t bfinal = (pos + blk >= len) ? 1u : 0u;
+        uint16_t nlen = (uint16_t)(~blk);
+        uint8_t bhdr[5];
+        bhdr[0] = bfinal;
+        bhdr[1] = (uint8_t)(blk & 0xFFu);
+        bhdr[2] = (uint8_t)((blk >> 8) & 0xFFu);
+        bhdr[3] = (uint8_t)(nlen & 0xFFu);
+        bhdr[4] = (uint8_t)((nlen >> 8) & 0xFFu);
+        gs_bld_append(out, bhdr, 5);
+        if (blk > 0) gs_bld_append(out, src + pos, blk);
+        pos += blk;
+    } while (pos < len);
+    lw_sl_u8 sl = { src, len };
+    uint32_t adler = lw_adler32(sl);
+    uint8_t trl[4] = {
+        (uint8_t)((adler >> 24) & 0xFFu),
+        (uint8_t)((adler >> 16) & 0xFFu),
+        (uint8_t)((adler >> 8) & 0xFFu),
+        (uint8_t)(adler & 0xFFu)
+    };
+    gs_bld_append(out, trl, 4);
+}
+
+void lw_zlib_wrap(lw_sl_u8 data, gs_rref out) {
+    lw_zlib_store_raw(data.data, data.len, out);
+}
+
+static void lw_png_put_u32be(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)((v >> 24) & 0xFFu);
+    p[1] = (uint8_t)((v >> 16) & 0xFFu);
+    p[2] = (uint8_t)((v >> 8) & 0xFFu);
+    p[3] = (uint8_t)(v & 0xFFu);
+}
+
+static uint32_t lw_crc32_buf(const uint8_t *data, int64_t len) {
+    lw_sl_u8 sl = { data, len };
+    return lw_crc32(sl);
+}
+
+static uint32_t lw_crc32_chunk(const uint8_t type[4], const uint8_t *body, int64_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (int i = 0; i < 4; i++) {
+        crc ^= type[i];
+        for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    for (int64_t i = 0; i < len; i++) {
+        crc ^= body[i];
+        for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+/* Encode an RGBA8888 image (up to 64x64 for skins) into a standard valid PNG byte stream. */
+bool lw_png_encode_rgba(lw_sl_u8 rgba, int32_t width, int32_t height, gs_rref out) {
+    if (width <= 0 || height <= 0 || width > 64 || height > 64) return false;
+    if (rgba.len != (int64_t)width * (int64_t)height * 4) return false;
+
+    static const uint8_t sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    gs_bld_append(out, sig, 8);
+
+    /* IHDR */
+    uint8_t ihdr[13];
+    lw_png_put_u32be(ihdr + 0, (uint32_t)width);
+    lw_png_put_u32be(ihdr + 4, (uint32_t)height);
+    ihdr[8] = 8;  /* bit depth */
+    ihdr[9] = 6;  /* color type RGBA */
+    ihdr[10] = 0; /* compression */
+    ihdr[11] = 0; /* filter */
+    ihdr[12] = 0; /* interlace */
+    uint8_t ihdr_hdr[8];
+    lw_png_put_u32be(ihdr_hdr, 13);
+    memcpy(ihdr_hdr + 4, "IHDR", 4);
+    gs_bld_append(out, ihdr_hdr, 8);
+    gs_bld_append(out, ihdr, 13);
+    uint8_t crc_buf[4];
+    lw_png_put_u32be(crc_buf, lw_crc32_chunk((const uint8_t *)"IHDR", ihdr, 13));
+    gs_bld_append(out, crc_buf, 4);
+
+    /* Filtered scanlines (filter=0 per row) -> zlib stored stream (max 64*(1+256)=16448 bytes) */
+    uint8_t raw[16448];
+    int64_t rpos = 0;
+    int64_t row_bytes = (int64_t)width * 4;
+    for (int32_t y = 0; y < height; y++) {
+        raw[rpos++] = 0;
+        memcpy(raw + rpos, rgba.data + (int64_t)y * row_bytes, (size_t)row_bytes);
+        rpos += row_bytes;
+    }
+
+    /* Build IDAT body into stack buffer (zlib header 2 + block header 5 + raw + adler 4) */
+    uint8_t idat[16500];
+    int64_t ipos = 0;
+    idat[ipos++] = 0x78;
+    idat[ipos++] = 0x01;
+    idat[ipos++] = 0x01; /* final stored block */
+    uint16_t blk = (uint16_t)rpos;
+    uint16_t nlen = (uint16_t)(~blk);
+    idat[ipos++] = (uint8_t)(blk & 0xFFu);
+    idat[ipos++] = (uint8_t)((blk >> 8) & 0xFFu);
+    idat[ipos++] = (uint8_t)(nlen & 0xFFu);
+    idat[ipos++] = (uint8_t)((nlen >> 8) & 0xFFu);
+    memcpy(idat + ipos, raw, (size_t)rpos);
+    ipos += rpos;
+    lw_sl_u8 raw_sl = { raw, rpos };
+    uint32_t adler = lw_adler32(raw_sl);
+    lw_png_put_u32be(idat + ipos, adler);
+    ipos += 4;
+
+    uint8_t idat_hdr[8];
+    lw_png_put_u32be(idat_hdr, (uint32_t)ipos);
+    memcpy(idat_hdr + 4, "IDAT", 4);
+    gs_bld_append(out, idat_hdr, 8);
+    gs_bld_append(out, idat, (size_t)ipos);
+    lw_png_put_u32be(crc_buf, lw_crc32_chunk((const uint8_t *)"IDAT", idat, ipos));
+    gs_bld_append(out, crc_buf, 4);
+
+    /* IEND */
+    static const uint8_t iend[12] = { 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82 };
+    gs_bld_append(out, iend, 12);
+    (void)lw_crc32_buf;
+    return true;
+}
