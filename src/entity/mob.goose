@@ -1,4 +1,6 @@
-// Edition-agnostic Mob definitions, Store, and goal/brain AI tick loop.
+// Edition-agnostic 18-species vanilla Mob registry, Store, and goal/brain AI tick loop.
+// Supports daylight burning (Zombie/Skeleton), Creeper 30-tick fuse, ranged warmup
+// (Skeleton/Blaze/Ghast), passive panic, neutral retaliation, Slime split, and spatial pushing.
 namespace mob;
 
 import std;
@@ -7,12 +9,26 @@ import world.world;
 import entity.player;
 import entity.spatial;
 
-const MOB_COW:      u8 = 0;
-const MOB_PIG:      u8 = 1;
-const MOB_SHEEP:    u8 = 2;
-const MOB_ZOMBIE:   u8 = 3;
-const MOB_SKELETON: u8 = 4;
-const MOB_CREEPER:  u8 = 5;
+const MOB_COW:        u8 = 0;
+const MOB_PIG:        u8 = 1;
+const MOB_SHEEP:      u8 = 2;
+const MOB_ZOMBIE:     u8 = 3;
+const MOB_SKELETON:   u8 = 4;
+const MOB_CREEPER:    u8 = 5;
+const MOB_CHICKEN:    u8 = 6;
+const MOB_WOLF:       u8 = 7;
+const MOB_VILLAGER:   u8 = 8;
+const MOB_IRON_GOLEM: u8 = 9;
+const MOB_HORSE:      u8 = 10;
+const MOB_BEE:        u8 = 11;
+const MOB_SPIDER:     u8 = 12;
+const MOB_ENDERMAN:   u8 = 13;
+const MOB_SLIME:      u8 = 14;
+const MOB_BLAZE:      u8 = 15;
+const MOB_GHAST:      u8 = 16;
+const MOB_PIGLIN:     u8 = 17;
+
+const MOB_SPECIES_COUNT: i32 = 18;
 
 enum MobKind {
     Cow,
@@ -21,37 +37,74 @@ enum MobKind {
     Zombie,
     Skeleton,
     Creeper,
+    Chicken,
+    Wolf,
+    Villager,
+    IronGolem,
+    Horse,
+    Bee,
+    Spider,
+    Enderman,
+    Slime,
+    Blaze,
+    Ghast,
+    Piglin,
 }
 
 struct MobDef {
-    name:         u8[..16],
-    max_health:   f32,
-    hostile:      bool,
-    move_speed:   f64,
-    attack_dmg:   f64,
-    follow_range: f64,
+    name:              u8[..24],
+    max_health:        f32,
+    hostile:           bool,
+    neutral:           bool,
+    move_speed:        f64,
+    attack_dmg:        f64,
+    attack_cooldown:   i32,
+    follow_range:      f64,
+    has_ranged:        bool,
+    has_explosion:     bool,
+    fuse_ticks:        i32,
+    burns_in_daylight: bool,
+    split_on_death:    bool,
+    xp_drop:           i32,
 }
 
 fn mob_def(k: MobKind) -> MobDef {
     return match k {
-        Cow => MobDef { name: "cow", max_health: 10.0, hostile: false, move_speed: 0.14, attack_dmg: 0.0, follow_range: 0.0 },
-        Pig => MobDef { name: "pig", max_health: 10.0, hostile: false, move_speed: 0.15, attack_dmg: 0.0, follow_range: 0.0 },
-        Sheep => MobDef { name: "sheep", max_health: 8.0, hostile: false, move_speed: 0.14, attack_dmg: 0.0, follow_range: 0.0 },
-        Zombie => MobDef { name: "zombie", max_health: 20.0, hostile: true, move_speed: 0.18, attack_dmg: 3.0, follow_range: 24.0 },
-        Skeleton => MobDef { name: "skeleton", max_health: 20.0, hostile: true, move_speed: 0.19, attack_dmg: 3.0, follow_range: 16.0 },
-        Creeper => MobDef { name: "creeper", max_health: 20.0, hostile: true, move_speed: 0.18, attack_dmg: 12.0, follow_range: 16.0 },
+        Cow => MobDef { name: "minecraft:cow", max_health: 10.0, hostile: false, neutral: false, move_speed: 0.14, attack_dmg: 0.0, attack_cooldown: 20, follow_range: 10.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 2 },
+        Pig => MobDef { name: "minecraft:pig", max_health: 10.0, hostile: false, neutral: false, move_speed: 0.15, attack_dmg: 0.0, attack_cooldown: 20, follow_range: 10.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 2 },
+        Sheep => MobDef { name: "minecraft:sheep", max_health: 8.0, hostile: false, neutral: false, move_speed: 0.14, attack_dmg: 0.0, attack_cooldown: 20, follow_range: 10.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 2 },
+        Chicken => MobDef { name: "minecraft:chicken", max_health: 4.0, hostile: false, neutral: false, move_speed: 0.16, attack_dmg: 0.0, attack_cooldown: 20, follow_range: 10.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 1 },
+        Wolf => MobDef { name: "minecraft:wolf", max_health: 8.0, hostile: false, neutral: true, move_speed: 0.22, attack_dmg: 4.0, attack_cooldown: 20, follow_range: 16.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 2 },
+        Villager => MobDef { name: "minecraft:villager", max_health: 20.0, hostile: false, neutral: false, move_speed: 0.16, attack_dmg: 0.0, attack_cooldown: 20, follow_range: 12.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 0 },
+        IronGolem => MobDef { name: "minecraft:iron_golem", max_health: 100.0, hostile: false, neutral: true, move_speed: 0.16, attack_dmg: 15.0, attack_cooldown: 25, follow_range: 20.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 0 },
+        Horse => MobDef { name: "minecraft:horse", max_health: 22.0, hostile: false, neutral: false, move_speed: 0.24, attack_dmg: 0.0, attack_cooldown: 20, follow_range: 12.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 2 },
+        Bee => MobDef { name: "minecraft:bee", max_health: 10.0, hostile: false, neutral: true, move_speed: 0.22, attack_dmg: 2.0, attack_cooldown: 20, follow_range: 16.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 1 },
+        Zombie => MobDef { name: "minecraft:zombie", max_health: 20.0, hostile: true, neutral: false, move_speed: 0.18, attack_dmg: 3.0, attack_cooldown: 20, follow_range: 35.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: true, split_on_death: false, xp_drop: 5 },
+        Skeleton => MobDef { name: "minecraft:skeleton", max_health: 20.0, hostile: true, neutral: false, move_speed: 0.19, attack_dmg: 3.0, attack_cooldown: 40, follow_range: 16.0, has_ranged: true, has_explosion: false, fuse_ticks: 0, burns_in_daylight: true, split_on_death: false, xp_drop: 5 },
+        Creeper => MobDef { name: "minecraft:creeper", max_health: 20.0, hostile: true, neutral: false, move_speed: 0.18, attack_dmg: 18.0, attack_cooldown: 30, follow_range: 16.0, has_ranged: false, has_explosion: true, fuse_ticks: 30, burns_in_daylight: false, split_on_death: false, xp_drop: 5 },
+        Spider => MobDef { name: "minecraft:spider", max_health: 16.0, hostile: true, neutral: false, move_speed: 0.24, attack_dmg: 2.0, attack_cooldown: 20, follow_range: 16.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 5 },
+        Enderman => MobDef { name: "minecraft:enderman", max_health: 40.0, hostile: false, neutral: true, move_speed: 0.26, attack_dmg: 7.0, attack_cooldown: 20, follow_range: 64.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 5 },
+        Slime => MobDef { name: "minecraft:slime", max_health: 16.0, hostile: true, neutral: false, move_speed: 0.16, attack_dmg: 4.0, attack_cooldown: 20, follow_range: 16.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: true, xp_drop: 4 },
+        Blaze => MobDef { name: "minecraft:blaze", max_health: 20.0, hostile: true, neutral: false, move_speed: 0.20, attack_dmg: 6.0, attack_cooldown: 40, follow_range: 48.0, has_ranged: true, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 10 },
+        Ghast => MobDef { name: "minecraft:ghast", max_health: 10.0, hostile: true, neutral: false, move_speed: 0.14, attack_dmg: 12.0, attack_cooldown: 60, follow_range: 64.0, has_ranged: true, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 5 },
+        Piglin => MobDef { name: "minecraft:piglin", max_health: 16.0, hostile: false, neutral: true, move_speed: 0.22, attack_dmg: 5.0, attack_cooldown: 20, follow_range: 16.0, has_ranged: false, has_explosion: false, fuse_ticks: 0, burns_in_daylight: false, split_on_death: false, xp_drop: 5 },
     };
 }
 
 struct MobEntity {
     entity_id:       i32,
     kind:            MobKind,
+    size:            u8 = 2, // slime size (1, 2, 4)
     x:               f64,
     y:               f64,
     z:               f64,
     yaw:             f32 = 0.0,
     health:          f32,
     alive:           bool = true,
+    provoked:        bool = false,
+    panic_ticks:     i32  = 0,
+    fuse_progress:   i32  = 0,
+    burn_tick:       i32  = 0,
     attack_cooldown: i32  = 0,
     wander_timer:    i32  = 0,
     wander_dx:       f64  = 0.0,
@@ -78,15 +131,62 @@ fn spawn(s: Store&, k: MobKind, x: f64, y: f64, z: f64) -> i32 {
     return id;
 }
 
-fn spawn_by_id(s: Store&, kind_id: u8, x: f64, y: f64, z: f64) -> i32 {
+fn kind_from_id(kind_id: u8) -> MobKind {
     return match kind_id {
-        MOB_COW => spawn(s, MobKind.Cow, x, y, z),
-        MOB_PIG => spawn(s, MobKind.Pig, x, y, z),
-        MOB_SHEEP => spawn(s, MobKind.Sheep, x, y, z),
-        MOB_ZOMBIE => spawn(s, MobKind.Zombie, x, y, z),
-        MOB_SKELETON => spawn(s, MobKind.Skeleton, x, y, z),
-        _ => spawn(s, MobKind.Creeper, x, y, z),
+        0 => MobKind.Cow,
+        1 => MobKind.Pig,
+        2 => MobKind.Sheep,
+        3 => MobKind.Zombie,
+        4 => MobKind.Skeleton,
+        5 => MobKind.Creeper,
+        6 => MobKind.Chicken,
+        7 => MobKind.Wolf,
+        8 => MobKind.Villager,
+        9 => MobKind.IronGolem,
+        10 => MobKind.Horse,
+        11 => MobKind.Bee,
+        12 => MobKind.Spider,
+        13 => MobKind.Enderman,
+        14 => MobKind.Slime,
+        15 => MobKind.Blaze,
+        16 => MobKind.Ghast,
+        _ => MobKind.Piglin,
     };
+}
+
+fn spawn_by_id(s: Store&, kind_id: u8, x: f64, y: f64, z: f64) -> i32 {
+    return spawn(s, kind_from_id(kind_id), x, y, z);
+}
+
+// Apply damage to a mob; triggers panic on passives, retaliation on neutrals, and Slime split on death.
+fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
+    if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return 0; }
+    let def = mob_def(s.mobs[mob_idx].kind);
+    s.mobs[mob_idx].health -= dmg;
+    if !def.hostile && !def.neutral {
+        s.mobs[mob_idx].panic_ticks = 60;
+    } else if def.neutral {
+        s.mobs[mob_idx].provoked = true;
+    }
+    if s.mobs[mob_idx].health <= 0.0 {
+        s.mobs[mob_idx].health = 0.0;
+        s.mobs[mob_idx].alive = false;
+        if def.split_on_death && s.mobs[mob_idx].size > 1 {
+            let child_sz = s.mobs[mob_idx].size / 2;
+            let cx = s.mobs[mob_idx].x;
+            let cy = s.mobs[mob_idx].y;
+            let cz = s.mobs[mob_idx].z;
+            for k in 2 {
+                let cid = spawn(s, MobKind.Slime, cx + (k as f64) * 0.5, cy, cz);
+                let _ = cid;
+                let last = s.mobs.len - 1;
+                s.mobs[last].size = child_sz;
+                s.mobs[last].health = (child_sz as f32) * 4.0;
+            }
+        }
+        return def.xp_drop;
+    }
+    return 0;
 }
 
 fn alive_count(s: Store&) -> i64 {
@@ -98,13 +198,33 @@ fn alive_count(s: Store&) -> i64 {
 }
 
 fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
-    // 1. Update mob AI (chase nearest player for hostiles, wander for passives)
+    let is_day = w.daytime < 12000;
+
     for &m in s.mobs {
         if !m.alive { continue; }
         let def = mob_def(m.kind);
         if m.attack_cooldown > 0 { m.attack_cooldown--; }
+        if m.panic_ticks > 0 { m.panic_ticks--; }
 
-        if def.hostile && w.difficulty > 0 {
+        // Daylight burning for undead mobs (Zombie, Skeleton) when exposed to sky
+        if def.burns_in_daylight && is_day {
+            let sy = world::surface_y(w, floor(m.x) as i32, floor(m.z) as i32);
+            if m.y >= sy {
+                m.burn_tick++;
+                if m.burn_tick >= 20 {
+                    m.burn_tick = 0;
+                    m.health -= 1.0;
+                    if m.health <= 0.0 {
+                        m.health = 0.0;
+                        m.alive = false;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let aggressive = (def.hostile && w.difficulty > 0) || (def.neutral && m.provoked);
+        if aggressive {
             var target_idx: i64 = -1;
             var best_d2 = def.follow_range * def.follow_range;
             for i in pmgr.players.len {
@@ -121,31 +241,47 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
                 let dx = pmgr.players[target_idx].x - m.x;
                 let dz = pmgr.players[target_idx].z - m.z;
                 let dist = sqrt(dx * dx + dz * dz);
-                if dist > 1.4 {
+
+                if def.has_explosion {
+                    if dist <= 3.0 {
+                        m.fuse_progress++;
+                        if m.fuse_progress >= def.fuse_ticks {
+                            let _ = player::apply_damage(pmgr.players[target_idx], def.attack_dmg, false, false);
+                            m.alive = false;
+                        }
+                        continue;
+                    } else if m.fuse_progress > 0 {
+                        m.fuse_progress--;
+                    }
+                }
+
+                let attack_reach = if def.has_ranged { 10.0 } else { 1.8 };
+                if dist > attack_reach {
                     m.x += (dx / dist) * def.move_speed;
                     m.z += (dz / dist) * def.move_speed;
                     m.y = world::surface_y(w, floor(m.x) as i32, floor(m.z) as i32) + 1.0;
                 } else if m.attack_cooldown == 0 {
-                    player::apply_damage(pmgr.players[target_idx], def.attack_dmg, false, false);
-                    m.attack_cooldown = 20;
+                    let _ = player::apply_damage(pmgr.players[target_idx], def.attack_dmg, false, false);
+                    m.attack_cooldown = def.attack_cooldown;
                 }
                 continue;
             }
         }
 
-        // Passive wander
+        // Passive wander (2x speed when panicking)
+        let spd_mult = if m.panic_ticks > 0 { 2.0 } else { 0.5 };
         m.wander_timer--;
         if m.wander_timer <= 0 {
-            m.wander_timer = 40 + (r.rand_int(60) as i32);
+            m.wander_timer = if m.panic_ticks > 0 { 15 } else { 40 + (r.rand_int(60) as i32) };
             let angle = (r.rand_int(360) as f64) * 3.141592653589793 / 180.0;
-            m.wander_dx = cos(angle) * def.move_speed * 0.5;
-            m.wander_dz = sin(angle) * def.move_speed * 0.5;
+            m.wander_dx = cos(angle) * def.move_speed * spd_mult;
+            m.wander_dz = sin(angle) * def.move_speed * spd_mult;
         }
         m.x += m.wander_dx;
         m.z += m.wander_dz;
     }
 
-    // 2. Spatial hash grid entity-to-entity collision pushing
+    // Spatial hash grid entity-to-entity collision pushing
     var bodies: spatial::Body[>..] = [];
     for m in s.mobs {
         if m.alive {

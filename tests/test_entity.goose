@@ -88,4 +88,23 @@ fn test_spatial_grid_and_mobs() {
     for _ in 5 { mob::tick_all(mstore, w, pmgr, r); }
     // Zombie should move toward player at x=5.0
     assert(mstore.mobs[0].x > start_x);
+
+    // Passive panic on damage
+    let _ = mob::damage_mob(mstore, 1, 2.0);
+    assert(mstore.mobs[1].panic_ticks == 60);
+
+    // Neutral Wolf provokes when hit; Slime splits into 2 children on death
+    let _ = mob::spawn_by_id(mstore, mob::MOB_WOLF, 20.0, -60.0, 20.0);
+    let _ = mob::damage_mob(mstore, 2, 1.0);
+    assert(mstore.mobs[2].provoked);
+
+    let _ = mob::spawn_by_id(mstore, mob::MOB_SLIME, 30.0, -60.0, 30.0);
+    let before = mob::alive_count(mstore);
+    let xp = mob::damage_mob(mstore, 3, 50.0);
+    assert(xp == 4 && mob::alive_count(mstore) == before + 1); // 1 died, 2 smaller slimes spawned
+
+    // Daylight burning for undead (daytime=1000 < 12000)
+    let zhp = mstore.mobs[0].health;
+    for _ in 20 { mob::tick_all(mstore, w, pmgr, r); }
+    assert(mstore.mobs[0].health < zhp);
 }
