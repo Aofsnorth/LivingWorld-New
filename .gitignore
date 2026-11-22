@@ -1,0 +1,34 @@
+# Compiled binaries & build outputs
+livingworld
+livingworld.exe
+*.exe
+*.out
+*.o
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.dll
+*.so
+*.dylib
+build/
+dist/
+
+# Generated C files from goose -o
+*.gen.c
+livingworld.c
+run_tests.c
+
+# Runtime world saves & logs
+worlds/
+*.log
+*.prof
+permissions.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

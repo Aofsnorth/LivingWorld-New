@@ -1,0 +1,72 @@
+serverName: LivingWorld Server
+motd: LivingWorld Server
+pluginsDir: ""
+
+# Default gamemode assigned to brand-new players on first join. 0=survival,
+# 1=creative, 2=adventure, 3=spectator. Returning players keep whatever
+# gamemode they had last (this field only affects first-time joins), and
+# the operator can always override per-player via /gamemode.
+defaultGamemode: 0
+
+# Operators / admins. The first listed name is automatically granted op on
+# the very first start (bootstrapping) and is also written to config/ops.txt
+# so /op and /deop have a starting set to work with. Add your own username
+# here on a fresh install, or run "/op <name>" in-game to persist via ops.txt
+# (which is the file /op and /deop actually write to; this yml field is
+# mirrored into ops.txt at startup so the two never drift).
+ops:
+  - Aofsnorth
+
+world:
+  type: overworld # superflat | overworld
+  seed: # leave blank or 0 to generate a random seed on first world creation
+  spawn:
+    x: 0
+    y: 4 # overworld: auto-snapped to the terrain surface on startup
+    z: 0
+    yaw: 0
+    pitch: 0
+  persistence: true # save edited chunks to disk
+  directory: worlds # base folder; default dimension saves under <directory>/dimensions
+  autosaveSeconds: 300 # periodic autosave; 0 = save on shutdown only
+  difficulty: peaceful # peaceful | easy | normal | hard
+  spawnMobs: true # enable/disable natural mob spawning (true = mobs spawn, false = no new mobs)
+  dayNightCycle: true # advance the sun/moon (false = fixed time)
+  alwaysDay: true # keep time locked to daytime (true = always day)
+  weatherCycle: true # automatic clear->rain->thunder director (vanilla doWeatherCycle)
+  locatorBar: true # show player position indicator on the XP/locator bar (Java & Bedrock)
+  # Per-phase duration ranges, in seconds. Each phase rolls an integer in
+  # [min, max] then runs that long before transitioning. Set min==max to pin
+  # the phase to a fixed duration; 0 falls back to the vanilla default for
+  # that range. Defaults below match vanilla-ish:
+  #   clear   5-15 min, rain 10-20 min, thunder 3-10 min
+  weatherDurations:
+    clearMinSeconds: 600
+    clearMaxSeconds: 1800
+    rainMinSeconds: 180
+    rainMaxSeconds: 420
+    thunderMinSeconds: 120
+    thunderMaxSeconds: 300
+
+java:
+  bind: 0.0.0.0
+  port: 25565
+  onlineMode: false
+  maxPlayers: 2
+  viewDistance: 10
+  simulationDistance: 10
+  mineSkinAPIKey: ""
+  # Offline-mode skin source (client doesn't send a skin when cracked):
+  #   auto   = try everything automatically: Ely.by then Mojang (recommended)
+  #   mojang = premium account with that name only (may be someone else!)
+  #   ely    = Ely.by / LegacyLauncher / TLauncher cracked skins only
+  #   none   = don't set a skin (let the launcher's own skin show)
+  skinSource: auto
+  bedrockHDSkins: true
+
+bedrock:
+  bind: 0.0.0.0
+  port: 19132
+  authDisabled: true
+  maxPlayers: 2
+  viewDistance: 8

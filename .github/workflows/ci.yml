@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Goose v2026.4 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl -sSL https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-linux-x64.tar.gz -o goose.tar.gz
+          mkdir -p "$HOME/.local/goose"
+          tar -xzf goose.tar.gz -C "$HOME/.local/goose"
+          echo "$HOME/.local/goose/goose-v2026.4-linux-x64" >> "$GITHUB_PATH"
+
+      - name: Install Goose v2026.4 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-windows-x64.zip" -OutFile "goose.zip"
+          Expand-Archive -Path "goose.zip" -DestinationPath "$env:USERPROFILE\.local\goose" -Force
+          "$env:USERPROFILE\.local\goose\goose-v2026.4-windows-x64" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify Goose toolchain
+        run: |
+          goose version
+          goose toolchain
+
+      - name: Format check
+        run: goose format --check src tests livingworld.goose
+
+      - name: Typecheck
+        run: goose check livingworld.goose
+
+      - name: Run test suite
+        run: goose run tests/run_tests.goose
+
+      - name: Build native executable
+        run: goose build -o livingworld livingworld.goose
+
+      - name: Smoke test --version
+        run: ./livingworld --version
