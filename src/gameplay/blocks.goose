@@ -4,34 +4,48 @@ namespace blocks;
 import std;
 
 // Canonical block state IDs (aligned with vanilla Java global state palette).
-const AIR:            u16 = 0;
-const STONE:          u16 = 1;
-const GRANITE:        u16 = 2;
-const DIORITE:        u16 = 4;
-const ANDESITE:       u16 = 6;
-const GRASS_BLOCK:    u16 = 9;
-const DIRT:           u16 = 10;
-const COBBLESTONE:    u16 = 14;
-const OAK_PLANKS:     u16 = 15;
-const BEDROCK:        u16 = 79;
-const WATER:          u16 = 80;
-const LAVA:           u16 = 96;
-const SAND:           u16 = 112;
-const GRAVEL:         u16 = 114;
-const GOLD_ORE:       u16 = 115;
-const IRON_ORE:       u16 = 117;
-const COAL_ORE:       u16 = 119;
-const OAK_LOG:        u16 = 123;
-const OAK_LEAVES:     u16 = 240;
-const GLASS:          u16 = 420;
-const TORCH:          u16 = 1600;
-const CHEST:          u16 = 2200;
-const CRAFTING_TABLE: u16 = 3800;
-const DIAMOND_ORE:    u16 = 3700;
-const OBSIDIAN:       u16 = 1580;
-const GLOWSTONE:      u16 = 4500;
-const SNOW_BLOCK:     u16 = 4300;
-const DEEPSLATE:      u16 = 20000;
+const AIR:               u16 = 0;
+const STONE:             u16 = 1;
+const GRANITE:           u16 = 2;
+const DIORITE:           u16 = 4;
+const ANDESITE:          u16 = 6;
+const GRASS_BLOCK:       u16 = 9;
+const DIRT:              u16 = 10;
+const COBBLESTONE:       u16 = 14;
+const OAK_PLANKS:        u16 = 15;
+const BEDROCK:           u16 = 79;
+const WATER:             u16 = 80;
+const LAVA:              u16 = 96;
+const SAND:              u16 = 112;
+const GRAVEL:            u16 = 114;
+const GOLD_ORE:          u16 = 115;
+const IRON_ORE:          u16 = 117;
+const COAL_ORE:          u16 = 119;
+const OAK_LOG:           u16 = 123;
+const OAK_LEAVES:        u16 = 240;
+const GLASS:             u16 = 420;
+const TORCH:             u16 = 1600;
+const CHEST:             u16 = 2200;
+const CRAFTING_TABLE:    u16 = 3800;
+const DIAMOND_ORE:       u16 = 3700;
+const OBSIDIAN:          u16 = 1580;
+const GLOWSTONE:         u16 = 4500;
+const SNOW_BLOCK:        u16 = 4300;
+const DEEPSLATE:         u16 = 20000;
+const NETHERRACK:        u16 = 4400;
+const SOUL_SAND:         u16 = 4401;
+const END_STONE:         u16 = 6100;
+const ICE:               u16 = 4250;
+const FARMLAND:          u16 = 3900;
+const WHEAT:             u16 = 3910;
+const SUGAR_CANE:        u16 = 4350;
+const CACTUS:            u16 = 4340;
+const REDSTONE_WIRE:     u16 = 2300;
+const REDSTONE_TORCH:    u16 = 4150;
+const REDSTONE_LAMP:     u16 = 6200;
+const REDSTONE_LAMP_LIT: u16 = 6201;
+const TNT:               u16 = 1550;
+const SHORT_GRASS:       u16 = 1500;
 
 enum ToolKind {
     None,
@@ -86,6 +100,20 @@ fn props(id: u16) -> BlockProps {
         GLOWSTONE => BlockProps { id: GLOWSTONE, name: "minecraft:glowstone", hardness: 0.3, resistance: 0.3, light_emission: 15, light_opacity: 0, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
         SNOW_BLOCK => BlockProps { id: SNOW_BLOCK, name: "minecraft:snow_block", hardness: 0.2, resistance: 0.2, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Shovel, min_tool_tier: 1 },
         DEEPSLATE => BlockProps { id: DEEPSLATE, name: "minecraft:deepslate", hardness: 3.0, resistance: 6.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
+        NETHERRACK => BlockProps { id: NETHERRACK, name: "minecraft:netherrack", hardness: 0.4, resistance: 0.4, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
+        SOUL_SAND => BlockProps { id: SOUL_SAND, name: "minecraft:soul_sand", hardness: 0.5, resistance: 0.5, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Shovel, min_tool_tier: 0 },
+        END_STONE => BlockProps { id: END_STONE, name: "minecraft:end_stone", hardness: 3.0, resistance: 9.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
+        ICE => BlockProps { id: ICE, name: "minecraft:ice", hardness: 0.5, resistance: 0.5, light_emission: 0, light_opacity: 1, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 0 },
+        FARMLAND => BlockProps { id: FARMLAND, name: "minecraft:farmland", hardness: 0.6, resistance: 0.6, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Shovel, min_tool_tier: 0 },
+        WHEAT => BlockProps { id: WHEAT, name: "minecraft:wheat", hardness: 0.0, resistance: 0.0, light_emission: 0, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
+        SUGAR_CANE => BlockProps { id: SUGAR_CANE, name: "minecraft:sugar_cane", hardness: 0.0, resistance: 0.0, light_emission: 0, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
+        CACTUS => BlockProps { id: CACTUS, name: "minecraft:cactus", hardness: 0.4, resistance: 0.4, light_emission: 0, light_opacity: 0, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
+        REDSTONE_WIRE => BlockProps { id: REDSTONE_WIRE, name: "minecraft:redstone_wire", hardness: 0.0, resistance: 0.0, light_emission: 0, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
+        REDSTONE_TORCH => BlockProps { id: REDSTONE_TORCH, name: "minecraft:redstone_torch", hardness: 0.0, resistance: 0.0, light_emission: 7, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
+        REDSTONE_LAMP => BlockProps { id: REDSTONE_LAMP, name: "minecraft:redstone_lamp", hardness: 0.3, resistance: 0.3, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
+        REDSTONE_LAMP_LIT => BlockProps { id: REDSTONE_LAMP_LIT, name: "minecraft:redstone_lamp", hardness: 0.3, resistance: 0.3, light_emission: 15, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
+        TNT => BlockProps { id: TNT, name: "minecraft:tnt", hardness: 0.0, resistance: 0.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
+        SHORT_GRASS => BlockProps { id: SHORT_GRASS, name: "minecraft:short_grass", hardness: 0.0, resistance: 0.0, light_emission: 0, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
         _ => BlockProps { id: id, name: "minecraft:stone", hardness: 1.5, resistance: 6.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 0 },
     };
 }

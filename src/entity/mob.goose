@@ -7,6 +7,13 @@ import world.world;
 import entity.player;
 import entity.spatial;
 
+const MOB_COW:      u8 = 0;
+const MOB_PIG:      u8 = 1;
+const MOB_SHEEP:    u8 = 2;
+const MOB_ZOMBIE:   u8 = 3;
+const MOB_SKELETON: u8 = 4;
+const MOB_CREEPER:  u8 = 5;
+
 enum MobKind {
     Cow,
     Pig,
@@ -69,6 +76,17 @@ fn spawn(s: Store&, k: MobKind, x: f64, y: f64, z: f64) -> i32 {
         health:    def.max_health,
     });
     return id;
+}
+
+fn spawn_by_id(s: Store&, kind_id: u8, x: f64, y: f64, z: f64) -> i32 {
+    return match kind_id {
+        MOB_COW => spawn(s, MobKind.Cow, x, y, z),
+        MOB_PIG => spawn(s, MobKind.Pig, x, y, z),
+        MOB_SHEEP => spawn(s, MobKind.Sheep, x, y, z),
+        MOB_ZOMBIE => spawn(s, MobKind.Zombie, x, y, z),
+        MOB_SKELETON => spawn(s, MobKind.Skeleton, x, y, z),
+        _ => spawn(s, MobKind.Creeper, x, y, z),
+    };
 }
 
 fn alive_count(s: Store&) -> i64 {

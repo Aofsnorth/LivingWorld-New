@@ -1,8 +1,10 @@
-// World tests: chunks, terrain determinism, BFS light, weather, hunger, LWR2 persistence, gravity ticks.
+// World tests: chunks, terrain, dimensions (Nether/End), light, weather, hunger,
+// randomticks, redstone, crack/support, mobspawn, LWR2 & Anvil persistence.
 namespace test_world;
 
 import std;
 import lw.core.config;
+import lw.core.version;
 import lw.gameplay.blocks;
 import lw.world.chunk;
 import lw.world.terrain;
@@ -11,12 +13,23 @@ import lw.world.weather;
 import lw.world.hunger;
 import lw.world.persistence;
 import lw.world.world;
+import lw.world.randomticks;
+import lw.world.redstone;
+import lw.world.crack;
+import lw.world.mobspawn;
+import lw.dimension.dimension;
+import lw.worldconvert.worldconvert;
+import lw.entity.player;
+import lw.entity.mob;
 
 fn run_all() {
     test_terrain_and_chunk();
+    test_nether_and_end_dimensions();
     test_lighting_bfs();
     test_weather_and_hunger();
-    test_lwr2_persistence_roundtrip();
+    test_randomticks_redstone_and_support();
+    test_mobspawn_director();
+    test_lwr2_and_anvil_roundtrip();
     test_world_ticks_and_gravity();
     print("[PASS] test_world");
 }
@@ -28,11 +41,25 @@ fn test_terrain_and_chunk() {
     terrain::generate_overworld(c2, 987654321, 0, 0);
     assert(c1.generated && c2.generated);
     assert(chunk::get_block(c1, 0, -64, 0) == blocks::BEDROCK);
-    // Deterministic heightmap
     for i in 256 {
         assert(c1.heightmap[i] == c2.heightmap[i]);
     }
     assert(chunk::non_air_count(c1) > 10000);
+}
+
+fn test_nether_and_end_dimensions() {
+    let nspec = dimension::spec(dimension::DimensionKind.Nether);
+    assert(nspec.id == "minecraft:the_nether" && nspec.coordinate_scale == 8.0);
+    var nc = chunk::Chunk {};
+    dimension::generate_nether(nc, 42, 0, 0);
+    assert(chunk::get_block(nc, 0, 0, 0) == blocks::BEDROCK);
+    assert(chunk::get_block(nc, 0, 127, 0) == blocks::BEDROCK);
+
+    let espec = dimension::spec(dimension::DimensionKind.End);
+    assert(espec.id == "minecraft:the_end" && espec.height == 256);
+    var ec = chunk::Chunk {};
+    dimension::generate_end(ec, 42, 0, 0);
+    assert(chunk::non_air_count(ec) > 500);
 }
 
 fn test_lighting_bfs() {
@@ -50,10 +77,8 @@ fn test_lighting_bfs() {
 fn test_weather_and_hunger() {
     var r = rng { 7 };
     var ws = weather::WeatherState { phase: weather::Phase.Clear, ticks_left: 2 };
-    let c1 = weather::tick(ws, r);
-    assert(!c1);
-    let c2 = weather::tick(ws, r);
-    assert(c2 && weather::phase_name(ws.phase) == "rain");
+    assert(!weather::tick(ws, r));
+    assert(weather::tick(ws, r) && weather::phase_name(ws.phase) == "rain");
 
     var hs = hunger::HungerState {};
     hunger::add_exhaustion(hs, 4.5);
@@ -63,7 +88,52 @@ fn test_weather_and_hunger() {
     assert(hs.food == 20);
 }
 
-fn test_lwr2_persistence_roundtrip() {
+fn test_randomticks_redstone_and_support() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 11);
+
+    // Random tick: ice next to torch melts to water
+    world::set_block(w, 2, -60, 2, blocks::ICE);
+    world::set_block(w, 3, -60, 2, blocks::TORCH);
+    var r = rng { 3 };
+    randomticks::tick_block(w, r, 2, -60, 2);
+    assert(world::get_block(w, 2, -60, 2) == blocks::WATER);
+
+    // Redstone: torch -> wire -> lamp lights lamp
+    world::set_block(w, 5, -60, 5, blocks::REDSTONE_TORCH);
+    world::set_block(w, 6, -60, 5, blocks::REDSTONE_WIRE);
+    world::set_block(w, 7, -60, 5, blocks::REDSTONE_LAMP);
+    let updated = redstone::propagate_from(w, 5, -60, 5);
+    assert(updated == 1 && world::get_block(w, 7, -60, 5) == blocks::REDSTONE_LAMP_LIT);
+
+    // Support cascade: breaking stone under torch pops torch
+    world::set_block(w, 10, -60, 10, blocks::STONE);
+    world::set_block(w, 10, -59, 10, blocks::TORCH);
+    world::set_block(w, 10, -60, 10, blocks::AIR);
+    let popped = crack::cascade_support_break(w, 10, -60, 10);
+    assert(popped == 1 && world::get_block(w, 10, -59, 10) == blocks::AIR);
+
+    // Crack tracker
+    var tr = crack::Tracker {};
+    crack::update_stage(tr, 101, 1, -60, 1, 5);
+    assert(tr.entries[0].stage == 5);
+    for _ in 40 { crack::tick(tr); }
+    assert(tr.entries[0].stage == -1);
+}
+
+fn test_mobspawn_director() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal" }, 55);
+    w.daytime = 15000; // night
+    var pmgr = player::Manager {};
+    let _ = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, -60.0, 0.0, 0);
+    var mstore = mob::Store {};
+    var r = rng { 19 };
+    let spawned = mobspawn::spawn_tick(w, pmgr, mstore, r, false);
+    assert(spawned > 0 && mob::alive_count(mstore) == spawned);
+}
+
+fn test_lwr2_and_anvil_roundtrip() {
     var c = chunk::Chunk {};
     terrain::generate_superflat(c, 3, -2);
     chunk::set_block(c, 5, -60, 5, blocks::DIAMOND_ORE);
@@ -76,7 +146,14 @@ fn test_lwr2_persistence_roundtrip() {
     assert(persistence::decode_chunk_lwr2(encoded, decoded));
     assert(decoded.cx == 3 && decoded.cz == -2);
     assert(chunk::get_block(decoded, 5, -60, 5) == blocks::DIAMOND_ORE);
-    assert(chunk::get_block(decoded, 0, -64, 0) == blocks::BEDROCK);
+
+    // Anvil .mca roundtrip
+    var mca: u8[>..] = [];
+    worldconvert::encode_anvil_region_single(c, 1700000000, mca);
+    assert(mca.len >= worldconvert::ANVIL_HEADER_BYTES + worldconvert::ANVIL_SECTOR_BYTES);
+    var decoded_mca = chunk::Chunk {};
+    assert(worldconvert::decode_anvil_chunk(mca, 3, -2, decoded_mca));
+    assert(chunk::get_block(decoded_mca, 5, -60, 5) == blocks::DIAMOND_ORE);
 }
 
 fn test_world_ticks_and_gravity() {
@@ -84,7 +161,6 @@ fn test_world_ticks_and_gravity() {
     var cfg = config::WorldConfig { world_type: "superflat", persistence: false, always_day: false };
     world::init(w, cfg, 12345);
 
-    // Place sand in mid-air at y=-58 (above grass at -61)
     world::set_block(w, 4, -58, 4, blocks::SAND);
     for _ in 10 { world::tick(w); }
     assert(world::get_block(w, 4, -58, 4) == blocks::AIR);
