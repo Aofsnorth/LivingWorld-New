@@ -28,7 +28,7 @@ fn load_player(dir: const u8[:], p: player::Player&) -> bool {
     p.y = persistence::extract_json_i64(raw, "y", p.y as i64);
     p.z = persistence::extract_json_i64(raw, "z", p.z as i64);
     p.gamemode = persistence::extract_json_i64(raw, "gamemode", p.gamemode) as i32;
-    p.health = persistence::extract_json_i64(raw, "health", p.health as i64) as f32;
+    p.health = persistence::extract_json_i64(raw, "health", p.health as i64);
     p.hunger_state.food = persistence::extract_json_i64(raw, "food", p.hunger_state.food) as i32;
     let total_xp = persistence::extract_json_i64(raw, "total_xp", p.xp_state.total_xp) as i32;
     p.xp_state = experience::state_from_total_xp(total_xp);

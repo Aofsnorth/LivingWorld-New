@@ -88,7 +88,7 @@ fn explode(w: world::World&, pmgr: player::Manager&, cx: f64, cy: f64, cz: f64, 
             var dx = -rad;
             while dx <= rad {
                 let d2 = (dx * dx + dy * dy + dz * dz) as f64;
-                if d2 <= (power as f64) * (power as f64) {
+                if d2 <= (power as f64) * power {
                     let tx = bx0 + dx;
                     let ty = by0 + dy;
                     let tz = bz0 + dz;
@@ -118,7 +118,7 @@ fn explode(w: world::World&, pmgr: player::Manager&, cx: f64, cy: f64, cz: f64, 
         let dist = sqrt(dx * dx + dy2 * dy2 + dz * dz);
         if dist < dmg_rad {
             let impact = 1.0 - (dist / dmg_rad);
-            let raw = (impact * impact + impact) * 7.0 * (power as f64) + 1.0;
+            let raw = (impact * impact + impact) * 7.0 * power + 1.0;
             let _ = player::apply_damage(p, raw, false, false);
         }
     }
