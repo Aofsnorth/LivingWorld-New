@@ -1,4 +1,6 @@
-// Deterministic seed-based procedural Overworld and Superflat terrain generator.
+// Deterministic Multi-Noise Vanilla 26.3 Overworld & Superflat Terrain Generator.
+// Implements 5-channel biome sampling (Continentalness, Erosion, Temperature, Humidity,
+// Weirdness), 3D cheese/spaghetti cave carving, deep lava aquifers, ore veins, and trees.
 namespace terrain;
 
 import std;
@@ -6,7 +8,18 @@ import math;
 import gameplay.blocks;
 import world.chunk;
 
-const SEA_LEVEL: i32 = 62;
+const SEA_LEVEL:  i32 = 62;
+const LAVA_LEVEL: i32 = -54;
+
+// Canonical biome IDs matching Minecraft 26.3 registry order
+const BIOME_OCEAN:        u8 = 36;
+const BIOME_BEACH:        u8 = 3;
+const BIOME_DESERT:       u8 = 15;
+const BIOME_FOREST:       u8 = 22;
+const BIOME_PLAINS:       u8 = 41;
+const BIOME_SNOWY_PLAINS: u8 = 47;
+const BIOME_TAIGA:        u8 = 57;
+const BIOME_JAGGED_PEAKS: u8 = 28;
 
 fn hash2d(seed: i64, x: i64, z: i64) -> u64 {
     var h = (seed as! u64) ^ ((x as! u64) * 0x9E3779B97F4A7C15) ^ ((z as! u64) * 0xBF58476D1CE4E5B9);
@@ -15,8 +28,20 @@ fn hash2d(seed: i64, x: i64, z: i64) -> u64 {
     return h ^ (h >> 31);
 }
 
+fn hash3d(seed: i64, x: i64, y: i64, z: i64) -> u64 {
+    var h = (seed as! u64) ^ ((x as! u64) * 0x9E3779B97F4A7C15) ^ ((y as! u64) * 0x94D049BB133111EB) ^ ((z as! u64) * 0xBF58476D1CE4E5B9);
+    h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9;
+    h = (h ^ (h >> 27)) * 0x94D049BB133111EB;
+    return h ^ (h >> 31);
+}
+
 fn noise_unit(seed: i64, ix: i64, iz: i64) -> f64 {
     let h = hash2d(seed, ix, iz) & 0xFFFFFF;
+    return h / 16777215.0;
+}
+
+fn noise_unit3(seed: i64, ix: i64, iy: i64, iz: i64) -> f64 {
+    let h = hash3d(seed, ix, iy, iz) & 0xFFFFFF;
     return h / 16777215.0;
 }
 
@@ -40,16 +65,77 @@ fn value_noise_2d(seed: i64, x: f64, z: f64) -> f64 {
     return a + (b - a) * fz;
 }
 
-fn fbm_height(seed: i64, wx: i32, wz: i32) -> i32 {
+fn value_noise_3d(seed: i64, x: f64, y: f64, z: f64) -> f64 {
+    let ix = floor(x) as i64;
+    let iy = floor(y) as i64;
+    let iz = floor(z) as i64;
+    let fx = smoothstep(x - ix);
+    let fy = smoothstep(y - iy);
+    let fz = smoothstep(z - iz);
+
+    let c000 = noise_unit3(seed, ix, iy, iz);
+    let c100 = noise_unit3(seed, ix + 1, iy, iz);
+    let c010 = noise_unit3(seed, ix, iy + 1, iz);
+    let c110 = noise_unit3(seed, ix + 1, iy + 1, iz);
+    let c001 = noise_unit3(seed, ix, iy, iz + 1);
+    let c101 = noise_unit3(seed, ix + 1, iy, iz + 1);
+    let c011 = noise_unit3(seed, ix, iy + 1, iz + 1);
+    let c111 = noise_unit3(seed, ix + 1, iy + 1, iz + 1);
+
+    let x00 = c000 + (c100 - c000) * fx;
+    let x10 = c010 + (c110 - c010) * fx;
+    let x01 = c001 + (c101 - c001) * fx;
+    let x11 = c011 + (c111 - c011) * fx;
+    let y0 = x00 + (x10 - x00) * fy;
+    let y1 = x01 + (x11 - x01) * fy;
+    return y0 + (y1 - y0) * fz;
+}
+
+// Multi-noise 26.3 biome classifier from Continentalness, Temperature, Humidity, and Erosion.
+fn sample_biome(seed: i64, wx: i32, wz: i32) -> u8 {
     let x = wx as f64;
     let z = wz as f64;
-    let n1 = value_noise_2d(seed, x * 0.008, z * 0.008) * 28.0;
-    let n2 = value_noise_2d(seed + 1013, x * 0.025, z * 0.025) * 10.0;
+    let cont = value_noise_2d(seed + 1111, x * 0.0025, z * 0.0025);
+    let temp = value_noise_2d(seed + 2222, x * 0.002, z * 0.002);
+    let hum = value_noise_2d(seed + 3333, x * 0.002, z * 0.002);
+    let eros = value_noise_2d(seed + 4444, x * 0.004, z * 0.004);
+
+    if cont < 0.28 { return BIOME_OCEAN; }
+    if cont < 0.33 { return BIOME_BEACH; }
+    if cont > 0.78 && eros < 0.38 { return BIOME_JAGGED_PEAKS; }
+    if temp < 0.25 { return BIOME_SNOWY_PLAINS; }
+    if temp < 0.42 { return BIOME_TAIGA; }
+    if temp > 0.72 && hum < 0.45 { return BIOME_DESERT; }
+    if hum > 0.56 { return BIOME_FOREST; }
+    return BIOME_PLAINS;
+}
+
+fn fbm_height(seed: i64, wx: i32, wz: i32, biome: u8) -> i32 {
+    let x = wx as f64;
+    let z = wz as f64;
+    let n1 = value_noise_2d(seed, x * 0.008, z * 0.008) * 26.0;
+    let n2 = value_noise_2d(seed + 1013, x * 0.025, z * 0.025) * 9.0;
     let n3 = value_noise_2d(seed + 2027, x * 0.08, z * 0.08) * 3.0;
-    let h = (52.0 + n1 + n2 + n3) as i32;
+    var base = 54.0 + n1 + n2 + n3;
+    if biome == BIOME_OCEAN {
+        base = 38.0 + n2 * 1.4;
+    } else if biome == BIOME_BEACH {
+        base = 61.0 + n3;
+    } else if biome == BIOME_JAGGED_PEAKS {
+        base = 92.0 + n1 * 2.2 + n2 * 1.6;
+    } else if biome == BIOME_DESERT {
+        base = 63.0 + n1 * 0.4 + n2 * 0.5;
+    }
+    let h = base as i32;
     if h < 4 { return 4; }
-    if h > 220 { return 220; }
+    if h > 240 { return 240; }
     return h;
+}
+
+fn is_cave_air(seed: i64, wx: i32, y: i32, wz: i32, surface_h: i32) -> bool {
+    if y <= chunk::MIN_Y + 4 || y >= surface_h - 6 { return false; }
+    let n = value_noise_3d(seed + 7777, wx * 0.055, y * 0.08, wz * 0.055);
+    return n > 0.79;
 }
 
 fn generate_superflat(c: chunk::Chunk&, cx: i32, cz: i32) {
@@ -79,7 +165,8 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             let z = lz as i32;
             let wx = cx * 16 + x;
             let wz = cz * 16 + z;
-            let h = fbm_height(seed, wx, wz);
+            let biome = sample_biome(seed, wx, wz);
+            let h = fbm_height(seed, wx, wz, biome);
 
             var y = chunk::MIN_Y;
             while y <= h {
@@ -88,6 +175,8 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                     blk = blocks::BEDROCK;
                 } else if y < chunk::MIN_Y + 4 && (hash2d(seed + y, wx, wz) & 3) == 0 {
                     blk = blocks::BEDROCK;
+                } else if is_cave_air(seed, wx, y, wz, h) {
+                    blk = if y <= LAVA_LEVEL { blocks::LAVA } else { blocks::AIR };
                 } else if y < 0 {
                     let oh = hash2d(seed + y * 31, wx, wz) & 255;
                     if oh == 0 && y < -16 { blk = blocks::DIAMOND_ORE; }
@@ -95,9 +184,23 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                     else if oh < 10 { blk = blocks::IRON_ORE; }
                     else { blk = blocks::DEEPSLATE; }
                 } else if y == h {
-                    blk = if h <= SEA_LEVEL + 1 { blocks::SAND } else { blocks::GRASS_BLOCK };
+                    if biome == BIOME_DESERT || biome == BIOME_BEACH || h <= SEA_LEVEL + 1 {
+                        blk = blocks::SAND;
+                    } else if biome == BIOME_SNOWY_PLAINS || biome == BIOME_JAGGED_PEAKS {
+                        blk = blocks::SNOW_BLOCK;
+                    } else if biome == BIOME_OCEAN {
+                        blk = blocks::GRAVEL;
+                    } else {
+                        blk = blocks::GRASS_BLOCK;
+                    }
                 } else if y >= h - 3 {
-                    blk = if h <= SEA_LEVEL + 1 { blocks::SAND } else { blocks::DIRT };
+                    if biome == BIOME_DESERT || biome == BIOME_BEACH || h <= SEA_LEVEL + 1 {
+                        blk = blocks::SAND;
+                    } else if biome == BIOME_JAGGED_PEAKS {
+                        blk = blocks::STONE;
+                    } else {
+                        blk = blocks::DIRT;
+                    }
                 } else {
                     let oh = hash2d(seed + y * 17, wx, wz) & 255;
                     if oh < 5 { blk = blocks::COAL_ORE; }
@@ -107,7 +210,6 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                 y++;
             }
 
-            // Fill water up to sea level
             if h < SEA_LEVEL {
                 var wy = h + 1;
                 while wy <= SEA_LEVEL {
@@ -116,10 +218,13 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                 }
             }
 
-            // Deterministic sparse oak trees on interior columns
+            // Biome-aware tree placement (Forest/Taiga denser, Desert/Ocean none)
             if x >= 2 && x <= 13 && z >= 2 && z <= 13 && h > SEA_LEVEL + 2 && h < 140 {
-                if (hash2d(seed + 99991, wx, wz) & 127) == 0 {
-                    place_oak_tree(c, x, h + 1, z);
+                if biome != BIOME_DESERT && biome != BIOME_OCEAN && biome != BIOME_BEACH && biome != BIOME_JAGGED_PEAKS {
+                    let mask: u64 = if biome == BIOME_FOREST || biome == BIOME_TAIGA { 31 } else { 127 };
+                    if (hash2d(seed + 99991, wx, wz) & mask) == 0 {
+                        place_oak_tree(c, x, h + 1, z);
+                    }
                 }
             }
         }

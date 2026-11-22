@@ -177,11 +177,11 @@ fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
             let cy = s.mobs[mob_idx].y;
             let cz = s.mobs[mob_idx].z;
             for k in 2 {
-                let cid = spawn(s, MobKind.Slime, cx + (k as f64) * 0.5, cy, cz);
+                let cid = spawn(s, MobKind.Slime, cx + k * 0.5, cy, cz);
                 let _ = cid;
                 let last = s.mobs.len - 1;
                 s.mobs[last].size = child_sz;
-                s.mobs[last].health = (child_sz as f32) * 4.0;
+                s.mobs[last].health = child_sz * 4.0;
             }
         }
         return def.xp_drop;
