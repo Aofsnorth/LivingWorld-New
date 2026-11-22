@@ -125,8 +125,23 @@ fn tick_once(
     }
     drops::tick(drop_store);
     rt.ticks_executed++;
+    if (rt.ticks_executed % 2) == 0 {
+        crossplay::sync_player_positions(java_srv, rt.bedrock_srv, players);
+    }
     if (rt.ticks_executed % 20) == 0 {
         crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
+    }
+
+    // Poll interactive console stdin commands without blocking the 20 Hz loop
+    var cmd_line: u8[>..] = [];
+    if net::stdin_readline(cmd_line) {
+        let res = command::dispatch("console", true, cmd_line, w, players, perms);
+        if res.output.len > 0 {
+            logging::info("console", res.output);
+        }
+        if res.request_stop {
+            net::request_stop();
+        }
     }
 
     let autosave_ticks = (rt.cfg.world.autosave_seconds as i64) * 20;

@@ -24,3 +24,4 @@ extern fn adler32(data: const u8[:]) -> u32 = "lw_adler32";
 extern fn zlib_wrap(data: const u8[:], out: u8[>..]&) = "lw_zlib_wrap";
 extern fn png_encode_rgba(rgba: const u8[:], width: i32, height: i32, out: u8[>..]&) -> bool = "lw_png_encode_rgba";
 extern fn sha256_hex(data: const u8[:], out: u8[>..]&) = "lw_sha256_hex";
+extern fn stdin_readline(out: u8[>..]&) -> bool = "lw_stdin_readline";

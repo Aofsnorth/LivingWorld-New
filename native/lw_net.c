@@ -501,3 +501,65 @@ bool lw_png_encode_rgba(lw_sl_u8 rgba, int32_t width, int32_t height, gs_rref ou
     (void)lw_crc32_buf;
     return true;
 }
+
+/* Non-blocking stdin line reader for interactive server console commands. */
+bool lw_stdin_readline(gs_rref out) {
+#ifdef _WIN32
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    if (h == INVALID_HANDLE_VALUE || h == NULL) return false;
+    DWORD mode = 0;
+    if (GetConsoleMode(h, &mode)) {
+        DWORD events = 0;
+        if (!GetNumberOfConsoleInputEvents(h, &events) || events == 0) return false;
+        INPUT_RECORD rec;
+        DWORD nread = 0;
+        static char line_buf[512];
+        static int line_len = 0;
+        while (GetNumberOfConsoleInputEvents(h, &events) && events > 0) {
+            if (!ReadConsoleInputA(h, &rec, 1, &nread) || nread == 0) break;
+            if (rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown) {
+                char ch = rec.Event.KeyEvent.uChar.AsciiChar;
+                if (ch == '\r' || ch == '\n') {
+                    if (line_len > 0) {
+                        gs_bld_append(out, line_buf, (size_t)line_len);
+                        line_len = 0;
+                        return true;
+                    }
+                } else if (ch == '\b' && line_len > 0) {
+                    line_len--;
+                } else if (ch >= 32 && ch <= 126 && line_len < (int)sizeof(line_buf) - 1) {
+                    line_buf[line_len++] = ch;
+                }
+            }
+        }
+        return false;
+    } else {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL) || avail == 0) return false;
+        char buf[512];
+        DWORD to_read = avail < sizeof(buf) - 1 ? avail : (DWORD)(sizeof(buf) - 1);
+        DWORD got = 0;
+        if (!ReadFile(h, buf, to_read, &got, NULL) || got == 0) return false;
+        DWORD len = got;
+        while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) len--;
+        if (len == 0) return false;
+        gs_bld_append(out, buf, (size_t)len);
+        return true;
+    }
+#else
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(0, &rfds);
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = 0;
+    if (select(1, &rfds, NULL, NULL, &tv) <= 0) return false;
+    char buf[512];
+    if (!fgets(buf, sizeof(buf), stdin)) return false;
+    size_t len = strlen(buf);
+    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) len--;
+    if (len == 0) return false;
+    gs_bld_append(out, buf, len);
+    return true;
+#endif
+}

@@ -1,12 +1,14 @@
 // Cross-edition synchronization bridge: fans out block updates, chat, time,
-// and weather events natively to both Java TCP and Bedrock UDP/RakNet sessions.
+// weather, and player movement natively across both Java TCP and Bedrock UDP/RakNet sessions.
 namespace crossplay;
 
 import std;
+import core.version;
 import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
 import protocol.bedrock_packets;
+import entity.player;
 import world.weather;
 
 fn broadcast_block_change(
@@ -33,7 +35,7 @@ fn broadcast_chat(
     format(line, "<", sender, "> ", message);
     java_proto::broadcast_system_chat(jsrv, line);
     var bpkt: u8[>..] = [];
-    bedrock_packets::wrap_game_batch(bpkt, bedrock_packets::PK_TEXT, line);
+    bedrock_packets::encode_text(bpkt, 0, "", line);
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
 }
 
@@ -53,6 +55,29 @@ fn broadcast_time(
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
 }
 
+// Synchronize cross-edition player positions: Java clients see Bedrock players, Bedrock clients see Java players.
+fn sync_player_positions(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    pmgr: player::Manager&,
+) {
+    for p in pmgr.players {
+        if !p.online { continue; }
+        match p.edition {
+            Bedrock => {
+                var jtp: u8[>..] = [];
+                java_packets::encode_entity_teleport(jtp, p.entity_id, p.x, p.y, p.z, p.yaw, p.pitch, p.on_ground);
+                java_proto::broadcast_play(jsrv, jtp);
+            },
+            Java => {
+                var bmv: u8[>..] = [];
+                bedrock_packets::encode_move_player(bmv, p.entity_id as! u64, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.on_ground);
+                bedrock_proto::broadcast_game_packet(bsrv, bmv);
+            },
+        }
+    }
+}
+
 fn broadcast_weather(
     jsrv:  java_proto::Server&,
     phase: weather::Phase,
@@ -60,13 +85,13 @@ fn broadcast_weather(
     var jpkt: u8[>..] = [];
     match phase {
         Clear => {
-            java_packets::encode_game_event(jpkt, 1, 0.0); // End raining
-            java_packets::encode_game_event(jpkt, 7, 0.0); // Rain level 0
-            java_packets::encode_game_event(jpkt, 8, 0.0); // Thunder level 0
+            java_packets::encode_game_event(jpkt, 1, 0.0);
+            java_packets::encode_game_event(jpkt, 7, 0.0);
+            java_packets::encode_game_event(jpkt, 8, 0.0);
         },
         Rain => {
-            java_packets::encode_game_event(jpkt, 2, 0.0); // Begin raining
-            java_packets::encode_game_event(jpkt, 7, 1.0); // Rain level 1
+            java_packets::encode_game_event(jpkt, 2, 0.0);
+            java_packets::encode_game_event(jpkt, 7, 1.0);
             java_packets::encode_game_event(jpkt, 8, 0.0);
         },
         Thunder => {
