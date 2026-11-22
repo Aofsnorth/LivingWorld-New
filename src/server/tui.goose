@@ -200,7 +200,7 @@ fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
     frame.append("\r\n");
 
     // Log viewport (height - 4 lines)
-    let vp_h: i64 = if st.height > 5 { (st.height - 4) as i64 } else { 3 };
+    let vp_h: i64 = if st.height > 5 { st.height - 4 } else { 3 };
     let total = logging::line_count();
     let max_scroll = if total > vp_h { total - vp_h } else { 0 };
     if st.scroll_offset > max_scroll { st.scroll_offset = max_scroll; }
@@ -214,7 +214,7 @@ fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
         if idx < end_idx {
             var ln: u8[>..] = [];
             logging::get_line(idx, ln);
-            let max_cols: i64 = if st.width > 1 { (st.width - 1) as i64 } else { 79 };
+            let max_cols: i64 = if st.width > 1 { st.width - 1 } else { 79 };
             if ln.len > max_cols {
                 frame.append(ln[..max_cols]);
             } else {
