@@ -25,3 +25,9 @@ extern fn zlib_wrap(data: const u8[:], out: u8[>..]&) = "lw_zlib_wrap";
 extern fn png_encode_rgba(rgba: const u8[:], width: i32, height: i32, out: u8[>..]&) -> bool = "lw_png_encode_rgba";
 extern fn sha256_hex(data: const u8[:], out: u8[>..]&) = "lw_sha256_hex";
 extern fn stdin_readline(out: u8[>..]&) -> bool = "lw_stdin_readline";
+
+extern fn tui_init() -> bool = "lw_tui_init";
+extern fn tui_shutdown() = "lw_tui_shutdown";
+extern fn tui_size() -> i64 = "lw_tui_size";
+extern fn tui_poll_key() -> i32 = "lw_tui_poll_key";
+extern fn tui_write(data: const u8[:]) = "lw_tui_write";

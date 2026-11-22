@@ -5,6 +5,7 @@ import lw from "./src";
 import lw.core.version;
 import lw.core.config;
 import lw.core.logging;
+import lw.core.net;
 import lw.gameplay.permission;
 import lw.gameplay.drops;
 import lw.world.world;
@@ -19,6 +20,7 @@ fn main() {
     var config_path: u8[..128] = "config/config.yml";
     var show_version = false;
     var debug_chunks = false;
+    var no_tui = false;
     var max_ticks: i64 = 0;
 
     var i: i64 = 1;
@@ -28,6 +30,8 @@ fn main() {
             show_version = true;
         } else if a == "--debug-chunks" {
             debug_chunks = true;
+        } else if a == "--no-tui" {
+            no_tui = true;
         } else if a == "--config" && i + 1 < argv.len {
             i++;
             config_path.clear();
@@ -45,6 +49,8 @@ fn main() {
         version::print_version_matrix(lw::LW_APP_VERSION, lw::LW_BUILD_DATE);
         return;
     }
+
+    let _ = net::init();
 
     var banner: u8[>..] = [];
     format(banner, "LivingWorld (Goose Edition) v", lw::LW_APP_VERSION, " (build: ", lw::LW_BUILD_DATE, ")");
@@ -67,5 +73,6 @@ fn main() {
     var java_srv = java_proto::Server {};
 
     server::init_server(rt, cfg, w, perms);
+    rt.use_tui = !no_tui && max_ticks == 0;
     let _ = server::run_loop(rt, w, players, mobs, drop_store, perms, java_srv, plugins, max_ticks);
 }

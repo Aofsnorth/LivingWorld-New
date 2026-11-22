@@ -22,6 +22,7 @@ import protocol.java;
 import protocol.bedrock;
 import protocol.crossplay;
 import plugin.plugin;
+import server.tui;
 
 const TICK_INTERVAL_NS: i64 = 50000000; // 20 Hz = 50 ms
 
@@ -30,6 +31,7 @@ struct Runtime {
     bedrock_srv:    bedrock_proto::Server = bedrock_proto::Server {},
     started:        bool                  = false,
     stopped:        bool                  = false,
+    use_tui:        bool                  = false,
     ticks_executed: i64                   = 0,
 }
 
@@ -132,15 +134,17 @@ fn tick_once(
         crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
     }
 
-    // Poll interactive console stdin commands without blocking the 20 Hz loop
-    var cmd_line: u8[>..] = [];
-    if net::stdin_readline(cmd_line) {
-        let res = command::dispatch("console", true, cmd_line, w, players, perms);
-        if res.output.len > 0 {
-            logging::info("console", res.output);
-        }
-        if res.request_stop {
-            net::request_stop();
+    // Poll interactive console stdin commands when running in plain (non-TUI) mode
+    if !logging::tui_active {
+        var cmd_line: u8[>..] = [];
+        if net::stdin_readline(cmd_line) {
+            let res = command::dispatch("console", true, cmd_line, w, players, perms);
+            if res.output.len > 0 {
+                logging::info("console", res.output);
+            }
+            if res.request_stop {
+                net::request_stop();
+            }
         }
     }
 
@@ -216,9 +220,19 @@ fn run_loop(
     max_ticks:  i64,
 ) -> bool {
     if !start_server(rt, java_srv, plugins) { return false; }
+    var tui_st = tui::State {};
+    if rt.use_tui && max_ticks == 0 {
+        let _ = tui::start(tui_st);
+    }
     while !net::stop_requested() {
         let t0 = clock_ns();
+        if tui_st.active {
+            tui::poll_input(tui_st, w, players, perms);
+        }
         tick_once(rt, w, players, mobs, drop_store, perms, java_srv);
+        if tui_st.active {
+            tui::render(tui_st, rt.cfg, player::online_count(players), rt.ticks_executed);
+        }
         if max_ticks > 0 && rt.ticks_executed >= max_ticks {
             break;
         }
@@ -227,6 +241,9 @@ fn run_loop(
         if rem_ns > 1000000 {
             sleep_ms(rem_ns / 1000000);
         }
+    }
+    if tui_st.active {
+        tui::stop(tui_st);
     }
     stop_server(rt, w, java_srv, plugins);
     return true;

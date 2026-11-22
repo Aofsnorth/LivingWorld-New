@@ -19,16 +19,20 @@
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
+#include <io.h>
 typedef SOCKET lw_sock_t;
 #define LW_INVALID_SOCK INVALID_SOCKET
 #else
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <termios.h>
 #include <errno.h>
 typedef int lw_sock_t;
 #define LW_INVALID_SOCK (-1)
@@ -54,6 +58,8 @@ int64_t lw_net_init(void) {
     signal(SIGTERM, lw_signal_handler);
 #endif
 #ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         return -1;
@@ -562,4 +568,137 @@ bool lw_stdin_readline(gs_rref out) {
     gs_bld_append(out, buf, len);
     return true;
 #endif
+}
+
+/* ==================== Interactive Alt-Screen TUI Console Shim ==================== */
+static int g_lw_tui_active = 0;
+#ifdef _WIN32
+static DWORD g_lw_orig_in_mode = 0;
+static DWORD g_lw_orig_out_mode = 0;
+#else
+static struct termios g_lw_orig_termios;
+#endif
+
+bool lw_tui_init(void) {
+    if (g_lw_tui_active) return true;
+#ifdef _WIN32
+    if (!_isatty(_fileno(stdin)) || !_isatty(_fileno(stdout))) return false;
+    HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hin == INVALID_HANDLE_VALUE || hout == INVALID_HANDLE_VALUE) return false;
+    if (!GetConsoleMode(hin, &g_lw_orig_in_mode) || !GetConsoleMode(hout, &g_lw_orig_out_mode)) {
+        return false;
+    }
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+    DWORD out_mode = g_lw_orig_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    SetConsoleMode(hout, out_mode);
+    DWORD in_mode = g_lw_orig_in_mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
+    SetConsoleMode(hin, in_mode);
+#else
+    if (!isatty(0) || !isatty(1)) return false;
+    if (tcgetattr(0, &g_lw_orig_termios) != 0) return false;
+    struct termios raw = g_lw_orig_termios;
+    raw.c_lflag &= ~(unsigned)(ICANON | ECHO | ISIG);
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+    if (tcsetattr(0, TCSANOW, &raw) != 0) return false;
+#endif
+    g_lw_tui_active = 1;
+    const char *enter_seq = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H";
+    fwrite(enter_seq, 1, strlen(enter_seq), stdout);
+    fflush(stdout);
+    return true;
+}
+
+void lw_tui_shutdown(void) {
+    if (!g_lw_tui_active) return;
+    const char *exit_seq = "\x1b[0m\x1b[?25h\x1b[?1049l";
+    fwrite(exit_seq, 1, strlen(exit_seq), stdout);
+    fflush(stdout);
+#ifdef _WIN32
+    HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hin != INVALID_HANDLE_VALUE) SetConsoleMode(hin, g_lw_orig_in_mode);
+    if (hout != INVALID_HANDLE_VALUE) SetConsoleMode(hout, g_lw_orig_out_mode);
+#else
+    tcsetattr(0, TCSANOW, &g_lw_orig_termios);
+#endif
+    g_lw_tui_active = 0;
+}
+
+/* Returns (width << 16) | height. */
+int64_t lw_tui_size(void) {
+    int w = 100, h = 28;
+#ifdef _WIN32
+    HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (hout != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hout, &csbi)) {
+        int cw = (int)(csbi.srWindow.Right - csbi.srWindow.Left + 1);
+        int ch = (int)(csbi.srWindow.Bottom - csbi.srWindow.Top + 1);
+        if (cw >= 20) w = cw;
+        if (ch >= 8) h = ch;
+    }
+#else
+    struct winsize ws;
+    if (ioctl(1, TIOCGWINSZ, &ws) == 0) {
+        if (ws.ws_col >= 20) w = (int)ws.ws_col;
+        if (ws.ws_row >= 8) h = (int)ws.ws_row;
+    }
+#endif
+    return (((int64_t)w) << 16) | (int64_t)h;
+}
+
+/* Non-blocking key poll: 0=none, 3=Ctrl+C, 8=Backspace, 13=Enter, 1001=Up, 1002=Down, 1003=PgUp, 1004=PgDn, 32..126=ASCII */
+int32_t lw_tui_poll_key(void) {
+    if (!g_lw_tui_active) return 0;
+#ifdef _WIN32
+    HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
+    if (hin == INVALID_HANDLE_VALUE) return 0;
+    DWORD events = 0;
+    while (GetNumberOfConsoleInputEvents(hin, &events) && events > 0) {
+        INPUT_RECORD rec;
+        DWORD nread = 0;
+        if (!ReadConsoleInputW(hin, &rec, 1, &nread) || nread == 0) break;
+        if (rec.EventType != KEY_EVENT || !rec.Event.KeyEvent.bKeyDown) continue;
+        WORD vk = rec.Event.KeyEvent.wVirtualKeyCode;
+        WCHAR ch = rec.Event.KeyEvent.uChar.UnicodeChar;
+        DWORD ctrl = rec.Event.KeyEvent.dwControlKeyState;
+        if ((ctrl & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) && (vk == 'C' || ch == 3)) return 3;
+        if (vk == VK_RETURN || ch == '\r' || ch == '\n') return 13;
+        if (vk == VK_BACK || ch == 8) return 8;
+        if (vk == VK_UP) return 1001;
+        if (vk == VK_DOWN) return 1002;
+        if (vk == VK_PRIOR) return 1003;
+        if (vk == VK_NEXT) return 1004;
+        if (ch >= 32 && ch <= 126) return (int32_t)ch;
+    }
+    return 0;
+#else
+    unsigned char ch = 0;
+    ssize_t n = read(0, &ch, 1);
+    if (n <= 0) return 0;
+    if (ch == 3) return 3;
+    if (ch == '\r' || ch == '\n') return 13;
+    if (ch == 8 || ch == 127) return 8;
+    if (ch == 27) {
+        unsigned char seq[2] = {0, 0};
+        if (read(0, &seq[0], 1) == 1 && seq[0] == '[' && read(0, &seq[1], 1) == 1) {
+            if (seq[1] == 'A') return 1001;
+            if (seq[1] == 'B') return 1002;
+            if (seq[1] == '5') { unsigned char t; (void)read(0, &t, 1); return 1003; }
+            if (seq[1] == '6') { unsigned char t; (void)read(0, &t, 1); return 1004; }
+        }
+        return 0;
+    }
+    if (ch >= 32 && ch <= 126) return (int32_t)ch;
+    return 0;
+#endif
+}
+
+void lw_tui_write(lw_sl_u8 data) {
+    if (data.len > 0) {
+        fwrite(data.data, 1, (size_t)data.len, stdout);
+        fflush(stdout);
+    }
 }
