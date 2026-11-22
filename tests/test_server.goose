@@ -124,7 +124,7 @@ fn test_server_lifecycle_and_commands() {
     let r_stop = server::exec_command("Aofsnorth", false, "/stop", w, players, perms);
     assert(r_stop.ok && r_stop.request_stop);
 
-    assert(server::run_loop(rt, w, players, mobs, drop_store, java_srv, plugins, 5));
+    assert(server::run_loop(rt, w, players, mobs, drop_store, perms, java_srv, plugins, 5));
     assert(rt.ticks_executed == 5 && rt.stopped);
     server::stop_server(rt, w, java_srv, plugins);
 }

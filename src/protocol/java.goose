@@ -1,15 +1,25 @@
 // Native Minecraft: Java Edition TCP Server (Protocols 775-777).
-// Handles Handshake, Status (SLP + Ping/Pong), Login, Configuration, and Play.
+// Full Login -> Configuration (32 vanilla 26.3 registries + tags) -> Play loop:
+// chunk streaming, KeepAlive, movement, block break/place + prediction ack, chat, commands, entity sync.
 namespace java_proto;
 
 import std;
 import binary;
+import math;
 import core.net;
 import core.version;
 import core.config;
 import core.logging;
+import gameplay.blocks;
+import gameplay.item;
+import gameplay.loot;
+import gameplay.drops;
+import gameplay.permission;
+import gameplay.command;
+import world.world;
 import protocol.codec;
 import protocol.java_packets;
+import protocol.java_registries;
 import entity.player;
 
 enum ConnState {
@@ -27,18 +37,22 @@ struct JavaConn {
     protocol_version: i32        = 0,
     username:         u8[..32]   = "",
     player_idx:       i64        = -1,
+    last_cx:          i32        = 0,
+    last_cz:          i32        = 0,
     keep_alive_tick:  i64        = 0,
-    rx_buf:           u8[..4096] = [],
+    rx_buf:           u8[..8192] = [],
 }
 
 root struct Server {
-    listen_fd: i64           = -1,
-    port:      i32           = 25565,
-    motd:      u8[..128]     = "LivingWorld Server (Goose)",
-    max_p:     i32           = 20,
-    view_dist: i32           = 10,
-    sim_dist:  i32           = 10,
-    conns:     JavaConn[>..] = [],
+    listen_fd:   i64           = -1,
+    port:        i32           = 25565,
+    motd:        u8[..128]     = "LivingWorld Server (Goose)",
+    max_p:       i32           = 20,
+    view_dist:   i32           = 10,
+    sim_dist:    i32           = 10,
+    online_mode: bool          = false,
+    tick_count:  i64           = 0,
+    conns:       JavaConn[>..] = [],
 }
 
 fn start(s: Server&, cfg: config::Config) -> bool {
@@ -46,6 +60,7 @@ fn start(s: Server&, cfg: config::Config) -> bool {
     s.max_p = cfg.java.max_players;
     s.view_dist = cfg.java.view_distance;
     s.sim_dist = cfg.java.simulation_distance;
+    s.online_mode = cfg.java.online_mode;
     s.motd.clear();
     for i in cfg.motd.len {
         if i < 128 { s.motd.push(cfg.motd[i]); }
@@ -80,11 +95,36 @@ fn build_slp_json(s: Server&, online: i32, out: u8[>..]&) {
     format(out, "{\"version\":{\"name\":\"LivingWorld ", cur.java_builds, "\",\"protocol\":", cur.java_protocol, "},\"players\":{\"max\":", s.max_p, ",\"online\":", online, "},\"description\":{\"text\":\"", s.motd, "\"}}");
 }
 
+fn send_all_bytes(fd: i64, data: const u8[:]) {
+    var off: i64 = 0;
+    var tries = 0;
+    while off < data.len && tries < 64 {
+        let n = net::tcp_send(fd, data[off..]);
+        if n < 0 { return; }
+        if n == 0 {
+            tries++;
+            continue;
+        }
+        off += n;
+    }
+}
+
 fn broadcast_play(s: Server&, pkt: const u8[:]) {
     for c in s.conns {
         if c.fd >= 0 {
             match c.state {
-                Play => { let _ = net::tcp_send(c.fd, pkt); },
+                Play => { send_all_bytes(c.fd, pkt); },
+                _ => {},
+            }
+        }
+    }
+}
+
+fn broadcast_play_except(s: Server&, exclude_fd: i64, pkt: const u8[:]) {
+    for c in s.conns {
+        if c.fd >= 0 && c.fd != exclude_fd {
+            match c.state {
+                Play => { send_all_bytes(c.fd, pkt); },
                 _ => {},
             }
         }
@@ -103,18 +143,81 @@ fn broadcast_system_chat(s: Server&, message: const u8[:]) {
     broadcast_play(s, pkt);
 }
 
-fn send_initial_play(s: Server&, c: JavaConn&, pmgr: player::Manager&) {
+fn stream_spawn_chunks(fd: i64, w: world::World&, center_cx: i32, center_cz: i32, radius: i32) {
+    var hdr: u8[>..] = [];
+    java_packets::encode_set_chunk_cache_center(hdr, center_cx, center_cz);
+    send_all_bytes(fd, hdr);
+
+    let r = if radius > 2 { 2 } else { radius };
+    var dz = -r;
+    while dz <= r {
+        var dx = -r;
+        while dx <= r {
+            let idx = world::ensure_chunk(w, center_cx + dx, center_cz + dz);
+            var cpkt: u8[>..] = [];
+            java_packets::encode_chunk_data_with_light(cpkt, w.chunks[idx]);
+            send_all_bytes(fd, cpkt);
+            dx++;
+        }
+        dz++;
+    }
+}
+
+fn send_initial_play(s: Server&, c: JavaConn&, w: world::World&, pmgr: player::Manager&) {
     if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
     let p = pmgr.players[c.player_idx];
+    let scx = world::floor_div16(floor(p.x) as i32);
+    let scz = world::floor_div16(floor(p.z) as i32);
+    c.last_cx = scx;
+    c.last_cz = scz;
+
     var wire: u8[>..] = [];
-    java_packets::encode_login_play(wire, p.entity_id, s.max_p, s.view_dist, s.sim_dist, p.gamemode as u8, 0);
+    java_packets::encode_login_play(wire, p.entity_id, s.max_p, s.view_dist, s.sim_dist, p.gamemode as u8, w.seed, s.online_mode);
+    java_packets::encode_player_abilities(wire, p.gamemode);
+    java_packets::encode_set_chunk_cache_radius(wire, s.view_dist);
+    java_packets::encode_set_simulation_distance(wire, s.sim_dist);
+    java_packets::encode_game_event(wire, 13, 0.0); // start waiting for level chunks
+    java_packets::encode_set_default_spawn(wire, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32, 0.0);
+    java_packets::encode_update_time(wire, w.age, w.daytime, w.day_night_cycle && !w.always_day);
     java_packets::encode_sync_player_pos(wire, p.x, p.y, p.z, p.yaw, p.pitch, 1);
     java_packets::encode_set_health(wire, p.health, p.hunger_state.food, p.hunger_state.saturation);
     java_packets::encode_set_experience(wire, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
-    let _ = net::tcp_send(c.fd, wire);
+    java_packets::encode_player_info_add(wire, pmgr.players[c.player_idx]);
+    send_all_bytes(c.fd, wire);
+
+    // Stream initial 3x3 chunk neighborhood around spawn
+    stream_spawn_chunks(c.fd, w, scx, scz, 1);
+
+    // Introduce existing online players to the newcomer, and broadcast newcomer to others
+    var join_bcast: u8[>..] = [];
+    java_packets::encode_player_info_add(join_bcast, pmgr.players[c.player_idx]);
+    java_packets::encode_spawn_player_entity(join_bcast, pmgr.players[c.player_idx]);
+    java_packets::encode_player_metadata(join_bcast, pmgr.players[c.player_idx]);
+    broadcast_play_except(s, c.fd, join_bcast);
+
+    var existing_wire: u8[>..] = [];
+    for i in pmgr.players.len {
+        if i != c.player_idx && pmgr.players[i].online {
+            java_packets::encode_player_info_add(existing_wire, pmgr.players[i]);
+            java_packets::encode_spawn_player_entity(existing_wire, pmgr.players[i]);
+            java_packets::encode_player_metadata(existing_wire, pmgr.players[i]);
+        }
+    }
+    if existing_wire.len > 0 {
+        send_all_bytes(c.fd, existing_wire);
+    }
 }
 
-fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr: player::Manager&) {
+fn handle_packet(
+    s:          Server&,
+    c:          JavaConn&,
+    pid:        i32,
+    payload:    const u8[:],
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    perms:      permission::Engine&,
+    drop_store: drops::Store&,
+) {
     match c.state {
         Handshake => {
             if pid != 0x00 { return; }
@@ -141,7 +244,7 @@ fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr:
                 codec::write_string(body, json_buf);
                 var pkt: u8[>..] = [];
                 codec::frame_java_packet(pkt, 0x00, body);
-                let _ = net::tcp_send(c.fd, pkt);
+                send_all_bytes(c.fd, pkt);
             } else if pid == 0x01 {
                 let ts, ok = binary::read_i64be(payload, 0);
                 if ok {
@@ -149,7 +252,7 @@ fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr:
                     binary::write_i64be(body, ts);
                     var pkt: u8[>..] = [];
                     codec::frame_java_packet(pkt, 0x01, body);
-                    let _ = net::tcp_send(c.fd, pkt);
+                    send_all_bytes(c.fd, pkt);
                 }
             }
         },
@@ -163,7 +266,7 @@ fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr:
                     codec::write_string(body, "{\"text\":\"Unsupported Java protocol version\"}");
                     var pkt: u8[>..] = [];
                     codec::frame_java_packet(pkt, 0x00, body);
-                    let _ = net::tcp_send(c.fd, pkt);
+                    send_all_bytes(c.fd, pkt);
                     net::close(c.fd);
                     c.fd = -1;
                     c.state = ConnState.Closed;
@@ -173,80 +276,223 @@ fn handle_packet(s: Server&, c: JavaConn&, pid: i32, payload: const u8[:], pmgr:
                 for i in uname.len {
                     if i < 32 { c.username.push(uname[i]); }
                 }
-                let pidx = player::spawn_player(pmgr, uname, version::Edition.Java, 0.0, 64.0, 0.0, 0);
+                let sy = world::surface_y(w, 0, 0) + 1.0;
+                let pidx = player::spawn_player(pmgr, uname, version::Edition.Java, 0.5, sy, 0.5, 0);
                 c.player_idx = pidx;
+                // Login Success (0x02): UUID (16) + Username + Properties count (0)
                 var body: u8[>..] = [];
                 for i in 16 { body.push(pmgr.players[pidx].uuid[i]); }
                 codec::write_string(body, uname);
                 codec::write_i32(body, 0);
                 var pkt: u8[>..] = [];
                 codec::frame_java_packet(pkt, 0x02, body);
-                let _ = net::tcp_send(c.fd, pkt);
+                send_all_bytes(c.fd, pkt);
             } else if pid == 0x03 {
-                // Login Acknowledged -> enter Configuration and send KnownPacks + FinishConfiguration
+                // Login Acknowledged -> Configuration: KnownPacks + 32 Vanilla 26.3 Registries + Tags + Finish
                 c.state = ConnState.Configuration;
                 var cfg_wire: u8[>..] = [];
                 java_packets::encode_known_packs(cfg_wire);
+                java_registries::encode_all_registries(cfg_wire);
+                java_registries::encode_update_tags(cfg_wire);
                 java_packets::encode_finish_configuration(cfg_wire);
-                let _ = net::tcp_send(c.fd, cfg_wire);
+                send_all_bytes(c.fd, cfg_wire);
             }
         },
         Configuration => {
-            if pid == 0x03 {
+            if pid == java_packets::SB_CFG_FINISH {
                 c.state = ConnState.Play;
-                send_initial_play(s, c, pmgr);
+                send_initial_play(s, c, w, pmgr);
+                var join_msg: u8[>..] = [];
+                format(join_msg, c.username, " joined the game");
+                broadcast_system_chat(s, join_msg);
+            } else if pid == java_packets::SB_CFG_KEEP_ALIVE {
+                let ka_id, _, ok = codec::read_i64(payload, 0);
+                if ok {
+                    var pong: u8[>..] = [];
+                    java_packets::encode_config_ping(pong, ka_id as i32);
+                    send_all_bytes(c.fd, pong);
+                }
             }
         },
         Play => {
             if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
-            if pid == java_packets::SB_PLAY_MOVE_POS || pid == java_packets::SB_PLAY_MOVE_POS_ROT {
+            if pid == java_packets::SB_PLAY_MOVE_POS {
                 let nx, ny, nz, on_ground, ok = java_packets::decode_move_pos(payload);
                 if ok {
                     let _ = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
+                    let ncx = world::floor_div16(floor(nx) as i32);
+                    let ncz = world::floor_div16(floor(nz) as i32);
+                    if ncx != c.last_cx || ncz != c.last_cz {
+                        c.last_cx = ncx;
+                        c.last_cz = ncz;
+                        stream_spawn_chunks(c.fd, w, ncx, ncz, 1);
+                    }
+                    var tp: u8[>..] = [];
+                    java_packets::encode_entity_teleport(tp, pmgr.players[c.player_idx].entity_id, nx, ny, nz, pmgr.players[c.player_idx].yaw, pmgr.players[c.player_idx].pitch, on_ground);
+                    broadcast_play_except(s, c.fd, tp);
                 }
+            } else if pid == java_packets::SB_PLAY_MOVE_POS_ROT {
+                let nx, ny, nz, yaw, pitch, on_ground, ok = java_packets::decode_move_pos_rot(payload);
+                if ok {
+                    pmgr.players[c.player_idx].yaw = yaw;
+                    pmgr.players[c.player_idx].pitch = pitch;
+                    let _ = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
+                    var tp: u8[>..] = [];
+                    java_packets::encode_entity_teleport(tp, pmgr.players[c.player_idx].entity_id, nx, ny, nz, yaw, pitch, on_ground);
+                    broadcast_play_except(s, c.fd, tp);
+                }
+            } else if pid == java_packets::SB_PLAY_MOVE_ROT {
+                let yaw, pitch, on_ground, ok = java_packets::decode_move_rot(payload);
+                if ok {
+                    pmgr.players[c.player_idx].yaw = yaw;
+                    pmgr.players[c.player_idx].pitch = pitch;
+                    pmgr.players[c.player_idx].on_ground = on_ground;
+                }
+            } else if pid == java_packets::SB_PLAY_PLAYER_ACTION {
+                let status, bx, by, bz, _, seq, ok = java_packets::decode_player_action(payload);
+                if ok {
+                    if status >= 0 && status <= 3 {
+                        var ack: u8[>..] = [];
+                        java_packets::encode_block_changed_ack(ack, seq);
+                        send_all_bytes(c.fd, ack);
+                    }
+                    if status == 3 || (status == 0 && pmgr.players[c.player_idx].gamemode == 1) {
+                        let cur_blk = world::get_block(w, bx, by, bz);
+                        if cur_blk != blocks::AIR && (pmgr.players[c.player_idx].gamemode == 1 || cur_blk != blocks::BEDROCK) {
+                            world::set_block(w, bx, by, bz, blocks::AIR);
+                            broadcast_block_update(s, bx, by, bz, blocks::AIR);
+                            if pmgr.players[c.player_idx].gamemode != 1 {
+                                let ld = loot::eval_block_loot(cur_blk, false, 0, w.rng_state);
+                                if !item::is_empty(ld.stack) {
+                                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ld.stack);
+                                }
+                            }
+                        }
+                    } else if status == 7 {
+                        // Swap main hand with offhand (slot 40)
+                        let slot = pmgr.players[c.player_idx].selected_slot as i64;
+                        let tmp = pmgr.players[c.player_idx].inventory[slot];
+                        pmgr.players[c.player_idx].inventory[slot] = pmgr.players[c.player_idx].inventory[40];
+                        pmgr.players[c.player_idx].inventory[40] = tmp;
+                    }
+                }
+            } else if pid == java_packets::SB_PLAY_USE_ITEM_ON {
+                let _, bx, by, bz, face, seq, ok = java_packets::decode_use_item_on(payload);
+                if ok {
+                    var ack: u8[>..] = [];
+                    java_packets::encode_block_changed_ack(ack, seq);
+                    send_all_bytes(c.fd, ack);
+                    var px = bx;
+                    var py = by;
+                    var pz = bz;
+                    if face == 0 { py--; }
+                    else if face == 1 { py++; }
+                    else if face == 2 { pz--; }
+                    else if face == 3 { pz++; }
+                    else if face == 4 { px--; }
+                    else if face == 5 { px++; }
+                    let slot = pmgr.players[c.player_idx].selected_slot as i64;
+                    let held = pmgr.players[c.player_idx].inventory[slot];
+                    let place_id = if !item::is_empty(held) { item::props(held.item_id).places_block } else { blocks::AIR };
+                    if place_id != blocks::AIR && world::get_block(w, px, py, pz) == blocks::AIR {
+                        world::set_block(w, px, py, pz, place_id);
+                        broadcast_block_update(s, px, py, pz, place_id);
+                    }
+                }
+            } else if pid == java_packets::SB_PLAY_CHAT_MSG {
+                let msg, _, ok = codec::read_string(payload, 0, 256);
+                if ok && msg.len > 0 {
+                    var line: u8[>..] = [];
+                    format(line, "<", c.username, "> ", msg);
+                    broadcast_system_chat(s, line);
+                }
+            } else if pid == java_packets::SB_PLAY_CHAT_CMD || pid == java_packets::SB_PLAY_CHAT_CMD_SIGNED {
+                let cmd_str, _, ok = codec::read_string(payload, 0, 256);
+                if ok && cmd_str.len > 0 {
+                    let res = command::dispatch(c.username, false, cmd_str, w, pmgr, perms);
+                    if res.output.len > 0 {
+                        var reply: u8[>..] = [];
+                        java_packets::encode_system_chat(reply, res.output, false);
+                        send_all_bytes(c.fd, reply);
+                    }
+                    if res.request_stop {
+                        net::request_stop();
+                    }
+                }
+            } else if pid == java_packets::SB_PLAY_PUNCH {
+                var anim: u8[>..] = [];
+                java_packets::encode_entity_animation(anim, pmgr.players[c.player_idx].entity_id, 0);
+                broadcast_play_except(s, c.fd, anim);
             } else if pid == java_packets::SB_PLAY_CLIENT_CMD {
                 let action, _, ok = codec::read_i32(payload, 0);
                 if ok && action == 0 && !pmgr.players[c.player_idx].alive {
-                    player::respawn(pmgr.players[c.player_idx], 0.0, 64.0, 0.0);
-                    send_initial_play(s, c, pmgr);
+                    let sy = world::surface_y(w, 0, 0) + 1.0;
+                    player::respawn(pmgr.players[c.player_idx], 0.5, sy, 0.5);
+                    send_initial_play(s, c, w, pmgr);
                 }
             } else if pid == java_packets::SB_PLAY_SET_HELD {
                 let slot, ok = binary::read_i16be(payload, 0);
                 if ok && slot >= 0 && slot < 9 {
                     pmgr.players[c.player_idx].selected_slot = slot as u8;
                 }
+            } else if pid == java_packets::SB_PLAY_KEEP_ALIVE {
+                c.keep_alive_tick = s.tick_count;
             }
         },
         Closed => {},
     }
 }
 
-fn poll(s: Server&, pmgr: player::Manager&) {
+fn poll(
+    s:          Server&,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    perms:      permission::Engine&,
+    drop_store: drops::Store&,
+) {
     if s.listen_fd < 0 { return; }
+    s.tick_count++;
+
     var accepted = 0;
     while accepted < 16 {
         let cfd = net::tcp_accept(s.listen_fd);
         if cfd < 0 { break; }
-        s.conns.push(JavaConn { fd: cfd });
+        s.conns.push(JavaConn { fd: cfd, keep_alive_tick: s.tick_count });
         accepted++;
+    }
+
+    let send_ka = (s.tick_count % 200) == 0;
+    var ka_pkt: u8[>..] = [];
+    if send_ka {
+        java_packets::encode_keep_alive(ka_pkt, s.tick_count);
     }
 
     for &c in s.conns {
         if c.fd < 0 { continue; }
+        if send_ka {
+            match c.state {
+                Play => { send_all_bytes(c.fd, ka_pkt); },
+                _ => {},
+            }
+        }
         var tmp: u8[>..] = [];
-        let n = net::tcp_recv(c.fd, tmp, 1024);
+        let n = net::tcp_recv(c.fd, tmp, 4096);
         if n < 0 {
             net::close(c.fd);
             c.fd = -1;
             c.state = ConnState.Closed;
             if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
                 pmgr.players[c.player_idx].online = false;
+                var rem: u8[>..] = [];
+                java_packets::encode_player_info_remove(rem, pmgr.players[c.player_idx].uuid);
+                java_packets::encode_remove_entity(rem, pmgr.players[c.player_idx].entity_id);
+                broadcast_play(s, rem);
             }
             continue;
         }
         if n > 0 {
             for i in tmp.len {
-                if c.rx_buf.len < 4096 { c.rx_buf.push(tmp[i]); }
+                if c.rx_buf.len < 8192 { c.rx_buf.push(tmp[i]); }
             }
         }
         var consumed: i64 = 0;
@@ -257,12 +503,12 @@ fn poll(s: Server&, pmgr: player::Manager&) {
             let frame = c.rx_buf[consumed + vn..consumed + vn + plen];
             let pid, idn, idok = codec::read_i32(frame, 0);
             if idok {
-                handle_packet(s, c, pid, frame[idn..], pmgr);
+                handle_packet(s, c, pid, frame[idn..], w, pmgr, perms, drop_store);
             }
             consumed += vn + plen;
         }
         if consumed > 0 {
-            var rem: u8[..4096] = [];
+            var rem: u8[..8192] = [];
             var i = consumed;
             while i < c.rx_buf.len {
                 rem.push(c.rx_buf[i]);

@@ -8,8 +8,11 @@ import lw.core.net;
 import lw.core.config;
 import lw.core.version;
 import lw.gameplay.blocks;
+import lw.gameplay.drops;
+import lw.gameplay.permission;
 import lw.world.chunk;
 import lw.world.terrain;
+import lw.world.world;
 import lw.entity.player;
 import lw.protocol.codec;
 import lw.protocol.nbt;
@@ -17,6 +20,7 @@ import lw.protocol.blockconv;
 import lw.protocol.skinbridge;
 import lw.protocol.java;
 import lw.protocol.java_packets;
+import lw.protocol.java_registries;
 import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
 import lw.protocol.crossplay;
@@ -128,9 +132,15 @@ fn test_java_tcp_slp_and_login() {
     cfg.java.port = 39255;
 
     var jsrv = java_proto::Server {};
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
     var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    var drop_store = drops::Store {};
     assert(java_proto::start(jsrv, cfg));
 
+    // 1. Verify SLP Status handshake
     let cli = net::tcp_connect("127.0.0.1", 39255);
     assert(cli >= 0);
 
@@ -149,7 +159,7 @@ fn test_java_tcp_slp_and_login() {
     var resp: u8[>..] = [];
     var tries = 0;
     while resp.len == 0 && tries < 100 {
-        java_proto::poll(jsrv, pmgr);
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store);
         let _ = net::tcp_recv(cli, resp, 1024);
         tries++;
     }
@@ -160,8 +170,76 @@ fn test_java_tcp_slp_and_login() {
     assert(ok2 && pid == 0x00);
     let json_s, _, ok3 = codec::read_string(resp, vn + idn, 2048);
     assert(ok3 && json_s.len > 20);
-
     net::close(cli);
+
+    // 2. Verify full Login -> Configuration (32 vanilla 26.3 registries + tags) -> Play (chunks + move)
+    let pcli = net::tcp_connect("127.0.0.1", 39255);
+    assert(pcli >= 0);
+    var lhs: u8[>..] = [];
+    codec::write_i32(lhs, 777);
+    codec::write_string(lhs, "127.0.0.1");
+    binary::write_u16be(lhs, 39255);
+    codec::write_i32(lhs, 2); // next_state = Login
+    var lstart: u8[>..] = [];
+    codec::write_string(lstart, "Aofsnorth");
+    var lwire: u8[>..] = [];
+    codec::frame_java_packet(lwire, 0x00, lhs);
+    codec::frame_java_packet(lwire, 0x00, lstart);
+    assert(net::tcp_send(pcli, lwire) == lwire.len);
+
+    var lresp: u8[>..] = [];
+    tries = 0;
+    while lresp.len == 0 && tries < 100 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store);
+        let _ = net::tcp_recv(pcli, lresp, 1024);
+        tries++;
+    }
+    assert(lresp.len > 16);
+    assert(player::online_count(pmgr) == 1);
+
+    // Send Login Acknowledged (0x03) -> receive KnownPacks + 32 Registries + UpdateTags + FinishConfig
+    var ack_wire: u8[>..] = [];
+    codec::frame_java_packet(ack_wire, 0x03, empty);
+    assert(net::tcp_send(pcli, ack_wire) == ack_wire.len);
+
+    var cfg_resp: u8[>..] = [];
+    tries = 0;
+    while tries < 80 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store);
+        let got = net::tcp_recv(pcli, cfg_resp, 4096);
+        if got <= 0 && cfg_resp.len > 15000 { break; }
+        tries++;
+    }
+    assert(cfg_resp.len > 15000 && java_registries::REGISTRY_COUNT == 32);
+
+    // Send FinishConfiguration (0x03) -> enter Play and receive Login Play + 3x3 Chunks
+    var fin_wire: u8[>..] = [];
+    codec::frame_java_packet(fin_wire, java_packets::SB_CFG_FINISH, empty);
+    assert(net::tcp_send(pcli, fin_wire) == fin_wire.len);
+
+    var play_resp: u8[>..] = [];
+    tries = 0;
+    while tries < 80 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store);
+        let got = net::tcp_recv(pcli, play_resp, 4096);
+        if got <= 0 && play_resp.len > 500 { break; }
+        tries++;
+    }
+    assert(play_resp.len > 500);
+
+    // Send MovePlayerPos in Play and verify server updates player coordinates
+    var mv_body: u8[>..] = [];
+    binary::write_f64be(mv_body, 14.5);
+    binary::write_f64be(mv_body, -60.0);
+    binary::write_f64be(mv_body, -7.25);
+    mv_body.push(1);
+    var mv_wire: u8[>..] = [];
+    codec::frame_java_packet(mv_wire, java_packets::SB_PLAY_MOVE_POS, mv_body);
+    assert(net::tcp_send(pcli, mv_wire) == mv_wire.len);
+    for _ in 20 { java_proto::poll(jsrv, w, pmgr, perms, drop_store); }
+    assert(pmgr.players[0].x == 14.5 && pmgr.players[0].z == -7.25);
+
+    net::close(pcli);
     java_proto::stop(jsrv);
 }
 

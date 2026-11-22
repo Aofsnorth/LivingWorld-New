@@ -111,9 +111,10 @@ fn tick_once(
     players:    player::Manager&,
     mobs:       mob::Store&,
     drop_store: drops::Store&,
+    perms:      permission::Engine&,
     java_srv:   java_proto::Server&,
 ) {
-    java_proto::poll(java_srv, players);
+    java_proto::poll(java_srv, w, players, perms, drop_store);
     bedrock_proto::poll(rt.bedrock_srv, players);
     world::tick(w);
     randomticks::tick_world(w, w.rng_state, 1);
@@ -194,6 +195,7 @@ fn run_loop(
     players:    player::Manager&,
     mobs:       mob::Store&,
     drop_store: drops::Store&,
+    perms:      permission::Engine&,
     java_srv:   java_proto::Server&,
     plugins:    plugin::Bus&,
     max_ticks:  i64,
@@ -201,7 +203,7 @@ fn run_loop(
     if !start_server(rt, java_srv, plugins) { return false; }
     while !net::stop_requested() {
         let t0 = clock_ns();
-        tick_once(rt, w, players, mobs, drop_store, java_srv);
+        tick_once(rt, w, players, mobs, drop_store, perms, java_srv);
         if max_ticks > 0 && rt.ticks_executed >= max_ticks {
             break;
         }

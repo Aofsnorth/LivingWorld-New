@@ -67,5 +67,5 @@ fn main() {
     var java_srv = java_proto::Server {};
 
     server::init_server(rt, cfg, w, perms);
-    let _ = server::run_loop(rt, w, players, mobs, drop_store, java_srv, plugins, max_ticks);
+    let _ = server::run_loop(rt, w, players, mobs, drop_store, perms, java_srv, plugins, max_ticks);
 }

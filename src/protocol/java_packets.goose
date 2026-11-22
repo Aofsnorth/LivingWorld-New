@@ -1,5 +1,6 @@
 // Java Edition 26.1-26.3 (Protocols 775-777) wire packet encoders & decoders.
-// Includes 26.1+ Avatar entity metadata layout, Configuration, Play, and Chunk Data + Light.
+// Exact Protocol 777 packet IDs, 26.1+ Avatar entity metadata layout, Configuration,
+// Play, Chunk Data + Light, Block Prediction Ack, Entity Sync, and Chat/Command codecs.
 namespace java_packets;
 
 import std;
@@ -32,40 +33,65 @@ const POSE_STANDING:  i32 = 0;
 const POSE_SWIMMING:  i32 = 3;
 const POSE_CROUCHING: i32 = 5;
 
-// Clientbound Configuration Packet IDs (775-777)
-const CB_CFG_FINISH:      i32 = 0x03;
-const CB_CFG_KNOWN_PACKS: i32 = 0x0E;
+// Clientbound Configuration Packet IDs (exact 26.3 / Protocol 777)
+const CB_CFG_FINISH:        i32 = 3;
+const CB_CFG_KEEP_ALIVE:    i32 = 4;
+const CB_CFG_PING:          i32 = 5;
+const CB_CFG_REGISTRY_DATA: i32 = 7;
+const CB_CFG_UPDATE_TAGS:   i32 = 14;
+const CB_CFG_KNOWN_PACKS:   i32 = 15;
 
-// Clientbound Play Packet IDs (775-777)
-const CB_PLAY_SPAWN_ENTITY:    i32 = 0x01;
-const CB_PLAY_ENTITY_ANIM:     i32 = 0x03;
-const CB_PLAY_BLOCK_UPDATE:    i32 = 0x09;
-const CB_PLAY_GAME_EVENT:      i32 = 0x22;
-const CB_PLAY_KEEP_ALIVE:      i32 = 0x26;
-const CB_PLAY_CHUNK_DATA:      i32 = 0x27;
-const CB_PLAY_LOGIN:           i32 = 0x2B;
-const CB_PLAY_PLAYER_INFO_REM: i32 = 0x3D;
-const CB_PLAY_PLAYER_INFO_ADD: i32 = 0x3E;
-const CB_PLAY_SYNC_POS:        i32 = 0x40;
-const CB_PLAY_REMOVE_ENTITIES: i32 = 0x42;
-const CB_PLAY_ENTITY_META:     i32 = 0x58;
-const CB_PLAY_SET_EXPERIENCE:  i32 = 0x5C;
-const CB_PLAY_SET_HEALTH:      i32 = 0x5D;
-const CB_PLAY_UPDATE_TIME:     i32 = 0x64;
-const CB_PLAY_SYSTEM_CHAT:     i32 = 0x6C;
-const CB_PLAY_ENTITY_TELEPORT: i32 = 0x70;
+// Serverbound Configuration Packet IDs (exact 26.3 / Protocol 777)
+const SB_CFG_CLIENT_INFO: i32 = 0;
+const SB_CFG_FINISH:      i32 = 3;
+const SB_CFG_KEEP_ALIVE:  i32 = 4;
+const SB_CFG_KNOWN_PACKS: i32 = 7;
 
-// Serverbound Play Packet IDs (775-777)
-const SB_PLAY_CHAT_CMD:      i32 = 0x04;
-const SB_PLAY_CHAT_MSG:      i32 = 0x06;
-const SB_PLAY_CLIENT_CMD:    i32 = 0x09;
-const SB_PLAY_KEEP_ALIVE:    i32 = 0x18;
-const SB_PLAY_MOVE_POS:      i32 = 0x1A;
-const SB_PLAY_MOVE_POS_ROT:  i32 = 0x1B;
-const SB_PLAY_MOVE_ROT:      i32 = 0x1C;
-const SB_PLAY_PLAYER_ACTION: i32 = 0x24;
-const SB_PLAY_SET_HELD:      i32 = 0x2F;
-const SB_PLAY_USE_ITEM_ON:   i32 = 0x38;
+// Clientbound Play Packet IDs (exact 26.3 / Protocol 777)
+const CB_PLAY_SPAWN_ENTITY:      i32 = 1;
+const CB_PLAY_ENTITY_ANIM:       i32 = 2;
+const CB_PLAY_BLOCK_CHANGED_ACK: i32 = 4;
+const CB_PLAY_BLOCK_UPDATE:      i32 = 8;
+const CB_PLAY_GAME_EVENT:        i32 = 39;
+const CB_PLAY_KEEP_ALIVE:        i32 = 45;
+const CB_PLAY_CHUNK_DATA:        i32 = 46;
+const CB_PLAY_LOGIN:             i32 = 50;
+const CB_PLAY_PLAYER_ABILITIES:  i32 = 65;
+const CB_PLAY_PLAYER_INFO_REM:   i32 = 70;
+const CB_PLAY_PLAYER_INFO_ADD:   i32 = 71;
+const CB_PLAY_SYNC_POS:          i32 = 73;
+const CB_PLAY_REMOVE_ENTITIES:   i32 = 78;
+const CB_PLAY_SET_CHUNK_CENTER:  i32 = 96;
+const CB_PLAY_SET_CHUNK_RADIUS:  i32 = 97;
+const CB_PLAY_SET_DEFAULT_SPAWN: i32 = 99;
+const CB_PLAY_ENTITY_META:       i32 = 101;
+const CB_PLAY_SET_EXPERIENCE:    i32 = 105;
+const CB_PLAY_SET_HEALTH:        i32 = 106;
+const CB_PLAY_SET_SIM_DIST:      i32 = 113;
+const CB_PLAY_UPDATE_TIME:       i32 = 115;
+const CB_PLAY_SYSTEM_CHAT:       i32 = 124;
+const CB_PLAY_ENTITY_TELEPORT:   i32 = 128;
+
+// Serverbound Play Packet IDs (exact 26.3 / Protocol 777)
+const SB_PLAY_ATTACK:          i32 = 1;
+const SB_PLAY_CHAT_CMD:        i32 = 7;
+const SB_PLAY_CHAT_CMD_SIGNED: i32 = 8;
+const SB_PLAY_CHAT_MSG:        i32 = 9;
+const SB_PLAY_CLIENT_CMD:      i32 = 12;
+const SB_PLAY_KEEP_ALIVE:      i32 = 28;
+const SB_PLAY_MOVE_POS:        i32 = 30;
+const SB_PLAY_MOVE_POS_ROT:    i32 = 31;
+const SB_PLAY_MOVE_ROT:        i32 = 32;
+const SB_PLAY_MOVE_STATUS:     i32 = 33;
+const SB_PLAY_PLAYER_ACTION:   i32 = 41;
+const SB_PLAY_PUNCH:           i32 = 46;
+const SB_PLAY_SET_HELD:        i32 = 54;
+const SB_PLAY_USE_ITEM_ON:     i32 = 66;
+
+fn deg_to_angle(deg: f32) -> u8 {
+    let v = ((deg * 256.0) / 360.0) as i32;
+    return (v & 0xFF) as u8;
+}
 
 fn encode_known_packs(out: u8[>..]&) {
     var body: u8[>..] = [];
@@ -76,34 +102,99 @@ fn encode_known_packs(out: u8[>..]&) {
     codec::frame_java_packet(out, CB_CFG_KNOWN_PACKS, body);
 }
 
+fn encode_config_ping(out: u8[>..]&, id: i32) {
+    var body: u8[>..] = [];
+    binary::write_i32be(body, id);
+    codec::frame_java_packet(out, CB_CFG_PING, body);
+}
+
 fn encode_finish_configuration(out: u8[>..]&) {
     var empty: u8[>..] = [];
     codec::frame_java_packet(out, CB_CFG_FINISH, empty);
 }
 
-fn encode_login_play(out: u8[>..]&, entity_id: i32, max_players: i32, view_dist: i32, sim_dist: i32, gamemode: u8, hashed_seed: i64) {
+// Exact Protocol 777 (26.3) ClientboundGameLogin wire layout.
+fn encode_login_play(
+    out:         u8[>..]&,
+    entity_id:   i32,
+    max_players: i32,
+    view_dist:   i32,
+    sim_dist:    i32,
+    gamemode:    u8,
+    hashed_seed: i64,
+    online_mode: bool,
+) {
     var body: u8[>..] = [];
     binary::write_i32be(body, entity_id);
-    body.push(0); // is_hardcore
-    codec::write_i32(body, 1); // dimension count
+    body.push(0); // isHardcore
+    codec::write_i32(body, 1); // worldNames count
     codec::write_string(body, "minecraft:overworld");
     codec::write_i32(body, max_players);
     codec::write_i32(body, view_dist);
     codec::write_i32(body, sim_dist);
-    body.push(0); // reduced_debug_info
-    body.push(1); // enable_respawn_screen
-    body.push(0); // do_limited_crafting
-    codec::write_i32(body, 0); // dimension_type id
+    body.push(0); // reducedDebugInfo
+    body.push(1); // enableRespawnScreen
+    body.push(0); // doLimitedCrafting
+    // SpawnInfo
+    codec::write_i32(body, 0); // dimension type ID in registry
     codec::write_string(body, "minecraft:overworld");
     binary::write_i64be(body, hashed_seed);
-    body.push(gamemode);
-    body.push(0xFF); // previous gamemode = -1
-    body.push(0); // is_debug
-    body.push(0); // is_flat
-    body.push(0); // has_death_location
-    codec::write_i32(body, 0); // portal_cooldown
-    body.push(0); // enforces_secure_chat
+    codec::write_i32(body, gamemode); // GameType.STREAM_CODEC = VarInt
+    codec::write_i32(body, 0); // previousGamemode (OPTIONAL_VAR_INT: 0 = empty)
+    body.push(0); // isDebug
+    body.push(0); // isFlat
+    body.push(0); // hasLastDeathLocation
+    codec::write_i32(body, 0); // portalCooldown
+    codec::write_i32(body, 63); // seaLevel
+    body.push(if online_mode { 1 } else { 0 }); // onlineMode (26.3)
+    body.push(0); // enforcesSecureChat
     codec::frame_java_packet(out, CB_PLAY_LOGIN, body);
+}
+
+fn encode_player_abilities(out: u8[>..]&, gamemode: i32) {
+    var flags: u8 = 0x00;
+    if gamemode == 1 {
+        flags = 0x0D; // invulnerable | allowFlying | instabuild
+    } else if gamemode == 3 {
+        flags = 0x07; // invulnerable | flying | allowFlying
+    }
+    var body: u8[>..] = [];
+    body.push(flags);
+    binary::write_f32be(body, 0.05); // flyingSpeed
+    binary::write_f32be(body, 0.1);  // walkingSpeed / FOV modifier
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_ABILITIES, body);
+}
+
+fn encode_set_chunk_cache_radius(out: u8[>..]&, radius: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, radius);
+    codec::frame_java_packet(out, CB_PLAY_SET_CHUNK_RADIUS, body);
+}
+
+fn encode_set_simulation_distance(out: u8[>..]&, dist: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, dist);
+    codec::frame_java_packet(out, CB_PLAY_SET_SIM_DIST, body);
+}
+
+fn encode_set_chunk_cache_center(out: u8[>..]&, cx: i32, cz: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, cx);
+    codec::write_i32(body, cz);
+    codec::frame_java_packet(out, CB_PLAY_SET_CHUNK_CENTER, body);
+}
+
+fn encode_set_default_spawn(out: u8[>..]&, x: i32, y: i32, z: i32, angle: f32) {
+    var body: u8[>..] = [];
+    binary::write_u64be(body, codec::pack_pos(x, y, z));
+    binary::write_f32be(body, angle);
+    codec::frame_java_packet(out, CB_PLAY_SET_DEFAULT_SPAWN, body);
+}
+
+fn encode_block_changed_ack(out: u8[>..]&, sequence: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, sequence);
+    codec::frame_java_packet(out, CB_PLAY_BLOCK_CHANGED_ACK, body);
 }
 
 fn encode_sync_player_pos(out: u8[>..]&, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, teleport_id: i32) {
@@ -112,12 +203,12 @@ fn encode_sync_player_pos(out: u8[>..]&, x: f64, y: f64, z: f64, yaw: f32, pitch
     binary::write_f64be(body, x);
     binary::write_f64be(body, y);
     binary::write_f64be(body, z);
-    binary::write_f64be(body, 0.0); // vx
-    binary::write_f64be(body, 0.0); // vy
-    binary::write_f64be(body, 0.0); // vz
+    binary::write_f64be(body, 0.0);
+    binary::write_f64be(body, 0.0);
+    binary::write_f64be(body, 0.0);
     binary::write_f32be(body, yaw);
     binary::write_f32be(body, pitch);
-    binary::write_i32be(body, 0); // relative flags
+    binary::write_i32be(body, 0);
     codec::frame_java_packet(out, CB_PLAY_SYNC_POS, body);
 }
 
@@ -174,29 +265,93 @@ fn encode_system_chat(out: u8[>..]&, message: const u8[:], overlay: bool) {
     codec::frame_java_packet(out, CB_PLAY_SYSTEM_CHAT, body);
 }
 
+// Player Info Update (AddPlayer + UpdateListed + UpdateGameMode + UpdateLatency)
+fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
+    var body: u8[>..] = [];
+    body.push(0x1D); // bits: 0x01 AddPlayer | 0x04 UpdateGameMode | 0x08 UpdateListed | 0x10 UpdateLatency
+    codec::write_i32(body, 1); // 1 player entry
+    for i in 16 { body.push(p.uuid[i]); }
+    codec::write_string(body, p.username);
+    codec::write_i32(body, 0); // properties count
+    codec::write_i32(body, p.gamemode);
+    body.push(1); // listed = true
+    codec::write_i32(body, 20); // latency ms
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+}
+
+fn encode_player_info_remove(out: u8[>..]&, uuid: const u8[16]) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 1);
+    for i in 16 { body.push(uuid[i]); }
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_REM, body);
+}
+
+// Spawn a remote player entity (type ID 148 = minecraft:player in 26.x)
+fn encode_spawn_player_entity(out: u8[>..]&, p: player::Player&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, p.entity_id);
+    for i in 16 { body.push(p.uuid[i]); }
+    codec::write_i32(body, 148); // player entity type
+    binary::write_f64be(body, p.x);
+    binary::write_f64be(body, p.y);
+    binary::write_f64be(body, p.z);
+    body.push(deg_to_angle(p.pitch));
+    body.push(deg_to_angle(p.yaw));
+    body.push(deg_to_angle(p.yaw)); // head yaw
+    codec::write_i32(body, 0); // data
+    binary::write_i16be(body, 0); // vx
+    binary::write_i16be(body, 0); // vy
+    binary::write_i16be(body, 0); // vz
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}
+
+fn encode_entity_teleport(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    binary::write_f64be(body, 0.0);
+    binary::write_f64be(body, 0.0);
+    binary::write_f64be(body, 0.0);
+    binary::write_f32be(body, yaw);
+    binary::write_f32be(body, pitch);
+    body.push(if on_ground { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_TELEPORT, body);
+}
+
+fn encode_remove_entity(out: u8[>..]&, entity_id: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 1);
+    codec::write_i32(body, entity_id);
+    codec::frame_java_packet(out, CB_PLAY_REMOVE_ENTITIES, body);
+}
+
+fn encode_entity_animation(out: u8[>..]&, entity_id: i32, anim_id: u8) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    body.push(anim_id);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_ANIM, body);
+}
+
 // Encode Java 26.1+ Player Entity Metadata (flags, pose, health, main_hand=15, skin_parts=16)
 fn encode_player_metadata(out: u8[>..]&, p: player::Player&) {
     var body: u8[>..] = [];
     codec::write_i32(body, p.entity_id);
-    // Flags (index 0, Byte)
     var flags: u8 = 0;
     if p.sprinting { flags = flags | ENTITY_FLAG_SPRINTING; }
     body.push(META_INDEX_FLAGS);
     codec::write_i32(body, META_TYPE_BYTE);
     body.push(flags);
-    // Health (index 9, Float)
     body.push(META_INDEX_HEALTH);
     codec::write_i32(body, META_TYPE_FLOAT);
     binary::write_f32be(body, p.health);
-    // Main hand (index 15, Byte: 1=Right)
     body.push(META_INDEX_MAIN_HAND);
     codec::write_i32(body, META_TYPE_BYTE);
     body.push(1);
-    // Displayed Skin Parts (index 16, Byte: 0x7F = all layers visible)
     body.push(META_INDEX_SKIN_PARTS);
     codec::write_i32(body, META_TYPE_BYTE);
     body.push(0x7F);
-    // End of metadata marker
     body.push(0xFF);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
@@ -230,12 +385,10 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
         }
         binary::write_i16be(sec_data, non_air);
         if uniform {
-            // Single-valued block palette (bits_per_entry = 0)
             sec_data.push(0);
             codec::write_i32(sec_data, blockconv::canonical_to_java(first));
-            codec::write_i32(sec_data, 0); // data array length = 0 longs
+            codec::write_i32(sec_data, 0);
         } else {
-            // Direct palette (bits_per_entry = 15 -> 4 entries per u64 = 1024 longs)
             sec_data.push(15);
             codec::write_i32(sec_data, 1024);
             var cur_long: u64 = 0;
@@ -258,44 +411,80 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
                 }
             }
         }
-        // Biomes: single-valued palette (plains = 1)
+        // Single-valued biome palette (plains = 41 in vanilla 26.3 order)
         sec_data.push(0);
-        codec::write_i32(sec_data, 1);
+        codec::write_i32(sec_data, 41);
         codec::write_i32(sec_data, 0);
     }
 
     codec::write_i32(body, sec_data.len as i32);
     body.append(sec_data);
+    codec::write_i32(body, 0); // block entities count
 
-    // Block entities count = 0
-    codec::write_i32(body, 0);
-
-    // Light masks (sky_mask, block_mask, empty_sky_mask, empty_block_mask) + empty arrays
-    codec::write_i32(body, 0);
-    codec::write_i32(body, 0);
-    codec::write_i32(body, 0);
-    codec::write_i32(body, 0);
-    codec::write_i32(body, 0); // sky light array count
-    codec::write_i32(body, 0); // block light array count
+    // Light data: empty bitsets (client uses default ambient light)
+    codec::write_i32(body, 0); // sky light mask
+    codec::write_i32(body, 0); // block light mask
+    codec::write_i32(body, 0); // empty sky mask
+    codec::write_i32(body, 0); // empty block mask
+    codec::write_i32(body, 0); // sky arrays count
+    codec::write_i32(body, 0); // block arrays count
 
     codec::frame_java_packet(out, CB_PLAY_CHUNK_DATA, body);
 }
 
-// Serverbound decoders
+// --- Serverbound Play Decoders ---
+
 fn decode_move_pos(payload: const u8[:]) -> f64, f64, f64, bool, bool {
+    if payload.len < 25 { return 0.0, 0.0, 0.0, false, false; }
     let x, ok1 = binary::read_f64be(payload, 0);
     let y, ok2 = binary::read_f64be(payload, 8);
     let z, ok3 = binary::read_f64be(payload, 16);
-    let fl, ok4 = binary::read_u8(payload, 24);
-    if !ok1 || !ok2 || !ok3 || !ok4 { return 0.0, 0.0, 0.0, false, false; }
-    return x, y, z, (fl & 1) != 0, true;
+    let flags = payload[24];
+    return x, y, z, (flags & 0x01) != 0, ok1 && ok2 && ok3;
 }
 
-fn decode_player_action(payload: const u8[:]) -> i32, i32, i32, i32, bool {
+fn decode_move_pos_rot(payload: const u8[:]) -> f64, f64, f64, f32, f32, bool, bool {
+    if payload.len < 33 { return 0.0, 0.0, 0.0, 0.0, 0.0, false, false; }
+    let x, ok1 = binary::read_f64be(payload, 0);
+    let y, ok2 = binary::read_f64be(payload, 8);
+    let z, ok3 = binary::read_f64be(payload, 16);
+    let yaw, ok4 = binary::read_f32be(payload, 24);
+    let pitch, ok5 = binary::read_f32be(payload, 28);
+    let flags = payload[32];
+    return x, y, z, yaw, pitch, (flags & 0x01) != 0, ok1 && ok2 && ok3 && ok4 && ok5;
+}
+
+fn decode_move_rot(payload: const u8[:]) -> f32, f32, bool, bool {
+    if payload.len < 9 { return 0.0, 0.0, false, false; }
+    let yaw, ok1 = binary::read_f32be(payload, 0);
+    let pitch, ok2 = binary::read_f32be(payload, 4);
+    let flags = payload[8];
+    return yaw, pitch, (flags & 0x01) != 0, ok1 && ok2;
+}
+
+// Serverbound PlayerAction (status: VarInt, pos: u64, face: u8, sequence: VarInt)
+fn decode_player_action(payload: const u8[:]) -> i32, i32, i32, i32, u8, i32, bool {
     let status, n1, ok1 = codec::read_i32(payload, 0);
-    if !ok1 { return 0, 0, 0, 0, false; }
+    if !ok1 { return 0, 0, 0, 0, 0, 0, false; }
     let packed, ok2 = binary::read_u64be(payload, n1);
-    if !ok2 { return 0, 0, 0, 0, false; }
+    if !ok2 || n1 + 9 > payload.len { return 0, 0, 0, 0, 0, 0, false; }
+    let face = payload[n1 + 8];
+    let seq, _, ok3 = codec::read_i32(payload, n1 + 9);
+    if !ok3 { return 0, 0, 0, 0, 0, 0, false; }
     let x, y, z = codec::unpack_pos(packed);
-    return status, x, y, z, true;
+    return status, x, y, z, face, seq, true;
+}
+
+// Serverbound UseItemOn (hand: VarInt, pos: u64, face: VarInt, cx/cy/cz: f32*3, inside: u8, worldBorderHit: u8, sequence: VarInt)
+fn decode_use_item_on(payload: const u8[:]) -> i32, i32, i32, i32, i32, i32, bool {
+    let hand, n1, ok1 = codec::read_i32(payload, 0);
+    if !ok1 { return 0, 0, 0, 0, 0, 0, false; }
+    let packed, ok2 = binary::read_u64be(payload, n1);
+    if !ok2 { return 0, 0, 0, 0, 0, 0, false; }
+    let face, n2, ok3 = codec::read_i32(payload, n1 + 8);
+    if !ok3 { return 0, 0, 0, 0, 0, 0, false; }
+    let off = n1 + 8 + n2 + 12 + 2; // 3 floats + inside + worldBorderHit
+    let seq, _, ok4 = codec::read_i32(payload, off);
+    let x, y, z = codec::unpack_pos(packed);
+    return hand, x, y, z, face, if ok4 { seq } else { 0 }, true;
 }
