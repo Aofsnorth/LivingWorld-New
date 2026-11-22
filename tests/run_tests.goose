@@ -6,6 +6,7 @@ import test_gameplay;
 import test_world;
 import test_entity;
 import test_crossplay;
+import test_server;
 
 fn main() {
     print("=== LivingWorld (Goose) Test Suite ===");
@@ -14,5 +15,6 @@ fn main() {
     test_world::run_all();
     test_entity::run_all();
     test_crossplay::run_all();
+    test_server::run_all();
     print("=== ALL TESTS PASSED ===");
 }

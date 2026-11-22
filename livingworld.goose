@@ -1,0 +1,71 @@
+// LivingWorld (Goose Edition) — Main CLI Entrypoint
+import std;
+import os;
+import lw from "./src";
+import lw.core.version;
+import lw.core.config;
+import lw.core.logging;
+import lw.gameplay.permission;
+import lw.gameplay.drops;
+import lw.world.world;
+import lw.entity.player;
+import lw.entity.mob;
+import lw.protocol.java;
+import lw.plugin.plugin;
+import lw.server.server;
+
+fn main() {
+    let argv = args();
+    var config_path: u8[..128] = "config/config.yml";
+    var show_version = false;
+    var debug_chunks = false;
+    var max_ticks: i64 = 0;
+
+    var i: i64 = 1;
+    while i < argv.len {
+        let a = argv[i];
+        if a == "--version" || a == "-v" {
+            show_version = true;
+        } else if a == "--debug-chunks" {
+            debug_chunks = true;
+        } else if a == "--config" && i + 1 < argv.len {
+            i++;
+            config_path.clear();
+            let p = argv[i];
+            let n = if p.len < 128 { p.len } else { 128 };
+            for k in n { config_path.push(p[k]); }
+        } else if a == "--ticks" && i + 1 < argv.len {
+            i++;
+            max_ticks = config::parse_i64(argv[i], 0);
+        }
+        i++;
+    }
+
+    if show_version {
+        version::print_version_matrix(lw::LW_APP_VERSION, lw::LW_BUILD_DATE);
+        return;
+    }
+
+    var banner: u8[>..] = [];
+    format(banner, "LivingWorld (Goose Edition) v", lw::LW_APP_VERSION, " (build: ", lw::LW_BUILD_DATE, ")");
+    logging::info("main", banner);
+
+    let loaded_cfg, ok = config::load_file(config_path);
+    var cfg = loaded_cfg;
+    if !ok {
+        logging::warn("main", "config file not found, using built-in defaults");
+    }
+    cfg.java.debug_chunks = debug_chunks;
+
+    var rt = server::Runtime {};
+    var w = world::World {};
+    var players = player::Manager {};
+    var mobs = mob::Store {};
+    var drop_store = drops::Store {};
+    var perms = permission::Engine {};
+    var plugins = plugin::Bus {};
+    var java_srv = java_proto::Server {};
+
+    server::init_server(rt, cfg, w, perms);
+    let _ = server::run_loop(rt, w, players, mobs, drop_store, java_srv, plugins, max_ticks);
+}
