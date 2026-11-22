@@ -46,7 +46,7 @@ fn write_u24le(out: u8[>..]&, v: u32) {
 
 fn read_u24le(data: const u8[:], at: i64) -> u32, bool {
     if at + 3 > data.len { return 0, false; }
-    let v = (data[at] as u32) | ((data[at + 1] as u32) << 8) | ((data[at + 2] as u32) << 16);
+    let v = data[at] | ((data[at + 1] as u32) << 8) | ((data[at + 2] as u32) << 16);
     return v, true;
 }
 
@@ -174,7 +174,7 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
         out.push((8 << 1) | 1); // 8 bits per block, runtime palette
         var i: i64 = 0;
         while i < 4096 {
-            let word = (indices[i] as u32) | ((indices[i + 1] as u32) << 8) | ((indices[i + 2] as u32) << 16) | ((indices[i + 3] as u32) << 24);
+            let word = indices[i] | ((indices[i + 1] as u32) << 8) | ((indices[i + 2] as u32) << 16) | ((indices[i + 3] as u32) << 24);
             binary::write_u32le(out, word);
             i += 4;
         }

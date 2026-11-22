@@ -14,6 +14,8 @@ import gameplay.command;
 import world.world;
 import world.persistence;
 import world.weather;
+import world.randomticks;
+import world.mobspawn;
 import entity.player;
 import entity.mob;
 import protocol.java;
@@ -113,8 +115,12 @@ fn tick_once(
     java_proto::poll(java_srv, players);
     bedrock_proto::poll(rt.bedrock_srv, players);
     world::tick(w);
+    randomticks::tick_world(w, w.rng_state, 1);
     player::tick_all(players, w.difficulty);
     mob::tick_all(mobs, w, players, w.rng_state);
+    if rt.cfg.world.spawn_mobs && (rt.ticks_executed % 5) == 0 {
+        let _ = mobspawn::spawn_tick(w, players, mobs, w.rng_state, false);
+    }
     drops::tick(drop_store);
     rt.ticks_executed++;
 
