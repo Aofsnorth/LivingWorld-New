@@ -1,0 +1,144 @@
+// Gameplay tests: blocks, items, combat math, XP curves, RBAC permissions, loot, drops, anticheat.
+namespace test_gameplay;
+
+import std;
+import math;
+import lw.gameplay.blocks;
+import lw.gameplay.item;
+import lw.gameplay.combat;
+import lw.gameplay.experience;
+import lw.gameplay.permission;
+import lw.gameplay.loot;
+import lw.gameplay.drops;
+import lw.gameplay.anticheat;
+
+fn run_all() {
+    test_blocks_and_items();
+    test_combat_math();
+    test_experience_curves();
+    test_rbac_permissions();
+    test_loot_and_drops();
+    test_anticheat();
+    print("[PASS] test_gameplay");
+}
+
+fn test_blocks_and_items() {
+    assert(blocks::id_by_name("minecraft:stone") == blocks::STONE);
+    assert(blocks::id_by_name("diamond_ore") == blocks::DIAMOND_ORE);
+    assert(blocks::is_solid(blocks::STONE) && !blocks::is_solid(blocks::AIR));
+    assert(blocks::light_emission(blocks::TORCH) == 14);
+    assert(blocks::light_emission(blocks::GLOWSTONE) == 15);
+    assert(blocks::has_gravity(blocks::SAND) && !blocks::has_gravity(blocks::STONE));
+    assert(!blocks::can_harvest(blocks::BEDROCK, blocks::ToolKind.Pickaxe, 4));
+    assert(blocks::can_harvest(blocks::DIAMOND_ORE, blocks::ToolKind.Pickaxe, 3));
+    assert(!blocks::can_harvest(blocks::DIAMOND_ORE, blocks::ToolKind.Pickaxe, 2));
+    assert(blocks::break_ticks(blocks::BEDROCK, blocks::ToolKind.Pickaxe, 4, 8.0) == -1);
+    assert(blocks::break_ticks(blocks::STONE, blocks::ToolKind.Pickaxe, 4, 8.0) > 0);
+
+    let sw = item::props(item::ITEM_DIAMOND_SWORD);
+    assert(sw.attack_damage == 7.0 && sw.max_stack == 1);
+    let ch = item::props(item::ITEM_DIAMOND_CHESTPLATE);
+    assert(ch.armor_points == 8.0 && ch.armor_toughness == 2.0);
+}
+
+fn test_combat_math() {
+    // Critical hit 1.5x
+    assert(abs(combat::critical(7.0) - 10.5) < 0.0001);
+    assert(combat::is_critical_hit(true, false, false, false));
+    assert(!combat::is_critical_hit(true, true, false, false));
+    assert(!combat::is_critical_hit(true, false, true, false));
+
+    // Full diamond armor (20 armor, 8 toughness) against 10 dmg:
+    // b = 20 - 10/(2+2) = 17.5 -> 10 * (1 - 17.5/25) = 3.0
+    let after_a = combat::after_armor(10.0, 20.0, 8.0);
+    assert(abs(after_a - 3.0) < 0.0001);
+
+    // Resistance level 2 -> 40% reduction
+    assert(abs(combat::after_resistance(10.0, 2) - 6.0) < 0.0001);
+    assert(combat::after_resistance(10.0, 5) == 0.0);
+
+    // Fall damage: 3 blocks = 0, 5.2 blocks = 3.0
+    assert(combat::fall_damage(3.0, 0) == 0.0);
+    assert(abs(combat::fall_damage(5.2, 0) - 3.0) < 0.0001);
+
+    // Knockback
+    let kb = combat::knockback_vector(0.0, true, 1);
+    assert(kb.z > 1.0 && kb.y > 0.4);
+}
+
+fn test_experience_curves() {
+    assert(experience::xp_to_next_level(0) == 7);
+    assert(experience::xp_to_next_level(15) == 37);
+    assert(experience::xp_to_next_level(16) == 42);
+    assert(experience::xp_to_next_level(30) == 112);
+    assert(experience::xp_to_next_level(31) == 121);
+
+    assert(experience::total_xp_for_level(0) == 0);
+    assert(experience::total_xp_for_level(1) == 7);
+    assert(experience::total_xp_for_level(16) == 352);
+    assert(experience::total_xp_for_level(30) == 1395);
+
+    let st = experience::state_from_total_xp(1395);
+    assert(st.level == 30 && st.progress < 0.001);
+    let st2 = experience::add_levels(st, 2);
+    assert(st2.level == 32);
+
+    let orbs = experience::split_into_orbs(100);
+    var sum: i32 = 0;
+    for o in orbs { sum += o; }
+    assert(sum == 100 && orbs[0] == 73);
+}
+
+fn test_rbac_permissions() {
+    var eng = permission::Engine {};
+    permission::init_defaults(eng);
+    // Default user
+    assert(permission::has_permission(eng, "Steve", "livingworld.command.help"));
+    assert(!permission::has_permission(eng, "Steve", "livingworld.command.gamemode"));
+
+    // Group inheritance: moderator -> vip -> default
+    permission::add_user_group(eng, "Alex", "moderator");
+    assert(permission::has_permission(eng, "Alex", "livingworld.command.gamemode"));
+    assert(permission::has_permission(eng, "Alex", "livingworld.command.tp"));
+    assert(permission::has_permission(eng, "Alex", "livingworld.command.help"));
+
+    // Admin wildcard + explicit user negation overrides wildcard
+    permission::add_user_group(eng, "AdminUser", "admin");
+    assert(permission::has_permission(eng, "AdminUser", "anything.at.all"));
+    permission::set_user_permission(eng, "AdminUser", "livingworld.command.ban", false);
+    assert(!permission::has_permission(eng, "AdminUser", "livingworld.command.ban"));
+
+    // Operator bypass
+    permission::set_op(eng, "Aofsnorth", true);
+    assert(permission::has_permission(eng, "Aofsnorth", "livingworld.super.secret"));
+}
+
+fn test_loot_and_drops() {
+    var r = rng { 42 };
+    let d_stone = loot::eval_block_loot(blocks::STONE, false, 0, r);
+    assert(d_stone.stack.item_id == item::ITEM_COBBLESTONE && d_stone.stack.count == 1);
+    let d_silk = loot::eval_block_loot(blocks::STONE, true, 0, r);
+    assert(d_silk.stack.item_id == item::ITEM_STONE);
+    let d_glass = loot::eval_block_loot(blocks::GLASS, false, 0, r);
+    assert(item::is_empty(d_glass.stack));
+    let d_dia = loot::eval_block_loot(blocks::DIAMOND_ORE, false, 3, r);
+    assert(d_dia.stack.item_id == item::ITEM_DIAMOND && d_dia.xp >= 3);
+
+    var store = drops::Store {};
+    let id1 = drops::spawn(store, 10.0, 64.0, 10.0, item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 4 });
+    let id2 = drops::spawn(store, 10.2, 64.0, 10.1, item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 6 });
+    // Should merge into single drop
+    assert(id1 == id2 && drops::active_count(store) == 1);
+    for _ in 11 { drops::tick(store); }
+    let picked, ok = drops::try_pickup(store, 10.0, 62.0, 10.0);
+    assert(ok && picked.count == 10 && drops::active_count(store) == 0);
+}
+
+fn test_anticheat() {
+    var prof = anticheat::Profile {};
+    assert(anticheat::check_reach(0.0, 64.0, 0.0, 3.0, 64.0, 0.0, false, prof));
+    assert(!anticheat::check_reach(0.0, 64.0, 0.0, 12.0, 64.0, 0.0, false, prof));
+    assert(prof.violations == 1);
+    assert(!anticheat::check_movement(2.5, 0.0, 0.0, true, false, prof));
+    assert(prof.violations == 2);
+}
