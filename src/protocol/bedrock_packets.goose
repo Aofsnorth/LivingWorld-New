@@ -29,25 +29,32 @@ const REL_RELIABLE:         u8 = 2;
 const REL_RELIABLE_ORDERED: u8 = 3;
 
 // Bedrock Game Packet IDs
-const PK_LOGIN:                     i32 = 0x01;
-const PK_PLAY_STATUS:               i32 = 0x02;
-const PK_RESOURCE_PACKS_INFO:       i32 = 0x06;
-const PK_RESOURCE_PACK_STACK:       i32 = 0x07;
-const PK_RESOURCE_PACK_CLIENT_RESP: i32 = 0x08;
-const PK_TEXT:                      i32 = 0x09;
-const PK_SET_TIME:                  i32 = 0x0A;
-const PK_START_GAME:                i32 = 0x0B;
-const PK_ADD_PLAYER:                i32 = 0x0C;
-const PK_REMOVE_ACTOR:              i32 = 0x0E;
-const PK_MOVE_PLAYER:               i32 = 0x13;
-const PK_UPDATE_BLOCK:              i32 = 0x15;
-const PK_LEVEL_EVENT:               i32 = 0x19;
-const PK_RESPAWN:                   i32 = 0x2D;
-const PK_LEVEL_CHUNK:               i32 = 0x3A;
-const PK_COMMAND_REQUEST:           i32 = 0x4D;
-const PK_NETWORK_SETTINGS:          i32 = 0x8F;
-const PK_PLAYER_AUTH_INPUT:         i32 = 0x90;
-const PK_REQUEST_NETWORK_SETTINGS:  i32 = 0xC1;
+const PK_LOGIN:                      i32 = 0x01;
+const PK_PLAY_STATUS:                i32 = 0x02;
+const PK_RESOURCE_PACKS_INFO:        i32 = 0x06;
+const PK_RESOURCE_PACK_STACK:        i32 = 0x07;
+const PK_RESOURCE_PACK_CLIENT_RESP:  i32 = 0x08;
+const PK_TEXT:                       i32 = 0x09;
+const PK_SET_TIME:                   i32 = 0x0A;
+const PK_START_GAME:                 i32 = 0x0B;
+const PK_ADD_PLAYER:                 i32 = 0x0C;
+const PK_REMOVE_ACTOR:               i32 = 0x0E;
+const PK_MOVE_PLAYER:                i32 = 0x13;
+const PK_UPDATE_BLOCK:               i32 = 0x15;
+const PK_LEVEL_EVENT:                i32 = 0x19;
+const PK_RESPAWN:                    i32 = 0x2D;
+const PK_LEVEL_CHUNK:                i32 = 0x3A;
+const PK_REQUEST_CHUNK_RADIUS:       i32 = 0x45;
+const PK_CHUNK_RADIUS_UPDATED:       i32 = 0x46;
+const PK_COMMAND_REQUEST:            i32 = 0x4D;
+const PK_SET_LOCAL_PLAYER_INIT:      i32 = 0x71;
+const PK_NET_CHUNK_PUBLISHER_UPDATE: i32 = 0x79;
+const PK_NETWORK_SETTINGS:           i32 = 0x8F;
+const PK_PLAYER_AUTH_INPUT:          i32 = 0x90;
+const PK_ITEM_REGISTRY:              i32 = 0xA2;
+const PK_REQUEST_NETWORK_SETTINGS:   i32 = 0xC1;
+const PK_JIGSAW_STRUCTURE_DATA:      i32 = 313;
+const PK_VOXEL_SHAPES:               i32 = 337;
 
 // PlayStatus codes
 const PLAY_STATUS_LOGIN_SUCCESS: i32 = 0;
@@ -276,6 +283,19 @@ fn wrap_game_batch(out: u8[>..]&, pk_id: i32, body: const u8[:]) {
     out.append(inner);
 }
 
+// Unwrap one game packet from a 0xFE batch starting at `at`.
+// Returns (pk_id, body_offset, body_len, next_offset, ok).
+fn unwrap_game_batch_at(batch: const u8[:], at: i64) -> i32, i64, i64, i64, bool {
+    if at >= batch.len { return 0, 0, 0, at, false; }
+    let pkt_len, n1, ok1 = codec::read_i32(batch, at);
+    if !ok1 || pkt_len <= 0 || at + n1 + pkt_len > batch.len { return 0, 0, 0, at, false; }
+    let frame_start = at + n1;
+    let raw_id, n2, ok2 = codec::read_i32(batch, frame_start);
+    if !ok2 { return 0, 0, 0, at, false; }
+    let pk_id = raw_id & 0x3FF;
+    return pk_id, frame_start + n2, pkt_len - n2, frame_start + pkt_len, true;
+}
+
 // Unwrap first game packet from a 0xFE batch (supports uncompressed 0xFF or raw pre-settings batch).
 // Returns (pk_id, body_offset, body_len, ok).
 fn unwrap_game_batch(batch: const u8[:]) -> i32, i64, i64, bool {
@@ -284,13 +304,8 @@ fn unwrap_game_batch(batch: const u8[:]) -> i32, i64, i64, bool {
     if batch[off] == 0xFF || batch[off] == 0x00 {
         off++;
     }
-    let pkt_len, n1, ok1 = codec::read_i32(batch, off);
-    if !ok1 || pkt_len <= 0 || off + n1 + pkt_len > batch.len { return 0, 0, 0, false; }
-    let frame_start = off + n1;
-    let raw_id, n2, ok2 = codec::read_i32(batch, frame_start);
-    if !ok2 { return 0, 0, 0, false; }
-    let pk_id = raw_id & 0x3FF;
-    return pk_id, frame_start + n2, pkt_len - n2, true;
+    let pk_id, boff, blen, _, ok = unwrap_game_batch_at(batch, off);
+    return pk_id, boff, blen, ok;
 }
 
 fn encode_play_status(out: u8[>..]&, status: i32) {
@@ -310,28 +325,73 @@ fn encode_network_settings(out: u8[>..]&, threshold: u16, algorithm: u16) {
     wrap_game_batch_raw(out, PK_NETWORK_SETTINGS, body);
 }
 
+// Exact gophertunnel v1.62.0 (Protocol 2193 / 1.26.50) ResourcePacksInfo wire format.
 fn encode_resource_packs_info(out: u8[>..]&) {
     var body: u8[>..] = [];
-    body.push(0); // mustAccept
-    body.push(0); // hasAddons
-    body.push(0); // hasScripts
-    body.push(0); // forceDisableVibrantVisuals
-    binary::write_u16le(body, 0); // resource pack count = 0
+    body.push(0); // TexturePackRequired
+    body.push(0); // HasAddons
+    body.push(0); // HasScripts
+    body.push(0); // ForceDisableVibrantVisuals
+    for _ in 16 { body.push(0); } // WorldTemplateUUID (16 bytes)
+    codec::write_string(body, ""); // WorldTemplateVersion
+    codec::write_u32(body, 0); // TexturePacks slice (VarUInt count = 0)
     wrap_game_batch(out, PK_RESOURCE_PACKS_INFO, body);
 }
 
+// Exact gophertunnel v1.62.0 (Protocol 2193 / 1.26.50) ResourcePackStack wire format.
 fn encode_resource_pack_stack(out: u8[>..]&) {
     var body: u8[>..] = [];
-    body.push(0); // mustAccept
-    codec::write_u32(body, 0); // resource pack stack count = 0
-    codec::write_string(body, "1.26.52");
-    binary::write_i32le(body, 0); // experiments count
-    body.push(0); // experiments previously toggled
-    body.push(0); // has editor packs
+    body.push(0); // TexturePackRequired
+    codec::write_u32(body, 0); // TexturePacks slice (VarUInt count = 0)
+    codec::write_string(body, "1.26.50"); // BaseGameVersion
+    binary::write_u32le(body, 0); // Experiments (uint32 length = 0)
+    body.push(0); // ExperimentsPreviouslyToggled
+    body.push(0); // IncludeEditorPacks
     wrap_game_batch(out, PK_RESOURCE_PACK_STACK, body);
 }
 
-// Compact StartGame packet (entity IDs, spawn pos, gamemode, seed, dimension, level name).
+// Empty NetworkLittleEndian NBT compound for JigsawStructureData (ID 313).
+fn encode_jigsaw_structure_data(out: u8[>..]&) {
+    var body: u8[>..] = [];
+    body.push(10); // TAG_Compound
+    body.push(0);  // empty root name (VarUInt 0)
+    body.push(0);  // TAG_End
+    wrap_game_batch(out, PK_JIGSAW_STRUCTURE_DATA, body);
+}
+
+// Empty VoxelShapes (ID 337) required before StartGame in 1.26.50.
+fn encode_voxel_shapes(out: u8[>..]&) {
+    var body: u8[>..] = [];
+    codec::write_u32(body, 0); // Shapes
+    codec::write_u32(body, 0); // NameMap
+    binary::write_u16le(body, 0); // CustomShapeCount
+    wrap_game_batch(out, PK_VOXEL_SHAPES, body);
+}
+
+// Empty ItemRegistry (ID 162) required right after StartGame in 1.26.50.
+fn encode_item_registry(out: u8[>..]&) {
+    var body: u8[>..] = [];
+    codec::write_u32(body, 0); // Items count = 0
+    wrap_game_batch(out, PK_ITEM_REGISTRY, body);
+}
+
+fn encode_chunk_radius_updated(out: u8[>..]&, radius: i32) {
+    var body: u8[>..] = [];
+    codec::write_zigzag32(body, radius);
+    wrap_game_batch(out, PK_CHUNK_RADIUS_UPDATED, body);
+}
+
+fn encode_network_chunk_publisher_update(out: u8[>..]&, x: i32, y: i32, z: i32, radius_blocks: u32) {
+    var body: u8[>..] = [];
+    codec::write_zigzag32(body, x);
+    codec::write_zigzag32(body, y);
+    codec::write_zigzag32(body, z);
+    codec::write_u32(body, radius_blocks);
+    binary::write_u32le(body, 0); // SavedChunks count = 0
+    wrap_game_batch(out, PK_NET_CHUNK_PUBLISHER_UPDATE, body);
+}
+
+// Exact gophertunnel v1.62.0 (Protocol 2193 / 1.26.50) StartGame packet wire layout.
 fn encode_start_game(
     out:        u8[>..]&,
     entity_id:  i64,
@@ -343,25 +403,98 @@ fn encode_start_game(
     level_name: const u8[:],
 ) {
     var body: u8[>..] = [];
-    codec::write_i64(body, entity_id); // unique entity id
-    codec::write_i64(body, entity_id); // runtime entity id
-    codec::write_zigzag32(body, gamemode);
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, y);
-    binary::write_f32le(body, z);
-    binary::write_f32le(body, 0.0); // pitch
-    binary::write_f32le(body, 0.0); // yaw
-    binary::write_i64le(body, seed);
-    binary::write_i16le(body, 0); // spawn biome type
-    codec::write_string(body, "plains");
-    codec::write_zigzag32(body, 0); // dimension = Overworld
-    codec::write_zigzag32(body, 1); // generator = Overworld
-    codec::write_zigzag32(body, gamemode);
-    codec::write_zigzag32(body, 2); // difficulty = normal
+    codec::write_zigzag64(body, entity_id);       // EntityUniqueID (Varint64)
+    codec::write_i64(body, entity_id);            // EntityRuntimeID (Varuint64)
+    codec::write_zigzag32(body, gamemode);        // PlayerGameMode
+    binary::write_f32le(body, x);                 // PlayerPosition.X
+    binary::write_f32le(body, y);                 // PlayerPosition.Y
+    binary::write_f32le(body, z);                 // PlayerPosition.Z
+    binary::write_f32le(body, 0.0);               // Pitch
+    binary::write_f32le(body, 0.0);               // Yaw
+    binary::write_i64le(body, seed);              // WorldSeed (int64 LE)
+    binary::write_i16le(body, 0);                 // SpawnBiomeType
+    codec::write_string(body, "plains");          // UserDefinedBiomeName
+    codec::write_zigzag32(body, 0);               // Dimension = Overworld
+    codec::write_zigzag32(body, 1);               // Generator = Overworld
+    codec::write_zigzag32(body, gamemode);        // WorldGameMode
+    body.push(0);                                 // Hardcore = false
+    codec::write_zigzag32(body, 2);               // Difficulty = normal
+    // WorldSpawn BlockPos (3x Varint32)
     codec::write_zigzag32(body, x as i32);
-    codec::write_u32(body, (y as i32) as! u32);
+    codec::write_zigzag32(body, y as i32);
     codec::write_zigzag32(body, z as i32);
-    codec::write_string(body, level_name);
+    body.push(1);                                 // AchievementsDisabled = true
+    codec::write_zigzag32(body, 0);               // EditorWorldType = 0
+    body.push(0);                                 // CreatedInEditor = false
+    body.push(0);                                 // ExportedFromEditor = false
+    codec::write_zigzag32(body, 0);               // DayCycleLockTime = 0
+    codec::write_u32(body, 0);                    // EducationEditionOffer = 0
+    body.push(0);                                 // EducationFeaturesEnabled = false
+    codec::write_string(body, "");                // EducationProductID
+    binary::write_f32le(body, 0.0);               // RainLevel
+    binary::write_f32le(body, 0.0);               // LightningLevel
+    body.push(0);                                 // ConfirmedPlatformLockedContent
+    body.push(1);                                 // MultiPlayerGame = true
+    body.push(1);                                 // LANBroadcastEnabled = true
+    codec::write_zigzag32(body, 3);               // XBLBroadcastMode = Public
+    codec::write_zigzag32(body, 3);               // PlatformBroadcastMode = Public
+    body.push(1);                                 // CommandsEnabled = true
+    body.push(0);                                 // TexturePackRequired = false
+    codec::write_u32(body, 0);                    // GameRules count = 0
+    binary::write_u32le(body, 0);                 // Experiments (uint32 count = 0)
+    body.push(0);                                 // ExperimentsPreviouslyToggled
+    body.push(0);                                 // BonusChestEnabled
+    body.push(0);                                 // StartWithMapEnabled
+    body.push(1);                                 // PlayerPermissions = Member (1)
+    binary::write_i32le(body, 4);                 // ServerChunkTickRadius
+    body.push(0);                                 // HasLockedBehaviourPack
+    body.push(0);                                 // HasLockedTexturePack
+    body.push(0);                                 // FromLockedWorldTemplate
+    body.push(0);                                 // MSAGamerTagsOnly
+    body.push(0);                                 // FromWorldTemplate
+    body.push(0);                                 // WorldTemplateSettingsLocked
+    body.push(0);                                 // OnlySpawnV1Villagers
+    body.push(0);                                 // PersonaDisabled
+    body.push(0);                                 // CustomSkinsDisabled
+    body.push(0);                                 // EmoteChatMuted
+    codec::write_string(body, "1.26.50");         // BaseGameVersion
+    binary::write_i32le(body, 0);                 // LimitedWorldWidth
+    binary::write_i32le(body, 0);                 // LimitedWorldDepth
+    body.push(0);                                 // NewNether
+    codec::write_string(body, "");                // EducationSharedResourceURI.ButtonName
+    codec::write_string(body, "");                // EducationSharedResourceURI.LinkURI
+    body.push(0);                                 // ForceExperimentalGameplay (Optional = absent)
+    body.push(0);                                 // ChatRestrictionLevel = None
+    body.push(0);                                 // DisablePlayerInteractions
+    codec::write_zigzag32(body, 0);               // ServerEditorConnectionPolicy
+    body.push(0);                                 // AllowAnonymousBlockDropsInEditorWorlds
+    codec::write_string(body, "livingworld");     // LevelID
+    codec::write_string(body, level_name);        // WorldName
+    codec::write_string(body, "");                // TemplateContentIdentity
+    body.push(0);                                 // Trial = false
+    // PlayerMovementSettings: RewindHistorySize (Varint32) + ServerAuthoritativeBlockBreaking (bool)
+    codec::write_zigzag32(body, 0);
+    body.push(0);
+    binary::write_i64le(body, 1000);              // Time (int64 LE)
+    codec::write_zigzag32(body, 0);               // EnchantmentSeed
+    codec::write_u32(body, 0);                    // CustomBlocks count = 0
+    codec::write_string(body, "00000000-0000-0000-0000-000000000000"); // MultiPlayerCorrelationID
+    body.push(0);                                 // ServerAuthoritativeInventory = false
+    codec::write_string(body, "1.26.50");         // GameVersion
+    // PropertyData: empty NetworkLittleEndian NBT compound
+    body.push(10);
+    body.push(0);
+    body.push(0);
+    binary::write_u64le(body, 0);                 // ServerBlockStateChecksum
+    for _ in 16 { body.push(0); }                 // WorldTemplateID (UUID)
+    body.push(0);                                 // ClientSideGeneration = false
+    body.push(0);                                 // UseBlockNetworkIDHashes = false
+    body.push(0);                                 // ServerAuthoritativeSound = false
+    body.push(0);                                 // ServerJoinInformation (Optional = absent)
+    codec::write_string(body, "");                // ServerID
+    codec::write_string(body, "");                // ScenarioID
+    codec::write_string(body, "");                // WorldID
+    codec::write_string(body, "");                // OwnerID
     wrap_game_batch(out, PK_START_GAME, body);
 }
 

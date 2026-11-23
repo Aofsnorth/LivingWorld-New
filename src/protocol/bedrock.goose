@@ -31,7 +31,7 @@ const ID_OPEN_CONN_REQ_2:       u8 = 0x07;
 const ID_OPEN_CONN_REPLY_2:     u8 = 0x08;
 const ID_UNCONNECTED_PONG:      u8 = 0x1C;
 
-const MAX_SPLIT_PARTS: i64 = 32;
+const MAX_SPLIT_PARTS: i64 = 64;
 const SPLIT_PART_CAP:  i64 = 1500;
 
 struct SplitReassembly {
@@ -39,9 +39,9 @@ struct SplitReassembly {
     split_id:  u16       = 0,
     count:     u32       = 0,
     received:  u32       = 0,
-    got_mask:  u32       = 0,
-    part_lens: u16[32]   = [0; 32],
-    part_bufs: u8[48000] = [0; 48000], // 32 * 1500
+    got_mask:  u64       = 0,
+    part_lens: u16[64]   = [0; 64],
+    part_bufs: u8[96000] = [0; 96000], // 64 * 1500
 }
 
 struct BedrockPeer {
@@ -208,7 +208,7 @@ fn split_peer(peer: const u8[:]) -> const u8[:], i32 {
 fn build_unconnected_pong(s: Server&, ping_time: i64, online: i32, out: u8[>..]&) {
     let cur = version::current();
     var motd_str: u8[>..] = [];
-    format(motd_str, "MCPE;", s.motd, ";", cur.bedrock_protocol, ";26.52;", online, ";", s.max_p, ";", s.server_guid, ";", s.world_name, ";Survival;1;", s.port, ";", s.port, ";");
+    format(motd_str, "MCPE;", s.motd, ";", cur.bedrock_protocol, ";1.26.50;", online, ";", s.max_p, ";", s.server_guid, ";", s.world_name, ";Survival;1;", s.port, ";", s.port, ";");
 
     out.push(ID_UNCONNECTED_PONG);
     binary::write_i64be(out, ping_time);
@@ -222,39 +222,64 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p = pmgr.players[pidx];
+    let scx = world::floor_div16(p.x as i32);
+    let scz = world::floor_div16(p.z as i32);
+
+    // Exact gophertunnel v1.62.0 (1.26.50 / Protocol 2193) startGame sequence
+    var jig: u8[>..] = [];
+    bedrock_packets::encode_jigsaw_structure_data(jig);
+    send_reliable(s, peer_idx, jig);
+
+    var vox: u8[>..] = [];
+    bedrock_packets::encode_voxel_shapes(vox);
+    send_reliable(s, peer_idx, vox);
 
     var sg: u8[>..] = [];
     bedrock_packets::encode_start_game(sg, p.entity_id, p.gamemode, p.x as f32, p.y as f32, p.z as f32, w.seed, s.world_name);
     send_reliable(s, peer_idx, sg);
 
+    var ireg: u8[>..] = [];
+    bedrock_packets::encode_item_registry(ireg);
+    send_reliable(s, peer_idx, ireg);
+
     var st: u8[>..] = [];
     bedrock_packets::encode_set_time(st, w.daytime as i32);
     send_reliable(s, peer_idx, st);
 
-    // Send spawn chunk (0, 0)
-    let cidx = world::ensure_chunk(w, 0, 0);
-    var lc: u8[>..] = [];
-    bedrock_packets::encode_level_chunk_column(lc, w.chunks[cidx]);
-    send_reliable(s, peer_idx, lc);
+    var pub: u8[>..] = [];
+    bedrock_packets::encode_network_chunk_publisher_update(pub, scx * 16 + 8, p.y as i32, scz * 16 + 8, 96);
+    send_reliable(s, peer_idx, pub);
+
+    // Send 3x3 spawn chunks
+    var dz: i32 = -1;
+    while dz <= 1 {
+        var dx: i32 = -1;
+        while dx <= 1 {
+            let cidx = world::ensure_chunk(w, scx + dx, scz + dz);
+            var lc: u8[>..] = [];
+            bedrock_packets::encode_level_chunk_column(lc, w.chunks[cidx]);
+            send_reliable(s, peer_idx, lc);
+            dx++;
+        }
+        dz++;
+    }
 
     var ps: u8[>..] = [];
     bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
     send_reliable(s, peer_idx, ps);
 }
 
-fn handle_game_packet(
+fn handle_single_game_packet(
     s:        Server&,
     peer_idx: i64,
-    batch:    const u8[:],
+    pk_id:    i32,
+    body:     const u8[:],
     w:        world::World&,
     pmgr:     player::Manager&,
     perms:    permission::Engine&,
 ) {
-    let pk_id, boff, blen, ok = bedrock_packets::unwrap_game_batch(batch);
-    if !ok { return; }
-    let body = batch[boff..boff + blen];
-
     if pk_id == bedrock_packets::PK_REQUEST_NETWORK_SETTINGS {
+        logging::info("bedrock", "Received RequestNetworkSettings -> sending NetworkSettings (no compression)");
         var ns: u8[>..] = [];
         bedrock_packets::encode_network_settings(ns, 1, 0xFFFF); // no compression for low-latency local
         send_reliable(s, peer_idx, ns);
@@ -270,8 +295,8 @@ fn handle_game_packet(
                 }
             }
         }
-        let sy = world::surface_y(w, 0, 0) + 1.0;
-        let pidx = player::spawn_player(pmgr, uname, version::Edition.Bedrock, 0.5, sy, 0.5, 0);
+        let sx, sy, sz = world::find_safe_spawn(w);
+        let pidx = player::spawn_player(pmgr, uname, version::Edition.Bedrock, sx + 0.5, sy, sz + 0.5, 0);
         s.peers[peer_idx].player_idx = pidx;
         s.peers[peer_idx].logged_in = true;
         var jlog: u8[>..] = [];
@@ -296,6 +321,21 @@ fn handle_game_packet(
                 send_start_game_sequence(s, peer_idx, w, pmgr);
             }
         }
+    } else if pk_id == bedrock_packets::PK_REQUEST_CHUNK_RADIUS {
+        let req_r, _, ok_r = codec::read_zigzag32(body, 0);
+        let radius = if ok_r && req_r >= 2 && req_r <= 8 { req_r } else { 4 };
+        var cru: u8[>..] = [];
+        bedrock_packets::encode_chunk_radius_updated(cru, radius);
+        send_reliable(s, peer_idx, cru);
+        let pidx = s.peers[peer_idx].player_idx;
+        if pidx >= 0 && pidx < pmgr.players.len {
+            let p = pmgr.players[pidx];
+            var pub: u8[>..] = [];
+            bedrock_packets::encode_network_chunk_publisher_update(pub, p.x as i32, p.y as i32, p.z as i32, ((radius + 2) * 16) as u32);
+            send_reliable(s, peer_idx, pub);
+        }
+    } else if pk_id == bedrock_packets::PK_SET_LOCAL_PLAYER_INIT {
+        logging::info("bedrock", "Bedrock client finished spawn initialization");
     } else if pk_id == bedrock_packets::PK_PLAYER_AUTH_INPUT {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
@@ -345,6 +385,30 @@ fn handle_game_packet(
             bedrock_packets::encode_respawn(rsp, 0.5, sy as f32, 0.5, bedrock_packets::RESPAWN_READY, pmgr.players[pidx].entity_id as! u64);
             send_reliable(s, peer_idx, rsp);
         }
+    }
+}
+
+fn handle_game_packet(
+    s:        Server&,
+    peer_idx: i64,
+    batch:    const u8[:],
+    w:        world::World&,
+    pmgr:     player::Manager&,
+    perms:    permission::Engine&,
+) {
+    if batch.len < 3 || batch[0] != bedrock_packets::RAK_GAME_BATCH { return; }
+    var off: i64 = 1;
+    if batch[off] == 0xFF || batch[off] == 0x00 {
+        off++;
+    }
+    var n_pkts = 0;
+    while off < batch.len && n_pkts < 32 {
+        let pk_id, boff, blen, next_off, ok = bedrock_packets::unwrap_game_batch_at(batch, off);
+        if !ok { break; }
+        handle_single_game_packet(s, peer_idx, pk_id, batch[boff..boff + blen], w, pmgr, perms);
+        if next_off <= off { break; }
+        off = next_off;
+        n_pkts++;
     }
 }
 
@@ -417,7 +481,7 @@ fn feed_split_fragment(
         g_reasm[peer_idx].got_mask = 0;
     }
 
-    let bit: u32 = (1 as u32) << split_index;
+    let bit: u64 = (1 as u64) << split_index;
     if (g_reasm[peer_idx].got_mask & bit) == 0 {
         g_reasm[peer_idx].got_mask = g_reasm[peer_idx].got_mask | bit;
         g_reasm[peer_idx].received++;
@@ -481,7 +545,8 @@ fn poll(
             let _ = net::udp_sendto(s.udp_fd, host, rport, resp);
         } else if pkt_id == ID_OPEN_CONN_REQ_2 && data.len >= 26 && has_magic(data, 1) {
             let pidx = ensure_peer(s, host, rport);
-            let req_mtu, ok_m = binary::read_u16be(data, 24);
+            let addr_len: i64 = if data[17] == 6 { 29 } else { 7 };
+            let req_mtu, ok_m = binary::read_u16be(data, 17 + addr_len);
             let mtu: u16 = if ok_m && req_mtu >= 576 && req_mtu <= 1492 { req_mtu } else { 1400 };
             if pidx >= 0 { s.peers[pidx].mtu = mtu; }
             var resp: u8[>..] = [];
