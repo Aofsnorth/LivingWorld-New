@@ -8,6 +8,7 @@ import binary;
 import protocol.codec;
 import protocol.nbt;
 import protocol.blockconv;
+import gameplay.blocks;
 import world.chunk;
 import entity.player;
 
@@ -409,7 +410,7 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
                     let b = c.blocks[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)];
                     if b != 0 {
                         non_air++;
-                        if b == 80 || b == 96 { fluid_cnt++; }
+                        if b == blocks::WATER || b == blocks::LAVA { fluid_cnt++; }
                     }
                     if b != first { uniform = false; }
                 }

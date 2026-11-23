@@ -154,6 +154,9 @@ int64_t lw_tcp_accept(int64_t listen_fd) {
 
     int nodelay = 1;
     setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
+    int buf_sz = 1024 * 1024;
+    setsockopt(cfd, SOL_SOCKET, SO_SNDBUF, (const char *)&buf_sz, sizeof(buf_sz));
+    setsockopt(cfd, SOL_SOCKET, SO_RCVBUF, (const char *)&buf_sz, sizeof(buf_sz));
     lw_set_nonblocking(cfd);
     return (int64_t)cfd;
 }
@@ -178,6 +181,9 @@ int64_t lw_tcp_connect(lw_sl_u8 host, int32_t port) {
     }
     int nodelay = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
+    int buf_sz = 1024 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, (const char *)&buf_sz, sizeof(buf_sz));
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&buf_sz, sizeof(buf_sz));
     lw_set_nonblocking(fd);
     return (int64_t)fd;
 }
@@ -226,6 +232,9 @@ int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
 
     int opt = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+    int udp_buf = 512 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, (const char *)&udp_buf, sizeof(udp_buf));
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&udp_buf, sizeof(udp_buf));
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));

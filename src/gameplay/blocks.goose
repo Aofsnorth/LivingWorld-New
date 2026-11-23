@@ -3,49 +3,49 @@ namespace blocks;
 
 import std;
 
-// Canonical block state IDs (aligned with vanilla Java global state palette).
+// Canonical block state IDs (exact vanilla Minecraft Java 26.3 global state palette).
 const AIR:               u16 = 0;
 const STONE:             u16 = 1;
 const GRANITE:           u16 = 2;
 const DIORITE:           u16 = 4;
 const ANDESITE:          u16 = 6;
-const GRASS_BLOCK:       u16 = 9;
+const GRASS_BLOCK:       u16 = 9;     // snowy=false
 const DIRT:              u16 = 10;
 const COBBLESTONE:       u16 = 14;
 const OAK_PLANKS:        u16 = 15;
-const BEDROCK:           u16 = 79;
-const WATER:             u16 = 80;
-const LAVA:              u16 = 96;
-const SAND:              u16 = 112;
-const GRAVEL:            u16 = 114;
-const GOLD_ORE:          u16 = 115;
-const IRON_ORE:          u16 = 117;
-const COAL_ORE:          u16 = 119;
-const OAK_LOG:           u16 = 123;
-const OAK_LEAVES:        u16 = 240;
-const GLASS:             u16 = 420;
-const TORCH:             u16 = 1600;
-const CHEST:             u16 = 2200;
-const CRAFTING_TABLE:    u16 = 3800;
-const DIAMOND_ORE:       u16 = 3700;
-const OBSIDIAN:          u16 = 1580;
-const GLOWSTONE:         u16 = 4500;
-const SNOW_BLOCK:        u16 = 4300;
-const DEEPSLATE:         u16 = 20000;
-const NETHERRACK:        u16 = 4400;
-const SOUL_SAND:         u16 = 4401;
-const END_STONE:         u16 = 6100;
-const ICE:               u16 = 4250;
-const FARMLAND:          u16 = 3900;
-const WHEAT:             u16 = 3910;
-const SUGAR_CANE:        u16 = 4350;
-const CACTUS:            u16 = 4340;
-const REDSTONE_WIRE:     u16 = 2300;
-const REDSTONE_TORCH:    u16 = 4150;
-const REDSTONE_LAMP:     u16 = 6200;
-const REDSTONE_LAMP_LIT: u16 = 6201;
-const TNT:               u16 = 1550;
-const SHORT_GRASS:       u16 = 1500;
+const BEDROCK:           u16 = 88;
+const WATER:             u16 = 89;    // level=0
+const LAVA:              u16 = 105;   // level=0
+const SAND:              u16 = 121;
+const GRAVEL:            u16 = 127;
+const GOLD_ORE:          u16 = 132;
+const IRON_ORE:          u16 = 134;
+const COAL_ORE:          u16 = 136;
+const OAK_LOG:           u16 = 140;   // axis=y
+const OAK_LEAVES:        u16 = 294;   // distance=7, persistent=false, waterlogged=false
+const GLASS:             u16 = 661;
+const SHORT_GRASS:       u16 = 2363;
+const TNT:               u16 = 3834;  // unstable=false
+const OBSIDIAN:          u16 = 4925;
+const TORCH:             u16 = 4926;
+const CHEST:             u16 = 5544;  // facing=north, type=single, waterlogged=false
+const REDSTONE_WIRE:     u16 = 5567;
+const DIAMOND_ORE:       u16 = 6863;
+const CRAFTING_TABLE:    u16 = 6866;
+const WHEAT:             u16 = 6867;
+const FARMLAND:          u16 = 6875;
+const REDSTONE_TORCH:    u16 = 8555;
+const ICE:               u16 = 8597;
+const SNOW_BLOCK:        u16 = 8598;
+const CACTUS:            u16 = 8599;
+const SUGAR_CANE:        u16 = 8617;
+const NETHERRACK:        u16 = 8667;
+const SOUL_SAND:         u16 = 8668;
+const GLOWSTONE:         u16 = 8686;
+const END_STONE:         u16 = 11211;
+const REDSTONE_LAMP_LIT: u16 = 11213;
+const REDSTONE_LAMP:     u16 = 11214;
+const DEEPSLATE:         u16 = 33774; // axis=y
 
 enum ToolKind {
     None,

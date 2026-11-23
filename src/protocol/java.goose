@@ -99,12 +99,12 @@ fn build_slp_json(s: Server&, online: i32, out: u8[>..]&) {
 fn send_all_bytes(fd: i64, data: const u8[:]) {
     var off: i64 = 0;
     var tries = 0;
-    while off < data.len && tries < 500 {
+    while off < data.len && tries < 200 {
         let n = net::tcp_send(fd, data[off..]);
         if n < 0 { return; }
         if n == 0 {
             tries++;
-            sleep_ms(1);
+            if tries > 16 { sleep_ms(1); }
             continue;
         }
         off += n;
@@ -150,7 +150,7 @@ fn stream_spawn_chunks(fd: i64, w: world::World&, center_cx: i32, center_cz: i32
     java_packets::encode_set_chunk_cache_center(hdr, center_cx, center_cz);
     send_all_bytes(fd, hdr);
 
-    let r = if radius > 2 { 2 } else { radius };
+    let r = if radius > 5 { 5 } else if radius < 1 { 1 } else { radius };
     var dz = -r;
     while dz <= r {
         var dx = -r;
@@ -159,6 +159,31 @@ fn stream_spawn_chunks(fd: i64, w: world::World&, center_cx: i32, center_cz: i32
             var cpkt: u8[>..] = [];
             java_packets::encode_chunk_data_with_light(cpkt, w.chunks[idx]);
             send_all_bytes(fd, cpkt);
+            dx++;
+        }
+        dz++;
+    }
+}
+
+fn stream_delta_chunks(fd: i64, w: world::World&, old_cx: i32, old_cz: i32, new_cx: i32, new_cz: i32, radius: i32) {
+    var hdr: u8[>..] = [];
+    java_packets::encode_set_chunk_cache_center(hdr, new_cx, new_cz);
+    send_all_bytes(fd, hdr);
+
+    let r = if radius > 5 { 5 } else if radius < 1 { 1 } else { radius };
+    var dz = -r;
+    while dz <= r {
+        var dx = -r;
+        while dx <= r {
+            let cx = new_cx + dx;
+            let cz = new_cz + dz;
+            let was_loaded = cx >= old_cx - r && cx <= old_cx + r && cz >= old_cz - r && cz <= old_cz + r;
+            if !was_loaded {
+                let idx = world::ensure_chunk(w, cx, cz);
+                var cpkt: u8[>..] = [];
+                java_packets::encode_chunk_data_with_light(cpkt, w.chunks[idx]);
+                send_all_bytes(fd, cpkt);
+            }
             dx++;
         }
         dz++;
@@ -187,8 +212,9 @@ fn send_initial_play(s: Server&, c: JavaConn&, w: world::World&, pmgr: player::M
     java_packets::encode_player_info_add(wire, pmgr.players[c.player_idx]);
     send_all_bytes(c.fd, wire);
 
-    // Stream initial 3x3 chunk neighborhood around spawn
-    stream_spawn_chunks(c.fd, w, scx, scz, 1);
+    // Stream initial chunk neighborhood around spawn (capped at 4 = 9x9 = 81 chunks)
+    let init_r = if s.view_dist < 4 { s.view_dist } else { 4 };
+    stream_spawn_chunks(c.fd, w, scx, scz, init_r);
 
     // Introduce existing online players to the newcomer, and broadcast newcomer to others
     var join_bcast: u8[>..] = [];
@@ -312,6 +338,9 @@ fn handle_packet(
             if pid == java_packets::SB_CFG_FINISH {
                 c.state = ConnState.Play;
                 send_initial_play(s, c, w, pmgr);
+                var log_msg: u8[>..] = [];
+                format(log_msg, "Player ", c.username, " joined (Java protocol ", c.protocol_version, ")");
+                logging::info("java", log_msg);
                 var join_msg: u8[>..] = [];
                 format(join_msg, c.username, " joined the game");
                 broadcast_system_chat(s, join_msg);
@@ -333,9 +362,12 @@ fn handle_packet(
                     let ncx = world::floor_div16(floor(nx) as i32);
                     let ncz = world::floor_div16(floor(nz) as i32);
                     if ncx != c.last_cx || ncz != c.last_cz {
+                        let old_cx = c.last_cx;
+                        let old_cz = c.last_cz;
                         c.last_cx = ncx;
                         c.last_cz = ncz;
-                        stream_spawn_chunks(c.fd, w, ncx, ncz, 1);
+                        let r = if s.view_dist < 4 { s.view_dist } else { 4 };
+                        stream_delta_chunks(c.fd, w, old_cx, old_cz, ncx, ncz, r);
                     }
                     var tp: u8[>..] = [];
                     java_packets::encode_entity_teleport(tp, pmgr.players[c.player_idx].entity_id, nx, ny, nz, pmgr.players[c.player_idx].yaw, pmgr.players[c.player_idx].pitch, on_ground);
@@ -347,6 +379,16 @@ fn handle_packet(
                     pmgr.players[c.player_idx].yaw = yaw;
                     pmgr.players[c.player_idx].pitch = pitch;
                     let _ = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
+                    let ncx = world::floor_div16(floor(nx) as i32);
+                    let ncz = world::floor_div16(floor(nz) as i32);
+                    if ncx != c.last_cx || ncz != c.last_cz {
+                        let old_cx = c.last_cx;
+                        let old_cz = c.last_cz;
+                        c.last_cx = ncx;
+                        c.last_cz = ncz;
+                        let r = if s.view_dist < 4 { s.view_dist } else { 4 };
+                        stream_delta_chunks(c.fd, w, old_cx, old_cz, ncx, ncz, r);
+                    }
                     var tp: u8[>..] = [];
                     java_packets::encode_entity_teleport(tp, pmgr.players[c.player_idx].entity_id, nx, ny, nz, yaw, pitch, on_ground);
                     broadcast_play_except(s, c.fd, tp);
@@ -414,11 +456,15 @@ fn handle_packet(
                 if ok && msg.len > 0 {
                     var line: u8[>..] = [];
                     format(line, "<", c.username, "> ", msg);
+                    logging::info("chat", line);
                     broadcast_system_chat(s, line);
                 }
             } else if pid == java_packets::SB_PLAY_CHAT_CMD || pid == java_packets::SB_PLAY_CHAT_CMD_SIGNED {
                 let cmd_str, _, ok = codec::read_string(payload, 0, 256);
                 if ok && cmd_str.len > 0 {
+                    var cl: u8[>..] = [];
+                    format(cl, c.username, " issued command: /", cmd_str);
+                    logging::info("java", cl);
                     let res = command::dispatch(c.username, false, cmd_str, w, pmgr, perms);
                     if res.output.len > 0 {
                         var reply: u8[>..] = [];
@@ -493,6 +539,9 @@ fn poll(
             c.state = ConnState.Closed;
             if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
                 pmgr.players[c.player_idx].online = false;
+                var dmsg: u8[>..] = [];
+                format(dmsg, "Player ", c.username, " disconnected (Java)");
+                logging::info("java", dmsg);
                 var rem: u8[>..] = [];
                 java_packets::encode_player_info_remove(rem, pmgr.players[c.player_idx].uuid);
                 java_packets::encode_remove_entity(rem, pmgr.players[c.player_idx].entity_id);
