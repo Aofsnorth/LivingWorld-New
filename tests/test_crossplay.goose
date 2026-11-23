@@ -130,6 +130,7 @@ fn test_java_tcp_slp_and_login() {
     var cfg = config::default_config();
     cfg.java.bind = "127.0.0.1";
     cfg.java.port = 39255;
+    cfg.java.view_distance = 1;
 
     var jsrv = java_proto::Server {};
     var w = world::World {};
@@ -244,12 +245,23 @@ fn test_java_tcp_slp_and_login() {
 }
 
 fn test_bedrock_raknet_and_subchunk_packets() {
-    // RakNet FrameSet + ACK
+    // RakNet FrameSet + split fragment roundtrip + ACK
     var fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(fs, 42, 1, 0, "hello");
     assert(fs[0] == 0x84);
     let seq, ok_seq = bedrock_packets::read_u24le(fs, 1);
     assert(ok_seq && seq == 42);
+    let pf1 = bedrock_packets::parse_frameset_frame(fs, 4);
+    assert(pf1.ok && !pf1.is_split && pf1.payload_len == 5);
+
+    var sfs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered_split(sfs, 43, 2, 1, 3, 9, 1, "chunkpart");
+    let pf2 = bedrock_packets::parse_frameset_frame(sfs, 4);
+    assert(pf2.ok && pf2.is_split && pf2.split_count == 3 && pf2.split_id == 9 && pf2.split_index == 1 && pf2.payload_len == 9);
+
+    var ipv4_buf: u8[>..] = [];
+    bedrock_packets::write_raknet_ipv4_host(ipv4_buf, "192.168.1.42", 19132);
+    assert(ipv4_buf.len == 7 && ipv4_buf[0] == 4 && (ipv4_buf[1] ^ 0xFF) == 192 && (ipv4_buf[4] ^ 0xFF) == 42);
 
     var ack: u8[>..] = [];
     bedrock_packets::encode_ack_single(ack, false, 42);

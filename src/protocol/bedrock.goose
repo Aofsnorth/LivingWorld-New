@@ -31,12 +31,27 @@ const ID_OPEN_CONN_REQ_2:       u8 = 0x07;
 const ID_OPEN_CONN_REPLY_2:     u8 = 0x08;
 const ID_UNCONNECTED_PONG:      u8 = 0x1C;
 
+const MAX_SPLIT_PARTS: i64 = 32;
+const SPLIT_PART_CAP:  i64 = 1500;
+
+struct SplitReassembly {
+    active:    bool      = false,
+    split_id:  u16       = 0,
+    count:     u32       = 0,
+    received:  u32       = 0,
+    got_mask:  u32       = 0,
+    part_lens: u16[32]   = [0; 32],
+    part_bufs: u8[48000] = [0; 48000], // 32 * 1500
+}
+
 struct BedrockPeer {
     host:       u8[..32] = "",
     port:       i32      = 0,
+    mtu:        u16      = 1400,
     send_seq:   u32      = 0,
     msg_idx:    u32      = 0,
     order_idx:  u32      = 0,
+    next_split: u16      = 0,
     connected:  bool     = false,
     logged_in:  bool     = false,
     player_idx: i64      = -1,
@@ -44,14 +59,15 @@ struct BedrockPeer {
 }
 
 struct Server {
-    udp_fd:      i64               = -1,
-    port:        i32               = 19132,
-    server_guid: u64               = 0x4C57474F4F534501,
-    motd:        u8[..128]         = "LivingWorld Server (Goose)",
-    world_name:  u8[..64]          = "LivingWorld",
-    max_p:       i32               = 20,
-    peers:       BedrockPeer[..32] = [],
-}
+    udp_fd:      i64       = -1,
+    port:        i32       = 19132,
+    server_guid: u64       = 0x4C57474F4F534501,
+    motd:        u8[..128] = "LivingWorld Server (Goose)",
+    world_name:  u8[..64]  = "LivingWorld",
+    max_p:       i32       = 20,
+    peers: BedrockPeer[..32] = [], }
+
+var g_reasm: SplitReassembly[32] = [SplitReassembly {}; 32];
 
 fn start(s: Server&, cfg: config::Config) -> bool {
     s.port = cfg.bedrock.port;
@@ -73,6 +89,7 @@ fn start(s: Server&, cfg: config::Config) -> bool {
 
 fn stop(s: Server&) {
     s.peers.clear();
+    for i in 32 { g_reasm[i].active = false; }
     if s.udp_fd >= 0 {
         net::close(s.udp_fd);
         s.udp_fd = -1;
@@ -91,6 +108,7 @@ fn ensure_peer(s: Server&, host: const u8[:], port: i32) -> i64 {
         for i in n { peer.host.push(host[i]); }
         let idx = s.peers.len;
         s.peers.push(peer);
+        g_reasm[idx].active = false;
         return idx;
     }
     return -1;
@@ -99,18 +117,48 @@ fn ensure_peer(s: Server&, host: const u8[:], port: i32) -> i64 {
 fn send_reliable(s: Server&, peer_idx: i64, payload: const u8[:]) {
     if s.udp_fd < 0 || peer_idx < 0 || peer_idx >= s.peers.len { return; }
     if !s.peers[peer_idx].active || s.peers[peer_idx].port <= 0 { return; }
-    var frame: u8[>..] = [];
-    bedrock_packets::encode_frameset_reliable_ordered(
-        frame,
-        s.peers[peer_idx].send_seq,
-        s.peers[peer_idx].msg_idx,
-        s.peers[peer_idx].order_idx,
-        payload,
-    );
-    s.peers[peer_idx].send_seq++;
-    s.peers[peer_idx].msg_idx++;
+    let max_chunk: i64 = 1200;
+    if payload.len <= max_chunk {
+        var frame: u8[>..] = [];
+        bedrock_packets::encode_frameset_reliable_ordered(
+            frame,
+            s.peers[peer_idx].send_seq,
+            s.peers[peer_idx].msg_idx,
+            s.peers[peer_idx].order_idx,
+            payload,
+        );
+        s.peers[peer_idx].send_seq++;
+        s.peers[peer_idx].msg_idx++;
+        s.peers[peer_idx].order_idx++;
+        let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, frame);
+        return;
+    }
+    // Split oversized payloads into MTU-safe RakNet fragments
+    let parts = ((payload.len + max_chunk - 1) / max_chunk) as u32;
+    let sid = s.peers[peer_idx].next_split;
+    s.peers[peer_idx].next_split++;
+    let oidx = s.peers[peer_idx].order_idx;
     s.peers[peer_idx].order_idx++;
-    let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, frame);
+    var pi: u32 = 0;
+    while pi < parts {
+        let start = pi * max_chunk;
+        let end = if start + max_chunk < payload.len { start + max_chunk } else { payload.len };
+        var frame: u8[>..] = [];
+        bedrock_packets::encode_frameset_reliable_ordered_split(
+            frame,
+            s.peers[peer_idx].send_seq,
+            s.peers[peer_idx].msg_idx,
+            oidx,
+            parts,
+            sid,
+            pi,
+            payload[start..end],
+        );
+        s.peers[peer_idx].send_seq++;
+        s.peers[peer_idx].msg_idx++;
+        let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, frame);
+        pi++;
+    }
 }
 
 fn broadcast_game_packet(s: Server&, batch_payload: const u8[:]) {
@@ -226,6 +274,9 @@ fn handle_game_packet(
         let pidx = player::spawn_player(pmgr, uname, version::Edition.Bedrock, 0.5, sy, 0.5, 0);
         s.peers[peer_idx].player_idx = pidx;
         s.peers[peer_idx].logged_in = true;
+        var jlog: u8[>..] = [];
+        format(jlog, "Player ", uname, " joined (Bedrock from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, ")");
+        logging::info("bedrock", jlog);
 
         var ps: u8[>..] = [];
         bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_LOGIN_SUCCESS);
@@ -264,6 +315,7 @@ fn handle_game_packet(
         if ok_m && msg.len > 0 {
             var line: u8[>..] = [];
             format(line, "<", pmgr.players[pidx].username, "> ", msg);
+            logging::info("chat", line);
             var txt: u8[>..] = [];
             bedrock_packets::encode_text(txt, 0, "", line);
             broadcast_game_packet(s, txt);
@@ -310,11 +362,14 @@ fn handle_connected_payload(
         let req_time, ok_t = binary::read_i64be(payload, 9);
         if ok_t {
             var acc: u8[>..] = [];
-            bedrock_packets::encode_conn_request_accepted(acc, s.peers[peer_idx].port as u16, req_time, time_ns() / 1000000);
+            bedrock_packets::encode_conn_request_accepted_host(acc, s.peers[peer_idx].host, s.peers[peer_idx].port as u16, req_time, time_ns() / 1000000);
             send_reliable(s, peer_idx, acc);
         }
     } else if pid == bedrock_packets::RAK_NEW_INCOMING_CONN {
         s.peers[peer_idx].connected = true;
+        var clog: u8[>..] = [];
+        format(clog, "RakNet session established with ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port);
+        logging::info("bedrock", clog);
     } else if pid == bedrock_packets::RAK_CONNECTED_PING && payload.len >= 9 {
         let ptime, ok_p = binary::read_i64be(payload, 1);
         if ok_p {
@@ -327,12 +382,65 @@ fn handle_connected_payload(
         let pidx = s.peers[peer_idx].player_idx;
         if pidx >= 0 && pidx < pmgr.players.len {
             pmgr.players[pidx].online = false;
+            var dlog: u8[>..] = [];
+            format(dlog, "Player ", pmgr.players[pidx].username, " disconnected (Bedrock)");
+            logging::info("bedrock", dlog);
             var rem: u8[>..] = [];
             bedrock_packets::encode_remove_actor(rem, pmgr.players[pidx].entity_id);
             broadcast_game_packet(s, rem);
         }
     } else if pid == bedrock_packets::RAK_GAME_BATCH {
         handle_game_packet(s, peer_idx, payload, w, pmgr, perms);
+    }
+}
+
+fn feed_split_fragment(
+    s:           Server&,
+    peer_idx:    i64,
+    split_count: u32,
+    split_id:    u16,
+    split_index: u32,
+    frag:        const u8[:],
+    w:           world::World&,
+    pmgr:        player::Manager&,
+    perms:       permission::Engine&,
+) {
+    if peer_idx < 0 || peer_idx >= 32 { return; }
+    if split_count == 0 || split_count > (MAX_SPLIT_PARTS as u32) || split_index >= split_count { return; }
+    if frag.len > SPLIT_PART_CAP { return; }
+
+    if !g_reasm[peer_idx].active || g_reasm[peer_idx].split_id != split_id || g_reasm[peer_idx].count != split_count {
+        g_reasm[peer_idx].active = true;
+        g_reasm[peer_idx].split_id = split_id;
+        g_reasm[peer_idx].count = split_count;
+        g_reasm[peer_idx].received = 0;
+        g_reasm[peer_idx].got_mask = 0;
+    }
+
+    let bit: u32 = (1 as u32) << split_index;
+    if (g_reasm[peer_idx].got_mask & bit) == 0 {
+        g_reasm[peer_idx].got_mask = g_reasm[peer_idx].got_mask | bit;
+        g_reasm[peer_idx].received++;
+        g_reasm[peer_idx].part_lens[split_index] = frag.len as u16;
+        let base = split_index * SPLIT_PART_CAP;
+        for i in frag.len {
+            g_reasm[peer_idx].part_bufs[base + i] = frag[i];
+        }
+    }
+
+    if g_reasm[peer_idx].received == g_reasm[peer_idx].count {
+        var full: u8[>..] = [];
+        var pi:   u32     = 0;
+        while pi < g_reasm[peer_idx].count {
+            let base = pi * SPLIT_PART_CAP;
+            let plen = g_reasm[peer_idx].part_lens[pi] as i64;
+            for i in plen {
+                full.push(g_reasm[peer_idx].part_bufs[base + i]);
+            }
+            pi++;
+        }
+        g_reasm[peer_idx].active = false;
+        handle_connected_payload(s, peer_idx, full, w, pmgr, perms);
     }
 }
 
@@ -372,13 +480,16 @@ fn poll(
             binary::write_u16be(resp, mtu);
             let _ = net::udp_sendto(s.udp_fd, host, rport, resp);
         } else if pkt_id == ID_OPEN_CONN_REQ_2 && data.len >= 26 && has_magic(data, 1) {
-            let _ = ensure_peer(s, host, rport);
+            let pidx = ensure_peer(s, host, rport);
+            let req_mtu, ok_m = binary::read_u16be(data, 24);
+            let mtu: u16 = if ok_m && req_mtu >= 576 && req_mtu <= 1492 { req_mtu } else { 1400 };
+            if pidx >= 0 { s.peers[pidx].mtu = mtu; }
             var resp: u8[>..] = [];
             resp.push(ID_OPEN_CONN_REPLY_2);
             for b in RAKNET_MAGIC { resp.push(b); }
             binary::write_u64be(resp, s.server_guid);
-            bedrock_packets::write_raknet_ipv4(resp, rport as u16);
-            binary::write_u16be(resp, 1400);
+            bedrock_packets::write_raknet_ipv4_host(resp, host, rport as u16);
+            binary::write_u16be(resp, mtu);
             resp.push(0);
             let _ = net::udp_sendto(s.udp_fd, host, rport, resp);
         } else if pkt_id >= 0x80 && pkt_id <= 0x8F && data.len >= 4 {
@@ -390,9 +501,19 @@ fn poll(
                 let _ = net::udp_sendto(s.udp_fd, host, rport, ack);
             }
             if peer_idx >= 0 {
-                let poff, plen, ok_p = bedrock_packets::extract_frameset_first_payload(data);
-                if ok_p && plen > 0 {
-                    handle_connected_payload(s, peer_idx, data[poff..poff + plen], w, pmgr, perms);
+                var foff: i64 = 4;
+                while foff < data.len {
+                    let pf = bedrock_packets::parse_frameset_frame(data, foff);
+                    if !pf.ok { break; }
+                    if pf.payload_len > 0 {
+                        let frag = data[pf.payload_start..pf.payload_start + pf.payload_len];
+                        if pf.is_split {
+                            feed_split_fragment(s, peer_idx, pf.split_count, pf.split_id, pf.split_index, frag, w, pmgr, perms);
+                        } else {
+                            handle_connected_payload(s, peer_idx, frag, w, pmgr, perms);
+                        }
+                    }
+                    foff = pf.next_off;
                 }
             }
         }

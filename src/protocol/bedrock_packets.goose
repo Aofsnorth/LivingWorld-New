@@ -79,6 +79,42 @@ fn write_raknet_ipv4(out: u8[>..]&, port: u16) {
     binary::write_u16be(out, port);
 }
 
+fn write_raknet_ipv4_host(out: u8[>..]&, host: const u8[:], port: u16) {
+    var octets: u8[4] = [127, 0, 0, 1];
+    var oi:     i64   = 0;
+    var cur:    i32   = 0;
+    var has_digit = false;
+    var ok = true;
+    for i in host.len {
+        let c = host[i];
+        if c >= '0' && c <= '9' {
+            cur = cur * 10 + (c - '0');
+            if cur > 255 { ok = false; break; }
+            has_digit = true;
+        } else if c == '.' {
+            if !has_digit || oi >= 3 { ok = false; break; }
+            octets[oi] = cur as u8;
+            oi++;
+            cur = 0;
+            has_digit = false;
+        } else {
+            ok = false;
+            break;
+        }
+    }
+    if ok && has_digit && oi == 3 {
+        octets[3] = cur as u8;
+    } else {
+        octets = [127, 0, 0, 1];
+    }
+    out.push(4);
+    out.push(octets[0] ^ 0xFF);
+    out.push(octets[1] ^ 0xFF);
+    out.push(octets[2] ^ 0xFF);
+    out.push(octets[3] ^ 0xFF);
+    binary::write_u16be(out, port);
+}
+
 // Encode a single RakNet ReliableOrdered FrameSet datagram.
 fn encode_frameset_reliable_ordered(out: u8[>..]&, seq: u32, msg_idx: u32, order_idx: u32, payload: const u8[:]) {
     out.push(0x84);
@@ -91,17 +127,52 @@ fn encode_frameset_reliable_ordered(out: u8[>..]&, seq: u32, msg_idx: u32, order
     out.append(payload);
 }
 
-// Extract the first encapsulated payload from a RakNet FrameSet datagram (0x80..0x8F).
-// Returns (payload_start, payload_len, ok).
-fn extract_frameset_first_payload(data: const u8[:]) -> i64, i64, bool {
-    if data.len < 7 { return 0, 0, false; }
-    var off: i64 = 4; // skip header(1) + seq(3)
+// Encode one fragment of a split RakNet ReliableOrdered FrameSet datagram.
+fn encode_frameset_reliable_ordered_split(
+    out:         u8[>..]&,
+    seq:         u32,
+    msg_idx:     u32,
+    order_idx:   u32,
+    split_count: u32,
+    split_id:    u16,
+    split_index: u32,
+    payload:     const u8[:],
+) {
+    out.push(0x84);
+    write_u24le(out, seq);
+    out.push((REL_RELIABLE_ORDERED << 5) | 0x10); // split flag set
+    binary::write_u16be(out, (payload.len * 8) as u16);
+    write_u24le(out, msg_idx);
+    write_u24le(out, order_idx);
+    out.push(0); // order channel 0
+    binary::write_u32be(out, split_count);
+    binary::write_u16be(out, split_id);
+    binary::write_u32be(out, split_index);
+    out.append(payload);
+}
+
+struct ParsedFrame {
+    payload_start: i64  = 0,
+    payload_len:   i64  = 0,
+    next_off:      i64  = 0,
+    is_split:      bool = false,
+    split_count:   u32  = 0,
+    split_id:      u16  = 0,
+    split_index:   u32  = 0,
+    ok:            bool = false,
+}
+
+// Parse one encapsulated frame starting at byte offset `at` inside a RakNet FrameSet datagram.
+fn parse_frameset_frame(data: const u8[:], at: i64) -> ParsedFrame {
+    var pf = ParsedFrame {};
+    if at + 3 > data.len { return pf; }
+    var off = at;
     let flags = data[off];
     off++;
     let rel = (flags >> 5) & 0x07;
     let is_split = (flags & 0x10) != 0;
     let bit_len, ok_bl = binary::read_u16be(data, off);
-    if !ok_bl { return 0, 0, false; }
+    if !ok_bl { return pf; }
     off += 2;
     let byte_len = ((bit_len as i64) + 7) / 8;
 
@@ -117,18 +188,49 @@ fn extract_frameset_first_payload(data: const u8[:]) -> i64, i64, bool {
     if rel == 1 || rel == 3 || rel == 4 || rel == 7 {
         off += 4;
     }
-    // Split header (count:4 + id:2 + index:4 = 10 bytes)
     if is_split {
+        let sc, ok_sc = binary::read_u32be(data, off);
+        let sid, ok_sid = binary::read_u16be(data, off + 4);
+        let si, ok_si = binary::read_u32be(data, off + 6);
+        if !ok_sc || !ok_sid || !ok_si { return pf; }
+        pf.is_split = true;
+        pf.split_count = sc;
+        pf.split_id = sid;
+        pf.split_index = si;
         off += 10;
     }
-    if off + byte_len > data.len { return 0, 0, false; }
-    return off, byte_len, true;
+    if off + byte_len > data.len { return pf; }
+    pf.payload_start = off;
+    pf.payload_len = byte_len;
+    pf.next_off = off + byte_len;
+    pf.ok = true;
+    return pf;
+}
+
+// Extract the first encapsulated payload from a RakNet FrameSet datagram (0x80..0x8F).
+// Returns (payload_start, payload_len, ok).
+fn extract_frameset_first_payload(data: const u8[:]) -> i64, i64, bool {
+    if data.len < 7 { return 0, 0, false; }
+    let pf = parse_frameset_frame(data, 4);
+    if !pf.ok { return 0, 0, false; }
+    return pf.payload_start, pf.payload_len, true;
 }
 
 // Encode RakNet ConnectionRequestAccepted (0x10)
 fn encode_conn_request_accepted(out: u8[>..]&, client_port: u16, req_time: i64, server_time: i64) {
     out.push(RAK_CONN_REQUEST_ACCEPTED);
     write_raknet_ipv4(out, client_port);
+    binary::write_u16be(out, 0); // system index
+    for _ in 20 {
+        write_raknet_ipv4(out, 0);
+    }
+    binary::write_i64be(out, req_time);
+    binary::write_i64be(out, server_time);
+}
+
+fn encode_conn_request_accepted_host(out: u8[>..]&, host: const u8[:], client_port: u16, req_time: i64, server_time: i64) {
+    out.push(RAK_CONN_REQUEST_ACCEPTED);
+    write_raknet_ipv4_host(out, host, client_port);
     binary::write_u16be(out, 0); // system index
     for _ in 20 {
         write_raknet_ipv4(out, 0);
@@ -152,7 +254,17 @@ fn encode_ack_single(out: u8[>..]&, is_nack: bool, seq: u32) {
     write_u24le(out, seq);
 }
 
-// Wrap one Bedrock game packet inside a 0xFE batch frame (uncompressed algorithm 0xFF).
+// Wrap one Bedrock game packet inside a pre-NetworkSettings raw 0xFE batch (NO compression byte).
+fn wrap_game_batch_raw(out: u8[>..]&, pk_id: i32, body: const u8[:]) {
+    var inner: u8[>..] = [];
+    codec::write_u32(inner, pk_id as! u32);
+    inner.append(body);
+    out.push(RAK_GAME_BATCH);
+    codec::write_u32(out, inner.len as u32);
+    out.append(inner);
+}
+
+// Wrap one Bedrock game packet inside a post-NetworkSettings 0xFE batch (compression algorithm 0xFF = none).
 fn wrap_game_batch(out: u8[>..]&, pk_id: i32, body: const u8[:]) {
     var inner: u8[>..] = [];
     codec::write_u32(inner, pk_id as! u32);
@@ -194,7 +306,8 @@ fn encode_network_settings(out: u8[>..]&, threshold: u16, algorithm: u16) {
     body.push(0);
     body.push(0);
     binary::write_f32le(body, 0.0);
-    wrap_game_batch(out, PK_NETWORK_SETTINGS, body);
+    // NetworkSettings is sent BEFORE compression is negotiated (no 0xFF algorithm prefix).
+    wrap_game_batch_raw(out, PK_NETWORK_SETTINGS, body);
 }
 
 fn encode_resource_packs_info(out: u8[>..]&) {
