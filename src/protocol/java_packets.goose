@@ -422,23 +422,86 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
             sec_data.push(0);
             codec::write_i32(sec_data, blockconv::canonical_to_java(first));
         } else {
-            // Direct 15-bit palette (1.21.5+: bits=15 + 1024 raw Longs, no data length)
-            sec_data.push(15);
-            var cur_long: u64 = 0;
-            var bit_pos:  u64 = 0;
-            var entry_in_long = 0;
+            // Indirect palette (bits 4..8): 4x smaller on the wire and immune to
+            // Minecraft's global BlockState registry bit-width (16 bits in 26.3).
+            var palette: i32[>..] = [];
             for dy in 16 {
                 for dz in 16 {
                     for dx in 16 {
-                        let st = blockconv::canonical_to_java(c.blocks[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)]) as! u64;
-                        cur_long = cur_long | ((st & 0x7FFF) << bit_pos);
-                        bit_pos += 15;
-                        entry_in_long++;
-                        if entry_in_long == 4 {
-                            binary::write_u64be(sec_data, cur_long);
-                            cur_long = 0;
-                            bit_pos = 0;
-                            entry_in_long = 0;
+                        let st = blockconv::canonical_to_java(c.blocks[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)]);
+                        var found = false;
+                        for pi in palette.len {
+                            if palette[pi] == st {
+                                found = true;
+                                break;
+                            }
+                        }
+                        if !found { palette.push(st); }
+                    }
+                }
+            }
+            if palette.len <= 256 {
+                var bits: u8 = 4;
+                if palette.len > 128 {
+                    bits = 8;
+                } else if palette.len > 64 {
+                    bits = 7;
+                } else if palette.len > 32 {
+                    bits = 6;
+                } else if palette.len > 16 {
+                    bits = 5;
+                }
+                sec_data.push(bits);
+                codec::write_i32(sec_data, palette.len as i32);
+                for pi in palette.len { codec::write_i32(sec_data, palette[pi]); }
+                let entries_per_long: i32 = 64 / (bits as i32);
+                let mask:             u64 = ((1 as u64) << bits) - 1;
+                var cur_long:      u64 = 0;
+                var bit_pos:       u64 = 0;
+                var entry_in_long: i32 = 0;
+                for dy in 16 {
+                    for dz in 16 {
+                        for dx in 16 {
+                            let st = blockconv::canonical_to_java(c.blocks[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)]);
+                            var pidx: u64 = 0;
+                            for pi in palette.len {
+                                if palette[pi] == st {
+                                    pidx = pi as u64;
+                                    break;
+                                }
+                            }
+                            cur_long = cur_long | ((pidx & mask) << bit_pos);
+                            bit_pos += bits;
+                            entry_in_long++;
+                            if entry_in_long == entries_per_long {
+                                binary::write_u64be(sec_data, cur_long);
+                                cur_long = 0;
+                                bit_pos = 0;
+                                entry_in_long = 0;
+                            }
+                        }
+                    }
+                }
+                if entry_in_long > 0 { binary::write_u64be(sec_data, cur_long); }
+            } else {
+                // Direct/Global palette fallback (Minecraft 26.3 uses 16 bits/entry -> 4 entries/long)
+                sec_data.push(16);
+                var cur_long: u64 = 0;
+                var bit_pos:  u64 = 0;
+                var entry_in_long = 0;
+                for dy in 16 {
+                    for dz in 16 {
+                        for dx in 16 {
+                            let st = blockconv::canonical_to_java(c.blocks[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)]) as! u64;
+                            cur_long = cur_long | ((st & 0xFFFF) << bit_pos);
+                            bit_pos += 16;
+                            entry_in_long++;
+                            if entry_in_long == 4 {
+                                binary::write_u64be(sec_data, cur_long);
+                                cur_long = 0;
+                                bit_pos = 0;
+                                entry_in_long = 0;
+                            }
                         }
                     }
                 }
