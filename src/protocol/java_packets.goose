@@ -53,6 +53,7 @@ const CB_PLAY_SPAWN_ENTITY:      i32 = 1;
 const CB_PLAY_ENTITY_ANIM:       i32 = 2;
 const CB_PLAY_BLOCK_CHANGED_ACK: i32 = 4;
 const CB_PLAY_BLOCK_UPDATE:      i32 = 8;
+const CB_PLAY_SET_SLOT:          i32 = 20;
 const CB_PLAY_GAME_EVENT:        i32 = 39;
 const CB_PLAY_KEEP_ALIVE:        i32 = 45;
 const CB_PLAY_CHUNK_DATA:        i32 = 46;
@@ -74,20 +75,21 @@ const CB_PLAY_SYSTEM_CHAT:       i32 = 124;
 const CB_PLAY_ENTITY_TELEPORT:   i32 = 128;
 
 // Serverbound Play Packet IDs (exact 26.3 / Protocol 777)
-const SB_PLAY_ATTACK:          i32 = 1;
-const SB_PLAY_CHAT_CMD:        i32 = 7;
-const SB_PLAY_CHAT_CMD_SIGNED: i32 = 8;
-const SB_PLAY_CHAT_MSG:        i32 = 9;
-const SB_PLAY_CLIENT_CMD:      i32 = 12;
-const SB_PLAY_KEEP_ALIVE:      i32 = 28;
-const SB_PLAY_MOVE_POS:        i32 = 30;
-const SB_PLAY_MOVE_POS_ROT:    i32 = 31;
-const SB_PLAY_MOVE_ROT:        i32 = 32;
-const SB_PLAY_MOVE_STATUS:     i32 = 33;
-const SB_PLAY_PLAYER_ACTION:   i32 = 41;
-const SB_PLAY_PUNCH:           i32 = 46;
-const SB_PLAY_SET_HELD:        i32 = 54;
-const SB_PLAY_USE_ITEM_ON:     i32 = 66;
+const SB_PLAY_ATTACK:            i32 = 1;
+const SB_PLAY_CHAT_CMD:          i32 = 7;
+const SB_PLAY_CHAT_CMD_SIGNED:   i32 = 8;
+const SB_PLAY_CHAT_MSG:          i32 = 9;
+const SB_PLAY_CLIENT_CMD:        i32 = 12;
+const SB_PLAY_KEEP_ALIVE:        i32 = 28;
+const SB_PLAY_MOVE_POS:          i32 = 30;
+const SB_PLAY_MOVE_POS_ROT:      i32 = 31;
+const SB_PLAY_MOVE_ROT:          i32 = 32;
+const SB_PLAY_MOVE_STATUS:       i32 = 33;
+const SB_PLAY_PLAYER_ACTION:     i32 = 41;
+const SB_PLAY_PUNCH:             i32 = 46;
+const SB_PLAY_SET_HELD:          i32 = 54;
+const SB_PLAY_SET_CREATIVE_SLOT: i32 = 57;
+const SB_PLAY_USE_ITEM_ON:       i32 = 66;
 
 fn deg_to_angle(deg: f32) -> u8 {
     let v = ((deg * 256.0) / 360.0) as i32;
@@ -551,6 +553,34 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
     codec::write_i32(body, 0); // block light arrays count
 
     codec::frame_java_packet(out, CB_PLAY_CHUNK_DATA, body);
+}
+
+fn encode_set_container_slot(out: u8[>..]&, window_id: i32, state_id: i32, slot: i16, item_id: i32, count: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, window_id);
+    codec::write_i32(body, state_id);
+    binary::write_i16be(body, slot);
+    if item_id <= 0 || count <= 0 {
+        codec::write_i32(body, 0);
+    } else {
+        codec::write_i32(body, count);
+        codec::write_i32(body, item_id);
+        codec::write_i32(body, 0); // added components
+        codec::write_i32(body, 0); // removed components
+    }
+    codec::frame_java_packet(out, CB_PLAY_SET_SLOT, body);
+}
+
+// Decode Serverbound SetCreativeModeSlot (slot: i16be, count: VarInt, [item_id: VarInt])
+fn decode_set_creative_slot(payload: const u8[:]) -> i16, i32, i32, bool {
+    let slot, ok1 = binary::read_i16be(payload, 0);
+    if !ok1 { return 0, 0, 0, false; }
+    let count, n1, ok2 = codec::read_i32(payload, 2);
+    if !ok2 { return 0, 0, 0, false; }
+    if count <= 0 { return slot, 0, 0, true; }
+    let item_id, _, ok3 = codec::read_i32(payload, 2 + n1);
+    if !ok3 { return 0, 0, 0, false; }
+    return slot, item_id, count, true;
 }
 
 // --- Serverbound Play Decoders ---

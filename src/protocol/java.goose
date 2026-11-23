@@ -18,6 +18,7 @@ import gameplay.drops;
 import gameplay.permission;
 import gameplay.command;
 import world.world;
+import world.weather;
 import protocol.codec;
 import protocol.java_packets;
 import protocol.java_registries;
@@ -137,6 +138,17 @@ fn broadcast_block_update(s: Server&, x: i32, y: i32, z: i32, state: u16) {
     var pkt: u8[>..] = [];
     java_packets::encode_block_update(pkt, x, y, z, state);
     broadcast_play(s, pkt);
+}
+
+fn sync_hotbar(fd: i64, p: player::Player&) {
+    var pkt: u8[>..] = [];
+    for i in 9 {
+        let st = p.inventory[i];
+        java_packets::encode_set_container_slot(pkt, 0, 0, (36 + i) as i16, st.item_id, st.count);
+    }
+    let off = p.inventory[40];
+    java_packets::encode_set_container_slot(pkt, 0, 0, 45, off.item_id, off.count);
+    send_all_bytes(fd, pkt);
 }
 
 fn broadcast_system_chat(s: Server&, message: const u8[:]) {
@@ -304,8 +316,8 @@ fn handle_packet(
                 for i in uname.len {
                     if i < 32 { c.username.push(uname[i]); }
                 }
-                let sy = world::surface_y(w, 0, 0) + 1.0;
-                let pidx = player::spawn_player(pmgr, uname, version::Edition.Java, 0.5, sy, 0.5, 0);
+                let sx, sy, sz = world::find_safe_spawn(w);
+                let pidx = player::spawn_player(pmgr, uname, version::Edition.Java, sx + 0.5, sy, sz + 0.5, 0);
                 c.player_idx = pidx;
                 // Login Success / login_finished (0x02):
                 // UUID (16) + Username + Properties count (0) +
@@ -403,12 +415,13 @@ fn handle_packet(
             } else if pid == java_packets::SB_PLAY_PLAYER_ACTION {
                 let status, bx, by, bz, _, seq, ok = java_packets::decode_player_action(payload);
                 if ok {
-                    if status >= 0 && status <= 3 {
+                    if status >= 0 && status <= 2 {
                         var ack: u8[>..] = [];
                         java_packets::encode_block_changed_ack(ack, seq);
                         send_all_bytes(c.fd, ack);
                     }
-                    if status == 3 || (status == 0 && pmgr.players[c.player_idx].gamemode == 1) {
+                    // status 0 = START_DESTROY (instant in Creative), status 2 = FINISH_DESTROY (Survival)
+                    if status == 2 || (status == 0 && pmgr.players[c.player_idx].gamemode == 1) {
                         let cur_blk = world::get_block(w, bx, by, bz);
                         if cur_blk != blocks::AIR && (pmgr.players[c.player_idx].gamemode == 1 || cur_blk != blocks::BEDROCK) {
                             world::set_block(w, bx, by, bz, blocks::AIR);
@@ -416,16 +429,21 @@ fn handle_packet(
                             if pmgr.players[c.player_idx].gamemode != 1 {
                                 let ld = loot::eval_block_loot(cur_blk, false, 0, w.rng_state);
                                 if !item::is_empty(ld.stack) {
-                                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ld.stack);
+                                    if player::give_item(pmgr.players[c.player_idx], ld.stack) {
+                                        sync_hotbar(c.fd, pmgr.players[c.player_idx]);
+                                    } else {
+                                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ld.stack);
+                                    }
                                 }
                             }
                         }
-                    } else if status == 7 {
+                    } else if status == 6 {
                         // Swap main hand with offhand (slot 40)
                         let slot = pmgr.players[c.player_idx].selected_slot as i64;
                         let tmp = pmgr.players[c.player_idx].inventory[slot];
                         pmgr.players[c.player_idx].inventory[slot] = pmgr.players[c.player_idx].inventory[40];
                         pmgr.players[c.player_idx].inventory[40] = tmp;
+                        sync_hotbar(c.fd, pmgr.players[c.player_idx]);
                     }
                 }
             } else if pid == java_packets::SB_PLAY_USE_ITEM_ON {
@@ -449,6 +467,25 @@ fn handle_packet(
                     if place_id != blocks::AIR && world::get_block(w, px, py, pz) == blocks::AIR {
                         world::set_block(w, px, py, pz, place_id);
                         broadcast_block_update(s, px, py, pz, place_id);
+                        if pmgr.players[c.player_idx].gamemode != 1 && pmgr.players[c.player_idx].inventory[slot].count > 0 {
+                            pmgr.players[c.player_idx].inventory[slot].count--;
+                            if pmgr.players[c.player_idx].inventory[slot].count == 0 {
+                                pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
+                            }
+                            sync_hotbar(c.fd, pmgr.players[c.player_idx]);
+                        }
+                    }
+                }
+            } else if pid == java_packets::SB_PLAY_SET_CREATIVE_SLOT {
+                if pmgr.players[c.player_idx].gamemode == 1 {
+                    let wslot, iid, cnt, ok = java_packets::decode_set_creative_slot(payload);
+                    if ok && wslot >= 36 && wslot <= 44 {
+                        let idx = (wslot - 36) as i64;
+                        if iid > 0 && cnt > 0 {
+                            pmgr.players[c.player_idx].inventory[idx] = item::ItemStack { item_id: iid as u16, count: cnt as u8 };
+                        } else {
+                            pmgr.players[c.player_idx].inventory[idx] = item::empty_stack();
+                        }
                     }
                 }
             } else if pid == java_packets::SB_PLAY_CHAT_MSG {
@@ -465,11 +502,51 @@ fn handle_packet(
                     var cl: u8[>..] = [];
                     format(cl, c.username, " issued command: /", cmd_str);
                     logging::info("java", cl);
+                    let prev_gm = pmgr.players[c.player_idx].gamemode;
+                    let prev_x = pmgr.players[c.player_idx].x;
+                    let prev_y = pmgr.players[c.player_idx].y;
+                    let prev_z = pmgr.players[c.player_idx].z;
+                    let prev_time = w.daytime;
+                    let prev_rain = w.weather_state.rain_level;
                     let res = command::dispatch(c.username, false, cmd_str, w, pmgr, perms);
                     if res.output.len > 0 {
                         var reply: u8[>..] = [];
                         java_packets::encode_system_chat(reply, res.output, false);
                         send_all_bytes(c.fd, reply);
+                    }
+                    // Sync live gamemode, teleport, time, and weather changes to clients
+                    if pmgr.players[c.player_idx].gamemode != prev_gm {
+                        let ngm = pmgr.players[c.player_idx].gamemode;
+                        var gm_pkt: u8[>..] = [];
+                        java_packets::encode_game_event(gm_pkt, 3, ngm);
+                        java_packets::encode_player_abilities(gm_pkt, ngm);
+                        send_all_bytes(c.fd, gm_pkt);
+                    }
+                    if pmgr.players[c.player_idx].x != prev_x || pmgr.players[c.player_idx].y != prev_y || pmgr.players[c.player_idx].z != prev_z {
+                        let p = pmgr.players[c.player_idx];
+                        var tp_pkt: u8[>..] = [];
+                        java_packets::encode_sync_player_pos(tp_pkt, p.x, p.y, p.z, p.yaw, p.pitch, 2);
+                        send_all_bytes(c.fd, tp_pkt);
+                        let ncx = world::floor_div16(floor(p.x) as i32);
+                        let ncz = world::floor_div16(floor(p.z) as i32);
+                        c.last_cx = ncx;
+                        c.last_cz = ncz;
+                        let r = if s.view_dist < 4 { s.view_dist } else { 4 };
+                        stream_spawn_chunks(c.fd, w, ncx, ncz, r);
+                    }
+                    if w.daytime != prev_time {
+                        var tpkt: u8[>..] = [];
+                        java_packets::encode_update_time(tpkt, w.age, w.daytime, w.day_night_cycle && !w.always_day);
+                        broadcast_play(s, tpkt);
+                    }
+                    if w.weather_state.rain_level != prev_rain || cmd_str.len >= 7 && cmd_str[..7] == "weather" {
+                        var wpkt: u8[>..] = [];
+                        let raining = w.weather_state.phase != weather::Phase.Clear;
+                        java_packets::encode_game_event(wpkt, if raining { 2 } else { 1 }, 0.0);
+                        java_packets::encode_game_event(wpkt, 7, if raining { 1.0 } else { 0.0 });
+                        let thund = w.weather_state.phase == weather::Phase.Thunder;
+                        java_packets::encode_game_event(wpkt, 8, if thund { 1.0 } else { 0.0 });
+                        broadcast_play(s, wpkt);
                     }
                     if res.request_stop {
                         net::request_stop();

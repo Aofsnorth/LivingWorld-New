@@ -113,18 +113,20 @@ fn sample_biome(seed: i64, wx: i32, wz: i32) -> u8 {
 fn fbm_height(seed: i64, wx: i32, wz: i32, biome: u8) -> i32 {
     let x = wx as f64;
     let z = wz as f64;
-    let n1 = value_noise_2d(seed, x * 0.008, z * 0.008) * 26.0;
+    let n1 = value_noise_2d(seed, x * 0.008, z * 0.008) * 24.0;
     let n2 = value_noise_2d(seed + 1013, x * 0.025, z * 0.025) * 9.0;
-    let n3 = value_noise_2d(seed + 2027, x * 0.08, z * 0.08) * 3.0;
-    var base = 54.0 + n1 + n2 + n3;
+    let n3 = value_noise_2d(seed + 2027, x * 0.075, z * 0.075) * 3.0;
+    var base = 64.0 + n1 * 0.65 + n2 * 0.8 + n3;
     if biome == BIOME_OCEAN {
         base = 38.0 + n2 * 1.4;
     } else if biome == BIOME_BEACH {
-        base = 61.0 + n3;
+        base = 62.0 + n3 * 0.7;
+    } else if biome == BIOME_FOREST || biome == BIOME_TAIGA {
+        base = 66.0 + n1 * 0.9 + n2 + n3;
     } else if biome == BIOME_JAGGED_PEAKS {
-        base = 92.0 + n1 * 2.2 + n2 * 1.6;
+        base = 92.0 + n1 * 1.8 + n2 * 1.5;
     } else if biome == BIOME_DESERT {
-        base = 63.0 + n1 * 0.4 + n2 * 0.5;
+        base = 65.0 + n1 * 0.45 + n2 * 0.55;
     }
     let h = base as i32;
     if h < 4 { return 4; }
@@ -218,12 +220,21 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                 }
             }
 
-            // Biome-aware tree placement (Forest/Taiga denser, Desert/Ocean none)
-            if x >= 2 && x <= 13 && z >= 2 && z <= 13 && h > SEA_LEVEL + 2 && h < 140 {
+            // Biome-aware tree & surface foliage placement
+            if h > SEA_LEVEL + 1 && h < 140 {
                 if biome != BIOME_DESERT && biome != BIOME_OCEAN && biome != BIOME_BEACH && biome != BIOME_JAGGED_PEAKS {
-                    let mask: u64 = if biome == BIOME_FOREST || biome == BIOME_TAIGA { 31 } else { 127 };
-                    if (hash2d(seed + 99991, wx, wz) & mask) == 0 {
-                        place_oak_tree(c, x, h + 1, z);
+                    var placed_tree = false;
+                    if x >= 2 && x <= 13 && z >= 2 && z <= 13 {
+                        let mask: u64 = if biome == BIOME_FOREST || biome == BIOME_TAIGA { 23 } else { 95 };
+                        if (hash2d(seed + 99991, wx, wz) % (mask + 1)) == 0 {
+                            place_oak_tree(c, x, h + 1, z);
+                            placed_tree = true;
+                        }
+                    }
+                    if !placed_tree && c.blocks[chunk::block_index(x, h, z)] == blocks::GRASS_BLOCK {
+                        if (hash2d(seed + 55555, wx, wz) & 7) == 0 && h + 1 < chunk::MAX_Y {
+                            c.blocks[chunk::block_index(x, h + 1, z)] = blocks::SHORT_GRASS;
+                        }
                     }
                 }
             }

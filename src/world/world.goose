@@ -120,6 +120,38 @@ fn surface_y(w: World&, x: i32, z: i32) -> i32 {
     return chunk::surface_y(w.chunks[idx], x - cx * 16, z - cz * 16);
 }
 
+// Find a dry, solid spawn column (preferring grass land above sea level).
+fn find_safe_spawn(w: World&) -> i32, f64, i32 {
+    if w.is_superflat {
+        return 0, surface_y(w, 0, 0) + 1.0, 0;
+    }
+    var r: i32 = 0;
+    while r <= 128 {
+        var dz = -r;
+        while dz <= r {
+            var dx = -r;
+            while dx <= r {
+                if abs_i32(dx) == r || abs_i32(dz) == r {
+                    let sy = surface_y(w, dx, dz);
+                    let top = get_block(w, dx, sy, dz);
+                    if sy > terrain::SEA_LEVEL + 1 && (top == blocks::GRASS_BLOCK || top == blocks::SHORT_GRASS || top == blocks::SNOW_BLOCK) {
+                        let stand_y = if top == blocks::SHORT_GRASS { sy as f64 } else { sy + 1.0 };
+                        return dx, stand_y, dz;
+                    }
+                }
+                dx += 16;
+            }
+            dz += 16;
+        }
+        r += 16;
+    }
+    return 0, surface_y(w, 0, 0) + 1.0, 0;
+}
+
+fn abs_i32(v: i32) -> i32 {
+    return if v < 0 { -v } else { v };
+}
+
 fn tick(w: World&) {
     w.age++;
     if w.day_night_cycle && !w.always_day {
