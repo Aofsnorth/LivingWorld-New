@@ -14,10 +14,14 @@ const ITEM_SAND:               u16 = 12;
 const ITEM_GRAVEL:             u16 = 13;
 const ITEM_OAK_LOG:            u16 = 17;
 const ITEM_GLASS:              u16 = 20;
+const ITEM_TNT:                u16 = 46;
 const ITEM_TORCH:              u16 = 50;
 const ITEM_CHEST:              u16 = 54;
 const ITEM_CRAFTING_TABLE:     u16 = 58;
 const ITEM_FURNACE:            u16 = 61;
+const ITEM_REDSTONE_TORCH:     u16 = 76;
+const ITEM_REDSTONE_LAMP:      u16 = 123;
+const ITEM_REDSTONE:           u16 = 331;
 const ITEM_IRON_SHOVEL:        u16 = 256;
 const ITEM_IRON_PICKAXE:       u16 = 257;
 const ITEM_IRON_AXE:           u16 = 258;
@@ -94,6 +98,10 @@ fn props(id: u16) -> ItemProps {
         ITEM_CHEST => ItemProps { id: id, name: "minecraft:chest", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::CHEST },
         ITEM_CRAFTING_TABLE => ItemProps { id: id, name: "minecraft:crafting_table", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::CRAFTING_TABLE },
         ITEM_FURNACE => ItemProps { id: id, name: "minecraft:furnace", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::FURNACE },
+        ITEM_TNT => ItemProps { id: id, name: "minecraft:tnt", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::TNT },
+        ITEM_REDSTONE => ItemProps { id: id, name: "minecraft:redstone", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::REDSTONE_WIRE },
+        ITEM_REDSTONE_TORCH => ItemProps { id: id, name: "minecraft:redstone_torch", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::REDSTONE_TORCH },
+        ITEM_REDSTONE_LAMP => ItemProps { id: id, name: "minecraft:redstone_lamp", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::REDSTONE_LAMP },
         ITEM_STICK => ItemProps { id: id, name: "minecraft:stick", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::AIR },
         ITEM_DIAMOND => ItemProps { id: id, name: "minecraft:diamond", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::AIR },
         ITEM_COAL => ItemProps { id: id, name: "minecraft:coal", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::AIR },
@@ -143,6 +151,10 @@ fn id_by_name(name: const u8[:]) -> u16 {
     if name == "chest" || name == "minecraft:chest" { return ITEM_CHEST; }
     if name == "crafting_table" || name == "minecraft:crafting_table" { return ITEM_CRAFTING_TABLE; }
     if name == "furnace" || name == "minecraft:furnace" { return ITEM_FURNACE; }
+    if name == "tnt" || name == "minecraft:tnt" { return ITEM_TNT; }
+    if name == "redstone" || name == "minecraft:redstone" { return ITEM_REDSTONE; }
+    if name == "redstone_torch" || name == "minecraft:redstone_torch" { return ITEM_REDSTONE_TORCH; }
+    if name == "redstone_lamp" || name == "minecraft:redstone_lamp" { return ITEM_REDSTONE_LAMP; }
     if name == "stick" || name == "minecraft:stick" { return ITEM_STICK; }
     if name == "coal" || name == "minecraft:coal" { return ITEM_COAL; }
     if name == "diamond" || name == "minecraft:diamond" { return ITEM_DIAMOND; }

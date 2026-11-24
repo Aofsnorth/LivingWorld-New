@@ -102,12 +102,16 @@ fn test_randomticks_redstone_and_support() {
     randomticks::tick_block(w, r, 2, -60, 2);
     assert(world::get_block(w, 2, -60, 2) == blocks::WATER);
 
-    // Redstone: torch -> wire -> lamp lights lamp
+    // Redstone: torch -> wire -> lamp lights lamp & powers adjacent TNT
     world::set_block(w, 5, -60, 5, blocks::REDSTONE_TORCH);
     world::set_block(w, 6, -60, 5, blocks::REDSTONE_WIRE);
     world::set_block(w, 7, -60, 5, blocks::REDSTONE_LAMP);
-    let updated = redstone::propagate_from(w, 5, -60, 5);
-    assert(updated == 1 && world::get_block(w, 7, -60, 5) == blocks::REDSTONE_LAMP_LIT);
+    world::set_block(w, 6, -60, 6, blocks::TNT);
+    var r_chg: redstone::ChangedBlock[>..] = [];
+    var r_tnt: redstone::ChangedBlock[>..] = [];
+    let updated = redstone::propagate_collect(w, 5, -60, 5, r_chg, r_tnt);
+    assert(updated == 1 && r_chg.len == 1 && world::get_block(w, 7, -60, 5) == blocks::REDSTONE_LAMP_LIT);
+    assert(r_tnt.len == 1 && r_tnt[0].x == 6 && r_tnt[0].z == 6);
 
     // Support cascade: breaking stone under torch pops torch
     world::set_block(w, 10, -60, 10, blocks::STONE);

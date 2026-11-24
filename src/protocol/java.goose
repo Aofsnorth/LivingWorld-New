@@ -24,11 +24,13 @@ import gameplay.command;
 import world.world;
 import world.weather;
 import world.hunger;
+import world.redstone;
 import protocol.codec;
 import protocol.java_packets;
 import protocol.java_registries;
 import entity.player;
 import entity.mob;
+import entity.combat_sim;
 
 enum ConnState {
     Handshake,
@@ -167,6 +169,39 @@ fn broadcast_block_update(s: Server&, x: i32, y: i32, z: i32, state: u16) {
     broadcast_play(s, pkt);
     if s.pending_blocks.len < 32 {
         s.pending_blocks.push(JavaBlockRelay { x: x, y: y, z: z, state: state });
+    }
+}
+
+fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&, x: i32, y: i32, z: i32) {
+    var changed:  redstone::ChangedBlock[>..] = [];
+    var tnt_hits: redstone::ChangedBlock[>..] = [];
+    let _ = redstone::propagate_collect(w, x, y, z, changed, tnt_hits);
+    for ch in changed {
+        broadcast_block_update(s, ch.x, ch.y, ch.z, ch.state);
+    }
+    for tnt in tnt_hits {
+        world::set_block(w, tnt.x, tnt.y, tnt.z, blocks::AIR);
+        broadcast_block_update(s, tnt.x, tnt.y, tnt.z, blocks::AIR);
+        let _ = combat_sim::explode(w, pmgr, tnt.x + 0.5, tnt.y + 0.5, tnt.z + 0.5, 3.0);
+        // Broadcast cleared crater blocks around TNT
+        var dz: i32 = -3;
+        while dz <= 3 {
+            var dy: i32 = -3;
+            while dy <= 3 {
+                var dx: i32 = -3;
+                while dx <= 3 {
+                    let bx = tnt.x + dx;
+                    let by = tnt.y + dy;
+                    let bz = tnt.z + dz;
+                    if world::get_block(w, bx, by, bz) == blocks::AIR {
+                        broadcast_block_update(s, bx, by, bz, blocks::AIR);
+                    }
+                    dx++;
+                }
+                dy++;
+            }
+            dz++;
+        }
     }
 }
 
@@ -533,6 +568,9 @@ fn handle_packet(
                         if cur_blk != blocks::AIR && (pmgr.players[c.player_idx].gamemode == 1 || cur_blk != blocks::BEDROCK) {
                             world::set_block(w, bx, by, bz, blocks::AIR);
                             broadcast_block_update(s, bx, by, bz, blocks::AIR);
+                            if redstone::is_redstone_block(cur_blk) {
+                                trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
+                            }
                             if cur_blk == blocks::CHEST {
                                 let cidx = container::find_chest(containers, bx, by, bz);
                                 if cidx >= 0 {
@@ -674,6 +712,9 @@ fn handle_packet(
                     if place_id != blocks::AIR && world::get_block(w, px, py, pz) == blocks::AIR {
                         world::set_block(w, px, py, pz, place_id);
                         broadcast_block_update(s, px, py, pz, place_id);
+                        if redstone::is_redstone_block(place_id) {
+                            trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);
+                        }
                         if pmgr.players[c.player_idx].gamemode != 1 && pmgr.players[c.player_idx].inventory[slot].count > 0 {
                             pmgr.players[c.player_idx].inventory[slot].count--;
                             if pmgr.players[c.player_idx].inventory[slot].count == 0 {
