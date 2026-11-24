@@ -123,6 +123,12 @@ fn test_server_lifecycle_and_commands() {
     let r_give = server::exec_command("Aofsnorth", false, "/give Alex furnace 2", w, players, perms);
     assert(r_give.ok && players.players[0].inventory[0].count == 2);
 
+    let r_eff = server::exec_command("Aofsnorth", false, "/effect Alex regen 10 1", w, players, perms);
+    assert(r_eff.ok && players.players[0].effects.len == 1 && players.players[0].effects[0].effect_id == player::EFFECT_REGEN);
+
+    let r_eff_clr = server::exec_command("Aofsnorth", false, "/effect Alex clear", w, players, perms);
+    assert(r_eff_clr.ok && players.players[0].effects.len == 0);
+
     let r_denied = server::exec_command("Alex", false, "/stop", w, players, perms);
     assert(!r_denied.ok && !r_denied.request_stop);
 

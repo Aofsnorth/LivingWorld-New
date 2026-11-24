@@ -9,6 +9,13 @@ import gameplay.experience;
 import gameplay.anticheat;
 import world.hunger;
 
+const EFFECT_NONE:       u8 = 0;
+const EFFECT_SPEED:      u8 = 1;
+const EFFECT_SLOWNESS:   u8 = 2;
+const EFFECT_REGEN:      u8 = 10;
+const EFFECT_RESISTANCE: u8 = 11;
+const EFFECT_POISON:     u8 = 19;
+
 struct StatusEffect {
     effect_id:      u8  = 0, // 1=Speed, 2=Slowness, 10=Regen, 11=Resistance, 19=Poison
     amplifier:      u8  = 0,
@@ -110,11 +117,52 @@ fn armor_totals(p: Player&) -> f64, f64 {
 
 fn resistance_level(p: Player&) -> i32 {
     for eff in p.effects {
-        if eff.effect_id == 11 && eff.duration_ticks > 0 {
+        if eff.effect_id == EFFECT_RESISTANCE && eff.duration_ticks > 0 {
             return eff.amplifier + 1;
         }
     }
     return 0;
+}
+
+fn effect_id_by_name(name: const u8[:]) -> u8 {
+    if name == "speed" || name == "minecraft:speed" { return EFFECT_SPEED; }
+    if name == "slowness" || name == "minecraft:slowness" { return EFFECT_SLOWNESS; }
+    if name == "regen" || name == "regeneration" || name == "minecraft:regeneration" { return EFFECT_REGEN; }
+    if name == "resistance" || name == "minecraft:resistance" { return EFFECT_RESISTANCE; }
+    if name == "poison" || name == "minecraft:poison" { return EFFECT_POISON; }
+    return EFFECT_NONE;
+}
+
+fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -> bool {
+    if effect_id == EFFECT_NONE || duration_ticks <= 0 { return false; }
+    for &eff in p.effects {
+        if eff.effect_id == effect_id {
+            eff.amplifier = amplifier;
+            eff.duration_ticks = duration_ticks;
+            return true;
+        }
+    }
+    for &eff in p.effects {
+        if eff.duration_ticks <= 0 {
+            eff.effect_id = effect_id;
+            eff.amplifier = amplifier;
+            eff.duration_ticks = duration_ticks;
+            return true;
+        }
+    }
+    if p.effects.len < 8 {
+        p.effects.push(StatusEffect {
+            effect_id:      effect_id,
+            amplifier:      amplifier,
+            duration_ticks: duration_ticks,
+        });
+        return true;
+    }
+    return false;
+}
+
+fn clear_effects(p: Player&) {
+    p.effects.clear();
 }
 
 fn give_item(p: Player&, stack: item::ItemStack) -> bool {
@@ -200,7 +248,25 @@ fn tick_all(mgr: Manager&, difficulty: i32) {
         if !p.online || !p.alive { continue; }
         if p.invuln_ticks > 0 { p.invuln_ticks--; }
         for &eff in p.effects {
-            if eff.duration_ticks > 0 { eff.duration_ticks--; }
+            if eff.duration_ticks > 0 {
+                let shift = if eff.amplifier > 4 { 4 } else { eff.amplifier as i32 };
+                if eff.effect_id == EFFECT_REGEN {
+                    var iv = 50 >> shift;
+                    if iv < 10 { iv = 10; }
+                    if eff.duration_ticks % iv == 0 && p.health < p.max_health {
+                        p.health += 1.0;
+                        if p.health > p.max_health { p.health = p.max_health; }
+                    }
+                } else if eff.effect_id == EFFECT_POISON {
+                    var iv = 25 >> shift;
+                    if iv < 6 { iv = 6; }
+                    if eff.duration_ticks % iv == 0 && p.health > 1.0 {
+                        p.health -= 1.0;
+                        if p.health < 1.0 { p.health = 1.0; }
+                    }
+                }
+                eff.duration_ticks--;
+            }
         }
         if p.gamemode == 0 {
             let hres = hunger::tick(p.hunger_state, p.health, p.max_health, difficulty);

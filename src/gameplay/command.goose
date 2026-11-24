@@ -48,7 +48,7 @@ fn dispatch(
     if cmd.len == 0 { return res; }
 
     if cmd == "help" {
-        set_out(res, "Commands: /help /list /lwversion /time /weather /gamemode /give /xp /op /deop /perm /tp /say /stop");
+        set_out(res, "Commands: /help /list /lwversion /time /weather /gamemode /give /effect /xp /op /deop /perm /tp /say /stop");
         return res;
     }
 
@@ -279,6 +279,48 @@ fn dispatch(
         let _ = player::give_item(pmgr.players[pidx], item::ItemStack { item_id: iid, count: cnt as u8 });
         var buf: u8[>..] = [];
         format(buf, "Gave ", cnt, "x ", item_tok, " to ", target);
+        set_out(res, buf);
+        return res;
+    }
+
+    if cmd == "effect" {
+        if !is_console && !permission::has_permission(perms, sender, "livingworld.command.effect") {
+            res.ok = false;
+            set_out(res, "Permission denied: livingworld.command.effect");
+            return res;
+        }
+        let target = next_token(line, pos);
+        let eff_tok = next_token(line, pos);
+        let sec_tok = next_token(line, pos);
+        let amp_tok = next_token(line, pos);
+        let pidx = player::find_by_name(pmgr, target);
+        if pidx < 0 {
+            res.ok = false;
+            set_out(res, "Player not found");
+            return res;
+        }
+        if eff_tok == "clear" {
+            player::clear_effects(pmgr.players[pidx]);
+            var buf: u8[>..] = [];
+            format(buf, "Cleared effects on ", target);
+            set_out(res, buf);
+            return res;
+        }
+        let eid = player::effect_id_by_name(eff_tok);
+        if eid == player::EFFECT_NONE {
+            res.ok = false;
+            set_out(res, "Usage: /effect <player> <speed|slowness|regen|resistance|poison|clear> [seconds] [amplifier]");
+            return res;
+        }
+        var secs = config::parse_i64(sec_tok, 30);
+        if secs < 1 { secs = 1; }
+        if secs > 3600 { secs = 3600; }
+        var amp = config::parse_i64(amp_tok, 0);
+        if amp < 0 { amp = 0; }
+        if amp > 4 { amp = 4; }
+        let _ = player::apply_effect(pmgr.players[pidx], eid, amp as u8, (secs * 20) as i32);
+        var buf: u8[>..] = [];
+        format(buf, "Applied ", eff_tok, " to ", target, " for ", secs, "s");
         set_out(res, buf);
         return res;
     }

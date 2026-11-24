@@ -14,6 +14,7 @@ import lw.entity.mob;
 
 fn run_all() {
     test_player_lifecycle();
+    test_status_effects();
     test_astar_pathfinding();
     test_spatial_grid_and_mobs();
     print("[PASS] test_entity");
@@ -45,6 +46,31 @@ fn test_player_lifecycle() {
     pmgr.players[idx].alive = false;
     player::respawn(pmgr.players[idx], 0.0, 64.0, 0.0);
     assert(pmgr.players[idx].alive && pmgr.players[idx].health == 20.0);
+}
+
+fn test_status_effects() {
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "EffectTester", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    // Keep hunger neutral so only status effects modify health
+    pmgr.players[idx].hunger_state.food = 10;
+    pmgr.players[idx].hunger_state.saturation = 0.0;
+    pmgr.players[idx].health = 10.0;
+
+    // Regeneration heals +1 HP every 50 ticks (amp 0)
+    assert(player::apply_effect(pmgr.players[idx], player::EFFECT_REGEN, 0, 100));
+    for _ in 100 { player::tick_all(pmgr, 2); }
+    assert(pmgr.players[idx].health == 12.0);
+
+    // Poison damages down to 1.0 HP floor and never kills
+    pmgr.players[idx].health = 3.0;
+    assert(player::apply_effect(pmgr.players[idx], player::EFFECT_POISON, 1, 100));
+    for _ in 100 { player::tick_all(pmgr, 2); }
+    assert(pmgr.players[idx].alive && pmgr.players[idx].health == 1.0);
+
+    // Clear effects empties active list
+    assert(player::apply_effect(pmgr.players[idx], player::EFFECT_SPEED, 1, 200));
+    player::clear_effects(pmgr.players[idx]);
+    assert(pmgr.players[idx].effects.len == 0);
 }
 
 fn test_astar_pathfinding() {

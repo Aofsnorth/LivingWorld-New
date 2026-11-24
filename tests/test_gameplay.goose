@@ -7,6 +7,7 @@ import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.crafting;
 import lw.gameplay.container;
+import lw.gameplay.enchant;
 import lw.gameplay.combat;
 import lw.gameplay.experience;
 import lw.gameplay.permission;
@@ -23,6 +24,7 @@ fn run_all() {
     test_anticheat();
     test_crafting();
     test_containers_and_furnace();
+    test_enchanting();
     print("[PASS] test_gameplay");
 }
 
@@ -236,4 +238,32 @@ fn test_containers_and_furnace() {
     assert(c2 >= 0 && store2.chests[c2].slots[0].item_id == item::ITEM_DIAMOND && store2.chests[c2].slots[0].count == 12);
     let f2 = container::find_furnace(store2, 12, 64, -5);
     assert(f2 >= 0 && store2.furnaces[f2].output.item_id == item::ITEM_IRON_INGOT && store2.furnaces[f2].output.count == 2);
+}
+
+fn test_enchanting() {
+    assert(enchant::id_by_name("sharpness") == enchant::ENCH_SHARPNESS);
+    assert(enchant::id_by_name("minecraft:silk_touch") == enchant::ENCH_SILK_TOUCH);
+    assert(enchant::max_level(enchant::ENCH_SHARPNESS) == 5);
+    assert(enchant::max_level(enchant::ENCH_SILK_TOUCH) == 1);
+
+    // Vanilla formulas: Sharpness V = +3.0, Efficiency V = +26.0, Protection IV = 4 EPF, Feather Falling IV = 12 EPF
+    assert(abs(enchant::sharpness_bonus(5) - 3.0) < 0.0001);
+    assert(abs(enchant::sharpness_bonus(1) - 1.0) < 0.0001);
+    assert(enchant::sharpness_bonus(0) == 0.0);
+    assert(abs(enchant::efficiency_bonus(5) - 26.0) < 0.0001);
+    assert(enchant::protection_epf(4) == 4 && enchant::protection_epf(6) == 4);
+    assert(enchant::feather_falling_epf(4) == 12);
+
+    var r = rng { 1337 };
+    let costs = enchant::enchant_table_costs(15, r);
+    assert(costs[0] >= 1 && costs[1] >= costs[0] && costs[2] >= 30);
+
+    let se, sl = enchant::roll_enchant(item::ITEM_DIAMOND_SWORD, 2, r);
+    assert((se == enchant::ENCH_SHARPNESS || se == enchant::ENCH_KNOCKBACK || se == enchant::ENCH_UNBREAKING) && sl >= 1);
+    let pe, pl = enchant::roll_enchant(item::ITEM_DIAMOND_PICKAXE, 2, r);
+    assert(pe != enchant::ENCH_NONE && pl >= 1);
+    let ae, al = enchant::roll_enchant(item::ITEM_DIAMOND_BOOTS, 2, r);
+    assert(ae != enchant::ENCH_NONE && al >= 1);
+    let ne, nl = enchant::roll_enchant(item::ITEM_APPLE, 2, r);
+    assert(ne == enchant::ENCH_NONE && nl == 0);
 }
