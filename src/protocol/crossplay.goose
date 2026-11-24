@@ -128,6 +128,14 @@ fn flush_cross_edition_events(
     }
     jsrv.pending_blocks.clear();
 
+    for bb in bsrv.pending_blocks {
+        var jpkt: u8[>..] = [];
+        java_packets::encode_block_update(jpkt, bb.x, bb.y, bb.z, bb.state);
+        java_proto::broadcast_play(jsrv, jpkt);
+        relayed++;
+    }
+    bsrv.pending_blocks.clear();
+
     for jc in jsrv.pending_chats {
         var bpkt: u8[>..] = [];
         bedrock_packets::encode_text(bpkt, 0, "", jc.text);

@@ -712,6 +712,74 @@ fn encode_level_event(out: u8[>..]&, event_id: i32, x: f32, y: f32, z: f32, data
     wrap_game_batch(out, PK_LEVEL_EVENT, body);
 }
 
+struct InvTx {
+    tx_type:        i32 = 0, // 2=UseItem (block break/place), 3=UseItemOnEntity (attack/interact)
+    action_type:    i32 = 0, // UseItem: 0=ClickBlock/Place, 2=BreakBlock; UseItemOnEntity: 0=Interact, 1=Attack
+    bx:             i32 = 0,
+    by:             i32 = 0,
+    bz:             i32 = 0,
+    face:           i32 = 0,
+    hotbar_slot:    i32 = 0,
+    target_runtime: u64 = 0,
+}
+
+// Decode Bedrock InventoryTransaction (0x1E) for UseItem (block break/place) and UseItemOnEntity (entity attack).
+fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
+    var tx = InvTx {};
+    let legacy_id, n1, ok1 = codec::read_zigzag32(payload, 0);
+    if !ok1 || legacy_id != 0 { return tx, false; }
+    let tx_type, n2, ok2 = codec::read_i32(payload, n1);
+    if !ok2 { return tx, false; }
+    let act_cnt, n3, ok3 = codec::read_i32(payload, n1 + n2);
+    if !ok3 || act_cnt != 0 { return tx, false; }
+    var off = n1 + n2 + n3;
+    tx.tx_type = tx_type;
+
+    if tx_type == 2 {
+        // UseItemTransactionData: action_type(u32), bx(zz32), by(u32), bz(zz32), face(zz32), hotbar_slot(zz32)
+        let action, m1, o1 = codec::read_i32(payload, off);
+        if !o1 { return tx, false; }
+        off += m1;
+        let bx, m2, o2 = codec::read_zigzag32(payload, off);
+        if !o2 { return tx, false; }
+        off += m2;
+        let by, m3, o3 = codec::read_i32(payload, off);
+        if !o3 { return tx, false; }
+        off += m3;
+        let bz, m4, o4 = codec::read_zigzag32(payload, off);
+        if !o4 { return tx, false; }
+        off += m4;
+        let face, m5, o5 = codec::read_zigzag32(payload, off);
+        if !o5 { return tx, false; }
+        off += m5;
+        let hslot, _, o6 = codec::read_zigzag32(payload, off);
+        if !o6 { return tx, false; }
+        tx.action_type = action;
+        tx.bx = bx;
+        tx.by = by;
+        tx.bz = bz;
+        tx.face = face;
+        tx.hotbar_slot = hslot;
+        return tx, true;
+    }
+    if tx_type == 3 {
+        // UseItemOnEntityTransactionData: target_runtime_id(u64), action_type(u32), hotbar_slot(zz32)
+        let target, m1, o1 = codec::read_i64(payload, off);
+        if !o1 { return tx, false; }
+        off += m1;
+        let action, m2, o2 = codec::read_i32(payload, off);
+        if !o2 { return tx, false; }
+        off += m2;
+        let hslot, _, o3 = codec::read_zigzag32(payload, off);
+        if !o3 { return tx, false; }
+        tx.target_runtime = target as! u64;
+        tx.action_type = action;
+        tx.hotbar_slot = hslot;
+        return tx, true;
+    }
+    return tx, false;
+}
+
 struct AuthInput {
     pitch: f32 = 0.0,
     yaw:   f32 = 0.0,

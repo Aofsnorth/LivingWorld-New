@@ -367,6 +367,8 @@ fn test_bedrock_udp_raknet_ping() {
     var pmgr = player::Manager {};
     var perms = permission::Engine {};
     permission::init_defaults(perms);
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
     assert(bedrock_proto::start(bsrv, cfg));
 
     let cli = net::udp_bind("127.0.0.1", 39133);
@@ -384,7 +386,7 @@ fn test_bedrock_udp_raknet_ping() {
     var pong_data: u8[>..] = [];
     var tries = 0;
     while pong_data.len == 0 && tries < 100 {
-        bedrock_proto::poll(bsrv, w, pmgr, perms);
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs);
         let _ = net::udp_recvfrom(cli, pong_peer, pong_data);
         tries++;
     }
@@ -400,7 +402,7 @@ fn test_bedrock_udp_raknet_ping() {
     bedrock_packets::encode_frameset_reliable_ordered(login_fs, 1, 1, 1, login_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, login_fs) == login_fs.len);
 
-    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms); }
+    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
     assert(player::online_count(pmgr) == 1);
     assert(player::find_by_name(pmgr, "AlexBedrock") == 0);
 
@@ -412,7 +414,7 @@ fn test_bedrock_udp_raknet_ping() {
     var rp_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(rp_fs, 2, 2, 2, rp_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, rp_fs) == rp_fs.len);
-    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms); }
+    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
 
     // 4. PlayerAuthInput -> updates Bedrock player coordinates
     var ai_body: u8[>..] = [];
@@ -428,21 +430,61 @@ fn test_bedrock_udp_raknet_ping() {
     var ai_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(ai_fs, 3, 3, 3, ai_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, ai_fs) == ai_fs.len);
-    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms); }
+    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
     assert(pmgr.players[0].x == 22.5 && pmgr.players[0].z == -11.5);
+
+    // 5. InventoryTransaction (UseItem BreakBlock + PlaceBlock + UseItemOnEntity Attack)
+    world::set_block(w, 4, -60, 4, blocks::STONE);
+    var brk_body: u8[>..] = [];
+    codec::write_zigzag32(brk_body, 0); // legacy_request_id
+    codec::write_u32(brk_body, 2);      // UseItem
+    codec::write_u32(brk_body, 0);      // actions = 0
+    codec::write_u32(brk_body, 2);      // BreakBlock
+    codec::write_zigzag32(brk_body, 4);
+    codec::write_u32(brk_body, (-60) as! u32);
+    codec::write_zigzag32(brk_body, 4);
+    codec::write_zigzag32(brk_body, 1);
+    codec::write_zigzag32(brk_body, 0);
+    var brk_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(brk_batch, bedrock_packets::PK_INVENTORY_TRANSACTION, brk_body);
+    var brk_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(brk_fs, 4, 4, 4, brk_batch);
+    assert(net::udp_sendto(cli, "127.0.0.1", 39132, brk_fs) == brk_fs.len);
+    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    assert(world::get_block(w, 4, -60, 4) == blocks::AIR);
+    assert(bsrv.pending_blocks.len == 1);
+
+    // Attack mob via InventoryTransaction UseItemOnEntity
+    let zid = mob::spawn(mobs, mob::MobKind.Zombie, 5.0, -60.0, 5.0);
+    pmgr.players[0].inventory[0] = item::ItemStack { item_id: item::ITEM_DIAMOND_SWORD, count: 1 };
+    var atk_body: u8[>..] = [];
+    codec::write_zigzag32(atk_body, 0);
+    codec::write_u32(atk_body, 3); // UseItemOnEntity
+    codec::write_u32(atk_body, 0);
+    codec::write_i64(atk_body, zid);
+    codec::write_u32(atk_body, 1); // Attack
+    codec::write_zigzag32(atk_body, 0);
+    var atk_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(atk_batch, bedrock_packets::PK_INVENTORY_TRANSACTION, atk_body);
+    var atk_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(atk_fs, 5, 5, 5, atk_batch);
+    assert(net::udp_sendto(cli, "127.0.0.1", 39132, atk_fs) == atk_fs.len);
+    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    assert(mobs.mobs[0].health < 20.0);
+
     let echoed_ts, ok = binary::read_i64be(pong_data, 1);
     assert(ok && echoed_ts == 123456789);
 
     net::close(cli);
     bedrock_proto::stop(bsrv);
 
-    // Cross-edition broadcast & bidirectional relay queue tests
+    // Cross-edition broadcast & bidirectional relay queue tests (Java <-> Bedrock blocks & chat)
     var jsrv = java_proto::Server {};
     crossplay::broadcast_block_change(jsrv, bsrv, 1, 64, 1, blocks::STONE);
     jsrv.pending_chats.push(java_proto::JavaChatRelay { text: "<Steve> hello bedrock" });
     bsrv.pending_chats.push(bedrock_proto::BedrockChatRelay { text: "<AlexBedrock> hello java" });
     let relayed = crossplay::flush_cross_edition_events(jsrv, bsrv);
-    assert(relayed == 3 && jsrv.pending_blocks.len == 0 && jsrv.pending_chats.len == 0 && bsrv.pending_chats.len == 0);
+    assert(relayed == 4 && jsrv.pending_blocks.len == 0 && bsrv.pending_blocks.len == 0 && jsrv.pending_chats.len == 0 && bsrv.pending_chats.len == 0);
     crossplay::broadcast_chat(jsrv, bsrv, "Aofsnorth", "Cross-play online!");
     crossplay::broadcast_time(jsrv, bsrv, 100, 6000, true);
 }

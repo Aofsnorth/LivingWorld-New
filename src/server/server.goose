@@ -119,7 +119,7 @@ fn tick_once(
     java_srv:   java_proto::Server&,
 ) {
     java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
-    bedrock_proto::poll(rt.bedrock_srv, w, players, perms);
+    bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs);
     let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
     world::tick(w);
     let _ = container::tick_furnaces(containers);

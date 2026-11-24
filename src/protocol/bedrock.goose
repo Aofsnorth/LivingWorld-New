@@ -11,12 +11,18 @@ import core.net;
 import core.version;
 import core.config;
 import core.logging;
+import gameplay.blocks;
+import gameplay.item;
+import gameplay.combat;
+import gameplay.loot;
+import gameplay.drops;
 import gameplay.permission;
 import gameplay.command;
 import world.world;
 import protocol.codec;
 import protocol.bedrock_packets;
 import entity.player;
+import entity.mob;
 
 const RAKNET_MAGIC: u8[16] = [
     0x00, 0xFF, 0xFF, 0x00, 0xFE, 0xFE, 0xFE, 0xFE,
@@ -58,19 +64,27 @@ struct BedrockPeer {
     active:     bool     = true,
 }
 
+struct BedrockBlockRelay {
+    x:     i32 = 0,
+    y:     i32 = 0,
+    z:     i32 = 0,
+    state: u16 = 0,
+}
+
 struct BedrockChatRelay {
     text: u8[..160] = "",
 }
 
 struct Server {
-    udp_fd:        i64                    = -1,
-    port:          i32                    = 19132,
-    server_guid:   u64                    = 0x4C57474F4F534501,
-    motd:          u8[..128]              = "LivingWorld Server (Goose)",
-    world_name:    u8[..64]               = "LivingWorld",
-    max_p:         i32                    = 20,
-    peers:         BedrockPeer[..32]      = [],
-    pending_chats: BedrockChatRelay[..16] = [],
+    udp_fd:         i64                     = -1,
+    port:           i32                     = 19132,
+    server_guid:    u64                     = 0x4C57474F4F534501,
+    motd:           u8[..128]               = "LivingWorld Server (Goose)",
+    world_name:     u8[..64]                = "LivingWorld",
+    max_p:          i32                     = 20,
+    peers:          BedrockPeer[..32]       = [],
+    pending_blocks: BedrockBlockRelay[..32] = [],
+    pending_chats:  BedrockChatRelay[..16]  = [],
 }
 
 var g_reasm: SplitReassembly[32] = [SplitReassembly {}; 32];
@@ -288,13 +302,15 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
 }
 
 fn handle_single_game_packet(
-    s:        Server&,
-    peer_idx: i64,
-    pk_id:    i32,
-    body:     const u8[:],
-    w:        world::World&,
-    pmgr:     player::Manager&,
-    perms:    permission::Engine&,
+    s:          Server&,
+    peer_idx:   i64,
+    pk_id:      i32,
+    body:       const u8[:],
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    perms:      permission::Engine&,
+    drop_store: drops::Store&,
+    mobs:       mob::Store&,
 ) {
     if pk_id == bedrock_packets::PK_REQUEST_NETWORK_SETTINGS {
         logging::info("bedrock", "Received RequestNetworkSettings -> sending NetworkSettings (no compression)");
@@ -399,6 +415,87 @@ fn handle_single_game_packet(
                 net::request_stop();
             }
         }
+    } else if pk_id == bedrock_packets::PK_INVENTORY_TRANSACTION {
+        let pidx = s.peers[peer_idx].player_idx;
+        if pidx < 0 || pidx >= pmgr.players.len { return; }
+        let tx, ok_tx = bedrock_packets::decode_inventory_transaction(body);
+        if !ok_tx { return; }
+        if tx.tx_type == 2 {
+            if tx.action_type == 2 {
+                // Break block
+                let cur_blk = world::get_block(w, tx.bx, tx.by, tx.bz);
+                if cur_blk != blocks::AIR && (pmgr.players[pidx].gamemode == 1 || cur_blk != blocks::BEDROCK) {
+                    world::set_block(w, tx.bx, tx.by, tx.bz, blocks::AIR);
+                    var ub: u8[>..] = [];
+                    bedrock_packets::encode_update_block(ub, tx.bx, tx.by, tx.bz, blocks::AIR);
+                    broadcast_game_packet(s, ub);
+                    if s.pending_blocks.len < 32 {
+                        s.pending_blocks.push(BedrockBlockRelay { x: tx.bx, y: tx.by, z: tx.bz, state: blocks::AIR });
+                    }
+                    if pmgr.players[pidx].gamemode != 1 {
+                        let ld = loot::eval_block_loot(cur_blk, false, 0, w.rng_state);
+                        if !item::is_empty(ld.stack) {
+                            if !player::give_item(pmgr.players[pidx], ld.stack) {
+                                let _ = drops::spawn(drop_store, tx.bx + 0.5, tx.by + 0.5, tx.bz + 0.5, ld.stack);
+                            }
+                        }
+                    }
+                }
+            } else if tx.action_type == 0 {
+                // Place block on adjacent face
+                var px = tx.bx;
+                var py = tx.by;
+                var pz = tx.bz;
+                if tx.face == 0 { py--; }
+                else if tx.face == 1 { py++; }
+                else if tx.face == 2 { pz--; }
+                else if tx.face == 3 { pz++; }
+                else if tx.face == 4 { px--; }
+                else if tx.face == 5 { px++; }
+                let hslot: i64 = if tx.hotbar_slot >= 0 && tx.hotbar_slot < 9 { tx.hotbar_slot } else { pmgr.players[pidx].selected_slot };
+                let held = pmgr.players[pidx].inventory[hslot];
+                let place_id = if !item::is_empty(held) { item::props(held.item_id).places_block } else { blocks::AIR };
+                if place_id != blocks::AIR && world::get_block(w, px, py, pz) == blocks::AIR {
+                    world::set_block(w, px, py, pz, place_id);
+                    var ub: u8[>..] = [];
+                    bedrock_packets::encode_update_block(ub, px, py, pz, place_id);
+                    broadcast_game_packet(s, ub);
+                    if s.pending_blocks.len < 32 {
+                        s.pending_blocks.push(BedrockBlockRelay { x: px, y: py, z: pz, state: place_id });
+                    }
+                    if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
+                        pmgr.players[pidx].inventory[hslot].count--;
+                        if pmgr.players[pidx].inventory[hslot].count == 0 {
+                            pmgr.players[pidx].inventory[hslot] = item::empty_stack();
+                        }
+                    }
+                }
+            }
+        } else if tx.tx_type == 3 && tx.action_type == 1 {
+            // Attack mob or player
+            let hslot: i64 = if tx.hotbar_slot >= 0 && tx.hotbar_slot < 9 { tx.hotbar_slot } else { pmgr.players[pidx].selected_slot };
+            let held = pmgr.players[pidx].inventory[hslot];
+            let base_dmg = if !item::is_empty(held) { item::props(held.item_id).attack_damage } else { 1.0 };
+            let kb = combat::knockback_vector(pmgr.players[pidx].yaw, pmgr.players[pidx].sprinting, 0);
+            let target_id = tx.target_runtime as i32;
+            let midx = mob::find_by_entity_id(mobs, target_id);
+            if midx >= 0 {
+                let _, dealt, killed = mob::damage_mob_with_kb(mobs, midx, base_dmg as f32, kb.x, kb.z);
+                if dealt && killed {
+                    let ld = loot::eval_mob_loot(mob::kind_to_id(mobs.mobs[midx].kind), w.rng_state);
+                    if !item::is_empty(ld.stack) {
+                        let _ = drops::spawn(drop_store, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z, ld.stack);
+                    }
+                }
+            } else {
+                for ti in pmgr.players.len {
+                    if ti != pidx && pmgr.players[ti].online && pmgr.players[ti].entity_id == target_id {
+                        let _ = player::apply_damage(pmgr.players[ti], base_dmg, false, false);
+                        break;
+                    }
+                }
+            }
+        }
     } else if pk_id == bedrock_packets::PK_RESPAWN {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
@@ -417,12 +514,14 @@ fn handle_single_game_packet(
 }
 
 fn handle_game_packet(
-    s:        Server&,
-    peer_idx: i64,
-    batch:    const u8[:],
-    w:        world::World&,
-    pmgr:     player::Manager&,
-    perms:    permission::Engine&,
+    s:          Server&,
+    peer_idx:   i64,
+    batch:      const u8[:],
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    perms:      permission::Engine&,
+    drop_store: drops::Store&,
+    mobs:       mob::Store&,
 ) {
     if batch.len < 3 || batch[0] != bedrock_packets::RAK_GAME_BATCH { return; }
     var off: i64 = 1;
@@ -433,7 +532,7 @@ fn handle_game_packet(
     while off < batch.len && n_pkts < 32 {
         let pk_id, boff, blen, next_off, ok = bedrock_packets::unwrap_game_batch_at(batch, off);
         if !ok { break; }
-        handle_single_game_packet(s, peer_idx, pk_id, batch[boff..boff + blen], w, pmgr, perms);
+        handle_single_game_packet(s, peer_idx, pk_id, batch[boff..boff + blen], w, pmgr, perms, drop_store, mobs);
         if next_off <= off { break; }
         off = next_off;
         n_pkts++;
@@ -441,12 +540,14 @@ fn handle_game_packet(
 }
 
 fn handle_connected_payload(
-    s:        Server&,
-    peer_idx: i64,
-    payload:  const u8[:],
-    w:        world::World&,
-    pmgr:     player::Manager&,
-    perms:    permission::Engine&,
+    s:          Server&,
+    peer_idx:   i64,
+    payload:    const u8[:],
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    perms:      permission::Engine&,
+    drop_store: drops::Store&,
+    mobs:       mob::Store&,
 ) {
     if payload.len == 0 { return; }
     let pid = payload[0];
@@ -482,7 +583,7 @@ fn handle_connected_payload(
             broadcast_game_packet(s, rem);
         }
     } else if pid == bedrock_packets::RAK_GAME_BATCH {
-        handle_game_packet(s, peer_idx, payload, w, pmgr, perms);
+        handle_game_packet(s, peer_idx, payload, w, pmgr, perms, drop_store, mobs);
     }
 }
 
@@ -496,6 +597,8 @@ fn feed_split_fragment(
     w:           world::World&,
     pmgr:        player::Manager&,
     perms:       permission::Engine&,
+    drop_store:  drops::Store&,
+    mobs:        mob::Store&,
 ) {
     if peer_idx < 0 || peer_idx >= 32 { return; }
     if split_count == 0 || split_count > (MAX_SPLIT_PARTS as u32) || split_index >= split_count { return; }
@@ -532,15 +635,17 @@ fn feed_split_fragment(
             pi++;
         }
         g_reasm[peer_idx].active = false;
-        handle_connected_payload(s, peer_idx, full, w, pmgr, perms);
+        handle_connected_payload(s, peer_idx, full, w, pmgr, perms, drop_store, mobs);
     }
 }
 
 fn poll(
-    s:     Server&,
-    w:     world::World&,
-    pmgr:  player::Manager&,
-    perms: permission::Engine&,
+    s:          Server&,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    perms:      permission::Engine&,
+    drop_store: drops::Store&,
+    mobs:       mob::Store&,
 ) {
     if s.udp_fd < 0 { return; }
     var count = 0;
@@ -601,9 +706,9 @@ fn poll(
                     if pf.payload_len > 0 {
                         let frag = data[pf.payload_start..pf.payload_start + pf.payload_len];
                         if pf.is_split {
-                            feed_split_fragment(s, peer_idx, pf.split_count, pf.split_id, pf.split_index, frag, w, pmgr, perms);
+                            feed_split_fragment(s, peer_idx, pf.split_count, pf.split_id, pf.split_index, frag, w, pmgr, perms, drop_store, mobs);
                         } else {
-                            handle_connected_payload(s, peer_idx, frag, w, pmgr, perms);
+                            handle_connected_payload(s, peer_idx, frag, w, pmgr, perms, drop_store, mobs);
                         }
                     }
                     foff = pf.next_off;
