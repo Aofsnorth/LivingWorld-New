@@ -135,6 +135,10 @@ fn tick_once(
         crossplay::sync_player_positions(java_srv, rt.bedrock_srv, players);
         crossplay::sync_mobs_and_drops(java_srv, rt.bedrock_srv, mobs, drop_store, players);
     }
+    if (rt.ticks_executed % 5) == 0 {
+        let _ = crossplay::sync_furnace_block_states(containers, w, java_srv, rt.bedrock_srv);
+        java_proto::sync_open_furnaces(java_srv, containers);
+    }
     if (rt.ticks_executed % 20) == 0 {
         crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
     }

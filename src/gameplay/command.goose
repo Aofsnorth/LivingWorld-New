@@ -6,6 +6,7 @@ import core.version;
 import core.config;
 import gameplay.permission;
 import gameplay.experience;
+import gameplay.item;
 import world.world;
 import world.weather;
 import entity.player;
@@ -47,7 +48,7 @@ fn dispatch(
     if cmd.len == 0 { return res; }
 
     if cmd == "help" {
-        set_out(res, "Commands: /help /list /lwversion /time /weather /gamemode /xp /op /deop /perm /tp /say /stop");
+        set_out(res, "Commands: /help /list /lwversion /time /weather /gamemode /give /xp /op /deop /perm /tp /say /stop");
         return res;
     }
 
@@ -248,6 +249,37 @@ fn dispatch(
         pmgr.players[pidx].y = y;
         pmgr.players[pidx].z = z;
         set_out(res, "Teleported player");
+        return res;
+    }
+
+    if cmd == "give" {
+        if !is_console && !permission::has_permission(perms, sender, "livingworld.command.give") {
+            res.ok = false;
+            set_out(res, "Permission denied: livingworld.command.give");
+            return res;
+        }
+        let target = next_token(line, pos);
+        let item_tok = next_token(line, pos);
+        let cnt_tok = next_token(line, pos);
+        let pidx = player::find_by_name(pmgr, target);
+        if pidx < 0 {
+            res.ok = false;
+            set_out(res, "Player not found");
+            return res;
+        }
+        let iid = item::id_by_name(item_tok);
+        if iid == item::ITEM_AIR {
+            res.ok = false;
+            set_out(res, "Unknown item name");
+            return res;
+        }
+        var cnt = config::parse_i64(cnt_tok, 1);
+        if cnt < 1 { cnt = 1; }
+        if cnt > 64 { cnt = 64; }
+        let _ = player::give_item(pmgr.players[pidx], item::ItemStack { item_id: iid, count: cnt as u8 });
+        var buf: u8[>..] = [];
+        format(buf, "Gave ", cnt, "x ", item_tok, " to ", target);
+        set_out(res, buf);
         return res;
     }
 

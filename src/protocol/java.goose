@@ -652,6 +652,10 @@ fn handle_packet(
                         java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 0, f.input.item_id, f.input.count);
                         java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 1, f.fuel.item_id, f.fuel.count);
                         java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 2, f.output.item_id, f.output.count);
+                        java_packets::encode_set_container_data(open_pkt, 1, 0, f.burn_ticks as i16);
+                        java_packets::encode_set_container_data(open_pkt, 1, 1, f.burn_max as i16);
+                        java_packets::encode_set_container_data(open_pkt, 1, 2, f.cook_ticks as i16);
+                        java_packets::encode_set_container_data(open_pkt, 1, 3, container::FURNACE_COOK_TIME as i16);
                         send_all_bytes(c.fd, open_pkt);
                         return;
                     }
@@ -873,6 +877,9 @@ fn handle_packet(
                         java_packets::encode_system_chat(reply, res.output, false);
                         send_all_bytes(c.fd, reply);
                     }
+                    if cmd_str.len >= 4 && cmd_str[..4] == "give" {
+                        sync_hotbar(c.fd, pmgr.players[c.player_idx]);
+                    }
                     // Sync live gamemode, teleport, time, and weather changes to clients
                     if pmgr.players[c.player_idx].gamemode != prev_gm {
                         let ngm = pmgr.players[c.player_idx].gamemode;
@@ -1018,6 +1025,30 @@ fn handle_packet(
             }
         },
         Closed => {},
+    }
+}
+
+fn sync_open_furnaces(s: Server&, containers: container::Store&) {
+    for c in s.conns {
+        if c.fd < 0 || c.open_window_id != 1 || c.open_window_type != 14 { continue; }
+        match c.state {
+            Play => {
+                let fidx = container::find_furnace(containers, c.open_bx, c.open_by, c.open_bz);
+                if fidx >= 0 {
+                    let f = containers.furnaces[fidx];
+                    var pkt: u8[>..] = [];
+                    java_packets::encode_set_container_data(pkt, 1, 0, f.burn_ticks as i16);
+                    java_packets::encode_set_container_data(pkt, 1, 1, f.burn_max as i16);
+                    java_packets::encode_set_container_data(pkt, 1, 2, f.cook_ticks as i16);
+                    java_packets::encode_set_container_data(pkt, 1, 3, container::FURNACE_COOK_TIME as i16);
+                    java_packets::encode_set_container_slot(pkt, 1, c.state_id, 0, f.input.item_id, f.input.count);
+                    java_packets::encode_set_container_slot(pkt, 1, c.state_id, 1, f.fuel.item_id, f.fuel.count);
+                    java_packets::encode_set_container_slot(pkt, 1, c.state_id, 2, f.output.item_id, f.output.count);
+                    send_all_bytes(c.fd, pkt);
+                }
+            },
+            _ => {},
+        }
     }
 }
 

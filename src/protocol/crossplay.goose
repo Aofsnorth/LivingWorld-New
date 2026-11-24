@@ -8,9 +8,12 @@ import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
 import protocol.bedrock_packets;
+import gameplay.blocks;
 import gameplay.drops;
+import gameplay.container;
 import entity.player;
 import entity.mob;
+import world.world;
 import world.weather;
 
 fn broadcast_block_change(
@@ -225,4 +228,28 @@ fn sync_mobs_and_drops(
     if jdrop_wire.len > 0 {
         java_proto::broadcast_play(jsrv, jdrop_wire);
     }
+}
+
+// Keep Furnace lit/unlit visual block states synchronized across both Java and Bedrock editions.
+fn sync_furnace_block_states(
+    containers: container::Store&,
+    w:          world::World&,
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+) -> i32 {
+    var transitions: i32 = 0;
+    for f in containers.furnaces {
+        if !f.active { continue; }
+        let cur = world::get_block(w, f.x, f.y, f.z);
+        if f.burn_ticks > 0 && cur == blocks::FURNACE {
+            world::set_block(w, f.x, f.y, f.z, blocks::FURNACE_LIT);
+            broadcast_block_change(jsrv, bsrv, f.x, f.y, f.z, blocks::FURNACE_LIT);
+            transitions++;
+        } else if f.burn_ticks == 0 && cur == blocks::FURNACE_LIT {
+            world::set_block(w, f.x, f.y, f.z, blocks::FURNACE);
+            broadcast_block_change(jsrv, bsrv, f.x, f.y, f.z, blocks::FURNACE);
+            transitions++;
+        }
+    }
+    return transitions;
 }

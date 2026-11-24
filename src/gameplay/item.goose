@@ -128,3 +128,43 @@ fn props(id: u16) -> ItemProps {
         _ => ItemProps { id: ITEM_AIR, name: "minecraft:air", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::AIR },
     };
 }
+
+fn id_by_name(name: const u8[:]) -> u16 {
+    if name == "stone" || name == "minecraft:stone" { return ITEM_STONE; }
+    if name == "grass_block" || name == "minecraft:grass_block" { return ITEM_GRASS_BLOCK; }
+    if name == "dirt" || name == "minecraft:dirt" { return ITEM_DIRT; }
+    if name == "cobblestone" || name == "minecraft:cobblestone" { return ITEM_COBBLESTONE; }
+    if name == "oak_planks" || name == "minecraft:oak_planks" { return ITEM_OAK_PLANKS; }
+    if name == "sand" || name == "minecraft:sand" { return ITEM_SAND; }
+    if name == "gravel" || name == "minecraft:gravel" { return ITEM_GRAVEL; }
+    if name == "oak_log" || name == "minecraft:oak_log" { return ITEM_OAK_LOG; }
+    if name == "glass" || name == "minecraft:glass" { return ITEM_GLASS; }
+    if name == "torch" || name == "minecraft:torch" { return ITEM_TORCH; }
+    if name == "chest" || name == "minecraft:chest" { return ITEM_CHEST; }
+    if name == "crafting_table" || name == "minecraft:crafting_table" { return ITEM_CRAFTING_TABLE; }
+    if name == "furnace" || name == "minecraft:furnace" { return ITEM_FURNACE; }
+    if name == "stick" || name == "minecraft:stick" { return ITEM_STICK; }
+    if name == "coal" || name == "minecraft:coal" { return ITEM_COAL; }
+    if name == "diamond" || name == "minecraft:diamond" { return ITEM_DIAMOND; }
+    if name == "raw_iron" || name == "minecraft:raw_iron" { return ITEM_RAW_IRON; }
+    if name == "raw_gold" || name == "minecraft:raw_gold" { return ITEM_RAW_GOLD; }
+    if name == "iron_ingot" || name == "minecraft:iron_ingot" { return ITEM_IRON_INGOT; }
+    if name == "gold_ingot" || name == "minecraft:gold_ingot" { return ITEM_GOLD_INGOT; }
+    if name == "wheat" || name == "minecraft:wheat" { return ITEM_WHEAT; }
+    if name == "bread" || name == "minecraft:bread" { return ITEM_BREAD; }
+    if name == "apple" || name == "minecraft:apple" { return ITEM_APPLE; }
+    if name == "cooked_beef" || name == "minecraft:cooked_beef" { return ITEM_COOKED_BEEF; }
+    if name == "wooden_sword" || name == "minecraft:wooden_sword" { return ITEM_WOODEN_SWORD; }
+    if name == "stone_sword" || name == "minecraft:stone_sword" { return ITEM_STONE_SWORD; }
+    if name == "iron_sword" || name == "minecraft:iron_sword" { return ITEM_IRON_SWORD; }
+    if name == "diamond_sword" || name == "minecraft:diamond_sword" { return ITEM_DIAMOND_SWORD; }
+    if name == "wooden_pickaxe" || name == "minecraft:wooden_pickaxe" { return ITEM_WOODEN_PICKAXE; }
+    if name == "stone_pickaxe" || name == "minecraft:stone_pickaxe" { return ITEM_STONE_PICKAXE; }
+    if name == "iron_pickaxe" || name == "minecraft:iron_pickaxe" { return ITEM_IRON_PICKAXE; }
+    if name == "diamond_pickaxe" || name == "minecraft:diamond_pickaxe" { return ITEM_DIAMOND_PICKAXE; }
+    if name == "diamond_helmet" || name == "minecraft:diamond_helmet" { return ITEM_DIAMOND_HELMET; }
+    if name == "diamond_chestplate" || name == "minecraft:diamond_chestplate" { return ITEM_DIAMOND_CHESTPLATE; }
+    if name == "diamond_leggings" || name == "minecraft:diamond_leggings" { return ITEM_DIAMOND_LEGGINGS; }
+    if name == "diamond_boots" || name == "minecraft:diamond_boots" { return ITEM_DIAMOND_BOOTS; }
+    return ITEM_AIR;
+}

@@ -147,10 +147,14 @@ fn test_java_play_packets_and_chunk_wire() {
     java_packets::encode_respawn(rsp_pkt, 12345, 0, 0);
     assert(rsp_pkt.len > 20);
 
-    // OpenScreen + ContainerClick wire codecs
+    // OpenScreen + ContainerSetData + ContainerClick wire codecs
     var open_pkt: u8[>..] = [];
     java_packets::encode_open_screen(open_pkt, 1, 12, "Crafting");
     assert(open_pkt.len > 12);
+
+    var data_pkt: u8[>..] = [];
+    java_packets::encode_set_container_data(data_pkt, 1, 2, 100);
+    assert(data_pkt.len >= 7);
 
     var cc_raw: u8[>..] = [];
     codec::write_i32(cc_raw, 1); // window_id
@@ -485,6 +489,17 @@ fn test_bedrock_udp_raknet_ping() {
     bsrv.pending_chats.push(bedrock_proto::BedrockChatRelay { text: "<AlexBedrock> hello java" });
     let relayed = crossplay::flush_cross_edition_events(jsrv, bsrv);
     assert(relayed == 4 && jsrv.pending_blocks.len == 0 && bsrv.pending_blocks.len == 0 && jsrv.pending_chats.len == 0 && bsrv.pending_chats.len == 0);
+
+    // Furnace visual lit/unlit sync across editions
+    var cstore = container::Store {};
+    world::set_block(w, 2, -60, 2, blocks::FURNACE);
+    let fidx = container::ensure_furnace(cstore, 2, -60, 2);
+    cstore.furnaces[fidx].burn_ticks = 100;
+    assert(crossplay::sync_furnace_block_states(cstore, w, jsrv, bsrv) == 1);
+    assert(world::get_block(w, 2, -60, 2) == blocks::FURNACE_LIT);
+    cstore.furnaces[fidx].burn_ticks = 0;
+    assert(crossplay::sync_furnace_block_states(cstore, w, jsrv, bsrv) == 1);
+    assert(world::get_block(w, 2, -60, 2) == blocks::FURNACE);
     crossplay::broadcast_chat(jsrv, bsrv, "Aofsnorth", "Cross-play online!");
     crossplay::broadcast_time(jsrv, bsrv, 100, 6000, true);
 }

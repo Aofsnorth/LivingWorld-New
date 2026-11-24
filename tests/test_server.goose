@@ -120,6 +120,9 @@ fn test_server_lifecycle_and_commands() {
     let r_xp = server::exec_command("Aofsnorth", false, "/xp add Alex 352", w, players, perms);
     assert(r_xp.ok && players.players[0].xp_state.level == 16);
 
+    let r_give = server::exec_command("Aofsnorth", false, "/give Alex furnace 2", w, players, perms);
+    assert(r_give.ok && players.players[0].inventory[0].count == 2);
+
     let r_denied = server::exec_command("Alex", false, "/stop", w, players, perms);
     assert(!r_denied.ok && !r_denied.request_stop);
 

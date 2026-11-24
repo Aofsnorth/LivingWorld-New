@@ -58,6 +58,7 @@ const CB_PLAY_ENTITY_ANIM:       i32 = 2;
 const CB_PLAY_BLOCK_CHANGED_ACK: i32 = 4;
 const CB_PLAY_BLOCK_UPDATE:      i32 = 8;
 const CB_PLAY_SET_CONTENT:       i32 = 18;
+const CB_PLAY_SET_DATA:          i32 = 19;
 const CB_PLAY_SET_SLOT:          i32 = 20;
 const CB_PLAY_DAMAGE_EVENT:      i32 = 25;
 const CB_PLAY_GAME_EVENT:        i32 = 39;
@@ -795,6 +796,15 @@ fn encode_set_container_slot(out: u8[>..]&, window_id: i32, state_id: i32, slot:
         codec::write_i32(body, 0); // removed components
     }
     codec::frame_java_packet(out, CB_PLAY_SET_SLOT, body);
+}
+
+// Clientbound ContainerSetData (Protocol 777 ID 19): window_id (VarInt), property (i16be), value (i16be)
+fn encode_set_container_data(out: u8[>..]&, window_id: i32, property: i16, value: i16) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, window_id);
+    binary::write_i16be(body, property);
+    binary::write_i16be(body, value);
+    codec::frame_java_packet(out, CB_PLAY_SET_DATA, body);
 }
 
 // Clientbound OpenScreen (Protocol 777 ID 60): window_id (VarInt), window_type (VarInt), title (Network NBT TAG_STRING)
