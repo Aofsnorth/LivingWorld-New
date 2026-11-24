@@ -25,6 +25,7 @@ import world.world;
 import world.weather;
 import world.hunger;
 import world.redstone;
+import world.crack;
 import protocol.codec;
 import protocol.java_packets;
 import protocol.java_registries;
@@ -568,6 +569,10 @@ fn handle_packet(
                         if cur_blk != blocks::AIR && (pmgr.players[c.player_idx].gamemode == 1 || cur_blk != blocks::BEDROCK) {
                             world::set_block(w, bx, by, bz, blocks::AIR);
                             broadcast_block_update(s, bx, by, bz, blocks::AIR);
+                            let popped = crack::cascade_support_break(w, bx, by, bz);
+                            for pi in popped {
+                                broadcast_block_update(s, bx, by + 1 + pi, bz, blocks::AIR);
+                            }
                             if redstone::is_redstone_block(cur_blk) {
                                 trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
                             }

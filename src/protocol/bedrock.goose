@@ -19,10 +19,13 @@ import gameplay.drops;
 import gameplay.permission;
 import gameplay.command;
 import world.world;
+import world.redstone;
+import world.crack;
 import protocol.codec;
 import protocol.bedrock_packets;
 import entity.player;
 import entity.mob;
+import entity.combat_sim;
 
 const RAKNET_MAGIC: u8[16] = [
     0x00, 0xFF, 0xFF, 0x00, 0xFE, 0xFE, 0xFE, 0xFE,
@@ -301,6 +304,47 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     send_reliable(s, peer_idx, attrs);
 }
 
+fn emit_block_change(s: Server&, x: i32, y: i32, z: i32, state: u16) {
+    var ub: u8[>..] = [];
+    bedrock_packets::encode_update_block(ub, x, y, z, state);
+    broadcast_game_packet(s, ub);
+    if s.pending_blocks.len < 32 {
+        s.pending_blocks.push(BedrockBlockRelay { x: x, y: y, z: z, state: state });
+    }
+}
+
+fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&, x: i32, y: i32, z: i32) {
+    var changed:  redstone::ChangedBlock[>..] = [];
+    var tnt_hits: redstone::ChangedBlock[>..] = [];
+    let _ = redstone::propagate_collect(w, x, y, z, changed, tnt_hits);
+    for ch in changed {
+        emit_block_change(s, ch.x, ch.y, ch.z, ch.state);
+    }
+    for tnt in tnt_hits {
+        world::set_block(w, tnt.x, tnt.y, tnt.z, blocks::AIR);
+        emit_block_change(s, tnt.x, tnt.y, tnt.z, blocks::AIR);
+        let _ = combat_sim::explode(w, pmgr, tnt.x + 0.5, tnt.y + 0.5, tnt.z + 0.5, 3.0);
+        var dz: i32 = -2;
+        while dz <= 2 {
+            var dy: i32 = -2;
+            while dy <= 2 {
+                var dx: i32 = -2;
+                while dx <= 2 {
+                    let bx = tnt.x + dx;
+                    let by = tnt.y + dy;
+                    let bz = tnt.z + dz;
+                    if world::get_block(w, bx, by, bz) == blocks::AIR {
+                        emit_block_change(s, bx, by, bz, blocks::AIR);
+                    }
+                    dx++;
+                }
+                dy++;
+            }
+            dz++;
+        }
+    }
+}
+
 fn handle_single_game_packet(
     s:          Server&,
     peer_idx:   i64,
@@ -426,11 +470,13 @@ fn handle_single_game_packet(
                 let cur_blk = world::get_block(w, tx.bx, tx.by, tx.bz);
                 if cur_blk != blocks::AIR && (pmgr.players[pidx].gamemode == 1 || cur_blk != blocks::BEDROCK) {
                     world::set_block(w, tx.bx, tx.by, tx.bz, blocks::AIR);
-                    var ub: u8[>..] = [];
-                    bedrock_packets::encode_update_block(ub, tx.bx, tx.by, tx.bz, blocks::AIR);
-                    broadcast_game_packet(s, ub);
-                    if s.pending_blocks.len < 32 {
-                        s.pending_blocks.push(BedrockBlockRelay { x: tx.bx, y: tx.by, z: tx.bz, state: blocks::AIR });
+                    emit_block_change(s, tx.bx, tx.by, tx.bz, blocks::AIR);
+                    let popped = crack::cascade_support_break(w, tx.bx, tx.by, tx.bz);
+                    for pi in popped {
+                        emit_block_change(s, tx.bx, tx.by + 1 + pi, tx.bz, blocks::AIR);
+                    }
+                    if redstone::is_redstone_block(cur_blk) {
+                        trigger_redstone_and_tnt(s, w, pmgr, tx.bx, tx.by, tx.bz);
                     }
                     if pmgr.players[pidx].gamemode != 1 {
                         let ld = loot::eval_block_loot(cur_blk, false, 0, w.rng_state);
@@ -457,11 +503,9 @@ fn handle_single_game_packet(
                 let place_id = if !item::is_empty(held) { item::props(held.item_id).places_block } else { blocks::AIR };
                 if place_id != blocks::AIR && world::get_block(w, px, py, pz) == blocks::AIR {
                     world::set_block(w, px, py, pz, place_id);
-                    var ub: u8[>..] = [];
-                    bedrock_packets::encode_update_block(ub, px, py, pz, place_id);
-                    broadcast_game_packet(s, ub);
-                    if s.pending_blocks.len < 32 {
-                        s.pending_blocks.push(BedrockBlockRelay { x: px, y: py, z: pz, state: place_id });
+                    emit_block_change(s, px, py, pz, place_id);
+                    if redstone::is_redstone_block(place_id) {
+                        trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);
                     }
                     if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
                         pmgr.players[pidx].inventory[hslot].count--;
