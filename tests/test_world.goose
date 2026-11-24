@@ -43,8 +43,11 @@ fn test_terrain_and_chunk() {
     assert(chunk::get_block(c1, 0, -64, 0) == blocks::BEDROCK);
     for i in 256 {
         assert(c1.heightmap[i] == c2.heightmap[i]);
+        assert(c1.biomes[i] == c2.biomes[i]);
+        assert(c1.biomes[i] > 0);
     }
     assert(chunk::non_air_count(c1) > 10000);
+    assert(chunk::get_biome(c1, 8, 8) == c1.biomes[8 * 16 + 8]);
 }
 
 fn test_nether_and_end_dimensions() {

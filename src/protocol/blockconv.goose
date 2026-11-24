@@ -28,7 +28,18 @@ const BR_CHEST:          u32 = 54;
 const BR_DIAMOND_ORE:    u32 = 56;
 const BR_CRAFTING_TABLE: u32 = 58;
 const BR_SNOW_BLOCK:     u32 = 80;
+const BR_CACTUS:         u32 = 81;
+const BR_SUGAR_CANE:     u32 = 83;
+const BR_NETHERRACK:     u32 = 87;
+const BR_SOUL_SAND:      u32 = 88;
 const BR_GLOWSTONE:      u32 = 89;
+const BR_END_STONE:      u32 = 121;
+const BR_ICE:            u32 = 79;
+const BR_SHORT_GRASS:    u32 = 31;
+const BR_TNT:            u32 = 46;
+const BR_GRANITE:        u32 = 1001;
+const BR_DIORITE:        u32 = 1002;
+const BR_ANDESITE:       u32 = 1003;
 const BR_DEEPSLATE:      u32 = 633;
 
 fn canonical_to_java(canonical: u16) -> i32 {
@@ -65,7 +76,18 @@ fn canonical_to_bedrock(canonical: u16) -> u32 {
         blocks::DIAMOND_ORE => BR_DIAMOND_ORE,
         blocks::CRAFTING_TABLE => BR_CRAFTING_TABLE,
         blocks::SNOW_BLOCK => BR_SNOW_BLOCK,
+        blocks::CACTUS => BR_CACTUS,
+        blocks::SUGAR_CANE => BR_SUGAR_CANE,
+        blocks::NETHERRACK => BR_NETHERRACK,
+        blocks::SOUL_SAND => BR_SOUL_SAND,
         blocks::GLOWSTONE => BR_GLOWSTONE,
+        blocks::END_STONE => BR_END_STONE,
+        blocks::ICE => BR_ICE,
+        blocks::SHORT_GRASS => BR_SHORT_GRASS,
+        blocks::TNT => BR_TNT,
+        blocks::GRANITE => BR_GRANITE,
+        blocks::DIORITE => BR_DIORITE,
+        blocks::ANDESITE => BR_ANDESITE,
         blocks::DEEPSLATE => BR_DEEPSLATE,
         _ => BR_STONE,
     };
@@ -96,7 +118,18 @@ fn bedrock_to_canonical(runtime_id: u32) -> u16 {
         BR_DIAMOND_ORE => blocks::DIAMOND_ORE,
         BR_CRAFTING_TABLE => blocks::CRAFTING_TABLE,
         BR_SNOW_BLOCK => blocks::SNOW_BLOCK,
+        BR_CACTUS => blocks::CACTUS,
+        BR_SUGAR_CANE => blocks::SUGAR_CANE,
+        BR_NETHERRACK => blocks::NETHERRACK,
+        BR_SOUL_SAND => blocks::SOUL_SAND,
         BR_GLOWSTONE => blocks::GLOWSTONE,
+        BR_END_STONE => blocks::END_STONE,
+        BR_ICE => blocks::ICE,
+        BR_SHORT_GRASS => blocks::SHORT_GRASS,
+        BR_TNT => blocks::TNT,
+        BR_GRANITE => blocks::GRANITE,
+        BR_DIORITE => blocks::DIORITE,
+        BR_ANDESITE => blocks::ANDESITE,
         BR_DEEPSLATE => blocks::DEEPSLATE,
         _ => blocks::AIR,
     };

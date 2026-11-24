@@ -151,6 +151,7 @@ fn generate_superflat(c: chunk::Chunk&, cx: i32, cz: i32) {
             c.blocks[chunk::block_index(x, -63, z)] = blocks::DIRT;
             c.blocks[chunk::block_index(x, -62, z)] = blocks::DIRT;
             c.blocks[chunk::block_index(x, -61, z)] = blocks::GRASS_BLOCK;
+            c.biomes[lz * 16 + lx] = BIOME_PLAINS;
         }
     }
     chunk::recompute_heightmap(c);
@@ -168,6 +169,7 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             let wx = cx * 16 + x;
             let wz = cz * 16 + z;
             let biome = sample_biome(seed, wx, wz);
+            c.biomes[lz * 16 + lx] = biome;
             let h = fbm_height(seed, wx, wz, biome);
 
             var y = chunk::MIN_Y;
@@ -207,6 +209,10 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                     let oh = hash2d(seed + y * 17, wx, wz) & 255;
                     if oh < 5 { blk = blocks::COAL_ORE; }
                     else if oh < 9 && y < 48 { blk = blocks::IRON_ORE; }
+                    else if oh < 12 && y < 32 { blk = blocks::GOLD_ORE; }
+                    else if oh == 15 { blk = blocks::GRANITE; }
+                    else if oh == 16 { blk = blocks::DIORITE; }
+                    else if oh == 17 { blk = blocks::ANDESITE; }
                 }
                 c.blocks[chunk::block_index(x, y, z)] = blk;
                 y++;
@@ -215,14 +221,22 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             if h < SEA_LEVEL {
                 var wy = h + 1;
                 while wy <= SEA_LEVEL {
-                    c.blocks[chunk::block_index(x, wy, z)] = blocks::WATER;
+                    let is_top_ice = wy == SEA_LEVEL && biome == BIOME_SNOWY_PLAINS;
+                    c.blocks[chunk::block_index(x, wy, z)] = if is_top_ice { blocks::ICE } else { blocks::WATER };
                     wy++;
                 }
             }
 
-            // Biome-aware tree & surface foliage placement
+            // Biome-aware tree, desert cactus, & surface foliage placement
             if h > SEA_LEVEL + 1 && h < 140 {
-                if biome != BIOME_DESERT && biome != BIOME_OCEAN && biome != BIOME_BEACH && biome != BIOME_JAGGED_PEAKS {
+                if biome == BIOME_DESERT {
+                    if c.blocks[chunk::block_index(x, h, z)] == blocks::SAND && (hash2d(seed + 88881, wx, wz) & 63) == 0 && h + 3 < chunk::MAX_Y {
+                        let ch = 2 + ((hash2d(seed + 88882, wx, wz) & 1) as i32);
+                        for dy in ch {
+                            c.blocks[chunk::block_index(x, h + 1 + dy, z)] = blocks::CACTUS;
+                        }
+                    }
+                } else if biome != BIOME_OCEAN && biome != BIOME_BEACH && biome != BIOME_JAGGED_PEAKS {
                     var placed_tree = false;
                     if x >= 2 && x <= 13 && z >= 2 && z <= 13 {
                         let mask: u64 = if biome == BIOME_FOREST || biome == BIOME_TAIGA { 23 } else { 95 };

@@ -20,6 +20,7 @@ struct Chunk {
     sky_light:   u8[98304]  = [15; 98304],
     block_light: u8[98304]  = [0; 98304],
     heightmap:   i16[256]   = [-64; 256],
+    biomes:      u8[256]    = [41; 256],
 }
 
 fn block_index(lx: i32, y: i32, lz: i32) -> i64 {
@@ -75,6 +76,11 @@ fn recompute_heightmap(c: Chunk&) {
 fn surface_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
     if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return 64; }
     return c.heightmap[(lz * 16 + lx) as i64];
+}
+
+fn get_biome(c: Chunk&, lx: i32, lz: i32) -> u8 {
+    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return 41; }
+    return c.biomes[(lz * 16 + lx) as i64];
 }
 
 fn non_air_count(c: Chunk&) -> i64 {

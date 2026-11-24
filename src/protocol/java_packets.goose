@@ -637,9 +637,64 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
                 }
             }
         }
-        // Single-valued biome palette (plains = 41 in vanilla 26.3 order, no data length)
-        sec_data.push(0);
-        codec::write_i32(sec_data, 41);
+        // Real per-section 4x4x4 biome palette from chunk.biomes (26.3 format)
+        var bpal: u8[>..] = [];
+        for bz in 4 {
+            for bx in 4 {
+                let b = c.biomes[(bz * 4 + 2) * 16 + (bx * 4 + 2)];
+                var seen = false;
+                for pi in bpal.len {
+                    if bpal[pi] == b {
+                        seen = true;
+                        break;
+                    }
+                }
+                if !seen { bpal.push(b); }
+            }
+        }
+        if bpal.len <= 1 {
+            sec_data.push(0);
+            codec::write_i32(sec_data, if bpal.len == 1 { bpal[0] } else { 41 });
+        } else {
+            var bbits: u8 = 1;
+            if bpal.len > 4 {
+                bbits = 3;
+            } else if bpal.len > 2 {
+                bbits = 2;
+            }
+            sec_data.push(bbits);
+            codec::write_i32(sec_data, bpal.len as i32);
+            for pi in bpal.len { codec::write_i32(sec_data, bpal[pi]); }
+            let b_per_long: i32 = 64 / (bbits as i32);
+            let bmask:      u64 = ((1 as u64) << bbits) - 1;
+            var bcur: u64 = 0;
+            var bpos: u64 = 0;
+            var bcnt: i32 = 0;
+            for _ in 4 {
+                for bz in 4 {
+                    for bx in 4 {
+                        let b = c.biomes[(bz * 4 + 2) * 16 + (bx * 4 + 2)];
+                        var pidx: u64 = 0;
+                        for pi in bpal.len {
+                            if bpal[pi] == b {
+                                pidx = pi as u64;
+                                break;
+                            }
+                        }
+                        bcur = bcur | ((pidx & bmask) << bpos);
+                        bpos += bbits;
+                        bcnt++;
+                        if bcnt == b_per_long {
+                            binary::write_u64be(sec_data, bcur);
+                            bcur = 0;
+                            bpos = 0;
+                            bcnt = 0;
+                        }
+                    }
+                }
+            }
+            if bcnt > 0 { binary::write_u64be(sec_data, bcur); }
+        }
     }
 
     codec::write_i32(body, sec_data.len as i32);
@@ -648,13 +703,37 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
 
     // Light data: 26 mask bits (bit 0 = below world, bits 1..24 = 24 sections, bit 25 = above world)
     // Emit sky light for all 24 sections + above-world full-sky section (bits 1..25 = 0x03FFFFFE)
+    // Emit block light for every section that has non-zero block light emitters (torches, lava, glowstone)
     let all_bits:       u32 = 0x03FFFFFF;
     let sky_mask:       u32 = 0x03FFFFFE;
     let empty_sky_mask: u32 = all_bits ^ sky_mask;
+    var blk_mask:      u32 = 0;
+    var blk_sec_count: i32 = 0;
+    for s in chunk::SECTIONS {
+        let base_y = chunk::MIN_Y + s * 16;
+        var has_bl = false;
+        for dy in 16 {
+            for dz in 16 {
+                for dx in 16 {
+                    if c.block_light[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)] > 0 {
+                        has_bl = true;
+                        break;
+                    }
+                }
+                if has_bl { break; }
+            }
+            if has_bl { break; }
+        }
+        if has_bl {
+            blk_mask = blk_mask | ((1 as u32) << ((s + 1) as u32));
+            blk_sec_count++;
+        }
+    }
+    let empty_blk_mask: u32 = all_bits ^ blk_mask;
     write_codec_bitset_u32(body, sky_mask);       // sky light mask
-    write_codec_bitset_u32(body, 0);              // block light mask
+    write_codec_bitset_u32(body, blk_mask);       // block light mask
     write_codec_bitset_u32(body, empty_sky_mask); // empty sky mask
-    write_codec_bitset_u32(body, all_bits);       // empty block mask
+    write_codec_bitset_u32(body, empty_blk_mask); // empty block mask
 
     // 25 sky light arrays (24 sections + 1 above-world full sky)
     codec::write_i32(body, 25);
@@ -677,7 +756,24 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
     codec::write_i32(body, 2048);
     for _ in 2048 { body.push(0xFF); }
 
-    codec::write_i32(body, 0); // block light arrays count
+    // Block light arrays for sections with non-zero emitters
+    codec::write_i32(body, blk_sec_count);
+    for s in chunk::SECTIONS {
+        if (blk_mask & ((1 as u32) << ((s + 1) as u32))) == 0 { continue; }
+        let base_y = chunk::MIN_Y + s * 16;
+        codec::write_i32(body, 2048);
+        for dy in 16 {
+            for dz in 16 {
+                var dx: i32 = 0;
+                while dx < 16 {
+                    let lo = c.block_light[chunk::block_index(dx, base_y + dy as i32, dz as i32)] & 0x0F;
+                    let hi = c.block_light[chunk::block_index(dx + 1, base_y + dy as i32, dz as i32)] & 0x0F;
+                    body.push(lo | (hi << 4));
+                    dx += 2;
+                }
+            }
+        }
+    }
 
     codec::frame_java_packet(out, CB_PLAY_CHUNK_DATA, body);
 }
