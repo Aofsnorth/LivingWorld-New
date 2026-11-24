@@ -69,6 +69,8 @@ fn test_nbt_and_blockconv() {
         blocks::AIR, blocks::STONE, blocks::GRASS_BLOCK, blocks::DIRT,
         blocks::BEDROCK, blocks::TORCH, blocks::DIAMOND_ORE, blocks::DEEPSLATE,
     ];
+    assert(blockconv::canonical_to_bedrock(blocks::AIR) == 17025);
+    assert(blockconv::canonical_to_bedrock(blocks::STONE) == 3317);
     for b in sample_blocks {
         assert(blockconv::java_to_canonical(blockconv::canonical_to_java(b)) == b);
         assert(blockconv::bedrock_to_canonical(blockconv::canonical_to_bedrock(b)) == b);
@@ -358,6 +360,16 @@ fn test_bedrock_raknet_and_subchunk_packets() {
     var olc: u8[>..] = [];
     bedrock_packets::encode_level_chunk_column(olc, ow.chunks[oc]);
     assert(olc.len > 500 && olc[0] == bedrock_packets::RAK_GAME_BATCH);
+    // Verify LevelChunk wire header: batch(0xFE) + len + id(0x3A) + cx(0) + cz(0) + dim(0) + subchunk_cnt + SubChunkLimit(0) + CacheEnabled(0) + BlobHashes(0)
+    let _, boff_lc, _, _, ok_lc = bedrock_packets::unwrap_game_batch_at(olc, 2);
+    assert(ok_lc);
+    let lcx, n_cx, ok_cx = codec::read_zigzag32(olc, boff_lc);
+    let lcz, n_cz, ok_cz = codec::read_zigzag32(olc, boff_lc + n_cx);
+    let ldim, n_dim, ok_dim = codec::read_zigzag32(olc, boff_lc + n_cx + n_cz);
+    let _, n_sc, ok_sc = codec::read_i32(olc, boff_lc + n_cx + n_cz + n_dim);
+    let h_tail = boff_lc + n_cx + n_cz + n_dim + n_sc;
+    assert(ok_cx && ok_cz && ok_dim && ok_sc && lcx == 0 && lcz == 0 && ldim == 0);
+    assert(olc[h_tail] == 0 && olc[h_tail + 1] == 0 && olc[h_tail + 2] == 0);
 }
 
 fn test_bedrock_udp_raknet_ping() {

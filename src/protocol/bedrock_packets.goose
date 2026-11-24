@@ -641,11 +641,21 @@ fn encode_level_chunk_column(out: u8[>..]&, c: chunk::Chunk&) {
     codec::write_zigzag32(body, c.cz);
     codec::write_zigzag32(body, 0); // dimension Overworld
     codec::write_u32(body, num_secs as u32);
+    body.push(0); // SubChunkLimit (Optional[int32] = absent)
     body.push(0); // cache_enabled = false
+    codec::write_u32(body, 0); // BlobHashes count = 0
 
     var payload: u8[>..] = [];
     for s in num_secs {
         encode_subchunk_v8(payload, c, s);
+    }
+    // 24 Overworld biome paletted storages (-64..319):
+    // First section: bits=0, network=1 -> 0x01 + zigzag32(1) for Plains
+    payload.push(0x01);
+    codec::write_zigzag32(payload, 1);
+    // Remaining 23 sections: "same as previous" (0x7F << 1 | 1 = 0xFF)
+    for _ in 23 {
+        payload.push(0xFF);
     }
     payload.push(0); // border blocks count = 0
     codec::write_u32(body, payload.len as u32);

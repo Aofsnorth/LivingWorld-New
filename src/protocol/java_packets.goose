@@ -458,6 +458,7 @@ fn encode_entity_teleport(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64,
     binary::write_f64be(body, 0.0);
     binary::write_f32be(body, yaw);
     binary::write_f32be(body, pitch);
+    binary::write_i32be(body, 0); // relative flags
     body.push(if on_ground { 1 } else { 0 });
     codec::frame_java_packet(out, CB_PLAY_ENTITY_TELEPORT, body);
 }

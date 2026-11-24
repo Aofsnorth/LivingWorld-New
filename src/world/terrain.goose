@@ -91,47 +91,63 @@ fn value_noise_3d(seed: i64, x: f64, y: f64, z: f64) -> f64 {
     return y0 + (y1 - y0) * fz;
 }
 
-// Multi-noise 26.3 biome classifier from Continentalness, Temperature, Humidity, and Erosion.
-fn sample_biome(seed: i64, wx: i32, wz: i32) -> u8 {
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    return a + (b - a) * t;
+}
+
+fn clamp01(t: f64) -> f64 {
+    if t < 0.0 { return 0.0; }
+    if t > 1.0 { return 1.0; }
+    return t;
+}
+
+// Multi-noise 26.3 biome classifier + continuous height from Continentalness, Temperature, Humidity, and Erosion.
+fn sample_biome_and_height(seed: i64, wx: i32, wz: i32) -> u8, i32 {
     let x = wx as f64;
     let z = wz as f64;
-    let cont = value_noise_2d(seed + 1111, x * 0.0025, z * 0.0025);
+    let cont = value_noise_2d(seed + 1111, x * 0.0025, z * 0.0025) * 0.75 + value_noise_2d(seed + 1117, x * 0.007, z * 0.007) * 0.25;
     let temp = value_noise_2d(seed + 2222, x * 0.002, z * 0.002);
     let hum = value_noise_2d(seed + 3333, x * 0.002, z * 0.002);
     let eros = value_noise_2d(seed + 4444, x * 0.004, z * 0.004);
 
-    if cont < 0.28 { return BIOME_OCEAN; }
-    if cont < 0.33 { return BIOME_BEACH; }
-    if cont > 0.78 && eros < 0.38 { return BIOME_JAGGED_PEAKS; }
-    if temp < 0.25 { return BIOME_SNOWY_PLAINS; }
-    if temp < 0.42 { return BIOME_TAIGA; }
-    if temp > 0.72 && hum < 0.45 { return BIOME_DESERT; }
-    if hum > 0.56 { return BIOME_FOREST; }
-    return BIOME_PLAINS;
-}
+    let n1 = (value_noise_2d(seed, x * 0.008, z * 0.008) - 0.5) * 18.0;
+    let n2 = (value_noise_2d(seed + 1013, x * 0.025, z * 0.025) - 0.5) * 8.0;
+    let n3 = (value_noise_2d(seed + 2027, x * 0.075, z * 0.075) - 0.5) * 3.0;
+    let detail = n1 * 0.55 + n2 * 0.75 + n3;
 
-fn fbm_height(seed: i64, wx: i32, wz: i32, biome: u8) -> i32 {
-    let x = wx as f64;
-    let z = wz as f64;
-    let n1 = value_noise_2d(seed, x * 0.008, z * 0.008) * 24.0;
-    let n2 = value_noise_2d(seed + 1013, x * 0.025, z * 0.025) * 9.0;
-    let n3 = value_noise_2d(seed + 2027, x * 0.075, z * 0.075) * 3.0;
-    var base = 64.0 + n1 * 0.65 + n2 * 0.8 + n3;
-    if biome == BIOME_OCEAN {
-        base = 38.0 + n2 * 1.4;
-    } else if biome == BIOME_BEACH {
-        base = 62.0 + n3 * 0.7;
-    } else if biome == BIOME_FOREST || biome == BIOME_TAIGA {
-        base = 66.0 + n1 * 0.9 + n2 + n3;
-    } else if biome == BIOME_JAGGED_PEAKS {
-        base = 92.0 + n1 * 1.8 + n2 * 1.5;
-    } else if biome == BIOME_DESERT {
-        base = 65.0 + n1 * 0.45 + n2 * 0.55;
+    // Continuous height curve: ocean floor -> coastal shelf -> rolling plains/forest -> mountain ridges
+    let ocean_h = 42.0 + n2 * 1.1 + n3 * 0.6;
+    let land_h = 66.0 + detail;
+    let shore_t = smoothstep(clamp01((cont - 0.24) / 0.12));
+    var base = lerp(ocean_h, land_h, shore_t);
+
+    // Smooth mountain uplift where continentalness is high and erosion is low
+    let mtn_c = smoothstep(clamp01((cont - 0.62) / 0.20));
+    let mtn_e = smoothstep(clamp01((0.48 - eros) / 0.20));
+    let ridge = 1.0 - abs(2.0 * value_noise_2d(seed + 5555, x * 0.015, z * 0.015) - 1.0);
+    base += mtn_c * mtn_e * (24.0 + ridge * 28.0 + n1 * 0.6);
+
+    var h = base as i32;
+    if h < 4 { h = 4; }
+    if h > 240 { h = 240; }
+
+    var biome = BIOME_PLAINS;
+    if h < SEA_LEVEL - 1 {
+        biome = BIOME_OCEAN;
+    } else if h <= SEA_LEVEL + 1 && cont < 0.40 {
+        biome = BIOME_BEACH;
+    } else if h >= 96 {
+        biome = BIOME_JAGGED_PEAKS;
+    } else if temp < 0.25 {
+        biome = BIOME_SNOWY_PLAINS;
+    } else if temp < 0.42 {
+        biome = BIOME_TAIGA;
+    } else if temp > 0.72 && hum < 0.45 {
+        biome = BIOME_DESERT;
+    } else if hum > 0.56 {
+        biome = BIOME_FOREST;
     }
-    let h = base as i32;
-    if h < 4 { return 4; }
-    if h > 240 { return 240; }
-    return h;
+    return biome, h;
 }
 
 fn is_cave_air(seed: i64, wx: i32, y: i32, wz: i32, surface_h: i32) -> bool {
@@ -168,9 +184,8 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             let z = lz as i32;
             let wx = cx * 16 + x;
             let wz = cz * 16 + z;
-            let biome = sample_biome(seed, wx, wz);
+            let biome, h = sample_biome_and_height(seed, wx, wz);
             c.biomes[lz * 16 + lx] = biome;
-            let h = fbm_height(seed, wx, wz, biome);
 
             var y = chunk::MIN_Y;
             while y <= h {
