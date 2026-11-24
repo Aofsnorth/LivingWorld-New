@@ -13,6 +13,7 @@ import core.config;
 import core.logging;
 import gameplay.blocks;
 import gameplay.item;
+import gameplay.crafting;
 import gameplay.combat;
 import gameplay.experience;
 import gameplay.loot;
@@ -38,15 +39,20 @@ enum ConnState {
 }
 
 struct JavaConn {
-    fd:               i64        = -1,
-    state:            ConnState  = ConnState.Handshake,
-    protocol_version: i32        = 0,
-    username:         u8[..32]   = "",
-    player_idx:       i64        = -1,
-    last_cx:          i32        = 0,
-    last_cz:          i32        = 0,
-    keep_alive_tick:  i64        = 0,
-    rx_buf:           u8[..8192] = [],
+    fd:               i64                = -1,
+    state:            ConnState          = ConnState.Handshake,
+    protocol_version: i32                = 0,
+    username:         u8[..32]           = "",
+    player_idx:       i64                = -1,
+    last_cx:          i32                = 0,
+    last_cz:          i32                = 0,
+    keep_alive_tick:  i64                = 0,
+    open_window_id:   i32                = 0,
+    open_window_type: i32                = 0,
+    state_id:         i32                = 1,
+    cursor:           item::ItemStack    = item::ItemStack {},
+    craft_grid:       item::ItemStack[9] = [item::ItemStack {}; 9],
+    rx_buf:           u8[..8192]         = [],
 }
 
 root struct Server {
@@ -560,6 +566,24 @@ fn handle_packet(
                     var ack: u8[>..] = [];
                     java_packets::encode_block_changed_ack(ack, seq);
                     send_all_bytes(c.fd, ack);
+                    let target_blk = world::get_block(w, bx, by, bz);
+                    if target_blk == blocks::CRAFTING_TABLE {
+                        c.open_window_id = 1;
+                        c.open_window_type = 12; // Crafting 3x3
+                        for i in 9 { c.craft_grid[i] = item::empty_stack(); }
+                        var open_pkt: u8[>..] = [];
+                        java_packets::encode_open_screen(open_pkt, 1, 12, "Crafting");
+                        send_all_bytes(c.fd, open_pkt);
+                        return;
+                    }
+                    if target_blk == blocks::CHEST {
+                        c.open_window_id = 1;
+                        c.open_window_type = 2; // Generic 9x3 chest
+                        var open_pkt: u8[>..] = [];
+                        java_packets::encode_open_screen(open_pkt, 1, 2, "Chest");
+                        send_all_bytes(c.fd, open_pkt);
+                        return;
+                    }
                     var px = bx;
                     var py = by;
                     var pz = bz;
@@ -581,6 +605,87 @@ fn handle_packet(
                                 pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
                             }
                             sync_hotbar(c.fd, pmgr.players[c.player_idx]);
+                        }
+                    }
+                }
+            } else if pid == java_packets::SB_PLAY_CONTAINER_CLOSE {
+                // Return any held cursor or crafting grid items back to player inventory
+                if !item::is_empty(c.cursor) {
+                    let _ = player::give_item(pmgr.players[c.player_idx], c.cursor);
+                    c.cursor = item::empty_stack();
+                }
+                for i in 9 {
+                    if !item::is_empty(c.craft_grid[i]) {
+                        let _ = player::give_item(pmgr.players[c.player_idx], c.craft_grid[i]);
+                        c.craft_grid[i] = item::empty_stack();
+                    }
+                }
+                c.open_window_id = 0;
+                c.open_window_type = 0;
+                sync_hotbar(c.fd, pmgr.players[c.player_idx]);
+            } else if pid == java_packets::SB_PLAY_CONTAINER_CLICK {
+                let win_id, _, slot, _, _, ok = java_packets::decode_container_click(payload);
+                if ok && slot >= 0 {
+                    c.state_id++;
+                    let is_table = win_id == 1 && c.open_window_id == 1 && c.open_window_type == 12;
+                    let is_player_win = win_id == 0;
+                    if is_player_win || is_table {
+                        let grid_w:   i32 = if is_table { 3 } else { 2 };
+                        let grid_h:   i32 = if is_table { 3 } else { 2 };
+                        let grid_cnt: i16 = if is_table { 9 } else { 4 };
+                        if slot == 0 {
+                            // Crafting output slot: craft once if cursor empty or stackable
+                            let crafted, crafted_ok = crafting::craft_once(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+                            if crafted_ok {
+                                if item::is_empty(c.cursor) {
+                                    c.cursor = crafted;
+                                } else {
+                                    let _ = player::give_item(pmgr.players[c.player_idx], crafted);
+                                }
+                                let next_out = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+                                var spkt: u8[>..] = [];
+                                java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 0, next_out.item_id, next_out.count);
+                                java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                                for gi in grid_cnt {
+                                    let st = c.craft_grid[gi as i64];
+                                    java_packets::encode_set_container_slot(spkt, win_id, c.state_id, gi + 1, st.item_id, st.count);
+                                }
+                                send_all_bytes(c.fd, spkt);
+                            }
+                        } else if slot >= 1 && slot <= grid_cnt {
+                            // Swap cursor with crafting grid slot & update output preview
+                            let gidx = (slot - 1) as i64;
+                            let tmp = c.craft_grid[gidx];
+                            c.craft_grid[gidx] = c.cursor;
+                            c.cursor = tmp;
+                            let preview = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
+                            var spkt: u8[>..] = [];
+                            java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, c.craft_grid[gidx].item_id, c.craft_grid[gidx].count);
+                            java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 0, preview.item_id, preview.count);
+                            java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                            send_all_bytes(c.fd, spkt);
+                        } else {
+                            // Map container slot index to player.inventory[0..40]
+                            var inv_idx: i64 = -1;
+                            if is_player_win {
+                                if slot >= 36 && slot <= 44 { inv_idx = slot - 36; }
+                                else if slot >= 9 && slot <= 35 { inv_idx = slot; }
+                                else if slot >= 5 && slot <= 8 { inv_idx = 36 + (slot - 5); }
+                                else if slot == 45 { inv_idx = 40; }
+                            } else {
+                                if slot >= 37 && slot <= 45 { inv_idx = slot - 37; }
+                                else if slot >= 10 && slot <= 36 { inv_idx = slot - 1; }
+                            }
+                            if inv_idx >= 0 && inv_idx < 41 {
+                                let tmp = pmgr.players[c.player_idx].inventory[inv_idx];
+                                pmgr.players[c.player_idx].inventory[inv_idx] = c.cursor;
+                                c.cursor = tmp;
+                                let cur_st = pmgr.players[c.player_idx].inventory[inv_idx];
+                                var spkt: u8[>..] = [];
+                                java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, cur_st.item_id, cur_st.count);
+                                java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                                send_all_bytes(c.fd, spkt);
+                            }
                         }
                     }
                 }

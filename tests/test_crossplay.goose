@@ -145,6 +145,20 @@ fn test_java_play_packets_and_chunk_wire() {
     var rsp_pkt: u8[>..] = [];
     java_packets::encode_respawn(rsp_pkt, 12345, 0, 0);
     assert(rsp_pkt.len > 20);
+
+    // OpenScreen + ContainerClick wire codecs
+    var open_pkt: u8[>..] = [];
+    java_packets::encode_open_screen(open_pkt, 1, 12, "Crafting");
+    assert(open_pkt.len > 12);
+
+    var cc_raw: u8[>..] = [];
+    codec::write_i32(cc_raw, 1); // window_id
+    codec::write_i32(cc_raw, 2); // state_id
+    binary::write_i16be(cc_raw, 0); // output slot
+    cc_raw.push(0); // left click
+    codec::write_i32(cc_raw, 0); // mode pickup
+    let wid, sid, cslot, cbtn, cmode, cok = java_packets::decode_container_click(cc_raw);
+    assert(cok && wid == 1 && sid == 2 && cslot == 0 && cbtn == 0 && cmode == 0);
 }
 
 fn test_java_tcp_slp_and_login() {

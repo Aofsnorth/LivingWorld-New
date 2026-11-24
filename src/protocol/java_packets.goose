@@ -57,6 +57,7 @@ const CB_PLAY_SPAWN_ENTITY:      i32 = 1;
 const CB_PLAY_ENTITY_ANIM:       i32 = 2;
 const CB_PLAY_BLOCK_CHANGED_ACK: i32 = 4;
 const CB_PLAY_BLOCK_UPDATE:      i32 = 8;
+const CB_PLAY_SET_CONTENT:       i32 = 18;
 const CB_PLAY_SET_SLOT:          i32 = 20;
 const CB_PLAY_DAMAGE_EVENT:      i32 = 25;
 const CB_PLAY_GAME_EVENT:        i32 = 39;
@@ -64,6 +65,7 @@ const CB_PLAY_HURT_ANIM:         i32 = 43;
 const CB_PLAY_KEEP_ALIVE:        i32 = 45;
 const CB_PLAY_CHUNK_DATA:        i32 = 46;
 const CB_PLAY_LOGIN:             i32 = 50;
+const CB_PLAY_OPEN_SCREEN:       i32 = 60;
 const CB_PLAY_PLAYER_ABILITIES:  i32 = 65;
 const CB_PLAY_PLAYER_INFO_REM:   i32 = 70;
 const CB_PLAY_PLAYER_INFO_ADD:   i32 = 71;
@@ -91,6 +93,7 @@ const SB_PLAY_CHAT_CMD_SIGNED:   i32 = 8;
 const SB_PLAY_CHAT_MSG:          i32 = 9;
 const SB_PLAY_CLIENT_CMD:        i32 = 12;
 const SB_PLAY_CONTAINER_CLICK:   i32 = 18;
+const SB_PLAY_CONTAINER_CLOSE:   i32 = 19;
 const SB_PLAY_INTERACT:          i32 = 26;
 const SB_PLAY_KEEP_ALIVE:        i32 = 28;
 const SB_PLAY_MOVE_POS:          i32 = 30;
@@ -792,6 +795,32 @@ fn encode_set_container_slot(out: u8[>..]&, window_id: i32, state_id: i32, slot:
         codec::write_i32(body, 0); // removed components
     }
     codec::frame_java_packet(out, CB_PLAY_SET_SLOT, body);
+}
+
+// Clientbound OpenScreen (Protocol 777 ID 60): window_id (VarInt), window_type (VarInt), title (Network NBT TAG_STRING)
+fn encode_open_screen(out: u8[>..]&, window_id: i32, window_type: i32, title: const u8[:]) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, window_id);
+    codec::write_i32(body, window_type);
+    body.push(nbt::TAG_STRING);
+    binary::write_u16be(body, title.len as u16);
+    body.append(title);
+    codec::frame_java_packet(out, CB_PLAY_OPEN_SCREEN, body);
+}
+
+// Decode Serverbound ContainerClick header: window_id (VarInt), state_id (VarInt), slot (i16be), button (i8), mode (VarInt)
+fn decode_container_click(payload: const u8[:]) -> i32, i32, i16, i8, i32, bool {
+    let win_id, n1, ok1 = codec::read_i32(payload, 0);
+    if !ok1 { return 0, 0, 0, 0, 0, false; }
+    let state_id, n2, ok2 = codec::read_i32(payload, n1);
+    if !ok2 { return 0, 0, 0, 0, 0, false; }
+    let off = n1 + n2;
+    let slot, ok3 = binary::read_i16be(payload, off);
+    if !ok3 || off + 3 > payload.len { return 0, 0, 0, 0, 0, false; }
+    let button = payload[off + 2] as! i8;
+    let mode, _, ok4 = codec::read_i32(payload, off + 3);
+    if !ok4 { return 0, 0, 0, 0, 0, false; }
+    return win_id, state_id, slot, button, mode, true;
 }
 
 // Decode Serverbound SetCreativeModeSlot (slot: i16be, count: VarInt, [item_id: VarInt])

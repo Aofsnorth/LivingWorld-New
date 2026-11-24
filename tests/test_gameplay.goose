@@ -5,6 +5,7 @@ import std;
 import math;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.gameplay.crafting;
 import lw.gameplay.combat;
 import lw.gameplay.experience;
 import lw.gameplay.permission;
@@ -19,6 +20,7 @@ fn run_all() {
     test_rbac_permissions();
     test_loot_and_drops();
     test_anticheat();
+    test_crafting();
     print("[PASS] test_gameplay");
 }
 
@@ -141,4 +143,58 @@ fn test_anticheat() {
     assert(prof.violations == 1);
     assert(!anticheat::check_movement(2.5, 0.0, 0.0, true, false, prof));
     assert(prof.violations == 2);
+}
+
+fn test_crafting() {
+    // 2x2: Oak Log -> 4 Oak Planks (matches anywhere in grid)
+    let log_grid: u16[4] = [0, 0, 0, item::ITEM_OAK_LOG];
+    let planks = crafting::match_grid(log_grid, 2, 2);
+    assert(planks.item_id == item::ITEM_OAK_PLANKS && planks.count == 4);
+
+    // 2x2: 2 Planks -> 4 Sticks, Coal + Stick -> 4 Torches, 4 Planks -> Crafting Table
+    let stick_grid: u16[4] = [0, item::ITEM_OAK_PLANKS, 0, item::ITEM_OAK_PLANKS];
+    let sticks = crafting::match_grid(stick_grid, 2, 2);
+    assert(sticks.item_id == item::ITEM_STICK && sticks.count == 4);
+
+    let torch_grid: u16[4] = [item::ITEM_COAL, 0, item::ITEM_STICK, 0];
+    let torches = crafting::match_grid(torch_grid, 2, 2);
+    assert(torches.item_id == item::ITEM_TORCH && torches.count == 4);
+
+    let table_grid: u16[4] = [item::ITEM_OAK_PLANKS, item::ITEM_OAK_PLANKS, item::ITEM_OAK_PLANKS, item::ITEM_OAK_PLANKS];
+    let table = crafting::match_grid(table_grid, 2, 2);
+    assert(table.item_id == item::ITEM_CRAFTING_TABLE && table.count == 1);
+
+    // 3x3: Diamond Pickaxe, Iron Sword, Chest, Diamond Chestplate, Bread
+    let d = item::ITEM_DIAMOND;
+    let s = item::ITEM_STICK;
+    let pick_grid: u16[9] = [d, d, d, 0, s, 0, 0, s, 0];
+    let pick = crafting::match_grid(pick_grid, 3, 3);
+    assert(pick.item_id == item::ITEM_DIAMOND_PICKAXE && pick.count == 1);
+
+    let p = item::ITEM_OAK_PLANKS;
+    let chest_grid: u16[9] = [p, p, p, p, 0, p, p, p, p];
+    let chest = crafting::match_grid(chest_grid, 3, 3);
+    assert(chest.item_id == item::ITEM_CHEST && chest.count == 1);
+
+    let cp_grid: u16[9] = [d, 0, d, d, d, d, d, d, d];
+    let cp = crafting::match_grid(cp_grid, 3, 3);
+    assert(cp.item_id == item::ITEM_DIAMOND_CHESTPLATE && cp.count == 1);
+
+    let w = item::ITEM_WHEAT;
+    let bread_grid: u16[9] = [0, 0, 0, w, w, w, 0, 0, 0];
+    let bread = crafting::match_grid(bread_grid, 3, 3);
+    assert(bread.item_id == item::ITEM_BREAD && bread.count == 1);
+
+    // Live ingredient consumption via craft_once
+    var stacks: item::ItemStack[4] = [
+        item::ItemStack { item_id: item::ITEM_COAL, count: 2 },
+        item::empty_stack(),
+        item::ItemStack { item_id: item::ITEM_STICK, count: 1 },
+        item::empty_stack(),
+    ];
+    let out1, ok1 = crafting::craft_once(stacks, 2, 2);
+    assert(ok1 && out1.item_id == item::ITEM_TORCH && out1.count == 4);
+    assert(stacks[0].count == 1 && item::is_empty(stacks[2]));
+    let _, ok2 = crafting::craft_once(stacks, 2, 2);
+    assert(!ok2);
 }
