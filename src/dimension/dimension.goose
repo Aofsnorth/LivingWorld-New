@@ -6,6 +6,10 @@ import math;
 import gameplay.blocks;
 import world.chunk;
 import world.terrain;
+import world.world;
+
+const BIOME_NETHER_WASTES: u8 = 35;
+const BIOME_THE_END:       u8 = 58;
 
 enum DimensionKind {
     Overworld,
@@ -32,6 +36,70 @@ fn spec(k: DimensionKind) -> DimensionSpec {
     };
 }
 
+fn dimension_id(k: DimensionKind) -> i32 {
+    return match k {
+        Overworld => 0,
+        Nether => -1,
+        End => 1,
+    };
+}
+
+// Scales horizontal (x, z) coordinates across dimensions (8x Overworld <-> Nether).
+fn scale_coords(from: DimensionKind, to: DimensionKind, x: f64, z: f64) -> f64, f64 {
+    let f_scale = spec(from).coordinate_scale;
+    let t_scale = spec(to).coordinate_scale;
+    if f_scale == t_scale { return x, z; }
+    let ratio = f_scale / t_scale;
+    return x * ratio, z * ratio;
+}
+
+fn check_portal_axis_x(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    for dx in 2 {
+        for dy in 3 {
+            if world::get_block(w, x + (dx as i32), y + (dy as i32), z) != blocks::AIR {
+                return false;
+            }
+        }
+    }
+    for dx in 2 {
+        if world::get_block(w, x + (dx as i32), y - 1, z) != blocks::OBSIDIAN { return false; }
+        if world::get_block(w, x + (dx as i32), y + 3, z) != blocks::OBSIDIAN { return false; }
+    }
+    for dy in 3 {
+        if world::get_block(w, x - 1, y + (dy as i32), z) != blocks::OBSIDIAN { return false; }
+        if world::get_block(w, x + 2, y + (dy as i32), z) != blocks::OBSIDIAN { return false; }
+    }
+    return true;
+}
+
+fn check_portal_axis_z(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    for dz in 2 {
+        for dy in 3 {
+            if world::get_block(w, x, y + (dy as i32), z + (dz as i32)) != blocks::AIR {
+                return false;
+            }
+        }
+    }
+    for dz in 2 {
+        if world::get_block(w, x, y - 1, z + (dz as i32)) != blocks::OBSIDIAN { return false; }
+        if world::get_block(w, x, y + 3, z + (dz as i32)) != blocks::OBSIDIAN { return false; }
+    }
+    for dy in 3 {
+        if world::get_block(w, x, y + (dy as i32), z - 1) != blocks::OBSIDIAN { return false; }
+        if world::get_block(w, x, y + (dy as i32), z + 2) != blocks::OBSIDIAN { return false; }
+    }
+    return true;
+}
+
+// Validates whether (x, y, z) is the bottom-left interior air block of a 4x5 Obsidian Nether portal frame.
+fn is_valid_nether_portal(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return check_portal_axis_x(w, x, y, z) || check_portal_axis_z(w, x, y, z);
+}
+
+fn end_spawn_platform() -> f64, f64, f64 {
+    return 100.5, 49.0, 0.5;
+}
+
 // Nether generator: bedrock floor (0..4), lava ocean (<=31), 3D cavern density, bedrock ceiling (123..127).
 fn generate_nether(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     c.cx = cx;
@@ -42,6 +110,7 @@ fn generate_nether(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             let z = lz as i32;
             let wx = cx * 16 + x;
             let wz = cz * 16 + z;
+            c.biomes[lz * 16 + lx] = BIOME_NETHER_WASTES;
             let floor_h = 28 + (terrain::value_noise_2d(seed + 11, wx * 0.04, wz * 0.04) * 24.0) as i32;
             let ceil_h = 92 + (terrain::value_noise_2d(seed + 29, wx * 0.04, wz * 0.04) * 24.0) as i32;
 
@@ -83,6 +152,7 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             let z = lz as i32;
             let wx = cx * 16 + x;
             let wz = cz * 16 + z;
+            c.biomes[lz * 16 + lx] = BIOME_THE_END;
             let dist = sqrt((wx * wx + wz * wz) as f64);
 
             if dist <= 64.0 {

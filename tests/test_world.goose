@@ -53,16 +53,45 @@ fn test_terrain_and_chunk() {
 fn test_nether_and_end_dimensions() {
     let nspec = dimension::spec(dimension::DimensionKind.Nether);
     assert(nspec.id == "minecraft:the_nether" && nspec.coordinate_scale == 8.0);
+    assert(dimension::dimension_id(dimension::DimensionKind.Overworld) == 0);
+    assert(dimension::dimension_id(dimension::DimensionKind.Nether) == -1);
+    assert(dimension::dimension_id(dimension::DimensionKind.End) == 1);
+
+    // Coordinate scaling: Overworld <-> Nether (8x)
+    let nx, nz = dimension::scale_coords(dimension::DimensionKind.Overworld, dimension::DimensionKind.Nether, 800.0, -160.0);
+    assert(nx == 100.0 && nz == -20.0);
+    let ox, oz = dimension::scale_coords(dimension::DimensionKind.Nether, dimension::DimensionKind.Overworld, 100.0, -20.0);
+    assert(ox == 800.0 && oz == -160.0);
+
     var nc = chunk::Chunk {};
     dimension::generate_nether(nc, 42, 0, 0);
     assert(chunk::get_block(nc, 0, 0, 0) == blocks::BEDROCK);
     assert(chunk::get_block(nc, 0, 127, 0) == blocks::BEDROCK);
+    assert(chunk::get_biome(nc, 4, 4) == dimension::BIOME_NETHER_WASTES);
 
     let espec = dimension::spec(dimension::DimensionKind.End);
     assert(espec.id == "minecraft:the_end" && espec.height == 256);
     var ec = chunk::Chunk {};
     dimension::generate_end(ec, 42, 0, 0);
     assert(chunk::non_air_count(ec) > 500);
+    assert(chunk::get_biome(ec, 4, 4) == dimension::BIOME_THE_END);
+
+    // 4x5 Obsidian Nether Portal frame validation (corners optional)
+    var pw = world::World {};
+    world::init(pw, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
+    // Build X-axis portal with interior at x=2..3, y=-59..-57, z=2
+    world::set_block(pw, 2, -60, 2, blocks::OBSIDIAN);
+    world::set_block(pw, 3, -60, 2, blocks::OBSIDIAN);
+    world::set_block(pw, 2, -56, 2, blocks::OBSIDIAN);
+    world::set_block(pw, 3, -56, 2, blocks::OBSIDIAN);
+    for dy in 3 {
+        world::set_block(pw, 1, -59 + (dy as i32), 2, blocks::OBSIDIAN);
+        world::set_block(pw, 4, -59 + (dy as i32), 2, blocks::OBSIDIAN);
+    }
+    assert(dimension::is_valid_nether_portal(pw, 2, -59, 2));
+    // Breaking one pillar block invalidates the frame
+    world::set_block(pw, 4, -58, 2, blocks::AIR);
+    assert(!dimension::is_valid_nether_portal(pw, 2, -59, 2));
 }
 
 fn test_lighting_bfs() {
