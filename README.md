@@ -55,19 +55,21 @@ LivingWorld uses a unified `LWVersion` capability matrix (`--version` / `/lwvers
 ## ✨ Feature Matrix
 
 ### 🔌 Networking, Protocols & Cross-Play
-- **Java Edition (`775`–`777`)**: Full Handshake, Server List Ping (SLP) + Ping/Pong, Login (`login_finished` with 26.3 `sessionId`), Configuration (32 vanilla 26.3 registries + 15 tag sections + `SelectKnownPacks`), and Play (`Login`, `LevelChunkWithLight` with indirect 4–8 bit palettes, `SetTime` WorldClock, `SetDefaultSpawnPosition` RespawnData, `PlayerPosition`, `BlockUpdate`, `SystemChat`, `KeepAlive`, `PlayerInfoUpdate`, `SpawnEntity`).
-- **Bedrock Edition (`1001` / `2193`)**: Native UDP RakNet listener (`UnconnectedPing`/`Pong`, `OpenConnectionRequest`/`Reply` 1 & 2, framed datagrams, ACK/NACK, `RequestNetworkSettings`, `Login`, `PlayStatus`, `ResourcePacksInfo`, `StartGame`, `LevelChunk`, `MovePlayer`, `Text`).
-- **Real-Time Cross-Edition Sync**: Bidirectional block state conversion (`Canonical ↔ Java Global State ↔ Bedrock Runtime ID`), live chat & join/leave relay, player position/spawn sync, and block update broadcasting.
+- **Java Edition (`775`–`777`)**: Full Handshake, Server List Ping (SLP) + Ping/Pong, Login (`login_finished` with 26.3 `sessionId`), Configuration (32 vanilla 26.3 registries + 15 tag sections + `SelectKnownPacks`), and Play (`Login`, `LevelChunkWithLight` with indirect 4–8 bit palettes, per-column 26.3 biome palettes & block light, `SetTime` WorldClock, `SetDefaultSpawnPosition` RespawnData, `PlayerPosition`, `BlockUpdate`, `OpenScreen`, `ContainerSetContent`, `ContainerSetData`, `ContainerSetSlot`, `SystemChat`, `KeepAlive`, `PlayerInfoUpdate`, `SpawnEntity`, `Respawn`).
+- **Bedrock Edition (`1001` / `2193`)**: Native UDP RakNet listener (`UnconnectedPing`/`Pong`, `OpenConnectionRequest`/`Reply` 1 & 2, framed datagrams, ACK/NACK, `RequestNetworkSettings`, `Login`, `PlayStatus`, `ResourcePacksInfo`, `StartGame`, multi-section `LevelChunk`, `MovePlayer`, `UpdateAttributes`, weather `LevelEvent`, `InventoryTransaction` break/place/attack, `Text`).
+- **Real-Time Cross-Edition Sync**: Bidirectional block state conversion (`Canonical ↔ Java Global State ↔ Bedrock Runtime ID`), live chat & join/leave relay, player position/spawn sync, cross-edition block update & redstone/TNT broadcast, and live mob/drop sync.
 - **Online-Mode Crypto & Skin Bridge**: Native C99 AES-128-CFB8 stream cipher, SHA-1 Mojang server hash, and RSA-OAEP/PKCS#1 v1.5 primitives (`native/lw_crypto.c`), plus cross-edition RGBA skin normalization (`64×32` / `64×64` / `128×128` / `256×256` → `64×64` with UV alpha sanitization & SHA-256 caching).
 
 ### 🌍 World Simulation & Generation
-- **Flat 24-Section Chunks (`16×16×384`, `Y = -64..319`)**: Zero-heap inline block, sky-light, block-light, and heightmap arrays.
-- **Deterministic Terrain Generators**: Multi-noise Overworld (biomes, caves, aquifers, ore distribution, sparse oak trees) and Superflat, plus Nether & End dimension definitions (`src/dimension/`).
-- **Lighting, Weather & World Ticks**: Column skylight pass + BFS blocklight propagation, vanilla Clear/Rain/Thunder state machine, scheduled gravity ticks (sand/gravel), random ticks (grass spread, crops, leaves), and basic redstone signal propagation.
-- **Persistence & World Conversion**: Atomic `level.json` metadata, CRC-32 verified RLE binary region files (`LWR2`), per-player state persistence, and Anvil `.mca` region reader/converter (`src/worldconvert/`).
+- **Flat 24-Section Chunks (`16×16×384`, `Y = -64..319`)**: Zero-heap inline block, biome, sky-light, block-light, and heightmap arrays.
+- **Deterministic Terrain & Dimensions**: Multi-noise Overworld (8 biomes, caves, aquifers, ore distribution, oak trees, desert cacti, frozen ice) and Superflat, plus Nether & End procedural generators, 8× coordinate scaling, and 4×5 Obsidian Nether portal frame validation (`src/dimension/`).
+- **Lighting, Weather, Redstone & World Ticks**: Column skylight pass + BFS blocklight propagation, vanilla Clear/Rain/Thunder state machine, scheduled gravity ticks (sand/gravel), support-block break cascades, random ticks (grass spread, crops, leaves, ice melt), and live redstone lamp propagation + TNT detonation across editions.
+- **Persistence & World Conversion**: Atomic `level.json` metadata, CRC-32 verified RLE binary region files (`LWR2`), CRC-32 verified container storage (`LWC1` for chests & furnaces), per-player state persistence, and Anvil `.mca` region reader/converter (`src/worldconvert/`).
 
-### ⚔️ Survival, Combat, Entities & AI
-- **Vanilla Combat & Survival**: Armor + toughness damage reduction, Resistance effect, `1.5×` critical hits, sprint knockback, 10-tick invulnerability frames, fall damage, vanilla 1.20+ XP curves & orb splitting, hunger/saturation/exhaustion loop, and Fortune/Silk Touch loot tables.
+### ⚔️ Survival, Combat, Containers, Enchanting & AI
+- **Vanilla Combat & Survival**: Armor + toughness damage reduction, Resistance/Regeneration/Poison status effect ticks, `1.5×` critical hits, sprint knockback, 10-tick invulnerability frames, fall damage, food eating & hunger/saturation/exhaustion loop, vanilla 1.20+ XP curves & orb splitting, and Fortune/Silk Touch loot tables.
+- **Crafting, Containers & Smelting**: Authoritative `2×2` and `3×3` crafting engine (`src/gameplay/crafting.goose`), interactive Crafting Table / Chest / Furnace screens, 27-slot persistent chests, and 200-tick smelting furnaces with `ContainerSetData` progress sync & lit block state transitions (`src/gameplay/container.goose`).
+- **Enchanting Engine**: Edition-agnostic Sharpness, Efficiency, Protection, Feather Falling, Unbreaking, Knockback, Fortune, and Silk Touch formulas + 0–15 bookshelf enchanting table level-cost rolling (`src/gameplay/enchant.goose`).
 - **Optimized Mob AI**: 18 vanilla passive and hostile mob species, **Binary Min-Heap A\* Pathfinding** (`O(N log N)`) with terrain malus weights, **Spatial Hash Grid** entity collision pushing (`O(N)`), and natural mob spawning rules.
 - **Item Drops & Mining**: Authoritative tool harvest tiers, hardness/crack stage tracking, drop merging, pickup radius, and 6000-tick despawn.
 
@@ -157,7 +159,7 @@ LivingWorld-New/
 ├── src/
 │   ├── lw.goose / lw.build     # Package root aggregator & native C link manifest
 │   ├── core/                   # version, config, logging, net, auth, access
-│   ├── gameplay/               # blocks, item, combat, experience, permission, loot, drops, anticheat, command
+│   ├── gameplay/               # blocks, item, crafting, container, enchant, combat, experience, permission, loot, drops, anticheat, command
 │   ├── world/                  # chunk, terrain, light, weather, hunger, persistence, mobspawn, randomticks, redstone, crack, world
 │   ├── entity/                 # player, player_persistence, mob, pathfind, spatial, combat_sim
 │   ├── dimension/              # Overworld, Nether & End dimension definitions
@@ -249,7 +251,7 @@ goose run tools/worldstat.goose
 
 ### Built-In Server Commands
 
-`/help` · `/list` · `/lwversion` · `/time <set|add>` · `/weather <clear|rain|thunder>` · `/gamemode <mode> [player]` · `/xp <add|set>` · `/op <player>` · `/deop <player>` · `/perm` · `/tp` · `/say <msg>` · `/stop`
+`/help` · `/list` · `/lwversion` · `/time <set|add>` · `/weather <clear|rain|thunder>` · `/gamemode <mode> [player]` · `/give <player> <item> [count]` · `/effect <player> <effect|clear> [seconds] [amplifier]` · `/xp <add|set>` · `/op <player>` · `/deop <player>` · `/perm` · `/tp` · `/say <msg>` · `/stop`
 
 ---
 

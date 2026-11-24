@@ -85,19 +85,22 @@ LivingWorld-New/
 │   ├── lw.goose               # Package root entry & module aggregator
 │   ├── lw.build               # Package native C sidecar (links lw_net.c + ws2_32/pthread)
 │   ├── core/                  # Version registry, config loader, logging, net FFI
-│   ├── gameplay/              # Blocks, items, combat, XP, RBAC permissions, loot, drops, anticheat, commands
-│   ├── world/                 # Chunks, terrain gen, BFS light, weather, hunger, persistence, 20Hz tick loop
-│   ├── entity/                # Player state/inventory/effects, A* pathfinding, spatial grid, mobs & AI
-│   ├── protocol/              # VarInt, NBT, blockconv, Java 775-777 TCP, Bedrock 1001/2193 UDP/RakNet, skinbridge
+│   ├── gameplay/              # Blocks, items, crafting, containers/furnace (LWC1), enchanting, combat, XP, RBAC, loot, drops, anticheat, commands
+│   ├── world/                 # Chunks, terrain gen, BFS light, weather, hunger, randomticks, redstone/TNT, support cascade, LWR2 persistence, 20Hz loop
+│   ├── dimension/             # Overworld, Nether & End generators, 8x coordinate scaling, 4x5 Obsidian portal validator
+│   ├── worldconvert/          # Anvil .mca region reader/encoder
+│   ├── entity/                # Player state/inventory/status effects, A* pathfinding, spatial grid, mobs & AI, projectiles/explosions
+│   ├── protocol/              # VarInt, NBT, blockconv, Java 775-777 TCP, Bedrock 1001/2193 UDP/RakNet, crossplay bridge, skinbridge, resourcepack
 │   ├── plugin/                # Event-driven cancellable plugin hook bus
-│   └── server/                # Composition root, cross-edition wiring, console & lifecycle
+│   └── server/                # Composition root, cross-edition wiring, interactive TUI & lifecycle
 └── tests/
-    ├── run_tests.goose        # Master test runner (executes all suites)
-    ├── test_core.goose        # Version, config, VarInt, NBT, blockconv tests
-    ├── test_gameplay.goose    # Combat, XP, RBAC, loot, drops, anticheat, command tests
-    ├── test_world.goose       # Chunk, terrain, lighting, weather, hunger, persistence tests
-    ├── test_entity.goose      # Player, A* pathfinding, spatial grid, mob AI tests
-    └── test_crossplay.goose   # Java TCP SLP/handshake, Bedrock RakNet ping/pong, skinbridge tests
+    ├── run_tests.goose        # Master test runner (executes all 6 suites)
+    ├── test_core.goose        # Version, config, CRC-32, SHA-256, crypto, loopback sockets
+    ├── test_gameplay.goose    # Blocks, items, crafting, containers/LWC1, enchanting, combat, XP, RBAC, loot, drops, anticheat
+    ├── test_world.goose       # Chunk, terrain, Nether/End & portals, BFS light, weather, hunger, redstone/TNT, LWR2 & Anvil
+    ├── test_entity.goose      # Player lifecycle, status effects, A* pathfinding, spatial grid, mob AI
+    ├── test_crossplay.goose   # VarInt/NBT, blockconv, skinbridge, Java TCP, Bedrock UDP, cross-edition relay
+    └── test_server.goose      # End-to-end server boot, tick loop, commands (/give, /effect, ...), projectiles & explosions
 ```
 
 - **All tests MUST live under `tests/`** and be invoked via `goose run tests/run_tests.goose`.
