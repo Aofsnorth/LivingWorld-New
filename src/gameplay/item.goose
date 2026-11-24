@@ -17,6 +17,7 @@ const ITEM_GLASS:              u16 = 20;
 const ITEM_TORCH:              u16 = 50;
 const ITEM_CHEST:              u16 = 54;
 const ITEM_CRAFTING_TABLE:     u16 = 58;
+const ITEM_FURNACE:            u16 = 61;
 const ITEM_IRON_SHOVEL:        u16 = 256;
 const ITEM_IRON_PICKAXE:       u16 = 257;
 const ITEM_IRON_AXE:           u16 = 258;
@@ -92,6 +93,7 @@ fn props(id: u16) -> ItemProps {
         ITEM_TORCH => ItemProps { id: id, name: "minecraft:torch", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::TORCH },
         ITEM_CHEST => ItemProps { id: id, name: "minecraft:chest", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::CHEST },
         ITEM_CRAFTING_TABLE => ItemProps { id: id, name: "minecraft:crafting_table", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::CRAFTING_TABLE },
+        ITEM_FURNACE => ItemProps { id: id, name: "minecraft:furnace", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::FURNACE },
         ITEM_STICK => ItemProps { id: id, name: "minecraft:stick", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::AIR },
         ITEM_DIAMOND => ItemProps { id: id, name: "minecraft:diamond", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::AIR },
         ITEM_COAL => ItemProps { id: id, name: "minecraft:coal", max_stack: 64, tool_kind: blocks::ToolKind.None, tool_tier: 0, mine_speed: 1.0, attack_damage: 1.0, armor_points: 0.0, armor_toughness: 0.0, food_points: 0, food_saturation: 0.0, places_block: blocks::AIR },

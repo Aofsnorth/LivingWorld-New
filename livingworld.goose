@@ -8,6 +8,7 @@ import lw.core.logging;
 import lw.core.net;
 import lw.gameplay.permission;
 import lw.gameplay.drops;
+import lw.gameplay.container;
 import lw.world.world;
 import lw.entity.player;
 import lw.entity.mob;
@@ -68,11 +69,12 @@ fn main() {
     var players = player::Manager {};
     var mobs = mob::Store {};
     var drop_store = drops::Store {};
+    var containers = container::Store {};
     var perms = permission::Engine {};
     var plugins = plugin::Bus {};
     var java_srv = java_proto::Server {};
 
     server::init_server(rt, cfg, w, perms);
     rt.use_tui = !no_tui && max_ticks == 0;
-    let _ = server::run_loop(rt, w, players, mobs, drop_store, perms, java_srv, plugins, max_ticks);
+    let _ = server::run_loop(rt, w, players, mobs, drop_store, containers, perms, java_srv, plugins, max_ticks);
 }

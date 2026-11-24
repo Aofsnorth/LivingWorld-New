@@ -27,6 +27,8 @@ const BR_TORCH:          u32 = 50;
 const BR_CHEST:          u32 = 54;
 const BR_DIAMOND_ORE:    u32 = 56;
 const BR_CRAFTING_TABLE: u32 = 58;
+const BR_FURNACE:        u32 = 61;
+const BR_FURNACE_LIT:    u32 = 62;
 const BR_SNOW_BLOCK:     u32 = 80;
 const BR_CACTUS:         u32 = 81;
 const BR_SUGAR_CANE:     u32 = 83;
@@ -75,6 +77,8 @@ fn canonical_to_bedrock(canonical: u16) -> u32 {
         blocks::CHEST => BR_CHEST,
         blocks::DIAMOND_ORE => BR_DIAMOND_ORE,
         blocks::CRAFTING_TABLE => BR_CRAFTING_TABLE,
+        blocks::FURNACE => BR_FURNACE,
+        blocks::FURNACE_LIT => BR_FURNACE_LIT,
         blocks::SNOW_BLOCK => BR_SNOW_BLOCK,
         blocks::CACTUS => BR_CACTUS,
         blocks::SUGAR_CANE => BR_SUGAR_CANE,
@@ -117,6 +121,8 @@ fn bedrock_to_canonical(runtime_id: u32) -> u16 {
         BR_CHEST => blocks::CHEST,
         BR_DIAMOND_ORE => blocks::DIAMOND_ORE,
         BR_CRAFTING_TABLE => blocks::CRAFTING_TABLE,
+        BR_FURNACE => blocks::FURNACE,
+        BR_FURNACE_LIT => blocks::FURNACE_LIT,
         BR_SNOW_BLOCK => blocks::SNOW_BLOCK,
         BR_CACTUS => blocks::CACTUS,
         BR_SUGAR_CANE => blocks::SUGAR_CANE,

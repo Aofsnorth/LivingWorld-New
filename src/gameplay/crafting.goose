@@ -165,6 +165,11 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         if c[0] == pl && c[1] == pl && c[2] == pl && c[3] == pl && c[4] == item::ITEM_AIR && c[5] == pl && c[6] == pl && c[7] == pl && c[8] == pl {
             return item::ItemStack { item_id: item::ITEM_CHEST, count: 1 };
         }
+        // Furnace: ring of cobblestone with empty center
+        let cb = item::ITEM_COBBLESTONE;
+        if c[0] == cb && c[1] == cb && c[2] == cb && c[3] == cb && c[4] == item::ITEM_AIR && c[5] == cb && c[6] == cb && c[7] == cb && c[8] == cb {
+            return item::ItemStack { item_id: item::ITEM_FURNACE, count: 1 };
+        }
         // Diamond chestplate & leggings
         let d = item::ITEM_DIAMOND;
         if c[0] == d && c[1] == item::ITEM_AIR && c[2] == d && c[3] == d && c[4] == d && c[5] == d && c[6] == d && c[7] == d && c[8] == d {

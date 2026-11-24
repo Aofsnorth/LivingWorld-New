@@ -34,6 +34,8 @@ const DIAMOND_ORE:       u16 = 6863;
 const CRAFTING_TABLE:    u16 = 6866;
 const WHEAT:             u16 = 6867;
 const FARMLAND:          u16 = 6875;
+const FURNACE:           u16 = 6883;  // facing=north, lit=false
+const FURNACE_LIT:       u16 = 6884;  // facing=north, lit=true
 const REDSTONE_TORCH:    u16 = 8555;
 const ICE:               u16 = 8597;
 const SNOW_BLOCK:        u16 = 8598;
@@ -95,6 +97,8 @@ fn props(id: u16) -> BlockProps {
         TORCH => BlockProps { id: TORCH, name: "minecraft:torch", hardness: 0.0, resistance: 0.0, light_emission: 14, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
         CHEST => BlockProps { id: CHEST, name: "minecraft:chest", hardness: 2.5, resistance: 2.5, light_emission: 0, light_opacity: 0, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Axe, min_tool_tier: 0 },
         CRAFTING_TABLE => BlockProps { id: CRAFTING_TABLE, name: "minecraft:crafting_table", hardness: 2.5, resistance: 2.5, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Axe, min_tool_tier: 0 },
+        FURNACE => BlockProps { id: FURNACE, name: "minecraft:furnace", hardness: 3.5, resistance: 3.5, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
+        FURNACE_LIT => BlockProps { id: FURNACE_LIT, name: "minecraft:furnace", hardness: 3.5, resistance: 3.5, light_emission: 13, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
         DIAMOND_ORE => BlockProps { id: DIAMOND_ORE, name: "minecraft:diamond_ore", hardness: 3.0, resistance: 3.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 3 },
         OBSIDIAN => BlockProps { id: OBSIDIAN, name: "minecraft:obsidian", hardness: 50.0, resistance: 1200.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 4 },
         GLOWSTONE => BlockProps { id: GLOWSTONE, name: "minecraft:glowstone", hardness: 0.3, resistance: 0.3, light_emission: 15, light_opacity: 0, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },

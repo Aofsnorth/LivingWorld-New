@@ -14,6 +14,7 @@ import core.logging;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.crafting;
+import gameplay.container;
 import gameplay.combat;
 import gameplay.experience;
 import gameplay.loot;
@@ -49,6 +50,9 @@ struct JavaConn {
     keep_alive_tick:  i64                = 0,
     open_window_id:   i32                = 0,
     open_window_type: i32                = 0,
+    open_bx:          i32                = 0,
+    open_by:          i32                = 0,
+    open_bz:          i32                = 0,
     state_id:         i32                = 1,
     cursor:           item::ItemStack    = item::ItemStack {},
     craft_grid:       item::ItemStack[9] = [item::ItemStack {}; 9],
@@ -341,6 +345,7 @@ fn handle_packet(
     perms:      permission::Engine&,
     drop_store: drops::Store&,
     mobs:       mob::Store&,
+    containers: container::Store&,
 ) {
     match c.state {
         Handshake => {
@@ -528,6 +533,32 @@ fn handle_packet(
                         if cur_blk != blocks::AIR && (pmgr.players[c.player_idx].gamemode == 1 || cur_blk != blocks::BEDROCK) {
                             world::set_block(w, bx, by, bz, blocks::AIR);
                             broadcast_block_update(s, bx, by, bz, blocks::AIR);
+                            if cur_blk == blocks::CHEST {
+                                let cidx = container::find_chest(containers, bx, by, bz);
+                                if cidx >= 0 {
+                                    for si in 27 {
+                                        let st = containers.chests[cidx].slots[si];
+                                        if !item::is_empty(st) {
+                                            let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                                        }
+                                    }
+                                    let _ = container::remove_chest(containers, bx, by, bz);
+                                }
+                            } else if cur_blk == blocks::FURNACE || cur_blk == blocks::FURNACE_LIT {
+                                let fidx = container::find_furnace(containers, bx, by, bz);
+                                if fidx >= 0 {
+                                    if !item::is_empty(containers.furnaces[fidx].input) {
+                                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].input);
+                                    }
+                                    if !item::is_empty(containers.furnaces[fidx].fuel) {
+                                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].fuel);
+                                    }
+                                    if !item::is_empty(containers.furnaces[fidx].output) {
+                                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].output);
+                                    }
+                                    let _ = container::remove_furnace(containers, bx, by, bz);
+                                }
+                            }
                             if pmgr.players[c.player_idx].gamemode != 1 {
                                 let ld = loot::eval_block_loot(cur_blk, false, 0, w.rng_state);
                                 if !item::is_empty(ld.stack) {
@@ -595,8 +626,32 @@ fn handle_packet(
                     if target_blk == blocks::CHEST {
                         c.open_window_id = 1;
                         c.open_window_type = 2; // Generic 9x3 chest
+                        c.open_bx = bx;
+                        c.open_by = by;
+                        c.open_bz = bz;
+                        let cidx = container::ensure_chest(containers, bx, by, bz);
                         var open_pkt: u8[>..] = [];
                         java_packets::encode_open_screen(open_pkt, 1, 2, "Chest");
+                        for si in 27 {
+                            let st = containers.chests[cidx].slots[si];
+                            java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, si as i16, st.item_id, st.count);
+                        }
+                        send_all_bytes(c.fd, open_pkt);
+                        return;
+                    }
+                    if target_blk == blocks::FURNACE || target_blk == blocks::FURNACE_LIT {
+                        c.open_window_id = 1;
+                        c.open_window_type = 14; // Furnace
+                        c.open_bx = bx;
+                        c.open_by = by;
+                        c.open_bz = bz;
+                        let fidx = container::ensure_furnace(containers, bx, by, bz);
+                        let f = containers.furnaces[fidx];
+                        var open_pkt: u8[>..] = [];
+                        java_packets::encode_open_screen(open_pkt, 1, 14, "Furnace");
+                        java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 0, f.input.item_id, f.input.count);
+                        java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 1, f.fuel.item_id, f.fuel.count);
+                        java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 2, f.output.item_id, f.output.count);
                         send_all_bytes(c.fd, open_pkt);
                         return;
                     }
@@ -644,8 +699,77 @@ fn handle_packet(
                 if ok && slot >= 0 {
                     c.state_id++;
                     let is_table = win_id == 1 && c.open_window_id == 1 && c.open_window_type == 12;
+                    let is_chest = win_id == 1 && c.open_window_id == 1 && c.open_window_type == 2;
+                    let is_furnace = win_id == 1 && c.open_window_id == 1 && c.open_window_type == 14;
                     let is_player_win = win_id == 0;
-                    if is_player_win || is_table {
+                    if is_chest {
+                        let cidx = container::ensure_chest(containers, c.open_bx, c.open_by, c.open_bz);
+                        if slot < 27 {
+                            let tmp = containers.chests[cidx].slots[slot];
+                            containers.chests[cidx].slots[slot] = c.cursor;
+                            c.cursor = tmp;
+                            containers.dirty = true;
+                            let cur_st = containers.chests[cidx].slots[slot];
+                            var spkt: u8[>..] = [];
+                            java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, cur_st.item_id, cur_st.count);
+                            java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                            send_all_bytes(c.fd, spkt);
+                        } else if slot >= 27 && slot <= 62 {
+                            let inv_idx: i64 = if slot >= 54 { slot - 54 } else { slot - 18 };
+                            let tmp = pmgr.players[c.player_idx].inventory[inv_idx];
+                            pmgr.players[c.player_idx].inventory[inv_idx] = c.cursor;
+                            c.cursor = tmp;
+                            let cur_st = pmgr.players[c.player_idx].inventory[inv_idx];
+                            var spkt: u8[>..] = [];
+                            java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, cur_st.item_id, cur_st.count);
+                            java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                            send_all_bytes(c.fd, spkt);
+                        }
+                    } else if is_furnace {
+                        let fidx = container::ensure_furnace(containers, c.open_bx, c.open_by, c.open_bz);
+                        if slot == 0 {
+                            let tmp = containers.furnaces[fidx].input;
+                            containers.furnaces[fidx].input = c.cursor;
+                            c.cursor = tmp;
+                            containers.dirty = true;
+                            let st = containers.furnaces[fidx].input;
+                            var spkt: u8[>..] = [];
+                            java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 0, st.item_id, st.count);
+                            java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                            send_all_bytes(c.fd, spkt);
+                        } else if slot == 1 {
+                            let tmp = containers.furnaces[fidx].fuel;
+                            containers.furnaces[fidx].fuel = c.cursor;
+                            c.cursor = tmp;
+                            containers.dirty = true;
+                            let st = containers.furnaces[fidx].fuel;
+                            var spkt: u8[>..] = [];
+                            java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 1, st.item_id, st.count);
+                            java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                            send_all_bytes(c.fd, spkt);
+                        } else if slot == 2 {
+                            // Furnace output is take-only
+                            if !item::is_empty(containers.furnaces[fidx].output) && item::is_empty(c.cursor) {
+                                c.cursor = containers.furnaces[fidx].output;
+                                containers.furnaces[fidx].output = item::empty_stack();
+                                containers.dirty = true;
+                                var spkt: u8[>..] = [];
+                                java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 2, 0, 0);
+                                java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                                send_all_bytes(c.fd, spkt);
+                            }
+                        } else if slot >= 3 && slot <= 38 {
+                            let inv_idx: i64 = if slot >= 30 { slot - 30 } else { slot + 6 };
+                            let tmp = pmgr.players[c.player_idx].inventory[inv_idx];
+                            pmgr.players[c.player_idx].inventory[inv_idx] = c.cursor;
+                            c.cursor = tmp;
+                            let cur_st = pmgr.players[c.player_idx].inventory[inv_idx];
+                            var spkt: u8[>..] = [];
+                            java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, cur_st.item_id, cur_st.count);
+                            java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                            send_all_bytes(c.fd, spkt);
+                        }
+                    } else if is_player_win || is_table {
                         let grid_w:   i32 = if is_table { 3 } else { 2 };
                         let grid_h:   i32 = if is_table { 3 } else { 2 };
                         let grid_cnt: i16 = if is_table { 9 } else { 4 };
@@ -904,6 +1028,7 @@ fn poll(
     perms:      permission::Engine&,
     drop_store: drops::Store&,
     mobs:       mob::Store&,
+    containers: container::Store&,
 ) {
     if s.listen_fd < 0 { return; }
     s.tick_count++;
@@ -961,7 +1086,7 @@ fn poll(
             let frame = c.rx_buf[consumed + vn..consumed + vn + plen];
             let pid, idn, idok = codec::read_i32(frame, 0);
             if idok {
-                handle_packet(s, c, pid, frame[idn..], w, pmgr, perms, drop_store, mobs);
+                handle_packet(s, c, pid, frame[idn..], w, pmgr, perms, drop_store, mobs, containers);
             }
             consumed += vn + plen;
         }

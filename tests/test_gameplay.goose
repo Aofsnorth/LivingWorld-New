@@ -6,6 +6,7 @@ import math;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.crafting;
+import lw.gameplay.container;
 import lw.gameplay.combat;
 import lw.gameplay.experience;
 import lw.gameplay.permission;
@@ -21,6 +22,7 @@ fn run_all() {
     test_loot_and_drops();
     test_anticheat();
     test_crafting();
+    test_containers_and_furnace();
     print("[PASS] test_gameplay");
 }
 
@@ -197,4 +199,41 @@ fn test_crafting() {
     assert(stacks[0].count == 1 && item::is_empty(stacks[2]));
     let _, ok2 = crafting::craft_once(stacks, 2, 2);
     assert(!ok2);
+
+    // 3x3 Furnace recipe (cobblestone ring)
+    let cb = item::ITEM_COBBLESTONE;
+    let furn_grid: u16[9] = [cb, cb, cb, cb, 0, cb, cb, cb, cb];
+    let furn = crafting::match_grid(furn_grid, 3, 3);
+    assert(furn.item_id == item::ITEM_FURNACE && furn.count == 1);
+}
+
+fn test_containers_and_furnace() {
+    var store = container::Store {};
+    let cidx = container::ensure_chest(store, 10, 64, -5);
+    store.chests[cidx].slots[0] = item::ItemStack { item_id: item::ITEM_DIAMOND, count: 12 };
+    store.chests[cidx].slots[26] = item::ItemStack { item_id: item::ITEM_TORCH, count: 32 };
+
+    let fidx = container::ensure_furnace(store, 12, 64, -5);
+    store.furnaces[fidx].input = item::ItemStack { item_id: item::ITEM_RAW_IRON, count: 2 };
+    store.furnaces[fidx].fuel = item::ItemStack { item_id: item::ITEM_COAL, count: 1 };
+
+    var smelted: i32 = 0;
+    for _ in 400 {
+        smelted += container::tick_furnaces(store);
+    }
+    assert(smelted == 2);
+    assert(item::is_empty(store.furnaces[fidx].input));
+    assert(store.furnaces[fidx].output.item_id == item::ITEM_IRON_INGOT && store.furnaces[fidx].output.count == 2);
+
+    // LWC1 binary persistence round-trip with CRC-32 verification
+    var encoded: u8[>..] = [];
+    container::encode_lwc1(store, encoded);
+    assert(encoded.len > 16 && encoded[0..4] == "LWC1");
+
+    var store2 = container::Store {};
+    assert(container::decode_lwc1(encoded, store2));
+    let c2 = container::find_chest(store2, 10, 64, -5);
+    assert(c2 >= 0 && store2.chests[c2].slots[0].item_id == item::ITEM_DIAMOND && store2.chests[c2].slots[0].count == 12);
+    let f2 = container::find_furnace(store2, 12, 64, -5);
+    assert(f2 >= 0 && store2.furnaces[f2].output.item_id == item::ITEM_IRON_INGOT && store2.furnaces[f2].output.count == 2);
 }

@@ -10,6 +10,7 @@ import core.net;
 import core.version;
 import gameplay.permission;
 import gameplay.drops;
+import gameplay.container;
 import gameplay.command;
 import world.world;
 import world.persistence;
@@ -113,13 +114,15 @@ fn tick_once(
     players:    player::Manager&,
     mobs:       mob::Store&,
     drop_store: drops::Store&,
+    containers: container::Store&,
     perms:      permission::Engine&,
     java_srv:   java_proto::Server&,
 ) {
-    java_proto::poll(java_srv, w, players, perms, drop_store, mobs);
+    java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
     bedrock_proto::poll(rt.bedrock_srv, w, players, perms);
     let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
     world::tick(w);
+    let _ = container::tick_furnaces(containers);
     randomticks::tick_world(w, w.rng_state, 1);
     player::tick_all(players, w.difficulty);
     mob::tick_all(mobs, w, players, w.rng_state);
@@ -153,6 +156,9 @@ fn tick_once(
     let autosave_ticks = (rt.cfg.world.autosave_seconds as i64) * 20;
     if rt.cfg.world.persistence && autosave_ticks > 0 && (rt.ticks_executed % autosave_ticks) == 0 {
         let saved = world::save_dirty_chunks(w);
+        if containers.dirty {
+            let _ = container::save_file(rt.cfg.world.directory, containers);
+        }
         if saved > 0 {
             var msg: u8[>..] = [];
             format(msg, "Autosaved ", saved, " dirty chunks");
@@ -216,11 +222,15 @@ fn run_loop(
     players:    player::Manager&,
     mobs:       mob::Store&,
     drop_store: drops::Store&,
+    containers: container::Store&,
     perms:      permission::Engine&,
     java_srv:   java_proto::Server&,
     plugins:    plugin::Bus&,
     max_ticks:  i64,
 ) -> bool {
+    if rt.cfg.world.persistence {
+        let _ = container::load_file(rt.cfg.world.directory, containers);
+    }
     if !start_server(rt, java_srv, plugins) { return false; }
     var tui_st = tui::State {};
     if rt.use_tui && max_ticks == 0 {
@@ -231,7 +241,7 @@ fn run_loop(
         if tui_st.active {
             tui::poll_input(tui_st, w, players, perms);
         }
-        tick_once(rt, w, players, mobs, drop_store, perms, java_srv);
+        tick_once(rt, w, players, mobs, drop_store, containers, perms, java_srv);
         if tui_st.active {
             tui::render(tui_st, rt.cfg, player::online_count(players), rt.ticks_executed);
         }
@@ -246,6 +256,9 @@ fn run_loop(
     }
     if tui_st.active {
         tui::stop(tui_st);
+    }
+    if rt.cfg.world.persistence && containers.dirty {
+        let _ = container::save_file(rt.cfg.world.directory, containers);
     }
     stop_server(rt, w, java_srv, plugins);
     return true;

@@ -10,6 +10,7 @@ import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.drops;
+import lw.gameplay.container;
 import lw.gameplay.permission;
 import lw.world.chunk;
 import lw.world.terrain;
@@ -175,6 +176,7 @@ fn test_java_tcp_slp_and_login() {
     permission::init_defaults(perms);
     var drop_store = drops::Store {};
     var mobs = mob::Store {};
+    var containers = container::Store {};
     assert(java_proto::start(jsrv, cfg));
 
     // 1. Verify SLP Status handshake
@@ -196,7 +198,7 @@ fn test_java_tcp_slp_and_login() {
     var resp: u8[>..] = [];
     var tries = 0;
     while resp.len == 0 && tries < 100 {
-        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs);
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let _ = net::tcp_recv(cli, resp, 1024);
         tries++;
     }
@@ -227,7 +229,7 @@ fn test_java_tcp_slp_and_login() {
     var lresp: u8[>..] = [];
     tries = 0;
     while lresp.len == 0 && tries < 100 {
-        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs);
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let _ = net::tcp_recv(pcli, lresp, 1024);
         tries++;
     }
@@ -242,7 +244,7 @@ fn test_java_tcp_slp_and_login() {
     var cfg_resp: u8[>..] = [];
     tries = 0;
     while tries < 80 {
-        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs);
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let got = net::tcp_recv(pcli, cfg_resp, 4096);
         if got <= 0 && cfg_resp.len > 15000 { break; }
         tries++;
@@ -257,7 +259,7 @@ fn test_java_tcp_slp_and_login() {
     var play_resp: u8[>..] = [];
     tries = 0;
     while tries < 80 {
-        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs);
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let got = net::tcp_recv(pcli, play_resp, 4096);
         if got <= 0 && play_resp.len > 500 { break; }
         tries++;
@@ -273,7 +275,7 @@ fn test_java_tcp_slp_and_login() {
     var mv_wire: u8[>..] = [];
     codec::frame_java_packet(mv_wire, java_packets::SB_PLAY_MOVE_POS, mv_body);
     assert(net::tcp_send(pcli, mv_wire) == mv_wire.len);
-    for _ in 20 { java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 20 { java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers); }
     assert(pmgr.players[0].x == 14.5 && pmgr.players[0].z == -7.25);
 
     net::close(pcli);

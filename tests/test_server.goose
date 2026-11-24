@@ -10,6 +10,7 @@ import lw.core.access;
 import lw.gameplay.blocks;
 import lw.gameplay.permission;
 import lw.gameplay.drops;
+import lw.gameplay.container;
 import lw.world.world;
 import lw.entity.player;
 import lw.entity.player_persistence;
@@ -101,6 +102,7 @@ fn test_server_lifecycle_and_commands() {
     var players = player::Manager {};
     var mobs = mob::Store {};
     var drop_store = drops::Store {};
+    var containers = container::Store {};
     var perms = permission::Engine {};
     var plugins = plugin::Bus {};
     var java_srv = java_proto::Server {};
@@ -124,7 +126,7 @@ fn test_server_lifecycle_and_commands() {
     let r_stop = server::exec_command("Aofsnorth", false, "/stop", w, players, perms);
     assert(r_stop.ok && r_stop.request_stop);
 
-    assert(server::run_loop(rt, w, players, mobs, drop_store, perms, java_srv, plugins, 5));
+    assert(server::run_loop(rt, w, players, mobs, drop_store, containers, perms, java_srv, plugins, 5));
     assert(rt.ticks_executed == 5 && rt.stopped);
     server::stop_server(rt, w, java_srv, plugins);
 }
