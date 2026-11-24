@@ -82,27 +82,66 @@ fn sync_player_positions(
 
 fn broadcast_weather(
     jsrv:  java_proto::Server&,
+    bsrv:  bedrock_proto::Server&,
     phase: weather::Phase,
 ) {
     var jpkt: u8[>..] = [];
+    var bpkt: u8[>..] = [];
     match phase {
         Clear => {
             java_packets::encode_game_event(jpkt, 1, 0.0);
             java_packets::encode_game_event(jpkt, 7, 0.0);
             java_packets::encode_game_event(jpkt, 8, 0.0);
+            bedrock_packets::encode_level_event(bpkt, 3003, 0.0, 0.0, 0.0, 0);
+            bedrock_packets::encode_level_event(bpkt, 3004, 0.0, 0.0, 0.0, 0);
         },
         Rain => {
             java_packets::encode_game_event(jpkt, 2, 0.0);
             java_packets::encode_game_event(jpkt, 7, 1.0);
             java_packets::encode_game_event(jpkt, 8, 0.0);
+            bedrock_packets::encode_level_event(bpkt, 3001, 0.0, 0.0, 0.0, 10000);
+            bedrock_packets::encode_level_event(bpkt, 3004, 0.0, 0.0, 0.0, 0);
         },
         Thunder => {
             java_packets::encode_game_event(jpkt, 2, 0.0);
             java_packets::encode_game_event(jpkt, 7, 1.0);
             java_packets::encode_game_event(jpkt, 8, 1.0);
+            bedrock_packets::encode_level_event(bpkt, 3001, 0.0, 0.0, 0.0, 10000);
+            bedrock_packets::encode_level_event(bpkt, 3002, 0.0, 0.0, 0.0, 10000);
         },
     }
     java_proto::broadcast_play(jsrv, jpkt);
+    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+}
+
+// Drain pending Java <-> Bedrock block updates and chat lines so both editions stay in sync.
+fn flush_cross_edition_events(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+) -> i32 {
+    var relayed: i32 = 0;
+    for b in jsrv.pending_blocks {
+        var bpkt: u8[>..] = [];
+        bedrock_packets::encode_update_block(bpkt, b.x, b.y, b.z, b.state);
+        bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+        relayed++;
+    }
+    jsrv.pending_blocks.clear();
+
+    for jc in jsrv.pending_chats {
+        var bpkt: u8[>..] = [];
+        bedrock_packets::encode_text(bpkt, 0, "", jc.text);
+        bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+        relayed++;
+    }
+    jsrv.pending_chats.clear();
+
+    for bc in bsrv.pending_chats {
+        java_proto::broadcast_system_chat(jsrv, bc.text);
+        relayed++;
+    }
+    bsrv.pending_chats.clear();
+    return relayed;
 }
 
 // Synchronize live mobs (spawn, teleport/head rotation, despawn) and item drops

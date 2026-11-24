@@ -330,13 +330,28 @@ fn test_bedrock_raknet_and_subchunk_packets() {
     let ai, ok_ai = bedrock_packets::decode_player_auth_input(ai_buf);
     assert(ok_ai && ai.x == 5.5 && ai.tick == 200);
 
-    // Bedrock AddActor & MoveActorAbsolute
+    // Bedrock AddActor, MoveActorAbsolute, UpdateAttributes, LevelEvent & multi-section Overworld LevelChunk
     var actor_pkt: u8[>..] = [];
     bedrock_packets::encode_add_actor(actor_pkt, 10001, "minecraft:zombie", 5.0, 64.0, -3.0, 45.0);
     assert(actor_pkt.len > 20 && actor_pkt[0] == bedrock_packets::RAK_GAME_BATCH);
     var mv_actor: u8[>..] = [];
     bedrock_packets::encode_move_actor_absolute(mv_actor, 10001, 5.5, 64.0, -2.5, 0.0, 90.0, true);
     assert(mv_actor.len > 15 && mv_actor[0] == bedrock_packets::RAK_GAME_BATCH);
+
+    var attr_pkt: u8[>..] = [];
+    bedrock_packets::encode_update_attributes(attr_pkt, 100, 18.0, 20.0, 16, 4.5, 42);
+    assert(attr_pkt.len > 60 && attr_pkt[0] == bedrock_packets::RAK_GAME_BATCH);
+
+    var rain_pkt: u8[>..] = [];
+    bedrock_packets::encode_level_event(rain_pkt, 3001, 0.0, 0.0, 0.0, 10000);
+    assert(rain_pkt.len > 15 && rain_pkt[0] == bedrock_packets::RAK_GAME_BATCH);
+
+    var ow = world::World {};
+    world::init(ow, config::WorldConfig { world_type: "overworld", persistence: false }, 12345);
+    let oc = world::ensure_chunk(ow, 0, 0);
+    var olc: u8[>..] = [];
+    bedrock_packets::encode_level_chunk_column(olc, ow.chunks[oc]);
+    assert(olc.len > 500 && olc[0] == bedrock_packets::RAK_GAME_BATCH);
 }
 
 fn test_bedrock_udp_raknet_ping() {
@@ -419,9 +434,13 @@ fn test_bedrock_udp_raknet_ping() {
     net::close(cli);
     bedrock_proto::stop(bsrv);
 
-    // Cross-edition broadcast helper smoke test
+    // Cross-edition broadcast & bidirectional relay queue tests
     var jsrv = java_proto::Server {};
     crossplay::broadcast_block_change(jsrv, bsrv, 1, 64, 1, blocks::STONE);
+    jsrv.pending_chats.push(java_proto::JavaChatRelay { text: "<Steve> hello bedrock" });
+    bsrv.pending_chats.push(bedrock_proto::BedrockChatRelay { text: "<AlexBedrock> hello java" });
+    let relayed = crossplay::flush_cross_edition_events(jsrv, bsrv);
+    assert(relayed == 3 && jsrv.pending_blocks.len == 0 && jsrv.pending_chats.len == 0 && bsrv.pending_chats.len == 0);
     crossplay::broadcast_chat(jsrv, bsrv, "Aofsnorth", "Cross-play online!");
     crossplay::broadcast_time(jsrv, bsrv, 100, 6000, true);
 }

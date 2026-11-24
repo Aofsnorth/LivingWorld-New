@@ -44,6 +44,8 @@ const PK_MOVE_ACTOR_ABS:             i32 = 0x12;
 const PK_MOVE_PLAYER:                i32 = 0x13;
 const PK_UPDATE_BLOCK:               i32 = 0x15;
 const PK_LEVEL_EVENT:                i32 = 0x19;
+const PK_UPDATE_ATTRIBUTES:          i32 = 0x1D;
+const PK_INVENTORY_TRANSACTION:      i32 = 0x1E;
 const PK_RESPAWN:                    i32 = 0x2D;
 const PK_LEVEL_CHUNK:                i32 = 0x3A;
 const PK_REQUEST_CHUNK_RADIUS:       i32 = 0x45;
@@ -620,23 +622,94 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     }
 }
 
-// Encode a Bedrock LevelChunk packet (0x3A) with the first 8 subchunks (-64..63) + biome header.
+// Encode a Bedrock LevelChunk packet (0x3A) covering all non-empty vertical subchunks (up to 16 sections).
 fn encode_level_chunk_column(out: u8[>..]&, c: chunk::Chunk&) {
+    var top_sec: i32 = 3;
+    for i in 256 {
+        let sy = c.heightmap[i] as i32;
+        if sy >= chunk::MIN_Y {
+            let sec = (sy - chunk::MIN_Y) / 16;
+            if sec > top_sec { top_sec = sec; }
+        }
+    }
+    var num_secs = top_sec + 1;
+    if num_secs < 4 { num_secs = 4; }
+    if num_secs > 16 { num_secs = 16; }
+
     var body: u8[>..] = [];
     codec::write_zigzag32(body, c.cx);
     codec::write_zigzag32(body, c.cz);
     codec::write_zigzag32(body, 0); // dimension Overworld
-    codec::write_u32(body, 4); // 4 active subchunks (-64..0) for compact UDP MTU
+    codec::write_u32(body, num_secs as u32);
     body.push(0); // cache_enabled = false
 
     var payload: u8[>..] = [];
-    for s in 4 {
-        encode_subchunk_v8(payload, c, s as i32);
+    for s in num_secs {
+        encode_subchunk_v8(payload, c, s);
     }
     payload.push(0); // border blocks count = 0
     codec::write_u32(body, payload.len as u32);
     body.append(payload);
     wrap_game_batch(out, PK_LEVEL_CHUNK, body);
+}
+
+// Encode Bedrock UpdateAttributes (0x1D) for live player health, hunger, and saturation sync.
+fn encode_update_attributes(
+    out:        u8[>..]&,
+    runtime_id: u64,
+    health:     f32,
+    max_health: f32,
+    food:       i32,
+    saturation: f32,
+    tick:       u64,
+) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    codec::write_u32(body, 3); // 3 attributes: health, hunger, saturation
+
+    // 1. minecraft:health
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, max_health);
+    binary::write_f32le(body, health);
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, max_health);
+    binary::write_f32le(body, max_health);
+    codec::write_string(body, "minecraft:health");
+    codec::write_u32(body, 0); // modifiers count
+
+    // 2. minecraft:player.hunger
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, 20.0);
+    binary::write_f32le(body, food);
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, 20.0);
+    binary::write_f32le(body, 20.0);
+    codec::write_string(body, "minecraft:player.hunger");
+    codec::write_u32(body, 0);
+
+    // 3. minecraft:player.saturation
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, 20.0);
+    binary::write_f32le(body, saturation);
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, 20.0);
+    binary::write_f32le(body, 5.0);
+    codec::write_string(body, "minecraft:player.saturation");
+    codec::write_u32(body, 0);
+
+    codec::write_i64(body, tick as! i64);
+    wrap_game_batch(out, PK_UPDATE_ATTRIBUTES, body);
+}
+
+// Encode Bedrock LevelEvent (0x19) — used for weather (3001=start rain, 3002=start thunder, 3003=stop rain, 3004=stop thunder).
+fn encode_level_event(out: u8[>..]&, event_id: i32, x: f32, y: f32, z: f32, data: i32) {
+    var body: u8[>..] = [];
+    codec::write_zigzag32(body, event_id);
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    codec::write_zigzag32(body, data);
+    wrap_game_batch(out, PK_LEVEL_EVENT, body);
 }
 
 struct AuthInput {

@@ -58,14 +58,20 @@ struct BedrockPeer {
     active:     bool     = true,
 }
 
+struct BedrockChatRelay {
+    text: u8[..160] = "",
+}
+
 struct Server {
-    udp_fd:      i64       = -1,
-    port:        i32       = 19132,
-    server_guid: u64       = 0x4C57474F4F534501,
-    motd:        u8[..128] = "LivingWorld Server (Goose)",
-    world_name:  u8[..64]  = "LivingWorld",
-    max_p:       i32       = 20,
-    peers: BedrockPeer[..32] = [], }
+    udp_fd:        i64                    = -1,
+    port:          i32                    = 19132,
+    server_guid:   u64                    = 0x4C57474F4F534501,
+    motd:          u8[..128]              = "LivingWorld Server (Goose)",
+    world_name:    u8[..64]               = "LivingWorld",
+    max_p:         i32                    = 20,
+    peers:         BedrockPeer[..32]      = [],
+    pending_chats: BedrockChatRelay[..16] = [],
+}
 
 var g_reasm: SplitReassembly[32] = [SplitReassembly {}; 32];
 
@@ -267,6 +273,18 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     var ps: u8[>..] = [];
     bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
     send_reliable(s, peer_idx, ps);
+
+    var attrs: u8[>..] = [];
+    bedrock_packets::encode_update_attributes(
+        attrs,
+        p.entity_id as! u64,
+        p.health,
+        p.max_health,
+        p.hunger_state.food,
+        p.hunger_state.saturation,
+        w.age as! u64,
+    );
+    send_reliable(s, peer_idx, attrs);
 }
 
 fn handle_single_game_packet(
@@ -359,6 +377,12 @@ fn handle_single_game_packet(
             var txt: u8[>..] = [];
             bedrock_packets::encode_text(txt, 0, "", line);
             broadcast_game_packet(s, txt);
+            if s.pending_chats.len < 16 {
+                var relay = BedrockChatRelay {};
+                let n = if line.len < 160 { line.len } else { 160 };
+                for i in n { relay.text.push(line[i]); }
+                s.pending_chats.push(relay);
+            }
         }
     } else if pk_id == bedrock_packets::PK_COMMAND_REQUEST {
         let pidx = s.peers[peer_idx].player_idx;
@@ -384,6 +408,10 @@ fn handle_single_game_packet(
             var rsp: u8[>..] = [];
             bedrock_packets::encode_respawn(rsp, 0.5, sy as f32, 0.5, bedrock_packets::RESPAWN_READY, pmgr.players[pidx].entity_id as! u64);
             send_reliable(s, peer_idx, rsp);
+            var attrs: u8[>..] = [];
+            let rp = pmgr.players[pidx];
+            bedrock_packets::encode_update_attributes(attrs, rp.entity_id as! u64, rp.health, rp.max_health, rp.hunger_state.food, rp.hunger_state.saturation, w.age as! u64);
+            send_reliable(s, peer_idx, attrs);
         }
     }
 }

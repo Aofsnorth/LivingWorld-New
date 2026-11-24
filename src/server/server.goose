@@ -118,6 +118,7 @@ fn tick_once(
 ) {
     java_proto::poll(java_srv, w, players, perms, drop_store, mobs);
     bedrock_proto::poll(rt.bedrock_srv, w, players, perms);
+    let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
     world::tick(w);
     randomticks::tick_world(w, w.rng_state, 1);
     player::tick_all(players, w.difficulty);

@@ -55,16 +55,29 @@ struct JavaConn {
     rx_buf:           u8[..8192]         = [],
 }
 
+struct JavaBlockRelay {
+    x:     i32 = 0,
+    y:     i32 = 0,
+    z:     i32 = 0,
+    state: u16 = 0,
+}
+
+struct JavaChatRelay {
+    text: u8[..160] = "",
+}
+
 root struct Server {
-    listen_fd:   i64           = -1,
-    port:        i32           = 25565,
-    motd:        u8[..128]     = "LivingWorld Server (Goose)",
-    max_p:       i32           = 20,
-    view_dist:   i32           = 10,
-    sim_dist:    i32           = 10,
-    online_mode: bool          = false,
-    tick_count:  i64           = 0,
-    conns:       JavaConn[>..] = [],
+    listen_fd:      i64                  = -1,
+    port:           i32                  = 25565,
+    motd:           u8[..128]            = "LivingWorld Server (Goose)",
+    max_p:          i32                  = 20,
+    view_dist:      i32                  = 10,
+    sim_dist:       i32                  = 10,
+    online_mode:    bool                 = false,
+    tick_count:     i64                  = 0,
+    conns:          JavaConn[>..]        = [],
+    pending_blocks: JavaBlockRelay[..32] = [],
+    pending_chats:  JavaChatRelay[..16]  = [],
 }
 
 fn start(s: Server&, cfg: config::Config) -> bool {
@@ -148,6 +161,9 @@ fn broadcast_block_update(s: Server&, x: i32, y: i32, z: i32, state: u16) {
     var pkt: u8[>..] = [];
     java_packets::encode_block_update(pkt, x, y, z, state);
     broadcast_play(s, pkt);
+    if s.pending_blocks.len < 32 {
+        s.pending_blocks.push(JavaBlockRelay { x: x, y: y, z: z, state: state });
+    }
 }
 
 fn sync_hotbar(fd: i64, p: player::Player&) {
@@ -708,6 +724,12 @@ fn handle_packet(
                     format(line, "<", c.username, "> ", msg);
                     logging::info("chat", line);
                     broadcast_system_chat(s, line);
+                    if s.pending_chats.len < 16 {
+                        var relay = JavaChatRelay {};
+                        let n = if line.len < 160 { line.len } else { 160 };
+                        for i in n { relay.text.push(line[i]); }
+                        s.pending_chats.push(relay);
+                    }
                 }
             } else if pid == java_packets::SB_PLAY_CHAT_CMD || pid == java_packets::SB_PLAY_CHAT_CMD_SIGNED {
                 let cmd_str, _, ok = codec::read_string(payload, 0, 256);
