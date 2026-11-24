@@ -92,23 +92,28 @@ fn mob_def(k: MobKind) -> MobDef {
 }
 
 struct MobEntity {
-    entity_id:       i32,
-    kind:            MobKind,
-    size:            u8 = 2, // slime size (1, 2, 4)
-    x:               f64,
-    y:               f64,
-    z:               f64,
-    yaw:             f32 = 0.0,
-    health:          f32,
-    alive:           bool = true,
-    provoked:        bool = false,
-    panic_ticks:     i32  = 0,
-    fuse_progress:   i32  = 0,
-    burn_tick:       i32  = 0,
-    attack_cooldown: i32  = 0,
-    wander_timer:    i32  = 0,
-    wander_dx:       f64  = 0.0,
-    wander_dz:       f64  = 0.0,
+    entity_id:        i32,
+    kind:             MobKind,
+    size:             u8 = 2, // slime size (1, 2, 4)
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    vx:               f64 = 0.0,
+    vz:               f64 = 0.0,
+    yaw:              f32 = 0.0,
+    health:           f32,
+    alive:            bool = true,
+    spawned_net:      bool = false,
+    despawn_notified: bool = false,
+    invuln_ticks:     i32  = 0,
+    provoked:         bool = false,
+    panic_ticks:      i32  = 0,
+    fuse_progress:    i32  = 0,
+    burn_tick:        i32  = 0,
+    attack_cooldown:  i32  = 0,
+    wander_timer:     i32  = 0,
+    wander_dx:        f64  = 0.0,
+    wander_dz:        f64  = 0.0,
 }
 
 root struct Store {
@@ -154,8 +159,53 @@ fn kind_from_id(kind_id: u8) -> MobKind {
     };
 }
 
+fn kind_to_id(k: MobKind) -> u8 {
+    return match k {
+        Cow => 0,
+        Pig => 1,
+        Sheep => 2,
+        Zombie => 3,
+        Skeleton => 4,
+        Creeper => 5,
+        Chicken => 6,
+        Wolf => 7,
+        Villager => 8,
+        IronGolem => 9,
+        Horse => 10,
+        Bee => 11,
+        Spider => 12,
+        Enderman => 13,
+        Slime => 14,
+        Blaze => 15,
+        Ghast => 16,
+        Piglin => 17,
+    };
+}
+
+fn find_by_entity_id(s: Store&, eid: i32) -> i64 {
+    for i in s.mobs.len {
+        if s.mobs[i].alive && s.mobs[i].entity_id == eid {
+            return i;
+        }
+    }
+    return -1;
+}
+
 fn spawn_by_id(s: Store&, kind_id: u8, x: f64, y: f64, z: f64) -> i32 {
     return spawn(s, kind_from_id(kind_id), x, y, z);
+}
+
+// Apply damage with optional knockback impulse; respects 10-tick invulnerability frames.
+// Returns (xp_drop, was_hit, killed).
+fn damage_mob_with_kb(s: Store&, mob_idx: i64, dmg: f32, kb_x: f64, kb_z: f64) -> i32, bool, bool {
+    if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return 0, false, false; }
+    if s.mobs[mob_idx].invuln_ticks > 0 { return 0, false, false; }
+    s.mobs[mob_idx].invuln_ticks = 10;
+    s.mobs[mob_idx].vx += kb_x;
+    s.mobs[mob_idx].vz += kb_z;
+    let xp = damage_mob(s, mob_idx, dmg);
+    let killed = !s.mobs[mob_idx].alive;
+    return xp, true, killed;
 }
 
 // Apply damage to a mob; triggers panic on passives, retaliation on neutrals, and Slime split on death.
@@ -205,6 +255,19 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
         let def = mob_def(m.kind);
         if m.attack_cooldown > 0 { m.attack_cooldown--; }
         if m.panic_ticks > 0 { m.panic_ticks--; }
+        if m.invuln_ticks > 0 { m.invuln_ticks--; }
+
+        // Apply knockback velocity & drag
+        if abs(m.vx) > 0.005 || abs(m.vz) > 0.005 {
+            m.x += m.vx;
+            m.z += m.vz;
+            m.vx *= 0.6;
+            m.vz *= 0.6;
+            m.y = world::surface_y(w, floor(m.x) as i32, floor(m.z) as i32) + 1.0;
+        } else {
+            m.vx = 0.0;
+            m.vz = 0.0;
+        }
 
         // Daylight burning for undead mobs (Zombie, Skeleton) when exposed to sky
         if def.burns_in_daylight && is_day {
@@ -256,6 +319,7 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
                 }
 
                 let attack_reach = if def.has_ranged { 10.0 } else { 1.8 };
+                m.yaw = (atan2(-dx, dz) * 180.0 / 3.141592653589793) as f32;
                 if dist > attack_reach {
                     m.x += (dx / dist) * def.move_speed;
                     m.z += (dz / dist) * def.move_speed;
@@ -276,9 +340,11 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
             let angle = (r.rand_int(360) as f64) * 3.141592653589793 / 180.0;
             m.wander_dx = cos(angle) * def.move_speed * spd_mult;
             m.wander_dz = sin(angle) * def.move_speed * spd_mult;
+            m.yaw = (atan2(-m.wander_dx, m.wander_dz) * 180.0 / 3.141592653589793) as f32;
         }
         m.x += m.wander_dx;
         m.z += m.wander_dz;
+        m.y = world::surface_y(w, floor(m.x) as i32, floor(m.z) as i32) + 1.0;
     }
 
     // Spatial hash grid entity-to-entity collision pushing

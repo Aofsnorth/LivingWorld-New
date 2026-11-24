@@ -9,21 +9,25 @@ import protocol.codec;
 import protocol.nbt;
 import protocol.blockconv;
 import gameplay.blocks;
+import gameplay.item;
 import world.chunk;
 import entity.player;
+import entity.mob;
 
 // Java 26.1+ Entity Metadata Indices (Avatar class inserted between LivingEntity & Player)
-const META_INDEX_FLAGS:      u8 = 0;
-const META_INDEX_AIR_SUPPLY: u8 = 1;
-const META_INDEX_POSE:       u8 = 6;
-const META_INDEX_HEALTH:     u8 = 9;
-const META_INDEX_MAIN_HAND:  u8 = 15;
-const META_INDEX_SKIN_PARTS: u8 = 16;
+const META_INDEX_FLAGS:       u8 = 0;
+const META_INDEX_AIR_SUPPLY:  u8 = 1;
+const META_INDEX_POSE:        u8 = 6;
+const META_INDEX_ITEM_ENTITY: u8 = 8;
+const META_INDEX_HEALTH:      u8 = 9;
+const META_INDEX_MAIN_HAND:   u8 = 15;
+const META_INDEX_SKIN_PARTS:  u8 = 16;
 
-const META_TYPE_BYTE:   i32 = 0;
-const META_TYPE_VARINT: i32 = 1;
-const META_TYPE_FLOAT:  i32 = 3;
-const META_TYPE_POSE:   i32 = 20;
+const META_TYPE_BYTE:       i32 = 0;
+const META_TYPE_VARINT:     i32 = 1;
+const META_TYPE_FLOAT:      i32 = 3;
+const META_TYPE_ITEM_STACK: i32 = 7;
+const META_TYPE_POSE:       i32 = 20;
 
 const ENTITY_FLAG_ON_FIRE:   u8 = 0x01;
 const ENTITY_FLAG_SNEAKING:  u8 = 0x02;
@@ -54,7 +58,9 @@ const CB_PLAY_ENTITY_ANIM:       i32 = 2;
 const CB_PLAY_BLOCK_CHANGED_ACK: i32 = 4;
 const CB_PLAY_BLOCK_UPDATE:      i32 = 8;
 const CB_PLAY_SET_SLOT:          i32 = 20;
+const CB_PLAY_DAMAGE_EVENT:      i32 = 25;
 const CB_PLAY_GAME_EVENT:        i32 = 39;
+const CB_PLAY_HURT_ANIM:         i32 = 43;
 const CB_PLAY_KEEP_ALIVE:        i32 = 45;
 const CB_PLAY_CHUNK_DATA:        i32 = 46;
 const CB_PLAY_LOGIN:             i32 = 50;
@@ -63,15 +69,19 @@ const CB_PLAY_PLAYER_INFO_REM:   i32 = 70;
 const CB_PLAY_PLAYER_INFO_ADD:   i32 = 71;
 const CB_PLAY_SYNC_POS:          i32 = 73;
 const CB_PLAY_REMOVE_ENTITIES:   i32 = 78;
+const CB_PLAY_RESPAWN:           i32 = 84;
+const CB_PLAY_ROTATE_HEAD:       i32 = 85;
 const CB_PLAY_SET_CHUNK_CENTER:  i32 = 96;
 const CB_PLAY_SET_CHUNK_RADIUS:  i32 = 97;
 const CB_PLAY_SET_DEFAULT_SPAWN: i32 = 99;
 const CB_PLAY_ENTITY_META:       i32 = 101;
+const CB_PLAY_SET_ENTITY_MOTION: i32 = 103;
 const CB_PLAY_SET_EXPERIENCE:    i32 = 105;
 const CB_PLAY_SET_HEALTH:        i32 = 106;
 const CB_PLAY_SET_SIM_DIST:      i32 = 113;
 const CB_PLAY_UPDATE_TIME:       i32 = 115;
 const CB_PLAY_SYSTEM_CHAT:       i32 = 124;
+const CB_PLAY_TAKE_ITEM_ENTITY:  i32 = 127;
 const CB_PLAY_ENTITY_TELEPORT:   i32 = 128;
 
 // Serverbound Play Packet IDs (exact 26.3 / Protocol 777)
@@ -80,6 +90,8 @@ const SB_PLAY_CHAT_CMD:          i32 = 7;
 const SB_PLAY_CHAT_CMD_SIGNED:   i32 = 8;
 const SB_PLAY_CHAT_MSG:          i32 = 9;
 const SB_PLAY_CLIENT_CMD:        i32 = 12;
+const SB_PLAY_CONTAINER_CLICK:   i32 = 18;
+const SB_PLAY_INTERACT:          i32 = 26;
 const SB_PLAY_KEEP_ALIVE:        i32 = 28;
 const SB_PLAY_MOVE_POS:          i32 = 30;
 const SB_PLAY_MOVE_POS_ROT:      i32 = 31;
@@ -90,6 +102,7 @@ const SB_PLAY_PUNCH:             i32 = 46;
 const SB_PLAY_SET_HELD:          i32 = 54;
 const SB_PLAY_SET_CREATIVE_SLOT: i32 = 57;
 const SB_PLAY_USE_ITEM_ON:       i32 = 66;
+const SB_PLAY_USE_ITEM:          i32 = 67;
 
 fn deg_to_angle(deg: f32) -> u8 {
     let v = ((deg * 256.0) / 360.0) as i32;
@@ -297,23 +310,137 @@ fn encode_player_info_remove(out: u8[>..]&, uuid: const u8[16]) {
     codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_REM, body);
 }
 
-// Spawn a remote player entity (type ID 148 = minecraft:player in 26.x)
+// Spawn a remote player entity (type ID 159 = minecraft:player in Java 26.3 / Protocol 777)
 fn encode_spawn_player_entity(out: u8[>..]&, p: player::Player&) {
     var body: u8[>..] = [];
     codec::write_i32(body, p.entity_id);
     for i in 16 { body.push(p.uuid[i]); }
-    codec::write_i32(body, 148); // player entity type
+    codec::write_i32(body, 159); // minecraft:player in 26.3
     binary::write_f64be(body, p.x);
     binary::write_f64be(body, p.y);
     binary::write_f64be(body, p.z);
+    body.push(0); // lpVec3 zero velocity byte in 26.3
     body.push(deg_to_angle(p.pitch));
     body.push(deg_to_angle(p.yaw));
     body.push(deg_to_angle(p.yaw)); // head yaw
     codec::write_i32(body, 0); // data
-    binary::write_i16be(body, 0); // vx
-    binary::write_i16be(body, 0); // vy
-    binary::write_i16be(body, 0); // vz
     codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}
+
+// Map edition-agnostic MobKind to exact Java 26.3 (Protocol 777) entity type ID.
+fn mob_kind_to_java_type(k: mob::MobKind) -> i32 {
+    return match k {
+        Cow => 30,
+        Pig => 101,
+        Sheep => 114,
+        Chicken => 26,
+        Horse => 67,
+        Villager => 143,
+        Wolf => 152,
+        Bee => 11,
+        IronGolem => 71,
+        Zombie => 154,
+        Skeleton => 118,
+        Creeper => 32,
+        Spider => 127,
+        Enderman => 42,
+        Slime => 120,
+        Blaze => 14,
+        Ghast => 58,
+        Piglin => 102,
+    };
+}
+
+// Spawn a non-player mob entity (exact Java 26.3 AddEntity wire layout).
+fn encode_spawn_mob(out: u8[>..]&, m: mob::MobEntity&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, m.entity_id);
+    // Deterministic pseudo-UUID from entity_id
+    for i in 16 {
+        let b = ((m.entity_id + i as i32 * 31) & 0xFF) as u8;
+        body.push(if i == 6 { (b & 0x0F) | 0x40 } else if i == 8 { (b & 0x3F) | 0x80 } else { b });
+    }
+    codec::write_i32(body, mob_kind_to_java_type(m.kind));
+    binary::write_f64be(body, m.x);
+    binary::write_f64be(body, m.y);
+    binary::write_f64be(body, m.z);
+    body.push(0); // lpVec3 zero velocity byte in 26.3
+    body.push(0); // pitch
+    body.push(deg_to_angle(m.yaw));
+    body.push(deg_to_angle(m.yaw)); // head yaw
+    codec::write_i32(body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}
+
+// Spawn a dropped item entity (type 72 = minecraft:item in 26.3) + ItemStack metadata.
+fn encode_spawn_item_entity(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, stack: item::ItemStack) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    for i in 16 {
+        let b = ((entity_id + i as i32 * 17) & 0xFF) as u8;
+        body.push(if i == 6 { (b & 0x0F) | 0x40 } else if i == 8 { (b & 0x3F) | 0x80 } else { b });
+    }
+    codec::write_i32(body, 72); // minecraft:item in 26.3
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    body.push(0); // lpVec3 zero velocity
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    codec::write_i32(body, 0);
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+
+    // Follow up immediately with Entity Metadata (index 8 = ItemStack, type 7)
+    var meta: u8[>..] = [];
+    codec::write_i32(meta, entity_id);
+    meta.push(META_INDEX_ITEM_ENTITY);
+    codec::write_i32(meta, META_TYPE_ITEM_STACK);
+    codec::write_i32(meta, stack.count);
+    codec::write_i32(meta, stack.item_id);
+    codec::write_i32(meta, 0); // components_to_add = 0
+    codec::write_i32(meta, 0); // components_to_remove = 0
+    meta.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, meta);
+}
+
+fn encode_hurt_animation(out: u8[>..]&, entity_id: i32, yaw: f32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    binary::write_f32be(body, yaw);
+    codec::frame_java_packet(out, CB_PLAY_HURT_ANIM, body);
+}
+
+fn encode_rotate_head(out: u8[>..]&, entity_id: i32, head_yaw: f32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    body.push(deg_to_angle(head_yaw));
+    codec::frame_java_packet(out, CB_PLAY_ROTATE_HEAD, body);
+}
+
+fn encode_take_item_entity(out: u8[>..]&, item_entity_id: i32, collector_entity_id: i32, count: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, item_entity_id);
+    codec::write_i32(body, collector_entity_id);
+    codec::write_i32(body, count);
+    codec::frame_java_packet(out, CB_PLAY_TAKE_ITEM_ENTITY, body);
+}
+
+// Exact Protocol 777 (26.3) ClientboundRespawn packet.
+fn encode_respawn(out: u8[>..]&, hashed_seed: i64, gamemode: u8, data_kept: u8) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 0); // dimension type ID 0 (overworld)
+    codec::write_string(body, "minecraft:overworld");
+    binary::write_i64be(body, hashed_seed);
+    body.push(gamemode);
+    body.push(0xFF); // prev gamemode = -1
+    body.push(0); // is_debug = false
+    body.push(0); // is_flat = false
+    body.push(0); // has_death_location = false
+    codec::write_i32(body, 0); // portal cooldown
+    codec::write_i32(body, 63); // sea level
+    body.push(data_kept);
+    codec::frame_java_packet(out, CB_PLAY_RESPAWN, body);
 }
 
 fn encode_entity_teleport(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) {

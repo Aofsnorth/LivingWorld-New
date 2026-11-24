@@ -13,16 +13,20 @@ import core.config;
 import core.logging;
 import gameplay.blocks;
 import gameplay.item;
+import gameplay.combat;
+import gameplay.experience;
 import gameplay.loot;
 import gameplay.drops;
 import gameplay.permission;
 import gameplay.command;
 import world.world;
 import world.weather;
+import world.hunger;
 import protocol.codec;
 import protocol.java_packets;
 import protocol.java_registries;
 import entity.player;
+import entity.mob;
 
 enum ConnState {
     Handshake,
@@ -202,7 +206,48 @@ fn stream_delta_chunks(fd: i64, w: world::World&, old_cx: i32, old_cz: i32, new_
     }
 }
 
-fn send_initial_play(s: Server&, c: JavaConn&, w: world::World&, pmgr: player::Manager&) {
+fn sync_player_hotbar(s: Server&, entity_id: i32, p: player::Player&) {
+    for c in s.conns {
+        if c.fd >= 0 && c.player_idx >= 0 {
+            match c.state {
+                Play => {
+                    if p.entity_id == entity_id {
+                        sync_hotbar(c.fd, p);
+                        return;
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+}
+
+fn sync_player_health(s: Server&, entity_id: i32, p: player::Player&) {
+    var hpkt: u8[>..] = [];
+    java_packets::encode_set_health(hpkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+    for c in s.conns {
+        if c.fd >= 0 && c.player_idx >= 0 {
+            match c.state {
+                Play => {
+                    if p.entity_id == entity_id {
+                        send_all_bytes(c.fd, hpkt);
+                        return;
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+}
+
+fn send_initial_play(
+    s:          Server&,
+    c:          JavaConn&,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    mobs:       mob::Store&,
+    drop_store: drops::Store&,
+) {
     if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
     let p = pmgr.players[c.player_idx];
     let scx = world::floor_div16(floor(p.x) as i32);
@@ -246,6 +291,22 @@ fn send_initial_play(s: Server&, c: JavaConn&, w: world::World&, pmgr: player::M
     if existing_wire.len > 0 {
         send_all_bytes(c.fd, existing_wire);
     }
+
+    // Spawn all currently alive mobs and dropped items for the joining player
+    var ent_wire: u8[>..] = [];
+    for &m in mobs.mobs {
+        if m.alive {
+            java_packets::encode_spawn_mob(ent_wire, m);
+        }
+    }
+    for d in drop_store.items {
+        if d.alive {
+            java_packets::encode_spawn_item_entity(ent_wire, d.id as i32, d.x, d.y, d.z, d.stack);
+        }
+    }
+    if ent_wire.len > 0 {
+        send_all_bytes(c.fd, ent_wire);
+    }
 }
 
 fn handle_packet(
@@ -257,6 +318,7 @@ fn handle_packet(
     pmgr:       player::Manager&,
     perms:      permission::Engine&,
     drop_store: drops::Store&,
+    mobs:       mob::Store&,
 ) {
     match c.state {
         Handshake => {
@@ -349,7 +411,7 @@ fn handle_packet(
         Configuration => {
             if pid == java_packets::SB_CFG_FINISH {
                 c.state = ConnState.Play;
-                send_initial_play(s, c, w, pmgr);
+                send_initial_play(s, c, w, pmgr, mobs, drop_store);
                 var log_msg: u8[>..] = [];
                 format(log_msg, "Player ", c.username, " joined (Java protocol ", c.protocol_version, ")");
                 logging::info("java", log_msg);
@@ -370,7 +432,16 @@ fn handle_packet(
             if pid == java_packets::SB_PLAY_MOVE_POS {
                 let nx, ny, nz, on_ground, ok = java_packets::decode_move_pos(payload);
                 if ok {
-                    let _ = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
+                    let fdmg = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
+                    if fdmg > 0.0 {
+                        var hpkt: u8[>..] = [];
+                        let p = pmgr.players[c.player_idx];
+                        java_packets::encode_set_health(hpkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+                        send_all_bytes(c.fd, hpkt);
+                        var hurt: u8[>..] = [];
+                        java_packets::encode_hurt_animation(hurt, p.entity_id, 0.0);
+                        broadcast_play(s, hurt);
+                    }
                     let ncx = world::floor_div16(floor(nx) as i32);
                     let ncz = world::floor_div16(floor(nz) as i32);
                     if ncx != c.last_cx || ncz != c.last_cz {
@@ -390,7 +461,16 @@ fn handle_packet(
                 if ok {
                     pmgr.players[c.player_idx].yaw = yaw;
                     pmgr.players[c.player_idx].pitch = pitch;
-                    let _ = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
+                    let fdmg = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
+                    if fdmg > 0.0 {
+                        var hpkt: u8[>..] = [];
+                        let p = pmgr.players[c.player_idx];
+                        java_packets::encode_set_health(hpkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+                        send_all_bytes(c.fd, hpkt);
+                        var hurt: u8[>..] = [];
+                        java_packets::encode_hurt_animation(hurt, p.entity_id, 0.0);
+                        broadcast_play(s, hurt);
+                    }
                     let ncx = world::floor_div16(floor(nx) as i32);
                     let ncz = world::floor_div16(floor(nz) as i32);
                     if ncx != c.last_cx || ncz != c.last_cz {
@@ -436,6 +516,34 @@ fn handle_packet(
                                     }
                                 }
                             }
+                        }
+                    } else if status == 3 || status == 4 {
+                        // Drop entire stack (3) or single item (4) into world
+                        let slot = pmgr.players[c.player_idx].selected_slot as i64;
+                        let held = pmgr.players[c.player_idx].inventory[slot];
+                        if !item::is_empty(held) {
+                            let drop_cnt: u8 = if status == 3 { held.count } else { 1 };
+                            let rad = (pmgr.players[c.player_idx].yaw as f64) * 3.141592653589793 / 180.0;
+                            let vx = -sin(rad) * 0.3;
+                            let vz = cos(rad) * 0.3;
+                            let dstack = item::ItemStack { item_id: held.item_id, count: drop_cnt, durability: held.durability };
+                            let _ = drops::spawn_with_vel(
+                                drop_store,
+                                pmgr.players[c.player_idx].x,
+                                pmgr.players[c.player_idx].y + 1.3,
+                                pmgr.players[c.player_idx].z,
+                                vx,
+                                0.15,
+                                vz,
+                                dstack,
+                                40,
+                            );
+                            if drop_cnt >= held.count {
+                                pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
+                            } else {
+                                pmgr.players[c.player_idx].inventory[slot].count -= drop_cnt;
+                            }
+                            sync_hotbar(c.fd, pmgr.players[c.player_idx]);
                         }
                     } else if status == 6 {
                         // Swap main hand with offhand (slot 40)
@@ -552,6 +660,79 @@ fn handle_packet(
                         net::request_stop();
                     }
                 }
+            } else if pid == java_packets::SB_PLAY_ATTACK {
+                let target_id, _, ok = codec::read_i32(payload, 0);
+                if ok {
+                    let atk_slot = pmgr.players[c.player_idx].selected_slot as i64;
+                    let held = pmgr.players[c.player_idx].inventory[atk_slot];
+                    let base_dmg = if !item::is_empty(held) { item::props(held.item_id).attack_damage } else { 1.0 };
+                    let is_crit = combat::is_critical_hit(
+                        pmgr.players[c.player_idx].fall_distance > 0.0,
+                        pmgr.players[c.player_idx].on_ground,
+                        pmgr.players[c.player_idx].sprinting,
+                        false,
+                    );
+                    let final_dmg = if is_crit { combat::critical(base_dmg) } else { base_dmg };
+                    let kb = combat::knockback_vector(pmgr.players[c.player_idx].yaw, pmgr.players[c.player_idx].sprinting, 0);
+
+                    let midx = mob::find_by_entity_id(mobs, target_id);
+                    if midx >= 0 {
+                        let _, dealt, killed = mob::damage_mob_with_kb(mobs, midx, final_dmg as f32, kb.x, kb.z);
+                        if dealt {
+                            var hurt: u8[>..] = [];
+                            java_packets::encode_hurt_animation(hurt, target_id, 0.0);
+                            broadcast_play(s, hurt);
+                            if killed {
+                                let ld = loot::eval_mob_loot(mob::kind_to_id(mobs.mobs[midx].kind), w.rng_state);
+                                if !item::is_empty(ld.stack) {
+                                    let _ = drops::spawn(drop_store, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z, ld.stack);
+                                }
+                                if ld.xp > 0 {
+                                    pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, ld.xp);
+                                    let xs = pmgr.players[c.player_idx].xp_state;
+                                    var xpkt: u8[>..] = [];
+                                    java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
+                                    send_all_bytes(c.fd, xpkt);
+                                }
+                            }
+                        }
+                    } else {
+                        // PvP against another online player
+                        for ti in pmgr.players.len {
+                            if ti != c.player_idx && pmgr.players[ti].online && pmgr.players[ti].entity_id == target_id {
+                                let dealt = player::apply_damage(pmgr.players[ti], base_dmg, is_crit, false);
+                                if dealt > 0.0 {
+                                    var hurt: u8[>..] = [];
+                                    java_packets::encode_hurt_animation(hurt, target_id, 0.0);
+                                    broadcast_play(s, hurt);
+                                    sync_player_health(s, target_id, pmgr.players[ti]);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else if pid == java_packets::SB_PLAY_USE_ITEM {
+                let slot = pmgr.players[c.player_idx].selected_slot as i64;
+                let held = pmgr.players[c.player_idx].inventory[slot];
+                if !item::is_empty(held) {
+                    let pr = item::props(held.item_id);
+                    if pr.food_points > 0 && (pmgr.players[c.player_idx].hunger_state.food < 20 || pmgr.players[c.player_idx].gamemode == 1) {
+                        hunger::eat(pmgr.players[c.player_idx].hunger_state, pr.food_points, pr.food_saturation);
+                        if pmgr.players[c.player_idx].gamemode != 1 {
+                            if pmgr.players[c.player_idx].inventory[slot].count <= 1 {
+                                pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
+                            } else {
+                                pmgr.players[c.player_idx].inventory[slot].count--;
+                            }
+                            sync_hotbar(c.fd, pmgr.players[c.player_idx]);
+                        }
+                        var hpkt: u8[>..] = [];
+                        let p = pmgr.players[c.player_idx];
+                        java_packets::encode_set_health(hpkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+                        send_all_bytes(c.fd, hpkt);
+                    }
+                }
             } else if pid == java_packets::SB_PLAY_PUNCH {
                 var anim: u8[>..] = [];
                 java_packets::encode_entity_animation(anim, pmgr.players[c.player_idx].entity_id, 0);
@@ -559,9 +740,22 @@ fn handle_packet(
             } else if pid == java_packets::SB_PLAY_CLIENT_CMD {
                 let action, _, ok = codec::read_i32(payload, 0);
                 if ok && action == 0 && !pmgr.players[c.player_idx].alive {
-                    let sy = world::surface_y(w, 0, 0) + 1.0;
-                    player::respawn(pmgr.players[c.player_idx], 0.5, sy, 0.5);
-                    send_initial_play(s, c, w, pmgr);
+                    let sx, sy, sz = world::find_safe_spawn(w);
+                    player::respawn(pmgr.players[c.player_idx], sx + 0.5, sy, sz + 0.5);
+                    let p = pmgr.players[c.player_idx];
+                    let scx = world::floor_div16(floor(p.x) as i32);
+                    let scz = world::floor_div16(floor(p.z) as i32);
+                    c.last_cx = scx;
+                    c.last_cz = scz;
+                    var rpkt: u8[>..] = [];
+                    java_packets::encode_respawn(rpkt, w.seed, p.gamemode as u8, 0);
+                    java_packets::encode_player_abilities(rpkt, p.gamemode);
+                    java_packets::encode_sync_player_pos(rpkt, p.x, p.y, p.z, p.yaw, p.pitch, 3);
+                    java_packets::encode_set_health(rpkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+                    java_packets::encode_set_experience(rpkt, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
+                    send_all_bytes(c.fd, rpkt);
+                    let r = if s.view_dist < 4 { s.view_dist } else { 4 };
+                    stream_spawn_chunks(c.fd, w, scx, scz, r);
                 }
             } else if pid == java_packets::SB_PLAY_SET_HELD {
                 let slot, ok = binary::read_i16be(payload, 0);
@@ -582,6 +776,7 @@ fn poll(
     pmgr:       player::Manager&,
     perms:      permission::Engine&,
     drop_store: drops::Store&,
+    mobs:       mob::Store&,
 ) {
     if s.listen_fd < 0 { return; }
     s.tick_count++;
@@ -639,7 +834,7 @@ fn poll(
             let frame = c.rx_buf[consumed + vn..consumed + vn + plen];
             let pid, idn, idok = codec::read_i32(frame, 0);
             if idok {
-                handle_packet(s, c, pid, frame[idn..], w, pmgr, perms, drop_store);
+                handle_packet(s, c, pid, frame[idn..], w, pmgr, perms, drop_store, mobs);
             }
             consumed += vn + plen;
         }

@@ -9,21 +9,23 @@ const PICKUP_RADIUS_SQ: f64 = 2.25; // 1.5 blocks squared
 const MERGE_RADIUS_SQ:  f64 = 1.0;
 
 struct DropEntity {
-    id:           i64,
-    x:            f64,
-    y:            f64,
-    z:            f64,
-    vx:           f64 = 0.0,
-    vy:           f64 = 0.0,
-    vz:           f64 = 0.0,
-    stack:        item::ItemStack,
-    age_ticks:    i32  = 0,
-    pickup_delay: i32  = 10,
-    alive:        bool = true,
+    id:               i64,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    vx:               f64 = 0.0,
+    vy:               f64 = 0.0,
+    vz:               f64 = 0.0,
+    stack:            item::ItemStack,
+    age_ticks:        i32  = 0,
+    pickup_delay:     i32  = 10,
+    alive:            bool = true,
+    spawned_net:      bool = false,
+    despawn_notified: bool = false,
 }
 
 root struct Store {
-    next_id: i64              = 1,
+    next_id: i64              = 50000,
     items:   DropEntity[>..<] = [],
 }
 
@@ -48,6 +50,24 @@ fn spawn(s: Store&, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
     let id = s.next_id;
     s.next_id++;
     s.items.push(DropEntity { id: id, x: x, y: y, z: z, stack: stack });
+    return id;
+}
+
+fn spawn_with_vel(s: Store&, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, stack: item::ItemStack, delay: i32) -> i64 {
+    if item::is_empty(stack) { return 0; }
+    let id = s.next_id;
+    s.next_id++;
+    s.items.push(DropEntity {
+        id:           id,
+        x:            x,
+        y:            y,
+        z:            z,
+        vx:           vx,
+        vy:           vy,
+        vz:           vz,
+        stack:        stack,
+        pickup_delay: delay,
+    });
     return id;
 }
 
@@ -80,6 +100,11 @@ fn active_count(s: Store&) -> i64 {
 }
 
 fn try_pickup(s: Store&, px: f64, py: f64, pz: f64) -> item::ItemStack, bool {
+    let _, st, ok = try_pickup_with_id(s, px, py, pz);
+    return st, ok;
+}
+
+fn try_pickup_with_id(s: Store&, px: f64, py: f64, pz: f64) -> i64, item::ItemStack, bool {
     for &d in s.items {
         if !d.alive || d.pickup_delay > 0 { continue; }
         let dx = d.x - px;
@@ -87,8 +112,9 @@ fn try_pickup(s: Store&, px: f64, py: f64, pz: f64) -> item::ItemStack, bool {
         let dz = d.z - pz;
         if dx * dx + dy * dy + dz * dz <= PICKUP_RADIUS_SQ {
             d.alive = false;
-            return d.stack, true;
+            d.despawn_notified = true;
+            return d.id, d.stack, true;
         }
     }
-    return item::empty_stack(), false;
+    return 0, item::empty_stack(), false;
 }

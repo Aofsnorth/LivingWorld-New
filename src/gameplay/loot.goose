@@ -58,3 +58,21 @@ fn eval_block_loot(block_id: u16, silk_touch: bool, fortune_level: i32, r: rng&)
         _ => LootDrop { stack: item::empty_stack(), xp: 0 },
     };
 }
+
+// Mob death loot table indexed by mob::kind_to_id (0=Cow..17=Piglin).
+fn eval_mob_loot(kind_id: u8, r: rng&) -> LootDrop {
+    return match kind_id {
+        0 => LootDrop { stack: item::ItemStack { item_id: item::ITEM_COOKED_BEEF, count: (1 + r.rand_int(3)) as u8 }, xp: 2 },
+        1 => LootDrop { stack: item::ItemStack { item_id: item::ITEM_COOKED_BEEF, count: (1 + r.rand_int(2)) as u8 }, xp: 2 },
+        2 => LootDrop { stack: item::ItemStack { item_id: item::ITEM_COOKED_BEEF, count: 1 }, xp: 2 },
+        6 => LootDrop { stack: item::ItemStack { item_id: item::ITEM_APPLE, count: 1 }, xp: 2 },
+        3 => LootDrop { stack: item::ItemStack { item_id: item::ITEM_COAL, count: (1 + r.rand_int(2)) as u8 }, xp: 5 },
+        4 => LootDrop { stack: item::ItemStack { item_id: item::ITEM_COAL, count: 1 }, xp: 5 },
+        5 => LootDrop { stack: item::ItemStack { item_id: item::ITEM_COAL, count: (1 + r.rand_int(2)) as u8 }, xp: 5 },
+        9 => LootDrop { stack: item::ItemStack { item_id: item::ITEM_RAW_IRON, count: (3 + r.rand_int(3)) as u8 }, xp: 0 },
+        13 => LootDrop { stack: item::ItemStack { item_id: item::ITEM_DIAMOND, count: 1 }, xp: 5 },
+        15 => LootDrop { stack: item::ItemStack { item_id: item::ITEM_RAW_GOLD, count: 1 }, xp: 10 },
+        17 => LootDrop { stack: item::ItemStack { item_id: item::ITEM_RAW_GOLD, count: 1 }, xp: 5 },
+        _ => LootDrop { stack: item::empty_stack(), xp: 2 },
+    };
+}

@@ -116,7 +116,7 @@ fn tick_once(
     perms:      permission::Engine&,
     java_srv:   java_proto::Server&,
 ) {
-    java_proto::poll(java_srv, w, players, perms, drop_store);
+    java_proto::poll(java_srv, w, players, perms, drop_store, mobs);
     bedrock_proto::poll(rt.bedrock_srv, w, players, perms);
     world::tick(w);
     randomticks::tick_world(w, w.rng_state, 1);
@@ -129,6 +129,7 @@ fn tick_once(
     rt.ticks_executed++;
     if (rt.ticks_executed % 2) == 0 {
         crossplay::sync_player_positions(java_srv, rt.bedrock_srv, players);
+        crossplay::sync_mobs_and_drops(java_srv, rt.bedrock_srv, mobs, drop_store, players);
     }
     if (rt.ticks_executed % 20) == 0 {
         crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);

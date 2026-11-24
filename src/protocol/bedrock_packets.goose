@@ -38,7 +38,9 @@ const PK_TEXT:                       i32 = 0x09;
 const PK_SET_TIME:                   i32 = 0x0A;
 const PK_START_GAME:                 i32 = 0x0B;
 const PK_ADD_PLAYER:                 i32 = 0x0C;
+const PK_ADD_ACTOR:                  i32 = 0x0D;
 const PK_REMOVE_ACTOR:               i32 = 0x0E;
+const PK_MOVE_ACTOR_ABS:             i32 = 0x12;
 const PK_MOVE_PLAYER:                i32 = 0x13;
 const PK_UPDATE_BLOCK:               i32 = 0x15;
 const PK_LEVEL_EVENT:                i32 = 0x19;
@@ -667,4 +669,59 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
     a.flags = flags as! u64;
     a.tick = tick as! u64;
     return a, true;
+}
+
+// Encode Bedrock AddActor (0x0D) for non-player mobs.
+fn encode_add_actor(
+    out:        u8[>..]&,
+    entity_id:  i64,
+    actor_type: const u8[:],
+    x:          f32,
+    y:          f32,
+    z:          f32,
+    yaw:        f32,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag32(body, entity_id as i32); // unique ID
+    codec::write_u32(body, entity_id as! u32);     // runtime ID
+    codec::write_string(body, actor_type);         // e.g. "minecraft:zombie"
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    binary::write_f32le(body, 0.0); // vx
+    binary::write_f32le(body, 0.0); // vy
+    binary::write_f32le(body, 0.0); // vz
+    binary::write_f32le(body, 0.0); // pitch
+    binary::write_f32le(body, yaw); // yaw
+    binary::write_f32le(body, yaw); // head yaw
+    binary::write_f32le(body, yaw); // body yaw
+    codec::write_u32(body, 0);      // attributes count
+    codec::write_u32(body, 0);      // entity metadata count
+    codec::write_u32(body, 0);      // int properties
+    codec::write_u32(body, 0);      // float properties
+    codec::write_u32(body, 0);      // links count
+    wrap_game_batch(out, PK_ADD_ACTOR, body);
+}
+
+// Encode Bedrock MoveActorAbsolute (0x12) for smooth mob position updates.
+fn encode_move_actor_absolute(
+    out:        u8[>..]&,
+    runtime_id: u64,
+    x:          f32,
+    y:          f32,
+    z:          f32,
+    pitch:      f32,
+    yaw:        f32,
+    on_ground:  bool,
+) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    body.push(if on_ground { 0x01 } else { 0x00 });
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    body.push(((((pitch * 256.0) / 360.0) as i32) & 0xFF) as u8);
+    body.push(((((yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
+    body.push(((((yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
+    wrap_game_batch(out, PK_MOVE_ACTOR_ABS, body);
 }

@@ -8,12 +8,14 @@ import lw.core.net;
 import lw.core.config;
 import lw.core.version;
 import lw.gameplay.blocks;
+import lw.gameplay.item;
 import lw.gameplay.drops;
 import lw.gameplay.permission;
 import lw.world.chunk;
 import lw.world.terrain;
 import lw.world.world;
 import lw.entity.player;
+import lw.entity.mob;
 import lw.protocol.codec;
 import lw.protocol.nbt;
 import lw.protocol.blockconv;
@@ -124,6 +126,25 @@ fn test_java_play_packets_and_chunk_wire() {
     mp.push(1);
     let x, y, z, og, ok = java_packets::decode_move_pos(mp);
     assert(ok && x == 12.5 && y == 65.0 && z == -8.25 && og);
+
+    // Mob spawn, Item drop entity, HurtAnimation, Respawn wire encoders
+    var mstore = mob::Store {};
+    let _ = mob::spawn(mstore, mob::MobKind.Zombie, 3.5, 64.0, -4.5);
+    var mob_pkt: u8[>..] = [];
+    java_packets::encode_spawn_mob(mob_pkt, mstore.mobs[0]);
+    assert(mob_pkt.len > 30);
+
+    var drop_pkt: u8[>..] = [];
+    java_packets::encode_spawn_item_entity(drop_pkt, 50001, 2.0, 64.5, 2.0, item::ItemStack { item_id: item::ITEM_DIAMOND, count: 2 });
+    assert(drop_pkt.len > 30);
+
+    var hurt_pkt: u8[>..] = [];
+    java_packets::encode_hurt_animation(hurt_pkt, 100, 0.0);
+    assert(hurt_pkt.len > 5);
+
+    var rsp_pkt: u8[>..] = [];
+    java_packets::encode_respawn(rsp_pkt, 12345, 0, 0);
+    assert(rsp_pkt.len > 20);
 }
 
 fn test_java_tcp_slp_and_login() {
@@ -139,6 +160,7 @@ fn test_java_tcp_slp_and_login() {
     var perms = permission::Engine {};
     permission::init_defaults(perms);
     var drop_store = drops::Store {};
+    var mobs = mob::Store {};
     assert(java_proto::start(jsrv, cfg));
 
     // 1. Verify SLP Status handshake
@@ -160,7 +182,7 @@ fn test_java_tcp_slp_and_login() {
     var resp: u8[>..] = [];
     var tries = 0;
     while resp.len == 0 && tries < 100 {
-        java_proto::poll(jsrv, w, pmgr, perms, drop_store);
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs);
         let _ = net::tcp_recv(cli, resp, 1024);
         tries++;
     }
@@ -191,7 +213,7 @@ fn test_java_tcp_slp_and_login() {
     var lresp: u8[>..] = [];
     tries = 0;
     while lresp.len == 0 && tries < 100 {
-        java_proto::poll(jsrv, w, pmgr, perms, drop_store);
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs);
         let _ = net::tcp_recv(pcli, lresp, 1024);
         tries++;
     }
@@ -206,7 +228,7 @@ fn test_java_tcp_slp_and_login() {
     var cfg_resp: u8[>..] = [];
     tries = 0;
     while tries < 80 {
-        java_proto::poll(jsrv, w, pmgr, perms, drop_store);
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs);
         let got = net::tcp_recv(pcli, cfg_resp, 4096);
         if got <= 0 && cfg_resp.len > 15000 { break; }
         tries++;
@@ -221,7 +243,7 @@ fn test_java_tcp_slp_and_login() {
     var play_resp: u8[>..] = [];
     tries = 0;
     while tries < 80 {
-        java_proto::poll(jsrv, w, pmgr, perms, drop_store);
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs);
         let got = net::tcp_recv(pcli, play_resp, 4096);
         if got <= 0 && play_resp.len > 500 { break; }
         tries++;
@@ -237,7 +259,7 @@ fn test_java_tcp_slp_and_login() {
     var mv_wire: u8[>..] = [];
     codec::frame_java_packet(mv_wire, java_packets::SB_PLAY_MOVE_POS, mv_body);
     assert(net::tcp_send(pcli, mv_wire) == mv_wire.len);
-    for _ in 20 { java_proto::poll(jsrv, w, pmgr, perms, drop_store); }
+    for _ in 20 { java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs); }
     assert(pmgr.players[0].x == 14.5 && pmgr.players[0].z == -7.25);
 
     net::close(pcli);
@@ -293,6 +315,14 @@ fn test_bedrock_raknet_and_subchunk_packets() {
     codec::write_i64(ai_buf, 200);
     let ai, ok_ai = bedrock_packets::decode_player_auth_input(ai_buf);
     assert(ok_ai && ai.x == 5.5 && ai.tick == 200);
+
+    // Bedrock AddActor & MoveActorAbsolute
+    var actor_pkt: u8[>..] = [];
+    bedrock_packets::encode_add_actor(actor_pkt, 10001, "minecraft:zombie", 5.0, 64.0, -3.0, 45.0);
+    assert(actor_pkt.len > 20 && actor_pkt[0] == bedrock_packets::RAK_GAME_BATCH);
+    var mv_actor: u8[>..] = [];
+    bedrock_packets::encode_move_actor_absolute(mv_actor, 10001, 5.5, 64.0, -2.5, 0.0, 90.0, true);
+    assert(mv_actor.len > 15 && mv_actor[0] == bedrock_packets::RAK_GAME_BATCH);
 }
 
 fn test_bedrock_udp_raknet_ping() {
