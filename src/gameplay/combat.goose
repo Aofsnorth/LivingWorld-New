@@ -1,15 +1,99 @@
-// Edition-agnostic vanilla combat math: armor, resistance, crits, knockback, fall damage.
+// Edition-agnostic vanilla combat math: weapons, shields, sweep attacks,
+// armor/toughness, resistance, critical hits, knockback, i-frames, and fall damage.
 namespace combat;
 
 import std;
 import math;
+import gameplay.blocks;
+import gameplay.item;
 
-const INVULN_TICKS: i32 = 10;
+const INVULN_TICKS:  i32 = 10; // half-second hurt invulnerability window
+const IFRAMES_TICKS: i32 = 20; // full 1-second vanilla invulnerability reference
+const SWEEP_RADIUS:  f64 = 1.0;
 
 struct Vec3 {
-    x: f64,
-    y: f64,
-    z: f64,
+    x: f64 = 0.0,
+    y: f64 = 0.0,
+    z: f64 = 0.0,
+}
+
+struct AttackSwing {
+    base_damage: f64  = 1.0,
+    is_sweep:    bool = false,
+    is_critical: bool = false,
+    sprinting:   bool = false,
+}
+
+fn is_invulnerable(invuln_ticks: i32) -> bool {
+    return invuln_ticks > 0;
+}
+
+// Reports whether item_id is any vanilla sword (symbolic constants + registry lookup).
+fn is_sword_item(item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    if item_id == item::ITEM_WOODEN_SWORD
+        || item_id == item::ITEM_STONE_SWORD
+        || item_id == item::ITEM_IRON_SWORD
+        || item_id == item::ITEM_DIAMOND_SWORD {
+        return true;
+    }
+    let gold = item::id_by_name("minecraft:golden_sword");
+    if gold != item::ITEM_AIR && item_id == gold { return true; }
+    let neth = item::id_by_name("minecraft:netherite_sword");
+    if neth != item::ITEM_AIR && item_id == neth { return true; }
+    return match item::props(item_id).tool_kind {
+        Sword => true,
+        _ => false,
+    };
+}
+
+// Vanilla sword attack damage (material bonus + 1.0 base fist damage), or 1.0 for bare hand/non-sword.
+fn sword_damage(item_id: u16) -> f64 {
+    if item_id == item::ITEM_WOODEN_SWORD { return 5.0; }
+    if item_id == item::ITEM_STONE_SWORD { return 6.0; }
+    if item_id == item::ITEM_IRON_SWORD { return 7.0; }
+    if item_id == item::ITEM_DIAMOND_SWORD { return 8.0; }
+    let gold = item::id_by_name("minecraft:golden_sword");
+    if gold != item::ITEM_AIR && item_id == gold { return 5.0; }
+    let neth = item::id_by_name("minecraft:netherite_sword");
+    if neth != item::ITEM_AIR && item_id == neth { return 9.0; }
+    if is_sword_item(item_id) {
+        let bonus = item::props(item_id).attack_damage;
+        return if bonus > 0.0 { bonus + 1.0 } else { 1.0 };
+    }
+    return 1.0;
+}
+
+// Effective melee base damage for any held item (swords, axes, tools, or bare hand).
+fn weapon_damage(item_id: u16) -> f64 {
+    if item_id == item::ITEM_AIR { return 1.0; }
+    if is_sword_item(item_id) { return sword_damage(item_id); }
+    let dmg = item::props(item_id).attack_damage;
+    return if dmg > 1.0 { dmg } else { 1.0 };
+}
+
+// Reports whether item_id is a vanilla shield.
+fn is_shield_item(item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    let sid = item::id_by_name("minecraft:shield");
+    return sid != item::ITEM_AIR && item_id == sid;
+}
+
+// Reports whether an attacking weapon is an axe (which disables shields on block).
+fn disables_shield(attacker_item: u16) -> bool {
+    if attacker_item == item::ITEM_AIR { return false; }
+    return match item::props(attacker_item).tool_kind {
+        Axe => true,
+        _ => false,
+    };
+}
+
+// Apply shield blocking to incoming melee damage. Returns (remaining_damage, was_blocked).
+fn apply_shield_block(damage: f64, has_shield: bool, blocking: bool) -> f64, bool {
+    if !has_shield || !blocking || damage <= 0.0 {
+        return damage, false;
+    }
+    return 0.0, true;
 }
 
 // Vanilla Java armor + toughness damage reduction formula:
@@ -40,7 +124,77 @@ fn is_critical_hit(falling: bool, on_ground: bool, sprinting: bool, in_water: bo
     return falling && !on_ground && !sprinting && !in_water;
 }
 
-// Compute knockback impulse from attacker yaw (degrees) and optional sprint bonus.
+// Base sweep damage (50% of sword base damage).
+fn sweep_damage(base: f64) -> f64 {
+    if base <= 0.0 { return 0.0; }
+    return base * 0.5;
+}
+
+// Enchantment-aware sweep damage: 50% base at level 0, vanilla 1 + base * lvl/(lvl+1) for Sweeping Edge >= 1.
+fn sweep_damage_enchanted(base: f64, sweeping_edge_level: i32) -> f64 {
+    if base <= 0.0 { return 0.0; }
+    if sweeping_edge_level <= 0 { return sweep_damage(base); }
+    let lvl = sweeping_edge_level as f64;
+    return 1.0 + base * (lvl / (lvl + 1.0));
+}
+
+// Construct an AttackSwing from attacker state.
+fn build_swing(held_item: u16, full_charge: bool, is_crit: bool, sprinting: bool) -> AttackSwing {
+    let sword = is_sword_item(held_item);
+    return AttackSwing {
+        base_damage: sword_damage(held_item),
+        is_sweep:    sword && full_charge && !is_crit && !sprinting,
+        is_critical: is_crit,
+        sprinting:   sprinting,
+    };
+}
+
+// Resolve final HP damage for a melee swing against a player or mob target.
+fn swing_final_damage(
+    s:                AttackSwing,
+    armor_points:     f64,
+    armor_toughness:  f64,
+    resistance_level: i32,
+    is_player:        bool,
+) -> f64 {
+    var dmg = s.base_damage;
+    if s.is_critical { dmg = critical(dmg); }
+    if is_player { dmg = after_armor(dmg, armor_points, armor_toughness); }
+    if resistance_level > 0 { dmg = after_resistance(dmg, resistance_level); }
+    return if dmg < 0.0 { 0.0 } else { dmg };
+}
+
+// Velocity-preserving vanilla LivingEntity.knockback:
+// dir_x/dir_z is the vector from victim to attacker (attacker - victim); victim is pushed away.
+fn knockback(
+    vel:           Vec3,
+    strength:      f64,
+    dir_x:         f64,
+    dir_z:         f64,
+    kb_resistance: f64,
+    on_ground:     bool,
+) -> Vec3 {
+    var resist = kb_resistance;
+    if resist < 0.0 { resist = 0.0; }
+    if resist > 1.0 { resist = 1.0; }
+    let eff = strength * (1.0 - resist);
+    let d = sqrt(dir_x * dir_x + dir_z * dir_z);
+    if eff <= 0.0 || d == 0.0 { return vel; }
+    let px = (dir_x / d) * eff;
+    let pz = (dir_z / d) * eff;
+    var ny = vel.y;
+    if on_ground {
+        let up = vel.y / 2.0 + eff;
+        ny = if up < 0.4 { up } else { 0.4 };
+    }
+    return Vec3 {
+        x: vel.x / 2.0 - px,
+        y: ny,
+        z: vel.z / 2.0 - pz,
+    };
+}
+
+// Compute knockback impulse from attacker yaw (degrees) and optional sprint/Knockback bonus.
 fn knockback_vector(attacker_yaw_deg: f64, sprinting: bool, knockback_level: i32) -> Vec3 {
     let rad = attacker_yaw_deg * 3.141592653589793 / 180.0;
     let base_strength = 0.4;
