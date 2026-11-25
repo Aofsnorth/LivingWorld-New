@@ -442,8 +442,38 @@ fn encode_inventory_slot(out: u8[>..]&, window_id: u32, slot: u32, java_item_id:
     wrap_game_batch(out, PK_INVENTORY_SLOT, body);
 }
 
-// Encode Bedrock PlayerList (0x3F) ActionAdd (variant=1, legacy=0) with a valid default Steve 64x64 skin.
-fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, username: const u8[:]) {
+// Encode Bedrock SetActorMotion (0x28) to apply knockback/velocity to an entity (gophertunnel v1.62.0).
+fn encode_set_actor_motion(out: u8[>..]&, runtime_id: u64, vx: f32, vy: f32, vz: f32, tick: u64) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    binary::write_f32le(body, vx);
+    binary::write_f32le(body, vy);
+    binary::write_f32le(body, vz);
+    codec::write_i64(body, tick as! i64);
+    wrap_game_batch(out, PK_SET_ACTOR_MOTION, body);
+}
+
+// Encode Bedrock ActorEvent (0x1B) — event_type 2 = HurtAnimation (gophertunnel v1.62.0).
+fn encode_actor_event(out: u8[>..]&, runtime_id: u64, event_type: u8, event_data: i32) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    body.push(event_type);
+    codec::write_zigzag32(body, event_data);
+    body.push(0); // Optional[FireAtPosition] = absent
+    wrap_game_batch(out, PK_ACTOR_EVENT, body);
+}
+
+// Encode Bedrock PlayerList (0x3F) ActionAdd (variant=1, legacy=0) with real RGBA skin or default Steve fallback.
+fn encode_player_list_add_skin(
+    out:       u8[>..]&,
+    uuid:      const u8[16],
+    entity_id: i64,
+    username:  const u8[:],
+    skin_rgba: const u8[:],
+    skin_w:    u32,
+    skin_h:    u32,
+    skin_slim: bool,
+) {
     var body: u8[>..] = [];
     codec::write_u32(body, 1); // Entries count = 1
     codec::write_u32(body, 1); // ActionType variant = 1 (PlayerListActionAdd)
@@ -455,27 +485,39 @@ fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, use
     codec::write_string(body, ""); // PlatformChatID
     binary::write_i32le(body, -1); // BuildPlatform = DeviceUnknown (-1)
 
-    // Skin (Protocol 2193 / gophertunnel v1.62.0 Skin.Marshal): 64x64 RGBA Steve skin
+    // Skin (Protocol 2193 / gophertunnel v1.62.0 Skin.Marshal)
     var skin_id: u8[>..] = [];
     format(skin_id, "00000000-0000-4000-8000-", entity_id);
     codec::write_string(body, skin_id);
     codec::write_string(body, ""); // PlayFabID (inside Skin in Protocol 2193)
-    codec::write_u32(body, blockconv::skin_resource_patch_len() as u32);
-    blockconv::append_skin_resource_patch(body);
-    binary::write_u32le(body, 64); // SkinImageWidth
-    binary::write_u32le(body, 64); // SkinImageHeight
-    codec::write_u32(body, 64 * 64 * 4); // SkinData len = 16384
-    // Compact Steve-colored RGBA texture (skin/shirt/pants tones)
-    for row in 64 {
-        for col in 64 {
-            let is_head = row < 16 && col < 32;
-            let is_shirt = row >= 16 && row < 32;
-            if is_head {
-                body.push(0xC6); body.push(0x96); body.push(0x74); body.push(0xFF);
-            } else if is_shirt {
-                body.push(0x00); body.push(0xAA); body.push(0xAA); body.push(0xFF);
-            } else {
-                body.push(0x3B); body.push(0x4C); body.push(0x9E); body.push(0xFF);
+    if skin_slim {
+        codec::write_string(body, "{\"geometry\":{\"default\":\"geometry.humanoid.customSlim\"}}");
+    } else {
+        codec::write_u32(body, blockconv::skin_resource_patch_len() as u32);
+        blockconv::append_skin_resource_patch(body);
+    }
+    let has_custom = skin_w > 0 && skin_h > 0 && skin_rgba.len == ((skin_w as i64) * skin_h * 4);
+    if has_custom {
+        binary::write_u32le(body, skin_w);
+        binary::write_u32le(body, skin_h);
+        codec::write_u32(body, skin_rgba.len as u32);
+        body.append(skin_rgba);
+    } else {
+        binary::write_u32le(body, 64); // SkinImageWidth
+        binary::write_u32le(body, 64); // SkinImageHeight
+        codec::write_u32(body, 64 * 64 * 4); // SkinData len = 16384
+        // Compact Steve-colored RGBA texture (skin/shirt/pants tones)
+        for row in 64 {
+            for col in 64 {
+                let is_head = row < 16 && col < 32;
+                let is_shirt = row >= 16 && row < 32;
+                if is_head {
+                    body.push(0xC6); body.push(0x96); body.push(0x74); body.push(0xFF);
+                } else if is_shirt {
+                    body.push(0x00); body.push(0xAA); body.push(0xAA); body.push(0xFF);
+                } else {
+                    body.push(0x3B); body.push(0x4C); body.push(0x9E); body.push(0xFF);
+                }
             }
         }
     }
@@ -483,12 +525,12 @@ fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, use
     binary::write_u32le(body, 0); // CapeImageWidth
     binary::write_u32le(body, 0); // CapeImageHeight
     codec::write_u32(body, 0);    // CapeData len
-    codec::write_string(body, "{}");     // SkinGeometry (built-in geometry.humanoid.custom)
+    codec::write_string(body, "{}");     // SkinGeometry (built-in geometry.humanoid.custom/customSlim)
     codec::write_string(body, "1.26.50"); // GeometryDataEngineVersion
     codec::write_u32(body, 0);           // AnimationData len
     codec::write_string(body, "");       // CapeID
     codec::write_string(body, skin_id);  // FullID
-    body.push(1);                        // ArmSize = ArmSizeWide (1)
+    body.push(if skin_slim { 0 } else { 1 }); // ArmSize: 0=Slim, 1=Wide
     binary::write_u32be(body, 0);        // SkinColour BEARGB
     codec::write_u32(body, 0);           // PersonaPieces count
     codec::write_u32(body, 0);           // PieceTintColours count
@@ -505,6 +547,12 @@ fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, use
     body.push(0);                        // SubClient
     binary::write_u32be(body, 0xFFFFFFFF); // PlayerColour BEARGB
     wrap_game_batch(out, PK_PLAYER_LIST, body);
+}
+
+// Encode Bedrock PlayerList (0x3F) ActionAdd with default Steve skin.
+fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, username: const u8[:]) {
+    var empty: u8[>..] = [];
+    encode_player_list_add_skin(out, uuid, entity_id, username, empty, 0, 0, false);
 }
 
 // Encode Bedrock PlayerList (0x3F) ActionRemove (variant=0, legacy=1).

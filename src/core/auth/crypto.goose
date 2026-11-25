@@ -159,6 +159,85 @@ fn verify_mojang_has_joined(
     return parse_mojang_has_joined_json(resp, out_id, out_name, out_tex_val, out_tex_sig);
 }
 
+// Fetch a player's signed Mojang textures property (for Java) and decoded RGBA skin (for Bedrock) by username.
+// Returns (width, height, is_slim, ok). Best-effort with short timeouts so offline/local joins never stall.
+fn fetch_mojang_skin_by_username(
+    username:      const u8[:],
+    out_tex_val:   u8[>..]&,
+    out_tex_sig:   u8[>..]&,
+    out_skin_rgba: u8[>..]&,
+) -> u32, u32, bool, bool {
+    if username.len == 0 || username.len > 16 { return 0, 0, false, false; }
+    for i in username.len {
+        let c = username[i];
+        let ok_ch = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+        if !ok_ch { return 0, 0, false, false; }
+    }
+
+    // 1. Resolve username -> Mojang UUID
+    var id_url: u8[>..] = [];
+    format(id_url, "https://api.mojang.com/users/profiles/minecraft/", username);
+    var id_resp: u8[>..] = [];
+    if net::http_get(id_url, "", 2000, id_resp) != 200 || id_resp.len < 8 {
+        return 0, 0, false, false;
+    }
+    var id_doc: json::Node[>..] = [];
+    var id_dec: u8[>..]         = [];
+    let id_root, _ = json::parse(id_resp, id_doc, id_dec);
+    guard id_root else { return 0, 0, false, false; }
+    let mojang_id, ok_mid = json::as_string(json::member(id_root, "id"));
+    if !ok_mid || mojang_id.len < 32 { return 0, 0, false, false; }
+
+    // 2. Fetch signed profile properties from sessionserver
+    var prof_url: u8[>..] = [];
+    format(prof_url, "https://sessionserver.mojang.com/session/minecraft/profile/", mojang_id, "?unsigned=false");
+    var prof_resp: u8[>..] = [];
+    if net::http_get(prof_url, "", 2000, prof_resp) != 200 || prof_resp.len < 16 {
+        return 0, 0, false, false;
+    }
+    var tmp_id:   u8[>..] = [];
+    var tmp_name: u8[>..] = [];
+    if !parse_mojang_has_joined_json(prof_resp, tmp_id, tmp_name, out_tex_val, out_tex_sig) || out_tex_val.len == 0 {
+        return 0, 0, false, false;
+    }
+
+    // 3. Base64-decode textures JSON to extract skin PNG URL and slim/wide model
+    var tex_json: u8[>..] = [];
+    if !base64url_decode(out_tex_val, tex_json) || tex_json.len < 8 {
+        return 0, 0, false, true;
+    }
+    var tdoc: json::Node[>..] = [];
+    var tdec: u8[>..]         = [];
+    let troot, _ = json::parse(tex_json, tdoc, tdec);
+    guard troot else { return 0, 0, false, true; }
+    let textures_obj = json::member(troot, "textures");
+    guard textures_obj else { return 0, 0, false, true; }
+    let skin_obj = json::member(textures_obj, "SKIN");
+    guard skin_obj else { return 0, 0, false, true; }
+    let skin_url, ok_surl = json::as_string(json::member(skin_obj, "url"));
+    var is_slim = false;
+    let meta_obj = json::member(skin_obj, "metadata");
+    if meta_obj {
+        let model_s, ok_m = json::as_string(json::member(meta_obj, "model"));
+        if ok_m && model_s == "slim" { is_slim = true; }
+    }
+    if !ok_surl || skin_url.len == 0 {
+        return 0, 0, is_slim, true;
+    }
+
+    // 4. Download skin PNG and decode into RGBA for Bedrock cross-play rendering
+    var png_resp: u8[>..] = [];
+    if net::http_get(skin_url, "", 2000, png_resp) == 200 && png_resp.len > 33 {
+        let dims = net::png_decode_rgba(png_resp, out_skin_rgba);
+        if dims > 0 {
+            let sw = ((dims >> 32) & 0xFFFFFFFF) as u32;
+            let sh = (dims & 0xFFFFFFFF) as u32;
+            return sw, sh, is_slim, true;
+        }
+    }
+    return 0, 0, is_slim, true;
+}
+
 // ==================== Bedrock Encryption & Handshake JWT ====================
 
 // Derive 32-byte Bedrock AES-256-CTR key: SHA256(salt || shared_secret).

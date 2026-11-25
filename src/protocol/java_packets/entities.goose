@@ -16,7 +16,19 @@ fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
     for i in 16 { body.push(p.uuid[i]); }
     let name_len = if p.username.len > 16 { 16 } else { p.username.len };
     codec::write_string(body, p.username[0..name_len]);
-    codec::write_i32(body, 0); // properties count
+    if p.skin_tex_val.len > 0 {
+        codec::write_i32(body, 1); // 1 property ("textures")
+        codec::write_string(body, "textures");
+        codec::write_string(body, p.skin_tex_val);
+        if p.skin_tex_sig.len > 0 {
+            body.push(1); // isSigned = true
+            codec::write_string(body, p.skin_tex_sig);
+        } else {
+            body.push(0); // isSigned = false
+        }
+    } else {
+        codec::write_i32(body, 0); // properties count
+    }
     codec::write_i32(body, p.gamemode);
     body.push(1); // listed = true
     codec::write_i32(body, 20); // latency ms

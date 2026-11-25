@@ -190,6 +190,7 @@ fn tick_once(
     java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
     bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs);
     let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
+    crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
 
     world::tick(w);
     if w.weather_changed {

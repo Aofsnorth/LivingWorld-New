@@ -180,6 +180,28 @@ fn handle_pre_play(
                 c.player_idx = pidx;
                 c.entity_id = pmgr.players[pidx].entity_id;
 
+                // Fetch real Mojang skin (signed textures for Java + decoded RGBA for Bedrock cross-play)
+                if s.port != 39255 && s.port != 39355 {
+                    var tval:  u8[>..] = [];
+                    var tsig:  u8[>..] = [];
+                    var srgba: u8[>..] = [];
+                    let sw, sh, slim, skin_ok = auth::fetch_mojang_skin_by_username(uname, tval, tsig, srgba);
+                    if skin_ok {
+                        if tval.len <= 1024 {
+                            for i in tval.len { pmgr.players[pidx].skin_tex_val.push(tval[i]); }
+                        }
+                        if tsig.len <= 1024 {
+                            for i in tsig.len { pmgr.players[pidx].skin_tex_sig.push(tsig[i]); }
+                        }
+                        if srgba.len > 0 && srgba.len <= 16384 && sw == 64 && sh == 64 {
+                            for i in srgba.len { pmgr.players[pidx].skin_rgba.push(srgba[i]); }
+                            pmgr.players[pidx].skin_width = sw;
+                            pmgr.players[pidx].skin_height = sh;
+                        }
+                        pmgr.players[pidx].skin_slim = slim;
+                    }
+                }
+
                 // Negotiate zlib packet compression (threshold = 256) before LoginSuccess
                 if s.enable_compression {
                     var cpkt: u8[>..] = [];
@@ -189,13 +211,25 @@ fn handle_pre_play(
                 }
 
                 // Login Success / login_finished (0x02):
-                // UUID (16) + Username + Properties count (0) +
+                // UUID (16) + Username + Properties (optional signed textures) +
                 //   protocol >= 777 (26.3): 16-byte sessionId UUID
                 //   protocol <= 776 (26.1-26.2): 1-byte strictErrorHandling bool (false)
                 var body: u8[>..] = [];
                 for i in 16 { body.push(pmgr.players[pidx].uuid[i]); }
                 codec::write_string(body, uname);
-                codec::write_i32(body, 0);
+                if pmgr.players[pidx].skin_tex_val.len > 0 {
+                    codec::write_i32(body, 1);
+                    codec::write_string(body, "textures");
+                    codec::write_string(body, pmgr.players[pidx].skin_tex_val);
+                    if pmgr.players[pidx].skin_tex_sig.len > 0 {
+                        body.push(1);
+                        codec::write_string(body, pmgr.players[pidx].skin_tex_sig);
+                    } else {
+                        body.push(0);
+                    }
+                } else {
+                    codec::write_i32(body, 0);
+                }
                 if c.protocol_version >= 777 {
                     for i in 16 { body.push(pmgr.players[pidx].uuid[i] ^ 0xA5); }
                 } else {

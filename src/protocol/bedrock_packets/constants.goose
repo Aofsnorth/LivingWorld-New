@@ -50,6 +50,7 @@ const PK_MOVE_ACTOR_ABS:             i32 = 0x12;
 const PK_MOVE_PLAYER:                i32 = 0x13;
 const PK_UPDATE_BLOCK:               i32 = 0x15;
 const PK_LEVEL_EVENT:                i32 = 0x19;
+const PK_ACTOR_EVENT:                i32 = 0x1B;
 const PK_MOB_EFFECT:                 i32 = 0x1C;
 const PK_UPDATE_ATTRIBUTES:          i32 = 0x1D;
 const PK_INVENTORY_TRANSACTION:      i32 = 0x1E;

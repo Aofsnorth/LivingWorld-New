@@ -138,6 +138,11 @@ fn handle_inventory_transaction(
         let midx = mob::find_by_entity_id(mobs, target_id);
         if midx >= 0 {
             let _, dealt, killed = mob::damage_mob_with_kb(mobs, midx, base_dmg as f32, kb.x, kb.z);
+            if dealt {
+                var hurt: u8[>..] = [];
+                bedrock_packets::encode_actor_event(hurt, target_id as! u64, 2, 0);
+                broadcast_game_packet(s, hurt);
+            }
             if dealt && killed {
                 let ld = loot::eval_mob_loot(mob::kind_to_id(mobs.mobs[midx].kind), w.rng_state);
                 if !item::is_empty(ld.stack) {
@@ -147,7 +152,15 @@ fn handle_inventory_transaction(
         } else {
             for ti in pmgr.players.len {
                 if ti != pidx && pmgr.players[ti].online && pmgr.players[ti].entity_id == target_id {
-                    let _ = player::apply_damage(pmgr.players[ti], base_dmg, false, false);
+                    let dealt = player::apply_damage(pmgr.players[ti], base_dmg, false, false);
+                    if dealt > 0.0 {
+                        pmgr.players[ti].pending_kb = true;
+                        pmgr.players[ti].pending_kb_x = kb.x;
+                        pmgr.players[ti].pending_kb_y = kb.y;
+                        pmgr.players[ti].pending_kb_z = kb.z;
+                        pmgr.players[ti].pending_hurt = true;
+                        pmgr.players[ti].pending_hurt_yaw = pmgr.players[pidx].yaw;
+                    }
                     break;
                 }
             }

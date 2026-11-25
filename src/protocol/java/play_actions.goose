@@ -635,14 +635,17 @@ fn handle_play_actions(
                     }
                 }
             } else {
-                // PvP against another online player
+                // PvP against another online player (Java or Bedrock) with vanilla knockback
                 for ti in pmgr.players.len {
                     if ti != c.player_idx && pmgr.players[ti].online && pmgr.players[ti].entity_id == target_id {
                         let dealt = player::apply_damage(pmgr.players[ti], base_dmg, is_crit, false);
                         if dealt > 0.0 {
-                            var hurt: u8[>..] = [];
-                            java_packets::encode_hurt_animation(hurt, target_id, 0.0);
-                            broadcast_play(s, hurt);
+                            pmgr.players[ti].pending_kb = true;
+                            pmgr.players[ti].pending_kb_x = kb.x;
+                            pmgr.players[ti].pending_kb_y = kb.y;
+                            pmgr.players[ti].pending_kb_z = kb.z;
+                            pmgr.players[ti].pending_hurt = true;
+                            pmgr.players[ti].pending_hurt_yaw = pmgr.players[c.player_idx].yaw;
                             sync_player_health(s, target_id, pmgr.players[ti]);
                         }
                         break;

@@ -108,7 +108,16 @@ fn sync_player_positions(
                 if p.online {
                     if !p.bedrock_spawned {
                         var bpl: u8[>..] = [];
-                        bedrock_packets::encode_player_list_add(bpl, p.uuid, p.entity_id, p.username);
+                        bedrock_packets::encode_player_list_add_skin(
+                            bpl,
+                            p.uuid,
+                            p.entity_id,
+                            p.username,
+                            p.skin_rgba,
+                            p.skin_width,
+                            p.skin_height,
+                            p.skin_slim,
+                        );
                         bedrock_proto::broadcast_game_packet(bsrv, bpl);
                         var bap: u8[>..] = [];
                         bedrock_packets::encode_add_player(bap, p.uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.gamemode);
@@ -139,6 +148,52 @@ fn sync_player_positions(
                 }
             },
         }
+    }
+}
+
+// Relay pending PvP hurt animations, knockback velocity, and updated health across both Java and Bedrock.
+fn sync_player_combat(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    pmgr: player::Manager&,
+    tick: u64,
+) {
+    for &p in pmgr.players {
+        if !p.online { continue; }
+        if !p.pending_kb && !p.pending_hurt { continue; }
+        if p.pending_hurt {
+            var jhurt: u8[>..] = [];
+            java_packets::encode_hurt_animation(jhurt, p.entity_id, p.pending_hurt_yaw);
+            java_proto::broadcast_play(jsrv, jhurt);
+            var bhurt: u8[>..] = [];
+            bedrock_packets::encode_actor_event(bhurt, p.entity_id as! u64, 2, 0);
+            bedrock_proto::broadcast_game_packet(bsrv, bhurt);
+        }
+        if p.pending_kb {
+            var jkb: u8[>..] = [];
+            java_packets::encode_set_entity_motion(jkb, p.entity_id, p.pending_kb_x, p.pending_kb_y, p.pending_kb_z);
+            java_proto::broadcast_play(jsrv, jkb);
+            var bkb: u8[>..] = [];
+            bedrock_packets::encode_set_actor_motion(
+                bkb,
+                p.entity_id as! u64,
+                p.pending_kb_x as f32,
+                p.pending_kb_y as f32,
+                p.pending_kb_z as f32,
+                tick,
+            );
+            bedrock_proto::broadcast_game_packet(bsrv, bkb);
+        }
+        match p.edition {
+            Java => {
+                java_proto::sync_player_health(jsrv, p.entity_id, p);
+            },
+            Bedrock => {
+                bedrock_proto::sync_player_vitals(bsrv, p, tick, false, true);
+            },
+        }
+        p.pending_kb = false;
+        p.pending_hurt = false;
     }
 }
 

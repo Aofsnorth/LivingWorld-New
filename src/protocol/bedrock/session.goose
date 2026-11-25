@@ -128,7 +128,16 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
         if oi != pidx && pmgr.players[oi].online {
             let op = pmgr.players[oi];
             var pl: u8[>..] = [];
-            bedrock_packets::encode_player_list_add(pl, op.uuid, op.entity_id, op.username);
+            bedrock_packets::encode_player_list_add_skin(
+                pl,
+                op.uuid,
+                op.entity_id,
+                op.username,
+                op.skin_rgba,
+                op.skin_width,
+                op.skin_height,
+                op.skin_slim,
+            );
             send_reliable(s, peer_idx, pl);
             var ap: u8[>..] = [];
             bedrock_packets::encode_add_player(ap, op.uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, op.gamemode);

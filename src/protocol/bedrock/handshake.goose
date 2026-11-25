@@ -32,6 +32,9 @@ fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:])
 fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {
     var uname: u8[..32] = "BedrockPlayer";
     var parsed_real = false;
+    var captured_skin: u8[>..] = [];
+    var captured_sw:   u32     = 0;
+    var captured_sh:   u32     = 0;
     if body.len > 8 {
         let req_len, n1, ok1 = codec::read_i32(body, 4);
         if ok1 && req_len > 8 && 4 + n1 + req_len <= body.len {
@@ -42,6 +45,11 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
                 uname.clear();
                 for i in bid.display_name.len {
                     if i < 32 { uname.push(bid.display_name[i]); }
+                }
+                if bcd.skin_width > 0 && bcd.skin_height > 0 && skin_rgba.len == (bcd.skin_width as i64) * bcd.skin_height * 4 {
+                    captured_skin.append(skin_rgba);
+                    captured_sw = bcd.skin_width as u32;
+                    captured_sh = bcd.skin_height as u32;
                 }
                 parsed_real = true;
             }
@@ -58,6 +66,32 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     }
     let sx, sy, sz = world::find_safe_spawn(w);
     let pidx = player::spawn_player(pmgr, uname, version::Edition.Bedrock, sx + 0.5, sy, sz + 0.5, s.default_gamemode);
+    if captured_skin.len > 0 && captured_skin.len <= 16384 {
+        for i in captured_skin.len { pmgr.players[pidx].skin_rgba.push(captured_skin[i]); }
+        pmgr.players[pidx].skin_width = captured_sw;
+        pmgr.players[pidx].skin_height = captured_sh;
+    }
+    // Best-effort Mojang signed texture lookup so Java players can also see a matching skin.
+    if s.port != 39132 && s.port != 39332 {
+        var tval:        u8[>..] = [];
+        var tsig:        u8[>..] = [];
+        var unused_rgba: u8[>..] = [];
+        let sw, sh, slim, ok_m = auth::fetch_mojang_skin_by_username(uname, tval, tsig, unused_rgba);
+        if ok_m {
+            if tval.len <= 1024 {
+                for i in tval.len { pmgr.players[pidx].skin_tex_val.push(tval[i]); }
+            }
+            if tsig.len <= 1024 {
+                for i in tsig.len { pmgr.players[pidx].skin_tex_sig.push(tsig[i]); }
+            }
+            if pmgr.players[pidx].skin_rgba.len == 0 && unused_rgba.len > 0 && unused_rgba.len <= 16384 {
+                for i in unused_rgba.len { pmgr.players[pidx].skin_rgba.push(unused_rgba[i]); }
+                pmgr.players[pidx].skin_width = sw;
+                pmgr.players[pidx].skin_height = sh;
+                pmgr.players[pidx].skin_slim = slim;
+            }
+        }
+    }
     s.peers[peer_idx].player_idx = pidx;
     s.peers[peer_idx].entity_id = pmgr.players[pidx].entity_id;
     s.peers[peer_idx].logged_in = true;
