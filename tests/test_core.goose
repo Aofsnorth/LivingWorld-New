@@ -554,30 +554,33 @@ fn test_access_ops_and_whitelist() {
 
 fn test_logging_ring_and_timestamps() {
     let prev_tui = logging::tui_active;
+    let prev_col = logging::color_enabled;
     logging::tui_active = true;
+    logging::set_color_enabled(true);
     logging::clear();
-    assert(logging::RING_CAP == 512);
-    logging::info("test", "hello timestamp");
+    assert(logging::RING_CAP == 2000);
+    logging::info("Server", "hello timestamp");
     assert(logging::line_count() == 1);
     var ln: u8[>..] = [];
     logging::get_line(0, ln);
-    // Formatted HH:MM:SS prefix
-    assert(ln.len >= 20 && ln[2] == ':' && ln[5] == ':' && ln[8] == ' ');
+    // Exact LivingWorld ANSI gray timestamp prefix: \x1b[90mHH:MM:SS\x1b[0m ...
+    assert(ln.len >= 30 && ln[0] == 27 && ln[1] == '[' && ln[7] == ':' && ln[10] == ':');
 
-    // Wrap ring buffer beyond 512 lines
-    for i in 562 {
+    // Wrap ring buffer beyond 2000 lines
+    for i in 2050 {
         var m: u8[>..] = [];
         format(m, "line-", i);
         logging::raw(m);
     }
-    assert(logging::line_count() == 512);
+    assert(logging::line_count() == 2000);
     var oldest: u8[>..] = [];
     var newest: u8[>..] = [];
     logging::get_line(0, oldest);
-    logging::get_line(511, newest);
-    assert(oldest == "line-50" && newest == "line-561");
+    logging::get_line(1999, newest);
+    assert(oldest == "line-50" && newest == "line-2049");
 
     logging::clear();
+    logging::set_color_enabled(prev_col);
     logging::tui_active = prev_tui;
 }
 

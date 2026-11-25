@@ -1,6 +1,6 @@
 // Atomic per-player JSON persistence using Goose stdlib `json` with exact float precision,
-// full 46-slot inventory, active status effects, XP, hunger/exhaustion, and corrupt-file quarantine.
-// Mirrors LivingWorld internal/player/persistence.go.
+// full 46-slot inventory, XP, hunger/exhaustion, active status effects, and corrupt-file quarantine.
+// 1:1 schema compatibility with LivingWorld worlds/playerdata/<uuid>.json (internal/player/persistence.go).
 namespace player_persistence;
 
 import std;
@@ -11,60 +11,94 @@ import gameplay.item;
 import gameplay.experience;
 import entity.player;
 
+// Writes exact LivingWorld PersistedPlayer JSON schema:
+// {"X":..,"Y":..,"Z":..,"Yaw":..,"Pitch":..,"Health":..,"Food":..,"Saturation":..,"Creative":..,
+//  "Inventory":{"Items":[{"ID":..,"Count":..,"Meta":..,"NBT":null} x 46],"HeldSlot":..,"WindowID":0},
+//  "xp_level":..,"xp_progress":..,"gamemode":..}
 fn write_player_json(p: player::Player&, out: u8[>..]&) {
-    out.append("{\n  ");
-    json::format_key(out, "x"); json::format_number(out, p.x); out.append(",\n  ");
-    json::format_key(out, "y"); json::format_number(out, p.y); out.append(",\n  ");
-    json::format_key(out, "z"); json::format_number(out, p.z); out.append(",\n  ");
-    json::format_key(out, "yaw"); json::format_number(out, p.yaw); out.append(",\n  ");
-    json::format_key(out, "pitch"); json::format_number(out, p.pitch); out.append(",\n  ");
-    json::format_key(out, "health"); json::format_number(out, p.health); out.append(",\n  ");
-    json::format_key(out, "max_health"); json::format_number(out, p.max_health); out.append(",\n  ");
-    json::format_key(out, "food"); json::format_int(out, p.hunger_state.food); out.append(",\n  ");
-    json::format_key(out, "saturation"); json::format_number(out, p.hunger_state.saturation); out.append(",\n  ");
-    json::format_key(out, "exhaustion"); json::format_number(out, p.hunger_state.exhaustion); out.append(",\n  ");
-    json::format_key(out, "gamemode"); json::format_int(out, p.gamemode); out.append(",\n  ");
-    json::format_key(out, "creative"); json::format_bool(out, p.gamemode == 1); out.append(",\n  ");
-    json::format_key(out, "selected_slot"); json::format_int(out, p.selected_slot); out.append(",\n  ");
-    json::format_key(out, "xp_level"); json::format_int(out, p.xp_state.level); out.append(",\n  ");
-    json::format_key(out, "xp_progress"); json::format_number(out, p.xp_state.progress); out.append(",\n  ");
-    json::format_key(out, "xp_total"); json::format_int(out, p.xp_state.total_xp); out.append(",\n  ");
-    json::format_key(out, "air_supply"); json::format_int(out, p.air_supply); out.append(",\n  ");
-    json::format_key(out, "fire_ticks"); json::format_int(out, p.fire_ticks); out.append(",\n  ");
+    out.push('{');
+    json::format_key(out, "X"); json::format_number(out, p.x); out.push(',');
+    json::format_key(out, "Y"); json::format_number(out, p.y); out.push(',');
+    json::format_key(out, "Z"); json::format_number(out, p.z); out.push(',');
+    json::format_key(out, "Yaw"); json::format_number(out, p.yaw); out.push(',');
+    json::format_key(out, "Pitch"); json::format_number(out, p.pitch); out.push(',');
+    json::format_key(out, "Health"); json::format_number(out, p.health); out.push(',');
+    json::format_key(out, "Food"); json::format_int(out, p.hunger_state.food); out.push(',');
+    json::format_key(out, "Saturation"); json::format_number(out, p.hunger_state.saturation); out.push(',');
+    json::format_key(out, "Creative"); json::format_bool(out, p.gamemode == 1); out.push(',');
 
-    // 46-slot inventory (serialized as compact array of occupied slot entries)
-    json::format_key(out, "inventory");
-    out.push('[');
-    var first_slot = true;
+    // Full 46-slot LivingWorld Inventory object
+    json::format_key(out, "Inventory");
+    out.append("{\"Items\":[");
     for i in player::INVENTORY_SIZE {
+        if i > 0 { out.push(','); }
         let st = p.inventory[i];
-        if item::is_empty(st) { continue; }
-        if !first_slot { out.push(','); }
-        first_slot = false;
-        out.push('{');
-        json::format_key(out, "slot"); json::format_int(out, i); out.push(',');
-        json::format_key(out, "id"); json::format_int(out, st.item_id); out.push(',');
-        json::format_key(out, "count"); json::format_int(out, st.count); out.push(',');
-        json::format_key(out, "durability"); json::format_int(out, st.durability);
-        out.push('}');
+        out.append("{\"ID\":");
+        json::format_int(out, st.item_id);
+        out.append(",\"Count\":");
+        json::format_int(out, st.count);
+        out.append(",\"Meta\":");
+        json::format_int(out, st.durability);
+        out.append(",\"NBT\":null}");
     }
-    out.append("],\n  ");
+    out.append("],\"HeldSlot\":");
+    json::format_int(out, p.selected_slot);
+    out.append(",\"WindowID\":0}");
 
-    // Active status effects
-    json::format_key(out, "effects");
-    out.push('[');
-    var first_eff = true;
-    for eff in p.effects {
-        if eff.effect_id == player::EFFECT_NONE || eff.duration_ticks <= 0 { continue; }
-        if !first_eff { out.push(','); }
-        first_eff = false;
-        out.push('{');
-        json::format_key(out, "id"); json::format_int(out, eff.effect_id); out.push(',');
-        json::format_key(out, "amplifier"); json::format_int(out, eff.amplifier); out.push(',');
-        json::format_key(out, "duration"); json::format_int(out, eff.duration_ticks);
-        out.push('}');
+    // Phase 3 omitempty fields matching LivingWorld internal/player/persistence.go
+    if p.xp_state.level != 0 {
+        out.push(',');
+        json::format_key(out, "xp_level");
+        json::format_int(out, p.xp_state.level);
     }
-    out.append("]\n}\n");
+    if p.xp_state.progress > 0.0 {
+        out.push(',');
+        json::format_key(out, "xp_progress");
+        json::format_number(out, p.xp_state.progress);
+    }
+    if p.gamemode != 0 {
+        out.push(',');
+        json::format_key(out, "gamemode");
+        json::format_int(out, p.gamemode);
+    }
+
+    // Forward-compatible optional Goose extensions (omitted when default so clean saves match LivingWorld verbatim)
+    if p.xp_state.total_xp != 0 {
+        out.push(',');
+        json::format_key(out, "xp_total");
+        json::format_int(out, p.xp_state.total_xp);
+    }
+    if p.hunger_state.exhaustion > 0.0 {
+        out.push(',');
+        json::format_key(out, "exhaustion");
+        json::format_number(out, p.hunger_state.exhaustion);
+    }
+    var has_eff = false;
+    for eff in p.effects {
+        if eff.effect_id != player::EFFECT_NONE && eff.duration_ticks > 0 {
+            has_eff = true;
+            break;
+        }
+    }
+    if has_eff {
+        out.push(',');
+        json::format_key(out, "effects");
+        out.push('[');
+        var first_eff = true;
+        for eff in p.effects {
+            if eff.effect_id == player::EFFECT_NONE || eff.duration_ticks <= 0 { continue; }
+            if !first_eff { out.push(','); }
+            first_eff = false;
+            out.push('{');
+            json::format_key(out, "id"); json::format_int(out, eff.effect_id); out.push(',');
+            json::format_key(out, "amplifier"); json::format_int(out, eff.amplifier); out.push(',');
+            json::format_key(out, "duration"); json::format_int(out, eff.duration_ticks);
+            out.push('}');
+        }
+        out.push(']');
+    }
+
+    out.push('}');
 }
 
 fn quarantine_player_file(dir: const u8[:], path: const u8[:], filename: const u8[:]) {
@@ -82,6 +116,14 @@ fn read_f64_field(root: json::Node?, key: u8[:], fallback: f64) -> f64 {
     return if ok && is_finite(v) { v } else { fallback };
 }
 
+fn read_f64_pair(root: json::Node?, k1: u8[:], k2: u8[:], fallback: f64) -> f64 {
+    let v1, ok1 = json::as_f64(json::member(root, k1));
+    if ok1 && is_finite(v1) { return v1; }
+    let v2, ok2 = json::as_f64(json::member(root, k2));
+    if ok2 && is_finite(v2) { return v2; }
+    return fallback;
+}
+
 fn read_i64_field(root: json::Node?, key: u8[:], fallback: i64) -> i64 {
     let node = json::member(root, key);
     let iv, iok = json::as_i64(node);
@@ -91,6 +133,19 @@ fn read_i64_field(root: json::Node?, key: u8[:], fallback: i64) -> i64 {
         return fv as! i64;
     }
     return fallback;
+}
+
+fn read_i64_pair(root: json::Node?, k1: u8[:], k2: u8[:], fallback: i64) -> i64 {
+    let n1 = json::member(root, k1);
+    if n1 {
+        let iv, iok = json::as_i64(n1);
+        if iok { return iv; }
+        let fv, fok = json::as_f64(n1);
+        if fok && is_finite(fv) && fv >= -9007199254740991.0 && fv <= 9007199254740991.0 {
+            return fv as! i64;
+        }
+    }
+    return read_i64_field(root, k2, fallback);
 }
 
 fn clamp_i32(v: i64, lo: i64, hi: i64) -> i32 {
@@ -111,23 +166,23 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
     };
     if !is_obj { return false; }
 
-    p.x = read_f64_field(root, "x", p.x);
-    p.y = read_f64_field(root, "y", p.y);
-    p.z = read_f64_field(root, "z", p.z);
-    p.yaw = read_f64_field(root, "yaw", p.yaw) as f32;
-    p.pitch = read_f64_field(root, "pitch", p.pitch) as f32;
+    p.x = read_f64_pair(root, "X", "x", p.x);
+    p.y = read_f64_pair(root, "Y", "y", p.y);
+    p.z = read_f64_pair(root, "Z", "z", p.z);
+    p.yaw = read_f64_pair(root, "Yaw", "yaw", p.yaw) as f32;
+    p.pitch = read_f64_pair(root, "Pitch", "pitch", p.pitch) as f32;
 
     let max_hp = read_f64_field(root, "max_health", p.max_health) as f32;
     if max_hp > 0.0 { p.max_health = max_hp; }
-    let hp = read_f64_field(root, "health", p.health) as f32;
+    let hp = read_f64_pair(root, "Health", "health", p.health) as f32;
     if hp > 0.0 {
         p.health = if hp > p.max_health { p.max_health } else { hp };
         p.alive = true;
     }
 
-    let food = read_i64_field(root, "food", p.hunger_state.food);
+    let food = read_i64_pair(root, "Food", "food", p.hunger_state.food);
     p.hunger_state.food = clamp_i32(food, 0, 20);
-    let sat = read_f64_field(root, "saturation", p.hunger_state.saturation) as f32;
+    let sat = read_f64_pair(root, "Saturation", "saturation", p.hunger_state.saturation) as f32;
     p.hunger_state.saturation = if sat < 0.0 { 0.0 } else { sat };
     let exh = read_f64_field(root, "exhaustion", p.hunger_state.exhaustion) as f32;
     p.hunger_state.exhaustion = if exh < 0.0 { 0.0 } else { exh };
@@ -166,30 +221,61 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
         p.xp_state = experience::State {};
     }
 
-    // Inventory array (46 slots)
-    let inv_node = json::member(root, "inventory");
-    if inv_node {
-        for i in player::INVENTORY_SIZE {
-            p.inventory[i] = item::empty_stack();
-        }
-        var elem = inv_node.first;
-        var dense_idx: i64 = 0;
-        while elem {
-            let slot_val = read_i64_field(elem, "slot", dense_idx);
-            let iid = read_i64_field(elem, "id", 0);
-            let cnt = read_i64_field(elem, "count", 0);
-            let dur = read_i64_field(elem, "durability", 0);
-            if slot_val >= 0 && slot_val < player::INVENTORY_SIZE && iid > 0 && iid <= 65535 && cnt > 0 {
-                let c = if cnt > 64 { 64 } else { cnt };
-                let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
-                p.inventory[slot_val] = item::ItemStack {
-                    item_id:    iid as u16,
-                    count:      c as u8,
-                    durability: clamped_dur as i16,
-                };
+    // LivingWorld Inventory object: {"Items":[{"ID":..,"Count":..,"Meta":..,"NBT":null},...],"HeldSlot":..}
+    let lw_inv = json::member(root, "Inventory");
+    if lw_inv {
+        let held = read_i64_field(lw_inv, "HeldSlot", p.selected_slot);
+        if held >= 0 && held < 9 { p.selected_slot = held as u8; }
+        let items_node = json::member(lw_inv, "Items");
+        if items_node {
+            for i in player::INVENTORY_SIZE {
+                p.inventory[i] = item::empty_stack();
             }
-            dense_idx++;
-            elem .= elem.next;
+            var elem = items_node.first;
+            var slot_idx: i64 = 0;
+            while elem && slot_idx < player::INVENTORY_SIZE {
+                let iid = read_i64_pair(elem, "ID", "id", 0);
+                let cnt = read_i64_pair(elem, "Count", "count", 0);
+                let dur = read_i64_pair(elem, "Meta", "durability", 0);
+                if iid > 0 && iid <= 65535 && cnt > 0 {
+                    let c = if cnt > 64 { 64 } else { cnt };
+                    let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
+                    p.inventory[slot_idx] = item::ItemStack {
+                        item_id:    iid as u16,
+                        count:      c as u8,
+                        durability: clamped_dur as i16,
+                    };
+                }
+                slot_idx++;
+                elem .= elem.next;
+            }
+        }
+    } else {
+        // Legacy sparse lowercase inventory array fallback
+        let inv_node = json::member(root, "inventory");
+        if inv_node {
+            for i in player::INVENTORY_SIZE {
+                p.inventory[i] = item::empty_stack();
+            }
+            var elem = inv_node.first;
+            var dense_idx: i64 = 0;
+            while elem {
+                let slot_val = read_i64_field(elem, "slot", dense_idx);
+                let iid = read_i64_field(elem, "id", 0);
+                let cnt = read_i64_field(elem, "count", 0);
+                let dur = read_i64_field(elem, "durability", 0);
+                if slot_val >= 0 && slot_val < player::INVENTORY_SIZE && iid > 0 && iid <= 65535 && cnt > 0 {
+                    let c = if cnt > 64 { 64 } else { cnt };
+                    let clamped_dur = if dur < -32768 { -32768 } else if dur > 32767 { 32767 } else { dur };
+                    p.inventory[slot_val] = item::ItemStack {
+                        item_id:    iid as u16,
+                        count:      c as u8,
+                        durability: clamped_dur as i16,
+                    };
+                }
+                dense_idx++;
+                elem .= elem.next;
+            }
         }
     }
 

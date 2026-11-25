@@ -61,14 +61,31 @@ fn init_server(
     rt.cfg = cfg;
     logging::debug_enabled = cfg.java.debug_chunks;
 
-    // 1. Resolve world seed (config -> level.json -> CSPRNG)
+    // 1. Resolve world seed & level metadata from <dir>/dimensions/level.json (exact LivingWorld layout)
     var seed = cfg.world.seed;
+    var restored_daytime: i64 = -1;
+    var restored_raining = false;
+    var restored_thundering = false;
+    var dim_dir: u8[>..] = [];
+    format(dim_dir, cfg.world.directory, "/dimensions");
     var level_path: u8[>..] = [];
-    format(level_path, cfg.world.directory, "/level.json");
+    format(level_path, dim_dir, "/level.json");
     if cfg.world.persistence {
+        let _ = make_dir(cfg.world.directory);
+        let _ = make_dir(dim_dir);
+        var region_dir: u8[>..] = [];
+        format(region_dir, dim_dir, "/region");
+        let _ = make_dir(region_dir);
+        var pdata_dir: u8[>..] = [];
+        format(pdata_dir, cfg.world.directory, "/playerdata");
+        let _ = make_dir(pdata_dir);
+
         let meta, ok = persistence::load_level_meta(level_path);
-        if ok && seed == 0 && meta.seed != 0 {
-            seed = meta.seed;
+        if ok {
+            if seed == 0 && meta.seed != 0 { seed = meta.seed; }
+            if meta.daytime > 0 { restored_daytime = meta.daytime; }
+            restored_raining = meta.raining;
+            restored_thundering = meta.thundering;
         }
     }
     if seed == 0 {
@@ -77,6 +94,23 @@ fn init_server(
     }
 
     world::init(w, cfg.world, seed);
+    if restored_daytime > 0 {
+        w.daytime = restored_daytime;
+    }
+    if restored_thundering {
+        w.weather_state.phase = weather::Phase.Thunder;
+    } else if restored_raining {
+        w.weather_state.phase = weather::Phase.Rain;
+    }
+    if cfg.world.persistence {
+        let init_meta = persistence::LevelMeta {
+            seed:       w.seed,
+            daytime:    w.daytime,
+            raining:    w.weather_state.phase != weather::Phase.Clear,
+            thundering: w.weather_state.phase == weather::Phase.Thunder,
+        };
+        let _ = persistence::save_level_meta(level_path, init_meta);
+    }
 
     // 2. Initialize RBAC permissions, access lists (ops/whitelist), and anti-cheat engine
     permission::init_defaults(perms);
@@ -95,14 +129,16 @@ fn init_server(
     let _ = access::load_whitelist_file(g_whitelist, "config/whitelist.txt");
     anticheat::init_engine(g_ac, anticheat::default_config());
 
-    // 3. Pre-generate spawn chunk (0, 0) for fast listener startup and snap spawn Y
-    //    (surrounding chunks generate lazily as players join and move)
-    let _ = world::ensure_chunk(w, 0, 0);
-    rt.cfg.world.spawn_y = world::surface_y(w, rt.cfg.world.spawn_x as i32, rt.cfg.world.spawn_z as i32) + 1.0;
+    // 3. Lazy worldgen: do NOT eagerly generate (0, 0) or spin up SteelMC at boot so
+    //    TCP/UDP listeners bind in <50ms with ~6 MB idle RAM. Chunks & safe spawn
+    //    compute on demand when the first player joins.
+    if w.is_superflat {
+        rt.cfg.world.spawn_y = 4.0;
+    }
 
     var msg: u8[>..] = [];
-    format(msg, "World initialized (type=", cfg.world.world_type, ", seed=", w.seed, ", spawnY=", rt.cfg.world.spawn_y, ")");
-    logging::info("server", msg);
+    format(msg, "World initialized (type=", cfg.world.world_type, ", seed=", w.seed, ")");
+    logging::info("Server", msg);
 }
 
 fn start_server(
@@ -130,9 +166,11 @@ fn start_server(
 
 fn save_all_players(rt: Runtime&, players: player::Manager&) {
     if !rt.cfg.world.persistence { return; }
+    var pdata_dir: u8[>..] = [];
+    format(pdata_dir, rt.cfg.world.directory, "/playerdata");
     for &p in players.players {
         if p.online && p.username.len > 0 {
-            let _ = player_persistence::save_player(rt.cfg.world.directory, p);
+            let _ = player_persistence::save_player_by_uuid(pdata_dir, p);
         }
     }
 }
@@ -205,12 +243,14 @@ fn tick_once(
         let saved = world::save_dirty_chunks(w);
         save_all_players(rt, players);
         if containers.dirty {
-            let _ = container::save_file(rt.cfg.world.directory, containers);
+            var dim_dir: u8[>..] = [];
+            format(dim_dir, rt.cfg.world.directory, "/dimensions");
+            let _ = container::save_file(dim_dir, containers);
         }
         if saved > 0 {
             var msg: u8[>..] = [];
             format(msg, "Autosaved ", saved, " dirty chunks");
-            logging::info("world", msg);
+            logging::info("Server", msg);
         }
     }
 }
@@ -241,26 +281,25 @@ fn stop_server(
     bedrock_proto::stop(rt.bedrock_srv);
 
     if rt.cfg.world.persistence {
-        make_dir(rt.cfg.world.directory);
+        var dim_dir: u8[>..] = [];
+        format(dim_dir, rt.cfg.world.directory, "/dimensions");
+        let _ = make_dir(rt.cfg.world.directory);
+        let _ = make_dir(dim_dir);
         let saved = world::save_dirty_chunks(w);
-        var meta = persistence::LevelMeta {
-            seed:    w.seed,
-            daytime: w.daytime,
-            age:     w.age,
+        let meta = persistence::LevelMeta {
+            seed:       w.seed,
+            daytime:    w.daytime,
+            raining:    w.weather_state.phase != weather::Phase.Clear,
+            thundering: w.weather_state.phase == weather::Phase.Thunder,
         };
-        let wname = weather::phase_name(w.weather_state.phase);
-        meta.weather.clear();
-        for i in wname.len {
-            if i < 16 { meta.weather.push(wname[i]); }
-        }
         var level_path: u8[>..] = [];
-        format(level_path, rt.cfg.world.directory, "/level.json");
+        format(level_path, dim_dir, "/level.json");
         let _ = persistence::save_level_meta(level_path, meta);
         var msg: u8[>..] = [];
         format(msg, "Shutdown complete (saved ", saved, " dirty chunks)");
-        logging::info("server", msg);
+        logging::info("Server", msg);
     } else {
-        logging::info("server", "Shutdown complete");
+        logging::info("Server", "Shutdown complete");
     }
 }
 
@@ -276,13 +315,17 @@ fn run_loop(
     plugins:    plugin::Bus&,
     max_ticks:  i64,
 ) -> bool {
+    var dim_dir: u8[>..] = [];
+    format(dim_dir, rt.cfg.world.directory, "/dimensions");
     if rt.cfg.world.persistence {
-        let _ = container::load_file(rt.cfg.world.directory, containers);
+        let _ = container::load_file(dim_dir, containers);
     }
     if !start_server(rt, java_srv, plugins) { return false; }
     var tui_st = tui::State {};
     if rt.use_tui && max_ticks == 0 {
-        let _ = tui::start(tui_st);
+        if !tui::start(tui_st) {
+            logging::tui_active = false;
+        }
     }
     while !net::stop_requested() {
         let t0 = clock_ns();
@@ -308,7 +351,7 @@ fn run_loop(
     if rt.cfg.world.persistence {
         save_all_players(rt, players);
         if containers.dirty {
-            let _ = container::save_file(rt.cfg.world.directory, containers);
+            let _ = container::save_file(dim_dir, containers);
         }
     }
     stop_server(rt, w, java_srv, plugins);

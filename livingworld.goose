@@ -53,14 +53,21 @@ fn main() {
 
     let _ = net::init();
 
+    // Capture startup logs into the TUI ring buffer before alt-screen enters
+    // (1:1 parity with LivingWorld RunTUI setting logStore before s.Start()).
+    let want_tui = !no_tui && max_ticks == 0;
+    if want_tui {
+        logging::tui_active = true;
+    }
+
     var banner: u8[>..] = [];
-    format(banner, "LivingWorld (Goose Edition) v", lw::LW_APP_VERSION, " (build: ", lw::LW_BUILD_DATE, ")");
-    logging::info("main", banner);
+    format(banner, "LivingWorld v", lw::LW_APP_VERSION, " (build: ", lw::LW_BUILD_DATE, ")");
+    logging::info("Server", banner);
 
     let loaded_cfg, ok = config::load_file(config_path);
     var cfg = loaded_cfg;
     if !ok {
-        logging::warn("main", "config file not found, using built-in defaults");
+        logging::warn("Server", "config file not found, using built-in defaults");
     }
     cfg.java.debug_chunks = debug_chunks;
 
@@ -75,6 +82,6 @@ fn main() {
     var java_srv = java_proto::Server {};
 
     server::init_server(rt, cfg, w, perms);
-    rt.use_tui = !no_tui && max_ticks == 0;
+    rt.use_tui = want_tui;
     let _ = server::run_loop(rt, w, players, mobs, drop_store, containers, perms, java_srv, plugins, max_ticks);
 }

@@ -40,11 +40,17 @@ fn ensure_steel_ready(seed: i64) -> bool {
         blocks::steel_shutdown();
     }
     g_steel_seed = seed;
-    // Use streaming mode (deterministic=false) with 2 workers & 32-chunk cache for
-    // fast startup and low RAM; set LW_WORLDGEN_DETERMINISTIC=1 for canonical region mode.
+    // Use streaming mode (deterministic=false) with 1 worker & 8-chunk cache by default
+    // for minimal RAM (~16 MB less Rayon stack than 2 workers); override via
+    // LW_WORLDGEN_WORKERS / LW_WORLDGEN_DETERMINISTIC=1 when needed.
     var det_buf: u8[>..] = [];
     let det = env("LW_WORLDGEN_DETERMINISTIC", det_buf) && (det_buf == "1" || det_buf == "true");
-    g_steel_ok = blocks::steel_init(seed, 2, 32, det);
+    var workers: u32     = 1;
+    var w_buf:   u8[>..] = [];
+    if env("LW_WORLDGEN_WORKERS", w_buf) && w_buf.len > 0 && w_buf[0] >= '1' && w_buf[0] <= '8' {
+        workers = w_buf[0] - '0';
+    }
+    g_steel_ok = blocks::steel_init(seed, workers, 8, det);
     g_steel_inited = true;
     return g_steel_ok;
 }

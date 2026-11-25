@@ -1,6 +1,6 @@
-// Interactive Alt-Screen Terminal UI (ported 1:1 from LivingWorld server/tui.go).
-// Displays live dual-protocol header (Java + Bedrock addresses, online count, uptime, TPS),
-// scrollable log viewport, and interactive command input bar.
+// Interactive Alt-Screen Terminal UI (1:1 parity with LivingWorld server/tui.go).
+// Displays live dual-protocol header (Java + Bedrock addresses, online count, uptime),
+// scrollable colorized log viewport, and interactive command input bar with placeholder.
 namespace tui;
 
 import std;
@@ -50,15 +50,55 @@ fn stop(st: State&) {
 }
 
 fn format_uptime(secs: i64, out: u8[>..]&) {
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    let s = secs % 60;
+    let s_clamped = if secs < 0 { 0 } else { secs };
+    let h = s_clamped / 3600;
+    let m = (s_clamped % 3600) / 60;
+    let s = s_clamped % 60;
     if h > 0 {
         format(out, h, "h", m, "m", s, "s");
     } else if m > 0 {
         format(out, m, "m", s, "s");
     } else {
         format(out, s, "s");
+    }
+}
+
+// Appends `line` to `out` while preserving ANSI CSI color sequences and truncating
+// strictly at `max_cols` visible terminal columns.
+fn append_ansi_trunc(out: u8[>..]&, line: const u8[:], max_cols: i64) {
+    var i:    i64 = 0;
+    var cols: i64 = 0;
+    var in_ansi = false;
+    while i < line.len {
+        let b = line[i];
+        if b == 27 && i + 1 < line.len && line[i + 1] == '[' {
+            // Copy entire ANSI CSI sequence without counting towards visible columns
+            out.push(b);
+            i++;
+            out.push(line[i]);
+            i++;
+            in_ansi = true;
+            while i < line.len {
+                let c = line[i];
+                out.push(c);
+                i++;
+                if c >= 0x40 && c <= 0x7E {
+                    in_ansi = false;
+                    break;
+                }
+            }
+            continue;
+        }
+        if (b & 0xC0) != 0x80 {
+            // UTF-8 leading byte or ASCII char
+            if cols >= max_cols { break; }
+            cols++;
+        }
+        out.push(b);
+        i++;
+    }
+    if in_ansi {
+        out.push('m');
     }
 }
 
@@ -122,7 +162,7 @@ fn poll_input(
                 }
                 let res = command::dispatch("console", true, trimmed, w, players, perms);
                 if res.output.len > 0 {
-                    logging::info("console", res.output);
+                    logging::info("Server", res.output);
                 }
                 if res.request_stop {
                     st.input.clear();
@@ -140,7 +180,7 @@ fn poll_input(
     }
 }
 
-fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
+fn render(st: State&, cfg: config::Config, online: i32, _ticks: i64) {
     if !st.active { return; }
 
     let sz = net::tui_size();
@@ -156,7 +196,7 @@ fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
     }
 
     let now = clock_ns();
-    if !st.dirty && (now - st.last_render) < 500000000 {
+    if !st.dirty && (now - st.last_render) < 300000000 {
         return;
     }
     st.dirty = false;
@@ -169,29 +209,29 @@ fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
     // Home cursor
     push_ansi(frame, "[H");
 
-    // Header Line 1: title
+    // Header Line 1: title (exact LivingWorld lipgloss colors: 219 bold + 240 dim)
     push_ansi(frame, "[1;38;5;219m");
     frame.append("⬢ LivingWorld");
     push_ansi(frame, "[0;38;5;240m");
-    frame.append("  dual-protocol (Java + Bedrock) · Goose Edition");
+    frame.append("  dual-protocol (Java + Bedrock)");
     push_ansi(frame, "[0m");
     push_ansi(frame, "[K");
     frame.append("\r\n");
 
-    // Header Line 2: stats
+    // Header Line 2: stats (exact LivingWorld lipgloss colors: 117 stat + 78 ok + 240 dim)
     push_ansi(frame, "[38;5;117m");
     format(frame, "Java ", cfg.java.bind, ":", cfg.java.port, "   Bedrock ", cfg.bedrock.bind, ":", cfg.bedrock.port, "   ");
     push_ansi(frame, "[38;5;78m");
     format(frame, online, " online");
     push_ansi(frame, "[38;5;240m");
-    format(frame, "   uptime ", up_str, "   ticks ", ticks, "   (type 'help', 'stop' to quit)");
+    format(frame, "   uptime ", up_str, "   (type 'help', 'stop' to quit)");
     push_ansi(frame, "[0m");
     push_ansi(frame, "[K");
     frame.append("\r\n");
 
-    // Header Line 3: horizontal rule
+    // Header Line 3: horizontal rule (exact LivingWorld dim 240)
     push_ansi(frame, "[38;5;240m");
-    let rule_w = if st.width > 0 && st.width <= 240 { st.width } else { 80 };
+    let rule_w = if st.width > 0 && st.width <= 300 { st.width } else { 80 };
     for _ in rule_w {
         frame.append("─");
     }
@@ -199,14 +239,15 @@ fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
     push_ansi(frame, "[K");
     frame.append("\r\n");
 
-    // Log viewport (height - 4 lines)
-    let vp_h: i64 = if st.height > 5 { st.height - 4 } else { 3 };
+    // Log viewport (height - 4 lines, min 3 — exact LivingWorld layout)
+    let vp_h: i64 = if st.height > 7 { st.height - 4 } else { 3 };
     let total = logging::line_count();
     let max_scroll = if total > vp_h { total - vp_h } else { 0 };
     if st.scroll_offset > max_scroll { st.scroll_offset = max_scroll; }
 
     let end_idx = total - st.scroll_offset;
     let start_idx = if end_idx > vp_h { end_idx - vp_h } else { 0 };
+    let max_cols: i64 = if st.width > 1 { st.width - 1 } else { 79 };
 
     var row: i64 = 0;
     var idx = start_idx;
@@ -214,12 +255,8 @@ fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
         if idx < end_idx {
             var ln: u8[>..] = [];
             logging::get_line(idx, ln);
-            let max_cols: i64 = if st.width > 1 { st.width - 1 } else { 79 };
-            if ln.len > max_cols {
-                frame.append(ln[..max_cols]);
-            } else {
-                frame.append(ln);
-            }
+            append_ansi_trunc(frame, ln, max_cols);
+            push_ansi(frame, "[0m");
             idx++;
         }
         push_ansi(frame, "[K");
@@ -227,13 +264,20 @@ fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
         row++;
     }
 
-    // Bottom Line: interactive command input prompt
-    push_ansi(frame, "[1;38;5;219m");
+    // Bottom Line: interactive command input bar (exact Charm bubbles/textinput style)
     frame.append("❯ ");
-    push_ansi(frame, "[0m");
-    frame.append(st.input);
-    push_ansi(frame, "[7m ");
-    push_ansi(frame, "[0m");
+    if st.input.len == 0 {
+        // Focused empty placeholder with reverse-video cursor on first character
+        push_ansi(frame, "[7m");
+        frame.push('c');
+        push_ansi(frame, "[0;38;5;240m");
+        frame.append("ommand… (help, list, say <text>, stop)");
+        push_ansi(frame, "[0m");
+    } else {
+        frame.append(st.input);
+        push_ansi(frame, "[7m ");
+        push_ansi(frame, "[0m");
+    }
     push_ansi(frame, "[K");
 
     net::tui_write(frame);

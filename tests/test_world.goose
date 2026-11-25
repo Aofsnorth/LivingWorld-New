@@ -245,13 +245,31 @@ fn test_lwr2_region_and_anvil_roundtrip() {
 
     var encoded: u8[>..] = [];
     persistence::encode_chunk_lwr2(c, encoded);
-    assert(encoded.len > 9 && encoded[0..4] == "LWR2");
+    assert(encoded.len > 10 && encoded[0] == 0x78); // zlib-compressed Chunk v5 blob
 
     var decoded = chunk::Chunk {};
-    assert(persistence::decode_chunk_lwr2(encoded, decoded));
+    assert(persistence::decode_chunk_lwr2_at(encoded, -3, -2, decoded));
     assert(decoded.cx == -3 && decoded.cz == -2);
     assert(chunk::get_block(decoded, 5, 4, 5) == blocks::DIAMOND_ORE);
     assert(chunk::get_biome_3d(decoded, 5, 64, 5) == terrain::BIOME_DESERT);
+
+    // Full LivingWorld on-disk LWR2 region + level.json roundtrip (<dim>/region/r.-1.-1.lwr)
+    let tmp_dim = "worlds_lwr2_tmp";
+    assert(persistence::save_region_chunk(tmp_dim, c));
+    assert(file_exists("worlds_lwr2_tmp/region/r.-1.-1.lwr"));
+    var loaded_reg = chunk::Chunk {};
+    assert(persistence::load_region_chunk(tmp_dim, -3, -2, loaded_reg));
+    assert(chunk::get_block(loaded_reg, 5, 4, 5) == blocks::DIAMOND_ORE);
+    assert(chunk::get_biome_3d(loaded_reg, 5, 64, 5) == terrain::BIOME_DESERT);
+
+    let lmeta = persistence::LevelMeta { seed: -6650114582550703333, daytime: 6000, raining: false, thundering: false };
+    assert(persistence::save_level_meta("worlds_lwr2_tmp/level.json", lmeta));
+    let lmeta2, lok = persistence::load_level_meta("worlds_lwr2_tmp/level.json");
+    assert(lok && lmeta2.seed == -6650114582550703333 && lmeta2.daytime == 6000 && !lmeta2.raining && !lmeta2.thundering);
+    let _ = delete_file("worlds_lwr2_tmp/level.json");
+    let _ = delete_file("worlds_lwr2_tmp/region/r.-1.-1.lwr");
+    let _ = delete_dir("worlds_lwr2_tmp/region");
+    let _ = delete_dir(tmp_dim);
 
     // Anvil .mca roundtrip with negative chunk coordinates (zlib compressed)
     var mca: u8[>..] = [];

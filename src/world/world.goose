@@ -178,6 +178,20 @@ fn drain_block_changes(w: World&, out: BlockChange[>..]&) {
     w.block_changes.clear();
 }
 
+// Resolves LivingWorld dimension storage directory:
+//   Overworld -> <save_dir>/dimensions
+//   Nether    -> <save_dir>/nether
+//   End       -> <save_dir>/end
+fn dimension_dir(w: World&, dim: i32, out: u8[>..]&) {
+    if dim == DIM_OVERWORLD {
+        format(out, w.save_dir, "/dimensions");
+    } else if dim == DIM_NETHER {
+        format(out, w.save_dir, "/nether");
+    } else {
+        format(out, w.save_dir, "/end");
+    }
+}
+
 fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
     let existing = find_chunk_dim(w, dim, cx, cz);
     if existing >= 0 { return existing; }
@@ -187,13 +201,7 @@ fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
     let _ = insert(w.chunk_index, pack_chunk_key(dim, cx, cz), idx);
 
     var dim_dir: u8[>..] = [];
-    if dim == DIM_OVERWORLD {
-        dim_dir.append(w.save_dir);
-    } else if dim == DIM_NETHER {
-        format(dim_dir, w.save_dir, "/nether");
-    } else {
-        format(dim_dir, w.save_dir, "/end");
-    }
+    dimension_dir(w, dim, dim_dir);
 
     if w.persistence_on && persistence::load_chunk_file(dim_dir, cx, cz, w.chunks[idx]) {
         w.chunks[idx].dim = dim;
@@ -440,13 +448,7 @@ fn save_dirty_chunks(w: World&) -> i64 {
     for &c in w.chunks {
         if c.dirty {
             var dim_dir: u8[>..] = [];
-            if c.dim == DIM_OVERWORLD {
-                dim_dir.append(w.save_dir);
-            } else if c.dim == DIM_NETHER {
-                format(dim_dir, w.save_dir, "/nether");
-            } else {
-                format(dim_dir, w.save_dir, "/end");
-            }
+            dimension_dir(w, c.dim, dim_dir);
             if persistence::save_chunk_file(dim_dir, c) {
                 saved++;
             }
@@ -464,7 +466,9 @@ fn evict_far_chunks(w: World&, center_cx: i32, center_cz: i32, max_dist: i32) ->
         let dz = abs_i32(w.chunks[i].cz - center_cz);
         if dx > max_dist || dz > max_dist {
             if w.persistence_on && w.chunks[i].dirty {
-                let _ = persistence::save_chunk_file(w.save_dir, w.chunks[i]);
+                var dim_dir: u8[>..] = [];
+                dimension_dir(w, w.chunks[i].dim, dim_dir);
+                let _ = persistence::save_chunk_file(dim_dir, w.chunks[i]);
             }
             let key = pack_chunk_key(w.chunks[i].dim, w.chunks[i].cx, w.chunks[i].cz);
             let _ = remove(w.chunk_index, key);
