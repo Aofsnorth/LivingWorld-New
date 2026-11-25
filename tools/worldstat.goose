@@ -1,4 +1,4 @@
-// LivingWorld CLI Tool: worldstat — inspects level.json metadata & LWR2 chunk files.
+// LivingWorld CLI Tool: worldstat — inspects level.json metadata & LWR2 region files.
 import std;
 import os;
 import lw from "../src";
@@ -18,4 +18,5 @@ fn main() {
     print("  Seed:    ", meta.seed);
     print("  Daytime: ", meta.daytime);
     print("  Age:     ", meta.age);
+    print("  Weather: ", meta.weather);
 }
