@@ -95,6 +95,9 @@ fn poll(
                 java_packets::encode_player_info_remove(rem, pmgr.players[c.player_idx].uuid);
                 java_packets::encode_remove_entity(rem, pmgr.players[c.player_idx].entity_id);
                 broadcast_play(s, rem);
+                var leave_msg: u8[>..] = [];
+                format(leave_msg, c.username, " left the game");
+                broadcast_system_chat_colored(s, leave_msg, "yellow");
             }
             continue;
         }

@@ -224,7 +224,7 @@ fn handle_pre_play(
                 logging::info("java", log_msg);
                 var join_msg: u8[>..] = [];
                 format(join_msg, c.username, " joined the game");
-                broadcast_system_chat(s, join_msg);
+                broadcast_system_chat_colored(s, join_msg, "yellow");
             } else if pid == java_packets::SB_CFG_KEEP_ALIVE {
                 let ka_id, _, ok = codec::read_i64(payload, 0);
                 if ok {

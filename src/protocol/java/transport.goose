@@ -190,10 +190,14 @@ fn sync_hotbar(c: JavaConn&, p: player::Player&) {
     send_conn(c, pkt);
 }
 
-fn broadcast_system_chat(s: Server&, message: const u8[:]) {
+fn broadcast_system_chat_colored(s: Server&, message: const u8[:], color: const u8[:]) {
     var pkt: u8[>..] = [];
-    java_packets::encode_system_chat(pkt, message, false);
+    java_packets::encode_system_chat_colored(pkt, message, color, false);
     broadcast_play(s, pkt);
+}
+
+fn broadcast_system_chat(s: Server&, message: const u8[:]) {
+    broadcast_system_chat_colored(s, message, "");
 }
 
 fn sync_player_hotbar(s: Server&, entity_id: i32, p: player::Player&) {

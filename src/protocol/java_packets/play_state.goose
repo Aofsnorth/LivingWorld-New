@@ -178,13 +178,20 @@ fn encode_block_update(out: u8[>..]&, x: i32, y: i32, z: i32, canonical_state: u
     codec::frame_java_packet(out, CB_PLAY_BLOCK_UPDATE, body);
 }
 
-fn encode_system_chat(out: u8[>..]&, message: const u8[:], overlay: bool) {
+fn encode_system_chat_colored(out: u8[>..]&, message: const u8[:], color: const u8[:], overlay: bool) {
     var body: u8[>..] = [];
     nbt::begin_network_compound(body);
     nbt::write_string(body, "text", message);
+    if color.len > 0 {
+        nbt::write_string(body, "color", color);
+    }
     nbt::end_compound(body);
     body.push(if overlay { 1 } else { 0 });
     codec::frame_java_packet(out, CB_PLAY_SYSTEM_CHAT, body);
+}
+
+fn encode_system_chat(out: u8[>..]&, message: const u8[:], overlay: bool) {
+    encode_system_chat_colored(out, message, "", overlay);
 }
 
 // Player Info Update (AddPlayer + UpdateListed + UpdateGameMode + UpdateLatency)
