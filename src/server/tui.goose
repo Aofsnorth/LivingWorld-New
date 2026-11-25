@@ -9,7 +9,7 @@ import core.net;
 import core.config;
 import core.logging;
 import gameplay.permission;
-import gameplay.command;
+import command.command;
 import world.world;
 import entity.player;
 

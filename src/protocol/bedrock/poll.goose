@@ -6,7 +6,7 @@ import os;
 import binary;
 import core.net;
 import core.logging;
-import gameplay.drops;
+import entity.drops;
 import gameplay.permission;
 import world.world;
 import entity.player;

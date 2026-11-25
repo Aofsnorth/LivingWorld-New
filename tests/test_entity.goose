@@ -13,7 +13,7 @@ import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.world.world;
 import lw.entity.player;
-import lw.entity.player_persistence;
+import lw.entity.player.persistence;
 import lw.entity.pathfind;
 import lw.entity.spatial;
 import lw.entity.sound;

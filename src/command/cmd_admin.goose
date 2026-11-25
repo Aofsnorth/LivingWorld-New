@@ -11,7 +11,7 @@ import gameplay.experience;
 import world.world;
 import world.weather;
 import entity.player;
-import gameplay.command.parser;
+import command.parser;
 
 fn dispatch_admin(
     cmd:        const u8[:],

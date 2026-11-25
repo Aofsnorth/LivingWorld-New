@@ -11,7 +11,7 @@ struct LootDrop {
     xp:    i32 = 0,
 }
 
-// Native 26.3 block & mob loot tables (native/lw_block_table_26_3.c)
+// Native 26.3 block & mob loot tables (src/native/data/lw_block_table_26_3.c)
 extern fn c_block_table_count() -> i32 = "lw_loot_block_table_count";
 extern fn c_mob_table_count() -> i32 = "lw_loot_mob_table_count";
 extern fn c_block_self_item(block_sid: u16) -> u16 = "lw_loot_block_self_item";

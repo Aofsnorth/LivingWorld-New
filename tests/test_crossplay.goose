@@ -9,7 +9,7 @@ import lw.core.config;
 import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
-import lw.gameplay.drops;
+import lw.entity.drops;
 import lw.gameplay.container;
 import lw.gameplay.permission;
 import lw.world.chunk;

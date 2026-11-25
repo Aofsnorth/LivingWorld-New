@@ -10,7 +10,7 @@ import protocol.java_packets;
 import protocol.bedrock;
 import protocol.bedrock_packets;
 import gameplay.blocks;
-import gameplay.drops;
+import entity.drops;
 import gameplay.container;
 import gameplay.experience;
 import entity.player;

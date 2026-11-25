@@ -7,7 +7,7 @@ import lw.core.config;
 import lw.core.logging;
 import lw.core.net;
 import lw.gameplay.permission;
-import lw.gameplay.drops;
+import lw.entity.drops;
 import lw.gameplay.container;
 import lw.world.world;
 import lw.entity.player;

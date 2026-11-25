@@ -6,10 +6,10 @@ import core.config;
 import gameplay.permission;
 import world.world;
 import entity.player;
-import gameplay.command.parser;
-import gameplay.command.cmd_admin;
-import gameplay.command.cmd_world;
-import gameplay.command.cmd_player;
+import command.parser;
+import command.cmd_admin;
+import command.cmd_world;
+import command.cmd_player;
 
 fn dispatch(
     sender:     const u8[:],

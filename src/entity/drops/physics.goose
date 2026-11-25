@@ -5,7 +5,7 @@ import std;
 import math;
 import gameplay.blocks;
 import gameplay.item;
-import gameplay.drops.store;
+import entity.drops.store;
 import world.world;
 
 fn merge_nearby_drops(s: Store&) {

@@ -4,7 +4,7 @@ import os;
 import lw from "../src";
 import lw.world.chunk;
 import lw.world.persistence;
-import lw.worldconvert.worldconvert;
+import lw.world.convert;
 
 fn main() {
     let argv = args();

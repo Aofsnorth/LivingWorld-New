@@ -1,7 +1,7 @@
 // Java Edition Packet Dispatch Router (delegates to handshake, play_world, play_actions).
 namespace java_proto;
 
-import gameplay.drops;
+import entity.drops;
 import gameplay.permission;
 import gameplay.container;
 import world.world;

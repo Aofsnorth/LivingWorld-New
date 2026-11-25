@@ -38,10 +38,17 @@ jobs:
           goose toolchain
 
       - name: Format check
-        run: goose format --check src tests livingworld.goose
+        run: goose format --check src tests tools livingworld.goose
 
       - name: Typecheck
-        run: goose check livingworld.goose
+        run: |
+          goose check livingworld.goose
+          goose check tests/run_tests.goose
+          goose check tools/versioncheck.goose
+          goose check tools/worldstat.goose
+          goose check tools/worldconvert.goose
+          goose check tools/packconvert.goose
+          goose check tools/regdump.goose
 
       - name: Run test suite
         run: goose run tests/run_tests.goose

@@ -4,7 +4,7 @@ namespace java_proto;
 import std;
 import core.net;
 import gameplay.permission;
-import gameplay.drops;
+import entity.drops;
 import gameplay.container;
 import world.world;
 import entity.player;

@@ -14,9 +14,15 @@ fn main() {
         print("worldstat: no level.json found in ", dir);
         return;
     }
+    let weather: const u8[:] = if meta.thundering {
+        "thunder"
+    } else if meta.raining {
+        "rain"
+    } else {
+        "clear"
+    };
     print("World Directory: ", dir);
     print("  Seed:    ", meta.seed);
     print("  Daytime: ", meta.daytime);
-    print("  Age:     ", meta.age);
-    print("  Weather: ", meta.weather);
+    print("  Weather: ", weather);
 }

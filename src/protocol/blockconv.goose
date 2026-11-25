@@ -45,7 +45,7 @@ const BR_DIORITE:        u32 = 525;
 const BR_ANDESITE:       u32 = 3315;
 const BR_DEEPSLATE:      u32 = 1633;
 
-// Native Protocol 2193 LUT & pre-encoded wire asset FFI (native/lw_bedrock_26_50_data.c)
+// Native Protocol 2193 LUT & pre-encoded wire asset FFI (src/native/data/lw_bedrock_26_50_data.c)
 extern fn c_java_to_bedrock_rid(java_state: u16) -> u32 = "lw_br2193_java_to_bedrock_rid";
 extern fn c_bedrock_rid_to_java(bedrock_rid: u32) -> u16 = "lw_br2193_bedrock_rid_to_java";
 extern fn c_java_is_waterlogged(java_state: u16) -> bool = "lw_br2193_java_is_waterlogged";

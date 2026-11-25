@@ -1,13 +1,13 @@
-// Standalone verification suite for Wave 1 canonical 26.3 / Bedrock 2193 registries & SteelMC bridge.
-// Run via: goose.exe run tests/test_registries.goose
+// Registry verification suite for canonical 26.3 / Bedrock 2193 registries & SteelMC bridge.
+namespace test_registries;
+
 import std;
-import lw from "../src";
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.loot;
 import lw.protocol.blockconv;
 
-fn main() {
+fn run_all() {
     test_block_registry_35723();
     test_item_registry_1658();
     test_loot_tables_and_mobs();

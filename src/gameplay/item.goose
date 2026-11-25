@@ -76,7 +76,7 @@ struct ItemStack {
     durability: i16 = 0,
 }
 
-// Native 1,658-item 26.3 lookup FFI (native/lw_block_table_26_3.c)
+// Native 1,658-item 26.3 lookup FFI (src/native/data/lw_block_table_26_3.c)
 extern fn c_item_count() -> i32 = "lw_item_count";
 extern fn c_item_id_by_name(name: const u8[:]) -> u16 = "lw_item_id_by_name";
 extern fn c_item_append_name(id: u16, out: u8[>..]&) = "lw_item_append_name";

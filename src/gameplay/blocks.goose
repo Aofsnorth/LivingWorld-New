@@ -91,7 +91,7 @@ struct BlockProps {
     min_tool_tier:  u8,      // 0=hand, 1=wood, 2=stone, 3=iron, 4=diamond, 5=netherite
 }
 
-// Native 35,723-state 26.3 lookup FFI (native/lw_block_table_26_3.c)
+// Native 35,723-state 26.3 lookup FFI (src/native/data/lw_block_table_26_3.c)
 extern fn c_state_count() -> i32 = "lw_block_state_count";
 extern fn c_name_count() -> i32 = "lw_block_name_count";
 extern fn c_cave_air_id() -> u16 = "lw_block_cave_air_id";
@@ -127,7 +127,7 @@ extern fn c_with_lit(sid: u16, lit: bool) -> u16 = "lw_block_with_lit";
 extern fn c_biome_id_by_name(name: const u8[:]) -> u8 = "lw_biome_id_by_name";
 extern fn c_biome_append_name(id: u8, out: u8[>..]&) = "lw_biome_append_name";
 
-// Native SteelMC dynamic worldgen loader & SWG1 decoder FFI (native/lw_steel_bridge.c)
+// Native SteelMC dynamic worldgen loader & SWG1 decoder FFI (src/native/lw_steel_bridge.c)
 extern fn c_steel_available() -> bool = "lw_steel_available";
 extern fn c_steel_init(seed: i64, workers: u32, cache_chunks: u32, deterministic: bool) -> bool = "lw_steel_init";
 extern fn c_steel_generate_chunk(cx: i32, cz: i32, out_blocks: u16[:], out_biomes: u8[:]) -> bool = "lw_steel_generate_chunk";

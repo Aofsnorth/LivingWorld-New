@@ -1,5 +1,5 @@
 // 1:1 port of Minecraft 26.3 (Protocol 777) synchronized registries (32) & vanilla tags (15 sections, 773 tags).
-// Pre-encoded wire blobs stored in native/lw_java_26_3_sync.c for zero-overhead Configuration sync.
+// Pre-encoded wire blobs stored in src/native/data/lw_java_26_3_sync.c for zero-overhead Configuration sync.
 namespace java_registries;
 
 import std;

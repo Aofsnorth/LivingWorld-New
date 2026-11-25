@@ -20,9 +20,9 @@ import lw.world.world;
 import lw.world.randomticks;
 import lw.world.redstone;
 import lw.world.crack;
-import lw.world.mobspawn;
-import lw.dimension.dimension;
-import lw.worldconvert.worldconvert;
+import lw.entity.mobspawn;
+import lw.world.dimension;
+import lw.world.convert;
 import lw.entity.player;
 import lw.entity.mob;
 
