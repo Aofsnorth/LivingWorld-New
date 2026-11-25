@@ -148,7 +148,10 @@ fn split_peer(peer: const u8[:]) -> const u8[:], i32 {
         if peer[i] == ':' { colon = i; }
     }
     if colon < 0 { return peer, 0; }
-    let host = peer[..colon];
+    var host = peer[..colon];
+    if host.len >= 2 && host[0] == '[' && host[host.len - 1] == ']' {
+        host = host[1..host.len - 1];
+    }
     let port_str = peer[colon + 1..];
     var port: i32 = 0;
     for i in port_str.len {
@@ -163,7 +166,7 @@ fn split_peer(peer: const u8[:]) -> const u8[:], i32 {
 fn build_unconnected_pong(s: Server&, ping_time: i64, online: i32, out: u8[>..]&) {
     let cur = version::current();
     var motd_str: u8[>..] = [];
-    format(motd_str, "MCPE;", s.motd, ";", cur.bedrock_protocol, ";1.26.50;", online, ";", s.max_p, ";", s.server_guid, ";", s.world_name, ";Survival;0;", s.port, ";", s.port, ";0;0;");
+    format(motd_str, "MCPE;", s.motd, ";", cur.bedrock_protocol, ";1.26.50;", online, ";", s.max_p, ";", s.server_guid, ";", s.world_name, ";Survival;1;", s.port, ";", s.port, ";0;0;");
 
     out.push(ID_UNCONNECTED_PONG);
     binary::write_i64be(out, ping_time);

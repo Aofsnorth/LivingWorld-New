@@ -71,20 +71,29 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
     var sec_data: u8[>..] = [];
     for s in chunk::SECTIONS {
         let base_y = chunk::MIN_Y + s * 16;
+        let is_uni, uni_blk = chunk::is_section_uniform_block(c, s);
         var non_air:   i16 = 0;
         var fluid_cnt: i16 = 0;
-        let first = c.blocks[chunk::block_index(0, base_y, 0)];
-        var uniform = true;
+        let first = if is_uni { uni_blk } else { chunk::get_block_idx(c, chunk::block_index(0, base_y, 0)) };
+        var uniform = is_uni;
 
-        for dy in 16 {
-            for dz in 16 {
-                for dx in 16 {
-                    let b = c.blocks[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)];
-                    if !blocks::is_air_like(b) {
-                        non_air++;
-                        if blocks::is_fluid(b) { fluid_cnt++; }
+        if is_uni {
+            if !blocks::is_air_like(uni_blk) {
+                non_air = 4096;
+                if blocks::is_fluid(uni_blk) { fluid_cnt = 4096; }
+            }
+        } else {
+            uniform = true;
+            for dy in 16 {
+                for dz in 16 {
+                    for dx in 16 {
+                        let b = chunk::get_block_idx(c, chunk::block_index(dx as i32, base_y + dy as i32, dz as i32));
+                        if !blocks::is_air_like(b) {
+                            non_air++;
+                            if blocks::is_fluid(b) { fluid_cnt++; }
+                        }
+                        if b != first { uniform = false; }
                     }
-                    if b != first { uniform = false; }
                 }
             }
         }
@@ -101,7 +110,7 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
             for dy in 16 {
                 for dz in 16 {
                     for dx in 16 {
-                        let st = blockconv::canonical_to_java(c.blocks[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)]);
+                        let st = blockconv::canonical_to_java(chunk::get_block_idx(c, chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)));
                         var found = false;
                         for pi in palette.len {
                             if palette[pi] == st {
@@ -135,7 +144,7 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
                 for dy in 16 {
                     for dz in 16 {
                         for dx in 16 {
-                            let st = blockconv::canonical_to_java(c.blocks[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)]);
+                            let st = blockconv::canonical_to_java(chunk::get_block_idx(c, chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)));
                             var pidx: u64 = 0;
                             for pi in palette.len {
                                 if palette[pi] == st {
@@ -165,7 +174,7 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
                 for dy in 16 {
                     for dz in 16 {
                         for dx in 16 {
-                            let st = blockconv::canonical_to_java(c.blocks[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)]) as! u64;
+                            let st = blockconv::canonical_to_java(chunk::get_block_idx(c, chunk::block_index(dx as i32, base_y + dy as i32, dz as i32))) as! u64;
                             cur_long = cur_long | ((st & 0xFFFF) << bit_pos);
                             bit_pos += 16;
                             entry_in_long++;

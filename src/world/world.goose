@@ -470,6 +470,7 @@ fn evict_far_chunks(w: World&, center_cx: i32, center_cz: i32, max_dist: i32) ->
                 dimension_dir(w, w.chunks[i].dim, dim_dir);
                 let _ = persistence::save_chunk_file(dim_dir, w.chunks[i]);
             }
+            chunk::release_sections(w.chunks[i]);
             let key = pack_chunk_key(w.chunks[i].dim, w.chunks[i].cx, w.chunks[i].cz);
             let _ = remove(w.chunk_index, key);
             let last_idx = w.chunks.len - 1;

@@ -255,6 +255,51 @@ void lw_sock_close(int64_t fd) {
 
 int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
     if (lw_net_init() != 0) return -1;
+
+    char hbuf[64];
+    bool want_dual = false;
+    if (host.len <= 0 || host.len >= (int64_t)sizeof(hbuf)) {
+        want_dual = true;
+    } else {
+        memcpy(hbuf, host.data, (size_t)host.len);
+        hbuf[host.len] = '\0';
+        if (strcmp(hbuf, "0.0.0.0") == 0 || strcmp(hbuf, "*") == 0 || strcmp(hbuf, "::") == 0) {
+            want_dual = true;
+        }
+    }
+
+    /* Try dual-stack IPv6+IPv4 socket first for wildcard binds so Bedrock clients
+     * connecting via either 127.0.0.1/IPv4 or ::1/IPv6 always reach the server. */
+    if (want_dual) {
+        lw_sock_t fd6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+        if (fd6 != LW_INVALID_SOCK) {
+            int v6only = 0;
+            if (setsockopt(fd6, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only)) == 0) {
+                int opt = 1;
+                setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+                int udp_buf = 512 * 1024;
+                setsockopt(fd6, SOL_SOCKET, SO_SNDBUF, (const char *)&udp_buf, sizeof(udp_buf));
+                setsockopt(fd6, SOL_SOCKET, SO_RCVBUF, (const char *)&udp_buf, sizeof(udp_buf));
+#ifdef _WIN32
+                BOOL connreset_behavior = FALSE;
+                DWORD bytes_returned = 0;
+                WSAIoctl(fd6, SIO_UDP_CONNRESET, &connreset_behavior, sizeof(connreset_behavior),
+                         NULL, 0, &bytes_returned, NULL, NULL);
+#endif
+                struct sockaddr_in6 addr6;
+                memset(&addr6, 0, sizeof(addr6));
+                addr6.sin6_family = AF_INET6;
+                addr6.sin6_port = htons((uint16_t)port);
+                addr6.sin6_addr = in6addr_any;
+                if (bind(fd6, (struct sockaddr *)&addr6, sizeof(addr6)) == 0) {
+                    lw_set_nonblocking(fd6);
+                    return (int64_t)fd6;
+                }
+            }
+            lw_close_raw(fd6);
+        }
+    }
+
     lw_sock_t fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (fd == LW_INVALID_SOCK) return -1;
 
@@ -288,19 +333,37 @@ int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
     return (int64_t)fd;
 }
 
-/* Appends "ip:port" to peer_out and datagram bytes to data_out. Returns >0 bytes, 0 would-block/transient, -1 error. */
+/* Appends "ip:port" (or "[ipv6]:port") to peer_out and datagram bytes to data_out.
+ * Returns >0 bytes, 0 would-block/transient, -1 error. */
 int64_t lw_udp_recvfrom(int64_t fd, gs_rref peer_out, gs_rref data_out) {
     if (fd < 0) return -1;
     uint8_t buf[4096];
-    struct sockaddr_in from;
+    struct sockaddr_storage from;
     socklen_t from_len = sizeof(from);
     int n = (int)recvfrom((lw_sock_t)fd, (char *)buf, (int)sizeof(buf), 0,
                           (struct sockaddr *)&from, &from_len);
     if (n > 0) {
-        char ip[INET_ADDRSTRLEN];
-        char peer[96];
-        inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
-        int plen = snprintf(peer, sizeof(peer), "%s:%u", ip, (unsigned)ntohs(from.sin_port));
+        char peer[128];
+        int plen = 0;
+        if (from.ss_family == AF_INET) {
+            struct sockaddr_in *sin4 = (struct sockaddr_in *)&from;
+            char ip[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &sin4->sin_addr, ip, sizeof(ip));
+            plen = snprintf(peer, sizeof(peer), "%s:%u", ip, (unsigned)ntohs(sin4->sin_port));
+        } else if (from.ss_family == AF_INET6) {
+            struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&from;
+            if (IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr)) {
+                struct in_addr v4;
+                memcpy(&v4, &sin6->sin6_addr.s6_addr[12], 4);
+                char ip[INET_ADDRSTRLEN];
+                inet_ntop(AF_INET, &v4, ip, sizeof(ip));
+                plen = snprintf(peer, sizeof(peer), "%s:%u", ip, (unsigned)ntohs(sin6->sin6_port));
+            } else {
+                char ip6[INET6_ADDRSTRLEN];
+                inet_ntop(AF_INET6, &sin6->sin6_addr, ip6, sizeof(ip6));
+                plen = snprintf(peer, sizeof(peer), "[%s]:%u", ip6, (unsigned)ntohs(sin6->sin6_port));
+            }
+        }
         if (plen > 0) gs_bld_append(peer_out, peer, (size_t)plen);
         gs_bld_append(data_out, buf, (size_t)n);
         return (int64_t)n;
@@ -325,6 +388,34 @@ int64_t lw_udp_recvfrom(int64_t fd, gs_rref peer_out, gs_rref data_out) {
 
 int64_t lw_udp_sendto(int64_t fd, lw_sl_u8 host, int32_t port, lw_sl_u8 data) {
     if (fd < 0 || data.len <= 0) return -1;
+    struct sockaddr_storage local_ss;
+    socklen_t local_len = sizeof(local_ss);
+    bool is_v6_sock = (getsockname((lw_sock_t)fd, (struct sockaddr *)&local_ss, &local_len) == 0 &&
+                       local_ss.ss_family == AF_INET6);
+
+    if (is_v6_sock) {
+        struct sockaddr_in6 to6;
+        memset(&to6, 0, sizeof(to6));
+        to6.sin6_family = AF_INET6;
+        to6.sin6_port = htons((uint16_t)port);
+        struct in_addr v4;
+        if (lw_parse_ipv4(host, &v4)) {
+            /* IPv4-mapped IPv6 address ::ffff:a.b.c.d */
+            to6.sin6_addr.s6_addr[10] = 0xFF;
+            to6.sin6_addr.s6_addr[11] = 0xFF;
+            memcpy(&to6.sin6_addr.s6_addr[12], &v4, 4);
+        } else {
+            char hbuf[80];
+            if (host.len <= 0 || host.len >= (int64_t)sizeof(hbuf)) return -1;
+            memcpy(hbuf, host.data, (size_t)host.len);
+            hbuf[host.len] = '\0';
+            if (inet_pton(AF_INET6, hbuf, &to6.sin6_addr) != 1) return -1;
+        }
+        int n = (int)sendto((lw_sock_t)fd, (const char *)data.data, (int)data.len, 0,
+                            (struct sockaddr *)&to6, sizeof(to6));
+        return (int64_t)n;
+    }
+
     struct sockaddr_in to;
     memset(&to, 0, sizeof(to));
     to.sin_family = AF_INET;

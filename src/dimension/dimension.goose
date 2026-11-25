@@ -152,7 +152,7 @@ fn generate_nether(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     c.dim = world::DIM_NETHER;
     c.cx = cx;
     c.cz = cz;
-    for i in chunk::CHUNK_VOLUME { c.blocks[i] = blocks::AIR; }
+    chunk::clear_blocks(c);
     chunk::fill_biomes(c, BIOME_NETHER_WASTES);
 
     var prng = xoroshiro_seed(seed, ((cx as! u64) * 341873128712) ^ ((cz as! u64) * 132897987541));
@@ -191,11 +191,14 @@ fn generate_nether(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                         blk = blocks::LAVA;
                     }
                 }
-                c.blocks[chunk::block_index(x, y, z)] = blk;
+                if blk != blocks::AIR {
+                    chunk::set_block_idx(c, chunk::block_index(x, y, z), blk);
+                }
                 y++;
             }
         }
     }
+    chunk::compact_block_sections(c);
     chunk::recompute_heightmap(c);
     c.generated = true;
     c.dirty = false;
@@ -208,7 +211,7 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     c.dim = world::DIM_END;
     c.cx = cx;
     c.cz = cz;
-    for i in chunk::CHUNK_VOLUME { c.blocks[i] = blocks::AIR; }
+    chunk::clear_blocks(c);
     chunk::fill_biomes(c, BIOME_THE_END);
 
     for lz in 16 {
@@ -225,17 +228,17 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                 let bot = 54 - (edge * 22.0) as i32;
                 var y = bot;
                 while y <= top {
-                    c.blocks[chunk::block_index(x, y, z)] = blocks::END_STONE;
+                    chunk::set_block_idx(c, chunk::block_index(x, y, z), blocks::END_STONE);
                     y++;
                 }
                 // Ring of obsidian pillars at radius ~42
                 if dist >= 40.5 && dist <= 43.5 && ((wx + wz) % 13 == 0) {
                     var py = top + 1;
                     while py <= top + 28 {
-                        c.blocks[chunk::block_index(x, py, z)] = blocks::OBSIDIAN;
+                        chunk::set_block_idx(c, chunk::block_index(x, py, z), blocks::OBSIDIAN);
                         py++;
                     }
-                    c.blocks[chunk::block_index(x, top + 29, z)] = blocks::BEDROCK;
+                    chunk::set_block_idx(c, chunk::block_index(x, top + 29, z), blocks::BEDROCK);
                 }
             } else if dist >= 1000.0 {
                 // Outer End islands (radius >= 1000)
@@ -246,13 +249,14 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                     let bot = 54 - (strength * 18.0) as i32;
                     var y = bot;
                     while y <= top {
-                        c.blocks[chunk::block_index(x, y, z)] = blocks::END_STONE;
+                        chunk::set_block_idx(c, chunk::block_index(x, y, z), blocks::END_STONE);
                         y++;
                     }
                 }
             }
         }
     }
+    chunk::compact_block_sections(c);
     chunk::recompute_heightmap(c);
     c.generated = true;
     c.dirty = false;

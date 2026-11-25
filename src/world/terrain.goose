@@ -25,9 +25,23 @@ const BIOME_SNOWY_PLAINS: u8 = 47;
 const BIOME_TAIGA:        u8 = 57;
 const BIOME_JAGGED_PEAKS: u8 = 28;
 
-var g_steel_inited: bool = false;
-var g_steel_seed:   i64  = 0;
-var g_steel_ok:     bool = false;
+var g_steel_inited:             bool = false;
+var g_steel_seed:               i64  = 0;
+var g_steel_ok:                 bool = false;
+var g_steel_chunks_since_reset: i32  = 0;
+var g_steel_last_use_ns:        i64  = 0;
+
+// Periodically release SteelMC's internal Rust world/halo cache (~60-120 MB) once
+// chunk generation has been idle for `idle_ns` nanoseconds.
+fn release_steel_if_idle(idle_ns: i64) {
+    if !g_steel_inited { return; }
+    if g_steel_last_use_ns > 0 && (clock_ns() - g_steel_last_use_ns) >= idle_ns {
+        blocks::steel_shutdown();
+        g_steel_inited = false;
+        g_steel_chunks_since_reset = 0;
+        g_steel_last_use_ns = 0;
+    }
+}
 
 fn ensure_steel_ready(seed: i64) -> bool {
     var wg_mode: u8[>..] = [];
@@ -50,7 +64,7 @@ fn ensure_steel_ready(seed: i64) -> bool {
     if env("LW_WORLDGEN_WORKERS", w_buf) && w_buf.len > 0 && w_buf[0] >= '1' && w_buf[0] <= '8' {
         workers = w_buf[0] - '0';
     }
-    g_steel_ok = blocks::steel_init(seed, workers, 8, det);
+    g_steel_ok = blocks::steel_init(seed, workers, 4, det);
     g_steel_inited = true;
     return g_steel_ok;
 }
@@ -184,15 +198,15 @@ fn fbm_height(seed: i64, wx: i32, wz: i32) -> i32 {
 fn generate_superflat(c: chunk::Chunk&, cx: i32, cz: i32) {
     c.cx = cx;
     c.cz = cz;
-    for i in chunk::CHUNK_VOLUME { c.blocks[i] = blocks::AIR; }
+    chunk::clear_blocks(c);
     for lz in 16 {
         for lx in 16 {
             let x = lx as i32;
             let z = lz as i32;
-            c.blocks[chunk::block_index(x, 0, z)] = blocks::BEDROCK;
-            c.blocks[chunk::block_index(x, 1, z)] = blocks::DIRT;
-            c.blocks[chunk::block_index(x, 2, z)] = blocks::DIRT;
-            c.blocks[chunk::block_index(x, SUPERFLAT_GROUND_Y, z)] = blocks::GRASS_BLOCK;
+            chunk::set_block_idx(c, chunk::block_index(x, 0, z), blocks::BEDROCK);
+            chunk::set_block_idx(c, chunk::block_index(x, 1, z), blocks::DIRT);
+            chunk::set_block_idx(c, chunk::block_index(x, 2, z), blocks::DIRT);
+            chunk::set_block_idx(c, chunk::block_index(x, SUPERFLAT_GROUND_Y, z), blocks::GRASS_BLOCK);
         }
     }
     chunk::fill_biomes(c, BIOME_PLAINS);
@@ -207,11 +221,23 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     c.cz = cz;
     // Primary vanilla path: SteelMC Rust generator (35,723 states + 3D 4x4x4 biomes)
     if ensure_steel_ready(seed) {
-        if blocks::steel_generate_chunk(cx, cz, c.blocks, c.biomes) {
+        var tmp_blocks: u16[98304] = [0; 98304];
+        if blocks::steel_generate_chunk(cx, cz, tmp_blocks, c.biomes) {
+            chunk::load_from_flat_blocks(c, tmp_blocks);
             chunk::recompute_heightmap(c);
             c.generated = true;
             c.dirty = false;
             c.light_dirty = true;
+            g_steel_chunks_since_reset++;
+            g_steel_last_use_ns = clock_ns();
+            // Recycle SteelMC's streaming Epoch every 512 chunks (far below SteelMC's
+            // default 16,384-chunk / 1.3 GB limit) without stalling mid-join, while
+            // `release_steel_if_idle` drops the entire Rust cache 3s after streaming ends.
+            if g_steel_chunks_since_reset >= 512 {
+                blocks::steel_shutdown();
+                g_steel_inited = false;
+                g_steel_chunks_since_reset = 0;
+            }
             return;
         }
     }
@@ -221,7 +247,7 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
 fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     c.cx = cx;
     c.cz = cz;
-    for i in chunk::CHUNK_VOLUME { c.blocks[i] = blocks::AIR; }
+    chunk::clear_blocks(c);
 
     for lz in 16 {
         for lx in 16 {
@@ -280,7 +306,7 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                         if oh < 5 { blk = blocks::COAL_ORE; } else if oh < 9 && y < 48 { blk = blocks::IRON_ORE; } else if oh < 16 { blk = blocks::GRANITE; } else if oh < 22 { blk = blocks::DIORITE; } else if oh < 28 { blk = blocks::ANDESITE; }
                     }
                 }
-                c.blocks[chunk::block_index(x, y, z)] = blk;
+                chunk::set_block_idx(c, chunk::block_index(x, y, z), blk);
                 y++;
             }
 
@@ -289,7 +315,7 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                 var wy = h + 1;
                 while wy <= SEA_LEVEL {
                     let is_top_ice = wy == SEA_LEVEL && (biome == BIOME_SNOWY_PLAINS || biome == BIOME_TAIGA);
-                    c.blocks[chunk::block_index(x, wy, z)] = if is_top_ice { blocks::ICE } else { blocks::WATER };
+                    chunk::set_block_idx(c, chunk::block_index(x, wy, z), if is_top_ice { blocks::ICE } else { blocks::WATER });
                     wy++;
                 }
             }
@@ -297,10 +323,10 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             // Biome-aware tree, desert cactus, & surface foliage placement
             if h > SEA_LEVEL + 1 && h < 140 {
                 if biome == BIOME_DESERT {
-                    if c.blocks[chunk::block_index(x, h, z)] == blocks::SAND && (hash2d(seed + 88881, wx, wz) & 63) == 0 && h + 3 < chunk::MAX_Y {
+                    if chunk::get_block_idx(c, chunk::block_index(x, h, z)) == blocks::SAND && (hash2d(seed + 88881, wx, wz) & 63) == 0 && h + 3 < chunk::MAX_Y {
                         let ch = 2 + ((hash2d(seed + 88882, wx, wz) & 1) as i32);
                         for dy in ch {
-                            c.blocks[chunk::block_index(x, h + 1 + dy, z)] = blocks::CACTUS;
+                            chunk::set_block_idx(c, chunk::block_index(x, h + 1 + dy, z), blocks::CACTUS);
                         }
                     }
                 } else if biome != BIOME_OCEAN && biome != BIOME_BEACH && biome != BIOME_JAGGED_PEAKS {
@@ -312,15 +338,16 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                             placed_tree = true;
                         }
                     }
-                    if !placed_tree && c.blocks[chunk::block_index(x, h, z)] == blocks::GRASS_BLOCK {
+                    if !placed_tree && chunk::get_block_idx(c, chunk::block_index(x, h, z)) == blocks::GRASS_BLOCK {
                         if (hash2d(seed + 55555, wx, wz) & 7) == 0 && h + 1 < chunk::MAX_Y {
-                            c.blocks[chunk::block_index(x, h + 1, z)] = blocks::SHORT_GRASS;
+                            chunk::set_block_idx(c, chunk::block_index(x, h + 1, z), blocks::SHORT_GRASS);
                         }
                     }
                 }
             }
         }
     }
+    chunk::compact_block_sections(c);
     chunk::recompute_heightmap(c);
     c.generated = true;
     c.dirty = false;
@@ -330,7 +357,7 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
 fn place_oak_tree(c: chunk::Chunk&, lx: i32, base_y: i32, lz: i32) {
     if base_y + 6 >= chunk::MAX_Y { return; }
     for dy in 5 {
-        c.blocks[chunk::block_index(lx, base_y + dy as i32, lz)] = blocks::OAK_LOG;
+        chunk::set_block_idx(c, chunk::block_index(lx, base_y + dy as i32, lz), blocks::OAK_LOG);
     }
     for dy in 3..6 {
         let rad: i32 = if dy == 5 { 1 } else { 2 };
@@ -340,8 +367,8 @@ fn place_oak_tree(c: chunk::Chunk&, lx: i32, base_y: i32, lz: i32) {
             while dx <= rad {
                 if !(dx == 0 && dz == 0 && dy < 5) {
                     let idx = chunk::block_index(lx + dx, base_y + dy as i32, lz + dz);
-                    if c.blocks[idx] == blocks::AIR {
-                        c.blocks[idx] = blocks::OAK_LEAVES;
+                    if chunk::get_block_idx(c, idx) == blocks::AIR {
+                        chunk::set_block_idx(c, idx, blocks::OAK_LEAVES);
                     }
                 }
                 dx++;

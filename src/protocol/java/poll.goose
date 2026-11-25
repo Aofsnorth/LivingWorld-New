@@ -73,7 +73,7 @@ fn poll(
             Play => {
                 if send_ka { send_conn(c, ka_pkt); }
                 if c.chunk_queue.len > 0 && c.tx_buf.len < 65536 {
-                    pump_chunk_queue(c, w, 8);
+                    pump_chunk_queue(c, w, 4);
                 }
             },
             _ => {},

@@ -2,6 +2,7 @@
 namespace java_proto;
 
 import std;
+import os;
 import world.world;
 import protocol.java_packets;
 import protocol.java.types;
@@ -91,11 +92,14 @@ fn update_chunk_window(s: Server&, c: JavaConn&, center_cx: i32, center_cz: i32)
 
 fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
     if c.chunk_queue.len == 0 || c.fd < 0 { return; }
+    let t_start = clock_ns();
+    let budget_ns: i64 = 15000000; // 15ms max per tick so Bedrock UDP pings never starve
     var count: i32     = 0;
     var batch: u8[>..] = [];
     java_packets::encode_chunk_batch_start(batch);
     var idx: i64 = 0;
     while idx < c.chunk_queue.len && count < max_per_batch {
+        if count > 0 && (clock_ns() - t_start) >= budget_ns { break; }
         let key = c.chunk_queue[idx];
         let cx = (key >> 32) as i32;
         let cz = (key & 0xFFFFFFFF) as i32;

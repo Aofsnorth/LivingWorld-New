@@ -21,11 +21,19 @@ fn step_loss(opacity: u8) -> u8 {
 fn light_fingerprint(c: chunk::Chunk&) -> u64 {
     var h: u64 = 14695981039346656037;
     let prime: u64 = 1099511628211;
-    var i: i64 = 0;
-    while i < chunk::CHUNK_VOLUME {
-        let v: u64 = c.light[i];
-        h = (h ^ v) * prime;
-        i += 4;
+    for s in chunk::SECTIONS {
+        let uni, uv = chunk::is_section_uniform_light(c, s);
+        if uni {
+            h = (h ^ uv ^ ((s as u64) << 8)) * prime;
+        } else {
+            let base = (s as i64) * 4096;
+            var j: i64 = 0;
+            while j < 4096 {
+                let v: u64 = chunk::get_light_idx(c, base + j);
+                h = (h ^ v) * prime;
+                j += 4;
+            }
+        }
     }
     return h;
 }
@@ -39,7 +47,7 @@ fn compute_skylight(c: chunk::Chunk&) {
             var y = chunk::MAX_Y;
             while y >= chunk::MIN_Y {
                 let idx = chunk::block_index(lx as i32, y, lz as i32);
-                let op = blocks::light_opacity(c.blocks[idx]) as i32;
+                let op = blocks::light_opacity(chunk::get_block_idx(c, idx)) as i32;
                 if op >= 15 {
                     sky = 0;
                 } else if op > 0 {
@@ -73,7 +81,7 @@ fn compute_skylight(c: chunk::Chunk&) {
             let nz = cz_i + dz6[d];
             if !chunk::in_bounds(nx, ny, nz) { continue; }
             let nidx = chunk::block_index(nx, ny, nz);
-            let op = blocks::light_opacity(c.blocks[nidx]);
+            let op = blocks::light_opacity(chunk::get_block_idx(c, nidx));
             if op >= 15 { continue; }
             let loss = if d == 3 && cur.level == 15 && op == 0 { 0 as u8 } else { step_loss(op) };
             if cur.level <= loss { continue; }
@@ -88,18 +96,21 @@ fn compute_skylight(c: chunk::Chunk&) {
 
 fn compute_blocklight(c: chunk::Chunk&) {
     var queue: LightNode[>..] = [];
-    for i in chunk::CHUNK_VOLUME {
-        c.light[i] = c.light[i] & 0xF0;
-    }
-    for y_off in chunk::HEIGHT {
-        let y = chunk::MIN_Y + y_off;
-        for lz in 16 {
-            for lx in 16 {
-                let idx = chunk::block_index(lx as i32, y, lz as i32);
-                let em = blocks::light_emission(c.blocks[idx]);
-                if em > 0 {
-                    chunk::set_block_light_idx(c, idx, em);
-                    queue.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: em });
+    chunk::clear_block_light(c);
+    for s in chunk::SECTIONS {
+        let uni, ublk = chunk::is_section_uniform_block(c, s);
+        if uni && blocks::light_emission(ublk) == 0 { continue; }
+        let base_y = chunk::MIN_Y + s * 16;
+        for dy in 16 {
+            let y = base_y + (dy as i32);
+            for lz in 16 {
+                for lx in 16 {
+                    let idx = chunk::block_index(lx as i32, y, lz as i32);
+                    let em = blocks::light_emission(chunk::get_block_idx(c, idx));
+                    if em > 0 {
+                        chunk::set_block_light_idx(c, idx, em);
+                        queue.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: em });
+                    }
                 }
             }
         }
@@ -123,7 +134,7 @@ fn compute_blocklight(c: chunk::Chunk&) {
             let nz = cz_i + dz6[d];
             if !chunk::in_bounds(nx, ny, nz) { continue; }
             let nidx = chunk::block_index(nx, ny, nz);
-            let op = blocks::light_opacity(c.blocks[nidx]);
+            let op = blocks::light_opacity(chunk::get_block_idx(c, nidx));
             if op >= 15 { continue; }
             let loss = step_loss(op);
             if cur.level <= loss { continue; }
@@ -139,6 +150,7 @@ fn compute_blocklight(c: chunk::Chunk&) {
 fn recompute_all(c: chunk::Chunk&) {
     compute_skylight(c);
     compute_blocklight(c);
+    chunk::compact_light_sections(c);
     c.light_dirty = false;
 }
 
@@ -165,7 +177,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
     // 1. Skylight pass
     var sky_q: LightNode[>..] = [];
     if !has_skylight {
-        for i in chunk::CHUNK_VOLUME { chunks[center_idx].light[i] = chunks[center_idx].light[i] & 0x0F; }
+        chunk::clear_sky_light(chunks[center_idx]);
     } else {
         // Direct vertical skylight pass on center chunk
         var max_surface: i32 = chunk::MIN_Y;
@@ -177,7 +189,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
                 var y = chunk::MAX_Y;
                 while y >= chunk::MIN_Y {
                     let idx = chunk::block_index(lx as i32, y, lz as i32);
-                    let op = blocks::light_opacity(chunks[center_idx].blocks[idx]) as i32;
+                    let op = blocks::light_opacity(chunk::get_block_idx(chunks[center_idx], idx)) as i32;
                     if op >= 15 {
                         sky = 0;
                     } else if op > 0 {
@@ -259,7 +271,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
                 let nci, nlx, nlz = nb_resolve(grid, nx, nz);
                 if nci < 0 { continue; }
                 let nidx = chunk::block_index(nlx, ny, nlz);
-                let op = blocks::light_opacity(chunks[nci].blocks[nidx]);
+                let op = blocks::light_opacity(chunk::get_block_idx(chunks[nci], nidx));
                 if op >= 15 { continue; }
                 let loss = if d == 3 && cur.level == 15 && op == 0 { 0 as u8 } else { step_loss(op) };
                 if cur.level <= loss { continue; }
@@ -274,18 +286,23 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
 
     // 2. Blocklight pass across 3x3
     var blk_q: LightNode[>..] = [];
-    for i in chunk::CHUNK_VOLUME { chunks[center_idx].light[i] = chunks[center_idx].light[i] & 0xF0; }
+    chunk::clear_block_light(chunks[center_idx]);
 
-    // Seed emitters in center chunk
-    for y_off in chunk::HEIGHT {
-        let y = chunk::MIN_Y + y_off;
-        for lz in 16 {
-            for lx in 16 {
-                let idx = chunk::block_index(lx as i32, y, lz as i32);
-                let em = blocks::light_emission(chunks[center_idx].blocks[idx]);
-                if em > 0 {
-                    chunk::set_block_light_idx(chunks[center_idx], idx, em);
-                    blk_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: em });
+    // Seed emitters in center chunk (skip uniform non-emitting sections)
+    for s in chunk::SECTIONS {
+        let uni, ublk = chunk::is_section_uniform_block(chunks[center_idx], s);
+        if uni && blocks::light_emission(ublk) == 0 { continue; }
+        let base_y = chunk::MIN_Y + s * 16;
+        for dy in 16 {
+            let y = base_y + (dy as i32);
+            for lz in 16 {
+                for lx in 16 {
+                    let idx = chunk::block_index(lx as i32, y, lz as i32);
+                    let em = blocks::light_emission(chunk::get_block_idx(chunks[center_idx], idx));
+                    if em > 0 {
+                        chunk::set_block_light_idx(chunks[center_idx], idx, em);
+                        blk_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: em });
+                    }
                 }
             }
         }
@@ -348,7 +365,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             let nci, nlx, nlz = nb_resolve(grid, nx, nz);
             if nci < 0 { continue; }
             let nidx = chunk::block_index(nlx, ny, nlz);
-            let op = blocks::light_opacity(chunks[nci].blocks[nidx]);
+            let op = blocks::light_opacity(chunk::get_block_idx(chunks[nci], nidx));
             if op >= 15 { continue; }
             let loss = step_loss(op);
             if cur.level <= loss { continue; }
@@ -360,6 +377,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         }
     }
 
+    chunk::compact_light_sections(chunks[center_idx]);
     chunks[center_idx].light_dirty = false;
     return light_fingerprint(chunks[center_idx]) != before_fp;
 }

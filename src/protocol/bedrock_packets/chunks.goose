@@ -25,13 +25,17 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     out.push(8);
     out.push(1);
 
-    let first = blockconv::canonical_to_bedrock(c.blocks[chunk::block_index(0, base_y, 0)]);
-    var uniform = true;
-    for lx in 16 {
-        for lz in 16 {
-            for dy in 16 {
-                let rid = blockconv::canonical_to_bedrock(c.blocks[chunk::block_index(lx as i32, base_y + dy as i32, lz as i32)]);
-                if rid != first { uniform = false; }
+    let is_uni, uni_blk = chunk::is_section_uniform_block(c, section_idx);
+    let first = blockconv::canonical_to_bedrock(if is_uni { uni_blk } else { chunk::get_block_idx(c, chunk::block_index(0, base_y, 0)) });
+    var uniform = is_uni;
+    if !is_uni {
+        uniform = true;
+        for lx in 16 {
+            for lz in 16 {
+                for dy in 16 {
+                    let rid = blockconv::canonical_to_bedrock(chunk::get_block_idx(c, chunk::block_index(lx as i32, base_y + dy as i32, lz as i32)));
+                    if rid != first { uniform = false; }
+                }
             }
         }
     }
@@ -46,7 +50,7 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
         for lx in 16 {
             for lz in 16 {
                 for dy in 16 {
-                    let rid = blockconv::canonical_to_bedrock(c.blocks[chunk::block_index(lx as i32, base_y + dy as i32, lz as i32)]);
+                    let rid = blockconv::canonical_to_bedrock(chunk::get_block_idx(c, chunk::block_index(lx as i32, base_y + dy as i32, lz as i32)));
                     var pidx: i64 = -1;
                     for pi in palette.len {
                         if palette[pi] == rid {
@@ -81,17 +85,21 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
 fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     let base_y = chunk::MIN_Y + section_idx * 16;
     let y_idx: i8 = ((base_y >> 4) as i8);
-    let first_raw = c.blocks[chunk::block_index(0, base_y, 0)];
+    let is_uni, uni_blk = chunk::is_section_uniform_block(c, section_idx);
+    let first_raw = if is_uni { uni_blk } else { chunk::get_block_idx(c, chunk::block_index(0, base_y, 0)) };
     let first = blockconv::canonical_to_bedrock(first_raw);
-    var uniform = true;
-    var has_waterlogged = false;
-    for lx in 16 {
-        for lz in 16 {
-            for dy in 16 {
-                let raw = c.blocks[chunk::block_index(lx as i32, base_y + dy as i32, lz as i32)];
-                let rid = blockconv::canonical_to_bedrock(raw);
-                if rid != first { uniform = false; }
-                if blockconv::bedrock_is_waterlogged(raw) { has_waterlogged = true; }
+    var uniform = is_uni;
+    var has_waterlogged = if is_uni { blockconv::bedrock_is_waterlogged(uni_blk) } else { false };
+    if !is_uni {
+        uniform = true;
+        for lx in 16 {
+            for lz in 16 {
+                for dy in 16 {
+                    let raw = chunk::get_block_idx(c, chunk::block_index(lx as i32, base_y + dy as i32, lz as i32));
+                    let rid = blockconv::canonical_to_bedrock(raw);
+                    if rid != first { uniform = false; }
+                    if blockconv::bedrock_is_waterlogged(raw) { has_waterlogged = true; }
+                }
             }
         }
     }
@@ -111,7 +119,7 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
         for lx in 16 {
             for lz in 16 {
                 for dy in 16 {
-                    let rid = blockconv::canonical_to_bedrock(c.blocks[chunk::block_index(lx as i32, base_y + dy as i32, lz as i32)]);
+                    let rid = blockconv::canonical_to_bedrock(chunk::get_block_idx(c, chunk::block_index(lx as i32, base_y + dy as i32, lz as i32)));
                     var pidx: i64 = -1;
                     for pi in palette.len {
                         if palette[pi] == rid {
@@ -151,7 +159,7 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
         for lx in 16 {
             for lz in 16 {
                 for dy in 16 {
-                    let raw = c.blocks[chunk::block_index(lx as i32, base_y + dy as i32, lz as i32)];
+                    let raw = chunk::get_block_idx(c, chunk::block_index(lx as i32, base_y + dy as i32, lz as i32));
                     if blockconv::bedrock_is_waterlogged(raw) {
                         word = word | ((1 as u32) << bit);
                     }

@@ -124,10 +124,15 @@ fn is_zlib_blob(blob: const u8[:]) -> bool {
 fn encode_chunk_v5(c: chunk::Chunk&, out: u8[>..]&) {
     var sec_mask: u32 = 0;
     for s in chunk::SECTIONS {
+        let uni, ublk = chunk::is_section_uniform_block(c, s);
+        if uni {
+            if ublk != 0 { sec_mask |= (1 as u32) << (s as u32); }
+            continue;
+        }
         let base = (s as i64) * 4096;
         var non_empty = false;
         for j in 4096 {
-            if c.blocks[base + j] != 0 {
+            if chunk::get_block_idx(c, base + j) != 0 {
                 non_empty = true;
                 break;
             }
@@ -144,7 +149,7 @@ fn encode_chunk_v5(c: chunk::Chunk&, out: u8[>..]&) {
         if (sec_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
         let base = (s as i64) * 4096;
         for j in 4096 {
-            binary::write_u32le(out, c.blocks[base + j]);
+            binary::write_u32le(out, chunk::get_block_idx(c, base + j));
         }
     }
 
@@ -164,7 +169,7 @@ fn decode_chunk_v5(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool
     if !ok_m { return false; }
     var pos: i64 = 5;
 
-    for i in chunk::CHUNK_VOLUME { c.blocks[i] = 0; }
+    chunk::clear_blocks(c);
     for s in chunk::SECTIONS {
         if (sec_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
         if pos + 4096 * 4 > raw.len { return false; }
@@ -172,9 +177,11 @@ fn decode_chunk_v5(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool
         for j in 4096 {
             let id, _ = binary::read_u32le(raw, pos);
             pos += 4;
-            c.blocks[base + j] = (id & 0xFFFF) as u16;
+            let st = (id & 0xFFFF) as u16;
+            if st != 0 { chunk::set_block_idx(c, base + j, st); }
         }
     }
+    chunk::compact_block_sections(c);
 
     chunk::fill_biomes(c, chunk::BIOME_PLAINS);
     if pos + 4 <= raw.len {

@@ -161,7 +161,7 @@ fn decode_bedrock_subchunk(data: const u8[:], c: chunk::Chunk&) -> bool {
             for ly in 16 {
                 let pi, _ = binary::read_u16le(data, idx_off + k * 2);
                 let st = if pi < pal.len { pal[pi] } else { 0 as u16 };
-                c.blocks[chunk::block_index(lx as i32, base_y + (ly as i32), lz as i32)] = st;
+                chunk::set_block_idx(c, chunk::block_index(lx as i32, base_y + (ly as i32), lz as i32), st);
                 k++;
             }
         }

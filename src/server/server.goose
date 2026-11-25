@@ -16,6 +16,7 @@ import gameplay.container;
 import gameplay.command;
 import gameplay.anticheat;
 import world.world;
+import world.terrain;
 import world.persistence;
 import world.weather;
 import world.randomticks;
@@ -185,6 +186,7 @@ fn tick_once(
     perms:      permission::Engine&,
     java_srv:   java_proto::Server&,
 ) {
+    bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs);
     java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
     bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs);
     let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
@@ -222,6 +224,30 @@ fn tick_once(
     if (rt.ticks_executed % 20) == 0 {
         crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
         anticheat::decay_all(g_ac);
+        terrain::release_steel_if_idle(3000000000);
+    }
+    if (rt.ticks_executed % 200) == 0 && w.chunks.len > 0 {
+        // Evict chunks far from the active player (or all non-spawn chunks when empty)
+        var found_p = false;
+        var pcx:        i32 = 0;
+        var pcz:        i32 = 0;
+        var online_cnt: i32 = 0;
+        for p in players.players {
+            if p.online {
+                online_cnt++;
+                if !found_p {
+                    pcx = world::floor_div16(p.x as i32);
+                    pcz = world::floor_div16(p.z as i32);
+                    found_p = true;
+                }
+            }
+        }
+        if online_cnt == 0 {
+            let _ = world::evict_far_chunks(w, world::floor_div16(w.spawn_x), world::floor_div16(w.spawn_z), 1);
+        } else if online_cnt == 1 {
+            let keep_r = (if rt.cfg.java.view_distance > rt.cfg.bedrock.view_distance { rt.cfg.java.view_distance } else { rt.cfg.bedrock.view_distance }) + 2;
+            let _ = world::evict_far_chunks(w, pcx, pcz, keep_r);
+        }
     }
 
     // Poll interactive console stdin commands when running in plain (non-TUI) mode
