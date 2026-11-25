@@ -31,6 +31,7 @@ world:
   autosaveSeconds: 300 # periodic autosave; 0 = save on shutdown only
   difficulty: peaceful # peaceful | easy | normal | hard
   spawnMobs: true # enable/disable natural mob spawning (true = mobs spawn, false = no new mobs)
+  spawnMode: java # java | bedrock
   dayNightCycle: true # advance the sun/moon (false = fixed time)
   alwaysDay: true # keep time locked to daytime (true = always day)
   weatherCycle: true # automatic clear->rain->thunder director (vanilla doWeatherCycle)
