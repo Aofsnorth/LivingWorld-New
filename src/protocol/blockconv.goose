@@ -1,4 +1,5 @@
-// Bidirectional Canonical <-> Java Global State ID <-> Bedrock Runtime ID block converter.
+// Bidirectional Canonical (Java 26.3) <-> Bedrock 1.26.50/26.52 (Protocol 2193)
+// block/biome/item converter and baked Protocol 2193 wire assets (Dragonfly v0.11.5).
 namespace blockconv;
 
 import std;
@@ -23,12 +24,12 @@ const BR_OAK_LOG:        u32 = 1899;
 const BR_OAK_LEAVES:     u32 = 3596;
 const BR_GLASS:          u32 = 16031;
 const BR_OBSIDIAN:       u32 = 2587;
-const BR_TORCH:          u32 = 3871;
-const BR_CHEST:          u32 = 18314;
+const BR_TORCH:          u32 = 3876;
+const BR_CHEST:          u32 = 18316;
 const BR_DIAMOND_ORE:    u32 = 9183;
 const BR_CRAFTING_TABLE: u32 = 14189;
-const BR_FURNACE:        u32 = 20742;
-const BR_FURNACE_LIT:    u32 = 20743;
+const BR_FURNACE:        u32 = 20744;
+const BR_FURNACE_LIT:    u32 = 18932;
 const BR_SNOW_BLOCK:     u32 = 8506;
 const BR_CACTUS:         u32 = 17670;
 const BR_SUGAR_CANE:     u32 = 15470;
@@ -44,99 +45,75 @@ const BR_DIORITE:        u32 = 525;
 const BR_ANDESITE:       u32 = 3315;
 const BR_DEEPSLATE:      u32 = 1633;
 
+// Native Protocol 2193 LUT & pre-encoded wire asset FFI (native/lw_bedrock_26_50_data.c)
+extern fn c_java_to_bedrock_rid(java_state: u16) -> u32 = "lw_br2193_java_to_bedrock_rid";
+extern fn c_bedrock_rid_to_java(bedrock_rid: u32) -> u16 = "lw_br2193_bedrock_rid_to_java";
+extern fn c_java_is_waterlogged(java_state: u16) -> bool = "lw_br2193_java_is_waterlogged";
+extern fn c_bedrock_blocks_light(bedrock_rid: u32) -> bool = "lw_br2193_bedrock_blocks_light";
+extern fn c_java_biome_to_bedrock(java_biome: u8) -> u32 = "lw_br2193_java_biome_to_bedrock";
+extern fn c_java_item_to_bedrock(java_item_id: u16) -> i32 = "lw_br2193_java_item_to_bedrock";
+extern fn c_bedrock_item_to_java(bedrock_rid: i32) -> u16 = "lw_br2193_bedrock_item_to_java";
+extern fn c_still_water_rid() -> u32 = "lw_br2193_still_water_rid";
+extern fn c_air_rid() -> u32 = "lw_br2193_air_rid";
+extern fn c_rid_count() -> i32 = "lw_br2193_rid_count";
+extern fn c_custom_blocks_len() -> i64 = "lw_br2193_custom_blocks_len";
+extern fn c_append_custom_blocks(out: u8[>..]&) = "lw_br2193_append_custom_blocks";
+extern fn c_item_registry_len() -> i64 = "lw_br2193_item_registry_len";
+extern fn c_append_item_registry(out: u8[>..]&) = "lw_br2193_append_item_registry";
+extern fn c_skin_geometry_len() -> i64 = "lw_br2193_skin_geometry_len";
+extern fn c_append_skin_geometry(out: u8[>..]&) = "lw_br2193_append_skin_geometry";
+extern fn c_skin_resource_patch_len() -> i64 = "lw_br2193_skin_resource_patch_len";
+extern fn c_append_skin_resource_patch(out: u8[>..]&) = "lw_br2193_append_skin_resource_patch";
+
 fn canonical_to_java(canonical: u16) -> i32 {
     return canonical;
 }
 
 fn java_to_canonical(java_state: i32) -> u16 {
-    if java_state < 0 || java_state > 65535 { return blocks::AIR; }
+    if java_state < 0 || java_state >= blocks::state_count() { return blocks::AIR; }
     return java_state as u16;
 }
 
 fn canonical_to_bedrock(canonical: u16) -> u32 {
-    return match canonical {
-        blocks::AIR => BR_AIR,
-        blocks::STONE => BR_STONE,
-        blocks::GRASS_BLOCK => BR_GRASS_BLOCK,
-        blocks::DIRT => BR_DIRT,
-        blocks::COBBLESTONE => BR_COBBLESTONE,
-        blocks::OAK_PLANKS => BR_OAK_PLANKS,
-        blocks::BEDROCK => BR_BEDROCK,
-        blocks::WATER => BR_WATER,
-        blocks::LAVA => BR_LAVA,
-        blocks::SAND => BR_SAND,
-        blocks::GRAVEL => BR_GRAVEL,
-        blocks::GOLD_ORE => BR_GOLD_ORE,
-        blocks::IRON_ORE => BR_IRON_ORE,
-        blocks::COAL_ORE => BR_COAL_ORE,
-        blocks::OAK_LOG => BR_OAK_LOG,
-        blocks::OAK_LEAVES => BR_OAK_LEAVES,
-        blocks::GLASS => BR_GLASS,
-        blocks::OBSIDIAN => BR_OBSIDIAN,
-        blocks::TORCH => BR_TORCH,
-        blocks::CHEST => BR_CHEST,
-        blocks::DIAMOND_ORE => BR_DIAMOND_ORE,
-        blocks::CRAFTING_TABLE => BR_CRAFTING_TABLE,
-        blocks::FURNACE => BR_FURNACE,
-        blocks::FURNACE_LIT => BR_FURNACE_LIT,
-        blocks::SNOW_BLOCK => BR_SNOW_BLOCK,
-        blocks::CACTUS => BR_CACTUS,
-        blocks::SUGAR_CANE => BR_SUGAR_CANE,
-        blocks::NETHERRACK => BR_NETHERRACK,
-        blocks::SOUL_SAND => BR_SOUL_SAND,
-        blocks::GLOWSTONE => BR_GLOWSTONE,
-        blocks::END_STONE => BR_END_STONE,
-        blocks::ICE => BR_ICE,
-        blocks::SHORT_GRASS => BR_SHORT_GRASS,
-        blocks::TNT => BR_TNT,
-        blocks::GRANITE => BR_GRANITE,
-        blocks::DIORITE => BR_DIORITE,
-        blocks::ANDESITE => BR_ANDESITE,
-        blocks::DEEPSLATE => BR_DEEPSLATE,
-        _ => BR_STONE,
-    };
+    return c_java_to_bedrock_rid(canonical);
 }
 
 fn bedrock_to_canonical(runtime_id: u32) -> u16 {
-    return match runtime_id {
-        BR_AIR => blocks::AIR,
-        BR_STONE => blocks::STONE,
-        BR_GRASS_BLOCK => blocks::GRASS_BLOCK,
-        BR_DIRT => blocks::DIRT,
-        BR_COBBLESTONE => blocks::COBBLESTONE,
-        BR_OAK_PLANKS => blocks::OAK_PLANKS,
-        BR_BEDROCK => blocks::BEDROCK,
-        BR_WATER => blocks::WATER,
-        BR_LAVA => blocks::LAVA,
-        BR_SAND => blocks::SAND,
-        BR_GRAVEL => blocks::GRAVEL,
-        BR_GOLD_ORE => blocks::GOLD_ORE,
-        BR_IRON_ORE => blocks::IRON_ORE,
-        BR_COAL_ORE => blocks::COAL_ORE,
-        BR_OAK_LOG => blocks::OAK_LOG,
-        BR_OAK_LEAVES => blocks::OAK_LEAVES,
-        BR_GLASS => blocks::GLASS,
-        BR_OBSIDIAN => blocks::OBSIDIAN,
-        BR_TORCH => blocks::TORCH,
-        BR_CHEST => blocks::CHEST,
-        BR_DIAMOND_ORE => blocks::DIAMOND_ORE,
-        BR_CRAFTING_TABLE => blocks::CRAFTING_TABLE,
-        BR_FURNACE => blocks::FURNACE,
-        BR_FURNACE_LIT => blocks::FURNACE_LIT,
-        BR_SNOW_BLOCK => blocks::SNOW_BLOCK,
-        BR_CACTUS => blocks::CACTUS,
-        BR_SUGAR_CANE => blocks::SUGAR_CANE,
-        BR_NETHERRACK => blocks::NETHERRACK,
-        BR_SOUL_SAND => blocks::SOUL_SAND,
-        BR_GLOWSTONE => blocks::GLOWSTONE,
-        BR_END_STONE => blocks::END_STONE,
-        BR_ICE => blocks::ICE,
-        BR_SHORT_GRASS => blocks::SHORT_GRASS,
-        BR_TNT => blocks::TNT,
-        BR_GRANITE => blocks::GRANITE,
-        BR_DIORITE => blocks::DIORITE,
-        BR_ANDESITE => blocks::ANDESITE,
-        BR_DEEPSLATE => blocks::DEEPSLATE,
-        _ => blocks::AIR,
-    };
+    return c_bedrock_rid_to_java(runtime_id);
 }
+
+fn bedrock_is_waterlogged(canonical: u16) -> bool {
+    return c_java_is_waterlogged(canonical);
+}
+
+fn bedrock_blocks_light(runtime_id: u32) -> bool {
+    return c_bedrock_blocks_light(runtime_id);
+}
+
+fn java_biome_to_bedrock(java_biome: u8) -> u32 {
+    return c_java_biome_to_bedrock(java_biome);
+}
+
+fn java_item_to_bedrock(java_item_id: u16) -> i32 {
+    return c_java_item_to_bedrock(java_item_id);
+}
+
+fn bedrock_item_to_java(bedrock_rid: i32) -> u16 {
+    return c_bedrock_item_to_java(bedrock_rid);
+}
+
+fn still_water_rid() -> u32 { return c_still_water_rid(); }
+fn air_rid() -> u32 { return c_air_rid(); }
+fn bedrock_rid_count() -> i32 { return c_rid_count(); }
+
+fn custom_blocks_len() -> i64 { return c_custom_blocks_len(); }
+fn append_custom_blocks(out: u8[>..]&) { c_append_custom_blocks(out); }
+
+fn item_registry_len() -> i64 { return c_item_registry_len(); }
+fn append_item_registry(out: u8[>..]&) { c_append_item_registry(out); }
+
+fn skin_geometry_len() -> i64 { return c_skin_geometry_len(); }
+fn append_skin_geometry(out: u8[>..]&) { c_append_skin_geometry(out); }
+
+fn skin_resource_patch_len() -> i64 { return c_skin_resource_patch_len(); }
+fn append_skin_resource_patch(out: u8[>..]&) { c_append_skin_resource_patch(out); }

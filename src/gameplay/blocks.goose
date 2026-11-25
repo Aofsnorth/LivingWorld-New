@@ -1,4 +1,5 @@
-// Edition-agnostic canonical block registry, hardness, light, and harvest rules.
+// Edition-agnostic canonical Minecraft 26.3 block registry (all 35,723 states),
+// hardness, light opacity/emission, flags, harvest rules, and placement state resolver.
 namespace blocks;
 
 import std;
@@ -25,18 +26,20 @@ const OAK_LOG:           u16 = 140;   // axis=y
 const OAK_LEAVES:        u16 = 294;   // distance=7, persistent=false, waterlogged=false
 const GLASS:             u16 = 661;
 const SHORT_GRASS:       u16 = 2363;
+const SEAGRASS:          u16 = 2370;
 const TNT:               u16 = 3834;  // unstable=false
 const OBSIDIAN:          u16 = 4925;
 const TORCH:             u16 = 4926;
 const CHEST:             u16 = 5544;  // facing=north, type=single, waterlogged=false
-const REDSTONE_WIRE:     u16 = 5567;
+const REDSTONE_WIRE:     u16 = 6727;  // east=none, north=none, power=0, south=none, west=none
 const DIAMOND_ORE:       u16 = 6863;
 const CRAFTING_TABLE:    u16 = 6866;
 const WHEAT:             u16 = 6867;
 const FARMLAND:          u16 = 6875;
-const FURNACE:           u16 = 6883;  // facing=north, lit=false
-const FURNACE_LIT:       u16 = 6884;  // facing=north, lit=true
-const REDSTONE_TORCH:    u16 = 8555;
+const FURNACE_LIT:       u16 = 6883;  // facing=north, lit=true
+const FURNACE:           u16 = 6884;  // facing=north, lit=false
+const REDSTONE_TORCH:    u16 = 8555;  // lit=true
+const SNOW:              u16 = 8589;  // layers=1
 const ICE:               u16 = 8597;
 const SNOW_BLOCK:        u16 = 8598;
 const CACTUS:            u16 = 8599;
@@ -45,9 +48,25 @@ const NETHERRACK:        u16 = 8667;
 const SOUL_SAND:         u16 = 8668;
 const GLOWSTONE:         u16 = 8686;
 const END_STONE:         u16 = 11211;
-const REDSTONE_LAMP_LIT: u16 = 11213;
-const REDSTONE_LAMP:     u16 = 11214;
+const REDSTONE_LAMP_LIT: u16 = 11213; // lit=true
+const REDSTONE_LAMP:     u16 = 11214; // lit=false
+const VOID_AIR:          u16 = 18649;
+const CAVE_AIR:          u16 = 18650;
 const DEEPSLATE:         u16 = 33774; // axis=y
+
+// Per-state bitmask flags returned by flags(id).
+const FLAG_SOLID:          u16 = 1 << 0;
+const FLAG_FLUID:          u16 = 1 << 1;
+const FLAG_WATER:          u16 = 1 << 2;
+const FLAG_LAVA:           u16 = 1 << 3;
+const FLAG_WATERLOGGED:    u16 = 1 << 4;
+const FLAG_REPLACEABLE:    u16 = 1 << 5;
+const FLAG_AIR_LIKE:       u16 = 1 << 6;
+const FLAG_LEAVES:         u16 = 1 << 7;
+const FLAG_CLIMBABLE:      u16 = 1 << 8;
+const FLAG_FALL_RESET:     u16 = 1 << 9;
+const FLAG_GRAVITY:        u16 = 1 << 10;
+const FLAG_REDSTONE_SOLID: u16 = 1 << 11;
 
 enum ToolKind {
     None,
@@ -69,100 +88,154 @@ struct BlockProps {
     liquid:         bool,
     gravity:        bool,
     preferred_tool: ToolKind,
-    min_tool_tier:  u8,      // 0=hand, 1=wood, 2=stone, 3=iron, 4=diamond
+    min_tool_tier:  u8,      // 0=hand, 1=wood, 2=stone, 3=iron, 4=diamond, 5=netherite
 }
 
-fn props(id: u16) -> BlockProps {
-    return match id {
-        AIR => BlockProps { id: AIR, name: "minecraft:air", hardness: 0.0, resistance: 0.0, light_emission: 0, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        STONE => BlockProps { id: STONE, name: "minecraft:stone", hardness: 1.5, resistance: 6.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
-        GRANITE => BlockProps { id: GRANITE, name: "minecraft:granite", hardness: 1.5, resistance: 6.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
-        DIORITE => BlockProps { id: DIORITE, name: "minecraft:diorite", hardness: 1.5, resistance: 6.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
-        ANDESITE => BlockProps { id: ANDESITE, name: "minecraft:andesite", hardness: 1.5, resistance: 6.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
-        GRASS_BLOCK => BlockProps { id: GRASS_BLOCK, name: "minecraft:grass_block", hardness: 0.6, resistance: 0.6, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Shovel, min_tool_tier: 0 },
-        DIRT => BlockProps { id: DIRT, name: "minecraft:dirt", hardness: 0.5, resistance: 0.5, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Shovel, min_tool_tier: 0 },
-        COBBLESTONE => BlockProps { id: COBBLESTONE, name: "minecraft:cobblestone", hardness: 2.0, resistance: 6.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
-        OAK_PLANKS => BlockProps { id: OAK_PLANKS, name: "minecraft:oak_planks", hardness: 2.0, resistance: 3.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Axe, min_tool_tier: 0 },
-        BEDROCK => BlockProps { id: BEDROCK, name: "minecraft:bedrock", hardness: -1.0, resistance: 3600000.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 255 },
-        WATER => BlockProps { id: WATER, name: "minecraft:water", hardness: 100.0, resistance: 100.0, light_emission: 0, light_opacity: 1, solid: false, liquid: true, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 255 },
-        LAVA => BlockProps { id: LAVA, name: "minecraft:lava", hardness: 100.0, resistance: 100.0, light_emission: 15, light_opacity: 1, solid: false, liquid: true, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 255 },
-        SAND => BlockProps { id: SAND, name: "minecraft:sand", hardness: 0.5, resistance: 0.5, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: true, preferred_tool: ToolKind.Shovel, min_tool_tier: 0 },
-        GRAVEL => BlockProps { id: GRAVEL, name: "minecraft:gravel", hardness: 0.6, resistance: 0.6, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: true, preferred_tool: ToolKind.Shovel, min_tool_tier: 0 },
-        GOLD_ORE => BlockProps { id: GOLD_ORE, name: "minecraft:gold_ore", hardness: 3.0, resistance: 3.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 3 },
-        IRON_ORE => BlockProps { id: IRON_ORE, name: "minecraft:iron_ore", hardness: 3.0, resistance: 3.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 2 },
-        COAL_ORE => BlockProps { id: COAL_ORE, name: "minecraft:coal_ore", hardness: 3.0, resistance: 3.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
-        OAK_LOG => BlockProps { id: OAK_LOG, name: "minecraft:oak_log", hardness: 2.0, resistance: 2.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Axe, min_tool_tier: 0 },
-        OAK_LEAVES => BlockProps { id: OAK_LEAVES, name: "minecraft:oak_leaves", hardness: 0.2, resistance: 0.2, light_emission: 0, light_opacity: 1, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Shears, min_tool_tier: 0 },
-        GLASS => BlockProps { id: GLASS, name: "minecraft:glass", hardness: 0.3, resistance: 0.3, light_emission: 0, light_opacity: 0, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        TORCH => BlockProps { id: TORCH, name: "minecraft:torch", hardness: 0.0, resistance: 0.0, light_emission: 14, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        CHEST => BlockProps { id: CHEST, name: "minecraft:chest", hardness: 2.5, resistance: 2.5, light_emission: 0, light_opacity: 0, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Axe, min_tool_tier: 0 },
-        CRAFTING_TABLE => BlockProps { id: CRAFTING_TABLE, name: "minecraft:crafting_table", hardness: 2.5, resistance: 2.5, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Axe, min_tool_tier: 0 },
-        FURNACE => BlockProps { id: FURNACE, name: "minecraft:furnace", hardness: 3.5, resistance: 3.5, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
-        FURNACE_LIT => BlockProps { id: FURNACE_LIT, name: "minecraft:furnace", hardness: 3.5, resistance: 3.5, light_emission: 13, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
-        DIAMOND_ORE => BlockProps { id: DIAMOND_ORE, name: "minecraft:diamond_ore", hardness: 3.0, resistance: 3.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 3 },
-        OBSIDIAN => BlockProps { id: OBSIDIAN, name: "minecraft:obsidian", hardness: 50.0, resistance: 1200.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 4 },
-        GLOWSTONE => BlockProps { id: GLOWSTONE, name: "minecraft:glowstone", hardness: 0.3, resistance: 0.3, light_emission: 15, light_opacity: 0, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        SNOW_BLOCK => BlockProps { id: SNOW_BLOCK, name: "minecraft:snow_block", hardness: 0.2, resistance: 0.2, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Shovel, min_tool_tier: 1 },
-        DEEPSLATE => BlockProps { id: DEEPSLATE, name: "minecraft:deepslate", hardness: 3.0, resistance: 6.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
-        NETHERRACK => BlockProps { id: NETHERRACK, name: "minecraft:netherrack", hardness: 0.4, resistance: 0.4, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
-        SOUL_SAND => BlockProps { id: SOUL_SAND, name: "minecraft:soul_sand", hardness: 0.5, resistance: 0.5, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Shovel, min_tool_tier: 0 },
-        END_STONE => BlockProps { id: END_STONE, name: "minecraft:end_stone", hardness: 3.0, resistance: 9.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 1 },
-        ICE => BlockProps { id: ICE, name: "minecraft:ice", hardness: 0.5, resistance: 0.5, light_emission: 0, light_opacity: 1, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 0 },
-        FARMLAND => BlockProps { id: FARMLAND, name: "minecraft:farmland", hardness: 0.6, resistance: 0.6, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Shovel, min_tool_tier: 0 },
-        WHEAT => BlockProps { id: WHEAT, name: "minecraft:wheat", hardness: 0.0, resistance: 0.0, light_emission: 0, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        SUGAR_CANE => BlockProps { id: SUGAR_CANE, name: "minecraft:sugar_cane", hardness: 0.0, resistance: 0.0, light_emission: 0, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        CACTUS => BlockProps { id: CACTUS, name: "minecraft:cactus", hardness: 0.4, resistance: 0.4, light_emission: 0, light_opacity: 0, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        REDSTONE_WIRE => BlockProps { id: REDSTONE_WIRE, name: "minecraft:redstone_wire", hardness: 0.0, resistance: 0.0, light_emission: 0, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        REDSTONE_TORCH => BlockProps { id: REDSTONE_TORCH, name: "minecraft:redstone_torch", hardness: 0.0, resistance: 0.0, light_emission: 7, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        REDSTONE_LAMP => BlockProps { id: REDSTONE_LAMP, name: "minecraft:redstone_lamp", hardness: 0.3, resistance: 0.3, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        REDSTONE_LAMP_LIT => BlockProps { id: REDSTONE_LAMP_LIT, name: "minecraft:redstone_lamp", hardness: 0.3, resistance: 0.3, light_emission: 15, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        TNT => BlockProps { id: TNT, name: "minecraft:tnt", hardness: 0.0, resistance: 0.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        SHORT_GRASS => BlockProps { id: SHORT_GRASS, name: "minecraft:short_grass", hardness: 0.0, resistance: 0.0, light_emission: 0, light_opacity: 0, solid: false, liquid: false, gravity: false, preferred_tool: ToolKind.None, min_tool_tier: 0 },
-        _ => BlockProps { id: id, name: "minecraft:stone", hardness: 1.5, resistance: 6.0, light_emission: 0, light_opacity: 15, solid: true, liquid: false, gravity: false, preferred_tool: ToolKind.Pickaxe, min_tool_tier: 0 },
+// Native 35,723-state 26.3 lookup FFI (native/lw_block_table_26_3.c)
+extern fn c_state_count() -> i32 = "lw_block_state_count";
+extern fn c_name_count() -> i32 = "lw_block_name_count";
+extern fn c_cave_air_id() -> u16 = "lw_block_cave_air_id";
+extern fn c_void_air_id() -> u16 = "lw_block_void_air_id";
+extern fn c_opacity(sid: u16) -> u8 = "lw_block_opacity";
+extern fn c_emission(sid: u16) -> u8 = "lw_block_emission";
+extern fn c_flags(sid: u16) -> u16 = "lw_block_flags";
+extern fn c_hardness(sid: u16) -> f32 = "lw_block_hardness";
+extern fn c_resistance(sid: u16) -> f32 = "lw_block_resistance";
+extern fn c_preferred_tool(sid: u16) -> u8 = "lw_block_preferred_tool";
+extern fn c_min_tier(sid: u16) -> u8 = "lw_block_min_tier";
+extern fn c_default_state(sid: u16) -> u16 = "lw_block_default_state";
+extern fn c_id_by_name(name: const u8[:]) -> u16 = "lw_block_id_by_name";
+extern fn c_id_by_state_str(state_str: const u8[:]) -> i32 = "lw_block_id_by_state_str";
+extern fn c_append_name(sid: u16, out: u8[>..]&) = "lw_block_append_name";
+extern fn c_append_canonical_state(sid: u16, out: u8[>..]&) = "lw_block_append_canonical_state";
+extern fn c_resolve_placement_state(
+    block_name: const u8[:],
+    yaw:        f32,
+    pitch:      f32,
+    face:       i32,
+    click_x:    f32,
+    click_y:    f32,
+    click_z:    f32,
+) -> u16 = "lw_block_resolve_placement_state";
+extern fn c_try_merge_double_slab(
+    clicked_sid:     u16,
+    held_block_name: const u8[:],
+    face:            i32,
+    click_y:         f32,
+) -> i32 = "lw_block_try_merge_double_slab";
+extern fn c_with_lit(sid: u16, lit: bool) -> u16 = "lw_block_with_lit";
+extern fn c_biome_id_by_name(name: const u8[:]) -> u8 = "lw_biome_id_by_name";
+extern fn c_biome_append_name(id: u8, out: u8[>..]&) = "lw_biome_append_name";
+
+// Native SteelMC dynamic worldgen loader & SWG1 decoder FFI (native/lw_steel_bridge.c)
+extern fn c_steel_available() -> bool = "lw_steel_available";
+extern fn c_steel_init(seed: i64, workers: u32, cache_chunks: u32, deterministic: bool) -> bool = "lw_steel_init";
+extern fn c_steel_generate_chunk(cx: i32, cz: i32, out_blocks: u16[:], out_biomes: u8[:]) -> bool = "lw_steel_generate_chunk";
+extern fn c_steel_shutdown() = "lw_steel_shutdown";
+
+fn tool_kind_from_u8(v: u8) -> ToolKind {
+    return match v {
+        1 => ToolKind.Pickaxe,
+        2 => ToolKind.Axe,
+        3 => ToolKind.Shovel,
+        4 => ToolKind.Sword,
+        5 => ToolKind.Shears,
+        _ => ToolKind.None,
     };
 }
 
-fn id_by_name(name: const u8[:]) -> u16 {
-    if name == "minecraft:air" || name == "air" { return AIR; }
-    if name == "minecraft:stone" || name == "stone" { return STONE; }
-    if name == "minecraft:grass_block" || name == "grass_block" { return GRASS_BLOCK; }
-    if name == "minecraft:dirt" || name == "dirt" { return DIRT; }
-    if name == "minecraft:cobblestone" || name == "cobblestone" { return COBBLESTONE; }
-    if name == "minecraft:oak_planks" || name == "oak_planks" { return OAK_PLANKS; }
-    if name == "minecraft:bedrock" || name == "bedrock" { return BEDROCK; }
-    if name == "minecraft:water" || name == "water" { return WATER; }
-    if name == "minecraft:lava" || name == "lava" { return LAVA; }
-    if name == "minecraft:sand" || name == "sand" { return SAND; }
-    if name == "minecraft:gravel" || name == "gravel" { return GRAVEL; }
-    if name == "minecraft:gold_ore" || name == "gold_ore" { return GOLD_ORE; }
-    if name == "minecraft:iron_ore" || name == "iron_ore" { return IRON_ORE; }
-    if name == "minecraft:coal_ore" || name == "coal_ore" { return COAL_ORE; }
-    if name == "minecraft:oak_log" || name == "oak_log" { return OAK_LOG; }
-    if name == "minecraft:oak_leaves" || name == "oak_leaves" { return OAK_LEAVES; }
-    if name == "minecraft:glass" || name == "glass" { return GLASS; }
-    if name == "minecraft:torch" || name == "torch" { return TORCH; }
-    if name == "minecraft:chest" || name == "chest" { return CHEST; }
-    if name == "minecraft:crafting_table" || name == "crafting_table" { return CRAFTING_TABLE; }
-    if name == "minecraft:diamond_ore" || name == "diamond_ore" { return DIAMOND_ORE; }
-    if name == "minecraft:obsidian" || name == "obsidian" { return OBSIDIAN; }
-    if name == "minecraft:glowstone" || name == "glowstone" { return GLOWSTONE; }
-    if name == "minecraft:snow_block" || name == "snow_block" { return SNOW_BLOCK; }
-    if name == "minecraft:deepslate" || name == "deepslate" { return DEEPSLATE; }
-    return AIR;
+fn state_count() -> i32 { return c_state_count(); }
+fn name_count() -> i32 { return c_name_count(); }
+fn cave_air_id() -> u16 { return c_cave_air_id(); }
+fn void_air_id() -> u16 { return c_void_air_id(); }
+
+fn props(id: u16) -> BlockProps {
+    let fl = c_flags(id);
+    var full_name: u8[>..] = [];
+    c_append_name(id, full_name);
+    var short_name: u8[..32] = [];
+    let n = if full_name.len < 32 { full_name.len } else { 32 };
+    for i in n { short_name.push(full_name[i]); }
+    return BlockProps {
+        id:             id,
+        name:           short_name,
+        hardness:       c_hardness(id),
+        resistance:     c_resistance(id),
+        light_emission: c_emission(id),
+        light_opacity:  c_opacity(id),
+        solid:          (fl & FLAG_SOLID) != 0,
+        liquid:         (fl & (FLAG_WATER | FLAG_LAVA)) != 0 && (fl & FLAG_WATERLOGGED) == 0,
+        gravity:        (fl & FLAG_GRAVITY) != 0,
+        preferred_tool: tool_kind_from_u8(c_preferred_tool(id)),
+        min_tool_tier:  c_min_tier(id),
+    };
 }
 
-fn is_solid(id: u16) -> bool { return props(id).solid; }
-fn is_air(id: u16) -> bool { return id == AIR; }
-fn is_liquid(id: u16) -> bool { return props(id).liquid; }
-fn has_gravity(id: u16) -> bool { return props(id).gravity; }
-fn light_emission(id: u16) -> u8 { return props(id).light_emission; }
-fn light_opacity(id: u16) -> u8 { return props(id).light_opacity; }
+fn id_by_name(name: const u8[:]) -> u16 { return c_id_by_name(name); }
+fn id_by_state_str(state_str: const u8[:]) -> i32 { return c_id_by_state_str(state_str); }
+fn append_name(id: u16, out: u8[>..]&) { c_append_name(id, out); }
+fn append_canonical_state(id: u16, out: u8[>..]&) { c_append_canonical_state(id, out); }
+fn default_state_id(id: u16) -> u16 { return c_default_state(id); }
+
+fn flags(id: u16) -> u16 { return c_flags(id); }
+fn is_solid(id: u16) -> bool { return (c_flags(id) & FLAG_SOLID) != 0; }
+fn is_air(id: u16) -> bool { return (c_flags(id) & FLAG_AIR_LIKE) != 0; }
+fn is_air_like(id: u16) -> bool { return (c_flags(id) & FLAG_AIR_LIKE) != 0; }
+fn is_fluid(id: u16) -> bool { return (c_flags(id) & FLAG_FLUID) != 0; }
+fn is_water(id: u16) -> bool { return (c_flags(id) & FLAG_WATER) != 0; }
+fn is_lava(id: u16) -> bool { return (c_flags(id) & FLAG_LAVA) != 0; }
+fn is_waterlogged(id: u16) -> bool { return (c_flags(id) & FLAG_WATERLOGGED) != 0; }
+fn is_liquid(id: u16) -> bool {
+    let fl = c_flags(id);
+    return (fl & (FLAG_WATER | FLAG_LAVA)) != 0 && (fl & FLAG_WATERLOGGED) == 0;
+}
+fn is_replaceable(id: u16) -> bool { return (c_flags(id) & FLAG_REPLACEABLE) != 0; }
+fn is_leaves(id: u16) -> bool { return (c_flags(id) & FLAG_LEAVES) != 0; }
+fn is_climbable(id: u16) -> bool { return (c_flags(id) & FLAG_CLIMBABLE) != 0; }
+fn is_fall_reset(id: u16) -> bool { return (c_flags(id) & FLAG_FALL_RESET) != 0; }
+fn has_gravity(id: u16) -> bool { return (c_flags(id) & FLAG_GRAVITY) != 0; }
+fn is_redstone_solid(id: u16) -> bool { return (c_flags(id) & FLAG_REDSTONE_SOLID) != 0; }
+fn light_emission(id: u16) -> u8 { return c_emission(id); }
+fn light_opacity(id: u16) -> u8 { return c_opacity(id); }
+fn hardness(id: u16) -> f32 { return c_hardness(id); }
+fn resistance(id: u16) -> f32 { return c_resistance(id); }
+
+fn resolve_placement_state(
+    block_name: const u8[:],
+    yaw:        f32,
+    pitch:      f32,
+    face:       i32,
+    click_x:    f32,
+    click_y:    f32,
+    click_z:    f32,
+) -> u16 {
+    return c_resolve_placement_state(block_name, yaw, pitch, face, click_x, click_y, click_z);
+}
+
+fn try_merge_double_slab(clicked_sid: u16, held_block_name: const u8[:], face: i32, click_y: f32) -> i32 {
+    return c_try_merge_double_slab(clicked_sid, held_block_name, face, click_y);
+}
+
+fn with_lit(sid: u16, lit: bool) -> u16 { return c_with_lit(sid, lit); }
+fn biome_id_by_name(name: const u8[:]) -> u8 { return c_biome_id_by_name(name); }
+fn append_biome_name(id: u8, out: u8[>..]&) { c_biome_append_name(id, out); }
+
+fn steel_available() -> bool { return c_steel_available(); }
+fn steel_init(seed: i64, workers: u32, cache_chunks: u32, deterministic: bool) -> bool {
+    return c_steel_init(seed, workers, cache_chunks, deterministic);
+}
+fn steel_generate_chunk(cx: i32, cz: i32, out_blocks: u16[:], out_biomes: u8[:]) -> bool {
+    return c_steel_generate_chunk(cx, cz, out_blocks, out_biomes);
+}
+fn steel_shutdown() { c_steel_shutdown(); }
 
 fn can_harvest(id: u16, tool: ToolKind, tier: u8) -> bool {
-    let p = props(id);
-    if p.hardness < 0.0 { return false; }
-    if p.min_tool_tier == 0 { return true; }
-    let kind_ok = match p.preferred_tool {
+    let h = c_hardness(id);
+    if h < 0.0 { return false; }
+    let min_t = c_min_tier(id);
+    if min_t == 0 { return true; }
+    let pref = tool_kind_from_u8(c_preferred_tool(id));
+    let kind_ok = match pref {
         None => true,
         Pickaxe => match tool { Pickaxe => true, _ => false },
         Axe => match tool { Axe => true, _ => false },
@@ -170,18 +243,18 @@ fn can_harvest(id: u16, tool: ToolKind, tier: u8) -> bool {
         Sword => match tool { Sword => true, _ => false },
         Shears => match tool { Shears => true, _ => false },
     };
-    return kind_ok && tier >= p.min_tool_tier;
+    return kind_ok && tier >= min_t;
 }
 
 // Vanilla break time in ticks (20 ticks = 1 second). Returns -1 if unbreakable.
 fn break_ticks(id: u16, tool: ToolKind, tier: u8, speed_mult: f32) -> i32 {
-    let p = props(id);
-    if p.hardness < 0.0 { return -1; }
-    if p.hardness == 0.0 { return 1; }
+    let h = c_hardness(id);
+    if h < 0.0 { return -1; }
+    if h == 0.0 { return 1; }
     let harvestable = can_harvest(id, tool, tier);
     let divisor = if harvestable { 30.0 } else { 100.0 };
     let spd = if speed_mult > 1.0 { speed_mult } else { 1.0 };
-    let dmg_per_tick = spd / (p.hardness * divisor);
+    let dmg_per_tick = spd / (h * divisor);
     if dmg_per_tick >= 1.0 { return 1; }
     let ticks = (1.0 / dmg_per_tick) as i32 + 1;
     return ticks;

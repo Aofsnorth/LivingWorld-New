@@ -1,0 +1,286 @@
+/* Dynamic SteelMC native worldgen loader & SWG1 chunk decoder for LivingWorld.
+ * Mirrors D:\LivingWorld\internal\dimension\overworld\native.go & generator.go.
+ * Zero heap allocations on the SWG1 decode path; gracefully degrades when DLL/SO is absent.
+ */
+#include "goose.h"
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+typedef HMODULE lw_lib_handle;
+static lw_lib_handle lw_lib_open(const char *path) { return LoadLibraryA(path); }
+static void *lw_lib_sym(lw_lib_handle h, const char *name) { return (void *)GetProcAddress(h, name); }
+static void lw_lib_close(lw_lib_handle h) { if (h) FreeLibrary(h); }
+#else
+#include <dlfcn.h>
+typedef void *lw_lib_handle;
+static lw_lib_handle lw_lib_open(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
+static void *lw_lib_sym(lw_lib_handle h, const char *name) { return dlsym(h, name); }
+static void lw_lib_close(lw_lib_handle h) { if (h) dlclose(h); }
+#endif
+
+/* From native/lw_block_table_26_3.c */
+extern uint16_t lw_block_resolve_swg1_state(
+    const char *state, size_t state_len,
+    const char *def, size_t def_len,
+    uint8_t flags
+);
+extern uint8_t lw_biome_id_by_name_raw(const char *s, size_t n);
+
+/* Exact ABI matching D:\LivingWorld\native\steel.h */
+typedef struct SteelContext SteelContext;
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+    uint8_t failed;
+} SteelBuffer;
+
+typedef SteelContext *(*lw_steel_ctx_new_fn)(
+    int64_t seed, uint32_t workers, uint32_t cache_chunks,
+    uint8_t deterministic, SteelBuffer *error
+);
+typedef SteelBuffer (*lw_steel_gen_chunk_fn)(const SteelContext *ctx, int32_t cx, int32_t cz);
+typedef void (*lw_steel_ctx_free_fn)(SteelContext *ctx);
+typedef void (*lw_steel_buf_free_fn)(SteelBuffer buf);
+
+/* Goose mutable slice ABI */
+typedef struct {
+    uint16_t *data;
+    int64_t len;
+} lw_sb_sl_u16;
+
+typedef struct {
+    uint8_t *data;
+    int64_t len;
+} lw_sb_sl_u8;
+
+static lw_lib_handle g_steel_lib = NULL;
+static bool g_steel_probed = false;
+static bool g_steel_loaded = false;
+static lw_steel_ctx_new_fn g_fn_ctx_new = NULL;
+static lw_steel_gen_chunk_fn g_fn_gen_chunk = NULL;
+static lw_steel_ctx_free_fn g_fn_ctx_free = NULL;
+static lw_steel_buf_free_fn g_fn_buf_free = NULL;
+
+static SteelContext *g_steel_ctx = NULL;
+static int64_t g_steel_seed = 0;
+static bool g_steel_det = false;
+
+static bool lw_steel_try_load_path(const char *path) {
+    if (!path || path[0] == '\0') return false;
+    lw_lib_handle h = lw_lib_open(path);
+    if (!h) return false;
+    lw_steel_ctx_new_fn f_new = (lw_steel_ctx_new_fn)lw_lib_sym(h, "steel_context_new");
+    lw_steel_gen_chunk_fn f_gen = (lw_steel_gen_chunk_fn)lw_lib_sym(h, "steel_generate_chunk");
+    lw_steel_ctx_free_fn f_cfree = (lw_steel_ctx_free_fn)lw_lib_sym(h, "steel_context_free");
+    lw_steel_buf_free_fn f_bfree = (lw_steel_buf_free_fn)lw_lib_sym(h, "steel_buffer_free");
+    if (!f_new || !f_gen || !f_cfree || !f_bfree) {
+        lw_lib_close(h);
+        return false;
+    }
+    g_steel_lib = h;
+    g_fn_ctx_new = f_new;
+    g_fn_gen_chunk = f_gen;
+    g_fn_ctx_free = f_cfree;
+    g_fn_buf_free = f_bfree;
+    g_steel_loaded = true;
+    return true;
+}
+
+static bool lw_steel_ensure_loaded(void) {
+    if (g_steel_probed) return g_steel_loaded;
+    g_steel_probed = true;
+
+    const char *env1 = getenv("LW_STEEL_BRIDGE_PATH");
+    if (lw_steel_try_load_path(env1)) return true;
+    const char *env2 = getenv("LIVINGWORLD_STEEL_BRIDGE_PATH");
+    if (lw_steel_try_load_path(env2)) return true;
+
+#ifdef _WIN32
+    static const char *const k_candidates[] = {
+        "./steel_bridge.dll",
+        "./native/steel_bridge.dll",
+        "./native/target/release/steel_bridge.dll",
+        "../LivingWorld/native/target/release/steel_bridge.dll",
+        "D:\\LivingWorld\\native\\target\\release\\steel_bridge.dll",
+        "steel_bridge.dll",
+    };
+#elif defined(__APPLE__)
+    static const char *const k_candidates[] = {
+        "./libsteel_bridge.dylib",
+        "./native/libsteel_bridge.dylib",
+        "./native/target/release/libsteel_bridge.dylib",
+        "../LivingWorld/native/target/release/libsteel_bridge.dylib",
+        "libsteel_bridge.dylib",
+    };
+#else
+    static const char *const k_candidates[] = {
+        "./libsteel_bridge.so",
+        "./native/libsteel_bridge.so",
+        "./native/target/release/libsteel_bridge.so",
+        "../LivingWorld/native/target/release/libsteel_bridge.so",
+        "libsteel_bridge.so",
+    };
+#endif
+
+    size_t count = sizeof(k_candidates) / sizeof(k_candidates[0]);
+    for (size_t i = 0; i < count; i++) {
+        if (lw_steel_try_load_path(k_candidates[i])) return true;
+    }
+    return false;
+}
+
+bool lw_steel_available(void) {
+    return lw_steel_ensure_loaded();
+}
+
+void lw_steel_shutdown(void) {
+    if (g_steel_ctx && g_fn_ctx_free) {
+        g_fn_ctx_free(g_steel_ctx);
+        g_steel_ctx = NULL;
+    }
+}
+
+bool lw_steel_init(int64_t seed, uint32_t workers, uint32_t cache_chunks, bool deterministic) {
+    if (!lw_steel_ensure_loaded()) return false;
+    if (g_steel_ctx && g_steel_seed == seed && g_steel_det == deterministic) {
+        return true;
+    }
+    lw_steel_shutdown();
+    if (workers == 0) workers = 2;
+    if (cache_chunks == 0) cache_chunks = 64;
+    SteelBuffer err_buf;
+    err_buf.data = NULL;
+    err_buf.len = 0;
+    err_buf.failed = 0;
+    SteelContext *ctx = g_fn_ctx_new(seed, workers, cache_chunks, deterministic ? 1u : 0u, &err_buf);
+    if (err_buf.data != NULL && g_fn_buf_free) {
+        g_fn_buf_free(err_buf);
+    }
+    if (!ctx) return false;
+    g_steel_ctx = ctx;
+    g_steel_seed = seed;
+    g_steel_det = deterministic;
+    return true;
+}
+
+static bool swg1_u16le(const uint8_t *buf, size_t len, size_t *pos, uint16_t *out) {
+    if (len - *pos < 2u) return false;
+    *out = (uint16_t)buf[*pos] | ((uint16_t)buf[*pos + 1] << 8);
+    *pos += 2u;
+    return true;
+}
+
+static bool swg1_u8(const uint8_t *buf, size_t len, size_t *pos, uint8_t *out) {
+    if (len - *pos < 1u) return false;
+    *out = buf[*pos];
+    *pos += 1u;
+    return true;
+}
+
+static bool swg1_str(const uint8_t *buf, size_t len, size_t *pos, const char **ptr, size_t *slen) {
+    uint16_t n = 0;
+    if (!swg1_u16le(buf, len, pos, &n)) return false;
+    if (len - *pos < (size_t)n) return false;
+    *ptr = (const char *)(buf + *pos);
+    *slen = (size_t)n;
+    *pos += (size_t)n;
+    return true;
+}
+
+/* Decodes an SWG1 payload directly into flat out_blocks[98304] and 3D out_biomes[1536]. */
+static bool lw_steel_decode_swg1(
+    const uint8_t *data, size_t len,
+    uint16_t *out_blocks, uint8_t *out_biomes
+) {
+    if (!data || len < 8) return false;
+    if (data[0] != 'S' || data[1] != 'W' || data[2] != 'G' || data[3] != '1') return false;
+
+    size_t pos = 4;
+    uint16_t min_y_u = 0, sections = 0;
+    if (!swg1_u16le(data, len, &pos, &min_y_u)) return false;
+    if (!swg1_u16le(data, len, &pos, &sections)) return false;
+    int16_t min_y = (int16_t)min_y_u;
+    (void)min_y;
+    if (sections == 0 || sections > 64) return false;
+
+    memset(out_blocks, 0, 98304u * sizeof(uint16_t));
+    memset(out_biomes, 41, 1536u); /* default minecraft:plains = 41 */
+
+    uint16_t bpal[4096];
+    uint8_t biome_pal[64];
+
+    for (uint16_t sec = 0; sec < sections; sec++) {
+        uint16_t pal_len = 0;
+        if (!swg1_u16le(data, len, &pos, &pal_len)) return false;
+        if (pal_len == 0 || pal_len > 4096) return false;
+
+        for (uint16_t i = 0; i < pal_len; i++) {
+            const char *state_p = NULL, *def_p = NULL;
+            size_t state_n = 0, def_n = 0;
+            uint8_t flags = 0;
+            if (!swg1_str(data, len, &pos, &state_p, &state_n)) return false;
+            if (!swg1_str(data, len, &pos, &def_p, &def_n)) return false;
+            if (!swg1_u8(data, len, &pos, &flags)) return false;
+            bpal[i] = lw_block_resolve_swg1_state(state_p, state_n, def_p, def_n, flags);
+        }
+
+        if (len - pos < 4096u * 2u) return false;
+        if (sec < 24) {
+            uint16_t *dst = out_blocks + ((size_t)sec * 4096u);
+            const uint8_t *src = data + pos;
+            for (size_t i = 0; i < 4096u; i++) {
+                uint16_t idx = (uint16_t)src[i * 2u] | ((uint16_t)src[i * 2u + 1u] << 8);
+                dst[i] = (idx < pal_len) ? bpal[idx] : 0u;
+            }
+        }
+        pos += 4096u * 2u;
+
+        uint16_t bpal_len = 0;
+        if (!swg1_u16le(data, len, &pos, &bpal_len)) return false;
+        if (bpal_len == 0 || bpal_len > 64) return false;
+        for (uint16_t i = 0; i < bpal_len; i++) {
+            const char *bname_p = NULL;
+            size_t bname_n = 0;
+            if (!swg1_str(data, len, &pos, &bname_p, &bname_n)) return false;
+            biome_pal[i] = lw_biome_id_by_name_raw(bname_p, bname_n);
+        }
+
+        if (len - pos < 64u * 2u) return false;
+        if (sec < 24) {
+            uint8_t *bdst = out_biomes + ((size_t)sec * 64u);
+            const uint8_t *bsrc = data + pos;
+            for (size_t i = 0; i < 64u; i++) {
+                uint16_t idx = (uint16_t)bsrc[i * 2u] | ((uint16_t)bsrc[i * 2u + 1u] << 8);
+                bdst[i] = (idx < bpal_len) ? biome_pal[idx] : 41u;
+            }
+        }
+        pos += 64u * 2u;
+    }
+
+    return true;
+}
+
+bool lw_steel_generate_chunk(int32_t cx, int32_t cz, lw_sb_sl_u16 out_blocks, lw_sb_sl_u8 out_biomes) {
+    if (!g_steel_ctx || !g_fn_gen_chunk || !g_fn_buf_free) return false;
+    if (!out_blocks.data || out_blocks.len < 98304) return false;
+    if (!out_biomes.data || out_biomes.len < 1536) return false;
+
+    SteelBuffer buf = g_fn_gen_chunk(g_steel_ctx, cx, cz);
+    bool ok = false;
+    if (!buf.failed && buf.data != NULL && buf.len >= 8) {
+        ok = lw_steel_decode_swg1(buf.data, buf.len, out_blocks.data, out_biomes.data);
+    }
+    if (buf.data != NULL) {
+        g_fn_buf_free(buf);
+    }
+    return ok;
+}
