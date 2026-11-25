@@ -64,8 +64,8 @@ struct JavaConn {
     craft_grid:            item::ItemStack[9] = [item::ItemStack {}; 9],
     loaded_chunks:         i64[..1024]        = [],
     chunk_queue:           i64[..1024]        = [],
-    rx_buf:                u8[..65536]        = [],
-    tx_buf:                u8[..262144]       = [],
+    rx_buf:                u8[..32768]        = [],
+    tx_buf:                u8[..131072]       = [],
 }
 
 struct JavaBlockRelay {

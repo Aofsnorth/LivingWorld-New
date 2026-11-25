@@ -23,7 +23,7 @@ fn light_fingerprint(c: chunk::Chunk&) -> u64 {
     let prime: u64 = 1099511628211;
     var i: i64 = 0;
     while i < chunk::CHUNK_VOLUME {
-        let v: u64 = c.sky_light[i] | ((c.block_light[i] as u64) << 4);
+        let v: u64 = c.light[i];
         h = (h ^ v) * prime;
         i += 4;
     }
@@ -46,7 +46,7 @@ fn compute_skylight(c: chunk::Chunk&) {
                     sky -= op;
                     if sky < 0 { sky = 0; }
                 }
-                c.sky_light[idx] = sky as u8;
+                chunk::set_sky_light_idx(c, idx, sky as u8);
                 if sky > 1 && y <= c.heightmap[lz * 16 + lx] + 1 {
                     queue.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: sky as u8 });
                 }
@@ -66,7 +66,7 @@ fn compute_skylight(c: chunk::Chunk&) {
         let cx_i = cur.x as i32;
         let cy_i = cur.y as i32;
         let cz_i = cur.z as i32;
-        if c.sky_light[chunk::block_index(cx_i, cy_i, cz_i)] > cur.level { continue; }
+        if chunk::get_sky_light_idx(c, chunk::block_index(cx_i, cy_i, cz_i)) > cur.level { continue; }
         for d in 6 {
             let nx = cx_i + dx6[d];
             let ny = cy_i + dy6[d];
@@ -78,8 +78,8 @@ fn compute_skylight(c: chunk::Chunk&) {
             let loss = if d == 3 && cur.level == 15 && op == 0 { 0 as u8 } else { step_loss(op) };
             if cur.level <= loss { continue; }
             let next_lvl = cur.level - loss;
-            if c.sky_light[nidx] < next_lvl {
-                c.sky_light[nidx] = next_lvl;
+            if chunk::get_sky_light_idx(c, nidx) < next_lvl {
+                chunk::set_sky_light_idx(c, nidx, next_lvl);
                 queue.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: next_lvl });
             }
         }
@@ -89,7 +89,7 @@ fn compute_skylight(c: chunk::Chunk&) {
 fn compute_blocklight(c: chunk::Chunk&) {
     var queue: LightNode[>..] = [];
     for i in chunk::CHUNK_VOLUME {
-        c.block_light[i] = 0;
+        c.light[i] = c.light[i] & 0xF0;
     }
     for y_off in chunk::HEIGHT {
         let y = chunk::MIN_Y + y_off;
@@ -98,7 +98,7 @@ fn compute_blocklight(c: chunk::Chunk&) {
                 let idx = chunk::block_index(lx as i32, y, lz as i32);
                 let em = blocks::light_emission(c.blocks[idx]);
                 if em > 0 {
-                    c.block_light[idx] = em;
+                    chunk::set_block_light_idx(c, idx, em);
                     queue.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: em });
                 }
             }
@@ -116,7 +116,7 @@ fn compute_blocklight(c: chunk::Chunk&) {
         let cx_i = cur.x as i32;
         let cy_i = cur.y as i32;
         let cz_i = cur.z as i32;
-        if c.block_light[chunk::block_index(cx_i, cy_i, cz_i)] > cur.level { continue; }
+        if chunk::get_block_light_idx(c, chunk::block_index(cx_i, cy_i, cz_i)) > cur.level { continue; }
         for d in 6 {
             let nx = cx_i + dx6[d];
             let ny = cy_i + dy6[d];
@@ -128,8 +128,8 @@ fn compute_blocklight(c: chunk::Chunk&) {
             let loss = step_loss(op);
             if cur.level <= loss { continue; }
             let next_lvl = cur.level - loss;
-            if c.block_light[nidx] < next_lvl {
-                c.block_light[nidx] = next_lvl;
+            if chunk::get_block_light_idx(c, nidx) < next_lvl {
+                chunk::set_block_light_idx(c, nidx, next_lvl);
                 queue.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: next_lvl });
             }
         }
@@ -165,7 +165,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
     // 1. Skylight pass
     var sky_q: LightNode[>..] = [];
     if !has_skylight {
-        for i in chunk::CHUNK_VOLUME { chunks[center_idx].sky_light[i] = 0; }
+        for i in chunk::CHUNK_VOLUME { chunks[center_idx].light[i] = chunks[center_idx].light[i] & 0x0F; }
     } else {
         // Direct vertical skylight pass on center chunk
         var max_surface: i32 = chunk::MIN_Y;
@@ -184,7 +184,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
                         sky -= op;
                         if sky < 0 { sky = 0; }
                     }
-                    chunks[center_idx].sky_light[idx] = sky as u8;
+                    chunk::set_sky_light_idx(chunks[center_idx], idx, sky as u8);
                     if sky > 1 && y <= h + 1 {
                         sky_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: sky as u8 });
                     }
@@ -200,7 +200,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             var y = chunk::MIN_Y;
             while y <= scan_top {
                 for lz in 16 {
-                    let sl = chunks[ni].sky_light[chunk::block_index(15, y, lz as i32)];
+                    let sl = chunk::get_sky_light_idx(chunks[ni], chunk::block_index(15, y, lz as i32));
                     if sl > 1 { sky_q.push(LightNode { x: -1, y: y as i16, z: lz as i16, level: sl }); }
                 }
                 y++;
@@ -212,7 +212,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             var y = chunk::MIN_Y;
             while y <= scan_top {
                 for lz in 16 {
-                    let sl = chunks[ni].sky_light[chunk::block_index(0, y, lz as i32)];
+                    let sl = chunk::get_sky_light_idx(chunks[ni], chunk::block_index(0, y, lz as i32));
                     if sl > 1 { sky_q.push(LightNode { x: 16, y: y as i16, z: lz as i16, level: sl }); }
                 }
                 y++;
@@ -224,7 +224,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             var y = chunk::MIN_Y;
             while y <= scan_top {
                 for lx in 16 {
-                    let sl = chunks[ni].sky_light[chunk::block_index(lx as i32, y, 15)];
+                    let sl = chunk::get_sky_light_idx(chunks[ni], chunk::block_index(lx as i32, y, 15));
                     if sl > 1 { sky_q.push(LightNode { x: lx as i16, y: y as i16, z: -1, level: sl }); }
                 }
                 y++;
@@ -236,7 +236,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             var y = chunk::MIN_Y;
             while y <= scan_top {
                 for lx in 16 {
-                    let sl = chunks[ni].sky_light[chunk::block_index(lx as i32, y, 0)];
+                    let sl = chunk::get_sky_light_idx(chunks[ni], chunk::block_index(lx as i32, y, 0));
                     if sl > 1 { sky_q.push(LightNode { x: lx as i16, y: y as i16, z: 16, level: sl }); }
                 }
                 y++;
@@ -264,8 +264,8 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
                 let loss = if d == 3 && cur.level == 15 && op == 0 { 0 as u8 } else { step_loss(op) };
                 if cur.level <= loss { continue; }
                 let next_lvl = cur.level - loss;
-                if chunks[nci].sky_light[nidx] < next_lvl {
-                    chunks[nci].sky_light[nidx] = next_lvl;
+                if chunk::get_sky_light_idx(chunks[nci], nidx) < next_lvl {
+                    chunk::set_sky_light_idx(chunks[nci], nidx, next_lvl);
                     sky_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: next_lvl });
                 }
             }
@@ -274,7 +274,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
 
     // 2. Blocklight pass across 3x3
     var blk_q: LightNode[>..] = [];
-    for i in chunk::CHUNK_VOLUME { chunks[center_idx].block_light[i] = 0; }
+    for i in chunk::CHUNK_VOLUME { chunks[center_idx].light[i] = chunks[center_idx].light[i] & 0xF0; }
 
     // Seed emitters in center chunk
     for y_off in chunk::HEIGHT {
@@ -284,7 +284,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
                 let idx = chunk::block_index(lx as i32, y, lz as i32);
                 let em = blocks::light_emission(chunks[center_idx].blocks[idx]);
                 if em > 0 {
-                    chunks[center_idx].block_light[idx] = em;
+                    chunk::set_block_light_idx(chunks[center_idx], idx, em);
                     blk_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: em });
                 }
             }
@@ -296,7 +296,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         for y_off in chunk::HEIGHT {
             let y = chunk::MIN_Y + y_off;
             for lz in 16 {
-                let bl = chunks[ni].block_light[chunk::block_index(15, y, lz as i32)];
+                let bl = chunk::get_block_light_idx(chunks[ni], chunk::block_index(15, y, lz as i32));
                 if bl > 1 { blk_q.push(LightNode { x: -1, y: y as i16, z: lz as i16, level: bl }); }
             }
         }
@@ -306,7 +306,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         for y_off in chunk::HEIGHT {
             let y = chunk::MIN_Y + y_off;
             for lz in 16 {
-                let bl = chunks[ni].block_light[chunk::block_index(0, y, lz as i32)];
+                let bl = chunk::get_block_light_idx(chunks[ni], chunk::block_index(0, y, lz as i32));
                 if bl > 1 { blk_q.push(LightNode { x: 16, y: y as i16, z: lz as i16, level: bl }); }
             }
         }
@@ -316,7 +316,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         for y_off in chunk::HEIGHT {
             let y = chunk::MIN_Y + y_off;
             for lx in 16 {
-                let bl = chunks[ni].block_light[chunk::block_index(lx as i32, y, 15)];
+                let bl = chunk::get_block_light_idx(chunks[ni], chunk::block_index(lx as i32, y, 15));
                 if bl > 1 { blk_q.push(LightNode { x: lx as i16, y: y as i16, z: -1, level: bl }); }
             }
         }
@@ -326,7 +326,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         for y_off in chunk::HEIGHT {
             let y = chunk::MIN_Y + y_off;
             for lx in 16 {
-                let bl = chunks[ni].block_light[chunk::block_index(lx as i32, y, 0)];
+                let bl = chunk::get_block_light_idx(chunks[ni], chunk::block_index(lx as i32, y, 0));
                 if bl > 1 { blk_q.push(LightNode { x: lx as i16, y: y as i16, z: 16, level: bl }); }
             }
         }
@@ -353,8 +353,8 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             let loss = step_loss(op);
             if cur.level <= loss { continue; }
             let next_lvl = cur.level - loss;
-            if chunks[nci].block_light[nidx] < next_lvl {
-                chunks[nci].block_light[nidx] = next_lvl;
+            if chunk::get_block_light_idx(chunks[nci], nidx) < next_lvl {
+                chunk::set_block_light_idx(chunks[nci], nidx, next_lvl);
                 blk_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: next_lvl });
             }
         }

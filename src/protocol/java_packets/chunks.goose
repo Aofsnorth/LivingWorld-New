@@ -275,7 +275,7 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
         for dy in 16 {
             for dz in 16 {
                 for dx in 16 {
-                    if c.block_light[chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)] > 0 {
+                    if chunk::get_block_light_idx(c, chunk::block_index(dx as i32, base_y + dy as i32, dz as i32)) > 0 {
                         has_bl = true;
                         break;
                     }
@@ -304,8 +304,8 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
             for dz in 16 {
                 var dx: i32 = 0;
                 while dx < 16 {
-                    let lo = c.sky_light[chunk::block_index(dx, base_y + dy as i32, dz as i32)] & 0x0F;
-                    let hi = c.sky_light[chunk::block_index(dx + 1, base_y + dy as i32, dz as i32)] & 0x0F;
+                    let lo = chunk::get_sky_light_idx(c, chunk::block_index(dx, base_y + dy as i32, dz as i32));
+                    let hi = chunk::get_sky_light_idx(c, chunk::block_index(dx + 1, base_y + dy as i32, dz as i32));
                     body.push(lo | (hi << 4));
                     dx += 2;
                 }
@@ -326,8 +326,8 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
             for dz in 16 {
                 var dx: i32 = 0;
                 while dx < 16 {
-                    let lo = c.block_light[chunk::block_index(dx, base_y + dy as i32, dz as i32)] & 0x0F;
-                    let hi = c.block_light[chunk::block_index(dx + 1, base_y + dy as i32, dz as i32)] & 0x0F;
+                    let lo = chunk::get_block_light_idx(c, chunk::block_index(dx, base_y + dy as i32, dz as i32));
+                    let hi = chunk::get_block_light_idx(c, chunk::block_index(dx + 1, base_y + dy as i32, dz as i32));
                     body.push(lo | (hi << 4));
                     dx += 2;
                 }

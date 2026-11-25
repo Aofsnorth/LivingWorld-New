@@ -5,6 +5,7 @@
 namespace terrain;
 
 import std;
+import os;
 import math;
 import gameplay.blocks;
 import world.chunk;
@@ -29,13 +30,21 @@ var g_steel_seed:   i64  = 0;
 var g_steel_ok:     bool = false;
 
 fn ensure_steel_ready(seed: i64) -> bool {
+    var wg_mode: u8[>..] = [];
+    if env("LW_WORLDGEN", wg_mode) && (wg_mode == "fast" || wg_mode == "pure") {
+        return false;
+    }
     if !blocks::steel_available() { return false; }
     if g_steel_inited && g_steel_seed == seed { return g_steel_ok; }
     if g_steel_inited {
         blocks::steel_shutdown();
     }
     g_steel_seed = seed;
-    g_steel_ok = blocks::steel_init(seed, 4, 256, true);
+    // Use streaming mode (deterministic=false) with 2 workers & 32-chunk cache for
+    // fast startup and low RAM; set LW_WORLDGEN_DETERMINISTIC=1 for canonical region mode.
+    var det_buf: u8[>..] = [];
+    let det = env("LW_WORLDGEN_DETERMINISTIC", det_buf) && (det_buf == "1" || det_buf == "true");
+    g_steel_ok = blocks::steel_init(seed, 2, 32, det);
     g_steel_inited = true;
     return g_steel_ok;
 }

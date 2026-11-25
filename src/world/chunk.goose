@@ -22,11 +22,26 @@ struct Chunk {
     generated:       bool       = false,
     light_dirty:     bool       = false,
     blocks:          u16[98304] = [0; 98304],
-    sky_light:       u8[98304]  = [15; 98304],
-    block_light:     u8[98304]  = [0; 98304],
-    heightmap:       i16[256]   = [-64; 256], // WORLD_SURFACE
-    motion_blocking: i16[256]   = [-64; 256], // MOTION_BLOCKING
-    biomes:          u8[1536]   = [41; 1536], // 24 sections * 4x4x4 (sec*64 + by*16 + bz*4 + bx)
+    light:           u8[98304]  = [0xF0; 98304], // packed nibbles: high 4 bits = sky (0..15), low 4 bits = block (0..15)
+    heightmap:       i16[256]   = [-64; 256],    // WORLD_SURFACE
+    motion_blocking: i16[256]   = [-64; 256],    // MOTION_BLOCKING
+    biomes:          u8[1536]   = [41; 1536],    // 24 sections * 4x4x4 (sec*64 + by*16 + bz*4 + bx)
+}
+
+fn get_sky_light_idx(c: Chunk&, idx: i64) -> u8 {
+    return (c.light[idx] >> 4) & 0x0F;
+}
+
+fn set_sky_light_idx(c: Chunk&, idx: i64, lvl: u8) {
+    c.light[idx] = (c.light[idx] & 0x0F) | ((lvl & 0x0F) << 4);
+}
+
+fn get_block_light_idx(c: Chunk&, idx: i64) -> u8 {
+    return c.light[idx] & 0x0F;
+}
+
+fn set_block_light_idx(c: Chunk&, idx: i64, lvl: u8) {
+    c.light[idx] = (c.light[idx] & 0xF0) | (lvl & 0x0F);
 }
 
 fn block_index(lx: i32, y: i32, lz: i32) -> i64 {

@@ -42,10 +42,10 @@ const ID_OPEN_CONN_REQ_2:       u8 = 0x07;
 const ID_OPEN_CONN_REPLY_2:     u8 = 0x08;
 const ID_UNCONNECTED_PONG:      u8 = 0x1C;
 
-const MAX_SPLIT_PARTS: i64 = 256;
+const MAX_SPLIT_PARTS: i64 = 128;
 const SPLIT_PART_CAP:  i64 = 1500;
-const RETX_SLOTS:      i64 = 256;
-const REASM_SLOTS:     i64 = 4;
+const RETX_SLOTS:      i64 = 64;
+const REASM_SLOTS:     i64 = 2;
 
 struct RetxEntry {
     valid: bool     = false,
@@ -55,7 +55,7 @@ struct RetxEntry {
 }
 
 struct PeerRetx {
-    entries: RetxEntry[256] = [RetxEntry {}; 256],
+    entries: RetxEntry[64] = [RetxEntry {}; 64],
 }
 
 struct SplitReassembly {
@@ -63,13 +63,13 @@ struct SplitReassembly {
     split_id:  u16        = 0,
     count:     u32        = 0,
     received:  u32        = 0,
-    got_mask:  u64[4]     = [0; 4],
-    part_lens: u16[256]   = [0; 256],
-    part_bufs: u8[384000] = [0; 384000], // 256 * 1500
+    got_mask:  u64[2]     = [0; 2],
+    part_lens: u16[128]   = [0; 128],
+    part_bufs: u8[192000] = [0; 192000], // 128 * 1500
 }
 
 struct PeerReasm {
-    slots:      SplitReassembly[4] = [SplitReassembly {}; 4],
+    slots:      SplitReassembly[2] = [SplitReassembly {}; 2],
     next_evict: i64                = 0,
 }
 
@@ -116,13 +116,28 @@ struct Server {
     pending_chats:    BedrockChatRelay[..16]  = [],
 }
 
-var g_reasm: PeerReasm[32] = [PeerReasm {}; 32];
-var g_retx:  PeerRetx[32]  = [PeerRetx {}; 32];
+// Lazily grown per connected Bedrock peer so idle servers allocate 0 bytes.
+var g_reasm: PeerReasm[>..] = [];
+var g_retx:  PeerRetx[>..]  = [];
+
+fn ensure_peer_buffers(idx: i64) {
+    while g_reasm.len <= idx {
+        g_reasm.push(PeerReasm {});
+    }
+    while g_retx.len <= idx {
+        g_retx.push(PeerRetx {});
+    }
+}
 
 fn reset_peer_reasm(idx: i64) {
-    if idx < 0 || idx >= 32 { return; }
+    if idx < 0 || idx >= g_reasm.len { return; }
     for si in REASM_SLOTS { g_reasm[idx].slots[si].active = false; }
     g_reasm[idx].next_evict = 0;
+}
+
+fn reset_peer_retx(idx: i64) {
+    if idx < 0 || idx >= g_retx.len { return; }
+    for j in RETX_SLOTS { g_retx[idx].entries[j].valid = false; }
 }
 
 fn start(s: Server&, cfg: config::Config) -> bool {
@@ -147,9 +162,11 @@ fn start(s: Server&, cfg: config::Config) -> bool {
 
 fn stop(s: Server&) {
     s.peers.clear();
-    for i in 32 {
+    for i in g_reasm.len {
         reset_peer_reasm(i);
-        for j in 256 { g_retx[i].entries[j].valid = false; }
+    }
+    for i in g_retx.len {
+        reset_peer_retx(i);
     }
     if s.udp_fd >= 0 {
         net::close(s.udp_fd);
@@ -172,13 +189,17 @@ fn ensure_peer(s: Server&, host: const u8[:], port: i32) -> i64 {
     for i in n { peer.host.push(host[i]); }
     if free_idx >= 0 {
         s.peers[free_idx] = peer;
+        ensure_peer_buffers(free_idx);
         reset_peer_reasm(free_idx);
+        reset_peer_retx(free_idx);
         return free_idx;
     }
     if s.peers.len < 32 {
         let idx = s.peers.len;
         s.peers.push(peer);
+        ensure_peer_buffers(idx);
         reset_peer_reasm(idx);
+        reset_peer_retx(idx);
         return idx;
     }
     return -1;

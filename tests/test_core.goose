@@ -556,7 +556,7 @@ fn test_logging_ring_and_timestamps() {
     let prev_tui = logging::tui_active;
     logging::tui_active = true;
     logging::clear();
-    assert(logging::RING_CAP == 2000);
+    assert(logging::RING_CAP == 512);
     logging::info("test", "hello timestamp");
     assert(logging::line_count() == 1);
     var ln: u8[>..] = [];
@@ -564,18 +564,18 @@ fn test_logging_ring_and_timestamps() {
     // Formatted HH:MM:SS prefix
     assert(ln.len >= 20 && ln[2] == ':' && ln[5] == ':' && ln[8] == ' ');
 
-    // Wrap ring buffer beyond 2000 lines
-    for i in 2050 {
+    // Wrap ring buffer beyond 512 lines
+    for i in 562 {
         var m: u8[>..] = [];
         format(m, "line-", i);
         logging::raw(m);
     }
-    assert(logging::line_count() == 2000);
+    assert(logging::line_count() == 512);
     var oldest: u8[>..] = [];
     var newest: u8[>..] = [];
     logging::get_line(0, oldest);
-    logging::get_line(1999, newest);
-    assert(oldest == "line-50" && newest == "line-2049");
+    logging::get_line(511, newest);
+    assert(oldest == "line-50" && newest == "line-561");
 
     logging::clear();
     logging::tui_active = prev_tui;

@@ -100,7 +100,7 @@ fn poll(
         }
         if n > 0 {
             for i in tmp.len {
-                if c.rx_buf.len < 65536 { c.rx_buf.push(tmp[i]); }
+                if c.rx_buf.len < 32768 { c.rx_buf.push(tmp[i]); }
             }
         }
         var consumed: i64 = 0;
@@ -140,13 +140,13 @@ fn poll(
             if consumed >= c.rx_buf.len {
                 c.rx_buf.clear();
             } else {
-                var rem: u8[..65536] = [];
-                var i = consumed;
-                while i < c.rx_buf.len {
-                    rem.push(c.rx_buf[i]);
-                    i++;
+                let keep = c.rx_buf.len - consumed;
+                for i in keep {
+                    c.rx_buf[i] = c.rx_buf[consumed + i];
                 }
-                c.rx_buf = rem;
+                while c.rx_buf.len > keep {
+                    let _ = c.rx_buf.pop();
+                }
             }
         }
         flush_tx(c);

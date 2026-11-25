@@ -1,4 +1,4 @@
-// Structured timestamped console logger with 2000-line TUI ring-buffer capture.
+// Structured timestamped console logger with 512-line TUI ring-buffer capture.
 // 1:1 parity with LivingWorld internal/infrastructure/logging.
 namespace logging;
 
@@ -6,7 +6,7 @@ import std;
 import os;
 import core.net;
 
-const RING_CAP: i64 = 2000;
+const RING_CAP: i64 = 512;
 const LINE_MAX: i64 = 240;
 
 enum Level {
@@ -37,14 +37,14 @@ fn level_name(l: Level) -> const u8[:] {
     };
 }
 
-var debug_enabled: bool            = false;
-var tui_active:    bool            = false;
-var color_enabled: bool            = false;
-var min_level:     Level           = Level.Info;
-var ring_lines:    u8[..240][2000] = [""; 2000];
-var ring_write:    i64             = 0;
-var ring_count:    i64             = 0;
-var ring_dirty:    bool            = false;
+var debug_enabled: bool           = false;
+var tui_active:    bool           = false;
+var color_enabled: bool           = false;
+var min_level:     Level          = Level.Info;
+var ring_lines:    u8[..240][512] = [""; 512];
+var ring_write:    i64            = 0;
+var ring_count:    i64            = 0;
+var ring_dirty:    bool           = false;
 
 fn set_level(l: Level) {
     min_level = l;

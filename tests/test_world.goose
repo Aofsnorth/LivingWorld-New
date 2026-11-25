@@ -115,11 +115,11 @@ fn test_lighting_3x3_and_bfs() {
     terrain::generate_superflat(c, 0, 0);
     chunk::set_block(c, 8, 4, 8, blocks::TORCH);
     light::recompute_all(c);
-    assert(c.block_light[chunk::block_index(8, 4, 8)] == 14);
-    assert(c.block_light[chunk::block_index(9, 4, 8)] == 13);
-    assert(c.block_light[chunk::block_index(12, 4, 8)] == 10);
-    assert(c.sky_light[chunk::block_index(8, 100, 8)] == 15);
-    assert(c.sky_light[chunk::block_index(8, 0, 8)] == 0);
+    assert(chunk::get_block_light_idx(c, chunk::block_index(8, 4, 8)) == 14);
+    assert(chunk::get_block_light_idx(c, chunk::block_index(9, 4, 8)) == 13);
+    assert(chunk::get_block_light_idx(c, chunk::block_index(12, 4, 8)) == 10);
+    assert(chunk::get_sky_light_idx(c, chunk::block_index(8, 100, 8)) == 15);
+    assert(chunk::get_sky_light_idx(c, chunk::block_index(8, 0, 8)) == 0);
 
     // Cross-chunk 3x3 blocklight propagation across x=15 -> x=16 (chunk 0 -> chunk 1)
     var w = world::World {};

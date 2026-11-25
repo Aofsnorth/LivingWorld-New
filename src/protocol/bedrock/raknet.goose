@@ -9,8 +9,8 @@ import protocol.bedrock_packets;
 import protocol.bedrock.types;
 
 fn retx_store(peer_idx: i64, seq: u32, frame: const u8[:]) {
-    if peer_idx < 0 || peer_idx >= 32 || frame.len > 1500 { return; }
-    let slot = (seq & 255) as i64;
+    if peer_idx < 0 || peer_idx >= g_retx.len || frame.len > 1500 { return; }
+    let slot = (seq & 63) as i64;
     g_retx[peer_idx].entries[slot].valid = true;
     g_retx[peer_idx].entries[slot].seq = seq;
     g_retx[peer_idx].entries[slot].len = frame.len as u16;
@@ -18,7 +18,7 @@ fn retx_store(peer_idx: i64, seq: u32, frame: const u8[:]) {
 }
 
 fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) {
-    if peer_idx < 0 || peer_idx >= 32 || data.len < 3 { return; }
+    if peer_idx < 0 || peer_idx >= g_retx.len || data.len < 3 { return; }
     let rec_cnt, ok_c = binary::read_u16be(data, 1);
     if !ok_c { return; }
     var off: i64 = 3;
@@ -38,8 +38,8 @@ fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) 
         }
         var seq = start_seq;
         var lim = 0;
-        while seq <= end_seq && lim < 256 {
-            let slot = (seq & 255) as i64;
+        while seq <= end_seq && lim < 64 {
+            let slot = (seq & 63) as i64;
             if g_retx[peer_idx].entries[slot].valid && g_retx[peer_idx].entries[slot].seq == seq {
                 if is_nack {
                     let flen = g_retx[peer_idx].entries[slot].len as i64;

@@ -245,7 +245,7 @@ fn get_sky_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
     let cz = floor_div16(z);
     let idx = find_chunk(w, cx, cz);
     if idx < 0 { return 15; }
-    return w.chunks[idx].sky_light[chunk::block_index(x - cx * 16, y, z - cz * 16)];
+    return chunk::get_sky_light_idx(w.chunks[idx], chunk::block_index(x - cx * 16, y, z - cz * 16));
 }
 
 fn get_block_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
@@ -254,7 +254,7 @@ fn get_block_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
     let cz = floor_div16(z);
     let idx = find_chunk(w, cx, cz);
     if idx < 0 { return 0; }
-    return w.chunks[idx].block_light[chunk::block_index(x - cx * 16, y, z - cz * 16)];
+    return chunk::get_block_light_idx(w.chunks[idx], chunk::block_index(x - cx * 16, y, z - cz * 16));
 }
 
 // Min-heap ScheduledTickSystem helpers

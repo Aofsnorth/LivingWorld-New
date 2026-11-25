@@ -33,38 +33,38 @@ fn flush_tx(c: JavaConn&) {
     if off >= c.tx_buf.len {
         c.tx_buf.clear();
     } else if off > 0 {
-        var rem: u8[..262144] = [];
-        var i = off;
-        while i < c.tx_buf.len {
-            rem.push(c.tx_buf[i]);
-            i++;
+        let keep = c.tx_buf.len - off;
+        for i in keep {
+            c.tx_buf[i] = c.tx_buf[off + i];
         }
-        c.tx_buf = rem;
+        while c.tx_buf.len > keep {
+            let _ = c.tx_buf.pop();
+        }
     }
 }
 
 fn tx_append(c: JavaConn&, data: const u8[:]) {
     var pos: i64 = 0;
     while pos < data.len {
-        if c.tx_buf.len >= 262144 {
+        if c.tx_buf.len >= 131072 {
             flush_tx(c);
-            if c.tx_buf.len >= 262144 {
+            if c.tx_buf.len >= 131072 {
                 // Force-drain if socket buffer is temporarily full
                 let n = net::tcp_send(c.fd, c.tx_buf);
                 if n > 0 {
-                    var rem: u8[..262144] = [];
-                    var i = n;
-                    while i < c.tx_buf.len {
-                        rem.push(c.tx_buf[i]);
-                        i++;
+                    let keep = c.tx_buf.len - n;
+                    for i in keep {
+                        c.tx_buf[i] = c.tx_buf[n + i];
                     }
-                    c.tx_buf = rem;
+                    while c.tx_buf.len > keep {
+                        let _ = c.tx_buf.pop();
+                    }
                 } else {
                     return;
                 }
             }
         }
-        let avail = 262144 - c.tx_buf.len;
+        let avail = 131072 - c.tx_buf.len;
         let rem_len = data.len - pos;
         let take = if rem_len < avail { rem_len } else { avail };
         for i in take { c.tx_buf.push(data[pos + i]); }

@@ -83,7 +83,7 @@ fn find_or_alloc_reasm_slot(peer_idx: i64, split_id: u16, split_count: u32) -> i
     g_reasm[peer_idx].slots[chosen].split_id = split_id;
     g_reasm[peer_idx].slots[chosen].count = split_count;
     g_reasm[peer_idx].slots[chosen].received = 0;
-    for wi in 4 { g_reasm[peer_idx].slots[chosen].got_mask[wi] = 0; }
+    for wi in 2 { g_reasm[peer_idx].slots[chosen].got_mask[wi] = 0; }
     return chosen;
 }
 
@@ -100,7 +100,7 @@ fn feed_split_fragment(
     drop_store:  drops::Store&,
     mobs:        mob::Store&,
 ) {
-    if peer_idx < 0 || peer_idx >= 32 { return; }
+    if peer_idx < 0 || peer_idx >= g_reasm.len { return; }
     if split_count == 0 || split_count > (MAX_SPLIT_PARTS as u32) || split_index >= split_count { return; }
     if frag.len > SPLIT_PART_CAP { return; }
 
