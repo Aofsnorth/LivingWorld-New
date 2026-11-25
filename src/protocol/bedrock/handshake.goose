@@ -7,6 +7,7 @@ import core.version;
 import core.logging;
 import core.auth;
 import world.world;
+import world.chunk;
 import entity.player;
 import protocol.codec;
 import protocol.bedrock_packets;
@@ -107,12 +108,18 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
         let sec_idx = abs_y + 4; // Overworld MIN_Y=-64 -> sec 0 = subchunk Y -4
         if sec_idx < 0 || sec_idx >= 24 {
             var empty_raw: u8[>..] = [];
-            bedrock_packets::encode_subchunk_entry_into(sc_body, dxs[i], dys[i], dzs[i], 2, empty_raw);
+            bedrock_packets::encode_subchunk_entry_into(sc_body, dxs[i], dys[i], dzs[i], 5, empty_raw);
         } else {
             let cidx = world::ensure_chunk(w, abs_x, abs_z);
-            var raw_sc: u8[>..] = [];
-            bedrock_packets::encode_subchunk_v9(raw_sc, w.chunks[cidx], sec_idx);
-            bedrock_packets::encode_subchunk_entry_into(sc_body, dxs[i], dys[i], dzs[i], 1, raw_sc);
+            let is_uni, uni_blk = chunk::is_section_uniform_block(w.chunks[cidx], sec_idx);
+            if is_uni && uni_blk == 0 {
+                var empty_raw: u8[>..] = [];
+                bedrock_packets::encode_subchunk_entry_with_heightmap(sc_body, dxs[i], dys[i], dzs[i], w.chunks[cidx], sec_idx, 6, empty_raw);
+            } else {
+                var raw_sc: u8[>..] = [];
+                bedrock_packets::encode_subchunk_v9(raw_sc, w.chunks[cidx], sec_idx);
+                bedrock_packets::encode_subchunk_entry_with_heightmap(sc_body, dxs[i], dys[i], dzs[i], w.chunks[cidx], sec_idx, 1, raw_sc);
+            }
         }
     }
     var sc_pkt: u8[>..] = [];
@@ -133,16 +140,16 @@ fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: 
         let p = pmgr.players[pidx];
         let scx = world::floor_div16(floor(p.x) as i32);
         let scz = world::floor_div16(floor(p.z) as i32);
+        let send_r = if radius > 5 { 5 } else { radius };
         var pub: u8[>..] = [];
-        bedrock_packets::encode_network_chunk_publisher_update(pub, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32, ((radius + 4) * 16) as u32);
+        bedrock_packets::encode_network_chunk_publisher_update(pub, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32, ((send_r + 4) * 16) as u32);
         send_reliable(s, peer_idx, pub);
 
-        // Re-sync 3x3 spawn chunks + PlayerSpawn + SetLocalPlayerAsInitialized for real Bedrock clients
-        // that gate world loading on receiving ChunkRadiusUpdated first.
-        var dz: i32 = -1;
-        while dz <= 1 {
-            var dx: i32 = -1;
-            while dx <= 1 {
+        // Send full initial chunk radius (clamped to 5 = 11x11 = 121 chunks) so terrain renders without void cliffs.
+        var dz: i32 = -send_r;
+        while dz <= send_r {
+            var dx: i32 = -send_r;
+            while dx <= send_r {
                 let cidx = world::ensure_chunk(w, scx + dx, scz + dz);
                 var lc: u8[>..] = [];
                 bedrock_packets::encode_level_chunk_subchunk_mode(lc, w.chunks[cidx]);

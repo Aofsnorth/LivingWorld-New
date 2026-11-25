@@ -44,7 +44,7 @@ const ID_UNCONNECTED_PONG:      u8 = 0x1C;
 
 const MAX_SPLIT_PARTS: i64 = 128;
 const SPLIT_PART_CAP:  i64 = 1500;
-const RETX_SLOTS:      i64 = 64;
+const RETX_SLOTS:      i64 = 256;
 const REASM_SLOTS:     i64 = 2;
 
 struct RetxEntry {
@@ -55,7 +55,7 @@ struct RetxEntry {
 }
 
 struct PeerRetx {
-    entries: RetxEntry[64] = [RetxEntry {}; 64],
+    entries: RetxEntry[256] = [RetxEntry {}; 256],
 }
 
 struct SplitReassembly {

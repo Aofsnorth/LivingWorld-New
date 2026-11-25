@@ -190,13 +190,15 @@ fn encode_bedrock_biomes_24(payload: u8[>..]&, c: chunk::Chunk&) {
 // Modern Bedrock 1.18.10+ / 1.26.50 LevelChunk (0x3A) in SubChunk-request mode:
 // SubChunkCount=0, SubChunkLimit=Some(highest), payload = 24 biome storages + 0x00 border count.
 fn encode_level_chunk_subchunk_mode(out: u8[>..]&, c: chunk::Chunk&) {
-    var highest: i32 = 4;
-    for i in 256 {
-        let sy = c.heightmap[i] as i32;
-        if sy >= chunk::MIN_Y {
-            let sec = (sy - chunk::MIN_Y) / 16 + 1;
-            if sec > highest { highest = sec; }
+    var highest: i32 = 1;
+    var s:       i32 = 23;
+    while s >= 0 {
+        let is_uni, uni_blk = chunk::is_section_uniform_block(c, s);
+        if !is_uni || uni_blk != 0 {
+            highest = s + 1;
+            break;
         }
+        s--;
     }
     if highest > 24 { highest = 24; }
 
@@ -216,6 +218,129 @@ fn encode_level_chunk_subchunk_mode(out: u8[>..]&, c: chunk::Chunk&) {
     codec::write_u32(body, payload.len as u32);
     body.append(payload);
     wrap_game_batch(out, PK_LEVEL_CHUNK, body);
+}
+
+// Compute Bedrock per-column skylight heightmap (Y of the Air block immediately above the
+// highest light-blocking/diffusing block in each [z*16 + x] column, or MIN_Y if none).
+// Matches LivingWorld Go computeChunkHeightMap using bedrock_blocks_light (includes leaves).
+fn compute_bedrock_heightmap(c: chunk::Chunk&, hm: i16[256]&) {
+    let air_rid = blockconv::air_rid();
+    for lz in 16 {
+        for lx in 16 {
+            var top_y: i16 = chunk::MIN_Y as i16;
+            var found = false;
+            var sec: i32 = 23;
+            while sec >= 0 && !found {
+                let is_uni, uni_blk = chunk::is_section_uniform_block(c, sec);
+                if is_uni {
+                    if uni_blk != 0 {
+                        let rid = blockconv::canonical_to_bedrock(uni_blk);
+                        if rid != air_rid && blockconv::bedrock_blocks_light(rid) {
+                            top_y = (chunk::MIN_Y + sec * 16 + 16) as i16;
+                            found = true;
+                        }
+                    }
+                    sec--;
+                    continue;
+                }
+                let base_y = chunk::MIN_Y + sec * 16;
+                var dy: i32 = 15;
+                while dy >= 0 {
+                    let raw = chunk::get_block_idx(c, chunk::block_index(lx as i32, base_y + dy, lz as i32));
+                    if raw != 0 {
+                        let rid = blockconv::canonical_to_bedrock(raw);
+                        if rid != air_rid && blockconv::bedrock_blocks_light(rid) {
+                            top_y = (base_y + dy + 1) as i16;
+                            found = true;
+                            break;
+                        }
+                    }
+                    dy--;
+                }
+                sec--;
+            }
+            hm[(lz * 16 + lx) as i64] = top_y;
+        }
+    }
+}
+
+// Write Protocol 2193 Optional[HeightMap]: 1 + 16 rows of [Varuint32(16), 16x i8].
+fn write_optional_heightmap(body: u8[>..]&, sub_map: const i8[256]) {
+    body.push(1); // Optional present
+    for z in 16 {
+        codec::write_u32(body, 16); // row length = 16
+        let row_off = z * 16;
+        for x in 16 {
+            body.push(sub_map[row_off + x] as! u8);
+        }
+    }
+}
+
+// Encode a Bedrock SubChunkEntry with exact per-subchunk skylight HeightMap & RenderHeightMap.
+fn encode_subchunk_entry_with_heightmap(
+    body:        u8[>..]&,
+    dx:          i8,
+    dy:          i8,
+    dz:          i8,
+    c:           chunk::Chunk&,
+    sec_idx:     i32,
+    result:      u8,
+    raw_payload: const u8[:],
+) {
+    body.push(dx as! u8);
+    body.push(dy as! u8);
+    body.push(dz as! u8);
+    body.push(result);
+    if raw_payload.len > 0 {
+        body.push(1); // Optional RawPayload present
+        codec::write_u32(body, raw_payload.len as u32);
+        body.append(raw_payload);
+    } else {
+        body.push(0); // Optional RawPayload absent
+    }
+
+    var hm: i16[256] = [0; 256];
+    compute_bedrock_heightmap(c, hm);
+    var sub_map: i8[256] = [0; 256];
+    var higher = true;
+    var lower = true;
+    let min_ind: i32 = chunk::MIN_Y >> 4; // -4
+    for i in 256 {
+        let y = hm[i] as i32;
+        let other_ind = (y >> 4) - min_ind;
+        if other_ind > sec_idx {
+            sub_map[i] = 16;
+            lower = false;
+        } else if other_ind < sec_idx {
+            sub_map[i] = -1;
+            higher = false;
+        } else {
+            sub_map[i] = (y & 15) as i8;
+            lower = false;
+            higher = false;
+        }
+    }
+
+    var hm_type: u8 = 1; // HeightMapDataHasData
+    if higher {
+        hm_type = 2; // HeightMapDataTooHigh
+    } else if lower {
+        hm_type = 3; // HeightMapDataTooLow
+    }
+
+    body.push(hm_type);
+    if hm_type == 1 {
+        write_optional_heightmap(body, sub_map);
+    } else {
+        body.push(0);
+    }
+    body.push(hm_type); // RenderHeightMapType
+    if hm_type == 1 {
+        write_optional_heightmap(body, sub_map);
+    } else {
+        body.push(0);
+    }
+    body.push(0); // Optional BlobHash = absent
 }
 
 // Encode Bedrock UpdateAttributes (0x1D) for health, movement speed, hunger, and saturation.
