@@ -1,0 +1,301 @@
+// Edition-agnostic item drop and XP orb entity store:
+// solid-block collision physics, air drag, ground friction, stack merging,
+// player throw arcs, pickup delay, XP orb magnetic pull, and 6000-tick despawn.
+namespace drops;
+
+import std;
+import math;
+import gameplay.item;
+
+const DESPAWN_TICKS:        i32 = 6000;
+const DEFAULT_PICKUP_DELAY: i32 = 10;
+const PLAYER_THROW_DELAY:   i32 = 40;
+const PICKUP_RADIUS_SQ:     f64 = 2.25; // 1.5 blocks squared
+const MERGE_RADIUS_SQ:      f64 = 1.0;
+const ORB_MAGNET_RADIUS:    f64 = 8.0;
+const ORB_MAGNET_RADIUS_SQ: f64 = 64.0;
+const ORB_PICKUP_RADIUS_SQ: f64 = 2.25;
+
+const DROP_GRAVITY:    f64 = 0.04;
+const ORB_GRAVITY:     f64 = 0.05;
+const AIR_DRAG:        f64 = 0.98;
+const GROUND_FRICTION: f64 = 0.6;
+const SETTLE_EPS:      f64 = 0.005;
+const VOID_Y:          f64 = -64.0;
+const DEG_TO_RAD:      f64 = 3.141592653589793 / 180.0;
+
+struct DropEntity {
+    id:               i64,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    vx:               f64 = 0.0,
+    vy:               f64 = 0.0,
+    vz:               f64 = 0.0,
+    stack:            item::ItemStack,
+    age_ticks:        i32  = 0,
+    pickup_delay:     i32  = DEFAULT_PICKUP_DELAY,
+    on_ground:        bool = false,
+    alive:            bool = true,
+    spawned_net:      bool = false,
+    despawn_notified: bool = false,
+}
+
+struct XPOrb {
+    id:               i64,
+    experience:       i32,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    vx:               f64  = 0.0,
+    vy:               f64  = 0.0,
+    vz:               f64  = 0.0,
+    age_ticks:        i32  = 0,
+    pickup_delay:     i32  = DEFAULT_PICKUP_DELAY,
+    on_ground:        bool = false,
+    alive:            bool = true,
+    spawned_net:      bool = false,
+    despawn_notified: bool = false,
+}
+
+root struct Store {
+    next_id:      i64              = 50000,
+    tick_counter: i64              = 0,
+    items:        DropEntity[>..<] = [],
+    orbs:         XPOrb[>..<]      = [],
+}
+
+fn is_reclaimable_drop(d: DropEntity) -> bool {
+    return !d.alive && (!d.spawned_net || d.despawn_notified);
+}
+
+fn is_reclaimable_orb(o: XPOrb) -> bool {
+    return !o.alive && (!o.spawned_net || o.despawn_notified);
+}
+
+fn insert_drop(s: Store&, ent: DropEntity) {
+    for i in s.items.len {
+        if is_reclaimable_drop(s.items[i]) {
+            s.items[i] = ent;
+            return;
+        }
+    }
+    s.items.push(ent);
+}
+
+fn insert_orb(s: Store&, orb: XPOrb) {
+    for i in s.orbs.len {
+        if is_reclaimable_orb(s.orbs[i]) {
+            s.orbs[i] = orb;
+            return;
+        }
+    }
+    s.orbs.push(orb);
+}
+
+// Compact finished dead slots (never sent to network or already despawn-notified)
+// so store arrays stay bounded to active entities over long uptime.
+fn compact_dead(s: Store&) {
+    var i: i64 = 0;
+    while i < s.items.len {
+        if is_reclaimable_drop(s.items[i]) {
+            let last = s.items.len - 1;
+            if i != last { s.items[i] = s.items[last]; }
+            s.items.pop();
+        } else {
+            i++;
+        }
+    }
+    var j: i64 = 0;
+    while j < s.orbs.len {
+        if is_reclaimable_orb(s.orbs[j]) {
+            let last = s.orbs.len - 1;
+            if j != last { s.orbs[j] = s.orbs[last]; }
+            s.orbs.pop();
+        } else {
+            j++;
+        }
+    }
+}
+
+fn scatter_vel(id: i64) -> f64, f64 {
+    let m1 = id % 200;
+    let m2 = id % 173;
+    let p1 = if m1 < 0 { m1 + 200 } else { m1 };
+    let p2 = if m2 < 0 { m2 + 173 } else { m2 };
+    let rx = ((p1 as f64) - 100.0) / 666.0; // +/- 0.15 blocks/tick
+    let rz = ((p2 as f64) - 86.0) / 666.0;
+    return rx, rz;
+}
+
+// Spawn a broken-block or loot drop with vanilla upward scatter pop and nearby stack merging.
+fn spawn(s: Store&, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
+    if item::is_empty(stack) { return 0; }
+    let max_st = item::props(stack.item_id).max_stack;
+    var rem:       i32 = stack.count;
+    var merged_id: i64 = 0;
+
+    // Try merging into nearby compatible drops (supporting partial fills across stacks).
+    for &d in s.items {
+        if !d.alive || d.stack.item_id != stack.item_id { continue; }
+        let dx = d.x - x;
+        let dy = d.y - y;
+        let dz = d.z - z;
+        if dx * dx + dy * dy + dz * dz <= MERGE_RADIUS_SQ {
+            let space = (max_st as i32) - d.stack.count;
+            if space > 0 {
+                let add = if rem < space { rem } else { space };
+                d.stack.count = (d.stack.count + add) as u8;
+                d.age_ticks = 0;
+                rem -= add;
+                merged_id = d.id;
+                if rem <= 0 { return d.id; }
+            }
+        }
+    }
+
+    let id = s.next_id;
+    s.next_id++;
+    let vx, vz = scatter_vel(id);
+    var out_stack = stack;
+    out_stack.count = rem as u8;
+    insert_drop(s, DropEntity {
+        id:           id,
+        x:            x,
+        y:            y,
+        z:            z,
+        vx:           vx,
+        vy:           0.2,
+        vz:           vz,
+        stack:        out_stack,
+        pickup_delay: DEFAULT_PICKUP_DELAY,
+    });
+    if merged_id != 0 && rem == 0 { return merged_id; }
+    return id;
+}
+
+fn spawn_with_vel(s: Store&, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, stack: item::ItemStack, delay: i32) -> i64 {
+    if item::is_empty(stack) { return 0; }
+    let id = s.next_id;
+    s.next_id++;
+    insert_drop(s, DropEntity {
+        id:           id,
+        x:            x,
+        y:            y,
+        z:            z,
+        vx:           vx,
+        vy:           vy,
+        vz:           vz,
+        stack:        stack,
+        pickup_delay: delay,
+    });
+    return id;
+}
+
+// Player-thrown drop (Q / Ctrl+Q): vanilla 3D look-vector throw arc (0.3 b/t + 0.1 upward)
+// and 40-tick (2.0s) pickup delay so the thrower does not immediately re-collect it.
+fn spawn_from_player(
+    s:         Store&,
+    x:         f64,
+    y:         f64,
+    z:         f64,
+    pitch_deg: f64,
+    yaw_deg:   f64,
+    stack:     item::ItemStack,
+) -> i64 {
+    if item::is_empty(stack) { return 0; }
+    let pitch_rad = pitch_deg * DEG_TO_RAD;
+    let yaw_rad = yaw_deg * DEG_TO_RAD;
+    let sin_pitch = sin(pitch_rad);
+    let cos_pitch = cos(pitch_rad);
+    let sin_yaw = sin(yaw_rad);
+    let cos_yaw = cos(yaw_rad);
+    let throw_x = -sin_yaw * cos_pitch * 0.3;
+    let throw_y = -sin_pitch * 0.3 + 0.1;
+    let throw_z = cos_yaw * cos_pitch * 0.3;
+    return spawn_with_vel(s, x, y, z, throw_x, throw_y, throw_z, stack, PLAYER_THROW_DELAY);
+}
+
+// Spawn an experience orb with vanilla scatter velocity, merging into nearby orbs.
+fn spawn_xp(s: Store&, amount: i32, x: f64, y: f64, z: f64) -> i64 {
+    if amount <= 0 { return 0; }
+    for &o in s.orbs {
+        if !o.alive { continue; }
+        let dx = o.x - x;
+        let dy = o.y - y;
+        let dz = o.z - z;
+        if dx * dx + dy * dy + dz * dz <= MERGE_RADIUS_SQ {
+            o.experience += amount;
+            o.age_ticks = 0;
+            return o.id;
+        }
+    }
+    let id = s.next_id;
+    s.next_id++;
+    let vx, vz = scatter_vel(id);
+    insert_orb(s, XPOrb {
+        id:           id,
+        experience:   amount,
+        x:            x,
+        y:            y,
+        z:            z,
+        vx:           vx,
+        vy:           0.2,
+        vz:           vz,
+        pickup_delay: DEFAULT_PICKUP_DELAY,
+    });
+    return id;
+}
+
+fn find_drop(s: Store&, id: i64) -> i64 {
+    for i in s.items.len {
+        if s.items[i].alive && s.items[i].id == id { return i; }
+    }
+    return -1;
+}
+
+fn find_orb(s: Store&, id: i64) -> i64 {
+    for i in s.orbs.len {
+        if s.orbs[i].alive && s.orbs[i].id == id { return i; }
+    }
+    return -1;
+}
+
+// Remove deletes a drop by ID and leaves despawn_notified=false so bridges broadcast despawn.
+fn remove_drop(s: Store&, id: i64) -> bool {
+    let idx = find_drop(s, id);
+    if idx < 0 { return false; }
+    s.items[idx].alive = false;
+    s.items[idx].despawn_notified = false;
+    return true;
+}
+
+// Claim atomically removes a drop WITHOUT flagging a generic despawn broadcast
+// (used for pickups so the client take-item animation is not cancelled).
+fn claim_drop(s: Store&, id: i64) -> bool {
+    let idx = find_drop(s, id);
+    if idx < 0 { return false; }
+    s.items[idx].alive = false;
+    s.items[idx].despawn_notified = true;
+    return true;
+}
+
+// Remove an XP orb by ID, leaving despawn_notified=false for bridge despawn broadcast.
+fn remove_orb(s: Store&, id: i64) -> bool {
+    let idx = find_orb(s, id);
+    if idx < 0 { return false; }
+    s.orbs[idx].alive = false;
+    s.orbs[idx].despawn_notified = false;
+    return true;
+}
+
+// Claim an XP orb on pickup so bridge does not emit a separate timeout despawn.
+fn claim_orb(s: Store&, id: i64) -> bool {
+    let idx = find_orb(s, id);
+    if idx < 0 { return false; }
+    s.orbs[idx].alive = false;
+    s.orbs[idx].despawn_notified = true;
+    return true;
+}
+
+// Merge nearby compatible item drops that have rolled close together.

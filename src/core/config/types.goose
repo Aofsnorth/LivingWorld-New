@@ -1,0 +1,155 @@
+// Server configuration model, YAML-subset parser, ops.txt merge, and LIVINGWORLD_*/LW_* env overrides.
+namespace config;
+
+import std;
+import os;
+
+const MAX_CONFIG_OPS: i64 = 64;
+
+struct WeatherDurations {
+    clear_min_sec:   i32 = 600,
+    clear_max_sec:   i32 = 1800,
+    rain_min_sec:    i32 = 180,
+    rain_max_sec:    i32 = 420,
+    thunder_min_sec: i32 = 120,
+    thunder_max_sec: i32 = 300,
+}
+
+struct WorldConfig {
+    world_type:        u8[..16]         = "overworld",
+    seed:              i64              = 0,
+    spawn_x:           f64              = 0.0,
+    spawn_y:           f64              = 64.0,
+    spawn_z:           f64              = 0.0,
+    spawn_yaw:         f32              = 0.0,
+    spawn_pitch:       f32              = 0.0,
+    persistence:       bool             = true,
+    directory:         u8[..64]         = "worlds",
+    autosave_seconds:  i32              = 300,
+    difficulty:        u8[..16]         = "normal",
+    spawn_mobs:        bool             = true,
+    spawn_mode:        u8[..16]         = "java",
+    day_night_cycle:   bool             = true,
+    always_day:        bool             = false,
+    weather_cycle:     bool             = true,
+    locator_bar:       bool             = true,
+    weather_durations: WeatherDurations = WeatherDurations {},
+}
+
+struct JavaConfig {
+    bind:                u8[..32]  = "0.0.0.0",
+    port:                i32       = 25565,
+    online_mode:         bool      = false,
+    max_players:         i32       = 20,
+    view_distance:       i32       = 10,
+    simulation_distance: i32       = 10,
+    mineskin_api_key:    u8[..128] = "",
+    skin_source:         u8[..16]  = "auto",
+    bedrock_hd_skins:    bool      = true,
+    debug_chunks:        bool      = false,
+}
+
+struct BedrockConfig {
+    bind:          u8[..32] = "0.0.0.0",
+    port:          i32      = 19132,
+    auth_disabled: bool     = true,
+    max_players:   i32      = 20,
+    view_distance: i32      = 8,
+}
+
+struct Config {
+    server_name:      u8[..64]       = "LivingWorld Server",
+    motd:             u8[..128]      = "LivingWorld Server (Goose)",
+    plugins_dir:      u8[..128]      = "",
+    default_gamemode: i32            = 0,
+    default_op:       u8[..32]       = "Aofsnorth",
+    ops:              u8[..32][..64] = [],
+    world:            WorldConfig    = WorldConfig {},
+    java:             JavaConfig     = JavaConfig {},
+    bedrock:          BedrockConfig  = BedrockConfig {},
+}
+
+fn default_config() -> Config {
+    return Config {};
+}
+
+fn ascii_lower(c: u8) -> u8 {
+    return if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+}
+
+fn eq_ignore_case(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        if ascii_lower(a[i]) != ascii_lower(b[i]) { return false; }
+    }
+    return true;
+}
+
+fn difficulty_byte(w: WorldConfig) -> u8 {
+    if eq_ignore_case(w.difficulty, "peaceful") { return 0; }
+    if eq_ignore_case(w.difficulty, "easy") { return 1; }
+    if eq_ignore_case(w.difficulty, "hard") { return 3; }
+    return 2; // normal
+}
+
+fn java_address(cfg: Config, out: u8[>..]&) {
+    format(out, cfg.java.bind, ":", cfg.java.port);
+}
+
+fn bedrock_address(cfg: Config, out: u8[>..]&) {
+    format(out, cfg.bedrock.bind, ":", cfg.bedrock.port);
+}
+
+fn copy_limited(dst: u8[..16]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 16 { src.len } else { 16 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn copy_limited32(dst: u8[..32]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 32 { src.len } else { 32 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn copy_limited64(dst: u8[..64]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 64 { src.len } else { 64 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn copy_limited128(dst: u8[..128]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 128 { src.len } else { 128 };
+    for i in n { dst.push(src[i]); }
+}
+
+// Add operator name to cfg.ops (case-insensitive dedup); preserves first op in cfg.default_op.
+fn add_op(cfg: Config&, username: const u8[:]) {
+    let clean = trim_ws(username);
+    if clean.len == 0 { return; }
+    for existing in cfg.ops {
+        if eq_ignore_case(existing, clean) { return; }
+    }
+    if cfg.ops.len < MAX_CONFIG_OPS {
+        var entry: u8[..32] = "";
+        copy_limited32(entry, clean);
+        cfg.ops.push(entry);
+    }
+    if cfg.default_op.len == 0 {
+        copy_limited32(cfg.default_op, clean);
+    }
+}
+
+// Report whether username is an operator (case-insensitive, matching Go Config.IsOp).
+fn is_op(cfg: Config&, username: const u8[:]) -> bool {
+    let clean = trim_ws(username);
+    if clean.len == 0 { return false; }
+    for op in cfg.ops {
+        if eq_ignore_case(op, clean) { return true; }
+    }
+    if cfg.ops.len == 0 && cfg.default_op.len > 0 {
+        return eq_ignore_case(cfg.default_op, clean);
+    }
+    return false;
+}

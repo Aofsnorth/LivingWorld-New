@@ -4,6 +4,7 @@ namespace mob;
 import entity.mob.types;
 import entity.mob.registry;
 import entity.mob.lifecycle;
+import entity.mob.physics;
 import entity.mob.movement;
 import entity.mob.targeting;
 import entity.mob.brain;

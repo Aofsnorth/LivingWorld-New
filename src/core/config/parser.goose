@@ -1,0 +1,253 @@
+// YAML configuration parser & primitive value parsers.
+namespace config;
+
+import std;
+import core.config.types;
+
+fn trim_ws(s: const u8[:]) -> const u8[:] {
+    var a: i64 = 0;
+    var b: i64 = s.len;
+    while a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n') { a++; }
+    while b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n') { b--; }
+    return s[a..b];
+}
+
+fn strip_comment(line: const u8[:]) -> const u8[:] {
+    var in_double = false;
+    var in_single = false;
+    for i in line.len {
+        let c = line[i];
+        if c == '"' && !in_single { in_double = !in_double; }
+        else if c == '\'' && !in_double { in_single = !in_single; }
+        if c == '#' && !in_double && !in_single { return line[..i]; }
+    }
+    return line;
+}
+
+fn unquote(s: const u8[:]) -> const u8[:] {
+    let t = trim_ws(s);
+    if t.len >= 2 && ((t[0] == '"' && t[t.len - 1] == '"') || (t[0] == '\'' && t[t.len - 1] == '\'')) {
+        return t[1..t.len - 1];
+    }
+    return t;
+}
+
+fn parse_i64(s: const u8[:], fallback: i64) -> i64 {
+    let t = unquote(s);
+    if t.len == 0 { return fallback; }
+    var neg = false;
+    var idx: i64 = 0;
+    if t[0] == '-' { neg = true; idx = 1; }
+    else if t[0] == '+' { idx = 1; }
+    if idx >= t.len { return fallback; }
+    var acc: u64 = 0;
+    let limit: u64 = if neg { 9223372036854775808 } else { 9223372036854775807 };
+    while idx < t.len {
+        let c = t[idx];
+        if c < '0' || c > '9' { return fallback; }
+        let digit: u64 = c - '0';
+        if acc > (limit - digit) / 10 { return fallback; }
+        acc = acc * 10 + digit;
+        idx++;
+    }
+    if neg {
+        if acc == 9223372036854775808 { return (-9223372036854775807) - 1; }
+        return -(acc as! i64);
+    }
+    return acc as! i64;
+}
+
+fn parse_f64(s: const u8[:], fallback: f64) -> f64 {
+    let t = unquote(s);
+    if t.len == 0 { return fallback; }
+    var idx: i64 = 0;
+    var neg = false;
+    if t[0] == '-' { neg = true; idx = 1; }
+    else if t[0] == '+' { idx = 1; }
+    if idx >= t.len { return fallback; }
+
+    var int_part: f64 = 0.0;
+    var digits = 0;
+    while idx < t.len && t[idx] >= '0' && t[idx] <= '9' {
+        int_part = int_part * 10.0 + (t[idx] - '0');
+        digits++;
+        idx++;
+    }
+    var frac_part:  f64 = 0.0;
+    var frac_scale: f64 = 1.0;
+    if idx < t.len && t[idx] == '.' {
+        idx++;
+        while idx < t.len && t[idx] >= '0' && t[idx] <= '9' {
+            frac_part = frac_part * 10.0 + (t[idx] - '0');
+            frac_scale *= 10.0;
+            digits++;
+            idx++;
+        }
+    }
+    if digits == 0 { return fallback; }
+    var val = int_part + frac_part / frac_scale;
+
+    if idx < t.len && (t[idx] == 'e' || t[idx] == 'E') {
+        idx++;
+        var eneg = false;
+        if idx < t.len && t[idx] == '-' { eneg = true; idx++; }
+        else if idx < t.len && t[idx] == '+' { idx++; }
+        var edigits = 0;
+        var exp_val: i32 = 0;
+        while idx < t.len && t[idx] >= '0' && t[idx] <= '9' {
+            if exp_val < 1000 { exp_val = exp_val * 10 + (t[idx] - '0'); }
+            edigits++;
+            idx++;
+        }
+        if edigits == 0 { return fallback; }
+        var p: f64 = 1.0;
+        var k: i32 = 0;
+        while k < exp_val && k < 308 {
+            p *= 10.0;
+            k++;
+        }
+        if eneg { val = val / p; } else { val = val * p; }
+    }
+    if idx != t.len { return fallback; }
+    return if neg { -val } else { val };
+}
+
+fn parse_bool(s: const u8[:], fallback: bool) -> bool {
+    let t = unquote(s);
+    if eq_ignore_case(t, "true") || t == "1" || eq_ignore_case(t, "yes") { return true; }
+    if eq_ignore_case(t, "false") || t == "0" || eq_ignore_case(t, "no") { return false; }
+    return fallback;
+}
+
+fn parse_yaml(text: const u8[:]) -> Config {
+    var cfg = default_config();
+    var section: i32 = 0;    // 0=root, 1=world, 2=java, 3=bedrock
+    var subsec:  i32 = 0;    // 0=none, 1=ops, 2=world.spawn, 3=world.weatherDurations
+    var saw_ops = false;
+    var pos: i64 = 0;
+
+    while pos < text.len {
+        var end = pos;
+        while end < text.len && text[end] != '\n' { end++; }
+        let raw_line = strip_comment(text[pos..end]);
+        pos = end + 1;
+
+        var indent: i64 = 0;
+        while indent < raw_line.len && (raw_line[indent] == ' ' || raw_line[indent] == '\t') { indent++; }
+        let line = trim_ws(raw_line);
+        if line.len == 0 { continue; }
+
+        // YAML list item under root ops: (e.g. "  - Aofsnorth")
+        if line.len > 2 && line[0] == '-' && line[1] == ' ' && section == 0 && subsec == 1 {
+            add_op(cfg, unquote(line[2..]));
+            continue;
+        }
+
+        // Split key: value
+        var colon: i64 = -1;
+        for i in line.len {
+            if line[i] == ':' {
+                colon = i;
+                break;
+            }
+        }
+        if colon < 0 { continue; }
+        let key = trim_ws(line[..colon]);
+        let val = unquote(line[colon + 1..]);
+
+        if indent == 0 {
+            subsec = 0;
+            if key == "world" { section = 1; continue; }
+            if key == "java" { section = 2; continue; }
+            if key == "bedrock" { section = 3; continue; }
+            section = 0;
+            if key == "ops" {
+                subsec = 1;
+                if !saw_ops {
+                    saw_ops = true;
+                    cfg.ops.clear();
+                    cfg.default_op.clear();
+                }
+                // Handle inline empty/single-line ops list: ops: [Alice, Bob]
+                let raw_val = trim_ws(line[colon + 1..]);
+                if raw_val.len >= 2 && raw_val[0] == '[' && raw_val[raw_val.len - 1] == ']' {
+                    let inner = raw_val[1..raw_val.len - 1];
+                    var p: i64 = 0;
+                    while p < inner.len {
+                        var comma = p;
+                        while comma < inner.len && inner[comma] != ',' { comma++; }
+                        add_op(cfg, unquote(inner[p..comma]));
+                        p = comma + 1;
+                    }
+                }
+            } else if key == "serverName" { copy_limited64(cfg.server_name, val); }
+            else if key == "motd" { copy_limited128(cfg.motd, val); }
+            else if key == "pluginsDir" { copy_limited128(cfg.plugins_dir, val); }
+            else if key == "defaultGamemode" { cfg.default_gamemode = parse_i64(val, 0) as i32; }
+        } else if section == 1 {
+            if key == "spawn" && val.len == 0 { subsec = 2; continue; }
+            if key == "weatherDurations" && val.len == 0 { subsec = 3; continue; }
+            if indent <= 2 { subsec = 0; }
+
+            if subsec == 2 {
+                if key == "x" { cfg.world.spawn_x = parse_f64(val, 0.0); }
+                else if key == "y" { cfg.world.spawn_y = parse_f64(val, 64.0); }
+                else if key == "z" { cfg.world.spawn_z = parse_f64(val, 0.0); }
+                else if key == "yaw" { cfg.world.spawn_yaw = parse_f64(val, 0.0) as f32; }
+                else if key == "pitch" { cfg.world.spawn_pitch = parse_f64(val, 0.0) as f32; }
+            } else if subsec == 3 {
+                if key == "clearMinSeconds" { cfg.world.weather_durations.clear_min_sec = parse_i64(val, 600) as i32; }
+                else if key == "clearMaxSeconds" { cfg.world.weather_durations.clear_max_sec = parse_i64(val, 1800) as i32; }
+                else if key == "rainMinSeconds" { cfg.world.weather_durations.rain_min_sec = parse_i64(val, 180) as i32; }
+                else if key == "rainMaxSeconds" { cfg.world.weather_durations.rain_max_sec = parse_i64(val, 420) as i32; }
+                else if key == "thunderMinSeconds" { cfg.world.weather_durations.thunder_min_sec = parse_i64(val, 120) as i32; }
+                else if key == "thunderMaxSeconds" { cfg.world.weather_durations.thunder_max_sec = parse_i64(val, 300) as i32; }
+            } else {
+                if key == "type" { copy_limited(cfg.world.world_type, val); }
+                else if key == "seed" { cfg.world.seed = parse_i64(val, 0); }
+                else if key == "persistence" { cfg.world.persistence = parse_bool(val, true); }
+                else if key == "directory" { copy_limited64(cfg.world.directory, val); }
+                else if key == "autosaveSeconds" { cfg.world.autosave_seconds = parse_i64(val, 300) as i32; }
+                else if key == "difficulty" { copy_limited(cfg.world.difficulty, val); }
+                else if key == "spawnMobs" { cfg.world.spawn_mobs = parse_bool(val, true); }
+                else if key == "spawnMode" {
+                    if eq_ignore_case(val, "bedrock") { copy_limited(cfg.world.spawn_mode, "bedrock"); }
+                    else { copy_limited(cfg.world.spawn_mode, "java"); }
+                }
+                else if key == "dayNightCycle" { cfg.world.day_night_cycle = parse_bool(val, true); }
+                else if key == "alwaysDay" { cfg.world.always_day = parse_bool(val, false); }
+                else if key == "weatherCycle" { cfg.world.weather_cycle = parse_bool(val, true); }
+                else if key == "locatorBar" { cfg.world.locator_bar = parse_bool(val, true); }
+                else if key == "x" { cfg.world.spawn_x = parse_f64(val, 0.0); }
+                else if key == "y" { cfg.world.spawn_y = parse_f64(val, 64.0); }
+                else if key == "z" { cfg.world.spawn_z = parse_f64(val, 0.0); }
+                else if key == "yaw" { cfg.world.spawn_yaw = parse_f64(val, 0.0) as f32; }
+                else if key == "pitch" { cfg.world.spawn_pitch = parse_f64(val, 0.0) as f32; }
+                else if key == "clearMinSeconds" { cfg.world.weather_durations.clear_min_sec = parse_i64(val, 600) as i32; }
+                else if key == "clearMaxSeconds" { cfg.world.weather_durations.clear_max_sec = parse_i64(val, 1800) as i32; }
+                else if key == "rainMinSeconds" { cfg.world.weather_durations.rain_min_sec = parse_i64(val, 180) as i32; }
+                else if key == "rainMaxSeconds" { cfg.world.weather_durations.rain_max_sec = parse_i64(val, 420) as i32; }
+                else if key == "thunderMinSeconds" { cfg.world.weather_durations.thunder_min_sec = parse_i64(val, 120) as i32; }
+                else if key == "thunderMaxSeconds" { cfg.world.weather_durations.thunder_max_sec = parse_i64(val, 300) as i32; }
+            }
+        } else if section == 2 {
+            if key == "bind" { copy_limited32(cfg.java.bind, val); }
+            else if key == "port" { cfg.java.port = parse_i64(val, 25565) as i32; }
+            else if key == "onlineMode" { cfg.java.online_mode = parse_bool(val, false); }
+            else if key == "maxPlayers" { cfg.java.max_players = parse_i64(val, 20) as i32; }
+            else if key == "viewDistance" { cfg.java.view_distance = parse_i64(val, 10) as i32; }
+            else if key == "simulationDistance" { cfg.java.simulation_distance = parse_i64(val, 10) as i32; }
+            else if key == "mineSkinAPIKey" { copy_limited128(cfg.java.mineskin_api_key, val); }
+            else if key == "skinSource" { copy_limited(cfg.java.skin_source, val); }
+            else if key == "bedrockHDSkins" { cfg.java.bedrock_hd_skins = parse_bool(val, true); }
+        } else if section == 3 {
+            if key == "bind" { copy_limited32(cfg.bedrock.bind, val); }
+            else if key == "port" { cfg.bedrock.port = parse_i64(val, 19132) as i32; }
+            else if key == "authDisabled" { cfg.bedrock.auth_disabled = parse_bool(val, true); }
+            else if key == "maxPlayers" { cfg.bedrock.max_players = parse_i64(val, 20) as i32; }
+            else if key == "viewDistance" { cfg.bedrock.view_distance = parse_i64(val, 8) as i32; }
+        }
+    }
+    apply_env_overrides(cfg);
+    return cfg;
+}

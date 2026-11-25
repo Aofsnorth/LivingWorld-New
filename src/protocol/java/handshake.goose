@@ -1,0 +1,245 @@
+// Java Edition Protocol 777 Handshake, Status, Login, Configuration, and Play handlers.
+namespace java_proto;
+
+import std;
+import math;
+import binary;
+import core.net;
+import core.version;
+import core.config;
+import core.logging;
+import core.auth;
+import gameplay.blocks;
+import gameplay.item;
+import gameplay.combat;
+import gameplay.loot;
+import gameplay.drops;
+import gameplay.permission;
+import gameplay.command;
+import gameplay.crafting;
+import gameplay.container;
+import world.world;
+import world.crack;
+import world.weather;
+import world.redstone;
+import entity.player;
+import entity.mob;
+import entity.combat_sim;
+import protocol.codec;
+import protocol.java_packets;
+import protocol.java_registries;
+import protocol.java.types;
+import protocol.java.transport;
+import protocol.java.chunks;
+
+fn send_initial_play(
+    s:          Server&,
+    c:          JavaConn&,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    mobs:       mob::Store&,
+    drop_store: drops::Store&,
+) {
+    if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
+    let p = pmgr.players[c.player_idx];
+    let scx = world::floor_div16(floor(p.x) as i32);
+    let scz = world::floor_div16(floor(p.z) as i32);
+    c.last_cx = scx;
+    c.last_cz = scz;
+
+    var wire: u8[>..] = [];
+    java_packets::encode_login_play(wire, p.entity_id, s.max_p, s.view_dist, s.sim_dist, p.gamemode as u8, w.seed, s.online_mode);
+    java_packets::encode_change_difficulty(wire, s.difficulty, false);
+    java_packets::encode_player_abilities(wire, p.gamemode);
+    java_packets::encode_set_chunk_cache_radius(wire, s.view_dist);
+    java_packets::encode_set_simulation_distance(wire, s.sim_dist);
+    java_packets::encode_game_event(wire, 13, 0.0); // start waiting for level chunks
+    java_packets::encode_set_default_spawn(wire, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32, 0.0);
+    java_packets::encode_update_time(wire, w.age, w.daytime, w.day_night_cycle && !w.always_day);
+    let raining = w.weather_state.phase != weather::Phase.Clear;
+    let thundering = w.weather_state.phase == weather::Phase.Thunder;
+    java_packets::encode_weather(wire, raining, thundering);
+    java_packets::encode_sync_player_pos(wire, p.x, p.y, p.z, p.yaw, p.pitch, 1);
+    java_packets::encode_set_health(wire, p.health, p.hunger_state.food, p.hunger_state.saturation);
+    java_packets::encode_set_experience(wire, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
+    java_packets::encode_set_container_content_player(wire, c.state_id, pmgr.players[c.player_idx], c.cursor);
+    java_packets::encode_commands_basic(wire);
+    java_packets::encode_player_info_add(wire, pmgr.players[c.player_idx]);
+    send_conn(c, wire);
+
+    // Queue full viewDistance nearest-first and send the immediate spawn batch (3x3 = 9 chunks)
+    update_chunk_window(s, c, scx, scz);
+    pump_chunk_queue(c, w, 9);
+
+    // Introduce existing online players to the newcomer, and broadcast newcomer to others
+    var join_bcast: u8[>..] = [];
+    java_packets::encode_player_info_add(join_bcast, pmgr.players[c.player_idx]);
+    java_packets::encode_spawn_player_entity(join_bcast, pmgr.players[c.player_idx]);
+    java_packets::encode_player_metadata(join_bcast, pmgr.players[c.player_idx]);
+    broadcast_play_except(s, c.fd, join_bcast);
+
+    var existing_wire: u8[>..] = [];
+    for i in pmgr.players.len {
+        if i != c.player_idx && pmgr.players[i].online {
+            java_packets::encode_player_info_add(existing_wire, pmgr.players[i]);
+            java_packets::encode_spawn_player_entity(existing_wire, pmgr.players[i]);
+            java_packets::encode_player_metadata(existing_wire, pmgr.players[i]);
+        }
+    }
+    if existing_wire.len > 0 {
+        send_conn(c, existing_wire);
+    }
+
+    // Spawn all currently alive mobs and dropped items for the joining player
+    var ent_wire: u8[>..] = [];
+    for &m in mobs.mobs {
+        if m.alive {
+            java_packets::encode_spawn_mob(ent_wire, m);
+        }
+    }
+    for d in drop_store.items {
+        if d.alive {
+            java_packets::encode_spawn_item_entity(ent_wire, d.id as i32, d.x, d.y, d.z, d.stack);
+        }
+    }
+    if ent_wire.len > 0 {
+        send_conn(c, ent_wire);
+    }
+}
+
+fn handle_pre_play(
+    s:          Server&,
+    c:          JavaConn&,
+    pid:        i32,
+    payload:    const u8[:],
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+    mobs:       mob::Store&,
+) {
+    match c.state {
+        Handshake => {
+            if pid != 0x00 { return; }
+            let proto, n1, ok1 = codec::read_i32(payload, 0);
+            if !ok1 { return; }
+            let _, n2, ok2 = codec::read_string(payload, n1, 255);
+            if !ok2 { return; }
+            let _, ok3 = binary::read_u16be(payload, n1 + n2);
+            if !ok3 { return; }
+            let next_state, _, ok4 = codec::read_i32(payload, n1 + n2 + 2);
+            if !ok4 { return; }
+            c.protocol_version = proto;
+            if next_state == 1 {
+                c.state = ConnState.Status;
+            } else if next_state == 2 {
+                c.state = ConnState.Login;
+            }
+        },
+        Status => {
+            if pid == 0x00 {
+                var json_buf: u8[>..] = [];
+                build_slp_json(s, player::online_count(pmgr), json_buf);
+                var body: u8[>..] = [];
+                codec::write_string(body, json_buf);
+                var pkt: u8[>..] = [];
+                codec::frame_java_packet(pkt, 0x00, body);
+                send_conn(c, pkt);
+            } else if pid == 0x01 {
+                let ts, ok = binary::read_i64be(payload, 0);
+                if ok {
+                    var body: u8[>..] = [];
+                    binary::write_i64be(body, ts);
+                    var pkt: u8[>..] = [];
+                    codec::frame_java_packet(pkt, 0x01, body);
+                    send_conn(c, pkt);
+                }
+            }
+        },
+        Login => {
+            if pid == 0x00 {
+                let uname, _, ok = codec::read_string(payload, 0, 16);
+                if !ok { return; }
+                let _, ver_ok = version::resolve(version::Edition.Java, c.protocol_version);
+                if !ver_ok {
+                    var body: u8[>..] = [];
+                    codec::write_string(body, "{\"text\":\"Unsupported Java protocol version\"}");
+                    var pkt: u8[>..] = [];
+                    codec::frame_java_packet(pkt, 0x00, body);
+                    send_conn(c, pkt);
+                    net::close(c.fd);
+                    c.fd = -1;
+                    c.state = ConnState.Closed;
+                    return;
+                }
+                c.username.clear();
+                for i in uname.len {
+                    if i < 32 { c.username.push(uname[i]); }
+                }
+                let sx, sy, sz = world::find_safe_spawn(w);
+                let pidx = player::spawn_player(pmgr, uname, version::Edition.Java, sx + 0.5, sy, sz + 0.5, s.default_gamemode);
+                c.player_idx = pidx;
+                c.entity_id = pmgr.players[pidx].entity_id;
+
+                // Negotiate zlib packet compression (threshold = 256) before LoginSuccess
+                if s.enable_compression {
+                    var cpkt: u8[>..] = [];
+                    java_packets::encode_login_compression(cpkt, 256);
+                    send_conn(c, cpkt);
+                    c.compression_threshold = 256;
+                }
+
+                // Login Success / login_finished (0x02):
+                // UUID (16) + Username + Properties count (0) +
+                //   protocol >= 777 (26.3): 16-byte sessionId UUID
+                //   protocol <= 776 (26.1-26.2): 1-byte strictErrorHandling bool (false)
+                var body: u8[>..] = [];
+                for i in 16 { body.push(pmgr.players[pidx].uuid[i]); }
+                codec::write_string(body, uname);
+                codec::write_i32(body, 0);
+                if c.protocol_version >= 777 {
+                    for i in 16 { body.push(pmgr.players[pidx].uuid[i] ^ 0xA5); }
+                } else {
+                    body.push(0);
+                }
+                var pkt: u8[>..] = [];
+                codec::frame_java_packet(pkt, 0x02, body);
+                send_conn(c, pkt);
+            } else if pid == 0x03 {
+                // Login Acknowledged -> Configuration: KnownPacks + 32 Vanilla 26.3 Registries + Tags + Finish
+                c.state = ConnState.Configuration;
+                var cfg_wire: u8[>..] = [];
+                java_packets::encode_known_packs(cfg_wire);
+                java_registries::encode_all_registries(cfg_wire);
+                java_registries::encode_update_tags(cfg_wire);
+                java_packets::encode_finish_configuration(cfg_wire);
+                send_conn(c, cfg_wire);
+            }
+        },
+        Configuration => {
+            if pid == java_packets::SB_CFG_FINISH {
+                c.state = ConnState.Play;
+                send_initial_play(s, c, w, pmgr, mobs, drop_store);
+                var log_msg: u8[>..] = [];
+                format(log_msg, "Player ", c.username, " joined (Java protocol ", c.protocol_version, ")");
+                logging::info("java", log_msg);
+                var join_msg: u8[>..] = [];
+                format(join_msg, c.username, " joined the game");
+                broadcast_system_chat(s, join_msg);
+            } else if pid == java_packets::SB_CFG_KEEP_ALIVE {
+                let ka_id, _, ok = codec::read_i64(payload, 0);
+                if ok {
+                    var pong: u8[>..] = [];
+                    java_packets::encode_config_ping(pong, ka_id as i32);
+                    send_conn(c, pong);
+                }
+            } else if pid == java_packets::SB_CFG_CLIENT_INFO {
+                let _, n1, ok1 = codec::read_string(payload, 0, 32);
+                if ok1 && n1 < payload.len {
+                    let vd = payload[n1] as i32;
+                    if vd > 0 { c.client_view_dist = vd; }
+                }
+            }
+        },
+        _ => {},
+    }
+}
