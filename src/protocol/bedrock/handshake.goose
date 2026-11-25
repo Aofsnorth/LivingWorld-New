@@ -95,9 +95,10 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
     var sc_body: u8[>..] = [];
     sc_body.push(0); // CacheEnabled = false
     codec::write_zigzag32(sc_body, dim);
-    codec::write_zigzag32(sc_body, cx);
-    codec::write_zigzag32(sc_body, cy);
-    codec::write_zigzag32(sc_body, cz);
+    // Protocol 2193 SubChunkPos is 3x fixed little-endian int32 (12 bytes).
+    binary::write_i32le(sc_body, cx);
+    binary::write_i32le(sc_body, cy);
+    binary::write_i32le(sc_body, cz);
     codec::write_u32(sc_body, dxs.len as u32);
     for i in dxs.len {
         let abs_x = cx + dxs[i];

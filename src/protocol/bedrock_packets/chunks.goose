@@ -233,12 +233,11 @@ fn decode_subchunk_request_header(body: const u8[:], out_dx: i8[>..]&, out_dy: i
         out_dz.push(body[off + 2] as! i8);
         off += 3;
     }
-    let px, m1, o1 = codec::read_zigzag32(body, off);
-    if !o1 { return 0, 0, 0, 0, false; }
-    let py, m2, o2 = codec::read_zigzag32(body, off + m1);
-    if !o2 { return 0, 0, 0, 0, false; }
-    let pz, _, o3 = codec::read_zigzag32(body, off + m1 + m2);
-    if !o3 { return 0, 0, 0, 0, false; }
+    // Protocol 2193 SubChunkPos is 3x fixed little-endian int32 (12 bytes), not ZigZag32.
+    let px, o1 = binary::read_i32le(body, off);
+    let py, o2 = binary::read_i32le(body, off + 4);
+    let pz, o3 = binary::read_i32le(body, off + 8);
+    if !o1 || !o2 || !o3 { return 0, 0, 0, 0, false; }
     return dim, px, py, pz, true;
 }
 

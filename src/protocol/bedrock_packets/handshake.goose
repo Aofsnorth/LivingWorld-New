@@ -278,6 +278,7 @@ fn encode_update_abilities(out: u8[>..]&, unique_id: i64, gamemode: i32, is_op: 
 }
 
 // SetActorData (0x27) initializing AirSupply=300, AirSupplyMax=300, and Gravity/Collision/Breathing flags.
+// Protocol 2193 EntityMetadata entries encode: key(Varuint32) + type(Varuint32 cereal selector) + legacyType(u8) + value.
 fn encode_set_actor_data_local(out: u8[>..]&, runtime_id: u64, tick: u64) {
     var body: u8[>..] = [];
     codec::write_i64(body, runtime_id as! i64);
@@ -285,16 +286,19 @@ fn encode_set_actor_data_local(out: u8[>..]&, runtime_id: u64, tick: u64) {
     // Key 0: Flags (type 7 = Int64) -> HasGravity (48) | HasCollision (47) | Breathing (35)
     codec::write_u32(body, 0);
     codec::write_u32(body, 7);
+    body.push(7);
     let one:   i64 = 1;
     let flags: i64 = (one << 35) | (one << 47) | (one << 48);
     codec::write_zigzag64(body, flags);
     // Key 7: AirSupply (type 1 = Int16) = 300
     codec::write_u32(body, 7);
     codec::write_u32(body, 1);
+    body.push(1);
     binary::write_i16le(body, 300);
     // Key 42: AirSupplyMax (type 1 = Int16) = 300
     codec::write_u32(body, 42);
     codec::write_u32(body, 1);
+    body.push(1);
     binary::write_i16le(body, 300);
     // EntityProperties: 0 int, 0 float
     codec::write_u32(body, 0);
@@ -303,19 +307,30 @@ fn encode_set_actor_data_local(out: u8[>..]&, runtime_id: u64, tick: u64) {
     wrap_game_batch(out, PK_SET_ACTOR_DATA, body);
 }
 
+// Protocol 2193 ItemInstance no longer short-circuits on NetworkID == 0:
+// NetworkID(i16le) + Count(u16le) + Metadata(Varuint32) + HasStackNetID(bool) + BlockRuntimeID(Varuint32) + ExtraData(ByteSlice).
+fn write_empty_item_instance(body: u8[>..]&) {
+    binary::write_i16le(body, 0);
+    binary::write_u16le(body, 0);
+    codec::write_u32(body, 0);
+    body.push(0);
+    codec::write_u32(body, 0);
+    codec::write_u32(body, 0);
+}
+
 // InventoryContent (0x31) with empty slots (required for windows 0:36, 120:4, 119:1, 124:54).
 fn encode_inventory_content_empty(out: u8[>..]&, window_id: u32, slot_count: u32) {
     var body: u8[>..] = [];
     codec::write_u32(body, window_id);
     codec::write_u32(body, slot_count);
     for _ in slot_count {
-        codec::write_zigzag32(body, 0); // NetworkID = 0 (air)
+        write_empty_item_instance(body);
     }
     // FullContainerName: ContainerID(u8) + DynamicContainerID Optional(0)
     body.push(0);
     body.push(0);
-    // StorageItem: empty ItemInstance (NetworkID = 0)
-    codec::write_zigzag32(body, 0);
+    // StorageItem: empty ItemInstance
+    write_empty_item_instance(body);
     wrap_game_batch(out, PK_INVENTORY_CONTENT, body);
 }
 
