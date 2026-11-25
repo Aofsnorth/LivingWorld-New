@@ -12,9 +12,18 @@ import entity.player.uuid;
 fn spawn_player(mgr: Manager&, username: const u8[:], ed: version::Edition, x: f64, y: f64, z: f64, gamemode: i32) -> i64 {
     let eid = mgr.next_entity_id;
     mgr.next_entity_id++;
+    var uid = offline_uuid(username);
+    // Avoid UUID collision when the same username joins from both Java and Bedrock.
+    for existing in mgr.players {
+        if existing.online && existing.uuid == uid {
+            uid[14] = uid[14] ^ 0xED;
+            uid[15] = uid[15] ^ ((eid & 0xFF) as u8 ^ 0xBE);
+            break;
+        }
+    }
     var p = Player {
         entity_id: eid,
-        uuid:      offline_uuid(username),
+        uuid:      uid,
         edition:   ed,
         x:         x,
         y:         y,

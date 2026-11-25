@@ -138,6 +138,41 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     }
 }
 
+fn sync_player_vitals(s: Server&, p: player::Player&, tick: u64, send_meta: bool, send_attrs: bool) {
+    for i in s.peers.len {
+        if !s.peers[i].active || !s.peers[i].spawned { continue; }
+        if s.peers[i].entity_id == p.entity_id {
+            if send_meta {
+                var ad: u8[>..] = [];
+                bedrock_packets::encode_set_actor_data_state(
+                    ad,
+                    p.entity_id as! u64,
+                    p.air_supply,
+                    p.breathing,
+                    p.swimming,
+                    p.on_fire,
+                    tick,
+                );
+                send_reliable(s, i, ad);
+            }
+            if send_attrs {
+                var attrs: u8[>..] = [];
+                bedrock_packets::encode_update_attributes(
+                    attrs,
+                    p.entity_id as! u64,
+                    p.health,
+                    p.max_health,
+                    p.hunger_state.food,
+                    p.hunger_state.saturation,
+                    tick,
+                );
+                send_reliable(s, i, attrs);
+            }
+            return;
+        }
+    }
+}
+
 fn sync_player_inventory(s: Server&, entity_id: i32, p: player::Player&) {
     for i in s.peers.len {
         if !s.peers[i].active || !s.peers[i].spawned { continue; }

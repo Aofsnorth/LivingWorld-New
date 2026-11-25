@@ -453,11 +453,11 @@ fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, use
     codec::write_string(body, username);
     codec::write_string(body, ""); // XUID
     codec::write_string(body, ""); // PlatformChatID
-    binary::write_i32le(body, 7);  // BuildPlatform = Windows (7)
+    binary::write_i32le(body, -1); // BuildPlatform = DeviceUnknown (-1)
 
     // Skin (Protocol 2193 / gophertunnel v1.62.0 Skin.Marshal): 64x64 RGBA Steve skin
     var skin_id: u8[>..] = [];
-    format(skin_id, "lw_skin_", entity_id);
+    format(skin_id, "00000000-0000-4000-8000-", entity_id);
     codec::write_string(body, skin_id);
     codec::write_string(body, ""); // PlayFabID (inside Skin in Protocol 2193)
     codec::write_u32(body, blockconv::skin_resource_patch_len() as u32);
@@ -483,14 +483,13 @@ fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, use
     binary::write_u32le(body, 0); // CapeImageWidth
     binary::write_u32le(body, 0); // CapeImageHeight
     codec::write_u32(body, 0);    // CapeData len
-    codec::write_u32(body, blockconv::skin_geometry_len() as u32);
-    blockconv::append_skin_geometry(body);
-    codec::write_string(body, "1.12.0"); // GeometryDataEngineVersion
+    codec::write_string(body, "{}");     // SkinGeometry (built-in geometry.humanoid.custom)
+    codec::write_string(body, "1.26.50"); // GeometryDataEngineVersion
     codec::write_u32(body, 0);           // AnimationData len
     codec::write_string(body, "");       // CapeID
     codec::write_string(body, skin_id);  // FullID
     body.push(1);                        // ArmSize = ArmSizeWide (1)
-    binary::write_u32be(body, 0xFF000000); // SkinColour BEARGB
+    binary::write_u32be(body, 0);        // SkinColour BEARGB
     codec::write_u32(body, 0);           // PersonaPieces count
     codec::write_u32(body, 0);           // PieceTintColours count
     body.push(0);                        // PremiumSkin
@@ -547,7 +546,39 @@ fn encode_add_player(
     binary::write_f32le(body, yaw); // HeadYaw
     write_item_instance(body, 0, 0); // HeldItem = empty
     codec::write_zigzag32(body, gamemode);
-    codec::write_u32(body, 0); // EntityMetadata count = 0
+    codec::write_u32(body, 6); // EntityMetadata: Flags, Name, Scale, Width, Height, AlwaysShowNameTag
+    // Key 0: Flags (type 7 = Int64)
+    codec::write_u32(body, 0);
+    codec::write_u32(body, 7);
+    body.push(7);
+    let one:   i64 = 1;
+    let flags: i64 = (one << 35) | (one << 48) | (one << 49);
+    codec::write_zigzag64(body, flags);
+    // Key 4: Name (type 4 = String)
+    codec::write_u32(body, 4);
+    codec::write_u32(body, 4);
+    body.push(4);
+    codec::write_string(body, username);
+    // Key 38: Scale (type 3 = Float32) = 1.0
+    codec::write_u32(body, 38);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 1.0);
+    // Key 53: Width (type 3 = Float32) = 0.6
+    codec::write_u32(body, 53);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 0.6);
+    // Key 54: Height (type 3 = Float32) = 1.8
+    codec::write_u32(body, 54);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 1.8);
+    // Key 81: AlwaysShowNameTag (type 0 = Byte) = 1
+    codec::write_u32(body, 81);
+    codec::write_u32(body, 0);
+    body.push(0);
+    body.push(1);
     codec::write_u32(body, 0); // EntityProperties IntProperties count = 0
     codec::write_u32(body, 0); // EntityProperties FloatProperties count = 0
     // AbilityData: EntityUniqueID (i64le), PlayerPermissions (u8), CommandPermissions (u8), Layers (1)
@@ -563,6 +594,6 @@ fn encode_add_player(
     binary::write_f32le(body, 0.1);
     codec::write_u32(body, 0);     // EntityLinks count = 0
     codec::write_string(body, ""); // DeviceID
-    binary::write_i32le(body, 7);  // BuildPlatform = Windows
+    binary::write_i32le(body, -1); // BuildPlatform = DeviceUnknown (-1)
     wrap_game_batch(out, PK_ADD_PLAYER, body);
 }

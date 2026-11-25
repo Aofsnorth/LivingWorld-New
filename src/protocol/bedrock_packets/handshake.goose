@@ -277,25 +277,37 @@ fn encode_update_abilities(out: u8[>..]&, unique_id: i64, gamemode: i32, is_op: 
     wrap_game_batch(out, PK_UPDATE_ABILITIES, body);
 }
 
-// SetActorData (0x27) initializing Flags (Breathing=35, HasCollision=48, HasGravity=49),
-// AirSupply=300, Scale=1.0, AirSupplyMax=300, Width=0.6, Height=1.8 in ascending key order.
+// SetActorData (0x27) updating Flags (OnFire=0, Breathing=35, HasCollision=48, HasGravity=49, Swimming=56),
+// AirSupply, Scale=1.0, AirSupplyMax=300, Width=0.6, Height=1.8 in ascending key order.
 // Protocol 2193 EntityMetadata entries encode: key(Varuint32) + type(Varuint32 cereal selector) + legacyType(u8) + value.
-fn encode_set_actor_data_local(out: u8[>..]&, runtime_id: u64, tick: u64) {
+fn encode_set_actor_data_state(
+    out:        u8[>..]&,
+    runtime_id: u64,
+    air_supply: i16,
+    breathing:  bool,
+    swimming:   bool,
+    on_fire:    bool,
+    tick:       u64,
+) {
     var body: u8[>..] = [];
     codec::write_i64(body, runtime_id as! i64);
     codec::write_u32(body, 6); // 6 metadata entries (sorted by key)
-    // Key 0: Flags (type 7 = Int64) -> Breathing (35) | HasCollision (48) | HasGravity (49)
+    // Key 0: Flags (type 7 = Int64)
     codec::write_u32(body, 0);
     codec::write_u32(body, 7);
     body.push(7);
-    let one:   i64 = 1;
-    let flags: i64 = (one << 35) | (one << 48) | (one << 49);
+    let one: i64 = 1;
+    var flags: i64 = (one << 48) | (one << 49); // HasCollision | HasGravity
+    if breathing { flags = flags | (one << 35); }
+    if swimming { flags = flags | (one << 56); }
+    if on_fire { flags = flags | (one << 0); }
     codec::write_zigzag64(body, flags);
-    // Key 7: AirSupply (type 1 = Int16) = 300
+    // Key 7: AirSupply (type 1 = Int16)
+    let clamped_air: i16 = if air_supply < 0 { 0 } else if air_supply > 300 { 300 } else { air_supply };
     codec::write_u32(body, 7);
     codec::write_u32(body, 1);
     body.push(1);
-    binary::write_i16le(body, 300);
+    binary::write_i16le(body, clamped_air);
     // Key 38: Scale (type 3 = Float32) = 1.0
     codec::write_u32(body, 38);
     codec::write_u32(body, 3);
@@ -321,6 +333,10 @@ fn encode_set_actor_data_local(out: u8[>..]&, runtime_id: u64, tick: u64) {
     codec::write_u32(body, 0);
     codec::write_i64(body, tick as! i64);
     wrap_game_batch(out, PK_SET_ACTOR_DATA, body);
+}
+
+fn encode_set_actor_data_local(out: u8[>..]&, runtime_id: u64, tick: u64) {
+    encode_set_actor_data_state(out, runtime_id, 300, true, false, false, tick);
 }
 
 // Protocol 2193 ItemInstance no longer short-circuits on NetworkID == 0:

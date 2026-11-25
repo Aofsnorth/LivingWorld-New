@@ -114,19 +114,20 @@ fn sync_player_positions(
                         bedrock_packets::encode_add_player(bap, p.uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.gamemode);
                         bedrock_proto::broadcast_game_packet(bsrv, bap);
                         p.bedrock_spawned = true;
+                    } else {
+                        var bmv: u8[>..] = [];
+                        bedrock_packets::encode_move_player(
+                            bmv,
+                            p.entity_id as! u64,
+                            p.x as f32,
+                            (p.y + 1.62) as f32,
+                            p.z as f32,
+                            p.pitch,
+                            p.yaw,
+                            p.on_ground,
+                        );
+                        bedrock_proto::broadcast_game_packet(bsrv, bmv);
                     }
-                    var bmv: u8[>..] = [];
-                    bedrock_packets::encode_move_player(
-                        bmv,
-                        p.entity_id as! u64,
-                        p.x as f32,
-                        (p.y + 1.62) as f32,
-                        p.z as f32,
-                        p.pitch,
-                        p.yaw,
-                        p.on_ground,
-                    );
-                    bedrock_proto::broadcast_game_packet(bsrv, bmv);
                 } else if p.bedrock_spawned {
                     var brem: u8[>..] = [];
                     bedrock_packets::encode_remove_actor(brem, p.entity_id);

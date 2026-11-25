@@ -202,6 +202,18 @@ fn tick_once(
     randomticks::tick_world(w, w.rng_state, 1);
     crack::tick(g_cracks);
     player::tick_all(players, w.difficulty);
+    for &p in players.players {
+        if !p.online { continue; }
+        let env = player::tick_player_environment(p, w);
+        if env.meta_changed || env.damage > 0.0 {
+            match p.edition {
+                Bedrock => {
+                    bedrock_proto::sync_player_vitals(rt.bedrock_srv, p, w.age as! u64, env.meta_changed, env.damage > 0.0);
+                },
+                Java => {},
+            }
+        }
+    }
     mob::tick_all(mobs, w, players, w.rng_state);
     let _ = combat_sim::drain_mob_projectiles(mobs, g_projectiles);
     let _ = combat_sim::tick_projectiles_full(g_projectiles, w, players, mobs);
