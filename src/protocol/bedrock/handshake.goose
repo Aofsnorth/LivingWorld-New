@@ -1,0 +1,160 @@
+// Bedrock Edition Protocol 2193 handshake, login, resource pack, and chunk request handlers.
+namespace bedrock_proto;
+
+import std;
+import binary;
+import core.version;
+import core.logging;
+import core.auth;
+import world.world;
+import entity.player;
+import protocol.codec;
+import protocol.bedrock_packets;
+import protocol.bedrock.types;
+import protocol.bedrock.raknet;
+import protocol.bedrock.session;
+
+fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:]) {
+    let cli_proto, ok_p = binary::read_i32be(body, 0);
+    var log_buf: u8[>..] = [];
+    if ok_p {
+        format(log_buf, "RequestNetworkSettings (proto=", cli_proto, ") -> sending NetworkSettings (Flate, threshold=256)");
+    } else {
+        format(log_buf, "RequestNetworkSettings -> sending NetworkSettings (Flate, threshold=256)");
+    }
+    logging::info("bedrock", log_buf);
+    var ns: u8[>..] = [];
+    bedrock_packets::encode_network_settings(ns, 256, 0x0000); // Flate (0x00), threshold=256
+    send_reliable(s, peer_idx, ns);
+}
+
+fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {
+    var uname: u8[..32] = "BedrockPlayer";
+    var parsed_real = false;
+    if body.len > 8 {
+        let req_len, n1, ok1 = codec::read_i32(body, 4);
+        if ok1 && req_len > 8 && 4 + n1 + req_len <= body.len {
+            var bid = auth::BedrockIdentityData {};
+            var bcd = auth::BedrockClientData {};
+            var skin_rgba: u8[>..] = [];
+            if auth::parse_bedrock_login_payload(body[4 + n1..4 + n1 + req_len], bid, bcd, skin_rgba) && bid.display_name.len > 0 {
+                uname.clear();
+                for i in bid.display_name.len {
+                    if i < 32 { uname.push(bid.display_name[i]); }
+                }
+                parsed_real = true;
+            }
+        }
+    }
+    if !parsed_real && body.len > 6 {
+        let s_in, _, s_ok = codec::read_string(body, 4, 32);
+        if s_ok && s_in.len > 0 && s_in[0] >= ' ' && s_in[0] <= '~' {
+            uname.clear();
+            for i in s_in.len {
+                if i < 32 { uname.push(s_in[i]); }
+            }
+        }
+    }
+    let sx, sy, sz = world::find_safe_spawn(w);
+    let pidx = player::spawn_player(pmgr, uname, version::Edition.Bedrock, sx + 0.5, sy, sz + 0.5, s.default_gamemode);
+    s.peers[peer_idx].player_idx = pidx;
+    s.peers[peer_idx].logged_in = true;
+    var jlog: u8[>..] = [];
+    format(jlog, "Player ", uname, " joined (Bedrock from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, ")");
+    logging::info("bedrock", jlog);
+
+    var ps: u8[>..] = [];
+    bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_LOGIN_SUCCESS);
+    send_reliable(s, peer_idx, ps);
+
+    var rpi: u8[>..] = [];
+    bedrock_packets::encode_resource_packs_info(rpi);
+    send_reliable(s, peer_idx, rpi);
+}
+
+fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {
+    let status, ok_s = bedrock_packets::decode_resource_pack_client_response(body);
+    if !ok_s { return; }
+    if status == 2 {
+        logging::info("bedrock", "ResourcePackClientResponse downloadingfinished -> sending ResourcePackStack");
+        var stack: u8[>..] = [];
+        bedrock_packets::encode_resource_pack_stack(stack);
+        send_reliable(s, peer_idx, stack);
+    } else if status == 3 {
+        logging::info("bedrock", "ResourcePackClientResponse resourcepackstackfinished -> sending StartGame sequence");
+        send_start_game_sequence(s, peer_idx, w, pmgr);
+    }
+}
+
+fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&) {
+    var dxs: i8[>..] = [];
+    var dys: i8[>..] = [];
+    var dzs: i8[>..] = [];
+    let dim, cx, cy, cz, ok_sc = bedrock_packets::decode_subchunk_request_header(body, dxs, dys, dzs);
+    if !ok_sc || dxs.len == 0 { return; }
+    var sc_body: u8[>..] = [];
+    sc_body.push(0); // CacheEnabled = false
+    codec::write_zigzag32(sc_body, dim);
+    codec::write_zigzag32(sc_body, cx);
+    codec::write_zigzag32(sc_body, cy);
+    codec::write_zigzag32(sc_body, cz);
+    codec::write_u32(sc_body, dxs.len as u32);
+    for i in dxs.len {
+        let abs_x = cx + dxs[i];
+        let abs_y = cy + dys[i];
+        let abs_z = cz + dzs[i];
+        let sec_idx = abs_y + 4; // Overworld MIN_Y=-64 -> sec 0 = subchunk Y -4
+        if sec_idx < 0 || sec_idx >= 24 {
+            var empty_raw: u8[>..] = [];
+            bedrock_packets::encode_subchunk_entry_into(sc_body, dxs[i], dys[i], dzs[i], 2, empty_raw);
+        } else {
+            let cidx = world::ensure_chunk(w, abs_x, abs_z);
+            var raw_sc: u8[>..] = [];
+            bedrock_packets::encode_subchunk_v9(raw_sc, w.chunks[cidx], sec_idx);
+            bedrock_packets::encode_subchunk_entry_into(sc_body, dxs[i], dys[i], dzs[i], 1, raw_sc);
+        }
+    }
+    var sc_pkt: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(sc_pkt, bedrock_packets::PK_SUB_CHUNK, sc_body);
+    send_reliable(s, peer_idx, sc_pkt);
+}
+
+fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {
+    let req_r, _, ok_r = codec::read_zigzag32(body, 0);
+    let radius = if ok_r && req_r >= 2 && req_r <= s.view_dist { req_r } else if s.view_dist < 4 { s.view_dist } else { 4 };
+    s.peers[peer_idx].view_dist = radius;
+    var cru: u8[>..] = [];
+    bedrock_packets::encode_chunk_radius_updated(cru, radius);
+    send_reliable(s, peer_idx, cru);
+
+    let pidx = s.peers[peer_idx].player_idx;
+    if pidx >= 0 && pidx < pmgr.players.len {
+        let p = pmgr.players[pidx];
+        let scx = world::floor_div16(floor(p.x) as i32);
+        let scz = world::floor_div16(floor(p.z) as i32);
+        var pub: u8[>..] = [];
+        bedrock_packets::encode_network_chunk_publisher_update(pub, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32, ((radius + 4) * 16) as u32);
+        send_reliable(s, peer_idx, pub);
+
+        // Re-sync 3x3 spawn chunks + PlayerSpawn + SetLocalPlayerAsInitialized for real Bedrock clients
+        // that gate world loading on receiving ChunkRadiusUpdated first.
+        var dz: i32 = -1;
+        while dz <= 1 {
+            var dx: i32 = -1;
+            while dx <= 1 {
+                let cidx = world::ensure_chunk(w, scx + dx, scz + dz);
+                var lc: u8[>..] = [];
+                bedrock_packets::encode_level_chunk_subchunk_mode(lc, w.chunks[cidx]);
+                send_reliable(s, peer_idx, lc);
+                dx++;
+            }
+            dz++;
+        }
+        var ps: u8[>..] = [];
+        bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
+        send_reliable(s, peer_idx, ps);
+        var init_pkt: u8[>..] = [];
+        bedrock_packets::encode_set_local_player_init(init_pkt, p.entity_id as! u64);
+        send_reliable(s, peer_idx, init_pkt);
+    }
+}

@@ -44,7 +44,8 @@ const ID_UNCONNECTED_PONG:      u8 = 0x1C;
 
 const MAX_SPLIT_PARTS: i64 = 256;
 const SPLIT_PART_CAP:  i64 = 1500;
-const RETX_SLOTS:      i64 = 64;
+const RETX_SLOTS:      i64 = 256;
+const REASM_SLOTS:     i64 = 4;
 
 struct RetxEntry {
     valid: bool     = false,
@@ -54,7 +55,7 @@ struct RetxEntry {
 }
 
 struct PeerRetx {
-    entries: RetxEntry[64] = [RetxEntry {}; 64],
+    entries: RetxEntry[256] = [RetxEntry {}; 256],
 }
 
 struct SplitReassembly {
@@ -65,6 +66,11 @@ struct SplitReassembly {
     got_mask:  u64[4]     = [0; 4],
     part_lens: u16[256]   = [0; 256],
     part_bufs: u8[384000] = [0; 384000], // 256 * 1500
+}
+
+struct PeerReasm {
+    slots:      SplitReassembly[4] = [SplitReassembly {}; 4],
+    next_evict: i64                = 0,
 }
 
 struct BedrockPeer {
@@ -110,8 +116,14 @@ struct Server {
     pending_chats:    BedrockChatRelay[..16]  = [],
 }
 
-var g_reasm: SplitReassembly[32] = [SplitReassembly {}; 32];
-var g_retx:  PeerRetx[32]        = [PeerRetx {}; 32];
+var g_reasm: PeerReasm[32] = [PeerReasm {}; 32];
+var g_retx:  PeerRetx[32]  = [PeerRetx {}; 32];
+
+fn reset_peer_reasm(idx: i64) {
+    if idx < 0 || idx >= 32 { return; }
+    for si in REASM_SLOTS { g_reasm[idx].slots[si].active = false; }
+    g_reasm[idx].next_evict = 0;
+}
 
 fn start(s: Server&, cfg: config::Config) -> bool {
     s.port = cfg.bedrock.port;
@@ -136,8 +148,8 @@ fn start(s: Server&, cfg: config::Config) -> bool {
 fn stop(s: Server&) {
     s.peers.clear();
     for i in 32 {
-        g_reasm[i].active = false;
-        for j in 64 { g_retx[i].entries[j].valid = false; }
+        reset_peer_reasm(i);
+        for j in 256 { g_retx[i].entries[j].valid = false; }
     }
     if s.udp_fd >= 0 {
         net::close(s.udp_fd);
@@ -160,13 +172,13 @@ fn ensure_peer(s: Server&, host: const u8[:], port: i32) -> i64 {
     for i in n { peer.host.push(host[i]); }
     if free_idx >= 0 {
         s.peers[free_idx] = peer;
-        g_reasm[free_idx].active = false;
+        reset_peer_reasm(free_idx);
         return free_idx;
     }
     if s.peers.len < 32 {
         let idx = s.peers.len;
         s.peers.push(peer);
-        g_reasm[idx].active = false;
+        reset_peer_reasm(idx);
         return idx;
     }
     return -1;

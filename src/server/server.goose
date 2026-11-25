@@ -95,16 +95,9 @@ fn init_server(
     let _ = access::load_whitelist_file(g_whitelist, "config/whitelist.txt");
     anticheat::init_engine(g_ac, anticheat::default_config());
 
-    // 3. Pre-generate 3x3 spawn chunks around (0, 0) and snap spawn Y
-    var cz: i32 = -1;
-    while cz <= 1 {
-        var cx: i32 = -1;
-        while cx <= 1 {
-            let _ = world::ensure_chunk(w, cx, cz);
-            cx++;
-        }
-        cz++;
-    }
+    // 3. Pre-generate spawn chunk (0, 0) for fast listener startup and snap spawn Y
+    //    (surrounding chunks generate lazily as players join and move)
+    let _ = world::ensure_chunk(w, 0, 0);
     rt.cfg.world.spawn_y = world::surface_y(w, rt.cfg.world.spawn_x as i32, rt.cfg.world.spawn_z as i32) + 1.0;
 
     var msg: u8[>..] = [];

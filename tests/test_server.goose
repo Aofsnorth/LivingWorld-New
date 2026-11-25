@@ -108,7 +108,7 @@ fn test_server_lifecycle_and_commands() {
     var java_srv = java_proto::Server {};
 
     server::init_server(rt, cfg, w, perms);
-    assert(w.chunks.len == 9);
+    assert(w.chunks.len == 1);
 
     let _ = player::spawn_player(players, "Alex", version::Edition.Bedrock, 0.0, 64.0, 0.0, 0);
     let r_ver = server::exec_command("console", true, "/lwversion", w, players, perms);
