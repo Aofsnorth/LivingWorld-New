@@ -242,9 +242,13 @@ fn test_java_tcp_slp_and_login() {
     assert(lresp.len > 16);
     assert(player::online_count(pmgr) == 1);
 
-    // Send Login Acknowledged (0x03) -> receive KnownPacks + 32 Registries + UpdateTags + FinishConfig
-    var ack_wire: u8[>..] = [];
-    codec::frame_java_packet(ack_wire, 0x03, empty);
+    // Send Login Acknowledged (0x03) using compressed framing (data_len=0 for <256B packets)
+    var ack_wire:  u8[>..] = [];
+    var ack_inner: u8[>..] = [];
+    codec::write_i32(ack_inner, 0); // uncompressed (below threshold 256)
+    codec::write_i32(ack_inner, 0x03);
+    codec::write_i32(ack_wire, ack_inner.len as i32);
+    ack_wire.append(ack_inner);
     assert(net::tcp_send(pcli, ack_wire) == ack_wire.len);
 
     var cfg_resp: u8[>..] = [];
@@ -252,14 +256,18 @@ fn test_java_tcp_slp_and_login() {
     while tries < 80 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let got = net::tcp_recv(pcli, cfg_resp, 4096);
-        if got <= 0 && cfg_resp.len > 15000 { break; }
+        if got <= 0 && cfg_resp.len > 3000 { break; }
         tries++;
     }
-    assert(cfg_resp.len > 15000 && java_registries::REGISTRY_COUNT == 32);
+    assert(cfg_resp.len > 3000 && java_registries::REGISTRY_COUNT == 32);
 
     // Send FinishConfiguration (0x03) -> enter Play and receive Login Play + 3x3 Chunks
-    var fin_wire: u8[>..] = [];
-    codec::frame_java_packet(fin_wire, java_packets::SB_CFG_FINISH, empty);
+    var fin_wire:  u8[>..] = [];
+    var fin_inner: u8[>..] = [];
+    codec::write_i32(fin_inner, 0);
+    codec::write_i32(fin_inner, java_packets::SB_CFG_FINISH);
+    codec::write_i32(fin_wire, fin_inner.len as i32);
+    fin_wire.append(fin_inner);
     assert(net::tcp_send(pcli, fin_wire) == fin_wire.len);
 
     var play_resp: u8[>..] = [];
@@ -272,14 +280,17 @@ fn test_java_tcp_slp_and_login() {
     }
     assert(play_resp.len > 500);
 
-    // Send MovePlayerPos in Play and verify server updates player coordinates
-    var mv_body: u8[>..] = [];
-    binary::write_f64be(mv_body, 14.5);
-    binary::write_f64be(mv_body, 4.0);
-    binary::write_f64be(mv_body, -7.25);
-    mv_body.push(1);
+    // Send MovePlayerPos in Play (compressed framing, data_len=0) and verify server updates player coordinates
+    var mv_inner: u8[>..] = [];
+    codec::write_i32(mv_inner, 0);
+    codec::write_i32(mv_inner, java_packets::SB_PLAY_MOVE_POS);
+    binary::write_f64be(mv_inner, 14.5);
+    binary::write_f64be(mv_inner, 4.0);
+    binary::write_f64be(mv_inner, -7.25);
+    mv_inner.push(1);
     var mv_wire: u8[>..] = [];
-    codec::frame_java_packet(mv_wire, java_packets::SB_PLAY_MOVE_POS, mv_body);
+    codec::write_i32(mv_wire, mv_inner.len as i32);
+    mv_wire.append(mv_inner);
     assert(net::tcp_send(pcli, mv_wire) == mv_wire.len);
     for _ in 20 { java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers); }
     assert(pmgr.players[0].x == 14.5 && pmgr.players[0].z == -7.25);
