@@ -1,7 +1,10 @@
-// Edition-agnostic World Manager: 20 Hz tick engine, chunk cache, scheduled gravity ticks, and persistence.
+// Edition-agnostic World Manager: O(1) dictionary-indexed multi-dimension chunk store,
+// unified block-change & dirty-light queues, min-heap ScheduledTickSystem, 3x3 cross-chunk
+// lighting, chunk eviction, safe spawn caching, and LWR2 region persistence.
 namespace world;
 
 import std;
+import dictionary;
 import core.config;
 import gameplay.blocks;
 import world.chunk;
@@ -10,12 +13,37 @@ import world.light;
 import world.weather;
 import world.persistence;
 
+const DIM_OVERWORLD: i32 = 0;
+const DIM_NETHER:    i32 = -1;
+const DIM_END:       i32 = 1;
+
+const TICK_KIND_GRAVITY:  u8 = 1;
+const TICK_KIND_REDSTONE: u8 = 2;
+const TICK_KIND_FLUID:    u8 = 3;
+
 struct ScheduledTick {
-    x:        i32,
-    y:        i32,
-    z:        i32,
-    due_tick: i64,
-    active:   bool = true,
+    dim:      i32 = 0,
+    x:        i32 = 0,
+    y:        i32 = 0,
+    z:        i32 = 0,
+    due_tick: i64 = 0,
+    kind:     u8  = TICK_KIND_GRAVITY,
+    priority: i8  = 0,
+}
+
+struct BlockChange {
+    dim:       i32 = 0,
+    x:         i32 = 0,
+    y:         i32 = 0,
+    z:         i32 = 0,
+    old_state: u16 = 0,
+    new_state: u16 = 0,
+}
+
+struct DirtyChunk {
+    dim: i32 = 0,
+    cx:  i32 = 0,
+    cz:  i32 = 0,
 }
 
 root struct World {
@@ -26,12 +54,29 @@ root struct World {
     day_night_cycle: bool                  = true,
     always_day:      bool                  = false,
     difficulty:      i32                   = 2, // 0=peaceful, 1=easy, 2=normal, 3=hard
+    spawn_mode:      u8[..16]              = "java",
     persistence_on:  bool                  = false,
     save_dir:        u8[..64]              = "worlds",
     weather_state:   weather::WeatherState = weather::WeatherState {},
+    weather_changed: bool                  = false,
     rng_state:       rng                   = rng { 1337 },
     chunks:          chunk::Chunk[>..]     = [],
-    scheduled:       ScheduledTick[>..<]   = [],
+    chunk_index:     dictionary<i64, i64>  = dictionary<i64, i64> {},
+    scheduled:       ScheduledTick[>..<]   = [], // binary min-heap by due_tick
+    block_changes:   BlockChange[>..<]     = [],
+    dirty_light:     DirtyChunk[>..<]      = [],
+    relit_chunks:    DirtyChunk[>..<]      = [],
+    spawn_computed:  bool                  = false,
+    spawn_x:         i32                   = 0,
+    spawn_y:         f64                   = 64.0,
+    spawn_z:         i32                   = 0,
+}
+
+fn pack_chunk_key(dim: i32, cx: i32, cz: i32) -> i64 {
+    let d = ((dim + 2) as u64) & 0xF;
+    let ux = (cx as! u64) & 0x3FFFFFFF;
+    let uz = (cz as! u64) & 0x3FFFFFFF;
+    return ((d << 60) | (ux << 30) | uz) as! i64;
 }
 
 fn difficulty_from_name(name: const u8[:]) -> i32 {
@@ -53,64 +98,245 @@ fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
     for i in cfg.directory.len {
         if i < 64 { w.save_dir.push(cfg.directory[i]); }
     }
+    w.spawn_mode.clear();
+    for i in cfg.spawn_mode.len {
+        if i < 16 { w.spawn_mode.push(cfg.spawn_mode[i]); }
+    }
     w.weather_state.cycle_enabled = cfg.weather_cycle;
     w.weather_state.durations = cfg.weather_durations;
     w.rng_state = rng { w.seed as! u64 };
+    w.spawn_computed = false;
+    w.weather_changed = false;
 }
 
 fn floor_div16(v: i32) -> i32 {
     return if v >= 0 { v / 16 } else { (v - 15) / 16 };
 }
 
-fn find_chunk(w: World&, cx: i32, cz: i32) -> i64 {
-    for i in w.chunks.len {
-        if w.chunks[i].cx == cx && w.chunks[i].cz == cz {
-            return i;
+fn find_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
+    let key = pack_chunk_key(dim, cx, cz);
+    let slot = dict_probe(w.chunk_index, key);
+    if slot >= 0 {
+        let idx = w.chunk_index.slots[slot].val;
+        if idx >= 0 && idx < w.chunks.len && w.chunks[idx].dim == dim && w.chunks[idx].cx == cx && w.chunks[idx].cz == cz {
+            return idx;
         }
     }
     return -1;
 }
 
-fn ensure_chunk(w: World&, cx: i32, cz: i32) -> i64 {
-    let existing = find_chunk(w, cx, cz);
+fn find_chunk(w: World&, cx: i32, cz: i32) -> i64 {
+    return find_chunk_dim(w, DIM_OVERWORLD, cx, cz);
+}
+
+fn is_chunk_loaded(w: World&, cx: i32, cz: i32) -> bool {
+    return find_chunk(w, cx, cz) >= 0;
+}
+
+fn queue_dirty_light(w: World&, dim: i32, cx: i32, cz: i32) {
+    for d in w.dirty_light {
+        if d.dim == dim && d.cx == cx && d.cz == cz { return; }
+    }
+    w.dirty_light.push(DirtyChunk { dim: dim, cx: cx, cz: cz });
+}
+
+fn relight_chunk_3x3(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
+    var grid: i64[9] = [-1; 9];
+    var dx:   i32    = -1;
+    while dx <= 1 {
+        var dz: i32 = -1;
+        while dz <= 1 {
+            grid[(dx + 1) * 3 + (dz + 1)] = find_chunk_dim(w, dim, cx + dx, cz + dz);
+            dz++;
+        }
+        dx++;
+    }
+    if grid[4] < 0 { return false; }
+    let has_sky = dim == DIM_OVERWORLD;
+    return light::recompute_3x3(w.chunks, grid, has_sky);
+}
+
+fn process_dirty_light(w: World&, max_chunks: i32) -> i32 {
+    var processed: i32 = 0;
+    while w.dirty_light.len > 0 && processed < max_chunks {
+        let item = w.dirty_light.pop();
+        if relight_chunk_3x3(w, item.dim, item.cx, item.cz) {
+            w.relit_chunks.push(item);
+        }
+        processed++;
+    }
+    return processed;
+}
+
+fn drain_relit_chunks(w: World&, out: DirtyChunk[>..]&) {
+    for r in w.relit_chunks { out.push(r); }
+    w.relit_chunks.clear();
+}
+
+fn drain_block_changes(w: World&, out: BlockChange[>..]&) {
+    for bc in w.block_changes { out.push(bc); }
+    w.block_changes.clear();
+}
+
+fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
+    let existing = find_chunk_dim(w, dim, cx, cz);
     if existing >= 0 { return existing; }
 
     let idx = w.chunks.len;
-    w.chunks.push(chunk::Chunk { cx: cx, cz: cz });
-    if w.persistence_on && persistence::load_chunk_file(w.save_dir, cx, cz, w.chunks[idx]) {
-        light::recompute_all(w.chunks[idx]);
+    w.chunks.push(chunk::Chunk { dim: dim, cx: cx, cz: cz });
+    let _ = insert(w.chunk_index, pack_chunk_key(dim, cx, cz), idx);
+
+    var dim_dir: u8[>..] = [];
+    if dim == DIM_OVERWORLD {
+        dim_dir.append(w.save_dir);
+    } else if dim == DIM_NETHER {
+        format(dim_dir, w.save_dir, "/nether");
+    } else {
+        format(dim_dir, w.save_dir, "/end");
+    }
+
+    if w.persistence_on && persistence::load_chunk_file(dim_dir, cx, cz, w.chunks[idx]) {
+        w.chunks[idx].dim = dim;
+        let _ = relight_chunk_3x3(w, dim, cx, cz);
         return idx;
     }
-    if w.is_superflat {
+
+    if w.is_superflat && dim == DIM_OVERWORLD {
         terrain::generate_superflat(w.chunks[idx], cx, cz);
     } else {
         terrain::generate_overworld(w.chunks[idx], w.seed, cx, cz);
     }
-    light::recompute_all(w.chunks[idx]);
+    w.chunks[idx].dim = dim;
+    let _ = relight_chunk_3x3(w, dim, cx, cz);
     return idx;
 }
 
-fn get_block(w: World&, x: i32, y: i32, z: i32) -> u16 {
+fn ensure_chunk(w: World&, cx: i32, cz: i32) -> i64 {
+    return ensure_chunk_dim(w, DIM_OVERWORLD, cx, cz);
+}
+
+fn get_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u16 {
     if y < chunk::MIN_Y || y > chunk::MAX_Y { return blocks::AIR; }
     let cx = floor_div16(x);
     let cz = floor_div16(z);
-    let idx = ensure_chunk(w, cx, cz);
+    let idx = ensure_chunk_dim(w, dim, cx, cz);
     let lx = x - cx * 16;
     let lz = z - cz * 16;
     return chunk::get_block(w.chunks[idx], lx, y, lz);
 }
 
-fn set_block(w: World&, x: i32, y: i32, z: i32, state: u16) {
+fn get_block(w: World&, x: i32, y: i32, z: i32) -> u16 {
+    return get_block_dim(w, DIM_OVERWORLD, x, y, z);
+}
+
+// Non-loading block read: returns (state, loaded). Used by randomticks/mobspawn so they never trigger chunkgen.
+fn get_block_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u16, bool {
+    if y < chunk::MIN_Y || y > chunk::MAX_Y { return blocks::AIR, false; }
+    let cx = floor_div16(x);
+    let cz = floor_div16(z);
+    let idx = find_chunk(w, cx, cz);
+    if idx < 0 { return blocks::AIR, false; }
+    return chunk::get_block(w.chunks[idx], x - cx * 16, y, z - cz * 16), true;
+}
+
+fn get_sky_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
+    if y < chunk::MIN_Y || y > chunk::MAX_Y { return 15; }
+    let cx = floor_div16(x);
+    let cz = floor_div16(z);
+    let idx = find_chunk(w, cx, cz);
+    if idx < 0 { return 15; }
+    return w.chunks[idx].sky_light[chunk::block_index(x - cx * 16, y, z - cz * 16)];
+}
+
+fn get_block_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
+    if y < chunk::MIN_Y || y > chunk::MAX_Y { return 0; }
+    let cx = floor_div16(x);
+    let cz = floor_div16(z);
+    let idx = find_chunk(w, cx, cz);
+    if idx < 0 { return 0; }
+    return w.chunks[idx].block_light[chunk::block_index(x - cx * 16, y, z - cz * 16)];
+}
+
+// Min-heap ScheduledTickSystem helpers
+fn sched_less(a: ScheduledTick, b: ScheduledTick) -> bool {
+    if a.due_tick != b.due_tick { return a.due_tick < b.due_tick; }
+    return a.priority < b.priority;
+}
+
+fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, kind: u8, priority: i8) {
+    let due = w.age + (if delay_ticks > 0 { delay_ticks } else { 1 });
+    // Deduplicate identical (dim, x, y, z, kind)
+    for &st in w.scheduled {
+        if st.dim == dim && st.x == x && st.y == y && st.z == z && st.kind == kind {
+            if due < st.due_tick { st.due_tick = due; }
+            return;
+        }
+    }
+    w.scheduled.push(ScheduledTick { dim: dim, x: x, y: y, z: z, due_tick: due, kind: kind, priority: priority });
+    var i = w.scheduled.len - 1;
+    while i > 0 {
+        let p = (i - 1) / 2;
+        if sched_less(w.scheduled[i], w.scheduled[p]) {
+            let tmp = w.scheduled[i];
+            w.scheduled[i] = w.scheduled[p];
+            w.scheduled[p] = tmp;
+            i = p;
+        } else {
+            break;
+        }
+    }
+}
+
+fn pop_scheduled_tick(w: World&) -> ScheduledTick, bool {
+    if w.scheduled.len == 0 { return ScheduledTick {}, false; }
+    let top = w.scheduled[0];
+    let last = w.scheduled.pop();
+    if w.scheduled.len > 0 {
+        w.scheduled[0] = last;
+        var i: i64 = 0;
+        while true {
+            let l = i * 2 + 1;
+            let r = i * 2 + 2;
+            var smallest = i;
+            if l < w.scheduled.len && sched_less(w.scheduled[l], w.scheduled[smallest]) { smallest = l; }
+            if r < w.scheduled.len && sched_less(w.scheduled[r], w.scheduled[smallest]) { smallest = r; }
+            if smallest == i { break; }
+            let tmp = w.scheduled[i];
+            w.scheduled[i] = w.scheduled[smallest];
+            w.scheduled[smallest] = tmp;
+            i = smallest;
+        }
+    }
+    return top, true;
+}
+
+fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
     if y < chunk::MIN_Y || y > chunk::MAX_Y { return; }
     let cx = floor_div16(x);
     let cz = floor_div16(z);
-    let idx = ensure_chunk(w, cx, cz);
+    let idx = ensure_chunk_dim(w, dim, cx, cz);
     let lx = x - cx * 16;
     let lz = z - cz * 16;
+    let old_state = chunk::get_block(w.chunks[idx], lx, y, lz);
+    if old_state == state { return; }
+
     chunk::set_block(w.chunks[idx], lx, y, lz, state);
+    w.block_changes.push(BlockChange { dim: dim, x: x, y: y, z: z, old_state: old_state, new_state: state });
+
+    // Queue lighting update for this chunk and any adjacent chunk if on border
+    queue_dirty_light(w, dim, cx, cz);
+    if lx == 0 { queue_dirty_light(w, dim, cx - 1, cz); }
+    if lx == 15 { queue_dirty_light(w, dim, cx + 1, cz); }
+    if lz == 0 { queue_dirty_light(w, dim, cx, cz - 1); }
+    if lz == 15 { queue_dirty_light(w, dim, cx, cz + 1); }
+
     if blocks::has_gravity(state) {
-        w.scheduled.push(ScheduledTick { x: x, y: y, z: z, due_tick: w.age + 2 });
+        schedule_tick(w, dim, x, y, z, 2, TICK_KIND_GRAVITY, 0);
     }
+}
+
+fn set_block(w: World&, x: i32, y: i32, z: i32, state: u16) {
+    set_block_dim(w, DIM_OVERWORLD, x, y, z, state);
 }
 
 fn surface_y(w: World&, x: i32, z: i32) -> i32 {
@@ -120,13 +346,26 @@ fn surface_y(w: World&, x: i32, z: i32) -> i32 {
     return chunk::surface_y(w.chunks[idx], x - cx * 16, z - cz * 16);
 }
 
-// Find a dry, solid spawn column (preferring grass land above sea level).
+fn is_valid_spawn_surface(top: u16) -> bool {
+    if blocks::is_air_like(top) || blocks::is_fluid(top) { return false; }
+    if top == blocks::ICE || top == blocks::CACTUS || top == blocks::LAVA || top == blocks::WATER { return false; }
+    return blocks::is_solid(top);
+}
+
+// Compute safe dry spawn once and cache it. Accepts any valid non-water/non-ice solid surface > SEA_LEVEL.
 fn find_safe_spawn(w: World&) -> i32, f64, i32 {
+    if w.spawn_computed {
+        return w.spawn_x, w.spawn_y, w.spawn_z;
+    }
     if w.is_superflat {
-        return 0, surface_y(w, 0, 0) + 1.0, 0;
+        w.spawn_x = 0;
+        w.spawn_y = terrain::SUPERFLAT_SPAWN_Y;
+        w.spawn_z = 0;
+        w.spawn_computed = true;
+        return w.spawn_x, w.spawn_y, w.spawn_z;
     }
     var r: i32 = 0;
-    while r <= 128 {
+    while r <= 256 {
         var dz = -r;
         while dz <= r {
             var dx = -r;
@@ -134,18 +373,30 @@ fn find_safe_spawn(w: World&) -> i32, f64, i32 {
                 if abs_i32(dx) == r || abs_i32(dz) == r {
                     let sy = surface_y(w, dx, dz);
                     let top = get_block(w, dx, sy, dz);
-                    if sy > terrain::SEA_LEVEL + 1 && (top == blocks::GRASS_BLOCK || top == blocks::SHORT_GRASS || top == blocks::SNOW_BLOCK) {
-                        let stand_y = if top == blocks::SHORT_GRASS { sy as f64 } else { sy + 1.0 };
-                        return dx, stand_y, dz;
+                    if sy > terrain::SEA_LEVEL && is_valid_spawn_surface(top) {
+                        let feet = get_block(w, dx, sy + 1, dz);
+                        let head = get_block(w, dx, sy + 2, dz);
+                        if !blocks::is_solid(feet) && !blocks::is_solid(head) {
+                            w.spawn_x = dx;
+                            w.spawn_y = sy + 1;
+                            w.spawn_z = dz;
+                            w.spawn_computed = true;
+                            return w.spawn_x, w.spawn_y, w.spawn_z;
+                        }
                     }
                 }
-                dx += 16;
+                dx += 8;
             }
-            dz += 16;
+            dz += 8;
         }
-        r += 16;
+        r += 8;
     }
-    return 0, surface_y(w, 0, 0) + 1.0, 0;
+    let sy0 = surface_y(w, 0, 0);
+    w.spawn_x = 0;
+    w.spawn_y = sy0 + 1;
+    w.spawn_z = 0;
+    w.spawn_computed = true;
+    return w.spawn_x, w.spawn_y, w.spawn_z;
 }
 
 fn abs_i32(v: i32) -> i32 {
@@ -159,21 +410,28 @@ fn tick(w: World&) {
     } else if w.always_day {
         w.daytime = 6000;
     }
-    weather::tick(w.weather_state, w.rng_state);
+    w.weather_changed = weather::tick(w.weather_state, w.rng_state);
 
-    // Process due gravity scheduled ticks
-    for &st in w.scheduled {
-        if !st.active || st.due_tick > w.age { continue; }
-        st.active = false;
-        let cur = get_block(w, st.x, st.y, st.z);
-        if blocks::has_gravity(cur) && st.y > chunk::MIN_Y {
-            let below = get_block(w, st.x, st.y - 1, st.z);
-            if below == blocks::AIR || blocks::is_liquid(below) {
-                set_block(w, st.x, st.y, st.z, blocks::AIR);
-                set_block(w, st.x, st.y - 1, st.z, cur);
+    // Process due scheduled ticks from min-heap
+    var budget: i32 = 128;
+    while w.scheduled.len > 0 && w.scheduled[0].due_tick <= w.age && budget > 0 {
+        let st, ok = pop_scheduled_tick(w);
+        if !ok { break; }
+        budget--;
+        if st.kind == TICK_KIND_GRAVITY {
+            let cur = get_block_dim(w, st.dim, st.x, st.y, st.z);
+            if blocks::has_gravity(cur) && st.y > chunk::MIN_Y {
+                let below = get_block_dim(w, st.dim, st.x, st.y - 1, st.z);
+                if blocks::is_air_like(below) || blocks::is_fluid(below) {
+                    set_block_dim(w, st.dim, st.x, st.y, st.z, blocks::AIR);
+                    set_block_dim(w, st.dim, st.x, st.y - 1, st.z, cur);
+                }
             }
         }
     }
+
+    // Relight up to 4 dirty chunks per tick
+    let _ = process_dirty_light(w, 4);
 }
 
 fn save_dirty_chunks(w: World&) -> i64 {
@@ -181,10 +439,46 @@ fn save_dirty_chunks(w: World&) -> i64 {
     var saved: i64 = 0;
     for &c in w.chunks {
         if c.dirty {
-            if persistence::save_chunk_file(w.save_dir, c) {
+            var dim_dir: u8[>..] = [];
+            if c.dim == DIM_OVERWORLD {
+                dim_dir.append(w.save_dir);
+            } else if c.dim == DIM_NETHER {
+                format(dim_dir, w.save_dir, "/nether");
+            } else {
+                format(dim_dir, w.save_dir, "/end");
+            }
+            if persistence::save_chunk_file(dim_dir, c) {
                 saved++;
             }
         }
     }
     return saved;
+}
+
+// Saves & evicts chunks farther than `max_dist` from (center_cx, center_cz).
+fn evict_far_chunks(w: World&, center_cx: i32, center_cz: i32, max_dist: i32) -> i64 {
+    var evicted: i64 = 0;
+    var i:       i64 = 0;
+    while i < w.chunks.len {
+        let dx = abs_i32(w.chunks[i].cx - center_cx);
+        let dz = abs_i32(w.chunks[i].cz - center_cz);
+        if dx > max_dist || dz > max_dist {
+            if w.persistence_on && w.chunks[i].dirty {
+                let _ = persistence::save_chunk_file(w.save_dir, w.chunks[i]);
+            }
+            let key = pack_chunk_key(w.chunks[i].dim, w.chunks[i].cx, w.chunks[i].cz);
+            let _ = remove(w.chunk_index, key);
+            let last_idx = w.chunks.len - 1;
+            if i != last_idx {
+                w.chunks[i] = w.chunks[last_idx];
+                let moved_key = pack_chunk_key(w.chunks[i].dim, w.chunks[i].cx, w.chunks[i].cz);
+                let _ = insert(w.chunk_index, moved_key, i);
+            }
+            let _ = w.chunks.pop();
+            evicted++;
+        } else {
+            i++;
+        }
+    }
+    return evicted;
 }

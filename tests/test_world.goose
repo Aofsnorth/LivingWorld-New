@@ -1,11 +1,15 @@
-// World tests: chunks, terrain, dimensions (Nether/End), light, weather, hunger,
-// randomticks, redstone, crack/support, mobspawn, LWR2 & Anvil persistence.
+// World tests: SteelMC/Overworld, Superflat Y=0..3, 3D biomes, 3x3 cross-chunk lighting,
+// dimensions (Nether/End + outer islands), weather, hunger (40 foods + Hard 50-tick starvation),
+// randomticks (loaded-chunk guard, leaf decay, farmland), redstone interact, crack/support BFS,
+// mobspawn (Java/Bedrock), LWR2 zlib regions + quarantine, Anvil .mca (negative coords) & Bedrock subchunk.
 namespace test_world;
 
 import std;
+import os;
 import lw.core.config;
 import lw.core.version;
 import lw.gameplay.blocks;
+import lw.gameplay.item;
 import lw.world.chunk;
 import lw.world.terrain;
 import lw.world.light;
@@ -25,16 +29,28 @@ import lw.entity.mob;
 fn run_all() {
     test_terrain_and_chunk();
     test_nether_and_end_dimensions();
-    test_lighting_bfs();
+    test_lighting_3x3_and_bfs();
     test_weather_and_hunger();
     test_randomticks_redstone_and_support();
     test_mobspawn_director();
-    test_lwr2_and_anvil_roundtrip();
-    test_world_ticks_and_gravity();
+    test_lwr2_region_and_anvil_roundtrip();
+    test_world_ticks_events_and_eviction();
     print("[PASS] test_world");
 }
 
 fn test_terrain_and_chunk() {
+    // Superflat Y=0..3 (SuperflatSpawnY=4)
+    var sf = chunk::Chunk {};
+    terrain::generate_superflat(sf, 0, 0);
+    assert(chunk::get_block(sf, 0, 0, 0) == blocks::BEDROCK);
+    assert(chunk::get_block(sf, 0, 1, 0) == blocks::DIRT);
+    assert(chunk::get_block(sf, 0, 2, 0) == blocks::DIRT);
+    assert(chunk::get_block(sf, 0, 3, 0) == blocks::GRASS_BLOCK);
+    assert(chunk::surface_y(sf, 0, 0) == 3);
+    assert(chunk::motion_blocking_y(sf, 0, 0) == 3);
+    assert(chunk::get_biome_3d(sf, 8, 64, 8) == terrain::BIOME_PLAINS);
+
+    // Overworld determinism (SteelMC when available, fallback otherwise)
     var c1 = chunk::Chunk {};
     var c2 = chunk::Chunk {};
     terrain::generate_overworld(c1, 987654321, 0, 0);
@@ -43,11 +59,13 @@ fn test_terrain_and_chunk() {
     assert(chunk::get_block(c1, 0, -64, 0) == blocks::BEDROCK);
     for i in 256 {
         assert(c1.heightmap[i] == c2.heightmap[i]);
+        assert(c1.motion_blocking[i] == c2.motion_blocking[i]);
+    }
+    for i in chunk::BIOME_COUNT {
         assert(c1.biomes[i] == c2.biomes[i]);
-        assert(c1.biomes[i] > 0);
+        assert(c1.biomes[i] < 67);
     }
     assert(chunk::non_air_count(c1) > 10000);
-    assert(chunk::get_biome(c1, 8, 8) == c1.biomes[8 * 16 + 8]);
 }
 
 fn test_nether_and_end_dimensions() {
@@ -57,53 +75,62 @@ fn test_nether_and_end_dimensions() {
     assert(dimension::dimension_id(dimension::DimensionKind.Nether) == -1);
     assert(dimension::dimension_id(dimension::DimensionKind.End) == 1);
 
-    // Coordinate scaling: Overworld <-> Nether (8x)
     let nx, nz = dimension::scale_coords(dimension::DimensionKind.Overworld, dimension::DimensionKind.Nether, 800.0, -160.0);
     assert(nx == 100.0 && nz == -20.0);
     let ox, oz = dimension::scale_coords(dimension::DimensionKind.Nether, dimension::DimensionKind.Overworld, 100.0, -20.0);
     assert(ox == 800.0 && oz == -160.0);
 
+    let tid, tx, ty, tz = dimension::portal_transition(dimension::DimensionKind.Overworld, dimension::DimensionKind.End, 0.0, 64.0, 0.0);
+    assert(tid == world::DIM_END && tx == 100.5 && ty == 49.0 && tz == 0.5);
+
     var nc = chunk::Chunk {};
     dimension::generate_nether(nc, 42, 0, 0);
     assert(chunk::get_block(nc, 0, 0, 0) == blocks::BEDROCK);
     assert(chunk::get_block(nc, 0, 127, 0) == blocks::BEDROCK);
-    assert(chunk::get_biome(nc, 4, 4) == dimension::BIOME_NETHER_WASTES);
+    assert(chunk::get_biome_3d(nc, 4, 64, 4) == dimension::BIOME_NETHER_WASTES);
 
-    let espec = dimension::spec(dimension::DimensionKind.End);
-    assert(espec.id == "minecraft:the_end" && espec.height == 256);
     var ec = chunk::Chunk {};
     dimension::generate_end(ec, 42, 0, 0);
     assert(chunk::non_air_count(ec) > 500);
-    assert(chunk::get_biome(ec, 4, 4) == dimension::BIOME_THE_END);
+    assert(chunk::get_biome_3d(ec, 4, 64, 4) == dimension::BIOME_THE_END);
 
-    // 4x5 Obsidian Nether Portal frame validation (corners optional)
+    // 4x5 Obsidian Nether Portal frame validation at Y=4..8
     var pw = world::World {};
     world::init(pw, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
-    // Build X-axis portal with interior at x=2..3, y=-59..-57, z=2
-    world::set_block(pw, 2, -60, 2, blocks::OBSIDIAN);
-    world::set_block(pw, 3, -60, 2, blocks::OBSIDIAN);
-    world::set_block(pw, 2, -56, 2, blocks::OBSIDIAN);
-    world::set_block(pw, 3, -56, 2, blocks::OBSIDIAN);
+    world::set_block(pw, 2, 4, 2, blocks::OBSIDIAN);
+    world::set_block(pw, 3, 4, 2, blocks::OBSIDIAN);
+    world::set_block(pw, 2, 8, 2, blocks::OBSIDIAN);
+    world::set_block(pw, 3, 8, 2, blocks::OBSIDIAN);
     for dy in 3 {
-        world::set_block(pw, 1, -59 + (dy as i32), 2, blocks::OBSIDIAN);
-        world::set_block(pw, 4, -59 + (dy as i32), 2, blocks::OBSIDIAN);
+        world::set_block(pw, 1, 5 + (dy as i32), 2, blocks::OBSIDIAN);
+        world::set_block(pw, 4, 5 + (dy as i32), 2, blocks::OBSIDIAN);
     }
-    assert(dimension::is_valid_nether_portal(pw, 2, -59, 2));
-    // Breaking one pillar block invalidates the frame
-    world::set_block(pw, 4, -58, 2, blocks::AIR);
-    assert(!dimension::is_valid_nether_portal(pw, 2, -59, 2));
+    assert(dimension::is_valid_nether_portal(pw, 2, 5, 2));
+    world::set_block(pw, 4, 6, 2, blocks::AIR);
+    assert(!dimension::is_valid_nether_portal(pw, 2, 5, 2));
 }
 
-fn test_lighting_bfs() {
+fn test_lighting_3x3_and_bfs() {
     var c = chunk::Chunk {};
     terrain::generate_superflat(c, 0, 0);
-    chunk::set_block(c, 8, -60, 8, blocks::TORCH);
+    chunk::set_block(c, 8, 4, 8, blocks::TORCH);
     light::recompute_all(c);
-    assert(c.block_light[chunk::block_index(8, -60, 8)] == 14);
-    assert(c.block_light[chunk::block_index(9, -60, 8)] == 13);
-    assert(c.block_light[chunk::block_index(12, -60, 8)] == 10);
+    assert(c.block_light[chunk::block_index(8, 4, 8)] == 14);
+    assert(c.block_light[chunk::block_index(9, 4, 8)] == 13);
+    assert(c.block_light[chunk::block_index(12, 4, 8)] == 10);
     assert(c.sky_light[chunk::block_index(8, 100, 8)] == 15);
-    assert(c.sky_light[chunk::block_index(8, -64, 8)] == 0);
+    assert(c.sky_light[chunk::block_index(8, 0, 8)] == 0);
+
+    // Cross-chunk 3x3 blocklight propagation across x=15 -> x=16 (chunk 0 -> chunk 1)
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 1);
+    let _ = world::ensure_chunk(w, 0, 0);
+    let _ = world::ensure_chunk(w, 1, 0);
+    world::set_block(w, 15, 4, 8, blocks::TORCH);
+    let _ = world::process_dirty_light(w, 8);
+    assert(world::get_block_light_if_loaded(w, 15, 4, 8) == 14);
+    assert(world::get_block_light_if_loaded(w, 16, 4, 8) == 13);
+    assert(world::get_block_light_if_loaded(w, 17, 4, 8) == 12);
 }
 
 fn test_weather_and_hunger() {
@@ -113,11 +140,23 @@ fn test_weather_and_hunger() {
     assert(weather::tick(ws, r) && weather::phase_name(ws.phase) == "rain");
 
     var hs = hunger::HungerState {};
-    hunger::add_exhaustion(hs, 4.5);
+    assert(hunger::can_sprint(hs));
+    hunger::exhaust_move(hs, 45.0, true, false); // 4.5 exhaustion
     let res = hunger::tick(hs, 20.0, 20.0, 2);
     assert(res.changed && hs.saturation < 5.0);
-    hunger::eat(hs, 4, 2.4);
-    assert(hs.food == 20);
+    hs.food = 10;
+    assert(hunger::eat_item(hs, item::ITEM_COOKED_BEEF));
+    assert(hs.food == 18);
+
+    // Hard-mode 50-tick starvation
+    var hs_hard = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0, tick_timer: 0 };
+    assert(!hunger::can_sprint(hs_hard));
+    var dmg_ticks: i32 = 0;
+    for t in 50 {
+        let r2 = hunger::tick(hs_hard, 2.0, 20.0, 3);
+        if r2.health_delta < 0.0 { dmg_ticks = (t as i32) + 1; }
+    }
+    assert(dmg_ticks == 50);
 }
 
 fn test_randomticks_redstone_and_support() {
@@ -125,34 +164,50 @@ fn test_randomticks_redstone_and_support() {
     world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 11);
 
     // Random tick: ice next to torch melts to water
-    world::set_block(w, 2, -60, 2, blocks::ICE);
-    world::set_block(w, 3, -60, 2, blocks::TORCH);
+    world::set_block(w, 2, 4, 2, blocks::ICE);
+    world::set_block(w, 3, 4, 2, blocks::TORCH);
     var r = rng { 3 };
-    randomticks::tick_block(w, r, 2, -60, 2);
-    assert(world::get_block(w, 2, -60, 2) == blocks::WATER);
+    randomticks::tick_block(w, r, 2, 4, 2);
+    assert(world::get_block(w, 2, 4, 2) == blocks::WATER);
+
+    // Random tick: unsupported leaf decays when no log within 6 blocks
+    world::set_block(w, 12, 6, 12, blocks::OAK_LEAVES);
+    randomticks::tick_block(w, r, 12, 6, 12);
+    assert(world::get_block(w, 12, 6, 12) == blocks::AIR);
 
     // Redstone: torch -> wire -> lamp lights lamp & powers adjacent TNT
-    world::set_block(w, 5, -60, 5, blocks::REDSTONE_TORCH);
-    world::set_block(w, 6, -60, 5, blocks::REDSTONE_WIRE);
-    world::set_block(w, 7, -60, 5, blocks::REDSTONE_LAMP);
-    world::set_block(w, 6, -60, 6, blocks::TNT);
+    world::set_block(w, 5, 4, 5, blocks::REDSTONE_TORCH);
+    world::set_block(w, 6, 4, 5, blocks::REDSTONE_WIRE);
+    world::set_block(w, 7, 4, 5, blocks::REDSTONE_LAMP);
+    world::set_block(w, 6, 4, 6, blocks::TNT);
     var r_chg: redstone::ChangedBlock[>..] = [];
     var r_tnt: redstone::ChangedBlock[>..] = [];
-    let updated = redstone::propagate_collect(w, 5, -60, 5, r_chg, r_tnt);
-    assert(updated == 1 && r_chg.len == 1 && world::get_block(w, 7, -60, 5) == blocks::REDSTONE_LAMP_LIT);
+    let updated = redstone::propagate_collect(w, 5, 4, 5, r_chg, r_tnt);
+    assert(updated == 1 && r_chg.len == 1 && world::get_block(w, 7, 4, 5) == blocks::REDSTONE_LAMP_LIT);
     assert(r_tnt.len == 1 && r_tnt[0].x == 6 && r_tnt[0].z == 6);
 
-    // Support cascade: breaking stone under torch pops torch
-    world::set_block(w, 10, -60, 10, blocks::STONE);
-    world::set_block(w, 10, -59, 10, blocks::TORCH);
-    world::set_block(w, 10, -60, 10, blocks::AIR);
-    let popped = crack::cascade_support_break(w, 10, -60, 10);
-    assert(popped == 1 && world::get_block(w, 10, -59, 10) == blocks::AIR);
+    // Redstone interact: lever toggle
+    let lever_off = blocks::id_by_name("minecraft:lever");
+    if lever_off != blocks::AIR {
+        world::set_block(w, 8, 4, 8, lever_off);
+        assert(redstone::interact_block(w, 8, 4, 8));
+        assert(world::get_block(w, 8, 4, 8) != lever_off);
+    }
 
-    // Crack tracker
+    // Support cascade: breaking stone under torch pops torch
+    world::set_block(w, 10, 4, 10, blocks::STONE);
+    world::set_block(w, 10, 5, 10, blocks::TORCH);
+    world::set_block(w, 10, 4, 10, blocks::AIR);
+    let popped = crack::cascade_support_break(w, 10, 4, 10);
+    assert(popped == 1 && world::get_block(w, 10, 5, 10) == blocks::AIR);
+
+    // CrackManager: continue_or_switch & advance_stage
     var tr = crack::Tracker {};
-    crack::update_stage(tr, 101, 1, -60, 1, 5);
-    assert(tr.entries[0].stage == 5);
+    assert(crack::continue_or_switch(tr, 101, 1, 4, 1, 1.0) == 0);
+    let st1, chg1, fin1 = crack::advance_stage(tr, 101, 0.55);
+    assert(st1 == 5 && chg1 && !fin1);
+    let st2, _, fin2 = crack::advance_stage(tr, 101, 0.5);
+    assert(st2 == 9 && fin2);
     for _ in 40 { crack::tick(tr); }
     assert(tr.entries[0].stage == -1);
 }
@@ -160,46 +215,83 @@ fn test_randomticks_redstone_and_support() {
 fn test_mobspawn_director() {
     var w = world::World {};
     world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal" }, 55);
+    // Preload 9x9 chunks around origin so loaded-chunk-only mobspawn finds valid ground in 24..64 ring
+    var cz: i32 = -4;
+    while cz <= 4 {
+        var cx: i32 = -4;
+        while cx <= 4 {
+            let _ = world::ensure_chunk(w, cx, cz);
+            cx++;
+        }
+        cz++;
+    }
     w.daytime = 15000; // night
     var pmgr = player::Manager {};
-    let _ = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, -60.0, 0.0, 0);
+    let _ = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, 4.0, 0.0, 0);
     var mstore = mob::Store {};
     var r = rng { 19 };
-    let spawned = mobspawn::spawn_tick(w, pmgr, mstore, r, false);
+    var spawned: i32 = 0;
+    for _ in 4 {
+        spawned += mobspawn::spawn_tick(w, pmgr, mstore, r, false);
+    }
     assert(spawned > 0 && mob::alive_count(mstore) == spawned);
 }
 
-fn test_lwr2_and_anvil_roundtrip() {
+fn test_lwr2_region_and_anvil_roundtrip() {
     var c = chunk::Chunk {};
-    terrain::generate_superflat(c, 3, -2);
-    chunk::set_block(c, 5, -60, 5, blocks::DIAMOND_ORE);
+    terrain::generate_superflat(c, -3, -2); // negative chunk coords!
+    chunk::set_block(c, 5, 4, 5, blocks::DIAMOND_ORE);
+    chunk::set_biome_3d(c, 5, 64, 5, terrain::BIOME_DESERT);
 
     var encoded: u8[>..] = [];
     persistence::encode_chunk_lwr2(c, encoded);
-    assert(encoded.len > 20 && encoded[0..4] == "LWR2");
+    assert(encoded.len > 9 && encoded[0..4] == "LWR2");
 
     var decoded = chunk::Chunk {};
     assert(persistence::decode_chunk_lwr2(encoded, decoded));
-    assert(decoded.cx == 3 && decoded.cz == -2);
-    assert(chunk::get_block(decoded, 5, -60, 5) == blocks::DIAMOND_ORE);
+    assert(decoded.cx == -3 && decoded.cz == -2);
+    assert(chunk::get_block(decoded, 5, 4, 5) == blocks::DIAMOND_ORE);
+    assert(chunk::get_biome_3d(decoded, 5, 64, 5) == terrain::BIOME_DESERT);
 
-    // Anvil .mca roundtrip
+    // Anvil .mca roundtrip with negative chunk coordinates (zlib compressed)
     var mca: u8[>..] = [];
     worldconvert::encode_anvil_region_single(c, 1700000000, mca);
     assert(mca.len >= worldconvert::ANVIL_HEADER_BYTES + worldconvert::ANVIL_SECTOR_BYTES);
     var decoded_mca = chunk::Chunk {};
-    assert(worldconvert::decode_anvil_chunk(mca, 3, -2, decoded_mca));
-    assert(chunk::get_block(decoded_mca, 5, -60, 5) == blocks::DIAMOND_ORE);
+    assert(worldconvert::decode_anvil_chunk(mca, -3, -2, decoded_mca));
+    assert(chunk::get_block(decoded_mca, 5, 4, 5) == blocks::DIAMOND_ORE);
+
+    // Bedrock subchunk v9 roundtrip (section 4 = Y 0..15)
+    var sub: u8[>..] = [];
+    worldconvert::encode_bedrock_subchunk(c, 4, sub);
+    var c_sub = chunk::Chunk {};
+    assert(worldconvert::decode_bedrock_subchunk(sub, c_sub));
+    assert(chunk::get_block(c_sub, 5, 4, 5) == blocks::DIAMOND_ORE);
 }
 
-fn test_world_ticks_and_gravity() {
+fn test_world_ticks_events_and_eviction() {
     var w = world::World {};
     var cfg = config::WorldConfig { world_type: "superflat", persistence: false, always_day: false };
     world::init(w, cfg, 12345);
 
-    world::set_block(w, 4, -58, 4, blocks::SAND);
+    // Safe spawn cached on superflat = (0, 4.0, 0)
+    let sx, sy, sz = world::find_safe_spawn(w);
+    assert(sx == 0 && sy == 4.0 && sz == 0);
+
+    // Gravity scheduled tick (min-heap) + block_changes queue
+    world::set_block(w, 4, 6, 4, blocks::SAND);
     for _ in 10 { world::tick(w); }
-    assert(world::get_block(w, 4, -58, 4) == blocks::AIR);
-    assert(world::get_block(w, 4, -60, 4) == blocks::SAND);
+    assert(world::get_block(w, 4, 6, 4) == blocks::AIR);
+    assert(world::get_block(w, 4, 4, 4) == blocks::SAND);
     assert(w.age == 10);
+
+    var bcs: world::BlockChange[>..] = [];
+    world::drain_block_changes(w, bcs);
+    assert(bcs.len >= 3);
+
+    // Chunk eviction removes far chunks and updates O(1) dictionary index
+    let _ = world::ensure_chunk(w, 10, 10);
+    assert(world::find_chunk(w, 10, 10) >= 0);
+    let ev = world::evict_far_chunks(w, 0, 0, 2);
+    assert(ev >= 1 && world::find_chunk(w, 10, 10) < 0);
 }

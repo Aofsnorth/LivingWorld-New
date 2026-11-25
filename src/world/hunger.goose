@@ -1,7 +1,9 @@
-// Vanilla hunger, saturation, exhaustion, natural health regen, and starvation engine.
+// Vanilla hunger, saturation, exhaustion, all 40 foods (from item.goose), sprint gating,
+// natural health regen, and Hard-mode 50-tick starvation engine.
 namespace hunger;
 
 import std;
+import gameplay.item;
 
 struct HungerState {
     food:       i32 = 20,    // 0..20
@@ -15,9 +17,36 @@ struct HungerTickResult {
     changed:      bool = false,
 }
 
+fn can_sprint(h: HungerState&) -> bool {
+    return h.food > 6;
+}
+
 fn add_exhaustion(h: HungerState&, amount: f32) {
+    if amount <= 0.0 { return; }
     h.exhaustion += amount;
     if h.exhaustion > 40.0 { h.exhaustion = 40.0; }
+}
+
+// Vanilla exhaustion helpers
+fn exhaust_move(h: HungerState&, dist: f32, sprinting: bool, swimming: bool) {
+    if dist <= 0.0 { return; }
+    if swimming {
+        add_exhaustion(h, dist * 0.01);
+    } else if sprinting {
+        add_exhaustion(h, dist * 0.1);
+    }
+}
+
+fn exhaust_jump(h: HungerState&, sprinting: bool) {
+    add_exhaustion(h, if sprinting { 0.2 } else { 0.05 });
+}
+
+fn exhaust_attack(h: HungerState&) {
+    add_exhaustion(h, 0.1);
+}
+
+fn exhaust_break_block(h: HungerState&) {
+    add_exhaustion(h, 0.005);
 }
 
 fn eat(h: HungerState&, food_points: i32, saturation_add: f32) {
@@ -26,6 +55,14 @@ fn eat(h: HungerState&, food_points: i32, saturation_add: f32) {
     h.saturation += saturation_add;
     let max_sat = h.food as f32;
     if h.saturation > max_sat { h.saturation = max_sat; }
+}
+
+// Consumes any of the 40 vanilla foods from `item.goose`, honoring `always_edible`.
+fn eat_item(h: HungerState&, item_id: u16) -> bool {
+    if !item::is_food(item_id) { return false; }
+    if h.food >= 20 && !item::always_edible(item_id) { return false; }
+    eat(h, item::food_points(item_id), item::food_saturation(item_id));
+    return true;
 }
 
 // Difficulty: 0=peaceful, 1=easy, 2=normal, 3=hard
@@ -72,9 +109,10 @@ fn tick(h: HungerState&, health: f32, max_health: f32, difficulty: i32) -> Hunge
             res.changed = true;
         }
     } else if h.food <= 0 {
-        // Starvation
+        // Starvation: 80 ticks on Easy/Normal, 50 ticks on Hard
         h.tick_timer++;
-        if h.tick_timer >= 80 {
+        let starve_interval = if difficulty >= 3 { 50 } else { 80 };
+        if h.tick_timer >= starve_interval {
             h.tick_timer = 0;
             let min_hp: f32 = if difficulty == 1 { 10.0 } else if difficulty == 2 { 1.0 } else { 0.0 };
             if health > min_hp {

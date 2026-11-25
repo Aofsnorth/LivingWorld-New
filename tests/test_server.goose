@@ -47,22 +47,22 @@ fn test_projectiles_and_explosions() {
     var w = world::World {};
     world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 77);
     var pmgr = player::Manager {};
-    let pidx = player::spawn_player(pmgr, "Target", version::Edition.Java, 3.0, -60.0, 0.0, 0);
+    let pidx = player::spawn_player(pmgr, "Target", version::Edition.Java, 3.0, 4.0, 0.0, 0);
 
     var pstore = combat_sim::ProjectileStore {};
-    let _ = combat_sim::spawn_projectile(pstore, 999, 0.0, -59.1, 0.0, 1.0, 0.05, 0.0, 6.0);
+    let _ = combat_sim::spawn_projectile(pstore, 999, 0.0, 4.9, 0.0, 1.0, 0.05, 0.0, 6.0);
     var hits: i32 = 0;
     for _ in 5 { hits += combat_sim::tick_projectiles(pstore, w, pmgr); }
     assert(hits == 1 && pmgr.players[pidx].health == 14.0);
 
     // Explosion breaks dirt/grass but NOT bedrock
-    world::set_block(w, 8, -60, 8, blocks::DIRT);
-    world::set_block(w, 8, -59, 8, blocks::OBSIDIAN);
-    let destroyed = combat_sim::explode(w, pmgr, 8.0, -60.0, 8.0, 2.5);
+    world::set_block(w, 8, 4, 8, blocks::DIRT);
+    world::set_block(w, 8, 5, 8, blocks::OBSIDIAN);
+    let destroyed = combat_sim::explode(w, pmgr, 8.0, 4.0, 8.0, 2.5);
     assert(destroyed > 0);
-    assert(world::get_block(w, 8, -60, 8) == blocks::AIR);
-    assert(world::get_block(w, 8, -59, 8) == blocks::OBSIDIAN);
-    assert(world::get_block(w, 8, -64, 8) == blocks::BEDROCK);
+    assert(world::get_block(w, 8, 4, 8) == blocks::AIR);
+    assert(world::get_block(w, 8, 5, 8) == blocks::OBSIDIAN);
+    assert(world::get_block(w, 8, 0, 8) == blocks::BEDROCK);
 }
 
 fn test_player_persistence_access_and_packs() {

@@ -275,7 +275,7 @@ fn test_java_tcp_slp_and_login() {
     // Send MovePlayerPos in Play and verify server updates player coordinates
     var mv_body: u8[>..] = [];
     binary::write_f64be(mv_body, 14.5);
-    binary::write_f64be(mv_body, -60.0);
+    binary::write_f64be(mv_body, 4.0);
     binary::write_f64be(mv_body, -7.25);
     mv_body.push(1);
     var mv_wire: u8[>..] = [];
@@ -315,7 +315,7 @@ fn test_bedrock_raknet_and_subchunk_packets() {
     var c = chunk::Chunk {};
     terrain::generate_superflat(c, 0, 0);
     var sub0: u8[>..] = [];
-    bedrock_packets::encode_subchunk_v8(sub0, c, 0);
+    bedrock_packets::encode_subchunk_v8(sub0, c, 4);
     assert(sub0[0] == 8 && sub0.len > 4096);
     var sub5: u8[>..] = [];
     bedrock_packets::encode_subchunk_v8(sub5, c, 5);
@@ -437,7 +437,7 @@ fn test_bedrock_udp_raknet_ping() {
     binary::write_f32le(ai_body, 5.0);
     binary::write_f32le(ai_body, 45.0);
     binary::write_f32le(ai_body, 22.5);
-    binary::write_f32le(ai_body, -60.0);
+    binary::write_f32le(ai_body, 4.0);
     binary::write_f32le(ai_body, -11.5);
     codec::write_i64(ai_body, 0);
     codec::write_i64(ai_body, 10);
@@ -450,14 +450,14 @@ fn test_bedrock_udp_raknet_ping() {
     assert(pmgr.players[0].x == 22.5 && pmgr.players[0].z == -11.5);
 
     // 5. InventoryTransaction (UseItem BreakBlock + PlaceBlock + UseItemOnEntity Attack)
-    world::set_block(w, 4, -60, 4, blocks::STONE);
+    world::set_block(w, 4, 4, 4, blocks::STONE);
     var brk_body: u8[>..] = [];
     codec::write_zigzag32(brk_body, 0); // legacy_request_id
     codec::write_u32(brk_body, 2);      // UseItem
     codec::write_u32(brk_body, 0);      // actions = 0
     codec::write_u32(brk_body, 2);      // BreakBlock
     codec::write_zigzag32(brk_body, 4);
-    codec::write_u32(brk_body, (-60) as! u32);
+    codec::write_u32(brk_body, 4);
     codec::write_zigzag32(brk_body, 4);
     codec::write_zigzag32(brk_body, 1);
     codec::write_zigzag32(brk_body, 0);
@@ -467,11 +467,11 @@ fn test_bedrock_udp_raknet_ping() {
     bedrock_packets::encode_frameset_reliable_ordered(brk_fs, 4, 4, 4, brk_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, brk_fs) == brk_fs.len);
     for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
-    assert(world::get_block(w, 4, -60, 4) == blocks::AIR);
+    assert(world::get_block(w, 4, 4, 4) == blocks::AIR);
     assert(bsrv.pending_blocks.len == 1);
 
     // Attack mob via InventoryTransaction UseItemOnEntity
-    let zid = mob::spawn(mobs, mob::MobKind.Zombie, 5.0, -60.0, 5.0);
+    let zid = mob::spawn(mobs, mob::MobKind.Zombie, 5.0, 4.0, 5.0);
     pmgr.players[0].inventory[0] = item::ItemStack { item_id: item::ITEM_DIAMOND_SWORD, count: 1 };
     var atk_body: u8[>..] = [];
     codec::write_zigzag32(atk_body, 0);
@@ -504,14 +504,14 @@ fn test_bedrock_udp_raknet_ping() {
 
     // Furnace visual lit/unlit sync across editions
     var cstore = container::Store {};
-    world::set_block(w, 2, -60, 2, blocks::FURNACE);
-    let fidx = container::ensure_furnace(cstore, 2, -60, 2);
+    world::set_block(w, 2, 4, 2, blocks::FURNACE);
+    let fidx = container::ensure_furnace(cstore, 2, 4, 2);
     cstore.furnaces[fidx].burn_ticks = 100;
     assert(crossplay::sync_furnace_block_states(cstore, w, jsrv, bsrv) == 1);
-    assert(world::get_block(w, 2, -60, 2) == blocks::FURNACE_LIT);
+    assert(world::get_block(w, 2, 4, 2) == blocks::FURNACE_LIT);
     cstore.furnaces[fidx].burn_ticks = 0;
     assert(crossplay::sync_furnace_block_states(cstore, w, jsrv, bsrv) == 1);
-    assert(world::get_block(w, 2, -60, 2) == blocks::FURNACE);
+    assert(world::get_block(w, 2, 4, 2) == blocks::FURNACE);
     crossplay::broadcast_chat(jsrv, bsrv, "Aofsnorth", "Cross-play online!");
     crossplay::broadcast_time(jsrv, bsrv, 100, 6000, true);
 }
