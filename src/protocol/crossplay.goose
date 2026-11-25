@@ -1,5 +1,6 @@
 // Cross-edition synchronization bridge: fans out block updates, chat, time,
-// weather, and player movement natively across both Java TCP and Bedrock UDP/RakNet sessions.
+// weather, relit chunks, sounds, cracks, explosions, mobs, drops, XP, and player
+// movement natively across both Java TCP (777) and Bedrock UDP/RakNet (2193) sessions.
 namespace crossplay;
 
 import std;
@@ -11,10 +12,19 @@ import protocol.bedrock_packets;
 import gameplay.blocks;
 import gameplay.drops;
 import gameplay.container;
+import gameplay.experience;
 import entity.player;
 import entity.mob;
 import world.world;
 import world.weather;
+
+fn ensure_mc_prefix(name: const u8[:], out: u8[>..]&) {
+    if name.len >= 10 && name[0..10] == "minecraft:" {
+        out.append(name);
+    } else {
+        format(out, "minecraft:", name);
+    }
+}
 
 fn broadcast_block_change(
     jsrv:            java_proto::Server&,
@@ -76,7 +86,16 @@ fn sync_player_positions(
             },
             Java => {
                 var bmv: u8[>..] = [];
-                bedrock_packets::encode_move_player(bmv, p.entity_id as! u64, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.on_ground);
+                bedrock_packets::encode_move_player(
+                    bmv,
+                    p.entity_id as! u64,
+                    p.x as f32,
+                    (p.y + 1.62) as f32,
+                    p.z as f32,
+                    p.pitch,
+                    p.yaw,
+                    p.on_ground,
+                );
                 bedrock_proto::broadcast_game_packet(bsrv, bmv);
             },
         }
@@ -88,33 +107,97 @@ fn broadcast_weather(
     bsrv:  bedrock_proto::Server&,
     phase: weather::Phase,
 ) {
-    var jpkt: u8[>..] = [];
-    var bpkt: u8[>..] = [];
-    match phase {
-        Clear => {
-            java_packets::encode_game_event(jpkt, 1, 0.0);
-            java_packets::encode_game_event(jpkt, 7, 0.0);
-            java_packets::encode_game_event(jpkt, 8, 0.0);
-            bedrock_packets::encode_level_event(bpkt, 3003, 0.0, 0.0, 0.0, 0);
-            bedrock_packets::encode_level_event(bpkt, 3004, 0.0, 0.0, 0.0, 0);
-        },
-        Rain => {
-            java_packets::encode_game_event(jpkt, 2, 0.0);
-            java_packets::encode_game_event(jpkt, 7, 1.0);
-            java_packets::encode_game_event(jpkt, 8, 0.0);
-            bedrock_packets::encode_level_event(bpkt, 3001, 0.0, 0.0, 0.0, 10000);
-            bedrock_packets::encode_level_event(bpkt, 3004, 0.0, 0.0, 0.0, 0);
-        },
-        Thunder => {
-            java_packets::encode_game_event(jpkt, 2, 0.0);
-            java_packets::encode_game_event(jpkt, 7, 1.0);
-            java_packets::encode_game_event(jpkt, 8, 1.0);
-            bedrock_packets::encode_level_event(bpkt, 3001, 0.0, 0.0, 0.0, 10000);
-            bedrock_packets::encode_level_event(bpkt, 3002, 0.0, 0.0, 0.0, 10000);
-        },
+    let raining = match phase {
+        Clear => false,
+        Rain => true,
+        Thunder => true,
+    };
+    let thundering = match phase {
+        Clear => false,
+        Rain => false,
+        Thunder => true,
+    };
+    java_proto::broadcast_weather(jsrv, raining, thundering);
+    bedrock_proto::broadcast_weather(bsrv, raining, thundering);
+}
+
+// Drain relit chunks from Starlight 3x3 lighting and push refreshed chunks to Java clients.
+fn sync_relit_chunks(jsrv: java_proto::Server&, w: world::World&) -> i32 {
+    var relit: world::DirtyChunk[>..] = [];
+    world::drain_relit_chunks(w, relit);
+    for dc in relit {
+        java_proto::broadcast_chunk_update(jsrv, w, dc.cx, dc.cz);
     }
+    return relit.len as i32;
+}
+
+fn broadcast_block_crack(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    breaker_id: i32,
+    x:          i32,
+    y:          i32,
+    z:          i32,
+    stage:      u8,
+) {
+    var jpkt: u8[>..] = [];
+    java_packets::encode_block_destruction(jpkt, breaker_id, x, y, z, stage);
     java_proto::broadcast_play(jsrv, jpkt);
+
+    var bpkt: u8[>..] = [];
+    let ev_id: i32 = if stage >= 10 { 3601 } else { 3600 };
+    let data:  i32 = if stage >= 10 { 0 } else { (stage as i32 + 1) * 6553 };
+    bedrock_packets::encode_level_event(bpkt, ev_id, x, y, z, data);
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+}
+
+fn broadcast_sound(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    sound_name: const u8[:],
+    x:          f64,
+    y:          f64,
+    z:          f64,
+    volume:     f32,
+    pitch:      f32,
+) {
+    var jpkt: u8[>..] = [];
+    java_packets::encode_sound(jpkt, sound_name, 0, x, y, z, volume, pitch, 0);
+    java_proto::broadcast_play(jsrv, jpkt);
+
+    var bpkt: u8[>..] = [];
+    bedrock_packets::encode_level_event(bpkt, 1000, x as f32, y as f32, z as f32, 0);
+    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+}
+
+fn broadcast_explosion(
+    jsrv:   java_proto::Server&,
+    bsrv:   bedrock_proto::Server&,
+    x:      f64,
+    y:      f64,
+    z:      f64,
+    radius: f32,
+) {
+    var jpkt: u8[>..] = [];
+    java_packets::encode_explode(jpkt, x, y, z, radius);
+    java_proto::broadcast_play(jsrv, jpkt);
+
+    var bpkt: u8[>..] = [];
+    bedrock_packets::encode_level_event(bpkt, 2000, x as f32, y as f32, z as f32, 0);
+    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+}
+
+fn broadcast_mob_effect(
+    jsrv:      java_proto::Server&,
+    entity_id: i32,
+    effect_id: i32,
+    amplifier: i32,
+    duration:  i32,
+    flags:     u8,
+) {
+    var jpkt: u8[>..] = [];
+    java_packets::encode_update_mob_effect(jpkt, entity_id, effect_id, amplifier, duration, flags);
+    java_proto::broadcast_play(jsrv, jpkt);
 }
 
 // Drain pending Java <-> Bedrock block updates and chat lines so both editions stay in sync.
@@ -155,8 +238,8 @@ fn flush_cross_edition_events(
     return relayed;
 }
 
-// Synchronize live mobs (spawn, teleport/head rotation, despawn) and item drops
-// (spawn, automatic player pickup with TakeItemEntity animation, despawn) across editions.
+// Synchronize live mobs (spawn, teleport/head rotation, despawn), item drops
+// (spawn, automatic player pickup with TakeItemEntity animation, despawn), and XP orbs across editions.
 fn sync_mobs_and_drops(
     jsrv:       java_proto::Server&,
     bsrv:       bedrock_proto::Server&,
@@ -171,7 +254,7 @@ fn sync_mobs_and_drops(
             if !m.spawned_net {
                 java_packets::encode_spawn_mob(jmob_wire, m);
                 var btype: u8[>..] = [];
-                format(btype, "minecraft:", mob::mob_def(m.kind).name);
+                ensure_mc_prefix(mob::mob_def(m.kind).name, btype);
                 var bsp: u8[>..] = [];
                 bedrock_packets::encode_add_actor(bsp, m.entity_id, btype, m.x as f32, m.y as f32, m.z as f32, m.yaw);
                 bedrock_proto::broadcast_game_packet(bsrv, bsp);
@@ -195,33 +278,46 @@ fn sync_mobs_and_drops(
         java_proto::broadcast_play(jsrv, jmob_wire);
     }
 
-    // 2. Item Drops: spawn new drops and remove expired/collected drops
+    // 2. Item Drops: spawn new drops and remove expired/collected drops on both editions
     var jdrop_wire: u8[>..] = [];
     for &d in drop_store.items {
         if d.alive {
             if !d.spawned_net {
                 java_packets::encode_spawn_item_entity(jdrop_wire, d.id as i32, d.x, d.y, d.z, d.stack);
+                var bdrop: u8[>..] = [];
+                bedrock_packets::encode_add_actor(bdrop, d.id as i32, "minecraft:item", d.x as f32, d.y as f32, d.z as f32, 0.0);
+                bedrock_proto::broadcast_game_packet(bsrv, bdrop);
                 d.spawned_net = true;
             }
         } else if d.spawned_net && !d.despawn_notified {
             java_packets::encode_remove_entity(jdrop_wire, d.id as i32);
+            var brem: u8[>..] = [];
+            bedrock_packets::encode_remove_actor(brem, d.id as i32);
+            bedrock_proto::broadcast_game_packet(bsrv, brem);
             d.despawn_notified = true;
         }
     }
 
-    // 3. Automatic drop pickup for online alive players
+    // 3. Automatic drop & XP orb pickup for online alive players
+    // NOTE: Do NOT send RemoveEntity right after TakeItemEntity so Java plays the fly-to-player animation.
     for &p in pmgr.players {
         if !p.online || !p.alive { continue; }
         let drop_id, picked, ok = drops::try_pickup_with_id(drop_store, p.x, p.y, p.z);
         if ok {
             if player::give_item(p, picked) {
                 java_packets::encode_take_item_entity(jdrop_wire, drop_id as i32, p.entity_id, picked.count);
-                java_packets::encode_remove_entity(jdrop_wire, drop_id as i32);
+                var brem: u8[>..] = [];
+                bedrock_packets::encode_remove_actor(brem, drop_id as i32);
+                bedrock_proto::broadcast_game_packet(bsrv, brem);
                 java_proto::sync_player_hotbar(jsrv, p.entity_id, p);
             } else {
                 // Inventory full: re-spawn drop at player feet
                 let _ = drops::spawn(drop_store, p.x, p.y, p.z, picked);
             }
+        }
+        let xp_got = drops::tick_orbs_for_player(drop_store, p.x, p.y, p.z);
+        if xp_got > 0 {
+            p.xp_state = experience::add_points(p.xp_state, xp_got);
         }
     }
 

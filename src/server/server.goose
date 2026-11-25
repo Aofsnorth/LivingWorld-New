@@ -1,5 +1,6 @@
 // LivingWorld Server Composition Root: orchestrates world, players, mobs, drops,
-// permissions, commands, plugin bus, Java TCP server, and Bedrock UDP server.
+// projectiles, cracks, anti-cheat, access control, permissions, commands, plugin bus,
+// resource packs, skin bridge, Java TCP (777), and Bedrock UDP/RakNet (2193).
 namespace server;
 
 import std;
@@ -8,24 +9,39 @@ import core.config;
 import core.logging;
 import core.net;
 import core.version;
+import core.access;
 import gameplay.permission;
 import gameplay.drops;
 import gameplay.container;
 import gameplay.command;
+import gameplay.anticheat;
 import world.world;
 import world.persistence;
 import world.weather;
 import world.randomticks;
 import world.mobspawn;
+import world.crack;
 import entity.player;
+import entity.player_persistence;
 import entity.mob;
+import entity.combat_sim;
 import protocol.java;
 import protocol.bedrock;
 import protocol.crossplay;
+import protocol.resourcepack;
+import protocol.skinbridge;
 import plugin.plugin;
 import server.tui;
 
 const TICK_INTERVAL_NS: i64 = 50000000; // 20 Hz = 50 ms
+
+var g_ops = access::AccessList {};
+var g_whitelist = access::AccessList {};
+var g_projectiles = combat_sim::ProjectileStore {};
+var g_cracks = crack::Tracker {};
+var g_ac = anticheat::Engine {};
+var g_packs = resourcepack::Registry {};
+var g_skins = skinbridge::SkinCache {};
 
 struct Runtime {
     cfg:            config::Config        = config::Config {},
@@ -62,11 +78,22 @@ fn init_server(
 
     world::init(w, cfg.world, seed);
 
-    // 2. Initialize RBAC permissions and bootstrap default operator
+    // 2. Initialize RBAC permissions, access lists (ops/whitelist), and anti-cheat engine
     permission::init_defaults(perms);
+    g_ops.entries.clear();
+    g_whitelist.entries.clear();
+    let _ = access::load_ops_file(g_ops, "config/ops.txt");
+    for entry in g_ops.entries {
+        if entry.len > 0 {
+            permission::set_op(perms, entry, true);
+        }
+    }
     if cfg.default_op.len > 0 {
         permission::set_op(perms, cfg.default_op, true);
+        let _ = access::add_op(g_ops, cfg.default_op);
     }
+    let _ = access::load_whitelist_file(g_whitelist, "config/whitelist.txt");
+    anticheat::init_engine(g_ac, anticheat::default_config());
 
     // 3. Pre-generate 3x3 spawn chunks around (0, 0) and snap spawn Y
     var cz: i32 = -1;
@@ -108,6 +135,15 @@ fn start_server(
     return true;
 }
 
+fn save_all_players(rt: Runtime&, players: player::Manager&) {
+    if !rt.cfg.world.persistence { return; }
+    for &p in players.players {
+        if p.online && p.username.len > 0 {
+            let _ = player_persistence::save_player(rt.cfg.world.directory, p);
+        }
+    }
+}
+
 fn tick_once(
     rt:         Runtime&,
     w:          world::World&,
@@ -121,16 +157,29 @@ fn tick_once(
     java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
     bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs);
     let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
+
     world::tick(w);
+    if w.weather_changed {
+        crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state.phase);
+        w.weather_changed = false;
+    }
+    let _ = crossplay::sync_relit_chunks(java_srv, w);
+
     let _ = container::tick_furnaces(containers);
     randomticks::tick_world(w, w.rng_state, 1);
+    crack::tick(g_cracks);
     player::tick_all(players, w.difficulty);
     mob::tick_all(mobs, w, players, w.rng_state);
+    let _ = combat_sim::drain_mob_projectiles(mobs, g_projectiles);
+    let _ = combat_sim::tick_projectiles_full(g_projectiles, w, players, mobs);
+    let _ = combat_sim::process_mob_explosions(mobs, w, players, true);
+
     if rt.cfg.world.spawn_mobs && (rt.ticks_executed % 5) == 0 {
         let _ = mobspawn::spawn_tick(w, players, mobs, w.rng_state, false);
     }
     drops::tick(drop_store);
     rt.ticks_executed++;
+
     if (rt.ticks_executed % 2) == 0 {
         crossplay::sync_player_positions(java_srv, rt.bedrock_srv, players);
         crossplay::sync_mobs_and_drops(java_srv, rt.bedrock_srv, mobs, drop_store, players);
@@ -141,6 +190,7 @@ fn tick_once(
     }
     if (rt.ticks_executed % 20) == 0 {
         crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
+        anticheat::decay_all(g_ac);
     }
 
     // Poll interactive console stdin commands when running in plain (non-TUI) mode
@@ -160,6 +210,7 @@ fn tick_once(
     let autosave_ticks = (rt.cfg.world.autosave_seconds as i64) * 20;
     if rt.cfg.world.persistence && autosave_ticks > 0 && (rt.ticks_executed % autosave_ticks) == 0 {
         let saved = world::save_dirty_chunks(w);
+        save_all_players(rt, players);
         if containers.dirty {
             let _ = container::save_file(rt.cfg.world.directory, containers);
         }
@@ -261,8 +312,11 @@ fn run_loop(
     if tui_st.active {
         tui::stop(tui_st);
     }
-    if rt.cfg.world.persistence && containers.dirty {
-        let _ = container::save_file(rt.cfg.world.directory, containers);
+    if rt.cfg.world.persistence {
+        save_all_players(rt, players);
+        if containers.dirty {
+            let _ = container::save_file(rt.cfg.world.directory, containers);
+        }
     }
     stop_server(rt, w, java_srv, plugins);
     return true;

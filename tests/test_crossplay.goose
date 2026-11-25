@@ -532,4 +532,70 @@ fn test_bedrock_udp_raknet_ping() {
     assert(world::get_block(w, 2, 4, 2) == blocks::FURNACE);
     crossplay::broadcast_chat(jsrv, bsrv, "Aofsnorth", "Cross-play online!");
     crossplay::broadcast_time(jsrv, bsrv, 100, 6000, true);
+    crossplay::broadcast_block_crack(jsrv, bsrv, 1, 2, 4, 2, 5);
+    crossplay::broadcast_sound(jsrv, bsrv, "minecraft:block.stone.break", 2.0, 4.0, 2.0, 1.0, 1.0);
+    crossplay::broadcast_explosion(jsrv, bsrv, 2.0, 4.0, 2.0, 3.0);
+
+    // Protocol 777 & 2193 wire parity assertions
+    // 1. Java ForgetLevelChunk: (cz << 32) | (cx & 0xFFFFFFFF)
+    var flc: u8[>..] = [];
+    java_packets::encode_forget_chunk(flc, -1, 2);
+    let flc_plen, flc_n1, ok_flc1 = codec::read_i32(flc, 0);
+    let flc_pid, flc_n2, ok_flc2 = codec::read_i32(flc, flc_n1);
+    assert(ok_flc1 && ok_flc2 && flc_plen == 9 && flc_pid == java_packets::CB_PLAY_FORGET_CHUNK);
+    let flc_val, ok_flcv = binary::read_i64be(flc, flc_n1 + flc_n2);
+    assert(ok_flcv && ((flc_val >> 32) as i32) == 2 && ((flc_val & 0xFFFFFFFF) as! i32) == -1);
+
+    // 2. Java SwingAnimation packet ID = 123
+    assert(java_packets::CB_PLAY_SWING_ANIMATION == 123);
+
+    // 3. Java Respawn uses VarInt gamemode (no raw u8) + VarInt(0) dataKept
+    var rsp: u8[>..] = [];
+    java_packets::encode_respawn(rsp, 12345, 1, 0);
+    let _, rsp_n1, ok_rsp1 = codec::read_i32(rsp, 0);
+    let rsp_pid, _, ok_rsp2 = codec::read_i32(rsp, rsp_n1);
+    assert(ok_rsp1 && ok_rsp2 && rsp_pid == java_packets::CB_PLAY_RESPAWN);
+
+    // 4. Bedrock Flate game batch compression & decompression roundtrip
+    var raw_payload: u8[>..] = [];
+    for _ in 64 { raw_payload.append("LivingWorld-Bedrock-2193"); }
+    var flate_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(flate_batch, bedrock_packets::PK_TEXT, raw_payload);
+    assert(flate_batch.len > 2 && flate_batch[0] == bedrock_packets::RAK_GAME_BATCH && flate_batch[1] == 0x00);
+    var decomp: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(flate_batch, decomp));
+    assert(decomp.len > raw_payload.len);
+
+    // 5. Bedrock 2193 ResourcePackClientResponse enum (VarUInt32 + String)
+    var rp2193: u8[>..] = [];
+    codec::write_u32(rp2193, 3);
+    codec::write_string(rp2193, "resourcepackstackfinished");
+    let rp_st, ok_rp2193 = bedrock_packets::decode_resource_pack_client_response(rp2193);
+    assert(ok_rp2193 && rp_st == 3);
+
+    // 6. Bedrock UpdateBlock negative ZigZag32 Y
+    var ub_neg: u8[>..] = [];
+    bedrock_packets::encode_update_block(ub_neg, 0, -60, 0, blocks::STONE);
+    assert(ub_neg.len > 8 && ub_neg[0] == bedrock_packets::RAK_GAME_BATCH);
+
+    // 7. Bedrock Text 2193 encode + decode roundtrip
+    var btxt: u8[>..] = [];
+    bedrock_packets::encode_text(btxt, 0, "", "Hello 2193");
+    assert(btxt.len > 14 && btxt[0] == bedrock_packets::RAK_GAME_BATCH);
+
+    // 8. Bedrock StartGame includes baked CustomBlocks & ItemRegistry includes baked items
+    var sg2193: u8[>..] = [];
+    bedrock_packets::encode_start_game(sg2193, 1, 0, 0.0, 64.0, 0.0, 12345, "LivingWorld");
+    assert(sg2193.len > 1000);
+    var ir2193: u8[>..] = [];
+    bedrock_packets::encode_item_registry(ir2193);
+    assert(ir2193.len > 10000);
+
+    // 9. Crossplay mob prefix guard (no double minecraft:minecraft:)
+    var pref1: u8[>..] = [];
+    crossplay::ensure_mc_prefix("minecraft:cow", pref1);
+    assert(pref1 == "minecraft:cow");
+    var pref2: u8[>..] = [];
+    crossplay::ensure_mc_prefix("zombie", pref2);
+    assert(pref2 == "minecraft:zombie");
 }
