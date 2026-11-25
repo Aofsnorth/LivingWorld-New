@@ -194,7 +194,46 @@ fn neighbor_source_power(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
     return 0;
 }
 
-// Propagates redstone power (up to 15 blocks) from (sx, sy, sz), recording lamp state flips and ignited TNT blocks.
+fn is_redstone_wire(id: u16) -> bool {
+    if id == blocks::REDSTONE_WIRE { return true; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return has_sub(name, "redstone_wire");
+}
+
+fn set_wire_power(id: u16, power: u8) -> u16, bool {
+    var st: u8[>..] = [];
+    blocks::append_canonical_state(id, st);
+    // Find "power=" and replace its digits up to ',' or ']'
+    let needle = "power=";
+    if st.len < needle.len { return id, false; }
+    var pos: i64 = -1;
+    var i:   i64 = 0;
+    while i + needle.len <= st.len {
+        if st[i..i + needle.len] == needle {
+            pos = i;
+            break;
+        }
+        i++;
+    }
+    if pos < 0 { return id, false; }
+    var end = pos + needle.len;
+    while end < st.len && st[end] >= '0' && st[end] <= '9' {
+        end++;
+    }
+    var next: u8[>..] = [];
+    next.append(st[..pos + needle.len]);
+    format(next, power);
+    next.append(st[end..]);
+    let nid = blocks::id_by_state_str(next);
+    if nid >= 0 && (nid as u16) != id {
+        return nid as u16, true;
+    }
+    return id, false;
+}
+
+// Propagates redstone power (up to 15 blocks) from (sx, sy, sz), updating redstone wire
+// power=0..15 blockstates, lamp lighting, powered doors/gates, and ignited TNT blocks.
 fn propagate_collect(
     w:        world::World&,
     sx:       i32,
@@ -207,6 +246,14 @@ fn propagate_collect(
     var init_power: u8              = if is_power_source(src) { 15 } else { neighbor_source_power(w, sx, sy, sz) };
     var queue:      SignalNode[>..] = [];
     queue.push(SignalNode { x: sx, y: sy, z: sz, power: init_power });
+
+    if is_redstone_wire(src) {
+        let wnext, wok = set_wire_power(src, init_power);
+        if wok {
+            world::set_block(w, sx, sy, sz, wnext);
+            changed.push(ChangedBlock { x: sx, y: sy, z: sz, state: wnext });
+        }
+    }
 
     let dx6: i32[6] = [1, -1, 0, 0, 0, 0];
     let dy6: i32[6] = [0, 0, 1, -1, 0, 0];
@@ -242,17 +289,35 @@ fn propagate_collect(
                 if !already {
                     tnt_hits.push(ChangedBlock { x: nx, y: ny, z: nz, state: blocks::TNT });
                 }
-            } else if nb == blocks::REDSTONE_WIRE && cur.power > 1 {
-                let next_p = cur.power - 1;
+            } else if is_redstone_wire(nb) {
+                let next_p: u8 = if cur.power > 1 { cur.power - 1 } else { neighbor_source_power(w, nx, ny, nz) };
                 var seen = false;
                 for prev in queue {
-                    if prev.x == nx && prev.y == ny && prev.z == nz && prev.power >= next_p {
+                    if prev.x == nx && prev.y == ny && prev.z == nz && (prev.power >= next_p || (cur.power == 0 && prev.power == 0)) {
                         seen = true;
                         break;
                     }
                 }
                 if !seen {
+                    let wnext, wok = set_wire_power(nb, next_p);
+                    if wok {
+                        world::set_block(w, nx, ny, nz, wnext);
+                        changed.push(ChangedBlock { x: nx, y: ny, z: nz, state: wnext });
+                    }
                     queue.push(SignalNode { x: nx, y: ny, z: nz, power: next_p });
+                }
+            } else {
+                var nb_name: u8[>..] = [];
+                blocks::append_name(nb, nb_name);
+                if has_sub(nb_name, "_door") || has_sub(nb_name, "trapdoor") || has_sub(nb_name, "fence_gate") {
+                    let want_open = cur.power > 0;
+                    let target_prop = if want_open { "open=true" } else { "open=false" };
+                    let old_prop = if want_open { "open=false" } else { "open=true" };
+                    let dnext, dok = swap_state_prop(nb, old_prop, target_prop);
+                    if dok {
+                        world::set_block(w, nx, ny, nz, dnext);
+                        changed.push(ChangedBlock { x: nx, y: ny, z: nz, state: dnext });
+                    }
                 }
             }
         }

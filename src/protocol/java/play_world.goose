@@ -306,6 +306,39 @@ fn handle_play_world(
                     send_conn(c, open_pkt);
                     return true;
                 }
+                var tname: u8[>..] = [];
+                blocks::append_name(target_blk, tname);
+                if tname == "minecraft:enchanting_table" {
+                    c.open_window_id = 1;
+                    c.open_window_type = 13; // Enchanting Table
+                    c.open_bx = bx;
+                    c.open_by = by;
+                    c.open_bz = bz;
+                    c.enchant_slots[0] = item::empty_stack();
+                    c.enchant_slots[1] = item::empty_stack();
+                    // Count bookshelves in vanilla 5x5x2 ring (distance 2 horizontally, dy 0..1)
+                    var shelves: i32 = 0;
+                    var dz:      i32 = -2;
+                    while dz <= 2 {
+                        var dx: i32 = -2;
+                        while dx <= 2 {
+                            if dx == -2 || dx == 2 || dz == -2 || dz == 2 {
+                                for dy in 2 {
+                                    var sname: u8[>..] = [];
+                                    blocks::append_name(world::get_block(w, bx + dx, by + dy as i32, bz + dz), sname);
+                                    if sname == "minecraft:bookshelf" { shelves++; }
+                                }
+                            }
+                            dx++;
+                        }
+                        dz++;
+                    }
+                    c.enchant_bookshelves = if shelves > 15 { 15 } else { shelves };
+                    var open_pkt: u8[>..] = [];
+                    java_packets::encode_open_screen(open_pkt, 1, 13, "Enchant");
+                    send_conn(c, open_pkt);
+                    return true;
+                }
                 if redstone::interact_block(w, bx, by, bz) {
                     let new_st = world::get_block(w, bx, by, bz);
                     broadcast_block_update(s, bx, by, bz, new_st);
