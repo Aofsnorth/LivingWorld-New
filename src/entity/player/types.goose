@@ -103,6 +103,8 @@ struct Player {
     max_health:         f32                 = 20.0,
     alive:              bool                = true,
     online:             bool                = true,
+    java_spawned:       bool                = false,
+    bedrock_spawned:    bool                = false,
     invuln_ticks:       i32                 = 0,
     fall_distance:      f64                 = 0.0,
     last_fall_distance: f64                 = 0.0,

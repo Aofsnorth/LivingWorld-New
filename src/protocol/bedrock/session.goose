@@ -122,6 +122,34 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
 
     s.peers[peer_idx].spawned = true;
     logging::info("bedrock", "Sent StartGame + ItemRegistry + SubChunk LevelChunks + PlayerSpawn");
+
+    // Introduce all already-online remote players (Java & Bedrock) to this newly spawned Bedrock peer
+    for oi in pmgr.players.len {
+        if oi != pidx && pmgr.players[oi].online {
+            let op = pmgr.players[oi];
+            var pl: u8[>..] = [];
+            bedrock_packets::encode_player_list_add(pl, op.uuid, op.entity_id, op.username);
+            send_reliable(s, peer_idx, pl);
+            var ap: u8[>..] = [];
+            bedrock_packets::encode_add_player(ap, op.uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, op.gamemode);
+            send_reliable(s, peer_idx, ap);
+        }
+    }
+}
+
+fn sync_player_inventory(s: Server&, entity_id: i32, p: player::Player&) {
+    for i in s.peers.len {
+        if !s.peers[i].active || !s.peers[i].spawned { continue; }
+        if s.peers[i].entity_id == entity_id {
+            for slot in 36 {
+                let st = p.inventory[slot];
+                var pkt: u8[>..] = [];
+                bedrock_packets::encode_inventory_slot(pkt, 0, slot as u32, st.item_id, st.count);
+                send_reliable(s, i, pkt);
+            }
+            return;
+        }
+    }
 }
 
 fn emit_block_change(s: Server&, x: i32, y: i32, z: i32, state: u16) {

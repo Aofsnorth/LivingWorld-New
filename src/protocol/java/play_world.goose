@@ -187,10 +187,7 @@ fn handle_play_world(
                             for si in 27 {
                                 let st = containers.chests[cidx].slots[si];
                                 if !item::is_empty(st) {
-                                    let did = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
-                                    var dpkt: u8[>..] = [];
-                                    java_packets::encode_spawn_item_entity(dpkt, did as i32, bx + 0.5, by + 0.5, bz + 0.5, st);
-                                    broadcast_play(s, dpkt);
+                                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
                                 }
                             }
                             let _ = container::remove_chest(containers, bx, by, bz);
@@ -213,10 +210,7 @@ fn handle_play_world(
                     if pmgr.players[c.player_idx].gamemode != 1 {
                         let ld = loot::eval_block_loot(cur_blk, false, 0, w.rng_state);
                         if !item::is_empty(ld.stack) {
-                            let did = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ld.stack);
-                            var dpkt: u8[>..] = [];
-                            java_packets::encode_spawn_item_entity(dpkt, did as i32, bx + 0.5, by + 0.5, bz + 0.5, ld.stack);
-                            broadcast_play(s, dpkt);
+                            let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ld.stack);
                         }
                     }
                 }
@@ -226,24 +220,17 @@ fn handle_play_world(
                 let held = pmgr.players[c.player_idx].inventory[slot];
                 if !item::is_empty(held) {
                     let drop_cnt: u8 = if status == 4 { held.count } else { 1 };
-                    let rad = (pmgr.players[c.player_idx].yaw as f64) * 3.141592653589793 / 180.0;
-                    let vx = -sin(rad) * 0.3;
-                    let vz = cos(rad) * 0.3;
                     let dstack = item::ItemStack { item_id: held.item_id, count: drop_cnt, durability: held.durability };
-                    let did = drops::spawn_with_vel(
+                    let p = pmgr.players[c.player_idx];
+                    let _ = drops::spawn_from_player(
                         drop_store,
-                        pmgr.players[c.player_idx].x,
-                        pmgr.players[c.player_idx].y + 1.3,
-                        pmgr.players[c.player_idx].z,
-                        vx,
-                        0.15,
-                        vz,
+                        p.x,
+                        p.y + 1.32,
+                        p.z,
+                        p.pitch,
+                        p.yaw,
                         dstack,
-                        40,
                     );
-                    var dpkt: u8[>..] = [];
-                    java_packets::encode_spawn_item_entity(dpkt, did as i32, pmgr.players[c.player_idx].x, pmgr.players[c.player_idx].y + 1.3, pmgr.players[c.player_idx].z, dstack);
-                    broadcast_play(s, dpkt);
                     if drop_cnt >= held.count {
                         pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
                     } else {

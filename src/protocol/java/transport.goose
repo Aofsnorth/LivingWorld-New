@@ -185,6 +185,12 @@ fn sync_hotbar(c: JavaConn&, p: player::Player&) {
         let st = p.inventory[i];
         java_packets::encode_set_container_slot(pkt, 0, c.state_id, (36 + i) as i16, st.item_id, st.count);
     }
+    var m: i64 = 9;
+    while m < 36 {
+        let st = p.inventory[m];
+        java_packets::encode_set_container_slot(pkt, 0, c.state_id, m as i16, st.item_id, st.count);
+        m++;
+    }
     let off = p.inventory[40];
     java_packets::encode_set_container_slot(pkt, 0, c.state_id, 45, off.item_id, off.count);
     send_conn(c, pkt);

@@ -3,8 +3,10 @@ namespace drops;
 
 import std;
 import math;
+import gameplay.blocks;
 import gameplay.item;
 import gameplay.drops.store;
+import world.world;
 
 fn merge_nearby_drops(s: Store&) {
     let n = s.items.len;
@@ -161,6 +163,129 @@ fn tick_physics<SolidAt>(s: Store&) {
 fn no_solid(bx: i32, by: i32, bz: i32) -> bool {
     let _ = bx + by + bz;
     return false;
+}
+
+// World-aware drop & XP orb physics tick with real solid-block floor/wall collision.
+fn tick_world(s: Store&, w: world::World&) {
+    s.tick_counter++;
+
+    for &d in s.items {
+        if !d.alive { continue; }
+        d.age_ticks++;
+        if d.pickup_delay > 0 { d.pickup_delay--; }
+        if d.age_ticks >= DESPAWN_TICKS || d.y < VOID_Y {
+            d.alive = false;
+            continue;
+        }
+        let below_blk = world::get_block(w, floor(d.x) as i32, floor(d.y - 0.05) as i32, floor(d.z) as i32);
+        let below_solid = !blocks::is_air_like(below_blk) && blocks::is_solid(below_blk);
+        if d.on_ground && d.vx == 0.0 && d.vy == 0.0 && d.vz == 0.0 && below_solid {
+            continue;
+        }
+
+        d.vy -= DROP_GRAVITY;
+
+        let next_y = d.y + d.vy;
+        let fy_blk = world::get_block(w, floor(d.x) as i32, floor(next_y) as i32, floor(d.z) as i32);
+        if d.vy < 0.0 && !blocks::is_air_like(fy_blk) && blocks::is_solid(fy_blk) {
+            d.y = floor(next_y) + 1.0;
+            d.vy = 0.0;
+            d.on_ground = true;
+        } else {
+            d.y = next_y;
+            d.on_ground = false;
+        }
+
+        let next_x = d.x + d.vx;
+        let fx_blk = world::get_block(w, floor(next_x) as i32, floor(d.y) as i32, floor(d.z) as i32);
+        if blocks::is_air_like(fx_blk) || !blocks::is_solid(fx_blk) {
+            d.x = next_x;
+        } else {
+            d.vx = 0.0;
+        }
+        let next_z = d.z + d.vz;
+        let fz_blk = world::get_block(w, floor(d.x) as i32, floor(d.y) as i32, floor(next_z) as i32);
+        if blocks::is_air_like(fz_blk) || !blocks::is_solid(fz_blk) {
+            d.z = next_z;
+        } else {
+            d.vz = 0.0;
+        }
+
+        d.vx *= AIR_DRAG;
+        d.vy *= AIR_DRAG;
+        d.vz *= AIR_DRAG;
+        if d.on_ground {
+            d.vx *= GROUND_FRICTION;
+            d.vz *= GROUND_FRICTION;
+        }
+        if d.on_ground && abs(d.vx) < SETTLE_EPS && abs(d.vy) < SETTLE_EPS && abs(d.vz) < SETTLE_EPS {
+            d.vx = 0.0;
+            d.vy = 0.0;
+            d.vz = 0.0;
+        }
+        if d.y < VOID_Y { d.alive = false; }
+    }
+
+    merge_nearby_drops(s);
+
+    for &o in s.orbs {
+        if !o.alive { continue; }
+        o.age_ticks++;
+        if o.pickup_delay > 0 { o.pickup_delay--; }
+        if o.age_ticks >= DESPAWN_TICKS || o.y < VOID_Y {
+            o.alive = false;
+            continue;
+        }
+        let below_blk = world::get_block(w, floor(o.x) as i32, floor(o.y - 0.05) as i32, floor(o.z) as i32);
+        let below_solid = !blocks::is_air_like(below_blk) && blocks::is_solid(below_blk);
+        if o.on_ground && o.vx == 0.0 && o.vy == 0.0 && o.vz == 0.0 && below_solid {
+            continue;
+        }
+
+        o.vy -= ORB_GRAVITY;
+
+        let next_y = o.y + o.vy;
+        let fy_blk = world::get_block(w, floor(o.x) as i32, floor(next_y) as i32, floor(o.z) as i32);
+        if o.vy < 0.0 && !blocks::is_air_like(fy_blk) && blocks::is_solid(fy_blk) {
+            o.y = floor(next_y) + 1.0;
+            o.vy = 0.0;
+            o.on_ground = true;
+        } else {
+            o.y = next_y;
+            o.on_ground = false;
+        }
+
+        let next_x = o.x + o.vx;
+        let fx_blk = world::get_block(w, floor(next_x) as i32, floor(o.y) as i32, floor(o.z) as i32);
+        if blocks::is_air_like(fx_blk) || !blocks::is_solid(fx_blk) {
+            o.x = next_x;
+        } else {
+            o.vx = 0.0;
+        }
+        let next_z = o.z + o.vz;
+        let fz_blk = world::get_block(w, floor(o.x) as i32, floor(o.y) as i32, floor(next_z) as i32);
+        if blocks::is_air_like(fz_blk) || !blocks::is_solid(fz_blk) {
+            o.z = next_z;
+        } else {
+            o.vz = 0.0;
+        }
+
+        o.vx *= AIR_DRAG;
+        o.vy *= AIR_DRAG;
+        o.vz *= AIR_DRAG;
+        if o.on_ground {
+            o.vx *= GROUND_FRICTION;
+            o.vz *= GROUND_FRICTION;
+        }
+        if o.on_ground && abs(o.vx) < SETTLE_EPS && abs(o.vy) < SETTLE_EPS && abs(o.vz) < SETTLE_EPS {
+            o.vx = 0.0;
+            o.vy = 0.0;
+            o.vz = 0.0;
+        }
+        if o.y < VOID_Y { o.alive = false; }
+    }
+
+    compact_dead(s);
 }
 
 // Backwards-compatible world-less physics step.

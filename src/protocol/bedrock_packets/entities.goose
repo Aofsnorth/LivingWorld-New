@@ -4,6 +4,7 @@ namespace bedrock_packets;
 import std;
 import binary;
 import protocol.codec;
+import protocol.blockconv;
 import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 
@@ -353,4 +354,213 @@ fn encode_move_actor_absolute(
     body.push(((((yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
     body.push(((((yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
     wrap_game_batch(out, PK_MOVE_ACTOR_ABS, body);
+}
+
+// Write a 16-byte UUID in Bedrock wire order (two little-endian int64 halves reversed,
+// matching gophertunnel Writer.UUID).
+fn write_bedrock_uuid(out: u8[>..]&, uuid: const u8[16]) {
+    var i: i64 = 7;
+    while i >= 0 {
+        out.push(uuid[i]);
+        i--;
+    }
+    var j: i64 = 15;
+    while j >= 8 {
+        out.push(uuid[j]);
+        j--;
+    }
+}
+
+// Write a Protocol 2193 ItemInstance (NetworkID i16le, Count u16le, Metadata u32, HasNetID bool, BlockRID u32, UserData).
+fn write_item_instance(out: u8[>..]&, java_item_id: u16, count: u8) {
+    let net_id: i32 = if java_item_id == 0 || count == 0 { 0 } else { blockconv::java_item_to_bedrock(java_item_id) };
+    if net_id == 0 || count == 0 {
+        binary::write_i16le(out, 0);
+        binary::write_u16le(out, 0);
+        codec::write_u32(out, 0); // MetadataValue
+        out.push(0);              // HasStackNetworkID = false
+        codec::write_u32(out, 0); // BlockRuntimeID = 0
+        codec::write_u32(out, 0); // itemUserData len = 0
+        return;
+    }
+    binary::write_i16le(out, net_id as i16);
+    binary::write_u16le(out, count);
+    codec::write_u32(out, 0); // MetadataValue
+    out.push(0);              // HasStackNetworkID = false
+    codec::write_u32(out, 0); // BlockRuntimeID = 0
+    // itemUserData when present (non-shield): [len=10][nbt_len=0 (i16le)][canBePlacedOn=0 (u32le)][canBreak=0 (u32le)]
+    codec::write_u32(out, 10);
+    binary::write_i16le(out, 0);
+    binary::write_u32le(out, 0);
+    binary::write_u32le(out, 0);
+}
+
+// Encode Bedrock AddItemActor (0x0F) so dropped items render with their real item model & throw velocity.
+fn encode_add_item_actor(
+    out:          u8[>..]&,
+    entity_id:    i64,
+    java_item_id: u16,
+    count:        u8,
+    x:            f32,
+    y:            f32,
+    z:            f32,
+    vx:           f32,
+    vy:           f32,
+    vz:           f32,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag64(body, entity_id);
+    codec::write_i64(body, entity_id);
+    write_item_instance(body, java_item_id, count);
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    binary::write_f32le(body, vx);
+    binary::write_f32le(body, vy);
+    binary::write_f32le(body, vz);
+    codec::write_u32(body, 0); // EntityMetadata count = 0
+    body.push(0);              // FromFishing = false
+    wrap_game_batch(out, PK_ADD_ITEM_ACTOR, body);
+}
+
+// Encode Bedrock TakeItemActor (0x11) to play the fly-to-player pickup animation and remove the drop.
+fn encode_take_item_actor(out: u8[>..]&, item_runtime_id: u64, taker_runtime_id: u64) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, item_runtime_id as! i64);
+    codec::write_i64(body, taker_runtime_id as! i64);
+    wrap_game_batch(out, PK_TAKE_ITEM_ACTOR, body);
+}
+
+// Encode Bedrock InventorySlot (0x32) to sync a single player inventory slot.
+fn encode_inventory_slot(out: u8[>..]&, window_id: u32, slot: u32, java_item_id: u16, count: u8) {
+    var body: u8[>..] = [];
+    codec::write_u32(body, window_id);
+    codec::write_u32(body, slot);
+    body.push(0); // Optional FullContainerName = absent
+    body.push(0); // Optional StorageItem = absent
+    write_item_instance(body, java_item_id, count);
+    wrap_game_batch(out, PK_INVENTORY_SLOT, body);
+}
+
+// Encode Bedrock PlayerList (0x3F) ActionAdd (variant=1) with a valid default Steve 64x64 skin.
+fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, username: const u8[:]) {
+    var body: u8[>..] = [];
+    codec::write_u32(body, 1); // Entries count = 1
+    codec::write_u32(body, 1); // ActionType variant = 1 (PlayerListActionAdd)
+    write_bedrock_uuid(body, uuid);
+    codec::write_zigzag64(body, entity_id);
+    codec::write_string(body, username);
+    codec::write_string(body, ""); // XUID
+    codec::write_string(body, ""); // PlatformChatID
+    binary::write_i32le(body, 7);  // BuildPlatform = Windows (7)
+
+    // Skin (Protocol 2193 Skin.Marshal): 64x64 RGBA Steve skin using baked geometry/resource patch
+    var skin_id: u8[>..] = [];
+    format(skin_id, "lw_skin_", entity_id);
+    codec::write_string(body, skin_id);
+    codec::write_string(body, ""); // PlayFabID
+    codec::write_u32(body, blockconv::skin_resource_patch_len() as u32);
+    blockconv::append_skin_resource_patch(body);
+    binary::write_u32le(body, 64); // SkinImageWidth
+    binary::write_u32le(body, 64); // SkinImageHeight
+    codec::write_u32(body, 64 * 64 * 4); // SkinData len = 16384
+    // Compact Steve-colored RGBA texture (skin/shirt/pants tones)
+    for row in 64 {
+        for col in 64 {
+            let is_head = row < 16 && col < 32;
+            let is_shirt = row >= 16 && row < 32;
+            if is_head {
+                body.push(0xC6); body.push(0x96); body.push(0x74); body.push(0xFF);
+            } else if is_shirt {
+                body.push(0x00); body.push(0xAA); body.push(0xAA); body.push(0xFF);
+            } else {
+                body.push(0x3B); body.push(0x4C); body.push(0x9E); body.push(0xFF);
+            }
+        }
+    }
+    codec::write_u32(body, 0); // Animations count
+    binary::write_u32le(body, 0); // CapeImageWidth
+    binary::write_u32le(body, 0); // CapeImageHeight
+    codec::write_u32(body, 0);    // CapeData len
+    codec::write_u32(body, blockconv::skin_geometry_len() as u32);
+    blockconv::append_skin_geometry(body);
+    codec::write_string(body, "1.12.0"); // GeometryDataEngineVersion
+    codec::write_u32(body, 0);           // AnimationData len
+    codec::write_string(body, "");       // CapeID
+    codec::write_string(body, skin_id);  // FullID
+    body.push(1);                        // ArmSize = ArmSizeWide (1)
+    binary::write_u32be(body, 0xFF000000); // SkinColour BEARGB
+    codec::write_u32(body, 0);           // PersonaPieces count
+    codec::write_u32(body, 0);           // PieceTintColours count
+    body.push(0);                        // PremiumSkin
+    body.push(0);                        // PersonaSkin
+    body.push(0);                        // PersonaCapeOnClassicSkin
+    body.push(0);                        // PrimaryUser
+    body.push(1);                        // OverrideAppearance
+    codec::write_string(body, "true");   // Trusted
+    codec::write_string(body, "");       // ProfileHash
+
+    body.push(0);                        // Teacher
+    body.push(0);                        // Host
+    body.push(0);                        // SubClient
+    binary::write_u32be(body, 0xFFFFFFFF); // PlayerColour BEARGB
+    wrap_game_batch(out, PK_PLAYER_LIST, body);
+}
+
+// Encode Bedrock PlayerList (0x3F) ActionRemove (variant=0).
+fn encode_player_list_remove(out: u8[>..]&, uuid: const u8[16]) {
+    var body: u8[>..] = [];
+    codec::write_u32(body, 1); // Entries count = 1
+    codec::write_u32(body, 0); // ActionType variant = 0 (PlayerListActionRemove)
+    write_bedrock_uuid(body, uuid);
+    wrap_game_batch(out, PK_PLAYER_LIST, body);
+}
+
+// Encode Bedrock AddPlayer (0x0C) so Bedrock clients see Java (and other Bedrock) players.
+fn encode_add_player(
+    out:       u8[>..]&,
+    uuid:      const u8[16],
+    username:  const u8[:],
+    entity_id: i64,
+    x:         f32,
+    feet_y:    f32,
+    z:         f32,
+    pitch:     f32,
+    yaw:       f32,
+    gamemode:  i32,
+) {
+    var body: u8[>..] = [];
+    write_bedrock_uuid(body, uuid);
+    codec::write_string(body, username);
+    codec::write_i64(body, entity_id); // EntityRuntimeID
+    codec::write_string(body, "");     // PlatformChatID
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, feet_y);
+    binary::write_f32le(body, z);
+    binary::write_f32le(body, 0.0); // vx
+    binary::write_f32le(body, 0.0); // vy
+    binary::write_f32le(body, 0.0); // vz
+    binary::write_f32le(body, pitch);
+    binary::write_f32le(body, yaw);
+    binary::write_f32le(body, yaw); // HeadYaw
+    write_item_instance(body, 0, 0); // HeldItem = empty
+    codec::write_zigzag32(body, gamemode);
+    codec::write_u32(body, 0); // EntityMetadata count = 0
+    codec::write_u32(body, 0); // EntityProperties IntProperties count = 0
+    codec::write_u32(body, 0); // EntityProperties FloatProperties count = 0
+    // AbilityData: EntityUniqueID (i64le), PlayerPermissions (u8), CommandPermissions (u8), Layers (1)
+    binary::write_i64le(body, entity_id);
+    body.push(1); // Member
+    body.push(0); // Normal
+    codec::write_u32(body, 1); // 1 base layer
+    binary::write_u16le(body, 1); // AbilityLayerTypeBase
+    binary::write_u32le(body, 0x7FFFF);
+    binary::write_u32le(body, 0x3F);
+    binary::write_f32le(body, 0.05);
+    binary::write_f32le(body, 1.0);
+    binary::write_f32le(body, 0.1);
+    codec::write_u32(body, 0);     // EntityLinks count = 0
+    codec::write_string(body, ""); // DeviceID
+    binary::write_i32le(body, 7);  // BuildPlatform = Windows
+    wrap_game_batch(out, PK_ADD_PLAYER, body);
 }

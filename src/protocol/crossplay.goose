@@ -70,33 +70,72 @@ fn broadcast_time(
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
 }
 
-// Synchronize cross-edition player positions: Java clients see Bedrock players, Bedrock clients see Java players.
+// Synchronize cross-edition player visibility (join/leave) and positions:
+// Java clients see Bedrock players, Bedrock clients see Java players.
 fn sync_player_positions(
     jsrv: java_proto::Server&,
     bsrv: bedrock_proto::Server&,
     pmgr: player::Manager&,
 ) {
-    for p in pmgr.players {
-        if !p.online { continue; }
+    for &p in pmgr.players {
         match p.edition {
             Bedrock => {
-                var jtp: u8[>..] = [];
-                java_packets::encode_entity_teleport(jtp, p.entity_id, p.x, p.y, p.z, p.yaw, p.pitch, p.on_ground);
-                java_proto::broadcast_play(jsrv, jtp);
+                if p.online {
+                    if !p.java_spawned {
+                        var jjoin: u8[>..] = [];
+                        java_packets::encode_player_info_add(jjoin, p);
+                        java_packets::encode_spawn_player_entity(jjoin, p);
+                        java_packets::encode_player_metadata(jjoin, p);
+                        java_proto::broadcast_play(jsrv, jjoin);
+                        var jmsg: u8[>..] = [];
+                        format(jmsg, p.username, " joined the game");
+                        java_proto::broadcast_system_chat_colored(jsrv, jmsg, "yellow");
+                        p.java_spawned = true;
+                    }
+                    var jtp: u8[>..] = [];
+                    java_packets::encode_entity_teleport(jtp, p.entity_id, p.x, p.y, p.z, p.yaw, p.pitch, p.on_ground);
+                    java_packets::encode_rotate_head(jtp, p.entity_id, p.yaw);
+                    java_proto::broadcast_play(jsrv, jtp);
+                } else if p.java_spawned {
+                    var jrem: u8[>..] = [];
+                    java_packets::encode_remove_entity(jrem, p.entity_id);
+                    java_packets::encode_player_info_remove(jrem, p.uuid);
+                    java_proto::broadcast_play(jsrv, jrem);
+                    p.java_spawned = false;
+                }
             },
             Java => {
-                var bmv: u8[>..] = [];
-                bedrock_packets::encode_move_player(
-                    bmv,
-                    p.entity_id as! u64,
-                    p.x as f32,
-                    (p.y + 1.62) as f32,
-                    p.z as f32,
-                    p.pitch,
-                    p.yaw,
-                    p.on_ground,
-                );
-                bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                if p.online {
+                    if !p.bedrock_spawned {
+                        var bpl: u8[>..] = [];
+                        bedrock_packets::encode_player_list_add(bpl, p.uuid, p.entity_id, p.username);
+                        bedrock_proto::broadcast_game_packet(bsrv, bpl);
+                        var bap: u8[>..] = [];
+                        bedrock_packets::encode_add_player(bap, p.uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.gamemode);
+                        bedrock_proto::broadcast_game_packet(bsrv, bap);
+                        p.bedrock_spawned = true;
+                    }
+                    var bmv: u8[>..] = [];
+                    bedrock_packets::encode_move_player(
+                        bmv,
+                        p.entity_id as! u64,
+                        p.x as f32,
+                        (p.y + 1.62) as f32,
+                        p.z as f32,
+                        p.pitch,
+                        p.yaw,
+                        p.on_ground,
+                    );
+                    bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                } else if p.bedrock_spawned {
+                    var brem: u8[>..] = [];
+                    bedrock_packets::encode_remove_actor(brem, p.entity_id);
+                    bedrock_proto::broadcast_game_packet(bsrv, brem);
+                    var bplr: u8[>..] = [];
+                    bedrock_packets::encode_player_list_remove(bplr, p.uuid);
+                    bedrock_proto::broadcast_game_packet(bsrv, bplr);
+                    p.bedrock_spawned = false;
+                }
             },
         }
     }
@@ -278,38 +317,58 @@ fn sync_mobs_and_drops(
         java_proto::broadcast_play(jsrv, jmob_wire);
     }
 
-    // 2. Item Drops: spawn new drops and remove expired/collected drops on both editions
+    // 2. Item Drops: spawn new drops with velocity, sync moving drops, and remove expired drops on both editions
     var jdrop_wire: u8[>..] = [];
     for &d in drop_store.items {
         if d.alive {
             if !d.spawned_net {
                 java_packets::encode_spawn_item_entity(jdrop_wire, d.id as i32, d.x, d.y, d.z, d.stack);
+                java_packets::encode_set_entity_motion(jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
                 var bdrop: u8[>..] = [];
-                bedrock_packets::encode_add_actor(bdrop, d.id as i32, "minecraft:item", d.x as f32, d.y as f32, d.z as f32, 0.0);
+                bedrock_packets::encode_add_item_actor(
+                    bdrop,
+                    d.id,
+                    d.stack.item_id,
+                    d.stack.count,
+                    d.x as f32,
+                    d.y as f32,
+                    d.z as f32,
+                    d.vx as f32,
+                    d.vy as f32,
+                    d.vz as f32,
+                );
                 bedrock_proto::broadcast_game_packet(bsrv, bdrop);
                 d.spawned_net = true;
+            } else if !d.on_ground || d.vx != 0.0 || d.vy != 0.0 || d.vz != 0.0 {
+                java_packets::encode_entity_teleport(jdrop_wire, d.id as i32, d.x, d.y, d.z, 0.0, 0.0, d.on_ground);
+                var bmv: u8[>..] = [];
+                bedrock_packets::encode_move_actor_absolute(bmv, d.id as! u64, d.x as f32, d.y as f32, d.z as f32, 0.0, 0.0, d.on_ground);
+                bedrock_proto::broadcast_game_packet(bsrv, bmv);
             }
         } else if d.spawned_net && !d.despawn_notified {
             java_packets::encode_remove_entity(jdrop_wire, d.id as i32);
             var brem: u8[>..] = [];
-            bedrock_packets::encode_remove_actor(brem, d.id as i32);
+            bedrock_packets::encode_remove_actor(brem, d.id);
             bedrock_proto::broadcast_game_packet(bsrv, brem);
             d.despawn_notified = true;
         }
     }
 
     // 3. Automatic drop & XP orb pickup for online alive players
-    // NOTE: Do NOT send RemoveEntity right after TakeItemEntity so Java plays the fly-to-player animation.
+    // NOTE: Do NOT send RemoveEntity right after TakeItemEntity so both Java & Bedrock play the fly-to-player animation.
     for &p in pmgr.players {
         if !p.online || !p.alive { continue; }
         let drop_id, picked, ok = drops::try_pickup_with_id(drop_store, p.x, p.y, p.z);
         if ok {
             if player::give_item(p, picked) {
                 java_packets::encode_take_item_entity(jdrop_wire, drop_id as i32, p.entity_id, picked.count);
-                var brem: u8[>..] = [];
-                bedrock_packets::encode_remove_actor(brem, drop_id as i32);
-                bedrock_proto::broadcast_game_packet(bsrv, brem);
-                java_proto::sync_player_hotbar(jsrv, p.entity_id, p);
+                var btake: u8[>..] = [];
+                bedrock_packets::encode_take_item_actor(btake, drop_id as! u64, p.entity_id as! u64);
+                bedrock_proto::broadcast_game_packet(bsrv, btake);
+                match p.edition {
+                    Java => { java_proto::sync_player_hotbar(jsrv, p.entity_id, p); },
+                    Bedrock => { bedrock_proto::sync_player_inventory(bsrv, p.entity_id, p); },
+                }
             } else {
                 // Inventory full: re-spawn drop at player feet
                 let _ = drops::spawn(drop_store, p.x, p.y, p.z, picked);

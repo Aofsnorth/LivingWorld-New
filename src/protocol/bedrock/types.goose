@@ -88,6 +88,7 @@ struct BedrockPeer {
     logged_in:  bool     = false,
     spawned:    bool     = false,
     player_idx: i64      = -1,
+    entity_id:  i32      = 0,
     active:     bool     = true,
 }
 

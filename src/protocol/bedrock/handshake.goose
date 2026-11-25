@@ -59,6 +59,7 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     let sx, sy, sz = world::find_safe_spawn(w);
     let pidx = player::spawn_player(pmgr, uname, version::Edition.Bedrock, sx + 0.5, sy, sz + 0.5, s.default_gamemode);
     s.peers[peer_idx].player_idx = pidx;
+    s.peers[peer_idx].entity_id = pmgr.players[pidx].entity_id;
     s.peers[peer_idx].logged_in = true;
     var jlog: u8[>..] = [];
     format(jlog, "Player ", uname, " joined (Bedrock from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, ")");

@@ -210,7 +210,7 @@ fn tick_once(
     if rt.cfg.world.spawn_mobs && (rt.ticks_executed % 5) == 0 {
         let _ = mobspawn::spawn_tick(w, players, mobs, w.rng_state, false);
     }
-    drops::tick(drop_store);
+    drops::tick_world(drop_store, w);
     rt.ticks_executed++;
 
     if (rt.ticks_executed % 2) == 0 {

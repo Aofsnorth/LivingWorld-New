@@ -96,9 +96,7 @@ fn handle_inventory_transaction(
                 if pmgr.players[pidx].gamemode != 1 {
                     let ld = loot::eval_block_loot(cur_blk, false, 0, w.rng_state);
                     if !item::is_empty(ld.stack) {
-                        if !player::give_item(pmgr.players[pidx], ld.stack) {
-                            let _ = drops::spawn(drop_store, tx.bx + 0.5, tx.by + 0.5, tx.bz + 0.5, ld.stack);
-                        }
+                        let _ = drops::spawn(drop_store, tx.bx + 0.5, tx.by + 0.5, tx.bz + 0.5, ld.stack);
                     }
                 }
             }
