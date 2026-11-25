@@ -133,6 +133,7 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
             var ap: u8[>..] = [];
             bedrock_packets::encode_add_player(ap, op.uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, op.gamemode);
             send_reliable(s, peer_idx, ap);
+            pmgr.players[oi].bedrock_spawned = true;
         }
     }
 }

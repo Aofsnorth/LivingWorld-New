@@ -329,6 +329,7 @@ fn encode_add_actor(
     codec::write_u32(body, 0);      // int properties
     codec::write_u32(body, 0);      // float properties
     codec::write_u32(body, 0);      // links count
+    body.push(0);                   // Optional[PassengerOfBlock] = absent
     wrap_game_batch(out, PK_ADD_ACTOR, body);
 }
 
