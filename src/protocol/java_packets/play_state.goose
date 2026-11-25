@@ -1,0 +1,249 @@
+// Java Edition Protocol 777 configuration, login/play state, weather, and command encoders.
+namespace java_packets;
+
+import std;
+import binary;
+import protocol.codec;
+import protocol.blockconv;
+import protocol.java_packets.constants;
+
+fn encode_known_packs(out: u8[>..]&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 1);
+    codec::write_string(body, "minecraft");
+    codec::write_string(body, "core");
+    codec::write_string(body, "26.3");
+    codec::frame_java_packet(out, CB_CFG_KNOWN_PACKS, body);
+}
+
+fn encode_config_ping(out: u8[>..]&, id: i32) {
+    var body: u8[>..] = [];
+    binary::write_i32be(body, id);
+    codec::frame_java_packet(out, CB_CFG_PING, body);
+}
+
+fn encode_finish_configuration(out: u8[>..]&) {
+    var empty: u8[>..] = [];
+    codec::frame_java_packet(out, CB_CFG_FINISH, empty);
+}
+
+// Exact Protocol 777 (26.3) ClientboundGameLogin wire layout.
+fn encode_login_play(
+    out:         u8[>..]&,
+    entity_id:   i32,
+    max_players: i32,
+    view_dist:   i32,
+    sim_dist:    i32,
+    gamemode:    u8,
+    hashed_seed: i64,
+    online_mode: bool,
+) {
+    var body: u8[>..] = [];
+    binary::write_i32be(body, entity_id);
+    body.push(0); // isHardcore
+    codec::write_i32(body, 1); // worldNames count
+    codec::write_string(body, "minecraft:overworld");
+    codec::write_i32(body, max_players);
+    codec::write_i32(body, view_dist);
+    codec::write_i32(body, sim_dist);
+    body.push(0); // reducedDebugInfo
+    body.push(1); // enableRespawnScreen
+    body.push(0); // doLimitedCrafting
+    // SpawnInfo
+    codec::write_i32(body, 0); // dimension type ID in registry
+    codec::write_string(body, "minecraft:overworld");
+    binary::write_i64be(body, hashed_seed);
+    codec::write_i32(body, gamemode); // GameType.STREAM_CODEC = VarInt
+    codec::write_i32(body, 0); // previousGamemode (OPTIONAL_VAR_INT: 0 = empty)
+    body.push(0); // isDebug
+    body.push(0); // isFlat
+    body.push(0); // hasLastDeathLocation
+    codec::write_i32(body, 0); // portalCooldown
+    codec::write_i32(body, 63); // seaLevel
+    body.push(if online_mode { 1 } else { 0 }); // onlineMode (26.3)
+    body.push(0); // enforcesSecureChat
+    codec::frame_java_packet(out, CB_PLAY_LOGIN, body);
+}
+
+fn encode_player_abilities(out: u8[>..]&, gamemode: i32) {
+    var flags: u8 = 0x00;
+    if gamemode == 1 {
+        flags = 0x0D; // invulnerable | allowFlying | instabuild
+    } else if gamemode == 3 {
+        flags = 0x07; // invulnerable | flying | allowFlying
+    }
+    var body: u8[>..] = [];
+    body.push(flags);
+    binary::write_f32be(body, 0.05); // flyingSpeed
+    binary::write_f32be(body, 0.1);  // walkingSpeed / FOV modifier
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_ABILITIES, body);
+}
+
+fn encode_set_chunk_cache_radius(out: u8[>..]&, radius: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, radius);
+    codec::frame_java_packet(out, CB_PLAY_SET_CHUNK_RADIUS, body);
+}
+
+fn encode_set_simulation_distance(out: u8[>..]&, dist: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, dist);
+    codec::frame_java_packet(out, CB_PLAY_SET_SIM_DIST, body);
+}
+
+fn encode_set_chunk_cache_center(out: u8[>..]&, cx: i32, cz: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, cx);
+    codec::write_i32(body, cz);
+    codec::frame_java_packet(out, CB_PLAY_SET_CHUNK_CENTER, body);
+}
+
+// MC 26.1+ SetDefaultSpawnPosition: RespawnData = GlobalPos{Identifier, Position} + yaw + pitch
+fn encode_set_default_spawn(out: u8[>..]&, x: i32, y: i32, z: i32, angle: f32) {
+    var body: u8[>..] = [];
+    codec::write_string(body, "minecraft:overworld");
+    binary::write_u64be(body, codec::pack_pos(x, y, z));
+    binary::write_f32be(body, angle);
+    binary::write_f32be(body, 0.0);
+    codec::frame_java_packet(out, CB_PLAY_SET_DEFAULT_SPAWN, body);
+}
+
+fn encode_block_changed_ack(out: u8[>..]&, sequence: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, sequence);
+    codec::frame_java_packet(out, CB_PLAY_BLOCK_CHANGED_ACK, body);
+}
+
+fn encode_sync_player_pos(out: u8[>..]&, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, teleport_id: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, teleport_id);
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    binary::write_f64be(body, 0.0);
+    binary::write_f64be(body, 0.0);
+    binary::write_f64be(body, 0.0);
+    binary::write_f32be(body, yaw);
+    binary::write_f32be(body, pitch);
+    binary::write_i32be(body, 0);
+    codec::frame_java_packet(out, CB_PLAY_SYNC_POS, body);
+}
+
+fn encode_keep_alive(out: u8[>..]&, keep_alive_id: i64) {
+    var body: u8[>..] = [];
+    binary::write_i64be(body, keep_alive_id);
+    codec::frame_java_packet(out, CB_PLAY_KEEP_ALIVE, body);
+}
+
+fn encode_set_health(out: u8[>..]&, health: f32, food: i32, saturation: f32) {
+    var body: u8[>..] = [];
+    binary::write_f32be(body, health);
+    codec::write_i32(body, food);
+    binary::write_f32be(body, saturation);
+    codec::frame_java_packet(out, CB_PLAY_SET_HEALTH, body);
+}
+
+fn encode_set_experience(out: u8[>..]&, progress: f32, level: i32, total_xp: i32) {
+    var body: u8[>..] = [];
+    binary::write_f32be(body, progress);
+    codec::write_i32(body, level);
+    codec::write_i32(body, total_xp);
+    codec::frame_java_packet(out, CB_PLAY_SET_EXPERIENCE, body);
+}
+
+// MC 26.1+ SetTime (WorldClock format):
+// Long gameTime + VarInt(1) + VarInt(0 clockId=overworld) + VarLong(totalTicks) + Float(0) + Float(rate)
+fn encode_update_time(out: u8[>..]&, world_age: i64, daytime: i64, advance: bool) {
+    var body: u8[>..] = [];
+    binary::write_i64be(body, world_age);
+    codec::write_i32(body, 1);
+    codec::write_i32(body, 0);
+    codec::write_i64(body, daytime);
+    binary::write_f32be(body, 0.0);
+    binary::write_f32be(body, if advance { 1.0 } else { 0.0 });
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_TIME, body);
+}
+
+fn encode_game_event(out: u8[>..]&, event: u8, value: f32) {
+    var body: u8[>..] = [];
+    body.push(event);
+    binary::write_f32be(body, value);
+    codec::frame_java_packet(out, CB_PLAY_GAME_EVENT, body);
+}
+
+fn encode_block_update(out: u8[>..]&, x: i32, y: i32, z: i32, canonical_state: u16) {
+    var body: u8[>..] = [];
+    binary::write_u64be(body, codec::pack_pos(x, y, z));
+    codec::write_i32(body, blockconv::canonical_to_java(canonical_state));
+    codec::frame_java_packet(out, CB_PLAY_BLOCK_UPDATE, body);
+}
+
+fn encode_system_chat(out: u8[>..]&, message: const u8[:], overlay: bool) {
+    var body: u8[>..] = [];
+    nbt::begin_network_compound(body);
+    nbt::write_string(body, "text", message);
+    nbt::end_compound(body);
+    body.push(if overlay { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_SYSTEM_CHAT, body);
+}
+
+// Player Info Update (AddPlayer + UpdateListed + UpdateGameMode + UpdateLatency)
+
+fn encode_login_compression(out: u8[>..]&, threshold: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, threshold);
+    codec::frame_java_packet(out, 0x03, body);
+}
+
+fn encode_chunk_batch_start(out: u8[>..]&) {
+    var empty: u8[>..] = [];
+    codec::frame_java_packet(out, CB_PLAY_CHUNK_BATCH_START, empty);
+}
+
+fn encode_chunk_batch_finished(out: u8[>..]&, batch_size: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, batch_size);
+    codec::frame_java_packet(out, CB_PLAY_CHUNK_BATCH_FIN, body);
+}
+
+// ForgetLevelChunk (ID 38): single packed ChunkPos.toLong() = (z << 32) | (x & 0xFFFFFFFF)
+fn encode_forget_chunk(out: u8[>..]&, cx: i32, cz: i32) {
+    var body: u8[>..] = [];
+    let packed: i64 = ((cz as i64) << 32) | ((cx as i64) & 0xFFFFFFFF);
+    binary::write_i64be(body, packed);
+    codec::frame_java_packet(out, CB_PLAY_FORGET_CHUNK, body);
+}
+
+fn encode_change_difficulty(out: u8[>..]&, difficulty: u8, locked: bool) {
+    var body: u8[>..] = [];
+    body.push(difficulty);
+    body.push(if locked { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_CHANGE_DIFFICULTY, body);
+}
+
+// Vanilla GameEvents: 1 = BeginRain, 2 = EndRain, 7 = RainLevel, 8 = ThunderLevel
+fn encode_weather(out: u8[>..]&, raining: bool, thundering: bool) {
+    encode_game_event(out, if raining { 1 } else { 2 }, 0.0);
+    encode_game_event(out, 7, if raining { 1.0 } else { 0.0 });
+    encode_game_event(out, 8, if raining && thundering { 1.0 } else { 0.0 });
+}
+
+fn encode_commands_basic(out: u8[>..]&) {
+    let cmds: const u8[:][10] = [
+        "help", "list", "gamemode", "tp", "give", "time", "weather", "seed", "say", "stop",
+    ];
+    var body: u8[>..] = [];
+    codec::write_i32(body, 11); // node 0 (root) + 10 literal nodes
+    // Node 0: root (flags=0), children 1..10
+    body.push(0x00);
+    codec::write_i32(body, 10);
+    for i in 10 { codec::write_i32(body, (i + 1) as i32); }
+    // Nodes 1..10: literal (0x01) | executable (0x04) = 0x05
+    for i in 10 {
+        body.push(0x05);
+        codec::write_i32(body, 0); // no children
+        codec::write_string(body, cmds[i]);
+    }
+    codec::write_i32(body, 0); // root index = 0
+    codec::frame_java_packet(out, CB_PLAY_COMMANDS, body);
+}

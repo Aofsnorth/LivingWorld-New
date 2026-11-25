@@ -1,0 +1,314 @@
+// Vanilla 3D AABB ray-exposure & blast-resistance explosions.
+namespace combat_sim;
+
+import std;
+import math;
+import gameplay.blocks;
+import world.world;
+import entity.player;
+import entity.mob;
+import entity.combat_sim.types;
+
+// --- Ray-Exposure & Blast-Resistance Explosions (mirrors explosion.go + vanilla ray exposure) ---
+
+fn compute_explosion_damage(power: f64, distance: f64) -> f32 {
+    let radius = power * 2.0;
+    if distance >= radius { return 0.0; }
+    let falloff = 1.0 - (distance / radius);
+    return ceil(falloff * power * 4.0) as f32;
+}
+
+// Checks whether the ray from (x0,y0,z0) to (x1,y1,z1) is unobstructed by solid blocks.
+fn ray_unobstructed(w: world::World&, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> bool {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let dz = z1 - z0;
+    let dist = sqrt(dx * dx + dy * dy + dz * dz);
+    if dist < 0.001 { return true; }
+    let steps = (ceil(dist * 4.0) as i32) + 1;
+    let ox = floor(x0) as i32;
+    let oy = floor(y0) as i32;
+    let oz = floor(z0) as i32;
+    for i in 1..steps {
+        let t = (i as f64) / steps;
+        let bx = floor(x0 + dx * t) as i32;
+        let by = floor(y0 + dy * t) as i32;
+        let bz = floor(z0 + dz * t) as i32;
+        if bx == ox && by == oy && bz == oz { continue; }
+        if blocks::is_solid(world::get_block(w, bx, by, bz)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Vanilla 3D AABB ray-exposure fraction in [0.0, 1.0] from explosion center (cx, cy, cz).
+fn calc_aabb_exposure(
+    w:     world::World&,
+    cx:    f64, cy: f64, cz: f64,
+    min_x: f64, min_y: f64, min_z: f64,
+    max_x: f64, max_y: f64, max_z: f64,
+) -> f64 {
+    let dx = max_x - min_x;
+    let dy = max_y - min_y;
+    let dz = max_z - min_z;
+    if dx <= 0.0 || dy <= 0.0 || dz <= 0.0 { return 0.0; }
+
+    let step_x = 1.0 / (dx * 2.0 + 1.0);
+    let step_y = 1.0 / (dy * 2.0 + 1.0);
+    let step_z = 1.0 / (dz * 2.0 + 1.0);
+    let off_x = (1.0 - floor(1.0 / step_x) * step_x) * 0.5;
+    let off_z = (1.0 - floor(1.0 / step_z) * step_z) * 0.5;
+
+    var visible: i32 = 0;
+    var total:   i32 = 0;
+    var rx:      f64 = 0.0;
+    while rx <= 1.0001 {
+        var ry: f64 = 0.0;
+        while ry <= 1.0001 {
+            var rz: f64 = 0.0;
+            while rz <= 1.0001 {
+                let px = min_x + dx * rx + off_x;
+                let py = min_y + dy * ry;
+                let pz = min_z + dz * rz + off_z;
+                if ray_unobstructed(w, cx, cy, cz, px, py, pz) {
+                    visible++;
+                }
+                total++;
+                rz += step_z;
+            }
+            ry += step_y;
+        }
+        rx += step_x;
+    }
+    if total == 0 { return 0.0; }
+    return (visible as f64) / total;
+}
+
+fn explode_internal(
+    w:            world::World&,
+    pmgr:         player::Manager&,
+    mstore:       mob::Store&,
+    cx:           f64,
+    cy:           f64,
+    cz:           f64,
+    power:        f32,
+    break_blocks: bool,
+    hit_mobs:     bool,
+) -> ExplosionResult {
+    let radius = (power as f64) * 2.0;
+    var res = ExplosionResult {
+        x:      cx,
+        y:      cy,
+        z:      cz,
+        power:  power,
+        radius: radius,
+    };
+    if power <= 0.0 { return res; }
+
+    // 1. Vanilla 16x16x16 surface ray blast-resistance block destruction
+    if break_blocks {
+        let bx0 = floor(cx) as i32;
+        let by0 = floor(cy) as i32;
+        let bz0 = floor(cz) as i32;
+        // Destroy origin block if breakable and resistance allows
+        let orig_id = world::get_block(w, bx0, by0, bz0);
+        if orig_id != blocks::AIR {
+            let opr = blocks::props(orig_id);
+            if opr.hardness >= 0.0 && opr.resistance <= power * 3.0 {
+                world::set_block(w, bx0, by0, bz0, blocks::AIR);
+                if res.blocks.len < 256 { res.blocks.push(BlockHit { x: bx0, y: by0, z: bz0 }); }
+                res.destroyed++;
+            }
+        }
+
+        // Cast rays along the 16x16x16 cube surface with step 0.3 blocks
+        for gx in 16 {
+            for gy in 16 {
+                for gz in 16 {
+                    if gx != 0 && gx != 15 && gy != 0 && gy != 15 && gz != 0 && gz != 15 {
+                        continue;
+                    }
+                    var rdx = (gx as f64) / 15.0 * 2.0 - 1.0;
+                    var rdy = (gy as f64) / 15.0 * 2.0 - 1.0;
+                    var rdz = (gz as f64) / 15.0 * 2.0 - 1.0;
+                    let rlen = sqrt(rdx * rdx + rdy * rdy + rdz * rdz);
+                    rdx = (rdx / rlen) * 0.3;
+                    rdy = (rdy / rlen) * 0.3;
+                    rdz = (rdz / rlen) * 0.3;
+
+                    var intensity = (power as f64) * 1.0;
+                    var px = cx;
+                    var py = cy;
+                    var pz = cz;
+                    while intensity > 0.0 {
+                        let tx = floor(px) as i32;
+                        let ty = floor(py) as i32;
+                        let tz = floor(pz) as i32;
+                        if ty < chunk::MIN_Y || ty > chunk::MAX_Y { break; }
+                        let bid = world::get_block(w, tx, ty, tz);
+                        if bid != blocks::AIR {
+                            let bpr = blocks::props(bid);
+                            if bpr.hardness < 0.0 {
+                                break; // Bedrock / unbreakable stops the ray completely
+                            }
+                            intensity -= ((bpr.resistance as f64) + 0.3) * 0.3;
+                            if intensity > 0.0 && bpr.resistance <= power * 3.0 {
+                                world::set_block(w, tx, ty, tz, blocks::AIR);
+                                if res.blocks.len < 256 { res.blocks.push(BlockHit { x: tx, y: ty, z: tz }); }
+                                res.destroyed++;
+                            }
+                        }
+                        intensity -= 0.225;
+                        px += rdx;
+                        py += rdy;
+                        pz += rdz;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Player damage & knockback with full 3D AABB ray-exposure
+    for pi in pmgr.players.len {
+        if !pmgr.players[pi].online || !pmgr.players[pi].alive || pmgr.players[pi].gamemode == 3 { continue; }
+        let px = pmgr.players[pi].x;
+        let py = pmgr.players[pi].y;
+        let pz = pmgr.players[pi].z;
+
+        // Closest point on player's AABB (0.6 x 1.8)
+        let cdx = if abs(cx - px) > 0.3 { abs(cx - px) - 0.3 } else { 0.0 };
+        let cdz = if abs(cz - pz) > 0.3 { abs(cz - pz) - 0.3 } else { 0.0 };
+        let cdy = if cy < py { py - cy } else if cy > py + PLAYER_HEIGHT { cy - (py + PLAYER_HEIGHT) } else { 0.0 };
+        let dist = sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
+        if dist >= radius { continue; }
+
+        let exposure = calc_aabb_exposure(w, cx, cy, cz, px - 0.3, py, pz - 0.3, px + 0.3, py + PLAYER_HEIGHT, pz + 0.3);
+        if exposure <= 0.0 { continue; }
+
+        let impact = (1.0 - (dist / radius)) * exposure;
+        let raw_dmg = floor((impact * impact + impact) * 0.5 * 7.0 * radius + 1.0);
+        let dir_x = px - cx;
+        let dir_y = (py + 0.9) - cy;
+        let dir_z = pz - cz;
+        let dlen = sqrt(dir_x * dir_x + dir_y * dir_y + dir_z * dir_z);
+        let nx = if dlen > 0.0001 { dir_x / dlen } else { 0.0 };
+        let ny = if dlen > 0.0001 { dir_y / dlen } else { 1.0 };
+        let nz = if dlen > 0.0001 { dir_z / dlen } else { 0.0 };
+        let kx = nx * impact;
+        let ky = ny * impact + 0.3 * exposure;
+        let kz = nz * impact;
+
+        player::record_damage_cause(pmgr.players[pi], "explosion", "");
+        let dealt = player::apply_damage(pmgr.players[pi], raw_dmg, false, false);
+        pmgr.players[pi].push_vx += kx;
+        pmgr.players[pi].push_vy += ky;
+        pmgr.players[pi].push_vz += kz;
+
+        if res.players.len < 32 {
+            res.players.push(PlayerExplosionHit {
+                player_idx: pi,
+                entity_id:  pmgr.players[pi].entity_id,
+                distance:   dist,
+                exposure:   exposure,
+                damage:     dealt as f32,
+                knock_x:    kx,
+                knock_y:    ky,
+                knock_z:    kz,
+            });
+        }
+    }
+
+    // Sort player hits closest-first (matching explosion.go)
+    if res.players.len > 1 {
+        for i in 1..res.players.len {
+            var j = i;
+            while j > 0 && res.players[j].distance < res.players[j - 1].distance {
+                let tmp = res.players[j];
+                res.players[j] = res.players[j - 1];
+                res.players[j - 1] = tmp;
+                j--;
+            }
+        }
+    }
+
+    // 3. Mob damage & knockback with AABB ray-exposure
+    if hit_mobs {
+        for mi in mstore.mobs.len {
+            if !mstore.mobs[mi].alive { continue; }
+            let def = mob::def_by_id(mstore.mobs[mi].species);
+            let mw, mh = mob::mob_hitbox_size(mstore.mobs[mi], def);
+            let mx = mstore.mobs[mi].x;
+            let my = mstore.mobs[mi].y;
+            let mz = mstore.mobs[mi].z;
+            let dx = mx - cx;
+            let dy = (my + mh * 0.5) - cy;
+            let dz = mz - cz;
+            let dist = sqrt(dx * dx + dy * dy + dz * dz);
+            if dist >= radius { continue; }
+
+            let hw = mw * 0.5;
+            let exposure = calc_aabb_exposure(w, cx, cy, cz, mx - hw, my, mz - hw, mx + hw, my + mh, mz + hw);
+            if exposure <= 0.0 { continue; }
+
+            let impact = (1.0 - (dist / radius)) * exposure;
+            let raw_dmg = floor((impact * impact + impact) * 0.5 * 7.0 * radius + 1.0);
+            let nx = if dist > 0.0001 { dx / dist } else { 0.0 };
+            let ny = if dist > 0.0001 { dy / dist } else { 1.0 };
+            let nz = if dist > 0.0001 { dz / dist } else { 0.0 };
+            let kx = nx * impact;
+            let ky = ny * impact + 0.3 * exposure;
+            let kz = nz * impact;
+
+            let _, _, _ = mob::damage_mob_with_kb(mstore, mi, raw_dmg as f32, kx, kz);
+            if res.mobs.len < 64 {
+                res.mobs.push(MobExplosionHit {
+                    mob_idx:   mi,
+                    entity_id: mstore.mobs[mi].entity_id,
+                    distance:  dist,
+                    exposure:  exposure,
+                    damage:    raw_dmg as f32,
+                    knock_x:   kx,
+                    knock_y:   ky,
+                    knock_z:   kz,
+                });
+            }
+        }
+    }
+
+    return res;
+}
+
+// Backwards-compatible explosion entry point returning destroyed block count.
+fn explode(w: world::World&, pmgr: player::Manager&, cx: f64, cy: f64, cz: f64, power: f32) -> i32 {
+    var empty_mobs = mob::Store {};
+    let res = explode_internal(w, pmgr, empty_mobs, cx, cy, cz, power, true, false);
+    return res.destroyed;
+}
+
+// Detailed explosion with AABB ray-exposure, knockback, and optional block destruction across players & mobs.
+fn explode_detailed(
+    w:            world::World&,
+    pmgr:         player::Manager&,
+    mstore:       mob::Store&,
+    cx:           f64,
+    cy:           f64,
+    cz:           f64,
+    power:        f32,
+    break_blocks: bool,
+) -> ExplosionResult {
+    return explode_internal(w, pmgr, mstore, cx, cy, cz, power, break_blocks, true);
+}
+
+// Executes pending Creeper detonations queued by mob AI.
+fn process_mob_explosions(mstore: mob::Store&, w: world::World&, pmgr: player::Manager&, break_blocks: bool) -> i32 {
+    var count:   i32                       = 0;
+    var pending: mob::QueuedExplosion[>..] = [];
+    for q in mstore.pending_explosions { pending.push(q); }
+    mstore.pending_explosions.clear();
+    for q in pending {
+        let _ = explode_detailed(w, pmgr, mstore, q.x, q.y, q.z, q.power, break_blocks);
+        count++;
+    }
+    return count;
+}

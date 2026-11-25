@@ -1,0 +1,124 @@
+// Java Edition Protocol 777 serverbound play packet decoders.
+namespace java_packets;
+
+import std;
+import binary;
+import protocol.codec;
+
+fn decode_container_click(payload: const u8[:]) -> i32, i32, i16, i8, i32, bool {
+    let win_id, n1, ok1 = codec::read_i32(payload, 0);
+    if !ok1 { return 0, 0, 0, 0, 0, false; }
+    let state_id, n2, ok2 = codec::read_i32(payload, n1);
+    if !ok2 { return 0, 0, 0, 0, 0, false; }
+    let off = n1 + n2;
+    let slot, ok3 = binary::read_i16be(payload, off);
+    if !ok3 || off + 3 > payload.len { return 0, 0, 0, 0, 0, false; }
+    let button = payload[off + 2] as! i8;
+    let mode, _, ok4 = codec::read_i32(payload, off + 3);
+    if !ok4 { return 0, 0, 0, 0, 0, false; }
+    return win_id, state_id, slot, button, mode, true;
+}
+
+// Decode Serverbound SetCreativeModeSlot (slot: i16be, count: VarInt, [item_id: VarInt])
+fn decode_set_creative_slot(payload: const u8[:]) -> i16, i32, i32, bool {
+    let slot, ok1 = binary::read_i16be(payload, 0);
+    if !ok1 { return 0, 0, 0, false; }
+    let count, n1, ok2 = codec::read_i32(payload, 2);
+    if !ok2 { return 0, 0, 0, false; }
+    if count <= 0 { return slot, 0, 0, true; }
+    let item_id, _, ok3 = codec::read_i32(payload, 2 + n1);
+    if !ok3 { return 0, 0, 0, false; }
+    return slot, item_id, count, true;
+}
+
+// --- Serverbound Play Decoders ---
+
+fn decode_move_pos(payload: const u8[:]) -> f64, f64, f64, bool, bool {
+    if payload.len < 25 { return 0.0, 0.0, 0.0, false, false; }
+    let x, ok1 = binary::read_f64be(payload, 0);
+    let y, ok2 = binary::read_f64be(payload, 8);
+    let z, ok3 = binary::read_f64be(payload, 16);
+    let flags = payload[24];
+    return x, y, z, (flags & 0x01) != 0, ok1 && ok2 && ok3;
+}
+
+fn decode_move_pos_rot(payload: const u8[:]) -> f64, f64, f64, f32, f32, bool, bool {
+    if payload.len < 33 { return 0.0, 0.0, 0.0, 0.0, 0.0, false, false; }
+    let x, ok1 = binary::read_f64be(payload, 0);
+    let y, ok2 = binary::read_f64be(payload, 8);
+    let z, ok3 = binary::read_f64be(payload, 16);
+    let yaw, ok4 = binary::read_f32be(payload, 24);
+    let pitch, ok5 = binary::read_f32be(payload, 28);
+    let flags = payload[32];
+    return x, y, z, yaw, pitch, (flags & 0x01) != 0, ok1 && ok2 && ok3 && ok4 && ok5;
+}
+
+fn decode_move_rot(payload: const u8[:]) -> f32, f32, bool, bool {
+    if payload.len < 9 { return 0.0, 0.0, false, false; }
+    let yaw, ok1 = binary::read_f32be(payload, 0);
+    let pitch, ok2 = binary::read_f32be(payload, 4);
+    let flags = payload[8];
+    return yaw, pitch, (flags & 0x01) != 0, ok1 && ok2;
+}
+
+// Serverbound PlayerAction (status: VarInt, pos: u64, face: u8, sequence: VarInt)
+fn decode_player_action(payload: const u8[:]) -> i32, i32, i32, i32, u8, i32, bool {
+    let status, n1, ok1 = codec::read_i32(payload, 0);
+    if !ok1 { return 0, 0, 0, 0, 0, 0, false; }
+    let packed, ok2 = binary::read_u64be(payload, n1);
+    if !ok2 || n1 + 9 > payload.len { return 0, 0, 0, 0, 0, 0, false; }
+    let face = payload[n1 + 8];
+    let seq, _, ok3 = codec::read_i32(payload, n1 + 9);
+    if !ok3 { return 0, 0, 0, 0, 0, 0, false; }
+    let x, y, z = codec::unpack_pos(packed);
+    return status, x, y, z, face, seq, true;
+}
+
+// Serverbound UseItemOn (hand: VarInt, pos: u64, face: VarInt, cx/cy/cz: f32*3, inside: u8, worldBorderHit: u8, sequence: VarInt)
+fn decode_use_item_on(payload: const u8[:]) -> i32, i32, i32, i32, i32, i32, bool {
+    let hand, n1, ok1 = codec::read_i32(payload, 0);
+    if !ok1 { return 0, 0, 0, 0, 0, 0, false; }
+    let packed, ok2 = binary::read_u64be(payload, n1);
+    if !ok2 { return 0, 0, 0, 0, 0, 0, false; }
+    let face, n2, ok3 = codec::read_i32(payload, n1 + 8);
+    if !ok3 { return 0, 0, 0, 0, 0, 0, false; }
+    let off = n1 + 8 + n2 + 12 + 2; // 3 floats + inside + worldBorderHit
+    let seq, _, ok4 = codec::read_i32(payload, off);
+    let x, y, z = codec::unpack_pos(packed);
+    return hand, x, y, z, face, if ok4 { seq } else { 0 }, true;
+}
+
+fn decode_use_item_on_full(payload: const u8[:]) -> i32, i32, i32, i32, i32, f32, i32, bool {
+    let hand, n1, ok1 = codec::read_i32(payload, 0);
+    if !ok1 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
+    let packed, ok2 = binary::read_u64be(payload, n1);
+    if !ok2 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
+    let face, n2, ok3 = codec::read_i32(payload, n1 + 8);
+    if !ok3 { return 0, 0, 0, 0, 0, 0.5, 0, false; }
+    let foff = n1 + 8 + n2;
+    let cy, cy_ok = binary::read_f32be(payload, foff + 4);
+    let seq, _, ok4 = codec::read_i32(payload, foff + 14);
+    let x, y, z = codec::unpack_pos(packed);
+    return hand, x, y, z, face, if cy_ok { cy } else { 0.5 }, if ok4 { seq } else { 0 }, true;
+}
+
+fn decode_player_command(payload: const u8[:]) -> i32, i32, i32, bool {
+    let eid, n1, ok1 = codec::read_i32(payload, 0);
+    if !ok1 { return 0, 0, 0, false; }
+    let action, n2, ok2 = codec::read_i32(payload, n1);
+    if !ok2 { return 0, 0, 0, false; }
+    let boost, _, ok3 = codec::read_i32(payload, n1 + n2);
+    return eid, action, if ok3 { boost } else { 0 }, true;
+}
+
+fn decode_player_input(payload: const u8[:]) -> u8, bool {
+    if payload.len < 1 { return 0, false; }
+    return payload[0], true;
+}
+
+fn decode_move_status(payload: const u8[:]) -> bool, bool {
+    if payload.len < 1 { return false, false; }
+    return (payload[0] & 0x01) != 0, true;
+}
+
+// --- Additional Protocol 777 Clientbound Encoders ---

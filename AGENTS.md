@@ -85,12 +85,20 @@ LivingWorld-New/
 │   ├── lw.goose               # Package root entry & module aggregator
 │   ├── lw.build               # Package native C sidecar (links lw_net.c + ws2_32/pthread)
 │   ├── core/                  # Version registry, config loader, logging, net FFI
-│   ├── gameplay/              # Blocks, items, crafting, containers/furnace (LWC1), enchanting, combat, XP, RBAC, loot, drops, anticheat, commands
+│   ├── gameplay/              # Blocks, items, crafting, containers/furnace (LWC1), enchanting, combat, XP, RBAC, loot, drops, anticheat
+│   │   └── command/           # SOLID command submodules (parser, dispatch) behind command.goose facade
 │   ├── world/                 # Chunks, terrain gen, BFS light, weather, hunger, randomticks, redstone/TNT, support cascade, LWR2 persistence, 20Hz loop
 │   ├── dimension/             # Overworld, Nether & End generators, 8x coordinate scaling, 4x5 Obsidian portal validator
 │   ├── worldconvert/          # Anvil .mca region reader/encoder
-│   ├── entity/                # Player state/inventory/status effects, A* pathfinding, spatial grid, mobs & AI, projectiles/explosions
-│   ├── protocol/              # VarInt, NBT, blockconv, Java 775-777 TCP, Bedrock 1001/2193 UDP/RakNet, crossplay bridge, skinbridge, resourcepack
+│   ├── entity/                # A* pathfinding, spatial grid, and SOLID entity subsystems:
+│   │   ├── combat_sim/        # Projectiles, explosions, types (combat_sim.goose facade)
+│   │   ├── mob/               # Types, registry, lifecycle, movement, targeting, AI brain (mob.goose facade)
+│   │   └── player/            # Types, UUID, inventory, status effects, vitals (player.goose facade)
+│   ├── protocol/              # VarInt, NBT, blockconv, crossplay bridge, skinbridge, resourcepack, and SOLID edition stacks:
+│   │   ├── java/              # Java TCP types, transport, chunks, handlers, poll loop (java.goose facade)
+│   │   ├── java_packets/      # Java 775-777 constants, play state, entities, chunks, containers, decoders (java_packets.goose facade)
+│   │   ├── bedrock/           # Bedrock UDP/RakNet types, raknet, session, handlers (bedrock.goose facade)
+│   │   └── bedrock_packets/   # Bedrock 1001/2193 constants, raknet, handshake, chunks, entities (bedrock_packets.goose facade)
 │   ├── plugin/                # Event-driven cancellable plugin hook bus
 │   └── server/                # Composition root, cross-edition wiring, interactive TUI & lifecycle
 └── tests/

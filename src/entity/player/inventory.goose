@@ -1,0 +1,158 @@
+// Player spawning, lookups, inventory management, and armor calculations.
+namespace player;
+
+import std;
+import core.version;
+import gameplay.item;
+import entity.player.types;
+import entity.player.uuid;
+
+// --- Player Lifecycle & Queries ---
+
+fn spawn_player(mgr: Manager&, username: const u8[:], ed: version::Edition, x: f64, y: f64, z: f64, gamemode: i32) -> i64 {
+    let eid = mgr.next_entity_id;
+    mgr.next_entity_id++;
+    var p = Player {
+        entity_id: eid,
+        uuid:      offline_uuid(username),
+        edition:   ed,
+        x:         x,
+        y:         y,
+        z:         z,
+        gamemode:  gamemode,
+    };
+    copy_name(p.username, username);
+    let idx = mgr.players.len;
+    mgr.players.push(p);
+    return idx;
+}
+
+fn find_by_name(mgr: Manager&, username: const u8[:]) -> i64 {
+    for i in mgr.players.len {
+        if mgr.players[i].online && mgr.players[i].username == username {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn find_by_entity_id(mgr: Manager&, entity_id: i32) -> i64 {
+    for i in mgr.players.len {
+        if mgr.players[i].online && mgr.players[i].entity_id == entity_id {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn online_count(mgr: Manager&) -> i32 {
+    var c: i32 = 0;
+    for p in mgr.players {
+        if p.online { c++; }
+    }
+    return c;
+}
+
+// --- Inventory & Armor Helpers ---
+
+fn held_item(p: Player&) -> item::ItemStack {
+    let slot = if p.selected_slot < 9 { p.selected_slot as i64 } else { 0 };
+    return p.inventory[slot];
+}
+
+fn offhand_item(p: Player&) -> item::ItemStack {
+    if !item::is_empty(p.inventory[SLOT_OFFHAND]) {
+        return p.inventory[SLOT_OFFHAND];
+    }
+    return p.inventory[SLOT_OFFHAND_LEGACY];
+}
+
+fn is_gold_armor_item(item_id: u16) -> bool {
+    let pr = item::props(item_id);
+    if pr.name != "minecraft:air" {
+        return starts_with(pr.name, "minecraft:golden_")
+            && (ends_with(pr.name, "_helmet") || ends_with(pr.name, "_chestplate")
+                || ends_with(pr.name, "_leggings") || ends_with(pr.name, "_boots"));
+    }
+    // Fallback to canonical Java 26.3 golden armor IDs only when item.goose has not registered the ID.
+    return item_id == ITEM_GOLD_HELMET || item_id == ITEM_GOLD_CHESTPLATE
+        || item_id == ITEM_GOLD_LEGGINGS || item_id == ITEM_GOLD_BOOTS;
+}
+
+// Returns true if the player has at least one piece of gold armor equipped (Piglin neutrality).
+fn wearing_gold(p: Player&) -> bool {
+    for slot in SLOT_BOOTS..SLOT_HELMET + 1 {
+        let st = p.inventory[slot];
+        if !item::is_empty(st) && is_gold_armor_item(st.item_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Returns (armor_points, armor_toughness) for an armor item.
+// Decides strictly from item::props when the ID is registered, falling back to canonical 26.3
+// golden armor IDs only when item.goose reports "minecraft:air".
+fn armor_piece_stats(item_id: u16) -> f64, f64 {
+    let pr = item::props(item_id);
+    if pr.name != "minecraft:air" {
+        return pr.armor_points, pr.armor_toughness;
+    }
+    if item_id == ITEM_GOLD_HELMET { return 2.0, 0.0; }
+    if item_id == ITEM_GOLD_CHESTPLATE { return 5.0, 0.0; }
+    if item_id == ITEM_GOLD_LEGGINGS { return 3.0, 0.0; }
+    if item_id == ITEM_GOLD_BOOTS { return 1.0, 0.0; }
+    return 0.0, 0.0;
+}
+
+fn armor_totals(p: Player&) -> f64, f64 {
+    var pts:   f64 = 0.0;
+    var tough: f64 = 0.0;
+    for slot in SLOT_BOOTS..SLOT_HELMET + 1 {
+        let st = p.inventory[slot];
+        if !item::is_empty(st) {
+            let ap, at = armor_piece_stats(st.item_id);
+            pts += ap;
+            tough += at;
+        }
+    }
+    return pts, tough;
+}
+
+fn armor_defense(p: Player&) -> f64 {
+    let pts, _ = armor_totals(p);
+    return pts;
+}
+
+fn armor_toughness(p: Player&) -> f64 {
+    let _, tough = armor_totals(p);
+    return tough;
+}
+
+// --- Inventory Operations ---
+
+fn give_item(p: Player&, stack: item::ItemStack) -> bool {
+    if item::is_empty(stack) { return false; }
+    let max_st = item::props(stack.item_id).max_stack;
+    var rem: i32 = stack.count;
+    // Pass 1: merge into existing stacks
+    for i in MAIN_INVENTORY_SIZE {
+        if p.inventory[i].item_id == stack.item_id && p.inventory[i].count < max_st {
+            let space = (max_st as i32) - p.inventory[i].count;
+            let add = if rem < space { rem } else { space };
+            p.inventory[i].count = (p.inventory[i].count + add) as u8;
+            rem -= add;
+            if rem <= 0 { return true; }
+        }
+    }
+    // Pass 2: empty slots
+    for i in MAIN_INVENTORY_SIZE {
+        if item::is_empty(p.inventory[i]) {
+            let add = if rem < max_st { rem } else { max_st as i32 };
+            p.inventory[i] = item::ItemStack { item_id: stack.item_id, count: add as u8, durability: stack.durability };
+            rem -= add;
+            if rem <= 0 { return true; }
+        }
+    }
+    return rem < stack.count;
+}

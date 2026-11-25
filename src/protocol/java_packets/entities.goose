@@ -1,0 +1,373 @@
+// Java Edition Protocol 777 entity, mob, item drop, effect, sound, and explosion encoders.
+namespace java_packets;
+
+import std;
+import binary;
+import gameplay.item;
+import entity.player;
+import entity.mob;
+import protocol.codec;
+import protocol.java_packets.constants;
+
+fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
+    var body: u8[>..] = [];
+    body.push(0x1D); // bits: 0x01 AddPlayer | 0x04 UpdateGameMode | 0x08 UpdateListed | 0x10 UpdateLatency
+    codec::write_i32(body, 1); // 1 player entry
+    for i in 16 { body.push(p.uuid[i]); }
+    codec::write_string(body, p.username);
+    codec::write_i32(body, 0); // properties count
+    codec::write_i32(body, p.gamemode);
+    body.push(1); // listed = true
+    codec::write_i32(body, 20); // latency ms
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+}
+
+fn encode_player_info_remove(out: u8[>..]&, uuid: const u8[16]) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 1);
+    for i in 16 { body.push(uuid[i]); }
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_REM, body);
+}
+
+// Spawn a remote player entity (type ID 159 = minecraft:player in Java 26.3 / Protocol 777)
+fn encode_spawn_player_entity(out: u8[>..]&, p: player::Player&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, p.entity_id);
+    for i in 16 { body.push(p.uuid[i]); }
+    codec::write_i32(body, 159); // minecraft:player in 26.3
+    binary::write_f64be(body, p.x);
+    binary::write_f64be(body, p.y);
+    binary::write_f64be(body, p.z);
+    body.push(0); // lpVec3 zero velocity byte in 26.3
+    body.push(deg_to_angle(p.pitch));
+    body.push(deg_to_angle(p.yaw));
+    body.push(deg_to_angle(p.yaw)); // head yaw
+    codec::write_i32(body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}
+
+// Map edition-agnostic MobKind to exact Java 26.3 (Protocol 777) entity type ID.
+fn mob_kind_to_java_type(k: mob::MobKind) -> i32 {
+    return match k {
+        Cow => 30,
+        Pig => 101,
+        Sheep => 114,
+        Chicken => 26,
+        Horse => 67,
+        Villager => 143,
+        Wolf => 152,
+        Bee => 11,
+        IronGolem => 71,
+        Zombie => 154,
+        Skeleton => 118,
+        Creeper => 32,
+        Spider => 127,
+        Enderman => 42,
+        Slime => 120,
+        Blaze => 14,
+        Ghast => 58,
+        Piglin => 102,
+    };
+}
+
+// Spawn a non-player mob entity (exact Java 26.3 AddEntity wire layout).
+fn encode_spawn_mob(out: u8[>..]&, m: mob::MobEntity&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, m.entity_id);
+    // Deterministic pseudo-UUID from entity_id
+    for i in 16 {
+        let b = ((m.entity_id + i as i32 * 31) & 0xFF) as u8;
+        body.push(if i == 6 { (b & 0x0F) | 0x40 } else if i == 8 { (b & 0x3F) | 0x80 } else { b });
+    }
+    codec::write_i32(body, mob_kind_to_java_type(m.kind));
+    binary::write_f64be(body, m.x);
+    binary::write_f64be(body, m.y);
+    binary::write_f64be(body, m.z);
+    body.push(0); // lpVec3 zero velocity byte in 26.3
+    body.push(0); // pitch
+    body.push(deg_to_angle(m.yaw));
+    body.push(deg_to_angle(m.yaw)); // head yaw
+    codec::write_i32(body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}
+
+// Spawn a dropped item entity (type 72 = minecraft:item in 26.3) + ItemStack metadata.
+fn encode_spawn_item_entity(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, stack: item::ItemStack) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    for i in 16 {
+        let b = ((entity_id + i as i32 * 17) & 0xFF) as u8;
+        body.push(if i == 6 { (b & 0x0F) | 0x40 } else if i == 8 { (b & 0x3F) | 0x80 } else { b });
+    }
+    codec::write_i32(body, 72); // minecraft:item in 26.3
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    body.push(0); // lpVec3 zero velocity
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    codec::write_i32(body, 0);
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+
+    // Follow up immediately with Entity Metadata (index 8 = ItemStack, type 7)
+    var meta: u8[>..] = [];
+    codec::write_i32(meta, entity_id);
+    meta.push(META_INDEX_ITEM_ENTITY);
+    codec::write_i32(meta, META_TYPE_ITEM_STACK);
+    codec::write_i32(meta, stack.count);
+    codec::write_i32(meta, stack.item_id);
+    codec::write_i32(meta, 0); // components_to_add = 0
+    codec::write_i32(meta, 0); // components_to_remove = 0
+    meta.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, meta);
+}
+
+fn encode_hurt_animation(out: u8[>..]&, entity_id: i32, yaw: f32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    binary::write_f32be(body, yaw);
+    codec::frame_java_packet(out, CB_PLAY_HURT_ANIM, body);
+}
+
+fn encode_rotate_head(out: u8[>..]&, entity_id: i32, head_yaw: f32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    body.push(deg_to_angle(head_yaw));
+    codec::frame_java_packet(out, CB_PLAY_ROTATE_HEAD, body);
+}
+
+fn encode_take_item_entity(out: u8[>..]&, item_entity_id: i32, collector_entity_id: i32, count: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, item_entity_id);
+    codec::write_i32(body, collector_entity_id);
+    codec::write_i32(body, count);
+    codec::frame_java_packet(out, CB_PLAY_TAKE_ITEM_ENTITY, body);
+}
+
+// Exact Protocol 777 (26.3) ClientboundRespawn packet.
+fn encode_respawn(out: u8[>..]&, hashed_seed: i64, gamemode: u8, data_kept: u8) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 0); // dimension type ID 0 (overworld)
+    codec::write_string(body, "minecraft:overworld");
+    binary::write_i64be(body, hashed_seed);
+    codec::write_i32(body, gamemode); // GameType.STREAM_CODEC = VarInt
+    codec::write_i32(body, 0); // previousGamemode (OPTIONAL_VAR_INT: 0 = empty)
+    body.push(0); // is_debug = false
+    body.push(0); // is_flat = false
+    body.push(0); // has_death_location = false
+    codec::write_i32(body, 0); // portal cooldown
+    codec::write_i32(body, 63); // sea level
+    body.push(data_kept);
+    codec::frame_java_packet(out, CB_PLAY_RESPAWN, body);
+}
+
+fn encode_entity_teleport(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    binary::write_f64be(body, 0.0);
+    binary::write_f64be(body, 0.0);
+    binary::write_f64be(body, 0.0);
+    binary::write_f32be(body, yaw);
+    binary::write_f32be(body, pitch);
+    binary::write_i32be(body, 0); // relative flags
+    body.push(if on_ground { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_TELEPORT, body);
+}
+
+fn encode_remove_entity(out: u8[>..]&, entity_id: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 1);
+    codec::write_i32(body, entity_id);
+    codec::frame_java_packet(out, CB_PLAY_REMOVE_ENTITIES, body);
+}
+
+fn encode_entity_animation(out: u8[>..]&, entity_id: i32, hand: u8) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    body.push(hand);
+    codec::frame_java_packet(out, CB_PLAY_SWING_ANIMATION, body);
+}
+
+// Encode Java 26.1+ Player Entity Metadata (flags, pose, health, main_hand=15, skin_parts=16)
+fn encode_player_metadata(out: u8[>..]&, p: player::Player&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, p.entity_id);
+    var flags: u8 = 0;
+    if p.sneaking { flags = flags | ENTITY_FLAG_SNEAKING; }
+    if p.sprinting { flags = flags | ENTITY_FLAG_SPRINTING; }
+    var pose: i32 = POSE_STANDING;
+    if p.sneaking { pose = POSE_CROUCHING; }
+    body.push(META_INDEX_FLAGS);
+    codec::write_i32(body, META_TYPE_BYTE);
+    body.push(flags);
+    body.push(META_INDEX_POSE);
+    codec::write_i32(body, META_TYPE_POSE);
+    codec::write_i32(body, pose);
+    body.push(META_INDEX_HEALTH);
+    codec::write_i32(body, META_TYPE_FLOAT);
+    binary::write_f32be(body, p.health);
+    body.push(META_INDEX_MAIN_HAND);
+    codec::write_i32(body, META_TYPE_BYTE);
+    body.push(1);
+    body.push(META_INDEX_SKIN_PARTS);
+    codec::write_i32(body, META_TYPE_BYTE);
+    body.push(0x7F);
+    body.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
+}
+
+fn encode_set_equipment(out: u8[>..]&, entity_id: i32, equip_slot: u8, stack: item::ItemStack) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    body.push(equip_slot & 0x7F); // single entry (bit 7 = 0)
+    write_slot_stack(body, stack);
+    codec::frame_java_packet(out, CB_PLAY_SET_EQUIPMENT, body);
+}
+
+fn encode_block_destruction(out: u8[>..]&, breaker_id: i32, x: i32, y: i32, z: i32, stage: u8) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, breaker_id);
+    binary::write_u64be(body, codec::pack_pos(x, y, z));
+    body.push(stage);
+    codec::frame_java_packet(out, CB_PLAY_BLOCK_DESTRUCTION, body);
+}
+
+fn encode_level_event(out: u8[>..]&, event: i32, x: i32, y: i32, z: i32, data: i32, global: bool) {
+    var body: u8[>..] = [];
+    binary::write_i32be(body, event);
+    binary::write_u64be(body, codec::pack_pos(x, y, z));
+    binary::write_i32be(body, data);
+    body.push(if global { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_LEVEL_EVENT, body);
+}
+
+fn encode_sound(out: u8[>..]&, sound_name: const u8[:], source: i32, x: f64, y: f64, z: f64, volume: f32, pitch: f32, seed: i64) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 0); // direct SoundEvent (not registry ID)
+    codec::write_string(body, sound_name);
+    body.push(0); // fixedRange = false
+    codec::write_i32(body, source);
+    binary::write_i32be(body, (x * 8.0) as i32);
+    binary::write_i32be(body, (y * 8.0) as i32);
+    binary::write_i32be(body, (z * 8.0) as i32);
+    binary::write_f32be(body, volume);
+    binary::write_f32be(body, pitch);
+    binary::write_i64be(body, seed);
+    codec::frame_java_packet(out, CB_PLAY_SOUND, body);
+}
+
+fn encode_sound_entity(out: u8[>..]&, sound_name: const u8[:], source: i32, entity_id: i32, volume: f32, pitch: f32, seed: i64) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 0); // direct SoundEvent
+    codec::write_string(body, sound_name);
+    body.push(0); // fixedRange = false
+    codec::write_i32(body, source);
+    codec::write_i32(body, entity_id);
+    binary::write_f32be(body, volume);
+    binary::write_f32be(body, pitch);
+    binary::write_i64be(body, seed);
+    codec::frame_java_packet(out, CB_PLAY_SOUND_ENTITY, body);
+}
+
+fn encode_update_mob_effect(out: u8[>..]&, entity_id: i32, effect_id: i32, amplifier: i32, duration: i32, flags: u8) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    codec::write_i32(body, effect_id);
+    codec::write_i32(body, amplifier);
+    codec::write_i32(body, duration);
+    body.push(flags);
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_MOB_EFFECT, body);
+}
+
+fn encode_remove_mob_effect(out: u8[>..]&, entity_id: i32, effect_id: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    codec::write_i32(body, effect_id);
+    codec::frame_java_packet(out, CB_PLAY_REMOVE_MOB_EFFECT, body);
+}
+
+fn encode_entity_event(out: u8[>..]&, entity_id: i32, status: u8) {
+    var body: u8[>..] = [];
+    binary::write_i32be(body, entity_id);
+    body.push(status);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_EVENT, body);
+}
+
+// 26.3 lpVec3 encoding for SetEntityMotion (ID 103)
+fn encode_set_entity_motion(out: u8[>..]&, entity_id: i32, vx: f64, vy: f64, vz: f64) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    let ax = if vx < 0.0 { -vx } else { vx };
+    let ay = if vy < 0.0 { -vy } else { vy };
+    let az = if vz < 0.0 { -vz } else { vz };
+    var mx = ax;
+    if ay > mx { mx = ay; }
+    if az > mx { mx = az; }
+    if mx < 0.0001 {
+        body.push(0);
+    } else {
+        var scale: i64 = (mx as i64) + 1;
+        if scale < 1 { scale = 1; }
+        let sf = scale as f64;
+        let ix = ((vx / sf * 0.5 + 0.5) * 32766.0) as i64;
+        let iy = ((vy / sf * 0.5 + 0.5) * 32766.0) as i64;
+        let iz = ((vz / sf * 0.5 + 0.5) * 32766.0) as i64;
+        let qx:        u64 = (ix & 0x7FFF) as u64;
+        let qy:        u64 = (iy & 0x7FFF) as u64;
+        let qz:        u64 = (iz & 0x7FFF) as u64;
+        let low_scale: u64 = if scale <= 3 { scale as u64 } else { 0x04 | ((scale as u64) & 0x03) };
+        let packed:    u64 = low_scale | (qx << 3) | (qy << 18) | (qz << 33);
+        body.push((packed & 0xFF) as u8);
+        body.push(((packed >> 8) & 0xFF) as u8);
+        binary::write_u32be(body, ((packed >> 16) & 0xFFFFFFFF) as u32);
+        if scale > 3 {
+            codec::write_i32(body, (scale >> 2) as i32);
+        }
+    }
+    codec::frame_java_packet(out, CB_PLAY_SET_ENTITY_MOTION, body);
+}
+
+fn encode_waypoint_track(out: u8[>..]&, uuid: const u8[16], x: i32, y: i32, z: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 0); // TRACK
+    body.push(1); // isUUID = true
+    for i in 16 { body.push(uuid[i]); }
+    codec::write_string(body, "minecraft:default");
+    body.push(0); // hasColor = false
+    codec::write_i32(body, 1); // Type.VEC3I
+    codec::write_i32(body, x);
+    codec::write_i32(body, y);
+    codec::write_i32(body, z);
+    codec::frame_java_packet(out, CB_PLAY_WAYPOINT, body);
+}
+
+fn encode_waypoint_untrack(out: u8[>..]&, uuid: const u8[16]) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 1); // UNTRACK
+    body.push(1); // isUUID = true
+    for i in 16 { body.push(uuid[i]); }
+    codec::write_string(body, "minecraft:default");
+    body.push(0); // hasColor = false
+    codec::write_i32(body, 0); // Type.EMPTY
+    codec::frame_java_packet(out, CB_PLAY_WAYPOINT, body);
+}
+
+fn encode_explode(out: u8[>..]&, x: f64, y: f64, z: f64, radius: f32) {
+    var body: u8[>..] = [];
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    binary::write_f32be(body, radius);
+    codec::write_i32(body, 0); // blockCount
+    body.push(0); // optional playerKnockback = false
+    codec::write_i32(body, 22); // explosion_emitter particle ID
+    codec::write_i32(body, 0); // direct SoundEvent
+    codec::write_string(body, "minecraft:entity.generic.explode");
+    body.push(0); // fixedRange = false
+    codec::write_i32(body, 0); // blockParticles count = 0
+    codec::frame_java_packet(out, CB_PLAY_EXPLODE, body);
+}

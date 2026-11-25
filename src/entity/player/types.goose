@@ -1,0 +1,145 @@
+// Edition-agnostic authoritative Player state, 46-slot inventory, armor, 20 vanilla status effects,
+// RFC 1321 MD5 v3 offline UUIDs, crit detection, environment ticking (swim/air/fire/lava/void),
+// death message formatting, and Manager.
+// Mirrors LivingWorld internal/player/* (types, player, state, effects, armor, inventory, manager).
+namespace player;
+
+import std;
+import math;
+import os;
+import core.version;
+import gameplay.blocks;
+import gameplay.item;
+import gameplay.combat;
+import gameplay.experience;
+import gameplay.anticheat;
+import world.hunger;
+import world.world;
+
+// Vanilla 1.21 status effect IDs (1..20) matching internal/player/effects.go.
+const EFFECT_NONE:            u8 = 0;
+const EFFECT_SPEED:           u8 = 1;
+const EFFECT_SLOWNESS:        u8 = 2;
+const EFFECT_HASTE:           u8 = 3;
+const EFFECT_MINING_FATIGUE:  u8 = 4;
+const EFFECT_STRENGTH:        u8 = 5;
+const EFFECT_INSTANT_HEALTH:  u8 = 6;
+const EFFECT_INSTANT_DAMAGE:  u8 = 7;
+const EFFECT_JUMP_BOOST:      u8 = 8;
+const EFFECT_NAUSEA:          u8 = 9;
+const EFFECT_REGEN:           u8 = 10;
+const EFFECT_REGENERATION:    u8 = 10;
+const EFFECT_RESISTANCE:      u8 = 11;
+const EFFECT_FIRE_RESISTANCE: u8 = 12;
+const EFFECT_WATER_BREATHING: u8 = 13;
+const EFFECT_INVISIBILITY:    u8 = 14;
+const EFFECT_BLINDNESS:       u8 = 15;
+const EFFECT_NIGHT_VISION:    u8 = 16;
+const EFFECT_HUNGER:          u8 = 17;
+const EFFECT_WEAKNESS:        u8 = 18;
+const EFFECT_POISON:          u8 = 19;
+const EFFECT_WITHER:          u8 = 20;
+
+const MAX_ACTIVE_EFFECTS: i64 = 20;
+
+// Vanilla 46-slot player inventory layout matching internal/player/inventory.go & armor.go.
+const INVENTORY_SIZE:      i64 = 46;
+const HOTBAR_SIZE:         i64 = 9;
+const MAIN_INVENTORY_SIZE: i64 = 36;
+const SLOT_BOOTS:          i64 = 36;
+const SLOT_LEGGINGS:       i64 = 37;
+const SLOT_CHESTPLATE:     i64 = 38;
+const SLOT_HELMET:         i64 = 39;
+const SLOT_OFFHAND_LEGACY: i64 = 40;
+const SLOT_OFFHAND:        i64 = 45;
+
+// Canonical Java 26.3 gold armor item IDs (matching registries-data item.goose).
+const ITEM_GOLD_HELMET:     u16 = 1088;
+const ITEM_GOLD_CHESTPLATE: u16 = 1089;
+const ITEM_GOLD_LEGGINGS:   u16 = 1090;
+const ITEM_GOLD_BOOTS:      u16 = 1091;
+
+// Critical hit & environment constants.
+const MIN_CRIT_FALL_DISTANCE: f64 = 0.08;
+const CRIT_GRACE_NS:          i64 = 150000000; // 150 ms
+const MAX_AIR_SUPPLY:         i16 = 300;
+const VOID_DAMAGE_Y:          f64 = -64.0;
+
+struct StatusEffect {
+    effect_id:      u8  = 0,
+    amplifier:      u8  = 0,
+    duration_ticks: i32 = 0,
+}
+
+struct EnvTickOutcome {
+    meta_changed: bool = false,
+    damage:       f32  = 0.0,
+    died:         bool = false,
+}
+
+struct Player {
+    entity_id:          i32                 = 0,
+    uuid:               u8[16]              = [0; 16],
+    username:           u8[..32]            = "",
+    edition:            version::Edition    = version::Edition.Java,
+    x:                  f64                 = 0.0,
+    y:                  f64                 = 64.0,
+    z:                  f64                 = 0.0,
+    yaw:                f32                 = 0.0,
+    pitch:              f32                 = 0.0,
+    on_ground:          bool                = true,
+    sneaking:           bool                = false,
+    sprinting:          bool                = false,
+    swimming:           bool                = false,
+    flying:             bool                = false,
+    on_fire:            bool                = false,
+    breathing:          bool                = true,
+    air_supply:         i16                 = MAX_AIR_SUPPLY,
+    fire_ticks:         i32                 = 0,
+    lava_tick_cooldown: i32                 = 0,
+    void_tick_cooldown: i32                 = 0,
+    gamemode:           i32                 = 0, // 0=survival, 1=creative, 2=adventure, 3=spectator
+    health:             f32                 = 20.0,
+    max_health:         f32                 = 20.0,
+    alive:              bool                = true,
+    online:             bool                = true,
+    invuln_ticks:       i32                 = 0,
+    fall_distance:      f64                 = 0.0,
+    last_fall_distance: f64                 = 0.0,
+    last_airborne_ns:   i64                 = 0,
+    selected_slot:      u8                  = 0, // 0..8
+    inventory:          item::ItemStack[46] = [item::ItemStack {}; 46], // 0..8 hotbar, 9..35 main, 36..39 armor, 40..44 craft/legacy offhand, 45 offhand
+    hunger_state:       hunger::HungerState = hunger::HungerState {},
+    xp_state:           experience::State   = experience::State {},
+    effects:            StatusEffect[..20]  = [],
+    ac_profile:         anticheat::Profile  = anticheat::Profile {},
+    last_damage_cause:  u8[..24]            = "",
+    last_attacker:      u8[..32]            = "",
+    pending_death_msg:  u8[..128]           = "",
+    push_vx:            f64                 = 0.0,
+    push_vy:            f64                 = 0.0,
+    push_vz:            f64                 = 0.0,
+}
+
+root struct Manager {
+    next_entity_id: i32         = 100,
+    players:        Player[>..] = [],
+}
+
+fn copy_name(dst: u8[..32]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 32 { src.len } else { 32 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn copy_cause(dst: u8[..24]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 24 { src.len } else { 24 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn copy_death_msg(dst: u8[..128]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 128 { src.len } else { 128 };
+    for i in n { dst.push(src[i]); }
+}

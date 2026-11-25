@@ -1,0 +1,146 @@
+// Native Minecraft: Java Edition TCP Server (Protocols 775-777).
+// Full Login -> Configuration (32 vanilla 26.3 registries + tags) -> Play loop:
+// chunk streaming, KeepAlive, movement, block break/place + prediction ack, chat, commands, entity sync.
+namespace java_proto;
+
+import std;
+import os;
+import binary;
+import math;
+import core.net;
+import core.version;
+import core.config;
+import core.logging;
+import gameplay.blocks;
+import gameplay.item;
+import gameplay.crafting;
+import gameplay.container;
+import gameplay.combat;
+import gameplay.experience;
+import gameplay.loot;
+import gameplay.drops;
+import gameplay.permission;
+import gameplay.command;
+import world.world;
+import world.weather;
+import world.hunger;
+import world.redstone;
+import world.crack;
+import protocol.codec;
+import protocol.java_packets;
+import protocol.java_registries;
+import entity.player;
+import entity.mob;
+import entity.combat_sim;
+
+enum ConnState {
+    Handshake,
+    Status,
+    Login,
+    Configuration,
+    Play,
+    Closed,
+}
+
+struct JavaConn {
+    fd:                    i64                = -1,
+    state:                 ConnState          = ConnState.Handshake,
+    protocol_version:      i32                = 0,
+    username:              u8[..32]           = "",
+    player_idx:            i64                = -1,
+    entity_id:             i32                = 0,
+    last_cx:               i32                = 0,
+    last_cz:               i32                = 0,
+    client_view_dist:      i32                = 0,
+    compression_threshold: i32                = -1,
+    keep_alive_tick:       i64                = 0,
+    open_window_id:        i32                = 0,
+    open_window_type:      i32                = 0,
+    open_bx:               i32                = 0,
+    open_by:               i32                = 0,
+    open_bz:               i32                = 0,
+    state_id:              i32                = 1,
+    cursor:                item::ItemStack    = item::ItemStack {},
+    craft_grid:            item::ItemStack[9] = [item::ItemStack {}; 9],
+    loaded_chunks:         i64[..1024]        = [],
+    chunk_queue:           i64[..1024]        = [],
+    rx_buf:                u8[..65536]        = [],
+    tx_buf:                u8[..262144]       = [],
+}
+
+struct JavaBlockRelay {
+    x:     i32 = 0,
+    y:     i32 = 0,
+    z:     i32 = 0,
+    state: u16 = 0,
+}
+
+struct JavaChatRelay {
+    text: u8[..160] = "",
+}
+
+root struct Server {
+    listen_fd:          i64                  = -1,
+    port:               i32                  = 25565,
+    motd:               u8[..128]            = "LivingWorld Server (Goose)",
+    max_p:              i32                  = 20,
+    view_dist:          i32                  = 10,
+    sim_dist:           i32                  = 10,
+    default_gamemode:   i32                  = 0,
+    difficulty:         u8                   = 2,
+    online_mode:        bool                 = false,
+    enable_compression: bool                 = true,
+    tick_count:         i64                  = 0,
+    conns:              JavaConn[>..]        = [],
+    pending_blocks:     JavaBlockRelay[..32] = [],
+    pending_chats:      JavaChatRelay[..16]  = [],
+}
+
+fn parse_difficulty(s: const u8[:]) -> u8 {
+    if s == "peaceful" { return 0; }
+    if s == "easy" { return 1; }
+    if s == "hard" { return 3; }
+    return 2;
+}
+
+fn start(s: Server&, cfg: config::Config) -> bool {
+    s.port = cfg.java.port;
+    s.max_p = cfg.java.max_players;
+    s.view_dist = cfg.java.view_distance;
+    s.sim_dist = cfg.java.simulation_distance;
+    s.default_gamemode = cfg.default_gamemode;
+    s.difficulty = parse_difficulty(cfg.world.difficulty);
+    s.online_mode = cfg.java.online_mode;
+    s.motd.clear();
+    for i in cfg.motd.len {
+        if i < 128 { s.motd.push(cfg.motd[i]); }
+    }
+    s.listen_fd = net::tcp_listen(cfg.java.bind, cfg.java.port);
+    if s.listen_fd < 0 {
+        logging::err("java", "failed to bind Java TCP listener");
+        return false;
+    }
+    var msg: u8[>..] = [];
+    format(msg, "Java Edition TCP listening on ", cfg.java.bind, ":", cfg.java.port);
+    logging::info("java", msg);
+    return true;
+}
+
+fn stop(s: Server&) {
+    for &c in s.conns {
+        if c.fd >= 0 {
+            net::close(c.fd);
+            c.fd = -1;
+            c.state = ConnState.Closed;
+        }
+    }
+    if s.listen_fd >= 0 {
+        net::close(s.listen_fd);
+        s.listen_fd = -1;
+    }
+}
+
+fn build_slp_json(s: Server&, online: i32, out: u8[>..]&) {
+    let cur = version::current();
+    format(out, "{\"version\":{\"name\":\"LivingWorld ", cur.java_builds, "\",\"protocol\":", cur.java_protocol, "},\"players\":{\"max\":", s.max_p, ",\"online\":", online, "},\"description\":{\"text\":\"", s.motd, "\"}}");
+}

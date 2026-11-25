@@ -1,0 +1,133 @@
+// Java Edition 26.1-26.3 (Protocols 775-777) wire packet encoders & decoders.
+// Exact Protocol 777 packet IDs, 26.1+ Avatar entity metadata layout, Configuration,
+// Play, Chunk Data + Light, Block Prediction Ack, Entity Sync, and Chat/Command codecs.
+namespace java_packets;
+
+import std;
+import binary;
+import protocol.codec;
+import protocol.nbt;
+import protocol.blockconv;
+import gameplay.blocks;
+import gameplay.item;
+import world.chunk;
+import entity.player;
+import entity.mob;
+
+// Java 26.1+ Entity Metadata Indices (Avatar class inserted between LivingEntity & Player)
+const META_INDEX_FLAGS:       u8 = 0;
+const META_INDEX_AIR_SUPPLY:  u8 = 1;
+const META_INDEX_POSE:        u8 = 6;
+const META_INDEX_ITEM_ENTITY: u8 = 8;
+const META_INDEX_HEALTH:      u8 = 9;
+const META_INDEX_MAIN_HAND:   u8 = 15;
+const META_INDEX_SKIN_PARTS:  u8 = 16;
+
+const META_TYPE_BYTE:       i32 = 0;
+const META_TYPE_VARINT:     i32 = 1;
+const META_TYPE_FLOAT:      i32 = 3;
+const META_TYPE_ITEM_STACK: i32 = 7;
+const META_TYPE_POSE:       i32 = 20;
+
+const ENTITY_FLAG_ON_FIRE:   u8 = 0x01;
+const ENTITY_FLAG_SNEAKING:  u8 = 0x02;
+const ENTITY_FLAG_SPRINTING: u8 = 0x08;
+const ENTITY_FLAG_SWIMMING:  u8 = 0x10;
+
+const POSE_STANDING:  i32 = 0;
+const POSE_SWIMMING:  i32 = 3;
+const POSE_CROUCHING: i32 = 5;
+
+// Clientbound Configuration Packet IDs (exact 26.3 / Protocol 777)
+const CB_CFG_FINISH:        i32 = 3;
+const CB_CFG_KEEP_ALIVE:    i32 = 4;
+const CB_CFG_PING:          i32 = 5;
+const CB_CFG_REGISTRY_DATA: i32 = 7;
+const CB_CFG_UPDATE_TAGS:   i32 = 14;
+const CB_CFG_KNOWN_PACKS:   i32 = 15;
+
+// Serverbound Configuration Packet IDs (exact 26.3 / Protocol 777)
+const SB_CFG_CLIENT_INFO: i32 = 0;
+const SB_CFG_FINISH:      i32 = 3;
+const SB_CFG_KEEP_ALIVE:  i32 = 4;
+const SB_CFG_KNOWN_PACKS: i32 = 7;
+
+// Clientbound Play Packet IDs (exact 26.3 / Protocol 777)
+const CB_PLAY_SPAWN_ENTITY:      i32 = 1;
+const CB_PLAY_ENTITY_ANIM:       i32 = 2;
+const CB_PLAY_BLOCK_CHANGED_ACK: i32 = 4;
+const CB_PLAY_BLOCK_DESTRUCTION: i32 = 5;
+const CB_PLAY_BLOCK_UPDATE:      i32 = 8;
+const CB_PLAY_CHANGE_DIFFICULTY: i32 = 10;
+const CB_PLAY_CHUNK_BATCH_FIN:   i32 = 11;
+const CB_PLAY_CHUNK_BATCH_START: i32 = 12;
+const CB_PLAY_COMMANDS:          i32 = 16;
+const CB_PLAY_SET_CONTENT:       i32 = 18;
+const CB_PLAY_SET_DATA:          i32 = 19;
+const CB_PLAY_SET_SLOT:          i32 = 20;
+const CB_PLAY_DAMAGE_EVENT:      i32 = 25;
+const CB_PLAY_ENTITY_EVENT:      i32 = 34;
+const CB_PLAY_EXPLODE:           i32 = 36;
+const CB_PLAY_FORGET_CHUNK:      i32 = 38;
+const CB_PLAY_GAME_EVENT:        i32 = 39;
+const CB_PLAY_HURT_ANIM:         i32 = 43;
+const CB_PLAY_KEEP_ALIVE:        i32 = 45;
+const CB_PLAY_CHUNK_DATA:        i32 = 46;
+const CB_PLAY_LEVEL_EVENT:       i32 = 47;
+const CB_PLAY_LOGIN:             i32 = 50;
+const CB_PLAY_OPEN_SCREEN:       i32 = 60;
+const CB_PLAY_PLAYER_ABILITIES:  i32 = 65;
+const CB_PLAY_PLAYER_INFO_REM:   i32 = 70;
+const CB_PLAY_PLAYER_INFO_ADD:   i32 = 71;
+const CB_PLAY_SYNC_POS:          i32 = 73;
+const CB_PLAY_REMOVE_ENTITIES:   i32 = 78;
+const CB_PLAY_REMOVE_MOB_EFFECT: i32 = 79;
+const CB_PLAY_RESPAWN:           i32 = 84;
+const CB_PLAY_ROTATE_HEAD:       i32 = 85;
+const CB_PLAY_SET_CHUNK_CENTER:  i32 = 96;
+const CB_PLAY_SET_CHUNK_RADIUS:  i32 = 97;
+const CB_PLAY_SET_DEFAULT_SPAWN: i32 = 99;
+const CB_PLAY_ENTITY_META:       i32 = 101;
+const CB_PLAY_SET_ENTITY_MOTION: i32 = 103;
+const CB_PLAY_SET_EQUIPMENT:     i32 = 104;
+const CB_PLAY_SET_EXPERIENCE:    i32 = 105;
+const CB_PLAY_SET_HEALTH:        i32 = 106;
+const CB_PLAY_SET_SIM_DIST:      i32 = 113;
+const CB_PLAY_UPDATE_TIME:       i32 = 115;
+const CB_PLAY_SOUND_ENTITY:      i32 = 118;
+const CB_PLAY_SOUND:             i32 = 119;
+const CB_PLAY_SWING_ANIMATION:   i32 = 123;
+const CB_PLAY_SYSTEM_CHAT:       i32 = 124;
+const CB_PLAY_TAKE_ITEM_ENTITY:  i32 = 127;
+const CB_PLAY_ENTITY_TELEPORT:   i32 = 128;
+const CB_PLAY_UPDATE_MOB_EFFECT: i32 = 135;
+const CB_PLAY_WAYPOINT:          i32 = 141;
+
+// Serverbound Play Packet IDs (exact 26.3 / Protocol 777)
+const SB_PLAY_ATTACK:            i32 = 1;
+const SB_PLAY_CHAT_CMD:          i32 = 7;
+const SB_PLAY_CHAT_CMD_SIGNED:   i32 = 8;
+const SB_PLAY_CHAT_MSG:          i32 = 9;
+const SB_PLAY_CLIENT_CMD:        i32 = 12;
+const SB_PLAY_CLIENT_INFO:       i32 = 14;
+const SB_PLAY_CONTAINER_CLICK:   i32 = 18;
+const SB_PLAY_CONTAINER_CLOSE:   i32 = 19;
+const SB_PLAY_INTERACT:          i32 = 26;
+const SB_PLAY_KEEP_ALIVE:        i32 = 28;
+const SB_PLAY_MOVE_POS:          i32 = 30;
+const SB_PLAY_MOVE_POS_ROT:      i32 = 31;
+const SB_PLAY_MOVE_ROT:          i32 = 32;
+const SB_PLAY_MOVE_STATUS:       i32 = 33;
+const SB_PLAY_PLAYER_ACTION:     i32 = 41;
+const SB_PLAY_PLAYER_COMMAND:    i32 = 42;
+const SB_PLAY_PLAYER_INPUT:      i32 = 43;
+const SB_PLAY_PUNCH:             i32 = 46;
+const SB_PLAY_SET_HELD:          i32 = 54;
+const SB_PLAY_SET_CREATIVE_SLOT: i32 = 57;
+const SB_PLAY_USE_ITEM_ON:       i32 = 66;
+const SB_PLAY_USE_ITEM:          i32 = 67;
+
+fn deg_to_angle(deg: f32) -> u8 {
+    let v = ((deg * 256.0) / 360.0) as i32;
+    return (v & 0xFF) as u8;
+}

@@ -1,0 +1,166 @@
+// Bedrock Edition Protocol 2193 StartGame spawn sequence and redstone/block sync.
+namespace bedrock_proto;
+
+import std;
+import core.logging;
+import gameplay.blocks;
+import world.world;
+import world.redstone;
+import entity.player;
+import entity.combat_sim;
+import protocol.bedrock_packets;
+import protocol.bedrock.types;
+import protocol.bedrock.raknet;
+
+fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&) {
+    let pidx = s.peers[peer_idx].player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let p = pmgr.players[pidx];
+    let scx = world::floor_div16(floor(p.x) as i32);
+    let scz = world::floor_div16(floor(p.z) as i32);
+    s.peers[peer_idx].last_cx = scx;
+    s.peers[peer_idx].last_cz = scz;
+    let eye_y: f32 = (p.y + 1.62) as f32;
+
+    // Exact gophertunnel v1.62.0 (1.26.50 / Protocol 2193) startGame sequence
+    var jig: u8[>..] = [];
+    bedrock_packets::encode_jigsaw_structure_data(jig);
+    send_reliable(s, peer_idx, jig);
+
+    var vox: u8[>..] = [];
+    bedrock_packets::encode_voxel_shapes(vox);
+    send_reliable(s, peer_idx, vox);
+
+    var sg: u8[>..] = [];
+    bedrock_packets::encode_start_game(sg, p.entity_id, p.gamemode, p.x as f32, eye_y, p.z as f32, w.seed, s.world_name);
+    send_reliable(s, peer_idx, sg);
+
+    var ireg: u8[>..] = [];
+    bedrock_packets::encode_item_registry(ireg);
+    send_reliable(s, peer_idx, ireg);
+
+    var cc: u8[>..] = [];
+    bedrock_packets::encode_creative_content_empty(cc);
+    send_reliable(s, peer_idx, cc);
+
+    var ce: u8[>..] = [];
+    bedrock_packets::encode_set_commands_enabled(ce, true);
+    send_reliable(s, peer_idx, ce);
+
+    var st: u8[>..] = [];
+    bedrock_packets::encode_set_time(st, w.daytime as i32);
+    send_reliable(s, peer_idx, st);
+
+    var pub: u8[>..] = [];
+    let pub_r = ((s.peers[peer_idx].view_dist + 4) * 16) as u32;
+    bedrock_packets::encode_network_chunk_publisher_update(pub, scx * 16 + 8, floor(p.y) as i32, scz * 16 + 8, if pub_r < 96 { 96 } else { pub_r });
+    send_reliable(s, peer_idx, pub);
+
+    // Send 3x3 spawn chunks in SubChunk-request mode (client pulls SubChunk v9 on demand)
+    var dz: i32 = -1;
+    while dz <= 1 {
+        var dx: i32 = -1;
+        while dx <= 1 {
+            let cidx = world::ensure_chunk(w, scx + dx, scz + dz);
+            var lc: u8[>..] = [];
+            bedrock_packets::encode_level_chunk_subchunk_mode(lc, w.chunks[cidx]);
+            send_reliable(s, peer_idx, lc);
+            dx++;
+        }
+        dz++;
+    }
+
+    // Teleport + gamemode + abilities + attributes + actor data (air=300) + 4 inventory windows
+    var tp: u8[>..] = [];
+    bedrock_packets::encode_move_player_teleport(tp, p.entity_id as! u64, p.x as f32, eye_y, p.z as f32, p.pitch, p.yaw);
+    send_reliable(s, peer_idx, tp);
+
+    var gm: u8[>..] = [];
+    bedrock_packets::encode_set_player_game_type(gm, p.gamemode);
+    send_reliable(s, peer_idx, gm);
+
+    var ab: u8[>..] = [];
+    bedrock_packets::encode_update_abilities(ab, p.entity_id, p.gamemode, true);
+    send_reliable(s, peer_idx, ab);
+
+    var attrs: u8[>..] = [];
+    bedrock_packets::encode_update_attributes(
+        attrs,
+        p.entity_id as! u64,
+        p.health,
+        p.max_health,
+        p.hunger_state.food,
+        p.hunger_state.saturation,
+        w.age as! u64,
+    );
+    send_reliable(s, peer_idx, attrs);
+
+    var ad: u8[>..] = [];
+    bedrock_packets::encode_set_actor_data_local(ad, p.entity_id as! u64, w.age as! u64);
+    send_reliable(s, peer_idx, ad);
+
+    var inv0: u8[>..] = [];
+    bedrock_packets::encode_inventory_content_empty(inv0, 0, 36);
+    send_reliable(s, peer_idx, inv0);
+    var inv_arm: u8[>..] = [];
+    bedrock_packets::encode_inventory_content_empty(inv_arm, 120, 4);
+    send_reliable(s, peer_idx, inv_arm);
+    var inv_off: u8[>..] = [];
+    bedrock_packets::encode_inventory_content_empty(inv_off, 119, 1);
+    send_reliable(s, peer_idx, inv_off);
+    var inv_ui: u8[>..] = [];
+    bedrock_packets::encode_inventory_content_empty(inv_ui, 124, 54);
+    send_reliable(s, peer_idx, inv_ui);
+
+    var ps: u8[>..] = [];
+    bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
+    send_reliable(s, peer_idx, ps);
+
+    var init_pkt: u8[>..] = [];
+    bedrock_packets::encode_set_local_player_init(init_pkt, p.entity_id as! u64);
+    send_reliable(s, peer_idx, init_pkt);
+
+    s.peers[peer_idx].spawned = true;
+    logging::info("bedrock", "Sent StartGame + ItemRegistry + SubChunk LevelChunks + PlayerSpawn");
+}
+
+fn emit_block_change(s: Server&, x: i32, y: i32, z: i32, state: u16) {
+    var ub: u8[>..] = [];
+    bedrock_packets::encode_update_block(ub, x, y, z, state);
+    broadcast_game_packet(s, ub);
+    if s.pending_blocks.len < 32 {
+        s.pending_blocks.push(BedrockBlockRelay { x: x, y: y, z: z, state: state });
+    }
+}
+
+fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&, x: i32, y: i32, z: i32) {
+    var changed:  redstone::ChangedBlock[>..] = [];
+    var tnt_hits: redstone::ChangedBlock[>..] = [];
+    let _ = redstone::propagate_collect(w, x, y, z, changed, tnt_hits);
+    for ch in changed {
+        emit_block_change(s, ch.x, ch.y, ch.z, ch.state);
+    }
+    for tnt in tnt_hits {
+        world::set_block(w, tnt.x, tnt.y, tnt.z, blocks::AIR);
+        emit_block_change(s, tnt.x, tnt.y, tnt.z, blocks::AIR);
+        let _ = combat_sim::explode(w, pmgr, tnt.x + 0.5, tnt.y + 0.5, tnt.z + 0.5, 3.0);
+        var dz: i32 = -2;
+        while dz <= 2 {
+            var dy: i32 = -2;
+            while dy <= 2 {
+                var dx: i32 = -2;
+                while dx <= 2 {
+                    let bx = tnt.x + dx;
+                    let by = tnt.y + dy;
+                    let bz = tnt.z + dz;
+                    if world::get_block(w, bx, by, bz) == blocks::AIR {
+                        emit_block_change(s, bx, by, bz, blocks::AIR);
+                    }
+                    dx++;
+                }
+                dy++;
+            }
+            dz++;
+        }
+    }
+}

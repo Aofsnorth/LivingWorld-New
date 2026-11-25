@@ -1,0 +1,120 @@
+// Authoritative Projectiles (all 7 vanilla kinds with 4-substep slab AABB swept collision,
+// per-kind gravity/drag curves, shooter attribution, and hit results) and Ray-Exposure Explosions
+// (vanilla 3D AABB ray exposure, blast resistance block rays, and knockback).
+// Mirrors LivingWorld internal/mobs/projectile.go and internal/mobs/explosion.go.
+namespace combat_sim;
+
+import std;
+import math;
+import gameplay.blocks;
+import world.world;
+import world.chunk;
+import entity.player;
+import entity.mob;
+
+// All 7 canonical projectile kinds.
+const PROJ_ARROW:          u8 = 0;
+const PROJ_SPECTRAL_ARROW: u8 = 1;
+const PROJ_SNOWBALL:       u8 = 2;
+const PROJ_EGG:            u8 = 3;
+const PROJ_TRIDENT:        u8 = 4;
+const PROJ_FIREBALL:       u8 = 5;
+const PROJ_SPLASH_POTION:  u8 = 6;
+
+const PROJ_KIND_COUNT: i32 = 7;
+const PROJ_SUBSTEPS:   i32 = 4;
+const PROJ_MAX_AGE:    i32 = 200;
+
+// Inflated player hitbox for arrow/projectile swept collision (mirrors projectile.go).
+const PLAYER_HALF_WIDTH: f64 = 0.6;  // 0.3 body + 0.3 tolerance
+const PLAYER_INFLATE_Y:  f64 = 0.3;
+const PLAYER_HEIGHT:     f64 = 1.8;
+const SPLASH_RADIUS:     f64 = 4.0;
+const DEG_TO_RAD:        f64 = 0.017453292519943295;
+
+enum HitTargetKind {
+    None,
+    Block,
+    Player,
+    Mob,
+}
+
+struct Projectile {
+    id:             i32,
+    shooter:        i32,
+    shooter_is_mob: bool = false,
+    kind:           u8   = PROJ_ARROW,
+    x:              f64  = 0.0,
+    y:              f64  = 0.0,
+    z:              f64  = 0.0,
+    vx:             f64  = 0.0,
+    vy:             f64  = 0.0,
+    vz:             f64  = 0.0,
+    yaw:            f32  = 0.0,
+    pitch:          f32  = 0.0,
+    damage:         f64  = 4.0,
+    blast_power:    f32  = 0.0, // >0 for fireballs
+    effect_id:      u8   = player::EFFECT_NONE,
+    effect_amp:     u8   = 0,
+    effect_ticks:   i32  = 0,
+    age_ticks:      i32  = 0,
+    alive:          bool = true,
+}
+
+struct ProjectileHit {
+    proj_id:     i32,
+    proj_kind:   u8,
+    shooter_id:  i32,
+    target_kind: HitTargetKind = HitTargetKind.None,
+    target_id:   i32           = -1,
+    x:           f64           = 0.0,
+    y:           f64           = 0.0,
+    z:           f64           = 0.0,
+    damage:      f64           = 0.0,
+}
+
+root struct ProjectileStore {
+    next_id: i32                 = 50000,
+    items:   Projectile[>..<]    = [],
+    hits:    ProjectileHit[>..<] = [],
+}
+
+struct PlayerExplosionHit {
+    player_idx: i64,
+    entity_id:  i32,
+    distance:   f64,
+    exposure:   f64,
+    damage:     f32,
+    knock_x:    f64,
+    knock_y:    f64,
+    knock_z:    f64,
+}
+
+struct MobExplosionHit {
+    mob_idx:   i64,
+    entity_id: i32,
+    distance:  f64,
+    exposure:  f64,
+    damage:    f32,
+    knock_x:   f64,
+    knock_y:   f64,
+    knock_z:   f64,
+}
+
+struct BlockHit {
+    x: i32,
+    y: i32,
+    z: i32,
+}
+
+struct ExplosionResult {
+    x:         f64                      = 0.0,
+    y:         f64                      = 0.0,
+    z:         f64                      = 0.0,
+    power:     f32                      = 0.0,
+    radius:    f64                      = 0.0,
+    destroyed: i32                      = 0,
+    blocks:    BlockHit[..256]          = [],
+    players:   PlayerExplosionHit[..32] = [],
+    mobs:      MobExplosionHit[..64]    = [],
+}

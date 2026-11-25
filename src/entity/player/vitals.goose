@@ -1,0 +1,467 @@
+// Player damage, swim/crit validation, movement/fall, respawn, and environment ticks.
+namespace player;
+
+import std;
+import os;
+import math;
+import gameplay.blocks;
+import gameplay.combat;
+import world.world;
+import world.hunger;
+import entity.player.types;
+import entity.player.inventory;
+import entity.player.effects;
+
+// --- Damage, Fall, Crit & Environment ---
+
+fn apply_damage(p: Player&, raw_damage: f64, is_crit: bool, bypass_armor: bool) -> f64 {
+    if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return 0.0; }
+    if p.invuln_ticks > 0 { return 0.0; }
+
+    var dmg = raw_damage;
+    if !bypass_armor {
+        let pts, tough = armor_totals(p);
+        let res = resistance_level(p);
+        dmg = combat::resolve_damage(raw_damage, is_crit, pts, tough, res);
+    } else {
+        dmg = combat::after_resistance(raw_damage, resistance_level(p));
+    }
+    if dmg <= 0.0 { return 0.0; }
+
+    p.health -= dmg as f32;
+    p.invuln_ticks = combat::INVULN_TICKS;
+    if p.gamemode == 0 {
+        hunger::add_exhaustion(p.hunger_state, 0.1);
+    }
+    if p.health <= 0.0 {
+        finalize_player_death(p);
+    }
+    return dmg;
+}
+
+// Direct damage helper for periodic environmental/status ticks that bypass armor and I-frames
+// (matching Go Manager.applyDamage).
+fn apply_env_damage(p: Player&, amount: f32, cause: const u8[:], allow_creative: bool) -> bool {
+    if !p.alive || p.health <= 0.0 || amount <= 0.0 { return false; }
+    if !allow_creative && (p.gamemode == 1 || p.gamemode == 3) { return false; }
+    if p.gamemode == 3 { return false; }
+    record_damage_cause(p, cause, "");
+    p.health -= amount;
+    if p.gamemode == 0 {
+        hunger::add_exhaustion(p.hunger_state, 0.1);
+    }
+    if p.health <= 0.0 {
+        finalize_player_death(p);
+        return true;
+    }
+    return false;
+}
+
+// Water footprint helpers (1:1 with internal/player/state.go).
+fn is_water_at_offset(w: world::World&, x: f64, y: f64, z: f64, y_offset: f64) -> bool {
+    let ox: f64[5] = [0.0, -0.29, -0.29, 0.29, 0.29];
+    let oz: f64[5] = [0.0, -0.29, 0.29, -0.29, 0.29];
+    let by = floor(y + y_offset) as i32;
+    for i in 5 {
+        let bx = floor(x + ox[i]) as i32;
+        let bz = floor(z + oz[i]) as i32;
+        if world::get_block(w, bx, by, bz) == blocks::WATER {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn is_player_in_water(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    let yos: f64[4] = [0.0, 0.4, 1.2, 1.62];
+    for i in 4 {
+        if is_water_at_offset(w, x, y, z, yos[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn can_start_swimming(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    return is_water_at_offset(w, x, y, z, 0.4) && is_water_at_offset(w, x, y, z, 1.62);
+}
+
+fn can_keep_swimming(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    return is_water_at_offset(w, x, y, z, 0.4);
+}
+
+fn resolve_swim_state(w: world::World&, x: f64, y: f64, z: f64, sprinting: bool, currently_swimming: bool) -> bool {
+    if !sprinting { return false; }
+    if currently_swimming { return can_keep_swimming(w, x, y, z); }
+    return can_start_swimming(w, x, y, z);
+}
+
+fn is_crit_blocking_block(id: u16) -> bool {
+    if id == blocks::WATER || id == blocks::LAVA { return true; }
+    let name = blocks::props(id).name;
+    return name == "minecraft:lava"
+        || name == "minecraft:ladder"
+        || name == "minecraft:vine"
+        || name == "minecraft:scaffolding"
+        || name == "minecraft:cobweb"
+        || name == "minecraft:powder_snow"
+        || name == "minecraft:sweet_berry_bush"
+        || name == "minecraft:weeping_vines"
+        || name == "minecraft:weeping_vines_plant"
+        || name == "minecraft:twisting_vines"
+        || name == "minecraft:twisting_vines_plant"
+        || name == "minecraft:cave_vines"
+        || name == "minecraft:cave_vines_plant";
+}
+
+// Vanilla 1.20+ critical hit check with 150ms landing grace window, blindness, water, and climbable checks.
+fn can_crit_at_ns(p: Player&, w: world::World&, now_ns: i64) -> bool {
+    if !p.alive || p.health <= 0.0 || p.sprinting || p.swimming || p.flying || p.gamemode == 1 || p.gamemode == 3 {
+        return false;
+    }
+    if has_effect(p, EFFECT_BLINDNESS) {
+        return false;
+    }
+    let airborne_crit = !p.on_ground && p.fall_distance >= MIN_CRIT_FALL_DISTANCE;
+    let recent_landing_crit = p.on_ground
+        && p.last_airborne_ns > 0
+        && now_ns >= p.last_airborne_ns
+        && (now_ns - p.last_airborne_ns) <= CRIT_GRACE_NS
+        && p.last_fall_distance >= MIN_CRIT_FALL_DISTANCE;
+    if !airborne_crit && !recent_landing_crit {
+        return false;
+    }
+    if is_player_in_water(w, p.x, p.y, p.z) {
+        return false;
+    }
+    let feet = world::get_block(w, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32);
+    if is_crit_blocking_block(feet) {
+        return false;
+    }
+    return true;
+}
+
+fn can_crit(p: Player&, w: world::World&) -> bool {
+    return can_crit_at_ns(p, w, clock_ns());
+}
+
+fn consume_crit_at_ns(p: Player&, w: world::World&, now_ns: i64) -> bool {
+    if !can_crit_at_ns(p, w, now_ns) { return false; }
+    p.fall_distance = 0.0;
+    p.last_fall_distance = 0.0;
+    p.last_airborne_ns = 0;
+    return true;
+}
+
+fn consume_crit(p: Player&, w: world::World&) -> bool {
+    return consume_crit_at_ns(p, w, clock_ns());
+}
+
+fn update_movement_at_ns(p: Player&, nx: f64, ny: f64, nz: f64, on_ground: bool, now_ns: i64) -> f64 {
+    let dy = ny - p.y;
+    let prev_on_ground = p.on_ground;
+    var fall_dmg: f64 = 0.0;
+
+    if p.swimming || p.flying {
+        p.fall_distance = 0.0;
+        p.last_fall_distance = 0.0;
+        p.last_airborne_ns = 0;
+    } else if !on_ground {
+        if dy > 0.01 {
+            p.fall_distance = 0.0;
+            p.last_fall_distance = 0.0;
+            p.last_airborne_ns = 0;
+        } else if dy < -0.001 {
+            p.fall_distance += -dy;
+            if p.fall_distance >= MIN_CRIT_FALL_DISTANCE {
+                p.last_fall_distance = p.fall_distance;
+                p.last_airborne_ns = now_ns;
+            }
+        }
+    } else {
+        if !prev_on_ground && p.fall_distance >= MIN_CRIT_FALL_DISTANCE {
+            p.last_fall_distance = p.fall_distance;
+            p.last_airborne_ns = now_ns;
+        } else if prev_on_ground && p.last_airborne_ns > 0 && (now_ns - p.last_airborne_ns) > CRIT_GRACE_NS {
+            p.last_fall_distance = 0.0;
+            p.last_airborne_ns = 0;
+        }
+        let eff_fall = p.fall_distance - jump_boost_level(p);
+        if eff_fall > 3.0 && p.gamemode == 0 {
+            record_damage_cause(p, "fall", "");
+            let raw = combat::fall_damage(eff_fall, 0);
+            fall_dmg = apply_damage(p, raw, false, true);
+        }
+        p.fall_distance = 0.0;
+    }
+
+    p.x = nx;
+    p.y = ny;
+    p.z = nz;
+    p.on_ground = on_ground;
+    return fall_dmg;
+}
+
+fn update_movement(p: Player&, nx: f64, ny: f64, nz: f64, on_ground: bool) -> f64 {
+    return update_movement_at_ns(p, nx, ny, nz, on_ground, clock_ns());
+}
+
+fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
+    clear_effects(p);
+    p.x = sx;
+    p.y = sy;
+    p.z = sz;
+    p.health = p.max_health;
+    p.alive = true;
+    p.on_ground = true;
+    p.sneaking = false;
+    p.sprinting = false;
+    p.swimming = false;
+    p.on_fire = false;
+    p.breathing = true;
+    p.air_supply = MAX_AIR_SUPPLY;
+    p.fire_ticks = 0;
+    p.lava_tick_cooldown = 0;
+    p.void_tick_cooldown = 0;
+    p.fall_distance = 0.0;
+    p.last_fall_distance = 0.0;
+    p.last_airborne_ns = 0;
+    p.invuln_ticks = 20;
+    p.hunger_state = hunger::HungerState {};
+    p.last_damage_cause.clear();
+    p.last_attacker.clear();
+    p.pending_death_msg.clear();
+}
+
+// Per-player environment tick: swimming AABB, air supply/drowning, fire/lava, and void damage.
+// Mirrors internal/player/effects.go TickEnvironment + vanilla void damage.
+fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
+    var out = EnvTickOutcome {};
+    if !p.online || !p.alive || p.health <= 0.0 { return out; }
+
+    // 0. Void damage (below y = -64, 4 HP every 10 ticks; even affects survival/adventure/creative except spectator).
+    if p.y < VOID_DAMAGE_Y && p.gamemode != 3 {
+        if p.void_tick_cooldown <= 0 {
+            out.damage += 4.0;
+            p.void_tick_cooldown = 10;
+            out.died = apply_env_damage(p, 4.0, "void", true);
+            out.meta_changed = true;
+            if out.died { return out; }
+        } else {
+            p.void_tick_cooldown--;
+        }
+    } else {
+        p.void_tick_cooldown = 0;
+    }
+
+    // Creative / Spectator do not drown or burn.
+    if p.gamemode == 1 || p.gamemode == 3 {
+        if p.air_supply != MAX_AIR_SUPPLY || !p.breathing || p.on_fire || p.fire_ticks != 0 {
+            p.air_supply = MAX_AIR_SUPPLY;
+            p.breathing = true;
+            p.on_fire = false;
+            p.fire_ticks = 0;
+            p.lava_tick_cooldown = 0;
+            out.meta_changed = true;
+        }
+        let want_swim = resolve_swim_state(w, p.x, p.y, p.z, p.sprinting, p.swimming);
+        if p.swimming != want_swim {
+            p.swimming = want_swim;
+            out.meta_changed = true;
+        }
+        return out;
+    }
+
+    if p.air_supply == 0 && p.breathing {
+        p.air_supply = MAX_AIR_SUPPLY;
+    }
+
+    let bx = floor(p.x) as i32;
+    let bz = floor(p.z) as i32;
+    let feet_y = floor(p.y) as i32;
+    let body_y = floor(p.y + 0.4) as i32;
+    let eye_offset = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let eye_y = floor(p.y + eye_offset) as i32;
+
+    let feet_id = world::get_block(w, bx, feet_y, bz);
+    let body_id = world::get_block(w, bx, body_y, bz);
+    let eye_id = world::get_block(w, bx, eye_y, bz);
+
+    let in_water = feet_id == blocks::WATER || body_id == blocks::WATER || is_player_in_water(w, p.x, p.y, p.z);
+    let eye_in_water = eye_id == blocks::WATER;
+    let in_lava = feet_id == blocks::LAVA || body_id == blocks::LAVA || eye_id == blocks::LAVA;
+
+    if in_water {
+        p.fall_distance = 0.0;
+    }
+
+    // 1. Water swimming state transition
+    let want_swim = resolve_swim_state(w, p.x, p.y, p.z, p.sprinting, p.swimming);
+    if p.swimming != want_swim {
+        p.swimming = want_swim;
+        out.meta_changed = true;
+    }
+
+    var dmg:   f32      = 0.0;
+    var cause: u8[..24] = "";
+
+    // 2. Underwater air supply & drowning
+    if eye_in_water && !has_effect(p, EFFECT_WATER_BREATHING) {
+        if p.breathing {
+            p.breathing = false;
+            out.meta_changed = true;
+        }
+        p.air_supply--;
+        if p.air_supply <= -20 {
+            p.air_supply = 0;
+            dmg += 2.0;
+            copy_cause(cause, "drown");
+            out.meta_changed = true;
+        } else if p.air_supply >= 0 && (p.air_supply % 10) == 0 {
+            out.meta_changed = true;
+        }
+    } else {
+        if !p.breathing {
+            p.breathing = true;
+            out.meta_changed = true;
+        }
+        if p.air_supply < MAX_AIR_SUPPLY {
+            p.air_supply += 4;
+            if p.air_supply >= MAX_AIR_SUPPLY {
+                p.air_supply = MAX_AIR_SUPPLY;
+                out.meta_changed = true;
+            } else if (p.air_supply % 12) == 0 {
+                out.meta_changed = true;
+            }
+        }
+    }
+
+    // 3. Water extinguishes fire immediately
+    if in_water || eye_in_water {
+        if p.fire_ticks > 0 || p.on_fire {
+            p.fire_ticks = 0;
+            p.on_fire = false;
+            out.meta_changed = true;
+        }
+    }
+
+    // 4. Lava contact damage & fire ignition (4 HP per 10 ticks + 15s fire)
+    let has_fire_res = has_effect(p, EFFECT_FIRE_RESISTANCE);
+    if in_lava {
+        if !has_fire_res {
+            p.fire_ticks = 300;
+            if !p.on_fire {
+                p.on_fire = true;
+                out.meta_changed = true;
+            }
+            if p.lava_tick_cooldown <= 0 {
+                dmg += 4.0;
+                copy_cause(cause, "lava");
+                p.lava_tick_cooldown = 10;
+            } else {
+                p.lava_tick_cooldown--;
+            }
+        }
+    } else {
+        p.lava_tick_cooldown = 0;
+    }
+
+    // 5. Residual fire ticks (1 HP every 20 ticks outside lava)
+    if p.fire_ticks > 0 {
+        p.fire_ticks--;
+        if !in_lava && (p.fire_ticks % 20) == 0 && !has_fire_res {
+            dmg += 1.0;
+            if cause.len == 0 { copy_cause(cause, "fire"); }
+        }
+        if p.fire_ticks == 0 && p.on_fire {
+            p.on_fire = false;
+            out.meta_changed = true;
+        }
+    }
+
+    if dmg > 0.0 {
+        let res_dmg = combat::after_resistance(dmg, resistance_level(p)) as f32;
+        if res_dmg > 0.0 {
+            out.damage += res_dmg;
+            out.died = apply_env_damage(p, res_dmg, cause, false);
+        }
+    }
+    return out;
+}
+
+fn tick_environment(mgr: Manager&, w: world::World&) -> i32 {
+    var affected: i32 = 0;
+    for &p in mgr.players {
+        let res = tick_player_environment(p, w);
+        if res.meta_changed || res.damage > 0.0 || res.died {
+            affected++;
+        }
+    }
+    return affected;
+}
+
+fn tick_all(mgr: Manager&, difficulty: i32) {
+    for &p in mgr.players {
+        if !p.online || !p.alive { continue; }
+        if p.invuln_ticks > 0 { p.invuln_ticks--; }
+
+        var any_expired = false;
+        for &eff in p.effects {
+            if eff.duration_ticks <= 0 {
+                any_expired = true;
+                continue;
+            }
+            let shift = if eff.amplifier > 5 { 5 } else { eff.amplifier as i32 };
+            if eff.effect_id == EFFECT_REGEN {
+                var iv = 50 >> shift;
+                if iv < 1 { iv = 1; }
+                if eff.duration_ticks % iv == 0 && p.health < p.max_health {
+                    p.health += 1.0;
+                    if p.health > p.max_health { p.health = p.max_health; }
+                }
+            } else if eff.effect_id == EFFECT_POISON {
+                var iv = 25 >> shift;
+                if iv < 1 { iv = 1; }
+                if eff.duration_ticks % iv == 0 && p.health > 1.0 {
+                    p.health -= 1.0;
+                    if p.health < 1.0 { p.health = 1.0; }
+                }
+            } else if eff.effect_id == EFFECT_WITHER {
+                var iv = 40 >> shift;
+                if iv < 1 { iv = 1; }
+                if eff.duration_ticks % iv == 0 && p.gamemode != 1 && p.gamemode != 3 {
+                    let _ = apply_env_damage(p, 1.0, "wither", false);
+                }
+            } else if eff.effect_id == EFFECT_HUNGER {
+                if p.gamemode == 0 {
+                    let lvl = (eff.amplifier as i32) + 1;
+                    hunger::add_exhaustion(p.hunger_state, 0.005 * lvl);
+                }
+            }
+            eff.duration_ticks--;
+            if eff.duration_ticks <= 0 { any_expired = true; }
+            if !p.alive { break; }
+        }
+        if any_expired {
+            compact_expired_effects(p);
+        }
+
+        if p.alive && p.gamemode == 0 {
+            if p.sprinting && p.hunger_state.food <= 6 {
+                p.sprinting = false;
+                p.swimming = false;
+            }
+            let hres = hunger::tick(p.hunger_state, p.health, p.max_health, difficulty);
+            if hres.health_delta != 0.0 {
+                if hres.health_delta < 0.0 {
+                    record_damage_cause(p, "starve", "");
+                }
+                p.health += hres.health_delta;
+                if p.health > p.max_health { p.health = p.max_health; }
+                if p.health <= 0.0 {
+                    finalize_player_death(p);
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,165 @@
+// Mob spawning, queue management, sound emission, damage, knockback, and death splitting.
+namespace mob;
+
+import std;
+import math;
+import entity.sound;
+import entity.mob.types;
+import entity.mob.registry;
+
+// --- Queue Management & Sound Emission ---
+
+fn clear_queues(s: Store&) {
+    s.pending_projectiles.clear();
+    s.pending_explosions.clear();
+    s.pending_sounds.clear();
+    s.pending_hit_effects.clear();
+    s.pending_door_breaks.clear();
+    s.pending_throws.clear();
+}
+
+fn push_sound(s: Store&, m: MobEntity&, def: MobDef, skind: sound::SoundKind, vol: f32, pitch: f32) {
+    let sid = sound::sound_for_kind(def.name, skind);
+    if sid.len == 0 { return; }
+    if s.pending_sounds.len >= MAX_QUEUE_LEN { s.pending_sounds.clear(); }
+    let eff_pitch = if m.baby { pitch * 1.5 } else { pitch };
+    s.pending_sounds.push(sound::make_emit(m.entity_id, skind, sid, def.name, vol, eff_pitch, m.x, m.y, m.z));
+}
+
+// --- Spawning & Lookup ---
+
+fn spawn_with_options(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u8, is_baby: bool) -> i32 {
+    let def = def_by_id(species_id);
+    let id = s.next_id;
+    s.next_id++;
+    let eff_size = if size > 0 { size } else if def.default_size > 0 { def.default_size } else { 1 };
+    var hp = def.max_health;
+    if (species_id == MOB_SLIME || species_id == MOB_MAGMA_CUBE) && eff_size > 0 {
+        hp = (eff_size as f32) * eff_size * 4.0;
+        if hp > 16.0 { hp = 16.0; }
+    }
+    let fresh = MobEntity {
+        entity_id:  id,
+        kind:       kind_from_id(species_id),
+        species:    species_id,
+        size:       eff_size,
+        x:          x,
+        y:          y,
+        z:          z,
+        health:     hp,
+        max_health: hp,
+        baby:       is_baby,
+    };
+    // Recycle settled dead/despawned slots (>= 2 ticks after death & net removal) to bound stack growth.
+    for i in s.mobs.len {
+        if !s.mobs[i].alive && (!s.mobs[i].spawned_net || s.mobs[i].despawn_notified) && s.mobs[i].dead_ticks >= 2 {
+            s.mobs[i] = fresh;
+            return id;
+        }
+    }
+    s.mobs.push(fresh);
+    return id;
+}
+
+fn spawn_by_id(s: Store&, kind_id: u8, x: f64, y: f64, z: f64) -> i32 {
+    return spawn_with_options(s, kind_id, x, y, z, 0, false);
+}
+
+fn spawn_species(s: Store&, sp: MobSpecies, x: f64, y: f64, z: f64) -> i32 {
+    return spawn_by_id(s, species_to_id(sp), x, y, z);
+}
+
+fn spawn_by_name(s: Store&, name: const u8[:], x: f64, y: f64, z: f64) -> i32 {
+    return spawn_by_id(s, species_from_name(name), x, y, z);
+}
+
+fn spawn_natural(s: Store&, species_id: u8, x: f64, y: f64, z: f64, r: rng&) -> i32 {
+    let def = def_by_id(species_id);
+    let is_baby = def.baby_chance > 0.0 && (r.rand_f32() < def.baby_chance);
+    return spawn_with_options(s, species_id, x, y, z, 0, is_baby);
+}
+
+fn spawn(s: Store&, k: MobKind, x: f64, y: f64, z: f64) -> i32 {
+    return spawn_by_id(s, kind_to_id(k), x, y, z);
+}
+
+fn find_by_entity_id(s: Store&, eid: i32) -> i64 {
+    for i in s.mobs.len {
+        if s.mobs[i].alive && s.mobs[i].entity_id == eid {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn alive_count(s: Store&) -> i64 {
+    var c: i64 = 0;
+    for m in s.mobs {
+        if m.alive { c++; }
+    }
+    return c;
+}
+
+// --- Damage, Knockback, Retaliation, Panic & Split-on-Death ---
+
+fn damage_mob_by_attacker(s: Store&, mob_idx: i64, attacker_id: i32, dmg: f32, kb_x: f64, kb_z: f64) -> i32, bool, bool {
+    if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return 0, false, false; }
+    if s.mobs[mob_idx].invuln_ticks > 0 { return 0, false, false; }
+    let def = def_by_id(s.mobs[mob_idx].species);
+    s.mobs[mob_idx].invuln_ticks = 10;
+    s.mobs[mob_idx].hurt_ticks = 10;
+    if attacker_id >= 0 {
+        s.mobs[mob_idx].hurt_by_entity_id = attacker_id;
+        s.mobs[mob_idx].hurt_by_tick = s.mobs[mob_idx].ai_tick;
+    }
+    if !def.no_knockback {
+        s.mobs[mob_idx].kb_vx += kb_x;
+        s.mobs[mob_idx].kb_vz += kb_z;
+        s.mobs[mob_idx].kb_vy = 0.36;
+        s.mobs[mob_idx].vx += kb_x;
+        s.mobs[mob_idx].vz += kb_z;
+    }
+    let xp = damage_mob(s, mob_idx, dmg);
+    let killed = !s.mobs[mob_idx].alive;
+    return xp, true, killed;
+}
+
+fn damage_mob_with_kb(s: Store&, mob_idx: i64, dmg: f32, kb_x: f64, kb_z: f64) -> i32, bool, bool {
+    return damage_mob_by_attacker(s, mob_idx, -1, dmg, kb_x, kb_z);
+}
+
+// Apply damage to a mob; triggers passive panic, neutral retaliation, hurt/death sounds, and Slime/MagmaCube split.
+fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
+    if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return 0; }
+    let sp = s.mobs[mob_idx].species;
+    let def = def_by_id(sp);
+    s.mobs[mob_idx].health -= dmg;
+    s.mobs[mob_idx].hurt_ticks = 10;
+    if !def.hostile && !def.neutral {
+        s.mobs[mob_idx].panic_ticks = PANIC_DURATION_TICKS;
+        s.mobs[mob_idx].ai_state = AIState.Flee;
+    } else if def.neutral || def.aggressive_at_night || def.aggressive_unless_gold || def.aggravated_by_gaze {
+        s.mobs[mob_idx].provoked = true;
+        if s.mobs[mob_idx].hurt_by_entity_id >= 0 {
+            s.mobs[mob_idx].target_entity_id = s.mobs[mob_idx].hurt_by_entity_id;
+        }
+    }
+    if s.mobs[mob_idx].health <= 0.0 {
+        s.mobs[mob_idx].health = 0.0;
+        s.mobs[mob_idx].alive = false;
+        s.mobs[mob_idx].despawn = true;
+        push_sound(s, s.mobs[mob_idx], def, sound::SoundKind.Death, 1.0, 1.0);
+        if def.split_on_death && s.mobs[mob_idx].size > 1 {
+            let child_sz = s.mobs[mob_idx].size / 2;
+            let cx = s.mobs[mob_idx].x;
+            let cy = s.mobs[mob_idx].y;
+            let cz = s.mobs[mob_idx].z;
+            for k in 2 {
+                let _ = spawn_with_options(s, sp, cx + k * 0.5, cy, cz, child_sz, false);
+            }
+        }
+        return def.xp_drop;
+    }
+    push_sound(s, s.mobs[mob_idx], def, sound::SoundKind.Hurt, 1.0, 1.0);
+    return 0;
+}

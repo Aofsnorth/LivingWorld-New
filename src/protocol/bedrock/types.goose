@@ -1,0 +1,173 @@
+// Native Minecraft: Bedrock Edition UDP / RakNet Server (Protocols 1001 & 2193).
+// Handles RakNet Unconnected Ping/Pong MOTD, OpenConnection 1/2, FrameSet ACK,
+// ConnectedPing/Pong, ConnectionRequest/Accepted, NewIncomingConnection, and full
+// GamePacket (0xFE) Login -> ResourcePacks -> StartGame -> LevelChunk -> Play loop.
+namespace bedrock_proto;
+
+import std;
+import os;
+import binary;
+import math;
+import core.net;
+import core.auth;
+import core.version;
+import core.config;
+import core.logging;
+import gameplay.blocks;
+import gameplay.item;
+import gameplay.combat;
+import gameplay.loot;
+import gameplay.drops;
+import gameplay.permission;
+import gameplay.command;
+import world.world;
+import world.redstone;
+import world.crack;
+import protocol.codec;
+import protocol.bedrock_packets;
+import entity.player;
+import entity.mob;
+import entity.combat_sim;
+
+const RAKNET_MAGIC: u8[16] = [
+    0x00, 0xFF, 0xFF, 0x00, 0xFE, 0xFE, 0xFE, 0xFE,
+    0xFD, 0xFD, 0xFD, 0xFD, 0x12, 0x34, 0x56, 0x78,
+];
+
+const ID_UNCONNECTED_PING:      u8 = 0x01;
+const ID_UNCONNECTED_PING_OPEN: u8 = 0x02;
+const ID_OPEN_CONN_REQ_1:       u8 = 0x05;
+const ID_OPEN_CONN_REPLY_1:     u8 = 0x06;
+const ID_OPEN_CONN_REQ_2:       u8 = 0x07;
+const ID_OPEN_CONN_REPLY_2:     u8 = 0x08;
+const ID_UNCONNECTED_PONG:      u8 = 0x1C;
+
+const MAX_SPLIT_PARTS: i64 = 256;
+const SPLIT_PART_CAP:  i64 = 1500;
+const RETX_SLOTS:      i64 = 64;
+
+struct RetxEntry {
+    valid: bool     = false,
+    seq:   u32      = 0,
+    len:   u16      = 0,
+    data:  u8[1500] = [0; 1500],
+}
+
+struct PeerRetx {
+    entries: RetxEntry[64] = [RetxEntry {}; 64],
+}
+
+struct SplitReassembly {
+    active:    bool       = false,
+    split_id:  u16        = 0,
+    count:     u32        = 0,
+    received:  u32        = 0,
+    got_mask:  u64[4]     = [0; 4],
+    part_lens: u16[256]   = [0; 256],
+    part_bufs: u8[384000] = [0; 384000], // 256 * 1500
+}
+
+struct BedrockPeer {
+    host:       u8[..32] = "",
+    port:       i32      = 0,
+    mtu:        u16      = 1400,
+    send_seq:   u32      = 0,
+    msg_idx:    u32      = 0,
+    order_idx:  u32      = 0,
+    next_split: u16      = 0,
+    last_cx:    i32      = 0,
+    last_cz:    i32      = 0,
+    view_dist:  i32      = 4,
+    connected:  bool     = false,
+    logged_in:  bool     = false,
+    spawned:    bool     = false,
+    player_idx: i64      = -1,
+    active:     bool     = true,
+}
+
+struct BedrockBlockRelay {
+    x:     i32 = 0,
+    y:     i32 = 0,
+    z:     i32 = 0,
+    state: u16 = 0,
+}
+
+struct BedrockChatRelay {
+    text: u8[..160] = "",
+}
+
+struct Server {
+    udp_fd:           i64                     = -1,
+    port:             i32                     = 19132,
+    server_guid:      u64                     = 0x4C57474F4F534501,
+    motd:             u8[..128]               = "LivingWorld Server (Goose)",
+    world_name:       u8[..64]                = "LivingWorld",
+    max_p:            i32                     = 20,
+    view_dist:        i32                     = 8,
+    default_gamemode: i32                     = 0,
+    peers:            BedrockPeer[..32]       = [],
+    pending_blocks:   BedrockBlockRelay[..32] = [],
+    pending_chats:    BedrockChatRelay[..16]  = [],
+}
+
+var g_reasm: SplitReassembly[32] = [SplitReassembly {}; 32];
+var g_retx:  PeerRetx[32]        = [PeerRetx {}; 32];
+
+fn start(s: Server&, cfg: config::Config) -> bool {
+    s.port = cfg.bedrock.port;
+    s.max_p = cfg.bedrock.max_players;
+    s.view_dist = cfg.bedrock.view_distance;
+    s.default_gamemode = cfg.default_gamemode;
+    s.motd.clear();
+    for i in cfg.motd.len {
+        if i < 128 { s.motd.push(cfg.motd[i]); }
+    }
+    s.udp_fd = net::udp_bind(cfg.bedrock.bind, cfg.bedrock.port);
+    if s.udp_fd < 0 {
+        logging::err("bedrock", "failed to bind Bedrock UDP listener");
+        return false;
+    }
+    var msg: u8[>..] = [];
+    format(msg, "Bedrock Edition UDP/RakNet listening on ", cfg.bedrock.bind, ":", cfg.bedrock.port);
+    logging::info("bedrock", msg);
+    return true;
+}
+
+fn stop(s: Server&) {
+    s.peers.clear();
+    for i in 32 {
+        g_reasm[i].active = false;
+        for j in 64 { g_retx[i].entries[j].valid = false; }
+    }
+    if s.udp_fd >= 0 {
+        net::close(s.udp_fd);
+        s.udp_fd = -1;
+    }
+}
+
+fn ensure_peer(s: Server&, host: const u8[:], port: i32) -> i64 {
+    var free_idx: i64 = -1;
+    for i in s.peers.len {
+        if s.peers[i].active && s.peers[i].port == port && s.peers[i].host == host {
+            return i;
+        }
+        if !s.peers[i].active && free_idx < 0 {
+            free_idx = i;
+        }
+    }
+    var peer = BedrockPeer { host: "", port: port, active: true };
+    let n = if host.len < 32 { host.len } else { 32 };
+    for i in n { peer.host.push(host[i]); }
+    if free_idx >= 0 {
+        s.peers[free_idx] = peer;
+        g_reasm[free_idx].active = false;
+        return free_idx;
+    }
+    if s.peers.len < 32 {
+        let idx = s.peers.len;
+        s.peers.push(peer);
+        g_reasm[idx].active = false;
+        return idx;
+    }
+    return -1;
+}

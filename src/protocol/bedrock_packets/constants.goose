@@ -1,0 +1,88 @@
+// Bedrock Edition (Protocols 1001 & 2193) RakNet Reliability Layer & GamePacket Codecs.
+// Covers RakNet Connected Ping/Pong, ConnectionRequest/Accepted, FrameSet (0x80..0x8F),
+// ACK/NACK (0xC0/0xA0), GamePacket batching (0xFE), RequestNetworkSettings, NetworkSettings,
+// Login, ResourcePacksInfo/Stack, StartGame, LevelChunk/SubChunk v8, UpdateBlock, Text,
+// MovePlayer, SetTime, Respawn 3-way handshake, and PlayerAuthInput.
+namespace bedrock_packets;
+
+import std;
+import binary;
+import core.net;
+import protocol.codec;
+import protocol.blockconv;
+import world.chunk;
+
+// RakNet connected packet IDs
+const RAK_CONNECTED_PING:        u8 = 0x00;
+const RAK_CONNECTED_PONG:        u8 = 0x03;
+const RAK_CONN_REQUEST:          u8 = 0x09;
+const RAK_CONN_REQUEST_ACCEPTED: u8 = 0x10;
+const RAK_NEW_INCOMING_CONN:     u8 = 0x13;
+const RAK_DISCONNECT:            u8 = 0x15;
+const RAK_INCOMPATIBLE_PROTO:    u8 = 0x19;
+const RAK_FRAME_SET_MIN:         u8 = 0x80;
+const RAK_NACK:                  u8 = 0xA0;
+const RAK_ACK:                   u8 = 0xC0;
+const RAK_GAME_BATCH:            u8 = 0xFE;
+
+// RakNet reliability modes
+const REL_UNRELIABLE:       u8 = 0;
+const REL_RELIABLE:         u8 = 2;
+const REL_RELIABLE_ORDERED: u8 = 3;
+
+// Bedrock Game Packet IDs (Protocol 2193 / 1.26.50)
+const PK_LOGIN:                      i32 = 0x01;
+const PK_PLAY_STATUS:                i32 = 0x02;
+const PK_SERVER_TO_CLIENT_HANDSHAKE: i32 = 0x03;
+const PK_CLIENT_TO_SERVER_HANDSHAKE: i32 = 0x04;
+const PK_RESOURCE_PACKS_INFO:        i32 = 0x06;
+const PK_RESOURCE_PACK_STACK:        i32 = 0x07;
+const PK_RESOURCE_PACK_CLIENT_RESP:  i32 = 0x08;
+const PK_TEXT:                       i32 = 0x09;
+const PK_SET_TIME:                   i32 = 0x0A;
+const PK_START_GAME:                 i32 = 0x0B;
+const PK_ADD_PLAYER:                 i32 = 0x0C;
+const PK_ADD_ACTOR:                  i32 = 0x0D;
+const PK_REMOVE_ACTOR:               i32 = 0x0E;
+const PK_ADD_ITEM_ACTOR:             i32 = 0x0F;
+const PK_TAKE_ITEM_ACTOR:            i32 = 0x11;
+const PK_MOVE_ACTOR_ABS:             i32 = 0x12;
+const PK_MOVE_PLAYER:                i32 = 0x13;
+const PK_UPDATE_BLOCK:               i32 = 0x15;
+const PK_LEVEL_EVENT:                i32 = 0x19;
+const PK_MOB_EFFECT:                 i32 = 0x1C;
+const PK_UPDATE_ATTRIBUTES:          i32 = 0x1D;
+const PK_INVENTORY_TRANSACTION:      i32 = 0x1E;
+const PK_SET_ACTOR_DATA:             i32 = 0x27;
+const PK_SET_ACTOR_MOTION:           i32 = 0x28;
+const PK_RESPAWN:                    i32 = 0x2D;
+const PK_INVENTORY_CONTENT:          i32 = 0x31;
+const PK_LEVEL_CHUNK:                i32 = 0x3A;
+const PK_SET_COMMANDS_ENABLED:       i32 = 0x3B;
+const PK_SET_PLAYER_GAME_TYPE:       i32 = 0x3E;
+const PK_REQUEST_CHUNK_RADIUS:       i32 = 0x45;
+const PK_CHUNK_RADIUS_UPDATED:       i32 = 0x46;
+const PK_AVAILABLE_COMMANDS:         i32 = 0x4C;
+const PK_COMMAND_REQUEST:            i32 = 0x4D;
+const PK_SET_LOCAL_PLAYER_INIT:      i32 = 0x71;
+const PK_NET_CHUNK_PUBLISHER_UPDATE: i32 = 0x79;
+const PK_CLIENT_CACHE_STATUS:        i32 = 0x81;
+const PK_NETWORK_SETTINGS:           i32 = 0x8F;
+const PK_PLAYER_AUTH_INPUT:          i32 = 0x90;
+const PK_CREATIVE_CONTENT:           i32 = 0x91;
+const PK_ITEM_REGISTRY:              i32 = 0xA2;
+const PK_SUB_CHUNK:                  i32 = 0xAE;
+const PK_SUB_CHUNK_REQUEST:          i32 = 0xAF;
+const PK_UPDATE_ABILITIES:           i32 = 0xBB;
+const PK_REQUEST_NETWORK_SETTINGS:   i32 = 0xC1;
+const PK_JIGSAW_STRUCTURE_DATA:      i32 = 313;
+const PK_VOXEL_SHAPES:               i32 = 337;
+
+// PlayStatus codes
+const PLAY_STATUS_LOGIN_SUCCESS: i32 = 0;
+const PLAY_STATUS_PLAYER_SPAWN:  i32 = 3;
+
+// Respawn 3-way handshake states
+const RESPAWN_SEARCHING:    u8 = 0;
+const RESPAWN_READY:        u8 = 1;
+const RESPAWN_CLIENT_READY: u8 = 2;

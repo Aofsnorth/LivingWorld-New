@@ -1,0 +1,280 @@
+// Mob TargetSelector, Enderman stare detection, food tempting, ranged shots, and body rotation.
+namespace mob;
+
+import std;
+import math;
+import gameplay.blocks;
+import gameplay.item;
+import world.world;
+import entity.player;
+import entity.sound;
+import entity.mob.types;
+import entity.mob.registry;
+import entity.mob.lifecycle;
+import entity.mob.movement;
+
+// --- Target Acquisition Goals (TargetSelector) ---
+
+fn is_valid_combat_target(p: player::Player&) -> bool {
+    return p.online && p.alive && p.health > 0.0 && p.gamemode != 1 && p.gamemode != 3;
+}
+
+fn is_spider_bright_daylight(m: MobEntity&, def: MobDef, w: world::World&, is_day: bool) -> bool {
+    if !def.aggressive_at_night || !is_day { return false; }
+    return is_sky_exposed(w, m.x, m.y, m.z);
+}
+
+// Enderman gaze sensor: returns player index if a survival/adventure player is staring at the Enderman's head.
+fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) -> i64 {
+    var best_idx: i64 = -1;
+    var best_dist = GAZE_MAX_DIST;
+    let hx = m.x;
+    let hy = m.y + 1.5;
+    let hz = m.z;
+    for i in pmgr.players.len {
+        let p = pmgr.players[i];
+        if !is_valid_combat_target(p) { continue; }
+        let ex = p.x;
+        let ey = p.y + 1.6;
+        let ez = p.z;
+        let dx = hx - ex;
+        let dy = hy - ey;
+        let dz = hz - ez;
+        let dist = sqrt(dx * dx + dy * dy + dz * dz);
+        if dist < 0.001 || dist > best_dist { continue; }
+        let yaw_r = p.yaw * DEG_TO_RAD;
+        let pitch_r = p.pitch * DEG_TO_RAD;
+        let lx = -sin(yaw_r) * cos(pitch_r);
+        let ly = -sin(pitch_r);
+        let lz = cos(yaw_r) * cos(pitch_r);
+        let dot = (dx * lx + dy * ly + dz * lz) / dist;
+        if dot < GAZE_CONE_COS { continue; }
+        if !has_line_of_sight(w, ex, ey, ez, hx, hy, hz) { continue; }
+        best_idx = i;
+        best_dist = dist;
+    }
+    return best_idx;
+}
+
+// TargetSelector pass: HurtByTargetGoal (prio 1), EndermanGazeGoal (prio 2), NearestAttackableTargetGoal (prio 2).
+fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: player::Manager&, is_day: bool) -> i64 {
+    let can_combat = def.attack_dmg > 0.0 || def.throw_damage > 0.0 || def.has_ranged || def.has_explosion;
+    if !can_combat {
+        m.target_entity_id = -1;
+        return -1;
+    }
+    if def.hostile && w.difficulty == 0 {
+        m.target_entity_id = -1;
+        return -1;
+    }
+
+    // Priority 1: HurtByTargetGoal (retaliation within 100 ticks or neutral provocation)
+    if m.hurt_by_entity_id >= 0 && (m.ai_tick - m.hurt_by_tick) <= HURT_BY_FORGET_TICKS {
+        let pidx = player::find_by_entity_id(pmgr, m.hurt_by_entity_id);
+        if pidx >= 0 && is_valid_combat_target(pmgr.players[pidx]) {
+            m.target_entity_id = m.hurt_by_entity_id;
+            return pidx;
+        }
+    }
+
+    // Priority 2a: EndermanGazeGoal (brain anger memory + gaze sensor; expires cleanly after 600 ticks)
+    if def.aggravated_by_gaze {
+        if m.anger_target_id >= 0 {
+            if m.ai_tick < m.anger_expire_tick {
+                let pidx = player::find_by_entity_id(pmgr, m.anger_target_id);
+                if pidx >= 0 && is_valid_combat_target(pmgr.players[pidx]) {
+                    if find_staring_player(m, w, pmgr) == pidx {
+                        m.anger_expire_tick = m.ai_tick + GAZE_ANGER_TICKS;
+                    }
+                    m.target_entity_id = m.anger_target_id;
+                    return pidx;
+                }
+            }
+            m.anger_target_id = -1;
+            if (m.ai_tick - m.hurt_by_tick) > HURT_BY_FORGET_TICKS {
+                m.target_entity_id = -1;
+            }
+        }
+        let stare_idx = find_staring_player(m, w, pmgr);
+        if stare_idx >= 0 {
+            let eid = pmgr.players[stare_idx].entity_id;
+            m.anger_target_id = eid;
+            m.anger_expire_tick = m.ai_tick + GAZE_ANGER_TICKS;
+            m.target_entity_id = eid;
+            return stare_idx;
+        }
+        if !m.provoked {
+            m.target_entity_id = -1;
+            return -1;
+        }
+    }
+
+    // Priority 2b: Neutral mob retaliation fallback when provoked without attacker ID (e.g. damage_mob)
+    if def.neutral && !m.provoked {
+        m.target_entity_id = -1;
+        return -1;
+    }
+
+    // Priority 2c: NearestAttackableTargetGoal (with Spider daylight neutrality & Piglin gold neutrality)
+    if def.hostile || (def.neutral && m.provoked) {
+        if is_spider_bright_daylight(m, def, w, is_day) && !m.provoked {
+            m.target_entity_id = -1;
+            return -1;
+        }
+
+        // Keep existing valid target if still within follow_range + 4
+        if m.target_entity_id >= 0 {
+            let cur_idx = player::find_by_entity_id(pmgr, m.target_entity_id);
+            if cur_idx >= 0 && is_valid_combat_target(pmgr.players[cur_idx]) {
+                let keep_gold_ok = !def.aggressive_unless_gold || !player::wearing_gold(pmgr.players[cur_idx]) || m.provoked;
+                let dx = pmgr.players[cur_idx].x - m.x;
+                let dz = pmgr.players[cur_idx].z - m.z;
+                let max_r = def.follow_range + 4.0;
+                if keep_gold_ok && (dx * dx + dz * dz) <= max_r * max_r {
+                    return cur_idx;
+                }
+            }
+        }
+
+        var best_idx:  i64 = -1;
+        var best_dist: f64 = 1.0e18;
+        let mx = m.x;
+        let my = m.y + 1.0;
+        let mz = m.z;
+        for i in pmgr.players.len {
+            if !is_valid_combat_target(pmgr.players[i]) { continue; }
+            if def.aggressive_unless_gold && player::wearing_gold(pmgr.players[i]) && !m.provoked {
+                continue;
+            }
+            var mod: f64 = 1.0;
+            if pmgr.players[i].sneaking { mod *= 0.8; }
+            if player::has_effect(pmgr.players[i], player::EFFECT_INVISIBILITY) { mod *= 0.07; }
+            let dx = pmgr.players[i].x - mx;
+            let dy = pmgr.players[i].y - my;
+            let dz = pmgr.players[i].z - mz;
+            let dist = sqrt(dx * dx + dy * dy + dz * dz);
+            if dist > def.follow_range * mod { continue; }
+            if !has_line_of_sight(w, mx, my, mz, pmgr.players[i].x, pmgr.players[i].y + 1.0, pmgr.players[i].z) {
+                continue;
+            }
+            if dist < best_dist {
+                best_dist = dist;
+                best_idx = i;
+            }
+        }
+        if best_idx >= 0 {
+            m.target_entity_id = pmgr.players[best_idx].entity_id;
+            return best_idx;
+        }
+    }
+
+    m.target_entity_id = -1;
+    return -1;
+}
+
+// Checks whether a player holds a food item matching def.food_item (for passive TemptGoal).
+fn player_holds_food(p: player::Player&, food_name: const u8[:]) -> bool {
+    if food_name.len == 0 { return false; }
+    let held = player::held_item(p);
+    if item::is_empty(held) { return false; }
+    let nm = item::props(held.item_id).name;
+    if nm == food_name { return true; }
+    if nm != "minecraft:air" { return false; }
+    // Fallback to canonical Java 26.3 item IDs only when item.goose has not registered the ID.
+    if food_name == "minecraft:wheat" && held.item_id == item::ITEM_WHEAT { return true; }
+    if food_name == "minecraft:carrot" && held.item_id == 1378 { return true; }
+    if food_name == "minecraft:wheat_seeds" && held.item_id == 1065 { return true; }
+    return false;
+}
+
+fn find_tempting_player(m: MobEntity&, def: MobDef, pmgr: player::Manager&) -> i64 {
+    if def.food_item.len == 0 { return -1; }
+    var best_idx: i64 = -1;
+    var best_sq = TEMPT_RANGE_SQ;
+    for i in pmgr.players.len {
+        if !pmgr.players[i].online || !pmgr.players[i].alive { continue; }
+        let dx = pmgr.players[i].x - m.x;
+        let dz = pmgr.players[i].z - m.z;
+        let sq = dx * dx + dz * dz;
+        if sq <= best_sq && player_holds_food(pmgr.players[i], def.food_item) {
+            best_sq = sq;
+            best_idx = i;
+        }
+    }
+    return best_idx;
+}
+
+// Queues a ranged projectile instead of dealing instant hitscan damage.
+fn enqueue_ranged_shot(s: Store&, idx: i64, def: MobDef, target_p: player::Player&) {
+    if s.pending_projectiles.len >= MAX_QUEUE_LEN { s.pending_projectiles.clear(); }
+    let sx = s.mobs[idx].x;
+    let sy = s.mobs[idx].y + mob_eye_height(s.mobs[idx], def);
+    let sz = s.mobs[idx].z;
+    let dx = target_p.x - sx;
+    let dz = target_p.z - sz;
+    let dist = sqrt(dx * dx + dz * dz);
+    let dy = (target_p.y + 1.0) - sy;
+    let yaw = atan2(-dx, dz) * RAD_TO_DEG;
+    let arc_comp = if def.ranged_proj_kind == RANGED_SMALL_FIREBALL || def.ranged_proj_kind == RANGED_LARGE_FIREBALL { 0.0 } else { 0.18 * dist };
+    let pitch = -atan2(dy + arc_comp, if dist > 0.001 { dist } else { 0.001 }) * RAD_TO_DEG;
+
+    var dmg = if def.fireball_damage > 0.0 { def.fireball_damage as f64 } else { def.attack_dmg };
+    if dmg <= 0.0 && def.ranged_proj_kind == RANGED_SPLASH_POTION { dmg = 2.0; }
+    var eff_id:    u8  = player::EFFECT_NONE;
+    var eff_amp:   u8  = 0;
+    var eff_ticks: i32 = 0;
+    if def.ranged_proj_kind == RANGED_ARROW_SLOWNESS {
+        eff_id = player::EFFECT_SLOWNESS;
+        eff_ticks = 140;
+    } else if def.ranged_proj_kind == RANGED_ARROW_POISON {
+        eff_id = player::EFFECT_POISON;
+        eff_ticks = 100;
+    } else if def.ranged_proj_kind == RANGED_SPLASH_POTION {
+        eff_id = player::EFFECT_POISON;
+        eff_ticks = 160;
+    }
+
+    s.pending_projectiles.push(QueuedProjectile {
+        shooter_id:   s.mobs[idx].entity_id,
+        target_id:    target_p.entity_id,
+        ranged_kind:  def.ranged_proj_kind,
+        x:            sx,
+        y:            sy,
+        z:            sz,
+        yaw:          yaw,
+        pitch:        pitch,
+        damage:       dmg,
+        blast_power:  def.fireball_radius as f32,
+        effect_id:    eff_id,
+        effect_amp:   eff_amp,
+        effect_ticks: eff_ticks,
+    });
+    push_sound(s, s.mobs[idx], def, sound::SoundKind.Shoot, 1.0, 1.0);
+    set_body_yaw(s.mobs[idx], yaw);
+}
+
+// BodyRotationSystem (mirrors vanilla BodyRotationControl / systems.go:392).
+fn body_rotation_system(m: MobEntity&) {
+    let look_active = (m.active_flags & FLAG_LOOK) != 0;
+    if m.walk_ticks > 0 {
+        m.head_still_ticks = 0;
+        if !look_active {
+            m.head_yaw = approach_angle(m.head_yaw, m.yaw, MAX_HEAD_YAW_TURN) as f32;
+            m.head_pitch = approach_angle(m.head_pitch, 0.0, MAX_HEAD_PITCH_TURN) as f32;
+        }
+        return;
+    }
+    m.head_still_ticks++;
+    if m.head_still_ticks > BODY_FOLLOW_DELAY {
+        let diff = wrap_degrees((m.head_yaw as f64) - m.yaw);
+        var step = diff * 0.167;
+        if step > 0.0 && step < 1.0 { step = 1.0; }
+        else if step < 0.0 && step > -1.0 { step = -1.0; }
+        m.yaw = wrap_degrees(m.yaw + step) as f32;
+    }
+    clamp_head_to_body(m);
+    if !look_active {
+        m.head_yaw = approach_angle(m.head_yaw, m.yaw, MAX_HEAD_YAW_TURN) as f32;
+        m.head_pitch = approach_angle(m.head_pitch, 0.0, MAX_HEAD_PITCH_TURN) as f32;
+    }
+}

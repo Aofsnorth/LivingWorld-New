@@ -1,0 +1,275 @@
+// Vanilla 20 status effects, death messages, and death finalization.
+namespace player;
+
+import std;
+import entity.player.types;
+
+// --- 20 Vanilla Status Effects ---
+
+fn effect_id_by_name(name: const u8[:]) -> u8 {
+    if name == "speed" || name == "minecraft:speed" { return EFFECT_SPEED; }
+    if name == "slowness" || name == "minecraft:slowness" { return EFFECT_SLOWNESS; }
+    if name == "haste" || name == "minecraft:haste" { return EFFECT_HASTE; }
+    if name == "mining_fatigue" || name == "minecraft:mining_fatigue" { return EFFECT_MINING_FATIGUE; }
+    if name == "strength" || name == "minecraft:strength" { return EFFECT_STRENGTH; }
+    if name == "instant_health" || name == "minecraft:instant_health" { return EFFECT_INSTANT_HEALTH; }
+    if name == "instant_damage" || name == "minecraft:instant_damage" { return EFFECT_INSTANT_DAMAGE; }
+    if name == "jump_boost" || name == "minecraft:jump_boost" { return EFFECT_JUMP_BOOST; }
+    if name == "nausea" || name == "minecraft:nausea" { return EFFECT_NAUSEA; }
+    if name == "regen" || name == "regeneration" || name == "minecraft:regeneration" { return EFFECT_REGEN; }
+    if name == "resistance" || name == "minecraft:resistance" { return EFFECT_RESISTANCE; }
+    if name == "fire_resistance" || name == "minecraft:fire_resistance" { return EFFECT_FIRE_RESISTANCE; }
+    if name == "water_breathing" || name == "minecraft:water_breathing" { return EFFECT_WATER_BREATHING; }
+    if name == "invisibility" || name == "minecraft:invisibility" { return EFFECT_INVISIBILITY; }
+    if name == "blindness" || name == "minecraft:blindness" { return EFFECT_BLINDNESS; }
+    if name == "night_vision" || name == "minecraft:night_vision" { return EFFECT_NIGHT_VISION; }
+    if name == "hunger" || name == "minecraft:hunger" { return EFFECT_HUNGER; }
+    if name == "weakness" || name == "minecraft:weakness" { return EFFECT_WEAKNESS; }
+    if name == "poison" || name == "minecraft:poison" { return EFFECT_POISON; }
+    if name == "wither" || name == "minecraft:wither" { return EFFECT_WITHER; }
+    return EFFECT_NONE;
+}
+
+fn effect_name_by_id(effect_id: u8) -> const u8[:] {
+    return match effect_id {
+        EFFECT_SPEED => "speed",
+        EFFECT_SLOWNESS => "slowness",
+        EFFECT_HASTE => "haste",
+        EFFECT_MINING_FATIGUE => "mining_fatigue",
+        EFFECT_STRENGTH => "strength",
+        EFFECT_INSTANT_HEALTH => "instant_health",
+        EFFECT_INSTANT_DAMAGE => "instant_damage",
+        EFFECT_JUMP_BOOST => "jump_boost",
+        EFFECT_NAUSEA => "nausea",
+        EFFECT_REGEN => "regeneration",
+        EFFECT_RESISTANCE => "resistance",
+        EFFECT_FIRE_RESISTANCE => "fire_resistance",
+        EFFECT_WATER_BREATHING => "water_breathing",
+        EFFECT_INVISIBILITY => "invisibility",
+        EFFECT_BLINDNESS => "blindness",
+        EFFECT_NIGHT_VISION => "night_vision",
+        EFFECT_HUNGER => "hunger",
+        EFFECT_WEAKNESS => "weakness",
+        EFFECT_POISON => "poison",
+        EFFECT_WITHER => "wither",
+        _ => "",
+    };
+}
+
+fn has_effect(p: Player&, effect_id: u8) -> bool {
+    for eff in p.effects {
+        if eff.effect_id == effect_id && eff.duration_ticks > 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Returns 0-based amplifier if active, or -1 if absent.
+fn effect_amplifier(p: Player&, effect_id: u8) -> i32 {
+    for eff in p.effects {
+        if eff.effect_id == effect_id && eff.duration_ticks > 0 {
+            return eff.amplifier;
+        }
+    }
+    return -1;
+}
+
+fn resistance_level(p: Player&) -> i32 {
+    let amp = effect_amplifier(p, EFFECT_RESISTANCE);
+    return if amp >= 0 { amp + 1 } else { 0 };
+}
+
+fn jump_boost_level(p: Player&) -> i32 {
+    let amp = effect_amplifier(p, EFFECT_JUMP_BOOST);
+    return if amp >= 0 { amp + 1 } else { 0 };
+}
+
+fn movement_speed_multiplier(p: Player&) -> f64 {
+    var mult: f64 = 1.0;
+    let spd = effect_amplifier(p, EFFECT_SPEED);
+    if spd >= 0 { mult *= 1.0 + 0.2 * (spd + 1); }
+    let slow = effect_amplifier(p, EFFECT_SLOWNESS);
+    if slow >= 0 {
+        let s = 1.0 - 0.15 * (slow + 1);
+        mult *= if s > 0.0 { s } else { 0.0 };
+    }
+    return mult;
+}
+
+fn mining_speed_multiplier(p: Player&) -> f64 {
+    var mult: f64 = 1.0;
+    let haste = effect_amplifier(p, EFFECT_HASTE);
+    if haste >= 0 { mult *= 1.0 + 0.2 * (haste + 1); }
+    let fatigue = effect_amplifier(p, EFFECT_MINING_FATIGUE);
+    if fatigue >= 0 {
+        if fatigue == 0 { mult *= 0.3; }
+        else if fatigue == 1 { mult *= 0.09; }
+        else if fatigue == 2 { mult *= 0.0027; }
+        else { mult *= 0.00081; }
+    }
+    return mult;
+}
+
+fn melee_damage_modifier(p: Player&) -> f64 {
+    var delta: f64 = 0.0;
+    let str_amp = effect_amplifier(p, EFFECT_STRENGTH);
+    if str_amp >= 0 { delta += 3.0 * (str_amp + 1); }
+    let wk_amp = effect_amplifier(p, EFFECT_WEAKNESS);
+    if wk_amp >= 0 { delta -= 4.0 * (wk_amp + 1); }
+    return delta;
+}
+
+fn remove_effect(p: Player&, effect_id: u8) -> bool {
+    var found = false;
+    var write_idx: i64 = 0;
+    for i in p.effects.len {
+        if p.effects[i].effect_id == effect_id {
+            found = true;
+            continue;
+        }
+        if write_idx != i {
+            p.effects[write_idx] = p.effects[i];
+        }
+        write_idx++;
+    }
+    while p.effects.len > write_idx {
+        let _ = p.effects.pop();
+    }
+    return found;
+}
+
+fn compact_expired_effects(p: Player&) {
+    var write_idx: i64 = 0;
+    for i in p.effects.len {
+        if p.effects[i].duration_ticks > 0 && p.effects[i].effect_id != EFFECT_NONE {
+            if write_idx != i {
+                p.effects[write_idx] = p.effects[i];
+            }
+            write_idx++;
+        }
+    }
+    while p.effects.len > write_idx {
+        let _ = p.effects.pop();
+    }
+}
+
+fn record_damage_cause(p: Player&, cause: const u8[:], attacker: const u8[:]) {
+    if p.alive && p.health > 0.0 {
+        copy_cause(p.last_damage_cause, cause);
+        copy_name(p.last_attacker, attacker);
+    }
+}
+
+// Formats a vanilla Minecraft death message matching internal/player/manager.go FormatDeathMessage.
+fn format_death_message(username: const u8[:], cause: const u8[:], attacker: const u8[:], out: u8[>..]&) {
+    let uname = if username.len > 0 { username } else { "Player" };
+    if cause == "player" || cause == "mob" {
+        if attacker.len > 0 { format(out, uname, " was slain by ", attacker); }
+        else { format(out, uname, " was slain"); }
+        return;
+    }
+    if cause == "projectile" {
+        if attacker.len > 0 { format(out, uname, " was shot by ", attacker); }
+        else { format(out, uname, " was shot"); }
+        return;
+    }
+    if cause == "explosion" {
+        if attacker.len > 0 { format(out, uname, " was blown up by ", attacker); }
+        else { format(out, uname, " blew up"); }
+        return;
+    }
+    if cause == "fall" { format(out, uname, " hit the ground too hard"); return; }
+    if cause == "drown" { format(out, uname, " drowned"); return; }
+    if cause == "lava" { format(out, uname, " tried to swim in lava"); return; }
+    if cause == "fire" { format(out, uname, " burned to death"); return; }
+    if cause == "starve" { format(out, uname, " starved to death"); return; }
+    if cause == "wither" { format(out, uname, " withered away"); return; }
+    if cause == "magic" {
+        if attacker.len > 0 { format(out, uname, " was killed by ", attacker, " using magic"); }
+        else { format(out, uname, " was killed by magic"); }
+        return;
+    }
+    if cause == "void" { format(out, uname, " fell out of the world"); return; }
+    if attacker.len > 0 {
+        format(out, uname, " was slain by ", attacker);
+    } else {
+        format(out, uname, " died");
+    }
+}
+
+fn finalize_player_death(p: Player&) {
+    p.health = 0.0;
+    p.alive = false;
+    p.on_fire = false;
+    p.fire_ticks = 0;
+    p.lava_tick_cooldown = 0;
+    p.void_tick_cooldown = 0;
+    p.sprinting = false;
+    p.swimming = false;
+    p.sneaking = false;
+    p.fall_distance = 0.0;
+    p.last_fall_distance = 0.0;
+    p.last_airborne_ns = 0;
+    var msg: u8[>..] = [];
+    format_death_message(p.username, p.last_damage_cause, p.last_attacker, msg);
+    copy_death_msg(p.pending_death_msg, msg);
+    p.last_damage_cause.clear();
+    p.last_attacker.clear();
+}
+
+fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -> bool {
+    if effect_id == EFFECT_NONE || effect_id > EFFECT_WITHER { return false; }
+
+    // Instant Health / Instant Damage resolve immediately and do not enter the effect bag.
+    if effect_id == EFFECT_INSTANT_HEALTH {
+        if !p.alive || p.health <= 0.0 { return false; }
+        let shift = if amplifier > 4 { 4 } else { amplifier as i32 };
+        let heal = (4 << shift) as f32;
+        p.health += heal;
+        if p.health > p.max_health { p.health = p.max_health; }
+        return true;
+    }
+    if effect_id == EFFECT_INSTANT_DAMAGE {
+        if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return false; }
+        let shift = if amplifier > 4 { 4 } else { amplifier as i32 };
+        var dmg = (6 << shift) as f64;
+        dmg = combat::after_resistance(dmg, resistance_level(p));
+        if dmg > 0.0 {
+            record_damage_cause(p, "magic", "");
+            p.health -= dmg as f32;
+            if p.health <= 0.0 { finalize_player_death(p); }
+        }
+        return true;
+    }
+
+    if duration_ticks <= 0 { return false; }
+    for &eff in p.effects {
+        if eff.effect_id == effect_id {
+            eff.amplifier = amplifier;
+            eff.duration_ticks = duration_ticks;
+            return true;
+        }
+    }
+    for &eff in p.effects {
+        if eff.duration_ticks <= 0 {
+            eff.effect_id = effect_id;
+            eff.amplifier = amplifier;
+            eff.duration_ticks = duration_ticks;
+            return true;
+        }
+    }
+    if p.effects.len < MAX_ACTIVE_EFFECTS {
+        p.effects.push(StatusEffect {
+            effect_id:      effect_id,
+            amplifier:      amplifier,
+            duration_ticks: duration_ticks,
+        });
+        return true;
+    }
+    return false;
+}
+
+fn clear_effects(p: Player&) {
+    p.effects.clear();
+}
