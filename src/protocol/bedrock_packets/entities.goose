@@ -329,7 +329,6 @@ fn encode_add_actor(
     codec::write_u32(body, 0);      // int properties
     codec::write_u32(body, 0);      // float properties
     codec::write_u32(body, 0);      // links count
-    body.push(0);                   // Optional[PassengerOfBlock] = absent
     wrap_game_batch(out, PK_ADD_ACTOR, body);
 }
 
@@ -453,14 +452,14 @@ fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, use
     codec::write_zigzag64(body, entity_id);
     codec::write_string(body, username);
     codec::write_string(body, ""); // XUID
-    codec::write_string(body, ""); // PlayFabID
     codec::write_string(body, ""); // PlatformChatID
     binary::write_i32le(body, 7);  // BuildPlatform = Windows (7)
 
-    // Skin (Protocol 2193 Skin.Marshal): 64x64 RGBA Steve skin using baked geometry/resource patch
+    // Skin (Protocol 2193 / gophertunnel v1.62.0 Skin.Marshal): 64x64 RGBA Steve skin
     var skin_id: u8[>..] = [];
     format(skin_id, "lw_skin_", entity_id);
     codec::write_string(body, skin_id);
+    codec::write_string(body, ""); // PlayFabID (inside Skin in Protocol 2193)
     codec::write_u32(body, blockconv::skin_resource_patch_len() as u32);
     blockconv::append_skin_resource_patch(body);
     binary::write_u32le(body, 64); // SkinImageWidth
@@ -499,7 +498,7 @@ fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, use
     body.push(0);                        // PersonaCapeOnClassicSkin
     body.push(0);                        // PrimaryUser
     body.push(1);                        // OverrideAppearance
-    codec::write_string(body, "True");   // Trusted
+    codec::write_string(body, "true");   // Trusted
     codec::write_string(body, "");       // ProfileHash
 
     body.push(0);                        // Teacher
@@ -557,13 +556,12 @@ fn encode_add_player(
     body.push(0); // Normal
     codec::write_u32(body, 1); // 1 base layer
     binary::write_u16le(body, 1); // AbilityLayerTypeBase
-    binary::write_u32le(body, 0x7FFFF);
+    binary::write_u32le(body, 0xFFFFF);
     binary::write_u32le(body, 0x3F);
     binary::write_f32le(body, 0.05);
     binary::write_f32le(body, 1.0);
     binary::write_f32le(body, 0.1);
     codec::write_u32(body, 0);     // EntityLinks count = 0
-    body.push(0);                  // Optional[PassengerOfBlock] = absent
     codec::write_string(body, ""); // DeviceID
     binary::write_i32le(body, 7);  // BuildPlatform = Windows
     wrap_game_batch(out, PK_ADD_PLAYER, body);
