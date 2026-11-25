@@ -442,15 +442,17 @@ fn encode_inventory_slot(out: u8[>..]&, window_id: u32, slot: u32, java_item_id:
     wrap_game_batch(out, PK_INVENTORY_SLOT, body);
 }
 
-// Encode Bedrock PlayerList (0x3F) ActionAdd (variant=1) with a valid default Steve 64x64 skin.
+// Encode Bedrock PlayerList (0x3F) ActionAdd (variant=1, legacy=0) with a valid default Steve 64x64 skin.
 fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, username: const u8[:]) {
     var body: u8[>..] = [];
     codec::write_u32(body, 1); // Entries count = 1
     codec::write_u32(body, 1); // ActionType variant = 1 (PlayerListActionAdd)
+    body.push(0);              // legacyAction = 0 (PlayerListActionAdd)
     write_bedrock_uuid(body, uuid);
     codec::write_zigzag64(body, entity_id);
     codec::write_string(body, username);
     codec::write_string(body, ""); // XUID
+    codec::write_string(body, ""); // PlayFabID
     codec::write_string(body, ""); // PlatformChatID
     binary::write_i32le(body, 7);  // BuildPlatform = Windows (7)
 
@@ -458,7 +460,6 @@ fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, use
     var skin_id: u8[>..] = [];
     format(skin_id, "lw_skin_", entity_id);
     codec::write_string(body, skin_id);
-    codec::write_string(body, ""); // PlayFabID
     codec::write_u32(body, blockconv::skin_resource_patch_len() as u32);
     blockconv::append_skin_resource_patch(body);
     binary::write_u32le(body, 64); // SkinImageWidth
@@ -497,7 +498,7 @@ fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, use
     body.push(0);                        // PersonaCapeOnClassicSkin
     body.push(0);                        // PrimaryUser
     body.push(1);                        // OverrideAppearance
-    codec::write_string(body, "true");   // Trusted
+    codec::write_string(body, "True");   // Trusted
     codec::write_string(body, "");       // ProfileHash
 
     body.push(0);                        // Teacher
@@ -507,11 +508,12 @@ fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, use
     wrap_game_batch(out, PK_PLAYER_LIST, body);
 }
 
-// Encode Bedrock PlayerList (0x3F) ActionRemove (variant=0).
+// Encode Bedrock PlayerList (0x3F) ActionRemove (variant=0, legacy=1).
 fn encode_player_list_remove(out: u8[>..]&, uuid: const u8[16]) {
     var body: u8[>..] = [];
     codec::write_u32(body, 1); // Entries count = 1
     codec::write_u32(body, 0); // ActionType variant = 0 (PlayerListActionRemove)
+    body.push(1);              // legacyAction = 1 (PlayerListActionRemove)
     write_bedrock_uuid(body, uuid);
     wrap_game_batch(out, PK_PLAYER_LIST, body);
 }
@@ -560,6 +562,7 @@ fn encode_add_player(
     binary::write_f32le(body, 1.0);
     binary::write_f32le(body, 0.1);
     codec::write_u32(body, 0);     // EntityLinks count = 0
+    body.push(0);                  // Optional[PassengerOfBlock] = absent
     codec::write_string(body, ""); // DeviceID
     binary::write_i32le(body, 7);  // BuildPlatform = Windows
     wrap_game_batch(out, PK_ADD_PLAYER, body);

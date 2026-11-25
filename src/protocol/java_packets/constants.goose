@@ -23,11 +23,12 @@ const META_INDEX_HEALTH:      u8 = 9;
 const META_INDEX_MAIN_HAND:   u8 = 15;
 const META_INDEX_SKIN_PARTS:  u8 = 16;
 
-const META_TYPE_BYTE:       i32 = 0;
-const META_TYPE_VARINT:     i32 = 1;
-const META_TYPE_FLOAT:      i32 = 3;
-const META_TYPE_ITEM_STACK: i32 = 7;
-const META_TYPE_POSE:       i32 = 20;
+const META_TYPE_BYTE:         i32 = 0;
+const META_TYPE_VARINT:       i32 = 1;
+const META_TYPE_FLOAT:        i32 = 3;
+const META_TYPE_ITEM_STACK:   i32 = 7;
+const META_TYPE_POSE:         i32 = 20;
+const META_TYPE_HUMANOID_ARM: i32 = 42;
 
 const ENTITY_FLAG_ON_FIRE:   u8 = 0x01;
 const ENTITY_FLAG_SNEAKING:  u8 = 0x02;

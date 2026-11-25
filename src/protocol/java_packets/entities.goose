@@ -14,7 +14,8 @@ fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
     body.push(0x1D); // bits: 0x01 AddPlayer | 0x04 UpdateGameMode | 0x08 UpdateListed | 0x10 UpdateLatency
     codec::write_i32(body, 1); // 1 player entry
     for i in 16 { body.push(p.uuid[i]); }
-    codec::write_string(body, p.username);
+    let name_len = if p.username.len > 16 { 16 } else { p.username.len };
+    codec::write_string(body, p.username[0..name_len]);
     codec::write_i32(body, 0); // properties count
     codec::write_i32(body, p.gamemode);
     body.push(1); // listed = true
@@ -211,8 +212,8 @@ fn encode_player_metadata(out: u8[>..]&, p: player::Player&) {
     codec::write_i32(body, META_TYPE_FLOAT);
     binary::write_f32be(body, p.health);
     body.push(META_INDEX_MAIN_HAND);
-    codec::write_i32(body, META_TYPE_BYTE);
-    body.push(1);
+    codec::write_i32(body, META_TYPE_HUMANOID_ARM);
+    codec::write_i32(body, 1); // HumanoidArm.RIGHT
     body.push(META_INDEX_SKIN_PARTS);
     codec::write_i32(body, META_TYPE_BYTE);
     body.push(0x7F);

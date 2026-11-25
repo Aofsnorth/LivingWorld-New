@@ -264,10 +264,10 @@ fn encode_update_abilities(out: u8[>..]&, unique_id: i64, gamemode: i32, is_op: 
     body.push(if is_op { 1 } else { 0 }); // CommandPermissions
     codec::write_u32(body, 1); // 1 base layer
     binary::write_u16le(body, 1); // AbilityLayerTypeBase = 1
-    let all_mask: u32 = 0x7FFFF;
-    var vals: u32 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 12) | (1 << 13);
+    let all_mask: u32 = 0xFFFFF;
+    var vals: u32 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 13) | (1 << 14) | (1 << 19);
     if gamemode == 1 {
-        vals = vals | (1 << 8) | (1 << 9) | (1 << 10); // invulnerable, flying, mayFly, instabuild
+        vals = vals | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11); // invulnerable, flying, mayFly, instabuild
     }
     binary::write_u32le(body, all_mask);
     binary::write_u32le(body, vals);
@@ -277,29 +277,45 @@ fn encode_update_abilities(out: u8[>..]&, unique_id: i64, gamemode: i32, is_op: 
     wrap_game_batch(out, PK_UPDATE_ABILITIES, body);
 }
 
-// SetActorData (0x27) initializing AirSupply=300, AirSupplyMax=300, and Gravity/Collision/Breathing flags.
+// SetActorData (0x27) initializing Flags (Breathing=35, HasCollision=48, HasGravity=49),
+// AirSupply=300, Scale=1.0, AirSupplyMax=300, Width=0.6, Height=1.8 in ascending key order.
 // Protocol 2193 EntityMetadata entries encode: key(Varuint32) + type(Varuint32 cereal selector) + legacyType(u8) + value.
 fn encode_set_actor_data_local(out: u8[>..]&, runtime_id: u64, tick: u64) {
     var body: u8[>..] = [];
     codec::write_i64(body, runtime_id as! i64);
-    codec::write_u32(body, 3); // 3 metadata entries
-    // Key 0: Flags (type 7 = Int64) -> HasGravity (48) | HasCollision (47) | Breathing (35)
+    codec::write_u32(body, 6); // 6 metadata entries (sorted by key)
+    // Key 0: Flags (type 7 = Int64) -> Breathing (35) | HasCollision (48) | HasGravity (49)
     codec::write_u32(body, 0);
     codec::write_u32(body, 7);
     body.push(7);
     let one:   i64 = 1;
-    let flags: i64 = (one << 35) | (one << 47) | (one << 48);
+    let flags: i64 = (one << 35) | (one << 48) | (one << 49);
     codec::write_zigzag64(body, flags);
     // Key 7: AirSupply (type 1 = Int16) = 300
     codec::write_u32(body, 7);
     codec::write_u32(body, 1);
     body.push(1);
     binary::write_i16le(body, 300);
+    // Key 38: Scale (type 3 = Float32) = 1.0
+    codec::write_u32(body, 38);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 1.0);
     // Key 42: AirSupplyMax (type 1 = Int16) = 300
     codec::write_u32(body, 42);
     codec::write_u32(body, 1);
     body.push(1);
     binary::write_i16le(body, 300);
+    // Key 53: Width (type 3 = Float32) = 0.6
+    codec::write_u32(body, 53);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 0.6);
+    // Key 54: Height (type 3 = Float32) = 1.8
+    codec::write_u32(body, 54);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 1.8);
     // EntityProperties: 0 int, 0 float
     codec::write_u32(body, 0);
     codec::write_u32(body, 0);
