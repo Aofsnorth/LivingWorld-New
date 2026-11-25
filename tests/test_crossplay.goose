@@ -370,17 +370,24 @@ fn test_bedrock_raknet_and_subchunk_packets() {
     let oc = world::ensure_chunk(ow, 0, 0);
     var olc: u8[>..] = [];
     bedrock_packets::encode_level_chunk_column(olc, ow.chunks[oc]);
-    assert(olc.len > 500 && olc[0] == bedrock_packets::RAK_GAME_BATCH);
-    // Verify LevelChunk wire header: batch(0xFE) + len + id(0x3A) + cx(0) + cz(0) + dim(0) + subchunk_cnt + SubChunkLimit(0) + CacheEnabled(0) + BlobHashes(0)
+    assert(olc.len > 40 && olc[0] == bedrock_packets::RAK_GAME_BATCH);
+    // Verify LevelChunk wire header (Protocol 2193 SubChunk-request mode):
+    // batch(0xFE) + len + id(0x3A) + cx(0) + cz(0) + dim(0) + subchunk_cnt(0) + SubChunkLimit(Some=1, highest) + CacheEnabled(0) + BlobHashes(0)
     let _, boff_lc, _, _, ok_lc = bedrock_packets::unwrap_game_batch_at(olc, 2);
     assert(ok_lc);
     let lcx, n_cx, ok_cx = codec::read_zigzag32(olc, boff_lc);
     let lcz, n_cz, ok_cz = codec::read_zigzag32(olc, boff_lc + n_cx);
     let ldim, n_dim, ok_dim = codec::read_zigzag32(olc, boff_lc + n_cx + n_cz);
-    let _, n_sc, ok_sc = codec::read_i32(olc, boff_lc + n_cx + n_cz + n_dim);
+    let lsc, n_sc, ok_sc = codec::read_i32(olc, boff_lc + n_cx + n_cz + n_dim);
     let h_tail = boff_lc + n_cx + n_cz + n_dim + n_sc;
-    assert(ok_cx && ok_cz && ok_dim && ok_sc && lcx == 0 && lcz == 0 && ldim == 0);
-    assert(olc[h_tail] == 0 && olc[h_tail + 1] == 0 && olc[h_tail + 2] == 0);
+    assert(ok_cx && ok_cz && ok_dim && ok_sc && lcx == 0 && lcz == 0 && ldim == 0 && lsc == 0);
+    assert(olc[h_tail] == 1); // Optional SubChunkLimit present
+
+    // Verify SubChunk v9 encoding (storage version 9 + layer count + y_idx)
+    // section_idx=8 => base_y = -64 + 8*16 = 64 => y_idx = 4
+    var sc_v9: u8[>..] = [];
+    bedrock_packets::encode_subchunk_v9(sc_v9, ow.chunks[oc], 8);
+    assert(sc_v9.len > 4 && sc_v9[0] == 9 && (sc_v9[1] == 1 || sc_v9[1] == 2) && sc_v9[2] == 4);
 }
 
 fn test_bedrock_udp_raknet_ping() {
