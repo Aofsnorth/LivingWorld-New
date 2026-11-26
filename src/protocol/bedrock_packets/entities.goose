@@ -44,7 +44,7 @@ fn decode_text(payload: const u8[:]) -> const u8[:], bool {
 }
 
 // Exact Protocol 2193 MovePlayer (0x13) with Optional[TeleportData] before Tick.
-fn encode_move_player(out: u8[>..]&, runtime_id: u64, x: f32, y: f32, z: f32, pitch: f32, yaw: f32, on_ground: bool) {
+fn encode_move_player_tick(out: u8[>..]&, runtime_id: u64, x: f32, y: f32, z: f32, pitch: f32, yaw: f32, on_ground: bool, tick: u64) {
     var body: u8[>..] = [];
     codec::write_i64(body, runtime_id as! i64);
     binary::write_f32le(body, x);
@@ -57,8 +57,12 @@ fn encode_move_player(out: u8[>..]&, runtime_id: u64, x: f32, y: f32, z: f32, pi
     body.push(if on_ground { 1 } else { 0 });
     codec::write_i64(body, 0); // ridden entity runtime id
     body.push(0); // Optional[TeleportData] = absent
-    codec::write_i64(body, 0); // tick
+    codec::write_i64(body, tick as! i64); // tick
     wrap_game_batch(out, PK_MOVE_PLAYER, body);
+}
+
+fn encode_move_player(out: u8[>..]&, runtime_id: u64, x: f32, y: f32, z: f32, pitch: f32, yaw: f32, on_ground: bool) {
+    encode_move_player_tick(out, runtime_id, x, y, z, pitch, yaw, on_ground, 0);
 }
 
 fn encode_move_player_teleport(out: u8[>..]&, runtime_id: u64, x: f32, eye_y: f32, z: f32, pitch: f32, yaw: f32) {
@@ -242,18 +246,29 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
     return tx, false;
 }
 
+struct BlockAction {
+    action: i32 = 0, // 0=StartBreak, 1=AbortBreak, 2=StopBreak, 13=CreativeDestroy, 18=CrackBreak, 26=PredictDestroy, 27=ContinueDestroy
+    x:      i32 = 0,
+    y:      i32 = 0,
+    z:      i32 = 0,
+    face:   i32 = 0,
+}
+
 struct AuthInput {
-    pitch: f32 = 0.0,
-    yaw:   f32 = 0.0,
-    x:     f32 = 0.0,
-    y:     f32 = 0.0,
-    z:     f32 = 0.0,
-    flags: u64 = 0,
-    tick:  u64 = 0,
+    pitch:         f32               = 0.0,
+    yaw:           f32               = 0.0,
+    x:             f32               = 0.0,
+    y:             f32               = 0.0,
+    z:             f32               = 0.0,
+    flags:         u64               = 0,
+    tick:          u64               = 0,
+    block_actions: BlockAction[..16] = [],
 }
 
 // Decode Protocol 2193 PlayerAuthInput (0x90):
-// Pitch(f32), Yaw(f32), Pos(vec3f), MoveVec(vec2f), HeadYaw(f32), InputFlagList(u32 cnt + zz32[]), ...
+// Pitch(f32), Yaw(f32), Pos(vec3f), MoveVec(vec2f), HeadYaw(f32), InputFlagList(u32 cnt + zz32[]),
+// InputMode(u32), PlayMode(u32), InteractionModel(zz32), InteractPitch/Yaw(2*f32), Tick(u64), Delta(vec3f),
+// Optional[ItemInteractionData], Optional[ItemStackRequest], Optional[[]PlayerBlockAction], ...
 // Also supports legacy compact test layout (20 bytes + flags + tick).
 fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
     var a = AuthInput {};
@@ -286,6 +301,69 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
             }
             if ok_all {
                 a.flags = flags;
+                // Parse InputMode(u32), PlayMode(u32), InteractionModel(zz32), InteractRot(8B), Tick(u64), Delta(12B)
+                let _, nm1, okm1 = codec::read_i32(payload, off);
+                if okm1 {
+                    off += nm1;
+                    let _, nm2, okm2 = codec::read_i32(payload, off);
+                    if okm2 {
+                        off += nm2;
+                        let _, nm3, okm3 = codec::read_zigzag32(payload, off);
+                        if okm3 && off + nm3 + 8 <= payload.len {
+                            off += nm3 + 8; // skip InteractionModel + InteractPitch/Yaw
+                            let tk, ntk, oktk = codec::read_i64(payload, off);
+                            if oktk && off + ntk + 12 <= payload.len {
+                                a.tick = tk as! u64;
+                                off += ntk + 12; // skip Tick + Delta(vec3f)
+                                // Optional[ItemInteractionData], Optional[ItemStackRequest], Optional[BlockActions]
+                                if off + 3 <= payload.len {
+                                    let has_item_tx = payload[off] != 0;
+                                    off++;
+                                    if !has_item_tx {
+                                        let has_stack_req = payload[off] != 0;
+                                        off++;
+                                        if !has_stack_req {
+                                            let has_blk_acts = payload[off] != 0;
+                                            off++;
+                                            if has_blk_acts {
+                                                let bacnt, nba, okba = codec::read_i32(payload, off);
+                                                if okba && bacnt > 0 && bacnt <= 64 {
+                                                    off += nba;
+                                                    for _ in bacnt {
+                                                        let act, na, oka = codec::read_zigzag32(payload, off);
+                                                        if !oka { break; }
+                                                        off += na;
+                                                        let bx, nx, okx = codec::read_zigzag32(payload, off);
+                                                        if !okx { break; }
+                                                        off += nx;
+                                                        let by, ny, oky = codec::read_zigzag32(payload, off);
+                                                        if !oky { break; }
+                                                        off += ny;
+                                                        let bz, nz, okz = codec::read_zigzag32(payload, off);
+                                                        if !okz { break; }
+                                                        off += nz;
+                                                        let face, nfc, okfc = codec::read_zigzag32(payload, off);
+                                                        if !okfc { break; }
+                                                        off += nfc;
+                                                        if a.block_actions.len < 16 {
+                                                            a.block_actions.push(BlockAction {
+                                                                action: act,
+                                                                x:      bx,
+                                                                y:      by,
+                                                                z:      bz,
+                                                                face:   face,
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 return a, true;
             }
         }
@@ -644,4 +722,76 @@ fn encode_add_player(
     codec::write_string(body, ""); // DeviceID
     binary::write_i32le(body, -1); // BuildPlatform = DeviceUnknown (-1)
     wrap_game_batch(out, PK_ADD_PLAYER, body);
+}
+
+// Protocol 2193 MobEffect (0x1C):
+//   EntityRuntimeID(VarUInt64), Operation(u8: 1=Add, 2=Modify, 3=Remove),
+//   EffectType(VarInt32), Amplifier(VarInt32), Particles(bool), Duration(VarInt32),
+//   Tick(VarUInt64), Ambient(bool).
+fn encode_mob_effect(
+    out:          u8[>..]&,
+    runtime_id:   u64,
+    operation:    u8,
+    effect_type:  i32,
+    amplifier:    i32,
+    particles:    bool,
+    duration_sec: i32,
+    tick:         u64,
+) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    body.push(operation);
+    codec::write_zigzag32(body, effect_type);
+    codec::write_zigzag32(body, amplifier);
+    body.push(if particles { 1 } else { 0 });
+    codec::write_zigzag32(body, duration_sec);
+    codec::write_i64(body, tick as! i64);
+    body.push(0); // Ambient = false
+    wrap_game_batch(out, PK_MOB_EFFECT, body);
+}
+
+// Decode Bedrock CommandRequest (0x4D): CommandLine(string) + CommandOrigin + Internal(bool) + Version(VarInt32).
+fn decode_command_request(payload: const u8[:]) -> const u8[:], bool {
+    let cmd_line, _, ok = codec::read_string(payload, 0, 256);
+    if !ok { return "", false; }
+    return cmd_line, true;
+}
+
+// Protocol 2193 LevelSoundEvent (0x7B):
+//   SoundType(VarUInt32), Position(3x f32le), ExtraData(ZigZag32), EntityType(string),
+//   BabySound(bool), DisableRelativeVolume(bool), EntityUniqueID(i64le).
+fn encode_level_sound_event(
+    out:         u8[>..]&,
+    sound_type:  u32,
+    x:           f32,
+    y:           f32,
+    z:           f32,
+    extra_data:  i32,
+    entity_type: const u8[:],
+    entity_uid:  i64,
+) {
+    var body: u8[>..] = [];
+    codec::write_u32(body, sound_type);
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    codec::write_zigzag32(body, extra_data);
+    codec::write_string(body, entity_type);
+    body.push(0); // BabySound = false
+    body.push(0); // DisableRelativeVolume = false
+    binary::write_i64le(body, entity_uid);
+    wrap_game_batch(out, PK_LEVEL_SOUND_EVENT, body);
+}
+
+// Protocol 2193 PlaySound (0x56):
+//   SoundName(string), BlockPos(3x ZigZag32 scaled by 8), Volume(f32le), Pitch(f32le).
+fn encode_play_sound(out: u8[>..]&, sound_name: const u8[:], x: f32, y: f32, z: f32, volume: f32, pitch: f32) {
+    var body: u8[>..] = [];
+    codec::write_string(body, sound_name);
+    codec::write_zigzag32(body, (x * 8.0) as i32);
+    codec::write_zigzag32(body, (y * 8.0) as i32);
+    codec::write_zigzag32(body, (z * 8.0) as i32);
+    binary::write_f32le(body, volume);
+    binary::write_f32le(body, pitch);
+    wrap_game_batch(out, PK_PLAY_SOUND, body);
 }

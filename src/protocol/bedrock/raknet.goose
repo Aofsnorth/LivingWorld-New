@@ -1,7 +1,8 @@
-// RakNet v11 MTU splitting, 64-slot retransmission ring, ACK/NACK, and 256-part reassembler.
+// RakNet v11 MTU splitting, 1024-slot retransmission ring with timeout resend, ACK/NACK, and reassembler.
 namespace bedrock_proto;
 
 import std;
+import os;
 import binary;
 import core.net;
 import core.version;
@@ -10,10 +11,12 @@ import protocol.bedrock.types;
 
 fn retx_store(peer_idx: i64, seq: u32, frame: const u8[:]) {
     if peer_idx < 0 || peer_idx >= g_retx.len || frame.len > 1500 { return; }
-    let slot = (seq & 255) as i64;
+    let slot = (seq & RETX_MASK) as i64;
     g_retx[peer_idx].entries[slot].valid = true;
     g_retx[peer_idx].entries[slot].seq = seq;
     g_retx[peer_idx].entries[slot].len = frame.len as u16;
+    g_retx[peer_idx].entries[slot].retries = 0;
+    g_retx[peer_idx].entries[slot].sent_ns = time_ns();
     for i in frame.len { g_retx[peer_idx].entries[slot].data[i] = frame[i]; }
 }
 
@@ -21,6 +24,7 @@ fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) 
     if peer_idx < 0 || peer_idx >= g_retx.len || data.len < 3 { return; }
     let rec_cnt, ok_c = binary::read_u16be(data, 1);
     if !ok_c { return; }
+    let now = time_ns();
     var off: i64 = 3;
     for _ in rec_cnt {
         if off + 4 > data.len { break; }
@@ -38,11 +42,12 @@ fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) 
         }
         var seq = start_seq;
         var lim = 0;
-        while seq <= end_seq && lim < 256 {
-            let slot = (seq & 255) as i64;
+        while seq <= end_seq && lim < 512 {
+            let slot = (seq & RETX_MASK) as i64;
             if g_retx[peer_idx].entries[slot].valid && g_retx[peer_idx].entries[slot].seq == seq {
                 if is_nack {
                     let flen = g_retx[peer_idx].entries[slot].len as i64;
+                    g_retx[peer_idx].entries[slot].sent_ns = now;
                     let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, g_retx[peer_idx].entries[slot].data[..flen]);
                 } else {
                     g_retx[peer_idx].entries[slot].valid = false;
@@ -50,6 +55,31 @@ fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) 
             }
             seq++;
             lim++;
+        }
+    }
+}
+
+// Periodically retransmit un-ACKed RakNet frames (after 250ms) so pausing/packet loss
+// can never permanently stall ReliableOrdered channel 0.
+fn tick_retx(s: Server&) {
+    if s.udp_fd < 0 { return; }
+    let now = time_ns();
+    for pi in s.peers.len {
+        if !s.peers[pi].active || s.peers[pi].port <= 0 || pi >= g_retx.len { continue; }
+        var resent = 0;
+        for slot in RETX_SLOTS {
+            if !g_retx[pi].entries[slot].valid { continue; }
+            if now - g_retx[pi].entries[slot].sent_ns < 250000000 { continue; }
+            if g_retx[pi].entries[slot].retries >= 24 {
+                g_retx[pi].entries[slot].valid = false;
+                continue;
+            }
+            let flen = g_retx[pi].entries[slot].len as i64;
+            g_retx[pi].entries[slot].sent_ns = now;
+            g_retx[pi].entries[slot].retries++;
+            let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, g_retx[pi].entries[slot].data[..flen]);
+            resent++;
+            if resent >= 16 { break; }
         }
     }
 }

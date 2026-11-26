@@ -2,6 +2,7 @@
 namespace bedrock_proto;
 
 import std;
+import core.config;
 import core.logging;
 import gameplay.blocks;
 import world.world;
@@ -83,6 +84,10 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     bedrock_packets::encode_update_abilities(ab, p.entity_id, p.gamemode, true);
     send_reliable(s, peer_idx, ab);
 
+    var cmds: u8[>..] = [];
+    bedrock_packets::encode_available_commands(cmds);
+    send_reliable(s, peer_idx, cmds);
+
     var attrs: u8[>..] = [];
     bedrock_packets::encode_update_attributes(
         attrs,
@@ -142,8 +147,58 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
             var ap: u8[>..] = [];
             bedrock_packets::encode_add_player(ap, op.uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, op.gamemode);
             send_reliable(s, peer_idx, ap);
+            if op.sneaking || op.sprinting || op.swimming || op.on_fire {
+                var oad: u8[>..] = [];
+                bedrock_packets::encode_set_actor_data_player(
+                    oad,
+                    op.entity_id as! u64,
+                    op.air_supply,
+                    op.breathing,
+                    op.sneaking,
+                    op.sprinting,
+                    op.swimming,
+                    op.on_fire,
+                    w.age as! u64,
+                );
+                send_reliable(s, peer_idx, oad);
+            }
             pmgr.players[oi].bedrock_spawned = true;
         }
+    }
+}
+
+fn enqueue_peer_chunk(s: Server&, peer_idx: i64, cx: i32, cz: i32) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
+    // Compact queue if head has advanced past half
+    if s.peers[peer_idx].chunk_q_head > 0 && s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len {
+        s.peers[peer_idx].chunk_q_cx.clear();
+        s.peers[peer_idx].chunk_q_cz.clear();
+        s.peers[peer_idx].chunk_q_head = 0;
+    }
+    if s.peers[peer_idx].chunk_q_cx.len >= 512 { return; }
+    s.peers[peer_idx].chunk_q_cx.push(cx);
+    s.peers[peer_idx].chunk_q_cz.push(cz);
+}
+
+fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
+    if !s.peers[peer_idx].active || !s.peers[peer_idx].spawned { return; }
+    var sent: i32 = 0;
+    while sent < max_send && s.peers[peer_idx].chunk_q_head < s.peers[peer_idx].chunk_q_cx.len {
+        let idx = s.peers[peer_idx].chunk_q_head;
+        let cx = s.peers[peer_idx].chunk_q_cx[idx];
+        let cz = s.peers[peer_idx].chunk_q_cz[idx];
+        s.peers[peer_idx].chunk_q_head++;
+        let cidx = world::ensure_chunk(w, cx, cz);
+        var lc: u8[>..] = [];
+        bedrock_packets::encode_level_chunk_subchunk_mode(lc, w.chunks[cidx]);
+        send_reliable(s, peer_idx, lc);
+        sent++;
+    }
+    if s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len && s.peers[peer_idx].chunk_q_cx.len > 0 {
+        s.peers[peer_idx].chunk_q_cx.clear();
+        s.peers[peer_idx].chunk_q_cz.clear();
+        s.peers[peer_idx].chunk_q_head = 0;
     }
 }
 
@@ -153,11 +208,13 @@ fn sync_player_vitals(s: Server&, p: player::Player&, tick: u64, send_meta: bool
         if s.peers[i].entity_id == p.entity_id {
             if send_meta {
                 var ad: u8[>..] = [];
-                bedrock_packets::encode_set_actor_data_state(
+                bedrock_packets::encode_set_actor_data_player(
                     ad,
                     p.entity_id as! u64,
                     p.air_supply,
                     p.breathing,
+                    p.sneaking,
+                    p.sprinting,
                     p.swimming,
                     p.on_fire,
                     tick,
@@ -195,6 +252,54 @@ fn sync_player_inventory(s: Server&, entity_id: i32, p: player::Player&) {
             return;
         }
     }
+}
+
+fn send_player_motion(s: Server&, entity_id: i32, vx: f32, vy: f32, vz: f32, tick: u64) {
+    for i in s.peers.len {
+        if !s.peers[i].active || !s.peers[i].spawned { continue; }
+        if s.peers[i].entity_id == entity_id {
+            var mpkt: u8[>..] = [];
+            bedrock_packets::encode_set_actor_motion(mpkt, entity_id as! u64, vx, vy, vz, tick);
+            send_reliable(s, i, mpkt);
+            return;
+        }
+    }
+}
+
+fn send_mob_effect(
+    s:            Server&,
+    entity_id:    i32,
+    operation:    u8,
+    effect_type:  i32,
+    amplifier:    i32,
+    duration_sec: i32,
+    tick:         u64,
+) {
+    for i in s.peers.len {
+        if !s.peers[i].active || !s.peers[i].spawned { continue; }
+        if s.peers[i].entity_id == entity_id {
+            var pkt: u8[>..] = [];
+            bedrock_packets::encode_mob_effect(pkt, entity_id as! u64, operation, effect_type, amplifier, operation != 3, duration_sec, tick);
+            send_reliable(s, i, pkt);
+            return;
+        }
+    }
+}
+
+fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason: const u8[:]) -> bool {
+    for i in s.peers.len {
+        if !s.peers[i].active { continue; }
+        let pidx = s.peers[i].player_idx;
+        if pidx >= 0 && pidx < pmgr.players.len && config::eq_ignore_case(pmgr.players[pidx].username, username) {
+            var disc: u8[>..] = [];
+            bedrock_packets::encode_disconnect(disc, reason);
+            send_reliable(s, i, disc);
+            pmgr.players[pidx].online = false;
+            s.peers[i].active = false;
+            return true;
+        }
+    }
+    return false;
 }
 
 fn emit_block_change(s: Server&, x: i32, y: i32, z: i32, state: u16) {

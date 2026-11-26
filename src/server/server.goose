@@ -36,8 +36,6 @@ import server.tui;
 
 const TICK_INTERVAL_NS: i64 = 50000000; // 20 Hz = 50 ms
 
-var g_ops = access::AccessList {};
-var g_whitelist = access::AccessList {};
 var g_projectiles = combat_sim::ProjectileStore {};
 var g_cracks = crack::Tracker {};
 var g_ac = anticheat::Engine {};
@@ -115,20 +113,21 @@ fn init_server(
 
     // 2. Initialize RBAC permissions, access lists (ops/whitelist), and anti-cheat engine
     permission::init_defaults(perms);
-    g_ops.entries.clear();
-    g_whitelist.entries.clear();
-    let _ = access::load_ops_file(g_ops, "config/ops.txt");
-    for entry in g_ops.entries {
+    access::g_ops.entries.clear();
+    access::g_whitelist.entries.clear();
+    let _ = access::load_ops_file(access::g_ops, "config/ops.txt");
+    for entry in access::g_ops.entries {
         if entry.len > 0 {
             permission::set_op(perms, entry, true);
         }
     }
     if cfg.default_op.len > 0 {
         permission::set_op(perms, cfg.default_op, true);
-        let _ = access::add_op(g_ops, cfg.default_op);
+        let _ = access::add_op(access::g_ops, cfg.default_op);
     }
-    let _ = access::load_whitelist_file(g_whitelist, "config/whitelist.txt");
+    let _ = access::load_whitelist_file(access::g_whitelist, "config/whitelist.txt");
     anticheat::init_engine(g_ac, anticheat::default_config());
+    anticheat::init_engine(anticheat::g_engine, anticheat::default_config());
 
     // 3. Lazy worldgen: do NOT eagerly generate (0, 0) or spin up SteelMC at boot so
     //    TCP/UDP listeners bind in <50ms with ~6 MB idle RAM. Chunks & safe spawn
@@ -161,6 +160,7 @@ fn start_server(
     rt.stopped = false;
     var ev = plugin::Event { kind: plugin::EventKind.ServerStart };
     let _ = plugin::dispatch(plugins, ev);
+    let _ = plugin::dispatch(plugin::g_bus, ev);
     logging::info("server", "LivingWorld (Goose Edition) started — Java + Bedrock cross-play active");
     return true;
 }
@@ -192,6 +192,7 @@ fn tick_once(
     let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
     crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
 
+    w.block_changes.clear();
     world::tick(w);
     if w.weather_changed {
         crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state.phase);
@@ -201,33 +202,48 @@ fn tick_once(
 
     let _ = container::tick_furnaces(containers);
     randomticks::tick_world(w, w.rng_state, 1);
+    for bc in w.block_changes {
+        if bc.dim == world::DIM_OVERWORLD {
+            crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, bc.x, bc.y, bc.z, bc.new_state);
+        }
+    }
+    w.block_changes.clear();
     crack::tick(g_cracks);
     player::tick_all(players, w.difficulty);
     for &p in players.players {
         if !p.online { continue; }
         let env = player::tick_player_environment(p, w);
         if env.meta_changed || env.damage > 0.0 {
+            if env.meta_changed {
+                p.meta_dirty = true;
+            }
             match p.edition {
                 Bedrock => {
                     bedrock_proto::sync_player_vitals(rt.bedrock_srv, p, w.age as! u64, env.meta_changed, env.damage > 0.0);
                 },
-                Java => {},
+                Java => {
+                    java_proto::sync_player_vitals(java_srv, p, env.meta_changed, env.damage > 0.0, env.damage > 0.0);
+                },
             }
         }
     }
+    crossplay::sync_player_effects(java_srv, rt.bedrock_srv, players, w.age as! u64);
+    crossplay::tick_player_push(java_srv, rt.bedrock_srv, players, w.age as! u64);
     mob::tick_all(mobs, w, players, w.rng_state);
+    let _ = crossplay::publish_mob_sounds(java_srv, rt.bedrock_srv, mobs);
     let _ = combat_sim::drain_mob_projectiles(mobs, g_projectiles);
     let _ = combat_sim::tick_projectiles_full(g_projectiles, w, players, mobs);
     let _ = combat_sim::process_mob_explosions(mobs, w, players, true);
 
     if rt.cfg.world.spawn_mobs && (rt.ticks_executed % 5) == 0 {
-        let _ = mobspawn::spawn_tick(w, players, mobs, w.rng_state, false);
+        let bedrock_spawn = config::eq_ignore_case(rt.cfg.world.spawn_mode, "bedrock");
+        let _ = mobspawn::spawn_tick(w, players, mobs, w.rng_state, bedrock_spawn);
     }
     drops::tick_world(drop_store, w);
     rt.ticks_executed++;
 
+    crossplay::sync_player_positions(java_srv, rt.bedrock_srv, players, w.age as! u64);
     if (rt.ticks_executed % 2) == 0 {
-        crossplay::sync_player_positions(java_srv, rt.bedrock_srv, players);
         crossplay::sync_mobs_and_drops(java_srv, rt.bedrock_srv, mobs, drop_store, players);
     }
     if (rt.ticks_executed % 5) == 0 {
@@ -236,8 +252,33 @@ fn tick_once(
     }
     if (rt.ticks_executed % 20) == 0 {
         crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
+        let _ = crossplay::sync_locator_bar(java_srv, players, rt.cfg.world.locator_bar);
         anticheat::decay_all(g_ac);
+        anticheat::decay_all(anticheat::g_engine);
         terrain::release_steel_if_idle(3000000000);
+    }
+
+    // Drain & execute queued plugin HostActions (Broadcast, Kick, SetBlock, RunCommand)
+    if plugin::g_bus.host_actions.len > 0 {
+        var acts: plugin::HostAction[>..] = [];
+        plugin::drain_host_actions(plugin::g_bus, acts);
+        for a in acts {
+            match a.kind {
+                Broadcast => {
+                    crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, a.text);
+                },
+                Kick => {
+                    let _ = crossplay::kick_player(java_srv, rt.bedrock_srv, players, a.target, a.text);
+                },
+                SetBlock => {
+                    world::set_block(w, a.x, a.y, a.z, a.block_id);
+                    crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, a.x, a.y, a.z, a.block_id);
+                },
+                RunCommand => {
+                    let _ = command::dispatch("plugin", true, a.text, w, players, perms);
+                },
+            }
+        }
     }
     if (rt.ticks_executed % 200) == 0 && w.chunks.len > 0 {
         // Evict chunks far from the active player (or all non-spawn chunks when empty)
@@ -270,6 +311,29 @@ fn tick_once(
             let res = command::dispatch("console", true, cmd_line, w, players, perms);
             if res.output.len > 0 {
                 logging::info("console", res.output);
+            }
+            if res.ok {
+                match res.action {
+                    BroadcastChat => {
+                        crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, res.extra_text);
+                    },
+                    KickPlayer => {
+                        let _ = crossplay::kick_player(java_srv, rt.bedrock_srv, players, res.target_name, res.extra_text);
+                    },
+                    SetTime => {
+                        crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
+                    },
+                    SetWeather => {
+                        crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state.phase);
+                    },
+                    SetBlock => {
+                        crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
+                    },
+                    SummonMob => {
+                        let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                    },
+                    _ => {},
+                }
             }
             if res.request_stop {
                 net::request_stop();
@@ -315,6 +379,7 @@ fn stop_server(
     rt.stopped = true;
     var ev = plugin::Event { kind: plugin::EventKind.ServerStop };
     let _ = plugin::dispatch(plugins, ev);
+    let _ = plugin::dispatch(plugin::g_bus, ev);
 
     java_proto::stop(java_srv);
     bedrock_proto::stop(rt.bedrock_srv);

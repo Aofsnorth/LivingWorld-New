@@ -84,21 +84,32 @@ struct JavaChatRelay {
     text: u8[..160] = "",
 }
 
+struct JavaEffectRelay {
+    kind:      u8  = 0, // 1 = crack stage (data=0..10), 2 = destroy block (data=canonical_state)
+    entity_id: i32 = 0,
+    x:         i32 = 0,
+    y:         i32 = 0,
+    z:         i32 = 0,
+    data:      i32 = 0,
+}
+
 root struct Server {
-    listen_fd:          i64                  = -1,
-    port:               i32                  = 25565,
-    motd:               u8[..128]            = "LivingWorld Server (Goose)",
-    max_p:              i32                  = 20,
-    view_dist:          i32                  = 10,
-    sim_dist:           i32                  = 10,
-    default_gamemode:   i32                  = 0,
-    difficulty:         u8                   = 2,
-    online_mode:        bool                 = false,
-    enable_compression: bool                 = true,
-    tick_count:         i64                  = 0,
-    conns:              JavaConn[>..]        = [],
-    pending_blocks:     JavaBlockRelay[..32] = [],
-    pending_chats:      JavaChatRelay[..16]  = [],
+    listen_fd:          i64                   = -1,
+    port:               i32                   = 25565,
+    motd:               u8[..128]             = "LivingWorld Server (Goose)",
+    max_p:              i32                   = 20,
+    view_dist:          i32                   = 10,
+    sim_dist:           i32                   = 10,
+    default_gamemode:   i32                   = 0,
+    difficulty:         u8                    = 2,
+    online_mode:        bool                  = false,
+    skin_source:        u8[..16]              = "auto",
+    enable_compression: bool                  = true,
+    tick_count:         i64                   = 0,
+    conns:              JavaConn[>..]         = [],
+    pending_blocks:     JavaBlockRelay[..32]  = [],
+    pending_chats:      JavaChatRelay[..16]   = [],
+    pending_effects:    JavaEffectRelay[..32] = [],
 }
 
 fn parse_difficulty(s: const u8[:]) -> u8 {
@@ -116,6 +127,10 @@ fn start(s: Server&, cfg: config::Config) -> bool {
     s.default_gamemode = cfg.default_gamemode;
     s.difficulty = parse_difficulty(cfg.world.difficulty);
     s.online_mode = cfg.java.online_mode;
+    s.skin_source.clear();
+    for i in cfg.java.skin_source.len {
+        if i < 16 { s.skin_source.push(cfg.java.skin_source[i]); }
+    }
     s.motd.clear();
     for i in cfg.motd.len {
         if i < 128 { s.motd.push(cfg.motd[i]); }

@@ -175,6 +175,31 @@ fn encode_respawn(out: u8[>..]&, hashed_seed: i64, gamemode: u8, data_kept: u8) 
     codec::frame_java_packet(out, CB_PLAY_RESPAWN, body);
 }
 
+// Smooth interpolated position+rotation sync (Java 26.3 ClientboundEntityPositionSyncPacket, ID 35).
+// Uses PositionPath.Linear (type 0) so the client runs smooth 3-tick interpolation and walking animations.
+fn encode_entity_position_sync(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    codec::write_i32(body, 0); // PositionPath.Type.LINEAR
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    binary::write_f32be(body, yaw);
+    binary::write_f32be(body, pitch);
+    body.push(if on_ground { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_POS_SYNC, body);
+}
+
+// Smooth body yaw + pitch rotation without position change (Java 26.3 ClientboundMoveEntityPacket.Rot, ID 57).
+fn encode_move_entity_rot(out: u8[>..]&, entity_id: i32, yaw: f32, pitch: f32, on_ground: bool) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    body.push(if on_ground { 1 } else { 0 });
+    body.push(deg_to_angle(yaw));
+    body.push(deg_to_angle(pitch));
+    codec::frame_java_packet(out, CB_PLAY_MOVE_ENTITY_ROT, body);
+}
+
 fn encode_entity_teleport(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) {
     var body: u8[>..] = [];
     codec::write_i32(body, entity_id);
@@ -210,10 +235,12 @@ fn encode_player_metadata(out: u8[>..]&, p: player::Player&) {
     var body: u8[>..] = [];
     codec::write_i32(body, p.entity_id);
     var flags: u8 = 0;
+    if p.on_fire { flags = flags | ENTITY_FLAG_ON_FIRE; }
     if p.sneaking { flags = flags | ENTITY_FLAG_SNEAKING; }
     if p.sprinting { flags = flags | ENTITY_FLAG_SPRINTING; }
+    if p.swimming { flags = flags | ENTITY_FLAG_SWIMMING; }
     var pose: i32 = POSE_STANDING;
-    if p.sneaking { pose = POSE_CROUCHING; }
+    if p.swimming { pose = POSE_SWIMMING; } else if p.sneaking { pose = POSE_CROUCHING; }
     body.push(META_INDEX_FLAGS);
     codec::write_i32(body, META_TYPE_BYTE);
     body.push(flags);

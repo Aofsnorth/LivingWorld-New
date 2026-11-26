@@ -18,6 +18,8 @@ import gameplay.permission;
 import command.command;
 import gameplay.crafting;
 import gameplay.container;
+import gameplay.anticheat;
+import plugin.plugin;
 import world.world;
 import world.crack;
 import world.weather;
@@ -45,6 +47,14 @@ fn handle_play_world(
     if pid == java_packets::SB_PLAY_MOVE_POS {
         let nx, ny, nz, on_ground, ok = java_packets::decode_move_pos(payload);
         if ok {
+            let p0 = pmgr.players[c.player_idx];
+            let ac_exempt = p0.gamemode == 1 || p0.gamemode == 3 || p0.ac_profile.exempt;
+            if !anticheat::check_player_move(p0.username, p0.x, p0.y, p0.z, nx, ny, nz, p0.yaw, p0.pitch, p0.sprinting, on_ground, ac_exempt) {
+                var sb: u8[>..] = [];
+                java_packets::encode_sync_player_pos(sb, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, 999);
+                send_conn(c, sb);
+                return true;
+            }
             let fdmg = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
             if fdmg > 0.0 {
                 var hpkt: u8[>..] = [];
@@ -53,6 +63,8 @@ fn handle_play_world(
                 send_conn(c, hpkt);
                 var hurt: u8[>..] = [];
                 java_packets::encode_hurt_animation(hurt, p.entity_id, 0.0);
+                let fall_snd: const u8[:] = if fdmg > 4.0 { "minecraft:entity.player.big_fall" } else { "minecraft:entity.player.small_fall" };
+                java_packets::encode_sound(hurt, fall_snd, 7, p.x, p.y, p.z, 1.0, 1.0, 0);
                 broadcast_play(s, hurt);
             }
             let ncx = world::floor_div16(floor(nx) as i32);
@@ -63,13 +75,21 @@ fn handle_play_world(
                 update_chunk_window(s, c, ncx, ncz);
                 pump_chunk_queue(c, w, 4);
             }
-            var tp: u8[>..] = [];
-            java_packets::encode_entity_teleport(tp, pmgr.players[c.player_idx].entity_id, nx, ny, nz, pmgr.players[c.player_idx].yaw, pmgr.players[c.player_idx].pitch, on_ground);
-            broadcast_play_except(s, c.fd, tp);
+            var mv: u8[>..] = [];
+            java_packets::encode_entity_position_sync(mv, pmgr.players[c.player_idx].entity_id, nx, ny, nz, pmgr.players[c.player_idx].yaw, pmgr.players[c.player_idx].pitch, on_ground);
+            broadcast_play_except(s, c.fd, mv);
         }
     } else if pid == java_packets::SB_PLAY_MOVE_POS_ROT {
         let nx, ny, nz, yaw, pitch, on_ground, ok = java_packets::decode_move_pos_rot(payload);
         if ok {
+            let p0 = pmgr.players[c.player_idx];
+            let ac_exempt = p0.gamemode == 1 || p0.gamemode == 3 || p0.ac_profile.exempt;
+            if !anticheat::check_player_move(p0.username, p0.x, p0.y, p0.z, nx, ny, nz, yaw, pitch, p0.sprinting, on_ground, ac_exempt) {
+                var sb: u8[>..] = [];
+                java_packets::encode_sync_player_pos(sb, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, 999);
+                send_conn(c, sb);
+                return true;
+            }
             pmgr.players[c.player_idx].yaw = yaw;
             pmgr.players[c.player_idx].pitch = pitch;
             let fdmg = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
@@ -80,6 +100,8 @@ fn handle_play_world(
                 send_conn(c, hpkt);
                 var hurt: u8[>..] = [];
                 java_packets::encode_hurt_animation(hurt, p.entity_id, 0.0);
+                let fall_snd: const u8[:] = if fdmg > 4.0 { "minecraft:entity.player.big_fall" } else { "minecraft:entity.player.small_fall" };
+                java_packets::encode_sound(hurt, fall_snd, 7, p.x, p.y, p.z, 1.0, 1.0, 0);
                 broadcast_play(s, hurt);
             }
             let ncx = world::floor_div16(floor(nx) as i32);
@@ -90,10 +112,10 @@ fn handle_play_world(
                 update_chunk_window(s, c, ncx, ncz);
                 pump_chunk_queue(c, w, 4);
             }
-            var tp: u8[>..] = [];
-            java_packets::encode_entity_teleport(tp, pmgr.players[c.player_idx].entity_id, nx, ny, nz, yaw, pitch, on_ground);
-            java_packets::encode_rotate_head(tp, pmgr.players[c.player_idx].entity_id, yaw);
-            broadcast_play_except(s, c.fd, tp);
+            var mv: u8[>..] = [];
+            java_packets::encode_entity_position_sync(mv, pmgr.players[c.player_idx].entity_id, nx, ny, nz, yaw, pitch, on_ground);
+            java_packets::encode_rotate_head(mv, pmgr.players[c.player_idx].entity_id, yaw);
+            broadcast_play_except(s, c.fd, mv);
         }
     } else if pid == java_packets::SB_PLAY_MOVE_ROT {
         let yaw, pitch, on_ground, ok = java_packets::decode_move_rot(payload);
@@ -102,6 +124,7 @@ fn handle_play_world(
             pmgr.players[c.player_idx].pitch = pitch;
             pmgr.players[c.player_idx].on_ground = on_ground;
             var rot: u8[>..] = [];
+            java_packets::encode_move_entity_rot(rot, pmgr.players[c.player_idx].entity_id, yaw, pitch, on_ground);
             java_packets::encode_rotate_head(rot, pmgr.players[c.player_idx].entity_id, yaw);
             broadcast_play_except(s, c.fd, rot);
         }
@@ -111,23 +134,20 @@ fn handle_play_world(
             pmgr.players[c.player_idx].on_ground = og;
         }
     } else if pid == java_packets::SB_PLAY_PLAYER_COMMAND {
+        // Exact Java 26.3 ServerboundPlayerCommandPacket.Action ordinals:
+        // 0=STOP_SLEEPING, 1=START_SPRINTING, 2=STOP_SPRINTING, 3=START_RIDING_JUMP, 4=STOP_RIDING_JUMP, 5=OPEN_INVENTORY, 6=START_FALL_FLYING
         let _, action, _, ok = java_packets::decode_player_command(payload);
         if ok {
             var changed = false;
-            if action == 0 && !pmgr.players[c.player_idx].sneaking {
-                pmgr.players[c.player_idx].sneaking = true;
-                changed = true;
-            } else if action == 1 && pmgr.players[c.player_idx].sneaking {
-                pmgr.players[c.player_idx].sneaking = false;
-                changed = true;
-            } else if action == 3 && !pmgr.players[c.player_idx].sprinting {
+            if action == 1 && !pmgr.players[c.player_idx].sprinting {
                 pmgr.players[c.player_idx].sprinting = true;
                 changed = true;
-            } else if action == 4 && pmgr.players[c.player_idx].sprinting {
+            } else if action == 2 && pmgr.players[c.player_idx].sprinting {
                 pmgr.players[c.player_idx].sprinting = false;
                 changed = true;
             }
             if changed {
+                pmgr.players[c.player_idx].meta_dirty = true;
                 var mp: u8[>..] = [];
                 java_packets::encode_player_metadata(mp, pmgr.players[c.player_idx]);
                 broadcast_play_except(s, c.fd, mp);
@@ -142,11 +162,18 @@ fn handle_play_world(
                 pmgr.players[c.player_idx].sneaking = sneaking;
                 changed = true;
             }
-            if (flags & 0x40) != 0 && (flags & 0x01) != 0 && !sneaking && !pmgr.players[c.player_idx].sprinting {
+            if sneaking && pmgr.players[c.player_idx].sprinting {
+                pmgr.players[c.player_idx].sprinting = false;
+                changed = true;
+            } else if (flags & 0x40) != 0 && (flags & 0x01) != 0 && !sneaking && !pmgr.players[c.player_idx].sprinting {
                 pmgr.players[c.player_idx].sprinting = true;
+                changed = true;
+            } else if (flags & 0x01) == 0 && pmgr.players[c.player_idx].sprinting {
+                pmgr.players[c.player_idx].sprinting = false;
                 changed = true;
             }
             if changed {
+                pmgr.players[c.player_idx].meta_dirty = true;
                 var mp: u8[>..] = [];
                 java_packets::encode_player_metadata(mp, pmgr.players[c.player_idx]);
                 broadcast_play_except(s, c.fd, mp);
@@ -172,8 +199,30 @@ fn handle_play_world(
             let instant_zero = !blocks::is_air_like(cur_blk) && blocks::hardness(cur_blk) == 0.0;
             if status == 3 || (status == 0 && (pmgr.players[c.player_idx].gamemode == 1 || instant_zero)) {
                 if !blocks::is_air_like(cur_blk) && (pmgr.players[c.player_idx].gamemode == 1 || cur_blk != blocks::BEDROCK) {
+                    let reach_ok = anticheat::check_player_block_reach(
+                        pmgr.players[c.player_idx].x,
+                        pmgr.players[c.player_idx].y,
+                        pmgr.players[c.player_idx].z,
+                        bx,
+                        by,
+                        bz,
+                        pmgr.players[c.player_idx].gamemode == 1,
+                        pmgr.players[c.player_idx].ac_profile,
+                    );
+                    if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, pmgr.players[c.player_idx].username, bx, by, bz, cur_blk) {
+                        var rb: u8[>..] = [];
+                        java_packets::encode_block_update(rb, bx, by, bz, cur_blk);
+                        send_conn(c, rb);
+                        return true;
+                    }
                     world::set_block(w, bx, by, bz, blocks::AIR);
                     broadcast_block_update(s, bx, by, bz, blocks::AIR);
+                    if s.pending_effects.len < 32 {
+                        s.pending_effects.push(JavaEffectRelay { kind: 1, entity_id: c.entity_id, x: bx, y: by, z: bz, data: 10 });
+                    }
+                    if s.pending_effects.len < 32 {
+                        s.pending_effects.push(JavaEffectRelay { kind: 2, entity_id: c.entity_id, x: bx, y: by, z: bz, data: cur_blk });
+                    }
                     let popped = crack::cascade_support_break(w, bx, by, bz);
                     for pi in popped {
                         broadcast_block_update(s, bx, by + 1 + pi, bz, blocks::AIR);
@@ -390,6 +439,22 @@ fn handle_play_world(
                         0.5,
                     );
                     let final_id = if resolved != blocks::AIR { resolved } else { base_place };
+                    let place_reach_ok = anticheat::check_player_block_reach(
+                        pmgr.players[c.player_idx].x,
+                        pmgr.players[c.player_idx].y,
+                        pmgr.players[c.player_idx].z,
+                        px,
+                        py,
+                        pz,
+                        pmgr.players[c.player_idx].gamemode == 1,
+                        pmgr.players[c.player_idx].ac_profile,
+                    );
+                    if !place_reach_ok || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, px, py, pz, final_id) {
+                        var rb: u8[>..] = [];
+                        java_packets::encode_block_update(rb, px, py, pz, existing);
+                        send_conn(c, rb);
+                        return true;
+                    }
                     world::set_block(w, px, py, pz, final_id);
                     broadcast_block_update(s, px, py, pz, final_id);
                     if redstone::is_redstone_block(final_id) {

@@ -4,12 +4,15 @@ namespace bedrock_proto;
 import std;
 import binary;
 import core.version;
+import core.access;
 import core.logging;
 import core.auth;
+import plugin.plugin;
 import world.world;
 import world.chunk;
 import entity.player;
 import protocol.codec;
+import protocol.skinbridge;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
@@ -64,19 +67,34 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
             }
         }
     }
+    if !access::allowed(access::g_whitelist, uname) {
+        var disc: u8[>..] = [];
+        bedrock_packets::encode_disconnect(disc, "You are not whitelisted on this server");
+        send_reliable(s, peer_idx, disc);
+        s.peers[peer_idx].active = false;
+        return;
+    }
     let sx, sy, sz = world::find_safe_spawn(w);
     let pidx = player::spawn_player(pmgr, uname, version::Edition.Bedrock, sx + 0.5, sy, sz + 0.5, s.default_gamemode);
     if captured_skin.len > 0 && captured_skin.len <= 16384 {
         for i in captured_skin.len { pmgr.players[pidx].skin_rgba.push(captured_skin[i]); }
         pmgr.players[pidx].skin_width = captured_sw;
         pmgr.players[pidx].skin_height = captured_sh;
+    } else if captured_skin.len > 16384 && captured_sw > 0 && captured_sh > 0 {
+        // Normalize HD Bedrock skins (128x128 / 256x256) to 64x64 RGBA via SkinBridge box filter
+        var norm64: u8[>..] = [];
+        if skinbridge::compress_bedrock_skin_rgba(captured_skin, captured_sw as i32, captured_sh as i32, norm64) && norm64.len == 16384 {
+            for i in norm64.len { pmgr.players[pidx].skin_rgba.push(norm64[i]); }
+            pmgr.players[pidx].skin_width = 64;
+            pmgr.players[pidx].skin_height = 64;
+        }
     }
-    // Best-effort Mojang signed texture lookup so Java players can also see a matching skin.
+    // Best-effort skin lookup (Mojang / Ely.by per skinSource config) so Java players see a matching skin.
     if s.port != 39132 && s.port != 39332 {
         var tval:        u8[>..] = [];
         var tsig:        u8[>..] = [];
         var unused_rgba: u8[>..] = [];
-        let sw, sh, slim, ok_m = auth::fetch_mojang_skin_by_username(uname, tval, tsig, unused_rgba);
+        let sw, sh, slim, ok_m = auth::fetch_skin_by_source(s.skin_source, uname, tval, tsig, unused_rgba);
         if ok_m {
             if tval.len <= 1024 {
                 for i in tval.len { pmgr.players[pidx].skin_tex_val.push(tval[i]); }
@@ -98,6 +116,7 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     var jlog: u8[>..] = [];
     format(jlog, "Player ", uname, " joined (Bedrock from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, ")");
     logging::info("bedrock", jlog);
+    let _ = plugin::emit_actor(plugin::EventKind.PlayerJoin, uname);
 
     var ps: u8[>..] = [];
     bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_LOGIN_SUCCESS);
@@ -175,29 +194,41 @@ fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: 
         let p = pmgr.players[pidx];
         let scx = world::floor_div16(floor(p.x) as i32);
         let scz = world::floor_div16(floor(p.z) as i32);
-        let send_r = if radius > 5 { 5 } else { radius };
+        let send_r = if radius > 10 { 10 } else { radius };
         var pub: u8[>..] = [];
-        bedrock_packets::encode_network_chunk_publisher_update(pub, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32, ((send_r + 4) * 16) as u32);
+        bedrock_packets::encode_network_chunk_publisher_update(pub, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32, ((send_r + 2) * 16) as u32);
         send_reliable(s, peer_idx, pub);
 
-        // Send full initial chunk radius (clamped to 5 = 11x11 = 121 chunks) so terrain renders without void cliffs.
-        var dz: i32 = -send_r;
-        while dz <= send_r {
-            var dx: i32 = -send_r;
-            while dx <= send_r {
-                let cidx = world::ensure_chunk(w, scx + dx, scz + dz);
-                var lc: u8[>..] = [];
-                bedrock_packets::encode_level_chunk_subchunk_mode(lc, w.chunks[cidx]);
-                send_reliable(s, peer_idx, lc);
-                dx++;
+        // Queue chunks in concentric rings (center-outward) up to viewDistance (max 10)
+        // and pace delivery at 8 chunks/tick to avoid UDP buffer bursts.
+        s.peers[peer_idx].chunk_q_cx.clear();
+        s.peers[peer_idx].chunk_q_cz.clear();
+        s.peers[peer_idx].chunk_q_head = 0;
+        enqueue_peer_chunk(s, peer_idx, scx, scz);
+        var ring: i32 = 1;
+        while ring <= send_r {
+            var dz: i32 = -ring;
+            while dz <= ring {
+                var dx: i32 = -ring;
+                while dx <= ring {
+                    if dx == -ring || dx == ring || dz == -ring || dz == ring {
+                        enqueue_peer_chunk(s, peer_idx, scx + dx, scz + dz);
+                    }
+                    dx++;
+                }
+                dz++;
             }
-            dz++;
+            ring++;
         }
-        var ps: u8[>..] = [];
-        bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
-        send_reliable(s, peer_idx, ps);
-        var init_pkt: u8[>..] = [];
-        bedrock_packets::encode_set_local_player_init(init_pkt, p.entity_id as! u64);
-        send_reliable(s, peer_idx, init_pkt);
+        pump_peer_chunks(s, peer_idx, w, 8);
+        if !s.peers[peer_idx].initial_radius_sent {
+            s.peers[peer_idx].initial_radius_sent = true;
+            var ps: u8[>..] = [];
+            bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
+            send_reliable(s, peer_idx, ps);
+            var init_pkt: u8[>..] = [];
+            bedrock_packets::encode_set_local_player_init(init_pkt, p.entity_id as! u64);
+            send_reliable(s, peer_idx, init_pkt);
+        }
     }
 }

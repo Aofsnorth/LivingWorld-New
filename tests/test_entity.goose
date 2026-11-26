@@ -520,7 +520,7 @@ fn test_all_24_mob_species_and_sounds() {
 
 fn test_mob_ai_goals_ranged_and_behaviors() {
     var w = world::World {};
-    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal" }, 12);
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 12);
     var r = rng { 42 };
 
     // 1. Zombie A* chase + Baby Zombie 1.5x speed + Daylight burning

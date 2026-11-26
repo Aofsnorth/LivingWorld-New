@@ -7,11 +7,14 @@ import binary;
 import lw.core.net;
 import lw.core.config;
 import lw.core.version;
+import lw.core.auth;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.entity.drops;
 import lw.gameplay.container;
 import lw.gameplay.permission;
+import lw.gameplay.anticheat;
+import lw.plugin.plugin;
 import lw.world.chunk;
 import lw.world.terrain;
 import lw.world.world;
@@ -281,6 +284,7 @@ fn test_java_tcp_slp_and_login() {
     assert(play_resp.len > 500);
 
     // Send MovePlayerPos in Play (compressed framing, data_len=0) and verify server updates player coordinates
+    pmgr.players[0].ac_profile.exempt = true;
     var mv_inner: u8[>..] = [];
     codec::write_i32(mv_inner, 0);
     codec::write_i32(mv_inner, java_packets::SB_PLAY_MOVE_POS);
@@ -451,6 +455,7 @@ fn test_bedrock_udp_raknet_ping() {
     for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
 
     // 4. PlayerAuthInput -> updates Bedrock player coordinates
+    pmgr.players[0].ac_profile.exempt = true;
     var ai_body: u8[>..] = [];
     binary::write_f32le(ai_body, 5.0);
     binary::write_f32le(ai_body, 45.0);
@@ -513,6 +518,7 @@ fn test_bedrock_udp_raknet_ping() {
     bedrock_proto::stop(bsrv);
 
     // Cross-edition broadcast & bidirectional relay queue tests (Java <-> Bedrock blocks & chat)
+    bsrv.pending_effects.clear();
     var jsrv = java_proto::Server {};
     crossplay::broadcast_block_change(jsrv, bsrv, 1, 64, 1, blocks::STONE);
     jsrv.pending_chats.push(java_proto::JavaChatRelay { text: "<Steve> hello bedrock" });
@@ -598,4 +604,58 @@ fn test_bedrock_udp_raknet_ping() {
     var pref2: u8[>..] = [];
     crossplay::ensure_mc_prefix("zombie", pref2);
     assert(pref2 == "minecraft:zombie");
+
+    // 10. Bedrock AvailableCommands (0x4C) & LevelSoundEvent (0x7B) wire encoding
+    var ac_pkt: u8[>..] = [];
+    bedrock_packets::encode_available_commands(ac_pkt);
+    assert(ac_pkt.len > 100 && ac_pkt[0] == bedrock_packets::RAK_GAME_BATCH);
+    var ls_pkt: u8[>..] = [];
+    bedrock_packets::encode_level_sound_event(ls_pkt, 27, 0.0, 64.0, 0.0, -1, "minecraft:zombie", 1);
+    assert(ls_pkt.len > 20 && ls_pkt[0] == bedrock_packets::RAK_GAME_BATCH);
+
+    // 11. Cross-edition block crack & destroy effect relay (Java <-> Bedrock)
+    jsrv.pending_blocks.clear();
+    bsrv.pending_blocks.clear();
+    jsrv.pending_effects.clear();
+    bsrv.pending_effects.clear();
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: 1, entity_id: 1, x: 3, y: 4, z: 5, data: 4 });
+    jsrv.pending_effects.push(java_proto::JavaEffectRelay { kind: 2, entity_id: 1, x: 3, y: 4, z: 5, data: blocks::STONE });
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay { kind: 1, entity_id: 2, x: 6, y: 4, z: 7, data: 6 });
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay { kind: 2, entity_id: 2, x: 6, y: 4, z: 7, data: blocks::DIRT });
+    let eff_relayed = crossplay::flush_cross_edition_events(jsrv, bsrv);
+    assert(eff_relayed == 4 && jsrv.pending_effects.len == 0 && bsrv.pending_effects.len == 0);
+
+    // 12. Anti-Cheat runtime check helpers (move speed, combat reach, block reach)
+    anticheat::init_engine(anticheat::g_engine, anticheat::default_config());
+    assert(anticheat::check_player_move("Steve", 0.0, 64.0, 0.0, 0.2, 64.0, 0.0, 0.0, 0.0, false, true, false));
+    assert(!anticheat::check_player_move("Hacker", 0.0, 64.0, 0.0, 25.0, 64.0, 0.0, 0.0, 0.0, false, true, false));
+    assert(anticheat::check_player_attack("Steve", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 64.5, 2.0, false));
+    assert(!anticheat::check_player_attack("Hacker", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 64.5, 14.0, false));
+    var ac_prof = anticheat::Profile {};
+    assert(anticheat::check_player_block_reach(0.0, 64.0, 0.0, 2, 65, 0, false, ac_prof));
+    assert(!anticheat::check_player_block_reach(0.0, 64.0, 0.0, 20, 65, 0, false, ac_prof));
+
+    // 13. Global Plugin Event Bus dispatch & cancellation
+    plugin::g_bus.plugins.clear();
+    plugin::g_bus.host_actions.clear();
+    plugin::g_bus.events_dispatched = 0;
+    plugin::register(plugin::g_bus, "test-guard", "1.0");
+    assert(plugin::emit_actor(plugin::EventKind.PlayerJoin, "Steve"));
+    assert(plugin::emit_message(plugin::EventKind.Chat, "Steve", "hi"));
+    plugin::set_cancel_rule(plugin::g_bus, 0, plugin::EventKind.BlockBreak, true);
+    assert(!plugin::emit_block(plugin::EventKind.BlockBreak, "Steve", 1, 64, 1, blocks::STONE));
+    assert(plugin::emit_block(plugin::EventKind.BlockPlace, "Steve", 1, 64, 1, blocks::STONE));
+    plugin::g_bus.plugins.clear();
+    plugin::g_bus.host_actions.clear();
+
+    // 14. Offline skinSource="none" fast-path & Locator Bar disabled guard
+    var tval_none: u8[>..] = [];
+    var tsig_none: u8[>..] = [];
+    var rgba_none: u8[>..] = [];
+    let _, _, _, ok_none = auth::fetch_skin_by_source("none", "Steve", tval_none, tsig_none, rgba_none);
+    assert(!ok_none);
+    var pm_loc = player::Manager {};
+    let _ = player::spawn_player(pm_loc, "JavaViewer", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let _ = player::spawn_player(pm_loc, "BedrockTarget", version::Edition.Bedrock, 10.0, 64.0, 10.0, 0);
+    assert(crossplay::sync_locator_bar(jsrv, pm_loc, false) == 0);
 }

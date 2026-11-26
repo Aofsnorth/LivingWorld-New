@@ -4,17 +4,20 @@
 namespace crossplay;
 
 import std;
+import math;
 import core.version;
 import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
 import protocol.bedrock_packets;
+import protocol.blockconv;
 import gameplay.blocks;
 import entity.drops;
 import gameplay.container;
 import gameplay.experience;
 import entity.player;
 import entity.mob;
+import entity.sound;
 import world.world;
 import world.weather;
 
@@ -70,13 +73,16 @@ fn broadcast_time(
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
 }
 
-// Synchronize cross-edition player visibility (join/leave) and positions:
+// Synchronize cross-edition player visibility (join/leave), smooth 20Hz positions,
+// and pose/metadata flags (sneaking, sprinting, swimming, on_fire):
 // Java clients see Bedrock players, Bedrock clients see Java players.
 fn sync_player_positions(
     jsrv: java_proto::Server&,
     bsrv: bedrock_proto::Server&,
     pmgr: player::Manager&,
+    tick: u64,
 ) {
+    let keepalive_sync = (tick % 20) == 0;
     for &p in pmgr.players {
         match p.edition {
             Bedrock => {
@@ -91,11 +97,42 @@ fn sync_player_positions(
                         format(jmsg, p.username, " joined the game");
                         java_proto::broadcast_system_chat_colored(jsrv, jmsg, "yellow");
                         p.java_spawned = true;
+                        p.meta_dirty = false;
+                        p.last_sync_x = p.x;
+                        p.last_sync_y = p.y;
+                        p.last_sync_z = p.z;
+                        p.last_sync_yaw = p.yaw;
+                        p.last_sync_pitch = p.pitch;
+                        p.last_sync_ground = p.on_ground;
+                    } else {
+                        let moved = p.x != p.last_sync_x || p.y != p.last_sync_y || p.z != p.last_sync_z;
+                        let rotated = p.yaw != p.last_sync_yaw || p.pitch != p.last_sync_pitch || p.on_ground != p.last_sync_ground;
+                        if moved || keepalive_sync {
+                            var jmv: u8[>..] = [];
+                            java_packets::encode_entity_position_sync(jmv, p.entity_id, p.x, p.y, p.z, p.yaw, p.pitch, p.on_ground);
+                            java_packets::encode_rotate_head(jmv, p.entity_id, p.yaw);
+                            java_proto::broadcast_play(jsrv, jmv);
+                        } else if rotated {
+                            var jrot: u8[>..] = [];
+                            java_packets::encode_move_entity_rot(jrot, p.entity_id, p.yaw, p.pitch, p.on_ground);
+                            java_packets::encode_rotate_head(jrot, p.entity_id, p.yaw);
+                            java_proto::broadcast_play(jsrv, jrot);
+                        }
+                        if moved || rotated {
+                            p.last_sync_x = p.x;
+                            p.last_sync_y = p.y;
+                            p.last_sync_z = p.z;
+                            p.last_sync_yaw = p.yaw;
+                            p.last_sync_pitch = p.pitch;
+                            p.last_sync_ground = p.on_ground;
+                        }
+                        if p.meta_dirty {
+                            var jmeta: u8[>..] = [];
+                            java_packets::encode_player_metadata(jmeta, p);
+                            java_proto::broadcast_play(jsrv, jmeta);
+                            p.meta_dirty = false;
+                        }
                     }
-                    var jtp: u8[>..] = [];
-                    java_packets::encode_entity_teleport(jtp, p.entity_id, p.x, p.y, p.z, p.yaw, p.pitch, p.on_ground);
-                    java_packets::encode_rotate_head(jtp, p.entity_id, p.yaw);
-                    java_proto::broadcast_play(jsrv, jtp);
                 } else if p.java_spawned {
                     var jrem: u8[>..] = [];
                     java_packets::encode_remove_entity(jrem, p.entity_id);
@@ -122,20 +159,71 @@ fn sync_player_positions(
                         var bap: u8[>..] = [];
                         bedrock_packets::encode_add_player(bap, p.uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.gamemode);
                         bedrock_proto::broadcast_game_packet(bsrv, bap);
-                        p.bedrock_spawned = true;
-                    } else {
-                        var bmv: u8[>..] = [];
-                        bedrock_packets::encode_move_player(
-                            bmv,
+                        var bad: u8[>..] = [];
+                        bedrock_packets::encode_set_actor_data_player(
+                            bad,
                             p.entity_id as! u64,
-                            p.x as f32,
-                            (p.y + 1.62) as f32,
-                            p.z as f32,
-                            p.pitch,
-                            p.yaw,
-                            p.on_ground,
+                            p.air_supply,
+                            p.breathing,
+                            p.sneaking,
+                            p.sprinting,
+                            p.swimming,
+                            p.on_fire,
+                            tick,
                         );
-                        bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                        bedrock_proto::broadcast_game_packet(bsrv, bad);
+                        p.bedrock_spawned = true;
+                        p.meta_dirty = false;
+                        p.last_sync_x = p.x;
+                        p.last_sync_y = p.y;
+                        p.last_sync_z = p.z;
+                        p.last_sync_yaw = p.yaw;
+                        p.last_sync_pitch = p.pitch;
+                        p.last_sync_ground = p.on_ground;
+                    } else {
+                        let changed = p.x != p.last_sync_x
+                            || p.y != p.last_sync_y
+                            || p.z != p.last_sync_z
+                            || p.yaw != p.last_sync_yaw
+                            || p.pitch != p.last_sync_pitch
+                            || p.on_ground != p.last_sync_ground;
+                        if changed || keepalive_sync {
+                            var bmv: u8[>..] = [];
+                            bedrock_packets::encode_move_player_tick(
+                                bmv,
+                                p.entity_id as! u64,
+                                p.x as f32,
+                                (p.y + 1.62) as f32,
+                                p.z as f32,
+                                p.pitch,
+                                p.yaw,
+                                p.on_ground,
+                                tick,
+                            );
+                            bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                            p.last_sync_x = p.x;
+                            p.last_sync_y = p.y;
+                            p.last_sync_z = p.z;
+                            p.last_sync_yaw = p.yaw;
+                            p.last_sync_pitch = p.pitch;
+                            p.last_sync_ground = p.on_ground;
+                        }
+                        if p.meta_dirty {
+                            var bad: u8[>..] = [];
+                            bedrock_packets::encode_set_actor_data_player(
+                                bad,
+                                p.entity_id as! u64,
+                                p.air_supply,
+                                p.breathing,
+                                p.sneaking,
+                                p.sprinting,
+                                p.swimming,
+                                p.on_fire,
+                                tick,
+                            );
+                            bedrock_proto::broadcast_game_packet(bsrv, bad);
+                            p.meta_dirty = false;
+                        }
                     }
                 } else if p.bedrock_spawned {
                     var brem: u8[>..] = [];
@@ -330,6 +418,42 @@ fn flush_cross_edition_events(
         relayed++;
     }
     bsrv.pending_chats.clear();
+
+    // Relay Java block crack & destroy effects to Bedrock (LevelEvent 3600/3601/2001)
+    for je in jsrv.pending_effects {
+        var bpkt: u8[>..] = [];
+        if je.kind == 1 {
+            if je.data >= 10 {
+                bedrock_packets::encode_level_event(bpkt, 3601, je.x, je.y, je.z, 0);
+            } else {
+                bedrock_packets::encode_level_event(bpkt, 3600, je.x, je.y, je.z, 2184);
+            }
+        } else if je.kind == 2 {
+            let brid = blockconv::canonical_to_bedrock(je.data as u16) as! i32;
+            bedrock_packets::encode_level_event(bpkt, 2001, je.x + 0.5, je.y + 0.5, je.z + 0.5, brid);
+        }
+        if bpkt.len > 0 {
+            bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+            relayed++;
+        }
+    }
+    jsrv.pending_effects.clear();
+
+    // Relay Bedrock block crack & destroy effects to Java (BlockDestruction 0x05 + LevelEvent 2001)
+    var jeff_wire: u8[>..] = [];
+    for be in bsrv.pending_effects {
+        if be.kind == 1 {
+            java_packets::encode_block_destruction(jeff_wire, be.entity_id, be.x, be.y, be.z, be.data as u8);
+            relayed++;
+        } else if be.kind == 2 {
+            java_packets::encode_level_event(jeff_wire, 2001, be.x, be.y, be.z, be.data, false);
+            relayed++;
+        }
+    }
+    if jeff_wire.len > 0 {
+        java_proto::broadcast_play(jsrv, jeff_wire);
+    }
+    bsrv.pending_effects.clear();
     return relayed;
 }
 
@@ -355,7 +479,7 @@ fn sync_mobs_and_drops(
                 bedrock_proto::broadcast_game_packet(bsrv, bsp);
                 m.spawned_net = true;
             } else {
-                java_packets::encode_entity_teleport(jmob_wire, m.entity_id, m.x, m.y, m.z, m.yaw, 0.0, true);
+                java_packets::encode_entity_position_sync(jmob_wire, m.entity_id, m.x, m.y, m.z, m.yaw, 0.0, true);
                 java_packets::encode_rotate_head(jmob_wire, m.entity_id, m.yaw);
                 var bmv: u8[>..] = [];
                 bedrock_packets::encode_move_actor_absolute(bmv, m.entity_id as! u64, m.x as f32, m.y as f32, m.z as f32, 0.0, m.yaw, true);
@@ -373,8 +497,39 @@ fn sync_mobs_and_drops(
         java_proto::broadcast_play(jsrv, jmob_wire);
     }
 
-    // 2. Item Drops: spawn new drops with velocity, sync moving drops, and remove expired drops on both editions
+    // 2. Automatic drop & XP orb pickup FIRST so a drop claimed on this tick never gets
+    //    a stale MoveActorAbsolute broadcast before TakeItemActor (prevents Bedrock ghost drops).
     var jdrop_wire: u8[>..] = [];
+    for &p in pmgr.players {
+        if !p.online || !p.alive { continue; }
+        let drop_id, picked, ok = drops::try_pickup_with_id(drop_store, p.x, p.y, p.z);
+        if ok {
+            if player::give_item(p, picked) {
+                java_packets::encode_take_item_entity(jdrop_wire, drop_id as i32, p.entity_id, picked.count);
+                var btake: u8[>..] = [];
+                bedrock_packets::encode_take_item_actor(btake, drop_id as! u64, p.entity_id as! u64);
+                bedrock_proto::broadcast_game_packet(bsrv, btake);
+                // Immediately remove the actor on Bedrock so no unpickable ghost item lingers (1:1 drops.go:210-234).
+                var brem_pick: u8[>..] = [];
+                bedrock_packets::encode_remove_actor(brem_pick, drop_id);
+                bedrock_proto::broadcast_game_packet(bsrv, brem_pick);
+                match p.edition {
+                    Java => { java_proto::sync_player_hotbar(jsrv, p.entity_id, p); },
+                    Bedrock => { bedrock_proto::sync_player_inventory(bsrv, p.entity_id, p); },
+                }
+            } else {
+                // Inventory full: re-spawn drop at player feet
+                let _ = drops::spawn(drop_store, p.x, p.y, p.z, picked);
+            }
+        }
+        let xp_got = drops::tick_orbs_for_player(drop_store, p.x, p.y, p.z);
+        if xp_got > 0 {
+            p.xp_state = experience::add_points(p.xp_state, xp_got);
+        }
+    }
+
+    // 3. Item Drops: spawn new drops with velocity, smooth Bedrock trajectory (no airborne snaps),
+    //    and remove expired drops on both editions (1:1 Go internal/bedrock/server/drops.go).
     for &d in drop_store.items {
         if d.alive {
             if !d.spawned_net {
@@ -395,11 +550,23 @@ fn sync_mobs_and_drops(
                 );
                 bedrock_proto::broadcast_game_packet(bsrv, bdrop);
                 d.spawned_net = true;
-            } else if !d.on_ground || d.vx != 0.0 || d.vy != 0.0 || d.vz != 0.0 {
-                java_packets::encode_entity_teleport(jdrop_wire, d.id as i32, d.x, d.y, d.z, 0.0, 0.0, d.on_ground);
-                var bmv: u8[>..] = [];
-                bedrock_packets::encode_move_actor_absolute(bmv, d.id as! u64, d.x as f32, d.y as f32, d.z as f32, 0.0, 0.0, d.on_ground);
-                bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                d.last_sync_ground = d.on_ground;
+                d.settled_synced = false;
+            } else if !d.on_ground || d.vx != 0.0 || d.vy != 0.0 || d.vz != 0.0 || !d.settled_synced {
+                if !d.on_ground || d.vx != 0.0 || d.vy != 0.0 || d.vz != 0.0 {
+                    java_packets::encode_entity_position_sync(jdrop_wire, d.id as i32, d.x, d.y, d.z, 0.0, 0.0, d.on_ground);
+                    java_packets::encode_set_entity_motion(jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
+                }
+                let speed_sq = d.vx * d.vx + d.vy * d.vy + d.vz * d.vz;
+                let ground_changed = d.on_ground != d.last_sync_ground;
+                let settled = d.on_ground && !d.settled_synced && speed_sq <= 0.0001;
+                d.last_sync_ground = d.on_ground;
+                if ground_changed || settled {
+                    if settled { d.settled_synced = true; }
+                    var bmv: u8[>..] = [];
+                    bedrock_packets::encode_move_actor_absolute(bmv, d.id as! u64, d.x as f32, d.y as f32, d.z as f32, 0.0, 0.0, d.on_ground);
+                    bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                }
             }
         } else if d.spawned_net && !d.despawn_notified {
             java_packets::encode_remove_entity(jdrop_wire, d.id as i32);
@@ -407,32 +574,6 @@ fn sync_mobs_and_drops(
             bedrock_packets::encode_remove_actor(brem, d.id);
             bedrock_proto::broadcast_game_packet(bsrv, brem);
             d.despawn_notified = true;
-        }
-    }
-
-    // 3. Automatic drop & XP orb pickup for online alive players
-    // NOTE: Do NOT send RemoveEntity right after TakeItemEntity so both Java & Bedrock play the fly-to-player animation.
-    for &p in pmgr.players {
-        if !p.online || !p.alive { continue; }
-        let drop_id, picked, ok = drops::try_pickup_with_id(drop_store, p.x, p.y, p.z);
-        if ok {
-            if player::give_item(p, picked) {
-                java_packets::encode_take_item_entity(jdrop_wire, drop_id as i32, p.entity_id, picked.count);
-                var btake: u8[>..] = [];
-                bedrock_packets::encode_take_item_actor(btake, drop_id as! u64, p.entity_id as! u64);
-                bedrock_proto::broadcast_game_packet(bsrv, btake);
-                match p.edition {
-                    Java => { java_proto::sync_player_hotbar(jsrv, p.entity_id, p); },
-                    Bedrock => { bedrock_proto::sync_player_inventory(bsrv, p.entity_id, p); },
-                }
-            } else {
-                // Inventory full: re-spawn drop at player feet
-                let _ = drops::spawn(drop_store, p.x, p.y, p.z, picked);
-            }
-        }
-        let xp_got = drops::tick_orbs_for_player(drop_store, p.x, p.y, p.z);
-        if xp_got > 0 {
-            p.xp_state = experience::add_points(p.xp_state, xp_got);
         }
     }
 
@@ -463,4 +604,210 @@ fn sync_furnace_block_states(
         }
     }
     return transitions;
+}
+
+fn broadcast_system_message(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&, message: const u8[:]) {
+    java_proto::broadcast_system_chat(jsrv, message);
+    var bpkt: u8[>..] = [];
+    bedrock_packets::encode_text(bpkt, 0, "", message);
+    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+}
+
+fn kick_player(
+    jsrv:     java_proto::Server&,
+    bsrv:     bedrock_proto::Server&,
+    pmgr:     player::Manager&,
+    username: const u8[:],
+    reason:   const u8[:],
+) -> bool {
+    if java_proto::kick_player(jsrv, pmgr, username, reason) { return true; }
+    return bedrock_proto::kick_player(bsrv, pmgr, username, reason);
+}
+
+// 1:1 port of Go internal/player/push.go: server-authoritative cross-edition player-vs-player
+// horizontal push (20Hz, radius=0.9, vertical=1.8, strength=0.14, max=0.15, grounded players only).
+fn tick_player_push(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    pmgr: player::Manager&,
+    tick: u64,
+) {
+    let n = pmgr.players.len;
+    if n < 2 { return; }
+    let push_radius: f64 = 0.9;
+    let push_vert:   f64 = 1.8;
+    let push_str:    f64 = 0.14;
+    let push_max:    f64 = 0.15;
+    for i in n {
+        if !pmgr.players[i].online || !pmgr.players[i].alive || pmgr.players[i].gamemode == 3 { continue; }
+        var j = i + 1;
+        while j < n {
+            if !pmgr.players[j].online || !pmgr.players[j].alive || pmgr.players[j].gamemode == 3 {
+                j++;
+                continue;
+            }
+            let dy = abs(pmgr.players[j].y - pmgr.players[i].y);
+            if dy < push_vert {
+                let dx = pmgr.players[j].x - pmgr.players[i].x;
+                let dz = pmgr.players[j].z - pmgr.players[i].z;
+                let dsq = dx * dx + dz * dz;
+                if dsq < push_radius * push_radius && dsq >= 0.000001 {
+                    let dist = sqrt(dsq);
+                    let f = push_str * (1.0 - dist / push_radius);
+                    if f > 0.0 {
+                        var vx = (dx / dist) * f;
+                        var vz = (dz / dist) * f;
+                        if vx > push_max { vx = push_max; } else if vx < -push_max { vx = -push_max; }
+                        if vz > push_max { vz = push_max; } else if vz < -push_max { vz = -push_max; }
+                        if pmgr.players[i].on_ground {
+                            match pmgr.players[i].edition {
+                                Java => { java_proto::send_player_motion(jsrv, pmgr.players[i].entity_id, -vx, 0.0, -vz); },
+                                Bedrock => { bedrock_proto::send_player_motion(bsrv, pmgr.players[i].entity_id, (-vx) as f32, 0.0, (-vz) as f32, tick); },
+                            }
+                        }
+                        if pmgr.players[j].on_ground {
+                            match pmgr.players[j].edition {
+                                Java => { java_proto::send_player_motion(jsrv, pmgr.players[j].entity_id, vx, 0.0, vz); },
+                                Bedrock => { bedrock_proto::send_player_motion(bsrv, pmgr.players[j].entity_id, vx as f32, 0.0, vz as f32, tick); },
+                            }
+                        }
+                    }
+                }
+            }
+            j++;
+        }
+    }
+}
+
+// 1:1 port of Go internal/java/server/effect_sync.go & internal/bedrock/server/effect_sync.go:
+// diffs active status effects per player and sends UpdateMobEffect/RemoveMobEffect (Java)
+// or MobEffect (Bedrock) whenever effects are added or expire.
+fn sync_player_effects(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    pmgr: player::Manager&,
+    tick: u64,
+) {
+    for &p in pmgr.players {
+        if !p.online { continue; }
+        var cur_mask: u32 = 0;
+        for eff in p.effects {
+            if eff.effect_id >= 1 && eff.effect_id <= 27 && eff.duration_ticks > 0 {
+                let bit: u32 = 1 << eff.effect_id;
+                cur_mask = cur_mask | bit;
+                if (p.synced_effect_mask & bit) == 0 {
+                    match p.edition {
+                        Java => {
+                            java_proto::send_mob_effect(jsrv, p.entity_id, eff.effect_id, eff.amplifier, eff.duration_ticks, false);
+                        },
+                        Bedrock => {
+                            var dur_sec = eff.duration_ticks / 20;
+                            if dur_sec < 1 { dur_sec = 1; }
+                            bedrock_proto::send_mob_effect(bsrv, p.entity_id, 1, eff.effect_id, eff.amplifier, dur_sec, tick);
+                        },
+                    }
+                }
+            }
+        }
+        let removed = p.synced_effect_mask & (~cur_mask);
+        if removed != 0 {
+            var eid: u32 = 1;
+            while eid <= 27 {
+                if (removed & (1 << eid)) != 0 {
+                    match p.edition {
+                        Java => {
+                            java_proto::send_mob_effect(jsrv, p.entity_id, eid as i32, 0, 0, true);
+                        },
+                        Bedrock => {
+                            bedrock_proto::send_mob_effect(bsrv, p.entity_id, 3, eid as i32, 0, 0, tick);
+                        },
+                    }
+                }
+                eid++;
+            }
+        }
+        p.synced_effect_mask = cur_mask;
+    }
+}
+
+// 1:1 port of Go internal/java/server/sound.go & internal/bedrock/server/sound.go:
+// drains mobs.pending_sounds each tick and broadcasts spatial mob sounds to both Java and Bedrock.
+fn publish_mob_sounds(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    mobs: mob::Store&,
+) -> i32 {
+    if mobs.pending_sounds.len == 0 { return 0; }
+    var jsound: u8[>..] = [];
+    var sent:   i32     = 0;
+    for ev in mobs.pending_sounds {
+        if ev.sound_id.len == 0 { continue; }
+        let jcat: i32 = match ev.kind {
+            Ambient => 8, // AMBIENT
+            Hurt => 0, // MASTER
+            Death => 0, // MASTER
+            Shoot => 5, // HOSTILE
+            Fuse => 5, // HOSTILE
+            _ => 5,
+        };
+        java_packets::encode_sound(jsound, ev.sound_id, jcat, ev.x, ev.y, ev.z, ev.volume, ev.pitch, 0);
+        // Bedrock LevelSoundEvent IDs (gophertunnel v1.62.0):
+        //   Bow=20, Hurt=22, Death=23, Ambient=27, MobWarning=29
+        let btype: u32 = match ev.kind {
+            Shoot => 20,
+            Hurt => 22,
+            Death => 23,
+            Fuse => 29,
+            _ => 27,
+        };
+        var bpkt: u8[>..] = [];
+        bedrock_packets::encode_level_sound_event(
+            bpkt,
+            btype,
+            ev.x as f32,
+            ev.y as f32,
+            ev.z as f32,
+            -1,
+            if ev.mob_type.len > 0 { ev.mob_type } else { "minecraft:zombie" },
+            ev.mob_id,
+        );
+        bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+        sent++;
+    }
+    if jsound.len > 0 {
+        java_proto::broadcast_play(jsrv, jsound);
+    }
+    mobs.pending_sounds.clear();
+    return sent;
+}
+
+// Synchronize Java 26.3 Locator Bar waypoints (CB_PLAY_WAYPOINT 141) across all online players
+// (Java + Bedrock targets visible to Java viewers; sneaking/spectator/offline targets untracked).
+fn sync_locator_bar(
+    jsrv:    java_proto::Server&,
+    pmgr:    player::Manager&,
+    enabled: bool,
+) -> i32 {
+    if !enabled { return 0; }
+    var sent: i32 = 0;
+    for &c in jsrv.conns {
+        if c.state != java_proto::ConnState.Play || c.player_idx < 0 || c.player_idx >= pmgr.players.len {
+            continue;
+        }
+        var wire: u8[>..] = [];
+        for i in pmgr.players.len {
+            if i == c.player_idx { continue; }
+            let target = pmgr.players[i];
+            if target.online && target.alive && !target.sneaking && target.gamemode != 3 {
+                java_packets::encode_waypoint_track(wire, target.uuid, floor(target.x) as i32, floor(target.y) as i32, floor(target.z) as i32);
+                sent++;
+            } else {
+                java_packets::encode_waypoint_untrack(wire, target.uuid);
+            }
+        }
+        if wire.len > 0 {
+            java_proto::send_conn(c, wire);
+        }
+    }
+    return sent;
 }

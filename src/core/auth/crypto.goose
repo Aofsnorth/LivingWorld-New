@@ -238,6 +238,88 @@ fn fetch_mojang_skin_by_username(
     return 0, 0, is_slim, true;
 }
 
+// Fetch a player's skin from Ely.by (http://skinsystem.ely.by/textures/<username>) for offline/third-party launchers.
+fn fetch_elyby_skin_by_username(
+    username:      const u8[:],
+    out_tex_val:   u8[>..]&,
+    out_tex_sig:   u8[>..]&,
+    out_skin_rgba: u8[>..]&,
+) -> u32, u32, bool, bool {
+    let _ = out_tex_sig;
+    if username.len == 0 || username.len > 16 { return 0, 0, false, false; }
+    for i in username.len {
+        let c = username[i];
+        let ok_ch = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+        if !ok_ch { return 0, 0, false, false; }
+    }
+    var url: u8[>..] = [];
+    format(url, "http://skinsystem.ely.by/textures/", username);
+    var resp: u8[>..] = [];
+    if net::http_get(url, "", 2000, resp) != 200 || resp.len < 8 {
+        return 0, 0, false, false;
+    }
+    var doc: json::Node[>..] = [];
+    var dec: u8[>..]         = [];
+    let root, _ = json::parse(resp, doc, dec);
+    guard root else { return 0, 0, false, false; }
+    let skin_obj = json::member(root, "SKIN");
+    guard skin_obj else { return 0, 0, false, false; }
+    let skin_url, ok_surl = json::as_string(json::member(skin_obj, "url"));
+    if !ok_surl || skin_url.len == 0 { return 0, 0, false, false; }
+    var is_slim = false;
+    let meta_obj = json::member(skin_obj, "metadata");
+    if meta_obj {
+        let model_s, ok_m = json::as_string(json::member(meta_obj, "model"));
+        if ok_m && model_s == "slim" { is_slim = true; }
+    }
+    // Build unsigned textures JSON matching Mojang/authlib-injector schema and base64-encode it.
+    var payload: u8[>..] = [];
+    if is_slim {
+        format(payload, "{\"textures\":{\"SKIN\":{\"url\":\"", skin_url, "\",\"metadata\":{\"model\":\"slim\"}}}}");
+    } else {
+        format(payload, "{\"textures\":{\"SKIN\":{\"url\":\"", skin_url, "\"}}}");
+    }
+    base64_std_encode(payload, true, out_tex_val);
+    var png_resp: u8[>..] = [];
+    if net::http_get(skin_url, "", 2000, png_resp) == 200 && png_resp.len > 33 {
+        let dims = net::png_decode_rgba(png_resp, out_skin_rgba);
+        if dims > 0 {
+            let sw = ((dims >> 32) & 0xFFFFFFFF) as u32;
+            let sh = (dims & 0xFFFFFFFF) as u32;
+            return sw, sh, is_slim, true;
+        }
+    }
+    return 0, 0, is_slim, true;
+}
+
+// Fetch skin according to cfg.java.skin_source ("auto" | "mojang" | "ely" | "none"/"off").
+fn fetch_skin_by_source(
+    source:        const u8[:],
+    username:      const u8[:],
+    out_tex_val:   u8[>..]&,
+    out_tex_sig:   u8[>..]&,
+    out_skin_rgba: u8[>..]&,
+) -> u32, u32, bool, bool {
+    if source == "none" || source == "off" {
+        return 0, 0, false, false;
+    }
+    if source == "ely" || source == "elyby" || source == "ely.by" {
+        return fetch_elyby_skin_by_username(username, out_tex_val, out_tex_sig, out_skin_rgba);
+    }
+    if source == "mojang" {
+        return fetch_mojang_skin_by_username(username, out_tex_val, out_tex_sig, out_skin_rgba);
+    }
+    // "auto" (default): try Mojang first, fall back to Ely.by.
+    let sw, sh, slim, ok_m = fetch_mojang_skin_by_username(username, out_tex_val, out_tex_sig, out_skin_rgba);
+    if ok_m {
+        return sw, sh, slim, true;
+    }
+    out_tex_val.clear();
+    out_tex_sig.clear();
+    out_skin_rgba.clear();
+    return fetch_elyby_skin_by_username(username, out_tex_val, out_tex_sig, out_skin_rgba);
+}
+
 // ==================== Bedrock Encryption & Handshake JWT ====================
 
 // Derive 32-byte Bedrock AES-256-CTR key: SHA256(salt || shared_secret).

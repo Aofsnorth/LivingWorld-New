@@ -44,18 +44,21 @@ const ID_UNCONNECTED_PONG:      u8 = 0x1C;
 
 const MAX_SPLIT_PARTS: i64 = 128;
 const SPLIT_PART_CAP:  i64 = 1500;
-const RETX_SLOTS:      i64 = 256;
+const RETX_SLOTS:      i64 = 512;
+const RETX_MASK:       u32 = 511;
 const REASM_SLOTS:     i64 = 2;
 
 struct RetxEntry {
-    valid: bool     = false,
-    seq:   u32      = 0,
-    len:   u16      = 0,
-    data:  u8[1500] = [0; 1500],
+    valid:   bool     = false,
+    seq:     u32      = 0,
+    len:     u16      = 0,
+    retries: u8       = 0,
+    sent_ns: i64      = 0,
+    data:    u8[1500] = [0; 1500],
 }
 
 struct PeerRetx {
-    entries: RetxEntry[256] = [RetxEntry {}; 256],
+    entries: RetxEntry[512] = [RetxEntry {}; 512],
 }
 
 struct SplitReassembly {
@@ -74,22 +77,26 @@ struct PeerReasm {
 }
 
 struct BedrockPeer {
-    host:       u8[..32] = "",
-    port:       i32      = 0,
-    mtu:        u16      = 1400,
-    send_seq:   u32      = 0,
-    msg_idx:    u32      = 0,
-    order_idx:  u32      = 0,
-    next_split: u16      = 0,
-    last_cx:    i32      = 0,
-    last_cz:    i32      = 0,
-    view_dist:  i32      = 4,
-    connected:  bool     = false,
-    logged_in:  bool     = false,
-    spawned:    bool     = false,
-    player_idx: i64      = -1,
-    entity_id:  i32      = 0,
-    active:     bool     = true,
+    host:                u8[..32]   = "",
+    port:                i32        = 0,
+    mtu:                 u16        = 1400,
+    send_seq:            u32        = 0,
+    msg_idx:             u32        = 0,
+    order_idx:           u32        = 0,
+    next_split:          u16        = 0,
+    last_cx:             i32        = 0,
+    last_cz:             i32        = 0,
+    view_dist:           i32        = 4,
+    connected:           bool       = false,
+    logged_in:           bool       = false,
+    spawned:             bool       = false,
+    initial_radius_sent: bool       = false,
+    player_idx:          i64        = -1,
+    entity_id:           i32        = 0,
+    active:              bool       = true,
+    chunk_q_cx:          i32[..512] = [],
+    chunk_q_cz:          i32[..512] = [],
+    chunk_q_head:        i64        = 0,
 }
 
 struct BedrockBlockRelay {
@@ -104,17 +111,28 @@ struct BedrockChatRelay {
 }
 
 struct Server {
-    udp_fd:           i64                     = -1,
-    port:             i32                     = 19132,
-    server_guid:      u64                     = 0x4C57474F4F534501,
-    motd:             u8[..128]               = "LivingWorld Server (Goose)",
-    world_name:       u8[..64]                = "LivingWorld",
-    max_p:            i32                     = 20,
-    view_dist:        i32                     = 8,
-    default_gamemode: i32                     = 0,
-    peers:            BedrockPeer[..32]       = [],
-    pending_blocks:   BedrockBlockRelay[..32] = [],
-    pending_chats:    BedrockChatRelay[..16]  = [],
+    udp_fd:           i64                      = -1,
+    port:             i32                      = 19132,
+    server_guid:      u64                      = 0x4C57474F4F534501,
+    motd:             u8[..128]                = "LivingWorld Server (Goose)",
+    world_name:       u8[..64]                 = "LivingWorld",
+    max_p:            i32                      = 20,
+    view_dist:        i32                      = 8,
+    default_gamemode: i32                      = 0,
+    skin_source:      u8[..16]                 = "auto",
+    peers:            BedrockPeer[..32]        = [],
+    pending_blocks:   BedrockBlockRelay[..32]  = [],
+    pending_chats:    BedrockChatRelay[..16]   = [],
+    pending_effects:  BedrockEffectRelay[..32] = [],
+}
+
+struct BedrockEffectRelay {
+    kind:      u8  = 0, // 1 = crack stage (data=0..10), 2 = destroy block (data=canonical_state)
+    entity_id: i32 = 0,
+    x:         i32 = 0,
+    y:         i32 = 0,
+    z:         i32 = 0,
+    data:      i32 = 0,
 }
 
 // Lazily grown per connected Bedrock peer so idle servers allocate 0 bytes.
@@ -146,6 +164,10 @@ fn start(s: Server&, cfg: config::Config) -> bool {
     s.max_p = cfg.bedrock.max_players;
     s.view_dist = cfg.bedrock.view_distance;
     s.default_gamemode = cfg.default_gamemode;
+    s.skin_source.clear();
+    for i in cfg.java.skin_source.len {
+        if i < 16 { s.skin_source.push(cfg.java.skin_source[i]); }
+    }
     s.motd.clear();
     for i in cfg.motd.len {
         if i < 128 { s.motd.push(cfg.motd[i]); }

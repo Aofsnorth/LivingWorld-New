@@ -4,6 +4,8 @@ namespace java_proto;
 import std;
 import core.net;
 import gameplay.permission;
+import gameplay.anticheat;
+import plugin.plugin;
 import entity.drops;
 import gameplay.container;
 import world.world;
@@ -98,6 +100,8 @@ fn poll(
                 var leave_msg: u8[>..] = [];
                 format(leave_msg, c.username, " left the game");
                 broadcast_system_chat_colored(s, leave_msg, "yellow");
+                let _ = plugin::emit_actor(plugin::EventKind.PlayerLeave, c.username);
+                anticheat::forget(anticheat::g_engine, c.username);
             }
             continue;
         }

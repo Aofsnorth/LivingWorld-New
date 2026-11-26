@@ -8,12 +8,15 @@ import core.net;
 import core.logging;
 import entity.drops;
 import gameplay.permission;
+import gameplay.anticheat;
+import plugin.plugin;
 import world.world;
 import entity.player;
 import entity.mob;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
+import protocol.bedrock.session;
 import protocol.bedrock.play;
 
 fn handle_connected_payload(
@@ -58,6 +61,8 @@ fn handle_connected_payload(
             var rem: u8[>..] = [];
             bedrock_packets::encode_remove_actor(rem, pmgr.players[pidx].entity_id);
             broadcast_game_packet(s, rem);
+            let _ = plugin::emit_actor(plugin::EventKind.PlayerLeave, pmgr.players[pidx].username);
+            anticheat::forget(anticheat::g_engine, pmgr.players[pidx].username);
         }
     } else if pid == bedrock_packets::RAK_GAME_BATCH {
         handle_game_packet(s, peer_idx, payload, w, pmgr, perms, drop_store, mobs);
@@ -206,8 +211,13 @@ fn poll(
                 s.peers[pidx].connected = false;
                 s.peers[pidx].logged_in = false;
                 s.peers[pidx].spawned = false;
+                s.peers[pidx].initial_radius_sent = false;
                 s.peers[pidx].player_idx = -1;
+                s.peers[pidx].chunk_q_cx.clear();
+                s.peers[pidx].chunk_q_cz.clear();
+                s.peers[pidx].chunk_q_head = 0;
                 reset_peer_reasm(pidx);
+                reset_peer_retx(pidx);
             }
             var resp: u8[>..] = [];
             resp.push(ID_OPEN_CONN_REPLY_2);
@@ -241,6 +251,14 @@ fn poll(
                     foff = pf.next_off;
                 }
             }
+        }
+    }
+    // Retransmit any un-ACKed RakNet frames (prevents ReliableOrdered stalls on pause/packet loss)
+    // and pace queued chunk delivery so UDP receive buffers never overflow.
+    tick_retx(s);
+    for pi in s.peers.len {
+        if s.peers[pi].active && s.peers[pi].spawned && s.peers[pi].chunk_q_head < s.peers[pi].chunk_q_cx.len {
+            pump_peer_chunks(s, pi, w, 8);
         }
     }
 }

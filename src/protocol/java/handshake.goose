@@ -7,6 +7,7 @@ import binary;
 import core.net;
 import core.version;
 import core.config;
+import core.access;
 import core.logging;
 import core.auth;
 import gameplay.blocks;
@@ -18,6 +19,7 @@ import gameplay.permission;
 import command.command;
 import gameplay.crafting;
 import gameplay.container;
+import plugin.plugin;
 import world.world;
 import world.crack;
 import world.weather;
@@ -171,6 +173,17 @@ fn handle_pre_play(
                     c.state = ConnState.Closed;
                     return;
                 }
+                if !access::allowed(access::g_whitelist, uname) {
+                    var body: u8[>..] = [];
+                    codec::write_string(body, "{\"text\":\"You are not whitelisted on this server\"}");
+                    var pkt: u8[>..] = [];
+                    codec::frame_java_packet(pkt, 0x00, body);
+                    send_conn(c, pkt);
+                    net::close(c.fd);
+                    c.fd = -1;
+                    c.state = ConnState.Closed;
+                    return;
+                }
                 c.username.clear();
                 for i in uname.len {
                     if i < 32 { c.username.push(uname[i]); }
@@ -185,7 +198,7 @@ fn handle_pre_play(
                     var tval:  u8[>..] = [];
                     var tsig:  u8[>..] = [];
                     var srgba: u8[>..] = [];
-                    let sw, sh, slim, skin_ok = auth::fetch_mojang_skin_by_username(uname, tval, tsig, srgba);
+                    let sw, sh, slim, skin_ok = auth::fetch_skin_by_source(s.skin_source, uname, tval, tsig, srgba);
                     if skin_ok {
                         if tval.len <= 1024 {
                             for i in tval.len { pmgr.players[pidx].skin_tex_val.push(tval[i]); }
@@ -259,6 +272,7 @@ fn handle_pre_play(
                 var join_msg: u8[>..] = [];
                 format(join_msg, c.username, " joined the game");
                 broadcast_system_chat_colored(s, join_msg, "yellow");
+                let _ = plugin::emit_actor(plugin::EventKind.PlayerJoin, c.username);
             } else if pid == java_packets::SB_CFG_KEEP_ALIVE {
                 let ka_id, _, ok = codec::read_i64(payload, 0);
                 if ok {

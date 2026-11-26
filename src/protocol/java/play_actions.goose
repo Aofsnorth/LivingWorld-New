@@ -20,6 +20,8 @@ import gameplay.crafting;
 import gameplay.container;
 import gameplay.enchant;
 import gameplay.experience;
+import gameplay.anticheat;
+import plugin.plugin;
 import world.world;
 import world.crack;
 import world.weather;
@@ -532,6 +534,7 @@ fn handle_play_actions(
     } else if pid == java_packets::SB_PLAY_CHAT_MSG {
         let msg, _, ok = codec::read_string(payload, 0, 256);
         if ok && msg.len > 0 {
+            if !plugin::emit_message(plugin::EventKind.Chat, c.username, msg) { return; }
             var line: u8[>..] = [];
             format(line, "<", c.username, "> ", msg);
             logging::info("chat", line);
@@ -546,6 +549,7 @@ fn handle_play_actions(
     } else if pid == java_packets::SB_PLAY_CHAT_CMD || pid == java_packets::SB_PLAY_CHAT_CMD_SIGNED {
         let cmd_str, _, ok = codec::read_string(payload, 0, 256);
         if ok && cmd_str.len > 0 {
+            if !plugin::emit_message(plugin::EventKind.PlayerCommand, c.username, cmd_str) { return; }
             var cl: u8[>..] = [];
             format(cl, c.username, " issued command: /", cmd_str);
             logging::info("java", cl);
@@ -614,7 +618,16 @@ fn handle_play_actions(
             let kb = combat::knockback_vector(pmgr.players[c.player_idx].yaw, pmgr.players[c.player_idx].sprinting, 0);
 
             let midx = mob::find_by_entity_id(mobs, target_id);
+            let p_atk = pmgr.players[c.player_idx];
+            let atk_exempt = p_atk.gamemode == 1 || p_atk.ac_profile.exempt;
             if midx >= 0 {
+                let m = mobs.mobs[midx];
+                if !anticheat::check_player_attack(p_atk.username, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, m.x, m.y, m.z, atk_exempt) {
+                    return;
+                }
+                if !plugin::emit_attack(p_atk.username, "mob", final_dmg as f32) {
+                    return;
+                }
                 let _, dealt, killed = mob::damage_mob_with_kb(mobs, midx, final_dmg as f32, kb.x, kb.z);
                 if dealt {
                     var hurt: u8[>..] = [];
@@ -638,6 +651,13 @@ fn handle_play_actions(
                 // PvP against another online player (Java or Bedrock) with vanilla knockback
                 for ti in pmgr.players.len {
                     if ti != c.player_idx && pmgr.players[ti].online && pmgr.players[ti].entity_id == target_id {
+                        let vt = pmgr.players[ti];
+                        if !anticheat::check_player_attack(p_atk.username, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, vt.x, vt.y, vt.z, atk_exempt) {
+                            break;
+                        }
+                        if !plugin::emit_attack(p_atk.username, vt.username, final_dmg as f32) {
+                            break;
+                        }
                         let dealt = player::apply_damage(pmgr.players[ti], base_dmg, is_crit, false);
                         if dealt > 0.0 {
                             pmgr.players[ti].pending_kb = true;
