@@ -12,6 +12,7 @@ import core.auth;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.combat;
+import gameplay.experience;
 import gameplay.loot;
 import entity.drops;
 import gameplay.permission;
@@ -22,6 +23,7 @@ import gameplay.anticheat;
 import plugin.plugin;
 import world.world;
 import world.crack;
+import world.hunger;
 import world.weather;
 import world.redstone;
 import entity.player;
@@ -264,9 +266,32 @@ fn handle_play_world(
                         }
                     }
                     if pmgr.players[c.player_idx].gamemode != 1 {
-                        let ld = loot::eval_block_loot(cur_blk, false, 0, w.rng_state);
-                        if !item::is_empty(ld.stack) {
-                            let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ld.stack);
+                        hunger::exhaust_break_block(pmgr.players[c.player_idx].hunger_state);
+                        let held = pmgr.players[c.player_idx].inventory[pmgr.players[c.player_idx].selected_slot];
+                        var tk = blocks::ToolKind.None;
+                        var tier: u8 = 0;
+                        var with_shears = false;
+                        if !item::is_empty(held) {
+                            let ip = item::props(held.item_id);
+                            tk = ip.tool_kind;
+                            tier = ip.tool_tier;
+                            with_shears = match tk { Shears => true, _ => false };
+                        }
+                        if blocks::can_harvest(cur_blk, tk, tier) {
+                            var out_drops: item::ItemStack[>..] = [];
+                            let xp = loot::eval_block_loot_with_tool(cur_blk, with_shears, false, 0, w.rng_state, out_drops);
+                            for ds in out_drops {
+                                if !item::is_empty(ds) {
+                                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ds);
+                                }
+                            }
+                            if xp > 0 {
+                                pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, xp);
+                                let xs = pmgr.players[c.player_idx].xp_state;
+                                var xpkt: u8[>..] = [];
+                                java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
+                                send_conn(c, xpkt);
+                            }
                         }
                     }
                 }

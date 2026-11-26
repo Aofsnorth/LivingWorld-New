@@ -202,11 +202,14 @@ fn break_block_bedrock(
         }
         if blocks::can_harvest(cur_blk, tk, tier) {
             var out_drops: item::ItemStack[>..] = [];
-            let _ = loot::eval_block_loot_with_tool(cur_blk, with_shears, false, 0, w.rng_state, out_drops);
+            let xp = loot::eval_block_loot_with_tool(cur_blk, with_shears, false, 0, w.rng_state, out_drops);
             for ds in out_drops {
                 if !item::is_empty(ds) {
                     let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ds);
                 }
+            }
+            if xp > 0 {
+                pmgr.players[pidx].xp_state = experience::add_points(pmgr.players[pidx].xp_state, xp);
             }
         }
     }
