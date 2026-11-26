@@ -4,6 +4,7 @@
 namespace drops;
 
 import std;
+import os;
 import math;
 import gameplay.item;
 
@@ -39,6 +40,8 @@ struct DropEntity {
     alive:            bool = true,
     spawned_net:      bool = false,
     despawn_notified: bool = false,
+    last_sync_ground: bool = false,
+    settled_synced:   bool = false,
 }
 
 struct XPOrb {
@@ -118,14 +121,24 @@ fn compact_dead(s: Store&) {
     }
 }
 
+fn splitmix64(x: u64) -> u64 {
+    var z = x + 0x9E3779B97F4A7C15;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
+    return z ^ (z >> 31);
+}
+
 fn scatter_vel(id: i64) -> f64, f64 {
-    let m1 = id % 200;
-    let m2 = id % 173;
-    let p1 = if m1 < 0 { m1 + 200 } else { m1 };
-    let p2 = if m2 < 0 { m2 + 173 } else { m2 };
-    let rx = ((p1 as f64) - 100.0) / 666.0; // +/- 0.15 blocks/tick
-    let rz = ((p2 as f64) - 86.0) / 666.0;
-    return rx, rz;
+    // Mix monotonic clock and entity ID through SplitMix64 so consecutive broken blocks
+    // scatter uniformly in all 360 degrees (vanilla ItemEntity +/- 0.1 blocks/tick).
+    let seed = (time_ns() as! u64) ^ ((id as! u64) * 0x9E3779B97F4A7C15);
+    let h1 = splitmix64(seed);
+    let h2 = splitmix64(h1);
+    let u_angle = ((h1 & 0xFFFFFF) as f64) / 16777216.0;
+    let u_speed = ((h2 & 0xFFFFFF) as f64) / 16777216.0;
+    let angle = u_angle * 6.283185307179586; // [0, 2*pi)
+    let speed = 0.04 + u_speed * 0.08;       // [0.04, 0.12] blocks/tick
+    return cos(angle) * speed, sin(angle) * speed;
 }
 
 // Spawn a broken-block or loot drop with vanilla upward scatter pop and nearby stack merging.
