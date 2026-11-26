@@ -243,6 +243,12 @@ fn tick_once(
         w.block_changes.clear();
     }
     crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
+    for &p in players.players {
+        if p.pending_death_msg.len > 0 {
+            crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, p.pending_death_msg);
+            p.pending_death_msg.clear();
+        }
+    }
 
     if rt.cfg.world.spawn_mobs && (rt.ticks_executed % 5) == 0 {
         let bedrock_spawn = config::eq_ignore_case(rt.cfg.world.spawn_mode, "bedrock");
