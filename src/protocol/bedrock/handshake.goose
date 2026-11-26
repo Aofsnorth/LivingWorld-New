@@ -99,27 +99,8 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
             pmgr.players[pidx].skin_height = 64;
         }
     }
-    // Best-effort skin lookup (Mojang / Ely.by per skinSource config) so Java players see a matching skin.
-    if s.port != 39132 && s.port != 39332 {
-        var tval:        u8[>..] = [];
-        var tsig:        u8[>..] = [];
-        var unused_rgba: u8[>..] = [];
-        let sw, sh, slim, ok_m = auth::fetch_skin_by_source(s.skin_source, uname, tval, tsig, unused_rgba);
-        if ok_m {
-            if tval.len <= 1024 {
-                for i in tval.len { pmgr.players[pidx].skin_tex_val.push(tval[i]); }
-            }
-            if tsig.len <= 1024 {
-                for i in tsig.len { pmgr.players[pidx].skin_tex_sig.push(tsig[i]); }
-            }
-            if pmgr.players[pidx].skin_rgba.len == 0 && unused_rgba.len > 0 && unused_rgba.len <= 16384 {
-                for i in unused_rgba.len { pmgr.players[pidx].skin_rgba.push(unused_rgba[i]); }
-                pmgr.players[pidx].skin_width = sw;
-                pmgr.players[pidx].skin_height = sh;
-                pmgr.players[pidx].skin_slim = slim;
-            }
-        }
-    }
+    // Bedrock clients already supply their own RGBA skin in the Login JWT; never block
+    // the RakNet UDP loop with synchronous Mojang/Ely.by HTTP requests during login.
     s.peers[peer_idx].player_idx = pidx;
     s.peers[peer_idx].entity_id = pmgr.players[pidx].entity_id;
     s.peers[peer_idx].logged_in = true;

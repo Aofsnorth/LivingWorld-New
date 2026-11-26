@@ -75,7 +75,7 @@ fn encode_resource_pack_stack(out: u8[>..]&) {
     codec::write_string(body, "85d5603d-2824-4b21-8044-34f441f4fce1");
     codec::write_string(body, "1.21.0");
     codec::write_string(body, "");
-    codec::write_string(body, "26.52"); // BaseGameVersion
+    codec::write_string(body, "1.26.50"); // BaseGameVersion (3-part wire SemVersion for Protocol 2193 / 26.52)
     binary::write_u32le(body, 1); // Experiments count = 1 ("cameras": true)
     codec::write_string(body, "cameras");
     body.push(1);
@@ -198,7 +198,7 @@ fn encode_start_game(
     body.push(0);                                 // PersonaDisabled
     body.push(0);                                 // CustomSkinsDisabled
     body.push(0);                                 // EmoteChatMuted
-    codec::write_string(body, "26.52");         // BaseGameVersion
+    codec::write_string(body, "1.26.50");         // BaseGameVersion (3-part wire SemVersion for Protocol 2193 / 26.52)
     binary::write_i32le(body, 0);                 // LimitedWorldWidth
     binary::write_i32le(body, 0);                 // LimitedWorldDepth
     body.push(0);                                 // NewNether
@@ -221,7 +221,7 @@ fn encode_start_game(
     blockconv::append_custom_blocks(body);        // Baked 98 data-driven blocks (Protocol 2193)
     codec::write_string(body, "00000000-0000-0000-0000-000000000000"); // MultiPlayerCorrelationID
     body.push(1);                                 // ServerAuthoritativeInventory = true
-    codec::write_string(body, "26.52");         // GameVersion
+    codec::write_string(body, "1.26.50");         // GameVersion (3-part wire SemVersion for Protocol 2193 / 26.52)
     // PropertyData: empty NetworkLittleEndian NBT compound
     body.push(10);
     body.push(0);

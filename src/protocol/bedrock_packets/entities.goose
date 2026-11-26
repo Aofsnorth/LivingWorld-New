@@ -604,7 +604,7 @@ fn encode_player_list_add_skin(
     binary::write_u32le(body, 0); // CapeImageHeight
     codec::write_u32(body, 0);    // CapeData len
     codec::write_string(body, "{}");     // SkinGeometry (built-in geometry.humanoid.custom/customSlim)
-    codec::write_string(body, "26.52"); // GeometryDataEngineVersion
+    codec::write_string(body, "1.26.50"); // GeometryDataEngineVersion (wire SemVersion for Protocol 2193 / 26.52)
     codec::write_u32(body, 0);           // AnimationData len
     codec::write_string(body, "");       // CapeID
     codec::write_string(body, skin_id);  // FullID
