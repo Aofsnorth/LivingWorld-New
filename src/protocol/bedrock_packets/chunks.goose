@@ -187,7 +187,7 @@ fn encode_bedrock_biomes_24(payload: u8[>..]&, c: chunk::Chunk&) {
     }
 }
 
-// Modern Bedrock 1.18.10+ / 1.26.50 LevelChunk (0x3A) in SubChunk-request mode:
+// Bedrock 26.52 (Protocol 2193) LevelChunk (0x3A) in SubChunk-request mode:
 // SubChunkCount=0, SubChunkLimit=Some(highest), payload = 24 biome storages + 0x00 border count.
 fn encode_level_chunk_subchunk_mode(out: u8[>..]&, c: chunk::Chunk&) {
     var highest: i32 = 1;

@@ -1,5 +1,5 @@
-// Java Edition 26.1-26.3 (Protocols 775-777) wire packet encoders & decoders.
-// Exact Protocol 777 packet IDs, 26.1+ Avatar entity metadata layout, Configuration,
+// Java Edition 26.3 (Protocol 777) wire packet encoders & decoders.
+// Exact Protocol 777 packet IDs, Java 26.3 Avatar entity metadata layout, Configuration,
 // Play, Chunk Data + Light, Block Prediction Ack, Entity Sync, and Chat/Command codecs.
 namespace java_packets;
 

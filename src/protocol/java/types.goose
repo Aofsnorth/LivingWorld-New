@@ -1,4 +1,4 @@
-// Native Minecraft: Java Edition TCP Server (Protocols 775-777).
+// Native Minecraft: Java Edition TCP Server (Java 26.3 / Protocol 777).
 // Full Login -> Configuration (32 vanilla 26.3 registries + tags) -> Play loop:
 // chunk streaming, KeepAlive, movement, block break/place + prediction ack, chat, commands, entity sync.
 namespace java_proto;

@@ -1,4 +1,4 @@
-// Native Minecraft: Bedrock Edition UDP / RakNet Server (Protocols 1001 & 2193).
+// Native Minecraft: Bedrock Edition UDP / RakNet Server (Bedrock 26.52 / Protocol 2193).
 // Handles RakNet Unconnected Ping/Pong MOTD, OpenConnection 1/2, FrameSet ACK,
 // ConnectedPing/Pong, ConnectionRequest/Accepted, NewIncomingConnection, and full
 // GamePacket (0xFE) Login -> ResourcePacks -> StartGame -> LevelChunk -> Play loop.

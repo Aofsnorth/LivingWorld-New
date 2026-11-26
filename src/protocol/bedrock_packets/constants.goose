@@ -1,4 +1,4 @@
-// Bedrock Edition (Protocols 1001 & 2193) RakNet Reliability Layer & GamePacket Codecs.
+// Bedrock Edition 26.52 (Protocol 2193) RakNet Reliability Layer & GamePacket Codecs.
 // Covers RakNet Connected Ping/Pong, ConnectionRequest/Accepted, FrameSet (0x80..0x8F),
 // ACK/NACK (0xC0/0xA0), GamePacket batching (0xFE), RequestNetworkSettings, NetworkSettings,
 // Login, ResourcePacksInfo/Stack, StartGame, LevelChunk/SubChunk v8, UpdateBlock, Text,
@@ -30,7 +30,7 @@ const REL_UNRELIABLE:       u8 = 0;
 const REL_RELIABLE:         u8 = 2;
 const REL_RELIABLE_ORDERED: u8 = 3;
 
-// Bedrock Game Packet IDs (Protocol 2193 / 1.26.50)
+// Bedrock Game Packet IDs (Bedrock 26.52 / Protocol 2193)
 const PK_LOGIN:                      i32 = 0x01;
 const PK_PLAY_STATUS:                i32 = 0x02;
 const PK_SERVER_TO_CLIENT_HANDSHAKE: i32 = 0x03;

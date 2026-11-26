@@ -223,10 +223,8 @@ fn handle_pre_play(
                     c.compression_threshold = 256;
                 }
 
-                // Login Success / login_finished (0x02):
-                // UUID (16) + Username + Properties (optional signed textures) +
-                //   protocol >= 777 (26.3): 16-byte sessionId UUID
-                //   protocol <= 776 (26.1-26.2): 1-byte strictErrorHandling bool (false)
+                // Login Success / login_finished (0x02, Java 26.3 / Protocol 777):
+                // UUID (16) + Username + Properties (optional signed textures) + 16-byte sessionId UUID
                 var body: u8[>..] = [];
                 for i in 16 { body.push(pmgr.players[pidx].uuid[i]); }
                 codec::write_string(body, uname);
@@ -243,11 +241,7 @@ fn handle_pre_play(
                 } else {
                     codec::write_i32(body, 0);
                 }
-                if c.protocol_version >= 777 {
-                    for i in 16 { body.push(pmgr.players[pidx].uuid[i] ^ 0xA5); }
-                } else {
-                    body.push(0);
-                }
+                for i in 16 { body.push(pmgr.players[pidx].uuid[i] ^ 0xA5); }
                 var pkt: u8[>..] = [];
                 codec::frame_java_packet(pkt, 0x02, body);
                 send_conn(c, pkt);

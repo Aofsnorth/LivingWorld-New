@@ -23,7 +23,7 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     s.peers[peer_idx].last_cz = scz;
     let eye_y: f32 = (p.y + 1.62) as f32;
 
-    // Exact gophertunnel v1.62.0 (1.26.50 / Protocol 2193) startGame sequence
+    // Exact gophertunnel v1.62.0 (Bedrock 26.52 / Protocol 2193) startGame sequence
     var jig: u8[>..] = [];
     bedrock_packets::encode_jigsaw_structure_data(jig);
     send_reliable(s, peer_idx, jig);

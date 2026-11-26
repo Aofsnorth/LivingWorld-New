@@ -1,4 +1,4 @@
-// Bedrock Edition Login JWT & Legacy Chain Parsing (Protocol 1001/2193).
+// Bedrock Edition 26.52 Login JWT & Legacy Chain Parsing (Protocol 2193).
 namespace auth;
 
 import std;
@@ -243,7 +243,7 @@ fn parse_bedrock_client_data_jwt(raw_token: const u8[:], out_cd: BedrockClientDa
     return true;
 }
 
-// Parse full Bedrock 1.26.50 / Protocol 2193 Login ConnectionRequest bytes:
+// Parse full Bedrock 26.52 / Protocol 2193 Login ConnectionRequest bytes:
 //   LE32(chain_json_len) + chain_json + LE32(raw_token_len) + raw_token (ClientData JWT).
 // Supports both modern OIDC `Token` (xname/xid/cpk/leguuid) and legacy `Certificate`/`chain` extraData.
 fn parse_bedrock_login_payload(

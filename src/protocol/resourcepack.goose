@@ -44,7 +44,7 @@ fn build_java_pack_mcmeta(description: const u8[:], pack_format: i32, out: u8[>.
     format(out, "{\n  \"pack\": {\n    \"pack_format\": ", pf, ",\n    \"description\": \"", description, "\"\n  }\n}\n");
 }
 
-// Generates a valid Bedrock Edition 1.26.50 `manifest.json` string (format_version 2).
+// Generates a valid Bedrock Edition 26.52 `manifest.json` string (format_version 2).
 fn build_bedrock_manifest_json(
     name:        const u8[:],
     description: const u8[:],

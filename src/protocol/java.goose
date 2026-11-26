@@ -1,4 +1,4 @@
-// Native Minecraft: Java Edition TCP Server (Protocols 775-777) Facade.
+// Native Minecraft: Java Edition TCP Server (Java 26.3 / Protocol 777) Facade.
 namespace java_proto;
 
 import protocol.java.types;

@@ -41,7 +41,7 @@ fn encode_network_settings(out: u8[>..]&, threshold: u16, algorithm: u16) {
     wrap_game_batch_raw(out, PK_NETWORK_SETTINGS, body);
 }
 
-// Exact gophertunnel v1.62.0 (Protocol 2193 / 1.26.50) ResourcePacksInfo wire format.
+// Exact gophertunnel v1.62.0 (Protocol 2193 / 26.52) ResourcePacksInfo wire format.
 fn encode_resource_packs_info(out: u8[>..]&) {
     var body: u8[>..] = [];
     body.push(0); // TexturePackRequired
@@ -54,7 +54,7 @@ fn encode_resource_packs_info(out: u8[>..]&) {
     wrap_game_batch(out, PK_RESOURCE_PACKS_INFO, body);
 }
 
-// Exact gophertunnel v1.62.0 (Protocol 2193 / 1.26.50) ResourcePackStack wire format.
+// Exact gophertunnel v1.62.0 (Protocol 2193 / 26.52) ResourcePackStack wire format.
 fn encode_resource_pack_stack(out: u8[>..]&) {
     var body: u8[>..] = [];
     body.push(0); // TexturePackRequired
@@ -75,7 +75,7 @@ fn encode_resource_pack_stack(out: u8[>..]&) {
     codec::write_string(body, "85d5603d-2824-4b21-8044-34f441f4fce1");
     codec::write_string(body, "1.21.0");
     codec::write_string(body, "");
-    codec::write_string(body, "1.26.50"); // BaseGameVersion
+    codec::write_string(body, "26.52"); // BaseGameVersion
     binary::write_u32le(body, 1); // Experiments count = 1 ("cameras": true)
     codec::write_string(body, "cameras");
     body.push(1);
@@ -100,7 +100,7 @@ fn encode_jigsaw_structure_data(out: u8[>..]&) {
     wrap_game_batch(out, PK_JIGSAW_STRUCTURE_DATA, body);
 }
 
-// Empty VoxelShapes (ID 337) required before StartGame in 1.26.50.
+// Empty VoxelShapes (ID 337) required before StartGame in 26.52.
 fn encode_voxel_shapes(out: u8[>..]&) {
     var body: u8[>..] = [];
     codec::write_u32(body, 0); // Shapes
@@ -109,7 +109,7 @@ fn encode_voxel_shapes(out: u8[>..]&) {
     wrap_game_batch(out, PK_VOXEL_SHAPES, body);
 }
 
-// Baked 1.26.50 ItemRegistry (ID 162, 2,076 vanilla items) required right after StartGame.
+// Baked 26.52 ItemRegistry (ID 162, 2,076 vanilla items) required right after StartGame.
 fn encode_item_registry(out: u8[>..]&) {
     var body: u8[>..] = [];
     blockconv::append_item_registry(body);
@@ -132,7 +132,7 @@ fn encode_network_chunk_publisher_update(out: u8[>..]&, x: i32, y: i32, z: i32, 
     wrap_game_batch(out, PK_NET_CHUNK_PUBLISHER_UPDATE, body);
 }
 
-// Exact gophertunnel v1.62.0 (Protocol 2193 / 1.26.50) StartGame packet wire layout.
+// Exact gophertunnel v1.62.0 (Protocol 2193 / 26.52) StartGame packet wire layout.
 fn encode_start_game(
     out:        u8[>..]&,
     entity_id:  i64,
@@ -198,7 +198,7 @@ fn encode_start_game(
     body.push(0);                                 // PersonaDisabled
     body.push(0);                                 // CustomSkinsDisabled
     body.push(0);                                 // EmoteChatMuted
-    codec::write_string(body, "1.26.50");         // BaseGameVersion
+    codec::write_string(body, "26.52");         // BaseGameVersion
     binary::write_i32le(body, 0);                 // LimitedWorldWidth
     binary::write_i32le(body, 0);                 // LimitedWorldDepth
     body.push(0);                                 // NewNether
@@ -221,7 +221,7 @@ fn encode_start_game(
     blockconv::append_custom_blocks(body);        // Baked 98 data-driven blocks (Protocol 2193)
     codec::write_string(body, "00000000-0000-0000-0000-000000000000"); // MultiPlayerCorrelationID
     body.push(1);                                 // ServerAuthoritativeInventory = true
-    codec::write_string(body, "1.26.50");         // GameVersion
+    codec::write_string(body, "26.52");         // GameVersion
     // PropertyData: empty NetworkLittleEndian NBT compound
     body.push(10);
     body.push(0);

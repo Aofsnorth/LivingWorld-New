@@ -1,11 +1,11 @@
-// Bidirectional Canonical (Java 26.3) <-> Bedrock 1.26.50/26.52 (Protocol 2193)
+// Bidirectional Canonical (Java 26.3) <-> Bedrock 26.52 (Protocol 2193)
 // block/biome/item converter and baked Protocol 2193 wire assets (Dragonfly v0.11.5).
 namespace blockconv;
 
 import std;
 import gameplay.blocks;
 
-// Exact Bedrock 1.26.50 / 26.52 (Protocol 2193, FNV-sorted) runtime IDs for core palette blocks.
+// Exact Bedrock 26.52 (Protocol 2193, FNV-sorted) runtime IDs for core palette blocks.
 const BR_AIR:            u32 = 17025;
 const BR_STONE:          u32 = 3317;
 const BR_GRASS_BLOCK:    u32 = 14944;

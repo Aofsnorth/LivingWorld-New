@@ -20,6 +20,16 @@ import protocol.bedrock.session;
 
 fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:]) {
     let cli_proto, ok_p = binary::read_i32be(body, 0);
+    if ok_p {
+        let _, ver_ok = version::resolve(version::Edition.Bedrock, cli_proto);
+        if !ver_ok {
+            var disc: u8[>..] = [];
+            bedrock_packets::encode_disconnect(disc, "Unsupported Bedrock protocol version (requires 26.52 / protocol 2193)");
+            send_reliable(s, peer_idx, disc);
+            s.peers[peer_idx].active = false;
+            return;
+        }
+    }
     var log_buf: u8[>..] = [];
     if ok_p {
         format(log_buf, "RequestNetworkSettings (proto=", cli_proto, ") -> sending NetworkSettings (Flate, threshold=256)");

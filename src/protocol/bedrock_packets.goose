@@ -1,4 +1,4 @@
-// Bedrock Edition Protocol 1001/2193 (1.26.50 / 26.52) & RakNet v11 Packet Codecs Facade.
+// Bedrock Edition 26.52 (Protocol 2193) & RakNet v11 Packet Codecs Facade.
 namespace bedrock_packets;
 
 import protocol.bedrock_packets.constants;

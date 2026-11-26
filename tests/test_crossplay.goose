@@ -1,5 +1,5 @@
 // Protocol & Cross-Play tests: VarInt/ZigZag/Pos, NBT, blockconv, skinbridge,
-// Java 775-777 SLP/Login/Config/Play/Chunk/Metadata, and Bedrock RakNet/SubChunk/Respawn/AuthInput.
+// Java 26.3 (777) SLP/Login/Config/Play/Chunk/Metadata, and Bedrock 26.52 (2193) RakNet/SubChunk/Respawn/AuthInput.
 namespace test_crossplay;
 
 import std;

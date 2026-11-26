@@ -60,21 +60,9 @@ fn default_current_version() -> LWVersion {
         java_protocol:    777,
         java_builds:      "26.3",
         bedrock_protocol: 2193,
-        bedrock_builds:   "1.26.50,26.52",
+        bedrock_builds:   "26.52",
         capabilities:     CAP_CUSTOM_PLAYER_MODELS | CAP_NETHER_UPDATE_NOTES,
         changelog_url:    "https://github.com/Aofsnorth/LivingWorld-New/releases/tag/v26-B",
-    };
-}
-
-fn default_legacy_version() -> LWVersion {
-    return LWVersion {
-        label:            "26 (A)",
-        java_protocol:    775,
-        java_builds:      "26.1,26.2",
-        bedrock_protocol: 1001,
-        bedrock_builds:   "26.32",
-        capabilities:     CAP_CUSTOM_PLAYER_MODELS,
-        changelog_url:    "https://github.com/Aofsnorth/LivingWorld-New/releases/tag/v26-A",
     };
 }
 
@@ -83,7 +71,6 @@ fn ensure_registry() {
     g_reg_inited = true;
     g_registry.clear();
     g_registry.push(default_current_version());
-    g_registry.push(default_legacy_version());
 }
 
 fn reset_versions() {
@@ -108,14 +95,6 @@ fn current() -> LWVersion {
     return default_current_version();
 }
 
-fn supported() -> LWVersion[2] {
-    ensure_registry();
-    return [
-        if g_registry.len > 0 { g_registry[0] } else { default_current_version() },
-        if g_registry.len > 1 { g_registry[1] } else { default_legacy_version() },
-    ];
-}
-
 fn supported_count() -> i64 {
     ensure_registry();
     return g_registry.len;
@@ -134,13 +113,13 @@ fn supported_list(out: LWVersion[>..]&) {
     }
 }
 
-// Exact protocol negotiation against all registered versions.
+// Exact protocol negotiation against registered versions (Java 26.3 / 777 & Bedrock 26.52 / 2193).
 fn resolve(e: Edition, proto: i32) -> LWVersion, bool {
     ensure_registry();
     for v in g_registry {
         match e {
             Java => {
-                if v.java_protocol == proto || (v.java_protocol == 775 && proto == 776) {
+                if v.java_protocol == proto {
                     return v, true;
                 }
             },
@@ -155,20 +134,12 @@ fn resolve(e: Edition, proto: i32) -> LWVersion, bool {
 }
 
 fn java_protocol_for(release_id: const u8[:]) -> i32, bool {
-    if release_id == "1.21.9" { return 773, true; }
-    if release_id == "1.21.11" { return 774, true; }
-    if release_id == "26.1" { return 775, true; }
-    if release_id == "26.2" { return 776, true; }
     if release_id == "26.3" { return 777, true; }
     return 0, false;
 }
 
-// Return all known Java Edition release IDs in sorted order (matches Go KnownJavaReleases).
+// Return supported Java Edition release IDs in sorted order.
 fn known_java_releases(out: u8[..16][>..]&) {
-    out.push("1.21.11");
-    out.push("1.21.9");
-    out.push("26.1");
-    out.push("26.2");
     out.push("26.3");
 }
 
