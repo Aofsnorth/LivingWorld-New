@@ -174,8 +174,23 @@ fn apply_console_command_result(
             BroadcastChat => {
                 crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, res.extra_text);
             },
+            PrivateMessage => {
+                crossplay::send_private_message(java_srv, rt.bedrock_srv, players, res.target_name, res.extra_text);
+            },
             KickPlayer => {
                 let _ = crossplay::kick_player(java_srv, rt.bedrock_srv, players, res.target_name, res.extra_text);
+            },
+            SetGamemode => {
+                crossplay::sync_player_gamemode(java_srv, rt.bedrock_srv, players, res.target_name);
+            },
+            Teleport => {
+                crossplay::sync_player_teleport(java_srv, rt.bedrock_srv, players, res.target_name);
+            },
+            GiveItem => {
+                crossplay::sync_player_inventory_by_name(java_srv, rt.bedrock_srv, players, res.target_name);
+            },
+            XpChange => {
+                crossplay::sync_player_xp(java_srv, players, res.target_name);
             },
             SetTime => {
                 crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
@@ -185,6 +200,14 @@ fn apply_console_command_result(
             },
             SetBlock => {
                 crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
+            },
+            FillRegion => {
+                for bc in w.block_changes {
+                    if bc.dim == world::DIM_OVERWORLD {
+                        crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, bc.x, bc.y, bc.z, bc.new_state);
+                    }
+                }
+                w.block_changes.clear();
             },
             SummonMob => {
                 let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
