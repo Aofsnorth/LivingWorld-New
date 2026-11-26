@@ -223,9 +223,16 @@ fn handle_play_world(
                     if s.pending_effects.len < 32 {
                         s.pending_effects.push(JavaEffectRelay { kind: 2, entity_id: c.entity_id, x: bx, y: by, z: bz, data: cur_blk });
                     }
-                    let popped = crack::cascade_support_break(w, bx, by, bz);
-                    for pi in popped {
-                        broadcast_block_update(s, bx, by + 1 + pi, bz, blocks::AIR);
+                    var popped_list: crack::PoppedBlock[>..] = [];
+                    let _ = crack::cascade_support_break_collect(w, bx, by, bz, popped_list);
+                    for pb in popped_list {
+                        broadcast_block_update(s, pb.x, pb.y, pb.z, blocks::AIR);
+                        if pb.drop_loot {
+                            let pld = loot::eval_block_loot(pb.old_state, false, 0, w.rng_state);
+                            if !item::is_empty(pld.stack) {
+                                let _ = drops::spawn(drop_store, pb.x + 0.5, pb.y + 0.5, pb.z + 0.5, pld.stack);
+                            }
+                        }
                     }
                     if redstone::is_redstone_block(cur_blk) {
                         trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);

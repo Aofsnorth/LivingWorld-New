@@ -194,12 +194,38 @@ fn test_randomticks_redstone_and_support() {
         assert(world::get_block(w, 8, 4, 8) != lever_off);
     }
 
-    // Support cascade: breaking stone under torch pops torch
+    // Support cascade: breaking stone under torch pops torch with exact coords
     world::set_block(w, 10, 4, 10, blocks::STONE);
     world::set_block(w, 10, 5, 10, blocks::TORCH);
     world::set_block(w, 10, 4, 10, blocks::AIR);
-    let popped = crack::cascade_support_break(w, 10, 4, 10);
-    assert(popped == 1 && world::get_block(w, 10, 5, 10) == blocks::AIR);
+    var popped_list: crack::PoppedBlock[>..] = [];
+    let popped = crack::cascade_support_break_collect(w, 10, 4, 10, popped_list);
+    assert(popped == 1 && popped_list.len == 1 && popped_list[0].x == 10 && popped_list[0].y == 5 && popped_list[0].z == 10 && popped_list[0].old_state == blocks::TORCH);
+    assert(world::get_block(w, 10, 5, 10) == blocks::AIR);
+
+    // Support cascade: wall-mounted ladder pops at exact side coordinate (not y+1!)
+    let ladder_id = blocks::id_by_name("minecraft:ladder");
+    if ladder_id != blocks::AIR {
+        world::set_block(w, 12, 4, 12, blocks::STONE);
+        world::set_block(w, 12, 5, 12, blocks::STONE); // solid block above must remain intact!
+        world::set_block(w, 13, 4, 12, ladder_id);
+        world::set_block(w, 12, 4, 12, blocks::AIR);
+        var side_popped: crack::PoppedBlock[>..] = [];
+        let sp = crack::cascade_support_break_collect(w, 12, 4, 12, side_popped);
+        assert(sp == 1 && side_popped.len == 1 && side_popped[0].x == 13 && side_popped[0].y == 4 && side_popped[0].z == 12);
+        assert(world::get_block(w, 12, 5, 12) == blocks::STONE);
+        assert(world::get_block(w, 13, 4, 12) == blocks::AIR);
+    }
+
+    // Support cascade: 3-tall sugar cane column cascades all 3 blocks
+    world::set_block(w, 14, 4, 14, blocks::SAND);
+    world::set_block(w, 14, 5, 14, blocks::SUGAR_CANE);
+    world::set_block(w, 14, 6, 14, blocks::SUGAR_CANE);
+    world::set_block(w, 14, 7, 14, blocks::SUGAR_CANE);
+    world::set_block(w, 14, 4, 14, blocks::AIR);
+    var cane_popped: crack::PoppedBlock[>..] = [];
+    let cp = crack::cascade_support_break_collect(w, 14, 4, 14, cane_popped);
+    assert(cp == 3 && cane_popped.len == 3 && world::get_block(w, 14, 7, 14) == blocks::AIR);
 
     // CrackManager: continue_or_switch & advance_stage
     var tr = crack::Tracker {};

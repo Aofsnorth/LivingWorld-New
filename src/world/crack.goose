@@ -135,17 +135,38 @@ fn requires_solid_below(id: u16) -> bool {
     if id == blocks::AIR || blocks::is_air_like(id) { return false; }
     if id == blocks::TORCH || id == blocks::REDSTONE_TORCH || id == blocks::REDSTONE_WIRE ||
        id == blocks::SHORT_GRASS || id == blocks::WHEAT || id == blocks::SUGAR_CANE ||
-       id == blocks::CACTUS || id == blocks::SNOW {
+       id == blocks::CACTUS || id == blocks::SNOW || id == blocks::SEAGRASS {
         return true;
     }
     var name: u8[>..] = [];
     blocks::append_name(id, name);
     if has_substring(name, "_carpet") || has_substring(name, "pressure_plate") ||
        has_substring(name, "rail") || has_substring(name, "_sapling") ||
-       has_substring(name, "repeater") || has_substring(name, "comparator") ||
-       has_substring(name, "_door") || has_substring(name, "flower") ||
-       has_substring(name, "poppy") || has_substring(name, "dandelion") ||
-       has_substring(name, "fern") || has_substring(name, "mushroom") {
+       has_substring(name, "_propagule") || has_substring(name, "repeater") ||
+       has_substring(name, "comparator") || has_substring(name, "_door") ||
+       has_substring(name, "flower") || has_substring(name, "poppy") ||
+       has_substring(name, "dandelion") || has_substring(name, "tulip") ||
+       has_substring(name, "orchid") || has_substring(name, "allium") ||
+       has_substring(name, "azure_bluet") || has_substring(name, "oxeye_daisy") ||
+       has_substring(name, "lily_of_the_valley") || has_substring(name, "wither_rose") ||
+       has_substring(name, "fern") || has_substring(name, "mushroom") ||
+       has_substring(name, "bamboo") || has_substring(name, "kelp") ||
+       has_substring(name, "twisting_vines") || has_substring(name, "tall_grass") ||
+       has_substring(name, "rose_bush") || has_substring(name, "lilac") ||
+       has_substring(name, "peony") || has_substring(name, "dead_bush") ||
+       has_substring(name, "sweet_berry_bush") || has_substring(name, "pink_petals") ||
+       has_substring(name, "leaf_litter") || has_substring(name, "carrots") ||
+       has_substring(name, "potatoes") || has_substring(name, "beetroots") ||
+       has_substring(name, "nether_wart") || has_substring(name, "candle") ||
+       has_substring(name, "cake") || has_substring(name, "sea_pickle") ||
+       has_substring(name, "lily_pad") || has_substring(name, "potted_") ||
+       has_substring(name, "soul_torch") {
+        return true;
+    }
+    if has_substring(name, "_sign") && !has_substring(name, "_wall_sign") && !has_substring(name, "_hanging_sign") {
+        return true;
+    }
+    if has_substring(name, "_banner") && !has_substring(name, "_wall_banner") {
         return true;
     }
     return false;
@@ -156,13 +177,36 @@ fn is_wall_attached(id: u16) -> bool {
     var name: u8[>..] = [];
     blocks::append_name(id, name);
     return has_substring(name, "wall_torch") || has_substring(name, "wall_sign") ||
-           has_substring(name, "ladder") || has_substring(name, "vine");
+           has_substring(name, "wall_banner") || has_substring(name, "wall_fan") ||
+           has_substring(name, "wall_head") || has_substring(name, "wall_skull") ||
+           has_substring(name, "ladder") || has_substring(name, "tripwire_hook") ||
+           name == "minecraft:vine";
+}
+
+fn requires_support_above(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    if has_substring(name, "weeping_vines") || has_substring(name, "cave_vines") ||
+       has_substring(name, "pale_hanging_moss") || has_substring(name, "hanging_roots") ||
+       has_substring(name, "spore_blossom") {
+        return true;
+    }
+    return has_substring(name, "_hanging_sign") && !has_substring(name, "_wall_hanging_sign");
 }
 
 struct SupportPos {
     x: i32,
     y: i32,
     z: i32,
+}
+
+struct PoppedBlock {
+    x:         i32,
+    y:         i32,
+    z:         i32,
+    old_state: u16,
+    drop_loot: bool,
 }
 
 fn has_any_solid_neighbor(w: world::World&, x: i32, y: i32, z: i32) -> bool {
@@ -172,8 +216,20 @@ fn has_any_solid_neighbor(w: world::World&, x: i32, y: i32, z: i32) -> bool {
            blocks::is_solid(world::get_block(w, x, y, z - 1));
 }
 
-// 6-directional BFS support cascade from broken block (x, y, z). Returns count of popped blocks.
-fn cascade_support_break(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
+fn is_cactus_crowded(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    let n1 = world::get_block(w, x + 1, y, z);
+    let n2 = world::get_block(w, x - 1, y, z);
+    let n3 = world::get_block(w, x, y, z + 1);
+    let n4 = world::get_block(w, x, y, z - 1);
+    return blocks::is_solid(n1) || n1 == blocks::CACTUS ||
+           blocks::is_solid(n2) || n2 == blocks::CACTUS ||
+           blocks::is_solid(n3) || n3 == blocks::CACTUS ||
+           blocks::is_solid(n4) || n4 == blocks::CACTUS;
+}
+
+// 6-directional BFS support cascade from changed block (x, y, z).
+// Appends exact coordinates and prior state of every broken block into `out`.
+fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: PoppedBlock[>..]&) -> i32 {
     var queue: SupportPos[>..] = [];
     queue.push(SupportPos { x: x, y: y, z: z });
 
@@ -195,9 +251,19 @@ fn cascade_support_break(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
             if blocks::is_air_like(nb) { continue; }
 
             var unsupported = false;
-            if requires_solid_below(nb) {
+            if nb == blocks::CACTUS {
+                let below = world::get_block(w, nx, ny - 1, nz);
+                if (!blocks::is_solid(below) && below != blocks::CACTUS) || is_cactus_crowded(w, nx, ny, nz) {
+                    unsupported = true;
+                }
+            } else if requires_solid_below(nb) {
                 let below = world::get_block(w, nx, ny - 1, nz);
                 if !blocks::is_solid(below) && below != nb {
+                    unsupported = true;
+                }
+            } else if requires_support_above(nb) {
+                let above = world::get_block(w, nx, ny + 1, nz);
+                if !blocks::is_solid(above) && above != nb {
                     unsupported = true;
                 }
             } else if is_wall_attached(nb) {
@@ -207,10 +273,17 @@ fn cascade_support_break(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
             }
             if unsupported {
                 world::set_block(w, nx, ny, nz, blocks::AIR);
+                out.push(PoppedBlock { x: nx, y: ny, z: nz, old_state: nb, drop_loot: true });
                 popped++;
                 queue.push(SupportPos { x: nx, y: ny, z: nz });
             }
         }
     }
     return popped;
+}
+
+// 6-directional BFS support cascade from broken block (x, y, z). Returns count of popped blocks.
+fn cascade_support_break(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
+    var popped_list: PoppedBlock[>..] = [];
+    return cascade_support_break_collect(w, x, y, z, popped_list);
 }
