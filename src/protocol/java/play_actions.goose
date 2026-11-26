@@ -678,8 +678,12 @@ fn handle_play_actions(
         let held = pmgr.players[c.player_idx].inventory[slot];
         if !item::is_empty(held) {
             let pr = item::props(held.item_id);
-            if pr.food_points > 0 && (pmgr.players[c.player_idx].hunger_state.food < 20 || pmgr.players[c.player_idx].gamemode == 1) {
+            let always = item::always_edible(held.item_id);
+            if pr.food_points > 0 && (pmgr.players[c.player_idx].hunger_state.food < 20 || always || pmgr.players[c.player_idx].gamemode == 1) {
                 hunger::eat(pmgr.players[c.player_idx].hunger_state, pr.food_points, pr.food_saturation);
+                if held.item_id == item::id_by_name("golden_apple") || held.item_id == item::id_by_name("enchanted_golden_apple") {
+                    let _ = player::apply_effect(pmgr.players[c.player_idx], player::EFFECT_REGENERATION, 1, 100);
+                }
                 if pmgr.players[c.player_idx].gamemode != 1 {
                     if pmgr.players[c.player_idx].inventory[slot].count <= 1 {
                         pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();

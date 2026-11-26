@@ -255,8 +255,12 @@ fn try_eat_bedrock_food(
     if item::is_empty(held) { return false; }
     let pr = item::props(held.item_id);
     if pr.food_points <= 0 { return false; }
-    if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].hunger_state.food >= 20 { return false; }
+    let always = item::always_edible(held.item_id);
+    if pmgr.players[pidx].gamemode != 1 && !always && pmgr.players[pidx].hunger_state.food >= 20 { return false; }
     hunger::eat(pmgr.players[pidx].hunger_state, pr.food_points, pr.food_saturation);
+    if held.item_id == item::id_by_name("golden_apple") || held.item_id == item::id_by_name("enchanted_golden_apple") {
+        let _ = player::apply_effect(pmgr.players[pidx], player::EFFECT_REGENERATION, 1, 100);
+    }
     if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
         pmgr.players[pidx].inventory[hslot].count--;
         if pmgr.players[pidx].inventory[hslot].count == 0 {
@@ -338,6 +342,10 @@ fn handle_inventory_transaction(
                     if pmgr.players[pidx].inventory[hslot].count == 0 {
                         pmgr.players[pidx].inventory[hslot] = item::empty_stack();
                     }
+                    var spkt: u8[>..] = [];
+                    let rem = pmgr.players[pidx].inventory[hslot];
+                    bedrock_packets::encode_inventory_slot(spkt, 0, hslot as! u32, rem.item_id, rem.count);
+                    send_reliable(s, peer_idx, spkt);
                 }
             } else {
                 let _ = try_eat_bedrock_food(s, peer_idx, pidx, hslot, w, pmgr);
