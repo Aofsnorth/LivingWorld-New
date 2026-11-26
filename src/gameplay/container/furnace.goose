@@ -50,11 +50,29 @@ fn smelt_ore_result(input_id: u16) -> u16 {
     if input_id == item::ITEM_RAW_IRON || is_named(input_id, "minecraft:iron_ore") || is_named(input_id, "minecraft:deepslate_iron_ore") {
         return item::ITEM_IRON_INGOT;
     }
-    if input_id == item::ITEM_RAW_GOLD || is_named(input_id, "minecraft:gold_ore") || is_named(input_id, "minecraft:deepslate_gold_ore") {
+    if input_id == item::ITEM_RAW_GOLD || is_named(input_id, "minecraft:gold_ore") || is_named(input_id, "minecraft:deepslate_gold_ore") || is_named(input_id, "minecraft:nether_gold_ore") {
         return item::ITEM_GOLD_INGOT;
     }
     if is_named(input_id, "minecraft:raw_copper") || is_named(input_id, "minecraft:copper_ore") || is_named(input_id, "minecraft:deepslate_copper_ore") {
         return item::id_by_name("minecraft:copper_ingot");
+    }
+    if is_named(input_id, "minecraft:diamond_ore") || is_named(input_id, "minecraft:deepslate_diamond_ore") {
+        return item::ITEM_DIAMOND;
+    }
+    if is_named(input_id, "minecraft:emerald_ore") || is_named(input_id, "minecraft:deepslate_emerald_ore") {
+        return item::id_by_name("minecraft:emerald");
+    }
+    if is_named(input_id, "minecraft:coal_ore") || is_named(input_id, "minecraft:deepslate_coal_ore") {
+        return item::ITEM_COAL;
+    }
+    if is_named(input_id, "minecraft:lapis_ore") || is_named(input_id, "minecraft:deepslate_lapis_ore") {
+        return item::id_by_name("minecraft:lapis_lazuli");
+    }
+    if is_named(input_id, "minecraft:redstone_ore") || is_named(input_id, "minecraft:deepslate_redstone_ore") {
+        return item::id_by_name("minecraft:redstone");
+    }
+    if is_named(input_id, "minecraft:nether_quartz_ore") {
+        return item::id_by_name("minecraft:quartz");
     }
     if is_named(input_id, "minecraft:ancient_debris") {
         return item::id_by_name("minecraft:netherite_scrap");
@@ -78,19 +96,28 @@ fn smelt_food_result(input_id: u16) -> u16 {
 
 // General block/misc smelting recipes (Regular furnace only).
 fn smelt_misc_result(input_id: u16) -> u16 {
-    if input_id == item::ITEM_SAND { return item::ITEM_GLASS; }
+    if input_id == item::ITEM_SAND || is_named(input_id, "minecraft:red_sand") { return item::ITEM_GLASS; }
     if input_id == item::ITEM_COBBLESTONE { return item::ITEM_STONE; }
     if input_id == item::ITEM_STONE { return item::id_by_name("minecraft:smooth_stone"); }
+    if is_named(input_id, "minecraft:stone_bricks") { return item::id_by_name("minecraft:cracked_stone_bricks"); }
+    if is_named(input_id, "minecraft:cobbled_deepslate") { return item::id_by_name("minecraft:deepslate"); }
     if input_id == item::ITEM_OAK_LOG
         || is_named(input_id, "minecraft:spruce_log")
         || is_named(input_id, "minecraft:birch_log")
         || is_named(input_id, "minecraft:jungle_log")
         || is_named(input_id, "minecraft:acacia_log")
-        || is_named(input_id, "minecraft:dark_oak_log") {
+        || is_named(input_id, "minecraft:dark_oak_log")
+        || is_named(input_id, "minecraft:mangrove_log")
+        || is_named(input_id, "minecraft:cherry_log")
+        || is_named(input_id, "minecraft:pale_oak_log") {
         return named_or("minecraft:charcoal", item::ITEM_COAL);
     }
     if is_named(input_id, "minecraft:clay_ball") { return item::id_by_name("minecraft:brick"); }
+    if is_named(input_id, "minecraft:clay") { return item::id_by_name("minecraft:terracotta"); }
     if is_named(input_id, "minecraft:netherrack") { return item::id_by_name("minecraft:nether_brick"); }
+    if is_named(input_id, "minecraft:sandstone") { return item::id_by_name("minecraft:smooth_sandstone"); }
+    if is_named(input_id, "minecraft:red_sandstone") { return item::id_by_name("minecraft:smooth_red_sandstone"); }
+    if is_named(input_id, "minecraft:quartz_block") { return item::id_by_name("minecraft:smooth_quartz"); }
     if is_named(input_id, "minecraft:cactus") { return item::id_by_name("minecraft:green_dye"); }
     if is_named(input_id, "minecraft:wet_sponge") { return item::id_by_name("minecraft:sponge"); }
     return item::ITEM_AIR;

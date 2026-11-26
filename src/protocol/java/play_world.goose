@@ -370,12 +370,19 @@ fn handle_play_world(
                     } else {
                         "Furnace"
                     };
+                    let fkind = if wtype == 10 {
+                        container::FurnaceKind.BlastFurnace
+                    } else if wtype == 22 {
+                        container::FurnaceKind.Smoker
+                    } else {
+                        container::FurnaceKind.Regular
+                    };
                     c.open_window_id = 1;
                     c.open_window_type = wtype;
                     c.open_bx = bx;
                     c.open_by = by;
                     c.open_bz = bz;
-                    let fidx = container::ensure_furnace(containers, bx, by, bz);
+                    let fidx = container::ensure_furnace_kind(containers, bx, by, bz, fkind);
                     let f = containers.furnaces[fidx];
                     var open_pkt: u8[>..] = [];
                     java_packets::encode_open_screen(open_pkt, 1, wtype, title);
@@ -385,7 +392,7 @@ fn handle_play_world(
                     java_packets::encode_set_container_data(open_pkt, 1, 0, f.burn_ticks as i16);
                     java_packets::encode_set_container_data(open_pkt, 1, 1, f.burn_max as i16);
                     java_packets::encode_set_container_data(open_pkt, 1, 2, f.cook_ticks as i16);
-                    java_packets::encode_set_container_data(open_pkt, 1, 3, container::FURNACE_COOK_TIME as i16);
+                    java_packets::encode_set_container_data(open_pkt, 1, 3, container::cook_time_for(f.kind) as i16);
                     send_conn(c, open_pkt);
                     return true;
                 }

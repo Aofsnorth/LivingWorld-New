@@ -31,7 +31,7 @@ fn sync_open_furnaces(s: Server&, containers: container::Store&) {
                     java_packets::encode_set_container_data(pkt, 1, 0, f.burn_ticks as i16);
                     java_packets::encode_set_container_data(pkt, 1, 1, f.burn_max as i16);
                     java_packets::encode_set_container_data(pkt, 1, 2, f.cook_ticks as i16);
-                    java_packets::encode_set_container_data(pkt, 1, 3, container::FURNACE_COOK_TIME as i16);
+                    java_packets::encode_set_container_data(pkt, 1, 3, container::cook_time_for(f.kind) as i16);
                     java_packets::encode_set_container_slot(pkt, 1, c.state_id, 0, f.input.item_id, f.input.count);
                     java_packets::encode_set_container_slot(pkt, 1, c.state_id, 1, f.fuel.item_id, f.fuel.count);
                     java_packets::encode_set_container_slot(pkt, 1, c.state_id, 2, f.output.item_id, f.output.count);
