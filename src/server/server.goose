@@ -19,6 +19,7 @@ import world.world;
 import world.terrain;
 import world.persistence;
 import world.weather;
+import world.redstone;
 import world.randomticks;
 import entity.mobspawn;
 import world.crack;
@@ -36,7 +37,6 @@ const TICK_INTERVAL_NS: i64 = 50000000; // 20 Hz = 50 ms
 
 var g_projectiles = combat_sim::ProjectileStore {};
 var g_cracks = crack::Tracker {};
-var g_ac = anticheat::Engine {};
 
 struct Runtime {
     cfg:            config::Config        = config::Config {},
@@ -122,7 +122,6 @@ fn init_server(
         let _ = access::add_op(access::g_ops, cfg.default_op);
     }
     let _ = access::load_whitelist_file(access::g_whitelist, "config/whitelist.txt");
-    anticheat::init_engine(g_ac, anticheat::default_config());
     anticheat::init_engine(anticheat::g_engine, anticheat::default_config());
 
     // 3. Lazy worldgen: do NOT eagerly generate (0, 0) or spin up SteelMC at boot so
@@ -254,6 +253,7 @@ fn tick_once(
 
     w.block_changes.clear();
     world::tick(w);
+    let _ = redstone::tick_scheduled(w);
     if w.weather_changed {
         crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state.phase);
         w.weather_changed = false;
@@ -342,7 +342,6 @@ fn tick_once(
     if (rt.ticks_executed % 20) == 0 {
         crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
         let _ = crossplay::sync_locator_bar(java_srv, players, rt.cfg.world.locator_bar);
-        anticheat::decay_all(g_ac);
         anticheat::decay_all(anticheat::g_engine);
         terrain::release_steel_if_idle(3000000000);
     }

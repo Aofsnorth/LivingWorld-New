@@ -113,8 +113,9 @@ fn interact_block(w: world::World&, x: i32, y: i32, z: i32) -> bool {
     if has_sub(name, "_button") {
         let next, ok = swap_state_prop(cur, "powered=false", "powered=true");
         if ok {
+            let pulse_ticks: i64 = if has_sub(name, "stone_button") { 20 } else { 30 };
             world::set_block(w, x, y, z, next);
-            world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, 20, world::TICK_KIND_REDSTONE, 0);
+            world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, pulse_ticks, world::TICK_KIND_REDSTONE, 0);
             let _ = propagate_from(w, x, y, z);
             return true;
         }
@@ -329,4 +330,29 @@ fn propagate_from(w: world::World&, sx: i32, sy: i32, sz: i32) -> i32 {
     var changed:  ChangedBlock[>..] = [];
     var tnt_hits: ChangedBlock[>..] = [];
     return propagate_collect(w, sx, sy, sz, changed, tnt_hits);
+}
+
+// Processes due TICK_KIND_REDSTONE events popped by world::tick (e.g. button auto-release).
+fn tick_scheduled(w: world::World&) -> i32 {
+    if w.due_redstone.len == 0 { return 0; }
+    var due: world::ScheduledTick[>..] = [];
+    world::drain_due_redstone(w, due);
+    var processed: i32 = 0;
+    for st in due {
+        let cur = world::get_block_dim(w, st.dim, st.x, st.y, st.z);
+        if blocks::is_air_like(cur) { continue; }
+        var name: u8[>..] = [];
+        blocks::append_name(cur, name);
+        if has_sub(name, "_button") {
+            let next, ok = swap_state_prop(cur, "powered=true", "powered=false");
+            if ok {
+                world::set_block_dim(w, st.dim, st.x, st.y, st.z, next);
+                if st.dim == world::DIM_OVERWORLD {
+                    let _ = propagate_from(w, st.x, st.y, st.z);
+                }
+                processed++;
+            }
+        }
+    }
+    return processed;
 }

@@ -206,6 +206,25 @@ fn test_randomticks_redstone_and_support() {
         assert(world::get_block(w, 8, 4, 8) != lever_off);
     }
 
+    // Redstone scheduled tick: stone button auto-releases after 20 ticks and turns off adjacent lamp
+    let btn_off_i = blocks::id_by_state_str("minecraft:stone_button[face=wall,facing=north,powered=false]");
+    assert(btn_off_i >= 0);
+    let btn_off = btn_off_i as u16;
+    world::set_block(w, 8, 4, 10, btn_off);
+    world::set_block(w, 9, 4, 10, blocks::REDSTONE_LAMP);
+    assert(redstone::interact_block(w, 8, 4, 10));
+    assert(world::get_block(w, 8, 4, 10) != btn_off);
+    assert(world::get_block(w, 9, 4, 10) == blocks::REDSTONE_LAMP_LIT);
+    for _ in 19 {
+        world::tick(w);
+        let _ = redstone::tick_scheduled(w);
+    }
+    assert(world::get_block(w, 8, 4, 10) != btn_off);
+    world::tick(w);
+    assert(redstone::tick_scheduled(w) == 1);
+    assert(world::get_block(w, 8, 4, 10) == btn_off);
+    assert(world::get_block(w, 9, 4, 10) == blocks::REDSTONE_LAMP);
+
     // Support cascade: breaking stone under torch pops torch with exact coords
     world::set_block(w, 10, 4, 10, blocks::STONE);
     world::set_block(w, 10, 5, 10, blocks::TORCH);

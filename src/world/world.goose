@@ -63,6 +63,7 @@ root struct World {
     chunks:          chunk::Chunk[>..]     = [],
     chunk_index:     dictionary<i64, i64>  = dictionary<i64, i64> {},
     scheduled:       ScheduledTick[>..<]   = [], // binary min-heap by due_tick
+    due_redstone:    ScheduledTick[>..<]   = [],
     block_changes:   BlockChange[>..<]     = [],
     dirty_light:     DirtyChunk[>..<]      = [],
     relit_chunks:    DirtyChunk[>..<]      = [],
@@ -176,6 +177,11 @@ fn drain_relit_chunks(w: World&, out: DirtyChunk[>..]&) {
 fn drain_block_changes(w: World&, out: BlockChange[>..]&) {
     for bc in w.block_changes { out.push(bc); }
     w.block_changes.clear();
+}
+
+fn drain_due_redstone(w: World&, out: ScheduledTick[>..]&) {
+    for st in w.due_redstone { out.push(st); }
+    w.due_redstone.clear();
 }
 
 // Resolves LivingWorld dimension storage directory:
@@ -448,6 +454,8 @@ fn tick(w: World&) {
                     set_block_dim(w, st.dim, st.x, st.y - 1, st.z, cur);
                 }
             }
+        } else if st.kind == TICK_KIND_REDSTONE {
+            w.due_redstone.push(st);
         }
     }
 
