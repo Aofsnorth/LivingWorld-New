@@ -1535,6 +1535,7 @@ fn handle_single_game_packet(
             pmgr.players[pidx].skin_width = sw;
             pmgr.players[pidx].skin_height = sh;
             pmgr.players[pidx].skin_slim = slim;
+            pmgr.players[pidx].skin_java_pending = true;
             var spkt: u8[>..] = [];
             bedrock_packets::encode_player_skin(
                 spkt,

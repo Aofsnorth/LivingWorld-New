@@ -93,6 +93,7 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
         for i in captured_skin.len { pmgr.players[pidx].skin_rgba.push(captured_skin[i]); }
         pmgr.players[pidx].skin_width = captured_sw;
         pmgr.players[pidx].skin_height = captured_sh;
+        pmgr.players[pidx].skin_java_pending = true;
     } else if captured_skin.len > 16384 && captured_sw > 0 && captured_sh > 0 {
         // Normalize HD Bedrock skins (128x128 / 256x256) to 64x64 RGBA via SkinBridge box filter
         var norm64: u8[>..] = [];
@@ -100,6 +101,7 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
             for i in norm64.len { pmgr.players[pidx].skin_rgba.push(norm64[i]); }
             pmgr.players[pidx].skin_width = 64;
             pmgr.players[pidx].skin_height = 64;
+            pmgr.players[pidx].skin_java_pending = true;
         }
     }
     // Bedrock clients already supply their own RGBA skin in the Login JWT; never block

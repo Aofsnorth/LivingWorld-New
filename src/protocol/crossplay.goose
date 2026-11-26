@@ -11,6 +11,7 @@ import protocol.java_packets;
 import protocol.bedrock;
 import protocol.bedrock_packets;
 import protocol.blockconv;
+import protocol.skinbridge;
 import gameplay.blocks;
 import entity.drops;
 import gameplay.container;
@@ -84,6 +85,13 @@ fn armor_sig(p: player::Player&) -> u64 {
 // Synchronize cross-edition player visibility (join/leave), smooth 20Hz positions,
 // and pose/metadata flags (sneaking, sprinting, swimming, on_fire):
 // Java clients see Bedrock players, Bedrock clients see Java players.
+fn has_java_viewer(jsrv: java_proto::Server&) -> bool {
+    for c in jsrv.conns {
+        if c.fd >= 0 && c.state == java_proto::ConnState.Play { return true; }
+    }
+    return false;
+}
+
 fn sync_player_positions(
     jsrv: java_proto::Server&,
     bsrv: bedrock_proto::Server&,
@@ -91,10 +99,47 @@ fn sync_player_positions(
     tick: u64,
 ) {
     let keepalive_sync = (tick % 20) == 0;
+    let java_present = has_java_viewer(jsrv);
     for &p in pmgr.players {
         match p.edition {
             Bedrock => {
                 if p.online {
+                    if p.skin_java_pending && p.skin_rgba.len > 0 && p.skin_width > 0 && p.skin_height > 0 && java_present && jsrv.port != 39255 && jsrv.port != 39355 {
+                        p.skin_java_pending = false;
+                        var tval: u8[>..] = [];
+                        var tsig: u8[>..] = [];
+                        if skinbridge::upload_mineskin_png(
+                            skinbridge::g_cache,
+                            p.skin_rgba,
+                            p.skin_width as i32,
+                            p.skin_height as i32,
+                            p.skin_slim,
+                            jsrv.mineskin_api_key,
+                            tval,
+                            tsig,
+                        ) && tval.len > 0 && tval.len <= 1024 && tsig.len <= 1024 {
+                            p.skin_tex_val.clear();
+                            for i in tval.len { p.skin_tex_val.push(tval[i]); }
+                            p.skin_tex_sig.clear();
+                            for i in tsig.len { p.skin_tex_sig.push(tsig[i]); }
+                            if p.java_spawned {
+                                var jref: u8[>..] = [];
+                                java_packets::encode_remove_entity(jref, p.entity_id);
+                                java_packets::encode_player_info_remove(jref, p.uuid);
+                                java_packets::encode_player_info_add(jref, p);
+                                java_packets::encode_spawn_player_entity(jref, p);
+                                java_packets::encode_player_metadata(jref, p);
+                                let hs_r = if p.selected_slot < 9 { p.selected_slot } else { 0 };
+                                java_packets::encode_set_equipment(jref, p.entity_id, 0, p.inventory[hs_r]);
+                                java_packets::encode_set_equipment(jref, p.entity_id, 1, player::offhand_item(p));
+                                java_packets::encode_set_equipment(jref, p.entity_id, 2, p.inventory[36]);
+                                java_packets::encode_set_equipment(jref, p.entity_id, 3, p.inventory[37]);
+                                java_packets::encode_set_equipment(jref, p.entity_id, 4, p.inventory[38]);
+                                java_packets::encode_set_equipment(jref, p.entity_id, 5, p.inventory[39]);
+                                java_proto::broadcast_play(jsrv, jref);
+                            }
+                        }
+                    }
                     if !p.java_spawned {
                         var jjoin: u8[>..] = [];
                         java_packets::encode_player_info_add(jjoin, p);

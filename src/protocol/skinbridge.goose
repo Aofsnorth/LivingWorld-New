@@ -1,23 +1,27 @@
 // Cross-edition skin bridge: perceptual box-filter downscaler (128x128 / 256x256 -> 64x64),
 // full head+body+limbs base-layer UV alpha sanitization, SHA-256 cache, local HTTP PNG
-// response builder, and MineSkin upload integration.
+// response builder, and MineSkin multipart upload integration for Bedrock -> Java skins.
 namespace skinbridge;
 
 import std;
+import json;
 import core.net;
 
-const JAVA_SKIN_DIM:   i32 = 64;
-const JAVA_SKIN_BYTES: i64 = 16384; // 64 * 64 * 4
+const JAVA_SKIN_DIM:     i32         = 64;
+const JAVA_SKIN_BYTES:   i64         = 16384; // 64 * 64 * 4
+const MINESKIN_BOUNDARY: const u8[:] = "----LivingWorldSkinBridge7f9a2b";
 
 struct CachedSkin {
-    sha256:    u8[..64]  = "",
-    value:     u8[..256] = "", // base64 textures JSON or URL
-    signature: u8[..256] = "",
+    sha256:    u8[..64]   = "",
+    value:     u8[..1024] = "",
+    signature: u8[..1024] = "",
 }
 
 root struct SkinCache {
     entries: CachedSkin[>..] = [],
 }
+
+var g_cache: SkinCache = SkinCache {};
 
 fn cache_lookup(c: SkinCache&, sha256: const u8[:]) -> i64 {
     for i in c.entries.len {
@@ -31,9 +35,9 @@ fn cache_store(c: SkinCache&, sha256: const u8[:], value: const u8[:], sig: cons
     var e = CachedSkin {};
     let ns = if sha256.len < 64 { sha256.len } else { 64 };
     for i in ns { e.sha256.push(sha256[i]); }
-    let nv = if value.len < 256 { value.len } else { 256 };
+    let nv = if value.len < 1024 { value.len } else { 1024 };
     for i in nv { e.value.push(value[i]); }
-    let ng = if sig.len < 256 { sig.len } else { 256 };
+    let ng = if sig.len < 1024 { sig.len } else { 1024 };
     for i in ng { e.signature.push(sig[i]); }
     if idx >= 0 {
         c.entries[idx] = e;
@@ -133,6 +137,122 @@ fn build_http_png_response(png_bytes: const u8[:], out: u8[>..]&) {
         "\r\nCache-Control: public, max-age=86400\r\nConnection: close\r\n\r\n",
     );
     out.append(png_bytes);
+}
+
+// Parse MineSkin JSON response (`data.texture.value` and `data.texture.signature`).
+fn parse_mineskin_texture_json(raw_json: const u8[:], out_val: u8[>..]&, out_sig: u8[>..]&) -> bool {
+    out_val.clear();
+    out_sig.clear();
+    if raw_json.len == 0 { return false; }
+    var buf: u8[>..] = [];
+    buf.append(raw_json);
+    var doc:     json::Node[>..] = [];
+    var decoded: u8[>..]         = [];
+    let root, _ = json::parse(buf, doc, decoded);
+    if !root { return false; }
+
+    var k_data: u8[>..] = [];
+    k_data.append("data");
+    let n_data = json::member(root, k_data);
+    if !n_data { return false; }
+
+    var k_tex: u8[>..] = [];
+    k_tex.append("texture");
+    let n_tex = json::member(n_data, k_tex);
+    if !n_tex { return false; }
+
+    var k_val: u8[>..] = [];
+    k_val.append("value");
+    let val_s, ok_v = json::as_string(json::member(n_tex, k_val));
+    if !ok_v || val_s.len == 0 { return false; }
+    out_val.append(val_s);
+
+    var k_sig: u8[>..] = [];
+    k_sig.append("signature");
+    let sig_s, ok_s = json::as_string(json::member(n_tex, k_sig));
+    if !ok_s || sig_s.len == 0 {
+        out_val.clear();
+        return false;
+    }
+    out_sig.append(sig_s);
+    return true;
+}
+
+// Build RFC 7578 multipart/form-data body for POST https://api.mineskin.org/generate/upload
+// matching Go internal/skinbridge/mineskin.go (file=skin.png, variant=slim|classic, visibility=0).
+fn build_mineskin_multipart(png_bytes: const u8[:], slim: bool, out_body: u8[>..]&) {
+    out_body.clear();
+    let variant: const u8[:] = if slim { "slim" } else { "classic" };
+    format(out_body,
+        "--", MINESKIN_BOUNDARY, "\r\n",
+        "Content-Disposition: form-data; name=\"file\"; filename=\"skin.png\"\r\n",
+        "Content-Type: image/png\r\n\r\n",
+    );
+    out_body.append(png_bytes);
+    format(out_body,
+        "\r\n--", MINESKIN_BOUNDARY, "\r\n",
+        "Content-Disposition: form-data; name=\"variant\"\r\n\r\n",
+        variant, "\r\n",
+        "--", MINESKIN_BOUNDARY, "\r\n",
+        "Content-Disposition: form-data; name=\"visibility\"\r\n\r\n",
+        "0\r\n",
+        "--", MINESKIN_BOUNDARY, "--\r\n",
+    );
+}
+
+// Normalize a Bedrock RGBA skin to 64x64 PNG, upload to MineSkin to obtain Mojang-signed
+// (value, signature) textures for Java clients, and cache results by SHA-256(png|variant).
+fn upload_mineskin_png(
+    cache:   SkinCache&,
+    rgba:    const u8[:],
+    width:   i32,
+    height:  i32,
+    slim:    bool,
+    api_key: const u8[:],
+    out_val: u8[>..]&,
+    out_sig: u8[>..]&,
+) -> bool {
+    var norm64: u8[>..] = [];
+    if !compress_bedrock_skin_rgba(rgba, width, height, norm64) || norm64.len != JAVA_SKIN_BYTES {
+        return false;
+    }
+    var png: u8[>..] = [];
+    if !encode_skin_png(norm64, png) || png.len == 0 {
+        return false;
+    }
+    var key_in: u8[>..] = [];
+    key_in.append(png);
+    key_in.append(if slim { "|slim" } else { "|classic" });
+    var sha: u8[>..] = [];
+    net::sha256_hex(key_in, sha);
+
+    let existing = cache_lookup(cache, sha);
+    if existing >= 0 && cache.entries[existing].value.len > 0 && cache.entries[existing].signature.len > 0 {
+        out_val.clear();
+        out_val.append(cache.entries[existing].value);
+        out_sig.clear();
+        out_sig.append(cache.entries[existing].signature);
+        return true;
+    }
+
+    var mp_body: u8[>..] = [];
+    build_mineskin_multipart(png, slim, mp_body);
+    var hdrs: u8[>..] = [];
+    format(hdrs,
+        "Content-Type: multipart/form-data; boundary=", MINESKIN_BOUNDARY, "\r\n",
+        "User-Agent: LivingWorld-SkinBridge/1.0\r\n",
+        "Accept: application/json\r\n",
+    );
+    if api_key.len > 0 {
+        format(hdrs, "Authorization: Bearer ", api_key, "\r\n");
+    }
+    var resp: u8[>..] = [];
+    let status = net::http_post("https://api.mineskin.org/generate/upload", hdrs, mp_body, 15000, resp);
+    if (status == 200 || status == 201) && parse_mineskin_texture_json(resp, out_val, out_sig) {
+        cache_store(cache, sha, out_val, out_sig);
+        return true;
+    }
+    return false;
 }
 
 // Uploads a 64x64 skin URL to MineSkin v2 API (when `api_key` is non-empty) and caches the result.

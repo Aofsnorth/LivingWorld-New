@@ -105,6 +105,7 @@ root struct Server {
     difficulty:         u8                    = 2,
     online_mode:        bool                  = false,
     skin_source:        u8[..16]              = "auto",
+    mineskin_api_key:   u8[..128]             = "",
     enable_compression: bool                  = true,
     tick_count:         i64                   = 0,
     conns:              JavaConn[>..]         = [],
@@ -131,6 +132,10 @@ fn start(s: Server&, cfg: config::Config) -> bool {
     s.skin_source.clear();
     for i in cfg.java.skin_source.len {
         if i < 16 { s.skin_source.push(cfg.java.skin_source[i]); }
+    }
+    s.mineskin_api_key.clear();
+    for i in cfg.java.mineskin_api_key.len {
+        if i < 128 { s.mineskin_api_key.push(cfg.java.mineskin_api_key[i]); }
     }
     s.motd.clear();
     for i in cfg.motd.len {

@@ -124,6 +124,7 @@ struct Player {
     skin_width:           u32                 = 0,
     skin_height:          u32                 = 0,
     skin_slim:            bool                = false,
+    skin_java_pending:    bool                = false,
     pending_kb:           bool                = false,
     pending_kb_x:         f64                 = 0.0,
     pending_kb_y:         f64                 = 0.0,

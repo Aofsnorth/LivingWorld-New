@@ -975,4 +975,23 @@ fn test_bedrock_udp_raknet_ping() {
     assert(ok_ai2 && ai2.has_item_tx && ai2.item_action_type == 0 && ai2.item_bx == 3 && ai2.item_by == 64 && ai2.item_bz == -2);
     assert(ai2.item_face == 1 && ai2.item_hotbar_slot == 2);
     assert(ai2.block_actions.len == 1 && ai2.block_actions[0].action == bedrock_packets::PLAYER_ACTION_START_BREAK && ai2.block_actions[0].x == 7);
+
+    // 21. SkinBridge MineSkin JSON parser, multipart builder, and full-length (>512B) SkinCache
+    var long_val: u8[>..] = [];
+    var long_sig: u8[>..] = [];
+    for _ in 600 { long_val.push('A'); }
+    for _ in 684 { long_sig.push('B'); }
+    var ms_json: u8[>..] = [];
+    format(ms_json, "{\"data\":{\"texture\":{\"value\":\"", long_val, "\",\"signature\":\"", long_sig, "\"}}}");
+    var parsed_val: u8[>..] = [];
+    var parsed_sig: u8[>..] = [];
+    assert(skinbridge::parse_mineskin_texture_json(ms_json, parsed_val, parsed_sig));
+    assert(parsed_val.len == 600 && parsed_sig.len == 684);
+    var scache = skinbridge::SkinCache {};
+    skinbridge::cache_store(scache, "deadbeef", parsed_val, parsed_sig);
+    let cidx = skinbridge::cache_lookup(scache, "deadbeef");
+    assert(cidx >= 0 && scache.entries[cidx].value.len == 600 && scache.entries[cidx].signature.len == 684);
+    var mp: u8[>..] = [];
+    skinbridge::build_mineskin_multipart("PNGDATA", true, mp);
+    assert(mp.len > 100);
 }
