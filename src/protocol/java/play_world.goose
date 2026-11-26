@@ -225,6 +225,27 @@ fn handle_play_world(
                     if s.pending_effects.len < 32 {
                         s.pending_effects.push(JavaEffectRelay { kind: 2, entity_id: c.entity_id, x: bx, y: by, z: bz, data: cur_blk });
                     }
+                    // Clear paired upper/lower half of 2-block-tall plants (matches Bedrock break_block_bedrock).
+                    if blocks::is_double_plant(cur_blk) {
+                        var cur_name: u8[>..] = [];
+                        blocks::append_name(cur_blk, cur_name);
+                        let dys: i32[2] = [1, -1];
+                        for di in 2 {
+                            let oy = by + dys[di];
+                            if oy < -64 || oy > 319 { continue; }
+                            let ob = world::get_block(w, bx, oy, bz);
+                            if ob == blocks::AIR { continue; }
+                            var oname: u8[>..] = [];
+                            blocks::append_name(ob, oname);
+                            if oname == cur_name {
+                                world::set_block(w, bx, oy, bz, blocks::AIR);
+                                broadcast_block_update(s, bx, oy, bz, blocks::AIR);
+                                if s.pending_effects.len < 32 {
+                                    s.pending_effects.push(JavaEffectRelay { kind: 2, entity_id: c.entity_id, x: bx, y: oy, z: bz, data: ob });
+                                }
+                            }
+                        }
+                    }
                     var popped_list: crack::PoppedBlock[>..] = [];
                     let _ = crack::cascade_support_break_collect(w, bx, by, bz, popped_list);
                     for pb in popped_list {

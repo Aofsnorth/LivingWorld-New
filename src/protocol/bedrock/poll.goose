@@ -7,6 +7,7 @@ import binary;
 import core.net;
 import core.logging;
 import entity.drops;
+import gameplay.container;
 import gameplay.permission;
 import gameplay.anticheat;
 import plugin.plugin;
@@ -28,6 +29,7 @@ fn handle_connected_payload(
     perms:      permission::Engine&,
     drop_store: drops::Store&,
     mobs:       mob::Store&,
+    containers: container::Store&,
 ) {
     if payload.len == 0 { return; }
     let pid = payload[0];
@@ -65,7 +67,7 @@ fn handle_connected_payload(
             anticheat::forget(anticheat::g_engine, pmgr.players[pidx].username);
         }
     } else if pid == bedrock_packets::RAK_GAME_BATCH {
-        handle_game_packet(s, peer_idx, payload, w, pmgr, perms, drop_store, mobs);
+        handle_game_packet(s, peer_idx, payload, w, pmgr, perms, drop_store, mobs, containers);
     }
 }
 
@@ -104,6 +106,7 @@ fn feed_split_fragment(
     perms:       permission::Engine&,
     drop_store:  drops::Store&,
     mobs:        mob::Store&,
+    containers:  container::Store&,
 ) {
     if peer_idx < 0 || peer_idx >= g_reasm.len { return; }
     if split_count == 0 || split_count > (MAX_SPLIT_PARTS as u32) || split_index >= split_count { return; }
@@ -140,7 +143,7 @@ fn feed_split_fragment(
             pi++;
         }
         g_reasm[peer_idx].slots[si].active = false;
-        handle_connected_payload(s, peer_idx, full, w, pmgr, perms, drop_store, mobs);
+        handle_connected_payload(s, peer_idx, full, w, pmgr, perms, drop_store, mobs, containers);
     }
 }
 
@@ -151,6 +154,7 @@ fn poll(
     perms:      permission::Engine&,
     drop_store: drops::Store&,
     mobs:       mob::Store&,
+    containers: container::Store&,
 ) {
     if s.udp_fd < 0 { return; }
     var count = 0;
@@ -243,9 +247,9 @@ fn poll(
                     if pf.payload_len > 0 {
                         let frag = data[pf.payload_start..pf.payload_start + pf.payload_len];
                         if pf.is_split {
-                            feed_split_fragment(s, peer_idx, pf.split_count, pf.split_id, pf.split_index, frag, w, pmgr, perms, drop_store, mobs);
+                            feed_split_fragment(s, peer_idx, pf.split_count, pf.split_id, pf.split_index, frag, w, pmgr, perms, drop_store, mobs, containers);
                         } else {
-                            handle_connected_payload(s, peer_idx, frag, w, pmgr, perms, drop_store, mobs);
+                            handle_connected_payload(s, peer_idx, frag, w, pmgr, perms, drop_store, mobs, containers);
                         }
                     }
                     foff = pf.next_off;

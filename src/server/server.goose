@@ -246,9 +246,9 @@ fn tick_once(
     perms:      permission::Engine&,
     java_srv:   java_proto::Server&,
 ) {
-    bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs);
+    bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
     java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
-    bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs);
+    bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
     let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
     crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
 

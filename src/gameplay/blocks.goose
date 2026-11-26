@@ -259,3 +259,17 @@ fn break_ticks(id: u16, tool: ToolKind, tier: u8, speed_mult: f32) -> i32 {
     let ticks = (1.0 / dmg_per_tick) as i32 + 1;
     return ticks;
 }
+
+// Returns true for 2-block-tall plants whose paired upper/lower half must clear together on break.
+fn is_double_plant(block_id: u16) -> bool {
+    var name: u8[>..] = [];
+    append_name(block_id, name);
+    return name == "minecraft:tall_grass"
+        || name == "minecraft:large_fern"
+        || name == "minecraft:sunflower"
+        || name == "minecraft:lilac"
+        || name == "minecraft:rose_bush"
+        || name == "minecraft:peony"
+        || name == "minecraft:tall_seagrass"
+        || name == "minecraft:pitcher_plant";
+}

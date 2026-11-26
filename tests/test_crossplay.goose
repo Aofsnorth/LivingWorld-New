@@ -411,6 +411,7 @@ fn test_bedrock_udp_raknet_ping() {
     permission::init_defaults(perms);
     var drop_store = drops::Store {};
     var mobs = mob::Store {};
+    var containers = container::Store {};
     assert(bedrock_proto::start(bsrv, cfg));
 
     let cli = net::udp_bind("127.0.0.1", 39133);
@@ -428,7 +429,7 @@ fn test_bedrock_udp_raknet_ping() {
     var pong_data: u8[>..] = [];
     var tries = 0;
     while pong_data.len == 0 && tries < 100 {
-        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs);
+        bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
         let _ = net::udp_recvfrom(cli, pong_peer, pong_data);
         tries++;
     }
@@ -444,7 +445,7 @@ fn test_bedrock_udp_raknet_ping() {
     bedrock_packets::encode_frameset_reliable_ordered(login_fs, 1, 1, 1, login_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, login_fs) == login_fs.len);
 
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
     assert(player::online_count(pmgr) == 1);
     assert(player::find_by_name(pmgr, "AlexBedrock") == 0);
 
@@ -456,7 +457,7 @@ fn test_bedrock_udp_raknet_ping() {
     var rp_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(rp_fs, 2, 2, 2, rp_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, rp_fs) == rp_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
 
     // 3b. RequestChunkRadius -> sends ChunkRadiusUpdated + PlayStatus(SPAWN) + LevelChunks + SetLocalPlayerAsInitialised
     var rcr_body: u8[>..] = [];
@@ -466,7 +467,7 @@ fn test_bedrock_udp_raknet_ping() {
     var rcr_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(rcr_fs, 3, 3, 3, rcr_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, rcr_fs) == rcr_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
 
     // 4. PlayerAuthInput -> updates Bedrock player coordinates
     pmgr.players[0].ac_profile.exempt = true;
@@ -483,7 +484,7 @@ fn test_bedrock_udp_raknet_ping() {
     var ai_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(ai_fs, 3, 3, 3, ai_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, ai_fs) == ai_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
     assert(pmgr.players[0].x == 22.5 && pmgr.players[0].z == -11.5);
 
     // 5. Protocol 2193 InventoryTransaction (UseItem BreakBlock + UseItemOnEntity Attack + Normal drop & offhand transfer)
@@ -505,7 +506,7 @@ fn test_bedrock_udp_raknet_ping() {
     var brk_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(brk_fs, 4, 4, 4, brk_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, brk_fs) == brk_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
     assert(world::get_block(w, 4, 4, 4) == blocks::AIR);
     assert(bsrv.pending_blocks.len == 1);
 
@@ -525,7 +526,7 @@ fn test_bedrock_udp_raknet_ping() {
     var atk_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(atk_fs, 5, 5, 5, atk_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, atk_fs) == atk_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
     assert(mobs.mobs[0].health < 20.0);
 
     // NormalTransactionData: drop 2 cobblestone from hotbar slot 1 via InventoryActionSourceWorld + Container
@@ -557,7 +558,7 @@ fn test_bedrock_udp_raknet_ping() {
     var drp_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(drp_fs, 6, 6, 6, drp_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, drp_fs) == drp_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
     assert(drop_store.items.len == drops_before_tx + 1);
     assert(pmgr.players[0].inventory[1].count == 3);
 
@@ -588,7 +589,7 @@ fn test_bedrock_udp_raknet_ping() {
     var off_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(off_fs, 7, 7, 7, off_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, off_fs) == off_fs.len);
-    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
     assert(item::is_empty(pmgr.players[0].inventory[1]));
     assert(pmgr.players[0].inventory[player::SLOT_OFFHAND_LEGACY].item_id == item::ITEM_COBBLESTONE);
     assert(pmgr.players[0].inventory[player::SLOT_OFFHAND_LEGACY].count == 3);
@@ -848,12 +849,31 @@ fn test_bedrock_udp_raknet_ping() {
     world::set_block(bw, 2, 4, 0, tg_id);
     world::set_block(bw, 2, 5, 0, tg_id);
     var bdrop = drops::Store {};
+    var bcont = container::Store {};
     var bsrv_m = bedrock_proto::Server {};
     let exh_before = bpmgr.players[bpidx].hunger_state.exhaustion;
-    bedrock_proto::break_block_bedrock(bsrv_m, bpidx, 2, 5, 0, bw, bpmgr, bdrop);
+    bedrock_proto::break_block_bedrock(bsrv_m, bpidx, 2, 5, 0, bw, bpmgr, bdrop, bcont);
     assert(world::get_block(bw, 2, 5, 0) == blocks::AIR);
     assert(world::get_block(bw, 2, 4, 0) == blocks::AIR);
     assert(bpmgr.players[bpidx].hunger_state.exhaustion > exh_before);
+
+    // Chest break on Bedrock drops stored contents and removes container entry
+    world::set_block(bw, 3, 4, 0, blocks::CHEST);
+    let c_idx = container::ensure_chest(bcont, 3, 4, 0);
+    let apple_id = item::id_by_name("minecraft:apple");
+    bcont.chests[c_idx].slots[0] = item::ItemStack { item_id: apple_id, count: 4 };
+    let drops_pre_chest = bdrop.items.len;
+    bedrock_proto::break_block_bedrock(bsrv_m, bpidx, 3, 4, 0, bw, bpmgr, bdrop, bcont);
+    assert(container::find_chest(bcont, 3, 4, 0) < 0);
+    assert(bdrop.items.len >= drops_pre_chest + 1);
+
+    // Mining diamond ore with diamond pickaxe awards ore XP on Bedrock
+    world::set_block(bw, 4, 4, 0, blocks::DIAMOND_ORE);
+    bpmgr.players[bpidx].inventory[0] = item::ItemStack { item_id: item::id_by_name("minecraft:diamond_pickaxe"), count: 1 };
+    bpmgr.players[bpidx].selected_slot = 0;
+    let xp_pre_ore = bpmgr.players[bpidx].xp_state.total_xp;
+    bedrock_proto::break_block_bedrock(bsrv_m, bpidx, 4, 4, 0, bw, bpmgr, bdrop, bcont);
+    assert(bpmgr.players[bpidx].xp_state.total_xp > xp_pre_ore);
 
     // 18. Bedrock PlayerSkin (0x5D) encode/decode roundtrip & offhand equipment helper
     var sk_rgba: u8[>..] = [];

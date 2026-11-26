@@ -10,6 +10,7 @@ import gameplay.combat;
 import gameplay.loot;
 import gameplay.experience;
 import entity.drops;
+import gameplay.container;
 import gameplay.permission;
 import gameplay.anticheat;
 import plugin.plugin;
@@ -29,16 +30,7 @@ import protocol.bedrock.session;
 import protocol.bedrock.handshake;
 
 fn is_double_plant(block_id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(block_id, name);
-    return name == "minecraft:tall_grass"
-        || name == "minecraft:large_fern"
-        || name == "minecraft:sunflower"
-        || name == "minecraft:lilac"
-        || name == "minecraft:rose_bush"
-        || name == "minecraft:peony"
-        || name == "minecraft:tall_seagrass"
-        || name == "minecraft:pitcher_plant";
+    return blocks::is_double_plant(block_id);
 }
 
 fn bedrock_break_ticks(w: world::World&, p: player::Player&, block_id: u16) -> i32 {
@@ -113,6 +105,7 @@ fn break_block_bedrock(
     w:          world::World&,
     pmgr:       player::Manager&,
     drop_store: drops::Store&,
+    containers: container::Store&,
 ) {
     let cur_blk = world::get_block(w, bx, by, bz);
     if cur_blk == blocks::AIR { return; }
@@ -149,7 +142,7 @@ fn break_block_bedrock(
     }
 
     // Clear paired upper/lower half of 2-block-tall plants.
-    if is_double_plant(cur_blk) {
+    if blocks::is_double_plant(cur_blk) {
         var cur_name: u8[>..] = [];
         blocks::append_name(cur_blk, cur_name);
         let dys: i32[2] = [1, -1];
@@ -187,6 +180,32 @@ fn break_block_bedrock(
     }
     if redstone::is_redstone_block(cur_blk) {
         trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
+    }
+    if cur_blk == blocks::CHEST {
+        let cidx = container::find_chest(containers, bx, by, bz);
+        if cidx >= 0 {
+            for si in 27 {
+                let st = containers.chests[cidx].slots[si];
+                if !item::is_empty(st) {
+                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
+                }
+            }
+            let _ = container::remove_chest(containers, bx, by, bz);
+        }
+    } else if cur_blk == blocks::FURNACE || cur_blk == blocks::FURNACE_LIT {
+        let fidx = container::find_furnace(containers, bx, by, bz);
+        if fidx >= 0 {
+            if !item::is_empty(containers.furnaces[fidx].input) {
+                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].input);
+            }
+            if !item::is_empty(containers.furnaces[fidx].fuel) {
+                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].fuel);
+            }
+            if !item::is_empty(containers.furnaces[fidx].output) {
+                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].output);
+            }
+            let _ = container::remove_furnace(containers, bx, by, bz);
+        }
     }
     if pmgr.players[pidx].gamemode != 1 {
         hunger::exhaust_break_block(pmgr.players[pidx].hunger_state);
@@ -228,6 +247,7 @@ fn handle_bedrock_break_action(
     pmgr:       player::Manager&,
     perms:      permission::Engine&,
     drop_store: drops::Store&,
+    containers: container::Store&,
 ) {
     if act == bedrock_packets::PLAYER_ACTION_START_BREAK {
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
@@ -236,7 +256,7 @@ fn handle_bedrock_break_action(
         let h = blocks::hardness(cur_blk);
         if pmgr.players[pidx].gamemode == 1 || h == 0.0 {
             clear_peer_crack(s, peer_idx, pmgr, pidx);
-            break_block_bedrock(s, pidx, bx, by, bz, w, pmgr, drop_store);
+            break_block_bedrock(s, pidx, bx, by, bz, w, pmgr, drop_store, containers);
             return;
         }
         let bt = bedrock_break_ticks(w, pmgr.players[pidx], cur_blk);
@@ -344,12 +364,12 @@ fn handle_bedrock_break_action(
                 tz = s.peers[peer_idx].break_z;
             }
             clear_peer_crack(s, peer_idx, pmgr, pidx);
-            break_block_bedrock(s, pidx, tx, ty, tz, w, pmgr, drop_store);
+            break_block_bedrock(s, pidx, tx, ty, tz, w, pmgr, drop_store, containers);
         }
     } else if act == bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY || act == bedrock_packets::PLAYER_ACTION_CREATIVE_DESTROY {
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         clear_peer_crack(s, peer_idx, pmgr, pidx);
-        break_block_bedrock(s, pidx, bx, by, bz, w, pmgr, drop_store);
+        break_block_bedrock(s, pidx, bx, by, bz, w, pmgr, drop_store, containers);
     } else if act == bedrock_packets::PLAYER_ACTION_DROP_ITEM {
         drop_held_bedrock_item(s, peer_idx, pidx, pmgr, drop_store);
     } else if act == bedrock_packets::PLAYER_ACTION_MISSED_SWING {
@@ -436,6 +456,7 @@ fn handle_player_auth_input(
     pmgr:       player::Manager&,
     perms:      permission::Engine&,
     drop_store: drops::Store&,
+    containers: container::Store&,
 ) {
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
@@ -554,7 +575,7 @@ fn handle_player_auth_input(
     }
     // Process ServerAuthoritativeBlockBreaking actions from PlayerAuthInput.BlockActions
     for ba in ai.block_actions {
-        handle_bedrock_break_action(s, peer_idx, pidx, ba.action, ba.x, ba.y, ba.z, ba.face, w, pmgr, perms, drop_store);
+        handle_bedrock_break_action(s, peer_idx, pidx, ba.action, ba.x, ba.y, ba.z, ba.face, w, pmgr, perms, drop_store, containers);
     }
     // Process embedded ItemInteractionData (InputFlagPerformItemInteraction = bit 34)
     if ai.has_item_tx {
@@ -562,7 +583,7 @@ fn handle_player_auth_input(
             // UseItemActionBreakBlock
             broadcast_player_swing(s, peer_idx, pmgr, pidx);
             clear_peer_crack(s, peer_idx, pmgr, pidx);
-            break_block_bedrock(s, pidx, ai.item_bx, ai.item_by, ai.item_bz, w, pmgr, drop_store);
+            break_block_bedrock(s, pidx, ai.item_bx, ai.item_by, ai.item_bz, w, pmgr, drop_store, containers);
         } else if ai.item_action_type == 0 {
             // UseItemActionClickBlock -> redstone interact / double-slab / block placement / food fallback
             handle_bedrock_click_block(s, peer_idx, pidx, ai.item_bx, ai.item_by, ai.item_bz, ai.item_face, ai.item_hotbar_slot, w, pmgr);
@@ -1086,6 +1107,7 @@ fn handle_inventory_transaction(
     pmgr:       player::Manager&,
     drop_store: drops::Store&,
     mobs:       mob::Store&,
+    containers: container::Store&,
 ) {
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
@@ -1103,7 +1125,7 @@ fn handle_inventory_transaction(
     if tx.tx_type == 2 {
         if tx.action_type == 2 {
             // Break block (legacy InventoryTransaction path)
-            break_block_bedrock(s, pidx, tx.bx, tx.by, tx.bz, w, pmgr, drop_store);
+            break_block_bedrock(s, pidx, tx.bx, tx.by, tx.bz, w, pmgr, drop_store, containers);
         } else if tx.action_type == 0 {
             handle_bedrock_click_block(s, peer_idx, pidx, tx.bx, tx.by, tx.bz, tx.face, tx.hotbar_slot, w, pmgr);
         } else if tx.action_type == 1 {
@@ -1286,6 +1308,7 @@ fn handle_single_game_packet(
     perms:      permission::Engine&,
     drop_store: drops::Store&,
     mobs:       mob::Store&,
+    containers: container::Store&,
 ) {
     if pk_id == bedrock_packets::PK_REQUEST_NETWORK_SETTINGS {
         handle_request_network_settings(s, peer_idx, body);
@@ -1302,7 +1325,7 @@ fn handle_single_game_packet(
     } else if pk_id == bedrock_packets::PK_SET_LOCAL_PLAYER_INIT {
         logging::info("bedrock", "Bedrock client finished spawn initialization");
     } else if pk_id == bedrock_packets::PK_PLAYER_AUTH_INPUT {
-        handle_player_auth_input(s, peer_idx, body, w, pmgr, perms, drop_store);
+        handle_player_auth_input(s, peer_idx, body, w, pmgr, perms, drop_store, containers);
     } else if pk_id == bedrock_packets::PK_TEXT {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len || body.len < 3 { return; }
@@ -1438,7 +1461,7 @@ fn handle_single_game_packet(
             }
         }
     } else if pk_id == bedrock_packets::PK_INVENTORY_TRANSACTION {
-        handle_inventory_transaction(s, peer_idx, body, w, pmgr, drop_store, mobs);
+        handle_inventory_transaction(s, peer_idx, body, w, pmgr, drop_store, mobs, containers);
     } else if pk_id == bedrock_packets::PK_INTERACT {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
@@ -1515,7 +1538,7 @@ fn handle_single_game_packet(
             bedrock_packets::encode_set_actor_data_player(ad, p.entity_id as! u64, p.air_supply, p.breathing, p.sneaking, p.sprinting, p.swimming, p.on_fire, w.age as! u64);
             broadcast_game_packet_except(s, peer_idx, ad);
         } else {
-            handle_bedrock_break_action(s, peer_idx, pidx, act, bx, by, bz, 1, w, pmgr, perms, drop_store);
+            handle_bedrock_break_action(s, peer_idx, pidx, act, bx, by, bz, 1, w, pmgr, perms, drop_store, containers);
         }
     } else if pk_id == bedrock_packets::PK_REQUEST_ABILITY || pk_id == bedrock_packets::PK_SET_PLAYER_GAME_TYPE {
         let pidx = s.peers[peer_idx].player_idx;
@@ -1596,6 +1619,7 @@ fn handle_game_packet(
     perms:      permission::Engine&,
     drop_store: drops::Store&,
     mobs:       mob::Store&,
+    containers: container::Store&,
 ) {
     var inner: u8[>..] = [];
     if !bedrock_packets::decompress_game_batch(batch, inner) {
@@ -1609,7 +1633,7 @@ fn handle_game_packet(
     while off < inner.len && n_pkts < 64 {
         let pk_id, boff, blen, next_off, ok = bedrock_packets::unwrap_game_batch_at(inner, off);
         if !ok { break; }
-        handle_single_game_packet(s, peer_idx, pk_id, inner[boff..boff + blen], w, pmgr, perms, drop_store, mobs);
+        handle_single_game_packet(s, peer_idx, pk_id, inner[boff..boff + blen], w, pmgr, perms, drop_store, mobs, containers);
         if next_off <= off { break; }
         off = next_off;
         n_pkts++;
