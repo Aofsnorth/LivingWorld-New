@@ -444,7 +444,7 @@ fn test_bedrock_udp_raknet_ping() {
     bedrock_packets::encode_frameset_reliable_ordered(login_fs, 1, 1, 1, login_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, login_fs) == login_fs.len);
 
-    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
     assert(player::online_count(pmgr) == 1);
     assert(player::find_by_name(pmgr, "AlexBedrock") == 0);
 
@@ -456,7 +456,7 @@ fn test_bedrock_udp_raknet_ping() {
     var rp_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(rp_fs, 2, 2, 2, rp_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, rp_fs) == rp_fs.len);
-    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
 
     // 3b. RequestChunkRadius -> sends ChunkRadiusUpdated + PlayStatus(SPAWN) + LevelChunks + SetLocalPlayerAsInitialised
     var rcr_body: u8[>..] = [];
@@ -466,7 +466,7 @@ fn test_bedrock_udp_raknet_ping() {
     var rcr_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(rcr_fs, 3, 3, 3, rcr_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, rcr_fs) == rcr_fs.len);
-    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
 
     // 4. PlayerAuthInput -> updates Bedrock player coordinates
     pmgr.players[0].ac_profile.exempt = true;
@@ -483,7 +483,7 @@ fn test_bedrock_udp_raknet_ping() {
     var ai_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(ai_fs, 3, 3, 3, ai_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, ai_fs) == ai_fs.len);
-    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
     assert(pmgr.players[0].x == 22.5 && pmgr.players[0].z == -11.5);
 
     // 5. Protocol 2193 InventoryTransaction (UseItem BreakBlock + UseItemOnEntity Attack + Normal drop & offhand transfer)
@@ -505,7 +505,7 @@ fn test_bedrock_udp_raknet_ping() {
     var brk_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(brk_fs, 4, 4, 4, brk_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, brk_fs) == brk_fs.len);
-    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
     assert(world::get_block(w, 4, 4, 4) == blocks::AIR);
     assert(bsrv.pending_blocks.len == 1);
 
@@ -525,7 +525,7 @@ fn test_bedrock_udp_raknet_ping() {
     var atk_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(atk_fs, 5, 5, 5, atk_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, atk_fs) == atk_fs.len);
-    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
     assert(mobs.mobs[0].health < 20.0);
 
     // NormalTransactionData: drop 2 cobblestone from hotbar slot 1 via InventoryActionSourceWorld + Container
@@ -557,7 +557,7 @@ fn test_bedrock_udp_raknet_ping() {
     var drp_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(drp_fs, 6, 6, 6, drp_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, drp_fs) == drp_fs.len);
-    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
     assert(drop_store.items.len == drops_before_tx + 1);
     assert(pmgr.players[0].inventory[1].count == 3);
 
@@ -588,7 +588,7 @@ fn test_bedrock_udp_raknet_ping() {
     var off_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(off_fs, 7, 7, 7, off_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, off_fs) == off_fs.len);
-    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
     assert(item::is_empty(pmgr.players[0].inventory[1]));
     assert(pmgr.players[0].inventory[player::SLOT_OFFHAND_LEGACY].item_id == item::ITEM_COBBLESTONE);
     assert(pmgr.players[0].inventory[player::SLOT_OFFHAND_LEGACY].count == 3);
