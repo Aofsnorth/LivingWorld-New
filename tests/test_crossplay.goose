@@ -743,4 +743,9 @@ fn test_bedrock_udp_raknet_ping() {
     bedrock_packets::encode_item_stack_response_ok(isresp, 7, rslots);
     let pid_ir, boff_ir, _, _, ok_ir = bedrock_packets::unwrap_game_batch_at(isresp, 2);
     assert(ok_ir && pid_ir == bedrock_packets::PK_ITEM_STACK_RESPONSE && isresp[boff_ir] == 1 && isresp[boff_ir + 1] == 0);
+
+    var mae: u8[>..] = [];
+    bedrock_packets::encode_mob_armour_equipment(mae, 42, player::ITEM_GOLD_HELMET, player::ITEM_GOLD_CHESTPLATE, 0, 0);
+    let pid_mae, _, blen_mae, _, ok_mae = bedrock_packets::unwrap_game_batch_at(mae, 2);
+    assert(ok_mae && pid_mae == bedrock_packets::PK_MOB_ARMOUR_EQUIPMENT && blen_mae > 20);
 }

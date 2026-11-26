@@ -73,6 +73,14 @@ fn broadcast_time(
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
 }
 
+fn armor_sig(p: player::Player&) -> u64 {
+    let b: u64 = p.inventory[36].item_id;
+    let l: u64 = p.inventory[37].item_id;
+    let c: u64 = p.inventory[38].item_id;
+    let h: u64 = p.inventory[39].item_id;
+    return b | (l << 16) | (c << 32) | (h << 48);
+}
+
 // Synchronize cross-edition player visibility (join/leave), smooth 20Hz positions,
 // and pose/metadata flags (sneaking, sprinting, swimming, on_fire):
 // Java clients see Bedrock players, Bedrock clients see Java players.
@@ -145,6 +153,22 @@ fn sync_player_positions(
                             java_proto::broadcast_play(jsrv, jeq);
                             p.last_sync_held_id = hstb.item_id;
                             p.last_sync_held_cnt = hstb.count;
+                        }
+                        let asig_b = armor_sig(p);
+                        if asig_b != p.last_sync_armor_sig {
+                            var jarm: u8[>..] = [];
+                            java_packets::encode_set_equipment(jarm, p.entity_id, 2, p.inventory[36]);
+                            java_packets::encode_set_equipment(jarm, p.entity_id, 3, p.inventory[37]);
+                            java_packets::encode_set_equipment(jarm, p.entity_id, 4, p.inventory[38]);
+                            java_packets::encode_set_equipment(jarm, p.entity_id, 5, p.inventory[39]);
+                            java_proto::broadcast_play(jsrv, jarm);
+                            p.last_sync_armor_sig = asig_b;
+                        }
+                        if p.pending_swing {
+                            var jsw: u8[>..] = [];
+                            java_packets::encode_entity_animation(jsw, p.entity_id, 0);
+                            java_proto::broadcast_play(jsrv, jsw);
+                            p.pending_swing = false;
                         }
                     }
                 } else if p.java_spawned {
@@ -253,6 +277,26 @@ fn sync_player_positions(
                             bedrock_proto::broadcast_game_packet(bsrv, beq);
                             p.last_sync_held_id = hstj.item_id;
                             p.last_sync_held_cnt = hstj.count;
+                        }
+                        let asig_j = armor_sig(p);
+                        if asig_j != p.last_sync_armor_sig {
+                            var barm: u8[>..] = [];
+                            bedrock_packets::encode_mob_armour_equipment(
+                                barm,
+                                p.entity_id as! u64,
+                                p.inventory[39].item_id,
+                                p.inventory[38].item_id,
+                                p.inventory[37].item_id,
+                                p.inventory[36].item_id,
+                            );
+                            bedrock_proto::broadcast_game_packet(bsrv, barm);
+                            p.last_sync_armor_sig = asig_j;
+                        }
+                        if p.pending_swing {
+                            var bsw: u8[>..] = [];
+                            bedrock_packets::encode_animate(bsw, bedrock_packets::ANIMATE_SWING_ARM, p.entity_id as! u64, "attack");
+                            bedrock_proto::broadcast_game_packet(bsrv, bsw);
+                            p.pending_swing = false;
                         }
                     }
                 } else if p.bedrock_spawned {

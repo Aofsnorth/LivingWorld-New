@@ -763,6 +763,7 @@ fn handle_play_actions(
             }
         }
     } else if pid == java_packets::SB_PLAY_PUNCH {
+        pmgr.players[c.player_idx].pending_swing = true;
         var anim: u8[>..] = [];
         java_packets::encode_entity_animation(anim, pmgr.players[c.player_idx].entity_id, 0);
         broadcast_play_except(s, c.fd, anim);

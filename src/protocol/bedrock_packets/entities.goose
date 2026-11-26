@@ -1046,6 +1046,26 @@ fn decode_mob_equipment_slot(payload: const u8[:]) -> u8, u8, bool {
     return hotbar_slot, window_id, true;
 }
 
+// Protocol 2193 MobArmourEquipment (0x20, gophertunnel v1.62.0):
+//   EntityRuntimeID(VarUInt64), Helmet, Chestplate, Leggings, Boots, Body (5x ItemInstance).
+fn encode_mob_armour_equipment(
+    out:        u8[>..]&,
+    runtime_id: u64,
+    helm_id:    u16,
+    chest_id:   u16,
+    legs_id:    u16,
+    boots_id:   u16,
+) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    write_item_instance(body, helm_id, if helm_id != 0 { 1 } else { 0 });
+    write_item_instance(body, chest_id, if chest_id != 0 { 1 } else { 0 });
+    write_item_instance(body, legs_id, if legs_id != 0 { 1 } else { 0 });
+    write_item_instance(body, boots_id, if boots_id != 0 { 1 } else { 0 });
+    write_item_instance(body, 0, 0); // Body (horse/wolf armor) = empty
+    wrap_game_batch(out, PK_MOB_ARMOUR_EQUIPMENT, body);
+}
+
 // Decode Bedrock PlayerAction (0x24):
 //   EntityRuntimeID(VarUInt64), ActionType(ZigZag32), BlockPosition(3x ZigZag32), ...
 fn decode_player_action(payload: const u8[:]) -> i32, i32, i32, i32, bool {

@@ -56,6 +56,7 @@ const PK_MOB_EFFECT:                 i32 = 0x1C;
 const PK_UPDATE_ATTRIBUTES:          i32 = 0x1D;
 const PK_INVENTORY_TRANSACTION:      i32 = 0x1E;
 const PK_MOB_EQUIPMENT:              i32 = 0x1F;
+const PK_MOB_ARMOUR_EQUIPMENT:       i32 = 0x20;
 const PK_INTERACT:                   i32 = 0x21;
 const PK_PLAYER_ACTION:              i32 = 0x24;
 const PK_SET_ACTOR_DATA:             i32 = 0x27;
