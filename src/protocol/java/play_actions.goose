@@ -733,7 +733,7 @@ fn handle_play_actions(
                     var hurt: u8[>..] = [];
                     java_packets::encode_hurt_animation(hurt, target_id, 0.0);
                     if is_crit {
-                        java_packets::encode_entity_animation(hurt, target_id, 4);
+                        java_packets::encode_animate_effect(hurt, target_id, 4);
                     }
                     broadcast_play(s, hurt);
                     if killed {

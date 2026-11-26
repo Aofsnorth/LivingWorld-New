@@ -57,6 +57,7 @@ const SB_CFG_KNOWN_PACKS: i32 = 7;
 const CB_PLAY_SPAWN_ENTITY:        i32 = 1;
 const CB_PLAY_ENTITY_ANIM:         i32 = 2;
 const CB_PLAY_BLOCK_CHANGED_ACK:   i32 = 4;
+const CB_PLAY_ANIMATE:             i32 = 2;
 const CB_PLAY_BLOCK_DESTRUCTION:   i32 = 5;
 const CB_PLAY_BLOCK_UPDATE:        i32 = 8;
 const CB_PLAY_CHANGE_DIFFICULTY:   i32 = 10;

@@ -635,8 +635,17 @@ fn test_bedrock_udp_raknet_ping() {
     let flc_val, ok_flcv = binary::read_i64be(flc, flc_n1 + flc_n2);
     assert(ok_flcv && ((flc_val >> 32) as i32) == 2 && ((flc_val & 0xFFFFFFFF) as! i32) == -1);
 
-    // 2. Java SwingAnimation packet ID = 123
+    // 2. Java SwingAnimation packet ID = 123 with 4 VarInts (entityId, hand, WHACK=1, duration=6)
+    //    and ClientboundGameAnimate packet ID = 2 for crit particles (action=4).
     assert(java_packets::CB_PLAY_SWING_ANIMATION == 123);
+    assert(java_packets::CB_PLAY_ANIMATE == 2);
+    var sw_buf: u8[>..] = [];
+    java_packets::encode_entity_animation(sw_buf, 7, 0);
+    // Framed: len(5), pid(123), entity_id(7), hand(0), type(1), duration(6)
+    assert(sw_buf.len == 6 && sw_buf[0] == 5 && sw_buf[1] == 123 && sw_buf[2] == 7 && sw_buf[3] == 0 && sw_buf[4] == 1 && sw_buf[5] == 6);
+    var crit_buf: u8[>..] = [];
+    java_packets::encode_animate_effect(crit_buf, 7, 4);
+    assert(crit_buf.len == 4 && crit_buf[0] == 3 && crit_buf[1] == 2 && crit_buf[2] == 7 && crit_buf[3] == 4);
 
     // 3. Java Respawn uses VarInt gamemode (no raw u8) + VarInt(0) dataKept
     var rsp: u8[>..] = [];

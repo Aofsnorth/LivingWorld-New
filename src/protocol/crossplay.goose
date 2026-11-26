@@ -428,7 +428,7 @@ fn sync_player_combat(
         }
         if p.pending_crit {
             var jcrit: u8[>..] = [];
-            java_packets::encode_entity_animation(jcrit, p.entity_id, 4);
+            java_packets::encode_animate_effect(jcrit, p.entity_id, 4);
             java_proto::broadcast_play(jsrv, jcrit);
             var bcrit: u8[>..] = [];
             bedrock_packets::encode_animate(bcrit, 4, p.entity_id as! u64, "");

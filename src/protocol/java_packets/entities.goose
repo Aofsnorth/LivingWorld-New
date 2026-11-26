@@ -223,10 +223,29 @@ fn encode_remove_entity(out: u8[>..]&, entity_id: i32) {
     codec::frame_java_packet(out, CB_PLAY_REMOVE_ENTITIES, body);
 }
 
-fn encode_entity_animation(out: u8[>..]&, entity_id: i32, hand: u8) {
+// Java 26.3 (Protocol 777) ClientboundGameAnimate (packet 2):
+//   entityId(VarInt), action(UnsignedByte: 2=leave_bed, 4=crit, 5=magic_crit).
+fn encode_animate_effect(out: u8[>..]&, entity_id: i32, action: u8) {
     var body: u8[>..] = [];
     codec::write_i32(body, entity_id);
-    body.push(hand);
+    body.push(action);
+    codec::frame_java_packet(out, CB_PLAY_ANIMATE, body);
+}
+
+// Java 26.3 (Protocol 777) ClientboundGameSwingAnimation (packet 123):
+//   entityId(VarInt), hand(VarInt: 0=MAIN_HAND, 1=OFF_HAND),
+//   SwingAnimation{type(VarInt: 1=WHACK), duration(VarInt: 6=DEFAULT)}.
+// Non-hand action IDs (e.g. 4=crit particles) route to ClientboundGameAnimate (packet 2).
+fn encode_entity_animation(out: u8[>..]&, entity_id: i32, hand: u8) {
+    if hand > 1 {
+        encode_animate_effect(out, entity_id, hand);
+        return;
+    }
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    codec::write_i32(body, hand); // InteractionHand (0=MAIN_HAND, 1=OFF_HAND)
+    codec::write_i32(body, 1);           // SwingAnimationType.WHACK = 1
+    codec::write_i32(body, 6);           // SwingAnimation.DEFAULT.duration = 6
     codec::frame_java_packet(out, CB_PLAY_SWING_ANIMATION, body);
 }
 
