@@ -107,8 +107,9 @@ fn poll_input(
     w:       world::World&,
     players: player::Manager&,
     perms:   permission::Engine&,
-) {
-    if !st.active { return; }
+    out_res: command::CommandResult&,
+) -> bool {
+    if !st.active { return false; }
     var loops = 0;
     while loops < 32 {
         let key = net::tui_poll_key();
@@ -119,7 +120,7 @@ fn poll_input(
         if key == 3 {
             // Ctrl+C -> graceful shutdown
             net::request_stop();
-            return;
+            return false;
         }
         if key == 8 {
             if st.input.len > 0 {
@@ -158,18 +159,20 @@ fn poll_input(
                 if trimmed == "stop" || trimmed == "exit" || trimmed == "quit" || trimmed == "/stop" {
                     st.input.clear();
                     net::request_stop();
-                    return;
+                    return false;
                 }
                 let res = command::dispatch("console", true, trimmed, w, players, perms);
                 if res.output.len > 0 {
                     logging::info("Server", res.output);
                 }
-                if res.request_stop {
-                    st.input.clear();
-                    net::request_stop();
-                    return;
-                }
+                out_res = res;
                 st.scroll_offset = 0;
+                st.input.clear();
+                if res.request_stop {
+                    net::request_stop();
+                    return false;
+                }
+                return true;
             }
             st.input.clear();
             continue;
@@ -178,6 +181,7 @@ fn poll_input(
             st.input.push(key as u8);
         }
     }
+    return false;
 }
 
 fn render(st: State&, cfg: config::Config, online: i32, _ticks: i64) {

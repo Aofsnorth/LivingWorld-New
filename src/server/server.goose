@@ -161,6 +161,42 @@ fn start_server(
     return true;
 }
 
+fn apply_console_command_result(
+    res:      command::CommandResult,
+    rt:       Runtime&,
+    w:        world::World&,
+    players:  player::Manager&,
+    mobs:     mob::Store&,
+    java_srv: java_proto::Server&,
+) {
+    if res.ok {
+        match res.action {
+            BroadcastChat => {
+                crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, res.extra_text);
+            },
+            KickPlayer => {
+                let _ = crossplay::kick_player(java_srv, rt.bedrock_srv, players, res.target_name, res.extra_text);
+            },
+            SetTime => {
+                crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
+            },
+            SetWeather => {
+                crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state.phase);
+            },
+            SetBlock => {
+                crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
+            },
+            SummonMob => {
+                let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+            },
+            _ => {},
+        }
+    }
+    if res.request_stop {
+        net::request_stop();
+    }
+}
+
 fn save_all_players(rt: Runtime&, players: player::Manager&) {
     if !rt.cfg.world.persistence { return; }
     var pdata_dir: u8[>..] = [];
@@ -300,7 +336,8 @@ fn tick_once(
                     crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, a.x, a.y, a.z, a.block_id);
                 },
                 RunCommand => {
-                    let _ = command::dispatch("plugin", true, a.text, w, players, perms);
+                    let pres = command::dispatch("plugin", true, a.text, w, players, perms);
+                    apply_console_command_result(pres, rt, w, players, mobs, java_srv);
                 },
             }
         }
@@ -337,32 +374,7 @@ fn tick_once(
             if res.output.len > 0 {
                 logging::info("console", res.output);
             }
-            if res.ok {
-                match res.action {
-                    BroadcastChat => {
-                        crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, res.extra_text);
-                    },
-                    KickPlayer => {
-                        let _ = crossplay::kick_player(java_srv, rt.bedrock_srv, players, res.target_name, res.extra_text);
-                    },
-                    SetTime => {
-                        crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
-                    },
-                    SetWeather => {
-                        crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state.phase);
-                    },
-                    SetBlock => {
-                        crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
-                    },
-                    SummonMob => {
-                        let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
-                    },
-                    _ => {},
-                }
-            }
-            if res.request_stop {
-                net::request_stop();
-            }
+            apply_console_command_result(res, rt, w, players, mobs, java_srv);
         }
     }
 
@@ -459,7 +471,10 @@ fn run_loop(
     while !net::stop_requested() {
         let t0 = clock_ns();
         if tui_st.active {
-            tui::poll_input(tui_st, w, players, perms);
+            var tui_res = command::CommandResult {};
+            if tui::poll_input(tui_st, w, players, perms, tui_res) {
+                apply_console_command_result(tui_res, rt, w, players, mobs, java_srv);
+            }
         }
         tick_once(rt, w, players, mobs, drop_store, containers, perms, java_srv);
         if tui_st.active {
