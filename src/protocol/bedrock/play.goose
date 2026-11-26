@@ -368,13 +368,29 @@ fn is_solid_support_block(blk: u16) -> bool {
     return true;
 }
 
+fn name_contains(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false; }
+    let limit = hay.len - needle.len + 1;
+    for i in limit {
+        var matched = true;
+        for j in needle.len {
+            if hay[i + j] != needle[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return true; }
+    }
+    return false;
+}
+
 fn is_solid_ground_at(w: world::World&, x: f64, feet_y: f64, z: f64) -> bool {
     let ox: f64[5] = [0.0, -0.29, -0.29, 0.29, 0.29];
     let oz: f64[5] = [0.0, -0.29, 0.29, -0.29, 0.29];
 
     // Full-block top surface check (mirrors Go isSolidGroundAt)
     let by = floor(feet_y - 0.20) as i32;
-    let top_diff = feet_y - ((by + 1) as f64);
+    let top_diff = feet_y - (by + 1);
     if top_diff >= -0.12 && top_diff <= 0.22 {
         for i in 5 {
             let bx = floor(x + ox[i]) as i32;
@@ -391,7 +407,7 @@ fn is_solid_ground_at(w: world::World&, x: f64, feet_y: f64, z: f64) -> bool {
 
     // Half-slab / stair mid-block surface check around Y + 0.5
     let by_slab = floor(feet_y - 0.05) as i32;
-    let slab_frac = feet_y - (by_slab as f64);
+    let slab_frac = feet_y - by_slab;
     let slab_diff = if slab_frac >= 0.5 { slab_frac - 0.5 } else { 0.5 - slab_frac };
     if slab_diff <= 0.15 {
         for i in 5 {
@@ -401,7 +417,7 @@ fn is_solid_ground_at(w: world::World&, x: f64, feet_y: f64, z: f64) -> bool {
             if !is_solid_support_block(blk) { continue; }
             var bname: u8[>..] = [];
             blocks::append_name(blk, bname);
-            if blocks::is_slab_name(bname) || blocks::is_stairs_name(bname) {
+            if name_contains(bname, "slab") || name_contains(bname, "stairs") {
                 return true;
             }
         }
@@ -458,7 +474,7 @@ fn handle_player_auth_input(
     pmgr.players[pidx].yaw = ai.yaw;
     pmgr.players[pidx].pitch = ai.pitch;
     let ascending = (feet_y > p0.y + 0.02) || (p0.fall_distance == 0.0 && flag_start_jump);
-    let solid_below = is_solid_ground_at(w, ai.x as f64, feet_y, ai.z as f64);
+    let solid_below = is_solid_ground_at(w, ai.x, feet_y, ai.z);
     let on_ground = !ascending && solid_below && (flag_vert_coll || feet_y <= p0.y + 0.02);
     let fdmg = player::update_movement_in_world(pmgr.players[pidx], w, ai.x, feet_y, ai.z, on_ground);
     if fdmg > 0.0 {
