@@ -133,12 +133,8 @@ fn handle_player_auth_input(
     pmgr.players[pidx].yaw = ai.yaw;
     pmgr.players[pidx].pitch = ai.pitch;
     let below_blk = world::get_block(w, floor(ai.x as f64) as i32, floor(feet_y - 0.08) as i32, floor(ai.z as f64) as i32);
-    let feet_blk = world::get_block(w, floor(ai.x as f64) as i32, floor(feet_y) as i32, floor(ai.z as f64) as i32);
-    if blocks::is_fall_reset(feet_blk) || blocks::is_fall_reset(below_blk) {
-        pmgr.players[pidx].fall_distance = 0.0;
-    }
-    let on_ground = below_blk != blocks::AIR && below_blk != blocks::WATER && below_blk != blocks::LAVA;
-    let fdmg = player::update_movement(pmgr.players[pidx], ai.x, feet_y, ai.z, on_ground);
+    let on_ground = below_blk != blocks::AIR && !blocks::is_fluid(below_blk);
+    let fdmg = player::update_movement_in_world(pmgr.players[pidx], w, ai.x, feet_y, ai.z, on_ground);
     if fdmg > 0.0 {
         sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, false, true);
         var hurt_ev: u8[>..] = [];

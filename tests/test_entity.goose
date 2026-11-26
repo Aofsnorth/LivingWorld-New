@@ -257,6 +257,19 @@ fn test_player_crit_environment_and_death_messages() {
     let fr_out = player::tick_player_environment(pmgr.players[idx], w);
     assert(fr_out.damage == 0.0 && !pmgr.players[idx].on_fire);
 
+    // 1-block-deep water over solid stone must cancel fall damage completely (even when landing on_ground=true)
+    world::set_block(w, 20, 4, 20, blocks::STONE);
+    world::set_block(w, 20, 5, 20, blocks::WATER);
+    pmgr.players[idx].x = 20.5;
+    pmgr.players[idx].y = 25.0;
+    pmgr.players[idx].z = 20.5;
+    pmgr.players[idx].on_ground = false;
+    pmgr.players[idx].fall_distance = 0.0;
+    let _ = player::update_movement_in_world(pmgr.players[idx], w, 20.5, 10.0, 20.5, false);
+    assert(pmgr.players[idx].fall_distance == 15.0);
+    let water_fall_dmg = player::update_movement_in_world(pmgr.players[idx], w, 20.5, 5.0, 20.5, true);
+    assert(water_fall_dmg == 0.0 && pmgr.players[idx].fall_distance == 0.0);
+
     // Void damage below y=-64 kills with "fell out of the world"
     pmgr.players[idx].y = -70.0;
     pmgr.players[idx].health = 4.0;

@@ -55,7 +55,7 @@ fn handle_play_world(
                 send_conn(c, sb);
                 return true;
             }
-            let fdmg = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
+            let fdmg = player::update_movement_in_world(pmgr.players[c.player_idx], w, nx, ny, nz, on_ground);
             if fdmg > 0.0 {
                 var hpkt: u8[>..] = [];
                 let p = pmgr.players[c.player_idx];
@@ -92,7 +92,7 @@ fn handle_play_world(
             }
             pmgr.players[c.player_idx].yaw = yaw;
             pmgr.players[c.player_idx].pitch = pitch;
-            let fdmg = player::update_movement(pmgr.players[c.player_idx], nx, ny, nz, on_ground);
+            let fdmg = player::update_movement_in_world(pmgr.players[c.player_idx], w, nx, ny, nz, on_ground);
             if fdmg > 0.0 {
                 var hpkt: u8[>..] = [];
                 let p = pmgr.players[c.player_idx];

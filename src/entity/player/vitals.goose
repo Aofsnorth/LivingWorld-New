@@ -202,6 +202,54 @@ fn update_movement_at_ns(p: Player&, nx: f64, ny: f64, nz: f64, on_ground: bool,
     return fall_dmg;
 }
 
+fn is_fall_cushioned_block(id: u16) -> bool {
+    return blocks::is_fall_reset(id) || blocks::is_water(id) || blocks::is_waterlogged(id);
+}
+
+// Checks whether the player's AABB footprint (x +/- 0.3, z +/- 0.3) touches any
+// water, waterlogged, or fall-reset block at feet, directly below feet, or along
+// the vertical fall segment (prev_y -> ny) so 1-block-deep water / MLG buckets
+// always cancel fall damage on both Java and Bedrock.
+fn touches_fall_reset_along(w: world::World&, x: f64, prev_y: f64, ny: f64, z: f64) -> bool {
+    let min_bx = floor(x - 0.3) as i32;
+    let max_bx = floor(x + 0.3) as i32;
+    let min_bz = floor(z - 0.3) as i32;
+    let max_bz = floor(z + 0.3) as i32;
+    let lo_y = floor(ny - 0.08) as i32;
+    var hi_y = floor(if prev_y > ny { prev_y } else { ny }) as i32;
+    if hi_y > lo_y + 8 { hi_y = lo_y + 8; }
+    var by = lo_y;
+    while by <= hi_y {
+        var bx = min_bx;
+        while bx <= max_bx {
+            var bz = min_bz;
+            while bz <= max_bz {
+                if is_fall_cushioned_block(world::get_block(w, bx, by, bz)) {
+                    return true;
+                }
+                bz++;
+            }
+            bx++;
+        }
+        by++;
+    }
+    return false;
+}
+
+fn update_movement_in_world(p: Player&, w: world::World&, nx: f64, ny: f64, nz: f64, on_ground: bool) -> f64 {
+    if touches_fall_reset_along(w, nx, p.y, ny, nz) {
+        p.fall_distance = 0.0;
+        p.last_fall_distance = 0.0;
+        p.last_airborne_ns = 0;
+        p.x = nx;
+        p.y = ny;
+        p.z = nz;
+        p.on_ground = on_ground;
+        return 0.0;
+    }
+    return update_movement(p, nx, ny, nz, on_ground);
+}
+
 fn update_movement(p: Player&, nx: f64, ny: f64, nz: f64, on_ground: bool) -> f64 {
     return update_movement_at_ns(p, nx, ny, nz, on_ground, clock_ns());
 }
