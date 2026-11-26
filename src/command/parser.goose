@@ -175,6 +175,12 @@ fn deny(res: CommandResult&, cmd_name: const u8[:]) -> CommandResult {
     return res;
 }
 
+fn fail_cmd(res: CommandResult&, msg: const u8[:]) -> bool {
+    res.ok = false;
+    set_out(res, msg);
+    return true;
+}
+
 fn find_player_ci(pmgr: player::Manager&, name: const u8[:]) -> i64 {
     let exact = player::find_by_name(pmgr, name);
     if exact >= 0 { return exact; }
@@ -184,6 +190,38 @@ fn find_player_ci(pmgr: player::Manager&, name: const u8[:]) -> i64 {
         }
     }
     return -1;
+}
+
+// Resolve a player target token supporting standard Minecraft selectors (@s, @p, @r)
+// and case-insensitive username matching.
+fn resolve_target_player(pmgr: player::Manager&, sender: const u8[:], token: const u8[:]) -> i64 {
+    if token == "@s" || token == "@S" {
+        return find_player_ci(pmgr, sender);
+    }
+    if token == "@p" || token == "@P" {
+        let sx, sy, sz = sender_pos(pmgr, sender);
+        var best_idx:   i64 = -1;
+        var best_dist2: f64 = 1.0e30;
+        for i in pmgr.players.len {
+            if !pmgr.players[i].online { continue; }
+            let dx = pmgr.players[i].x - sx;
+            let dy = pmgr.players[i].y - sy;
+            let dz = pmgr.players[i].z - sz;
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if d2 < best_dist2 {
+                best_dist2 = d2;
+                best_idx = i;
+            }
+        }
+        return best_idx;
+    }
+    if token == "@r" || token == "@R" {
+        for i in pmgr.players.len {
+            if pmgr.players[i].online { return i; }
+        }
+        return -1;
+    }
+    return find_player_ci(pmgr, token);
 }
 
 fn sender_pos(pmgr: player::Manager&, sender: const u8[:]) -> f64, f64, f64 {

@@ -2,14 +2,10 @@
 namespace command;
 
 import std;
-import core.version;
-import core.config;
-import gameplay.blocks;
 import gameplay.item;
 import gameplay.permission;
 import gameplay.experience;
 import world.world;
-import world.weather;
 import entity.player;
 import command.parser;
 
@@ -39,7 +35,7 @@ fn dispatch_player(
             return true;
         }
         let target: const u8[:] = if nargs >= 2 { args.tokens[2] } else { sender };
-        let pidx = find_player_ci(pmgr, target);
+        let pidx = resolve_target_player(pmgr, sender, target);
         if pidx < 0 {
             res.ok = false;
             set_out(res, "Player not found");
@@ -61,7 +57,7 @@ fn dispatch_player(
         if nargs == 1 {
             // /tp <targetPlayer> (teleport sender to target)
             let sidx = find_player_ci(pmgr, sender);
-            let tidx = find_player_ci(pmgr, args.tokens[1]);
+            let tidx = resolve_target_player(pmgr, sender, args.tokens[1]);
             if sidx < 0 || tidx < 0 {
                 res.ok = false;
                 set_out(res, "Player not found");
@@ -85,8 +81,8 @@ fn dispatch_player(
         }
         if nargs == 2 {
             // /tp <player1> <player2>
-            let p1 = find_player_ci(pmgr, args.tokens[1]);
-            let p2 = find_player_ci(pmgr, args.tokens[2]);
+            let p1 = resolve_target_player(pmgr, sender, args.tokens[1]);
+            let p2 = resolve_target_player(pmgr, sender, args.tokens[2]);
             if p1 < 0 || p2 < 0 {
                 res.ok = false;
                 set_out(res, "Player not found");
@@ -142,7 +138,7 @@ fn dispatch_player(
         }
         if nargs >= 4 {
             // /tp <player> <x> <y> <z>
-            let pidx = find_player_ci(pmgr, args.tokens[1]);
+            let pidx = resolve_target_player(pmgr, sender, args.tokens[1]);
             if pidx < 0 {
                 res.ok = false;
                 set_out(res, "Player not found");
@@ -192,7 +188,7 @@ fn dispatch_player(
             pidx = find_player_ci(pmgr, sender);
             item_tok = args.tokens[1];
         } else {
-            let p_try = find_player_ci(pmgr, args.tokens[1]);
+            let p_try = resolve_target_player(pmgr, sender, args.tokens[1]);
             if p_try >= 0 {
                 pidx = p_try;
                 item_tok = args.tokens[2];
@@ -249,7 +245,7 @@ fn dispatch_player(
             return true;
         }
         let sub = lower_copy32(args.tokens[1]);
-        let pidx = find_player_ci(pmgr, args.tokens[2]);
+        let pidx = resolve_target_player(pmgr, sender, args.tokens[2]);
         if pidx < 0 {
             res.ok = false;
             set_out(res, "Player not found");
@@ -337,7 +333,7 @@ fn dispatch_player(
             set_out(res, "Usage: /effect <player> <speed|slowness|regen|resistance|poison|clear> [seconds] [amplifier]");
             return true;
         }
-        let pidx = find_player_ci(pmgr, args.tokens[1]);
+        let pidx = resolve_target_player(pmgr, sender, args.tokens[1]);
         if pidx < 0 {
             res.ok = false;
             set_out(res, "Player not found");

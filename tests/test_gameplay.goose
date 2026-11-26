@@ -547,6 +547,21 @@ fn test_commands() {
     assert(!stop_deny.ok && !stop_deny.request_stop);
     let stop_ok = command::dispatch("Console", true, "/stop", w, pmgr, perms);
     assert(stop_ok.ok && stop_ok.request_stop);
+
+    // Registry single-source-of-truth /help & /help <cmd> + @s/@p target selectors
+    assert(command::spec_count() == 23);
+    let tp_sp, tp_ok = command::find_spec("teleport");
+    assert(tp_ok && tp_sp.name == "tp");
+    let help_all = command::dispatch("Console", true, "/help", w, pmgr, perms);
+    assert(help_all.ok && contains_str(help_all.output, "/gamemode") && contains_str(help_all.output, "/whitelist"));
+    let help_player = command::dispatch("Alex", false, "/help", w, pmgr, perms);
+    assert(help_player.ok && contains_str(help_player.output, "/list") && !contains_str(help_player.output, "/stop"));
+    let help_tp = command::dispatch("Alex", false, "/help teleport", w, pmgr, perms);
+    assert(help_tp.ok && contains_str(help_tp.output, "/tp"));
+    let gm_self = command::dispatch("Steve", false, "/gm 1 @s", w, pmgr, perms);
+    assert(gm_self.ok && gm_self.target_name == "Steve");
+    let xp_near = command::dispatch("Steve", false, "/xp query @p", w, pmgr, perms);
+    assert(xp_near.ok && contains_str(xp_near.output, "Level"));
 }
 
 fn test_crafting() {

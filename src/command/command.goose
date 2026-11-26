@@ -2,6 +2,7 @@
 namespace command;
 
 import command.parser;
+import command.registry;
 import command.cmd_admin;
 import command.cmd_world;
 import command.cmd_player;

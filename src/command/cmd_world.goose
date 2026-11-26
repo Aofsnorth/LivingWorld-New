@@ -2,12 +2,8 @@
 namespace command;
 
 import std;
-import core.version;
-import core.config;
 import gameplay.blocks;
-import gameplay.item;
 import gameplay.permission;
-import gameplay.experience;
 import world.world;
 import world.weather;
 import entity.player;

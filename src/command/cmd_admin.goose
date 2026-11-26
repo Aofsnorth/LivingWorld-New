@@ -3,16 +3,12 @@ namespace command;
 
 import std;
 import core.version;
-import core.config;
 import core.access;
-import gameplay.blocks;
-import gameplay.item;
 import gameplay.permission;
-import gameplay.experience;
 import world.world;
-import world.weather;
 import entity.player;
 import command.parser;
+import command.registry;
 
 fn dispatch_admin(
     cmd:        const u8[:],
@@ -25,14 +21,19 @@ fn dispatch_admin(
     perms:      permission::Engine&,
     res:        CommandResult&,
 ) -> bool {
-    // --- /help ----------------------------------------------------------------------
+    // --- /help [command] ------------------------------------------------------------
     if cmd == "help" {
         if !check_perm(sender, is_console, perms, "help", true) { res = deny(res, "help"); return true; }
-        if is_console || permission::is_op(perms, sender) {
-            set_out(res, "Commands: /help /list /lwversion /msg /me /say /gamemode /tp /give /time /weather /summon /setblock /fill /xp /effect /op /deop /ops /whitelist /kick /perm /stop");
-        } else {
-            set_out(res, "Commands: /help /list /lwversion /msg /me");
+        var buf: u8[>..] = [];
+        if nargs >= 1 {
+            if !format_help_detail(args.tokens[1], buf) {
+                return fail_cmd(res, "Unknown command. Try /help");
+            }
+            set_out(res, buf);
+            return true;
         }
+        format_help_list(sender, is_console, perms, buf);
+        set_out(res, buf);
         return true;
     }
 
@@ -137,7 +138,7 @@ fn dispatch_admin(
             set_out(res, "Usage: /kick <player> [reason]");
             return true;
         }
-        let pidx = find_player_ci(pmgr, args.tokens[1]);
+        let pidx = resolve_target_player(pmgr, sender, args.tokens[1]);
         if pidx < 0 {
             res.ok = false;
             set_out(res, "Player not found");
@@ -166,7 +167,7 @@ fn dispatch_admin(
             set_out(res, "Usage: /msg <player> <text>");
             return true;
         }
-        let pidx = find_player_ci(pmgr, args.tokens[1]);
+        let pidx = resolve_target_player(pmgr, sender, args.tokens[1]);
         if pidx < 0 {
             res.ok = false;
             set_out(res, "Player not found");
