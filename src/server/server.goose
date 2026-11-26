@@ -205,20 +205,30 @@ fn tick_once(
     }
     w.block_changes.clear();
     crack::tick(g_cracks);
+    var prev_hp:   f32[>..] = [];
+    var prev_food: i32[>..] = [];
+    for p in players.players {
+        prev_hp.push(p.health);
+        prev_food.push(p.hunger_state.food);
+    }
     player::tick_all(players, w.difficulty);
-    for &p in players.players {
-        if !p.online { continue; }
-        let env = player::tick_player_environment(p, w);
-        if env.meta_changed || env.damage > 0.0 {
+    for pi in players.players.len {
+        if !players.players[pi].online { continue; }
+        let env = player::tick_player_environment(players.players[pi], w);
+        let hp_changed = players.players[pi].health != prev_hp[pi];
+        let food_changed = players.players[pi].hunger_state.food != prev_food[pi];
+        let took_dmg = players.players[pi].health < prev_hp[pi] || env.damage > 0.0;
+        let send_health = hp_changed || food_changed || env.damage > 0.0;
+        if env.meta_changed || send_health {
             if env.meta_changed {
-                p.meta_dirty = true;
+                players.players[pi].meta_dirty = true;
             }
-            match p.edition {
+            match players.players[pi].edition {
                 Bedrock => {
-                    bedrock_proto::sync_player_vitals(rt.bedrock_srv, p, w.age as! u64, env.meta_changed, env.damage > 0.0);
+                    bedrock_proto::sync_player_vitals(rt.bedrock_srv, players.players[pi], w.age as! u64, env.meta_changed, send_health);
                 },
                 Java => {
-                    java_proto::sync_player_vitals(java_srv, p, env.meta_changed, env.damage > 0.0, env.damage > 0.0);
+                    java_proto::sync_player_vitals(java_srv, players.players[pi], env.meta_changed, send_health, took_dmg);
                 },
             }
         }

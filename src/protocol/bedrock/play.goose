@@ -497,10 +497,12 @@ fn handle_single_game_packet(
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         if body.len >= 13 && body[12] == bedrock_packets::RESPAWN_CLIENT_READY {
-            let sy = world::surface_y(w, 0, 0) + 1.0;
-            player::respawn(pmgr.players[pidx], 0.5, sy, 0.5);
+            let sx, sy, sz = world::find_safe_spawn(w);
+            let rx = (sx as f64) + 0.5;
+            let rz = (sz as f64) + 0.5;
+            player::respawn(pmgr.players[pidx], rx, sy, rz);
             var rsp: u8[>..] = [];
-            bedrock_packets::encode_respawn(rsp, 0.5, sy as f32, 0.5, bedrock_packets::RESPAWN_READY, pmgr.players[pidx].entity_id as! u64);
+            bedrock_packets::encode_respawn(rsp, rx as f32, sy as f32, rz as f32, bedrock_packets::RESPAWN_READY, pmgr.players[pidx].entity_id as! u64);
             send_reliable(s, peer_idx, rsp);
             var attrs: u8[>..] = [];
             let rp = pmgr.players[pidx];
