@@ -36,7 +36,7 @@ Java Edition `26.1`–`26.3` (Protocols `775`–`777`) · Bedrock Edition `26.32
 | :--- | :--- | :--- |
 | **Core Architecture & Build** | 🟢 Working | Strictly acyclic 7-layer architecture, 7/7 passing test suites, ~2.5 MB native C99 FFI binary |
 | **Java Edition (`26.1`–`26.3`)** | 🟢 Playable | Join, terrain streaming, movement, combat, drops, vitals/effects, Locator Bar (`Waypoint`), chat, commands, and block/crack sync |
-| **Bedrock Edition (`1.26.50` / `26.52`)** | 🟡 Playable / Active WIP | RakNet v11, SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, smooth 60 FPS drop physics, `LevelSoundEvent`, and fall damage work; edge-case visual/chunk tuning ongoing |
+| **Bedrock Edition (`1.26.50` / `26.52`)** | 🟡 Playable / Active WIP | RakNet v11, SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, 20 TPS drop physics with smooth client-interpolated arcs, `LevelSoundEvent`, and fall damage work; edge-case visual/chunk tuning ongoing |
 | **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, bidirectional block/crack/destroy/chat/sound/effect sync, PvP & player push, Ely.by + Mojang + SkinBridge HD downscaler |
 | **Security & Plugins** | 🟢 Working | Runtime Anti-Cheat (move setback, reach, KillAura, autoclicker, block reach), `/whitelist` & persistent `/op`, cancellable Plugin Event Bus (`Join`/`Leave`/`Chat`/`Break`/`Place`/`Attack`/`Command`) |
 | **Lighting Engine & Resource Packs** | 🟡 Active WIP | Skylight/blocklight edge cases and live resource pack HTTP/chunk serving (`g_packs`) are still being refined |
