@@ -207,3 +207,98 @@ fn check_packet_rate(prof: Profile&) -> bool {
     }
     return true;
 }
+
+// Global runtime anticheat engine shared across Java, Bedrock, and server tick.
+var g_engine = Engine {};
+
+fn make_ctx(
+    key:       const u8[:],
+    x:         f64,
+    y:         f64,
+    z:         f64,
+    yaw:       f64,
+    pitch:     f64,
+    sprinting: bool,
+    on_ground: bool,
+    exempt:    bool,
+) -> PlayerCtx {
+    var ctx = PlayerCtx {
+        pos:       Vec3 { x: x, y: y, z: z },
+        yaw:       yaw,
+        pitch:     pitch,
+        sprinting: sprinting,
+        on_ground: on_ground,
+        exempt:    exempt,
+    };
+    copy40(ctx.key, key);
+    let n = if key.len < 32 { key.len } else { 32 };
+    for i in n { ctx.name.push(key[i]); }
+    return ctx;
+}
+
+// Returns true if movement is allowed, false if cancelled/setback by anticheat.
+fn check_player_move(
+    key:       const u8[:],
+    fx:        f64,
+    fy:        f64,
+    fz:        f64,
+    tx:        f64,
+    ty:        f64,
+    tz:        f64,
+    yaw:       f64,
+    pitch:     f64,
+    sprinting: bool,
+    on_ground: bool,
+    exempt:    bool,
+) -> bool {
+    if !g_engine.cfg.enabled || exempt { return true; }
+    let ctx = make_ctx(key, fx, fy, fz, yaw, pitch, sprinting, on_ground, exempt);
+    var ev = MoveEvent {
+        from:    Vec3 { x: fx, y: fy, z: fz },
+        to:      Vec3 { x: tx, y: ty, z: tz },
+        dt:      0.05,
+        real_dt: 0.05,
+    };
+    var outs: Outcome[>..] = [];
+    let _ = handle_move(g_engine, ctx, ev, outs);
+    return !ev.cancelled;
+}
+
+// Returns true if attack is allowed, false if cancelled by anticheat (Reach / KillAura / Autoclicker).
+fn check_player_attack(
+    key:    const u8[:],
+    px:     f64,
+    py:     f64,
+    pz:     f64,
+    yaw:    f64,
+    pitch:  f64,
+    tx:     f64,
+    ty:     f64,
+    tz:     f64,
+    exempt: bool,
+) -> bool {
+    if !g_engine.cfg.enabled || exempt { return true; }
+    let ctx = make_ctx(key, px, py, pz, yaw, pitch, false, true, exempt);
+    var ev = AttackEvent {
+        target_pos: Vec3 { x: tx, y: ty, z: tz },
+        interval:   0.25,
+    };
+    var outs: Outcome[>..] = [];
+    let _ = handle_attack(g_engine, ctx, ev, outs);
+    return !ev.cancelled;
+}
+
+// Returns true if block break/place reach is within allowed range.
+fn check_player_block_reach(
+    px:       f64,
+    py:       f64,
+    pz:       f64,
+    bx:       i32,
+    by:       i32,
+    bz:       i32,
+    creative: bool,
+    prof:     Profile&,
+) -> bool {
+    if !g_engine.cfg.enabled || prof.exempt { return true; }
+    return check_reach(px, py + 1.62, pz, bx + 0.5, by + 0.5, bz + 0.5, creative, prof);
+}

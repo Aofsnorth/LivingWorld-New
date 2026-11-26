@@ -12,6 +12,9 @@ root struct AccessList {
     entries: u8[..32][>..<] = [],
 }
 
+var g_ops = AccessList {};
+var g_whitelist = AccessList {};
+
 fn copy_path(dst: u8[..128]&, src: const u8[:]) {
     dst.clear();
     let n = if src.len < 128 { src.len } else { 128 };

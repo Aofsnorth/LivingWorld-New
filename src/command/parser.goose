@@ -41,7 +41,7 @@ enum CommandActionKind {
 struct CommandResult {
     ok:           bool              = true,
     request_stop: bool              = false,
-    output:       u8[..160]         = "",
+    output:       u8[..256]         = "",
     action:       CommandActionKind = CommandActionKind.None,
     target_name:  u8[..32]          = "",
     extra_text:   u8[..160]         = "",
@@ -65,7 +65,7 @@ struct ArgList {
 
 fn set_out(res: CommandResult&, text: const u8[:]) {
     res.output.clear();
-    let n = if text.len < 160 { text.len } else { 160 };
+    let n = if text.len < 256 { text.len } else { 256 };
     for i in n { res.output.push(text[i]); }
 }
 

@@ -202,3 +202,53 @@ fn dispatch(bus: Bus&, ev: Event&) -> bool {
     }
     return !ev.cancelled;
 }
+
+// Global runtime event bus shared across Java, Bedrock, and server tick handlers.
+var g_bus = Bus {};
+
+fn copy_actor(dst: u8[..32]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 32 { src.len } else { 32 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn copy_msg(dst: u8[..128]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 128 { src.len } else { 128 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn emit_actor(kind: EventKind, actor: const u8[:]) -> bool {
+    var ev = Event { kind: kind };
+    copy_actor(ev.actor, actor);
+    return dispatch(g_bus, ev);
+}
+
+fn emit_message(kind: EventKind, actor: const u8[:], message: const u8[:]) -> bool {
+    var ev = Event { kind: kind };
+    copy_actor(ev.actor, actor);
+    copy_msg(ev.message, message);
+    return dispatch(g_bus, ev);
+}
+
+fn emit_block(kind: EventKind, actor: const u8[:], x: i32, y: i32, z: i32, block_id: u16) -> bool {
+    var ev = Event {
+        kind:     kind,
+        x:        x,
+        y:        y,
+        z:        z,
+        block_id: block_id,
+    };
+    copy_actor(ev.actor, actor);
+    return dispatch(g_bus, ev);
+}
+
+fn emit_attack(actor: const u8[:], target: const u8[:], damage: f32) -> bool {
+    var ev = Event {
+        kind:   EventKind.PlayerAttack,
+        damage: damage,
+    };
+    copy_actor(ev.actor, actor);
+    copy_actor(ev.target, target);
+    return dispatch(g_bus, ev);
+}

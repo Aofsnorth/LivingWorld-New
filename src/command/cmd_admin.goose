@@ -4,6 +4,7 @@ namespace command;
 import std;
 import core.version;
 import core.config;
+import core.access;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.permission;
@@ -28,7 +29,7 @@ fn dispatch_admin(
     if cmd == "help" {
         if !check_perm(sender, is_console, perms, "help", true) { res = deny(res, "help"); return true; }
         if is_console || permission::is_op(perms, sender) {
-            set_out(res, "Commands: /help /list /lwversion /msg /me /say /gamemode /tp /give /time /weather /summon /setblock /fill /xp /effect /op /deop /ops /kick /perm /stop");
+            set_out(res, "Commands: /help /list /lwversion /msg /me /say /gamemode /tp /give /time /weather /summon /setblock /fill /xp /effect /op /deop /ops /whitelist /kick /perm /stop");
         } else {
             set_out(res, "Commands: /help /list /lwversion /msg /me");
         }
@@ -96,6 +97,11 @@ fn dispatch_admin(
         let target = args.tokens[1];
         let granting = cmd == "op";
         permission::set_op(perms, target, granting);
+        if granting {
+            let _ = access::add_op(access::g_ops, target);
+        } else {
+            let _ = access::remove_op(access::g_ops, target);
+        }
         res.action = CommandActionKind.OpChange;
         set_target(res, target);
         res.arg_i32 = if granting { 1 } else { 0 };
@@ -257,6 +263,57 @@ fn dispatch_admin(
         }
         res.ok = false;
         set_out(res, "Usage: /perm <check|group|set|grant|revoke> <player> <node|group> [true|false]");
+        return true;
+    }
+
+    // --- /whitelist <on|off|add|remove|list> ----------------------------------------
+    if cmd == "whitelist" {
+        if !check_perm(sender, is_console, perms, "whitelist", false) { res = deny(res, "whitelist"); return true; }
+        if nargs < 1 {
+            res.ok = false;
+            set_out(res, "Usage: /whitelist <on|off|add|remove|list> [player]");
+            return true;
+        }
+        let sub = lower_copy32(args.tokens[1]);
+        if sub == "on" {
+            access::set_whitelist_enabled(access::g_whitelist, true);
+            set_out(res, "Whitelist enabled");
+            return true;
+        }
+        if sub == "off" {
+            access::set_whitelist_enabled(access::g_whitelist, false);
+            set_out(res, "Whitelist disabled");
+            return true;
+        }
+        if sub == "list" {
+            var sorted: u8[..32][>..] = [];
+            access::list_sorted(access::g_whitelist, sorted);
+            var buf: u8[>..] = [];
+            format(buf, "Whitelist (", if access::g_whitelist.enabled { "ON" } else { "OFF" }, "): ");
+            for i in sorted.len {
+                if i > 0 { buf.append(", "); }
+                buf.append(sorted[i]);
+            }
+            if sorted.len == 0 { buf.append("none"); }
+            set_out(res, buf);
+            return true;
+        }
+        if sub == "add" && nargs >= 2 {
+            let added = access::add_entry(access::g_whitelist, args.tokens[2]);
+            var buf: u8[>..] = [];
+            format(buf, if added { "Added " } else { "Already whitelisted: " }, args.tokens[2]);
+            set_out(res, buf);
+            return true;
+        }
+        if sub == "remove" && nargs >= 2 {
+            let removed = access::remove_entry(access::g_whitelist, args.tokens[2]);
+            var buf: u8[>..] = [];
+            format(buf, if removed { "Removed " } else { "Not whitelisted: " }, args.tokens[2]);
+            set_out(res, buf);
+            return true;
+        }
+        res.ok = false;
+        set_out(res, "Usage: /whitelist <on|off|add|remove|list> [player]");
         return true;
     }
 

@@ -340,6 +340,11 @@ fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
 
     if blocks::has_gravity(state) {
         schedule_tick(w, dim, x, y, z, 2, TICK_KIND_GRAVITY, 0);
+    } else if (blocks::is_air_like(state) || blocks::is_fluid(state)) && y + 1 <= chunk::MAX_Y {
+        let above = get_block_dim(w, dim, x, y + 1, z);
+        if blocks::has_gravity(above) {
+            schedule_tick(w, dim, x, y + 1, z, 2, TICK_KIND_GRAVITY, 0);
+        }
     }
 }
 
