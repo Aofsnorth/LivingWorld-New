@@ -82,6 +82,8 @@ const PK_CLIENT_CACHE_STATUS:        i32 = 0x81;
 const PK_NETWORK_SETTINGS:           i32 = 0x8F;
 const PK_PLAYER_AUTH_INPUT:          i32 = 0x90;
 const PK_CREATIVE_CONTENT:           i32 = 0x91;
+const PK_ITEM_STACK_REQUEST:         i32 = 0x93;
+const PK_ITEM_STACK_RESPONSE:        i32 = 0x94;
 const PK_ITEM_REGISTRY:              i32 = 0xA2;
 const PK_SUB_CHUNK:                  i32 = 0xAE;
 const PK_SUB_CHUNK_REQUEST:          i32 = 0xAF;
@@ -113,3 +115,19 @@ const PLAYER_ACTION_START_SNEAK:  i32 = 11;
 const PLAYER_ACTION_STOP_SNEAK:   i32 = 12;
 const PLAYER_ACTION_START_SWIM:   i32 = 21;
 const PLAYER_ACTION_STOP_SWIM:    i32 = 22;
+
+// Protocol 2193 Container IDs for ItemStackRequest/Response (gophertunnel v1.62.0 container.go)
+const CONTAINER_ARMOR:     u8 = 6;
+const CONTAINER_COMBINED:  u8 = 12;
+const CONTAINER_HOTBAR:    u8 = 28;
+const CONTAINER_INVENTORY: u8 = 29;
+const CONTAINER_OFFHAND:   u8 = 34;
+const CONTAINER_CURSOR:    u8 = 59;
+
+// StackRequestAction IDs
+const STACK_ACT_TAKE:    u8 = 0;
+const STACK_ACT_PLACE:   u8 = 1;
+const STACK_ACT_SWAP:    u8 = 2;
+const STACK_ACT_DROP:    u8 = 3;
+const STACK_ACT_DESTROY: u8 = 4;
+const STACK_ACT_CONSUME: u8 = 5;

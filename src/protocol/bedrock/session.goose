@@ -266,12 +266,39 @@ fn sync_player_inventory(s: Server&, entity_id: i32, p: player::Player&) {
     for i in s.peers.len {
         if !s.peers[i].active || !s.peers[i].spawned { continue; }
         if s.peers[i].entity_id == entity_id {
+            var main_ids: u16[36] = [0; 36];
+            var main_cnt: u8[36]  = [0; 36];
             for slot in 36 {
-                let st = p.inventory[slot];
-                var pkt: u8[>..] = [];
-                bedrock_packets::encode_inventory_slot(pkt, 0, slot as u32, st.item_id, st.count);
-                send_reliable(s, i, pkt);
+                main_ids[slot] = p.inventory[slot].item_id;
+                main_cnt[slot] = p.inventory[slot].count;
             }
+            var inv0: u8[>..] = [];
+            bedrock_packets::encode_inventory_content(inv0, 0, main_ids, main_cnt, 0);
+            send_reliable(s, i, inv0);
+
+            // Armor: Bedrock slots 0..3 = helmet(39), chestplate(38), leggings(37), boots(36)
+            var arm_ids: u16[4] = [0; 4];
+            var arm_cnt: u8[4]  = [0; 4];
+            for a in 4 {
+                let st = p.inventory[39 - a];
+                arm_ids[a] = st.item_id;
+                arm_cnt[a] = st.count;
+            }
+            var inv_arm: u8[>..] = [];
+            bedrock_packets::encode_inventory_content(inv_arm, 120, arm_ids, arm_cnt, 36);
+            send_reliable(s, i, inv_arm);
+
+            // Offhand: player::SLOT_OFFHAND (45)
+            var off_ids: u16[1]  = [p.inventory[player::SLOT_OFFHAND].item_id];
+            var off_cnt: u8[1]   = [p.inventory[player::SLOT_OFFHAND].count];
+            var inv_off: u8[>..] = [];
+            bedrock_packets::encode_inventory_content(inv_off, 119, off_ids, off_cnt, 45);
+            send_reliable(s, i, inv_off);
+
+            let hs = if p.selected_slot < 9 { p.selected_slot } else { 0 };
+            var eq0: u8[>..] = [];
+            bedrock_packets::encode_mob_equipment(eq0, p.entity_id as! u64, main_ids[hs], main_cnt[hs], hs, hs, 0);
+            send_reliable(s, i, eq0);
             return;
         }
     }

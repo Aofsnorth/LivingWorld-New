@@ -271,6 +271,181 @@ fn drop_held_bedrock_item(
     }
 }
 
+fn bedrock_internal_slot(cid: u8, slot: u8) -> i64 {
+    if cid == bedrock_packets::CONTAINER_HOTBAR
+        || cid == bedrock_packets::CONTAINER_INVENTORY
+        || cid == bedrock_packets::CONTAINER_COMBINED {
+        if slot < 36 { return slot; }
+    } else if cid == bedrock_packets::CONTAINER_ARMOR {
+        if slot < 4 { return 39 - slot; }
+    } else if cid == bedrock_packets::CONTAINER_OFFHAND {
+        return player::SLOT_OFFHAND;
+    } else if cid == bedrock_packets::CONTAINER_CURSOR {
+        return 50;
+    }
+    return -1;
+}
+
+fn get_bedrock_slot(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, islot: i64) -> item::ItemStack {
+    if islot == 50 { return s.peers[peer_idx].cursor_item; }
+    if islot >= 0 && islot < player::INVENTORY_SIZE { return pmgr.players[pidx].inventory[islot]; }
+    return item::empty_stack();
+}
+
+fn set_bedrock_slot(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, islot: i64, st: item::ItemStack) {
+    let clean = if st.item_id == 0 || st.count == 0 { item::empty_stack() } else { st };
+    if islot == 50 {
+        s.peers[peer_idx].cursor_item = clean;
+    } else if islot >= 0 && islot < player::INVENTORY_SIZE {
+        pmgr.players[pidx].inventory[islot] = clean;
+    }
+}
+
+fn move_bedrock_stacks(
+    s:        Server&,
+    peer_idx: i64,
+    pmgr:     player::Manager&,
+    pidx:     i64,
+    src_slot: i64,
+    dst_slot: i64,
+    req_cnt:  u8,
+) {
+    if src_slot < 0 || dst_slot < 0 || src_slot == dst_slot || req_cnt == 0 { return; }
+    var src = get_bedrock_slot(s, peer_idx, pmgr, pidx, src_slot);
+    if item::is_empty(src) { return; }
+    let cnt = if req_cnt > src.count { src.count } else { req_cnt };
+    var dst = get_bedrock_slot(s, peer_idx, pmgr, pidx, dst_slot);
+    if item::is_empty(dst) {
+        var moved = src;
+        moved.count = cnt;
+        set_bedrock_slot(s, peer_idx, pmgr, pidx, dst_slot, moved);
+        if cnt == src.count {
+            set_bedrock_slot(s, peer_idx, pmgr, pidx, src_slot, item::empty_stack());
+        } else {
+            src.count -= cnt;
+            set_bedrock_slot(s, peer_idx, pmgr, pidx, src_slot, src);
+        }
+        return;
+    }
+    if dst.item_id == src.item_id {
+        let max_st = item::props(src.item_id).max_stack;
+        if dst.count < max_st {
+            let space = max_st - dst.count;
+            let mv = if cnt > space { space } else { cnt };
+            dst.count += mv;
+            set_bedrock_slot(s, peer_idx, pmgr, pidx, dst_slot, dst);
+            if mv == src.count {
+                set_bedrock_slot(s, peer_idx, pmgr, pidx, src_slot, item::empty_stack());
+            } else {
+                src.count -= mv;
+                set_bedrock_slot(s, peer_idx, pmgr, pidx, src_slot, src);
+            }
+        }
+        return;
+    }
+    if cnt == src.count {
+        set_bedrock_slot(s, peer_idx, pmgr, pidx, src_slot, dst);
+        set_bedrock_slot(s, peer_idx, pmgr, pidx, dst_slot, src);
+    }
+}
+
+fn handle_item_stack_request(
+    s:          Server&,
+    peer_idx:   i64,
+    body:       const u8[:],
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+) {
+    let pidx = s.peers[peer_idx].player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    var reqs: bedrock_packets::StackRequest[>..] = [];
+    if !bedrock_packets::decode_item_stack_requests(body, reqs) { return; }
+    for req in reqs {
+        var touched_cid:  u8[..16] = [];
+        var touched_slot: u8[..16] = [];
+        for act in req.actions {
+            let src_i = bedrock_internal_slot(act.src.container_id, act.src.slot);
+            let dst_i = bedrock_internal_slot(act.dst.container_id, act.dst.slot);
+            if act.kind == bedrock_packets::STACK_ACT_TAKE || act.kind == bedrock_packets::STACK_ACT_PLACE {
+                move_bedrock_stacks(s, peer_idx, pmgr, pidx, src_i, dst_i, act.count);
+                if touched_cid.len < 16 {
+                    touched_cid.push(act.src.container_id);
+                    touched_slot.push(act.src.slot);
+                }
+                if touched_cid.len < 16 {
+                    touched_cid.push(act.dst.container_id);
+                    touched_slot.push(act.dst.slot);
+                }
+            } else if act.kind == bedrock_packets::STACK_ACT_SWAP {
+                if src_i >= 0 && dst_i >= 0 && src_i != dst_i {
+                    let s_st = get_bedrock_slot(s, peer_idx, pmgr, pidx, src_i);
+                    let d_st = get_bedrock_slot(s, peer_idx, pmgr, pidx, dst_i);
+                    set_bedrock_slot(s, peer_idx, pmgr, pidx, src_i, d_st);
+                    set_bedrock_slot(s, peer_idx, pmgr, pidx, dst_i, s_st);
+                }
+                if touched_cid.len < 16 {
+                    touched_cid.push(act.src.container_id);
+                    touched_slot.push(act.src.slot);
+                }
+                if touched_cid.len < 16 {
+                    touched_cid.push(act.dst.container_id);
+                    touched_slot.push(act.dst.slot);
+                }
+            } else if act.kind == bedrock_packets::STACK_ACT_DROP {
+                if src_i >= 0 && act.count > 0 {
+                    var st = get_bedrock_slot(s, peer_idx, pmgr, pidx, src_i);
+                    if !item::is_empty(st) {
+                        let dcnt = if act.count > st.count { st.count } else { act.count };
+                        var drop_st = st;
+                        drop_st.count = dcnt;
+                        let p = pmgr.players[pidx];
+                        let _ = drops::spawn(drop_store, p.x, p.y + 1.3, p.z, drop_st);
+                        if dcnt >= st.count {
+                            set_bedrock_slot(s, peer_idx, pmgr, pidx, src_i, item::empty_stack());
+                        } else {
+                            st.count -= dcnt;
+                            set_bedrock_slot(s, peer_idx, pmgr, pidx, src_i, st);
+                        }
+                    }
+                    if touched_cid.len < 16 {
+                        touched_cid.push(act.src.container_id);
+                        touched_slot.push(act.src.slot);
+                    }
+                }
+            } else if act.kind == bedrock_packets::STACK_ACT_DESTROY || act.kind == bedrock_packets::STACK_ACT_CONSUME {
+                if src_i >= 0 && act.count > 0 {
+                    var st = get_bedrock_slot(s, peer_idx, pmgr, pidx, src_i);
+                    if !item::is_empty(st) {
+                        if act.count >= st.count {
+                            set_bedrock_slot(s, peer_idx, pmgr, pidx, src_i, item::empty_stack());
+                        } else {
+                            st.count -= act.count;
+                            set_bedrock_slot(s, peer_idx, pmgr, pidx, src_i, st);
+                        }
+                    }
+                    if touched_cid.len < 16 {
+                        touched_cid.push(act.src.container_id);
+                        touched_slot.push(act.src.slot);
+                    }
+                }
+            }
+        }
+        var rslots: bedrock_packets::StackRespSlot[>..] = [];
+        for ti in touched_cid.len {
+            let cid = touched_cid[ti];
+            let sl = touched_slot[ti];
+            let islot = bedrock_internal_slot(cid, sl);
+            let st = get_bedrock_slot(s, peer_idx, pmgr, pidx, islot);
+            let nid: i32 = if !item::is_empty(st) && islot >= 0 { (islot as i32) + 1 } else { 0 };
+            rslots.push(bedrock_packets::StackRespSlot { container_id: cid, slot: sl, count: st.count, stack_net_id: nid });
+        }
+        var resp: u8[>..] = [];
+        bedrock_packets::encode_item_stack_response_ok(resp, req.request_id, rslots);
+        send_reliable(s, peer_idx, resp);
+    }
+    sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
+}
+
 fn try_eat_bedrock_food(
     s:        Server&,
     peer_idx: i64,
@@ -637,11 +812,22 @@ fn handle_single_game_packet(
         let wid, ctype, ok_cc = bedrock_packets::decode_container_close(body);
         if ok_cc {
             s.peers[peer_idx].inv_opened = false;
+            if !item::is_empty(s.peers[peer_idx].cursor_item) {
+                let cur = s.peers[peer_idx].cursor_item;
+                s.peers[peer_idx].cursor_item = item::empty_stack();
+                let added = player::give_item(pmgr.players[pidx], cur);
+                if !added {
+                    let p = pmgr.players[pidx];
+                    let _ = drops::spawn(drop_store, p.x, p.y + 1.3, p.z, cur);
+                }
+            }
             var ccl: u8[>..] = [];
             bedrock_packets::encode_container_close(ccl, wid, ctype, false);
             send_reliable(s, peer_idx, ccl);
             sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
         }
+    } else if pk_id == bedrock_packets::PK_ITEM_STACK_REQUEST {
+        handle_item_stack_request(s, peer_idx, body, pmgr, drop_store);
     } else if pk_id == bedrock_packets::PK_MOB_EQUIPMENT {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }

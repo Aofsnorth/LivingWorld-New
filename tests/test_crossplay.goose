@@ -705,4 +705,42 @@ fn test_bedrock_udp_raknet_ping() {
     assert(bedrock_packets::place_sound_for_block("minecraft:oak_planks") == "step.wood");
     assert(bedrock_packets::place_sound_for_block("minecraft:grass_block") == "step.grass");
     assert(bedrock_packets::place_sound_for_block("minecraft:cobblestone") == "step.stone");
+
+    // 16. Bedrock Protocol 2193 InventoryContent + ItemStackRequest/ItemStackResponse codecs
+    var ic_ids: u16[4]  = [1, 0, 4, 0];
+    var ic_cnt: u8[4]   = [12, 0, 32, 0];
+    var ic_pkt: u8[>..] = [];
+    bedrock_packets::encode_inventory_content(ic_pkt, 0, ic_ids, ic_cnt, 0);
+    let pid_ic, _, blen_ic, _, ok_ic = bedrock_packets::unwrap_game_batch_at(ic_pkt, 2);
+    assert(ok_ic && pid_ic == bedrock_packets::PK_INVENTORY_CONTENT && blen_ic > 20);
+
+    // Craft a synthetic Protocol 2193 ItemStackRequest (Take 4 from hotbar slot 0 -> cursor slot 0)
+    var isr_body: u8[>..] = [];
+    codec::write_u32(isr_body, 1);      // 1 request
+    codec::write_zigzag32(isr_body, 7); // request_id = 7
+    codec::write_u32(isr_body, 1);      // 1 action
+    codec::write_u32(isr_body, 0);      // variant = 0 (Take)
+    isr_body.push(0);                   // legacy_id = 0
+    isr_body.push(4);                   // count = 4
+    isr_body.push(bedrock_packets::CONTAINER_HOTBAR);
+    isr_body.push(0); // no dynamic container id
+    isr_body.push(0); // slot 0
+    binary::write_i32le(isr_body, 1); // stack_net_id = 1
+    isr_body.push(bedrock_packets::CONTAINER_CURSOR);
+    isr_body.push(0); // no dynamic container id
+    isr_body.push(0); // cursor slot 0
+    binary::write_i32le(isr_body, 0); // stack_net_id = 0
+    codec::write_u32(isr_body, 0); // 0 filter strings
+    binary::write_i32le(isr_body, 0); // filter cause
+    var decoded_reqs: bedrock_packets::StackRequest[>..] = [];
+    assert(bedrock_packets::decode_item_stack_requests(isr_body, decoded_reqs));
+    assert(decoded_reqs.len == 1 && decoded_reqs[0].request_id == 7 && decoded_reqs[0].actions.len == 1);
+    assert(decoded_reqs[0].actions[0].kind == bedrock_packets::STACK_ACT_TAKE && decoded_reqs[0].actions[0].count == 4);
+    assert(decoded_reqs[0].actions[0].src.container_id == bedrock_packets::CONTAINER_HOTBAR && decoded_reqs[0].actions[0].dst.container_id == bedrock_packets::CONTAINER_CURSOR);
+
+    var rslots: bedrock_packets::StackRespSlot[1] = [bedrock_packets::StackRespSlot { container_id: bedrock_packets::CONTAINER_HOTBAR, slot: 0, count: 8, stack_net_id: 1 }];
+    var isresp: u8[>..]                           = [];
+    bedrock_packets::encode_item_stack_response_ok(isresp, 7, rslots);
+    let pid_ir, boff_ir, _, _, ok_ir = bedrock_packets::unwrap_game_batch_at(isresp, 2);
+    assert(ok_ir && pid_ir == bedrock_packets::PK_ITEM_STACK_RESPONSE && isresp[boff_ir] == 1 && isresp[boff_ir + 1] == 0);
 }
