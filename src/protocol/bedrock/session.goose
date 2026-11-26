@@ -304,11 +304,11 @@ fn sync_player_inventory(s: Server&, entity_id: i32, p: player::Player&) {
             bedrock_packets::encode_inventory_content(inv_arm, 120, arm_ids, arm_cnt, 36);
             send_reliable(s, i, inv_arm);
 
-            // Offhand: player::SLOT_OFFHAND (45)
-            var off_ids: u16[1]  = [p.inventory[player::SLOT_OFFHAND].item_id];
-            var off_cnt: u8[1]   = [p.inventory[player::SLOT_OFFHAND].count];
+            // Offhand: shared slot 40 (matches Java inventory[40] and Go drops.go)
+            var off_ids: u16[1]  = [p.inventory[player::SLOT_OFFHAND_LEGACY].item_id];
+            var off_cnt: u8[1]   = [p.inventory[player::SLOT_OFFHAND_LEGACY].count];
             var inv_off: u8[>..] = [];
-            bedrock_packets::encode_inventory_content(inv_off, 119, off_ids, off_cnt, 45);
+            bedrock_packets::encode_inventory_content(inv_off, 119, off_ids, off_cnt, 40);
             send_reliable(s, i, inv_off);
 
             let hs = if p.selected_slot < 9 { p.selected_slot } else { 0 };
