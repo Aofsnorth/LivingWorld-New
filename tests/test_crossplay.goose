@@ -628,6 +628,8 @@ fn test_bedrock_udp_raknet_ping() {
     // 12. Anti-Cheat runtime check helpers (move speed, combat reach, block reach)
     anticheat::init_engine(anticheat::g_engine, anticheat::default_config());
     assert(anticheat::check_player_move("Steve", 0.0, 64.0, 0.0, 0.2, 64.0, 0.0, 0.0, 0.0, false, true, false));
+    // Vanilla sprint-jump onto a block (~9.0 b/s impulse) must never trigger setback rollback
+    assert(anticheat::check_player_move("Steve", 0.2, 64.0, 0.0, 0.65, 64.42, 0.0, 0.0, 0.0, true, false, false));
     assert(!anticheat::check_player_move("Hacker", 0.0, 64.0, 0.0, 25.0, 64.0, 0.0, 0.0, 0.0, false, true, false));
     assert(anticheat::check_player_attack("Steve", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 64.5, 2.0, false));
     assert(!anticheat::check_player_attack("Hacker", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 64.5, 14.0, false));

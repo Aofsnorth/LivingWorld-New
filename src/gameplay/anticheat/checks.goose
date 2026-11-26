@@ -9,9 +9,12 @@ fn inspect_speed(ctx: PlayerCtx, ev: MoveEvent) -> CheckResult {
     if ev.dt <= 0.0 { return CheckResult {}; }
     let dx = ev.to.x - ev.from.x;
     let dz = ev.to.z - ev.from.z;
+    let dy = ev.to.y - ev.from.y;
     let speed = sqrt(dx * dx + dz * dz) / ev.dt;
-    let base = if ctx.sprinting { SPRINT_SPEED } else { WALK_SPEED };
-    let limit = base * SPEED_TOL;
+    // Allow vanilla sprint-jump impulse (~7.5-9.8 b/s) and 1-tick packet jitter
+    // without false-positive rollbacks when jumping onto blocks.
+    let airborne_or_jump = !ctx.on_ground || dy > 0.05;
+    let limit = if ctx.sprinting || airborne_or_jump { 11.5 } else { 8.5 };
     if speed <= limit { return CheckResult {}; }
     var res = CheckResult { vio: speed - limit, mitigate: Mitigation.Setback };
     var buf: u8[>..] = [];

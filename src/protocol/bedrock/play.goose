@@ -106,9 +106,12 @@ fn handle_player_auth_input(
     if !ok_ai { return; }
     // Bedrock PlayerAuthInput.Position.Y is eye height (+1.62); convert to canonical feet Y.
     let feet_y = (ai.y as f64) - 1.62;
+    let one: u64 = 1;
+    let flag_sneak = ((ai.flags & (one << 8)) != 0 || (ai.flags & (one << 27)) != 0) && (ai.flags & (one << 28)) == 0;
+    let flag_sprint = ((ai.flags & (one << 20)) != 0 || (ai.flags & (one << 25)) != 0) && (ai.flags & (one << 26)) == 0 && !flag_sneak;
     let p0 = pmgr.players[pidx];
     let ac_exempt = p0.gamemode == 1 || p0.gamemode == 3 || p0.ac_profile.exempt;
-    if !anticheat::check_player_move(p0.username, p0.x, p0.y, p0.z, ai.x, feet_y, ai.z, ai.yaw, ai.pitch, p0.sprinting, p0.on_ground, ac_exempt) {
+    if !anticheat::check_player_move(p0.username, p0.x, p0.y, p0.z, ai.x, feet_y, ai.z, ai.yaw, ai.pitch, flag_sprint || p0.sprinting, p0.on_ground, ac_exempt) {
         var sb: u8[>..] = [];
         bedrock_packets::encode_move_player_teleport(
             sb,
@@ -142,11 +145,7 @@ fn handle_player_auth_input(
         bedrock_packets::encode_actor_event(hurt_ev, pmgr.players[pidx].entity_id as! u64, 2, 0);
         broadcast_game_packet(s, hurt_ev);
     }
-    // Decode Bedrock PlayerAuthInput flags:
-    // InputFlagSneaking=8, InputFlagSprinting=20, StartSprinting=25, StopSprinting=26, StartSneaking=27, StopSneaking=28
-    let one: u64 = 1;
-    let flag_sneak = ((ai.flags & (one << 8)) != 0 || (ai.flags & (one << 27)) != 0) && (ai.flags & (one << 28)) == 0;
-    let flag_sprint = ((ai.flags & (one << 20)) != 0 || (ai.flags & (one << 25)) != 0) && (ai.flags & (one << 26)) == 0 && !flag_sneak;
+    // Sync sneaking/sprinting state decoded from PlayerAuthInput flags above.
     if pmgr.players[pidx].sneaking != flag_sneak || pmgr.players[pidx].sprinting != flag_sprint {
         pmgr.players[pidx].sneaking = flag_sneak;
         pmgr.players[pidx].sprinting = flag_sprint;

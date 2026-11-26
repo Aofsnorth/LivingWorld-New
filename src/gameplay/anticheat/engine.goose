@@ -107,10 +107,19 @@ fn handle_move(eng: Engine&, ctx: PlayerCtx, ev: MoveEvent&, out: Outcome[>..]&)
         let r = inspect_speed(ctx, ev);
         if record_check_outcome(eng, sidx, CHECK_SPEED, comp, r, out) {
             count++;
-            match r.mitigate {
-                Cancel => { ev.cancelled = true; },
-                Setback => { ev.cancelled = true; },
-                _ => {},
+            let act = out[out.len - 1].action;
+            let should_rollback = match act {
+                Setback => true,
+                Kick => true,
+                Ban => true,
+                _ => false,
+            };
+            if should_rollback {
+                match r.mitigate {
+                    Cancel => { ev.cancelled = true; },
+                    Setback => { ev.cancelled = true; },
+                    _ => {},
+                }
             }
         }
     }
