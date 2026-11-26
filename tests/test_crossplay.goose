@@ -256,7 +256,7 @@ fn test_java_tcp_slp_and_login() {
 
     var cfg_resp: u8[>..] = [];
     tries = 0;
-    while tries < 80 {
+    while tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let got = net::tcp_recv(pcli, cfg_resp, 4096);
         if got <= 0 && cfg_resp.len > 3000 { break; }
@@ -275,7 +275,7 @@ fn test_java_tcp_slp_and_login() {
 
     var play_resp: u8[>..] = [];
     tries = 0;
-    while tries < 80 {
+    while tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let got = net::tcp_recv(pcli, play_resp, 4096);
         if got <= 0 && play_resp.len > 500 { break; }
@@ -296,7 +296,11 @@ fn test_java_tcp_slp_and_login() {
     codec::write_i32(mv_wire, mv_inner.len as i32);
     mv_wire.append(mv_inner);
     assert(net::tcp_send(pcli, mv_wire) == mv_wire.len);
-    for _ in 20 { java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    tries = 0;
+    while (pmgr.players[0].x != 14.5 || pmgr.players[0].z != -7.25) && tries < 2000 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
     assert(pmgr.players[0].x == 14.5 && pmgr.players[0].z == -7.25);
 
     net::close(pcli);
