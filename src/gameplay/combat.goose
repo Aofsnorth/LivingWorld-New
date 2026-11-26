@@ -206,10 +206,14 @@ fn knockback_vector(attacker_yaw_deg: f64, sprinting: bool, knockback_level: i32
     return Vec3 { x: vx, y: vy, z: vz };
 }
 
-// Vanilla fall damage: max(0, ceil(fall_distance - 3.0)) reduced by feather falling.
+const FALL_SAFE_BLOCKS: f64 = 3.35;
+
+// Vanilla/LivingWorld fall damage: max(0, ceil(fall_distance - 3.35)) reduced by feather falling.
+// Walking off 3 blocks (3.0) or jumping off 2 blocks (~3.2522) deals 0 damage;
+// falling 4+ blocks (4.0) or jumping off 3 blocks (~4.2522) deals 1+ damage.
 fn fall_damage(fall_distance: f64, feather_falling_level: i32) -> f64 {
-    if fall_distance <= 3.0 { return 0.0; }
-    let raw = ceil(fall_distance - 3.0);
+    if fall_distance <= FALL_SAFE_BLOCKS { return 0.0; }
+    let raw = ceil(fall_distance - FALL_SAFE_BLOCKS);
     if feather_falling_level <= 0 { return raw; }
     let epf = feather_falling_level * 3;
     let capped = if epf > 20 { 20 } else { epf };

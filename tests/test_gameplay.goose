@@ -83,9 +83,12 @@ fn test_combat_math() {
     assert(abs(combat::after_resistance(10.0, 2) - 6.0) < 0.0001);
     assert(combat::after_resistance(10.0, 5) == 0.0);
 
-    // Fall damage: 3 blocks = 0, 5.2 blocks = 3.0
+    // Fall damage (Go parity: fallSafeBlocks = 3.35):
+    // walking off 3 blocks (3.0) or jumping off 2 blocks (3.2522) = 0; 4.0 = 1.0; 5.2 = 2.0
     assert(combat::fall_damage(3.0, 0) == 0.0);
-    assert(abs(combat::fall_damage(5.2, 0) - 3.0) < 0.0001);
+    assert(combat::fall_damage(3.2522, 0) == 0.0);
+    assert(abs(combat::fall_damage(4.0, 0) - 1.0) < 0.0001);
+    assert(abs(combat::fall_damage(5.2, 0) - 2.0) < 0.0001);
 
     // Legacy yaw knockback vector
     let kb = combat::knockback_vector(0.0, true, 1);

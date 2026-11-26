@@ -187,7 +187,7 @@ fn update_movement_at_ns(p: Player&, nx: f64, ny: f64, nz: f64, on_ground: bool,
             p.last_airborne_ns = 0;
         }
         let eff_fall = p.fall_distance - jump_boost_level(p);
-        if eff_fall > 3.0 && p.gamemode == 0 {
+        if eff_fall > combat::FALL_SAFE_BLOCKS && p.gamemode == 0 {
             record_damage_cause(p, "fall", "");
             let raw = combat::fall_damage(eff_fall, 0);
             fall_dmg = apply_damage(p, raw, false, true);
