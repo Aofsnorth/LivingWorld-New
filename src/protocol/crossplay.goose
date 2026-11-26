@@ -92,12 +92,17 @@ fn sync_player_positions(
                         java_packets::encode_player_info_add(jjoin, p);
                         java_packets::encode_spawn_player_entity(jjoin, p);
                         java_packets::encode_player_metadata(jjoin, p);
+                        let hs0 = if p.selected_slot < 9 { p.selected_slot } else { 0 };
+                        let hst0 = p.inventory[hs0];
+                        java_packets::encode_set_equipment(jjoin, p.entity_id, 0, hst0);
                         java_proto::broadcast_play(jsrv, jjoin);
                         var jmsg: u8[>..] = [];
                         format(jmsg, p.username, " joined the game");
                         java_proto::broadcast_system_chat_colored(jsrv, jmsg, "yellow");
                         p.java_spawned = true;
                         p.meta_dirty = false;
+                        p.last_sync_held_id = hst0.item_id;
+                        p.last_sync_held_cnt = hst0.count;
                         p.last_sync_x = p.x;
                         p.last_sync_y = p.y;
                         p.last_sync_z = p.z;
@@ -131,6 +136,15 @@ fn sync_player_positions(
                             java_packets::encode_player_metadata(jmeta, p);
                             java_proto::broadcast_play(jsrv, jmeta);
                             p.meta_dirty = false;
+                        }
+                        let hsb = if p.selected_slot < 9 { p.selected_slot } else { 0 };
+                        let hstb = p.inventory[hsb];
+                        if hstb.item_id != p.last_sync_held_id || hstb.count != p.last_sync_held_cnt {
+                            var jeq: u8[>..] = [];
+                            java_packets::encode_set_equipment(jeq, p.entity_id, 0, hstb);
+                            java_proto::broadcast_play(jsrv, jeq);
+                            p.last_sync_held_id = hstb.item_id;
+                            p.last_sync_held_cnt = hstb.count;
                         }
                     }
                 } else if p.java_spawned {
@@ -172,8 +186,15 @@ fn sync_player_positions(
                             tick,
                         );
                         bedrock_proto::broadcast_game_packet(bsrv, bad);
+                        let hsj0 = if p.selected_slot < 9 { p.selected_slot } else { 0 };
+                        let hstj0 = p.inventory[hsj0];
+                        var beq0: u8[>..] = [];
+                        bedrock_packets::encode_mob_equipment(beq0, p.entity_id as! u64, hstj0.item_id, hstj0.count, hsj0, hsj0, 0);
+                        bedrock_proto::broadcast_game_packet(bsrv, beq0);
                         p.bedrock_spawned = true;
                         p.meta_dirty = false;
+                        p.last_sync_held_id = hstj0.item_id;
+                        p.last_sync_held_cnt = hstj0.count;
                         p.last_sync_x = p.x;
                         p.last_sync_y = p.y;
                         p.last_sync_z = p.z;
@@ -223,6 +244,15 @@ fn sync_player_positions(
                             );
                             bedrock_proto::broadcast_game_packet(bsrv, bad);
                             p.meta_dirty = false;
+                        }
+                        let hsj = if p.selected_slot < 9 { p.selected_slot } else { 0 };
+                        let hstj = p.inventory[hsj];
+                        if hstj.item_id != p.last_sync_held_id || hstj.count != p.last_sync_held_cnt {
+                            var beq: u8[>..] = [];
+                            bedrock_packets::encode_mob_equipment(beq, p.entity_id as! u64, hstj.item_id, hstj.count, hsj, hsj, 0);
+                            bedrock_proto::broadcast_game_packet(bsrv, beq);
+                            p.last_sync_held_id = hstj.item_id;
+                            p.last_sync_held_cnt = hstj.count;
                         }
                     }
                 } else if p.bedrock_spawned {

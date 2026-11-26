@@ -112,6 +112,8 @@ struct Player {
     last_sync_yaw:      f32                 = 0.0,
     last_sync_pitch:    f32                 = 0.0,
     last_sync_ground:   bool                = true,
+    last_sync_held_id:  u16                 = 0,
+    last_sync_held_cnt: u8                  = 0,
     skin_tex_val:       u8[..1024]          = "",
     skin_tex_sig:       u8[..1024]          = "",
     skin_rgba:          u8[..16384]         = [],

@@ -6,6 +6,7 @@ import core.config;
 import core.logging;
 import gameplay.blocks;
 import world.world;
+import world.weather;
 import world.redstone;
 import entity.player;
 import entity.mob;
@@ -114,6 +115,18 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     bedrock_packets::encode_set_time(st, w.daytime as i32);
     send_reliable(s, peer_idx, st);
 
+    // Sync active rain/thunder weather state on join (matches Java handshake.goose & Go weather.go)
+    if w.weather_state.phase != weather::Phase.Clear {
+        var rain_ev: u8[>..] = [];
+        bedrock_packets::encode_level_event(rain_ev, 3001, 0.0, 0.0, 0.0, 65535);
+        send_reliable(s, peer_idx, rain_ev);
+        if w.weather_state.phase == weather::Phase.Thunder {
+            var th_ev: u8[>..] = [];
+            bedrock_packets::encode_level_event(th_ev, 3002, 0.0, 0.0, 0.0, 65535);
+            send_reliable(s, peer_idx, th_ev);
+        }
+    }
+
     // Introduce all already-online remote players (Java & Bedrock) to this newly spawned Bedrock peer
     for oi in pmgr.players.len {
         if oi != pidx && pmgr.players[oi].online {
@@ -133,6 +146,13 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
             var ap: u8[>..] = [];
             bedrock_packets::encode_add_player(ap, op.uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, op.gamemode);
             send_reliable(s, peer_idx, ap);
+            let ohs = if op.selected_slot < 9 { op.selected_slot } else { 0 };
+            let ohst = op.inventory[ohs];
+            if ohst.item_id != 0 && ohst.count > 0 {
+                var oeq: u8[>..] = [];
+                bedrock_packets::encode_mob_equipment(oeq, op.entity_id as! u64, ohst.item_id, ohst.count, ohs, ohs, 0);
+                send_reliable(s, peer_idx, oeq);
+            }
             if op.sneaking || op.sprinting || op.swimming || op.on_fire {
                 var oad: u8[>..] = [];
                 bedrock_packets::encode_set_actor_data_player(
