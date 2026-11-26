@@ -361,6 +361,54 @@ fn handle_bedrock_break_action(
     }
 }
 
+fn is_solid_support_block(blk: u16) -> bool {
+    if blk == blocks::AIR || blocks::is_replaceable(blk) || blocks::is_fluid(blk) || blocks::is_fall_reset(blk) {
+        return false;
+    }
+    return true;
+}
+
+fn is_solid_ground_at(w: world::World&, x: f64, feet_y: f64, z: f64) -> bool {
+    let ox: f64[5] = [0.0, -0.29, -0.29, 0.29, 0.29];
+    let oz: f64[5] = [0.0, -0.29, 0.29, -0.29, 0.29];
+
+    // Full-block top surface check (mirrors Go isSolidGroundAt)
+    let by = floor(feet_y - 0.20) as i32;
+    let top_diff = feet_y - ((by + 1) as f64);
+    if top_diff >= -0.12 && top_diff <= 0.22 {
+        for i in 5 {
+            let bx = floor(x + ox[i]) as i32;
+            let bz = floor(z + oz[i]) as i32;
+            if !is_solid_support_block(world::get_block(w, bx, by, bz)) {
+                continue;
+            }
+            if is_solid_support_block(world::get_block(w, bx, by + 1, bz)) {
+                continue;
+            }
+            return true;
+        }
+    }
+
+    // Half-slab / stair mid-block surface check around Y + 0.5
+    let by_slab = floor(feet_y - 0.05) as i32;
+    let slab_frac = feet_y - (by_slab as f64);
+    let slab_diff = if slab_frac >= 0.5 { slab_frac - 0.5 } else { 0.5 - slab_frac };
+    if slab_diff <= 0.15 {
+        for i in 5 {
+            let bx = floor(x + ox[i]) as i32;
+            let bz = floor(z + oz[i]) as i32;
+            let blk = world::get_block(w, bx, by_slab, bz);
+            if !is_solid_support_block(blk) { continue; }
+            var bname: u8[>..] = [];
+            blocks::append_name(blk, bname);
+            if blocks::is_slab_name(bname) || blocks::is_stairs_name(bname) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 fn handle_player_auth_input(
     s:          Server&,
     peer_idx:   i64,
@@ -372,6 +420,7 @@ fn handle_player_auth_input(
 ) {
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
+    if !pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0 { return; }
     let ai, ok_ai = bedrock_packets::decode_player_auth_input(body);
     if !ok_ai { return; }
     // Bedrock PlayerAuthInput.Position.Y is eye height (+1.62); convert to canonical feet Y.
@@ -384,6 +433,7 @@ fn handle_player_auth_input(
     let flag_start_jump = (ai.flags & (one << 31)) != 0;
     let flag_missed_swing = (ai.flags & (one << 39)) != 0;
     let flag_fly_toggle = (ai.flags & (one << 42)) != 0 || (ai.flags & (one << 43)) != 0;
+    let flag_vert_coll = (ai.flags & (one << 50)) != 0;
     let p0 = pmgr.players[pidx];
     let ac_exempt = p0.gamemode == 1 || p0.gamemode == 3 || p0.ac_profile.exempt;
     if !anticheat::check_player_move(p0.username, p0.x, p0.y, p0.z, ai.x, feet_y, ai.z, ai.yaw, ai.pitch, flag_sprint || p0.sprinting, p0.on_ground, ac_exempt) {
@@ -407,8 +457,9 @@ fn handle_player_auth_input(
         || pmgr.players[pidx].pitch != ai.pitch;
     pmgr.players[pidx].yaw = ai.yaw;
     pmgr.players[pidx].pitch = ai.pitch;
-    let below_blk = world::get_block(w, floor(ai.x as f64) as i32, floor(feet_y - 0.08) as i32, floor(ai.z as f64) as i32);
-    let on_ground = below_blk != blocks::AIR && !blocks::is_fluid(below_blk);
+    let ascending = (feet_y > p0.y + 0.02) || (p0.fall_distance == 0.0 && flag_start_jump);
+    let solid_below = is_solid_ground_at(w, ai.x as f64, feet_y, ai.z as f64);
+    let on_ground = !ascending && solid_below && (flag_vert_coll || feet_y <= p0.y + 0.02);
     let fdmg = player::update_movement_in_world(pmgr.players[pidx], w, ai.x, feet_y, ai.z, on_ground);
     if fdmg > 0.0 {
         sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, false, true);
@@ -479,7 +530,7 @@ fn handle_player_auth_input(
     }
     if moved {
         var mv: u8[>..] = [];
-        bedrock_packets::encode_move_player_tick(mv, pmgr.players[pidx].entity_id as! u64, ai.x, ai.y, ai.z, ai.pitch, ai.yaw, true, w.age as! u64);
+        bedrock_packets::encode_move_player_tick(mv, pmgr.players[pidx].entity_id as! u64, ai.x, ai.y, ai.z, ai.pitch, ai.yaw, on_ground, w.age as! u64);
         broadcast_game_packet_except(s, peer_idx, mv);
     }
     // Process ServerAuthoritativeBlockBreaking actions from PlayerAuthInput.BlockActions
