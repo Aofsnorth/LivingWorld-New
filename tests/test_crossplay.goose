@@ -615,13 +615,16 @@ fn test_bedrock_udp_raknet_ping() {
     crossplay::ensure_mc_prefix("zombie", pref2);
     assert(pref2 == "minecraft:zombie");
 
-    // 10. Bedrock AvailableCommands (0x4C) & LevelSoundEvent (0x7B) wire encoding
+    // 10. Bedrock AvailableCommands (0x4C), LevelSoundEvent (0x7B), & PlaySound (0x56) wire encoding
     var ac_pkt: u8[>..] = [];
     bedrock_packets::encode_available_commands(ac_pkt);
     assert(ac_pkt.len > 100 && ac_pkt[0] == bedrock_packets::RAK_GAME_BATCH);
     var ls_pkt: u8[>..] = [];
-    bedrock_packets::encode_level_sound_event(ls_pkt, 27, 0.0, 64.0, 0.0, -1, "minecraft:zombie", 1);
-    assert(ls_pkt.len > 20 && ls_pkt[0] == bedrock_packets::RAK_GAME_BATCH);
+    bedrock_packets::encode_level_sound_event(ls_pkt, "ambient", 0.0, 64.0, 0.0, -1, "minecraft:zombie", 1);
+    assert(ls_pkt.len > 30 && ls_pkt[0] == bedrock_packets::RAK_GAME_BATCH);
+    var ps_pkt: u8[>..] = [];
+    bedrock_packets::encode_play_sound(ps_pkt, "mob.zombie.say", 0.0, 64.0, 0.0, 1.0, 1.0);
+    assert(ps_pkt.len > 25 && ps_pkt[0] == bedrock_packets::RAK_GAME_BATCH);
 
     // 11. Cross-edition block crack & destroy effect relay (Java <-> Bedrock)
     jsrv.pending_blocks.clear();

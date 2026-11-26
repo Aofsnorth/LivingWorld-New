@@ -757,12 +757,13 @@ fn decode_command_request(payload: const u8[:]) -> const u8[:], bool {
     return cmd_line, true;
 }
 
-// Protocol 2193 LevelSoundEvent (0x7B):
-//   SoundType(VarUInt32), Position(3x f32le), ExtraData(ZigZag32), EntityType(string),
-//   BabySound(bool), DisableRelativeVolume(bool), EntityUniqueID(i64le).
+// Protocol 2193 LevelSoundEvent (0x7B, gophertunnel v1.62.0):
+//   SoundType(string), Position(3x f32le), ExtraData(ZigZag32), EntityType(string),
+//   BabyMob(bool), DisableRelativeVolume(bool), EntityUniqueID(i64le),
+//   FireAtPosition(Optional[Vec3]).
 fn encode_level_sound_event(
     out:         u8[>..]&,
-    sound_type:  u32,
+    sound_type:  const u8[:],
     x:           f32,
     y:           f32,
     z:           f32,
@@ -771,20 +772,23 @@ fn encode_level_sound_event(
     entity_uid:  i64,
 ) {
     var body: u8[>..] = [];
-    codec::write_u32(body, sound_type);
+    codec::write_string(body, sound_type);
     binary::write_f32le(body, x);
     binary::write_f32le(body, y);
     binary::write_f32le(body, z);
     codec::write_zigzag32(body, extra_data);
     codec::write_string(body, entity_type);
-    body.push(0); // BabySound = false
+    body.push(0); // BabyMob = false
     body.push(0); // DisableRelativeVolume = false
     binary::write_i64le(body, entity_uid);
+    body.push(0); // Optional[FireAtPosition] = absent
     wrap_game_batch(out, PK_LEVEL_SOUND_EVENT, body);
 }
 
-// Protocol 2193 PlaySound (0x56):
-//   SoundName(string), BlockPos(3x ZigZag32 scaled by 8), Volume(f32le), Pitch(f32le).
+// Protocol 2193 PlaySound (0x56, gophertunnel v1.62.0):
+//   SoundName(string), SoundPos(3x ZigZag32 scaled by 8), Volume(f32le), Pitch(f32le),
+//   LoopCount(ZigZag32), BypassListenerRangeCheck(bool), Handle(Optional[u64]),
+//   PlaybackPositionSeconds(Optional[f32]).
 fn encode_play_sound(out: u8[>..]&, sound_name: const u8[:], x: f32, y: f32, z: f32, volume: f32, pitch: f32) {
     var body: u8[>..] = [];
     codec::write_string(body, sound_name);
@@ -793,5 +797,9 @@ fn encode_play_sound(out: u8[>..]&, sound_name: const u8[:], x: f32, y: f32, z: 
     codec::write_zigzag32(body, (z * 8.0) as i32);
     binary::write_f32le(body, volume);
     binary::write_f32le(body, pitch);
+    codec::write_zigzag32(body, -1); // LoopCount = -1 (no looping)
+    body.push(0); // BypassListenerRangeCheck = false
+    body.push(0); // Optional[Handle] = absent
+    body.push(0); // Optional[PlaybackPositionSeconds] = absent
     wrap_game_batch(out, PK_PLAY_SOUND, body);
 }

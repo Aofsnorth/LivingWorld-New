@@ -939,14 +939,13 @@ fn publish_mob_sounds(
             _ => 5,
         };
         java_packets::encode_sound(jsound, ev.sound_id, jcat, ev.x, ev.y, ev.z, ev.volume, ev.pitch, 0);
-        // Bedrock LevelSoundEvent IDs (gophertunnel v1.62.0):
-        //   Bow=20, Hurt=22, Death=23, Ambient=27, MobWarning=29
-        let btype: u32 = match ev.kind {
-            Shoot => 20,
-            Hurt => 22,
-            Death => 23,
-            Fuse => 29,
-            _ => 27,
+        // Bedrock Protocol 2193 LevelSoundEvent string identifiers (gophertunnel v1.62.0)
+        let btype: const u8[:] = match ev.kind {
+            Shoot => "bow",
+            Hurt => "hurt",
+            Death => "death",
+            Fuse => "mob.warning",
+            _ => "ambient",
         };
         var bpkt: u8[>..] = [];
         bedrock_packets::encode_level_sound_event(
