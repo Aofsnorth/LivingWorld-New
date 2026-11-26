@@ -916,4 +916,56 @@ fn test_bedrock_udp_raknet_ping() {
     assert(ai_emb.block_actions[0].action == bedrock_packets::PLAYER_ACTION_MISSED_SWING && ai_emb.block_actions[0].x == 10);
     let emb_req, _, ok_er = bedrock_packets::decode_single_item_stack_request(pai, ai_emb.stack_req_off);
     assert(ok_er && emb_req.request_id == 99 && emb_req.actions.len == 1 && emb_req.actions[0].kind == bedrock_packets::STACK_ACT_DROP && emb_req.actions[0].count == 2);
+
+    // 20. PlayerAuthInput with full ItemInteractionData (UseItemActionClickBlock) + trailing BlockActions
+    var pai2: u8[>..] = [];
+    binary::write_f32le(pai2, 0.0);
+    binary::write_f32le(pai2, 0.0);
+    binary::write_f32le(pai2, 1.5);
+    binary::write_f32le(pai2, 65.62);
+    binary::write_f32le(pai2, 2.5);
+    binary::write_f32le(pai2, 0.0);
+    binary::write_f32le(pai2, 0.0);
+    binary::write_f32le(pai2, 0.0);
+    codec::write_u32(pai2, 2);
+    codec::write_zigzag32(pai2, 34); // InputFlagPerformItemInteraction
+    codec::write_zigzag32(pai2, 35); // InputFlagPerformBlockActions
+    codec::write_u32(pai2, 1);
+    codec::write_u32(pai2, 0);
+    codec::write_zigzag32(pai2, 1);
+    binary::write_f32le(pai2, 0.0);
+    binary::write_f32le(pai2, 0.0);
+    codec::write_i64(pai2, 501);
+    binary::write_f32le(pai2, 0.0);
+    binary::write_f32le(pai2, 0.0);
+    binary::write_f32le(pai2, 0.0);
+    pai2.push(1); // Optional[ItemInteractionData] = present
+    codec::write_zigzag32(pai2, 0); // LegacyRequestID
+    pai2.push(0);                   // hasLegacy = false
+    codec::write_u32(pai2, 0);      // Actions count = 0
+    codec::write_zigzag32(pai2, 0); // ActionType = UseItemActionClickBlock
+    pai2.push(0);                   // TriggerType = 0
+    codec::write_zigzag32(pai2, 3); // bx
+    codec::write_zigzag32(pai2, 64); // by
+    codec::write_zigzag32(pai2, -2); // bz
+    pai2.push(1);                   // BlockFace = 1 (+Y)
+    codec::write_zigzag32(pai2, 2); // HotBarSlot = 2
+    pai2.push(0);                   // Hand = 0
+    bedrock_packets::write_item_instance(pai2, item::ITEM_COBBLESTONE, 16);
+    for _ in 6 { binary::write_f32le(pai2, 0.0); } // Position + ClickedPosition
+    codec::write_u32(pai2, 0); // BlockRuntimeID
+    pai2.push(0);              // ClientPrediction
+    pai2.push(0);              // ClientCooldownState
+    pai2.push(0);              // Optional[ItemStackRequest] = absent
+    pai2.push(1);              // Optional[BlockActions] = present
+    codec::write_u32(pai2, 1);
+    codec::write_zigzag32(pai2, bedrock_packets::PLAYER_ACTION_START_BREAK);
+    codec::write_zigzag32(pai2, 7);
+    codec::write_zigzag32(pai2, 64);
+    codec::write_zigzag32(pai2, 8);
+    codec::write_zigzag32(pai2, 1);
+    let ai2, ok_ai2 = bedrock_packets::decode_player_auth_input(pai2);
+    assert(ok_ai2 && ai2.has_item_tx && ai2.item_action_type == 0 && ai2.item_bx == 3 && ai2.item_by == 64 && ai2.item_bz == -2);
+    assert(ai2.item_face == 1 && ai2.item_hotbar_slot == 2);
+    assert(ai2.block_actions.len == 1 && ai2.block_actions[0].action == bedrock_packets::PLAYER_ACTION_START_BREAK && ai2.block_actions[0].x == 7);
 }
