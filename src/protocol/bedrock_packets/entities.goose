@@ -412,7 +412,9 @@ fn encode_add_actor(
 
 // --- Additional Protocol 2193 Spawn & Gameplay Encoders ---
 
-fn encode_move_actor_absolute(
+// Encode Bedrock MoveActorAbsolute (0x12) with independent pitch, body yaw, and head yaw
+// (matches LivingWorld Go internal/bedrock/server/mobs.go:65).
+fn encode_move_actor_absolute_rot(
     out:        u8[>..]&,
     runtime_id: u64,
     x:          f32,
@@ -420,6 +422,7 @@ fn encode_move_actor_absolute(
     z:          f32,
     pitch:      f32,
     yaw:        f32,
+    head_yaw:   f32,
     on_ground:  bool,
 ) {
     var body: u8[>..] = [];
@@ -430,8 +433,21 @@ fn encode_move_actor_absolute(
     binary::write_f32le(body, z);
     body.push(((((pitch * 256.0) / 360.0) as i32) & 0xFF) as u8);
     body.push(((((yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
-    body.push(((((yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
+    body.push(((((head_yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
     wrap_game_batch(out, PK_MOVE_ACTOR_ABS, body);
+}
+
+fn encode_move_actor_absolute(
+    out:        u8[>..]&,
+    runtime_id: u64,
+    x:          f32,
+    y:          f32,
+    z:          f32,
+    pitch:      f32,
+    yaw:        f32,
+    on_ground:  bool,
+) {
+    encode_move_actor_absolute_rot(out, runtime_id, x, y, z, pitch, yaw, yaw, on_ground);
 }
 
 // Write a 16-byte UUID in Bedrock wire order (two little-endian int64 halves reversed,

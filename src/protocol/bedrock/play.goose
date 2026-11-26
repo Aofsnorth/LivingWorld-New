@@ -373,7 +373,7 @@ fn handle_inventory_transaction(
             if !plugin::emit_attack(p_atk.username, "mob", base_dmg as f32) {
                 return;
             }
-            let _, dealt, killed = mob::damage_mob_with_kb(mobs, midx, base_dmg as f32, kb.x, kb.z);
+            let _, dealt, killed = mob::damage_mob_by_attacker(mobs, midx, p_atk.entity_id, base_dmg as f32, kb.x, kb.z);
             if dealt {
                 var hurt: u8[>..] = [];
                 bedrock_packets::encode_actor_event(hurt, target_id as! u64, 2, 0);

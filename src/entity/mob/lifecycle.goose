@@ -138,6 +138,11 @@ fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
     if !def.hostile && !def.neutral {
         s.mobs[mob_idx].panic_ticks = PANIC_DURATION_TICKS;
         s.mobs[mob_idx].ai_state = AIState.Flee;
+        // Mirror Go PanicGoal.Start(): clear existing wander timer & path so flee_from picks a fresh heading immediately.
+        s.mobs[mob_idx].walk_ticks = 0;
+        s.mobs[mob_idx].stuck_ticks = 0;
+        s.mobs[mob_idx].path.clear();
+        s.mobs[mob_idx].path_idx = 0;
     } else if def.neutral || def.aggressive_at_night || def.aggressive_unless_gold || def.aggravated_by_gaze {
         s.mobs[mob_idx].provoked = true;
         if s.mobs[mob_idx].hurt_by_entity_id >= 0 {

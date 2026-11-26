@@ -826,4 +826,29 @@ fn test_projectiles_7_kinds_and_explosions() {
     mob::tick_all(rec_mobs, w, exp_pmgr, r_mob);
     let _ = mob::spawn_by_id(rec_mobs, mob::MOB_PIG, 2.0, 4.0, 0.0);
     assert(rec_mobs.mobs.len == 1 && rec_mobs.mobs[0].species == mob::MOB_PIG && rec_mobs.mobs[0].alive);
+
+    // Passive panic-on-hit resets walk_ticks immediately and flees away from attacker
+    var panic_pmgr = player::Manager {};
+    let atk_idx = player::spawn_player(panic_pmgr, "Attacker", version::Edition.Bedrock, 0.0, 4.0, 0.0, 0);
+    let atk_eid = panic_pmgr.players[atk_idx].entity_id;
+    var panic_mobs = mob::Store {};
+    let _ = mob::spawn_by_id(panic_mobs, mob::MOB_COW, 2.5, 4.0, 0.0);
+    panic_mobs.mobs[0].walk_ticks = 120; // Simulate active wander before being hit
+    let _, dealt_p, killed_p = mob::damage_mob_by_attacker(panic_mobs, 0, atk_eid, 2.0, 0.3, 0.0);
+    assert(dealt_p && !killed_p);
+    assert(panic_mobs.mobs[0].hurt_by_entity_id == atk_eid);
+    assert(panic_mobs.mobs[0].walk_ticks == 0 && panic_mobs.mobs[0].panic_ticks == mob::PANIC_DURATION_TICKS);
+    let start_dist = sqrt(panic_mobs.mobs[0].x * panic_mobs.mobs[0].x + panic_mobs.mobs[0].z * panic_mobs.mobs[0].z);
+    for _ in 10 {
+        mob::tick_all(panic_mobs, w, panic_pmgr, r_mob);
+    }
+    let end_dist = sqrt(panic_mobs.mobs[0].x * panic_mobs.mobs[0].x + panic_mobs.mobs[0].z * panic_mobs.mobs[0].z);
+    assert(end_dist > start_dist + 0.5);
+
+    // LookAtPlayer updates independent head_yaw and head_pitch toward nearby player
+    var look_mobs = mob::Store {};
+    let _ = mob::spawn_by_id(look_mobs, mob::MOB_SHEEP, 0.0, 4.0, 3.0);
+    look_mobs.mobs[0].look_ticks = 30;
+    mob::tick_all(look_mobs, w, panic_pmgr, r_mob);
+    assert(look_mobs.mobs[0].head_yaw != 0.0 || look_mobs.mobs[0].head_pitch != 0.0);
 }

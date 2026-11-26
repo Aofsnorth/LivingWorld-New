@@ -493,16 +493,26 @@ fn sync_mobs_and_drops(
             if !m.spawned_net {
                 java_packets::encode_spawn_mob(jmob_wire, m);
                 var btype: u8[>..] = [];
-                ensure_mc_prefix(mob::mob_def(m.kind).name, btype);
+                ensure_mc_prefix(mob::def_by_id(m.species).name, btype);
                 var bsp: u8[>..] = [];
                 bedrock_packets::encode_add_actor(bsp, m.entity_id, btype, m.x as f32, m.y as f32, m.z as f32, m.yaw);
                 bedrock_proto::broadcast_game_packet(bsrv, bsp);
                 m.spawned_net = true;
             } else {
-                java_packets::encode_entity_position_sync(jmob_wire, m.entity_id, m.x, m.y, m.z, m.yaw, 0.0, true);
-                java_packets::encode_rotate_head(jmob_wire, m.entity_id, m.yaw);
+                java_packets::encode_entity_position_sync(jmob_wire, m.entity_id, m.x, m.y, m.z, m.yaw, m.head_pitch, m.on_ground);
+                java_packets::encode_rotate_head(jmob_wire, m.entity_id, m.head_yaw);
                 var bmv: u8[>..] = [];
-                bedrock_packets::encode_move_actor_absolute(bmv, m.entity_id as! u64, m.x as f32, m.y as f32, m.z as f32, 0.0, m.yaw, true);
+                bedrock_packets::encode_move_actor_absolute_rot(
+                    bmv,
+                    m.entity_id as! u64,
+                    m.x as f32,
+                    m.y as f32,
+                    m.z as f32,
+                    m.head_pitch,
+                    m.yaw,
+                    m.head_yaw,
+                    m.on_ground,
+                );
                 bedrock_proto::broadcast_game_packet(bsrv, bmv);
             }
         } else if m.spawned_net && !m.despawn_notified {

@@ -692,7 +692,7 @@ fn handle_play_actions(
                 if !plugin::emit_attack(p_atk.username, "mob", final_dmg as f32) {
                     return;
                 }
-                let _, dealt, killed = mob::damage_mob_with_kb(mobs, midx, final_dmg as f32, kb.x, kb.z);
+                let _, dealt, killed = mob::damage_mob_by_attacker(mobs, midx, p_atk.entity_id, final_dmg as f32, kb.x, kb.z);
                 if dealt {
                     var hurt: u8[>..] = [];
                     java_packets::encode_hurt_animation(hurt, target_id, 0.0);

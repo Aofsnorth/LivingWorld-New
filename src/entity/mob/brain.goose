@@ -92,6 +92,8 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
                 }
             }
             flee_from(s, idx, def, w, fx, fz, def.wander_speed * PANIC_SPEED_MUL, r);
+        } else if s.mobs[idx].hurt_by_entity_id >= 0 && (s.mobs[idx].ai_tick - s.mobs[idx].hurt_by_tick) > PANIC_DURATION_TICKS {
+            s.mobs[idx].hurt_by_entity_id = -1;
         }
     }
 
@@ -300,7 +302,14 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             s.mobs[idx].active_flags |= FLAG_LOOK;
             s.mobs[idx].look_ticks--;
             if nearest_pidx >= 0 && nearest_sq <= look_range * look_range {
-                look_at(s.mobs[idx], def, pmgr.players[nearest_pidx].x, pmgr.players[nearest_pidx].y + PLAYER_EYE_HEIGHT, pmgr.players[nearest_pidx].z, false);
+                look_at(
+                    s.mobs[idx],
+                    def,
+                    pmgr.players[nearest_pidx].x,
+                    pmgr.players[nearest_pidx].y + PLAYER_EYE_HEIGHT,
+                    pmgr.players[nearest_pidx].z,
+                    s.mobs[idx].walk_ticks <= 0,
+                );
             } else {
                 s.mobs[idx].head_yaw = approach_angle(s.mobs[idx].head_yaw, s.mobs[idx].look_yaw_target, MAX_HEAD_YAW_TURN) as f32;
                 s.mobs[idx].head_pitch = approach_angle(s.mobs[idx].head_pitch, 0.0, MAX_HEAD_PITCH_TURN) as f32;
