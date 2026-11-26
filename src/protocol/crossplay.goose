@@ -552,20 +552,34 @@ fn sync_mobs_and_drops(
                 d.spawned_net = true;
                 d.last_sync_ground = d.on_ground;
                 d.settled_synced = false;
-            } else if !d.on_ground || d.vx != 0.0 || d.vy != 0.0 || d.vz != 0.0 || !d.settled_synced {
-                if !d.on_ground || d.vx != 0.0 || d.vy != 0.0 || d.vz != 0.0 {
-                    java_packets::encode_entity_position_sync(jdrop_wire, d.id as i32, d.x, d.y, d.z, 0.0, 0.0, d.on_ground);
+            } else {
+                // Both Java (ItemEntity) and Bedrock (AddItemActor) run native 60-144 FPS
+                // local ballistic gravity/bounce from the initial spawn velocity. Sending
+                // per-tick position snaps while airborne fights the client's parabola and
+                // causes visible stutter. Only sync when:
+                //   (a) a previously settled drop starts falling again (block broken below), or
+                //   (b) the drop has come to rest on the ground (one clean authoritative snap).
+                let fell_off_ground = !d.on_ground && d.settled_synced;
+                if fell_off_ground {
+                    d.settled_synced = false;
                     java_packets::encode_set_entity_motion(jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
+                    var bmot: u8[>..] = [];
+                    bedrock_packets::encode_set_actor_motion(bmot, d.id as! u64, d.vx as f32, d.vy as f32, d.vz as f32, 0);
+                    bedrock_proto::broadcast_game_packet(bsrv, bmot);
                 }
                 let speed_sq = d.vx * d.vx + d.vy * d.vy + d.vz * d.vz;
-                let ground_changed = d.on_ground != d.last_sync_ground;
                 let settled = d.on_ground && !d.settled_synced && speed_sq <= 0.0001;
                 d.last_sync_ground = d.on_ground;
-                if ground_changed || settled {
-                    if settled { d.settled_synced = true; }
+                if settled {
+                    d.settled_synced = true;
+                    java_packets::encode_entity_position_sync(jdrop_wire, d.id as i32, d.x, d.y, d.z, 0.0, 0.0, true);
+                    java_packets::encode_set_entity_motion(jdrop_wire, d.id as i32, 0.0, 0.0, 0.0);
                     var bmv: u8[>..] = [];
-                    bedrock_packets::encode_move_actor_absolute(bmv, d.id as! u64, d.x as f32, d.y as f32, d.z as f32, 0.0, 0.0, d.on_ground);
+                    bedrock_packets::encode_move_actor_absolute(bmv, d.id as! u64, d.x as f32, d.y as f32, d.z as f32, 0.0, 0.0, true);
                     bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                    var bstop: u8[>..] = [];
+                    bedrock_packets::encode_set_actor_motion(bstop, d.id as! u64, 0.0, 0.0, 0.0, 0);
+                    bedrock_proto::broadcast_game_packet(bsrv, bstop);
                 }
             }
         } else if d.spawned_net && !d.despawn_notified {
