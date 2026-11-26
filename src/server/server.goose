@@ -1,6 +1,6 @@
 // LivingWorld Server Composition Root: orchestrates world, players, mobs, drops,
 // projectiles, cracks, anti-cheat, access control, permissions, commands, plugin bus,
-// resource packs, skin bridge, Java TCP (777), and Bedrock UDP/RakNet (2193).
+// Java TCP (777), and Bedrock UDP/RakNet (2193).
 namespace server;
 
 import std;
@@ -29,8 +29,6 @@ import entity.combat_sim;
 import protocol.java;
 import protocol.bedrock;
 import protocol.crossplay;
-import protocol.resourcepack;
-import protocol.skinbridge;
 import plugin.plugin;
 import server.tui;
 
@@ -39,8 +37,6 @@ const TICK_INTERVAL_NS: i64 = 50000000; // 20 Hz = 50 ms
 var g_projectiles = combat_sim::ProjectileStore {};
 var g_cracks = crack::Tracker {};
 var g_ac = anticheat::Engine {};
-var g_packs = resourcepack::Registry {};
-var g_skins = skinbridge::SkinCache {};
 
 struct Runtime {
     cfg:            config::Config        = config::Config {},

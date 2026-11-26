@@ -1,4 +1,5 @@
-// LivingWorld CLI Tool: packconvert — generates Java pack.mcmeta or Bedrock manifest.json.
+// LivingWorld CLI Tool: packconvert — converts Java <-> Bedrock resource pack directories,
+// or generates standalone `pack.mcmeta` / `manifest.json` manifests.
 import std;
 import os;
 import lw from "../src";
@@ -6,6 +7,23 @@ import lw.protocol.resourcepack;
 
 fn main() {
     let argv = args();
+    if argv.len >= 3 && argv[1] != "java" && argv[1] != "bedrock" {
+        let rep = resourcepack::convert_dir(argv[1], argv[2]);
+        if !rep.ok {
+            write_stderr("packconvert: failed (source directory must contain pack.mcmeta or manifest.json)\n");
+            return;
+        }
+        let dir_label: const u8[:] = if rep.source == resourcepack::PackEdition.Java {
+            "Java -> Bedrock"
+        } else {
+            "Bedrock -> Java"
+        };
+        var msg: u8[>..] = [];
+        format(msg, "Converted ", dir_label, ": ", rep.copied, " copied, ", rep.skipped, " skipped -> ", argv[2], "\n");
+        print(msg);
+        return;
+    }
+
     let mode: const u8[:] = if argv.len > 1 { argv[1] } else { "bedrock" };
     let name: const u8[:] = if argv.len > 2 { argv[2] } else { "LivingWorld Pack" };
     var out: u8[>..] = [];
