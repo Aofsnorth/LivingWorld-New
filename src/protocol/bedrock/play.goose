@@ -1181,6 +1181,29 @@ fn handle_single_game_packet(
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
+    } else if pk_id == bedrock_packets::PK_PLAYER_SKIN {
+        let pidx = s.peers[peer_idx].player_idx;
+        if pidx < 0 || pidx >= pmgr.players.len { return; }
+        var rgba: u8[>..] = [];
+        let sw, sh, slim, ok_sk = bedrock_packets::decode_player_skin(body, rgba);
+        if ok_sk && sw > 0 && sh > 0 && rgba.len > 0 {
+            pmgr.players[pidx].skin_rgba.clear();
+            for b in rgba { pmgr.players[pidx].skin_rgba.push(b); }
+            pmgr.players[pidx].skin_width = sw;
+            pmgr.players[pidx].skin_height = sh;
+            pmgr.players[pidx].skin_slim = slim;
+            var spkt: u8[>..] = [];
+            bedrock_packets::encode_player_skin(
+                spkt,
+                pmgr.players[pidx].uuid,
+                pmgr.players[pidx].entity_id,
+                rgba,
+                sw,
+                sh,
+                slim,
+            );
+            broadcast_game_packet_except(s, peer_idx, spkt);
+        }
     } else if pk_id == bedrock_packets::PK_RESPAWN {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }

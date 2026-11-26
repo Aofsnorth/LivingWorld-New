@@ -792,6 +792,99 @@ fn encode_player_list_remove(out: u8[>..]&, uuid: const u8[16]) {
     wrap_game_batch(out, PK_PLAYER_LIST, body);
 }
 
+// Encode Bedrock PlayerSkin (0x5D) for runtime skin updates.
+fn encode_player_skin(
+    out:       u8[>..]&,
+    uuid:      const u8[16],
+    entity_id: i64,
+    skin_rgba: const u8[:],
+    skin_w:    u32,
+    skin_h:    u32,
+    skin_slim: bool,
+) {
+    var body: u8[>..] = [];
+    write_bedrock_uuid(body, uuid);
+    var skin_id: u8[>..] = [];
+    format(skin_id, "00000000-0000-4000-8000-", entity_id);
+    codec::write_string(body, skin_id);
+    codec::write_string(body, ""); // PlayFabID
+    if skin_slim {
+        codec::write_string(body, "{\"geometry\":{\"default\":\"geometry.humanoid.customSlim\"}}");
+    } else {
+        codec::write_u32(body, blockconv::skin_resource_patch_len() as u32);
+        blockconv::append_skin_resource_patch(body);
+    }
+    binary::write_u32le(body, skin_w);
+    binary::write_u32le(body, skin_h);
+    codec::write_u32(body, skin_rgba.len as u32);
+    body.append(skin_rgba);
+    codec::write_u32(body, 0); // Animations count
+    binary::write_u32le(body, 0); // CapeImageWidth
+    binary::write_u32le(body, 0); // CapeImageHeight
+    codec::write_u32(body, 0);    // CapeData len
+    codec::write_string(body, "{}");
+    codec::write_string(body, "1.26.50");
+    codec::write_u32(body, 0);
+    codec::write_string(body, "");
+    codec::write_string(body, skin_id);
+    body.push(if skin_slim { 0 } else { 1 });
+    binary::write_u32be(body, 0);
+    codec::write_u32(body, 0);
+    codec::write_u32(body, 0);
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    body.push(1);
+    codec::write_string(body, "true");
+    codec::write_string(body, "");
+    codec::write_string(body, ""); // NewSkinName
+    codec::write_string(body, ""); // OldSkinName
+    wrap_game_batch(out, PK_PLAYER_SKIN, body);
+}
+
+fn contains_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false; }
+    var i: i64 = 0;
+    while i + needle.len <= hay.len {
+        if hay[i..i + needle.len] == needle { return true; }
+        i++;
+    }
+    return false;
+}
+
+// Decode Bedrock PlayerSkin (0x5D): extracts SkinImageWidth, SkinImageHeight, slim flag, and RGBA bytes.
+fn decode_player_skin(payload: const u8[:], out_rgba: u8[>..]&) -> u32, u32, bool, bool {
+    out_rgba.clear();
+    if payload.len < 24 { return 0, 0, false, false; }
+    var off: i64 = 16; // skip UUID (16 bytes)
+    let _, n1, ok1 = codec::read_string(payload, off, 256);
+    if !ok1 { return 0, 0, false, false; }
+    off += n1;
+    let _, n2, ok2 = codec::read_string(payload, off, 256);
+    if !ok2 { return 0, 0, false, false; }
+    off += n2;
+    let patch, n3, ok3 = codec::read_string(payload, off, 4096);
+    if !ok3 { return 0, 0, false, false; }
+    off += n3;
+    let slim = contains_bytes(patch, "customSlim") || contains_bytes(patch, "slim");
+    if off + 8 > payload.len { return 0, 0, false, false; }
+    let w, okw = binary::read_u32le(payload, off);
+    let h, okh = binary::read_u32le(payload, off + 4);
+    if !okw || !okh { return 0, 0, false, false; }
+    off += 8;
+    let dlen_i, nd, okd = codec::read_i32(payload, off);
+    if !okd || dlen_i <= 0 { return 0, 0, false, false; }
+    off += nd;
+    let dlen = dlen_i as i64;
+    let expected = (w as i64) * h * 4;
+    if w == 0 || h == 0 || dlen != expected || dlen > 65536 || off + dlen > payload.len {
+        return 0, 0, false, false;
+    }
+    for i in dlen { out_rgba.push(payload[off + i]); }
+    return w, h, slim, true;
+}
+
 // Encode Bedrock AddPlayer (0x0C) so Bedrock clients see Java (and other Bedrock) players.
 fn encode_add_player(
     out:       u8[>..]&,

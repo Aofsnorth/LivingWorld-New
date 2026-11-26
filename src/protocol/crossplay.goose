@@ -102,7 +102,13 @@ fn sync_player_positions(
                         java_packets::encode_player_metadata(jjoin, p);
                         let hs0 = if p.selected_slot < 9 { p.selected_slot } else { 0 };
                         let hst0 = p.inventory[hs0];
+                        let off0 = player::offhand_item(p);
                         java_packets::encode_set_equipment(jjoin, p.entity_id, 0, hst0);
+                        java_packets::encode_set_equipment(jjoin, p.entity_id, 1, off0);
+                        java_packets::encode_set_equipment(jjoin, p.entity_id, 2, p.inventory[36]);
+                        java_packets::encode_set_equipment(jjoin, p.entity_id, 3, p.inventory[37]);
+                        java_packets::encode_set_equipment(jjoin, p.entity_id, 4, p.inventory[38]);
+                        java_packets::encode_set_equipment(jjoin, p.entity_id, 5, p.inventory[39]);
                         java_proto::broadcast_play(jsrv, jjoin);
                         var jmsg: u8[>..] = [];
                         format(jmsg, p.username, " joined the game");
@@ -111,6 +117,9 @@ fn sync_player_positions(
                         p.meta_dirty = false;
                         p.last_sync_held_id = hst0.item_id;
                         p.last_sync_held_cnt = hst0.count;
+                        p.last_sync_off_id = off0.item_id;
+                        p.last_sync_off_cnt = off0.count;
+                        p.last_sync_armor_sig = armor_sig(p);
                         p.last_sync_x = p.x;
                         p.last_sync_y = p.y;
                         p.last_sync_z = p.z;
@@ -153,6 +162,14 @@ fn sync_player_positions(
                             java_proto::broadcast_play(jsrv, jeq);
                             p.last_sync_held_id = hstb.item_id;
                             p.last_sync_held_cnt = hstb.count;
+                        }
+                        let offb = player::offhand_item(p);
+                        if offb.item_id != p.last_sync_off_id || offb.count != p.last_sync_off_cnt {
+                            var joff: u8[>..] = [];
+                            java_packets::encode_set_equipment(joff, p.entity_id, 1, offb);
+                            java_proto::broadcast_play(jsrv, joff);
+                            p.last_sync_off_id = offb.item_id;
+                            p.last_sync_off_cnt = offb.count;
                         }
                         let asig_b = armor_sig(p);
                         if asig_b != p.last_sync_armor_sig {
@@ -212,13 +229,30 @@ fn sync_player_positions(
                         bedrock_proto::broadcast_game_packet(bsrv, bad);
                         let hsj0 = if p.selected_slot < 9 { p.selected_slot } else { 0 };
                         let hstj0 = p.inventory[hsj0];
+                        let offj0 = player::offhand_item(p);
                         var beq0: u8[>..] = [];
                         bedrock_packets::encode_mob_equipment(beq0, p.entity_id as! u64, hstj0.item_id, hstj0.count, hsj0, hsj0, 0);
                         bedrock_proto::broadcast_game_packet(bsrv, beq0);
+                        var boff0: u8[>..] = [];
+                        bedrock_packets::encode_mob_equipment(boff0, p.entity_id as! u64, offj0.item_id, offj0.count, 0, 0, 119);
+                        bedrock_proto::broadcast_game_packet(bsrv, boff0);
+                        var barm0: u8[>..] = [];
+                        bedrock_packets::encode_mob_armour_equipment(
+                            barm0,
+                            p.entity_id as! u64,
+                            p.inventory[39].item_id,
+                            p.inventory[38].item_id,
+                            p.inventory[37].item_id,
+                            p.inventory[36].item_id,
+                        );
+                        bedrock_proto::broadcast_game_packet(bsrv, barm0);
                         p.bedrock_spawned = true;
                         p.meta_dirty = false;
                         p.last_sync_held_id = hstj0.item_id;
                         p.last_sync_held_cnt = hstj0.count;
+                        p.last_sync_off_id = offj0.item_id;
+                        p.last_sync_off_cnt = offj0.count;
+                        p.last_sync_armor_sig = armor_sig(p);
                         p.last_sync_x = p.x;
                         p.last_sync_y = p.y;
                         p.last_sync_z = p.z;
@@ -277,6 +311,14 @@ fn sync_player_positions(
                             bedrock_proto::broadcast_game_packet(bsrv, beq);
                             p.last_sync_held_id = hstj.item_id;
                             p.last_sync_held_cnt = hstj.count;
+                        }
+                        let offj = player::offhand_item(p);
+                        if offj.item_id != p.last_sync_off_id || offj.count != p.last_sync_off_cnt {
+                            var boff: u8[>..] = [];
+                            bedrock_packets::encode_mob_equipment(boff, p.entity_id as! u64, offj.item_id, offj.count, 0, 0, 119);
+                            bedrock_proto::broadcast_game_packet(bsrv, boff);
+                            p.last_sync_off_id = offj.item_id;
+                            p.last_sync_off_cnt = offj.count;
                         }
                         let asig_j = armor_sig(p);
                         if asig_j != p.last_sync_armor_sig {

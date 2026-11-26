@@ -114,6 +114,8 @@ struct Player {
     last_sync_ground:    bool                = true,
     last_sync_held_id:   u16                 = 0,
     last_sync_held_cnt:  u8                  = 0,
+    last_sync_off_id:    u16                 = 0,
+    last_sync_off_cnt:   u8                  = 0,
     last_sync_armor_sig: u64                 = 0,
     pending_swing:       bool                = false,
     skin_tex_val:        u8[..1024]          = "",

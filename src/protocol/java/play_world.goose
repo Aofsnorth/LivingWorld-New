@@ -301,6 +301,10 @@ fn handle_play_world(
                 pmgr.players[c.player_idx].inventory[slot] = pmgr.players[c.player_idx].inventory[40];
                 pmgr.players[c.player_idx].inventory[40] = tmp;
                 sync_hotbar(c, pmgr.players[c.player_idx]);
+                var eq: u8[>..] = [];
+                java_packets::encode_set_equipment(eq, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[slot]);
+                java_packets::encode_set_equipment(eq, pmgr.players[c.player_idx].entity_id, 1, pmgr.players[c.player_idx].inventory[40]);
+                broadcast_play_except(s, c.fd, eq);
             } else if status == 8 {
                 // 8 = STAB
                 pmgr.players[c.player_idx].pending_swing = true;

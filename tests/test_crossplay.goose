@@ -779,4 +779,24 @@ fn test_bedrock_udp_raknet_ping() {
     assert(world::get_block(bw, 2, 5, 0) == blocks::AIR);
     assert(world::get_block(bw, 2, 4, 0) == blocks::AIR);
     assert(bpmgr.players[bpidx].hunger_state.exhaustion > exh_before);
+
+    // 18. Bedrock PlayerSkin (0x5D) encode/decode roundtrip & offhand equipment helper
+    var sk_rgba: u8[>..] = [];
+    for _ in 16 {
+        sk_rgba.push(0xAA); sk_rgba.push(0xBB); sk_rgba.push(0xCC); sk_rgba.push(0xFF);
+    }
+    var sk_pkt: u8[>..] = [];
+    bedrock_packets::encode_player_skin(sk_pkt, bpmgr.players[bpidx].uuid, 77, sk_rgba, 4, 4, true);
+    var sk_raw: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(sk_pkt, sk_raw));
+    let pid_sk, boff_sk, blen_sk, _, ok_sk = bedrock_packets::unwrap_game_batch_at(sk_raw, 0);
+    assert(ok_sk && pid_sk == bedrock_packets::PK_PLAYER_SKIN);
+    var dec_rgba: u8[>..] = [];
+    let dsw, dsh, dslim, ok_dsk = bedrock_packets::decode_player_skin(sk_raw[boff_sk..boff_sk + blen_sk], dec_rgba);
+    assert(ok_dsk && dsw == 4 && dsh == 4 && dslim && dec_rgba.len == 64 && dec_rgba[0] == 0xAA);
+
+    let shield_id = item::id_by_name("minecraft:shield");
+    bpmgr.players[bpidx].inventory[player::SLOT_OFFHAND_LEGACY] = item::ItemStack { item_id: shield_id, count: 1 };
+    let off_st = player::offhand_item(bpmgr.players[bpidx]);
+    assert(off_st.item_id == shield_id && off_st.count == 1);
 }
