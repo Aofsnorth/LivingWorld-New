@@ -187,6 +187,22 @@ fn test_randomticks_redstone_and_support() {
     randomticks::tick_block(w, r, 12, 6, 12);
     assert(world::get_block(w, 12, 6, 12) == blocks::AIR);
 
+    // Random tick: wheat crop over farmland advances age under sky light
+    let wheat0_i = blocks::id_by_state_str("minecraft:wheat[age=0]");
+    assert(wheat0_i >= 0);
+    let wheat0 = wheat0_i as u16;
+    world::set_block(w, 1, 3, 1, blocks::FARMLAND);
+    world::set_block(w, 1, 4, 1, wheat0);
+    for _ in 20 { randomticks::tick_block(w, r, 1, 4, 1); }
+    assert(world::get_block(w, 1, 4, 1) != wheat0);
+
+    // Random tick: fire extinguishes over repeated random ticks
+    let fire_id = blocks::id_by_name("minecraft:fire");
+    assert(fire_id != blocks::AIR);
+    world::set_block(w, 2, 4, 10, fire_id);
+    for _ in 40 { randomticks::tick_block(w, r, 2, 4, 10); }
+    assert(world::get_block(w, 2, 4, 10) == blocks::AIR);
+
     // Redstone: torch -> wire -> lamp lights lamp & powers adjacent TNT
     world::set_block(w, 5, 4, 5, blocks::REDSTONE_TORCH);
     world::set_block(w, 6, 4, 5, blocks::REDSTONE_WIRE);

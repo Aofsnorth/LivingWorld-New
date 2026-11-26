@@ -29,6 +29,57 @@ fn is_log_block(id: u16) -> bool {
     return has_sub(name, "_log") || has_sub(name, "_wood") || has_sub(name, "_stem");
 }
 
+fn is_flammable(name: const u8[:]) -> bool {
+    if name == "minecraft:target" || name == "minecraft:cave_vines" { return false; }
+    return has_sub(name, "_planks") || has_sub(name, "_slab") || has_sub(name, "_log") ||
+           has_sub(name, "_wood") || has_sub(name, "_leaves") || has_sub(name, "_wool") ||
+           name == "minecraft:bookshelf" || name == "minecraft:hay_block" || name == "minecraft:bamboo" ||
+           name == "minecraft:dried_kelp_block" || name == "minecraft:bamboo_block";
+}
+
+fn is_crop_name(name: const u8[:]) -> bool {
+    return name == "minecraft:wheat" || name == "minecraft:carrots" ||
+           name == "minecraft:potatoes" || name == "minecraft:beetroots";
+}
+
+fn is_mushroom_soil(name: const u8[:]) -> bool {
+    return name == "minecraft:dirt" || name == "minecraft:podzol" || name == "minecraft:mycelium" ||
+           name == "minecraft:crimson_nylium" || name == "minecraft:warped_nylium" ||
+           name == "minecraft:coarse_dirt" || name == "minecraft:grass_block";
+}
+
+fn advance_crop_age(id: u16, max_age: i32) -> u16, bool {
+    var st: u8[>..] = [];
+    blocks::append_canonical_state(id, st);
+    var cur_age: i32 = 0;
+    while cur_age < max_age {
+        var old_p: u8[>..] = [];
+        format(old_p, "age=", cur_age);
+        var pos: i64 = -1;
+        var i:   i64 = 0;
+        while i + old_p.len <= st.len {
+            if st[i..i + old_p.len] == old_p {
+                pos = i;
+                break;
+            }
+            i++;
+        }
+        if pos >= 0 {
+            var new_p: u8[>..] = [];
+            format(new_p, "age=", cur_age + 1);
+            var next: u8[>..] = [];
+            next.append(st[..pos]);
+            next.append(new_p);
+            next.append(st[pos + old_p.len..]);
+            let nid = blocks::id_by_state_str(next);
+            if nid >= 0 { return nid as u16, true; }
+            return id, false;
+        }
+        cur_age++;
+    }
+    return id, false;
+}
+
 struct LeafNode {
     x:    i32,
     y:    i32,
@@ -154,8 +205,12 @@ fn tick_block(w: world::World&, r: rng&, x: i32, y: i32, z: i32) {
     } else if id == blocks::FARMLAND {
         if !has_nearby_water(w, x, y, z) {
             let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
-            if aok && above != blocks::WHEAT {
-                world::set_block(w, x, y, z, blocks::DIRT);
+            if aok {
+                var aname: u8[>..] = [];
+                blocks::append_name(above, aname);
+                if !is_crop_name(aname) {
+                    world::set_block(w, x, y, z, blocks::DIRT);
+                }
             }
         }
     } else if id == blocks::SUGAR_CANE || id == blocks::CACTUS {
@@ -171,6 +226,59 @@ fn tick_block(w: world::World&, r: rng&, x: i32, y: i32, z: i32) {
                 world::set_block(w, x, y + 1, z, id);
             }
         }
+    } else {
+        var bname: u8[>..] = [];
+        blocks::append_name(id, bname);
+        if is_crop_name(bname) {
+            if effective_light(w, x, y + 1, z) < 9 { return; }
+            let below, bok = world::get_block_if_loaded(w, x, y - 1, z);
+            if !bok { return; }
+            var below_name: u8[>..] = [];
+            blocks::append_name(below, below_name);
+            if below_name != "minecraft:farmland" { return; }
+            if r.rand_int(3) != 0 { return; }
+            let max_age: i32 = if bname == "minecraft:beetroots" { 3 } else { 7 };
+            let next_crop, ok_crop = advance_crop_age(id, max_age);
+            if ok_crop && next_crop != id {
+                world::set_block(w, x, y, z, next_crop);
+            }
+        } else if bname == "minecraft:fire" || bname == "minecraft:soul_fire" {
+            let fire_id = blocks::id_by_name("minecraft:fire");
+            if fire_id != blocks::AIR {
+                for _ in 4 {
+                    let nx = x + (r.rand_int(3) as i32) - 1;
+                    let ny = y + (r.rand_int(3) as i32) - 1;
+                    let nz = z + (r.rand_int(3) as i32) - 1;
+                    let nb, nb_ok = world::get_block_if_loaded(w, nx, ny, nz);
+                    if !nb_ok || !blocks::is_air_like(nb) { continue; }
+                    let below, bok = world::get_block_if_loaded(w, nx, ny - 1, nz);
+                    if !bok { continue; }
+                    var below_name: u8[>..] = [];
+                    blocks::append_name(below, below_name);
+                    if is_flammable(below_name) && r.rand_int(20) < 3 {
+                        world::set_block(w, nx, ny, nz, fire_id);
+                    }
+                }
+            }
+            if r.rand_int(5) == 0 {
+                world::set_block(w, x, y, z, blocks::AIR);
+            }
+        } else if bname == "minecraft:brown_mushroom" || bname == "minecraft:red_mushroom" {
+            if effective_light(w, x, y + 1, z) >= 13 { return; }
+            if r.rand_int(25) != 0 { return; }
+            let nx = x + (r.rand_int(5) as i32) - 2;
+            let ny = y + (r.rand_int(3) as i32) - 1;
+            let nz = z + (r.rand_int(5) as i32) - 2;
+            let nb, nb_ok = world::get_block_if_loaded(w, nx, ny, nz);
+            if !nb_ok || !blocks::is_air_like(nb) { return; }
+            let below, bok = world::get_block_if_loaded(w, nx, ny - 1, nz);
+            if !bok { return; }
+            var below_name: u8[>..] = [];
+            blocks::append_name(below, below_name);
+            if is_mushroom_soil(below_name) {
+                world::set_block(w, nx, ny, nz, id);
+            }
+        }
     }
 }
 
@@ -182,6 +290,8 @@ fn tick_world(w: world::World&, r: rng&, speed: i32) {
         let cx = w.chunks[ci].cx;
         let cz = w.chunks[ci].cz;
         for sec in chunk::SECTIONS {
+            let unif, ublk = chunk::is_section_uniform_block(w.chunks[ci], sec);
+            if unif && blocks::is_air_like(ublk) { continue; }
             for _ in sp {
                 let lx = r.rand_int(16) as i32;
                 let ly = chunk::MIN_Y + sec * 16 + (r.rand_int(16) as i32);
