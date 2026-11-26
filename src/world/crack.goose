@@ -131,6 +131,59 @@ fn has_substring(hay: const u8[:], needle: const u8[:]) -> bool {
     return false;
 }
 
+fn ends_with(hay: const u8[:], suf: const u8[:]) -> bool {
+    if suf.len == 0 || hay.len < suf.len { return false; }
+    return hay[hay.len - suf.len..hay.len] == suf;
+}
+
+fn same_block_name(a: u16, b: u16) -> bool {
+    if a == b { return true; }
+    if blocks::is_air_like(a) || blocks::is_air_like(b) { return false; }
+    var na: u8[>..] = [];
+    var nb: u8[>..] = [];
+    blocks::append_name(a, na);
+    blocks::append_name(b, nb);
+    return na == nb;
+}
+
+fn facing_offset_from_state(st: const u8[:]) -> i32, i32, i32 {
+    if has_substring(st, "facing=north") { return 0, 0, -1; }
+    if has_substring(st, "facing=south") { return 0, 0, 1; }
+    if has_substring(st, "facing=west") { return -1, 0, 0; }
+    if has_substring(st, "facing=east") { return 1, 0, 0; }
+    if has_substring(st, "facing=up") { return 0, 1, 0; }
+    if has_substring(st, "facing=down") { return 0, -1, 0; }
+    return 0, 0, 0;
+}
+
+fn is_support_below(id: u16) -> bool {
+    if blocks::is_air_like(id) || blocks::is_fluid(id) { return false; }
+    if blocks::is_solid(id) { return true; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    if name == "minecraft:farmland" || name == "minecraft:dirt_path" ||
+       name == "minecraft:mud" || name == "minecraft:soul_sand" ||
+       name == "minecraft:scaffolding" || name == "minecraft:hopper" ||
+       ends_with(name, "_fence") || ends_with(name, "_wall") || ends_with(name, "_glass") {
+        return true;
+    }
+    if ends_with(name, "_slab") {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(id, st);
+        return has_substring(st, "type=top") || has_substring(st, "type=double");
+    }
+    if ends_with(name, "_stairs") {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(id, st);
+        return has_substring(st, "half=top");
+    }
+    return false;
+}
+
+fn is_door_name(name: const u8[:]) -> bool {
+    return ends_with(name, "_door") && !ends_with(name, "_trapdoor");
+}
+
 fn requires_solid_below(id: u16) -> bool {
     if id == blocks::AIR || blocks::is_air_like(id) { return false; }
     if id == blocks::TORCH || id == blocks::REDSTONE_TORCH || id == blocks::REDSTONE_WIRE ||
@@ -143,7 +196,7 @@ fn requires_solid_below(id: u16) -> bool {
     if has_substring(name, "_carpet") || has_substring(name, "pressure_plate") ||
        has_substring(name, "rail") || has_substring(name, "_sapling") ||
        has_substring(name, "_propagule") || has_substring(name, "repeater") ||
-       has_substring(name, "comparator") || has_substring(name, "_door") ||
+       has_substring(name, "comparator") ||
        has_substring(name, "flower") || has_substring(name, "poppy") ||
        has_substring(name, "dandelion") || has_substring(name, "tulip") ||
        has_substring(name, "orchid") || has_substring(name, "allium") ||
@@ -151,9 +204,7 @@ fn requires_solid_below(id: u16) -> bool {
        has_substring(name, "lily_of_the_valley") || has_substring(name, "wither_rose") ||
        has_substring(name, "fern") || has_substring(name, "mushroom") ||
        has_substring(name, "bamboo") || has_substring(name, "kelp") ||
-       has_substring(name, "twisting_vines") || has_substring(name, "tall_grass") ||
-       has_substring(name, "rose_bush") || has_substring(name, "lilac") ||
-       has_substring(name, "peony") || has_substring(name, "dead_bush") ||
+       has_substring(name, "twisting_vines") || has_substring(name, "dead_bush") ||
        has_substring(name, "sweet_berry_bush") || has_substring(name, "pink_petals") ||
        has_substring(name, "leaf_litter") || has_substring(name, "carrots") ||
        has_substring(name, "potatoes") || has_substring(name, "beetroots") ||
@@ -172,15 +223,18 @@ fn requires_solid_below(id: u16) -> bool {
     return false;
 }
 
+fn is_wall_attached_facing_away(name: const u8[:]) -> bool {
+    return has_substring(name, "wall_torch") || has_substring(name, "wall_sign") ||
+           has_substring(name, "wall_banner") || has_substring(name, "wall_fan") ||
+           has_substring(name, "wall_head") || has_substring(name, "wall_skull") ||
+           has_substring(name, "ladder") || has_substring(name, "tripwire_hook");
+}
+
 fn is_wall_attached(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
     var name: u8[>..] = [];
     blocks::append_name(id, name);
-    return has_substring(name, "wall_torch") || has_substring(name, "wall_sign") ||
-           has_substring(name, "wall_banner") || has_substring(name, "wall_fan") ||
-           has_substring(name, "wall_head") || has_substring(name, "wall_skull") ||
-           has_substring(name, "ladder") || has_substring(name, "tripwire_hook") ||
-           name == "minecraft:vine";
+    return is_wall_attached_facing_away(name) || name == "minecraft:vine";
 }
 
 fn requires_support_above(id: u16) -> bool {
@@ -251,29 +305,121 @@ fn cascade_support_break_collect(w: world::World&, x: i32, y: i32, z: i32, out: 
             if blocks::is_air_like(nb) { continue; }
 
             var unsupported = false;
-            if nb == blocks::CACTUS {
+            var drop_loot = true;
+            var nb_name: u8[>..] = [];
+            blocks::append_name(nb, nb_name);
+
+            if is_door_name(nb_name) || blocks::is_double_plant(nb) {
+                var st: u8[>..] = [];
+                blocks::append_canonical_state(nb, st);
+                if has_substring(st, "half=upper") {
+                    let below = world::get_block(w, nx, ny - 1, nz);
+                    var bst: u8[>..] = [];
+                    blocks::append_canonical_state(below, bst);
+                    if !same_block_name(below, nb) || !has_substring(bst, "half=lower") {
+                        unsupported = true;
+                        drop_loot = false;
+                    }
+                } else {
+                    let below = world::get_block(w, nx, ny - 1, nz);
+                    if !is_support_below(below) {
+                        unsupported = true;
+                        drop_loot = true;
+                    } else {
+                        let above = world::get_block(w, nx, ny + 1, nz);
+                        var ast: u8[>..] = [];
+                        blocks::append_canonical_state(above, ast);
+                        if !same_block_name(above, nb) || !has_substring(ast, "half=upper") {
+                            unsupported = true;
+                            drop_loot = false;
+                        }
+                    }
+                }
+            } else if ends_with(nb_name, "_bed") {
+                var st: u8[>..] = [];
+                blocks::append_canonical_state(nb, st);
+                let fdx, _, fdz = facing_offset_from_state(st);
+                if fdx != 0 || fdz != 0 {
+                    if has_substring(st, "part=foot") {
+                        let head_b = world::get_block(w, nx + fdx, ny, nz + fdz);
+                        if !same_block_name(head_b, nb) {
+                            unsupported = true;
+                            drop_loot = false;
+                        }
+                    } else if has_substring(st, "part=head") {
+                        let foot_b = world::get_block(w, nx - fdx, ny, nz - fdz);
+                        if !same_block_name(foot_b, nb) {
+                            unsupported = true;
+                            drop_loot = false;
+                        }
+                    }
+                }
+            } else if nb_name == "minecraft:lever" || ends_with(nb_name, "_button") || nb_name == "minecraft:grindstone" {
+                var st: u8[>..] = [];
+                blocks::append_canonical_state(nb, st);
+                if has_substring(st, "face=floor") {
+                    if !is_support_below(world::get_block(w, nx, ny - 1, nz)) {
+                        unsupported = true;
+                    }
+                } else if has_substring(st, "face=ceiling") {
+                    if !blocks::is_solid(world::get_block(w, nx, ny + 1, nz)) {
+                        unsupported = true;
+                    }
+                } else {
+                    let fdx, _, fdz = facing_offset_from_state(st);
+                    if (fdx != 0 || fdz != 0) && !blocks::is_solid(world::get_block(w, nx - fdx, ny, nz - fdz)) {
+                        unsupported = true;
+                    }
+                }
+            } else if nb_name == "minecraft:lantern" || nb_name == "minecraft:soul_lantern" {
+                var st: u8[>..] = [];
+                blocks::append_canonical_state(nb, st);
+                if has_substring(st, "hanging=true") {
+                    let above = world::get_block(w, nx, ny + 1, nz);
+                    if blocks::is_air_like(above) || blocks::is_fluid(above) {
+                        unsupported = true;
+                    }
+                } else {
+                    if !is_support_below(world::get_block(w, nx, ny - 1, nz)) {
+                        unsupported = true;
+                    }
+                }
+            } else if is_wall_attached_facing_away(nb_name) {
+                var st: u8[>..] = [];
+                blocks::append_canonical_state(nb, st);
+                let fdx, _, fdz = facing_offset_from_state(st);
+                if fdx != 0 || fdz != 0 {
+                    if !blocks::is_solid(world::get_block(w, nx - fdx, ny, nz - fdz)) {
+                        unsupported = true;
+                    }
+                } else if !has_any_solid_neighbor(w, nx, ny, nz) {
+                    unsupported = true;
+                }
+            } else if nb_name == "minecraft:vine" {
+                let above = world::get_block(w, nx, ny + 1, nz);
+                if !has_any_solid_neighbor(w, nx, ny, nz) && !same_block_name(above, nb) && !blocks::is_solid(above) {
+                    unsupported = true;
+                    drop_loot = false;
+                }
+            } else if nb == blocks::CACTUS {
                 let below = world::get_block(w, nx, ny - 1, nz);
                 if (!blocks::is_solid(below) && below != blocks::CACTUS) || is_cactus_crowded(w, nx, ny, nz) {
                     unsupported = true;
                 }
             } else if requires_solid_below(nb) {
                 let below = world::get_block(w, nx, ny - 1, nz);
-                if !blocks::is_solid(below) && below != nb {
+                if !is_support_below(below) && !same_block_name(below, nb) {
                     unsupported = true;
                 }
             } else if requires_support_above(nb) {
                 let above = world::get_block(w, nx, ny + 1, nz);
-                if !blocks::is_solid(above) && above != nb {
-                    unsupported = true;
-                }
-            } else if is_wall_attached(nb) {
-                if !has_any_solid_neighbor(w, nx, ny, nz) {
+                if !blocks::is_solid(above) && !same_block_name(above, nb) {
                     unsupported = true;
                 }
             }
             if unsupported {
                 world::set_block(w, nx, ny, nz, blocks::AIR);
-                out.push(PoppedBlock { x: nx, y: ny, z: nz, old_state: nb, drop_loot: true });
+                out.push(PoppedBlock { x: nx, y: ny, z: nz, old_state: nb, drop_loot: drop_loot });
                 popped++;
                 queue.push(SupportPos { x: nx, y: ny, z: nz });
             }

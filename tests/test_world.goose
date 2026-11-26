@@ -274,6 +274,54 @@ fn test_randomticks_redstone_and_support() {
     let cp = crack::cascade_support_break_collect(w, 14, 4, 14, cane_popped);
     assert(cp == 3 && cane_popped.len == 3 && world::get_block(w, 14, 7, 14) == blocks::AIR);
 
+    // Support cascade: trapdoor must NOT pop when block below breaks
+    let trapdoor_id = blocks::id_by_name("minecraft:oak_trapdoor");
+    if trapdoor_id != blocks::AIR {
+        world::set_block(w, 16, 4, 16, blocks::STONE);
+        world::set_block(w, 16, 5, 16, trapdoor_id);
+        world::set_block(w, 16, 4, 16, blocks::AIR);
+        var td_popped: crack::PoppedBlock[>..] = [];
+        let tp = crack::cascade_support_break_collect(w, 16, 4, 16, td_popped);
+        assert(tp == 0 && world::get_block(w, 16, 5, 16) == trapdoor_id);
+    }
+
+    // Support cascade: breaking lower half of a door pops upper half without double-drop
+    let door_lo = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]");
+    let door_hi = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=upper,hinge=left,open=false,powered=false]");
+    if door_lo >= 0 && door_hi >= 0 {
+        world::set_block(w, 18, 4, 18, blocks::STONE);
+        world::set_block(w, 18, 5, 18, door_lo as u16);
+        world::set_block(w, 18, 6, 18, door_hi as u16);
+        world::set_block(w, 18, 5, 18, blocks::AIR);
+        var door_popped: crack::PoppedBlock[>..] = [];
+        let dp = crack::cascade_support_break_collect(w, 18, 5, 18, door_popped);
+        assert(dp == 1 && !door_popped[0].drop_loot && world::get_block(w, 18, 6, 18) == blocks::AIR);
+    }
+
+    // Support cascade: wall-mounted button pops when its specific backing wall breaks (even if opposite wall is solid)
+    let wall_btn = blocks::id_by_state_str("minecraft:stone_button[face=wall,facing=east,powered=false]");
+    if wall_btn >= 0 {
+        world::set_block(w, 20, 5, 20, blocks::STONE); // backing wall behind facing=east
+        world::set_block(w, 22, 5, 20, blocks::STONE); // unrelated opposite wall
+        world::set_block(w, 21, 5, 20, wall_btn as u16);
+        world::set_block(w, 20, 5, 20, blocks::AIR);
+        var btn_popped: crack::PoppedBlock[>..] = [];
+        let bp = crack::cascade_support_break_collect(w, 20, 5, 20, btn_popped);
+        assert(bp == 1 && btn_popped[0].x == 21 && btn_popped[0].y == 5 && btn_popped[0].z == 20);
+        assert(world::get_block(w, 21, 5, 20) == blocks::AIR);
+    }
+
+    // Support cascade: hanging lantern pops when ceiling breaks
+    let hang_lantern = blocks::id_by_state_str("minecraft:lantern[hanging=true,waterlogged=false]");
+    if hang_lantern >= 0 {
+        world::set_block(w, 24, 6, 24, blocks::STONE);
+        world::set_block(w, 24, 5, 24, hang_lantern as u16);
+        world::set_block(w, 24, 6, 24, blocks::AIR);
+        var lan_popped: crack::PoppedBlock[>..] = [];
+        let lp = crack::cascade_support_break_collect(w, 24, 6, 24, lan_popped);
+        assert(lp == 1 && world::get_block(w, 24, 5, 24) == blocks::AIR);
+    }
+
     // CrackManager: continue_or_switch & advance_stage
     var tr = crack::Tracker {};
     assert(crack::continue_or_switch(tr, 101, 1, 4, 1, 1.0) == 0);
