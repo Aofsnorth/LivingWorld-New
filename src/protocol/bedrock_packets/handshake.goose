@@ -7,6 +7,7 @@ import protocol.codec;
 import protocol.blockconv;
 import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
+import command.registry;
 
 fn encode_server_to_client_handshake(out: u8[>..]&, jwt: const u8[:]) {
     var body: u8[>..] = [];
@@ -278,7 +279,7 @@ fn write_avail_cmd(body: u8[>..]&, name: const u8[:], desc: const u8[:], op_only
 }
 
 // Protocol 2193 AvailableCommands (0x4C, gophertunnel v1.62.0):
-// advertises all 23 built-in LivingWorld commands for Bedrock autocomplete.
+// advertises all built-in LivingWorld commands from command::registry for Bedrock autocomplete.
 fn encode_available_commands(out: u8[>..]&) {
     var body: u8[>..] = [];
     codec::write_u32(body, 0); // EnumValues
@@ -286,30 +287,12 @@ fn encode_available_commands(out: u8[>..]&) {
     codec::write_u32(body, 0); // Suffixes
     codec::write_u32(body, 0); // Enums
     codec::write_u32(body, 0); // ChainedSubcommands
-    codec::write_u32(body, 23); // Commands count
-    write_avail_cmd(body, "help", "List commands", false, true);
-    write_avail_cmd(body, "list", "List online players", false, true);
-    write_avail_cmd(body, "lwversion", "Show LivingWorld version", false, true);
-    write_avail_cmd(body, "msg", "Private message", false, false);
-    write_avail_cmd(body, "me", "Emote in chat", false, false);
-    write_avail_cmd(body, "say", "Broadcast message", false, false);
-    write_avail_cmd(body, "gamemode", "Change gamemode", true, false);
-    write_avail_cmd(body, "tp", "Teleport", true, false);
-    write_avail_cmd(body, "give", "Give an item", true, false);
-    write_avail_cmd(body, "time", "Set or query time", true, false);
-    write_avail_cmd(body, "weather", "Set weather", true, false);
-    write_avail_cmd(body, "summon", "Spawn a mob", true, false);
-    write_avail_cmd(body, "setblock", "Set a block", true, false);
-    write_avail_cmd(body, "fill", "Fill a region with a block", true, false);
-    write_avail_cmd(body, "xp", "Manage experience", true, false);
-    write_avail_cmd(body, "effect", "Apply or clear status effect", true, false);
-    write_avail_cmd(body, "op", "Grant operator status", true, false);
-    write_avail_cmd(body, "deop", "Revoke operator status", true, false);
-    write_avail_cmd(body, "ops", "List operators", true, true);
-    write_avail_cmd(body, "whitelist", "Manage server whitelist", true, false);
-    write_avail_cmd(body, "kick", "Kick a player", true, false);
-    write_avail_cmd(body, "perm", "Manage RBAC permissions", true, false);
-    write_avail_cmd(body, "stop", "Stop the server", true, true);
+    let n_cmds = command::spec_count();
+    codec::write_u32(body, n_cmds as u32);
+    for i in n_cmds {
+        let sp = command::spec_at(i);
+        write_avail_cmd(body, sp.name, sp.description, !sp.default_allowed, sp.optional_args);
+    }
     codec::write_u32(body, 0); // DynamicEnums
     codec::write_u32(body, 0); // Constraints
     wrap_game_batch(out, PK_AVAILABLE_COMMANDS, body);

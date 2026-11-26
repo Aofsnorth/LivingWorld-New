@@ -6,6 +6,7 @@ import binary;
 import protocol.codec;
 import protocol.blockconv;
 import protocol.java_packets.constants;
+import command.registry;
 
 fn encode_known_packs(out: u8[>..]&) {
     var body: u8[>..] = [];
@@ -236,21 +237,29 @@ fn encode_weather(out: u8[>..]&, raining: bool, thundering: bool) {
 }
 
 fn encode_commands_basic(out: u8[>..]&) {
-    let cmds: const u8[:][10] = [
-        "help", "list", "gamemode", "tp", "give", "time", "weather", "seed", "say", "stop",
-    ];
+    let n_cmds = command::spec_count();
+    let arg_node_idx = (n_cmds + 1) as i32;
     var body: u8[>..] = [];
-    codec::write_i32(body, 11); // node 0 (root) + 10 literal nodes
-    // Node 0: root (flags=0), children 1..10
+    // node 0 (root) + n_cmds literal nodes + 1 shared greedy_phrase argument node
+    codec::write_i32(body, (n_cmds + 2) as i32);
+    // Node 0: root (flags=0), children 1..n_cmds
     body.push(0x00);
-    codec::write_i32(body, 10);
-    for i in 10 { codec::write_i32(body, (i + 1) as i32); }
-    // Nodes 1..10: literal (0x01) | executable (0x04) = 0x05
-    for i in 10 {
+    codec::write_i32(body, n_cmds as i32);
+    for i in n_cmds { codec::write_i32(body, (i + 1) as i32); }
+    // Nodes 1..n_cmds: literal (0x01) | executable (0x04) = 0x05, with shared greedy args child
+    for i in n_cmds {
+        let sp = command::spec_at(i);
         body.push(0x05);
-        codec::write_i32(body, 0); // no children
-        codec::write_string(body, cmds[i]);
+        codec::write_i32(body, 1);
+        codec::write_i32(body, arg_node_idx);
+        codec::write_string(body, sp.name);
     }
+    // Shared argument node: argument (0x02) | executable (0x04) = 0x06, brigadier:string (id 5), GREEDY_PHRASE (2)
+    body.push(0x06);
+    codec::write_i32(body, 0); // no children
+    codec::write_string(body, "args");
+    codec::write_i32(body, 5); // brigadier:string parser
+    codec::write_i32(body, 2); // GREEDY_PHRASE
     codec::write_i32(body, 0); // root index = 0
     codec::frame_java_packet(out, CB_PLAY_COMMANDS, body);
 }

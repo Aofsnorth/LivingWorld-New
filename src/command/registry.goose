@@ -9,6 +9,7 @@ struct CommandSpec {
     name:            const u8[:] = "",
     perm_node:       const u8[:] = "",
     default_allowed: bool        = false,
+    optional_args:   bool        = false,
     usage:           const u8[:] = "",
     description:     const u8[:] = "",
 }
@@ -21,13 +22,13 @@ fn spec_count() -> i64 {
 
 fn spec_at(idx: i64) -> CommandSpec {
     if idx == 0 {
-        return CommandSpec { name: "help", perm_node: "help", default_allowed: true, usage: "/help [command]", description: "List commands or inspect usage" };
+        return CommandSpec { name: "help", perm_node: "help", default_allowed: true, optional_args: true, usage: "/help [command]", description: "List commands or inspect usage" };
     }
     if idx == 1 {
-        return CommandSpec { name: "list", perm_node: "list", default_allowed: true, usage: "/list", description: "List online players" };
+        return CommandSpec { name: "list", perm_node: "list", default_allowed: true, optional_args: true, usage: "/list", description: "List online players" };
     }
     if idx == 2 {
-        return CommandSpec { name: "lwversion", perm_node: "lwversion", default_allowed: true, usage: "/lwversion", description: "Show LivingWorld protocol & build info" };
+        return CommandSpec { name: "lwversion", perm_node: "lwversion", default_allowed: true, optional_args: true, usage: "/lwversion", description: "Show LivingWorld protocol & build info" };
     }
     if idx == 3 {
         return CommandSpec { name: "msg", perm_node: "msg", default_allowed: true, usage: "/msg <player> <text>", description: "Send a private message (aliases: /tell, /w)" };
@@ -75,7 +76,7 @@ fn spec_at(idx: i64) -> CommandSpec {
         return CommandSpec { name: "deop", perm_node: "deop", default_allowed: false, usage: "/deop <player>", description: "Revoke operator privileges" };
     }
     if idx == 18 {
-        return CommandSpec { name: "ops", perm_node: "op", default_allowed: false, usage: "/ops", description: "List server operators" };
+        return CommandSpec { name: "ops", perm_node: "op", default_allowed: false, optional_args: true, usage: "/ops", description: "List server operators" };
     }
     if idx == 19 {
         return CommandSpec { name: "whitelist", perm_node: "whitelist", default_allowed: false, usage: "/whitelist <on|off|add|remove|list>", description: "Manage server whitelist" };
@@ -87,7 +88,7 @@ fn spec_at(idx: i64) -> CommandSpec {
         return CommandSpec { name: "perm", perm_node: "perm", default_allowed: false, usage: "/perm <allow|deny|unset|check> ...", description: "Manage RBAC permission nodes (aliases: /perms, /permission)" };
     }
     if idx == 22 {
-        return CommandSpec { name: "stop", perm_node: "stop", default_allowed: false, usage: "/stop", description: "Gracefully stop the server" };
+        return CommandSpec { name: "stop", perm_node: "stop", default_allowed: false, optional_args: true, usage: "/stop", description: "Gracefully stop the server" };
     }
     return CommandSpec {};
 }
