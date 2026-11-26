@@ -20,7 +20,8 @@ import protocol.java.handlers;
 
 fn sync_open_furnaces(s: Server&, containers: container::Store&) {
     for &c in s.conns {
-        if c.fd < 0 || c.open_window_id != 1 || c.open_window_type != 14 { continue; }
+        let is_furn_win = c.open_window_type == 14 || c.open_window_type == 10 || c.open_window_type == 22;
+        if c.fd < 0 || c.open_window_id != 1 || !is_furn_win { continue; }
         match c.state {
             Play => {
                 let fidx = container::find_furnace(containers, c.open_bx, c.open_by, c.open_bz);

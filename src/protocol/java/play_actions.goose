@@ -207,8 +207,8 @@ fn handle_play_actions(
             }
             if slot < 0 { return; }
             let is_table = win_id == 1 && c.open_window_id == 1 && c.open_window_type == 12;
-            let is_chest = win_id == 1 && c.open_window_id == 1 && c.open_window_type == 2;
-            let is_furnace = win_id == 1 && c.open_window_id == 1 && c.open_window_type == 14;
+            let is_chest = win_id == 1 && c.open_window_id == 1 && (c.open_window_type == 2 || c.open_window_type == 20);
+            let is_furnace = win_id == 1 && c.open_window_id == 1 && (c.open_window_type == 14 || c.open_window_type == 10 || c.open_window_type == 22);
             let is_enchant = win_id == 1 && c.open_window_id == 1 && c.open_window_type == 13;
             let is_player_win = win_id == 0;
             if is_chest {

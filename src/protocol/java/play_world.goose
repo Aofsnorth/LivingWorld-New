@@ -317,7 +317,9 @@ fn handle_play_world(
             let target_blk = world::get_block(w, bx, by, bz);
             let sneaking = pmgr.players[c.player_idx].sneaking;
             if !sneaking {
-                if target_blk == blocks::CRAFTING_TABLE {
+                var tname: u8[>..] = [];
+                blocks::append_name(target_blk, tname);
+                if target_blk == blocks::CRAFTING_TABLE || tname == "minecraft:crafting_table" {
                     c.open_window_id = 1;
                     c.open_window_type = 12; // Crafting 3x3
                     for i in 9 { c.craft_grid[i] = item::empty_stack(); }
@@ -326,15 +328,26 @@ fn handle_play_world(
                     send_conn(c, open_pkt);
                     return true;
                 }
-                if target_blk == blocks::CHEST {
+                let is_shulker = tname.len >= 11 && tname[tname.len - 11..] == "shulker_box";
+                if target_blk == blocks::CHEST || tname == "minecraft:chest" || tname == "minecraft:trapped_chest" || tname == "minecraft:barrel" || tname == "minecraft:ender_chest" || is_shulker {
+                    let wtype: i32 = if is_shulker { 20 } else { 2 };
+                    let title: const u8[:] = if tname == "minecraft:barrel" {
+                        "Barrel"
+                    } else if tname == "minecraft:ender_chest" {
+                        "Ender Chest"
+                    } else if is_shulker {
+                        "Shulker Box"
+                    } else {
+                        "Chest"
+                    };
                     c.open_window_id = 1;
-                    c.open_window_type = 2; // Generic 9x3 chest
+                    c.open_window_type = wtype;
                     c.open_bx = bx;
                     c.open_by = by;
                     c.open_bz = bz;
                     let cidx = container::ensure_chest(containers, bx, by, bz);
                     var open_pkt: u8[>..] = [];
-                    java_packets::encode_open_screen(open_pkt, 1, 2, "Chest");
+                    java_packets::encode_open_screen(open_pkt, 1, wtype, title);
                     for si in 27 {
                         let st = containers.chests[cidx].slots[si];
                         java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, si as i16, st.item_id, st.count);
@@ -342,16 +355,30 @@ fn handle_play_world(
                     send_conn(c, open_pkt);
                     return true;
                 }
-                if target_blk == blocks::FURNACE || target_blk == blocks::FURNACE_LIT {
+                if target_blk == blocks::FURNACE || target_blk == blocks::FURNACE_LIT || tname == "minecraft:furnace" || tname == "minecraft:blast_furnace" || tname == "minecraft:smoker" {
+                    let wtype: i32 = if tname == "minecraft:blast_furnace" {
+                        10
+                    } else if tname == "minecraft:smoker" {
+                        22
+                    } else {
+                        14
+                    };
+                    let title: const u8[:] = if wtype == 10 {
+                        "Blast Furnace"
+                    } else if wtype == 22 {
+                        "Smoker"
+                    } else {
+                        "Furnace"
+                    };
                     c.open_window_id = 1;
-                    c.open_window_type = 14; // Furnace
+                    c.open_window_type = wtype;
                     c.open_bx = bx;
                     c.open_by = by;
                     c.open_bz = bz;
                     let fidx = container::ensure_furnace(containers, bx, by, bz);
                     let f = containers.furnaces[fidx];
                     var open_pkt: u8[>..] = [];
-                    java_packets::encode_open_screen(open_pkt, 1, 14, "Furnace");
+                    java_packets::encode_open_screen(open_pkt, 1, wtype, title);
                     java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 0, f.input.item_id, f.input.count);
                     java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 1, f.fuel.item_id, f.fuel.count);
                     java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 2, f.output.item_id, f.output.count);
@@ -362,8 +389,6 @@ fn handle_play_world(
                     send_conn(c, open_pkt);
                     return true;
                 }
-                var tname: u8[>..] = [];
-                blocks::append_name(target_blk, tname);
                 if tname == "minecraft:enchanting_table" {
                     c.open_window_id = 1;
                     c.open_window_type = 13; // Enchanting Table
