@@ -182,10 +182,16 @@ fn test_randomticks_redstone_and_support() {
     randomticks::tick_block(w, r, 2, 4, 2);
     assert(world::get_block(w, 2, 4, 2) == blocks::WATER);
 
-    // Random tick: unsupported leaf decays when no log within 6 blocks
+    // Random tick: unsupported leaf decays when no log within 6 blocks & emits sapling/stick/apple drops over trials
     world::set_block(w, 12, 6, 12, blocks::OAK_LEAVES);
     randomticks::tick_block(w, r, 12, 6, 12);
     assert(world::get_block(w, 12, 6, 12) == blocks::AIR);
+    var leaf_drops: randomticks::LeafDrop[>..] = [];
+    for _ in 120 {
+        world::set_block(w, 12, 6, 12, blocks::OAK_LEAVES);
+        randomticks::tick_block_collect_drops(w, r, 12, 6, 12, leaf_drops);
+    }
+    assert(leaf_drops.len > 0);
 
     // Random tick: wheat crop over farmland advances age under sky light
     let wheat0_i = blocks::id_by_state_str("minecraft:wheat[age=0]");

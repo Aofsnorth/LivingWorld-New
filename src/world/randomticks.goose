@@ -6,10 +6,31 @@ namespace randomticks;
 
 import std;
 import gameplay.blocks;
+import gameplay.item;
 import world.chunk;
 import world.world;
 
 const DEFAULT_RANDOM_TICK_SPEED: i32 = 3;
+
+struct LeafDrop {
+    x:       i32,
+    y:       i32,
+    z:       i32,
+    item_id: u16,
+    count:   u8,
+}
+
+fn leaf_sapling_item_id(leaf_name: const u8[:]) -> u16 {
+    if has_sub(leaf_name, "dark_oak_leaves") { return item::id_by_name("minecraft:dark_oak_sapling"); }
+    if has_sub(leaf_name, "oak_leaves") { return item::id_by_name("minecraft:oak_sapling"); }
+    if has_sub(leaf_name, "birch_leaves") { return item::id_by_name("minecraft:birch_sapling"); }
+    if has_sub(leaf_name, "spruce_leaves") { return item::id_by_name("minecraft:spruce_sapling"); }
+    if has_sub(leaf_name, "jungle_leaves") { return item::id_by_name("minecraft:jungle_sapling"); }
+    if has_sub(leaf_name, "acacia_leaves") { return item::id_by_name("minecraft:acacia_sapling"); }
+    if has_sub(leaf_name, "cherry_leaves") { return item::id_by_name("minecraft:cherry_sapling"); }
+    if has_sub(leaf_name, "mangrove_leaves") { return item::id_by_name("minecraft:mangrove_propagule"); }
+    return item::ITEM_AIR;
+}
 
 fn has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || hay.len < needle.len { return false; }
@@ -147,7 +168,7 @@ fn effective_light(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
     return if sl > bl { sl } else { bl };
 }
 
-fn tick_block(w: world::World&, r: rng&, x: i32, y: i32, z: i32) {
+fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, out_drops: LeafDrop[>..]&) {
     let id, ok = world::get_block_if_loaded(w, x, y, z);
     if !ok || blocks::is_air_like(id) { return; }
 
@@ -175,11 +196,34 @@ fn tick_block(w: world::World&, r: rng&, x: i32, y: i32, z: i32) {
             }
         }
     } else if blocks::is_leaves(id) {
-        // Decay unsupported leaves (> 6 blocks from any log)
+        // Decay unsupported leaves (> 6 blocks from any log) and emit sapling/stick/apple drops
         var st: u8[>..] = [];
         blocks::append_canonical_state(id, st);
         if !has_sub(st, "persistent=true") {
             if !has_nearby_log(w, x, y, z) {
+                var lname: u8[>..] = [];
+                blocks::append_name(id, lname);
+                // 5% sapling drop
+                if r.rand_int(20) == 0 {
+                    let sap = leaf_sapling_item_id(lname);
+                    if sap != item::ITEM_AIR {
+                        out_drops.push(LeafDrop { x: x, y: y, z: z, item_id: sap, count: 1 });
+                    }
+                }
+                // 2% stick drop
+                if r.rand_int(50) == 0 {
+                    let stick = item::id_by_name("minecraft:stick");
+                    if stick != item::ITEM_AIR {
+                        out_drops.push(LeafDrop { x: x, y: y, z: z, item_id: stick, count: 1 });
+                    }
+                }
+                // 0.5% apple drop for oak & dark oak leaves
+                if (has_sub(lname, "oak_leaves")) && r.rand_int(200) == 0 {
+                    let apple = item::id_by_name("minecraft:apple");
+                    if apple != item::ITEM_AIR {
+                        out_drops.push(LeafDrop { x: x, y: y, z: z, item_id: apple, count: 1 });
+                    }
+                }
                 world::set_block(w, x, y, z, blocks::AIR);
             }
         }
@@ -282,7 +326,12 @@ fn tick_block(w: world::World&, r: rng&, x: i32, y: i32, z: i32) {
     }
 }
 
-fn tick_world(w: world::World&, r: rng&, speed: i32) {
+fn tick_block(w: world::World&, r: rng&, x: i32, y: i32, z: i32) {
+    var unused: LeafDrop[>..] = [];
+    tick_block_collect_drops(w, r, x, y, z, unused);
+}
+
+fn tick_world_collect_drops(w: world::World&, r: rng&, speed: i32, out_drops: LeafDrop[>..]&) {
     let sp = if speed > 0 { speed } else { DEFAULT_RANDOM_TICK_SPEED };
     let nchunks = w.chunks.len;
     for ci in nchunks {
@@ -296,8 +345,13 @@ fn tick_world(w: world::World&, r: rng&, speed: i32) {
                 let lx = r.rand_int(16) as i32;
                 let ly = chunk::MIN_Y + sec * 16 + (r.rand_int(16) as i32);
                 let lz = r.rand_int(16) as i32;
-                tick_block(w, r, cx * 16 + lx, ly, cz * 16 + lz);
+                tick_block_collect_drops(w, r, cx * 16 + lx, ly, cz * 16 + lz, out_drops);
             }
         }
     }
+}
+
+fn tick_world(w: world::World&, r: rng&, speed: i32) {
+    var unused: LeafDrop[>..] = [];
+    tick_world_collect_drops(w, r, speed, unused);
 }

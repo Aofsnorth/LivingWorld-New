@@ -261,7 +261,11 @@ fn tick_once(
     let _ = crossplay::sync_relit_chunks(java_srv, w);
 
     let _ = container::tick_furnaces(containers);
-    randomticks::tick_world(w, w.rng_state, 1);
+    var rt_drops: randomticks::LeafDrop[>..] = [];
+    randomticks::tick_world_collect_drops(w, w.rng_state, 1, rt_drops);
+    for rd in rt_drops {
+        let _ = drops::spawn(drop_store, rd.x + 0.5, rd.y + 0.25, rd.z + 0.5, item::ItemStack { item_id: rd.item_id, count: rd.count });
+    }
     for bc in w.block_changes {
         if bc.dim == world::DIM_OVERWORLD {
             crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, bc.x, bc.y, bc.z, bc.new_state);
