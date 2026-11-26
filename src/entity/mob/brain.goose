@@ -228,7 +228,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             s.mobs[idx].ai_state = AIState.Melee;
             if s.mobs[idx].attack_cooldown == 0 {
                 player::record_damage_cause(pmgr.players[target_idx], "mob", def.name);
-                let dealt = player::apply_damage(pmgr.players[target_idx], def.attack_dmg, false, false);
+                let dealt, blocked = player::apply_melee_damage(pmgr.players[target_idx], def.attack_dmg, false, 0);
                 if dealt > 0.0 {
                     let kdx = tx - s.mobs[idx].x;
                     let kdz = tz - s.mobs[idx].z;
@@ -244,7 +244,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
                     pmgr.players[target_idx].pending_kb_z = kz;
                 }
                 push_sound(s, s.mobs[idx], def, sound::SoundKind.Attack, 1.0, 1.0);
-                if def.throw_damage > 0.0 {
+                if !blocked && def.throw_damage > 0.0 {
                     pmgr.players[target_idx].push_vy += 0.65;
                     if s.pending_throws.len >= MAX_QUEUE_LEN { s.pending_throws.clear(); }
                     s.pending_throws.push(QueuedThrow {
@@ -254,7 +254,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
                         vy:        0.65,
                     });
                 }
-                if def.on_hit_effect != player::EFFECT_NONE {
+                if !blocked && def.on_hit_effect != player::EFFECT_NONE {
                     let _ = player::apply_effect(pmgr.players[target_idx], def.on_hit_effect, def.on_hit_effect_amp, def.on_hit_effect_ticks);
                     if s.pending_hit_effects.len >= MAX_QUEUE_LEN { s.pending_hit_effects.clear(); }
                     s.pending_hit_effects.push(QueuedHitEffect {

@@ -39,6 +39,21 @@ fn apply_damage(p: Player&, raw_damage: f64, is_crit: bool, bypass_armor: bool) 
     return dmg;
 }
 
+// Apply melee damage with vanilla offhand/mainhand shield blocking (sneaking + shield,
+// bypassed by axes via combat::disables_shield). Returns (dealt_damage, was_blocked).
+fn apply_melee_damage(p: Player&, raw_damage: f64, is_crit: bool, attacker_item_id: u16) -> f64, bool {
+    if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return 0.0, false; }
+    if p.invuln_ticks > 0 { return 0.0, false; }
+    let has_shield = combat::is_shield_item(offhand_item(p).item_id) || combat::is_shield_item(held_item(p).item_id);
+    let blocking = p.sneaking && !combat::disables_shield(attacker_item_id);
+    let rem, blocked = combat::apply_shield_block(raw_damage, has_shield, blocking);
+    if blocked {
+        p.pending_shield_block = true;
+        return 0.0, true;
+    }
+    return apply_damage(p, rem, is_crit, false), false;
+}
+
 // Direct damage helper for periodic environmental/status ticks that bypass armor and I-frames
 // (matching Go Manager.applyDamage).
 fn apply_env_damage(p: Player&, amount: f32, cause: const u8[:], allow_creative: bool) -> bool {

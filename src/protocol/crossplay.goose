@@ -364,7 +364,7 @@ fn sync_player_combat(
 ) {
     for &p in pmgr.players {
         if !p.online { continue; }
-        if !p.pending_kb && !p.pending_hurt { continue; }
+        if !p.pending_kb && !p.pending_hurt && !p.pending_crit && !p.pending_shield_block { continue; }
         if p.pending_hurt {
             var jhurt: u8[>..] = [];
             java_packets::encode_hurt_animation(jhurt, p.entity_id, p.pending_hurt_yaw);
@@ -372,6 +372,30 @@ fn sync_player_combat(
             var bhurt: u8[>..] = [];
             bedrock_packets::encode_actor_event(bhurt, p.entity_id as! u64, 2, 0);
             bedrock_proto::broadcast_game_packet(bsrv, bhurt);
+            if !p.alive || p.health <= 0.0 {
+                var jdie: u8[>..] = [];
+                java_packets::encode_entity_event(jdie, p.entity_id, 3);
+                java_proto::broadcast_play(jsrv, jdie);
+                var bdie: u8[>..] = [];
+                bedrock_packets::encode_actor_event(bdie, p.entity_id as! u64, 3, 0);
+                bedrock_proto::broadcast_game_packet(bsrv, bdie);
+            }
+        }
+        if p.pending_crit {
+            var jcrit: u8[>..] = [];
+            java_packets::encode_entity_animation(jcrit, p.entity_id, 4);
+            java_proto::broadcast_play(jsrv, jcrit);
+            var bcrit: u8[>..] = [];
+            bedrock_packets::encode_animate(bcrit, 4, p.entity_id as! u64, "");
+            bedrock_proto::broadcast_game_packet(bsrv, bcrit);
+        }
+        if p.pending_shield_block {
+            var jblk: u8[>..] = [];
+            java_packets::encode_entity_event(jblk, p.entity_id, 29);
+            java_proto::broadcast_play(jsrv, jblk);
+            var bblk: u8[>..] = [];
+            bedrock_packets::encode_play_sound(bblk, "item.shield.block", p.x as f32, p.y as f32, p.z as f32, 1.0, 1.0);
+            bedrock_proto::broadcast_game_packet(bsrv, bblk);
         }
         if p.pending_kb {
             var jkb: u8[>..] = [];
@@ -388,16 +412,20 @@ fn sync_player_combat(
             );
             bedrock_proto::broadcast_game_packet(bsrv, bkb);
         }
-        match p.edition {
-            Java => {
-                java_proto::sync_player_health(jsrv, p.entity_id, p);
-            },
-            Bedrock => {
-                bedrock_proto::sync_player_vitals(bsrv, p, tick, false, true);
-            },
+        if p.pending_hurt {
+            match p.edition {
+                Java => {
+                    java_proto::sync_player_health(jsrv, p.entity_id, p);
+                },
+                Bedrock => {
+                    bedrock_proto::sync_player_vitals(bsrv, p, tick, false, true);
+                },
+            }
         }
         p.pending_kb = false;
         p.pending_hurt = false;
+        p.pending_crit = false;
+        p.pending_shield_block = false;
     }
 }
 

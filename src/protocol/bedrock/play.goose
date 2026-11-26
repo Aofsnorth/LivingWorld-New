@@ -1213,7 +1213,7 @@ fn handle_inventory_transaction(
                         pmgr.players[pidx].meta_dirty = true;
                     }
                     player::record_damage_cause(pmgr.players[ti], "player", p_atk.username);
-                    let dealt = player::apply_damage(pmgr.players[ti], base_dmg, is_crit, false);
+                    let dealt, _ = player::apply_melee_damage(pmgr.players[ti], base_dmg, is_crit, held_id);
                     if dealt > 0.0 {
                         pmgr.players[ti].pending_kb = true;
                         pmgr.players[ti].pending_kb_x = kb.x;
@@ -1221,6 +1221,7 @@ fn handle_inventory_transaction(
                         pmgr.players[ti].pending_kb_z = kb.z;
                         pmgr.players[ti].pending_hurt = true;
                         pmgr.players[ti].pending_hurt_yaw = pmgr.players[pidx].yaw;
+                        if is_crit { pmgr.players[ti].pending_crit = true; }
                     }
                     break;
                 }

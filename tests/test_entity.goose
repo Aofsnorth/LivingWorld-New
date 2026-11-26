@@ -851,4 +851,16 @@ fn test_projectiles_7_kinds_and_explosions() {
     look_mobs.mobs[0].look_ticks = 30;
     mob::tick_all(look_mobs, w, panic_pmgr, r_mob);
     assert(look_mobs.mobs[0].head_yaw != 0.0 || look_mobs.mobs[0].head_pitch != 0.0);
+
+    // Shield blocking in melee (sneaking + offhand shield blocks sword/mob melee; axe disables/bypasses)
+    let sh_id = item::id_by_name("minecraft:shield");
+    let axe_id = item::id_by_name("minecraft:iron_axe");
+    panic_pmgr.players[atk_idx].inventory[player::SLOT_OFFHAND_LEGACY] = item::ItemStack { item_id: sh_id, count: 1 };
+    panic_pmgr.players[atk_idx].sneaking = true;
+    panic_pmgr.players[atk_idx].health = 20.0;
+    panic_pmgr.players[atk_idx].invuln_ticks = 0;
+    let d_blk, was_blk = player::apply_melee_damage(panic_pmgr.players[atk_idx], 7.0, false, item::ITEM_DIAMOND_SWORD);
+    assert(was_blk && d_blk == 0.0 && panic_pmgr.players[atk_idx].health == 20.0 && panic_pmgr.players[atk_idx].pending_shield_block);
+    let d_axe, was_axe_blk = player::apply_melee_damage(panic_pmgr.players[atk_idx], 7.0, false, axe_id);
+    assert(!was_axe_blk && d_axe > 0.0 && panic_pmgr.players[atk_idx].health < 20.0);
 }
