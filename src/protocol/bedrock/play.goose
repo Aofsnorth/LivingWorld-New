@@ -14,6 +14,7 @@ import gameplay.anticheat;
 import plugin.plugin;
 import command.command;
 import world.world;
+import world.hunger;
 import world.redstone;
 import world.crack;
 import entity.player;
@@ -241,6 +242,46 @@ fn handle_player_auth_input(
     }
 }
 
+fn try_eat_bedrock_food(
+    s:        Server&,
+    peer_idx: i64,
+    pidx:     i64,
+    hslot:    i64,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+) -> bool {
+    if hslot < 0 || hslot >= 9 { return false; }
+    let held = pmgr.players[pidx].inventory[hslot];
+    if item::is_empty(held) { return false; }
+    let pr = item::props(held.item_id);
+    if pr.food_points <= 0 { return false; }
+    if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].hunger_state.food >= 20 { return false; }
+    hunger::eat(pmgr.players[pidx].hunger_state, pr.food_points, pr.food_saturation);
+    if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
+        pmgr.players[pidx].inventory[hslot].count--;
+        if pmgr.players[pidx].inventory[hslot].count == 0 {
+            pmgr.players[pidx].inventory[hslot] = item::empty_stack();
+        }
+        var spkt: u8[>..] = [];
+        let rem = pmgr.players[pidx].inventory[hslot];
+        bedrock_packets::encode_inventory_slot(spkt, 0, hslot as! u32, rem.item_id, rem.count);
+        send_reliable(s, peer_idx, spkt);
+    }
+    var attrs: u8[>..] = [];
+    let ep = pmgr.players[pidx];
+    bedrock_packets::encode_update_attributes(
+        attrs,
+        ep.entity_id as! u64,
+        ep.health,
+        ep.max_health,
+        ep.hunger_state.food,
+        ep.hunger_state.saturation,
+        w.age as! u64,
+    );
+    send_reliable(s, peer_idx, attrs);
+    return true;
+}
+
 fn handle_inventory_transaction(
     s:          Server&,
     peer_idx:   i64,
@@ -298,7 +339,13 @@ fn handle_inventory_transaction(
                         pmgr.players[pidx].inventory[hslot] = item::empty_stack();
                     }
                 }
+            } else {
+                let _ = try_eat_bedrock_food(s, peer_idx, pidx, hslot, w, pmgr);
             }
+        } else if tx.action_type == 1 {
+            // UseItemActionClickAir: consume held food item (mirrors Go handler_packets.go tryEatBedrockFood)
+            let hslot: i64 = if tx.hotbar_slot >= 0 && tx.hotbar_slot < 9 { tx.hotbar_slot } else { pmgr.players[pidx].selected_slot };
+            let _ = try_eat_bedrock_food(s, peer_idx, pidx, hslot, w, pmgr);
         }
     } else if tx.tx_type == 3 && tx.action_type == 1 {
         // Attack mob or player
