@@ -308,6 +308,25 @@ fn test_mobspawn_director() {
         spawned += mobspawn::spawn_tick(w, pmgr, mstore, r, false);
     }
     assert(spawned > 0 && mob::alive_count(mstore) == spawned);
+    // Dry-land Overworld spawns must never pick aquatic Drowned
+    for m in mstore.mobs {
+        if m.alive {
+            assert(m.species != mob::MOB_DROWNED);
+        }
+    }
+
+    // Bedrock mode in broad daylight (daytime = 6000) must NOT spawn hostiles on open surface
+    w.daytime = 6000;
+    var be_mstore = mob::Store {};
+    var r2 = rng { 77 };
+    for _ in 8 {
+        let _ = mobspawn::spawn_tick(w, pmgr, be_mstore, r2, true);
+    }
+    for m in be_mstore.mobs {
+        if m.alive {
+            assert(!mob::mob_entity_def(m).hostile);
+        }
+    }
 }
 
 fn test_lwr2_region_and_anvil_roundtrip() {

@@ -1,12 +1,15 @@
 // Natural mob spawning director (4 Hz): supports both Java chunk-scaled per-category
-// caps (`spawn_mode == "java"`) and Bedrock 3D shell + block-light-only static cap
-// (`spawn_mode == "bedrock"`), light checks, 1..4 pack spawning, 24-block exclusion
-// across all players, and strict loaded-chunk-only guard.
+// caps (`spawn_mode == "java"`) and Bedrock static cap (`spawn_mode == "bedrock"`),
+// daylight/skylight & block-light checks, biome-aware hostile species selection,
+// 1..4 pack spawning with per-member collision validation, 24-block exclusion across
+// all players, and strict loaded-chunk-only guard.
 namespace mobspawn;
 
 import std;
 import math;
 import gameplay.blocks;
+import world.chunk;
+import world.terrain;
 import world.world;
 import entity.player;
 import entity.mob;
@@ -39,13 +42,29 @@ fn too_close_to_any_player(pmgr: player::Manager&, x: f64, y: f64, z: f64) -> bo
     return false;
 }
 
-fn pick_hostile_species(r: rng&) -> u8 {
-    let pool: u8[10] = [
+fn is_valid_spawn_col(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    let ground, ok_g = world::get_block_if_loaded(w, x, y - 1, z);
+    let feet, ok_f = world::get_block_if_loaded(w, x, y, z);
+    let head, ok_h = world::get_block_if_loaded(w, x, y + 1, z);
+    if !ok_g || !ok_f || !ok_h { return false; }
+    if !blocks::is_solid(ground) || blocks::is_solid(feet) || blocks::is_solid(head) { return false; }
+    if blocks::is_fluid(feet) || blocks::is_fluid(head) { return false; }
+    return true;
+}
+
+fn pick_hostile_species(r: rng&, biome: u8, ground: u16) -> u8 {
+    let pool: u8[7] = [
         mob::MOB_ZOMBIE, mob::MOB_SKELETON, mob::MOB_CREEPER, mob::MOB_SPIDER,
-        mob::MOB_ENDERMAN, mob::MOB_WITCH, mob::MOB_HUSK, mob::MOB_STRAY,
-        mob::MOB_DROWNED, mob::MOB_ZOMBIE_VILLAGER,
+        mob::MOB_ENDERMAN, mob::MOB_WITCH, mob::MOB_ZOMBIE_VILLAGER,
     ];
-    return pool[r.rand_int(10)];
+    let sp = pool[r.rand_int(7)];
+    if sp == mob::MOB_ZOMBIE && (biome == terrain::BIOME_DESERT || ground == blocks::SAND) {
+        return mob::MOB_HUSK;
+    }
+    if sp == mob::MOB_SKELETON && (biome == terrain::BIOME_SNOWY_PLAINS || biome == terrain::BIOME_TAIGA || ground == blocks::SNOW_BLOCK || ground == blocks::ICE) {
+        return mob::MOB_STRAY;
+    }
+    return sp;
 }
 
 fn pick_passive_species(r: rng&) -> u8 {
@@ -97,26 +116,24 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
             let sy = (w.chunks[cidx].heightmap[(lz * 16 + lx) as i64] as i32) + 1;
             if too_close_to_any_player(pmgr, sx + 0.5, sy, sz + 0.5) { continue; }
 
-            let ground, ok_g = world::get_block_if_loaded(w, sx, sy - 1, sz);
-            let feet, ok_f = world::get_block_if_loaded(w, sx, sy, sz);
-            let head, ok_h = world::get_block_if_loaded(w, sx, sy + 1, sz);
-            if !ok_g || !ok_f || !ok_h { continue; }
-            if !blocks::is_solid(ground) || blocks::is_solid(feet) || blocks::is_solid(head) { continue; }
-            if blocks::is_fluid(feet) || blocks::is_fluid(head) { continue; }
+            if !is_valid_spawn_col(w, sx, sy, sz) { continue; }
+            let ground, _ = world::get_block_if_loaded(w, sx, sy - 1, sz);
+            let biome = chunk::get_biome_3d(w.chunks[cidx], lx, sy, lz);
 
             let bl = world::get_block_light_if_loaded(w, sx, sy, sz);
             let sl = world::get_sky_light_if_loaded(w, sx, sy, sz);
-            let dark_enough = if use_bedrock { bl == 0 } else { bl == 0 && (is_night || sl <= 7) };
+            // Both Java and Bedrock require block light == 0 and darkness (nighttime or sky light <= 7)
+            let dark_enough = bl == 0 && (is_night || sl <= 7);
 
             if dark_enough && w.difficulty > 0 && (use_bedrock || hostile_cnt + spawned < eff_hostile_cap) {
-                let sp = pick_hostile_species(r);
+                let sp = pick_hostile_species(r, biome, ground);
                 let pack = 1 + (r.rand_int(3) as i32); // 1..3 hostile pack
                 for pi in pack {
                     if use_bedrock && total_cnt + spawned >= BE_STATIC_CAP { break; }
                     if !use_bedrock && hostile_cnt + spawned >= eff_hostile_cap { break; }
                     let ox = sx + pi - 1;
                     let oz = sz + (pi & 1);
-                    if !too_close_to_any_player(pmgr, ox + 0.5, sy, oz + 0.5) {
+                    if !too_close_to_any_player(pmgr, ox + 0.5, sy, oz + 0.5) && is_valid_spawn_col(w, ox, sy, oz) {
                         let _ = mob::spawn_natural(mstore, sp, ox + 0.5, sy, oz + 0.5, r);
                         spawned++;
                     }
@@ -129,7 +146,8 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
                     if !use_bedrock && passive_cnt + spawned >= eff_passive_cap { break; }
                     let ox = sx + pi - 1;
                     let oz = sz + (pi & 1);
-                    if !too_close_to_any_player(pmgr, ox + 0.5, sy, oz + 0.5) {
+                    let pg, ok_pg = world::get_block_if_loaded(w, ox, sy - 1, oz);
+                    if ok_pg && pg == blocks::GRASS_BLOCK && !too_close_to_any_player(pmgr, ox + 0.5, sy, oz + 0.5) && is_valid_spawn_col(w, ox, sy, oz) {
                         let _ = mob::spawn_natural(mstore, sp, ox + 0.5, sy, oz + 0.5, r);
                         spawned++;
                     }
