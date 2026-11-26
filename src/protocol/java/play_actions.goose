@@ -669,21 +669,23 @@ fn handle_play_actions(
     } else if pid == java_packets::SB_PLAY_ATTACK {
         let target_id, _, ok = codec::read_i32(payload, 0);
         if ok {
-            let atk_slot = pmgr.players[c.player_idx].selected_slot as i64;
-            let held = pmgr.players[c.player_idx].inventory[atk_slot];
-            let base_dmg = if !item::is_empty(held) { item::props(held.item_id).attack_damage } else { 1.0 };
+            let p_atk = pmgr.players[c.player_idx];
+            if p_atk.health <= 0.0 || p_atk.gamemode == 3 { return; }
+            let atk_slot = p_atk.selected_slot as i64;
+            let held = p_atk.inventory[atk_slot];
+            let held_id = if !item::is_empty(held) { held.item_id } else { item::ITEM_AIR };
+            let base_dmg = combat::weapon_damage(held_id);
             let is_crit = combat::is_critical_hit(
-                pmgr.players[c.player_idx].fall_distance > 0.0,
-                pmgr.players[c.player_idx].on_ground,
-                pmgr.players[c.player_idx].sprinting,
+                p_atk.fall_distance > 0.0,
+                p_atk.on_ground,
+                p_atk.sprinting,
                 false,
             );
             let final_dmg = if is_crit { combat::critical(base_dmg) } else { base_dmg };
-            let kb = combat::knockback_vector(pmgr.players[c.player_idx].yaw, pmgr.players[c.player_idx].sprinting, 0);
+            let kb = combat::knockback_vector(p_atk.yaw, p_atk.sprinting, 0);
+            let atk_exempt = p_atk.gamemode == 1 || p_atk.ac_profile.exempt;
 
             let midx = mob::find_by_entity_id(mobs, target_id);
-            let p_atk = pmgr.players[c.player_idx];
-            let atk_exempt = p_atk.gamemode == 1 || p_atk.ac_profile.exempt;
             if midx >= 0 {
                 let m = mobs.mobs[midx];
                 if !anticheat::check_player_attack(p_atk.username, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, m.x, m.y, m.z, atk_exempt) {
@@ -692,22 +694,73 @@ fn handle_play_actions(
                 if !plugin::emit_attack(p_atk.username, "mob", final_dmg as f32) {
                     return;
                 }
+                if pmgr.players[c.player_idx].gamemode != 1 {
+                    hunger::exhaust_attack(pmgr.players[c.player_idx].hunger_state);
+                }
+                if pmgr.players[c.player_idx].sprinting {
+                    pmgr.players[c.player_idx].sprinting = false;
+                    pmgr.players[c.player_idx].meta_dirty = true;
+                }
                 let _, dealt, killed = mob::damage_mob_by_attacker(mobs, midx, p_atk.entity_id, final_dmg as f32, kb.x, kb.z);
                 if dealt {
                     var hurt: u8[>..] = [];
                     java_packets::encode_hurt_animation(hurt, target_id, 0.0);
+                    if is_crit {
+                        java_packets::encode_entity_animation(hurt, target_id, 4);
+                    }
                     broadcast_play(s, hurt);
                     if killed {
-                        let ld = loot::eval_mob_loot(mob::kind_to_id(mobs.mobs[midx].kind), w.rng_state);
-                        if !item::is_empty(ld.stack) {
-                            let _ = drops::spawn(drop_store, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z, ld.stack);
+                        var mdrops: item::ItemStack[>..] = [];
+                        let xp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[midx].kind), w.rng_state, mdrops);
+                        for ds in mdrops {
+                            if !item::is_empty(ds) {
+                                let _ = drops::spawn(drop_store, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z, ds);
+                            }
                         }
-                        if ld.xp > 0 {
-                            pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, ld.xp);
+                        if xp > 0 {
+                            pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, xp);
                             let xs = pmgr.players[c.player_idx].xp_state;
                             var xpkt: u8[>..] = [];
                             java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
                             send_conn(c, xpkt);
+                        }
+                    }
+                    if combat::is_sword_item(held_id) {
+                        let sw_dmg = combat::sweep_damage(base_dmg);
+                        if sw_dmg > 0.0 {
+                            let cx = m.x;
+                            let cy = m.y;
+                            let cz = m.z;
+                            for si in mobs.mobs.len {
+                                if si == midx || !mobs.mobs[si].alive { continue; }
+                                let dy = mobs.mobs[si].y - cy;
+                                if dy > 1.0 || dy < -1.0 { continue; }
+                                let sdx = mobs.mobs[si].x - cx;
+                                let sdz = mobs.mobs[si].z - cz;
+                                if sdx * sdx + sdz * sdz > 1.0 { continue; }
+                                let _, sdealt, skilled = mob::damage_mob_by_attacker(mobs, si, p_atk.entity_id, sw_dmg as f32, 0.0, 0.0);
+                                if sdealt {
+                                    var shurt: u8[>..] = [];
+                                    java_packets::encode_hurt_animation(shurt, mobs.mobs[si].entity_id, 0.0);
+                                    broadcast_play(s, shurt);
+                                    if skilled {
+                                        var sdrops: item::ItemStack[>..] = [];
+                                        let sxp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[si].kind), w.rng_state, sdrops);
+                                        for ds in sdrops {
+                                            if !item::is_empty(ds) {
+                                                let _ = drops::spawn(drop_store, mobs.mobs[si].x, mobs.mobs[si].y + 0.5, mobs.mobs[si].z, ds);
+                                            }
+                                        }
+                                        if sxp > 0 {
+                                            pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, sxp);
+                                            let xs = pmgr.players[c.player_idx].xp_state;
+                                            var xpkt: u8[>..] = [];
+                                            java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
+                                            send_conn(c, xpkt);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -721,6 +774,13 @@ fn handle_play_actions(
                         }
                         if !plugin::emit_attack(p_atk.username, vt.username, final_dmg as f32) {
                             break;
+                        }
+                        if pmgr.players[c.player_idx].gamemode != 1 {
+                            hunger::exhaust_attack(pmgr.players[c.player_idx].hunger_state);
+                        }
+                        if pmgr.players[c.player_idx].sprinting {
+                            pmgr.players[c.player_idx].sprinting = false;
+                            pmgr.players[c.player_idx].meta_dirty = true;
                         }
                         let dealt = player::apply_damage(pmgr.players[ti], base_dmg, is_crit, false);
                         if dealt > 0.0 {
