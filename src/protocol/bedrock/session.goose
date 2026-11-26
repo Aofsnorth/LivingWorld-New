@@ -9,6 +9,7 @@ import world.world;
 import world.redstone;
 import entity.player;
 import entity.mob;
+import entity.drops;
 import entity.combat_sim;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
@@ -48,7 +49,7 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
 
 // Phase 2 of Bedrock 26.52 spawn sequence: called right after ChunkRadiusUpdated on the
 // client's first RequestChunkRadius (matches gophertunnel v1.62.0 + LivingWorld Go order).
-fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&, mobs: mob::Store&, is_op: bool) {
+fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&, drop_store: drops::Store&, mobs: mob::Store&, is_op: bool) {
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p = pmgr.players[pidx];
@@ -103,15 +104,8 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     bedrock_packets::encode_set_actor_data_local(ad, p.entity_id as! u64, w.age as! u64);
     send_reliable(s, peer_idx, ad);
 
-    var inv0: u8[>..] = [];
-    bedrock_packets::encode_inventory_content_empty(inv0, 0, 36);
-    send_reliable(s, peer_idx, inv0);
-    var inv_arm: u8[>..] = [];
-    bedrock_packets::encode_inventory_content_empty(inv_arm, 120, 4);
-    send_reliable(s, peer_idx, inv_arm);
-    var inv_off: u8[>..] = [];
-    bedrock_packets::encode_inventory_content_empty(inv_off, 119, 1);
-    send_reliable(s, peer_idx, inv_off);
+    // Sync persisted/initial inventory (main 36 + armor 4 + offhand 1 + MobEquipment) + empty UI window
+    sync_player_inventory(s, p.entity_id, pmgr.players[pidx]);
     var inv_ui: u8[>..] = [];
     bedrock_packets::encode_inventory_content_empty(inv_ui, 124, 54);
     send_reliable(s, peer_idx, inv_ui);
@@ -181,6 +175,28 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
             m.fuse_progress > 0,
         );
         send_reliable(s, peer_idx, bsp);
+    }
+
+    // Introduce all already-alive item drops within 80-block AOI (matches Go spawnExistingDropsFor in drops.go:728)
+    for d in drop_store.items {
+        if !d.alive || !d.spawned_net { continue; }
+        let dx = d.x - p.x;
+        let dz = d.z - p.z;
+        if dx * dx + dz * dz > 6400.0 { continue; }
+        var dpkt: u8[>..] = [];
+        bedrock_packets::encode_add_item_actor(
+            dpkt,
+            d.id,
+            d.stack.item_id,
+            d.stack.count,
+            d.x as f32,
+            d.y as f32,
+            d.z as f32,
+            d.vx as f32,
+            d.vy as f32,
+            d.vz as f32,
+        );
+        send_reliable(s, peer_idx, dpkt);
     }
 
     var init_pkt: u8[>..] = [];

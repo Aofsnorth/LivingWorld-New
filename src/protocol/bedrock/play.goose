@@ -654,7 +654,7 @@ fn handle_single_game_packet(
     } else if pk_id == bedrock_packets::PK_SUB_CHUNK_REQUEST {
         handle_sub_chunk_request(s, peer_idx, body, w);
     } else if pk_id == bedrock_packets::PK_REQUEST_CHUNK_RADIUS {
-        handle_request_chunk_radius(s, peer_idx, body, w, pmgr, perms, mobs);
+        handle_request_chunk_radius(s, peer_idx, body, w, pmgr, perms, drop_store, mobs);
     } else if pk_id == bedrock_packets::PK_SET_LOCAL_PLAYER_INIT {
         logging::info("bedrock", "Bedrock client finished spawn initialization");
     } else if pk_id == bedrock_packets::PK_PLAYER_AUTH_INPUT {
