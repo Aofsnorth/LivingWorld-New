@@ -87,6 +87,7 @@ const PK_PLAYER_AUTH_INPUT:          i32 = 0x90;
 const PK_CREATIVE_CONTENT:           i32 = 0x91;
 const PK_ITEM_STACK_REQUEST:         i32 = 0x93;
 const PK_ITEM_STACK_RESPONSE:        i32 = 0x94;
+const PK_PACKET_VIOLATION_WARNING:   i32 = 0x9C;
 const PK_ITEM_REGISTRY:              i32 = 0xA2;
 const PK_SUB_CHUNK:                  i32 = 0xAE;
 const PK_SUB_CHUNK_REQUEST:          i32 = 0xAF;

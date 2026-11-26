@@ -1564,6 +1564,18 @@ fn handle_single_game_packet(
         } else if body.len >= 13 && body[12] == bedrock_packets::RESPAWN_CLIENT_READY {
             handle_bedrock_respawn(s, peer_idx, pidx, w, pmgr, perms);
         }
+    } else if pk_id == bedrock_packets::PK_PACKET_VIOLATION_WARNING {
+        let vtype, n1, ok1 = codec::read_zigzag32(body, 0);
+        let sev, n2, ok2 = codec::read_zigzag32(body, n1);
+        let bad_id, n3, ok3 = codec::read_zigzag32(body, n1 + n2);
+        let vmsg, _, ok4 = codec::read_string(body, n1 + n2 + n3, 256);
+        var vlog: u8[>..] = [];
+        if ok1 && ok2 && ok3 && ok4 {
+            format(vlog, "Packet violation: type=", vtype, " severity=", sev, " packet_id=", bad_id, " msg=", vmsg);
+        } else {
+            format(vlog, "Packet violation warning received (len=", body.len, ")");
+        }
+        logging::warn("bedrock", vlog);
     } else if !s.peers[peer_idx].spawned {
         var ulog: u8[>..] = [];
         format(ulog, "Unhandled pre-spawn Bedrock packet id=", pk_id, " len=", body.len);

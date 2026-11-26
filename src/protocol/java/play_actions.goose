@@ -136,20 +136,28 @@ fn handle_play_actions(
     containers: container::Store&,
 ) {
     if pid == java_packets::SB_PLAY_CONTAINER_CLOSE {
-        // Return any held cursor, crafting grid, or enchanting table items back to player inventory
+        // Return any held cursor, crafting grid, or enchanting table items back to player inventory,
+        // dropping leftovers into the world when full (matches Go inventory.go HandleCloseContainer).
+        let p_cl = pmgr.players[c.player_idx];
         if !item::is_empty(c.cursor) {
-            let _ = player::give_item(pmgr.players[c.player_idx], c.cursor);
+            if !player::give_item(pmgr.players[c.player_idx], c.cursor) {
+                let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, c.cursor);
+            }
             c.cursor = item::empty_stack();
         }
         for i in 9 {
             if !item::is_empty(c.craft_grid[i]) {
-                let _ = player::give_item(pmgr.players[c.player_idx], c.craft_grid[i]);
+                if !player::give_item(pmgr.players[c.player_idx], c.craft_grid[i]) {
+                    let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, c.craft_grid[i]);
+                }
                 c.craft_grid[i] = item::empty_stack();
             }
         }
         for ei in 2 {
             if !item::is_empty(c.enchant_slots[ei]) {
-                let _ = player::give_item(pmgr.players[c.player_idx], c.enchant_slots[ei]);
+                if !player::give_item(pmgr.players[c.player_idx], c.enchant_slots[ei]) {
+                    let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, c.enchant_slots[ei]);
+                }
                 c.enchant_slots[ei] = item::empty_stack();
             }
         }
@@ -522,12 +530,31 @@ fn handle_play_actions(
     } else if pid == java_packets::SB_PLAY_SET_CREATIVE_SLOT {
         if pmgr.players[c.player_idx].gamemode == 1 {
             let wslot, iid, cnt, ok = java_packets::decode_set_creative_slot(payload);
-            if ok && wslot >= 36 && wslot <= 44 {
-                let idx = (wslot - 36) as i64;
-                if iid > 0 && cnt > 0 {
-                    pmgr.players[c.player_idx].inventory[idx] = item::ItemStack { item_id: iid as u16, count: cnt as u8 };
+            if ok {
+                let stack = if iid > 0 && cnt > 0 {
+                    item::ItemStack { item_id: iid as u16, count: cnt as u8 }
                 } else {
-                    pmgr.players[c.player_idx].inventory[idx] = item::empty_stack();
+                    item::empty_stack()
+                };
+                if wslot == -1 {
+                    if !item::is_empty(stack) {
+                        let p = pmgr.players[c.player_idx];
+                        let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, stack);
+                    }
+                } else {
+                    var idx: i64 = -1;
+                    if wslot >= 36 && wslot <= 44 {
+                        idx = wslot - 36;
+                    } else if wslot >= 9 && wslot <= 35 {
+                        idx = wslot;
+                    } else if wslot >= 5 && wslot <= 8 {
+                        idx = 39 - (wslot - 5);
+                    } else if wslot == 45 {
+                        idx = player::SLOT_OFFHAND_LEGACY;
+                    }
+                    if idx >= 0 && idx < player::INVENTORY_SIZE {
+                        pmgr.players[c.player_idx].inventory[idx] = stack;
+                    }
                 }
             }
         }
