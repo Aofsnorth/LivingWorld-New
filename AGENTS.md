@@ -2,7 +2,7 @@
 
 **LivingWorld-New** is an experimental, AI-authored, from-scratch rewrite of [LivingWorld](https://github.com/Aofsnorth/LivingWorld) in the [Goose](https://aardappel.github.io/goose/) systems programming language — a memory-safe systems language with no heap allocator, no garbage collector, and no lifetime annotations, compiling directly to C and native machine code.
 
-LivingWorld targets **Minecraft: Java Edition** (`26.1`–`26.3`, Protocols `775`–`777`) and **Minecraft: Bedrock Edition** (`26.32` / `1.26.50`–`26.52`, Protocols `1001` / `2193`) players in the same server-authoritative world and entity simulation without a JVM or external proxy.
+LivingWorld targets **Minecraft: Java Edition** (`26.3`, Protocol `777`) and **Minecraft: Bedrock Edition** (`26.52`, Protocol `2193`) players in the same server-authoritative world and entity simulation without a JVM or external proxy.
 
 ---
 

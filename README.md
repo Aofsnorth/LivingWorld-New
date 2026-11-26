@@ -4,14 +4,14 @@
 
 **Experimental Zero-Heap, Memory-Safe Native Cross-Play Minecraft Server in [Goose](https://aardappel.github.io/goose/)**
 
-Java Edition `26.1`–`26.3` (Protocols `775`–`777`) · Bedrock Edition `26.32` / `1.26.50`–`26.52` (Protocols `1001` / `2193`) · Native Cross-Play · Zero JVM · Zero GC
+Java Edition `26.3` (Protocol `777`) · Bedrock Edition `26.52` (Protocol `2193`) · Native Cross-Play · Zero JVM · Zero GC
 
 [![CI](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml/badge.svg)](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml)
 [![Status: Early WIP](https://img.shields.io/badge/status-early%20WIP%20(experimental)-ef4444?style=flat-square)](#-project-status--known-issues)
 [![Developed By: AI](https://img.shields.io/badge/developed%20by-AI%20Assisted%20%2F%20AI%20Built-8b5cf6?style=flat-square)](#-ai-development-disclosure)
 [![Language: Goose](https://img.shields.io/badge/language-Goose%20v2026.4-f59e0b?style=flat-square)](https://aardappel.github.io/goose/)
-[![Java Edition](https://img.shields.io/badge/Java%20Edition-26.1%E2%80%9326.3%20(775%E2%80%93777)-22c55e?style=flat-square)](#-protocol-compatibility)
-[![Bedrock Edition](https://img.shields.io/badge/Bedrock%20Edition-26.32%20%7C%2026.52%20(1001%2F2193)-38bdf8?style=flat-square)](#-protocol-compatibility)
+[![Java Edition](https://img.shields.io/badge/Java%20Edition-26.3%20(777)-22c55e?style=flat-square)](#-protocol-compatibility)
+[![Bedrock Edition](https://img.shields.io/badge/Bedrock%20Edition-26.52%20(2193)-38bdf8?style=flat-square)](#-protocol-compatibility)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](./LICENSE)
 
 [AI Disclosure](#-ai-development-disclosure) · [Status & Known Issues](#-project-status--known-issues) · [RAM & Footprint](#-memory--footprint-ram-usage) · [Overview](#-overview) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [Configuration](#-configuration) · [Contributing](#-contributing--engineering-standards)
@@ -35,8 +35,8 @@ Java Edition `26.1`–`26.3` (Protocols `775`–`777`) · Bedrock Edition `26.32
 | Subsystem | Current Status | Notes |
 | :--- | :--- | :--- |
 | **Core Architecture & Build** | 🟢 Working | Strictly acyclic 7-layer architecture, 7/7 passing test suites, ~2.5 MB native C99 FFI binary |
-| **Java Edition (`26.1`–`26.3`)** | 🟢 Playable | Join, terrain streaming, movement, combat, drops, vitals/effects, Locator Bar (`Waypoint`), chat, commands, and block/crack sync |
-| **Bedrock Edition (`1.26.50` / `26.52`)** | 🟡 Playable / Active WIP | RakNet v11, SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, 20 TPS drop physics with smooth client-interpolated arcs, `LevelSoundEvent`, and fall damage work; edge-case visual/chunk tuning ongoing |
+| **Java Edition (`26.3`)** | 🟢 Playable | Join, terrain streaming, movement, combat, drops, vitals/effects, Locator Bar (`Waypoint`), chat, commands, and block/crack sync |
+| **Bedrock Edition (`26.52`)** | 🟡 Playable / Active WIP | RakNet v11, SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, 20 TPS drop physics with smooth client-interpolated arcs, `LevelSoundEvent`, and fall damage work; edge-case visual/chunk tuning ongoing |
 | **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, bidirectional block/crack/destroy/chat/sound/effect sync, PvP & player push, Ely.by + Mojang + SkinBridge HD downscaler |
 | **Security & Plugins** | 🟢 Working | Runtime Anti-Cheat (move setback, reach, KillAura, autoclicker, block reach), `/whitelist` & persistent `/op`, cancellable Plugin Event Bus (`Join`/`Leave`/`Chat`/`Break`/`Place`/`Attack`/`Command`) |
 | **Lighting Engine & Resource Packs** | 🟡 Active WIP | Skylight/blocklight edge cases and live resource pack HTTP/chunk serving (`g_packs`) are still being refined |
@@ -96,9 +96,7 @@ LivingWorld uses a unified `LWVersion` capability matrix (`--version` / `/lwvers
 | Edition | `LWVersion` | Target Releases | Protocol | Default Port | Transport |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Minecraft: Java Edition** | `26 (B)` *(Current)* | `26.3` | `777` | `25565` | TCP |
-| **Minecraft: Java Edition** | `26 (A)` | `26.1`, `26.2` | `775`, `776` | `25565` | TCP |
-| **Minecraft: Bedrock Edition** | `26 (B)` *(Current)* | `1.26.50`, `26.52` | `2193` | `19132` | UDP / RakNet |
-| **Minecraft: Bedrock Edition** | `26 (A)` | `26.32` | `1001` | `19132` | UDP / RakNet |
+| **Minecraft: Bedrock Edition** | `26 (B)` *(Current)* | `26.52` | `2193` | `19132` | UDP / RakNet |
 
 ---
 
@@ -187,7 +185,7 @@ LivingWorld-New/
 
 ## ✨ Implemented Modules
 
-- **Networking & Protocols (`src/protocol/`)**: Java Edition TCP (`775`–`777`) Handshake/SLP/Login/Configuration/Play + Locator Bar (`CB_PLAY_WAYPOINT`), Bedrock Edition UDP/RakNet v11 (`1001` / `2193`) with SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, `LevelSoundEvent` (`0x7B`) / `PlaySound` (`0x56`), canonical `35,723`-state block conversion, cross-edition block crack/destroy/effect/sound sync, online-mode C99 crypto, Ely.by + Mojang offline skins (`skinSource`), and SkinBridge HD RGBA downscaler (128×128/256×256 → 64×64).
+- **Networking & Protocols (`src/protocol/`)**: Java Edition `26.3` TCP (`777`) Handshake/SLP/Login/Configuration/Play + Locator Bar (`CB_PLAY_WAYPOINT`), Bedrock Edition `26.52` UDP/RakNet v11 (`2193`) with SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, `LevelSoundEvent` (`0x7B`) / `PlaySound` (`0x56`), canonical `35,723`-state block conversion, cross-edition block crack/destroy/effect/sound sync, online-mode C99 crypto, Ely.by + Mojang offline skins (`skinSource`), and SkinBridge HD RGBA downscaler (128×128/256×256 → 64×64).
 - **World Simulation (`src/world/`)**: Flat 24-section inline chunks (`16×16×384`, `Y = -64..319`), SteelMC Overworld bridge + procedural Nether/End dimensions, BFS skylight/blocklight, weather state machine, redstone/TNT, gravity blocks (sand/gravel/anvil) & grass spread broadcast, CRC-32 verified `LWR2` region persistence, and Anvil `.mca` conversion.
 - **Entities & AI (`src/entity/`)**: Edition-agnostic player state & atomic JSON persistence, 20 Hz cross-edition player-vs-player push, status effect wire sync, smooth Bedrock/Java item drops with 360° SplitMix64 random scatter & instant pickup cleanup (no ghost drops), XP orbs, 18 passive/hostile mob species with mob sound queue, binary min-heap 3D A\* pathfinding (`O(N log N)`), spatial hash grid collision pushing (`O(N)`), and projectile/explosion simulation.
 - **Gameplay, Commands & Security (`src/gameplay/`, `src/command/`, `src/plugin/`)**: Crafting (`2×2`/`3×3`), persistent chests & smelting furnaces, enchanting, combat/XP/loot tables, weighted DAG RBAC permissions, persistent `/op` & `/whitelist` enforcement, runtime Anti-Cheat engine (move speed setback, combat reach/KillAura/autoclicker, block reach), built-in Java/Bedrock/console commands, and a cancellable Plugin Event Bus (`ServerStart`/`ServerStop`/`PlayerJoin`/`PlayerLeave`/`Chat`/`PlayerCommand`/`BlockBreak`/`BlockPlace`/`PlayerAttack` + `HostAction`).
@@ -235,8 +233,8 @@ goose build -o livingworld livingworld.goose
 ```
 
 ### 4. Connect Clients
-- **Java Edition (`26.1`–`26.3`)**: Multiplayer → Direct Connection → `localhost:25565`
-- **Bedrock Edition (`26.32` / `1.26.50`–`26.52`)**: Servers → Add Server → `127.0.0.1` · Port `19132`
+- **Java Edition (`26.3`)**: Multiplayer → Direct Connection → `localhost:25565`
+- **Bedrock Edition (`26.52`)**: Servers → Add Server → `127.0.0.1` · Port `19132`
 
 ### 5. Utility CLI Tools
 
