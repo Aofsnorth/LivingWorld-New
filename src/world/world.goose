@@ -209,7 +209,11 @@ fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
         return idx;
     }
 
-    if w.is_superflat && dim == DIM_OVERWORLD {
+    if dim == DIM_NETHER {
+        terrain::generate_nether(w.chunks[idx], w.seed, cx, cz);
+    } else if dim == DIM_END {
+        terrain::generate_end(w.chunks[idx], w.seed, cx, cz);
+    } else if w.is_superflat {
         terrain::generate_superflat(w.chunks[idx], cx, cz);
     } else {
         terrain::generate_overworld(w.chunks[idx], w.seed, cx, cz);
@@ -352,11 +356,15 @@ fn set_block(w: World&, x: i32, y: i32, z: i32, state: u16) {
     set_block_dim(w, DIM_OVERWORLD, x, y, z, state);
 }
 
-fn surface_y(w: World&, x: i32, z: i32) -> i32 {
+fn surface_y_dim(w: World&, dim: i32, x: i32, z: i32) -> i32 {
     let cx = floor_div16(x);
     let cz = floor_div16(z);
-    let idx = ensure_chunk(w, cx, cz);
+    let idx = ensure_chunk_dim(w, dim, cx, cz);
     return chunk::surface_y(w.chunks[idx], x - cx * 16, z - cz * 16);
+}
+
+fn surface_y(w: World&, x: i32, z: i32) -> i32 {
+    return surface_y_dim(w, DIM_OVERWORLD, x, z);
 }
 
 fn is_valid_spawn_surface(top: u16) -> bool {

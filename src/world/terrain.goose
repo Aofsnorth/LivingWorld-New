@@ -16,14 +16,16 @@ const SUPERFLAT_GROUND_Y: i32 = 3;
 const SUPERFLAT_SPAWN_Y:  i32 = 4;
 
 // Canonical biome IDs matching Minecraft 26.3 registry order
-const BIOME_OCEAN:        u8 = 36;
-const BIOME_BEACH:        u8 = 3;
-const BIOME_DESERT:       u8 = 15;
-const BIOME_FOREST:       u8 = 22;
-const BIOME_PLAINS:       u8 = 41;
-const BIOME_SNOWY_PLAINS: u8 = 47;
-const BIOME_TAIGA:        u8 = 57;
-const BIOME_JAGGED_PEAKS: u8 = 28;
+const BIOME_OCEAN:         u8 = 36;
+const BIOME_BEACH:         u8 = 3;
+const BIOME_DESERT:        u8 = 15;
+const BIOME_FOREST:        u8 = 22;
+const BIOME_PLAINS:        u8 = 41;
+const BIOME_SNOWY_PLAINS:  u8 = 47;
+const BIOME_TAIGA:         u8 = 57;
+const BIOME_JAGGED_PEAKS:  u8 = 28;
+const BIOME_NETHER_WASTES: u8 = 35;
+const BIOME_THE_END:       u8 = 58;
 
 var g_steel_inited:             bool = false;
 var g_steel_seed:               i64  = 0;
@@ -387,4 +389,150 @@ fn place_oak_tree(c: chunk::Chunk&, lx: i32, base_y: i32, lz: i32) {
             dz++;
         }
     }
+}
+
+struct Xoroshiro {
+    lo: u64,
+    hi: u64,
+}
+
+fn rotl64(x: u64, k: u64) -> u64 {
+    return (x << k) | (x >> (64 - k));
+}
+
+fn xoroshiro_seed(seed: i64, salt: u64) -> Xoroshiro {
+    var s = (seed as! u64) ^ salt;
+    s = (s ^ (s >> 30)) * 0xBF58476D1CE4E5B9;
+    let lo = (s ^ (s >> 27)) * 0x94D049BB133111EB;
+    var s2 = lo + 0x9E3779B97F4A7C15;
+    s2 = (s2 ^ (s2 >> 30)) * 0xBF58476D1CE4E5B9;
+    let hi = (s2 ^ (s2 >> 27)) * 0x94D049BB133111EB;
+    return Xoroshiro { lo: lo ^ (lo >> 31), hi: hi ^ (hi >> 31) };
+}
+
+fn xoroshiro_next(x: Xoroshiro&) -> u64 {
+    let s0 = x.lo;
+    var s1 = x.hi;
+    let res = rotl64(s0 + s1, 17) + s0;
+    s1 = s1 ^ s0;
+    x.lo = rotl64(s0, 49) ^ s1 ^ (s1 << 21);
+    x.hi = rotl64(s1, 28);
+    return res;
+}
+
+// 3D noise + Xoroshiro Nether generator: bedrock floor (0..4), lava sea (<=31),
+// 3D cavern density with ledges/pillars, soul sand shores, glowstone ceiling, bedrock roof (123..127).
+fn generate_nether(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
+    c.dim = -1;
+    c.cx = cx;
+    c.cz = cz;
+    chunk::clear_blocks(c);
+    chunk::fill_biomes(c, BIOME_NETHER_WASTES);
+
+    var prng = xoroshiro_seed(seed, ((cx as! u64) * 341873128712) ^ ((cz as! u64) * 132897987541));
+
+    for lz in 16 {
+        for lx in 16 {
+            let x = lx as i32;
+            let z = lz as i32;
+            let wx = cx * 16 + x;
+            let wz = cz * 16 + z;
+
+            var y: i32 = 0;
+            while y <= 127 {
+                var blk = blocks::AIR;
+                if y == 0 || y == 127 {
+                    blk = blocks::BEDROCK;
+                } else if y < 5 || y > 122 {
+                    let roll = xoroshiro_next(prng) & 3;
+                    let dist_edge = if y < 5 { y } else { 127 - y };
+                    blk = if (roll as i32) >= dist_edge { blocks::BEDROCK } else { blocks::NETHERRACK };
+                } else {
+                    // 3D cavern density: solid near floor/ceiling, carved in middle Y=32..96
+                    let n3 = value_noise_3d(seed + 419, wx * 0.035, y * 0.05, wz * 0.035) * 0.7 +
+                             value_noise_3d(seed + 827, wx * 0.08, y * 0.08, wz * 0.08) * 0.3;
+                    let mid_dist = abs(y - 64.0) / 60.0; // 0 at middle, ~1 near floor/ceiling
+                    let density = n3 + mid_dist * 0.55;
+                    if density > 0.72 {
+                        if y >= 28 && y <= 35 && (xoroshiro_next(prng) & 15) == 0 {
+                            blk = blocks::SOUL_SAND;
+                        } else if y >= 85 && y <= 110 && (xoroshiro_next(prng) & 127) == 0 {
+                            blk = blocks::GLOWSTONE;
+                        } else {
+                            blk = blocks::NETHERRACK;
+                        }
+                    } else if y <= 31 {
+                        blk = blocks::LAVA;
+                    }
+                }
+                if blk != blocks::AIR {
+                    chunk::set_block_idx(c, chunk::block_index(x, y, z), blk);
+                }
+                y++;
+            }
+        }
+    }
+    chunk::compact_block_sections(c);
+    chunk::recompute_heightmap(c);
+    c.generated = true;
+    c.dirty = false;
+    c.light_dirty = true;
+}
+
+// End generator: main central End island (radius ~64), 10 obsidian pillars at radius ~42,
+// void gap (64..1000), and outer End islands starting at radius >= 1000.
+fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
+    c.dim = 1;
+    c.cx = cx;
+    c.cz = cz;
+    chunk::clear_blocks(c);
+    chunk::fill_biomes(c, BIOME_THE_END);
+
+    for lz in 16 {
+        for lx in 16 {
+            let x = lx as i32;
+            let z = lz as i32;
+            let wx = cx * 16 + x;
+            let wz = cz * 16 + z;
+            let dist = sqrt((wx * wx + wz * wz) as f64);
+
+            if dist <= 64.0 {
+                let edge = 1.0 - (dist / 64.0);
+                let top = 56 + (edge * 8.0 + value_noise_2d(seed + 71, wx * 0.05, wz * 0.05) * 4.0) as i32;
+                let bot = 54 - (edge * 22.0) as i32;
+                var y = bot;
+                while y <= top {
+                    chunk::set_block_idx(c, chunk::block_index(x, y, z), blocks::END_STONE);
+                    y++;
+                }
+                // Ring of obsidian pillars at radius ~42
+                if dist >= 40.5 && dist <= 43.5 && ((wx + wz) % 13 == 0) {
+                    var py = top + 1;
+                    while py <= top + 28 {
+                        chunk::set_block_idx(c, chunk::block_index(x, py, z), blocks::OBSIDIAN);
+                        py++;
+                    }
+                    chunk::set_block_idx(c, chunk::block_index(x, top + 29, z), blocks::BEDROCK);
+                }
+            } else if dist >= 1000.0 {
+                // Outer End islands (radius >= 1000)
+                let island_n = value_noise_2d(seed + 31337, wx * 0.015, wz * 0.015);
+                if island_n > 0.62 {
+                    let strength = (island_n - 0.62) / 0.38;
+                    let top = 56 + (strength * 14.0) as i32;
+                    let bot = 54 - (strength * 18.0) as i32;
+                    var y = bot;
+                    while y <= top {
+                        chunk::set_block_idx(c, chunk::block_index(x, y, z), blocks::END_STONE);
+                        y++;
+                    }
+                }
+            }
+        }
+    }
+    chunk::compact_block_sections(c);
+    chunk::recompute_heightmap(c);
+    c.generated = true;
+    c.dirty = false;
+    c.light_dirty = true;
 }

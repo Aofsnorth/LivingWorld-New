@@ -108,6 +108,18 @@ fn test_nether_and_end_dimensions() {
     assert(dimension::is_valid_nether_portal(pw, 2, 5, 2));
     world::set_block(pw, 4, 6, 2, blocks::AIR);
     assert(!dimension::is_valid_nether_portal(pw, 2, 5, 2));
+
+    // Verify world::ensure_chunk_dim dispatches Nether & End generators independently of Overworld
+    let ow_idx = world::ensure_chunk_dim(pw, world::DIM_OVERWORLD, 0, 0);
+    let ne_idx = world::ensure_chunk_dim(pw, world::DIM_NETHER, 0, 0);
+    let en_idx = world::ensure_chunk_dim(pw, world::DIM_END, 0, 0);
+    assert(ow_idx != ne_idx && ne_idx != en_idx && ow_idx != en_idx);
+    assert(world::get_block_dim(pw, world::DIM_NETHER, 0, 0, 0) == blocks::BEDROCK);
+    assert(world::get_block_dim(pw, world::DIM_NETHER, 0, 127, 0) == blocks::BEDROCK);
+    assert(chunk::get_biome_3d(pw.chunks[ne_idx], 4, 64, 4) == dimension::BIOME_NETHER_WASTES);
+    assert(chunk::get_biome_3d(pw.chunks[en_idx], 4, 64, 4) == dimension::BIOME_THE_END);
+    assert(world::get_block_dim(pw, world::DIM_END, 0, 56, 0) == blocks::END_STONE);
+    assert(world::surface_y_dim(pw, world::DIM_END, 0, 0) >= 56);
 }
 
 fn test_lighting_3x3_and_bfs() {
