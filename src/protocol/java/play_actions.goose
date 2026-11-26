@@ -715,7 +715,7 @@ fn handle_play_actions(
             let midx = mob::find_by_entity_id(mobs, target_id);
             if midx >= 0 {
                 let m = mobs.mobs[midx];
-                if !anticheat::check_player_attack(p_atk.username, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, m.x, m.y, m.z, atk_exempt) {
+                if !anticheat::check_player_attack(p_atk.username, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, m.x, m.y + 0.9, m.z, atk_exempt) {
                     return;
                 }
                 if !plugin::emit_attack(p_atk.username, "mob", final_dmg as f32) {
@@ -796,7 +796,7 @@ fn handle_play_actions(
                 for ti in pmgr.players.len {
                     if ti != c.player_idx && pmgr.players[ti].online && pmgr.players[ti].entity_id == target_id {
                         let vt = pmgr.players[ti];
-                        if !anticheat::check_player_attack(p_atk.username, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, vt.x, vt.y, vt.z, atk_exempt) {
+                        if !anticheat::check_player_attack(p_atk.username, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, vt.x, vt.y + 1.0, vt.z, atk_exempt) {
                             break;
                         }
                         if !plugin::emit_attack(p_atk.username, vt.username, final_dmg as f32) {

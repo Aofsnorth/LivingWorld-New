@@ -712,8 +712,11 @@ fn test_bedrock_udp_raknet_ping() {
     // Vanilla sprint-jump onto a block (~9.0 b/s impulse) must never trigger setback rollback
     assert(anticheat::check_player_move("Steve", 0.2, 64.0, 0.0, 0.65, 64.42, 0.0, 0.0, 0.0, true, false, false));
     assert(!anticheat::check_player_move("Hacker", 0.0, 64.0, 0.0, 25.0, 64.0, 0.0, 0.0, 0.0, false, true, false));
-    assert(anticheat::check_player_attack("Steve", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 64.5, 2.0, false));
-    assert(!anticheat::check_player_attack("Hacker", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 64.5, 14.0, false));
+    assert(anticheat::check_player_attack("Steve", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 65.0, 2.0, false));
+    // Close-range melee (0.4 blocks) looking slightly up at victim head and 3.2-block survival reach must not false-positive
+    assert(anticheat::check_player_attack("Steve", 0.0, 64.0, 0.0, 0.0, -10.0, 0.0, 65.0, 0.4, false));
+    assert(anticheat::check_player_attack("Steve", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 65.0, 3.2, false));
+    assert(!anticheat::check_player_attack("Hacker", 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 65.0, 14.0, false));
     var ac_prof = anticheat::Profile {};
     assert(anticheat::check_player_block_reach(0.0, 64.0, 0.0, 2, 65, 0, false, ac_prof));
     assert(!anticheat::check_player_block_reach(0.0, 64.0, 0.0, 20, 65, 0, false, ac_prof));
