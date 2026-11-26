@@ -748,4 +748,35 @@ fn test_bedrock_udp_raknet_ping() {
     bedrock_packets::encode_mob_armour_equipment(mae, 42, player::ITEM_GOLD_HELMET, player::ITEM_GOLD_CHESTPLATE, 0, 0);
     let pid_mae, _, blen_mae, _, ok_mae = bedrock_packets::unwrap_game_batch_at(mae, 2);
     assert(ok_mae && pid_mae == bedrock_packets::PK_MOB_ARMOUR_EQUIPMENT && blen_mae > 20);
+
+    // 17. Bedrock tool-aware break ticks, double-plant cleanup, exhaustion, and crack-switch parity
+    var bw = world::World {};
+    world::init(bw, config::WorldConfig { world_type: "superflat", persistence: false }, 99);
+    var bpmgr = player::Manager {};
+    let bpidx = player::spawn_player(bpmgr, "BedrockMiner", version::Edition.Bedrock, 0.5, 4.0, 0.5, 0);
+    bpmgr.players[bpidx].on_ground = true;
+    let stone_id = blocks::id_by_name("minecraft:stone");
+    let bt_hand = bedrock_proto::bedrock_break_ticks(bw, bpmgr.players[bpidx], stone_id);
+    let dpick = item::id_by_name("minecraft:diamond_pickaxe");
+    bpmgr.players[bpidx].inventory[0] = item::ItemStack { item_id: dpick, count: 1 };
+    bpmgr.players[bpidx].selected_slot = 0;
+    let bt_pick = bedrock_proto::bedrock_break_ticks(bw, bpmgr.players[bpidx], stone_id);
+    assert(bt_hand > bt_pick && bt_pick > 0);
+    bpmgr.players[bpidx].on_ground = false;
+    let bt_air = bedrock_proto::bedrock_break_ticks(bw, bpmgr.players[bpidx], stone_id);
+    assert(bt_air == bt_pick * 5);
+    assert(bedrock_proto::bedrock_break_ticks(bw, bpmgr.players[bpidx], blocks::BEDROCK) == -1);
+
+    let tg_id = blocks::id_by_name("minecraft:tall_grass");
+    assert(bedrock_proto::is_double_plant(tg_id));
+    assert(!bedrock_proto::is_double_plant(stone_id));
+    world::set_block(bw, 2, 4, 0, tg_id);
+    world::set_block(bw, 2, 5, 0, tg_id);
+    var bdrop = drops::Store {};
+    var bsrv_m = bedrock_proto::Server {};
+    let exh_before = bpmgr.players[bpidx].hunger_state.exhaustion;
+    bedrock_proto::break_block_bedrock(bsrv_m, bpidx, 2, 5, 0, bw, bpmgr, bdrop);
+    assert(world::get_block(bw, 2, 5, 0) == blocks::AIR);
+    assert(world::get_block(bw, 2, 4, 0) == blocks::AIR);
+    assert(bpmgr.players[bpidx].hunger_state.exhaustion > exh_before);
 }

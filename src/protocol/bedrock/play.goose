@@ -27,6 +27,82 @@ import protocol.bedrock.raknet;
 import protocol.bedrock.session;
 import protocol.bedrock.handshake;
 
+fn is_double_plant(block_id: u16) -> bool {
+    var name: u8[>..] = [];
+    blocks::append_name(block_id, name);
+    return name == "minecraft:tall_grass"
+        || name == "minecraft:large_fern"
+        || name == "minecraft:sunflower"
+        || name == "minecraft:lilac"
+        || name == "minecraft:rose_bush"
+        || name == "minecraft:peony"
+        || name == "minecraft:tall_seagrass"
+        || name == "minecraft:pitcher_plant";
+}
+
+fn bedrock_break_ticks(w: world::World&, p: player::Player&, block_id: u16) -> i32 {
+    let h = blocks::hardness(block_id);
+    if h < 0.0 { return -1; }
+    if h == 0.0 { return 1; }
+    let held = p.inventory[p.selected_slot];
+    var tk = blocks::ToolKind.None;
+    var tier: u8  = 0;
+    var spd:  f32 = 1.0;
+    if !item::is_empty(held) {
+        let ip = item::props(held.item_id);
+        tk = ip.tool_kind;
+        tier = ip.tool_tier;
+        spd = ip.mine_speed;
+    }
+    var bt = blocks::break_ticks(block_id, tk, tier, spd);
+    if bt < 1 { return bt; }
+    let eye_off = if p.swimming { 0.4 } else { 1.62 };
+    let eye_blk = world::get_block(w, floor(p.x) as i32, floor(p.y + eye_off) as i32, floor(p.z) as i32);
+    if blocks::is_water(eye_blk) { bt *= 5; }
+    if !p.on_ground { bt *= 5; }
+    return bt;
+}
+
+fn broadcast_player_swing(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64) {
+    pmgr.players[pidx].pending_swing = true;
+    var an_pkt: u8[>..] = [];
+    bedrock_packets::encode_animate(an_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "attack");
+    broadcast_game_packet_except(s, peer_idx, an_pkt);
+}
+
+fn resync_block_to_peer(s: Server&, peer_idx: i64, w: world::World&, bx: i32, by: i32, bz: i32) {
+    let cur = world::get_block(w, bx, by, bz);
+    var ub: u8[>..] = [];
+    bedrock_packets::encode_update_block(ub, bx, by, bz, cur);
+    send_reliable(s, peer_idx, ub);
+}
+
+fn send_authoritative_gamemode(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64, perms: permission::Engine&) {
+    let gm = pmgr.players[pidx].gamemode;
+    var gt: u8[>..] = [];
+    bedrock_packets::encode_set_player_game_type(gt, gm);
+    send_reliable(s, peer_idx, gt);
+    var ab: u8[>..] = [];
+    bedrock_packets::encode_update_abilities(ab, pmgr.players[pidx].entity_id, gm, permission::is_op(perms, pmgr.players[pidx].username));
+    send_reliable(s, peer_idx, ab);
+}
+
+fn clear_peer_crack(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64) {
+    if !s.peers[peer_idx].breaking { return; }
+    let ox = s.peers[peer_idx].break_x;
+    let oy = s.peers[peer_idx].break_y;
+    let oz = s.peers[peer_idx].break_z;
+    s.peers[peer_idx].breaking = false;
+    s.peers[peer_idx].break_elapsed = 0;
+    s.peers[peer_idx].break_stage = -1;
+    var stop_ev: u8[>..] = [];
+    bedrock_packets::encode_level_event(stop_ev, bedrock_packets::LEVEL_EVENT_STOP_CRACK, ox, oy, oz, 0);
+    broadcast_game_packet(s, stop_ev);
+    if s.pending_effects.len < 32 {
+        s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: ox, y: oy, z: oz, data: 10 });
+    }
+}
+
 fn break_block_bedrock(
     s:          Server&,
     pidx:       i64,
@@ -39,7 +115,7 @@ fn break_block_bedrock(
 ) {
     let cur_blk = world::get_block(w, bx, by, bz);
     if cur_blk == blocks::AIR { return; }
-    if pmgr.players[pidx].gamemode != 1 && cur_blk == blocks::BEDROCK { return; }
+    if pmgr.players[pidx].gamemode != 1 && blocks::hardness(cur_blk) < 0.0 { return; }
     let reach_ok = anticheat::check_player_block_reach(
         pmgr.players[pidx].x,
         pmgr.players[pidx].y,
@@ -58,17 +134,43 @@ fn break_block_bedrock(
     emit_block_change(s, bx, by, bz, blocks::AIR);
     // Clear crack overlay and play native Bedrock break particles + break sound (LevelEvent 2001)
     var stop_ev: u8[>..] = [];
-    bedrock_packets::encode_level_event(stop_ev, 3601, bx, by, bz, 0);
+    bedrock_packets::encode_level_event(stop_ev, bedrock_packets::LEVEL_EVENT_STOP_CRACK, bx, by, bz, 0);
     broadcast_game_packet(s, stop_ev);
     var brk_ev: u8[>..] = [];
     let brid = blockconv::canonical_to_bedrock(cur_blk) as! i32;
-    bedrock_packets::encode_level_event(brk_ev, 2001, bx + 0.5, by + 0.5, bz + 0.5, brid);
+    bedrock_packets::encode_level_event(brk_ev, bedrock_packets::LEVEL_EVENT_DESTROY_BLOCK, bx + 0.5, by + 0.5, bz + 0.5, brid);
     broadcast_game_packet(s, brk_ev);
     if s.pending_effects.len < 32 {
         s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: 10 });
     }
     if s.pending_effects.len < 32 {
         s.pending_effects.push(BedrockEffectRelay { kind: 2, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: cur_blk });
+    }
+
+    // Clear paired upper/lower half of 2-block-tall plants.
+    if is_double_plant(cur_blk) {
+        var cur_name: u8[>..] = [];
+        blocks::append_name(cur_blk, cur_name);
+        let dys: i32[2] = [1, -1];
+        for di in 2 {
+            let oy = by + dys[di];
+            if oy < -64 || oy > 319 { continue; }
+            let ob = world::get_block(w, bx, oy, bz);
+            if ob == blocks::AIR { continue; }
+            var oname: u8[>..] = [];
+            blocks::append_name(ob, oname);
+            if oname == cur_name {
+                world::set_block(w, bx, oy, bz, blocks::AIR);
+                emit_block_change(s, bx, oy, bz, blocks::AIR);
+                var obrk: u8[>..] = [];
+                let obrid = blockconv::canonical_to_bedrock(ob) as! i32;
+                bedrock_packets::encode_level_event(obrk, bedrock_packets::LEVEL_EVENT_DESTROY_BLOCK, bx + 0.5, oy + 0.5, bz + 0.5, obrid);
+                broadcast_game_packet(s, obrk);
+                if s.pending_effects.len < 32 {
+                    s.pending_effects.push(BedrockEffectRelay { kind: 2, entity_id: pmgr.players[pidx].entity_id, x: bx, y: oy, z: bz, data: ob });
+                }
+            }
+        }
     }
 
     var popped_list: crack::PoppedBlock[>..] = [];
@@ -86,9 +188,174 @@ fn break_block_bedrock(
         trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
     }
     if pmgr.players[pidx].gamemode != 1 {
-        let ld = loot::eval_block_loot(cur_blk, false, 0, w.rng_state);
-        if !item::is_empty(ld.stack) {
-            let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ld.stack);
+        hunger::exhaust_break_block(pmgr.players[pidx].hunger_state);
+        let held = pmgr.players[pidx].inventory[pmgr.players[pidx].selected_slot];
+        var tk = blocks::ToolKind.None;
+        var tier: u8 = 0;
+        var with_shears = false;
+        if !item::is_empty(held) {
+            let ip = item::props(held.item_id);
+            tk = ip.tool_kind;
+            tier = ip.tool_tier;
+            with_shears = match tk { Shears => true, _ => false };
+        }
+        if blocks::can_harvest(cur_blk, tk, tier) {
+            var out_drops: item::ItemStack[>..] = [];
+            let _ = loot::eval_block_loot_with_tool(cur_blk, with_shears, false, 0, w.rng_state, out_drops);
+            for ds in out_drops {
+                if !item::is_empty(ds) {
+                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ds);
+                }
+            }
+        }
+    }
+}
+
+fn handle_bedrock_break_action(
+    s:          Server&,
+    peer_idx:   i64,
+    pidx:       i64,
+    act:        i32,
+    bx:         i32,
+    by:         i32,
+    bz:         i32,
+    face:       i32,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    perms:      permission::Engine&,
+    drop_store: drops::Store&,
+) {
+    if act == bedrock_packets::PLAYER_ACTION_START_BREAK {
+        broadcast_player_swing(s, peer_idx, pmgr, pidx);
+        let cur_blk = world::get_block(w, bx, by, bz);
+        if cur_blk == blocks::AIR { return; }
+        let h = blocks::hardness(cur_blk);
+        if pmgr.players[pidx].gamemode == 1 || h == 0.0 {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            break_block_bedrock(s, pidx, bx, by, bz, w, pmgr, drop_store);
+            return;
+        }
+        let bt = bedrock_break_ticks(w, pmgr.players[pidx], cur_blk);
+        if bt <= 0 { return; }
+        if s.peers[peer_idx].breaking && (s.peers[peer_idx].break_x != bx || s.peers[peer_idx].break_y != by || s.peers[peer_idx].break_z != bz) {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+        }
+        s.peers[peer_idx].breaking = true;
+        s.peers[peer_idx].break_x = bx;
+        s.peers[peer_idx].break_y = by;
+        s.peers[peer_idx].break_z = bz;
+        s.peers[peer_idx].break_ticks = bt;
+        s.peers[peer_idx].break_elapsed = 0;
+        s.peers[peer_idx].break_stage = 0;
+        var speed: i32 = 65535 / bt;
+        if speed < 1 { speed = 1; }
+        var crack_ev: u8[>..] = [];
+        bedrock_packets::encode_level_event(crack_ev, bedrock_packets::LEVEL_EVENT_START_CRACK, bx, by, bz, speed);
+        broadcast_game_packet(s, crack_ev);
+        if s.pending_effects.len < 32 {
+            s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: 0 });
+        }
+    } else if act == bedrock_packets::PLAYER_ACTION_CONTINUE_DESTROY {
+        broadcast_player_swing(s, peer_idx, pmgr, pidx);
+        let cur_blk = world::get_block(w, bx, by, bz);
+        if cur_blk == blocks::AIR { return; }
+        let bt = bedrock_break_ticks(w, pmgr.players[pidx], cur_blk);
+        if bt <= 0 { return; }
+        var speed: i32 = 65535 / bt;
+        if speed < 1 { speed = 1; }
+        let switched = !s.peers[peer_idx].breaking
+            || s.peers[peer_idx].break_x != bx
+            || s.peers[peer_idx].break_y != by
+            || s.peers[peer_idx].break_z != bz;
+        if switched {
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            s.peers[peer_idx].breaking = true;
+            s.peers[peer_idx].break_x = bx;
+            s.peers[peer_idx].break_y = by;
+            s.peers[peer_idx].break_z = bz;
+            s.peers[peer_idx].break_ticks = bt;
+            s.peers[peer_idx].break_elapsed = 0;
+            s.peers[peer_idx].break_stage = 0;
+            var crack_ev: u8[>..] = [];
+            bedrock_packets::encode_level_event(crack_ev, bedrock_packets::LEVEL_EVENT_START_CRACK, bx, by, bz, speed);
+            broadcast_game_packet(s, crack_ev);
+            if s.pending_effects.len < 32 {
+                s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: 0 });
+            }
+        } else {
+            s.peers[peer_idx].break_ticks = bt;
+            s.peers[peer_idx].break_elapsed++;
+            var upd_ev: u8[>..] = [];
+            bedrock_packets::encode_level_event(upd_ev, bedrock_packets::LEVEL_EVENT_UPDATE_CRACK, bx, by, bz, speed);
+            broadcast_game_packet(s, upd_ev);
+            var st: i32 = (s.peers[peer_idx].break_elapsed * 10) / bt;
+            if st < 0 { st = 0; }
+            if st > 9 { st = 9; }
+            if st != s.peers[peer_idx].break_stage {
+                s.peers[peer_idx].break_stage = st;
+                if s.pending_effects.len < 32 {
+                    s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: st });
+                }
+            }
+        }
+    } else if act == bedrock_packets::PLAYER_ACTION_CRACK_BREAK {
+        let cur_blk = world::get_block(w, bx, by, bz);
+        if cur_blk != blocks::AIR {
+            let f = if face >= 0 && face <= 5 { face } else { 1 };
+            let brid = blockconv::canonical_to_bedrock(cur_blk) as! i32;
+            var chip_ev: u8[>..] = [];
+            bedrock_packets::encode_level_event(chip_ev, 3603 + f, bx + 0.5, by + 0.5, bz + 0.5, brid);
+            broadcast_game_packet(s, chip_ev);
+            if s.peers[peer_idx].breaking && s.peers[peer_idx].break_ticks > 0 {
+                s.peers[peer_idx].break_elapsed++;
+                var st: i32 = (s.peers[peer_idx].break_elapsed * 10) / s.peers[peer_idx].break_ticks;
+                if st < 0 { st = 0; }
+                if st > 9 { st = 9; }
+                if st != s.peers[peer_idx].break_stage {
+                    s.peers[peer_idx].break_stage = st;
+                    if s.pending_effects.len < 32 {
+                        s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: st });
+                    }
+                }
+            }
+        }
+    } else if act == bedrock_packets::PLAYER_ACTION_ABORT_BREAK {
+        clear_peer_crack(s, peer_idx, pmgr, pidx);
+        var stop_ev: u8[>..] = [];
+        bedrock_packets::encode_level_event(stop_ev, bedrock_packets::LEVEL_EVENT_STOP_CRACK, bx, by, bz, 0);
+        broadcast_game_packet(s, stop_ev);
+        if s.pending_effects.len < 32 {
+            s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: 10 });
+        }
+        resync_block_to_peer(s, peer_idx, w, bx, by, bz);
+    } else if act == bedrock_packets::PLAYER_ACTION_STOP_BREAK {
+        broadcast_player_swing(s, peer_idx, pmgr, pidx);
+        if s.peers[peer_idx].breaking {
+            var tx = bx;
+            var ty = by;
+            var tz = bz;
+            if tx == 0 && ty == 0 && tz == 0 {
+                tx = s.peers[peer_idx].break_x;
+                ty = s.peers[peer_idx].break_y;
+                tz = s.peers[peer_idx].break_z;
+            }
+            clear_peer_crack(s, peer_idx, pmgr, pidx);
+            break_block_bedrock(s, pidx, tx, ty, tz, w, pmgr, drop_store);
+        }
+    } else if act == bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY || act == bedrock_packets::PLAYER_ACTION_CREATIVE_DESTROY {
+        broadcast_player_swing(s, peer_idx, pmgr, pidx);
+        clear_peer_crack(s, peer_idx, pmgr, pidx);
+        break_block_bedrock(s, pidx, bx, by, bz, w, pmgr, drop_store);
+    } else if act == bedrock_packets::PLAYER_ACTION_DROP_ITEM {
+        drop_held_bedrock_item(s, peer_idx, pidx, pmgr, drop_store);
+    } else if act == bedrock_packets::PLAYER_ACTION_MISSED_SWING {
+        broadcast_player_swing(s, peer_idx, pmgr, pidx);
+    } else if act == bedrock_packets::PLAYER_ACTION_JUMP {
+        hunger::exhaust_jump(pmgr.players[pidx].hunger_state, pmgr.players[pidx].sprinting);
+    } else if act == bedrock_packets::PLAYER_ACTION_START_FLYING || act == bedrock_packets::PLAYER_ACTION_STOP_FLYING {
+        let gm = pmgr.players[pidx].gamemode;
+        if gm != 1 && gm != 3 && !permission::is_op(perms, pmgr.players[pidx].username) {
+            send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
         }
     }
 }
@@ -99,6 +366,7 @@ fn handle_player_auth_input(
     body:       const u8[:],
     w:          world::World&,
     pmgr:       player::Manager&,
+    perms:      permission::Engine&,
     drop_store: drops::Store&,
 ) {
     let pidx = s.peers[peer_idx].player_idx;
@@ -110,6 +378,11 @@ fn handle_player_auth_input(
     let one: u64 = 1;
     let flag_sneak = ((ai.flags & (one << 8)) != 0 || (ai.flags & (one << 27)) != 0) && (ai.flags & (one << 28)) == 0;
     let flag_sprint = ((ai.flags & (one << 20)) != 0 || (ai.flags & (one << 25)) != 0) && (ai.flags & (one << 26)) == 0 && !flag_sneak;
+    let flag_start_swim = (ai.flags & (one << 29)) != 0;
+    let flag_stop_swim = (ai.flags & (one << 30)) != 0;
+    let flag_start_jump = (ai.flags & (one << 31)) != 0;
+    let flag_missed_swing = (ai.flags & (one << 39)) != 0;
+    let flag_fly_toggle = (ai.flags & (one << 42)) != 0 || (ai.flags & (one << 43)) != 0;
     let p0 = pmgr.players[pidx];
     let ac_exempt = p0.gamemode == 1 || p0.gamemode == 3 || p0.ac_profile.exempt;
     if !anticheat::check_player_move(p0.username, p0.x, p0.y, p0.z, ai.x, feet_y, ai.z, ai.yaw, ai.pitch, flag_sprint || p0.sprinting, p0.on_ground, ac_exempt) {
@@ -142,10 +415,13 @@ fn handle_player_auth_input(
         bedrock_packets::encode_actor_event(hurt_ev, pmgr.players[pidx].entity_id as! u64, 2, 0);
         broadcast_game_packet(s, hurt_ev);
     }
-    // Sync sneaking/sprinting state decoded from PlayerAuthInput flags above.
-    if pmgr.players[pidx].sneaking != flag_sneak || pmgr.players[pidx].sprinting != flag_sprint {
+    // Sync sneaking/sprinting/swimming state decoded from PlayerAuthInput flags above.
+    var new_swim = pmgr.players[pidx].swimming;
+    if flag_start_swim { new_swim = true; } else if flag_stop_swim { new_swim = false; }
+    if pmgr.players[pidx].sneaking != flag_sneak || pmgr.players[pidx].sprinting != flag_sprint || pmgr.players[pidx].swimming != new_swim {
         pmgr.players[pidx].sneaking = flag_sneak;
         pmgr.players[pidx].sprinting = flag_sprint;
+        pmgr.players[pidx].swimming = new_swim;
         pmgr.players[pidx].meta_dirty = true;
         var ad: u8[>..] = [];
         let p = pmgr.players[pidx];
@@ -161,6 +437,18 @@ fn handle_player_auth_input(
             w.age as! u64,
         );
         broadcast_game_packet_except(s, peer_idx, ad);
+    }
+    if flag_start_jump {
+        hunger::exhaust_jump(pmgr.players[pidx].hunger_state, pmgr.players[pidx].sprinting);
+    }
+    if flag_missed_swing {
+        broadcast_player_swing(s, peer_idx, pmgr, pidx);
+    }
+    if flag_fly_toggle {
+        let gm = pmgr.players[pidx].gamemode;
+        if gm != 1 && gm != 3 && !permission::is_op(perms, pmgr.players[pidx].username) {
+            send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
+        }
     }
     let ncx = world::floor_div16(floor(ai.x as f64) as i32);
     let ncz = world::floor_div16(floor(ai.z as f64) as i32);
@@ -195,52 +483,7 @@ fn handle_player_auth_input(
     }
     // Process ServerAuthoritativeBlockBreaking actions from PlayerAuthInput.BlockActions
     for ba in ai.block_actions {
-        if ba.action == 0 || ba.action == 27 {
-            // 0 = StartBreak, 27 = ContinueDestroyBlock
-            let cur_blk = world::get_block(w, ba.x, ba.y, ba.z);
-            if cur_blk != blocks::AIR {
-                let h = blocks::hardness(cur_blk);
-                if pmgr.players[pidx].gamemode == 1 || h == 0.0 {
-                    break_block_bedrock(s, pidx, ba.x, ba.y, ba.z, w, pmgr, drop_store);
-                } else if h > 0.0 {
-                    var bt: i32 = (h * 30.0) as i32;
-                    if bt < 1 { bt = 1; }
-                    let speed: i32 = 65535 / bt;
-                    var crack_ev: u8[>..] = [];
-                    bedrock_packets::encode_level_event(crack_ev, 3600, ba.x, ba.y, ba.z, speed);
-                    broadcast_game_packet(s, crack_ev);
-                    if s.pending_effects.len < 32 {
-                        s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: ba.x, y: ba.y, z: ba.z, data: 3 });
-                    }
-                }
-            }
-        } else if ba.action == 18 {
-            // 18 = CrackBreak (chipping particles & punch hit sound while mining)
-            let cur_blk = world::get_block(w, ba.x, ba.y, ba.z);
-            if cur_blk != blocks::AIR {
-                let f = if ba.face >= 0 && ba.face <= 5 { ba.face } else { 1 };
-                let brid = blockconv::canonical_to_bedrock(cur_blk) as! i32;
-                var chip_ev: u8[>..] = [];
-                bedrock_packets::encode_level_event(chip_ev, 3603 + f, ba.x + 0.5, ba.y + 0.5, ba.z + 0.5, brid);
-                broadcast_game_packet(s, chip_ev);
-                if s.pending_effects.len < 32 {
-                    s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: ba.x, y: ba.y, z: ba.z, data: 6 });
-                }
-            }
-        } else if ba.action == 1 || ba.action == 2 {
-            // 1 = AbortBreak, 2 = StopBreak
-            var stop_ev: u8[>..] = [];
-            bedrock_packets::encode_level_event(stop_ev, 3601, ba.x, ba.y, ba.z, 0);
-            broadcast_game_packet(s, stop_ev);
-            if s.pending_effects.len < 32 {
-                s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: ba.x, y: ba.y, z: ba.z, data: 10 });
-            }
-        } else if ba.action == 26 || ba.action == 13 {
-            // 26 = PredictDestroyBlock, 13 = CreativePlayerDestroyBlock
-            break_block_bedrock(s, pidx, ba.x, ba.y, ba.z, w, pmgr, drop_store);
-        } else if ba.action == bedrock_packets::PLAYER_ACTION_DROP_ITEM {
-            drop_held_bedrock_item(s, peer_idx, pidx, pmgr, drop_store);
-        }
+        handle_bedrock_break_action(s, peer_idx, pidx, ba.action, ba.x, ba.y, ba.z, ba.face, w, pmgr, perms, drop_store);
     }
 }
 
@@ -706,7 +949,7 @@ fn handle_single_game_packet(
     } else if pk_id == bedrock_packets::PK_SET_LOCAL_PLAYER_INIT {
         logging::info("bedrock", "Bedrock client finished spawn initialization");
     } else if pk_id == bedrock_packets::PK_PLAYER_AUTH_INPUT {
-        handle_player_auth_input(s, peer_idx, body, w, pmgr, drop_store);
+        handle_player_auth_input(s, peer_idx, body, w, pmgr, perms, drop_store);
     } else if pk_id == bedrock_packets::PK_TEXT {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len || body.len < 3 { return; }
@@ -902,9 +1145,7 @@ fn handle_single_game_packet(
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         let act, bx, by, bz, ok_pa = bedrock_packets::decode_player_action(body);
         if !ok_pa { return; }
-        if act == bedrock_packets::PLAYER_ACTION_DROP_ITEM {
-            drop_held_bedrock_item(s, peer_idx, pidx, pmgr, drop_store);
-        } else if act == bedrock_packets::PLAYER_ACTION_RESPAWN {
+        if act == bedrock_packets::PLAYER_ACTION_RESPAWN {
             let sx, sy, sz = world::find_safe_spawn(w);
             let rx = (sx as f64) + 0.5;
             let rz = (sz as f64) + 0.5;
@@ -927,9 +1168,19 @@ fn handle_single_game_packet(
             var ad: u8[>..] = [];
             bedrock_packets::encode_set_actor_data_player(ad, p.entity_id as! u64, p.air_supply, p.breathing, p.sneaking, p.sprinting, p.swimming, p.on_fire, w.age as! u64);
             broadcast_game_packet_except(s, peer_idx, ad);
-        } else if act == 26 || act == 13 {
-            break_block_bedrock(s, pidx, bx, by, bz, w, pmgr, drop_store);
+        } else {
+            handle_bedrock_break_action(s, peer_idx, pidx, act, bx, by, bz, 1, w, pmgr, perms, drop_store);
         }
+    } else if pk_id == bedrock_packets::PK_REQUEST_ABILITY || pk_id == bedrock_packets::PK_SET_PLAYER_GAME_TYPE {
+        let pidx = s.peers[peer_idx].player_idx;
+        if pidx < 0 || pidx >= pmgr.players.len { return; }
+        if !permission::is_op(perms, pmgr.players[pidx].username) {
+            send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
+        }
+    } else if pk_id == bedrock_packets::PK_SET_DEFAULT_GAME_TYPE {
+        let pidx = s.peers[peer_idx].player_idx;
+        if pidx < 0 || pidx >= pmgr.players.len { return; }
+        send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
     } else if pk_id == bedrock_packets::PK_RESPAWN {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }

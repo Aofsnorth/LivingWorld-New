@@ -76,6 +76,8 @@ const PK_CHUNK_RADIUS_UPDATED:       i32 = 0x46;
 const PK_AVAILABLE_COMMANDS:         i32 = 0x4C;
 const PK_COMMAND_REQUEST:            i32 = 0x4D;
 const PK_PLAY_SOUND:                 i32 = 0x56;
+const PK_PLAYER_SKIN:                i32 = 0x5D;
+const PK_SET_DEFAULT_GAME_TYPE:      i32 = 0x69;
 const PK_SET_LOCAL_PLAYER_INIT:      i32 = 0x71;
 const PK_NET_CHUNK_PUBLISHER_UPDATE: i32 = 0x79;
 const PK_LEVEL_SOUND_EVENT:          i32 = 0x7B;
@@ -88,6 +90,7 @@ const PK_ITEM_STACK_RESPONSE:        i32 = 0x94;
 const PK_ITEM_REGISTRY:              i32 = 0xA2;
 const PK_SUB_CHUNK:                  i32 = 0xAE;
 const PK_SUB_CHUNK_REQUEST:          i32 = 0xAF;
+const PK_REQUEST_ABILITY:            i32 = 0xB8;
 const PK_UPDATE_ABILITIES:           i32 = 0xBB;
 const PK_REQUEST_NETWORK_SETTINGS:   i32 = 0xC1;
 const PK_JIGSAW_STRUCTURE_DATA:      i32 = 313;
@@ -107,15 +110,31 @@ const INTERACT_OPEN_INVENTORY: u8 = 6;
 const ANIMATE_SWING_ARM:       u8 = 1;
 
 // PlayerAction action type constants (gophertunnel v1.62.0 protocol/player.go)
-const PLAYER_ACTION_DROP_ITEM:    i32 = 4;
-const PLAYER_ACTION_RESPAWN:      i32 = 7;
-const PLAYER_ACTION_JUMP:         i32 = 8;
-const PLAYER_ACTION_START_SPRINT: i32 = 9;
-const PLAYER_ACTION_STOP_SPRINT:  i32 = 10;
-const PLAYER_ACTION_START_SNEAK:  i32 = 11;
-const PLAYER_ACTION_STOP_SNEAK:   i32 = 12;
-const PLAYER_ACTION_START_SWIM:   i32 = 21;
-const PLAYER_ACTION_STOP_SWIM:    i32 = 22;
+const PLAYER_ACTION_START_BREAK:      i32 = 0;
+const PLAYER_ACTION_ABORT_BREAK:      i32 = 1;
+const PLAYER_ACTION_STOP_BREAK:       i32 = 2;
+const PLAYER_ACTION_DROP_ITEM:        i32 = 4;
+const PLAYER_ACTION_RESPAWN:          i32 = 7;
+const PLAYER_ACTION_JUMP:             i32 = 8;
+const PLAYER_ACTION_START_SPRINT:     i32 = 9;
+const PLAYER_ACTION_STOP_SPRINT:      i32 = 10;
+const PLAYER_ACTION_START_SNEAK:      i32 = 11;
+const PLAYER_ACTION_STOP_SNEAK:       i32 = 12;
+const PLAYER_ACTION_CREATIVE_DESTROY: i32 = 13;
+const PLAYER_ACTION_CRACK_BREAK:      i32 = 18;
+const PLAYER_ACTION_START_SWIM:       i32 = 21;
+const PLAYER_ACTION_STOP_SWIM:        i32 = 22;
+const PLAYER_ACTION_PREDICT_DESTROY:  i32 = 26;
+const PLAYER_ACTION_CONTINUE_DESTROY: i32 = 27;
+const PLAYER_ACTION_MISSED_SWING:     i32 = 31;
+const PLAYER_ACTION_START_FLYING:     i32 = 34;
+const PLAYER_ACTION_STOP_FLYING:      i32 = 35;
+
+// LevelEvent IDs for block breaking and cracking
+const LEVEL_EVENT_DESTROY_BLOCK: i32 = 2001;
+const LEVEL_EVENT_START_CRACK:   i32 = 3600;
+const LEVEL_EVENT_STOP_CRACK:    i32 = 3601;
+const LEVEL_EVENT_UPDATE_CRACK:  i32 = 3602;
 
 // Protocol 2193 Container IDs for ItemStackRequest/Response (gophertunnel v1.62.0 container.go)
 const CONTAINER_ARMOR:     u8 = 6;
