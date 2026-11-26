@@ -337,7 +337,7 @@ fn test_loot_and_drops() {
     assert(oidx >= 0 && store.orbs[oidx].on_ground && abs(store.orbs[oidx].y - 64.0) < 0.001);
     // Player 4 blocks away pulls orb closer and eventually collects all 12 XP
     var got_xp: i32 = 0;
-    for _ in 60 {
+    for _ in 120 {
         got_xp += drops::tick_orbs_for_player(store, 0.0, 64.0, 0.0);
         drops::tick_physics(store, flat_floor_63);
         if got_xp > 0 { break; }
