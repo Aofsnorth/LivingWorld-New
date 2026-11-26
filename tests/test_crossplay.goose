@@ -673,4 +673,36 @@ fn test_bedrock_udp_raknet_ping() {
     let _ = player::spawn_player(pm_loc, "JavaViewer", version::Edition.Java, 0.0, 64.0, 0.0, 0);
     let _ = player::spawn_player(pm_loc, "BedrockTarget", version::Edition.Bedrock, 10.0, 64.0, 10.0, 0);
     assert(crossplay::sync_locator_bar(jsrv, pm_loc, false) == 0);
+
+    // 15. Bedrock Protocol 2193 ContainerOpen/ContainerClose, Animate, MobEquipment, and place sound codecs
+    var cop: u8[>..] = [];
+    bedrock_packets::encode_container_open(cop, 0, 0xFF, 10, 64, -5, -1);
+    let pid_cop, boff_cop, blen_cop, _, ok_cop = bedrock_packets::unwrap_game_batch_at(cop, 2);
+    assert(ok_cop && pid_cop == bedrock_packets::PK_CONTAINER_OPEN && blen_cop >= 6);
+    assert(cop[boff_cop] == 0 && cop[boff_cop + 1] == 0xFF);
+
+    var ccl: u8[>..] = [];
+    bedrock_packets::encode_container_close(ccl, 0, 0xFF, false);
+    let pid_ccl, boff_ccl, blen_ccl, _, ok_ccl = bedrock_packets::unwrap_game_batch_at(ccl, 2);
+    assert(ok_ccl && pid_ccl == bedrock_packets::PK_CONTAINER_CLOSE && blen_ccl == 3);
+    let wid_d, ctype_d, ok_cd = bedrock_packets::decode_container_close(ccl[boff_ccl..boff_ccl + blen_ccl]);
+    assert(ok_cd && wid_d == 0 && ctype_d == 0xFF);
+
+    var anp: u8[>..] = [];
+    bedrock_packets::encode_animate(anp, bedrock_packets::ANIMATE_SWING_ARM, 42, "build");
+    let pid_an, boff_an, blen_an, _, ok_an = bedrock_packets::unwrap_game_batch_at(anp, 2);
+    assert(ok_an && pid_an == bedrock_packets::PK_ANIMATE);
+    let an_act, ok_ad = bedrock_packets::decode_animate_action(anp[boff_an..boff_an + blen_an]);
+    assert(ok_ad && an_act == bedrock_packets::ANIMATE_SWING_ARM);
+
+    var meq: u8[>..] = [];
+    bedrock_packets::encode_mob_equipment(meq, 42, 1, 16, 3, 3, 0);
+    let pid_me, boff_me, blen_me, _, ok_me = bedrock_packets::unwrap_game_batch_at(meq, 2);
+    assert(ok_me && pid_me == bedrock_packets::PK_MOB_EQUIPMENT);
+    let hslot_d, mwid_d, ok_md = bedrock_packets::decode_mob_equipment_slot(meq[boff_me..boff_me + blen_me]);
+    assert(ok_md && hslot_d == 3 && mwid_d == 0);
+
+    assert(bedrock_packets::place_sound_for_block("minecraft:oak_planks") == "step.wood");
+    assert(bedrock_packets::place_sound_for_block("minecraft:grass_block") == "step.grass");
+    assert(bedrock_packets::place_sound_for_block("minecraft:cobblestone") == "step.stone");
 }

@@ -55,9 +55,15 @@ const PK_ACTOR_EVENT:                i32 = 0x1B;
 const PK_MOB_EFFECT:                 i32 = 0x1C;
 const PK_UPDATE_ATTRIBUTES:          i32 = 0x1D;
 const PK_INVENTORY_TRANSACTION:      i32 = 0x1E;
+const PK_MOB_EQUIPMENT:              i32 = 0x1F;
+const PK_INTERACT:                   i32 = 0x21;
+const PK_PLAYER_ACTION:              i32 = 0x24;
 const PK_SET_ACTOR_DATA:             i32 = 0x27;
 const PK_SET_ACTOR_MOTION:           i32 = 0x28;
+const PK_ANIMATE:                    i32 = 0x2C;
 const PK_RESPAWN:                    i32 = 0x2D;
+const PK_CONTAINER_OPEN:             i32 = 0x2E;
+const PK_CONTAINER_CLOSE:            i32 = 0x2F;
 const PK_INVENTORY_CONTENT:          i32 = 0x31;
 const PK_INVENTORY_SLOT:             i32 = 0x32;
 const PK_LEVEL_CHUNK:                i32 = 0x3A;
@@ -92,3 +98,18 @@ const PLAY_STATUS_PLAYER_SPAWN:  i32 = 3;
 const RESPAWN_SEARCHING:    u8 = 0;
 const RESPAWN_READY:        u8 = 1;
 const RESPAWN_CLIENT_READY: u8 = 2;
+
+// Interact & Animate action constants
+const INTERACT_OPEN_INVENTORY: u8 = 6;
+const ANIMATE_SWING_ARM:       u8 = 1;
+
+// PlayerAction action type constants (gophertunnel v1.62.0 protocol/player.go)
+const PLAYER_ACTION_DROP_ITEM:    i32 = 4;
+const PLAYER_ACTION_RESPAWN:      i32 = 7;
+const PLAYER_ACTION_JUMP:         i32 = 8;
+const PLAYER_ACTION_START_SPRINT: i32 = 9;
+const PLAYER_ACTION_STOP_SPRINT:  i32 = 10;
+const PLAYER_ACTION_START_SNEAK:  i32 = 11;
+const PLAYER_ACTION_STOP_SNEAK:   i32 = 12;
+const PLAYER_ACTION_START_SWIM:   i32 = 21;
+const PLAYER_ACTION_STOP_SWIM:    i32 = 22;

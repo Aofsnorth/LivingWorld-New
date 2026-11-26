@@ -91,6 +91,7 @@ struct BedrockPeer {
     logged_in:           bool       = false,
     spawned:             bool       = false,
     initial_radius_sent: bool       = false,
+    inv_opened:          bool       = false,
     player_idx:          i64        = -1,
     entity_id:           i32        = 0,
     active:              bool       = true,

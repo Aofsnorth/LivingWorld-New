@@ -918,3 +918,161 @@ fn encode_play_sound(out: u8[>..]&, sound_name: const u8[:], x: f32, y: f32, z: 
     body.push(0); // Optional[PlaybackPositionSeconds] = absent
     wrap_game_batch(out, PK_PLAY_SOUND, body);
 }
+
+// Protocol 2193 ContainerOpen (0x2E, gophertunnel v1.62.0):
+//   WindowID(u8), ContainerType(u8), ContainerPosition(3x ZigZag32), ContainerEntityUniqueID(ZigZag64).
+fn encode_container_open(
+    out:            u8[>..]&,
+    window_id:      u8,
+    container_type: u8,
+    x:              i32,
+    y:              i32,
+    z:              i32,
+    entity_uid:     i64,
+) {
+    var body: u8[>..] = [];
+    body.push(window_id);
+    body.push(container_type);
+    codec::write_zigzag32(body, x);
+    codec::write_zigzag32(body, y);
+    codec::write_zigzag32(body, z);
+    codec::write_zigzag64(body, entity_uid);
+    wrap_game_batch(out, PK_CONTAINER_OPEN, body);
+}
+
+// Protocol 2193 ContainerClose (0x2F, gophertunnel v1.62.0):
+//   WindowID(u8), ContainerType(u8), ServerSide(bool).
+fn encode_container_close(out: u8[>..]&, window_id: u8, container_type: u8, server_side: bool) {
+    var body: u8[>..] = [];
+    body.push(window_id);
+    body.push(container_type);
+    body.push(if server_side { 1 } else { 0 });
+    wrap_game_batch(out, PK_CONTAINER_CLOSE, body);
+}
+
+// Decode Bedrock ContainerClose (0x2F): returns (window_id, container_type, ok).
+fn decode_container_close(payload: const u8[:]) -> u8, u8, bool {
+    if payload.len < 2 { return 0, 0, false; }
+    return payload[0], payload[1], true;
+}
+
+// Decode Bedrock Interact (0x21): ActionType(u8), TargetEntityRuntimeID(VarUInt64), Optional[Vec3].
+fn decode_interact_action(payload: const u8[:]) -> u8, bool {
+    if payload.len < 1 { return 0, false; }
+    return payload[0], true;
+}
+
+// Protocol 2193 Animate (0x2C, gophertunnel v1.62.0):
+//   ActionType(u8), EntityRuntimeID(VarUInt64), Data(f32le), Optional[SwingSource(string)].
+fn encode_animate(out: u8[>..]&, action_type: u8, runtime_id: u64, swing_source: const u8[:]) {
+    var body: u8[>..] = [];
+    body.push(action_type);
+    codec::write_i64(body, runtime_id as! i64);
+    binary::write_f32le(body, 0.0);
+    if swing_source.len > 0 {
+        body.push(1);
+        codec::write_string(body, swing_source);
+    } else {
+        body.push(0);
+    }
+    wrap_game_batch(out, PK_ANIMATE, body);
+}
+
+// Decode Bedrock Animate (0x2C): returns (action_type, ok).
+fn decode_animate_action(payload: const u8[:]) -> u8, bool {
+    if payload.len < 2 { return 0, false; }
+    return payload[0], true;
+}
+
+// Protocol 2193 MobEquipment (0x1F, gophertunnel v1.62.0):
+//   EntityRuntimeID(VarUInt64), NewItem(ItemInstance), InventorySlot(u8), HotBarSlot(u8), WindowID(u8).
+fn encode_mob_equipment(
+    out:          u8[>..]&,
+    runtime_id:   u64,
+    java_item_id: u16,
+    count:        u8,
+    inv_slot:     u8,
+    hotbar_slot:  u8,
+    window_id:    u8,
+) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    write_item_instance(body, java_item_id, count);
+    body.push(inv_slot);
+    body.push(hotbar_slot);
+    body.push(window_id);
+    wrap_game_batch(out, PK_MOB_EQUIPMENT, body);
+}
+
+// Decode Bedrock MobEquipment (0x1F) trailing (hotbar_slot, window_id, ok).
+fn decode_mob_equipment_slot(payload: const u8[:]) -> u8, u8, bool {
+    if payload.len < 4 { return 0, 0, false; }
+    let hotbar_slot = payload[payload.len - 2];
+    let window_id = payload[payload.len - 1];
+    return hotbar_slot, window_id, true;
+}
+
+// Decode Bedrock PlayerAction (0x24):
+//   EntityRuntimeID(VarUInt64), ActionType(ZigZag32), BlockPosition(3x ZigZag32), ...
+fn decode_player_action(payload: const u8[:]) -> i32, i32, i32, i32, bool {
+    let _, p1, ok1 = codec::read_i64(payload, 0);
+    if !ok1 { return 0, 0, 0, 0, false; }
+    let action_type, p2, ok2 = codec::read_zigzag32(payload, p1);
+    if !ok2 { return 0, 0, 0, 0, false; }
+    let bx, p3, ok3 = codec::read_zigzag32(payload, p2);
+    if !ok3 { return action_type, 0, 0, 0, true; }
+    let by, p4, ok4 = codec::read_zigzag32(payload, p3);
+    if !ok4 { return action_type, bx, 0, 0, true; }
+    let bz, _, ok5 = codec::read_zigzag32(payload, p4);
+    if !ok5 { return action_type, bx, by, 0, true; }
+    return action_type, bx, by, bz, true;
+}
+
+// Helper: check if `hay` contains `needle` as a substring.
+fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 { return true; }
+    if hay.len < needle.len { return false; }
+    let limit = hay.len - needle.len + 1;
+    for i in limit {
+        var matched = true;
+        for j in needle.len {
+            if hay[i + j] != needle[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return true; }
+    }
+    return false;
+}
+
+// Vanilla Bedrock step-SFX for block placement (mirrors Go handler_blocks.go placeSoundForBlockName).
+fn place_sound_for_block(name: const u8[:]) -> const u8[:] {
+    if str_has_sub(name, "_log") || str_has_sub(name, "_wood") || str_has_sub(name, "_planks")
+        || str_has_sub(name, "fence") || str_has_sub(name, "crafting_table") || str_has_sub(name, "chest")
+        || str_has_sub(name, "bookshelf") || str_has_sub(name, "barrel") {
+        return "step.wood";
+    }
+    if str_has_sub(name, "grass") || str_has_sub(name, "podzol") || str_has_sub(name, "mycelium") || str_has_sub(name, "moss") {
+        return "step.grass";
+    }
+    if str_has_sub(name, "dirt") || str_has_sub(name, "farmland") || str_has_sub(name, "mud") {
+        return "step.gravel";
+    }
+    if str_has_sub(name, "sand") || str_has_sub(name, "gravel") {
+        return "step.sand";
+    }
+    if str_has_sub(name, "snow") {
+        return "step.snow";
+    }
+    if str_has_sub(name, "_wool") {
+        return "step.cloth";
+    }
+    if str_has_sub(name, "glass") {
+        return "random.glass";
+    }
+    if str_has_sub(name, "ice") {
+        return "step.ice";
+    }
+    return "step.stone";
+}
