@@ -766,6 +766,120 @@ fn try_eat_bedrock_food(
     return true;
 }
 
+fn drop_bedrock_slot(
+    s:          Server&,
+    peer_idx:   i64,
+    pidx:       i64,
+    islot:      i64,
+    req_cnt:    i32,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+) {
+    if islot < 0 || req_cnt <= 0 { return; }
+    var st = get_bedrock_slot(s, peer_idx, pmgr, pidx, islot);
+    if item::is_empty(st) { return; }
+    let dcnt: u8 = if req_cnt >= st.count { st.count } else { req_cnt as u8 };
+    if dcnt == 0 { return; }
+    var drop_st = st;
+    drop_st.count = dcnt;
+    let p = pmgr.players[pidx];
+    let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, drop_st);
+    if pmgr.players[pidx].gamemode != 1 {
+        if dcnt >= st.count {
+            set_bedrock_slot(s, peer_idx, pmgr, pidx, islot, item::empty_stack());
+        } else {
+            st.count -= dcnt;
+            set_bedrock_slot(s, peer_idx, pmgr, pidx, islot, st);
+        }
+        sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
+    }
+}
+
+fn handle_bedrock_tx_actions(
+    s:          Server&,
+    peer_idx:   i64,
+    pidx:       i64,
+    tx:         bedrock_packets::InvTx,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+) {
+    var has_world_throw = false;
+    var world_drop_total: i32 = 0;
+    for act in tx.actions {
+        if act.source_type == bedrock_packets::INV_ACT_SRC_WORLD {
+            has_world_throw = true;
+            let diff = (act.new_count as i32) - act.old_count;
+            if diff > 0 { world_drop_total += diff; }
+        }
+    }
+    if !has_world_throw {
+        // Non-drop container transfers (offhand, armor, inventory, cursor via InventoryTransaction)
+        var changed = false;
+        for act in tx.actions {
+            if act.source_type != bedrock_packets::INV_ACT_SRC_CONTAINER || !act.has_window {
+                continue;
+            }
+            var target_slot: i64 = -1;
+            if act.window_id == 0 {
+                if act.slot >= 0 && act.slot < 36 { target_slot = act.slot; }
+            } else if act.window_id == 119 {
+                target_slot = player::SLOT_OFFHAND_LEGACY;
+            } else if act.window_id == 120 {
+                if act.slot >= 0 && act.slot < 4 { target_slot = 39 - act.slot; }
+            } else if act.window_id == 124 {
+                if act.slot == 0 { target_slot = 50; }
+            }
+            if target_slot < 0 { continue; }
+            var new_stack = item::empty_stack();
+            if act.new_count > 0 && act.new_net_id != 0 {
+                let jid = blockconv::bedrock_item_to_java(act.new_net_id);
+                if jid != 0 {
+                    let cnt8: u8 = if act.new_count > 255 { 255 } else { act.new_count as u8 };
+                    new_stack = item::ItemStack { item_id: jid, count: cnt8 };
+                }
+            }
+            set_bedrock_slot(s, peer_idx, pmgr, pidx, target_slot, new_stack);
+            if target_slot != 50 { changed = true; }
+        }
+        if changed {
+            sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
+        }
+        return;
+    }
+
+    var handled_from_container = false;
+    for act in tx.actions {
+        if act.source_type == bedrock_packets::INV_ACT_SRC_CONTAINER
+            && (!act.has_window || act.window_id == 0 || act.window_id == 119 || act.window_id == 124) {
+            let drop_cnt = (act.old_count as i32) - act.new_count;
+            if drop_cnt > 0 {
+                var drop_slot: i64 = act.slot;
+                if act.has_window && act.window_id == 119 {
+                    drop_slot = player::SLOT_OFFHAND_LEGACY;
+                } else if act.has_window && act.window_id == 124 {
+                    drop_slot = 50;
+                }
+                drop_bedrock_slot(s, peer_idx, pidx, drop_slot, drop_cnt, pmgr, drop_store);
+                handled_from_container = true;
+            }
+        }
+    }
+    if handled_from_container { return; }
+
+    for act in tx.actions {
+        if act.source_type == bedrock_packets::INV_ACT_SRC_WORLD {
+            let drop_cnt = (act.old_count as i32) - act.new_count;
+            if drop_cnt > 0 {
+                drop_bedrock_slot(s, peer_idx, pidx, act.slot, drop_cnt, pmgr, drop_store);
+                return;
+            }
+        }
+    }
+    if world_drop_total > 0 {
+        drop_bedrock_slot(s, peer_idx, pidx, pmgr.players[pidx].selected_slot, world_drop_total, pmgr, drop_store);
+    }
+}
+
 fn handle_inventory_transaction(
     s:          Server&,
     peer_idx:   i64,
@@ -779,6 +893,15 @@ fn handle_inventory_transaction(
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let tx, ok_tx = bedrock_packets::decode_inventory_transaction(body);
     if !ok_tx { return; }
+    if tx.tx_type == 0 || tx.tx_type == 1 {
+        handle_bedrock_tx_actions(s, peer_idx, pidx, tx, pmgr, drop_store);
+        return;
+    }
+    if tx.tx_type == 4 {
+        let hslot: i64 = if tx.hotbar_slot >= 0 && tx.hotbar_slot < 9 { tx.hotbar_slot } else { pmgr.players[pidx].selected_slot };
+        let _ = try_eat_bedrock_food(s, peer_idx, pidx, hslot, w, pmgr);
+        return;
+    }
     if tx.tx_type == 2 {
         if tx.action_type == 2 {
             // Break block (legacy InventoryTransaction path)

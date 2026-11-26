@@ -482,18 +482,20 @@ fn test_bedrock_udp_raknet_ping() {
     for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
     assert(pmgr.players[0].x == 22.5 && pmgr.players[0].z == -11.5);
 
-    // 5. InventoryTransaction (UseItem BreakBlock + PlaceBlock + UseItemOnEntity Attack)
+    // 5. Protocol 2193 InventoryTransaction (UseItem BreakBlock + UseItemOnEntity Attack + Normal drop & offhand transfer)
     world::set_block(w, 4, 4, 4, blocks::STONE);
     var brk_body: u8[>..] = [];
     codec::write_zigzag32(brk_body, 0); // legacy_request_id
+    brk_body.push(0);                   // has_legacy = false
     codec::write_u32(brk_body, 2);      // UseItem
     codec::write_u32(brk_body, 0);      // actions = 0
-    codec::write_u32(brk_body, 2);      // BreakBlock
+    codec::write_zigzag32(brk_body, 2); // BreakBlock (Varint32)
+    brk_body.push(0);                   // TriggerType (u8)
     codec::write_zigzag32(brk_body, 4);
-    codec::write_u32(brk_body, 4);
     codec::write_zigzag32(brk_body, 4);
-    codec::write_zigzag32(brk_body, 1);
-    codec::write_zigzag32(brk_body, 0);
+    codec::write_zigzag32(brk_body, 4);
+    brk_body.push(1);                   // BlockFace (u8)
+    codec::write_zigzag32(brk_body, 0); // HotBarSlot
     var brk_batch: u8[>..] = [];
     bedrock_packets::wrap_game_batch(brk_batch, bedrock_packets::PK_INVENTORY_TRANSACTION, brk_body);
     var brk_fs: u8[>..] = [];
@@ -503,16 +505,17 @@ fn test_bedrock_udp_raknet_ping() {
     assert(world::get_block(w, 4, 4, 4) == blocks::AIR);
     assert(bsrv.pending_blocks.len == 1);
 
-    // Attack mob via InventoryTransaction UseItemOnEntity
+    // Attack mob via Protocol 2193 InventoryTransaction UseItemOnEntity
     let zid = mob::spawn(mobs, mob::MobKind.Zombie, 5.0, 4.0, 5.0);
     pmgr.players[0].inventory[0] = item::ItemStack { item_id: item::ITEM_DIAMOND_SWORD, count: 1 };
     var atk_body: u8[>..] = [];
-    codec::write_zigzag32(atk_body, 0);
-    codec::write_u32(atk_body, 3); // UseItemOnEntity
-    codec::write_u32(atk_body, 0);
-    codec::write_i64(atk_body, zid);
-    codec::write_u32(atk_body, 1); // Attack
-    codec::write_zigzag32(atk_body, 0);
+    codec::write_zigzag32(atk_body, 0); // legacy_request_id
+    atk_body.push(0);                   // has_legacy = false
+    codec::write_u32(atk_body, 3);      // UseItemOnEntity
+    codec::write_u32(atk_body, 0);      // actions = 0
+    codec::write_i64(atk_body, zid);    // TargetEntityRuntimeID
+    codec::write_zigzag32(atk_body, 1); // Attack (Varint32)
+    codec::write_zigzag32(atk_body, 0); // HotBarSlot
     var atk_batch: u8[>..] = [];
     bedrock_packets::wrap_game_batch(atk_batch, bedrock_packets::PK_INVENTORY_TRANSACTION, atk_body);
     var atk_fs: u8[>..] = [];
@@ -520,6 +523,71 @@ fn test_bedrock_udp_raknet_ping() {
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, atk_fs) == atk_fs.len);
     for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
     assert(mobs.mobs[0].health < 20.0);
+
+    // NormalTransactionData: drop 2 cobblestone from hotbar slot 1 via InventoryActionSourceWorld + Container
+    pmgr.players[0].inventory[1] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 5 };
+    let drops_before_tx = drop_store.items.len;
+    var drp_body: u8[>..] = [];
+    codec::write_zigzag32(drp_body, 0); // legacy_request_id
+    drp_body.push(0);                   // has_legacy = false
+    codec::write_u32(drp_body, 0);      // NormalTransactionData
+    codec::write_u32(drp_body, 2);      // 2 actions: World throw + Container decrement
+    // Action 0: SourceWorld (2), no window, flags=0, slot=0, old=empty, new=2x cobble
+    codec::write_u32(drp_body, 2);
+    drp_body.push(0); // has_win = false
+    drp_body.push(1); // has_flags = true
+    codec::write_u32(drp_body, 0);
+    codec::write_u32(drp_body, 0);
+    bedrock_packets::write_item_instance(drp_body, 0, 0);
+    bedrock_packets::write_item_instance(drp_body, item::ITEM_COBBLESTONE, 2);
+    // Action 1: SourceContainer (0), window=0, no flags, slot=1, old=5x cobble, new=3x cobble
+    codec::write_u32(drp_body, 0);
+    drp_body.push(1); // has_win = true
+    drp_body.push(0); // WindowIDInventory = 0
+    drp_body.push(0); // has_flags = false
+    codec::write_u32(drp_body, 1);
+    bedrock_packets::write_item_instance(drp_body, item::ITEM_COBBLESTONE, 5);
+    bedrock_packets::write_item_instance(drp_body, item::ITEM_COBBLESTONE, 3);
+    var drp_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(drp_batch, bedrock_packets::PK_INVENTORY_TRANSACTION, drp_body);
+    var drp_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(drp_fs, 6, 6, 6, drp_batch);
+    assert(net::udp_sendto(cli, "127.0.0.1", 39132, drp_fs) == drp_fs.len);
+    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    assert(drop_store.items.len == drops_before_tx + 1);
+    assert(pmgr.players[0].inventory[1].count == 3);
+
+    // NormalTransactionData: move item from hotbar slot 1 to OffHand (window 119)
+    var off_body: u8[>..] = [];
+    codec::write_zigzag32(off_body, 0);
+    off_body.push(0);
+    codec::write_u32(off_body, 0); // NormalTransactionData
+    codec::write_u32(off_body, 2); // 2 container actions
+    // Clear slot 1
+    codec::write_u32(off_body, 0);
+    off_body.push(1);
+    off_body.push(0);
+    off_body.push(0);
+    codec::write_u32(off_body, 1);
+    bedrock_packets::write_item_instance(off_body, item::ITEM_COBBLESTONE, 3);
+    bedrock_packets::write_item_instance(off_body, 0, 0);
+    // Set offhand (window 119)
+    codec::write_u32(off_body, 0);
+    off_body.push(1);
+    off_body.push(119);
+    off_body.push(0);
+    codec::write_u32(off_body, 0);
+    bedrock_packets::write_item_instance(off_body, 0, 0);
+    bedrock_packets::write_item_instance(off_body, item::ITEM_COBBLESTONE, 3);
+    var off_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(off_batch, bedrock_packets::PK_INVENTORY_TRANSACTION, off_body);
+    var off_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(off_fs, 7, 7, 7, off_batch);
+    assert(net::udp_sendto(cli, "127.0.0.1", 39132, off_fs) == off_fs.len);
+    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+    assert(item::is_empty(pmgr.players[0].inventory[1]));
+    assert(pmgr.players[0].inventory[player::SLOT_OFFHAND_LEGACY].item_id == item::ITEM_COBBLESTONE);
+    assert(pmgr.players[0].inventory[player::SLOT_OFFHAND_LEGACY].count == 3);
 
     let echoed_ts, ok = binary::read_i64be(pong_data, 1);
     assert(ok && echoed_ts == 123456789);

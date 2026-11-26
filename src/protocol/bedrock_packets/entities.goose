@@ -178,46 +178,162 @@ fn encode_level_event(out: u8[>..]&, event_id: i32, x: f32, y: f32, z: f32, data
     wrap_game_batch(out, PK_LEVEL_EVENT, body);
 }
 
-struct InvTx {
-    tx_type:        i32 = 0, // 2=UseItem (block break/place), 3=UseItemOnEntity (attack/interact)
-    action_type:    i32 = 0, // UseItem: 0=ClickBlock/Place, 2=BreakBlock; UseItemOnEntity: 0=Interact, 1=Attack
-    bx:             i32 = 0,
-    by:             i32 = 0,
-    bz:             i32 = 0,
-    face:           i32 = 0,
-    hotbar_slot:    i32 = 0,
-    target_runtime: u64 = 0,
+const INV_ACT_SRC_CONTAINER: i32 = 0;
+const INV_ACT_SRC_WORLD:     i32 = 2;
+const INV_ACT_SRC_CREATIVE:  i32 = 3;
+
+struct InvAction {
+    source_type: i32  = 0,
+    has_window:  bool = false,
+    window_id:   i32  = 0,
+    slot:        i32  = 0,
+    old_net_id:  i32  = 0,
+    old_count:   u16  = 0,
+    new_net_id:  i32  = 0,
+    new_count:   u16  = 0,
 }
 
-// Decode Bedrock InventoryTransaction (0x1E) for UseItem (block break/place) and UseItemOnEntity (entity attack).
+struct InvTx {
+    legacy_id:      i32             = 0,
+    tx_type:        i32             = 0, // 0=Normal, 1=Mismatch, 2=UseItem, 3=UseItemOnEntity, 4=ReleaseItem
+    action_type:    i32             = 0, // UseItem: 0=ClickBlock/Place, 1=ClickAir, 2=BreakBlock; UseItemOnEntity: 0=Interact, 1=Attack
+    bx:             i32             = 0,
+    by:             i32             = 0,
+    bz:             i32             = 0,
+    face:           i32             = 0,
+    hotbar_slot:    i32             = 0,
+    target_runtime: u64             = 0,
+    actions:        InvAction[..16] = [],
+}
+
+// Read a Protocol 2193 ItemInstance (gophertunnel v1.62.0):
+// NetworkID(i16le), Count(u16le), Metadata(u32), HasNetID(bool), [StackNetID(zz32)], BlockRID(u32), UserData(ByteSlice).
+fn read_item_instance(payload: const u8[:], at: i64) -> i32, u16, i64, bool {
+    let nid, ok1 = binary::read_i16le(payload, at);
+    if !ok1 { return 0, 0, at, false; }
+    let cnt, ok2 = binary::read_u16le(payload, at + 2);
+    if !ok2 { return 0, 0, at, false; }
+    var off = at + 4;
+    let _, nm, okm = codec::read_i32(payload, off); // MetadataValue
+    if !okm { return 0, 0, off, false; }
+    off += nm;
+    if off >= payload.len { return 0, 0, off, false; }
+    let has_nid = payload[off];
+    off++;
+    if has_nid != 0 {
+        let _, nn, okn = codec::read_zigzag32(payload, off);
+        if !okn { return 0, 0, off, false; }
+        off += nn;
+    }
+    let _, nb, okb = codec::read_i32(payload, off); // BlockRuntimeID
+    if !okb { return 0, 0, off, false; }
+    off += nb;
+    let ulen, nu, oku = codec::read_i32(payload, off); // itemUserData ByteSlice len
+    if !oku || ulen < 0 || off + nu + ulen > payload.len {
+        return 0, 0, off, false;
+    }
+    off += nu + ulen;
+    return nid, cnt, off, true;
+}
+
+// Decode Protocol 2193 Bedrock InventoryTransaction (0x1E, gophertunnel v1.62.0) for
+// Normal/Mismatch (drops & container transfers), UseItem, UseItemOnEntity, and ReleaseItem.
 fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
     var tx = InvTx {};
     let legacy_id, n1, ok1 = codec::read_zigzag32(payload, 0);
-    if !ok1 || legacy_id != 0 { return tx, false; }
-    let tx_type, n2, ok2 = codec::read_i32(payload, n1);
+    if !ok1 { return tx, false; }
+    tx.legacy_id = legacy_id;
+    var off = n1;
+    if off >= payload.len { return tx, false; }
+    let has_legacy = payload[off];
+    off++;
+    if has_legacy != 0 {
+        let lcnt, nl, okl = codec::read_i32(payload, off);
+        if !okl || lcnt < 0 || lcnt > 64 { return tx, false; }
+        off += nl;
+        for _ in lcnt {
+            if off >= payload.len { return tx, false; }
+            off++; // ContainerID (u8)
+            let slen, ns, oks = codec::read_i32(payload, off);
+            if !oks || slen < 0 || off + ns + slen > payload.len { return tx, false; }
+            off += ns + slen;
+        }
+    }
+    let tx_type, n2, ok2 = codec::read_i32(payload, off);
     if !ok2 { return tx, false; }
-    let act_cnt, n3, ok3 = codec::read_i32(payload, n1 + n2);
-    if !ok3 || act_cnt != 0 { return tx, false; }
-    var off = n1 + n2 + n3;
+    off += n2;
     tx.tx_type = tx_type;
+    let act_cnt, n3, ok3 = codec::read_i32(payload, off);
+    if !ok3 || act_cnt < 0 || act_cnt > 64 { return tx, false; }
+    off += n3;
+    for _ in act_cnt {
+        let src_type, ns1, oks1 = codec::read_i32(payload, off);
+        if !oks1 { return tx, false; }
+        off += ns1;
+        if off >= payload.len { return tx, false; }
+        let has_win = payload[off] != 0;
+        off++;
+        var win_id: i32 = 0;
+        if has_win {
+            if off >= payload.len { return tx, false; }
+            win_id = payload[off] as! i8;
+            off++;
+        }
+        if off >= payload.len { return tx, false; }
+        let has_flags = payload[off] != 0;
+        off++;
+        if has_flags {
+            let _, nf, okf = codec::read_i32(payload, off);
+            if !okf { return tx, false; }
+            off += nf;
+        }
+        let islot, nsl, oksl = codec::read_i32(payload, off);
+        if !oksl { return tx, false; }
+        off += nsl;
+        let old_id, old_cnt, off_old, ok_old = read_item_instance(payload, off);
+        if !ok_old { return tx, false; }
+        off = off_old;
+        let new_id, new_cnt, off_new, ok_new = read_item_instance(payload, off);
+        if !ok_new { return tx, false; }
+        off = off_new;
+        if tx.actions.len < 16 {
+            tx.actions.push(InvAction {
+                source_type: src_type,
+                has_window:  has_win,
+                window_id:   win_id,
+                slot:        islot,
+                old_net_id:  old_id,
+                old_count:   old_cnt,
+                new_net_id:  new_id,
+                new_count:   new_cnt,
+            });
+        }
+    }
 
+    if tx_type == 0 || tx_type == 1 {
+        // NormalTransactionData / MismatchTransactionData: no extra trailing fields
+        return tx, true;
+    }
     if tx_type == 2 {
-        // UseItemTransactionData: action_type(u32), bx(zz32), by(u32), bz(zz32), face(zz32), hotbar_slot(zz32)
-        let action, m1, o1 = codec::read_i32(payload, off);
+        // Protocol 2193 UseItemTransactionData:
+        // ActionType(zz32), TriggerType(u8), BlockPos(3*zz32), BlockFace(u8), HotBarSlot(zz32), ...
+        let action, m1, o1 = codec::read_zigzag32(payload, off);
         if !o1 { return tx, false; }
         off += m1;
+        if off >= payload.len { return tx, false; }
+        off++; // TriggerType (u8)
         let bx, m2, o2 = codec::read_zigzag32(payload, off);
         if !o2 { return tx, false; }
         off += m2;
-        let by, m3, o3 = codec::read_i32(payload, off);
+        let by, m3, o3 = codec::read_zigzag32(payload, off);
         if !o3 { return tx, false; }
         off += m3;
         let bz, m4, o4 = codec::read_zigzag32(payload, off);
         if !o4 { return tx, false; }
         off += m4;
-        let face, m5, o5 = codec::read_zigzag32(payload, off);
-        if !o5 { return tx, false; }
-        off += m5;
+        if off >= payload.len { return tx, false; }
+        let face = payload[off] as i32;
+        off++;
         let hslot, _, o6 = codec::read_zigzag32(payload, off);
         if !o6 { return tx, false; }
         tx.action_type = action;
@@ -229,16 +345,28 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
         return tx, true;
     }
     if tx_type == 3 {
-        // UseItemOnEntityTransactionData: target_runtime_id(u64), action_type(u32), hotbar_slot(zz32)
+        // Protocol 2193 UseItemOnEntityTransactionData:
+        // TargetEntityRuntimeID(u64), ActionType(zz32), HotBarSlot(zz32), ...
         let target, m1, o1 = codec::read_i64(payload, off);
         if !o1 { return tx, false; }
         off += m1;
-        let action, m2, o2 = codec::read_i32(payload, off);
+        let action, m2, o2 = codec::read_zigzag32(payload, off);
         if !o2 { return tx, false; }
         off += m2;
         let hslot, _, o3 = codec::read_zigzag32(payload, off);
         if !o3 { return tx, false; }
         tx.target_runtime = target as! u64;
+        tx.action_type = action;
+        tx.hotbar_slot = hslot;
+        return tx, true;
+    }
+    if tx_type == 4 {
+        // Protocol 2193 ReleaseItemTransactionData: ActionType(zz32), HotBarSlot(zz32), ...
+        let action, m1, o1 = codec::read_zigzag32(payload, off);
+        if !o1 { return tx, false; }
+        off += m1;
+        let hslot, _, o2 = codec::read_zigzag32(payload, off);
+        if !o2 { return tx, false; }
         tx.action_type = action;
         tx.hotbar_slot = hslot;
         return tx, true;
