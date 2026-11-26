@@ -227,7 +227,20 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             if s.mobs[idx].attack_cooldown == 0 {
                 player::record_damage_cause(pmgr.players[target_idx], "mob", def.name);
                 let dealt = player::apply_damage(pmgr.players[target_idx], def.attack_dmg, false, false);
-                let _ = dealt;
+                if dealt > 0.0 {
+                    let kdx = tx - s.mobs[idx].x;
+                    let kdz = tz - s.mobs[idx].z;
+                    let klen = sqrt(kdx * kdx + kdz * kdz);
+                    let kx = if klen > 0.001 { (kdx / klen) * 0.4 } else { 0.0 };
+                    let kz = if klen > 0.001 { (kdz / klen) * 0.4 } else { 0.0 };
+                    let ky = if def.throw_damage > 0.0 { 0.65 } else { 0.36 };
+                    pmgr.players[target_idx].pending_hurt = true;
+                    pmgr.players[target_idx].pending_hurt_yaw = 0.0;
+                    pmgr.players[target_idx].pending_kb = true;
+                    pmgr.players[target_idx].pending_kb_x = kx;
+                    pmgr.players[target_idx].pending_kb_y = ky;
+                    pmgr.players[target_idx].pending_kb_z = kz;
+                }
                 push_sound(s, s.mobs[idx], def, sound::SoundKind.Attack, 1.0, 1.0);
                 if def.throw_damage > 0.0 {
                     pmgr.players[target_idx].push_vy += 0.65;
