@@ -617,6 +617,38 @@ fn handle_play_actions(
                     },
                     BroadcastChat => {
                         broadcast_system_chat(s, res.extra_text);
+                        if s.pending_chats.len < 16 {
+                            var relay = JavaChatRelay {};
+                            let n = if res.extra_text.len < 160 { res.extra_text.len } else { 160 };
+                            for i in n { relay.text.push(res.extra_text[i]); }
+                            s.pending_chats.push(relay);
+                        }
+                    },
+                    PrivateMessage => {
+                        let tidx = player::find_by_name(pmgr, res.target_name);
+                        if tidx >= 0 && pmgr.players[tidx].online {
+                            let tp = pmgr.players[tidx];
+                            match tp.edition {
+                                Java => {
+                                    var pm_pkt: u8[>..] = [];
+                                    java_packets::encode_system_chat(pm_pkt, res.extra_text, false);
+                                    for &tc in s.conns {
+                                        if tc.fd >= 0 && tc.entity_id == tp.entity_id {
+                                            send_conn(tc, pm_pkt);
+                                            break;
+                                        }
+                                    }
+                                },
+                                Bedrock => {
+                                    if s.pending_chats.len < 16 {
+                                        var relay = JavaChatRelay { target_entity_id: tp.entity_id };
+                                        let n = if res.extra_text.len < 160 { res.extra_text.len } else { 160 };
+                                        for i in n { relay.text.push(res.extra_text[i]); }
+                                        s.pending_chats.push(relay);
+                                    }
+                                },
+                            }
+                        }
                     },
                     XpChange => {
                         let xp_p = pmgr.players[c.player_idx];

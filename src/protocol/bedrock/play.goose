@@ -433,7 +433,7 @@ fn handle_single_game_packet(
     } else if pk_id == bedrock_packets::PK_SUB_CHUNK_REQUEST {
         handle_sub_chunk_request(s, peer_idx, body, w);
     } else if pk_id == bedrock_packets::PK_REQUEST_CHUNK_RADIUS {
-        handle_request_chunk_radius(s, peer_idx, body, w, pmgr);
+        handle_request_chunk_radius(s, peer_idx, body, w, pmgr, perms);
     } else if pk_id == bedrock_packets::PK_SET_LOCAL_PLAYER_INIT {
         logging::info("bedrock", "Bedrock client finished spawn initialization");
     } else if pk_id == bedrock_packets::PK_PLAYER_AUTH_INPUT {
@@ -534,6 +534,32 @@ fn handle_single_game_packet(
                             let n = if res.extra_text.len < 160 { res.extra_text.len } else { 160 };
                             for i in n { relay.text.push(res.extra_text[i]); }
                             s.pending_chats.push(relay);
+                        }
+                    },
+                    PrivateMessage => {
+                        let tidx = player::find_by_name(pmgr, res.target_name);
+                        if tidx >= 0 && pmgr.players[tidx].online {
+                            let tp = pmgr.players[tidx];
+                            match tp.edition {
+                                Bedrock => {
+                                    var pm_pkt: u8[>..] = [];
+                                    bedrock_packets::encode_text(pm_pkt, 0, "", res.extra_text);
+                                    for i in s.peers.len {
+                                        if s.peers[i].active && s.peers[i].player_idx == tidx {
+                                            send_reliable(s, i, pm_pkt);
+                                            break;
+                                        }
+                                    }
+                                },
+                                Java => {
+                                    if s.pending_chats.len < 16 {
+                                        var relay = BedrockChatRelay { target_entity_id: tp.entity_id };
+                                        let n = if res.extra_text.len < 160 { res.extra_text.len } else { 160 };
+                                        for i in n { relay.text.push(res.extra_text[i]); }
+                                        s.pending_chats.push(relay);
+                                    }
+                                },
+                            }
                         }
                     },
                     KickPlayer => {

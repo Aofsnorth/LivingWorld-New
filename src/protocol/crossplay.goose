@@ -408,13 +408,33 @@ fn flush_cross_edition_events(
     for jc in jsrv.pending_chats {
         var bpkt: u8[>..] = [];
         bedrock_packets::encode_text(bpkt, 0, "", jc.text);
-        bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+        if jc.target_entity_id > 0 {
+            for i in bsrv.peers.len {
+                if bsrv.peers[i].active && bsrv.peers[i].spawned && bsrv.peers[i].entity_id == jc.target_entity_id {
+                    bedrock_proto::send_reliable(bsrv, i, bpkt);
+                    break;
+                }
+            }
+        } else {
+            bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+        }
         relayed++;
     }
     jsrv.pending_chats.clear();
 
     for bc in bsrv.pending_chats {
-        java_proto::broadcast_system_chat(jsrv, bc.text);
+        if bc.target_entity_id > 0 {
+            var jp: u8[>..] = [];
+            java_packets::encode_system_chat(jp, bc.text, false);
+            for &c in jsrv.conns {
+                if c.fd >= 0 && c.entity_id == bc.target_entity_id {
+                    java_proto::send_conn(c, jp);
+                    break;
+                }
+            }
+        } else {
+            java_proto::broadcast_system_chat(jsrv, bc.text);
+        }
         relayed++;
     }
     bsrv.pending_chats.clear();
@@ -643,6 +663,7 @@ fn sync_player_gamemode(
     bsrv:     bedrock_proto::Server&,
     pmgr:     player::Manager&,
     username: const u8[:],
+    is_op:    bool,
 ) {
     let pidx = player::find_by_name(pmgr, username);
     if pidx < 0 { return; }
@@ -663,9 +684,12 @@ fn sync_player_gamemode(
         Bedrock => {
             var gt: u8[>..] = [];
             bedrock_packets::encode_set_player_game_type(gt, p.gamemode);
+            var ab: u8[>..] = [];
+            bedrock_packets::encode_update_abilities(ab, p.entity_id, p.gamemode, is_op);
             for i in bsrv.peers.len {
                 if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
                     bedrock_proto::send_reliable(bsrv, i, gt);
+                    bedrock_proto::send_reliable(bsrv, i, ab);
                     break;
                 }
             }

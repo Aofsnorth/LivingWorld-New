@@ -107,7 +107,8 @@ struct BedrockBlockRelay {
 }
 
 struct BedrockChatRelay {
-    text: u8[..160] = "",
+    target_entity_id: i32       = 0,
+    text:             u8[..160] = "",
 }
 
 struct Server {

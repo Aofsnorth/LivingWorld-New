@@ -7,6 +7,7 @@ import core.version;
 import core.access;
 import core.logging;
 import core.auth;
+import gameplay.permission;
 import plugin.plugin;
 import world.world;
 import world.chunk;
@@ -172,7 +173,7 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
     send_reliable(s, peer_idx, sc_pkt);
 }
 
-fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {
+fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&, perms: permission::Engine&) {
     let req_r, _, ok_r = codec::read_zigzag32(body, 0);
     let radius = if ok_r && req_r >= 2 && req_r <= s.view_dist { req_r } else if s.view_dist < 4 { s.view_dist } else { 4 };
     s.peers[peer_idx].view_dist = radius;
@@ -187,7 +188,8 @@ fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: 
         let scz = world::floor_div16(floor(p.z) as i32);
         let send_r = if radius > 10 { 10 } else { radius };
         var pub: u8[>..] = [];
-        bedrock_packets::encode_network_chunk_publisher_update(pub, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32, ((send_r + 2) * 16) as u32);
+        let pub_r = ((send_r + 4) * 16) as u32;
+        bedrock_packets::encode_network_chunk_publisher_update(pub, scx * 16 + 8, floor(p.y) as i32, scz * 16 + 8, if pub_r < 96 { 96 } else { pub_r });
         send_reliable(s, peer_idx, pub);
 
         // Queue chunks in concentric rings (center-outward) up to viewDistance (max 10)
@@ -211,15 +213,12 @@ fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: 
             }
             ring++;
         }
-        pump_peer_chunks(s, peer_idx, w, 8);
         if !s.peers[peer_idx].initial_radius_sent {
             s.peers[peer_idx].initial_radius_sent = true;
-            var ps: u8[>..] = [];
-            bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
-            send_reliable(s, peer_idx, ps);
-            var init_pkt: u8[>..] = [];
-            bedrock_packets::encode_set_local_player_init(init_pkt, p.entity_id as! u64);
-            send_reliable(s, peer_idx, init_pkt);
+            let is_op = permission::is_op(perms, p.username);
+            send_spawn_bootstrap(s, peer_idx, w, pmgr, is_op);
+        } else {
+            pump_peer_chunks(s, peer_idx, w, 8);
         }
     }
 }

@@ -13,6 +13,9 @@ import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
 
+// Phase 1 of Bedrock 26.52 (Protocol 2193) startGame sequence (matches gophertunnel v1.62.0):
+// sends JigsawStructureData -> VoxelShapes -> StartGame -> ItemRegistry, then waits for
+// the client's RequestChunkRadius before sending ChunkRadiusUpdated + PlayerSpawn + chunks.
 fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&) {
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
@@ -23,7 +26,6 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     s.peers[peer_idx].last_cz = scz;
     let eye_y: f32 = (p.y + 1.62) as f32;
 
-    // Exact gophertunnel v1.62.0 (Bedrock 26.52 / Protocol 2193) startGame sequence
     var jig: u8[>..] = [];
     bedrock_packets::encode_jigsaw_structure_data(jig);
     send_reliable(s, peer_idx, jig);
@@ -40,38 +42,38 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     bedrock_packets::encode_item_registry(ireg);
     send_reliable(s, peer_idx, ireg);
 
+    logging::info("bedrock", "Sent JigsawStructureData + VoxelShapes + StartGame + ItemRegistry");
+}
+
+// Phase 2 of Bedrock 26.52 spawn sequence: called right after ChunkRadiusUpdated on the
+// client's first RequestChunkRadius (matches gophertunnel v1.62.0 + LivingWorld Go order).
+fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&, is_op: bool) {
+    let pidx = s.peers[peer_idx].player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let p = pmgr.players[pidx];
+    let eye_y: f32 = (p.y + 1.62) as f32;
+
+    var ps: u8[>..] = [];
+    bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
+    send_reliable(s, peer_idx, ps);
+
     var cc: u8[>..] = [];
     bedrock_packets::encode_creative_content_empty(cc);
     send_reliable(s, peer_idx, cc);
 
     var ce: u8[>..] = [];
-    bedrock_packets::encode_set_commands_enabled(ce, true);
+    bedrock_packets::encode_set_commands_enabled(ce, is_op);
     send_reliable(s, peer_idx, ce);
 
-    var st: u8[>..] = [];
-    bedrock_packets::encode_set_time(st, w.daytime as i32);
-    send_reliable(s, peer_idx, st);
+    var cmds: u8[>..] = [];
+    bedrock_packets::encode_available_commands(cmds);
+    send_reliable(s, peer_idx, cmds);
 
-    var pub: u8[>..] = [];
-    let pub_r = ((s.peers[peer_idx].view_dist + 4) * 16) as u32;
-    bedrock_packets::encode_network_chunk_publisher_update(pub, scx * 16 + 8, floor(p.y) as i32, scz * 16 + 8, if pub_r < 96 { 96 } else { pub_r });
-    send_reliable(s, peer_idx, pub);
+    // Mark spawned before pumping initial queued chunks so pump_peer_chunks delivers them immediately.
+    s.peers[peer_idx].spawned = true;
+    pump_peer_chunks(s, peer_idx, w, 9);
 
-    // Send 3x3 spawn chunks in SubChunk-request mode (client pulls SubChunk v9 on demand)
-    var dz: i32 = -1;
-    while dz <= 1 {
-        var dx: i32 = -1;
-        while dx <= 1 {
-            let cidx = world::ensure_chunk(w, scx + dx, scz + dz);
-            var lc: u8[>..] = [];
-            bedrock_packets::encode_level_chunk_subchunk_mode(lc, w.chunks[cidx]);
-            send_reliable(s, peer_idx, lc);
-            dx++;
-        }
-        dz++;
-    }
-
-    // Teleport + gamemode + abilities + attributes + actor data (air=300) + 4 inventory windows
+    // Teleport + gamemode + abilities + attributes + actor data (air=300) + 4 inventory windows + time
     var tp: u8[>..] = [];
     bedrock_packets::encode_move_player_teleport(tp, p.entity_id as! u64, p.x as f32, eye_y, p.z as f32, p.pitch, p.yaw);
     send_reliable(s, peer_idx, tp);
@@ -81,12 +83,8 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     send_reliable(s, peer_idx, gm);
 
     var ab: u8[>..] = [];
-    bedrock_packets::encode_update_abilities(ab, p.entity_id, p.gamemode, true);
+    bedrock_packets::encode_update_abilities(ab, p.entity_id, p.gamemode, is_op);
     send_reliable(s, peer_idx, ab);
-
-    var cmds: u8[>..] = [];
-    bedrock_packets::encode_available_commands(cmds);
-    send_reliable(s, peer_idx, cmds);
 
     var attrs: u8[>..] = [];
     bedrock_packets::encode_update_attributes(
@@ -117,16 +115,9 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     bedrock_packets::encode_inventory_content_empty(inv_ui, 124, 54);
     send_reliable(s, peer_idx, inv_ui);
 
-    var ps: u8[>..] = [];
-    bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
-    send_reliable(s, peer_idx, ps);
-
-    var init_pkt: u8[>..] = [];
-    bedrock_packets::encode_set_local_player_init(init_pkt, p.entity_id as! u64);
-    send_reliable(s, peer_idx, init_pkt);
-
-    s.peers[peer_idx].spawned = true;
-    logging::info("bedrock", "Sent StartGame + ItemRegistry + SubChunk LevelChunks + PlayerSpawn");
+    var st: u8[>..] = [];
+    bedrock_packets::encode_set_time(st, w.daytime as i32);
+    send_reliable(s, peer_idx, st);
 
     // Introduce all already-online remote players (Java & Bedrock) to this newly spawned Bedrock peer
     for oi in pmgr.players.len {
@@ -165,6 +156,12 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
             pmgr.players[oi].bedrock_spawned = true;
         }
     }
+
+    var init_pkt: u8[>..] = [];
+    bedrock_packets::encode_set_local_player_init(init_pkt, p.entity_id as! u64);
+    send_reliable(s, peer_idx, init_pkt);
+
+    logging::info("bedrock", "Sent PlayerSpawn + CreativeContent + LevelChunks + SetLocalPlayerAsInitialised");
 }
 
 fn enqueue_peer_chunk(s: Server&, peer_idx: i64, cx: i32, cz: i32) {

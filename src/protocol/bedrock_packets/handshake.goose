@@ -164,21 +164,21 @@ fn encode_start_game(
     codec::write_zigzag32(body, x as i32);
     codec::write_zigzag32(body, y as i32);
     codec::write_zigzag32(body, z as i32);
-    body.push(0);                                 // AchievementsDisabled = false
+    body.push(1);                                 // AchievementsDisabled = true (matches gophertunnel)
     codec::write_zigzag32(body, 0);               // EditorWorldType = 0
     body.push(0);                                 // CreatedInEditor = false
     body.push(0);                                 // ExportedFromEditor = false
     codec::write_zigzag32(body, -1);              // DayCycleLockTime = -1 (unlocked daylight cycle)
     codec::write_u32(body, 0);                    // EducationEditionOffer = 0
-    body.push(0);                                 // EducationFeaturesEnabled = false
+    body.push(1);                                 // EducationFeaturesEnabled = true (matches gophertunnel)
     codec::write_string(body, "");                // EducationProductID
     binary::write_f32le(body, 0.0);               // RainLevel
     binary::write_f32le(body, 0.0);               // LightningLevel
     body.push(0);                                 // ConfirmedPlatformLockedContent
     body.push(1);                                 // MultiPlayerGame = true
     body.push(1);                                 // LANBroadcastEnabled = true
-    codec::write_zigzag32(body, 3);               // XBLBroadcastMode = Public
-    codec::write_zigzag32(body, 3);               // PlatformBroadcastMode = Public
+    codec::write_zigzag32(body, 0);               // XBLBroadcastMode = None (matches LivingWorld Go)
+    codec::write_zigzag32(body, 0);               // PlatformBroadcastMode = None (matches LivingWorld Go)
     body.push(1);                                 // CommandsEnabled = true
     body.push(0);                                 // TexturePackRequired = false
     codec::write_u32(body, 0);                    // GameRules count = 0
@@ -214,7 +214,7 @@ fn encode_start_game(
     codec::write_string(body, "");                // TemplateContentIdentity
     body.push(0);                                 // Trial = false
     // PlayerMovementSettings: RewindHistorySize (Varint32) + ServerAuthoritativeBlockBreaking (bool)
-    codec::write_zigzag32(body, 20);
+    codec::write_zigzag32(body, 0);
     body.push(1);
     binary::write_i64le(body, 1000);              // Time (int64 LE)
     codec::write_zigzag32(body, 0);               // EnchantmentSeed

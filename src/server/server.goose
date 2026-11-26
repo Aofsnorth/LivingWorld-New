@@ -167,6 +167,7 @@ fn apply_console_command_result(
     w:        world::World&,
     players:  player::Manager&,
     mobs:     mob::Store&,
+    perms:    permission::Engine&,
     java_srv: java_proto::Server&,
 ) {
     if res.ok {
@@ -181,7 +182,7 @@ fn apply_console_command_result(
                 let _ = crossplay::kick_player(java_srv, rt.bedrock_srv, players, res.target_name, res.extra_text);
             },
             SetGamemode => {
-                crossplay::sync_player_gamemode(java_srv, rt.bedrock_srv, players, res.target_name);
+                crossplay::sync_player_gamemode(java_srv, rt.bedrock_srv, players, res.target_name, permission::is_op(perms, res.target_name));
             },
             Teleport => {
                 crossplay::sync_player_teleport(java_srv, rt.bedrock_srv, players, res.target_name);
@@ -360,7 +361,7 @@ fn tick_once(
                 },
                 RunCommand => {
                     let pres = command::dispatch("plugin", true, a.text, w, players, perms);
-                    apply_console_command_result(pres, rt, w, players, mobs, java_srv);
+                    apply_console_command_result(pres, rt, w, players, mobs, perms, java_srv);
                 },
             }
         }
@@ -397,7 +398,7 @@ fn tick_once(
             if res.output.len > 0 {
                 logging::info("console", res.output);
             }
-            apply_console_command_result(res, rt, w, players, mobs, java_srv);
+            apply_console_command_result(res, rt, w, players, mobs, perms, java_srv);
         }
     }
 
@@ -496,7 +497,7 @@ fn run_loop(
         if tui_st.active {
             var tui_res = command::CommandResult {};
             if tui::poll_input(tui_st, w, players, perms, tui_res) {
-                apply_console_command_result(tui_res, rt, w, players, mobs, java_srv);
+                apply_console_command_result(tui_res, rt, w, players, mobs, perms, java_srv);
             }
         }
         tick_once(rt, w, players, mobs, drop_store, containers, perms, java_srv);

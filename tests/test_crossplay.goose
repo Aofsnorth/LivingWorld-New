@@ -444,7 +444,7 @@ fn test_bedrock_udp_raknet_ping() {
     assert(player::online_count(pmgr) == 1);
     assert(player::find_by_name(pmgr, "AlexBedrock") == 0);
 
-    // 3. ResourcePackClientResponse(status=4 COMPLETED) -> triggers StartGame + LevelChunk + PlayStatus(SPAWN)
+    // 3. ResourcePackClientResponse(status=4 COMPLETED) -> sends StartGame + ItemRegistry
     var rp_body: u8[>..] = [];
     rp_body.push(4);
     var rp_batch: u8[>..] = [];
@@ -452,6 +452,16 @@ fn test_bedrock_udp_raknet_ping() {
     var rp_fs: u8[>..] = [];
     bedrock_packets::encode_frameset_reliable_ordered(rp_fs, 2, 2, 2, rp_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, rp_fs) == rp_fs.len);
+    for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
+
+    // 3b. RequestChunkRadius -> sends ChunkRadiusUpdated + PlayStatus(SPAWN) + LevelChunks + SetLocalPlayerAsInitialised
+    var rcr_body: u8[>..] = [];
+    codec::write_zigzag32(rcr_body, 6);
+    var rcr_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(rcr_batch, bedrock_packets::PK_REQUEST_CHUNK_RADIUS, rcr_body);
+    var rcr_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(rcr_fs, 3, 3, 3, rcr_batch);
+    assert(net::udp_sendto(cli, "127.0.0.1", 39132, rcr_fs) == rcr_fs.len);
     for _ in 20 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs); }
 
     // 4. PlayerAuthInput -> updates Bedrock player coordinates
