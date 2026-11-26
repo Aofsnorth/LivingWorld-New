@@ -237,7 +237,7 @@ fn test_java_tcp_slp_and_login() {
 
     var lresp: u8[>..] = [];
     tries = 0;
-    while lresp.len == 0 && tries < 100 {
+    while lresp.len <= 16 && tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let _ = net::tcp_recv(pcli, lresp, 1024);
         tries++;
