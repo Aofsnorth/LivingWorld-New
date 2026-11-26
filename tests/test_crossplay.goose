@@ -799,4 +799,53 @@ fn test_bedrock_udp_raknet_ping() {
     bpmgr.players[bpidx].inventory[player::SLOT_OFFHAND_LEGACY] = item::ItemStack { item_id: shield_id, count: 1 };
     let off_st = player::offhand_item(bpmgr.players[bpidx]);
     assert(off_st.item_id == shield_id && off_st.count == 1);
+
+    // 19. PlayerAuthInput with embedded ItemStackRequest + BlockActions in the same packet
+    var pai: u8[>..] = [];
+    binary::write_f32le(pai, 0.0); // pitch
+    binary::write_f32le(pai, 0.0); // yaw
+    binary::write_f32le(pai, 1.5); // x
+    binary::write_f32le(pai, 65.62); // y (eye)
+    binary::write_f32le(pai, 2.5); // z
+    binary::write_f32le(pai, 0.0); // moveX
+    binary::write_f32le(pai, 0.0); // moveZ
+    binary::write_f32le(pai, 0.0); // headYaw
+    codec::write_u32(pai, 2);      // 2 input flags
+    codec::write_zigzag32(pai, 35); // InputFlagPerformBlockActions
+    codec::write_zigzag32(pai, 36); // InputFlagPerformItemStackRequest
+    codec::write_u32(pai, 1);      // InputMode
+    codec::write_u32(pai, 0);      // PlayMode
+    codec::write_zigzag32(pai, 1); // InteractionModel
+    binary::write_f32le(pai, 0.0); // InteractPitch
+    binary::write_f32le(pai, 0.0); // InteractYaw
+    codec::write_i64(pai, 500);    // Tick
+    binary::write_f32le(pai, 0.0); // DeltaX
+    binary::write_f32le(pai, 0.0); // DeltaY
+    binary::write_f32le(pai, 0.0); // DeltaZ
+    pai.push(0); // Optional[ItemInteractionData] = absent
+    pai.push(1); // Optional[ItemStackRequest] = present
+    codec::write_zigzag32(pai, 99); // request_id = 99
+    codec::write_u32(pai, 1);       // 1 action (Drop)
+    codec::write_u32(pai, 3);       // variant = 3 (Drop)
+    pai.push(3);                    // legacy_id
+    pai.push(2);                    // count = 2
+    pai.push(bedrock_packets::CONTAINER_HOTBAR);
+    pai.push(0);
+    pai.push(0);
+    binary::write_i32le(pai, 1);
+    pai.push(0); // randomly = false
+    codec::write_u32(pai, 0); // 0 filter strings
+    binary::write_i32le(pai, 0); // filter cause
+    pai.push(1); // Optional[BlockActions] = present
+    codec::write_u32(pai, 1); // 1 block action
+    codec::write_zigzag32(pai, bedrock_packets::PLAYER_ACTION_MISSED_SWING);
+    codec::write_zigzag32(pai, 10);
+    codec::write_zigzag32(pai, 64);
+    codec::write_zigzag32(pai, -5);
+    codec::write_zigzag32(pai, 1);
+    let ai_emb, ok_emb = bedrock_packets::decode_player_auth_input(pai);
+    assert(ok_emb && ai_emb.tick == 500 && ai_emb.stack_req_off >= 0 && ai_emb.block_actions.len == 1);
+    assert(ai_emb.block_actions[0].action == bedrock_packets::PLAYER_ACTION_MISSED_SWING && ai_emb.block_actions[0].x == 10);
+    let emb_req, _, ok_er = bedrock_packets::decode_single_item_stack_request(pai, ai_emb.stack_req_off);
+    assert(ok_er && emb_req.request_id == 99 && emb_req.actions.len == 1 && emb_req.actions[0].kind == bedrock_packets::STACK_ACT_DROP && emb_req.actions[0].count == 2);
 }

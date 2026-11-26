@@ -255,14 +255,20 @@ struct BlockAction {
 }
 
 struct AuthInput {
-    pitch:         f32               = 0.0,
-    yaw:           f32               = 0.0,
-    x:             f32               = 0.0,
-    y:             f32               = 0.0,
-    z:             f32               = 0.0,
-    flags:         u64               = 0,
-    tick:          u64               = 0,
-    block_actions: BlockAction[..16] = [],
+    pitch:            f32               = 0.0,
+    yaw:              f32               = 0.0,
+    x:                f32               = 0.0,
+    y:                f32               = 0.0,
+    z:                f32               = 0.0,
+    flags:            u64               = 0,
+    tick:             u64               = 0,
+    has_item_tx:      bool              = false,
+    item_action_type: i32               = 0,
+    item_bx:          i32               = 0,
+    item_by:          i32               = 0,
+    item_bz:          i32               = 0,
+    stack_req_off:    i64               = -1,
+    block_actions:    BlockAction[..16] = [],
 }
 
 // Decode Protocol 2193 PlayerAuthInput (0x90):
@@ -316,44 +322,108 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                                 a.tick = tk as! u64;
                                 off += ntk + 12; // skip Tick + Delta(vec3f)
                                 // Optional[ItemInteractionData], Optional[ItemStackRequest], Optional[BlockActions]
-                                if off + 3 <= payload.len {
+                                if off + 1 <= payload.len {
                                     let has_item_tx = payload[off] != 0;
                                     off++;
-                                    if !has_item_tx {
+                                    var can_continue = true;
+                                    if has_item_tx {
+                                        // Parse PlayerInventoryAction prefix: LegacyRequestID(zz32), Optional[LegacySetItemSlots], Actions([]), ActionType(zz32), TriggerType(u8), BlockPos(3*zz32)
+                                        let _, nlr, oklr = codec::read_zigzag32(payload, off);
+                                        if oklr && off + nlr + 1 <= payload.len {
+                                            off += nlr;
+                                            let has_ls = payload[off] != 0;
+                                            off++;
+                                            var ls_ok = true;
+                                            if has_ls {
+                                                let lcnt, nlc, oklc = codec::read_i32(payload, off);
+                                                if oklc && lcnt >= 0 && lcnt <= 16 {
+                                                    off += nlc;
+                                                    for _ in lcnt {
+                                                        if off + 1 > payload.len { ls_ok = false; break; }
+                                                        off++; // ContainerID
+                                                        let slen, nsl, oksl = codec::read_i32(payload, off);
+                                                        if !oksl || slen < 0 || off + nsl + slen > payload.len { ls_ok = false; break; }
+                                                        off += nsl + slen;
+                                                    }
+                                                } else {
+                                                    ls_ok = false;
+                                                }
+                                            }
+                                            if ls_ok {
+                                                let acnt, nac, okac = codec::read_i32(payload, off);
+                                                if okac && acnt == 0 {
+                                                    off += nac;
+                                                    let iat, niat, okiat = codec::read_zigzag32(payload, off);
+                                                    if okiat && off + niat + 1 <= payload.len {
+                                                        off += niat + 1; // ActionType + TriggerType(u8)
+                                                        let ibx, nibx, okibx = codec::read_zigzag32(payload, off);
+                                                        if okibx {
+                                                            off += nibx;
+                                                            let iby, niby, okiby = codec::read_zigzag32(payload, off);
+                                                            if okiby {
+                                                                off += niby;
+                                                                let ibz, nibz, okibz = codec::read_zigzag32(payload, off);
+                                                                if okibz {
+                                                                    off += nibz;
+                                                                    a.has_item_tx = true;
+                                                                    a.item_action_type = iat;
+                                                                    a.item_bx = ibx;
+                                                                    a.item_by = iby;
+                                                                    a.item_bz = ibz;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        // Full UseItemTransactionData contains variable-length ItemInstance; stop further optional parsing.
+                                        can_continue = false;
+                                    }
+                                    if can_continue && off + 1 <= payload.len {
                                         let has_stack_req = payload[off] != 0;
                                         off++;
-                                        if !has_stack_req {
-                                            let has_blk_acts = payload[off] != 0;
-                                            off++;
-                                            if has_blk_acts {
-                                                let bacnt, nba, okba = codec::read_i32(payload, off);
-                                                if okba && bacnt > 0 && bacnt <= 64 {
-                                                    off += nba;
-                                                    for _ in bacnt {
-                                                        let act, na, oka = codec::read_zigzag32(payload, off);
-                                                        if !oka { break; }
-                                                        off += na;
-                                                        let bx, nx, okx = codec::read_zigzag32(payload, off);
-                                                        if !okx { break; }
-                                                        off += nx;
-                                                        let by, ny, oky = codec::read_zigzag32(payload, off);
-                                                        if !oky { break; }
-                                                        off += ny;
-                                                        let bz, nz, okz = codec::read_zigzag32(payload, off);
-                                                        if !okz { break; }
-                                                        off += nz;
-                                                        let face, nfc, okfc = codec::read_zigzag32(payload, off);
-                                                        if !okfc { break; }
-                                                        off += nfc;
-                                                        if a.block_actions.len < 16 {
-                                                            a.block_actions.push(BlockAction {
-                                                                action: act,
-                                                                x:      bx,
-                                                                y:      by,
-                                                                z:      bz,
-                                                                face:   face,
-                                                            });
-                                                        }
+                                        if has_stack_req {
+                                            a.stack_req_off = off;
+                                            let _, next_off, ok_sr = decode_single_item_stack_request(payload, off);
+                                            if ok_sr {
+                                                off = next_off;
+                                            } else {
+                                                can_continue = false;
+                                            }
+                                        }
+                                    }
+                                    if can_continue && off + 1 <= payload.len {
+                                        let has_blk_acts = payload[off] != 0;
+                                        off++;
+                                        if has_blk_acts {
+                                            let bacnt, nba, okba = codec::read_i32(payload, off);
+                                            if okba && bacnt > 0 && bacnt <= 64 {
+                                                off += nba;
+                                                for _ in bacnt {
+                                                    let act, na, oka = codec::read_zigzag32(payload, off);
+                                                    if !oka { break; }
+                                                    off += na;
+                                                    let bx, nx, okx = codec::read_zigzag32(payload, off);
+                                                    if !okx { break; }
+                                                    off += nx;
+                                                    let by, ny, oky = codec::read_zigzag32(payload, off);
+                                                    if !oky { break; }
+                                                    off += ny;
+                                                    let bz, nz, okz = codec::read_zigzag32(payload, off);
+                                                    if !okz { break; }
+                                                    off += nz;
+                                                    let face, nfc, okfc = codec::read_zigzag32(payload, off);
+                                                    if !okfc { break; }
+                                                    off += nfc;
+                                                    if a.block_actions.len < 16 {
+                                                        a.block_actions.push(BlockAction {
+                                                            action: act,
+                                                            x:      bx,
+                                                            y:      by,
+                                                            z:      bz,
+                                                            face:   face,
+                                                        });
                                                     }
                                                 }
                                             }
@@ -1275,116 +1345,125 @@ fn read_stack_slot_ref(payload: const u8[:], pos: i64) -> StackSlotRef, i64, boo
 // Decode Protocol 2193 ItemStackRequest (0x93, gophertunnel v1.62.0):
 //   Requests(Slice[ItemStackRequest]), each: RequestID(Varint32), Actions(Slice[variant+legacyID+body]),
 //   FilterStrings(Slice[string]), FilterCause(i32le).
+fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackRequest, i64, bool {
+    var req = StackRequest {};
+    var p = at;
+    let rid, n1, ok1 = codec::read_zigzag32(payload, p);
+    if !ok1 { return req, p, false; }
+    req.request_id = rid;
+    p += n1;
+    let act_cnt, n2, ok2 = codec::read_i32(payload, p);
+    if !ok2 || act_cnt < 0 || act_cnt > 16 { return req, p, false; }
+    p += n2;
+    var parsed_all = true;
+    for _ in act_cnt {
+        let variant, na, oka = codec::read_i32(payload, p);
+        if !oka || p + na >= payload.len {
+            parsed_all = false;
+            break;
+        }
+        p += na + 1; // skip variant + legacyID byte
+        var aid: u8 = variant as u8;
+        if variant >= 7 { aid = (variant + 2) as u8; }
+        if aid == STACK_ACT_TAKE || aid == STACK_ACT_PLACE {
+            if p >= payload.len {
+                parsed_all = false;
+                break;
+            }
+            let cnt = payload[p];
+            p++;
+            let src, ps, oks = read_stack_slot_ref(payload, p);
+            if !oks {
+                parsed_all = false;
+                break;
+            }
+            let dst, pd, okd = read_stack_slot_ref(payload, ps);
+            if !okd {
+                parsed_all = false;
+                break;
+            }
+            p = pd;
+            if req.actions.len < 8 {
+                req.actions.push(StackAction { kind: aid, count: cnt, src: src, dst: dst });
+            }
+        } else if aid == STACK_ACT_SWAP {
+            let src, ps, oks = read_stack_slot_ref(payload, p);
+            if !oks {
+                parsed_all = false;
+                break;
+            }
+            let dst, pd, okd = read_stack_slot_ref(payload, ps);
+            if !okd {
+                parsed_all = false;
+                break;
+            }
+            p = pd;
+            if req.actions.len < 8 {
+                req.actions.push(StackAction { kind: aid, count: 0, src: src, dst: dst });
+            }
+        } else if aid == STACK_ACT_DROP {
+            if p >= payload.len {
+                parsed_all = false;
+                break;
+            }
+            let cnt = payload[p];
+            p++;
+            let src, ps, oks = read_stack_slot_ref(payload, p);
+            if !oks || ps >= payload.len {
+                parsed_all = false;
+                break;
+            }
+            p = ps + 1; // Randomly bool
+            if req.actions.len < 8 {
+                req.actions.push(StackAction { kind: aid, count: cnt, src: src });
+            }
+        } else if aid == STACK_ACT_DESTROY || aid == STACK_ACT_CONSUME {
+            if p >= payload.len {
+                parsed_all = false;
+                break;
+            }
+            let cnt = payload[p];
+            p++;
+            let src, ps, oks = read_stack_slot_ref(payload, p);
+            if !oks {
+                parsed_all = false;
+                break;
+            }
+            p = ps;
+            if req.actions.len < 8 {
+                req.actions.push(StackAction { kind: aid, count: cnt, src: src });
+            }
+        } else {
+            parsed_all = false;
+            break;
+        }
+    }
+    if !parsed_all { return req, p, false; }
+    // Skip FilterStrings slice + FilterCause(i32le)
+    let fcnt, nf, okf = codec::read_i32(payload, p);
+    if !okf || fcnt < 0 || fcnt > 32 { return req, p, false; }
+    p += nf;
+    for _ in fcnt {
+        let _, ns, oks = codec::read_string(payload, p, 256);
+        if !oks { return req, p, false; }
+        p += ns;
+    }
+    if p + 4 > payload.len { return req, p, false; }
+    p += 4;
+    return req, p, true;
+}
+
 fn decode_item_stack_requests(payload: const u8[:], out: StackRequest[>..]&) -> bool {
     let req_cnt, n0, ok0 = codec::read_i32(payload, 0);
     if !ok0 || req_cnt <= 0 || req_cnt > 16 { return false; }
     var p = n0;
     for _ in req_cnt {
-        var req = StackRequest {};
-        let rid, n1, ok1 = codec::read_zigzag32(payload, p);
-        if !ok1 { return out.len > 0; }
-        req.request_id = rid;
-        p += n1;
-        let act_cnt, n2, ok2 = codec::read_i32(payload, p);
-        if !ok2 || act_cnt < 0 || act_cnt > 16 { return out.len > 0; }
-        p += n2;
-        var parsed_all = true;
-        for _ in act_cnt {
-            let variant, na, oka = codec::read_i32(payload, p);
-            if !oka || p + na >= payload.len {
-                parsed_all = false;
-                break;
-            }
-            p += na + 1; // skip variant + legacyID byte
-            var aid: u8 = variant as u8;
-            if variant >= 7 { aid = (variant + 2) as u8; }
-            if aid == STACK_ACT_TAKE || aid == STACK_ACT_PLACE {
-                if p >= payload.len {
-                    parsed_all = false;
-                    break;
-                }
-                let cnt = payload[p];
-                p++;
-                let src, ps, oks = read_stack_slot_ref(payload, p);
-                if !oks {
-                    parsed_all = false;
-                    break;
-                }
-                let dst, pd, okd = read_stack_slot_ref(payload, ps);
-                if !okd {
-                    parsed_all = false;
-                    break;
-                }
-                p = pd;
-                if req.actions.len < 8 {
-                    req.actions.push(StackAction { kind: aid, count: cnt, src: src, dst: dst });
-                }
-            } else if aid == STACK_ACT_SWAP {
-                let src, ps, oks = read_stack_slot_ref(payload, p);
-                if !oks {
-                    parsed_all = false;
-                    break;
-                }
-                let dst, pd, okd = read_stack_slot_ref(payload, ps);
-                if !okd {
-                    parsed_all = false;
-                    break;
-                }
-                p = pd;
-                if req.actions.len < 8 {
-                    req.actions.push(StackAction { kind: aid, count: 0, src: src, dst: dst });
-                }
-            } else if aid == STACK_ACT_DROP {
-                if p >= payload.len {
-                    parsed_all = false;
-                    break;
-                }
-                let cnt = payload[p];
-                p++;
-                let src, ps, oks = read_stack_slot_ref(payload, p);
-                if !oks || ps >= payload.len {
-                    parsed_all = false;
-                    break;
-                }
-                p = ps + 1; // Randomly bool
-                if req.actions.len < 8 {
-                    req.actions.push(StackAction { kind: aid, count: cnt, src: src });
-                }
-            } else if aid == STACK_ACT_DESTROY || aid == STACK_ACT_CONSUME {
-                if p >= payload.len {
-                    parsed_all = false;
-                    break;
-                }
-                let cnt = payload[p];
-                p++;
-                let src, ps, oks = read_stack_slot_ref(payload, p);
-                if !oks {
-                    parsed_all = false;
-                    break;
-                }
-                p = ps;
-                if req.actions.len < 8 {
-                    req.actions.push(StackAction { kind: aid, count: cnt, src: src });
-                }
-            } else {
-                // Unsupported action type (e.g. crafting/beacon); stop decoding further actions in this request
-                parsed_all = false;
-                break;
-            }
+        let req, next_p, ok_r = decode_single_item_stack_request(payload, p);
+        if req.actions.len > 0 || ok_r {
+            out.push(req);
         }
-        out.push(req);
-        if !parsed_all { break; }
-        // Skip FilterStrings slice + FilterCause(i32le)
-        let fcnt, nf, okf = codec::read_i32(payload, p);
-        if !okf || fcnt < 0 || fcnt > 32 { break; }
-        p += nf;
-        for _ in fcnt {
-            let _, ns, oks = codec::read_string(payload, p, 256);
-            if !oks { return out.len > 0; }
-            p += ns;
-        }
-        if p + 4 > payload.len { break; }
-        p += 4;
+        if !ok_r { break; }
+        p = next_p;
     }
     return out.len > 0;
 }
