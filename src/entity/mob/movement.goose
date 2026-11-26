@@ -33,8 +33,8 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
     let fx = floor(s.mobs[idx].x) as i32;
     let fy = floor(s.mobs[idx].y) as i32;
     let fz = floor(s.mobs[idx].z) as i32;
-    let in_water = world::get_block(w, fx, fy, fz) == blocks::WATER
-        || world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz) == blocks::WATER;
+    let in_water = blocks::is_water(world::get_block(w, fx, fy, fz))
+        || blocks::is_water(world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz));
     if in_water && def.movement_mode != MOVE_SWIM {
         step *= 0.55;
     }
@@ -249,9 +249,9 @@ fn wander_step(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) {
             let ahead_x = floor(s.mobs[idx].x + dx * 0.8) as i32;
             let ahead_z = floor(s.mobs[idx].z + dz * 0.8) as i32;
             let fy = floor(s.mobs[idx].y) as i32;
-            let in_water_now = world::get_block(w, floor(s.mobs[idx].x) as i32, fy, floor(s.mobs[idx].z) as i32) == blocks::WATER;
-            let ahead_water = world::get_block(w, ahead_x, fy, ahead_z) == blocks::WATER
-                || world::get_block(w, ahead_x, fy - 1, ahead_z) == blocks::WATER;
+            let in_water_now = blocks::is_water(world::get_block(w, floor(s.mobs[idx].x) as i32, fy, floor(s.mobs[idx].z) as i32));
+            let ahead_water = blocks::is_water(world::get_block(w, ahead_x, fy, ahead_z))
+                || blocks::is_water(world::get_block(w, ahead_x, fy - 1, ahead_z));
             let has_ground = blocks::is_solid(world::get_block(w, ahead_x, fy, ahead_z))
                 || blocks::is_solid(world::get_block(w, ahead_x, fy - 1, ahead_z))
                 || blocks::is_solid(world::get_block(w, ahead_x, fy - 2, ahead_z));

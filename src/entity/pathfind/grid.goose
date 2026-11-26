@@ -20,8 +20,8 @@ fn is_passable_for_profile(id: u16, prof: NavProfile) -> bool {
 }
 
 fn block_malus(id: u16, prof: NavProfile) -> f32 {
-    if id == blocks::LAVA { return prof.lava_malus; }
-    if id == blocks::WATER { return prof.water_malus; }
+    if blocks::is_lava(id) { return prof.lava_malus; }
+    if blocks::is_water(id) { return prof.water_malus; }
     if id == blocks::CACTUS { return prof.cactus_malus; }
     return 0.0;
 }
@@ -35,9 +35,9 @@ fn cell_cost_and_walkable(w: world::World&, x: i32, y: i32, z: i32, prof: NavPro
         return 0.0, false;
     }
     if !prof.can_fly {
-        if !blocks::is_solid(below) && below != blocks::WATER && !(below == blocks::LAVA && prof.lava_malus < MALUS_BLOCKED) {
+        if !blocks::is_solid(below) && !blocks::is_water(below) && !(blocks::is_lava(below) && prof.lava_malus < MALUS_BLOCKED) {
             // Allow swimming through open water columns for aquatic mobs.
-            if !(prof.can_swim && feet == blocks::WATER) {
+            if !(prof.can_swim && blocks::is_water(feet)) {
                 return 0.0, false;
             }
         }

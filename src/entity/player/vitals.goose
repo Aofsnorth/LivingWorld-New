@@ -80,7 +80,7 @@ fn is_water_at_offset(w: world::World&, x: f64, y: f64, z: f64, y_offset: f64) -
     for i in 5 {
         let bx = floor(x + ox[i]) as i32;
         let bz = floor(z + oz[i]) as i32;
-        if world::get_block(w, bx, by, bz) == blocks::WATER {
+        if blocks::is_water(world::get_block(w, bx, by, bz)) {
             return true;
         }
     }
@@ -112,7 +112,7 @@ fn resolve_swim_state(w: world::World&, x: f64, y: f64, z: f64, sprinting: bool,
 }
 
 fn is_crit_blocking_block(id: u16) -> bool {
-    if id == blocks::WATER || id == blocks::LAVA { return true; }
+    if blocks::is_water(id) || blocks::is_lava(id) { return true; }
     let name = blocks::props(id).name;
     return name == "minecraft:lava"
         || name == "minecraft:ladder"
@@ -350,9 +350,9 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
     let body_id = world::get_block(w, bx, body_y, bz);
     let eye_id = world::get_block(w, bx, eye_y, bz);
 
-    let in_water = feet_id == blocks::WATER || body_id == blocks::WATER || is_player_in_water(w, p.x, p.y, p.z);
-    let eye_in_water = eye_id == blocks::WATER;
-    let in_lava = feet_id == blocks::LAVA || body_id == blocks::LAVA || eye_id == blocks::LAVA;
+    let in_water = blocks::is_water(feet_id) || blocks::is_water(body_id) || is_player_in_water(w, p.x, p.y, p.z);
+    let eye_in_water = blocks::is_water(eye_id);
+    let in_lava = blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id);
 
     if in_water {
         p.fall_distance = 0.0;

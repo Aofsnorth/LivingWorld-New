@@ -159,8 +159,8 @@ fn apply_gravity(m: MobEntity&, def: MobDef, w: world::World&) {
     let fx = floor(m.x) as i32;
     let fy = floor(m.y) as i32;
     let fz = floor(m.z) as i32;
-    let in_water = world::get_block(w, fx, fy, fz) == blocks::WATER
-        || world::get_block(w, fx, floor(m.y + 0.4) as i32, fz) == blocks::WATER;
+    let in_water = blocks::is_water(world::get_block(w, fx, fy, fz))
+        || blocks::is_water(world::get_block(w, fx, floor(m.y + 0.4) as i32, fz));
 
     if in_water {
         m.vy *= 0.8;
@@ -253,7 +253,7 @@ fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bo
     let fx = floor(s.mobs[idx].x) as i32;
     let fy = floor(s.mobs[idx].y) as i32;
     let fz = floor(s.mobs[idx].z) as i32;
-    if world::get_block(w, fx, fy, fz) == blocks::WATER { return false; }
+    if blocks::is_water(world::get_block(w, fx, fy, fz)) { return false; }
     if !is_sky_exposed(w, s.mobs[idx].x, s.mobs[idx].y, s.mobs[idx].z) { return false; }
 
     if s.mobs[idx].fire_ticks < 60 { s.mobs[idx].fire_ticks = 60; }

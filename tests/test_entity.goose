@@ -257,6 +257,24 @@ fn test_player_crit_environment_and_death_messages() {
     let fr_out = player::tick_player_environment(pmgr.players[idx], w);
     assert(fr_out.damage == 0.0 && !pmgr.players[idx].on_fire);
 
+    // Flowing lava (level=2) also damages & ignites, and flowing water (level=3) extinguishes fire
+    let _ = player::remove_effect(pmgr.players[idx], player::EFFECT_FIRE_RESISTANCE);
+    let flow_lava = blocks::id_by_state_str("minecraft:lava[level=2]");
+    let flow_water = blocks::id_by_state_str("minecraft:water[level=3]");
+    if flow_lava >= 0 && flow_water >= 0 {
+        world::set_block(w, 16, 4, 16, flow_lava as u16);
+        world::set_block(w, 17, 4, 16, flow_water as u16);
+        pmgr.players[idx].x = 16.5;
+        pmgr.players[idx].y = 4.0;
+        pmgr.players[idx].z = 16.5;
+        pmgr.players[idx].lava_tick_cooldown = 0;
+        let fl_out = player::tick_player_environment(pmgr.players[idx], w);
+        assert(fl_out.damage == 4.0 && pmgr.players[idx].on_fire);
+        pmgr.players[idx].x = 17.5;
+        let _ = player::tick_player_environment(pmgr.players[idx], w);
+        assert(!pmgr.players[idx].on_fire && pmgr.players[idx].fire_ticks == 0);
+    }
+
     // 1-block-deep water over solid stone must cancel fall damage completely (even when landing on_ground=true)
     world::set_block(w, 20, 4, 20, blocks::STONE);
     world::set_block(w, 20, 5, 20, blocks::WATER);

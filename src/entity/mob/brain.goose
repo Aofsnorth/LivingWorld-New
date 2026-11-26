@@ -66,7 +66,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
         let sub_off = if mob_eye_height(s.mobs[idx], def) < 0.9 { 0.42 } else { 0.55 };
         let fx = floor(s.mobs[idx].x) as i32;
         let fz = floor(s.mobs[idx].z) as i32;
-        if world::get_block(w, fx, floor(s.mobs[idx].y + sub_off) as i32, fz) == blocks::WATER {
+        if blocks::is_water(world::get_block(w, fx, floor(s.mobs[idx].y + sub_off) as i32, fz)) {
             s.mobs[idx].active_flags |= FLAG_JUMP;
             if s.mobs[idx].vy < 0.04 {
                 s.mobs[idx].vy += 0.035;
