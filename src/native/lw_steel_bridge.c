@@ -107,6 +107,7 @@ static bool lw_steel_ensure_loaded(void) {
 #ifdef _WIN32
     static const char *const k_candidates[] = {
         "./steel_bridge.dll",
+        "./src/native/steel_bridge.dll",
         "./native/steel_bridge.dll",
         "./native/target/release/steel_bridge.dll",
         "../LivingWorld/native/target/release/steel_bridge.dll",
@@ -116,6 +117,7 @@ static bool lw_steel_ensure_loaded(void) {
 #elif defined(__APPLE__)
     static const char *const k_candidates[] = {
         "./libsteel_bridge.dylib",
+        "./src/native/libsteel_bridge.dylib",
         "./native/libsteel_bridge.dylib",
         "./native/target/release/libsteel_bridge.dylib",
         "../LivingWorld/native/target/release/libsteel_bridge.dylib",
@@ -124,6 +126,7 @@ static bool lw_steel_ensure_loaded(void) {
 #else
     static const char *const k_candidates[] = {
         "./libsteel_bridge.so",
+        "./src/native/libsteel_bridge.so",
         "./native/libsteel_bridge.so",
         "./native/target/release/libsteel_bridge.so",
         "../LivingWorld/native/target/release/libsteel_bridge.so",
