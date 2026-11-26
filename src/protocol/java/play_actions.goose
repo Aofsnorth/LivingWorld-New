@@ -782,6 +782,7 @@ fn handle_play_actions(
                             pmgr.players[c.player_idx].sprinting = false;
                             pmgr.players[c.player_idx].meta_dirty = true;
                         }
+                        player::record_damage_cause(pmgr.players[ti], "player", p_atk.username);
                         let dealt = player::apply_damage(pmgr.players[ti], base_dmg, is_crit, false);
                         if dealt > 0.0 {
                             pmgr.players[ti].pending_kb = true;

@@ -211,6 +211,11 @@ fn finalize_player_death(p: Player&) {
     p.fall_distance = 0.0;
     p.last_fall_distance = 0.0;
     p.last_airborne_ns = 0;
+    for &eff in p.effects {
+        eff.effect_id = EFFECT_NONE;
+        eff.amplifier = 0;
+        eff.duration_ticks = 0;
+    }
     var msg: u8[>..] = [];
     format_death_message(p.username, p.last_damage_cause, p.last_attacker, msg);
     copy_death_msg(p.pending_death_msg, msg);

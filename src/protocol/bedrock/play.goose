@@ -1004,6 +1004,7 @@ fn handle_inventory_transaction(
                         pmgr.players[pidx].sprinting = false;
                         pmgr.players[pidx].meta_dirty = true;
                     }
+                    player::record_damage_cause(pmgr.players[ti], "player", p_atk.username);
                     let dealt = player::apply_damage(pmgr.players[ti], base_dmg, is_crit, false);
                     if dealt > 0.0 {
                         pmgr.players[ti].pending_kb = true;
@@ -1018,6 +1019,49 @@ fn handle_inventory_transaction(
             }
         }
     }
+}
+
+fn handle_bedrock_respawn(
+    s:        Server&,
+    peer_idx: i64,
+    pidx:     i64,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+    perms:    permission::Engine&,
+) {
+    let sx, sy, sz = world::find_safe_spawn(w);
+    let rx = (sx as f64) + 0.5;
+    let rz = (sz as f64) + 0.5;
+    player::respawn(pmgr.players[pidx], rx, sy, rz);
+    let ncx = world::floor_div16(sx);
+    let ncz = world::floor_div16(sz);
+    s.peers[peer_idx].last_cx = ncx;
+    s.peers[peer_idx].last_cz = ncz;
+    let r = if s.peers[peer_idx].view_dist > 10 { 10 } else { s.peers[peer_idx].view_dist };
+    var pub: u8[>..] = [];
+    bedrock_packets::encode_network_chunk_publisher_update(pub, ncx * 16 + 8, floor(sy) as i32, ncz * 16 + 8, ((r + 2) * 16) as u32);
+    send_reliable(s, peer_idx, pub);
+    var dz = -r;
+    while dz <= r {
+        var dx = -r;
+        while dx <= r {
+            enqueue_peer_chunk(s, peer_idx, ncx + dx, ncz + dz);
+            dx++;
+        }
+        dz++;
+    }
+    pump_peer_chunks(s, peer_idx, w, 12);
+    let eid = pmgr.players[pidx].entity_id as! u64;
+    var rsp: u8[>..] = [];
+    bedrock_packets::encode_respawn(rsp, rx as f32, (sy + 1.62) as f32, rz as f32, bedrock_packets::RESPAWN_READY, eid);
+    send_reliable(s, peer_idx, rsp);
+    var tp: u8[>..] = [];
+    bedrock_packets::encode_move_player_teleport(tp, eid, rx as f32, (sy + 1.62) as f32, rz as f32, 0.0, 0.0);
+    send_reliable(s, peer_idx, tp);
+    send_player_motion(s, pmgr.players[pidx].entity_id, 0.0, 0.0, 0.0, w.age as! u64);
+    sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, true, true);
+    send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
+    sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
 }
 
 fn handle_single_game_packet(
@@ -1243,14 +1287,7 @@ fn handle_single_game_packet(
         let act, bx, by, bz, ok_pa = bedrock_packets::decode_player_action(body);
         if !ok_pa { return; }
         if act == bedrock_packets::PLAYER_ACTION_RESPAWN {
-            let sx, sy, sz = world::find_safe_spawn(w);
-            let rx = (sx as f64) + 0.5;
-            let rz = (sz as f64) + 0.5;
-            player::respawn(pmgr.players[pidx], rx, sy, rz);
-            var rsp: u8[>..] = [];
-            bedrock_packets::encode_respawn(rsp, rx as f32, (sy + 1.62) as f32, rz as f32, bedrock_packets::RESPAWN_READY, pmgr.players[pidx].entity_id as! u64);
-            send_reliable(s, peer_idx, rsp);
-            sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, true, true);
+            handle_bedrock_respawn(s, peer_idx, pidx, w, pmgr, perms);
         } else if act == bedrock_packets::PLAYER_ACTION_START_SNEAK || act == bedrock_packets::PLAYER_ACTION_STOP_SNEAK
             || act == bedrock_packets::PLAYER_ACTION_START_SPRINT || act == bedrock_packets::PLAYER_ACTION_STOP_SPRINT
             || act == bedrock_packets::PLAYER_ACTION_START_SWIM || act == bedrock_packets::PLAYER_ACTION_STOP_SWIM {
@@ -1308,21 +1345,15 @@ fn handle_single_game_packet(
             let sx, sy, sz = world::find_safe_spawn(w);
             let rx = (sx as f64) + 0.5;
             let rz = (sz as f64) + 0.5;
+            let ncx = world::floor_div16(sx);
+            let ncz = world::floor_div16(sz);
+            enqueue_peer_chunk(s, peer_idx, ncx, ncz);
+            pump_peer_chunks(s, peer_idx, w, 4);
             var rsp: u8[>..] = [];
             bedrock_packets::encode_respawn(rsp, rx as f32, (sy + 1.62) as f32, rz as f32, bedrock_packets::RESPAWN_READY, pmgr.players[pidx].entity_id as! u64);
             send_reliable(s, peer_idx, rsp);
         } else if body.len >= 13 && body[12] == bedrock_packets::RESPAWN_CLIENT_READY {
-            let sx, sy, sz = world::find_safe_spawn(w);
-            let rx = (sx as f64) + 0.5;
-            let rz = (sz as f64) + 0.5;
-            player::respawn(pmgr.players[pidx], rx, sy, rz);
-            var rsp: u8[>..] = [];
-            bedrock_packets::encode_respawn(rsp, rx as f32, (sy + 1.62) as f32, rz as f32, bedrock_packets::RESPAWN_READY, pmgr.players[pidx].entity_id as! u64);
-            send_reliable(s, peer_idx, rsp);
-            var attrs: u8[>..] = [];
-            let rp = pmgr.players[pidx];
-            bedrock_packets::encode_update_attributes(attrs, rp.entity_id as! u64, rp.health, rp.max_health, rp.hunger_state.food, rp.hunger_state.saturation, w.age as! u64);
-            send_reliable(s, peer_idx, attrs);
+            handle_bedrock_respawn(s, peer_idx, pidx, w, pmgr, perms);
         }
     } else if !s.peers[peer_idx].spawned {
         var ulog: u8[>..] = [];
