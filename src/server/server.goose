@@ -133,7 +133,11 @@ fn init_server(
     }
 
     var msg: u8[>..] = [];
-    format(msg, "World initialized (type=", cfg.world.world_type, ", seed=", w.seed, ")");
+    if w.is_superflat {
+        format(msg, "World initialized (type=", cfg.world.world_type, ", seed=", w.seed, ")");
+    } else {
+        format(msg, "World initialized (type=", cfg.world.world_type, ", seed=", w.seed, ", worldgen=", terrain::worldgen_backend_name(), ")");
+    }
     logging::info("Server", msg);
 }
 

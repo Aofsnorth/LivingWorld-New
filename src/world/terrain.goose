@@ -43,6 +43,17 @@ fn release_steel_if_idle(idle_ns: i64) {
     }
 }
 
+fn worldgen_backend_name() -> const u8[:] {
+    var wg_mode: u8[>..] = [];
+    if env("LW_WORLDGEN", wg_mode) && (wg_mode == "fast" || wg_mode == "pure") {
+        return "pure-goose";
+    }
+    if blocks::steel_available() {
+        return "steelmc-native";
+    }
+    return "pure-goose-fallback";
+}
+
 fn ensure_steel_ready(seed: i64) -> bool {
     var wg_mode: u8[>..] = [];
     if env("LW_WORLDGEN", wg_mode) && (wg_mode == "fast" || wg_mode == "pure") {
