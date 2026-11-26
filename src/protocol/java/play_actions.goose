@@ -597,6 +597,38 @@ fn handle_play_actions(
                 let raining = w.weather_state.phase != weather::Phase.Clear;
                 let thund = w.weather_state.phase == weather::Phase.Thunder;
                 broadcast_weather(s, raining, thund);
+                w.weather_changed = true;
+            }
+            if res.ok {
+                match res.action {
+                    SummonMob => {
+                        let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                    },
+                    SetBlock => {
+                        broadcast_block_update(s, res.x1, res.y1, res.z1, res.block_id);
+                    },
+                    FillRegion => {
+                        for bc in w.block_changes {
+                            if bc.dim == world::DIM_OVERWORLD {
+                                broadcast_block_update(s, bc.x, bc.y, bc.z, bc.new_state);
+                            }
+                        }
+                        w.block_changes.clear();
+                    },
+                    BroadcastChat => {
+                        broadcast_system_chat(s, res.extra_text);
+                    },
+                    XpChange => {
+                        let xp_p = pmgr.players[c.player_idx];
+                        var xp_pkt: u8[>..] = [];
+                        java_packets::encode_set_experience(xp_pkt, xp_p.xp_state.progress, xp_p.xp_state.level, xp_p.xp_state.total_xp);
+                        send_conn(c, xp_pkt);
+                    },
+                    KickPlayer => {
+                        let _ = kick_player(s, pmgr, res.target_name, res.extra_text);
+                    },
+                    _ => {},
+                }
             }
             if res.request_stop {
                 net::request_stop();
