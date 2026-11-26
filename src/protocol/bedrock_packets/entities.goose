@@ -378,6 +378,124 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
     return a, true;
 }
 
+// Write Protocol 2193 mob EntityMetadata (HasCollision without HasGravity, Baby, OnFire,
+// Creeper Ignited, plus EntityDataKeyVariant for Slime/MagmaCube size & Drowned trident).
+fn write_mob_entity_metadata(
+    body:       u8[>..]&,
+    actor_type: const u8[:],
+    baby:       bool,
+    size:       u8,
+    on_fire:    bool,
+    ignited:    bool,
+) {
+    let is_slime = actor_type == "minecraft:slime" || actor_type == "minecraft:magma_cube";
+    let is_drowned = actor_type == "minecraft:drowned";
+    let has_variant = is_slime || is_drowned;
+    codec::write_u32(body, if has_variant { 2 } else { 1 });
+
+    // Key 0: Flags (type 7 = Int64)
+    // Intentionally omit HasGravity (bit 49) on server-authoritative mobs to prevent local dip/snap.
+    codec::write_u32(body, 0);
+    codec::write_u32(body, 7);
+    body.push(7);
+    let one: i64 = 1;
+    var flags: i64 = one << 48; // EntityDataFlagHasCollision
+    if on_fire { flags = flags | (one << 0); }  // EntityDataFlagOnFire
+    if ignited { flags = flags | (one << 10); } // EntityDataFlagIgnited
+    if baby { flags = flags | (one << 11); }    // EntityDataFlagBaby
+    codec::write_zigzag64(body, flags);
+
+    // Key 2: EntityDataKeyVariant (type 2 = Int32)
+    if has_variant {
+        var variant: i32 = 1; // Drowned trident mode
+        if is_slime {
+            variant = if size >= 4 { 3 } else if size >= 1 { (size as i32) - 1 } else { 0 };
+        }
+        codec::write_u32(body, 2);
+        codec::write_u32(body, 2);
+        body.push(2);
+        codec::write_zigzag32(body, variant);
+    }
+}
+
+// Write Protocol 2193 mob EntityProperties (pig climate/sound variants, cow climate variant)
+// matching LivingWorld Go internal/bedrock/server/mobs.go mobEntityProperties.
+fn write_mob_entity_properties(body: u8[>..]&, actor_type: const u8[:], baby: bool) {
+    if actor_type == "minecraft:pig" {
+        codec::write_u32(body, 2); // 2 int properties
+        codec::write_u32(body, 0); // climate_variant
+        codec::write_zigzag32(body, 0); // temperate
+        codec::write_u32(body, 1); // sound_variant
+        codec::write_zigzag32(body, if baby { 0 } else { 1 });
+        codec::write_u32(body, 0); // 0 float properties
+    } else if actor_type == "minecraft:cow" {
+        codec::write_u32(body, 1); // 1 int property
+        codec::write_u32(body, 0); // climate_variant
+        codec::write_zigzag32(body, 0); // temperate
+        codec::write_u32(body, 0); // 0 float properties
+    } else {
+        codec::write_u32(body, 0); // int properties
+        codec::write_u32(body, 0); // float properties
+    }
+}
+
+// Encode Bedrock AddActor (0x0D) with full mob rotation, metadata (baby/size/fire/ignited), and properties.
+fn encode_add_actor_mob(
+    out:        u8[>..]&,
+    entity_id:  i64,
+    actor_type: const u8[:],
+    x:          f32,
+    y:          f32,
+    z:          f32,
+    pitch:      f32,
+    yaw:        f32,
+    head_yaw:   f32,
+    baby:       bool,
+    size:       u8,
+    on_fire:    bool,
+    ignited:    bool,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag64(body, entity_id); // unique ID (Varint64)
+    codec::write_i64(body, entity_id);      // runtime ID (Varuint64)
+    codec::write_string(body, actor_type);  // e.g. "minecraft:zombie"
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    binary::write_f32le(body, 0.0);      // vx
+    binary::write_f32le(body, 0.0);      // vy
+    binary::write_f32le(body, 0.0);      // vz
+    binary::write_f32le(body, pitch);    // pitch
+    binary::write_f32le(body, yaw);      // yaw
+    binary::write_f32le(body, head_yaw); // head yaw
+    binary::write_f32le(body, yaw);      // body yaw
+    codec::write_u32(body, 0);           // attributes count
+    write_mob_entity_metadata(body, actor_type, baby, size, on_fire, ignited);
+    write_mob_entity_properties(body, actor_type, baby);
+    codec::write_u32(body, 0);           // links count
+    wrap_game_batch(out, PK_ADD_ACTOR, body);
+}
+
+// Encode Bedrock SetActorData (0x27) for mob metadata transitions (on-fire, creeper swell/ignited).
+fn encode_set_actor_data_mob(
+    out:        u8[>..]&,
+    runtime_id: u64,
+    actor_type: const u8[:],
+    baby:       bool,
+    size:       u8,
+    on_fire:    bool,
+    ignited:    bool,
+    tick:       u64,
+) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    write_mob_entity_metadata(body, actor_type, baby, size, on_fire, ignited);
+    codec::write_u32(body, 0); // int properties
+    codec::write_u32(body, 0); // float properties
+    codec::write_i64(body, tick as! i64);
+    wrap_game_batch(out, PK_SET_ACTOR_DATA, body);
+}
+
 // Encode Bedrock AddActor (0x0D) for non-player mobs (64-bit unique + runtime IDs).
 fn encode_add_actor(
     out:        u8[>..]&,
@@ -388,26 +506,7 @@ fn encode_add_actor(
     z:          f32,
     yaw:        f32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_zigzag64(body, entity_id); // unique ID (Varint64)
-    codec::write_i64(body, entity_id);      // runtime ID (Varuint64)
-    codec::write_string(body, actor_type);  // e.g. "minecraft:zombie"
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, y);
-    binary::write_f32le(body, z);
-    binary::write_f32le(body, 0.0); // vx
-    binary::write_f32le(body, 0.0); // vy
-    binary::write_f32le(body, 0.0); // vz
-    binary::write_f32le(body, 0.0); // pitch
-    binary::write_f32le(body, yaw); // yaw
-    binary::write_f32le(body, yaw); // head yaw
-    binary::write_f32le(body, yaw); // body yaw
-    codec::write_u32(body, 0);      // attributes count
-    codec::write_u32(body, 0);      // entity metadata count
-    codec::write_u32(body, 0);      // int properties
-    codec::write_u32(body, 0);      // float properties
-    codec::write_u32(body, 0);      // links count
-    wrap_game_batch(out, PK_ADD_ACTOR, body);
+    encode_add_actor_mob(out, entity_id, actor_type, x, y, z, 0.0, yaw, yaw, false, 1, false, false);
 }
 
 // --- Additional Protocol 2193 Spawn & Gameplay Encoders ---

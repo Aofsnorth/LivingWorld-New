@@ -494,9 +494,27 @@ fn sync_mobs_and_drops(
                 java_packets::encode_spawn_mob(jmob_wire, m);
                 var btype: u8[>..] = [];
                 ensure_mc_prefix(mob::def_by_id(m.species).name, btype);
+                let on_fire = m.fire_ticks > 0;
+                let ignited = m.fuse_progress > 0;
                 var bsp: u8[>..] = [];
-                bedrock_packets::encode_add_actor(bsp, m.entity_id, btype, m.x as f32, m.y as f32, m.z as f32, m.yaw);
+                bedrock_packets::encode_add_actor_mob(
+                    bsp,
+                    m.entity_id,
+                    btype,
+                    m.x as f32,
+                    m.y as f32,
+                    m.z as f32,
+                    m.head_pitch,
+                    m.yaw,
+                    m.head_yaw,
+                    m.baby,
+                    m.size,
+                    on_fire,
+                    ignited,
+                );
                 bedrock_proto::broadcast_game_packet(bsrv, bsp);
+                m.last_on_fire_net = on_fire;
+                m.last_ignited_net = ignited;
                 m.spawned_net = true;
             } else {
                 java_packets::encode_entity_position_sync(jmob_wire, m.entity_id, m.x, m.y, m.z, m.yaw, m.head_pitch, m.on_ground);
@@ -514,6 +532,26 @@ fn sync_mobs_and_drops(
                     m.on_ground,
                 );
                 bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                let on_fire = m.fire_ticks > 0;
+                let ignited = m.fuse_progress > 0;
+                if on_fire != m.last_on_fire_net || ignited != m.last_ignited_net {
+                    var btype: u8[>..] = [];
+                    ensure_mc_prefix(mob::def_by_id(m.species).name, btype);
+                    var bmd: u8[>..] = [];
+                    bedrock_packets::encode_set_actor_data_mob(
+                        bmd,
+                        m.entity_id as! u64,
+                        btype,
+                        m.baby,
+                        m.size,
+                        on_fire,
+                        ignited,
+                        m.ai_tick as! u64,
+                    );
+                    bedrock_proto::broadcast_game_packet(bsrv, bmd);
+                    m.last_on_fire_net = on_fire;
+                    m.last_ignited_net = ignited;
+                }
             }
         } else if m.spawned_net && !m.despawn_notified {
             java_packets::encode_remove_entity(jmob_wire, m.entity_id);

@@ -8,6 +8,7 @@ import gameplay.blocks;
 import world.world;
 import world.redstone;
 import entity.player;
+import entity.mob;
 import entity.combat_sim;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
@@ -47,7 +48,7 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
 
 // Phase 2 of Bedrock 26.52 spawn sequence: called right after ChunkRadiusUpdated on the
 // client's first RequestChunkRadius (matches gophertunnel v1.62.0 + LivingWorld Go order).
-fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&, is_op: bool) {
+fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&, mobs: mob::Store&, is_op: bool) {
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     let p = pmgr.players[pidx];
@@ -155,6 +156,31 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
             }
             pmgr.players[oi].bedrock_spawned = true;
         }
+    }
+
+    // Introduce all already-alive mobs within 80-block AOI (matches Go spawnExistingMobs in mobs.go:301)
+    for m in mobs.mobs {
+        if !m.alive || !m.spawned_net { continue; }
+        let dx = m.x - p.x;
+        let dz = m.z - p.z;
+        if dx * dx + dz * dz > 6400.0 { continue; }
+        var bsp: u8[>..] = [];
+        bedrock_packets::encode_add_actor_mob(
+            bsp,
+            m.entity_id,
+            mob::def_by_id(m.species).name,
+            m.x as f32,
+            m.y as f32,
+            m.z as f32,
+            m.head_pitch,
+            m.yaw,
+            m.head_yaw,
+            m.baby,
+            m.size,
+            m.fire_ticks > 0,
+            m.fuse_progress > 0,
+        );
+        send_reliable(s, peer_idx, bsp);
     }
 
     var init_pkt: u8[>..] = [];

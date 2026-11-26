@@ -12,6 +12,7 @@ import plugin.plugin;
 import world.world;
 import world.chunk;
 import entity.player;
+import entity.mob;
 import protocol.codec;
 import protocol.skinbridge;
 import protocol.bedrock_packets;
@@ -173,7 +174,7 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
     send_reliable(s, peer_idx, sc_pkt);
 }
 
-fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&, perms: permission::Engine&) {
+fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&, perms: permission::Engine&, mobs: mob::Store&) {
     let req_r, _, ok_r = codec::read_zigzag32(body, 0);
     let radius = if ok_r && req_r >= 2 && req_r <= s.view_dist { req_r } else if s.view_dist < 4 { s.view_dist } else { 4 };
     s.peers[peer_idx].view_dist = radius;
@@ -216,7 +217,7 @@ fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: 
         if !s.peers[peer_idx].initial_radius_sent {
             s.peers[peer_idx].initial_radius_sent = true;
             let is_op = permission::is_op(perms, p.username);
-            send_spawn_bootstrap(s, peer_idx, w, pmgr, is_op);
+            send_spawn_bootstrap(s, peer_idx, w, pmgr, mobs, is_op);
         } else {
             pump_peer_chunks(s, peer_idx, w, 8);
         }

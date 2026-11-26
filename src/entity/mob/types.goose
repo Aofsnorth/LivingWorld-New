@@ -278,6 +278,8 @@ struct MobEntity {
     baby:                 bool    = false,
     spawned_net:          bool    = false,
     despawn_notified:     bool    = false,
+    last_on_fire_net:     bool    = false,
+    last_ignited_net:     bool    = false,
     dead_ticks:           i32     = 0,
     invuln_ticks:         i32     = 0,
     provoked:             bool    = false,
