@@ -229,7 +229,20 @@ fn tick_once(
     let _ = crossplay::publish_mob_sounds(java_srv, rt.bedrock_srv, mobs);
     let _ = combat_sim::drain_mob_projectiles(mobs, g_projectiles);
     let _ = combat_sim::tick_projectiles_full(g_projectiles, w, players, mobs);
-    let _ = combat_sim::process_mob_explosions(mobs, w, players, true);
+    var detonated: mob::QueuedExplosion[>..] = [];
+    let _ = combat_sim::process_mob_explosions_collect(mobs, w, players, true, detonated);
+    for q in detonated {
+        crossplay::broadcast_explosion(java_srv, rt.bedrock_srv, q.x, q.y, q.z, q.power);
+    }
+    if w.block_changes.len > 0 {
+        for bc in w.block_changes {
+            if bc.dim == world::DIM_OVERWORLD {
+                crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, bc.x, bc.y, bc.z, bc.new_state);
+            }
+        }
+        w.block_changes.clear();
+    }
+    crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
 
     if rt.cfg.world.spawn_mobs && (rt.ticks_executed % 5) == 0 {
         let bedrock_spawn = config::eq_ignore_case(rt.cfg.world.spawn_mode, "bedrock");

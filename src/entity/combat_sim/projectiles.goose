@@ -279,7 +279,11 @@ fn apply_splash_potion(pmgr: player::Manager&, cx: f64, cy: f64, cz: f64, eff_id
         }
         if dmg > 0.0 {
             player::record_damage_cause(p, "magic", "");
-            let _ = player::apply_damage(p, dmg * scale, false, true);
+            let dealt = player::apply_damage(p, dmg * scale, false, true);
+            if dealt > 0.0 {
+                p.pending_hurt = true;
+                p.pending_hurt_yaw = 0.0;
+            }
         }
     }
 }
@@ -364,7 +368,18 @@ fn tick_projectiles_internal(
                     } else {
                         if eff_dmg > 0.0 {
                             player::record_damage_cause(p, "projectile", "");
-                            let _ = player::apply_damage(p, eff_dmg, false, false);
+                            let dealt = player::apply_damage(p, eff_dmg, false, false);
+                            if dealt > 0.0 {
+                                p.pending_hurt = true;
+                                p.pending_hurt_yaw = 0.0;
+                                let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
+                                if hlen > 0.001 {
+                                    p.pending_kb = true;
+                                    p.pending_kb_x = (pr.vx / hlen) * 0.35;
+                                    p.pending_kb_y = 0.25;
+                                    p.pending_kb_z = (pr.vz / hlen) * 0.35;
+                                }
+                            }
                         }
                         if pr.effect_id != player::EFFECT_NONE {
                             let _ = player::apply_effect(p, pr.effect_id, pr.effect_amp, pr.effect_ticks);

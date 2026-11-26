@@ -204,6 +204,14 @@ fn explode_internal(
         pmgr.players[pi].push_vx += kx;
         pmgr.players[pi].push_vy += ky;
         pmgr.players[pi].push_vz += kz;
+        if dealt > 0.0 {
+            pmgr.players[pi].pending_hurt = true;
+            pmgr.players[pi].pending_hurt_yaw = 0.0;
+            pmgr.players[pi].pending_kb = true;
+            pmgr.players[pi].pending_kb_x = kx;
+            pmgr.players[pi].pending_kb_y = ky;
+            pmgr.players[pi].pending_kb_z = kz;
+        }
 
         if res.players.len < 32 {
             res.players.push(PlayerExplosionHit {
@@ -300,15 +308,29 @@ fn explode_detailed(
     return explode_internal(w, pmgr, mstore, cx, cy, cz, power, break_blocks, true);
 }
 
-// Executes pending Creeper detonations queued by mob AI.
-fn process_mob_explosions(mstore: mob::Store&, w: world::World&, pmgr: player::Manager&, break_blocks: bool) -> i32 {
+// Executes pending Creeper detonations queued by mob AI and appends each
+// detonated explosion to `out` so the server can broadcast explosion FX & craters.
+fn process_mob_explosions_collect(
+    mstore:       mob::Store&,
+    w:            world::World&,
+    pmgr:         player::Manager&,
+    break_blocks: bool,
+    out:          mob::QueuedExplosion[>..]&,
+) -> i32 {
     var count:   i32                       = 0;
     var pending: mob::QueuedExplosion[>..] = [];
     for q in mstore.pending_explosions { pending.push(q); }
     mstore.pending_explosions.clear();
     for q in pending {
         let _ = explode_detailed(w, pmgr, mstore, q.x, q.y, q.z, q.power, break_blocks);
+        out.push(q);
         count++;
     }
     return count;
+}
+
+// Executes pending Creeper detonations queued by mob AI.
+fn process_mob_explosions(mstore: mob::Store&, w: world::World&, pmgr: player::Manager&, break_blocks: bool) -> i32 {
+    var detonated: mob::QueuedExplosion[>..] = [];
+    return process_mob_explosions_collect(mstore, w, pmgr, break_blocks, detonated);
 }
