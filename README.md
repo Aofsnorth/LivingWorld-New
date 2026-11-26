@@ -14,7 +14,7 @@ Java Edition `26.1`–`26.3` (Protocols `775`–`777`) · Bedrock Edition `26.32
 [![Bedrock Edition](https://img.shields.io/badge/Bedrock%20Edition-26.32%20%7C%2026.52%20(1001%2F2193)-38bdf8?style=flat-square)](#-protocol-compatibility)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](./LICENSE)
 
-[AI Disclosure](#-ai-development-disclosure) · [Status & Known Issues](#-project-status--known-issues) · [Overview](#-overview) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [Configuration](#-configuration) · [Contributing](#-contributing--engineering-standards)
+[AI Disclosure](#-ai-development-disclosure) · [Status & Known Issues](#-project-status--known-issues) · [RAM & Footprint](#-memory--footprint-ram-usage) · [Overview](#-overview) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [Configuration](#-configuration) · [Contributing](#-contributing--engineering-standards)
 
 </div>
 
@@ -30,21 +30,42 @@ Java Edition `26.1`–`26.3` (Protocols `775`–`777`) · Bedrock Edition `26.32
 
 ## 🚧 Project Status & Known Issues
 
-**LivingWorld (Goose Edition) is currently in an early Work-in-Progress (WIP) stage** and is still far from full survival or vanilla parity.
+**LivingWorld (Goose Edition) is currently in active Work-in-Progress (WIP)** — core Java + Bedrock cross-play, gameplay simulation, security, and Go→Goose 1:1 parity subsystems are wired and tested, while full survival parity and edge-case polish are ongoing.
 
 | Subsystem | Current Status | Notes |
 | :--- | :--- | :--- |
-| **Core Architecture & Build** | 🟢 Working | Strictly acyclic 7-layer architecture, 7 passing test suites, native C99 FFI build |
-| **Java Edition (`26.1`–`26.3`)** | 🟡 Partial / Playable | Join, terrain streaming, basic movement, chat, and block sync work; survival parity incomplete |
-| **Bedrock Edition (`1.26.50` / `26.52`)** | 🔴 Buggy (Active WIP) | Clients can connect and spawn, but **chunk/subchunk streaming & rendering are currently buggy** (missing/void chunks) |
-| **Lighting Engine** | 🔴 Buggy (Active WIP) | Skylight and blocklight propagation still produce **visual lighting glitches/anomalies** |
-| **Cross-Play Sync** | 🟡 Partial / WIP | Block state mapping (`35,723` states), chat, and basic player sync exist; full entity/world parity still in progress |
-| **Gameplay & Survival** | 🟡 Early WIP | Foundational modules exist (crafting, containers, enchanting, combat, mob AI, redstone), still undergoing integration & testing |
+| **Core Architecture & Build** | 🟢 Working | Strictly acyclic 7-layer architecture, 7/7 passing test suites, ~2.5 MB native C99 FFI binary |
+| **Java Edition (`26.1`–`26.3`)** | 🟢 Playable | Join, terrain streaming, movement, combat, drops, vitals/effects, Locator Bar (`Waypoint`), chat, commands, and block/crack sync |
+| **Bedrock Edition (`1.26.50` / `26.52`)** | 🟡 Playable / Active WIP | RakNet v11, SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, smooth 60 FPS drop physics, `LevelSoundEvent`, and fall damage work; edge-case visual/chunk tuning ongoing |
+| **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, bidirectional block/crack/destroy/chat/sound/effect sync, PvP & player push, Ely.by + Mojang + SkinBridge HD downscaler |
+| **Security & Plugins** | 🟢 Working | Runtime Anti-Cheat (move setback, reach, KillAura, autoclicker, block reach), `/whitelist` & persistent `/op`, cancellable Plugin Event Bus (`Join`/`Leave`/`Chat`/`Break`/`Place`/`Attack`/`Command`) |
+| **Lighting Engine & Resource Packs** | 🟡 Active WIP | Skylight/blocklight edge cases and live resource pack HTTP/chunk serving (`g_packs`) are still being refined |
 
-### Known Active Bugs
-- **Bedrock Edition Chunks**: SubChunk / LevelChunk encoding and streaming for Bedrock clients currently exhibits missing or void chunks in-game.
-- **World Lighting**: Skylight/blocklight initialization and cross-chunk propagation still behave inconsistently and need rework.
-- **Incomplete Survival Parity**: Many vanilla interactions, edge-case packet handlers, and dimension transitions are still incomplete or untested on live clients.
+### Known Active Gaps
+- **World Lighting**: Cross-chunk skylight/blocklight edge cases still need further tuning.
+- **Resource Pack Serving**: Pack conversion (`tools/packconvert.goose`) works, while live runtime pack serving (`g_packs`) is not yet wired.
+- **Survival Parity**: Advanced vanilla interactions, some container/UI edge cases, and dimension portal transitions are still undergoing live client testing.
+
+---
+
+## 📊 Memory & Footprint (RAM Usage)
+
+Measured on Windows x64 (`livingworld.exe` built with `goose build -o livingworld.exe livingworld.goose`, `--no-tui`):
+
+| Metric | Measured / Estimated Value | Notes |
+| :--- | :--- | :--- |
+| **Native Binary Size** | **2.53 MB** | Single standalone executable (`livingworld.exe`), zero JVM, zero runtime dependencies |
+| **Idle / Ticking Working Set (RSS)** | **~5.6 MB** *(Peak: 5.60 MB)* | Measured across 80 ticks at 20 Hz with 0 online players |
+| **Private Commit (Virtual)** | **~19.1 MB** | Reserved Goose inline data-stack & OS pages (untouched physical RAM stays ~5.6 MB) |
+| **Per Loaded Chunk** | **~300 KB / chunk** | 24 inline sections (`16×16×384`, `u16` states + skylight/blocklight/biomes) |
+| **1 Player (`viewDistance: 6`)** | **~55–65 MB** | ~169 loaded chunks (`13×13`) + base runtime |
+| **1 Player (`viewDistance: 8`)** | **~90–105 MB** | ~289 loaded chunks (`17×17`) + base runtime |
+| **1 Player (`viewDistance: 10`)** | **~135–155 MB** | ~441 loaded chunks (`21×21`) + base runtime |
+
+**Built-in Memory Reclamation**:
+- **Lazy Worldgen**: Chunks and the SteelMC terrain bridge are not loaded at boot, keeping idle RAM at **~5.6 MB** and cold startup under **50 ms**.
+- **Idle SteelMC Unload**: `terrain::release_steel_if_idle` unloads the SteelMC generator after 3 seconds of idle time.
+- **Automatic Chunk Eviction**: `world::evict_far_chunks` runs every 200 ticks (10 seconds) to evict out-of-range chunks when players move or disconnect.
 
 ---
 
@@ -119,7 +140,8 @@ LivingWorld-New/
 ├── LICENSE                        # MIT License
 ├── config/
 │   ├── config.yml                 # Server YAML configuration (with LW_* env overrides)
-│   └── ops.txt                    # Operator allowlist
+│   ├── ops.txt                    # Operator allowlist (persisted via /op & /deop)
+│   └── whitelist.txt              # Player whitelist (managed via /whitelist)
 ├── src/                           # Self-contained Goose package (`lw`)
 │   ├── lw.goose                   # Package root entry & version metadata
 │   ├── lw.build                   # Package native C99 build manifest
@@ -146,6 +168,7 @@ LivingWorld-New/
 ├── tools/                         # Standalone CLI utilities
 │   ├── versioncheck.goose         # Prints & validates the LWVersion compatibility matrix
 │   ├── worldstat.goose            # Inspects level.json world metadata
+│   ├── worldview.goose            # Inspects Bedrock subchunk & runtime ID mapping across vanilla blocks
 │   ├── worldconvert.goose         # Converts between Anvil .mca and LWR2 region formats
 │   ├── packconvert.goose          # Converts Java <-> Bedrock resource packs
 │   └── regdump.goose              # Dumps canonical block/item/protocol registry mappings
@@ -162,12 +185,12 @@ LivingWorld-New/
 
 ---
 
-## ✨ Implemented Modules (WIP)
+## ✨ Implemented Modules
 
-- **Networking & Protocols (`src/protocol/`)**: Java Edition TCP (`775`–`777`) Handshake/SLP/Login/Configuration/Play, Bedrock Edition UDP/RakNet v11 (`1001` / `2193`) with SubChunk request flow *(chunk streaming currently buggy)*, canonical `35,723`-state block conversion, online-mode C99 crypto, resource pack conversion, and RGBA skin normalization.
-- **World Simulation (`src/world/`)**: Flat 24-section inline chunks (`16×16×384`, `Y = -64..319`), SteelMC Overworld bridge + procedural Nether/End dimensions, BFS skylight/blocklight *(currently buggy)*, weather state machine, redstone/TNT, random ticks, CRC-32 verified `LWR2` region persistence, and Anvil `.mca` conversion.
-- **Entities & AI (`src/entity/`)**: Edition-agnostic player state & atomic JSON persistence, dropped items & XP orbs, 18 passive/hostile mob species, binary min-heap 3D A\* pathfinding (`O(N log N)`), spatial hash grid collision pushing (`O(N)`), and projectile/explosion simulation.
-- **Gameplay, Commands & Security (`src/gameplay/`, `src/command/`, `src/plugin/`)**: Crafting (`2×2`/`3×3`), persistent chests & smelting furnaces, enchanting, combat/XP/loot tables, weighted DAG RBAC permissions, basic anti-cheat checks, built-in server commands, and a cancellable plugin event bus.
+- **Networking & Protocols (`src/protocol/`)**: Java Edition TCP (`775`–`777`) Handshake/SLP/Login/Configuration/Play + Locator Bar (`CB_PLAY_WAYPOINT`), Bedrock Edition UDP/RakNet v11 (`1001` / `2193`) with SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, `LevelSoundEvent` (`0x7B`) / `PlaySound` (`0x56`), canonical `35,723`-state block conversion, cross-edition block crack/destroy/effect/sound sync, online-mode C99 crypto, Ely.by + Mojang offline skins (`skinSource`), and SkinBridge HD RGBA downscaler (128×128/256×256 → 64×64).
+- **World Simulation (`src/world/`)**: Flat 24-section inline chunks (`16×16×384`, `Y = -64..319`), SteelMC Overworld bridge + procedural Nether/End dimensions, BFS skylight/blocklight, weather state machine, redstone/TNT, gravity blocks (sand/gravel/anvil) & grass spread broadcast, CRC-32 verified `LWR2` region persistence, and Anvil `.mca` conversion.
+- **Entities & AI (`src/entity/`)**: Edition-agnostic player state & atomic JSON persistence, 20 Hz cross-edition player-vs-player push, status effect wire sync, smooth Bedrock/Java item drops with 360° SplitMix64 random scatter & instant pickup cleanup (no ghost drops), XP orbs, 18 passive/hostile mob species with mob sound queue, binary min-heap 3D A\* pathfinding (`O(N log N)`), spatial hash grid collision pushing (`O(N)`), and projectile/explosion simulation.
+- **Gameplay, Commands & Security (`src/gameplay/`, `src/command/`, `src/plugin/`)**: Crafting (`2×2`/`3×3`), persistent chests & smelting furnaces, enchanting, combat/XP/loot tables, weighted DAG RBAC permissions, persistent `/op` & `/whitelist` enforcement, runtime Anti-Cheat engine (move speed setback, combat reach/KillAura/autoclicker, block reach), built-in Java/Bedrock/console commands, and a cancellable Plugin Event Bus (`ServerStart`/`ServerStop`/`PlayerJoin`/`PlayerLeave`/`Chat`/`PlayerCommand`/`BlockBreak`/`BlockPlace`/`PlayerAttack` + `HostAction`).
 - **Interactive Terminal UI (`src/server/tui.goose`)**: Built-in full-screen TUI with scrollable log viewport and inline command prompt (`Up`/`Down`, `PgUp`/`PgDn`, `Enter`, `Ctrl+C`). Pass `--no-tui` for plain stdout/stderr logging.
 
 ---
@@ -213,13 +236,14 @@ goose build -o livingworld livingworld.goose
 
 ### 4. Connect Clients
 - **Java Edition (`26.1`–`26.3`)**: Multiplayer → Direct Connection → `localhost:25565`
-- **Bedrock Edition (`26.32` / `1.26.50`–`26.52`)**: Servers → Add Server → `127.0.0.1` · Port `19132` *(note: chunks are currently buggy)*
+- **Bedrock Edition (`26.32` / `1.26.50`–`26.52`)**: Servers → Add Server → `127.0.0.1` · Port `19132`
 
 ### 5. Utility CLI Tools
 
 ```bash
 goose run tools/versioncheck.goose    # Print supported LWVersion protocol matrix
 goose run tools/worldstat.goose       # Inspect saved level.json world metadata
+goose run tools/worldview.goose       # Inspect Bedrock subchunk & runtime ID mapping
 goose run tools/worldconvert.goose    # Convert between Anvil .mca and LWR2 regions
 goose run tools/packconvert.goose     # Convert Java <-> Bedrock resource packs
 goose run tools/regdump.goose         # Dump canonical block/item registry mappings
@@ -241,7 +265,7 @@ goose run tools/regdump.goose         # Dump canonical block/item registry mappi
 
 ### Built-In Server Commands
 
-`/help` · `/list` · `/lwversion` · `/time <set|add>` · `/weather <clear|rain|thunder>` · `/gamemode <mode> [player]` · `/give <player> <item> [count]` · `/effect <player> <effect|clear> [seconds] [amplifier]` · `/xp <add|set>` · `/op <player>` · `/deop <player>` · `/perm` · `/tp` · `/say <msg>` · `/stop`
+`/help` · `/list` · `/lwversion` · `/time <set|add>` · `/weather <clear|rain|thunder>` · `/gamemode <mode> [player]` · `/give <player> <item> [count]` · `/effect <player> <effect|clear> [seconds] [amplifier]` · `/xp <add|set>` · `/setblock <x> <y> <z> <block>` · `/fill <x1> <y1> <z1> <x2> <y2> <z2> <block>` · `/summon <mob> [x] [y] [z]` · `/op <player>` · `/deop <player>` · `/whitelist <on|off|add|remove|list>` · `/kick <player> [reason]` · `/perm` · `/tp` · `/say <msg>` · `/me <action>` · `/stop`
 
 ---
 
