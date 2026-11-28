@@ -1,0 +1,46 @@
+[
+  {
+    "name": "furnace_smelting_raw_iron",
+    "area": "6_containers",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 2 64 2 minecraft:furnace"},
+      {"action": "command", "cmd": "give @s raw_iron 4"},
+      {"action": "command", "cmd": "give @s coal 4"},
+      {"action": "interact", "x": 2, "y": 64, "z": 2, "face": 1},
+      {"action": "wait", "seconds": 0.6}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "enchant_table_15_bookshelves",
+    "area": "7_items_enchants_xp",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 6 64 6 minecraft:enchanting_table"},
+      {"action": "command", "cmd": "fill 4 64 4 8 64 4 minecraft:bookshelf"},
+      {"action": "command", "cmd": "fill 4 64 8 8 64 8 minecraft:bookshelf"},
+      {"action": "command", "cmd": "fill 4 64 5 4 64 7 minecraft:bookshelf"},
+      {"action": "command", "cmd": "fill 8 64 5 8 64 6 minecraft:bookshelf"},
+      {"action": "command", "cmd": "xp add @s 1395"},
+      {"action": "command", "cmd": "give @s diamond_pickaxe 1"},
+      {"action": "command", "cmd": "give @s lapis_lazuli 16"},
+      {"action": "interact", "x": 6, "y": 64, "z": 6, "face": 1},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "anvil_combine_and_rename",
+    "area": "6_containers",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 7 64 2 minecraft:anvil"},
+      {"action": "command", "cmd": "give @s diamond_sword 2"},
+      {"action": "command", "cmd": "xp add @s 352"},
+      {"action": "interact", "x": 7, "y": 64, "z": 2, "face": 1},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  }
+]

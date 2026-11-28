@@ -1,0 +1,21 @@
+[
+  {
+    "name": "crossplay_headless_smoke_login_move_blocks_containers",
+    "area": "16_perf_difftest_clients",
+    "seed": 12345,
+    "steps": [
+      {"action": "wait", "seconds": 0.4},
+      {"action": "move", "x": 4.5, "y": 64.0, "z": 4.5, "on_ground": true},
+      {"action": "command", "cmd": "setblock 5 64 4 minecraft:stone"},
+      {"action": "dig", "x": 5, "y": 64, "z": 4, "face": 1},
+      {"action": "command", "cmd": "give @s cobblestone 4"},
+      {"action": "place", "x": 5, "y": 63, "z": 4, "face": 1, "slot": 0},
+      {"action": "command", "cmd": "setblock 4 64 5 minecraft:chest"},
+      {"action": "interact", "x": 4, "y": 64, "z": 5, "face": 1},
+      {"action": "command", "cmd": "setblock 5 64 5 minecraft:furnace"},
+      {"action": "interact", "x": 5, "y": 64, "z": 5, "face": 1},
+      {"action": "wait", "seconds": 0.3}
+    ],
+    "expect": {"logged_in": true}
+  }
+]

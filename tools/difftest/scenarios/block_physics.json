@@ -1,0 +1,41 @@
+[
+  {
+    "name": "falling_sand_on_torch",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 4 64 4 minecraft:torch"},
+      {"action": "command", "cmd": "setblock 4 67 4 minecraft:sand"},
+      {"action": "wait", "seconds": 1.2}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "lava_plus_water_cobblestone_and_obsidian",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 8 64 4 minecraft:water"},
+      {"action": "command", "cmd": "setblock 10 64 4 minecraft:lava"},
+      {"action": "wait", "seconds": 1.2},
+      {"action": "command", "cmd": "setblock 12 64 4 minecraft:lava"},
+      {"action": "command", "cmd": "setblock 12 65 4 minecraft:water"},
+      {"action": "wait", "seconds": 0.8}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "crop_growth_wheat_and_carrots",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 15 63 4 minecraft:water"},
+      {"action": "command", "cmd": "setblock 16 63 4 minecraft:farmland[moisture=7]"},
+      {"action": "command", "cmd": "setblock 16 64 4 minecraft:wheat[age=0]"},
+      {"action": "command", "cmd": "setblock 14 63 4 minecraft:farmland[moisture=7]"},
+      {"action": "command", "cmd": "setblock 14 64 4 minecraft:carrots[age=0]"},
+      {"action": "wait", "seconds": 1.2}
+    ],
+    "expect": {"logged_in": true}
+  }
+]
