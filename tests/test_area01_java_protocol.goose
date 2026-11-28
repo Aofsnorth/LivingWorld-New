@@ -1,0 +1,284 @@
+// Area 01: Java Edition 26.3 (Protocol 777) protocol unit tests.
+// Covers explosion_emitter particle ID (29), KnownPacks decode/handshake gating,
+// Configuration KeepAlive reply (CB_CFG_KEEP_ALIVE), resource pack format 97.1,
+// and Protocol 777 packet ID verification.
+namespace test_area01_java_protocol;
+
+import std;
+import binary;
+import lw.core.net;
+import lw.core.config;
+import lw.gameplay.permission;
+import lw.gameplay.container;
+import lw.entity.drops;
+import lw.entity.player;
+import lw.entity.mob;
+import lw.world.world;
+import lw.protocol.codec;
+import lw.protocol.java;
+import lw.protocol.java_packets;
+import lw.protocol.java_registries;
+import lw.protocol.resourcepack;
+
+fn run_all() {
+    test_java_26_3_packet_ids();
+    test_explode_particle_id_29();
+    test_decode_known_packs_and_bounds();
+    test_config_known_packs_handshake_and_keep_alive();
+    test_resourcepack_format_97_1();
+    print("[PASS] test_area01_java_protocol");
+}
+
+fn contains_bytes(haystack: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 { return true; }
+    if haystack.len < needle.len { return false; }
+    let limit = haystack.len - needle.len + 1;
+    for i in limit {
+        if haystack[i..(i + needle.len)] == needle { return true; }
+    }
+    return false;
+}
+
+fn test_java_26_3_packet_ids() {
+    // Clientbound Configuration (Protocol 777)
+    assert(java_packets::CB_CFG_FINISH == 3);
+    assert(java_packets::CB_CFG_KEEP_ALIVE == 4);
+    assert(java_packets::CB_CFG_PING == 5);
+    assert(java_packets::CB_CFG_REGISTRY_DATA == 7);
+    assert(java_packets::CB_CFG_UPDATE_TAGS == 14);
+    assert(java_packets::CB_CFG_KNOWN_PACKS == 15);
+
+    // Serverbound Configuration (Protocol 777)
+    assert(java_packets::SB_CFG_CLIENT_INFO == 0);
+    assert(java_packets::SB_CFG_FINISH == 3);
+    assert(java_packets::SB_CFG_KEEP_ALIVE == 4);
+    assert(java_packets::SB_CFG_PONG == 5);
+    assert(java_packets::SB_CFG_KNOWN_PACKS == 7);
+
+    // Key Clientbound/Serverbound Play IDs (Protocol 777)
+    assert(java_packets::CB_PLAY_EXPLODE == 36);
+    assert(java_packets::CB_PLAY_KEEP_ALIVE == 45);
+    assert(java_packets::CB_PLAY_CHUNK_DATA == 46);
+    assert(java_packets::CB_PLAY_LOGIN == 50);
+    assert(java_packets::SB_PLAY_KEEP_ALIVE == 28);
+}
+
+fn test_explode_particle_id_29() {
+    var pkt: u8[>..] = [];
+    java_packets::encode_explode(pkt, 10.5, 64.0, -3.25, 4.0);
+
+    let plen, n0, ok0 = codec::read_i32(pkt, 0);
+    assert(ok0 && plen > 0 && n0 + plen == pkt.len);
+
+    let body = pkt[n0..(n0 + plen)];
+    let pid, n1, ok1 = codec::read_i32(body, 0);
+    assert(ok1 && pid == java_packets::CB_PLAY_EXPLODE);
+
+    var off: i64 = n1;
+    let x, ok_x = binary::read_f64be(body, off);
+    let y, ok_y = binary::read_f64be(body, off + 8);
+    let z, ok_z = binary::read_f64be(body, off + 16);
+    let r, ok_r = binary::read_f32be(body, off + 24);
+    assert(ok_x && ok_y && ok_z && ok_r);
+    assert(x == 10.5 && y == 64.0 && z == -3.25 && r == 4.0);
+    off += 28;
+
+    let block_cnt, n_bc, ok_bc = codec::read_i32(body, off);
+    assert(ok_bc && block_cnt == 0);
+    off += n_bc;
+
+    assert(off < body.len && body[off] == 0); // optional playerKnockback = false
+    off += 1;
+
+    // Java 26.3: minecraft:explosion_emitter particle_type protocol_id == 29 (not 22)
+    let particle_id, n_p, ok_p = codec::read_i32(body, off);
+    assert(ok_p && particle_id == 29);
+    off += n_p;
+
+    let sound_id, n_s, ok_s = codec::read_i32(body, off);
+    assert(ok_s && sound_id == 0);
+    off += n_s;
+
+    let sound_name, n_sn, ok_sn = codec::read_string(body, off, 128);
+    assert(ok_sn && sound_name == "minecraft:entity.generic.explode");
+    off += n_sn;
+
+    assert(off < body.len && body[off] == 0); // fixedRange = false
+    off += 1;
+
+    let bp_cnt, n_bp, ok_bp = codec::read_i32(body, off);
+    assert(ok_bp && bp_cnt == 0 && off + n_bp == body.len);
+}
+
+fn test_decode_known_packs_and_bounds() {
+    // 1. Valid 1-pack payload matching encode_known_packs
+    var valid1: u8[>..] = [];
+    codec::write_i32(valid1, 1);
+    codec::write_string(valid1, "minecraft");
+    codec::write_string(valid1, "core");
+    codec::write_string(valid1, "26.3");
+    let c1, ok1 = java_packets::decode_known_packs(valid1);
+    assert(ok1 && c1 == 1);
+
+    // 2. Valid 0-pack payload
+    var valid0: u8[>..] = [];
+    codec::write_i32(valid0, 0);
+    let c0, ok0 = java_packets::decode_known_packs(valid0);
+    assert(ok0 && c0 == 0);
+
+    // 3. Empty payload -> rejected
+    let _, ok_empty = java_packets::decode_known_packs("");
+    assert(!ok_empty);
+
+    // 4. Negative count -> rejected
+    var neg: u8[>..] = [];
+    codec::write_i32(neg, -1);
+    let _, ok_neg = java_packets::decode_known_packs(neg);
+    assert(!ok_neg);
+
+    // 5. Excessive count (> 64) -> rejected
+    var too_many: u8[>..] = [];
+    codec::write_i32(too_many, 65);
+    let _, ok_many = java_packets::decode_known_packs(too_many);
+    assert(!ok_many);
+
+    // 6. Truncated entry -> rejected
+    var trunc: u8[>..] = [];
+    codec::write_i32(trunc, 1);
+    codec::write_string(trunc, "minecraft");
+    let _, ok_trunc = java_packets::decode_known_packs(trunc);
+    assert(!ok_trunc);
+
+    // 7. encode_config_keep_alive writes CB_CFG_KEEP_ALIVE (4) + big-endian i64
+    var ka_pkt: u8[>..] = [];
+    java_packets::encode_config_keep_alive(ka_pkt, 1234567890123);
+    let klen, kn0, kok0 = codec::read_i32(ka_pkt, 0);
+    assert(kok0 && kn0 + klen == ka_pkt.len);
+    let kbody = ka_pkt[kn0..(kn0 + klen)];
+    let kpid, kn1, kok1 = codec::read_i32(kbody, 0);
+    assert(kok1 && kpid == java_packets::CB_CFG_KEEP_ALIVE);
+    let kval, kok2 = binary::read_i64be(kbody, kn1);
+    assert(kok2 && kval == 1234567890123);
+}
+
+fn test_config_known_packs_handshake_and_keep_alive() {
+    var cfg = config::default_config();
+    cfg.world.world_type = "superflat";
+    cfg.world.persistence = false;
+    cfg.java.bind = "127.0.0.1";
+    cfg.java.port = 39255;
+
+    var w = world::World {};
+    world::init(w, cfg.world, 42);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server {};
+    assert(java_proto::start(jsrv, cfg));
+    jsrv.enable_compression = false;
+
+    let cli = net::tcp_connect("127.0.0.1", 39255);
+    assert(cli >= 0);
+
+    // Handshake (proto 777, next_state = 2 Login) + Login Start ("Aofsnorth")
+    var hs: u8[>..] = [];
+    codec::write_i32(hs, 777);
+    codec::write_string(hs, "127.0.0.1");
+    binary::write_u16be(hs, 39255);
+    codec::write_i32(hs, 2);
+    var ls: u8[>..] = [];
+    codec::write_string(ls, "Aofsnorth");
+    var wire: u8[>..] = [];
+    codec::frame_java_packet(wire, 0x00, hs);
+    codec::frame_java_packet(wire, 0x00, ls);
+    assert(net::tcp_send(cli, wire) == wire.len);
+
+    var lresp: u8[>..] = [];
+    var tries = 0;
+    while lresp.len <= 16 && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let _ = net::tcp_recv(cli, lresp, 1024);
+        tries++;
+    }
+    assert(lresp.len > 16 && jsrv.conns.len == 1);
+
+    // Login Acknowledged (0x03) -> server enters Configuration and sends ONLY CB_CFG_KNOWN_PACKS
+    var empty: u8[>..] = [];
+    var ack:   u8[>..] = [];
+    codec::frame_java_packet(ack, 0x03, empty);
+    assert(net::tcp_send(cli, ack) == ack.len);
+
+    var kp_resp: u8[>..] = [];
+    for _ in 5 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let _ = net::tcp_recv(cli, kp_resp, 4096);
+    }
+    assert(kp_resp.len > 0);
+    assert(!jsrv.conns[0].cfg_known_packs_ack);
+    assert(!jsrv.conns[0].cfg_registries_sent);
+
+    let kplen, kpn0, kpok0 = codec::read_i32(kp_resp, 0);
+    assert(kpok0 && kpn0 + kplen == kp_resp.len);
+    let kpbody = kp_resp[kpn0..(kpn0 + kplen)];
+    let kppid, kpn1, kpok1 = codec::read_i32(kpbody, 0);
+    assert(kpok1 && kppid == java_packets::CB_CFG_KNOWN_PACKS);
+    let kpcnt, kpok2 = java_packets::decode_known_packs(kpbody[kpn1..]);
+    assert(kpok2 && kpcnt == 1);
+
+    // Send SB_CFG_KEEP_ALIVE (4) -> server replies with CB_CFG_KEEP_ALIVE (4), NOT CB_CFG_PING (5)
+    var ka_body: u8[>..] = [];
+    binary::write_i64be(ka_body, 72623859790382856);
+    var ka_wire: u8[>..] = [];
+    codec::frame_java_packet(ka_wire, java_packets::SB_CFG_KEEP_ALIVE, ka_body);
+    assert(net::tcp_send(cli, ka_wire) == ka_wire.len);
+
+    var ka_resp: u8[>..] = [];
+    for _ in 5 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let _ = net::tcp_recv(cli, ka_resp, 1024);
+    }
+    assert(ka_resp.len > 0);
+    let rlen, rn0, rok0 = codec::read_i32(ka_resp, 0);
+    assert(rok0 && rn0 + rlen == ka_resp.len);
+    let rbody = ka_resp[rn0..(rn0 + rlen)];
+    let rpid, rn1, rok1 = codec::read_i32(rbody, 0);
+    assert(rok1 && rpid == java_packets::CB_CFG_KEEP_ALIVE);
+    let rval, rok2 = binary::read_i64be(rbody, rn1);
+    assert(rok2 && rval == 72623859790382856);
+    assert(jsrv.conns[0].last_keep_alive_id == 72623859790382856);
+
+    // Now send SB_CFG_KNOWN_PACKS (7) -> server immediately dumps 32 registries + tags + FinishConfig
+    var skp_body: u8[>..] = [];
+    codec::write_i32(skp_body, 1);
+    codec::write_string(skp_body, "minecraft");
+    codec::write_string(skp_body, "core");
+    codec::write_string(skp_body, "26.3");
+    var skp_wire: u8[>..] = [];
+    codec::frame_java_packet(skp_wire, java_packets::SB_CFG_KNOWN_PACKS, skp_body);
+    assert(net::tcp_send(cli, skp_wire) == skp_wire.len);
+
+    var reg_resp: u8[>..] = [];
+    tries = 0;
+    while tries < 200 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let got = net::tcp_recv(cli, reg_resp, 4096);
+        if got <= 0 && reg_resp.len > 3000 { break; }
+        tries++;
+    }
+    assert(jsrv.conns[0].cfg_known_packs_ack && jsrv.conns[0].cfg_registries_sent);
+    assert(reg_resp.len > 3000 && java_registries::REGISTRY_COUNT == 32);
+
+    net::close(cli);
+    java_proto::stop(jsrv);
+}
+
+fn test_resourcepack_format_97_1() {
+    var mcmeta: u8[>..] = [];
+    resourcepack::build_java_pack_mcmeta("Wilderness Bound", 0, mcmeta);
+    assert(contains_bytes(mcmeta, "\"pack_format\": 97"));
+    assert(contains_bytes(mcmeta, "\"min_format\": [97, 1]"));
+    assert(contains_bytes(mcmeta, "\"max_format\": [97, 1]"));
+    assert(!contains_bytes(mcmeta, "\"pack_format\": 55"));
+}

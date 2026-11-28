@@ -109,6 +109,16 @@ fn send_initial_play(
     }
 }
 
+fn send_configuration_registries(c: JavaConn&) {
+    if c.cfg_registries_sent { return; }
+    c.cfg_registries_sent = true;
+    var cfg_wire: u8[>..] = [];
+    java_registries::encode_all_registries(cfg_wire);
+    java_registries::encode_update_tags(cfg_wire);
+    java_packets::encode_finish_configuration(cfg_wire);
+    send_conn(c, cfg_wire);
+}
+
 fn handle_pre_play(
     s:          Server&,
     c:          JavaConn&,
@@ -246,13 +256,13 @@ fn handle_pre_play(
                 codec::frame_java_packet(pkt, 0x02, body);
                 send_conn(c, pkt);
             } else if pid == 0x03 {
-                // Login Acknowledged -> Configuration: KnownPacks + 32 Vanilla 26.3 Registries + Tags + Finish
+                // Login Acknowledged -> Configuration: send KnownPacks and await SB_CFG_KNOWN_PACKS (7)
                 c.state = ConnState.Configuration;
+                c.cfg_known_packs_ack = false;
+                c.cfg_registries_sent = false;
+                c.cfg_wait_polls = 0;
                 var cfg_wire: u8[>..] = [];
                 java_packets::encode_known_packs(cfg_wire);
-                java_registries::encode_all_registries(cfg_wire);
-                java_registries::encode_update_tags(cfg_wire);
-                java_packets::encode_finish_configuration(cfg_wire);
                 send_conn(c, cfg_wire);
             }
         },
@@ -267,13 +277,25 @@ fn handle_pre_play(
                 format(join_msg, c.username, " joined the game");
                 broadcast_system_chat_colored(s, join_msg, "yellow");
                 let _ = plugin::emit_actor(plugin::EventKind.PlayerJoin, c.username);
-            } else if pid == java_packets::SB_CFG_KEEP_ALIVE {
-                let ka_id, _, ok = codec::read_i64(payload, 0);
+            } else if pid == java_packets::SB_CFG_KNOWN_PACKS {
+                let _, ok = java_packets::decode_known_packs(payload);
                 if ok {
-                    var pong: u8[>..] = [];
-                    java_packets::encode_config_ping(pong, ka_id as i32);
-                    send_conn(c, pong);
+                    c.cfg_known_packs_ack = true;
+                    send_configuration_registries(c);
                 }
+            } else if pid == java_packets::SB_CFG_KEEP_ALIVE {
+                let ka_id, ok = binary::read_i64be(payload, 0);
+                if ok {
+                    c.keep_alive_tick = s.tick_count;
+                    if ka_id != c.last_keep_alive_id {
+                        c.last_keep_alive_id = ka_id;
+                        var ka_reply: u8[>..] = [];
+                        java_packets::encode_config_keep_alive(ka_reply, ka_id);
+                        send_conn(c, ka_reply);
+                    }
+                }
+            } else if pid == java_packets::SB_CFG_PONG {
+                let _, _ = binary::read_i32be(payload, 0);
             } else if pid == java_packets::SB_CFG_CLIENT_INFO {
                 let _, n1, ok1 = codec::read_string(payload, 0, 32);
                 if ok1 && n1 < payload.len {

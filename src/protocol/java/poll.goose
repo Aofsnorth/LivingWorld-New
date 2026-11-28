@@ -16,6 +16,7 @@ import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.chunks;
+import protocol.java.handshake;
 import protocol.java.handlers;
 
 fn sync_open_furnaces(s: Server&, containers: container::Store&) {
@@ -73,6 +74,20 @@ fn poll(
         if c.fd < 0 { continue; }
         flush_tx(c);
         match c.state {
+            Configuration => {
+                if !c.cfg_registries_sent {
+                    c.cfg_wait_polls++;
+                    if c.cfg_wait_polls >= 40 {
+                        send_configuration_registries(c);
+                    }
+                }
+                if send_ka {
+                    c.last_keep_alive_id = s.tick_count;
+                    var cfg_ka: u8[>..] = [];
+                    java_packets::encode_config_keep_alive(cfg_ka, s.tick_count);
+                    send_conn(c, cfg_ka);
+                }
+            },
             Play => {
                 if send_ka { send_conn(c, ka_pkt); }
                 if c.chunk_queue.len > 0 && c.tx_buf.len < 65536 {

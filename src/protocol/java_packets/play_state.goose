@@ -17,6 +17,12 @@ fn encode_known_packs(out: u8[>..]&) {
     codec::frame_java_packet(out, CB_CFG_KNOWN_PACKS, body);
 }
 
+fn encode_config_keep_alive(out: u8[>..]&, keep_alive_id: i64) {
+    var body: u8[>..] = [];
+    binary::write_i64be(body, keep_alive_id);
+    codec::frame_java_packet(out, CB_CFG_KEEP_ALIVE, body);
+}
+
 fn encode_config_ping(out: u8[>..]&, id: i32) {
     var body: u8[>..] = [];
     binary::write_i32be(body, id);

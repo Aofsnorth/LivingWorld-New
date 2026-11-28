@@ -443,7 +443,7 @@ fn encode_explode(out: u8[>..]&, x: f64, y: f64, z: f64, radius: f32) {
     binary::write_f32be(body, radius);
     codec::write_i32(body, 0); // blockCount
     body.push(0); // optional playerKnockback = false
-    codec::write_i32(body, 22); // explosion_emitter particle ID
+    codec::write_i32(body, 29); // explosion_emitter particle ID (Java 26.3)
     codec::write_i32(body, 0); // direct SoundEvent
     codec::write_string(body, "minecraft:entity.generic.explode");
     body.push(0); // fixedRange = false
