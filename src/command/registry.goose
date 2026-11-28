@@ -8,6 +8,7 @@ import command.parser;
 struct CommandSpec {
     name:            const u8[:] = "",
     perm_node:       const u8[:] = "",
+    op_level:        u8          = 0,
     default_allowed: bool        = false,
     optional_args:   bool        = false,
     usage:           const u8[:] = "",
@@ -15,87 +16,116 @@ struct CommandSpec {
 }
 
 const BUILTIN_SPEC_COUNT: i64 = 23;
+const TOTAL_SPEC_COUNT:   i64 = 31;
 
 fn spec_count() -> i64 {
     return BUILTIN_SPEC_COUNT;
 }
 
+fn total_spec_count() -> i64 {
+    return TOTAL_SPEC_COUNT;
+}
+
 fn spec_at(idx: i64) -> CommandSpec {
     if idx == 0 {
-        return CommandSpec { name: "help", perm_node: "help", default_allowed: true, optional_args: true, usage: "/help [command]", description: "List commands or inspect usage" };
+        return CommandSpec { name: "help", perm_node: "help", op_level: 0, default_allowed: true, optional_args: true, usage: "/help [command]", description: "List commands or inspect usage" };
     }
     if idx == 1 {
-        return CommandSpec { name: "list", perm_node: "list", default_allowed: true, optional_args: true, usage: "/list", description: "List online players" };
+        return CommandSpec { name: "list", perm_node: "list", op_level: 0, default_allowed: true, optional_args: true, usage: "/list", description: "List online players" };
     }
     if idx == 2 {
-        return CommandSpec { name: "lwversion", perm_node: "lwversion", default_allowed: true, optional_args: true, usage: "/lwversion", description: "Show LivingWorld protocol & build info" };
+        return CommandSpec { name: "lwversion", perm_node: "lwversion", op_level: 0, default_allowed: true, optional_args: true, usage: "/lwversion", description: "Show LivingWorld protocol & build info" };
     }
     if idx == 3 {
-        return CommandSpec { name: "msg", perm_node: "msg", default_allowed: true, usage: "/msg <player> <text>", description: "Send a private message (aliases: /tell, /w)" };
+        return CommandSpec { name: "msg", perm_node: "msg", op_level: 0, default_allowed: true, usage: "/msg <player> <text>", description: "Send a private message (aliases: /tell, /w)" };
     }
     if idx == 4 {
-        return CommandSpec { name: "me", perm_node: "me", default_allowed: true, usage: "/me <action>", description: "Broadcast an emote action" };
+        return CommandSpec { name: "me", perm_node: "me", op_level: 0, default_allowed: true, usage: "/me <action>", description: "Broadcast an emote action" };
     }
     if idx == 5 {
-        return CommandSpec { name: "say", perm_node: "say", default_allowed: true, usage: "/say <message>", description: "Broadcast a server chat message" };
+        return CommandSpec { name: "say", perm_node: "say", op_level: 0, default_allowed: true, usage: "/say <message>", description: "Broadcast a server chat message" };
     }
     if idx == 6 {
-        return CommandSpec { name: "gamemode", perm_node: "gamemode", default_allowed: false, usage: "/gamemode <mode> [player|@s|@p]", description: "Change gamemode (alias: /gm)" };
+        return CommandSpec { name: "gamemode", perm_node: "gamemode", op_level: 2, default_allowed: false, usage: "/gamemode <mode> [targets]", description: "Change gamemode (alias: /gm)" };
     }
     if idx == 7 {
-        return CommandSpec { name: "tp", perm_node: "tp", default_allowed: false, usage: "/tp [player] <target|x y z>", description: "Teleport player (alias: /teleport)" };
+        return CommandSpec { name: "tp", perm_node: "tp", op_level: 2, default_allowed: false, usage: "/tp [targets] <target|x y z>", description: "Teleport player (alias: /teleport)" };
     }
     if idx == 8 {
-        return CommandSpec { name: "give", perm_node: "give", default_allowed: false, usage: "/give [player|@s|@p] <item> [count]", description: "Give items to a player" };
+        return CommandSpec { name: "give", perm_node: "give", op_level: 2, default_allowed: false, usage: "/give [targets] <item> [count]", description: "Give items to a player" };
     }
     if idx == 9 {
-        return CommandSpec { name: "time", perm_node: "time", default_allowed: false, usage: "/time <query|set|add> [value]", description: "Query or change world time" };
+        return CommandSpec { name: "time", perm_node: "time", op_level: 2, default_allowed: false, usage: "/time <query|set|add> [value]", description: "Query or change world time" };
     }
     if idx == 10 {
-        return CommandSpec { name: "weather", perm_node: "weather", default_allowed: false, usage: "/weather <clear|rain|thunder> [sec]", description: "Change world weather" };
+        return CommandSpec { name: "weather", perm_node: "weather", op_level: 2, default_allowed: false, usage: "/weather <clear|rain|thunder> [sec]", description: "Change world weather" };
     }
     if idx == 11 {
-        return CommandSpec { name: "summon", perm_node: "summon", default_allowed: false, usage: "/summon <mob> [x y z]", description: "Summon a mob entity" };
+        return CommandSpec { name: "summon", perm_node: "summon", op_level: 2, default_allowed: false, usage: "/summon <mob> [x y z]", description: "Summon a mob entity" };
     }
     if idx == 12 {
-        return CommandSpec { name: "setblock", perm_node: "setblock", default_allowed: false, usage: "/setblock <x> <y> <z> <block>", description: "Place a single block" };
+        return CommandSpec { name: "setblock", perm_node: "setblock", op_level: 2, default_allowed: false, usage: "/setblock <x> <y> <z> <block> [replace|keep|destroy]", description: "Place a single block" };
     }
     if idx == 13 {
-        return CommandSpec { name: "fill", perm_node: "fill", default_allowed: false, usage: "/fill <x1> <y1> <z1> <x2> <y2> <z2> <block>", description: "Fill a region (up to 32768 blocks)" };
+        return CommandSpec { name: "fill", perm_node: "fill", op_level: 2, default_allowed: false, usage: "/fill <x1> <y1> <z1> <x2> <y2> <z2> <block> [replace|keep|destroy|hollow|outline]", description: "Fill a region (up to 32768 blocks)" };
     }
     if idx == 14 {
-        return CommandSpec { name: "xp", perm_node: "xp", default_allowed: false, usage: "/xp <add|set|query> <player|@s|@p> [amount]", description: "Manage player XP (alias: /experience)" };
+        return CommandSpec { name: "xp", perm_node: "xp", op_level: 2, default_allowed: false, usage: "/xp <add|set|query> <targets> [amount]", description: "Manage player XP (alias: /experience)" };
     }
     if idx == 15 {
-        return CommandSpec { name: "effect", perm_node: "effect", default_allowed: false, usage: "/effect <player|@s|@p> <give|clear> ...", description: "Apply or clear status effects" };
+        return CommandSpec { name: "effect", perm_node: "effect", op_level: 2, default_allowed: false, usage: "/effect <give|clear> <targets> ...", description: "Apply or clear status effects" };
     }
     if idx == 16 {
-        return CommandSpec { name: "op", perm_node: "op", default_allowed: false, usage: "/op <player>", description: "Grant operator privileges" };
+        return CommandSpec { name: "op", perm_node: "op", op_level: 3, default_allowed: false, usage: "/op <player> [1..4]", description: "Grant operator privileges" };
     }
     if idx == 17 {
-        return CommandSpec { name: "deop", perm_node: "deop", default_allowed: false, usage: "/deop <player>", description: "Revoke operator privileges" };
+        return CommandSpec { name: "deop", perm_node: "deop", op_level: 3, default_allowed: false, usage: "/deop <player>", description: "Revoke operator privileges" };
     }
     if idx == 18 {
-        return CommandSpec { name: "ops", perm_node: "op", default_allowed: false, optional_args: true, usage: "/ops", description: "List server operators" };
+        return CommandSpec { name: "ops", perm_node: "op", op_level: 3, default_allowed: false, optional_args: true, usage: "/ops", description: "List server operators" };
     }
     if idx == 19 {
-        return CommandSpec { name: "whitelist", perm_node: "whitelist", default_allowed: false, usage: "/whitelist <on|off|add|remove|list>", description: "Manage server whitelist" };
+        return CommandSpec { name: "whitelist", perm_node: "whitelist", op_level: 3, default_allowed: false, usage: "/whitelist <on|off|add|remove|list>", description: "Manage server whitelist" };
     }
     if idx == 20 {
-        return CommandSpec { name: "kick", perm_node: "kick", default_allowed: false, usage: "/kick <player> [reason]", description: "Disconnect a player" };
+        return CommandSpec { name: "kick", perm_node: "kick", op_level: 3, default_allowed: false, usage: "/kick <targets> [reason]", description: "Disconnect a player" };
     }
     if idx == 21 {
-        return CommandSpec { name: "perm", perm_node: "perm", default_allowed: false, usage: "/perm <allow|deny|unset|check> ...", description: "Manage RBAC permission nodes (aliases: /perms, /permission)" };
+        return CommandSpec { name: "perm", perm_node: "perm", op_level: 3, default_allowed: false, usage: "/perm <check|group|set|grant|revoke|unset|oplevel> ...", description: "Manage RBAC permission nodes (aliases: /perms, /permission)" };
     }
     if idx == 22 {
-        return CommandSpec { name: "stop", perm_node: "stop", default_allowed: false, optional_args: true, usage: "/stop", description: "Gracefully stop the server" };
+        return CommandSpec { name: "stop", perm_node: "stop", op_level: 4, default_allowed: false, optional_args: true, usage: "/stop", description: "Gracefully stop the server" };
+    }
+    if idx == 23 {
+        return CommandSpec { name: "gamerule", perm_node: "gamerule", op_level: 2, default_allowed: false, optional_args: true, usage: "/gamerule [rule] [value]", description: "Query or set vanilla 26.3 gamerules" };
+    }
+    if idx == 24 {
+        return CommandSpec { name: "kill", perm_node: "kill", op_level: 2, default_allowed: false, optional_args: true, usage: "/kill [targets]", description: "Kill target players" };
+    }
+    if idx == 25 {
+        return CommandSpec { name: "seed", perm_node: "seed", op_level: 2, default_allowed: false, optional_args: true, usage: "/seed", description: "Display world seed" };
+    }
+    if idx == 26 {
+        return CommandSpec { name: "difficulty", perm_node: "difficulty", op_level: 2, default_allowed: false, optional_args: true, usage: "/difficulty [peaceful|easy|normal|hard]", description: "Query or change world difficulty" };
+    }
+    if idx == 27 {
+        return CommandSpec { name: "advancement", perm_node: "advancement", op_level: 2, default_allowed: false, usage: "/advancement <grant|revoke> <targets> <everything|only|from|through|until> [advancement]", description: "Grant or revoke player advancements" };
+    }
+    if idx == 28 {
+        return CommandSpec { name: "recipe", perm_node: "recipe", op_level: 2, default_allowed: false, usage: "/recipe <give|take> <targets> <*|recipe>", description: "Give or take recipe book entries" };
+    }
+    if idx == 29 {
+        return CommandSpec { name: "ban", perm_node: "ban", op_level: 3, default_allowed: false, usage: "/ban <player> [reason]", description: "Ban a player from the server" };
+    }
+    if idx == 30 {
+        return CommandSpec { name: "pardon", perm_node: "ban", op_level: 3, default_allowed: false, usage: "/pardon <player>", description: "Unban a player from the server" };
     }
     return CommandSpec {};
 }
 
 fn find_spec(raw_name: const u8[:]) -> CommandSpec, bool {
     let canon = canonical_command(raw_name);
-    for i in BUILTIN_SPEC_COUNT {
+    for i in TOTAL_SPEC_COUNT {
         let sp = spec_at(i);
         if sp.name == canon { return sp, true; }
     }
@@ -111,9 +141,9 @@ fn format_help_list(
 ) {
     out.clear();
     out.append("Commands:");
-    for i in BUILTIN_SPEC_COUNT {
+    for i in TOTAL_SPEC_COUNT {
         let sp = spec_at(i);
-        if check_perm(sender, is_console, perms, sp.perm_node, sp.default_allowed) {
+        if check_perm_level(sender, is_console, perms, sp.perm_node, sp.op_level, sp.default_allowed) {
             out.append(" /");
             out.append(sp.name);
         }
