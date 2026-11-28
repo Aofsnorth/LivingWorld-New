@@ -202,7 +202,8 @@ fn requires_solid_below(id: u16) -> bool {
        has_substring(name, "orchid") || has_substring(name, "allium") ||
        has_substring(name, "azure_bluet") || has_substring(name, "oxeye_daisy") ||
        has_substring(name, "lily_of_the_valley") || has_substring(name, "wither_rose") ||
-       has_substring(name, "fern") || has_substring(name, "mushroom") ||
+       has_substring(name, "fern") || (has_substring(name, "mushroom") && name != "minecraft:shelf_mushroom") ||
+       has_substring(name, "red_shrub") ||
        has_substring(name, "bamboo") || has_substring(name, "kelp") ||
        has_substring(name, "twisting_vines") || has_substring(name, "dead_bush") ||
        has_substring(name, "sweet_berry_bush") || has_substring(name, "pink_petals") ||
@@ -227,7 +228,8 @@ fn is_wall_attached_facing_away(name: const u8[:]) -> bool {
     return has_substring(name, "wall_torch") || has_substring(name, "wall_sign") ||
            has_substring(name, "wall_banner") || has_substring(name, "wall_fan") ||
            has_substring(name, "wall_head") || has_substring(name, "wall_skull") ||
-           has_substring(name, "ladder") || has_substring(name, "tripwire_hook");
+           has_substring(name, "ladder") || has_substring(name, "tripwire_hook") ||
+           name == "minecraft:shelf_mushroom";
 }
 
 fn is_wall_attached(id: u16) -> bool {

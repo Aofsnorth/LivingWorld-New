@@ -8,6 +8,7 @@ import std;
 import gameplay.blocks;
 import gameplay.item;
 import world.chunk;
+import world.weather;
 import world.world;
 
 const DEFAULT_RANDOM_TICK_SPEED: i32 = 3;
@@ -22,12 +23,14 @@ struct LeafDrop {
 
 fn leaf_sapling_item_id(leaf_name: const u8[:]) -> u16 {
     if has_sub(leaf_name, "dark_oak_leaves") { return item::id_by_name("minecraft:dark_oak_sapling"); }
+    if has_sub(leaf_name, "pale_oak_leaves") { return item::id_by_name("minecraft:pale_oak_sapling"); }
     if has_sub(leaf_name, "oak_leaves") { return item::id_by_name("minecraft:oak_sapling"); }
     if has_sub(leaf_name, "birch_leaves") { return item::id_by_name("minecraft:birch_sapling"); }
     if has_sub(leaf_name, "spruce_leaves") { return item::id_by_name("minecraft:spruce_sapling"); }
     if has_sub(leaf_name, "jungle_leaves") { return item::id_by_name("minecraft:jungle_sapling"); }
     if has_sub(leaf_name, "acacia_leaves") { return item::id_by_name("minecraft:acacia_sapling"); }
     if has_sub(leaf_name, "cherry_leaves") { return item::id_by_name("minecraft:cherry_sapling"); }
+    if has_sub(leaf_name, "poplar_leaves") { return item::id_by_name("minecraft:poplar_sapling"); }
     if has_sub(leaf_name, "mangrove_leaves") { return item::id_by_name("minecraft:mangrove_propagule"); }
     return item::ITEM_AIR;
 }
@@ -42,6 +45,11 @@ fn has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     return false;
 }
 
+fn ends_with(hay: const u8[:], suf: const u8[:]) -> bool {
+    if suf.len == 0 || hay.len < suf.len { return false; }
+    return hay[hay.len - suf.len..hay.len] == suf;
+}
+
 fn is_log_block(id: u16) -> bool {
     if id == blocks::OAK_LOG { return true; }
     if blocks::is_air_like(id) || !blocks::is_solid(id) { return false; }
@@ -54,13 +62,152 @@ fn is_flammable(name: const u8[:]) -> bool {
     if name == "minecraft:target" || name == "minecraft:cave_vines" { return false; }
     return has_sub(name, "_planks") || has_sub(name, "_slab") || has_sub(name, "_log") ||
            has_sub(name, "_wood") || has_sub(name, "_leaves") || has_sub(name, "_wool") ||
+           has_sub(name, "_carpet") || has_sub(name, "_fence") ||
            name == "minecraft:bookshelf" || name == "minecraft:hay_block" || name == "minecraft:bamboo" ||
-           name == "minecraft:dried_kelp_block" || name == "minecraft:bamboo_block";
+           name == "minecraft:dried_kelp_block" || name == "minecraft:bamboo_block" ||
+           name == "minecraft:straw_bed" || name == "minecraft:red_shrub" ||
+           name == "minecraft:short_grass" || name == "minecraft:tall_grass" ||
+           name == "minecraft:vine" || name == "minecraft:tnt" ||
+           name == "minecraft:coal_block" || name == "minecraft:composter" ||
+           name == "minecraft:lectern" || name == "minecraft:scaffolding" ||
+           name == "minecraft:moss_block" || name == "minecraft:moss_carpet";
+}
+
+fn is_infiniburn_block(id: u16) -> bool {
+    if id == blocks::NETHERRACK { return true; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return name == "minecraft:netherrack" || name == "minecraft:magma_block";
+}
+
+fn is_soul_fire_base(id: u16) -> bool {
+    if id == blocks::SOUL_SAND { return true; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return name == "minecraft:soul_sand" || name == "minecraft:soul_soil";
+}
+
+fn is_exposed_to_sky(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    let cx = world::floor_div16(x);
+    let cz = world::floor_div16(z);
+    let idx = world::find_chunk(w, cx, cz);
+    if idx < 0 { return false; }
+    let mb = chunk::motion_blocking_y(w.chunks[idx], x - cx * 16, z - cz * 16);
+    return y > mb;
+}
+
+fn is_cold_biome(biome_id: u8) -> bool {
+    var bname: u8[>..] = [];
+    blocks::append_biome_name(biome_id, bname);
+    return has_sub(bname, "snowy_") || has_sub(bname, "frozen_") ||
+           has_sub(bname, "ice_spikes") || has_sub(bname, "grove") ||
+           has_sub(bname, "jagged_peaks");
 }
 
 fn is_crop_name(name: const u8[:]) -> bool {
     return name == "minecraft:wheat" || name == "minecraft:carrots" ||
            name == "minecraft:potatoes" || name == "minecraft:beetroots";
+}
+
+fn is_growable_sapling(name: const u8[:]) -> bool {
+    if !ends_with(name, "_sapling") { return false; }
+    if name == "minecraft:bamboo_sapling" || has_sub(name, "potted_") { return false; }
+    return true;
+}
+
+fn sapling_wood_blocks(sapling_name: const u8[:]) -> u16, u16 {
+    if sapling_name == "minecraft:birch_sapling" {
+        return blocks::id_by_name("minecraft:birch_log"), blocks::id_by_state_str("minecraft:birch_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+    }
+    if sapling_name == "minecraft:spruce_sapling" {
+        return blocks::id_by_name("minecraft:spruce_log"), blocks::id_by_state_str("minecraft:spruce_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+    }
+    if sapling_name == "minecraft:jungle_sapling" {
+        return blocks::id_by_name("minecraft:jungle_log"), blocks::id_by_state_str("minecraft:jungle_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+    }
+    if sapling_name == "minecraft:acacia_sapling" {
+        return blocks::id_by_name("minecraft:acacia_log"), blocks::id_by_state_str("minecraft:acacia_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+    }
+    if sapling_name == "minecraft:dark_oak_sapling" {
+        return blocks::id_by_name("minecraft:dark_oak_log"), blocks::id_by_state_str("minecraft:dark_oak_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+    }
+    if sapling_name == "minecraft:cherry_sapling" {
+        return blocks::id_by_name("minecraft:cherry_log"), blocks::id_by_state_str("minecraft:cherry_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+    }
+    if sapling_name == "minecraft:poplar_sapling" {
+        return blocks::id_by_name("minecraft:poplar_log"), blocks::id_by_state_str("minecraft:orange_poplar_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+    }
+    if sapling_name == "minecraft:pale_oak_sapling" {
+        return blocks::id_by_name("minecraft:pale_oak_log"), blocks::id_by_state_str("minecraft:pale_oak_leaves[distance=1,persistent=false,waterlogged=false]") as u16;
+    }
+    let oak_l = blocks::id_by_state_str("minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]");
+    return blocks::OAK_LOG, if oak_l >= 0 { oak_l as u16 } else { blocks::OAK_LEAVES };
+}
+
+fn try_grow_sapling_tree(w: world::World&, r: rng&, x: i32, y: i32, z: i32, sapling_name: const u8[:]) -> bool {
+    let trunk_h: i32 = 4 + (r.rand_int(2) as i32); // 4 or 5 blocks
+    if y + trunk_h + 2 > chunk::MAX_Y { return false; }
+    // Verify vertical clearance along trunk
+    var dy: i32 = 1;
+    while dy <= trunk_h + 1 {
+        let b, ok = world::get_block_if_loaded(w, x, y + dy, z);
+        if !ok || (!blocks::is_air_like(b) && !blocks::is_leaves(b)) { return false; }
+        dy++;
+    }
+    let log_id, leaf_id = sapling_wood_blocks(sapling_name);
+    if log_id == blocks::AIR { return false; }
+
+    // Turn grass below trunk to dirt
+    let below, bok = world::get_block_if_loaded(w, x, y - 1, z);
+    if bok && below == blocks::GRASS_BLOCK {
+        world::set_block(w, x, y - 1, z, blocks::DIRT);
+    }
+
+    // Place leaf canopy (2 layers of radius 2, top 2 layers of radius 1)
+    var ly: i32 = trunk_h - 2;
+    while ly <= trunk_h + 1 {
+        let rad: i32 = if ly >= trunk_h { 1 } else { 2 };
+        var dz: i32 = -rad;
+        while dz <= rad {
+            var dx: i32 = -rad;
+            while dx <= rad {
+                if !(ly == trunk_h + 1 && dx != 0 && dz != 0) {
+                    let cur, cok = world::get_block_if_loaded(w, x + dx, y + ly, z + dz);
+                    if cok && blocks::is_air_like(cur) {
+                        world::set_block(w, x + dx, y + ly, z + dz, leaf_id);
+                    }
+                }
+                dx++;
+            }
+            dz++;
+        }
+        ly++;
+    }
+
+    // Place trunk
+    for ty in trunk_h {
+        world::set_block(w, x, y + ty, z, log_id);
+    }
+    return true;
+}
+
+fn is_sugar_cane_state(id: u16) -> bool {
+    return id >= blocks::SUGAR_CANE && id < blocks::SUGAR_CANE + 16;
+}
+
+fn is_cactus_state(id: u16) -> bool {
+    return id >= blocks::CACTUS && id < blocks::CACTUS + 16;
+}
+
+fn is_cactus_crowded_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    let dx4: i32[4] = [1, -1, 0, 0];
+    let dz4: i32[4] = [0, 0, 1, -1];
+    for d in 4 {
+        let nb, ok = world::get_block_if_loaded(w, x + dx4[d], y, z + dz4[d]);
+        if !ok { return true; }
+        if blocks::is_solid(nb) || is_cactus_state(nb) { return true; }
+    }
+    return false;
 }
 
 fn is_mushroom_soil(name: const u8[:]) -> bool {
@@ -172,7 +319,9 @@ fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, o
     let id, ok = world::get_block_if_loaded(w, x, y, z);
     if !ok || blocks::is_air_like(id) { return; }
 
-    if id == blocks::GRASS_BLOCK {
+    let is_grass = id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1;
+    let is_mycel = id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;
+    if is_grass || is_mycel {
         let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
         if !aok { return; }
         let light_above = effective_light(w, x, y + 1, z);
@@ -180,8 +329,9 @@ fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, o
             world::set_block(w, x, y, z, blocks::DIRT);
             return;
         }
-        // Spread grass only when light >= 9
+        // Spread grass/mycelium only when light >= 9
         if light_above >= 9 {
+            let spread_id = if is_mycel { blocks::MYCELIUM } else { blocks::GRASS_BLOCK };
             for _ in 4 {
                 let nx = x + (r.rand_int(3) as i32) - 1;
                 let ny = y + (r.rand_int(5) as i32) - 3;
@@ -190,7 +340,7 @@ fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, o
                 if nb_ok && nb == blocks::DIRT {
                     let nabove, na_ok = world::get_block_if_loaded(w, nx, ny + 1, nz);
                     if na_ok && blocks::light_opacity(nabove) < 15 && !blocks::is_fluid(nabove) && effective_light(w, nx, ny + 1, nz) >= 4 {
-                        world::set_block(w, nx, ny, nz, blocks::GRASS_BLOCK);
+                        world::set_block(w, nx, ny, nz, spread_id);
                     }
                 }
             }
@@ -227,6 +377,32 @@ fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, o
                 world::set_block(w, x, y, z, blocks::AIR);
             }
         }
+    } else if id == blocks::WATER {
+        // Cold-biome water source freezing into ice (exposed to sky, block_light < 10, adjacent non-water edge)
+        let cx = world::floor_div16(x);
+        let cz = world::floor_div16(z);
+        let cidx = world::find_chunk(w, cx, cz);
+        if cidx >= 0 {
+            let biome = chunk::get_biome_3d(w.chunks[cidx], x - cx * 16, y, z - cz * 16);
+            if is_cold_biome(biome) && world::get_block_light_if_loaded(w, x, y, z) < 10 {
+                let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
+                if aok && blocks::is_air_like(above) && is_exposed_to_sky(w, x, y + 1, z) {
+                    let dx4: i32[4] = [1, -1, 0, 0];
+                    let dz4: i32[4] = [0, 0, 1, -1];
+                    var has_edge = false;
+                    for d in 4 {
+                        let nb, nok = world::get_block_if_loaded(w, x + dx4[d], y, z + dz4[d]);
+                        if nok && !blocks::is_water(nb) {
+                            has_edge = true;
+                            break;
+                        }
+                    }
+                    if has_edge {
+                        world::set_block(w, x, y, z, blocks::ICE);
+                    }
+                }
+            }
+        }
     } else if id == blocks::ICE {
         if world::get_block_light_if_loaded(w, x, y, z) >= 11 {
             world::set_block(w, x, y, z, blocks::WATER);
@@ -246,8 +422,16 @@ fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, o
         if world::get_block_light_if_loaded(w, x, y, z) >= 12 {
             world::set_block(w, x, y, z, blocks::AIR);
         }
-    } else if id == blocks::FARMLAND {
-        if !has_nearby_water(w, x, y, z) {
+    } else if id >= blocks::FARMLAND && id <= blocks::FARMLAND + 7 {
+        let moisture = (id - blocks::FARMLAND) as i32;
+        let raining_here = w.weather_state.phase != weather::Phase.Clear && is_exposed_to_sky(w, x, y + 1, z);
+        if has_nearby_water(w, x, y, z) || raining_here {
+            if moisture < 7 {
+                world::set_block(w, x, y, z, blocks::FARMLAND + 7);
+            }
+        } else if moisture > 0 {
+            world::set_block(w, x, y, z, blocks::FARMLAND + ((moisture - 1) as u16));
+        } else {
             let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
             if aok {
                 var aname: u8[>..] = [];
@@ -257,54 +441,87 @@ fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, o
                 }
             }
         }
-    } else if id == blocks::SUGAR_CANE || id == blocks::CACTUS {
+    } else if is_sugar_cane_state(id) || is_cactus_state(id) {
+        let is_cane = is_sugar_cane_state(id);
+        let base_id = if is_cane { blocks::SUGAR_CANE } else { blocks::CACTUS };
         let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
         if aok && blocks::is_air_like(above) {
             var h: i32 = 1;
             while h < 3 {
                 let below, bok = world::get_block_if_loaded(w, x, y - h, z);
-                if !bok || below != id { break; }
+                let same = if is_cane { is_sugar_cane_state(below) } else { is_cactus_state(below) };
+                if !bok || !same { break; }
                 h++;
             }
-            if h < 3 && r.rand_int(4) == 0 {
-                world::set_block(w, x, y + 1, z, id);
+            if h < 3 && (is_cane || !is_cactus_crowded_at(w, x, y + 1, z)) && r.rand_int(4) == 0 {
+                world::set_block(w, x, y + 1, z, base_id);
             }
         }
     } else {
         var bname: u8[>..] = [];
         blocks::append_name(id, bname);
         if is_crop_name(bname) {
-            if effective_light(w, x, y + 1, z) < 9 { return; }
+            let l0 = effective_light(w, x, y, z);
+            let l1 = effective_light(w, x, y + 1, z);
+            let light = if l0 > l1 { l0 } else { l1 };
+            if light < 9 { return; }
             let below, bok = world::get_block_if_loaded(w, x, y - 1, z);
-            if !bok { return; }
-            var below_name: u8[>..] = [];
-            blocks::append_name(below, below_name);
-            if below_name != "minecraft:farmland" { return; }
-            if r.rand_int(3) != 0 { return; }
+            if !bok || below < blocks::FARMLAND || below > blocks::FARMLAND + 7 { return; }
+            let moisture = (below - blocks::FARMLAND) as i32;
+            let chance: i64 = if moisture > 0 { 2 } else { 6 };
+            if r.rand_int(chance) != 0 { return; }
             let max_age: i32 = if bname == "minecraft:beetroots" { 3 } else { 7 };
             let next_crop, ok_crop = advance_crop_age(id, max_age);
             if ok_crop && next_crop != id {
                 world::set_block(w, x, y, z, next_crop);
             }
+        } else if is_growable_sapling(bname) {
+            let l0 = effective_light(w, x, y, z);
+            let l1 = effective_light(w, x, y + 1, z);
+            let light = if l0 > l1 { l0 } else { l1 };
+            if light < 9 { return; }
+            if r.rand_int(7) != 0 { return; }
+            var st: u8[>..] = [];
+            blocks::append_canonical_state(id, st);
+            if has_sub(st, "stage=0") {
+                var next_st: u8[>..] = [];
+                format(next_st, bname, "[stage=1]");
+                let nid = blocks::id_by_state_str(next_st);
+                if nid >= 0 {
+                    world::set_block(w, x, y, z, nid as u16);
+                }
+            } else {
+                let _ = try_grow_sapling_tree(w, r, x, y, z, bname);
+            }
         } else if bname == "minecraft:fire" || bname == "minecraft:soul_fire" {
-            let fire_id = blocks::id_by_name("minecraft:fire");
-            if fire_id != blocks::AIR {
-                for _ in 4 {
-                    let nx = x + (r.rand_int(3) as i32) - 1;
-                    let ny = y + (r.rand_int(3) as i32) - 1;
-                    let nz = z + (r.rand_int(3) as i32) - 1;
-                    let nb, nb_ok = world::get_block_if_loaded(w, nx, ny, nz);
-                    if !nb_ok || !blocks::is_air_like(nb) { continue; }
-                    let below, bok = world::get_block_if_loaded(w, nx, ny - 1, nz);
-                    if !bok { continue; }
-                    var below_name: u8[>..] = [];
-                    blocks::append_name(below, below_name);
-                    if is_flammable(below_name) && r.rand_int(20) < 3 {
-                        world::set_block(w, nx, ny, nz, fire_id);
+            let is_soul = bname == "minecraft:soul_fire";
+            let below_fire, bf_ok = world::get_block_if_loaded(w, x, y - 1, z);
+            let infiniburn = bf_ok && (if is_soul { is_soul_fire_base(below_fire) } else { is_infiniburn_block(below_fire) });
+            // Rain extinguishes non-infiniburn fire exposed to the sky.
+            if !is_soul && !infiniburn && w.weather_state.phase != weather::Phase.Clear && is_exposed_to_sky(w, x, y, z) {
+                world::set_block(w, x, y, z, blocks::AIR);
+                return;
+            }
+            if !is_soul {
+                let fire_id = blocks::id_by_name("minecraft:fire");
+                if fire_id != blocks::AIR {
+                    for _ in 4 {
+                        let nx = x + (r.rand_int(3) as i32) - 1;
+                        let ny = y + (r.rand_int(3) as i32) - 1;
+                        let nz = z + (r.rand_int(3) as i32) - 1;
+                        let nb, nb_ok = world::get_block_if_loaded(w, nx, ny, nz);
+                        if !nb_ok || !blocks::is_air_like(nb) { continue; }
+                        let below, bok = world::get_block_if_loaded(w, nx, ny - 1, nz);
+                        if !bok { continue; }
+                        var below_name: u8[>..] = [];
+                        blocks::append_name(below, below_name);
+                        if is_flammable(below_name) && r.rand_int(20) < 3 {
+                            world::set_block(w, nx, ny, nz, fire_id);
+                        }
                     }
                 }
             }
-            if r.rand_int(5) == 0 {
+            if !infiniburn && r.rand_int(5) == 0 {
                 world::set_block(w, x, y, z, blocks::AIR);
             }
         } else if bname == "minecraft:brown_mushroom" || bname == "minecraft:red_mushroom" {

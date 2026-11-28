@@ -51,6 +51,73 @@ fn fluid_state(is_lava: bool, level: i32) -> u16 {
     return if is_lava { blocks::LAVA + (clamped as u16) } else { blocks::WATER + (clamped as u16) };
 }
 
+fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false; }
+    var i: i64 = 0;
+    while i + needle.len <= hay.len {
+        if hay[i..i + needle.len] == needle { return true; }
+        i++;
+    }
+    return false;
+}
+
+fn str_ends_with(hay: const u8[:], suf: const u8[:]) -> bool {
+    if suf.len == 0 || hay.len < suf.len { return false; }
+    return hay[hay.len - suf.len..hay.len] == suf;
+}
+
+// Non-solid fragile blocks washed away by flowing water/lava (torches, crops, redstone, rails, plants, carpets).
+fn is_washable(id: u16) -> bool {
+    if blocks::is_air_like(id) || blocks::is_fluid(id) || blocks::is_solid(id) { return false; }
+    if id == blocks::TORCH || id == blocks::REDSTONE_TORCH || id == blocks::REDSTONE_WIRE ||
+       id == blocks::WHEAT || id == blocks::SHORT_GRASS || id == blocks::SUGAR_CANE ||
+       id == blocks::SNOW || id == blocks::RED_SHRUB {
+        return true;
+    }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return str_has_sub(name, "torch") ||
+           name == "minecraft:redstone_wire" ||
+           name == "minecraft:repeater" ||
+           name == "minecraft:comparator" ||
+           name == "minecraft:lever" ||
+           str_ends_with(name, "_button") ||
+           str_has_sub(name, "tripwire") ||
+           str_has_sub(name, "rail") ||
+           name == "minecraft:wheat" ||
+           name == "minecraft:carrots" ||
+           name == "minecraft:potatoes" ||
+           name == "minecraft:beetroots" ||
+           name == "minecraft:nether_wart" ||
+           str_has_sub(name, "_stem") ||
+           str_has_sub(name, "_crop") ||
+           str_ends_with(name, "_sapling") ||
+           str_ends_with(name, "_propagule") ||
+           str_ends_with(name, "_carpet") ||
+           str_has_sub(name, "flower") ||
+           str_has_sub(name, "tulip") ||
+           name == "minecraft:poppy" ||
+           name == "minecraft:dandelion" ||
+           name == "minecraft:blue_orchid" ||
+           name == "minecraft:allium" ||
+           name == "minecraft:azure_bluet" ||
+           name == "minecraft:oxeye_daisy" ||
+           name == "minecraft:lily_of_the_valley" ||
+           name == "minecraft:wither_rose" ||
+           str_has_sub(name, "fern") ||
+           str_has_sub(name, "mushroom") ||
+           str_has_sub(name, "bush") ||
+           name == "minecraft:red_shrub" ||
+           name == "minecraft:cobweb" ||
+           name == "minecraft:vine" ||
+           name == "minecraft:fire" ||
+           name == "minecraft:soul_fire" ||
+           name == "minecraft:pink_petals" ||
+           name == "minecraft:leaf_litter" ||
+           name == "minecraft:flower_pot" ||
+           str_has_sub(name, "potted_");
+}
+
 fn can_flow_into(id: u16, is_lava: bool) -> bool {
     if blocks::is_air_like(id) { return true; }
     if is_lava && is_lava_liquid(id) { return true; }
@@ -58,6 +125,7 @@ fn can_flow_into(id: u16, is_lava: bool) -> bool {
     if blocks::is_replaceable(id) && !blocks::is_fluid(id) && !blocks::is_solid(id) {
         return true;
     }
+    if is_washable(id) { return true; }
     return false;
 }
 

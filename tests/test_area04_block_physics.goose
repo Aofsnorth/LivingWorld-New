@@ -1,0 +1,459 @@
+// Deterministic parity tests for Area 04:
+// Falling blocks, fluids, fire, random ticks, support cascade, and Wilderness Bound 26.3 blocks.
+import std;
+import lw from "../src";
+import lw.core.config;
+import lw.gameplay.blocks;
+import lw.gameplay.item;
+import lw.world.chunk;
+import lw.world.weather;
+import lw.world.world;
+import lw.world.fluid;
+import lw.world.randomticks;
+import lw.world.crack;
+import lw.entity.drops;
+import lw.entity.falling;
+
+fn advance_fluid_ticks(w: world::World&, n: i32) {
+    for _ in n {
+        world::tick(w);
+        let _ = fluid::tick_scheduled(w);
+    }
+}
+
+fn init_superflat_world(w: world::World&, seed: i64) {
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, seed);
+    let _ = world::ensure_chunk(w, 0, 0);
+    let _ = world::ensure_chunk(w, 1, 0);
+    let _ = world::ensure_chunk(w, 0, 1);
+    let _ = world::ensure_chunk(w, 1, 1);
+}
+
+fn test_falling_blocks_parity() {
+    let red_sand = blocks::id_by_name("minecraft:red_sand");
+    let white_powder = blocks::id_by_name("minecraft:white_concrete_powder");
+    let white_concrete = blocks::id_by_name("minecraft:white_concrete");
+    let anvil_n = blocks::id_by_state_str("minecraft:anvil[facing=north]") as u16;
+    let anvil_e = blocks::id_by_state_str("minecraft:anvil[facing=east]") as u16;
+    let dragon_egg = blocks::id_by_name("minecraft:dragon_egg");
+
+    assert(blocks::has_gravity(blocks::SAND));
+    assert(blocks::has_gravity(red_sand));
+    assert(blocks::has_gravity(blocks::GRAVEL));
+    assert(blocks::has_gravity(anvil_n));
+    assert(blocks::has_gravity(white_powder));
+    assert(blocks::has_gravity(dragon_egg));
+
+    // 1. 20Hz gravity arc (vy -= 0.04, drag 0.98) and solid landing
+    var w = world::World {};
+    init_superflat_world(w, 101);
+    w.falling_entities_enabled = true;
+    var fstore = falling::Store {};
+    var dstore = drops::Store {};
+    world::set_block(w, 4, 8, 4, red_sand);
+    for _ in 3 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+    }
+    assert(falling::active_count(fstore) == 1);
+    assert(world::get_block(w, 4, 8, 4) == blocks::AIR);
+    falling::tick_world(fstore, w, dstore);
+    assert(falling::active_count(fstore) == 1);
+    assert(fstore.blocks[0].y < 8.0 && fstore.blocks[0].vy < 0.0);
+    for _ in 40 {
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(falling::active_count(fstore) == 0);
+    assert(world::get_block(w, 4, 4, 4) == red_sand);
+
+    // 2. Break into item drop when landing on torch
+    world::set_block(w, 6, 4, 4, blocks::TORCH);
+    world::set_block(w, 6, 8, 4, blocks::SAND);
+    for _ in 40 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(falling::active_count(fstore) == 0);
+    assert(world::get_block(w, 6, 4, 4) == blocks::TORCH);
+    assert(world::get_block(w, 6, 5, 4) == blocks::AIR);
+    assert(dstore.items.len >= 1);
+
+    // 3. Break into item drop when landing on bottom slab
+    let bottom_slab = blocks::id_by_state_str("minecraft:stone_slab[type=bottom,waterlogged=false]");
+    assert(bottom_slab >= 0);
+    let drops_before_slab = dstore.items.len;
+    world::set_block(w, 8, 4, 4, bottom_slab as u16);
+    world::set_block(w, 8, 8, 4, blocks::GRAVEL);
+    for _ in 40 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(world::get_block(w, 8, 5, 4) == blocks::AIR);
+    assert(dstore.items.len > drops_before_slab);
+
+    // 4. Concrete powder solidifies to concrete on water contact (while falling into water)
+    world::set_block(w, 10, 4, 4, blocks::WATER);
+    world::set_block(w, 10, 8, 4, white_powder);
+    for _ in 40 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(falling::active_count(fstore) == 0);
+    let solidified = world::get_block(w, 10, 4, 4) == white_concrete || world::get_block(w, 10, 5, 4) == white_concrete;
+    assert(solidified);
+
+    // 5. Anvil fall damage formula & degradation state machine
+    assert(falling::anvil_fall_damage(blocks::SAND, 10.0) == 0.0);
+    assert(falling::anvil_fall_damage(anvil_n, 1.0) == 0.0);
+    assert(falling::anvil_fall_damage(anvil_n, 2.0) == 2.0);
+    assert(falling::anvil_fall_damage(anvil_n, 6.0) == 10.0);
+    assert(falling::anvil_fall_damage(anvil_n, 30.0) == 40.0);
+
+    let chipped_e, ok1 = falling::degrade_anvil_state(anvil_e);
+    assert(ok1 && chipped_e == (blocks::id_by_state_str("minecraft:chipped_anvil[facing=east]") as u16));
+    let damaged_e, ok2 = falling::degrade_anvil_state(chipped_e);
+    assert(ok2 && damaged_e == (blocks::id_by_state_str("minecraft:damaged_anvil[facing=east]") as u16));
+    let destroyed, ok3 = falling::degrade_anvil_state(damaged_e);
+    assert(!ok3 && destroyed == blocks::AIR);
+
+    // Live anvil drop records exact fall distance and impact damage
+    world::set_block(w, 12, 10, 4, anvil_n);
+    for _ in 50 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    var impacts: falling::AnvilImpact[>..] = [];
+    falling::drain_anvil_impacts(fstore, impacts);
+    assert(impacts.len == 1);
+    assert(impacts[0].x == 12 && impacts[0].y == 4 && impacts[0].z == 4);
+    assert(impacts[0].fall_distance == 6.0 && impacts[0].damage == 10.0);
+
+    // 6. Cross-dimension falling block (dragon_egg in End)
+    let _ = world::ensure_chunk_dim(w, world::DIM_END, 0, 0);
+    world::set_block_dim(w, world::DIM_END, 4, 50, 4, blocks::END_STONE);
+    world::set_block_dim(w, world::DIM_END, 4, 51, 4, blocks::AIR);
+    world::set_block_dim(w, world::DIM_END, 4, 52, 4, blocks::AIR);
+    world::set_block_dim(w, world::DIM_END, 4, 53, 4, dragon_egg);
+    for _ in 30 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(world::get_block_dim(w, world::DIM_END, 4, 51, 4) == dragon_egg);
+}
+
+fn test_fluid_flow_and_washing() {
+    var w = world::World {};
+    init_superflat_world(w, 202);
+
+    // 1. Water washes away torch, wheat, redstone_wire, and rail (while stone blocks flow)
+    let rail_id = blocks::id_by_name("minecraft:rail");
+    world::set_block(w, 5, 4, 4, blocks::TORCH);
+    world::set_block(w, 6, 4, 4, blocks::WHEAT);
+    world::set_block(w, 7, 4, 4, blocks::REDSTONE_WIRE);
+    world::set_block(w, 8, 4, 4, rail_id);
+    world::set_block(w, 9, 4, 4, blocks::STONE);
+    // Channel walls so flow stays clean
+    for x in 4..10 {
+        world::set_block(w, x as i32, 4, 3, blocks::STONE);
+        world::set_block(w, x as i32, 4, 5, blocks::STONE);
+    }
+    world::set_block(w, 3, 4, 4, blocks::STONE);
+    world::set_block(w, 4, 4, 4, blocks::WATER);
+    advance_fluid_ticks(w, 40);
+
+    assert(world::get_block(w, 5, 4, 4) == blocks::WATER + 1);
+    assert(world::get_block(w, 6, 4, 4) == blocks::WATER + 2);
+    assert(world::get_block(w, 7, 4, 4) == blocks::WATER + 3);
+    assert(world::get_block(w, 8, 4, 4) == blocks::WATER + 4);
+    assert(world::get_block(w, 9, 4, 4) == blocks::STONE);
+
+    // 2. Infinite water source (2 adjacent sources over solid)
+    world::set_block(w, 4, 4, 12, blocks::WATER);
+    world::set_block(w, 6, 4, 12, blocks::WATER);
+    advance_fluid_ticks(w, 20);
+    assert(world::get_block(w, 5, 4, 12) == blocks::WATER);
+
+    // 3. Lava + water -> obsidian, cobblestone, stone
+    world::set_block(w, 14, 4, 12, blocks::LAVA);
+    world::set_block(w, 14, 5, 12, blocks::WATER);
+    advance_fluid_ticks(w, 10);
+    assert(world::get_block(w, 14, 4, 12) == blocks::OBSIDIAN);
+
+    world::set_block(w, 18, 4, 12, blocks::LAVA + 2);
+    world::set_block(w, 18, 5, 12, blocks::WATER);
+    advance_fluid_ticks(w, 10);
+    assert(world::get_block(w, 18, 4, 12) == blocks::COBBLESTONE);
+
+    world::set_block(w, 22, 4, 12, blocks::WATER);
+    world::set_block(w, 22, 5, 12, blocks::LAVA);
+    advance_fluid_ticks(w, 35);
+    assert(world::get_block(w, 22, 4, 12) == blocks::STONE);
+}
+
+fn test_fire_and_random_ticks() {
+    var w = world::World {};
+    init_superflat_world(w, 303);
+    var r = rng { 4242 };
+
+    // 1. Fire spread, burnout, infiniburn on netherrack, and rain extinguish
+    let fire_id = blocks::id_by_name("minecraft:fire");
+    assert(fire_id != blocks::AIR);
+
+    // Fire spreads onto adjacent oak_planks
+    world::set_block(w, 4, 3, 4, blocks::OAK_PLANKS);
+    world::set_block(w, 5, 3, 4, blocks::OAK_PLANKS);
+    world::set_block(w, 4, 4, 4, fire_id);
+    var spread_ok = false;
+    for _ in 80 {
+        if world::get_block(w, 4, 4, 4) == blocks::AIR {
+            world::set_block(w, 4, 4, 4, fire_id);
+        }
+        randomticks::tick_block(w, r, 4, 4, 4);
+        if world::get_block(w, 5, 4, 4) == fire_id {
+            spread_ok = true;
+            break;
+        }
+    }
+    assert(spread_ok);
+
+    // Fire on netherrack does NOT burn out or extinguish in rain
+    world::set_block(w, 8, 3, 4, blocks::NETHERRACK);
+    world::set_block(w, 8, 4, 4, fire_id);
+    weather::set_phase(w.weather_state, weather::Phase.Rain, 6000);
+    for _ in 40 {
+        randomticks::tick_block(w, r, 8, 4, 4);
+    }
+    assert(world::get_block(w, 8, 4, 4) == fire_id);
+
+    // Sky-exposed fire on stone IS extinguished immediately by rain
+    world::set_block(w, 10, 3, 4, blocks::STONE);
+    world::set_block(w, 10, 4, 4, fire_id);
+    randomticks::tick_block(w, r, 10, 4, 4);
+    assert(world::get_block(w, 10, 4, 4) == blocks::AIR);
+
+    // Reset weather to Clear
+    weather::set_phase(w.weather_state, weather::Phase.Clear, 6000);
+
+    // 2. Farmland hydration/dehydration & crop growth with moisture + light >= 9
+    world::set_block(w, 4, 3, 10, blocks::WATER);
+    world::set_block(w, 5, 3, 10, blocks::FARMLAND); // moisture=0
+    randomticks::tick_block(w, r, 5, 3, 10);
+    assert(world::get_block(w, 5, 3, 10) == blocks::FARMLAND + 7); // hydrated!
+
+    // Dry farmland steps down 7 -> 6 -> ... -> 0 -> DIRT
+    world::set_block(w, 20, 3, 20, blocks::FARMLAND + 7);
+    randomticks::tick_block(w, r, 20, 3, 20);
+    assert(world::get_block(w, 20, 3, 20) == blocks::FARMLAND + 6);
+    for _ in 7 {
+        randomticks::tick_block(w, r, 20, 3, 20);
+    }
+    assert(world::get_block(w, 20, 3, 20) == blocks::DIRT);
+
+    // Crops grow on hydrated farmland with skylight >= 9
+    let carrots0 = blocks::id_by_name("minecraft:carrots");
+    let potatoes0 = blocks::id_by_name("minecraft:potatoes");
+    let beetroots0 = blocks::id_by_name("minecraft:beetroots");
+    world::set_block(w, 5, 4, 10, blocks::WHEAT);
+    world::set_block(w, 6, 3, 10, blocks::FARMLAND + 7);
+    world::set_block(w, 6, 4, 10, carrots0);
+    world::set_block(w, 7, 3, 10, blocks::FARMLAND + 7);
+    world::set_block(w, 7, 4, 10, potatoes0);
+    world::set_block(w, 8, 3, 10, blocks::FARMLAND + 7);
+    world::set_block(w, 8, 4, 10, beetroots0);
+    for _ in 25 {
+        randomticks::tick_block(w, r, 5, 4, 10);
+        randomticks::tick_block(w, r, 6, 4, 10);
+        randomticks::tick_block(w, r, 7, 4, 10);
+        randomticks::tick_block(w, r, 8, 4, 10);
+    }
+    assert(world::get_block(w, 5, 4, 10) != blocks::WHEAT);
+    assert(world::get_block(w, 6, 4, 10) != carrots0);
+    assert(world::get_block(w, 7, 4, 10) != potatoes0);
+    assert(world::get_block(w, 8, 4, 10) != beetroots0);
+
+    // 3. Sapling growth (poplar_sapling -> poplar_log trunk + orange_poplar_leaves canopy)
+    let poplar_sap = blocks::id_by_name("minecraft:poplar_sapling");
+    let poplar_log = blocks::id_by_name("minecraft:poplar_log");
+    assert(poplar_sap != blocks::AIR && poplar_log != blocks::AIR);
+    world::set_block(w, 16, 4, 16, poplar_sap);
+    for _ in 80 {
+        let cur = world::get_block(w, 16, 4, 16);
+        if cur == poplar_log { break; }
+        randomticks::tick_block(w, r, 16, 4, 16);
+    }
+    assert(world::get_block(w, 16, 4, 16) == poplar_log);
+    assert(world::get_block(w, 16, 7, 16) == poplar_log);
+    assert(world::get_block(w, 16, 3, 16) == blocks::DIRT);
+
+    // 4. Leaf decay (persistent=false decays and drops saplings/sticks; persistent=true stays)
+    let poplar_leaf_decay = blocks::id_by_state_str("minecraft:orange_poplar_leaves[distance=7,persistent=false,waterlogged=false]") as u16;
+    let poplar_leaf_keep = blocks::id_by_state_str("minecraft:orange_poplar_leaves[distance=7,persistent=true,waterlogged=false]") as u16;
+    let poplar_sap_item = item::id_by_name("minecraft:poplar_sapling");
+    var ldrops: randomticks::LeafDrop[>..] = [];
+    var got_poplar_sap = false;
+    for _ in 120 {
+        world::set_block(w, 24, 12, 24, poplar_leaf_decay);
+        randomticks::tick_block_collect_drops(w, r, 24, 12, 24, ldrops);
+        assert(world::get_block(w, 24, 12, 24) == blocks::AIR);
+    }
+    for d in ldrops {
+        if d.item_id == poplar_sap_item { got_poplar_sap = true; }
+    }
+    assert(got_poplar_sap);
+
+    world::set_block(w, 25, 12, 24, poplar_leaf_keep);
+    randomticks::tick_block_collect_drops(w, r, 25, 12, 24, ldrops);
+    assert(world::get_block(w, 25, 12, 24) == poplar_leaf_keep);
+
+    // 5. Grass & Mycelium spread and death under opaque block
+    world::set_block(w, 4, 3, 24, blocks::MYCELIUM);
+    world::set_block(w, 5, 3, 24, blocks::DIRT);
+    for _ in 30 {
+        randomticks::tick_block(w, r, 4, 3, 24);
+    }
+    assert(world::get_block(w, 5, 3, 24) == blocks::MYCELIUM);
+    // Place opaque stone above mycelium -> dies to DIRT
+    world::set_block(w, 4, 4, 24, blocks::STONE);
+    randomticks::tick_block(w, r, 4, 3, 24);
+    assert(world::get_block(w, 4, 3, 24) == blocks::DIRT);
+
+    // 6. Ice melt & cold-biome water freeze
+    world::set_block(w, 12, 4, 24, blocks::ICE);
+    world::set_block(w, 13, 4, 24, blocks::GLOWSTONE);
+    randomticks::tick_block(w, r, 12, 4, 24);
+    assert(world::get_block(w, 12, 4, 24) == blocks::WATER);
+
+    let cold_biome = blocks::biome_id_by_name("minecraft:snowy_plains");
+    let cidx = world::find_chunk(w, 1, 1);
+    assert(cidx >= 0);
+    chunk::set_biome_3d(w.chunks[cidx], 6, 4, 6, cold_biome);
+    world::set_block(w, 22, 4, 22, blocks::WATER);
+    world::set_block(w, 23, 4, 22, blocks::STONE); // shoreline edge
+    randomticks::tick_block(w, r, 22, 4, 22);
+    assert(world::get_block(w, 22, 4, 22) == blocks::ICE);
+
+    // 7. Sugar cane & cactus growth (max height 3 + cactus crowding guard)
+    world::set_block(w, 26, 3, 4, blocks::SAND);
+    world::set_block(w, 26, 4, 4, blocks::SUGAR_CANE);
+    for _ in 40 {
+        randomticks::tick_block(w, r, 26, 4, 4);
+        randomticks::tick_block(w, r, 26, 5, 4);
+        randomticks::tick_block(w, r, 26, 6, 4);
+    }
+    assert(world::get_block(w, 26, 5, 4) == blocks::SUGAR_CANE);
+    assert(world::get_block(w, 26, 6, 4) == blocks::SUGAR_CANE);
+    assert(world::get_block(w, 26, 7, 4) == blocks::AIR);
+
+    // Cactus crowded at Y=5 must NOT grow into Y=5
+    world::set_block(w, 28, 3, 4, blocks::SAND);
+    world::set_block(w, 28, 4, 4, blocks::CACTUS);
+    world::set_block(w, 29, 5, 4, blocks::STONE);
+    for _ in 30 {
+        randomticks::tick_block(w, r, 28, 4, 4);
+    }
+    assert(world::get_block(w, 28, 5, 4) == blocks::AIR);
+}
+
+fn test_wilderness_bound_26_3_blocks_and_support() {
+    let red_shrub = blocks::id_by_name("minecraft:red_shrub");
+    let shelf_mush = blocks::id_by_state_str("minecraft:shelf_mushroom[age=0,facing=east]") as u16;
+    let straw_bed = blocks::id_by_name("minecraft:straw_bed");
+    let concrete_stairs = blocks::id_by_name("minecraft:white_concrete_stairs");
+    let concrete_slab = blocks::id_by_name("minecraft:white_concrete_slab");
+    let concrete_double = blocks::id_by_state_str("minecraft:white_concrete_slab[type=double,waterlogged=false]") as u16;
+    let wool_stairs = blocks::id_by_name("minecraft:white_wool_stairs");
+    let wool_slab = blocks::id_by_name("minecraft:white_wool_slab");
+    let poplar_log = blocks::id_by_name("minecraft:poplar_log");
+    let poplar_planks = blocks::id_by_name("minecraft:poplar_planks");
+    let poplar_stairs = blocks::id_by_name("minecraft:poplar_stairs");
+    let poplar_slab = blocks::id_by_name("minecraft:poplar_slab");
+    let poplar_shelf = blocks::id_by_name("minecraft:poplar_shelf");
+    let decorated_pot = blocks::id_by_name("minecraft:decorated_pot");
+
+    // red_shrub: non-solid, transparent, instant-break, replaceable
+    assert(!blocks::is_solid(red_shrub));
+    assert(blocks::is_replaceable(red_shrub));
+    assert(blocks::light_opacity(red_shrub) == 0);
+    assert(blocks::hardness(red_shrub) == 0.0);
+
+    // shelf_mushroom: non-solid, transparent, instant-break
+    assert(!blocks::is_solid(shelf_mush));
+    assert(blocks::light_opacity(shelf_mush) == 0);
+    assert(blocks::hardness(shelf_mush) == 0.0);
+
+    // straw_bed: solid, transparent, hardness 0.2
+    assert(blocks::is_solid(straw_bed));
+    assert(blocks::light_opacity(straw_bed) == 0);
+    assert(blocks::hardness(straw_bed) > 0.19 && blocks::hardness(straw_bed) < 0.21);
+
+    // *_concrete_stairs & *_concrete_slab: solid, hardness 1.8, pickaxe tier >= 1, opacity 0 (double=15)
+    assert(blocks::is_solid(concrete_stairs));
+    assert(blocks::light_opacity(concrete_stairs) == 0);
+    assert(blocks::hardness(concrete_stairs) > 1.79 && blocks::hardness(concrete_stairs) < 1.81);
+    assert(!blocks::can_harvest(concrete_stairs, blocks::ToolKind.None, 0));
+    assert(blocks::can_harvest(concrete_stairs, blocks::ToolKind.Pickaxe, 1));
+
+    assert(blocks::is_solid(concrete_slab));
+    assert(blocks::light_opacity(concrete_slab) == 0);
+    assert(blocks::light_opacity(concrete_double) == 15);
+    assert(!blocks::can_harvest(concrete_slab, blocks::ToolKind.None, 0));
+    assert(blocks::can_harvest(concrete_slab, blocks::ToolKind.Pickaxe, 1));
+
+    // *_wool_stairs & *_wool_slab: solid, hardness 0.8, shears preferred, hand harvestable
+    assert(blocks::is_solid(wool_stairs) && blocks::is_solid(wool_slab));
+    assert(blocks::light_opacity(wool_stairs) == 0 && blocks::light_opacity(wool_slab) == 0);
+    assert(blocks::hardness(wool_stairs) > 0.79 && blocks::hardness(wool_stairs) < 0.81);
+    assert(blocks::can_harvest(wool_slab, blocks::ToolKind.None, 0));
+
+    // poplar_* wood set
+    assert(blocks::is_solid(poplar_log) && blocks::light_opacity(poplar_log) == 15);
+    assert(blocks::is_solid(poplar_planks) && blocks::light_opacity(poplar_planks) == 15);
+    assert(blocks::is_solid(poplar_stairs) && blocks::light_opacity(poplar_stairs) == 0);
+    assert(blocks::is_solid(poplar_slab) && blocks::light_opacity(poplar_slab) == 0);
+    assert(blocks::is_solid(poplar_shelf) && blocks::hardness(poplar_shelf) == 2.0);
+    let ps_props = blocks::props(poplar_stairs);
+    let is_axe = match ps_props.preferred_tool { Axe => true, _ => false };
+    assert(is_axe);
+
+    // decorated_pot: solid, transparent, instant-break
+    assert(blocks::is_solid(decorated_pot));
+    assert(blocks::light_opacity(decorated_pot) == 0);
+    assert(blocks::hardness(decorated_pot) == 0.0);
+    assert(blocks::can_harvest(decorated_pot, blocks::ToolKind.None, 0));
+
+    // Support cascade for 26.3 red_shrub (floor) & shelf_mushroom (wall)
+    var w = world::World {};
+    init_superflat_world(w, 404);
+    world::set_block(w, 6, 4, 6, blocks::STONE);
+    world::set_block(w, 6, 5, 6, red_shrub);
+    world::set_block(w, 6, 4, 6, blocks::AIR);
+    var pop1: crack::PoppedBlock[>..] = [];
+    let c1 = crack::cascade_support_break_collect(w, 6, 4, 6, pop1);
+    assert(c1 == 1 && pop1[0].x == 6 && pop1[0].y == 5 && pop1[0].z == 6);
+    assert(world::get_block(w, 6, 5, 6) == blocks::AIR);
+
+    world::set_block(w, 10, 5, 6, blocks::OAK_LOG);
+    world::set_block(w, 11, 5, 6, shelf_mush);
+    world::set_block(w, 10, 5, 6, blocks::AIR);
+    var pop2: crack::PoppedBlock[>..] = [];
+    let c2 = crack::cascade_support_break_collect(w, 10, 5, 6, pop2);
+    assert(c2 == 1 && pop2[0].x == 11 && pop2[0].y == 5 && pop2[0].z == 6);
+    assert(world::get_block(w, 11, 5, 6) == blocks::AIR);
+}
+
+fn run_all() {
+    test_falling_blocks_parity();
+    test_fluid_flow_and_washing();
+    test_fire_and_random_ticks();
+    test_wilderness_bound_26_3_blocks_and_support();
+    print("[PASS] test_area04_block_physics");
+}
+
+fn main() {
+    run_all();
+}
