@@ -36,12 +36,18 @@ enum CommandActionKind {
     EffectChange,
     XpChange,
     StopServer,
+    GameRuleChange,
+    DifficultyChange,
+    KillTarget,
+    BanPlayer,
+    AdvancementChange,
+    RecipeChange,
 }
 
 struct CommandResult {
     ok:           bool              = true,
     request_stop: bool              = false,
-    output:       u8[..256]         = "",
+    output:       u8[..512]         = "",
     action:       CommandActionKind = CommandActionKind.None,
     target_name:  u8[..32]          = "",
     extra_text:   u8[..160]         = "",
@@ -65,7 +71,7 @@ struct ArgList {
 
 fn set_out(res: CommandResult&, text: const u8[:]) {
     res.output.clear();
-    let n = if text.len < 256 { text.len } else { 256 };
+    let n = if text.len < 512 { text.len } else { 512 };
     for i in n { res.output.push(text[i]); }
 }
 
@@ -154,6 +160,20 @@ fn canonical_command(raw: const u8[:]) -> u8[..32] {
     return lc;
 }
 
+fn check_perm_level(
+    sender:          const u8[:],
+    is_console:      bool,
+    perms:           permission::Engine&,
+    cmd_name:        const u8[:],
+    required_level:  u8,
+    default_allowed: bool,
+) -> bool {
+    if is_console { return true; }
+    var node: u8[>..] = [];
+    format(node, "livingworld.command.", cmd_name);
+    return permission::allowed_with_level(perms, sender, node, required_level, false, default_allowed);
+}
+
 fn check_perm(
     sender:          const u8[:],
     is_console:      bool,
@@ -161,10 +181,8 @@ fn check_perm(
     cmd_name:        const u8[:],
     default_allowed: bool,
 ) -> bool {
-    if is_console { return true; }
-    var node: u8[>..] = [];
-    format(node, "livingworld.command.", cmd_name);
-    return permission::allowed(perms, sender, node, false, default_allowed);
+    let req_lvl = if default_allowed { permission::OP_LEVEL_NONE } else { permission::OP_LEVEL_OWNER };
+    return check_perm_level(sender, is_console, perms, cmd_name, req_lvl, default_allowed);
 }
 
 fn deny(res: CommandResult&, cmd_name: const u8[:]) -> CommandResult {
@@ -373,6 +391,25 @@ fn is_summonable_mob(name: const u8[:]) -> bool {
         || name == "wither_skeleton" || name == "piglin" || name == "bee" || name == "fox"
         || name == "zombie_villager" || name == "bogged" || name == "cave_spider"
         || name == "magma_cube" || name == "phantom";
+}
+
+fn parse_difficulty(tok: const u8[:]) -> i32, bool {
+    let lc = lower_copy32(tok);
+    if lc == "peaceful" || lc == "p" || lc == "0" { return 0, true; }
+    if lc == "easy" || lc == "e" || lc == "1" { return 1, true; }
+    if lc == "normal" || lc == "n" || lc == "2" { return 2, true; }
+    if lc == "hard" || lc == "h" || lc == "3" { return 3, true; }
+    return 2, false;
+}
+
+fn difficulty_name(diff: i32) -> const u8[:] {
+    return match diff {
+        0 => "peaceful",
+        1 => "easy",
+        2 => "normal",
+        3 => "hard",
+        _ => "normal",
+    };
 }
 
 fn strip_minecraft_prefix(s: const u8[:]) -> const u8[:] {

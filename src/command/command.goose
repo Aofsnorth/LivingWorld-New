@@ -2,6 +2,10 @@
 namespace command;
 
 import command.parser;
+import command.selector;
+import command.gamerule;
+import command.advancement;
+import command.recipe_book;
 import command.registry;
 import command.cmd_admin;
 import command.cmd_world;

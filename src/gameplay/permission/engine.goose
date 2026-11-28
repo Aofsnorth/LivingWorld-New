@@ -96,20 +96,46 @@ fn ensure_user(eng: Engine&, username: const u8[:]) -> i64 {
     if key.len == 0 { return -1; }
     let idx = find_user_index(eng, key);
     if idx >= 0 { return idx; }
-    var u = UserRecord { username: key, is_op: false, groups: [], permissions: [] };
+    var u = UserRecord { username: key, is_op: false, op_level: OP_LEVEL_NONE, groups: [], permissions: [] };
     eng.users.push(u);
     return eng.users.len - 1;
+}
+
+fn clamp_op_level(level: u8) -> u8 {
+    return if level > OP_LEVEL_OWNER { OP_LEVEL_OWNER } else { level };
 }
 
 fn set_op(eng: Engine&, username: const u8[:], is_op_flag: bool) {
     let idx = ensure_user(eng, username);
     if idx < 0 { return; }
     eng.users[idx].is_op = is_op_flag;
+    eng.users[idx].op_level = if is_op_flag { OP_LEVEL_OWNER } else { OP_LEVEL_NONE };
+}
+
+fn set_op_level(eng: Engine&, username: const u8[:], level: u8) {
+    let idx = ensure_user(eng, username);
+    if idx < 0 { return; }
+    let clamped = clamp_op_level(level);
+    eng.users[idx].op_level = clamped;
+    eng.users[idx].is_op = clamped > OP_LEVEL_NONE;
+}
+
+fn op_level_of(eng: Engine&, username: const u8[:]) -> u8 {
+    let idx = find_user_index(eng, username);
+    if idx < 0 { return OP_LEVEL_NONE; }
+    let u = eng.users[idx];
+    if u.op_level > OP_LEVEL_NONE { return clamp_op_level(u.op_level); }
+    if u.is_op { return OP_LEVEL_OWNER; }
+    return OP_LEVEL_NONE;
 }
 
 fn is_op(eng: Engine&, username: const u8[:]) -> bool {
-    let idx = find_user_index(eng, username);
-    return idx >= 0 && eng.users[idx].is_op;
+    return op_level_of(eng, username) > OP_LEVEL_NONE;
+}
+
+fn meets_op_level(eng: Engine&, username: const u8[:], required_level: u8, is_console: bool) -> bool {
+    if is_console || required_level == OP_LEVEL_NONE { return true; }
+    return op_level_of(eng, username) >= clamp_op_level(required_level);
 }
 
 fn add_user_group(eng: Engine&, username: const u8[:], group_name: const u8[:]) {
@@ -137,6 +163,24 @@ fn set_user_permission(eng: Engine&, username: const u8[:], node: const u8[:], a
     if eng.users[idx].permissions.len < MAX_USER_PERMS {
         eng.users[idx].permissions.push(rule);
     }
+}
+
+fn unset_user_permission(eng: Engine&, username: const u8[:], node: const u8[:]) -> bool {
+    let idx = find_user_index(eng, username);
+    var norm: u8[..64] = "";
+    copy_norm64(norm, node);
+    if idx < 0 || norm.len == 0 { return false; }
+    for i in eng.users[idx].permissions.len {
+        if eng.users[idx].permissions[i].node == norm {
+            let last = eng.users[idx].permissions.len - 1;
+            if i != last {
+                eng.users[idx].permissions[i] = eng.users[idx].permissions[last];
+            }
+            let _ = eng.users[idx].permissions.pop();
+            return true;
+        }
+    }
+    return false;
 }
 
 // Match specificity matching Go permission.go:
@@ -179,15 +223,17 @@ fn match_best_in_rules(rules: const PermRule[:], target_node: const u8[:]) -> bo
     return best_allow, matched;
 }
 
-// Full Go-parity RBAC evaluation:
-// 1) operator_override / user.is_op => true
-// 2) direct user permissions short-circuit group inheritance
-// 3) group DAG traversal (default + user groups): weight > best_weight FIRST,
+// Full Go-parity + Vanilla 26.3 Op-Level (0..4) RBAC evaluation:
+// 1) operator_override => true
+// 2) op_level >= required_op_level (when required_op_level > 0) => true
+// 3) direct user permissions short-circuit group inheritance
+// 4) group DAG traversal (default + user groups): weight > best_weight FIRST,
 //    then specificity > best_spec, then negation (!allow && best_allow).
-fn allowed(
+fn allowed_with_level(
     eng:               Engine&,
     username:          const u8[:],
     node:              const u8[:],
+    required_op_level: u8,
     operator_override: bool,
     default_allowed:   bool,
 ) -> bool {
@@ -199,7 +245,10 @@ fn allowed(
 
     let uidx = find_user_index(eng, username);
     if uidx >= 0 {
-        if eng.users[uidx].is_op { return true; }
+        let lvl = op_level_of(eng, username);
+        if required_op_level > OP_LEVEL_NONE && lvl >= clamp_op_level(required_op_level) {
+            return true;
+        }
         let dec, matched = match_best_in_rules(eng.users[uidx].permissions, target_node);
         if matched { return dec; }
     }
@@ -258,6 +307,16 @@ fn allowed(
     }
 
     return if best_matched { best_allow } else { default_allowed };
+}
+
+fn allowed(
+    eng:               Engine&,
+    username:          const u8[:],
+    node:              const u8[:],
+    operator_override: bool,
+    default_allowed:   bool,
+) -> bool {
+    return allowed_with_level(eng, username, node, OP_LEVEL_OWNER, operator_override, default_allowed);
 }
 
 fn has_permission(eng: Engine&, username: const u8[:], node: const u8[:]) -> bool {
