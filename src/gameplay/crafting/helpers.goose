@@ -1,6 +1,6 @@
-// Edition-agnostic 2x2 and 3x3 vanilla survival crafting recipe engine (shaped + shapeless).
+// Edition-agnostic 2x2 and 3x3 vanilla survival crafting recipe helpers (Java 26.3).
 // Uses symbolic item constants and item::id_by_name lookups so recipes scale automatically
-// as the full item registry expands.
+// across all 16 dye colors, wood variants (including Wilderness Bound poplar_*), and pottery sherds.
 namespace crafting;
 
 import std;
@@ -28,43 +28,103 @@ fn stack_named(name: const u8[:], count: u8) -> item::ItemStack {
     return item::ItemStack { item_id: id, count: count };
 }
 
+// Replace `old_suffix` with `new_suffix` on item `id`'s registry name and look up the resulting item ID.
+fn replace_suffix_item(id: u16, old_suffix: const u8[:], new_suffix: const u8[:]) -> u16 {
+    if id == item::ITEM_AIR { return item::ITEM_AIR; }
+    var name: u8[>..] = [];
+    item::append_name(id, name);
+    if !item::has_suffix(name, old_suffix) { return item::ITEM_AIR; }
+    let stem_len = name.len - old_suffix.len;
+    var out: u8[>..] = [];
+    for i in stem_len { out.push(name[i]); }
+    out.append(new_suffix);
+    return item::id_by_name(out);
+}
+
 fn is_any_plank(id: u16) -> bool {
     if id == item::ITEM_AIR { return false; }
     if id == item::ITEM_OAK_PLANKS { return true; }
-    return is_named(id, "minecraft:spruce_planks")
-        || is_named(id, "minecraft:birch_planks")
-        || is_named(id, "minecraft:jungle_planks")
-        || is_named(id, "minecraft:acacia_planks")
-        || is_named(id, "minecraft:dark_oak_planks")
-        || is_named(id, "minecraft:mangrove_planks")
-        || is_named(id, "minecraft:cherry_planks")
-        || is_named(id, "minecraft:bamboo_planks")
-        || is_named(id, "minecraft:crimson_planks")
-        || is_named(id, "minecraft:warped_planks");
+    var name: u8[>..] = [];
+    item::append_name(id, name);
+    return item::has_suffix(name, "_planks");
 }
 
 fn is_any_log(id: u16) -> bool {
     if id == item::ITEM_AIR { return false; }
     if id == item::ITEM_OAK_LOG { return true; }
-    return is_named(id, "minecraft:spruce_log")
-        || is_named(id, "minecraft:birch_log")
-        || is_named(id, "minecraft:jungle_log")
-        || is_named(id, "minecraft:acacia_log")
-        || is_named(id, "minecraft:dark_oak_log")
-        || is_named(id, "minecraft:mangrove_log")
-        || is_named(id, "minecraft:cherry_log");
+    var name: u8[>..] = [];
+    item::append_name(id, name);
+    return item::has_suffix(name, "_log")
+        || item::has_suffix(name, "_wood")
+        || item::has_suffix(name, "_stem")
+        || item::has_suffix(name, "_hyphae");
 }
 
 fn planks_for_log(id: u16) -> u16 {
+    if id == item::ITEM_AIR { return item::ITEM_AIR; }
     if id == item::ITEM_OAK_LOG { return item::ITEM_OAK_PLANKS; }
-    if is_named(id, "minecraft:spruce_log") { return named("minecraft:spruce_planks"); }
-    if is_named(id, "minecraft:birch_log") { return named("minecraft:birch_planks"); }
-    if is_named(id, "minecraft:jungle_log") { return named("minecraft:jungle_planks"); }
-    if is_named(id, "minecraft:acacia_log") { return named("minecraft:acacia_planks"); }
-    if is_named(id, "minecraft:dark_oak_log") { return named("minecraft:dark_oak_planks"); }
-    if is_named(id, "minecraft:mangrove_log") { return named("minecraft:mangrove_planks"); }
-    if is_named(id, "minecraft:cherry_log") { return named("minecraft:cherry_planks"); }
-    return item::ITEM_AIR;
+    var name: u8[>..] = [];
+    item::append_name(id, name);
+    if !item::has_prefix(name, "minecraft:") { return item::ITEM_AIR; }
+
+    var start: i64 = 10; // len("minecraft:")
+    if item::has_prefix(name, "minecraft:stripped_") {
+        start = 19; // len("minecraft:stripped_")
+    }
+
+    var end = name.len;
+    if item::has_suffix(name, "_log") {
+        end -= 4;
+    } else if item::has_suffix(name, "_wood") {
+        end -= 5;
+    } else if item::has_suffix(name, "_stem") {
+        end -= 5;
+    } else if item::has_suffix(name, "_hyphae") {
+        end -= 7;
+    } else {
+        return item::ITEM_AIR;
+    }
+    if end <= start { return item::ITEM_AIR; }
+
+    var out: u8[>..] = [];
+    out.append("minecraft:");
+    var i = start;
+    while i < end {
+        out.push(name[i]);
+        i++;
+    }
+    out.append("_planks");
+    return item::id_by_name(out);
+}
+
+// Resolve a wood-specific crafted item from a plank ID (e.g., poplar_planks + "_slab" -> poplar_slab).
+// Falls back to oak_<suffix> when planks are mixed.
+fn wood_variant_stack(plank_id: u16, all_same: bool, suffix: const u8[:], count: u8) -> item::ItemStack {
+    if all_same {
+        let specific = replace_suffix_item(plank_id, "_planks", suffix);
+        if specific != item::ITEM_AIR {
+            return item::ItemStack { item_id: specific, count: count };
+        }
+    }
+    var fallback: u8[>..] = [];
+    fallback.append("minecraft:oak");
+    fallback.append(suffix);
+    return stack_named(fallback, count);
+}
+
+fn is_pot_ingredient(id: u16) -> bool {
+    if id == item::ITEM_AIR { return false; }
+    if is_named(id, "minecraft:brick") { return true; }
+    var name: u8[>..] = [];
+    item::append_name(id, name);
+    return item::has_suffix(name, "_pottery_sherd");
+}
+
+fn is_any_cushion(id: u16) -> bool {
+    if id == item::ITEM_AIR { return false; }
+    var name: u8[>..] = [];
+    item::append_name(id, name);
+    return item::has_suffix(name, "_cushion");
 }
 
 fn is_coal_or_charcoal(id: u16) -> bool {
@@ -216,5 +276,3 @@ fn unpack_storage_block(blk: u16) -> u16 {
     if is_named(blk, "minecraft:bone_block") { return named("minecraft:bone_meal"); }
     return item::ITEM_AIR;
 }
-
-// Match shapeless vanilla recipes regardless of cell placement.

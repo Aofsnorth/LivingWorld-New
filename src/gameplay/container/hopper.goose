@@ -1,0 +1,178 @@
+// Vanilla Hopper container & 8-tick transfer engine (chest & furnace routing + redstone lock).
+namespace container;
+
+import std;
+import gameplay.item;
+import gameplay.container.types;
+import gameplay.container.furnace;
+
+const HOPPER_TRANSFER_COOLDOWN: i32 = 8; // 8 game ticks = 2.5 items/sec
+
+struct HopperData {
+    x:              i32                = 0,
+    y:              i32                = 0,
+    z:              i32                = 0,
+    active:         bool               = true,
+    locked:         bool               = false, // true when redstone-powered
+    cooldown_ticks: i32                = 0,
+    slots:          item::ItemStack[5] = [item::ItemStack {}; 5],
+}
+
+// Insert a single item into a hopper (merges existing stack first, then first empty slot).
+fn hopper_insert_one(h: HopperData&, item_id: u16, durability: i16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    let max_st = item::props(item_id).max_stack as i32;
+    for i in 5 {
+        if h.slots[i].item_id == item_id && h.slots[i].durability == durability
+            && h.slots[i].count < max_st {
+            h.slots[i].count++;
+            return true;
+        }
+    }
+    for i in 5 {
+        if item::is_empty(h.slots[i]) {
+            h.slots[i] = item::ItemStack { item_id: item_id, count: 1, durability: durability };
+            return true;
+        }
+    }
+    return false;
+}
+
+// Find index of first non-empty hopper slot, or -1.
+fn hopper_first_non_empty(h: HopperData&) -> i32 {
+    for i in 5 {
+        if !item::is_empty(h.slots[i]) { return i as i32; }
+    }
+    return -1;
+}
+
+// Pull 1 item from a chest into this hopper (ignores cooldown; caller enforces cooldown).
+fn hopper_pull_from_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
+    if chest_idx < 0 || chest_idx >= s.chests.len { return false; }
+    for i in 27 {
+        let st = s.chests[chest_idx].slots[i];
+        if item::is_empty(st) { continue; }
+        if hopper_insert_one(h, st.item_id, st.durability) {
+            if st.count <= 1 {
+                s.chests[chest_idx].slots[i] = item::empty_stack();
+            } else {
+                s.chests[chest_idx].slots[i].count--;
+            }
+            s.dirty = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Push 1 item from this hopper into a chest.
+fn hopper_push_to_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
+    if chest_idx < 0 || chest_idx >= s.chests.len { return false; }
+    for i in 5 {
+        let st = h.slots[i];
+        if item::is_empty(st) { continue; }
+        let rem = chest_insert_stack(s, chest_idx, item::ItemStack {
+            item_id:    st.item_id,
+            count:      1,
+            durability: st.durability,
+        });
+        if rem == 0 {
+            if st.count <= 1 {
+                h.slots[i] = item::empty_stack();
+            } else {
+                h.slots[i].count--;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+// Push 1 item from hopper into a furnace (top -> input slot; side -> fuel slot).
+fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side: bool) -> bool {
+    if furnace_idx < 0 || furnace_idx >= s.furnaces.len { return false; }
+    for i in 5 {
+        let st = h.slots[i];
+        if item::is_empty(st) { continue; }
+        if from_side {
+            // Side insertion only accepts valid fuel (or empty bucket if already matching)
+            if fuel_burn_ticks(st.item_id) <= 0 { continue; }
+            let cur = s.furnaces[furnace_idx].fuel;
+            let max_st = item::props(st.item_id).max_stack;
+            if item::is_empty(cur) {
+                s.furnaces[furnace_idx].fuel = item::ItemStack { item_id: st.item_id, count: 1, durability: st.durability };
+            } else if cur.item_id == st.item_id && cur.count < max_st {
+                s.furnaces[furnace_idx].fuel.count++;
+            } else {
+                continue;
+            }
+        } else {
+            let cur = s.furnaces[furnace_idx].input;
+            let max_st = item::props(st.item_id).max_stack;
+            if item::is_empty(cur) {
+                s.furnaces[furnace_idx].input = item::ItemStack { item_id: st.item_id, count: 1, durability: st.durability };
+            } else if cur.item_id == st.item_id && cur.count < max_st {
+                s.furnaces[furnace_idx].input.count++;
+            } else {
+                continue;
+            }
+        }
+        if st.count <= 1 {
+            h.slots[i] = item::empty_stack();
+        } else {
+            h.slots[i].count--;
+        }
+        s.dirty = true;
+        return true;
+    }
+    return false;
+}
+
+// Pull 1 item from a furnace output slot (or an empty bucket left in the fuel slot) into this hopper.
+fn hopper_pull_from_furnace(s: Store&, h: HopperData&, furnace_idx: i64) -> bool {
+    if furnace_idx < 0 || furnace_idx >= s.furnaces.len { return false; }
+    let out = s.furnaces[furnace_idx].output;
+    if !item::is_empty(out) && hopper_insert_one(h, out.item_id, out.durability) {
+        if out.count <= 1 {
+            s.furnaces[furnace_idx].output = item::empty_stack();
+        } else {
+            s.furnaces[furnace_idx].output.count--;
+        }
+        s.dirty = true;
+        return true;
+    }
+    let fl = s.furnaces[furnace_idx].fuel;
+    if !item::is_empty(fl) && is_named(fl.item_id, "minecraft:bucket")
+        && hopper_insert_one(h, fl.item_id, fl.durability) {
+        if fl.count <= 1 {
+            s.furnaces[furnace_idx].fuel = item::empty_stack();
+        } else {
+            s.furnaces[furnace_idx].fuel.count--;
+        }
+        s.dirty = true;
+        return true;
+    }
+    return false;
+}
+
+// Advance a hopper by 1 tick with vanilla's 8-tick transfer cooldown and redstone lock.
+// Returns number of transfers performed this tick (0..2).
+fn tick_hopper_chests(s: Store&, h: HopperData&, src_chest: i64, dst_chest: i64) -> i32 {
+    if !h.active { return 0; }
+    if h.cooldown_ticks > 0 {
+        h.cooldown_ticks--;
+    }
+    if h.locked || h.cooldown_ticks > 0 { return 0; }
+
+    var moved: i32 = 0;
+    if dst_chest >= 0 && hopper_push_to_chest(s, h, dst_chest) {
+        moved++;
+    }
+    if src_chest >= 0 && hopper_pull_from_chest(s, h, src_chest) {
+        moved++;
+    }
+    if moved > 0 {
+        h.cooldown_ticks = HOPPER_TRANSFER_COOLDOWN;
+    }
+    return moved;
+}

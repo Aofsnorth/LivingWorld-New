@@ -51,17 +51,20 @@ struct ChestData {
 }
 
 struct FurnaceData {
-    x:          i32             = 0,
-    y:          i32             = 0,
-    z:          i32             = 0,
-    active:     bool            = true,
-    kind:       FurnaceKind     = FurnaceKind.Regular,
-    input:      item::ItemStack = item::ItemStack {},
-    fuel:       item::ItemStack = item::ItemStack {},
-    output:     item::ItemStack = item::ItemStack {},
-    burn_ticks: i32             = 0,
-    burn_max:   i32             = 0,
-    cook_ticks: i32             = 0,
+    x:           i32             = 0,
+    y:           i32             = 0,
+    z:           i32             = 0,
+    active:      bool            = true,
+    kind:        FurnaceKind     = FurnaceKind.Regular,
+    input:       item::ItemStack = item::ItemStack {},
+    fuel:        item::ItemStack = item::ItemStack {},
+    output:      item::ItemStack = item::ItemStack {},
+    burn_ticks:  i32             = 0,
+    burn_max:    i32             = 0,
+    cook_ticks:  i32             = 0,
+    stored_xp:   f32             = 0.0,
+    was_lit:     bool            = false,
+    lit_changed: bool            = false,
 }
 
 root struct Store {
