@@ -1,6 +1,6 @@
 // Core tests: version registry, config YAML/ops/env, access lists, logging ring buffer,
 // RFC 1951 DEFLATE & RFC 1950 zlib, MD5/UUID, AES-256-CTR/Bedrock MAC, P-384 ECDH/ES384,
-// RSA-1024 PKCS#1 v1.5, Bedrock 26.52 OIDC & legacy Login parsing, and loopback TCP/UDP sockets.
+// RSA-1024 PKCS#1 v1.5, Bedrock 26.66 OIDC & legacy Login parsing, and loopback TCP/UDP sockets.
 namespace test_core;
 
 import std;
@@ -307,7 +307,7 @@ fn test_p384_ecdh_es384_and_rsa1024() {
 }
 
 fn test_bedrock_login_and_mojang_json() {
-    // 1. Modern 26.52 OIDC Token + Certificate chain + ClientData RawToken
+    // 1. Modern 26.66 OIDC Token + Certificate chain + ClientData RawToken
     var oidc_hdr: u8[>..] = [];
     auth::base64url_encode("{\"alg\":\"ES384\"}", oidc_hdr);
     var oidc_pay: u8[>..] = [];
@@ -336,7 +336,7 @@ fn test_bedrock_login_and_mojang_json() {
         cd_json,
         "{\"SkinId\":\"custom_1\",\"SkinImageWidth\":2,\"SkinImageHeight\":2,\"SkinColor\":\"#b37b62\",\"ArmSize\":\"slim\",\"SkinData\":\"",
         skin_b64,
-        "\",\"DeviceOS\":7,\"DeviceId\":\"dev-uuid-1\",\"GameVersion\":\"26.52\",\"LanguageCode\":\"en_US\",\"ClientRandomId\":987654321,\"PersonaSkin\":true}",
+        "\",\"DeviceOS\":7,\"DeviceId\":\"dev-uuid-1\",\"GameVersion\":\"26.66\",\"LanguageCode\":\"en_US\",\"ClientRandomId\":987654321,\"PersonaSkin\":true}",
     );
     var cd_pay: u8[>..] = [];
     auth::base64url_encode(cd_json, cd_pay);
@@ -360,7 +360,7 @@ fn test_bedrock_login_and_mojang_json() {
     assert(bid.client_pub_b64 == "MHYwTestPubKey");
     assert(bid.playfab_id == "PF12345" && bid.playfab_title_id == "20CA2");
     assert(bcd.skin_width == 2 && bcd.skin_height == 2 && bcd.arm_size == "slim");
-    assert(bcd.device_os == 7 && bcd.game_version == "26.52" && bcd.persona_skin);
+    assert(bcd.device_os == 7 && bcd.game_version == "26.66" && bcd.persona_skin);
     assert(bcd.client_random_id == 987654321);
     assert(skin_out.len == 16 && skin_out[0] == 255 && skin_out[5] == 255 && skin_out[10] == 255);
 
@@ -410,23 +410,27 @@ fn test_bedrock_login_and_mojang_json() {
 fn test_version_resolution() {
     let cur = version::current();
     assert(cur.java_protocol == 777);
-    assert(cur.bedrock_protocol == 2193);
+    assert(cur.bedrock_protocol == 2225);
+    assert(cur.java_builds == "26.3");
+    assert(cur.bedrock_builds == "26.66");
     assert(version::has_cap(cur, version::CAP_CUSTOM_PLAYER_MODELS));
     assert(version::has_cap(cur, version::CAP_NETHER_UPDATE_NOTES));
 
     let v1, ok1 = version::resolve(version::Edition.Java, 777);
-    assert(ok1 && v1.label == "26 (B)");
+    assert(ok1 && v1.java_protocol == 777 && v1.java_builds == "26.3");
 
-    let vb, okb = version::resolve(version::Edition.Bedrock, 2193);
-    assert(okb && vb.label == "26 (B)");
+    let vb, okb = version::resolve(version::Edition.Bedrock, 2225);
+    assert(okb && vb.bedrock_protocol == 2225 && vb.bedrock_builds == "26.66");
 
-    // Legacy protocols (775, 776, 1001) must be rejected
+    // Legacy protocols (Java 775, 776; Bedrock 1001, 2193) must be rejected
     let _, bad775 = version::resolve(version::Edition.Java, 775);
     assert(!bad775);
     let _, bad776 = version::resolve(version::Edition.Java, 776);
     assert(!bad776);
     let _, bad1001 = version::resolve(version::Edition.Bedrock, 1001);
     assert(!bad1001);
+    let _, bad2193 = version::resolve(version::Edition.Bedrock, 2193);
+    assert(!bad2193);
 
     let _, bad = version::resolve(version::Edition.Java, 9999);
     assert(!bad);
@@ -447,17 +451,17 @@ fn test_version_resolution() {
 
     var bbuilds: u8[..32][>..] = [];
     version::sorted_builds(version::Edition.Bedrock, bbuilds);
-    assert(bbuilds.len == 1 && bbuilds[0] == "26.52");
+    assert(bbuilds.len == 1 && bbuilds[0] == "26.66");
 
     assert(version::register_version(version::LWVersion {
-        label:            "26 (C)",
+        label:            "26 (Next)",
         java_protocol:    778,
         java_builds:      "26.4",
-        bedrock_protocol: 2200,
-        bedrock_builds:   "26.60",
+        bedrock_protocol: 2259,
+        bedrock_builds:   "26.70",
     }));
     let v4, ok4 = version::resolve(version::Edition.Java, 778);
-    assert(ok4 && v4.label == "26 (C)");
+    assert(ok4 && v4.label == "26 (Next)");
     version::reset_versions();
     let _, gone = version::resolve(version::Edition.Java, 778);
     assert(!gone);

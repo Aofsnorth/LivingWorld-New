@@ -1,6 +1,6 @@
 // LivingWorld CLI Tool: worldview — 1:1 port of Go cmd/worldview.
 // Generates overworld chunk (5, 7), inspects non-air counts per subchunk, measures
-// Bedrock Protocol 2193 subchunk wire payload sizes, and audits RID resolution for
+// Bedrock Protocol 2225 subchunk wire payload sizes, and audits RID resolution for
 // every vanilla generator block.
 import std;
 import lw from "../src";
