@@ -9,15 +9,22 @@ import binary;
 import core.net;
 import world.chunk;
 
-const REGION_MAGIC:        const u8[:] = "LWR2";
-const CHUNK_FORMAT_VER_V5: u8          = 5;
-const REGION_SLOTS:        i64         = 1024; // 32 * 32 chunks per region
+const REGION_MAGIC:           const u8[:] = "LWR2";
+const CHUNK_FORMAT_VER_V5:    u8          = 5;
+const REGION_SLOTS:           i64         = 1024; // 32 * 32 chunks per region
+const JAVA_26_3_DATA_VERSION: i64         = 5023;
+const JAVA_26_3_MC_VERSION:   const u8[:] = "26.3";
 
 struct LevelMeta {
-    seed:       i64  = 0,
-    daytime:    i64  = 6000,
-    raining:    bool = false,
-    thundering: bool = false,
+    seed:                 i64       = 0,
+    daytime:              i64       = 6000,
+    raining:              bool      = false,
+    thundering:           bool      = false,
+    data_version:         i64       = 5023,
+    minecraft_version:    u8[..16]  = "26.3",
+    version_history:      u8[..128] = "",
+    upgraded_from_legacy: bool      = false,
+    error_msg:            u8[..128] = "",
 }
 
 fn floor_div32(v: i32) -> i32 {
@@ -33,11 +40,21 @@ fn region_slot(cx: i32, cz: i32) -> u16 {
     return ((floor_mod32(cz) * 32) + floor_mod32(cx)) as u16;
 }
 
-// Writes exact LivingWorld level.json schema:
-// {"raining":false,"thundering":false,"dayTime":6000,"seed":...}
+// Writes exact LivingWorld 26.3 level.json schema:
+// {"dataVersion":5023,"minecraftVersion":"26.3","versionHistory":["26.3"],"raining":false,"thundering":false,"dayTime":6000,"seed":...}
 fn save_level_meta(path: const u8[:], meta: LevelMeta) -> bool {
+    let dv = if meta.data_version > 0 { meta.data_version } else { JAVA_26_3_DATA_VERSION };
+    let mc_ver: const u8[:] = if meta.minecraft_version.len > 0 { meta.minecraft_version } else { JAVA_26_3_MC_VERSION };
     var out: u8[>..] = [];
-    out.append("{\"raining\":");
+    format(out, "{\"dataVersion\":", dv, ",\"minecraftVersion\":\"", mc_ver, "\",\"versionHistory\":");
+    if meta.version_history.len > 0 {
+        out.append(meta.version_history);
+    } else if meta.upgraded_from_legacy {
+        out.append("[\"pre-5023\",\"26.3\"]");
+    } else {
+        out.append("[\"26.3\"]");
+    }
+    out.append(",\"raining\":");
     out.append(if meta.raining { "true" } else { "false" });
     out.append(",\"thundering\":");
     out.append(if meta.thundering { "true" } else { "false" });
@@ -97,15 +114,75 @@ fn extract_json_bool(text: const u8[:], key: const u8[:], fallback: bool) -> boo
     return fallback;
 }
 
+fn copy_to_128(dst: u8[..128]&, src: const u8[:]) {
+    dst.clear();
+    for i in src.len {
+        if i < 128 { dst.push(src[i]); }
+    }
+}
+
+fn extract_json_array(text: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
+    var needle: u8[>..] = [];
+    format(needle, "\"", key, "\":");
+    if text.len < needle.len { return false; }
+    var pos: i64 = -1;
+    var i:   i64 = 0;
+    while i + needle.len <= text.len {
+        if text[i..i + needle.len] == needle {
+            pos = i + needle.len;
+            break;
+        }
+        i++;
+    }
+    if pos < 0 { return false; }
+    while pos < text.len && (text[pos] == ' ' || text[pos] == '\t') { pos++; }
+    if pos >= text.len || text[pos] != '[' { return false; }
+    let start = pos;
+    while pos < text.len && text[pos] != ']' { pos++; }
+    if pos >= text.len { return false; }
+    out.append(text[start..pos + 1]);
+    return true;
+}
+
 fn load_level_meta(path: const u8[:]) -> LevelMeta, bool {
     var raw: u8[>..] = [];
     if !read_file(path, raw) { return LevelMeta {}, false; }
+    let dv = extract_json_i64(raw, "dataVersion", -1);
+    if dv > JAVA_26_3_DATA_VERSION {
+        var rej = LevelMeta {};
+        rej.data_version = dv;
+        var msg: u8[>..] = [];
+        format(msg, "incompatible save dataVersion ", dv, " > supported ", JAVA_26_3_DATA_VERSION, " (Minecraft 26.3)");
+        copy_to_128(rej.error_msg, msg);
+        return rej, false;
+    }
     var m = LevelMeta {};
     m.seed = extract_json_i64(raw, "seed", 0);
     let dt = extract_json_i64(raw, "dayTime", -1);
     m.daytime = if dt >= 0 { dt } else { extract_json_i64(raw, "daytime", 6000) };
     m.raining = extract_json_bool(raw, "raining", false);
     m.thundering = extract_json_bool(raw, "thundering", false);
+    m.data_version = JAVA_26_3_DATA_VERSION;
+    m.minecraft_version = "26.3";
+
+    var hist: u8[>..] = [];
+    let has_hist = extract_json_array(raw, "versionHistory", hist);
+    if dv < 0 || dv < JAVA_26_3_DATA_VERSION {
+        // One-way metadata upgrade from legacy pre-5023 save to Java 26.3 (5023).
+        m.upgraded_from_legacy = true;
+        var new_hist: u8[>..] = [];
+        if dv < 0 {
+            new_hist.append("[\"pre-5023\",\"26.3\"]");
+        } else {
+            format(new_hist, "[\"dv-", dv, "\",\"26.3\"]");
+        }
+        copy_to_128(m.version_history, new_hist);
+        let _ = save_level_meta(path, m);
+    } else if has_hist {
+        copy_to_128(m.version_history, hist);
+    } else {
+        copy_to_128(m.version_history, "[\"26.3\"]");
+    }
     return m, true;
 }
 
@@ -163,16 +240,29 @@ fn encode_chunk_v5(c: chunk::Chunk&, out: u8[>..]&) {
     }
 }
 
-fn decode_chunk_v5(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
-    if raw.len < 5 || raw[0] != CHUNK_FORMAT_VER_V5 { return false; }
+fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
+    if raw.len < 5 {
+        err_out.append("truncated chunk payload (< 5 bytes)");
+        return false;
+    }
+    if raw[0] != CHUNK_FORMAT_VER_V5 {
+        format(err_out, "unknown chunk format version ", raw[0], " (expected v5)");
+        return false;
+    }
     let sec_mask, ok_m = binary::read_u32le(raw, 1);
-    if !ok_m { return false; }
+    if !ok_m {
+        err_out.append("corrupt chunk v5 section bitmask");
+        return false;
+    }
     var pos: i64 = 5;
 
     chunk::clear_blocks(c);
     for s in chunk::SECTIONS {
         if (sec_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
-        if pos + 4096 * 4 > raw.len { return false; }
+        if pos + 4096 * 4 > raw.len {
+            err_out.append("truncated chunk v5 block section");
+            return false;
+        }
         let base = (s as i64) * 4096;
         for j in 4096 {
             let id, _ = binary::read_u32le(raw, pos);
@@ -189,7 +279,10 @@ fn decode_chunk_v5(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool
         pos += 4;
         for s in chunk::SECTIONS {
             if (biome_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
-            if pos + 64 * 2 > raw.len { return false; }
+            if pos + 64 * 2 > raw.len {
+                err_out.append("truncated chunk v5 biome section");
+                return false;
+            }
             let bbase = (s as i64) * 64;
             for j in 64 {
                 let bid, _ = binary::read_u16le(raw, pos);
@@ -208,6 +301,11 @@ fn decode_chunk_v5(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool
     return true;
 }
 
+fn decode_chunk_v5(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
+    var err: u8[>..] = [];
+    return decode_chunk_v5_checked(raw, cx, cz, c, err);
+}
+
 // Encodes a single chunk as a zlib-compressed v5 blob (matching LivingWorld compressChunkBlob(c.Encode())).
 fn encode_chunk_lwr2(c: chunk::Chunk&, out: u8[>..]&) {
     var raw: u8[>..] = [];
@@ -220,13 +318,21 @@ fn encode_chunk_lwr2(c: chunk::Chunk&, out: u8[>..]&) {
     }
 }
 
-fn decode_chunk_lwr2_at(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
+fn decode_chunk_lwr2_checked(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
     if is_zlib_blob(blob) {
         var raw: u8[>..] = [];
-        if !net::zlib_decompress(blob, raw) { return false; }
-        return decode_chunk_v5(raw, cx, cz, c);
+        if !net::zlib_decompress(blob, raw) {
+            err_out.append("failed to decompress LWR2 zlib chunk blob");
+            return false;
+        }
+        return decode_chunk_v5_checked(raw, cx, cz, c, err_out);
     }
-    return decode_chunk_v5(blob, cx, cz, c);
+    return decode_chunk_v5_checked(blob, cx, cz, c, err_out);
+}
+
+fn decode_chunk_lwr2_at(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
+    var err: u8[>..] = [];
+    return decode_chunk_lwr2_checked(blob, cx, cz, c, err);
 }
 
 fn decode_chunk_lwr2(blob: const u8[:], c: chunk::Chunk&) -> bool {
@@ -361,7 +467,7 @@ fn save_region_chunk(dim_dir: const u8[:], c: chunk::Chunk&) -> bool {
     return ok;
 }
 
-fn load_region_chunk(dim_dir: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
+fn load_region_chunk_checked(dim_dir: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
     let rx = floor_div32(cx);
     let rz = floor_div32(cz);
     let target_li = region_slot(cx, cz);
@@ -370,20 +476,30 @@ fn load_region_chunk(dim_dir: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -
     region_file_path(dim_dir, rx, rz, path);
 
     var raw: u8[>..] = [];
-    if !read_file(path, raw) { return false; }
+    if !read_file(path, raw) {
+        err_out.append("region file not found");
+        return false;
+    }
 
     var entries: RegionEntry[>..] = [];
     if !parse_lwr2_index(raw, entries) {
         quarantine_region(dim_dir, rx, rz);
+        err_out.append("corrupt LWR2 region index (quarantined)");
         return false;
     }
 
     for e in entries {
         if e.li == target_li {
-            return decode_chunk_lwr2_at(raw[e.off..e.off + e.len], cx, cz, c);
+            return decode_chunk_lwr2_checked(raw[e.off..e.off + e.len], cx, cz, c, err_out);
         }
     }
+    err_out.append("chunk not present in region");
     return false;
+}
+
+fn load_region_chunk(dim_dir: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
+    var err: u8[>..] = [];
+    return load_region_chunk_checked(dim_dir, cx, cz, c, err);
 }
 
 fn save_chunk_file(dim_dir: const u8[:], c: chunk::Chunk&) -> bool {
