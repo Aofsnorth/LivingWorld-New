@@ -1,6 +1,6 @@
 // Cross-edition synchronization bridge: fans out block updates, chat, time,
 // weather, relit chunks, sounds, cracks, explosions, mobs, drops, XP, and player
-// movement natively across both Java TCP (777) and Bedrock UDP/RakNet (2193) sessions.
+// movement natively across both Java TCP (777) and Bedrock UDP/RakNet (2225) sessions.
 namespace crossplay;
 
 import std;
@@ -840,7 +840,7 @@ fn sync_drops(
     //    - Java clients run local 60-144 FPS ballistic gravity from SpawnEntity + SetEntityMotion,
     //      so Java only syncs on spawn, fall-off-ground, and final ground settle (no mid-air snap stutter).
     //    - Bedrock clients do NOT simulate client-side gravity for AddItemActor; Bedrock receives
-    //      20Hz Protocol 2193 MoveActorDelta (0x6F, Ticks=1) updates while airborne/moving so the
+    //      20Hz Protocol 2225 MoveActorDelta (0x6F, Ticks=1) updates while airborne/moving so the
     //      client interpolates each 50ms segment smoothly without freezing or snapping.
     for &d in drop_store.items {
         if d.alive {
@@ -1337,7 +1337,7 @@ fn publish_mob_sounds(
             _ => 5,
         };
         java_packets::encode_sound(jsound, ev.sound_id, jcat, ev.x, ev.y, ev.z, ev.volume, ev.pitch, 0);
-        // Bedrock Protocol 2193 LevelSoundEvent string identifiers (gophertunnel v1.62.0)
+        // Bedrock Protocol 2225 LevelSoundEvent string identifiers
         let btype: const u8[:] = match ev.kind {
             Shoot => "bow",
             Hurt => "hurt",
