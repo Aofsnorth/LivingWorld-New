@@ -121,4 +121,22 @@ fn decode_move_status(payload: const u8[:]) -> bool, bool {
     return (payload[0] & 0x01) != 0, true;
 }
 
-// --- Additional Protocol 777 Clientbound Encoders ---
+// Serverbound Configuration SelectKnownPacks (ID 7):
+// count: VarInt, followed by `count` tuples of (namespace: String, id: String, version: String).
+fn decode_known_packs(payload: const u8[:]) -> i32, bool {
+    let count, n0, ok0 = codec::read_i32(payload, 0);
+    if !ok0 || count < 0 || count > 64 { return 0, false; }
+    var off: i64 = n0;
+    for _ in count {
+        let _, n1, ok1 = codec::read_string(payload, off, 256);
+        if !ok1 { return 0, false; }
+        off += n1;
+        let _, n2, ok2 = codec::read_string(payload, off, 256);
+        if !ok2 { return 0, false; }
+        off += n2;
+        let _, n3, ok3 = codec::read_string(payload, off, 256);
+        if !ok3 { return 0, false; }
+        off += n3;
+    }
+    return count, true;
+}

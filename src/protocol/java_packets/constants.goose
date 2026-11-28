@@ -14,7 +14,7 @@ import world.chunk;
 import entity.player;
 import entity.mob;
 
-// Java 26.1+ Entity Metadata Indices (Avatar class inserted between LivingEntity & Player)
+// Java 26.3 Entity Metadata Indices (Avatar class between LivingEntity & Player)
 const META_INDEX_FLAGS:       u8 = 0;
 const META_INDEX_AIR_SUPPLY:  u8 = 1;
 const META_INDEX_POSE:        u8 = 6;
@@ -51,6 +51,7 @@ const CB_CFG_KNOWN_PACKS:   i32 = 15;
 const SB_CFG_CLIENT_INFO: i32 = 0;
 const SB_CFG_FINISH:      i32 = 3;
 const SB_CFG_KEEP_ALIVE:  i32 = 4;
+const SB_CFG_PONG:        i32 = 5;
 const SB_CFG_KNOWN_PACKS: i32 = 7;
 
 // Clientbound Play Packet IDs (exact 26.3 / Protocol 777)

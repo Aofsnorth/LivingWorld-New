@@ -53,13 +53,13 @@ fn find_by_uuid(reg: Registry&, uuid: const u8[:]) -> i64 {
     return -1;
 }
 
-// Generates a valid Java Edition 26.3 `pack.mcmeta` JSON string.
+// Generates a valid Java Edition 26.3 `pack.mcmeta` JSON string (resource pack format 97.1).
 fn build_java_pack_mcmeta(description: const u8[:], pack_format: i32, out: u8[>..]&) {
-    let pf = if pack_format > 0 { pack_format } else { 55 };
-    format(out, "{\n  \"pack\": {\n    \"pack_format\": ", pf, ",\n    \"description\": \"", description, "\"\n  }\n}\n");
+    let pf = if pack_format > 0 { pack_format } else { 97 };
+    format(out, "{\n  \"pack\": {\n    \"pack_format\": ", pf, ",\n    \"min_format\": [", pf, ", 1],\n    \"max_format\": [", pf, ", 1],\n    \"description\": \"", description, "\"\n  }\n}\n");
 }
 
-// Generates a valid Bedrock Edition 26.52 `manifest.json` string (format_version 2).
+// Generates a valid Bedrock Edition 26.66 `manifest.json` string (format_version 2).
 fn build_bedrock_manifest_json(
     name:        const u8[:],
     description: const u8[:],
@@ -313,7 +313,7 @@ fn convert_dir(src_dir: const u8[:], dst_dir: const u8[:]) -> ConvertReport {
         );
         format(mpath, dst_dir, "/manifest.json");
     } else {
-        build_java_pack_mcmeta("Converted from a Bedrock pack by LivingWorld", 55, manifest);
+        build_java_pack_mcmeta("Converted from a Bedrock pack by LivingWorld", 97, manifest);
         format(mpath, dst_dir, "/pack.mcmeta");
     }
     rep.ok = write_file(mpath, manifest);
