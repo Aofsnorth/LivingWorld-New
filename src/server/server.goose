@@ -1,6 +1,6 @@
 // LivingWorld Server Composition Root: orchestrates world, players, mobs, drops,
 // projectiles, cracks, anti-cheat, access control, permissions, commands, plugin bus,
-// Java TCP (777), and Bedrock UDP/RakNet (2193).
+// Java TCP (777), and Bedrock UDP/RakNet (2225).
 namespace server;
 
 import std;

@@ -56,13 +56,13 @@ fn set_build_tag(tag: const u8[:]) {
 
 fn default_current_version() -> LWVersion {
     return LWVersion {
-        label:            "26 (B)",
+        label:            "26.3/26.66",
         java_protocol:    777,
         java_builds:      "26.3",
-        bedrock_protocol: 2193,
-        bedrock_builds:   "26.52",
+        bedrock_protocol: 2225,
+        bedrock_builds:   "26.66",
         capabilities:     CAP_CUSTOM_PLAYER_MODELS | CAP_NETHER_UPDATE_NOTES,
-        changelog_url:    "https://github.com/Aofsnorth/LivingWorld-New/releases/tag/v26-B",
+        changelog_url:    "https://github.com/Aofsnorth/LivingWorld-New/releases/tag/v26.3-26.66",
     };
 }
 
@@ -113,7 +113,7 @@ fn supported_list(out: LWVersion[>..]&) {
     }
 }
 
-// Exact protocol negotiation against registered versions (Java 26.3 / 777 & Bedrock 26.52 / 2193).
+// Exact protocol negotiation against registered versions (Java 26.3 / 777 & Bedrock 26.66 / 2225).
 fn resolve(e: Edition, proto: i32) -> LWVersion, bool {
     ensure_registry();
     for v in g_registry {
