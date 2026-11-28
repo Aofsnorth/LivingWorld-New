@@ -14,22 +14,27 @@ import entity.player.effects;
 
 // --- Damage, Fall, Crit & Environment ---
 
-fn apply_damage(p: Player&, raw_damage: f64, is_crit: bool, bypass_armor: bool) -> f64 {
+fn apply_damage_with_epf(p: Player&, raw_damage: f64, is_crit: bool, bypass_armor: bool, extra_epf: i32) -> f64 {
     if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return 0.0; }
     if p.invuln_ticks > 0 { return 0.0; }
 
     var dmg = raw_damage;
+    let total_epf = p.protection_epf + extra_epf;
     if !bypass_armor {
         let pts, tough = armor_totals(p);
         let res = resistance_level(p);
-        dmg = combat::resolve_damage(raw_damage, is_crit, pts, tough, res);
+        dmg = combat::resolve_damage_with_epf(raw_damage, is_crit, pts, tough, total_epf, res);
     } else {
         dmg = combat::after_resistance(raw_damage, resistance_level(p));
+        if extra_epf > 0 {
+            dmg = combat::after_protection(dmg, extra_epf);
+        }
     }
     if dmg <= 0.0 { return 0.0; }
 
     p.health -= dmg as f32;
     p.invuln_ticks = combat::INVULN_TICKS;
+    p.hurt_time = combat::HURT_TIME_TICKS;
     if p.gamemode == 0 {
         hunger::add_exhaustion(p.hunger_state, 0.1);
     }
@@ -37,6 +42,27 @@ fn apply_damage(p: Player&, raw_damage: f64, is_crit: bool, bypass_armor: bool) 
         finalize_player_death(p);
     }
     return dmg;
+}
+
+fn apply_damage(p: Player&, raw_damage: f64, is_crit: bool, bypass_armor: bool) -> f64 {
+    return apply_damage_with_epf(p, raw_damage, is_crit, bypass_armor, 0);
+}
+
+// Vanilla 1.9+ attack cooldown progress & multiplier for the player's currently held weapon.
+fn attack_cooldown_strength(p: Player&) -> f64 {
+    let period = combat::attack_cooldown_period(held_item(p).item_id);
+    return combat::attack_cooldown_strength(p.attack_ticks, period);
+}
+
+fn attack_cooldown_multiplier(p: Player&) -> f64 {
+    let period = combat::attack_cooldown_period(held_item(p).item_id);
+    return combat::attack_cooldown_multiplier(p.attack_ticks, period);
+}
+
+fn consume_attack_cooldown(p: Player&) -> f64 {
+    let mult = attack_cooldown_multiplier(p);
+    p.attack_ticks = 0;
+    return mult;
 }
 
 // Apply melee damage with vanilla offhand/mainhand shield blocking (sneaking + shield,
@@ -202,9 +228,9 @@ fn update_movement_at_ns(p: Player&, nx: f64, ny: f64, nz: f64, on_ground: bool,
             p.last_airborne_ns = 0;
         }
         let eff_fall = p.fall_distance - jump_boost_level(p);
-        if eff_fall > combat::FALL_SAFE_BLOCKS && p.gamemode == 0 {
+        if eff_fall > combat::FALL_SAFE_BLOCKS && p.gamemode == 0 && !has_effect(p, EFFECT_SLOW_FALLING) {
             record_damage_cause(p, "fall", "");
-            let raw = combat::fall_damage(eff_fall, 0);
+            let raw = combat::fall_damage(eff_fall, p.feather_falling_level);
             fall_dmg = apply_damage(p, raw, false, true);
         }
         p.fall_distance = 0.0;
@@ -367,6 +393,52 @@ fn movement_anticheat_mult(p: Player&, w: world::World&) -> f64 {
     return mult;
 }
 
+fn is_straw_bed_block(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    return blocks::props(id).name == "minecraft:straw_bed";
+}
+
+fn is_bed_block(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    let name = blocks::props(id).name;
+    return name == "minecraft:straw_bed" || ends_with(name, "_bed");
+}
+
+// Vanilla 26.3 bed / straw_bed sleep interaction:
+// Always sets the player's respawn point; enters sleep when night/storm & alive & non-spectator,
+// incrementing the Java 26.3 `times_slept_in_straw_bed` stat when sleeping in a straw_bed.
+fn start_sleep(
+    p:                 Player&,
+    bed_x:             i32,
+    bed_y:             i32,
+    bed_z:             i32,
+    block_id:          u16,
+    is_night_or_storm: bool,
+) -> bool {
+    if !is_bed_block(block_id) { return false; }
+    p.has_respawn_point = true;
+    p.respawn_x = bed_x + 0.5;
+    p.respawn_y = bed_y + 1.0;
+    p.respawn_z = bed_z + 0.5;
+    if !p.alive || p.gamemode == 3 || !is_night_or_storm {
+        return false;
+    }
+    p.sleeping = true;
+    p.sleep_ticks = 0;
+    let is_straw = is_straw_bed_block(block_id);
+    p.sleeping_in_straw_bed = is_straw;
+    if is_straw {
+        p.times_slept_in_straw_bed++;
+    }
+    return true;
+}
+
+fn wake_up(p: Player&) {
+    p.sleeping = false;
+    p.sleep_ticks = 0;
+    p.sleeping_in_straw_bed = false;
+}
+
 fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     clear_effects(p);
     p.x = sx;
@@ -378,6 +450,9 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.sneaking = false;
     p.sprinting = false;
     p.swimming = false;
+    p.sleeping = false;
+    p.sleep_ticks = 0;
+    p.sleeping_in_straw_bed = false;
     p.on_fire = false;
     p.breathing = true;
     p.air_supply = MAX_AIR_SUPPLY;
@@ -388,11 +463,21 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.last_fall_distance = 0.0;
     p.last_airborne_ns = 0;
     p.invuln_ticks = 20;
+    p.hurt_time = 0;
+    p.attack_ticks = 20;
     p.hunger_state = hunger::HungerState {};
     p.last_damage_cause.clear();
     p.last_attacker.clear();
     p.pending_death_msg.clear();
     mark_server_teleport(p, sx, sy, sz, 1000000000);
+}
+
+fn respawn_at_spawn_or_bed(p: Player&, world_sx: f64, world_sy: f64, world_sz: f64) {
+    if p.has_respawn_point {
+        respawn(p, p.respawn_x, p.respawn_y, p.respawn_z);
+    } else {
+        respawn(p, world_sx, world_sy, world_sz);
+    }
 }
 
 // Per-player environment tick: swimming AABB, air supply/drowning, fire/lava, and void damage.
@@ -468,7 +553,10 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
     var cause: u8[..24] = "";
 
     // 2. Underwater air supply & drowning
-    if eye_in_water && !has_effect(p, EFFECT_WATER_BREATHING) {
+    let can_breathe_underwater = has_effect(p, EFFECT_WATER_BREATHING)
+        || has_effect(p, EFFECT_CONDUIT_POWER)
+        || has_effect(p, EFFECT_BREATH_OF_THE_NAUTILUS);
+    if eye_in_water && !can_breathe_underwater {
         if p.breathing {
             p.breathing = false;
             out.meta_changed = true;
@@ -566,6 +654,9 @@ fn tick_all(mgr: Manager&, difficulty: i32) {
     for &p in mgr.players {
         if !p.online || !p.alive { continue; }
         if p.invuln_ticks > 0 { p.invuln_ticks--; }
+        if p.hurt_time > 0 { p.hurt_time--; }
+        if p.attack_ticks < 1000 { p.attack_ticks++; }
+        if p.sleeping { p.sleep_ticks++; }
 
         var any_expired = false;
         for &eff in p.effects {
@@ -598,6 +689,11 @@ fn tick_all(mgr: Manager&, difficulty: i32) {
                 if p.gamemode == 0 {
                     let lvl = (eff.amplifier as i32) + 1;
                     hunger::add_exhaustion(p.hunger_state, 0.005 * lvl);
+                }
+            } else if eff.effect_id == EFFECT_SATURATION {
+                if p.gamemode == 0 {
+                    let lvl = (eff.amplifier as i32) + 1;
+                    hunger::eat(p.hunger_state, lvl, 2.0 * lvl);
                 }
             }
             eff.duration_ticks--;

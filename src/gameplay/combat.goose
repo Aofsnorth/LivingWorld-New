@@ -7,9 +7,13 @@ import math;
 import gameplay.blocks;
 import gameplay.item;
 
-const INVULN_TICKS:  i32 = 10; // half-second hurt invulnerability window
-const IFRAMES_TICKS: i32 = 20; // full 1-second vanilla invulnerability reference
-const SWEEP_RADIUS:  f64 = 1.0;
+const INVULN_TICKS:                   i32 = 10;  // half-second hurt invulnerability window
+const HURT_TIME_TICKS:                i32 = 20;  // full 1-second vanilla hurtTime / invulnerableTime
+const IFRAMES_TICKS:                  i32 = 20;  // full 1-second vanilla invulnerability reference
+const SWEEP_RADIUS:                   f64 = 1.0;
+const PROTECTION_EPF_CAP:             i32 = 20; // 80% max damage reduction (20 / 25)
+const ATTACK_COOLDOWN_CRIT_THRESHOLD: f64 = 0.9;
+const VANILLA_FALL_SAFE_BLOCKS:       f64 = 3.0;
 
 struct Vec3 {
     x: f64 = 0.0,
@@ -96,15 +100,72 @@ fn apply_shield_block(damage: f64, has_shield: bool, blocking: bool) -> f64, boo
     return 0.0, true;
 }
 
+// Vanilla 1.9+ weapon attack speed (attacks per second).
+fn attack_speed(item_id: u16) -> f64 {
+    if item_id == item::ITEM_AIR { return 4.0; }
+    if is_sword_item(item_id) { return 1.6; }
+    let pr = item::props(item_id);
+    if pr.name == "minecraft:trident" { return 1.1; }
+    if pr.name == "minecraft:mace" { return 0.6; }
+    return match pr.tool_kind {
+        Sword => 1.6,
+        Axe => if pr.name == "minecraft:wooden_axe" || pr.name == "minecraft:stone_axe" {
+            0.8
+        } else if pr.name == "minecraft:iron_axe" {
+            0.9
+        } else {
+            1.0
+        },
+        Pickaxe => 1.2,
+        Shovel => 1.0,
+        _ => 4.0,
+    };
+}
+
+// Vanilla 1.9+ attack cooldown period in ticks: T = 20 / attack_speed.
+fn attack_cooldown_period(item_id: u16) -> f64 {
+    let spd = attack_speed(item_id);
+    if spd <= 0.0 { return 20.0; }
+    return 20.0 / spd;
+}
+
+// Vanilla 1.9+ normalized attack cooldown progress: clamp((t + 0.5) / T, 0.0, 1.0).
+fn attack_cooldown_strength(ticks_since_attack: f64, period_ticks: f64) -> f64 {
+    if period_ticks <= 0.0 { return 1.0; }
+    let s = (ticks_since_attack + 0.5) / period_ticks;
+    if s < 0.0 { return 0.0; }
+    if s > 1.0 { return 1.0; }
+    return s;
+}
+
+// Vanilla 1.9+ attack cooldown damage multiplier: 0.2 + ((t + 0.5) / T)^2 * 0.8.
+fn attack_cooldown_multiplier(ticks_since_attack: f64, period_ticks: f64) -> f64 {
+    let s = attack_cooldown_strength(ticks_since_attack, period_ticks);
+    return 0.2 + s * s * 0.8;
+}
+
+fn scale_attack_damage(base_damage: f64, ticks_since_attack: f64, period_ticks: f64) -> f64 {
+    if base_damage <= 0.0 { return 0.0; }
+    return base_damage * attack_cooldown_multiplier(ticks_since_attack, period_ticks);
+}
+
 // Vanilla Java armor + toughness damage reduction formula:
-// reduced = dmg * (1 - min(20, max(armor/5, armor - dmg/(2+toughness/4))) / 25)
+// reduced = dmg * (1 - min(20, max(def/5, def - 4*dmg/(tough+8))) / 25)
 fn after_armor(damage: f64, armor_points: f64, armor_toughness: f64) -> f64 {
     if damage <= 0.0 { return 0.0; }
     let a = armor_points / 5.0;
-    let b = armor_points - damage / (2.0 + armor_toughness / 4.0);
-    let m = if a > b { a } else { b };
+    let b = armor_points - (4.0 * damage) / (armor_toughness + 8.0);
+    var m = if a > b { a } else { b };
+    if m < 0.0 { m = 0.0; }
     let reduction = if m < 20.0 { m } else { 20.0 };
     return damage * (1.0 - reduction / 25.0);
+}
+
+// Vanilla Protection EPF damage reduction: capped at EPF 20 (80% max reduction).
+fn after_protection(damage: f64, epf: i32) -> f64 {
+    if damage <= 0.0 || epf <= 0 { return if damage < 0.0 { 0.0 } else { damage }; }
+    let capped = if epf > PROTECTION_EPF_CAP { PROTECTION_EPF_CAP } else { epf };
+    return damage * (1.0 - capped / 25.0);
 }
 
 // Vanilla Resistance effect: each level cuts damage by 20%; level >= 5 = immune.
@@ -220,10 +281,54 @@ fn fall_damage(fall_distance: f64, feather_falling_level: i32) -> f64 {
     return raw * (1.0 - capped / 25.0);
 }
 
+// Vanilla 1.9+ sweep damage: 1.0 at Sweeping Edge 0, 1 + base * lvl/(lvl+1) for Sweeping Edge >= 1.
+fn vanilla_sweep_damage(base: f64, sweeping_edge_level: i32) -> f64 {
+    if base <= 0.0 { return 0.0; }
+    if sweeping_edge_level <= 0 { return 1.0; }
+    let lvl = sweeping_edge_level as f64;
+    return 1.0 + base * (lvl / (lvl + 1.0));
+}
+
+// Vanilla 1.9+ sweep attack eligibility: sword held, cooldown > 0.9, on ground, not critical, not sprinting.
+fn is_sweep_attack(
+    held_item:         u16,
+    cooldown_strength: f64,
+    on_ground:         bool,
+    is_crit:           bool,
+    sprinting:         bool,
+) -> bool {
+    return is_sword_item(held_item)
+        && cooldown_strength > ATTACK_COOLDOWN_CRIT_THRESHOLD
+        && on_ground
+        && !is_crit
+        && !sprinting;
+}
+
+// Vanilla fall damage: max(0, ceil(fall_distance - 3.0)) reduced by Feather Falling EPF (cap 20, 80% max).
+fn vanilla_fall_damage(fall_distance: f64, feather_falling_level: i32) -> f64 {
+    if fall_distance <= VANILLA_FALL_SAFE_BLOCKS { return 0.0; }
+    let raw = ceil(fall_distance - VANILLA_FALL_SAFE_BLOCKS);
+    if feather_falling_level <= 0 { return raw; }
+    return after_protection(raw, feather_falling_level * 3);
+}
+
 // Full damage pipeline combining crit, armor, and resistance.
 fn resolve_damage(base_damage: f64, is_crit: bool, armor_pts: f64, toughness: f64, resistance_lvl: i32) -> f64 {
+    return resolve_damage_with_epf(base_damage, is_crit, armor_pts, toughness, 0, resistance_lvl);
+}
+
+// Full vanilla damage pipeline combining crit, armor+toughness, resistance, and Protection EPF (cap 20).
+fn resolve_damage_with_epf(
+    base_damage:    f64,
+    is_crit:        bool,
+    armor_pts:      f64,
+    toughness:      f64,
+    protection_epf: i32,
+    resistance_lvl: i32,
+) -> f64 {
     var d = if is_crit { critical(base_damage) } else { base_damage };
     d = after_armor(d, armor_pts, toughness);
     d = after_resistance(d, resistance_lvl);
+    d = after_protection(d, protection_epf);
     return if d < 0.0 { 0.0 } else { d };
 }

@@ -4,6 +4,7 @@ namespace combat_sim;
 import std;
 import math;
 import gameplay.blocks;
+import gameplay.combat;
 import world.world;
 import entity.player;
 import entity.mob;
@@ -366,39 +367,51 @@ fn tick_projectiles_internal(
                     if pr.kind == PROJ_SPLASH_POTION {
                         apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, pr.damage);
                     } else {
-                        if eff_dmg > 0.0 {
-                            player::record_damage_cause(p, "projectile", "");
-                            let dealt = player::apply_damage(p, eff_dmg, false, false);
-                            if dealt > 0.0 {
-                                p.pending_hurt = true;
-                                p.pending_hurt_yaw = 0.0;
-                                let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
-                                if hlen > 0.001 {
-                                    p.pending_kb = true;
-                                    p.pending_kb_x = (pr.vx / hlen) * 0.35;
-                                    p.pending_kb_y = 0.25;
-                                    p.pending_kb_z = (pr.vz / hlen) * 0.35;
+                        let blockable = pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW || pr.kind == PROJ_TRIDENT;
+                        let has_shield = combat::is_shield_item(player::offhand_item(p).item_id)
+                            || combat::is_shield_item(player::held_item(p).item_id);
+                        let rem, blocked = combat::apply_shield_block(eff_dmg, has_shield && blockable, p.sneaking);
+                        if blocked {
+                            eff_dmg = rem;
+                            p.pending_shield_block = true;
+                        } else {
+                            if eff_dmg > 0.0 {
+                                player::record_damage_cause(p, "projectile", "");
+                                let dealt = player::apply_damage_with_epf(p, eff_dmg, false, false, p.projectile_protection_epf);
+                                if dealt > 0.0 {
+                                    p.pending_hurt = true;
+                                    p.pending_hurt_yaw = 0.0;
+                                    let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
+                                    if hlen > 0.001 {
+                                        p.pending_kb = true;
+                                        p.pending_kb_x = (pr.vx / hlen) * 0.35;
+                                        p.pending_kb_y = 0.25;
+                                        p.pending_kb_z = (pr.vz / hlen) * 0.35;
+                                    }
                                 }
                             }
-                        }
-                        if pr.effect_id != player::EFFECT_NONE {
-                            let _ = player::apply_effect(p, pr.effect_id, pr.effect_amp, pr.effect_ticks);
-                        }
-                        if pr.kind == PROJ_FIREBALL {
-                            if !player::has_effect(p, player::EFFECT_FIRE_RESISTANCE) {
-                                p.fire_ticks = 100;
-                                p.on_fire = true;
+                            if pr.kind == PROJ_SPECTRAL_ARROW {
+                                let _ = player::apply_effect(p, player::EFFECT_GLOWING, 0, 200);
                             }
-                            if pr.blast_power > 0.0 {
-                                let _ = explode_internal(w, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
+                            if pr.effect_id != player::EFFECT_NONE {
+                                let _ = player::apply_effect(p, pr.effect_id, pr.effect_amp, pr.effect_ticks);
                             }
-                        }
-                        // Knockback impulse along projectile travel direction
-                        let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
-                        if hlen > 0.001 {
-                            p.push_vx += (pr.vx / hlen) * 0.35;
-                            p.push_vy += 0.1;
-                            p.push_vz += (pr.vz / hlen) * 0.35;
+                            if pr.kind == PROJ_FIREBALL {
+                                if !player::has_effect(p, player::EFFECT_FIRE_RESISTANCE) {
+                                    p.fire_ticks = 100;
+                                    p.on_fire = true;
+                                }
+                                if pr.blast_power > 0.0 {
+                                    let _ = explode_internal(w, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
+                                }
+                            }
+                            // Knockback impulse along projectile travel direction
+                            let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
+                            if hlen > 0.001 {
+                                p.push_vx += (pr.vx / hlen) * 0.35;
+                                p.push_vy += 0.1;
+                                p.push_vz += (pr.vz / hlen) * 0.35;
+                            }
                         }
                     }
                     pr.x = nx;
