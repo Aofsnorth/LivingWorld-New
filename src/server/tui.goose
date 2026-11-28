@@ -8,20 +8,25 @@ import os;
 import core.net;
 import core.config;
 import core.logging;
+import core.version;
 import gameplay.permission;
 import command.command;
 import world.world;
 import entity.player;
 
 struct State {
-    active:        bool      = false,
-    start_ns:      i64       = 0,
-    width:         i32       = 100,
-    height:        i32       = 28,
-    scroll_offset: i64       = 0, // 0 = pinned to bottom (auto-follow newest logs)
-    dirty:         bool      = true,
-    last_render:   i64       = 0,
-    input:         u8[..160] = "",
+    active:         bool      = false,
+    start_ns:       i64       = 0,
+    width:          i32       = 100,
+    height:         i32       = 28,
+    scroll_offset:  i64       = 0, // 0 = pinned to bottom (auto-follow newest logs)
+    dirty:          bool      = true,
+    last_render:    i64       = 0,
+    last_ticks:     i64       = 0,
+    last_sample_ns: i64       = 0,
+    mspt_x10:       i64       = 500, // tenths of ms per tick (500 = 50.0ms)
+    tps_x10:        i64       = 200, // tenths of TPS (200 = 20.0 TPS)
+    input:          u8[..160] = "",
 }
 
 fn push_ansi(out: u8[>..]&, seq: const u8[:]) {
@@ -33,10 +38,15 @@ fn start(st: State&) -> bool {
     if !net::tui_init() {
         return false;
     }
+    let now = clock_ns();
     st.active = true;
-    st.start_ns = clock_ns();
+    st.start_ns = now;
     st.scroll_offset = 0;
     st.dirty = true;
+    st.last_ticks = 0;
+    st.last_sample_ns = now;
+    st.mspt_x10 = 500;
+    st.tps_x10 = 200;
     st.input.clear();
     logging::tui_active = true;
     return true;
@@ -61,6 +71,61 @@ fn format_uptime(secs: i64, out: u8[>..]&) {
     } else {
         format(out, s, "s");
     }
+}
+
+fn format_tenths(val_x10: i64, out: u8[>..]&) {
+    let clamped = if val_x10 < 0 { 0 } else { val_x10 };
+    let whole = clamped / 10;
+    let frac = clamped % 10;
+    format(out, whole, ".", frac);
+}
+
+fn update_perf(st: State&, ticks: i64, now_ns: i64) {
+    if st.last_sample_ns <= 0 {
+        st.last_sample_ns = now_ns;
+        st.last_ticks = ticks;
+        return;
+    }
+    let dt_ns = now_ns - st.last_sample_ns;
+    let dticks = ticks - st.last_ticks;
+    if dticks <= 0 || dt_ns < 500000000 {
+        return;
+    }
+    // MSPT in tenths of a millisecond: (dt_ns / dticks) / 100_000
+    var mspt = (dt_ns / dticks) / 100000;
+    if mspt < 0 { mspt = 0; }
+    // TPS in tenths of a tick/sec: (dticks * 10_000_000_000) / dt_ns, capped at 20.0 (200)
+    var tps = (dticks * 10000000000) / dt_ns;
+    if tps < 0 { tps = 0; }
+    if tps > 200 { tps = 200; }
+    st.mspt_x10 = mspt;
+    st.tps_x10 = tps;
+    st.last_ticks = ticks;
+    st.last_sample_ns = now_ns;
+}
+
+fn format_protocol_banner(out: u8[>..]&) {
+    let cur = version::current();
+    format(
+        out,
+        "Java ",
+        cur.java_builds,
+        " (",
+        cur.java_protocol,
+        ") | Bedrock ",
+        cur.bedrock_builds,
+        " (",
+        cur.bedrock_protocol,
+        ")",
+    );
+}
+
+fn format_perf_stats(mspt_x10: i64, tps_x10: i64, out: u8[>..]&) {
+    out.append("TPS ");
+    format_tenths(tps_x10, out);
+    out.append(" | MSPT ");
+    format_tenths(mspt_x10, out);
+    out.append("ms");
 }
 
 // Appends `line` to `out` while preserving ANSI CSI color sequences and truncating
@@ -184,7 +249,7 @@ fn poll_input(
     return false;
 }
 
-fn render(st: State&, cfg: config::Config, online: i32, _ticks: i64) {
+fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
     if !st.active { return; }
 
     let sz = net::tui_size();
@@ -200,6 +265,7 @@ fn render(st: State&, cfg: config::Config, online: i32, _ticks: i64) {
     }
 
     let now = clock_ns();
+    update_perf(st, ticks, now);
     if !st.dirty && (now - st.last_render) < 300000000 {
         return;
     }
@@ -209,24 +275,31 @@ fn render(st: State&, cfg: config::Config, online: i32, _ticks: i64) {
     var up_str: u8[>..] = [];
     format_uptime((now - st.start_ns) / 1000000000, up_str);
 
+    var proto_str: u8[>..] = [];
+    format_protocol_banner(proto_str);
+
+    var perf_str: u8[>..] = [];
+    format_perf_stats(st.mspt_x10, st.tps_x10, perf_str);
+
     var frame: u8[>..] = [];
     // Home cursor
     push_ansi(frame, "[H");
 
-    // Header Line 1: title (exact LivingWorld lipgloss colors: 219 bold + 240 dim)
+    // Header Line 1: title + canonical Java 26.3 (777) | Bedrock 26.66 (2225) banner
     push_ansi(frame, "[1;38;5;219m");
     frame.append("⬢ LivingWorld");
     push_ansi(frame, "[0;38;5;240m");
-    frame.append("  dual-protocol (Java + Bedrock)");
+    frame.append("  ");
+    frame.append(proto_str);
     push_ansi(frame, "[0m");
     push_ansi(frame, "[K");
     frame.append("\r\n");
 
-    // Header Line 2: stats (exact LivingWorld lipgloss colors: 117 stat + 78 ok + 240 dim)
+    // Header Line 2: stats + TPS/MSPT + uptime
     push_ansi(frame, "[38;5;117m");
     format(frame, "Java ", cfg.java.bind, ":", cfg.java.port, "   Bedrock ", cfg.bedrock.bind, ":", cfg.bedrock.port, "   ");
     push_ansi(frame, "[38;5;78m");
-    format(frame, online, " online");
+    format(frame, online, " online   ", perf_str);
     push_ansi(frame, "[38;5;240m");
     format(frame, "   uptime ", up_str, "   (type 'help', 'stop' to quit)");
     push_ansi(frame, "[0m");
