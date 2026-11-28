@@ -1,0 +1,86 @@
+[
+  {
+    "name": "login_move_and_chunk_load",
+    "area": "1_java_protocol",
+    "seed": 12345,
+    "steps": [
+      {"action": "wait", "seconds": 0.4},
+      {"action": "move", "x": 1.5, "y": 64.0, "z": 1.5, "on_ground": true},
+      {"action": "wait", "seconds": 0.3}
+    ]
+  },
+  {
+    "name": "sand_falling_on_torch",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 4 64 4 minecraft:torch"},
+      {"action": "command", "cmd": "setblock 4 66 4 minecraft:sand"},
+      {"action": "wait", "seconds": 1.0}
+    ]
+  },
+  {
+    "name": "lava_and_water_cobblestone",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 8 64 4 minecraft:water"},
+      {"action": "command", "cmd": "setblock 10 64 4 minecraft:lava"},
+      {"action": "wait", "seconds": 1.2}
+    ]
+  },
+  {
+    "name": "furnace_open_and_smelt",
+    "area": "6_containers",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 2 64 2 minecraft:furnace"},
+      {"action": "interact", "x": 2, "y": 64, "z": 2, "face": 1},
+      {"action": "wait", "seconds": 0.4}
+    ]
+  },
+  {
+    "name": "chest_open_and_sync",
+    "area": "6_containers",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 3 64 2 minecraft:chest"},
+      {"action": "interact", "x": 3, "y": 64, "z": 2, "face": 1},
+      {"action": "wait", "seconds": 0.4}
+    ]
+  },
+  {
+    "name": "piston_chain_and_redstone",
+    "area": "5_redstone",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 12 64 2 minecraft:piston[facing=east]"},
+      {"action": "command", "cmd": "setblock 13 64 2 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 11 64 2 minecraft:redstone_block"},
+      {"action": "wait", "seconds": 0.5}
+    ]
+  },
+  {
+    "name": "enchanting_table_and_anvil",
+    "area": "6_containers",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 6 64 2 minecraft:enchanting_table"},
+      {"action": "interact", "x": 6, "y": 64, "z": 2, "face": 1},
+      {"action": "wait", "seconds": 0.3},
+      {"action": "command", "cmd": "setblock 7 64 2 minecraft:anvil"},
+      {"action": "interact", "x": 7, "y": 64, "z": 2, "face": 1},
+      {"action": "wait", "seconds": 0.3}
+    ]
+  },
+  {
+    "name": "crop_growth_ticks",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 15 63 4 minecraft:farmland[moisture=7]"},
+      {"action": "command", "cmd": "setblock 15 64 4 minecraft:wheat[age=0]"},
+      {"action": "wait", "seconds": 1.0}
+    ]
+  }
+]
