@@ -195,8 +195,13 @@ fn split_peer(peer: const u8[:]) -> const u8[:], i32 {
 
 fn build_unconnected_pong(s: Server&, ping_time: i64, online: i32, out: u8[>..]&) {
     let cur = version::current();
+    let proto = if cur.bedrock_protocol >= bedrock_packets::BEDROCK_PROTOCOL_VERSION {
+        cur.bedrock_protocol
+    } else {
+        bedrock_packets::BEDROCK_PROTOCOL_VERSION
+    };
     var motd_str: u8[>..] = [];
-    format(motd_str, "MCPE;", s.motd, ";", cur.bedrock_protocol, ";1.26.50;", online, ";", s.max_p, ";", s.server_guid, ";", s.world_name, ";Survival;1;", s.port, ";", s.port, ";0;0;");
+    format(motd_str, "MCPE;", s.motd, ";", proto, ";1.26.66;", online, ";", s.max_p, ";", s.server_guid, ";", s.world_name, ";Survival;1;", s.port, ";", s.port, ";0;0;");
 
     out.push(ID_UNCONNECTED_PONG);
     binary::write_i64be(out, ping_time);
