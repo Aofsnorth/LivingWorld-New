@@ -42,6 +42,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             hostile:           true, neutral: false, move_speed: 0.35, wander_speed: 0.23, chase_speed: 0.35,
             attack_dmg:        3.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 35.0,
             burns_in_daylight: true, breaks_doors: true, baby_chance: 0.05, xp_drop: 5,
+            is_undead:         true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_HUSK => MobDef {
             species_id:        MOB_HUSK, name: "minecraft:husk", max_health: 20.0,
@@ -50,7 +51,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             attack_dmg:        2.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 35.0,
             burns_in_daylight: false, breaks_doors: true, baby_chance: 0.05,
             on_hit_effect:     player::EFFECT_HUNGER, on_hit_effect_amp: 0, on_hit_effect_ticks: 280,
-            xp_drop:           5,
+            xp_drop:           5, is_undead: true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_ZOMBIE_VILLAGER => MobDef {
             species_id:        MOB_ZOMBIE_VILLAGER, name: "minecraft:zombie_villager", max_health: 20.0,
@@ -58,6 +59,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             hostile:           true, neutral: false, move_speed: 0.35, wander_speed: 0.23, chase_speed: 0.35,
             attack_dmg:        3.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 35.0,
             burns_in_daylight: true, breaks_doors: true, baby_chance: 0.05, xp_drop: 5,
+            is_undead:         true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_DROWNED => MobDef {
             species_id:        MOB_DROWNED, name: "minecraft:drowned", max_health: 20.0,
@@ -65,8 +67,9 @@ fn def_by_id(species_id: u8) -> MobDef {
             hostile:           true, neutral: false, move_speed: 0.35, wander_speed: 0.23, chase_speed: 0.35,
             attack_dmg:        3.0, attack_range_sq: 225.0, attack_cooldown: 40, follow_range: 35.0,
             has_ranged:        true, ranged_proj_kind: RANGED_TRIDENT, ranged_warmup_ticks: 20,
-            burns_in_daylight: false, breaks_doors: true, baby_chance: 0.05,
+            burns_in_daylight: true, breaks_doors: true, baby_chance: 0.05,
             movement_mode:     MOVE_SWIM, xp_drop: 5,
+            is_undead:         true, is_aquatic: true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_SKELETON => MobDef {
             species_id:        MOB_SKELETON, name: "minecraft:skeleton", max_health: 20.0,
@@ -75,6 +78,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             attack_dmg:        2.0, attack_range_sq: 225.0, attack_cooldown: 40, follow_range: 16.0,
             has_ranged:        true, ranged_proj_kind: RANGED_ARROW, ranged_warmup_ticks: 20,
             burns_in_daylight: true, xp_drop: 5,
+            is_undead:         true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_STRAY => MobDef {
             species_id:        MOB_STRAY, name: "minecraft:stray", max_health: 20.0,
@@ -83,6 +87,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             attack_dmg:        2.0, attack_range_sq: 225.0, attack_cooldown: 40, follow_range: 16.0,
             has_ranged:        true, ranged_proj_kind: RANGED_ARROW_SLOWNESS, ranged_warmup_ticks: 20,
             burns_in_daylight: true, xp_drop: 5,
+            is_undead:         true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_BOGGED => MobDef {
             species_id:        MOB_BOGGED, name: "minecraft:bogged", max_health: 16.0,
@@ -91,6 +96,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             attack_dmg:        2.0, attack_range_sq: 225.0, attack_cooldown: 40, follow_range: 16.0,
             has_ranged:        true, ranged_proj_kind: RANGED_ARROW_POISON, ranged_warmup_ticks: 20,
             burns_in_daylight: true, xp_drop: 5,
+            is_undead:         true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_WITHER_SKELETON => MobDef {
             species_id:    MOB_WITHER_SKELETON, name: "minecraft:wither_skeleton", max_health: 20.0,
@@ -99,7 +105,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             attack_dmg:    4.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             fire_immune:   true, burns_in_daylight: false,
             on_hit_effect: player::EFFECT_WITHER, on_hit_effect_amp: 0, on_hit_effect_ticks: 200,
-            xp_drop:       5,
+            xp_drop:       5, is_undead: true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_CREEPER => MobDef {
             species_id:    MOB_CREEPER, name: "minecraft:creeper", max_health: 20.0,
@@ -107,7 +113,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             hostile:       true, neutral: false, move_speed: 0.35, wander_speed: 0.20, chase_speed: 0.35,
             attack_dmg:    12.0, attack_range_sq: 4.0, attack_cooldown: 30, follow_range: 16.0,
             has_explosion: true, fuse_ticks: 30, explosion_power: 3.0, explosion_radius: 3.0,
-            xp_drop:       5,
+            xp_drop:       5, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_SPIDER => MobDef {
             species_id:          MOB_SPIDER, name: "minecraft:spider", max_health: 16.0,
@@ -115,6 +121,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             hostile:             true, neutral: false, move_speed: 0.45, wander_speed: 0.30, chase_speed: 0.45,
             attack_dmg:          2.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             aggressive_at_night: true, movement_mode: MOVE_CLIMB, xp_drop: 5,
+            is_arthropod:        true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_CAVE_SPIDER => MobDef {
             species_id:    MOB_CAVE_SPIDER, name: "minecraft:cave_spider", max_health: 12.0,
@@ -123,14 +130,15 @@ fn def_by_id(species_id: u8) -> MobDef {
             attack_dmg:    2.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             movement_mode: MOVE_CLIMB,
             on_hit_effect: player::EFFECT_POISON, on_hit_effect_amp: 0, on_hit_effect_ticks: 140,
-            xp_drop:       5,
+            xp_drop:       5, is_arthropod: true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_ENDERMAN => MobDef {
             species_id:      MOB_ENDERMAN, name: "minecraft:enderman", max_health: 40.0,
             width:           0.6, height: 2.9, eye_height: 2.55,
             hostile:         false, neutral: true, move_speed: 0.45, wander_speed: 0.30, chase_speed: 0.45,
-            attack_dmg:      4.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 64.0,
+            attack_dmg:      7.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 64.0,
             water_sensitive: true, aggravated_by_gaze: true, xp_drop: 5,
+            spawn_cat:       SPAWN_CAT_HOSTILE,
         },
         MOB_SLIME => MobDef {
             species_id:     MOB_SLIME, name: "minecraft:slime", max_health: 16.0,
@@ -138,6 +146,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             hostile:        true, neutral: false, move_speed: 0.30, wander_speed: 0.20, chase_speed: 0.30,
             attack_dmg:     2.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             split_on_death: true, no_knockback: true, movement_mode: MOVE_HOP, default_size: 2, xp_drop: 4,
+            spawn_cat:      SPAWN_CAT_HOSTILE,
         },
         MOB_MAGMA_CUBE => MobDef {
             species_id:     MOB_MAGMA_CUBE, name: "minecraft:magma_cube", max_health: 16.0,
@@ -145,6 +154,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             hostile:        true, neutral: false, move_speed: 0.30, wander_speed: 0.20, chase_speed: 0.30,
             attack_dmg:     3.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             split_on_death: true, fire_immune: true, no_knockback: true, movement_mode: MOVE_HOP, default_size: 2, xp_drop: 4,
+            spawn_cat:      SPAWN_CAT_HOSTILE,
         },
         MOB_WITCH => MobDef {
             species_id: MOB_WITCH, name: "minecraft:witch", max_health: 26.0,
@@ -152,14 +162,15 @@ fn def_by_id(species_id: u8) -> MobDef {
             hostile:    true, neutral: false, move_speed: 0.30, wander_speed: 0.20, chase_speed: 0.30,
             attack_dmg: 0.0, attack_range_sq: 225.0, attack_cooldown: 40, follow_range: 16.0,
             has_ranged: true, ranged_proj_kind: RANGED_SPLASH_POTION, ranged_warmup_ticks: 20,
-            xp_drop:    5,
+            xp_drop:    5, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_PHANTOM => MobDef {
-            species_id:    MOB_PHANTOM, name: "minecraft:phantom", max_health: 20.0,
-            width:         0.9, height: 0.5, eye_height: 0.175,
-            hostile:       true, neutral: false, move_speed: 0.35, wander_speed: 0.18, chase_speed: 0.35,
-            attack_dmg:    3.0, attack_range_sq: 9.0, attack_cooldown: 20, follow_range: 20.0,
-            movement_mode: MOVE_FLY, xp_drop: 5,
+            species_id:        MOB_PHANTOM, name: "minecraft:phantom", max_health: 20.0,
+            width:             0.9, height: 0.5, eye_height: 0.175,
+            hostile:           true, neutral: false, move_speed: 0.35, wander_speed: 0.18, chase_speed: 0.35,
+            attack_dmg:        3.0, attack_range_sq: 9.0, attack_cooldown: 20, follow_range: 20.0,
+            burns_in_daylight: true, movement_mode: MOVE_FLY, xp_drop: 5,
+            is_undead:         true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_BLAZE => MobDef {
             species_id:      MOB_BLAZE, name: "minecraft:blaze", max_health: 20.0,
@@ -167,22 +178,32 @@ fn def_by_id(species_id: u8) -> MobDef {
             hostile:         true, neutral: false, move_speed: 0.30, wander_speed: 0.20, chase_speed: 0.30,
             attack_dmg:      3.0, attack_range_sq: 225.0, attack_cooldown: 20, follow_range: 16.0,
             has_ranged:      true, ranged_proj_kind: RANGED_SMALL_FIREBALL, ranged_warmup_ticks: 10,
-            fireball_radius: 1.0, fireball_damage: 2.5, fire_immune: true, movement_mode: MOVE_FLY, xp_drop: 10,
+            fireball_radius: 1.0, fireball_damage: 2.5, fire_immune: true, water_sensitive: true,
+            movement_mode:   MOVE_FLY, xp_drop: 10, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_GHAST => MobDef {
-            species_id:      MOB_GHAST, name: "minecraft:ghast", max_health: 20.0,
+            species_id:      MOB_GHAST, name: "minecraft:ghast", max_health: 10.0,
             width:           4.0, height: 4.0, eye_height: 2.6,
             hostile:         true, neutral: false, move_speed: 0.15, wander_speed: 0.10, chase_speed: 0.15,
             attack_dmg:      3.0, attack_range_sq: 1600.0, attack_cooldown: 40, follow_range: 64.0,
             has_ranged:      true, ranged_proj_kind: RANGED_LARGE_FIREBALL, ranged_warmup_ticks: 40,
             fireball_radius: 3.0, fireball_damage: 6.0, fire_immune: true, movement_mode: MOVE_HOVER, xp_drop: 10,
+            spawn_cat:       SPAWN_CAT_HOSTILE,
         },
         MOB_PIGLIN => MobDef {
             species_id:             MOB_PIGLIN, name: "minecraft:piglin", max_health: 16.0,
             width:                  0.6, height: 1.95, eye_height: 1.74,
             hostile:                true, neutral: false, move_speed: 0.35, wander_speed: 0.20, chase_speed: 0.35,
             attack_dmg:             3.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
-            aggressive_unless_gold: true, xp_drop: 5,
+            aggressive_unless_gold: true, xp_drop: 5, spawn_cat: SPAWN_CAT_HOSTILE,
+        },
+        MOB_ZOMBIFIED_PIGLIN => MobDef {
+            species_id:  MOB_ZOMBIFIED_PIGLIN, name: "minecraft:zombified_piglin", max_health: 20.0,
+            width:       0.6, height: 1.95, eye_height: 1.74,
+            hostile:     false, neutral: true, move_speed: 0.35, wander_speed: 0.23, chase_speed: 0.35,
+            attack_dmg:  8.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 35.0,
+            fire_immune: true, burns_in_daylight: false, baby_chance: 0.05, xp_drop: 5,
+            is_undead:   true, spawn_cat: SPAWN_CAT_HOSTILE,
         },
         MOB_IRON_GOLEM => MobDef {
             species_id:   MOB_IRON_GOLEM, name: "minecraft:iron_golem", max_health: 100.0,
@@ -215,7 +236,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             width:         0.7, height: 0.6, eye_height: 0.3,
             hostile:       false, neutral: true, move_speed: 0.22, wander_speed: 0.22, chase_speed: 0.28,
             attack_dmg:    2.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
-            movement_mode: MOVE_FLY, xp_drop: 1,
+            movement_mode: MOVE_FLY, xp_drop: 1, is_arthropod: true, spawn_cat: SPAWN_CAT_CREATURE,
         },
         _ => MobDef {
             species_id: MOB_COW, name: "minecraft:cow", max_health: 10.0,
@@ -257,6 +278,7 @@ fn species_to_id(sp: MobSpecies) -> u8 {
         MagmaCube => MOB_MAGMA_CUBE,
         Witch => MOB_WITCH,
         Phantom => MOB_PHANTOM,
+        ZombifiedPiglin => MOB_ZOMBIFIED_PIGLIN,
     };
 }
 
@@ -290,6 +312,7 @@ fn species_from_id(id: u8) -> MobSpecies {
         MOB_MAGMA_CUBE => MobSpecies.MagmaCube,
         MOB_WITCH => MobSpecies.Witch,
         MOB_PHANTOM => MobSpecies.Phantom,
+        MOB_ZOMBIFIED_PIGLIN => MobSpecies.ZombifiedPiglin,
         _ => MobSpecies.Cow,
     };
 }
@@ -318,6 +341,7 @@ fn species_from_name(name: const u8[:]) -> u8 {
     if name == "blaze" || name == "minecraft:blaze" { return MOB_BLAZE; }
     if name == "ghast" || name == "minecraft:ghast" { return MOB_GHAST; }
     if name == "piglin" || name == "minecraft:piglin" { return MOB_PIGLIN; }
+    if name == "zombified_piglin" || name == "minecraft:zombified_piglin" { return MOB_ZOMBIFIED_PIGLIN; }
     if name == "iron_golem" || name == "minecraft:iron_golem" { return MOB_IRON_GOLEM; }
     if name == "wolf" || name == "minecraft:wolf" { return MOB_WOLF; }
     if name == "villager" || name == "minecraft:villager" { return MOB_VILLAGER; }
@@ -356,6 +380,7 @@ fn kind_from_id(kind_id: u8) -> MobKind {
         MOB_MAGMA_CUBE => MobKind.Slime,
         MOB_WITCH => MobKind.Villager,
         MOB_PHANTOM => MobKind.Blaze,
+        MOB_ZOMBIFIED_PIGLIN => MobKind.Piglin,
         _ => MobKind.Piglin,
     };
 }
@@ -397,6 +422,22 @@ fn def_by_name(name: const u8[:]) -> MobDef {
 
 fn mob_entity_def(m: MobEntity&) -> MobDef {
     return def_by_id(m.species);
+}
+
+fn is_undead(species_id: u8) -> bool {
+    return def_by_id(species_id).is_undead;
+}
+
+fn is_arthropod(species_id: u8) -> bool {
+    return def_by_id(species_id).is_arthropod;
+}
+
+fn is_aquatic(species_id: u8) -> bool {
+    return def_by_id(species_id).is_aquatic;
+}
+
+fn spawn_category(species_id: u8) -> u8 {
+    return def_by_id(species_id).spawn_cat;
 }
 
 // Effective eye height accounting for Slime/MagmaCube size and Baby scaling.

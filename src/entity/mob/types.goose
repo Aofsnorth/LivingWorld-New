@@ -37,18 +37,25 @@ const MOB_BLAZE:      u8 = 15;
 const MOB_GHAST:      u8 = 16;
 const MOB_PIGLIN:     u8 = 17;
 // 18..27 complete full 1:1 parity with all 24 Go LivingWorld mob species.
-const MOB_HUSK:            u8 = 18;
-const MOB_ZOMBIE_VILLAGER: u8 = 19;
-const MOB_DROWNED:         u8 = 20;
-const MOB_STRAY:           u8 = 21;
-const MOB_BOGGED:          u8 = 22;
-const MOB_WITHER_SKELETON: u8 = 23;
-const MOB_CAVE_SPIDER:     u8 = 24;
-const MOB_MAGMA_CUBE:      u8 = 25;
-const MOB_WITCH:           u8 = 26;
-const MOB_PHANTOM:         u8 = 27;
+const MOB_HUSK:             u8 = 18;
+const MOB_ZOMBIE_VILLAGER:  u8 = 19;
+const MOB_DROWNED:          u8 = 20;
+const MOB_STRAY:            u8 = 21;
+const MOB_BOGGED:           u8 = 22;
+const MOB_WITHER_SKELETON:  u8 = 23;
+const MOB_CAVE_SPIDER:      u8 = 24;
+const MOB_MAGMA_CUBE:       u8 = 25;
+const MOB_WITCH:            u8 = 26;
+const MOB_PHANTOM:          u8 = 27;
+const MOB_ZOMBIFIED_PIGLIN: u8 = 28;
 
-const MOB_SPECIES_COUNT: i32 = 28;
+const MOB_SPECIES_COUNT: i32 = 29;
+
+// Vanilla spawn categories for mob caps (70 hostile / 10 creature / 15 ambient / 5 water).
+const SPAWN_CAT_HOSTILE:  u8 = 0;
+const SPAWN_CAT_CREATURE: u8 = 1;
+const SPAWN_CAT_AMBIENT:  u8 = 2;
+const SPAWN_CAT_WATER:    u8 = 3;
 
 // Movement locomotion modes (mirrors Go MobDef.Movement).
 const MOVE_WALK:  u8 = 0;
@@ -89,6 +96,13 @@ const GAZE_ANGER_TICKS:         i64 = 600;
 const GAZE_CONE_COS:            f64 = 0.985;
 const GAZE_MAX_DIST:            f64 = 64.0;
 const TEMPT_RANGE_SQ:           f64 = 64.0;
+const LOVE_DURATION_TICKS:      i32 = 600;
+const BABY_GROWTH_TICKS:        i32 = 24000;
+const BREEDING_COOLDOWN_TICKS:  i32 = 6000;
+const BREED_SEARCH_RANGE_SQ:    f64 = 64.0;
+const BREED_MATE_RANGE_SQ:      f64 = 4.0;
+const NEUTRAL_ANGER_TICKS:      i64 = 600;
+const PACK_ANGER_RADIUS_SQ:     f64 = 1024.0;
 const DESPAWN_IMMEDIATE_DIST:   f64 = 128.0;
 const DESPAWN_RANDOM_DIST:      f64 = 32.0;
 const DESPAWN_IDLE_TICKS:       i32 = 600;
@@ -148,6 +162,7 @@ enum MobSpecies {
     MagmaCube,
     Witch,
     Phantom,
+    ZombifiedPiglin,
 }
 
 enum AIState {
@@ -203,6 +218,10 @@ struct MobDef {
     food_item:              u8[..24] = "",
     default_size:           u8       = 1,
     xp_drop:                i32      = 2,
+    is_undead:              bool     = false,
+    is_arthropod:           bool     = false,
+    is_aquatic:             bool     = false,
+    spawn_cat:              u8       = SPAWN_CAT_CREATURE,
 }
 
 // Per-tick queued outputs from the AI engine (consumed by combat_sim / protocol bridges).
@@ -276,6 +295,12 @@ struct MobEntity {
     despawn:              bool    = false,
     persistence_required: bool    = false,
     baby:                 bool    = false,
+    has_helmet:           bool    = false,
+    love_ticks:           i32     = 0,
+    breed_cooldown:       i32     = 0,
+    age_ticks:            i32     = 0,
+    strafe_dir:           i32     = 1,
+    strafe_ticks:         i32     = 0,
     spawned_net:          bool    = false,
     despawn_notified:     bool    = false,
     last_on_fire_net:     bool    = false,
@@ -328,4 +353,6 @@ root struct Store {
     pending_hit_effects: QueuedHitEffect[>..<]  = [],
     pending_door_breaks: QueuedDoorBreak[>..<]  = [],
     pending_throws:      QueuedThrow[>..<]      = [],
+    push_bodies:         spatial::Body[>..<]    = [],
+    push_next:           i32[>..<]              = [],
 }

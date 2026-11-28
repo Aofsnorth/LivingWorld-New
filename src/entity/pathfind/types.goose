@@ -80,6 +80,13 @@ struct AStarNode {
     heap_idx: i32  = -1,
 }
 
+root struct AStarScratch {
+    nodes: AStarNode[>..<] = [],
+    open:  i32[>..<]       = [],
+    rev:   Waypoint[>..<]  = [],
+    raw:   Waypoint[>..<]  = [],
+}
+
 fn default_land_profile() -> NavProfile {
     return NavProfile {
         nav_type:       NavType.Walk,

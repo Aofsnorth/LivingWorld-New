@@ -49,6 +49,7 @@ fn spawn_with_options(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u
         health:     hp,
         max_health: hp,
         baby:       is_baby,
+        age_ticks:  if is_baby { -BABY_GROWTH_TICKS } else { 0 },
     };
     // Recycle settled dead/despawned slots (>= 2 ticks after death & net removal) to bound stack growth.
     for i in s.mobs.len {
@@ -100,7 +101,65 @@ fn alive_count(s: Store&) -> i64 {
     return c;
 }
 
+// --- Feeding & Breeding (love mode 600t, baby growth 24000t, cooldown 6000t) ---
+
+fn is_breed_food(def: MobDef, item_name: const u8[:]) -> bool {
+    if def.food_item.len == 0 || item_name.len == 0 { return false; }
+    if item_name == def.food_item { return true; }
+    if def.species_id == MOB_PIG {
+        if item_name == "minecraft:potato" || item_name == "minecraft:beetroot" { return true; }
+    } else if def.species_id == MOB_CHICKEN {
+        if item_name == "minecraft:melon_seeds" || item_name == "minecraft:pumpkin_seeds" || item_name == "minecraft:beetroot_seeds" {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn feed_mob(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
+    if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return false; }
+    let def = def_by_id(s.mobs[mob_idx].species);
+    if !is_breed_food(def, item_name) { return false; }
+    if s.mobs[mob_idx].baby {
+        // Feeding a baby accelerates remaining growth by 10% (vanilla AgeableMob).
+        let rem = -s.mobs[mob_idx].age_ticks;
+        let boost = if rem >= 10 { rem / 10 } else { 1 };
+        s.mobs[mob_idx].age_ticks += boost;
+        if s.mobs[mob_idx].age_ticks >= 0 {
+            s.mobs[mob_idx].age_ticks = 0;
+            s.mobs[mob_idx].baby = false;
+        }
+        return true;
+    }
+    if s.mobs[mob_idx].breed_cooldown > 0 || s.mobs[mob_idx].love_ticks > 0 { return false; }
+    s.mobs[mob_idx].love_ticks = LOVE_DURATION_TICKS;
+    return true;
+}
+
 // --- Damage, Knockback, Retaliation, Panic & Split-on-Death ---
+
+fn alert_pack_anger(s: Store&, source_idx: i64, attacker_id: i32) {
+    if attacker_id < 0 { return; }
+    let sp = s.mobs[source_idx].species;
+    if sp != MOB_WOLF && sp != MOB_ZOMBIFIED_PIGLIN { return; }
+    let sx = s.mobs[source_idx].x;
+    let sy = s.mobs[source_idx].y;
+    let sz = s.mobs[source_idx].z;
+    for i in s.mobs.len {
+        if i == source_idx || !s.mobs[i].alive || s.mobs[i].species != sp { continue; }
+        let dx = s.mobs[i].x - sx;
+        let dy = s.mobs[i].y - sy;
+        let dz = s.mobs[i].z - sz;
+        if dx * dx + dy * dy + dz * dz <= PACK_ANGER_RADIUS_SQ {
+            s.mobs[i].provoked = true;
+            s.mobs[i].hurt_by_entity_id = attacker_id;
+            s.mobs[i].hurt_by_tick = s.mobs[i].ai_tick;
+            s.mobs[i].anger_target_id = attacker_id;
+            s.mobs[i].anger_expire_tick = s.mobs[i].ai_tick + NEUTRAL_ANGER_TICKS;
+            s.mobs[i].target_entity_id = attacker_id;
+        }
+    }
+}
 
 fn damage_mob_by_attacker(s: Store&, mob_idx: i64, attacker_id: i32, dmg: f32, kb_x: f64, kb_z: f64) -> i32, bool, bool {
     if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return 0, false, false; }
@@ -111,6 +170,11 @@ fn damage_mob_by_attacker(s: Store&, mob_idx: i64, attacker_id: i32, dmg: f32, k
     if attacker_id >= 0 {
         s.mobs[mob_idx].hurt_by_entity_id = attacker_id;
         s.mobs[mob_idx].hurt_by_tick = s.mobs[mob_idx].ai_tick;
+        if def.neutral {
+            s.mobs[mob_idx].anger_target_id = attacker_id;
+            s.mobs[mob_idx].anger_expire_tick = s.mobs[mob_idx].ai_tick + NEUTRAL_ANGER_TICKS;
+            alert_pack_anger(s, mob_idx, attacker_id);
+        }
     }
     if !def.no_knockback {
         s.mobs[mob_idx].kb_vx += kb_x;

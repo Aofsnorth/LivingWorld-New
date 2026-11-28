@@ -10,6 +10,7 @@ import entity.pathfind.types;
 fn is_door_block(id: u16) -> bool {
     if id == blocks::AIR { return false; }
     let nm = blocks::props(id).name;
+    if nm == "minecraft:iron_door" || nm == "iron_door" { return false; }
     return ends_with(nm, "_door");
 }
 
@@ -72,7 +73,7 @@ fn node_less(a: AStarNode, b: AStarNode) -> bool {
     return a.g_cost > b.g_cost;
 }
 
-fn heap_sift_up(heap: i32[>..<]&, nodes: AStarNode[>..]&, start_pos: i64) {
+fn heap_sift_up(heap: i32[>..<]&, nodes: AStarNode[>..<]&, start_pos: i64) {
     var i = start_pos;
     while i > 0 {
         let p = (i - 1) / 2;
@@ -89,14 +90,14 @@ fn heap_sift_up(heap: i32[>..<]&, nodes: AStarNode[>..]&, start_pos: i64) {
     }
 }
 
-fn heap_push(heap: i32[>..<]&, nodes: AStarNode[>..]&, node_idx: i32) {
+fn heap_push(heap: i32[>..<]&, nodes: AStarNode[>..<]&, node_idx: i32) {
     let pos = heap.len;
     heap.push(node_idx);
     nodes[node_idx].heap_idx = pos as i32;
     heap_sift_up(heap, nodes, pos);
 }
 
-fn heap_pop(heap: i32[>..<]&, nodes: AStarNode[>..]&) -> i32 {
+fn heap_pop(heap: i32[>..<]&, nodes: AStarNode[>..<]&) -> i32 {
     let top = heap[0];
     let last = heap.pop();
     nodes[top].heap_idx = -1;
