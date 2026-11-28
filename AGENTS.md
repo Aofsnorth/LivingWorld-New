@@ -1,6 +1,6 @@
 # LivingWorld-New — Agent Guidelines
 
-Cross-edition Minecraft server written in [Goose](https://aardappel.github.io/goose/) (compiles to C/native; no heap allocator, no GC). Targets **Java Edition `26.3` (Protocol `777`)** and **Bedrock Edition `26.52` (Protocol `2193`)** exclusively.
+Cross-edition Minecraft server written in [Goose](https://aardappel.github.io/goose/) (compiles to C/native; no heap allocator, no GC). Targets **Java Edition `26.3` (Protocol `777`)** and **Bedrock Edition `26.66` (Protocol `2225`)** exclusively.
 
 ## 1. Verification Commands (Run Before Every Commit)
 
@@ -43,7 +43,7 @@ Goose has **no `malloc`/`free` and no garbage collector**; dynamic data lives on
 
 ## 4. Scoped Safety Checks
 
-- **When editing `src/protocol/`**: Validate all buffer bounds, VarInt lengths, and NBT nesting so malformed client packets never panic/abort; keep Java (`777`) and Bedrock (`2193`) chunk/block/entity sync consistent.
+- **When editing `src/protocol/`**: Validate all buffer bounds, VarInt lengths, and NBT nesting so malformed client packets never panic/abort; keep Java (`777`) and Bedrock (`2225`) chunk/block/entity sync consistent.
 - **When editing `src/world/` or `src/gameplay/`**: Preserve determinism in terrain generation, combat formulas, XP curves, and RBAC permission checks.
 
 ## 5. Git, Commit & Local-File Discipline

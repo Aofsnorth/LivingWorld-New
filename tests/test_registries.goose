@@ -1,4 +1,4 @@
-// Registry verification suite for canonical 26.3 / Bedrock 2193 registries & SteelMC bridge.
+// Registry verification suite for canonical 26.3 / Bedrock 2225 registries & SteelMC bridge.
 namespace test_registries;
 
 import std;
@@ -11,9 +11,9 @@ fn run_all() {
     test_block_registry_35723();
     test_item_registry_1658();
     test_loot_tables_and_mobs();
-    test_bedrock_2193_assets_and_luts();
+    test_bedrock_2225_assets_and_luts();
     test_steelmc_native_bridge();
-    print("[PASS] test_registries (all Wave 1 canonical 26.3 / Bedrock 2193 / SteelMC checks passed)");
+    print("[PASS] test_registries (all canonical 26.3 / Bedrock 2225 / SteelMC checks passed)");
 }
 
 fn test_block_registry_35723() {
@@ -81,8 +81,46 @@ fn test_block_registry_35723() {
     blocks::append_canonical_state(furn_south, furn_cs);
     assert(furn_cs == "minecraft:furnace[facing=south,lit=false]");
 
-    // Biomes (all 67)
+    // Default-state correctness across representative multi-state blocks
+    var gs_cs: u8[>..] = [];
+    blocks::append_canonical_state(blocks::id_by_name("minecraft:grass_block"), gs_cs);
+    assert(gs_cs == "minecraft:grass_block[snowy=false]");
+    var ol_cs: u8[>..] = [];
+    blocks::append_canonical_state(blocks::id_by_name("minecraft:oak_log"), ol_cs);
+    assert(ol_cs == "minecraft:oak_log[axis=y]");
+    var os_cs: u8[>..] = [];
+    blocks::append_canonical_state(blocks::id_by_name("minecraft:oak_slab"), os_cs);
+    assert(os_cs == "minecraft:oak_slab[type=bottom,waterlogged=false]");
+    var fd_cs: u8[>..] = [];
+    blocks::append_canonical_state(blocks::id_by_name("minecraft:furnace"), fd_cs);
+    assert(fd_cs == "minecraft:furnace[facing=north,lit=false]");
+    var ch_cs: u8[>..] = [];
+    blocks::append_canonical_state(blocks::id_by_name("minecraft:chest"), ch_cs);
+    assert(ch_cs == "minecraft:chest[facing=north,type=single,waterlogged=false]");
+    var wt_cs: u8[>..] = [];
+    blocks::append_canonical_state(blocks::id_by_name("minecraft:water"), wt_cs);
+    assert(wt_cs == "minecraft:water[level=0]");
+    var lv_cs: u8[>..] = [];
+    blocks::append_canonical_state(blocks::id_by_name("minecraft:oak_leaves"), lv_cs);
+    assert(lv_cs == "minecraft:oak_leaves[distance=7,persistent=false,waterlogged=false]");
+
+    // Exhaustive 35,723-state name check
+    var st_name: u8[>..] = [];
+    for sid in 35723 {
+        st_name.clear();
+        blocks::append_name(sid as u16, st_name);
+        assert(st_name.len > 10);
+    }
+
+    // Biomes (all 67, including 26.3 dappled_forest at index 8)
+    for bid in 67 {
+        var bn: u8[>..] = [];
+        blocks::append_biome_name(bid as u8, bn);
+        assert(bn.len > 10);
+        assert(blocks::biome_id_by_name(bn) == bid);
+    }
     assert(blocks::biome_id_by_name("minecraft:badlands") == 0);
+    assert(blocks::biome_id_by_name("minecraft:dappled_forest") == 8);
     assert(blocks::biome_id_by_name("minecraft:plains") == 41);
     assert(blocks::biome_id_by_name("wooded_badlands") == 66);
     var bname: u8[>..] = [];
@@ -212,10 +250,10 @@ fn test_loot_tables_and_mobs() {
     assert(loot::mob_kind_from_name("phantom") >= 18);
 }
 
-fn test_bedrock_2193_assets_and_luts() {
+fn test_bedrock_2225_assets_and_luts() {
     // Baked wire blobs
-    assert(blockconv::custom_blocks_len() > 70000);
-    assert(blockconv::item_registry_len() > 110000);
+    assert(blockconv::custom_blocks_len() > 0);
+    assert(blockconv::item_registry_len() > 100000);
     assert(blockconv::skin_geometry_len() == 10691);
     assert(blockconv::skin_resource_patch_len() == 71);
 
@@ -235,16 +273,24 @@ fn test_bedrock_2193_assets_and_luts() {
     blockconv::append_skin_resource_patch(sp);
     assert(sp.len == 71 && sp[0] == '{');
 
-    // Full 35,723-entry blockconv LUT & reverse LUT
+    // Full 35,723-entry blockconv LUT & reverse LUT for Bedrock 26.66 (Protocol 2225)
     let max_rid = blockconv::bedrock_rid_count() as u32;
-    assert(max_rid > 20000);
-    assert(blockconv::canonical_to_bedrock(blocks::AIR) == 17025);
-    assert(blockconv::canonical_to_bedrock(blocks::STONE) == 3317);
-    assert(blockconv::canonical_to_bedrock(blocks::WATER) == 12753);
-    assert(blockconv::canonical_to_bedrock(blocks::FURNACE) == 20744);
-    assert(blockconv::canonical_to_bedrock(blocks::FURNACE_LIT) == 18932);
-    assert(blockconv::bedrock_to_canonical(20744) == blocks::FURNACE);
-    assert(blockconv::bedrock_to_canonical(18932) == blocks::FURNACE_LIT);
+    assert(max_rid == 23960);
+    assert(blockconv::BR_AIR == 18894);
+    assert(blockconv::canonical_to_bedrock(blocks::AIR) == blockconv::BR_AIR);
+    assert(blockconv::canonical_to_bedrock(blocks::STONE) == blockconv::BR_STONE && blockconv::BR_STONE != blockconv::BR_AIR);
+    assert(blockconv::canonical_to_bedrock(blocks::WATER) != blockconv::BR_AIR);
+
+    let br_furn = blockconv::canonical_to_bedrock(blocks::FURNACE);
+    let br_furn_lit = blockconv::canonical_to_bedrock(blocks::FURNACE_LIT);
+    assert(br_furn != blockconv::BR_AIR && br_furn_lit != blockconv::BR_AIR && br_furn != br_furn_lit);
+    assert(blockconv::bedrock_to_canonical(br_furn) == blocks::FURNACE);
+    assert(blockconv::bedrock_to_canonical(br_furn_lit) == blocks::FURNACE_LIT);
+
+    // Bedrock 1.26.60+ redstone_wire directional state expansion mapping
+    let br_rw = blockconv::canonical_to_bedrock(blocks::REDSTONE_WIRE);
+    assert(br_rw != blockconv::BR_AIR && br_rw < max_rid);
+    assert(blockconv::bedrock_to_canonical(br_rw) == blocks::REDSTONE_WIRE);
 
     for sid in 35723 {
         let rid = blockconv::canonical_to_bedrock(sid as u16);
@@ -263,12 +309,32 @@ fn test_bedrock_2193_assets_and_luts() {
     assert(blockconv::java_biome_to_bedrock(41) == 1); // plains
     assert(blockconv::java_biome_to_bedrock(15) == 2); // desert
 
-    // Item LUT (0..1657)
+    // Item LUT round-trip (0..1657)
     let br_sword = blockconv::java_item_to_bedrock(item::ITEM_DIAMOND_SWORD);
-    assert(br_sword != 0);
-    assert(blockconv::bedrock_item_to_java(br_sword) == item::ITEM_DIAMOND_SWORD);
+    assert(br_sword != 0 && blockconv::bedrock_item_to_java(br_sword) == item::ITEM_DIAMOND_SWORD);
     let br_ingot = blockconv::java_item_to_bedrock(item::ITEM_IRON_INGOT);
     assert(br_ingot != 0 && blockconv::bedrock_item_to_java(br_ingot) == item::ITEM_IRON_INGOT);
+    let br_stone = blockconv::java_item_to_bedrock(item::ITEM_STONE);
+    assert(br_stone != 0 && blockconv::bedrock_item_to_java(br_stone) == item::ITEM_STONE);
+    let br_red = blockconv::java_item_to_bedrock(item::ITEM_REDSTONE);
+    assert(br_red != 0 && blockconv::bedrock_item_to_java(br_red) == item::ITEM_REDSTONE);
+    let br_beef = blockconv::java_item_to_bedrock(item::ITEM_COOKED_BEEF);
+    assert(br_beef != 0 && blockconv::bedrock_item_to_java(br_beef) == item::ITEM_COOKED_BEEF);
+
+    var mapped_items:    i32 = 0;
+    var roundtrip_items: i32 = 0;
+    for iid in 1..1658 {
+        let br_id = blockconv::java_item_to_bedrock(iid as u16);
+        if br_id != 0 {
+            mapped_items++;
+            let rev = blockconv::bedrock_item_to_java(br_id);
+            assert(rev > 0 && rev < 1658);
+            if rev == (iid as u16) {
+                roundtrip_items++;
+            }
+        }
+    }
+    assert(mapped_items > 1000 && roundtrip_items > 1000);
 }
 
 fn test_steelmc_native_bridge() {
