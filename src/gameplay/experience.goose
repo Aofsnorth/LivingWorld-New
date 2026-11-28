@@ -78,3 +78,27 @@ fn add_levels(s: State, delta_levels: i32) -> State {
     let extra = round((s.progress as f64) * xp_to_next_level(target)) as i32;
     return state_from_total_xp(base + extra);
 }
+
+// Vanilla XP orb pickup with optional Mending gear repair (2 durability per 1 XP).
+// Returns (updated_xp_state, durability_repaired).
+fn pickup_xp(s: State, orb_xp: i32, mending_damage: i32) -> State, i32 {
+    if orb_xp <= 0 { return s, 0; }
+    if mending_damage > 0 {
+        let max_repair = orb_xp * 2;
+        let repaired = if max_repair < mending_damage { max_repair } else { mending_damage };
+        let xp_used = (repaired + 1) / 2;
+        let leftover = orb_xp - xp_used;
+        if leftover > 0 {
+            return add_points(s, leftover), repaired;
+        }
+        return s, repaired;
+    }
+    return add_points(s, orb_xp), 0;
+}
+
+// Vanilla player death XP drop: min(level * 7, 100).
+fn death_xp_drop(level: i32) -> i32 {
+    if level <= 0 { return 0; }
+    let drop = level * 7;
+    return if drop > 100 { 100 } else { drop };
+}

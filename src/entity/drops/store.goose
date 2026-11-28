@@ -7,12 +7,13 @@ import std;
 import os;
 import math;
 import gameplay.item;
+import gameplay.experience;
 
 const DESPAWN_TICKS:        i32 = 6000;
 const DEFAULT_PICKUP_DELAY: i32 = 10;
 const PLAYER_THROW_DELAY:   i32 = 40;
 const PICKUP_RADIUS_SQ:     f64 = 2.25; // 1.5 blocks squared
-const MERGE_RADIUS_SQ:      f64 = 1.0;
+const MERGE_RADIUS_SQ:      f64 = 0.25; // 0.5 blocks squared (vanilla ItemEntity merge radius)
 const ORB_MAGNET_RADIUS:    f64 = 8.0;
 const ORB_MAGNET_RADIUS_SQ: f64 = 64.0;
 const ORB_PICKUP_RADIUS_SQ: f64 = 2.25;
@@ -150,7 +151,7 @@ fn spawn(s: Store&, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
 
     // Try merging into nearby compatible drops (supporting partial fills across stacks).
     for &d in s.items {
-        if !d.alive || d.stack.item_id != stack.item_id { continue; }
+        if !d.alive || d.stack.item_id != stack.item_id || d.stack.durability != stack.durability { continue; }
         let dx = d.x - x;
         let dy = d.y - y;
         let dz = d.z - z;
@@ -258,6 +259,32 @@ fn spawn_xp(s: Store&, amount: i32, x: f64, y: f64, z: f64) -> i64 {
         pickup_delay: DEFAULT_PICKUP_DELAY,
     });
     return id;
+}
+
+// Spawn vanilla-split experience orbs (using experience::split_into_orbs) without merging them together.
+// Returns the number of orbs spawned.
+fn spawn_xp_split(s: Store&, total_xp: i32, x: f64, y: f64, z: f64) -> i32 {
+    if total_xp <= 0 { return 0; }
+    let sizes = experience::split_into_orbs(total_xp);
+    var spawned: i32 = 0;
+    for sz in sizes {
+        let id = s.next_id;
+        s.next_id++;
+        let vx, vz = scatter_vel(id);
+        insert_orb(s, XPOrb {
+            id:           id,
+            experience:   sz,
+            x:            x,
+            y:            y,
+            z:            z,
+            vx:           vx,
+            vy:           0.2,
+            vz:           vz,
+            pickup_delay: DEFAULT_PICKUP_DELAY,
+        });
+        spawned++;
+    }
+    return spawned;
 }
 
 fn find_drop(s: Store&, id: i64) -> i64 {

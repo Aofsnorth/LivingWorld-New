@@ -8,16 +8,39 @@ import gameplay.item;
 import entity.drops.store;
 import world.world;
 
+fn is_fire_or_lava_block(blk: u16) -> bool {
+    if blocks::is_lava(blk) { return true; }
+    if blocks::is_air_like(blk) || blocks::is_solid(blk) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(blk, name);
+    return name == "minecraft:fire" || name == "minecraft:soul_fire";
+}
+
+// Apply fire or lava hazard to a drop entity by ID.
+// Non-fire-resistant items are destroyed; netherite & ancient debris survive.
+// Returns true if the drop was destroyed.
+fn apply_fire_damage(s: Store&, id: i64) -> bool {
+    let idx = find_drop(s, id);
+    if idx < 0 { return false; }
+    if item::is_fire_resistant(s.items[idx].stack.item_id) {
+        return false;
+    }
+    s.items[idx].alive = false;
+    s.items[idx].despawn_notified = false;
+    return true;
+}
+
 fn merge_nearby_drops(s: Store&) {
     let n = s.items.len;
     for i in n {
         if !s.items[i].alive { continue; }
         let iid = s.items[i].stack.item_id;
+        let dur = s.items[i].stack.durability;
         let max_st = item::props(iid).max_stack as i32;
         if s.items[i].stack.count >= max_st { continue; }
         var j = i + 1;
         while j < n {
-            if s.items[j].alive && s.items[j].stack.item_id == iid {
+            if s.items[j].alive && s.items[j].stack.item_id == iid && s.items[j].stack.durability == dur {
                 let dx = s.items[i].x - s.items[j].x;
                 let dy = s.items[i].y - s.items[j].y;
                 let dz = s.items[i].z - s.items[j].z;
@@ -27,6 +50,9 @@ fn merge_nearby_drops(s: Store&) {
                         let avail = s.items[j].stack.count as i32;
                         let moved = if avail < space { avail } else { space };
                         s.items[i].stack.count = (s.items[i].stack.count + moved) as u8;
+                        if s.items[j].age_ticks < s.items[i].age_ticks {
+                            s.items[i].age_ticks = s.items[j].age_ticks;
+                        }
                         if moved >= avail {
                             s.items[j].alive = false;
                             s.items[j].despawn_notified = false;
@@ -176,6 +202,13 @@ fn tick_world(s: Store&, w: world::World&) {
         if d.age_ticks >= DESPAWN_TICKS || d.y < VOID_Y {
             d.alive = false;
             continue;
+        }
+        let cur_blk = world::get_block(w, floor(d.x) as i32, floor(d.y) as i32, floor(d.z) as i32);
+        if is_fire_or_lava_block(cur_blk) {
+            if !item::is_fire_resistant(d.stack.item_id) {
+                d.alive = false;
+                continue;
+            }
         }
         let below_blk = world::get_block(w, floor(d.x) as i32, floor(d.y - 0.05) as i32, floor(d.z) as i32);
         let below_solid = !blocks::is_air_like(below_blk) && blocks::is_solid(below_blk);

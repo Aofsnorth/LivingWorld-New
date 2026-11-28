@@ -137,3 +137,164 @@ fn props(id: u16) -> ItemProps {
         places_block:    c_item_places_block(eff_id),
     };
 }
+
+fn has_prefix(s: const u8[:], prefix: const u8[:]) -> bool {
+    if s.len < prefix.len { return false; }
+    for i in prefix.len {
+        if s[i] != prefix[i] { return false; }
+    }
+    return true;
+}
+
+fn has_suffix(s: const u8[:], suffix: const u8[:]) -> bool {
+    if s.len < suffix.len { return false; }
+    let off = s.len - suffix.len;
+    for i in suffix.len {
+        if s[off + i] != suffix[i] { return false; }
+    }
+    return true;
+}
+
+// Vanilla Java 26.3 max durability for tools, weapons, armor, and utility items (0 = non-damageable).
+fn max_durability(id: u16) -> i32 {
+    if id == ITEM_AIR || id >= c_item_count() { return 0; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+
+    // Armor pieces
+    if has_suffix(name, "_helmet") {
+        if name == "minecraft:leather_helmet" { return 55; }
+        if name == "minecraft:golden_helmet" { return 77; }
+        if name == "minecraft:copper_helmet" { return 121; }
+        if name == "minecraft:chainmail_helmet" || name == "minecraft:iron_helmet" { return 165; }
+        if name == "minecraft:turtle_helmet" { return 275; }
+        if name == "minecraft:diamond_helmet" { return 363; }
+        if name == "minecraft:netherite_helmet" { return 407; }
+    }
+    if has_suffix(name, "_chestplate") {
+        if name == "minecraft:leather_chestplate" { return 80; }
+        if name == "minecraft:golden_chestplate" { return 112; }
+        if name == "minecraft:copper_chestplate" { return 176; }
+        if name == "minecraft:chainmail_chestplate" || name == "minecraft:iron_chestplate" { return 240; }
+        if name == "minecraft:diamond_chestplate" { return 528; }
+        if name == "minecraft:netherite_chestplate" { return 592; }
+    }
+    if has_suffix(name, "_leggings") {
+        if name == "minecraft:leather_leggings" { return 75; }
+        if name == "minecraft:golden_leggings" { return 105; }
+        if name == "minecraft:copper_leggings" { return 165; }
+        if name == "minecraft:chainmail_leggings" || name == "minecraft:iron_leggings" { return 225; }
+        if name == "minecraft:diamond_leggings" { return 495; }
+        if name == "minecraft:netherite_leggings" { return 555; }
+    }
+    if has_suffix(name, "_boots") {
+        if name == "minecraft:leather_boots" { return 65; }
+        if name == "minecraft:golden_boots" { return 91; }
+        if name == "minecraft:copper_boots" { return 143; }
+        if name == "minecraft:chainmail_boots" || name == "minecraft:iron_boots" { return 195; }
+        if name == "minecraft:diamond_boots" { return 429; }
+        if name == "minecraft:netherite_boots" { return 481; }
+    }
+
+    // Tiered tools & weapons (wood=59, stone=131, copper=190, iron=250, gold=32, diamond=1561, netherite=2031)
+    if has_suffix(name, "_sword") || has_suffix(name, "_pickaxe") || has_suffix(name, "_axe")
+        || has_suffix(name, "_shovel") || has_suffix(name, "_hoe") || has_suffix(name, "_spear") {
+        if has_prefix(name, "minecraft:wooden_") { return 59; }
+        if has_prefix(name, "minecraft:stone_") { return 131; }
+        if has_prefix(name, "minecraft:copper_") { return 190; }
+        if has_prefix(name, "minecraft:iron_") { return 250; }
+        if has_prefix(name, "minecraft:golden_") { return 32; }
+        if has_prefix(name, "minecraft:diamond_") { return 1561; }
+        if has_prefix(name, "minecraft:netherite_") { return 2031; }
+    }
+
+    // Standalone damageable items
+    if name == "minecraft:bow" { return 384; }
+    if name == "minecraft:crossbow" { return 465; }
+    if name == "minecraft:trident" { return 250; }
+    if name == "minecraft:mace" { return 500; }
+    if name == "minecraft:shield" { return 336; }
+    if name == "minecraft:elytra" { return 432; }
+    if name == "minecraft:flint_and_steel" { return 64; }
+    if name == "minecraft:shears" { return 238; }
+    if name == "minecraft:fishing_rod" { return 64; }
+    if name == "minecraft:carrot_on_a_stick" { return 25; }
+    if name == "minecraft:warped_fungus_on_a_stick" { return 100; }
+    if name == "minecraft:brush" { return 64; }
+    if name == "minecraft:wolf_armor" { return 64; }
+    return 0;
+}
+
+fn is_damageable(id: u16) -> bool {
+    return max_durability(id) > 0;
+}
+
+// Vanilla Java 26.3 fire/lava immunity for item entities (netherite items and ancient debris).
+fn is_fire_resistant(id: u16) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    return has_prefix(name, "minecraft:netherite_") || name == "minecraft:ancient_debris";
+}
+
+// Exact vanilla Unbreaking probability that a single durability point is consumed.
+// Tools/weapons: 1 / (level + 1); Armor: 0.6 + 0.4 / (level + 1).
+fn unbreaking_damage_chance(unbreaking_level: i32, is_armor: bool) -> f64 {
+    if unbreaking_level <= 0 { return 1.0; }
+    let denom = (unbreaking_level + 1) as f64;
+    if is_armor {
+        return 0.6 + 0.4 / denom;
+    }
+    return 1.0 / denom;
+}
+
+// Apply durability damage to a stack respecting vanilla Unbreaking odds.
+// Returns true if the item broke (and was cleared to empty_stack).
+fn damage_stack(stack: ItemStack&, amount: i32, unbreaking_level: i32, r: rng&) -> bool {
+    if is_empty(stack) || amount <= 0 { return false; }
+    let max_d = max_durability(stack.item_id);
+    if max_d <= 0 { return false; }
+
+    let is_arm = armor_slot(stack.item_id) > 0;
+    var dmg_applied: i32 = 0;
+    for _ in amount {
+        var prevented = false;
+        if unbreaking_level > 0 {
+            if is_arm {
+                if r.rand_int(100) >= 60 && r.rand_int(unbreaking_level + 1) > 0 {
+                    prevented = true;
+                }
+            } else {
+                if r.rand_int(unbreaking_level + 1) > 0 {
+                    prevented = true;
+                }
+            }
+        }
+        if !prevented {
+            dmg_applied++;
+        }
+    }
+
+    let next_dmg = stack.durability + dmg_applied;
+    if next_dmg >= max_d {
+        stack = empty_stack();
+        return true;
+    }
+    stack.durability = next_dmg as i16;
+    return false;
+}
+
+// Vanilla Mending: repairs 2 durability points per 1 XP point.
+// Returns remaining XP points not consumed by repair.
+fn repair_with_mending(stack: ItemStack&, xp_points: i32) -> i32 {
+    if is_empty(stack) || xp_points <= 0 || stack.durability <= 0 {
+        return xp_points;
+    }
+    let cur_dmg = stack.durability as i32;
+    let max_repair = xp_points * 2;
+    let repaired = if max_repair < cur_dmg { max_repair } else { cur_dmg };
+    stack.durability = (cur_dmg - repaired) as i16;
+    let xp_used = (repaired + 1) / 2;
+    let leftover = xp_points - xp_used;
+    return if leftover > 0 { leftover } else { 0 };
+}
