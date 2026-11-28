@@ -195,12 +195,16 @@ fn explode_internal(
         let nx = if dlen > 0.0001 { dir_x / dlen } else { 0.0 };
         let ny = if dlen > 0.0001 { dir_y / dlen } else { 1.0 };
         let nz = if dlen > 0.0001 { dir_z / dlen } else { 0.0 };
-        let kx = nx * impact;
-        let ky = ny * impact + 0.3 * exposure;
-        let kz = nz * impact;
+        let bp_epf = pmgr.players[pi].blast_protection_epf;
+        let bp_lvl = if bp_epf > 0 { bp_epf / 2 } else { 0 };
+        var kb_scale = 1.0 - (bp_lvl as f64) * 0.15;
+        if kb_scale < 0.2 { kb_scale = 0.2; }
+        let kx = nx * impact * kb_scale;
+        let ky = (ny * impact + 0.3 * exposure) * kb_scale;
+        let kz = nz * impact * kb_scale;
 
         player::record_damage_cause(pmgr.players[pi], "explosion", "");
-        let dealt = player::apply_damage(pmgr.players[pi], raw_dmg, false, false);
+        let dealt = player::apply_damage_with_epf(pmgr.players[pi], raw_dmg, false, false, bp_epf);
         pmgr.players[pi].push_vx += kx;
         pmgr.players[pi].push_vy += ky;
         pmgr.players[pi].push_vz += kz;
