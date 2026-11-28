@@ -1,4 +1,4 @@
-// Bedrock Edition Protocol 2193 in-game play handlers and batch dispatcher.
+// Bedrock Edition Protocol 2225 in-game play handlers and batch dispatcher.
 namespace bedrock_proto;
 
 import std;
@@ -1843,6 +1843,8 @@ fn handle_single_game_packet(
             format(vlog, "Packet violation warning received (len=", body.len, ")");
         }
         logging::warn("bedrock", vlog);
+    } else if pk_id >= bedrock_packets::PK_MATCHMAKING_STATE && pk_id <= bedrock_packets::PK_SB_REGISTER_AUDIO_CONTENT {
+        // Optional Bedrock 26.66 (Protocol 2225) packets (353..360): ignore gracefully without disconnect.
     } else if !s.peers[peer_idx].spawned {
         var ulog: u8[>..] = [];
         format(ulog, "Unhandled pre-spawn Bedrock packet id=", pk_id, " len=", body.len);

@@ -1,4 +1,4 @@
-// Bedrock Edition Protocol 2193 handshake, resource packs, StartGame, and ItemRegistry codecs.
+// Bedrock Edition Protocol 2225 handshake, resource packs, StartGame, and ItemRegistry codecs.
 namespace bedrock_packets;
 
 import std;
@@ -21,7 +21,7 @@ fn encode_play_status(out: u8[>..]&, status: i32) {
     wrap_game_batch(out, PK_PLAY_STATUS, body);
 }
 
-// Protocol 2193 Disconnect (0x05): Reason(VarInt) + HideDisconnectionScreen(bool) + Message(string) + FilteredMessage(string)
+// Protocol 2225 Disconnect (0x05): Reason(VarInt) + HideDisconnectionScreen(bool) + Message(string) + FilteredMessage(string)
 fn encode_disconnect(out: u8[>..]&, message: const u8[:]) {
     var body: u8[>..] = [];
     codec::write_zigzag32(body, 0);
@@ -42,7 +42,7 @@ fn encode_network_settings(out: u8[>..]&, threshold: u16, algorithm: u16) {
     wrap_game_batch_raw(out, PK_NETWORK_SETTINGS, body);
 }
 
-// Exact gophertunnel v1.62.0 (Protocol 2193 / 26.52) ResourcePacksInfo wire format.
+// Exact gophertunnel v1.62.0 (Protocol 2225 / 26.66) ResourcePacksInfo wire format.
 fn encode_resource_packs_info(out: u8[>..]&) {
     var body: u8[>..] = [];
     body.push(0); // TexturePackRequired
@@ -55,14 +55,14 @@ fn encode_resource_packs_info(out: u8[>..]&) {
     wrap_game_batch(out, PK_RESOURCE_PACKS_INFO, body);
 }
 
-// Exact gophertunnel v1.62.0 (Protocol 2193 / 26.52) ResourcePackStack wire format.
+// Exact gophertunnel v1.62.0 (Protocol 2225 / 26.66) ResourcePackStack wire format.
 fn encode_resource_pack_stack(out: u8[>..]&) {
     var body: u8[>..] = [];
     body.push(0); // TexturePackRequired
     // 5 vanilla exempted resource packs
     codec::write_u32(body, 5);
     codec::write_string(body, "d34cfa4b-2ad1-453d-a0db-668b429a3ea0");
-    codec::write_string(body, "1.26.40");
+    codec::write_string(body, "1.26.66");
     codec::write_string(body, "");
     codec::write_string(body, "b41c2785-c512-4a49-af56-3a87afd47c57");
     codec::write_string(body, "1.21.30");
@@ -76,7 +76,7 @@ fn encode_resource_pack_stack(out: u8[>..]&) {
     codec::write_string(body, "85d5603d-2824-4b21-8044-34f441f4fce1");
     codec::write_string(body, "1.21.0");
     codec::write_string(body, "");
-    codec::write_string(body, "1.26.50"); // BaseGameVersion (3-part wire SemVersion for Protocol 2193 / 26.52)
+    codec::write_string(body, "1.26.66"); // BaseGameVersion (3-part wire SemVersion for Protocol 2225 / 26.66)
     binary::write_u32le(body, 1); // Experiments count = 1 ("cameras": true)
     codec::write_string(body, "cameras");
     body.push(1);
@@ -101,7 +101,7 @@ fn encode_jigsaw_structure_data(out: u8[>..]&) {
     wrap_game_batch(out, PK_JIGSAW_STRUCTURE_DATA, body);
 }
 
-// Empty VoxelShapes (ID 337) required before StartGame in 26.52.
+// Empty VoxelShapes (ID 337) required before StartGame in 26.66.
 fn encode_voxel_shapes(out: u8[>..]&) {
     var body: u8[>..] = [];
     codec::write_u32(body, 0); // Shapes
@@ -110,7 +110,7 @@ fn encode_voxel_shapes(out: u8[>..]&) {
     wrap_game_batch(out, PK_VOXEL_SHAPES, body);
 }
 
-// Baked 26.52 ItemRegistry (ID 162, 2,076 vanilla items) required right after StartGame.
+// Baked 26.66 ItemRegistry (ID 162, 2,076 vanilla items) required right after StartGame.
 fn encode_item_registry(out: u8[>..]&) {
     var body: u8[>..] = [];
     blockconv::append_item_registry(body);
@@ -133,7 +133,7 @@ fn encode_network_chunk_publisher_update(out: u8[>..]&, x: i32, y: i32, z: i32, 
     wrap_game_batch(out, PK_NET_CHUNK_PUBLISHER_UPDATE, body);
 }
 
-// Exact gophertunnel v1.62.0 (Protocol 2193 / 26.52) StartGame packet wire layout.
+// Exact gophertunnel v1.62.0 (Protocol 2225 / 26.66) StartGame packet wire layout.
 fn encode_start_game(
     out:        u8[>..]&,
     entity_id:  i64,
@@ -169,6 +169,7 @@ fn encode_start_game(
     codec::write_zigzag32(body, 0);               // EditorWorldType = 0
     body.push(0);                                 // CreatedInEditor = false
     body.push(0);                                 // ExportedFromEditor = false
+    body.push(0);                                 // EditorLevelMigrationVersion = 0 (Legacy, int8, Protocol 2225)
     codec::write_zigzag32(body, -1);              // DayCycleLockTime = -1 (unlocked daylight cycle)
     codec::write_u32(body, 0);                    // EducationEditionOffer = 0
     body.push(1);                                 // EducationFeaturesEnabled = true (matches gophertunnel)
@@ -199,7 +200,7 @@ fn encode_start_game(
     body.push(0);                                 // PersonaDisabled
     body.push(0);                                 // CustomSkinsDisabled
     body.push(0);                                 // EmoteChatMuted
-    codec::write_string(body, "1.26.50");         // BaseGameVersion (3-part wire SemVersion for Protocol 2193 / 26.52)
+    codec::write_string(body, "1.26.66");         // BaseGameVersion (3-part wire SemVersion for Protocol 2225 / 26.66)
     binary::write_i32le(body, 0);                 // LimitedWorldWidth
     binary::write_i32le(body, 0);                 // LimitedWorldDepth
     body.push(0);                                 // NewNether
@@ -219,10 +220,10 @@ fn encode_start_game(
     body.push(1);
     binary::write_i64le(body, 1000);              // Time (int64 LE)
     codec::write_zigzag32(body, 0);               // EnchantmentSeed
-    blockconv::append_custom_blocks(body);        // Baked 98 data-driven blocks (Protocol 2193)
+    blockconv::append_custom_blocks(body);        // Baked 98 data-driven blocks (Protocol 2225)
     codec::write_string(body, "00000000-0000-0000-0000-000000000000"); // MultiPlayerCorrelationID
     body.push(1);                                 // ServerAuthoritativeInventory = true
-    codec::write_string(body, "1.26.50");         // GameVersion (3-part wire SemVersion for Protocol 2193 / 26.52)
+    codec::write_string(body, "1.26.66");         // GameVersion (3-part wire SemVersion for Protocol 2225 / 26.66)
     // PropertyData: empty NetworkLittleEndian NBT compound
     body.push(10);
     body.push(0);
@@ -240,7 +241,7 @@ fn encode_start_game(
     wrap_game_batch(out, PK_START_GAME, body);
 }
 
-// Exact Protocol 2193 Text (0x09) wire layout:
+// Exact Protocol 2225 Text (0x09) wire layout:
 // NeedsTranslation(bool) + CategoryType(u8) + TextType(u8) + [Source] + Message + XUID + PlatformChatID + Optional[FilteredMessage]
 
 fn encode_set_local_player_init(out: u8[>..]&, runtime_id: u64) {
@@ -278,7 +279,7 @@ fn write_avail_cmd(body: u8[>..]&, name: const u8[:], desc: const u8[:], op_only
     body.push(0); // Options = 0
 }
 
-// Protocol 2193 AvailableCommands (0x4C, gophertunnel v1.62.0):
+// Protocol 2225 AvailableCommands (0x4C, gophertunnel v1.62.0):
 // advertises all built-in LivingWorld commands from command::registry for Bedrock autocomplete.
 fn encode_available_commands(out: u8[>..]&) {
     var body: u8[>..] = [];
@@ -327,7 +328,7 @@ fn encode_update_abilities(out: u8[>..]&, unique_id: i64, gamemode: i32, is_op: 
 // SetActorData (0x27) updating Flags (OnFire=0, Sneaking=1, Sprinting=3, Breathing=35,
 // HasCollision=48, HasGravity=49, Swimming=57), AirSupply, Scale=1.0, AirSupplyMax=300,
 // Width=0.6, Height (1.8 standing, 1.5 sneaking, 0.6 swimming) in ascending key order.
-// Protocol 2193 EntityMetadata entries encode: key(Varuint32) + type(Varuint32 cereal selector) + legacyType(u8) + value.
+// Protocol 2225 EntityMetadata entries encode: key(Varuint32) + type(Varuint32 cereal selector) + legacyType(u8) + value.
 fn encode_set_actor_data_player(
     out:        u8[>..]&,
     runtime_id: u64,
@@ -404,7 +405,7 @@ fn encode_set_actor_data_local(out: u8[>..]&, runtime_id: u64, tick: u64) {
     encode_set_actor_data_state(out, runtime_id, 300, true, false, false, tick);
 }
 
-// Protocol 2193 ItemInstance no longer short-circuits on NetworkID == 0:
+// Protocol 2225 ItemInstance no longer short-circuits on NetworkID == 0:
 // NetworkID(i16le) + Count(u16le) + Metadata(Varuint32) + HasStackNetID(bool) + BlockRuntimeID(Varuint32) + ExtraData(ByteSlice).
 fn write_empty_item_instance(body: u8[>..]&) {
     binary::write_i16le(body, 0);
@@ -431,7 +432,7 @@ fn encode_inventory_content_empty(out: u8[>..]&, window_id: u32, slot_count: u32
     wrap_game_batch(out, PK_INVENTORY_CONTENT, body);
 }
 
-// Decode Protocol 2193 ResourcePackClientResponse (0x08):
+// Decode Protocol 2225 ResourcePackClientResponse (0x08):
 // Varuint32(response) + String(name). Returns 0..3 (2=downloadingfinished, 3=resourcepackstackfinished).
 // Also accepts legacy 1-byte status (3 -> 2, 4 -> 3) for unit-test compatibility.
 fn decode_resource_pack_client_response(body: const u8[:]) -> i32, bool {

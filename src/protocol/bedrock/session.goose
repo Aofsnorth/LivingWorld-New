@@ -1,4 +1,4 @@
-// Bedrock Edition Protocol 2193 StartGame spawn sequence and redstone/block sync.
+// Bedrock Edition Protocol 2225 StartGame spawn sequence and redstone/block sync.
 namespace bedrock_proto;
 
 import std;
@@ -16,7 +16,7 @@ import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
 
-// Phase 1 of Bedrock 26.52 (Protocol 2193) startGame sequence (matches gophertunnel v1.62.0):
+// Phase 1 of Bedrock 26.66 (Protocol 2225) startGame sequence (matches gophertunnel v1.62.0):
 // sends JigsawStructureData -> VoxelShapes -> StartGame -> ItemRegistry, then waits for
 // the client's RequestChunkRadius before sending ChunkRadiusUpdated + PlayerSpawn + chunks.
 fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&) {
@@ -48,7 +48,7 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     logging::info("bedrock", "Sent JigsawStructureData + VoxelShapes + StartGame + ItemRegistry");
 }
 
-// Phase 2 of Bedrock 26.52 spawn sequence: called right after ChunkRadiusUpdated on the
+// Phase 2 of Bedrock 26.66 spawn sequence: called right after ChunkRadiusUpdated on the
 // client's first RequestChunkRadius (matches gophertunnel v1.62.0 + LivingWorld Go order).
 fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&, drop_store: drops::Store&, mobs: mob::Store&, is_op: bool) {
     let pidx = s.peers[peer_idx].player_idx;

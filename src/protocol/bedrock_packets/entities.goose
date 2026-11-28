@@ -1,4 +1,4 @@
-// Bedrock Edition Protocol 2193 entity, movement, attributes, text, and input codecs.
+// Bedrock Edition Protocol 2225 entity, movement, attributes, text, and input codecs.
 namespace bedrock_packets;
 
 import std;
@@ -11,7 +11,7 @@ import protocol.bedrock_packets.raknet;
 fn encode_text(out: u8[>..]&, text_type: u8, source: const u8[:], message: const u8[:]) {
     var body: u8[>..] = [];
     body.push(0); // NeedsTranslation = false
-    let tt:  u8 = if text_type == 5 { 6 } else { text_type }; // normalize system=6 in 2193
+    let tt:  u8 = if text_type == 5 { 6 } else { text_type }; // normalize system=6 in 2225
     let cat: u8 = if tt == 1 || tt == 7 || tt == 8 { 1 } else { 0 };
     body.push(cat);
     body.push(tt);
@@ -25,10 +25,10 @@ fn encode_text(out: u8[>..]&, text_type: u8, source: const u8[:], message: const
     wrap_game_batch(out, PK_TEXT, body);
 }
 
-// Decode Protocol 2193 incoming Text (0x09) message.
+// Decode Protocol 2225 incoming Text (0x09) message.
 fn decode_text(payload: const u8[:]) -> const u8[:], bool {
     if payload.len < 4 { return "", false; }
-    // Protocol 2193: [NeedsTranslation(1)][CategoryType(1)][TextType(1)][Source?][Message]
+    // Protocol 2225: [NeedsTranslation(1)][CategoryType(1)][TextType(1)][Source?][Message]
     let cat = payload[1];
     var off: i64 = 3;
     if cat == 1 {
@@ -43,7 +43,7 @@ fn decode_text(payload: const u8[:]) -> const u8[:], bool {
     return lmsg, lok;
 }
 
-// Exact Protocol 2193 MovePlayer (0x13) with Optional[TeleportData] before Tick.
+// Exact Protocol 2225 MovePlayer (0x13) with Optional[TeleportData] before Tick.
 fn encode_move_player_tick(out: u8[>..]&, runtime_id: u64, x: f32, y: f32, z: f32, pitch: f32, yaw: f32, on_ground: bool, tick: u64) {
     var body: u8[>..] = [];
     codec::write_i64(body, runtime_id as! i64);
@@ -96,7 +96,7 @@ fn encode_set_time(out: u8[>..]&, daytime: i32) {
     wrap_game_batch(out, PK_SET_TIME, body);
 }
 
-// Protocol 2193 UpdateBlock (0x15): BlockPos uses ZigZag32 for X, Y, AND Z!
+// Protocol 2225 UpdateBlock (0x15): BlockPos uses ZigZag32 for X, Y, AND Z!
 
 fn encode_respawn(out: u8[>..]&, x: f32, y: f32, z: f32, state: u8, runtime_id: u64) {
     var body: u8[>..] = [];
@@ -202,11 +202,12 @@ struct InvTx {
     bz:             i32             = 0,
     face:           i32             = 0,
     hotbar_slot:    i32             = 0,
+    hand:           u8              = 0, // Protocol 2225 Hand (0=Mainhand, 1=Offhand)
     target_runtime: u64             = 0,
     actions:        InvAction[..16] = [],
 }
 
-// Read a Protocol 2193 ItemInstance (gophertunnel v1.62.0):
+// Read a Protocol 2225 ItemInstance (gophertunnel v1.62.0):
 // NetworkID(i16le), Count(u16le), Metadata(u32), HasNetID(bool), [StackNetID(zz32)], BlockRID(u32), UserData(ByteSlice).
 fn read_item_instance(payload: const u8[:], at: i64) -> i32, u16, i64, bool {
     let nid, ok1 = binary::read_i16le(payload, at);
@@ -236,7 +237,7 @@ fn read_item_instance(payload: const u8[:], at: i64) -> i32, u16, i64, bool {
     return nid, cnt, off, true;
 }
 
-// Decode Protocol 2193 Bedrock InventoryTransaction (0x1E, gophertunnel v1.62.0) for
+// Decode Protocol 2225 Bedrock InventoryTransaction (0x1E, gophertunnel v1.62.0) for
 // Normal/Mismatch (drops & container transfers), UseItem, UseItemOnEntity, and ReleaseItem.
 fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
     var tx = InvTx {};
@@ -315,7 +316,7 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
         return tx, true;
     }
     if tx_type == 2 {
-        // Protocol 2193 UseItemTransactionData:
+        // Protocol 2225 UseItemTransactionData:
         // ActionType(zz32), TriggerType(u8), BlockPos(3*zz32), BlockFace(u8), HotBarSlot(zz32), ...
         let action, m1, o1 = codec::read_zigzag32(payload, off);
         if !o1 { return tx, false; }
@@ -345,28 +346,46 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
         return tx, true;
     }
     if tx_type == 3 {
-        // Protocol 2193 UseItemOnEntityTransactionData:
-        // TargetEntityRuntimeID(u64), ActionType(zz32), HotBarSlot(zz32), ...
+        // Protocol 2225 ItemUseOnActorInventoryTransaction:
+        // TargetEntityRuntimeID(u64), ActionType(zz32), HotBarSlot(zz32), Hand(u8), ...
         let target, m1, o1 = codec::read_i64(payload, off);
         if !o1 { return tx, false; }
         off += m1;
         let action, m2, o2 = codec::read_zigzag32(payload, off);
         if !o2 { return tx, false; }
         off += m2;
-        let hslot, _, o3 = codec::read_zigzag32(payload, off);
+        let hslot, m3, o3 = codec::read_zigzag32(payload, off);
         if !o3 { return tx, false; }
+        off += m3;
+        if off < payload.len {
+            tx.hand = payload[off];
+            off++;
+        }
         tx.target_runtime = target as! u64;
         tx.action_type = action;
         tx.hotbar_slot = hslot;
         return tx, true;
     }
     if tx_type == 4 {
-        // Protocol 2193 ReleaseItemTransactionData: ActionType(zz32), HotBarSlot(zz32), ...
+        // Protocol 2225 ItemReleaseInventoryTransaction:
+        // ActionType(zz32), HotBarSlot(zz32), ItemInHand(ItemInstance), HeadPosition(3*f32le), Hand(u8)
         let action, m1, o1 = codec::read_zigzag32(payload, off);
         if !o1 { return tx, false; }
         off += m1;
-        let hslot, _, o2 = codec::read_zigzag32(payload, off);
+        let hslot, m2, o2 = codec::read_zigzag32(payload, off);
         if !o2 { return tx, false; }
+        off += m2;
+        if off < payload.len {
+            let _, _, off_item, ok_item = read_item_instance(payload, off);
+            if ok_item {
+                off = off_item;
+                if off + 12 < payload.len {
+                    off += 12; // HeadPosition (3x f32le)
+                    tx.hand = payload[off];
+                    off++;
+                }
+            }
+        }
         tx.action_type = action;
         tx.hotbar_slot = hslot;
         return tx, true;
@@ -401,7 +420,7 @@ struct AuthInput {
     block_actions:    BlockAction[..16] = [],
 }
 
-// Decode Protocol 2193 PlayerAuthInput (0x90):
+// Decode Protocol 2225 PlayerAuthInput (0x90):
 // Pitch(f32), Yaw(f32), Pos(vec3f), MoveVec(vec2f), HeadYaw(f32), InputFlagList(u32 cnt + zz32[]),
 // InputMode(u32), PlayMode(u32), InteractionModel(zz32), InteractPitch/Yaw(2*f32), Tick(u64), Delta(vec3f),
 // Optional[ItemInteractionData], Optional[ItemStackRequest], Optional[[]PlayerBlockAction], ...
@@ -420,7 +439,7 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
     a.x = x;
     a.y = y;
     a.z = z;
-    // Try full Protocol 2193 layout (MoveVec 8B + HeadYaw 4B = offset 32)
+    // Try full Protocol 2225 layout (MoveVec 8B + HeadYaw 4B = offset 32)
     if payload.len >= 34 {
         let cnt, n1, okc = codec::read_i32(payload, 32);
         if okc && cnt >= 0 && cnt <= 80 {
@@ -531,7 +550,7 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                                                                         a.item_bx = ibx;
                                                                         a.item_by = iby;
                                                                         a.item_bz = ibz;
-                                                                        // Continue parsing full Protocol 2193 UseItemTransactionData:
+                                                                        // Continue parsing full Protocol 2225 UseItemTransactionData:
                                                                         // BlockFace(u8), HotBarSlot(zz32), Hand(u8), HeldItem(ItemInstance),
                                                                         // Position(12B), ClickedPosition(12B), BlockRuntimeID(u32), Pred(u8), Cooldown(u8)
                                                                         var full_ok = false;
@@ -647,7 +666,7 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
     return a, true;
 }
 
-// Write Protocol 2193 mob EntityMetadata (HasCollision without HasGravity, Baby, OnFire,
+// Write Protocol 2225 mob EntityMetadata (HasCollision without HasGravity, Baby, OnFire,
 // Creeper Ignited, plus EntityDataKeyVariant for Slime/MagmaCube size & Drowned trident).
 fn write_mob_entity_metadata(
     body:       u8[>..]&,
@@ -687,7 +706,7 @@ fn write_mob_entity_metadata(
     }
 }
 
-// Write Protocol 2193 mob EntityProperties (pig climate/sound variants, cow climate variant)
+// Write Protocol 2225 mob EntityProperties (pig climate/sound variants, cow climate variant)
 // matching LivingWorld Go internal/bedrock/server/mobs.go mobEntityProperties.
 fn write_mob_entity_properties(body: u8[>..]&, actor_type: const u8[:], baby: bool) {
     if actor_type == "minecraft:pig" {
@@ -742,6 +761,7 @@ fn encode_add_actor_mob(
     write_mob_entity_metadata(body, actor_type, baby, size, on_fire, ignited);
     write_mob_entity_properties(body, actor_type, baby);
     codec::write_u32(body, 0);           // links count
+    body.push(0);                        // PassengerBlockData (Optional = absent, Protocol 2225)
     wrap_game_batch(out, PK_ADD_ACTOR, body);
 }
 
@@ -779,7 +799,7 @@ fn encode_add_actor(
 }
 
 // Encode Bedrock AddActor (0x0D) for a FallingBlock entity (sand, gravel, concrete powder, anvil).
-// EntityDataKeyVariant (key 2) carries the exact Bedrock 26.52 block runtime ID.
+// EntityDataKeyVariant (key 2) carries the exact Bedrock 26.66 block runtime ID.
 fn encode_add_actor_falling_block(
     out:             u8[>..]&,
     entity_id:       i64,
@@ -826,10 +846,11 @@ fn encode_add_actor_falling_block(
     codec::write_u32(body, 0); // int properties
     codec::write_u32(body, 0); // float properties
     codec::write_u32(body, 0); // links count
+    body.push(0);              // PassengerBlockData (Optional = absent, Protocol 2225)
     wrap_game_batch(out, PK_ADD_ACTOR, body);
 }
 
-// Encode Bedrock Protocol 2193 MoveActorDelta (0x6F) position update with explicit interpolation
+// Encode Bedrock Protocol 2225 MoveActorDelta (0x6F) position update with explicit interpolation
 // duration `ticks` (1 = smooth 50ms 1-tick glide for 20Hz item drops & falling blocks).
 fn encode_move_actor_delta_pos(
     out:        u8[>..]&,
@@ -860,7 +881,7 @@ fn encode_move_actor_delta_pos(
     wrap_game_batch(out, PK_MOVE_ACTOR_DELTA, body);
 }
 
-// --- Additional Protocol 2193 Spawn & Gameplay Encoders ---
+// --- Additional Protocol 2225 Spawn & Gameplay Encoders ---
 
 // Encode Bedrock MoveActorAbsolute (0x12) with independent pitch, body yaw, and head yaw
 // (matches LivingWorld Go internal/bedrock/server/mobs.go:65).
@@ -915,7 +936,7 @@ fn write_bedrock_uuid(out: u8[>..]&, uuid: const u8[16]) {
     }
 }
 
-// Write a Protocol 2193 ItemInstance with optional StackNetworkID (gophertunnel v1.62.0).
+// Write a Protocol 2225 ItemInstance with optional StackNetworkID (gophertunnel v1.62.0).
 fn write_item_instance_net(out: u8[>..]&, java_item_id: u16, count: u8, stack_net_id: i32) {
     let net_id: i32 = if java_item_id == 0 || count == 0 { 0 } else { blockconv::java_item_to_bedrock(java_item_id) };
     if net_id == 0 || count == 0 {
@@ -944,7 +965,7 @@ fn write_item_instance_net(out: u8[>..]&, java_item_id: u16, count: u8, stack_ne
     binary::write_u32le(out, 0);
 }
 
-// Write a Protocol 2193 ItemInstance (NetworkID i16le, Count u16le, Metadata u32, HasNetID bool, BlockRID u32, UserData).
+// Write a Protocol 2225 ItemInstance (NetworkID i16le, Count u16le, Metadata u32, HasNetID bool, BlockRID u32, UserData).
 fn write_item_instance(out: u8[>..]&, java_item_id: u16, count: u8) {
     write_item_instance_net(out, java_item_id, count, 0);
 }
@@ -1077,14 +1098,14 @@ fn encode_player_list_add_skin(
     codec::write_zigzag64(body, entity_id);
     codec::write_string(body, username);
     codec::write_string(body, ""); // XUID
+    codec::write_string(body, ""); // PlayFabID (moved from SerializedSkin in Protocol 2225)
     codec::write_string(body, ""); // PlatformChatID
     binary::write_i32le(body, -1); // BuildPlatform = DeviceUnknown (-1)
 
-    // Skin (Protocol 2193 / gophertunnel v1.62.0 Skin.Marshal)
+    // Skin (Protocol 2225 SerializedSkin: PlayFabID removed)
     var skin_id: u8[>..] = [];
     format(skin_id, "00000000-0000-4000-8000-", entity_id);
     codec::write_string(body, skin_id);
-    codec::write_string(body, ""); // PlayFabID (inside Skin in Protocol 2193)
     if skin_slim {
         codec::write_string(body, "{\"geometry\":{\"default\":\"geometry.humanoid.customSlim\"}}");
     } else {
@@ -1121,7 +1142,7 @@ fn encode_player_list_add_skin(
     binary::write_u32le(body, 0); // CapeImageHeight
     codec::write_u32(body, 0);    // CapeData len
     codec::write_string(body, "{}");     // SkinGeometry (built-in geometry.humanoid.custom/customSlim)
-    codec::write_string(body, "1.26.50"); // GeometryDataEngineVersion (wire SemVersion for Protocol 2193 / 26.52)
+    codec::write_string(body, "1.26.66"); // GeometryDataEngineVersion (wire SemVersion for Protocol 2225 / 26.66)
     codec::write_u32(body, 0);           // AnimationData len
     codec::write_string(body, "");       // CapeID
     codec::write_string(body, skin_id);  // FullID
@@ -1175,7 +1196,6 @@ fn encode_player_skin(
     var skin_id: u8[>..] = [];
     format(skin_id, "00000000-0000-4000-8000-", entity_id);
     codec::write_string(body, skin_id);
-    codec::write_string(body, ""); // PlayFabID
     if skin_slim {
         codec::write_string(body, "{\"geometry\":{\"default\":\"geometry.humanoid.customSlim\"}}");
     } else {
@@ -1191,7 +1211,7 @@ fn encode_player_skin(
     binary::write_u32le(body, 0); // CapeImageHeight
     codec::write_u32(body, 0);    // CapeData len
     codec::write_string(body, "{}");
-    codec::write_string(body, "1.26.50");
+    codec::write_string(body, "1.26.66");
     codec::write_u32(body, 0);
     codec::write_string(body, "");
     codec::write_string(body, skin_id);
@@ -1226,13 +1246,10 @@ fn decode_player_skin(payload: const u8[:], out_rgba: u8[>..]&) -> u32, u32, boo
     out_rgba.clear();
     if payload.len < 24 { return 0, 0, false, false; }
     var off: i64 = 16; // skip UUID (16 bytes)
-    let _, n1, ok1 = codec::read_string(payload, off, 256);
+    let _, n1, ok1 = codec::read_string(payload, off, 256); // SkinID
     if !ok1 { return 0, 0, false, false; }
     off += n1;
-    let _, n2, ok2 = codec::read_string(payload, off, 256);
-    if !ok2 { return 0, 0, false, false; }
-    off += n2;
-    let patch, n3, ok3 = codec::read_string(payload, off, 4096);
+    let patch, n3, ok3 = codec::read_string(payload, off, 4096); // SkinResourcePatch (PlayFabID removed in Protocol 2225)
     if !ok3 { return 0, 0, false, false; }
     off += n3;
     let slim = contains_bytes(patch, "customSlim") || contains_bytes(patch, "slim");
@@ -1329,12 +1346,13 @@ fn encode_add_player(
     binary::write_f32le(body, 1.0);
     binary::write_f32le(body, 0.1);
     codec::write_u32(body, 0);     // EntityLinks count = 0
+    body.push(0);                  // PassengerBlockData (Optional = absent, Protocol 2225)
     codec::write_string(body, ""); // DeviceID
     binary::write_i32le(body, -1); // BuildPlatform = DeviceUnknown (-1)
     wrap_game_batch(out, PK_ADD_PLAYER, body);
 }
 
-// Protocol 2193 MobEffect (0x1C):
+// Protocol 2225 MobEffect (0x1C):
 //   EntityRuntimeID(VarUInt64), Operation(u8: 1=Add, 2=Modify, 3=Remove),
 //   EffectType(VarInt32), Amplifier(VarInt32), Particles(bool), Duration(VarInt32),
 //   Tick(VarUInt64), Ambient(bool).
@@ -1367,7 +1385,7 @@ fn decode_command_request(payload: const u8[:]) -> const u8[:], bool {
     return cmd_line, true;
 }
 
-// Protocol 2193 LevelSoundEvent (0x7B, gophertunnel v1.62.0):
+// Protocol 2225 LevelSoundEvent (0x7B, gophertunnel v1.62.0):
 //   SoundType(string), Position(3x f32le), ExtraData(ZigZag32), EntityType(string),
 //   BabyMob(bool), DisableRelativeVolume(bool), EntityUniqueID(i64le),
 //   FireAtPosition(Optional[Vec3]).
@@ -1395,7 +1413,7 @@ fn encode_level_sound_event(
     wrap_game_batch(out, PK_LEVEL_SOUND_EVENT, body);
 }
 
-// Protocol 2193 PlaySound (0x56, gophertunnel v1.62.0):
+// Protocol 2225 PlaySound (0x56, gophertunnel v1.62.0):
 //   SoundName(string), SoundPos(3x ZigZag32 scaled by 8), Volume(f32le), Pitch(f32le),
 //   LoopCount(ZigZag32), BypassListenerRangeCheck(bool), Handle(Optional[u64]),
 //   PlaybackPositionSeconds(Optional[f32]).
@@ -1414,7 +1432,7 @@ fn encode_play_sound(out: u8[>..]&, sound_name: const u8[:], x: f32, y: f32, z: 
     wrap_game_batch(out, PK_PLAY_SOUND, body);
 }
 
-// Protocol 2193 ContainerOpen (0x2E, gophertunnel v1.62.0):
+// Protocol 2225 ContainerOpen (0x2E, gophertunnel v1.62.0):
 //   WindowID(u8), ContainerType(u8), ContainerPosition(3x ZigZag32), ContainerEntityUniqueID(ZigZag64).
 fn encode_container_open(
     out:            u8[>..]&,
@@ -1435,7 +1453,7 @@ fn encode_container_open(
     wrap_game_batch(out, PK_CONTAINER_OPEN, body);
 }
 
-// Protocol 2193 ContainerClose (0x2F, gophertunnel v1.62.0):
+// Protocol 2225 ContainerClose (0x2F, gophertunnel v1.62.0):
 //   WindowID(u8), ContainerType(u8), ServerSide(bool).
 fn encode_container_close(out: u8[>..]&, window_id: u8, container_type: u8, server_side: bool) {
     var body: u8[>..] = [];
@@ -1457,8 +1475,8 @@ fn decode_interact_action(payload: const u8[:]) -> u8, bool {
     return payload[0], true;
 }
 
-// Protocol 2193 Animate (0x2C, gophertunnel v1.62.0):
-//   ActionType(u8), EntityRuntimeID(VarUInt64), Data(f32le), Optional[SwingSource(string)].
+// Protocol 2225 Animate (0x2C):
+//   ActionType(u8), EntityRuntimeID(VarUInt64), Data(f32le), Optional[SwingSource(string)], Hand(u8).
 fn encode_animate(out: u8[>..]&, action_type: u8, runtime_id: u64, swing_source: const u8[:]) {
     var body: u8[>..] = [];
     body.push(action_type);
@@ -1470,6 +1488,7 @@ fn encode_animate(out: u8[>..]&, action_type: u8, runtime_id: u64, swing_source:
     } else {
         body.push(0);
     }
+    body.push(0); // Hand = 0 (Mainhand, Protocol 2225)
     wrap_game_batch(out, PK_ANIMATE, body);
 }
 
@@ -1479,7 +1498,7 @@ fn decode_animate_action(payload: const u8[:]) -> u8, bool {
     return payload[0], true;
 }
 
-// Protocol 2193 MobEquipment (0x1F, gophertunnel v1.62.0):
+// Protocol 2225 MobEquipment (0x1F, gophertunnel v1.62.0):
 //   EntityRuntimeID(VarUInt64), NewItem(ItemInstance), InventorySlot(u8), HotBarSlot(u8), WindowID(u8).
 fn encode_mob_equipment(
     out:          u8[>..]&,
@@ -1507,7 +1526,7 @@ fn decode_mob_equipment_slot(payload: const u8[:]) -> u8, u8, bool {
     return hotbar_slot, window_id, true;
 }
 
-// Protocol 2193 MobArmourEquipment (0x20, gophertunnel v1.62.0):
+// Protocol 2225 MobArmourEquipment (0x20, gophertunnel v1.62.0):
 //   EntityRuntimeID(VarUInt64), Helmet, Chestplate, Leggings, Boots, Body (5x ItemInstance).
 fn encode_mob_armour_equipment(
     out:        u8[>..]&,
@@ -1640,7 +1659,7 @@ fn read_stack_slot_ref(payload: const u8[:], pos: i64) -> StackSlotRef, i64, boo
     return sr, p, true;
 }
 
-// Decode Protocol 2193 ItemStackRequest (0x93, gophertunnel v1.62.0):
+// Decode Protocol 2225 ItemStackRequest (0x93, gophertunnel v1.62.0):
 //   Requests(Slice[ItemStackRequest]), each: RequestID(Varint32), Actions(Slice[variant+legacyID+body]),
 //   FilterStrings(Slice[string]), FilterCause(i32le).
 fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackRequest, i64, bool {
@@ -1766,7 +1785,7 @@ fn decode_item_stack_requests(payload: const u8[:], out: StackRequest[>..]&) -> 
     return out.len > 0;
 }
 
-// Encode Protocol 2193 ItemStackResponse (0x94, gophertunnel v1.62.0) with Status=OK for one request.
+// Encode Protocol 2225 ItemStackResponse (0x94, gophertunnel v1.62.0) with Status=OK for one request.
 fn encode_item_stack_response_ok(out: u8[>..]&, request_id: i32, slots: const StackRespSlot[:]) {
     var body: u8[>..] = [];
     codec::write_u32(body, 1); // Responses count = 1

@@ -1,4 +1,4 @@
-// Bedrock Edition Protocol 2193 SubChunk v8/v9, 3D biomes, LevelChunk, and UpdateBlock codecs.
+// Bedrock Edition Protocol 2225 SubChunk v8/v9, 3D biomes, LevelChunk, and UpdateBlock codecs.
 namespace bedrock_packets;
 
 import std;
@@ -187,8 +187,9 @@ fn encode_bedrock_biomes_24(payload: u8[>..]&, c: chunk::Chunk&) {
     }
 }
 
-// Bedrock 26.52 (Protocol 2193) LevelChunk (0x3A) in SubChunk-request mode:
-// SubChunkCount=0, SubChunkLimit=Some(highest), payload = 24 biome storages + 0x00 border count.
+// Bedrock 26.66 (Protocol 2225) LevelChunk (0x3A) in SubChunk-request mode:
+// SubChunkCount=0, SubChunkLimit=Some(highest), payload = 24 biome storages + 0x00 border count,
+// followed by IsClientBiomeUpdate (bool = 0).
 fn encode_level_chunk_subchunk_mode(out: u8[>..]&, c: chunk::Chunk&) {
     var highest: i32 = 1;
     var s:       i32 = 23;
@@ -217,6 +218,7 @@ fn encode_level_chunk_subchunk_mode(out: u8[>..]&, c: chunk::Chunk&) {
     payload.push(0); // border blocks count = 0
     codec::write_u32(body, payload.len as u32);
     body.append(payload);
+    body.push(0);                   // IsClientBiomeUpdate = false (Protocol 2225)
     wrap_game_batch(out, PK_LEVEL_CHUNK, body);
 }
 
@@ -264,7 +266,7 @@ fn compute_bedrock_heightmap(c: chunk::Chunk&, hm: i16[256]&) {
     }
 }
 
-// Write Protocol 2193 Optional[HeightMap]: 1 + 16 rows of [Varuint32(16), 16x i8].
+// Write Protocol 2225 Optional[HeightMap]: 1 + 16 rows of [Varuint32(16), 16x i8].
 fn write_optional_heightmap(body: u8[>..]&, sub_map: const i8[256]) {
     body.push(1); // Optional present
     for z in 16 {
@@ -358,7 +360,7 @@ fn decode_subchunk_request_header(body: const u8[:], out_dx: i8[>..]&, out_dy: i
         out_dz.push(body[off + 2] as! i8);
         off += 3;
     }
-    // Protocol 2193 SubChunkPos is 3x fixed little-endian int32 (12 bytes), not ZigZag32.
+    // Protocol 2225 SubChunkPos is 3x fixed little-endian int32 (12 bytes), not ZigZag32.
     let px, o1 = binary::read_i32le(body, off);
     let py, o2 = binary::read_i32le(body, off + 4);
     let pz, o3 = binary::read_i32le(body, off + 8);

@@ -1,4 +1,4 @@
-// Bedrock Edition Protocol 2193 handshake, login, resource pack, and chunk request handlers.
+// Bedrock Edition Protocol 2225 handshake, login, resource pack, and chunk request handlers.
 namespace bedrock_proto;
 
 import std;
@@ -25,9 +25,9 @@ fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:])
     let cli_proto, ok_p = binary::read_i32be(body, 0);
     if ok_p {
         let _, ver_ok = version::resolve(version::Edition.Bedrock, cli_proto);
-        if !ver_ok {
+        if cli_proto < bedrock_packets::BEDROCK_PROTOCOL_VERSION || (!ver_ok && cli_proto != bedrock_packets::BEDROCK_PROTOCOL_VERSION) {
             var disc: u8[>..] = [];
-            bedrock_packets::encode_disconnect(disc, "Unsupported Bedrock protocol version (requires 26.52 / protocol 2193)");
+            bedrock_packets::encode_disconnect(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
             send_reliable(s, peer_idx, disc);
             s.peers[peer_idx].active = false;
             return;
@@ -46,6 +46,14 @@ fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:])
 }
 
 fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {
+    let cli_proto, ok_p = binary::read_i32be(body, 0);
+    if ok_p && cli_proto < bedrock_packets::BEDROCK_PROTOCOL_VERSION {
+        var disc: u8[>..] = [];
+        bedrock_packets::encode_disconnect(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
+        send_reliable(s, peer_idx, disc);
+        s.peers[peer_idx].active = false;
+        return;
+    }
     var uname: u8[..32] = "BedrockPlayer";
     var parsed_real = false;
     var captured_skin: u8[>..] = [];
@@ -146,7 +154,7 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
     var sc_body: u8[>..] = [];
     sc_body.push(0); // CacheEnabled = false
     codec::write_zigzag32(sc_body, dim);
-    // Protocol 2193 SubChunkPos is 3x fixed little-endian int32 (12 bytes).
+    // Protocol 2225 SubChunkPos is 3x fixed little-endian int32 (12 bytes).
     binary::write_i32le(sc_body, cx);
     binary::write_i32le(sc_body, cy);
     binary::write_i32le(sc_body, cz);

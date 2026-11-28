@@ -1,4 +1,4 @@
-// Bedrock Edition 26.52 (Protocol 2193) RakNet Reliability Layer & GamePacket Codecs.
+// Bedrock Edition 26.66 (Protocol 2225) RakNet Reliability Layer & GamePacket Codecs.
 // Covers RakNet Connected Ping/Pong, ConnectionRequest/Accepted, FrameSet (0x80..0x8F),
 // ACK/NACK (0xC0/0xA0), GamePacket batching (0xFE), RequestNetworkSettings, NetworkSettings,
 // Login, ResourcePacksInfo/Stack, StartGame, LevelChunk/SubChunk v8, UpdateBlock, Text,
@@ -30,7 +30,8 @@ const REL_UNRELIABLE:       u8 = 0;
 const REL_RELIABLE:         u8 = 2;
 const REL_RELIABLE_ORDERED: u8 = 3;
 
-// Bedrock Game Packet IDs (Bedrock 26.52 / Protocol 2193)
+// Bedrock Game Packet IDs (Bedrock 26.66 / Protocol 2225)
+const BEDROCK_PROTOCOL_VERSION:      i32 = 2225;
 const PK_LOGIN:                      i32 = 0x01;
 const PK_PLAY_STATUS:                i32 = 0x02;
 const PK_SERVER_TO_CLIENT_HANDSHAKE: i32 = 0x03;
@@ -97,6 +98,15 @@ const PK_UPDATE_ABILITIES:           i32 = 0xBB;
 const PK_REQUEST_NETWORK_SETTINGS:   i32 = 0xC1;
 const PK_JIGSAW_STRUCTURE_DATA:      i32 = 313;
 const PK_VOXEL_SHAPES:               i32 = 337;
+// Optional Bedrock 26.66 (Protocol 2225) packet IDs (353..360)
+const PK_MATCHMAKING_STATE:         i32 = 353;
+const PK_SB_STONECUTTER_SET_RECIPE: i32 = 354;
+const PK_CB_STONECUTTER_SET_RECIPE: i32 = 355;
+const PK_MATCHMAKING_CANCEL:        i32 = 356;
+const PK_SET_PASSENGER_OF_BLOCK:    i32 = 357;
+const PK_SB_CURSOR_ITEM_DRAG:       i32 = 358;
+const PK_CB_PLAY_AUDIO_CONTENT:     i32 = 359;
+const PK_SB_REGISTER_AUDIO_CONTENT: i32 = 360;
 
 // PlayStatus codes
 const PLAY_STATUS_LOGIN_SUCCESS: i32 = 0;
@@ -138,7 +148,7 @@ const LEVEL_EVENT_START_CRACK:   i32 = 3600;
 const LEVEL_EVENT_STOP_CRACK:    i32 = 3601;
 const LEVEL_EVENT_UPDATE_CRACK:  i32 = 3602;
 
-// Protocol 2193 Container IDs for ItemStackRequest/Response (gophertunnel v1.62.0 container.go)
+// Protocol 2225 Container IDs for ItemStackRequest/Response (gophertunnel v1.62.0 container.go)
 const CONTAINER_ARMOR:     u8 = 6;
 const CONTAINER_COMBINED:  u8 = 12;
 const CONTAINER_HOTBAR:    u8 = 28;
@@ -154,7 +164,7 @@ const STACK_ACT_DROP:    u8 = 3;
 const STACK_ACT_DESTROY: u8 = 4;
 const STACK_ACT_CONSUME: u8 = 5;
 
-// Protocol 2193 EntityMetadata flag bit indices (gophertunnel v1.62.0 entity_metadata.go)
+// Protocol 2225 EntityMetadata flag bit indices (gophertunnel v1.62.0 entity_metadata.go)
 const ENTITY_FLAG_ON_FIRE:       i64 = 0;
 const ENTITY_FLAG_SNEAKING:      i64 = 1;
 const ENTITY_FLAG_SPRINTING:     i64 = 3;
