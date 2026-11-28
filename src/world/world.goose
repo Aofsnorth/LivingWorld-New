@@ -4,6 +4,7 @@
 namespace world;
 
 import std;
+import os;
 import dictionary;
 import core.config;
 import gameplay.blocks;
@@ -13,9 +14,10 @@ import world.light;
 import world.weather;
 import world.persistence;
 
-const DIM_OVERWORLD: i32 = 0;
-const DIM_NETHER:    i32 = -1;
-const DIM_END:       i32 = 1;
+const DIM_OVERWORLD:    i32 = 0;
+const DIM_NETHER:       i32 = -1;
+const DIM_END:          i32 = 1;
+const DAY_LENGTH_TICKS: i64 = 24000;
 
 const TICK_KIND_GRAVITY:  u8 = 1;
 const TICK_KIND_REDSTONE: u8 = 2;
@@ -68,6 +70,7 @@ root struct World {
     due_fluids:               ScheduledTick[>..<]   = [],
     falling_entities_enabled: bool                  = false,
     block_changes:            BlockChange[>..<]     = [],
+    pending_light_edits:      BlockChange[>..<]     = [],
     dirty_light:              DirtyChunk[>..<]      = [],
     relit_chunks:             DirtyChunk[>..<]      = [],
     spawn_computed:           bool                  = false,
@@ -160,13 +163,82 @@ fn relight_chunk_3x3(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
     return light::recompute_3x3(w.chunks, grid, has_sky);
 }
 
+fn push_relit_unique(w: World&, dim: i32, cx: i32, cz: i32) {
+    for r in w.relit_chunks {
+        if r.dim == dim && r.cx == cx && r.cz == cz { return; }
+    }
+    w.relit_chunks.push(DirtyChunk { dim: dim, cx: cx, cz: cz });
+}
+
+fn relight_block_edit_3x3(w: World&, bc: BlockChange) -> bool {
+    let cx = floor_div16(bc.x);
+    let cz = floor_div16(bc.z);
+    var grid: i64[9] = [-1; 9];
+    var dx:   i32    = -1;
+    while dx <= 1 {
+        var dz: i32 = -1;
+        while dz <= 1 {
+            grid[(dx + 1) * 3 + (dz + 1)] = find_chunk_dim(w, bc.dim, cx + dx, cz + dz);
+            dz++;
+        }
+        dx++;
+    }
+    if grid[4] < 0 { return false; }
+    let has_sky = bc.dim == DIM_OVERWORLD;
+    let lx = bc.x - cx * 16;
+    let lz = bc.z - cz * 16;
+    var touched: u16 = 0;
+    let changed = light::relight_block_change_3x3(w.chunks, grid, lx, bc.y, lz, bc.old_state, bc.new_state, has_sky, touched);
+    if changed {
+        var gdx: i32 = -1;
+        while gdx <= 1 {
+            var gdz: i32 = -1;
+            while gdz <= 1 {
+                let slot = (gdx + 1) * 3 + (gdz + 1);
+                if (touched & ((1 as u16) << (slot as u16))) != 0 {
+                    push_relit_unique(w, bc.dim, cx + gdx, cz + gdz);
+                }
+                gdz++;
+            }
+            gdx++;
+        }
+    }
+    return changed;
+}
+
 fn process_dirty_light(w: World&, max_chunks: i32) -> i32 {
     var processed: i32 = 0;
-    while w.dirty_light.len > 0 && processed < max_chunks {
+    // 1. Process incremental block-change light edits in FIFO order (accurate cross-chunk removal & relight)
+    if w.pending_light_edits.len > 0 {
+        let edit_budget: i64 = (if max_chunks > 0 { max_chunks } else { 4 }) * 32;
+        var consumed: i64 = 0;
+        while consumed < w.pending_light_edits.len && consumed < edit_budget {
+            if relight_block_edit_3x3(w, w.pending_light_edits[consumed]) {
+                processed++;
+            }
+            consumed++;
+        }
+        if consumed >= w.pending_light_edits.len {
+            w.pending_light_edits.clear();
+        } else {
+            // Compact remaining tail in-place without heap allocation
+            let rem = w.pending_light_edits.len - consumed;
+            for i in rem {
+                w.pending_light_edits[i] = w.pending_light_edits[consumed + i];
+            }
+            for _ in consumed {
+                let _ = w.pending_light_edits.pop();
+            }
+        }
+    }
+    // 2. Process any full-chunk dirty light requests
+    var chunk_done: i32 = 0;
+    while w.dirty_light.len > 0 && chunk_done < max_chunks {
         let item = w.dirty_light.pop();
         if relight_chunk_3x3(w, item.dim, item.cx, item.cz) {
-            w.relit_chunks.push(item);
+            push_relit_unique(w, item.dim, item.cx, item.cz);
         }
+        chunk_done++;
         processed++;
     }
     return processed;
@@ -426,14 +498,14 @@ fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
     if old_state == state { return; }
 
     chunk::set_block(w.chunks[idx], lx, y, lz, state);
-    w.block_changes.push(BlockChange { dim: dim, x: x, y: y, z: z, old_state: old_state, new_state: state });
+    let bc = BlockChange { dim: dim, x: x, y: y, z: z, old_state: old_state, new_state: state };
+    w.block_changes.push(bc);
 
-    // Queue lighting update for this chunk and any adjacent chunk if on border
-    queue_dirty_light(w, dim, cx, cz);
-    if lx == 0 { queue_dirty_light(w, dim, cx - 1, cz); }
-    if lx == 15 { queue_dirty_light(w, dim, cx + 1, cz); }
-    if lz == 0 { queue_dirty_light(w, dim, cx, cz - 1); }
-    if lz == 15 { queue_dirty_light(w, dim, cx, cz + 1); }
+    // Queue incremental cross-chunk darkness-BFS + propagation-BFS light edit
+    if blocks::light_opacity(old_state) != blocks::light_opacity(state)
+        || blocks::light_emission(old_state) != blocks::light_emission(state) {
+        w.pending_light_edits.push(bc);
+    }
 
     if blocks::has_gravity(state) {
         schedule_tick(w, dim, x, y, z, 2, TICK_KIND_GRAVITY, 0);
@@ -539,10 +611,71 @@ fn abs_i32(v: i32) -> i32 {
     return if v < 0 { -v } else { v };
 }
 
+fn set_daytime(w: World&, t: i64) {
+    let m = t % DAY_LENGTH_TICKS;
+    w.daytime = if m < 0 { m + DAY_LENGTH_TICKS } else { m };
+}
+
+fn set_do_daylight_cycle(w: World&, enabled: bool) {
+    w.day_night_cycle = enabled;
+}
+
+fn set_do_weather_cycle(w: World&, enabled: bool) {
+    w.weather_state.cycle_enabled = enabled;
+}
+
+// Vanilla Java Edition bed sleep window:
+// - Thunderstorm: always sleepable
+// - Rain: ticks 12010..23991
+// - Clear: ticks 12542..23459
+fn can_sleep(w: World&) -> bool {
+    if w.weather_state.phase == weather::Phase.Thunder { return true; }
+    let tod = w.daytime % DAY_LENGTH_TICKS;
+    if w.weather_state.phase == weather::Phase.Rain {
+        return tod >= 12010 && tod <= 23991;
+    }
+    return tod >= 12542 && tod <= 23459;
+}
+
+// Vanilla night-skip on sleep: advances daytime to morning (0) when doDaylightCycle is true
+// and clears rain/thunder when doWeatherCycle is true.
+fn skip_night_sleep(w: World&) -> bool {
+    if !can_sleep(w) { return false; }
+    if w.day_night_cycle && !w.always_day {
+        w.daytime = 0;
+    }
+    if weather::reset_on_sleep(w.weather_state, w.rng_state) {
+        w.weather_changed = true;
+    }
+    return true;
+}
+
+// Combined vanilla sky darkness (0 = bright noon, up to 11 = midnight / heavy storm).
+fn sky_darkness(w: World&) -> i32 {
+    let tod = w.daytime % DAY_LENGTH_TICKS;
+    // Approximate vanilla solar daylight curve in [0.0, 1.0]:
+    // Day [0..12000]: 1.0, Dusk [12000..13500]: 1.0 -> 0.0, Night [13500..22500]: 0.0, Dawn [22500..24000]: 0.0 -> 1.0.
+    var sun: f32 = 1.0;
+    if tod >= 13500 && tod <= 22500 {
+        sun = 0.0;
+    } else if tod > 12000 && tod < 13500 {
+        sun = (13500 - tod) / 1500.0;
+    } else if tod > 22500 {
+        sun = (tod - 22500) / 1500.0;
+    }
+    let wf = weather::sky_brightness_factor(w.weather_state);
+    let d = ((1.0 - sun * wf) * 11.0) as i32;
+    return if d < 0 { 0 } else if d > 11 { 11 } else { d };
+}
+
+fn consume_lightning(w: World&) -> bool {
+    return weather::consume_lightning_pending(w.weather_state);
+}
+
 fn tick(w: World&) {
     w.age++;
     if w.day_night_cycle && !w.always_day {
-        w.daytime = (w.daytime + 1) % 24000;
+        w.daytime = (w.daytime + 1) % DAY_LENGTH_TICKS;
     } else if w.always_day {
         w.daytime = 6000;
     }
@@ -580,10 +713,12 @@ fn tick(w: World&) {
 
 fn save_dirty_chunks(w: World&) -> i64 {
     if !w.persistence_on { return 0; }
-    var saved: i64 = 0;
+    let _ = make_dir(w.save_dir);
+    var saved:   i64     = 0;
+    var dim_dir: u8[>..] = [];
     for &c in w.chunks {
         if c.dirty {
-            var dim_dir: u8[>..] = [];
+            dim_dir.clear();
             dimension_dir(w, c.dim, dim_dir);
             if persistence::save_chunk_file(dim_dir, c) {
                 saved++;
@@ -593,16 +728,41 @@ fn save_dirty_chunks(w: World&) -> i64 {
     return saved;
 }
 
+// Saves (if dirty & persistence_on), releases pooled sections, and unloads a specific chunk.
+fn unload_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
+    let idx = find_chunk_dim(w, dim, cx, cz);
+    if idx < 0 { return false; }
+    if w.persistence_on && w.chunks[idx].dirty {
+        let _ = make_dir(w.save_dir);
+        var dim_dir: u8[>..] = [];
+        dimension_dir(w, dim, dim_dir);
+        let _ = persistence::save_chunk_file(dim_dir, w.chunks[idx]);
+    }
+    chunk::release_sections(w.chunks[idx]);
+    let key = pack_chunk_key(dim, cx, cz);
+    let _ = remove(w.chunk_index, key);
+    let last_idx = w.chunks.len - 1;
+    if idx != last_idx {
+        w.chunks[idx] = w.chunks[last_idx];
+        let moved_key = pack_chunk_key(w.chunks[idx].dim, w.chunks[idx].cx, w.chunks[idx].cz);
+        let _ = insert(w.chunk_index, moved_key, idx);
+    }
+    let _ = w.chunks.pop();
+    return true;
+}
+
 // Saves & evicts chunks farther than `max_dist` from (center_cx, center_cz).
 fn evict_far_chunks(w: World&, center_cx: i32, center_cz: i32, max_dist: i32) -> i64 {
-    var evicted: i64 = 0;
-    var i:       i64 = 0;
+    var evicted: i64     = 0;
+    var dim_dir: u8[>..] = [];
+    var i:       i64     = 0;
     while i < w.chunks.len {
         let dx = abs_i32(w.chunks[i].cx - center_cx);
         let dz = abs_i32(w.chunks[i].cz - center_cz);
         if dx > max_dist || dz > max_dist {
             if w.persistence_on && w.chunks[i].dirty {
-                var dim_dir: u8[>..] = [];
+                let _ = make_dir(w.save_dir);
+                dim_dir.clear();
                 dimension_dir(w, w.chunks[i].dim, dim_dir);
                 let _ = persistence::save_chunk_file(dim_dir, w.chunks[i]);
             }

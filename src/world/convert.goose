@@ -12,11 +12,35 @@ const ANVIL_SECTOR_BYTES: i64 = 4096;
 const ANVIL_HEADER_BYTES: i64 = 8192; // 1024 locations (4B) + 1024 timestamps (4B)
 const ANVIL_COMP_ZLIB:    u8  = 2;
 const ANVIL_COMP_RAW:     u8  = 3;
+const ANVIL_DATA_VERSION: i32 = 5023; // Java Edition 26.3
+
+const NBT_TAG_END:        u8 = 0;
+const NBT_TAG_INT:        u8 = 3;
+const NBT_TAG_BYTE_ARRAY: u8 = 7;
+const NBT_TAG_COMPOUND:   u8 = 10;
 
 struct AnvilLocation {
     sector_offset: u32,
     sector_count:  u8,
     timestamp:     u32,
+}
+
+fn write_nbt_name(out: u8[>..]&, name: const u8[:]) {
+    binary::write_u16be(out, name.len as u16);
+    out.append(name);
+}
+
+fn write_nbt_int(out: u8[>..]&, name: const u8[:], val: i32) {
+    out.push(NBT_TAG_INT);
+    write_nbt_name(out, name);
+    binary::write_i32be(out, val);
+}
+
+fn write_nbt_byte_array(out: u8[>..]&, name: const u8[:], data: const u8[:]) {
+    out.push(NBT_TAG_BYTE_ARRAY);
+    write_nbt_name(out, name);
+    binary::write_i32be(out, data.len as i32);
+    out.append(data);
 }
 
 fn floor_mod32(v: i32) -> i32 {
@@ -30,18 +54,28 @@ fn region_chunk_index(cx: i32, cz: i32) -> i64 {
     return lz * 32 + lx;
 }
 
-// Encodes a single chunk into a valid Anvil .mca region stream (compression type 2 = zlib).
-fn encode_anvil_region_single(c: chunk::Chunk&, timestamp: u32, out: u8[>..]&) {
-    var raw_payload: u8[>..] = [];
-    persistence::encode_chunk_lwr2(c, raw_payload);
+// Encodes a single chunk into a valid Anvil .mca region stream with root NBT DataVersion metadata.
+fn encode_anvil_region_with_version(c: chunk::Chunk&, timestamp: u32, data_version: i32, out: u8[>..]&) {
+    var lwr_payload: u8[>..] = [];
+    persistence::encode_chunk_lwr2(c, lwr_payload);
+
+    var nbt_payload: u8[>..] = [];
+    nbt_payload.push(NBT_TAG_COMPOUND);
+    binary::write_u16be(nbt_payload, 0); // root compound name ""
+    write_nbt_int(nbt_payload, "DataVersion", data_version);
+    write_nbt_int(nbt_payload, "xPos", c.cx);
+    write_nbt_int(nbt_payload, "zPos", c.cz);
+    write_nbt_int(nbt_payload, "yPos", -4);
+    write_nbt_byte_array(nbt_payload, "LWR2Payload", lwr_payload);
+    nbt_payload.push(NBT_TAG_END);
 
     var comp_payload: u8[>..] = [];
     var comp_type = ANVIL_COMP_RAW;
-    if net::zlib_compress(raw_payload, comp_payload) && comp_payload.len > 0 {
+    if net::zlib_compress(nbt_payload, comp_payload) && comp_payload.len > 0 {
         comp_type = ANVIL_COMP_ZLIB;
     } else {
         comp_payload.clear();
-        comp_payload.append(raw_payload);
+        comp_payload.append(nbt_payload);
     }
 
     var header: u8[8192] = [0; 8192];
@@ -69,6 +103,11 @@ fn encode_anvil_region_single(c: chunk::Chunk&, timestamp: u32, out: u8[>..]&) {
     for _ in pad_bytes { out.push(0); }
 }
 
+// Encodes a single chunk into a valid Anvil .mca region stream (DataVersion 5023, compression type 2 = zlib).
+fn encode_anvil_region_single(c: chunk::Chunk&, timestamp: u32, out: u8[>..]&) {
+    encode_anvil_region_with_version(c, timestamp, ANVIL_DATA_VERSION, out);
+}
+
 fn read_anvil_location(mca: const u8[:], cx: i32, cz: i32) -> AnvilLocation, bool {
     if mca.len < ANVIL_HEADER_BYTES { return AnvilLocation { sector_offset: 0, sector_count: 0, timestamp: 0 }, false; }
     let idx = region_chunk_index(cx, cz);
@@ -82,23 +121,151 @@ fn read_anvil_location(mca: const u8[:], cx: i32, cz: i32) -> AnvilLocation, boo
     }, true;
 }
 
-fn decode_anvil_chunk(mca: const u8[:], cx: i32, cz: i32, out_chunk: chunk::Chunk&) -> bool {
+fn decompress_anvil_body(mca: const u8[:], cx: i32, cz: i32, out_raw: u8[>..]&, err_out: u8[>..]&) -> bool {
     let loc, ok = read_anvil_location(mca, cx, cz);
-    if !ok || loc.sector_offset < 2 || loc.sector_count == 0 { return false; }
+    if !ok || loc.sector_offset < 2 || loc.sector_count == 0 {
+        err_out.append("chunk not present in Anvil region");
+        return false;
+    }
     let base = loc.sector_offset * ANVIL_SECTOR_BYTES;
     let plen, ok2 = binary::read_i32be(mca, base);
-    if !ok2 || plen <= 1 || base + 4 + plen > mca.len { return false; }
+    if !ok2 || plen <= 1 || base + 4 + plen > mca.len {
+        err_out.append("truncated Anvil chunk sector");
+        return false;
+    }
     let comp = mca[base + 4];
     let body = mca[base + 5..base + 4 + plen];
     if comp == ANVIL_COMP_RAW {
-        return persistence::decode_chunk_lwr2(body, out_chunk);
+        out_raw.append(body);
+        return true;
     }
     if comp == ANVIL_COMP_ZLIB {
-        var dec: u8[>..] = [];
-        if !net::zlib_decompress(body, dec) { return false; }
-        return persistence::decode_chunk_lwr2(dec, out_chunk);
+        if !net::zlib_decompress(body, out_raw) {
+            err_out.append("failed to decompress Anvil zlib payload");
+            return false;
+        }
+        return true;
     }
+    format(err_out, "unsupported Anvil compression type ", comp);
     return false;
+}
+
+// Parses root NBT compound written by encode_anvil_region_with_version, returning (DataVersion, payload_slice_range).
+fn parse_anvil_nbt(raw: const u8[:], payload_out: u8[>..]&, err_out: u8[>..]&) -> i32, bool {
+    if raw.len < 4 || raw[0] != NBT_TAG_COMPOUND {
+        err_out.append("invalid Anvil NBT root compound");
+        return -1, false;
+    }
+    let root_nlen, ok_rn = binary::read_u16be(raw, 1);
+    if !ok_rn {
+        err_out.append("truncated Anvil NBT root header");
+        return -1, false;
+    }
+    var pos: i64 = 3 + (root_nlen as i64);
+    var dv:  i32 = -1;
+    var has_payload = false;
+
+    while pos < raw.len {
+        let tag = raw[pos];
+        pos++;
+        if tag == NBT_TAG_END { break; }
+        let nlen, ok_n = binary::read_u16be(raw, pos);
+        if !ok_n {
+            err_out.append("truncated Anvil NBT tag name");
+            return -1, false;
+        }
+        pos += 2;
+        if pos + nlen > raw.len {
+            err_out.append("truncated Anvil NBT tag name bytes");
+            return -1, false;
+        }
+        let name = raw[pos..pos + nlen];
+        pos += nlen;
+        if tag == NBT_TAG_INT {
+            let v, ok_v = binary::read_i32be(raw, pos);
+            if !ok_v {
+                err_out.append("truncated Anvil NBT TAG_Int");
+                return -1, false;
+            }
+            pos += 4;
+            if name == "DataVersion" { dv = v; }
+        } else if tag == NBT_TAG_BYTE_ARRAY {
+            let blen, ok_b = binary::read_i32be(raw, pos);
+            if !ok_b || blen < 0 || pos + 4 + blen > raw.len {
+                err_out.append("truncated Anvil NBT TAG_Byte_Array");
+                return -1, false;
+            }
+            pos += 4;
+            if name == "LWR2Payload" {
+                payload_out.append(raw[pos..pos + blen]);
+                has_payload = true;
+            }
+            pos += blen;
+        } else {
+            format(err_out, "unsupported Anvil NBT tag type ", tag);
+            return -1, false;
+        }
+    }
+
+    if dv > ANVIL_DATA_VERSION {
+        format(err_out, "incompatible Anvil DataVersion ", dv, " > supported ", ANVIL_DATA_VERSION, " (Minecraft 26.3)");
+        return dv, false;
+    }
+    if !has_payload {
+        err_out.append("missing LWR2Payload in Anvil NBT chunk");
+        return dv, false;
+    }
+    return dv, true;
+}
+
+fn read_anvil_data_version(mca: const u8[:], cx: i32, cz: i32) -> i32, bool {
+    var raw: u8[>..] = [];
+    var err: u8[>..] = [];
+    if !decompress_anvil_body(mca, cx, cz, raw, err) { return -1, false; }
+    if raw.len < 4 || raw[0] != NBT_TAG_COMPOUND { return -1, false; }
+    let root_nlen, ok_rn = binary::read_u16be(raw, 1);
+    if !ok_rn { return -1, false; }
+    var pos: i64 = 3 + (root_nlen as i64);
+    while pos < raw.len {
+        let tag = raw[pos];
+        pos++;
+        if tag == NBT_TAG_END { break; }
+        let nlen, ok_n = binary::read_u16be(raw, pos);
+        if !ok_n || pos + 2 + nlen > raw.len { return -1, false; }
+        let name = raw[pos + 2..pos + 2 + nlen];
+        pos += 2 + nlen;
+        if tag == NBT_TAG_INT {
+            let v, ok_v = binary::read_i32be(raw, pos);
+            if !ok_v { return -1, false; }
+            pos += 4;
+            if name == "DataVersion" { return v, true; }
+        } else if tag == NBT_TAG_BYTE_ARRAY {
+            let blen, ok_b = binary::read_i32be(raw, pos);
+            if !ok_b || blen < 0 || pos + 4 + blen > raw.len { return -1, false; }
+            pos += 4 + blen;
+        } else {
+            return -1, false;
+        }
+    }
+    return -1, false;
+}
+
+fn decode_anvil_chunk_checked(mca: const u8[:], cx: i32, cz: i32, out_chunk: chunk::Chunk&, err_out: u8[>..]&) -> bool {
+    var raw: u8[>..] = [];
+    if !decompress_anvil_body(mca, cx, cz, raw, err_out) { return false; }
+    if raw.len > 0 && raw[0] == NBT_TAG_COMPOUND {
+        var payload: u8[>..] = [];
+        let _, ok_nbt = parse_anvil_nbt(raw, payload, err_out);
+        if !ok_nbt { return false; }
+        return persistence::decode_chunk_lwr2_checked(payload, cx, cz, out_chunk, err_out);
+    }
+    // Legacy Anvil stream without NBT wrapper: decode LWR2 directly (one-way compatible)
+    return persistence::decode_chunk_lwr2_checked(raw, cx, cz, out_chunk, err_out);
+}
+
+fn decode_anvil_chunk(mca: const u8[:], cx: i32, cz: i32, out_chunk: chunk::Chunk&) -> bool {
+    var err: u8[>..] = [];
+    return decode_anvil_chunk_checked(mca, cx, cz, out_chunk, err);
 }
 
 // Bedrock .mcworld subchunk v9 canonical storage serializer/deserializer (edition-agnostic).

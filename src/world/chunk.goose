@@ -105,6 +105,14 @@ fn free_light_sec(slot: i32) {
     }
 }
 
+fn pool_active_block_sections() -> i64 {
+    return g_block_secs.len - g_block_free.len;
+}
+
+fn pool_active_light_sections() -> i64 {
+    return g_light_secs.len - g_light_free.len;
+}
+
 fn clear_blocks(c: Chunk&) {
     for s in SECTIONS {
         if c.block_secs[s] >= 0 {
