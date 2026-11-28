@@ -1,0 +1,19 @@
+[
+  {
+    "name": "zombie_vs_player_melee",
+    "area": "10_combat_mobs",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "gamemode survival @s"},
+      {"action": "command", "cmd": "give @s diamond_sword 1"},
+      {"action": "slot", "slot": 0},
+      {"action": "command", "cmd": "summon zombie 2 64 0"},
+      {"action": "wait", "seconds": 0.5},
+      {"action": "attack"},
+      {"action": "wait", "seconds": 0.6},
+      {"action": "attack"},
+      {"action": "wait", "seconds": 0.6}
+    ],
+    "expect": {"logged_in": true}
+  }
+]

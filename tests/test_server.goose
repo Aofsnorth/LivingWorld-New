@@ -4,10 +4,13 @@ namespace test_server;
 
 import std;
 import os;
+import binary;
+import lw.core.net;
 import lw.core.config;
 import lw.core.version;
 import lw.core.access;
 import lw.gameplay.blocks;
+import lw.gameplay.item;
 import lw.gameplay.permission;
 import lw.entity.drops;
 import lw.gameplay.container;
@@ -16,7 +19,11 @@ import lw.entity.player;
 import lw.entity.player.persistence;
 import lw.entity.combat_sim;
 import lw.entity.mob;
+import lw.protocol.codec;
 import lw.protocol.java;
+import lw.protocol.java_packets;
+import lw.protocol.bedrock;
+import lw.protocol.bedrock_packets;
 import lw.protocol.resourcepack;
 import lw.plugin.plugin;
 import lw.server.server;
@@ -26,6 +33,7 @@ fn run_all() {
     test_projectiles_and_explosions();
     test_player_persistence_access_and_packs();
     test_server_lifecycle_and_commands();
+    test_headless_cross_edition_smoke();
     print("[PASS] test_server");
 }
 
@@ -138,4 +146,278 @@ fn test_server_lifecycle_and_commands() {
     assert(server::run_loop(rt, w, players, mobs, drop_store, containers, perms, java_srv, plugins, 5));
     assert(rt.ticks_executed == 5 && rt.stopped);
     server::stop_server(rt, w, java_srv, plugins);
+}
+
+fn send_java_uncompressed_play(fd: i64, pid: i32, payload: const u8[:]) {
+    var inner: u8[>..] = [];
+    codec::write_i32(inner, 0);
+    codec::write_i32(inner, pid);
+    inner.append(payload);
+    var wire: u8[>..] = [];
+    codec::write_i32(wire, inner.len as i32);
+    wire.append(inner);
+    assert(net::tcp_send(fd, wire) == wire.len);
+}
+
+fn send_bedrock_use_item(fd: i64, port: i32, seq: u32, action: i32, x: i32, y: i32, z: i32, face: u8, slot: i32) {
+    var body: u8[>..] = [];
+    codec::write_zigzag32(body, 0); // legacy_request_id
+    body.push(0);                   // has_legacy = false
+    codec::write_u32(body, 2);      // UseItem
+    codec::write_u32(body, 0);      // actions = 0
+    codec::write_zigzag32(body, action);
+    body.push(0);                   // TriggerType
+    codec::write_zigzag32(body, x);
+    codec::write_zigzag32(body, y);
+    codec::write_zigzag32(body, z);
+    body.push(face);
+    codec::write_zigzag32(body, slot);
+    var batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(batch, bedrock_packets::PK_INVENTORY_TRANSACTION, body);
+    var fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(fs, seq, seq, seq, batch);
+    assert(net::udp_sendto(fd, "127.0.0.1", port, fs) == fs.len);
+}
+
+// End-to-end headless client smoke checks for Java 26.3 (Protocol 777) and Bedrock 26.66 (Protocol 2225):
+// login, move, break/place block, and open chest & furnace in a shared cross-edition world.
+fn test_headless_cross_edition_smoke() {
+    var cfg = config::default_config();
+    cfg.world.world_type = "superflat";
+    cfg.world.persistence = false;
+    cfg.java.bind = "127.0.0.1";
+    cfg.java.port = 39455;
+    cfg.java.view_distance = 1;
+    cfg.bedrock.bind = "127.0.0.1";
+    cfg.bedrock.port = 39432;
+
+    var w = world::World {};
+    world::init(w, cfg.world, 12345);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+
+    var jsrv = java_proto::Server {};
+    var bsrv = bedrock_proto::Server {};
+    assert(java_proto::start(jsrv, cfg));
+    assert(bedrock_proto::start(bsrv, cfg));
+
+    // --- 1. Java 26.3 (Protocol 777) headless client ---
+    let jcli = net::tcp_connect("127.0.0.1", 39455);
+    assert(jcli >= 0);
+    var jhs: u8[>..] = [];
+    codec::write_i32(jhs, 777);
+    codec::write_string(jhs, "127.0.0.1");
+    binary::write_u16be(jhs, 39455);
+    codec::write_i32(jhs, 2); // Login
+    var jls: u8[>..] = [];
+    codec::write_string(jls, "SmokeJava");
+    var jwire: u8[>..] = [];
+    codec::frame_java_packet(jwire, 0x00, jhs);
+    codec::frame_java_packet(jwire, 0x00, jls);
+    assert(net::tcp_send(jcli, jwire) == jwire.len);
+
+    var jbuf: u8[>..] = [];
+    var tries = 0;
+    while jbuf.len <= 16 && tries < 500 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let _ = net::tcp_recv(jcli, jbuf, 1024);
+        tries++;
+    }
+    let jidx = player::find_by_name(pmgr, "SmokeJava");
+    assert(jidx >= 0);
+
+    var empty: u8[>..] = [];
+    send_java_uncompressed_play(jcli, 0x03, empty); // Login Acknowledged
+    tries = 0;
+    while tries < 300 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let _ = net::tcp_recv(jcli, jbuf, 4096);
+        tries++;
+    }
+    send_java_uncompressed_play(jcli, java_packets::SB_CFG_FINISH, empty); // Enter Play
+    tries = 0;
+    while tries < 300 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let _ = net::tcp_recv(jcli, jbuf, 4096);
+        tries++;
+    }
+
+    // Java Move
+    pmgr.players[jidx].ac_profile.exempt = true;
+    var jmv: u8[>..] = [];
+    binary::write_f64be(jmv, 6.5);
+    binary::write_f64be(jmv, 4.0);
+    binary::write_f64be(jmv, 6.5);
+    jmv.push(1);
+    send_java_uncompressed_play(jcli, java_packets::SB_PLAY_MOVE_POS, jmv);
+    tries = 0;
+    while (pmgr.players[jidx].x != 6.5 || pmgr.players[jidx].z != 6.5) && tries < 1000 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
+    assert(pmgr.players[jidx].x == 6.5 && pmgr.players[jidx].z == 6.5);
+
+    // Java Break & Place block
+    world::set_block(w, 7, 4, 6, blocks::STONE);
+    var jdig0: u8[>..] = [];
+    codec::write_i32(jdig0, 0);
+    binary::write_u64be(jdig0, codec::pack_pos(7, 4, 6));
+    jdig0.push(1);
+    codec::write_i32(jdig0, 1);
+    send_java_uncompressed_play(jcli, java_packets::SB_PLAY_PLAYER_ACTION, jdig0);
+    var jdig2: u8[>..] = [];
+    codec::write_i32(jdig2, 2);
+    binary::write_u64be(jdig2, codec::pack_pos(7, 4, 6));
+    jdig2.push(1);
+    codec::write_i32(jdig2, 2);
+    send_java_uncompressed_play(jcli, java_packets::SB_PLAY_PLAYER_ACTION, jdig2);
+    tries = 0;
+    while world::get_block(w, 7, 4, 6) != blocks::AIR && tries < 1000 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
+    assert(world::get_block(w, 7, 4, 6) == blocks::AIR);
+
+    pmgr.players[jidx].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 4 };
+    var jplc: u8[>..] = [];
+    codec::write_i32(jplc, 0);
+    binary::write_u64be(jplc, codec::pack_pos(7, 3, 6));
+    codec::write_i32(jplc, 1);
+    binary::write_f32be(jplc, 0.5);
+    binary::write_f32be(jplc, 1.0);
+    binary::write_f32be(jplc, 0.5);
+    jplc.push(0);
+    jplc.push(0);
+    codec::write_i32(jplc, 3);
+    send_java_uncompressed_play(jcli, java_packets::SB_PLAY_USE_ITEM_ON, jplc);
+    tries = 0;
+    while world::get_block(w, 7, 4, 6) == blocks::AIR && tries < 1000 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
+    assert(world::get_block(w, 7, 4, 6) == blocks::COBBLESTONE);
+
+    // Java Open Chest & Furnace
+    world::set_block(w, 6, 4, 7, blocks::CHEST);
+    var jch: u8[>..] = [];
+    codec::write_i32(jch, 0);
+    binary::write_u64be(jch, codec::pack_pos(6, 4, 7));
+    codec::write_i32(jch, 1);
+    binary::write_f32be(jch, 0.5);
+    binary::write_f32be(jch, 0.5);
+    binary::write_f32be(jch, 0.5);
+    jch.push(0);
+    jch.push(0);
+    codec::write_i32(jch, 4);
+    send_java_uncompressed_play(jcli, java_packets::SB_PLAY_USE_ITEM_ON, jch);
+    tries = 0;
+    while containers.chests.len == 0 && tries < 1000 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
+    assert(containers.chests.len >= 1);
+
+    world::set_block(w, 7, 4, 7, blocks::FURNACE);
+    var jfn: u8[>..] = [];
+    codec::write_i32(jfn, 0);
+    binary::write_u64be(jfn, codec::pack_pos(7, 4, 7));
+    codec::write_i32(jfn, 1);
+    binary::write_f32be(jfn, 0.5);
+    binary::write_f32be(jfn, 0.5);
+    binary::write_f32be(jfn, 0.5);
+    jfn.push(0);
+    jfn.push(0);
+    codec::write_i32(jfn, 5);
+    send_java_uncompressed_play(jcli, java_packets::SB_PLAY_USE_ITEM_ON, jfn);
+    tries = 0;
+    while containers.furnaces.len == 0 && tries < 1000 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
+    assert(containers.furnaces.len >= 1);
+
+    // --- 2. Bedrock 26.66 (Protocol 2225) headless client ---
+    let bcli = net::udp_bind("127.0.0.1", 39433);
+    assert(bcli >= 0);
+
+    var blogin: u8[>..] = [];
+    binary::write_i32be(blogin, 2225);
+    codec::write_string(blogin, "SmokeBedrock");
+    var blogin_b: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(blogin_b, bedrock_packets::PK_LOGIN, blogin);
+    var blogin_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(blogin_fs, 1, 1, 1, blogin_b);
+    assert(net::udp_sendto(bcli, "127.0.0.1", 39432, blogin_fs) == blogin_fs.len);
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    let bidx = player::find_by_name(pmgr, "SmokeBedrock");
+    assert(bidx >= 0);
+
+    var brp: u8[>..] = [];
+    brp.push(4);
+    var brp_b: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(brp_b, bedrock_packets::PK_RESOURCE_PACK_CLIENT_RESP, brp);
+    var brp_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(brp_fs, 2, 2, 2, brp_b);
+    assert(net::udp_sendto(bcli, "127.0.0.1", 39432, brp_fs) == brp_fs.len);
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+
+    var brcr: u8[>..] = [];
+    codec::write_zigzag32(brcr, 4);
+    var brcr_b: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(brcr_b, bedrock_packets::PK_REQUEST_CHUNK_RADIUS, brcr);
+    var brcr_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(brcr_fs, 3, 3, 3, brcr_b);
+    assert(net::udp_sendto(bcli, "127.0.0.1", 39432, brcr_fs) == brcr_fs.len);
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+
+    // Bedrock Move
+    pmgr.players[bidx].ac_profile.exempt = true;
+    var bai: u8[>..] = [];
+    binary::write_f32le(bai, 0.0);
+    binary::write_f32le(bai, 0.0);
+    binary::write_f32le(bai, 10.5);
+    binary::write_f32le(bai, 4.0);
+    binary::write_f32le(bai, 10.5);
+    codec::write_i64(bai, 0);
+    codec::write_i64(bai, 10);
+    var bai_b: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(bai_b, bedrock_packets::PK_PLAYER_AUTH_INPUT, bai);
+    var bai_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(bai_fs, 4, 4, 4, bai_b);
+    assert(net::udp_sendto(bcli, "127.0.0.1", 39432, bai_fs) == bai_fs.len);
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    assert(pmgr.players[bidx].x == 10.5 && pmgr.players[bidx].z == 10.5);
+
+    // Bedrock Break & Place block
+    world::set_block(w, 11, 4, 10, blocks::STONE);
+    send_bedrock_use_item(bcli, 39432, 5, 2, 11, 4, 10, 1, 0); // BreakBlock
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    assert(world::get_block(w, 11, 4, 10) == blocks::AIR);
+
+    pmgr.players[bidx].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 4 };
+    send_bedrock_use_item(bcli, 39432, 6, 0, 11, 3, 10, 1, 0); // ClickBlock -> Place
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    assert(world::get_block(w, 11, 4, 10) == blocks::COBBLESTONE);
+
+    // Bedrock Open Chest & Furnace
+    let chests_before = containers.chests.len;
+    world::set_block(w, 10, 4, 11, blocks::CHEST);
+    send_bedrock_use_item(bcli, 39432, 7, 0, 10, 4, 11, 1, 0);
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    assert(containers.chests.len > chests_before);
+
+    let furnaces_before = containers.furnaces.len;
+    world::set_block(w, 11, 4, 11, blocks::FURNACE);
+    send_bedrock_use_item(bcli, 39432, 8, 0, 11, 4, 11, 1, 0);
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    assert(containers.furnaces.len > furnaces_before);
+
+    net::close(bcli);
+    net::close(jcli);
+    bedrock_proto::stop(bsrv);
+    java_proto::stop(jsrv);
 }

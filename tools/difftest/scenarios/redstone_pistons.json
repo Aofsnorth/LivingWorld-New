@@ -1,0 +1,31 @@
+[
+  {
+    "name": "piston_chain_push_and_retract",
+    "area": "5_redstone",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 12 64 2 minecraft:piston[facing=east]"},
+      {"action": "command", "cmd": "setblock 13 64 2 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 14 64 2 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 15 64 2 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 11 64 2 minecraft:redstone_block"},
+      {"action": "wait", "seconds": 0.4},
+      {"action": "command", "cmd": "setblock 11 64 2 minecraft:air"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "redstone_repeater_chain_and_lamp",
+    "area": "5_redstone",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 10 64 6 minecraft:redstone_torch"},
+      {"action": "command", "cmd": "setblock 11 64 6 minecraft:redstone_wire"},
+      {"action": "command", "cmd": "setblock 12 64 6 minecraft:repeater[facing=west,delay=2]"},
+      {"action": "command", "cmd": "setblock 13 64 6 minecraft:redstone_lamp"},
+      {"action": "wait", "seconds": 0.6}
+    ],
+    "expect": {"logged_in": true}
+  }
+]

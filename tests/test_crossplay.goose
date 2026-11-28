@@ -1,5 +1,5 @@
 // Protocol & Cross-Play tests: VarInt/ZigZag/Pos, NBT, blockconv, skinbridge,
-// Java 26.3 (777) SLP/Login/Config/Play/Chunk/Metadata, and Bedrock 26.52 (2193) RakNet/SubChunk/Respawn/AuthInput.
+// Java 26.3 (777) SLP/Login/Config/Play/Chunk/Metadata, and Bedrock 26.66 (2225) RakNet/SubChunk/Respawn/AuthInput.
 namespace test_crossplay;
 
 import std;
@@ -77,8 +77,8 @@ fn test_nbt_and_blockconv() {
         blocks::AIR, blocks::STONE, blocks::GRASS_BLOCK, blocks::DIRT,
         blocks::BEDROCK, blocks::TORCH, blocks::DIAMOND_ORE, blocks::DEEPSLATE,
     ];
-    assert(blockconv::canonical_to_bedrock(blocks::AIR) == 17025);
-    assert(blockconv::canonical_to_bedrock(blocks::STONE) == 3317);
+    assert(blockconv::canonical_to_bedrock(blocks::AIR) == blockconv::air_rid());
+    assert(blockconv::canonical_to_bedrock(blocks::STONE) == blockconv::BR_STONE);
     for b in sample_blocks {
         assert(blockconv::java_to_canonical(blockconv::canonical_to_java(b)) == b);
         assert(blockconv::bedrock_to_canonical(blockconv::canonical_to_bedrock(b)) == b);
@@ -308,6 +308,112 @@ fn test_java_tcp_slp_and_login() {
     }
     assert(pmgr.players[0].x == 14.5 && pmgr.players[0].z == -7.25);
 
+    // Headless Java 26.3/777 smoke checks: break block, place block, open chest & furnace
+    world::set_block(w, 15, 4, -7, blocks::STONE);
+    var dig_start: u8[>..] = [];
+    codec::write_i32(dig_start, 0);
+    codec::write_i32(dig_start, java_packets::SB_PLAY_PLAYER_ACTION); // SB PlayerAction
+    codec::write_i32(dig_start, 0);    // Start digging
+    binary::write_u64be(dig_start, codec::pack_pos(15, 4, -7));
+    dig_start.push(1);
+    codec::write_i32(dig_start, 1);
+    var dig_wire1: u8[>..] = [];
+    codec::write_i32(dig_wire1, dig_start.len as i32);
+    dig_wire1.append(dig_start);
+    assert(net::tcp_send(pcli, dig_wire1) == dig_wire1.len);
+
+    var dig_fin: u8[>..] = [];
+    codec::write_i32(dig_fin, 0);
+    codec::write_i32(dig_fin, java_packets::SB_PLAY_PLAYER_ACTION); // SB PlayerAction
+    codec::write_i32(dig_fin, 2);    // Finish digging
+    binary::write_u64be(dig_fin, codec::pack_pos(15, 4, -7));
+    dig_fin.push(1);
+    codec::write_i32(dig_fin, 2);
+    var dig_wire2: u8[>..] = [];
+    codec::write_i32(dig_wire2, dig_fin.len as i32);
+    dig_wire2.append(dig_fin);
+    assert(net::tcp_send(pcli, dig_wire2) == dig_wire2.len);
+    tries = 0;
+    while world::get_block(w, 15, 4, -7) != blocks::AIR && tries < 2000 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
+    assert(world::get_block(w, 15, 4, -7) == blocks::AIR);
+
+    // Place cobblestone at (15, 4, -7) by clicking top face of (15, 3, -7)
+    pmgr.players[0].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 4 };
+    var plc_inner: u8[>..] = [];
+    codec::write_i32(plc_inner, 0);
+    codec::write_i32(plc_inner, java_packets::SB_PLAY_USE_ITEM_ON); // SB UseItemOn
+    codec::write_i32(plc_inner, 0);    // main hand
+    binary::write_u64be(plc_inner, codec::pack_pos(15, 3, -7));
+    codec::write_i32(plc_inner, 1);    // face = top (+Y)
+    binary::write_f32be(plc_inner, 0.5);
+    binary::write_f32be(plc_inner, 1.0);
+    binary::write_f32be(plc_inner, 0.5);
+    plc_inner.push(0); // insideBlock = false
+    plc_inner.push(0); // worldBorderHit = false
+    codec::write_i32(plc_inner, 3);
+    var plc_wire: u8[>..] = [];
+    codec::write_i32(plc_wire, plc_inner.len as i32);
+    plc_wire.append(plc_inner);
+    assert(net::tcp_send(pcli, plc_wire) == plc_wire.len);
+    tries = 0;
+    while world::get_block(w, 15, 4, -7) == blocks::AIR && tries < 2000 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
+    assert(world::get_block(w, 15, 4, -7) == blocks::COBBLESTONE);
+
+    // Open chest at (14, 4, -6) and furnace at (15, 4, -6)
+    world::set_block(w, 14, 4, -6, blocks::CHEST);
+    var och_inner: u8[>..] = [];
+    codec::write_i32(och_inner, 0);
+    codec::write_i32(och_inner, java_packets::SB_PLAY_USE_ITEM_ON); // SB UseItemOn
+    codec::write_i32(och_inner, 0);
+    binary::write_u64be(och_inner, codec::pack_pos(14, 4, -6));
+    codec::write_i32(och_inner, 1);
+    binary::write_f32be(och_inner, 0.5);
+    binary::write_f32be(och_inner, 0.5);
+    binary::write_f32be(och_inner, 0.5);
+    och_inner.push(0);
+    och_inner.push(0);
+    codec::write_i32(och_inner, 4);
+    var och_wire: u8[>..] = [];
+    codec::write_i32(och_wire, och_inner.len as i32);
+    och_wire.append(och_inner);
+    assert(net::tcp_send(pcli, och_wire) == och_wire.len);
+    tries = 0;
+    while containers.chests.len == 0 && tries < 2000 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
+    assert(containers.chests.len >= 1);
+
+    world::set_block(w, 15, 4, -6, blocks::FURNACE);
+    var ofn_inner: u8[>..] = [];
+    codec::write_i32(ofn_inner, 0);
+    codec::write_i32(ofn_inner, java_packets::SB_PLAY_USE_ITEM_ON); // SB UseItemOn
+    codec::write_i32(ofn_inner, 0);
+    binary::write_u64be(ofn_inner, codec::pack_pos(15, 4, -6));
+    codec::write_i32(ofn_inner, 1);
+    binary::write_f32be(ofn_inner, 0.5);
+    binary::write_f32be(ofn_inner, 0.5);
+    binary::write_f32be(ofn_inner, 0.5);
+    ofn_inner.push(0);
+    ofn_inner.push(0);
+    codec::write_i32(ofn_inner, 5);
+    var ofn_wire: u8[>..] = [];
+    codec::write_i32(ofn_wire, ofn_inner.len as i32);
+    ofn_wire.append(ofn_inner);
+    assert(net::tcp_send(pcli, ofn_wire) == ofn_wire.len);
+    tries = 0;
+    while containers.furnaces.len == 0 && tries < 2000 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
+    assert(containers.furnaces.len >= 1);
+
     net::close(pcli);
     java_proto::stop(jsrv);
 }
@@ -384,7 +490,7 @@ fn test_bedrock_raknet_and_subchunk_packets() {
     var olc: u8[>..] = [];
     bedrock_packets::encode_level_chunk_column(olc, ow.chunks[oc]);
     assert(olc.len > 40 && olc[0] == bedrock_packets::RAK_GAME_BATCH);
-    // Verify LevelChunk wire header (Protocol 2193 SubChunk-request mode):
+    // Verify LevelChunk wire header (Protocol 2225 SubChunk-request mode):
     // batch(0xFE) + len + id(0x3A) + cx(0) + cz(0) + dim(0) + subchunk_cnt(0) + SubChunkLimit(Some=1, highest) + CacheEnabled(0) + BlobHashes(0)
     let _, boff_lc, _, _, ok_lc = bedrock_packets::unwrap_game_batch_at(olc, 2);
     assert(ok_lc);
@@ -440,9 +546,9 @@ fn test_bedrock_udp_raknet_ping() {
     }
     assert(pong_data.len > 35 && pong_data[0] == bedrock_proto::ID_UNCONNECTED_PONG);
 
-    // 2. RakNet FrameSet -> Login GamePacket -> spawns Bedrock player
+    // 2. RakNet FrameSet -> Login GamePacket (Bedrock 26.66 / Protocol 2225) -> spawns Bedrock player
     var login_body: u8[>..] = [];
-    binary::write_i32be(login_body, 2193);
+    binary::write_i32be(login_body, 2225);
     codec::write_string(login_body, "AlexBedrock");
     var login_batch: u8[>..] = [];
     bedrock_packets::wrap_game_batch(login_batch, bedrock_packets::PK_LOGIN, login_body);
@@ -492,7 +598,7 @@ fn test_bedrock_udp_raknet_ping() {
     for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
     assert(pmgr.players[0].x == 22.5 && pmgr.players[0].z == -11.5);
 
-    // 5. Protocol 2193 InventoryTransaction (UseItem BreakBlock + UseItemOnEntity Attack + Normal drop & offhand transfer)
+    // 5. Protocol 2225 InventoryTransaction (UseItem BreakBlock + PlaceBlock + Open Chest/Furnace + UseItemOnEntity Attack + Normal drop & offhand transfer)
     world::set_block(w, 4, 4, 4, blocks::STONE);
     var brk_body: u8[>..] = [];
     codec::write_zigzag32(brk_body, 0); // legacy_request_id
@@ -515,7 +621,72 @@ fn test_bedrock_udp_raknet_ping() {
     assert(world::get_block(w, 4, 4, 4) == blocks::AIR);
     assert(bsrv.pending_blocks.len == 1);
 
-    // Attack mob via Protocol 2193 InventoryTransaction UseItemOnEntity
+    // Headless Bedrock 26.66/2225 smoke checks: place block, open chest & furnace
+    pmgr.players[0].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 4 };
+    var bplc_body: u8[>..] = [];
+    codec::write_zigzag32(bplc_body, 0);
+    bplc_body.push(0);
+    codec::write_u32(bplc_body, 2);      // UseItem
+    codec::write_u32(bplc_body, 0);      // actions = 0
+    codec::write_zigzag32(bplc_body, 0); // ClickBlock (place/interact)
+    bplc_body.push(0);                   // TriggerType
+    codec::write_zigzag32(bplc_body, 4);
+    codec::write_zigzag32(bplc_body, 3);
+    codec::write_zigzag32(bplc_body, 4);
+    bplc_body.push(1);                   // BlockFace = +Y (top)
+    codec::write_zigzag32(bplc_body, 0); // HotBarSlot
+    var bplc_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(bplc_batch, bedrock_packets::PK_INVENTORY_TRANSACTION, bplc_body);
+    var bplc_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(bplc_fs, 8, 8, 8, bplc_batch);
+    assert(net::udp_sendto(cli, "127.0.0.1", 39132, bplc_fs) == bplc_fs.len);
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    assert(world::get_block(w, 4, 4, 4) == blocks::COBBLESTONE);
+
+    // Open chest at (5, 4, 4) and furnace at (6, 4, 4) via Bedrock UseItem ClickBlock
+    world::set_block(w, 5, 4, 4, blocks::CHEST);
+    var bch_body: u8[>..] = [];
+    codec::write_zigzag32(bch_body, 0);
+    bch_body.push(0);
+    codec::write_u32(bch_body, 2);
+    codec::write_u32(bch_body, 0);
+    codec::write_zigzag32(bch_body, 0); // ClickBlock
+    bch_body.push(0);
+    codec::write_zigzag32(bch_body, 5);
+    codec::write_zigzag32(bch_body, 4);
+    codec::write_zigzag32(bch_body, 4);
+    bch_body.push(1);
+    codec::write_zigzag32(bch_body, 0);
+    var bch_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(bch_batch, bedrock_packets::PK_INVENTORY_TRANSACTION, bch_body);
+    var bch_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(bch_fs, 9, 9, 9, bch_batch);
+    assert(net::udp_sendto(cli, "127.0.0.1", 39132, bch_fs) == bch_fs.len);
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    assert(containers.chests.len >= 1);
+
+    world::set_block(w, 6, 4, 4, blocks::FURNACE);
+    var bfn_body: u8[>..] = [];
+    codec::write_zigzag32(bfn_body, 0);
+    bfn_body.push(0);
+    codec::write_u32(bfn_body, 2);
+    codec::write_u32(bfn_body, 0);
+    codec::write_zigzag32(bfn_body, 0); // ClickBlock
+    bfn_body.push(0);
+    codec::write_zigzag32(bfn_body, 6);
+    codec::write_zigzag32(bfn_body, 4);
+    codec::write_zigzag32(bfn_body, 4);
+    bfn_body.push(1);
+    codec::write_zigzag32(bfn_body, 0);
+    var bfn_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(bfn_batch, bedrock_packets::PK_INVENTORY_TRANSACTION, bfn_body);
+    var bfn_fs: u8[>..] = [];
+    bedrock_packets::encode_frameset_reliable_ordered(bfn_fs, 10, 10, 10, bfn_batch);
+    assert(net::udp_sendto(cli, "127.0.0.1", 39132, bfn_fs) == bfn_fs.len);
+    for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    assert(containers.furnaces.len >= 1);
+
+    // Attack mob via Protocol 2225 InventoryTransaction UseItemOnEntity
     let zid = mob::spawn(mobs, mob::MobKind.Zombie, 5.0, 4.0, 5.0);
     pmgr.players[0].inventory[0] = item::ItemStack { item_id: item::ITEM_DIAMOND_SWORD, count: 1 };
     var atk_body: u8[>..] = [];
@@ -526,6 +697,7 @@ fn test_bedrock_udp_raknet_ping() {
     codec::write_i64(atk_body, zid);    // TargetEntityRuntimeID
     codec::write_zigzag32(atk_body, 1); // Attack (Varint32)
     codec::write_zigzag32(atk_body, 0); // HotBarSlot
+    atk_body.push(0);                   // Hand (u8, Protocol 2225)
     var atk_batch: u8[>..] = [];
     bedrock_packets::wrap_game_batch(atk_batch, bedrock_packets::PK_INVENTORY_TRANSACTION, atk_body);
     var atk_fs: u8[>..] = [];
@@ -630,7 +802,7 @@ fn test_bedrock_udp_raknet_ping() {
     crossplay::broadcast_sound(jsrv, bsrv, "minecraft:block.stone.break", 2.0, 4.0, 2.0, 1.0, 1.0);
     crossplay::broadcast_explosion(jsrv, bsrv, 2.0, 4.0, 2.0, 3.0);
 
-    // Protocol 777 & 2193 wire parity assertions
+    // Protocol 777 & 2225 wire parity assertions
     // 1. Java ForgetLevelChunk: (cz << 32) | (cx & 0xFFFFFFFF)
     var flc: u8[>..] = [];
     java_packets::encode_forget_chunk(flc, -1, 2);
@@ -661,7 +833,7 @@ fn test_bedrock_udp_raknet_ping() {
 
     // 4. Bedrock Flate game batch compression & decompression roundtrip
     var raw_payload: u8[>..] = [];
-    for _ in 64 { raw_payload.append("LivingWorld-Bedrock-2193"); }
+    for _ in 64 { raw_payload.append("LivingWorld-Bedrock-2225"); }
     var flate_batch: u8[>..] = [];
     bedrock_packets::wrap_game_batch(flate_batch, bedrock_packets::PK_TEXT, raw_payload);
     assert(flate_batch.len > 2 && flate_batch[0] == bedrock_packets::RAK_GAME_BATCH && flate_batch[1] == 0x00);
@@ -669,30 +841,30 @@ fn test_bedrock_udp_raknet_ping() {
     assert(bedrock_packets::decompress_game_batch(flate_batch, decomp));
     assert(decomp.len > raw_payload.len);
 
-    // 5. Bedrock 2193 ResourcePackClientResponse enum (VarUInt32 + String)
-    var rp2193: u8[>..] = [];
-    codec::write_u32(rp2193, 3);
-    codec::write_string(rp2193, "resourcepackstackfinished");
-    let rp_st, ok_rp2193 = bedrock_packets::decode_resource_pack_client_response(rp2193);
-    assert(ok_rp2193 && rp_st == 3);
+    // 5. Bedrock 2225 ResourcePackClientResponse enum (VarUInt32 + String)
+    var rp2225: u8[>..] = [];
+    codec::write_u32(rp2225, 3);
+    codec::write_string(rp2225, "resourcepackstackfinished");
+    let rp_st, ok_rp2225 = bedrock_packets::decode_resource_pack_client_response(rp2225);
+    assert(ok_rp2225 && rp_st == 3);
 
     // 6. Bedrock UpdateBlock negative ZigZag32 Y
     var ub_neg: u8[>..] = [];
     bedrock_packets::encode_update_block(ub_neg, 0, -60, 0, blocks::STONE);
     assert(ub_neg.len > 8 && ub_neg[0] == bedrock_packets::RAK_GAME_BATCH);
 
-    // 7. Bedrock Text 2193 encode + decode roundtrip
+    // 7. Bedrock Text 2225 encode + decode roundtrip
     var btxt: u8[>..] = [];
-    bedrock_packets::encode_text(btxt, 0, "", "Hello 2193");
+    bedrock_packets::encode_text(btxt, 0, "", "Hello 2225");
     assert(btxt.len > 14 && btxt[0] == bedrock_packets::RAK_GAME_BATCH);
 
     // 8. Bedrock StartGame includes baked CustomBlocks & ItemRegistry includes baked items
-    var sg2193: u8[>..] = [];
-    bedrock_packets::encode_start_game(sg2193, 1, 0, 0.0, 64.0, 0.0, 12345, "LivingWorld");
-    assert(sg2193.len > 1000);
-    var ir2193: u8[>..] = [];
-    bedrock_packets::encode_item_registry(ir2193);
-    assert(ir2193.len > 10000);
+    var sg2225: u8[>..] = [];
+    bedrock_packets::encode_start_game(sg2225, 1, 0, 0.0, 64.0, 0.0, 12345, "LivingWorld");
+    assert(sg2225.len > 1000);
+    var ir2225: u8[>..] = [];
+    bedrock_packets::encode_item_registry(ir2225);
+    assert(ir2225.len > 10000);
 
     // 9. Crossplay mob prefix guard (no double minecraft:minecraft:)
     var pref1: u8[>..] = [];
@@ -764,7 +936,7 @@ fn test_bedrock_udp_raknet_ping() {
     let _ = player::spawn_player(pm_loc, "BedrockTarget", version::Edition.Bedrock, 10.0, 64.0, 10.0, 0);
     assert(crossplay::sync_locator_bar(jsrv, pm_loc, false) == 0);
 
-    // 15. Bedrock Protocol 2193 ContainerOpen/ContainerClose, Animate, MobEquipment, and place sound codecs
+    // 15. Bedrock Protocol 2225 ContainerOpen/ContainerClose, Animate, MobEquipment, and place sound codecs
     var cop: u8[>..] = [];
     bedrock_packets::encode_container_open(cop, 0, 0xFF, 10, 64, -5, -1);
     let pid_cop, boff_cop, blen_cop, _, ok_cop = bedrock_packets::unwrap_game_batch_at(cop, 2);
@@ -796,7 +968,7 @@ fn test_bedrock_udp_raknet_ping() {
     assert(bedrock_packets::place_sound_for_block("minecraft:grass_block") == "step.grass");
     assert(bedrock_packets::place_sound_for_block("minecraft:cobblestone") == "step.stone");
 
-    // 16. Bedrock Protocol 2193 InventoryContent + ItemStackRequest/ItemStackResponse codecs
+    // 16. Bedrock Protocol 2225 InventoryContent + ItemStackRequest/ItemStackResponse codecs
     var ic_ids: u16[4]  = [1, 0, 4, 0];
     var ic_cnt: u8[4]   = [12, 0, 32, 0];
     var ic_pkt: u8[>..] = [];
@@ -804,7 +976,7 @@ fn test_bedrock_udp_raknet_ping() {
     let pid_ic, _, blen_ic, _, ok_ic = bedrock_packets::unwrap_game_batch_at(ic_pkt, 2);
     assert(ok_ic && pid_ic == bedrock_packets::PK_INVENTORY_CONTENT && blen_ic > 20);
 
-    // Craft a synthetic Protocol 2193 ItemStackRequest (Take 4 from hotbar slot 0 -> cursor slot 0)
+    // Craft a synthetic Protocol 2225 ItemStackRequest (Take 4 from hotbar slot 0 -> cursor slot 0)
     var isr_body: u8[>..] = [];
     codec::write_u32(isr_body, 1);      // 1 request
     codec::write_zigzag32(isr_body, 7); // request_id = 7
@@ -1189,7 +1361,7 @@ fn test_bedrock_sprint_jump_and_buckets() {
 }
 
 fn test_bedrock_sound_swim_and_drop_sync() {
-    // 1. PlaySound (0x56) must encode LoopCount = 0 (play once; -1 loops infinitely on Bedrock 26.52).
+    // 1. PlaySound (0x56) must encode LoopCount = 0 (play once; -1 loops infinitely on Bedrock 26.66).
     var ps_pkt: u8[>..] = [];
     bedrock_packets::encode_play_sound(ps_pkt, "step.stone", 10.5, 64.5, -3.5, 1.0, 0.79);
     var ps_raw: u8[>..] = [];
