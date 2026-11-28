@@ -1,0 +1,535 @@
+// Area 05 deterministic tests: Java 26.3 redstone wire 0..15 & directional connections,
+// strong vs weak power through opaque blocks, dust redirection, torch inversion (2t) & burnout
+// (8 toggles / 60 ticks), repeater delays (2/4/6/8t) & locking, comparator compare/subtract &
+// container fullness reading (0..15), observer 2-tick pulse, piston/sticky piston 12-block push
+// limit & immovable blocks, buttons (20t/30t), levers, pressure plates, doors/trapdoors/gates,
+// redstone lamps, and TNT ignition.
+
+import std;
+import lw from "../src";
+import lw.core.config;
+import lw.gameplay.blocks;
+import lw.gameplay.item;
+import lw.gameplay.container;
+import lw.world.world;
+import lw.world.redstone;
+
+fn make_flat_world(w: world::World&) {
+    var cfg = config::WorldConfig {};
+    cfg.world_type = "superflat";
+    cfg.persistence = false;
+    world::init(w, cfg, 50505);
+    redstone::reset_runtime_state();
+}
+
+fn state_id(s: const u8[:]) -> u16 {
+    let id = blocks::id_by_state_str(s);
+    assert(id >= 0);
+    return id as u16;
+}
+
+fn advance_ticks(w: world::World&, n: i32) {
+    for _ in n {
+        world::tick(w);
+        let _ = redstone::tick_scheduled(w);
+    }
+}
+
+// 1. Redstone wire: 0..15 decay, multi-source recompute, directional connections (step up/down & cut),
+//    strong vs weak power through opaque blocks, and dust redirection.
+fn test_wire_power_connections_strong_weak_and_redirection() {
+    var w = world::World {};
+    make_flat_world(w);
+
+    // 1a. Signal decay 15 -> 1 -> 0 across 16 wire blocks
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    assert(rb != blocks::AIR);
+    world::set_block(w, 0, 5, 0, rb);
+    for i in 1..17 {
+        world::set_block(w, i as i32, 5, 0, blocks::REDSTONE_WIRE);
+    }
+    let _ = redstone::propagate_from(w, 0, 5, 0);
+    for i in 1..16 {
+        let p = redstone::wire_power_of(world::get_block(w, i as i32, 5, 0));
+        assert(p == (16 - i) as u8);
+    }
+    assert(redstone::wire_power_of(world::get_block(w, 16, 5, 0)) == 0);
+
+    // Multi-source recompute: second source at x=16 keeps line powered when x=0 is removed
+    world::set_block(w, 17, 5, 0, rb);
+    let _ = redstone::propagate_from(w, 17, 5, 0);
+    assert(redstone::wire_power_of(world::get_block(w, 16, 5, 0)) == 15);
+    world::set_block(w, 0, 5, 0, blocks::AIR);
+    let _ = redstone::propagate_from(w, 0, 5, 0);
+    assert(redstone::wire_power_of(world::get_block(w, 16, 5, 0)) == 15);
+    assert(redstone::wire_power_of(world::get_block(w, 2, 5, 0)) == 1);
+    assert(redstone::wire_power_of(world::get_block(w, 1, 5, 0)) == 0);
+
+    // 1b. Directional connections: step up 1 block (east=up) and step down 1 block (side)
+    world::set_block(w, 0, 5, 10, rb);
+    world::set_block(w, 1, 5, 10, blocks::REDSTONE_WIRE);
+    world::set_block(w, 2, 5, 10, blocks::STONE);
+    world::set_block(w, 2, 6, 10, blocks::REDSTONE_WIRE);
+    world::set_block(w, 3, 5, 10, blocks::REDSTONE_WIRE);
+    let _ = redstone::propagate_from(w, 0, 5, 10);
+    assert(redstone::wire_side_prop(world::get_block(w, 1, 5, 10), redstone::DIR_EAST) == redstone::WIRE_UP);
+    assert(redstone::wire_power_of(world::get_block(w, 1, 5, 10)) == 15);
+    assert(redstone::wire_power_of(world::get_block(w, 2, 6, 10)) == 14);
+    assert(redstone::wire_power_of(world::get_block(w, 3, 5, 10)) == 13);
+
+    // Opaque block above lower wire cuts step-up signal
+    world::set_block(w, 1, 6, 10, blocks::STONE);
+    let _ = redstone::propagate_from(w, 1, 5, 10);
+    assert(redstone::wire_power_of(world::get_block(w, 2, 6, 10)) == 0);
+    assert(redstone::wire_power_of(world::get_block(w, 3, 5, 10)) == 0);
+
+    // 1c. Strong vs Weak power through opaque blocks
+    // Strong: powered repeater (facing=west -> outputs east) -> STONE -> wire gets 15
+    let rep_on = state_id("minecraft:repeater[delay=1,facing=west,locked=false,powered=true]");
+    world::set_block(w, 0, 5, 20, rep_on);
+    world::set_block(w, 1, 5, 20, blocks::STONE);
+    world::set_block(w, 2, 5, 20, blocks::REDSTONE_WIRE);
+    let _ = redstone::propagate_from(w, 0, 5, 20);
+    assert(redstone::is_strongly_powered(w, 1, 5, 20));
+    assert(redstone::wire_power_of(world::get_block(w, 2, 5, 20)) == 15);
+
+    // Transparent block (glass) does NOT conduct strong power
+    world::set_block(w, 1, 5, 20, blocks::GLASS);
+    let _ = redstone::propagate_from(w, 0, 5, 20);
+    assert(redstone::wire_power_of(world::get_block(w, 2, 5, 20)) == 0);
+
+    // Weak: wire -> STONE -> wire does NOT power second wire, but DOES power adjacent lamp
+    world::set_block(w, 0, 5, 25, rb);
+    world::set_block(w, 1, 5, 25, blocks::REDSTONE_WIRE);
+    world::set_block(w, 2, 5, 25, blocks::STONE);
+    world::set_block(w, 3, 5, 25, blocks::REDSTONE_WIRE);
+    world::set_block(w, 2, 5, 26, blocks::REDSTONE_LAMP);
+    let _ = redstone::propagate_from(w, 0, 5, 25);
+    assert(!redstone::is_strongly_powered(w, 2, 5, 25));
+    assert(redstone::is_weakly_powered(w, 2, 5, 25));
+    assert(redstone::wire_power_of(world::get_block(w, 3, 5, 25)) == 0);
+    assert(world::get_block(w, 2, 5, 26) == blocks::REDSTONE_LAMP_LIT);
+
+    // 1d. Dust redirection: straight N-S dust does NOT power east lamp; removing redirect powers it
+    world::set_block(w, 20, 5, 20, rb);
+    world::set_block(w, 20, 5, 21, blocks::REDSTONE_WIRE);
+    world::set_block(w, 20, 5, 22, blocks::REDSTONE_WIRE);
+    world::set_block(w, 21, 5, 21, blocks::REDSTONE_LAMP);
+    let _ = redstone::propagate_from(w, 20, 5, 20);
+    // Wire at (20,5,21) connects north & south, so east=none -> east lamp stays OFF
+    assert(redstone::wire_side_prop(world::get_block(w, 20, 5, 21), redstone::DIR_EAST) == redstone::WIRE_NONE);
+    assert(world::get_block(w, 21, 5, 21) == blocks::REDSTONE_LAMP);
+
+    // Remove south wire and place west source -> wire becomes E-W line pointing into east lamp!
+    world::set_block(w, 20, 5, 20, blocks::AIR);
+    world::set_block(w, 20, 5, 22, blocks::AIR);
+    world::set_block(w, 19, 5, 21, rb);
+    let _ = redstone::propagate_from(w, 19, 5, 21);
+    assert(redstone::wire_side_prop(world::get_block(w, 20, 5, 21), redstone::DIR_EAST) == redstone::WIRE_SIDE);
+    assert(world::get_block(w, 21, 5, 21) == blocks::REDSTONE_LAMP_LIT);
+}
+
+// 2. Redstone torches: inversion with 2-tick delay & burnout (8 toggles in 60 ticks).
+fn test_torch_inversion_and_burnout() {
+    var w = world::World {};
+    make_flat_world(w);
+
+    // 2a. Inversion with 2-tick delay (lever -> stone -> wall torch -> lamp)
+    let lever_off = state_id("minecraft:lever[face=floor,facing=north,powered=false]");
+    let wall_torch_on = state_id("minecraft:redstone_wall_torch[facing=east,lit=true]");
+    world::set_block(w, 0, 5, 35, lever_off);
+    world::set_block(w, 0, 4, 35, blocks::STONE);
+    world::set_block(w, 1, 4, 35, wall_torch_on);
+    world::set_block(w, 2, 4, 35, blocks::REDSTONE_LAMP);
+    let _ = redstone::propagate_from(w, 1, 4, 35);
+    assert(world::get_block(w, 2, 4, 35) == blocks::REDSTONE_LAMP_LIT);
+
+    // Flip lever ON -> stone strongly powered -> torch schedules 2-tick turn-off
+    assert(redstone::interact_block(w, 0, 5, 35));
+    // Tick 1: torch still lit
+    advance_ticks(w, 1);
+    assert(redstone::get_prop_bool(world::get_block(w, 1, 4, 35), "lit"));
+    // Tick 2: torch turns unlit and lamp turns off
+    advance_ticks(w, 1);
+    assert(!redstone::get_prop_bool(world::get_block(w, 1, 4, 35), "lit"));
+    assert(world::get_block(w, 2, 4, 35) == blocks::REDSTONE_LAMP);
+
+    // Flip lever OFF -> torch turns back ON after 2 ticks
+    assert(redstone::interact_block(w, 0, 5, 35));
+    advance_ticks(w, 1);
+    assert(!redstone::get_prop_bool(world::get_block(w, 1, 4, 35), "lit"));
+    advance_ticks(w, 1);
+    assert(redstone::get_prop_bool(world::get_block(w, 1, 4, 35), "lit"));
+    assert(world::get_block(w, 2, 4, 35) == blocks::REDSTONE_LAMP_LIT);
+
+    // 2b. Burnout protection: 8 toggles within 60 ticks burns out the torch
+    for _ in 7 {
+        assert(redstone::interact_block(w, 0, 5, 35)); // ON -> torch off in 2t
+        advance_ticks(w, 2);
+        assert(!redstone::get_prop_bool(world::get_block(w, 1, 4, 35), "lit"));
+        if redstone::is_torch_burned_out(w, 1, 4, 35) { break; }
+        assert(redstone::interact_block(w, 0, 5, 35)); // OFF -> torch on in 2t
+        advance_ticks(w, 2);
+    }
+    // 8th toggle triggers burnout
+    assert(redstone::is_torch_burned_out(w, 1, 4, 35));
+    // Unpowering attached block while burned out keeps torch OFF
+    assert(redstone::interact_block(w, 0, 5, 35));
+    advance_ticks(w, 4);
+    assert(!redstone::get_prop_bool(world::get_block(w, 1, 4, 35), "lit"));
+    // After 160-tick cooldown, torch recovers
+    advance_ticks(w, 160);
+    assert(!redstone::is_torch_burned_out(w, 1, 4, 35));
+    assert(redstone::get_prop_bool(world::get_block(w, 1, 4, 35), "lit"));
+}
+
+// 3. Repeaters: 2/4/6/8 tick delays, directional I/O, and repeater locking.
+fn test_repeater_delays_and_locking() {
+    var w = world::World {};
+    make_flat_world(w);
+
+    let lever_off = state_id("minecraft:lever[face=floor,facing=north,powered=false]");
+
+    // 3a. Test all 4 delay settings: delay=1..4 -> 2, 4, 6, 8 game ticks
+    for d in 1..5 {
+        let z: i32 = 40 + (d as i32) * 3;
+        var rep_str: u8[>..] = [];
+        format(rep_str, "minecraft:repeater[delay=", d, ",facing=west,locked=false,powered=false]");
+        let rep = state_id(rep_str);
+        world::set_block(w, 0, 5, z, lever_off);
+        world::set_block(w, 1, 5, z, rep);
+        world::set_block(w, 2, 5, z, blocks::REDSTONE_LAMP);
+
+        assert(redstone::interact_block(w, 0, 5, z));
+        let expected_ticks: i32 = (d as i32) * 2;
+        advance_ticks(w, expected_ticks - 1);
+        assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, z), "powered"));
+        assert(world::get_block(w, 2, 5, z) == blocks::REDSTONE_LAMP);
+        advance_ticks(w, 1);
+        assert(redstone::get_prop_bool(world::get_block(w, 1, 5, z), "powered"));
+        assert(world::get_block(w, 2, 5, z) == blocks::REDSTONE_LAMP_LIT);
+    }
+
+    // 3b. Repeater locking from side repeater
+    let rep_main = state_id("minecraft:repeater[delay=1,facing=west,locked=false,powered=false]");
+    let rep_side = state_id("minecraft:repeater[delay=1,facing=south,locked=false,powered=false]");
+    world::set_block(w, 0, 5, 60, lever_off); // back input
+    world::set_block(w, 1, 5, 60, rep_main);
+    world::set_block(w, 2, 5, 60, blocks::REDSTONE_LAMP);
+    world::set_block(w, 1, 5, 61, rep_side);  // south side repeater pointing north into main
+    world::set_block(w, 1, 5, 62, lever_off); // side lock lever
+
+    // Turn main repeater ON
+    assert(redstone::interact_block(w, 0, 5, 60));
+    advance_ticks(w, 2);
+    assert(redstone::get_prop_bool(world::get_block(w, 1, 5, 60), "powered"));
+    assert(world::get_block(w, 2, 5, 60) == blocks::REDSTONE_LAMP_LIT);
+
+    // Activate side repeater to lock main repeater
+    assert(redstone::interact_block(w, 1, 5, 62));
+    advance_ticks(w, 2);
+    assert(redstone::get_prop_bool(world::get_block(w, 1, 5, 61), "powered"));
+    assert(redstone::get_prop_bool(world::get_block(w, 1, 5, 60), "locked"));
+
+    // Turn back input OFF while locked -> main repeater MUST remain powered!
+    assert(redstone::interact_block(w, 0, 5, 60));
+    advance_ticks(w, 6);
+    assert(redstone::get_prop_bool(world::get_block(w, 1, 5, 60), "powered"));
+    assert(world::get_block(w, 2, 5, 60) == blocks::REDSTONE_LAMP_LIT);
+
+    // Unlock side repeater -> main repeater unlocks and turns OFF after 2 ticks
+    assert(redstone::interact_block(w, 1, 5, 62));
+    advance_ticks(w, 2);
+    assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, 60), "locked"));
+    advance_ticks(w, 2);
+    assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, 60), "powered"));
+    assert(world::get_block(w, 2, 5, 60) == blocks::REDSTONE_LAMP);
+}
+
+// 4. Comparators: compare mode, subtract mode, and container fullness reading (0..15).
+fn test_comparator_compare_subtract_and_containers() {
+    var w = world::World {};
+    make_flat_world(w);
+
+    let comp_cmp = state_id("minecraft:comparator[facing=west,mode=compare,powered=false]");
+    let comp_sub = state_id("minecraft:comparator[facing=west,mode=subtract,powered=false]");
+
+    // Rear input A = 12 (from real redstone_block at x=-4 -> wires at -3..0 giving 15,14,13,12)
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    world::set_block(w, -4, 5, 70, rb);
+    world::set_block(w, -3, 5, 70, blocks::REDSTONE_WIRE);
+    world::set_block(w, -2, 5, 70, blocks::REDSTONE_WIRE);
+    world::set_block(w, -1, 5, 70, blocks::REDSTONE_WIRE);
+    world::set_block(w, 0, 5, 70, blocks::REDSTONE_WIRE);
+    let _ = redstone::propagate_from(w, -4, 5, 70);
+    assert(redstone::wire_power_of(world::get_block(w, 0, 5, 70)) == 12);
+
+    let wire5 = state_id("minecraft:redstone_wire[east=none,north=side,power=5,south=side,west=none]");
+    let wire14 = state_id("minecraft:redstone_wire[east=none,north=side,power=14,south=side,west=none]");
+
+    world::set_block(w, 1, 5, 70, comp_cmp);
+    world::set_block(w, 1, 5, 71, wire5);
+    world::set_block(w, 2, 5, 70, blocks::REDSTONE_WIRE);
+
+    // Compare mode: A=12 >= B=5 -> output 12
+    assert(redstone::compute_comparator_output(w, 1, 5, 70, comp_cmp, -1) == 12);
+    redstone::schedule_comparator_check(w, 1, 5, 70);
+    advance_ticks(w, 2);
+    assert(redstone::get_comparator_output(world::DIM_OVERWORLD, 1, 5, 70) == 12);
+    assert(redstone::wire_power_of(world::get_block(w, 2, 5, 70)) == 12);
+
+    // Compare mode: A=12 < B=14 -> output 0
+    world::set_block(w, 1, 5, 71, wire14);
+    assert(redstone::compute_comparator_output(w, 1, 5, 70, comp_cmp, -1) == 0);
+
+    // Subtract mode: A=12, B=5 -> 12 - 5 = 7
+    world::set_block(w, 1, 5, 70, comp_sub);
+    world::set_block(w, 1, 5, 71, wire5);
+    assert(redstone::compute_comparator_output(w, 1, 5, 70, comp_sub, -1) == 7);
+    redstone::schedule_comparator_check(w, 1, 5, 70);
+    advance_ticks(w, 2);
+    assert(redstone::get_comparator_output(world::DIM_OVERWORLD, 1, 5, 70) == 7);
+    assert(redstone::wire_power_of(world::get_block(w, 2, 5, 70)) == 7);
+
+    // Subtract mode clamp at 0: A=12, B=14 -> 0
+    world::set_block(w, 1, 5, 71, wire14);
+    assert(redstone::compute_comparator_output(w, 1, 5, 70, comp_sub, -1) == 0);
+
+    // Container fullness reading (0..15) via container::Store
+    var cstore = container::Store {};
+    world::set_block(w, 10, 5, 70, blocks::CHEST);
+    world::set_block(w, 11, 5, 70, comp_cmp);
+    world::set_block(w, 12, 5, 70, blocks::REDSTONE_WIRE);
+    let cid = container::ensure_chest(cstore, 10, 5, 70);
+
+    // Empty chest -> 0
+    assert(redstone::update_comparator_with_containers(w, cstore, 11, 5, 70) == 0);
+    assert(redstone::wire_power_of(world::get_block(w, 12, 5, 70)) == 0);
+
+    // 1 item in chest -> 1
+    let _ = container::chest_insert_stack(cstore, cid, item::ItemStack { item_id: item::ITEM_STONE, count: 1 });
+    assert(redstone::update_comparator_with_containers(w, cstore, 11, 5, 70) == 1);
+    assert(redstone::wire_power_of(world::get_block(w, 12, 5, 70)) == 1);
+
+    // Fill all 27 slots with 64 stone -> 15
+    for s in 27 {
+        cstore.chests[cid].slots[s] = item::ItemStack { item_id: item::ITEM_STONE, count: 64 };
+    }
+    assert(redstone::update_comparator_with_containers(w, cstore, 11, 5, 70) == 15);
+    assert(redstone::wire_power_of(world::get_block(w, 12, 5, 70)) == 15);
+
+    // Reading container through 1 opaque stone block
+    world::set_block(w, 10, 5, 75, blocks::CHEST);
+    world::set_block(w, 11, 5, 75, blocks::STONE);
+    world::set_block(w, 12, 5, 75, comp_cmp);
+    let cid2 = container::ensure_chest(cstore, 10, 5, 75);
+    for s in 27 {
+        cstore.chests[cid2].slots[s] = item::ItemStack { item_id: item::ITEM_STONE, count: 64 };
+    }
+    assert(redstone::update_comparator_with_containers(w, cstore, 12, 5, 75) == 15);
+
+    // Blockstate container: composter level=5 -> 5
+    let composter5 = state_id("minecraft:composter[level=5]");
+    world::set_block(w, 20, 5, 70, composter5);
+    world::set_block(w, 21, 5, 70, comp_cmp);
+    assert(redstone::compute_comparator_output(w, 21, 5, 70, comp_cmp, -1) == 5);
+}
+
+// 5. Observers: 2-tick 15-power pulse on facing block state change.
+fn test_observer_two_tick_pulse() {
+    var w = world::World {};
+    make_flat_world(w);
+
+    // Observer at (5,5,80) facing west (watches (4,5,80)), outputs east to (6,5,80)
+    let obs = state_id("minecraft:observer[facing=west,powered=false]");
+    world::set_block(w, 5, 5, 80, obs);
+    world::set_block(w, 6, 5, 80, blocks::REDSTONE_WIRE);
+    world::set_block(w, 7, 5, 80, blocks::REDSTONE_LAMP);
+
+    // Change block on non-facing side (5,5,81) -> observer must NOT trigger
+    world::set_block(w, 5, 5, 81, blocks::STONE);
+    assert(redstone::on_block_changed(w, 5, 5, 81) == 0);
+    advance_ticks(w, 4);
+    assert(!redstone::get_prop_bool(world::get_block(w, 5, 5, 80), "powered"));
+
+    // Change watched block at (4,5,80) -> observer pulses ON at tick +2 for 2 ticks, OFF at tick +4
+    world::set_block(w, 4, 5, 80, blocks::STONE);
+    assert(redstone::on_block_changed(w, 4, 5, 80) == 1);
+    advance_ticks(w, 1);
+    assert(!redstone::get_prop_bool(world::get_block(w, 5, 5, 80), "powered"));
+    advance_ticks(w, 1); // tick +2: pulse starts (power 15)
+    assert(redstone::get_prop_bool(world::get_block(w, 5, 5, 80), "powered"));
+    assert(redstone::wire_power_of(world::get_block(w, 6, 5, 80)) == 15);
+    assert(world::get_block(w, 7, 5, 80) == blocks::REDSTONE_LAMP_LIT);
+    advance_ticks(w, 1); // tick +3: still ON
+    assert(redstone::get_prop_bool(world::get_block(w, 5, 5, 80), "powered"));
+    advance_ticks(w, 1); // tick +4: pulse ends
+    assert(!redstone::get_prop_bool(world::get_block(w, 5, 5, 80), "powered"));
+    assert(redstone::wire_power_of(world::get_block(w, 6, 5, 80)) == 0);
+    assert(world::get_block(w, 7, 5, 80) == blocks::REDSTONE_LAMP);
+}
+
+// 6. Pistons & sticky pistons: 12-block push limit, immovable blocks, sticky retraction.
+fn test_pistons_push_limit_immovable_and_sticky() {
+    var w = world::World {};
+    make_flat_world(w);
+
+    let piston_e = state_id("minecraft:piston[extended=false,facing=east]");
+    let sticky_e = state_id("minecraft:sticky_piston[extended=false,facing=east]");
+    let lever_off = state_id("minecraft:lever[face=floor,facing=north,powered=false]");
+
+    // 6a. Exact 12-block push succeeds
+    world::set_block(w, 0, 5, 90, lever_off);
+    world::set_block(w, 1, 5, 90, piston_e);
+    for i in 2..14 {
+        world::set_block(w, i as i32, 5, 90, blocks::STONE);
+    }
+    assert(redstone::interact_block(w, 0, 5, 90));
+    assert(redstone::get_prop_bool(world::get_block(w, 1, 5, 90), "extended"));
+    assert(redstone::is_piston_head(world::get_block(w, 2, 5, 90)));
+    assert(world::get_block(w, 14, 5, 90) == blocks::STONE);
+
+    // Normal piston retraction leaves pushed block behind
+    assert(redstone::interact_block(w, 0, 5, 90));
+    assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, 90), "extended"));
+    assert(world::get_block(w, 2, 5, 90) == blocks::AIR);
+    assert(world::get_block(w, 3, 5, 90) == blocks::STONE);
+
+    // 6b. 13-block push fails (exceeds 12-block limit)
+    world::set_block(w, 0, 5, 94, lever_off);
+    world::set_block(w, 1, 5, 94, piston_e);
+    for i in 2..15 {
+        world::set_block(w, i as i32, 5, 94, blocks::STONE);
+    }
+    assert(redstone::interact_block(w, 0, 5, 94));
+    assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, 94), "extended"));
+    assert(world::get_block(w, 15, 5, 94) == blocks::AIR);
+
+    // 6c. Immovable blocks: bedrock, obsidian, crying_obsidian, extended piston
+    let crying_obs = blocks::id_by_name("minecraft:crying_obsidian");
+    let ext_piston = state_id("minecraft:piston[extended=true,facing=north]");
+    let immovables: u16[4] = [blocks::BEDROCK, blocks::OBSIDIAN, crying_obs, ext_piston];
+    for idx in 4 {
+        let z: i32 = 98 + (idx as i32) * 2;
+        world::set_block(w, 0, 5, z, lever_off);
+        world::set_block(w, 1, 5, z, piston_e);
+        world::set_block(w, 2, 5, z, immovables[idx]);
+        assert(redstone::interact_block(w, 0, 5, z));
+        assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, z), "extended"));
+        assert(world::get_block(w, 2, 5, z) == immovables[idx]);
+    }
+
+    // 6d. Sticky piston extends and pulls 1 movable block back on retraction
+    world::set_block(w, 0, 5, 110, lever_off);
+    world::set_block(w, 1, 5, 110, sticky_e);
+    world::set_block(w, 2, 5, 110, blocks::OAK_PLANKS);
+    assert(redstone::interact_block(w, 0, 5, 110));
+    assert(redstone::get_prop_bool(world::get_block(w, 1, 5, 110), "extended"));
+    assert(world::get_block(w, 3, 5, 110) == blocks::OAK_PLANKS);
+
+    assert(redstone::interact_block(w, 0, 5, 110));
+    assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, 110), "extended"));
+    assert(world::get_block(w, 2, 5, 110) == blocks::OAK_PLANKS);
+    assert(world::get_block(w, 3, 5, 110) == blocks::AIR);
+}
+
+// 7. Buttons (wood 30t, stone 20t), levers, pressure plates, doors/trapdoors/gates, lamps, TNT.
+fn test_buttons_plates_doors_lamps_and_tnt() {
+    var w = world::World {};
+    make_flat_world(w);
+
+    // 7a. Wood button = 30 ticks, Stone button = 20 ticks
+    let wood_btn = state_id("minecraft:oak_button[face=wall,facing=north,powered=false]");
+    let stone_btn = state_id("minecraft:stone_button[face=wall,facing=north,powered=false]");
+    world::set_block(w, 0, 5, 120, wood_btn);
+    world::set_block(w, 1, 5, 120, blocks::REDSTONE_LAMP);
+    world::set_block(w, 5, 5, 120, stone_btn);
+    world::set_block(w, 6, 5, 120, blocks::REDSTONE_LAMP);
+
+    assert(redstone::interact_block(w, 0, 5, 120));
+    assert(redstone::interact_block(w, 5, 5, 120));
+    assert(world::get_block(w, 1, 5, 120) == blocks::REDSTONE_LAMP_LIT);
+    assert(world::get_block(w, 6, 5, 120) == blocks::REDSTONE_LAMP_LIT);
+
+    advance_ticks(w, 20);
+    // Stone button released at tick 20, wood button still active until tick 30
+    assert(!redstone::get_prop_bool(world::get_block(w, 5, 5, 120), "powered"));
+    assert(world::get_block(w, 6, 5, 120) == blocks::REDSTONE_LAMP);
+    assert(redstone::get_prop_bool(world::get_block(w, 0, 5, 120), "powered"));
+    assert(world::get_block(w, 1, 5, 120) == blocks::REDSTONE_LAMP_LIT);
+
+    advance_ticks(w, 9);
+    assert(redstone::get_prop_bool(world::get_block(w, 0, 5, 120), "powered"));
+    advance_ticks(w, 1); // tick 30
+    assert(!redstone::get_prop_bool(world::get_block(w, 0, 5, 120), "powered"));
+    assert(world::get_block(w, 1, 5, 120) == blocks::REDSTONE_LAMP);
+
+    // 7b. Pressure plates: stone (mob/player only), wood (any entity), gold (light), iron (heavy)
+    let stone_plate = state_id("minecraft:stone_pressure_plate[powered=false]");
+    let oak_plate = state_id("minecraft:oak_pressure_plate[powered=false]");
+    let gold_plate = state_id("minecraft:light_weighted_pressure_plate[power=0]");
+    let iron_plate = state_id("minecraft:heavy_weighted_pressure_plate[power=0]");
+
+    world::set_block(w, 0, 5, 126, stone_plate);
+    world::set_block(w, 1, 5, 126, oak_plate);
+    world::set_block(w, 2, 5, 126, gold_plate);
+    world::set_block(w, 3, 5, 126, iron_plate);
+
+    // Dropped item (is_mob_or_player=false) does NOT trigger stone plate, DOES trigger oak plate
+    assert(!redstone::step_pressure_plate(w, 0, 5, 126, 1, false));
+    assert(!redstone::get_prop_bool(world::get_block(w, 0, 5, 126), "powered"));
+    assert(redstone::step_pressure_plate(w, 0, 5, 126, 1, true));
+    assert(redstone::get_prop_bool(world::get_block(w, 0, 5, 126), "powered"));
+    assert(redstone::step_pressure_plate(w, 1, 5, 126, 1, false));
+    assert(redstone::get_prop_bool(world::get_block(w, 1, 5, 126), "powered"));
+
+    // Gold plate: 5 entities -> power 5; Iron plate: 25 entities -> ceil(25/10) = 3
+    assert(redstone::step_pressure_plate(w, 2, 5, 126, 5, false));
+    assert(redstone::get_prop_int(world::get_block(w, 2, 5, 126), "power", 0) == 5);
+    assert(redstone::step_pressure_plate(w, 3, 5, 126, 25, false));
+    assert(redstone::get_prop_int(world::get_block(w, 3, 5, 126), "power", 0) == 3);
+
+    // 7c. Iron door (both halves sync via redstone, hand click rejected), iron trapdoor, fence gate, TNT
+    let lever_off = state_id("minecraft:lever[face=floor,facing=north,powered=false]");
+    let iron_door_lo = state_id("minecraft:iron_door[facing=north,half=lower,hinge=left,open=false,powered=false]");
+    let iron_door_hi = state_id("minecraft:iron_door[facing=north,half=upper,hinge=left,open=false,powered=false]");
+    let iron_td = state_id("minecraft:iron_trapdoor[facing=north,half=bottom,open=false,powered=false,waterlogged=false]");
+    let gate = state_id("minecraft:oak_fence_gate[facing=north,in_wall=false,open=false,powered=false]");
+
+    world::set_block(w, 10, 5, 126, lever_off);
+    world::set_block(w, 11, 5, 126, iron_door_lo);
+    world::set_block(w, 11, 6, 126, iron_door_hi);
+    world::set_block(w, 10, 5, 127, iron_td);
+    world::set_block(w, 9, 5, 126, gate);
+
+    // Hand-clicking iron door or iron trapdoor fails
+    assert(!redstone::interact_block(w, 11, 5, 126));
+    assert(!redstone::interact_block(w, 10, 5, 127));
+
+    // Flipping lever opens both halves of iron door, iron trapdoor, and fence gate
+    assert(redstone::interact_block(w, 10, 5, 126));
+    assert(redstone::get_prop_bool(world::get_block(w, 11, 5, 126), "open"));
+    assert(redstone::get_prop_bool(world::get_block(w, 11, 6, 126), "open"));
+    assert(redstone::get_prop_bool(world::get_block(w, 10, 5, 127), "open"));
+    assert(redstone::get_prop_bool(world::get_block(w, 9, 5, 126), "open"));
+
+    // TNT ignition signal via propagate_collect
+    world::set_block(w, 20, 5, 126, blocks::REDSTONE_TORCH);
+    world::set_block(w, 21, 5, 126, blocks::TNT);
+    var chg: redstone::ChangedBlock[>..] = [];
+    var tnt: redstone::ChangedBlock[>..] = [];
+    let _ = redstone::propagate_collect(w, 20, 5, 126, chg, tnt);
+    assert(tnt.len == 1 && tnt[0].x == 21 && tnt[0].y == 5 && tnt[0].z == 126);
+}
+
+fn main() {
+    print("=== Area 05 Redstone & Pistons Tests ===");
+    test_wire_power_connections_strong_weak_and_redirection();
+    test_torch_inversion_and_burnout();
+    test_repeater_delays_and_locking();
+    test_comparator_compare_subtract_and_containers();
+    test_observer_two_tick_pulse();
+    test_pistons_push_limit_immovable_and_sticky();
+    test_buttons_plates_doors_lamps_and_tnt();
+    print("=== AREA 05 TESTS PASSED ===");
+}
