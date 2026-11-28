@@ -5,6 +5,7 @@ namespace loot;
 import std;
 import gameplay.blocks;
 import gameplay.item;
+import gameplay.enchant;
 
 struct LootDrop {
     stack: item::ItemStack,
@@ -80,10 +81,7 @@ fn eval_block_loot_with_tool(
         }
         if cluster1 { qty = 1; }
         if fortune_ok && qty > 0 {
-            let froll = r.rand_int(clamped_fortune + 2) as i32 - 1;
-            if froll > 0 {
-                qty *= (froll + 1);
-            }
+            qty *= enchant::fortune_ore_multiplier(clamped_fortune, r);
         }
         if qty > 64 { qty = 64; }
         if qty > 0 {
@@ -108,7 +106,13 @@ fn eval_block_loot(block_id: u16, silk_touch: bool, fortune_level: i32, r: rng&)
     return LootDrop { stack: item::empty_stack(), xp: xp };
 }
 
-fn eval_mob_loot_all(kind_id: u8, r: rng&, out_drops: item::ItemStack[>..]&) -> i32 {
+fn eval_mob_loot_all_with_looting(
+    kind_id:       u8,
+    looting_level: i32,
+    r:             rng&,
+    out_drops:     item::ItemStack[>..]&,
+) -> i32 {
+    let clamped_looting = if looting_level > 255 { 255 } else if looting_level < 0 { 0 } else { looting_level };
     let cnt = c_mob_entry_count(kind_id);
     for i in cnt {
         let packed = c_mob_entry_packed(kind_id, i);
@@ -117,14 +121,24 @@ fn eval_mob_loot_all(kind_id: u8, r: rng&, out_drops: item::ItemStack[>..]&) -> 
         let max_c = ((packed >> 24) & 0xFF) as i32;
         let chance_bps = ((packed >> 32) & 0xFFFF) as i32;
         if item_id == item::ITEM_AIR { continue; }
-        if chance_bps < 10000 {
+        let eff_chance = if chance_bps < 10000 {
+            enchant::looting_rare_chance_bps(chance_bps, clamped_looting)
+        } else {
+            chance_bps
+        };
+        if eff_chance < 10000 {
             let roll = r.rand_int(10000) as i32;
-            if roll >= chance_bps { continue; }
+            if roll >= eff_chance { continue; }
         }
         var qty = min_c;
         if max_c > min_c {
             qty += r.rand_int(max_c - min_c + 1) as i32;
         }
+        if clamped_looting > 0 && chance_bps >= 10000 {
+            qty += enchant::looting_bonus_count(clamped_looting, r);
+        }
+        let max_st = item::max_stack(item_id) as i32;
+        if max_st > 0 && qty > max_st { qty = max_st; }
         if qty > 0 {
             out_drops.push(item::ItemStack { item_id: item_id, count: qty as u8 });
         }
@@ -132,18 +146,35 @@ fn eval_mob_loot_all(kind_id: u8, r: rng&, out_drops: item::ItemStack[>..]&) -> 
     return c_mob_xp(kind_id);
 }
 
-fn eval_mob_loot_by_name(mob_name: const u8[:], r: rng&, out_drops: item::ItemStack[>..]&) -> i32 {
-    let kid = c_mob_kind_from_name(mob_name);
-    if kid < 0 { return 0; }
-    return eval_mob_loot_all(kid as u8, r, out_drops);
+fn eval_mob_loot_all(kind_id: u8, r: rng&, out_drops: item::ItemStack[>..]&) -> i32 {
+    return eval_mob_loot_all_with_looting(kind_id, 0, r, out_drops);
 }
 
-// Mob death loot table indexed by mob::kind_to_id (0=Cow..17=Piglin, 18=Husk..27=Witch).
-fn eval_mob_loot(kind_id: u8, r: rng&) -> LootDrop {
+fn eval_mob_loot_by_name_with_looting(
+    mob_name:      const u8[:],
+    looting_level: i32,
+    r:             rng&,
+    out_drops:     item::ItemStack[>..]&,
+) -> i32 {
+    let kid = c_mob_kind_from_name(mob_name);
+    if kid < 0 { return 0; }
+    return eval_mob_loot_all_with_looting(kid as u8, looting_level, r, out_drops);
+}
+
+fn eval_mob_loot_by_name(mob_name: const u8[:], r: rng&, out_drops: item::ItemStack[>..]&) -> i32 {
+    return eval_mob_loot_by_name_with_looting(mob_name, 0, r, out_drops);
+}
+
+fn eval_mob_loot_with_looting(kind_id: u8, looting_level: i32, r: rng&) -> LootDrop {
     var drops: item::ItemStack[>..] = [];
-    let xp = eval_mob_loot_all(kind_id, r, drops);
+    let xp = eval_mob_loot_all_with_looting(kind_id, looting_level, r, drops);
     if drops.len > 0 {
         return LootDrop { stack: drops[0], xp: xp };
     }
     return LootDrop { stack: item::empty_stack(), xp: xp };
+}
+
+// Mob death loot table indexed by mob::kind_to_id (0=Cow..17=Piglin, 18=Husk..27=Witch).
+fn eval_mob_loot(kind_id: u8, r: rng&) -> LootDrop {
+    return eval_mob_loot_with_looting(kind_id, 0, r);
 }

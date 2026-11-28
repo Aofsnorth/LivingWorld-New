@@ -32,8 +32,31 @@ const ENCH_PUNCH:                 u8 = 22;
 const ENCH_FLAME:                 u8 = 23;
 const ENCH_INFINITY:              u8 = 24;
 const ENCH_MENDING:               u8 = 25;
+const ENCH_FROST_WALKER:          u8 = 26;
+const ENCH_SOUL_SPEED:            u8 = 27;
+const ENCH_SWIFT_SNEAK:           u8 = 28;
+const ENCH_BINDING_CURSE:         u8 = 29;
+const ENCH_VANISHING_CURSE:       u8 = 30;
+const ENCH_LOYALTY:               u8 = 31;
+const ENCH_IMPALING:              u8 = 32;
+const ENCH_RIPTIDE:               u8 = 33;
+const ENCH_CHANNELING:            u8 = 34;
+const ENCH_MULTISHOT:             u8 = 35;
+const ENCH_PIERCING:              u8 = 36;
+const ENCH_QUICK_CHARGE:          u8 = 37;
+const ENCH_LUCK_OF_THE_SEA:       u8 = 38;
+const ENCH_LURE:                  u8 = 39;
+const ENCH_DENSITY:               u8 = 40;
+const ENCH_BREACH:                u8 = 41;
+const ENCH_WIND_BURST:            u8 = 42;
+const ENCH_LUNGE:                 u8 = 43;
 
+const ENCH_COUNT:        i32 = 43;
 const MAX_ITEM_ENCHANTS: i64 = 8;
+
+fn count() -> i32 {
+    return ENCH_COUNT;
+}
 
 struct EnchantEntry {
     id:    u8 = 0,
@@ -52,11 +75,15 @@ fn max_level(ench_id: u8) -> u8 {
         ENCH_BANE_OF_ARTHROPODS => 5,
         ENCH_EFFICIENCY => 5,
         ENCH_POWER => 5,
+        ENCH_IMPALING => 5,
+        ENCH_DENSITY => 5,
         ENCH_PROTECTION => 4,
         ENCH_FIRE_PROTECTION => 4,
         ENCH_BLAST_PROTECTION => 4,
         ENCH_PROJECTILE_PROTECTION => 4,
         ENCH_FEATHER_FALLING => 4,
+        ENCH_PIERCING => 4,
+        ENCH_BREACH => 4,
         ENCH_FORTUNE => 3,
         ENCH_UNBREAKING => 3,
         ENCH_LOOTING => 3,
@@ -64,14 +91,28 @@ fn max_level(ench_id: u8) -> u8 {
         ENCH_THORNS => 3,
         ENCH_RESPIRATION => 3,
         ENCH_DEPTH_STRIDER => 3,
+        ENCH_SOUL_SPEED => 3,
+        ENCH_SWIFT_SNEAK => 3,
+        ENCH_LOYALTY => 3,
+        ENCH_RIPTIDE => 3,
+        ENCH_QUICK_CHARGE => 3,
+        ENCH_LUCK_OF_THE_SEA => 3,
+        ENCH_LURE => 3,
+        ENCH_WIND_BURST => 3,
+        ENCH_LUNGE => 3,
         ENCH_KNOCKBACK => 2,
         ENCH_FIRE_ASPECT => 2,
         ENCH_PUNCH => 2,
+        ENCH_FROST_WALKER => 2,
         ENCH_SILK_TOUCH => 1,
         ENCH_AQUA_AFFINITY => 1,
         ENCH_FLAME => 1,
         ENCH_INFINITY => 1,
         ENCH_MENDING => 1,
+        ENCH_BINDING_CURSE => 1,
+        ENCH_VANISHING_CURSE => 1,
+        ENCH_CHANNELING => 1,
+        ENCH_MULTISHOT => 1,
         _ => 0,
     };
 }
@@ -102,6 +143,24 @@ fn id_by_name(name: const u8[:]) -> u8 {
     if name == "flame" || name == "minecraft:flame" { return ENCH_FLAME; }
     if name == "infinity" || name == "minecraft:infinity" { return ENCH_INFINITY; }
     if name == "mending" || name == "minecraft:mending" { return ENCH_MENDING; }
+    if name == "frost_walker" || name == "minecraft:frost_walker" { return ENCH_FROST_WALKER; }
+    if name == "soul_speed" || name == "minecraft:soul_speed" { return ENCH_SOUL_SPEED; }
+    if name == "swift_sneak" || name == "minecraft:swift_sneak" { return ENCH_SWIFT_SNEAK; }
+    if name == "binding_curse" || name == "minecraft:binding_curse" { return ENCH_BINDING_CURSE; }
+    if name == "vanishing_curse" || name == "minecraft:vanishing_curse" { return ENCH_VANISHING_CURSE; }
+    if name == "loyalty" || name == "minecraft:loyalty" { return ENCH_LOYALTY; }
+    if name == "impaling" || name == "minecraft:impaling" { return ENCH_IMPALING; }
+    if name == "riptide" || name == "minecraft:riptide" { return ENCH_RIPTIDE; }
+    if name == "channeling" || name == "minecraft:channeling" { return ENCH_CHANNELING; }
+    if name == "multishot" || name == "minecraft:multishot" { return ENCH_MULTISHOT; }
+    if name == "piercing" || name == "minecraft:piercing" { return ENCH_PIERCING; }
+    if name == "quick_charge" || name == "minecraft:quick_charge" { return ENCH_QUICK_CHARGE; }
+    if name == "luck_of_the_sea" || name == "minecraft:luck_of_the_sea" { return ENCH_LUCK_OF_THE_SEA; }
+    if name == "lure" || name == "minecraft:lure" { return ENCH_LURE; }
+    if name == "density" || name == "minecraft:density" { return ENCH_DENSITY; }
+    if name == "breach" || name == "minecraft:breach" { return ENCH_BREACH; }
+    if name == "wind_burst" || name == "minecraft:wind_burst" { return ENCH_WIND_BURST; }
+    if name == "lunge" || name == "minecraft:lunge" { return ENCH_LUNGE; }
     return ENCH_NONE;
 }
 
@@ -132,12 +191,35 @@ fn name_by_id(ench_id: u8) -> const u8[:] {
         ENCH_FLAME => "minecraft:flame",
         ENCH_INFINITY => "minecraft:infinity",
         ENCH_MENDING => "minecraft:mending",
+        ENCH_FROST_WALKER => "minecraft:frost_walker",
+        ENCH_SOUL_SPEED => "minecraft:soul_speed",
+        ENCH_SWIFT_SNEAK => "minecraft:swift_sneak",
+        ENCH_BINDING_CURSE => "minecraft:binding_curse",
+        ENCH_VANISHING_CURSE => "minecraft:vanishing_curse",
+        ENCH_LOYALTY => "minecraft:loyalty",
+        ENCH_IMPALING => "minecraft:impaling",
+        ENCH_RIPTIDE => "minecraft:riptide",
+        ENCH_CHANNELING => "minecraft:channeling",
+        ENCH_MULTISHOT => "minecraft:multishot",
+        ENCH_PIERCING => "minecraft:piercing",
+        ENCH_QUICK_CHARGE => "minecraft:quick_charge",
+        ENCH_LUCK_OF_THE_SEA => "minecraft:luck_of_the_sea",
+        ENCH_LURE => "minecraft:lure",
+        ENCH_DENSITY => "minecraft:density",
+        ENCH_BREACH => "minecraft:breach",
+        ENCH_WIND_BURST => "minecraft:wind_burst",
+        ENCH_LUNGE => "minecraft:lunge",
         _ => "",
     };
 }
 
 fn is_damage_ench(id: u8) -> bool {
-    return id == ENCH_SHARPNESS || id == ENCH_SMITE || id == ENCH_BANE_OF_ARTHROPODS;
+    return id == ENCH_SHARPNESS
+        || id == ENCH_SMITE
+        || id == ENCH_BANE_OF_ARTHROPODS
+        || id == ENCH_IMPALING
+        || id == ENCH_DENSITY
+        || id == ENCH_BREACH;
 }
 
 fn is_protection_ench(id: u8) -> bool {
@@ -147,16 +229,33 @@ fn is_protection_ench(id: u8) -> bool {
         || id == ENCH_PROJECTILE_PROTECTION;
 }
 
-// Vanilla enchantment mutual-exclusion rules.
+// Vanilla Java 26.3 enchantment mutual-exclusion rules.
 fn are_compatible(a: u8, b: u8) -> bool {
     if a == ENCH_NONE || b == ENCH_NONE { return false; }
     if a == b { return true; }
+    // #minecraft:exclusive_set/mining
     if (a == ENCH_SILK_TOUCH && b == ENCH_FORTUNE) || (a == ENCH_FORTUNE && b == ENCH_SILK_TOUCH) {
         return false;
     }
+    // #minecraft:exclusive_set/damage
     if is_damage_ench(a) && is_damage_ench(b) { return false; }
+    // #minecraft:exclusive_set/armor
     if is_protection_ench(a) && is_protection_ench(b) { return false; }
+    // #minecraft:exclusive_set/bow
     if (a == ENCH_INFINITY && b == ENCH_MENDING) || (a == ENCH_MENDING && b == ENCH_INFINITY) {
+        return false;
+    }
+    // #minecraft:exclusive_set/boots
+    if (a == ENCH_DEPTH_STRIDER && b == ENCH_FROST_WALKER) || (a == ENCH_FROST_WALKER && b == ENCH_DEPTH_STRIDER) {
+        return false;
+    }
+    // #minecraft:exclusive_set/crossbow
+    if (a == ENCH_MULTISHOT && b == ENCH_PIERCING) || (a == ENCH_PIERCING && b == ENCH_MULTISHOT) {
+        return false;
+    }
+    // #minecraft:exclusive_set/riptide (riptide conflicts with loyalty & channeling; loyalty + channeling are compatible)
+    if (a == ENCH_RIPTIDE && (b == ENCH_LOYALTY || b == ENCH_CHANNELING))
+        || (b == ENCH_RIPTIDE && (a == ENCH_LOYALTY || a == ENCH_CHANNELING)) {
         return false;
     }
     return true;
@@ -216,40 +315,94 @@ fn remove_enchant(es: EnchantSet&, ench_id: u8) -> bool {
     return false;
 }
 
-// Reports whether an enchantment can legitimately apply to item_id.
+// Reports whether an enchantment can legitimately apply to item_id (Java 26.3 tags).
 fn is_applicable_to_item(ench_id: u8, item_id: u16) -> bool {
     if max_level(ench_id) == 0 || item_id == item::ITEM_AIR { return false; }
     let pr = item::props(item_id);
+    var name: u8[>..] = [];
+    item::append_name(item_id, name);
+
     let is_sword = match pr.tool_kind { Sword => true, _ => false };
+    let is_axe = match pr.tool_kind { Axe => true, _ => false };
+    let is_hoe = item::is_hoe(item_id);
     let is_tool = match pr.tool_kind {
         Pickaxe => true,
         Axe => true,
         Shovel => true,
-        _ => false,
+        _ => is_hoe,
     };
-    let is_armor = pr.armor_points > 0.0;
-    let bow_id = item::id_by_name("minecraft:bow");
-    let is_bow = bow_id != item::ITEM_AIR && item_id == bow_id;
+    let is_armor = pr.armor_points > 0.0 || name == "minecraft:turtle_helmet";
+    let is_head = item::has_suffix(name, "_helmet") || name == "minecraft:turtle_helmet";
+    let is_legs = item::has_suffix(name, "_leggings");
+    let is_boots = item::has_suffix(name, "_boots");
+    let is_bow = name == "minecraft:bow";
+    let is_crossbow = name == "minecraft:crossbow";
+    let is_trident = name == "minecraft:trident";
+    let is_mace = name == "minecraft:mace";
+    let is_fishing_rod = name == "minecraft:fishing_rod";
+    let is_spear = item::has_suffix(name, "_spear");
+    let is_damageable = item::is_damageable(item_id);
 
     if ench_id == ENCH_UNBREAKING || ench_id == ENCH_MENDING {
-        return is_sword || is_tool || is_armor || is_bow;
+        return is_damageable || is_sword || is_tool || is_armor || is_bow;
     }
-    if ench_id == ENCH_SHARPNESS || ench_id == ENCH_SMITE || ench_id == ENCH_BANE_OF_ARTHROPODS {
-        let is_axe = match pr.tool_kind { Axe => true, _ => false };
+    if ench_id == ENCH_VANISHING_CURSE {
+        return is_damageable || is_armor || name == "minecraft:compass" || name == "minecraft:carved_pumpkin";
+    }
+    if ench_id == ENCH_BINDING_CURSE {
+        return is_armor || name == "minecraft:elytra" || name == "minecraft:carved_pumpkin";
+    }
+    if ench_id == ENCH_SHARPNESS {
         return is_sword || is_axe;
     }
-    if ench_id == ENCH_KNOCKBACK || ench_id == ENCH_FIRE_ASPECT || ench_id == ENCH_LOOTING || ench_id == ENCH_SWEEPING_EDGE {
+    if ench_id == ENCH_SMITE || ench_id == ENCH_BANE_OF_ARTHROPODS {
+        return is_sword || is_axe || is_mace;
+    }
+    if ench_id == ENCH_KNOCKBACK || ench_id == ENCH_LOOTING {
+        return is_sword || is_spear;
+    }
+    if ench_id == ENCH_FIRE_ASPECT {
+        return is_sword || is_mace || is_spear;
+    }
+    if ench_id == ENCH_SWEEPING_EDGE {
         return is_sword;
     }
-    if ench_id == ENCH_EFFICIENCY || ench_id == ENCH_FORTUNE || ench_id == ENCH_SILK_TOUCH {
+    if ench_id == ENCH_EFFICIENCY {
+        return is_tool || name == "minecraft:shears";
+    }
+    if ench_id == ENCH_FORTUNE || ench_id == ENCH_SILK_TOUCH {
         return is_tool;
     }
-    if is_protection_ench(ench_id) || ench_id == ENCH_THORNS || ench_id == ENCH_FEATHER_FALLING
-        || ench_id == ENCH_RESPIRATION || ench_id == ENCH_AQUA_AFFINITY || ench_id == ENCH_DEPTH_STRIDER {
+    if is_protection_ench(ench_id) || ench_id == ENCH_THORNS {
         return is_armor;
+    }
+    if ench_id == ENCH_RESPIRATION || ench_id == ENCH_AQUA_AFFINITY {
+        return is_head;
+    }
+    if ench_id == ENCH_SWIFT_SNEAK {
+        return is_legs;
+    }
+    if ench_id == ENCH_FEATHER_FALLING || ench_id == ENCH_DEPTH_STRIDER
+        || ench_id == ENCH_FROST_WALKER || ench_id == ENCH_SOUL_SPEED {
+        return is_boots;
     }
     if ench_id == ENCH_POWER || ench_id == ENCH_PUNCH || ench_id == ENCH_FLAME || ench_id == ENCH_INFINITY {
         return is_bow;
+    }
+    if ench_id == ENCH_MULTISHOT || ench_id == ENCH_PIERCING || ench_id == ENCH_QUICK_CHARGE {
+        return is_crossbow;
+    }
+    if ench_id == ENCH_LOYALTY || ench_id == ENCH_IMPALING || ench_id == ENCH_RIPTIDE || ench_id == ENCH_CHANNELING {
+        return is_trident;
+    }
+    if ench_id == ENCH_LUCK_OF_THE_SEA || ench_id == ENCH_LURE {
+        return is_fishing_rod;
+    }
+    if ench_id == ENCH_DENSITY || ench_id == ENCH_BREACH || ench_id == ENCH_WIND_BURST {
+        return is_mace;
+    }
+    if ench_id == ENCH_LUNGE {
+        return is_spear;
     }
     return false;
 }
@@ -297,6 +450,38 @@ fn smite_bonus(lvl: i32) -> f64 {
 fn efficiency_bonus(lvl: i32) -> f32 {
     if lvl <= 0 { return 0.0; }
     return (lvl * lvl) + 1;
+}
+
+// Vanilla Fortune ore_drops multiplier:
+// Level L gives uniform roll in [-1, L]; negative maps to 0; multiplier = roll + 1 (in [1, L+1]).
+fn fortune_ore_multiplier(lvl: i32, r: rng&) -> i32 {
+    if lvl <= 0 { return 1; }
+    let clamped = if lvl > 255 { 255 } else { lvl };
+    let roll = (r.rand_int(clamped + 2) as i32) - 1;
+    if roll <= 0 { return 1; }
+    return roll + 1;
+}
+
+// Vanilla Fortune uniform bonus count (redstone, glowstone, crops): uniform [0, level].
+fn fortune_uniform_bonus(lvl: i32, r: rng&) -> i32 {
+    if lvl <= 0 { return 0; }
+    let clamped = if lvl > 255 { 255 } else { lvl };
+    return r.rand_int(clamped + 1) as i32;
+}
+
+// Vanilla Looting common-drop quantity bonus: uniform [0, level].
+fn looting_bonus_count(lvl: i32, r: rng&) -> i32 {
+    if lvl <= 0 { return 0; }
+    let clamped = if lvl > 255 { 255 } else { lvl };
+    return r.rand_int(clamped + 1) as i32;
+}
+
+// Vanilla Looting rare-drop chance bonus: +1% (+100 bps) per level, capped at 10000 bps (100%).
+fn looting_rare_chance_bps(base_bps: i32, lvl: i32) -> i32 {
+    if lvl <= 0 { return base_bps; }
+    let clamped = if lvl > 255 { 255 } else { lvl };
+    let boosted = base_bps + clamped * 100;
+    return if boosted > 10000 { 10000 } else { boosted };
 }
 
 // Vanilla Protection EPF contribution per armor piece (capped at 4).
