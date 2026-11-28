@@ -1,5 +1,6 @@
-// Edition-agnostic Minecraft Crafting Engine Facade.
+// Edition-agnostic Minecraft Crafting & Crafter Engine Facade.
 namespace crafting;
 
 import gameplay.crafting.helpers;
 import gameplay.crafting.matcher;
+import gameplay.crafting.crafter;

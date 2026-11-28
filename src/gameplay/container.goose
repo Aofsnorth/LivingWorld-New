@@ -1,6 +1,8 @@
-// Edition-agnostic Chest & Furnace Container Store Facade.
+// Edition-agnostic Chest, Furnace, Workstation & Hopper Container Store Facade.
 namespace container;
 
 import gameplay.container.types;
 import gameplay.container.furnace;
 import gameplay.container.codec;
+import gameplay.container.workstations;
+import gameplay.container.hopper;
