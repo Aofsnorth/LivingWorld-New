@@ -672,7 +672,7 @@ fn handle_player_auth_input(
             break_block_bedrock(s, pidx, ai.item_bx, ai.item_by, ai.item_bz, w, pmgr, drop_store, containers);
         } else if ai.item_action_type == 0 {
             // UseItemActionClickBlock -> redstone interact / bucket / double-slab / block placement / food fallback
-            handle_bedrock_click_block(s, peer_idx, pidx, ai.item_bx, ai.item_by, ai.item_bz, ai.item_face, ai.item_hotbar_slot, w, pmgr, drop_store);
+            handle_bedrock_click_block(s, peer_idx, pidx, ai.item_bx, ai.item_by, ai.item_bz, ai.item_face, ai.item_hotbar_slot, w, pmgr, drop_store, containers);
         } else if ai.item_action_type == 1 {
             // UseItemActionClickAir -> bucket fluid scoop or eating food
             let hslot: i64 = if ai.item_hotbar_slot >= 0 && ai.item_hotbar_slot < 9 { ai.item_hotbar_slot } else { pmgr.players[pidx].selected_slot };
@@ -1212,9 +1212,27 @@ fn handle_bedrock_click_block(
     w:           world::World&,
     pmgr:        player::Manager&,
     drop_store:  drops::Store&,
+    containers:  container::Store&,
 ) {
-    // Interact with redstone/doors/levers when not sneaking (matches Java play_world.goose & Go handler_packets.go)
+    // Open containers (chest / furnace) when not sneaking
     let target_blk = world::get_block(w, bx, by, bz);
+    if !pmgr.players[pidx].sneaking {
+        if target_blk == blocks::CHEST {
+            let _ = container::ensure_chest(containers, bx, by, bz);
+            var cop: u8[>..] = [];
+            bedrock_packets::encode_container_open(cop, 1, 0, bx, by, bz, -1);
+            send_reliable(s, peer_idx, cop);
+            return;
+        }
+        if target_blk == blocks::FURNACE || target_blk == blocks::FURNACE_LIT {
+            let _ = container::ensure_furnace(containers, bx, by, bz);
+            var cop: u8[>..] = [];
+            bedrock_packets::encode_container_open(cop, 2, 2, bx, by, bz, -1);
+            send_reliable(s, peer_idx, cop);
+            return;
+        }
+    }
+    // Interact with redstone/doors/levers when not sneaking (matches Java play_world.goose & Go handler_packets.go)
     if !pmgr.players[pidx].sneaking && redstone::interact_block(w, bx, by, bz) {
         let new_st = world::get_block(w, bx, by, bz);
         emit_block_change(s, bx, by, bz, new_st);
@@ -1362,7 +1380,7 @@ fn handle_inventory_transaction(
             // Break block (legacy InventoryTransaction path)
             break_block_bedrock(s, pidx, tx.bx, tx.by, tx.bz, w, pmgr, drop_store, containers);
         } else if tx.action_type == 0 {
-            handle_bedrock_click_block(s, peer_idx, pidx, tx.bx, tx.by, tx.bz, tx.face, tx.hotbar_slot, w, pmgr, drop_store);
+            handle_bedrock_click_block(s, peer_idx, pidx, tx.bx, tx.by, tx.bz, tx.face, tx.hotbar_slot, w, pmgr, drop_store, containers);
         } else if tx.action_type == 1 {
             // UseItemActionClickAir: bucket scoop or consume held food item
             let hslot: i64 = if tx.hotbar_slot >= 0 && tx.hotbar_slot < 9 { tx.hotbar_slot } else { pmgr.players[pidx].selected_slot };

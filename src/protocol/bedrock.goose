@@ -1,4 +1,4 @@
-// Native Minecraft: Bedrock Edition UDP/RakNet v11 Server (Bedrock 26.52 / Protocol 2193) Facade.
+// Native Minecraft: Bedrock Edition UDP/RakNet v11 Server (Bedrock 26.66 / Protocol 2225) Facade.
 namespace bedrock_proto;
 
 import protocol.bedrock.types;

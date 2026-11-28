@@ -13,3 +13,15 @@
 ### 3. Pre-Existing Local Working Tree Changes
 - **Decision**: Commit the clean, pre-existing local gameplay/physics feature changes (`src/entity/falling.goose`, `src/world/fluid.goose`, bucket handling, placement collision guard, dt-scaled anticheat, smooth Bedrock entity interpolation, Windows 1ms tick timer, and 682 lines of passing tests) as a baseline commit before branching Phase 1 worktrees, while leaving `config/config.yml` unstaged per `AGENTS.md` §5.
 - **Rationale**: All 7 test suites pass with these changes, and git worktrees branch from `HEAD`; committing them prevents losing or conflicting with existing work.
+
+### 4. Bedrock 2225 Reverse LUT Default-State Preference & Waterlogged/Light Bitsets
+- **Decision**: When generating `k_br2225_rid_to_java` in `tools/gen_registries.py`, populate canonical Java `26.3` `"default": true` block states first before filling remaining states; mark intrinsically submerged blocks (`seagrass`, `tall_seagrass`, `kelp`, `kelp_plant`, `bubble_column`) in `k_br2225_java_waterlogged`; treat `*_leaves` as skylight-attenuating in `k_br2225_rid_blocks_light`.
+- **Rationale**: Ensures every default Java block (such as `grass_block[snowy=false]` state `9` rather than `snowy=true` state `8`) round-trips cleanly `Java -> Bedrock 2225 -> Java` and matches vanilla heightmap/waterlogging semantics.
+
+### 5. Java 26.3 `STOP_DESTROY` Ordinal (`3`) & Bedrock `ClickBlock` Container Opening
+- **Decision**: Align all Java `26.3` `PlayerAction` tests to use ordinal `3` (`STOP_DESTROY_BLOCK`, as `1` is `CHANGE_DESTROY_DIR` and `2` is `ABORT_DESTROY_BLOCK` in `26.3`), and pass `container::Store&` into `bedrock_proto::handle_bedrock_click_block` so non-sneaking Bedrock `UseItem/ClickBlock` on `CHEST` or `FURNACE`/`FURNACE_LIT` opens the container and sends `ContainerOpen`.
+- **Rationale**: Fixes real cross-edition container interaction parity and matches exact Java `26.3` wire ordinals.
+
+### 6. Accepted Worldgen Delta (`steel_bridge.dll`)
+- **Decision**: Accept the `0.2771%` block-state delta (`99.7229%` agreement across `49,152,000` blocks in `500` chunks) from prebuilt `steel_bridge.dll` (`SteelMC 0.16.0+mc26.3`) and deterministic pure-Goose Nether/End generators, logged transparently in `docs/BLOCKERS.md`.
+- **Rationale**: Prebuilt native Rust bridge cannot be altered in this repository; terrain heightmaps, biomes (including `dappled_forest`), caves, and core structures match vanilla `26.3` to `99.7229%`.

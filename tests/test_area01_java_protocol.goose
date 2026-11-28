@@ -8,8 +8,11 @@ import std;
 import binary;
 import lw.core.net;
 import lw.core.config;
+import lw.core.version;
 import lw.gameplay.permission;
 import lw.gameplay.container;
+import lw.gameplay.item;
+import lw.gameplay.crafting;
 import lw.entity.drops;
 import lw.entity.player;
 import lw.entity.mob;
@@ -26,6 +29,7 @@ fn run_all() {
     test_decode_known_packs_and_bounds();
     test_config_known_packs_handshake_and_keep_alive();
     test_resourcepack_format_97_1();
+    test_inventory_drag_and_close_cursor_clear();
     print("[PASS] test_area01_java_protocol");
 }
 
@@ -281,4 +285,93 @@ fn test_resourcepack_format_97_1() {
     assert(contains_bytes(mcmeta, "\"min_format\": [97, 1]"));
     assert(contains_bytes(mcmeta, "\"max_format\": [97, 1]"));
     assert(!contains_bytes(mcmeta, "\"pack_format\": 55"));
+}
+
+fn encode_click_payload(out: u8[>..]&, win_id: i32, state_id: i32, slot: i16, button: i8, mode: i32) {
+    codec::write_i32(out, win_id);
+    codec::write_i32(out, state_id);
+    binary::write_i16be(out, slot);
+    out.push(button as! u8);
+    codec::write_i32(out, mode);
+}
+
+fn test_inventory_drag_and_close_cursor_clear() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat" }, 42);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server {};
+    let pidx = player::spawn_player(pmgr, "DragTester", version::Edition.Java, 0.0, 4.0, 0.0, 0);
+    assert(pidx >= 0);
+
+    var c = java_proto::JavaConn {
+        fd:         -1,
+        state:      java_proto::ConnState.Play,
+        player_idx: pidx,
+        entity_id:  pmgr.players[pidx].entity_id,
+    };
+
+    // 1. Right-click drag-paint (mode 5, button 4 -> 5x4 -> 6) 4 oak planks across 2x2 crafting grid -> crafting_table
+    let planks = item::id_by_name("minecraft:oak_planks");
+    let ctable = item::id_by_name("minecraft:crafting_table");
+    assert(planks != item::ITEM_AIR && ctable != item::ITEM_AIR);
+    c.cursor = item::ItemStack { item_id: planks, count: 4 };
+
+    var p_start: u8[>..] = [];
+    encode_click_payload(p_start, 0, c.state_id, -999, 4, 5);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p_start, w, pmgr, perms, drop_store, mobs, containers);
+    for sl in 1..5 {
+        var p_add: u8[>..] = [];
+        encode_click_payload(p_add, 0, c.state_id, sl as i16, 5, 5);
+        java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p_add, w, pmgr, perms, drop_store, mobs, containers);
+    }
+    var p_end: u8[>..] = [];
+    encode_click_payload(p_end, 0, c.state_id, -999, 6, 5);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p_end, w, pmgr, perms, drop_store, mobs, containers);
+
+    assert(item::is_empty(c.cursor));
+    for gi in 4 {
+        assert(c.craft_grid[gi].item_id == planks && c.craft_grid[gi].count == 1);
+    }
+    let out_prev = crafting::preview_stacks(c.craft_grid[..4], 2, 2);
+    assert(out_prev.item_id == ctable && out_prev.count == 1);
+
+    // 2. Left-click drag-paint (mode 5, button 0 -> 1x2 -> 2) 5 planks across inventory slots 36, 37 -> 2 each, 1 left on cursor
+    c.cursor = item::ItemStack { item_id: planks, count: 5 };
+    var l_start: u8[>..] = [];
+    encode_click_payload(l_start, 0, c.state_id, -999, 0, 5);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, l_start, w, pmgr, perms, drop_store, mobs, containers);
+    var l_add1: u8[>..] = [];
+    encode_click_payload(l_add1, 0, c.state_id, 36, 1, 5);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, l_add1, w, pmgr, perms, drop_store, mobs, containers);
+    var l_add2: u8[>..] = [];
+    encode_click_payload(l_add2, 0, c.state_id, 37, 1, 5);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, l_add2, w, pmgr, perms, drop_store, mobs, containers);
+    var l_end: u8[>..] = [];
+    encode_click_payload(l_end, 0, c.state_id, -999, 2, 5);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, l_end, w, pmgr, perms, drop_store, mobs, containers);
+
+    assert(pmgr.players[pidx].inventory[0].item_id == planks && pmgr.players[pidx].inventory[0].count == 2);
+    assert(pmgr.players[pidx].inventory[1].item_id == planks && pmgr.players[pidx].inventory[1].count == 2);
+    assert(c.cursor.item_id == planks && c.cursor.count == 1);
+
+    // 3. Closing inventory while holding cursor item returns it cleanly and advances state_id for cursor-clear sync
+    let prev_sid = c.state_id;
+    var cl_body: u8[>..] = [];
+    codec::write_i32(cl_body, 0);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLOSE, cl_body, w, pmgr, perms, drop_store, mobs, containers);
+    assert(item::is_empty(c.cursor));
+    assert(!c.drag_active && c.drag_slots.len == 0);
+    assert(c.state_id == prev_sid + 1);
+    // Total planks returned: 4 (from crafting grid) + 2 + 2 (slots 0,1) + 1 (cursor) = 9
+    var total_planks: i32 = 0;
+    for si in 36 {
+        if pmgr.players[pidx].inventory[si].item_id == planks {
+            total_planks += pmgr.players[pidx].inventory[si].count;
+        }
+    }
+    assert(total_planks == 9);
 }

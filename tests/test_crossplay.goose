@@ -325,7 +325,7 @@ fn test_java_tcp_slp_and_login() {
     var dig_fin: u8[>..] = [];
     codec::write_i32(dig_fin, 0);
     codec::write_i32(dig_fin, java_packets::SB_PLAY_PLAYER_ACTION); // SB PlayerAction
-    codec::write_i32(dig_fin, 2);    // Finish digging
+    codec::write_i32(dig_fin, 3);    // Stop/finish digging (26.3 ordinal 3 = STOP_DESTROY)
     binary::write_u64be(dig_fin, codec::pack_pos(15, 4, -7));
     dig_fin.push(1);
     codec::write_i32(dig_fin, 2);
@@ -784,7 +784,7 @@ fn test_bedrock_udp_raknet_ping() {
     jsrv.pending_chats.push(java_proto::JavaChatRelay { text: "<Steve> hello bedrock" });
     bsrv.pending_chats.push(bedrock_proto::BedrockChatRelay { text: "<AlexBedrock> hello java" });
     let relayed = crossplay::flush_cross_edition_events(jsrv, bsrv);
-    assert(relayed == 4 && jsrv.pending_blocks.len == 0 && bsrv.pending_blocks.len == 0 && jsrv.pending_chats.len == 0 && bsrv.pending_chats.len == 0);
+    assert(relayed == 5 && jsrv.pending_blocks.len == 0 && bsrv.pending_blocks.len == 0 && jsrv.pending_chats.len == 0 && bsrv.pending_chats.len == 0);
 
     // Furnace visual lit/unlit sync across editions
     var cstore = container::Store {};
@@ -1343,7 +1343,8 @@ fn test_bedrock_sprint_jump_and_buckets() {
     let eb_id = item::id_by_name("minecraft:bucket");
     assert(wb_id != item::ITEM_AIR && eb_id != item::ITEM_AIR);
     pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: wb_id, count: 1 };
-    bedrock_proto::handle_bedrock_click_block(bsrv, 0, pidx, 8, 3, 8, 1, 0, w, pmgr, drop_store);
+    var containers_b = container::Store {};
+    bedrock_proto::handle_bedrock_click_block(bsrv, 0, pidx, 8, 3, 8, 1, 0, w, pmgr, drop_store, containers_b);
     assert(world::get_block(w, 8, 4, 8) == blocks::WATER);
     assert(pmgr.players[pidx].inventory[0].item_id == eb_id);
 
@@ -1354,7 +1355,7 @@ fn test_bedrock_sprint_jump_and_buckets() {
     assert(world::get_block(w, 9, 4, 8) == blocks::WATER + 1);
 
     // Scoop water source back into empty bucket
-    bedrock_proto::handle_bedrock_click_block(bsrv, 0, pidx, 8, 4, 8, 1, 0, w, pmgr, drop_store);
+    bedrock_proto::handle_bedrock_click_block(bsrv, 0, pidx, 8, 4, 8, 1, 0, w, pmgr, drop_store, containers_b);
     assert(world::get_block(w, 8, 4, 8) == blocks::AIR);
     assert(pmgr.players[pidx].inventory[0].item_id == wb_id);
     anticheat::forget(anticheat::g_engine, "BedrockRunner");
@@ -1560,8 +1561,9 @@ fn test_block_placement_hitbox_and_falling_blocks() {
     bsrv.peers[peer_idx].entity_id = pmgr.players[pidx].entity_id;
 
     var drop_store = drops::Store {};
+    var containers = container::Store {};
     // Click top face of (8, 3, 8) -> target (8, 4, 8) overlaps standing player legs [4.0, 5.8]
-    bedrock_proto::handle_bedrock_click_block(bsrv, peer_idx, pidx, 8, 3, 8, 1, 0, w, pmgr, drop_store);
+    bedrock_proto::handle_bedrock_click_block(bsrv, peer_idx, pidx, 8, 3, 8, 1, 0, w, pmgr, drop_store, containers);
     assert(world::get_block(w, 8, 4, 8) == blocks::AIR);
     assert(pmgr.players[pidx].inventory[0].count == 64);
 
@@ -1570,7 +1572,7 @@ fn test_block_placement_hitbox_and_falling_blocks() {
 
     // Jumping above (8, 4, 8) clears the AABB so pillar placement succeeds
     pmgr.players[pidx].y = 5.05;
-    bedrock_proto::handle_bedrock_click_block(bsrv, peer_idx, pidx, 8, 3, 8, 1, 0, w, pmgr, drop_store);
+    bedrock_proto::handle_bedrock_click_block(bsrv, peer_idx, pidx, 8, 3, 8, 1, 0, w, pmgr, drop_store, containers);
     assert(world::get_block(w, 8, 4, 8) == blocks::COBBLESTONE);
     assert(pmgr.players[pidx].inventory[0].count == 63);
 

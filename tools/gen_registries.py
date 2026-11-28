@@ -256,7 +256,7 @@ def patch_java_block_table(reports_dir: str, block_table_path: str):
     else:
         print(f"[Java 26.3] k_bname_default_state already 100% matched (0 mismatches)")
 
-    return java_states, sorted_names, regs_json
+    return java_states, default_states, regs_json
 
 
 # ---------------------------------------------------------------------------
@@ -399,35 +399,20 @@ def score_state_match(jprops: dict, bstates: dict) -> int:
     return score
 
 
-def extract_or_load_assets(assets_json_path: str, old_bedrock_c_path: str):
-    if os.path.exists(assets_json_path):
-        return json.load(open(assets_json_path, "r", encoding="utf-8"))
-    assert os.path.exists(old_bedrock_c_path), f"Missing {assets_json_path} and {old_bedrock_c_path}"
-    txt = open(old_bedrock_c_path, "r", encoding="utf-8").read()
-    out = {}
-    for key, cname in [
-        ("skin_geometry", "k_br2193_skin_geometry"),
-        ("skin_resource_patch", "k_br2193_skin_resource_patch"),
-        ("biome_lut", "k_br2193_biome_lut"),
-    ]:
-        m = re.search(rf"{cname}\[\d+\] = \{{([^}}]+)\}}", txt, re.S)
-        assert m, f"Could not extract {cname}"
-        out[key] = [int(x) for x in re.findall(r"-?\d+", m.group(1))]
-    with open(assets_json_path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(out, f)
-    print(f"[Assets] Cached static Bedrock skin/biome assets to {assets_json_path}")
-    return out
+def load_assets(assets_json_path: str):
+    assert os.path.exists(assets_json_path), f"Missing {assets_json_path}"
+    return json.load(open(assets_json_path, "r", encoding="utf-8"))
 
 
 def generate_bedrock_2225(
     java_states: dict,
+    java_defaults: dict,
     regs_json: dict,
     bedrock_data_dir: str,
     assets_json_path: str,
-    old_bedrock_c_path: str,
     out_c_path: str,
 ):
-    assets = extract_or_load_assets(assets_json_path, old_bedrock_c_path)
+    assets = load_assets(assets_json_path)
 
     # 1. Parse block_states.nbt (Network-LE sequence of compounds = exact FNV-sorted Bedrock 2225 palette)
     bs_raw = open(os.path.join(bedrock_data_dir, "block_states.nbt"), "rb").read()
@@ -526,8 +511,13 @@ def generate_bedrock_2225(
 
     # 3. Reverse map Bedrock 2225 RID -> Java 26.3 state
     rid_to_java = [0] * rid_count
-    # First fill from direct inverse of java_to_rid (prefer lower/default Java states)
+    # First fill from canonical Java default states so every default block round-trips cleanly
     seen_rid = [False] * rid_count
+    for sid in sorted(java_defaults):
+        rid = java_to_rid[sid]
+        if not seen_rid[rid]:
+            rid_to_java[rid] = sid
+            seen_rid[rid] = True
     for sid in range(35723):
         rid = java_to_rid[sid]
         if not seen_rid[rid]:
@@ -844,15 +834,15 @@ def main():
     ap.add_argument("--bedrock-data", default=".cache/bedrock-2225-data")
     args = ap.parse_args()
 
-    java_states, _, regs_json = patch_java_block_table(
+    java_states, java_defaults, regs_json = patch_java_block_table(
         args.java_reports, "src/native/data/lw_block_table_26_3.c"
     )
     generate_bedrock_2225(
         java_states,
+        java_defaults,
         regs_json,
         args.bedrock_data,
         "tools/bedrock_skin_assets.json",
-        "",
         "src/native/data/lw_bedrock_26_66_data.c",
     )
 

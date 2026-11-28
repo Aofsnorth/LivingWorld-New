@@ -8,6 +8,7 @@ import test_world;
 import test_entity;
 import test_crossplay;
 import test_server;
+import test_area01_java_protocol;
 
 fn main() {
     print("=== LivingWorld (Goose) Test Suite ===");
@@ -18,5 +19,6 @@ fn main() {
     test_entity::run_all();
     test_crossplay::run_all();
     test_server::run_all();
+    test_area01_java_protocol::run_all();
     print("=== ALL TESTS PASSED ===");
 }

@@ -270,7 +270,7 @@ fn test_headless_cross_edition_smoke() {
     codec::write_i32(jdig0, 1);
     send_java_uncompressed_play(jcli, java_packets::SB_PLAY_PLAYER_ACTION, jdig0);
     var jdig2: u8[>..] = [];
-    codec::write_i32(jdig2, 2);
+    codec::write_i32(jdig2, 3); // 26.3 STOP_DESTROY ordinal = 3
     binary::write_u64be(jdig2, codec::pack_pos(7, 4, 6));
     jdig2.push(1);
     codec::write_i32(jdig2, 2);
