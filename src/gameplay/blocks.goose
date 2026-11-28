@@ -18,6 +18,7 @@ const BEDROCK:           u16 = 88;
 const WATER:             u16 = 89;    // level=0
 const LAVA:              u16 = 105;   // level=0
 const SAND:              u16 = 121;
+const RED_SAND:          u16 = 126;
 const GRAVEL:            u16 = 127;
 const GOLD_ORE:          u16 = 132;
 const IRON_ORE:          u16 = 134;
@@ -25,9 +26,12 @@ const COAL_ORE:          u16 = 136;
 const OAK_LOG:           u16 = 140;   // axis=y
 const OAK_LEAVES:        u16 = 294;   // distance=7, persistent=false, waterlogged=false
 const GLASS:             u16 = 661;
+const STRAW_BED:         u16 = 2289;  // facing=north, occupied=false, part=foot
 const SHORT_GRASS:       u16 = 2363;
+const RED_SHRUB:         u16 = 2367;
 const SEAGRASS:          u16 = 2370;
 const TNT:               u16 = 3834;  // unstable=false
+const POPLAR_SHELF:      u16 = 4741;
 const OBSIDIAN:          u16 = 4925;
 const TORCH:             u16 = 4926;
 const CHEST:             u16 = 5544;  // facing=north, type=single, waterlogged=false
@@ -35,7 +39,7 @@ const REDSTONE_WIRE:     u16 = 6727;  // east=none, north=none, power=0, south=n
 const DIAMOND_ORE:       u16 = 6863;
 const CRAFTING_TABLE:    u16 = 6866;
 const WHEAT:             u16 = 6867;
-const FARMLAND:          u16 = 6875;
+const FARMLAND:          u16 = 6875;  // moisture=0..7 (6875..6882)
 const FURNACE_LIT:       u16 = 6883;  // facing=north, lit=true
 const FURNACE:           u16 = 6884;  // facing=north, lit=false
 const REDSTONE_TORCH:    u16 = 8555;  // lit=true
@@ -47,12 +51,17 @@ const SUGAR_CANE:        u16 = 8617;
 const NETHERRACK:        u16 = 8667;
 const SOUL_SAND:         u16 = 8668;
 const GLOWSTONE:         u16 = 8686;
+const MYCELIUM:          u16 = 10653; // snowy=false
 const END_STONE:         u16 = 11211;
+const DRAGON_EGG:        u16 = 11212;
 const REDSTONE_LAMP_LIT: u16 = 11213; // lit=true
 const REDSTONE_LAMP:     u16 = 11214; // lit=false
+const SHELF_MUSHROOM:    u16 = 11227; // age=0..1, facing=north..east (11227..11234)
+const ANVIL:             u16 = 12962; // facing=north..east (12962..12965)
 const VOID_AIR:          u16 = 18649;
 const CAVE_AIR:          u16 = 18650;
 const DEEPSLATE:         u16 = 33774; // axis=y
+const DECORATED_POT:     u16 = 35452; // cracked=false, facing=north, waterlogged=false
 
 // Per-state bitmask flags returned by flags(id).
 const FLAG_SOLID:          u16 = 1 << 0;
@@ -144,13 +153,71 @@ fn tool_kind_from_u8(v: u8) -> ToolKind {
     };
 }
 
+fn str_ends_with(hay: const u8[:], suf: const u8[:]) -> bool {
+    if suf.len == 0 || hay.len < suf.len { return false; }
+    return hay[hay.len - suf.len..hay.len] == suf;
+}
+
+fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false; }
+    var i: i64 = 0;
+    while i + needle.len <= hay.len {
+        if hay[i..i + needle.len] == needle { return true; }
+        i++;
+    }
+    return false;
+}
+
+fn is_shelf_mushroom_state(id: u16) -> bool {
+    return id >= SHELF_MUSHROOM && id < SHELF_MUSHROOM + 8;
+}
+
+fn is_poplar_shelf_state(id: u16) -> bool {
+    return id >= 4732 && id <= 4795;
+}
+
+fn is_26_3_non_solid_plant(id: u16) -> bool {
+    return id == RED_SHRUB || is_shelf_mushroom_state(id);
+}
+
 fn state_count() -> i32 { return c_state_count(); }
 fn name_count() -> i32 { return c_name_count(); }
 fn cave_air_id() -> u16 { return c_cave_air_id(); }
 fn void_air_id() -> u16 { return c_void_air_id(); }
 
+fn preferred_tool(id: u16) -> ToolKind {
+    if is_26_3_non_solid_plant(id) { return ToolKind.None; }
+    if is_poplar_shelf_state(id) { return ToolKind.Axe; }
+    let raw = c_preferred_tool(id);
+    if raw != 0 { return tool_kind_from_u8(raw); }
+    var name: u8[>..] = [];
+    c_append_name(id, name);
+    if str_ends_with(name, "_concrete_stairs") || str_ends_with(name, "_concrete_slab") {
+        return ToolKind.Pickaxe;
+    }
+    if str_ends_with(name, "_wool_stairs") || str_ends_with(name, "_wool_slab") || str_ends_with(name, "_cushion") {
+        return ToolKind.Shears;
+    }
+    if name == "minecraft:poplar_stairs" || name == "minecraft:poplar_slab" {
+        return ToolKind.Axe;
+    }
+    return ToolKind.None;
+}
+
+fn min_tool_tier(id: u16) -> u8 {
+    if is_26_3_non_solid_plant(id) { return 0; }
+    let raw = c_min_tier(id);
+    if raw != 0 { return raw; }
+    var name: u8[>..] = [];
+    c_append_name(id, name);
+    if str_ends_with(name, "_concrete_stairs") || str_ends_with(name, "_concrete_slab") {
+        return 1; // Wooden pickaxe or better
+    }
+    return 0;
+}
+
 fn props(id: u16) -> BlockProps {
-    let fl = c_flags(id);
+    let fl = flags(id);
     var full_name: u8[>..] = [];
     c_append_name(id, full_name);
     var short_name: u8[..32] = [];
@@ -159,15 +226,15 @@ fn props(id: u16) -> BlockProps {
     return BlockProps {
         id:             id,
         name:           short_name,
-        hardness:       c_hardness(id),
+        hardness:       hardness(id),
         resistance:     c_resistance(id),
         light_emission: c_emission(id),
-        light_opacity:  c_opacity(id),
+        light_opacity:  light_opacity(id),
         solid:          (fl & FLAG_SOLID) != 0,
         liquid:         (fl & (FLAG_WATER | FLAG_LAVA)) != 0 && (fl & FLAG_WATERLOGGED) == 0,
         gravity:        (fl & FLAG_GRAVITY) != 0,
-        preferred_tool: tool_kind_from_u8(c_preferred_tool(id)),
-        min_tool_tier:  c_min_tier(id),
+        preferred_tool: preferred_tool(id),
+        min_tool_tier:  min_tool_tier(id),
     };
 }
 
@@ -177,8 +244,19 @@ fn append_name(id: u16, out: u8[>..]&) { c_append_name(id, out); }
 fn append_canonical_state(id: u16, out: u8[>..]&) { c_append_canonical_state(id, out); }
 fn default_state_id(id: u16) -> u16 { return c_default_state(id); }
 
-fn flags(id: u16) -> u16 { return c_flags(id); }
-fn is_solid(id: u16) -> bool { return (c_flags(id) & FLAG_SOLID) != 0; }
+fn flags(id: u16) -> u16 {
+    var fl = c_flags(id);
+    if id == RED_SHRUB {
+        fl = (fl & ~FLAG_SOLID & ~FLAG_REDSTONE_SOLID) | FLAG_REPLACEABLE;
+    } else if is_shelf_mushroom_state(id) {
+        fl = fl & ~FLAG_SOLID & ~FLAG_REDSTONE_SOLID;
+    }
+    return fl;
+}
+fn is_solid(id: u16) -> bool {
+    if is_26_3_non_solid_plant(id) { return false; }
+    return (c_flags(id) & FLAG_SOLID) != 0;
+}
 fn is_air(id: u16) -> bool { return (c_flags(id) & FLAG_AIR_LIKE) != 0; }
 fn is_air_like(id: u16) -> bool { return (c_flags(id) & FLAG_AIR_LIKE) != 0; }
 fn is_fluid(id: u16) -> bool { return (c_flags(id) & FLAG_FLUID) != 0; }
@@ -189,15 +267,53 @@ fn is_liquid(id: u16) -> bool {
     let fl = c_flags(id);
     return (fl & (FLAG_WATER | FLAG_LAVA)) != 0 && (fl & FLAG_WATERLOGGED) == 0;
 }
-fn is_replaceable(id: u16) -> bool { return (c_flags(id) & FLAG_REPLACEABLE) != 0; }
+fn is_replaceable(id: u16) -> bool {
+    if id == RED_SHRUB { return true; }
+    return (c_flags(id) & FLAG_REPLACEABLE) != 0;
+}
 fn is_leaves(id: u16) -> bool { return (c_flags(id) & FLAG_LEAVES) != 0; }
 fn is_climbable(id: u16) -> bool { return (c_flags(id) & FLAG_CLIMBABLE) != 0; }
 fn is_fall_reset(id: u16) -> bool { return (c_flags(id) & FLAG_FALL_RESET) != 0; }
 fn has_gravity(id: u16) -> bool { return (c_flags(id) & FLAG_GRAVITY) != 0; }
-fn is_redstone_solid(id: u16) -> bool { return (c_flags(id) & FLAG_REDSTONE_SOLID) != 0; }
+fn is_redstone_solid(id: u16) -> bool {
+    if is_26_3_non_solid_plant(id) { return false; }
+    return (c_flags(id) & FLAG_REDSTONE_SOLID) != 0;
+}
 fn light_emission(id: u16) -> u8 { return c_emission(id); }
-fn light_opacity(id: u16) -> u8 { return c_opacity(id); }
-fn hardness(id: u16) -> f32 { return c_hardness(id); }
+fn light_opacity(id: u16) -> u8 {
+    if is_26_3_non_solid_plant(id) { return 0; }
+    let op = c_opacity(id);
+    if op == 2 {
+        var name: u8[>..] = [];
+        c_append_name(id, name);
+        if str_ends_with(name, "_concrete_slab") || str_ends_with(name, "_wool_slab") || name == "minecraft:poplar_slab" {
+            var st: u8[>..] = [];
+            c_append_canonical_state(id, st);
+            return if str_has_sub(st, "type=double") { 15 } else { 0 };
+        }
+        if str_ends_with(name, "_concrete_stairs") || str_ends_with(name, "_wool_stairs") || name == "minecraft:poplar_stairs" {
+            return 0;
+        }
+    }
+    return op;
+}
+fn hardness(id: u16) -> f32 {
+    if is_26_3_non_solid_plant(id) { return 0.0; }
+    if id == DRAGON_EGG { return 3.0; }
+    if is_poplar_shelf_state(id) { return 2.0; }
+    let h = c_hardness(id);
+    if h == 2.0 {
+        var name: u8[>..] = [];
+        c_append_name(id, name);
+        if str_ends_with(name, "_concrete_stairs") || str_ends_with(name, "_concrete_slab") {
+            return 1.8;
+        }
+        if str_ends_with(name, "_wool_stairs") || str_ends_with(name, "_wool_slab") || str_ends_with(name, "_cushion") {
+            return 0.8;
+        }
+    }
+    return h;
+}
 fn resistance(id: u16) -> f32 { return c_resistance(id); }
 
 fn resolve_placement_state(
@@ -230,11 +346,11 @@ fn steel_generate_chunk(cx: i32, cz: i32, out_blocks: u16[:], out_biomes: u8[:])
 fn steel_shutdown() { c_steel_shutdown(); }
 
 fn can_harvest(id: u16, tool: ToolKind, tier: u8) -> bool {
-    let h = c_hardness(id);
+    let h = hardness(id);
     if h < 0.0 { return false; }
-    let min_t = c_min_tier(id);
+    let min_t = min_tool_tier(id);
     if min_t == 0 { return true; }
-    let pref = tool_kind_from_u8(c_preferred_tool(id));
+    let pref = preferred_tool(id);
     let kind_ok = match pref {
         None => true,
         Pickaxe => match tool { Pickaxe => true, _ => false },
@@ -248,7 +364,7 @@ fn can_harvest(id: u16, tool: ToolKind, tier: u8) -> bool {
 
 // Vanilla break time in ticks (20 ticks = 1 second). Returns -1 if unbreakable.
 fn break_ticks(id: u16, tool: ToolKind, tier: u8, speed_mult: f32) -> i32 {
-    let h = c_hardness(id);
+    let h = hardness(id);
     if h < 0.0 { return -1; }
     if h == 0.0 { return 1; }
     let harvestable = can_harvest(id, tool, tier);
