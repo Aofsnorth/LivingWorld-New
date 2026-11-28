@@ -8,8 +8,16 @@ import world.chunk;
 import world.terrain;
 import world.world;
 
-const BIOME_NETHER_WASTES: u8 = terrain::BIOME_NETHER_WASTES;
-const BIOME_THE_END:       u8 = terrain::BIOME_THE_END;
+const BIOME_BASALT_DELTAS:     u8 = terrain::BIOME_BASALT_DELTAS;
+const BIOME_CRIMSON_FOREST:    u8 = terrain::BIOME_CRIMSON_FOREST;
+const BIOME_NETHER_WASTES:     u8 = terrain::BIOME_NETHER_WASTES;
+const BIOME_SOUL_SAND_VALLEY:  u8 = terrain::BIOME_SOUL_SAND_VALLEY;
+const BIOME_WARPED_FOREST:     u8 = terrain::BIOME_WARPED_FOREST;
+const BIOME_END_BARRENS:       u8 = terrain::BIOME_END_BARRENS;
+const BIOME_END_HIGHLANDS:     u8 = terrain::BIOME_END_HIGHLANDS;
+const BIOME_END_MIDLANDS:      u8 = terrain::BIOME_END_MIDLANDS;
+const BIOME_SMALL_END_ISLANDS: u8 = terrain::BIOME_SMALL_END_ISLANDS;
+const BIOME_THE_END:           u8 = terrain::BIOME_THE_END;
 
 enum DimensionKind {
     Overworld,
