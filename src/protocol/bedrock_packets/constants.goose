@@ -78,6 +78,7 @@ const PK_COMMAND_REQUEST:            i32 = 0x4D;
 const PK_PLAY_SOUND:                 i32 = 0x56;
 const PK_PLAYER_SKIN:                i32 = 0x5D;
 const PK_SET_DEFAULT_GAME_TYPE:      i32 = 0x69;
+const PK_MOVE_ACTOR_DELTA:           i32 = 0x6F;
 const PK_SET_LOCAL_PLAYER_INIT:      i32 = 0x71;
 const PK_NET_CHUNK_PUBLISHER_UPDATE: i32 = 0x79;
 const PK_LEVEL_SOUND_EVENT:          i32 = 0x7B;
@@ -152,3 +153,15 @@ const STACK_ACT_SWAP:    u8 = 2;
 const STACK_ACT_DROP:    u8 = 3;
 const STACK_ACT_DESTROY: u8 = 4;
 const STACK_ACT_CONSUME: u8 = 5;
+
+// Protocol 2193 EntityMetadata flag bit indices (gophertunnel v1.62.0 entity_metadata.go)
+const ENTITY_FLAG_ON_FIRE:       i64 = 0;
+const ENTITY_FLAG_SNEAKING:      i64 = 1;
+const ENTITY_FLAG_SPRINTING:     i64 = 3;
+const ENTITY_FLAG_IGNITED:       i64 = 10;
+const ENTITY_FLAG_BABY:          i64 = 11;
+const ENTITY_FLAG_BREATHING:     i64 = 35;
+const ENTITY_FLAG_HAS_COLLISION: i64 = 48;
+const ENTITY_FLAG_HAS_GRAVITY:   i64 = 49;
+const ENTITY_FLAG_SPIN_ATTACK:   i64 = 56; // EntityDataFlagDamageNearbyMobs (Riptide spin)
+const ENTITY_FLAG_SWIMMING:      i64 = 57; // EntityDataFlagSwimming

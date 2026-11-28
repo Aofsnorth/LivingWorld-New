@@ -426,6 +426,49 @@ fn test_anticheat() {
         interval:   0.01,
     };
     assert(anticheat::handle_attack(eng, ctx, exempt_atk, outs) == 0 && !exempt_atk.cancelled);
+
+    // Sustained sprint-jumping over 120 ticks with periodic 2-tick UDP jitter must never setback
+    anticheat::init_engine(anticheat::g_engine, anticheat::default_config());
+    var sx: f64 = 0.0;
+    for t in 120 {
+        let jitter_2tick = (t % 17) == 0;
+        let dt = if jitter_2tick { 0.10 } else { 0.05 };
+        let phase = t % 10;
+        let step = if jitter_2tick { 0.88 } else if phase == 0 { 0.48 } else { 0.36 };
+        let dy = if phase == 0 { 0.42 } else { 0.0 };
+        let on_g = phase == 9;
+        let allowed = anticheat::check_player_move_dt(
+            "SprintJumper", sx, 64.0, 0.0, sx + step, 64.0 + dy, 0.0, 0.0, 0.0, true, on_g, false, dt, 1.0,
+        );
+        assert(allowed);
+        sx += step;
+        anticheat::decay_all(anticheat::g_engine);
+    }
+    assert(anticheat::profile_score(anticheat::g_engine, "SprintJumper", anticheat::CHECK_SPEED) == 0.0);
+
+    // Genuine speed/teleport hack triggers setback AND resets CHECK_SPEED score to prevent rollback spirals
+    anticheat::forget(anticheat::g_engine, "SpeedHacker");
+    let hack_ok = anticheat::check_player_move_dt(
+        "SpeedHacker", 0.0, 64.0, 0.0, 3.0, 64.0, 0.0, 0.0, 0.0, true, false, false, 0.05, 1.0,
+    );
+    assert(!hack_ok);
+    assert(anticheat::profile_score(anticheat::g_engine, "SpeedHacker", anticheat::CHECK_SPEED) == 0.0);
+    anticheat::forget(anticheat::g_engine, "SprintJumper");
+    anticheat::forget(anticheat::g_engine, "SpeedHacker");
+
+    // Player movement anticheat multiplier accounts for Speed effect, ice, and knockback invulnerability
+    var mw = world::World {};
+    mw.is_superflat = true;
+    world::set_block(mw, 0, 3, 0, blocks::GRASS_BLOCK);
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "Runner", version::Edition.Bedrock, 0.5, 4.0, 0.5, 0);
+    assert(abs(player::movement_anticheat_mult(pmgr.players[pidx], mw) - 1.0) < 0.001);
+    world::set_block(mw, 0, 3, 0, blocks::ICE);
+    assert(player::movement_anticheat_mult(pmgr.players[pidx], mw) > 1.7);
+    player::apply_effect(pmgr.players[pidx], player::EFFECT_SPEED, 1, 200);
+    assert(player::movement_anticheat_mult(pmgr.players[pidx], mw) > 2.4);
+    pmgr.players[pidx].invuln_ticks = 10;
+    assert(player::movement_anticheat_mult(pmgr.players[pidx], mw) >= 3.9);
 }
 
 fn test_commands() {

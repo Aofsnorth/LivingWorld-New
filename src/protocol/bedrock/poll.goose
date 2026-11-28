@@ -220,6 +220,8 @@ fn poll(
                 s.peers[pidx].chunk_q_cx.clear();
                 s.peers[pidx].chunk_q_cz.clear();
                 s.peers[pidx].chunk_q_head = 0;
+                s.peers[pidx].has_auth_tick = false;
+                s.peers[pidx].last_auth_tick = 0;
                 reset_peer_reasm(pidx);
                 reset_peer_retx(pidx);
             }
@@ -262,7 +264,7 @@ fn poll(
     tick_retx(s);
     for pi in s.peers.len {
         if s.peers[pi].active && s.peers[pi].spawned && s.peers[pi].chunk_q_head < s.peers[pi].chunk_q_cx.len {
-            pump_peer_chunks(s, pi, w, 8);
+            pump_peer_chunks(s, pi, w, 4);
         }
     }
 }

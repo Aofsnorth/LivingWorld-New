@@ -47,30 +47,33 @@ struct DirtyChunk {
 }
 
 root struct World {
-    seed:            i64                   = 0,
-    is_superflat:    bool                  = false,
-    age:             i64                   = 0,
-    daytime:         i64                   = 1000,
-    day_night_cycle: bool                  = true,
-    always_day:      bool                  = false,
-    difficulty:      i32                   = 2, // 0=peaceful, 1=easy, 2=normal, 3=hard
-    spawn_mode:      u8[..16]              = "java",
-    persistence_on:  bool                  = false,
-    save_dir:        u8[..64]              = "worlds",
-    weather_state:   weather::WeatherState = weather::WeatherState {},
-    weather_changed: bool                  = false,
-    rng_state:       rng                   = rng { 1337 },
-    chunks:          chunk::Chunk[>..]     = [],
-    chunk_index:     dictionary<i64, i64>  = dictionary<i64, i64> {},
-    scheduled:       ScheduledTick[>..<]   = [], // binary min-heap by due_tick
-    due_redstone:    ScheduledTick[>..<]   = [],
-    block_changes:   BlockChange[>..<]     = [],
-    dirty_light:     DirtyChunk[>..<]      = [],
-    relit_chunks:    DirtyChunk[>..<]      = [],
-    spawn_computed:  bool                  = false,
-    spawn_x:         i32                   = 0,
-    spawn_y:         f64                   = 64.0,
-    spawn_z:         i32                   = 0,
+    seed:                     i64                   = 0,
+    is_superflat:             bool                  = false,
+    age:                      i64                   = 0,
+    daytime:                  i64                   = 1000,
+    day_night_cycle:          bool                  = true,
+    always_day:               bool                  = false,
+    difficulty:               i32                   = 2, // 0=peaceful, 1=easy, 2=normal, 3=hard
+    spawn_mode:               u8[..16]              = "java",
+    persistence_on:           bool                  = false,
+    save_dir:                 u8[..64]              = "worlds",
+    weather_state:            weather::WeatherState = weather::WeatherState {},
+    weather_changed:          bool                  = false,
+    rng_state:                rng                   = rng { 1337 },
+    chunks:                   chunk::Chunk[>..]     = [],
+    chunk_index:              dictionary<i64, i64>  = dictionary<i64, i64> {},
+    scheduled:                ScheduledTick[>..<]   = [], // binary min-heap by due_tick
+    due_gravity:              ScheduledTick[>..<]   = [],
+    due_redstone:             ScheduledTick[>..<]   = [],
+    due_fluids:               ScheduledTick[>..<]   = [],
+    falling_entities_enabled: bool                  = false,
+    block_changes:            BlockChange[>..<]     = [],
+    dirty_light:              DirtyChunk[>..<]      = [],
+    relit_chunks:             DirtyChunk[>..<]      = [],
+    spawn_computed:           bool                  = false,
+    spawn_x:                  i32                   = 0,
+    spawn_y:                  f64                   = 64.0,
+    spawn_z:                  i32                   = 0,
 }
 
 fn pack_chunk_key(dim: i32, cx: i32, cz: i32) -> i64 {
@@ -179,9 +182,19 @@ fn drain_block_changes(w: World&, out: BlockChange[>..]&) {
     w.block_changes.clear();
 }
 
+fn drain_due_gravity(w: World&, out: ScheduledTick[>..]&) {
+    for st in w.due_gravity { out.push(st); }
+    w.due_gravity.clear();
+}
+
 fn drain_due_redstone(w: World&, out: ScheduledTick[>..]&) {
     for st in w.due_redstone { out.push(st); }
     w.due_redstone.clear();
+}
+
+fn drain_due_fluids(w: World&, out: ScheduledTick[>..]&) {
+    for st in w.due_fluids { out.push(st); }
+    w.due_fluids.clear();
 }
 
 // Resolves LivingWorld dimension storage directory:
@@ -226,7 +239,69 @@ fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
     }
     w.chunks[idx].dim = dim;
     let _ = relight_chunk_3x3(w, dim, cx, cz);
+    if !w.is_superflat && dim != DIM_END {
+        schedule_initial_chunk_springs(w, dim, idx, cx, cz);
+    }
     return idx;
+}
+
+// Non-loading multi-dimension block read: never triggers chunk generation.
+fn get_block_if_loaded_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) -> u16, bool {
+    if y < chunk::MIN_Y || y > chunk::MAX_Y { return blocks::AIR, false; }
+    let cx = floor_div16(x);
+    let cz = floor_div16(z);
+    let idx = find_chunk_dim(w, dim, cx, cz);
+    if idx < 0 { return blocks::AIR, false; }
+    return chunk::get_block(w.chunks[idx], x - cx * 16, y, z - cz * 16), true;
+}
+
+fn fluid_tick_delay(dim: i32, state: u16) -> i64 {
+    if (state >= blocks::WATER && state <= blocks::WATER + 15) || blocks::is_waterlogged(state) {
+        return 5;
+    }
+    if state >= blocks::LAVA && state <= blocks::LAVA + 15 {
+        return if dim == DIM_NETHER { 10 } else { 30 };
+    }
+    return 0;
+}
+
+// Schedule fluid ticks for exposed natural water/lava springs in freshly generated chunks.
+fn schedule_initial_chunk_springs(w: World&, dim: i32, idx: i64, cx: i32, cz: i32) {
+    var queued: i32 = 0;
+    for sec in chunk::SECTIONS {
+        if queued >= 64 { return; }
+        let is_uni, _ = chunk::is_section_uniform_block(w.chunks[idx], sec);
+        if is_uni { continue; }
+        let base_y = chunk::MIN_Y + sec * 16;
+        for dy in 16 {
+            let wy = base_y + (dy as i32);
+            for lz in 16 {
+                for lx in 16 {
+                    let b = chunk::get_block(w.chunks[idx], lx as i32, wy, lz as i32);
+                    let is_w = b == blocks::WATER;
+                    let is_l = b == blocks::LAVA;
+                    if !is_w && !is_l { continue; }
+                    var exposed = false;
+                    if wy > chunk::MIN_Y {
+                        let below = chunk::get_block(w.chunks[idx], lx as i32, wy - 1, lz as i32);
+                        if blocks::is_air_like(below) { exposed = true; }
+                    }
+                    if !exposed && (wy > terrain::SEA_LEVEL || is_l) {
+                        if lx > 0 && blocks::is_air_like(chunk::get_block(w.chunks[idx], (lx as i32) - 1, wy, lz as i32)) { exposed = true; }
+                        else if lx < 15 && blocks::is_air_like(chunk::get_block(w.chunks[idx], (lx as i32) + 1, wy, lz as i32)) { exposed = true; }
+                        else if lz > 0 && blocks::is_air_like(chunk::get_block(w.chunks[idx], lx as i32, wy, (lz as i32) - 1)) { exposed = true; }
+                        else if lz < 15 && blocks::is_air_like(chunk::get_block(w.chunks[idx], lx as i32, wy, (lz as i32) + 1)) { exposed = true; }
+                    }
+                    if exposed {
+                        let delay: i64 = if is_w { 5 } else if dim == DIM_NETHER { 10 } else { 30 };
+                        schedule_tick(w, dim, cx * 16 + (lx as i32), wy, cz * 16 + (lz as i32), delay, TICK_KIND_FLUID, 0);
+                        queued++;
+                        if queued >= 64 { return; }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn ensure_chunk(w: World&, cx: i32, cz: i32) -> i64 {
@@ -281,17 +356,8 @@ fn sched_less(a: ScheduledTick, b: ScheduledTick) -> bool {
     return a.priority < b.priority;
 }
 
-fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, kind: u8, priority: i8) {
-    let due = w.age + (if delay_ticks > 0 { delay_ticks } else { 1 });
-    // Deduplicate identical (dim, x, y, z, kind)
-    for &st in w.scheduled {
-        if st.dim == dim && st.x == x && st.y == y && st.z == z && st.kind == kind {
-            if due < st.due_tick { st.due_tick = due; }
-            return;
-        }
-    }
-    w.scheduled.push(ScheduledTick { dim: dim, x: x, y: y, z: z, due_tick: due, kind: kind, priority: priority });
-    var i = w.scheduled.len - 1;
+fn sched_sift_up(w: World&, start: i64) {
+    var i = start;
     while i > 0 {
         let p = (i - 1) / 2;
         if sched_less(w.scheduled[i], w.scheduled[p]) {
@@ -303,6 +369,27 @@ fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, 
             break;
         }
     }
+}
+
+fn schedule_tick(w: World&, dim: i32, x: i32, y: i32, z: i32, delay_ticks: i64, kind: u8, priority: i8) {
+    let due = w.age + (if delay_ticks > 0 { delay_ticks } else { 1 });
+    // Deduplicate identical (dim, x, y, z, kind)
+    for idx in w.scheduled.len {
+        if w.scheduled[idx].dim == dim
+            && w.scheduled[idx].x == x
+            && w.scheduled[idx].y == y
+            && w.scheduled[idx].z == z
+            && w.scheduled[idx].kind == kind {
+            if due < w.scheduled[idx].due_tick {
+                w.scheduled[idx].due_tick = due;
+                sched_sift_up(w, idx);
+            }
+            return;
+        }
+    }
+    if w.scheduled.len >= 4096 { return; }
+    w.scheduled.push(ScheduledTick { dim: dim, x: x, y: y, z: z, due_tick: due, kind: kind, priority: priority });
+    sched_sift_up(w, w.scheduled.len - 1);
 }
 
 fn pop_scheduled_tick(w: World&) -> ScheduledTick, bool {
@@ -350,10 +437,32 @@ fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
 
     if blocks::has_gravity(state) {
         schedule_tick(w, dim, x, y, z, 2, TICK_KIND_GRAVITY, 0);
-    } else if (blocks::is_air_like(state) || blocks::is_fluid(state)) && y + 1 <= chunk::MAX_Y {
+    } else if (blocks::is_air_like(state) || blocks::is_fluid(state) || blocks::is_replaceable(state) || !blocks::is_solid(state))
+        && y + 1 <= chunk::MAX_Y {
         let above = get_block_dim(w, dim, x, y + 1, z);
         if blocks::has_gravity(above) {
             schedule_tick(w, dim, x, y + 1, z, 2, TICK_KIND_GRAVITY, 0);
+        }
+    }
+
+    // Schedule fluid ticks for this cell and any loaded adjacent water/lava cells.
+    let self_fdelay = fluid_tick_delay(dim, state);
+    if self_fdelay > 0 {
+        schedule_tick(w, dim, x, y, z, self_fdelay, TICK_KIND_FLUID, 0);
+    }
+    let fdx: i32[6] = [1, -1, 0, 0, 0, 0];
+    let fdy: i32[6] = [0, 0, 1, -1, 0, 0];
+    let fdz: i32[6] = [0, 0, 0, 0, 1, -1];
+    for d in 6 {
+        let nx = x + fdx[d];
+        let ny = y + fdy[d];
+        let nz = z + fdz[d];
+        let nb, ok_nb = get_block_if_loaded_dim(w, dim, nx, ny, nz);
+        if ok_nb {
+            let ndelay = fluid_tick_delay(dim, nb);
+            if ndelay > 0 {
+                schedule_tick(w, dim, nx, ny, nz, ndelay, TICK_KIND_FLUID, 0);
+            }
         }
     }
 }
@@ -440,22 +549,28 @@ fn tick(w: World&) {
     w.weather_changed = weather::tick(w.weather_state, w.rng_state);
 
     // Process due scheduled ticks from min-heap
-    var budget: i32 = 128;
+    var budget: i32 = 256;
     while w.scheduled.len > 0 && w.scheduled[0].due_tick <= w.age && budget > 0 {
         let st, ok = pop_scheduled_tick(w);
         if !ok { break; }
         budget--;
         if st.kind == TICK_KIND_GRAVITY {
-            let cur = get_block_dim(w, st.dim, st.x, st.y, st.z);
-            if blocks::has_gravity(cur) && st.y > chunk::MIN_Y {
-                let below = get_block_dim(w, st.dim, st.x, st.y - 1, st.z);
-                if blocks::is_air_like(below) || blocks::is_fluid(below) {
-                    set_block_dim(w, st.dim, st.x, st.y, st.z, blocks::AIR);
-                    set_block_dim(w, st.dim, st.x, st.y - 1, st.z, cur);
+            if w.falling_entities_enabled {
+                w.due_gravity.push(st);
+            } else {
+                let cur = get_block_dim(w, st.dim, st.x, st.y, st.z);
+                if blocks::has_gravity(cur) && st.y > chunk::MIN_Y {
+                    let below = get_block_dim(w, st.dim, st.x, st.y - 1, st.z);
+                    if blocks::is_air_like(below) || blocks::is_fluid(below) {
+                        set_block_dim(w, st.dim, st.x, st.y, st.z, blocks::AIR);
+                        set_block_dim(w, st.dim, st.x, st.y - 1, st.z, cur);
+                    }
                 }
             }
         } else if st.kind == TICK_KIND_REDSTONE {
             w.due_redstone.push(st);
+        } else if st.kind == TICK_KIND_FLUID {
+            w.due_fluids.push(st);
         }
     }
 

@@ -269,6 +269,104 @@ fn update_movement(p: Player&, nx: f64, ny: f64, nz: f64, on_ground: bool) -> f6
     return update_movement_at_ns(p, nx, ny, nz, on_ground, clock_ns());
 }
 
+fn mark_server_teleport(p: Player&, x: f64, y: f64, z: f64, grace_ns: i64) {
+    p.tp_pending = true;
+    p.tp_x = x;
+    p.tp_y = y;
+    p.tp_z = z;
+    p.tp_grace_until_ns = clock_ns() + grace_ns;
+    p.last_move_ns = 0;
+}
+
+fn str_contains_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false; }
+    let limit = hay.len - needle.len + 1;
+    for i in limit {
+        var matched = true;
+        for j in needle.len {
+            if hay[i + j] != needle[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return true; }
+    }
+    return false;
+}
+
+// Returns true if placing a collidable block occupying [by + min_y_off, by + max_y_off]
+// at (bx, by, bz) overlaps any online, alive, non-spectator player's AABB (half-width 0.3).
+fn block_intersects_any_player(
+    mgr:       Manager&,
+    bx:        i32,
+    by:        i32,
+    bz:        i32,
+    min_y_off: f64,
+    max_y_off: f64,
+) -> bool {
+    let eps: f64 = 0.001;
+    let bmin_x = bx + eps;
+    let bmax_x = bx + 1.0 - eps;
+    let bmin_y = by + min_y_off + eps;
+    let bmax_y = by + max_y_off - eps;
+    let bmin_z = bz + eps;
+    let bmax_z = bz + 1.0 - eps;
+    for p in mgr.players {
+        if !p.online || !p.alive || p.gamemode == 3 { continue; }
+        let ph: f64 = if p.swimming { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
+        if (p.x + 0.3) > bmin_x && (p.x - 0.3) < bmax_x
+            && (p.y + ph) > bmin_y && p.y < bmax_y
+            && (p.z + 0.3) > bmin_z && (p.z - 0.3) < bmax_z {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Vanilla block-placement collision guard: rejects solid block placements overlapping
+// any player's hitbox (e.g., standing on a pillar and clicking below without jumping).
+fn can_place_block_at(mgr: Manager&, bx: i32, by: i32, bz: i32, place_state: u16) -> bool {
+    if !blocks::is_solid(place_state) { return true; }
+    var min_y_off: f64     = 0.0;
+    var max_y_off: f64     = 1.0;
+    var state_str: u8[>..] = [];
+    blocks::append_canonical_state(place_state, state_str);
+    if str_contains_bytes(state_str, "slab") {
+        if str_contains_bytes(state_str, "type=bottom") {
+            max_y_off = 0.5;
+        } else if str_contains_bytes(state_str, "type=top") {
+            min_y_off = 0.5;
+        }
+    }
+    return !block_intersects_any_player(mgr, bx, by, bz, min_y_off, max_y_off);
+}
+
+fn is_ice_block(id: u16) -> bool {
+    if id == blocks::ICE { return true; }
+    if blocks::is_air_like(id) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return name == "minecraft:packed_ice" || name == "minecraft:blue_ice" || name == "minecraft:frosted_ice";
+}
+
+// Effective speed tolerance multiplier for movement anticheat (Speed effect, ice, recent knockback).
+fn movement_anticheat_mult(p: Player&, w: world::World&) -> f64 {
+    var mult = movement_speed_multiplier(p);
+    if mult < 1.0 { mult = 1.0; }
+    if p.invuln_ticks > 0 {
+        mult *= 2.0;
+    }
+    let bx = floor(p.x) as i32;
+    let by = floor(p.y - 0.1) as i32;
+    let bz = floor(p.z) as i32;
+    let below, ok = world::get_block_if_loaded(w, bx, by, bz);
+    if ok && is_ice_block(below) {
+        mult *= 1.8;
+    }
+    if mult > 4.0 { mult = 4.0; }
+    return mult;
+}
+
 fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     clear_effects(p);
     p.x = sx;
@@ -294,6 +392,7 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.last_damage_cause.clear();
     p.last_attacker.clear();
     p.pending_death_msg.clear();
+    mark_server_teleport(p, sx, sy, sz, 1000000000);
 }
 
 // Per-player environment tick: swimming AABB, air supply/drowning, fire/lava, and void damage.

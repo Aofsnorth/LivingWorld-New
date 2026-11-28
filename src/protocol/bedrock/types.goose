@@ -106,6 +106,8 @@ struct BedrockPeer {
     chunk_q_cx:          i32[..512]      = [],
     chunk_q_cz:          i32[..512]      = [],
     chunk_q_head:        i64             = 0,
+    has_auth_tick:       bool            = false,
+    last_auth_tick:      u64             = 0,
 }
 
 struct BedrockBlockRelay {

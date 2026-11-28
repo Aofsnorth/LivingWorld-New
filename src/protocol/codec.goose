@@ -51,10 +51,18 @@ fn read_zigzag32(data: const u8[:], at: i64) -> i32, i64, bool {
     return decoded, n, true;
 }
 
-// ZigZag VarInt64 (used by Bedrock ActorUniqueID).
+// ZigZag VarInt64 (used by Bedrock ActorUniqueID and EntityMetadata flags).
 fn write_zigzag64(out: u8[>..]&, value: i64) {
     let u = ((value << 1) ^ (value >> 63)) as! u64;
     write_i64(out, u as! i64);
+}
+
+fn read_zigzag64(data: const u8[:], at: i64) -> i64, i64, bool {
+    let raw, n, ok = read_i64(data, at);
+    if !ok { return 0, 0, false; }
+    let u = raw as! u64;
+    let decoded = ((u >> 1) ^ (0 - (u & 1))) as! i64;
+    return decoded, n, true;
 }
 
 // Write signed 64-bit VarLong (up to 10 bytes).

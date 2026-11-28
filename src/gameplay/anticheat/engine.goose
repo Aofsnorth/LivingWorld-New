@@ -53,6 +53,14 @@ fn profile_score(eng: Engine&, key: const u8[:], check: i32) -> f64 {
     return eng.slots[idx].profile.scores[check];
 }
 
+fn reset_check_score(eng: Engine&, key: const u8[:], check: i32) {
+    if check < 0 || check >= (NUM_CHECKS as i32) { return; }
+    let idx = find_slot(eng, key);
+    if idx >= 0 {
+        eng.slots[idx].profile.scores[check] = 0.0;
+    }
+}
+
 fn forget(eng: Engine&, key: const u8[:]) {
     let idx = find_slot(eng, key);
     if idx >= 0 {
@@ -95,7 +103,13 @@ fn record_check_outcome(
 }
 
 // Run all movement checks (Speed, Timer). Sets ev.cancelled on Cancel/Setback mitigation.
-fn handle_move(eng: Engine&, ctx: PlayerCtx, ev: MoveEvent&, out: Outcome[>..]&) -> i32 {
+fn handle_move_scaled(
+    eng:        Engine&,
+    ctx:        PlayerCtx,
+    ev:         MoveEvent&,
+    speed_mult: f64,
+    out:        Outcome[>..]&,
+) -> i32 {
     if !eng.cfg.enabled || ctx.exempt { return 0; }
     let sidx = ensure_slot(eng, ctx.key);
     if eng.slots[sidx].profile.exempt { return 0; }
@@ -104,7 +118,7 @@ fn handle_move(eng: Engine&, ctx: PlayerCtx, ev: MoveEvent&, out: Outcome[>..]&)
     var count: i32 = 0;
 
     if !eng.cfg.checks[CHECK_SPEED].disabled {
-        let r = inspect_speed(ctx, ev);
+        let r = inspect_speed_scaled(ctx, ev, speed_mult);
         if record_check_outcome(eng, sidx, CHECK_SPEED, comp, r, out) {
             count++;
             let act = out[out.len - 1].action;
@@ -130,6 +144,10 @@ fn handle_move(eng: Engine&, ctx: PlayerCtx, ev: MoveEvent&, out: Outcome[>..]&)
         }
     }
     return count;
+}
+
+fn handle_move(eng: Engine&, ctx: PlayerCtx, ev: MoveEvent&, out: Outcome[>..]&) -> i32 {
+    return handle_move_scaled(eng, ctx, ev, 1.0, out);
 }
 
 // Run all combat checks (Reach, Autoclicker, KillAura). Sets ev.cancelled on Cancel mitigation.
@@ -246,6 +264,44 @@ fn make_ctx(
 }
 
 // Returns true if movement is allowed, false if cancelled/setback by anticheat.
+// Uses actual elapsed dt (clamped to [0.05, 1.00]s) and speed_mult (Speed effect/ice/knockback),
+// and resets the Speed violation score when issuing a setback to prevent rollback death spirals.
+fn check_player_move_dt(
+    key:        const u8[:],
+    fx:         f64,
+    fy:         f64,
+    fz:         f64,
+    tx:         f64,
+    ty:         f64,
+    tz:         f64,
+    yaw:        f64,
+    pitch:      f64,
+    sprinting:  bool,
+    on_ground:  bool,
+    exempt:     bool,
+    dt:         f64,
+    speed_mult: f64,
+) -> bool {
+    if !g_engine.cfg.enabled || exempt { return true; }
+    var eff_dt = dt;
+    if eff_dt < 0.05 { eff_dt = 0.05; }
+    if eff_dt > 1.00 { eff_dt = 1.00; }
+    let ctx = make_ctx(key, fx, fy, fz, yaw, pitch, sprinting, on_ground, exempt);
+    var ev = MoveEvent {
+        from:    Vec3 { x: fx, y: fy, z: fz },
+        to:      Vec3 { x: tx, y: ty, z: tz },
+        dt:      eff_dt,
+        real_dt: eff_dt,
+    };
+    var outs: Outcome[>..] = [];
+    let _ = handle_move_scaled(g_engine, ctx, ev, speed_mult, outs);
+    if ev.cancelled {
+        reset_check_score(g_engine, key, CHECK_SPEED);
+        return false;
+    }
+    return true;
+}
+
 fn check_player_move(
     key:       const u8[:],
     fx:        f64,
@@ -260,17 +316,7 @@ fn check_player_move(
     on_ground: bool,
     exempt:    bool,
 ) -> bool {
-    if !g_engine.cfg.enabled || exempt { return true; }
-    let ctx = make_ctx(key, fx, fy, fz, yaw, pitch, sprinting, on_ground, exempt);
-    var ev = MoveEvent {
-        from:    Vec3 { x: fx, y: fy, z: fz },
-        to:      Vec3 { x: tx, y: ty, z: tz },
-        dt:      0.05,
-        real_dt: 0.05,
-    };
-    var outs: Outcome[>..] = [];
-    let _ = handle_move(g_engine, ctx, ev, outs);
-    return !ev.cancelled;
+    return check_player_move_dt(key, fx, fy, fz, tx, ty, tz, yaw, pitch, sprinting, on_ground, exempt, 0.05, 1.0);
 }
 
 // Returns true if attack is allowed, false if cancelled by anticheat (Reach / KillAura / Autoclicker).

@@ -19,6 +19,7 @@ import lw.world.persistence;
 import lw.world.world;
 import lw.world.randomticks;
 import lw.world.redstone;
+import lw.world.fluid;
 import lw.world.crack;
 import lw.entity.mobspawn;
 import lw.world.dimension;
@@ -35,6 +36,7 @@ fn run_all() {
     test_mobspawn_director();
     test_lwr2_region_and_anvil_roundtrip();
     test_world_ticks_events_and_eviction();
+    test_fluid_flow_mechanics();
     print("[PASS] test_world");
 }
 
@@ -458,4 +460,139 @@ fn test_world_ticks_events_and_eviction() {
     assert(world::find_chunk(w, 10, 10) >= 0);
     let ev = world::evict_far_chunks(w, 0, 0, 2);
     assert(ev >= 1 && world::find_chunk(w, 10, 10) < 0);
+}
+
+fn advance_fluid_ticks(w: world::World&, n: i32) {
+    for _ in n {
+        world::tick(w);
+        let _ = fluid::tick_scheduled(w);
+    }
+}
+
+fn test_fluid_flow_mechanics() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 99);
+    // Preload chunks covering test coordinates (0..80, 0..80)
+    for cz in 6 {
+        for cx in 6 {
+            let _ = world::ensure_chunk(w, cx as i32, cz as i32);
+        }
+    }
+
+    // 1. Flat horizontal water spread (levels 0..7, stops at 7 blocks)
+    world::set_block(w, 8, 4, 8, blocks::WATER);
+    advance_fluid_ticks(w, 50);
+    assert(world::get_block(w, 8, 4, 8) == blocks::WATER);
+    for d in 7 {
+        let dist = (d as i32) + 1;
+        assert(world::get_block(w, 8 + dist, 4, 8) == blocks::WATER + (dist as u16));
+        assert(world::get_block(w, 8, 4, 8 + dist) == blocks::WATER + (dist as u16));
+    }
+    assert(world::get_block(w, 16, 4, 8) == blocks::AIR);
+    assert(world::get_block(w, 8, 4, 16) == blocks::AIR);
+
+    // 2. Removing the source drains all flowing water back to AIR
+    world::set_block(w, 8, 4, 8, blocks::AIR);
+    advance_fluid_ticks(w, 80);
+    for d in 8 {
+        assert(world::get_block(w, 8 + (d as i32), 4, 8) == blocks::AIR);
+        assert(world::get_block(w, 8, 4, 8 + (d as i32)) == blocks::AIR);
+    }
+
+    // 3. Vertical waterfall falls straight down (level=8) without mid-air fan-out, then spreads on floor
+    world::set_block(w, 24, 8, 24, blocks::WATER);
+    advance_fluid_ticks(w, 60);
+    assert(world::get_block(w, 24, 8, 24) == blocks::WATER);
+    assert(world::get_block(w, 24, 7, 24) == blocks::WATER + 8);
+    assert(world::get_block(w, 24, 5, 24) == blocks::WATER + 8);
+    assert(world::get_block(w, 24, 4, 24) == blocks::WATER + 8);
+    assert(world::get_block(w, 25, 8, 24) == blocks::AIR);
+    assert(world::get_block(w, 25, 6, 24) == blocks::AIR);
+    assert(world::get_block(w, 25, 4, 24) == blocks::WATER + 1);
+    assert(world::get_block(w, 31, 4, 24) == blocks::WATER + 7);
+    // Removing top source drains waterfall and floor pool completely
+    world::set_block(w, 24, 8, 24, blocks::AIR);
+    advance_fluid_ticks(w, 140);
+    assert(world::get_block(w, 24, 7, 24) == blocks::AIR);
+    assert(world::get_block(w, 24, 4, 24) == blocks::AIR);
+    assert(world::get_block(w, 25, 4, 24) == blocks::AIR);
+
+    // 4. Vanilla slope-seeking: flows preferentially toward a nearby 1-block drop-off
+    world::set_block(w, 43, 3, 40, blocks::AIR);
+    world::set_block(w, 40, 4, 40, blocks::WATER);
+    advance_fluid_ticks(w, 30);
+    assert(world::get_block(w, 41, 4, 40) == blocks::WATER + 1);
+    assert(world::get_block(w, 43, 3, 40) == blocks::WATER + 8);
+    assert(world::get_block(w, 39, 4, 40) == blocks::AIR);
+    assert(world::get_block(w, 40, 4, 41) == blocks::AIR);
+
+    // 5. Infinite water source formation (2 adjacent water sources over solid ground)
+    world::set_block(w, 50, 4, 50, blocks::WATER);
+    world::set_block(w, 52, 4, 50, blocks::WATER);
+    advance_fluid_ticks(w, 20);
+    assert(world::get_block(w, 51, 4, 50) == blocks::WATER);
+    world::set_block(w, 50, 4, 50, blocks::AIR);
+    world::set_block(w, 52, 4, 50, blocks::AIR);
+    advance_fluid_ticks(w, 30);
+    assert(world::get_block(w, 51, 4, 50) == blocks::WATER);
+
+    // 6. Digging adjacent to water wakes fluid flow into the newly opened block
+    world::set_block(w, 60, 4, 8, blocks::STONE);
+    world::set_block(w, 62, 4, 8, blocks::STONE);
+    world::set_block(w, 61, 4, 7, blocks::STONE);
+    world::set_block(w, 61, 4, 9, blocks::STONE);
+    world::set_block(w, 61, 4, 8, blocks::WATER);
+    advance_fluid_ticks(w, 15);
+    world::set_block(w, 62, 4, 8, blocks::AIR);
+    advance_fluid_ticks(w, 10);
+    assert(world::get_block(w, 62, 4, 8) == blocks::WATER + 1);
+
+    // 7. Overworld lava (30-tick delay, dropoff 2 -> 3 blocks) vs Nether lava (10-tick delay, dropoff 1 -> 7 blocks)
+    world::set_block(w, 68, 4, 68, blocks::LAVA);
+    advance_fluid_ticks(w, 15);
+    assert(world::get_block(w, 69, 4, 68) == blocks::AIR);
+    advance_fluid_ticks(w, 110);
+    assert(world::get_block(w, 69, 4, 68) == blocks::LAVA + 2);
+    assert(world::get_block(w, 70, 4, 68) == blocks::LAVA + 4);
+    assert(world::get_block(w, 71, 4, 68) == blocks::LAVA + 6);
+    assert(world::get_block(w, 72, 4, 68) == blocks::AIR);
+
+    let _ = world::ensure_chunk_dim(w, world::DIM_NETHER, 0, 0);
+    let _ = world::ensure_chunk_dim(w, world::DIM_NETHER, 1, 0);
+    for nx in 16 {
+        world::set_block_dim(w, world::DIM_NETHER, 4 + (nx as i32), 50, 8, blocks::STONE);
+        world::set_block_dim(w, world::DIM_NETHER, 4 + (nx as i32), 51, 8, blocks::AIR);
+        world::set_block_dim(w, world::DIM_NETHER, 4 + (nx as i32), 51, 7, blocks::STONE);
+        world::set_block_dim(w, world::DIM_NETHER, 4 + (nx as i32), 51, 9, blocks::STONE);
+    }
+    world::set_block_dim(w, world::DIM_NETHER, 4, 51, 8, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 5, 51, 8, blocks::LAVA);
+    advance_fluid_ticks(w, 10);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 6, 51, 8) == blocks::LAVA + 1);
+    advance_fluid_ticks(w, 80);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 12, 51, 8) == blocks::LAVA + 7);
+
+    // 8. Water + Lava mixing: obsidian, cobblestone, and stone
+    world::set_block(w, 30, 4, 68, blocks::LAVA);
+    world::set_block(w, 30, 5, 68, blocks::WATER);
+    advance_fluid_ticks(w, 10);
+    assert(world::get_block(w, 30, 4, 68) == blocks::OBSIDIAN);
+
+    world::set_block(w, 34, 4, 68, blocks::LAVA + 2);
+    world::set_block(w, 34, 5, 68, blocks::WATER);
+    advance_fluid_ticks(w, 10);
+    assert(world::get_block(w, 34, 4, 68) == blocks::COBBLESTONE);
+
+    world::set_block(w, 38, 4, 68, blocks::WATER);
+    world::set_block(w, 38, 5, 68, blocks::LAVA);
+    advance_fluid_ticks(w, 35);
+    assert(world::get_block(w, 38, 4, 68) == blocks::STONE);
+
+    // 9. Raycast for empty bucket source scooping (hits water source, blocked by stone wall)
+    world::set_block(w, 10, 4, 72, blocks::WATER);
+    let rx, ry, rz, rblk, rok = fluid::raycast_source(w, 10.5, 4.5, 70.5, 0.0, 0.0, 5.0);
+    assert(rok && rx == 10 && ry == 4 && rz == 72 && rblk == blocks::WATER);
+    world::set_block(w, 10, 4, 71, blocks::STONE);
+    let _, _, _, _, rok_blocked = fluid::raycast_source(w, 10.5, 4.5, 70.5, 0.0, 0.0, 5.0);
+    assert(!rok_blocked);
 }

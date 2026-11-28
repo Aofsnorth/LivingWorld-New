@@ -1,0 +1,352 @@
+// Vanilla-accurate Water and Lava fluid flow simulation (scheduled ticks):
+// level propagation (water 0..7, lava Overworld 0/2/4/6, lava Nether 0..7),
+// falling columns (level=8), shortest-path slope seeking, infinite 2-source water,
+// step-by-step draining when sources are removed, waterlogged source outflow,
+// and water+lava mixing (obsidian / cobblestone / stone).
+// Strict loaded-chunk-only guard: never triggers new chunk generation.
+namespace fluid;
+
+import std;
+import math;
+import gameplay.blocks;
+import world.chunk;
+import world.world;
+
+const SLOPE_MAX_WATER:      i32 = 4;
+const SLOPE_MAX_LAVA_OW:    i32 = 2;
+const SLOPE_MAX_LAVA_NETHR: i32 = 4;
+const SLOPE_NONE:           i32 = 1000;
+
+fn is_water_liquid(id: u16) -> bool {
+    return id >= blocks::WATER && id <= blocks::WATER + 15;
+}
+
+fn is_lava_liquid(id: u16) -> bool {
+    return id >= blocks::LAVA && id <= blocks::LAVA + 15;
+}
+
+fn is_same_fluid(id: u16, is_lava: bool) -> bool {
+    if is_lava { return is_lava_liquid(id); }
+    return is_water_liquid(id) || blocks::is_waterlogged(id);
+}
+
+fn is_opposite_fluid(id: u16, is_lava: bool) -> bool {
+    if is_lava { return is_water_liquid(id) || blocks::is_waterlogged(id); }
+    return is_lava_liquid(id);
+}
+
+fn fluid_level(id: u16, is_lava: bool) -> i32 {
+    if is_lava {
+        return if is_lava_liquid(id) { id - blocks::LAVA } else { -1 };
+    }
+    if is_water_liquid(id) { return id - blocks::WATER; }
+    if blocks::is_waterlogged(id) { return 0; }
+    return -1;
+}
+
+fn fluid_state(is_lava: bool, level: i32) -> u16 {
+    var clamped = level;
+    if clamped < 0 { clamped = 0; }
+    if clamped > 15 { clamped = 15; }
+    return if is_lava { blocks::LAVA + (clamped as u16) } else { blocks::WATER + (clamped as u16) };
+}
+
+fn can_flow_into(id: u16, is_lava: bool) -> bool {
+    if blocks::is_air_like(id) { return true; }
+    if is_lava && is_lava_liquid(id) { return true; }
+    if !is_lava && is_water_liquid(id) { return true; }
+    if blocks::is_replaceable(id) && !blocks::is_fluid(id) && !blocks::is_solid(id) {
+        return true;
+    }
+    return false;
+}
+
+fn is_source_of_same(id: u16, is_lava: bool) -> bool {
+    return is_same_fluid(id, is_lava) && fluid_level(id, is_lava) == 0;
+}
+
+fn dropoff_for(dim: i32, is_lava: bool) -> i32 {
+    if is_lava && dim != world::DIM_NETHER { return 2; }
+    return 1;
+}
+
+fn slope_depth_for(dim: i32, is_lava: bool) -> i32 {
+    if is_lava && dim != world::DIM_NETHER { return SLOPE_MAX_LAVA_OW; }
+    if is_lava { return SLOPE_MAX_LAVA_NETHR; }
+    return SLOPE_MAX_WATER;
+}
+
+// Applies vanilla water + lava reactions when incoming fluid hits opposite fluid at (tx, ty, tz).
+fn try_mix_fluids(
+    w:            world::World&,
+    dim:          i32,
+    tx:           i32,
+    ty:           i32,
+    tz:           i32,
+    incoming_lav: bool,
+    falling_down: bool,
+    target_blk:   u16,
+) -> bool {
+    if !is_opposite_fluid(target_blk, incoming_lav) { return false; }
+    if !incoming_lav {
+        // Water flowing onto lava: lava source -> obsidian, flowing lava -> cobblestone
+        let target_lvl = fluid_level(target_blk, true);
+        let result = if target_lvl == 0 { blocks::OBSIDIAN } else { blocks::COBBLESTONE };
+        world::set_block_dim(w, dim, tx, ty, tz, result);
+        return true;
+    }
+    // Lava flowing onto water: falling onto water -> stone, horizontal -> cobblestone
+    if blocks::is_waterlogged(target_blk) { return false; }
+    let result = if falling_down { blocks::STONE } else { blocks::COBBLESTONE };
+    world::set_block_dim(w, dim, tx, ty, tz, result);
+    return true;
+}
+
+// Bounded shortest-path search (depth <= 4) finding the distance to the nearest downward drop-off.
+recursive fn slope_distance(
+    w:         world::World&,
+    dim:       i32,
+    x:         i32,
+    y:         i32,
+    z:         i32,
+    is_lava:   bool,
+    depth:     i32,
+    max_depth: i32,
+    from_dir:  i32,
+) -> i32 {
+    if y > chunk::MIN_Y {
+        let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
+        if bok && can_flow_into(below, is_lava) && !is_source_of_same(below, is_lava) {
+            return depth;
+        }
+    }
+    if depth >= max_depth { return SLOPE_NONE; }
+    let dx4: i32[4] = [1, -1, 0, 0];
+    let dz4: i32[4] = [0, 0, 1, -1];
+    let opp: i32[4] = [1, 0, 3, 2];
+    var best: i32 = SLOPE_NONE;
+    for d in 4 {
+        if d == from_dir { continue; }
+        let nx = x + dx4[d];
+        let nz = z + dz4[d];
+        let nb, nok = world::get_block_if_loaded_dim(w, dim, nx, y, nz);
+        if !nok || !can_flow_into(nb, is_lava) || is_source_of_same(nb, is_lava) { continue; }
+        let dist = slope_distance(w, dim, nx, y, nz, is_lava, depth + 1, max_depth, opp[d]);
+        if dist < best { best = dist; }
+    }
+    return best;
+}
+
+// Recompute desired fluid level for a non-source fluid block. Returns -1 when it should drain to AIR.
+fn compute_target_level(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_lava: bool, dropoff: i32) -> i32 {
+    if y + 1 <= chunk::MAX_Y {
+        let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
+        if aok && is_same_fluid(above, is_lava) {
+            return 8;
+        }
+    }
+    let dx4: i32[4] = [1, -1, 0, 0];
+    let dz4: i32[4] = [0, 0, 1, -1];
+    var best_nb:     i32 = 8;
+    var adj_sources: i32 = 0;
+    for d in 4 {
+        let nb, nok = world::get_block_if_loaded_dim(w, dim, x + dx4[d], y, z + dz4[d]);
+        if !nok || !is_same_fluid(nb, is_lava) { continue; }
+        let nl = fluid_level(nb, is_lava);
+        if nl == 0 {
+            adj_sources++;
+            best_nb = 0;
+        } else if nl >= 8 {
+            best_nb = 0;
+        } else if nl > 0 && nl < best_nb {
+            best_nb = nl;
+        }
+    }
+    // Infinite water source formation: >=2 adjacent water sources over solid ground or water source.
+    if !is_lava && adj_sources >= 2 && y > chunk::MIN_Y {
+        let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
+        if bok && (blocks::is_solid(below) || is_source_of_same(below, false)) {
+            return 0;
+        }
+    }
+    if best_nb >= 8 { return -1; }
+    let cand = best_nb + dropoff;
+    return if cand <= 7 { cand } else { -1 };
+}
+
+fn spread_horizontally(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_lava: bool, cur_lvl: i32, dropoff: i32) -> bool {
+    let eff_lvl = if cur_lvl == 0 || cur_lvl >= 8 { 0 } else { cur_lvl };
+    let next_lvl = eff_lvl + dropoff;
+    if next_lvl > 7 { return false; }
+
+    let dx4: i32[4] = [1, -1, 0, 0];
+    let dz4: i32[4] = [0, 0, 1, -1];
+    let opp: i32[4] = [1, 0, 3, 2];
+    let max_depth = slope_depth_for(dim, is_lava);
+
+    var dists:    i32[4]  = [SLOPE_NONE; 4];
+    var open:     bool[4] = [false; 4];
+    var min_dist: i32     = SLOPE_NONE;
+    for d in 4 {
+        let nx = x + dx4[d];
+        let nz = z + dz4[d];
+        let nb, nok = world::get_block_if_loaded_dim(w, dim, nx, y, nz);
+        if !nok { continue; }
+        if is_opposite_fluid(nb, is_lava) || can_flow_into(nb, is_lava) {
+            open[d] = true;
+            if !is_source_of_same(nb, is_lava) {
+                let dist = slope_distance(w, dim, nx, y, nz, is_lava, 1, max_depth, opp[d]);
+                dists[d] = dist;
+                if dist < min_dist { min_dist = dist; }
+            }
+        }
+    }
+
+    var changed = false;
+    let target_state = fluid_state(is_lava, next_lvl);
+    for d in 4 {
+        if !open[d] { continue; }
+        if min_dist < SLOPE_NONE && dists[d] > min_dist { continue; }
+        let nx = x + dx4[d];
+        let nz = z + dz4[d];
+        let nb, nok = world::get_block_if_loaded_dim(w, dim, nx, y, nz);
+        if !nok { continue; }
+        if try_mix_fluids(w, dim, nx, y, nz, is_lava, false, nb) {
+            changed = true;
+            continue;
+        }
+        if !can_flow_into(nb, is_lava) { continue; }
+        if is_same_fluid(nb, is_lava) {
+            let nl = fluid_level(nb, is_lava);
+            if nl == 0 || nl >= 8 || nl <= next_lvl { continue; }
+        }
+        world::set_block_dim(w, dim, nx, y, nz, target_state);
+        changed = true;
+    }
+    return changed;
+}
+
+// Execute one fluid simulation step at (dim, x, y, z). Returns true if any block changed.
+fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
+    if !ok { return false; }
+    let is_w = is_water_liquid(cur);
+    let is_wl = !is_w && blocks::is_waterlogged(cur);
+    let is_l = is_lava_liquid(cur);
+    if !is_w && !is_wl && !is_l { return false; }
+
+    let is_lava = is_l;
+    let dropoff = dropoff_for(dim, is_lava);
+    var cur_lvl = fluid_level(cur, is_lava);
+    var changed = false;
+
+    // 1. Update non-source level (strengthen, convert to infinite source, or drain).
+    if !is_wl && cur_lvl != 0 {
+        let target_lvl = compute_target_level(w, dim, x, y, z, is_lava, dropoff);
+        if target_lvl < 0 {
+            world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+            return true;
+        }
+        if target_lvl != cur_lvl {
+            let was_stronger = (cur_lvl >= 8 && target_lvl < 8) || (cur_lvl < 8 && target_lvl > cur_lvl);
+            world::set_block_dim(w, dim, x, y, z, fluid_state(is_lava, target_lvl));
+            cur_lvl = target_lvl;
+            changed = true;
+            if was_stronger {
+                // Draining step: let neighbors decay progressively on subsequent fluid ticks.
+                return true;
+            }
+        }
+    }
+
+    // 2. Gravity priority: flow straight down into air/replaceable/flowing space below.
+    var flowed_down_freely = false;
+    if y > chunk::MIN_Y {
+        let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
+        if bok {
+            if try_mix_fluids(w, dim, x, y - 1, z, is_lava, true, below) {
+                changed = true;
+            } else if can_flow_into(below, is_lava) && !is_source_of_same(below, is_lava) {
+                let fall_state = fluid_state(is_lava, 8);
+                if below != fall_state {
+                    world::set_block_dim(w, dim, x, y - 1, z, fall_state);
+                    changed = true;
+                }
+                flowed_down_freely = true;
+            }
+        }
+    }
+
+    // Fluid dropping through open space falls straight down without fanning out mid-air,
+    // matching vanilla FlowingFluid (except source blocks surrounded by >=3 horizontal sources).
+    if flowed_down_freely {
+        var adj_src: i32 = 0;
+        if cur_lvl == 0 {
+            let sdx: i32[4] = [1, -1, 0, 0];
+            let sdz: i32[4] = [0, 0, 1, -1];
+            for d in 4 {
+                let snb, sok = world::get_block_if_loaded_dim(w, dim, x + sdx[d], y, z + sdz[d]);
+                if sok && is_source_of_same(snb, is_lava) { adj_src++; }
+            }
+        }
+        if adj_src < 3 {
+            return changed;
+        }
+    }
+
+    // 3. Spread horizontally (preferring shortest path to any drop-off within slope range).
+    if spread_horizontally(w, dim, x, y, z, is_lava, cur_lvl, dropoff) {
+        changed = true;
+    }
+    return changed;
+}
+
+// Process all due TICK_KIND_FLUID ticks popped by world::tick.
+fn tick_scheduled(w: world::World&) -> i32 {
+    if w.due_fluids.len == 0 { return 0; }
+    var due: world::ScheduledTick[>..] = [];
+    world::drain_due_fluids(w, due);
+    var processed: i32 = 0;
+    for st in due {
+        if tick_fluid_at(w, st.dim, st.x, st.y, st.z) {
+            processed++;
+        }
+    }
+    return processed;
+}
+
+// Raycast from player eyes along look direction to locate a scoopable water/lava source block.
+// Stops on solid blocks and never loads unloaded chunks.
+fn raycast_source(
+    w:         world::World&,
+    eye_x:     f64,
+    eye_y:     f64,
+    eye_z:     f64,
+    yaw_deg:   f32,
+    pitch_deg: f32,
+    max_dist:  f64,
+) -> i32, i32, i32, u16, bool {
+    let deg2rad = 3.141592653589793 / 180.0;
+    let yr = (yaw_deg as f64) * deg2rad;
+    let pr = (pitch_deg as f64) * deg2rad;
+    let dx = -cos(pr) * sin(yr);
+    let dy = -sin(pr);
+    let dz = cos(pr) * cos(yr);
+    var t: f64 = 0.25;
+    while t <= max_dist {
+        let bx = floor(eye_x + dx * t) as i32;
+        let by = floor(eye_y + dy * t) as i32;
+        let bz = floor(eye_z + dz * t) as i32;
+        let blk, ok = world::get_block_if_loaded(w, bx, by, bz);
+        if ok {
+            if blk == blocks::WATER || blk == blocks::LAVA {
+                return bx, by, bz, blk, true;
+            }
+            if blocks::is_solid(blk) {
+                return 0, 0, 0, blocks::AIR, false;
+            }
+        }
+        t += 0.25;
+    }
+    return 0, 0, 0, blocks::AIR, false;
+}

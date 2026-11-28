@@ -35,6 +35,7 @@ import protocol.java_registries;
 import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.chunks;
+import protocol.java.play_world;
 
 // Apply vanilla left-click (merge/swap) and right-click (split-half / place-1) container slot click.
 fn apply_slot_click(slot_st: item::ItemStack&, cursor: item::ItemStack&, button: i8) {
@@ -605,6 +606,7 @@ fn handle_play_actions(
             }
             if pmgr.players[c.player_idx].x != prev_x || pmgr.players[c.player_idx].y != prev_y || pmgr.players[c.player_idx].z != prev_z {
                 let p = pmgr.players[c.player_idx];
+                player::mark_server_teleport(pmgr.players[c.player_idx], p.x, p.y, p.z, 1000000000);
                 var tp_pkt: u8[>..] = [];
                 java_packets::encode_sync_player_pos(tp_pkt, p.x, p.y, p.z, p.yaw, p.pitch, 2);
                 send_conn(c, tp_pkt);
@@ -828,6 +830,9 @@ fn handle_play_actions(
         }
     } else if pid == java_packets::SB_PLAY_USE_ITEM {
         let slot = pmgr.players[c.player_idx].selected_slot as i64;
+        if try_use_java_bucket(s, c, slot, false, 0, 0, 0, 1, w, pmgr, drop_store) {
+            return;
+        }
         let held = pmgr.players[c.player_idx].inventory[slot];
         if !item::is_empty(held) {
             let pr = item::props(held.item_id);

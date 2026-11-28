@@ -11,6 +11,7 @@ import lw.core.auth;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.entity.drops;
+import lw.entity.falling;
 import lw.gameplay.container;
 import lw.gameplay.permission;
 import lw.gameplay.anticheat;
@@ -18,6 +19,7 @@ import lw.plugin.plugin;
 import lw.world.chunk;
 import lw.world.terrain;
 import lw.world.world;
+import lw.world.fluid;
 import lw.entity.player;
 import lw.entity.mob;
 import lw.protocol.codec;
@@ -39,6 +41,9 @@ fn run_all() {
     test_java_tcp_slp_and_login();
     test_bedrock_raknet_and_subchunk_packets();
     test_bedrock_udp_raknet_ping();
+    test_bedrock_sprint_jump_and_buckets();
+    test_bedrock_sound_swim_and_drop_sync();
+    test_block_placement_hitbox_and_falling_blocks();
     print("[PASS] test_crossplay");
 }
 
@@ -1023,4 +1028,501 @@ fn test_bedrock_udp_raknet_ping() {
     var mp: u8[>..] = [];
     skinbridge::build_mineskin_multipart("PNGDATA", true, mp);
     assert(mp.len > 100);
+}
+
+fn build_auth_input_body(out: u8[>..]&, x: f32, eye_y: f32, z: f32, tick: i64, flags: u64) {
+    binary::write_f32le(out, 0.0); // pitch
+    binary::write_f32le(out, 0.0); // yaw
+    binary::write_f32le(out, x);
+    binary::write_f32le(out, eye_y);
+    binary::write_f32le(out, z);
+    binary::write_f32le(out, 0.0); // MoveVec X
+    binary::write_f32le(out, 1.0); // MoveVec Z
+    binary::write_f32le(out, 0.0); // HeadYaw
+    var flag_cnt: u32 = 0;
+    let one: u64 = 1;
+    for b in 64 {
+        if (flags & (one << (b as u64))) != 0 { flag_cnt++; }
+    }
+    codec::write_u32(out, flag_cnt);
+    for b in 64 {
+        if (flags & (one << (b as u64))) != 0 {
+            codec::write_zigzag32(out, b as i32);
+        }
+    }
+    codec::write_u32(out, 1);      // InputMode
+    codec::write_u32(out, 0);      // PlayMode
+    codec::write_zigzag32(out, 1); // InteractionModel
+    binary::write_f32le(out, 0.0); // InteractPitch
+    binary::write_f32le(out, 0.0); // InteractYaw
+    codec::write_i64(out, tick);
+    binary::write_f32le(out, 0.0); // Delta X
+    binary::write_f32le(out, 0.0); // Delta Y
+    binary::write_f32le(out, 0.0); // Delta Z
+    out.push(0); // Optional[ItemInteractionData] = absent
+    out.push(0); // Optional[ItemStackRequest] = absent
+    out.push(0); // Optional[BlockActions] = absent
+}
+
+fn test_bedrock_sprint_jump_and_buckets() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 123);
+    for cx in 6 {
+        let _ = world::ensure_chunk(w, cx as i32, 0);
+    }
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "BedrockRunner", version::Edition.Bedrock, 0.5, 4.0, 8.5, 0);
+    pmgr.players[pidx].gamemode = 0;
+    pmgr.players[pidx].ac_profile.exempt = false;
+    anticheat::init_engine(anticheat::g_engine, anticheat::default_config());
+
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = -1;
+    bsrv.peers.push(bedrock_proto::BedrockPeer {
+        last_cx:    0,
+        last_cz:    0,
+        view_dist:  4,
+        connected:  true,
+        logged_in:  true,
+        spawned:    true,
+        player_idx: pidx,
+        entity_id:  pmgr.players[pidx].entity_id,
+        active:     true,
+    });
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    var drop_store = drops::Store {};
+    var containers = container::Store {};
+
+    let one: u64 = 1;
+    let f_sprint = (one << 4) | (one << 20);
+    let f_jump_start = f_sprint | (one << 3) | (one << 6) | (one << 31);
+    let f_jump_air = f_sprint | (one << 6);
+    let f_land = f_sprint | (one << 50);
+
+    // 1. Sustained 120-tick (6s) Bedrock sprint-jumping across chunks with periodic 2-tick UDP gaps
+    var px:       f64 = 0.5;
+    var cur_tick: i64 = 1;
+    for step_i in 120 {
+        let phase = step_i % 10;
+        let gap2 = (step_i > 0) && ((step_i % 19) == 0);
+        if gap2 { cur_tick += 2; } else { cur_tick += 1; }
+        let dx = if gap2 { 0.82 } else if phase == 0 { 0.45 } else { 0.36 };
+        let dy = if phase == 0 { 0.42 }
+            else if phase == 1 { 0.75 }
+            else if phase == 2 { 1.00 }
+            else if phase == 3 { 1.15 }
+            else if phase == 4 { 1.22 }
+            else if phase == 5 { 1.12 }
+            else if phase == 6 { 0.90 }
+            else if phase == 7 { 0.58 }
+            else if phase == 8 { 0.22 }
+            else { 0.0 };
+        let fl = if phase == 0 { f_jump_start } else if phase == 9 { f_land } else { f_jump_air };
+        px += dx;
+        var body: u8[>..] = [];
+        build_auth_input_body(body, px as f32, (4.0 + dy + 1.62) as f32, 8.5, cur_tick, fl);
+        bedrock_proto::handle_player_auth_input(bsrv, 0, body, w, pmgr, perms, drop_store, containers);
+        anticheat::decay_all(anticheat::g_engine);
+        assert(!pmgr.players[pidx].tp_pending);
+    }
+    assert(pmgr.players[pidx].x > 40.0);
+    assert(anticheat::profile_score(anticheat::g_engine, "BedrockRunner", anticheat::CHECK_SPEED) == 0.0);
+
+    // 2. Stale / retransmitted RakNet PlayerAuthInput (old tick) must be dropped without rollback
+    let pos_before_stale = pmgr.players[pidx].x;
+    var stale_body: u8[>..] = [];
+    build_auth_input_body(stale_body, 5.0, 5.62, 8.5, 20, f_sprint);
+    bedrock_proto::handle_player_auth_input(bsrv, 0, stale_body, w, pmgr, perms, drop_store, containers);
+    assert(abs(pmgr.players[pidx].x - pos_before_stale) < 0.001);
+    assert(!pmgr.players[pidx].tp_pending);
+
+    // 3. Genuine speed/teleport hack triggers setback, resets score, ignores in-flight packets, and clears on HandledTeleport
+    cur_tick += 1;
+    var hack_body: u8[>..] = [];
+    build_auth_input_body(hack_body, (pos_before_stale + 25.0) as f32, 5.62, 8.5, cur_tick, f_sprint);
+    bedrock_proto::handle_player_auth_input(bsrv, 0, hack_body, w, pmgr, perms, drop_store, containers);
+    assert(pmgr.players[pidx].tp_pending);
+    assert(abs(pmgr.players[pidx].x - pos_before_stale) < 0.001);
+    assert(anticheat::profile_score(anticheat::g_engine, "BedrockRunner", anticheat::CHECK_SPEED) == 0.0);
+
+    // In-flight pre-teleport packet during grace window is silently ignored (no score accumulation)
+    cur_tick += 1;
+    var inflight_body: u8[>..] = [];
+    build_auth_input_body(inflight_body, (pos_before_stale + 26.0) as f32, 5.62, 8.5, cur_tick, f_sprint);
+    bedrock_proto::handle_player_auth_input(bsrv, 0, inflight_body, w, pmgr, perms, drop_store, containers);
+    assert(pmgr.players[pidx].tp_pending);
+    assert(abs(pmgr.players[pidx].x - pos_before_stale) < 0.001);
+
+    // Client acknowledges teleport via InputFlagHandledTeleport (bit 37)
+    cur_tick += 1;
+    var ack_body: u8[>..] = [];
+    build_auth_input_body(ack_body, pos_before_stale as f32, 5.62, 8.5, cur_tick, one << 37);
+    bedrock_proto::handle_player_auth_input(bsrv, 0, ack_body, w, pmgr, perms, drop_store, containers);
+    assert(!pmgr.players[pidx].tp_pending);
+
+    // 4. Bedrock water bucket placement -> flows on ticks -> empty bucket scoops source back up
+    pmgr.players[pidx].x = 6.5;
+    pmgr.players[pidx].y = 4.0;
+    pmgr.players[pidx].z = 8.5;
+    pmgr.players[pidx].yaw = 0.0;
+    pmgr.players[pidx].pitch = 45.0;
+    let wb_id = item::id_by_name("minecraft:water_bucket");
+    let eb_id = item::id_by_name("minecraft:bucket");
+    assert(wb_id != item::ITEM_AIR && eb_id != item::ITEM_AIR);
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: wb_id, count: 1 };
+    bedrock_proto::handle_bedrock_click_block(bsrv, 0, pidx, 8, 3, 8, 1, 0, w, pmgr, drop_store);
+    assert(world::get_block(w, 8, 4, 8) == blocks::WATER);
+    assert(pmgr.players[pidx].inventory[0].item_id == eb_id);
+
+    for _ in 15 {
+        world::tick(w);
+        let _ = fluid::tick_scheduled(w);
+    }
+    assert(world::get_block(w, 9, 4, 8) == blocks::WATER + 1);
+
+    // Scoop water source back into empty bucket
+    bedrock_proto::handle_bedrock_click_block(bsrv, 0, pidx, 8, 4, 8, 1, 0, w, pmgr, drop_store);
+    assert(world::get_block(w, 8, 4, 8) == blocks::AIR);
+    assert(pmgr.players[pidx].inventory[0].item_id == wb_id);
+    anticheat::forget(anticheat::g_engine, "BedrockRunner");
+}
+
+fn test_bedrock_sound_swim_and_drop_sync() {
+    // 1. PlaySound (0x56) must encode LoopCount = 0 (play once; -1 loops infinitely on Bedrock 26.52).
+    var ps_pkt: u8[>..] = [];
+    bedrock_packets::encode_play_sound(ps_pkt, "step.stone", 10.5, 64.5, -3.5, 1.0, 0.79);
+    var ps_raw: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(ps_pkt, ps_raw));
+    let ps_id, ps_off, ps_len, _, ok_ps = bedrock_packets::unwrap_game_batch_at(ps_raw, 0);
+    assert(ok_ps && ps_id == bedrock_packets::PK_PLAY_SOUND);
+    let ps_body = ps_raw[ps_off..ps_off + ps_len];
+    let sname, sn_n, ok_sn = codec::read_string(ps_body, 0, 64);
+    assert(ok_sn && sname == "step.stone");
+    let sx, sx_n, ok_sx = codec::read_zigzag32(ps_body, sn_n);
+    let sy, sy_n, ok_sy = codec::read_zigzag32(ps_body, sn_n + sx_n);
+    let sz, sz_n, ok_sz = codec::read_zigzag32(ps_body, sn_n + sx_n + sy_n);
+    assert(ok_sx && ok_sy && ok_sz && sx == 84 && sy == 516 && sz == -28);
+    let after_vp = sn_n + sx_n + sy_n + sz_n + 8; // skip Volume(f32le) + Pitch(f32le)
+    let loop_cnt, lc_n, ok_lc = codec::read_zigzag32(ps_body, after_vp);
+    assert(ok_lc && loop_cnt == 0);
+    assert(after_vp + lc_n + 3 == ps_body.len);
+    assert(ps_body[after_vp + lc_n] == 0 && ps_body[after_vp + lc_n + 1] == 0 && ps_body[after_vp + lc_n + 2] == 0);
+
+    // 2. SetActorData (0x27) swimming flag must set bit 57 (SWIMMING), NEVER bit 56 (SPIN_ATTACK / Riptide).
+    var ad_pkt: u8[>..] = [];
+    bedrock_packets::encode_set_actor_data_player(ad_pkt, 42, 300, true, false, true, true, false, 100);
+    var ad_raw: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(ad_pkt, ad_raw));
+    let ad_id, ad_off, ad_len, _, ok_ad = bedrock_packets::unwrap_game_batch_at(ad_raw, 0);
+    assert(ok_ad && ad_id == bedrock_packets::PK_SET_ACTOR_DATA);
+    let ad_body = ad_raw[ad_off..ad_off + ad_len];
+    let rt_id, n_rt, ok_rt = codec::read_i64(ad_body, 0);
+    let md_cnt, n_mc, ok_mc = codec::read_i32(ad_body, n_rt);
+    assert(ok_rt && ok_mc && rt_id == 42 && md_cnt == 6);
+    var off_m = n_rt + n_mc;
+    let k0, nk0, ok_k0 = codec::read_i32(ad_body, off_m);
+    off_m += nk0;
+    let t0, nt0, ok_t0 = codec::read_i32(ad_body, off_m);
+    off_m += nt0;
+    assert(ok_k0 && ok_t0 && k0 == 0 && t0 == 7 && ad_body[off_m] == 7);
+    off_m++;
+    let flags, _, ok_fl = codec::read_zigzag64(ad_body, off_m);
+    let one: i64 = 1;
+    assert(ok_fl);
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_SWIMMING)) != 0);
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_SPIN_ATTACK)) == 0);
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_SPRINTING)) != 0);
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_BREATHING)) != 0);
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_HAS_COLLISION)) != 0);
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_HAS_GRAVITY)) != 0);
+
+    // 3. AddItemActor (0x0F) uses zero velocity + omits HasGravity, and sync_new_drops + sync_drops
+    //    emits AddItemActor followed IMMEDIATELY on Tick 1 by MoveActorDelta (0x6F, Ticks=1) so
+    //    Bedrock item drops glide smoothly with 0ms freeze on block break.
+    var cfg = config::default_config();
+    cfg.bedrock.bind = "127.0.0.1";
+    cfg.bedrock.port = 39138;
+    var bsrv = bedrock_proto::Server {};
+    assert(bedrock_proto::start(bsrv, cfg));
+    let cli = net::udp_bind("127.0.0.1", 39139);
+    assert(cli >= 0);
+
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 55);
+    let _ = world::ensure_chunk(w, 0, 0);
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "DropViewer", version::Edition.Bedrock, 20.0, 4.0, 20.0, 0);
+    let peer_idx = bedrock_proto::ensure_peer(bsrv, "127.0.0.1", 39139);
+    assert(peer_idx >= 0);
+    bsrv.peers[peer_idx].connected = true;
+    bsrv.peers[peer_idx].logged_in = true;
+    bsrv.peers[peer_idx].spawned = true;
+    bsrv.peers[peer_idx].player_idx = pidx;
+    bsrv.peers[peer_idx].entity_id = pmgr.players[pidx].entity_id;
+
+    var jsrv = java_proto::Server {};
+    var drop_store = drops::Store {};
+    let drop_id = drops::spawn(drop_store, 4.5, 5.5, 4.5, item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 1 });
+    assert(drop_id > 0);
+
+    // Tick 1: sync_new_drops emits AddItemActor(0x0F) with zero velocity, then tick_world + sync_drops
+    //         emits MoveActorDelta(0x6F, Ticks=1) immediately on the same tick.
+    crossplay::sync_new_drops(jsrv, bsrv, drop_store);
+    drops::tick_world(drop_store, w);
+    assert(!drop_store.items[0].on_ground && !drop_store.items[0].settled_synced);
+    crossplay::sync_drops(jsrv, bsrv, drop_store, pmgr);
+
+    var peer_s: u8[>..] = [];
+    var dgram1: u8[>..] = [];
+    var tries = 0;
+    while dgram1.len == 0 && tries < 200 {
+        let _ = net::udp_recvfrom(cli, peer_s, dgram1);
+        tries++;
+    }
+    assert(dgram1.len > 10 && dgram1[0] >= 0x80 && dgram1[0] <= 0x8F);
+    let pf1 = bedrock_packets::parse_frameset_frame(dgram1, 4);
+    assert(pf1.ok && pf1.payload_len > 0);
+    var raw1: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(dgram1[pf1.payload_start..pf1.payload_start + pf1.payload_len], raw1));
+    let pk1_id, pk1_off, pk1_len, _, ok_pk1 = bedrock_packets::unwrap_game_batch_at(raw1, 0);
+    assert(ok_pk1 && pk1_id == bedrock_packets::PK_ADD_ITEM_ACTOR);
+    let ai_body = raw1[pk1_off..pk1_off + pk1_len];
+    let ai_uid, n_au, ok_au = codec::read_zigzag64(ai_body, 0);
+    let ai_rid, n_ar, ok_ar = codec::read_i64(ai_body, n_au);
+    assert(ok_au && ok_ar && ai_uid == drop_id && ai_rid == drop_id);
+    let _, _, off_it, ok_it = bedrock_packets::read_item_instance(ai_body, n_au + n_ar);
+    assert(ok_it);
+    let vx0, ok_vx0 = binary::read_f32le(ai_body, off_it + 12);
+    let vy0, ok_vy0 = binary::read_f32le(ai_body, off_it + 16);
+    let vz0, ok_vz0 = binary::read_f32le(ai_body, off_it + 20);
+    assert(ok_vx0 && ok_vy0 && ok_vz0 && vx0 == 0.0 && vy0 == 0.0 && vz0 == 0.0);
+    let off_md = off_it + 24; // skip Position(12B) + Velocity(12B)
+    let imd_cnt, n_imc, ok_imc = codec::read_i32(ai_body, off_md);
+    assert(ok_imc && imd_cnt == 3);
+    let ik0, n_ik0, ok_ik0 = codec::read_i32(ai_body, off_md + n_imc);
+    let it0, n_it0, ok_it0 = codec::read_i32(ai_body, off_md + n_imc + n_ik0);
+    assert(ok_ik0 && ok_it0 && ik0 == 0 && it0 == 7 && ai_body[off_md + n_imc + n_ik0 + n_it0] == 7);
+    let iflags, _, ok_ifl = codec::read_zigzag64(ai_body, off_md + n_imc + n_ik0 + n_it0 + 1);
+    assert(ok_ifl && (iflags & (one << bedrock_packets::ENTITY_FLAG_HAS_COLLISION)) != 0);
+    assert((iflags & (one << bedrock_packets::ENTITY_FLAG_HAS_GRAVITY)) == 0);
+
+    // Datagram 2 (same tick!): MoveActorDelta (0x6F) with Ticks=1 and airborne on_ground=0
+    peer_s.clear();
+    var dgram2: u8[>..] = [];
+    tries = 0;
+    while dgram2.len == 0 && tries < 200 {
+        let _ = net::udp_recvfrom(cli, peer_s, dgram2);
+        tries++;
+    }
+    assert(dgram2.len > 10);
+    let pf2 = bedrock_packets::parse_frameset_frame(dgram2, 4);
+    assert(pf2.ok && pf2.payload_len > 0);
+    var raw2: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(dgram2[pf2.payload_start..pf2.payload_start + pf2.payload_len], raw2));
+    let pk2_id, pk2_off, pk2_len, _, ok_pk2 = bedrock_packets::unwrap_game_batch_at(raw2, 0);
+    assert(ok_pk2 && pk2_id == bedrock_packets::PK_MOVE_ACTOR_DELTA);
+    let mv_body = raw2[pk2_off..pk2_off + pk2_len];
+    let mv_eid, n_mve, ok_mve = codec::read_i64(mv_body, 0);
+    assert(ok_mve && mv_eid == drop_id);
+    assert(mv_body[n_mve] == 1 && mv_body[n_mve + 5] == 1 && mv_body[n_mve + 10] == 1); // Optional X/Y/Z present
+    let mv_y, ok_mvy = binary::read_f32le(mv_body, n_mve + 6);
+    assert(ok_mvy && abs(mv_y - (drop_store.items[0].y + crossplay::BEDROCK_ITEM_Y_OFFSET)) < 0.001);
+    let tail_off = n_mve + 15; // 3 * (1B opt + 4B f32)
+    assert(mv_body[tail_off] == 0 && mv_body[tail_off + 1] == 0 && mv_body[tail_off + 2] == 0); // RotX/Y/Head absent
+    assert(mv_body[tail_off + 3] == 0 && mv_body[tail_off + 4] == 0); // on_ground=0, force_move=0
+    assert(mv_body[tail_off + 5] == 0 && mv_body[tail_off + 6] == 0); // force_local=0, force_completion=0
+    let mv_ticks, _, ok_mvt = codec::read_i64(mv_body, tail_off + 7);
+    assert(ok_mvt && mv_ticks == 1);
+
+    // Tick until drop settles on the superflat ground (y = 4.0) and stops broadcasting
+    for _ in 40 {
+        drops::tick_world(drop_store, w);
+        crossplay::sync_drops(jsrv, bsrv, drop_store, pmgr);
+    }
+    assert(drop_store.items[0].on_ground && drop_store.items[0].settled_synced);
+    // Drain packets sent during settling
+    var drain: u8[>..] = [];
+    for _ in 64 {
+        peer_s.clear();
+        drain.clear();
+        if net::udp_recvfrom(cli, peer_s, drain) <= 0 { break; }
+    }
+    // Resting drop must emit 0 movement packets
+    drops::tick_world(drop_store, w);
+    crossplay::sync_drops(jsrv, bsrv, drop_store, pmgr);
+    peer_s.clear();
+    drain.clear();
+    assert(net::udp_recvfrom(cli, peer_s, drain) <= 0);
+
+    net::close(cli);
+    bedrock_proto::stop(bsrv);
+}
+
+fn test_block_placement_hitbox_and_falling_blocks() {
+    // 1. Standing on a 1-block pillar without jumping must reject solid placement into the player's hitbox,
+    //    while non-solid blocks (torch) and jumping above the cell succeed cleanly.
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 77);
+    w.falling_entities_enabled = true;
+    let _ = world::ensure_chunk(w, 0, 0);
+
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "PillarBuilder", version::Edition.Bedrock, 8.5, 4.0, 8.5, 0);
+    pmgr.players[pidx].gamemode = 0;
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 64 };
+
+    var cfg = config::default_config();
+    cfg.bedrock.bind = "127.0.0.1";
+    cfg.bedrock.port = 39140;
+    var bsrv = bedrock_proto::Server {};
+    assert(bedrock_proto::start(bsrv, cfg));
+    let cli = net::udp_bind("127.0.0.1", 39141);
+    assert(cli >= 0);
+    let peer_idx = bedrock_proto::ensure_peer(bsrv, "127.0.0.1", 39141);
+    assert(peer_idx >= 0);
+    bsrv.peers[peer_idx].connected = true;
+    bsrv.peers[peer_idx].logged_in = true;
+    bsrv.peers[peer_idx].spawned = true;
+    bsrv.peers[peer_idx].player_idx = pidx;
+    bsrv.peers[peer_idx].entity_id = pmgr.players[pidx].entity_id;
+
+    var drop_store = drops::Store {};
+    // Click top face of (8, 3, 8) -> target (8, 4, 8) overlaps standing player legs [4.0, 5.8]
+    bedrock_proto::handle_bedrock_click_block(bsrv, peer_idx, pidx, 8, 3, 8, 1, 0, w, pmgr, drop_store);
+    assert(world::get_block(w, 8, 4, 8) == blocks::AIR);
+    assert(pmgr.players[pidx].inventory[0].count == 64);
+
+    // Non-solid blocks (torch) are always allowed inside player hitbox
+    assert(player::can_place_block_at(pmgr, 8, 4, 8, blocks::TORCH));
+
+    // Jumping above (8, 4, 8) clears the AABB so pillar placement succeeds
+    pmgr.players[pidx].y = 5.05;
+    bedrock_proto::handle_bedrock_click_block(bsrv, peer_idx, pidx, 8, 3, 8, 1, 0, w, pmgr, drop_store);
+    assert(world::get_block(w, 8, 4, 8) == blocks::COBBLESTONE);
+    assert(pmgr.players[pidx].inventory[0].count == 63);
+
+    // Double-slab merge rejected when standing on bottom slab (p.y = 4.5), allowed after jump (p.y = 5.05)
+    pmgr.players[pidx].x = 10.5;
+    pmgr.players[pidx].y = 4.5;
+    pmgr.players[pidx].z = 8.5;
+    assert(!player::can_place_block_at(pmgr, 10, 4, 8, blocks::OAK_PLANKS));
+    pmgr.players[pidx].y = 5.05;
+    assert(player::can_place_block_at(pmgr, 10, 4, 8, blocks::OAK_PLANKS));
+
+    // Drain placement packets from UDP socket before testing FallingBlock wire sync
+    var peer_s: u8[>..] = [];
+    var drain:  u8[>..] = [];
+    for _ in 32 {
+        peer_s.clear();
+        drain.clear();
+        if net::udp_recvfrom(cli, peer_s, drain) <= 0 { break; }
+    }
+
+    // 2. FallingBlock entity: sand placed in mid-air detaches into a real FallingBlock entity,
+    //    emits AddActor("minecraft:falling_block", Variant=SAND) + MoveActorDelta(ticks=1),
+    //    accelerates smoothly under gravity, and solidifies onto the floor + emits RemoveActor.
+    var jsrv = java_proto::Server {};
+    var fstore = falling::Store {};
+    world::set_block(w, 6, 8, 6, blocks::SAND);
+    assert(world::get_block(w, 6, 8, 6) == blocks::SAND);
+
+    world::tick(w);
+    let _ = falling::spawn_due_from_world(fstore, w);
+    world::tick(w);
+    let spawned = falling::spawn_due_from_world(fstore, w);
+    assert(spawned == 1 && falling::active_count(fstore) == 1);
+    assert(world::get_block(w, 6, 8, 6) == blocks::AIR);
+    let fb_id = fstore.blocks[0].id;
+
+    crossplay::sync_new_falling_blocks(jsrv, bsrv, fstore);
+    falling::tick_world(fstore, w, drop_store);
+    assert(falling::active_count(fstore) == 1 && fstore.blocks[0].y < 8.0);
+    crossplay::sync_falling_blocks(jsrv, bsrv, fstore);
+
+    // Datagram 1: AddActor (0x0D) for "minecraft:falling_block"
+    peer_s.clear();
+    var fg1: u8[>..] = [];
+    var tries = 0;
+    while fg1.len == 0 && tries < 200 {
+        let _ = net::udp_recvfrom(cli, peer_s, fg1);
+        tries++;
+    }
+    assert(fg1.len > 10);
+    let fpf1 = bedrock_packets::parse_frameset_frame(fg1, 4);
+    assert(fpf1.ok && fpf1.payload_len > 0);
+    var fraw1: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(fg1[fpf1.payload_start..fpf1.payload_start + fpf1.payload_len], fraw1));
+    let fpk1_id, fpk1_off, fpk1_len, _, ok_fpk1 = bedrock_packets::unwrap_game_batch_at(fraw1, 0);
+    assert(ok_fpk1 && fpk1_id == bedrock_packets::PK_ADD_ACTOR);
+    let fa_body = fraw1[fpk1_off..fpk1_off + fpk1_len];
+    let fa_uid, n_fau, ok_fau = codec::read_zigzag64(fa_body, 0);
+    let fa_rid, n_far, ok_far = codec::read_i64(fa_body, n_fau);
+    let fa_type, n_fat, ok_fat = codec::read_string(fa_body, n_fau + n_far, 64);
+    assert(ok_fau && ok_far && ok_fat && fa_uid == fb_id && fa_rid == fb_id && fa_type == "minecraft:falling_block");
+    let fa_y, ok_fay = binary::read_f32le(fa_body, n_fau + n_far + n_fat + 4);
+    assert(ok_fay && abs(fa_y - (8.0 + crossplay::BEDROCK_FALLING_Y_OFFSET)) < 0.01);
+
+    // Datagram 2: MoveActorDelta (0x6F) with Ticks=1 and center Y = fb.y + 0.49
+    peer_s.clear();
+    var fg2: u8[>..] = [];
+    tries = 0;
+    while fg2.len == 0 && tries < 200 {
+        let _ = net::udp_recvfrom(cli, peer_s, fg2);
+        tries++;
+    }
+    assert(fg2.len > 10);
+    let fpf2 = bedrock_packets::parse_frameset_frame(fg2, 4);
+    assert(fpf2.ok && fpf2.payload_len > 0);
+    var fraw2: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(fg2[fpf2.payload_start..fpf2.payload_start + fpf2.payload_len], fraw2));
+    let fpk2_id, fpk2_off, fpk2_len, _, ok_fpk2 = bedrock_packets::unwrap_game_batch_at(fraw2, 0);
+    assert(ok_fpk2 && fpk2_id == bedrock_packets::PK_MOVE_ACTOR_DELTA);
+    let fmv_body = fraw2[fpk2_off..fpk2_off + fpk2_len];
+    let fmv_eid, n_fmve, ok_fmve = codec::read_i64(fmv_body, 0);
+    assert(ok_fmve && fmv_eid == fb_id);
+    let fmv_y, ok_fmvy = binary::read_f32le(fmv_body, n_fmve + 6);
+    assert(ok_fmvy && abs(fmv_y - (fstore.blocks[0].y + crossplay::BEDROCK_FALLING_Y_OFFSET)) < 0.001);
+    let fmv_ticks, _, ok_fmvt = codec::read_i64(fmv_body, n_fmve + 15 + 7);
+    assert(ok_fmvt && fmv_ticks == 1);
+
+    // Step until sand lands on superflat ground (y=3 solid -> lands at y=4) and verify RemoveActor (0x0E)
+    var saw_remove = false;
+    for _ in 30 {
+        falling::tick_world(fstore, w, drop_store);
+        crossplay::sync_falling_blocks(jsrv, bsrv, fstore);
+        for _ in 8 {
+            peer_s.clear();
+            drain.clear();
+            if net::udp_recvfrom(cli, peer_s, drain) <= 0 { break; }
+            let pf_l = bedrock_packets::parse_frameset_frame(drain, 4);
+            if pf_l.ok && pf_l.payload_len > 0 {
+                var raw_l: u8[>..] = [];
+                if bedrock_packets::decompress_game_batch(drain[pf_l.payload_start..pf_l.payload_start + pf_l.payload_len], raw_l) {
+                    let pid_l, _, _, _, ok_pl = bedrock_packets::unwrap_game_batch_at(raw_l, 0);
+                    if ok_pl && pid_l == bedrock_packets::PK_REMOVE_ACTOR { saw_remove = true; }
+                }
+            }
+        }
+    }
+    assert(world::get_block(w, 6, 4, 6) == blocks::SAND);
+    assert(falling::active_count(fstore) == 0);
+    assert(saw_remove);
+
+    // 3. Sand falling onto a torch breaks into an item drop instead of overwriting the torch
+    let drops_before_torch = drops::active_count(drop_store);
+    world::set_block(w, 4, 4, 6, blocks::TORCH);
+    world::set_block(w, 4, 7, 6, blocks::SAND);
+    for _ in 30 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, drop_store);
+    }
+    assert(world::get_block(w, 4, 4, 6) == blocks::TORCH);
+    assert(world::get_block(w, 4, 5, 6) == blocks::AIR);
+    assert(falling::active_count(fstore) == 0);
+    assert(drops::active_count(drop_store) == drops_before_torch + 1);
+
+    net::close(cli);
+    bedrock_proto::stop(bsrv);
 }

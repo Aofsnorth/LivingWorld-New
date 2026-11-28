@@ -2,6 +2,7 @@
 namespace java_proto;
 
 import std;
+import os;
 import math;
 import binary;
 import core.net;
@@ -26,6 +27,7 @@ import world.crack;
 import world.hunger;
 import world.weather;
 import world.redstone;
+import world.fluid;
 import entity.player;
 import entity.mob;
 import entity.combat_sim;
@@ -35,6 +37,185 @@ import protocol.java_registries;
 import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.chunks;
+
+fn java_offset_by_face(bx: i32, by: i32, bz: i32, face: i32) -> i32, i32, i32 {
+    if face == 0 { return bx, by - 1, bz; }
+    if face == 1 { return bx, by + 1, bz; }
+    if face == 2 { return bx, by, bz - 1; }
+    if face == 3 { return bx, by, bz + 1; }
+    if face == 4 { return bx - 1, by, bz; }
+    if face == 5 { return bx + 1, by, bz; }
+    return bx, by, bz;
+}
+
+fn try_use_java_bucket(
+    s:          Server&,
+    c:          JavaConn&,
+    slot:       i64,
+    has_block:  bool,
+    bx:         i32,
+    by:         i32,
+    bz:         i32,
+    face:       i32,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+) -> bool {
+    if slot < 0 || slot >= 9 { return false; }
+    let held = pmgr.players[c.player_idx].inventory[slot];
+    if item::is_empty(held) { return false; }
+    var iname: u8[>..] = [];
+    item::append_name(held.item_id, iname);
+
+    let is_water_b = iname == "minecraft:water_bucket";
+    let is_lava_b = iname == "minecraft:lava_bucket";
+    let is_empty_b = iname == "minecraft:bucket";
+    if !is_water_b && !is_lava_b && !is_empty_b { return false; }
+
+    if is_water_b || is_lava_b {
+        if !has_block { return false; }
+        let target_blk = world::get_block(w, bx, by, bz);
+        var px = bx;
+        var py = by;
+        var pz = bz;
+        if !blocks::is_replaceable(target_blk) {
+            let ox, oy, oz = java_offset_by_face(bx, by, bz, face);
+            px = ox;
+            py = oy;
+            pz = oz;
+        }
+        let existing = world::get_block(w, px, py, pz);
+        if !blocks::is_replaceable(existing) && !blocks::is_air_like(existing) {
+            var rb: u8[>..] = [];
+            java_packets::encode_block_update(rb, px, py, pz, existing);
+            send_conn(c, rb);
+            return true;
+        }
+        let place_blk = if is_lava_b { blocks::LAVA } else { blocks::WATER };
+        let reach_ok = anticheat::check_player_block_reach(
+            pmgr.players[c.player_idx].x,
+            pmgr.players[c.player_idx].y,
+            pmgr.players[c.player_idx].z,
+            px,
+            py,
+            pz,
+            pmgr.players[c.player_idx].gamemode == 1,
+            pmgr.players[c.player_idx].ac_profile,
+        );
+        if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, px, py, pz, place_blk) {
+            var rb: u8[>..] = [];
+            java_packets::encode_block_update(rb, px, py, pz, existing);
+            send_conn(c, rb);
+            return true;
+        }
+        world::set_block(w, px, py, pz, place_blk);
+        broadcast_block_update(s, px, py, pz, place_blk);
+        var snd: u8[>..] = [];
+        let sname: const u8[:] = if is_lava_b { "minecraft:item.bucket.empty_lava" } else { "minecraft:item.bucket.empty" };
+        java_packets::encode_sound(snd, sname, 4, px + 0.5, py + 0.5, pz + 0.5, 1.0, 1.0, 0);
+        broadcast_play(s, snd);
+        if pmgr.players[c.player_idx].gamemode != 1 {
+            let empty_id = item::id_by_name("minecraft:bucket");
+            pmgr.players[c.player_idx].inventory[slot] = item::ItemStack { item_id: empty_id, count: 1 };
+            sync_hotbar(c, pmgr.players[c.player_idx]);
+        }
+        return true;
+    }
+
+    let p = pmgr.players[c.player_idx];
+    let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    var fx, fy, fz, fblk, found = fluid::raycast_source(w, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
+    if !found && has_block {
+        let cb = world::get_block(w, bx, by, bz);
+        if cb == blocks::WATER || cb == blocks::LAVA {
+            fx = bx; fy = by; fz = bz; fblk = cb; found = true;
+        } else {
+            let ox, oy, oz = java_offset_by_face(bx, by, bz, face);
+            let ab = world::get_block(w, ox, oy, oz);
+            if ab == blocks::WATER || ab == blocks::LAVA {
+                fx = ox; fy = oy; fz = oz; fblk = ab; found = true;
+            }
+        }
+    }
+    if !found { return false; }
+    let reach_ok = anticheat::check_player_block_reach(
+        p.x, p.y, p.z, fx, fy, fz, p.gamemode == 1, pmgr.players[c.player_idx].ac_profile,
+    );
+    if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, fx, fy, fz, fblk) {
+        var rb: u8[>..] = [];
+        java_packets::encode_block_update(rb, fx, fy, fz, fblk);
+        send_conn(c, rb);
+        return true;
+    }
+    world::set_block(w, fx, fy, fz, blocks::AIR);
+    broadcast_block_update(s, fx, fy, fz, blocks::AIR);
+    var fsnd: u8[>..] = [];
+    let fsname: const u8[:] = if fblk == blocks::LAVA { "minecraft:item.bucket.fill_lava" } else { "minecraft:item.bucket.fill" };
+    java_packets::encode_sound(fsnd, fsname, 4, fx + 0.5, fy + 0.5, fz + 0.5, 1.0, 1.0, 0);
+    broadcast_play(s, fsnd);
+    if pmgr.players[c.player_idx].gamemode != 1 {
+        let filled_id = item::id_by_name(if fblk == blocks::LAVA { "minecraft:lava_bucket" } else { "minecraft:water_bucket" });
+        if pmgr.players[c.player_idx].inventory[slot].count <= 1 {
+            pmgr.players[c.player_idx].inventory[slot] = item::ItemStack { item_id: filled_id, count: 1 };
+        } else {
+            pmgr.players[c.player_idx].inventory[slot].count--;
+            let filled_st = item::ItemStack { item_id: filled_id, count: 1 };
+            if !player::give_item(pmgr.players[c.player_idx], filled_st) {
+                let _ = drops::spawn(drop_store, p.x, p.y + 0.5, p.z, filled_st);
+            }
+        }
+        sync_hotbar(c, pmgr.players[c.player_idx]);
+    }
+    return true;
+}
+
+fn validate_java_move(
+    c:         JavaConn&,
+    nx:        f64,
+    ny:        f64,
+    nz:        f64,
+    yaw:       f32,
+    pitch:     f32,
+    on_ground: bool,
+    w:         world::World&,
+    pmgr:      player::Manager&,
+) -> bool {
+    let now_ns = clock_ns();
+    var just_acked_tp = false;
+    if pmgr.players[c.player_idx].tp_pending {
+        let tdx = nx - pmgr.players[c.player_idx].tp_x;
+        let tdy = ny - pmgr.players[c.player_idx].tp_y;
+        let tdz = nz - pmgr.players[c.player_idx].tp_z;
+        let near_tp = (tdx * tdx + tdy * tdy + tdz * tdz) <= 4.0;
+        let ac_ex_tp = pmgr.players[c.player_idx].gamemode == 1 || pmgr.players[c.player_idx].gamemode == 3 || pmgr.players[c.player_idx].ac_profile.exempt;
+        if near_tp || ac_ex_tp {
+            pmgr.players[c.player_idx].tp_pending = false;
+            pmgr.players[c.player_idx].last_move_ns = now_ns;
+            just_acked_tp = true;
+        } else if now_ns < pmgr.players[c.player_idx].tp_grace_until_ns {
+            return false;
+        } else {
+            pmgr.players[c.player_idx].tp_pending = false;
+        }
+    }
+    let p0 = pmgr.players[c.player_idx];
+    var move_dt: f64 = 0.05;
+    if p0.last_move_ns > 0 && now_ns > p0.last_move_ns {
+        let real_dt = ((now_ns - p0.last_move_ns) as f64) / 1000000000.0;
+        if real_dt > move_dt { move_dt = real_dt; }
+    }
+    let ac_exempt = p0.gamemode == 1 || p0.gamemode == 3 || p0.ac_profile.exempt;
+    let ac_mult = player::movement_anticheat_mult(pmgr.players[c.player_idx], w);
+    if !just_acked_tp && !anticheat::check_player_move_dt(p0.username, p0.x, p0.y, p0.z, nx, ny, nz, yaw, pitch, p0.sprinting, p0.on_ground && on_ground, ac_exempt, move_dt, ac_mult) {
+        player::mark_server_teleport(pmgr.players[c.player_idx], p0.x, p0.y, p0.z, 600000000);
+        var sb: u8[>..] = [];
+        java_packets::encode_sync_player_pos(sb, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, 999);
+        send_conn(c, sb);
+        return false;
+    }
+    pmgr.players[c.player_idx].last_move_ns = now_ns;
+    return true;
+}
 
 fn handle_play_world(
     s:          Server&,
@@ -50,11 +231,7 @@ fn handle_play_world(
         let nx, ny, nz, on_ground, ok = java_packets::decode_move_pos(payload);
         if ok {
             let p0 = pmgr.players[c.player_idx];
-            let ac_exempt = p0.gamemode == 1 || p0.gamemode == 3 || p0.ac_profile.exempt;
-            if !anticheat::check_player_move(p0.username, p0.x, p0.y, p0.z, nx, ny, nz, p0.yaw, p0.pitch, p0.sprinting, on_ground, ac_exempt) {
-                var sb: u8[>..] = [];
-                java_packets::encode_sync_player_pos(sb, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, 999);
-                send_conn(c, sb);
+            if !validate_java_move(c, nx, ny, nz, p0.yaw, p0.pitch, on_ground, w, pmgr) {
                 return true;
             }
             let fdmg = player::update_movement_in_world(pmgr.players[c.player_idx], w, nx, ny, nz, on_ground);
@@ -84,12 +261,7 @@ fn handle_play_world(
     } else if pid == java_packets::SB_PLAY_MOVE_POS_ROT {
         let nx, ny, nz, yaw, pitch, on_ground, ok = java_packets::decode_move_pos_rot(payload);
         if ok {
-            let p0 = pmgr.players[c.player_idx];
-            let ac_exempt = p0.gamemode == 1 || p0.gamemode == 3 || p0.ac_profile.exempt;
-            if !anticheat::check_player_move(p0.username, p0.x, p0.y, p0.z, nx, ny, nz, yaw, pitch, p0.sprinting, on_ground, ac_exempt) {
-                var sb: u8[>..] = [];
-                java_packets::encode_sync_player_pos(sb, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, 999);
-                send_conn(c, sb);
+            if !validate_java_move(c, nx, ny, nz, yaw, pitch, on_ground, w, pmgr) {
                 return true;
             }
             pmgr.players[c.player_idx].yaw = yaw;
@@ -486,6 +658,9 @@ fn handle_play_world(
                 }
             }
             let slot = pmgr.players[c.player_idx].selected_slot as i64;
+            if try_use_java_bucket(s, c, slot, true, bx, by, bz, face, w, pmgr, drop_store) {
+                return true;
+            }
             let held = pmgr.players[c.player_idx].inventory[slot];
             let base_place = if !item::is_empty(held) { item::props(held.item_id).places_block } else { blocks::AIR };
             if base_place != blocks::AIR {
@@ -494,6 +669,13 @@ fn handle_play_world(
                 // 1. Try double-slab merge on clicked block first
                 let merged = blocks::try_merge_double_slab(target_blk, bname, face, cy);
                 if merged >= 0 {
+                    if !player::can_place_block_at(pmgr, bx, by, bz, merged as u16) {
+                        var rb_m: u8[>..] = [];
+                        java_packets::encode_block_update(rb_m, bx, by, bz, target_blk);
+                        send_conn(c, rb_m);
+                        sync_hotbar(c, pmgr.players[c.player_idx]);
+                        return true;
+                    }
                     world::set_block(w, bx, by, bz, merged as u16);
                     broadcast_block_update(s, bx, by, bz, merged as u16);
                     if pmgr.players[c.player_idx].gamemode != 1 && pmgr.players[c.player_idx].inventory[slot].count > 0 {
@@ -539,10 +721,13 @@ fn handle_play_world(
                         pmgr.players[c.player_idx].gamemode == 1,
                         pmgr.players[c.player_idx].ac_profile,
                     );
-                    if !place_reach_ok || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, px, py, pz, final_id) {
+                    if !place_reach_ok
+                        || !player::can_place_block_at(pmgr, px, py, pz, final_id)
+                        || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, px, py, pz, final_id) {
                         var rb: u8[>..] = [];
                         java_packets::encode_block_update(rb, px, py, pz, existing);
                         send_conn(c, rb);
+                        sync_hotbar(c, pmgr.players[c.player_idx]);
                         return true;
                     }
                     world::set_block(w, px, py, pz, final_id);

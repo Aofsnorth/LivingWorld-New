@@ -325,7 +325,7 @@ fn encode_update_abilities(out: u8[>..]&, unique_id: i64, gamemode: i32, is_op: 
 }
 
 // SetActorData (0x27) updating Flags (OnFire=0, Sneaking=1, Sprinting=3, Breathing=35,
-// HasCollision=48, HasGravity=49, Swimming=56), AirSupply, Scale=1.0, AirSupplyMax=300,
+// HasCollision=48, HasGravity=49, Swimming=57), AirSupply, Scale=1.0, AirSupplyMax=300,
 // Width=0.6, Height (1.8 standing, 1.5 sneaking, 0.6 swimming) in ascending key order.
 // Protocol 2193 EntityMetadata entries encode: key(Varuint32) + type(Varuint32 cereal selector) + legacyType(u8) + value.
 fn encode_set_actor_data_player(
@@ -347,12 +347,12 @@ fn encode_set_actor_data_player(
     codec::write_u32(body, 7);
     body.push(7);
     let one: i64 = 1;
-    var flags: i64 = (one << 48) | (one << 49); // HasCollision | HasGravity
-    if on_fire { flags = flags | (one << 0); }
-    if sneaking { flags = flags | (one << 1); }
-    if sprinting { flags = flags | (one << 3); }
-    if breathing { flags = flags | (one << 35); }
-    if swimming { flags = flags | (one << 56); }
+    var flags: i64 = (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_HAS_GRAVITY);
+    if on_fire { flags = flags | (one << ENTITY_FLAG_ON_FIRE); }
+    if sneaking { flags = flags | (one << ENTITY_FLAG_SNEAKING); }
+    if sprinting { flags = flags | (one << ENTITY_FLAG_SPRINTING); }
+    if breathing { flags = flags | (one << ENTITY_FLAG_BREATHING); }
+    if swimming { flags = flags | (one << ENTITY_FLAG_SWIMMING); }
     codec::write_zigzag64(body, flags);
     // Key 7: AirSupply (type 1 = Int16)
     let clamped_air: i16 = if air_supply < 0 { 0 } else if air_supply > 300 { 300 } else { air_supply };

@@ -136,6 +136,26 @@ fn encode_spawn_item_entity(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f6
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, meta);
 }
 
+// Spawn a falling block entity (type 52 = minecraft:falling_block in Java 26.3, data = Java block state ID).
+fn encode_spawn_falling_block(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, java_block_state: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    for i in 16 {
+        let b = ((entity_id + i as i32 * 23) & 0xFF) as u8;
+        body.push(if i == 6 { (b & 0x0F) | 0x40 } else if i == 8 { (b & 0x3F) | 0x80 } else { b });
+    }
+    codec::write_i32(body, 52); // minecraft:falling_block in 26.3
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    body.push(0); // lpVec3 zero velocity
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    codec::write_i32(body, java_block_state);
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}
+
 fn encode_hurt_animation(out: u8[>..]&, entity_id: i32, yaw: f32) {
     var body: u8[>..] = [];
     codec::write_i32(body, entity_id);

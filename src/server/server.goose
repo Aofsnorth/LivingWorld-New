@@ -12,6 +12,7 @@ import core.version;
 import core.access;
 import gameplay.permission;
 import entity.drops;
+import entity.falling;
 import gameplay.container;
 import command.command;
 import gameplay.anticheat;
@@ -20,6 +21,7 @@ import world.terrain;
 import world.persistence;
 import world.weather;
 import world.redstone;
+import world.fluid;
 import world.randomticks;
 import entity.mobspawn;
 import world.crack;
@@ -37,6 +39,7 @@ const TICK_INTERVAL_NS: i64 = 50000000; // 20 Hz = 50 ms
 
 var g_projectiles = combat_sim::ProjectileStore {};
 var g_cracks = crack::Tracker {};
+var g_falling = falling::Store {};
 
 struct Runtime {
     cfg:            config::Config        = config::Config {},
@@ -89,6 +92,7 @@ fn init_server(
     }
 
     world::init(w, cfg.world, seed);
+    w.falling_entities_enabled = true;
     if restored_daytime > 0 {
         w.daytime = restored_daytime;
     }
@@ -253,7 +257,9 @@ fn tick_once(
 
     w.block_changes.clear();
     world::tick(w);
+    let _ = falling::spawn_due_from_world(g_falling, w);
     let _ = redstone::tick_scheduled(w);
+    let _ = fluid::tick_scheduled(w);
     if w.weather_changed {
         crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state.phase);
         w.weather_changed = false;
@@ -272,6 +278,21 @@ fn tick_once(
         }
     }
     w.block_changes.clear();
+
+    // Spawn newly detached falling blocks at their exact block origin, step gravity once,
+    // broadcast any landed solid blocks BEFORE RemoveActor/RemoveEntity (zero landing flicker),
+    // and stream 20Hz Bedrock MoveActorDelta (ticks=1) updates.
+    crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
+    falling::tick_world(g_falling, w, drop_store);
+    if w.block_changes.len > 0 {
+        for bc in w.block_changes {
+            if bc.dim == world::DIM_OVERWORLD {
+                crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, bc.x, bc.y, bc.z, bc.new_state);
+            }
+        }
+        w.block_changes.clear();
+    }
+    crossplay::sync_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
     crack::tick(g_cracks);
     var prev_hp:   f32[>..] = [];
     var prev_food: i32[>..] = [];
@@ -332,21 +353,25 @@ fn tick_once(
         let bedrock_spawn = config::eq_ignore_case(rt.cfg.world.spawn_mode, "bedrock");
         let _ = mobspawn::spawn_tick(w, players, mobs, w.rng_state, bedrock_spawn);
     }
+    // Spawn newly created drops at their exact break origin BEFORE stepping tick 1 so Bedrock
+    // immediately receives AddItemActor + MoveActorDelta(ticks=1) with zero spawn stall.
+    crossplay::sync_new_drops(java_srv, rt.bedrock_srv, drop_store);
     drops::tick_world(drop_store, w);
     rt.ticks_executed++;
 
     crossplay::sync_player_positions(java_srv, rt.bedrock_srv, players, w.age as! u64);
+    crossplay::sync_drops(java_srv, rt.bedrock_srv, drop_store, players);
     if (rt.ticks_executed % 2) == 0 {
-        crossplay::sync_mobs_and_drops(java_srv, rt.bedrock_srv, mobs, drop_store, players);
+        crossplay::sync_mobs(java_srv, rt.bedrock_srv, mobs);
     }
     if (rt.ticks_executed % 5) == 0 {
         let _ = crossplay::sync_furnace_block_states(containers, w, java_srv, rt.bedrock_srv);
         java_proto::sync_open_furnaces(java_srv, containers);
     }
+    anticheat::decay_all(anticheat::g_engine);
     if (rt.ticks_executed % 20) == 0 {
         crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day);
         let _ = crossplay::sync_locator_bar(java_srv, players, rt.cfg.world.locator_bar);
-        anticheat::decay_all(anticheat::g_engine);
         terrain::release_steel_if_idle(3000000000);
     }
 
@@ -499,8 +524,8 @@ fn run_loop(
             logging::tui_active = false;
         }
     }
+    var next_tick_ns = clock_ns();
     while !net::stop_requested() {
-        let t0 = clock_ns();
         if tui_st.active {
             var tui_res = command::CommandResult {};
             if tui::poll_input(tui_st, w, players, perms, tui_res) {
@@ -514,10 +539,17 @@ fn run_loop(
         if max_ticks > 0 && rt.ticks_executed >= max_ticks {
             break;
         }
-        let elapsed = clock_ns() - t0;
-        let rem_ns = TICK_INTERVAL_NS - elapsed;
-        if rem_ns > 1000000 {
-            sleep_ms(rem_ns / 1000000);
+        // Fixed-cadence 50.0ms (20.0 Hz) pacing so entity interpolation (MoveActorDelta ticks=1)
+        // never drifts or stutters from sleep overshoot.
+        next_tick_ns += TICK_INTERVAL_NS;
+        let now_after = clock_ns();
+        if now_after < next_tick_ns {
+            let rem_ns = next_tick_ns - now_after;
+            if rem_ns >= 1000000 {
+                sleep_ms(rem_ns / 1000000);
+            }
+        } else if now_after - next_tick_ns > TICK_INTERVAL_NS * 5 {
+            next_tick_ns = now_after;
         }
     }
     if tui_st.active {

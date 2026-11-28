@@ -71,6 +71,13 @@ int64_t lw_net_init(void) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
+    /* Request 1ms Windows scheduler resolution so 20Hz server ticks run at 50ms instead of 62.5ms. */
+    HMODULE winmm = LoadLibraryA("winmm.dll");
+    if (winmm) {
+        typedef unsigned int (WINAPI *lw_time_begin_period_fn)(unsigned int);
+        lw_time_begin_period_fn fn = (lw_time_begin_period_fn)(void *)GetProcAddress(winmm, "timeBeginPeriod");
+        if (fn) fn(1);
+    }
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         return -1;

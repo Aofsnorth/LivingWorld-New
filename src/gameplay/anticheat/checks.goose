@@ -5,22 +5,28 @@ import std;
 import math;
 import gameplay.anticheat.types;
 
-fn inspect_speed(ctx: PlayerCtx, ev: MoveEvent) -> CheckResult {
+fn inspect_speed_scaled(ctx: PlayerCtx, ev: MoveEvent, speed_mult: f64) -> CheckResult {
     if ev.dt <= 0.0 { return CheckResult {}; }
     let dx = ev.to.x - ev.from.x;
     let dz = ev.to.z - ev.from.z;
     let dy = ev.to.y - ev.from.y;
     let speed = sqrt(dx * dx + dz * dz) / ev.dt;
-    // Allow vanilla sprint-jump impulse (~7.5-9.8 b/s) and 1-tick packet jitter
-    // without false-positive rollbacks when jumping onto blocks.
+    let mult = if speed_mult > 1.0 { speed_mult } else { 1.0 };
+    // Allow vanilla sprint-jump impulse, head-hitters, step-ups, and UDP tick jitter
+    // without false-positive rollbacks while still catching genuine speed/teleport hacks.
     let airborne_or_jump = !ctx.on_ground || dy > 0.05;
-    let limit = if ctx.sprinting || airborne_or_jump { 11.5 } else { 8.5 };
+    let base_limit = if ctx.sprinting || airborne_or_jump { 13.5 } else { 8.5 };
+    let limit = base_limit * mult;
     if speed <= limit { return CheckResult {}; }
     var res = CheckResult { vio: speed - limit, mitigate: Mitigation.Setback };
     var buf: u8[>..] = [];
     format(buf, "hspeed ", speed as i32, ">", limit as i32, " b/s");
     copy64(res.reason, buf);
     return res;
+}
+
+fn inspect_speed(ctx: PlayerCtx, ev: MoveEvent) -> CheckResult {
+    return inspect_speed_scaled(ctx, ev, 1.0);
 }
 
 fn inspect_reach(ctx: PlayerCtx, ev: AttackEvent) -> CheckResult {

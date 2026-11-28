@@ -77,6 +77,9 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     pump_peer_chunks(s, peer_idx, w, 9);
 
     // Teleport + gamemode + abilities + attributes + actor data (air=300) + 4 inventory windows + time
+    s.peers[peer_idx].has_auth_tick = false;
+    s.peers[peer_idx].last_auth_tick = 0;
+    player::mark_server_teleport(pmgr.players[pidx], p.x, p.y, p.z, 1000000000);
     var tp: u8[>..] = [];
     bedrock_packets::encode_move_player_teleport(tp, p.entity_id as! u64, p.x as f32, eye_y, p.z as f32, p.pitch, p.yaw);
     send_reliable(s, peer_idx, tp);
@@ -212,9 +215,9 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
             d.x as f32,
             d.y as f32,
             d.z as f32,
-            d.vx as f32,
-            d.vy as f32,
-            d.vz as f32,
+            0.0,
+            0.0,
+            0.0,
         );
         send_reliable(s, peer_idx, dpkt);
     }

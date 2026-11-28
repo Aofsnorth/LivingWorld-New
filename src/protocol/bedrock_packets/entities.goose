@@ -668,10 +668,10 @@ fn write_mob_entity_metadata(
     codec::write_u32(body, 7);
     body.push(7);
     let one: i64 = 1;
-    var flags: i64 = one << 48; // EntityDataFlagHasCollision
-    if on_fire { flags = flags | (one << 0); }  // EntityDataFlagOnFire
-    if ignited { flags = flags | (one << 10); } // EntityDataFlagIgnited
-    if baby { flags = flags | (one << 11); }    // EntityDataFlagBaby
+    var flags: i64 = one << ENTITY_FLAG_HAS_COLLISION;
+    if on_fire { flags = flags | (one << ENTITY_FLAG_ON_FIRE); }
+    if ignited { flags = flags | (one << ENTITY_FLAG_IGNITED); }
+    if baby { flags = flags | (one << ENTITY_FLAG_BABY); }
     codec::write_zigzag64(body, flags);
 
     // Key 2: EntityDataKeyVariant (type 2 = Int32)
@@ -776,6 +776,88 @@ fn encode_add_actor(
     yaw:        f32,
 ) {
     encode_add_actor_mob(out, entity_id, actor_type, x, y, z, 0.0, yaw, yaw, false, 1, false, false);
+}
+
+// Encode Bedrock AddActor (0x0D) for a FallingBlock entity (sand, gravel, concrete powder, anvil).
+// EntityDataKeyVariant (key 2) carries the exact Bedrock 26.52 block runtime ID.
+fn encode_add_actor_falling_block(
+    out:             u8[>..]&,
+    entity_id:       i64,
+    canonical_state: u16,
+    x:               f32,
+    center_y:        f32,
+    z:               f32,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag64(body, entity_id);
+    codec::write_i64(body, entity_id);
+    codec::write_string(body, "minecraft:falling_block");
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, center_y);
+    binary::write_f32le(body, z);
+    binary::write_f32le(body, 0.0); // vx
+    binary::write_f32le(body, 0.0); // vy
+    binary::write_f32le(body, 0.0); // vz
+    binary::write_f32le(body, 0.0); // pitch
+    binary::write_f32le(body, 0.0); // yaw
+    binary::write_f32le(body, 0.0); // head yaw
+    binary::write_f32le(body, 0.0); // body yaw
+    codec::write_u32(body, 0);      // attributes count
+    // EntityMetadata: Flags (key 0, omitting HasGravity for clean 20Hz MoveActorDelta interpolation),
+    // Variant (key 2 = Bedrock block runtime ID), Width (key 53 = 0.98), Height (key 54 = 0.98).
+    codec::write_u32(body, 4);
+    codec::write_u32(body, 0);
+    codec::write_u32(body, 7);
+    body.push(7);
+    let one: i64 = 1;
+    codec::write_zigzag64(body, one << ENTITY_FLAG_HAS_COLLISION);
+    codec::write_u32(body, 2);
+    codec::write_u32(body, 2);
+    body.push(2);
+    codec::write_zigzag32(body, blockconv::canonical_to_bedrock(canonical_state) as! i32);
+    codec::write_u32(body, 53);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 0.98);
+    codec::write_u32(body, 54);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 0.98);
+    codec::write_u32(body, 0); // int properties
+    codec::write_u32(body, 0); // float properties
+    codec::write_u32(body, 0); // links count
+    wrap_game_batch(out, PK_ADD_ACTOR, body);
+}
+
+// Encode Bedrock Protocol 2193 MoveActorDelta (0x6F) position update with explicit interpolation
+// duration `ticks` (1 = smooth 50ms 1-tick glide for 20Hz item drops & falling blocks).
+fn encode_move_actor_delta_pos(
+    out:        u8[>..]&,
+    runtime_id: u64,
+    x:          f32,
+    y:          f32,
+    z:          f32,
+    on_ground:  bool,
+    force_move: bool,
+    ticks:      u64,
+) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    body.push(1); // Optional[PositionX] = present
+    binary::write_f32le(body, x);
+    body.push(1); // Optional[PositionY] = present
+    binary::write_f32le(body, y);
+    body.push(1); // Optional[PositionZ] = present
+    binary::write_f32le(body, z);
+    body.push(0); // Optional[RotationX] = absent
+    body.push(0); // Optional[RotationY] = absent
+    body.push(0); // Optional[RotationYHead] = absent
+    body.push(if on_ground { 1 } else { 0 });
+    body.push(if force_move { 1 } else { 0 });
+    body.push(0); // ForceMoveLocalEntity = false
+    body.push(0); // ForceCompletion = false
+    codec::write_i64(body, ticks as! i64);
+    wrap_game_batch(out, PK_MOVE_ACTOR_DELTA, body);
 }
 
 // --- Additional Protocol 2193 Spawn & Gameplay Encoders ---
@@ -914,8 +996,25 @@ fn encode_add_item_actor(
     binary::write_f32le(body, vx);
     binary::write_f32le(body, vy);
     binary::write_f32le(body, vz);
-    codec::write_u32(body, 0); // EntityMetadata count = 0
-    body.push(0);              // FromFishing = false
+    // Explicitly omit HasGravity so Bedrock does not fight server-authoritative 20Hz MoveActorAbsolute updates.
+    codec::write_u32(body, 3);
+    // Key 0: Flags (type 7 = Int64)
+    codec::write_u32(body, 0);
+    codec::write_u32(body, 7);
+    body.push(7);
+    let one: i64 = 1;
+    codec::write_zigzag64(body, one << ENTITY_FLAG_HAS_COLLISION);
+    // Key 53: Width (type 3 = Float32) = 0.25
+    codec::write_u32(body, 53);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 0.25);
+    // Key 54: Height (type 3 = Float32) = 0.25
+    codec::write_u32(body, 54);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 0.25);
+    body.push(0); // FromFishing = false
     wrap_game_batch(out, PK_ADD_ITEM_ACTOR, body);
 }
 
@@ -1189,7 +1288,7 @@ fn encode_add_player(
     codec::write_u32(body, 7);
     body.push(7);
     let one:   i64 = 1;
-    let flags: i64 = (one << 35) | (one << 48) | (one << 49);
+    let flags: i64 = (one << ENTITY_FLAG_BREATHING) | (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_HAS_GRAVITY);
     codec::write_zigzag64(body, flags);
     // Key 4: Name (type 4 = String)
     codec::write_u32(body, 4);
@@ -1308,7 +1407,7 @@ fn encode_play_sound(out: u8[>..]&, sound_name: const u8[:], x: f32, y: f32, z: 
     codec::write_zigzag32(body, (z * 8.0) as i32);
     binary::write_f32le(body, volume);
     binary::write_f32le(body, pitch);
-    codec::write_zigzag32(body, -1); // LoopCount = -1 (no looping)
+    codec::write_zigzag32(body, 0); // LoopCount = 0 (play once; -1 loops infinitely on Bedrock)
     body.push(0); // BypassListenerRangeCheck = false
     body.push(0); // Optional[Handle] = absent
     body.push(0); // Optional[PlaybackPositionSeconds] = absent

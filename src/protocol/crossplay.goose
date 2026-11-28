@@ -14,6 +14,7 @@ import protocol.blockconv;
 import protocol.skinbridge;
 import gameplay.blocks;
 import entity.drops;
+import entity.falling;
 import gameplay.container;
 import gameplay.experience;
 import entity.player;
@@ -666,16 +667,18 @@ fn flush_cross_edition_events(
     return relayed;
 }
 
-// Synchronize live mobs (spawn, teleport/head rotation, despawn), item drops
-// (spawn, automatic player pickup with TakeItemEntity animation, despawn), and XP orbs across editions.
-fn sync_mobs_and_drops(
-    jsrv:       java_proto::Server&,
-    bsrv:       bedrock_proto::Server&,
-    mobs:       mob::Store&,
-    drop_store: drops::Store&,
-    pmgr:       player::Manager&,
+// Bedrock MoveActorDelta/MoveActorAbsolute position item entities at their AABB center (feet_y + 0.125),
+// whereas AddItemActor uses feet_y (matches Dragonfly/PocketMine ItemEntity NetworkOffset).
+// Bedrock falling blocks use center_y = feet_y + 0.49 on both AddActor and MoveActorDelta.
+const BEDROCK_ITEM_Y_OFFSET:    f64 = 0.125;
+const BEDROCK_FALLING_Y_OFFSET: f64 = 0.49;
+
+// Synchronize live mobs (spawn, teleport/head rotation, metadata transitions, despawn).
+fn sync_mobs(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    mobs: mob::Store&,
 ) {
-    // 1. Mobs
     var jmob_wire: u8[>..] = [];
     for &m in mobs.mobs {
         if m.alive {
@@ -753,9 +756,57 @@ fn sync_mobs_and_drops(
     if jmob_wire.len > 0 {
         java_proto::broadcast_play(jsrv, jmob_wire);
     }
+}
 
-    // 2. Automatic drop & XP orb pickup FIRST so a drop claimed on this tick never gets
-    //    a stale MoveActorAbsolute broadcast before TakeItemActor (prevents Bedrock ghost drops).
+// Broadcast newly created item drops BEFORE the first physics tick so Bedrock clients
+// receive AddItemActor at the exact break origin and immediately begin smooth 1-tick
+// MoveActorDelta interpolation on the same tick (0ms initial stall).
+fn sync_new_drops(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    drop_store: drops::Store&,
+) {
+    var jdrop_wire: u8[>..] = [];
+    for &d in drop_store.items {
+        if !d.alive || d.spawned_net { continue; }
+        java_packets::encode_spawn_item_entity(jdrop_wire, d.id as i32, d.x, d.y, d.z, d.stack);
+        java_packets::encode_set_entity_motion(jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
+        var bdrop: u8[>..] = [];
+        // Zero AddItemActor velocity on Bedrock so client-side linear extrapolation never fights
+        // server-authoritative 20Hz MoveActorDelta (ticks=1) interpolation.
+        bedrock_packets::encode_add_item_actor(
+            bdrop,
+            d.id,
+            d.stack.item_id,
+            d.stack.count,
+            d.x as f32,
+            d.y as f32,
+            d.z as f32,
+            0.0,
+            0.0,
+            0.0,
+        );
+        bedrock_proto::broadcast_game_packet(bsrv, bdrop);
+        d.spawned_net = true;
+        d.last_sync_ground = d.on_ground;
+        d.settled_synced = false;
+    }
+    if jdrop_wire.len > 0 {
+        java_proto::broadcast_play(jsrv, jdrop_wire);
+    }
+}
+
+// Synchronize item drops (automatic player pickup with TakeItemEntity/TakeItemActor,
+// immediate 20Hz spawn, Bedrock server-driven smooth 1-tick MoveActorDelta interpolation,
+// and despawn) plus XP orb pickup across both editions.
+fn sync_drops(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    drop_store: drops::Store&,
+    pmgr:       player::Manager&,
+) {
+    // 1. Automatic drop & XP orb pickup FIRST so a drop claimed on this tick never gets
+    //    a stale MoveActorDelta broadcast before TakeItemActor (prevents Bedrock ghost drops).
     var jdrop_wire: u8[>..] = [];
     for &p in pmgr.players {
         if !p.online || !p.alive { continue; }
@@ -785,8 +836,12 @@ fn sync_mobs_and_drops(
         }
     }
 
-    // 3. Item Drops: spawn new drops with velocity, smooth Bedrock trajectory (no airborne snaps),
-    //    and remove expired drops on both editions (1:1 Go internal/bedrock/server/drops.go).
+    // 2. Item Drops:
+    //    - Java clients run local 60-144 FPS ballistic gravity from SpawnEntity + SetEntityMotion,
+    //      so Java only syncs on spawn, fall-off-ground, and final ground settle (no mid-air snap stutter).
+    //    - Bedrock clients do NOT simulate client-side gravity for AddItemActor; Bedrock receives
+    //      20Hz Protocol 2193 MoveActorDelta (0x6F, Ticks=1) updates while airborne/moving so the
+    //      client interpolates each 50ms segment smoothly without freezing or snapping.
     for &d in drop_store.items {
         if d.alive {
             if !d.spawned_net {
@@ -801,28 +856,19 @@ fn sync_mobs_and_drops(
                     d.x as f32,
                     d.y as f32,
                     d.z as f32,
-                    d.vx as f32,
-                    d.vy as f32,
-                    d.vz as f32,
+                    0.0,
+                    0.0,
+                    0.0,
                 );
                 bedrock_proto::broadcast_game_packet(bsrv, bdrop);
                 d.spawned_net = true;
                 d.last_sync_ground = d.on_ground;
                 d.settled_synced = false;
             } else {
-                // Both Java (ItemEntity) and Bedrock (AddItemActor) run native 60-144 FPS
-                // local ballistic gravity/bounce from the initial spawn velocity. Sending
-                // per-tick position snaps while airborne fights the client's parabola and
-                // causes visible stutter. Only sync when:
-                //   (a) a previously settled drop starts falling again (block broken below), or
-                //   (b) the drop has come to rest on the ground (one clean authoritative snap).
                 let fell_off_ground = !d.on_ground && d.settled_synced;
                 if fell_off_ground {
                     d.settled_synced = false;
                     java_packets::encode_set_entity_motion(jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
-                    var bmot: u8[>..] = [];
-                    bedrock_packets::encode_set_actor_motion(bmot, d.id as! u64, d.vx as f32, d.vy as f32, d.vz as f32, 0);
-                    bedrock_proto::broadcast_game_packet(bsrv, bmot);
                 }
                 let speed_sq = d.vx * d.vx + d.vy * d.vy + d.vz * d.vz;
                 let settled = d.on_ground && !d.settled_synced && speed_sq <= 0.0001;
@@ -832,11 +878,33 @@ fn sync_mobs_and_drops(
                     java_packets::encode_entity_position_sync(jdrop_wire, d.id as i32, d.x, d.y, d.z, 0.0, 0.0, true);
                     java_packets::encode_set_entity_motion(jdrop_wire, d.id as i32, 0.0, 0.0, 0.0);
                     var bmv: u8[>..] = [];
-                    bedrock_packets::encode_move_actor_absolute(bmv, d.id as! u64, d.x as f32, d.y as f32, d.z as f32, 0.0, 0.0, true);
+                    bedrock_packets::encode_move_actor_delta_pos(
+                        bmv,
+                        d.id as! u64,
+                        d.x as f32,
+                        (d.y + BEDROCK_ITEM_Y_OFFSET) as f32,
+                        d.z as f32,
+                        true,
+                        false,
+                        1,
+                    );
                     bedrock_proto::broadcast_game_packet(bsrv, bmv);
                     var bstop: u8[>..] = [];
                     bedrock_packets::encode_set_actor_motion(bstop, d.id as! u64, 0.0, 0.0, 0.0, 0);
                     bedrock_proto::broadcast_game_packet(bsrv, bstop);
+                } else if !d.settled_synced {
+                    var bmv_air: u8[>..] = [];
+                    bedrock_packets::encode_move_actor_delta_pos(
+                        bmv_air,
+                        d.id as! u64,
+                        d.x as f32,
+                        (d.y + BEDROCK_ITEM_Y_OFFSET) as f32,
+                        d.z as f32,
+                        d.on_ground,
+                        false,
+                        1,
+                    );
+                    bedrock_proto::broadcast_game_packet(bsrv, bmv_air);
                 }
             }
         } else if d.spawned_net && !d.despawn_notified {
@@ -851,6 +919,98 @@ fn sync_mobs_and_drops(
     if jdrop_wire.len > 0 {
         java_proto::broadcast_play(jsrv, jdrop_wire);
     }
+}
+
+// Broadcast newly spawned FallingBlock entities (sand, gravel, concrete powder, anvil)
+// right after their source block becomes AIR and before their first physics tick.
+fn sync_new_falling_blocks(
+    jsrv:   java_proto::Server&,
+    bsrv:   bedrock_proto::Server&,
+    fstore: falling::Store&,
+) {
+    var jwire: u8[>..] = [];
+    for &fb in fstore.blocks {
+        if !fb.alive || fb.spawned_net { continue; }
+        let jstate = blockconv::canonical_to_java(fb.block_state);
+        java_packets::encode_spawn_falling_block(jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
+        var bpkt: u8[>..] = [];
+        bedrock_packets::encode_add_actor_falling_block(
+            bpkt,
+            fb.id,
+            fb.block_state,
+            fb.x as f32,
+            (fb.y + BEDROCK_FALLING_Y_OFFSET) as f32,
+            fb.z as f32,
+        );
+        bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+        fb.spawned_net = true;
+    }
+    if jwire.len > 0 {
+        java_proto::broadcast_play(jsrv, jwire);
+    }
+}
+
+// Synchronize active FallingBlock 20Hz motion (Bedrock MoveActorDelta ticks=1) and removal
+// after landing/breaking (Java simulates falling-block gravity locally from SpawnEntity).
+fn sync_falling_blocks(
+    jsrv:   java_proto::Server&,
+    bsrv:   bedrock_proto::Server&,
+    fstore: falling::Store&,
+) {
+    var jwire: u8[>..] = [];
+    for &fb in fstore.blocks {
+        if fb.alive {
+            if !fb.spawned_net {
+                let jstate = blockconv::canonical_to_java(fb.block_state);
+                java_packets::encode_spawn_falling_block(jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
+                var bpkt: u8[>..] = [];
+                bedrock_packets::encode_add_actor_falling_block(
+                    bpkt,
+                    fb.id,
+                    fb.block_state,
+                    fb.x as f32,
+                    (fb.y + BEDROCK_FALLING_Y_OFFSET) as f32,
+                    fb.z as f32,
+                );
+                bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+                fb.spawned_net = true;
+            } else {
+                var bmv: u8[>..] = [];
+                bedrock_packets::encode_move_actor_delta_pos(
+                    bmv,
+                    fb.id as! u64,
+                    fb.x as f32,
+                    (fb.y + BEDROCK_FALLING_Y_OFFSET) as f32,
+                    fb.z as f32,
+                    false,
+                    false,
+                    1,
+                );
+                bedrock_proto::broadcast_game_packet(bsrv, bmv);
+            }
+        } else if fb.spawned_net && !fb.despawn_notified {
+            java_packets::encode_remove_entity(jwire, fb.id as i32);
+            var brem: u8[>..] = [];
+            bedrock_packets::encode_remove_actor(brem, fb.id);
+            bedrock_proto::broadcast_game_packet(bsrv, brem);
+            fb.despawn_notified = true;
+        }
+    }
+    if jwire.len > 0 {
+        java_proto::broadcast_play(jsrv, jwire);
+    }
+}
+
+// Synchronize live mobs, item drops, and XP orbs across editions.
+fn sync_mobs_and_drops(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    mobs:       mob::Store&,
+    drop_store: drops::Store&,
+    pmgr:       player::Manager&,
+) {
+    sync_mobs(jsrv, bsrv, mobs);
+    sync_drops(jsrv, bsrv, drop_store, pmgr);
 }
 
 // Keep Furnace lit/unlit visual block states synchronized across both Java and Bedrock editions.
@@ -944,6 +1104,7 @@ fn sync_player_teleport(
     if pidx < 0 { return; }
     let p = pmgr.players[pidx];
     if !p.online { return; }
+    player::mark_server_teleport(pmgr.players[pidx], p.x, p.y, p.z, 1000000000);
     match p.edition {
         Java => {
             var tp: u8[>..] = [];
