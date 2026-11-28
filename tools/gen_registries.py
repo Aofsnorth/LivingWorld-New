@@ -455,9 +455,16 @@ def generate_bedrock_2225(
         if jname not in java_name_default:
             java_name_default[jname] = sid
 
+    intrinsic_waterlogged = {
+        "minecraft:seagrass",
+        "minecraft:tall_seagrass",
+        "minecraft:kelp",
+        "minecraft:kelp_plant",
+        "minecraft:bubble_column",
+    }
     for sid in range(35723):
         jname, jprops = java_states[sid]
-        if jprops.get("waterlogged") == "true":
+        if jprops.get("waterlogged") == "true" or jname in intrinsic_waterlogged:
             java_waterlogged[sid >> 3] |= (1 << (sid & 7))
 
         # Special lit variants in Bedrock
@@ -543,7 +550,7 @@ def generate_bedrock_2225(
         "vine", "rail", "sign", "button", "lever", "pressure_plate", "redstone_wire",
         "repeater", "comparator", "carpet", "snow_layer", "fence", "wall", "pane", "bars",
         "door", "trapdoor", "slab", "stairs", "bed", "chest", "lantern", "chain", "candle",
-        "leaves", "ice", "web", "reeds", "cactus", "bush", "mushroom", "crop", "wheat",
+        "ice", "web", "reeds", "cactus", "bush", "mushroom", "crop", "wheat",
         "carrots", "potatoes", "beetroot", "stem", "fire", "portal", "banner", "head",
         "skull", "pot", "anvil", "brewing_stand", "cauldron", "hopper", "bell", "campfire",
     )
@@ -553,30 +560,40 @@ def generate_bedrock_2225(
         if not any(kw in bn for kw in non_blocking_keywords):
             rid_blocks_light[rid >> 3] |= (1 << (rid & 7))
 
-    # 5. Pre-encode CustomBlocks wire bytes from data_driven_blocks.nbt
-    dd_raw = open(os.path.join(bedrock_data_dir, "data_driven_blocks.nbt"), "rb").read()
-    dd_r = NBTReader(dd_raw, network=False)
-    _, dd_root = dd_r.read_root_typed()
-    blocks_list = None
-    for k, v in dd_root.val:
-        if k == "blocks":
-            blocks_list = v.val[1]
-            break
-    assert blocks_list is not None
-    cb_w = NetNBTWriter()
-    cb_w.uvarint(len(blocks_list))
-    for blk_nv in blocks_list:
-        bname = ""
-        props_nv = NBTVal(10, [])
-        for k, v in blk_nv.val:
-            if k == "name":
-                bname = v.val
-            elif k in ("properties", "components"):
-                props_nv = v
-        cb_w.string(bname)
-        cb_w.write_root("", props_nv)
-    custom_blocks_wire = bytes(cb_w.buf)
-    print(f"[Bedrock 2225] Encoded {len(blocks_list)} custom blocks ({len(custom_blocks_wire)} bytes)")
+    # 5. Pre-encode CustomBlocks wire bytes from data_driven_blocks.nbt (or preserve existing if absent)
+    dd_path = os.path.join(bedrock_data_dir, "data_driven_blocks.nbt")
+    if os.path.exists(dd_path):
+        dd_raw = open(dd_path, "rb").read()
+        dd_r = NBTReader(dd_raw, network=False)
+        _, dd_root = dd_r.read_root_typed()
+        blocks_list = None
+        for k, v in dd_root.val:
+            if k == "blocks":
+                blocks_list = v.val[1]
+                break
+        assert blocks_list is not None
+        cb_w = NetNBTWriter()
+        cb_w.uvarint(len(blocks_list))
+        for blk_nv in blocks_list:
+            bname = ""
+            props_nv = NBTVal(10, [])
+            for k, v in blk_nv.val:
+                if k == "name":
+                    bname = v.val
+                elif k in ("properties", "components"):
+                    props_nv = v
+            cb_w.string(bname)
+            cb_w.write_root("", props_nv)
+        custom_blocks_wire = bytes(cb_w.buf)
+    elif os.path.exists(out_c_path):
+        import re as _re
+        existing_c = open(out_c_path, "r", encoding="utf-8").read()
+        m_cb = _re.search(r"k_br2225_custom_blocks_wire\[\d+\]\s*=\s*\{([^}]+)\}", existing_c)
+        assert m_cb, "data_driven_blocks.nbt missing and existing k_br2225_custom_blocks_wire not found"
+        custom_blocks_wire = bytes(int(x.strip()) for x in m_cb.group(1).split(",") if x.strip())
+    else:
+        custom_blocks_wire = b"\x00"
+    print(f"[Bedrock 2225] Encoded custom blocks ({len(custom_blocks_wire)} bytes)")
 
     # 6. Parse vanilla_items.nbt & pre-encode ItemRegistry wire bytes + item LUTs
     vi_raw = open(os.path.join(bedrock_data_dir, "vanilla_items.nbt"), "rb").read()
@@ -835,7 +852,7 @@ def main():
         regs_json,
         args.bedrock_data,
         "tools/bedrock_skin_assets.json",
-        "src/native/data/lw_bedrock_26_50_data.c",
+        "",
         "src/native/data/lw_bedrock_26_66_data.c",
     )
 
