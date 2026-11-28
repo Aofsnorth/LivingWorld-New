@@ -31,12 +31,22 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     if s.mobs[idx].path_tick > 0 { s.mobs[idx].path_tick--; }
     if s.mobs[idx].fire_ticks > 0 { s.mobs[idx].fire_ticks--; }
     if s.mobs[idx].step_sound_cd > 0 { s.mobs[idx].step_sound_cd--; }
+    if s.mobs[idx].love_ticks > 0 { s.mobs[idx].love_ticks--; }
+    if s.mobs[idx].breed_cooldown > 0 { s.mobs[idx].breed_cooldown--; }
+    if s.mobs[idx].strafe_ticks > 0 { s.mobs[idx].strafe_ticks--; }
+    if s.mobs[idx].baby {
+        s.mobs[idx].age_ticks++;
+        if s.mobs[idx].age_ticks >= 0 {
+            s.mobs[idx].age_ticks = 0;
+            s.mobs[idx].baby = false;
+        }
+    }
 
     // 2. Always-on systems (Knockback, Gravity/Water/Fly/Hover, Sunburn, WaterDamage, Despawn)
     knockback_system(s.mobs[idx], w);
     apply_gravity(s.mobs[idx], def, w);
     if sunburn_system(s, idx, def, w, is_day) { return; }
-    if water_damage_system(s, idx, def, w) { return; }
+    if water_damage_system(s, idx, def, w, r) { return; }
     if despawn_system(s.mobs[idx], def, pmgr, r) { return; }
 
     // 3. Sensors: refresh nearest player memory
@@ -175,6 +185,20 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             flee_from(s, idx, def, w, tx, tz, def.wander_speed, r);
         } else {
             s.mobs[idx].ai_state = AIState.Shoot;
+            // Vanilla bow mobs (Skeleton/Stray/Bogged) strafe sideways while drawing.
+            let is_bow_mob = def.ranged_proj_kind == RANGED_ARROW
+                || def.ranged_proj_kind == RANGED_ARROW_SLOWNESS
+                || def.ranged_proj_kind == RANGED_ARROW_POISON;
+            if is_bow_mob {
+                if s.mobs[idx].strafe_ticks <= 0 {
+                    s.mobs[idx].strafe_ticks = 20;
+                    if r.rand_flt() < 0.3 {
+                        s.mobs[idx].strafe_dir = -s.mobs[idx].strafe_dir;
+                    }
+                }
+                let sd = s.mobs[idx].strafe_dir as f64;
+                step_horizontal(s, idx, def, w, -dz * sd, dx * sd, def.wander_speed * 0.5, false);
+            }
             if s.mobs[idx].draw_ticks == 0 && s.mobs[idx].attack_cooldown == 0 {
                 s.mobs[idx].draw_ticks = if def.ranged_warmup_ticks > 0 { def.ranged_warmup_ticks } else { 20 };
             }
@@ -266,6 +290,45 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
                     });
                 }
                 s.mobs[idx].attack_cooldown = def.attack_cooldown;
+            }
+        }
+    }
+
+    // Goal Priority 4: BreedGoal (two in-love adults of same species approach and spawn a baby)
+    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && s.mobs[idx].love_ticks > 0 && !s.mobs[idx].baby {
+        var mate_idx: i64 = -1;
+        var mate_sq = BREED_SEARCH_RANGE_SQ;
+        let sp = s.mobs[idx].species;
+        for mi in s.mobs.len {
+            if mi == idx || !s.mobs[mi].alive || s.mobs[mi].species != sp { continue; }
+            if s.mobs[mi].baby || s.mobs[mi].love_ticks <= 0 { continue; }
+            let mdx = s.mobs[mi].x - s.mobs[idx].x;
+            let mdy = s.mobs[mi].y - s.mobs[idx].y;
+            let mdz = s.mobs[mi].z - s.mobs[idx].z;
+            let msq = mdx * mdx + mdy * mdy + mdz * mdz;
+            if msq <= mate_sq {
+                mate_sq = msq;
+                mate_idx = mi;
+            }
+        }
+        if mate_idx >= 0 {
+            s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+            s.mobs[idx].ai_state = AIState.Follow;
+            let mx = s.mobs[mate_idx].x;
+            let my = s.mobs[mate_idx].y;
+            let mz = s.mobs[mate_idx].z;
+            look_at(s.mobs[idx], def, mx, my + mob_eye_height(s.mobs[mate_idx], def), mz, false);
+            if mate_sq <= BREED_MATE_RANGE_SQ {
+                let bx = (s.mobs[idx].x + mx) * 0.5;
+                let by = s.mobs[idx].y;
+                let bz = (s.mobs[idx].z + mz) * 0.5;
+                s.mobs[idx].love_ticks = 0;
+                s.mobs[idx].breed_cooldown = BREEDING_COOLDOWN_TICKS;
+                s.mobs[mate_idx].love_ticks = 0;
+                s.mobs[mate_idx].breed_cooldown = BREEDING_COOLDOWN_TICKS;
+                let _ = spawn_with_options(s, sp, bx, by, bz, 0, true);
+            } else {
+                navigate_to(s, idx, def, w, mx, my, mz, def.wander_speed);
             }
         }
     }
@@ -391,23 +454,23 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
         }
     }
 
-    // 2. Spatial hash grid Mob <-> Mob soft collision pushing
-    var bodies: spatial::Body[>..] = [];
+    // 2. Spatial hash grid Mob <-> Mob soft collision pushing (allocation-free hot-path scratch reuse)
+    s.push_bodies.clear();
     for m in s.mobs {
         if m.alive {
             let def = def_by_id(m.species);
             let bw, _ = mob_hitbox_size(m, def);
-            bodies.push(spatial::Body { id: m.entity_id, x: m.x, y: m.y, z: m.z, radius: bw * 0.5 });
+            s.push_bodies.push(spatial::Body { id: m.entity_id, x: m.x, y: m.y, z: m.z, radius: bw * 0.5 });
         }
     }
-    if bodies.len > 1 {
-        spatial::resolve_pushes(bodies);
+    if s.push_bodies.len > 1 {
+        spatial::resolve_pushes_with_scratch(s.push_bodies, s.push_next);
         var bi: i64 = 0;
         for &m in s.mobs {
             if m.alive {
                 let fy = floor(m.y) as i32;
-                let nx = m.x + bodies[bi].push_x;
-                let nz = m.z + bodies[bi].push_z;
+                let nx = m.x + s.push_bodies[bi].push_x;
+                let nz = m.z + s.push_bodies[bi].push_z;
                 if !solid_at_footprint(w, nx, fy, m.z, MOB_HALF_WIDTH) && !solid_at_footprint(w, nx, fy + 1, m.z, MOB_HALF_WIDTH) {
                     m.x = nx;
                 }

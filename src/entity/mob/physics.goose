@@ -250,10 +250,13 @@ fn is_sky_exposed(w: world::World&, x: f64, y: f64, z: f64) -> bool {
 
 fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bool) -> bool {
     if !def.burns_in_daylight || def.fire_immune || !is_day { return false; }
+    if s.mobs[idx].has_helmet { return false; }
     let fx = floor(s.mobs[idx].x) as i32;
     let fy = floor(s.mobs[idx].y) as i32;
     let fz = floor(s.mobs[idx].z) as i32;
-    if blocks::is_water(world::get_block(w, fx, fy, fz)) { return false; }
+    if blocks::is_water(world::get_block(w, fx, fy, fz)) || blocks::is_water(world::get_block(w, fx, fy + 1, fz)) {
+        return false;
+    }
     if !is_sky_exposed(w, s.mobs[idx].x, s.mobs[idx].y, s.mobs[idx].z) { return false; }
 
     if s.mobs[idx].fire_ticks < 60 { s.mobs[idx].fire_ticks = 60; }
@@ -274,12 +277,49 @@ fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bo
     return false;
 }
 
-fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
+// Enderman random safe teleport (up to 16 attempts within +/-16 blocks XZ, requiring 3 blocks of dry clearance).
+fn teleport_enderman_random(m: MobEntity&, w: world::World&, r: rng&) -> bool {
+    let ox = floor(m.x) as i32;
+    let oz = floor(m.z) as i32;
+    for _ in 16 {
+        let tx = ox + (r.rand_int(33) as i32) - 16;
+        let tz = oz + (r.rand_int(33) as i32) - 16;
+        if tx == ox && tz == oz { continue; }
+        let sy = world::surface_y(w, tx, tz);
+        let ground, ok_g = world::get_block_if_loaded(w, tx, sy, tz);
+        if !ok_g || !blocks::is_solid(ground) { continue; }
+        let b0 = world::get_block(w, tx, sy + 1, tz);
+        let b1 = world::get_block(w, tx, sy + 2, tz);
+        let b2 = world::get_block(w, tx, sy + 3, tz);
+        if blocks::is_solid(b0) || blocks::is_solid(b1) || blocks::is_solid(b2) { continue; }
+        if blocks::is_fluid(b0) || blocks::is_fluid(b1) || blocks::is_fluid(b2) { continue; }
+        m.x = tx + 0.5;
+        m.y = sy + 1;
+        m.z = tz + 0.5;
+        m.vx = 0.0;
+        m.vy = 0.0;
+        m.vz = 0.0;
+        m.on_ground = true;
+        m.path.clear();
+        m.path_idx = 0;
+        return true;
+    }
+    return false;
+}
+
+// Vanilla Enderman dodges incoming projectiles by teleporting away without taking damage.
+fn try_enderman_dodge_projectile(s: Store&, mob_idx: i64, w: world::World&, r: rng&) -> bool {
+    if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return false; }
+    if s.mobs[mob_idx].species != MOB_ENDERMAN { return false; }
+    return teleport_enderman_random(s.mobs[mob_idx], w, r);
+}
+
+fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) -> bool {
     if !def.water_sensitive { return false; }
     let fx = floor(s.mobs[idx].x) as i32;
     let fy = floor(s.mobs[idx].y) as i32;
     let fz = floor(s.mobs[idx].z) as i32;
-    if world::get_block(w, fx, fy, fz) != blocks::WATER && world::get_block(w, fx, fy + 1, fz) != blocks::WATER {
+    if !blocks::is_water(world::get_block(w, fx, fy, fz)) && !blocks::is_water(world::get_block(w, fx, fy + 1, fz)) {
         s.mobs[idx].water_dmg_tick = 0;
         return false;
     }
@@ -296,13 +336,16 @@ fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bo
             return true;
         }
         push_sound(s, s.mobs[idx], def, sound::SoundKind.Hurt, 1.0, 1.0);
+        if s.mobs[idx].species == MOB_ENDERMAN {
+            let _ = teleport_enderman_random(s.mobs[idx], w, r);
+        }
     }
     return false;
 }
 
 // Vanilla natural despawn distances: >128 blocks immediate, >32 blocks random after 600 idle ticks.
 fn despawn_system(m: MobEntity&, def: MobDef, pmgr: player::Manager&, r: rng&) -> bool {
-    if !def.hostile || m.persistence_required { return false; }
+    if def.spawn_cat != SPAWN_CAT_HOSTILE || m.persistence_required { return false; }
     var has_online = false;
     var nearest_sq: f64 = 1.0e18;
     for p in pmgr.players {

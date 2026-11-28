@@ -9,7 +9,7 @@ import world.world;
 import entity.pathfind.types;
 import entity.pathfind.grid;
 
-fn find_path_with_profile(
+fn find_path_with_scratch(
     w:         world::World&,
     sx:        i32,
     sy:        i32,
@@ -19,6 +19,7 @@ fn find_path_with_profile(
     gz:        i32,
     max_nodes: i32,
     prof:      NavProfile,
+    sc:        AStarScratch&,
 ) -> PathResult {
     var res = PathResult {};
     if sx == gx && sy == gy && sz == gz {
@@ -28,13 +29,15 @@ fn find_path_with_profile(
     }
 
     let budget = if max_nodes > 0 { max_nodes } else { MAX_EXPAND };
-    var nodes: AStarNode[>..] = [];
-    var open:  i32[>..<]      = [];
+    sc.nodes.clear();
+    sc.open.clear();
+    sc.rev.clear();
+    sc.raw.clear();
     var index = dictionary<PosKey, i32> {};
     index.reserve(if budget < 256 { budget as i64 } else { 256 });
 
     let start_h = heuristic(sx, sy, sz, gx, gy, gz);
-    nodes.push(AStarNode {
+    sc.nodes.push(AStarNode {
         x:        sx,
         y:        sy,
         z:        sz,
@@ -46,7 +49,7 @@ fn find_path_with_profile(
         heap_idx: -1,
     });
     let _ = index.insert(PosKey { x: sx, y: sy, z: sz }, 0);
-    heap_push(open, nodes, 0);
+    heap_push(sc.open, sc.nodes, 0);
 
     let dx4: i32[4] = [1, -1, 0, 0];
     let dz4: i32[4] = [0, 0, 1, -1];
@@ -55,11 +58,11 @@ fn find_path_with_profile(
     var best_idx: i32 = 0;
     var best_h = start_h;
 
-    while open.len > 0 && res.expansions < budget {
-        let cur_idx = heap_pop(open, nodes);
-        nodes[cur_idx].open = false;
-        nodes[cur_idx].closed = true;
-        let cur = nodes[cur_idx];
+    while sc.open.len > 0 && res.expansions < budget {
+        let cur_idx = heap_pop(sc.open, sc.nodes);
+        sc.nodes[cur_idx].open = false;
+        sc.nodes[cur_idx].closed = true;
+        let cur = sc.nodes[cur_idx];
         res.expansions++;
 
         let h = heuristic(cur.x, cur.y, cur.z, gx, gy, gz);
@@ -88,10 +91,15 @@ fn find_path_with_profile(
                 found_y = true;
             }
 
-            // 2) Step up up to prof.max_step_up
+            // 2) Step up up to prof.max_step_up (require headroom above current cell so mob doesn't clip ceilings)
             if !found_y {
                 var up: i32 = 1;
+                var headroom_ok = true;
                 while up <= prof.max_step_up {
+                    if !prof.can_fly && !is_passable_for_profile(world::get_block(w, cur.x, cur.y + 1 + up, cur.z), prof) {
+                        headroom_ok = false;
+                        break;
+                    }
                     let cy = cur.y + up;
                     let cu, oku = cell_cost_and_walkable(w, nx, cy, nz, prof, nx == gx && cy == gy && nz == gz);
                     if oku {
@@ -102,21 +110,29 @@ fn find_path_with_profile(
                     }
                     up++;
                 }
+                let _ = headroom_ok;
             }
 
-            // 3) Step down up to prof.max_step_down
+            // 3) Step down up to prof.max_step_down (require passable entry column at cur.y/cur.y+1 so mob never phases through walls)
             if !found_y {
-                var dn: i32 = 1;
-                while dn <= prof.max_step_down {
-                    let cy = cur.y - dn;
-                    let cd, okd = cell_cost_and_walkable(w, nx, cy, nz, prof, nx == gx && cy == gy && nz == gz);
-                    if okd {
-                        ny = cy;
-                        step_cost = cd + 0.5;
-                        found_y = true;
-                        break;
+                let entry_ok = is_passable_for_profile(world::get_block(w, nx, cur.y, nz), prof)
+                    && is_passable_for_profile(world::get_block(w, nx, cur.y + 1, nz), prof);
+                if entry_ok {
+                    var dn: i32 = 1;
+                    while dn <= prof.max_step_down {
+                        let cy = cur.y - dn;
+                        if !is_passable_for_profile(world::get_block(w, nx, cy, nz), prof) {
+                            break;
+                        }
+                        let cd, okd = cell_cost_and_walkable(w, nx, cy, nz, prof, nx == gx && cy == gy && nz == gz);
+                        if okd {
+                            ny = cy;
+                            step_cost = cd + 0.5;
+                            found_y = true;
+                            break;
+                        }
+                        dn++;
                     }
-                    dn++;
                 }
             }
 
@@ -127,19 +143,19 @@ fn find_path_with_profile(
             let existing_ref = index.get(key);
             if existing_ref {
                 let eidx = existing_ref;
-                if nodes[eidx].closed || ng >= nodes[eidx].g_cost { continue; }
-                nodes[eidx].g_cost = ng;
-                nodes[eidx].f_cost = ng + heuristic(nx, ny, nz, gx, gy, gz);
-                nodes[eidx].parent = cur_idx;
-                if nodes[eidx].open && nodes[eidx].heap_idx >= 0 {
-                    heap_sift_up(open, nodes, nodes[eidx].heap_idx);
+                if sc.nodes[eidx].closed || ng >= sc.nodes[eidx].g_cost { continue; }
+                sc.nodes[eidx].g_cost = ng;
+                sc.nodes[eidx].f_cost = ng + heuristic(nx, ny, nz, gx, gy, gz);
+                sc.nodes[eidx].parent = cur_idx;
+                if sc.nodes[eidx].open && sc.nodes[eidx].heap_idx >= 0 {
+                    heap_sift_up(sc.open, sc.nodes, sc.nodes[eidx].heap_idx);
                 } else {
-                    nodes[eidx].open = true;
-                    heap_push(open, nodes, eidx);
+                    sc.nodes[eidx].open = true;
+                    heap_push(sc.open, sc.nodes, eidx);
                 }
             } else {
-                let nidx = nodes.len as i32;
-                nodes.push(AStarNode {
+                let nidx = sc.nodes.len as i32;
+                sc.nodes.push(AStarNode {
                     x:        nx,
                     y:        ny,
                     z:        nz,
@@ -151,7 +167,7 @@ fn find_path_with_profile(
                     heap_idx: -1,
                 });
                 let _ = index.insert(key, nidx);
-                heap_push(open, nodes, nidx);
+                heap_push(sc.open, sc.nodes, nidx);
             }
         }
 
@@ -167,19 +183,19 @@ fn find_path_with_profile(
                 let existing_ref = index.get(key);
                 if existing_ref {
                     let eidx = existing_ref;
-                    if nodes[eidx].closed || ng >= nodes[eidx].g_cost { continue; }
-                    nodes[eidx].g_cost = ng;
-                    nodes[eidx].f_cost = ng + heuristic(cur.x, ny, cur.z, gx, gy, gz);
-                    nodes[eidx].parent = cur_idx;
-                    if nodes[eidx].open && nodes[eidx].heap_idx >= 0 {
-                        heap_sift_up(open, nodes, nodes[eidx].heap_idx);
+                    if sc.nodes[eidx].closed || ng >= sc.nodes[eidx].g_cost { continue; }
+                    sc.nodes[eidx].g_cost = ng;
+                    sc.nodes[eidx].f_cost = ng + heuristic(cur.x, ny, cur.z, gx, gy, gz);
+                    sc.nodes[eidx].parent = cur_idx;
+                    if sc.nodes[eidx].open && sc.nodes[eidx].heap_idx >= 0 {
+                        heap_sift_up(sc.open, sc.nodes, sc.nodes[eidx].heap_idx);
                     } else {
-                        nodes[eidx].open = true;
-                        heap_push(open, nodes, eidx);
+                        sc.nodes[eidx].open = true;
+                        heap_push(sc.open, sc.nodes, eidx);
                     }
                 } else {
-                    let nidx = nodes.len as i32;
-                    nodes.push(AStarNode {
+                    let nidx = sc.nodes.len as i32;
+                    sc.nodes.push(AStarNode {
                         x:        cur.x,
                         y:        ny,
                         z:        cur.z,
@@ -191,7 +207,7 @@ fn find_path_with_profile(
                         heap_idx: -1,
                     });
                     let _ = index.insert(key, nidx);
-                    heap_push(open, nodes, nidx);
+                    heap_push(sc.open, sc.nodes, nidx);
                 }
             }
         }
@@ -201,21 +217,34 @@ fn find_path_with_profile(
         res.budget_hit = true;
     }
 
-    var rev: Waypoint[>..] = [];
     var trace = if goal_idx >= 0 { goal_idx } else { best_idx };
     while trace >= 0 {
-        let n = nodes[trace];
-        rev.push(Waypoint { x: n.x, y: n.y, z: n.z });
+        let n = sc.nodes[trace];
+        sc.rev.push(Waypoint { x: n.x, y: n.y, z: n.z });
         trace = n.parent;
     }
-    var raw: Waypoint[>..] = [];
-    var i = rev.len;
+    var i = sc.rev.len;
     while i > 0 {
         i--;
-        raw.push(rev[i]);
+        sc.raw.push(sc.rev[i]);
     }
-    res.nodes = smooth_path_los(w, raw, prof);
+    res.nodes = smooth_path_los(w, sc.raw, prof);
     return res;
+}
+
+fn find_path_with_profile(
+    w:         world::World&,
+    sx:        i32,
+    sy:        i32,
+    sz:        i32,
+    gx:        i32,
+    gy:        i32,
+    gz:        i32,
+    max_nodes: i32,
+    prof:      NavProfile,
+) -> PathResult {
+    var sc = AStarScratch {};
+    return find_path_with_scratch(w, sx, sy, sz, gx, gy, gz, max_nodes, prof, sc);
 }
 
 // Backwards-compatible A* entry point using default land profile + LOS smoothing.

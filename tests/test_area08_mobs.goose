@@ -1,0 +1,481 @@
+// Area 08 deterministic tests: Mob registry tags & attributes, daylight burning
+// (helmet/water/shade protection), passive panic & breeding (600t love, 24000t baby,
+// 6000t cooldown), neutral anger & pack retaliation (wolf, enderman, zombified piglin,
+// iron golem), hostile AI (creeper 30t fuse & >7b cancel, skeleton bow strafe, spider leap,
+// enderman teleport on water/projectile), mob caps (70/10/15/5) & 24-128 spawn/despawn
+// sphere & biome-aware spawning (incl. dappled_forest index 8), and 3D A* pathfinding
+// (headroom jump-up, wall-safe drop-down, doors, fluid avoidance, scratch reuse).
+
+import std;
+import math;
+import lw from "../src";
+import lw.core.version;
+import lw.core.config;
+import lw.gameplay.blocks;
+import lw.gameplay.item;
+import lw.world.chunk;
+import lw.world.terrain;
+import lw.world.world;
+import lw.entity.player;
+import lw.entity.mob;
+import lw.entity.mobspawn;
+import lw.entity.pathfind;
+import lw.entity.spatial;
+
+fn run_all() {
+    test_mob_registry_tags_and_attributes();
+    test_daylight_burning_helmet_water_and_shade();
+    test_passive_panic_tempt_and_breeding();
+    test_neutral_anger_and_pack_retaliation();
+    test_hostile_ai_creeper_skeleton_spider_enderman();
+    test_mob_caps_spawn_sphere_despawn_and_biomes();
+    test_astar_3d_doors_fluids_and_spatial_scratch();
+    print("[PASS] test_area08_mobs");
+}
+
+fn main() {
+    run_all();
+}
+
+fn test_mob_registry_tags_and_attributes() {
+    assert(mob::MOB_SPECIES_COUNT == 29);
+    for id in mob::MOB_SPECIES_COUNT {
+        let def = mob::def_by_id(id as u8);
+        assert(def.max_health > 0.0);
+        assert(def.width > 0.0 && def.height > 0.0 && def.eye_height > 0.0);
+        assert(def.move_speed > 0.0 && def.follow_range > 0.0);
+    }
+
+    // Undead tags
+    let undead: u8[10] = [
+        mob::MOB_ZOMBIE, mob::MOB_HUSK, mob::MOB_ZOMBIE_VILLAGER, mob::MOB_DROWNED,
+        mob::MOB_SKELETON, mob::MOB_STRAY, mob::MOB_BOGGED, mob::MOB_WITHER_SKELETON,
+        mob::MOB_PHANTOM, mob::MOB_ZOMBIFIED_PIGLIN,
+    ];
+    for sp in undead {
+        assert(mob::is_undead(sp));
+        assert(!mob::is_arthropod(sp));
+    }
+
+    // Arthropod tags
+    assert(mob::is_arthropod(mob::MOB_SPIDER));
+    assert(mob::is_arthropod(mob::MOB_CAVE_SPIDER));
+    assert(mob::is_arthropod(mob::MOB_BEE));
+    assert(!mob::is_undead(mob::MOB_SPIDER));
+
+    // Aquatic tag
+    assert(mob::is_aquatic(mob::MOB_DROWNED));
+    assert(!mob::is_aquatic(mob::MOB_ZOMBIE));
+
+    // Daylight burning flags
+    assert(mob::def_by_id(mob::MOB_ZOMBIE).burns_in_daylight);
+    assert(mob::def_by_id(mob::MOB_ZOMBIE_VILLAGER).burns_in_daylight);
+    assert(mob::def_by_id(mob::MOB_DROWNED).burns_in_daylight);
+    assert(mob::def_by_id(mob::MOB_SKELETON).burns_in_daylight);
+    assert(mob::def_by_id(mob::MOB_STRAY).burns_in_daylight);
+    assert(mob::def_by_id(mob::MOB_BOGGED).burns_in_daylight);
+    assert(mob::def_by_id(mob::MOB_PHANTOM).burns_in_daylight);
+    assert(!mob::def_by_id(mob::MOB_HUSK).burns_in_daylight);
+    assert(!mob::def_by_id(mob::MOB_WITHER_SKELETON).burns_in_daylight);
+    assert(!mob::def_by_id(mob::MOB_ZOMBIFIED_PIGLIN).burns_in_daylight);
+
+    // Key vanilla 26.3 attributes
+    let ghast = mob::def_by_id(mob::MOB_GHAST);
+    assert(ghast.max_health == 10.0 && ghast.width == 4.0 && ghast.height == 4.0);
+    let enderman = mob::def_by_id(mob::MOB_ENDERMAN);
+    assert(enderman.max_health == 40.0 && enderman.attack_dmg == 7.0 && enderman.height == 2.9);
+    let zpig = mob::def_by_name("minecraft:zombified_piglin");
+    assert(zpig.species_id == mob::MOB_ZOMBIFIED_PIGLIN);
+    assert(zpig.neutral && !zpig.hostile && zpig.fire_immune && zpig.is_undead);
+    assert(mob::spawn_category(mob::MOB_ZOMBIFIED_PIGLIN) == mob::SPAWN_CAT_HOSTILE);
+    assert(mob::spawn_category(mob::MOB_COW) == mob::SPAWN_CAT_CREATURE);
+}
+
+fn test_daylight_burning_helmet_water_and_shade() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 101);
+    w.daytime = 1000; // bright daylight
+    var pmgr = player::Manager {};
+    var r = rng { 7 };
+
+    // Water cell at (20, 4, 0) and shade roof at (30, 8, 0)
+    world::set_block(w, 20, 4, 0, blocks::WATER);
+    world::set_block(w, 30, 8, 0, blocks::STONE);
+
+    var mstore = mob::Store {};
+    let _ = mob::spawn_by_id(mstore, mob::MOB_ZOMBIE, 0.5, 4.0, 0.5);   // 0: exposed zombie -> burns
+    let _ = mob::spawn_by_id(mstore, mob::MOB_SKELETON, 5.5, 4.0, 0.5); // 1: helmeted skeleton -> safe
+    mstore.mobs[1].has_helmet = true;
+    let _ = mob::spawn_by_id(mstore, mob::MOB_DROWNED, 10.5, 4.0, 0.5); // 2: exposed dry drowned -> burns
+    let _ = mob::spawn_by_id(mstore, mob::MOB_PHANTOM, 15.5, 8.0, 0.5); // 3: exposed phantom -> burns
+    let _ = mob::spawn_by_id(mstore, mob::MOB_DROWNED, 20.5, 4.0, 0.5); // 4: drowned in water -> safe
+    let _ = mob::spawn_by_id(mstore, mob::MOB_SKELETON, 30.5, 4.0, 0.5); // 5: shaded skeleton -> safe
+    let _ = mob::spawn_by_id(mstore, mob::MOB_HUSK, 35.5, 4.0, 0.5);    // 6: husk in sun -> safe
+
+    for _ in 20 {
+        // Keep mobs pinned to their test cells to avoid random wander leaving water/shade
+        mstore.mobs[4].x = 20.5;
+        mstore.mobs[4].z = 0.5;
+        mstore.mobs[5].x = 30.5;
+        mstore.mobs[5].z = 0.5;
+        mob::tick_all(mstore, w, pmgr, r);
+    }
+
+    assert(mstore.mobs[0].health < 20.0 && mstore.mobs[0].fire_ticks > 0);
+    assert(mstore.mobs[1].health == 20.0 && mstore.mobs[1].fire_ticks == 0);
+    assert(mstore.mobs[2].health < 20.0 && mstore.mobs[2].fire_ticks > 0);
+    assert(mstore.mobs[3].health < 20.0 && mstore.mobs[3].fire_ticks > 0);
+    assert(mstore.mobs[4].health == 20.0 && mstore.mobs[4].fire_ticks == 0);
+    assert(mstore.mobs[5].health == 20.0 && mstore.mobs[5].fire_ticks == 0);
+    assert(mstore.mobs[6].health == 20.0 && mstore.mobs[6].fire_ticks == 0);
+}
+
+fn test_passive_panic_tempt_and_breeding() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 202);
+    w.daytime = 6000;
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "Farmer", version::Edition.Java, 10.0, 4.0, 0.0, 0);
+    var mstore = mob::Store {};
+    var r = rng { 11 };
+
+    // 1. Passive panic on hit
+    let _ = mob::spawn_by_id(mstore, mob::MOB_COW, 12.0, 4.0, 0.0);
+    let _, hit, _ = mob::damage_mob_by_attacker(mstore, 0, pmgr.players[pidx].entity_id, 2.0, 0.0, 0.0);
+    assert(hit);
+    assert(mstore.mobs[0].panic_ticks == mob::PANIC_DURATION_TICKS);
+    assert(mstore.mobs[0].ai_state == mob::AIState.Flee);
+
+    // 2. Food temptation (Cow follows player holding wheat)
+    var tempt_store = mob::Store {};
+    let _ = mob::spawn_by_id(tempt_store, mob::MOB_COW, 5.0, 4.0, 0.0);
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: item::ITEM_WHEAT, count: 4 };
+    pmgr.players[pidx].selected_slot = 0;
+    let x0 = tempt_store.mobs[0].x;
+    for _ in 10 { mob::tick_all(tempt_store, w, pmgr, r); }
+    assert(tempt_store.mobs[0].ai_state == mob::AIState.Follow);
+    assert(tempt_store.mobs[0].x > x0);
+
+    // 3. Breeding: love mode 600t, baby growth 24000t, cooldown 6000t
+    var breed_store = mob::Store {};
+    let _ = mob::spawn_by_id(breed_store, mob::MOB_COW, 0.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(breed_store, mob::MOB_COW, 1.0, 4.0, 0.0);
+    assert(!mob::feed_mob(breed_store, 0, "minecraft:carrot")); // wrong food for cow
+    assert(mob::feed_mob(breed_store, 0, "minecraft:wheat"));
+    assert(breed_store.mobs[0].love_ticks == mob::LOVE_DURATION_TICKS);
+    assert(breed_store.mobs[0].love_ticks == 600);
+    assert(!mob::feed_mob(breed_store, 0, "minecraft:wheat")); // already in love
+
+    assert(mob::feed_mob(breed_store, 1, "minecraft:wheat"));
+    assert(breed_store.mobs[1].love_ticks == 600);
+
+    // Tick once: both adults are within 2 blocks -> spawn baby & apply 6000t cooldown
+    // (mobs[1] ticks right after mobs[0] in the same tick, decrementing its cooldown to 5999)
+    mob::tick_all(breed_store, w, pmgr, r);
+    assert(mob::alive_count(breed_store) == 3);
+    assert(breed_store.mobs[0].love_ticks == 0 && breed_store.mobs[0].breed_cooldown == mob::BREEDING_COOLDOWN_TICKS);
+    assert(breed_store.mobs[1].love_ticks == 0 && breed_store.mobs[1].breed_cooldown == mob::BREEDING_COOLDOWN_TICKS - 1);
+    assert(!mob::feed_mob(breed_store, 0, "minecraft:wheat")); // blocked during 6000t cooldown
+
+    // Verify baby starts at -24000 ticks, feeding accelerates by 10%, and reaching 0 matures to adult
+    assert(breed_store.mobs[2].baby);
+    assert(breed_store.mobs[2].age_ticks == -mob::BABY_GROWTH_TICKS);
+    assert(breed_store.mobs[2].age_ticks == -24000);
+    assert(mob::feed_mob(breed_store, 2, "minecraft:wheat"));
+    assert(breed_store.mobs[2].age_ticks == -21600); // 10% acceleration
+
+    breed_store.mobs[2].age_ticks = -1;
+    mob::tick_all(breed_store, w, pmgr, r);
+    assert(!breed_store.mobs[2].baby && breed_store.mobs[2].age_ticks == 0);
+}
+
+fn test_neutral_anger_and_pack_retaliation() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 303);
+    w.daytime = 6000;
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "Provoker", version::Edition.Java, 0.0, 4.0, 0.0, 0);
+    let peid = pmgr.players[pidx].entity_id;
+    var r = rng { 23 };
+
+    // 1. Wolf pack anger (nearby wolf <=32b angered, far wolf >32b stays calm)
+    var wolf_store = mob::Store {};
+    let _ = mob::spawn_by_id(wolf_store, mob::MOB_WOLF, 4.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(wolf_store, mob::MOB_WOLF, 12.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(wolf_store, mob::MOB_WOLF, 50.0, 4.0, 0.0);
+    mob::tick_all(wolf_store, w, pmgr, r);
+    assert(wolf_store.mobs[0].target_entity_id == -1);
+    assert(wolf_store.mobs[1].target_entity_id == -1);
+
+    let _, _, _ = mob::damage_mob_by_attacker(wolf_store, 0, peid, 1.0, 0.0, 0.0);
+    mob::tick_all(wolf_store, w, pmgr, r);
+    assert(wolf_store.mobs[0].target_entity_id == peid);
+    assert(wolf_store.mobs[1].target_entity_id == peid); // pack anger!
+    assert(wolf_store.mobs[2].target_entity_id == -1);   // outside 32b radius
+
+    // Anger expires after NEUTRAL_ANGER_TICKS (600)
+    wolf_store.mobs[0].ai_tick = wolf_store.mobs[0].anger_expire_tick + 1;
+    mob::tick_all(wolf_store, w, pmgr, r);
+    assert(wolf_store.mobs[0].target_entity_id == -1 && !wolf_store.mobs[0].provoked);
+
+    // 2. Zombified Piglin group anger
+    var zp_store = mob::Store {};
+    let _ = mob::spawn_by_id(zp_store, mob::MOB_ZOMBIFIED_PIGLIN, 4.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(zp_store, mob::MOB_ZOMBIFIED_PIGLIN, 16.0, 4.0, 0.0);
+    mob::tick_all(zp_store, w, pmgr, r);
+    assert(zp_store.mobs[0].target_entity_id == -1 && zp_store.mobs[1].target_entity_id == -1);
+
+    let _, _, _ = mob::damage_mob_by_attacker(zp_store, 0, peid, 2.0, 0.0, 0.0);
+    mob::tick_all(zp_store, w, pmgr, r);
+    assert(zp_store.mobs[0].target_entity_id == peid);
+    assert(zp_store.mobs[1].target_entity_id == peid);
+
+    // 3. Iron Golem neutral retaliation
+    var ig_store = mob::Store {};
+    let _ = mob::spawn_by_id(ig_store, mob::MOB_IRON_GOLEM, 5.0, 4.0, 0.0);
+    mob::tick_all(ig_store, w, pmgr, r);
+    assert(ig_store.mobs[0].target_entity_id == -1);
+    let _, _, _ = mob::damage_mob_by_attacker(ig_store, 0, peid, 2.0, 0.0, 0.0);
+    mob::tick_all(ig_store, w, pmgr, r);
+    assert(ig_store.mobs[0].target_entity_id == peid);
+}
+
+fn test_hostile_ai_creeper_skeleton_spider_enderman() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 404);
+    w.daytime = 18000; // night
+    var r = rng { 31 };
+
+    // 1. Creeper 30-tick fuse + cancel when player moves >7 blocks away
+    var cr_store = mob::Store {};
+    let _ = mob::spawn_by_id(cr_store, mob::MOB_CREEPER, 0.5, 4.0, 0.5);
+    var cr_pmgr = player::Manager {};
+    let cp = player::spawn_player(cr_pmgr, "Runner", version::Edition.Java, 2.0, 4.0, 0.5, 0);
+    for _ in 10 { mob::tick_all(cr_store, w, cr_pmgr, r); }
+    assert(cr_store.mobs[0].ai_state == mob::AIState.Fuse && cr_store.mobs[0].fuse_progress == 10);
+
+    // Move player >7 blocks away -> fuse decays back to 0 and cancels
+    cr_pmgr.players[cp].x = 12.0;
+    for _ in 12 { mob::tick_all(cr_store, w, cr_pmgr, r); }
+    assert(cr_store.mobs[0].fuse_progress == 0 && cr_store.mobs[0].alive);
+    assert(cr_store.pending_explosions.len == 0);
+
+    // Move player back within 2 blocks -> detonates after 30 ticks
+    cr_pmgr.players[cp].x = cr_store.mobs[0].x + 1.5;
+    cr_pmgr.players[cp].z = cr_store.mobs[0].z;
+    for _ in 30 { mob::tick_all(cr_store, w, cr_pmgr, r); }
+    assert(!cr_store.mobs[0].alive && cr_store.pending_explosions.len == 1);
+    assert(cr_store.pending_explosions[0].power == 3.0);
+
+    // 2. Skeleton bow strafe + arrow queue
+    var sk_store = mob::Store {};
+    let _ = mob::spawn_by_id(sk_store, mob::MOB_SKELETON, 0.5, 4.0, 0.5);
+    var sk_pmgr = player::Manager {};
+    let _ = player::spawn_player(sk_pmgr, "ArcherTarget", version::Edition.Java, 9.5, 4.0, 0.5, 0);
+    let sz0 = sk_store.mobs[0].z;
+    for _ in 25 { mob::tick_all(sk_store, w, sk_pmgr, r); }
+    assert(sk_store.pending_projectiles.len >= 1);
+    assert(sk_store.pending_projectiles[0].ranged_kind == mob::RANGED_ARROW);
+    assert(abs(sk_store.mobs[0].z - sz0) > 0.1); // strafed sideways along Z!
+
+    // 3. Spider leap at 3 blocks
+    var sp_store = mob::Store {};
+    let _ = mob::spawn_by_id(sp_store, mob::MOB_SPIDER, 0.5, 4.0, 0.5);
+    var sp_pmgr = player::Manager {};
+    let _ = player::spawn_player(sp_pmgr, "SpiderPrey", version::Edition.Java, 3.5, 4.0, 0.5, 0);
+    mob::tick_all(sp_store, w, sp_pmgr, r);
+    assert(!sp_store.mobs[0].on_ground && sp_store.mobs[0].vy > 0.3);
+
+    // 4. Enderman teleport on water damage and on projectile dodge
+    for wx in 18..23 {
+        for wz in 18..23 {
+            world::set_block(w, wx as i32, 4, wz as i32, blocks::WATER);
+        }
+    }
+    var end_store = mob::Store {};
+    let _ = mob::spawn_by_id(end_store, mob::MOB_ENDERMAN, 20.5, 4.0, 20.5);
+    let empty_pmgr = player::Manager {};
+    var emp = empty_pmgr;
+    let ex0 = end_store.mobs[0].x;
+    let ez0 = end_store.mobs[0].z;
+    for _ in 20 { mob::tick_all(end_store, w, emp, r); }
+    assert(end_store.mobs[0].health < 40.0);
+    assert(end_store.mobs[0].x != ex0 || end_store.mobs[0].z != ez0); // teleported out of water!
+
+    let px0 = end_store.mobs[0].x;
+    let pz0 = end_store.mobs[0].z;
+    assert(mob::try_enderman_dodge_projectile(end_store, 0, w, r));
+    assert(end_store.mobs[0].x != px0 || end_store.mobs[0].z != pz0);
+}
+
+fn test_mob_caps_spawn_sphere_despawn_and_biomes() {
+    // 1. Vanilla mob cap & spawn sphere constants
+    assert(mobspawn::CAP_HOSTILE == 70);
+    assert(mobspawn::CAP_CREATURE == 10);
+    assert(mobspawn::CAP_AMBIENT == 15);
+    assert(mobspawn::CAP_WATER == 5);
+    assert(mobspawn::SPAWN_MIN_RADIUS == 24.0);
+    assert(mobspawn::SPAWN_MAX_RADIUS == 128.0);
+    assert(mobspawn::BIOME_DAPPLED_FOREST == 8);
+
+    // 2. Category counting (Enderman & Zombified Piglin count as Hostile cap)
+    var mstore = mob::Store {};
+    let _ = mob::spawn_by_id(mstore, mob::MOB_ZOMBIE, 0.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(mstore, mob::MOB_ENDERMAN, 2.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(mstore, mob::MOB_ZOMBIFIED_PIGLIN, 4.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(mstore, mob::MOB_COW, 6.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(mstore, mob::MOB_WOLF, 8.0, 4.0, 0.0);
+    let h_cnt, c_cnt, a_cnt, w_cnt = mobspawn::count_by_category(mstore);
+    assert(h_cnt == 3 && c_cnt == 2 && a_cnt == 0 && w_cnt == 0);
+
+    // 3. 24-128 block spawn sphere across multiple players
+    var pmgr = player::Manager {};
+    let _ = player::spawn_player(pmgr, "P1", version::Edition.Java, 0.0, 4.0, 0.0, 0);
+    let _ = player::spawn_player(pmgr, "P2", version::Edition.Java, 50.0, 4.0, 0.0, 0);
+    assert(!mobspawn::within_spawn_sphere(pmgr, 10.0, 4.0, 0.0));  // <24 from P1
+    assert(!mobspawn::within_spawn_sphere(pmgr, 40.0, 4.0, 0.0));  // <24 from P2
+    assert(mobspawn::within_spawn_sphere(pmgr, 0.0, 4.0, 80.0));   // 80 from P1, >24 from P2
+    assert(!mobspawn::within_spawn_sphere(pmgr, 0.0, 4.0, 200.0)); // >128 from both
+
+    // 4. Overworld light level 0 hostile spawning check
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 505);
+    let _ = world::ensure_chunk(w, 0, 0);
+    // Open sky during day: sky light > 0 -> hostiles blocked
+    assert(!mobspawn::can_hostile_spawn_at(w, 4, 4, 4, false));
+    // Nighttime with block light 0 -> hostiles allowed
+    assert(mobspawn::can_hostile_spawn_at(w, 4, 4, 4, true));
+
+    // 5. Biome-aware species selection (Desert, Snowy, Dappled Forest idx 8, Nether, End)
+    var r = rng { 77 };
+    var saw_husk = false;
+    var saw_stray = false;
+    var saw_df_wolf_or_bee = false;
+    var saw_nether_zp = false;
+    for _ in 64 {
+        if mobspawn::pick_hostile_species(r, terrain::BIOME_DESERT, blocks::SAND) == mob::MOB_HUSK {
+            saw_husk = true;
+        }
+        if mobspawn::pick_hostile_species(r, terrain::BIOME_SNOWY_PLAINS, blocks::SNOW_BLOCK) == mob::MOB_STRAY {
+            saw_stray = true;
+        }
+        let df_sp = mobspawn::pick_passive_species_for_biome(r, mobspawn::BIOME_DAPPLED_FOREST);
+        if df_sp == mob::MOB_WOLF || df_sp == mob::MOB_BEE {
+            saw_df_wolf_or_bee = true;
+        }
+        if mobspawn::pick_hostile_species(r, terrain::BIOME_NETHER_WASTES, blocks::STONE) == mob::MOB_ZOMBIFIED_PIGLIN {
+            saw_nether_zp = true;
+        }
+        assert(mobspawn::pick_hostile_species(r, terrain::BIOME_THE_END, blocks::STONE) == mob::MOB_ENDERMAN);
+    }
+    assert(saw_husk && saw_stray && saw_df_wolf_or_bee && saw_nether_zp);
+
+    // 6. Despawn radii: immediate >128b, random >32b after 600t, persistent & creatures exempt
+    var dstore = mob::Store {};
+    let _ = mob::spawn_by_id(dstore, mob::MOB_ZOMBIE, 200.0, 4.0, 0.0);    // 0: >128 -> immediate despawn
+    let _ = mob::spawn_by_id(dstore, mob::MOB_ENDERMAN, 200.0, 4.0, 0.0);  // 1: >128 neutral monster -> immediate despawn
+    let _ = mob::spawn_by_id(dstore, mob::MOB_ZOMBIE, 200.0, 4.0, 0.0);    // 2: persistent -> stays
+    dstore.mobs[2].persistence_required = true;
+    let _ = mob::spawn_by_id(dstore, mob::MOB_COW, 200.0, 4.0, 0.0);       // 3: creature -> stays
+    let _ = mob::spawn_by_id(dstore, mob::MOB_ZOMBIE, 60.0, 4.0, 0.0);     // 4: 60b (>32, <=128) -> random after 600t
+    var dpmgr = player::Manager {};
+    let _ = player::spawn_player(dpmgr, "Anchor", version::Edition.Java, 0.0, 4.0, 0.0, 0);
+    w.daytime = 18000;
+
+    mob::tick_all(dstore, w, dpmgr, r);
+    assert(!dstore.mobs[0].alive && dstore.mobs[0].despawn);
+    assert(!dstore.mobs[1].alive && dstore.mobs[1].despawn);
+    assert(dstore.mobs[2].alive);
+    assert(dstore.mobs[3].alive);
+    assert(dstore.mobs[4].alive && dstore.mobs[4].no_player_ticks == 1);
+
+    // Advance past 600 idle ticks and verify random despawn eventually fires
+    dstore.mobs[4].no_player_ticks = 600;
+    var despawned_mid = false;
+    for _ in 5000 {
+        mob::tick_all(dstore, w, dpmgr, r);
+        if !dstore.mobs[4].alive {
+            despawned_mid = true;
+            break;
+        }
+    }
+    assert(despawned_mid);
+}
+
+fn test_astar_3d_doors_fluids_and_spatial_scratch() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 606);
+    var sc = pathfind::AStarScratch {};
+    let walk = pathfind::default_land_profile();
+
+    // 1. 1-block jump-up succeeds with clear headroom
+    world::set_block(w, 2, 4, 0, blocks::STONE);
+    let up_ok = pathfind::find_path_with_scratch(w, 1, 4, 0, 2, 5, 0, 128, walk, sc);
+    assert(up_ok.found && up_ok.nodes[up_ok.nodes.len - 1].y == 5);
+
+    // 2. Ceiling overhang at (1, 6, 0) blocks 1-block jump-up from (1, 4, 0) directly onto (2, 5, 0)
+    // Surround (1, 4, 0) on N/S/W so the only exit would be jumping up onto (2, 5, 0)
+    world::set_block(w, 1, 6, 0, blocks::STONE);
+    world::set_block(w, 0, 4, 0, blocks::STONE);
+    world::set_block(w, 0, 5, 0, blocks::STONE);
+    world::set_block(w, 1, 4, -1, blocks::STONE);
+    world::set_block(w, 1, 5, -1, blocks::STONE);
+    world::set_block(w, 1, 4, 1, blocks::STONE);
+    world::set_block(w, 1, 5, 1, blocks::STONE);
+    let up_blocked = pathfind::find_path_with_scratch(w, 1, 4, 0, 2, 5, 0, 64, walk, sc);
+    assert(!up_blocked.found);
+
+    // 3. Drop-down must NEVER phase through a solid wall at cur.y to reach a lower cave at cur.y-1
+    // Build a 2-block-tall enclosed ring around (10, 4, 0) with a carved cave at (11, 3, 0) under wall (11, 4, 0)
+    world::set_block(w, 11, 3, 0, blocks::AIR);
+    world::set_block(w, 11, 2, 0, blocks::STONE);
+    world::set_block(w, 11, 4, 0, blocks::STONE);
+    world::set_block(w, 11, 5, 0, blocks::STONE);
+    world::set_block(w, 9, 4, 0, blocks::STONE);
+    world::set_block(w, 9, 5, 0, blocks::STONE);
+    world::set_block(w, 10, 4, -1, blocks::STONE);
+    world::set_block(w, 10, 5, -1, blocks::STONE);
+    world::set_block(w, 10, 4, 1, blocks::STONE);
+    world::set_block(w, 10, 5, 1, blocks::STONE);
+    let drop_blocked = pathfind::find_path_with_scratch(w, 10, 4, 0, 11, 3, 0, 64, walk, sc);
+    assert(!drop_blocked.found);
+
+    // 4. Open drop-down (no wall at y=4) succeeds cleanly
+    world::set_block(w, 11, 4, 0, blocks::AIR);
+    world::set_block(w, 11, 5, 0, blocks::AIR);
+    let drop_ok = pathfind::find_path_with_scratch(w, 10, 4, 0, 11, 3, 0, 64, walk, sc);
+    assert(drop_ok.found && drop_ok.nodes[drop_ok.nodes.len - 1].y == 3);
+
+    // 5. Door check: wooden door passable for CanOpenDoors, iron door NOT passable
+    let oak_door = blocks::id_by_name("minecraft:oak_door");
+    let iron_door = blocks::id_by_name("minecraft:iron_door");
+    if oak_door != blocks::AIR {
+        assert(pathfind::is_door_block(oak_door));
+    }
+    if iron_door != blocks::AIR {
+        assert(!pathfind::is_door_block(iron_door));
+    }
+
+    // 6. Lava avoidance on land profile
+    for lz in -2..3 {
+        world::set_block(w, 25, 3, lz as i32, blocks::LAVA);
+        world::set_block(w, 25, 4, lz as i32, blocks::LAVA);
+    }
+    let lava_res = pathfind::find_path_with_scratch(w, 23, 4, 0, 27, 4, 0, 512, walk, sc);
+    assert(lava_res.found);
+    for wp in lava_res.nodes {
+        assert(!(wp.x == 25 && wp.z >= -2 && wp.z <= 2));
+    }
+
+    // 7. Spatial scratch reuse across multiple invocations
+    var scratch_next: i32[>..<] = [];
+    for _ in 5 {
+        var bodies: spatial::Body[2] = [
+            spatial::Body { id: 1, x: 0.0, y: 4.0, z: 0.0, radius: 0.4 },
+            spatial::Body { id: 2, x: 0.2, y: 4.0, z: 0.0, radius: 0.4 },
+        ];
+        spatial::resolve_pushes_with_scratch(bodies, scratch_next);
+        assert(bodies[0].push_x < 0.0 && bodies[1].push_x > 0.0);
+        assert(scratch_next.len == 2);
+    }
+}

@@ -110,10 +110,25 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         }
     }
 
-    // Priority 2b: Neutral mob retaliation fallback when provoked without attacker ID (e.g. damage_mob)
-    if def.neutral && !m.provoked {
-        m.target_entity_id = -1;
-        return -1;
+    // Priority 2b: Neutral mob anger memory (Wolf, Zombified Piglin, Iron Golem, Bee)
+    if def.neutral && !def.aggravated_by_gaze {
+        if m.anger_target_id >= 0 {
+            if m.ai_tick < m.anger_expire_tick {
+                let pidx = player::find_by_entity_id(pmgr, m.anger_target_id);
+                if pidx >= 0 && is_valid_combat_target(pmgr.players[pidx]) {
+                    m.target_entity_id = m.anger_target_id;
+                    return pidx;
+                }
+            }
+            m.anger_target_id = -1;
+            m.provoked = false;
+            m.target_entity_id = -1;
+            return -1;
+        }
+        if !m.provoked {
+            m.target_entity_id = -1;
+            return -1;
+        }
     }
 
     // Priority 2c: NearestAttackableTargetGoal (with Spider daylight neutrality & Piglin gold neutrality)

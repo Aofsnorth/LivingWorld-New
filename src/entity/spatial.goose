@@ -48,10 +48,10 @@ fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
     return v;
 }
 
-// Resolves soft collision pushes across all bodies in O(N) average time using a flat spatial hash.
-fn resolve_pushes(bodies: Body[:]) {
+// Resolves soft collision pushes across all bodies in O(N) average time using a reusable scratch buffer.
+fn resolve_pushes_with_scratch(bodies: Body[:], next: i32[>..<]&) {
     var head: i32[128] = [-1; 128];
-    var next: i32[>..] = [];
+    next.clear();
     for _ in bodies.len { next.push(-1); }
 
     for i in bodies.len {
@@ -100,6 +100,12 @@ fn resolve_pushes(bodies: Body[:]) {
             dz++;
         }
     }
+}
+
+// Resolves soft collision pushes across all bodies in O(N) average time using a flat spatial hash.
+fn resolve_pushes(bodies: Body[:]) {
+    var next: i32[>..<] = [];
+    resolve_pushes_with_scratch(bodies, next);
 }
 
 // Resolves cross-edition player-to-player collision pushes matching internal/player/push.go.
