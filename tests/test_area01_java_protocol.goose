@@ -498,9 +498,16 @@ fn test_use_item_on_resync_and_window_id_increment() {
 
     // Drain wire frames and verify OpenScreen window_ids (1, 2, 3, 100, 1) and adjacent BlockUpdate at (3,65,4), (5,65,4), (7,65,4)
     var rx: u8[>..] = [];
-    for _ in 50 {
+    var rx_tries = 0;
+    var rx_idle = 0;
+    while rx_tries < 1000 && rx_idle < 50 {
         let got = net::tcp_recv(cli, rx, 8192);
-        if got <= 0 && rx.len > 0 { break; }
+        if got > 0 {
+            rx_idle = 0;
+        } else if rx.len > 0 {
+            rx_idle++;
+        }
+        rx_tries++;
     }
     assert(rx.len > 0);
 
