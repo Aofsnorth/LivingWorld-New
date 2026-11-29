@@ -1,0 +1,161 @@
+// NetherNet Facade & UDP Demux (STUN / DTLS 1.2 / SCTP DataChannel) for Bedrock 26.60+.
+namespace bedrock_proto;
+
+import std;
+import binary;
+import core.net;
+import core.auth;
+import core.logging;
+import protocol.bedrock.types;
+import protocol.bedrock.nethernet.types;
+import protocol.bedrock.nethernet.stun;
+import protocol.bedrock.nethernet.signaling;
+import protocol.bedrock.nethernet.sctp;
+import protocol.bedrock.nethernet.dtls;
+
+fn nethernet_try_handle_udp(
+    s:            Server&,
+    host:         const u8[:],
+    rport:        i32,
+    data:         const u8[:],
+    game_msg_out: u8[>..]&,
+) -> bool, i64 {
+    game_msg_out.clear();
+
+    if nn_is_stun_packet(data) {
+        if nn_is_stun_binding_request(data) {
+            var r_ufrag: u8[>..] = [];
+            var nn_slot: i64     = -1;
+            if nn_parse_stun_username_remote(data, r_ufrag) {
+                nn_slot = nn_find_peer_by_ufrag(r_ufrag);
+                if nn_slot >= 0 {
+                    nn_copy_u8_64(g_nn.peers[nn_slot].host, host);
+                    g_nn.peers[nn_slot].port = rport;
+                }
+            }
+            if nn_slot < 0 {
+                nn_slot = nn_find_or_alloc_peer_by_addr(host, rport);
+            }
+            if nn_slot >= 0 && g_nn.peers[nn_slot].dtls_reset_pending {
+                dtls_reset_slot(nn_slot);
+                g_nn.peers[nn_slot].dtls_reset_pending = false;
+            }
+
+            var resp: u8[>..] = [];
+            if build_stun_binding_response(data[8..20], host, rport, g_nn.ice_pwd, resp) {
+                let _ = net::udp_sendto(s.udp_fd, host, rport, resp);
+            }
+
+            // Full-ICE triggered check: send a server-initiated STUN Binding Request back to the client
+            // when we have the peer's remote ICE credentials from POST /v1/join/{networkId}.
+            var sent_srv_check = false;
+            if nn_slot >= 0 && g_nn.peers[nn_slot].remote_ufrag.len > 0 && g_nn.peers[nn_slot].remote_pwd.len > 0 {
+                var tx_id: u8[>..] = [];
+                auth::random_bytes(12, tx_id);
+                if tx_id.len == 12 {
+                    var req: u8[>..] = [];
+                    if build_stun_binding_request(
+                        tx_id,
+                        g_nn.peers[nn_slot].remote_ufrag,
+                        g_nn.ice_ufrag,
+                        g_nn.peers[nn_slot].remote_pwd,
+                        req,
+                    ) {
+                        let _ = net::udp_sendto(s.udp_fd, host, rport, req);
+                        sent_srv_check = true;
+                    }
+                }
+            }
+
+            if nn_slot >= 0 && !g_nn.peers[nn_slot].stun_logged {
+                g_nn.peers[nn_slot].stun_logged = true;
+                var slog: u8[>..] = [];
+                format(
+                    slog,
+                    "NetherNet STUN Binding Request from ", host, ":", rport,
+                    if sent_srv_check { " -> 0x0101 + server check sent" } else { " -> 0x0101 sent" },
+                );
+                logging::info("bedrock", slog);
+            }
+        }
+        return true, -1;
+    }
+
+    // Handle incoming DTLS 1.2 records (content_type 20..23, version 0xFE 0xFD or 0xFE 0xFF).
+    if data.len >= 13 && data[0] >= 20 && data[0] <= 23 && data[1] == 0xFE && (data[2] == 0xFD || data[2] == 0xFF) {
+        let nn_slot = nn_find_or_alloc_peer_by_addr(host, rport);
+        if nn_slot < 0 || !dtls_ensure_slot(nn_slot) {
+            return true, -1;
+        }
+        if g_nn.peers[nn_slot].dtls_reset_pending {
+            dtls_reset_slot(nn_slot);
+            g_nn.peers[nn_slot].dtls_reset_pending = false;
+        }
+        let prev_cookie = g_dtls[nn_slot].cookie_set;
+        let prev_state = g_dtls[nn_slot].state;
+        var dtls_reply: u8[>..] = [];
+        var app_data:   u8[>..] = [];
+        let _ = dtls_handle_datagram(g_dtls[nn_slot], data, dtls_reply, app_data);
+        g_nn.peers[nn_slot].dtls_state = g_dtls[nn_slot].state;
+
+        if dtls_reply.len > 0 {
+            let _ = net::udp_sendto(s.udp_fd, host, rport, dtls_reply);
+        }
+        if !prev_cookie && g_dtls[nn_slot].cookie_set {
+            var hlog: u8[>..] = [];
+            format(hlog, "NetherNet DTLS ClientHello from ", host, ":", rport, " -> HelloVerifyRequest sent");
+            logging::info("bedrock", hlog);
+        }
+        if prev_state != DTLS_STATE_HELLO_SENT && g_dtls[nn_slot].state == DTLS_STATE_HELLO_SENT {
+            var shlog: u8[>..] = [];
+            format(shlog, "NetherNet DTLS ClientHello verified (ems=", if g_dtls[nn_slot].use_ems { "true" } else { "false" }, ") -> ServerHello flight sent to ", host, ":", rport);
+            logging::info("bedrock", shlog);
+        }
+        if prev_state != DTLS_STATE_ESTABLISHED && g_dtls[nn_slot].state == DTLS_STATE_ESTABLISHED {
+            var dlog: u8[>..] = [];
+            format(dlog, "NetherNet DTLS 1.2 session established with ", host, ":", rport);
+            logging::info("bedrock", dlog);
+        }
+
+        if app_data.len >= SCTP_HEADER_LEN {
+            let c_src, ok_s = binary::read_u16be(app_data, 0);
+            let c_dst, ok_d = binary::read_u16be(app_data, 2);
+            if ok_s && ok_d {
+                g_dtls[nn_slot].sctp_src_port = c_dst;
+                g_dtls[nn_slot].sctp_dst_port = c_src;
+                var sctp_reply: u8[>..] = [];
+                if sctp_handle_packet(g_dtls[nn_slot].sctp, c_dst, c_src, app_data, sctp_reply, game_msg_out) {
+                    let was_ready = g_nn.peers[nn_slot].sctp_ready;
+                    g_nn.peers[nn_slot].sctp_ready = g_dtls[nn_slot].sctp.established;
+                    if sctp_reply.len > 0 {
+                        var dtls_out: u8[>..] = [];
+                        if dtls_encrypt_app_data(g_dtls[nn_slot], sctp_reply, dtls_out) {
+                            let _ = net::udp_sendto(s.udp_fd, host, rport, dtls_out);
+                        }
+                    }
+                    if g_dtls[nn_slot].sctp.established || game_msg_out.len > 0 {
+                        var pidx = g_nn.peers[nn_slot].peer_idx;
+                        if pidx < 0 || pidx >= s.peers.len || !s.peers[pidx].active {
+                            pidx = ensure_peer(s, host, rport);
+                            if pidx >= 0 {
+                                s.peers[pidx].is_nethernet = true;
+                                s.peers[pidx].nn_slot = nn_slot;
+                                s.peers[pidx].connected = true;
+                                g_nn.peers[nn_slot].peer_idx = pidx;
+                            }
+                        }
+                        if !was_ready && g_nn.peers[nn_slot].sctp_ready {
+                            var slog: u8[>..] = [];
+                            format(slog, "NetherNet SCTP DataChannel established with ", host, ":", rport);
+                            logging::info("bedrock", slog);
+                        }
+                        return true, pidx;
+                    }
+                }
+            }
+        }
+        return true, -1;
+    }
+
+    return false, -1;
+}

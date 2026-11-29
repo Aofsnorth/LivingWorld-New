@@ -51,6 +51,7 @@ struct JavaConfig {
 
 struct BedrockConfig {
     bind:          u8[..32] = "0.0.0.0",
+    advertise_ip:  u8[..64] = "",
     port:          i32      = 19132,
     auth_disabled: bool     = true,
     max_players:   i32      = 20,

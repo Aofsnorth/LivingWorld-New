@@ -2,5 +2,6 @@
 namespace auth;
 
 import core.auth.crypto;
+import core.auth.dtls_crypto;
 import core.auth.types;
 import core.auth.bedrock;

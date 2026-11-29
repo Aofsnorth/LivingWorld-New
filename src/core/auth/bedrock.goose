@@ -1,4 +1,4 @@
-// Bedrock Edition 26.66 Login JWT & Legacy Chain Parsing (Protocol 2225).
+// Bedrock Edition 26.66 Login JWT & Certificate Chain Parsing (Protocol 2225).
 namespace auth;
 
 import std;
@@ -89,17 +89,6 @@ fn parse_bedrock_jwt_identity(jwt: const u8[:], out_display_name: u8[>..]&, out_
             if has_xid { out_xuid.append(xid); }
             return true;
         }
-        // Legacy extraData nested object
-        let extra = json::member(root, "extraData");
-        if extra {
-            let dn, has_dn = json::as_string(json::member(extra, "displayName"));
-            if has_dn && dn.len > 0 {
-                out_display_name.append(dn);
-                let x, has_x = json::as_string(json::member(extra, "XUID"));
-                if has_x { out_xuid.append(x); }
-                return true;
-            }
-        }
         // Flat top-level displayName / XUID
         let flat_dn, has_flat = json::as_string(json::member(root, "displayName"));
         if has_flat && flat_dn.len > 0 {
@@ -114,7 +103,7 @@ fn parse_bedrock_jwt_identity(jwt: const u8[:], out_display_name: u8[>..]&, out_
     return ok1;
 }
 
-fn parse_legacy_chain_array(chain_node: json::Node?, out_id: BedrockIdentityData&, merge_title_only: bool) -> bool {
+fn parse_certificate_chain_array(chain_node: json::Node?, out_id: BedrockIdentityData&, merge_title_only: bool) -> bool {
     guard chain_node else { return false; }
     var found = false;
     var cur = chain_node.first;
@@ -245,7 +234,7 @@ fn parse_bedrock_client_data_jwt(raw_token: const u8[:], out_cd: BedrockClientDa
 
 // Parse full Bedrock 26.66 / Protocol 2225 Login ConnectionRequest bytes:
 //   LE32(chain_json_len) + chain_json + LE32(raw_token_len) + raw_token (ClientData JWT).
-// Supports both modern OIDC `Token` (xname/xid/cpk/leguuid) and legacy `Certificate`/`chain` extraData.
+// Supports Protocol 2225 OIDC `Token` (xname/xid/cpk/leguuid) and SelfSigned `Certificate`/`chain` extraData.
 fn parse_bedrock_login_payload(
     conn_req:      const u8[:],
     out_id:        BedrockIdentityData&,
@@ -321,13 +310,13 @@ fn parse_bedrock_login_payload(
         var cdec: u8[>..]         = [];
         let croot, _ = json::parse(cbuf, cdoc, cdec);
         let chain_arr = json::member(croot, "chain");
-        if parse_legacy_chain_array(chain_arr, out_id, got_identity) {
+        if parse_certificate_chain_array(chain_arr, out_id, got_identity) {
             got_identity = true;
         }
     } else {
         let cert_obj = json::member(root, "Certificate");
         let chain_arr = if cert_obj { json::member(cert_obj, "chain") } else { json::member(root, "chain") };
-        if parse_legacy_chain_array(chain_arr, out_id, got_identity) {
+        if parse_certificate_chain_array(chain_arr, out_id, got_identity) {
             got_identity = true;
         }
     }

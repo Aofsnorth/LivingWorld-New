@@ -283,7 +283,11 @@ int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
             int v6only = 0;
             if (setsockopt(fd6, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only)) == 0) {
                 int opt = 1;
+#ifdef _WIN32
+                setsockopt(fd6, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&opt, sizeof(opt));
+#else
                 setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+#endif
                 int udp_buf = 512 * 1024;
                 setsockopt(fd6, SOL_SOCKET, SO_SNDBUF, (const char *)&udp_buf, sizeof(udp_buf));
                 setsockopt(fd6, SOL_SOCKET, SO_RCVBUF, (const char *)&udp_buf, sizeof(udp_buf));
@@ -311,7 +315,11 @@ int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
     if (fd == LW_INVALID_SOCK) return -1;
 
     int opt = 1;
+#ifdef _WIN32
+    setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&opt, sizeof(opt));
+#else
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+#endif
     int udp_buf = 512 * 1024;
     setsockopt(fd, SOL_SOCKET, SO_SNDBUF, (const char *)&udp_buf, sizeof(udp_buf));
     setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&udp_buf, sizeof(udp_buf));
@@ -368,7 +376,12 @@ int64_t lw_udp_recvfrom(int64_t fd, gs_rref peer_out, gs_rref data_out) {
             } else {
                 char ip6[INET6_ADDRSTRLEN];
                 inet_ntop(AF_INET6, &sin6->sin6_addr, ip6, sizeof(ip6));
-                plen = snprintf(peer, sizeof(peer), "[%s]:%u", ip6, (unsigned)ntohs(sin6->sin6_port));
+                if (sin6->sin6_scope_id != 0) {
+                    plen = snprintf(peer, sizeof(peer), "[%s%%%u]:%u", ip6,
+                                    (unsigned)sin6->sin6_scope_id, (unsigned)ntohs(sin6->sin6_port));
+                } else {
+                    plen = snprintf(peer, sizeof(peer), "[%s]:%u", ip6, (unsigned)ntohs(sin6->sin6_port));
+                }
             }
         }
         if (plen > 0) gs_bld_append(peer_out, peer, (size_t)plen);
@@ -416,6 +429,11 @@ int64_t lw_udp_sendto(int64_t fd, lw_sl_u8 host, int32_t port, lw_sl_u8 data) {
             if (host.len <= 0 || host.len >= (int64_t)sizeof(hbuf)) return -1;
             memcpy(hbuf, host.data, (size_t)host.len);
             hbuf[host.len] = '\0';
+            char *pct = strchr(hbuf, '%');
+            if (pct != NULL) {
+                *pct = '\0';
+                to6.sin6_scope_id = (uint32_t)strtoul(pct + 1, NULL, 10);
+            }
             if (inet_pton(AF_INET6, hbuf, &to6.sin6_addr) != 1) return -1;
         }
         int n = (int)sendto((lw_sock_t)fd, (const char *)data.data, (int)data.len, 0,

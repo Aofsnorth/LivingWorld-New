@@ -5,6 +5,7 @@ import std;
 import binary;
 import protocol.codec;
 import protocol.blockconv;
+import protocol.resourcepack;
 import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 import command.registry;
@@ -31,6 +32,16 @@ fn encode_disconnect(out: u8[>..]&, message: const u8[:]) {
     wrap_game_batch(out, PK_DISCONNECT, body);
 }
 
+// Pre-compression Disconnect (0x05) sent before NetworkSettings negotiates compression.
+fn encode_disconnect_raw(out: u8[>..]&, message: const u8[:]) {
+    var body: u8[>..] = [];
+    codec::write_zigzag32(body, 0);
+    body.push(0); // HideDisconnectionScreen = false
+    codec::write_string(body, message);
+    codec::write_string(body, message);
+    wrap_game_batch_raw(out, PK_DISCONNECT, body);
+}
+
 fn encode_network_settings(out: u8[>..]&, threshold: u16, algorithm: u16) {
     var body: u8[>..] = [];
     binary::write_u16le(body, threshold);
@@ -45,36 +56,51 @@ fn encode_network_settings(out: u8[>..]&, threshold: u16, algorithm: u16) {
 // Exact gophertunnel v1.62.0 (Protocol 2225 / 26.66) ResourcePacksInfo wire format.
 fn encode_resource_packs_info(out: u8[>..]&) {
     var body: u8[>..] = [];
-    body.push(0); // TexturePackRequired
+    var any_mandatory = false;
+    for pi in resourcepack::g_packs.packs.len {
+        if resourcepack::g_packs.packs[pi].mandatory { any_mandatory = true; }
+    }
+    body.push(if any_mandatory { 1 } else { 0 }); // TexturePackRequired
     body.push(0); // HasAddons
     body.push(0); // HasScripts
     body.push(0); // ForceDisableVibrantVisuals
     for _ in 16 { body.push(0); } // WorldTemplateUUID (16 bytes)
     codec::write_string(body, ""); // WorldTemplateVersion
-    codec::write_u32(body, 0); // TexturePacks slice (VarUInt count = 0)
+    codec::write_u32(body, resourcepack::g_packs.packs.len as u32); // TexturePacks slice
+    for pi in resourcepack::g_packs.packs.len {
+        let pk = resourcepack::g_packs.packs[pi];
+        for k in 16 { body.push(pk.uuid_bytes[k]); } // PackUUID (16 bytes)
+        codec::write_string(body, pk.version); // PackVersion
+        binary::write_u64le(body, pk.size as u64); // PackSize
+        codec::write_string(body, ""); // ContentKey
+        codec::write_string(body, ""); // SubpackName
+        codec::write_string(body, ""); // ContentIdentity
+        body.push(0); // HasScripts
+        body.push(0); // IsAddonPack
+        body.push(0); // IsRayTracingCapable
+        codec::write_string(body, pk.url); // CDNURL
+    }
     wrap_game_batch(out, PK_RESOURCE_PACKS_INFO, body);
 }
 
 // Exact gophertunnel v1.62.0 (Protocol 2225 / 26.66) ResourcePackStack wire format.
 fn encode_resource_pack_stack(out: u8[>..]&) {
     var body: u8[>..] = [];
-    body.push(0); // TexturePackRequired
-    // 5 vanilla exempted resource packs
-    codec::write_u32(body, 5);
+    var any_mandatory = false;
+    for pi in resourcepack::g_packs.packs.len {
+        if resourcepack::g_packs.packs[pi].mandatory { any_mandatory = true; }
+    }
+    body.push(if any_mandatory { 1 } else { 0 }); // TexturePackRequired
+    // Custom packs from g_packs + 5 vanilla exempted resource packs
+    codec::write_u32(body, (resourcepack::g_packs.packs.len + 1) as u32);
+    for pi in resourcepack::g_packs.packs.len {
+        let pk = resourcepack::g_packs.packs[pi];
+        codec::write_string(body, pk.uuid);
+        codec::write_string(body, pk.version);
+        codec::write_string(body, "");
+    }
     codec::write_string(body, "d34cfa4b-2ad1-453d-a0db-668b429a3ea0");
     codec::write_string(body, "1.26.66");
-    codec::write_string(body, "");
-    codec::write_string(body, "b41c2785-c512-4a49-af56-3a87afd47c57");
-    codec::write_string(body, "1.21.30");
-    codec::write_string(body, "");
-    codec::write_string(body, "a4df0cb3-17be-4163-88d7-fcf7002b935d");
-    codec::write_string(body, "1.21.20");
-    codec::write_string(body, "");
-    codec::write_string(body, "d19adffe-a2e1-4b02-8436-ca4583368c89");
-    codec::write_string(body, "1.21.10");
-    codec::write_string(body, "");
-    codec::write_string(body, "85d5603d-2824-4b21-8044-34f441f4fce1");
-    codec::write_string(body, "1.21.0");
     codec::write_string(body, "");
     codec::write_string(body, "1.26.66"); // BaseGameVersion (3-part wire SemVersion for Protocol 2225 / 26.66)
     binary::write_u32le(body, 1); // Experiments count = 1 ("cameras": true)
@@ -83,6 +109,78 @@ fn encode_resource_pack_stack(out: u8[>..]&) {
     body.push(1); // ExperimentsPreviouslyToggled = true
     body.push(0); // IncludeEditorPacks = false
     wrap_game_batch(out, PK_RESOURCE_PACK_STACK, body);
+}
+
+// Protocol 2225 ResourcePackDataInfo (0x52): ResourceName + ChunkSize(u32le) + ChunkCount(u32le)
+// + FileSize(u64le) + FileHash(bytes) + IsPremium(bool) + PackType(u8=6 Resources).
+fn encode_resource_pack_data_info(
+    out:         u8[>..]&,
+    pack_id:     const u8[:],
+    chunk_size:  u32,
+    chunk_count: u32,
+    file_size:   u64,
+    sha256_raw:  u8[32],
+) {
+    var body: u8[>..] = [];
+    codec::write_string(body, pack_id);
+    binary::write_u32le(body, chunk_size);
+    binary::write_u32le(body, chunk_count);
+    binary::write_u64le(body, file_size);
+    codec::write_u32(body, 32);
+    for i in 32 { body.push(sha256_raw[i]); }
+    body.push(0); // IsPremiumPack = false
+    body.push(6); // PackType = Resources (6)
+    wrap_game_batch(out, PK_RESOURCE_PACK_DATA_INFO, body);
+}
+
+// Protocol 2225 ResourcePackChunkData (0x53): ResourceName + ChunkID(u32le) + ByteOffset(u64le) + ChunkData(bytes).
+fn encode_resource_pack_chunk_data(
+    out:        u8[>..]&,
+    pack_id:    const u8[:],
+    chunk_id:   u32,
+    byte_off:   u64,
+    chunk_data: const u8[:],
+) {
+    var body: u8[>..] = [];
+    codec::write_string(body, pack_id);
+    binary::write_u32le(body, chunk_id);
+    binary::write_u64le(body, byte_off);
+    codec::write_u32(body, chunk_data.len as u32);
+    body.append(chunk_data);
+    wrap_game_batch(out, PK_RESOURCE_PACK_CHUNK_DATA, body);
+}
+
+// Decode Protocol 2225 ResourcePackChunkRequest (0x54): ResourceName(string) + Chunk(i32le).
+fn decode_resource_pack_chunk_request(body: const u8[:], pack_id_out: u8[>..]&) -> u32, bool {
+    let name, n1, ok1 = codec::read_string(body, 0, 128);
+    if !ok1 || name.len == 0 || n1 + 4 > body.len { return 0, false; }
+    let chunk_i, ok2 = binary::read_i32le(body, n1);
+    if !ok2 || chunk_i < 0 { return 0, false; }
+    pack_id_out.append(name);
+    return chunk_i as u32, true;
+}
+
+// Decode Downloading pack IDs from Protocol 2225 ResourcePackClientResponse (status == 1 / "downloading"):
+// VarUInt32(1) + String("downloading") + u16le count + strings.
+fn decode_resource_pack_downloading_ids(body: const u8[:], ids_out: u8[..64][>..]&) -> bool {
+    let resp, n1, ok1 = codec::read_i32(body, 0);
+    if !ok1 || resp != 1 { return false; }
+    let name, n2, ok2 = codec::read_string(body, n1, 64);
+    if !ok2 || name != "downloading" { return false; }
+    var off: i64 = n1 + n2;
+    if off + 2 > body.len { return false; }
+    let cnt, ok_c = binary::read_u16le(body, off);
+    if !ok_c || cnt > 32 { return false; }
+    off += 2;
+    for _ in cnt {
+        let pid_s, np, okp = codec::read_string(body, off, 64);
+        if !okp { break; }
+        off += np;
+        var entry: u8[..64] = "";
+        for k in pid_s.len { entry.push(pid_s[k]); }
+        ids_out.push(entry);
+    }
+    return ids_out.len > 0;
 }
 
 // NetworkLittleEndian NBT compound for JigsawStructureData (ID 313) with 4 required empty lists.
@@ -433,25 +531,17 @@ fn encode_inventory_content_empty(out: u8[>..]&, window_id: u32, slot_count: u32
 }
 
 // Decode Protocol 2225 ResourcePackClientResponse (0x08):
-// Varuint32(response) + String(name). Returns 0..3 (2=downloadingfinished, 3=resourcepackstackfinished).
-// Also accepts legacy 1-byte status (3 -> 2, 4 -> 3) for unit-test compatibility.
+// Varuint32(response) + String(name). Returns 0..3 (0=cancel, 1=downloading, 2=downloadingfinished, 3=resourcepackstackfinished).
 fn decode_resource_pack_client_response(body: const u8[:]) -> i32, bool {
     if body.len == 0 { return 0, false; }
-    if body.len == 1 {
-        let s = body[0] as i32;
-        if s == 3 { return 2, true; }
-        if s == 4 { return 3, true; }
-        return s, true;
-    }
     let resp, n1, ok1 = codec::read_i32(body, 0);
     if ok1 && resp >= 0 && resp <= 3 {
-        let _, _, ok2 = codec::read_string(body, n1, 64);
-        if ok2 { return resp, true; }
+        let name, _, ok2 = codec::read_string(body, n1, 64);
+        if ok2 && (name == "cancel" || name == "downloading" || name == "downloadingfinished" || name == "resourcepackstackfinished") {
+            return resp, true;
+        }
     }
-    let s = body[0] as i32;
-    if s == 3 { return 2, true; }
-    if s == 4 { return 3, true; }
-    return s, true;
+    return 0, false;
 }
 
 // Decode SubChunkRequest (0xAF): Dimension(zz32) + Offsets(u32 cnt, [i8, i8, i8]...) + Position(3x zz32).

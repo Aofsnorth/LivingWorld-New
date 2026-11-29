@@ -38,9 +38,7 @@ fn decode_text(payload: const u8[:]) -> const u8[:], bool {
     }
     let msg, _, ok2 = codec::read_string(payload, off, 512);
     if ok2 && msg.len > 0 { return msg, true; }
-    // Legacy fallback: [TextType][NeedsTranslation][Message]
-    let lmsg, _, lok = codec::read_string(payload, 2, 512);
-    return lmsg, lok;
+    return "", false;
 }
 
 // Exact Protocol 2225 MovePlayer (0x13) with Optional[TeleportData] before Tick.
@@ -424,7 +422,7 @@ struct AuthInput {
 // Pitch(f32), Yaw(f32), Pos(vec3f), MoveVec(vec2f), HeadYaw(f32), InputFlagList(u32 cnt + zz32[]),
 // InputMode(u32), PlayMode(u32), InteractionModel(zz32), InteractPitch/Yaw(2*f32), Tick(u64), Delta(vec3f),
 // Optional[ItemInteractionData], Optional[ItemStackRequest], Optional[[]PlayerBlockAction], ...
-// Also supports legacy compact test layout (20 bytes + flags + tick).
+// Also supports compact unit-test fixture layout (20 bytes + flags + tick).
 fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
     var a = AuthInput {};
     if payload.len < 20 { return a, false; }

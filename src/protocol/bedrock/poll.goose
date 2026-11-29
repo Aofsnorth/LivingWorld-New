@@ -13,10 +13,12 @@ import gameplay.anticheat;
 import plugin.plugin;
 import world.world;
 import entity.player;
+import entity.player.persistence;
 import entity.mob;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
+import protocol.bedrock.nethernet;
 import protocol.bedrock.session;
 import protocol.bedrock.play;
 
@@ -56,6 +58,11 @@ fn handle_connected_payload(
         s.peers[peer_idx].active = false;
         let pidx = s.peers[peer_idx].player_idx;
         if pidx >= 0 && pidx < pmgr.players.len {
+            if w.persistence_on {
+                var pdata_dir: u8[>..] = [];
+                format(pdata_dir, w.save_dir, "/playerdata");
+                let _ = player_persistence::save_player_by_uuid(pdata_dir, pmgr.players[pidx]);
+            }
             pmgr.players[pidx].online = false;
             var dlog: u8[>..] = [];
             format(dlog, "Player ", pmgr.players[pidx].username, " disconnected (Bedrock)");
@@ -157,6 +164,7 @@ fn poll(
     containers: container::Store&,
 ) {
     if s.udp_fd < 0 { return; }
+    nethernet_poll_http(s, pmgr);
     var count = 0;
     while count < 256 {
         var peer: u8[>..] = [];
@@ -167,6 +175,14 @@ fn poll(
 
         let host, rport = split_peer(peer);
         if rport <= 0 { continue; }
+        var nn_game_msg: u8[>..] = [];
+        let nn_handled, nn_peer_idx = nethernet_try_handle_udp(s, host, rport, data, nn_game_msg);
+        if nn_handled {
+            if nn_game_msg.len > 0 && nn_peer_idx >= 0 {
+                handle_game_packet(s, nn_peer_idx, nn_game_msg, w, pmgr, perms, drop_store, mobs, containers);
+            }
+            continue;
+        }
         let pkt_id = data[0];
 
         if (pkt_id == ID_UNCONNECTED_PING || pkt_id == ID_UNCONNECTED_PING_OPEN) && data.len >= 25 && has_magic(data, 9) {
@@ -174,7 +190,12 @@ fn poll(
             if ok {
                 var resp: u8[>..] = [];
                 build_unconnected_pong(s, ping_time, player::online_count(pmgr), resp);
-                let _ = net::udp_sendto(s.udp_fd, host, rport, resp);
+                let sent = net::udp_sendto(s.udp_fd, host, rport, resp);
+                if sent < 0 {
+                    var wlog: u8[>..] = [];
+                    format(wlog, "Failed to send UnconnectedPong MOTD to ", host, ":", rport);
+                    logging::warn("bedrock", wlog);
+                }
             }
         } else if pkt_id == ID_OPEN_CONN_REQ_1 && data.len >= 18 && has_magic(data, 1) {
             let rak_ver = data[17];

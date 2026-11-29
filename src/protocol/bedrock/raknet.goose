@@ -8,6 +8,8 @@ import core.net;
 import core.version;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
+import protocol.bedrock.nethernet.types;
+import protocol.bedrock.nethernet.dtls;
 
 fn retx_store(peer_idx: i64, seq: u32, frame: const u8[:]) {
     if peer_idx < 0 || peer_idx >= g_retx.len || frame.len > 1500 { return; }
@@ -65,7 +67,7 @@ fn tick_retx(s: Server&) {
     if s.udp_fd < 0 { return; }
     let now = time_ns();
     for pi in s.peers.len {
-        if !s.peers[pi].active || s.peers[pi].port <= 0 || pi >= g_retx.len { continue; }
+        if !s.peers[pi].active || s.peers[pi].is_nethernet || s.peers[pi].port <= 0 || pi >= g_retx.len { continue; }
         var resent = 0;
         for slot in RETX_SLOTS {
             if !g_retx[pi].entries[slot].valid { continue; }
@@ -87,6 +89,10 @@ fn tick_retx(s: Server&) {
 fn send_reliable(s: Server&, peer_idx: i64, payload: const u8[:]) {
     if s.udp_fd < 0 || peer_idx < 0 || peer_idx >= s.peers.len { return; }
     if !s.peers[peer_idx].active || s.peers[peer_idx].port <= 0 { return; }
+    if s.peers[peer_idx].is_nethernet {
+        dtls_send_nethernet_reliable(s, peer_idx, payload);
+        return;
+    }
     var max_chunk: i64 = (s.peers[peer_idx].mtu as i64) - 64;
     if max_chunk < 400 { max_chunk = 400; }
     if max_chunk > 1350 { max_chunk = 1350; }
@@ -200,8 +206,10 @@ fn build_unconnected_pong(s: Server&, ping_time: i64, online: i32, out: u8[>..]&
     } else {
         bedrock_packets::BEDROCK_PROTOCOL_VERSION
     };
+    var ver_str: u8[>..] = [];
+    bedrock_version_string(ver_str);
     var motd_str: u8[>..] = [];
-    format(motd_str, "MCPE;", s.motd, ";", proto, ";1.26.66;", online, ";", s.max_p, ";", s.server_guid, ";", s.world_name, ";Survival;1;", s.port, ";", s.port, ";0;0;");
+    format(motd_str, "MCPE;", s.motd, ";", proto, ";", ver_str, ";", online, ";", s.max_p, ";", s.server_guid, ";", s.world_name, ";Survival;1;", s.port, ";", s.port, ";0;");
 
     out.push(ID_UNCONNECTED_PONG);
     binary::write_i64be(out, ping_time);

@@ -12,10 +12,12 @@ import plugin.plugin;
 import world.world;
 import world.chunk;
 import entity.player;
+import entity.player.persistence;
 import entity.mob;
 import entity.drops;
 import protocol.codec;
 import protocol.skinbridge;
+import protocol.resourcepack;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
@@ -26,8 +28,11 @@ fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:])
     if ok_p {
         let _, ver_ok = version::resolve(version::Edition.Bedrock, cli_proto);
         if cli_proto < bedrock_packets::BEDROCK_PROTOCOL_VERSION || (!ver_ok && cli_proto != bedrock_packets::BEDROCK_PROTOCOL_VERSION) {
+            var rlog: u8[>..] = [];
+            format(rlog, "Rejecting Bedrock client from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, " (proto=", cli_proto, ", expected=", bedrock_packets::BEDROCK_PROTOCOL_VERSION, ")");
+            logging::warn("bedrock", rlog);
             var disc: u8[>..] = [];
-            bedrock_packets::encode_disconnect(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
+            bedrock_packets::encode_disconnect_raw(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
             send_reliable(s, peer_idx, disc);
             s.peers[peer_idx].active = false;
             return;
@@ -97,6 +102,11 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     }
     let sx, sy, sz = world::find_safe_spawn(w);
     let pidx = player::spawn_player(pmgr, uname, version::Edition.Bedrock, sx + 0.5, sy, sz + 0.5, s.default_gamemode);
+    if w.persistence_on {
+        var pdata_dir: u8[>..] = [];
+        format(pdata_dir, w.save_dir, "/playerdata");
+        let _ = player_persistence::load_player_by_uuid(pdata_dir, pmgr.players[pidx]);
+    }
     if captured_skin.len > 0 && captured_skin.len <= 16384 {
         for i in captured_skin.len { pmgr.players[pidx].skin_rgba.push(captured_skin[i]); }
         pmgr.players[pidx].skin_width = captured_sw;
@@ -134,7 +144,35 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
 fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {
     let status, ok_s = bedrock_packets::decode_resource_pack_client_response(body);
     if !ok_s { return; }
-    if status == 2 {
+    if status == 0 {
+        // Cancel / Refused: disconnect cleanly
+        var disc: u8[>..] = [];
+        bedrock_packets::encode_disconnect(disc, "Resource pack download cancelled");
+        send_reliable(s, peer_idx, disc);
+        s.peers[peer_idx].active = false;
+    } else if status == 1 {
+        // Downloading (SendPacks): send ResourcePackDataInfo (0x52) for each requested pack
+        var req_ids: u8[..64][>..] = [];
+        if bedrock_packets::decode_resource_pack_downloading_ids(body, req_ids) {
+            for i in req_ids.len {
+                let idx = resourcepack::find_by_pack_id(resourcepack::g_packs, req_ids[i]);
+                if idx >= 0 {
+                    let pk = resourcepack::g_packs.packs[idx];
+                    let cnt = resourcepack::chunk_count(pk.size, resourcepack::PACK_CHUNK_SIZE);
+                    var info_pkt: u8[>..] = [];
+                    bedrock_packets::encode_resource_pack_data_info(
+                        info_pkt,
+                        req_ids[i],
+                        resourcepack::PACK_CHUNK_SIZE,
+                        cnt,
+                        pk.size as u64,
+                        pk.sha256_raw,
+                    );
+                    send_reliable(s, peer_idx, info_pkt);
+                }
+            }
+        }
+    } else if status == 2 {
         logging::info("bedrock", "ResourcePackClientResponse downloadingfinished -> sending ResourcePackStack");
         var stack: u8[>..] = [];
         bedrock_packets::encode_resource_pack_stack(stack);
@@ -143,6 +181,26 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
         logging::info("bedrock", "ResourcePackClientResponse resourcepackstackfinished -> sending StartGame sequence");
         send_start_game_sequence(s, peer_idx, w, pmgr);
     }
+}
+
+fn handle_resource_pack_chunk_request(s: Server&, peer_idx: i64, body: const u8[:]) {
+    var pack_id: u8[>..] = [];
+    let chunk_idx, ok = bedrock_packets::decode_resource_pack_chunk_request(body, pack_id);
+    if !ok { return; }
+    let idx = resourcepack::find_by_pack_id(resourcepack::g_packs, pack_id);
+    if idx < 0 { return; }
+    var chunk_bytes: u8[>..] = [];
+    let byte_off, ok_c = resourcepack::slice_chunk(
+        resourcepack::g_packs,
+        idx,
+        chunk_idx,
+        resourcepack::PACK_CHUNK_SIZE,
+        chunk_bytes,
+    );
+    if !ok_c { return; }
+    var pkt: u8[>..] = [];
+    bedrock_packets::encode_resource_pack_chunk_data(pkt, pack_id, chunk_idx, byte_off, chunk_bytes);
+    send_reliable(s, peer_idx, pkt);
 }
 
 fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&) {

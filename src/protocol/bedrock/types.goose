@@ -77,7 +77,7 @@ struct PeerReasm {
 }
 
 struct BedrockPeer {
-    host:                u8[..32]        = "",
+    host:                u8[..64]        = "",
     port:                i32             = 0,
     mtu:                 u16             = 1400,
     send_seq:            u32             = 0,
@@ -108,6 +108,8 @@ struct BedrockPeer {
     chunk_q_head:        i64             = 0,
     has_auth_tick:       bool            = false,
     last_auth_tick:      u64             = 0,
+    is_nethernet:        bool            = false,
+    nn_slot:             i64             = -1,
 }
 
 struct BedrockBlockRelay {
@@ -220,7 +222,7 @@ fn ensure_peer(s: Server&, host: const u8[:], port: i32) -> i64 {
         }
     }
     var peer = BedrockPeer { host: "", port: port, active: true };
-    let n = if host.len < 32 { host.len } else { 32 };
+    let n = if host.len < 64 { host.len } else { 64 };
     for i in n { peer.host.push(host[i]); }
     if free_idx >= 0 {
         s.peers[free_idx] = peer;

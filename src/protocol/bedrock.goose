@@ -3,6 +3,7 @@ namespace bedrock_proto;
 
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
+import protocol.bedrock.nethernet;
 import protocol.bedrock.session;
 import protocol.bedrock.handshake;
 import protocol.bedrock.play;

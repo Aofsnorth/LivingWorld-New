@@ -242,6 +242,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
             else if key == "bedrockHDSkins" { cfg.java.bedrock_hd_skins = parse_bool(val, true); }
         } else if section == 3 {
             if key == "bind" { copy_limited32(cfg.bedrock.bind, val); }
+            else if key == "advertiseIp" { copy_limited64(cfg.bedrock.advertise_ip, val); }
             else if key == "port" { cfg.bedrock.port = parse_i64(val, 19132) as i32; }
             else if key == "authDisabled" { cfg.bedrock.auth_disabled = parse_bool(val, true); }
             else if key == "maxPlayers" { cfg.bedrock.max_players = parse_i64(val, 20) as i32; }

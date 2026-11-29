@@ -20,30 +20,118 @@ struct ConvertReport {
     ok:      bool        = false,
 }
 
+const PACK_CHUNK_SIZE: u32 = 131072; // 128 KiB standard Bedrock pack transfer chunk size
+
 struct PackEntry {
-    uuid:      u8[..40],
-    version:   u8[..16],
-    size:      i64,
-    sha256:    u8[..64],
-    mandatory: bool = false,
+    uuid:        u8[..40],
+    version:     u8[..16],
+    url:         u8[..256] = "",
+    prompt:      u8[..128] = "",
+    size:        i64,
+    sha256:      u8[..64],
+    sha256_raw:  u8[32] = [0; 32],
+    uuid_bytes:  u8[16] = [0; 16],
+    data_offset: i64    = 0,
+    data_len:    i64    = 0,
+    mandatory:   bool   = false,
 }
 
 root struct Registry {
     packs: PackEntry[>..] = [],
+    blob:  u8[>..]        = [],
 }
 
-fn register_bytes(reg: Registry&, uuid: const u8[:], version: const u8[:], data: const u8[:], mandatory: bool) {
-    var e = PackEntry { uuid: "", version: "", size: data.len, sha256: "", mandatory: mandatory };
+var g_packs = Registry {};
+
+fn hex_nibble(c: u8) -> i32 {
+    if c >= '0' && c <= '9' { return c - '0'; }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10; }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10; }
+    return -1;
+}
+
+fn parse_uuid_bytes(uuid_str: const u8[:]) -> u8[16], bool {
+    var out: u8[16] = [0; 16];
+    var bi:  i64    = 0;
+    var hi:  i32    = -1;
+    for i in uuid_str.len {
+        let c = uuid_str[i];
+        if c == '-' { continue; }
+        let n = hex_nibble(c);
+        if n < 0 { return out, false; }
+        if hi < 0 {
+            hi = n;
+        } else {
+            if bi >= 16 { return out, false; }
+            out[bi] = ((hi << 4) | n) as u8;
+            bi++;
+            hi = -1;
+        }
+    }
+    return out, bi == 16 && hi < 0;
+}
+
+fn hex_to_raw32(hex64: const u8[:]) -> u8[32] {
+    var out: u8[32] = [0; 32];
+    if hex64.len < 64 { return out; }
+    for i in 32 {
+        let hi = hex_nibble(hex64[i * 2]);
+        let lo = hex_nibble(hex64[i * 2 + 1]);
+        if hi >= 0 && lo >= 0 {
+            out[i] = ((hi << 4) | lo) as u8;
+        }
+    }
+    return out;
+}
+
+fn clear_packs(reg: Registry&) {
+    reg.packs.clear();
+    reg.blob.clear();
+}
+
+fn register_pack(
+    reg:       Registry&,
+    uuid:      const u8[:],
+    version:   const u8[:],
+    url:       const u8[:],
+    prompt:    const u8[:],
+    data:      const u8[:],
+    mandatory: bool,
+) {
+    let off = reg.blob.len;
+    reg.blob.append(data);
+    var e = PackEntry {
+        uuid:        "",
+        version:     "",
+        url:         "",
+        prompt:      "",
+        size:        data.len,
+        sha256:      "",
+        data_offset: off,
+        data_len:    data.len,
+        mandatory:   mandatory,
+    };
     let nu = if uuid.len < 40 { uuid.len } else { 40 };
     for i in nu { e.uuid.push(uuid[i]); }
     let nv = if version.len < 16 { version.len } else { 16 };
     for i in nv { e.version.push(version[i]); }
+    let nurl = if url.len < 256 { url.len } else { 256 };
+    for i in nurl { e.url.push(url[i]); }
+    let npr = if prompt.len < 128 { prompt.len } else { 128 };
+    for i in npr { e.prompt.push(prompt[i]); }
+    let ub, ub_ok = parse_uuid_bytes(uuid);
+    if ub_ok { e.uuid_bytes = ub; }
     var h: u8[>..] = [];
     net::sha256_hex(data, h);
     for i in h.len {
         if i < 64 { e.sha256.push(h[i]); }
     }
+    e.sha256_raw = hex_to_raw32(e.sha256);
     reg.packs.push(e);
+}
+
+fn register_bytes(reg: Registry&, uuid: const u8[:], version: const u8[:], data: const u8[:], mandatory: bool) {
+    register_pack(reg, uuid, version, "", "", data, mandatory);
 }
 
 fn find_by_uuid(reg: Registry&, uuid: const u8[:]) -> i64 {
@@ -51,6 +139,56 @@ fn find_by_uuid(reg: Registry&, uuid: const u8[:]) -> i64 {
         if reg.packs[i].uuid == uuid { return i; }
     }
     return -1;
+}
+
+fn find_by_uuid_bytes(reg: Registry&, uuid_bytes: u8[16]) -> i64 {
+    for i in reg.packs.len {
+        var eq = true;
+        for k in 16 {
+            if reg.packs[i].uuid_bytes[k] != uuid_bytes[k] {
+                eq = false;
+                break;
+            }
+        }
+        if eq { return i; }
+    }
+    return -1;
+}
+
+// Matches either "<uuid>" or "<uuid>_<version>" (Bedrock ResourcePackChunkRequest / Downloading format).
+fn find_by_pack_id(reg: Registry&, pack_id: const u8[:]) -> i64 {
+    var split_at: i64 = -1;
+    for i in pack_id.len {
+        if pack_id[i] == '_' {
+            split_at = i;
+            break;
+        }
+    }
+    let want_uuid = if split_at >= 0 { pack_id[..split_at] } else { pack_id };
+    for i in reg.packs.len {
+        if reg.packs[i].uuid == want_uuid { return i; }
+    }
+    return -1;
+}
+
+fn chunk_count(size: i64, chunk_sz: u32) -> u32 {
+    if size <= 0 { return 0; }
+    let cs = if chunk_sz == 0 { PACK_CHUNK_SIZE as i64 } else { chunk_sz as i64 };
+    return ((size + cs - 1) / cs) as u32;
+}
+
+fn slice_chunk(reg: Registry&, idx: i64, chunk_index: u32, chunk_sz: u32, out: u8[>..]&) -> u64, bool {
+    if idx < 0 || idx >= reg.packs.len { return 0, false; }
+    let e = reg.packs[idx];
+    let cs = if chunk_sz == 0 { PACK_CHUNK_SIZE as i64 } else { chunk_sz as i64 };
+    let rel_off = chunk_index * cs;
+    if rel_off < 0 || rel_off >= e.data_len { return 0, false; }
+    let rem = e.data_len - rel_off;
+    let take = if rem < cs { rem } else { cs };
+    let abs_start = e.data_offset + rel_off;
+    if abs_start + take > reg.blob.len { return 0, false; }
+    out.append(reg.blob[abs_start..(abs_start + take)]);
+    return rel_off as u64, true;
 }
 
 // Generates a valid Java Edition 26.3 `pack.mcmeta` JSON string (resource pack format 97.1).

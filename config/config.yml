@@ -33,7 +33,7 @@ world:
   spawnMobs: true # enable/disable natural mob spawning (true = mobs spawn, false = no new mobs)
   spawnMode: java # java | bedrock
   dayNightCycle: true # advance the sun/moon (false = fixed time)
-  alwaysDay: true # keep time locked to daytime (true = always day)
+  alwaysDay: false # keep time locked to daytime (true = always day)
   weatherCycle: true # automatic clear->rain->thunder director (vanilla doWeatherCycle)
   locatorBar: true # show player position indicator on the XP/locator bar (Java & Bedrock)
   # Per-phase duration ranges, in seconds. Each phase rolls an integer in
@@ -70,4 +70,4 @@ bedrock:
   port: 19132
   authDisabled: true
   maxPlayers: 2
-  viewDistance: 8
+  viewDistance: 10
