@@ -140,8 +140,10 @@ fn armor_toughness(p: Player&) -> f64 {
 
 // --- Inventory Operations ---
 
-fn give_item(p: Player&, stack: item::ItemStack) -> bool {
-    if item::is_empty(stack) { return false; }
+// Inserts `stack` into the player's main inventory (hotbar + main 0..35) and returns
+// the leftover count that did not fit (0 when the entire stack was inserted).
+fn give_item_remainder(p: Player&, stack: item::ItemStack) -> u8 {
+    if item::is_empty(stack) { return 0; }
     let max_st = item::props(stack.item_id).max_stack;
     var rem: i32 = stack.count;
     // Pass 1: merge into existing stacks
@@ -151,7 +153,7 @@ fn give_item(p: Player&, stack: item::ItemStack) -> bool {
             let add = if rem < space { rem } else { space };
             p.inventory[i].count = (p.inventory[i].count + add) as u8;
             rem -= add;
-            if rem <= 0 { return true; }
+            if rem <= 0 { return 0; }
         }
     }
     // Pass 2: empty slots
@@ -160,8 +162,13 @@ fn give_item(p: Player&, stack: item::ItemStack) -> bool {
             let add = if rem < max_st { rem } else { max_st as i32 };
             p.inventory[i] = item::ItemStack { item_id: stack.item_id, count: add as u8, durability: stack.durability };
             rem -= add;
-            if rem <= 0 { return true; }
+            if rem <= 0 { return 0; }
         }
     }
-    return rem < stack.count;
+    return rem as u8;
+}
+
+fn give_item(p: Player&, stack: item::ItemStack) -> bool {
+    if item::is_empty(stack) { return false; }
+    return give_item_remainder(p, stack) < stack.count;
 }

@@ -289,6 +289,7 @@ struct MobEntity {
     head_yaw:             f32     = 0.0,
     head_pitch:           f32     = 0.0,
     on_ground:            bool    = true,
+    fall_distance:        f64     = 0.0,
     health:               f32     = 10.0,
     max_health:           f32     = 10.0,
     alive:                bool    = true,

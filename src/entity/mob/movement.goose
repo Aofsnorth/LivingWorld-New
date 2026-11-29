@@ -38,6 +38,9 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
     if in_water && def.movement_mode != MOVE_SWIM {
         step *= 0.55;
     }
+    if !s.mobs[idx].on_ground && !in_water && s.mobs[idx].fall_distance > 1.5 {
+        return;
+    }
 
     let nx = s.mobs[idx].x + (dx / dl) * step;
     let nz = s.mobs[idx].z + (dz / dl) * step;

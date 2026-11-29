@@ -4,6 +4,7 @@ namespace mob;
 import std;
 import math;
 import gameplay.blocks;
+import gameplay.combat;
 import world.world;
 import world.chunk;
 import entity.player;
@@ -143,102 +144,149 @@ fn knockback_system(m: MobEntity&, w: world::World&) {
     }
 }
 
-fn apply_gravity(m: MobEntity&, def: MobDef, w: world::World&) {
+fn is_fall_immune(def: MobDef) -> bool {
+    return def.movement_mode == MOVE_FLY
+        || def.movement_mode == MOVE_HOVER
+        || def.species_id == MOB_CHICKEN
+        || def.species_id == MOB_IRON_GOLEM
+        || def.species_id == MOB_MAGMA_CUBE;
+}
+
+fn finish_mob_landing(s: Store&, idx: i64, def: MobDef, w: world::World&, land_y: f64, prev_y: f64) -> bool {
+    if prev_y > land_y {
+        s.mobs[idx].fall_distance += prev_y - land_y;
+    }
+    s.mobs[idx].y = land_y;
+    s.mobs[idx].vy = 0.0;
+    s.mobs[idx].on_ground = true;
+
+    let fall_dist = s.mobs[idx].fall_distance;
+    s.mobs[idx].fall_distance = 0.0;
+    if is_fall_immune(def) || fall_dist <= combat::FALL_SAFE_BLOCKS {
+        return false;
+    }
+    let lx = floor(s.mobs[idx].x) as i32;
+    let ly = floor(land_y) as i32;
+    let lz = floor(s.mobs[idx].z) as i32;
+    let landing_blk = world::get_block(w, lx, ly, lz);
+    let below_blk = world::get_block(w, lx, ly - 1, lz);
+    if blocks::is_water(landing_blk) || blocks::is_fall_reset(landing_blk) || blocks::is_fall_reset(below_blk) {
+        return false;
+    }
+    let dmg = combat::fall_damage(fall_dist, 0) as f32;
+    if dmg <= 0.0 {
+        return false;
+    }
+    let _ = damage_mob(s, idx, dmg);
+    return !s.mobs[idx].alive;
+}
+
+fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
     if def.movement_mode == MOVE_FLY {
         // Flying mobs (Phantom/Blaze) control vertical position directly without gravity.
-        let sy = world::surface_y(w, floor(m.x) as i32, floor(m.z) as i32) + 1;
+        let sy = world::surface_y(w, floor(s.mobs[idx].x) as i32, floor(s.mobs[idx].z) as i32) + 1;
         let min_alt = (sy as f64) + 1.5;
-        if m.y < min_alt {
-            m.y += 0.08;
+        if s.mobs[idx].y < min_alt {
+            s.mobs[idx].y += 0.08;
         }
-        m.vy = 0.0;
-        m.on_ground = false;
-        return;
+        s.mobs[idx].vy = 0.0;
+        s.mobs[idx].on_ground = false;
+        s.mobs[idx].fall_distance = 0.0;
+        return false;
     }
 
-    let fx = floor(m.x) as i32;
-    let fy = floor(m.y) as i32;
-    let fz = floor(m.z) as i32;
-    let in_water = blocks::is_water(world::get_block(w, fx, fy, fz))
-        || blocks::is_water(world::get_block(w, fx, floor(m.y + 0.4) as i32, fz));
+    let fx = floor(s.mobs[idx].x) as i32;
+    let fy = floor(s.mobs[idx].y) as i32;
+    let fz = floor(s.mobs[idx].z) as i32;
+    let feet_blk = world::get_block(w, fx, fy, fz);
+    let in_water = blocks::is_water(feet_blk)
+        || blocks::is_water(world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz));
 
     if in_water {
-        m.vy *= 0.8;
+        s.mobs[idx].fall_distance = 0.0;
+        s.mobs[idx].vy *= 0.8;
         if def.movement_mode == MOVE_SWIM {
-            m.vy -= 0.005;
+            s.mobs[idx].vy -= 0.005;
         } else {
-            m.vy -= 0.015;
+            s.mobs[idx].vy -= 0.015;
         }
-        if m.vy < -0.08 { m.vy = -0.08; }
-        let next_y = m.y + m.vy;
-        if m.vy <= 0.0 {
+        if s.mobs[idx].vy < -0.08 { s.mobs[idx].vy = -0.08; }
+        let next_y = s.mobs[idx].y + s.mobs[idx].vy;
+        if s.mobs[idx].vy <= 0.0 {
             let check_y = floor(next_y) as i32;
             let blk = world::get_block(w, fx, check_y, fz);
             if blocks::is_solid(blk) && blk != blocks::WATER {
-                m.y = check_y + 1;
-                m.vy = 0.0;
-                m.on_ground = true;
-                return;
+                s.mobs[idx].y = check_y + 1;
+                s.mobs[idx].vy = 0.0;
+                s.mobs[idx].on_ground = true;
+                return false;
             }
         }
-        m.y = next_y;
-        m.on_ground = false;
-        return;
+        s.mobs[idx].y = next_y;
+        s.mobs[idx].on_ground = false;
+        return false;
+    }
+
+    if blocks::is_fall_reset(feet_blk) {
+        s.mobs[idx].fall_distance = 0.0;
     }
 
     if def.movement_mode == MOVE_HOVER {
         // Ghast gently hovers above terrain with reduced vertical drift.
         let sy = world::surface_y(w, fx, fz) + 1;
         let desired_y = (sy as f64) + 4.0;
-        if m.y < desired_y { m.vy += 0.02; } else { m.vy -= 0.02; }
-        if m.vy > 0.08 { m.vy = 0.08; }
-        if m.vy < -0.08 { m.vy = -0.08; }
-        m.y += m.vy;
-        m.on_ground = false;
-        return;
+        if s.mobs[idx].y < desired_y { s.mobs[idx].vy += 0.02; } else { s.mobs[idx].vy -= 0.02; }
+        if s.mobs[idx].vy > 0.08 { s.mobs[idx].vy = 0.08; }
+        if s.mobs[idx].vy < -0.08 { s.mobs[idx].vy = -0.08; }
+        s.mobs[idx].y += s.mobs[idx].vy;
+        s.mobs[idx].on_ground = false;
+        s.mobs[idx].fall_distance = 0.0;
+        return false;
     }
 
-    let prev_y = m.y;
-    m.y += m.vy;
-    m.vy -= 0.08;
+    let prev_y = s.mobs[idx].y;
+    s.mobs[idx].y += s.mobs[idx].vy;
+    s.mobs[idx].vy -= 0.08;
 
-    let new_head_y = (floor(m.y) as i32) + 1;
-    if m.vy > 0.0 && new_head_y > fy + 1 && solid_at_footprint(w, m.x, new_head_y, m.z, MOB_HALF_WIDTH) {
-        m.vy = 0.0;
-        m.y = prev_y;
+    let new_head_y = (floor(s.mobs[idx].y) as i32) + 1;
+    if s.mobs[idx].vy > 0.0 && new_head_y > fy + 1 && solid_at_footprint(w, s.mobs[idx].x, new_head_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
+        s.mobs[idx].vy = 0.0;
+        s.mobs[idx].y = prev_y;
     }
 
-    if m.vy <= 0.0 {
+    if s.mobs[idx].vy <= 0.0 {
         var start_y = floor(prev_y) as i32;
-        let end_y = floor(m.y) as i32;
+        let end_y = floor(s.mobs[idx].y) as i32;
         if end_y > start_y { start_y = end_y; }
         var check_y = start_y;
         while check_y >= end_y {
-            if solid_at_footprint(w, m.x, check_y, m.z, MOB_HALF_WIDTH) {
-                m.y = check_y + 1;
-                m.vy = 0.0;
-                m.on_ground = true;
-                return;
+            if solid_at_footprint(w, s.mobs[idx].x, check_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
+                return finish_mob_landing(s, idx, def, w, check_y + 1, prev_y);
             }
             check_y--;
         }
         let below_y = end_y - 1;
-        if m.y <= end_y + 0.0001 && solid_at_footprint(w, m.x, below_y, m.z, MOB_HALF_WIDTH) {
-            m.y = below_y + 1;
-            m.vy = 0.0;
-            m.on_ground = true;
-            return;
+        if s.mobs[idx].y <= end_y + 0.0001 && solid_at_footprint(w, s.mobs[idx].x, below_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
+            return finish_mob_landing(s, idx, def, w, below_y + 1, prev_y);
         }
     }
 
-    if m.y < chunk::MIN_Y {
-        m.y = chunk::MIN_Y;
-        m.vy = 0.0;
-        m.on_ground = true;
+    if s.mobs[idx].y < chunk::MIN_Y {
+        s.mobs[idx].y = chunk::MIN_Y;
+        s.mobs[idx].vy = 0.0;
+        s.mobs[idx].on_ground = true;
+        s.mobs[idx].fall_distance = 0.0;
+        return false;
     }
-    if m.vy != 0.0 {
-        m.on_ground = false;
+    if s.mobs[idx].y > prev_y {
+        s.mobs[idx].fall_distance = 0.0;
+    } else if s.mobs[idx].y < prev_y {
+        s.mobs[idx].fall_distance += prev_y - s.mobs[idx].y;
     }
+    if s.mobs[idx].vy != 0.0 {
+        s.mobs[idx].on_ground = false;
+    }
+    return false;
 }
 
 fn is_sky_exposed(w: world::World&, x: f64, y: f64, z: f64) -> bool {
@@ -300,6 +348,7 @@ fn teleport_enderman_random(m: MobEntity&, w: world::World&, r: rng&) -> bool {
         m.vy = 0.0;
         m.vz = 0.0;
         m.on_ground = true;
+        m.fall_distance = 0.0;
         m.path.clear();
         m.path_idx = 0;
         return true;

@@ -44,7 +44,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
 
     // 2. Always-on systems (Knockback, Gravity/Water/Fly/Hover, Sunburn, WaterDamage, Despawn)
     knockback_system(s.mobs[idx], w);
-    apply_gravity(s.mobs[idx], def, w);
+    if apply_gravity(s, idx, def, w) { return; }
     if sunburn_system(s, idx, def, w, is_day) { return; }
     if water_damage_system(s, idx, def, w, r) { return; }
     if despawn_system(s.mobs[idx], def, pmgr, r) { return; }
@@ -244,8 +244,15 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             s.mobs[idx].jump_cooldown = 6;
         }
 
+        let mw, mh = mob_hitbox_size(s.mobs[idx], def);
+        // Vanilla 1.20.2+ (26.3) Mob.getAttackBoundingBox(): mob AABB inflated horizontally by sqrt(2.04) - 0.6 (~0.8284)
+        // intersecting player AABB (width 0.6, height 1.8) with exact vertical overlap.
+        let vanilla_reach = mw * 0.5 + 0.8284271247461903 + 0.3;
+        let vanilla_reach_sq = vanilla_reach * vanilla_reach;
+        let eff_range_sq = if def.attack_range_sq < vanilla_reach_sq { def.attack_range_sq } else { vanilla_reach_sq };
+        let y_overlap = s.mobs[idx].y <= ty + 1.8 && ty <= s.mobs[idx].y + mh;
         let los = has_line_of_sight(w, s.mobs[idx].x, s.mobs[idx].y + 1.0, s.mobs[idx].z, tx, ty + 1.0, tz);
-        if dist_sq > def.attack_range_sq || abs(ty - s.mobs[idx].y) > 2.2 || !los || def.has_explosion {
+        if dist_sq > eff_range_sq || !y_overlap || !los || def.has_explosion {
             s.mobs[idx].ai_state = AIState.Pursue;
             navigate_to(s, idx, def, w, tx, ty, tz, def.chase_speed);
         } else {

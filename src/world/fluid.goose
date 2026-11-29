@@ -163,10 +163,10 @@ fn try_mix_fluids(
         world::set_block_dim(w, dim, tx, ty, tz, result);
         return true;
     }
-    // Lava flowing onto water: falling onto water -> stone, horizontal -> cobblestone
-    if blocks::is_waterlogged(target_blk) { return false; }
-    let result = if falling_down { blocks::STONE } else { blocks::COBBLESTONE };
-    world::set_block_dim(w, dim, tx, ty, tz, result);
+    // Lava falling onto water -> stone (Vanilla LavaFluid.spreadTo(DOWN));
+    // horizontal lava never overwrites water (cobblestone forms in the lava cell via LiquidBlock.shouldSpreadLiquid).
+    if !falling_down || blocks::is_waterlogged(target_blk) { return false; }
+    world::set_block_dim(w, dim, tx, ty, tz, blocks::STONE);
     return true;
 }
 
@@ -327,20 +327,31 @@ fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
         }
     }
 
-    // 2. Gravity priority: flow straight down into air/replaceable/flowing space below.
+    // 2. Gravity priority: flow straight down into air/replaceable space below.
+    // Matches Vanilla FlowingFluid.spread():
+    // - Empty/replaceable/opposite-fluid below: canBeReplacedWith(DOWN)=true -> spreadTo(DOWN)
+    //   and only spread horizontally if sourceNeighborCount >= 3.
+    // - Same-fluid already below (e.g. water[level=8]): canBeReplacedWith(DOWN)=false ->
+    //   falls through to `if (fluidState.isSource() || !isWaterHole(below)) spreadToSides()`.
+    //   Since isWaterHole(below) is true for same-fluid, non-source falling columns do NOT fan
+    //   out mid-air, while source blocks (cur_lvl == 0) DO spread horizontally once below is wet.
     var flowed_down_freely = false;
+    var below_is_water_hole = false;
     if y > chunk::MIN_Y {
         let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
         if bok {
             if try_mix_fluids(w, dim, x, y - 1, z, is_lava, true, below) {
                 changed = true;
-            } else if can_flow_into(below, is_lava) && !is_source_of_same(below, is_lava) {
+                flowed_down_freely = true;
+            } else if can_flow_into(below, is_lava) && !is_same_fluid(below, is_lava) {
                 let fall_state = fluid_state(is_lava, 8);
                 if below != fall_state {
                     world::set_block_dim(w, dim, x, y - 1, z, fall_state);
                     changed = true;
                 }
                 flowed_down_freely = true;
+            } else if is_same_fluid(below, is_lava) {
+                below_is_water_hole = true;
             }
         }
     }
@@ -360,6 +371,10 @@ fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
         if adj_src < 3 {
             return changed;
         }
+    } else if cur_lvl != 0 && below_is_water_hole {
+        // Non-source (flowing/falling) fluid directly above same fluid: isWaterHole() is true,
+        // so do not fan out mid-air.
+        return changed;
     }
 
     // 3. Spread horizontally (preferring shortest path to any drop-off within slope range).

@@ -77,6 +77,11 @@ root struct World {
     spawn_x:                  i32                   = 0,
     spawn_y:                  f64                   = 64.0,
     spawn_z:                  i32                   = 0,
+    tick_rate:                f32                   = 20.0,
+    tick_frozen:              bool                  = false,
+    tick_step_remaining:      i32                   = 0,
+    tick_sprint_remaining:    i32                   = 0,
+    tick_state_dirty:         bool                  = false,
 }
 
 fn pack_chunk_key(dim: i32, cx: i32, cz: i32) -> i64 {
@@ -114,6 +119,11 @@ fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
     w.rng_state = rng { w.seed as! u64 };
     w.spawn_computed = false;
     w.weather_changed = false;
+    w.tick_rate = 20.0;
+    w.tick_frozen = false;
+    w.tick_step_remaining = 0;
+    w.tick_sprint_remaining = 0;
+    w.tick_state_dirty = false;
 }
 
 fn floor_div16(v: i32) -> i32 {
@@ -487,15 +497,23 @@ fn pop_scheduled_tick(w: World&) -> ScheduledTick, bool {
     return top, true;
 }
 
-fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
-    if y < chunk::MIN_Y || y > chunk::MAX_Y { return; }
+fn is_water_state(id: u16) -> bool {
+    return (id >= blocks::WATER && id <= blocks::WATER + 15) || blocks::is_waterlogged(id);
+}
+
+fn is_lava_state(id: u16) -> bool {
+    return id >= blocks::LAVA && id <= blocks::LAVA + 15;
+}
+
+fn set_block_dim_raw(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) -> bool {
+    if y < chunk::MIN_Y || y > chunk::MAX_Y { return false; }
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = ensure_chunk_dim(w, dim, cx, cz);
     let lx = x - cx * 16;
     let lz = z - cz * 16;
     let old_state = chunk::get_block(w.chunks[idx], lx, y, lz);
-    if old_state == state { return; }
+    if old_state == state { return false; }
 
     chunk::set_block(w.chunks[idx], lx, y, lz, state);
     let bc = BlockChange { dim: dim, x: x, y: y, z: z, old_state: old_state, new_state: state };
@@ -534,6 +552,82 @@ fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
             let ndelay = fluid_tick_delay(dim, nb);
             if ndelay > 0 {
                 schedule_tick(w, dim, nx, ny, nz, ndelay, TICK_KIND_FLUID, 0);
+            }
+        }
+    }
+    return true;
+}
+
+// Vanilla LiquidBlock.shouldSpreadLiquid: immediate lava reaction on placement or neighbor change.
+// Checks the 5 non-DOWN neighbors (UP, +X, -X, +Z, -Z):
+// - Adjacent/above water (or waterlogged block): lava source -> OBSIDIAN, flowing lava -> COBBLESTONE.
+// - Below is soul_soil + adjacent/above blue_ice: lava -> BASALT.
+fn try_react_lava_at(w: World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur, ok = get_block_if_loaded_dim(w, dim, x, y, z);
+    if !ok || !is_lava_state(cur) { return false; }
+
+    let dx5: i32[5] = [0, 1, -1, 0, 0];
+    let dy5: i32[5] = [1, 0, 0, 0, 0];
+    let dz5: i32[5] = [0, 0, 0, 1, -1];
+    for d in 5 {
+        let nb, nok = get_block_if_loaded_dim(w, dim, x + dx5[d], y + dy5[d], z + dz5[d]);
+        if nok && is_water_state(nb) {
+            let result = if cur == blocks::LAVA { blocks::OBSIDIAN } else { blocks::COBBLESTONE };
+            let _ = set_block_dim_raw(w, dim, x, y, z, result);
+            return true;
+        }
+    }
+
+    if y > chunk::MIN_Y {
+        let below, bok = get_block_if_loaded_dim(w, dim, x, y - 1, z);
+        if bok && below != blocks::AIR {
+            let soul_soil = blocks::id_by_name("minecraft:soul_soil");
+            if soul_soil != blocks::AIR && below == soul_soil {
+                let blue_ice = blocks::id_by_name("minecraft:blue_ice");
+                if blue_ice != blocks::AIR {
+                    for d in 5 {
+                        let nb, nok = get_block_if_loaded_dim(w, dim, x + dx5[d], y + dy5[d], z + dz5[d]);
+                        if nok && nb == blue_ice {
+                            let basalt = blocks::id_by_name("minecraft:basalt");
+                            if basalt != blocks::AIR {
+                                let _ = set_block_dim_raw(w, dim, x, y, z, basalt);
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
+    if !set_block_dim_raw(w, dim, x, y, z, state) { return; }
+
+    // Immediate Vanilla LiquidBlock.onPlace / neighborChanged lava reactions.
+    if is_lava_state(state) {
+        let _ = try_react_lava_at(w, dim, x, y, z);
+    } else if is_water_state(state) {
+        // Water placed at (x, y, z) is UP/+X/-X/+Z/-Z relative to lava at (DOWN, -X, +X, -Z, +Z).
+        let rdx: i32[5] = [0, 1, -1, 0, 0];
+        let rdy: i32[5] = [-1, 0, 0, 0, 0];
+        let rdz: i32[5] = [0, 0, 0, 1, -1];
+        for d in 5 {
+            let _ = try_react_lava_at(w, dim, x + rdx[d], y + rdy[d], z + rdz[d]);
+        }
+    } else if state != blocks::AIR {
+        // Only check basalt reactions when an adjacent loaded cell is actually lava.
+        let adx: i32[6] = [1, -1, 0, 0, 0, 0];
+        let ady: i32[6] = [0, 0, 1, -1, 0, 0];
+        let adz: i32[6] = [0, 0, 0, 0, 1, -1];
+        for d in 6 {
+            let nx = x + adx[d];
+            let ny = y + ady[d];
+            let nz = z + adz[d];
+            let nb, ok_nb = get_block_if_loaded_dim(w, dim, nx, ny, nz);
+            if ok_nb && is_lava_state(nb) {
+                let _ = try_react_lava_at(w, dim, nx, ny, nz);
             }
         }
     }
@@ -672,7 +766,29 @@ fn consume_lightning(w: World&) -> bool {
     return weather::consume_lightning_pending(w.weather_state);
 }
 
+fn is_simulation_paused(w: World&) -> bool {
+    return w.tick_frozen && w.tick_step_remaining <= 0;
+}
+
+fn tick_interval_ns(w: World&) -> i64 {
+    if !w.tick_frozen && w.tick_sprint_remaining > 0 {
+        return 0;
+    }
+    var rate: f64 = w.tick_rate;
+    if rate < 1.0 { rate = 1.0; }
+    if rate > 10000.0 { rate = 10000.0; }
+    return (1000000000.0 / rate) as i64;
+}
+
 fn tick(w: World&) {
+    if w.tick_frozen {
+        if w.tick_step_remaining <= 0 {
+            return;
+        }
+        w.tick_step_remaining--;
+    } else if w.tick_sprint_remaining > 0 {
+        w.tick_sprint_remaining--;
+    }
     w.age++;
     if w.day_night_cycle && !w.always_day {
         w.daytime = (w.daytime + 1) % DAY_LENGTH_TICKS;

@@ -36399,15 +36399,21 @@ uint16_t lw_block_default_state(uint16_t sid) {
     return k_bname_default_state[nidx];
 }
 
+static int32_t lw_bt_resolve_partial_state(const char *norm, size_t base_len, const char *props, size_t props_len);
+
 uint16_t lw_block_id_by_name(lw_bt_sl_u8 name) {
     char norm[128];
     size_t nlen = lw_bt_normalize_mc((const char *)name.data, (size_t)(name.len > 0 ? name.len : 0), norm, sizeof(norm));
     if (nlen == 0) return 0;
-    /* Support passing full canonical state string too */
+    /* Support passing full or partial block state strings (e.g. minecraft:piston[facing=east]) */
     for (size_t i = 0; i < nlen; i++) {
         if (norm[i] == '[') {
             int32_t s = lw_bt_find_state_by_canonical(norm, nlen);
             if (s >= 0) return (uint16_t)s;
+            if (nlen > i + 2 && norm[nlen - 1] == ']') {
+                int32_t ps = lw_bt_resolve_partial_state(norm, i, norm + i + 1, nlen - i - 2);
+                if (ps >= 0) return (uint16_t)ps;
+            }
             nlen = i;
             break;
         }
@@ -36421,7 +36427,14 @@ int32_t lw_block_id_by_state_str(lw_bt_sl_u8 state_str) {
     char norm[512];
     size_t nlen = lw_bt_normalize_mc((const char *)state_str.data, (size_t)(state_str.len > 0 ? state_str.len : 0), norm, sizeof(norm));
     if (nlen == 0) return -1;
-    return lw_bt_find_state_by_canonical(norm, nlen);
+    int32_t s = lw_bt_find_state_by_canonical(norm, nlen);
+    if (s >= 0) return s;
+    for (size_t i = 0; i < nlen; i++) {
+        if (norm[i] == '[' && nlen > i + 2 && norm[nlen - 1] == ']') {
+            return lw_bt_resolve_partial_state(norm, i, norm + i + 1, nlen - i - 2);
+        }
+    }
+    return -1;
 }
 
 void lw_block_append_name(uint16_t sid, gs_rref out) {
@@ -36542,6 +36555,38 @@ static int32_t lw_bt_lookup_with_kvs(const char *bname, size_t blen, lw_kv_t *kv
         buf[pos++] = ']';
     }
     return lw_bt_find_state_by_canonical(buf, pos);
+}
+
+static int32_t lw_bt_resolve_partial_state(const char *norm, size_t base_len, const char *props, size_t props_len) {
+    int32_t idx = lw_bt_find_block_name_idx_norm(norm, base_len);
+    if (idx < 0) return -1;
+    uint16_t def_sid = k_bname_default_state[idx];
+    lw_kv_t kvs[16];
+    int cnt = lw_bt_parse_props(def_sid, kvs, 16);
+    if (cnt == 0) return (props_len == 0) ? (int32_t)def_sid : -1;
+    size_t pos = 0;
+    while (pos < props_len) {
+        size_t start = pos;
+        while (pos < props_len && props[pos] != ',') pos++;
+        size_t seg_end = pos;
+        if (pos < props_len && props[pos] == ',') pos++;
+        while (start < seg_end && props[start] == ' ') start++;
+        while (seg_end > start && props[seg_end - 1] == ' ') seg_end--;
+        if (start >= seg_end) continue;
+        size_t eq = start;
+        while (eq < seg_end && props[eq] != '=') eq++;
+        if (eq == start || eq >= seg_end - 1) return -1;
+        size_t kl = eq - start;
+        size_t vl = seg_end - (eq + 1);
+        if (kl >= 32 || vl >= 32) return -1;
+        char kbuf[32], vbuf[32];
+        memcpy(kbuf, props + start, kl); kbuf[kl] = '\0';
+        memcpy(vbuf, props + eq + 1, vl); vbuf[vl] = '\0';
+        int ki = lw_bt_find_kv(kvs, cnt, kbuf);
+        if (ki < 0) return -1;
+        memcpy(kvs[ki].val, vbuf, vl + 1);
+    }
+    return lw_bt_lookup_with_kvs(norm, base_len, kvs, cnt);
 }
 
 static const char *lw_facing_away(float yaw) {

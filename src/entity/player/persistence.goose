@@ -98,6 +98,19 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
         out.push(']');
     }
 
+    if p.has_respawn_point {
+        out.push(',');
+        json::format_key(out, "has_respawn_point"); json::format_bool(out, true); out.push(',');
+        json::format_key(out, "respawn_x"); json::format_number(out, p.respawn_x); out.push(',');
+        json::format_key(out, "respawn_y"); json::format_number(out, p.respawn_y); out.push(',');
+        json::format_key(out, "respawn_z"); json::format_number(out, p.respawn_z);
+    }
+    if p.times_slept_in_straw_bed > 0 {
+        out.push(',');
+        json::format_key(out, "times_slept_in_straw_bed");
+        json::format_int(out, p.times_slept_in_straw_bed);
+    }
+
     out.push('}');
 }
 
@@ -288,13 +301,32 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
             let eid = read_i64_field(elem, "id", 0);
             let amp = read_i64_field(elem, "amplifier", 0);
             let dur = read_i64_field(elem, "duration", 0);
-            if eid > 0 && eid <= player::EFFECT_WITHER && dur > 0 {
+            if eid > 0 && eid <= player::EFFECT_MAX && dur > 0 {
                 let a = if amp < 0 { 0 } else if amp > 255 { 255 } else { amp };
                 let d = clamp_i32(dur, 1, 2147483647);
                 let _ = player::apply_effect(p, eid as u8, a as u8, d);
             }
             elem .= elem.next;
         }
+    }
+
+    // Per-player respawn point (bed / /spawnpoint)
+    let hrp_node = json::member(root, "has_respawn_point");
+    let hrp, hrp_ok = json::as_bool(hrp_node);
+    if hrp_ok && hrp {
+        let rx, rx_ok = json::as_f64(json::member(root, "respawn_x"));
+        let ry, ry_ok = json::as_f64(json::member(root, "respawn_y"));
+        let rz, rz_ok = json::as_f64(json::member(root, "respawn_z"));
+        if rx_ok && ry_ok && rz_ok && is_finite(rx) && is_finite(ry) && is_finite(rz) {
+            p.has_respawn_point = true;
+            p.respawn_x = rx;
+            p.respawn_y = ry;
+            p.respawn_z = rz;
+        }
+    }
+    let straw_sleeps = read_i64_field(root, "times_slept_in_straw_bed", p.times_slept_in_straw_bed);
+    if straw_sleeps > 0 {
+        p.times_slept_in_straw_bed = clamp_i32(straw_sleeps, 0, 2147483647);
     }
 
     return true;

@@ -584,17 +584,17 @@ fn block_fall_sound(block_name: const u8[:]) -> const u8[:] {
 // Java 26.3 Particle Type ID Constants
 // ============================================================================
 
-const PARTICLE_CRIT:                  i32 = 9;
-const PARTICLE_ENCHANTED_HIT:         i32 = 24;
-const PARTICLE_EXPLOSION:             i32 = 28;
-const PARTICLE_EXPLOSION_EMITTER:     i32 = 29; // Java 26.3 explosion_emitter (not legacy 22)
-const PARTICLE_FLAME:                 i32 = 34;
-const PARTICLE_VILLAGER_HAPPY:        i32 = 42;
-const PARTICLE_HEART:                 i32 = 43;
-const PARTICLE_PORTAL:                i32 = 59;
-const PARTICLE_SMOKE:                 i32 = 63;
-const PARTICLE_CAMPFIRE_COSY_SMOKE:   i32 = 74;
-const PARTICLE_CAMPFIRE_SIGNAL_SMOKE: i32 = 75;
+const PARTICLE_CRIT:                  i32 = 13;
+const PARTICLE_ENCHANTED_HIT:         i32 = 25;
+const PARTICLE_EXPLOSION:             i32 = 30;
+const PARTICLE_EXPLOSION_EMITTER:     i32 = 29;
+const PARTICLE_FLAME:                 i32 = 39;
+const PARTICLE_VILLAGER_HAPPY:        i32 = 53;
+const PARTICLE_HEART:                 i32 = 55;
+const PARTICLE_PORTAL:                i32 = 70;
+const PARTICLE_SMOKE:                 i32 = 72;
+const PARTICLE_CAMPFIRE_COSY_SMOKE:   i32 = 87;
+const PARTICLE_CAMPFIRE_SIGNAL_SMOKE: i32 = 88;
 
 struct ParticleEmit {
     particle_id:   i32  = 0,
