@@ -148,12 +148,36 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
         return;
     }
     let method = hdr[..sp1];
-    let path = hdr[sp1 + 1..sp2];
+    let raw_path = hdr[sp1 + 1..sp2];
+    var qpos = raw_path.len;
+    for qi in raw_path.len {
+        if raw_path[qi] == '?' {
+            qpos = qi;
+            break;
+        }
+    }
+    let path = raw_path[..qpos];
 
-    if method == "GET" && (path == "/v1/join" || path == "/v1/join/") {
+    if (method == "GET" || method == "HEAD") && (path == "/v1/join" || path == "/v1/join/") {
         var jbody: u8[>..] = [];
         build_nethernet_join_json(s, online, jbody);
-        nn_queue_http_response(conn, "200 OK", "application/json", jbody);
+        if method == "HEAD" {
+            var hresp: u8[>..] = [];
+            format(
+                hresp,
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: application/json\r\n",
+                "Content-Length: ", jbody.len, "\r\n",
+                "Connection: close\r\n",
+                "\r\n",
+            );
+            conn.tx_buf.clear();
+            conn.tx_off = 0;
+            for i in hresp.len { conn.tx_buf.push(hresp[i]); }
+            conn.closing = true;
+        } else {
+            nn_queue_http_response(conn, "200 OK", "application/json", jbody);
+        }
         return;
     }
     if method == "POST" && path.len > 9 && path[..9] == "/v1/join/" {
@@ -206,6 +230,9 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
         }
         return;
     }
+    var nlog: u8[>..] = [];
+    format(nlog, "NetherNet HTTP 404: ", method, " ", raw_path);
+    logging::warn("bedrock", nlog);
     nn_queue_http_response(conn, "404 Not Found", "text/plain", "not found");
 }
 

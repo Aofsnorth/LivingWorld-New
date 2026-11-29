@@ -570,6 +570,41 @@ fn test_nethernet_real_client_hardening() {
     assert(msg2.len == 5 && msg2[0] == 0xFE && msg2[1] == 0x00 && msg2[2] == 0xAA && msg2[3] == 0xBB && msg2[4] == 0xCC);
 }
 
+fn test_nethernet_batch_framing() {
+    // 1. Pre-NetworkSettings NetherNet RequestNetworkSettings (protocol 2225 = 0x000008B1):
+    //    NO 0xFE header, NO compression byte: [0x06, 0xC1, 0x01, 0x00, 0x00, 0x08, 0xB1]
+    let raw_req: u8[7] = [0x06, 0xC1, 0x01, 0x00, 0x00, 0x08, 0xB1];
+    var inner_pre: u8[>..] = [];
+    assert(bedrock_packets::decompress_nethernet_batch(raw_req, false, inner_pre));
+    let pk_id, boff, blen, next_off, ok = bedrock_packets::unwrap_game_batch_at(inner_pre, 0);
+    assert(ok && pk_id == bedrock_packets::PK_REQUEST_NETWORK_SETTINGS);
+    assert(blen == 4 && next_off == 7);
+    let proto, ok_p = binary::read_i32be(inner_pre, boff);
+    assert(ok_p && proto == 2225);
+
+    // 2. Post-NetworkSettings NetherNet uncompressed batch (0xFF prefix, NO 0xFE):
+    var ps_batch: u8[>..] = [];
+    bedrock_packets::encode_play_status(ps_batch, bedrock_packets::PLAY_STATUS_LOGIN_SUCCESS);
+    assert(ps_batch.len > 2 && ps_batch[0] == 0xFE && ps_batch[1] == 0xFF);
+    let nn_uncomp = ps_batch[1..]; // Stripped 0xFE as dtls_send_nethernet_reliable does
+    var inner_post: u8[>..] = [];
+    assert(bedrock_packets::decompress_nethernet_batch(nn_uncomp, true, inner_post));
+    let pk2, _, _, _, ok2 = bedrock_packets::unwrap_game_batch_at(inner_post, 0);
+    assert(ok2 && pk2 == bedrock_packets::PK_PLAY_STATUS);
+
+    // 3. Post-NetworkSettings NetherNet Flate-compressed batch (0x00 prefix, NO 0xFE):
+    var big_body: u8[>..] = [];
+    for _ in 300 { big_body.push(0x41); }
+    var big_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(big_batch, bedrock_packets::PK_TEXT, big_body);
+    assert(big_batch.len > 2 && big_batch[0] == 0xFE && big_batch[1] == 0x00);
+    let nn_flate = big_batch[1..];
+    var inner_flate: u8[>..] = [];
+    assert(bedrock_packets::decompress_nethernet_batch(nn_flate, true, inner_flate));
+    let pk3, _, blen3, _, ok3 = bedrock_packets::unwrap_game_batch_at(inner_flate, 0);
+    assert(ok3 && pk3 == bedrock_packets::PK_TEXT && blen3 == 300);
+}
+
 fn run_all() {
     test_start_game_2666_layout();
     test_level_chunk_client_biome_update_flag();
@@ -581,6 +616,7 @@ fn run_all() {
     test_raknet_pong_and_login_rejection_and_optional_packets();
     test_nethernet_dtls12_handshake_and_sctp_roundtrip();
     test_nethernet_real_client_hardening();
+    test_nethernet_batch_framing();
     print("[PASS] test_area02_bedrock_protocol");
 }
 

@@ -48,6 +48,7 @@ fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:])
     var ns: u8[>..] = [];
     bedrock_packets::encode_network_settings(ns, 256, 0x0000); // Flate (0x00), threshold=256
     send_reliable(s, peer_idx, ns);
+    s.peers[peer_idx].compression_enabled = true;
 }
 
 fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {

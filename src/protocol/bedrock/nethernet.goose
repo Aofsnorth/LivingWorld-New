@@ -144,6 +144,7 @@ fn nethernet_try_handle_udp(
                                 s.peers[pidx].is_nethernet = true;
                                 s.peers[pidx].nn_slot = nn_slot;
                                 s.peers[pidx].connected = true;
+                                s.peers[pidx].compression_enabled = false;
                                 g_nn.peers[nn_slot].peer_idx = pidx;
                             }
                         }

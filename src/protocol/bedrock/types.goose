@@ -110,6 +110,7 @@ struct BedrockPeer {
     last_auth_tick:      u64             = 0,
     is_nethernet:        bool            = false,
     nn_slot:             i64             = -1,
+    compression_enabled: bool            = false,
 }
 
 struct BedrockBlockRelay {

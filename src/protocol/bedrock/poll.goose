@@ -243,6 +243,7 @@ fn poll(
                 s.peers[pidx].chunk_q_head = 0;
                 s.peers[pidx].has_auth_tick = false;
                 s.peers[pidx].last_auth_tick = 0;
+                s.peers[pidx].compression_enabled = false;
                 reset_peer_reasm(pidx);
                 reset_peer_retx(pidx);
             }

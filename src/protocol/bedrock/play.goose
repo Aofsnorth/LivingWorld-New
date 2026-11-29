@@ -364,9 +364,21 @@ fn handle_game_packet(
     containers: container::Store&,
 ) {
     var inner: u8[>..] = [];
-    if !bedrock_packets::decompress_game_batch(batch, inner) {
+    let ok_batch = if s.peers[peer_idx].is_nethernet {
+        bedrock_packets::decompress_nethernet_batch(batch, s.peers[peer_idx].compression_enabled, inner)
+    } else {
+        bedrock_packets::decompress_game_batch(batch, inner)
+    };
+    if !ok_batch {
         var elog: u8[>..] = [];
-        format(elog, "Failed to decompress 0xFE batch (len=", batch.len, ", alg=", if batch.len > 1 { batch[1] as i32 } else { -1 }, ")");
+        format(
+            elog,
+            "Failed to decompress batch (nn=", if s.peers[peer_idx].is_nethernet { "true" } else { "false" },
+            ", len=", batch.len,
+            ", b0=", if batch.len > 0 { batch[0] as i32 } else { -1 },
+            ", b1=", if batch.len > 1 { batch[1] as i32 } else { -1 },
+            ")",
+        );
         logging::warn("bedrock", elog);
         return;
     }

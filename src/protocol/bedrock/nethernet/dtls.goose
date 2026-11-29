@@ -275,9 +275,11 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
 
     let src_port = g_dtls[nn_slot].sctp_src_port;
     let dst_port = g_dtls[nn_slot].sctp_dst_port;
-    if payload.len == 0 {
+    // NetherNet drops the RakNet 0xFE GamePacket batch prefix; strip it when callers pass 0xFE-wrapped batches.
+    let wire = if payload.len > 1 && payload[0] == 0xFE { payload[1..] } else { payload };
+    if wire.len == 0 {
         var sctp_pkt: u8[>..] = [];
-        if sctp_build_data_packet(g_dtls[nn_slot].sctp, src_port, dst_port, true, 0, payload, sctp_pkt) {
+        if sctp_build_data_packet(g_dtls[nn_slot].sctp, src_port, dst_port, true, 0, wire, sctp_pkt) {
             var dtls_pkt: u8[>..] = [];
             if dtls_encrypt_app_data(g_dtls[nn_slot], sctp_pkt, dtls_pkt) {
                 let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, dtls_pkt);
@@ -286,19 +288,19 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
         return;
     }
 
-    let total_segs = (payload.len + DTLS_SCTP_SEG_MAX - 1) / DTLS_SCTP_SEG_MAX;
+    let total_segs = (wire.len + DTLS_SCTP_SEG_MAX - 1) / DTLS_SCTP_SEG_MAX;
     if total_segs > 256 { return; }
     var seg_idx: i64 = 0;
     var pos:     i64 = 0;
     while seg_idx < total_segs {
-        let end = if pos + DTLS_SCTP_SEG_MAX < payload.len {
+        let end = if pos + DTLS_SCTP_SEG_MAX < wire.len {
             pos + DTLS_SCTP_SEG_MAX
         } else {
-            payload.len
+            wire.len
         };
         let remaining = (total_segs - 1 - seg_idx) as u8;
         var sctp_pkt: u8[>..] = [];
-        if sctp_build_data_packet(g_dtls[nn_slot].sctp, src_port, dst_port, true, remaining, payload[pos..end], sctp_pkt) {
+        if sctp_build_data_packet(g_dtls[nn_slot].sctp, src_port, dst_port, true, remaining, wire[pos..end], sctp_pkt) {
             var dtls_pkt: u8[>..] = [];
             if dtls_encrypt_app_data(g_dtls[nn_slot], sctp_pkt, dtls_pkt) {
                 let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, dtls_pkt);

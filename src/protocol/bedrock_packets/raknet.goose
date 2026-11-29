@@ -253,6 +253,29 @@ fn decompress_game_batch(batch: const u8[:], out_inner: u8[>..]&) -> bool {
     return true;
 }
 
+// Decompress a NetherNet DataChannel batch (no 0xFE RakNet header; compression byte appears only after NetworkSettings).
+fn decompress_nethernet_batch(batch: const u8[:], compression_enabled: bool, out_inner: u8[>..]&) -> bool {
+    if batch.len == 0 { return false; }
+    if batch[0] == RAK_GAME_BATCH {
+        return decompress_game_batch(batch, out_inner);
+    }
+    if !compression_enabled {
+        out_inner.append(batch);
+        return true;
+    }
+    if batch.len < 2 { return false; }
+    let alg = batch[0];
+    if alg == 0x00 {
+        return net::flate_decompress(batch[1..], out_inner);
+    }
+    if alg == 0xFF {
+        out_inner.append(batch[1..]);
+        return true;
+    }
+    out_inner.append(batch);
+    return true;
+}
+
 // Unwrap one game packet from a decompressed batch starting at `at`.
 // Returns (pk_id, body_offset, body_len, next_offset, ok).
 fn unwrap_game_batch_at(batch: const u8[:], at: i64) -> i32, i64, i64, i64, bool {
