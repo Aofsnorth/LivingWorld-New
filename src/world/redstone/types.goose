@@ -292,126 +292,118 @@ fn toggle_bool_prop(id: u16, prop_key: const u8[:]) -> u16, bool {
     return swap_state_prop(id, t_str, f_str);
 }
 
-// --- Block classification helpers --------------------------------------------------
+// --- Lazy O(1) block classification cache ------------------------------------------
 
-fn is_redstone_wire(id: u16) -> bool {
-    if id == blocks::REDSTONE_WIRE { return true; }
-    var name: u8[>..] = [];
+const RS_DOOR:           u8 = 0x01; // bit 0
+const RS_TRAPDOOR:       u8 = 0x02; // bit 1
+const RS_FENCE_GATE:     u8 = 0x04; // bit 2
+const RS_LEVER:          u8 = 0x08; // bit 3
+const RS_BUTTON:         u8 = 0x10; // bit 4
+const RS_PRESSURE_PLATE: u8 = 0x20; // bit 5
+const RS_REDSTONE_ANY:   u8 = 0x40; // bit 6
+const RS_CACHED:         u8 = 0x80; // bit 7
+
+const RSK_NONE:          u8 = 0;
+const RSK_WIRE:          u8 = 1;
+const RSK_FLOOR_TORCH:   u8 = 2;
+const RSK_WALL_TORCH:    u8 = 3;
+const RSK_REDSTONE_BLK:  u8 = 4;
+const RSK_REPEATER:      u8 = 5;
+const RSK_COMPARATOR:    u8 = 6;
+const RSK_OBSERVER:      u8 = 7;
+const RSK_PISTON:        u8 = 8;
+const RSK_STICKY_PISTON: u8 = 9;
+const RSK_PISTON_HEAD:   u8 = 10;
+const RSK_OPAQUE_COND:   u8 = 0x10;
+
+var g_rs_flag_cache: u8[>..] = [];
+var g_rs_kind_cache: u8[>..] = [];
+
+fn rs_ensure_cached(id: u16) -> i64 {
+    let idx = id as i64;
+    if idx < g_rs_flag_cache.len && (g_rs_flag_cache[idx] & RS_CACHED) != 0 {
+        return idx;
+    }
+    while g_rs_flag_cache.len <= idx {
+        g_rs_flag_cache.push(0);
+        g_rs_kind_cache.push(0);
+    }
+    var flags: u8      = RS_CACHED;
+    var kind:  u8      = RSK_NONE;
+    var name:  u8[>..] = [];
     blocks::append_name(id, name);
-    return name == "minecraft:redstone_wire";
+
+    if id == blocks::REDSTONE_WIRE || name == "minecraft:redstone_wire" { kind = RSK_WIRE; }
+    else if id == blocks::REDSTONE_TORCH || name == "minecraft:redstone_torch" { kind = RSK_FLOOR_TORCH; }
+    else if name == "minecraft:redstone_wall_torch" { kind = RSK_WALL_TORCH; }
+    else if name == "minecraft:redstone_block" { kind = RSK_REDSTONE_BLK; }
+    else if name == "minecraft:repeater" { kind = RSK_REPEATER; }
+    else if name == "minecraft:comparator" { kind = RSK_COMPARATOR; }
+    else if name == "minecraft:observer" { kind = RSK_OBSERVER; }
+    else if name == "minecraft:piston" { kind = RSK_PISTON; }
+    else if name == "minecraft:sticky_piston" { kind = RSK_STICKY_PISTON; }
+    else if name == "minecraft:piston_head" { kind = RSK_PISTON_HEAD; }
+
+    if has_sub(name, "_door") && !has_sub(name, "_trapdoor") && !has_sub(name, "trapdoor") { flags |= RS_DOOR; }
+    if has_sub(name, "trapdoor") { flags |= RS_TRAPDOOR; }
+    if has_sub(name, "fence_gate") { flags |= RS_FENCE_GATE; }
+    if name == "minecraft:lever" { flags |= RS_LEVER; }
+    if has_sub(name, "_button") { flags |= RS_BUTTON; }
+    if has_sub(name, "pressure_plate") { flags |= RS_PRESSURE_PLATE; }
+
+    if (flags & 0x3F) != 0 || kind != RSK_NONE ||
+       id == blocks::REDSTONE_LAMP || id == blocks::REDSTONE_LAMP_LIT || id == blocks::TNT ||
+       name == "minecraft:daylight_detector" || name == "minecraft:note_block" ||
+       name == "minecraft:target" || name == "minecraft:redstone_lamp" {
+        flags |= RS_REDSTONE_ANY;
+    }
+
+    if !blocks::is_air_like(id) && !blocks::is_fluid(id) && blocks::is_redstone_solid(id) &&
+       id != blocks::GLASS && id != blocks::GLOWSTONE && id != blocks::ICE && id != blocks::TNT &&
+       !has_sub(name, "glass") && !has_sub(name, "leaves") && !has_sub(name, "slab") &&
+       !has_sub(name, "stairs") && !has_sub(name, "fence") && !has_sub(name, "wall") &&
+       !has_sub(name, "piston") && kind != RSK_OBSERVER && kind != RSK_REDSTONE_BLK {
+        kind |= RSK_OPAQUE_COND;
+    }
+
+    g_rs_flag_cache[idx] = flags;
+    g_rs_kind_cache[idx] = kind;
+    return idx;
 }
 
-fn is_redstone_floor_torch(id: u16) -> bool {
-    if id == blocks::REDSTONE_TORCH { return true; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:redstone_torch";
+fn rs_flags(id: u16) -> u8 {
+    let idx = rs_ensure_cached(id);
+    return g_rs_flag_cache[idx];
 }
 
-fn is_redstone_wall_torch(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:redstone_wall_torch";
+fn rs_kind(id: u16) -> u8 {
+    let idx = rs_ensure_cached(id);
+    return g_rs_kind_cache[idx];
 }
 
+fn is_redstone_wire(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_WIRE; }
+fn is_redstone_floor_torch(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_FLOOR_TORCH; }
+fn is_redstone_wall_torch(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_WALL_TORCH; }
 fn is_redstone_torch(id: u16) -> bool {
-    return is_redstone_floor_torch(id) || is_redstone_wall_torch(id);
+    let k = rs_kind(id) & 0x0F;
+    return k == RSK_FLOOR_TORCH || k == RSK_WALL_TORCH;
 }
-
-fn is_redstone_block_solid(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:redstone_block";
-}
-
-fn is_repeater(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:repeater";
-}
-
-fn is_comparator(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:comparator";
-}
-
-fn is_observer(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:observer";
-}
-
-fn is_piston_normal(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:piston";
-}
-
-fn is_sticky_piston(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:sticky_piston";
-}
-
+fn is_redstone_block_solid(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_REDSTONE_BLK; }
+fn is_repeater(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_REPEATER; }
+fn is_comparator(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_COMPARATOR; }
+fn is_observer(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_OBSERVER; }
+fn is_piston_normal(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_PISTON; }
+fn is_sticky_piston(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_STICKY_PISTON; }
 fn is_any_piston(id: u16) -> bool {
-    return is_piston_normal(id) || is_sticky_piston(id);
+    let k = rs_kind(id) & 0x0F;
+    return k == RSK_PISTON || k == RSK_STICKY_PISTON;
 }
-
-fn is_piston_head(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:piston_head";
-}
-
-fn is_pressure_plate(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return has_sub(name, "pressure_plate");
-}
-
-fn is_button(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return has_sub(name, "_button");
-}
-
-fn is_lever(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:lever";
-}
-
-fn is_door(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return has_sub(name, "_door");
-}
-
-fn is_trapdoor(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return has_sub(name, "trapdoor");
-}
-
-fn is_fence_gate(id: u16) -> bool {
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return has_sub(name, "fence_gate");
-}
-
-fn is_opaque_conductor(id: u16) -> bool {
-    if blocks::is_air_like(id) || blocks::is_fluid(id) { return false; }
-    if !blocks::is_redstone_solid(id) { return false; }
-    if id == blocks::GLASS || id == blocks::GLOWSTONE || id == blocks::ICE || id == blocks::TNT {
-        return false;
-    }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if has_sub(name, "glass") || has_sub(name, "leaves") || has_sub(name, "slab") ||
-       has_sub(name, "stairs") || has_sub(name, "fence") || has_sub(name, "wall") ||
-       has_sub(name, "piston") || name == "minecraft:observer" || name == "minecraft:redstone_block" {
-        return false;
-    }
-    return true;
-}
+fn is_piston_head(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_PISTON_HEAD; }
+fn is_pressure_plate(id: u16) -> bool { return (rs_flags(id) & RS_PRESSURE_PLATE) != 0; }
+fn is_button(id: u16) -> bool { return (rs_flags(id) & RS_BUTTON) != 0; }
+fn is_lever(id: u16) -> bool { return (rs_flags(id) & RS_LEVER) != 0; }
+fn is_door(id: u16) -> bool { return (rs_flags(id) & RS_DOOR) != 0; }
+fn is_trapdoor(id: u16) -> bool { return (rs_flags(id) & RS_TRAPDOOR) != 0; }
+fn is_fence_gate(id: u16) -> bool { return (rs_flags(id) & RS_FENCE_GATE) != 0; }
+fn is_redstone_any(id: u16) -> bool { return (rs_flags(id) & RS_REDSTONE_ANY) != 0; }
+fn is_opaque_conductor(id: u16) -> bool { return (rs_kind(id) & RSK_OPAQUE_COND) != 0; }

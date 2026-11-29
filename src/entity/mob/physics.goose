@@ -430,4 +430,14 @@ fn despawn_system(m: MobEntity&, def: MobDef, pmgr: player::Manager&, r: rng&) -
     return false;
 }
 
-// --- Step Horizontal, A* Navigation & Flee (mirrors ai/movement/movement.go) ---
+fn try_nudge_xz(m: MobEntity&, w: world::World&, dx: f64, dz: f64) {
+    let fy = floor(m.y) as i32;
+    let nx = m.x + dx;
+    if !solid_at_footprint(w, nx, fy, m.z, MOB_HALF_WIDTH) && !solid_at_footprint(w, nx, fy + 1, m.z, MOB_HALF_WIDTH) {
+        m.x = nx;
+    }
+    let nz = m.z + dz;
+    if !solid_at_footprint(w, m.x, fy, nz, MOB_HALF_WIDTH) && !solid_at_footprint(w, m.x, fy + 1, nz, MOB_HALF_WIDTH) {
+        m.z = nz;
+    }
+}

@@ -49,21 +49,36 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     if water_damage_system(s, idx, def, w, r) { return; }
     if despawn_system(s.mobs[idx], def, pmgr, r) { return; }
 
-    // 3. Sensors: refresh nearest player memory
+    // 3. Sensors: refresh nearest player memory + PaperMC-style Entity Activation Range (EAR)
     var nearest_pidx: i64 = -1;
     var nearest_sq:   f64 = 1.0e18;
+    var has_online = false;
+    var min_dist_sq: f64 = 1.0e18;
     for pi in pmgr.players.len {
-        if !pmgr.players[pi].online || !pmgr.players[pi].alive { continue; }
+        if !pmgr.players[pi].online { continue; }
+        has_online = true;
         let dx = pmgr.players[pi].x - s.mobs[idx].x;
         let dy = pmgr.players[pi].y - s.mobs[idx].y;
         let dz = pmgr.players[pi].z - s.mobs[idx].z;
         let sq = dx * dx + dy * dy + dz * dz;
-        if sq < nearest_sq {
+        if sq < min_dist_sq { min_dist_sq = sq; }
+        if pmgr.players[pi].alive && sq < nearest_sq {
             nearest_sq = sq;
             nearest_pidx = pi;
         }
     }
     s.mobs[idx].nearest_player_id = if nearest_pidx >= 0 { pmgr.players[nearest_pidx].entity_id } else { -1 };
+
+    if pmgr.players.len > 0 && has_online && min_dist_sq > 1024.0 {
+        let damaged_or_burning = s.mobs[idx].hurt_ticks > 0 || s.mobs[idx].panic_ticks > 0 || s.mobs[idx].fire_ticks > 0;
+        let phase = s.mobs[idx].entity_id + s.mobs[idx].ai_tick;
+        if min_dist_sq <= 4096.0 {
+            let targeting = s.mobs[idx].target_entity_id >= 0 || s.mobs[idx].fuse_progress > 0;
+            if !damaged_or_burning && !targeting && (phase & 3) != 0 { return; }
+        } else if !damaged_or_burning && (phase % 20) != 0 {
+            return;
+        }
+    }
 
     // 4. Target Selector
     let target_idx = run_target_selector(s.mobs[idx], def, w, pmgr, is_day);
@@ -135,13 +150,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
                     s.mobs[idx].fuse_progress++;
                     if s.mobs[idx].fuse_progress >= def.fuse_ticks {
                         if s.pending_explosions.len >= MAX_QUEUE_LEN { s.pending_explosions.clear(); }
-                        s.pending_explosions.push(QueuedExplosion {
-                            mob_id: s.mobs[idx].entity_id,
-                            x:      s.mobs[idx].x,
-                            y:      s.mobs[idx].y + 1.0,
-                            z:      s.mobs[idx].z,
-                            power:  def.explosion_power,
-                        });
+                        s.pending_explosions.push(QueuedExplosion { mob_id: s.mobs[idx].entity_id, x: s.mobs[idx].x, y: s.mobs[idx].y + 1.0, z: s.mobs[idx].z, power: def.explosion_power });
                         s.mobs[idx].alive = false;
                         s.mobs[idx].despawn = true;
                         return;
@@ -154,9 +163,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             s.mobs[idx].fuse_progress--;
             if s.mobs[idx].fuse_progress <= 0 {
                 s.mobs[idx].fuse_progress = 0;
-                if s.mobs[idx].ai_state == AIState.Fuse {
-                    s.mobs[idx].ai_state = AIState.Idle;
-                }
+                if s.mobs[idx].ai_state == AIState.Fuse { s.mobs[idx].ai_state = AIState.Idle; }
             }
         }
     }
@@ -227,19 +234,9 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
         if (s.mobs[idx].active_flags & FLAG_JUMP) == 0 && def.movement_mode == MOVE_CLIMB
             && s.mobs[idx].on_ground && s.mobs[idx].jump_cooldown == 0 && dist_sq >= 4.0 && dist_sq <= 16.0 {
             let d = sqrt(dist_sq);
-            let leap_nx = s.mobs[idx].x + (dx / d) * 0.4;
-            let leap_nz = s.mobs[idx].z + (dz / d) * 0.4;
-            let leap_fy = floor(s.mobs[idx].y) as i32;
             s.mobs[idx].active_flags |= FLAG_JUMP;
             s.mobs[idx].vy = 0.42;
-            if !solid_at_footprint(w, leap_nx, leap_fy, s.mobs[idx].z, MOB_HALF_WIDTH)
-                && !solid_at_footprint(w, leap_nx, leap_fy + 1, s.mobs[idx].z, MOB_HALF_WIDTH) {
-                s.mobs[idx].x = leap_nx;
-            }
-            if !solid_at_footprint(w, s.mobs[idx].x, leap_fy, leap_nz, MOB_HALF_WIDTH)
-                && !solid_at_footprint(w, s.mobs[idx].x, leap_fy + 1, leap_nz, MOB_HALF_WIDTH) {
-                s.mobs[idx].z = leap_nz;
-            }
+            try_nudge_xz(s.mobs[idx], w, (dx / d) * 0.4, (dz / d) * 0.4);
             s.mobs[idx].on_ground = false;
             s.mobs[idx].jump_cooldown = 6;
         }
@@ -261,40 +258,24 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
                 player::record_damage_cause(pmgr.players[target_idx], "mob", def.name);
                 let dealt, blocked = player::apply_melee_damage(pmgr.players[target_idx], def.attack_dmg, false, 0);
                 if dealt > 0.0 {
-                    let kdx = tx - s.mobs[idx].x;
-                    let kdz = tz - s.mobs[idx].z;
-                    let klen = sqrt(kdx * kdx + kdz * kdz);
-                    let kx = if klen > 0.001 { (kdx / klen) * 0.4 } else { 0.0 };
-                    let kz = if klen > 0.001 { (kdz / klen) * 0.4 } else { 0.0 };
-                    let ky = if def.throw_damage > 0.0 { 0.65 } else { 0.36 };
+                    let klen = sqrt(dist_sq);
                     pmgr.players[target_idx].pending_hurt = true;
                     pmgr.players[target_idx].pending_hurt_yaw = 0.0;
                     pmgr.players[target_idx].pending_kb = true;
-                    pmgr.players[target_idx].pending_kb_x = kx;
-                    pmgr.players[target_idx].pending_kb_y = ky;
-                    pmgr.players[target_idx].pending_kb_z = kz;
+                    pmgr.players[target_idx].pending_kb_x = if klen > 0.001 { (dx / klen) * 0.4 } else { 0.0 };
+                    pmgr.players[target_idx].pending_kb_y = if def.throw_damage > 0.0 { 0.65 } else { 0.36 };
+                    pmgr.players[target_idx].pending_kb_z = if klen > 0.001 { (dz / klen) * 0.4 } else { 0.0 };
                 }
                 push_sound(s, s.mobs[idx], def, sound::SoundKind.Attack, 1.0, 1.0);
                 if !blocked && def.throw_damage > 0.0 {
                     pmgr.players[target_idx].push_vy += 0.65;
                     if s.pending_throws.len >= MAX_QUEUE_LEN { s.pending_throws.clear(); }
-                    s.pending_throws.push(QueuedThrow {
-                        mob_id:    s.mobs[idx].entity_id,
-                        target_id: pmgr.players[target_idx].entity_id,
-                        damage:    def.throw_damage,
-                        vy:        0.65,
-                    });
+                    s.pending_throws.push(QueuedThrow { mob_id: s.mobs[idx].entity_id, target_id: pmgr.players[target_idx].entity_id, damage: def.throw_damage, vy: 0.65 });
                 }
                 if !blocked && def.on_hit_effect != player::EFFECT_NONE {
                     let _ = player::apply_effect(pmgr.players[target_idx], def.on_hit_effect, def.on_hit_effect_amp, def.on_hit_effect_ticks);
                     if s.pending_hit_effects.len >= MAX_QUEUE_LEN { s.pending_hit_effects.clear(); }
-                    s.pending_hit_effects.push(QueuedHitEffect {
-                        mob_id:    s.mobs[idx].entity_id,
-                        target_id: pmgr.players[target_idx].entity_id,
-                        effect_id: def.on_hit_effect,
-                        amplifier: def.on_hit_effect_amp,
-                        ticks:     def.on_hit_effect_ticks,
-                    });
+                    s.pending_hit_effects.push(QueuedHitEffect { mob_id: s.mobs[idx].entity_id, target_id: pmgr.players[target_idx].entity_id, effect_id: def.on_hit_effect, amplifier: def.on_hit_effect_amp, ticks: def.on_hit_effect_ticks });
                 }
                 s.mobs[idx].attack_cooldown = def.attack_cooldown;
             }
@@ -326,14 +307,11 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             let mz = s.mobs[mate_idx].z;
             look_at(s.mobs[idx], def, mx, my + mob_eye_height(s.mobs[mate_idx], def), mz, false);
             if mate_sq <= BREED_MATE_RANGE_SQ {
-                let bx = (s.mobs[idx].x + mx) * 0.5;
-                let by = s.mobs[idx].y;
-                let bz = (s.mobs[idx].z + mz) * 0.5;
                 s.mobs[idx].love_ticks = 0;
                 s.mobs[idx].breed_cooldown = BREEDING_COOLDOWN_TICKS;
                 s.mobs[mate_idx].love_ticks = 0;
                 s.mobs[mate_idx].breed_cooldown = BREEDING_COOLDOWN_TICKS;
-                let _ = spawn_with_options(s, sp, bx, by, bz, 0, true);
+                let _ = spawn_with_options(s, sp, (s.mobs[idx].x + mx) * 0.5, s.mobs[idx].y, (s.mobs[idx].z + mz) * 0.5, 0, true);
             } else {
                 navigate_to(s, idx, def, w, mx, my, mz, def.wander_speed);
             }
@@ -352,9 +330,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             let dx = tx - s.mobs[idx].x;
             let dz = tz - s.mobs[idx].z;
             look_at(s.mobs[idx], def, tx, ty + PLAYER_EYE_HEIGHT, tz, false);
-            if dx * dx + dz * dz > 4.0 {
-                navigate_to(s, idx, def, w, tx, ty, tz, def.wander_speed);
-            }
+            if dx * dx + dz * dz > 4.0 { navigate_to(s, idx, def, w, tx, ty, tz, def.wander_speed); }
         }
     }
 
@@ -372,14 +348,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             s.mobs[idx].active_flags |= FLAG_LOOK;
             s.mobs[idx].look_ticks--;
             if nearest_pidx >= 0 && nearest_sq <= look_range * look_range {
-                look_at(
-                    s.mobs[idx],
-                    def,
-                    pmgr.players[nearest_pidx].x,
-                    pmgr.players[nearest_pidx].y + PLAYER_EYE_HEIGHT,
-                    pmgr.players[nearest_pidx].z,
-                    s.mobs[idx].walk_ticks <= 0,
-                );
+                look_at(s.mobs[idx], def, pmgr.players[nearest_pidx].x, pmgr.players[nearest_pidx].y + PLAYER_EYE_HEIGHT, pmgr.players[nearest_pidx].z, s.mobs[idx].walk_ticks <= 0);
             } else {
                 s.mobs[idx].head_yaw = approach_angle(s.mobs[idx].head_yaw, s.mobs[idx].look_yaw_target, MAX_HEAD_YAW_TURN) as f32;
                 s.mobs[idx].head_pitch = approach_angle(s.mobs[idx].head_pitch, 0.0, MAX_HEAD_PITCH_TURN) as f32;
@@ -449,15 +418,7 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
         if push_x != 0.0 || push_z != 0.0 {
             if push_x > 0.22 { push_x = 0.22; } else if push_x < -0.22 { push_x = -0.22; }
             if push_z > 0.22 { push_z = 0.22; } else if push_z < -0.22 { push_z = -0.22; }
-            let fy = floor(m.y) as i32;
-            let nx = m.x + push_x;
-            let nz = m.z + push_z;
-            if !solid_at_footprint(w, nx, fy, m.z, MOB_HALF_WIDTH) && !solid_at_footprint(w, nx, fy + 1, m.z, MOB_HALF_WIDTH) {
-                m.x = nx;
-            }
-            if !solid_at_footprint(w, m.x, fy, nz, MOB_HALF_WIDTH) && !solid_at_footprint(w, m.x, fy + 1, nz, MOB_HALF_WIDTH) {
-                m.z = nz;
-            }
+            try_nudge_xz(m, w, push_x, push_z);
         }
     }
 
@@ -475,15 +436,7 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
         var bi: i64 = 0;
         for &m in s.mobs {
             if m.alive {
-                let fy = floor(m.y) as i32;
-                let nx = m.x + s.push_bodies[bi].push_x;
-                let nz = m.z + s.push_bodies[bi].push_z;
-                if !solid_at_footprint(w, nx, fy, m.z, MOB_HALF_WIDTH) && !solid_at_footprint(w, nx, fy + 1, m.z, MOB_HALF_WIDTH) {
-                    m.x = nx;
-                }
-                if !solid_at_footprint(w, m.x, fy, nz, MOB_HALF_WIDTH) && !solid_at_footprint(w, m.x, fy + 1, nz, MOB_HALF_WIDTH) {
-                    m.z = nz;
-                }
+                try_nudge_xz(m, w, s.push_bodies[bi].push_x, s.push_bodies[bi].push_z);
                 bi++;
             }
         }

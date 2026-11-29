@@ -179,46 +179,49 @@ fn update_repeater_state(w: world::World&, x: i32, y: i32, z: i32, changed: Chan
 
 // --- Comparator: Compare/Subtract Modes & Container Fullness (0..15) ---------------
 
+const COMP_SIG_CACHED: u8 = 0x80;
+var g_comp_sig_cache: u8[>..] = [];
+
 // Reads comparator analog signal (0..15) from blockstate-only containers (composter, cauldron,
-// cake, beehive, respawn anchor, end portal frame, jukebox).
+// cake, beehive, respawn anchor, end portal frame, jukebox). Cached O(1) by block state ID.
 fn comparator_blockstate_signal(id: u16) -> u8 {
+    let idx = id as i64;
+    if idx < g_comp_sig_cache.len && (g_comp_sig_cache[idx] & COMP_SIG_CACHED) != 0 {
+        return g_comp_sig_cache[idx] & 0x0F;
+    }
+    while g_comp_sig_cache.len <= idx { g_comp_sig_cache.push(0); }
+    var sig:  u8      = 0;
     var name: u8[>..] = [];
     blocks::append_name(id, name);
     if name == "minecraft:composter" {
         let lvl = get_prop_int(id, "level", 0);
-        return if lvl < 0 { 0 } else if lvl > 8 { 8 } else { lvl as u8 };
-    }
-    if name == "minecraft:water_cauldron" || name == "minecraft:powder_snow_cauldron" {
+        sig = if lvl < 0 { 0 } else if lvl > 8 { 8 } else { lvl as u8 };
+    } else if name == "minecraft:water_cauldron" || name == "minecraft:powder_snow_cauldron" {
         let lvl = get_prop_int(id, "level", 0);
-        return if lvl < 0 { 0 } else if lvl > 3 { 3 } else { lvl as u8 };
-    }
-    if name == "minecraft:lava_cauldron" { return 3; }
-    if name == "minecraft:cake" {
-        let bites = get_prop_int(id, "bites", 0);
-        let rem = 7 - bites;
-        return if rem <= 0 { 0 } else { (rem * 2) as u8 };
-    }
-    if name == "minecraft:beehive" || name == "minecraft:bee_nest" {
+        sig = if lvl < 0 { 0 } else if lvl > 3 { 3 } else { lvl as u8 };
+    } else if name == "minecraft:lava_cauldron" {
+        sig = 3;
+    } else if name == "minecraft:cake" {
+        let rem = 7 - get_prop_int(id, "bites", 0);
+        sig = if rem <= 0 { 0 } else { (rem * 2) as u8 };
+    } else if name == "minecraft:beehive" || name == "minecraft:bee_nest" {
         let honey = get_prop_int(id, "honey_level", 0);
-        return if honey < 0 { 0 } else if honey > 5 { 5 } else { honey as u8 };
-    }
-    if name == "minecraft:respawn_anchor" {
-        let ch = get_prop_int(id, "charges", 0);
-        return match ch {
+        sig = if honey < 0 { 0 } else if honey > 5 { 5 } else { honey as u8 };
+    } else if name == "minecraft:respawn_anchor" {
+        sig = match get_prop_int(id, "charges", 0) {
             1 => 3,
             2 => 7,
             3 => 11,
             4 => 15,
             _ => 0,
         };
+    } else if name == "minecraft:end_portal_frame" {
+        sig = if get_prop_bool(id, "eye") { 15 } else { 0 };
+    } else if name == "minecraft:jukebox" {
+        sig = if get_prop_bool(id, "has_record") { 15 } else { 0 };
     }
-    if name == "minecraft:end_portal_frame" {
-        return if get_prop_bool(id, "eye") { 15 } else { 0 };
-    }
-    if name == "minecraft:jukebox" {
-        return if get_prop_bool(id, "has_record") { 15 } else { 0 };
-    }
-    return 0;
+    g_comp_sig_cache[idx] = COMP_SIG_CACHED | (sig & 0x0F);
+    return sig;
 }
 
 // Vanilla Java 26.3 container fullness formula:

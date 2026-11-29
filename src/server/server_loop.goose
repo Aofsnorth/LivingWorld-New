@@ -33,6 +33,11 @@ const TICK_INTERVAL_NS: i64 = 50000000; // 20 Hz = 50 ms
 var g_projectiles = combat_sim::ProjectileStore {};
 var g_cracks = crack::Tracker {};
 var g_falling = falling::Store {};
+var g_rt_drops:  randomticks::LeafDrop[>..] = [];
+var g_detonated: mob::QueuedExplosion[>..]  = [];
+var g_prev_hp:   f32[>..]                   = [];
+var g_prev_food: i32[>..]                   = [];
+var g_host_acts: plugin::HostAction[>..]    = [];
 
 struct Runtime {
     cfg:            config::Config        = config::Config {},
@@ -133,7 +138,10 @@ fn tick_once(
     java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
     bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
     let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
-    crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
+    let has_online = player::online_count(players) > 0;
+    if has_online {
+        crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
+    }
 
     if w.tick_state_dirty {
         crossplay::broadcast_tick_state(java_srv, w.tick_rate, w.tick_frozen, w.tick_step_remaining);
@@ -154,9 +162,9 @@ fn tick_once(
         let _ = crossplay::sync_relit_chunks(java_srv, w);
 
         let _ = container::tick_furnaces(containers);
-        var rt_drops: randomticks::LeafDrop[>..] = [];
-        randomticks::tick_world_collect_drops(w, w.rng_state, 1, rt_drops);
-        for rd in rt_drops {
+        g_rt_drops.clear();
+        randomticks::tick_world_collect_drops(w, w.rng_state, 1, g_rt_drops);
+        for rd in g_rt_drops {
             let _ = drops::spawn(drop_store, rd.x + 0.5, rd.y + 0.25, rd.z + 0.5, item::ItemStack { item_id: rd.item_id, count: rd.count });
         }
         for bc in w.block_changes {
@@ -169,55 +177,59 @@ fn tick_once(
         // Spawn newly detached falling blocks at their exact block origin, step gravity once,
         // broadcast any landed solid blocks BEFORE RemoveActor/RemoveEntity (zero landing flicker),
         // and stream 20Hz Bedrock MoveActorDelta (ticks=1) updates.
-        crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
-        falling::tick_world(g_falling, w, drop_store);
-        if w.block_changes.len > 0 {
-            for bc in w.block_changes {
-                if bc.dim == world::DIM_OVERWORLD {
-                    crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, bc.x, bc.y, bc.z, bc.new_state);
+        if falling::active_count(g_falling) > 0 {
+            crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
+            falling::tick_world(g_falling, w, drop_store);
+            if w.block_changes.len > 0 {
+                for bc in w.block_changes {
+                    if bc.dim == world::DIM_OVERWORLD {
+                        crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, bc.x, bc.y, bc.z, bc.new_state);
+                    }
                 }
+                w.block_changes.clear();
             }
-            w.block_changes.clear();
+            crossplay::sync_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
         }
-        crossplay::sync_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
         crack::tick(g_cracks);
-        var prev_hp:   f32[>..] = [];
-        var prev_food: i32[>..] = [];
-        for p in players.players {
-            prev_hp.push(p.health);
-            prev_food.push(p.hunger_state.food);
-        }
-        player::tick_all(players, w.difficulty);
-        for pi in players.players.len {
-            if !players.players[pi].online { continue; }
-            let env = player::tick_player_environment(players.players[pi], w);
-            let hp_changed = players.players[pi].health != prev_hp[pi];
-            let food_changed = players.players[pi].hunger_state.food != prev_food[pi];
-            let took_dmg = players.players[pi].health < prev_hp[pi] || env.damage > 0.0;
-            let send_health = hp_changed || food_changed || env.damage > 0.0;
-            if env.meta_changed || send_health {
-                if env.meta_changed {
-                    players.players[pi].meta_dirty = true;
-                }
-                match players.players[pi].edition {
-                    Bedrock => {
-                        bedrock_proto::sync_player_vitals(rt.bedrock_srv, players.players[pi], w.age as! u64, env.meta_changed, send_health);
-                    },
-                    Java => {
-                        java_proto::sync_player_vitals(java_srv, players.players[pi], env.meta_changed, send_health, took_dmg);
-                    },
+        if has_online {
+            g_prev_hp.clear();
+            g_prev_food.clear();
+            for p in players.players {
+                g_prev_hp.push(p.health);
+                g_prev_food.push(p.hunger_state.food);
+            }
+            player::tick_all(players, w.difficulty);
+            for pi in players.players.len {
+                if !players.players[pi].online { continue; }
+                let env = player::tick_player_environment(players.players[pi], w);
+                let hp_changed = players.players[pi].health != g_prev_hp[pi];
+                let food_changed = players.players[pi].hunger_state.food != g_prev_food[pi];
+                let took_dmg = players.players[pi].health < g_prev_hp[pi] || env.damage > 0.0;
+                let send_health = hp_changed || food_changed || env.damage > 0.0;
+                if env.meta_changed || send_health {
+                    if env.meta_changed {
+                        players.players[pi].meta_dirty = true;
+                    }
+                    match players.players[pi].edition {
+                        Bedrock => {
+                            bedrock_proto::sync_player_vitals(rt.bedrock_srv, players.players[pi], w.age as! u64, env.meta_changed, send_health);
+                        },
+                        Java => {
+                            java_proto::sync_player_vitals(java_srv, players.players[pi], env.meta_changed, send_health, took_dmg);
+                        },
+                    }
                 }
             }
+            crossplay::sync_player_effects(java_srv, rt.bedrock_srv, players, w.age as! u64);
+            crossplay::tick_player_push(java_srv, rt.bedrock_srv, players, w.age as! u64);
         }
-        crossplay::sync_player_effects(java_srv, rt.bedrock_srv, players, w.age as! u64);
-        crossplay::tick_player_push(java_srv, rt.bedrock_srv, players, w.age as! u64);
         mob::tick_all(mobs, w, players, w.rng_state);
         let _ = crossplay::publish_mob_sounds(java_srv, rt.bedrock_srv, mobs);
         let _ = combat_sim::drain_mob_projectiles(mobs, g_projectiles);
         let _ = combat_sim::tick_projectiles_full(g_projectiles, w, players, mobs);
-        var detonated: mob::QueuedExplosion[>..] = [];
-        let _ = combat_sim::process_mob_explosions_collect(mobs, w, players, true, detonated);
-        for q in detonated {
+        g_detonated.clear();
+        let _ = combat_sim::process_mob_explosions_collect(mobs, w, players, true, g_detonated);
+        for q in g_detonated {
             crossplay::broadcast_explosion(java_srv, rt.bedrock_srv, q.x, q.y, q.z, q.power);
         }
         if w.block_changes.len > 0 {
@@ -228,11 +240,13 @@ fn tick_once(
             }
             w.block_changes.clear();
         }
-        crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
-        for &p in players.players {
-            if p.pending_death_msg.len > 0 {
-                crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, p.pending_death_msg);
-                p.pending_death_msg.clear();
+        if has_online {
+            crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
+            for &p in players.players {
+                if p.pending_death_msg.len > 0 {
+                    crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, p.pending_death_msg);
+                    p.pending_death_msg.clear();
+                }
             }
         }
 
@@ -242,32 +256,44 @@ fn tick_once(
         }
         // Spawn newly created drops at their exact break origin BEFORE stepping tick 1 so Bedrock
         // immediately receives AddItemActor + MoveActorDelta(ticks=1) with zero spawn stall.
-        crossplay::sync_new_drops(java_srv, rt.bedrock_srv, drop_store);
-        drops::tick_world(drop_store, w);
+        if drop_store.items.len > 0 || drop_store.orbs.len > 0 {
+            if has_online {
+                crossplay::sync_new_drops(java_srv, rt.bedrock_srv, drop_store);
+            }
+            drops::tick_world(drop_store, w);
+        }
     }
     rt.ticks_executed++;
 
-    crossplay::sync_player_positions(java_srv, rt.bedrock_srv, players, w.age as! u64);
-    crossplay::sync_drops(java_srv, rt.bedrock_srv, drop_store, players);
-    if (rt.ticks_executed % 2) == 0 {
+    if has_online {
+        crossplay::sync_player_positions(java_srv, rt.bedrock_srv, players, w.age as! u64);
+    }
+    if has_online && (drop_store.items.len > 0 || drop_store.orbs.len > 0) {
+        crossplay::sync_drops(java_srv, rt.bedrock_srv, drop_store, players);
+    }
+    if has_online && mobs.mobs.len > 0 && (rt.ticks_executed % 2) == 0 {
         crossplay::sync_mobs(java_srv, rt.bedrock_srv, mobs);
     }
     if (rt.ticks_executed % 5) == 0 {
         let _ = crossplay::sync_furnace_block_states(containers, w, java_srv, rt.bedrock_srv);
-        java_proto::sync_open_furnaces(java_srv, containers);
+        if has_online {
+            java_proto::sync_open_furnaces(java_srv, containers);
+        }
     }
     anticheat::decay_all(anticheat::g_engine);
     if (rt.ticks_executed % 20) == 0 {
-        crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
-        let _ = crossplay::sync_locator_bar(java_srv, players, rt.cfg.world.locator_bar);
+        if has_online {
+            crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
+            let _ = crossplay::sync_locator_bar(java_srv, players, rt.cfg.world.locator_bar);
+        }
         terrain::release_steel_if_idle(3000000000);
     }
 
     // Drain & execute queued plugin HostActions (Broadcast, Kick, SetBlock, RunCommand)
     if plugin::g_bus.host_actions.len > 0 {
-        var acts: plugin::HostAction[>..] = [];
-        plugin::drain_host_actions(plugin::g_bus, acts);
-        for a in acts {
+        g_host_acts.clear();
+        plugin::drain_host_actions(plugin::g_bus, g_host_acts);
+        for a in g_host_acts {
             match a.kind {
                 Broadcast => {
                     crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, a.text);

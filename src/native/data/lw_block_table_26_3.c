@@ -36704,7 +36704,7 @@ static bool lw_is_away_facing(const char *bn, size_t n) {
            (n == 20 && memcmp(bn, "minecraft:grindstone", 20) == 0) ||
            (n == 15 && memcmp(bn, "minecraft:lever", 15) == 0) ||
            lw_bt_has_suffix(bn, n, "_stairs") ||
-           lw_bt_has_suffix(bn, n, "_door") ||
+           (lw_bt_has_suffix(bn, n, "_door") && !lw_bt_has_suffix(bn, n, "_trapdoor")) ||
            lw_bt_has_suffix(bn, n, "_fence_gate") ||
            lw_bt_has_suffix(bn, n, "_bed") ||
            lw_bt_has_suffix(bn, n, "_button");
@@ -36749,6 +36749,8 @@ uint16_t lw_block_resolve_placement_state(
     if ((idx = lw_bt_find_kv(kvs, cnt, "half")) >= 0) {
         if (strcmp(kvs[idx].val, "top") == 0 || strcmp(kvs[idx].val, "bottom") == 0) {
             strcpy(kvs[idx].val, (face == 0 || (face >= 2 && click_y > 0.5f)) ? "top" : "bottom");
+        } else if (strcmp(kvs[idx].val, "lower") == 0 || strcmp(kvs[idx].val, "upper") == 0) {
+            strcpy(kvs[idx].val, "lower");
         }
     }
     if ((idx = lw_bt_find_kv(kvs, cnt, "type")) >= 0) {

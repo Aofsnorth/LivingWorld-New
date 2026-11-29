@@ -126,6 +126,7 @@ fn unload_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
         let _ = insert(w.chunk_index, moved_key, idx);
     }
     let _ = w.chunks.pop();
+    w.last_chunk_idx = -1;
     return true;
 }
 
@@ -154,6 +155,7 @@ fn evict_far_chunks(w: World&, center_cx: i32, center_cz: i32, max_dist: i32) ->
                 let _ = insert(w.chunk_index, moved_key, i);
             }
             let _ = w.chunks.pop();
+            w.last_chunk_idx = -1;
             evicted++;
         } else {
             i++;

@@ -153,6 +153,43 @@ static int lw_parse_ipv4(lw_sl_u8 host, struct in_addr *out) {
 
 int64_t lw_tcp_listen(lw_sl_u8 host, int32_t port) {
     if (lw_net_init() != 0) return -1;
+
+    char hbuf[64];
+    bool want_dual = false;
+    if (host.len <= 0 || host.len >= (int64_t)sizeof(hbuf)) {
+        want_dual = true;
+    } else {
+        memcpy(hbuf, host.data, (size_t)host.len);
+        hbuf[host.len] = '\0';
+        if (strcmp(hbuf, "0.0.0.0") == 0 || strcmp(hbuf, "*") == 0 || strcmp(hbuf, "::") == 0) {
+            want_dual = true;
+        }
+    }
+
+    /* Try dual-stack IPv6+IPv4 socket first for wildcard binds so Java (25565)
+     * and Bedrock NetherNet HTTP (TCP 19132) accept both 127.0.0.1 and ::1. */
+    if (want_dual) {
+        lw_sock_t fd6 = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+        if (fd6 != LW_INVALID_SOCK) {
+            int v6only = 0;
+            if (setsockopt(fd6, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only)) == 0) {
+                int opt = 1;
+                setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+                struct sockaddr_in6 addr6;
+                memset(&addr6, 0, sizeof(addr6));
+                addr6.sin6_family = AF_INET6;
+                addr6.sin6_port = htons((uint16_t)port);
+                addr6.sin6_addr = in6addr_any;
+                if (bind(fd6, (struct sockaddr *)&addr6, sizeof(addr6)) == 0 &&
+                    listen(fd6, 64) == 0) {
+                    lw_set_nonblocking(fd6);
+                    return (int64_t)fd6;
+                }
+            }
+            lw_close_raw(fd6);
+        }
+    }
+
     lw_sock_t fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd == LW_INVALID_SOCK) return -1;
 
@@ -182,7 +219,7 @@ int64_t lw_tcp_listen(lw_sl_u8 host, int32_t port) {
 
 int64_t lw_tcp_accept(int64_t listen_fd) {
     if (listen_fd < 0) return -1;
-    struct sockaddr_in client_addr;
+    struct sockaddr_storage client_addr;
     socklen_t len = sizeof(client_addr);
     lw_sock_t cfd = accept((lw_sock_t)listen_fd, (struct sockaddr *)&client_addr, &len);
     if (cfd == LW_INVALID_SOCK) return -1;

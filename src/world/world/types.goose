@@ -58,6 +58,10 @@ root struct World {
     rng_state:                rng                   = rng { 1337 },
     chunks:                   chunk::Chunk[>..]     = [],
     chunk_index:              dictionary<i64, i64>  = dictionary<i64, i64> {},
+    last_chunk_dim:           i32                   = 0,
+    last_chunk_cx:            i32                   = 0,
+    last_chunk_cz:            i32                   = 0,
+    last_chunk_idx:           i64                   = -1,
     scheduled:                ScheduledTick[>..<]   = [], // binary min-heap by due_tick
     due_gravity:              ScheduledTick[>..<]   = [],
     due_redstone:             ScheduledTick[>..<]   = [],
@@ -118,6 +122,7 @@ fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
     w.tick_step_remaining = 0;
     w.tick_sprint_remaining = 0;
     w.tick_state_dirty = false;
+    w.last_chunk_idx = -1;
 }
 
 fn floor_div16(v: i32) -> i32 {
@@ -129,11 +134,26 @@ fn abs_i32(v: i32) -> i32 {
 }
 
 fn find_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
+    let cached = w.last_chunk_idx;
+    if cached >= 0
+        && cached < w.chunks.len
+        && w.last_chunk_dim == dim
+        && w.last_chunk_cx == cx
+        && w.last_chunk_cz == cz
+        && w.chunks[cached].dim == dim
+        && w.chunks[cached].cx == cx
+        && w.chunks[cached].cz == cz {
+        return cached;
+    }
     let key = pack_chunk_key(dim, cx, cz);
     let slot = dict_probe(w.chunk_index, key);
     if slot >= 0 {
         let idx = w.chunk_index.slots[slot].val;
         if idx >= 0 && idx < w.chunks.len && w.chunks[idx].dim == dim && w.chunks[idx].cx == cx && w.chunks[idx].cz == cz {
+            w.last_chunk_dim = dim;
+            w.last_chunk_cx = cx;
+            w.last_chunk_cz = cz;
+            w.last_chunk_idx = idx;
             return idx;
         }
     }

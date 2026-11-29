@@ -256,11 +256,86 @@ fn test_stone_button_door_pulse() {
     assert(world::get_block(w, 11, 6, 10) == oak_hi_off);
 }
 
+fn str_contains(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 { return true; }
+    if hay.len < needle.len { return false; }
+    var i = 0;
+    while i + needle.len <= hay.len {
+        var matched = true;
+        for j in needle.len {
+            if hay[i + j] != needle[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return true; }
+        i++;
+    }
+    return false;
+}
+
+fn replace_sub(hay: const u8[:], from: const u8[:], to: const u8[:], out: u8[>..]&) -> bool {
+    if from.len == 0 || hay.len < from.len { return false; }
+    var i = 0;
+    while i + from.len <= hay.len {
+        var matched = true;
+        for j in from.len {
+            if hay[i + j] != from[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            for k in i { out.push(hay[k]); }
+            for k in to.len { out.push(to[k]); }
+            var tail = i + from.len;
+            while tail < hay.len {
+                out.push(hay[tail]);
+                tail++;
+            }
+            return true;
+        }
+        i++;
+    }
+    return false;
+}
+
+fn verify_door_placement(door_name: const u8[:], yaw: f32, expected_facing: const u8[:]) {
+    let sid = blocks::resolve_placement_state(door_name, yaw, 0.0, 1, 0.5, 0.5, 0.5);
+    assert(sid != 0);
+
+    var state_str: u8[>..] = [];
+    blocks::append_canonical_state(sid, state_str);
+    assert(str_contains(state_str, "half=lower"));
+    assert(str_contains(state_str, expected_facing));
+
+    // Replacing half=lower -> half=upper must resolve cleanly via id_by_state_str.
+    var upper_str: u8[>..] = [];
+    assert(replace_sub(state_str, "half=lower", "half=upper", upper_str));
+    let upper_id = blocks::id_by_state_str(upper_str);
+    assert(upper_id >= 0);
+
+    var upper_canon: u8[>..] = [];
+    blocks::append_canonical_state(upper_id as u16, upper_canon);
+    assert(str_contains(upper_canon, "half=upper"));
+    assert(str_contains(upper_canon, expected_facing));
+}
+
+fn test_door_placement_state_parity() {
+    verify_door_placement("minecraft:oak_door", 0.0, "facing=south");
+    verify_door_placement("minecraft:oak_door", 180.0, "facing=north");
+    verify_door_placement("minecraft:iron_door", 0.0, "facing=south");
+    verify_door_placement("minecraft:iron_door", 180.0, "facing=north");
+    verify_door_placement("minecraft:copper_door", 0.0, "facing=south");
+    verify_door_placement("minecraft:copper_door", 180.0, "facing=north");
+}
+
 fn main() {
     test_wooden_door_hand_toggle_and_half_sync();
     test_iron_door_redstone_only_and_half_power_sync();
     test_trapdoor_and_fence_gate_parity();
     test_door_support_break_cascade();
     test_stone_button_door_pulse();
+    test_door_placement_state_parity();
     print("[PASS] test_door_parity\n");
 }
