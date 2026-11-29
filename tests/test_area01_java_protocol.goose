@@ -26,6 +26,7 @@ import lw.protocol.resourcepack;
 
 fn run_all() {
     test_java_26_3_packet_ids();
+    test_motion_codec_oracle_vectors();
     test_explode_particle_id_29();
     test_decode_known_packs_and_bounds();
     test_config_known_packs_handshake_and_keep_alive();
@@ -34,6 +35,29 @@ fn run_all() {
     test_java_shift_click_quick_move_and_double_click();
     test_use_item_on_resync_and_window_id_increment();
     print("[PASS] test_area01_java_protocol");
+}
+
+fn assert_motion_vector(x: f64, y: f64, z: f64, expected: const u8[:]) {
+    var pkt: u8[>..] = [];
+    java_packets::encode_set_entity_motion(pkt, 100, x, y, z);
+    let plen, n0, ok0 = codec::read_i32(pkt, 0);
+    assert(ok0 && n0 + plen == pkt.len);
+    let pid, n1, ok1 = codec::read_i32(pkt, n0);
+    assert(ok1 && pid == java_packets::CB_PLAY_SET_ENTITY_MOTION);
+    let eid, n2, ok2 = codec::read_i32(pkt, n0 + n1);
+    assert(ok2 && eid == 100);
+    assert(pkt[n0 + n1 + n2..] == expected);
+}
+
+fn test_motion_codec_oracle_vectors() {
+    // Captured from actual 26.3 LpVec3.write via tools/oracle/java/MotionCodecOracle.java.
+    assert_motion_vector(0.0, 0.0, 0.0, [0x00]);
+    assert_motion_vector(0.00005, 0.0, 0.0, [0x01, 0x00, 0x7f, 0xfe, 0xff, 0xfe]);
+    assert_motion_vector(1.0, 0.0, -1.0, [0xf1, 0xff, 0x00, 0x00, 0xff, 0xff]);
+    assert_motion_vector(0.3, 0.4, -0.7, [0x91, 0x99, 0x26, 0x67, 0x66, 0x62]);
+    assert_motion_vector(4.0, 0.5, -2.0, [0xf4, 0xff, 0x40, 0x01, 0x1f, 0xff, 0x01]);
+    assert_motion_vector(0.00001, 0.0, 0.0, [0x00]);
+    assert_motion_vector(2.0, -3.0, 0.0, [0x4b, 0x55, 0x7f, 0xfe, 0x00, 0x03]);
 }
 
 fn contains_bytes(haystack: const u8[:], needle: const u8[:]) -> bool {

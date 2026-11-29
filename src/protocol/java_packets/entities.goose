@@ -3,6 +3,7 @@ namespace java_packets;
 
 import std;
 import binary;
+import math;
 import gameplay.item;
 import entity.player;
 import entity.mob;
@@ -430,35 +431,46 @@ fn encode_entity_event(out: u8[>..]&, entity_id: i32, status: u8) {
     codec::frame_java_packet(out, CB_PLAY_ENTITY_EVENT, body);
 }
 
-// 26.3 lpVec3 encoding for SetEntityMotion (ID 103)
+// LpVec3 uses the scale and rounding of the official 26.3 codec.
+const LP_VEC3_MAX: f64 = 17179869183.0;
+const LP_VEC3_MIN: f64 = 1.0 / 32766.0;
+
+fn lp_vec3_sanitize(v: f64) -> f64 {
+    if v != v { return 0.0; }
+    return max(-LP_VEC3_MAX, min(LP_VEC3_MAX, v));
+}
+
+fn lp_vec3_quantize(v: f64, scale: f64) -> u64 {
+    return floor((v / scale * 0.5 + 0.5) * 32766.0 + 0.5) as u64;
+}
+
 fn encode_set_entity_motion(out: u8[>..]&, entity_id: i32, vx: f64, vy: f64, vz: f64) {
     var body: u8[>..] = [];
     codec::write_i32(body, entity_id);
-    let ax = if vx < 0.0 { -vx } else { vx };
-    let ay = if vy < 0.0 { -vy } else { vy };
-    let az = if vz < 0.0 { -vz } else { vz };
+    let x = lp_vec3_sanitize(vx);
+    let y = lp_vec3_sanitize(vy);
+    let z = lp_vec3_sanitize(vz);
+    let ax = if x < 0.0 { -x } else { x };
+    let ay = if y < 0.0 { -y } else { y };
+    let az = if z < 0.0 { -z } else { z };
     var mx = ax;
     if ay > mx { mx = ay; }
     if az > mx { mx = az; }
-    if mx < 0.0001 {
+    if mx < LP_VEC3_MIN {
         body.push(0);
     } else {
-        var scale: i64 = (mx as i64) + 1;
-        if scale < 1 { scale = 1; }
+        let scale = ceil(mx) as i64;
         let sf = scale as f64;
-        let ix = ((vx / sf * 0.5 + 0.5) * 32766.0) as i64;
-        let iy = ((vy / sf * 0.5 + 0.5) * 32766.0) as i64;
-        let iz = ((vz / sf * 0.5 + 0.5) * 32766.0) as i64;
-        let qx:        u64 = (ix & 0x7FFF) as u64;
-        let qy:        u64 = (iy & 0x7FFF) as u64;
-        let qz:        u64 = (iz & 0x7FFF) as u64;
+        let qx = lp_vec3_quantize(x, sf);
+        let qy = lp_vec3_quantize(y, sf);
+        let qz = lp_vec3_quantize(z, sf);
         let low_scale: u64 = if scale <= 3 { scale as u64 } else { 0x04 | ((scale as u64) & 0x03) };
         let packed:    u64 = low_scale | (qx << 3) | (qy << 18) | (qz << 33);
         body.push((packed & 0xFF) as u8);
         body.push(((packed >> 8) & 0xFF) as u8);
         binary::write_u32be(body, ((packed >> 16) & 0xFFFFFFFF) as u32);
         if scale > 3 {
-            codec::write_i32(body, (scale >> 2) as i32);
+            codec::write_i32(body, (scale >> 2) as! i32);
         }
     }
     codec::frame_java_packet(out, CB_PLAY_SET_ENTITY_MOTION, body);
