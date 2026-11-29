@@ -166,8 +166,8 @@ def load_registries(reports_dir: str, data_dir: str) -> tuple[dict[str, list[str
         if not os.path.isdir(folder):
             return []
         names = []
-        for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
-            stem = os.path.splitext(os.path.basename(path))[0]
+        for path in sorted(glob.glob(os.path.join(folder, "**", "*.json"), recursive=True)):
+            stem = os.path.splitext(os.path.relpath(path, folder))[0].replace(os.sep, "/")
             names.append(f"minecraft:{stem}")
         return names
 
@@ -187,6 +187,8 @@ def load_registries(reports_dir: str, data_dir: str) -> tuple[dict[str, list[str
 
     registries = {
         "block": _reg_entries("minecraft:block"),
+        "block_state": [f"{name}#{state['id']}" for name, info in sorted(blocks_json.items())
+                        for state in info.get("states", [])],
         "item": _reg_entries("minecraft:item"),
         "entity_type": _reg_entries("minecraft:entity_type"),
         "enchantment": _data_entries("enchantment"),
@@ -195,6 +197,13 @@ def load_registries(reports_dir: str, data_dir: str) -> tuple[dict[str, list[str
         "biome": _data_entries(os.path.join("worldgen", "biome")),
         "packet": sorted(packet_entries),
         "command": command_entries,
+        "damage_type": _data_entries("damage_type"),
+        "recipe": _data_entries("recipe"),
+        "loot_table": _data_entries("loot_table"),
+        "advancement": _data_entries("advancement"),
+        "structure": _data_entries(os.path.join("worldgen", "structure")),
+        "particle": _reg_entries("minecraft:particle_type"),
+        "sound": _reg_entries("minecraft:sound_event"),
     }
     metadata = {
         "total_block_states": total_block_states,
@@ -236,6 +245,13 @@ def scan_scenarios(
 
         for sc in data:
             label = f"scenario:{fname}#{sc.get('name', 'unnamed')}"
+            for reg, entries in sc.get("coverage_references", {}).items():
+                if reg not in reg_sets:
+                    raise ValueError(f"{label}: unknown registry {reg}")
+                for entry in entries:
+                    if entry not in reg_sets[reg]:
+                        raise ValueError(f"{label}: unknown {reg} entry {entry}")
+                    coverage[reg][entry].add(label)
             # Every scenario exercises Java login/config/play handshake packets
             for pkt in SCENARIO_LOGIN_PACKETS:
                 if pkt in reg_sets["packet"]:
@@ -513,6 +529,7 @@ def build_report(
 def format_summary_text(report: dict[str, Any]) -> str:
     lines = [
         f"LivingWorld-New Registry & Protocol Coverage Summary (MC {report['mc_version']} / Protocol {report['java_protocol']})",
+        "STATIC REFERENCES ONLY: not oracle-verified coverage.",
         f"Scanned {len(report['sources']['scenario_files'])} scenario files and {len(report['sources']['test_files'])} Goose test files.",
         f"Block states in blocks.json: {report['metadata']['total_block_states']} across {report['metadata']['blocks_json_entries']} blocks.",
         "",
@@ -545,6 +562,7 @@ def format_markdown(report: dict[str, Any], max_uncovered_per_registry: int = 10
     lines = [
         f"# LivingWorld-New Registry & Protocol Coverage Report (MC {report['mc_version']} / Protocol {report['java_protocol']})",
         "",
+        "> Static references only. A scenario/test reference is not evidence of oracle parity.",
         f"- **Scenario files scanned ({len(report['sources']['scenario_files'])})**: "
         + ", ".join(f"`{f}`" for f in report["sources"]["scenario_files"]),
         f"- **Goose test files scanned ({len(report['sources']['test_files'])})**: "
@@ -620,6 +638,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", dest="json_out", default="", help="Write full machine-readable JSON report to file (or '-' for stdout)")
     ap.add_argument("--markdown", dest="md_out", default="", help="Write Markdown coverage report to file (or '-' for stdout)")
     ap.add_argument("--max-uncovered", type=int, default=100, help="Max uncovered entries listed per registry in Markdown (0 = unlimited)")
+    ap.add_argument("--require-scenarios", action="store_true", help="Fail if any registry entry lacks a scenario reference; this is a prerequisite, not oracle verification")
     args = ap.parse_args(argv)
 
     report = build_report(
@@ -649,6 +668,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.summary or (not args.json_out and not args.md_out):
         print(format_summary_text(report))
 
+    if args.require_scenarios:
+        missing = {reg: stats["total"] - stats["covered_by_scenarios"]
+                   for reg, stats in report["summary"].items()
+                   if stats["total"] != stats["covered_by_scenarios"]}
+        empty = [reg for reg, stats in report["summary"].items() if not stats["total"]]
+        if missing or empty:
+            print(f"Scenario reference gate FAIL: missing={missing}, empty_registries={empty}", file=sys.stderr)
+            return 1
     return 0
 
 

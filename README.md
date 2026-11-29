@@ -30,6 +30,8 @@ Java Edition `26.3` (Protocol `777`) · Bedrock Edition `26.66` (Protocol `2225`
 
 ## 🚧 Project Status & Known Issues
 
+Strict vanilla parity remains a work in progress. See [oracle evidence and phase checklist](docs/PROGRESS.md), [open blockers](docs/BLOCKERS.md), and [benchmark results](bench/RESULTS.md). Registry references, passing unit tests and historical parity percentages are not proof of full per-tick equivalence.
+
 **LivingWorld (Goose Edition) is currently in active Work-in-Progress (WIP)** — core Java + Bedrock cross-play, gameplay simulation, security, and Go→Goose 1:1 parity subsystems are wired and tested, while full survival parity and edge-case polish are ongoing.
 
 | Subsystem | Current Status | Notes |

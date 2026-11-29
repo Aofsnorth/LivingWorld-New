@@ -248,6 +248,7 @@ class Bedrock2666Bot:
         self.order_idx = 0
         self.mtu = 1400
         self.compression_enabled = False
+        self.strict_transport = False
         self.split_buffers: dict[int, dict[int, bytes]] = {}
         self.split_totals: dict[int, int] = {}
 
@@ -310,6 +311,8 @@ class Bedrock2666Bot:
         if self.compression_enabled:
             comp = zlib.compressobj(level=1, wbits=-15)
             return bytes([ID_GAME_BATCH, 0x00]) + comp.compress(framed) + comp.flush()
+        if self.strict_transport:
+            return bytes([ID_GAME_BATCH]) + framed
         return bytes([ID_GAME_BATCH, 0xFF]) + framed
 
     def send_game_packet(self, pkt_id: int, body: bytes):
@@ -397,12 +400,18 @@ class Bedrock2666Bot:
         """Perform full RakNet v11 + Bedrock 26.66 (Protocol 2225) login to spawn."""
         self.ping()
         if not self.raknet_connect():
+            if self.strict_transport:
+                return False
             # Fallback: LivingWorld also accepts direct FrameSet Login without OpenConnection
             self.connected = True
 
         # RequestNetworkSettings (0xC1) with Protocol 2225
         self.send_game_packet(PK_REQUEST_NETWORK_SETTINGS, struct.pack(">i", BEDROCK_PROTOCOL))
         self.pump(0.25)
+        if self.strict_transport and not self.compression_enabled:
+            self.pump(2.0)
+            if not self.compression_enabled:
+                return False
 
         # Login (0x01) with Protocol 2225
         self.send_game_packet(PK_LOGIN, build_offline_login_payload(self.username, BEDROCK_PROTOCOL))
@@ -520,7 +529,9 @@ class Bedrock2666Bot:
             return
         raw = b""
         algo = payload[1]
-        if algo == 0xFF:
+        if self.strict_transport and not self.compression_enabled:
+            raw = payload[1:]
+        elif algo == 0xFF:
             raw = payload[2:]
         elif algo == 0x00:
             try:

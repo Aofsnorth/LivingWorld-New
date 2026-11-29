@@ -89,8 +89,8 @@ def load_report_metadata(reports_dir: str) -> dict[str, Any]:
 
 
 def _entry_status(refs: list[str]) -> str:
-    """Map coverage hits to docs/PARITY.md status taxonomy (Verified / Tracked)."""
-    return "Verified" if refs else "Tracked"
+    """References are a work inventory, not proof that a scenario passed an oracle."""
+    return "Referenced (unverified)" if refs else "Unverified"
 
 
 def format_generated_section(
@@ -117,7 +117,7 @@ def format_generated_section(
         "",
         "### Registry Coverage Summary",
         "",
-        "| Registry | Total | Verified | Tracked | Coverage % | By Scenarios | By Tests |",
+        "| Registry | Total | Referenced | No reference | Reference % | By Scenarios | By Tests |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
 
@@ -149,10 +149,10 @@ def format_generated_section(
         lines.extend(
             [
                 "",
-                f"### {title} — {stats['covered']}/{stats['total']} Verified ({stats['coverage_pct']:.2f}%)",
+                f"### {title} — {stats['covered']}/{stats['total']} referenced ({stats['coverage_pct']:.2f}%)",
                 "",
                 f"<details>",
-                f"<summary>View all {stats['total']} `{reg}` entries ({stats['covered']} Verified, {stats['uncovered']} Tracked)</summary>",
+                f"<summary>View all {stats['total']} `{reg}` entries ({stats['covered']} referenced, {stats['uncovered']} without reference)</summary>",
                 "",
             ]
         )

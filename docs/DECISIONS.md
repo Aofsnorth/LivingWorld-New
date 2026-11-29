@@ -1,5 +1,12 @@
 # LivingWorld-New Engineering Decisions
 
+## 2026-11-29 — Strict oracle evidence and damage feedback
+
+- The earlier accepted worldgen delta (decision 6 below) is superseded by the strict zero-mismatch acceptance criterion. Existing measurements remain historical evidence of an unresolved gap.
+- Use Java damage_event for the victim and observer, positional registered hurt sound only for nearby observers, and health metadata for both, based on actual nonlethal cactus traces. Do not send a second hurt animation or victim sound. Generated damage and sound IDs come from official data and the served registry order. The observer distance and independent sound-seed generation are provisional until exact oracle evidence is available.
+- Keep the existing shared simulation and local working-tree changes; no large restructure before the differential safety net is complete.
+- Do not label registry entries verified merely because their names occur in tests or scenario declarations. The coverage generator now identifies reference coverage explicitly and includes a gate for missing scenario references. A separate strict runtime proof per entry remains required.
+
 ## 2026-11-28 — Phase 0 / Phase 1 Decisions
 
 ### 1. Save Format & Old World Upgrade Policy

@@ -1,5 +1,7 @@
 # LivingWorld-New Vanilla & Cross-Play Parity Matrix
 
+> **Evidence reset (2026-11-29):** historical `Verified` labels below are legacy assertions, not accepted oracle verification. See `PROGRESS.md` for current reproducible evidence. Java nonlethal cactus feedback passes a focused two-client oracle-derived packet contract; the complete scenario, timing, RNG, state and Bedrock behavior remain unverified.
+
 > **Target Versions (Exclusive):**
 > - **Minecraft: Java Edition `26.3` ("Wilderness Bound")** — Protocol `777`, Data Version `5023`, Data Pack `121.0`, Resource Pack `97.1` (`server.jar` SHA1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c`)
 > - **Minecraft: Bedrock Edition `26.66` (`1.26.66`)** — Protocol `2225` (RakNet v11, BDS `1.26.66.1`, `bedrock-protocol-docs` tag `v1.26.66`)

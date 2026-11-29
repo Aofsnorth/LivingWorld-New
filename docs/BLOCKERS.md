@@ -1,5 +1,12 @@
 # LivingWorld-New Known Blockers & Upstream Limitations
 
+## Current open P0 — player damage feedback (2026-11-29)
+
+- Nonlethal Java cactus feedback passes the focused packet contract. Strict per-tick equality still fails/is not measurable with the present harness: vanilla players continue ticking during world freeze; candidate capture uses wall clock; health regeneration and contact setup differ. Exact sound RNG and complete tracking/packet order are not established.
+- Other damage sources, absorption, fatal hits and mixed-source hits require separate oracle scenarios. Historical worldgen deltas below are blocking strict acceptance, regardless of the previous non-blocking label.
+- BDS 1.26.66.1 boots successfully. Its actual startup log states `NetherNet is the only supported transport type`. RakNet diagnostic reached NetworkSettings (143), then PacketViolationWarning (156) and disconnect on all three attempts. Default NetherNet mode gave no RakNet UDP response. A real NetherNet oracle client is required; do not treat the LivingWorld RakNet fallback as BDS parity. Raw logs: `.cache/bds-oracle-probe.json`, `.cache/bds-oracle-raknet.json`, `.cache/bds-oracle-strict.json`.
+- Integrated cactus comparison: 65 strict field/window differences despite both focused feedback contracts passing. The recorded sample window is not an authoritative tick. Java physical magma probe disconnected during movement with WinError 10053; investigate actual bot/server disconnect before changing magma gameplay.
+
 > Last verified: 2026-11-28 against official Java Edition `26.3` `server.jar` (`DataVersion: 5023`) and Bedrock Edition `26.66` (`1.26.66`, protocol `2225`).
 
 ## 1. Upstream `steel_bridge.dll` (SteelMC `0.16.0+mc26.3`) Overworld Worldgen Residual Delta
