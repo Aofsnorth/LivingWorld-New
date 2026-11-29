@@ -1,5 +1,9 @@
 # Performance change log
 
+## 2026-11-29 — Work-only telemetry
+
+`--bench-metrics` emits every tick's measured `tick_once` work duration and separate monotonic end timestamp. The harness rejects missing/noncontiguous telemetry, missing bots, missing chunks and insufficient movement. Two-bot results and limitations are in `bench/RESULTS.md`. Adaptive sub-tick polling is enabled for bounded benchmark runs; its cost is excluded from work MSPT. The earlier wall-clock fallback is removed, and the 5% regression gate remains open.
+
 ## 2026-11-29 — Java nonlethal cactus damage feedback
 
 The adapter now builds reusable packet batches for owner, nearby observers and other connections. The previous duplicate hurt animations are removed for accepted nonlethal cactus hits. Simulation RNG is not consumed by audio seed generation; the exact vanilla sound RNG remains unresolved.

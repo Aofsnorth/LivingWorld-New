@@ -1,4 +1,4 @@
-// LivingWorld (Goose Edition) â€” Main CLI Entrypoint
+// LivingWorld (Goose Edition) — Main CLI Entrypoint
 import std;
 import os;
 import lw from "./src";
@@ -23,6 +23,7 @@ fn main() {
     var show_version = false;
     var debug_chunks = false;
     var no_tui = false;
+    var bench_metrics = false;
     var max_ticks: i64 = 0;
 
     var i: i64 = 1;
@@ -34,6 +35,8 @@ fn main() {
             debug_chunks = true;
         } else if a == "--no-tui" {
             no_tui = true;
+        } else if a == "--bench-metrics" {
+            bench_metrics = true;
         } else if a == "--trace-damage" {
             java_proto::g_damage_trace_enabled = true;
         } else if a == "--config" && i + 1 < argv.len {
@@ -58,7 +61,7 @@ fn main() {
 
     // Capture startup logs into the TUI ring buffer before alt-screen enters
     // (1:1 parity with LivingWorld RunTUI setting logStore before s.Start()).
-    let want_tui = !no_tui && max_ticks == 0;
+    let want_tui = !no_tui && !bench_metrics && max_ticks == 0;
     if want_tui {
         logging::tui_active = true;
     }
@@ -90,5 +93,6 @@ fn main() {
 
     server::init_server(rt, cfg, w, perms);
     rt.use_tui = want_tui;
+    rt.bench_metrics = bench_metrics;
     let _ = server::run_loop(rt, w, players, mobs, drop_store, containers, perms, java_srv, plugins, max_ticks);
 }

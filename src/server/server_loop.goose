@@ -56,6 +56,7 @@ struct Runtime {
     started:            bool                  = false,
     stopped:            bool                  = false,
     use_tui:            bool                  = false,
+    bench_metrics:      bool                  = false,
     ticks_executed:     i64                   = 0,
     last_tick_work_ns:  i64                   = 0,
     tick_work_accum_ns: i64                   = 0,

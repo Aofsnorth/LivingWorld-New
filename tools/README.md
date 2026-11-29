@@ -38,7 +38,7 @@ All commands below are intended to be run from the repository root (`D:\LivingWo
 
 | Tool | Description | Command |
 | :--- | :--- | :--- |
-| `bench_mspt.py` | Measures 20 Hz server MSPT statistics (`p50`, `p95`, `p99`, `mean`, `min`, `max`) with optional synthetic bots and latency budget checks. | `python tools/bench/bench_mspt.py --binary ./livingworld.exe --ticks 250` (or `--self-test`) |
+| `bench_mspt.py` | Requires per-tick work telemetry; reports actual tick-work MSPT and separate TPS, with optional real Java clients and strict workload checks. | `python tools/bench/bench_mspt.py --binary ./livingworld.exe --ticks 250 --bots 2` (or `--self-test`) |
 
 ---
 

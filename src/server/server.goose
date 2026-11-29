@@ -239,6 +239,9 @@ fn run_loop(
         }
         tick_once(rt, w, players, mobs, drop_store, containers, perms, java_srv);
         let online = player::online_count(players);
+        if rt.bench_metrics {
+            print("LW_BENCH tick=", rt.ticks_executed, " work_ns=", rt.last_tick_work_ns, " online=", online, " end_ns=", clock_ns());
+        }
         if tui_st.active {
             tui::set_work_mspt(tui_st, current_mspt_x10(rt));
             tui::render(tui_st, rt.cfg, online, rt.ticks_executed);
@@ -258,7 +261,7 @@ fn run_loop(
                 if java_srv.conns.len > 0 {
                     java_proto::flush_all_tx(java_srv);
                 }
-                if max_ticks == 0 {
+                if max_ticks == 0 || rt.bench_metrics {
                     // Adaptive sub-tick network polling:
                     // - 2ms slices when players, Bedrock peers, or Java clients are active (keeps NetherNet
                     //   HTTP/STUN/DTLS/SCTP, SubChunkRequest, and Java TX drains under 2ms)

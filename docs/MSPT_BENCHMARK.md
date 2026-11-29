@@ -1,5 +1,7 @@
 # LivingWorld-New Wave 6 MSPT & Startup Benchmark
 
+> Historical pacing measurements only. The current `tools/bench/bench_mspt.py` requires `--bench-metrics` telemetry and rejects the former wall-clock fallback. See `bench/RESULTS.md` for actual tick-work smoke results. The old PASS labels below do not establish the current performance acceptance gate.
+
 - **Binary:** `./livingworld_wave6.exe`
 - **Date:** 2026-11-29
 - **Benchmark Harness:** `tools/bench_mspt.py` (250 ticks, 10 sub-run batches, 20 Hz / 50.0 ms p95 budget, `persistence: false`)
