@@ -21,12 +21,14 @@ import lw.world.world;
 import lw.protocol.codec;
 import lw.protocol.java;
 import lw.protocol.java_packets;
+import lw.protocol.java_packets.damage_feedback;
 import lw.protocol.java_registries;
 import lw.protocol.resourcepack;
 
 fn run_all() {
     test_java_26_3_packet_ids();
     test_motion_codec_oracle_vectors();
+    test_command_instant_health_metadata();
     test_explode_particle_id_29();
     test_decode_known_packs_and_bounds();
     test_config_known_packs_handshake_and_keep_alive();
@@ -58,6 +60,21 @@ fn test_motion_codec_oracle_vectors() {
     assert_motion_vector(4.0, 0.5, -2.0, [0xf4, 0xff, 0x40, 0x01, 0x1f, 0xff, 0x01]);
     assert_motion_vector(0.00001, 0.0, 0.0, [0x00]);
     assert_motion_vector(2.0, -3.0, 0.0, [0x4b, 0x55, 0x7f, 0xfe, 0x00, 0x03]);
+}
+
+fn assert_command_health_metadata(health: f32, include_health: bool, particles: bool, expected: const u8[:]) {
+    var pkt: u8[>..] = [];
+    java_packets::encode_command_health_metadata(pkt, 1, health, include_health, particles, true);
+    let plen, n0, ok0 = codec::read_i32(pkt, 0);
+    let pid, n1, ok1 = codec::read_i32(pkt, n0);
+    assert(ok0 && ok1 && plen + n0 == pkt.len && pid == java_packets::CB_PLAY_ENTITY_META);
+    assert(pkt[n0 + n1..] == expected);
+}
+
+fn test_command_instant_health_metadata() {
+    // Exact bodies from .cache/effects-oracle-cactus-ticks-r2.json (entity 1).
+    assert_command_health_metadata(14.0, false, true, [0x01, 0x0a, 0x11, 0x01, 0x1c, 0xff, 0xf8, 0x24, 0x23, 0xff]);
+    assert_command_health_metadata(18.0, true, false, [0x01, 0x09, 0x03, 0x41, 0x90, 0, 0, 0x0a, 0x11, 0, 0xff]);
 }
 
 fn contains_bytes(haystack: const u8[:], needle: const u8[:]) -> bool {

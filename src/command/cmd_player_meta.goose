@@ -2,6 +2,7 @@
 namespace command;
 
 import std;
+import core.version;
 import gameplay.permission;
 import world.world;
 import entity.player;
@@ -127,7 +128,14 @@ fn dispatch_player_meta(
         if amp < 0 { amp = 0; }
         if amp > 255 { amp = 255; }
         for pidx in targets.indices {
-            let _ = player::apply_effect(pmgr.players[pidx], eid, amp as u8, (secs * 20) as i32);
+            let p .= pmgr.players[pidx];
+            if p.edition == version::Edition.Java && first_lc == "give" && eid == player::EFFECT_INSTANT_HEALTH {
+                // Java instantaneous command duration is ticks (default one), not seconds.
+                let duration = if nargs >= sec_idx_arg { secs as i32 } else { 1 };
+                let _ = player::queue_command_instant_health(p, amp as u8, duration);
+            } else {
+                let _ = player::apply_effect(p, eid, amp as u8, (secs * 20) as i32);
+            }
         }
         let first_p = targets.indices[0];
         res.action = CommandActionKind.EffectChange;

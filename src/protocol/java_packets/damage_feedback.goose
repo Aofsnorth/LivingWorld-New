@@ -45,6 +45,34 @@ fn encode_living_health_metadata(out: u8[>..]&, entity_id: i32, health: f32) {
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
 
+// Java 26.3 oracle: field 10 is a list of particle options (serializer 17).
+// Instant health uses entity_effect with the observed opaque ARGB color.
+const META_INDEX_EFFECT_PARTICLES:   u8  = 10;
+const META_TYPE_PARTICLE_LIST:       i32 = 17;
+const INSTANT_HEALTH_PARTICLE_COLOR: u32 = 0xFFF82423;
+const COMMAND_EFFECT_FLAGS:          u8  = 0x0E;
+
+fn encode_command_health_metadata(out: u8[>..]&, entity_id: i32, health: f32, include_health: bool, particles: bool, include_particles: bool) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    if include_health {
+        body.push(META_INDEX_HEALTH);
+        codec::write_i32(body, META_TYPE_FLOAT);
+        binary::write_f32be(body, health);
+    }
+    if include_particles {
+        body.push(META_INDEX_EFFECT_PARTICLES);
+        codec::write_i32(body, META_TYPE_PARTICLE_LIST);
+        codec::write_i32(body, if particles { 1 } else { 0 });
+        if particles {
+            codec::write_i32(body, PARTICLE_TYPE_ENTITY_EFFECT);
+            binary::write_u32be(body, INSTANT_HEALTH_PARTICLE_COLOR);
+        }
+    }
+    body.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
+}
+
 fn encode_player_flags_metadata(out: u8[>..]&, p: player::Player&) {
     var body: u8[>..] = [];
     codec::write_i32(body, p.entity_id);

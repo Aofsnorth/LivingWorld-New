@@ -1,0 +1,24 @@
+[
+  {
+    "name": "java_instant_health_after_physical_cactus",
+    "area": "P0_player_damage",
+    "seed": 12345,
+    "driver": "java_effect_feedback",
+    "username": "EffectOwner",
+    "observer_username": "EffectObserver",
+    "packets": [
+      "play/clientbound/minecraft:damage_event",
+      "play/clientbound/minecraft:set_health",
+      "play/clientbound/minecraft:set_entity_data",
+      "play/clientbound/minecraft:update_mob_effect",
+      "play/clientbound/minecraft:remove_mob_effect"
+    ],
+    "coverage_references": {
+      "block": ["minecraft:cactus", "minecraft:sand", "minecraft:stone"],
+      "mob_effect": ["minecraft:instant_health"],
+      "particle": ["minecraft:entity_effect"],
+      "damage_type": ["minecraft:cactus"],
+      "command": ["effect", "gamemode", "setblock", "tp"]
+    }
+  }
+]

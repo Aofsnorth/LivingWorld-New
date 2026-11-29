@@ -94,6 +94,33 @@ struct StatusEffect {
     duration_ticks: i32 = 0,
 }
 
+// Command-granted Java instant health is ticked, unlike direct splash healing.
+struct InstantHealState {
+    duration_ticks: i32  = 0,
+    amplifier:      u8   = 0,
+    pending_add:    bool = false,
+    active:         bool = false,
+    pending_remove: bool = false,
+    particles:      bool = false,
+    health_dirty:   bool = false,
+}
+
+struct CommandInstantHealthPhase {
+    publish_health:  bool = false,
+    clear_particles: bool = false,
+    remove:          bool = false,
+    add:             bool = false,
+    start_particles: bool = false,
+    apply:           bool = false,
+    amplifier:       u8   = 0,
+    duration_ticks:  i32  = 0,
+}
+
+struct CommandInstantHealthOutcome {
+    health_changed: bool = false,
+    expired:        bool = false,
+}
+
 struct EnvTickOutcome {
     meta_changed: bool     = false,
     damage:       f32      = 0.0,
@@ -176,6 +203,7 @@ struct Player {
     xp_state:                  experience::State   = experience::State {},
     effects:                   StatusEffect[..40]  = [],
     synced_effect_mask:        u32                 = 0,
+    command_instant_health:    InstantHealState    = InstantHealState {},
     ac_profile:                anticheat::Profile  = anticheat::Profile {},
     last_move_ns:              i64                 = 0,
     tp_pending:                bool                = false,

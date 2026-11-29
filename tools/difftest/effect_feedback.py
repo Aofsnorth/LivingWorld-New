@@ -113,7 +113,7 @@ def summarize(window, eid):
                                      "decode_errors": errors}
 
 
-def capture(port, names, result, oracle=None, mode="command", absorption=False):
+def capture(port, names, result, oracle=None, mode="command", absorption=False, origin_x=0):
     owner = observer = None
     try:
         owner = TraceBot(port, OWNER, names)
@@ -162,12 +162,12 @@ def capture(port, names, result, oracle=None, mode="command", absorption=False):
             (f"gamemode creative {OWNER}", owner),
             (f"gamemode creative {OBSERVER}", observer),
             (f"effect clear {OWNER}", owner),
-            ("setblock 0 98 0 minecraft:stone", owner),
-            ("setblock 0 99 0 minecraft:stone", owner),
-            ("setblock 2 99 0 minecraft:stone", owner),
-            ("setblock 0 100 0 minecraft:air", owner),
-            (f"tp {OWNER} 0.5 100 0.5", owner),
-            (f"tp {OBSERVER} 2.5 100 0.5", observer),
+            (f"setblock {origin_x} 98 0 minecraft:stone", owner),
+            (f"setblock {origin_x} 99 0 minecraft:stone", owner),
+            (f"setblock {origin_x+2} 99 0 minecraft:stone", owner),
+            (f"setblock {origin_x} 100 0 minecraft:air", owner),
+            (f"tp {OWNER} {origin_x+0.5} 100 0.5", owner),
+            (f"tp {OBSERVER} {origin_x+2.5} 100 0.5", observer),
             (f"gamemode survival {OWNER}", owner),
         ):
             result["setup"].append({"command": cmd, "response": command(cmd, actor)})
@@ -175,7 +175,7 @@ def capture(port, names, result, oracle=None, mode="command", absorption=False):
         if str(owner.player_eid) not in observer.entities:
             raise RuntimeError("Observer has not received owner AddEntity")
         result["setup_positions"] = {"owner": owner.pos[:], "observer": observer.pos[:]}
-        if owner.pos != [0.5, 100.0, 0.5] or observer.pos != [2.5, 100.0, 0.5]:
+        if owner.pos != [origin_x+0.5, 100.0, 0.5] or observer.pos != [origin_x+2.5, 100.0, 0.5]:
             raise RuntimeError(f"Unexpected setup positions: {result['setup_positions']}")
         if owner.health != 20.0:
             raise RuntimeError(f"Health changed during setup: {owner.health}")
@@ -195,12 +195,12 @@ def capture(port, names, result, oracle=None, mode="command", absorption=False):
         def contact_damage():
             # Separate explicit mode: never silently substitute physical damage
             # for an unsupported /damage command. No observer is in the hazard.
-            command("setblock 0 99 0 minecraft:sand")
-            command("setblock 0 100 0 minecraft:cactus", settle=.05)
+            command(f"setblock {origin_x} 99 0 minecraft:sand")
+            command(f"setblock {origin_x} 100 0 minecraft:cactus", settle=.05)
             deadline = time.monotonic() + 8
             while owner.health > 14 and time.monotonic() < deadline:
                 drain(.04)
-            command("setblock 0 100 0 minecraft:air")
+            command(f"setblock {origin_x} 100 0 minecraft:air")
             drain(.5)
             return "physical cactus preparation"
 
@@ -263,7 +263,22 @@ def check(result):
         failures.append("instant_health: owner missing exact one-tick effect lifecycle")
     if heal["observer_decoded"]["victim_effects"]:
         failures.append("instant_health: unexpected observer victim effect packet")
+    # The official physical cactus and command traces both contain a particle
+    # list start followed by a combined health + empty-list update. Match the
+    # actual target metadata bodies without weakening the separate raw diff.
+    start_fields = bytes.fromhex("0a11011cfff82423ff")
+    end_fields = bytes.fromhex("0903") + struct.pack(">f", expected) + bytes.fromhex("0a1100ff")
     for role in ("owner", "observer"):
+        target_metadata = []
+        for packet in heal[role]:
+            if packet["packet"] != "minecraft:set_entity_data":
+                continue
+            body = bytes.fromhex(packet["payload"])
+            eid, offset = decode_varint_from_buf(body)
+            if eid == result["owner_eid"]:
+                target_metadata.append(body[offset:])
+        if target_metadata != [start_fields, end_fields]:
+            failures.append(f"instant_health: {role} target particle/health metadata differs")
         if not damage[role + "_decoded"]["victim_damage_events"]:
             failures.append(f"damage: {role} missing victim damage event")
         if heal[role + "_decoded"]["victim_damage_events"] or heal[role + "_decoded"]["victim_hurt_animations"]:
@@ -397,14 +412,22 @@ def tick_evidence(path, names, result):
         failures.append("missing authoritative before/after health-state transition")
     selected = []
     if start:
+        if health(start) is not None and health(ends[0]) != before:
+            failures.append("Instant health changed inside the command instead of the next player tick")
         entry_health = health(start)
         if not official:
             command_states = [r for r in states if r["tick"] == start["tick"]
                               and r["phase"] == "command:before"]
             if len(command_states) == 1:
                 entry_health = health(command_states[0])
+            command_exit_states = [r for r in states if r["tick"] == ends[0]["tick"]
+                                   and r["phase"] == "command:after"]
+            if len(command_exit_states) != 1 or health(command_exit_states[0]) != before:
+                failures.append("Instant health changed inside the command instead of the next player tick")
         if entry_health != before:
             failures.append("missing or incorrect command entry health state")
+        if bracket and bracket[1]["tick"] - start["tick"] != 1:
+            failures.append("Heal state transition is not T+1 relative to recorded command tick")
         next_command = next((r["line"] for r in rows if r["kind"] == "command"
                              and r["phase"] == "before" and r["line"] > start["line"]), len(lines)+1)
         for row in rows:

@@ -20,7 +20,7 @@ def parse_details(value, separator=";"):
     return dict(part.split("=", 1) for part in value.split(separator) if part)
 
 
-def decode_metadata(body, target):
+def decode_metadata(body, target, entity_effect_id=None):
     entity, off = decode_varint_from_buf(body)
     if entity != target:
         return None
@@ -41,6 +41,22 @@ def decode_metadata(body, target):
         elif serializer == 3:
             value = struct.unpack_from(">f", body, off)[0]
             off += 4
+        elif serializer == 17:
+            # Contact fixtures may include a setup heal before the first hit.
+            # Decode the observed entity_effect color list; fail on any other
+            # particle layout rather than silently dropping a metadata field.
+            count, off = decode_varint_from_buf(body, off)
+            if count < 0 or count > (len(body) - off) // 5:
+                raise ValueError("Invalid particle metadata list length")
+            particles = []
+            for _ in range(count):
+                particle, off = decode_varint_from_buf(body, off)
+                if particle != entity_effect_id:
+                    raise ValueError(f"Unsupported particle metadata type {particle}")
+                color, = struct.unpack_from(">I", body, off)
+                off += 4
+                particles.append(f"ColorParticleOption:{color:08x}")
+            value = "[" + ", ".join(particles) + "]"
         else:
             raise ValueError(f"Unsupported target metadata serializer {serializer}")
         fields.append([index, value])
@@ -60,6 +76,8 @@ def number_or_text(value):
 def read_trace(path, target, victim, names):
     packets = []
     states = []
+    registries = json.loads(Path(".cache/mc-26.3/generated/reports/registries.json").read_text(encoding="utf-8"))
+    entity_effect_id = registries["minecraft:particle_type"]["entries"]["minecraft:entity_effect"]["protocol_id"]
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if line.startswith("ERROR\t"):
             raise ValueError(f"Oracle trace error: {line}")
@@ -97,7 +115,7 @@ def read_trace(path, target, victim, names):
             entity, _ = decode_varint_from_buf(body)
             if entity != target:
                 continue
-            fields = decode_metadata(body, target) if packet == "minecraft:set_entity_data" else []
+            fields = decode_metadata(body, target, entity_effect_id) if packet == "minecraft:set_entity_data" else []
         packets.append({"tick": int(tick), "who": who, "packet": packet, "fields": fields})
     if not packets:
         raise ValueError(f"No target packet records in {path}")

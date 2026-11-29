@@ -47,7 +47,7 @@
     "seed": 12345,
     "driver": "java_damage_feedback",
     "hazard": "lava",
-    "samples": 60,
+    "samples": 300,
     "stop_health": 4.0,
     "wall_clock": true,
     "username": "DiffBotLava",

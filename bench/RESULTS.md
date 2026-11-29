@@ -1,5 +1,21 @@
 # Benchmark results
 
+## 2026-11-30 — Instant-health lifecycle, movement A/B/B/A
+
+Before: `stage-controlled-bench` (HEAD 4a31779); after: `stage-instant-health`. Same fixed seed, 200 warmup/200 measured ticks, two creative Java bots, identical offered workload fingerprint `c0d73711f7a4a35f53625dbf3406dd3f4822918ba3a1efe1944df41a8e26fbca`, 200 movement/ClientTickEnd pairs per bot and no new chunks in the measured window. All four runs completed.
+
+| Metric | A1 before | B1 after | B2 after | A2 before |
+|---|---:|---:|---:|---:|
+| Effective TPS | 20.0019 | 19.9999 | 20.0008 | 19.9997 |
+| Work mean (ms) | 0.306706 | 0.311258 | 0.313172 | 0.304614 |
+| Work p50 (ms) | 0.29595 | 0.29575 | 0.30575 | 0.29030 |
+| Work p95 (ms) | 0.403090 | 0.401595 | 0.406210 | 0.392470 |
+| Work p99 (ms) | 0.458160 | 0.513575 | 0.501903 | 0.425469 |
+| Work max (ms) | 0.4985 | 0.7406 | 0.5467 | 0.4433 |
+| Ticks >50 ms | 0 | 0 | 0 | 0 |
+
+Paired p95 changes -0.37%/+3.50% are within 5%, but p99 +12.10%/+17.96% and max +48.57%/+23.33% exceed 5%; second p50 +5.32% also exceeds. **Overall regression budget not passed.** Short samples do not identify the cause; no active heal workload or profiling evidence yet. Actual input consumption ticks and out-of-tick polling remain unmeasured. Raw `.cache/bench-instant-health-{before,after,after-r2,before-r2}.json`.
+
 ## 2026-11-30 — Controlled two-bot movement, A/B/B/A
 
 Before: isolated `stage-bench` (pre-lava); after: `stage-lava` (lava feedback/cooldown). Same Windows host, fixed superflat seed, 200 warmup and 200 measured ticks per trial, 2 bots, 81 chunks per bot before measurement and zero during, 200 position + ClientTickEnd pairs offered per bot at observed tick boundaries. Identical workload SHA256 `c0d73711f7a4a35f53625dbf3406dd3f4822918ba3a1efe1944df41a8e26fbca`.

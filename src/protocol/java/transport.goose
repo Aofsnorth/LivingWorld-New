@@ -301,6 +301,31 @@ fn sync_player_health(s: Server&, entity_id: i32, p: player::Player&) {
     }
 }
 
+// Current Java player tracker broadcasts to all play connections. Publish to
+// observers first, then owner, as in the isolated command-effect oracle.
+fn send_command_health_metadata(s: Server&, p: player::Player&, health: bool, particles: bool, include_particles: bool) {
+    g_transport_pkt.clear();
+    java_packets::encode_command_health_metadata(g_transport_pkt, p.entity_id, p.health, health, particles, include_particles);
+    var owner_fd: i64 = -1;
+    for &c in s.conns {
+        if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == p.entity_id {
+            owner_fd = c.fd;
+            break;
+        }
+    }
+    broadcast_play_except(s, owner_fd, g_transport_pkt);
+    for &c in s.conns {
+        if c.fd >= 0 && c.fd == owner_fd && c.state == ConnState.Play {
+            send_conn(c, g_transport_pkt);
+            break;
+        }
+    }
+}
+
+fn send_command_instant_health_effect(s: Server&, entity_id: i32, amplifier: u8, duration_ticks: i32, remove: bool) {
+    send_mob_effect_flags(s, entity_id, java_packets::MOB_EFFECT_INSTANT_HEALTH, amplifier, duration_ticks, remove, java_packets::COMMAND_EFFECT_FLAGS);
+}
+
 // Nonlethal contact feedback: the victim plays its sound from DamageEvent.
 // Nearby observers receive the positional sound as well as the damage event.
 fn sync_player_contact_damage(s: Server&, pmgr: player::Manager&, idx: i64, cause: const u8[:]) {
@@ -415,11 +440,15 @@ fn send_player_motion(s: Server&, entity_id: i32, vx: f64, vy: f64, vz: f64) {
 }
 
 fn send_mob_effect(s: Server&, entity_id: i32, effect_id: i32, amplifier: i32, duration_ticks: i32, remove: bool) {
+    send_mob_effect_flags(s, entity_id, effect_id, amplifier, duration_ticks, remove, 0x06);
+}
+
+fn send_mob_effect_flags(s: Server&, entity_id: i32, effect_id: i32, amplifier: i32, duration_ticks: i32, remove: bool, flags: u8) {
     g_transport_pkt.clear();
     if remove {
         java_packets::encode_remove_mob_effect(g_transport_pkt, entity_id, effect_id);
     } else {
-        java_packets::encode_update_mob_effect(g_transport_pkt, entity_id, effect_id, amplifier, duration_ticks, 0x06);
+        java_packets::encode_update_mob_effect(g_transport_pkt, entity_id, effect_id, amplifier, duration_ticks, flags);
     }
     for &c in s.conns {
         if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == entity_id {

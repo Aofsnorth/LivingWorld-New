@@ -765,6 +765,7 @@ def main():
     ap.add_argument("--oracle-rcon-port", type=int, default=0, help="Enable RCON on JavaOracleServer if > 0 (0 = stdin)")
     ap.add_argument("--oracle-timeout", type=float, default=90.0, help="Boot timeout in seconds for JavaOracleServer")
     ap.add_argument("--oracle-echo-logs", action="store_true", help="Stream vanilla oracle logs to stderr")
+    ap.add_argument("--damage-trace-dir", default="", help="Capture real enqueue/state ticks for the two-client damage scenarios (requires owned Java oracle and candidate)")
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
@@ -775,17 +776,31 @@ def main():
             args.bedrock_port = 19132
 
     scenarios = load_scenarios(args.scenario, args.scenarios_dir)
+    effect_scenarios = [sc for sc in scenarios if sc.get("driver") == "java_effect_feedback"]
+    if len(effect_scenarios) > 1:
+        ap.error("java_effect_feedback currently requires one dedicated fixture per run")
     use_oracle = bool(args.use_oracle or args.oracle_step > 0)
     oracle: JavaOracleServer | None = None
     oracle_meta: dict | None = None
     lw_proc: subprocess.Popen | None = None
     lw_work_dir: str | None = None
     default_seed = str(args.oracle_seed or (scenarios[0].get("seed", 12345) if scenarios else 12345))
+    trace_dir = None
+    lw_trace = None
+    if args.damage_trace_dir:
+        if args.edition != "java" or args.mode != "both" or not use_oracle or not args.lw_bin:
+            ap.error("--damage-trace-dir requires --edition java --mode both --use-oracle --lw-bin")
+        os.makedirs(args.damage_trace_dir, exist_ok=True)
+        trace_dir = os.path.abspath(tempfile.mkdtemp(prefix="damage-", dir=args.damage_trace_dir))
 
     results = []
     total_diffs = 0
     try:
         if use_oracle and args.edition == "java" and args.mode in ("both", "vanilla-only"):
+            jvm_args = []
+            if trace_dir:
+                from build_tick_agent import build_tick_agent
+                jvm_args.append(f"-javaagent:{build_tick_agent()}={os.path.join(trace_dir, 'vanilla.tsv')}")
             oracle = JavaOracleServer(
                 jar_path=args.oracle_jar,
                 seed=default_seed,
@@ -796,6 +811,7 @@ def main():
                 memory=args.oracle_memory,
                 boot_timeout=args.oracle_timeout,
                 echo_logs=args.oracle_echo_logs,
+                jvm_args=jvm_args,
             )
             boot_sec = oracle.start()
             if args.oracle_step > 0:
@@ -812,7 +828,8 @@ def main():
             }
 
         if args.lw_bin and args.mode in ("both", "livingworld-only"):
-            scenario_usernames = [str(sc.get("username", "")) for sc in scenarios if sc.get("username")]
+            scenario_usernames = [str(sc[key]) for sc in scenarios for key in ("username", "observer_username")
+                                  if sc.get(key)]
             lw_work_dir = _prepare_lw_workdir(
                 seed=default_seed,
                 host=args.host,
@@ -822,10 +839,12 @@ def main():
                 gamemode=args.oracle_gamemode,
                 extra_ops=scenario_usernames,
             )
+            if trace_dir:
+                lw_trace = open(os.path.join(trace_dir, "livingworld.tsv"), "w", encoding="utf-8")
             lw_proc = subprocess.Popen(
-                [os.path.abspath(args.lw_bin)],
+                [os.path.abspath(args.lw_bin), *(["--no-tui", "--trace-damage"] if trace_dir else [])],
                 cwd=lw_work_dir,
-                stdout=subprocess.DEVNULL,
+                stdout=lw_trace or subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
             if not _wait_for_tcp_port(args.host, args.lw_port, timeout=30.0):
@@ -833,6 +852,39 @@ def main():
 
         for sc in scenarios:
             entry = {"name": sc["name"], "area": sc.get("area", "general"), "source": sc.get("_source", "")}
+            if sc.get("driver") == "java_effect_feedback":
+                if args.edition != "java":
+                    entry["skipped"] = "requires Java two-client driver"
+                    results.append(entry)
+                    continue
+                from effect_feedback import capture, check, compare, OWNER, OBSERVER, REPORTS
+                if (sc.get("username"), sc.get("observer_username")) != (OWNER, OBSERVER):
+                    raise ValueError("Effect fixture requires the dedicated owner and observer accounts")
+                with open(REPORTS / "packets.json", encoding="utf-8") as f:
+                    names = {v["protocol_id"]: k for k, v in json.load(f)["play"]["clientbound"].items()}
+                for label, enabled, port, server, failure_key in (
+                    ("vanilla", args.mode in ("both", "vanilla-only"), args.vanilla_port, oracle, "oracle_contract_failures"),
+                    ("livingworld", args.mode in ("both", "livingworld-only"), args.lw_port, None, "expect_failures"),
+                ):
+                    if not enabled:
+                        continue
+                    if label == "vanilla" and server is None:
+                        raise RuntimeError("java_effect_feedback requires --use-oracle")
+                    result = {"implementation": "official_java_26.3" if server else "candidate",
+                              "protocol": JAVA_PROTOCOL, "damage_mode": "cactus", "absorption_requested": False,
+                              "windows": [], "complete": False}
+                    entry[label] = result
+                    try:
+                        capture(port, names, result, server, mode="cactus", origin_x=32)
+                    except Exception as exc:
+                        result["error"] = repr(exc)
+                    entry[failure_key] = check(result)
+                    total_diffs += len(entry[failure_key])
+                if args.mode == "both":
+                    entry["diffs"] = compare(entry["vanilla"], entry["livingworld"])
+                    total_diffs += len(entry["diffs"])
+                results.append(entry)
+                continue
             if sc.get("driver") == "java_damage_feedback":
                 if args.edition != "java":
                     entry["skipped"] = "requires Java two-client driver"
@@ -902,6 +954,48 @@ def main():
                 lw_proc.kill()
         if lw_work_dir is not None:
             shutil.rmtree(lw_work_dir, ignore_errors=True)
+        if lw_trace is not None:
+            lw_trace.close()
+
+    if trace_dir:
+        from pathlib import Path
+        from damage_feedback import load_feedback_registry
+        from damage_metadata import read_trace, profile, compare
+        oracle_path = Path(trace_dir) / "vanilla.tsv"
+        candidate_path = Path(trace_dir) / "livingworld.tsv"
+        oracle_lines = oracle_path.read_text(encoding="utf-8").splitlines()
+        if ("READY" not in oracle_lines or "PLAYER_READY" not in oracle_lines
+                or any(line.startswith("ERROR") for line in oracle_lines)):
+            raise RuntimeError(f"Invalid passive oracle trace: {oracle_path}")
+        by_name = {sc["name"]: sc for sc in scenarios}
+        for entry in results:
+            sc = by_name[entry["name"]]
+            if sc.get("driver") == "java_effect_feedback":
+                from effect_feedback import tick_evidence, REPORTS
+                with open(REPORTS / "packets.json", encoding="utf-8") as f:
+                    names = {v["protocol_id"]: k for k, v in json.load(f)["play"]["clientbound"].items()}
+                evidence = {}
+                for label, path in (("vanilla", oracle_path), ("livingworld", candidate_path)):
+                    evidence[label] = tick_evidence(path, names, entry[label])
+                    total_diffs += len(evidence[label]["failures"])
+                if evidence["vanilla"]["enqueue_profile"] != evidence["livingworld"]["enqueue_profile"]:
+                    entry["diffs"].append("command-relative enqueue profile differs")
+                    total_diffs += 1
+                entry["effect_timing"] = evidence
+                continue
+            if sc.get("driver") != "java_damage_feedback" or sc.get("hazard") != "lava" or sc.get("stop_health") != 4.0:
+                continue
+            names, _, _ = load_feedback_registry("lava")
+            victim = sc.get("username", "DiffBot")
+            observer = sc.get("observer_username", "Steve")
+            profiles = []
+            for path, capture in ((oracle_path, entry["vanilla"]), (candidate_path, entry["livingworld"])):
+                packets, states = read_trace(path, capture["victim_eid"], victim, names)
+                profiles.append(profile(packets, states, victim, observer))
+            failures = compare(*profiles)
+            entry["metadata_timing"] = {"oracle": profiles[0], "candidate": profiles[1], "failures": failures,
+                                       "scope": "focused lava field/timing gate, not full state parity"}
+            total_diffs += len(failures)
 
     report = {
         "edition": args.edition,
@@ -909,6 +1003,7 @@ def main():
         "bedrock_protocol": BEDROCK_PROTOCOL,
         "bedrock_version": BEDROCK_VERSION,
         "oracle": oracle_meta,
+        "damage_trace_dir": trace_dir,
         "total_scenarios": len(results),
         "total_diffs": total_diffs,
         "results": results,

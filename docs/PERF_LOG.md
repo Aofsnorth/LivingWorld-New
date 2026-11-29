@@ -1,5 +1,9 @@
 # Performance change log
 
+## 2026-11-30 — Instant-health lifecycle
+
+Two-client controlled movement A/B/B/A, immediately preceding build vs instant-health snapshot: p95 -0.37%/+3.50%, p99 +12.10%/+17.96%, max +48.57%/+23.33%. The full 5% gate fails; the extra lifecycle scan and any other cause have not been isolated by profiling. No claim that active heal overhead is measured. Preserve the oracle-correct feedback; investigate with a longer/profiled matched workload rather than dropping required packets. See `bench/RESULTS.md`.
+
 ## 2026-11-30 — Matched offered movement load
 
 The benchmark schedules exactly one movement and ClientTickEnd pair per bot per observed tick boundary and verifies the workload fingerprint. A/B/B/A on two live clients produces p95 0.402450/0.405855/0.396915/0.405465 ms (paired +0.85%/-2.11%). This resolves the earlier unmatched offered-load comparison for this specific movement workload only. It does not acknowledge actual server packet consumption tick, establish active-damage cost or pass full vanilla/capacity/soak acceptance. See `bench/RESULTS.md` for raw reports and limitations.

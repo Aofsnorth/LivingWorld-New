@@ -165,6 +165,37 @@ fn save_all_players(rt: Runtime&, players: player::Manager&) {
     }
 }
 
+// Authoritative command-effect phase after polling and before ordinary vitals
+// snapshots. The Java adapter only publishes the accepted domain transitions.
+fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::Manager&, simulate: bool) {
+    for &p in players.players {
+        let state .= p.command_instant_health;
+        if !state.pending_add && !state.active && !state.pending_remove && !state.particles && !state.health_dirty { continue; }
+        let phase = player::prepare_command_instant_health_tick(p, simulate);
+        if !p.online { continue; }
+        if phase.publish_health || phase.clear_particles {
+            java_proto::send_command_health_metadata(java_srv, p, phase.publish_health, false, phase.clear_particles);
+        }
+        if phase.remove {
+            java_proto::send_command_instant_health_effect(java_srv, p.entity_id, 0, 0, true);
+        }
+        if phase.add {
+            java_proto::send_command_instant_health_effect(java_srv, p.entity_id, phase.amplifier, phase.duration_ticks, false);
+        }
+        if !phase.apply { continue; }
+        if phase.start_particles {
+            java_proto::send_command_health_metadata(java_srv, p, false, true, true);
+        }
+        if java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(p, "command_effect:before"); }
+        let outcome = player::tick_command_instant_health(p);
+        if outcome.expired {
+            java_proto::send_command_instant_health_effect(java_srv, p.entity_id, 0, 0, true);
+        }
+        if outcome.health_changed { java_proto::sync_player_health(java_srv, p.entity_id, p); }
+        if java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(p, "command_effect:after"); }
+    }
+}
+
 fn tick_once(
     rt:         Runtime&,
     w:          world::World&,
@@ -181,6 +212,7 @@ fn tick_once(
 
     java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
     bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
+    tick_command_instant_health(java_srv, players, !world::is_simulation_paused(w));
     let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
     let has_online = player::online_count(players) > 0;
     if has_online {

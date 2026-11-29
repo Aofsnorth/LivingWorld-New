@@ -263,6 +263,7 @@ fn finalize_player_death(p: Player&) {
     p.fall_distance = 0.0;
     p.last_fall_distance = 0.0;
     p.last_airborne_ns = 0;
+    cancel_command_instant_health(p);
     for &eff in p.effects {
         eff.effect_id = EFFECT_NONE;
         eff.amplifier = 0;
@@ -273,6 +274,77 @@ fn finalize_player_death(p: Player&) {
     copy_death_msg(p.pending_death_msg, msg);
     p.last_damage_cause.clear();
     p.last_attacker.clear();
+}
+
+// Separate from apply_effect: a Java /effect grant does not heal during dispatch.
+fn queue_command_instant_health(p: Player&, amplifier: u8, duration_ticks: i32) -> bool {
+    if !p.alive || p.health <= 0.0 || duration_ticks <= 0 { return false; }
+    p.command_instant_health.duration_ticks = duration_ticks;
+    p.command_instant_health.amplifier = amplifier;
+    p.command_instant_health.pending_add = true;
+    return true;
+}
+
+// Advance the command lifecycle without performing any protocol operations.
+// Newly queued grants become active here, but cannot heal until a later tick.
+fn prepare_command_instant_health_tick(p: Player&, simulate: bool) -> CommandInstantHealthPhase {
+    let state .= p.command_instant_health;
+    var phase = CommandInstantHealthPhase {};
+    if !p.online {
+        state = InstantHealState {};
+        return phase;
+    }
+    if !p.alive || p.health <= 0.0 { cancel_command_instant_health(p); }
+    phase.publish_health = state.health_dirty;
+    state.health_dirty = false;
+    phase.clear_particles = state.particles && state.duration_ticks == 0;
+    if phase.clear_particles { state.particles = false; }
+    phase.remove = state.pending_remove;
+    state.pending_remove = false;
+    if state.pending_add {
+        phase.add = true;
+        phase.amplifier = state.amplifier;
+        phase.duration_ticks = state.duration_ticks;
+        state.pending_add = false;
+        state.active = true;
+        return phase;
+    }
+    if simulate && state.active && state.duration_ticks > 0 {
+        phase.apply = true;
+        phase.start_particles = !state.particles;
+        state.particles = true;
+    }
+    return phase;
+}
+
+fn tick_command_instant_health(p: Player&) -> CommandInstantHealthOutcome {
+    let state .= p.command_instant_health;
+    var outcome = CommandInstantHealthOutcome {};
+    if state.pending_add || !state.active || state.duration_ticks <= 0 { return outcome; }
+    if !p.alive || p.health <= 0.0 {
+        cancel_command_instant_health(p);
+        return outcome;
+    }
+    let before = p.health;
+    let _ = apply_effect(p, EFFECT_INSTANT_HEALTH, state.amplifier, 1);
+    state.duration_ticks--;
+    if state.duration_ticks == 0 {
+        state.active = false;
+        outcome.expired = true;
+    }
+    if p.health != before {
+        state.health_dirty = true;
+        outcome.health_changed = true;
+    }
+    return outcome;
+}
+
+fn cancel_command_instant_health(p: Player&) {
+    let state .= p.command_instant_health;
+    if state.active { state.pending_remove = true; }
+    state.active = false;
+    state.duration_ticks = 0;
+    state.pending_add = false;
 }
 
 fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -> bool {
@@ -329,4 +401,5 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
 
 fn clear_effects(p: Player&) {
     p.effects.clear();
+    cancel_command_instant_health(p);
 }

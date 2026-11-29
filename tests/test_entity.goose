@@ -163,6 +163,25 @@ fn test_all_20_status_effects() {
     assert(player::apply_effect(pmgr.players[idx], player::EFFECT_INSTANT_DAMAGE, 0, 1));
     assert(pmgr.players[idx].health == 8.0 && pmgr.players[idx].effects.len == 0);
 
+    // A Java command grant waits until the next simulation tick, while direct
+    // potion application above retains its existing immediate semantics.
+    pmgr.players[idx].health = 14.0;
+    assert(player::queue_command_instant_health(pmgr.players[idx], 0, 1));
+    assert(pmgr.players[idx].health == 14.0);
+    let grant = player::prepare_command_instant_health_tick(pmgr.players[idx], true);
+    assert(grant.add && !grant.apply && grant.duration_ticks == 1);
+    assert(pmgr.players[idx].health == 14.0);
+    let step = player::prepare_command_instant_health_tick(pmgr.players[idx], true);
+    assert(step.start_particles && step.apply && !step.add);
+    let outcome = player::tick_command_instant_health(pmgr.players[idx]);
+    assert(outcome.health_changed && outcome.expired);
+    assert(pmgr.players[idx].health == 18.0);
+    let clear = player::prepare_command_instant_health_tick(pmgr.players[idx], true);
+    assert(clear.publish_health && clear.clear_particles && !clear.apply);
+    let idle = player::prepare_command_instant_health_tick(pmgr.players[idx], true);
+    assert(!idle.add && !idle.apply && !idle.clear_particles && !idle.publish_health);
+    pmgr.players[idx].command_instant_health = player::InstantHealState {};
+
     // Regeneration heals +1 HP every 50 ticks (amp 0)
     pmgr.players[idx].health = 10.0;
     assert(player::apply_effect(pmgr.players[idx], player::EFFECT_REGEN, 0, 100));
