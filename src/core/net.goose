@@ -21,6 +21,7 @@ extern fn tcp_send(fd: i64, data: const u8[:]) -> i64 = "lw_tcp_send";
 extern fn udp_bind(host: const u8[:], port: i32) -> i64 = "lw_udp_bind";
 extern fn udp_recvfrom(fd: i64, peer_out: u8[>..]&, data_out: u8[>..]&) -> i64 = "lw_udp_recvfrom";
 extern fn udp_sendto(fd: i64, host: const u8[:], port: i32, data: const u8[:]) -> i64 = "lw_udp_sendto";
+extern fn local_ipv4(out: u8[>..]&) -> bool = "lw_local_ipv4";
 
 extern fn close(fd: i64) = "lw_sock_close";
 

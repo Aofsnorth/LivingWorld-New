@@ -488,6 +488,33 @@ int64_t lw_udp_sendto(int64_t fd, lw_sl_u8 host, int32_t port, lw_sl_u8 data) {
     return (int64_t)n;
 }
 
+/* Discovers the primary local non-loopback IPv4 interface address without sending any packets. */
+bool lw_local_ipv4(gs_rref out) {
+    if (lw_net_init() != 0) return false;
+    lw_sock_t fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd == LW_INVALID_SOCK) return false;
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(80);
+    inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
+    bool ok = false;
+    if (connect(fd, (struct sockaddr *)&dst, sizeof(dst)) == 0) {
+        struct sockaddr_in loc;
+        socklen_t len = sizeof(loc);
+        if (getsockname(fd, (struct sockaddr *)&loc, &len) == 0) {
+            char ip[INET_ADDRSTRLEN];
+            if (inet_ntop(AF_INET, &loc.sin_addr, ip, sizeof(ip)) != NULL &&
+                strcmp(ip, "0.0.0.0") != 0) {
+                gs_bld_append(out, ip, strlen(ip));
+                ok = true;
+            }
+        }
+    }
+    lw_close_raw(fd);
+    return ok;
+}
+
 /* IEEE CRC-32 for LWR2 region integrity checks. */
 uint32_t lw_crc32(lw_sl_u8 data) {
     uint32_t crc = 0xFFFFFFFFu;

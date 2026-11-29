@@ -298,10 +298,18 @@ fn build_nethernet_sdp_answer_for_offer(
     if offer_sdp.len == 0 || !nn_parse_sdp_attr(offer_sdp, "a=sctp-port:", sctp_port) {
         sctp_port.append("5000");
     }
+    var lan_ip: u8[>..] = [];
+    let has_lan = net::local_ipv4(lan_ip) && lan_ip.len > 0 && lan_ip != cand;
+    var primary_ip: u8[>..] = [];
+    if cand == "127.0.0.1" && has_lan {
+        primary_ip.append(lan_ip);
+    } else {
+        primary_ip.append(cand);
+    }
     format(
         out,
         "v=0\r\n",
-        "o=- 987654321 2 IN IP4 ", cand, "\r\n",
+        "o=- 987654321 2 IN IP4 ", primary_ip, "\r\n",
         "s=-\r\n",
         "t=0 0\r\n",
         "a=group:BUNDLE ", mid, "\r\n",
@@ -318,9 +326,16 @@ fn build_nethernet_sdp_answer_for_offer(
         "a=mid:", mid, "\r\n",
         "a=sctp-port:", sctp_port, "\r\n",
         "a=max-message-size:262144\r\n",
-        "a=candidate:1 1 udp 2130706431 ", cand, " ", s.port, " typ host generation 0\r\n",
-        "a=end-of-candidates\r\n",
+        "a=candidate:1 1 udp 2130706431 ", primary_ip, " ", s.port, " typ host generation 0\r\n",
     );
+    if has_lan {
+        if cand == "127.0.0.1" {
+            format(out, "a=candidate:2 1 udp 2130706430 127.0.0.1 ", s.port, " typ host generation 0\r\n");
+        } else {
+            format(out, "a=candidate:2 1 udp 2130706430 ", lan_ip, " ", s.port, " typ host generation 0\r\n");
+        }
+    }
+    out.append("a=end-of-candidates\r\n");
     return true;
 }
 
