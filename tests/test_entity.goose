@@ -246,6 +246,12 @@ fn test_player_crit_environment_and_death_messages() {
     let lava_out = player::tick_player_environment(pmgr.players[idx], w);
     assert(lava_out.damage == 4.0 && pmgr.players[idx].on_fire && pmgr.players[idx].fire_ticks == 299);
     assert(pmgr.players[idx].health == hp_lava - 4.0);
+    for _ in 9 {
+        let no_hit = player::tick_player_environment(pmgr.players[idx], w);
+        assert(no_hit.damage == 0.0);
+    }
+    let next_lava = player::tick_player_environment(pmgr.players[idx], w);
+    assert(next_lava.damage == 4.0 && pmgr.players[idx].health == hp_lava - 8.0);
 
     // Move into water -> fire extinguished immediately
     pmgr.players[idx].x = 10.5;

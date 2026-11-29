@@ -2,9 +2,11 @@
 
 > **Evidence reset (2026-11-29):** historical `Verified` labels below are legacy assertions, not accepted oracle verification. See `PROGRESS.md` for current reproducible evidence. Java nonlethal cactus/magma feedback passes focused two-client all-hit and enqueue timing gates. Seven official motion codec fixtures pass. Complete state, missing motion feedback, sound RNG, tracking, other damage and Bedrock behavior remain unverified.
 
+> **Current damage evidence:** nonlethal physical lava focused packet feedback and 10-tick hit intervals match the oracle. Integrated strict comparisons still fail (68 cactus, 110 magma, 38 lava differences). Full fire metadata timing, motion, exact sound RNG and strict state/packet comparison remain unverified. NetherNet transport and NetworkSettings work against BDS; Login fails before gameplay.
+
 > **Target Versions (Exclusive):**
 > - **Minecraft: Java Edition `26.3` ("Wilderness Bound")** — Protocol `777`, Data Version `5023`, Data Pack `121.0`, Resource Pack `97.1` (`server.jar` SHA1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c`)
-> - **Minecraft: Bedrock Edition `26.66` (`1.26.66`)** — Protocol `2225` (RakNet v11, BDS `1.26.66.1`, `bedrock-protocol-docs` tag `v1.26.66`)
+> - **Minecraft: Bedrock Edition `26.66` (`1.26.66`)** — Protocol `2225` (BDS `1.26.66.1`, `bedrock-protocol-docs` tag `v1.26.66`). BDS reports NetherNet-only transport; LivingWorld's RakNet path is not official BDS parity.
 > - **Rejected Legacy Protocols:** Java `<= 776` (e.g. `775`, `776`) and Bedrock `<= 2193` (e.g. `1001`, `2193`) are explicitly rejected during login negotiation.
 
 ## Priority & Status Legend

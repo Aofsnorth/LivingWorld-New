@@ -281,7 +281,7 @@ fn tick_once(
                 let food_changed = players.players[pi].hunger_state.food != g_prev_food[pi];
                 let took_dmg = players.players[pi].health < g_prev_hp[pi] || env.damage > 0.0;
                 let send_health = hp_changed || food_changed || env.damage > 0.0;
-                let contact_feedback = (env.damage_cause == "cactus" || env.damage_cause == "hotFloor") && !env.died;
+                let contact_feedback = (env.damage_cause == "cactus" || env.damage_cause == "hotFloor" || env.damage_cause == "lava") && !env.died;
                 if contact_feedback {
                     crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, env.damage_cause);
                 }

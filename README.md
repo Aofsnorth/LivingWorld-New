@@ -44,6 +44,8 @@ Strict vanilla parity remains a work in progress. See [oracle evidence and phase
 | **Lighting Engine & Resource Packs** | 🟡 Active WIP | Unified Resource Pack System (`src/protocol/resourcepack.goose`) serves Java (HTTP URL + SHA-1 push) and Bedrock (built-in pure-Goose STORED ZIP / `.zip`/`.mcpack` + Protocol `2225` Cereal handshake, including `packs/livingworld_java_cooldown/`); cross-chunk skylight/blocklight edge cases are still being refined |
 
 ### Known Active Gaps
+- **Damage feedback**: Focused Java nonlethal cactus, magma and lava packet contracts pass against vanilla 26.3; strict packet/state comparison, motion, fire metadata, sound RNG, death and other sources remain open.
+- **Bedrock oracle**: Official BDS 1.26.66.1 reports NetherNet-only transport. The oracle probe connects and negotiates NetworkSettings but fails Login; current LivingWorld RakNet tests are not proof of BDS gameplay parity.
 - **World Lighting**: Cross-chunk skylight/blocklight edge cases still need further tuning.
 - **Resource Pack Conversion**: Unified Java + Bedrock pack serving is live; broader Java↔Bedrock asset conversion edge cases in `tools/packconvert.goose` remain WIP.
 - **Survival Parity**: Advanced vanilla interactions, some container/UI edge cases, and dimension portal transitions are still undergoing live client testing.

@@ -252,12 +252,11 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
                 p.on_fire = true;
                 out.meta_changed = true;
             }
+            if p.lava_tick_cooldown > 0 { p.lava_tick_cooldown--; }
             if p.lava_tick_cooldown <= 0 {
                 dmg += 4.0;
                 copy_cause(cause, "lava");
                 p.lava_tick_cooldown = 10;
-            } else {
-                p.lava_tick_cooldown--;
             }
         }
     } else {

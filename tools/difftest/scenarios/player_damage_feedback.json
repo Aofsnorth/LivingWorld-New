@@ -40,5 +40,30 @@
       "sound": ["minecraft:entity.player.hurt_on_fire"]
     },
     "expect": {"logged_in": true}
+  },
+  {
+    "name": "java_lava_contact_victim_and_observer",
+    "area": "P0_player_damage",
+    "seed": 12345,
+    "driver": "java_damage_feedback",
+    "hazard": "lava",
+    "samples": 60,
+    "stop_health": 4.0,
+    "wall_clock": true,
+    "username": "DiffBotLava",
+    "observer_username": "SteveLava",
+    "packets": [
+      "play/clientbound/minecraft:damage_event",
+      "play/clientbound/minecraft:set_health",
+      "play/clientbound/minecraft:set_entity_data",
+      "play/clientbound/minecraft:sound",
+      "play/clientbound/minecraft:set_entity_motion"
+    ],
+    "coverage_references": {
+      "block": ["minecraft:lava", "minecraft:stone"],
+      "damage_type": ["minecraft:lava"],
+      "sound": ["minecraft:entity.player.hurt_on_fire", "minecraft:entity.generic.burn"]
+    },
+    "expect": {"logged_in": true}
   }
 ]

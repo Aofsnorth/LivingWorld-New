@@ -34,7 +34,8 @@ class TraceBot(Java263Bot):
 
 
 def probe(port, packet_names, oracle=None, host="127.0.0.1", damage_types=None,
-          hazard="cactus", samples=21, wall_clock=False, victim_name="DiffBot", observer_name="Steve"):
+          hazard="cactus", samples=21, wall_clock=False, victim_name="DiffBot", observer_name="Steve",
+          stop_health=None):
     victim = TraceBot(port, victim_name, packet_names, host)
     observer = None
     try:
@@ -88,6 +89,10 @@ def probe(port, packet_names, oracle=None, host="127.0.0.1", damage_types=None,
         command("setblock 0 98 0 minecraft:stone")
         command("setblock 0 100 0 minecraft:air")
         command("setblock 0 101 0 minecraft:air")
+        if hazard not in ("lava", "water"):
+            for y in (100, 101):
+                for x, z in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    command(f"setblock {x} {y} {z} minecraft:air")
         command("setblock 0 99 0 minecraft:sand" if hazard == "cactus" else
                 "setblock 0 99 0 minecraft:magma_block" if hazard == "magma" else
                 "setblock 0 99 0 minecraft:stone")
@@ -140,6 +145,8 @@ def probe(port, packet_names, oracle=None, host="127.0.0.1", damage_types=None,
 
         capture("survival_transition")
         for tick in range(1, samples + 1):
+            if stop_health is not None and victim.health <= stop_health:
+                break
             if oracle and not wall_clock:
                 oracle.tick_step(1)
             if hazard == "magma":
@@ -148,10 +155,14 @@ def probe(port, packet_names, oracle=None, host="127.0.0.1", damage_types=None,
             capture(tick)
             if victim.health <= 0:
                 break
+        if stop_health is not None and victim.health != stop_health:
+            raise RuntimeError(f"Expected nonlethal health endpoint {stop_health}, got {victim.health}")
         if victim.health > 0:
             command("gamemode creative DiffBot")
             drain(0.25)
             capture("settled")
+            if stop_health is not None and victim.health != stop_health:
+                raise RuntimeError(f"Damage during settlement: expected {stop_health}, got {victim.health}")
         return {"victim_eid": victim.player_eid, "observer_eid": observer.player_eid,
                 "hazard": hazard,
                 "clock": "oracle_step_with_player_ticks" if oracle and not wall_clock else "wall_clock",
@@ -169,6 +180,12 @@ def check_contact_feedback(trace, damage_id, sound_id):
     The assertions address the actual victim ID in each independent session.
     """
     failures = []
+    lava = trace.get("hazard") == "lava"
+    damage_per_hit = 4.0 if lava else 1.0
+    burn_id = None
+    if lava:
+        registries = json.loads(Path(".cache/mc-26.3/generated/reports/registries.json").read_text())
+        burn_id = registries["minecraft:sound_event"]["entries"]["minecraft:entity.generic.burn"]["protocol_id"] + 1
     eid = encode_varint(trace["victim_eid"])
     damage_payload = eid + encode_varint(damage_id) + b"\0\0\0"
     for role in ("victim", "observer"):
@@ -186,21 +203,32 @@ def check_contact_feedback(trace, damage_id, sound_id):
         if animations:
             failures.append(f"{role}: {len(animations)} unexpected hurt animations")
         sounds = []
+        burns = []
         for i, (name, body) in enumerate(packets):
             if name == "minecraft:sound":
                 holder, _ = decode_varint_from_buf(body)
                 if holder == sound_id + 1:
                     sounds.append(i)
+                if lava and holder == burn_id:
+                    burns.append(i)
+                    _, off = decode_varint_from_buf(body)
+                    category, off = decode_varint_from_buf(body, off)
+                    if len(body) - off != 28:
+                        failures.append(f"{role}: invalid generic burn sound size")
+                    else:
+                        _, _, _, volume, pitch, _ = struct.unpack_from(">iiiffq", body, off)
+                        if category != 7 or abs(volume - 0.4) > 1e-6 or not 2.0 <= pitch <= 2.4:
+                            failures.append(f"{role}: incorrect generic burn sound fields")
         expected = 0 if role == "victim" else len(events)
         if len(sounds) != expected:
             failures.append(f"{role}: {len(sounds)} explicit hurt sounds, expected {expected}")
-        # Every accepted one-HP nonlethal hit must have the corresponding
+        # Every accepted nonlethal hit must have the corresponding
         # health update and metadata. Ignore unrelated entities.
         for hit, (first, end) in enumerate(zip(events, events[1:] + [len(packets)]), 1):
             feedback = [(name, body) for name, body in packets[first+1:end]
                         if name == "minecraft:set_health" or
                         (name == "minecraft:set_entity_data" and body.startswith(eid + b"\x09\x03"))]
-            health = struct.pack(">f", 20.0 - hit)
+            health = struct.pack(">f", 20.0 - hit * damage_per_hit)
             health_meta = eid + b"\x09\x03" + health + b"\xff"
             matching_meta = [body for name, body in feedback if name == "minecraft:set_entity_data" and body == health_meta]
             if len(matching_meta) != 1:
@@ -212,6 +240,14 @@ def check_contact_feedback(trace, damage_id, sound_id):
                     failures.append(f"{role}: hit {hit} SetHealth count {len(matching)}, expected 1")
             elif sum(first < i < end for i in sounds) != 1:
                 failures.append(f"{role}: hit {hit} sound order/count differs")
+            if lava:
+                hit_burns = [i for i in burns if first < i < end]
+                if len(hit_burns) != 1:
+                    failures.append(f"{role}: hit {hit} generic burn count {len(hit_burns)}, expected 1")
+                elif role == "observer" and not any(first < i < hit_burns[0] for i in sounds):
+                    failures.append(f"{role}: hit {hit} generic burn precedes hurt sound")
+                elif role == "victim" and not any(i > hit_burns[0] and name == "minecraft:set_health" and body[:4] == health for i, (name, body) in enumerate(packets[first+1:end], first+1)):
+                    failures.append(f"{role}: hit {hit} generic burn must precede health")
     return failures
 
 
@@ -220,10 +256,10 @@ def load_feedback_registry(hazard="cactus"):
     packets = json.loads((reports / "packets.json").read_text())
     names = {v["protocol_id"]: k for k, v in packets["play"]["clientbound"].items()}
     registries = json.loads((reports / "registries.json").read_text())
-    sound = "minecraft:entity.player.hurt_on_fire" if hazard == "magma" else "minecraft:entity.player.hurt"
+    sound = "minecraft:entity.player.hurt_on_fire" if hazard in ("magma", "lava") else "minecraft:entity.player.hurt"
     sound_id = registries["minecraft:sound_event"]["entries"][sound]["protocol_id"]
     damage_types = sorted((reports.parent / "data/minecraft/damage_type").glob("*.json"))
-    damage_id = [p.stem for p in damage_types].index("hot_floor" if hazard == "magma" else "cactus")
+    damage_id = [p.stem for p in damage_types].index({"magma": "hot_floor", "lava": "lava"}.get(hazard, "cactus"))
     return names, damage_id, sound_id
 
 
@@ -258,6 +294,7 @@ def main():
     parser.add_argument("--damage-types", nargs="+", help="Vanilla-only command probe; not physical-contact parity")
     parser.add_argument("--hazard", choices=["cactus", "magma", "lava", "water", "fire"], default="cactus")
     parser.add_argument("--samples", type=int, default=21)
+    parser.add_argument("--stop-health", type=float, help="Required nonlethal endpoint before creative settlement")
     parser.add_argument("--wall-clock", action="store_true", help="Use wall-clock windows for both implementations")
     parser.add_argument("--tick-trace", help="Write packet enqueue ticks (Java 25 required for vanilla)")
     parser.add_argument("--check-feedback", nargs=2, metavar=("ORACLE", "CANDIDATE"),
@@ -286,7 +323,8 @@ def main():
         try:
             if not _wait_for_tcp_port("127.0.0.1", args.port):
                 raise RuntimeError("LivingWorld did not listen")
-            result = probe(args.port, names, hazard=args.hazard, samples=args.samples, wall_clock=args.wall_clock)
+            result = probe(args.port, names, hazard=args.hazard, samples=args.samples, wall_clock=args.wall_clock,
+                           stop_health=args.stop_health)
         finally:
             proc.terminate()
             proc.wait(timeout=15)
@@ -304,7 +342,8 @@ def main():
         try:
             oracle.start()
             result = probe(args.port, names, oracle, damage_types=args.damage_types,
-                           hazard=args.hazard, samples=args.samples, wall_clock=args.wall_clock)
+                           hazard=args.hazard, samples=args.samples, wall_clock=args.wall_clock,
+                           stop_health=args.stop_health)
         finally:
             oracle.stop()
         if args.tick_trace:

@@ -7,6 +7,8 @@
 - Keep the existing shared simulation and local working-tree changes; no large restructure before the differential safety net is complete.
 - Do not label registry entries verified merely because their names occur in tests or scenario declarations. The coverage generator now identifies reference coverage explicitly and includes a gate for missing scenario references. A separate strict runtime proof per entry remains required.
 - Separate enqueue tick evidence from socket receive windows. Java nonlethal cactus/magma metadata is queued in the Java adapter and flushed on the next tick; do not invent player velocity for the missing motion packet. Passive instrumentation is opt-in and is not a replacement for raw wire/state comparison.
+- Physical lava adds a generic burn sound to both victim and nearby observer in addition to the observer-only hurt-on-fire sound; reuse the same generic burn frame per hit. Continuous lava damage interval is 10 ticks. Sound RNG, mixed-source immunity, exact tracking and fire flags are unresolved; the provisional pitch range is not proof of exact RNG parity.
+- Use a required nonlethal health endpoint for the four-hit lava scenario, not an assumed number of wall-clock samples. Endpoint overshoot or post-settlement damage fails the probe. Preserve the earlier fatal capture for a separate death regression; do not reinterpret a death packet stream as nonlethal feedback.
 
 ## 2026-11-28 — Phase 0 / Phase 1 Decisions
 

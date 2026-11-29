@@ -3,5 +3,7 @@ namespace java_packets;
 
 const DAMAGE_TYPE_CACTUS:       i32 = 2;
 const DAMAGE_TYPE_HOT_FLOOR:    i32 = 20;
+const DAMAGE_TYPE_LAVA:         i32 = 24;
 const SOUND_EVENT_PLAYER_HURT:  i32 = 1316;
 const SOUND_EVENT_HURT_ON_FIRE: i32 = 1319;
+const SOUND_EVENT_GENERIC_BURN: i32 = 699;

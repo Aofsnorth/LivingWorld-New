@@ -26,6 +26,7 @@ var g_bcast_framed:  u8[>..]                     = [];
 var g_transport_pkt: u8[>..]                     = [];
 var g_contact_near:  u8[>..]                     = [];
 var g_contact_far:   u8[>..]                     = [];
+var g_contact_burn:  u8[>..]                     = [];
 var g_rs_changed:    redstone::ChangedBlock[>..] = [];
 var g_rs_tnt:        redstone::ChangedBlock[>..] = [];
 
@@ -308,14 +309,23 @@ fn sync_player_contact_damage(s: Server&, pmgr: player::Manager&, idx: i64, caus
     g_transport_pkt.clear();
     g_contact_near.clear();
     g_contact_far.clear();
-    let damage_id = if cause == "hotFloor" { java_packets::DAMAGE_TYPE_HOT_FLOOR } else { java_packets::DAMAGE_TYPE_CACTUS };
-    let sound_id = if cause == "hotFloor" { java_packets::SOUND_EVENT_HURT_ON_FIRE } else { java_packets::SOUND_EVENT_PLAYER_HURT };
+    let lava = cause == "lava";
+    let damage_id = if lava { java_packets::DAMAGE_TYPE_LAVA } else if cause == "hotFloor" { java_packets::DAMAGE_TYPE_HOT_FLOOR } else { java_packets::DAMAGE_TYPE_CACTUS };
+    let sound_id = if lava || cause == "hotFloor" { java_packets::SOUND_EVENT_HURT_ON_FIRE } else { java_packets::SOUND_EVENT_PLAYER_HURT };
     java_packets::encode_contact_damage_event(g_transport_pkt, p.entity_id, damage_id);
     g_contact_near.append(g_transport_pkt);
     g_contact_far.append(g_transport_pkt);
-    java_packets::encode_set_health(g_transport_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
     // Sound variation is independent of the authoritative simulation RNG.
-    java_packets::encode_player_hurt_sound(g_contact_near, sound_id, p.x, p.y, p.z, random_seed() as! i64);
+    java_packets::encode_registered_player_sound(g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
+    if lava {
+        // Entity.lavaHurt emits generic burn after accepted damage, to owner and nearby viewers.
+        g_contact_burn.clear();
+        let pitch: f32 = 2.0 + ((random_seed() & 0xFFFFFF) / 16777216.0) * 0.4;
+        java_packets::encode_registered_player_sound(g_contact_burn, java_packets::SOUND_EVENT_GENERIC_BURN, p.x, p.y, p.z, 0.4, pitch, random_seed() as! i64);
+        g_transport_pkt.append(g_contact_burn);
+        g_contact_near.append(g_contact_burn);
+    }
+    java_packets::encode_set_health(g_transport_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
     // Vanilla entity tracking publishes dirty health on the next tick.
     java_packets::encode_living_health_metadata(s.pending_contact_metadata, p.entity_id, p.health);
     const SOUND_RADIUS_SQ: f64 = 16.0 * 16.0;

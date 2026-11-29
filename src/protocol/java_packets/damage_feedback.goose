@@ -21,15 +21,15 @@ fn encode_contact_damage_event(out: u8[>..]&, entity_id: i32, damage_type: i32) 
 
 // A positional hurt sound is sent to observers; the damaged Java client
 // plays its own sound when handling the damage event.
-fn encode_player_hurt_sound(out: u8[>..]&, sound_id: i32, x: f64, y: f64, z: f64, seed: i64) {
+fn encode_registered_player_sound(out: u8[>..]&, sound_id: i32, x: f64, y: f64, z: f64, volume: f32, pitch: f32, seed: i64) {
     var body: u8[>..] = [];
     codec::write_i32(body, sound_id + 1);
     codec::write_i32(body, sound::SOUND_CAT_PLAYER);
     binary::write_i32be(body, (x * 8.0) as i32);
     binary::write_i32be(body, (y * 8.0) as i32);
     binary::write_i32be(body, (z * 8.0) as i32);
-    binary::write_f32be(body, 1.0);
-    binary::write_f32be(body, 1.0);
+    binary::write_f32be(body, volume);
+    binary::write_f32be(body, pitch);
     binary::write_i64be(body, seed);
     codec::frame_java_packet(out, CB_PLAY_SOUND, body);
 }

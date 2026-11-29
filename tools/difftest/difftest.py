@@ -841,6 +841,7 @@ def main():
                 from damage_feedback import probe, load_feedback_registry, check_contact_feedback, compare_contact_traces
                 hazard = sc.get("hazard", "cactus")
                 options = {"hazard": hazard, "samples": sc.get("samples", 21), "wall_clock": sc.get("wall_clock", False)}
+                options["stop_health"] = sc.get("stop_health")
                 options.update(victim_name=sc.get("username", "DiffBot"), observer_name=sc.get("observer_username", "Steve"))
                 names, damage_id, sound_id = load_feedback_registry(hazard)
                 if args.mode in ("both", "vanilla-only"):
