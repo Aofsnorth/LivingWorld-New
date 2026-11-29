@@ -263,14 +263,14 @@ fn test_player_crit_environment_and_death_messages() {
     let flow_water = blocks::id_by_state_str("minecraft:water[level=3]");
     if flow_lava >= 0 && flow_water >= 0 {
         world::set_block(w, 16, 4, 16, flow_lava as u16);
-        world::set_block(w, 17, 4, 16, flow_water as u16);
+        world::set_block(w, 18, 4, 16, flow_water as u16);
         pmgr.players[idx].x = 16.5;
         pmgr.players[idx].y = 4.0;
         pmgr.players[idx].z = 16.5;
         pmgr.players[idx].lava_tick_cooldown = 0;
         let fl_out = player::tick_player_environment(pmgr.players[idx], w);
         assert(fl_out.damage == 4.0 && pmgr.players[idx].on_fire);
-        pmgr.players[idx].x = 17.5;
+        pmgr.players[idx].x = 18.5;
         let _ = player::tick_player_environment(pmgr.players[idx], w);
         assert(!pmgr.players[idx].on_fire && pmgr.players[idx].fire_ticks == 0);
     }
@@ -326,6 +326,11 @@ fn test_player_persistence_json_and_quarantine() {
     pmgr.players[idx].inventory[player::SLOT_OFFHAND] = item::ItemStack { item_id: item::ITEM_TORCH, count: 12, durability: 0 };
     assert(player::apply_effect(pmgr.players[idx], player::EFFECT_SPEED, 1, 400));
     assert(player::apply_effect(pmgr.players[idx], player::EFFECT_FIRE_RESISTANCE, 0, 600));
+    pmgr.players[idx].has_respawn_point = true;
+    pmgr.players[idx].respawn_x = 128.5;
+    pmgr.players[idx].respawn_y = 70.0;
+    pmgr.players[idx].respawn_z = -64.5;
+    pmgr.players[idx].times_slept_in_straw_bed = 3;
 
     assert(player_persistence::save_player(dir, pmgr.players[idx]));
 
@@ -350,6 +355,11 @@ fn test_player_persistence_json_and_quarantine() {
     assert(p2.effects.len == 2);
     assert(player::has_effect(pmgr2.players[idx2], player::EFFECT_SPEED));
     assert(player::has_effect(pmgr2.players[idx2], player::EFFECT_FIRE_RESISTANCE));
+    assert(p2.has_respawn_point);
+    assert(abs(p2.respawn_x - 128.5) < 0.0001);
+    assert(abs(p2.respawn_y - 70.0) < 0.0001);
+    assert(abs(p2.respawn_z - (-64.5)) < 0.0001);
+    assert(p2.times_slept_in_straw_bed == 3);
 
     // Numeric bounds validation on malformed/out-of-range JSON values
     let bounds_path = "worlds_entity_persist_tmp/BoundsUser.json";
@@ -445,13 +455,13 @@ fn test_spatial_negative_coords_and_player_push() {
 fn test_astar_pathfinding_smoothing_and_profiles() {
     var w = world::World {};
     world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 99);
-    // Superflat grass at y=3, walkable feet at y=4.
+    // Superflat grass at y=-61, walkable feet at y=-60.
     // 1. Wall at x=2, z=-1..1
     for wz in -1..2 {
-        world::set_block(w, 2, 4, wz as i32, blocks::STONE);
-        world::set_block(w, 2, 5, wz as i32, blocks::STONE);
+        world::set_block(w, 2, -60, wz as i32, blocks::STONE);
+        world::set_block(w, 2, -59, wz as i32, blocks::STONE);
     }
-    let path = pathfind::find_path(w, 0, 4, 0, 4, 4, 0, 256);
+    let path = pathfind::find_path(w, 0, -60, 0, 4, -60, 0, 256);
     assert(path.len >= 3);
     assert(path[0].x == 0 && path[0].z == 0);
     assert(path[path.len - 1].x == 4 && path[path.len - 1].z == 0);
@@ -460,33 +470,33 @@ fn test_astar_pathfinding_smoothing_and_profiles() {
     }
 
     // 2. LOS smoothing across an open diagonal collapses a 10-step Manhattan path to 2 endpoints
-    let diag = pathfind::find_path(w, 10, 4, 10, 15, 4, 15, 256);
+    let diag = pathfind::find_path(w, 10, -60, 10, 15, -60, 15, 256);
     assert(diag.len == 2);
     assert(diag[0].x == 10 && diag[0].z == 10);
     assert(diag[1].x == 15 && diag[1].z == 15);
 
     // 3. Navigation profiles: AvoidWater vs Swim across a water channel at x=-6, z=-3..3
     for wz in -3..4 {
-        world::set_block(w, -6, 3, wz as i32, blocks::WATER);
-        world::set_block(w, -6, 4, wz as i32, blocks::WATER);
+        world::set_block(w, -6, -61, wz as i32, blocks::WATER);
+        world::set_block(w, -6, -60, wz as i32, blocks::WATER);
     }
     let avoid_prof = pathfind::profile_for_nav(pathfind::NavType.AvoidWater);
-    let avoid_res = pathfind::find_path_with_profile(w, -4, 4, 0, -8, 4, 0, 512, avoid_prof);
+    let avoid_res = pathfind::find_path_with_profile(w, -4, -60, 0, -8, -60, 0, 512, avoid_prof);
     assert(avoid_res.found);
     for wp in avoid_res.nodes {
         assert(!(wp.x == -6 && wp.z >= -3 && wp.z <= 3));
     }
 
     let swim_prof = pathfind::profile_for_nav(pathfind::NavType.Swim);
-    let swim_res = pathfind::find_path_with_profile(w, -4, 4, 0, -8, 4, 0, 256, swim_prof);
+    let swim_res = pathfind::find_path_with_profile(w, -4, -60, 0, -8, -60, 0, 256, swim_prof);
     assert(swim_res.found && swim_res.nodes.len == 2); // straight through water!
 
     // 4. Climb profile clears a 2-block high ledge where Walk cannot
-    world::set_block(w, 20, 4, 0, blocks::STONE);
-    world::set_block(w, 20, 5, 0, blocks::STONE);
+    world::set_block(w, 20, -60, 0, blocks::STONE);
+    world::set_block(w, 20, -59, 0, blocks::STONE);
     let climb_prof = pathfind::profile_for_nav(pathfind::NavType.Climb);
-    let climb_res = pathfind::find_path_with_profile(w, 19, 4, 0, 20, 6, 0, 128, climb_prof);
-    assert(climb_res.found && climb_res.nodes[climb_res.nodes.len - 1].y == 6);
+    let climb_res = pathfind::find_path_with_profile(w, 19, -60, 0, 20, -58, 0, 128, climb_prof);
+    assert(climb_res.found && climb_res.nodes[climb_res.nodes.len - 1].y == -58);
 
     // 5. CanOpenDoors profile flag for zombie species
     let zprof = pathfind::nav_profile_for_species("minecraft:zombie");
@@ -556,11 +566,11 @@ fn test_mob_ai_goals_ranged_and_behaviors() {
 
     // 1. Zombie A* chase + Baby Zombie 1.5x speed + Daylight burning
     var pmgr = player::Manager {};
-    let _ = player::spawn_player(pmgr, "Steve", version::Edition.Bedrock, 6.0, 4.0, 0.0, 0);
+    let _ = player::spawn_player(pmgr, "Steve", version::Edition.Bedrock, 6.0, -60.0, 0.0, 0);
     var mstore = mob::Store {};
-    let _ = mob::spawn_with_options(mstore, mob::MOB_ZOMBIE, 0.0, 4.0, 0.0, 1, false);
-    let _ = mob::spawn_with_options(mstore, mob::MOB_ZOMBIE, 0.0, 4.0, 2.0, 1, true); // baby zombie
-    let _ = mob::spawn(mstore, mob::MobKind.Cow, 10.0, 4.0, 10.0);
+    let _ = mob::spawn_with_options(mstore, mob::MOB_ZOMBIE, 0.0, -60.0, 0.0, 1, false);
+    let _ = mob::spawn_with_options(mstore, mob::MOB_ZOMBIE, 0.0, -60.0, 2.0, 1, true); // baby zombie
+    let _ = mob::spawn(mstore, mob::MobKind.Cow, 10.0, -60.0, 10.0);
 
     let adult_x0 = mstore.mobs[0].x;
     let baby_x0 = mstore.mobs[1].x;
@@ -579,7 +589,7 @@ fn test_mob_ai_goals_ranged_and_behaviors() {
 
     // 2. Spider day-neutrality vs night-hostility
     var sp_store = mob::Store {};
-    let _ = mob::spawn_by_id(sp_store, mob::MOB_SPIDER, 0.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(sp_store, mob::MOB_SPIDER, 0.0, -60.0, 0.0);
     w.daytime = 6000; // bright day
     mob::tick_all(sp_store, w, pmgr, r);
     assert(sp_store.mobs[0].target_entity_id == -1);
@@ -589,7 +599,7 @@ fn test_mob_ai_goals_ranged_and_behaviors() {
 
     // 3. Piglin gold-neutrality (wearing_gold)
     var pig_store = mob::Store {};
-    let _ = mob::spawn_by_id(pig_store, mob::MOB_PIGLIN, 0.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(pig_store, mob::MOB_PIGLIN, 0.0, -60.0, 0.0);
     pmgr.players[0].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: player::ITEM_GOLD_HELMET, count: 1 };
     mob::tick_all(pig_store, w, pmgr, r);
     assert(pig_store.mobs[0].target_entity_id == -1);
@@ -599,9 +609,9 @@ fn test_mob_ai_goals_ranged_and_behaviors() {
 
     // 4. Enderman gaze aggro & water damage
     var end_store = mob::Store {};
-    let _ = mob::spawn_by_id(end_store, mob::MOB_ENDERMAN, 0.0, 4.0, 6.0);
+    let _ = mob::spawn_by_id(end_store, mob::MOB_ENDERMAN, 0.0, -60.0, 6.0);
     var gaze_pmgr = player::Manager {};
-    let gp = player::spawn_player(gaze_pmgr, "StarePlayer", version::Edition.Java, 0.0, 4.0, 0.0, 0);
+    let gp = player::spawn_player(gaze_pmgr, "StarePlayer", version::Edition.Java, 0.0, -60.0, 0.0, 0);
     gaze_pmgr.players[gp].yaw = 180.0; // looking away (-Z)
     gaze_pmgr.players[gp].pitch = 0.0;
     mob::tick_all(end_store, w, gaze_pmgr, r);
@@ -620,19 +630,19 @@ fn test_mob_ai_goals_ranged_and_behaviors() {
     // Enderman water damage (5x5 water pool so random wander/floating stays submerged)
     for wx in 28..33 {
         for wz in 28..33 {
-            world::set_block(w, wx as i32, 4, wz as i32, blocks::WATER);
+            world::set_block(w, wx as i32, -60, wz as i32, blocks::WATER);
         }
     }
-    let _ = mob::spawn_by_id(end_store, mob::MOB_ENDERMAN, 30.5, 4.0, 30.5);
+    let _ = mob::spawn_by_id(end_store, mob::MOB_ENDERMAN, 30.5, -60.0, 30.5);
     let ehp = end_store.mobs[1].health;
     for _ in 20 { mob::tick_all(end_store, w, gaze_pmgr, r); }
     assert(end_store.mobs[1].health < ehp);
 
     // 5. Creeper fuse & detonation queue (with fuse sound) + process_mob_explosions integration
     var cr_store = mob::Store {};
-    let _ = mob::spawn_by_id(cr_store, mob::MOB_CREEPER, 0.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(cr_store, mob::MOB_CREEPER, 0.0, -60.0, 0.0);
     var cr_pmgr = player::Manager {};
-    let cr_p = player::spawn_player(cr_pmgr, "CreeperTarget", version::Edition.Java, 1.5, 4.0, 0.0, 0);
+    let cr_p = player::spawn_player(cr_pmgr, "CreeperTarget", version::Edition.Java, 1.5, -60.0, 0.0, 0);
     for _ in 35 { mob::tick_all(cr_store, w, cr_pmgr, r); }
     assert(!cr_store.mobs[0].alive && cr_store.pending_explosions.len == 1);
     var saw_fuse = false;
@@ -645,9 +655,9 @@ fn test_mob_ai_goals_ranged_and_behaviors() {
 
     // 5b. Creeper fuse decays back to 0 / Idle when target is lost (disconnect/death/out of follow range)
     var cr_decay = mob::Store {};
-    let _ = mob::spawn_by_id(cr_decay, mob::MOB_CREEPER, 0.0, 4.0, 0.0);
+    let _ = mob::spawn_by_id(cr_decay, mob::MOB_CREEPER, 0.0, -60.0, 0.0);
     var cr_dpmgr = player::Manager {};
-    let cr_dp = player::spawn_player(cr_dpmgr, "CreeperLeaver", version::Edition.Java, 1.5, 4.0, 0.0, 0);
+    let cr_dp = player::spawn_player(cr_dpmgr, "CreeperLeaver", version::Edition.Java, 1.5, -60.0, 0.0, 0);
     for _ in 15 { mob::tick_all(cr_decay, w, cr_dpmgr, r); }
     assert(cr_decay.mobs[0].fuse_progress > 0 && cr_decay.mobs[0].alive);
     cr_dpmgr.players[cr_dp].online = false; // target disconnects -> target_idx == -1
@@ -655,14 +665,14 @@ fn test_mob_ai_goals_ranged_and_behaviors() {
     assert(cr_decay.mobs[0].alive && cr_decay.mobs[0].fuse_progress == 0 && cr_decay.mobs[0].ai_state != mob::AIState.Fuse);
 
     // 5c. Spider leap does not clip into a solid wall between Spider and target
-    // 1-block stone wall at feet (y=4) preserves LOS over top (y=5) so LeapAtTargetGoal fires!
+    // 1-block stone wall at feet (y=-60) preserves LOS over top (y=-59) so LeapAtTargetGoal fires!
     for wz in -1..2 {
-        world::set_block(w, 41, 4, wz as i32, blocks::STONE);
+        world::set_block(w, 41, -60, wz as i32, blocks::STONE);
     }
     var leap_store = mob::Store {};
-    let _ = mob::spawn_by_id(leap_store, mob::MOB_SPIDER, 40.6, 4.0, 0.0);
+    let _ = mob::spawn_by_id(leap_store, mob::MOB_SPIDER, 40.6, -60.0, 0.0);
     var leap_pmgr = player::Manager {};
-    let _ = player::spawn_player(leap_pmgr, "BehindWall", version::Edition.Java, 43.0, 4.0, 0.0, 0);
+    let _ = player::spawn_player(leap_pmgr, "BehindWall", version::Edition.Java, 43.0, -60.0, 0.0, 0);
     w.daytime = 18000;
     mob::tick_all(leap_store, w, leap_pmgr, r);
     assert(leap_store.mobs[0].jump_cooldown == 6); // LeapAtTargetGoal actually triggered
@@ -670,13 +680,13 @@ fn test_mob_ai_goals_ranged_and_behaviors() {
 
     // 6. Ranged mob projectile queue (Skeleton/Stray/Bogged/Witch/Blaze/Ghast: NO instant hitscan!)
     var rng_store = mob::Store {};
-    let _ = mob::spawn_by_id(rng_store, mob::MOB_SKELETON, 0.0, 4.0, 0.0);
-    let _ = mob::spawn_by_id(rng_store, mob::MOB_STRAY, 0.0, 4.0, 2.0);
-    let _ = mob::spawn_by_id(rng_store, mob::MOB_WITCH, 0.0, 4.0, -2.0);
-    let _ = mob::spawn_by_id(rng_store, mob::MOB_BLAZE, 0.0, 6.0, 4.0);
-    let _ = mob::spawn_by_id(rng_store, mob::MOB_GHAST, -8.0, 9.0, 0.0);
+    let _ = mob::spawn_by_id(rng_store, mob::MOB_SKELETON, 0.0, -60.0, 0.0);
+    let _ = mob::spawn_by_id(rng_store, mob::MOB_STRAY, 0.0, -60.0, 2.0);
+    let _ = mob::spawn_by_id(rng_store, mob::MOB_WITCH, 0.0, -60.0, -2.0);
+    let _ = mob::spawn_by_id(rng_store, mob::MOB_BLAZE, 0.0, -58.0, 4.0);
+    let _ = mob::spawn_by_id(rng_store, mob::MOB_GHAST, -8.0, -55.0, 0.0);
     var rng_pmgr = player::Manager {};
-    let rp = player::spawn_player(rng_pmgr, "ArcherTarget", version::Edition.Java, 9.0, 4.0, 0.0, 0);
+    let rp = player::spawn_player(rng_pmgr, "ArcherTarget", version::Edition.Java, 9.0, -60.0, 0.0, 0);
     w.daytime = 18000;
     for _ in 45 { mob::tick_all(rng_store, w, rng_pmgr, r); }
     // Player took ZERO instant hitscan damage; instead projectiles were queued!
@@ -765,6 +775,7 @@ fn test_projectiles_7_kinds_and_explosions() {
         0.5, 5.5, -6.0, 2.4, 0.0, 0.0, 8.0, 0.0, player::EFFECT_NONE, 0, 0,
     );
     // 4. Splash potion applies Poison AoE on block hit near player
+    world::set_block(w, 4, 3, 0, blocks::STONE);
     let _ = combat_sim::spawn_projectile_kind(
         pstore, 999, true, combat_sim::PROJ_SPLASH_POTION,
         4.0, 4.5, 0.0, 0.0, -0.5, 0.0, 0.0, 0.0, player::EFFECT_POISON, 0, 100,

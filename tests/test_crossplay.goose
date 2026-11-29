@@ -340,7 +340,8 @@ fn test_java_tcp_slp_and_login() {
     }
     assert(world::get_block(w, 15, 4, -7) == blocks::AIR);
 
-    // Place cobblestone at (15, 4, -7) by clicking top face of (15, 3, -7)
+    // Place cobblestone at (15, 4, -7) by clicking top face of solid block at (15, 3, -7)
+    world::set_block(w, 15, 3, -7, blocks::STONE);
     pmgr.players[0].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 4 };
     var plc_inner: u8[>..] = [];
     codec::write_i32(plc_inner, 0);
@@ -445,7 +446,7 @@ fn test_bedrock_raknet_and_subchunk_packets() {
     var c = chunk::Chunk {};
     terrain::generate_superflat(c, 0, 0);
     var sub0: u8[>..] = [];
-    bedrock_packets::encode_subchunk_v8(sub0, c, 4);
+    bedrock_packets::encode_subchunk_v8(sub0, c, 0);
     assert(sub0[0] == 8 && sub0.len > 4096);
     var sub5: u8[>..] = [];
     bedrock_packets::encode_subchunk_v8(sub5, c, 5);
@@ -622,6 +623,7 @@ fn test_bedrock_udp_raknet_ping() {
     assert(bsrv.pending_blocks.len == 1);
 
     // Headless Bedrock 26.66/2225 smoke checks: place block, open chest & furnace
+    world::set_block(w, 4, 3, 4, blocks::STONE);
     pmgr.players[0].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 4 };
     var bplc_body: u8[>..] = [];
     codec::write_zigzag32(bplc_body, 0);
@@ -1344,6 +1346,11 @@ fn test_bedrock_sprint_jump_and_buckets() {
     assert(wb_id != item::ITEM_AIR && eb_id != item::ITEM_AIR);
     pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: wb_id, count: 1 };
     var containers_b = container::Store {};
+    for fx in 7..10 {
+        for fz in 7..10 {
+            world::set_block(w, fx as i32, 3, fz as i32, blocks::STONE);
+        }
+    }
     bedrock_proto::handle_bedrock_click_block(bsrv, 0, pidx, 8, 3, 8, 1, 0, w, pmgr, drop_store, containers_b);
     assert(world::get_block(w, 8, 4, 8) == blocks::WATER);
     assert(pmgr.players[pidx].inventory[0].item_id == eb_id);
@@ -1425,7 +1432,7 @@ fn test_bedrock_sound_swim_and_drop_sync() {
     world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 55);
     let _ = world::ensure_chunk(w, 0, 0);
     var pmgr = player::Manager {};
-    let pidx = player::spawn_player(pmgr, "DropViewer", version::Edition.Bedrock, 20.0, 4.0, 20.0, 0);
+    let pidx = player::spawn_player(pmgr, "DropViewer", version::Edition.Bedrock, 20.0, -60.0, 20.0, 0);
     let peer_idx = bedrock_proto::ensure_peer(bsrv, "127.0.0.1", 39139);
     assert(peer_idx >= 0);
     bsrv.peers[peer_idx].connected = true;
@@ -1436,7 +1443,7 @@ fn test_bedrock_sound_swim_and_drop_sync() {
 
     var jsrv = java_proto::Server {};
     var drop_store = drops::Store {};
-    let drop_id = drops::spawn(drop_store, 4.5, 5.5, 4.5, item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 1 });
+    let drop_id = drops::spawn(drop_store, 4.5, -58.5, 4.5, item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 1 });
     assert(drop_id > 0);
 
     // Tick 1: sync_new_drops emits AddItemActor(0x0F) with zero velocity, then tick_world + sync_drops
@@ -1508,7 +1515,7 @@ fn test_bedrock_sound_swim_and_drop_sync() {
     let mv_ticks, _, ok_mvt = codec::read_i64(mv_body, tail_off + 7);
     assert(ok_mvt && mv_ticks == 1);
 
-    // Tick until drop settles on the superflat ground (y = 4.0) and stops broadcasting
+    // Tick until drop settles on the superflat ground (y = -60.0) and stops broadcasting
     for _ in 40 {
         drops::tick_world(drop_store, w);
         crossplay::sync_drops(jsrv, bsrv, drop_store, pmgr);
@@ -1563,6 +1570,7 @@ fn test_block_placement_hitbox_and_falling_blocks() {
     var drop_store = drops::Store {};
     var containers = container::Store {};
     // Click top face of (8, 3, 8) -> target (8, 4, 8) overlaps standing player legs [4.0, 5.8]
+    world::set_block(w, 8, 3, 8, blocks::STONE);
     bedrock_proto::handle_bedrock_click_block(bsrv, peer_idx, pidx, 8, 3, 8, 1, 0, w, pmgr, drop_store, containers);
     assert(world::get_block(w, 8, 4, 8) == blocks::AIR);
     assert(pmgr.players[pidx].inventory[0].count == 64);
@@ -1598,20 +1606,20 @@ fn test_block_placement_hitbox_and_falling_blocks() {
     //    accelerates smoothly under gravity, and solidifies onto the floor + emits RemoveActor.
     var jsrv = java_proto::Server {};
     var fstore = falling::Store {};
-    world::set_block(w, 6, 8, 6, blocks::SAND);
-    assert(world::get_block(w, 6, 8, 6) == blocks::SAND);
+    world::set_block(w, 6, -56, 6, blocks::SAND);
+    assert(world::get_block(w, 6, -56, 6) == blocks::SAND);
 
     world::tick(w);
     let _ = falling::spawn_due_from_world(fstore, w);
     world::tick(w);
     let spawned = falling::spawn_due_from_world(fstore, w);
     assert(spawned == 1 && falling::active_count(fstore) == 1);
-    assert(world::get_block(w, 6, 8, 6) == blocks::AIR);
+    assert(world::get_block(w, 6, -56, 6) == blocks::AIR);
     let fb_id = fstore.blocks[0].id;
 
     crossplay::sync_new_falling_blocks(jsrv, bsrv, fstore);
     falling::tick_world(fstore, w, drop_store);
-    assert(falling::active_count(fstore) == 1 && fstore.blocks[0].y < 8.0);
+    assert(falling::active_count(fstore) == 1 && fstore.blocks[0].y < -56.0);
     crossplay::sync_falling_blocks(jsrv, bsrv, fstore);
 
     // Datagram 1: AddActor (0x0D) for "minecraft:falling_block"
@@ -1635,7 +1643,7 @@ fn test_block_placement_hitbox_and_falling_blocks() {
     let fa_type, n_fat, ok_fat = codec::read_string(fa_body, n_fau + n_far, 64);
     assert(ok_fau && ok_far && ok_fat && fa_uid == fb_id && fa_rid == fb_id && fa_type == "minecraft:falling_block");
     let fa_y, ok_fay = binary::read_f32le(fa_body, n_fau + n_far + n_fat + 4);
-    assert(ok_fay && abs(fa_y - (8.0 + crossplay::BEDROCK_FALLING_Y_OFFSET)) < 0.01);
+    assert(ok_fay && abs(fa_y - (-56.0 + crossplay::BEDROCK_FALLING_Y_OFFSET)) < 0.01);
 
     // Datagram 2: MoveActorDelta (0x6F) with Ticks=1 and center Y = fb.y + 0.49
     peer_s.clear();
@@ -1660,7 +1668,7 @@ fn test_block_placement_hitbox_and_falling_blocks() {
     let fmv_ticks, _, ok_fmvt = codec::read_i64(fmv_body, n_fmve + 15 + 7);
     assert(ok_fmvt && fmv_ticks == 1);
 
-    // Step until sand lands on superflat ground (y=3 solid -> lands at y=4) and verify RemoveActor (0x0E)
+    // Step until sand lands on superflat ground (y=-61 solid -> lands at y=-60) and verify RemoveActor (0x0E)
     var saw_remove = false;
     for _ in 30 {
         falling::tick_world(fstore, w, drop_store);
@@ -1679,21 +1687,21 @@ fn test_block_placement_hitbox_and_falling_blocks() {
             }
         }
     }
-    assert(world::get_block(w, 6, 4, 6) == blocks::SAND);
+    assert(world::get_block(w, 6, -60, 6) == blocks::SAND);
     assert(falling::active_count(fstore) == 0);
     assert(saw_remove);
 
     // 3. Sand falling onto a torch breaks into an item drop instead of overwriting the torch
     let drops_before_torch = drops::active_count(drop_store);
-    world::set_block(w, 4, 4, 6, blocks::TORCH);
-    world::set_block(w, 4, 7, 6, blocks::SAND);
+    world::set_block(w, 4, -60, 6, blocks::TORCH);
+    world::set_block(w, 4, -57, 6, blocks::SAND);
     for _ in 30 {
         world::tick(w);
         let _ = falling::spawn_due_from_world(fstore, w);
         falling::tick_world(fstore, w, drop_store);
     }
-    assert(world::get_block(w, 4, 4, 6) == blocks::TORCH);
-    assert(world::get_block(w, 4, 5, 6) == blocks::AIR);
+    assert(world::get_block(w, 4, -60, 6) == blocks::TORCH);
+    assert(world::get_block(w, 4, -59, 6) == blocks::AIR);
     assert(falling::active_count(fstore) == 0);
     assert(drops::active_count(drop_store) == drops_before_torch + 1);
 

@@ -11,6 +11,7 @@ import lw.entity.mob;
 import lw.entity.drops;
 import lw.gameplay.permission;
 import lw.gameplay.container;
+import lw.core.auth;
 import lw.protocol.codec;
 import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
@@ -200,6 +201,375 @@ fn test_raknet_pong_and_login_rejection_and_optional_packets() {
     }
 }
 
+fn dtls_test_append_record(
+    ct:      u8,
+    epoch:   u16,
+    seq:     u64,
+    payload: const u8[:],
+    out:     u8[>..]&,
+) {
+    out.push(ct);
+    out.push(0xFE);
+    out.push(0xFD);
+    binary::write_u16be(out, epoch);
+    bedrock_proto::dtls_write_u48be(out, seq);
+    binary::write_u16be(out, payload.len as u16);
+    out.append(payload);
+}
+
+fn dtls_test_build_hs(msg_type: u8, msg_seq: u16, body: const u8[:], out: u8[>..]&) {
+    out.push(msg_type);
+    bedrock_proto::dtls_write_u24be(out, body.len);
+    binary::write_u16be(out, msg_seq);
+    bedrock_proto::dtls_write_u24be(out, 0);
+    bedrock_proto::dtls_write_u24be(out, body.len);
+    out.append(body);
+}
+
+fn dtls_test_build_client_hello(crand: const u8[:], cookie: const u8[:], out: u8[>..]&) {
+    out.push(0xFE);
+    out.push(0xFD);
+    out.append(crand);
+    out.push(0); // session_id_len
+    out.push(cookie.len as u8);
+    out.append(cookie);
+    binary::write_u16be(out, 2);
+    out.push(0xC0);
+    out.push(0x2B);
+    out.push(1);
+    out.push(0);
+    // extended_master_secret extension (0x0017)
+    binary::write_u16be(out, 4);
+    binary::write_u16be(out, 0x0017);
+    binary::write_u16be(out, 0);
+}
+
+fn test_nethernet_dtls12_handshake_and_sctp_roundtrip() {
+    // 1. Verify g_nn.dtls_fp_hex matches SHA-256 of cached g_nn.cert_der (not SPKI) and SDP answer.
+    bedrock_proto::nn_init_identity();
+    assert(bedrock_proto::g_nn.initialized);
+    assert(bedrock_proto::g_nn.cert_der.len > 200);
+    var cert_sha: u8[>..] = [];
+    auth::sha256_raw(bedrock_proto::g_nn.cert_der, cert_sha);
+    assert(cert_sha.len == 32);
+    var expected_fp: u8[>..] = [];
+    let hex = "0123456789ABCDEF";
+    for i in 32 {
+        if i > 0 { expected_fp.push(':'); }
+        expected_fp.push(hex[(cert_sha[i] >> 4) & 0x0F]);
+        expected_fp.push(hex[cert_sha[i] & 0x0F]);
+    }
+    assert(bedrock_proto::g_nn.dtls_fp_hex == expected_fp);
+
+    var srv = bedrock_proto::Server {};
+    srv.port = 19132;
+    var sdp: u8[>..] = [];
+    assert(bedrock_proto::build_nethernet_sdp_answer(srv, "127.0.0.1", sdp));
+    assert(has_bytes(sdp, expected_fp));
+
+    // 2. Drive full DTLS 1.2 Server handshake (ClientHello -> HVR -> ClientHello(cookie) -> ServerHello flight -> CKE+CCS+Finished).
+    var sess = bedrock_proto::DtlsSession {};
+    var crand: u8[>..] = [];
+    auth::random_bytes(32, crand);
+    assert(crand.len == 32);
+
+    var ch1_body:     u8[>..] = [];
+    var empty_cookie: u8[>..] = [];
+    dtls_test_build_client_hello(crand, empty_cookie, ch1_body);
+    var ch1_hs: u8[>..] = [];
+    dtls_test_build_hs(bedrock_proto::DTLS_HS_CLIENT_HELLO, 0, ch1_body, ch1_hs);
+    var dgram1: u8[>..] = [];
+    dtls_test_append_record(bedrock_proto::DTLS_CT_HANDSHAKE, 0, 0, ch1_hs, dgram1);
+
+    var reply1: u8[>..] = [];
+    var app1:   u8[>..] = [];
+    assert(bedrock_proto::dtls_handle_datagram(sess, dgram1, reply1, app1));
+    // Expect HelloVerifyRequest (handshake type 3) with 16-byte cookie.
+    assert(reply1.len >= 13 + 12 + 19);
+    assert(reply1[0] == bedrock_proto::DTLS_CT_HANDSHAKE);
+    assert(reply1[13] == bedrock_proto::DTLS_HS_HELLO_VERIFY_REQ);
+    assert(reply1[13 + 12 + 2] == 16);
+    var cookie: u8[>..] = [];
+    cookie.append(reply1[13 + 12 + 3..13 + 12 + 19]);
+
+    // Send verified ClientHello with cookie.
+    var ch2_body: u8[>..] = [];
+    dtls_test_build_client_hello(crand, cookie, ch2_body);
+    var ch2_hs: u8[>..] = [];
+    dtls_test_build_hs(bedrock_proto::DTLS_HS_CLIENT_HELLO, 1, ch2_body, ch2_hs);
+    var dgram2: u8[>..] = [];
+    dtls_test_append_record(bedrock_proto::DTLS_CT_HANDSHAKE, 0, 1, ch2_hs, dgram2);
+
+    var reply2: u8[>..] = [];
+    var app2:   u8[>..] = [];
+    assert(bedrock_proto::dtls_handle_datagram(sess, dgram2, reply2, app2));
+    assert(sess.state == bedrock_proto::DTLS_STATE_HELLO_SENT);
+
+    // Parse ServerHello, Certificate, ServerKeyExchange, ServerHelloDone from reply2.
+    var client_transcript: u8[>..] = [];
+    client_transcript.append(ch2_hs);
+
+    var roff:    i64     = 0;
+    var saw_sh:  bool    = false;
+    var saw_crt: bool    = false;
+    var saw_ske: bool    = false;
+    var saw_shd: bool    = false;
+    var srand:   u8[>..] = [];
+    var srv_pub: u8[>..] = [];
+    while roff + 13 <= reply2.len {
+        let rlen_u16, ok_rl = binary::read_u16be(reply2, roff + 11);
+        assert(ok_rl);
+        let rlen = rlen_u16 as i64;
+        let frag = reply2[roff + 13..roff + 13 + rlen];
+        roff += 13 + rlen;
+        client_transcript.append(frag);
+
+        let htype = frag[0];
+        let hbody = frag[12..];
+        if htype == bedrock_proto::DTLS_HS_SERVER_HELLO {
+            saw_sh = true;
+            srand.append(hbody[2..34]);
+        } else if htype == bedrock_proto::DTLS_HS_CERTIFICATE {
+            saw_crt = true;
+            let clen, ok_cl = bedrock_proto::dtls_read_u24be(hbody, 3);
+            assert(ok_cl && clen == bedrock_proto::g_nn.cert_der.len);
+            assert(hbody[6..6 + clen] == bedrock_proto::g_nn.cert_der);
+        } else if htype == bedrock_proto::DTLS_HS_SERVER_KEY_EXCHANGE {
+            saw_ske = true;
+            assert(hbody[0] == 3 && hbody[1] == 0x00 && hbody[2] == 0x18 && hbody[3] == 97 && hbody[4] == 0x04);
+            srv_pub.append(hbody[4..101]);
+        } else if htype == bedrock_proto::DTLS_HS_SERVER_HELLO_DONE {
+            saw_shd = true;
+        }
+    }
+    assert(saw_sh && saw_crt && saw_ske && saw_shd && srand.len == 32 && srv_pub.len == 97);
+
+    // Client generates ephemeral P-384 keypair and builds ClientKeyExchange + CCS + encrypted Finished.
+    var cpriv: u8[>..] = [];
+    var cpub:  u8[>..] = [];
+    assert(auth::p384_keygen(cpriv, cpub));
+    var cke_body: u8[>..] = [];
+    cke_body.push(97);
+    cke_body.push(0x04);
+    cke_body.append(cpub);
+    var cke_hs: u8[>..] = [];
+    dtls_test_build_hs(bedrock_proto::DTLS_HS_CLIENT_KEY_EXCHANGE, 2, cke_body, cke_hs);
+    client_transcript.append(cke_hs);
+
+    var pms: u8[>..] = [];
+    assert(auth::p384_shared_secret(cpriv, srv_pub, pms) && pms.len == 48);
+    var ems_hash: u8[>..] = [];
+    auth::sha256_raw(client_transcript, ems_hash);
+    var ms: u8[>..] = [];
+    auth::tls12_prf_sha256(pms, "extended master secret", ems_hash, 48, ms);
+    var kseed: u8[>..] = [];
+    kseed.append(srand);
+    kseed.append(crand);
+    var kb: u8[>..] = [];
+    auth::tls12_prf_sha256(ms, "key expansion", kseed, 40, kb);
+    let c_key = kb[0..16];
+    let s_key = kb[16..32];
+    let c_iv = kb[32..36];
+    let s_iv = kb[36..40];
+
+    var cfin_vd: u8[>..] = [];
+    auth::tls12_prf_sha256(ms, "client finished", ems_hash, 12, cfin_vd);
+    var cfin_hs: u8[>..] = [];
+    dtls_test_build_hs(bedrock_proto::DTLS_HS_FINISHED, 3, cfin_vd, cfin_hs);
+    client_transcript.append(cfin_hs);
+
+    // Encrypt client Finished (epoch 1, seq 0).
+    var enonce0: u8[>..] = [];
+    binary::write_u16be(enonce0, 1);
+    bedrock_proto::dtls_write_u48be(enonce0, 0);
+    var nonce0: u8[>..] = [];
+    nonce0.append(c_iv);
+    nonce0.append(enonce0);
+    var aad0: u8[>..] = [];
+    binary::write_u16be(aad0, 1);
+    bedrock_proto::dtls_write_u48be(aad0, 0);
+    aad0.push(bedrock_proto::DTLS_CT_HANDSHAKE);
+    aad0.push(0xFE);
+    aad0.push(0xFD);
+    binary::write_u16be(aad0, cfin_hs.len as u16);
+    var ct0: u8[>..] = [];
+    assert(auth::aes128_gcm_encrypt(c_key, nonce0, aad0, cfin_hs, ct0));
+    var cfin_frag: u8[>..] = [];
+    cfin_frag.append(enonce0);
+    cfin_frag.append(ct0);
+
+    var dgram3: u8[>..] = [];
+    dtls_test_append_record(bedrock_proto::DTLS_CT_HANDSHAKE, 0, 2, cke_hs, dgram3);
+    let ccs_b: u8[1] = [1];
+    dtls_test_append_record(bedrock_proto::DTLS_CT_CCS, 0, 3, ccs_b, dgram3);
+    dtls_test_append_record(bedrock_proto::DTLS_CT_HANDSHAKE, 1, 0, cfin_frag, dgram3);
+
+    var reply3: u8[>..] = [];
+    var app3:   u8[>..] = [];
+    assert(bedrock_proto::dtls_handle_datagram(sess, dgram3, reply3, app3));
+    assert(sess.state == bedrock_proto::DTLS_STATE_ESTABLISHED);
+    assert(reply3.len > 14 + 13 + 24);
+    assert(reply3[0] == bedrock_proto::DTLS_CT_CCS);
+    assert(reply3[14] == bedrock_proto::DTLS_CT_HANDSHAKE);
+
+    // Client decrypts server Finished and verifies server verify_data.
+    let sfin_len_u16, ok_sf = binary::read_u16be(reply3, 14 + 11);
+    assert(ok_sf);
+    let sfin_frag = reply3[14 + 13..14 + 13 + (sfin_len_u16 as i64)];
+    var snonce0: u8[>..] = [];
+    snonce0.append(s_iv);
+    snonce0.append(sfin_frag[0..8]);
+    var saad0: u8[>..] = [];
+    binary::write_u16be(saad0, 1);
+    bedrock_proto::dtls_write_u48be(saad0, 0);
+    saad0.push(bedrock_proto::DTLS_CT_HANDSHAKE);
+    saad0.push(0xFE);
+    saad0.push(0xFD);
+    binary::write_u16be(saad0, (sfin_frag.len - 24) as u16);
+    var sfin_plain: u8[>..] = [];
+    assert(auth::aes128_gcm_decrypt(s_key, snonce0, saad0, sfin_frag[8..], sfin_plain));
+    assert(sfin_plain.len == 24 && sfin_plain[0] == bedrock_proto::DTLS_HS_FINISHED);
+
+    var shash: u8[>..] = [];
+    auth::sha256_raw(client_transcript, shash);
+    var expected_sfin: u8[>..] = [];
+    auth::tls12_prf_sha256(ms, "server finished", shash, 12, expected_sfin);
+    assert(sfin_plain[12..24] == expected_sfin);
+
+    // 3. Test bidirectional ApplicationData encryption/decryption with an SCTP INIT payload.
+    var sctp_init: u8[>..] = [];
+    binary::write_u16be(sctp_init, 5000);
+    binary::write_u16be(sctp_init, 5000);
+    binary::write_u32be(sctp_init, 0);
+    binary::write_u32le(sctp_init, 0);
+    sctp_init.push(1); // INIT
+    sctp_init.push(0);
+    binary::write_u16be(sctp_init, 20);
+    binary::write_u32be(sctp_init, 0x11223344);
+    binary::write_u32be(sctp_init, 65536);
+    binary::write_u16be(sctp_init, 1024);
+    binary::write_u16be(sctp_init, 1024);
+    binary::write_u32be(sctp_init, 100);
+    bedrock_proto::sctp_finalize_packet(sctp_init);
+
+    var enonce1: u8[>..] = [];
+    binary::write_u16be(enonce1, 1);
+    bedrock_proto::dtls_write_u48be(enonce1, 1);
+    var nonce1: u8[>..] = [];
+    nonce1.append(c_iv);
+    nonce1.append(enonce1);
+    var aad1: u8[>..] = [];
+    binary::write_u16be(aad1, 1);
+    bedrock_proto::dtls_write_u48be(aad1, 1);
+    aad1.push(bedrock_proto::DTLS_CT_APP_DATA);
+    aad1.push(0xFE);
+    aad1.push(0xFD);
+    binary::write_u16be(aad1, sctp_init.len as u16);
+    var ct1: u8[>..] = [];
+    assert(auth::aes128_gcm_encrypt(c_key, nonce1, aad1, sctp_init, ct1));
+    var app_frag: u8[>..] = [];
+    app_frag.append(enonce1);
+    app_frag.append(ct1);
+    var dgram4: u8[>..] = [];
+    dtls_test_append_record(bedrock_proto::DTLS_CT_APP_DATA, 1, 1, app_frag, dgram4);
+
+    var reply4: u8[>..] = [];
+    var app4:   u8[>..] = [];
+    assert(bedrock_proto::dtls_handle_datagram(sess, dgram4, reply4, app4));
+    assert(app4 == sctp_init);
+
+    var sctp_reply: u8[>..] = [];
+    var game_out:   u8[>..] = [];
+    assert(bedrock_proto::sctp_handle_packet(sess.sctp, 5000, 5000, app4, sctp_reply, game_out));
+    assert(sctp_reply.len >= 40 && sctp_reply[12] == 2); // INIT-ACK
+
+    var dtls_srv_app: u8[>..] = [];
+    assert(bedrock_proto::dtls_encrypt_app_data(sess, sctp_reply, dtls_srv_app));
+    assert(dtls_srv_app[0] == bedrock_proto::DTLS_CT_APP_DATA);
+}
+
+fn test_nethernet_real_client_hardening() {
+    // 1. SDP answer echoes custom a=mid and a=sctp-port and normalizes localhost -> 127.0.0.1.
+    var cand_local: u8[>..] = [];
+    bedrock_proto::nn_resolve_candidate_ip("localhost", cand_local);
+    assert(cand_local == "127.0.0.1");
+
+    var srv = bedrock_proto::Server {};
+    srv.port = 19132;
+    let custom_offer = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:data\r\na=sctp-port:5002\r\n";
+    var sdp_ans: u8[>..] = [];
+    assert(bedrock_proto::build_nethernet_sdp_answer_for_offer(srv, "127.0.0.1", custom_offer, sdp_ans));
+    assert(has_bytes(sdp_ans, "a=group:BUNDLE data\r\n"));
+    assert(has_bytes(sdp_ans, "a=mid:data\r\n"));
+    assert(has_bytes(sdp_ans, "a=sctp-port:5002\r\n"));
+    assert(has_bytes(sdp_ans, "typ host generation 0\r\n"));
+
+    // 2. STUN: IPv4-mapped IPv6 parsing + server-initiated Binding Request USERNAME roundtrip.
+    var oct: u8[4] = [0, 0, 0, 0];
+    assert(bedrock_proto::nn_parse_ipv4_octets("::ffff:127.0.0.1", oct));
+    assert(oct[0] == 127 && oct[1] == 0 && oct[2] == 0 && oct[3] == 1);
+
+    let tx_id: u8[12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    var stun_req: u8[>..] = [];
+    assert(bedrock_proto::build_stun_binding_request(tx_id, "clientfrag", "lwgo", "clientpassword1234567890", stun_req));
+    assert(bedrock_proto::nn_is_stun_packet(stun_req));
+    assert(bedrock_proto::nn_is_stun_binding_request(stun_req));
+    var parsed_ufrag: u8[>..] = [];
+    assert(bedrock_proto::nn_parse_stun_username_remote(stun_req, parsed_ufrag));
+    assert(parsed_ufrag == "lwgo");
+
+    // 3. DTLS: retransmitted ClientHello #1 keeps HVR msg_seq == 0 and ServerHello msg_seq == 1.
+    var sess = bedrock_proto::DtlsSession {};
+    var crand: u8[>..] = [];
+    auth::random_bytes(32, crand);
+    var ch1_body: u8[>..] = [];
+    var empty_c:  u8[>..] = [];
+    dtls_test_build_client_hello(crand, empty_c, ch1_body);
+    var ch1_hs: u8[>..] = [];
+    dtls_test_build_hs(bedrock_proto::DTLS_HS_CLIENT_HELLO, 0, ch1_body, ch1_hs);
+    var dgram1: u8[>..] = [];
+    dtls_test_append_record(bedrock_proto::DTLS_CT_HANDSHAKE, 0, 0, ch1_hs, dgram1);
+
+    var r1a: u8[>..] = [];
+    var a1a: u8[>..] = [];
+    assert(bedrock_proto::dtls_handle_datagram(sess, dgram1, r1a, a1a));
+    var r1b: u8[>..] = [];
+    var a1b: u8[>..] = [];
+    assert(bedrock_proto::dtls_handle_datagram(sess, dgram1, r1b, a1b));
+    let hvr_seq, ok_hs = binary::read_u16be(r1b, 13 + 4);
+    assert(ok_hs && hvr_seq == 0);
+    assert(sess.msg_seq_tx == 1);
+
+    // 4. SCTP: B=1/E=0 + B=0/E=1 fragmented DATA chunk reassembly (NetherNet 1-byte header only on B=1).
+    var assoc = bedrock_proto::SctpAssoc {
+        established: true,
+        local_tag:   0x11111111,
+        remote_tag:  0x22222222,
+        local_tsn:   10,
+    };
+    var pkt1: u8[>..] = [];
+    bedrock_proto::sctp_ensure_header(pkt1, 5000, 5000, assoc.local_tag);
+    let seg1: u8[4] = [0x00, 0xFE, 0x00, 0xAA]; // segments_remaining=0 + first 3 bytes
+    bedrock_proto::sctp_append_data_chunk(pkt1, bedrock_proto::SCTP_DATA_FLAG_B, 1, 0, 0, bedrock_proto::SCTP_PPID_BINARY, seg1);
+    bedrock_proto::sctp_finalize_packet(pkt1);
+
+    var rep1: u8[>..] = [];
+    var msg1: u8[>..] = [];
+    assert(bedrock_proto::sctp_handle_packet(assoc, 5000, 5000, pkt1, rep1, msg1));
+    assert(msg1.len == 0); // Not yet complete (E=0)
+
+    var pkt2: u8[>..] = [];
+    bedrock_proto::sctp_ensure_header(pkt2, 5000, 5000, assoc.local_tag);
+    let seg2: u8[2] = [0xBB, 0xCC]; // Continuation without 1-byte header
+    bedrock_proto::sctp_append_data_chunk(pkt2, bedrock_proto::SCTP_DATA_FLAG_E, 2, 0, 0, bedrock_proto::SCTP_PPID_BINARY, seg2);
+    bedrock_proto::sctp_finalize_packet(pkt2);
+
+    var rep2: u8[>..] = [];
+    var msg2: u8[>..] = [];
+    assert(bedrock_proto::sctp_handle_packet(assoc, 5000, 5000, pkt2, rep2, msg2));
+    assert(msg2.len == 5 && msg2[0] == 0xFE && msg2[1] == 0x00 && msg2[2] == 0xAA && msg2[3] == 0xBB && msg2[4] == 0xCC);
+}
+
 fn run_all() {
     test_start_game_2666_layout();
     test_level_chunk_client_biome_update_flag();
@@ -209,6 +579,8 @@ fn run_all() {
     test_animate_hand_field();
     test_inventory_transaction_hand_fields();
     test_raknet_pong_and_login_rejection_and_optional_packets();
+    test_nethernet_dtls12_handshake_and_sctp_roundtrip();
+    test_nethernet_real_client_hardening();
     print("[PASS] test_area02_bedrock_protocol");
 }
 

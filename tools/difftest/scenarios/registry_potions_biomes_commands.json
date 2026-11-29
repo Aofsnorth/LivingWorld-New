@@ -1,0 +1,936 @@
+[
+  {
+    "name": "registry_potions_all_46",
+    "area": "7_items_enchants_xp",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:awkward\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:fire_resistance\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:harming\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:healing\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:infested\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:invisibility\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:leaping\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_fire_resistance\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_invisibility\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_leaping\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_night_vision\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_poison\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_regeneration\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_slow_falling\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_slowness\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_strength\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_swiftness\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_turtle_master\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_water_breathing\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:long_weakness\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:luck\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:mundane\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:night_vision\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:oozing\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:poison\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:regeneration\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:slow_falling\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:slowness\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:strength\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:strong_harming\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:strong_healing\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:strong_leaping\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:strong_poison\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:strong_regeneration\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:strong_slowness\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:strong_strength\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:strong_swiftness\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:strong_turtle_master\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:swiftness\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:thick\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:turtle_master\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:water\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:water_breathing\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:weakness\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:weaving\"}] 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:potion[potion_contents={potion:\"minecraft:wind_charged\"}] 1"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.4
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_biomes_part_1",
+    "area": "3_worldgen",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "fillbiome 0 64 0 4 68 4 minecraft:badlands"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 8 64 0 12 68 4 minecraft:bamboo_jungle"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 16 64 0 20 68 4 minecraft:basalt_deltas"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 24 64 0 28 68 4 minecraft:beach"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 32 64 0 36 68 4 minecraft:birch_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 40 64 0 44 68 4 minecraft:cherry_grove"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 48 64 0 52 68 4 minecraft:cold_ocean"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 56 64 0 60 68 4 minecraft:crimson_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 0 64 8 4 68 12 minecraft:dappled_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 8 64 8 12 68 12 minecraft:dark_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 16 64 8 20 68 12 minecraft:deep_cold_ocean"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 24 64 8 28 68 12 minecraft:deep_dark"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 32 64 8 36 68 12 minecraft:deep_frozen_ocean"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 40 64 8 44 68 12 minecraft:deep_lukewarm_ocean"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 48 64 8 52 68 12 minecraft:deep_ocean"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 56 64 8 60 68 12 minecraft:desert"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 0 64 16 4 68 20 minecraft:dripstone_caves"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 8 64 16 12 68 20 minecraft:end_barrens"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 16 64 16 20 68 20 minecraft:end_highlands"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 24 64 16 28 68 20 minecraft:end_midlands"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 32 64 16 36 68 20 minecraft:eroded_badlands"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 40 64 16 44 68 20 minecraft:flower_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 48 64 16 52 68 20 minecraft:forest"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 56 64 16 60 68 20 minecraft:frozen_ocean"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 0 64 24 4 68 28 minecraft:frozen_peaks"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 8 64 24 12 68 28 minecraft:frozen_river"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 16 64 24 20 68 28 minecraft:grove"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 24 64 24 28 68 28 minecraft:ice_spikes"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 32 64 24 36 68 28 minecraft:jagged_peaks"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 40 64 24 44 68 28 minecraft:jungle"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 48 64 24 52 68 28 minecraft:lukewarm_ocean"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 56 64 24 60 68 28 minecraft:lush_caves"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 0 64 32 4 68 36 minecraft:mangrove_swamp"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 8 64 32 12 68 36 minecraft:meadow"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.4
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_biomes_part_2",
+    "area": "3_worldgen",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "fillbiome 0 64 0 4 68 4 minecraft:mushroom_fields"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 8 64 0 12 68 4 minecraft:nether_wastes"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 16 64 0 20 68 4 minecraft:ocean"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 24 64 0 28 68 4 minecraft:old_growth_birch_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 32 64 0 36 68 4 minecraft:old_growth_pine_taiga"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 40 64 0 44 68 4 minecraft:old_growth_spruce_taiga"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 48 64 0 52 68 4 minecraft:pale_garden"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 56 64 0 60 68 4 minecraft:plains"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 0 64 8 4 68 12 minecraft:river"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 8 64 8 12 68 12 minecraft:savanna"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 16 64 8 20 68 12 minecraft:savanna_plateau"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 24 64 8 28 68 12 minecraft:small_end_islands"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 32 64 8 36 68 12 minecraft:snowy_beach"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 40 64 8 44 68 12 minecraft:snowy_plains"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 48 64 8 52 68 12 minecraft:snowy_slopes"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 56 64 8 60 68 12 minecraft:snowy_taiga"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 0 64 16 4 68 20 minecraft:soul_sand_valley"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 8 64 16 12 68 20 minecraft:sparse_jungle"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 16 64 16 20 68 20 minecraft:stony_peaks"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 24 64 16 28 68 20 minecraft:stony_shore"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 32 64 16 36 68 20 minecraft:sulfur_caves"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 40 64 16 44 68 20 minecraft:sunflower_plains"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 48 64 16 52 68 20 minecraft:swamp"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 56 64 16 60 68 20 minecraft:taiga"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 0 64 24 4 68 28 minecraft:the_end"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 8 64 24 12 68 28 minecraft:the_void"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 16 64 24 20 68 28 minecraft:warm_ocean"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 24 64 24 28 68 28 minecraft:warped_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 32 64 24 36 68 28 minecraft:windswept_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 40 64 24 44 68 28 minecraft:windswept_gravelly_hills"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 48 64 24 52 68 28 minecraft:windswept_hills"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 56 64 24 60 68 28 minecraft:windswept_savanna"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 0 64 32 4 68 36 minecraft:wooded_badlands"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.4
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_commands_world_and_blocks",
+    "area": "11_commands",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clone 0 64 0 0 64 0 2 64 2"
+      },
+      {
+        "action": "command",
+        "cmd": "difficulty normal"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 0 64 0 1 64 1 minecraft:stone"
+      },
+      {
+        "action": "command",
+        "cmd": "fillbiome 0 64 0 4 68 4 minecraft:plains"
+      },
+      {
+        "action": "command",
+        "cmd": "forceload query"
+      },
+      {
+        "action": "command",
+        "cmd": "gamerule doDaylightCycle"
+      },
+      {
+        "action": "command",
+        "cmd": "locate biome minecraft:plains"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:happy_villager 0 66 0 0 0 0 0 1"
+      },
+      {
+        "action": "command",
+        "cmd": "place feature minecraft:oak 8 64 8"
+      },
+      {
+        "action": "command",
+        "cmd": "playsound minecraft:entity.experience_orb.pickup master @s"
+      },
+      {
+        "action": "command",
+        "cmd": "posteffect clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "seed"
+      },
+      {
+        "action": "command",
+        "cmd": "setblock 0 64 0 minecraft:stone"
+      },
+      {
+        "action": "command",
+        "cmd": "setworldspawn 0 64 0"
+      },
+      {
+        "action": "command",
+        "cmd": "stopsound @s"
+      },
+      {
+        "action": "command",
+        "cmd": "summon minecraft:armor_stand 4 64 4"
+      },
+      {
+        "action": "command",
+        "cmd": "tick query"
+      },
+      {
+        "action": "command",
+        "cmd": "time query daytime"
+      },
+      {
+        "action": "command",
+        "cmd": "waypoint list"
+      },
+      {
+        "action": "command",
+        "cmd": "weather clear"
+      },
+      {
+        "action": "command",
+        "cmd": "worldborder get"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.4
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_commands_player_and_gameplay",
+    "area": "11_commands",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "advancement grant @s only minecraft:story/root"
+      },
+      {
+        "action": "command",
+        "cmd": "attribute @s minecraft:max_health get"
+      },
+      {
+        "action": "command",
+        "cmd": "bossbar list"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 0 minecraft:generic"
+      },
+      {
+        "action": "command",
+        "cmd": "effect clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:unbreaking 1"
+      },
+      {
+        "action": "command",
+        "cmd": "experience query @s levels"
+      },
+      {
+        "action": "command",
+        "cmd": "gamemode survival @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:stone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "item replace entity @s hotbar.0 with minecraft:stick 1"
+      },
+      {
+        "action": "command",
+        "cmd": "kill @e[type=minecraft:item,limit=1]"
+      },
+      {
+        "action": "command",
+        "cmd": "loot give @s loot minecraft:chests/spawn_bonus_chest"
+      },
+      {
+        "action": "command",
+        "cmd": "recipe give @s minecraft:crafting_table"
+      },
+      {
+        "action": "command",
+        "cmd": "ride @s dismount"
+      },
+      {
+        "action": "command",
+        "cmd": "rotate @s 0 0"
+      },
+      {
+        "action": "command",
+        "cmd": "scoreboard objectives list"
+      },
+      {
+        "action": "command",
+        "cmd": "spawnpoint @s 0 64 0"
+      },
+      {
+        "action": "command",
+        "cmd": "spectate"
+      },
+      {
+        "action": "command",
+        "cmd": "spreadplayers 0 0 1 8 false @s"
+      },
+      {
+        "action": "command",
+        "cmd": "swing @s mainhand"
+      },
+      {
+        "action": "command",
+        "cmd": "tag @s list"
+      },
+      {
+        "action": "command",
+        "cmd": "team list"
+      },
+      {
+        "action": "command",
+        "cmd": "teleport @s 0 64 0"
+      },
+      {
+        "action": "command",
+        "cmd": "title @s clear"
+      },
+      {
+        "action": "command",
+        "cmd": "tp @s 0 64 0"
+      },
+      {
+        "action": "command",
+        "cmd": "trigger difftest_trigger"
+      },
+      {
+        "action": "command",
+        "cmd": "xp query @s points"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.4
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_commands_chat_and_scripting",
+    "area": "11_commands",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "compute 1 + 1"
+      },
+      {
+        "action": "command",
+        "cmd": "data get entity @s Pos"
+      },
+      {
+        "action": "command",
+        "cmd": "datapack list"
+      },
+      {
+        "action": "command",
+        "cmd": "dialog clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "execute run seed"
+      },
+      {
+        "action": "command",
+        "cmd": "fetchprofile name DiffTestDummy"
+      },
+      {
+        "action": "command",
+        "cmd": "function minecraft:test"
+      },
+      {
+        "action": "command",
+        "cmd": "help"
+      },
+      {
+        "action": "command",
+        "cmd": "list"
+      },
+      {
+        "action": "command",
+        "cmd": "me tests difftest registry commands"
+      },
+      {
+        "action": "command",
+        "cmd": "msg @s difftest_msg"
+      },
+      {
+        "action": "command",
+        "cmd": "random value 1..10"
+      },
+      {
+        "action": "command",
+        "cmd": "return 0"
+      },
+      {
+        "action": "command",
+        "cmd": "say difftest_commands_check"
+      },
+      {
+        "action": "command",
+        "cmd": "schedule clear minecraft:test"
+      },
+      {
+        "action": "command",
+        "cmd": "stopwatch query lw:difftest"
+      },
+      {
+        "action": "command",
+        "cmd": "teammsg difftest_teammsg"
+      },
+      {
+        "action": "command",
+        "cmd": "tell @s difftest_tell"
+      },
+      {
+        "action": "command",
+        "cmd": "tellraw @s {\"text\":\"difftest_tellraw\"}"
+      },
+      {
+        "action": "command",
+        "cmd": "test verify"
+      },
+      {
+        "action": "command",
+        "cmd": "tm difftest_tm"
+      },
+      {
+        "action": "command",
+        "cmd": "version"
+      },
+      {
+        "action": "command",
+        "cmd": "w @s difftest_w"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.4
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_commands_server_and_admin",
+    "area": "11_commands",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "ban DiffTestDummy difftest_ban"
+      },
+      {
+        "action": "command",
+        "cmd": "ban-ip 192.0.2.1 difftest_ban_ip"
+      },
+      {
+        "action": "command",
+        "cmd": "banlist players"
+      },
+      {
+        "action": "command",
+        "cmd": "debug start"
+      },
+      {
+        "action": "command",
+        "cmd": "defaultgamemode survival"
+      },
+      {
+        "action": "command",
+        "cmd": "deop DiffTestDummy"
+      },
+      {
+        "action": "command",
+        "cmd": "jfr start"
+      },
+      {
+        "action": "command",
+        "cmd": "kick DiffTestDummy difftest_kick"
+      },
+      {
+        "action": "command",
+        "cmd": "op DiffTestDummy"
+      },
+      {
+        "action": "command",
+        "cmd": "pardon DiffTestDummy"
+      },
+      {
+        "action": "command",
+        "cmd": "pardon-ip 192.0.2.1"
+      },
+      {
+        "action": "command",
+        "cmd": "perf start"
+      },
+      {
+        "action": "command",
+        "cmd": "publish false"
+      },
+      {
+        "action": "command",
+        "cmd": "reload"
+      },
+      {
+        "action": "command",
+        "cmd": "save-all"
+      },
+      {
+        "action": "command",
+        "cmd": "save-off"
+      },
+      {
+        "action": "command",
+        "cmd": "save-on"
+      },
+      {
+        "action": "command",
+        "cmd": "setidletimeout 0"
+      },
+      {
+        "action": "command",
+        "cmd": "transfer 127.0.0.1 25565 DiffTestDummy"
+      },
+      {
+        "action": "command",
+        "cmd": "unpublish"
+      },
+      {
+        "action": "command",
+        "cmd": "whitelist list"
+      },
+      {
+        "action": "command",
+        "cmd": "stop"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.4
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  }
+]

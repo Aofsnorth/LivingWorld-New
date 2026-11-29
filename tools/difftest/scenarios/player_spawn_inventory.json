@@ -1,0 +1,83 @@
+[
+  {
+    "name": "player_spawnpoint_and_worldspawn",
+    "area": "10_player",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setworldspawn 0 64 0"},
+      {"action": "command", "cmd": "spawnpoint @s 2 64 2"},
+      {"action": "command", "cmd": "gamemode survival @s"},
+      {"action": "move", "x": 2.5, "y": 64.0, "z": 2.5, "on_ground": true},
+      {"action": "command", "cmd": "damage @s 4"},
+      {"action": "command", "cmd": "effect give @s minecraft:regeneration 5 1"},
+      {"action": "command", "cmd": "effect give @s minecraft:absorption 10 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:resistance 10 0"},
+      {"action": "wait", "seconds": 0.5}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "inventory_hotbar_armor_and_clear",
+    "area": "10_player",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "give @s minecraft:netherite_sword 1"},
+      {"action": "command", "cmd": "give @s minecraft:shield 1"},
+      {"action": "command", "cmd": "give @s minecraft:golden_apple 4"},
+      {"action": "command", "cmd": "give @s minecraft:ender_pearl 4"},
+      {"action": "command", "cmd": "give @s minecraft:torch 16"},
+      {"action": "command", "cmd": "item replace entity @s armor.head with minecraft:diamond_helmet"},
+      {"action": "command", "cmd": "item replace entity @s armor.chest with minecraft:diamond_chestplate"},
+      {"action": "command", "cmd": "item replace entity @s armor.legs with minecraft:diamond_leggings"},
+      {"action": "command", "cmd": "item replace entity @s armor.feet with minecraft:diamond_boots"},
+      {"action": "slot", "slot": 0},
+      {"action": "slot", "slot": 1},
+      {"action": "command", "cmd": "clear @s minecraft:torch 8"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "container_click_ender_chest_and_barrel",
+    "area": "6_containers",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 3 64 4 minecraft:ender_chest"},
+      {"action": "interact", "x": 3, "y": 64, "z": 4, "face": 1},
+      {"action": "container_click", "window_id": 1, "slot": 0, "button": 0, "mode": 0},
+      {"action": "command", "cmd": "setblock 5 64 4 minecraft:barrel"},
+      {"action": "interact", "x": 5, "y": 64, "z": 4, "face": 1},
+      {"action": "container_click", "window_id": 2, "slot": 0, "button": 0, "mode": 0},
+      {"action": "command", "cmd": "setblock 7 64 4 minecraft:shulker_box"},
+      {"action": "interact", "x": 7, "y": 64, "z": 4, "face": 1},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "player_attributes_and_status_effects",
+    "area": "10_player",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "attribute @s minecraft:max_health base set 20"},
+      {"action": "command", "cmd": "effect give @s minecraft:night_vision 20 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:invisibility 10 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:levitation 2 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:dolphins_grace 5 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:health_boost 10 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:hero_of_the_village 10 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:luck 10 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:unluck 10 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:darkness 5 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:nausea 5 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:bad_omen 10 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:raid_omen 10 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:trial_omen 10 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:oozing 10 0"},
+      {"action": "command", "cmd": "effect give @s minecraft:weaving 10 0"},
+      {"action": "wait", "seconds": 0.4},
+      {"action": "command", "cmd": "effect clear @s"}
+    ],
+    "expect": {"logged_in": true}
+  }
+]

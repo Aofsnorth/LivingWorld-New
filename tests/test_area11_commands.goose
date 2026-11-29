@@ -14,6 +14,8 @@ import lw.gameplay.permission;
 import lw.world.world;
 import lw.world.weather;
 import lw.entity.player;
+import lw.entity.mob;
+import lw.protocol.java_packets;
 import lw.command.command;
 
 fn contains_substr(hay: const u8[:], needle: const u8[:]) -> bool {
@@ -369,7 +371,7 @@ fn test_core_vanilla_commands_dispatch() {
 
     // Registry backward compatibility + extended count
     assert(command::spec_count() == 23);
-    assert(command::total_spec_count() == 31);
+    assert(command::total_spec_count() == 32);
     let _, ok_gr = command::find_spec("gamerule");
     assert(ok_gr);
     let _, ok_adv = command::find_spec("advancement");
@@ -378,12 +380,175 @@ fn test_core_vanilla_commands_dispatch() {
     assert(ok_rec);
 }
 
+fn test_summon_zombie_id_and_centering() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 12345);
+    var pmgr = player::Manager {};
+    let _ = player::spawn_player(pmgr, "Steve", version::Edition.Java, 10.0, 64.0, 20.0, 1);
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_GAMEMASTER);
+
+    // /summon zombie 5 64 5 -> target_name="zombie", centered (5.5, 64.0, 5.5), Java 26.3 type ID 154
+    let r_z = command::dispatch("Steve", false, "/summon zombie 5 64 5", w, pmgr, perms);
+    let is_sum_z = match r_z.action { SummonMob => true, _ => false };
+    assert(r_z.ok && is_sum_z);
+    assert(r_z.target_name == "zombie" && r_z.extra_text == "minecraft:zombie");
+    assert(abs(r_z.fx - 5.5) < 0.0001 && abs(r_z.fy - 64.0) < 0.0001 && abs(r_z.fz - 5.5) < 0.0001);
+
+    var mobs = mob::Store {};
+    let z_eid = mob::spawn_by_name(mobs, r_z.target_name, r_z.fx, r_z.fy, r_z.fz);
+    let z_idx = mob::find_by_entity_id(mobs, z_eid);
+    assert(z_idx >= 0);
+    assert(mobs.mobs[z_idx].species == mob::MOB_ZOMBIE);
+    assert(java_packets::mob_kind_to_java_type(mobs.mobs[z_idx].kind) == 154);
+
+    // Negative integer coords center toward +0.5 (block -3 -> -2.5, block -1 -> -0.5)
+    let r_neg = command::dispatch("Steve", false, "/summon zombie -3 64 -1", w, pmgr, perms);
+    assert(r_neg.ok && abs(r_neg.fx - -2.5) < 0.0001 && abs(r_neg.fy - 64.0) < 0.0001 && abs(r_neg.fz - -0.5) < 0.0001);
+
+    // Explicit decimal coords and relative (~) coords are NOT centered
+    let r_dec = command::dispatch("Steve", false, "/summon zombie 5.0 64 5.25", w, pmgr, perms);
+    assert(r_dec.ok && abs(r_dec.fx - 5.0) < 0.0001 && abs(r_dec.fy - 64.0) < 0.0001 && abs(r_dec.fz - 5.25) < 0.0001);
+
+    let r_rel = command::dispatch("Steve", false, "/summon minecraft:zombie ~2 ~ ~-1", w, pmgr, perms);
+    assert(r_rel.ok && r_rel.target_name == "zombie");
+    assert(abs(r_rel.fx - 12.0) < 0.0001 && abs(r_rel.fy - 64.0) < 0.0001 && abs(r_rel.fz - 19.0) < 0.0001);
+
+    // Verify other summonable mobs resolve to exact Java 26.3 protocol IDs (creeper=32, skeleton=118, pig=101)
+    let r_cr = command::dispatch("Steve", false, "/summon creeper 2 64 0", w, pmgr, perms);
+    assert(r_cr.ok && r_cr.target_name == "creeper" && abs(r_cr.fx - 2.5) < 0.0001 && abs(r_cr.fz - 0.5) < 0.0001);
+    let cr_idx = mob::find_by_entity_id(mobs, mob::spawn_by_name(mobs, r_cr.target_name, r_cr.fx, r_cr.fy, r_cr.fz));
+    assert(cr_idx >= 0 && java_packets::mob_kind_to_java_type(mobs.mobs[cr_idx].kind) == 32);
+
+    let r_sk = command::dispatch("Steve", false, "/summon skeleton 0 64 0", w, pmgr, perms);
+    assert(r_sk.ok && r_sk.target_name == "skeleton");
+    let sk_idx = mob::find_by_entity_id(mobs, mob::spawn_by_name(mobs, r_sk.target_name, r_sk.fx, r_sk.fy, r_sk.fz));
+    assert(sk_idx >= 0 && java_packets::mob_kind_to_java_type(mobs.mobs[sk_idx].kind) == 118);
+
+    let r_pg = command::dispatch("Steve", false, "/summon pig 0 64 0", w, pmgr, perms);
+    assert(r_pg.ok && r_pg.target_name == "pig");
+    let pg_idx = mob::find_by_entity_id(mobs, mob::spawn_by_name(mobs, r_pg.target_name, r_pg.fx, r_pg.fy, r_pg.fz));
+    assert(pg_idx >= 0 && java_packets::mob_kind_to_java_type(mobs.mobs[pg_idx].kind) == 101);
+
+    // /effect give Steve clear must be rejected (not fall through to clear)
+    let ef_bad = command::dispatch("Steve", false, "/effect give Steve clear", w, pmgr, perms);
+    assert(!ef_bad.ok);
+}
+
+fn test_tick_freeze_step_rate_and_packets() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 12345);
+    var pmgr = player::Manager {};
+    let _ = player::spawn_player(pmgr, "Gamemaster", version::Edition.Java, 0.0, 64.0, 0.0, 1);
+    let _ = player::spawn_player(pmgr, "Admin", version::Edition.Java, 0.0, 64.0, 0.0, 2);
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "Gamemaster", permission::OP_LEVEL_GAMEMASTER);
+    permission::set_op_level(perms, "Admin", permission::OP_LEVEL_ADMIN);
+
+    // Registry lookup
+    let sp, ok_sp = command::find_spec("tick");
+    assert(ok_sp && sp.name == "tick" && sp.op_level == 3);
+
+    // RBAC: OP level 2 denied, OP level 3 allowed
+    let r_deny = command::dispatch("Gamemaster", false, "/tick freeze", w, pmgr, perms);
+    assert(!r_deny.ok);
+    let r_query0 = command::dispatch("Admin", false, "/tick query", w, pmgr, perms);
+    assert(r_query0.ok && !w.tick_frozen);
+
+    // Normal world ticking advances age & daytime
+    let age0 = w.age;
+    let day0 = w.daytime;
+    world::tick(w);
+    assert(w.age == age0 + 1 && w.daytime == day0 + 1);
+
+    // /tick step while unfrozen is rejected
+    let r_step_err = command::dispatch("Admin", false, "/tick step 5", w, pmgr, perms);
+    assert(!r_step_err.ok);
+
+    // /tick freeze pauses world::tick
+    let r_frz = command::dispatch("Admin", false, "/tick freeze", w, pmgr, perms);
+    let is_tc_frz = match r_frz.action { TickChange => true, _ => false };
+    assert(r_frz.ok && is_tc_frz && w.tick_frozen && world::is_simulation_paused(w));
+    assert(r_frz.output == "The game is frozen");
+    let age_frozen = w.age;
+    let day_frozen = w.daytime;
+    for _ in 5 { world::tick(w); }
+    assert(w.age == age_frozen && w.daytime == day_frozen);
+
+    // /tick step (default = 1) advances exactly 1 tick then re-pauses
+    let r_step1 = command::dispatch("Admin", false, "/tick step", w, pmgr, perms);
+    assert(r_step1.ok && r_step1.arg_i32 == 1 && w.tick_step_remaining == 1 && !world::is_simulation_paused(w));
+    world::tick(w);
+    world::tick(w);
+    world::tick(w);
+    assert(w.age == age_frozen + 1 && w.daytime == day_frozen + 1);
+    assert(w.tick_step_remaining == 0 && world::is_simulation_paused(w));
+
+    // /tick step 5 advances exactly 5 ticks then pauses again
+    let r_step5 = command::dispatch("Admin", false, "/tick step 5", w, pmgr, perms);
+    assert(r_step5.ok && r_step5.arg_i32 == 5 && w.tick_step_remaining == 5);
+    for _ in 8 { world::tick(w); }
+    assert(w.age == age_frozen + 6 && w.tick_step_remaining == 0 && world::is_simulation_paused(w));
+
+    // /tick step 2s = 40 ticks, then /tick step stop cancels remaining steps
+    let r_step2s = command::dispatch("Admin", false, "/tick step 2s", w, pmgr, perms);
+    assert(r_step2s.ok && w.tick_step_remaining == 40);
+    world::tick(w);
+    assert(w.tick_step_remaining == 39);
+    let r_stop = command::dispatch("Admin", false, "/tick step stop", w, pmgr, perms);
+    assert(r_stop.ok && w.tick_step_remaining == 0 && r_stop.output == "Stopped stepping");
+    let r_stop2 = command::dispatch("Admin", false, "/tick step stop", w, pmgr, perms);
+    assert(!r_stop2.ok);
+
+    // /tick rate validation & interval calculation
+    let r_rate_low = command::dispatch("Admin", false, "/tick rate 0.5", w, pmgr, perms);
+    assert(!r_rate_low.ok);
+    let r_rate_hi = command::dispatch("Admin", false, "/tick rate 10001", w, pmgr, perms);
+    assert(!r_rate_hi.ok);
+    let r_rate40 = command::dispatch("Admin", false, "/tick rate 40", w, pmgr, perms);
+    assert(r_rate40.ok && abs((w.tick_rate as f64) - 40.0) < 0.001);
+    assert(world::tick_interval_ns(w) == 25000000);
+
+    // /tick unfreeze resumes normal ticking
+    let r_unfrz = command::dispatch("Admin", false, "/tick unfreeze", w, pmgr, perms);
+    assert(r_unfrz.ok && !w.tick_frozen && r_unfrz.output == "The game is running normally");
+    let age_before_resume = w.age;
+    world::tick(w);
+    assert(w.age == age_before_resume + 1);
+
+    // /tick sprint 10 sets tick_interval_ns to 0 and decrements on each tick; /tick sprint stop cancels
+    let r_spr = command::dispatch("Admin", false, "/tick sprint 10", w, pmgr, perms);
+    assert(r_spr.ok && w.tick_sprint_remaining == 10 && world::tick_interval_ns(w) == 0);
+    world::tick(w);
+    assert(w.tick_sprint_remaining == 9);
+    let r_spr_stop = command::dispatch("Admin", false, "/tick sprint stop", w, pmgr, perms);
+    assert(r_spr_stop.ok && w.tick_sprint_remaining == 0 && world::tick_interval_ns(w) == 25000000);
+
+    // Verify Java 26.3 TickingState (0x82 = 130) & TickingStep (0x83 = 131) packet encoding
+    var wire_state: u8[>..] = [];
+    java_packets::encode_ticking_state(wire_state, 20.0, true);
+    // Framed: VarInt(len=7) + VarInt(130 -> 0x82, 0x01) + f32be(20.0 -> 0x41,0xA0,0x00,0x00) + bool(1)
+    assert(wire_state.len == 8);
+    assert(wire_state[0] == 7 && wire_state[1] == 0x82 && wire_state[2] == 0x01);
+    assert(wire_state[3] == 0x41 && wire_state[4] == 0xA0 && wire_state[5] == 0x00 && wire_state[6] == 0x00 && wire_state[7] == 1);
+
+    var wire_step: u8[>..] = [];
+    java_packets::encode_ticking_step(wire_step, 5);
+    // Framed: VarInt(len=3) + VarInt(131 -> 0x83, 0x01) + VarInt(5)
+    assert(wire_step.len == 4);
+    assert(wire_step[0] == 3 && wire_step[1] == 0x83 && wire_step[2] == 0x01 && wire_step[3] == 5);
+}
+
 fn run_all() {
     test_parser_coords_and_target_selectors();
     test_gamerules_vanilla_26_3();
     test_advancements_and_recipe_book();
     test_rbac_op_levels_0_to_4();
     test_core_vanilla_commands_dispatch();
+    test_summon_zombie_id_and_centering();
+    test_tick_freeze_step_rate_and_packets();
     print("[PASS] test_area11_commands");
 }
 

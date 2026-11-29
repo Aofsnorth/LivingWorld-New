@@ -64,13 +64,13 @@ fn test_projectiles_and_explosions() {
     assert(hits == 1 && pmgr.players[pidx].health == 14.0);
 
     // Explosion breaks dirt/grass but NOT bedrock
-    world::set_block(w, 8, 4, 8, blocks::DIRT);
-    world::set_block(w, 8, 5, 8, blocks::OBSIDIAN);
-    let destroyed = combat_sim::explode(w, pmgr, 8.0, 4.0, 8.0, 2.5);
+    world::set_block(w, 8, -60, 8, blocks::DIRT);
+    world::set_block(w, 8, -59, 8, blocks::OBSIDIAN);
+    let destroyed = combat_sim::explode(w, pmgr, 8.0, -60.0, 8.0, 2.5);
     assert(destroyed > 0);
-    assert(world::get_block(w, 8, 4, 8) == blocks::AIR);
-    assert(world::get_block(w, 8, 5, 8) == blocks::OBSIDIAN);
-    assert(world::get_block(w, 8, 0, 8) == blocks::BEDROCK);
+    assert(world::get_block(w, 8, -60, 8) == blocks::AIR);
+    assert(world::get_block(w, 8, -59, 8) == blocks::OBSIDIAN);
+    assert(world::get_block(w, 8, -64, 8) == blocks::BEDROCK);
 }
 
 fn test_player_persistence_access_and_packs() {
@@ -282,6 +282,7 @@ fn test_headless_cross_edition_smoke() {
     }
     assert(world::get_block(w, 7, 4, 6) == blocks::AIR);
 
+    world::set_block(w, 7, 3, 6, blocks::STONE);
     pmgr.players[jidx].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 4 };
     var jplc: u8[>..] = [];
     codec::write_i32(jplc, 0);
@@ -398,6 +399,7 @@ fn test_headless_cross_edition_smoke() {
     for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
     assert(world::get_block(w, 11, 4, 10) == blocks::AIR);
 
+    world::set_block(w, 11, 3, 10, blocks::STONE);
     pmgr.players[bidx].inventory[0] = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 4 };
     send_bedrock_use_item(bcli, 39432, 6, 0, 11, 3, 10, 1, 0); // ClickBlock -> Place
     for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }

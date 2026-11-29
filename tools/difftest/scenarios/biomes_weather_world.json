@@ -1,0 +1,79 @@
+[
+  {
+    "name": "weather_time_difficulty_and_worldborder",
+    "area": "12_world_systems",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "time set day"},
+      {"action": "command", "cmd": "weather clear"},
+      {"action": "command", "cmd": "weather rain"},
+      {"action": "command", "cmd": "weather thunder"},
+      {"action": "command", "cmd": "difficulty normal"},
+      {"action": "command", "cmd": "worldborder set 500"},
+      {"action": "command", "cmd": "gamerule doDaylightCycle false"},
+      {"action": "command", "cmd": "forceload add 0 0"},
+      {"action": "command", "cmd": "forceload remove 0 0"},
+      {"action": "command", "cmd": "bossbar add lw:test \"DiffTest Boss\""},
+      {"action": "command", "cmd": "bossbar remove lw:test"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "fillbiome_and_locate_biomes",
+    "area": "3_worldgen",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "fillbiome 0 64 0 8 68 8 minecraft:forest"},
+      {"action": "command", "cmd": "fillbiome 8 64 0 16 68 8 minecraft:birch_forest"},
+      {"action": "command", "cmd": "fillbiome 16 64 0 24 68 8 minecraft:dark_forest"},
+      {"action": "command", "cmd": "fillbiome 0 64 8 8 68 16 minecraft:cherry_grove"},
+      {"action": "command", "cmd": "fillbiome 8 64 8 16 68 16 minecraft:jungle"},
+      {"action": "command", "cmd": "fillbiome 16 64 8 24 68 16 minecraft:bamboo_jungle"},
+      {"action": "command", "cmd": "fillbiome 0 64 16 8 68 24 minecraft:mangrove_swamp"},
+      {"action": "command", "cmd": "fillbiome 8 64 16 16 68 24 minecraft:ice_spikes"},
+      {"action": "command", "cmd": "fillbiome 16 64 16 24 68 24 minecraft:jagged_peaks"},
+      {"action": "command", "cmd": "fillbiome 24 64 0 32 68 8 minecraft:frozen_peaks"},
+      {"action": "command", "cmd": "fillbiome 24 64 8 32 68 16 minecraft:beach"},
+      {"action": "command", "cmd": "fillbiome 24 64 16 32 68 24 minecraft:frozen_river"},
+      {"action": "command", "cmd": "fillbiome 0 40 0 8 48 8 minecraft:deep_dark"},
+      {"action": "command", "cmd": "fillbiome 8 40 0 16 48 8 minecraft:lush_caves"},
+      {"action": "command", "cmd": "fillbiome 16 40 0 24 48 8 minecraft:dripstone_caves"},
+      {"action": "command", "cmd": "locate biome minecraft:flower_forest"},
+      {"action": "command", "cmd": "locate biome minecraft:grove"},
+      {"action": "command", "cmd": "locate biome minecraft:cold_ocean"},
+      {"action": "command", "cmd": "locate biome minecraft:deep_ocean"},
+      {"action": "command", "cmd": "locate biome minecraft:eroded_badlands"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "overworld_mobs_and_entities_spawn",
+    "area": "8_mobs",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "summon minecraft:skeleton 4 64 4"},
+      {"action": "command", "cmd": "summon minecraft:creeper 6 64 4"},
+      {"action": "command", "cmd": "summon minecraft:spider 8 64 4"},
+      {"action": "command", "cmd": "summon minecraft:enderman 10 64 4"},
+      {"action": "command", "cmd": "summon minecraft:villager 4 64 8"},
+      {"action": "command", "cmd": "summon minecraft:iron_golem 6 64 8"},
+      {"action": "command", "cmd": "summon minecraft:wolf 8 64 8"},
+      {"action": "command", "cmd": "summon minecraft:cat 10 64 8"},
+      {"action": "command", "cmd": "summon minecraft:cow 4 64 12"},
+      {"action": "command", "cmd": "summon minecraft:pig 6 64 12"},
+      {"action": "command", "cmd": "summon minecraft:sheep 8 64 12"},
+      {"action": "command", "cmd": "summon minecraft:chicken 10 64 12"},
+      {"action": "command", "cmd": "summon minecraft:allay 12 64 8"},
+      {"action": "command", "cmd": "summon minecraft:axolotl 12 64 12"},
+      {"action": "command", "cmd": "summon minecraft:breeze 14 64 8"},
+      {"action": "command", "cmd": "summon minecraft:armadillo 14 64 12"},
+      {"action": "command", "cmd": "summon minecraft:camel 16 64 8"},
+      {"action": "command", "cmd": "summon minecraft:armor_stand 2 64 8"},
+      {"action": "command", "cmd": "clone 2 64 2 2 64 2 2 64 10"},
+      {"action": "wait", "seconds": 0.5}
+    ],
+    "expect": {"logged_in": true}
+  }
+]

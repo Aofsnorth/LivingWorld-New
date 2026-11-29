@@ -35,11 +35,24 @@ fn advance_ticks(w: world::World&, n: i32) {
     }
 }
 
+fn place_support_floor(w: world::World&, x0: i32, x1: i32, y: i32, z0: i32, z1: i32) {
+    var z = z0;
+    while z <= z1 {
+        var x = x0;
+        while x <= x1 {
+            world::set_block(w, x, y, z, blocks::STONE);
+            x++;
+        }
+        z++;
+    }
+}
+
 // 1. Redstone wire: 0..15 decay, multi-source recompute, directional connections (step up/down & cut),
 //    strong vs weak power through opaque blocks, and dust redirection.
 fn test_wire_power_connections_strong_weak_and_redirection() {
     var w = world::World {};
     make_flat_world(w);
+    place_support_floor(w, 0, 21, 4, 0, 26);
 
     // 1a. Signal decay 15 -> 1 -> 0 across 16 wire blocks
     let rb = blocks::id_by_name("minecraft:redstone_block");
@@ -187,6 +200,7 @@ fn test_torch_inversion_and_burnout() {
 fn test_repeater_delays_and_locking() {
     var w = world::World {};
     make_flat_world(w);
+    place_support_floor(w, 0, 2, 4, 40, 62);
 
     let lever_off = state_id("minecraft:lever[face=floor,facing=north,powered=false]");
 
@@ -250,6 +264,7 @@ fn test_repeater_delays_and_locking() {
 fn test_comparator_compare_subtract_and_containers() {
     var w = world::World {};
     make_flat_world(w);
+    place_support_floor(w, -4, 21, 4, 70, 75);
 
     let comp_cmp = state_id("minecraft:comparator[facing=west,mode=compare,powered=false]");
     let comp_sub = state_id("minecraft:comparator[facing=west,mode=subtract,powered=false]");
@@ -339,6 +354,7 @@ fn test_comparator_compare_subtract_and_containers() {
 fn test_observer_two_tick_pulse() {
     var w = world::World {};
     make_flat_world(w);
+    place_support_floor(w, 4, 7, 4, 80, 81);
 
     // Observer at (5,5,80) facing west (watches (4,5,80)), outputs east to (6,5,80)
     let obs = state_id("minecraft:observer[facing=west,powered=false]");
@@ -522,6 +538,101 @@ fn test_buttons_plates_doors_lamps_and_tnt() {
     assert(tnt.len == 1 && tnt[0].x == 21 && tnt[0].y == 5 && tnt[0].z == 126);
 }
 
+// 8. Piston facing partial/full state ID resolution (Vanilla 26.3 parity) & redstone block push.
+fn test_piston_facing_state_ids() {
+    // Vanilla 26.3 minecraft:piston states:
+    //   2373..2378: extended=true  (north, east, south, west, up, down)
+    //   2379..2384: extended=false (north=default, east, south, west, up, down)
+    assert(blocks::id_by_name("minecraft:piston") == 2379);
+    assert(blocks::id_by_name("minecraft:piston[facing=north]") == 2379);
+    assert(blocks::id_by_name("minecraft:piston[facing=east]") == 2380);
+    assert(blocks::id_by_name("minecraft:piston[facing=south]") == 2381);
+    assert(blocks::id_by_name("minecraft:piston[facing=west]") == 2382);
+    assert(blocks::id_by_name("minecraft:piston[facing=up]") == 2383);
+    assert(blocks::id_by_name("minecraft:piston[facing=down]") == 2384);
+    assert(blocks::id_by_name("minecraft:piston[extended=false,facing=east]") == 2380);
+    assert(blocks::id_by_name("minecraft:piston[extended=true,facing=east]") == 2374);
+    assert(blocks::id_by_state_str("minecraft:piston[facing=east]") == 2380);
+    assert(blocks::id_by_state_str("minecraft:piston[extended=true,facing=east]") == 2374);
+
+    // Placing piston[facing=east] powered by adjacent redstone_block extends to 2374 (extended=true,facing=east)
+    var w = world::World {};
+    make_flat_world(w);
+    let p_east = blocks::id_by_name("minecraft:piston[facing=east]");
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    world::set_block(w, 12, 64, 2, p_east);
+    world::set_block(w, 13, 64, 2, blocks::STONE);
+    world::set_block(w, 14, 64, 2, blocks::STONE);
+    world::set_block(w, 11, 64, 2, rb);
+    let _ = redstone::propagate_from(w, 11, 64, 2);
+    assert(world::get_block(w, 12, 64, 2) == 2374);
+    assert(redstone::is_piston_head(world::get_block(w, 13, 64, 2)));
+    assert(world::get_block(w, 14, 64, 2) == blocks::STONE);
+    assert(world::get_block(w, 15, 64, 2) == blocks::STONE);
+}
+
+// 9. Vanilla Java 26.3 canSurvive() support checks for redstone_wire and repeater.
+fn test_unsupported_wire_and_repeater_cansurvive() {
+    var w = world::World {};
+    make_flat_world(w);
+
+    let rep = state_id("minecraft:repeater[delay=2,facing=west,locked=false,powered=false]");
+
+    // 9a. Floating redstone_wire & repeater over y=63 air break to minecraft:air on update,
+    //     leaving the downstream redstone_lamp unlit (matches redstone_repeater_chain_and_lamp oracle).
+    world::set_block(w, 10, 64, 6, blocks::REDSTONE_TORCH);
+    world::set_block(w, 11, 64, 6, blocks::REDSTONE_WIRE);
+    world::set_block(w, 12, 64, 6, rep);
+    world::set_block(w, 13, 64, 6, blocks::REDSTONE_LAMP);
+    assert(world::get_block(w, 11, 63, 6) == blocks::AIR);
+    assert(world::get_block(w, 12, 63, 6) == blocks::AIR);
+
+    var chg: redstone::ChangedBlock[>..] = [];
+    var tnt: redstone::ChangedBlock[>..] = [];
+    let _ = redstone::propagate_collect(w, 10, 64, 6, chg, tnt);
+
+    assert(world::get_block(w, 11, 64, 6) == blocks::AIR);
+    assert(world::get_block(w, 12, 64, 6) == blocks::AIR);
+    assert(world::get_block(w, 13, 64, 6) == blocks::REDSTONE_LAMP);
+    var saw_wire_air = false;
+    var saw_rep_air = false;
+    for c in chg {
+        if c.x == 11 && c.y == 64 && c.z == 6 && c.state == blocks::AIR { saw_wire_air = true; }
+        if c.x == 12 && c.y == 64 && c.z == 6 && c.state == blocks::AIR { saw_rep_air = true; }
+    }
+    assert(saw_wire_air);
+    assert(saw_rep_air);
+
+    advance_ticks(w, 10);
+    assert(world::get_block(w, 13, 64, 6) == blocks::REDSTONE_LAMP);
+
+    // 9b. Valid circuit on solid floor (y=63 stone) survives and lights the lamp after 4 ticks (delay=2).
+    place_support_floor(w, 10, 13, 63, 12, 12);
+    world::set_block(w, 10, 64, 12, blocks::REDSTONE_TORCH);
+    world::set_block(w, 11, 64, 12, blocks::REDSTONE_WIRE);
+    world::set_block(w, 12, 64, 12, rep);
+    world::set_block(w, 13, 64, 12, blocks::REDSTONE_LAMP);
+    let _ = redstone::propagate_from(w, 10, 64, 12);
+    assert(redstone::is_redstone_wire(world::get_block(w, 11, 64, 12)));
+    assert(redstone::wire_power_of(world::get_block(w, 11, 64, 12)) == 15);
+    assert(redstone::is_repeater(world::get_block(w, 12, 64, 12)));
+
+    advance_ticks(w, 4);
+    assert(redstone::get_prop_bool(world::get_block(w, 12, 64, 12), "powered"));
+    assert(world::get_block(w, 13, 64, 12) == blocks::REDSTONE_LAMP_LIT);
+
+    // 9c. Removing support blocks below a live wire and powered repeater breaks them to air
+    //     and unpowers the downstream lamp.
+    world::set_block(w, 11, 63, 12, blocks::AIR);
+    let _ = redstone::propagate_from(w, 11, 63, 12);
+    assert(world::get_block(w, 11, 64, 12) == blocks::AIR);
+
+    world::set_block(w, 12, 63, 12, blocks::AIR);
+    let _ = redstone::propagate_from(w, 12, 63, 12);
+    assert(world::get_block(w, 12, 64, 12) == blocks::AIR);
+    assert(world::get_block(w, 13, 64, 12) == blocks::REDSTONE_LAMP);
+}
+
 fn main() {
     print("=== Area 05 Redstone & Pistons Tests ===");
     test_wire_power_connections_strong_weak_and_redirection();
@@ -531,5 +642,7 @@ fn main() {
     test_observer_two_tick_pulse();
     test_pistons_push_limit_immovable_and_sticky();
     test_buttons_plates_doors_lamps_and_tnt();
+    test_piston_facing_state_ids();
+    test_unsupported_wire_and_repeater_cansurvive();
     print("=== AREA 05 TESTS PASSED ===");
 }

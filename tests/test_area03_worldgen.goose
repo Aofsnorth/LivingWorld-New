@@ -21,8 +21,20 @@ fn main() {
 fn test_overworld_biomes_and_determinism() {
     // Canonical 26.3 biome registry: 67 biomes, dappled_forest at index 8
     assert(terrain::BIOME_COUNT == 67);
+    assert(terrain::BIOME_BADLANDS == 0);
     assert(terrain::BIOME_DAPPLED_FOREST == 8);
+    assert(terrain::BIOME_PALE_GARDEN == 40);
+    assert(terrain::BIOME_SULFUR_CAVES == 54);
+    assert(terrain::BIOME_WOODED_BADLANDS == 66);
+    assert(blocks::biome_id_by_name("minecraft:badlands") == terrain::BIOME_BADLANDS);
+    assert(blocks::biome_id_by_name("minecraft:cherry_grove") == terrain::BIOME_CHERRY_GROVE);
     assert(blocks::biome_id_by_name("minecraft:dappled_forest") == 8);
+    assert(blocks::biome_id_by_name("minecraft:deep_dark") == terrain::BIOME_DEEP_DARK);
+    assert(blocks::biome_id_by_name("minecraft:lush_caves") == terrain::BIOME_LUSH_CAVES);
+    assert(blocks::biome_id_by_name("minecraft:pale_garden") == terrain::BIOME_PALE_GARDEN);
+    assert(blocks::biome_id_by_name("minecraft:sulfur_caves") == terrain::BIOME_SULFUR_CAVES);
+    assert(blocks::biome_id_by_name("minecraft:the_void") == terrain::BIOME_THE_VOID);
+    assert(blocks::biome_id_by_name("minecraft:wooded_badlands") == terrain::BIOME_WOODED_BADLANDS);
     assert(blocks::biome_id_by_name("minecraft:basalt_deltas") == terrain::BIOME_BASALT_DELTAS);
     assert(blocks::biome_id_by_name("minecraft:crimson_forest") == terrain::BIOME_CRIMSON_FOREST);
     assert(blocks::biome_id_by_name("minecraft:nether_wastes") == terrain::BIOME_NETHER_WASTES);

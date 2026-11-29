@@ -10,6 +10,7 @@ import lw.core.net;
 import lw.core.config;
 import lw.core.version;
 import lw.gameplay.permission;
+import lw.gameplay.blocks;
 import lw.gameplay.container;
 import lw.gameplay.item;
 import lw.gameplay.crafting;
@@ -30,6 +31,7 @@ fn run_all() {
     test_config_known_packs_handshake_and_keep_alive();
     test_resourcepack_format_97_1();
     test_inventory_drag_and_close_cursor_clear();
+    test_use_item_on_resync_and_window_id_increment();
     print("[PASS] test_area01_java_protocol");
 }
 
@@ -374,4 +376,161 @@ fn test_inventory_drag_and_close_cursor_clear() {
         }
     }
     assert(total_planks == 9);
+
+    // 4. Verify Protocol 777 SetCursorItem (ID 98) wire encoding for both empty and non-empty cursor
+    var cur_empty: u8[>..] = [];
+    java_packets::encode_set_cursor_item(cur_empty, item::empty_stack());
+    let l1, n1, ok1 = codec::read_i32(cur_empty, 0);
+    let pid1, n2, ok2 = codec::read_i32(cur_empty, n1);
+    let cnt1, _, ok3 = codec::read_i32(cur_empty, n1 + n2);
+    assert(ok1 && ok2 && ok3 && l1 == 2 && pid1 == java_packets::CB_PLAY_SET_CURSOR_ITEM && cnt1 == 0);
+
+    var cur_full: u8[>..] = [];
+    java_packets::encode_set_cursor_item(cur_full, item::ItemStack { item_id: planks, count: 7 });
+    let _, fn1, fok1 = codec::read_i32(cur_full, 0);
+    let fpid, fn2, fok2 = codec::read_i32(cur_full, fn1);
+    let fcnt, fn3, fok3 = codec::read_i32(cur_full, fn1 + fn2);
+    let fiid, _, fok4 = codec::read_i32(cur_full, fn1 + fn2 + fn3);
+    assert(fok1 && fok2 && fok3 && fok4 && fpid == java_packets::CB_PLAY_SET_CURSOR_ITEM && fcnt == 7 && fiid == planks);
+}
+
+fn encode_use_item_on_payload(out: u8[>..]&, x: i32, y: i32, z: i32, face: i32, seq: i32) {
+    codec::write_i32(out, 0); // hand = main hand
+    binary::write_u64be(out, codec::pack_pos(x, y, z));
+    codec::write_i32(out, face);
+    binary::write_f32be(out, 0.5);
+    binary::write_f32be(out, 0.5);
+    binary::write_f32be(out, 0.5);
+    out.push(0); // inside = false
+    out.push(0); // worldBorderHit = false
+    codec::write_i32(out, seq);
+}
+
+fn test_use_item_on_resync_and_window_id_increment() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat" }, 42);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server {};
+
+    let pidx = player::spawn_player(pmgr, "WinTester", version::Edition.Java, 4.5, 64.0, 2.5, 0);
+    assert(pidx >= 0);
+
+    // Place ender_chest, barrel, and shulker_box within reach at y=64 with air at y=65
+    let ec_id = blocks::id_by_name("minecraft:ender_chest");
+    let br_id = blocks::id_by_name("minecraft:barrel");
+    let sb_id = blocks::id_by_name("minecraft:shulker_box");
+    assert(ec_id != blocks::AIR && br_id != blocks::AIR && sb_id != blocks::AIR);
+    world::set_block(w, 3, 64, 4, ec_id);
+    world::set_block(w, 3, 65, 4, blocks::AIR);
+    world::set_block(w, 5, 64, 4, br_id);
+    world::set_block(w, 5, 65, 4, blocks::AIR);
+    world::set_block(w, 7, 64, 4, sb_id);
+    world::set_block(w, 7, 65, 4, blocks::AIR);
+
+    // Loopback TCP pair so send_conn writes real wire frames we can decode
+    let lfd = net::tcp_listen("127.0.0.1", 39256);
+    assert(lfd >= 0);
+    let cli = net::tcp_connect("127.0.0.1", 39256);
+    assert(cli >= 0);
+    var srv_fd: i64 = -1;
+    var tries:  i32 = 0;
+    while srv_fd < 0 && tries < 200 {
+        srv_fd = net::tcp_accept(lfd);
+        tries++;
+    }
+    assert(srv_fd >= 0);
+
+    var c = java_proto::JavaConn {
+        fd:                    srv_fd,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            pidx,
+        entity_id:             pmgr.players[pidx].entity_id,
+        compression_threshold: -1,
+    };
+
+    // Interact 1: ender_chest (3,64,4) face=1 -> window_id=1 + resync BlockUpdate at (3,64,4) and (3,65,4)
+    var p1: u8[>..] = [];
+    encode_use_item_on_payload(p1, 3, 64, 4, 1, 1);
+    assert(java_proto::handle_play_world(jsrv, c, java_packets::SB_PLAY_USE_ITEM_ON, p1, w, pmgr, drop_store, containers));
+    assert(c.open_window_id == 1 && c.open_window_type == 2);
+
+    // Interact 2: barrel (5,64,4) face=1 -> window_id=2 + resync BlockUpdate at (5,64,4) and (5,65,4)
+    var p2: u8[>..] = [];
+    encode_use_item_on_payload(p2, 5, 64, 4, 1, 2);
+    assert(java_proto::handle_play_world(jsrv, c, java_packets::SB_PLAY_USE_ITEM_ON, p2, w, pmgr, drop_store, containers));
+    assert(c.open_window_id == 2 && c.open_window_type == 2);
+
+    // Verify container_click works with incremented window_id=2
+    let planks = item::id_by_name("minecraft:oak_planks");
+    assert(planks != item::ITEM_AIR);
+    c.cursor = item::ItemStack { item_id: planks, count: 3 };
+    var ck2: u8[>..] = [];
+    encode_click_payload(ck2, 2, c.state_id, 0, 0, 0);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, ck2, w, pmgr, perms, drop_store, mobs, containers);
+    let bidx = container::find_chest(containers, 5, 64, 4);
+    assert(bidx >= 0 && containers.chests[bidx].slots[0].item_id == planks && containers.chests[bidx].slots[0].count == 3);
+    assert(item::is_empty(c.cursor));
+
+    // Interact 3: shulker_box (7,64,4) face=1 -> window_id=3 + resync BlockUpdate at (7,64,4) and (7,65,4)
+    var p3: u8[>..] = [];
+    encode_use_item_on_payload(p3, 7, 64, 4, 1, 3);
+    assert(java_proto::handle_play_world(jsrv, c, java_packets::SB_PLAY_USE_ITEM_ON, p3, w, pmgr, drop_store, containers));
+    assert(c.open_window_id == 3 && c.open_window_type == 20);
+
+    // Verify wrap-around at 100 -> 1
+    c.next_window_id = 100;
+    var p4: u8[>..] = [];
+    encode_use_item_on_payload(p4, 3, 64, 4, 1, 4);
+    assert(java_proto::handle_play_world(jsrv, c, java_packets::SB_PLAY_USE_ITEM_ON, p4, w, pmgr, drop_store, containers));
+    assert(c.open_window_id == 100 && c.next_window_id == 1);
+    var p5: u8[>..] = [];
+    encode_use_item_on_payload(p5, 5, 64, 4, 1, 5);
+    assert(java_proto::handle_play_world(jsrv, c, java_packets::SB_PLAY_USE_ITEM_ON, p5, w, pmgr, drop_store, containers));
+    assert(c.open_window_id == 1 && c.next_window_id == 2);
+
+    // Drain wire frames and verify OpenScreen window_ids (1, 2, 3, 100, 1) and adjacent BlockUpdate at (3,65,4), (5,65,4), (7,65,4)
+    var rx: u8[>..] = [];
+    for _ in 50 {
+        let got = net::tcp_recv(cli, rx, 8192);
+        if got <= 0 && rx.len > 0 { break; }
+    }
+    assert(rx.len > 0);
+
+    var open_wids: i32[>..] = [];
+    var saw_adj_3 = false;
+    var saw_adj_5 = false;
+    var saw_adj_7 = false;
+    var pos: i64 = 0;
+    while pos < rx.len {
+        let plen, vn, ok_len = codec::read_i32(rx, pos);
+        assert(ok_len && plen > 0 && pos + vn + plen <= rx.len);
+        let body = rx[(pos + vn)..(pos + vn + plen)];
+        pos += vn + plen;
+        let pid, pn, ok_pid = codec::read_i32(body, 0);
+        assert(ok_pid);
+        if pid == java_packets::CB_PLAY_OPEN_SCREEN {
+            let wid, _, ok_w = codec::read_i32(body, pn);
+            assert(ok_w);
+            open_wids.push(wid);
+        } else if pid == java_packets::CB_PLAY_BLOCK_UPDATE {
+            let packed, ok_p = binary::read_u64be(body, pn);
+            let st, _, ok_s = codec::read_i32(body, pn + 8);
+            assert(ok_p && ok_s);
+            let ux, uy, uz = codec::unpack_pos(packed);
+            if ux == 3 && uy == 65 && uz == 4 && st == 0 { saw_adj_3 = true; }
+            if ux == 5 && uy == 65 && uz == 4 && st == 0 { saw_adj_5 = true; }
+            if ux == 7 && uy == 65 && uz == 4 && st == 0 { saw_adj_7 = true; }
+        }
+    }
+    assert(open_wids.len == 5);
+    assert(open_wids[0] == 1 && open_wids[1] == 2 && open_wids[2] == 3 && open_wids[3] == 100 && open_wids[4] == 1);
+    assert(saw_adj_3 && saw_adj_5 && saw_adj_7);
+
+    net::close(cli);
+    net::close(srv_fd);
+    net::close(lfd);
 }

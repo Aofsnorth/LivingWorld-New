@@ -10,6 +10,7 @@ Runs scripted bot scenarios against:
 Usage:
   python tools/difftest/difftest.py --scenario tools/difftest/scenarios/core_scenarios.json
   python tools/difftest/difftest.py --scenarios-dir tools/difftest/scenarios --mode livingworld-only
+  python tools/difftest/difftest.py --scenario tools/difftest/scenarios/core_scenarios.json --use-oracle --oracle-step 5
   python tools/difftest/difftest.py --edition bedrock --mode livingworld-only --bedrock-port 19132
   python tools/difftest/difftest.py --edition crossplay --lw-port 25565 --bedrock-port 19132
 """
@@ -17,19 +18,25 @@ import argparse
 import glob
 import json
 import os
+import shutil
 import socket
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import zlib
 
-# Allow sibling import of bedrock_bot regardless of CWD
+# Allow sibling imports of bedrock_bot and tools/oracle/run_java_oracle regardless of CWD
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_ORACLE_DIR = os.path.join(os.path.dirname(_SCRIPT_DIR), "oracle")
+for _p in (_SCRIPT_DIR, _ORACLE_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from bedrock_bot import BEDROCK_PROTOCOL, BEDROCK_VERSION, Bedrock2666Bot, run_bedrock_scenario  # noqa: E402
+from run_java_oracle import DEFAULT_JAR as DEFAULT_ORACLE_JAR, JavaOracleServer  # noqa: E402
 
 
 JAVA_PROTOCOL = 777
@@ -71,6 +78,24 @@ def decode_varint_from_buf(buf: bytes, pos: int = 0) -> tuple[int, int]:
             raise ValueError("VarInt too long")
 
 
+def decode_varlong_from_buf(buf: bytes, pos: int = 0) -> tuple[int, int]:
+    val = 0
+    shift = 0
+    while True:
+        if pos >= len(buf):
+            raise EOFError("Truncated varlong")
+        b = buf[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            if val >= (1 << 63):
+                val -= (1 << 64)
+            return val, pos
+        shift += 7
+        if shift > 70:
+            raise ValueError("VarLong too long")
+
+
 def encode_string(s: str) -> bytes:
     b = s.encode("utf-8")
     return encode_varint(len(b)) + b
@@ -98,6 +123,19 @@ def unpack_block_pos(v: int) -> tuple[int, int, int]:
     if y >= (1 << 11):
         y -= (1 << 12)
     return x, y, z
+
+
+def unpack_section_pos(v: int) -> tuple[int, int, int]:
+    sx = v >> 42
+    if sx >= (1 << 21):
+        sx -= (1 << 22)
+    sz = (v >> 20) & 0x3FFFFF
+    if sz >= (1 << 21):
+        sz -= (1 << 22)
+    sy = v & 0xFFFFF
+    if sy >= (1 << 19):
+        sy -= (1 << 20)
+    return sx, sy, sz
 
 
 class Java263Bot:
@@ -130,6 +168,7 @@ class Java263Bot:
         self.chat_messages: list[str] = []
         self.chunks_received = 0
         self.disconnected_reason: str | None = None
+        self._sent_player_loaded = False
 
     def close(self):
         try:
@@ -234,7 +273,7 @@ class Java263Bot:
                 self.send_packet(0x04, data)
             elif pid == 0x05:  # Ping (Config)
                 self.send_packet(0x05, data)
-            elif pid in (0x0E, 0x0F):  # Select Known Packs (0x0F in 26.3 / 777)
+            elif pid == 0x0F:  # Select Known Packs (0x0F=15 in 26.3 / 777; 0x0E=14 is update_tags)
                 self.send_packet(0x07, encode_varint(0))
             elif pid == 0x03:  # Finish Configuration
                 self.send_packet(0x03, b"")  # Acknowledge Finish Configuration
@@ -245,29 +284,50 @@ class Java263Bot:
     def pump(self, duration_sec: float = 0.5):
         end = time.time() + duration_sec
         self.sock.settimeout(0.05)
-        while time.time() < end:
+        while time.time() < end and self.state == "play":
             try:
                 pid, data = self.recv_packet()
             except socket.timeout:
                 continue
-            except EOFError:
+            except (EOFError, ConnectionResetError, ConnectionAbortedError) as exc:
+                if self.disconnected_reason is None:
+                    self.disconnected_reason = f"Socket closed: {exc}"
                 break
             self._handle_play_packet(pid, data)
-        self.sock.settimeout(10.0)
+        try:
+            self.sock.settimeout(10.0)
+        except OSError:
+            pass
 
     def _handle_play_packet(self, pid: int, data: bytes):
         self.packet_counts[str(pid)] = self.packet_counts.get(str(pid), 0) + 1
         # Protocol 777 Play CB packet IDs (verified against reports/packets.json)
-        if pid == 0x2D:  # KeepAlive (45) -> respond SB 0x1C (28)
+        if pid == 0x20:  # Disconnect (32)
+            self.disconnected_reason = data.decode("utf-8", "ignore")
+            self.state = "disconnected"
+        elif pid == 0x2D:  # KeepAlive (45) -> respond SB 0x1C (28)
             self.send_packet(0x1C, data)
-        elif pid == 0x3E:  # Ping (62) -> respond SB 0x2C (Pong)
-            self.send_packet(0x2C, data)
+        elif pid == 0x3E:  # Ping (62) -> respond SB 0x2D (45 = Pong)
+            self.send_packet(0x2D, data)
+        elif pid == 0x0B:  # ChunkBatchFinished (11) -> respond SB 0x0B (11 = ChunkBatchReceived)
+            self.send_packet(0x0B, struct.pack(">f", 64.0))
+        elif pid == 0x32:  # Login (50)
+            if len(data) >= 4:
+                self.player_eid = struct.unpack_from(">i", data, 0)[0]
         elif pid == 0x49:  # PlayerPosition (73)
             try:
                 tid, pos = decode_varint_from_buf(data, 0)
-                x, y, z = struct.unpack_from(">ddd", data, pos)
+                if pos + 56 <= len(data):
+                    x, y, z, _vx, _vy, _vz, yrot, xrot = struct.unpack_from(">ddddddff", data, pos)
+                else:
+                    x, y, z = struct.unpack_from(">ddd", data, pos)
+                    yrot, xrot = 0.0, 0.0
                 self.pos = [round(x, 3), round(y, 3), round(z, 3)]
-                self.send_packet(0x00, encode_varint(tid))  # AcceptTeleportation
+                # Protocol 777 AcceptTeleportation (SB 0x00): VarInt id + double x,y,z + float yRot,xRot
+                self.send_packet(0x00, encode_varint(tid) + struct.pack(">dddff", x, y, z, yrot, xrot))
+                if not self._sent_player_loaded:
+                    self._sent_player_loaded = True
+                    self.send_packet(0x2C, b"")  # PlayerLoaded (44)
             except Exception:
                 pass
         elif pid == 0x08:  # BlockUpdate (8)
@@ -276,6 +336,25 @@ class Java263Bot:
                 x, y, z = unpack_block_pos(packed)
                 sid, _ = decode_varint_from_buf(data, 8)
                 self.block_updates[f"{x},{y},{z}"] = sid
+        elif pid == 0x56:  # SectionBlocksUpdate (86, minecraft:section_blocks_update in 26.3 / 777)
+            if len(data) >= 9:
+                try:
+                    packed_sec = struct.unpack_from(">Q", data, 0)[0]
+                    sx, sy, sz = unpack_section_pos(packed_sec)
+                    count, pos = decode_varint_from_buf(data, 8)
+                    for _ in range(count):
+                        entry, pos = decode_varlong_from_buf(data, pos)
+                        local_pos = entry & 0xFFF
+                        sid = entry >> 12
+                        lx = (local_pos >> 8) & 0xF
+                        lz = (local_pos >> 4) & 0xF
+                        ly = local_pos & 0xF
+                        x = (sx << 4) + lx
+                        y = (sy << 4) + ly
+                        z = (sz << 4) + lz
+                        self.block_updates[f"{x},{y},{z}"] = sid
+                except Exception:
+                    pass
         elif pid == 0x2E:  # LevelChunkWithLight (46)
             self.chunks_received += 1
         elif pid == 0x01:  # AddEntity (1)
@@ -388,42 +467,91 @@ class Java263Bot:
         }
 
 
-def run_scenario_on_port(port: int, scenario: dict, host: str = "127.0.0.1") -> dict:
+def _wait_for_tcp_port(host: str, port: int, timeout: float = 30.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=0.5):
+                return True
+        except OSError:
+            time.sleep(0.2)
+    return False
+
+
+def run_scenario_on_port(
+    port: int,
+    scenario: dict,
+    host: str = "127.0.0.1",
+    oracle: JavaOracleServer | None = None,
+    oracle_step_ticks: int = 0,
+) -> dict:
     bot = Java263Bot(host, port, username=scenario.get("username", "DiffBot"))
+
+    def _advance(seconds: float = 0.25, explicit_ticks: int | None = None):
+        if oracle is not None and (oracle_step_ticks > 0 or explicit_ticks is not None):
+            ticks = explicit_ticks if explicit_ticks is not None else max(1, oracle_step_ticks)
+            if ticks > 0:
+                oracle.tick_step(ticks)
+            bot.pump(0.15)
+        else:
+            bot.pump(seconds)
+
     try:
         if not bot.login():
             return {"ok": False, "error": f"Login failed: {bot.disconnected_reason}", "snapshot": bot.snapshot()}
+        if oracle is not None:
+            try:
+                oracle.send_command(f"op {bot.username}")
+            except Exception:
+                pass
+            if oracle_step_ticks > 0:
+                if not oracle.frozen:
+                    oracle.tick_freeze()
+                oracle.tick_step(max(2, oracle_step_ticks))
         bot.pump(0.8)
         seq = 1
         for step in scenario.get("steps", []):
             act = step["action"]
+            step_ticks = int(step["ticks"]) if "ticks" in step else None
             if act == "wait":
-                bot.pump(float(step.get("seconds", 0.25)))
+                wait_sec = float(step.get("seconds", 0.25))
+                if oracle is not None and oracle_step_ticks > 0:
+                    ticks = step_ticks if step_ticks is not None else max(oracle_step_ticks, round(wait_sec * 20))
+                    _advance(wait_sec, explicit_ticks=ticks)
+                else:
+                    bot.pump(wait_sec)
+            elif act == "tick_step":
+                ticks = step_ticks if step_ticks is not None else max(1, oracle_step_ticks or 1)
+                if oracle is not None:
+                    oracle.tick_step(ticks)
+                    bot.pump(0.15)
+                else:
+                    bot.pump(ticks * 0.05)
             elif act == "move":
                 bot.move_to(step["x"], step["y"], step["z"], step.get("on_ground", True))
-                bot.pump(0.15)
+                _advance(0.15, explicit_ticks=step_ticks)
             elif act == "slot":
                 bot.select_hotbar_slot(int(step.get("slot", 0)))
-                bot.pump(0.05)
+                _advance(0.05, explicit_ticks=step_ticks)
             elif act == "dig":
                 bot.dig_block(step["x"], step["y"], step["z"], status=0, face=step.get("face", 1), seq=seq)
                 seq += 1
                 bot.dig_block(step["x"], step["y"], step["z"], status=2, face=step.get("face", 1), seq=seq)
                 seq += 1
-                bot.pump(0.25)
+                _advance(0.25, explicit_ticks=step_ticks)
             elif act in ("interact", "place"):
                 if "slot" in step:
                     bot.select_hotbar_slot(int(step["slot"]))
                 bot.place_or_interact(step["x"], step["y"], step["z"], face=step.get("face", 1), seq=seq)
                 seq += 1
-                bot.pump(0.25)
+                _advance(0.25, explicit_ticks=step_ticks)
             elif act == "attack":
                 eid = int(step.get("entity_id", 0))
                 if eid == 0 and bot.entities:
                     eid = int(next(iter(bot.entities.keys())))
                 if eid > 0:
                     bot.attack_entity(eid)
-                bot.pump(0.25)
+                _advance(0.25, explicit_ticks=step_ticks)
             elif act == "container_click":
                 bot.container_click(
                     int(step.get("window_id", 1)),
@@ -431,11 +559,11 @@ def run_scenario_on_port(port: int, scenario: dict, host: str = "127.0.0.1") -> 
                     button=int(step.get("button", 0)),
                     mode=int(step.get("mode", 0)),
                 )
-                bot.pump(0.2)
+                _advance(0.2, explicit_ticks=step_ticks)
             elif act == "command":
                 bot.send_command(step["cmd"])
-                bot.pump(0.25)
-        bot.pump(0.3)
+                _advance(0.25, explicit_ticks=step_ticks)
+        _advance(0.3)
         return {"ok": True, "snapshot": bot.snapshot()}
     finally:
         bot.close()
@@ -505,6 +633,99 @@ def load_scenarios(scenario_path: str, scenarios_dir: str) -> list[dict]:
     return loaded
 
 
+_GAMEMODE_TO_INT = {
+    "survival": 0,
+    "creative": 1,
+    "adventure": 2,
+    "spectator": 3,
+}
+
+
+def _prepare_lw_workdir(
+    seed: str | int,
+    host: str,
+    lw_port: int,
+    bedrock_port: int,
+    level_type: str = "minecraft:flat",
+    gamemode: str = "creative",
+    extra_ops: list[str] | None = None,
+) -> str:
+    """Create an isolated temp working directory for LivingWorld with ops.txt and config.yml."""
+    work_dir = tempfile.mkdtemp(prefix="lw_difftest_")
+    cfg_dir = os.path.join(work_dir, "config")
+    os.makedirs(cfg_dir, exist_ok=True)
+
+    ops: list[str] = []
+    seen: set[str] = set()
+    for name in ("DiffBot", "Steve", "Alex", *(extra_ops or [])):
+        clean = str(name).strip()
+        if clean and clean.lower() not in seen:
+            seen.add(clean.lower())
+            ops.append(clean)
+
+    ops_path = os.path.join(cfg_dir, "ops.txt")
+    with open(ops_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(ops) + "\n")
+
+    lw_world_type = "superflat" if "flat" in str(level_type).lower() else "overworld"
+    gm_int = _GAMEMODE_TO_INT.get(str(gamemode).strip().lower(), 1)
+    try:
+        seed_int = int(str(seed).strip())
+    except ValueError:
+        seed_int = 12345
+
+    ops_yaml = "\n".join(f"  - {name}" for name in ops)
+    cfg_yml = (
+        "serverName: LivingWorld Difftest\n"
+        "motd: LivingWorld Difftest\n"
+        f"defaultGamemode: {gm_int}\n"
+        "ops:\n"
+        f"{ops_yaml}\n"
+        "world:\n"
+        f"  type: {lw_world_type}\n"
+        f"  seed: {seed_int}\n"
+        "  persistence: true\n"
+        "  directory: worlds\n"
+        "  difficulty: normal\n"
+        "  spawnMobs: false\n"
+        "  dayNightCycle: true\n"
+        "  alwaysDay: false\n"
+        "  weatherCycle: false\n"
+        "java:\n"
+        f"  bind: {host}\n"
+        f"  port: {lw_port}\n"
+        "  onlineMode: false\n"
+        "  maxPlayers: 16\n"
+        "  viewDistance: 6\n"
+        "  simulationDistance: 6\n"
+        "  skinSource: none\n"
+        "bedrock:\n"
+        f"  bind: {host}\n"
+        f"  port: {bedrock_port}\n"
+        "  authDisabled: true\n"
+        "  maxPlayers: 16\n"
+        "  viewDistance: 6\n"
+    )
+    with open(os.path.join(cfg_dir, "config.yml"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(cfg_yml)
+
+    return work_dir
+
+
+def _pick_free_udp_port(host: str, preferred: int | None = None) -> int:
+    """Return preferred UDP port if bindable, otherwise an OS-assigned free UDP port."""
+    if preferred is not None and 1024 <= preferred <= 65535:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.bind((host, preferred))
+                return preferred
+        except OSError:
+            pass
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
 def main():
     ap = argparse.ArgumentParser(description="LivingWorld-New Differential Test Harness (Java 26.3 + Bedrock 26.66)")
     ap.add_argument("--scenario", default="tools/difftest/scenarios/core_scenarios.json")
@@ -512,50 +733,156 @@ def main():
     ap.add_argument("--edition", choices=["java", "bedrock", "crossplay"], default="java")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--lw-port", type=int, default=25565)
+    ap.add_argument("--lw-bin", default="", help="Optional path to livingworld.exe to launch alongside the oracle")
     ap.add_argument("--vanilla-port", type=int, default=25566)
-    ap.add_argument("--bedrock-port", type=int, default=19132)
+    ap.add_argument(
+        "--bedrock-port",
+        type=int,
+        default=None,
+        help="Bedrock UDP port (default: 19132, or auto-derived/free port when --lw-bin uses a non-default --lw-port)",
+    )
     ap.add_argument("--bds-port", type=int, default=19134)
     ap.add_argument("--mode", choices=["both", "livingworld-only", "vanilla-only"], default="both")
+    ap.add_argument(
+        "--use-oracle",
+        action="store_true",
+        help="Launch official Vanilla Java 26.3 server via tools/oracle/run_java_oracle.py on --vanilla-port",
+    )
+    ap.add_argument(
+        "--oracle-step",
+        nargs="?",
+        const=5,
+        default=0,
+        type=int,
+        metavar="TICKS",
+        help="Deterministically freeze and step the Java 26.3 oracle (/tick freeze + /tick step <N>) after each step (implies --use-oracle; default 5 when flag passed without value)",
+    )
+    ap.add_argument("--oracle-jar", default=DEFAULT_ORACLE_JAR, help="Path to official Minecraft 26.3 server.jar")
+    ap.add_argument("--oracle-seed", default="", help="Override fixed world seed for JavaOracleServer")
+    ap.add_argument("--oracle-level-type", default="minecraft:flat", help="World level-type for JavaOracleServer")
+    ap.add_argument("--oracle-gamemode", default="creative", help="Default gamemode for JavaOracleServer")
+    ap.add_argument("--oracle-memory", default="1G", help="JVM heap size for JavaOracleServer (default: 1G)")
+    ap.add_argument("--oracle-rcon-port", type=int, default=0, help="Enable RCON on JavaOracleServer if > 0 (0 = stdin)")
+    ap.add_argument("--oracle-timeout", type=float, default=90.0, help="Boot timeout in seconds for JavaOracleServer")
+    ap.add_argument("--oracle-echo-logs", action="store_true", help="Stream vanilla oracle logs to stderr")
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
+    if args.bedrock_port is None:
+        if args.lw_bin and args.lw_port != 25565:
+            args.bedrock_port = _pick_free_udp_port(args.host, 19132 + (args.lw_port - 25565))
+        else:
+            args.bedrock_port = 19132
+
     scenarios = load_scenarios(args.scenario, args.scenarios_dir)
+    use_oracle = bool(args.use_oracle or args.oracle_step > 0)
+    oracle: JavaOracleServer | None = None
+    oracle_meta: dict | None = None
+    lw_proc: subprocess.Popen | None = None
+    lw_work_dir: str | None = None
+    default_seed = str(args.oracle_seed or (scenarios[0].get("seed", 12345) if scenarios else 12345))
+
     results = []
     total_diffs = 0
-    for sc in scenarios:
-        entry = {"name": sc["name"], "area": sc.get("area", "general"), "source": sc.get("_source", "")}
-        if args.edition == "java":
-            if args.mode in ("both", "vanilla-only"):
-                entry["vanilla"] = run_scenario_on_port(args.vanilla_port, sc, host=args.host)
-            if args.mode in ("both", "livingworld-only"):
-                entry["livingworld"] = run_scenario_on_port(args.lw_port, sc, host=args.host)
-                entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
-                total_diffs += len(entry["expect_failures"])
-            if args.mode == "both":
-                entry["diffs"] = diff_snapshots(entry["vanilla"], entry["livingworld"])
+    try:
+        if use_oracle and args.edition == "java" and args.mode in ("both", "vanilla-only"):
+            oracle = JavaOracleServer(
+                jar_path=args.oracle_jar,
+                seed=default_seed,
+                port=args.vanilla_port,
+                level_type=args.oracle_level_type,
+                gamemode=args.oracle_gamemode,
+                rcon_port=args.oracle_rcon_port,
+                memory=args.oracle_memory,
+                boot_timeout=args.oracle_timeout,
+                echo_logs=args.oracle_echo_logs,
+            )
+            boot_sec = oracle.start()
+            if args.oracle_step > 0:
+                oracle.tick_freeze()
+            oracle_meta = {
+                "enabled": True,
+                "jar": oracle.jar_path,
+                "seed": oracle.seed,
+                "port": oracle.port,
+                "level_type": oracle.level_type,
+                "boot_seconds": boot_sec,
+                "frozen": oracle.frozen,
+                "step_ticks": args.oracle_step,
+            }
+
+        if args.lw_bin and args.mode in ("both", "livingworld-only"):
+            scenario_usernames = [str(sc.get("username", "")) for sc in scenarios if sc.get("username")]
+            lw_work_dir = _prepare_lw_workdir(
+                seed=default_seed,
+                host=args.host,
+                lw_port=args.lw_port,
+                bedrock_port=args.bedrock_port,
+                level_type=args.oracle_level_type,
+                gamemode=args.oracle_gamemode,
+                extra_ops=scenario_usernames,
+            )
+            lw_proc = subprocess.Popen(
+                [os.path.abspath(args.lw_bin)],
+                cwd=lw_work_dir,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if not _wait_for_tcp_port(args.host, args.lw_port, timeout=30.0):
+                raise RuntimeError(f"LivingWorld server ({args.lw_bin}) did not listen on {args.host}:{args.lw_port}")
+
+        for sc in scenarios:
+            entry = {"name": sc["name"], "area": sc.get("area", "general"), "source": sc.get("_source", "")}
+            if args.edition == "java":
+                if args.mode in ("both", "vanilla-only"):
+                    entry["vanilla"] = run_scenario_on_port(
+                        args.vanilla_port,
+                        sc,
+                        host=args.host,
+                        oracle=oracle,
+                        oracle_step_ticks=args.oracle_step,
+                    )
+                if args.mode in ("both", "livingworld-only"):
+                    entry["livingworld"] = run_scenario_on_port(args.lw_port, sc, host=args.host)
+                    entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
+                    total_diffs += len(entry["expect_failures"])
+                if args.mode == "both":
+                    entry["diffs"] = diff_snapshots(entry["vanilla"], entry["livingworld"])
+                    total_diffs += len(entry["diffs"])
+            elif args.edition == "bedrock":
+                if args.mode in ("both", "vanilla-only"):
+                    entry["bds"] = run_bedrock_scenario(args.host, args.bds_port, sc)
+                if args.mode in ("both", "livingworld-only"):
+                    entry["livingworld"] = run_bedrock_scenario(args.host, args.bedrock_port, sc)
+                    entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
+                    total_diffs += len(entry["expect_failures"])
+                if args.mode == "both":
+                    entry["diffs"] = diff_snapshots(entry["bds"], entry["livingworld"])
+                    total_diffs += len(entry["diffs"])
+            else:  # crossplay: Java 26.3/777 vs Bedrock 26.66/2225 on LivingWorld
+                entry["java"] = run_scenario_on_port(args.lw_port, sc, host=args.host)
+                entry["bedrock"] = run_bedrock_scenario(args.host, args.bedrock_port, sc)
+                entry["diffs"] = diff_snapshots(entry["java"], entry["bedrock"], cross_edition=True)
                 total_diffs += len(entry["diffs"])
-        elif args.edition == "bedrock":
-            if args.mode in ("both", "vanilla-only"):
-                entry["bds"] = run_bedrock_scenario(args.host, args.bds_port, sc)
-            if args.mode in ("both", "livingworld-only"):
-                entry["livingworld"] = run_bedrock_scenario(args.host, args.bedrock_port, sc)
-                entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
-                total_diffs += len(entry["expect_failures"])
-            if args.mode == "both":
-                entry["diffs"] = diff_snapshots(entry["bds"], entry["livingworld"])
-                total_diffs += len(entry["diffs"])
-        else:  # crossplay: Java 26.3/777 vs Bedrock 26.66/2225 on LivingWorld
-            entry["java"] = run_scenario_on_port(args.lw_port, sc, host=args.host)
-            entry["bedrock"] = run_bedrock_scenario(args.host, args.bedrock_port, sc)
-            entry["diffs"] = diff_snapshots(entry["java"], entry["bedrock"], cross_edition=True)
-            total_diffs += len(entry["diffs"])
-        results.append(entry)
+            results.append(entry)
+    finally:
+        if oracle is not None:
+            oracle.stop()
+        if lw_proc is not None and lw_proc.poll() is None:
+            lw_proc.terminate()
+            try:
+                lw_proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                lw_proc.kill()
+        if lw_work_dir is not None:
+            shutil.rmtree(lw_work_dir, ignore_errors=True)
 
     report = {
         "edition": args.edition,
         "java_protocol": JAVA_PROTOCOL,
         "bedrock_protocol": BEDROCK_PROTOCOL,
         "bedrock_version": BEDROCK_VERSION,
+        "oracle": oracle_meta,
         "total_scenarios": len(results),
         "total_diffs": total_diffs,
         "results": results,

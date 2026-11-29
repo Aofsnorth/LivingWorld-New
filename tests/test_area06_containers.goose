@@ -365,6 +365,85 @@ fn test_brewing_beacon_and_hopper() {
     assert(container::tick_brewing_stand(brew));
     assert(brew.bottles[0].is_splash);
 
+    // 1b. All 46 official 26.3 potions: new 26.3 brewing recipes, Luck, Mundane/Thick, & full ID mapping
+    let water = container::PotionSlot { kind: container::PotionKind.Water };
+    let awkward = container::PotionSlot { kind: container::PotionKind.Awkward };
+
+    // Base water -> Thick (glowstone_dust) & Mundane (redstone, sugar, blaze_powder, etc.)
+    let thick_out, ok_thick = container::brew_potion_slot(water, item::id_by_name("minecraft:glowstone_dust"));
+    assert(ok_thick && thick_out.kind == container::PotionKind.Thick && container::potion_protocol_id(thick_out) == 2);
+
+    let mund_rs, ok_mrs = container::brew_potion_slot(water, item::ITEM_REDSTONE);
+    assert(ok_mrs && mund_rs.kind == container::PotionKind.Mundane && container::potion_protocol_id(mund_rs) == 1);
+    let mund_sug, ok_msug = container::brew_potion_slot(water, item::id_by_name("minecraft:sugar"));
+    assert(ok_msug && mund_sug.kind == container::PotionKind.Mundane);
+    let mund_bp, ok_mbp = container::brew_potion_slot(water, item::id_by_name("minecraft:blaze_powder"));
+    assert(ok_mbp && mund_bp.kind == container::PotionKind.Mundane);
+    let mund_gm, ok_mgm = container::brew_potion_slot(water, item::id_by_name("minecraft:glistering_melon_slice"));
+    assert(ok_mgm && mund_gm.kind == container::PotionKind.Mundane);
+    let mund_gt, ok_mgt = container::brew_potion_slot(water, item::id_by_name("minecraft:ghast_tear"));
+    assert(ok_mgt && mund_gt.kind == container::PotionKind.Mundane);
+    let mund_mc, ok_mmc = container::brew_potion_slot(water, item::id_by_name("minecraft:magma_cream"));
+    assert(ok_mmc && mund_mc.kind == container::PotionKind.Mundane);
+    let mund_se, ok_mse = container::brew_potion_slot(water, item::id_by_name("minecraft:spider_eye"));
+    assert(ok_mse && mund_se.kind == container::PotionKind.Mundane);
+    let mund_rf, ok_mrf = container::brew_potion_slot(water, item::id_by_name("minecraft:rabbit_foot"));
+    assert(ok_mrf && mund_rf.kind == container::PotionKind.Mundane);
+
+    // 4 brewable 26.3 potions from Awkward: infested, oozing, weaving, wind_charged
+    let inf, ok_inf = container::brew_potion_slot(awkward, item::id_by_name("minecraft:stone"));
+    assert(ok_inf && inf.kind == container::PotionKind.Infested);
+    assert(container::potion_protocol_id(inf) == 45 && container::potion_name(inf) == "minecraft:infested");
+
+    let ooz, ok_ooz = container::brew_potion_slot(awkward, item::id_by_name("minecraft:slime_block"));
+    assert(ok_ooz && ooz.kind == container::PotionKind.Oozing);
+    assert(container::potion_protocol_id(ooz) == 44 && container::potion_name(ooz) == "minecraft:oozing");
+
+    let weav, ok_weav = container::brew_potion_slot(awkward, item::id_by_name("minecraft:cobweb"));
+    assert(ok_weav && weav.kind == container::PotionKind.Weaving);
+    assert(container::potion_protocol_id(weav) == 43 && container::potion_name(weav) == "minecraft:weaving");
+
+    let wind, ok_wind = container::brew_potion_slot(awkward, item::id_by_name("minecraft:breeze_rod"));
+    assert(ok_wind && wind.kind == container::PotionKind.WindCharged);
+    assert(container::potion_protocol_id(wind) == 42 && container::potion_name(wind) == "minecraft:wind_charged");
+
+    // None of the 4 new potions brew directly from Water, nor accept redstone/glowstone modifiers
+    let _, bad_w_inf = container::brew_potion_slot(water, item::id_by_name("minecraft:stone"));
+    assert(!bad_w_inf);
+    let _, bad_ext_inf = container::brew_potion_slot(inf, item::ITEM_REDSTONE);
+    let _, bad_amp_ooz = container::brew_potion_slot(ooz, item::id_by_name("minecraft:glowstone_dust"));
+    let _, bad_ext_weav = container::brew_potion_slot(weav, item::ITEM_REDSTONE);
+    let _, bad_amp_wind = container::brew_potion_slot(wind, item::id_by_name("minecraft:glowstone_dust"));
+    assert(!bad_ext_inf && !bad_amp_ooz && !bad_ext_weav && !bad_amp_wind);
+
+    // Splash & lingering container upgrades still work on new potions and Luck
+    let wind_spl, ok_wspl = container::brew_potion_slot(wind, item::id_by_name("minecraft:gunpowder"));
+    assert(ok_wspl && wind_spl.is_splash && !wind_spl.is_lingering);
+    let wind_lng, ok_wlng = container::brew_potion_slot(wind_spl, item::id_by_name("minecraft:dragon_breath"));
+    assert(ok_wlng && !wind_lng.is_splash && wind_lng.is_lingering);
+
+    // Luck potion (unbrewable in vanilla, exists in PotionKind & protocol ID mapping)
+    let luck = container::PotionSlot { kind: container::PotionKind.Luck };
+    assert(container::potion_protocol_id(luck) == 39 && container::potion_name(luck) == "minecraft:luck");
+    assert(container::potion_id_by_name("minecraft:luck") == 39);
+    let _, bad_ext_luck = container::brew_potion_slot(luck, item::ITEM_REDSTONE);
+    let _, bad_amp_luck = container::brew_potion_slot(luck, item::id_by_name("minecraft:glowstone_dust"));
+    assert(!bad_ext_luck && !bad_amp_luck);
+
+    // Full 46 official 26.3 minecraft:potion registry coverage (protocol_id 0..45)
+    assert(container::POTION_REGISTRY_COUNT == 46);
+    for pid in container::POTION_REGISTRY_COUNT {
+        let slot = container::potion_slot_from_protocol_id(pid);
+        assert(slot.kind != container::PotionKind.Empty);
+        assert(container::potion_protocol_id(slot) == pid);
+        let pname = container::potion_name(slot);
+        assert(pname.len > 0);
+        assert(container::potion_id_by_name(pname) == pid);
+    }
+    assert(container::potion_protocol_id(container::PotionSlot {}) == -1);
+    assert(container::potion_slot_from_protocol_id(46).kind == container::PotionKind.Empty);
+    assert(container::potion_id_by_name("minecraft:nonexistent") == -1);
+
     // 2. Beacon: pyramid levels 1..4 effects, ranges, durations, payment validation
     assert(container::is_beacon_base_block(blocks::id_by_name("minecraft:diamond_block")));
     assert(!container::is_beacon_base_block(blocks::STONE));

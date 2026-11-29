@@ -2,17 +2,28 @@
 // all 40 mob_effect registry entries, straw_bed sleep/respawn, projectiles & explosions.
 
 import std;
+import os;
 import math;
+import binary;
 import lw from "../src";
 import lw.core.version;
+import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.combat;
+import lw.gameplay.anticheat;
+import lw.gameplay.container;
 import lw.world.world;
 import lw.world.hunger;
 import lw.entity.player;
 import lw.entity.mob;
+import lw.entity.drops;
 import lw.entity.combat_sim;
+import lw.protocol.codec;
+import lw.protocol.java_packets;
+import lw.protocol.java.types;
+import lw.protocol.java.handshake;
+import lw.protocol.java.play_world;
 
 fn test_attack_cooldown_and_combat_formulas() {
     // 1.9+ attack cooldown scaling: 0.2 + ((t + 0.5) / T)^2 * 0.8
@@ -269,12 +280,71 @@ fn test_projectiles_and_explosions() {
     assert(pmgr.players[p_blast].push_vx < pmgr.players[p_plain].push_vx);
 }
 
+fn test_java_accept_teleportation_and_move_no_snapback() {
+    var w = world::World { seed: 42 };
+    world::init(w, config::WorldConfig { world_type: "superflat" }, 42);
+    var pmgr = player::Manager {};
+    var mobs = mob::Store {};
+    var drop_store = drops::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server { view_dist: 2, sim_dist: 2 };
+
+    anticheat::g_engine.cfg.enabled = true;
+    let pidx = player::spawn_player(pmgr, "MoveTpTester", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    assert(pidx >= 0);
+
+    var c = java_proto::JavaConn {
+        fd:         -1,
+        state:      java_proto::ConnState.Play,
+        player_idx: pidx,
+        entity_id:  pmgr.players[pidx].entity_id,
+    };
+
+    // 1. send_initial_play initializes last_move_ns alongside encode_sync_player_pos
+    assert(pmgr.players[pidx].last_move_ns == 0);
+    java_proto::send_initial_play(jsrv, c, w, pmgr, mobs, drop_store);
+    assert(pmgr.players[pidx].last_move_ns > 0);
+
+    // 2. SB 0x00 (minecraft:accept_teleportation, Java 26.3 Protocol 777 layout:
+    //    VarInt id, f64 x, f64 y, f64 z, f32 yRot, f32 xRot) clears tp_pending & stamps last_move_ns
+    player::mark_server_teleport(pmgr.players[pidx], 0.5, 64.0, 0.5, 600000000);
+    assert(pmgr.players[pidx].tp_pending);
+    assert(pmgr.players[pidx].last_move_ns == 0);
+
+    var tp_ack: u8[>..] = [];
+    codec::write_i32(tp_ack, 1);
+    binary::write_f64be(tp_ack, 0.5);
+    binary::write_f64be(tp_ack, 64.0);
+    binary::write_f64be(tp_ack, 0.5);
+    binary::write_f32be(tp_ack, 0.0);
+    binary::write_f32be(tp_ack, 0.0);
+    assert(java_proto::handle_play_world(jsrv, c, 0x00, tp_ack, w, pmgr, drop_store, containers));
+    assert(!pmgr.players[pidx].tp_pending);
+    assert(pmgr.players[pidx].last_move_ns > 0);
+
+    // 3. Subsequent MovePlayerPos(1.5, 64.0, 1.5) after real elapsed time updates coordinates cleanly without setback
+    pmgr.players[pidx].last_move_ns = clock_ns() - 500000000;
+    c.tx_buf.clear();
+    var mv_payload: u8[>..] = [];
+    binary::write_f64be(mv_payload, 1.5);
+    binary::write_f64be(mv_payload, 64.0);
+    binary::write_f64be(mv_payload, 1.5);
+    mv_payload.push(0x01); // on_ground = true
+    assert(java_proto::handle_play_world(jsrv, c, java_packets::SB_PLAY_MOVE_POS, mv_payload, w, pmgr, drop_store, containers));
+    assert(!pmgr.players[pidx].tp_pending);
+    assert(c.tx_buf.len == 0);
+    assert(abs(pmgr.players[pidx].x - 1.5) < 0.0001);
+    assert(abs(pmgr.players[pidx].y - 64.0) < 0.0001);
+    assert(abs(pmgr.players[pidx].z - 1.5) < 0.0001);
+}
+
 fn run_all() {
     test_attack_cooldown_and_combat_formulas();
     test_hunger_and_starvation_parity();
     test_status_effects_26_3_registry();
     test_vitals_drowning_fall_straw_bed_and_iframes();
     test_projectiles_and_explosions();
+    test_java_accept_teleportation_and_move_no_snapback();
     print("[PASS] test_area10_player");
 }
 
