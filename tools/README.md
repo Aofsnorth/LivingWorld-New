@@ -38,7 +38,7 @@ All commands below are intended to be run from the repository root (`D:\LivingWo
 
 | Tool | Description | Command |
 | :--- | :--- | :--- |
-| `bench_mspt.py` | Requires per-tick work telemetry; reports actual tick-work MSPT and separate TPS, with optional real Java clients and strict workload checks. | `python tools/bench/bench_mspt.py --binary ./livingworld.exe --ticks 250 --bots 2` (or `--self-test`) |
+| `bench_mspt.py` | Requires per-tick work telemetry; reports actual tick-work MSPT and separate TPS. Movement is offered at observed tick boundaries; lava mode uses fresh nonlethal two-client trials. `--compare-workload` checks the offered workload fingerprint, not equal server consumption ticks or damage counts. | `python tools/bench/bench_mspt.py --binary ./livingworld.exe --ticks 250 --bots 2` or `--workload lava --lava-trials 7` (or `--self-test`) |
 
 ---
 

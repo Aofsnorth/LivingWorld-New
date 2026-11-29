@@ -1,5 +1,13 @@
 # Performance change log
 
+## 2026-11-30 — Matched offered movement load
+
+The benchmark schedules exactly one movement and ClientTickEnd pair per bot per observed tick boundary and verifies the workload fingerprint. A/B/B/A on two live clients produces p95 0.402450/0.405855/0.396915/0.405465 ms (paired +0.85%/-2.11%). This resolves the earlier unmatched offered-load comparison for this specific movement workload only. It does not acknowledge actual server packet consumption tick, establish active-damage cost or pass full vanilla/capacity/soak acceptance. See `bench/RESULTS.md` for raw reports and limitations.
+
+## 2026-11-30 — Matched offered lava load
+
+Seven 32-tick fresh-server trials per binary compare pre-lava and fire-flag builds with identical offered fixture and command schedule. Pooled p95 0.346440 -> 0.366100 ms (+5.67%); relative 5% gate fails. Actual hits increase from 21 to 28 because cadence changes; mandatory feedback also increases. Cannot isolate a per-hit regression from this result. See `bench/RESULTS.md` and raw local reports; no parity or capacity acceptance claim.
+
 ## 2026-11-29 — Work-only telemetry
 
 `--bench-metrics` emits every tick's measured `tick_once` work duration and separate monotonic end timestamp. The harness rejects missing/noncontiguous telemetry, missing bots, missing chunks and insufficient movement. Two-bot results and limitations are in `bench/RESULTS.md`. Adaptive sub-tick polling is enabled for bounded benchmark runs; its cost is excluded from work MSPT. The earlier wall-clock fallback is removed, and the 5% regression gate remains open.
