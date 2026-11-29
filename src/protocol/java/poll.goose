@@ -5,11 +5,13 @@ import std;
 import core.net;
 import gameplay.permission;
 import gameplay.anticheat;
+import gameplay.item;
 import plugin.plugin;
 import entity.drops;
 import gameplay.container;
 import world.world;
 import entity.player;
+import entity.player.persistence;
 import entity.mob;
 import protocol.codec;
 import protocol.java_packets;
@@ -22,20 +24,21 @@ import protocol.java.handlers;
 fn sync_open_furnaces(s: Server&, containers: container::Store&) {
     for &c in s.conns {
         let is_furn_win = c.open_window_type == 14 || c.open_window_type == 10 || c.open_window_type == 22;
-        if c.fd < 0 || c.open_window_id != 1 || !is_furn_win { continue; }
+        if c.fd < 0 || c.open_window_id <= 0 || !is_furn_win { continue; }
         match c.state {
             Play => {
                 let fidx = container::find_furnace(containers, c.open_bx, c.open_by, c.open_bz);
                 if fidx >= 0 {
                     let f = containers.furnaces[fidx];
+                    let wid = c.open_window_id;
                     var pkt: u8[>..] = [];
-                    java_packets::encode_set_container_data(pkt, 1, 0, f.burn_ticks as i16);
-                    java_packets::encode_set_container_data(pkt, 1, 1, f.burn_max as i16);
-                    java_packets::encode_set_container_data(pkt, 1, 2, f.cook_ticks as i16);
-                    java_packets::encode_set_container_data(pkt, 1, 3, container::cook_time_for(f.kind) as i16);
-                    java_packets::encode_set_container_slot(pkt, 1, c.state_id, 0, f.input.item_id, f.input.count);
-                    java_packets::encode_set_container_slot(pkt, 1, c.state_id, 1, f.fuel.item_id, f.fuel.count);
-                    java_packets::encode_set_container_slot(pkt, 1, c.state_id, 2, f.output.item_id, f.output.count);
+                    java_packets::encode_set_container_data(pkt, wid, 0, f.burn_ticks as i16);
+                    java_packets::encode_set_container_data(pkt, wid, 1, f.burn_max as i16);
+                    java_packets::encode_set_container_data(pkt, wid, 2, f.cook_ticks as i16);
+                    java_packets::encode_set_container_data(pkt, wid, 3, container::cook_time_for(f.kind) as i16);
+                    java_packets::encode_set_container_slot(pkt, wid, c.state_id, 0, f.input.item_id, f.input.count);
+                    java_packets::encode_set_container_slot(pkt, wid, c.state_id, 1, f.fuel.item_id, f.fuel.count);
+                    java_packets::encode_set_container_slot(pkt, wid, c.state_id, 2, f.output.item_id, f.output.count);
                     send_conn(c, pkt);
                 }
             },
@@ -105,6 +108,41 @@ fn poll(
             c.tx_buf.clear();
             c.rx_buf.clear();
             if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
+                // Return any held cursor/crafting/enchanting items before persisting playerdata.
+                let p_dc = pmgr.players[c.player_idx];
+                if !item::is_empty(c.cursor) {
+                    let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.cursor);
+                    if rem > 0 {
+                        let dstack = item::ItemStack { item_id: c.cursor.item_id, count: rem, durability: c.cursor.durability };
+                        let _ = drops::spawn_from_player(drop_store, p_dc.x, p_dc.y + 1.32, p_dc.z, p_dc.pitch, p_dc.yaw, dstack);
+                    }
+                    c.cursor = item::empty_stack();
+                }
+                for gi in 9 {
+                    if !item::is_empty(c.craft_grid[gi]) {
+                        let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.craft_grid[gi]);
+                        if rem > 0 {
+                            let dstack = item::ItemStack { item_id: c.craft_grid[gi].item_id, count: rem, durability: c.craft_grid[gi].durability };
+                            let _ = drops::spawn_from_player(drop_store, p_dc.x, p_dc.y + 1.32, p_dc.z, p_dc.pitch, p_dc.yaw, dstack);
+                        }
+                        c.craft_grid[gi] = item::empty_stack();
+                    }
+                }
+                for ei in 2 {
+                    if !item::is_empty(c.enchant_slots[ei]) {
+                        let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.enchant_slots[ei]);
+                        if rem > 0 {
+                            let dstack = item::ItemStack { item_id: c.enchant_slots[ei].item_id, count: rem, durability: c.enchant_slots[ei].durability };
+                            let _ = drops::spawn_from_player(drop_store, p_dc.x, p_dc.y + 1.32, p_dc.z, p_dc.pitch, p_dc.yaw, dstack);
+                        }
+                        c.enchant_slots[ei] = item::empty_stack();
+                    }
+                }
+                if w.persistence_on {
+                    var pdata_dir: u8[>..] = [];
+                    format(pdata_dir, w.save_dir, "/playerdata");
+                    let _ = player_persistence::save_player_by_uuid(pdata_dir, pmgr.players[c.player_idx]);
+                }
                 pmgr.players[c.player_idx].online = false;
                 var dmsg: u8[>..] = [];
                 format(dmsg, "Player ", c.username, " disconnected (Java)");

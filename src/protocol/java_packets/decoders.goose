@@ -140,3 +140,13 @@ fn decode_known_packs(payload: const u8[:]) -> i32, bool {
     }
     return count, true;
 }
+
+// Serverbound Configuration ResourcePackResponse (ID 6): UUID (16 bytes) + Status (VarInt 0..7).
+fn decode_config_resource_pack_response(payload: const u8[:]) -> u8[16], i32, bool {
+    var uuid: u8[16] = [0; 16];
+    if payload.len < 17 { return uuid, 0, false; }
+    for i in 16 { uuid[i] = payload[i]; }
+    let status, _, ok = codec::read_i32(payload, 16);
+    if !ok || status < 0 || status > 7 { return uuid, 0, false; }
+    return uuid, status, true;
+}

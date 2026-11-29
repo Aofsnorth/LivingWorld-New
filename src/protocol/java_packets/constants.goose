@@ -40,19 +40,33 @@ const POSE_SWIMMING:  i32 = 3;
 const POSE_CROUCHING: i32 = 5;
 
 // Clientbound Configuration Packet IDs (exact 26.3 / Protocol 777)
-const CB_CFG_FINISH:        i32 = 3;
-const CB_CFG_KEEP_ALIVE:    i32 = 4;
-const CB_CFG_PING:          i32 = 5;
-const CB_CFG_REGISTRY_DATA: i32 = 7;
-const CB_CFG_UPDATE_TAGS:   i32 = 14;
-const CB_CFG_KNOWN_PACKS:   i32 = 15;
+const CB_CFG_DISCONNECT:         i32 = 2;
+const CB_CFG_FINISH:             i32 = 3;
+const CB_CFG_KEEP_ALIVE:         i32 = 4;
+const CB_CFG_PING:               i32 = 5;
+const CB_CFG_REGISTRY_DATA:      i32 = 7;
+const CB_CFG_RESOURCE_PACK_POP:  i32 = 8;
+const CB_CFG_RESOURCE_PACK_PUSH: i32 = 9;
+const CB_CFG_UPDATE_TAGS:        i32 = 14;
+const CB_CFG_KNOWN_PACKS:        i32 = 15;
 
 // Serverbound Configuration Packet IDs (exact 26.3 / Protocol 777)
-const SB_CFG_CLIENT_INFO: i32 = 0;
-const SB_CFG_FINISH:      i32 = 3;
-const SB_CFG_KEEP_ALIVE:  i32 = 4;
-const SB_CFG_PONG:        i32 = 5;
-const SB_CFG_KNOWN_PACKS: i32 = 7;
+const SB_CFG_CLIENT_INFO:   i32 = 0;
+const SB_CFG_FINISH:        i32 = 3;
+const SB_CFG_KEEP_ALIVE:    i32 = 4;
+const SB_CFG_PONG:          i32 = 5;
+const SB_CFG_RESOURCE_PACK: i32 = 6;
+const SB_CFG_KNOWN_PACKS:   i32 = 7;
+
+// Java 26.3 Serverbound ResourcePackResponse status codes
+const RP_STATUS_SUCCESSFULLY_LOADED: i32 = 0;
+const RP_STATUS_DECLINED:            i32 = 1;
+const RP_STATUS_FAILED_DOWNLOAD:     i32 = 2;
+const RP_STATUS_ACCEPTED:            i32 = 3;
+const RP_STATUS_DOWNLOADED:          i32 = 4;
+const RP_STATUS_INVALID_URL:         i32 = 5;
+const RP_STATUS_FAILED_RELOAD:       i32 = 6;
+const RP_STATUS_DISCARDED:           i32 = 7;
 
 // Clientbound Play Packet IDs (exact 26.3 / Protocol 777)
 const CB_PLAY_SPAWN_ENTITY:        i32 = 1;
@@ -93,6 +107,7 @@ const CB_PLAY_RESPAWN:             i32 = 84;
 const CB_PLAY_ROTATE_HEAD:         i32 = 85;
 const CB_PLAY_SET_CHUNK_CENTER:    i32 = 96;
 const CB_PLAY_SET_CHUNK_RADIUS:    i32 = 97;
+const CB_PLAY_SET_CURSOR_ITEM:     i32 = 98;
 const CB_PLAY_SET_DEFAULT_SPAWN:   i32 = 99;
 const CB_PLAY_ENTITY_META:         i32 = 101;
 const CB_PLAY_SET_ENTITY_MOTION:   i32 = 103;
@@ -107,6 +122,8 @@ const CB_PLAY_SWING_ANIMATION:     i32 = 123;
 const CB_PLAY_SYSTEM_CHAT:         i32 = 124;
 const CB_PLAY_TAKE_ITEM_ENTITY:    i32 = 127;
 const CB_PLAY_ENTITY_TELEPORT:     i32 = 128;
+const CB_PLAY_TICKING_STATE:       i32 = 130;
+const CB_PLAY_TICKING_STEP:        i32 = 131;
 const CB_PLAY_UPDATE_MOB_EFFECT:   i32 = 135;
 const CB_PLAY_WAYPOINT:            i32 = 141;
 

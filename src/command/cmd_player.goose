@@ -414,7 +414,7 @@ fn dispatch_player(
             return true;
         }
 
-        // Determine vanilla "/effect give <targets> <effect> [sec] [amp]" vs legacy "/effect <targets> <effect|clear> [sec] [amp]".
+        // Java 26.3: "/effect give <targets> <effect> [sec] [amp]" | Bedrock 26.10: "/effect <targets> <effect|clear> [sec] [amp]".
         var target_idx_arg: i64 = 1;
         var eff_idx_arg:    i64 = 2;
         var sec_idx_arg:    i64 = 3;
@@ -442,7 +442,7 @@ fn dispatch_player(
             return true;
         }
         let eff_tok = lower_copy32(args.tokens[eff_idx_arg]);
-        if eff_tok == "clear" {
+        if first_lc != "give" && eff_tok == "clear" {
             for pidx in targets.indices {
                 player::clear_effects(pmgr.players[pidx]);
             }
@@ -451,7 +451,11 @@ fn dispatch_player(
             set_target(res, pmgr.players[first_p].username);
             res.arg_i32 = 0;
             var buf: u8[>..] = [];
-            format(buf, "Cleared effects on ", pmgr.players[first_p].username);
+            if targets.indices.len == 1 {
+                format(buf, "Cleared effects on ", pmgr.players[first_p].username);
+            } else {
+                format(buf, "Cleared effects on ", targets.indices.len, " player(s)");
+            }
             set_out(res, buf);
             return true;
         }

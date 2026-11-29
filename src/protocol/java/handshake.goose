@@ -2,6 +2,7 @@
 namespace java_proto;
 
 import std;
+import os;
 import math;
 import binary;
 import core.net;
@@ -25,9 +26,11 @@ import world.crack;
 import world.weather;
 import world.redstone;
 import entity.player;
+import entity.player.persistence;
 import entity.mob;
 import entity.combat_sim;
 import protocol.codec;
+import protocol.resourcepack;
 import protocol.java_packets;
 import protocol.java_registries;
 import protocol.java.types;
@@ -56,12 +59,18 @@ fn send_initial_play(
     java_packets::encode_set_chunk_cache_radius(wire, s.view_dist);
     java_packets::encode_set_simulation_distance(wire, s.sim_dist);
     java_packets::encode_game_event(wire, 13, 0.0); // start waiting for level chunks
-    java_packets::encode_set_default_spawn(wire, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32, 0.0);
-    java_packets::encode_update_time(wire, w.age, w.daytime, w.day_night_cycle && !w.always_day);
+    let wsx, wsy, wsz = world::find_safe_spawn(w);
+    java_packets::encode_set_default_spawn(wire, wsx, floor(wsy) as i32, wsz, 0.0);
+    java_packets::encode_update_time(wire, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
+    java_packets::encode_ticking_state(wire, w.tick_rate, w.tick_frozen);
+    if w.tick_step_remaining > 0 {
+        java_packets::encode_ticking_step(wire, w.tick_step_remaining);
+    }
     let raining = w.weather_state.phase != weather::Phase.Clear;
     let thundering = w.weather_state.phase == weather::Phase.Thunder;
     java_packets::encode_weather(wire, raining, thundering);
     java_packets::encode_sync_player_pos(wire, p.x, p.y, p.z, p.yaw, p.pitch, 1);
+    pmgr.players[c.player_idx].last_move_ns = clock_ns();
     java_packets::encode_set_health(wire, p.health, p.hunger_state.food, p.hunger_state.saturation);
     java_packets::encode_set_experience(wire, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
     java_packets::encode_set_container_content_player(wire, c.state_id, pmgr.players[c.player_idx], c.cursor);
@@ -115,6 +124,19 @@ fn send_configuration_registries(c: JavaConn&) {
     var cfg_wire: u8[>..] = [];
     java_registries::encode_all_registries(cfg_wire);
     java_registries::encode_update_tags(cfg_wire);
+    for pi in resourcepack::g_packs.packs.len {
+        let pk = resourcepack::g_packs.packs[pi];
+        if pk.url.len > 0 {
+            java_packets::encode_config_resource_pack_push(
+                cfg_wire,
+                pk.uuid_bytes,
+                pk.url,
+                pk.sha256,
+                pk.mandatory,
+                pk.prompt,
+            );
+        }
+    }
     java_packets::encode_finish_configuration(cfg_wire);
     send_conn(c, cfg_wire);
 }
@@ -200,6 +222,11 @@ fn handle_pre_play(
                 }
                 let sx, sy, sz = world::find_safe_spawn(w);
                 let pidx = player::spawn_player(pmgr, uname, version::Edition.Java, sx + 0.5, sy, sz + 0.5, s.default_gamemode);
+                if w.persistence_on {
+                    var pdata_dir: u8[>..] = [];
+                    format(pdata_dir, w.save_dir, "/playerdata");
+                    let _ = player_persistence::load_player_by_uuid(pdata_dir, pmgr.players[pidx]);
+                }
                 c.player_idx = pidx;
                 c.entity_id = pmgr.players[pidx].entity_id;
 
@@ -292,6 +319,20 @@ fn handle_pre_play(
                         var ka_reply: u8[>..] = [];
                         java_packets::encode_config_keep_alive(ka_reply, ka_id);
                         send_conn(c, ka_reply);
+                    }
+                }
+            } else if pid == java_packets::SB_CFG_RESOURCE_PACK {
+                let rp_uuid, rp_status, ok_rp = java_packets::decode_config_resource_pack_response(payload);
+                if ok_rp {
+                    let pidx_rp = resourcepack::find_by_uuid_bytes(resourcepack::g_packs, rp_uuid);
+                    let failed = rp_status == java_packets::RP_STATUS_DECLINED || rp_status == java_packets::RP_STATUS_FAILED_DOWNLOAD || rp_status == java_packets::RP_STATUS_INVALID_URL || rp_status == java_packets::RP_STATUS_FAILED_RELOAD;
+                    if failed && pidx_rp >= 0 && resourcepack::g_packs.packs[pidx_rp].mandatory {
+                        var disc_pkt: u8[>..] = [];
+                        java_packets::encode_config_disconnect(disc_pkt, "Mandatory server resource pack was declined or failed to load");
+                        send_conn(c, disc_pkt);
+                        net::close(c.fd);
+                        c.fd = -1;
+                        c.state = ConnState.Closed;
                     }
                 }
             } else if pid == java_packets::SB_CFG_PONG {

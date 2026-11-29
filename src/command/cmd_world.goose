@@ -258,9 +258,9 @@ fn dispatch_world(
         }
         var sx, sy, sz = sender_pos(pmgr, sender);
         if nargs >= 4 {
-            let nx, ox = parse_coord_f64(args.tokens[2], sx);
+            let nx, ox = parse_coord_f64_centered(args.tokens[2], sx);
             let ny, oy = parse_coord_f64(args.tokens[3], sy);
-            let nz, oz = parse_coord_f64(args.tokens[4], sz);
+            let nz, oz = parse_coord_f64_centered(args.tokens[4], sz);
             if !ox || !oy || !oz {
                 res.ok = false;
                 set_out(res, "Coordinates must be numbers or ~");
@@ -274,6 +274,7 @@ fn dispatch_world(
         res.fx = sx;
         res.fy = sy;
         res.fz = sz;
+        set_target(res, short_name);
         var mob_id: u8[>..] = [];
         format(mob_id, "minecraft:", short_name);
         set_extra(res, mob_id);
@@ -429,5 +430,170 @@ fn dispatch_world(
         return true;
     }
 
+    if cmd == "tick" {
+        if !check_perm_level(sender, is_console, perms, "tick", permission::OP_LEVEL_ADMIN, false) {
+            let _ = deny(res, "tick");
+            return true;
+        }
+        if nargs < 1 {
+            res.ok = false;
+            set_out(res, "Usage: /tick <query|freeze|unfreeze|step|rate|sprint> [args]");
+            return true;
+        }
+        let sub = lower_copy32(args.tokens[1]);
+        if sub == "query" {
+            var buf: u8[>..] = [];
+            if w.tick_frozen {
+                format(buf, "The game is frozen (target tick rate: ", w.tick_rate, " per second)");
+            } else {
+                format(buf, "The game is running normally (target tick rate: ", w.tick_rate, " per second)");
+            }
+            set_out(res, buf);
+            return true;
+        }
+        if sub == "freeze" {
+            w.tick_frozen = true;
+            w.tick_step_remaining = 0;
+            w.tick_sprint_remaining = 0;
+            w.tick_state_dirty = true;
+            res.action = CommandActionKind.TickChange;
+            res.arg_i32 = 0;
+            set_out(res, "The game is frozen");
+            return true;
+        }
+        if sub == "unfreeze" {
+            w.tick_frozen = false;
+            w.tick_step_remaining = 0;
+            w.tick_state_dirty = true;
+            res.action = CommandActionKind.TickChange;
+            res.arg_i32 = 0;
+            set_out(res, "The game is running normally");
+            return true;
+        }
+        if sub == "step" {
+            if nargs >= 2 {
+                let arg2 = lower_copy32(args.tokens[2]);
+                if arg2 == "stop" {
+                    if w.tick_step_remaining > 0 {
+                        w.tick_step_remaining = 0;
+                        w.tick_state_dirty = true;
+                        res.action = CommandActionKind.TickChange;
+                        res.arg_i32 = 0;
+                        set_out(res, "Stopped stepping");
+                    } else {
+                        res.ok = false;
+                        set_out(res, "The game is not stepping");
+                    }
+                    return true;
+                }
+            }
+            if !w.tick_frozen {
+                res.ok = false;
+                set_out(res, "The game must be frozen to step");
+                return true;
+            }
+            var step_ticks: i32 = 1;
+            if nargs >= 2 {
+                let parsed, ok_t = parse_tick_duration(args.tokens[2]);
+                if !ok_t || parsed <= 0 {
+                    res.ok = false;
+                    set_out(res, "Invalid tick duration; expected positive integer or <n>[t|s|d]");
+                    return true;
+                }
+                step_ticks = parsed;
+            }
+            w.tick_step_remaining = step_ticks;
+            w.tick_state_dirty = true;
+            res.action = CommandActionKind.TickChange;
+            res.arg_i32 = step_ticks;
+            var buf: u8[>..] = [];
+            format(buf, "Stepping ", step_ticks, " tick(s)");
+            set_out(res, buf);
+            return true;
+        }
+        if sub == "rate" {
+            if nargs < 2 {
+                res.ok = false;
+                set_out(res, "Usage: /tick rate <1.0..10000.0>");
+                return true;
+            }
+            let rate_val, ok_r = parse_f64(args.tokens[2]);
+            if !ok_r || rate_val < 1.0 || rate_val > 10000.0 {
+                res.ok = false;
+                set_out(res, "Tick rate must be between 1.0 and 10000.0");
+                return true;
+            }
+            w.tick_rate = rate_val as f32;
+            w.tick_state_dirty = true;
+            res.action = CommandActionKind.TickChange;
+            res.arg_i32 = w.tick_step_remaining;
+            var buf: u8[>..] = [];
+            format(buf, "Set target tick rate to ", w.tick_rate, " per second.");
+            set_out(res, buf);
+            return true;
+        }
+        if sub == "sprint" {
+            if nargs < 2 {
+                res.ok = false;
+                set_out(res, "Usage: /tick sprint <time|stop>");
+                return true;
+            }
+            let arg2 = lower_copy32(args.tokens[2]);
+            if arg2 == "stop" {
+                if w.tick_sprint_remaining > 0 {
+                    w.tick_sprint_remaining = 0;
+                    set_out(res, "Stopped sprinting");
+                } else {
+                    res.ok = false;
+                    set_out(res, "The game is not sprinting");
+                }
+                return true;
+            }
+            let sprint_ticks, ok_s = parse_tick_duration(args.tokens[2]);
+            if !ok_s || sprint_ticks <= 0 {
+                res.ok = false;
+                set_out(res, "Invalid sprint duration; expected positive integer or <n>[t|s|d]");
+                return true;
+            }
+            w.tick_frozen = false;
+            w.tick_step_remaining = 0;
+            w.tick_sprint_remaining = sprint_ticks;
+            w.tick_state_dirty = true;
+            res.action = CommandActionKind.TickChange;
+            res.arg_i32 = 0;
+            var buf: u8[>..] = [];
+            format(buf, "Sprinting for ", sprint_ticks, " tick(s)");
+            set_out(res, buf);
+            return true;
+        }
+        res.ok = false;
+        set_out(res, "Usage: /tick <query|freeze|unfreeze|step|rate|sprint> [args]");
+        return true;
+    }
+
     return false;
+}
+
+// Parse Vanilla 26.3 tick duration token: plain integer, <n>t (ticks), <n>s (seconds * 20), <n>d (days * 24000).
+fn parse_tick_duration(tok: const u8[:]) -> i32, bool {
+    if tok.len == 0 { return 0, false; }
+    let last = ascii_lower(tok[tok.len - 1]);
+    var mult: f64 = 1.0;
+    var num_slice = tok;
+    if last == 't' {
+        mult = 1.0;
+        num_slice = tok[..tok.len - 1];
+    } else if last == 's' {
+        mult = 20.0;
+        num_slice = tok[..tok.len - 1];
+    } else if last == 'd' {
+        mult = 24000.0;
+        num_slice = tok[..tok.len - 1];
+    }
+    if num_slice.len == 0 { return 0, false; }
+    let v, ok = parse_f64(num_slice);
+    if !ok || v <= 0.0 { return 0, false; }
+    let total = v * mult;
+    if total < 1.0 || total > 2147483647.0 { return 0, false; }
+    return (total + 0.000001) as i32, true;
 }

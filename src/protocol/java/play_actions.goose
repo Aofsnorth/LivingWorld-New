@@ -164,9 +164,10 @@ fn handle_quick_craft_drag(
         c.drag_slots.clear();
         return;
     }
-    let is_table = win_id == 1 && c.open_window_id == 1 && c.open_window_type == 12;
-    let is_chest = win_id == 1 && c.open_window_id == 1 && (c.open_window_type == 2 || c.open_window_type == 20);
-    let is_furnace = win_id == 1 && c.open_window_id == 1 && (c.open_window_type == 14 || c.open_window_type == 10 || c.open_window_type == 22);
+    let has_open_win = c.open_window_id > 0 && win_id == c.open_window_id;
+    let is_table = has_open_win && c.open_window_type == 12;
+    let is_chest = has_open_win && (c.open_window_type == 2 || c.open_window_type == 20);
+    let is_furnace = has_open_win && (c.open_window_type == 14 || c.open_window_type == 10 || c.open_window_type == 22);
     let is_player_win = win_id == 0;
     let nslots = c.drag_slots.len as i32;
     let per_slot: i32 = if c.drag_mode == 1 {
@@ -234,7 +235,7 @@ fn handle_quick_craft_drag(
                     if is_player_win {
                         if sl >= 36 && sl <= 44 { inv_idx = sl - 36; }
                         else if sl >= 9 && sl <= 35 { inv_idx = sl; }
-                        else if sl >= 5 && sl <= 8 { inv_idx = 36 + (sl - 5); }
+                        else if sl >= 5 && sl <= 8 { inv_idx = 39 - (sl - 5); }
                         else if sl == 45 { inv_idx = 40; }
                     } else {
                         if sl >= 37 && sl <= 45 { inv_idx = sl - 37; }
@@ -255,7 +256,7 @@ fn handle_quick_craft_drag(
         let preview = crafting::preview_stacks(c.craft_grid[..grid_cnt], grid_w, grid_h);
         java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 0, preview.item_id, preview.count);
     }
-    java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+    java_packets::encode_set_cursor_item(spkt, c.cursor);
     send_conn(c, spkt);
     c.drag_active = false;
     c.drag_slots.clear();
@@ -263,15 +264,17 @@ fn handle_quick_craft_drag(
 
 // Recompute and send Enchanting Table tier costs & previews when slot 0 changes.
 fn refresh_enchant_offers(c: JavaConn&, w: world::World&) {
+    let wid = c.open_window_id;
+    if wid <= 0 { return; }
     var pkt: u8[>..] = [];
     if item::is_empty(c.enchant_slots[0]) {
         for t in 3 {
             c.enchant_costs[t] = 0;
             c.enchant_ids[t] = 0;
             c.enchant_lvls[t] = 0;
-            java_packets::encode_set_container_data(pkt, 1, t as i16, 0);
-            java_packets::encode_set_container_data(pkt, 1, (4 + t) as i16, -1);
-            java_packets::encode_set_container_data(pkt, 1, (7 + t) as i16, -1);
+            java_packets::encode_set_container_data(pkt, wid, t as i16, 0);
+            java_packets::encode_set_container_data(pkt, wid, (4 + t) as i16, -1);
+            java_packets::encode_set_container_data(pkt, wid, (7 + t) as i16, -1);
         }
         send_conn(c, pkt);
         return;
@@ -282,9 +285,9 @@ fn refresh_enchant_offers(c: JavaConn&, w: world::World&) {
         c.enchant_costs[t] = costs[t];
         c.enchant_ids[t] = eid;
         c.enchant_lvls[t] = elvl;
-        java_packets::encode_set_container_data(pkt, 1, t as i16, costs[t] as i16);
-        java_packets::encode_set_container_data(pkt, 1, (4 + t) as i16, if eid > 0 { eid as i16 } else { -1 });
-        java_packets::encode_set_container_data(pkt, 1, (7 + t) as i16, if elvl > 0 { elvl as i16 } else { -1 });
+        java_packets::encode_set_container_data(pkt, wid, t as i16, costs[t] as i16);
+        java_packets::encode_set_container_data(pkt, wid, (4 + t) as i16, if eid > 0 { eid as i16 } else { -1 });
+        java_packets::encode_set_container_data(pkt, wid, (7 + t) as i16, if elvl > 0 { elvl as i16 } else { -1 });
     }
     send_conn(c, pkt);
 }
@@ -303,30 +306,34 @@ fn handle_play_actions(
 ) {
     if pid == java_packets::SB_PLAY_CONTAINER_CLOSE {
         // Return any held cursor, crafting grid, or enchanting table items back to player inventory,
-        // dropping leftovers into the world when full, and explicitly clear client cursor/crafting slots.
+        // dropping exact leftovers into the world when full, and explicitly clear client cursor/crafting slots.
         let p_cl = pmgr.players[c.player_idx];
-        var had_cursor = false;
         var had_craft = false;
         if !item::is_empty(c.cursor) {
-            had_cursor = true;
-            if !player::give_item(pmgr.players[c.player_idx], c.cursor) {
-                let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, c.cursor);
+            let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.cursor);
+            if rem > 0 {
+                let dstack = item::ItemStack { item_id: c.cursor.item_id, count: rem, durability: c.cursor.durability };
+                let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, dstack);
             }
             c.cursor = item::empty_stack();
         }
         for i in 9 {
             if !item::is_empty(c.craft_grid[i]) {
                 had_craft = true;
-                if !player::give_item(pmgr.players[c.player_idx], c.craft_grid[i]) {
-                    let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, c.craft_grid[i]);
+                let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.craft_grid[i]);
+                if rem > 0 {
+                    let dstack = item::ItemStack { item_id: c.craft_grid[i].item_id, count: rem, durability: c.craft_grid[i].durability };
+                    let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, dstack);
                 }
                 c.craft_grid[i] = item::empty_stack();
             }
         }
         for ei in 2 {
             if !item::is_empty(c.enchant_slots[ei]) {
-                if !player::give_item(pmgr.players[c.player_idx], c.enchant_slots[ei]) {
-                    let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, c.enchant_slots[ei]);
+                let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.enchant_slots[ei]);
+                if rem > 0 {
+                    let dstack = item::ItemStack { item_id: c.enchant_slots[ei].item_id, count: rem, durability: c.enchant_slots[ei].durability };
+                    let _ = drops::spawn_from_player(drop_store, p_cl.x, p_cl.y + 1.32, p_cl.z, p_cl.pitch, p_cl.yaw, dstack);
                 }
                 c.enchant_slots[ei] = item::empty_stack();
             }
@@ -337,23 +344,20 @@ fn handle_play_actions(
         c.open_window_type = 0;
         c.state_id++;
         var clpkt: u8[>..] = [];
-        // Always clear client carried cursor on container close to prevent visual duplication on reopen.
-        if had_cursor {
-            java_packets::encode_set_container_slot(clpkt, -1, c.state_id, -1, 0, 0);
-        }
+        // Always send SetCursorItem(empty) (Protocol 777 ID 98) on container close so the
+        // client never retains a ghost carried item when reopening inventory.
+        java_packets::encode_set_cursor_item(clpkt, item::empty_stack());
         if had_craft {
             for gi in 5 {
                 java_packets::encode_set_container_slot(clpkt, 0, c.state_id, gi as i16, 0, 0);
             }
         }
-        if clpkt.len > 0 {
-            send_conn(c, clpkt);
-        }
+        send_conn(c, clpkt);
         sync_hotbar(c, pmgr.players[c.player_idx]);
     } else if pid == java_packets::SB_PLAY_CONTAINER_BTN_CLICK {
         let win_id, n1, ok1 = codec::read_i32(payload, 0);
         let btn_id, _, ok2 = codec::read_i32(payload, n1);
-        if ok1 && ok2 && win_id == 1 && c.open_window_id == 1 && c.open_window_type == 13 && btn_id >= 0 && btn_id < 3 {
+        if ok1 && ok2 && c.open_window_id > 0 && win_id == c.open_window_id && c.open_window_type == 13 && btn_id >= 0 && btn_id < 3 {
             let cost_lvl = c.enchant_costs[btn_id];
             let lapis_need = (btn_id + 1) as u8;
             let is_creative = pmgr.players[c.player_idx].gamemode == 1;
@@ -373,8 +377,8 @@ fn handle_play_actions(
                 var epkt: u8[>..] = [];
                 let xs = pmgr.players[c.player_idx].xp_state;
                 java_packets::encode_set_experience(epkt, xs.progress, xs.level, xs.total_xp);
-                java_packets::encode_set_container_slot(epkt, 1, c.state_id, 0, c.enchant_slots[0].item_id, c.enchant_slots[0].count);
-                java_packets::encode_set_container_slot(epkt, 1, c.state_id, 1, c.enchant_slots[1].item_id, c.enchant_slots[1].count);
+                java_packets::encode_set_container_slot(epkt, win_id, c.state_id, 0, c.enchant_slots[0].item_id, c.enchant_slots[0].count);
+                java_packets::encode_set_container_slot(epkt, win_id, c.state_id, 1, c.enchant_slots[1].item_id, c.enchant_slots[1].count);
                 send_conn(c, epkt);
                 refresh_enchant_offers(c, w);
             }
@@ -400,15 +404,16 @@ fn handle_play_actions(
                     c.cursor.count -= drop_cnt;
                 }
                 var spkt: u8[>..] = [];
-                java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                java_packets::encode_set_cursor_item(spkt, c.cursor);
                 send_conn(c, spkt);
                 return;
             }
             if slot < 0 { return; }
-            let is_table = win_id == 1 && c.open_window_id == 1 && c.open_window_type == 12;
-            let is_chest = win_id == 1 && c.open_window_id == 1 && (c.open_window_type == 2 || c.open_window_type == 20);
-            let is_furnace = win_id == 1 && c.open_window_id == 1 && (c.open_window_type == 14 || c.open_window_type == 10 || c.open_window_type == 22);
-            let is_enchant = win_id == 1 && c.open_window_id == 1 && c.open_window_type == 13;
+            let has_open_win = c.open_window_id > 0 && win_id == c.open_window_id;
+            let is_table = has_open_win && c.open_window_type == 12;
+            let is_chest = has_open_win && (c.open_window_type == 2 || c.open_window_type == 20);
+            let is_furnace = has_open_win && (c.open_window_type == 14 || c.open_window_type == 10 || c.open_window_type == 22);
+            let is_enchant = has_open_win && c.open_window_type == 13;
             let is_player_win = win_id == 0;
             if is_chest {
                 let cidx = container::ensure_chest(containers, c.open_bx, c.open_by, c.open_bz);
@@ -430,7 +435,7 @@ fn handle_play_actions(
                         let cur_st = containers.chests[cidx].slots[slot];
                         var spkt: u8[>..] = [];
                         java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, cur_st.item_id, cur_st.count);
-                        java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                        java_packets::encode_set_cursor_item(spkt, c.cursor);
                         send_conn(c, spkt);
                     }
                 } else if slot >= 27 && slot <= 62 {
@@ -457,7 +462,7 @@ fn handle_play_actions(
                         let cur_st = pmgr.players[c.player_idx].inventory[inv_idx];
                         var spkt: u8[>..] = [];
                         java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, cur_st.item_id, cur_st.count);
-                        java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                        java_packets::encode_set_cursor_item(spkt, c.cursor);
                         send_conn(c, spkt);
                     }
                 }
@@ -480,7 +485,7 @@ fn handle_play_actions(
                         let st = containers.furnaces[fidx].input;
                         var spkt: u8[>..] = [];
                         java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 0, st.item_id, st.count);
-                        java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                        java_packets::encode_set_cursor_item(spkt, c.cursor);
                         send_conn(c, spkt);
                     }
                 } else if slot == 1 {
@@ -500,7 +505,7 @@ fn handle_play_actions(
                         let st = containers.furnaces[fidx].fuel;
                         var spkt: u8[>..] = [];
                         java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 1, st.item_id, st.count);
-                        java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                        java_packets::encode_set_cursor_item(spkt, c.cursor);
                         send_conn(c, spkt);
                     }
                 } else if slot == 2 {
@@ -522,7 +527,7 @@ fn handle_play_actions(
                             containers.dirty = true;
                             var spkt: u8[>..] = [];
                             java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 2, 0, 0);
-                            java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                            java_packets::encode_set_cursor_item(spkt, c.cursor);
                             send_conn(c, spkt);
                         } else if c.cursor.item_id == out_st.item_id {
                             let max_st = item::props(out_st.item_id).max_stack;
@@ -532,7 +537,7 @@ fn handle_play_actions(
                                 containers.dirty = true;
                                 var spkt: u8[>..] = [];
                                 java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 2, 0, 0);
-                                java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                                java_packets::encode_set_cursor_item(spkt, c.cursor);
                                 send_conn(c, spkt);
                             }
                         }
@@ -566,7 +571,7 @@ fn handle_play_actions(
                         let cur_st = pmgr.players[c.player_idx].inventory[inv_idx];
                         var spkt: u8[>..] = [];
                         java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, cur_st.item_id, cur_st.count);
-                        java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                        java_packets::encode_set_cursor_item(spkt, c.cursor);
                         send_conn(c, spkt);
                     }
                 }
@@ -587,7 +592,7 @@ fn handle_play_actions(
                         let st = c.enchant_slots[eidx];
                         var spkt: u8[>..] = [];
                         java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, st.item_id, st.count);
-                        java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                        java_packets::encode_set_cursor_item(spkt, c.cursor);
                         send_conn(c, spkt);
                     }
                     if slot == 0 {
@@ -599,7 +604,7 @@ fn handle_play_actions(
                     let cur_st = pmgr.players[c.player_idx].inventory[inv_idx];
                     var spkt: u8[>..] = [];
                     java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, cur_st.item_id, cur_st.count);
-                    java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                    java_packets::encode_set_cursor_item(spkt, c.cursor);
                     send_conn(c, spkt);
                 }
             } else if is_player_win || is_table {
@@ -645,7 +650,7 @@ fn handle_play_actions(
                                 let next_out = crafting::preview_stacks(c.craft_grid[..grid_cnt as i64], grid_w, grid_h);
                                 var spkt: u8[>..] = [];
                                 java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 0, next_out.item_id, next_out.count);
-                                java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                                java_packets::encode_set_cursor_item(spkt, c.cursor);
                                 for gi in grid_cnt {
                                     let st = c.craft_grid[gi as i64];
                                     java_packets::encode_set_container_slot(spkt, win_id, c.state_id, gi + 1, st.item_id, st.count);
@@ -669,7 +674,7 @@ fn handle_play_actions(
                     var spkt: u8[>..] = [];
                     java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, c.craft_grid[gidx].item_id, c.craft_grid[gidx].count);
                     java_packets::encode_set_container_slot(spkt, win_id, c.state_id, 0, preview.item_id, preview.count);
-                    java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                    java_packets::encode_set_cursor_item(spkt, c.cursor);
                     send_conn(c, spkt);
                 } else {
                     // Map container slot index to player.inventory[0..40]
@@ -677,7 +682,7 @@ fn handle_play_actions(
                     if is_player_win {
                         if slot >= 36 && slot <= 44 { inv_idx = slot - 36; }
                         else if slot >= 9 && slot <= 35 { inv_idx = slot; }
-                        else if slot >= 5 && slot <= 8 { inv_idx = 36 + (slot - 5); }
+                        else if slot >= 5 && slot <= 8 { inv_idx = 39 - (slot - 5); }
                         else if slot == 45 { inv_idx = 40; }
                     } else {
                         if slot >= 37 && slot <= 45 { inv_idx = slot - 37; }
@@ -698,9 +703,44 @@ fn handle_play_actions(
                                     pmgr.players[c.player_idx].inventory[inv_idx].count -= dcnt;
                                 }
                             }
-                        } else if mode == 2 && button >= 0 && button < 9 {
-                            // Hotbar number key swap
-                            let hidx = button as i64;
+                        } else if mode == 1 && is_player_win {
+                            // Shift-click quick-move within player inventory: hotbar (0..8) <-> main (9..35)
+                            let st = pmgr.players[c.player_idx].inventory[inv_idx];
+                            if !item::is_empty(st) {
+                                let dst_lo: i64 = if inv_idx < 9 { 9 } else { 0 };
+                                let dst_hi: i64 = if inv_idx < 9 { 36 } else { 9 };
+                                let max_st = item::props(st.item_id).max_stack;
+                                var rem: i32 = st.count;
+                                var di = dst_lo;
+                                while di < dst_hi && rem > 0 {
+                                    if pmgr.players[c.player_idx].inventory[di].item_id == st.item_id && pmgr.players[c.player_idx].inventory[di].count < max_st {
+                                        let space = (max_st as i32) - pmgr.players[c.player_idx].inventory[di].count;
+                                        let add = if rem < space { rem } else { space };
+                                        pmgr.players[c.player_idx].inventory[di].count += add as u8;
+                                        rem -= add;
+                                    }
+                                    di++;
+                                }
+                                di = dst_lo;
+                                while di < dst_hi && rem > 0 {
+                                    if item::is_empty(pmgr.players[c.player_idx].inventory[di]) {
+                                        let add = if rem < max_st { rem } else { max_st as i32 };
+                                        pmgr.players[c.player_idx].inventory[di] = item::ItemStack { item_id: st.item_id, count: add as u8, durability: st.durability };
+                                        rem -= add;
+                                    }
+                                    di++;
+                                }
+                                if rem <= 0 {
+                                    pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
+                                } else {
+                                    pmgr.players[c.player_idx].inventory[inv_idx].count = rem as u8;
+                                }
+                                sync_hotbar(c, pmgr.players[c.player_idx]);
+                                return;
+                            }
+                        } else if mode == 2 && ((button >= 0 && button < 9) || button == 40) {
+                            // Hotbar number key (0..8) or offhand (40 = F key) swap
+                            let hidx: i64 = if button == 40 { 40 } else { button };
                             let tmp = pmgr.players[c.player_idx].inventory[inv_idx];
                             pmgr.players[c.player_idx].inventory[inv_idx] = pmgr.players[c.player_idx].inventory[hidx];
                             pmgr.players[c.player_idx].inventory[hidx] = tmp;
@@ -712,7 +752,7 @@ fn handle_play_actions(
                         let cur_st = pmgr.players[c.player_idx].inventory[inv_idx];
                         var spkt: u8[>..] = [];
                         java_packets::encode_set_container_slot(spkt, win_id, c.state_id, slot, cur_st.item_id, cur_st.count);
-                        java_packets::encode_set_container_slot(spkt, -1, c.state_id, -1, c.cursor.item_id, c.cursor.count);
+                        java_packets::encode_set_cursor_item(spkt, c.cursor);
                         send_conn(c, spkt);
                     }
                 }
@@ -824,7 +864,17 @@ fn handle_play_actions(
                         let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
                     },
                     SetBlock => {
-                        broadcast_block_update(s, res.x1, res.y1, res.z1, res.block_id);
+                        if w.block_changes.len > 0 {
+                            for bc in w.block_changes {
+                                if bc.dim == world::DIM_OVERWORLD {
+                                    broadcast_block_update(s, bc.x, bc.y, bc.z, bc.new_state);
+                                }
+                            }
+                            w.block_changes.clear();
+                        } else {
+                            broadcast_block_update(s, res.x1, res.y1, res.z1, res.block_id);
+                        }
+                        trigger_redstone_and_tnt(s, w, pmgr, res.x1, res.y1, res.z1);
                     },
                     FillRegion => {
                         for bc in w.block_changes {
@@ -877,6 +927,14 @@ fn handle_play_actions(
                     },
                     KickPlayer => {
                         let _ = kick_player(s, pmgr, res.target_name, res.extra_text);
+                    },
+                    TickChange => {
+                        var tick_pkt: u8[>..] = [];
+                        java_packets::encode_ticking_state(tick_pkt, w.tick_rate, w.tick_frozen);
+                        java_packets::encode_ticking_step(tick_pkt, w.tick_step_remaining);
+                        java_packets::encode_update_time(tick_pkt, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
+                        broadcast_play(s, tick_pkt);
+                        w.tick_state_dirty = false;
                     },
                     _ => {},
                 }
@@ -1055,7 +1113,7 @@ fn handle_play_actions(
         let action, _, ok = codec::read_i32(payload, 0);
         if ok && action == 0 && !pmgr.players[c.player_idx].alive {
             let sx, sy, sz = world::find_safe_spawn(w);
-            player::respawn(pmgr.players[c.player_idx], sx + 0.5, sy, sz + 0.5);
+            player::respawn_at_spawn_or_bed(pmgr.players[c.player_idx], sx + 0.5, sy, sz + 0.5);
             let p = pmgr.players[c.player_idx];
             let scx = world::floor_div16(floor(p.x) as i32);
             let scz = world::floor_div16(floor(p.z) as i32);

@@ -57,6 +57,14 @@ fn write_slot_stack(body: u8[>..]&, st: item::ItemStack) {
     }
 }
 
+// Clientbound SetCursorItem (Protocol 777 ID 98): ItemStack (Slot format).
+// Replaces legacy ContainerSetSlot(window_id=-1, slot=-1) removed in Java 1.21.2+.
+fn encode_set_cursor_item(out: u8[>..]&, st: item::ItemStack) {
+    var body: u8[>..] = [];
+    write_slot_stack(body, st);
+    codec::frame_java_packet(out, CB_PLAY_SET_CURSOR_ITEM, body);
+}
+
 // Full 46-slot player inventory ContainerSetContent (ID 18)
 fn encode_set_container_content_player(out: u8[>..]&, state_id: i32, p: player::Player&, carried: item::ItemStack) {
     var body: u8[>..] = [];
@@ -65,8 +73,8 @@ fn encode_set_container_content_player(out: u8[>..]&, state_id: i32, p: player::
     codec::write_i32(body, 46);
     // 0..4: crafting output + 2x2 grid (empty)
     for _ in 5 { write_slot_stack(body, item::empty_stack()); }
-    // 5..8: armor (inventory[36..39])
-    for i in 4 { write_slot_stack(body, p.inventory[36 + i]); }
+    // 5..8: armor (Java 5=helmet[39], 6=chestplate[38], 7=leggings[37], 8=boots[36])
+    for i in 4 { write_slot_stack(body, p.inventory[39 - i]); }
     // 9..35: main inventory (inventory[9..35])
     for i in 27 { write_slot_stack(body, p.inventory[9 + i]); }
     // 36..44: hotbar (inventory[0..8])

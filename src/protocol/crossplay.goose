@@ -75,6 +75,18 @@ fn broadcast_time(
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
 }
 
+fn broadcast_tick_state(
+    jsrv:       java_proto::Server&,
+    tick_rate:  f32,
+    is_frozen:  bool,
+    step_ticks: i32,
+) {
+    var jpkt: u8[>..] = [];
+    java_packets::encode_ticking_state(jpkt, tick_rate, is_frozen);
+    java_packets::encode_ticking_step(jpkt, step_ticks);
+    java_proto::broadcast_play(jsrv, jpkt);
+}
+
 fn armor_sig(p: player::Player&) -> u64 {
     let b: u64 = p.inventory[36].item_id;
     let l: u64 = p.inventory[37].item_id;

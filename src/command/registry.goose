@@ -16,7 +16,7 @@ struct CommandSpec {
 }
 
 const BUILTIN_SPEC_COUNT: i64 = 23;
-const TOTAL_SPEC_COUNT:   i64 = 31;
+const TOTAL_SPEC_COUNT:   i64 = 32;
 
 fn spec_count() -> i64 {
     return BUILTIN_SPEC_COUNT;
@@ -119,6 +119,9 @@ fn spec_at(idx: i64) -> CommandSpec {
     }
     if idx == 30 {
         return CommandSpec { name: "pardon", perm_node: "ban", op_level: 3, default_allowed: false, usage: "/pardon <player>", description: "Unban a player from the server" };
+    }
+    if idx == 31 {
+        return CommandSpec { name: "tick", perm_node: "tick", op_level: 3, default_allowed: false, usage: "/tick <query|freeze|unfreeze|step|rate|sprint> [args]", description: "Control server tick rate, freezing, stepping, and sprinting" };
     }
     return CommandSpec {};
 }

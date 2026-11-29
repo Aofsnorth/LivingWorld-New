@@ -59,6 +59,7 @@ struct JavaConn {
     cfg_registries_sent:   bool               = false,
     cfg_wait_polls:        i32                = 0,
     open_window_id:        i32                = 0,
+    next_window_id:        i32                = 1,
     open_window_type:      i32                = 0,
     open_bx:               i32                = 0,
     open_by:               i32                = 0,

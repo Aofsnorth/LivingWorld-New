@@ -42,6 +42,7 @@ enum CommandActionKind {
     BanPlayer,
     AdvancementChange,
     RecipeChange,
+    TickChange,
 }
 
 struct CommandResult {
@@ -336,6 +337,27 @@ fn parse_coord_f64(tok: const u8[:], base: f64) -> f64, bool {
     return v, true;
 }
 
+// Parse X/Z coordinate with Vanilla 26.3 block-center adjustment (+0.5 for absolute integers without decimal point).
+fn parse_coord_f64_centered(tok: const u8[:], base: f64) -> f64, bool {
+    let v, ok = parse_coord_f64(tok, base);
+    if !ok { return 0.0, false; }
+    if tok[0] != '~' {
+        var has_dot = false;
+        for i in tok.len {
+            if tok[i] == '.' {
+                has_dot = true;
+                break;
+            }
+        }
+        if !has_dot {
+            let centered = v + 0.5;
+            if centered < -MAX_COORD_F64 || centered > MAX_COORD_F64 { return 0.0, false; }
+            return centered, true;
+        }
+    }
+    return v, true;
+}
+
 // Parse absolute ("64") or relative ("~", "~3") block integer coordinate within world bounds.
 fn parse_coord_int(tok: const u8[:], base: f64) -> i32, bool {
     if tok.len == 0 { return 0, false; }
@@ -390,7 +412,7 @@ fn is_summonable_mob(name: const u8[:]) -> bool {
         || name == "witch" || name == "drowned" || name == "husk" || name == "stray"
         || name == "wither_skeleton" || name == "piglin" || name == "bee" || name == "fox"
         || name == "zombie_villager" || name == "bogged" || name == "cave_spider"
-        || name == "magma_cube" || name == "phantom";
+        || name == "magma_cube" || name == "phantom" || name == "zombified_piglin";
 }
 
 fn parse_difficulty(tok: const u8[:]) -> i32, bool {

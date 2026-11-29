@@ -29,6 +29,39 @@ fn encode_config_ping(out: u8[>..]&, id: i32) {
     codec::frame_java_packet(out, CB_CFG_PING, body);
 }
 
+fn encode_config_disconnect(out: u8[>..]&, reason: const u8[:]) {
+    var body: u8[>..] = [];
+    // Network NBT Tag_String (0x08) text component
+    body.push(0x08);
+    binary::write_u16be(body, reason.len as u16);
+    body.append(reason);
+    codec::frame_java_packet(out, CB_CFG_DISCONNECT, body);
+}
+
+fn encode_config_resource_pack_push(
+    out:      u8[>..]&,
+    uuid:     u8[16],
+    url:      const u8[:],
+    hash_hex: const u8[:],
+    forced:   bool,
+    prompt:   const u8[:],
+) {
+    var body: u8[>..] = [];
+    for i in 16 { body.push(uuid[i]); }
+    codec::write_string(body, url);
+    codec::write_string(body, hash_hex);
+    body.push(if forced { 1 } else { 0 });
+    if prompt.len > 0 {
+        body.push(1);
+        body.push(0x08);
+        binary::write_u16be(body, prompt.len as u16);
+        body.append(prompt);
+    } else {
+        body.push(0);
+    }
+    codec::frame_java_packet(out, CB_CFG_RESOURCE_PACK_PUSH, body);
+}
+
 fn encode_finish_configuration(out: u8[>..]&) {
     var empty: u8[>..] = [];
     codec::frame_java_packet(out, CB_CFG_FINISH, empty);
@@ -169,6 +202,21 @@ fn encode_update_time(out: u8[>..]&, world_age: i64, daytime: i64, advance: bool
     binary::write_f32be(body, 0.0);
     binary::write_f32be(body, if advance { 1.0 } else { 0.0 });
     codec::frame_java_packet(out, CB_PLAY_UPDATE_TIME, body);
+}
+
+// MC 26.3 ClientboundTickingStatePacket (ID 130 / 0x82): Float tickRate + Boolean isFrozen
+fn encode_ticking_state(out: u8[>..]&, tick_rate: f32, is_frozen: bool) {
+    var body: u8[>..] = [];
+    binary::write_f32be(body, tick_rate);
+    body.push(if is_frozen { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_TICKING_STATE, body);
+}
+
+// MC 26.3 ClientboundTickingStepPacket (ID 131 / 0x83): VarInt tickSteps
+fn encode_ticking_step(out: u8[>..]&, step_ticks: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, step_ticks);
+    codec::frame_java_packet(out, CB_PLAY_TICKING_STEP, body);
 }
 
 fn encode_game_event(out: u8[>..]&, event: u8, value: f32) {

@@ -38,6 +38,81 @@ import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.chunks;
 
+fn within_block_interact_reach(p: player::Player&, bx: i32, by: i32, bz: i32) -> bool {
+    let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let dx = (bx + 0.5) - p.x;
+    let dy = (by + 0.5) - (p.y + eye_off);
+    let dz = (bz + 0.5) - p.z;
+    return dx * dx + dy * dy + dz * dz <= 36.0;
+}
+
+fn next_container_window_id(c: JavaConn&) -> i32 {
+    var wid = c.next_window_id;
+    if wid < 1 || wid > 100 {
+        wid = 1;
+    }
+    c.next_window_id = if wid >= 100 { 1 } else { wid + 1 };
+    return wid;
+}
+
+fn send_use_item_on_resync(c: JavaConn&, w: world::World&, bx: i32, by: i32, bz: i32, face: i32) {
+    var ax = bx;
+    var ay = by;
+    var az = bz;
+    if face == 0 { ay--; }
+    else if face == 1 { ay++; }
+    else if face == 2 { az--; }
+    else if face == 3 { az++; }
+    else if face == 4 { ax--; }
+    else if face == 5 { ax++; }
+    var resync: u8[>..] = [];
+    java_packets::encode_block_update(resync, bx, by, bz, world::get_block(w, bx, by, bz));
+    if ax != bx || ay != by || az != bz {
+        java_packets::encode_block_update(resync, ax, ay, az, world::get_block(w, ax, ay, az));
+    }
+    send_conn(c, resync);
+}
+
+fn encode_chest_content(
+    out:      u8[>..]&,
+    win_id:   i32,
+    state_id: i32,
+    ch:       container::ChestData&,
+    p:        player::Player&,
+    carried:  item::ItemStack,
+) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, win_id);
+    codec::write_i32(body, state_id);
+    codec::write_i32(body, 63); // 27 chest + 27 main inventory + 9 hotbar
+    for i in 27 { java_packets::write_slot_stack(body, ch.slots[i]); }
+    for i in 27 { java_packets::write_slot_stack(body, p.inventory[9 + i]); }
+    for i in 9 { java_packets::write_slot_stack(body, p.inventory[i]); }
+    java_packets::write_slot_stack(body, carried);
+    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, body);
+}
+
+fn encode_furnace_content(
+    out:      u8[>..]&,
+    win_id:   i32,
+    state_id: i32,
+    f:        container::FurnaceData&,
+    p:        player::Player&,
+    carried:  item::ItemStack,
+) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, win_id);
+    codec::write_i32(body, state_id);
+    codec::write_i32(body, 39); // 3 furnace (input, fuel, output) + 27 main inventory + 9 hotbar
+    java_packets::write_slot_stack(body, f.input);
+    java_packets::write_slot_stack(body, f.fuel);
+    java_packets::write_slot_stack(body, f.output);
+    for i in 27 { java_packets::write_slot_stack(body, p.inventory[9 + i]); }
+    for i in 9 { java_packets::write_slot_stack(body, p.inventory[i]); }
+    java_packets::write_slot_stack(body, carried);
+    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, body);
+}
+
 fn java_offset_by_face(bx: i32, by: i32, bz: i32, face: i32) -> i32, i32, i32 {
     if face == 0 { return bx, by - 1, bz; }
     if face == 1 { return bx, by + 1, bz; }
@@ -227,7 +302,22 @@ fn handle_play_world(
     drop_store: drops::Store&,
     containers: container::Store&,
 ) -> bool {
-    if pid == java_packets::SB_PLAY_MOVE_POS {
+    if pid == 0x00 {
+        // SB 0x00: minecraft:accept_teleportation (Java 26.3 Protocol 777:
+        // VarInt id, f64 x, f64 y, f64 z, f32 yRot, f32 xRot)
+        let _, n1, ok1 = codec::read_i32(payload, 0);
+        if ok1 && n1 + 32 <= payload.len {
+            let _, ok_x = binary::read_f64be(payload, n1);
+            let _, ok_y = binary::read_f64be(payload, n1 + 8);
+            let _, ok_z = binary::read_f64be(payload, n1 + 16);
+            let _, ok_yr = binary::read_f32be(payload, n1 + 24);
+            let _, ok_xr = binary::read_f32be(payload, n1 + 28);
+            if ok_x && ok_y && ok_z && ok_yr && ok_xr {
+                pmgr.players[c.player_idx].tp_pending = false;
+                pmgr.players[c.player_idx].last_move_ns = clock_ns();
+            }
+        }
+    } else if pid == java_packets::SB_PLAY_MOVE_POS {
         let nx, ny, nz, on_ground, ok = java_packets::decode_move_pos(payload);
         if ok {
             let p0 = pmgr.players[c.player_idx];
@@ -537,18 +627,23 @@ fn handle_play_world(
             var ack: u8[>..] = [];
             java_packets::encode_block_changed_ack(ack, seq);
             send_conn(c, ack);
+            if !within_block_interact_reach(pmgr.players[c.player_idx], bx, by, bz) {
+                return true;
+            }
             let target_blk = world::get_block(w, bx, by, bz);
             let sneaking = pmgr.players[c.player_idx].sneaking;
             if !sneaking {
                 var tname: u8[>..] = [];
                 blocks::append_name(target_blk, tname);
                 if target_blk == blocks::CRAFTING_TABLE || tname == "minecraft:crafting_table" {
-                    c.open_window_id = 1;
+                    let wid = next_container_window_id(c);
+                    c.open_window_id = wid;
                     c.open_window_type = 12; // Crafting 3x3
                     for i in 9 { c.craft_grid[i] = item::empty_stack(); }
                     var open_pkt: u8[>..] = [];
-                    java_packets::encode_open_screen(open_pkt, 1, 12, "Crafting");
+                    java_packets::encode_open_screen(open_pkt, wid, 12, "Crafting");
                     send_conn(c, open_pkt);
+                    send_use_item_on_resync(c, w, bx, by, bz, face);
                     return true;
                 }
                 let is_shulker = tname.len >= 11 && tname[tname.len - 11..] == "shulker_box";
@@ -563,19 +658,18 @@ fn handle_play_world(
                     } else {
                         "Chest"
                     };
-                    c.open_window_id = 1;
+                    let wid = next_container_window_id(c);
+                    c.open_window_id = wid;
                     c.open_window_type = wtype;
                     c.open_bx = bx;
                     c.open_by = by;
                     c.open_bz = bz;
                     let cidx = container::ensure_chest(containers, bx, by, bz);
                     var open_pkt: u8[>..] = [];
-                    java_packets::encode_open_screen(open_pkt, 1, wtype, title);
-                    for si in 27 {
-                        let st = containers.chests[cidx].slots[si];
-                        java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, si as i16, st.item_id, st.count);
-                    }
+                    java_packets::encode_open_screen(open_pkt, wid, wtype, title);
+                    encode_chest_content(open_pkt, wid, c.state_id, containers.chests[cidx], pmgr.players[c.player_idx], c.cursor);
                     send_conn(c, open_pkt);
+                    send_use_item_on_resync(c, w, bx, by, bz, face);
                     return true;
                 }
                 if target_blk == blocks::FURNACE || target_blk == blocks::FURNACE_LIT || tname == "minecraft:furnace" || tname == "minecraft:blast_furnace" || tname == "minecraft:smoker" {
@@ -600,7 +694,8 @@ fn handle_play_world(
                     } else {
                         container::FurnaceKind.Regular
                     };
-                    c.open_window_id = 1;
+                    let wid = next_container_window_id(c);
+                    c.open_window_id = wid;
                     c.open_window_type = wtype;
                     c.open_bx = bx;
                     c.open_by = by;
@@ -608,19 +703,19 @@ fn handle_play_world(
                     let fidx = container::ensure_furnace_kind(containers, bx, by, bz, fkind);
                     let f = containers.furnaces[fidx];
                     var open_pkt: u8[>..] = [];
-                    java_packets::encode_open_screen(open_pkt, 1, wtype, title);
-                    java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 0, f.input.item_id, f.input.count);
-                    java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 1, f.fuel.item_id, f.fuel.count);
-                    java_packets::encode_set_container_slot(open_pkt, 1, c.state_id, 2, f.output.item_id, f.output.count);
-                    java_packets::encode_set_container_data(open_pkt, 1, 0, f.burn_ticks as i16);
-                    java_packets::encode_set_container_data(open_pkt, 1, 1, f.burn_max as i16);
-                    java_packets::encode_set_container_data(open_pkt, 1, 2, f.cook_ticks as i16);
-                    java_packets::encode_set_container_data(open_pkt, 1, 3, container::cook_time_for(f.kind) as i16);
+                    java_packets::encode_open_screen(open_pkt, wid, wtype, title);
+                    encode_furnace_content(open_pkt, wid, c.state_id, containers.furnaces[fidx], pmgr.players[c.player_idx], c.cursor);
+                    java_packets::encode_set_container_data(open_pkt, wid, 0, f.burn_ticks as i16);
+                    java_packets::encode_set_container_data(open_pkt, wid, 1, f.burn_max as i16);
+                    java_packets::encode_set_container_data(open_pkt, wid, 2, f.cook_ticks as i16);
+                    java_packets::encode_set_container_data(open_pkt, wid, 3, container::cook_time_for(f.kind) as i16);
                     send_conn(c, open_pkt);
+                    send_use_item_on_resync(c, w, bx, by, bz, face);
                     return true;
                 }
                 if tname == "minecraft:enchanting_table" {
-                    c.open_window_id = 1;
+                    let wid = next_container_window_id(c);
+                    c.open_window_id = wid;
                     c.open_window_type = 13; // Enchanting Table
                     c.open_bx = bx;
                     c.open_by = by;
@@ -646,19 +741,32 @@ fn handle_play_world(
                     }
                     c.enchant_bookshelves = if shelves > 15 { 15 } else { shelves };
                     var open_pkt: u8[>..] = [];
-                    java_packets::encode_open_screen(open_pkt, 1, 13, "Enchant");
+                    java_packets::encode_open_screen(open_pkt, wid, 13, "Enchant");
                     send_conn(c, open_pkt);
+                    send_use_item_on_resync(c, w, bx, by, bz, face);
+                    return true;
+                }
+                if player::is_bed_block(target_blk) {
+                    let tod = w.daytime % world::DAY_LENGTH_TICKS;
+                    let is_night = (tod >= 12541 && tod <= 23458) || w.weather_state.phase == weather::Phase.Thunder;
+                    let _ = player::start_sleep(pmgr.players[c.player_idx], bx, by, bz, target_blk, is_night);
+                    var sp_msg: u8[>..] = [];
+                    java_packets::encode_system_chat(sp_msg, "Respawn point set", false);
+                    send_conn(c, sp_msg);
+                    send_use_item_on_resync(c, w, bx, by, bz, face);
                     return true;
                 }
                 if redstone::interact_block(w, bx, by, bz) {
                     let new_st = world::get_block(w, bx, by, bz);
                     broadcast_block_update(s, bx, by, bz, new_st);
                     trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
+                    send_use_item_on_resync(c, w, bx, by, bz, face);
                     return true;
                 }
             }
             let slot = pmgr.players[c.player_idx].selected_slot as i64;
             if try_use_java_bucket(s, c, slot, true, bx, by, bz, face, w, pmgr, drop_store) {
+                send_use_item_on_resync(c, w, bx, by, bz, face);
                 return true;
             }
             let held = pmgr.players[c.player_idx].inventory[slot];
@@ -674,6 +782,7 @@ fn handle_play_world(
                         java_packets::encode_block_update(rb_m, bx, by, bz, target_blk);
                         send_conn(c, rb_m);
                         sync_hotbar(c, pmgr.players[c.player_idx]);
+                        send_use_item_on_resync(c, w, bx, by, bz, face);
                         return true;
                     }
                     world::set_block(w, bx, by, bz, merged as u16);
@@ -685,6 +794,7 @@ fn handle_play_world(
                         }
                         sync_hotbar(c, pmgr.players[c.player_idx]);
                     }
+                    send_use_item_on_resync(c, w, bx, by, bz, face);
                     return true;
                 }
                 // 2. Resolve target cell (replace clicked block if replaceable, else offset by face)
@@ -728,6 +838,7 @@ fn handle_play_world(
                         java_packets::encode_block_update(rb, px, py, pz, existing);
                         send_conn(c, rb);
                         sync_hotbar(c, pmgr.players[c.player_idx]);
+                        send_use_item_on_resync(c, w, bx, by, bz, face);
                         return true;
                     }
                     world::set_block(w, px, py, pz, final_id);
@@ -749,6 +860,7 @@ fn handle_play_world(
                     send_conn(c, rb);
                 }
             }
+            send_use_item_on_resync(c, w, bx, by, bz, face);
         }
     } else {
         return false;
