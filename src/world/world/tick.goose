@@ -1,0 +1,133 @@
+// World Manager time/day-night cycle, weather/sleep helpers, and main world tick loop.
+namespace world;
+
+import std;
+import gameplay.blocks;
+import world.chunk;
+import world.weather;
+import world.world.types;
+import world.world.scheduler;
+import world.world.lighting;
+import world.world.blocks;
+
+fn set_daytime(w: World&, t: i64) {
+    let m = t % DAY_LENGTH_TICKS;
+    w.daytime = if m < 0 { m + DAY_LENGTH_TICKS } else { m };
+}
+
+fn set_do_daylight_cycle(w: World&, enabled: bool) {
+    w.day_night_cycle = enabled;
+}
+
+fn set_do_weather_cycle(w: World&, enabled: bool) {
+    w.weather_state.cycle_enabled = enabled;
+}
+
+// Vanilla Java Edition bed sleep window:
+// - Thunderstorm: always sleepable
+// - Rain: ticks 12010..23991
+// - Clear: ticks 12542..23459
+fn can_sleep(w: World&) -> bool {
+    if w.weather_state.phase == weather::Phase.Thunder { return true; }
+    let tod = w.daytime % DAY_LENGTH_TICKS;
+    if w.weather_state.phase == weather::Phase.Rain {
+        return tod >= 12010 && tod <= 23991;
+    }
+    return tod >= 12542 && tod <= 23459;
+}
+
+// Vanilla night-skip on sleep: advances daytime to morning (0) when doDaylightCycle is true
+// and clears rain/thunder when doWeatherCycle is true.
+fn skip_night_sleep(w: World&) -> bool {
+    if !can_sleep(w) { return false; }
+    if w.day_night_cycle && !w.always_day {
+        w.daytime = 0;
+    }
+    if weather::reset_on_sleep(w.weather_state, w.rng_state) {
+        w.weather_changed = true;
+    }
+    return true;
+}
+
+// Combined vanilla sky darkness (0 = bright noon, up to 11 = midnight / heavy storm).
+fn sky_darkness(w: World&) -> i32 {
+    let tod = w.daytime % DAY_LENGTH_TICKS;
+    // Approximate vanilla solar daylight curve in [0.0, 1.0]:
+    // Day [0..12000]: 1.0, Dusk [12000..13500]: 1.0 -> 0.0, Night [13500..22500]: 0.0, Dawn [22500..24000]: 0.0 -> 1.0.
+    var sun: f32 = 1.0;
+    if tod >= 13500 && tod <= 22500 {
+        sun = 0.0;
+    } else if tod > 12000 && tod < 13500 {
+        sun = (13500 - tod) / 1500.0;
+    } else if tod > 22500 {
+        sun = (tod - 22500) / 1500.0;
+    }
+    let wf = weather::sky_brightness_factor(w.weather_state);
+    let d = ((1.0 - sun * wf) * 11.0) as i32;
+    return if d < 0 { 0 } else if d > 11 { 11 } else { d };
+}
+
+fn consume_lightning(w: World&) -> bool {
+    return weather::consume_lightning_pending(w.weather_state);
+}
+
+fn is_simulation_paused(w: World&) -> bool {
+    return w.tick_frozen && w.tick_step_remaining <= 0;
+}
+
+fn tick_interval_ns(w: World&) -> i64 {
+    if !w.tick_frozen && w.tick_sprint_remaining > 0 {
+        return 0;
+    }
+    var rate: f64 = w.tick_rate;
+    if rate < 1.0 { rate = 1.0; }
+    if rate > 10000.0 { rate = 10000.0; }
+    return (1000000000.0 / rate) as i64;
+}
+
+fn tick(w: World&) {
+    if w.tick_frozen {
+        if w.tick_step_remaining <= 0 {
+            return;
+        }
+        w.tick_step_remaining--;
+    } else if w.tick_sprint_remaining > 0 {
+        w.tick_sprint_remaining--;
+    }
+    w.age++;
+    if w.day_night_cycle && !w.always_day {
+        w.daytime = (w.daytime + 1) % DAY_LENGTH_TICKS;
+    } else if w.always_day {
+        w.daytime = 6000;
+    }
+    w.weather_changed = weather::tick(w.weather_state, w.rng_state);
+
+    // Process due scheduled ticks from min-heap
+    var budget: i32 = 256;
+    while w.scheduled.len > 0 && w.scheduled[0].due_tick <= w.age && budget > 0 {
+        let st, ok = pop_scheduled_tick(w);
+        if !ok { break; }
+        budget--;
+        if st.kind == TICK_KIND_GRAVITY {
+            if w.falling_entities_enabled {
+                w.due_gravity.push(st);
+            } else {
+                let cur = get_block_dim(w, st.dim, st.x, st.y, st.z);
+                if blocks::has_gravity(cur) && st.y > chunk::MIN_Y {
+                    let below = get_block_dim(w, st.dim, st.x, st.y - 1, st.z);
+                    if blocks::is_air_like(below) || blocks::is_fluid(below) {
+                        set_block_dim(w, st.dim, st.x, st.y, st.z, blocks::AIR);
+                        set_block_dim(w, st.dim, st.x, st.y - 1, st.z, cur);
+                    }
+                }
+            }
+        } else if st.kind == TICK_KIND_REDSTONE {
+            w.due_redstone.push(st);
+        } else if st.kind == TICK_KIND_FLUID {
+            w.due_fluids.push(st);
+        }
+    }
+
+    // Relight up to 4 dirty chunks per tick
+    let _ = process_dirty_light(w, 4);
+}

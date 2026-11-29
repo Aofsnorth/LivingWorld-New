@@ -1,0 +1,219 @@
+// Scheduled redstone tick handlers for torches, repeaters, comparators, observers, buttons, and plates.
+namespace redstone;
+
+import std;
+import gameplay.blocks;
+import world.world;
+import world.redstone.types;
+import world.redstone.power;
+import world.redstone.components;
+import world.redstone.propagate;
+
+fn tick_torch(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_redstone_torch(cur) { return false; }
+    let cur_lit = get_prop_bool(cur, "lit");
+    let want_unlit = torch_should_be_unlit(w, x, y, z, cur);
+
+    if cur_lit && want_unlit {
+        let next, ok = set_bool_prop(cur, "lit", false);
+        if ok {
+            world::set_block_dim(w, dim, x, y, z, next);
+            let burned = record_torch_toggle(dim, x, y, z, w.age);
+            if burned {
+                world::schedule_tick(w, dim, x, y, z, TORCH_BURNOUT_COOLDOWN, world::TICK_KIND_REDSTONE, 0);
+            }
+            if dim == world::DIM_OVERWORLD {
+                let _ = propagate_from(w, x, y, z);
+            }
+            return true;
+        }
+    } else if !cur_lit && !want_unlit {
+        let rem = torch_burnout_remaining(w, x, y, z);
+        if rem > 0 {
+            world::schedule_tick(w, dim, x, y, z, rem, world::TICK_KIND_REDSTONE, 0);
+            return false;
+        }
+        let next, ok = set_bool_prop(cur, "lit", true);
+        if ok {
+            world::set_block_dim(w, dim, x, y, z, next);
+            if dim == world::DIM_OVERWORLD {
+                let _ = propagate_from(w, x, y, z);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+fn tick_repeater(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_repeater(cur) { return false; }
+    if !can_survive_dim(w, dim, x, y, z, cur) {
+        world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+        if dim == world::DIM_OVERWORLD {
+            let out_dir = dir_opposite(get_facing(cur));
+            let _ = propagate_from(w, x, y, z);
+            let _ = propagate_from(w, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
+        }
+        return true;
+    }
+    if repeater_is_locked(w, x, y, z, cur) { return false; }
+
+    let cur_powered = get_prop_bool(cur, "powered");
+    let f = get_facing(cur);
+    let want_powered = diode_back_input_power(w, x, y, z, f) > 0;
+    let delay_setting = get_prop_int(cur, "delay", 1);
+    let delay_clamped = if delay_setting < 1 { 1 } else if delay_setting > 4 { 4 } else { delay_setting };
+    let delay_ticks: i64 = (delay_clamped as i64) * 2;
+
+    if cur_powered && !want_powered {
+        let next, ok = set_bool_prop(cur, "powered", false);
+        if ok {
+            world::set_block_dim(w, dim, x, y, z, next);
+            if dim == world::DIM_OVERWORLD {
+                let out_dir = dir_opposite(f);
+                let _ = propagate_from(w, x, y, z);
+                let _ = propagate_from(w, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
+            }
+            return true;
+        }
+    } else if !cur_powered {
+        // Vanilla repeater pulses ON even if a short input pulse already ended, then schedules OFF
+        let next, ok = set_bool_prop(cur, "powered", true);
+        if ok {
+            world::set_block_dim(w, dim, x, y, z, next);
+            if !want_powered {
+                world::schedule_tick(w, dim, x, y, z, delay_ticks, world::TICK_KIND_REDSTONE, 0);
+            }
+            if dim == world::DIM_OVERWORLD {
+                let out_dir = dir_opposite(f);
+                let _ = propagate_from(w, x, y, z);
+                let _ = propagate_from(w, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+fn tick_comparator(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_comparator(cur) { return false; }
+    let want_out = compute_comparator_output(w, x, y, z, cur, -1);
+    let cur_out = get_comparator_output(dim, x, y, z);
+    let want_powered = want_out > 0;
+    let cur_powered = get_prop_bool(cur, "powered");
+
+    if want_out == cur_out && want_powered == cur_powered { return false; }
+
+    set_comparator_output(dim, x, y, z, want_out);
+    if want_powered != cur_powered {
+        let next, ok = set_bool_prop(cur, "powered", want_powered);
+        if ok {
+            world::set_block_dim(w, dim, x, y, z, next);
+        }
+    }
+    if dim == world::DIM_OVERWORLD {
+        let out_dir = dir_opposite(get_facing(cur));
+        let _ = propagate_from(w, x, y, z);
+        let _ = propagate_from(w, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
+    }
+    return true;
+}
+
+fn tick_observer(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_observer(cur) { return false; }
+    let cur_powered = get_prop_bool(cur, "powered");
+    let out_dir = dir_opposite(get_facing(cur));
+    if !cur_powered {
+        let next, ok = set_bool_prop(cur, "powered", true);
+        if ok {
+            world::set_block_dim(w, dim, x, y, z, next);
+            world::schedule_tick(w, dim, x, y, z, 2, world::TICK_KIND_REDSTONE, 0);
+            if dim == world::DIM_OVERWORLD {
+                let _ = propagate_from(w, x, y, z);
+                let _ = propagate_from(w, x + dir_dx(out_dir), y + dir_dy(out_dir), z + dir_dz(out_dir));
+            }
+            return true;
+        }
+    } else {
+        let next, ok = set_bool_prop(cur, "powered", false);
+        if ok {
+            world::set_block_dim(w, dim, x, y, z, next);
+            if dim == world::DIM_OVERWORLD {
+                let _ = propagate_from(w, x, y, z);
+                let _ = propagate_from(w, x + dir_dx(out_dir), y + dir_dy(out_dir), z + dir_dz(out_dir));
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+// Processes due TICK_KIND_REDSTONE events popped by world::tick (buttons, pressure plates,
+// torches, repeaters, comparators, observers).
+fn tick_scheduled(w: world::World&) -> i32 {
+    if w.due_redstone.len == 0 { return 0; }
+    var due: world::ScheduledTick[>..] = [];
+    world::drain_due_redstone(w, due);
+    var processed: i32 = 0;
+    for st in due {
+        let cur = world::get_block_dim(w, st.dim, st.x, st.y, st.z);
+        if blocks::is_air_like(cur) { continue; }
+        var name: u8[>..] = [];
+        blocks::append_name(cur, name);
+
+        if has_sub(name, "_button") {
+            let next, ok = swap_state_prop(cur, "powered=true", "powered=false");
+            if ok {
+                world::set_block_dim(w, st.dim, st.x, st.y, st.z, next);
+                if st.dim == world::DIM_OVERWORLD {
+                    let _ = notify_observers(w, st.x, st.y, st.z);
+                    let _ = propagate_from(w, st.x, st.y, st.z);
+                }
+                processed++;
+            }
+        } else if has_sub(name, "pressure_plate") {
+            var updated = false;
+            if has_sub(name, "weighted_pressure_plate") {
+                let next, ok = set_prop_int(cur, "power", 0);
+                if ok {
+                    world::set_block_dim(w, st.dim, st.x, st.y, st.z, next);
+                    updated = true;
+                }
+            } else {
+                let next, ok = set_bool_prop(cur, "powered", false);
+                if ok {
+                    world::set_block_dim(w, st.dim, st.x, st.y, st.z, next);
+                    updated = true;
+                }
+            }
+            if updated {
+                if st.dim == world::DIM_OVERWORLD {
+                    let _ = notify_observers(w, st.x, st.y, st.z);
+                    let _ = propagate_from(w, st.x, st.y, st.z);
+                }
+                processed++;
+            }
+        } else if is_redstone_torch(cur) {
+            if tick_torch(w, st.dim, st.x, st.y, st.z) {
+                processed++;
+            }
+        } else if is_repeater(cur) {
+            if tick_repeater(w, st.dim, st.x, st.y, st.z) {
+                processed++;
+            }
+        } else if is_comparator(cur) {
+            if tick_comparator(w, st.dim, st.x, st.y, st.z) {
+                processed++;
+            }
+        } else if is_observer(cur) {
+            if tick_observer(w, st.dim, st.x, st.y, st.z) {
+                processed++;
+            }
+        }
+    }
+    return processed;
+}

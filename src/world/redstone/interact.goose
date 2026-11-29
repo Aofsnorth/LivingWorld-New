@@ -1,0 +1,230 @@
+// Redstone player interaction, pressure plates, container comparator updates, and block change hooks.
+namespace redstone;
+
+import std;
+import gameplay.blocks;
+import gameplay.container;
+import world.world;
+import world.redstone.types;
+import world.redstone.power;
+import world.redstone.components;
+import world.redstone.propagate;
+
+// Evaluates comparator at (x, y, z) using `container::Store` (supports chests, double chests,
+// furnaces, and reading through 1 opaque block), updating its analog output and propagating.
+fn update_comparator_with_containers(
+    w:      world::World&,
+    cstore: container::Store&,
+    x:      i32,
+    y:      i32,
+    z:      i32,
+) -> u8 {
+    let cur = world::get_block(w, x, y, z);
+    if !is_comparator(cur) { return 0; }
+    let f = get_facing(cur);
+    let bx = x + dir_dx(f);
+    let bz = z + dir_dz(f);
+    var csig = comparator_container_signal(cstore, w, bx, y, bz);
+    let back = world::get_block(w, bx, y, bz);
+    if csig == 0 && is_opaque_conductor(back) {
+        csig = comparator_container_signal(cstore, w, bx + dir_dx(f), y, bz + dir_dz(f));
+    }
+    let out_p = compute_comparator_output(w, x, y, z, cur, csig);
+    set_comparator_output(world::DIM_OVERWORLD, x, y, z, out_p);
+    let want_powered = out_p > 0;
+    if want_powered != get_prop_bool(cur, "powered") {
+        let next, ok = set_bool_prop(cur, "powered", want_powered);
+        if ok { world::set_block(w, x, y, z, next); }
+    }
+    let out_dir = dir_opposite(f);
+    let _ = propagate_from(w, x, y, z);
+    let _ = propagate_from(w, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
+    return out_p;
+}
+
+// Entry point when a block at (bx, by, bz) changes state: alerts facing observers and updates redstone.
+fn on_block_changed(w: world::World&, bx: i32, by: i32, bz: i32) -> i32 {
+    let obs = notify_observers(w, bx, by, bz);
+    let _ = propagate_from(w, bx, by, bz);
+    return obs;
+}
+
+// --- Pressure Plates ---------------------------------------------------------------
+
+// Activates or updates a pressure plate at (x, y, z) given overlapping entity count.
+// - Stone / polished blackstone plates react only to players/mobs (`is_mob_or_player`).
+// - Wooden plates react to all entities (including dropped items).
+// - Light weighted (gold) plate emits power = clamp(entity_count, 0, 15).
+// - Heavy weighted (iron) plate emits power = ceil(entity_count / 10) clamped to 0..15.
+fn step_pressure_plate(
+    w:                world::World&,
+    x:                i32,
+    y:                i32,
+    z:                i32,
+    entity_count:     i32,
+    is_mob_or_player: bool,
+) -> bool {
+    let cur = world::get_block(w, x, y, z);
+    if !is_pressure_plate(cur) { return false; }
+
+    var name: u8[>..] = [];
+    blocks::append_name(cur, name);
+
+    if name == "minecraft:light_weighted_pressure_plate" {
+        let target_p = if entity_count <= 0 { 0 } else if entity_count > 15 { 15 } else { entity_count };
+        let next, ok = set_prop_int(cur, "power", target_p);
+        if ok {
+            world::set_block(w, x, y, z, next);
+            if target_p > 0 {
+                world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, 10, world::TICK_KIND_REDSTONE, 0);
+            }
+            let _ = propagate_from(w, x, y, z);
+            return true;
+        }
+        return false;
+    }
+
+    if name == "minecraft:heavy_weighted_pressure_plate" {
+        var target_p: i32 = 0;
+        if entity_count > 0 {
+            target_p = (entity_count + 9) / 10;
+            if target_p > 15 { target_p = 15; }
+        }
+        let next, ok = set_prop_int(cur, "power", target_p);
+        if ok {
+            world::set_block(w, x, y, z, next);
+            if target_p > 0 {
+                world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, 10, world::TICK_KIND_REDSTONE, 0);
+            }
+            let _ = propagate_from(w, x, y, z);
+            return true;
+        }
+        return false;
+    }
+
+    let stone_only = name == "minecraft:stone_pressure_plate" || name == "minecraft:polished_blackstone_pressure_plate";
+    let active = entity_count > 0 && (!stone_only || is_mob_or_player);
+    let next, ok = set_bool_prop(cur, "powered", active);
+    if ok {
+        world::set_block(w, x, y, z, next);
+        if active {
+            world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, 20, world::TICK_KIND_REDSTONE, 0);
+        }
+        let _ = propagate_from(w, x, y, z);
+        return true;
+    }
+    return false;
+}
+
+// --- Player Right-Click Interaction ------------------------------------------------
+
+// Player right-click interaction on redstone/interactive blocks (levers, buttons, doors,
+// trapdoors, fence gates, repeaters, comparators, daylight detectors, note blocks).
+// Returns true if the block state changed.
+fn interact_block(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block(w, x, y, z);
+    if blocks::is_air_like(cur) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(cur, name);
+
+    if has_sub(name, "lever") {
+        let next, ok = toggle_bool_prop(cur, "powered");
+        if ok {
+            world::set_block(w, x, y, z, next);
+            let _ = notify_observers(w, x, y, z);
+            let _ = propagate_from(w, x, y, z);
+            return true;
+        }
+        return false;
+    }
+    if has_sub(name, "_button") {
+        let next, ok = swap_state_prop(cur, "powered=false", "powered=true");
+        if ok {
+            let is_stone = has_sub(name, "stone_button") || has_sub(name, "blackstone_button");
+            let pulse_ticks: i64 = if is_stone { 20 } else { 30 };
+            world::set_block(w, x, y, z, next);
+            world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, pulse_ticks, world::TICK_KIND_REDSTONE, 0);
+            let _ = notify_observers(w, x, y, z);
+            let _ = propagate_from(w, x, y, z);
+            return true;
+        }
+        return false;
+    }
+    if has_sub(name, "_door") && !has_sub(name, "iron_door") {
+        let next, ok = toggle_bool_prop(cur, "open");
+        if ok {
+            world::set_block(w, x, y, z, next);
+            // Sync the other half of a 2-block door
+            var st: u8[>..] = [];
+            blocks::append_canonical_state(cur, st);
+            let other_y = if has_sub(st, "half=lower") { y + 1 } else { y - 1 };
+            let other = world::get_block(w, x, other_y, z);
+            let onext, ook = toggle_bool_prop(other, "open");
+            if ook { world::set_block(w, x, other_y, z, onext); }
+            let _ = notify_observers(w, x, y, z);
+            return true;
+        }
+        return false;
+    }
+    if has_sub(name, "trapdoor") || has_sub(name, "fence_gate") {
+        if has_sub(name, "iron_trapdoor") { return false; }
+        let next, ok = toggle_bool_prop(cur, "open");
+        if ok {
+            world::set_block(w, x, y, z, next);
+            let _ = notify_observers(w, x, y, z);
+            return true;
+        }
+        return false;
+    }
+    if has_sub(name, "repeater") {
+        if !can_survive(w, x, y, z, cur) {
+            world::set_block(w, x, y, z, blocks::AIR);
+            let _ = notify_observers(w, x, y, z);
+            let _ = propagate_from(w, x, y, z);
+            return true;
+        }
+        let s1, ok1 = swap_state_prop(cur, "delay=1", "delay=2");
+        if ok1 { world::set_block(w, x, y, z, s1); let _ = notify_observers(w, x, y, z); return true; }
+        let s2, ok2 = swap_state_prop(cur, "delay=2", "delay=3");
+        if ok2 { world::set_block(w, x, y, z, s2); let _ = notify_observers(w, x, y, z); return true; }
+        let s3, ok3 = swap_state_prop(cur, "delay=3", "delay=4");
+        if ok3 { world::set_block(w, x, y, z, s3); let _ = notify_observers(w, x, y, z); return true; }
+        let s4, ok4 = swap_state_prop(cur, "delay=4", "delay=1");
+        if ok4 { world::set_block(w, x, y, z, s4); let _ = notify_observers(w, x, y, z); return true; }
+        return false;
+    }
+    if has_sub(name, "comparator") {
+        let s1, ok1 = swap_state_prop(cur, "mode=compare", "mode=subtract");
+        if ok1 {
+            world::set_block(w, x, y, z, s1);
+            schedule_comparator_check(w, x, y, z);
+            let _ = notify_observers(w, x, y, z);
+            return true;
+        }
+        let s2, ok2 = swap_state_prop(cur, "mode=subtract", "mode=compare");
+        if ok2 {
+            world::set_block(w, x, y, z, s2);
+            schedule_comparator_check(w, x, y, z);
+            let _ = notify_observers(w, x, y, z);
+            return true;
+        }
+        return false;
+    }
+    if has_sub(name, "daylight_detector") {
+        let next, ok = toggle_bool_prop(cur, "inverted");
+        if ok { world::set_block(w, x, y, z, next); return true; }
+        return false;
+    }
+    if has_sub(name, "note_block") {
+        for n in 25 {
+            var cur_p: u8[>..] = [];
+            format(cur_p, "note=", n);
+            var nxt_p: u8[>..] = [];
+            format(nxt_p, "note=", (n + 1) % 25);
+            let next, ok = swap_state_prop(cur, cur_p, nxt_p);
+            if ok { world::set_block(w, x, y, z, next); return true; }
+        }
+        return false;
+    }
+    return false;
+}

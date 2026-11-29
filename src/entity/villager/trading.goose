@@ -1,0 +1,199 @@
+// Villager workstation claiming, gossip/reputation, dynamic pricing, trading, and daily restocks.
+namespace villager;
+
+import std;
+import math;
+import entity.villager.types;
+import entity.villager.offers;
+
+fn claim_workstation(v: Villager&, wx: i32, wy: i32, wz: i32, block_name: const u8[:]) -> bool {
+    if v.profession == Profession.Nitwit {
+        return false;
+    }
+    let target_prof = profession_for_workstation(block_name);
+    if !is_job_profession(target_prof) {
+        return false;
+    }
+    // Once a villager has earned XP, profession is locked: can only re-claim matching workstation.
+    if v.xp > 0 && v.profession != target_prof {
+        return false;
+    }
+    let changed = v.profession != target_prof;
+    v.profession = target_prof;
+    v.has_workstation = true;
+    v.workstation_x = wx;
+    v.workstation_y = wy;
+    v.workstation_z = wz;
+    if changed || v.offers.len == 0 {
+        v.offers.clear();
+        v.tier = 1;
+        unlock_tier_offers(v, 1);
+    }
+    return true;
+}
+
+fn release_workstation(v: Villager&) {
+    v.has_workstation = false;
+    // Un-traded villagers revert to Unemployed and lose offers.
+    if v.xp == 0 && v.profession != Profession.Nitwit {
+        v.profession = Profession.Unemployed;
+        v.tier = 1;
+        v.offers.clear();
+    }
+}
+
+fn find_or_add_gossip(v: Villager&, player_id: i64) -> i32 {
+    for i in v.gossip.len {
+        if v.gossip[i].player_id == player_id {
+            return i as i32;
+        }
+    }
+    if v.gossip.len < MAX_GOSSIP_ENTRIES {
+        let idx = v.gossip.len as i32;
+        v.gossip.push(GossipEntry { player_id: player_id });
+        return idx;
+    }
+    return -1;
+}
+
+fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+fn add_gossip(v: Villager&, player_id: i64, kind: GossipKind, delta: i32) {
+    if delta <= 0 { return; }
+    let idx = find_or_add_gossip(v, player_id);
+    if idx < 0 { return; }
+    match kind {
+        MajorPositive => {
+            v.gossip[idx].major_positive = clamp_i32(v.gossip[idx].major_positive + delta, 0, 100);
+        },
+        MinorPositive => {
+            v.gossip[idx].minor_positive = clamp_i32(v.gossip[idx].minor_positive + delta, 0, 200);
+        },
+        Trading => {
+            v.gossip[idx].trading = clamp_i32(v.gossip[idx].trading + delta, 0, 25);
+        },
+        MinorNegative => {
+            v.gossip[idx].minor_negative = clamp_i32(v.gossip[idx].minor_negative + delta, 0, 200);
+        },
+        MajorNegative => {
+            v.gossip[idx].major_negative = clamp_i32(v.gossip[idx].major_negative + delta, 0, 100);
+        },
+    }
+}
+
+fn reputation_for(v: Villager&, player_id: i64) -> i32 {
+    for g in v.gossip {
+        if g.player_id == player_id {
+            return g.major_positive * 5 + g.minor_positive + g.trading - g.minor_negative - g.major_negative * 5;
+        }
+    }
+    return 0;
+}
+
+// Vanilla demand + gossip reputation + Hero of the Village price calculation.
+fn effective_buy_a_cost(offer: TradeOffer, reputation: i32, hero_level: u8) -> u8 {
+    let base = offer.buy_a_count as i32;
+    let demand_adj = floor((base as f64) * offer.demand * offer.price_multiplier) as i32;
+    let rep_adj = -(floor((reputation as f64) * offer.price_multiplier) as i32);
+    var hero_adj: i32 = 0;
+    if hero_level > 0 {
+        let pct = 0.3 + 0.0625 * ((hero_level - 1) as f64);
+        var disc = floor(base * pct) as i32;
+        if disc < 1 { disc = 1; }
+        hero_adj = -disc;
+    }
+    let final_cost = clamp_i32(base + demand_adj + rep_adj + hero_adj, 1, 64);
+    return final_cost as u8;
+}
+
+fn execute_trade(v: Villager&, offer_idx: i32, player_id: i64, hero_level: u8) -> TradeResult {
+    var res = TradeResult {};
+    if offer_idx < 0 || offer_idx >= (v.offers.len as i32) {
+        return res;
+    }
+    let off = v.offers[offer_idx];
+    if off.uses >= off.max_uses {
+        return res;
+    }
+    let rep = reputation_for(v, player_id);
+    let cost_a = effective_buy_a_cost(off, rep, hero_level);
+
+    v.offers[offer_idx].uses++;
+    v.xp += off.villager_xp;
+    add_gossip(v, player_id, GossipKind.Trading, 2);
+
+    var leveled = false;
+    while v.tier < MAX_TIER && v.xp >= tier_xp_threshold(v.tier + 1) {
+        v.tier++;
+        unlock_tier_offers(v, v.tier);
+        leveled = true;
+    }
+
+    res.ok = true;
+    res.cost_a = cost_a;
+    res.buy_a_item = off.buy_a_item;
+    res.buy_b_item = off.buy_b_item;
+    res.buy_b_count = off.buy_b_count;
+    res.sell_item = off.sell_item;
+    res.sell_count = off.sell_count;
+    res.leveled_up = leveled;
+    res.new_tier = v.tier;
+    res.map_target = off.map_target;
+    return res;
+}
+
+fn needs_restock(v: Villager&) -> bool {
+    for off in v.offers {
+        if off.uses > 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Vanilla daily restock: up to 2x/day during working hours (2000..9000) at workstation.
+fn try_restock(v: Villager&, world_tick: i64) -> bool {
+    if !v.has_workstation || !is_job_profession(v.profession) {
+        return false;
+    }
+    let dx = v.x - (v.workstation_x + 0.5);
+    let dy = v.y - (v.workstation_y + 0.5);
+    let dz = v.z - (v.workstation_z + 0.5);
+    if dx * dx + dy * dy + dz * dz > WORKSTATION_RANGE_SQ {
+        return false;
+    }
+
+    let day = world_tick / TICKS_PER_DAY;
+    let time_of_day = world_tick % TICKS_PER_DAY;
+    if time_of_day < WORK_START_TICK || time_of_day > WORK_END_TICK {
+        return false;
+    }
+
+    if day != v.last_restock_day {
+        v.restocks_today = 0;
+        v.last_restock_day = day;
+    }
+    if v.restocks_today >= MAX_RESTOCKS_PER_DAY {
+        return false;
+    }
+    if world_tick - v.last_restock_tick < RESTOCK_COOLDOWN {
+        return false;
+    }
+    if !needs_restock(v) {
+        return false;
+    }
+
+    for &off in v.offers {
+        let delta = (off.uses as i32) - (off.max_uses - off.uses);
+        off.demand += delta;
+        if off.demand < 0 { off.demand = 0; }
+        off.uses = 0;
+    }
+    v.restocks_today++;
+    v.last_restock_tick = world_tick;
+    return true;
+}

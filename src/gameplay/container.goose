@@ -5,4 +5,6 @@ import gameplay.container.types;
 import gameplay.container.furnace;
 import gameplay.container.codec;
 import gameplay.container.workstations;
+import gameplay.container.workstation_anvil;
+import gameplay.container.workstation_brewing;
 import gameplay.container.hopper;

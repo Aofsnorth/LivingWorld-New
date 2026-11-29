@@ -1,5 +1,5 @@
-// Pure-Goose Bedrock 26.60+ NetherNet HTTP/1.1 Signaling (GET /v1/join, POST /v1/join/{id}),
-// persistent P-384 operator identity (config/nethernet_key.bin), and RFC 8827 Server Identity Assertions.
+// Pure-Goose Bedrock 26.60+ NetherNet Operator Identity (P-384 ES384 JWT + RFC 8827),
+// SDP Answer Generation, Join Metadata, and Signaling Server Lifecycle.
 namespace bedrock_proto;
 
 import std;
@@ -9,7 +9,6 @@ import core.net;
 import core.version;
 import core.logging;
 import core.auth;
-import entity.player;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.nethernet.types;
@@ -144,7 +143,7 @@ fn nn_build_identity_attr(out: u8[>..]&) -> bool {
     return true;
 }
 
-// --- NetherNet HTTP Signaling Server (TCP) ---
+// --- NetherNet Signaling Server Lifecycle (TCP) ---
 
 fn nethernet_start_with_advertise(bind_host: const u8[:], port: i32, advertise_ip: const u8[:]) {
     if g_nn.tcp_fd >= 0 {
@@ -252,6 +251,29 @@ fn nn_resolve_candidate_ip(http_host: const u8[:], out: u8[>..]&) {
     out.append("127.0.0.1");
 }
 
+// Extracts the value of an SDP attribute line (e.g. "a=ice-ufrag:" or "a=ice-pwd:").
+fn nn_parse_sdp_attr(sdp: const u8[:], prefix: const u8[:], out: u8[>..]&) -> bool {
+    var pos: i64 = 0;
+    while pos < sdp.len {
+        var eol = pos;
+        while eol < sdp.len && sdp[eol] != '\r' && sdp[eol] != '\n' { eol++; }
+        let line = sdp[pos..eol];
+        if line.len > prefix.len && line[..prefix.len] == prefix {
+            var s = prefix.len;
+            var e = line.len;
+            while s < e && (line[s] == ' ' || line[s] == '\t') { s++; }
+            while e > s && (line[e - 1] == ' ' || line[e - 1] == '\t') { e--; }
+            if e > s {
+                out.append(line[s..e]);
+                return true;
+            }
+        }
+        pos = eol + 1;
+        if pos < sdp.len && sdp[pos] == '\n' { pos++; }
+    }
+    return false;
+}
+
 // Builds a full-ICE SDP answer with RFC 8827 a=identity for POST /v1/join/{networkId},
 // echoing the offer's a=mid and a=sctp-port when present.
 fn build_nethernet_sdp_answer_for_offer(
@@ -305,315 +327,4 @@ fn build_nethernet_sdp_answer_for_offer(
 // Builds a full-ICE SDP answer with default mid=0 and sctp-port=5000.
 fn build_nethernet_sdp_answer(s: Server&, candidate_ip: const u8[:], out: u8[>..]&) -> bool {
     return build_nethernet_sdp_answer_for_offer(s, candidate_ip, "", out);
-}
-
-fn nn_find_crlfcrlf(buf: const u8[:]) -> i64 {
-    if buf.len < 4 { return -1; }
-    let lim = buf.len - 3;
-    for i in lim {
-        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
-            return i;
-        }
-    }
-    return -1;
-}
-
-fn nn_header_starts_with_ci(line: const u8[:], prefix: const u8[:]) -> bool {
-    if line.len < prefix.len { return false; }
-    for k in prefix.len {
-        var c = line[k];
-        if c >= 'A' && c <= 'Z' { c += 32; }
-        if c != prefix[k] { return false; }
-    }
-    return true;
-}
-
-fn nn_parse_content_length(hdr: const u8[:]) -> i64 {
-    var pos: i64 = 0;
-    while pos < hdr.len {
-        var eol = pos;
-        while eol < hdr.len && hdr[eol] != '\r' && hdr[eol] != '\n' { eol++; }
-        let line = hdr[pos..eol];
-        if nn_header_starts_with_ci(line, "content-length:") {
-            var j: i64 = 15;
-            while j < line.len && (line[j] == ' ' || line[j] == '\t') { j++; }
-            var val: i64 = 0;
-            while j < line.len && line[j] >= '0' && line[j] <= '9' {
-                val = val * 10 + (line[j] - '0');
-                j++;
-            }
-            return val;
-        }
-        pos = eol + 1;
-        if pos < hdr.len && hdr[pos] == '\n' { pos++; }
-    }
-    return 0;
-}
-
-// Extracts the HTTP Host header value with any trailing :port stripped.
-fn nn_parse_http_host(hdr: const u8[:], out: u8[>..]&) {
-    var pos: i64 = 0;
-    while pos < hdr.len {
-        var eol = pos;
-        while eol < hdr.len && hdr[eol] != '\r' && hdr[eol] != '\n' { eol++; }
-        let line = hdr[pos..eol];
-        if nn_header_starts_with_ci(line, "host:") {
-            var s: i64 = 5;
-            while s < line.len && (line[s] == ' ' || line[s] == '\t') { s++; }
-            var e = line.len;
-            while e > s && (line[e - 1] == ' ' || line[e - 1] == '\t') { e--; }
-            let raw_host = line[s..e];
-            if raw_host.len == 0 { return; }
-            if raw_host[0] == '[' {
-                var close_b: i64 = -1;
-                for i in 1..raw_host.len {
-                    if raw_host[i] == ']' {
-                        close_b = i;
-                        break;
-                    }
-                }
-                if close_b > 1 {
-                    out.append(raw_host[1..close_b]);
-                } else {
-                    out.append(raw_host);
-                }
-                return;
-            }
-            var colon: i64 = -1;
-            for i in raw_host.len {
-                if raw_host[i] == ':' { colon = i; }
-            }
-            if colon > 0 {
-                out.append(raw_host[..colon]);
-            } else {
-                out.append(raw_host);
-            }
-            return;
-        }
-        pos = eol + 1;
-        if pos < hdr.len && hdr[pos] == '\n' { pos++; }
-    }
-}
-
-// Extracts the value of an SDP attribute line (e.g. "a=ice-ufrag:" or "a=ice-pwd:").
-fn nn_parse_sdp_attr(sdp: const u8[:], prefix: const u8[:], out: u8[>..]&) -> bool {
-    var pos: i64 = 0;
-    while pos < sdp.len {
-        var eol = pos;
-        while eol < sdp.len && sdp[eol] != '\r' && sdp[eol] != '\n' { eol++; }
-        let line = sdp[pos..eol];
-        if line.len > prefix.len && line[..prefix.len] == prefix {
-            var s = prefix.len;
-            var e = line.len;
-            while s < e && (line[s] == ' ' || line[s] == '\t') { s++; }
-            while e > s && (line[e - 1] == ' ' || line[e - 1] == '\t') { e--; }
-            if e > s {
-                out.append(line[s..e]);
-                return true;
-            }
-        }
-        pos = eol + 1;
-        if pos < sdp.len && sdp[pos] == '\n' { pos++; }
-    }
-    return false;
-}
-
-fn nn_queue_http_response(
-    conn:         NetherNetHttpConn&,
-    status_line:  const u8[:],
-    content_type: const u8[:],
-    body:         const u8[:],
-) {
-    var resp: u8[>..] = [];
-    format(
-        resp,
-        "HTTP/1.1 ", status_line, "\r\n",
-        "Content-Type: ", content_type, "\r\n",
-        "Content-Length: ", body.len, "\r\n",
-        "Connection: close\r\n",
-        "\r\n",
-    );
-    resp.append(body);
-    conn.tx_buf.clear();
-    conn.tx_off = 0;
-    let lim = if resp.len < 8192 { resp.len } else { 8192 };
-    for i in lim { conn.tx_buf.push(resp[i]); }
-    conn.closing = true;
-}
-
-fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
-    let hdr_end = nn_find_crlfcrlf(conn.rx_buf);
-    if hdr_end < 0 { return; }
-    let hdr = conn.rx_buf[..hdr_end];
-    let body_off = hdr_end + 4;
-    let clen = nn_parse_content_length(hdr);
-    if clen < 0 || clen > 14000 {
-        nn_queue_http_response(conn, "413 Payload Too Large", "text/plain", "payload too large");
-        return;
-    }
-    if conn.rx_buf.len < body_off + clen { return; }
-
-    // Parse request line: METHOD SP PATH SP HTTP/...
-    var sp1:      i64 = -1;
-    var sp2:      i64 = -1;
-    var line_end: i64 = 0;
-    while line_end < hdr.len && hdr[line_end] != '\r' && hdr[line_end] != '\n' {
-        if hdr[line_end] == ' ' {
-            if sp1 < 0 { sp1 = line_end; }
-            else if sp2 < 0 { sp2 = line_end; }
-        }
-        line_end++;
-    }
-    if sp1 <= 0 || sp2 <= sp1 + 1 {
-        nn_queue_http_response(conn, "400 Bad Request", "text/plain", "bad request");
-        return;
-    }
-    let method = hdr[..sp1];
-    let path = hdr[sp1 + 1..sp2];
-
-    if method == "GET" && (path == "/v1/join" || path == "/v1/join/") {
-        var jbody: u8[>..] = [];
-        build_nethernet_join_json(s, online, jbody);
-        nn_queue_http_response(conn, "200 OK", "application/json", jbody);
-        return;
-    }
-    if method == "POST" && path.len > 9 && path[..9] == "/v1/join/" {
-        let net_id = path[9..];
-        let body = conn.rx_buf[body_off..body_off + clen];
-
-        var remote_ufrag: u8[>..] = [];
-        var remote_pwd:   u8[>..] = [];
-        var offer_mid:    u8[>..] = [];
-        let _ = nn_parse_sdp_attr(body, "a=ice-ufrag:", remote_ufrag);
-        let _ = nn_parse_sdp_attr(body, "a=ice-pwd:", remote_pwd);
-        if !nn_parse_sdp_attr(body, "a=mid:", offer_mid) {
-            offer_mid.append("0");
-        }
-
-        let slot = nn_find_or_alloc_peer(net_id);
-        if slot >= 0 {
-            g_nn.peers[slot].host.clear();
-            g_nn.peers[slot].port = 0;
-            g_nn.peers[slot].dtls_state = 0;
-            g_nn.peers[slot].sctp_ready = false;
-            g_nn.peers[slot].peer_idx = -1;
-            g_nn.peers[slot].dtls_reset_pending = true;
-            g_nn.peers[slot].stun_logged = false;
-            nn_copy_u8_32(g_nn.peers[slot].remote_ufrag, remote_ufrag);
-            nn_copy_u8_64(g_nn.peers[slot].remote_pwd, remote_pwd);
-            nn_copy_u8_16(g_nn.peers[slot].local_ufrag, g_nn.ice_ufrag);
-            nn_copy_u8_32(g_nn.peers[slot].local_pwd, g_nn.ice_pwd);
-        }
-
-        var http_host: u8[>..] = [];
-        nn_parse_http_host(hdr, http_host);
-        var cand_ip: u8[>..] = [];
-        nn_resolve_candidate_ip(http_host, cand_ip);
-
-        var plog: u8[>..] = [];
-        format(
-            plog,
-            "NetherNet SDP offer received from networkId=", net_id,
-            " (", clen, " bytes, mid=", offer_mid, ", cand=", cand_ip, ":", s.port, ")",
-        );
-        logging::info("bedrock", plog);
-
-        var sdp_ans: u8[>..] = [];
-        if build_nethernet_sdp_answer_for_offer(s, cand_ip, body, sdp_ans) {
-            nn_queue_http_response(conn, "200 OK", "application/sdp", sdp_ans);
-        } else {
-            logging::warn("bedrock", "NetherNet SDP answer generation failed (identity key error)");
-            nn_queue_http_response(conn, "500 Internal Server Error", "text/plain", "identity key error");
-        }
-        return;
-    }
-    nn_queue_http_response(conn, "404 Not Found", "text/plain", "not found");
-}
-
-fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
-    if g_nn.tcp_fd < 0 { return; }
-
-    // Accept new non-blocking HTTP signaling connections
-    var accepted = 0;
-    while accepted < 8 {
-        let cfd = net::tcp_accept(g_nn.tcp_fd);
-        if cfd < 0 { break; }
-        var slot: i64 = -1;
-        for i in NN_MAX_HTTP_CONNS {
-            if g_nn.conns[i].fd < 0 {
-                slot = i;
-                break;
-            }
-        }
-        if slot >= 0 {
-            g_nn.conns[slot].fd = cfd;
-            g_nn.conns[slot].rx_buf.clear();
-            g_nn.conns[slot].tx_buf.clear();
-            g_nn.conns[slot].tx_off = 0;
-            g_nn.conns[slot].closing = false;
-            g_nn.conns[slot].idle_ticks = 0;
-        } else {
-            net::close(cfd);
-        }
-        accepted++;
-    }
-
-    let online = player::online_count(pmgr);
-    for i in NN_MAX_HTTP_CONNS {
-        let fd = g_nn.conns[i].fd;
-        if fd < 0 { continue; }
-        g_nn.conns[i].idle_ticks++;
-
-        if !g_nn.conns[i].closing {
-            var tmp: u8[>..] = [];
-            let n = net::tcp_recv(fd, tmp, 4096);
-            if n < 0 {
-                net::close(fd);
-                g_nn.conns[i].fd = -1;
-                continue;
-            }
-            if n > 0 {
-                g_nn.conns[i].idle_ticks = 0;
-                for b in tmp {
-                    if g_nn.conns[i].rx_buf.len < NN_HTTP_RX_CAP {
-                        g_nn.conns[i].rx_buf.push(b);
-                    }
-                }
-                // Immediately reject TLS ClientHello (0x16) when running plain HTTP signaling
-                // so Bedrock 26.60+ clients fall back from HTTPS -> HTTP in <5ms instead of hanging.
-                if g_nn.conns[i].rx_buf.len > 0 && g_nn.conns[i].rx_buf[0] == 0x16 {
-                    net::close(fd);
-                    g_nn.conns[i].fd = -1;
-                    g_nn.conns[i].rx_buf.clear();
-                    g_nn.conns[i].tx_buf.clear();
-                    g_nn.conns[i].tx_off = 0;
-                    g_nn.conns[i].closing = false;
-                    continue;
-                }
-                nn_handle_http_request(s, g_nn.conns[i], online);
-            }
-        }
-
-        if g_nn.conns[i].tx_off < g_nn.conns[i].tx_buf.len {
-            let sent = net::tcp_send(fd, g_nn.conns[i].tx_buf[g_nn.conns[i].tx_off..]);
-            if sent < 0 {
-                net::close(fd);
-                g_nn.conns[i].fd = -1;
-                continue;
-            }
-            if sent > 0 {
-                g_nn.conns[i].tx_off += sent;
-                g_nn.conns[i].idle_ticks = 0;
-            }
-        }
-
-        if (g_nn.conns[i].closing && g_nn.conns[i].tx_off >= g_nn.conns[i].tx_buf.len) || g_nn.conns[i].idle_ticks > 200 {
-            net::close(fd);
-            g_nn.conns[i].fd = -1;
-            g_nn.conns[i].rx_buf.clear();
-            g_nn.conns[i].tx_buf.clear();
-            g_nn.conns[i].tx_off = 0;
-            g_nn.conns[i].closing = false;
-        }
-    }
 }

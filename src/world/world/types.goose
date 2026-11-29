@@ -1,0 +1,181 @@
+// World Manager core types, constants, initialization, and chunk index helpers.
+namespace world;
+
+import std;
+import dictionary;
+import core.config;
+import gameplay.blocks;
+import world.chunk;
+import world.weather;
+
+const DIM_OVERWORLD:    i32 = 0;
+const DIM_NETHER:       i32 = -1;
+const DIM_END:          i32 = 1;
+const DAY_LENGTH_TICKS: i64 = 24000;
+
+const TICK_KIND_GRAVITY:  u8 = 1;
+const TICK_KIND_REDSTONE: u8 = 2;
+const TICK_KIND_FLUID:    u8 = 3;
+
+struct ScheduledTick {
+    dim:      i32 = 0,
+    x:        i32 = 0,
+    y:        i32 = 0,
+    z:        i32 = 0,
+    due_tick: i64 = 0,
+    kind:     u8  = TICK_KIND_GRAVITY,
+    priority: i8  = 0,
+}
+
+struct BlockChange {
+    dim:       i32 = 0,
+    x:         i32 = 0,
+    y:         i32 = 0,
+    z:         i32 = 0,
+    old_state: u16 = 0,
+    new_state: u16 = 0,
+}
+
+struct DirtyChunk {
+    dim: i32 = 0,
+    cx:  i32 = 0,
+    cz:  i32 = 0,
+}
+
+root struct World {
+    seed:                     i64                   = 0,
+    is_superflat:             bool                  = false,
+    age:                      i64                   = 0,
+    daytime:                  i64                   = 1000,
+    day_night_cycle:          bool                  = true,
+    always_day:               bool                  = false,
+    difficulty:               i32                   = 2, // 0=peaceful, 1=easy, 2=normal, 3=hard
+    spawn_mode:               u8[..16]              = "java",
+    persistence_on:           bool                  = false,
+    save_dir:                 u8[..64]              = "worlds",
+    weather_state:            weather::WeatherState = weather::WeatherState {},
+    weather_changed:          bool                  = false,
+    rng_state:                rng                   = rng { 1337 },
+    chunks:                   chunk::Chunk[>..]     = [],
+    chunk_index:              dictionary<i64, i64>  = dictionary<i64, i64> {},
+    scheduled:                ScheduledTick[>..<]   = [], // binary min-heap by due_tick
+    due_gravity:              ScheduledTick[>..<]   = [],
+    due_redstone:             ScheduledTick[>..<]   = [],
+    due_fluids:               ScheduledTick[>..<]   = [],
+    falling_entities_enabled: bool                  = false,
+    block_changes:            BlockChange[>..<]     = [],
+    pending_light_edits:      BlockChange[>..<]     = [],
+    dirty_light:              DirtyChunk[>..<]      = [],
+    relit_chunks:             DirtyChunk[>..<]      = [],
+    spawn_computed:           bool                  = false,
+    spawn_x:                  i32                   = 0,
+    spawn_y:                  f64                   = 64.0,
+    spawn_z:                  i32                   = 0,
+    tick_rate:                f32                   = 20.0,
+    tick_frozen:              bool                  = false,
+    tick_step_remaining:      i32                   = 0,
+    tick_sprint_remaining:    i32                   = 0,
+    tick_state_dirty:         bool                  = false,
+}
+
+fn pack_chunk_key(dim: i32, cx: i32, cz: i32) -> i64 {
+    let d = ((dim + 2) as u64) & 0xF;
+    let ux = (cx as! u64) & 0x3FFFFFFF;
+    let uz = (cz as! u64) & 0x3FFFFFFF;
+    return ((d << 60) | (ux << 30) | uz) as! i64;
+}
+
+fn difficulty_from_name(name: const u8[:]) -> i32 {
+    if name == "peaceful" { return 0; }
+    if name == "easy" { return 1; }
+    if name == "normal" { return 2; }
+    if name == "hard" { return 3; }
+    return 2;
+}
+
+fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
+    w.seed = if seed_override != 0 { seed_override } else if cfg.seed != 0 { cfg.seed } else { 424242 };
+    w.is_superflat = cfg.world_type == "superflat";
+    w.day_night_cycle = cfg.day_night_cycle;
+    w.always_day = cfg.always_day;
+    w.difficulty = difficulty_from_name(cfg.difficulty);
+    w.persistence_on = cfg.persistence;
+    w.save_dir.clear();
+    for i in cfg.directory.len {
+        if i < 64 { w.save_dir.push(cfg.directory[i]); }
+    }
+    w.spawn_mode.clear();
+    for i in cfg.spawn_mode.len {
+        if i < 16 { w.spawn_mode.push(cfg.spawn_mode[i]); }
+    }
+    w.weather_state.cycle_enabled = cfg.weather_cycle;
+    w.weather_state.durations = cfg.weather_durations;
+    w.rng_state = rng { w.seed as! u64 };
+    w.spawn_computed = false;
+    w.weather_changed = false;
+    w.tick_rate = 20.0;
+    w.tick_frozen = false;
+    w.tick_step_remaining = 0;
+    w.tick_sprint_remaining = 0;
+    w.tick_state_dirty = false;
+}
+
+fn floor_div16(v: i32) -> i32 {
+    return if v >= 0 { v / 16 } else { (v - 15) / 16 };
+}
+
+fn abs_i32(v: i32) -> i32 {
+    return if v < 0 { -v } else { v };
+}
+
+fn find_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
+    let key = pack_chunk_key(dim, cx, cz);
+    let slot = dict_probe(w.chunk_index, key);
+    if slot >= 0 {
+        let idx = w.chunk_index.slots[slot].val;
+        if idx >= 0 && idx < w.chunks.len && w.chunks[idx].dim == dim && w.chunks[idx].cx == cx && w.chunks[idx].cz == cz {
+            return idx;
+        }
+    }
+    return -1;
+}
+
+fn find_chunk(w: World&, cx: i32, cz: i32) -> i64 {
+    return find_chunk_dim(w, DIM_OVERWORLD, cx, cz);
+}
+
+fn is_chunk_loaded(w: World&, cx: i32, cz: i32) -> bool {
+    return find_chunk(w, cx, cz) >= 0;
+}
+
+// Resolves LivingWorld dimension storage directory:
+//   Overworld -> <save_dir>/dimensions
+//   Nether    -> <save_dir>/nether
+//   End       -> <save_dir>/end
+fn dimension_dir(w: World&, dim: i32, out: u8[>..]&) {
+    if dim == DIM_OVERWORLD {
+        format(out, w.save_dir, "/dimensions");
+    } else if dim == DIM_NETHER {
+        format(out, w.save_dir, "/nether");
+    } else {
+        format(out, w.save_dir, "/end");
+    }
+}
+
+fn is_water_state(id: u16) -> bool {
+    return (id >= blocks::WATER && id <= blocks::WATER + 15) || blocks::is_waterlogged(id);
+}
+
+fn is_lava_state(id: u16) -> bool {
+    return id >= blocks::LAVA && id <= blocks::LAVA + 15;
+}
+
+fn fluid_tick_delay(dim: i32, state: u16) -> i64 {
+    if (state >= blocks::WATER && state <= blocks::WATER + 15) || blocks::is_waterlogged(state) {
+        return 5;
+    }
+    if state >= blocks::LAVA && state <= blocks::LAVA + 15 {
+        return if dim == DIM_NETHER { 10 } else { 30 };
+    }
+    return 0;
+}

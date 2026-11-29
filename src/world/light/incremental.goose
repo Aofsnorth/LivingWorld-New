@@ -1,0 +1,280 @@
+// Incremental cross-chunk Darkness-BFS + Propagation-BFS relighting on single block edits.
+namespace light;
+
+import std;
+import gameplay.blocks;
+import world.chunk;
+import world.light.core;
+
+// Incremental cross-chunk Darkness-BFS + Propagation-BFS relight for a single block change at
+// local (lx, y, lz) in center chunk `grid[4]`. Eliminates ghost light across chunk borders.
+// Sets bit `slot` (0..8) in `touched_mask` for every chunk whose light changed.
+fn relight_block_change_3x3(
+    chunks:       chunk::Chunk[>..]&,
+    grid:         i64[9],
+    lx:           i32,
+    y:            i32,
+    lz:           i32,
+    old_state:    u16,
+    new_state:    u16,
+    has_skylight: bool,
+    touched_mask: u16&,
+) -> bool {
+    touched_mask = 0;
+    let center_idx = grid[4];
+    if center_idx < 0 || !chunk::in_bounds(lx, y, lz) { return false; }
+
+    let dx6: i32[6] = [1, -1, 0, 0, 0, 0];
+    let dy6: i32[6] = [0, 0, 1, -1, 0, 0];
+    let dz6: i32[6] = [0, 0, 0, 0, 1, -1];
+
+    let cidx = chunk::block_index(lx, y, lz);
+    let old_op = blocks::light_opacity(old_state);
+    let new_op = blocks::light_opacity(new_state);
+    let new_em = blocks::light_emission(new_state);
+
+    // 1. Blocklight darkness-BFS + re-propagation across 3x3
+    g_rem_q.clear();
+    g_blk_q.clear();
+    g_emit_q.clear();
+
+    let old_bl = chunk::get_block_light_idx(chunks[center_idx], cidx);
+    if old_bl > 0 && (new_em < old_bl || new_op > old_op) {
+        chunk::set_block_light_idx(chunks[center_idx], cidx, 0);
+        touched_mask |= (1 as u16) << 4;
+        g_rem_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: old_bl });
+
+        var rhead: i64 = 0;
+        while rhead < g_rem_q.len {
+            let cur = g_rem_q[rhead];
+            rhead++;
+            if cur.level == 0 { continue; }
+            for d in 6 {
+                let nx = cur.x + dx6[d];
+                let ny = cur.y + dy6[d];
+                let nz = cur.z + dz6[d];
+                if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+                let slot, nci, nlx, nlz = nb_resolve_slot(grid, nx, nz);
+                if nci < 0 { continue; }
+                let nidx = chunk::block_index(nlx, ny, nlz);
+                let nl = chunk::get_block_light_idx(chunks[nci], nidx);
+                if nl == 0 { continue; }
+                if nl < cur.level {
+                    chunk::set_block_light_idx(chunks[nci], nidx, 0);
+                    touched_mask |= (1 as u16) << (slot as u16);
+                    g_rem_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
+                    let nem = blocks::light_emission(chunk::get_block_idx(chunks[nci], nidx));
+                    if nem > 0 {
+                        g_emit_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nem });
+                    }
+                } else {
+                    g_blk_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
+                }
+            }
+        }
+    }
+
+    // Re-seed any surviving emitters inside the cleared region
+    for emn in g_emit_q {
+        let slot, nci, nlx, nlz = nb_resolve_slot(grid, emn.x, emn.z);
+        if nci >= 0 {
+            let nidx = chunk::block_index(nlx, emn.y, nlz);
+            if chunk::get_block_light_idx(chunks[nci], nidx) < emn.level {
+                chunk::set_block_light_idx(chunks[nci], nidx, emn.level);
+                touched_mask |= (1 as u16) << (slot as u16);
+            }
+            g_blk_q.push(emn);
+        }
+    }
+
+    if new_em > 0 {
+        if chunk::get_block_light_idx(chunks[center_idx], cidx) < new_em {
+            chunk::set_block_light_idx(chunks[center_idx], cidx, new_em);
+            touched_mask |= (1 as u16) << 4;
+        }
+        g_blk_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: new_em });
+    }
+
+    // If cell became more transparent (or stayed non-opaque), seed from its 6 neighbors
+    if new_op < 15 {
+        for d in 6 {
+            let nx = lx + dx6[d];
+            let ny = y + dy6[d];
+            let nz = lz + dz6[d];
+            if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+            let nci, nlx, nlz = nb_resolve(grid, nx, nz);
+            if nci < 0 { continue; }
+            let nl = chunk::get_block_light_idx(chunks[nci], chunk::block_index(nlx, ny, nlz));
+            if nl > 1 {
+                g_blk_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
+            }
+        }
+    }
+
+    var bhead: i64 = 0;
+    while bhead < g_blk_q.len {
+        let cur = g_blk_q[bhead];
+        bhead++;
+        if cur.level <= 1 { continue; }
+        for d in 6 {
+            let nx = cur.x + dx6[d];
+            let ny = cur.y + dy6[d];
+            let nz = cur.z + dz6[d];
+            if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+            let slot, nci, nlx, nlz = nb_resolve_slot(grid, nx, nz);
+            if nci < 0 { continue; }
+            let nidx = chunk::block_index(nlx, ny, nlz);
+            let op = blocks::light_opacity(chunk::get_block_idx(chunks[nci], nidx));
+            if op >= 15 { continue; }
+            let loss = step_loss(op);
+            if cur.level <= loss { continue; }
+            let next_lvl = cur.level - loss;
+            if chunk::get_block_light_idx(chunks[nci], nidx) < next_lvl {
+                chunk::set_block_light_idx(chunks[nci], nidx, next_lvl);
+                touched_mask |= (1 as u16) << (slot as u16);
+                g_blk_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: next_lvl });
+            }
+        }
+    }
+
+    // 2. Skylight darkness-BFS + re-propagation across 3x3 (Overworld only)
+    if has_skylight && old_op != new_op {
+        g_rem_q.clear();
+        g_sky_q.clear();
+
+        let old_sl = chunk::get_sky_light_idx(chunks[center_idx], cidx);
+        let above_sl: u8 = if y >= chunk::MAX_Y {
+            15
+        } else {
+            chunk::get_sky_light_idx(chunks[center_idx], chunk::block_index(lx, y + 1, lz))
+        };
+
+        if new_op > old_op {
+            // Opacity increased: remove skylight starting at (lx, y, lz) and propagating darkness.
+            if old_sl > 0 {
+                chunk::set_sky_light_idx(chunks[center_idx], cidx, 0);
+                touched_mask |= (1 as u16) << 4;
+                g_rem_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: old_sl });
+
+                var srhead: i64 = 0;
+                while srhead < g_rem_q.len {
+                    let cur = g_rem_q[srhead];
+                    srhead++;
+                    if cur.level == 0 { continue; }
+                    for d in 6 {
+                        let nx = cur.x + dx6[d];
+                        let ny = cur.y + dy6[d];
+                        let nz = cur.z + dz6[d];
+                        if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+                        let slot, nci, nlx, nlz = nb_resolve_slot(grid, nx, nz);
+                        if nci < 0 { continue; }
+                        let nidx = chunk::block_index(nlx, ny, nlz);
+                        let nl = chunk::get_sky_light_idx(chunks[nci], nidx);
+                        if nl == 0 { continue; }
+                        // Direct sunlight column (level 15 moving downward) also clears level 15 below.
+                        let should_clear = (nl < cur.level) || (d == 3 && cur.level == 15 && nl == 15);
+                        if should_clear {
+                            chunk::set_sky_light_idx(chunks[nci], nidx, 0);
+                            touched_mask |= (1 as u16) << (slot as u16);
+                            g_rem_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
+                        } else {
+                            g_sky_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
+                        }
+                    }
+                }
+            }
+            // If new block is semi-transparent (e.g. leaves/water), re-seed from above & neighbors
+            if new_op < 15 {
+                if above_sl > new_op {
+                    let filtered = above_sl - new_op;
+                    chunk::set_sky_light_idx(chunks[center_idx], cidx, filtered);
+                    touched_mask |= (1 as u16) << 4;
+                    g_sky_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: filtered });
+                }
+                for d in 6 {
+                    let nx = lx + dx6[d];
+                    let ny = y + dy6[d];
+                    let nz = lz + dz6[d];
+                    if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+                    let nci, nlx, nlz = nb_resolve(grid, nx, nz);
+                    if nci < 0 { continue; }
+                    let nl = chunk::get_sky_light_idx(chunks[nci], chunk::block_index(nlx, ny, nlz));
+                    if nl > 1 {
+                        g_sky_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
+                    }
+                }
+            }
+        } else {
+            // Opacity decreased (e.g. breaking a roof block): restore direct skylight column + flood from neighbors.
+            if above_sl == 15 && new_op == 0 {
+                var cy = y;
+                while cy >= chunk::MIN_Y {
+                    let idx_col = chunk::block_index(lx, cy, lz);
+                    let col_op = blocks::light_opacity(chunk::get_block_idx(chunks[center_idx], idx_col));
+                    if col_op > 0 { break; }
+                    if chunk::get_sky_light_idx(chunks[center_idx], idx_col) < 15 {
+                        chunk::set_sky_light_idx(chunks[center_idx], idx_col, 15);
+                        touched_mask |= (1 as u16) << 4;
+                    }
+                    g_sky_q.push(LightNode { x: lx as i16, y: cy as i16, z: lz as i16, level: 15 });
+                    cy--;
+                }
+            } else if above_sl > new_op && new_op < 15 {
+                let filtered = above_sl - step_loss(new_op);
+                if chunk::get_sky_light_idx(chunks[center_idx], cidx) < filtered {
+                    chunk::set_sky_light_idx(chunks[center_idx], cidx, filtered);
+                    touched_mask |= (1 as u16) << 4;
+                }
+                g_sky_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: filtered });
+            }
+            for d in 6 {
+                let nx = lx + dx6[d];
+                let ny = y + dy6[d];
+                let nz = lz + dz6[d];
+                if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+                let nci, nlx, nlz = nb_resolve(grid, nx, nz);
+                if nci < 0 { continue; }
+                let nl = chunk::get_sky_light_idx(chunks[nci], chunk::block_index(nlx, ny, nlz));
+                if nl > 1 {
+                    g_sky_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: nl });
+                }
+            }
+        }
+
+        var shead: i64 = 0;
+        while shead < g_sky_q.len {
+            let cur = g_sky_q[shead];
+            shead++;
+            if cur.level <= 1 { continue; }
+            for d in 6 {
+                let nx = cur.x + dx6[d];
+                let ny = cur.y + dy6[d];
+                let nz = cur.z + dz6[d];
+                if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+                let slot, nci, nlx, nlz = nb_resolve_slot(grid, nx, nz);
+                if nci < 0 { continue; }
+                let nidx = chunk::block_index(nlx, ny, nlz);
+                let op = blocks::light_opacity(chunk::get_block_idx(chunks[nci], nidx));
+                if op >= 15 { continue; }
+                let loss = if d == 3 && cur.level == 15 && op == 0 { 0 as u8 } else { step_loss(op) };
+                if cur.level <= loss { continue; }
+                let next_lvl = cur.level - loss;
+                if chunk::get_sky_light_idx(chunks[nci], nidx) < next_lvl {
+                    chunk::set_sky_light_idx(chunks[nci], nidx, next_lvl);
+                    touched_mask |= (1 as u16) << (slot as u16);
+                    g_sky_q.push(LightNode { x: nx as i16, y: ny as i16, z: nz as i16, level: next_lvl });
+                }
+            }
+        }
+    }
+
+    // Compact any touched chunk light sections
+    for s in 9 {
+        if (touched_mask & ((1 as u16) << (s as u16))) != 0 && grid[s] >= 0 {
+            chunk::compact_light_sections(chunks[grid[s]]);
+            chunks[grid[s]].light_dirty = false;
+        }
+    }
+    chunks[center_idx].light_dirty = false;
+    return touched_mask != 0;
+}

@@ -1,0 +1,98 @@
+// World Manager 3x3 cross-chunk lighting dispatch and dirty light processing.
+namespace world;
+
+import std;
+import world.chunk;
+import world.light;
+import world.world.types;
+import world.world.scheduler;
+
+fn relight_chunk_3x3(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
+    var grid: i64[9] = [-1; 9];
+    var dx:   i32    = -1;
+    while dx <= 1 {
+        var dz: i32 = -1;
+        while dz <= 1 {
+            grid[(dx + 1) * 3 + (dz + 1)] = find_chunk_dim(w, dim, cx + dx, cz + dz);
+            dz++;
+        }
+        dx++;
+    }
+    if grid[4] < 0 { return false; }
+    let has_sky = dim == DIM_OVERWORLD;
+    return light::recompute_3x3(w.chunks, grid, has_sky);
+}
+
+fn relight_block_edit_3x3(w: World&, bc: BlockChange) -> bool {
+    let cx = floor_div16(bc.x);
+    let cz = floor_div16(bc.z);
+    var grid: i64[9] = [-1; 9];
+    var dx:   i32    = -1;
+    while dx <= 1 {
+        var dz: i32 = -1;
+        while dz <= 1 {
+            grid[(dx + 1) * 3 + (dz + 1)] = find_chunk_dim(w, bc.dim, cx + dx, cz + dz);
+            dz++;
+        }
+        dx++;
+    }
+    if grid[4] < 0 { return false; }
+    let has_sky = bc.dim == DIM_OVERWORLD;
+    let lx = bc.x - cx * 16;
+    let lz = bc.z - cz * 16;
+    var touched: u16 = 0;
+    let changed = light::relight_block_change_3x3(w.chunks, grid, lx, bc.y, lz, bc.old_state, bc.new_state, has_sky, touched);
+    if changed {
+        var gdx: i32 = -1;
+        while gdx <= 1 {
+            var gdz: i32 = -1;
+            while gdz <= 1 {
+                let slot = (gdx + 1) * 3 + (gdz + 1);
+                if (touched & ((1 as u16) << (slot as u16))) != 0 {
+                    push_relit_unique(w, bc.dim, cx + gdx, cz + gdz);
+                }
+                gdz++;
+            }
+            gdx++;
+        }
+    }
+    return changed;
+}
+
+fn process_dirty_light(w: World&, max_chunks: i32) -> i32 {
+    var processed: i32 = 0;
+    // 1. Process incremental block-change light edits in FIFO order (accurate cross-chunk removal & relight)
+    if w.pending_light_edits.len > 0 {
+        let edit_budget: i64 = (if max_chunks > 0 { max_chunks } else { 4 }) * 32;
+        var consumed: i64 = 0;
+        while consumed < w.pending_light_edits.len && consumed < edit_budget {
+            if relight_block_edit_3x3(w, w.pending_light_edits[consumed]) {
+                processed++;
+            }
+            consumed++;
+        }
+        if consumed >= w.pending_light_edits.len {
+            w.pending_light_edits.clear();
+        } else {
+            // Compact remaining tail in-place without heap allocation
+            let rem = w.pending_light_edits.len - consumed;
+            for i in rem {
+                w.pending_light_edits[i] = w.pending_light_edits[consumed + i];
+            }
+            for _ in consumed {
+                let _ = w.pending_light_edits.pop();
+            }
+        }
+    }
+    // 2. Process any full-chunk dirty light requests
+    var chunk_done: i32 = 0;
+    while w.dirty_light.len > 0 && chunk_done < max_chunks {
+        let item = w.dirty_light.pop();
+        if relight_chunk_3x3(w, item.dim, item.cx, item.cz) {
+            push_relit_unique(w, item.dim, item.cx, item.cz);
+        }
+        chunk_done++;
+        processed++;
+    }
+    return processed;
+}

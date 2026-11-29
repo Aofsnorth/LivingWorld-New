@@ -9,5 +9,7 @@ import command.recipe_book;
 import command.registry;
 import command.cmd_admin;
 import command.cmd_world;
+import command.cmd_world_blocks;
 import command.cmd_player;
+import command.cmd_player_meta;
 import command.dispatch;
