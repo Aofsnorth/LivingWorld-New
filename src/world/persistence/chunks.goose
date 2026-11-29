@@ -1,0 +1,336 @@
+// Atomic level.json metadata persistence and 32x32 LWR2 zlib region storage
+// (100% binary & JSON compatible with LivingWorld internal/world/region_loader.go,
+// chunk_encoding.go v5, and weather.go level.json).
+namespace persistence;
+
+import std;
+import os;
+import binary;
+import core.net;
+import world.chunk;
+
+import world.persistence.meta;
+
+fn is_zlib_blob(blob: const u8[:]) -> bool {
+    if blob.len < 2 || blob[0] != 0x78 { return false; }
+    let hdr: u32 = ((blob[0] as u32) << 8) | blob[1];
+    return (hdr % 31) == 0;
+}
+
+// LivingWorld Chunk v5 binary format (internal/world/chunk_encoding.go):
+//   byte     version (5)
+//   uint32le section bitmask (bit s set => section s is non-empty and follows)
+//   []int32le 4096 block state IDs per non-empty section (ascending section order)
+//   uint32le biome bitmask (bit s set => section s has 64 uint16le biome IDs following)
+//   []uint16le 64 biome IDs per present biome section (ascending section order)
+fn encode_chunk_v5(c: chunk::Chunk&, out: u8[>..]&) {
+    var sec_mask: u32 = 0;
+    for s in chunk::SECTIONS {
+        let uni, ublk = chunk::is_section_uniform_block(c, s);
+        if uni {
+            if ublk != 0 { sec_mask |= (1 as u32) << (s as u32); }
+            continue;
+        }
+        let base = (s as i64) * 4096;
+        var non_empty = false;
+        for j in 4096 {
+            if chunk::get_block_idx(c, base + j) != 0 {
+                non_empty = true;
+                break;
+            }
+        }
+        if non_empty {
+            sec_mask |= (1 as u32) << (s as u32);
+        }
+    }
+
+    out.push(CHUNK_FORMAT_VER_V5);
+    binary::write_u32le(out, sec_mask);
+
+    for s in chunk::SECTIONS {
+        if (sec_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
+        let base = (s as i64) * 4096;
+        for j in 4096 {
+            binary::write_u32le(out, chunk::get_block_idx(c, base + j));
+        }
+    }
+
+    let biome_mask: u32 = 0x00FFFFFF; // all 24 sections
+    binary::write_u32le(out, biome_mask);
+    for s in chunk::SECTIONS {
+        let bbase = (s as i64) * 64;
+        for j in 64 {
+            binary::write_u16le(out, c.biomes[bbase + j]);
+        }
+    }
+}
+
+fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
+    if raw.len < 5 {
+        err_out.append("truncated chunk payload (< 5 bytes)");
+        return false;
+    }
+    if raw[0] != CHUNK_FORMAT_VER_V5 {
+        format(err_out, "unknown chunk format version ", raw[0], " (expected v5)");
+        return false;
+    }
+    let sec_mask, ok_m = binary::read_u32le(raw, 1);
+    if !ok_m {
+        err_out.append("corrupt chunk v5 section bitmask");
+        return false;
+    }
+    var pos: i64 = 5;
+
+    chunk::clear_blocks(c);
+    for s in chunk::SECTIONS {
+        if (sec_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
+        if pos + 4096 * 4 > raw.len {
+            err_out.append("truncated chunk v5 block section");
+            return false;
+        }
+        let base = (s as i64) * 4096;
+        for j in 4096 {
+            let id, _ = binary::read_u32le(raw, pos);
+            pos += 4;
+            let st = (id & 0xFFFF) as u16;
+            if st != 0 { chunk::set_block_idx(c, base + j, st); }
+        }
+    }
+    chunk::compact_block_sections(c);
+
+    chunk::fill_biomes(c, chunk::BIOME_PLAINS);
+    if pos + 4 <= raw.len {
+        let biome_mask, _ = binary::read_u32le(raw, pos);
+        pos += 4;
+        for s in chunk::SECTIONS {
+            if (biome_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
+            if pos + 64 * 2 > raw.len {
+                err_out.append("truncated chunk v5 biome section");
+                return false;
+            }
+            let bbase = (s as i64) * 64;
+            for j in 64 {
+                let bid, _ = binary::read_u16le(raw, pos);
+                pos += 2;
+                c.biomes[bbase + j] = (bid & 0xFF) as u8;
+            }
+        }
+    }
+
+    c.cx = cx;
+    c.cz = cz;
+    chunk::recompute_heightmap(c);
+    c.generated = true;
+    c.dirty = false;
+    c.light_dirty = true;
+    return true;
+}
+
+fn decode_chunk_v5(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
+    var err: u8[>..] = [];
+    return decode_chunk_v5_checked(raw, cx, cz, c, err);
+}
+
+// Encodes a single chunk as a zlib-compressed v5 blob (matching LivingWorld compressChunkBlob(c.Encode())).
+fn encode_chunk_lwr2(c: chunk::Chunk&, out: u8[>..]&) {
+    var raw: u8[>..] = [];
+    encode_chunk_v5(c, raw);
+    var comp: u8[>..] = [];
+    if net::zlib_compress(raw, comp) && comp.len > 0 {
+        out.append(comp);
+    } else {
+        out.append(raw);
+    }
+}
+
+fn decode_chunk_lwr2_checked(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
+    if is_zlib_blob(blob) {
+        var raw: u8[>..] = [];
+        if !net::zlib_decompress(blob, raw) {
+            err_out.append("failed to decompress LWR2 zlib chunk blob");
+            return false;
+        }
+        return decode_chunk_v5_checked(raw, cx, cz, c, err_out);
+    }
+    return decode_chunk_v5_checked(blob, cx, cz, c, err_out);
+}
+
+fn decode_chunk_lwr2_at(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
+    var err: u8[>..] = [];
+    return decode_chunk_lwr2_checked(blob, cx, cz, c, err);
+}
+
+fn decode_chunk_lwr2(blob: const u8[:], c: chunk::Chunk&) -> bool {
+    return decode_chunk_lwr2_at(blob, c.cx, c.cz, c);
+}
+
+fn region_dir_path(dim_dir: const u8[:], out: u8[>..]&) {
+    format(out, dim_dir, "/region");
+}
+
+fn region_file_path(dim_dir: const u8[:], rx: i32, rz: i32, out: u8[>..]&) {
+    format(out, dim_dir, "/region/r.", rx, ".", rz, ".lwr");
+}
+
+fn quarantine_region(dim_dir: const u8[:], rx: i32, rz: i32) {
+    var rdir: u8[>..] = [];
+    region_dir_path(dim_dir, rdir);
+    var orig: u8[>..] = [];
+    region_file_path(dim_dir, rx, rz, orig);
+    if !file_exists(orig) { return; }
+    var qdir: u8[>..] = [];
+    format(qdir, rdir, "/quarantine");
+    let _ = make_dir(qdir);
+    let stamp = time_ns();
+    var qpath: u8[>..] = [];
+    format(qpath, qdir, "/", stamp, ".r.", rx, ".", rz, ".lwr.bad");
+    let _ = rename_file(orig, qpath);
+}
+
+struct RegionEntry {
+    li:  u16 = 0,
+    off: i64 = 0,
+    len: i64 = 0,
+}
+
+// Parses LivingWorld LWR2 region index table:
+//   "LWR2" (4) | count: u32le | count * (li: u16le, len: u32le) | count * blob
+fn parse_lwr2_index(raw: const u8[:], entries: RegionEntry[>..]&) -> bool {
+    if raw.len < 8 || raw[0..4] != REGION_MAGIC { return false; }
+    let count, ok_c = binary::read_u32le(raw, 4);
+    if !ok_c || count > 1024 { return false; }
+    let idx_end = 8 + (count as i64) * 6;
+    if idx_end > raw.len { return false; }
+
+    var data_pos = idx_end;
+    for i in count {
+        let ipos = 8 + (i as i64) * 6;
+        let li, ok1 = binary::read_u16le(raw, ipos);
+        let blen, ok2 = binary::read_u32le(raw, ipos + 2);
+        if !ok1 || !ok2 || li >= 1024 { return false; }
+        let bl = blen as i64;
+        if data_pos + bl > raw.len { return false; }
+        entries.push(RegionEntry { li: li, off: data_pos, len: bl });
+        data_pos += bl;
+    }
+    return true;
+}
+
+// Saves a chunk into `<dim_dir>/region/r.<rx>.<rz>.lwr` using exact LivingWorld LWR2 layout.
+// Untouched chunks in the same region are copied verbatim without decompressing/recompressing.
+fn save_region_chunk(dim_dir: const u8[:], c: chunk::Chunk&) -> bool {
+    let _ = make_dir(dim_dir);
+    var rdir: u8[>..] = [];
+    region_dir_path(dim_dir, rdir);
+    let _ = make_dir(rdir);
+
+    let rx = floor_div32(c.cx);
+    let rz = floor_div32(c.cz);
+    let target_li = region_slot(c.cx, c.cz);
+
+    var path: u8[>..] = [];
+    region_file_path(dim_dir, rx, rz, path);
+
+    var existing:    u8[>..]          = [];
+    var old_entries: RegionEntry[>..] = [];
+    if read_file(path, existing) {
+        if !parse_lwr2_index(existing, old_entries) {
+            old_entries.clear();
+            quarantine_region(dim_dir, rx, rz);
+        }
+    }
+
+    var new_blob: u8[>..] = [];
+    encode_chunk_lwr2(c, new_blob);
+
+    // Build sorted merged list (ascending by local index `li`, exact LivingWorld order)
+    var out_lis:  u16[>..] = [];
+    var out_refs: i64[>..] = []; // -1 = new_blob, >= 0 = index into old_entries
+    var inserted = false;
+    for i in old_entries.len {
+        let e = old_entries[i];
+        if e.li == target_li {
+            out_lis.push(target_li);
+            out_refs.push(-1);
+            inserted = true;
+        } else {
+            if !inserted && target_li < e.li {
+                out_lis.push(target_li);
+                out_refs.push(-1);
+                inserted = true;
+            }
+            out_lis.push(e.li);
+            out_refs.push(i);
+        }
+    }
+    if !inserted {
+        out_lis.push(target_li);
+        out_refs.push(-1);
+    }
+
+    var out: u8[>..] = [];
+    out.append(REGION_MAGIC);
+    binary::write_u32le(out, out_lis.len as u32);
+    for i in out_lis.len {
+        binary::write_u16le(out, out_lis[i]);
+        let r = out_refs[i];
+        let blen: u32 = if r < 0 { new_blob.len as u32 } else { old_entries[r].len as u32 };
+        binary::write_u32le(out, blen);
+    }
+    for i in out_lis.len {
+        let r = out_refs[i];
+        if r < 0 {
+            out.append(new_blob);
+        } else {
+            let e = old_entries[r];
+            out.append(existing[e.off..e.off + e.len]);
+        }
+    }
+
+    let ok = write_file_atomic(path, out);
+    if ok { c.dirty = false; }
+    return ok;
+}
+
+fn load_region_chunk_checked(dim_dir: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
+    let rx = floor_div32(cx);
+    let rz = floor_div32(cz);
+    let target_li = region_slot(cx, cz);
+
+    var path: u8[>..] = [];
+    region_file_path(dim_dir, rx, rz, path);
+
+    var raw: u8[>..] = [];
+    if !read_file(path, raw) {
+        err_out.append("region file not found");
+        return false;
+    }
+
+    var entries: RegionEntry[>..] = [];
+    if !parse_lwr2_index(raw, entries) {
+        quarantine_region(dim_dir, rx, rz);
+        err_out.append("corrupt LWR2 region index (quarantined)");
+        return false;
+    }
+
+    for e in entries {
+        if e.li == target_li {
+            return decode_chunk_lwr2_checked(raw[e.off..e.off + e.len], cx, cz, c, err_out);
+        }
+    }
+    err_out.append("chunk not present in region");
+    return false;
+}
+
+fn load_region_chunk(dim_dir: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
+    var err: u8[>..] = [];
+    return load_region_chunk_checked(dim_dir, cx, cz, c, err);
+}
+
+fn save_chunk_file(dim_dir: const u8[:], c: chunk::Chunk&) -> bool {
+    return save_region_chunk(dim_dir, c);
+}
+
+fn load_chunk_file(dim_dir: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
+    return load_region_chunk(dim_dir, cx, cz, c);
+}

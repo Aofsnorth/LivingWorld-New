@@ -1687,6 +1687,22 @@ fn test_block_placement_hitbox_and_falling_blocks() {
             }
         }
     }
+    var rm_tries = 0;
+    while !saw_remove && rm_tries < 500 {
+        peer_s.clear();
+        drain.clear();
+        if net::udp_recvfrom(cli, peer_s, drain) > 0 {
+            let pf_l = bedrock_packets::parse_frameset_frame(drain, 4);
+            if pf_l.ok && pf_l.payload_len > 0 {
+                var raw_l: u8[>..] = [];
+                if bedrock_packets::decompress_game_batch(drain[pf_l.payload_start..pf_l.payload_start + pf_l.payload_len], raw_l) {
+                    let pid_l, _, _, _, ok_pl = bedrock_packets::unwrap_game_batch_at(raw_l, 0);
+                    if ok_pl && pid_l == bedrock_packets::PK_REMOVE_ACTOR { saw_remove = true; }
+                }
+            }
+        }
+        rm_tries++;
+    }
     assert(world::get_block(w, 6, -60, 6) == blocks::SAND);
     assert(falling::active_count(fstore) == 0);
     assert(saw_remove);

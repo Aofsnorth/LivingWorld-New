@@ -1,0 +1,132 @@
+// Vanilla 26.3 Boss entities: Ender Dragon (200 HP, 10 End Crystals healing + destruction
+// damage, circling/strafing/perch phases, 12000/500 XP, exit portal + dragon egg) and
+// Wither (300 HP, 220-tick invuln spawn explosion, blue/black skulls, half-HP wither armor
+// projectile immunity, Nether Star drop).
+namespace boss;
+
+import std;
+import math;
+import gameplay.item;
+
+// --- Ender Dragon Constants ---
+import entity.boss.dragon;
+
+fn spawn_wither(x: f64, y: f64, z: f64) -> Wither {
+    return Wither {
+        health:         WITHER_SPAWN_HP,
+        max_health:     WITHER_MAX_HP,
+        x:              x,
+        y:              y,
+        z:              z,
+        invuln_ticks:   WITHER_INVULN_TICKS,
+        spawn_exploded: false,
+        skull_cooldown: WITHER_SKULL_COOLDOWN,
+        alive:          true,
+    };
+}
+
+fn is_wither_invulnerable(w: Wither&) -> bool {
+    return w.alive && w.invuln_ticks > 0;
+}
+
+// Vanilla Wither Armor activates at <= half HP (150.0) once spawn invuln ends:
+// deflects arrows/projectiles, forcing melee combat.
+fn is_wither_armored(w: Wither&) -> bool {
+    return w.alive && w.invuln_ticks == 0 && w.health <= WITHER_ARMOR_HP;
+}
+
+fn damage_wither(w: Wither&, amount: f32, is_projectile: bool) -> f32 {
+    if !w.alive || amount <= 0.0 || w.invuln_ticks > 0 {
+        return 0.0;
+    }
+    if is_projectile && is_wither_armored(w) {
+        return 0.0;
+    }
+    let applied = if amount > w.health { w.health } else { amount };
+    w.health -= applied;
+    if w.health <= 0.0 {
+        w.health = 0.0;
+        w.alive = false;
+        w.dropped_nether_star = true;
+        w.nether_star_item_id = resolve_item("nether_star");
+        w.xp_dropped = WITHER_XP;
+    }
+    return applied;
+}
+
+fn fire_wither_skull(w: Wither&, target_x: f64, target_y: f64, target_z: f64, is_blue: bool) -> WitherSkull {
+    let dx = target_x - w.x;
+    let dy = target_y - (w.y + 2.0);
+    let dz = target_z - w.z;
+    let dist = sqrt(dx * dx + dy * dy + dz * dz);
+    let ndx = if dist > 0.0001 { dx / dist } else { 0.0 };
+    let ndy = if dist > 0.0001 { dy / dist } else { 0.0 };
+    let ndz = if dist > 0.0001 { dz / dist } else { 1.0 };
+    w.shots_fired++;
+    return WitherSkull {
+        kind:            if is_blue { WitherSkullKind.Blue } else { WitherSkullKind.Black },
+        x:               w.x,
+        y:               w.y + 2.0,
+        z:               w.z,
+        dx:              ndx,
+        dy:              ndy,
+        dz:              ndz,
+        damage:          WITHER_SKULL_DAMAGE,
+        blast_power:     1.0,
+        breaks_obsidian: is_blue,
+    };
+}
+
+// Advances Wither by 1 tick.
+// Returns (skull, fired_skull, did_spawn_explosion).
+fn tick_wither(
+    w:                 Wither&,
+    target_x:          f64,
+    target_y:          f64,
+    target_z:          f64,
+    has_target:        bool,
+    target_obstructed: bool,
+    r:                 rng&,
+) -> WitherSkull, bool, bool {
+    if !w.alive {
+        return WitherSkull {}, false, false;
+    }
+
+    // 220-tick spawn invulnerability charging health from 100 -> 300, ending in power 7 explosion.
+    if w.invuln_ticks > 0 {
+        w.invuln_ticks--;
+        if (w.invuln_ticks % 10) == 0 && w.health < w.max_health {
+            w.health += 10.0;
+            if w.health > w.max_health { w.health = w.max_health; }
+        }
+        if w.invuln_ticks == 0 {
+            w.health = w.max_health;
+            w.spawn_exploded = true;
+            return WitherSkull {}, false, true;
+        }
+        return WitherSkull {}, false, false;
+    }
+
+    // Passive 1 HP / 20 ticks regeneration.
+    w.regen_timer++;
+    if w.regen_timer >= WITHER_REGEN_INTERVAL {
+        w.regen_timer = 0;
+        if w.health < w.max_health {
+            w.health += 1.0;
+            if w.health > w.max_health { w.health = w.max_health; }
+        }
+    }
+
+    // Skull firing cooldown.
+    if w.skull_cooldown > 0 {
+        w.skull_cooldown--;
+    }
+    if has_target && w.skull_cooldown <= 0 {
+        w.skull_cooldown = WITHER_SKULL_COOLDOWN;
+        let is_blue = target_obstructed || (r.rand_int(1000) == 0);
+        let sk = fire_wither_skull(w, target_x, target_y, target_z, is_blue);
+        return sk, true, false;
+    }
+
+    return WitherSkull {}, false, false;
+}
