@@ -16,3 +16,11 @@
 - **Status**: Upstream FFI boundary limitation.
 - **Evidence**: Export table inspection of `src/native/steel_bridge.dll` confirms only four C ABI exports: `steel_context_new`, `steel_generate_chunk`, `steel_context_free`, and `steel_buffer_free` (no dimension parameter).
 - **Mitigation**: Nether (`Y=0..127` with bedrock floor/ceiling, biomes, lava ocean at `Y=31`, glowstone, ores, `8:1` portal scaling) and The End (`Y=0..255` with main island obsidian pillars, exit portal, outer island ring `> 1000` blocks, chorus plants) are implemented as deterministic pure-Goose generators in `src/world/terrain.goose` and `src/world/dimension.goose`, verified by `tests/test_area03_worldgen.goose`.
+
+## 3. Bedrock Edition `26.60+` (`26.65` / `26.66`) Retail Client NetherNet Transport
+
+- **Status**: Implemented in pure Goose + C99 (zero external dependencies) and verified via unit/integration tests; awaiting live retail Bedrock `1.26.65`/`1.26.66` client smoke verification.
+- **Evidence**:
+  - **RakNet v11 UDP**: Implemented in `src/protocol/bedrock/{raknet,poll,handshake,session}.goose` (Protocol `2225`), verified by `tests/test_crossplay.goose`, `tests/test_server.goose`, and `tools/difftest/bedrock_bot.py`.
+  - **Pure-Goose NetherNet (HTTP Signaling + STUN/ICE + DTLS 1.2 + SCTP/DCEP)**: Implemented in `src/native/lw_dtls_crypto.c`, `src/core/auth/dtls_crypto.goose`, and `src/protocol/bedrock/nethernet/{types,stun,signaling,dtls,sctp}.goose` + `src/protocol/bedrock/nethernet.goose` (RFC 8827 `a=identity` ES384 JWT, SHA-256 `cert_der` fingerprint, `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` on `secp384r1`, RFC 4960 SCTP + RFC 8832 DCEP + Mojang §6.1 1-byte countdown fragmentation) routed into existing Protocol `2225` `handle_game_packet` / `send_reliable`, verified by `test_nethernet_dtls12_handshake_and_sctp_roundtrip` in `tests/test_area02_bedrock_protocol.goose`.
+  - **Windows Same-Host Note**: Localhost testing from Windows UWP/GDK retail Bedrock requires loopback exemption (`CheckNetIsolation LoopbackExempt -a -n="Microsoft.MinecraftUWP_8wekyb3d8bbwe"`).

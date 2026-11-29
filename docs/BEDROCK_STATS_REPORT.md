@@ -1,0 +1,34 @@
+# Bedrock 26.66 (Protocol 2225) Statistical Equivalence Benchmark Report
+
+- **Generated (UTC):** `2026-11-29T01:46:00Z`
+- **Binary Tested:** `livingworld.exe` (`3,451,904` bytes, mtime `2026-11-29 07:20:16`)
+- **Target Protocol:** Minecraft: Bedrock Edition `1.26.66` / `26.66` (Protocol `2225`)
+- **Ephemeral Server Ports:** Bedrock UDP/TCP `127.0.0.1:19266`, Java TCP `127.0.0.1:25717`
+- **Total Trials Recorded:** **`1,100`** (`>= 1,000` requirement satisfied)
+- **Overall Pass Rate:** **`1,100 / 1,100` (`100.000%`)**
+- **Wilson 95% Confidence Interval:** `[99.652%, 100.000%]`
+- **Total Benchmark Wall Time:** `44.92s`
+- **Verdict:** **PASS — Statistically Equivalent**
+
+## Per-Suite Results & Latency Percentiles
+
+| Suite | Trials | Passed | Failed | Pass Rate | 95% Wilson CI | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| RakNet v11 UnconnectedPing MOTD (13-Field) | 250 | 250 | 0 | 100.00% | [98.49%, 100.00%] | 0.101 | 51.747 | 73.770 | 120.278 |
+| RakNet v11 Handshake + Play Join / Move / Block / Container | 120 | 120 | 0 | 100.00% | [96.90%, 100.00%] | 1.179 | 287.074 | 306.543 | 310.405 |
+| NetherNet HTTP /v1/join + TLS Fast-Reject + SDP ES384 Identity | 150 | 150 | 0 | 100.00% | [97.50%, 100.00%] | 50.409 | 178.887 | 196.941 | 205.930 |
+| NetherNet UDP STUN + DTLS 1.2 + RFC 4960 SCTP/DCEP | 180 | 180 | 0 | 100.00% | [97.91%, 100.00%] | 50.763 | 350.397 | 361.518 | 400.907 |
+| Official Bedrock 1.26.66 (2225) Schema & Registry ID Parity | 400 | 400 | 0 | 100.00% | [99.05%, 100.00%] | 0.001 | 0.183 | 0.218 | 0.373 |
+| **TOTAL / OVERALL** | **1100** | **1100** | **0** | **100.00%** | **[99.65%, 100.00%]** | **1.179** | **350.397** | **361.518** | **400.907** |
+
+## Coverage & Methodology
+
+1. **RakNet v11 UnconnectedPing MOTD (250 trials):** Validates RakNet magic bytes, server GUID, and all 13 semicolon-delimited Bedrock MOTD fields (`MCPE`, server name, protocol `2225`, version `1.26.66`, online/max players, server GUID, world name, gamemode, gamemode ID, IPv4/IPv6 ports, editor flag).
+2. **RakNet v11 Handshake + Play Join / Move / Block / Container (120 trials):** Executes 15 independent full RakNet v11 + Bedrock 26.66 login/spawn sessions (`OpenConnection1/2`, `ConnectionRequest`, `NewIncomingConnection`, `RequestNetworkSettings`, `Login`, `ResourcePackClientResponse`, `StartGame`, `RequestChunkRadius`, `LevelChunk`, `PlayStatus`), 45 `PlayerAuthInput (0x90)` movement updates, 30 block set/break/place (`InventoryTransaction 0x1E` -> `UpdateBlock 0x15`) checks, and 30 chest (`type=0`) & furnace (`type=2`) `ContainerOpen (0x2E)` checks.
+3. **NetherNet HTTP `/v1/join` + TLS Fast-Reject + SDP RFC 8827 ES384 (150 trials):** 50 `GET /v1/join` JSON protocol/version checks, 50 TCP TLS `ClientHello` `< 100 ms` fast-reject checks, and 50 `POST /v1/join/{networkId}` SDP answer + pure-Python P-384 ES384 JWT & detached JWS fingerprint verification checks.
+4. **NetherNet UDP STUN + DTLS 1.2 + RFC 4960 SCTP/DCEP (180 trials):** 100 UDP STUN Binding (`0x0001` -> `0x0101`) checks with `XOR-MAPPED-ADDRESS`, `MESSAGE-INTEGRITY`, and `FINGERPRINT` validation; 50 live DTLS 1.2 handshake flight checks (`HelloVerifyRequest`, cipher `0xC02B`, `secp384r1`, X.509 cert SHA-256 matching SDP `a=fingerprint:sha-256`); and 30 full encrypted DTLS 1.2 (`AES-128-GCM` + `Finished`) + RFC 4960 SCTP (`INIT`/`INIT_ACK`/`COOKIE_ECHO`/`COOKIE_ACK`) + RFC 8832 DCEP (`OPEN ReliableDataChannel` -> `ACK`) trials.
+5. **Official Bedrock 1.26.66 (Protocol 2225) Schema & Registry Parity (400 trials):** Cross-checks LivingWorld's `src/protocol/bedrock_packets/constants.goose` packet IDs against `.cache/bedrock-protocol-docs-1.26.66/json/MinecraftPacketIds.json`, validates 130 official `1.26.66` JSON packet schemas, and verifies `src/native/data/lw_bedrock_26_66_data.c` runtime ID counts (`23,960` block states, `1,658` vanilla items) and sampled entries against `.cache/bedrock-2225-data/block_states.nbt` and `vanilla_items.nbt`.
+
+## Statistical Equivalence Summary
+
+All `1,100` trials passed (`0` failures). By the Wilson score interval at 95% confidence, the true Bedrock 26.66 (Protocol 2225) protocol & state equivalence rate is bounded within `[99.652%, 100.000%]`, satisfying the `>= 1,000` trials statistical equivalence criterion.
