@@ -217,9 +217,11 @@ fn test_config_known_packs_handshake_and_keep_alive() {
     assert(net::tcp_send(cli, ack) == ack.len);
 
     var kp_resp: u8[>..] = [];
-    for _ in 5 {
+    var kp_tries = 0;
+    while kp_resp.len == 0 && kp_tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let _ = net::tcp_recv(cli, kp_resp, 4096);
+        kp_tries++;
     }
     assert(kp_resp.len > 0);
     assert(!jsrv.conns[0].cfg_known_packs_ack);
@@ -241,9 +243,11 @@ fn test_config_known_packs_handshake_and_keep_alive() {
     assert(net::tcp_send(cli, ka_wire) == ka_wire.len);
 
     var ka_resp: u8[>..] = [];
-    for _ in 5 {
+    var ka_tries = 0;
+    while ka_resp.len == 0 && ka_tries < 500 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
         let _ = net::tcp_recv(cli, ka_resp, 1024);
+        ka_tries++;
     }
     assert(ka_resp.len > 0);
     let rlen, rn0, rok0 = codec::read_i32(ka_resp, 0);

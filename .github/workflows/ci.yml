@@ -1,10 +1,11 @@
 # LivingWorld (Goose Edition) CI
-# Hardened & optimized per empirical GitHub Actions research:
+# Hardened & structured per PaperMC-inspired GitHub Actions best practices:
 #   - Least-privilege token permissions (permissions: {} at workflow level)
 #   - Immutable 40-char commit SHA pinning + persist-credentials: false
 #   - Concurrency cancellation on PRs + explicit job timeouts
 #   - SHA-256 supply-chain verification & caching for the Goose toolchain
-#   - Full 3-OS matrix (Linux, Windows, macOS ARM64) with fail-fast: false
+#   - Multi-job pipeline: security hygiene, architecture guardrails, static typecheck,
+#     protocol parity scenario validation, and 3-OS build & test matrix (fail-fast: false)
 
 name: CI
 
@@ -40,11 +41,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate workflow hardening rules
+      - name: Validate workflow hardening rules and tracked repository hygiene
         shell: bash
         run: |
           python3 - <<'PY'
-          import pathlib, re, sys
+          import pathlib, re, subprocess, sys
 
           errors = []
           wf_dir = pathlib.Path(".github/workflows")
@@ -57,7 +58,8 @@ jobs:
                   errors.append(f"{path}: missing top-level or job permissions block")
               if "timeout-minutes:" not in text:
                   errors.append(f"{path}: missing timeout-minutes on jobs")
-              for lineno, line in enumerate(text.splitlines(), 1):
+              lines = text.splitlines()
+              for lineno, line in enumerate(lines, 1):
                   m = uses_re.match(line)
                   if m:
                       target = m.group(1).strip()
@@ -65,12 +67,231 @@ jobs:
                           continue
                       if not sha_re.search(line):
                           errors.append(f"{path}:{lineno}: action not pinned to 40-char commit SHA -> {target}")
+                      if "actions/checkout@" in target:
+                          window = "\n".join(lines[lineno : min(len(lines), lineno + 6)])
+                          if "persist-credentials: false" not in window:
+                              errors.append(f"{path}:{lineno}: actions/checkout missing persist-credentials: false")
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          forbidden_exts = (".bin", ".pem", ".key", ".exe", ".dll")
+          for rel in tracked:
+              if rel.lower().endswith(forbidden_exts):
+                  errors.append(f"Tracked forbidden binary/key file in git: {rel}")
 
           if errors:
               for e in errors:
                   print(f"::error::{e}")
               sys.exit(1)
-          print("All workflow files passed security hygiene checks.")
+          print(f"Security hygiene checks passed ({len(tracked)} tracked files verified).")
+          PY
+
+  code-quality-architecture:
+    name: Code quality & architecture guardrails
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Cache Goose toolchain
+        id: cache-goose
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.local/goose
+          key: goose-${{ env.GOOSE_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install Goose ${{ env.GOOSE_VERSION }} (Linux)
+        if: steps.cache-goose.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz" -o goose.tar.gz
+          echo "${GOOSE_SHA256_LINUX_X64}  goose.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/goose"
+          tar -xzf goose.tar.gz -C "$HOME/.local/goose"
+          rm -f goose.tar.gz
+
+      - name: Add Goose to PATH
+        shell: bash
+        run: echo "$HOME/.local/goose/goose-${GOOSE_VERSION}-linux-x64" >> "$GITHUB_PATH"
+
+      - name: Format check
+        shell: bash
+        run: goose format --check src tests tools livingworld.goose
+
+      - name: Architecture & Python syntax guardrails
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, py_compile, sys
+
+          errors = []
+
+          # 1. Every .goose file under src/ must be <= 500 lines
+          src_files = sorted(pathlib.Path("src").rglob("*.goose"))
+          if not src_files:
+              errors.append("No .goose source files found under src/")
+          for p in src_files:
+              line_count = len(p.read_text(encoding="utf-8").splitlines())
+              if line_count > 500:
+                  errors.append(f"{p.as_posix()}: {line_count} lines (exceeds 500-line architecture limit)")
+
+          # 2. tools/ clean folder layout with zero loose .goose/.py scripts at tools/ root
+          tools_root = pathlib.Path("tools")
+          required_dirs = ["cli", "codegen", "bench", "oracle", "difftest"]
+          for d in required_dirs:
+              if not (tools_root / d).is_dir():
+                  errors.append(f"Missing required directory: tools/{d}/")
+          if not (tools_root / "README.md").is_file():
+              errors.append("Missing required file: tools/README.md")
+
+          for child in sorted(tools_root.iterdir()):
+              if child.is_file() and child.suffix in (".goose", ".py"):
+                  errors.append(f"Loose script at tools/ root (move into subfolder): {child.as_posix()}")
+
+          # 3. All .py files under tools/ must compile cleanly
+          py_files = sorted(tools_root.rglob("*.py"))
+          for py_file in py_files:
+              try:
+                  py_compile.compile(str(py_file), doraise=True)
+              except py_compile.PyCompileError as exc:
+                  errors.append(f"Python syntax error in {py_file.as_posix()}: {exc}")
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+          print(
+              f"Architecture guardrails passed: {len(src_files)} src/*.goose files <= 500 lines, "
+              f"clean tools/ layout, {len(py_files)} Python scripts compiled cleanly."
+          )
+          PY
+
+  static-typecheck:
+    name: Static typecheck (server, tests & CLI tools)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Cache Goose toolchain
+        id: cache-goose
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.local/goose
+          key: goose-${{ env.GOOSE_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install Goose ${{ env.GOOSE_VERSION }} (Linux)
+        if: steps.cache-goose.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz" -o goose.tar.gz
+          echo "${GOOSE_SHA256_LINUX_X64}  goose.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/goose"
+          tar -xzf goose.tar.gz -C "$HOME/.local/goose"
+          rm -f goose.tar.gz
+
+      - name: Add Goose to PATH
+        shell: bash
+        run: echo "$HOME/.local/goose/goose-${GOOSE_VERSION}-linux-x64" >> "$GITHUB_PATH"
+
+      - name: Typecheck server, tests, and CLI tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          goose check livingworld.goose
+          goose check tests/run_tests.goose
+          goose check tests/test_fluid_parity.goose
+          goose check tests/test_door_parity.goose
+          shopt -s nullglob
+          cli_tools=(tools/cli/*.goose)
+          if [ ${#cli_tools[@]} -eq 0 ]; then
+            echo "::error::No .goose CLI tools found in tools/cli/"
+            exit 1
+          fi
+          for tool in "${cli_tools[@]}"; do
+            echo "Checking $tool..."
+            goose check "$tool"
+          done
+
+  protocol-parity-check:
+    name: Protocol & parity scenarios validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Validate difftest scenarios and parity documentation
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess, sys
+
+          errors = []
+
+          scenario_dir = pathlib.Path("tools/difftest/scenarios")
+          scenario_files = sorted(scenario_dir.glob("*.json"))
+          if not scenario_files:
+              errors.append("No scenario JSON files found in tools/difftest/scenarios/")
+
+          total_scenarios = 0
+          for path in scenario_files:
+              try:
+                  data = json.loads(path.read_text(encoding="utf-8"))
+              except Exception as exc:
+                  errors.append(f"{path.as_posix()}: invalid JSON ({exc})")
+                  continue
+              if not isinstance(data, list) or len(data) == 0:
+                  errors.append(f"{path.as_posix()}: expected a non-empty JSON array of scenarios")
+                  continue
+              for idx, entry in enumerate(data):
+                  if not isinstance(entry, dict):
+                      errors.append(f"{path.as_posix()}[{idx}]: scenario entry must be an object")
+                      continue
+                  name = entry.get("name")
+                  steps = entry.get("steps")
+                  if not isinstance(name, str) or not name.strip():
+                      errors.append(f"{path.as_posix()}[{idx}]: missing non-empty string 'name'")
+                  if not isinstance(steps, list) or len(steps) == 0:
+                      errors.append(f"{path.as_posix()}[{idx}]: missing non-empty list 'steps'")
+              total_scenarios += len(data)
+
+          for doc_rel in ("docs/PARITY_MATRIX.md", "tools/README.md"):
+              doc_path = pathlib.Path(doc_rel)
+              if not doc_path.is_file() or doc_path.stat().st_size == 0:
+                  errors.append(f"Required documentation file missing or empty: {doc_rel}")
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+
+          print(f"Validated {total_scenarios} scenarios across {len(scenario_files)} files and required parity docs.")
+
+          cache_registries = pathlib.Path(".cache/mc-26.3/generated/reports/registries.json")
+          if cache_registries.is_file():
+              print("Minecraft 26.3 report cache detected; running coverage_report.py --summary...")
+              subprocess.run(
+                  [sys.executable, "tools/difftest/coverage_report.py", "--summary"],
+                  check=True,
+              )
+          else:
+              print("Skipping coverage_report.py (offline CI: .cache/mc-26.3 generated reports not present).")
           PY
 
   build-and-test:
@@ -155,21 +376,13 @@ jobs:
           goose version
           goose toolchain
 
-      - name: Format check
-        run: goose format --check src tests tools livingworld.goose
-
-      - name: Typecheck
-        run: |
-          goose check livingworld.goose
-          goose check tests/run_tests.goose
-          goose check tools/versioncheck.goose
-          goose check tools/worldstat.goose
-          goose check tools/worldconvert.goose
-          goose check tools/packconvert.goose
-          goose check tools/regdump.goose
-
-      - name: Run test suite
+      - name: Run master test suite
         run: goose run tests/run_tests.goose
+
+      - name: Run standalone parity tests
+        run: |
+          goose run tests/test_fluid_parity.goose
+          goose run tests/test_door_parity.goose
 
       - name: Build native executable
         run: goose build -o livingworld livingworld.goose
