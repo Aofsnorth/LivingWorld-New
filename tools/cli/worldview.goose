@@ -3,7 +3,7 @@
 // Bedrock Protocol 2225 subchunk wire payload sizes, and audits RID resolution for
 // every vanilla generator block.
 import std;
-import lw from "../src";
+import lw from "../../src";
 import lw.gameplay.blocks;
 import lw.world.chunk;
 import lw.world.terrain;

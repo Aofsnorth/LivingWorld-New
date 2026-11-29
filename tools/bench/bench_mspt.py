@@ -7,9 +7,9 @@ over 200+ ticks against a LivingWorld server binary (`livingworld.exe` / `./livi
 with configurable tick count, optional synthetic headless load bots, and budget assertions.
 
 Usage:
-  python tools/bench_mspt.py --binary ./livingworld.exe --ticks 250
-  python tools/bench_mspt.py --binary ./livingworld.exe --ticks 400 --budget-p95 50.0 --out bench.json
-  python tools/bench_mspt.py --self-test
+  python tools/bench/bench_mspt.py --binary ./livingworld.exe --ticks 250
+  python tools/bench/bench_mspt.py --binary ./livingworld.exe --ticks 400 --budget-p95 50.0 --out bench.json
+  python tools/bench/bench_mspt.py --self-test
 """
 import argparse
 import json

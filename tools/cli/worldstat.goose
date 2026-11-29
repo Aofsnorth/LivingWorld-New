@@ -1,7 +1,7 @@
 // LivingWorld CLI Tool: worldstat — inspects level.json metadata & LWR2 region files.
 import std;
 import os;
-import lw from "../src";
+import lw from "../../src";
 import lw.world.persistence;
 
 fn main() {

@@ -1,6 +1,6 @@
 // LivingWorld CLI Tool: regdump — prints canonical Java 26.3 & Bedrock 2225 registry counts.
 import std;
-import lw from "../src";
+import lw from "../../src";
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.protocol.blockconv;

@@ -2,7 +2,7 @@
 // or generates standalone `pack.mcmeta` / `manifest.json` manifests.
 import std;
 import os;
-import lw from "../src";
+import lw from "../../src";
 import lw.protocol.resourcepack;
 
 fn main() {

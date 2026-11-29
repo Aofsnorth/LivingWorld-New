@@ -30,14 +30,14 @@ import tempfile
 import time
 import zlib
 
-# Allow importing sibling tools in tools/difftest/ and tools/
+# Allow importing sibling tools in tools/difftest/ and tools/codegen/
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
-TOOLS_DIR = os.path.join(REPO_ROOT, "tools")
-if TOOLS_DIR not in sys.path:
-    sys.path.insert(0, TOOLS_DIR)
+CODEGEN_DIR = os.path.join(REPO_ROOT, "tools", "codegen")
+if CODEGEN_DIR not in sys.path:
+    sys.path.insert(0, CODEGEN_DIR)
 
 from bedrock_bot import (  # noqa: E402
     BEDROCK_PROTOCOL,

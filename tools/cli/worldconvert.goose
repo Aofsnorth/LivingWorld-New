@@ -1,7 +1,7 @@
 // LivingWorld CLI Tool: worldconvert — converts LWR2 regions to/from Anvil .mca.
 import std;
 import os;
-import lw from "../src";
+import lw from "../../src";
 import lw.world.chunk;
 import lw.world.persistence;
 import lw.world.convert;

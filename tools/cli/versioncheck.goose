@@ -1,6 +1,6 @@
 // LivingWorld CLI Tool: versioncheck — prints canonical LWVersion protocol matrix.
 import std;
-import lw from "../src";
+import lw from "../../src";
 import lw.core.version;
 
 fn main() {
