@@ -2,16 +2,16 @@
   "format_version": 2,
   "header": {
     "name": "LivingWorld Java Cooldown HUD",
-    "description": "Positions the actionbar cleanly beneath the crosshair for Java-style melee attack cooldown feedback.",
+    "description": "1:1 Minecraft Java Edition crosshair melee attack cooldown indicator for Bedrock Edition.",
     "uuid": "7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47",
-    "version": [1, 0, 0],
+    "version": [1, 0, 1],
     "min_engine_version": [1, 21, 0]
   },
   "modules": [
     {
       "type": "resources",
       "uuid": "3e9a1c5d-64b8-4f20-9a7e-8c1d4b6f2a93",
-      "version": [1, 0, 0]
+      "version": [1, 0, 1]
     }
   ]
 }

@@ -571,26 +571,23 @@ fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&
     }
 }
 
-const COOLDOWN_HUD_STEPS: i32 = 10;
+const COOLDOWN_HUD_STEPS: i32 = 16;
 
-// Formats a crisp 10-step Java-style recharge bar for Bedrock's actionbar HUD (e.g. "§f▓▓▓▓▓§8░░░░░").
+// Formats a 1:1 Minecraft Java crosshair attack-indicator glyph for Bedrock's actionbar HUD.
+// Maps step 0..16 to Unicode PUA U+E000..U+E010 (UTF-8: 0xEE 0x80 (0x80 + step)) backed by
+// `packs/livingworld_java_cooldown/font/glyph_E0.png`.
 fn format_cooldown_actionbar(step: i32, out: u8[>..]&) {
     out.clear();
-    var filled = step;
-    if filled < 0 { filled = 0; }
-    if filled > COOLDOWN_HUD_STEPS { filled = COOLDOWN_HUD_STEPS; }
-    out.append("§f");
-    for _ in filled {
-        out.append("▓");
-    }
-    out.append("§8");
-    for _ in (COOLDOWN_HUD_STEPS - filled) {
-        out.append("░");
-    }
+    var clamped = step;
+    if clamped < 0 { clamped = 0; }
+    if clamped > COOLDOWN_HUD_STEPS { clamped = COOLDOWN_HUD_STEPS; }
+    out.push(0xEE);
+    out.push(0x80);
+    out.push((0x80 + clamped) as u8);
 }
 
 // Per-tick Bedrock visual melee attack-cooldown HUD synced via SetTitle (TITLE_ACTIONBAR).
-// Updates only when the quantized step (0..9) changes, and sends one clean clear when ready (progress >= 1.0).
+// Updates only when the quantized step (0..15) changes, and sends one clean clear when ready (progress >= 1.0).
 fn sync_attack_cooldown_hud(s: Server&, pmgr: player::Manager&) {
     for i in s.peers.len {
         if !s.peers[i].active || !s.peers[i].spawned { continue; }

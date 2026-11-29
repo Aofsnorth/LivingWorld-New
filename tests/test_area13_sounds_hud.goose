@@ -404,16 +404,16 @@ fn test_footstep_sounds_and_cadence() {
 }
 
 fn test_bedrock_attack_cooldown_hud_and_pack() {
-    // 1. Vanilla Java attack cooldown progress & 10-step quantization
+    // 1. Vanilla Java attack cooldown progress & 16-step quantization
     let sw0 = combat::attack_cooldown_progress(0, "minecraft:diamond_sword");
     let sw6 = combat::attack_cooldown_progress(6, "minecraft:diamond_sword");
     let sw12 = combat::attack_cooldown_progress(12, "minecraft:diamond_sword");
     assert(sw0 > 0.0 && sw0 < 0.1);
     assert(sw6 > 0.5 && sw6 < 0.6);
     assert(sw12 >= 1.0);
-    assert(combat::attack_cooldown_step(sw0, 10) == 0);
-    assert(combat::attack_cooldown_step(sw6, 10) == 5);
-    assert(combat::attack_cooldown_step(sw12, 10) == 10);
+    assert(combat::attack_cooldown_step(sw0, 16) == 0);
+    assert(combat::attack_cooldown_step(sw6, 16) == 8);
+    assert(combat::attack_cooldown_step(sw12, 16) == 16);
 
     let ax0 = combat::attack_cooldown_progress(0, "minecraft:wooden_axe");
     let ax12 = combat::attack_cooldown_progress(12, "minecraft:wooden_axe");
@@ -427,18 +427,25 @@ fn test_bedrock_attack_cooldown_hud_and_pack() {
     assert(fist0 >= 0.09 && fist0 <= 0.11);
     assert(fist5 >= 1.0);
 
-    // 2. Actionbar recharge bar formatting
+    // 2. Actionbar 1:1 Java PUA glyph formatting (U+E000..U+E010 -> UTF-8 0xEE 0x80 0x80..0x90)
     var bar: u8[>..] = [];
-    bedrock_proto::format_cooldown_actionbar(5, bar);
-    assert(bar == "§f▓▓▓▓▓§8░░░░░");
     bedrock_proto::format_cooldown_actionbar(0, bar);
-    assert(bar == "§f§8░░░░░░░░░░");
-    bedrock_proto::format_cooldown_actionbar(9, bar);
-    assert(bar == "§f▓▓▓▓▓▓▓▓▓§8░");
+    assert(bar.len == 3 && bar[0] == 0xEE && bar[1] == 0x80 && bar[2] == 0x80);
+    bedrock_proto::format_cooldown_actionbar(8, bar);
+    assert(bar.len == 3 && bar[0] == 0xEE && bar[1] == 0x80 && bar[2] == 0x88);
+    bedrock_proto::format_cooldown_actionbar(15, bar);
+    assert(bar.len == 3 && bar[0] == 0xEE && bar[1] == 0x80 && bar[2] == 0x8F);
+    bedrock_proto::format_cooldown_actionbar(16, bar);
+    assert(bar.len == 3 && bar[0] == 0xEE && bar[1] == 0x80 && bar[2] == 0x90);
+    bedrock_proto::format_cooldown_actionbar(-3, bar);
+    assert(bar.len == 3 && bar[0] == 0xEE && bar[1] == 0x80 && bar[2] == 0x80);
+    bedrock_proto::format_cooldown_actionbar(99, bar);
+    assert(bar.len == 3 && bar[0] == 0xEE && bar[1] == 0x80 && bar[2] == 0x90);
 
-    // 3. Bedrock SetTitle (0x58) TITLE_ACTIONBAR wire encoding
+    // 3. Bedrock SetTitle (0x58) TITLE_ACTIONBAR wire encoding with PUA glyph U+E008
+    bedrock_proto::format_cooldown_actionbar(8, bar);
     var title_batch: u8[>..] = [];
-    bedrock_packets::encode_set_title(title_batch, bedrock_packets::TITLE_ACTIONBAR, "§f▓▓▓▓▓§8░░░░░", 0, 4, 0);
+    bedrock_packets::encode_set_title(title_batch, bedrock_packets::TITLE_ACTIONBAR, bar, 0, 4, 0);
     var inner: u8[>..] = [];
     assert(bedrock_packets::decompress_game_batch(title_batch, inner));
     let pk_id, off, blen, _, ok_u = bedrock_packets::unwrap_game_batch_at(inner, 0);
@@ -447,7 +454,7 @@ fn test_bedrock_attack_cooldown_hud_and_pack() {
     let act, n1, ok1 = codec::read_zigzag32(body, 0);
     assert(ok1 && act == bedrock_packets::TITLE_ACTIONBAR);
     let txt, n2, ok2 = codec::read_string(body, n1, 128);
-    assert(ok2 && txt == "§f▓▓▓▓▓§8░░░░░");
+    assert(ok2 && txt.len == 3 && txt[0] == 0xEE && txt[1] == 0x80 && txt[2] == 0x88);
     let fi, n3, ok3 = codec::read_zigzag32(body, n1 + n2);
     let st, n4, ok4 = codec::read_zigzag32(body, n1 + n2 + n3);
     let fo, _, ok5 = codec::read_zigzag32(body, n1 + n2 + n3 + n4);
@@ -464,18 +471,19 @@ fn test_bedrock_attack_cooldown_hud_and_pack() {
     assert(local_reg.packs.len == 1);
     let pk = local_reg.packs[0];
     assert(pk.uuid == "7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47");
-    assert(pk.version == "1.0.0");
+    assert(pk.version == "1.0.1");
     assert(!pk.mandatory);
     assert(pk.url.len == 0);
     assert(pk.size > 100);
     var chunk0: u8[>..] = [];
     let off0, ok0 = resourcepack::slice_chunk(local_reg, 0, 0, resourcepack::PACK_CHUNK_SIZE, chunk0);
     assert(ok0 && off0 == 0 && chunk0.len == pk.size);
-    // Valid ZIP Local File Header magic (PK\x03\x04) and manifest/hud/icon entries
+    // Valid ZIP Local File Header magic (PK\x03\x04) and manifest/hud/icon/font entries
     assert(chunk0[0] == 0x50 && chunk0[1] == 0x4B && chunk0[2] == 0x03 && chunk0[3] == 0x04);
     assert(str_has_sub(chunk0, "manifest.json"));
     assert(str_has_sub(chunk0, "ui/hud_screen.json"));
     assert(str_has_sub(chunk0, "pack_icon.png"));
+    assert(str_has_sub(chunk0, "font/glyph_E0.png"));
 }
 
 fn run_all() {
