@@ -19,11 +19,17 @@ dist/
 livingworld.c
 run_tests.c
 
-# Runtime world saves & logs
+# Runtime world saves, keys & logs
 worlds/
 *.log
 *.prof
 permissions.json
+config/nethernet_key.bin
+
+# Python cache & temporary test artifacts
+__pycache__/
+*.pyc
+tmp_*.json
 
 # OS & editor files
 .DS_Store
