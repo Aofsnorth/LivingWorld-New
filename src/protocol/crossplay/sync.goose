@@ -419,12 +419,18 @@ fn flush_cross_edition_events(
                         );
                     } else if ev.kind == boat::EV_HURT {
                         bedrock_packets::encode_actor_event(g_sync_bpkt, ev.entity_id as! u64, 2, 0);
+                        bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+                        g_sync_bpkt.clear();
                         bedrock_packets::encode_play_sound(g_sync_bpkt, "hit.wood", ev.x as f32, ev.y as f32, ev.z as f32, 0.8, 1.0);
                     } else if ev.kind == boat::EV_REMOVE {
                         if ev.passenger_id > 0 {
                             bedrock_packets::encode_set_actor_link(g_sync_bpkt, ev.entity_id, ev.passenger_id, 0);
+                            bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+                            g_sync_bpkt.clear();
                         }
                         bedrock_packets::encode_remove_actor(g_sync_bpkt, ev.entity_id);
+                        bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+                        g_sync_bpkt.clear();
                         bedrock_packets::encode_play_sound(g_sync_bpkt, "dig.wood", ev.x as f32, ev.y as f32, ev.z as f32, 0.8, 1.0);
                     }
                     if g_sync_bpkt.len > 0 {

@@ -843,6 +843,7 @@ fn handle_bedrock_click_block(
             resync_block_to_peer(s, peer_idx, w, bx, by, bz);
             var cop: u8[>..] = [];
             bedrock_packets::encode_container_open(cop, 1, 0, bx, by, bz, -1);
+            send_reliable(s, peer_idx, cop);
             var c_ids: u16[27] = [0; 27];
             var c_cnt: u8[27]  = [0; 27];
             var c_dmg: i16[27] = [0; 27];
@@ -852,8 +853,9 @@ fn handle_bedrock_click_block(
                 c_cnt[si] = st.count;
                 c_dmg[si] = st.durability;
             }
-            bedrock_packets::encode_inventory_content_damaged(cop, 1, c_ids, c_cnt, c_dmg, 100);
-            send_reliable(s, peer_idx, cop);
+            var ccont: u8[>..] = [];
+            bedrock_packets::encode_inventory_content_damaged(ccont, 1, c_ids, c_cnt, c_dmg, 100);
+            send_reliable(s, peer_idx, ccont);
             return;
         }
         if target_blk == blocks::CRAFTING_TABLE || tname == "minecraft:crafting_table" {
@@ -891,14 +893,22 @@ fn handle_bedrock_click_block(
             resync_block_to_peer(s, peer_idx, w, bx, by, bz);
             var cop: u8[>..] = [];
             bedrock_packets::encode_container_open(cop, 2, ctype, bx, by, bz, -1);
-            let f = containers.furnaces[fidx];
-            var f_ids: u16[3] = [f.input.item_id, f.fuel.item_id, f.output.item_id];
-            var f_cnt: u8[3]  = [f.input.count, f.fuel.count, f.output.count];
-            bedrock_packets::encode_inventory_content(cop, 2, f_ids, f_cnt, 80);
-            bedrock_packets::encode_container_set_data(cop, 2, 0, f.cook_ticks);
-            bedrock_packets::encode_container_set_data(cop, 2, 1, f.burn_ticks);
-            bedrock_packets::encode_container_set_data(cop, 2, 2, f.burn_max);
             send_reliable(s, peer_idx, cop);
+            let f = containers.furnaces[fidx];
+            var f_ids: u16[3]  = [f.input.item_id, f.fuel.item_id, f.output.item_id];
+            var f_cnt: u8[3]   = [f.input.count, f.fuel.count, f.output.count];
+            var fcont: u8[>..] = [];
+            bedrock_packets::encode_inventory_content(fcont, 2, f_ids, f_cnt, 80);
+            send_reliable(s, peer_idx, fcont);
+            var fd0: u8[>..] = [];
+            bedrock_packets::encode_container_set_data(fd0, 2, 0, f.cook_ticks);
+            send_reliable(s, peer_idx, fd0);
+            var fd1: u8[>..] = [];
+            bedrock_packets::encode_container_set_data(fd1, 2, 1, f.burn_ticks);
+            send_reliable(s, peer_idx, fd1);
+            var fd2: u8[>..] = [];
+            bedrock_packets::encode_container_set_data(fd2, 2, 2, f.burn_max);
+            send_reliable(s, peer_idx, fd2);
             return;
         }
         if player::is_bed_block(target_blk) {

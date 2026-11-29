@@ -248,10 +248,12 @@ fn break_block_bedrock(
                 let xp_p = pmgr.players[pidx];
                 var fxpk: u8[>..] = [];
                 bedrock_packets::encode_update_xp_attributes(fxpk, xp_p.entity_id as! u64, xs.level, xs.progress, w.age as! u64);
+                sync_player_xp_packet(s, xp_p.entity_id, fxpk);
                 let sname: const u8[:] = if xs.level > prev_lvl { "random.levelup" } else { "random.orb" };
                 let svol:  f32         = if xs.level > prev_lvl { 0.75 } else { 0.2 };
-                bedrock_packets::encode_play_sound(fxpk, sname, xp_p.x as f32, xp_p.y as f32, xp_p.z as f32, svol, 1.0);
-                sync_player_xp_packet(s, xp_p.entity_id, fxpk);
+                var fsnd: u8[>..] = [];
+                bedrock_packets::encode_play_sound(fsnd, sname, xp_p.x as f32, xp_p.y as f32, xp_p.z as f32, svol, 1.0);
+                sync_player_xp_packet(s, xp_p.entity_id, fsnd);
             }
             let _ = container::remove_furnace(containers, bx, by, bz);
         }
@@ -286,10 +288,12 @@ fn break_block_bedrock(
                 let xp_p = pmgr.players[pidx];
                 var xpkt: u8[>..] = [];
                 bedrock_packets::encode_update_xp_attributes(xpkt, xp_p.entity_id as! u64, xs.level, xs.progress, w.age as! u64);
+                sync_player_xp_packet(s, xp_p.entity_id, xpkt);
                 let sname: const u8[:] = if xs.level > prev_lvl { "random.levelup" } else { "random.orb" };
                 let svol:  f32         = if xs.level > prev_lvl { 0.75 } else { 0.2 };
-                bedrock_packets::encode_play_sound(xpkt, sname, xp_p.x as f32, xp_p.y as f32, xp_p.z as f32, svol, 1.0);
-                sync_player_xp_packet(s, xp_p.entity_id, xpkt);
+                var xsnd: u8[>..] = [];
+                bedrock_packets::encode_play_sound(xsnd, sname, xp_p.x as f32, xp_p.y as f32, xp_p.z as f32, svol, 1.0);
+                sync_player_xp_packet(s, xp_p.entity_id, xsnd);
             }
         }
         var tool_wear: i32 = 0;

@@ -417,10 +417,12 @@ fn handle_inventory_transaction(
                         let xp_p = pmgr.players[pidx];
                         var xpkt: u8[>..] = [];
                         bedrock_packets::encode_update_xp_attributes(xpkt, xp_p.entity_id as! u64, xs.level, xs.progress, w.age as! u64);
+                        send_reliable(s, peer_idx, xpkt);
                         let sname: const u8[:] = if xs.level > prev_lvl { "random.levelup" } else { "random.orb" };
                         let svol:  f32         = if xs.level > prev_lvl { 0.75 } else { 0.2 };
-                        bedrock_packets::encode_play_sound(xpkt, sname, xp_p.x as f32, xp_p.y as f32, xp_p.z as f32, svol, 1.0);
-                        send_reliable(s, peer_idx, xpkt);
+                        var xsnd: u8[>..] = [];
+                        bedrock_packets::encode_play_sound(xsnd, sname, xp_p.x as f32, xp_p.y as f32, xp_p.z as f32, svol, 1.0);
+                        send_reliable(s, peer_idx, xsnd);
                     }
                 }
                 if combat::is_sweep_attack(held_id, cd_strength, p_atk.on_ground, is_crit, p_atk.sprinting) {
@@ -456,10 +458,12 @@ fn handle_inventory_transaction(
                                         let xp_p = pmgr.players[pidx];
                                         var xpkt: u8[>..] = [];
                                         bedrock_packets::encode_update_xp_attributes(xpkt, xp_p.entity_id as! u64, xs.level, xs.progress, w.age as! u64);
+                                        send_reliable(s, peer_idx, xpkt);
                                         let sname: const u8[:] = if xs.level > prev_lvl { "random.levelup" } else { "random.orb" };
                                         let svol:  f32         = if xs.level > prev_lvl { 0.75 } else { 0.2 };
-                                        bedrock_packets::encode_play_sound(xpkt, sname, xp_p.x as f32, xp_p.y as f32, xp_p.z as f32, svol, 1.0);
-                                        send_reliable(s, peer_idx, xpkt);
+                                        var xsnd: u8[>..] = [];
+                                        bedrock_packets::encode_play_sound(xsnd, sname, xp_p.x as f32, xp_p.y as f32, xp_p.z as f32, svol, 1.0);
+                                        send_reliable(s, peer_idx, xsnd);
                                     }
                                 }
                             }

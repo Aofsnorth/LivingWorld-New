@@ -176,10 +176,12 @@ fn award_bedrock_furnace_xp(
     let xs = p.xp_state;
     var xpkt: u8[>..] = [];
     bedrock_packets::encode_update_xp_attributes(xpkt, p.entity_id as! u64, xs.level, xs.progress, tick);
+    send_reliable(s, peer_idx, xpkt);
     let sname: const u8[:] = if xs.level > prev_lvl { "random.levelup" } else { "random.orb" };
     let svol:  f32         = if xs.level > prev_lvl { 0.75 } else { 0.2 };
-    bedrock_packets::encode_play_sound(xpkt, sname, p.x as f32, p.y as f32, p.z as f32, svol, 1.0);
-    send_reliable(s, peer_idx, xpkt);
+    var xsnd: u8[>..] = [];
+    bedrock_packets::encode_play_sound(xsnd, sname, p.x as f32, p.y as f32, p.z as f32, svol, 1.0);
+    send_reliable(s, peer_idx, xsnd);
 }
 
 fn open_bedrock_chest_idx(s: Server&, peer_idx: i64, containers: container::Store&) -> i64 {

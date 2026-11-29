@@ -124,14 +124,17 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
         p.hunger_state.saturation,
         w.age as! u64,
     );
+    send_reliable(s, peer_idx, attrs);
+
+    var xp_attrs: u8[>..] = [];
     bedrock_packets::encode_update_xp_attributes(
-        attrs,
+        xp_attrs,
         p.entity_id as! u64,
         p.xp_state.level,
         p.xp_state.progress,
         w.age as! u64,
     );
-    send_reliable(s, peer_idx, attrs);
+    send_reliable(s, peer_idx, xp_attrs);
 
     var ad: u8[>..] = [];
     bedrock_packets::encode_set_actor_data_local(ad, p.entity_id as! u64, w.age as! u64);
@@ -421,8 +424,14 @@ fn sync_open_furnaces(s: Server&, containers: container::Store&) {
         var f_cnt: u8[3]  = [f.input.count, f.fuel.count, f.output.count];
         g_sess_pkt.clear();
         bedrock_packets::encode_inventory_content(g_sess_pkt, 2, f_ids, f_cnt, 80);
+        send_reliable(s, i, g_sess_pkt);
+        g_sess_pkt.clear();
         bedrock_packets::encode_container_set_data(g_sess_pkt, 2, 0, f.cook_ticks);
+        send_reliable(s, i, g_sess_pkt);
+        g_sess_pkt.clear();
         bedrock_packets::encode_container_set_data(g_sess_pkt, 2, 1, f.burn_ticks);
+        send_reliable(s, i, g_sess_pkt);
+        g_sess_pkt.clear();
         bedrock_packets::encode_container_set_data(g_sess_pkt, 2, 2, f.burn_max);
         send_reliable(s, i, g_sess_pkt);
     }
