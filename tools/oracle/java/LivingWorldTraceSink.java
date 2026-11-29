@@ -11,7 +11,8 @@ public final class LivingWorldTraceSink {
         "minecraft:damage_event", "minecraft:hurt_animation", "minecraft:sound",
         "minecraft:sound_entity", "minecraft:set_health", "minecraft:set_entity_data",
         "minecraft:entity_event", "minecraft:set_entity_motion", "minecraft:player_combat_kill",
-        "minecraft:player_position", "minecraft:set_time"
+        "minecraft:player_position", "minecraft:set_time", "minecraft:update_mob_effect",
+        "minecraft:remove_mob_effect", "minecraft:update_attributes"
     );
     private static PrintWriter trace;
 
@@ -29,13 +30,33 @@ public final class LivingWorldTraceSink {
         return call(vector, "x") + "," + call(vector, "y") + "," + call(vector, "z");
     }
 
+    private static String effectName(Object holder) throws ReflectiveOperationException {
+        return call(holder, "unwrapKey").toString();
+    }
+
+    private static String metadataValue(Object value) throws ReflectiveOperationException {
+        if (value instanceof Number) return value.toString();
+        if (value instanceof java.util.List<?> list) {
+            StringJoiner items = new StringJoiner("|", "[", "]");
+            for (Object item : list) {
+                if (item.getClass().getName().equals("net.minecraft.core.particles.ColorParticleOption")) {
+                    Field color = item.getClass().getDeclaredField("color");
+                    color.setAccessible(true);
+                    items.add("ColorParticleOption:" + Integer.toHexString(color.getInt(item)));
+                } else items.add(item.getClass().getSimpleName());
+            }
+            return items.toString();
+        }
+        return value.getClass().getSimpleName();
+    }
+
     // Record actual packet objects before encoding; no guessed metadata layout.
     private static String details(String id, Object packet) throws ReflectiveOperationException {
         if (id.equals("minecraft:set_entity_data")) {
             StringJoiner fields = new StringJoiner(",");
             for (Object item : (Iterable<?>) call(packet, "packedItems")) {
                 Object value = call(item, "value");
-                String encoded = value instanceof Number ? value.toString() : value.getClass().getSimpleName();
+                String encoded = metadataValue(value);
                 fields.add(call(item, "id") + ":" + encoded);
             }
             return "entity=" + call(packet, "id") + ";fields=" + fields;
@@ -47,7 +68,35 @@ public final class LivingWorldTraceSink {
         if (id.equals("minecraft:set_entity_motion")) {
             return "entity=" + call(packet, "id") + ";motion=" + vector(call(packet, "movement"));
         }
+        if (id.equals("minecraft:set_health")) {
+            return "health=" + call(packet, "getHealth") + ";food=" + call(packet, "getFood")
+                + ";saturation=" + call(packet, "getSaturation");
+        }
+        if (id.equals("minecraft:update_mob_effect")) {
+            return "entity=" + call(packet, "getEntityId") + ";effect=" + effectName(call(packet, "getEffect"))
+                + ";amp=" + call(packet, "getEffectAmplifier") + ";duration=" + call(packet, "getEffectDurationTicks")
+                + ";visible=" + call(packet, "isEffectVisible") + ";ambient=" + call(packet, "isEffectAmbient")
+                + ";icon=" + call(packet, "effectShowsIcon") + ";blend=" + call(packet, "shouldBlend");
+        }
+        if (id.equals("minecraft:remove_mob_effect")) {
+            return "entity=" + call(packet, "entityId") + ";effect=" + effectName(call(packet, "effect"));
+        }
         return "";
+    }
+
+    /** Exact EffectCommands.giveEffect entry/normal return, not a client timestamp. */
+    public static void recordEffectCommand(Object source, Object targets, Object effect, String phase) {
+        try {
+            Object server = call(source, "getServer");
+            for (Object target : (Iterable<?>) targets) {
+                if (!target.getClass().getName().equals("net.minecraft.server.level.ServerPlayer")) continue;
+                trace.println("EFFECT_COMMAND\t" + call(server, "getTickCount") + "\t"
+                    + call(target, "getScoreboardName") + "\t" + phase + "\teffect=" + effectName(effect)
+                    + ";health=" + call(target, "getHealth") + ";absorption=" + call(target, "getAbsorptionAmount"));
+            }
+        } catch (Throwable ex) {
+            trace.println("ERROR\t" + ex);
+        }
     }
 
     // Observe the actual player tick phases independently of world freeze/step.

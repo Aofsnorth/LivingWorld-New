@@ -80,7 +80,11 @@ fn handle_play_actions(
             let prev_z = pmgr.players[c.player_idx].z;
             let prev_time = w.daytime;
             let prev_rain = w.weather_state.rain_level;
+            let trace_command = g_damage_trace_enabled && cmd_str.len >= 7
+                && (cmd_str[..7] == "effect " || cmd_str[..7] == "damage ");
+            if trace_command { damage_trace_command(c.username, cmd_str, true, pmgr); }
             let res = command::dispatch(c.username, false, cmd_str, w, pmgr, perms);
+            if trace_command { damage_trace_command(c.username, cmd_str, false, pmgr); }
             if res.output.len > 0 {
                 var reply: u8[>..] = [];
                 java_packets::encode_system_chat(reply, res.output, false);

@@ -19,6 +19,16 @@ fn damage_trace_player(p: player::Player&, phase: const u8[:]) {
         " push=", p.push_vx, ",", p.push_vy, ",", p.push_vz);
 }
 
+fn damage_trace_command(username: const u8[:], cmd: const u8[:], before: bool, pmgr: player::Manager&) {
+    let phase = if before { "before" } else { "after" };
+    let state_phase = if before { "command:before" } else { "command:after" };
+    print("LW_DAMAGE_COMMAND tick=", g_damage_trace_tick, " player=", username,
+        " phase=", phase, " command=", cmd);
+    for &p in pmgr.players {
+        if p.online { damage_trace_player(p, state_phase); }
+    }
+}
+
 fn damage_trace_frames(c: JavaConn&, raw: const u8[:]) {
     if c.state != ConnState.Play { return; }
     var pos: i64 = 0;
@@ -34,7 +44,8 @@ fn damage_trace_frames(c: JavaConn&, raw: const u8[:]) {
                 || pid == java_packets::CB_PLAY_SET_HEALTH || pid == java_packets::CB_PLAY_ENTITY_META
                 || pid == java_packets::CB_PLAY_ENTITY_EVENT || pid == java_packets::CB_PLAY_SET_ENTITY_MOTION
                 || pid == java_packets::CB_PLAY_PLAYER_COMBAT_KILL || pid == java_packets::CB_PLAY_SYNC_POS
-                || pid == java_packets::CB_PLAY_UPDATE_TIME {
+                || pid == java_packets::CB_PLAY_UPDATE_TIME
+                || pid == java_packets::CB_PLAY_UPDATE_MOB_EFFECT || pid == java_packets::CB_PLAY_REMOVE_MOB_EFFECT {
                 var hex: u8[>..] = [];
                 let digits = "0123456789abcdef";
                 for b in raw[start + pn..end] {
