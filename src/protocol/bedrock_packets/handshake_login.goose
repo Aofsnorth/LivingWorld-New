@@ -67,7 +67,17 @@ fn encode_resource_packs_info(out: u8[>..]&) {
     codec::write_u32(body, resourcepack::g_packs.packs.len as u32); // TexturePacks slice
     for pi in resourcepack::g_packs.packs.len {
         let pk = resourcepack::g_packs.packs[pi];
-        for k in 16 { body.push(pk.uuid_bytes[k]); } // PackUUID (16 bytes)
+        // Protocol 2225 mce::UUID is two little-endian uint64 halves (MSB u64le, then LSB u64le).
+        var ui: i64 = 7;
+        while ui >= 0 {
+            body.push(pk.uuid_bytes[ui]);
+            ui--;
+        }
+        var uj: i64 = 15;
+        while uj >= 8 {
+            body.push(pk.uuid_bytes[uj]);
+            uj--;
+        }
         codec::write_string(body, pk.version); // PackVersion
         binary::write_u64le(body, pk.size as u64); // PackSize
         codec::write_string(body, ""); // ContentKey
@@ -159,20 +169,47 @@ fn decode_resource_pack_chunk_request(body: const u8[:], pack_id_out: u8[>..]&) 
 }
 
 // Decode Downloading pack IDs from Protocol 2225 ResourcePackClientResponse (status == 1 / "downloading"):
-// VarUInt32(1) + String("downloading") + u16le count + strings.
+// Cereal format: VarUInt32(1) + String("downloading") + VarUInt32(count) + strings.
+// Falls back to legacy u16le count only if Cereal VarUInt32 parse does not match.
 fn decode_resource_pack_downloading_ids(body: const u8[:], ids_out: u8[..64][>..]&) -> bool {
     let resp, n1, ok1 = codec::read_i32(body, 0);
     if !ok1 || resp != 1 { return false; }
     let name, n2, ok2 = codec::read_string(body, n1, 64);
     if !ok2 || name != "downloading" { return false; }
-    var off: i64 = n1 + n2;
-    if off + 2 > body.len { return false; }
-    let cnt, ok_c = binary::read_u16le(body, off);
-    if !ok_c || cnt > 32 { return false; }
-    off += 2;
+    let list_off: i64 = n1 + n2;
+    if list_off >= body.len { return false; }
+
+    // 1) Protocol 2225 Cereal array: VarUInt32 count + length-prefixed pack ID strings
+    let vcnt, n_cnt, ok_vc = codec::read_i32(body, list_off);
+    if ok_vc && vcnt > 0 && vcnt <= 32 {
+        var off = list_off + n_cnt;
+        var tmp: u8[..64][>..] = [];
+        var all_ok = true;
+        for _ in vcnt {
+            let pid_s, np, okp = codec::read_string(body, off, 64);
+            if !okp || pid_s.len == 0 {
+                all_ok = false;
+                break;
+            }
+            off += np;
+            var entry: u8[..64] = "";
+            for k in pid_s.len { entry.push(pid_s[k]); }
+            tmp.push(entry);
+        }
+        if all_ok && off == body.len && tmp.len > 0 {
+            for ti in tmp.len { ids_out.push(tmp[ti]); }
+            return true;
+        }
+    }
+
+    // 2) Legacy pre-Cereal fallback: u16le count + strings
+    if list_off + 2 > body.len { return false; }
+    let cnt, ok_c = binary::read_u16le(body, list_off);
+    if !ok_c || cnt == 0 || cnt > 32 { return false; }
+    var off = list_off + 2;
     for _ in cnt {
         let pid_s, np, okp = codec::read_string(body, off, 64);
-        if !okp { break; }
+        if !okp || pid_s.len == 0 { break; }
         off += np;
         var entry: u8[..64] = "";
         for k in pid_s.len { entry.push(pid_s[k]); }

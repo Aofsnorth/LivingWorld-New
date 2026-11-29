@@ -205,8 +205,17 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
                         pk.sha256_raw,
                     );
                     send_reliable(s, peer_idx, info_pkt);
+                    var plog: u8[>..] = [];
+                    format(plog, "Sent ResourcePackDataInfo for ", req_ids[i], " (", pk.size, " bytes, ", cnt, " chunks)");
+                    logging::info("bedrock", plog);
+                } else {
+                    var wlog: u8[>..] = [];
+                    format(wlog, "ResourcePackClientResponse requested unknown pack: ", req_ids[i]);
+                    logging::warn("bedrock", wlog);
                 }
             }
+        } else {
+            logging::warn("bedrock", "Failed to decode ResourcePackClientResponse downloading pack list");
         }
     } else if status == 2 {
         if s.peers[peer_idx].rp_stack_sent || s.peers[peer_idx].start_game_sent { return; }
@@ -226,9 +235,17 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
 fn handle_resource_pack_chunk_request(s: Server&, peer_idx: i64, body: const u8[:]) {
     var pack_id: u8[>..] = [];
     let chunk_idx, ok = bedrock_packets::decode_resource_pack_chunk_request(body, pack_id);
-    if !ok { return; }
+    if !ok {
+        logging::warn("bedrock", "Failed to decode ResourcePackChunkRequest");
+        return;
+    }
     let idx = resourcepack::find_by_pack_id(resourcepack::g_packs, pack_id);
-    if idx < 0 { return; }
+    if idx < 0 {
+        var wlog: u8[>..] = [];
+        format(wlog, "ResourcePackChunkRequest for unknown pack: ", pack_id);
+        logging::warn("bedrock", wlog);
+        return;
+    }
     var chunk_bytes: u8[>..] = [];
     let byte_off, ok_c = resourcepack::slice_chunk(
         resourcepack::g_packs,
@@ -241,6 +258,9 @@ fn handle_resource_pack_chunk_request(s: Server&, peer_idx: i64, body: const u8[
     var pkt: u8[>..] = [];
     bedrock_packets::encode_resource_pack_chunk_data(pkt, pack_id, chunk_idx, byte_off, chunk_bytes);
     send_reliable(s, peer_idx, pkt);
+    var clog: u8[>..] = [];
+    format(clog, "Sent ResourcePackChunkData for ", pack_id, " chunk=", chunk_idx, " (", chunk_bytes.len, " bytes)");
+    logging::info("bedrock", clog);
 }
 
 fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&) {

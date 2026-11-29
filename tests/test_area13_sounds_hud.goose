@@ -277,6 +277,16 @@ fn test_live_resource_pack_serving() {
     var binfo: u8[>..] = [];
     bedrock_packets::encode_resource_packs_info(binfo);
     assert(binfo.len > 40 && binfo[0] == bedrock_packets::RAK_GAME_BATCH);
+    // Verify PackUUID in ResourcePacksInfo uses Bedrock mce::UUID wire order (MSB u64le + LSB u64le)
+    var binfo_inner: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(binfo, binfo_inner));
+    let rpi_id, rpi_off, rpi_len, _, rpi_ok = bedrock_packets::unwrap_game_batch_at(binfo_inner, 0);
+    assert(rpi_ok && rpi_id == bedrock_packets::PK_RESOURCE_PACKS_INFO && rpi_len > 38);
+    let rpi_body = binfo_inner[rpi_off..rpi_off + rpi_len];
+    // Header: 4 bools + 16-byte WorldTemplateUUID + 1-byte empty WorldTemplateVersion + 1-byte VarUInt32(1) = 22 bytes
+    assert(rpi_body[21] == 1);
+    // UUID "11111111-2222-3333-4444-555555555555" -> MSB u64le ends with 0x11 and starts with 0x33, LSB u64le starts with 0x55 and ends with 0x44
+    assert(rpi_body[22] == 0x33 && rpi_body[29] == 0x11 && rpi_body[30] == 0x55 && rpi_body[37] == 0x44);
 
     var bstack: u8[>..] = [];
     bedrock_packets::encode_resource_pack_stack(bstack);
@@ -286,17 +296,29 @@ fn test_live_resource_pack_serving() {
     assert(str_has_sub(bstack_inner, "1.26.66"));
     assert(!str_has_sub(bstack_inner, "1.21."));
 
-    // Client Downloading response (Protocol 2225 variant 1 + "downloading" + u16le count + pack_id)
+    // Client Downloading response (Protocol 2225 Cereal: VarUInt32(1) + "downloading" + VarUInt32(count) + pack_id)
     var dl_body: u8[>..] = [];
     codec::write_u32(dl_body, 1);
     codec::write_string(dl_body, "downloading");
-    binary::write_u16le(dl_body, 1);
+    codec::write_u32(dl_body, 1);
     codec::write_string(dl_body, "11111111-2222-3333-4444-555555555555_1.0.0");
     let dl_st, dl_ok = bedrock_packets::decode_resource_pack_client_response(dl_body);
     assert(dl_ok && dl_st == 1);
     var req_ids: u8[..64][>..] = [];
     assert(bedrock_packets::decode_resource_pack_downloading_ids(dl_body, req_ids));
     assert(req_ids.len == 1 && req_ids[0] == "11111111-2222-3333-4444-555555555555_1.0.0");
+    assert(resourcepack::find_by_pack_id(resourcepack::g_packs, "11111111-2222-3333-4444-555555555555_1.0.0") == 0);
+    assert(resourcepack::find_by_pack_id(resourcepack::g_packs, "11111111-2222-3333-4444-555555555555") == 0);
+
+    // Also verify legacy u16le Downloading fallback still decodes cleanly
+    var dl_legacy: u8[>..] = [];
+    codec::write_u32(dl_legacy, 1);
+    codec::write_string(dl_legacy, "downloading");
+    binary::write_u16le(dl_legacy, 1);
+    codec::write_string(dl_legacy, "11111111-2222-3333-4444-555555555555_1.0.0");
+    var leg_ids: u8[..64][>..] = [];
+    assert(bedrock_packets::decode_resource_pack_downloading_ids(dl_legacy, leg_ids));
+    assert(leg_ids.len == 1 && leg_ids[0] == "11111111-2222-3333-4444-555555555555_1.0.0");
 
     // ResourcePackDataInfo (0x52) + ResourcePackChunkRequest (0x54) + ResourcePackChunkData (0x53)
     var dinfo: u8[>..] = [];

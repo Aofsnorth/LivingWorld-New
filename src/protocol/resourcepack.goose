@@ -169,6 +169,10 @@ fn find_by_pack_id(reg: Registry&, pack_id: const u8[:]) -> i64 {
     for i in reg.packs.len {
         if reg.packs[i].uuid == want_uuid { return i; }
     }
+    let ub, ok_u = parse_uuid_bytes(want_uuid);
+    if ok_u {
+        return find_by_uuid_bytes(reg, ub);
+    }
     return -1;
 }
 
