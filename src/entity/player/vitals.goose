@@ -127,7 +127,7 @@ fn is_player_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
     return false;
 }
 
-// Per-player environment tick: swimming AABB, air supply/drowning, fire/lava, cactus, and void damage.
+// Per-player environment tick: swimming AABB, air supply/drowning, fire/lava, cactus/magma, and void damage.
 // Mirrors internal/player/effects.go TickEnvironment + vanilla void damage.
 fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
     var out = EnvTickOutcome {};
@@ -284,12 +284,22 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
         if cause.len == 0 { copy_cause(cause, "cactus"); }
     }
 
+    // 7. Magma block floor damage (1.0 HP every 10 ticks unless sneaking or Fire Resistance)
+    if dmg == 0.0 && p.invuln_ticks <= 0 && p.on_ground && !p.sneaking && !has_fire_res {
+        let under_blk = world::get_block(w, bx, floor(p.y - 0.08) as i32, bz);
+        if under_blk == blocks::MAGMA_BLOCK {
+            dmg += 1.0;
+            p.invuln_ticks = 10;
+            if cause.len == 0 { copy_cause(cause, "hotFloor"); }
+        }
+    }
+
     if dmg > 0.0 {
         let res_dmg = combat::after_resistance(dmg, resistance_level(p)) as f32;
         if res_dmg > 0.0 {
             out.damage += res_dmg;
             copy_cause(out.damage_cause, cause);
-            if cause == "cactus" {
+            if cause == "cactus" || cause == "hotFloor" {
                 p.pending_hurt = true;
                 p.pending_hurt_yaw = 0.0;
             }

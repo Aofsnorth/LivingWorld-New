@@ -6,6 +6,7 @@
 - Use Java damage_event for the victim and observer, positional registered hurt sound only for nearby observers, and health metadata for both, based on actual nonlethal cactus traces. Do not send a second hurt animation or victim sound. Generated damage and sound IDs come from official data and the served registry order. The observer distance and independent sound-seed generation are provisional until exact oracle evidence is available.
 - Keep the existing shared simulation and local working-tree changes; no large restructure before the differential safety net is complete.
 - Do not label registry entries verified merely because their names occur in tests or scenario declarations. The coverage generator now identifies reference coverage explicitly and includes a gate for missing scenario references. A separate strict runtime proof per entry remains required.
+- Separate enqueue tick evidence from socket receive windows. Java nonlethal cactus/magma metadata is queued in the Java adapter and flushed on the next tick; do not invent player velocity for the missing motion packet. Passive instrumentation is opt-in and is not a replacement for raw wire/state comparison.
 
 ## 2026-11-28 — Phase 0 / Phase 1 Decisions
 

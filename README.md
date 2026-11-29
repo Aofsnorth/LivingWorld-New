@@ -271,6 +271,7 @@ goose run tools/regdump.goose         # Dump canonical block/item registry mappi
 | `--no-tui` | `false` | Disable full-screen TUI and run plain console logging |
 | `--debug-chunks` | `false` | Enable verbose chunk streaming diagnostics |
 | `--ticks <n>` | `0` *(infinite)* | Run `n` deterministic 20 Hz ticks and shut down cleanly (CI / benchmark mode) |
+| `--trace-damage` | `false` | Emit Java damage-related packet enqueue ticks and raw payload hex for local differential testing |
 
 ### Built-In Server Commands
 

@@ -377,14 +377,15 @@ fn sync_player_positions(
 
 // Consume a nonlethal contact hit once. The shared simulation supplies the
 // accepted damage; each adapter publishes its own feedback.
-fn sync_player_cactus_damage(
-    jsrv: java_proto::Server&,
-    bsrv: bedrock_proto::Server&,
-    pmgr: player::Manager&,
-    idx:  i64,
-    tick: u64,
+fn sync_player_contact_damage(
+    jsrv:  java_proto::Server&,
+    bsrv:  bedrock_proto::Server&,
+    pmgr:  player::Manager&,
+    idx:   i64,
+    tick:  u64,
+    cause: const u8[:],
 ) {
-    java_proto::sync_player_cactus_damage(jsrv, pmgr, idx);
+    java_proto::sync_player_contact_damage(jsrv, pmgr, idx, cause);
     let p .= pmgr.players[idx];
     var bhurt: u8[>..] = [];
     bedrock_packets::encode_actor_event(bhurt, p.entity_id as! u64, 2, 0);

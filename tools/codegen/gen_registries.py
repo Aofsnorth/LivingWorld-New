@@ -883,7 +883,9 @@ def generate_damage_feedback_ids(reports_dir: str, regs_json: dict):
         "namespace java_packets;",
         "",
         f"const DAMAGE_TYPE_CACTUS:      i32 = {official.index('minecraft:cactus')};",
+        f"const DAMAGE_TYPE_HOT_FLOOR:   i32 = {official.index('minecraft:hot_floor')};",
         f"const SOUND_EVENT_PLAYER_HURT: i32 = {sounds['minecraft:entity.player.hurt']['protocol_id']};",
+        f"const SOUND_EVENT_HURT_ON_FIRE: i32 = {sounds['minecraft:entity.player.hurt_on_fire']['protocol_id']};",
         "",
     ]
     Path("src/protocol/java_packets/generated_damage_feedback.goose").write_text(

@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
+import select
 
 from difftest import (
     Java263Bot, JavaOracleServer, _prepare_lw_workdir, _wait_for_tcp_port,
@@ -33,24 +34,38 @@ class TraceBot(Java263Bot):
 
 
 def probe(port, packet_names, oracle=None, host="127.0.0.1", damage_types=None,
-          hazard="cactus", samples=21, wall_clock=False):
-    victim = TraceBot(port, "DiffBot", packet_names, host)
+          hazard="cactus", samples=21, wall_clock=False, victim_name="DiffBot", observer_name="Steve"):
+    victim = TraceBot(port, victim_name, packet_names, host)
     observer = None
     try:
         if not victim.login():
             raise RuntimeError(f"victim login failed: {victim.disconnected_reason}")
         victim.pump(2)
-        observer = TraceBot(port, "Steve", packet_names, host)
+        observer = TraceBot(port, observer_name, packet_names, host)
         if not observer.login():
             raise RuntimeError(f"observer login failed: {observer.disconnected_reason}")
         observer.pump(2)
         victim.pump(1)
 
         def drain(seconds=0.2):
-            victim.pump(seconds)
-            observer.pump(seconds)
+            deadline = time.monotonic() + seconds
+            clients = (victim, observer)
+            # Service both connections during the same observation interval.
+            # Serial pumping doubles the duration and can hide disconnects.
+            while time.monotonic() < deadline:
+                for bot in clients:
+                    if bot.state != "play" or bot.disconnected_reason:
+                        raise RuntimeError(f"{bot.username}: {bot.disconnected_reason}")
+                ready, _, _ = select.select([bot.sock for bot in clients], [], [],
+                                            max(0, deadline - time.monotonic()))
+                for bot in clients:
+                    if bot.rx_buf or bot.sock in ready:
+                        bot.pump(0.001)
 
         def command(cmd):
+            # Standalone traces keep stable role names; suites use distinct
+            # accounts so earlier scenarios cannot leak persisted health.
+            cmd = cmd.replace("DiffBot", victim_name).replace("Steve", observer_name)
             if oracle:
                 print(cmd, oracle.send_command(cmd), flush=True)
             else:
@@ -59,6 +74,8 @@ def probe(port, packet_names, oracle=None, host="127.0.0.1", damage_types=None,
 
         if oracle and not wall_clock:
             oracle.tick_freeze()
+        elif oracle and oracle.frozen:
+            oracle.tick_unfreeze()
         if oracle:
             command("gamerule natural_health_regeneration false")
             command("gamerule random_tick_speed 0")
@@ -66,7 +83,11 @@ def probe(port, packet_names, oracle=None, host="127.0.0.1", damage_types=None,
             command("gamerule natural_health_regeneration false")
         command("gamemode creative DiffBot")
         command("gamemode creative Steve")
+        command("effect clear DiffBot")
+        command("effect give DiffBot minecraft:instant_health 1 4")
         command("setblock 0 98 0 minecraft:stone")
+        command("setblock 0 100 0 minecraft:air")
+        command("setblock 0 101 0 minecraft:air")
         command("setblock 0 99 0 minecraft:sand" if hazard == "cactus" else
                 "setblock 0 99 0 minecraft:magma_block" if hazard == "magma" else
                 "setblock 0 99 0 minecraft:stone")
@@ -102,6 +123,8 @@ def probe(port, packet_names, oracle=None, host="127.0.0.1", damage_types=None,
                     "clock": "wall_clock_command_probe", "windows": windows}
         command("tp DiffBot 0.5 100 0.5")
         drain()
+        if victim.health != 20.0:
+            raise RuntimeError(f"Contact probe needs full health, got {victim.health}")
         victim.trace.clear()
         observer.trace.clear()
         command("gamemode survival DiffBot")
@@ -125,6 +148,10 @@ def probe(port, packet_names, oracle=None, host="127.0.0.1", damage_types=None,
             capture(tick)
             if victim.health <= 0:
                 break
+        if victim.health > 0:
+            command("gamemode creative DiffBot")
+            drain(0.25)
+            capture("settled")
         return {"victim_eid": victim.player_eid, "observer_eid": observer.player_eid,
                 "hazard": hazard,
                 "clock": "oracle_step_with_player_ticks" if oracle and not wall_clock else "wall_clock",
@@ -167,36 +194,36 @@ def check_contact_feedback(trace, damage_id, sound_id):
         expected = 0 if role == "victim" else len(events)
         if len(sounds) != expected:
             failures.append(f"{role}: {len(sounds)} explicit hurt sounds, expected {expected}")
-        # First hit should be followed by health metadata; the victim also gets
-        # a single SetHealth before that metadata. Ignore unrelated entities.
-        if events:
-            first = events[0]
-            end = events[1] if len(events) > 1 else len(packets)
+        # Every accepted one-HP nonlethal hit must have the corresponding
+        # health update and metadata. Ignore unrelated entities.
+        for hit, (first, end) in enumerate(zip(events, events[1:] + [len(packets)]), 1):
             feedback = [(name, body) for name, body in packets[first+1:end]
                         if name == "minecraft:set_health" or
                         (name == "minecraft:set_entity_data" and body.startswith(eid + b"\x09\x03"))]
-            health_meta = eid + b"\x09\x03" + struct.pack(">f", 19.0) + b"\xff"
-            if not any(name == "minecraft:set_entity_data" and body == health_meta
-                       for name, body in feedback):
-                failures.append(f"{role}: missing first-hit health metadata (19 HP)")
+            health = struct.pack(">f", 20.0 - hit)
+            health_meta = eid + b"\x09\x03" + health + b"\xff"
+            matching_meta = [body for name, body in feedback if name == "minecraft:set_entity_data" and body == health_meta]
+            if len(matching_meta) != 1:
+                failures.append(f"{role}: hit {hit} health metadata count {len(matching_meta)}, expected 1")
             if role == "victim":
                 matching = [body for name, body in feedback
-                            if name == "minecraft:set_health" and body[:4] == struct.pack(">f", 19.0)]
+                            if name == "minecraft:set_health" and body[:4] == health]
                 if len(matching) != 1:
-                    failures.append(f"{role}: first-hit SetHealth count {len(matching)}, expected 1")
-            elif not sounds or not first < sounds[0] < end:
-                failures.append(f"{role}: missing sound after first damage event")
+                    failures.append(f"{role}: hit {hit} SetHealth count {len(matching)}, expected 1")
+            elif sum(first < i < end for i in sounds) != 1:
+                failures.append(f"{role}: hit {hit} sound order/count differs")
     return failures
 
 
-def load_feedback_registry():
+def load_feedback_registry(hazard="cactus"):
     reports = Path(".cache/mc-26.3/generated/reports")
     packets = json.loads((reports / "packets.json").read_text())
     names = {v["protocol_id"]: k for k, v in packets["play"]["clientbound"].items()}
     registries = json.loads((reports / "registries.json").read_text())
-    sound_id = registries["minecraft:sound_event"]["entries"]["minecraft:entity.player.hurt"]["protocol_id"]
+    sound = "minecraft:entity.player.hurt_on_fire" if hazard == "magma" else "minecraft:entity.player.hurt"
+    sound_id = registries["minecraft:sound_event"]["entries"][sound]["protocol_id"]
     damage_types = sorted((reports.parent / "data/minecraft/damage_type").glob("*.json"))
-    damage_id = [p.stem for p in damage_types].index("cactus")
+    damage_id = [p.stem for p in damage_types].index("hot_floor" if hazard == "magma" else "cactus")
     return names, damage_id, sound_id
 
 
@@ -232,10 +259,11 @@ def main():
     parser.add_argument("--hazard", choices=["cactus", "magma", "lava", "water", "fire"], default="cactus")
     parser.add_argument("--samples", type=int, default=21)
     parser.add_argument("--wall-clock", action="store_true", help="Use wall-clock windows for both implementations")
+    parser.add_argument("--tick-trace", help="Write packet enqueue ticks (Java 25 required for vanilla)")
     parser.add_argument("--check-feedback", nargs=2, metavar=("ORACLE", "CANDIDATE"),
                         help="Check cactus feedback contract against captured oracle and candidate traces")
     args = parser.parse_args()
-    names, damage_id, sound_id = load_feedback_registry()
+    names, damage_id, sound_id = load_feedback_registry(args.hazard)
     if args.check_feedback:
         failed = False
         for label, path in zip(("oracle", "candidate"), args.check_feedback):
@@ -250,8 +278,10 @@ def main():
         parser.error("--damage-types currently requires the official Java oracle")
     if args.binary:
         directory = _prepare_lw_workdir(12345, "127.0.0.1", args.port, args.port + 1)
-        proc = subprocess.Popen([os.path.abspath(args.binary), "--no-tui"],
-                                cwd=directory, stdout=subprocess.DEVNULL,
+        trace_file = open(args.tick_trace, "w", encoding="utf-8") if args.tick_trace else None
+        flags = ["--trace-damage"] if trace_file else []
+        proc = subprocess.Popen([os.path.abspath(args.binary), "--no-tui", *flags],
+                                cwd=directory, stdout=trace_file or subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
         try:
             if not _wait_for_tcp_port("127.0.0.1", args.port):
@@ -260,15 +290,27 @@ def main():
         finally:
             proc.terminate()
             proc.wait(timeout=15)
+            if trace_file:
+                trace_file.close()
             shutil.rmtree(directory, ignore_errors=True)
     else:
-        oracle = JavaOracleServer(port=args.port)
+        jvm_args = []
+        if args.tick_trace:
+            from build_tick_agent import build_tick_agent
+            trace_path = Path(args.tick_trace).resolve()
+            trace_path.parent.mkdir(parents=True, exist_ok=True)
+            jvm_args.append(f"-javaagent:{build_tick_agent()}={trace_path}")
+        oracle = JavaOracleServer(port=args.port, echo_logs=True, jvm_args=jvm_args)
         try:
             oracle.start()
             result = probe(args.port, names, oracle, damage_types=args.damage_types,
                            hazard=args.hazard, samples=args.samples, wall_clock=args.wall_clock)
         finally:
             oracle.stop()
+        if args.tick_trace:
+            lines = trace_path.read_text(encoding="utf-8").splitlines()
+            if "READY" not in lines or any(line.startswith("ERROR") for line in lines) or not any("\tminecraft:damage_event" in line for line in lines):
+                raise RuntimeError(f"Invalid tick trace: {trace_path}")
     Path(args.out).write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(f"Captured {len(result['windows'])} windows; final health "
           f"{result['windows'][-1]['victim_health']}", flush=True)

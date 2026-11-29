@@ -175,6 +175,8 @@ fn tick_once(
     java_srv:   java_proto::Server&,
 ) {
     let tick_start_ns = clock_ns();
+    if java_proto::g_damage_trace_enabled { java_proto::g_damage_trace_tick = rt.ticks_executed + 1; }
+    java_proto::flush_contact_metadata(java_srv);
 
     java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
     bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
@@ -278,9 +280,9 @@ fn tick_once(
                 let food_changed = players.players[pi].hunger_state.food != g_prev_food[pi];
                 let took_dmg = players.players[pi].health < g_prev_hp[pi] || env.damage > 0.0;
                 let send_health = hp_changed || food_changed || env.damage > 0.0;
-                let contact_feedback = env.damage_cause == "cactus" && !env.died;
+                let contact_feedback = (env.damage_cause == "cactus" || env.damage_cause == "hotFloor") && !env.died;
                 if contact_feedback {
-                    crossplay::sync_player_cactus_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64);
+                    crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, env.damage_cause);
                 }
                 if env.meta_changed || (send_health && !contact_feedback) {
                     if env.meta_changed {

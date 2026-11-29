@@ -176,27 +176,12 @@ class Java263Bot:
         except Exception:
             pass
 
-    def _recv_exact(self, n: int) -> bytes:
+    def _buffer_until(self, n: int):
         while len(self.rx_buf) < n:
             chunk = self.sock.recv(65536)
             if not chunk:
                 raise EOFError("Connection closed by server")
             self.rx_buf.extend(chunk)
-        out = bytes(self.rx_buf[:n])
-        del self.rx_buf[:n]
-        return out
-
-    def _recv_varint(self) -> int:
-        val = 0
-        shift = 0
-        while True:
-            b = self._recv_exact(1)[0]
-            val |= (b & 0x7F) << shift
-            if not (b & 0x80):
-                if val >= (1 << 31):
-                    val -= (1 << 32)
-                return val
-            shift += 7
 
     def send_packet(self, pid: int, payload: bytes = b""):
         inner = encode_varint(pid) + payload
@@ -211,8 +196,20 @@ class Java263Bot:
         self.sock.sendall(encode_varint(len(frame)) + frame)
 
     def recv_packet(self) -> tuple[int, bytes]:
-        frame_len = self._recv_varint()
-        frame = self._recv_exact(frame_len)
+        # Do not consume the prefix or body until a complete frame is buffered.
+        # A polling timeout can occur at any byte boundary on a TCP stream.
+        for prefix_len in range(1, 6):
+            self._buffer_until(prefix_len)
+            if not self.rx_buf[prefix_len - 1] & 0x80:
+                break
+        else:
+            raise ValueError("Frame length VarInt too long")
+        frame_len, _ = decode_varint_from_buf(self.rx_buf)
+        if not 0 < frame_len <= 8 * 1024 * 1024:
+            raise ValueError(f"Invalid frame length {frame_len}")
+        self._buffer_until(prefix_len + frame_len)
+        frame = bytes(self.rx_buf[prefix_len:prefix_len + frame_len])
+        del self.rx_buf[:prefix_len + frame_len]
         if self.compression_threshold >= 0:
             data_len, pos = decode_varint_from_buf(frame, 0)
             if data_len == 0:
@@ -292,6 +289,7 @@ class Java263Bot:
             except (EOFError, ConnectionResetError, ConnectionAbortedError) as exc:
                 if self.disconnected_reason is None:
                     self.disconnected_reason = f"Socket closed: {exc}"
+                self.state = "disconnected"
                 break
             self._handle_play_packet(pid, data)
         try:
@@ -405,6 +403,8 @@ class Java263Bot:
         # SB MovePlayerPos (30 = 0x1E in 777)
         flags = 1 if on_ground else 0
         self.send_packet(0x1E, struct.pack(">dddB", x, y, z, flags))
+        # 26.3 rejects a second position update before ClientTickEnd.
+        self.send_packet(0x0D)  # minecraft:client_tick_end (13)
         self.pos = [round(x, 3), round(y, 3), round(z, 3)]
 
     def select_hotbar_slot(self, slot: int):
@@ -839,15 +839,18 @@ def main():
                     results.append(entry)
                     continue
                 from damage_feedback import probe, load_feedback_registry, check_contact_feedback, compare_contact_traces
-                names, damage_id, sound_id = load_feedback_registry()
+                hazard = sc.get("hazard", "cactus")
+                options = {"hazard": hazard, "samples": sc.get("samples", 21), "wall_clock": sc.get("wall_clock", False)}
+                options.update(victim_name=sc.get("username", "DiffBot"), observer_name=sc.get("observer_username", "Steve"))
+                names, damage_id, sound_id = load_feedback_registry(hazard)
                 if args.mode in ("both", "vanilla-only"):
                     if oracle is None:
                         raise RuntimeError("java_damage_feedback requires --use-oracle")
-                    entry["vanilla"] = probe(args.vanilla_port, names, oracle, host=args.host)
+                    entry["vanilla"] = probe(args.vanilla_port, names, oracle, host=args.host, **options)
                     entry["oracle_contract_failures"] = check_contact_feedback(entry["vanilla"], damage_id, sound_id)
                     total_diffs += len(entry["oracle_contract_failures"])
                 if args.mode in ("both", "livingworld-only"):
-                    entry["livingworld"] = probe(args.lw_port, names, host=args.host)
+                    entry["livingworld"] = probe(args.lw_port, names, host=args.host, **options)
                     entry["expect_failures"] = check_contact_feedback(entry["livingworld"], damage_id, sound_id)
                     total_diffs += len(entry["expect_failures"])
                 if args.mode == "both":

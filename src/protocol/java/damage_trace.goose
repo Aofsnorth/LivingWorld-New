@@ -1,0 +1,39 @@
+// Opt-in packet enqueue trace for differential tests. Disabled on normal runs.
+namespace java_proto;
+
+import std;
+import protocol.codec;
+import protocol.java.types;
+import protocol.java_packets.constants;
+
+var g_damage_trace_enabled = false;
+var g_damage_trace_tick: i64 = 0;
+
+fn damage_trace_frames(c: JavaConn&, raw: const u8[:]) {
+    if c.state != ConnState.Play { return; }
+    var pos: i64 = 0;
+    while pos < raw.len {
+        let size, vn, ok = codec::read_i32(raw, pos);
+        if !ok || size <= 0 || pos + vn + size > raw.len { break; }
+        let start = pos + vn;
+        let end = start + size;
+        let pid, pn, pok = codec::read_i32(raw, start);
+        if pok && start + pn <= end {
+            if pid == java_packets::CB_PLAY_DAMAGE_EVENT || pid == java_packets::CB_PLAY_HURT_ANIM
+                || pid == java_packets::CB_PLAY_SOUND || pid == java_packets::CB_PLAY_SOUND_ENTITY
+                || pid == java_packets::CB_PLAY_SET_HEALTH || pid == java_packets::CB_PLAY_ENTITY_META
+                || pid == java_packets::CB_PLAY_ENTITY_EVENT || pid == java_packets::CB_PLAY_SET_ENTITY_MOTION
+                || pid == java_packets::CB_PLAY_PLAYER_COMBAT_KILL || pid == java_packets::CB_PLAY_SYNC_POS
+                || pid == java_packets::CB_PLAY_UPDATE_TIME {
+                var hex: u8[>..] = [];
+                let digits = "0123456789abcdef";
+                for b in raw[start + pn..end] {
+                    hex.push(digits[b >> 4]);
+                    hex.push(digits[b & 15]);
+                }
+                print("LW_DAMAGE_PACKET tick=", g_damage_trace_tick, " player=", c.username, " packet=", pid, " payload=", hex);
+            }
+        }
+        pos = end;
+    }
+}

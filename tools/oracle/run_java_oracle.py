@@ -134,6 +134,7 @@ class JavaOracleServer:
         keep_dir: bool = False,
         boot_timeout: float = 90.0,
         echo_logs: bool = False,
+        jvm_args: list[str] | None = None,
     ):
         self.jar_path = os.path.abspath(jar_path)
         self.seed = str(seed)
@@ -148,6 +149,7 @@ class JavaOracleServer:
         self.keep_dir = keep_dir
         self.boot_timeout = boot_timeout
         self.echo_logs = echo_logs
+        self.jvm_args = list(jvm_args or [])
 
         self._owns_dir = work_dir is None
         self.work_dir = os.path.abspath(work_dir) if work_dir else ""
@@ -281,6 +283,7 @@ class JavaOracleServer:
             self.java_bin,
             f"-Xmx{self.memory}",
             f"-Xms{self.memory}",
+            *self.jvm_args,
             "-jar",
             self.jar_path,
             "nogui",

@@ -17,5 +17,28 @@
       "sound": ["minecraft:entity.player.hurt"]
     },
     "expect": {"logged_in": true}
+  },
+  {
+    "name": "java_magma_contact_victim_and_observer",
+    "area": "P0_player_damage",
+    "seed": 12345,
+    "driver": "java_damage_feedback",
+    "hazard": "magma",
+    "samples": 45,
+    "wall_clock": true,
+    "username": "DiffBotMagma",
+    "observer_username": "SteveMagma",
+    "packets": [
+      "play/clientbound/minecraft:damage_event",
+      "play/clientbound/minecraft:set_health",
+      "play/clientbound/minecraft:set_entity_data",
+      "play/clientbound/minecraft:sound"
+    ],
+    "coverage_references": {
+      "block": ["minecraft:magma_block", "minecraft:stone"],
+      "damage_type": ["minecraft:hot_floor"],
+      "sound": ["minecraft:entity.player.hurt_on_fire"]
+    },
+    "expect": {"logged_in": true}
   }
 ]

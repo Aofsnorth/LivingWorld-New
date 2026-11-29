@@ -1,4 +1,4 @@
-// LivingWorld (Goose Edition) — Main CLI Entrypoint
+// LivingWorld (Goose Edition) â€” Main CLI Entrypoint
 import std;
 import os;
 import lw from "./src";
@@ -13,6 +13,7 @@ import lw.world.world;
 import lw.entity.player;
 import lw.entity.mob;
 import lw.protocol.java;
+import lw.protocol.java.damage_trace;
 import lw.plugin.plugin;
 import lw.server.server;
 
@@ -33,6 +34,8 @@ fn main() {
             debug_chunks = true;
         } else if a == "--no-tui" {
             no_tui = true;
+        } else if a == "--trace-damage" {
+            java_proto::g_damage_trace_enabled = true;
         } else if a == "--config" && i + 1 < argv.len {
             i++;
             config_path.clear();

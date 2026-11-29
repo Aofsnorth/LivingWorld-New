@@ -16,6 +16,7 @@ import protocol.codec;
 import protocol.java_packets;
 import protocol.java_packets.damage_feedback;
 import protocol.java.types;
+import protocol.java.damage_trace;
 
 // Module-level reusable scratch buffers to keep Java packet framing/broadcasting allocation-free.
 var g_tx_inner:      u8[>..]                     = [];
@@ -118,6 +119,7 @@ fn tx_append(c: JavaConn&, data: const u8[:]) {
 
 fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
     if c.fd < 0 || raw_frames.len == 0 { return; }
+    if g_damage_trace_enabled { damage_trace_frames(c, raw_frames); }
     if c.compression_threshold < 0 {
         tx_append(c, raw_frames);
         flush_tx(c);
@@ -172,6 +174,7 @@ fn broadcast_play_except(s: Server&, exclude_fd: i64, pkt: const u8[:]) {
         for &c in s.conns {
             if c.fd >= 0 && c.fd != exclude_fd && c.state == ConnState.Play {
                 if c.compression_threshold == shared_thresh {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
                     tx_append(c, g_bcast_framed);
                     flush_tx(c);
                 } else {
@@ -297,23 +300,24 @@ fn sync_player_health(s: Server&, entity_id: i32, p: player::Player&) {
     }
 }
 
-// Nonlethal cactus feedback: the victim plays its sound from DamageEvent.
+// Nonlethal contact feedback: the victim plays its sound from DamageEvent.
 // Nearby observers receive the positional sound as well as the damage event.
-fn sync_player_cactus_damage(s: Server&, pmgr: player::Manager&, idx: i64) {
+fn sync_player_contact_damage(s: Server&, pmgr: player::Manager&, idx: i64, cause: const u8[:]) {
     if s.conns.len == 0 { return; }
     let p .= pmgr.players[idx];
     g_transport_pkt.clear();
     g_contact_near.clear();
     g_contact_far.clear();
-    java_packets::encode_contact_damage_event(g_transport_pkt, p.entity_id, java_packets::DAMAGE_TYPE_CACTUS);
+    let damage_id = if cause == "hotFloor" { java_packets::DAMAGE_TYPE_HOT_FLOOR } else { java_packets::DAMAGE_TYPE_CACTUS };
+    let sound_id = if cause == "hotFloor" { java_packets::SOUND_EVENT_HURT_ON_FIRE } else { java_packets::SOUND_EVENT_PLAYER_HURT };
+    java_packets::encode_contact_damage_event(g_transport_pkt, p.entity_id, damage_id);
     g_contact_near.append(g_transport_pkt);
     g_contact_far.append(g_transport_pkt);
     java_packets::encode_set_health(g_transport_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
-    java_packets::encode_living_health_metadata(g_transport_pkt, p.entity_id, p.health);
     // Sound variation is independent of the authoritative simulation RNG.
-    java_packets::encode_player_hurt_sound(g_contact_near, p.x, p.y, p.z, random_seed() as! i64);
-    java_packets::encode_living_health_metadata(g_contact_near, p.entity_id, p.health);
-    java_packets::encode_living_health_metadata(g_contact_far, p.entity_id, p.health);
+    java_packets::encode_player_hurt_sound(g_contact_near, sound_id, p.x, p.y, p.z, random_seed() as! i64);
+    // Vanilla entity tracking publishes dirty health on the next tick.
+    java_packets::encode_living_health_metadata(s.pending_contact_metadata, p.entity_id, p.health);
     const SOUND_RADIUS_SQ: f64 = 16.0 * 16.0;
     for &c in s.conns {
         if c.fd < 0 || c.state != ConnState.Play || c.player_idx < 0 || c.player_idx >= pmgr.players.len {
@@ -333,6 +337,12 @@ fn sync_player_cactus_damage(s: Server&, pmgr: player::Manager&, idx: i64) {
             }
         }
     }
+}
+
+fn flush_contact_metadata(s: Server&) {
+    if s.pending_contact_metadata.len == 0 { return; }
+    broadcast_play(s, s.pending_contact_metadata);
+    s.pending_contact_metadata.clear();
 }
 
 fn sync_player_vitals(s: Server&, p: player::Player&, send_meta: bool, send_health: bool, send_hurt: bool) {
