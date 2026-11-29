@@ -833,6 +833,28 @@ def main():
 
         for sc in scenarios:
             entry = {"name": sc["name"], "area": sc.get("area", "general"), "source": sc.get("_source", "")}
+            if sc.get("driver") == "java_damage_feedback":
+                if args.edition != "java":
+                    entry["skipped"] = "requires Java two-client driver"
+                    results.append(entry)
+                    continue
+                from damage_feedback import probe, load_feedback_registry, check_contact_feedback, compare_contact_traces
+                names, damage_id, sound_id = load_feedback_registry()
+                if args.mode in ("both", "vanilla-only"):
+                    if oracle is None:
+                        raise RuntimeError("java_damage_feedback requires --use-oracle")
+                    entry["vanilla"] = probe(args.vanilla_port, names, oracle, host=args.host)
+                    entry["oracle_contract_failures"] = check_contact_feedback(entry["vanilla"], damage_id, sound_id)
+                    total_diffs += len(entry["oracle_contract_failures"])
+                if args.mode in ("both", "livingworld-only"):
+                    entry["livingworld"] = probe(args.lw_port, names, host=args.host)
+                    entry["expect_failures"] = check_contact_feedback(entry["livingworld"], damage_id, sound_id)
+                    total_diffs += len(entry["expect_failures"])
+                if args.mode == "both":
+                    entry["diffs"] = compare_contact_traces(entry["vanilla"], entry["livingworld"])
+                    total_diffs += len(entry["diffs"])
+                results.append(entry)
+                continue
             if args.edition == "java":
                 if args.mode in ("both", "vanilla-only"):
                     entry["vanilla"] = run_scenario_on_port(

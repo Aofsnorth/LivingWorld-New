@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Capture ordered Java damage feedback from a real server, including raw payloads.
+
+The contact probe uses a cactus on sand at a fixed position, with a second
+client watching. Only the vanilla server supports deterministic tick stepping
+here. Candidate wall-clock samples are explicitly marked as such.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+from difftest import (
+    Java263Bot, JavaOracleServer, _prepare_lw_workdir, _wait_for_tcp_port,
+    decode_varint_from_buf, encode_varint,
+)
+import struct
+
+
+class TraceBot(Java263Bot):
+    def __init__(self, port, name, packet_names, host="127.0.0.1"):
+        super().__init__(host, port, name)
+        self.packet_names = packet_names
+        self.trace = []
+
+    def _handle_play_packet(self, pid, data):
+        name = self.packet_names.get(pid, str(pid))
+        self.trace.append({"packet": name, "payload": data.hex()})
+        super()._handle_play_packet(pid, data)
+
+
+def probe(port, packet_names, oracle=None, host="127.0.0.1", damage_types=None,
+          hazard="cactus", samples=21, wall_clock=False):
+    victim = TraceBot(port, "DiffBot", packet_names, host)
+    observer = None
+    try:
+        if not victim.login():
+            raise RuntimeError(f"victim login failed: {victim.disconnected_reason}")
+        victim.pump(2)
+        observer = TraceBot(port, "Steve", packet_names, host)
+        if not observer.login():
+            raise RuntimeError(f"observer login failed: {observer.disconnected_reason}")
+        observer.pump(2)
+        victim.pump(1)
+
+        def drain(seconds=0.2):
+            victim.pump(seconds)
+            observer.pump(seconds)
+
+        def command(cmd):
+            if oracle:
+                print(cmd, oracle.send_command(cmd), flush=True)
+            else:
+                victim.send_command(cmd)
+            drain()
+
+        if oracle and not wall_clock:
+            oracle.tick_freeze()
+        if oracle:
+            command("gamerule natural_health_regeneration false")
+            command("gamerule random_tick_speed 0")
+        else:
+            command("gamerule natural_health_regeneration false")
+        command("gamemode creative DiffBot")
+        command("gamemode creative Steve")
+        command("setblock 0 98 0 minecraft:stone")
+        command("setblock 0 99 0 minecraft:sand" if hazard == "cactus" else
+                "setblock 0 99 0 minecraft:magma_block" if hazard == "magma" else
+                "setblock 0 99 0 minecraft:stone")
+        if hazard == "cactus":
+            command("setblock 0 100 0 minecraft:cactus")
+        elif hazard in ("lava", "water"):
+            for y in (100, 101):
+                for x, z in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    command(f"setblock {x} {y} {z} minecraft:stone")
+            command(f"setblock 0 100 0 minecraft:{hazard}")
+            if hazard == "water":
+                command("setblock 0 101 0 minecraft:water")
+        elif hazard == "fire":
+            command("setblock 0 100 0 minecraft:fire")
+        command("setblock 2 99 0 minecraft:stone")
+        command("tp Steve 2 100 0.5")
+        if damage_types:
+            command("setblock 4 99 0 minecraft:stone")
+            command("tp DiffBot 4.5 100 0.5")
+            command("gamemode survival DiffBot")
+            windows = []
+            for damage_type in damage_types:
+                # Isolate each hit from the previous invulnerability interval.
+                drain(0.6)
+                victim.trace.clear()
+                observer.trace.clear()
+                health_before = victim.health
+                command(f"damage DiffBot 1 minecraft:{damage_type}")
+                windows.append({"window": damage_type, "health_before": health_before,
+                                "victim_health": victim.health, "victim": victim.trace[:],
+                                "observer": observer.trace[:]})
+            return {"victim_eid": victim.player_eid, "observer_eid": observer.player_eid,
+                    "clock": "wall_clock_command_probe", "windows": windows}
+        command("tp DiffBot 0.5 100 0.5")
+        drain()
+        victim.trace.clear()
+        observer.trace.clear()
+        command("gamemode survival DiffBot")
+        windows = []
+
+        def capture(label):
+            windows.append({
+                "window": label, "victim_health": victim.health,
+                "victim": victim.trace[:], "observer": observer.trace[:],
+            })
+            victim.trace.clear()
+            observer.trace.clear()
+
+        capture("survival_transition")
+        for tick in range(1, samples + 1):
+            if oracle and not wall_clock:
+                oracle.tick_step(1)
+            if hazard == "magma":
+                victim.move_to(0.5, 100, 0.5, on_ground=True)
+            drain(0.05)
+            capture(tick)
+            if victim.health <= 0:
+                break
+        return {"victim_eid": victim.player_eid, "observer_eid": observer.player_eid,
+                "hazard": hazard,
+                "clock": "oracle_step_with_player_ticks" if oracle and not wall_clock else "wall_clock",
+                "windows": windows}
+    finally:
+        victim.close()
+        if observer:
+            observer.close()
+
+
+def check_contact_feedback(trace, damage_id, sound_id):
+    """Check the oracle-observed feedback contract, not complete wire parity.
+
+    Raw traces retain all packet fields, including entity IDs and sound seeds.
+    The assertions address the actual victim ID in each independent session.
+    """
+    failures = []
+    eid = encode_varint(trace["victim_eid"])
+    damage_payload = eid + encode_varint(damage_id) + b"\0\0\0"
+    for role in ("victim", "observer"):
+        packets = [(p["packet"], bytes.fromhex(p["payload"]))
+                   for w in trace["windows"] for p in w[role]]
+        events = [i for i, (name, body) in enumerate(packets)
+                  if name == "minecraft:damage_event" and body.startswith(eid)]
+        if not events:
+            failures.append(f"{role}: no damage event for victim")
+        for i in events:
+            if packets[i][1] != damage_payload:
+                failures.append(f"{role}: unexpected damage event payload")
+        animations = [body for name, body in packets
+                      if name == "minecraft:hurt_animation" and body.startswith(eid)]
+        if animations:
+            failures.append(f"{role}: {len(animations)} unexpected hurt animations")
+        sounds = []
+        for i, (name, body) in enumerate(packets):
+            if name == "minecraft:sound":
+                holder, _ = decode_varint_from_buf(body)
+                if holder == sound_id + 1:
+                    sounds.append(i)
+        expected = 0 if role == "victim" else len(events)
+        if len(sounds) != expected:
+            failures.append(f"{role}: {len(sounds)} explicit hurt sounds, expected {expected}")
+        # First hit should be followed by health metadata; the victim also gets
+        # a single SetHealth before that metadata. Ignore unrelated entities.
+        if events:
+            first = events[0]
+            end = events[1] if len(events) > 1 else len(packets)
+            feedback = [(name, body) for name, body in packets[first+1:end]
+                        if name == "minecraft:set_health" or
+                        (name == "minecraft:set_entity_data" and body.startswith(eid + b"\x09\x03"))]
+            health_meta = eid + b"\x09\x03" + struct.pack(">f", 19.0) + b"\xff"
+            if not any(name == "minecraft:set_entity_data" and body == health_meta
+                       for name, body in feedback):
+                failures.append(f"{role}: missing first-hit health metadata (19 HP)")
+            if role == "victim":
+                matching = [body for name, body in feedback
+                            if name == "minecraft:set_health" and body[:4] == struct.pack(">f", 19.0)]
+                if len(matching) != 1:
+                    failures.append(f"{role}: first-hit SetHealth count {len(matching)}, expected 1")
+            elif not sounds or not first < sounds[0] < end:
+                failures.append(f"{role}: missing sound after first damage event")
+    return failures
+
+
+def load_feedback_registry():
+    reports = Path(".cache/mc-26.3/generated/reports")
+    packets = json.loads((reports / "packets.json").read_text())
+    names = {v["protocol_id"]: k for k, v in packets["play"]["clientbound"].items()}
+    registries = json.loads((reports / "registries.json").read_text())
+    sound_id = registries["minecraft:sound_event"]["entries"]["minecraft:entity.player.hurt"]["protocol_id"]
+    damage_types = sorted((reports.parent / "data/minecraft/damage_type").glob("*.json"))
+    damage_id = [p.stem for p in damage_types].index("cactus")
+    return names, damage_id, sound_id
+
+
+def compare_contact_traces(reference, candidate):
+    """Fail closed: the focused contract alone does not establish strict parity."""
+    diffs = []
+    if reference["clock"] != candidate["clock"]:
+        diffs.append({"field": "clock", "reference": reference["clock"], "candidate": candidate["clock"]})
+    if len(reference["windows"]) != len(candidate["windows"]):
+        diffs.append({"field": "window_count", "reference": len(reference["windows"]),
+                      "candidate": len(candidate["windows"])})
+    for left, right in zip(reference["windows"], candidate["windows"]):
+        for key in ("window", "victim_health", "victim", "observer"):
+            if left[key] != right[key]:
+                if key in ("victim", "observer"):
+                    # The original ordered payloads remain in the report. Do not
+                    # silently discard entity IDs, sound seeds, or any other field.
+                    first = next((i for i, pair in enumerate(zip(left[key], right[key]))
+                                  if pair[0] != pair[1]), min(len(left[key]), len(right[key])))
+                    diffs.append({"field": f"{left['window']}.{key}", "first_difference": first,
+                                  "reference_count": len(left[key]), "candidate_count": len(right[key])})
+                else:
+                    diffs.append({"field": f"{left['window']}.{key}", "reference": left[key], "candidate": right[key]})
+    return diffs
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", help="LivingWorld binary; omit to start vanilla")
+    parser.add_argument("--port", type=int, default=39667)
+    parser.add_argument("--out")
+    parser.add_argument("--damage-types", nargs="+", help="Vanilla-only command probe; not physical-contact parity")
+    parser.add_argument("--hazard", choices=["cactus", "magma", "lava", "water", "fire"], default="cactus")
+    parser.add_argument("--samples", type=int, default=21)
+    parser.add_argument("--wall-clock", action="store_true", help="Use wall-clock windows for both implementations")
+    parser.add_argument("--check-feedback", nargs=2, metavar=("ORACLE", "CANDIDATE"),
+                        help="Check cactus feedback contract against captured oracle and candidate traces")
+    args = parser.parse_args()
+    names, damage_id, sound_id = load_feedback_registry()
+    if args.check_feedback:
+        failed = False
+        for label, path in zip(("oracle", "candidate"), args.check_feedback):
+            trace = json.loads(Path(path).read_text())
+            failures = check_contact_feedback(trace, damage_id, sound_id)
+            print(label, "PASS" if not failures else "\n  " + "\n  ".join(failures))
+            failed |= bool(failures)
+        return int(failed)
+    if not args.out:
+        parser.error("--out is required when capturing")
+    if args.binary and args.damage_types:
+        parser.error("--damage-types currently requires the official Java oracle")
+    if args.binary:
+        directory = _prepare_lw_workdir(12345, "127.0.0.1", args.port, args.port + 1)
+        proc = subprocess.Popen([os.path.abspath(args.binary), "--no-tui"],
+                                cwd=directory, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        try:
+            if not _wait_for_tcp_port("127.0.0.1", args.port):
+                raise RuntimeError("LivingWorld did not listen")
+            result = probe(args.port, names, hazard=args.hazard, samples=args.samples, wall_clock=args.wall_clock)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=15)
+            shutil.rmtree(directory, ignore_errors=True)
+    else:
+        oracle = JavaOracleServer(port=args.port)
+        try:
+            oracle.start()
+            result = probe(args.port, names, oracle, damage_types=args.damage_types,
+                           hazard=args.hazard, samples=args.samples, wall_clock=args.wall_clock)
+        finally:
+            oracle.stop()
+    Path(args.out).write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(f"Captured {len(result['windows'])} windows; final health "
+          f"{result['windows'][-1]['victim_health']}", flush=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

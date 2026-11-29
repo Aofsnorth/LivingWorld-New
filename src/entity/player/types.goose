@@ -95,9 +95,10 @@ struct StatusEffect {
 }
 
 struct EnvTickOutcome {
-    meta_changed: bool = false,
-    damage:       f32  = 0.0,
-    died:         bool = false,
+    meta_changed: bool     = false,
+    damage:       f32      = 0.0,
+    died:         bool     = false,
+    damage_cause: u8[..24] = "",
 }
 
 struct Player {

@@ -98,7 +98,36 @@ fn respawn_at_spawn_or_bed(p: Player&, world_sx: f64, world_sy: f64, world_sz: f
     }
 }
 
-// Per-player environment tick: swimming AABB, air supply/drowning, fire/lava, and void damage.
+fn is_cactus_state(id: u16) -> bool {
+    return id >= blocks::CACTUS && id < blocks::CACTUS + 16;
+}
+
+fn is_player_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    let min_x = floor(x - 0.35) as i32;
+    let max_x = floor(x + 0.35) as i32;
+    let min_y = floor(y - 0.08) as i32;
+    let max_y = floor(y + 1.75) as i32;
+    let min_z = floor(z - 0.35) as i32;
+    let max_z = floor(z + 0.35) as i32;
+    var bx = min_x;
+    while bx <= max_x {
+        var by = min_y;
+        while by <= max_y {
+            var bz = min_z;
+            while bz <= max_z {
+                if is_cactus_state(world::get_block(w, bx, by, bz)) {
+                    return true;
+                }
+                bz++;
+            }
+            by++;
+        }
+        bx++;
+    }
+    return false;
+}
+
+// Per-player environment tick: swimming AABB, air supply/drowning, fire/lava, cactus, and void damage.
 // Mirrors internal/player/effects.go TickEnvironment + vanilla void damage.
 fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
     var out = EnvTickOutcome {};
@@ -248,10 +277,22 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
         }
     }
 
+    // 6. Cactus contact damage (1.0 HP every 10 ticks, vanilla 1:1)
+    if p.invuln_ticks <= 0 && is_player_touching_cactus(w, p.x, p.y, p.z) {
+        dmg += 1.0;
+        p.invuln_ticks = 10;
+        if cause.len == 0 { copy_cause(cause, "cactus"); }
+    }
+
     if dmg > 0.0 {
         let res_dmg = combat::after_resistance(dmg, resistance_level(p)) as f32;
         if res_dmg > 0.0 {
             out.damage += res_dmg;
+            copy_cause(out.damage_cause, cause);
+            if cause == "cactus" {
+                p.pending_hurt = true;
+                p.pending_hurt_yaw = 0.0;
+            }
             out.died = apply_env_damage(p, res_dmg, cause, false);
         }
     }
@@ -270,6 +311,10 @@ fn tick_environment(mgr: Manager&, w: world::World&) -> i32 {
 }
 
 fn tick_all(mgr: Manager&, difficulty: i32) {
+    tick_all_with_rules(mgr, difficulty, true);
+}
+
+fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: bool) {
     for &p in mgr.players {
         if !p.online || !p.alive { continue; }
         if p.invuln_ticks > 0 { p.invuln_ticks--; }
@@ -328,7 +373,7 @@ fn tick_all(mgr: Manager&, difficulty: i32) {
                 p.sprinting = false;
                 p.swimming = false;
             }
-            let hres = hunger::tick_with_mode(p.hunger_state, p.health, p.max_health, difficulty, combat::is_bedrock_mechanics());
+            let hres = hunger::tick_with_rules(p.hunger_state, p.health, p.max_health, difficulty, combat::is_bedrock_mechanics(), natural_regeneration);
             if hres.health_delta != 0.0 {
                 if hres.health_delta < 0.0 {
                     record_damage_cause(p, "starve", "");

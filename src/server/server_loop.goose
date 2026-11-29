@@ -270,7 +270,7 @@ fn tick_once(
                 g_prev_hp.push(p.health);
                 g_prev_food.push(p.hunger_state.food);
             }
-            player::tick_all(players, w.difficulty);
+            player::tick_all_with_rules(players, w.difficulty, w.natural_health_regeneration);
             for pi in players.players.len {
                 if !players.players[pi].online { continue; }
                 let env = player::tick_player_environment(players.players[pi], w);
@@ -278,16 +278,20 @@ fn tick_once(
                 let food_changed = players.players[pi].hunger_state.food != g_prev_food[pi];
                 let took_dmg = players.players[pi].health < g_prev_hp[pi] || env.damage > 0.0;
                 let send_health = hp_changed || food_changed || env.damage > 0.0;
-                if env.meta_changed || send_health {
+                let contact_feedback = env.damage_cause == "cactus" && !env.died;
+                if contact_feedback {
+                    crossplay::sync_player_cactus_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64);
+                }
+                if env.meta_changed || (send_health && !contact_feedback) {
                     if env.meta_changed {
                         players.players[pi].meta_dirty = true;
                     }
                     match players.players[pi].edition {
                         Bedrock => {
-                            bedrock_proto::sync_player_vitals(rt.bedrock_srv, players.players[pi], w.age as! u64, env.meta_changed, send_health);
+                            bedrock_proto::sync_player_vitals(rt.bedrock_srv, players.players[pi], w.age as! u64, env.meta_changed, send_health && !contact_feedback);
                         },
                         Java => {
-                            java_proto::sync_player_vitals(java_srv, players.players[pi], env.meta_changed, send_health, took_dmg);
+                            java_proto::sync_player_vitals(java_srv, players.players[pi], env.meta_changed, send_health && !contact_feedback, took_dmg && !contact_feedback);
                         },
                     }
                 }

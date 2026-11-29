@@ -67,6 +67,10 @@ fn eat_item(h: HungerState&, item_id: u16) -> bool {
 
 // Difficulty: 0=peaceful, 1=easy, 2=normal, 3=hard
 fn tick_with_mode(h: HungerState&, health: f32, max_health: f32, difficulty: i32, bedrock_mode: bool) -> HungerTickResult {
+    return tick_with_rules(h, health, max_health, difficulty, bedrock_mode, true);
+}
+
+fn tick_with_rules(h: HungerState&, health: f32, max_health: f32, difficulty: i32, bedrock_mode: bool, natural_regeneration: bool) -> HungerTickResult {
     var res = HungerTickResult {};
 
     // Peaceful: rapid regen and full hunger
@@ -75,7 +79,7 @@ fn tick_with_mode(h: HungerState&, health: f32, max_health: f32, difficulty: i32
             h.food = 20;
             res.changed = true;
         }
-        if health < max_health {
+        if natural_regeneration && health < max_health {
             h.tick_timer++;
             if h.tick_timer >= 20 {
                 h.tick_timer = 0;
@@ -100,7 +104,7 @@ fn tick_with_mode(h: HungerState&, health: f32, max_health: f32, difficulty: i32
     // Natural regeneration when food >= 18
     // Java 1.9+: fast regen (10 ticks, 1.5 exhaustion) when food==20 && saturation>0; else 80 ticks, 6.0 exhaustion.
     // Bedrock Edition: no 10-tick saturation burst; always 80 ticks (4s), 6.0 exhaustion when food >= 18.
-    if h.food >= 18 && health < max_health && health > 0.0 {
+    if natural_regeneration && h.food >= 18 && health < max_health && health > 0.0 {
         h.tick_timer++;
         let fast = !bedrock_mode && h.food == 20 && h.saturation > 0.0;
         let interval = if fast { 10 } else { 80 };

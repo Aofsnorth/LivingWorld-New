@@ -3,6 +3,7 @@ namespace java_proto;
 
 import std;
 import binary;
+import os;
 import core.net;
 import core.config;
 import gameplay.blocks;
@@ -13,6 +14,7 @@ import entity.player;
 import entity.combat_sim;
 import protocol.codec;
 import protocol.java_packets;
+import protocol.java_packets.damage_feedback;
 import protocol.java.types;
 
 // Module-level reusable scratch buffers to keep Java packet framing/broadcasting allocation-free.
@@ -21,6 +23,8 @@ var g_tx_zbuf:       u8[>..]                     = [];
 var g_tx_hdr:        u8[>..]                     = [];
 var g_bcast_framed:  u8[>..]                     = [];
 var g_transport_pkt: u8[>..]                     = [];
+var g_contact_near:  u8[>..]                     = [];
+var g_contact_far:   u8[>..]                     = [];
 var g_rs_changed:    redstone::ChangedBlock[>..] = [];
 var g_rs_tnt:        redstone::ChangedBlock[>..] = [];
 
@@ -288,6 +292,44 @@ fn sync_player_health(s: Server&, entity_id: i32, p: player::Player&) {
                     return;
                 },
                 _ => {},
+            }
+        }
+    }
+}
+
+// Nonlethal cactus feedback: the victim plays its sound from DamageEvent.
+// Nearby observers receive the positional sound as well as the damage event.
+fn sync_player_cactus_damage(s: Server&, pmgr: player::Manager&, idx: i64) {
+    if s.conns.len == 0 { return; }
+    let p .= pmgr.players[idx];
+    g_transport_pkt.clear();
+    g_contact_near.clear();
+    g_contact_far.clear();
+    java_packets::encode_contact_damage_event(g_transport_pkt, p.entity_id, java_packets::DAMAGE_TYPE_CACTUS);
+    g_contact_near.append(g_transport_pkt);
+    g_contact_far.append(g_transport_pkt);
+    java_packets::encode_set_health(g_transport_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+    java_packets::encode_living_health_metadata(g_transport_pkt, p.entity_id, p.health);
+    // Sound variation is independent of the authoritative simulation RNG.
+    java_packets::encode_player_hurt_sound(g_contact_near, p.x, p.y, p.z, random_seed() as! i64);
+    java_packets::encode_living_health_metadata(g_contact_near, p.entity_id, p.health);
+    java_packets::encode_living_health_metadata(g_contact_far, p.entity_id, p.health);
+    const SOUND_RADIUS_SQ: f64 = 16.0 * 16.0;
+    for &c in s.conns {
+        if c.fd < 0 || c.state != ConnState.Play || c.player_idx < 0 || c.player_idx >= pmgr.players.len {
+            continue;
+        }
+        if c.entity_id == p.entity_id {
+            send_conn(c, g_transport_pkt);
+        } else {
+            let viewer .= pmgr.players[c.player_idx];
+            let dx = viewer.x - p.x;
+            let dy = viewer.y - p.y;
+            let dz = viewer.z - p.z;
+            if dx * dx + dy * dy + dz * dz < SOUND_RADIUS_SQ {
+                send_conn(c, g_contact_near);
+            } else {
+                send_conn(c, g_contact_far);
             }
         }
     }

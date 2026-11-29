@@ -1,0 +1,21 @@
+[
+  {
+    "name": "java_cactus_contact_victim_and_observer",
+    "area": "P0_player_damage",
+    "seed": 12345,
+    "driver": "java_damage_feedback",
+    "username": "DiffBot",
+    "packets": [
+      "play/clientbound/minecraft:damage_event",
+      "play/clientbound/minecraft:set_health",
+      "play/clientbound/minecraft:set_entity_data",
+      "play/clientbound/minecraft:sound"
+    ],
+    "coverage_references": {
+      "block": ["minecraft:cactus", "minecraft:sand", "minecraft:stone"],
+      "damage_type": ["minecraft:cactus"],
+      "sound": ["minecraft:entity.player.hurt"]
+    },
+    "expect": {"logged_in": true}
+  }
+]

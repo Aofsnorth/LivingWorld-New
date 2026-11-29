@@ -61,6 +61,8 @@ fn gamerule_is_int(idx: i64) -> bool {
 }
 
 fn find_gamerule_index(name: const u8[:]) -> i64 {
+    // Java 26.3 and Bedrock 26.66 spell this shared rule differently.
+    if name == "natural_health_regeneration" || name == "minecraft:natural_health_regeneration" { return 7; }
     for i in GAMERULE_COUNT {
         if eq_ci(gamerule_name_at(i), name) { return i; }
     }
@@ -135,6 +137,8 @@ fn sync_gamerule_to_world(gr: GameRules&, w: world::World&, idx: i64) {
         w.day_night_cycle = gr.do_daylight_cycle;
     } else if idx == 1 {
         w.weather_state.cycle_enabled = gr.do_weather_cycle;
+    } else if idx == 7 {
+        w.natural_health_regeneration = gr.natural_regeneration;
     }
 }
 

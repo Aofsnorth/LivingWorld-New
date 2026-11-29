@@ -1,0 +1,45 @@
+// Java damage feedback codecs. A damage event has optional direct/causing entities and source position.
+namespace java_packets;
+
+import std;
+import binary;
+import protocol.codec;
+import protocol.java_packets.constants;
+import protocol.java_packets.generated_damage_feedback;
+import entity.sound;
+
+// Contact damage has neither an attacker nor a separate source position.
+fn encode_contact_damage_event(out: u8[>..]&, entity_id: i32, damage_type: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    codec::write_i32(body, damage_type);
+    codec::write_i32(body, 0);
+    codec::write_i32(body, 0);
+    body.push(0);
+    codec::frame_java_packet(out, CB_PLAY_DAMAGE_EVENT, body);
+}
+
+// A positional hurt sound is sent to observers; the damaged Java client
+// plays its own sound when handling the damage event.
+fn encode_player_hurt_sound(out: u8[>..]&, x: f64, y: f64, z: f64, seed: i64) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, SOUND_EVENT_PLAYER_HURT + 1);
+    codec::write_i32(body, sound::SOUND_CAT_PLAYER);
+    binary::write_i32be(body, (x * 8.0) as i32);
+    binary::write_i32be(body, (y * 8.0) as i32);
+    binary::write_i32be(body, (z * 8.0) as i32);
+    binary::write_f32be(body, 1.0);
+    binary::write_f32be(body, 1.0);
+    binary::write_i64be(body, seed);
+    codec::frame_java_packet(out, CB_PLAY_SOUND, body);
+}
+
+fn encode_living_health_metadata(out: u8[>..]&, entity_id: i32, health: f32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    body.push(META_INDEX_HEALTH);
+    codec::write_i32(body, META_TYPE_FLOAT);
+    binary::write_f32be(body, health);
+    body.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
+}
