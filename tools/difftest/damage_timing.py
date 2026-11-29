@@ -10,7 +10,7 @@ from damage_feedback import load_feedback_registry
 def read_trace(path, names):
     rows = []
     for line in Path(path).read_text(encoding="utf-8").splitlines():
-        match = re.fullmatch(r"(\d+)\t(\w+)\t(minecraft:\w+)", line)
+        match = re.fullmatch(r"(\d+)\t(\w+)\t(minecraft:\w+)(?:\t.*)?", line)
         if match:
             tick, player, packet = match.groups()
             rows.append((int(tick), player, packet))

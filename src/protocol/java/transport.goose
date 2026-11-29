@@ -349,10 +349,21 @@ fn sync_player_contact_damage(s: Server&, pmgr: player::Manager&, idx: i64, caus
     }
 }
 
+// Environmental fire visual flags become dirty one tick after the burn
+// transition in the lava oracle, then are published by the next tracker tick.
+fn queue_player_fire_flags(s: Server&, p: player::Player&) {
+    java_packets::encode_player_flags_metadata(s.pending_fire_flags, p);
+}
+
 fn flush_contact_metadata(s: Server&) {
-    if s.pending_contact_metadata.len == 0 { return; }
-    broadcast_play(s, s.pending_contact_metadata);
-    s.pending_contact_metadata.clear();
+    if s.pending_contact_metadata.len > 0 {
+        broadcast_play(s, s.pending_contact_metadata);
+        s.pending_contact_metadata.clear();
+    }
+    if s.pending_fire_flags.len > 0 {
+        s.pending_contact_metadata.append(s.pending_fire_flags);
+        s.pending_fire_flags.clear();
+    }
 }
 
 fn sync_player_vitals(s: Server&, p: player::Player&, send_meta: bool, send_health: bool, send_hurt: bool) {

@@ -2,12 +2,22 @@
 namespace java_proto;
 
 import std;
+import entity.player;
 import protocol.codec;
 import protocol.java.types;
 import protocol.java_packets.constants;
 
 var g_damage_trace_enabled = false;
 var g_damage_trace_tick: i64 = 0;
+
+// Explicitly distinguish authoritative environment state from packet enqueue.
+fn damage_trace_player(p: player::Player&, phase: const u8[:]) {
+    print("LW_DAMAGE_STATE tick=", g_damage_trace_tick, " player=", p.username,
+        " phase=", phase, " entity=", p.entity_id, " health=", p.health,
+        " air=", p.air_supply, " fireTicks=", p.fire_ticks, " onFire=", p.on_fire,
+        " pos=", p.x, ",", p.y, ",", p.z,
+        " push=", p.push_vx, ",", p.push_vy, ",", p.push_vz);
+}
 
 fn damage_trace_frames(c: JavaConn&, raw: const u8[:]) {
     if c.state != ConnState.Play { return; }

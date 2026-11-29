@@ -348,7 +348,10 @@ def main():
             oracle.stop()
         if args.tick_trace:
             lines = trace_path.read_text(encoding="utf-8").splitlines()
-            if "READY" not in lines or any(line.startswith("ERROR") for line in lines) or not any("\tminecraft:damage_event" in line for line in lines):
+            if ("READY" not in lines or "PLAYER_READY" not in lines
+                    or any(line.startswith("ERROR") for line in lines)
+                    or not any("\tminecraft:damage_event" in line for line in lines)
+                    or not any(line.startswith("STATE\t") for line in lines)):
                 raise RuntimeError(f"Invalid tick trace: {trace_path}")
     Path(args.out).write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(f"Captured {len(result['windows'])} windows; final health "

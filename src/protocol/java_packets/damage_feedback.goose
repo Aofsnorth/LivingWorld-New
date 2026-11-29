@@ -7,6 +7,7 @@ import protocol.codec;
 import protocol.java_packets.constants;
 import protocol.java_packets.generated_damage_feedback;
 import entity.sound;
+import entity.player;
 
 // Contact damage has neither an attacker nor a separate source position.
 fn encode_contact_damage_event(out: u8[>..]&, entity_id: i32, damage_type: i32) {
@@ -40,6 +41,16 @@ fn encode_living_health_metadata(out: u8[>..]&, entity_id: i32, health: f32) {
     body.push(META_INDEX_HEALTH);
     codec::write_i32(body, META_TYPE_FLOAT);
     binary::write_f32be(body, health);
+    body.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
+}
+
+fn encode_player_flags_metadata(out: u8[>..]&, p: player::Player&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, p.entity_id);
+    body.push(META_INDEX_FLAGS);
+    codec::write_i32(body, META_TYPE_BYTE);
+    body.push(player_metadata_flags(p));
     body.push(0xFF);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }

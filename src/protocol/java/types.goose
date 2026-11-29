@@ -124,6 +124,7 @@ root struct Server {
     pending_chats:            JavaChatRelay[..16]   = [],
     pending_effects:          JavaEffectRelay[..32] = [],
     pending_contact_metadata: u8[>..]               = [],
+    pending_fire_flags:       u8[>..]               = [],
 }
 
 fn parse_difficulty(s: const u8[:]) -> u8 {

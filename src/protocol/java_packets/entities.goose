@@ -315,20 +315,24 @@ fn encode_entity_animation(out: u8[>..]&, entity_id: i32, hand: u8) {
     codec::frame_java_packet(out, CB_PLAY_SWING_ANIMATION, body);
 }
 
-// Encode Java 26.1+ Player Entity Metadata (flags, pose, health, main_hand=15, skin_parts=16)
-fn encode_player_metadata(out: u8[>..]&, p: player::Player&) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, p.entity_id);
+fn player_metadata_flags(p: player::Player&) -> u8 {
     var flags: u8 = 0;
     if p.on_fire { flags = flags | ENTITY_FLAG_ON_FIRE; }
     if p.sneaking { flags = flags | ENTITY_FLAG_SNEAKING; }
     if p.sprinting { flags = flags | ENTITY_FLAG_SPRINTING; }
     if p.swimming { flags = flags | ENTITY_FLAG_SWIMMING; }
+    return flags;
+}
+
+// Encode Java 26.1+ Player Entity Metadata (flags, pose, health, main_hand=15, skin_parts=16)
+fn encode_player_metadata(out: u8[>..]&, p: player::Player&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, p.entity_id);
     var pose: i32 = POSE_STANDING;
     if p.swimming { pose = POSE_SWIMMING; } else if p.sneaking { pose = POSE_CROUCHING; }
     body.push(META_INDEX_FLAGS);
     codec::write_i32(body, META_TYPE_BYTE);
-    body.push(flags);
+    body.push(player_metadata_flags(p));
     body.push(META_INDEX_POSE);
     codec::write_i32(body, META_TYPE_POSE);
     codec::write_i32(body, pose);

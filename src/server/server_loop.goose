@@ -276,7 +276,17 @@ fn tick_once(
             player::tick_all_with_rules(players, w.difficulty, w.natural_health_regeneration);
             for pi in players.players.len {
                 if !players.players[pi].online { continue; }
+                let was_on_fire = players.players[pi].on_fire;
+                let prev_air = players.players[pi].air_supply;
+                let prev_breathing = players.players[pi].breathing;
+                let prev_swimming = players.players[pi].swimming;
+                if java_proto::g_damage_trace_enabled {
+                    java_proto::damage_trace_player(players.players[pi], "environment:before");
+                }
                 let env = player::tick_player_environment(players.players[pi], w);
+                if java_proto::g_damage_trace_enabled {
+                    java_proto::damage_trace_player(players.players[pi], "environment:after");
+                }
                 let hp_changed = players.players[pi].health != g_prev_hp[pi];
                 let food_changed = players.players[pi].hunger_state.food != g_prev_food[pi];
                 let took_dmg = players.players[pi].health < g_prev_hp[pi] || env.damage > 0.0;
@@ -294,7 +304,14 @@ fn tick_once(
                             bedrock_proto::sync_player_vitals(rt.bedrock_srv, players.players[pi], w.age as! u64, env.meta_changed, send_health && !contact_feedback);
                         },
                         Java => {
-                            java_proto::sync_player_vitals(java_srv, players.players[pi], env.meta_changed, send_health && !contact_feedback, took_dmg && !contact_feedback);
+                            let p .= players.players[pi];
+                            let fire_only = env.meta_changed && p.on_fire != was_on_fire
+                                && p.air_supply == prev_air && p.breathing == prev_breathing
+                                && p.swimming == prev_swimming && !env.died;
+                            if fire_only {
+                                java_proto::queue_player_fire_flags(java_srv, p);
+                            }
+                            java_proto::sync_player_vitals(java_srv, p, env.meta_changed && !fire_only, send_health && !contact_feedback, took_dmg && !contact_feedback);
                         },
                     }
                 }

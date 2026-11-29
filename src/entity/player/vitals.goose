@@ -265,7 +265,8 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
 
     // 5. Residual fire ticks (1 HP every 20 ticks outside lava)
     if p.fire_ticks > 0 {
-        p.fire_ticks--;
+        // Active lava contact refreshes the timer to 300, as observed in Java.
+        if !in_lava || has_fire_res { p.fire_ticks--; }
         if !in_lava && (p.fire_ticks % 20) == 0 && !has_fire_res {
             dmg += 1.0;
             if cause.len == 0 { copy_cause(cause, "fire"); }

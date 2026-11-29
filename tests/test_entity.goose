@@ -244,7 +244,7 @@ fn test_player_crit_environment_and_death_messages() {
     pmgr.players[idx].z = 14.5;
     let hp_lava = pmgr.players[idx].health;
     let lava_out = player::tick_player_environment(pmgr.players[idx], w);
-    assert(lava_out.damage == 4.0 && pmgr.players[idx].on_fire && pmgr.players[idx].fire_ticks == 299);
+    assert(lava_out.damage == 4.0 && pmgr.players[idx].on_fire && pmgr.players[idx].fire_ticks == 300);
     assert(pmgr.players[idx].health == hp_lava - 4.0);
     for _ in 9 {
         let no_hit = player::tick_player_environment(pmgr.players[idx], w);
