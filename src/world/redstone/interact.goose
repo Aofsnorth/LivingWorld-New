@@ -9,6 +9,7 @@ import world.redstone.types;
 import world.redstone.power;
 import world.redstone.components;
 import world.redstone.propagate;
+import world.redstone.ticks;
 
 // Evaluates comparator at (x, y, z) using `container::Store` (supports chests, double chests,
 // furnaces, and reading through 1 opaque block), updating its analog output and propagating.
@@ -116,6 +117,137 @@ fn step_pressure_plate(
     return false;
 }
 
+// Player/mob step-on helper for live protocol handlers (Java & Bedrock).
+// Marks the plate occupied so scheduled ticks keep it pressed while stood on, updates the
+// block state, notifies observers, and schedules the vanilla check/release tick.
+// Returns true ONLY when the plate's block state actually changed so the caller can broadcast
+// the block update, play the click-on sound, and run `trigger_redstone_and_tnt` (which calls
+// `propagate_collect` and ignites TNT, including Desert Temple TNT beneath sandstone).
+fn press_pressure_plate(
+    w:                world::World&,
+    x:                i32,
+    y:                i32,
+    z:                i32,
+    entity_count:     i32,
+    is_mob_or_player: bool,
+) -> bool {
+    let cur = world::get_block(w, x, y, z);
+    if !is_pressure_plate(cur) { return false; }
+
+    var name: u8[>..] = [];
+    blocks::append_name(cur, name);
+
+    if name == "minecraft:light_weighted_pressure_plate" {
+        let target_p = if entity_count <= 0 { 0 } else if entity_count > 15 { 15 } else { entity_count };
+        if target_p > 0 {
+            set_plate_occupied(world::DIM_OVERWORLD, x, y, z, true);
+            world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, 10, world::TICK_KIND_REDSTONE, 0);
+        }
+        let next, ok = set_prop_int(cur, "power", target_p);
+        if ok {
+            world::set_block(w, x, y, z, next);
+            let _ = notify_observers(w, x, y, z);
+            return true;
+        }
+        return false;
+    }
+
+    if name == "minecraft:heavy_weighted_pressure_plate" {
+        var target_p: i32 = 0;
+        if entity_count > 0 {
+            target_p = (entity_count + 9) / 10;
+            if target_p > 15 { target_p = 15; }
+        }
+        if target_p > 0 {
+            set_plate_occupied(world::DIM_OVERWORLD, x, y, z, true);
+            world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, 10, world::TICK_KIND_REDSTONE, 0);
+        }
+        let next, ok = set_prop_int(cur, "power", target_p);
+        if ok {
+            world::set_block(w, x, y, z, next);
+            let _ = notify_observers(w, x, y, z);
+            return true;
+        }
+        return false;
+    }
+
+    let stone_only = name == "minecraft:stone_pressure_plate" || name == "minecraft:polished_blackstone_pressure_plate";
+    let active = entity_count > 0 && (!stone_only || is_mob_or_player);
+    if !active { return false; }
+
+    set_plate_occupied(world::DIM_OVERWORLD, x, y, z, true);
+    world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, 20, world::TICK_KIND_REDSTONE, 0);
+    let next, ok = set_bool_prop(cur, "powered", true);
+    if ok {
+        world::set_block(w, x, y, z, next);
+        let _ = notify_observers(w, x, y, z);
+        return true;
+    }
+    return false;
+}
+
+// Player/mob step-off helper for live protocol handlers (Java & Bedrock).
+// When no qualifying entities remain, clears occupancy and ensures the vanilla release tick
+// (10 ticks for weighted plates, 20 ticks for wooden/stone/blackstone plates) is scheduled.
+// Returns true only if a weighted plate's power level changed immediately while still occupied.
+fn release_pressure_plate(
+    w:                world::World&,
+    x:                i32,
+    y:                i32,
+    z:                i32,
+    remaining_count:  i32,
+    is_mob_or_player: bool,
+) -> bool {
+    let cur = world::get_block(w, x, y, z);
+    if !is_pressure_plate(cur) {
+        set_plate_occupied(world::DIM_OVERWORLD, x, y, z, false);
+        return false;
+    }
+
+    var name: u8[>..] = [];
+    blocks::append_name(cur, name);
+    let is_light = name == "minecraft:light_weighted_pressure_plate";
+    let is_heavy = name == "minecraft:heavy_weighted_pressure_plate";
+    let stone_only = name == "minecraft:stone_pressure_plate" || name == "minecraft:polished_blackstone_pressure_plate";
+
+    let still_active = remaining_count > 0 && (!stone_only || is_mob_or_player);
+    if !still_active {
+        set_plate_occupied(world::DIM_OVERWORLD, x, y, z, false);
+        if is_power_source(cur) {
+            let delay: i64 = if is_light || is_heavy { 10 } else { 20 };
+            world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, delay, world::TICK_KIND_REDSTONE, 0);
+        }
+        return false;
+    }
+
+    if is_light {
+        let target_p = if remaining_count > 15 { 15 } else { remaining_count };
+        let next, ok = set_prop_int(cur, "power", target_p);
+        if ok {
+            world::set_block(w, x, y, z, next);
+            world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, 10, world::TICK_KIND_REDSTONE, 0);
+            let _ = notify_observers(w, x, y, z);
+            return true;
+        }
+        return false;
+    }
+
+    if is_heavy {
+        var target_p = (remaining_count + 9) / 10;
+        if target_p > 15 { target_p = 15; }
+        let next, ok = set_prop_int(cur, "power", target_p);
+        if ok {
+            world::set_block(w, x, y, z, next);
+            world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, 10, world::TICK_KIND_REDSTONE, 0);
+            let _ = notify_observers(w, x, y, z);
+            return true;
+        }
+        return false;
+    }
+
+    return false;
+}
+
 // --- Player Right-Click Interaction ------------------------------------------------
 
 // Player right-click interaction on redstone/interactive blocks (levers, buttons, doors,
@@ -150,17 +282,21 @@ fn interact_block(w: world::World&, x: i32, y: i32, z: i32) -> bool {
         }
         return false;
     }
-    if has_sub(name, "_door") && !has_sub(name, "iron_door") {
+    if has_sub(name, "_door") && !has_sub(name, "trapdoor") && !has_sub(name, "iron_door") {
         let next, ok = toggle_bool_prop(cur, "open");
         if ok {
             world::set_block(w, x, y, z, next);
-            // Sync the other half of a 2-block door
+            // Sync the other half of a 2-block door to the exact same `open` state
+            let now_open = get_prop_bool(next, "open");
             var st: u8[>..] = [];
             blocks::append_canonical_state(cur, st);
             let other_y = if has_sub(st, "half=lower") { y + 1 } else { y - 1 };
             let other = world::get_block(w, x, other_y, z);
-            let onext, ook = toggle_bool_prop(other, "open");
-            if ook { world::set_block(w, x, other_y, z, onext); }
+            if is_door(other) {
+                let onext, ook = set_bool_prop(other, "open", now_open);
+                if ook { world::set_block(w, x, other_y, z, onext); }
+                let _ = notify_observers(w, x, other_y, z);
+            }
             let _ = notify_observers(w, x, y, z);
             return true;
         }

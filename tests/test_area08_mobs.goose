@@ -16,6 +16,7 @@ import lw.gameplay.item;
 import lw.world.chunk;
 import lw.world.terrain;
 import lw.world.world;
+import lw.world.weather;
 import lw.entity.player;
 import lw.entity.mob;
 import lw.entity.mobspawn;
@@ -31,6 +32,7 @@ fn run_all() {
     test_mob_caps_spawn_sphere_despawn_and_biomes();
     test_astar_3d_doors_fluids_and_spatial_scratch();
     test_mob_fall_damage_and_high_drop_zombie();
+    test_water_physics_iron_golem_water_damage_and_vanilla_ai();
     print("[PASS] test_area08_mobs");
 }
 
@@ -524,4 +526,93 @@ fn test_mob_fall_damage_and_high_drop_zombie() {
     assert(drop_store.mobs[1].alive && drop_store.mobs[1].health == 20.0);
     assert(drop_store.mobs[2].alive && drop_store.mobs[2].health == 4.0);
     assert(drop_store.mobs[3].alive && drop_store.mobs[3].health == 20.0);
+}
+
+fn test_water_physics_iron_golem_water_damage_and_vanilla_ai() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 808);
+    w.daytime = 18000;
+    var empty_pmgr = player::Manager {};
+    var r = rng { 41 };
+
+    // Build a 4-block-deep water pool (y = -60..-57) on top of superflat floor (y = -61)
+    for wx in 0..9 {
+        for wz in 0..9 {
+            for wy in -60..-56 {
+                world::set_block(w, wx as i32, wy as i32, wz as i32, blocks::WATER);
+            }
+        }
+    }
+
+    // 1. Standard land mob (Cow) rises gently to water surface and bobs without rocketing out.
+    // 2. Iron Golem sinks to the underwater floor, walks on bottom, does NOT float, and does NOT drown.
+    // 3. Aquatic mob (Drowned) swims underwater without bouncing out above the water surface.
+    var pool_store = mob::Store {};
+    let _ = mob::spawn_by_id(pool_store, mob::MOB_COW, 2.5, -59.5, 2.5);
+    let _ = mob::spawn_by_id(pool_store, mob::MOB_IRON_GOLEM, 4.5, -57.5, 4.5);
+    let _ = mob::spawn_by_id(pool_store, mob::MOB_DROWNED, 6.5, -57.5, 6.5);
+
+    var cow_max_vy:    f64 = -10.0;
+    var cow_max_y:     f64 = -100.0;
+    var drowned_max_y: f64 = -100.0;
+    for _ in 80 {
+        pool_store.mobs[0].x = 2.5;
+        pool_store.mobs[0].z = 2.5;
+        pool_store.mobs[1].x = 4.5;
+        pool_store.mobs[1].z = 4.5;
+        pool_store.mobs[2].x = 6.5;
+        pool_store.mobs[2].z = 6.5;
+        mob::tick_all(pool_store, w, empty_pmgr, r);
+        if pool_store.mobs[0].vy > cow_max_vy { cow_max_vy = pool_store.mobs[0].vy; }
+        if pool_store.mobs[0].y > cow_max_y { cow_max_y = pool_store.mobs[0].y; }
+        if pool_store.mobs[2].y > drowned_max_y { drowned_max_y = pool_store.mobs[2].y; }
+    }
+    // Cow floated near surface (-57..-56), never rocketed out
+    assert(pool_store.mobs[0].y > -58.0 && cow_max_y < -55.8);
+    assert(cow_max_vy <= mob::WATER_SWIM_MAX_VY + 0.001);
+    // Iron Golem sank all the way to floor y = -60.0 and took 0 drowning damage
+    assert(pool_store.mobs[1].y == -60.0 && pool_store.mobs[1].on_ground);
+    assert(pool_store.mobs[1].health == 100.0 && pool_store.mobs[1].alive);
+    // Drowned stayed submerged without bouncing out above water surface (-56.0)
+    assert(drowned_max_y <= -56.5);
+
+    // 4. Blaze in water takes 1.0 HP every 10 ticks (does NOT rocket out of water before taking damage)
+    var blaze_store = mob::Store {};
+    let _ = mob::spawn_by_id(blaze_store, mob::MOB_BLAZE, 4.5, -59.0, 4.5);
+    for _ in 20 {
+        blaze_store.mobs[0].x = 4.5;
+        blaze_store.mobs[0].z = 4.5;
+        mob::tick_all(blaze_store, w, empty_pmgr, r);
+    }
+    assert(blaze_store.mobs[0].health == 18.0);
+
+    // 5. Blaze & Enderman take 1.0 HP every 10 ticks in rain, and Enderman teleports; Undead do NOT sunburn in rain
+    w.daytime = 6000; // bright daylight
+    w.weather_state.phase = weather::Phase.Rain;
+    var rain_store = mob::Store {};
+    let _ = mob::spawn_by_id(rain_store, mob::MOB_BLAZE, 20.5, -58.0, 20.5);
+    let _ = mob::spawn_by_id(rain_store, mob::MOB_ENDERMAN, 25.5, -60.0, 20.5);
+    let _ = mob::spawn_by_id(rain_store, mob::MOB_ZOMBIE, 30.5, -60.0, 20.5);
+    rain_store.mobs[2].fire_ticks = 40; // pre-existing fire should be extinguished by rain
+    let end_x0 = rain_store.mobs[1].x;
+    let end_z0 = rain_store.mobs[1].z;
+    for _ in 10 {
+        mob::tick_all(rain_store, w, empty_pmgr, r);
+    }
+    assert(rain_store.mobs[0].health == 19.0);
+    assert(rain_store.mobs[1].health == 39.0);
+    assert(rain_store.mobs[1].x != end_x0 || rain_store.mobs[1].z != end_z0);
+    assert(rain_store.mobs[2].health == 20.0 && rain_store.mobs[2].fire_ticks == 0);
+
+    // 6. Close-range Skeleton (dist < min_range) still draws and fires while backing away
+    w.weather_state.phase = weather::Phase.Clear;
+    w.daytime = 18000;
+    var close_sk = mob::Store {};
+    let _ = mob::spawn_by_id(close_sk, mob::MOB_SKELETON, 40.5, -60.0, 40.5);
+    var close_pmgr = player::Manager {};
+    let _ = player::spawn_player(close_pmgr, "CloseTarget", version::Edition.Java, 43.0, -60.0, 40.5, 0);
+    for _ in 25 {
+        mob::tick_all(close_sk, w, close_pmgr, r);
+    }
+    assert(close_sk.pending_projectiles.len >= 1);
 }

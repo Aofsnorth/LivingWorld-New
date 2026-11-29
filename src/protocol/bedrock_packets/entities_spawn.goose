@@ -93,6 +93,26 @@ fn encode_take_item_actor(out: u8[>..]&, item_runtime_id: u64, taker_runtime_id:
     wrap_game_batch(out, PK_TAKE_ITEM_ACTOR, body);
 }
 
+// Build a valid 36-char UUID SkinID/FullID incorporating entity_id + skin content FNV-1a hash + slim flag
+// so Bedrock's client skin cache never collides across different skins or runtime updates.
+fn format_skin_id(out: u8[>..]&, entity_id: i64, skin_rgba: const u8[:], skin_slim: bool) {
+    var h: u64 = 14695981039346656037 ^ (entity_id as! u64);
+    if skin_slim { h = h ^ 0x511A511A; }
+    let step: i64 = if skin_rgba.len > 1024 { skin_rgba.len / 256 } else { 1 };
+    var i: i64 = 0;
+    while i < skin_rgba.len {
+        h = (h ^ skin_rgba[i]) * 1099511628211;
+        i += step;
+    }
+    out.append("00000000-0000-4000-8000-");
+    let hex = "0123456789abcdef";
+    var shift: i32 = 44;
+    while shift >= 0 {
+        out.push(hex[((h >> (shift as u64)) & 0x0F) as i64]);
+        shift -= 4;
+    }
+}
+
 // Encode Bedrock PlayerList (0x3F) ActionAdd (variant=1, legacy=0) with real RGBA skin or default Steve fallback.
 fn encode_player_list_add_skin(
     out:       u8[>..]&,
@@ -118,7 +138,7 @@ fn encode_player_list_add_skin(
 
     // Skin (Protocol 2225 SerializedSkin: PlayFabID removed)
     var skin_id: u8[>..] = [];
-    format(skin_id, "00000000-0000-4000-8000-", entity_id);
+    format_skin_id(skin_id, entity_id, skin_rgba, skin_slim);
     codec::write_string(body, skin_id);
     if skin_slim {
         codec::write_string(body, "{\"geometry\":{\"default\":\"geometry.humanoid.customSlim\"}}");
@@ -155,27 +175,28 @@ fn encode_player_list_add_skin(
     binary::write_u32le(body, 0); // CapeImageWidth
     binary::write_u32le(body, 0); // CapeImageHeight
     codec::write_u32(body, 0);    // CapeData len
-    codec::write_string(body, "{}");     // SkinGeometry (built-in geometry.humanoid.custom/customSlim)
+    codec::write_u32(body, blockconv::skin_geometry_len() as u32);
+    blockconv::append_skin_geometry(body); // Valid JSON defining geometry.humanoid.custom & customSlim
     codec::write_string(body, "1.26.66"); // GeometryDataEngineVersion (wire SemVersion for Protocol 2225 / 26.66)
-    codec::write_u32(body, 0);           // AnimationData len
-    codec::write_string(body, "");       // CapeID
-    codec::write_string(body, skin_id);  // FullID
+    codec::write_u32(body, 0);            // AnimationData len
+    codec::write_string(body, "");        // CapeID
+    codec::write_string(body, skin_id);   // FullID
     body.push(if skin_slim { 0 } else { 1 }); // ArmSize: 0=Slim, 1=Wide
-    binary::write_u32be(body, 0);        // SkinColour BEARGB
-    codec::write_u32(body, 0);           // PersonaPieces count
-    codec::write_u32(body, 0);           // PieceTintColours count
-    body.push(0);                        // PremiumSkin
-    body.push(0);                        // PersonaSkin
-    body.push(0);                        // PersonaCapeOnClassicSkin
-    body.push(0);                        // PrimaryUser
-    body.push(1);                        // OverrideAppearance
-    codec::write_string(body, "true");   // Trusted
-    codec::write_string(body, "");       // ProfileHash
+    binary::write_i32le(body, 0);         // SkinColor (Color.int32)
+    codec::write_u32(body, 0);            // PersonaPieces count
+    codec::write_u32(body, 0);            // PieceTintColours count
+    body.push(0);                         // PremiumSkin
+    body.push(0);                         // PersonaSkin
+    body.push(0);                         // PersonaCapeOnClassicSkin
+    body.push(1);                         // PrimaryUser = true
+    body.push(1);                         // OverrideAppearance = true
+    codec::write_string(body, "True");    // Trusted
+    codec::write_string(body, "");        // ProfileHash
 
     body.push(0);                        // Teacher
     body.push(0);                        // Host
     body.push(0);                        // SubClient
-    binary::write_u32be(body, 0xFFFFFFFF); // PlayerColour BEARGB
+    binary::write_i32le(body, -1);       // PlayerColor (0xFFFFFFFF)
     wrap_game_batch(out, PK_PLAYER_LIST, body);
 }
 
@@ -205,10 +226,12 @@ fn encode_player_skin(
     skin_h:    u32,
     skin_slim: bool,
 ) {
+    let expected = (skin_w as i64) * skin_h * 4;
+    if skin_w == 0 || skin_h == 0 || skin_rgba.len != expected { return; }
     var body: u8[>..] = [];
     write_bedrock_uuid(body, uuid);
     var skin_id: u8[>..] = [];
-    format(skin_id, "00000000-0000-4000-8000-", entity_id);
+    format_skin_id(skin_id, entity_id, skin_rgba, skin_slim);
     codec::write_string(body, skin_id);
     if skin_slim {
         codec::write_string(body, "{\"geometry\":{\"default\":\"geometry.humanoid.customSlim\"}}");
@@ -224,21 +247,22 @@ fn encode_player_skin(
     binary::write_u32le(body, 0); // CapeImageWidth
     binary::write_u32le(body, 0); // CapeImageHeight
     codec::write_u32(body, 0);    // CapeData len
-    codec::write_string(body, "{}");
+    codec::write_u32(body, blockconv::skin_geometry_len() as u32);
+    blockconv::append_skin_geometry(body);
     codec::write_string(body, "1.26.66");
     codec::write_u32(body, 0);
     codec::write_string(body, "");
     codec::write_string(body, skin_id);
     body.push(if skin_slim { 0 } else { 1 });
-    binary::write_u32be(body, 0);
+    binary::write_i32le(body, 0);
     codec::write_u32(body, 0);
     codec::write_u32(body, 0);
     body.push(0);
     body.push(0);
     body.push(0);
-    body.push(0);
-    body.push(1);
-    codec::write_string(body, "true");
+    body.push(1); // PrimaryUser = true
+    body.push(1); // OverrideAppearance = true
+    codec::write_string(body, "True");
     codec::write_string(body, "");
     codec::write_string(body, ""); // NewSkinName
     codec::write_string(body, ""); // OldSkinName
@@ -277,7 +301,7 @@ fn decode_player_skin(payload: const u8[:], out_rgba: u8[>..]&) -> u32, u32, boo
     off += nd;
     let dlen = dlen_i as i64;
     let expected = (w as i64) * h * 4;
-    if w == 0 || h == 0 || dlen != expected || dlen > 65536 || off + dlen > payload.len {
+    if w == 0 || h == 0 || dlen != expected || dlen > 262144 || off + dlen > payload.len {
         return 0, 0, false, false;
     }
     for i in dlen { out_rgba.push(payload[off + i]); }
@@ -364,4 +388,16 @@ fn encode_add_player(
     codec::write_string(body, ""); // DeviceID
     binary::write_i32le(body, -1); // BuildPlatform = DeviceUnknown (-1)
     wrap_game_batch(out, PK_ADD_PLAYER, body);
+}
+
+// Encode Bedrock SetActorLink (0x29): link_type 1 = Rider (mount), 0 = Remove (dismount).
+fn encode_set_actor_link(out: u8[>..]&, ridden_id: i64, rider_id: i64, link_type: u8) {
+    var body: u8[>..] = [];
+    codec::write_zigzag64(body, ridden_id);
+    codec::write_zigzag64(body, rider_id);
+    body.push(link_type);
+    body.push(1); // immediate = true
+    body.push(1); // rider_initiated = true
+    binary::write_f32le(body, 0.0); // vehicle_angular_velocity
+    wrap_game_batch(out, PK_SET_ACTOR_LINK, body);
 }

@@ -3,6 +3,7 @@ namespace bedrock_proto;
 
 import std;
 import os;
+import math;
 import gameplay.blocks;
 import entity.drops;
 import gameplay.container;
@@ -10,7 +11,12 @@ import gameplay.permission;
 import gameplay.anticheat;
 import world.world;
 import world.hunger;
+import world.redstone;
+import world.interact;
 import entity.player;
+import entity.mob;
+import entity.boat;
+import entity.sound;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
@@ -21,6 +27,9 @@ import protocol.bedrock.play_blocks;
 
 fn is_solid_support_block(blk: u16) -> bool {
     if blk == blocks::AIR || blocks::is_replaceable(blk) || blocks::is_fluid(blk) || blocks::is_fall_reset(blk) {
+        return false;
+    }
+    if interact::is_big_dripleaf_full_tilt(blk) {
         return false;
     }
     return true;
@@ -67,6 +76,135 @@ fn is_solid_ground_at(w: world::World&, x: f64, feet_y: f64, z: f64) -> bool {
     return false;
 }
 
+fn count_bedrock_players_on_plate(pmgr: player::Manager&, bx: i32, by: i32, bz: i32) -> i32 {
+    var count: i32 = 0;
+    for &p in pmgr.players {
+        if !p.online || !p.alive || p.health <= 0.0 || p.gamemode == 3 { continue; }
+        let px = floor(p.x) as i32;
+        let py = floor(p.y + 0.05) as i32;
+        let pz = floor(p.z) as i32;
+        if px == bx && py == by && pz == bz && (p.y - py) < 0.25 {
+            count++;
+        }
+    }
+    return count;
+}
+
+fn check_bedrock_pressure_plate(
+    s:     Server&,
+    pidx:  i64,
+    old_x: f64,
+    old_y: f64,
+    old_z: f64,
+    nx:    f64,
+    ny:    f64,
+    nz:    f64,
+    w:     world::World&,
+    pmgr:  player::Manager&,
+) {
+    let ox = floor(old_x) as i32;
+    let oy = floor(old_y + 0.05) as i32;
+    let oz = floor(old_z) as i32;
+    let old_touch = (old_y - oy) < 0.25;
+
+    let px = floor(nx) as i32;
+    let py = floor(ny + 0.05) as i32;
+    let pz = floor(nz) as i32;
+    let new_touch = (ny - py) < 0.25;
+
+    // Step-off check: if the player left a pressure plate cell, schedule vanilla release when unoccupied.
+    if old_touch && (!new_touch || ox != px || oy != py || oz != pz) {
+        let old_blk = world::get_block(w, ox, oy, oz);
+        if redstone::is_pressure_plate(old_blk) {
+            let rem = count_bedrock_players_on_plate(pmgr, ox, oy, oz);
+            if redstone::release_pressure_plate(w, ox, oy, oz, rem, true) {
+                emit_block_change(s, ox, oy, oz, world::get_block(w, ox, oy, oz));
+                trigger_redstone_and_tnt(s, w, pmgr, ox, oy, oz);
+            }
+        }
+    }
+
+    // Step-on check: spectators/dead players do not depress pressure plates.
+    let p_cur = pmgr.players[pidx];
+    if !new_touch || p_cur.gamemode == 3 || !p_cur.alive || p_cur.health <= 0.0 { return; }
+    let new_blk = world::get_block(w, px, py, pz);
+    if !redstone::is_pressure_plate(new_blk) { return; }
+
+    let cnt = count_bedrock_players_on_plate(pmgr, px, py, pz);
+    let eff_cnt: i32 = if cnt > 0 { cnt } else { 1 };
+    if redstone::press_pressure_plate(w, px, py, pz, eff_cnt, true) {
+        let new_st = world::get_block(w, px, py, pz);
+        emit_block_change(s, px, py, pz, new_st);
+        var psnd: u8[>..] = [];
+        bedrock_packets::encode_play_sound(psnd, "random.click", px + 0.5, py + 0.5, pz + 0.5, 0.3, 0.6);
+        broadcast_game_packet(s, psnd);
+        trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);
+    }
+}
+
+fn count_bedrock_players_on_dripleaf(pmgr: player::Manager&, bx: i32, by: i32, bz: i32) -> i32 {
+    var count: i32 = 0;
+    for &p in pmgr.players {
+        if !p.online || !p.alive || p.health <= 0.0 || p.gamemode == 3 { continue; }
+        let px = floor(p.x) as i32;
+        let py = floor(p.y - 0.1) as i32;
+        let py2 = floor(p.y + 0.05) as i32;
+        let pz = floor(p.z) as i32;
+        if px == bx && pz == bz && (py == by || py2 == by) {
+            count++;
+        }
+    }
+    return count;
+}
+
+fn check_bedrock_big_dripleaf(
+    s:     Server&,
+    pidx:  i64,
+    old_x: f64,
+    old_y: f64,
+    old_z: f64,
+    nx:    f64,
+    ny:    f64,
+    nz:    f64,
+    w:     world::World&,
+    pmgr:  player::Manager&,
+) {
+    let ox = floor(old_x) as i32;
+    let oy = floor(old_y - 0.1) as i32;
+    let oz = floor(old_z) as i32;
+    let px = floor(nx) as i32;
+    let py = floor(ny - 0.1) as i32;
+    let pz = floor(nz) as i32;
+
+    var evs: interact::DripleafEvent[>..] = [];
+    if ox != px || oy != py || oz != pz {
+        if interact::is_big_dripleaf(world::get_block(w, ox, oy, oz)) && count_bedrock_players_on_dripleaf(pmgr, ox, oy, oz) == 0 {
+            let _ = interact::step_big_dripleaf(w, ox, oy, oz, false, evs);
+        }
+    }
+
+    let p_cur = pmgr.players[pidx];
+    if p_cur.gamemode != 3 && p_cur.alive && p_cur.health > 0.0 {
+        if interact::is_big_dripleaf(world::get_block(w, px, py, pz)) {
+            let _ = interact::step_big_dripleaf(w, px, py, pz, true, evs);
+        } else {
+            let py2 = floor(ny + 0.05) as i32;
+            if py2 != py && interact::is_big_dripleaf(world::get_block(w, px, py2, pz)) {
+                let _ = interact::step_big_dripleaf(w, px, py2, pz, true, evs);
+            }
+        }
+    }
+
+    for &ev in evs {
+        emit_block_change(s, ev.x, ev.y, ev.z, ev.new_state);
+        if ev.has_sound && ev.bedrock_sound.len > 0 {
+            var dsnd: u8[>..] = [];
+            bedrock_packets::encode_play_sound(dsnd, ev.bedrock_sound, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch);
+            broadcast_game_packet(s, dsnd);
+        }
+    }
+}
+
 fn handle_player_auth_input(
     s:          Server&,
     peer_idx:   i64,
@@ -75,6 +213,21 @@ fn handle_player_auth_input(
     pmgr:       player::Manager&,
     perms:      permission::Engine&,
     drop_store: drops::Store&,
+    containers: container::Store&,
+) {
+    var dummy_mobs = mob::Store {};
+    handle_player_auth_input(s, peer_idx, body, w, pmgr, perms, drop_store, dummy_mobs, containers);
+}
+
+fn handle_player_auth_input(
+    s:          Server&,
+    peer_idx:   i64,
+    body:       const u8[:],
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    perms:      permission::Engine&,
+    drop_store: drops::Store&,
+    mobs:       mob::Store&,
     containers: container::Store&,
 ) {
     let pidx = s.peers[peer_idx].player_idx;
@@ -143,6 +296,60 @@ fn handle_player_auth_input(
         }
     }
 
+    // Boat riding: handle steering and sneak-dismount before walking movement / anticheat.
+    let riding_vid = pmgr.players[pidx].riding_entity_id;
+    if riding_vid > 0 {
+        let bidx = boat::find_by_entity_id(riding_vid);
+        if bidx >= 0 {
+            pmgr.players[pidx].last_move_ns = now_ns;
+            if flag_sneak {
+                let _ = boat::dismount(bidx, pmgr.players[pidx].entity_id, boat::ORIGIN_BEDROCK);
+                pmgr.players[pidx].riding_entity_id = -1;
+                pmgr.players[pidx].y = boat::g_boats[bidx].y + 0.6;
+                var ulnk: u8[>..] = [];
+                bedrock_packets::encode_set_actor_link(ulnk, riding_vid, pmgr.players[pidx].entity_id, 0);
+                broadcast_game_packet(s, ulnk);
+                return;
+            }
+            let bt = boat::g_boats[bidx];
+            var nyaw = bt.yaw;
+            if ai.move_x > 0.05 || ai.move_x < -0.05 {
+                nyaw -= ai.move_x * 4.5;
+                if nyaw > 180.0 { nyaw -= 360.0; }
+                else if nyaw < -180.0 { nyaw += 360.0; }
+            }
+            var nx = bt.x;
+            let ny = bt.y;
+            var nz = bt.z;
+            if ai.move_z > 0.05 || ai.move_z < -0.05 {
+                let b_under = world::get_block(w, floor(bt.x) as i32, floor(bt.y - 0.5) as i32, floor(bt.z) as i32);
+                let b_here = world::get_block(w, floor(bt.x) as i32, floor(bt.y) as i32, floor(bt.z) as i32);
+                let in_water = b_under == blocks::WATER || b_here == blocks::WATER;
+                let speed: f64 = if in_water { 0.35 } else { 0.12 };
+                let rad:   f64 = nyaw * 0.017453292519943295;
+                let cand_x = bt.x - sin(rad) * ai.move_z * speed;
+                let cand_z = bt.z + cos(rad) * ai.move_z * speed;
+                let dst_blk = world::get_block(w, floor(cand_x) as i32, floor(bt.y + 0.2) as i32, floor(cand_z) as i32);
+                if !is_solid_support_block(dst_blk) {
+                    nx = cand_x;
+                    nz = cand_z;
+                }
+            }
+            if nx != bt.x || ny != bt.y || nz != bt.z || nyaw != bt.yaw {
+                boat::move_to(bidx, nx, ny, nz, nyaw, boat::ORIGIN_BEDROCK);
+                var bmv: u8[>..] = [];
+                bedrock_packets::encode_move_actor_absolute(bmv, riding_vid as! u64, nx as f32, ny as f32, nz as f32, 0.0, nyaw, true);
+                broadcast_game_packet(s, bmv);
+            }
+            pmgr.players[pidx].x = nx;
+            pmgr.players[pidx].y = ny;
+            pmgr.players[pidx].z = nz;
+            pmgr.players[pidx].yaw = ai.yaw;
+            pmgr.players[pidx].pitch = ai.pitch;
+            return;
+        }
+    }
+
     let p0 = pmgr.players[pidx];
     let ascending = (feet_y > p0.y + 0.02) || (p0.fall_distance == 0.0 && flag_start_jump);
     let solid_below = is_solid_ground_at(w, ai.x, feet_y, ai.z);
@@ -196,6 +403,8 @@ fn handle_player_auth_input(
     pmgr.players[pidx].yaw = ai.yaw;
     pmgr.players[pidx].pitch = ai.pitch;
     let fdmg = player::update_movement_in_world(pmgr.players[pidx], w, ai.x, feet_y, ai.z, on_ground);
+    check_bedrock_pressure_plate(s, pidx, p0.x, p0.y, p0.z, ai.x, feet_y, ai.z, w, pmgr);
+    check_bedrock_big_dripleaf(s, pidx, p0.x, p0.y, p0.z, ai.x, feet_y, ai.z, w, pmgr);
     if fdmg > 0.0 {
         sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, false, true);
         var hurt_ev: u8[>..] = [];
@@ -225,10 +434,32 @@ fn handle_player_auth_input(
         );
         broadcast_game_packet_except(s, peer_idx, ad);
     }
+    if player::advance_step_distance(pmgr.players[pidx], p0.x, p0.z, ai.x, ai.z, on_ground) {
+        let step_blk = player::step_block_under_feet(w, ai.x, feet_y, ai.z);
+        if step_blk != blocks::AIR {
+            var sbname: u8[>..] = [];
+            blocks::append_name(step_blk, sbname);
+            let bsnd = sound::bedrock_block_step_sound(sbname);
+            var spkt: u8[>..] = [];
+            bedrock_packets::encode_play_sound(spkt, bsnd, ai.x, feet_y as f32, ai.z, 0.25, 1.0);
+            broadcast_game_packet(s, spkt);
+            if s.pending_effects.len < 32 {
+                s.pending_effects.push(BedrockEffectRelay {
+                    kind:      3,
+                    entity_id: pmgr.players[pidx].entity_id,
+                    x:         floor(ai.x) as i32,
+                    y:         floor(feet_y) as i32,
+                    z:         floor(ai.z) as i32,
+                    data:      step_blk,
+                });
+            }
+        }
+    }
     if flag_start_jump {
         hunger::exhaust_jump(pmgr.players[pidx].hunger_state, pmgr.players[pidx].sprinting);
     }
     if flag_missed_swing {
+        pmgr.players[pidx].attack_ticks = 0;
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
     }
     if flag_fly_toggle {
@@ -281,7 +512,7 @@ fn handle_player_auth_input(
             break_block_bedrock(s, pidx, ai.item_bx, ai.item_by, ai.item_bz, w, pmgr, drop_store, containers);
         } else if ai.item_action_type == 0 {
             // UseItemActionClickBlock -> redstone interact / bucket / double-slab / block placement / food fallback
-            handle_bedrock_click_block(s, peer_idx, pidx, ai.item_bx, ai.item_by, ai.item_bz, ai.item_face, ai.item_hotbar_slot, w, pmgr, drop_store, containers);
+            handle_bedrock_click_block(s, peer_idx, pidx, ai.item_bx, ai.item_by, ai.item_bz, ai.item_face, ai.item_hotbar_slot, w, pmgr, drop_store, mobs, containers);
         } else if ai.item_action_type == 1 {
             // UseItemActionClickAir -> bucket fluid scoop or eating food
             let hslot: i64 = if ai.item_hotbar_slot >= 0 && ai.item_hotbar_slot < 9 { ai.item_hotbar_slot } else { pmgr.players[pidx].selected_slot };
@@ -294,7 +525,7 @@ fn handle_player_auth_input(
     if ai.stack_req_off >= 0 {
         let req, _, ok_sr = bedrock_packets::decode_single_item_stack_request(body, ai.stack_req_off);
         if ok_sr {
-            apply_item_stack_request(s, peer_idx, pidx, req, pmgr, drop_store);
+            apply_item_stack_request_in_world(s, peer_idx, pidx, req, pmgr, drop_store, containers, w.rng_state, w.age as! u64);
             sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
         }
     }
@@ -308,8 +539,16 @@ fn handle_bedrock_respawn(
     pmgr:     player::Manager&,
     perms:    permission::Engine&,
 ) {
+    // Bedrock clients often send both Respawn(ClientReady) and PlayerAction(Respawn);
+    // guard so the second packet is cleanly ignored once already respawned.
+    if pmgr.players[pidx].alive && pmgr.players[pidx].health > 0.0 && !s.peers[peer_idx].death_sent {
+        return;
+    }
     let sx, sy, sz = world::find_safe_spawn(w);
     player::respawn_at_spawn_or_bed(pmgr.players[pidx], sx + 0.5, sy, sz + 0.5);
+    s.peers[peer_idx].death_sent = false;
+    pmgr.players[pidx].meta_dirty = true;
+    pmgr.players[pidx].java_spawned = false;
     let rx = pmgr.players[pidx].x;
     let ry = pmgr.players[pidx].y;
     let rz = pmgr.players[pidx].z;
@@ -334,6 +573,7 @@ fn handle_bedrock_respawn(
     }
     pump_peer_chunks(s, peer_idx, w, 12);
     let eid = pmgr.players[pidx].entity_id as! u64;
+    sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, true, true);
     var rsp: u8[>..] = [];
     bedrock_packets::encode_respawn(rsp, rx as f32, (ry + 1.62) as f32, rz as f32, bedrock_packets::RESPAWN_READY, eid);
     send_reliable(s, peer_idx, rsp);
@@ -341,7 +581,19 @@ fn handle_bedrock_respawn(
     bedrock_packets::encode_move_player_teleport(tp, eid, rx as f32, (ry + 1.62) as f32, rz as f32, 0.0, 0.0);
     send_reliable(s, peer_idx, tp);
     send_player_motion(s, pmgr.players[pidx].entity_id, 0.0, 0.0, 0.0, w.age as! u64);
-    sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, true, true);
     send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
     sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
+
+    // Re-spawn player entity for other online Bedrock players
+    let rp = pmgr.players[pidx];
+    let p_uuid = if s.peers[peer_idx].has_client_uuid { s.peers[peer_idx].client_uuid } else { rp.uuid };
+    var rem: u8[>..] = [];
+    bedrock_packets::encode_remove_actor(rem, rp.entity_id);
+    broadcast_game_packet_except(s, peer_idx, rem);
+    var addp: u8[>..] = [];
+    bedrock_packets::encode_add_player(addp, p_uuid, rp.username, rp.entity_id, rx as f32, ry as f32, rz as f32, rp.pitch, rp.yaw, rp.gamemode);
+    broadcast_game_packet_except(s, peer_idx, addp);
+    var ad: u8[>..] = [];
+    bedrock_packets::encode_set_actor_data_player(ad, eid, rp.air_supply, rp.breathing, rp.sneaking, rp.sprinting, rp.swimming, rp.on_fire, w.age as! u64);
+    broadcast_game_packet_except(s, peer_idx, ad);
 }

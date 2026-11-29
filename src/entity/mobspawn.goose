@@ -168,6 +168,7 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
 
     var spawned: i32 = 0;
     let is_night = w.daytime >= 13000 && w.daytime <= 23000;
+    let is_peaceful = w.difficulty <= 0;
 
     for p in pmgr.players {
         if !p.online { continue; }
@@ -196,7 +197,7 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
             let sl = world::get_sky_light_if_loaded(w, sx, sy, sz);
             let dark_enough = can_hostile_spawn_at(w, sx, sy, sz, is_night);
 
-            if dark_enough && w.difficulty > 0 && (use_bedrock || hostile_cnt + spawned < eff_hostile_cap) {
+            if !is_peaceful && dark_enough && (use_bedrock || hostile_cnt + spawned < eff_hostile_cap) {
                 let sp = pick_hostile_species(r, biome, ground);
                 let pack = 1 + (r.rand_int(3) as i32); // 1..3 hostile pack
                 for pi in pack {
@@ -211,6 +212,7 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
                 }
             } else if !is_night && ground == blocks::GRASS_BLOCK && (sl >= 9 || bl >= 9) && (use_bedrock || passive_cnt + spawned < eff_passive_cap) {
                 let sp = pick_passive_species_for_biome(r, biome);
+                if is_peaceful && mob::is_hostile_mob(sp) { continue; }
                 let pack = 1 + (r.rand_int(4) as i32); // 1..4 passive pack
                 for pi in pack {
                     if use_bedrock && total_cnt + spawned >= BE_STATIC_CAP { break; }

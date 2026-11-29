@@ -15,6 +15,19 @@ import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
 
+// Broadcast mainhand, offhand, and armor equipment updates immediately to all other Java players.
+fn broadcast_player_equipment(s: Server&, c: JavaConn&, p: player::Player&) {
+    let slot = if p.selected_slot < 9 { p.selected_slot as i64 } else { 0 };
+    var eq: u8[>..] = [];
+    java_packets::encode_set_equipment(eq, p.entity_id, 0, p.inventory[slot]);
+    java_packets::encode_set_equipment(eq, p.entity_id, 1, p.inventory[40]);
+    java_packets::encode_set_equipment(eq, p.entity_id, 2, p.inventory[36]);
+    java_packets::encode_set_equipment(eq, p.entity_id, 3, p.inventory[37]);
+    java_packets::encode_set_equipment(eq, p.entity_id, 4, p.inventory[38]);
+    java_packets::encode_set_equipment(eq, p.entity_id, 5, p.inventory[39]);
+    broadcast_play_except(s, c.fd, eq);
+}
+
 // Apply vanilla left-click (merge/swap) and right-click (split-half / place-1) container slot click.
 fn apply_slot_click(slot_st: item::ItemStack&, cursor: item::ItemStack&, button: i8) {
     if button == 1 {

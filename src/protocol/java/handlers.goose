@@ -27,7 +27,7 @@ fn handle_packet(
     match c.state {
         Play => {
             if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
-            if !handle_play_world(s, c, pid, payload, w, pmgr, drop_store, containers) {
+            if !handle_play_world(s, c, pid, payload, w, pmgr, drop_store, mobs, containers) {
                 handle_play_actions(s, c, pid, payload, w, pmgr, perms, drop_store, mobs, containers);
             }
         },

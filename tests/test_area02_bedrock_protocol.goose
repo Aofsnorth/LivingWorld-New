@@ -605,6 +605,118 @@ fn test_nethernet_batch_framing() {
     assert(ok3 && pk3 == bedrock_packets::PK_TEXT && blen3 == 300);
 }
 
+fn test_nethernet_status_and_bedrock_crafting() {
+    // 1. Verify NetherNet GET /v1/join includes BDS 1.26.60+ ServerData fields (prevents "Locating Server" hang).
+    var srv = bedrock_proto::Server {};
+    srv.motd = "LivingWorld";
+    srv.world_name = "World";
+    srv.max_p = 20;
+    srv.default_gamemode = 0;
+    srv.auth_disabled = true;
+    var jbuf: u8[>..] = [];
+    bedrock_proto::build_nethernet_join_json(srv, 1, jbuf);
+    assert(has_bytes(jbuf, "\"dataVersion\":7"));
+    assert(has_bytes(jbuf, "\"editor\":false"));
+    assert(has_bytes(jbuf, "\"hardcore\":false"));
+    assert(has_bytes(jbuf, "\"onlineAuth\":false"));
+    assert(has_bytes(jbuf, "\"selfSignedAuth\":true"));
+    assert(has_bytes(jbuf, "\"nonce\":\""));
+    assert(has_bytes(jbuf, "\"connection\":4"));
+
+    // 2. Verify CraftingData (0x34) packet encodes valid recipes & lookup table resolves recipe #1 (sticks).
+    var cd: u8[>..] = [];
+    bedrock_packets::encode_crafting_data(cd);
+    var cd_body: u8[>..] = [];
+    unwrap_body(cd, bedrock_packets::PK_CRAFTING_DATA, cd_body);
+    assert(cd_body.len > 64);
+    assert(cd_body[cd_body.len - 1] == 1); // ClearRecipes = true
+    let out_id, out_cnt, ok_rec = bedrock_packets::lookup_bedrock_recipe(1);
+    assert(ok_rec && out_id != 0 && out_cnt == 4);
+
+    // 3. Verify ItemStackRequest crafting grid placement (CONTAINER_CRAFTING_INPUT=13, slot 28)
+    //    and CraftRecipe + Consume + Place from CONTAINER_CREATED_OUTPUT=60.
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "CraftTester", version::Edition.Bedrock, 0.5, 64.0, 0.5, 0);
+    let planks_id = item::id_by_name("minecraft:oak_planks");
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: planks_id, count: 4 };
+    var peer = bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 50001, spawned: true, player_idx: pidx, entity_id: pmgr.players[pidx].entity_id, active: true };
+    srv.peers.push(peer);
+    var drop_store = drops::Store {};
+
+    // Place 1 plank from hotbar slot 0 into 2x2 craft grid slot 28, and 1 plank into slot 30.
+    var req1 = bedrock_packets::StackRequest { request_id: 1 };
+    req1.actions.push(bedrock_packets::StackAction {
+        kind:  bedrock_packets::STACK_ACT_PLACE,
+        count: 1,
+        src:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_HOTBAR, slot: 0 },
+        dst:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_CRAFTING_INPUT, slot: 28 },
+    });
+    req1.actions.push(bedrock_packets::StackAction {
+        kind:  bedrock_packets::STACK_ACT_PLACE,
+        count: 1,
+        src:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_HOTBAR, slot: 0 },
+        dst:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_CRAFTING_INPUT, slot: 30 },
+    });
+    bedrock_proto::apply_item_stack_request(srv, 0, pidx, req1, pmgr, drop_store);
+    assert(pmgr.players[pidx].inventory[0].count == 2);
+    assert(srv.peers[0].craft_grid[0].item_id == planks_id && srv.peers[0].craft_grid[0].count == 1);
+    assert(srv.peers[0].craft_grid[2].item_id == planks_id && srv.peers[0].craft_grid[2].count == 1);
+
+    // Craft recipe #1 (4 sticks), consume grid slots 28 & 30, and place output into hotbar slot 1.
+    var req2 = bedrock_packets::StackRequest { request_id: 2 };
+    req2.actions.push(bedrock_packets::StackAction { kind: bedrock_packets::STACK_ACT_CRAFT_RECIPE, recipe_net_id: 1, times_crafted: 1 });
+    req2.actions.push(bedrock_packets::StackAction {
+        kind:  bedrock_packets::STACK_ACT_CONSUME,
+        count: 1,
+        src:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_CRAFTING_INPUT, slot: 28 },
+    });
+    req2.actions.push(bedrock_packets::StackAction {
+        kind:  bedrock_packets::STACK_ACT_CONSUME,
+        count: 1,
+        src:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_CRAFTING_INPUT, slot: 30 },
+    });
+    req2.actions.push(bedrock_packets::StackAction {
+        kind:  bedrock_packets::STACK_ACT_PLACE,
+        count: 4,
+        src:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_CREATED_OUTPUT, slot: 50 },
+        dst:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_HOTBAR, slot: 1 },
+    });
+    bedrock_proto::apply_item_stack_request(srv, 0, pidx, req2, pmgr, drop_store);
+    assert(item::is_empty(srv.peers[0].craft_grid[0]));
+    assert(item::is_empty(srv.peers[0].craft_grid[2]));
+    assert(pmgr.players[pidx].inventory[1].item_id == out_id && pmgr.players[pidx].inventory[1].count == 4);
+
+    // Bedrock Chest ITEM_STACK_REQUEST (CONTAINER_LEVEL_ENTITY = 7): move hotbar slot 1 -> chest slot 0 -> main inv slot 9
+    var containers = container::Store {};
+    let cidx = container::ensure_chest(containers, 5, 64, 5);
+    srv.peers[0].open_window_id = 1;
+    srv.peers[0].open_bx = 5;
+    srv.peers[0].open_by = 64;
+    srv.peers[0].open_bz = 5;
+    var r = rng { 1 };
+    var req3 = bedrock_packets::StackRequest { request_id: 3 };
+    req3.actions.push(bedrock_packets::StackAction {
+        kind:  bedrock_packets::STACK_ACT_PLACE,
+        count: 4,
+        src:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_HOTBAR, slot: 1 },
+        dst:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_LEVEL_ENTITY, slot: 0 },
+    });
+    bedrock_proto::apply_item_stack_request_in_world(srv, 0, pidx, req3, pmgr, drop_store, containers, r, 10);
+    assert(item::is_empty(pmgr.players[pidx].inventory[1]));
+    assert(containers.chests[cidx].slots[0].item_id == out_id && containers.chests[cidx].slots[0].count == 4);
+
+    var req4 = bedrock_packets::StackRequest { request_id: 4 };
+    req4.actions.push(bedrock_packets::StackAction {
+        kind:  bedrock_packets::STACK_ACT_TAKE,
+        count: 4,
+        src:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_LEVEL_ENTITY, slot: 0 },
+        dst:   bedrock_packets::StackSlotRef { container_id: bedrock_packets::CONTAINER_INVENTORY, slot: 9 },
+    });
+    bedrock_proto::apply_item_stack_request_in_world(srv, 0, pidx, req4, pmgr, drop_store, containers, r, 11);
+    assert(item::is_empty(containers.chests[cidx].slots[0]));
+    assert(pmgr.players[pidx].inventory[9].item_id == out_id && pmgr.players[pidx].inventory[9].count == 4);
+}
+
 fn run_all() {
     test_start_game_2666_layout();
     test_level_chunk_client_biome_update_flag();
@@ -617,6 +729,7 @@ fn run_all() {
     test_nethernet_dtls12_handshake_and_sctp_roundtrip();
     test_nethernet_real_client_hardening();
     test_nethernet_batch_framing();
+    test_nethernet_status_and_bedrock_crafting();
     print("[PASS] test_area02_bedrock_protocol");
 }
 

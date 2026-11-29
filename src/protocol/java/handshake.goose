@@ -28,6 +28,7 @@ import world.redstone;
 import entity.player;
 import entity.player.persistence;
 import entity.mob;
+import entity.boat;
 import entity.combat_sim;
 import protocol.codec;
 import protocol.resourcepack;
@@ -67,15 +68,21 @@ fn send_initial_play(
         java_packets::encode_ticking_step(wire, w.tick_step_remaining);
     }
     let raining = w.weather_state.phase != weather::Phase.Clear;
-    let thundering = w.weather_state.phase == weather::Phase.Thunder;
-    java_packets::encode_weather(wire, raining, thundering);
+    java_packets::encode_weather(wire, raining, w.weather_state.rain_level, w.weather_state.thunder_level);
     java_packets::encode_sync_player_pos(wire, p.x, p.y, p.z, p.yaw, p.pitch, 1);
     pmgr.players[c.player_idx].last_move_ns = clock_ns();
     java_packets::encode_set_health(wire, p.health, p.hunger_state.food, p.hunger_state.saturation);
     java_packets::encode_set_experience(wire, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
     java_packets::encode_set_container_content_player(wire, c.state_id, pmgr.players[c.player_idx], c.cursor);
-    java_packets::encode_commands_basic(wire);
+    let is_op = access::is_op(access::g_ops, p.username);
+    let op_level: u8 = if is_op { 4 } else { 0 };
+    java_packets::encode_entity_event(wire, p.entity_id, 24 + op_level);
+    java_packets::encode_commands_for_level(wire, op_level);
+    java_packets::encode_update_recipes(wire);
+    java_packets::encode_recipe_book_settings(wire, false, false);
+    java_packets::encode_recipe_book_add_initial(wire);
     java_packets::encode_player_info_add(wire, pmgr.players[c.player_idx]);
+    java_packets::encode_player_metadata(wire, pmgr.players[c.player_idx]);
     send_conn(c, wire);
 
     // Queue full viewDistance nearest-first and send the immediate spawn batch (3x3 = 9 chunks)
@@ -111,6 +118,17 @@ fn send_initial_play(
     for d in drop_store.items {
         if d.alive {
             java_packets::encode_spawn_item_entity(ent_wire, d.id as i32, d.x, d.y, d.z, d.stack);
+        }
+    }
+    for b in boat::g_boats {
+        if b.alive {
+            var bname: u8[>..] = [];
+            item::append_name(b.item_id, bname);
+            let etype = java_packets::java_boat_entity_type(bname);
+            java_packets::encode_spawn_java_boat(ent_wire, b.entity_id, etype, b.x, b.y, b.z, b.yaw);
+            if b.passenger_id > 0 {
+                java_packets::encode_set_passengers(ent_wire, b.entity_id, b.passenger_id);
+            }
         }
     }
     if ent_wire.len > 0 {
@@ -249,6 +267,13 @@ fn handle_pre_play(
                             pmgr.players[pidx].skin_height = sh;
                         }
                         pmgr.players[pidx].skin_slim = slim;
+                        var sklog: u8[>..] = [];
+                        format(sklog, "Loaded Java skin for ", uname, " (val=", tval.len, ", sig=", tsig.len, ", rgba=", sw, "x", sh, ")");
+                        logging::info("java", sklog);
+                    } else {
+                        var skwarn: u8[>..] = [];
+                        format(skwarn, "No external skin fetched for ", uname, " (source=", s.skin_source, ")");
+                        logging::warn("java", skwarn);
                     }
                 }
 
@@ -296,6 +321,8 @@ fn handle_pre_play(
         Configuration => {
             if pid == java_packets::SB_CFG_FINISH {
                 c.state = ConnState.Play;
+                c.keep_alive_tick = s.tick_count;
+                c.death_sent = false;
                 send_initial_play(s, c, w, pmgr, mobs, drop_store);
                 var log_msg: u8[>..] = [];
                 format(log_msg, "Player ", c.username, " joined (Java protocol ", c.protocol_version, ")");

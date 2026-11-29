@@ -178,7 +178,7 @@ fn fetch_mojang_skin_by_username(
     var id_url: u8[>..] = [];
     format(id_url, "https://api.mojang.com/users/profiles/minecraft/", username);
     var id_resp: u8[>..] = [];
-    if net::http_get(id_url, "", 2000, id_resp) != 200 || id_resp.len < 8 {
+    if net::http_get(id_url, "", 5000, id_resp) != 200 || id_resp.len < 8 {
         return 0, 0, false, false;
     }
     var id_doc: json::Node[>..] = [];
@@ -192,7 +192,7 @@ fn fetch_mojang_skin_by_username(
     var prof_url: u8[>..] = [];
     format(prof_url, "https://sessionserver.mojang.com/session/minecraft/profile/", mojang_id, "?unsigned=false");
     var prof_resp: u8[>..] = [];
-    if net::http_get(prof_url, "", 2000, prof_resp) != 200 || prof_resp.len < 16 {
+    if net::http_get(prof_url, "", 5000, prof_resp) != 200 || prof_resp.len < 16 {
         return 0, 0, false, false;
     }
     var tmp_id:   u8[>..] = [];
@@ -227,7 +227,7 @@ fn fetch_mojang_skin_by_username(
 
     // 4. Download skin PNG and decode into RGBA for Bedrock cross-play rendering
     var png_resp: u8[>..] = [];
-    if net::http_get(skin_url, "", 2000, png_resp) == 200 && png_resp.len > 33 {
+    if net::http_get(skin_url, "", 5000, png_resp) == 200 && png_resp.len > 33 {
         let dims = net::png_decode_rgba(png_resp, out_skin_rgba);
         if dims > 0 {
             let sw = ((dims >> 32) & 0xFFFFFFFF) as u32;
@@ -255,7 +255,7 @@ fn fetch_elyby_skin_by_username(
     var url: u8[>..] = [];
     format(url, "http://skinsystem.ely.by/textures/", username);
     var resp: u8[>..] = [];
-    if net::http_get(url, "", 2000, resp) != 200 || resp.len < 8 {
+    if net::http_get(url, "", 5000, resp) != 200 || resp.len < 8 {
         return 0, 0, false, false;
     }
     var doc: json::Node[>..] = [];
@@ -281,7 +281,7 @@ fn fetch_elyby_skin_by_username(
     }
     base64_std_encode(payload, true, out_tex_val);
     var png_resp: u8[>..] = [];
-    if net::http_get(skin_url, "", 2000, png_resp) == 200 && png_resp.len > 33 {
+    if net::http_get(skin_url, "", 5000, png_resp) == 200 && png_resp.len > 33 {
         let dims = net::png_decode_rgba(png_resp, out_skin_rgba);
         if dims > 0 {
             let sw = ((dims >> 32) & 0xFFFFFFFF) as u32;

@@ -43,6 +43,9 @@ struct DropEntity {
     despawn_notified: bool = false,
     last_sync_ground: bool = false,
     settled_synced:   bool = false,
+    last_sync_x:      f64  = 0.0,
+    last_sync_y:      f64  = 0.0,
+    last_sync_z:      f64  = 0.0,
 }
 
 struct XPOrb {
@@ -63,10 +66,11 @@ struct XPOrb {
 }
 
 root struct Store {
-    next_id:      i64              = 50000,
-    tick_counter: i64              = 0,
-    items:        DropEntity[>..<] = [],
-    orbs:         XPOrb[>..<]      = [],
+    next_id:       i64              = 50000,
+    tick_counter:  i64              = 0,
+    has_new_drops: bool             = false,
+    items:         DropEntity[>..<] = [],
+    orbs:          XPOrb[>..<]      = [],
 }
 
 fn is_reclaimable_drop(d: DropEntity) -> bool {
@@ -78,6 +82,7 @@ fn is_reclaimable_orb(o: XPOrb) -> bool {
 }
 
 fn insert_drop(s: Store&, ent: DropEntity) {
+    s.has_new_drops = true;
     for i in s.items.len {
         if is_reclaimable_drop(s.items[i]) {
             s.items[i] = ent;

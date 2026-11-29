@@ -284,36 +284,372 @@ fn encode_change_difficulty(out: u8[>..]&, difficulty: u8, locked: bool) {
 }
 
 // Vanilla GameEvents: 1 = BeginRain, 2 = EndRain, 7 = RainLevel, 8 = ThunderLevel
-fn encode_weather(out: u8[>..]&, raining: bool, thundering: bool) {
+fn encode_weather(out: u8[>..]&, raining: bool, rain_level: f32, thunder_level: f32) {
     encode_game_event(out, if raining { 1 } else { 2 }, 0.0);
-    encode_game_event(out, 7, if raining { 1.0 } else { 0.0 });
-    encode_game_event(out, 8, if raining && thundering { 1.0 } else { 0.0 });
+    encode_game_event(out, 7, rain_level);
+    encode_game_event(out, 8, thunder_level);
+}
+
+fn encode_weather_levels(out: u8[>..]&, rain_changed: bool, rain_level: f32, thunder_changed: bool, thunder_level: f32) {
+    if rain_changed {
+        encode_game_event(out, 7, rain_level);
+    }
+    if thunder_changed {
+        encode_game_event(out, 8, thunder_level);
+    }
+}
+
+struct JavaCmdNode {
+    flags:     u8          = 0,
+    children:  i32[..64]   = [],
+    name:      const u8[:] = "",
+    parser_id: i32         = -1,  // -1 = root/literal, 3 = brigadier:integer, 5 = brigadier:string, 6 = minecraft:entity
+    str_mode:  i32         = 0,   // parser 5: 0=SINGLE_WORD, 2=GREEDY_PHRASE; parser 6: entity flags (2=players, 3=single player)
+}
+
+fn jcmd_add_child(nodes: JavaCmdNode[>..]&, parent: i32, child: i32) {
+    if parent >= 0 && parent < nodes.len && nodes[parent].children.len < 64 {
+        nodes[parent].children.push(child);
+    }
+}
+
+fn jcmd_add_lit(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    let idx = nodes.len as i32;
+    let fl: u8 = if exec { 0x05 } else { 0x01 };
+    nodes.push(JavaCmdNode { flags: fl, name: name, parser_id: -1, str_mode: 0 });
+    jcmd_add_child(nodes, parent, idx);
+    return idx;
+}
+
+fn jcmd_add_word(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    let idx = nodes.len as i32;
+    let fl: u8 = if exec { 0x06 } else { 0x02 };
+    nodes.push(JavaCmdNode { flags: fl, name: name, parser_id: 5, str_mode: 0 });
+    jcmd_add_child(nodes, parent, idx);
+    return idx;
+}
+
+fn jcmd_add_greedy(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    let idx = nodes.len as i32;
+    let fl: u8 = if exec { 0x06 } else { 0x02 };
+    nodes.push(JavaCmdNode { flags: fl, name: name, parser_id: 5, str_mode: 2 });
+    jcmd_add_child(nodes, parent, idx);
+    return idx;
+}
+
+fn jcmd_add_int(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    let idx = nodes.len as i32;
+    let fl: u8 = if exec { 0x06 } else { 0x02 };
+    nodes.push(JavaCmdNode { flags: fl, name: name, parser_id: 3, str_mode: 0 });
+    jcmd_add_child(nodes, parent, idx);
+    return idx;
+}
+
+fn jcmd_add_players(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    let idx = nodes.len as i32;
+    let fl: u8 = if exec { 0x06 } else { 0x02 };
+    nodes.push(JavaCmdNode { flags: fl, name: name, parser_id: 6, str_mode: 2 });
+    jcmd_add_child(nodes, parent, idx);
+    return idx;
+}
+
+fn jcmd_add_player(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    let idx = nodes.len as i32;
+    let fl: u8 = if exec { 0x06 } else { 0x02 };
+    nodes.push(JavaCmdNode { flags: fl, name: name, parser_id: 6, str_mode: 3 });
+    jcmd_add_child(nodes, parent, idx);
+    return idx;
+}
+
+fn jcmd_attach_spec_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, sp: command::CommandSpec) {
+    let nm = sp.name;
+    if nm == "list" || nm == "lwversion" || nm == "ops" || nm == "seed" || nm == "stop" {
+        let _ = jcmd_add_lit(nodes, root_idx, nm, true);
+        return;
+    }
+    if nm == "help" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, true);
+        let _ = jcmd_add_word(nodes, c, "command", true);
+        return;
+    }
+    if nm == "msg" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let p = jcmd_add_player(nodes, c, "player", false);
+        let _ = jcmd_add_greedy(nodes, p, "message", true);
+        return;
+    }
+    if nm == "me" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_greedy(nodes, c, "action", true);
+        return;
+    }
+    if nm == "say" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_greedy(nodes, c, "message", true);
+        return;
+    }
+    if nm == "gamemode" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let m0 = jcmd_add_lit(nodes, c, "survival", true);
+        let m1 = jcmd_add_lit(nodes, c, "creative", true);
+        let m2 = jcmd_add_lit(nodes, c, "adventure", true);
+        let m3 = jcmd_add_lit(nodes, c, "spectator", true);
+        let t = jcmd_add_players(nodes, m0, "targets", true);
+        jcmd_add_child(nodes, m1, t);
+        jcmd_add_child(nodes, m2, t);
+        jcmd_add_child(nodes, m3, t);
+        return;
+    }
+    if nm == "tp" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let t = jcmd_add_word(nodes, c, "target", true);
+        let _ = jcmd_add_greedy(nodes, t, "destination", true);
+        return;
+    }
+    if nm == "give" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let t = jcmd_add_players(nodes, c, "targets", false);
+        let it = jcmd_add_word(nodes, t, "item", true);
+        let _ = jcmd_add_int(nodes, it, "count", true);
+        return;
+    }
+    if nm == "time" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let q = jcmd_add_lit(nodes, c, "query", true);
+        let _ = jcmd_add_lit(nodes, q, "daytime", true);
+        let _ = jcmd_add_lit(nodes, q, "gametime", true);
+        let _ = jcmd_add_lit(nodes, q, "day", true);
+        let s = jcmd_add_lit(nodes, c, "set", false);
+        let _ = jcmd_add_lit(nodes, s, "day", true);
+        let _ = jcmd_add_lit(nodes, s, "noon", true);
+        let _ = jcmd_add_lit(nodes, s, "night", true);
+        let _ = jcmd_add_lit(nodes, s, "midnight", true);
+        let _ = jcmd_add_int(nodes, s, "time", true);
+        let a = jcmd_add_lit(nodes, c, "add", false);
+        let _ = jcmd_add_int(nodes, a, "time", true);
+        return;
+    }
+    if nm == "weather" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let w0 = jcmd_add_lit(nodes, c, "clear", true);
+        let w1 = jcmd_add_lit(nodes, c, "rain", true);
+        let w2 = jcmd_add_lit(nodes, c, "thunder", true);
+        let d = jcmd_add_int(nodes, w0, "duration", true);
+        jcmd_add_child(nodes, w1, d);
+        jcmd_add_child(nodes, w2, d);
+        return;
+    }
+    if nm == "summon" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let e = jcmd_add_word(nodes, c, "entity", true);
+        let _ = jcmd_add_greedy(nodes, e, "pos", true);
+        return;
+    }
+    if nm == "setblock" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let x = jcmd_add_word(nodes, c, "x", false);
+        let y = jcmd_add_word(nodes, x, "y", false);
+        let z = jcmd_add_word(nodes, y, "z", false);
+        let b = jcmd_add_word(nodes, z, "block", true);
+        let _ = jcmd_add_lit(nodes, b, "replace", true);
+        let _ = jcmd_add_lit(nodes, b, "keep", true);
+        let _ = jcmd_add_lit(nodes, b, "destroy", true);
+        return;
+    }
+    if nm == "fill" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let x1 = jcmd_add_word(nodes, c, "x1", false);
+        let y1 = jcmd_add_word(nodes, x1, "y1", false);
+        let z1 = jcmd_add_word(nodes, y1, "z1", false);
+        let x2 = jcmd_add_word(nodes, z1, "x2", false);
+        let y2 = jcmd_add_word(nodes, x2, "y2", false);
+        let z2 = jcmd_add_word(nodes, y2, "z2", false);
+        let b = jcmd_add_word(nodes, z2, "block", true);
+        let _ = jcmd_add_lit(nodes, b, "replace", true);
+        let _ = jcmd_add_lit(nodes, b, "keep", true);
+        let _ = jcmd_add_lit(nodes, b, "destroy", true);
+        let _ = jcmd_add_lit(nodes, b, "hollow", true);
+        let _ = jcmd_add_lit(nodes, b, "outline", true);
+        return;
+    }
+    if nm == "xp" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let a = jcmd_add_lit(nodes, c, "add", false);
+        let s = jcmd_add_lit(nodes, c, "set", false);
+        let q = jcmd_add_lit(nodes, c, "query", false);
+        let t_as = jcmd_add_players(nodes, a, "targets", false);
+        jcmd_add_child(nodes, s, t_as);
+        let _ = jcmd_add_word(nodes, t_as, "amount", true);
+        let t_q = jcmd_add_player(nodes, q, "targets", true);
+        let _ = jcmd_add_lit(nodes, t_q, "points", true);
+        let _ = jcmd_add_lit(nodes, t_q, "levels", true);
+        return;
+    }
+    if nm == "effect" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let g = jcmd_add_lit(nodes, c, "give", false);
+        let tg = jcmd_add_players(nodes, g, "targets", false);
+        let eg = jcmd_add_word(nodes, tg, "effect", true);
+        let sec = jcmd_add_int(nodes, eg, "seconds", true);
+        let _ = jcmd_add_int(nodes, sec, "amplifier", true);
+        let cl = jcmd_add_lit(nodes, c, "clear", false);
+        let tc = jcmd_add_players(nodes, cl, "targets", true);
+        let _ = jcmd_add_word(nodes, tc, "effect", true);
+        return;
+    }
+    if nm == "op" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let p = jcmd_add_player(nodes, c, "player", true);
+        let _ = jcmd_add_int(nodes, p, "level", true);
+        return;
+    }
+    if nm == "deop" || nm == "pardon" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_player(nodes, c, "player", true);
+        return;
+    }
+    if nm == "whitelist" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_lit(nodes, c, "on", true);
+        let _ = jcmd_add_lit(nodes, c, "off", true);
+        let _ = jcmd_add_lit(nodes, c, "list", true);
+        let a = jcmd_add_lit(nodes, c, "add", false);
+        let r = jcmd_add_lit(nodes, c, "remove", false);
+        let p = jcmd_add_player(nodes, a, "player", true);
+        jcmd_add_child(nodes, r, p);
+        return;
+    }
+    if nm == "kick" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let t = jcmd_add_players(nodes, c, "targets", true);
+        let _ = jcmd_add_greedy(nodes, t, "reason", true);
+        return;
+    }
+    if nm == "ban" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let p = jcmd_add_player(nodes, c, "player", true);
+        let _ = jcmd_add_greedy(nodes, p, "reason", true);
+        return;
+    }
+    if nm == "perm" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let s0 = jcmd_add_lit(nodes, c, "check", false);
+        let s1 = jcmd_add_lit(nodes, c, "group", false);
+        let s2 = jcmd_add_lit(nodes, c, "set", false);
+        let s3 = jcmd_add_lit(nodes, c, "grant", false);
+        let s4 = jcmd_add_lit(nodes, c, "revoke", false);
+        let s5 = jcmd_add_lit(nodes, c, "unset", false);
+        let s6 = jcmd_add_lit(nodes, c, "oplevel", false);
+        let p = jcmd_add_player(nodes, s0, "player", false);
+        jcmd_add_child(nodes, s1, p);
+        jcmd_add_child(nodes, s2, p);
+        jcmd_add_child(nodes, s3, p);
+        jcmd_add_child(nodes, s4, p);
+        jcmd_add_child(nodes, s5, p);
+        jcmd_add_child(nodes, s6, p);
+        let _ = jcmd_add_greedy(nodes, p, "value", true);
+        return;
+    }
+    if nm == "gamerule" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, true);
+        let r = jcmd_add_word(nodes, c, "rule", true);
+        let _ = jcmd_add_word(nodes, r, "value", true);
+        return;
+    }
+    if nm == "kill" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, true);
+        let _ = jcmd_add_players(nodes, c, "targets", true);
+        return;
+    }
+    if nm == "difficulty" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, true);
+        let _ = jcmd_add_lit(nodes, c, "peaceful", true);
+        let _ = jcmd_add_lit(nodes, c, "easy", true);
+        let _ = jcmd_add_lit(nodes, c, "normal", true);
+        let _ = jcmd_add_lit(nodes, c, "hard", true);
+        return;
+    }
+    if nm == "advancement" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let g = jcmd_add_lit(nodes, c, "grant", false);
+        let r = jcmd_add_lit(nodes, c, "revoke", false);
+        let t = jcmd_add_players(nodes, g, "targets", false);
+        jcmd_add_child(nodes, r, t);
+        let _ = jcmd_add_lit(nodes, t, "everything", true);
+        let m0 = jcmd_add_lit(nodes, t, "only", false);
+        let m1 = jcmd_add_lit(nodes, t, "from", false);
+        let m2 = jcmd_add_lit(nodes, t, "through", false);
+        let m3 = jcmd_add_lit(nodes, t, "until", false);
+        let a = jcmd_add_word(nodes, m0, "advancement", true);
+        jcmd_add_child(nodes, m1, a);
+        jcmd_add_child(nodes, m2, a);
+        jcmd_add_child(nodes, m3, a);
+        return;
+    }
+    if nm == "recipe" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let g = jcmd_add_lit(nodes, c, "give", false);
+        let tk = jcmd_add_lit(nodes, c, "take", false);
+        let t = jcmd_add_players(nodes, g, "targets", false);
+        jcmd_add_child(nodes, tk, t);
+        let _ = jcmd_add_word(nodes, t, "recipe", true);
+        return;
+    }
+    if nm == "tick" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_lit(nodes, c, "query", true);
+        let _ = jcmd_add_lit(nodes, c, "freeze", true);
+        let _ = jcmd_add_lit(nodes, c, "unfreeze", true);
+        let s0 = jcmd_add_lit(nodes, c, "step", true);
+        let s1 = jcmd_add_lit(nodes, c, "rate", false);
+        let s2 = jcmd_add_lit(nodes, c, "sprint", true);
+        let v = jcmd_add_word(nodes, s0, "value", true);
+        jcmd_add_child(nodes, s1, v);
+        jcmd_add_child(nodes, s2, v);
+        return;
+    }
+    let c = jcmd_add_lit(nodes, root_idx, nm, sp.optional_args);
+    let _ = jcmd_add_greedy(nodes, c, "args", true);
+}
+
+fn encode_commands_for_level(out: u8[>..]&, op_level: u8) {
+    var nodes: JavaCmdNode[>..] = [];
+    // Node 0: root
+    nodes.push(JavaCmdNode { flags: 0x00, name: "", parser_id: -1, str_mode: 0 });
+    let total = command::total_spec_count();
+    for i in total {
+        let sp = command::spec_at(i);
+        if command::spec_allowed_for_op_level(sp, op_level) {
+            jcmd_attach_spec_tree(nodes, 0, sp);
+        }
+    }
+    var body: u8[>..] = [];
+    codec::write_i32(body, nodes.len as i32);
+    for &n in nodes {
+        body.push(n.flags);
+        codec::write_i32(body, n.children.len as i32);
+        for ci in n.children.len {
+            codec::write_i32(body, n.children[ci]);
+        }
+        let ntype = n.flags & 0x03;
+        if ntype == 1 {
+            codec::write_string(body, n.name);
+        } else if ntype == 2 {
+            codec::write_string(body, n.name);
+            codec::write_i32(body, n.parser_id);
+            if n.parser_id == 3 {
+                body.push(0x00); // brigadier:integer flags (no min/max)
+            } else if n.parser_id == 5 {
+                codec::write_i32(body, n.str_mode); // 0 = SINGLE_WORD, 2 = GREEDY_PHRASE
+            } else if n.parser_id == 6 {
+                body.push(n.str_mode as u8); // minecraft:entity flags (0x01=single, 0x02=playersOnly)
+            }
+        }
+    }
+    codec::write_i32(body, 0); // root index = 0
+    codec::frame_java_packet(out, CB_PLAY_COMMANDS, body);
 }
 
 fn encode_commands_basic(out: u8[>..]&) {
-    let n_cmds = command::spec_count();
-    let arg_node_idx = (n_cmds + 1) as i32;
-    var body: u8[>..] = [];
-    // node 0 (root) + n_cmds literal nodes + 1 shared greedy_phrase argument node
-    codec::write_i32(body, (n_cmds + 2) as i32);
-    // Node 0: root (flags=0), children 1..n_cmds
-    body.push(0x00);
-    codec::write_i32(body, n_cmds as i32);
-    for i in n_cmds { codec::write_i32(body, (i + 1) as i32); }
-    // Nodes 1..n_cmds: literal (0x01) | executable (0x04) = 0x05, with shared greedy args child
-    for i in n_cmds {
-        let sp = command::spec_at(i);
-        body.push(0x05);
-        codec::write_i32(body, 1);
-        codec::write_i32(body, arg_node_idx);
-        codec::write_string(body, sp.name);
-    }
-    // Shared argument node: argument (0x02) | executable (0x04) = 0x06, brigadier:string (id 5), GREEDY_PHRASE (2)
-    body.push(0x06);
-    codec::write_i32(body, 0); // no children
-    codec::write_string(body, "args");
-    codec::write_i32(body, 5); // brigadier:string parser
-    codec::write_i32(body, 2); // GREEDY_PHRASE
-    codec::write_i32(body, 0); // root index = 0
-    codec::frame_java_packet(out, CB_PLAY_COMMANDS, body);
+    encode_commands_for_level(out, 4);
 }

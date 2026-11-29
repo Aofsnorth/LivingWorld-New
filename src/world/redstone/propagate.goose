@@ -265,37 +265,56 @@ fn propagate_collect(
                 let other_y = if has_sub(st, "half=lower") { ty + 1 } else { ty - 1 };
                 let other = world::get_block(w, tx, other_y, tz);
                 let other_powered = is_door(other) && get_power_into_component(w, tx, other_y, tz, DIR_NONE) > 0;
-                let want_open = powered || other_powered;
-                var cur_b = blk;
-                let p1, ok1 = set_bool_prop(cur_b, "powered", want_open);
-                if ok1 { cur_b = p1; }
-                let p2, ok2 = set_bool_prop(cur_b, "open", want_open);
-                if ok2 { cur_b = p2; }
-                if cur_b != blk {
-                    world::set_block(w, tx, ty, tz, cur_b);
-                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: cur_b });
-                }
-                if is_door(other) {
-                    var cur_o = other;
-                    let o1, ook1 = set_bool_prop(cur_o, "powered", want_open);
-                    if ook1 { cur_o = o1; }
-                    let o2, ook2 = set_bool_prop(cur_o, "open", want_open);
-                    if ook2 { cur_o = o2; }
-                    if cur_o != other {
-                        world::set_block(w, tx, other_y, tz, cur_o);
-                        changed.push(ChangedBlock { x: tx, y: other_y, z: tz, state: cur_o });
+                let want_powered = powered || other_powered;
+                let cur_powered = get_prop_bool(blk, "powered");
+                let other_cur_powered = is_door(other) && get_prop_bool(other, "powered");
+                // Edge-triggered on `powered`: only override `open` when redstone signal changes,
+                // preserving manual hand-toggled open/closed state on wooden and copper doors.
+                if want_powered != cur_powered || (is_door(other) && want_powered != other_cur_powered) {
+                    var cur_b = blk;
+                    let p1, ok1 = set_bool_prop(cur_b, "powered", want_powered);
+                    if ok1 { cur_b = p1; }
+                    let p2, ok2 = set_bool_prop(cur_b, "open", want_powered);
+                    if ok2 { cur_b = p2; }
+                    if cur_b != blk {
+                        world::set_block(w, tx, ty, tz, cur_b);
+                        changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: cur_b });
+                    }
+                    if is_door(other) {
+                        var cur_o = other;
+                        let o1, ook1 = set_bool_prop(cur_o, "powered", want_powered);
+                        if ook1 { cur_o = o1; }
+                        let o2, ook2 = set_bool_prop(cur_o, "open", want_powered);
+                        if ook2 { cur_o = o2; }
+                        if cur_o != other {
+                            world::set_block(w, tx, other_y, tz, cur_o);
+                            changed.push(ChangedBlock { x: tx, y: other_y, z: tz, state: cur_o });
+                        }
                     }
                 }
             } else if is_trapdoor(blk) || is_fence_gate(blk) {
-                let want_open = get_power_into_component(w, tx, ty, tz, DIR_NONE) > 0;
-                var cur_b = blk;
-                let p1, ok1 = set_bool_prop(cur_b, "powered", want_open);
-                if ok1 { cur_b = p1; }
-                let p2, ok2 = set_bool_prop(cur_b, "open", want_open);
-                if ok2 { cur_b = p2; }
-                if cur_b != blk {
-                    world::set_block(w, tx, ty, tz, cur_b);
-                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: cur_b });
+                let want_powered = get_power_into_component(w, tx, ty, tz, DIR_NONE) > 0;
+                let cur_powered = get_prop_bool(blk, "powered");
+                if want_powered != cur_powered {
+                    var cur_b = blk;
+                    let p1, ok1 = set_bool_prop(cur_b, "powered", want_powered);
+                    if ok1 { cur_b = p1; }
+                    let p2, ok2 = set_bool_prop(cur_b, "open", want_powered);
+                    if ok2 { cur_b = p2; }
+                    if cur_b != blk {
+                        world::set_block(w, tx, ty, tz, cur_b);
+                        changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: cur_b });
+                    }
+                }
+            } else if is_bell(blk) {
+                let want_powered = get_power_into_component(w, tx, ty, tz, DIR_NONE) > 0;
+                let cur_powered = get_prop_bool(blk, "powered");
+                if want_powered != cur_powered {
+                    let next, ok = set_bool_prop(blk, "powered", want_powered);
+                    if ok && next != blk {
+                        world::set_block(w, tx, ty, tz, next);
+                        changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: next });
+                    }
                 }
             } else if is_redstone_torch(blk) {
                 schedule_torch_check(w, tx, ty, tz);

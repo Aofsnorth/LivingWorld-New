@@ -184,7 +184,7 @@ fn parse_bedrock_client_data_jwt(raw_token: const u8[:], out_cd: BedrockClientDa
     if ok_arm { copy_s16(out_cd.arm_size, arm); }
 
     let sdata, ok_sdata = json::as_string(json::member(root, "SkinData"));
-    if ok_sdata && sdata.len > 0 && sdata.len <= 262144 {
+    if ok_sdata && sdata.len > 0 && sdata.len <= 524288 {
         let _ = base64url_decode(sdata, out_skin_rgba);
     }
 

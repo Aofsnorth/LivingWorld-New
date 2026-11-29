@@ -11,10 +11,14 @@ import gameplay.experience;
 import entity.player;
 import entity.mob;
 import entity.sound;
+import entity.combat_sim;
+import entity.vehicle.minecart;
 
 // Bedrock MoveActorDelta/MoveActorAbsolute position item entities at their AABB center (feet_y + 0.125),
 // whereas AddItemActor uses feet_y (matches Dragonfly/PocketMine ItemEntity NetworkOffset).
 const BEDROCK_ITEM_Y_OFFSET: f64 = 0.125;
+// Bedrock Primed TNT entity uses center_y = feet_y + 0.49 (matching 0.98x0.98x0.98 hitbox).
+const BEDROCK_TNT_Y_OFFSET: f64 = 0.49;
 
 fn ensure_mc_prefix(name: const u8[:], out: u8[>..]&) {
     if name.len >= 10 && name[0..10] == "minecraft:" {
@@ -122,76 +126,125 @@ fn sync_mobs(
     }
 }
 
-// Broadcast newly created item drops BEFORE the first physics tick so Bedrock clients
-// receive AddItemActor at the exact break origin and immediately begin smooth 1-tick
-// MoveActorDelta interpolation on the same tick (0ms initial stall).
+// Reusable scratch buffers for zero-allocation drop sync across ticks.
+var g_jdrop_wire: u8[>..] = [];
+var g_bdrop_pkt:  u8[>..] = [];
+
+fn has_java_play(jsrv: java_proto::Server&) -> bool {
+    for &c in jsrv.conns {
+        if c.fd >= 0 {
+            match c.state {
+                Play => { return true; },
+                _ => {},
+            }
+        }
+    }
+    return false;
+}
+
+fn has_bedrock_spawned(bsrv: bedrock_proto::Server&) -> bool {
+    if bsrv.udp_fd < 0 { return false; }
+    for &peer in bsrv.peers {
+        if peer.active && peer.spawned && peer.port > 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Broadcast newly created item drops immediately (O(1) no-op when none pending) so both
+// Java (AddEntity + SetEntityData + SetEntityMotion) and Bedrock (AddItemActor) receive
+// the drop at its exact origin on the very tick it spawns with zero perceived latency.
 fn sync_new_drops(
     jsrv:       java_proto::Server&,
     bsrv:       bedrock_proto::Server&,
     drop_store: drops::Store&,
 ) {
-    var jdrop_wire: u8[>..] = [];
+    if !drop_store.has_new_drops { return; }
+    let has_java = has_java_play(jsrv);
+    let has_bedrock = has_bedrock_spawned(bsrv);
+    if !has_java && !has_bedrock { return; }
+
+    g_jdrop_wire.clear();
     for &d in drop_store.items {
         if !d.alive || d.spawned_net { continue; }
-        java_packets::encode_spawn_item_entity(jdrop_wire, d.id as i32, d.x, d.y, d.z, d.stack);
-        java_packets::encode_set_entity_motion(jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
-        var bdrop: u8[>..] = [];
-        // Zero AddItemActor velocity on Bedrock so client-side linear extrapolation never fights
-        // server-authoritative 20Hz MoveActorDelta (ticks=1) interpolation.
-        bedrock_packets::encode_add_item_actor(
-            bdrop,
-            d.id,
-            d.stack.item_id,
-            d.stack.count,
-            d.x as f32,
-            d.y as f32,
-            d.z as f32,
-            0.0,
-            0.0,
-            0.0,
-        );
-        bedrock_proto::broadcast_game_packet(bsrv, bdrop);
+        if has_java {
+            java_packets::encode_spawn_item_entity(g_jdrop_wire, d.id as i32, d.x, d.y, d.z, d.stack);
+            java_packets::encode_set_entity_motion(g_jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
+        }
+        if has_bedrock {
+            g_bdrop_pkt.clear();
+            // Zero AddItemActor velocity on Bedrock so client-side linear extrapolation never fights
+            // server-authoritative 20Hz MoveActorDelta (ticks=1) interpolation.
+            bedrock_packets::encode_add_item_actor(
+                g_bdrop_pkt,
+                d.id,
+                d.stack.item_id,
+                d.stack.count,
+                d.x as f32,
+                d.y as f32,
+                d.z as f32,
+                0.0,
+                0.0,
+                0.0,
+            );
+            bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+        }
         d.spawned_net = true;
         d.last_sync_ground = d.on_ground;
         d.settled_synced = false;
+        d.last_sync_x = d.x;
+        d.last_sync_y = d.y;
+        d.last_sync_z = d.z;
     }
-    if jdrop_wire.len > 0 {
-        java_proto::broadcast_play(jsrv, jdrop_wire);
+    drop_store.has_new_drops = false;
+    if g_jdrop_wire.len > 0 {
+        java_proto::broadcast_play(jsrv, g_jdrop_wire);
     }
 }
 
 // Synchronize item drops (automatic player pickup with TakeItemEntity/TakeItemActor,
 // immediate 20Hz spawn, Bedrock server-driven smooth 1-tick MoveActorDelta interpolation,
-// and despawn) plus XP orb pickup across both editions.
+// sleeping/stationary motion suppression, and despawn) plus XP orb pickup across both editions.
 fn sync_drops(
     jsrv:       java_proto::Server&,
     bsrv:       bedrock_proto::Server&,
     drop_store: drops::Store&,
     pmgr:       player::Manager&,
 ) {
+    let has_java = has_java_play(jsrv);
+    let has_bedrock = has_bedrock_spawned(bsrv);
+
     // 1. Automatic drop & XP orb pickup FIRST so a drop claimed on this tick never gets
     //    a stale MoveActorDelta broadcast before TakeItemActor (prevents Bedrock ghost drops).
-    var jdrop_wire: u8[>..] = [];
+    g_jdrop_wire.clear();
     for &p in pmgr.players {
         if !p.online || !p.alive { continue; }
-        let drop_id, picked, ok = drops::try_pickup_with_id(drop_store, p.x, p.y, p.z);
-        if ok {
+        let pidx = drops::find_pickup_index(drop_store, p.x, p.y, p.z);
+        if pidx >= 0 {
+            let drop_id = drop_store.items[pidx].id;
+            let picked = drop_store.items[pidx].stack;
             if player::give_item(p, picked) {
-                java_packets::encode_take_item_entity(jdrop_wire, drop_id as i32, p.entity_id, picked.count);
-                var btake: u8[>..] = [];
-                bedrock_packets::encode_take_item_actor(btake, drop_id as! u64, p.entity_id as! u64);
-                bedrock_proto::broadcast_game_packet(bsrv, btake);
-                // Immediately remove the actor on Bedrock so no unpickable ghost item lingers (1:1 drops.go:210-234).
-                var brem_pick: u8[>..] = [];
-                bedrock_packets::encode_remove_actor(brem_pick, drop_id);
-                bedrock_proto::broadcast_game_packet(bsrv, brem_pick);
+                drops::claim_drop_at(drop_store, pidx);
+                if has_java {
+                    java_packets::encode_take_item_entity(g_jdrop_wire, drop_id as i32, p.entity_id, picked.count);
+                }
+                if has_bedrock {
+                    g_bdrop_pkt.clear();
+                    bedrock_packets::encode_take_item_actor(g_bdrop_pkt, drop_id as! u64, p.entity_id as! u64);
+                    bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                    // Immediately remove the actor on Bedrock so no unpickable ghost item lingers.
+                    g_bdrop_pkt.clear();
+                    bedrock_packets::encode_remove_actor(g_bdrop_pkt, drop_id);
+                    bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                }
                 match p.edition {
                     Java => { java_proto::sync_player_hotbar(jsrv, p.entity_id, p); },
                     Bedrock => { bedrock_proto::sync_player_inventory(bsrv, p.entity_id, p); },
                 }
             } else {
-                // Inventory full: re-spawn drop at player feet
-                let _ = drops::spawn(drop_store, p.x, p.y, p.z, picked);
+                // Inventory full: keep existing drop alive with a short retry cooldown (no ghost re-spawn).
+                drop_store.items[pidx].pickup_delay = 10;
             }
         }
         let xp_got = drops::tick_orbs_for_player(drop_store, p.x, p.y, p.z);
@@ -200,88 +253,126 @@ fn sync_drops(
         }
     }
 
+    if !has_java && !has_bedrock { return; }
+
     // 2. Item Drops:
     //    - Java clients run local 60-144 FPS ballistic gravity from SpawnEntity + SetEntityMotion,
     //      so Java only syncs on spawn, fall-off-ground, and final ground settle (no mid-air snap stutter).
     //    - Bedrock clients do NOT simulate client-side gravity for AddItemActor; Bedrock receives
-    //      20Hz Protocol 2225 MoveActorDelta (0x6F, Ticks=1) updates while airborne/moving so the
-    //      client interpolates each 50ms segment smoothly without freezing or snapping.
+    //      20Hz Protocol 2225 MoveActorDelta (0x6F, Ticks=1) updates while airborne/moving and skips
+    //      redundant broadcasts for sleeping or stationary on-ground drops.
     for &d in drop_store.items {
         if d.alive {
             if !d.spawned_net {
-                java_packets::encode_spawn_item_entity(jdrop_wire, d.id as i32, d.x, d.y, d.z, d.stack);
-                java_packets::encode_set_entity_motion(jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
-                var bdrop: u8[>..] = [];
-                bedrock_packets::encode_add_item_actor(
-                    bdrop,
-                    d.id,
-                    d.stack.item_id,
-                    d.stack.count,
-                    d.x as f32,
-                    d.y as f32,
-                    d.z as f32,
-                    0.0,
-                    0.0,
-                    0.0,
-                );
-                bedrock_proto::broadcast_game_packet(bsrv, bdrop);
+                if has_java {
+                    java_packets::encode_spawn_item_entity(g_jdrop_wire, d.id as i32, d.x, d.y, d.z, d.stack);
+                    java_packets::encode_set_entity_motion(g_jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
+                }
+                if has_bedrock {
+                    g_bdrop_pkt.clear();
+                    bedrock_packets::encode_add_item_actor(
+                        g_bdrop_pkt,
+                        d.id,
+                        d.stack.item_id,
+                        d.stack.count,
+                        d.x as f32,
+                        d.y as f32,
+                        d.z as f32,
+                        0.0,
+                        0.0,
+                        0.0,
+                    );
+                    bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                }
                 d.spawned_net = true;
                 d.last_sync_ground = d.on_ground;
                 d.settled_synced = false;
+                d.last_sync_x = d.x;
+                d.last_sync_y = d.y;
+                d.last_sync_z = d.z;
             } else {
                 let fell_off_ground = !d.on_ground && d.settled_synced;
                 if fell_off_ground {
                     d.settled_synced = false;
-                    java_packets::encode_set_entity_motion(jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
+                    if has_java {
+                        java_packets::encode_set_entity_motion(g_jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
+                    }
+                }
+                if d.settled_synced {
+                    // Sleeping on-ground drop: skip all redundant motion/position network broadcasts.
+                    continue;
                 }
                 let speed_sq = d.vx * d.vx + d.vy * d.vy + d.vz * d.vz;
-                let settled = d.on_ground && !d.settled_synced && speed_sq <= 0.0001;
-                d.last_sync_ground = d.on_ground;
+                let settled = d.on_ground && speed_sq <= 0.0001;
                 if settled {
                     d.settled_synced = true;
-                    java_packets::encode_entity_position_sync(jdrop_wire, d.id as i32, d.x, d.y, d.z, 0.0, 0.0, true);
-                    java_packets::encode_set_entity_motion(jdrop_wire, d.id as i32, 0.0, 0.0, 0.0);
-                    var bmv: u8[>..] = [];
-                    bedrock_packets::encode_move_actor_delta_pos(
-                        bmv,
-                        d.id as! u64,
-                        d.x as f32,
-                        (d.y + BEDROCK_ITEM_Y_OFFSET) as f32,
-                        d.z as f32,
-                        true,
-                        false,
-                        1,
-                    );
-                    bedrock_proto::broadcast_game_packet(bsrv, bmv);
-                    var bstop: u8[>..] = [];
-                    bedrock_packets::encode_set_actor_motion(bstop, d.id as! u64, 0.0, 0.0, 0.0, 0);
-                    bedrock_proto::broadcast_game_packet(bsrv, bstop);
-                } else if !d.settled_synced {
-                    var bmv_air: u8[>..] = [];
-                    bedrock_packets::encode_move_actor_delta_pos(
-                        bmv_air,
-                        d.id as! u64,
-                        d.x as f32,
-                        (d.y + BEDROCK_ITEM_Y_OFFSET) as f32,
-                        d.z as f32,
-                        d.on_ground,
-                        false,
-                        1,
-                    );
-                    bedrock_proto::broadcast_game_packet(bsrv, bmv_air);
+                    d.last_sync_ground = true;
+                    d.last_sync_x = d.x;
+                    d.last_sync_y = d.y;
+                    d.last_sync_z = d.z;
+                    if has_java {
+                        java_packets::encode_entity_position_sync(g_jdrop_wire, d.id as i32, d.x, d.y, d.z, 0.0, 0.0, true);
+                        java_packets::encode_set_entity_motion(g_jdrop_wire, d.id as i32, 0.0, 0.0, 0.0);
+                    }
+                    if has_bedrock {
+                        g_bdrop_pkt.clear();
+                        bedrock_packets::encode_move_actor_delta_pos(
+                            g_bdrop_pkt,
+                            d.id as! u64,
+                            d.x as f32,
+                            (d.y + BEDROCK_ITEM_Y_OFFSET) as f32,
+                            d.z as f32,
+                            true,
+                            false,
+                            1,
+                        );
+                        bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                        g_bdrop_pkt.clear();
+                        bedrock_packets::encode_set_actor_motion(g_bdrop_pkt, d.id as! u64, 0.0, 0.0, 0.0, 0);
+                        bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                    }
+                } else {
+                    let dx = d.x - d.last_sync_x;
+                    let dy = d.y - d.last_sync_y;
+                    let dz = d.z - d.last_sync_z;
+                    let moved_sq = dx * dx + dy * dy + dz * dz;
+                    let ground_changed = d.on_ground != d.last_sync_ground;
+                    if has_bedrock && (moved_sq > 0.000001 || ground_changed) {
+                        g_bdrop_pkt.clear();
+                        bedrock_packets::encode_move_actor_delta_pos(
+                            g_bdrop_pkt,
+                            d.id as! u64,
+                            d.x as f32,
+                            (d.y + BEDROCK_ITEM_Y_OFFSET) as f32,
+                            d.z as f32,
+                            d.on_ground,
+                            false,
+                            1,
+                        );
+                        bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                        d.last_sync_x = d.x;
+                        d.last_sync_y = d.y;
+                        d.last_sync_z = d.z;
+                        d.last_sync_ground = d.on_ground;
+                    }
                 }
             }
         } else if d.spawned_net && !d.despawn_notified {
-            java_packets::encode_remove_entity(jdrop_wire, d.id as i32);
-            var brem: u8[>..] = [];
-            bedrock_packets::encode_remove_actor(brem, d.id);
-            bedrock_proto::broadcast_game_packet(bsrv, brem);
+            if has_java {
+                java_packets::encode_remove_entity(g_jdrop_wire, d.id as i32);
+            }
+            if has_bedrock {
+                g_bdrop_pkt.clear();
+                bedrock_packets::encode_remove_actor(g_bdrop_pkt, d.id);
+                bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+            }
             d.despawn_notified = true;
         }
     }
+    drop_store.has_new_drops = false;
 
-    if jdrop_wire.len > 0 {
-        java_proto::broadcast_play(jsrv, jdrop_wire);
+    if g_jdrop_wire.len > 0 {
+        java_proto::broadcast_play(jsrv, g_jdrop_wire);
     }
 }
 
@@ -345,4 +436,229 @@ fn publish_mob_sounds(
     }
     mobs.pending_sounds.clear();
     return sent;
+}
+
+// Broadcast newly primed TNT entities (ignition sound + AddEntity/AddActor + fuse metadata + pop velocity)
+// BEFORE their first physics tick so both Java and Bedrock immediately render the primed TNT & fuse flash.
+fn sync_new_primed_tnt(
+    jsrv:      java_proto::Server&,
+    bsrv:      bedrock_proto::Server&,
+    tnt_store: combat_sim::PrimedTntStore&,
+) {
+    var jwire: u8[>..] = [];
+    for &t in tnt_store.items {
+        if !t.alive || t.spawned_net { continue; }
+        // 1. Ignition fuse sound (entity.tnt.primed on Java, random.fuse + ignite on Bedrock)
+        java_packets::encode_sound(jwire, "minecraft:entity.tnt.primed", 4, t.x, t.y, t.z, 1.0, 1.0, 0);
+        // 2. Java AddEntity (minecraft:tnt) + SetEntityData (fuse_ticks) + SetEntityMotion
+        java_packets::encode_spawn_tnt(jwire, t.id, t.x, t.y, t.z, t.fuse_ticks);
+        java_packets::encode_set_entity_motion(jwire, t.id, t.vx, t.vy, t.vz);
+
+        // 3. Bedrock AddActor (minecraft:tnt, IGNITED + FuseTime) + ignition sound
+        var bsp: u8[>..] = [];
+        bedrock_packets::encode_add_actor_tnt(
+            bsp,
+            t.id,
+            t.x as f32,
+            (t.y + BEDROCK_TNT_Y_OFFSET) as f32,
+            t.z as f32,
+            t.fuse_ticks,
+        );
+        bedrock_proto::broadcast_game_packet(bsrv, bsp);
+
+        var bsnd: u8[>..] = [];
+        bedrock_packets::encode_play_sound(bsnd, "random.fuse", t.x as f32, t.y as f32, t.z as f32, 1.0, 1.0);
+        bedrock_proto::broadcast_game_packet(bsrv, bsnd);
+
+        t.spawned_net = true;
+    }
+    if jwire.len > 0 {
+        java_proto::broadcast_play(jsrv, jwire);
+    }
+}
+
+// Synchronize active Primed TNT 20Hz motion, fuse countdown metadata, and detonation despawn
+// across both Java 26.3 and Bedrock 26.66.
+fn sync_primed_tnt(
+    jsrv:      java_proto::Server&,
+    bsrv:      bedrock_proto::Server&,
+    tnt_store: combat_sim::PrimedTntStore&,
+    tick:      u64,
+) {
+    sync_new_primed_tnt(jsrv, bsrv, tnt_store);
+    var jwire: u8[>..] = [];
+    for &t in tnt_store.items {
+        if t.alive {
+            // Java: position sync + velocity + periodic fuse metadata sync
+            java_packets::encode_entity_position_sync(jwire, t.id, t.x, t.y, t.z, 0.0, 0.0, t.on_ground);
+            java_packets::encode_set_entity_motion(jwire, t.id, t.vx, t.vy, t.vz);
+            if t.fuse_ticks <= 10 || (t.fuse_ticks % 5) == 0 {
+                java_packets::encode_tnt_fuse_meta(jwire, t.id, t.fuse_ticks);
+            }
+            // Bedrock: 20Hz MoveActorDelta (ticks=1) + SetActorData (FuseTime) for smooth flash animation
+            var bmv: u8[>..] = [];
+            bedrock_packets::encode_move_actor_delta_pos(
+                bmv,
+                t.id as! u64,
+                t.x as f32,
+                (t.y + BEDROCK_TNT_Y_OFFSET) as f32,
+                t.z as f32,
+                t.on_ground,
+                false,
+                1,
+            );
+            bedrock_proto::broadcast_game_packet(bsrv, bmv);
+            var bmd: u8[>..] = [];
+            bedrock_packets::encode_set_actor_data_tnt(bmd, t.id as! u64, t.fuse_ticks, tick);
+            bedrock_proto::broadcast_game_packet(bsrv, bmd);
+        } else if t.spawned_net && !t.despawn_notified {
+            java_packets::encode_remove_entity(jwire, t.id);
+            var brem: u8[>..] = [];
+            bedrock_packets::encode_remove_actor(brem, t.id);
+            bedrock_proto::broadcast_game_packet(bsrv, brem);
+            t.despawn_notified = true;
+        }
+    }
+    if jwire.len > 0 {
+        java_proto::broadcast_play(jsrv, jwire);
+    }
+    combat_sim::compact_primed_tnt(tnt_store);
+}
+
+// Broadcast full explosion visuals & sound to BOTH editions:
+// - Java: Explode packet (center, radius, particle 29=explosion_emitter, sound minecraft:entity.generic.explode)
+// - Bedrock: SpawnParticleEffect (minecraft:huge_explosion_emitter) + LevelSoundEvent ("explode") + PlaySound ("random.explode")
+fn broadcast_tnt_explosion(
+    jsrv:   java_proto::Server&,
+    bsrv:   bedrock_proto::Server&,
+    x:      f64,
+    y:      f64,
+    z:      f64,
+    radius: f32,
+) {
+    var jpkt: u8[>..] = [];
+    java_packets::encode_explode(jpkt, x, y, z, radius);
+    java_proto::broadcast_play(jsrv, jpkt);
+
+    var bpart: u8[>..] = [];
+    bedrock_packets::encode_spawn_particle_effect(
+        bpart,
+        0,
+        -1,
+        x as f32,
+        y as f32,
+        z as f32,
+        "minecraft:huge_explosion_emitter",
+    );
+    bedrock_proto::broadcast_game_packet(bsrv, bpart);
+
+    var bsnd: u8[>..] = [];
+    bedrock_packets::encode_level_sound_event(
+        bsnd,
+        "explode",
+        x as f32,
+        y as f32,
+        z as f32,
+        -1,
+        "",
+        -1,
+    );
+    bedrock_proto::broadcast_game_packet(bsrv, bsnd);
+
+    var bplay: u8[>..] = [];
+    bedrock_packets::encode_play_sound(bplay, "random.explode", x as f32, y as f32, z as f32, 4.0, 0.7);
+    bedrock_proto::broadcast_game_packet(bsrv, bplay);
+}
+
+// Broadcast newly placed minecarts (Java AddEntity + Bedrock AddActor) immediately.
+fn sync_new_minecarts(
+    jsrv:  java_proto::Server&,
+    bsrv:  bedrock_proto::Server&,
+    store: minecart::Store&,
+) {
+    var jwire: u8[>..] = [];
+    for &m in store.items {
+        if !m.alive || m.spawned_net { continue; }
+        java_packets::encode_spawn_minecart(jwire, m);
+        var bsp: u8[>..] = [];
+        bedrock_packets::encode_add_actor_minecart(
+            bsp,
+            m.id,
+            minecart::kind_to_actor_id(m.kind),
+            m.x as f32,
+            m.y as f32,
+            m.z as f32,
+            m.yaw,
+        );
+        bedrock_proto::broadcast_game_packet(bsrv, bsp);
+        m.spawned_net = true;
+    }
+    if jwire.len > 0 {
+        java_proto::broadcast_play(jsrv, jwire);
+    }
+}
+
+// Synchronize active minecart movement, passenger links (mount/dismount), and despawn across Java & Bedrock.
+fn sync_minecarts(
+    jsrv:  java_proto::Server&,
+    bsrv:  bedrock_proto::Server&,
+    store: minecart::Store&,
+) {
+    sync_new_minecarts(jsrv, bsrv, store);
+    var jwire: u8[>..] = [];
+    for &m in store.items {
+        if m.alive {
+            if m.rider_dirty {
+                if m.rider_entity_id > 0 {
+                    java_packets::encode_set_passengers(jwire, m.id, m.rider_entity_id);
+                    var blnk: u8[>..] = [];
+                    bedrock_packets::encode_set_actor_link(blnk, m.id, m.rider_entity_id, 1);
+                    bedrock_proto::broadcast_game_packet(bsrv, blnk);
+                } else {
+                    java_packets::encode_set_passengers(jwire, m.id, 0);
+                    if m.last_rider_entity_id > 0 {
+                        var blnk: u8[>..] = [];
+                        bedrock_packets::encode_set_actor_link(blnk, m.id, m.last_rider_entity_id, 0);
+                        bedrock_proto::broadcast_game_packet(bsrv, blnk);
+                    }
+                }
+                m.last_rider_entity_id = m.rider_entity_id;
+                m.rider_dirty = false;
+            }
+            if m.moved_this_tick {
+                java_packets::encode_entity_position_sync(jwire, m.id, m.x, m.y, m.z, m.yaw, m.pitch, m.on_ground);
+                java_packets::encode_set_entity_motion(jwire, m.id, m.vx, m.vy, m.vz);
+                var bmv: u8[>..] = [];
+                bedrock_packets::encode_move_actor_absolute_rot(
+                    bmv,
+                    m.id as! u64,
+                    m.x as f32,
+                    m.y as f32,
+                    m.z as f32,
+                    m.pitch,
+                    m.yaw,
+                    m.yaw,
+                    m.on_ground,
+                );
+                bedrock_proto::broadcast_game_packet(bsrv, bmv);
+            }
+        } else if m.spawned_net && !m.despawn_notified {
+            if m.last_rider_entity_id > 0 {
+                java_packets::encode_set_passengers(jwire, m.id, 0);
+                var blnk: u8[>..] = [];
+                bedrock_packets::encode_set_actor_link(blnk, m.id, m.last_rider_entity_id, 0);
+                bedrock_proto::broadcast_game_packet(bsrv, blnk);
+                m.last_rider_entity_id = -1;
+            }
+            java_packets::encode_remove_entity(jwire, m.id);
+            var brem: u8[>..] = [];
+            bedrock_packets::encode_remove_actor(brem, m.id);
+            bedrock_proto::broadcast_game_packet(bsrv, brem);
+            m.despawn_notified = true;
+        }
+    }
+    if jwire.len > 0 {
+        java_proto::broadcast_play(jsrv, jwire);
+    }
+    minecart::compact(store);
 }

@@ -35,15 +35,15 @@ Java Edition `26.3` (Protocol `777`) · Bedrock Edition `26.66` (Protocol `2225`
 | Subsystem | Current Status | Notes |
 | :--- | :--- | :--- |
 | **Core Architecture & Build** | 🟢 Working | Strictly acyclic 7-layer architecture, 7/7 passing test suites, ~2.5 MB native C99 FFI binary |
-| **Java Edition (`26.3`)** | 🟢 Playable | Join, terrain streaming, movement, combat, drops, vitals/effects, Locator Bar (`Waypoint`), chat, commands, and block/crack sync |
-| **Bedrock Edition (`26.66`)** | 🟡 Playable / Active WIP | RakNet v11, SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, 20 TPS drop physics with smooth client-interpolated arcs, `LevelSoundEvent`, and fall damage work; edge-case visual/chunk tuning ongoing |
-| **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, bidirectional block/crack/destroy/chat/sound/effect sync, PvP & player push, Ely.by + Mojang + SkinBridge HD downscaler |
-| **Security & Plugins** | 🟢 Working | Runtime Anti-Cheat (move setback, reach, KillAura, autoclicker, block reach), `/whitelist` & persistent `/op`, cancellable Plugin Event Bus (`Join`/`Leave`/`Chat`/`Break`/`Place`/`Attack`/`Command`) |
-| **Lighting Engine & Resource Packs** | 🟡 Active WIP | Skylight/blocklight edge cases and live resource pack HTTP/chunk serving (`g_packs`) are still being refined |
+| **Java Edition (`26.3`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End generators), movement, Java 1.9+ tool attack cooldown & combat, temple chests & loot, container quick-move, pressure plates, doors/trapdoors/fence gates/bells, big dripleaf & functional blocks, boats & minecarts, footstep sounds, smooth weather, respawn, drops, vitals/effects, Locator Bar (`Waypoint`), chat, commands, clean disconnect, and block/crack sync |
+| **Bedrock Edition (`26.66`)** | 🟡 Playable / Active WIP | RakNet v11 + NetherNet LAN, SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, Bedrock Java-cooldown HUD resource pack (`packs/livingworld_java_cooldown/`), boats & minecarts, pressure plates, doors/trapdoors/fence gates/bells, big dripleaf & functional blocks, footstep sounds, smooth weather, 20 TPS drop & falling-block physics, respawn, TNT/explosions, `LevelSoundEvent`, and clean disconnect; edge-case visual/chunk tuning ongoing |
+| **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, batched block/crack/destroy/chat/sound/effect/explosion sync, Java 1.9+ attack cooldown parity with Bedrock HUD pack, mob & vehicle sync, PvP & player push, Ely.by + Mojang + SkinBridge HD downscaler |
+| **Security, Perf & Plugins** | 🟢 Working | Work-only MSPT tracking, budgeted 20 Hz tick loop & chunk/lighting pacing, runtime Anti-Cheat, `/whitelist` & persistent `/op`, cancellable Plugin Event Bus |
+| **Lighting Engine & Resource Packs** | 🟡 Active WIP | Bedrock resource pack chunk serving (`src/protocol/resourcepack.goose`, `packs/livingworld_java_cooldown/`) is live; cross-chunk skylight/blocklight edge cases and Java HTTP pack serving are still being refined |
 
 ### Known Active Gaps
 - **World Lighting**: Cross-chunk skylight/blocklight edge cases still need further tuning.
-- **Resource Pack Serving**: Pack conversion (`tools/packconvert.goose`) works, while live runtime pack serving (`g_packs`) is not yet wired.
+- **Resource Pack Serving**: Bedrock chunked pack serving (`src/protocol/resourcepack.goose`) and `tools/packconvert.goose` work; Java HTTP resource pack serving and broader pack-conversion edge cases remain WIP.
 - **Survival Parity**: Advanced vanilla interactions, some container/UI edge cases, and dimension portal transitions are still undergoing live client testing.
 
 ---
@@ -62,10 +62,11 @@ Measured on Windows x64 (`livingworld.exe` built with `goose build -o livingworl
 | **1 Player (`viewDistance: 8`)** | **~90–105 MB** | ~289 loaded chunks (`17×17`) + base runtime |
 | **1 Player (`viewDistance: 10`)** | **~135–155 MB** | ~441 loaded chunks (`21×21`) + base runtime |
 
-**Built-in Memory Reclamation**:
+**Built-in Memory & Tick-Loop Optimization**:
 - **Lazy Worldgen**: Chunks and the SteelMC terrain bridge are not loaded at boot, keeping idle RAM at **~5.6 MB** and cold startup under **50 ms**.
 - **Idle SteelMC Unload**: `terrain::release_steel_if_idle` unloads the SteelMC generator after 3 seconds of idle time.
 - **Automatic Chunk Eviction**: `world::evict_far_chunks` runs every 200 ticks (10 seconds) to evict out-of-range chunks when players move or disconnect.
+- **Budgeted 20 Hz Tick Loop**: Work-only MSPT measurement (excluding inter-tick sleep), rate-limited Java chunk generation (`8 ms` / max 2 newly generated chunks per batch with TCP backpressure), budgeted 3×3 lighting (`2` chunks / `64` edits per tick), batched block-change broadcasts, and zero-work fast-paths for empty subsystems or editions with 0 active viewers.
 
 ---
 
@@ -155,14 +156,18 @@ LivingWorld-New/
 │   ├── plugin/                    # Layer 0: event-driven cancellable plugin bus
 │   ├── gameplay/                  # Layer 1: blocks, item, crafting/, container/, enchant, combat,
 │   │                              #          experience, loot, permission/, anticheat/
-│   ├── world/                     # Layer 2: chunk, terrain, light, weather, hunger, persistence,
-│   │                              #          dimension, convert (Anvil .mca), randomticks, redstone, crack, world
-│   ├── entity/                    # Layer 3: player/ (incl. persistence), mob/, mobspawn, drops/,
-│   │                              #          pathfind/ (A*), spatial (hash grid), sound, combat_sim/
+│   ├── world/                     # Layer 2: chunk, terrain (Overworld/Nether/End), light, smooth weather,
+│   │                              #          hunger, persistence, dimension, convert (Anvil .mca), randomticks,
+│   │                              #          redstone (incl. pressure plates), interact/ (dripleaf, functional), crack, world
+│   ├── entity/                    # Layer 3: player/ (incl. persistence), boat, vehicle/minecart, mob/, mobspawn,
+│   │                              #          drops/, pathfind/ (A*), spatial (hash grid), sound/ (footsteps/blocks/mobs), combat_sim/
 │   ├── command/                   # Layer 4: parser, cmd_admin, cmd_world, cmd_player, dispatch
 │   ├── protocol/                  # Layer 5: codec, nbt, blockconv, crossplay, skinbridge, resourcepack,
-│   │                              #          java/, java_packets/, java_registries, bedrock/, bedrock_packets/
+│   │                              #          java/ (incl. play_actions_quickmove), java_packets/, java_registries,
+│   │                              #          bedrock/, bedrock_packets/
 │   └── server/                    # Layer 6: composition root (server.goose) & interactive TUI (tui.goose)
+├── packs/                         # Bundled Bedrock resource packs
+│   └── livingworld_java_cooldown/ # Bedrock HUD resource pack for Java 1.9+ attack cooldown indicator
 ├── tools/                         # Standalone CLI utilities
 │   ├── versioncheck.goose         # Prints & validates the LWVersion compatibility matrix
 │   ├── worldstat.goose            # Inspects level.json world metadata
@@ -185,10 +190,10 @@ LivingWorld-New/
 
 ## ✨ Implemented Modules
 
-- **Networking & Protocols (`src/protocol/`)**: Java Edition `26.3` TCP (`777`) Handshake/SLP/Login/Configuration/Play + Locator Bar (`CB_PLAY_WAYPOINT`), Bedrock Edition `26.66` UDP/RakNet v11 (`2225`) with SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, `LevelSoundEvent` (`0x7B`) / `PlaySound` (`0x56`), canonical `35,723`-state block conversion, cross-edition block crack/destroy/effect/sound sync, online-mode C99 crypto, Ely.by + Mojang offline skins (`skinSource`), and SkinBridge HD RGBA downscaler (128×128/256×256 → 64×64).
-- **World Simulation (`src/world/`)**: Flat 24-section inline chunks (`16×16×384`, `Y = -64..319`), SteelMC Overworld bridge + procedural Nether/End dimensions, BFS skylight/blocklight, weather state machine, redstone/TNT, gravity blocks (sand/gravel/anvil) & grass spread broadcast, CRC-32 verified `LWR2` region persistence, and Anvil `.mca` conversion.
-- **Entities & AI (`src/entity/`)**: Edition-agnostic player state & atomic JSON persistence, 20 Hz cross-edition player-vs-player push, status effect wire sync, smooth Bedrock/Java item drops with 360° SplitMix64 random scatter & instant pickup cleanup (no ghost drops), XP orbs, 18 passive/hostile mob species with mob sound queue, binary min-heap 3D A\* pathfinding (`O(N log N)`), spatial hash grid collision pushing (`O(N)`), and projectile/explosion simulation.
-- **Gameplay, Commands & Security (`src/gameplay/`, `src/command/`, `src/plugin/`)**: Crafting (`2×2`/`3×3`), persistent chests & smelting furnaces, enchanting, combat/XP/loot tables, weighted DAG RBAC permissions, persistent `/op` & `/whitelist` enforcement, runtime Anti-Cheat engine (move speed setback, combat reach/KillAura/autoclicker, block reach), built-in Java/Bedrock/console commands, and a cancellable Plugin Event Bus (`ServerStart`/`ServerStop`/`PlayerJoin`/`PlayerLeave`/`Chat`/`PlayerCommand`/`BlockBreak`/`BlockPlace`/`PlayerAttack` + `HostAction`).
+- **Networking & Protocols (`src/protocol/`, `packs/`)**: Java Edition `26.3` TCP (`777`) Handshake/SLP/Login/Configuration/Play, container quick-move (`src/protocol/java/play_actions_quickmove.goose`) & Locator Bar (`CB_PLAY_WAYPOINT`), Bedrock Edition `26.66` UDP/RakNet v11 + NetherNet (`2225`) with SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, `LevelSoundEvent` (`0x7B`) / `PlaySound` (`0x56`), live Bedrock resource pack chunk serving (`src/protocol/resourcepack.goose` + `packs/livingworld_java_cooldown/` for the Java 1.9+ attack cooldown HUD), canonical `35,723`-state block conversion, batched cross-edition block/crack/destroy/effect/sound/explosion sync, clean player respawn & disconnect cleanup, online-mode C99 crypto, Ely.by + Mojang offline skins (`skinSource`), and SkinBridge HD RGBA downscaler (128×128/256×256 → 64×64).
+- **World Simulation (`src/world/`)**: Flat 24-section inline chunks (`16×16×384`, `Y = -64..319`), SteelMC Overworld bridge + procedural Nether & End generators, budgeted 3×3 cross-chunk BFS skylight/blocklight, smooth weather state transitions, redstone/pressure plates/pistons/TNT, interactive blocks (`src/world/interact/dripleaf.goose`, `src/world/interact/functional.goose` — big dripleaf tilting, doors/trapdoors/fence gates/bells & functional blocks), gravity blocks (sand/gravel/anvil) & water/lava fluid flow, CRC-32 verified `LWR2` region persistence, and Anvil `.mca` conversion.
+- **Entities & AI (`src/entity/`)**: Edition-agnostic player state, respawn & atomic JSON persistence, boats (`src/entity/boat.goose`) & minecarts (`src/entity/vehicle/minecart.goose`), 20 Hz cross-edition player-vs-player push, status effect wire sync, smooth Bedrock/Java item drops with 360° SplitMix64 random scatter & instant pickup cleanup (no ghost drops), XP orbs, 18 passive/hostile mob species with AI & footstep/block/mob sound queues (`src/entity/sound/`), binary min-heap 3D A\* pathfinding (`O(N log N)`), spatial hash grid collision pushing (`O(N)`), and projectile/TNT explosion simulation.
+- **Gameplay, Commands & Security (`src/gameplay/`, `src/command/`, `src/plugin/`)**: Crafting (`2×2`/`3×3`), persistent chests with deterministic temple/structure chest loot tables & smelting furnaces, enchanting, Java 1.9+ tool attack cooldown & combat/XP/loot tables, weighted DAG RBAC permissions, persistent `/op`, `/deop` & `/whitelist` enforcement, `/tick` rate/freeze/step/sprint controls, runtime Anti-Cheat engine (move speed setback, combat reach/KillAura/autoclicker, block reach), built-in Java/Bedrock/console commands, and a cancellable Plugin Event Bus (`ServerStart`/`ServerStop`/`PlayerJoin`/`PlayerLeave`/`Chat`/`PlayerCommand`/`BlockBreak`/`BlockPlace`/`PlayerAttack` + `HostAction`).
 - **Interactive Terminal UI (`src/server/tui.goose`)**: Built-in full-screen TUI with scrollable log viewport and inline command prompt (`Up`/`Down`, `PgUp`/`PgDn`, `Enter`, `Ctrl+C`). Pass `--no-tui` for plain stdout/stderr logging.
 
 ---

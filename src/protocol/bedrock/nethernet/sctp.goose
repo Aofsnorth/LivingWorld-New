@@ -181,17 +181,20 @@ fn sctp_handle_packet(
             let ppid, ok_ppid = binary::read_u32be(pkt, off + 12);
             if !ok_t || !ok_sid || !ok_ssn || !ok_ppid { return false; }
 
-            if !assoc.has_remote_tsn || sctp_tsn_after(tsn, assoc.remote_tsn) {
+            let is_dup = assoc.has_remote_tsn && !sctp_tsn_after(tsn, assoc.remote_tsn);
+            if !is_dup {
                 assoc.remote_tsn = tsn;
                 assoc.has_remote_tsn = true;
             }
             need_sack = true;
 
-            let payload = pkt[off + SCTP_DATA_HDR_LEN..off + chunk_len];
-            if ppid == SCTP_PPID_DCEP {
-                sctp_handle_dcep(assoc, src_port, dst_port, stream_id, payload, sctp_reply_out);
-            } else if ppid == SCTP_PPID_BINARY {
-                sctp_handle_binary_payload(assoc, chunk_flags, payload, app_msg_out);
+            if !is_dup {
+                let payload = pkt[off + SCTP_DATA_HDR_LEN..off + chunk_len];
+                if ppid == SCTP_PPID_DCEP {
+                    sctp_handle_dcep(assoc, src_port, dst_port, stream_id, payload, sctp_reply_out);
+                } else if ppid == SCTP_PPID_BINARY {
+                    sctp_handle_binary_payload(assoc, chunk_flags, payload, app_msg_out);
+                }
             }
         }
 

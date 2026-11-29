@@ -31,6 +31,7 @@ fn run_all() {
     test_config_known_packs_handshake_and_keep_alive();
     test_resourcepack_format_97_1();
     test_inventory_drag_and_close_cursor_clear();
+    test_java_shift_click_quick_move_and_double_click();
     test_use_item_on_resync_and_window_id_increment();
     print("[PASS] test_area01_java_protocol");
 }
@@ -89,9 +90,10 @@ fn test_explode_particle_id_29() {
     assert(x == 10.5 && y == 64.0 && z == -3.25 && r == 4.0);
     off += 28;
 
-    let block_cnt, n_bc, ok_bc = codec::read_i32(body, off);
+    // Java 26.3 ClientboundExplodePacket: blockCount is ByteBufCodecs.INT (4-byte i32be)
+    let block_cnt, ok_bc = binary::read_i32be(body, off);
     assert(ok_bc && block_cnt == 0);
-    off += n_bc;
+    off += 4;
 
     assert(off < body.len && body[off] == 0); // optional playerKnockback = false
     off += 1;
@@ -113,7 +115,11 @@ fn test_explode_particle_id_29() {
     off += 1;
 
     let bp_cnt, n_bp, ok_bp = codec::read_i32(body, off);
-    assert(ok_bp && bp_cnt == 0 && off + n_bp == body.len);
+    assert(ok_bp && bp_cnt == 0);
+    off += n_bp;
+
+    // Java 26.3 ClientboundExplodePacket: trailing playSound boolean (ByteBufCodecs.BOOL)
+    assert(off < body.len && body[off] == 1 && off + 1 == body.len);
 }
 
 fn test_decode_known_packs_and_bounds() {
@@ -544,4 +550,139 @@ fn test_use_item_on_resync_and_window_id_increment() {
     net::close(cli);
     net::close(srv_fd);
     net::close(lfd);
+}
+
+fn test_java_shift_click_quick_move_and_double_click() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat" }, 77);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server {};
+    let pidx = player::spawn_player(pmgr, "QuickMoveTester", version::Edition.Java, 0.0, 4.0, 0.0, 0);
+    assert(pidx >= 0);
+
+    var c = java_proto::JavaConn {
+        fd:         -1,
+        state:      java_proto::ConnState.Play,
+        player_idx: pidx,
+        entity_id:  pmgr.players[pidx].entity_id,
+    };
+
+    let dirt = item::id_by_name("minecraft:dirt");
+    let planks = item::id_by_name("minecraft:oak_planks");
+    let stick = item::id_by_name("minecraft:stick");
+    let helmet = item::id_by_name("minecraft:iron_helmet");
+    let raw_iron = item::ITEM_RAW_IRON;
+    let coal = item::ITEM_COAL;
+
+    // 1. Player inventory: Main (Java 9 = inv[9]) -> Hotbar (Java 36 = inv[0]), stacking first
+    pmgr.players[pidx].inventory[2] = item::ItemStack { item_id: dirt, count: 10 };
+    pmgr.players[pidx].inventory[9] = item::ItemStack { item_id: dirt, count: 5 };
+    var p1: u8[>..] = [];
+    encode_click_payload(p1, 0, c.state_id, 9, 0, 1);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p1, w, pmgr, perms, drop_store, mobs, containers);
+    assert(item::is_empty(pmgr.players[pidx].inventory[9]));
+    assert(pmgr.players[pidx].inventory[2].item_id == dirt && pmgr.players[pidx].inventory[2].count == 15);
+
+    // 2. Player inventory: Hotbar (Java 38 = inv[2]) -> Main (Java 9 = inv[9])
+    var p2: u8[>..] = [];
+    encode_click_payload(p2, 0, c.state_id, 38, 0, 1);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p2, w, pmgr, perms, drop_store, mobs, containers);
+    assert(item::is_empty(pmgr.players[pidx].inventory[2]));
+    assert(pmgr.players[pidx].inventory[9].item_id == dirt && pmgr.players[pidx].inventory[9].count == 15);
+
+    // 3. Armor equip from Main (Java 10 = inv[10]) -> Helmet slot (Java 5 = inv[39])
+    pmgr.players[pidx].inventory[10] = item::ItemStack { item_id: helmet, count: 1 };
+    var p3: u8[>..] = [];
+    encode_click_payload(p3, 0, c.state_id, 10, 0, 1);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p3, w, pmgr, perms, drop_store, mobs, containers);
+    assert(item::is_empty(pmgr.players[pidx].inventory[10]));
+    assert(pmgr.players[pidx].inventory[player::SLOT_HELMET].item_id == helmet);
+
+    // 4. Armor unequip (Java 5 = inv[39]) -> Main (first empty inv[10]), NOT hotbar
+    var p4: u8[>..] = [];
+    encode_click_payload(p4, 0, c.state_id, 5, 0, 1);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p4, w, pmgr, perms, drop_store, mobs, containers);
+    assert(item::is_empty(pmgr.players[pidx].inventory[player::SLOT_HELMET]));
+    assert(pmgr.players[pidx].inventory[10].item_id == helmet);
+
+    // 5. Reject placing dirt into helmet slot (Java 5)
+    c.cursor = item::ItemStack { item_id: dirt, count: 1 };
+    var p5: u8[>..] = [];
+    encode_click_payload(p5, 0, c.state_id, 5, 0, 0);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p5, w, pmgr, perms, drop_store, mobs, containers);
+    assert(item::is_empty(pmgr.players[pidx].inventory[player::SLOT_HELMET]));
+    assert(c.cursor.item_id == dirt && c.cursor.count == 1);
+    c.cursor = item::empty_stack();
+
+    // 6. Crafting output (Java 0) -> Hotbar reversed (Java 44 = inv[8])
+    c.craft_grid[0] = item::ItemStack { item_id: planks, count: 1 };
+    c.craft_grid[2] = item::ItemStack { item_id: planks, count: 1 };
+    var p6: u8[>..] = [];
+    encode_click_payload(p6, 0, c.state_id, 0, 0, 1);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p6, w, pmgr, perms, drop_store, mobs, containers);
+    assert(pmgr.players[pidx].inventory[8].item_id == stick && pmgr.players[pidx].inventory[8].count == 4);
+
+    // 7. Double-click PICKUP_ALL (mode 6) gathers matching dirt stacks onto cursor
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: dirt, count: 10 };
+    c.cursor = item::ItemStack { item_id: dirt, count: 5 };
+    var p7: u8[>..] = [];
+    encode_click_payload(p7, 0, c.state_id, 36, 0, 6);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p7, w, pmgr, perms, drop_store, mobs, containers);
+    assert(c.cursor.item_id == dirt && c.cursor.count == 30);
+    assert(item::is_empty(pmgr.players[pidx].inventory[0]) && item::is_empty(pmgr.players[pidx].inventory[9]));
+    c.cursor = item::empty_stack();
+
+    // 8. Chest (win_id=1, type=2): chest slot 0 -> player hotbar reversed (inv[7], since inv[8] has sticks)
+    c.open_window_id = 1;
+    c.open_window_type = 2;
+    c.open_bx = 1;
+    c.open_by = 4;
+    c.open_bz = 1;
+    let cidx = container::ensure_chest(containers, 1, 4, 1);
+    containers.chests[cidx].slots[0] = item::ItemStack { item_id: dirt, count: 12 };
+    var p8: u8[>..] = [];
+    encode_click_payload(p8, 1, c.state_id, 0, 0, 1);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p8, w, pmgr, perms, drop_store, mobs, containers);
+    assert(item::is_empty(containers.chests[cidx].slots[0]));
+    assert(pmgr.players[pidx].inventory[7].item_id == dirt && pmgr.players[pidx].inventory[7].count == 12);
+
+    // 9. Chest: player slot (Java 61 = inv[7]) -> chest stacks into existing dirt slot 3 first
+    containers.chests[cidx].slots[3] = item::ItemStack { item_id: dirt, count: 10 };
+    var p9: u8[>..] = [];
+    encode_click_payload(p9, 1, c.state_id, 61, 0, 1);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p9, w, pmgr, perms, drop_store, mobs, containers);
+    assert(item::is_empty(pmgr.players[pidx].inventory[7]));
+    assert(containers.chests[cidx].slots[3].item_id == dirt && containers.chests[cidx].slots[3].count == 22);
+
+    // 10. Crafting Table (win_id=2, type=12): player hotbar (Java 45 = inv[8]) -> main (inv[9]), cursor stays empty
+    c.open_window_id = 2;
+    c.open_window_type = 12;
+    var p10: u8[>..] = [];
+    encode_click_payload(p10, 2, c.state_id, 45, 0, 1);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p10, w, pmgr, perms, drop_store, mobs, containers);
+    assert(item::is_empty(c.cursor));
+    assert(item::is_empty(pmgr.players[pidx].inventory[8]));
+    assert(pmgr.players[pidx].inventory[9].item_id == stick && pmgr.players[pidx].inventory[9].count == 4);
+
+    // 11. Furnace (win_id=3, type=14): smeltable -> input (0), fuel -> fuel (1)
+    c.open_window_id = 3;
+    c.open_window_type = 14;
+    c.open_bx = 2;
+    c.open_by = 4;
+    c.open_bz = 2;
+    let fidx = container::ensure_furnace(containers, 2, 4, 2);
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: raw_iron, count: 4 };
+    pmgr.players[pidx].inventory[1] = item::ItemStack { item_id: coal, count: 2 };
+    var p11a: u8[>..] = [];
+    encode_click_payload(p11a, 3, c.state_id, 30, 0, 1);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p11a, w, pmgr, perms, drop_store, mobs, containers);
+    var p11b: u8[>..] = [];
+    encode_click_payload(p11b, 3, c.state_id, 31, 0, 1);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p11b, w, pmgr, perms, drop_store, mobs, containers);
+    assert(containers.furnaces[fidx].input.item_id == raw_iron && containers.furnaces[fidx].input.count == 4);
+    assert(containers.furnaces[fidx].fuel.item_id == coal && containers.furnaces[fidx].fuel.count == 2);
 }

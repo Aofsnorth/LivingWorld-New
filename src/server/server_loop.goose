@@ -2,6 +2,7 @@
 namespace server;
 
 import std;
+import os;
 import core.config;
 import core.logging;
 import core.net;
@@ -15,6 +16,7 @@ import gameplay.anticheat;
 import world.world;
 import world.terrain;
 import world.redstone;
+import world.interact;
 import world.fluid;
 import world.randomticks;
 import entity.mobspawn;
@@ -23,29 +25,67 @@ import entity.player;
 import entity.player.persistence;
 import entity.mob;
 import entity.combat_sim;
+import entity.vehicle.minecart;
 import protocol.java;
 import protocol.bedrock;
 import protocol.crossplay;
 import plugin.plugin;
 
-const TICK_INTERVAL_NS: i64 = 50000000; // 20 Hz = 50 ms
+const TICK_INTERVAL_NS:      i64 = 50000000;  // 20 Hz = 50 ms
+const RANDOM_TICK_BUDGET_NS: i64 = 20000000;  // skip random ticks if tick work already exceeds 20 ms
+const MAINTENANCE_BUDGET_NS: i64 = 25000000;  // defer non-critical maintenance (eviction/autosave/mobspawn) if tick work > 25 ms
 
 var g_projectiles = combat_sim::ProjectileStore {};
 var g_cracks = crack::Tracker {};
 var g_falling = falling::Store {};
-var g_rt_drops:  randomticks::LeafDrop[>..] = [];
-var g_detonated: mob::QueuedExplosion[>..]  = [];
-var g_prev_hp:   f32[>..]                   = [];
-var g_prev_food: i32[>..]                   = [];
-var g_host_acts: plugin::HostAction[>..]    = [];
+var g_rt_drops:        randomticks::LeafDrop[>..]       = [];
+var g_rt_centers:      randomticks::PlayerChunk[>..]    = [];
+var g_detonated:       mob::QueuedExplosion[>..]        = [];
+var g_tnt_expls:       combat_sim::ExplosionResult[>..] = [];
+var g_dripleaf_events: interact::DripleafEvent[>..]     = [];
+var g_prev_hp:         f32[>..]                         = [];
+var g_prev_food:       i32[>..]                         = [];
+var g_host_acts:       plugin::HostAction[>..]          = [];
+var g_cmd_line:        u8[>..]                          = [];
+var g_save_dir:        u8[>..]                          = [];
+var g_save_msg:        u8[>..]                          = [];
 
 struct Runtime {
-    cfg:            config::Config        = config::Config {},
-    bedrock_srv:    bedrock_proto::Server = bedrock_proto::Server {},
-    started:        bool                  = false,
-    stopped:        bool                  = false,
-    use_tui:        bool                  = false,
-    ticks_executed: i64                   = 0,
+    cfg:                config::Config        = config::Config {},
+    bedrock_srv:        bedrock_proto::Server = bedrock_proto::Server {},
+    started:            bool                  = false,
+    stopped:            bool                  = false,
+    use_tui:            bool                  = false,
+    ticks_executed:     i64                   = 0,
+    last_tick_work_ns:  i64                   = 0,
+    tick_work_accum_ns: i64                   = 0,
+    tick_work_samples:  i64                   = 0,
+    mspt_work_x10:      i64                   = 0, // work-only MSPT in tenths of ms (excludes sleep)
+    peak_tick_work_ns:  i64                   = 0,
+    evict_pending:      bool                  = false,
+    autosave_pending:   bool                  = false,
+}
+
+fn record_tick_work(rt: Runtime&, work_ns: i64) {
+    let clamped = if work_ns < 0 { 0 } else { work_ns };
+    rt.last_tick_work_ns = clamped;
+    if clamped > rt.peak_tick_work_ns {
+        rt.peak_tick_work_ns = clamped;
+    }
+    rt.tick_work_accum_ns += clamped;
+    rt.tick_work_samples++;
+    if rt.tick_work_samples >= 10 {
+        // Tenths of a millisecond: (avg_ns) / 100_000
+        rt.mspt_work_x10 = (rt.tick_work_accum_ns / rt.tick_work_samples) / 100000;
+        rt.tick_work_accum_ns = 0;
+        rt.tick_work_samples = 0;
+    } else if rt.ticks_executed <= 1 {
+        rt.mspt_work_x10 = clamped / 100000;
+    }
+}
+
+fn current_mspt_x10(rt: Runtime&) -> i64 {
+    return rt.mspt_work_x10;
 }
 
 fn apply_console_command_result(
@@ -89,21 +129,20 @@ fn apply_console_command_result(
                 w.tick_state_dirty = false;
             },
             SetWeather => {
-                crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state.phase);
+                crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state);
             },
             SetBlock => {
                 crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
             },
             FillRegion => {
-                for bc in w.block_changes {
-                    if bc.dim == world::DIM_OVERWORLD {
-                        crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, bc.x, bc.y, bc.z, bc.new_state);
-                    }
-                }
+                crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
                 w.block_changes.clear();
             },
             SummonMob => {
                 let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+            },
+            OpChange => {
+                crossplay::sync_player_op_change(java_srv, rt.bedrock_srv, players, res.target_name, res.arg_i32 as u8, res.extra_text);
             },
             _ => {},
         }
@@ -115,11 +154,12 @@ fn apply_console_command_result(
 
 fn save_all_players(rt: Runtime&, players: player::Manager&) {
     if !rt.cfg.world.persistence { return; }
-    var pdata_dir: u8[>..] = [];
-    format(pdata_dir, rt.cfg.world.directory, "/playerdata");
+    if player::online_count(players) == 0 { return; }
+    g_save_dir.clear();
+    format(g_save_dir, rt.cfg.world.directory, "/playerdata");
     for &p in players.players {
         if p.online && p.username.len > 0 {
-            let _ = player_persistence::save_player_by_uuid(pdata_dir, p);
+            let _ = player_persistence::save_player_by_uuid(g_save_dir, p);
         }
     }
 }
@@ -134,13 +174,17 @@ fn tick_once(
     perms:      permission::Engine&,
     java_srv:   java_proto::Server&,
 ) {
-    bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
+    let tick_start_ns = clock_ns();
+
     java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
     bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
     let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
     let has_online = player::online_count(players) > 0;
     if has_online {
         crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
+        if drop_store.has_new_drops {
+            crossplay::sync_new_drops(java_srv, rt.bedrock_srv, drop_store);
+        }
     }
 
     if w.tick_state_dirty {
@@ -151,28 +195,58 @@ fn tick_once(
 
     if !world::is_simulation_paused(w) {
         w.block_changes.clear();
-        world::tick(w);
-        let _ = falling::spawn_due_from_world(g_falling, w);
-        let _ = redstone::tick_scheduled(w);
-        let _ = fluid::tick_scheduled(w);
-        if w.weather_changed {
-            crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state.phase);
-            w.weather_changed = false;
+        let pre_world_ns = clock_ns() - tick_start_ns;
+        let light_budget: i32 = if pre_world_ns >= MAINTENANCE_BUDGET_NS { 0 } else if pre_world_ns >= 15000000 { 1 } else { 2 };
+        let sched_budget: i32 = if pre_world_ns >= MAINTENANCE_BUDGET_NS { 64 } else { 256 };
+        world::tick_budgeted(w, sched_budget, light_budget);
+        if w.due_gravity.len > 0 {
+            let _ = falling::spawn_due_from_world(g_falling, w);
         }
-        let _ = crossplay::sync_relit_chunks(java_srv, w);
-
-        let _ = container::tick_furnaces(containers);
-        g_rt_drops.clear();
-        randomticks::tick_world_collect_drops(w, w.rng_state, 1, g_rt_drops);
-        for rd in g_rt_drops {
-            let _ = drops::spawn(drop_store, rd.x + 0.5, rd.y + 0.25, rd.z + 0.5, item::ItemStack { item_id: rd.item_id, count: rd.count });
+        if w.due_redstone.len > 0 {
+            let _ = redstone::tick_scheduled(w);
         }
-        for bc in w.block_changes {
-            if bc.dim == world::DIM_OVERWORLD {
-                crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, bc.x, bc.y, bc.z, bc.new_state);
+        if w.due_fluids.len > 0 {
+            let _ = fluid::tick_scheduled(w);
+        }
+        if interact::dripleaf_active_count() > 0 {
+            g_dripleaf_events.clear();
+            let _ = interact::tick_big_dripleaf(w, g_dripleaf_events);
+            for &ev in g_dripleaf_events {
+                crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, ev.x, ev.y, ev.z, ev.new_state);
+                if ev.has_sound {
+                    crossplay::broadcast_named_sound(java_srv, rt.bedrock_srv, ev.java_sound, ev.bedrock_sound, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch);
+                }
             }
         }
-        w.block_changes.clear();
+        if w.relit_chunks.len > 0 {
+            let _ = crossplay::sync_relit_chunks(java_srv, w);
+        }
+
+        if containers.furnaces.len > 0 {
+            let _ = container::tick_furnaces(containers);
+        }
+        if has_online && w.chunks.len > 0 && (clock_ns() - tick_start_ns) < RANDOM_TICK_BUDGET_NS {
+            g_rt_drops.clear();
+            g_rt_centers.clear();
+            for &p in players.players {
+                if p.online {
+                    g_rt_centers.push(randomticks::PlayerChunk {
+                        cx: world::floor_div16(p.x as i32),
+                        cz: world::floor_div16(p.z as i32),
+                    });
+                }
+            }
+            if g_rt_centers.len > 0 {
+                randomticks::tick_world_near_players_collect_drops(w, w.rng_state, randomticks::DEFAULT_RANDOM_TICK_SPEED, g_rt_centers, randomticks::DEFAULT_SIM_DISTANCE, g_rt_drops);
+            }
+            for &rd in g_rt_drops {
+                let _ = drops::spawn(drop_store, rd.x + 0.5, rd.y + 0.25, rd.z + 0.5, item::ItemStack { item_id: rd.item_id, count: rd.count });
+            }
+        }
+        if w.block_changes.len > 0 {
+            crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+            w.block_changes.clear();
+        }
 
         // Spawn newly detached falling blocks at their exact block origin, step gravity once,
         // broadcast any landed solid blocks BEFORE RemoveActor/RemoveEntity (zero landing flicker),
@@ -181,20 +255,18 @@ fn tick_once(
             crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
             falling::tick_world(g_falling, w, drop_store);
             if w.block_changes.len > 0 {
-                for bc in w.block_changes {
-                    if bc.dim == world::DIM_OVERWORLD {
-                        crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, bc.x, bc.y, bc.z, bc.new_state);
-                    }
-                }
+                crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
                 w.block_changes.clear();
             }
             crossplay::sync_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
         }
-        crack::tick(g_cracks);
+        if g_cracks.entries.len > 0 {
+            crack::tick(g_cracks);
+        }
         if has_online {
             g_prev_hp.clear();
             g_prev_food.clear();
-            for p in players.players {
+            for &p in players.players {
                 g_prev_hp.push(p.health);
                 g_prev_food.push(p.hunger_state.food);
             }
@@ -222,22 +294,40 @@ fn tick_once(
             }
             crossplay::sync_player_effects(java_srv, rt.bedrock_srv, players, w.age as! u64);
             crossplay::tick_player_push(java_srv, rt.bedrock_srv, players, w.age as! u64);
+            bedrock_proto::sync_attack_cooldown_hud(rt.bedrock_srv, players);
         }
-        mob::tick_all(mobs, w, players, w.rng_state);
-        let _ = crossplay::publish_mob_sounds(java_srv, rt.bedrock_srv, mobs);
-        let _ = combat_sim::drain_mob_projectiles(mobs, g_projectiles);
-        let _ = combat_sim::tick_projectiles_full(g_projectiles, w, players, mobs);
-        g_detonated.clear();
-        let _ = combat_sim::process_mob_explosions_collect(mobs, w, players, true, g_detonated);
-        for q in g_detonated {
-            crossplay::broadcast_explosion(java_srv, rt.bedrock_srv, q.x, q.y, q.z, q.power);
+        if mobs.mobs.len > 0 {
+            mob::tick_all(mobs, w, players, w.rng_state);
+            let _ = crossplay::publish_mob_sounds(java_srv, rt.bedrock_srv, mobs);
+            let _ = combat_sim::drain_mob_projectiles(mobs, g_projectiles);
+        }
+        if g_projectiles.items.len > 0 {
+            let _ = combat_sim::tick_projectiles_full(g_projectiles, w, players, mobs);
+        }
+        if mobs.mobs.len > 0 {
+            g_detonated.clear();
+            let _ = combat_sim::process_mob_explosions_collect(mobs, w, players, true, g_detonated);
+            for &q in g_detonated {
+                crossplay::broadcast_explosion(java_srv, rt.bedrock_srv, q.x, q.y, q.z, q.power);
+            }
+        }
+        if combat_sim::g_primed_tnt.items.len > 0 {
+            crossplay::sync_new_primed_tnt(java_srv, rt.bedrock_srv, combat_sim::g_primed_tnt);
+            g_tnt_expls.clear();
+            let _ = combat_sim::tick_primed_tnt(combat_sim::g_primed_tnt, w, players, mobs, g_tnt_expls);
+            for &ex in g_tnt_expls {
+                crossplay::broadcast_tnt_explosion(java_srv, rt.bedrock_srv, ex.x, ex.y, ex.z, ex.power);
+            }
+            crossplay::sync_primed_tnt(java_srv, rt.bedrock_srv, combat_sim::g_primed_tnt, w.age as! u64);
+            combat_sim::compact_primed_tnt(combat_sim::g_primed_tnt);
+        }
+        if minecart::g_minecarts.items.len > 0 {
+            crossplay::sync_new_minecarts(java_srv, rt.bedrock_srv, minecart::g_minecarts);
+            minecart::tick_all(minecart::g_minecarts, w, players);
+            crossplay::sync_minecarts(java_srv, rt.bedrock_srv, minecart::g_minecarts);
         }
         if w.block_changes.len > 0 {
-            for bc in w.block_changes {
-                if bc.dim == world::DIM_OVERWORLD {
-                    crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, bc.x, bc.y, bc.z, bc.new_state);
-                }
-            }
+            crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
             w.block_changes.clear();
         }
         if has_online {
@@ -250,7 +340,8 @@ fn tick_once(
             }
         }
 
-        if rt.cfg.world.spawn_mobs && (rt.ticks_executed % 5) == 0 {
+        // Stagger mob spawning (phase 1 mod 5) and gate behind 25ms tick budget
+        if has_online && rt.cfg.world.spawn_mobs && (rt.ticks_executed % 5) == 1 && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
             let bedrock_spawn = config::eq_ignore_case(rt.cfg.world.spawn_mode, "bedrock");
             let _ = mobspawn::spawn_tick(w, players, mobs, w.rng_state, bedrock_spawn);
         }
@@ -263,6 +354,14 @@ fn tick_once(
             drops::tick_world(drop_store, w);
         }
     }
+    if w.weather_changed {
+        crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state);
+        w.weather_changed = false;
+    } else if w.weather_state.rain_level_changed || w.weather_state.thunder_level_changed {
+        crossplay::broadcast_weather_levels(java_srv, w.weather_state);
+    }
+    w.weather_state.rain_level_changed = false;
+    w.weather_state.thunder_level_changed = false;
     rt.ticks_executed++;
 
     if has_online {
@@ -274,18 +373,23 @@ fn tick_once(
     if has_online && mobs.mobs.len > 0 && (rt.ticks_executed % 2) == 0 {
         crossplay::sync_mobs(java_srv, rt.bedrock_srv, mobs);
     }
-    if (rt.ticks_executed % 5) == 0 {
+    // Stagger furnace sync (phase 3 mod 5) away from mob spawn (phase 1) and 20-tick sync (phase 0/10)
+    if containers.furnaces.len > 0 && (rt.ticks_executed % 5) == 3 {
         let _ = crossplay::sync_furnace_block_states(containers, w, java_srv, rt.bedrock_srv);
         if has_online {
             java_proto::sync_open_furnaces(java_srv, containers);
+            bedrock_proto::sync_open_furnaces(rt.bedrock_srv, containers);
         }
     }
-    anticheat::decay_all(anticheat::g_engine);
-    if (rt.ticks_executed % 20) == 0 {
-        if has_online {
-            crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
-            let _ = crossplay::sync_locator_bar(java_srv, players, rt.cfg.world.locator_bar);
-        }
+    if has_online {
+        anticheat::decay_all(anticheat::g_engine);
+    }
+    if has_online && (rt.ticks_executed % 20) == 0 {
+        crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
+        let _ = crossplay::sync_locator_bar(java_srv, players, rt.cfg.world.locator_bar);
+    }
+    // Stagger idle worldgen release (phase 10 mod 20) away from time/locator broadcast (phase 0)
+    if (rt.ticks_executed % 20) == 10 {
         terrain::release_steel_if_idle(3000000000);
     }
 
@@ -293,7 +397,7 @@ fn tick_once(
     if plugin::g_bus.host_actions.len > 0 {
         g_host_acts.clear();
         plugin::drain_host_actions(plugin::g_bus, g_host_acts);
-        for a in g_host_acts {
+        for &a in g_host_acts {
             match a.kind {
                 Broadcast => {
                     crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, a.text);
@@ -312,35 +416,47 @@ fn tick_once(
             }
         }
     }
-    if (rt.ticks_executed % 200) == 0 && w.chunks.len > 0 {
-        // Evict chunks far from the active player (or all non-spawn chunks when empty)
-        var found_p = false;
-        var pcx:        i32 = 0;
-        var pcz:        i32 = 0;
-        var online_cnt: i32 = 0;
-        for p in players.players {
-            if p.online {
-                online_cnt++;
-                if !found_p {
-                    pcx = world::floor_div16(p.x as i32);
-                    pcz = world::floor_div16(p.z as i32);
-                    found_p = true;
+
+    // Stagger chunk eviction (phase 107 mod 200) and defer when tick work already exceeds 25ms
+    if (rt.ticks_executed % 200) == 107 {
+        rt.evict_pending = true;
+    }
+    var did_evict = false;
+    if rt.evict_pending {
+        if w.chunks.len == 0 {
+            rt.evict_pending = false;
+        } else if (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
+            // Evict chunks far from the active player (or all non-spawn chunks when empty)
+            var found_p = false;
+            var pcx:        i32 = 0;
+            var pcz:        i32 = 0;
+            var online_cnt: i32 = 0;
+            for &p in players.players {
+                if p.online {
+                    online_cnt++;
+                    if !found_p {
+                        pcx = world::floor_div16(p.x as i32);
+                        pcz = world::floor_div16(p.z as i32);
+                        found_p = true;
+                    }
                 }
             }
-        }
-        if online_cnt == 0 {
-            let _ = world::evict_far_chunks(w, world::floor_div16(w.spawn_x), world::floor_div16(w.spawn_z), 1);
-        } else if online_cnt == 1 {
-            let keep_r = (if rt.cfg.java.view_distance > rt.cfg.bedrock.view_distance { rt.cfg.java.view_distance } else { rt.cfg.bedrock.view_distance }) + 2;
-            let _ = world::evict_far_chunks(w, pcx, pcz, keep_r);
+            if online_cnt == 0 {
+                let _ = world::evict_far_chunks(w, world::floor_div16(w.spawn_x), world::floor_div16(w.spawn_z), 1);
+            } else if online_cnt == 1 {
+                let keep_r = (if rt.cfg.java.view_distance > rt.cfg.bedrock.view_distance { rt.cfg.java.view_distance } else { rt.cfg.bedrock.view_distance }) + 2;
+                let _ = world::evict_far_chunks(w, pcx, pcz, keep_r);
+            }
+            rt.evict_pending = false;
+            did_evict = true;
         }
     }
 
     // Poll interactive console stdin commands when running in plain (non-TUI) mode
     if !logging::tui_active {
-        var cmd_line: u8[>..] = [];
-        if net::stdin_readline(cmd_line) {
-            let res = command::dispatch("console", true, cmd_line, w, players, perms);
+        g_cmd_line.clear();
+        if net::stdin_readline(g_cmd_line) {
+            let res = command::dispatch("console", true, g_cmd_line, w, players, perms);
             if res.output.len > 0 {
                 logging::info("console", res.output);
             }
@@ -348,19 +464,35 @@ fn tick_once(
         }
     }
 
+    // Defer autosave if chunk eviction already ran this tick or tick work exceeds 25ms
     let autosave_ticks = (rt.cfg.world.autosave_seconds as i64) * 20;
-    if rt.cfg.world.persistence && autosave_ticks > 0 && (rt.ticks_executed % autosave_ticks) == 0 {
-        let saved = world::save_dirty_chunks(w);
-        save_all_players(rt, players);
-        if containers.dirty {
-            var dim_dir: u8[>..] = [];
-            format(dim_dir, rt.cfg.world.directory, "/dimensions");
-            let _ = container::save_file(dim_dir, containers);
+    if rt.cfg.world.persistence && autosave_ticks > 0 {
+        if (rt.ticks_executed % autosave_ticks) == 0 {
+            rt.autosave_pending = true;
         }
-        if saved > 0 {
-            var msg: u8[>..] = [];
-            format(msg, "Autosaved ", saved, " dirty chunks");
-            logging::info("Server", msg);
+        if rt.autosave_pending && !did_evict && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
+            let saved = world::save_dirty_chunks(w);
+            if has_online {
+                save_all_players(rt, players);
+            }
+            if containers.dirty {
+                g_save_dir.clear();
+                format(g_save_dir, rt.cfg.world.directory, "/dimensions");
+                let _ = container::save_file(g_save_dir, containers);
+            }
+            if saved > 0 {
+                g_save_msg.clear();
+                format(g_save_msg, "Autosaved ", saved, " dirty chunks");
+                logging::info("Server", g_save_msg);
+            }
+            rt.autosave_pending = false;
         }
     }
+
+    // Flush any remaining Java TX buffers immediately after tick broadcasts before sleeping.
+    if java_srv.conns.len > 0 {
+        java_proto::flush_all_tx(java_srv);
+    }
+
+    record_tick_work(rt, clock_ns() - tick_start_ns);
 }

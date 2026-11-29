@@ -33,10 +33,14 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
     let fx = floor(s.mobs[idx].x) as i32;
     let fy = floor(s.mobs[idx].y) as i32;
     let fz = floor(s.mobs[idx].z) as i32;
-    let in_water = blocks::is_water(world::get_block(w, fx, fy, fz))
-        || blocks::is_water(world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz));
+    let in_water = is_block_wet(world::get_block(w, fx, fy, fz))
+        || is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz));
     if in_water && def.movement_mode != MOVE_SWIM {
-        step *= 0.55;
+        if !def.can_float || def.species_id == MOB_IRON_GOLEM {
+            step *= 0.65;
+        } else {
+            step *= 0.55;
+        }
     }
     if !s.mobs[idx].on_ground && !in_water && s.mobs[idx].fall_distance > 1.5 {
         return;
@@ -109,15 +113,24 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
         slid = true;
     }
 
-    // 1-block step-up jump
+    // 1-block step-up jump (and shoreline exit hop for floating mobs in water)
     if blocked_feet {
         let can_step_up = !solid_at_footprint(w, nx, base_y + 1, nz, MOB_HALF_WIDTH)
             && !solid_at_footprint(w, nx, base_y + 2, nz, MOB_HALF_WIDTH)
             && !solid_at_footprint(w, s.mobs[idx].x, base_y + 2, s.mobs[idx].z, MOB_HALF_WIDTH);
-        if can_step_up && s.mobs[idx].jump_cooldown == 0 && (s.mobs[idx].on_ground || in_water) {
-            jump_mob(s.mobs[idx]);
-            s.mobs[idx].stuck_ticks = 0;
-            return;
+        if can_step_up && s.mobs[idx].jump_cooldown == 0 {
+            if s.mobs[idx].on_ground {
+                jump_mob(s.mobs[idx]);
+                s.mobs[idx].stuck_ticks = 0;
+                return;
+            } else if in_water && def.can_float && def.species_id != MOB_IRON_GOLEM && def.movement_mode != MOVE_SWIM {
+                // Vanilla shoreline hop-out: allows floating land mobs to climb onto a 1-block dry bank.
+                s.mobs[idx].vy = 0.30;
+                s.mobs[idx].on_ground = false;
+                s.mobs[idx].jump_cooldown = 8;
+                s.mobs[idx].stuck_ticks = 0;
+                return;
+            }
         }
         if !s.mobs[idx].on_ground && s.mobs[idx].vy > 0.0 && can_step_up {
             return;
@@ -173,6 +186,25 @@ fn navigate_to(s: Store&, idx: i64, def: MobDef, w: world::World&, tx: f64, ty: 
         return;
     }
 
+    if def.movement_mode == MOVE_SWIM {
+        let fx = floor(s.mobs[idx].x) as i32;
+        let fy = floor(s.mobs[idx].y) as i32;
+        let fz = floor(s.mobs[idx].z) as i32;
+        let in_water = is_block_wet(world::get_block(w, fx, fy, fz))
+            || is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz));
+        if in_water {
+            // Aquatic 3D swimming: adjust vertical velocity smoothly toward target without bouncing out of water.
+            let dy = ty - s.mobs[idx].y;
+            var dv = dy * 0.08;
+            if dv > 0.04 { dv = 0.04; } else if dv < -0.04 { dv = -0.04; }
+            s.mobs[idx].vy += dv;
+            if s.mobs[idx].vy > 0.12 { s.mobs[idx].vy = 0.12; }
+            else if s.mobs[idx].vy < -0.12 { s.mobs[idx].vy = -0.12; }
+            step_horizontal(s, idx, def, w, tx - s.mobs[idx].x, tz - s.mobs[idx].z, speed, true);
+            return;
+        }
+    }
+
     let gx = floor(tx) as i32;
     let gy = floor(ty) as i32;
     let gz = floor(tz) as i32;
@@ -222,9 +254,33 @@ fn flee_from(s: Store&, idx: i64, def: MobDef, w: world::World&, fx: f64, fz: f6
 }
 
 fn wander_step(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) {
-    let walk_chance = if s.mobs[idx].baby && !def.hostile { 0.03 } else { 0.0125 };
-    let walk_len: i32 = if s.mobs[idx].baby && !def.hostile { 40 } else { 80 };
-    let walk_jitter = if s.mobs[idx].baby && !def.hostile { 80 } else { 160 };
+    let fx0 = floor(s.mobs[idx].x) as i32;
+    let fy0 = floor(s.mobs[idx].y) as i32;
+    let fz0 = floor(s.mobs[idx].z) as i32;
+    let in_water_cur = is_block_wet(world::get_block(w, fx0, fy0, fz0))
+        || is_block_wet(world::get_block(w, fx0, floor(s.mobs[idx].y + 0.4) as i32, fz0));
+
+    // Pure aquatic fish/sea mobs (non-undead MOVE_SWIM) flop helplessly on dry land.
+    if def.movement_mode == MOVE_SWIM && !def.is_undead && !in_water_cur {
+        if s.mobs[idx].on_ground && s.mobs[idx].jump_cooldown == 0 && r.rand_flt() < 0.25 {
+            s.mobs[idx].vy = 0.28;
+            s.mobs[idx].on_ground = false;
+            s.mobs[idx].jump_cooldown = 10;
+            set_body_yaw(s.mobs[idx], r.rand_flt() * 360.0 - 180.0);
+            let rad = s.mobs[idx].yaw * DEG_TO_RAD;
+            try_nudge_xz(s.mobs[idx], w, -sin(rad) * 0.15, cos(rad) * 0.15);
+        }
+        return;
+    }
+
+    if s.mobs[idx].wander_timer > 0 {
+        s.mobs[idx].wander_timer--;
+        return;
+    }
+
+    let walk_chance = if s.mobs[idx].baby && !def.hostile { 0.03 } else if def.movement_mode == MOVE_SWIM && in_water_cur { 0.04 } else { 0.015 };
+    let walk_len: i32 = if s.mobs[idx].baby && !def.hostile { 30 } else { 40 };
+    let walk_jitter = if s.mobs[idx].baby && !def.hostile { 50 } else { 70 };
 
     if s.mobs[idx].baby && !def.hostile && s.mobs[idx].on_ground && s.mobs[idx].jump_cooldown == 0 && r.rand_flt() < 0.01 {
         jump_mob(s.mobs[idx]);
@@ -247,24 +303,50 @@ fn wander_step(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) {
         let rad = s.mobs[idx].yaw * DEG_TO_RAD;
         let dx = -sin(rad);
         let dz = cos(rad);
-        // WaterAvoidingRandomStrollGoal: avoid walking off >2-block cliffs or into water when dry.
-        if def.movement_mode != MOVE_SWIM && def.movement_mode != MOVE_FLY && def.movement_mode != MOVE_HOVER {
-            let ahead_x = floor(s.mobs[idx].x + dx * 0.8) as i32;
-            let ahead_z = floor(s.mobs[idx].z + dz * 0.8) as i32;
-            let fy = floor(s.mobs[idx].y) as i32;
-            let in_water_now = blocks::is_water(world::get_block(w, floor(s.mobs[idx].x) as i32, fy, floor(s.mobs[idx].z) as i32));
-            let ahead_water = blocks::is_water(world::get_block(w, ahead_x, fy, ahead_z))
-                || blocks::is_water(world::get_block(w, ahead_x, fy - 1, ahead_z));
-            let has_ground = blocks::is_solid(world::get_block(w, ahead_x, fy, ahead_z))
-                || blocks::is_solid(world::get_block(w, ahead_x, fy - 1, ahead_z))
-                || blocks::is_solid(world::get_block(w, ahead_x, fy - 2, ahead_z));
-            if (!in_water_now && ahead_water) || (!in_water_now && !has_ground) {
+        // Aquatic 3D wandering: keep inside water and smoothly adjust depth without breaching the surface.
+        if def.movement_mode == MOVE_SWIM && in_water_cur {
+            let ahead_x = floor(s.mobs[idx].x + dx * 0.9) as i32;
+            let ahead_z = floor(s.mobs[idx].z + dz * 0.9) as i32;
+            let ahead_wet = is_block_wet(world::get_block(w, ahead_x, fy0, ahead_z))
+                || is_block_wet(world::get_block(w, ahead_x, fy0 + 1, ahead_z));
+            if !ahead_wet {
                 set_body_yaw(s.mobs[idx], (s.mobs[idx].yaw as f64) + 120.0 + r.rand_flt() * 120.0);
                 s.mobs[idx].walk_ticks = 0;
                 return;
             }
+            let above_wet = is_block_wet(world::get_block(w, fx0, fy0 + 2, fz0));
+            let below_solid = blocks::is_solid(world::get_block(w, fx0, fy0 - 1, fz0));
+            if !above_wet {
+                s.mobs[idx].vy -= 0.015;
+            } else if below_solid {
+                s.mobs[idx].vy += 0.015;
+            } else if r.rand_flt() < 0.08 {
+                s.mobs[idx].vy += (r.rand_flt() - 0.5) * 0.04;
+            }
+            if s.mobs[idx].vy > 0.06 { s.mobs[idx].vy = 0.06; }
+            else if s.mobs[idx].vy < -0.06 { s.mobs[idx].vy = -0.06; }
+        }
+        // WaterAvoidingRandomStrollGoal: avoid walking off >2-block cliffs or into water when dry.
+        if def.movement_mode != MOVE_SWIM && def.movement_mode != MOVE_FLY && def.movement_mode != MOVE_HOVER {
+            let ahead_x = floor(s.mobs[idx].x + dx * 0.8) as i32;
+            let ahead_z = floor(s.mobs[idx].z + dz * 0.8) as i32;
+            let ahead_water = is_block_wet(world::get_block(w, ahead_x, fy0, ahead_z))
+                || is_block_wet(world::get_block(w, ahead_x, fy0 - 1, ahead_z));
+            let has_ground = blocks::is_solid(world::get_block(w, ahead_x, fy0, ahead_z))
+                || blocks::is_solid(world::get_block(w, ahead_x, fy0 - 1, ahead_z))
+                || blocks::is_solid(world::get_block(w, ahead_x, fy0 - 2, ahead_z));
+            if (!in_water_cur && ahead_water) || (!in_water_cur && !has_ground) {
+                set_body_yaw(s.mobs[idx], (s.mobs[idx].yaw as f64) + 120.0 + r.rand_flt() * 120.0);
+                s.mobs[idx].walk_ticks = 0;
+                s.mobs[idx].wander_timer = 15 + (r.rand_int(35) as i32);
+                return;
+            }
         }
         s.mobs[idx].walk_ticks--;
+        if s.mobs[idx].walk_ticks == 0 && def.movement_mode != MOVE_SWIM {
+            // Brief natural idle pause between strolls so mobs look around instead of walking non-stop.
+            s.mobs[idx].wander_timer = 20 + (r.rand_int(60) as i32);
+        }
         s.mobs[idx].wander_dx = dx * def.wander_speed * SPEED_TO_BLOCKS_PER_TICK;
         s.mobs[idx].wander_dz = dz * def.wander_speed * SPEED_TO_BLOCKS_PER_TICK;
         step_horizontal(s, idx, def, w, dx, dz, def.wander_speed, true);

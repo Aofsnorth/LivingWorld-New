@@ -1,0 +1,24 @@
+{
+  "namespace": "hud",
+  "hud_actionbar_text": {
+    "anchor_from": "center",
+    "anchor_to": "center",
+    "offset": [0, 14],
+    "layer": 31,
+    "controls": [
+      {
+        "actionbar_message": {
+          "type": "label",
+          "anchor_from": "center",
+          "anchor_to": "center",
+          "color": "$tool_tip_text",
+          "text": "$actionbar_text",
+          "font_size": "small",
+          "shadow": true,
+          "localize": false,
+          "alpha": "@hud.anim_actionbar_text_alpha_out"
+        }
+      }
+    ]
+  }
+}

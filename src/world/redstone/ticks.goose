@@ -9,6 +9,57 @@ import world.redstone.power;
 import world.redstone.components;
 import world.redstone.propagate;
 
+struct ActivePlate {
+    dim:      i32,
+    x:        i32,
+    y:        i32,
+    z:        i32,
+    occupied: bool,
+}
+
+var g_active_plates:   ActivePlate[>..] = [];
+var g_released_plates: BlockPos[>..]    = [];
+
+fn set_plate_occupied(dim: i32, x: i32, y: i32, z: i32, occupied: bool) {
+    for i in g_active_plates.len {
+        if g_active_plates[i].dim == dim
+            && g_active_plates[i].x == x
+            && g_active_plates[i].y == y
+            && g_active_plates[i].z == z {
+            g_active_plates[i].occupied = occupied;
+            return;
+        }
+    }
+    if !occupied { return; }
+    if g_active_plates.len < 256 {
+        g_active_plates.push(ActivePlate { dim: dim, x: x, y: y, z: z, occupied: true });
+    } else {
+        for i in g_active_plates.len {
+            if !g_active_plates[i].occupied {
+                g_active_plates[i] = ActivePlate { dim: dim, x: x, y: y, z: z, occupied: true };
+                return;
+            }
+        }
+        g_active_plates[0] = ActivePlate { dim: dim, x: x, y: y, z: z, occupied: true };
+    }
+}
+
+fn is_plate_occupied(dim: i32, x: i32, y: i32, z: i32) -> bool {
+    for &ap in g_active_plates {
+        if ap.occupied && ap.dim == dim && ap.x == x && ap.y == y && ap.z == z {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn drain_released_plates(out: BlockPos[>..]&) {
+    for &p in g_released_plates {
+        out.push(p);
+    }
+    g_released_plates.clear();
+}
+
 fn tick_torch(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_redstone_torch(cur) { return false; }
@@ -176,8 +227,14 @@ fn tick_scheduled(w: world::World&) -> i32 {
                 processed++;
             }
         } else if has_sub(name, "pressure_plate") {
+            let is_weighted = has_sub(name, "weighted_pressure_plate");
+            if is_plate_occupied(st.dim, st.x, st.y, st.z) {
+                let recheck_delay: i64 = if is_weighted { 10 } else { 20 };
+                world::schedule_tick(w, st.dim, st.x, st.y, st.z, recheck_delay, world::TICK_KIND_REDSTONE, 0);
+                continue;
+            }
             var updated = false;
-            if has_sub(name, "weighted_pressure_plate") {
+            if is_weighted {
                 let next, ok = set_prop_int(cur, "power", 0);
                 if ok {
                     world::set_block_dim(w, st.dim, st.x, st.y, st.z, next);
@@ -194,6 +251,9 @@ fn tick_scheduled(w: world::World&) -> i32 {
                 if st.dim == world::DIM_OVERWORLD {
                     let _ = notify_observers(w, st.x, st.y, st.z);
                     let _ = propagate_from(w, st.x, st.y, st.z);
+                    if g_released_plates.len < 64 {
+                        g_released_plates.push(BlockPos { x: st.x, y: st.y, z: st.z });
+                    }
                 }
                 processed++;
             }

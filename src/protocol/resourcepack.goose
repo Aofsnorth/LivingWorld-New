@@ -4,6 +4,7 @@ namespace resourcepack;
 
 import std;
 import os;
+import binary;
 import core.net;
 
 enum PackEdition {
@@ -456,4 +457,231 @@ fn convert_dir(src_dir: const u8[:], dst_dir: const u8[:]) -> ConvertReport {
     }
     rep.ok = write_file(mpath, manifest);
     return rep;
+}
+
+// IEEE 802.3 CRC-32 for uncompressed (STORED) ZIP resource pack archives.
+fn zip_crc32(data: const u8[:]) -> u32 {
+    var crc: u32 = 0xFFFFFFFF;
+    let poly: u32 = 0xEDB88320;
+    for i in data.len {
+        crc = crc ^ data[i];
+        for _ in 8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ poly;
+            } else {
+                crc = crc >> 1;
+            }
+        }
+    }
+    return crc ^ 0xFFFFFFFF;
+}
+
+struct ZipEntryMeta {
+    name:     u8[..256] = "",
+    crc:      u32       = 0,
+    size:     u32       = 0,
+    local_of: u32       = 0,
+}
+
+// Packs all files inside `dir_path` into a valid uncompressed (STORED) ZIP archive in `out`.
+fn pack_dir_to_zip(dir_path: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if !is_dir(dir_path) { return false; }
+
+    var queue: u8[..256][>..] = [];
+    queue.push("");
+    var head:    i64               = 0;
+    var entries: ZipEntryMeta[>..] = [];
+
+    while head < queue.len {
+        let rel_dir: const u8[:] = queue[head];
+        head += 1;
+
+        var cur_dir: u8[>..] = [];
+        if rel_dir.len == 0 {
+            cur_dir.append(dir_path);
+        } else {
+            format(cur_dir, dir_path, "/", rel_dir);
+        }
+        var listing: u8[>..] = [];
+        if !list_dir(cur_dir, listing) { continue; }
+
+        var start: i64 = 0;
+        for i in listing.len {
+            if listing[i] == '\n' {
+                let name = listing[start..i];
+                start = i + 1;
+                if name.len == 0 { continue; }
+                var rel_path: u8[>..] = [];
+                if rel_dir.len == 0 {
+                    rel_path.append(name);
+                } else {
+                    format(rel_path, rel_dir, "/", name);
+                }
+                var full_path: u8[>..] = [];
+                format(full_path, dir_path, "/", rel_path);
+                if is_dir(full_path) {
+                    if rel_path.len <= 256 {
+                        var sub: u8[..256] = "";
+                        for k in rel_path.len { sub.push(rel_path[k]); }
+                        queue.push(sub);
+                    }
+                } else {
+                    var fdata: u8[>..] = [];
+                    if !read_file(full_path, fdata) { continue; }
+                    let local_off = out.len as u32;
+                    let crc = zip_crc32(fdata);
+                    let fsize = fdata.len as u32;
+                    let nlen = rel_path.len as u16;
+
+                    // Local File Header (PK\x03\x04)
+                    binary::write_u32le(out, 0x04034B50);
+                    binary::write_u16le(out, 20);    // version needed to extract (2.0)
+                    binary::write_u16le(out, 0);     // general purpose bit flag
+                    binary::write_u16le(out, 0);     // compression method = 0 (STORED)
+                    binary::write_u16le(out, 0);     // mod time
+                    binary::write_u16le(out, 0);     // mod date
+                    binary::write_u32le(out, crc);
+                    binary::write_u32le(out, fsize); // compressed size
+                    binary::write_u32le(out, fsize); // uncompressed size
+                    binary::write_u16le(out, nlen);
+                    binary::write_u16le(out, 0);     // extra field length
+                    out.append(rel_path);
+                    out.append(fdata);
+
+                    var meta = ZipEntryMeta { crc: crc, size: fsize, local_of: local_off };
+                    let cap = if rel_path.len < 256 { rel_path.len } else { 256 };
+                    for k in cap { meta.name.push(rel_path[k]); }
+                    entries.push(meta);
+                }
+            }
+        }
+    }
+
+    if entries.len == 0 { return false; }
+
+    let cd_start = out.len as u32;
+    for ei in entries.len {
+        let e = entries[ei];
+        // Central Directory File Header (PK\x01\x02)
+        binary::write_u32le(out, 0x02014B50);
+        binary::write_u16le(out, 20); // version made by
+        binary::write_u16le(out, 20); // version needed
+        binary::write_u16le(out, 0);  // flags
+        binary::write_u16le(out, 0);  // method = STORED
+        binary::write_u16le(out, 0);  // mod time
+        binary::write_u16le(out, 0);  // mod date
+        binary::write_u32le(out, e.crc);
+        binary::write_u32le(out, e.size);
+        binary::write_u32le(out, e.size);
+        binary::write_u16le(out, e.name.len as u16);
+        binary::write_u16le(out, 0);  // extra len
+        binary::write_u16le(out, 0);  // comment len
+        binary::write_u16le(out, 0);  // disk number start
+        binary::write_u16le(out, 0);  // internal file attrs
+        binary::write_u32le(out, 0);  // external file attrs
+        binary::write_u32le(out, e.local_of);
+        out.append(e.name);
+    }
+    let cd_size = (out.len as u32) - cd_start;
+
+    // End of Central Directory Record (PK\x05\x06)
+    binary::write_u32le(out, 0x06054B50);
+    binary::write_u16le(out, 0);                   // disk number
+    binary::write_u16le(out, 0);                   // disk with central dir
+    binary::write_u16le(out, entries.len as u16);  // entries on this disk
+    binary::write_u16le(out, entries.len as u16);  // total entries
+    binary::write_u32le(out, cd_size);
+    binary::write_u32le(out, cd_start);
+    binary::write_u16le(out, 0);                   // comment len
+    return true;
+}
+
+// Extracts the first `"uuid": "<value>"` string value from a Bedrock manifest.json buffer.
+fn extract_manifest_uuid(json: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    let key = "\"uuid\"";
+    if json.len < key.len + 4 { return false; }
+    var i: i64 = 0;
+    while i + key.len < json.len {
+        if json[i..i + key.len] == key {
+            var j = i + key.len;
+            while j < json.len && (json[j] == ' ' || json[j] == '\t' || json[j] == '\r' || json[j] == '\n' || json[j] == ':') {
+                j++;
+            }
+            if j < json.len && json[j] == '"' {
+                j++;
+                let start = j;
+                while j < json.len && json[j] != '"' { j++; }
+                if j > start && (j - start) <= 40 {
+                    out.append(json[start..j]);
+                    return true;
+                }
+            }
+        }
+        i++;
+    }
+    return false;
+}
+
+// Extracts the first `"version": [maj, min, pat]` array as `"maj.min.pat"` from manifest.json.
+fn extract_manifest_version(json: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    let key = "\"version\"";
+    if json.len < key.len + 5 { return false; }
+    var i: i64 = 0;
+    while i + key.len < json.len {
+        if json[i..i + key.len] == key {
+            var j = i + key.len;
+            while j < json.len && json[j] != '[' && json[j] != '\n' { j++; }
+            if j < json.len && json[j] == '[' {
+                j++;
+                var nums: i32[3] = [1, 0, 0];
+                var nidx: i64    = 0;
+                while j < json.len && json[j] != ']' && nidx < 3 {
+                    if json[j] >= '0' && json[j] <= '9' {
+                        var v: i32 = 0;
+                        while j < json.len && json[j] >= '0' && json[j] <= '9' {
+                            v = v * 10 + (json[j] - '0');
+                            j++;
+                        }
+                        nums[nidx] = v;
+                        nidx++;
+                    } else {
+                        j++;
+                    }
+                }
+                if nidx == 3 {
+                    format(out, nums[0], ".", nums[1], ".", nums[2]);
+                    return true;
+                }
+            }
+        }
+        i++;
+    }
+    return false;
+}
+
+// Loads a Bedrock resource pack directory (containing `manifest.json`), packages it into an
+// in-memory ZIP archive, and registers it in `reg` (with empty URL so only Bedrock serves it).
+// Returns false safely when the directory or manifest is absent.
+fn load_bedrock_pack_dir(reg: Registry&, dir_path: const u8[:], mandatory: bool) -> bool {
+    var mpath: u8[>..] = [];
+    format(mpath, dir_path, "/manifest.json");
+    if !file_exists(mpath) { return false; }
+    var mjson: u8[>..] = [];
+    if !read_file(mpath, mjson) || mjson.len == 0 { return false; }
+    var uuid: u8[>..] = [];
+    if !extract_manifest_uuid(mjson, uuid) { return false; }
+    let _, valid_uuid = parse_uuid_bytes(uuid);
+    if !valid_uuid { return false; }
+    if find_by_uuid(reg, uuid) >= 0 { return true; }
+    var ver: u8[>..] = [];
+    if !extract_manifest_version(mjson, ver) {
+        ver.append("1.0.0");
+    }
+    var zip_bytes: u8[>..] = [];
+    if !pack_dir_to_zip(dir_path, zip_bytes) || zip_bytes.len == 0 { return false; }
+    register_bytes(reg, uuid, ver, zip_bytes, mandatory);
+    return true;
 }

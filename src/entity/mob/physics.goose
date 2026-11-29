@@ -7,6 +7,7 @@ import gameplay.blocks;
 import gameplay.combat;
 import world.world;
 import world.chunk;
+import world.weather;
 import entity.player;
 import entity.pathfind;
 import entity.sound;
@@ -181,10 +182,46 @@ fn finish_mob_landing(s: Store&, idx: i64, def: MobDef, w: world::World&, land_y
     return !s.mobs[idx].alive;
 }
 
+fn is_block_wet(blk: u16) -> bool {
+    return blocks::is_water(blk) || blocks::is_waterlogged(blk);
+}
+
 fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
+    let fx = floor(s.mobs[idx].x) as i32;
+    let fy = floor(s.mobs[idx].y) as i32;
+    let fz = floor(s.mobs[idx].z) as i32;
+    let feet_blk = world::get_block(w, fx, fy, fz);
+    let in_water = is_block_wet(feet_blk)
+        || is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz));
+
     if def.movement_mode == MOVE_FLY {
-        // Flying mobs (Phantom/Blaze) control vertical position directly without gravity.
-        let sy = world::surface_y(w, floor(s.mobs[idx].x) as i32, floor(s.mobs[idx].z) as i32) + 1;
+        if in_water {
+            s.mobs[idx].fall_distance = 0.0;
+            if def.water_sensitive {
+                // Blaze in water experiences drag and does not instantly rocket out before water damage applies.
+                s.mobs[idx].vy = s.mobs[idx].vy * WATER_DRAG - 0.01;
+                if s.mobs[idx].vy < -0.08 { s.mobs[idx].vy = -0.08; }
+                if s.mobs[idx].vy > 0.08 { s.mobs[idx].vy = 0.08; }
+                let next_y = s.mobs[idx].y + s.mobs[idx].vy;
+                let check_y = floor(next_y) as i32;
+                if s.mobs[idx].vy <= 0.0 && solid_at_footprint(w, s.mobs[idx].x, check_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
+                    s.mobs[idx].y = check_y + 1;
+                    s.mobs[idx].vy = 0.0;
+                    s.mobs[idx].on_ground = true;
+                } else {
+                    s.mobs[idx].y = next_y;
+                    s.mobs[idx].on_ground = false;
+                }
+                return false;
+            }
+            // Non-water-sensitive flyers (Phantom/Bee) lift gently out of water.
+            s.mobs[idx].y += 0.06;
+            s.mobs[idx].vy = 0.0;
+            s.mobs[idx].on_ground = false;
+            return false;
+        }
+        // Flying mobs (Phantom/Blaze/Bee) control vertical position directly without gravity.
+        let sy = world::surface_y(w, fx, fz) + 1;
         let min_alt = (sy as f64) + 1.5;
         if s.mobs[idx].y < min_alt {
             s.mobs[idx].y += 0.08;
@@ -195,27 +232,61 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
         return false;
     }
 
-    let fx = floor(s.mobs[idx].x) as i32;
-    let fy = floor(s.mobs[idx].y) as i32;
-    let fz = floor(s.mobs[idx].z) as i32;
-    let feet_blk = world::get_block(w, fx, fy, fz);
-    let in_water = blocks::is_water(feet_blk)
-        || blocks::is_water(world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz));
-
     if in_water {
         s.mobs[idx].fall_distance = 0.0;
-        s.mobs[idx].vy *= 0.8;
-        if def.movement_mode == MOVE_SWIM {
-            s.mobs[idx].vy -= 0.005;
-        } else {
-            s.mobs[idx].vy -= 0.015;
+        if !def.fire_immune && s.mobs[idx].fire_ticks > 0 {
+            s.mobs[idx].fire_ticks = 0;
+            s.mobs[idx].burn_tick = 0;
         }
-        if s.mobs[idx].vy < -0.08 { s.mobs[idx].vy = -0.08; }
-        let next_y = s.mobs[idx].y + s.mobs[idx].vy;
+        s.mobs[idx].vx *= WATER_DRAG;
+        s.mobs[idx].vz *= WATER_DRAG;
+        s.mobs[idx].vy *= WATER_DRAG;
+        if def.movement_mode == MOVE_SWIM {
+            // Aquatic mobs swim smoothly in 3D underwater with minimal drift and never bounce out of water.
+            s.mobs[idx].vy -= 0.004;
+            if s.mobs[idx].vy < -0.12 { s.mobs[idx].vy = -0.12; }
+            if s.mobs[idx].vy > 0.12 { s.mobs[idx].vy = 0.12; }
+        } else if !def.can_float || def.species_id == MOB_IRON_GOLEM {
+            // Iron Golems sink to the underwater floor and walk along it without floating or drowning.
+            s.mobs[idx].vy -= 0.03;
+            if s.mobs[idx].vy < -0.16 { s.mobs[idx].vy = -0.16; }
+        } else {
+            // Vanilla water gravity (-0.02/tick) & drag (0.8); FloatGoal supplies +0.04 upward impulse capped at 0.16.
+            s.mobs[idx].vy -= WATER_GRAVITY;
+            if s.mobs[idx].vy < -0.12 { s.mobs[idx].vy = -0.12; }
+            if s.mobs[idx].vy > WATER_SWIM_MAX_VY { s.mobs[idx].vy = WATER_SWIM_MAX_VY; }
+        }
+        // Soul Sand (upward) & Magma Block (downward) bubble column forces
+        let mid_blk = world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz);
+        if blocks::is_bubble_up(feet_blk) || blocks::is_bubble_up(mid_blk) {
+            let above_air = !is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + def.height) as i32, fz));
+            let max_up: f64 = if above_air { 0.72 } else { 0.55 };
+            s.mobs[idx].vy += 0.08;
+            if s.mobs[idx].vy > max_up { s.mobs[idx].vy = max_up; }
+        } else if blocks::is_bubble_drag(feet_blk) || blocks::is_bubble_drag(mid_blk) {
+            s.mobs[idx].vy -= 0.06;
+            if s.mobs[idx].vy < -0.35 { s.mobs[idx].vy = -0.35; }
+        }
+        var next_y = s.mobs[idx].y + s.mobs[idx].vy;
+        // Aquatic mobs stay submerged instead of bouncing above the water surface.
+        if def.movement_mode == MOVE_SWIM && s.mobs[idx].vy > 0.0 {
+            let surf_check_y = floor(next_y + def.height * 0.5) as i32;
+            if !is_block_wet(world::get_block(w, fx, surf_check_y, fz)) {
+                s.mobs[idx].vy = 0.0;
+                next_y = s.mobs[idx].y;
+            }
+        }
+        // Prevent swimming upward into solid ceilings.
+        if s.mobs[idx].vy > 0.0 {
+            let head_y = floor(next_y + def.height - 0.1) as i32;
+            if head_y > fy && solid_at_footprint(w, s.mobs[idx].x, head_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
+                s.mobs[idx].vy = 0.0;
+                next_y = s.mobs[idx].y;
+            }
+        }
         if s.mobs[idx].vy <= 0.0 {
             let check_y = floor(next_y) as i32;
-            let blk = world::get_block(w, fx, check_y, fz);
-            if blocks::is_solid(blk) && blk != blocks::WATER {
+            if solid_at_footprint(w, s.mobs[idx].x, check_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
                 s.mobs[idx].y = check_y + 1;
                 s.mobs[idx].vy = 0.0;
                 s.mobs[idx].on_ground = true;
@@ -296,15 +367,27 @@ fn is_sky_exposed(w: world::World&, x: f64, y: f64, z: f64) -> bool {
     return y >= sy;
 }
 
+fn is_raining_at(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    if w.weather_state.phase == weather::Phase.Clear { return false; }
+    return is_sky_exposed(w, x, y, z);
+}
+
 fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bool) -> bool {
-    if !def.burns_in_daylight || def.fire_immune || !is_day { return false; }
-    if s.mobs[idx].has_helmet { return false; }
     let fx = floor(s.mobs[idx].x) as i32;
     let fy = floor(s.mobs[idx].y) as i32;
     let fz = floor(s.mobs[idx].z) as i32;
-    if blocks::is_water(world::get_block(w, fx, fy, fz)) || blocks::is_water(world::get_block(w, fx, fy + 1, fz)) {
+    let wet = is_block_wet(world::get_block(w, fx, fy, fz))
+        || is_block_wet(world::get_block(w, fx, fy + 1, fz))
+        || is_raining_at(w, s.mobs[idx].x, s.mobs[idx].y, s.mobs[idx].z);
+    if wet {
+        if !def.fire_immune && s.mobs[idx].fire_ticks > 0 {
+            s.mobs[idx].fire_ticks = 0;
+            s.mobs[idx].burn_tick = 0;
+        }
         return false;
     }
+    if !def.burns_in_daylight || def.fire_immune || !is_day { return false; }
+    if s.mobs[idx].has_helmet { return false; }
     if !is_sky_exposed(w, s.mobs[idx].x, s.mobs[idx].y, s.mobs[idx].z) { return false; }
 
     if s.mobs[idx].fire_ticks < 60 { s.mobs[idx].fire_ticks = 60; }
@@ -325,22 +408,25 @@ fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bo
     return false;
 }
 
-// Enderman random safe teleport (up to 16 attempts within +/-16 blocks XZ, requiring 3 blocks of dry clearance).
+// Enderman random safe teleport (up to 32 attempts within +/-16..32 blocks XZ, requiring 3 blocks of dry clearance).
 fn teleport_enderman_random(m: MobEntity&, w: world::World&, r: rng&) -> bool {
     let ox = floor(m.x) as i32;
     let oz = floor(m.z) as i32;
-    for _ in 16 {
-        let tx = ox + (r.rand_int(33) as i32) - 16;
-        let tz = oz + (r.rand_int(33) as i32) - 16;
+    for attempt in 32 {
+        let radius: i32 = if attempt < 16 { 32 } else { 16 };
+        let span = radius * 2 + 1;
+        let tx = ox + (r.rand_int(span) as i32) - radius;
+        let tz = oz + (r.rand_int(span) as i32) - radius;
         if tx == ox && tz == oz { continue; }
         let sy = world::surface_y(w, tx, tz);
         let ground, ok_g = world::get_block_if_loaded(w, tx, sy, tz);
-        if !ok_g || !blocks::is_solid(ground) { continue; }
+        if !ok_g || !blocks::is_solid(ground) || is_block_wet(ground) { continue; }
         let b0 = world::get_block(w, tx, sy + 1, tz);
         let b1 = world::get_block(w, tx, sy + 2, tz);
         let b2 = world::get_block(w, tx, sy + 3, tz);
         if blocks::is_solid(b0) || blocks::is_solid(b1) || blocks::is_solid(b2) { continue; }
         if blocks::is_fluid(b0) || blocks::is_fluid(b1) || blocks::is_fluid(b2) { continue; }
+        if is_block_wet(b0) || is_block_wet(b1) || is_block_wet(b2) { continue; }
         m.x = tx + 0.5;
         m.y = sy + 1;
         m.z = tz + 0.5;
@@ -363,17 +449,26 @@ fn try_enderman_dodge_projectile(s: Store&, mob_idx: i64, w: world::World&, r: r
     return teleport_enderman_random(s.mobs[mob_idx], w, r);
 }
 
+// Vanilla water-sensitive mobs (Blaze, Enderman, Snow Golem) take 1.0 HP every 10 ticks (0.5s) in water or rain.
 fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) -> bool {
     if !def.water_sensitive { return false; }
     let fx = floor(s.mobs[idx].x) as i32;
     let fy = floor(s.mobs[idx].y) as i32;
     let fz = floor(s.mobs[idx].z) as i32;
-    if !blocks::is_water(world::get_block(w, fx, fy, fz)) && !blocks::is_water(world::get_block(w, fx, fy + 1, fz)) {
+    var wet = is_block_wet(world::get_block(w, fx, fy, fz))
+        || is_block_wet(world::get_block(w, fx, fy + 1, fz));
+    if !wet && def.height >= 2.0 {
+        wet = is_block_wet(world::get_block(w, fx, fy + 2, fz));
+    }
+    if !wet {
+        wet = is_raining_at(w, s.mobs[idx].x, s.mobs[idx].y, s.mobs[idx].z);
+    }
+    if !wet {
         s.mobs[idx].water_dmg_tick = 0;
         return false;
     }
     s.mobs[idx].water_dmg_tick++;
-    if s.mobs[idx].water_dmg_tick >= 20 {
+    if s.mobs[idx].water_dmg_tick >= WATER_DAMAGE_TICKS {
         s.mobs[idx].water_dmg_tick = 0;
         s.mobs[idx].health -= 1.0;
         s.mobs[idx].hurt_ticks = 10;

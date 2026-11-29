@@ -32,7 +32,7 @@ fn is_invulnerable(invuln_ticks: i32) -> bool {
     return invuln_ticks > 0;
 }
 
-// Reports whether item_id is any vanilla sword (symbolic constants + registry lookup).
+// Reports whether item_id is any vanilla sword (excludes trident and mace).
 fn is_sword_item(item_id: u16) -> bool {
     if item_id == item::ITEM_AIR { return false; }
     if item_id == item::ITEM_WOODEN_SWORD
@@ -41,39 +41,38 @@ fn is_sword_item(item_id: u16) -> bool {
         || item_id == item::ITEM_DIAMOND_SWORD {
         return true;
     }
-    let gold = item::id_by_name("minecraft:golden_sword");
-    if gold != item::ITEM_AIR && item_id == gold { return true; }
-    let neth = item::id_by_name("minecraft:netherite_sword");
-    if neth != item::ITEM_AIR && item_id == neth { return true; }
-    return match item::props(item_id).tool_kind {
-        Sword => true,
-        _ => false,
-    };
+    let pr = item::props(item_id);
+    return pr.name == "minecraft:golden_sword"
+        || pr.name == "minecraft:copper_sword"
+        || pr.name == "minecraft:netherite_sword";
 }
 
-// Vanilla sword attack damage (material bonus + 1.0 base fist damage), or 1.0 for bare hand/non-sword.
+// Vanilla Java 1.9+ / 26.3 sword attack damage (total melee damage including 1.0 base fist), or 1.0 for non-swords.
 fn sword_damage(item_id: u16) -> f64 {
-    if item_id == item::ITEM_WOODEN_SWORD { return 5.0; }
-    if item_id == item::ITEM_STONE_SWORD { return 6.0; }
-    if item_id == item::ITEM_IRON_SWORD { return 7.0; }
-    if item_id == item::ITEM_DIAMOND_SWORD { return 8.0; }
-    let gold = item::id_by_name("minecraft:golden_sword");
-    if gold != item::ITEM_AIR && item_id == gold { return 5.0; }
-    let neth = item::id_by_name("minecraft:netherite_sword");
-    if neth != item::ITEM_AIR && item_id == neth { return 9.0; }
+    if item_id == item::ITEM_WOODEN_SWORD { return 4.0; }
+    if item_id == item::ITEM_STONE_SWORD { return 5.0; }
+    if item_id == item::ITEM_IRON_SWORD { return 6.0; }
+    if item_id == item::ITEM_DIAMOND_SWORD { return 7.0; }
     if is_sword_item(item_id) {
-        let bonus = item::props(item_id).attack_damage;
-        return if bonus > 0.0 { bonus + 1.0 } else { 1.0 };
+        let pr = item::props(item_id);
+        if pr.name == "minecraft:golden_sword" { return 4.0; }
+        if pr.name == "minecraft:copper_sword" { return 5.0; }
+        if pr.name == "minecraft:netherite_sword" { return 8.0; }
+        return if pr.attack_damage > 1.0 { pr.attack_damage } else { 1.0 };
     }
     return 1.0;
 }
 
-// Effective melee base damage for any held item (swords, axes, tools, or bare hand).
+// Effective melee base damage for any held item (vanilla Java 26.3 total attack damage).
 fn weapon_damage(item_id: u16) -> f64 {
     if item_id == item::ITEM_AIR { return 1.0; }
     if is_sword_item(item_id) { return sword_damage(item_id); }
-    let dmg = item::props(item_id).attack_damage;
-    return if dmg > 1.0 { dmg } else { 1.0 };
+    let pr = item::props(item_id);
+    if pr.name == "minecraft:stone_spear" || pr.name == "minecraft:copper_spear" { return 2.0; }
+    if pr.name == "minecraft:iron_spear" { return 3.0; }
+    if pr.name == "minecraft:diamond_spear" { return 4.0; }
+    if pr.name == "minecraft:netherite_spear" { return 5.0; }
+    return if pr.attack_damage > 1.0 { pr.attack_damage } else { 1.0 };
 }
 
 // Reports whether item_id is a vanilla shield.
@@ -100,16 +99,28 @@ fn apply_shield_block(damage: f64, has_shield: bool, blocking: bool) -> f64, boo
     return 0.0, true;
 }
 
-// Vanilla 1.9+ weapon attack speed (attacks per second).
+// Vanilla 1.9+ / 26.3 weapon attack speed (attacks per second).
 fn attack_speed(item_id: u16) -> f64 {
     if item_id == item::ITEM_AIR { return 4.0; }
     if is_sword_item(item_id) { return 1.6; }
     let pr = item::props(item_id);
     if pr.name == "minecraft:trident" { return 1.1; }
     if pr.name == "minecraft:mace" { return 0.6; }
+    if pr.name == "minecraft:wooden_hoe" || pr.name == "minecraft:golden_hoe" { return 1.0; }
+    if pr.name == "minecraft:stone_hoe" || pr.name == "minecraft:copper_hoe" { return 2.0; }
+    if pr.name == "minecraft:iron_hoe" { return 3.0; }
+    if pr.name == "minecraft:diamond_hoe" || pr.name == "minecraft:netherite_hoe" { return 4.0; }
+    if pr.name == "minecraft:wooden_spear" { return 20.0 / 13.0; }
+    if pr.name == "minecraft:stone_spear" { return 4.0 / 3.0; }
+    if pr.name == "minecraft:copper_spear" { return 20.0 / 17.0; }
+    if pr.name == "minecraft:iron_spear" || pr.name == "minecraft:golden_spear" { return 20.0 / 19.0; }
+    if pr.name == "minecraft:diamond_spear" { return 20.0 / 21.0; }
+    if pr.name == "minecraft:netherite_spear" { return 20.0 / 23.0; }
     return match pr.tool_kind {
         Sword => 1.6,
-        Axe => if pr.name == "minecraft:wooden_axe" || pr.name == "minecraft:stone_axe" {
+        Axe => if pr.name == "minecraft:wooden_axe"
+            || pr.name == "minecraft:stone_axe"
+            || pr.name == "minecraft:copper_axe" {
             0.8
         } else if pr.name == "minecraft:iron_axe" {
             0.9
@@ -136,6 +147,34 @@ fn attack_cooldown_strength(ticks_since_attack: f64, period_ticks: f64) -> f64 {
     if s < 0.0 { return 0.0; }
     if s > 1.0 { return 1.0; }
     return s;
+}
+
+// Normalized attack cooldown progress in [0.0, 1.0] for an item ID and tick counter.
+fn attack_cooldown_progress_item(attack_ticks: i32, item_id: u16) -> f64 {
+    let t: f64 = if attack_ticks < 0 { 0.0 } else { attack_ticks };
+    let period = attack_cooldown_period(item_id);
+    return attack_cooldown_strength(t, period);
+}
+
+// Normalized attack cooldown progress in [0.0, 1.0] for a held item name and tick counter.
+fn attack_cooldown_progress(attack_ticks: i32, held_item_name: const u8[:]) -> f64 {
+    let item_id: u16 = if held_item_name.len == 0 {
+        item::ITEM_AIR
+    } else {
+        item::id_by_name(held_item_name)
+    };
+    return attack_cooldown_progress_item(attack_ticks, item_id);
+}
+
+// Quantize attack cooldown progress [0.0, 1.0] into discrete HUD steps [0, steps].
+fn attack_cooldown_step(progress: f64, steps: i32) -> i32 {
+    if steps <= 0 { return 0; }
+    if progress >= 1.0 { return steps; }
+    if progress <= 0.0 { return 0; }
+    var st = floor(progress * steps) as i32;
+    if st < 0 { st = 0; }
+    if st >= steps { st = steps - 1; }
+    return st;
 }
 
 // Vanilla 1.9+ attack cooldown damage multiplier: 0.2 + ((t + 0.5) / T)^2 * 0.8.
@@ -203,7 +242,7 @@ fn sweep_damage_enchanted(base: f64, sweeping_edge_level: i32) -> f64 {
 fn build_swing(held_item: u16, full_charge: bool, is_crit: bool, sprinting: bool) -> AttackSwing {
     let sword = is_sword_item(held_item);
     return AttackSwing {
-        base_damage: sword_damage(held_item),
+        base_damage: weapon_damage(held_item),
         is_sweep:    sword && full_charge && !is_crit && !sprinting,
         is_critical: is_crit,
         sprinting:   sprinting,

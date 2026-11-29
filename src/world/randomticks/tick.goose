@@ -2,13 +2,87 @@
 namespace randomticks;
 
 import std;
+import os;
 import gameplay.blocks;
 import gameplay.item;
+import gameplay.loot;
 import world.chunk;
 import world.weather;
 import world.world;
 import world.randomticks.helpers;
 import world.randomticks.growth;
+
+const MAX_PENDING_LEAVES:         i64 = 2048;
+const RANDOM_TICK_WORK_BUDGET_NS: i64 = 4000000; // 4ms hard cap per tick
+const DEFAULT_SIM_DISTANCE:       i32 = 8;       // 8-chunk Chebyshev radius around online players
+
+struct PlayerChunk {
+    cx: i32 = 0,
+    cz: i32 = 0,
+}
+
+var g_pending_leaves: PendingLeaf[>..] = [];
+var g_rt_cursor:      i64              = 0;
+
+fn clear_pending_leaves() {
+    g_pending_leaves.clear();
+}
+
+// Attempt to decay a single non-persistent leaf block in any dimension if no log is within 6 blocks.
+// Uses gameplay::loot for exact vanilla sapling (5% / jungle 2.5%), stick (2% x1-2), and apple (0.5% oak/dark_oak) drops.
+fn try_decay_leaf_dim(
+    w:         world::World&,
+    dim:       i32,
+    r:         rng&,
+    x:         i32,
+    y:         i32,
+    z:         i32,
+    out_drops: LeafDrop[>..]&,
+) -> bool {
+    let id, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
+    if !ok || !blocks::is_leaves(id) { return false; }
+    if is_persistent_leaf(id) { return false; }
+    if has_nearby_log_dim(w, dim, x, y, z) { return false; }
+
+    var rolled: item::ItemStack[>..] = [];
+    loot::eval_leaf_decay_loot(id, r, rolled);
+    for &ds in rolled {
+        if !item::is_empty(ds) {
+            out_drops.push(LeafDrop { x: x, y: y, z: z, item_id: ds.item_id, count: ds.count });
+        }
+    }
+    world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+    return true;
+}
+
+// Vanilla leaf decay runs strictly via randomTickSpeed (3 random positions per 4096-block section per tick);
+// log break no longer enqueues leaves for accelerated decay.
+fn notify_log_broken(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) {
+    let _ = w;
+    let _ = dim;
+    let _ = sx;
+    let _ = sy;
+    let _ = sz;
+}
+
+// Gradually decay queued unsupported leaves with natural vanilla-like staggering.
+fn tick_pending_leaves(w: world::World&, r: rng&, budget: i32, out_drops: LeafDrop[>..]&) {
+    var checks = budget;
+    if checks <= 0 || g_pending_leaves.len == 0 { return; }
+    while checks > 0 && g_pending_leaves.len > 0 {
+        checks--;
+        let idx = r.rand_int(g_pending_leaves.len);
+        let pl = g_pending_leaves[idx];
+        // Stagger decay so canopy disappears gradually over ~5-15s rather than all in one tick.
+        if r.rand_int(3) != 0 { continue; }
+        let _ = try_decay_leaf_dim(w, pl.dim, r, pl.x, pl.y, pl.z, out_drops);
+        let last = g_pending_leaves.len - 1;
+        if idx != last {
+            g_pending_leaves[idx] = g_pending_leaves[last];
+        }
+        let _ = g_pending_leaves.pop();
+    }
+}
 
 fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, out_drops: LeafDrop[>..]&) {
     let id, ok = world::get_block_if_loaded(w, x, y, z);
@@ -41,37 +115,8 @@ fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, o
             }
         }
     } else if blocks::is_leaves(id) {
-        // Decay unsupported leaves (> 6 blocks from any log) and emit sapling/stick/apple drops
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(id, st);
-        if !has_sub(st, "persistent=true") {
-            if !has_nearby_log(w, x, y, z) {
-                var lname: u8[>..] = [];
-                blocks::append_name(id, lname);
-                // 5% sapling drop
-                if r.rand_int(20) == 0 {
-                    let sap = leaf_sapling_item_id(lname);
-                    if sap != item::ITEM_AIR {
-                        out_drops.push(LeafDrop { x: x, y: y, z: z, item_id: sap, count: 1 });
-                    }
-                }
-                // 2% stick drop
-                if r.rand_int(50) == 0 {
-                    let stick = item::id_by_name("minecraft:stick");
-                    if stick != item::ITEM_AIR {
-                        out_drops.push(LeafDrop { x: x, y: y, z: z, item_id: stick, count: 1 });
-                    }
-                }
-                // 0.5% apple drop for oak & dark oak leaves
-                if (has_sub(lname, "oak_leaves")) && r.rand_int(200) == 0 {
-                    let apple = item::id_by_name("minecraft:apple");
-                    if apple != item::ITEM_AIR {
-                        out_drops.push(LeafDrop { x: x, y: y, z: z, item_id: apple, count: 1 });
-                    }
-                }
-                world::set_block(w, x, y, z, blocks::AIR);
-            }
-        }
+        // Decay unsupported non-persistent leaves (> 6 blocks from any log) and emit vanilla loot drops.
+        let _ = try_decay_leaf_dim(w, world::DIM_OVERWORLD, r, x, y, z, out_drops);
     } else if id == blocks::WATER {
         // Cold-biome water source freezing into ice (exposed to sky, block_light < 10, adjacent non-water edge)
         let cx = world::floor_div16(x);
@@ -243,11 +288,80 @@ fn tick_block(w: world::World&, r: rng&, x: i32, y: i32, z: i32) {
     tick_block_collect_drops(w, r, x, y, z, unused);
 }
 
-fn tick_world_collect_drops(w: world::World&, r: rng&, speed: i32, out_drops: LeafDrop[>..]&) {
-    let sp = if speed > 0 { speed } else { DEFAULT_RANDOM_TICK_SPEED };
+fn is_chunk_near_any_player(cx: i32, cz: i32, centers: const PlayerChunk[:], sim_dist: i32) -> bool {
+    for i in centers.len {
+        let dx = cx - centers[i].cx;
+        let dz = cz - centers[i].cz;
+        let adx = if dx < 0 { -dx } else { dx };
+        let adz = if dz < 0 { -dz } else { dz };
+        if adx <= sim_dist && adz <= sim_dist {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn tick_world_near_players_collect_drops(
+    w:         world::World&,
+    r:         rng&,
+    speed:     i32,
+    centers:   const PlayerChunk[:],
+    sim_dist:  i32,
+    out_drops: LeafDrop[>..]&,
+) {
+    let t_start = clock_ns();
     let nchunks = w.chunks.len;
-    for ci in nchunks {
-        if w.chunks[ci].dim != world::DIM_OVERWORLD { continue; }
+    if nchunks == 0 || centers.len == 0 { return; }
+    let sp = if speed > 0 { speed } else { DEFAULT_RANDOM_TICK_SPEED };
+    let radius = if sim_dist > 0 { sim_dist } else { DEFAULT_SIM_DISTANCE };
+    if g_rt_cursor >= nchunks { g_rt_cursor = 0; }
+    var scanned: i64 = 0;
+    var ci = g_rt_cursor;
+    while scanned < nchunks {
+        if scanned > 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
+            break;
+        }
+        let dim = w.chunks[ci].dim;
+        let cx = w.chunks[ci].cx;
+        let cz = w.chunks[ci].cz;
+        if is_chunk_near_any_player(cx, cz, centers, radius) {
+            for sec in chunk::SECTIONS {
+                let unif, ublk = chunk::is_section_uniform_block(w.chunks[ci], sec);
+                if unif && blocks::is_air_like(ublk) { continue; }
+                for _ in sp {
+                    let lx = r.rand_int(16) as i32;
+                    let ly = chunk::MIN_Y + sec * 16 + (r.rand_int(16) as i32);
+                    let lz = r.rand_int(16) as i32;
+                    let wx = cx * 16 + lx;
+                    let wz = cz * 16 + lz;
+                    if dim == world::DIM_OVERWORLD {
+                        tick_block_collect_drops(w, r, wx, ly, wz, out_drops);
+                    } else {
+                        let _ = try_decay_leaf_dim(w, dim, r, wx, ly, wz, out_drops);
+                    }
+                }
+            }
+        }
+        ci++;
+        if ci >= nchunks { ci = 0; }
+        scanned++;
+    }
+    g_rt_cursor = ci;
+}
+
+fn tick_world_collect_drops(w: world::World&, r: rng&, speed: i32, out_drops: LeafDrop[>..]&) {
+    let t_start = clock_ns();
+    let nchunks = w.chunks.len;
+    if nchunks == 0 { return; }
+    let sp = if speed > 0 { speed } else { DEFAULT_RANDOM_TICK_SPEED };
+    if g_rt_cursor >= nchunks { g_rt_cursor = 0; }
+    var scanned: i64 = 0;
+    var ci = g_rt_cursor;
+    while scanned < nchunks {
+        if scanned > 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
+            break;
+        }
+        let dim = w.chunks[ci].dim;
         let cx = w.chunks[ci].cx;
         let cz = w.chunks[ci].cz;
         for sec in chunk::SECTIONS {
@@ -257,10 +371,20 @@ fn tick_world_collect_drops(w: world::World&, r: rng&, speed: i32, out_drops: Le
                 let lx = r.rand_int(16) as i32;
                 let ly = chunk::MIN_Y + sec * 16 + (r.rand_int(16) as i32);
                 let lz = r.rand_int(16) as i32;
-                tick_block_collect_drops(w, r, cx * 16 + lx, ly, cz * 16 + lz, out_drops);
+                let wx = cx * 16 + lx;
+                let wz = cz * 16 + lz;
+                if dim == world::DIM_OVERWORLD {
+                    tick_block_collect_drops(w, r, wx, ly, wz, out_drops);
+                } else {
+                    let _ = try_decay_leaf_dim(w, dim, r, wx, ly, wz, out_drops);
+                }
             }
         }
+        ci++;
+        if ci >= nchunks { ci = 0; }
+        scanned++;
     }
+    g_rt_cursor = ci;
 }
 
 fn tick_world(w: world::World&, r: rng&, speed: i32) {

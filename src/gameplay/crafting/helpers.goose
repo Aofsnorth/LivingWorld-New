@@ -173,6 +173,7 @@ fn normalize(grid: const u16[:], width: i32, height: i32) -> NormGrid {
 fn tool_pickaxe_id(mat: u16) -> u16 {
     if is_any_plank(mat) { return item::ITEM_WOODEN_PICKAXE; }
     if is_stone_tool_mat(mat) { return item::ITEM_STONE_PICKAXE; }
+    if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_pickaxe"); }
     if mat == item::ITEM_IRON_INGOT { return item::ITEM_IRON_PICKAXE; }
     if mat == item::ITEM_GOLD_INGOT { return named("minecraft:golden_pickaxe"); }
     if mat == item::ITEM_DIAMOND { return item::ITEM_DIAMOND_PICKAXE; }
@@ -182,6 +183,7 @@ fn tool_pickaxe_id(mat: u16) -> u16 {
 fn tool_sword_id(mat: u16) -> u16 {
     if is_any_plank(mat) { return item::ITEM_WOODEN_SWORD; }
     if is_stone_tool_mat(mat) { return item::ITEM_STONE_SWORD; }
+    if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_sword"); }
     if mat == item::ITEM_IRON_INGOT { return item::ITEM_IRON_SWORD; }
     if mat == item::ITEM_GOLD_INGOT { return named("minecraft:golden_sword"); }
     if mat == item::ITEM_DIAMOND { return item::ITEM_DIAMOND_SWORD; }
@@ -191,6 +193,7 @@ fn tool_sword_id(mat: u16) -> u16 {
 fn tool_shovel_id(mat: u16) -> u16 {
     if is_any_plank(mat) { return item::ITEM_WOODEN_SHOVEL; }
     if is_stone_tool_mat(mat) { return item::ITEM_STONE_SHOVEL; }
+    if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_shovel"); }
     if mat == item::ITEM_IRON_INGOT { return item::ITEM_IRON_SHOVEL; }
     if mat == item::ITEM_GOLD_INGOT { return named("minecraft:golden_shovel"); }
     if mat == item::ITEM_DIAMOND { return item::ITEM_DIAMOND_SHOVEL; }
@@ -200,6 +203,7 @@ fn tool_shovel_id(mat: u16) -> u16 {
 fn tool_axe_id(mat: u16) -> u16 {
     if is_any_plank(mat) { return item::ITEM_WOODEN_AXE; }
     if is_stone_tool_mat(mat) { return item::ITEM_STONE_AXE; }
+    if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_axe"); }
     if mat == item::ITEM_IRON_INGOT { return item::ITEM_IRON_AXE; }
     if mat == item::ITEM_GOLD_INGOT { return named("minecraft:golden_axe"); }
     if mat == item::ITEM_DIAMOND { return item::ITEM_DIAMOND_AXE; }
@@ -209,6 +213,7 @@ fn tool_axe_id(mat: u16) -> u16 {
 fn tool_hoe_id(mat: u16) -> u16 {
     if is_any_plank(mat) { return named("minecraft:wooden_hoe"); }
     if is_stone_tool_mat(mat) { return named("minecraft:stone_hoe"); }
+    if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_hoe"); }
     if mat == item::ITEM_IRON_INGOT { return named("minecraft:iron_hoe"); }
     if mat == item::ITEM_GOLD_INGOT { return named("minecraft:golden_hoe"); }
     if mat == item::ITEM_DIAMOND { return named("minecraft:diamond_hoe"); }
@@ -217,6 +222,7 @@ fn tool_hoe_id(mat: u16) -> u16 {
 
 fn armor_helmet_id(mat: u16) -> u16 {
     if is_named(mat, "minecraft:leather") { return named("minecraft:leather_helmet"); }
+    if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_helmet"); }
     if mat == item::ITEM_IRON_INGOT { return named("minecraft:iron_helmet"); }
     if mat == item::ITEM_GOLD_INGOT { return named("minecraft:golden_helmet"); }
     if mat == item::ITEM_DIAMOND { return item::ITEM_DIAMOND_HELMET; }
@@ -225,6 +231,7 @@ fn armor_helmet_id(mat: u16) -> u16 {
 
 fn armor_chestplate_id(mat: u16) -> u16 {
     if is_named(mat, "minecraft:leather") { return named("minecraft:leather_chestplate"); }
+    if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_chestplate"); }
     if mat == item::ITEM_IRON_INGOT { return named("minecraft:iron_chestplate"); }
     if mat == item::ITEM_GOLD_INGOT { return named("minecraft:golden_chestplate"); }
     if mat == item::ITEM_DIAMOND { return item::ITEM_DIAMOND_CHESTPLATE; }
@@ -233,6 +240,7 @@ fn armor_chestplate_id(mat: u16) -> u16 {
 
 fn armor_leggings_id(mat: u16) -> u16 {
     if is_named(mat, "minecraft:leather") { return named("minecraft:leather_leggings"); }
+    if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_leggings"); }
     if mat == item::ITEM_IRON_INGOT { return named("minecraft:iron_leggings"); }
     if mat == item::ITEM_GOLD_INGOT { return named("minecraft:golden_leggings"); }
     if mat == item::ITEM_DIAMOND { return item::ITEM_DIAMOND_LEGGINGS; }
@@ -241,6 +249,7 @@ fn armor_leggings_id(mat: u16) -> u16 {
 
 fn armor_boots_id(mat: u16) -> u16 {
     if is_named(mat, "minecraft:leather") { return named("minecraft:leather_boots"); }
+    if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_boots"); }
     if mat == item::ITEM_IRON_INGOT { return named("minecraft:iron_boots"); }
     if mat == item::ITEM_GOLD_INGOT { return named("minecraft:golden_boots"); }
     if mat == item::ITEM_DIAMOND { return item::ITEM_DIAMOND_BOOTS; }
@@ -257,6 +266,7 @@ fn storage_block_for_9(mat: u16) -> u16 {
     if is_named(mat, "minecraft:emerald") { return named("minecraft:emerald_block"); }
     if is_named(mat, "minecraft:lapis_lazuli") { return named("minecraft:lapis_block"); }
     if is_named(mat, "minecraft:copper_ingot") { return named("minecraft:copper_block"); }
+    if is_named(mat, "minecraft:copper_nugget") { return named("minecraft:copper_ingot"); }
     if is_named(mat, "minecraft:netherite_ingot") { return named("minecraft:netherite_block"); }
     if is_named(mat, "minecraft:bone_meal") { return named("minecraft:bone_block"); }
     return item::ITEM_AIR;
@@ -272,6 +282,7 @@ fn unpack_storage_block(blk: u16) -> u16 {
     if is_named(blk, "minecraft:emerald_block") { return named("minecraft:emerald"); }
     if is_named(blk, "minecraft:lapis_block") { return named("minecraft:lapis_lazuli"); }
     if is_named(blk, "minecraft:copper_block") { return named("minecraft:copper_ingot"); }
+    if is_named(blk, "minecraft:copper_ingot") { return named("minecraft:copper_nugget"); }
     if is_named(blk, "minecraft:netherite_block") { return named("minecraft:netherite_ingot"); }
     if is_named(blk, "minecraft:bone_block") { return named("minecraft:bone_meal"); }
     return item::ITEM_AIR;

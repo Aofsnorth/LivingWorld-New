@@ -5,63 +5,66 @@ namespace blocks;
 import std;
 
 // Canonical block state IDs (exact vanilla Minecraft Java 26.3 global state palette).
-const AIR:               u16 = 0;
-const STONE:             u16 = 1;
-const GRANITE:           u16 = 2;
-const DIORITE:           u16 = 4;
-const ANDESITE:          u16 = 6;
-const GRASS_BLOCK:       u16 = 9;     // snowy=false
-const DIRT:              u16 = 10;
-const COBBLESTONE:       u16 = 14;
-const OAK_PLANKS:        u16 = 15;
-const BEDROCK:           u16 = 88;
-const WATER:             u16 = 89;    // level=0
-const LAVA:              u16 = 105;   // level=0
-const SAND:              u16 = 121;
-const RED_SAND:          u16 = 126;
-const GRAVEL:            u16 = 127;
-const GOLD_ORE:          u16 = 132;
-const IRON_ORE:          u16 = 134;
-const COAL_ORE:          u16 = 136;
-const OAK_LOG:           u16 = 140;   // axis=y
-const OAK_LEAVES:        u16 = 294;   // distance=7, persistent=false, waterlogged=false
-const GLASS:             u16 = 661;
-const STRAW_BED:         u16 = 2289;  // facing=north, occupied=false, part=foot
-const SHORT_GRASS:       u16 = 2363;
-const RED_SHRUB:         u16 = 2367;
-const SEAGRASS:          u16 = 2370;
-const TNT:               u16 = 3834;  // unstable=false
-const POPLAR_SHELF:      u16 = 4741;
-const OBSIDIAN:          u16 = 4925;
-const TORCH:             u16 = 4926;
-const CHEST:             u16 = 5544;  // facing=north, type=single, waterlogged=false
-const REDSTONE_WIRE:     u16 = 6727;  // east=none, north=none, power=0, south=none, west=none
-const DIAMOND_ORE:       u16 = 6863;
-const CRAFTING_TABLE:    u16 = 6866;
-const WHEAT:             u16 = 6867;
-const FARMLAND:          u16 = 6875;  // moisture=0..7 (6875..6882)
-const FURNACE_LIT:       u16 = 6883;  // facing=north, lit=true
-const FURNACE:           u16 = 6884;  // facing=north, lit=false
-const REDSTONE_TORCH:    u16 = 8555;  // lit=true
-const SNOW:              u16 = 8589;  // layers=1
-const ICE:               u16 = 8597;
-const SNOW_BLOCK:        u16 = 8598;
-const CACTUS:            u16 = 8599;
-const SUGAR_CANE:        u16 = 8617;
-const NETHERRACK:        u16 = 8667;
-const SOUL_SAND:         u16 = 8668;
-const GLOWSTONE:         u16 = 8686;
-const MYCELIUM:          u16 = 10653; // snowy=false
-const END_STONE:         u16 = 11211;
-const DRAGON_EGG:        u16 = 11212;
-const REDSTONE_LAMP_LIT: u16 = 11213; // lit=true
-const REDSTONE_LAMP:     u16 = 11214; // lit=false
-const SHELF_MUSHROOM:    u16 = 11227; // age=0..1, facing=north..east (11227..11234)
-const ANVIL:             u16 = 12962; // facing=north..east (12962..12965)
-const VOID_AIR:          u16 = 18649;
-const CAVE_AIR:          u16 = 18650;
-const DEEPSLATE:         u16 = 33774; // axis=y
-const DECORATED_POT:     u16 = 35452; // cracked=false, facing=north, waterlogged=false
+const AIR:                u16 = 0;
+const STONE:              u16 = 1;
+const GRANITE:            u16 = 2;
+const DIORITE:            u16 = 4;
+const ANDESITE:           u16 = 6;
+const GRASS_BLOCK:        u16 = 9;    // snowy=false
+const DIRT:               u16 = 10;
+const COBBLESTONE:        u16 = 14;
+const OAK_PLANKS:         u16 = 15;
+const BEDROCK:            u16 = 88;
+const WATER:              u16 = 89;   // level=0
+const LAVA:               u16 = 105;  // level=0
+const SAND:               u16 = 121;
+const RED_SAND:           u16 = 126;
+const GRAVEL:             u16 = 127;
+const GOLD_ORE:           u16 = 132;
+const IRON_ORE:           u16 = 134;
+const COAL_ORE:           u16 = 136;
+const OAK_LOG:            u16 = 140;  // axis=y
+const OAK_LEAVES:         u16 = 294;  // distance=7, persistent=false, waterlogged=false
+const GLASS:              u16 = 661;
+const STRAW_BED:          u16 = 2289; // facing=north, occupied=false, part=foot
+const SHORT_GRASS:        u16 = 2363;
+const RED_SHRUB:          u16 = 2367;
+const SEAGRASS:           u16 = 2370;
+const TNT:                u16 = 3834; // unstable=false
+const POPLAR_SHELF:       u16 = 4741;
+const OBSIDIAN:           u16 = 4925;
+const TORCH:              u16 = 4926;
+const CHEST:              u16 = 5544; // facing=north, type=single, waterlogged=false
+const REDSTONE_WIRE:      u16 = 6727; // east=none, north=none, power=0, south=none, west=none
+const DIAMOND_ORE:        u16 = 6863;
+const CRAFTING_TABLE:     u16 = 6866;
+const WHEAT:              u16 = 6867;
+const FARMLAND:           u16 = 6875; // moisture=0..7 (6875..6882)
+const FURNACE_LIT:        u16 = 6883; // facing=north, lit=true
+const FURNACE:            u16 = 6884; // facing=north, lit=false
+const REDSTONE_TORCH:     u16 = 8555; // lit=true
+const SNOW:               u16 = 8589; // layers=1
+const ICE:                u16 = 8597;
+const SNOW_BLOCK:         u16 = 8598;
+const CACTUS:             u16 = 8599;
+const SUGAR_CANE:         u16 = 8617;
+const NETHERRACK:         u16 = 8667;
+const SOUL_SAND:          u16 = 8668;
+const MAGMA_BLOCK:        u16 = 16826;
+const BUBBLE_COLUMN_DRAG: u16 = 18651; // drag=true (magma block - pulls down)
+const BUBBLE_COLUMN_UP:   u16 = 18652; // drag=false (soul sand - pushes up)
+const GLOWSTONE:          u16 = 8686;
+const MYCELIUM:           u16 = 10653; // snowy=false
+const END_STONE:          u16 = 11211;
+const DRAGON_EGG:         u16 = 11212;
+const REDSTONE_LAMP_LIT:  u16 = 11213; // lit=true
+const REDSTONE_LAMP:      u16 = 11214; // lit=false
+const SHELF_MUSHROOM:     u16 = 11227; // age=0..1, facing=north..east (11227..11234)
+const ANVIL:              u16 = 12962; // facing=north..east (12962..12965)
+const VOID_AIR:           u16 = 18649;
+const CAVE_AIR:           u16 = 18650;
+const DEEPSLATE:          u16 = 33774; // axis=y
+const DECORATED_POT:      u16 = 35452; // cracked=false, facing=north, waterlogged=false
 
 // Per-state bitmask flags returned by flags(id).
 const FLAG_SOLID:          u16 = 1 << 0;
@@ -76,6 +79,18 @@ const FLAG_CLIMBABLE:      u16 = 1 << 8;
 const FLAG_FALL_RESET:     u16 = 1 << 9;
 const FLAG_GRAVITY:        u16 = 1 << 10;
 const FLAG_REDSTONE_SOLID: u16 = 1 << 11;
+
+fn is_bubble_column(id: u16) -> bool {
+    return id == BUBBLE_COLUMN_DRAG || id == BUBBLE_COLUMN_UP;
+}
+
+fn is_bubble_up(id: u16) -> bool {
+    return id == BUBBLE_COLUMN_UP;
+}
+
+fn is_bubble_drag(id: u16) -> bool {
+    return id == BUBBLE_COLUMN_DRAG;
+}
 
 enum ToolKind {
     None,
@@ -185,6 +200,36 @@ fn name_count() -> i32 { return c_name_count(); }
 fn cave_air_id() -> u16 { return c_cave_air_id(); }
 fn void_air_id() -> u16 { return c_void_air_id(); }
 
+fn str_starts_with(hay: const u8[:], pre: const u8[:]) -> bool {
+    if pre.len == 0 || hay.len < pre.len { return false; }
+    return hay[0..pre.len] == pre;
+}
+
+fn is_wood_slab_or_stairs(name: const u8[:]) -> bool {
+    return str_starts_with(name, "minecraft:oak_")
+        || str_starts_with(name, "minecraft:spruce_")
+        || str_starts_with(name, "minecraft:birch_")
+        || str_starts_with(name, "minecraft:jungle_")
+        || str_starts_with(name, "minecraft:acacia_")
+        || str_starts_with(name, "minecraft:dark_oak_")
+        || str_starts_with(name, "minecraft:mangrove_")
+        || str_starts_with(name, "minecraft:cherry_")
+        || str_starts_with(name, "minecraft:pale_oak_")
+        || str_starts_with(name, "minecraft:bamboo_")
+        || str_starts_with(name, "minecraft:crimson_")
+        || str_starts_with(name, "minecraft:warped_")
+        || str_starts_with(name, "minecraft:poplar_");
+}
+
+fn is_double_slab(id: u16) -> bool {
+    var name: u8[>..] = [];
+    c_append_name(id, name);
+    if !str_ends_with(name, "_slab") { return false; }
+    var st: u8[>..] = [];
+    c_append_canonical_state(id, st);
+    return str_has_sub(st, "type=double");
+}
+
 fn preferred_tool(id: u16) -> ToolKind {
     if is_26_3_non_solid_plant(id) { return ToolKind.None; }
     if is_poplar_shelf_state(id) { return ToolKind.Axe; }
@@ -198,20 +243,50 @@ fn preferred_tool(id: u16) -> ToolKind {
     if str_ends_with(name, "_wool_stairs") || str_ends_with(name, "_wool_slab") || str_ends_with(name, "_cushion") {
         return ToolKind.Shears;
     }
-    if name == "minecraft:poplar_stairs" || name == "minecraft:poplar_slab" {
-        return ToolKind.Axe;
+    if str_ends_with(name, "_slab") || str_ends_with(name, "_stairs") {
+        if is_wood_slab_or_stairs(name) {
+            return ToolKind.Axe;
+        }
+        return ToolKind.Pickaxe;
+    }
+    if name == "minecraft:iron_door"
+        || name == "minecraft:iron_trapdoor"
+        || name == "minecraft:heavy_weighted_pressure_plate"
+        || name == "minecraft:light_weighted_pressure_plate" {
+        return ToolKind.Pickaxe;
     }
     return ToolKind.None;
 }
 
 fn min_tool_tier(id: u16) -> u8 {
     if is_26_3_non_solid_plant(id) { return 0; }
-    let raw = c_min_tier(id);
-    if raw != 0 { return raw; }
     var name: u8[>..] = [];
     c_append_name(id, name);
+    if name == "minecraft:redstone_block" {
+        return 1; // Wooden pickaxe or better (vanilla)
+    }
+    let raw = c_min_tier(id);
+    if raw != 0 { return raw; }
     if str_ends_with(name, "_concrete_stairs") || str_ends_with(name, "_concrete_slab") {
         return 1; // Wooden pickaxe or better
+    }
+    if str_ends_with(name, "_wool_stairs") || str_ends_with(name, "_wool_slab") || str_ends_with(name, "_cushion") {
+        return 0;
+    }
+    if str_ends_with(name, "_slab") || str_ends_with(name, "_stairs") {
+        if is_wood_slab_or_stairs(name) {
+            return 0;
+        }
+        if str_has_sub(name, "cut_copper_") {
+            return 2; // Stone pickaxe or better
+        }
+        return 1; // Wooden pickaxe or better
+    }
+    if name == "minecraft:iron_door"
+        || name == "minecraft:iron_trapdoor"
+        || name == "minecraft:heavy_weighted_pressure_plate"
+        || name == "minecraft:light_weighted_pressure_plate" {
+        return 1;
     }
     return 0;
 }

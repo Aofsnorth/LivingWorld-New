@@ -8,12 +8,14 @@ import gameplay.item;
 import entity.drops.store;
 import world.world;
 
+var g_blk_name_scratch: u8[>..] = [];
+
 fn is_fire_or_lava_block(blk: u16) -> bool {
     if blocks::is_lava(blk) { return true; }
     if blocks::is_air_like(blk) || blocks::is_solid(blk) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(blk, name);
-    return name == "minecraft:fire" || name == "minecraft:soul_fire";
+    g_blk_name_scratch.clear();
+    blocks::append_name(blk, g_blk_name_scratch);
+    return g_blk_name_scratch == "minecraft:fire" || g_blk_name_scratch == "minecraft:soul_fire";
 }
 
 // Apply fire or lava hazard to a drop entity by ID.
@@ -32,6 +34,7 @@ fn apply_fire_damage(s: Store&, id: i64) -> bool {
 
 fn merge_nearby_drops(s: Store&) {
     let n = s.items.len;
+    if n < 2 { return; }
     for i in n {
         if !s.items[i].alive { continue; }
         let iid = s.items[i].stack.item_id;
@@ -346,24 +349,37 @@ fn active_orb_count(s: Store&) -> i64 {
     return c;
 }
 
+fn find_pickup_index(s: Store&, px: f64, py: f64, pz: f64) -> i64 {
+    for i in s.items.len {
+        if !s.items[i].alive || s.items[i].pickup_delay > 0 { continue; }
+        let dx = s.items[i].x - px;
+        let dy = s.items[i].y - py;
+        let dz = s.items[i].z - pz;
+        if dx * dx + dy * dy + dz * dz <= PICKUP_RADIUS_SQ {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn claim_drop_at(s: Store&, idx: i64) {
+    if idx < 0 || idx >= s.items.len { return; }
+    s.items[idx].alive = false;
+    s.items[idx].despawn_notified = true;
+}
+
 fn try_pickup(s: Store&, px: f64, py: f64, pz: f64) -> item::ItemStack, bool {
     let _, st, ok = try_pickup_with_id(s, px, py, pz);
     return st, ok;
 }
 
 fn try_pickup_with_id(s: Store&, px: f64, py: f64, pz: f64) -> i64, item::ItemStack, bool {
-    for &d in s.items {
-        if !d.alive || d.pickup_delay > 0 { continue; }
-        let dx = d.x - px;
-        let dy = d.y - py;
-        let dz = d.z - pz;
-        if dx * dx + dy * dy + dz * dz <= PICKUP_RADIUS_SQ {
-            d.alive = false;
-            d.despawn_notified = true;
-            return d.id, d.stack, true;
-        }
-    }
-    return 0, item::empty_stack(), false;
+    let idx = find_pickup_index(s, px, py, pz);
+    if idx < 0 { return 0, item::empty_stack(), false; }
+    let id = s.items[idx].id;
+    let st = s.items[idx].stack;
+    claim_drop_at(s, idx);
+    return id, st, true;
 }
 
 // Pull XP orbs within 8 blocks toward a player and pick up any within 1.5 blocks.

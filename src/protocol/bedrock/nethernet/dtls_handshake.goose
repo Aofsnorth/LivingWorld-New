@@ -363,9 +363,14 @@ fn dtls_handle_datagram(
         if rec_epoch == 0 {
             if ct == DTLS_CT_ALERT {
                 if frag.len >= 2 {
+                    let level = frag[0];
+                    let desc = frag[1];
                     var alog: u8[>..] = [];
-                    format(alog, "NetherNet DTLS Alert (epoch 0): level=", frag[0] as i32, ", desc=", frag[1] as i32);
+                    format(alog, "NetherNet DTLS Alert (epoch 0): level=", level as i32, ", desc=", desc as i32);
                     logging::warn("bedrock", alog);
+                    if desc == 0 || level == 2 {
+                        sess.close_requested = true;
+                    }
                 }
             } else if ct == DTLS_CT_CCS {
                 if frag.len >= 1 && frag[0] == 0x01 && sess.state == DTLS_STATE_HELLO_SENT {
@@ -411,9 +416,14 @@ fn dtls_handle_datagram(
             sess.rx_seq = rec_seq + 1;
             if ct == DTLS_CT_ALERT {
                 if plain.len >= 2 {
+                    let level = plain[0];
+                    let desc = plain[1];
                     var alog: u8[>..] = [];
-                    format(alog, "NetherNet DTLS Alert (epoch ", rec_epoch, "): level=", plain[0] as i32, ", desc=", plain[1] as i32);
+                    format(alog, "NetherNet DTLS Alert (epoch ", rec_epoch, "): level=", level as i32, ", desc=", desc as i32);
                     logging::warn("bedrock", alog);
+                    if desc == 0 || level == 2 {
+                        sess.close_requested = true;
+                    }
                 }
             } else if ct == DTLS_CT_HANDSHAKE {
                 if plain.len >= 12 {

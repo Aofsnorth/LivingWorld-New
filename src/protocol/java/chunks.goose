@@ -8,6 +8,21 @@ import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
 
+const CHUNK_PUMP_BUDGET_NS:    i64 = 6000000; // 6ms max per tick across all Java chunk streaming so 20 Hz tick never stalls
+const MAX_NEW_CHUNKS_PER_TICK: i32 = 1;       // cap brand-new terrain generation to 1 chunk/tick during exploration
+const MAX_NEW_CHUNKS_INITIAL:  i32 = 2;       // allow 2 new chunks on initial spawn batch (loaded_chunks == 0)
+
+var g_chunk_tick_ns:  i64     = 0;
+var g_chunk_tick_gen: i32     = 0;
+var g_chunk_hdr:      u8[>..] = [];
+var g_chunk_batch:    u8[>..] = [];
+var g_chunk_pkt:      u8[>..] = [];
+
+fn begin_chunk_tick() {
+    g_chunk_tick_ns = 0;
+    g_chunk_tick_gen = 0;
+}
+
 fn pack_chunk_key(cx: i32, cz: i32) -> i64 {
     return ((cx as i64) << 32) | ((cz as i64) & 0xFFFFFFFF);
 }
@@ -43,8 +58,8 @@ fn effective_view_dist(s: Server&, c: JavaConn&) -> i32 {
 // Re-queue chunks in radius sorted nearest-first and unload chunks outside radius.
 fn update_chunk_window(s: Server&, c: JavaConn&, center_cx: i32, center_cz: i32) {
     let r = effective_view_dist(s, c);
-    var hdr: u8[>..] = [];
-    java_packets::encode_set_chunk_cache_center(hdr, center_cx, center_cz);
+    g_chunk_hdr.clear();
+    java_packets::encode_set_chunk_cache_center(g_chunk_hdr, center_cx, center_cz);
     // Unload out-of-range chunks via ForgetLevelChunk
     var i: i64 = 0;
     while i < c.loaded_chunks.len {
@@ -54,7 +69,7 @@ fn update_chunk_window(s: Server&, c: JavaConn&, center_cx: i32, center_cz: i32)
         let dx = if kcx > center_cx { kcx - center_cx } else { center_cx - kcx };
         let dz = if kcz > center_cz { kcz - center_cz } else { center_cz - kcz };
         if dx > r + 1 || dz > r + 1 {
-            java_packets::encode_forget_chunk(hdr, kcx, kcz);
+            java_packets::encode_forget_chunk(g_chunk_hdr, kcx, kcz);
             let last = c.loaded_chunks.len - 1;
             c.loaded_chunks[i] = c.loaded_chunks[last];
             c.loaded_chunks.pop();
@@ -62,7 +77,9 @@ fn update_chunk_window(s: Server&, c: JavaConn&, center_cx: i32, center_cz: i32)
         }
         i++;
     }
-    send_conn(c, hdr);
+    if g_chunk_hdr.len > 0 {
+        send_conn(c, g_chunk_hdr);
+    }
 
     // Queue missing chunks in rings (Chebyshev distance 0..r) for nearest-first streaming
     c.chunk_queue.clear();
@@ -92,52 +109,67 @@ fn update_chunk_window(s: Server&, c: JavaConn&, center_cx: i32, center_cz: i32)
 
 fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
     if c.chunk_queue.len == 0 || c.fd < 0 { return; }
+    let is_initial = c.loaded_chunks.len == 0;
+    // Backpressure: pause streaming while TCP send buffer is congested (except initial spawn chunk).
+    if !is_initial && c.tx_buf.len >= 65536 { return; }
+    // Global per-tick time budget guard across all Java chunk pumping (prevents 150-500ms walk/fly stalls).
+    if !is_initial && g_chunk_tick_ns >= CHUNK_PUMP_BUDGET_NS { return; }
+    let max_new: i32 = if is_initial { MAX_NEW_CHUNKS_INITIAL } else { MAX_NEW_CHUNKS_PER_TICK };
     let t_start = clock_ns();
-    let budget_ns: i64 = 15000000; // 15ms max per tick so Bedrock UDP pings never starve
-    var count: i32     = 0;
-    var batch: u8[>..] = [];
-    java_packets::encode_chunk_batch_start(batch);
+    var count: i32 = 0;
+    g_chunk_batch.clear();
+    java_packets::encode_chunk_batch_start(g_chunk_batch);
     var idx: i64 = 0;
     while idx < c.chunk_queue.len && count < max_per_batch {
-        if count > 0 && (clock_ns() - t_start) >= budget_ns { break; }
+        let elapsed = clock_ns() - t_start;
+        if (count > 0 || !is_initial) && (g_chunk_tick_ns + elapsed) >= CHUNK_PUMP_BUDGET_NS { break; }
         let key = c.chunk_queue[idx];
         let cx = (key >> 32) as i32;
         let cz = (key & 0xFFFFFFFF) as i32;
+        let already_loaded = world::find_chunk(w, cx, cz) >= 0;
+        if !already_loaded && g_chunk_tick_gen >= max_new && (count > 0 || !is_initial) { break; }
         let cidx = world::ensure_chunk(w, cx, cz);
-        java_packets::encode_chunk_data_with_light(batch, w.chunks[cidx]);
+        if !already_loaded { g_chunk_tick_gen++; }
+        java_packets::encode_chunk_data_with_light(g_chunk_batch, w.chunks[cidx]);
         if c.loaded_chunks.len < 1024 { c.loaded_chunks.push(key); }
         count++;
         idx++;
     }
     if count > 0 {
-        java_packets::encode_chunk_batch_finished(batch, count);
-        send_conn(c, batch);
+        java_packets::encode_chunk_batch_finished(g_chunk_batch, count);
+        send_conn(c, g_chunk_batch);
         if idx >= c.chunk_queue.len {
             c.chunk_queue.clear();
         } else {
-            var rem: i64[..1024] = [];
-            var j = idx;
-            while j < c.chunk_queue.len {
-                rem.push(c.chunk_queue[j]);
-                j++;
+            let keep = c.chunk_queue.len - idx;
+            for j in keep {
+                c.chunk_queue[j] = c.chunk_queue[idx + j];
             }
-            c.chunk_queue = rem;
+            while c.chunk_queue.len > keep {
+                let _ = c.chunk_queue.pop();
+            }
         }
     }
+    g_chunk_tick_ns += (clock_ns() - t_start);
 }
 
 fn broadcast_chunk_update(s: Server&, w: world::World&, cx: i32, cz: i32) {
     let key = pack_chunk_key(cx, cz);
+    var any_viewer = false;
+    for &c in s.conns {
+        if c.fd >= 0 && c.state == ConnState.Play && has_loaded_chunk(c, key) {
+            any_viewer = true;
+            break;
+        }
+    }
+    if !any_viewer { return; }
     let cidx = world::find_chunk(w, cx, cz);
     if cidx < 0 { return; }
-    var pkt: u8[>..] = [];
-    java_packets::encode_chunk_data_with_light(pkt, w.chunks[cidx]);
+    g_chunk_pkt.clear();
+    java_packets::encode_chunk_data_with_light(g_chunk_pkt, w.chunks[cidx]);
     for &c in s.conns {
-        if c.fd >= 0 && has_loaded_chunk(c, key) {
-            match c.state {
-                Play => { send_conn(c, pkt); },
-                _ => {},
-            }
+        if c.fd >= 0 && c.state == ConnState.Play && has_loaded_chunk(c, key) {
+            send_conn(c, g_chunk_pkt);
         }
     }
 }

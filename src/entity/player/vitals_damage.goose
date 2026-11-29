@@ -302,6 +302,49 @@ fn mark_server_teleport(p: Player&, x: f64, y: f64, z: f64, grace_ns: i64) {
     p.tp_z = z;
     p.tp_grace_until_ns = clock_ns() + grace_ns;
     p.last_move_ns = 0;
+    p.step_dist = 0.0;
+}
+
+// Accumulate horizontal walk distance when grounded and neither sneaking, flying,
+// swimming, dead, nor in spectator mode. Returns true once per ~1.67-block step cadence.
+fn advance_step_distance(p: Player&, old_x: f64, old_z: f64, nx: f64, nz: f64, on_ground: bool) -> bool {
+    if !on_ground || p.sneaking || p.flying || p.swimming || p.gamemode == 3 || !p.alive {
+        return false;
+    }
+    let dx = nx - old_x;
+    let dz = nz - old_z;
+    let hdist = sqrt(dx * dx + dz * dz);
+    if hdist <= 0.0001 || hdist > 4.0 {
+        return false;
+    }
+    p.step_dist += hdist;
+    if p.step_dist >= STEP_DISTANCE_THRESHOLD {
+        p.step_dist -= STEP_DISTANCE_THRESHOLD;
+        if p.step_dist >= STEP_DISTANCE_THRESHOLD {
+            p.step_dist = 0.0;
+        }
+        return true;
+    }
+    return false;
+}
+
+// Resolve the supporting block state beneath the player's feet for footstep sound selection.
+fn step_block_under_feet(w: world::World&, x: f64, feet_y: f64, z: f64) -> u16 {
+    let bx = floor(x) as i32;
+    let bz = floor(z) as i32;
+    let by = floor(feet_y - 0.2) as i32;
+    let blk = world::get_block(w, bx, by, bz);
+    if blk != blocks::AIR && !blocks::is_fluid(blk) {
+        return blk;
+    }
+    let by2 = floor(feet_y - 0.5) as i32;
+    if by2 != by {
+        let blk2 = world::get_block(w, bx, by2, bz);
+        if blk2 != blocks::AIR && !blocks::is_fluid(blk2) {
+            return blk2;
+        }
+    }
+    return blocks::AIR;
 }
 
 fn str_contains_bytes(hay: const u8[:], needle: const u8[:]) -> bool {

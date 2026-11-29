@@ -65,16 +65,29 @@ fn decode_uniform_light(tag: i32) -> u8 {
     return (((-tag - 1) as u8) ^ 0xF0);
 }
 
-fn alloc_block_sec(fill: u16) -> i32 {
-    var slot: i32 = -1;
+fn alloc_block_sec_raw() -> i32 {
     if g_block_free.len > 0 {
-        slot = g_block_free.pop();
-    } else {
-        slot = g_block_secs.len as i32;
-        g_block_secs.push(BlockSection {});
+        return g_block_free.pop();
     }
-    for i in 4096 {
-        g_block_secs[slot].data[i] = fill;
+    let slot = g_block_secs.len as i32;
+    g_block_secs.push(BlockSection {});
+    return slot;
+}
+
+fn alloc_block_sec(fill: u16) -> i32 {
+    if g_block_free.len > 0 {
+        let slot = g_block_free.pop();
+        for i in 4096 {
+            g_block_secs[slot].data[i] = fill;
+        }
+        return slot;
+    }
+    let slot = g_block_secs.len as i32;
+    g_block_secs.push(BlockSection {});
+    if fill != 0 {
+        for i in 4096 {
+            g_block_secs[slot].data[i] = fill;
+        }
     }
     return slot;
 }
@@ -86,15 +99,19 @@ fn free_block_sec(slot: i32) {
 }
 
 fn alloc_light_sec(fill: u8) -> i32 {
-    var slot: i32 = -1;
     if g_light_free.len > 0 {
-        slot = g_light_free.pop();
-    } else {
-        slot = g_light_secs.len as i32;
-        g_light_secs.push(LightSection {});
+        let slot = g_light_free.pop();
+        for i in 4096 {
+            g_light_secs[slot].data[i] = fill;
+        }
+        return slot;
     }
-    for i in 4096 {
-        g_light_secs[slot].data[i] = fill;
+    let slot = g_light_secs.len as i32;
+    g_light_secs.push(LightSection {});
+    if fill != 0xF0 {
+        for i in 4096 {
+            g_light_secs[slot].data[i] = fill;
+        }
     }
     return slot;
 }
@@ -204,13 +221,21 @@ fn load_from_flat_blocks(c: Chunk&, flat: const u16[:]) {
         if uniform {
             c.block_secs[s] = encode_uniform_block(first);
         } else {
-            let slot = alloc_block_sec(0);
+            let slot = alloc_block_sec_raw();
             for j in 4096 {
                 g_block_secs[slot].data[j] = flat[base + j];
             }
             c.block_secs[s] = slot;
         }
     }
+}
+
+fn get_block_sec_at(slot: i32, off: i64) -> u16 {
+    return g_block_secs[slot].data[off];
+}
+
+fn get_light_sec_at(slot: i32, off: i64) -> u8 {
+    return g_light_secs[slot].data[off];
 }
 
 fn get_block_idx(c: Chunk&, idx: i64) -> u16 {
@@ -230,6 +255,23 @@ fn set_block_idx(c: Chunk&, idx: i64, state: u16) {
         c.block_secs[sec] = tag;
     }
     g_block_secs[tag].data[idx & 4095] = state;
+}
+
+fn try_set_block_idx(c: Chunk&, idx: i64, state: u16) -> bool {
+    let sec = (idx >> 12) as i32;
+    var tag = c.block_secs[sec];
+    if tag < 0 {
+        let cur = decode_uniform_block(tag);
+        if cur == state { return false; }
+        tag = alloc_block_sec(cur);
+        c.block_secs[sec] = tag;
+        g_block_secs[tag].data[idx & 4095] = state;
+        return true;
+    }
+    let off = idx & 4095;
+    if g_block_secs[tag].data[off] == state { return false; }
+    g_block_secs[tag].data[off] = state;
+    return true;
 }
 
 fn get_light_idx(c: Chunk&, idx: i64) -> u8 {
@@ -256,9 +298,39 @@ fn get_sky_light_idx(c: Chunk&, idx: i64) -> u8 {
 }
 
 fn set_sky_light_idx(c: Chunk&, idx: i64, lvl: u8) {
-    let cur = get_light_idx(c, idx);
-    let nxt = (cur & 0x0F) | ((lvl & 0x0F) << 4);
-    if nxt != cur { set_light_idx(c, idx, nxt); }
+    let sec = (idx >> 12) as i32;
+    let hi = (lvl & 0x0F) << 4;
+    var tag = c.light_secs[sec];
+    if tag < 0 {
+        let cur = decode_uniform_light(tag);
+        let nxt = (cur & 0x0F) | hi;
+        if nxt == cur { return; }
+        tag = alloc_light_sec(cur);
+        c.light_secs[sec] = tag;
+        g_light_secs[tag].data[idx & 4095] = nxt;
+        return;
+    }
+    let off = idx & 4095;
+    let cur = g_light_secs[tag].data[off];
+    g_light_secs[tag].data[off] = (cur & 0x0F) | hi;
+}
+
+fn try_raise_sky_light_idx(c: Chunk&, idx: i64, lvl: u8) -> bool {
+    let sec = (idx >> 12) as i32;
+    var tag = c.light_secs[sec];
+    if tag < 0 {
+        let cur = decode_uniform_light(tag);
+        if ((cur >> 4) & 0x0F) >= lvl { return false; }
+        tag = alloc_light_sec(cur);
+        c.light_secs[sec] = tag;
+        g_light_secs[tag].data[idx & 4095] = (cur & 0x0F) | ((lvl & 0x0F) << 4);
+        return true;
+    }
+    let off = idx & 4095;
+    let cur = g_light_secs[tag].data[off];
+    if ((cur >> 4) & 0x0F) >= lvl { return false; }
+    g_light_secs[tag].data[off] = (cur & 0x0F) | ((lvl & 0x0F) << 4);
+    return true;
 }
 
 fn get_block_light_idx(c: Chunk&, idx: i64) -> u8 {
@@ -266,22 +338,57 @@ fn get_block_light_idx(c: Chunk&, idx: i64) -> u8 {
 }
 
 fn set_block_light_idx(c: Chunk&, idx: i64, lvl: u8) {
-    let cur = get_light_idx(c, idx);
-    let nxt = (cur & 0xF0) | (lvl & 0x0F);
-    if nxt != cur { set_light_idx(c, idx, nxt); }
+    let sec = (idx >> 12) as i32;
+    let lo = lvl & 0x0F;
+    var tag = c.light_secs[sec];
+    if tag < 0 {
+        let cur = decode_uniform_light(tag);
+        let nxt = (cur & 0xF0) | lo;
+        if nxt == cur { return; }
+        tag = alloc_light_sec(cur);
+        c.light_secs[sec] = tag;
+        g_light_secs[tag].data[idx & 4095] = nxt;
+        return;
+    }
+    let off = idx & 4095;
+    let cur = g_light_secs[tag].data[off];
+    g_light_secs[tag].data[off] = (cur & 0xF0) | lo;
+}
+
+fn try_raise_block_light_idx(c: Chunk&, idx: i64, lvl: u8) -> bool {
+    let sec = (idx >> 12) as i32;
+    var tag = c.light_secs[sec];
+    if tag < 0 {
+        let cur = decode_uniform_light(tag);
+        if (cur & 0x0F) >= lvl { return false; }
+        tag = alloc_light_sec(cur);
+        c.light_secs[sec] = tag;
+        g_light_secs[tag].data[idx & 4095] = (cur & 0xF0) | (lvl & 0x0F);
+        return true;
+    }
+    let off = idx & 4095;
+    let cur = g_light_secs[tag].data[off];
+    if (cur & 0x0F) >= lvl { return false; }
+    g_light_secs[tag].data[off] = (cur & 0xF0) | (lvl & 0x0F);
+    return true;
+}
+
+fn set_section_sky_light(c: Chunk&, sec: i32, lvl: u8) {
+    let hi = (lvl & 0x0F) << 4;
+    let tag = c.light_secs[sec];
+    if tag < 0 {
+        let v = (decode_uniform_light(tag) & 0x0F) | hi;
+        c.light_secs[sec] = encode_uniform_light(v);
+    } else {
+        for j in 4096 {
+            g_light_secs[tag].data[j] = (g_light_secs[tag].data[j] & 0x0F) | hi;
+        }
+    }
 }
 
 fn clear_sky_light(c: Chunk&) {
     for s in SECTIONS {
-        let tag = c.light_secs[s];
-        if tag < 0 {
-            let v = decode_uniform_light(tag) & 0x0F;
-            c.light_secs[s] = encode_uniform_light(v);
-        } else {
-            for j in 4096 {
-                g_light_secs[tag].data[j] = g_light_secs[tag].data[j] & 0x0F;
-            }
-        }
+        set_section_sky_light(c, s, 0);
     }
 }
 
@@ -300,12 +407,11 @@ fn clear_block_light(c: Chunk&) {
 }
 
 fn block_index(lx: i32, y: i32, lz: i32) -> i64 {
-    let ry = y - MIN_Y;
-    return ((ry * 256) + (lz * 16) + lx);
+    return ((y - MIN_Y) << 8) + (lz << 4) + lx;
 }
 
 fn biome_index_cell(sec: i32, by: i32, bz: i32, bx: i32) -> i64 {
-    return sec * 64 + by * 16 + bz * 4 + bx;
+    return (sec << 6) | (by << 4) | (bz << 2) | bx;
 }
 
 fn biome_index(lx: i32, y: i32, lz: i32) -> i64 {
@@ -315,15 +421,12 @@ fn biome_index(lx: i32, y: i32, lz: i32) -> i64 {
     if clz < 0 { clz = 0; } else if clz > 15 { clz = 15; }
     var ry = y - MIN_Y;
     if ry < 0 { ry = 0; } else if ry >= HEIGHT { ry = HEIGHT - 1; }
-    let sec = ry / 16;
-    let by = (ry % 16) / 4;
-    let bz = clz / 4;
-    let bx = clx / 4;
-    return biome_index_cell(sec, by, bz, bx);
+    return ((ry >> 2) << 4) | ((clz >> 2) << 2) | (clx >> 2);
 }
 
 fn in_bounds(lx: i32, y: i32, lz: i32) -> bool {
-    return lx >= 0 && lx < 16 && lz >= 0 && lz < 16 && y >= MIN_Y && y <= MAX_Y;
+    let xz = lx | lz;
+    return xz >= 0 && xz < 16 && y >= MIN_Y && y <= MAX_Y;
 }
 
 fn get_block(c: Chunk&, lx: i32, y: i32, lz: i32) -> u16 {
@@ -338,20 +441,21 @@ fn is_motion_blocking(state: u16) -> bool {
 fn set_block(c: Chunk&, lx: i32, y: i32, lz: i32, state: u16) {
     if !in_bounds(lx, y, lz) { return; }
     let idx = block_index(lx, y, lz);
-    if get_block_idx(c, idx) == state { return; }
-    set_block_idx(c, idx, state);
+    if !try_set_block_idx(c, idx, state) { return; }
     c.dirty = true;
     c.light_dirty = true;
 
-    let hidx = (lz * 16 + lx) as i64;
+    let hidx = ((lz << 4) | lx) as i64;
     // Update WORLD_SURFACE heightmap
     let non_air = !blocks::is_air_like(state);
     if non_air && y > c.heightmap[hidx] {
         c.heightmap[hidx] = y as i16;
     } else if !non_air && y == c.heightmap[hidx] {
         var ny = y - 1;
-        while ny >= MIN_Y && blocks::is_air_like(get_block_idx(c, block_index(lx, ny, lz))) {
+        var scan_idx = idx - 256;
+        while ny >= MIN_Y && blocks::is_air_like(get_block_idx(c, scan_idx)) {
             ny--;
+            scan_idx -= 256;
         }
         c.heightmap[hidx] = ny as i16;
     }
@@ -361,8 +465,10 @@ fn set_block(c: Chunk&, lx: i32, y: i32, lz: i32, state: u16) {
         c.motion_blocking[hidx] = y as i16;
     } else if !mb && y == c.motion_blocking[hidx] {
         var ny = y - 1;
-        while ny >= MIN_Y && !is_motion_blocking(get_block_idx(c, block_index(lx, ny, lz))) {
+        var scan_idx = idx - 256;
+        while ny >= MIN_Y && !is_motion_blocking(get_block_idx(c, scan_idx)) {
             ny--;
+            scan_idx -= 256;
         }
         c.motion_blocking[hidx] = ny as i16;
     }
@@ -389,8 +495,9 @@ fn recompute_heightmap(c: Chunk&) {
             var found_ws = false;
             var found_mb = false;
             var y = start_y;
+            var idx = block_index(lx as i32, start_y, lz as i32);
             while y >= MIN_Y {
-                let st = get_block_idx(c, block_index(lx as i32, y, lz as i32));
+                let st = get_block_idx(c, idx);
                 if !found_ws && !blocks::is_air_like(st) {
                     top_ws = y;
                     found_ws = true;
@@ -401,8 +508,9 @@ fn recompute_heightmap(c: Chunk&) {
                 }
                 if found_ws && found_mb { break; }
                 y--;
+                idx -= 256;
             }
-            let hidx = lz * 16 + lx;
+            let hidx = (lz << 4) | lx;
             c.heightmap[hidx] = top_ws as i16;
             c.motion_blocking[hidx] = top_mb as i16;
         }
@@ -410,13 +518,15 @@ fn recompute_heightmap(c: Chunk&) {
 }
 
 fn surface_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
-    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return 64; }
-    return c.heightmap[(lz * 16 + lx) as i64];
+    let xz = lx | lz;
+    if xz < 0 || xz >= 16 { return 64; }
+    return c.heightmap[((lz << 4) | lx) as i64];
 }
 
 fn motion_blocking_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
-    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return 64; }
-    return c.motion_blocking[(lz * 16 + lx) as i64];
+    let xz = lx | lz;
+    if xz < 0 || xz >= 16 { return 64; }
+    return c.motion_blocking[((lz << 4) | lx) as i64];
 }
 
 fn get_biome_3d(c: Chunk&, lx: i32, y: i32, lz: i32) -> u8 {

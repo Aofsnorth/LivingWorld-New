@@ -109,6 +109,11 @@ const DESPAWN_IDLE_TICKS:       i32 = 600;
 const MAX_QUEUE_LEN:            i64 = 1024;
 const RAD_TO_DEG:               f64 = 57.29577951308232;
 const DEG_TO_RAD:               f64 = 0.017453292519943295;
+const WATER_GRAVITY:            f64 = 0.02;
+const WATER_DRAG:               f64 = 0.8;
+const WATER_SWIM_IMPULSE:       f64 = 0.04;
+const WATER_SWIM_MAX_VY:        f64 = 0.16;
+const WATER_DAMAGE_TICKS:       i32 = 10;
 
 // Legacy 18-variant MobKind preserved verbatim so protocol/java_packets.goose compiles unchanged.
 enum MobKind {
@@ -204,6 +209,7 @@ struct MobDef {
     split_on_death:         bool     = false,
     fire_immune:            bool     = false,
     water_sensitive:        bool     = false,
+    can_float:              bool     = true,
     no_knockback:           bool     = false,
     breaks_doors:           bool     = false,
     aggressive_at_night:    bool     = false,
@@ -339,10 +345,13 @@ struct MobEntity {
     anger_expire_tick: i64 = 0,
     nearest_player_id: i32 = -1,
     // Active GoalSelector flag locks & A* waypoint cache
-    active_flags: u8                       = 0,
-    path:         pathfind::Waypoint[..48] = [],
-    path_idx:     i32                      = 0,
-    path_tick:    i32                      = 0,
+    active_flags:    u8                       = 0,
+    path:            pathfind::Waypoint[..48] = [],
+    path_idx:        i32                      = 0,
+    path_tick:       i32                      = 0,
+    rider_entity_id: i32                      = -1,
+    tamed:           bool                     = false,
+    saddled:         bool                     = false,
 }
 
 root struct Store {

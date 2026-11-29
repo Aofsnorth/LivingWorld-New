@@ -284,6 +284,21 @@ fn damage_stack(stack: ItemStack&, amount: i32, unbreaking_level: i32, r: rng&) 
     return false;
 }
 
+// Deterministic durability wear helper (no Unbreaking RNG).
+// Increments st.durability by amount; clears st to empty_stack and returns true if broken.
+fn damage_tool(st: ItemStack&, amount: u16) -> bool {
+    if is_empty(st) || amount == 0 { return false; }
+    let max_d = max_durability(st.item_id);
+    if max_d <= 0 { return false; }
+    let next_dmg: i32 = (st.durability as i32) + amount;
+    if next_dmg >= max_d {
+        st = empty_stack();
+        return true;
+    }
+    st.durability = next_dmg as i16;
+    return false;
+}
+
 // Vanilla Mending: repairs 2 durability points per 1 XP point.
 // Returns remaining XP points not consumed by repair.
 fn repair_with_mending(stack: ItemStack&, xp_points: i32) -> i32 {
@@ -297,4 +312,57 @@ fn repair_with_mending(stack: ItemStack&, xp_points: i32) -> i32 {
     let xp_used = (repaired + 1) / 2;
     let leftover = xp_points - xp_used;
     return if leftover > 0 { leftover } else { 0 };
+}
+
+// Returns true if the item ID is any wood boat, chest boat, bamboo raft, or bamboo chest raft.
+fn is_boat_item(id: u16) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    return has_suffix(name, "_boat") || has_suffix(name, "_raft");
+}
+
+// Returns true if the item ID is any chest boat or bamboo chest raft.
+fn is_chest_boat_item(id: u16) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    return has_suffix(name, "_chest_boat") || has_suffix(name, "_chest_raft");
+}
+
+// Maps a boat or raft item ID to Bedrock EntityDataKeyVariant (0=oak..9=pale_oak).
+fn boat_wood_variant(id: u16) -> i32 {
+    if id == ITEM_AIR || id >= c_item_count() { return 0; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    if has_prefix(name, "minecraft:spruce_") { return 1; }
+    if has_prefix(name, "minecraft:birch_") { return 2; }
+    if has_prefix(name, "minecraft:jungle_") { return 3; }
+    if has_prefix(name, "minecraft:acacia_") { return 4; }
+    if has_prefix(name, "minecraft:dark_oak_") { return 5; }
+    if has_prefix(name, "minecraft:mangrove_") { return 6; }
+    if has_prefix(name, "minecraft:bamboo_") { return 7; }
+    if has_prefix(name, "minecraft:cherry_") { return 8; }
+    if has_prefix(name, "minecraft:pale_oak_") { return 9; }
+    return 0;
+}
+
+// Returns true if the item ID is a mob spawn egg (*_spawn_egg).
+fn is_spawn_egg(id: u16) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    return has_suffix(name, "_spawn_egg");
+}
+
+// Extracts the canonical mob entity ID ("minecraft:<mob>") from a spawn egg item ID.
+fn spawn_egg_mob_name(id: u16, out: u8[>..]&) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    if !has_suffix(name, "_spawn_egg") { return false; }
+    let trim_len = name.len - 10; // strip "_spawn_egg"
+    if trim_len <= 0 { return false; }
+    out.append(name[0..trim_len]);
+    return true;
 }

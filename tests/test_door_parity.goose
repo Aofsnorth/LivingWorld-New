@@ -11,6 +11,9 @@ import lw.gameplay.blocks;
 import lw.world.world;
 import lw.world.redstone;
 import lw.world.crack;
+import lw.entity.sound;
+import lw.protocol.java_packets;
+import lw.protocol.bedrock_packets;
 
 fn init_door_world(w: world::World&, seed: i64) {
     var cfg = config::WorldConfig {};
@@ -330,6 +333,100 @@ fn test_door_placement_state_parity() {
     verify_door_placement("minecraft:copper_door", 180.0, "facing=north");
 }
 
+fn test_hand_toggle_survives_redstone_propagate() {
+    var w = world::World {};
+    init_door_world(w, 1006);
+    place_floor(w, 8, 22, 4, 8, 14);
+
+    let oak_lo_closed = state_id("minecraft:oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]");
+    let oak_hi_closed = state_id("minecraft:oak_door[facing=north,half=upper,hinge=left,open=false,powered=false]");
+    let oak_lo_open = state_id("minecraft:oak_door[facing=north,half=lower,hinge=left,open=true,powered=false]");
+    let oak_hi_open = state_id("minecraft:oak_door[facing=north,half=upper,hinge=left,open=true,powered=false]");
+    let td_closed = state_id("minecraft:copper_trapdoor[facing=north,half=bottom,open=false,powered=false,waterlogged=false]");
+    let td_open = state_id("minecraft:copper_trapdoor[facing=north,half=bottom,open=true,powered=false,waterlogged=false]");
+    let gate_closed = state_id("minecraft:cherry_fence_gate[facing=north,in_wall=false,open=false,powered=false]");
+    let gate_open = state_id("minecraft:cherry_fence_gate[facing=north,in_wall=false,open=true,powered=false]");
+
+    world::set_block(w, 10, 5, 10, oak_lo_closed);
+    world::set_block(w, 10, 6, 10, oak_hi_closed);
+    world::set_block(w, 13, 5, 10, td_closed);
+    world::set_block(w, 16, 5, 10, gate_closed);
+
+    // Live Java/Bedrock interact sequence: interact_block followed immediately by propagate_collect.
+    var changed:  redstone::ChangedBlock[>..] = [];
+    var tnt_hits: redstone::ChangedBlock[>..] = [];
+    assert(redstone::interact_block(w, 10, 5, 10));
+    let _ = redstone::propagate_collect(w, 10, 5, 10, changed, tnt_hits);
+    assert(world::get_block(w, 10, 5, 10) == oak_lo_open);
+    assert(world::get_block(w, 10, 6, 10) == oak_hi_open);
+
+    changed.clear();
+    tnt_hits.clear();
+    assert(redstone::interact_block(w, 13, 5, 10));
+    let _ = redstone::propagate_collect(w, 13, 5, 10, changed, tnt_hits);
+    assert(world::get_block(w, 13, 5, 10) == td_open);
+
+    changed.clear();
+    tnt_hits.clear();
+    assert(redstone::interact_block(w, 16, 5, 10));
+    let _ = redstone::propagate_collect(w, 16, 5, 10, changed, tnt_hits);
+    assert(world::get_block(w, 16, 5, 10) == gate_open);
+}
+
+fn test_door_trapdoor_gate_sounds() {
+    assert(sound::door_toggle_sound("minecraft:oak_door", true) == "minecraft:block.wooden_door.open");
+    assert(sound::door_toggle_sound("minecraft:oak_door", false) == "minecraft:block.wooden_door.close");
+    assert(sound::door_toggle_sound("minecraft:bamboo_door", true) == "minecraft:block.bamboo_wood_door.open");
+    assert(sound::door_toggle_sound("minecraft:cherry_door", false) == "minecraft:block.cherry_wood_door.close");
+    assert(sound::door_toggle_sound("minecraft:crimson_door", true) == "minecraft:block.nether_wood_door.open");
+    assert(sound::door_toggle_sound("minecraft:waxed_oxidized_copper_door", true) == "minecraft:block.copper_door.open");
+    assert(sound::door_toggle_sound("minecraft:oak_trapdoor", true) == "minecraft:block.wooden_trapdoor.open");
+    assert(sound::door_toggle_sound("minecraft:exposed_copper_trapdoor", false) == "minecraft:block.copper_trapdoor.close");
+    assert(sound::door_toggle_sound("minecraft:oak_fence_gate", true) == "minecraft:block.fence_gate.open");
+    assert(sound::door_toggle_sound("minecraft:warped_fence_gate", false) == "minecraft:block.nether_wood_fence_gate.close");
+    assert(sound::bedrock_door_toggle_sound("minecraft:oak_door", true) == "random.door_open");
+    assert(sound::bedrock_door_toggle_sound("minecraft:copper_door", false) == "close.copper_door");
+    assert(sound::bedrock_door_toggle_sound("minecraft:oak_trapdoor", true) == "open.wooden_trapdoor");
+    assert(sound::bedrock_door_toggle_sound("minecraft:oak_fence_gate", false) == "close.fence_gate");
+}
+
+fn test_bell_redstone_and_block_event_packets() {
+    var w = world::World {};
+    init_door_world(w, 1007);
+    place_floor(w, 8, 16, 4, 8, 14);
+
+    let bell_off = state_id("minecraft:bell[attachment=floor,facing=north,powered=false]");
+    let bell_on = state_id("minecraft:bell[attachment=floor,facing=north,powered=true]");
+    let lever_off = state_id("minecraft:lever[face=floor,facing=north,powered=false]");
+
+    assert(redstone::is_bell(bell_off));
+    assert(redstone::is_bell(bell_on));
+
+    world::set_block(w, 11, 5, 10, bell_off);
+    world::set_block(w, 10, 5, 10, lever_off);
+
+    // Powering adjacent lever transitions bell powered=false -> powered=true.
+    assert(redstone::interact_block(w, 10, 5, 10));
+    assert(world::get_block(w, 11, 5, 10) == bell_on);
+
+    // Depowering lever transitions bell powered=true -> powered=false.
+    assert(redstone::interact_block(w, 10, 5, 10));
+    assert(world::get_block(w, 11, 5, 10) == bell_off);
+
+    // Java & Bedrock BlockEvent + Bell BlockActorData packet encoders produce valid framed bytes.
+    var jbe: u8[>..] = [];
+    java_packets::encode_block_event(jbe, 11, 5, 10, 1, 2, java_packets::JAVA_BLOCK_ID_BELL);
+    assert(jbe.len > 10);
+
+    var bbe: u8[>..] = [];
+    bedrock_packets::encode_block_event(bbe, 11, 5, 10, bedrock_packets::BLOCK_EVENT_BELL_RING, 2);
+    assert(bbe.len > 6);
+
+    var bba: u8[>..] = [];
+    bedrock_packets::encode_bell_block_actor_data(bba, 11, 5, 10, 2);
+    assert(bba.len > 20);
+}
+
 fn main() {
     test_wooden_door_hand_toggle_and_half_sync();
     test_iron_door_redstone_only_and_half_power_sync();
@@ -337,5 +434,8 @@ fn main() {
     test_door_support_break_cascade();
     test_stone_button_door_pulse();
     test_door_placement_state_parity();
+    test_hand_toggle_survives_redstone_propagate();
+    test_door_trapdoor_gate_sounds();
+    test_bell_redstone_and_block_event_packets();
     print("[PASS] test_door_parity\n");
 }

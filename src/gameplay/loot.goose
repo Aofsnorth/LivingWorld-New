@@ -33,6 +33,67 @@ fn block_table_count() -> i32 { return c_block_table_count(); }
 fn mob_table_count() -> i32 { return c_mob_table_count(); }
 fn mob_kind_from_name(name: const u8[:]) -> i32 { return c_mob_kind_from_name(name); }
 
+// Vanilla Java leaf drop probability scaling under Fortune I / II / III+ (basis points, 10000 = 100%).
+fn leaf_fortune_chance_bps(base_bps: i32, fortune_level: i32) -> i32 {
+    if fortune_level <= 0 { return base_bps; }
+    if base_bps == 500 {
+        // Normal saplings & azalea: 5% -> 6.25% -> 8.33% -> 10%
+        if fortune_level == 1 { return 625; }
+        if fortune_level == 2 { return 833; }
+        return 1000;
+    }
+    if base_bps == 250 {
+        // Jungle sapling: 2.5% -> 2.78% -> 3.125% -> 4.17%
+        if fortune_level == 1 { return 278; }
+        if fortune_level == 2 { return 313; }
+        return 417;
+    }
+    if base_bps == 200 {
+        // Stick: 2% -> 2.22% -> 2.5% -> 3.33%
+        if fortune_level == 1 { return 222; }
+        if fortune_level == 2 { return 250; }
+        return 333;
+    }
+    if base_bps == 50 {
+        // Apple (oak & dark_oak): 0.5% -> 0.556% -> 0.625% -> 0.833%
+        if fortune_level == 1 { return 56; }
+        if fortune_level == 2 { return 63; }
+        return 83;
+    }
+    return base_bps;
+}
+
+// Vanilla Java gravel flint drop probability under Fortune 0 / I / II / III+ (basis points, 10000 = 100%).
+fn gravel_flint_chance_bps(fortune_level: i32) -> i32 {
+    if fortune_level <= 0 { return 1000; }
+    if fortune_level == 1 { return 1429; }
+    if fortune_level == 2 { return 2500; }
+    return 10000;
+}
+
+// Returns vanilla Fortune mode for blocks that do not use the standard ore_drops multiplier:
+// 0 = standard ore_drops multiplier (coal/copper/iron/gold/diamond/emerald/lapis/quartz/nether_gold)
+// 1 = uniform bonus +[0..L], no cap (redstone_ore, deepslate_redstone_ore)
+// 2 = uniform bonus +[0..L], capped at 4 (glowstone)
+// 3 = uniform bonus +[0..L], capped at 5 (sea_lantern)
+// 4 = uniform bonus +[0..L], capped at 9 (melon)
+// 5 = uniform bonus +[0..2*L] on seed drop (short_grass, tall_grass, fern, large_fern)
+fn block_fortune_mode(block_id: u16) -> u8 {
+    var name: u8[>..] = [];
+    blocks::append_name(block_id, name);
+    if name == "minecraft:redstone_ore" || name == "minecraft:deepslate_redstone_ore" { return 1; }
+    if name == "minecraft:glowstone" { return 2; }
+    if name == "minecraft:sea_lantern" { return 3; }
+    if name == "minecraft:melon" { return 4; }
+    if name == "minecraft:short_grass"
+        || name == "minecraft:tall_grass"
+        || name == "minecraft:fern"
+        || name == "minecraft:large_fern" {
+        return 5;
+    }
+    return 0;
+}
+
 fn eval_block_loot_with_tool(
     block_id:      u16,
     with_shears:   bool,
@@ -44,6 +105,41 @@ fn eval_block_loot_with_tool(
     if blocks::is_air_like(block_id) || blocks::hardness(block_id) < 0.0 {
         return 0;
     }
+
+    // Double slabs (type=double) always drop 2 single slabs in Vanilla (with or without Silk Touch).
+    if blocks::is_double_slab(block_id) {
+        let self_item = c_block_self_item(block_id);
+        if self_item != item::ITEM_AIR {
+            out_drops.push(item::ItemStack { item_id: self_item, count: 2 });
+            return 0;
+        }
+    }
+
+    // Snow layers (layers=1..8, states blocks::SNOW..blocks::SNOW+7):
+    // Without Silk Touch: drops `layers` snowballs; with Silk Touch: 8 layers -> 1 snow_block, else `layers` snow.
+    if block_id >= blocks::SNOW && block_id < blocks::SNOW + 8 {
+        let layers = ((block_id - blocks::SNOW) + 1) as i32;
+        if silk_touch {
+            if layers >= 8 {
+                let sb = item::id_by_name("minecraft:snow_block");
+                if sb != item::ITEM_AIR {
+                    out_drops.push(item::ItemStack { item_id: sb, count: 1 });
+                }
+            } else {
+                let sn = item::id_by_name("minecraft:snow");
+                if sn != item::ITEM_AIR {
+                    out_drops.push(item::ItemStack { item_id: sn, count: layers as u8 });
+                }
+            }
+        } else {
+            let sball = item::id_by_name("minecraft:snowball");
+            if sball != item::ITEM_AIR {
+                out_drops.push(item::ItemStack { item_id: sball, count: layers as u8 });
+            }
+        }
+        return 0;
+    }
+
     let xf = c_block_xp_flags(block_id);
     let min_xp = (xf & 0x0F) as i32;
     let max_xp = ((xf >> 4) & 0x0F) as i32;
@@ -62,6 +158,9 @@ fn eval_block_loot_with_tool(
     let exclusive = (lflags & LOOT_FLAG_EXCLUSIVE) != 0;
     let clamped_fortune = if fortune_level > 255 { 255 } else if fortune_level < 0 { 0 } else { fortune_level };
     let fortune_ok = !with_shears && !silk_touch && clamped_fortune > 0 && (lflags & LOOT_FLAG_FORTUNE) != 0;
+    let leaf_fortune = !with_shears && !silk_touch && clamped_fortune > 0 && blocks::is_leaves(block_id);
+    let gravel_fortune = !with_shears && !silk_touch && clamped_fortune > 0 && block_id == blocks::GRAVEL;
+    let fmode = if !with_shears && !silk_touch && clamped_fortune > 0 { block_fortune_mode(block_id) } else { 0 };
     let cluster1 = (lflags & LOOT_FLAG_CLUSTER1) != 0;
 
     for i in cnt {
@@ -69,8 +168,15 @@ fn eval_block_loot_with_tool(
         let item_id = (packed & 0xFFFF) as u16;
         let min_c = ((packed >> 16) & 0xFF) as i32;
         let max_c = ((packed >> 24) & 0xFF) as i32;
-        let chance_bps = ((packed >> 32) & 0xFFFF) as i32;
+        let base_chance_bps = ((packed >> 32) & 0xFFFF) as i32;
         if item_id == item::ITEM_AIR { continue; }
+        let chance_bps = if leaf_fortune && base_chance_bps < 10000 {
+            leaf_fortune_chance_bps(base_chance_bps, clamped_fortune)
+        } else if gravel_fortune && base_chance_bps == 1000 {
+            gravel_flint_chance_bps(clamped_fortune)
+        } else {
+            base_chance_bps
+        };
         if chance_bps < 10000 {
             let roll = r.rand_int(10000) as i32;
             if roll >= chance_bps { continue; }
@@ -80,8 +186,26 @@ fn eval_block_loot_with_tool(
             qty += r.rand_int(max_c - min_c + 1) as i32;
         }
         if cluster1 { qty = 1; }
-        if fortune_ok && qty > 0 {
-            qty *= enchant::fortune_ore_multiplier(clamped_fortune, r);
+        if qty > 0 {
+            if fmode == 5 {
+                // Tall/short grass & fern: uniform_bonus_count(bonusMultiplier=2) on wheat_seeds
+                qty += r.rand_int(clamped_fortune * 2 + 1) as i32;
+            } else if fortune_ok {
+                if fmode == 1 {
+                    qty += enchant::fortune_uniform_bonus(clamped_fortune, r);
+                } else if fmode == 2 {
+                    qty += enchant::fortune_uniform_bonus(clamped_fortune, r);
+                    if qty > 4 { qty = 4; }
+                } else if fmode == 3 {
+                    qty += enchant::fortune_uniform_bonus(clamped_fortune, r);
+                    if qty > 5 { qty = 5; }
+                } else if fmode == 4 {
+                    qty += enchant::fortune_uniform_bonus(clamped_fortune, r);
+                    if qty > 9 { qty = 9; }
+                } else {
+                    qty *= enchant::fortune_ore_multiplier(clamped_fortune, r);
+                }
+            }
         }
         if qty > 64 { qty = 64; }
         if qty > 0 {
@@ -95,6 +219,30 @@ fn eval_block_loot_with_tool(
         xp += r.rand_int(max_xp - min_xp + 1) as i32;
     }
     return xp;
+}
+
+// Evaluate vanilla block loot enforcing minimum tool kind & tier harvest requirements.
+// Returns 0 XP and pushes no drops if the held tool cannot harvest the block.
+fn eval_block_loot_harvested(
+    block_id:      u16,
+    tool:          blocks::ToolKind,
+    tier:          u8,
+    silk_touch:    bool,
+    fortune_level: i32,
+    r:             rng&,
+    out_drops:     item::ItemStack[>..]&,
+) -> i32 {
+    if !blocks::can_harvest(block_id, tool, tier) {
+        return 0;
+    }
+    let with_shears = match tool { Shears => true, _ => false };
+    return eval_block_loot_with_tool(block_id, with_shears, silk_touch, fortune_level, r, out_drops);
+}
+
+// Evaluate natural leaf decay drops (identical to breaking leaves without shears or enchantments).
+fn eval_leaf_decay_loot(block_id: u16, r: rng&, out_drops: item::ItemStack[>..]&) {
+    if !blocks::is_leaves(block_id) { return; }
+    let _ = eval_block_loot_with_tool(block_id, false, false, 0, r, out_drops);
 }
 
 fn eval_block_loot(block_id: u16, silk_touch: bool, fortune_level: i32, r: rng&) -> LootDrop {

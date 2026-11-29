@@ -22,6 +22,7 @@ import lw.world.world;
 import lw.world.fluid;
 import lw.entity.player;
 import lw.entity.mob;
+import lw.entity.boat;
 import lw.protocol.codec;
 import lw.protocol.nbt;
 import lw.protocol.blockconv;
@@ -44,6 +45,9 @@ fn run_all() {
     test_bedrock_sprint_jump_and_buckets();
     test_bedrock_sound_swim_and_drop_sync();
     test_block_placement_hitbox_and_falling_blocks();
+    test_boats_board_steer_dismount_break_crossplay();
+    test_bedrock_terracotta_and_door_blockconv();
+    test_bedrock_leave_broadcast_to_java();
     print("[PASS] test_crossplay");
 }
 
@@ -1723,4 +1727,283 @@ fn test_block_placement_hitbox_and_falling_blocks() {
 
     net::close(cli);
     bedrock_proto::stop(bsrv);
+}
+
+fn test_boats_board_steer_dismount_break_crossplay() {
+    boat::reset();
+
+    var w = world::World { seed: 42 };
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+
+    let oak_boat_id = item::id_by_name("minecraft:oak_boat");
+    assert(oak_boat_id != item::ITEM_AIR);
+
+    // --- 1. Java 26.3: board, steer, dismount (via handle_packet), and break (survival 4 punches -> item drop) ---
+    var jsrv = java_proto::Server {};
+    let jp_idx = player::spawn_player(pmgr, "JavaBoater", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    pmgr.players[jp_idx].gamemode = 0;
+    pmgr.players[jp_idx].attack_ticks = 40;
+    let j_eid = pmgr.players[jp_idx].entity_id;
+    var jc = java_proto::JavaConn {
+        fd:         -1,
+        state:      java_proto::ConnState.Play,
+        player_idx: jp_idx,
+    };
+
+    let boat_eid = boat::spawn(oak_boat_id, false, 0, 1.5, 64.0, 1.5, 0.0, boat::ORIGIN_JAVA);
+    assert(boat::find_by_entity_id(boat_eid) >= 0);
+
+    // Right-click board via SB_PLAY_INTERACT
+    var int_payload: u8[>..] = [];
+    codec::write_i32(int_payload, boat_eid);
+    java_proto::handle_packet(jsrv, jc, java_packets::SB_PLAY_INTERACT, int_payload, w, pmgr, perms, drop_store, mobs, containers);
+    assert(pmgr.players[jp_idx].riding_entity_id == boat_eid);
+    let bidx0 = boat::find_by_entity_id(boat_eid);
+    assert(bidx0 >= 0 && boat::g_boats[bidx0].passenger_id == j_eid);
+
+    // Steer via SB_PLAY_MOVE_VEHICLE
+    var mv_payload: u8[>..] = [];
+    binary::write_f64be(mv_payload, 4.5);
+    binary::write_f64be(mv_payload, 64.2);
+    binary::write_f64be(mv_payload, 2.5);
+    binary::write_f32be(mv_payload, 90.0);
+    binary::write_f32be(mv_payload, 0.0);
+    java_proto::handle_packet(jsrv, jc, java_packets::SB_PLAY_MOVE_VEHICLE, mv_payload, w, pmgr, perms, drop_store, mobs, containers);
+    assert(boat::g_boats[bidx0].x == 4.5 && boat::g_boats[bidx0].z == 2.5 && boat::g_boats[bidx0].yaw == 90.0);
+    assert(pmgr.players[jp_idx].x == 4.5 && pmgr.players[jp_idx].z == 2.5);
+
+    // Dismount via SB_PLAY_PLAYER_INPUT (sneak bit 0x20) — verifies play_world falls through to play_actions
+    var inp_payload: u8[>..] = [0x20];
+    java_proto::handle_packet(jsrv, jc, java_packets::SB_PLAY_PLAYER_INPUT, inp_payload, w, pmgr, perms, drop_store, mobs, containers);
+    assert(pmgr.players[jp_idx].riding_entity_id == -1);
+    assert(boat::g_boats[bidx0].passenger_id == -1);
+
+    // Survival bare-hand attacks via SB_PLAY_ATTACK (4 full-charge hits -> break + drop oak boat)
+    var atk_payload: u8[>..] = [];
+    codec::write_i32(atk_payload, boat_eid);
+    let drops_before = drops::active_count(drop_store);
+    for hit in 4 {
+        pmgr.players[jp_idx].attack_ticks = 40;
+        java_proto::handle_packet(jsrv, jc, java_packets::SB_PLAY_ATTACK, atk_payload, w, pmgr, perms, drop_store, mobs, containers);
+        if hit < 3 {
+            assert(boat::find_by_entity_id(boat_eid) >= 0);
+        }
+    }
+    assert(boat::find_by_entity_id(boat_eid) == -1);
+    assert(drops::active_count(drop_store) == drops_before + 1);
+
+    // --- 2. Bedrock 1.26.66: board, steer via PlayerAuthInput, dismount, and break (creative instant) ---
+    var bsrv = bedrock_proto::Server {};
+    let bp_idx = player::spawn_player(pmgr, "BedrockBoater", version::Edition.Bedrock, 10.5, 64.0, 10.5, 0);
+    pmgr.players[bp_idx].gamemode = 0;
+    pmgr.players[bp_idx].attack_ticks = 40;
+    let b_eid = pmgr.players[bp_idx].entity_id;
+    bsrv.peers.push(bedrock_proto::BedrockPeer {
+        spawned:    true,
+        player_idx: bp_idx,
+        active:     true,
+    });
+
+    let b_boat_eid = boat::spawn(oak_boat_id, false, 0, 11.5, 64.0, 11.5, 0.0, boat::ORIGIN_BEDROCK);
+    let bidx1 = boat::find_by_entity_id(b_boat_eid);
+    assert(bidx1 >= 0);
+
+    // Build Bedrock InventoryTransaction(tx_type=3 UseItemOnEntity, action=0 Interact)
+    var btx_int: u8[>..] = [];
+    codec::write_zigzag32(btx_int, 0); // legacy_id
+    btx_int.push(0);                   // has_legacy = false
+    codec::write_i32(btx_int, 3);      // tx_type = UseItemOnEntity
+    codec::write_i32(btx_int, 0);      // actions count = 0
+    codec::write_i64(btx_int, b_boat_eid);
+    codec::write_zigzag32(btx_int, 0); // action = 0 INTERACT
+    codec::write_zigzag32(btx_int, 0); // hotbar_slot
+    btx_int.push(0);                   // hand = mainhand
+    bedrock_proto::handle_inventory_transaction(bsrv, 0, btx_int, w, pmgr, drop_store, mobs, containers);
+    assert(pmgr.players[bp_idx].riding_entity_id == b_boat_eid);
+    assert(boat::g_boats[bidx1].passenger_id == b_eid);
+
+    // Steer Bedrock boat forward via PlayerAuthInput (move_z = 1.0, move_x = 0.0)
+    var pai: u8[>..] = [];
+    binary::write_f32le(pai, 0.0);    // pitch
+    binary::write_f32le(pai, 0.0);    // yaw
+    binary::write_f32le(pai, 11.5);   // x
+    binary::write_f32le(pai, 65.62);  // y (eye)
+    binary::write_f32le(pai, 11.5);   // z
+    binary::write_f32le(pai, 0.0);    // move_x
+    binary::write_f32le(pai, 1.0);    // move_z (forward)
+    binary::write_f32le(pai, 0.0);    // head_yaw
+    codec::write_i32(pai, 0);         // flags count = 0
+    codec::write_i32(pai, 0);         // input mode
+    codec::write_i32(pai, 0);         // play mode
+    codec::write_zigzag32(pai, 0);    // interaction model
+    binary::write_f32le(pai, 0.0);    // interact pitch
+    binary::write_f32le(pai, 0.0);    // interact yaw
+    codec::write_i64(pai, 10);        // tick
+    for _ in 12 { pai.push(0); }      // delta
+    bedrock_proto::handle_player_auth_input(bsrv, 0, pai, w, pmgr, perms, drop_store, mobs, containers);
+    assert(boat::g_boats[bidx1].z > 11.5);
+
+    // Dismount via PK_INTERACT(INTERACT_LEAVE_VEHICLE = 3)
+    var bi_leave: u8[>..] = [bedrock_packets::INTERACT_LEAVE_VEHICLE];
+    bedrock_proto::handle_single_game_packet(bsrv, 0, bedrock_packets::PK_INTERACT, bi_leave, w, pmgr, perms, drop_store, mobs, containers);
+    assert(pmgr.players[bp_idx].riding_entity_id == -1);
+    assert(boat::g_boats[bidx1].passenger_id == -1);
+
+    // Creative instant break via InventoryTransaction(tx_type=3, action=1 Attack) — no item drop
+    pmgr.players[bp_idx].gamemode = 1;
+    let drops_before_creative = drops::active_count(drop_store);
+    var btx_atk: u8[>..] = [];
+    codec::write_zigzag32(btx_atk, 0);
+    btx_atk.push(0);
+    codec::write_i32(btx_atk, 3);
+    codec::write_i32(btx_atk, 0);
+    codec::write_i64(btx_atk, b_boat_eid);
+    codec::write_zigzag32(btx_atk, 1); // action = 1 ATTACK
+    codec::write_zigzag32(btx_atk, 0);
+    btx_atk.push(0);
+    bedrock_proto::handle_inventory_transaction(bsrv, 0, btx_atk, w, pmgr, drop_store, mobs, containers);
+    assert(boat::find_by_entity_id(b_boat_eid) == -1);
+    assert(drops::active_count(drop_store) == drops_before_creative);
+
+    // Verify crossplay sync drains queued boat events cleanly
+    let _ = crossplay::flush_cross_edition_events(jsrv, bsrv);
+    assert(boat::g_sync_events.len == 0);
+    boat::reset();
+}
+
+fn contains_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 { return true; }
+    if hay.len < needle.len { return false; }
+    let limit = hay.len - needle.len + 1;
+    for i in limit {
+        var ok = true;
+        for j in needle.len {
+            if hay[i + j] != needle[j] {
+                ok = false;
+                break;
+            }
+        }
+        if ok { return true; }
+    }
+    return false;
+}
+
+fn test_bedrock_terracotta_and_door_blockconv() {
+    // 1. Terracotta & Glazed Terracotta (especially light_gray_glazed_terracotta <-> silver_glazed_terracotta)
+    let plain_tc = blocks::id_by_state_str("minecraft:terracotta") as u16;
+    let orange_tc = blocks::id_by_state_str("minecraft:orange_terracotta") as u16;
+    let blue_tc = blocks::id_by_state_str("minecraft:blue_terracotta") as u16;
+    assert(blockconv::canonical_to_bedrock(plain_tc) == 2871);
+    assert(blockconv::canonical_to_bedrock(orange_tc) == 21855);
+    assert(blockconv::canonical_to_bedrock(blue_tc) == 6953);
+
+    let lgg_n = blocks::id_by_state_str("minecraft:light_gray_glazed_terracotta[facing=north]") as u16;
+    let lgg_s = blocks::id_by_state_str("minecraft:light_gray_glazed_terracotta[facing=south]") as u16;
+    let lgg_w = blocks::id_by_state_str("minecraft:light_gray_glazed_terracotta[facing=west]") as u16;
+    let lgg_e = blocks::id_by_state_str("minecraft:light_gray_glazed_terracotta[facing=east]") as u16;
+    assert(blockconv::canonical_to_bedrock(lgg_n) == 6062);
+    assert(blockconv::canonical_to_bedrock(lgg_s) == 6063);
+    assert(blockconv::canonical_to_bedrock(lgg_w) == 6064);
+    assert(blockconv::canonical_to_bedrock(lgg_e) == 6065);
+    assert(blockconv::bedrock_to_canonical(6062) == lgg_n);
+    assert(blockconv::bedrock_to_canonical(6063) == lgg_s);
+    assert(blockconv::bedrock_to_canonical(6064) == lgg_w);
+    assert(blockconv::bedrock_to_canonical(6065) == lgg_e);
+    assert(blockconv::bedrock_to_canonical(6060) == lgg_n);
+
+    // 2. Doors: hinge=left vs hinge=right must map to door_hinge_bit=0 vs door_hinge_bit=1 (+16) and round-trip cleanly
+    let oak_l = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]") as u16;
+    let oak_r = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=lower,hinge=right,open=false,powered=false]") as u16;
+    let oak_r_open_up = blocks::id_by_state_str("minecraft:oak_door[facing=east,half=upper,hinge=right,open=true,powered=false]") as u16;
+    let oak_l_rid = blockconv::canonical_to_bedrock(oak_l);
+    let oak_r_rid = blockconv::canonical_to_bedrock(oak_r);
+    assert(oak_r_rid == oak_l_rid + 16);
+    assert(blockconv::bedrock_to_canonical(oak_r_rid) == blockconv::bedrock_to_canonical(oak_l_rid) + 4);
+    assert(blockconv::canonical_to_bedrock(blockconv::bedrock_to_canonical(oak_r_rid)) == oak_r_rid);
+    let oak_rou_rid = blockconv::canonical_to_bedrock(oak_r_open_up);
+    assert(oak_rou_rid >= 7416 && oak_rou_rid <= 7431);
+    assert(blockconv::canonical_to_bedrock(blockconv::bedrock_to_canonical(oak_rou_rid)) == oak_rou_rid);
+
+    let iron_l = blocks::id_by_state_str("minecraft:iron_door[facing=south,half=lower,hinge=left,open=false,powered=false]") as u16;
+    let iron_r = blocks::id_by_state_str("minecraft:iron_door[facing=south,half=lower,hinge=right,open=false,powered=false]") as u16;
+    let iron_r_rid = blockconv::canonical_to_bedrock(iron_r);
+    assert(iron_r_rid == blockconv::canonical_to_bedrock(iron_l) + 16);
+    assert(blockconv::canonical_to_bedrock(blockconv::bedrock_to_canonical(iron_r_rid)) == iron_r_rid);
+
+    let cop_l = blocks::id_by_state_str("minecraft:copper_door[facing=west,half=upper,hinge=left,open=true,powered=false]") as u16;
+    let cop_r = blocks::id_by_state_str("minecraft:copper_door[facing=west,half=upper,hinge=right,open=true,powered=false]") as u16;
+    let cop_r_rid = blockconv::canonical_to_bedrock(cop_r);
+    assert(cop_r_rid == blockconv::canonical_to_bedrock(cop_l) + 16);
+    assert(blockconv::canonical_to_bedrock(blockconv::bedrock_to_canonical(cop_r_rid)) == cop_r_rid);
+
+    let warp_l = blocks::id_by_state_str("minecraft:warped_door[facing=north,half=lower,hinge=left,open=false,powered=false]") as u16;
+    let warp_r = blocks::id_by_state_str("minecraft:warped_door[facing=north,half=lower,hinge=right,open=false,powered=false]") as u16;
+    let warp_r_rid = blockconv::canonical_to_bedrock(warp_r);
+    assert(warp_r_rid == blockconv::canonical_to_bedrock(warp_l) + 16);
+    assert(blockconv::canonical_to_bedrock(blockconv::bedrock_to_canonical(warp_r_rid)) == warp_r_rid);
+}
+
+fn test_bedrock_leave_broadcast_to_java() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 99);
+    var pmgr = player::Manager {};
+
+    let lfd = net::tcp_listen("127.0.0.1", 39277);
+    assert(lfd >= 0);
+    let cli_fd = net::tcp_connect("127.0.0.1", 39277);
+    assert(cli_fd >= 0);
+    let srv_fd = net::tcp_accept(lfd);
+    assert(srv_fd >= 0);
+
+    var jsrv = java_proto::Server {};
+    var jconn = java_proto::JavaConn {};
+    jconn.fd = srv_fd;
+    jconn.state = java_proto::ConnState.Play;
+    jconn.compression_threshold = -1;
+    let j_pidx = player::spawn_player(pmgr, "JavaWatcher", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    jconn.player_idx = j_pidx;
+    jsrv.conns.push(jconn);
+
+    var bsrv = bedrock_proto::Server {};
+    let b_pidx = player::spawn_player(pmgr, "BedrockLeaver", version::Edition.Bedrock, 2.5, 64.0, 2.5, 0);
+    var bpeer = bedrock_proto::BedrockPeer {};
+    bpeer.active = true;
+    bpeer.connected = true;
+    bpeer.spawned = true;
+    bpeer.player_idx = b_pidx;
+    bsrv.peers.push(bpeer);
+
+    // Sync join first so Java sees BedrockLeaver as spawned
+    crossplay::sync_player_positions(jsrv, bsrv, pmgr, 1);
+    assert(pmgr.players[b_pidx].java_spawned);
+    var join_rx: u8[>..] = [];
+    for _ in 20 {
+        let n = net::tcp_recv(cli_fd, join_rx, 4096);
+        if n > 0 && contains_bytes(join_rx, "BedrockLeaver joined the game") { break; }
+        sleep_ms(5);
+    }
+    assert(contains_bytes(join_rx, "BedrockLeaver joined the game"));
+
+    // Disconnect Bedrock player and sync crossplay -> Java must receive yellow leave message
+    bedrock_proto::disconnect_bedrock_peer(bsrv, 0, w, pmgr, "client disconnect");
+    assert(!pmgr.players[b_pidx].online);
+    crossplay::sync_player_positions(jsrv, bsrv, pmgr, 2);
+    assert(!pmgr.players[b_pidx].java_spawned);
+    var leave_rx: u8[>..] = [];
+    for _ in 20 {
+        let n = net::tcp_recv(cli_fd, leave_rx, 4096);
+        if n > 0 && contains_bytes(leave_rx, "BedrockLeaver left the game") { break; }
+        sleep_ms(5);
+    }
+    assert(contains_bytes(leave_rx, "BedrockLeaver left the game"));
+    assert(contains_bytes(leave_rx, "yellow"));
+
+    net::close(cli_fd);
+    net::close(srv_fd);
+    net::close(lfd);
 }

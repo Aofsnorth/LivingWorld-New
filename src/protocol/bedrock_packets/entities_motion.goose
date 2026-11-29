@@ -163,6 +163,8 @@ struct AuthInput {
     x:                f32               = 0.0,
     y:                f32               = 0.0,
     z:                f32               = 0.0,
+    move_x:           f32               = 0.0,
+    move_z:           f32               = 0.0,
     flags:            u64               = 0,
     tick:             u64               = 0,
     has_item_tx:      bool              = false,
@@ -197,6 +199,12 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
     a.z = z;
     // Try full Protocol 2225 layout (MoveVec 8B + HeadYaw 4B = offset 32)
     if payload.len >= 34 {
+        let mx, okmx = binary::read_f32le(payload, 20);
+        let mz, okmz = binary::read_f32le(payload, 24);
+        if okmx && okmz {
+            a.move_x = mx;
+            a.move_z = mz;
+        }
         let cnt, n1, okc = codec::read_i32(payload, 32);
         if okc && cnt >= 0 && cnt <= 80 {
             var off = 32 + n1;

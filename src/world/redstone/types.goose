@@ -314,6 +314,7 @@ const RSK_OBSERVER:      u8 = 7;
 const RSK_PISTON:        u8 = 8;
 const RSK_STICKY_PISTON: u8 = 9;
 const RSK_PISTON_HEAD:   u8 = 10;
+const RSK_BELL:          u8 = 11;
 const RSK_OPAQUE_COND:   u8 = 0x10;
 
 var g_rs_flag_cache: u8[>..] = [];
@@ -343,6 +344,7 @@ fn rs_ensure_cached(id: u16) -> i64 {
     else if name == "minecraft:piston" { kind = RSK_PISTON; }
     else if name == "minecraft:sticky_piston" { kind = RSK_STICKY_PISTON; }
     else if name == "minecraft:piston_head" { kind = RSK_PISTON_HEAD; }
+    else if name == "minecraft:bell" { kind = RSK_BELL; }
 
     if has_sub(name, "_door") && !has_sub(name, "_trapdoor") && !has_sub(name, "trapdoor") { flags |= RS_DOOR; }
     if has_sub(name, "trapdoor") { flags |= RS_TRAPDOOR; }
@@ -362,7 +364,7 @@ fn rs_ensure_cached(id: u16) -> i64 {
        id != blocks::GLASS && id != blocks::GLOWSTONE && id != blocks::ICE && id != blocks::TNT &&
        !has_sub(name, "glass") && !has_sub(name, "leaves") && !has_sub(name, "slab") &&
        !has_sub(name, "stairs") && !has_sub(name, "fence") && !has_sub(name, "wall") &&
-       !has_sub(name, "piston") && kind != RSK_OBSERVER && kind != RSK_REDSTONE_BLK {
+       !has_sub(name, "piston") && kind != RSK_OBSERVER && kind != RSK_REDSTONE_BLK && kind != RSK_BELL {
         kind |= RSK_OPAQUE_COND;
     }
 
@@ -405,5 +407,6 @@ fn is_lever(id: u16) -> bool { return (rs_flags(id) & RS_LEVER) != 0; }
 fn is_door(id: u16) -> bool { return (rs_flags(id) & RS_DOOR) != 0; }
 fn is_trapdoor(id: u16) -> bool { return (rs_flags(id) & RS_TRAPDOOR) != 0; }
 fn is_fence_gate(id: u16) -> bool { return (rs_flags(id) & RS_FENCE_GATE) != 0; }
+fn is_bell(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_BELL; }
 fn is_redstone_any(id: u16) -> bool { return (rs_flags(id) & RS_REDSTONE_ANY) != 0; }
 fn is_opaque_conductor(id: u16) -> bool { return (rs_kind(id) & RSK_OPAQUE_COND) != 0; }

@@ -77,40 +77,55 @@ struct PeerReasm {
 }
 
 struct BedrockPeer {
-    host:                u8[..64]        = "",
-    port:                i32             = 0,
-    mtu:                 u16             = 1400,
-    send_seq:            u32             = 0,
-    msg_idx:             u32             = 0,
-    order_idx:           u32             = 0,
-    next_split:          u16             = 0,
-    last_cx:             i32             = 0,
-    last_cz:             i32             = 0,
-    view_dist:           i32             = 4,
-    connected:           bool            = false,
-    logged_in:           bool            = false,
-    spawned:             bool            = false,
-    initial_radius_sent: bool            = false,
-    inv_opened:          bool            = false,
-    cursor_item:         item::ItemStack = item::ItemStack {},
-    breaking:            bool            = false,
-    break_x:             i32             = 0,
-    break_y:             i32             = 0,
-    break_z:             i32             = 0,
-    break_ticks:         i32             = 0,
-    break_elapsed:       i32             = 0,
-    break_stage:         i32             = -1,
-    player_idx:          i64             = -1,
-    entity_id:           i32             = 0,
-    active:              bool            = true,
-    chunk_q_cx:          i32[..512]      = [],
-    chunk_q_cz:          i32[..512]      = [],
-    chunk_q_head:        i64             = 0,
-    has_auth_tick:       bool            = false,
-    last_auth_tick:      u64             = 0,
-    is_nethernet:        bool            = false,
-    nn_slot:             i64             = -1,
-    compression_enabled: bool            = false,
+    host:                u8[..64]           = "",
+    port:                i32                = 0,
+    mtu:                 u16                = 1400,
+    send_seq:            u32                = 0,
+    msg_idx:             u32                = 0,
+    order_idx:           u32                = 0,
+    next_split:          u16                = 0,
+    last_cx:             i32                = 0,
+    last_cz:             i32                = 0,
+    view_dist:           i32                = 4,
+    connected:           bool               = false,
+    logged_in:           bool               = false,
+    rp_stack_sent:       bool               = false,
+    start_game_sent:     bool               = false,
+    spawned:             bool               = false,
+    initial_radius_sent: bool               = false,
+    inv_opened:          bool               = false,
+    open_window_id:      u8                 = 0,
+    open_container_type: u8                 = 0,
+    open_bx:             i32                = 0,
+    open_by:             i32                = 0,
+    open_bz:             i32                = 0,
+    cursor_item:         item::ItemStack    = item::ItemStack {},
+    craft_grid:          item::ItemStack[9] = [item::ItemStack {}; 9],
+    created_output:      item::ItemStack    = item::ItemStack {},
+    client_uuid:         u8[16]             = [0; 16],
+    has_client_uuid:     bool               = false,
+    breaking:            bool               = false,
+    break_x:             i32                = 0,
+    break_y:             i32                = 0,
+    break_z:             i32                = 0,
+    break_ticks:         i32                = 0,
+    break_elapsed:       i32                = 0,
+    break_stage:         i32                = -1,
+    player_idx:          i64                = -1,
+    entity_id:           i32                = 0,
+    active:              bool               = true,
+    chunk_q_cx:          i32[..512]         = [],
+    chunk_q_cz:          i32[..512]         = [],
+    chunk_q_head:        i64                = 0,
+    has_auth_tick:       bool               = false,
+    last_auth_tick:      u64                = 0,
+    is_nethernet:        bool               = false,
+    nn_slot:             i64                = -1,
+    compression_enabled: bool               = false,
+    last_recv_ns:        i64                = 0,
+    death_sent:          bool               = false,
+    pending_disconnect:  bool               = false,
+    cooldown_hud_step:   i8                 = -1,
 }
 
 struct BedrockBlockRelay {
@@ -134,6 +149,7 @@ struct Server {
     max_p:            i32                      = 20,
     view_dist:        i32                      = 8,
     default_gamemode: i32                      = 0,
+    auth_disabled:    bool                     = true,
     skin_source:      u8[..16]                 = "auto",
     peers:            BedrockPeer[..32]        = [],
     pending_blocks:   BedrockBlockRelay[..32]  = [],
@@ -142,7 +158,7 @@ struct Server {
 }
 
 struct BedrockEffectRelay {
-    kind:      u8  = 0, // 1 = crack stage (data=0..10), 2 = destroy block (data=canonical_state)
+    kind:      u8  = 0, // 1 = crack stage (data=0..10), 2 = destroy block (data=canonical_state), 3 = footstep (data=canonical_state)
     entity_id: i32 = 0,
     x:         i32 = 0,
     y:         i32 = 0,
@@ -179,6 +195,7 @@ fn start(s: Server&, cfg: config::Config) -> bool {
     s.max_p = cfg.bedrock.max_players;
     s.view_dist = cfg.bedrock.view_distance;
     s.default_gamemode = cfg.default_gamemode;
+    s.auth_disabled = cfg.bedrock.auth_disabled;
     s.skin_source.clear();
     for i in cfg.java.skin_source.len {
         if i < 16 { s.skin_source.push(cfg.java.skin_source[i]); }
@@ -222,7 +239,7 @@ fn ensure_peer(s: Server&, host: const u8[:], port: i32) -> i64 {
             free_idx = i;
         }
     }
-    var peer = BedrockPeer { host: "", port: port, active: true };
+    var peer = BedrockPeer { host: "", port: port, active: true, last_recv_ns: time_ns() };
     let n = if host.len < 64 { host.len } else { 64 };
     for i in n { peer.host.push(host[i]); }
     if free_idx >= 0 {

@@ -11,6 +11,25 @@ import protocol.bedrock.types;
 import protocol.bedrock.nethernet.types;
 import protocol.bedrock.nethernet.dtls;
 
+var g_rak_frame: u8[>..] = [];
+var g_rak_ev:    u8[>..] = [];
+var g_rak_ver:   u8[>..] = [];
+var g_rak_motd:  u8[>..] = [];
+
+fn has_active_peers(s: Server&) -> bool {
+    for i in s.peers.len {
+        if s.peers[i].active { return true; }
+    }
+    return false;
+}
+
+fn has_spawned_peers(s: Server&) -> bool {
+    for i in s.peers.len {
+        if s.peers[i].active && s.peers[i].spawned && s.peers[i].port > 0 { return true; }
+    }
+    return false;
+}
+
 fn retx_store(peer_idx: i64, seq: u32, frame: const u8[:]) {
     if peer_idx < 0 || peer_idx >= g_retx.len || frame.len > 1500 { return; }
     let slot = (seq & RETX_MASK) as i64;
@@ -64,7 +83,7 @@ fn handle_ack_nack(s: Server&, peer_idx: i64, data: const u8[:], is_nack: bool) 
 // Periodically retransmit un-ACKed RakNet frames (after 250ms) so pausing/packet loss
 // can never permanently stall ReliableOrdered channel 0.
 fn tick_retx(s: Server&) {
-    if s.udp_fd < 0 { return; }
+    if s.udp_fd < 0 || !has_active_peers(s) { return; }
     let now = time_ns();
     for pi in s.peers.len {
         if !s.peers[pi].active || s.peers[pi].is_nethernet || s.peers[pi].port <= 0 || pi >= g_retx.len { continue; }
@@ -98,9 +117,9 @@ fn send_reliable(s: Server&, peer_idx: i64, payload: const u8[:]) {
     if max_chunk > 1350 { max_chunk = 1350; }
     if payload.len <= max_chunk {
         let seq = s.peers[peer_idx].send_seq;
-        var frame: u8[>..] = [];
+        g_rak_frame.clear();
         bedrock_packets::encode_frameset_reliable_ordered(
-            frame,
+            g_rak_frame,
             seq,
             s.peers[peer_idx].msg_idx,
             s.peers[peer_idx].order_idx,
@@ -109,8 +128,8 @@ fn send_reliable(s: Server&, peer_idx: i64, payload: const u8[:]) {
         s.peers[peer_idx].send_seq++;
         s.peers[peer_idx].msg_idx++;
         s.peers[peer_idx].order_idx++;
-        retx_store(peer_idx, seq, frame);
-        let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, frame);
+        retx_store(peer_idx, seq, g_rak_frame);
+        let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, g_rak_frame);
         return;
     }
     // Split oversized payloads into MTU-safe RakNet fragments
@@ -124,9 +143,9 @@ fn send_reliable(s: Server&, peer_idx: i64, payload: const u8[:]) {
         let start = pi * max_chunk;
         let end = if start + max_chunk < payload.len { start + max_chunk } else { payload.len };
         let seq = s.peers[peer_idx].send_seq;
-        var frame: u8[>..] = [];
+        g_rak_frame.clear();
         bedrock_packets::encode_frameset_reliable_ordered_split(
-            frame,
+            g_rak_frame,
             seq,
             s.peers[peer_idx].msg_idx,
             oidx,
@@ -137,19 +156,24 @@ fn send_reliable(s: Server&, peer_idx: i64, payload: const u8[:]) {
         );
         s.peers[peer_idx].send_seq++;
         s.peers[peer_idx].msg_idx++;
-        retx_store(peer_idx, seq, frame);
-        let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, frame);
+        retx_store(peer_idx, seq, g_rak_frame);
+        let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, g_rak_frame);
         pi++;
     }
 }
 
 fn broadcast_weather(s: Server&, raining: bool, thundering: bool) {
-    var ev: u8[>..] = [];
-    bedrock_packets::encode_level_event(ev, if raining { 3001 } else { 3003 }, 0.0, 0.0, 0.0, if raining { 65535 } else { 0 });
-    broadcast_game_packet(s, ev);
-    var tev: u8[>..] = [];
-    bedrock_packets::encode_level_event(tev, if raining && thundering { 3002 } else { 3004 }, 0.0, 0.0, 0.0, if raining && thundering { 65535 } else { 0 });
-    broadcast_game_packet(s, tev);
+    if s.udp_fd < 0 || !has_spawned_peers(s) { return; }
+    let rain_ev = if raining { bedrock_packets::LEVEL_EVENT_START_RAIN } else { bedrock_packets::LEVEL_EVENT_STOP_RAIN };
+    let rain_data = if raining { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA } else { 0 };
+    g_rak_ev.clear();
+    bedrock_packets::encode_level_event(g_rak_ev, rain_ev, 0.0, 0.0, 0.0, rain_data);
+    broadcast_game_packet(s, g_rak_ev);
+    let th_ev = if raining && thundering { bedrock_packets::LEVEL_EVENT_START_THUNDER } else { bedrock_packets::LEVEL_EVENT_STOP_THUNDER };
+    let th_data = if raining && thundering { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA } else { 0 };
+    g_rak_ev.clear();
+    bedrock_packets::encode_level_event(g_rak_ev, th_ev, 0.0, 0.0, 0.0, th_data);
+    broadcast_game_packet(s, g_rak_ev);
 }
 
 fn broadcast_game_packet(s: Server&, batch_payload: const u8[:]) {
@@ -206,15 +230,15 @@ fn build_unconnected_pong(s: Server&, ping_time: i64, online: i32, out: u8[>..]&
     } else {
         bedrock_packets::BEDROCK_PROTOCOL_VERSION
     };
-    var ver_str: u8[>..] = [];
-    bedrock_version_string(ver_str);
-    var motd_str: u8[>..] = [];
-    format(motd_str, "MCPE;", s.motd, ";", proto, ";", ver_str, ";", online, ";", s.max_p, ";", s.server_guid, ";", s.world_name, ";Survival;1;", s.port, ";", s.port, ";0;");
+    g_rak_ver.clear();
+    bedrock_version_string(g_rak_ver);
+    g_rak_motd.clear();
+    format(g_rak_motd, "MCPE;", s.motd, ";", proto, ";", g_rak_ver, ";", online, ";", s.max_p, ";", s.server_guid, ";", s.world_name, ";Survival;1;", s.port, ";", s.port, ";0;");
 
     out.push(ID_UNCONNECTED_PONG);
     binary::write_i64be(out, ping_time);
     binary::write_u64be(out, s.server_guid);
     for b in RAKNET_MAGIC { out.push(b); }
-    binary::write_u16be(out, motd_str.len as u16);
-    out.append(motd_str);
+    binary::write_u16be(out, g_rak_motd.len as u16);
+    out.append(g_rak_motd);
 }

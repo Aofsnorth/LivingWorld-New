@@ -28,23 +28,23 @@ fn is_spider_bright_daylight(m: MobEntity&, def: MobDef, w: world::World&, is_da
 // Enderman gaze sensor: returns player index if a survival/adventure player is staring at the Enderman's head.
 fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) -> i64 {
     var best_idx: i64 = -1;
-    var best_dist = GAZE_MAX_DIST;
+    var best_dist_sq = GAZE_MAX_DIST * GAZE_MAX_DIST;
     let hx = m.x;
     let hy = m.y + 1.5;
     let hz = m.z;
     for i in pmgr.players.len {
-        let p = pmgr.players[i];
-        if !is_valid_combat_target(p) { continue; }
-        let ex = p.x;
-        let ey = p.y + 1.6;
-        let ez = p.z;
+        if !is_valid_combat_target(pmgr.players[i]) { continue; }
+        let ex = pmgr.players[i].x;
+        let ey = pmgr.players[i].y + 1.6;
+        let ez = pmgr.players[i].z;
         let dx = hx - ex;
         let dy = hy - ey;
         let dz = hz - ez;
-        let dist = sqrt(dx * dx + dy * dy + dz * dz);
-        if dist < 0.001 || dist > best_dist { continue; }
-        let yaw_r = p.yaw * DEG_TO_RAD;
-        let pitch_r = p.pitch * DEG_TO_RAD;
+        let dist_sq = dx * dx + dy * dy + dz * dz;
+        if dist_sq < 0.000001 || dist_sq > best_dist_sq { continue; }
+        let dist = sqrt(dist_sq);
+        let yaw_r = pmgr.players[i].yaw * DEG_TO_RAD;
+        let pitch_r = pmgr.players[i].pitch * DEG_TO_RAD;
         let lx = -sin(yaw_r) * cos(pitch_r);
         let ly = -sin(pitch_r);
         let lz = cos(yaw_r) * cos(pitch_r);
@@ -52,7 +52,7 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
         if dot < GAZE_CONE_COS { continue; }
         if !has_line_of_sight(w, ex, ey, ez, hx, hy, hz) { continue; }
         best_idx = i;
-        best_dist = dist;
+        best_dist_sq = dist_sq;
     }
     return best_idx;
 }
@@ -68,6 +68,8 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         m.target_entity_id = -1;
         return -1;
     }
+    // Stagger expensive full player/LOS scans across ticks (every 4 ticks after initial 4-tick spawn window).
+    let scan_due = m.ai_tick <= 4 || ((m.entity_id + m.ai_tick) & 3) == 0;
 
     // Priority 1: HurtByTargetGoal (retaliation within 100 ticks or neutral provocation)
     if m.hurt_by_entity_id >= 0 && (m.ai_tick - m.hurt_by_tick) <= HURT_BY_FORGET_TICKS {
@@ -84,7 +86,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
             if m.ai_tick < m.anger_expire_tick {
                 let pidx = player::find_by_entity_id(pmgr, m.anger_target_id);
                 if pidx >= 0 && is_valid_combat_target(pmgr.players[pidx]) {
-                    if find_staring_player(m, w, pmgr) == pidx {
+                    if scan_due && find_staring_player(m, w, pmgr) == pidx {
                         m.anger_expire_tick = m.ai_tick + GAZE_ANGER_TICKS;
                     }
                     m.target_entity_id = m.anger_target_id;
@@ -96,13 +98,15 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
                 m.target_entity_id = -1;
             }
         }
-        let stare_idx = find_staring_player(m, w, pmgr);
-        if stare_idx >= 0 {
-            let eid = pmgr.players[stare_idx].entity_id;
-            m.anger_target_id = eid;
-            m.anger_expire_tick = m.ai_tick + GAZE_ANGER_TICKS;
-            m.target_entity_id = eid;
-            return stare_idx;
+        if scan_due {
+            let stare_idx = find_staring_player(m, w, pmgr);
+            if stare_idx >= 0 {
+                let eid = pmgr.players[stare_idx].entity_id;
+                m.anger_target_id = eid;
+                m.anger_expire_tick = m.ai_tick + GAZE_ANGER_TICKS;
+                m.target_entity_id = eid;
+                return stare_idx;
+            }
         }
         if !m.provoked {
             m.target_entity_id = -1;
@@ -152,8 +156,14 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
             }
         }
 
-        var best_idx:  i64 = -1;
-        var best_dist: f64 = 1.0e18;
+        // Stagger expensive new-target player & LOS scan across ticks
+        if !scan_due {
+            m.target_entity_id = -1;
+            return -1;
+        }
+
+        var best_idx:     i64 = -1;
+        var best_dist_sq: f64 = 1.0e18;
         let mx = m.x;
         let my = m.y + 1.0;
         let mz = m.z;
@@ -168,15 +178,14 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
             let dx = pmgr.players[i].x - mx;
             let dy = pmgr.players[i].y - my;
             let dz = pmgr.players[i].z - mz;
-            let dist = sqrt(dx * dx + dy * dy + dz * dz);
-            if dist > def.follow_range * mod { continue; }
+            let dist_sq = dx * dx + dy * dy + dz * dz;
+            let eff_r = def.follow_range * mod;
+            if dist_sq > eff_r * eff_r || dist_sq >= best_dist_sq { continue; }
             if !has_line_of_sight(w, mx, my, mz, pmgr.players[i].x, pmgr.players[i].y + 1.0, pmgr.players[i].z) {
                 continue;
             }
-            if dist < best_dist {
-                best_dist = dist;
-                best_idx = i;
-            }
+            best_dist_sq = dist_sq;
+            best_idx = i;
         }
         if best_idx >= 0 {
             m.target_entity_id = pmgr.players[best_idx].entity_id;

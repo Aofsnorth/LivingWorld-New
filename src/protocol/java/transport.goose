@@ -15,6 +15,44 @@ import protocol.codec;
 import protocol.java_packets;
 import protocol.java.types;
 
+// Module-level reusable scratch buffers to keep Java packet framing/broadcasting allocation-free.
+var g_tx_inner:      u8[>..]                     = [];
+var g_tx_zbuf:       u8[>..]                     = [];
+var g_tx_hdr:        u8[>..]                     = [];
+var g_bcast_framed:  u8[>..]                     = [];
+var g_transport_pkt: u8[>..]                     = [];
+var g_rs_changed:    redstone::ChangedBlock[>..] = [];
+var g_rs_tnt:        redstone::ChangedBlock[>..] = [];
+
+fn frame_compressed_into(out: u8[>..]&, raw_frames: const u8[:], threshold: i32) {
+    out.clear();
+    var pos: i64 = 0;
+    while pos < raw_frames.len {
+        let plen, vn, ok = codec::read_i32(raw_frames, pos);
+        if !ok || plen <= 0 || pos + vn + plen > raw_frames.len { break; }
+        let body = raw_frames[pos + vn..pos + vn + plen];
+        g_tx_inner.clear();
+        if plen >= threshold {
+            g_tx_zbuf.clear();
+            if net::zlib_compress(body, g_tx_zbuf) && g_tx_zbuf.len > 0 {
+                codec::write_i32(g_tx_inner, plen);
+                g_tx_inner.append(g_tx_zbuf);
+            } else {
+                codec::write_i32(g_tx_inner, 0);
+                g_tx_inner.append(body);
+            }
+        } else {
+            codec::write_i32(g_tx_inner, 0);
+            g_tx_inner.append(body);
+        }
+        g_tx_hdr.clear();
+        codec::write_i32(g_tx_hdr, g_tx_inner.len as i32);
+        out.append(g_tx_hdr);
+        out.append(g_tx_inner);
+        pos += vn + plen;
+    }
+}
+
 fn flush_tx(c: JavaConn&) {
     if c.fd < 0 || c.tx_buf.len == 0 { return; }
     var off: i64 = 0;
@@ -22,6 +60,7 @@ fn flush_tx(c: JavaConn&) {
     while off < c.tx_buf.len && tries < 16 {
         let n = net::tcp_send(c.fd, c.tx_buf[off..]);
         if n < 0 {
+            c.tx_error = true;
             c.tx_buf.clear();
             return;
         }
@@ -80,131 +119,144 @@ fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
         flush_tx(c);
         return;
     }
-    // Re-frame each uncompressed [VarInt(len)][body] packet into compressed format:
+    // Re-frame each uncompressed [VarInt(len)][body] packet into compressed format using scratch buffers:
     // [VarInt(pkt_len)][VarInt(data_len)][payload]
     var pos: i64 = 0;
     while pos < raw_frames.len {
         let plen, vn, ok = codec::read_i32(raw_frames, pos);
         if !ok || plen <= 0 || pos + vn + plen > raw_frames.len { break; }
         let body = raw_frames[pos + vn..pos + vn + plen];
-        var inner: u8[>..] = [];
+        g_tx_inner.clear();
         if plen >= c.compression_threshold {
-            var zbuf: u8[>..] = [];
-            if net::zlib_compress(body, zbuf) && zbuf.len > 0 {
-                codec::write_i32(inner, plen);
-                inner.append(zbuf);
+            g_tx_zbuf.clear();
+            if net::zlib_compress(body, g_tx_zbuf) && g_tx_zbuf.len > 0 {
+                codec::write_i32(g_tx_inner, plen);
+                g_tx_inner.append(g_tx_zbuf);
             } else {
-                codec::write_i32(inner, 0);
-                inner.append(body);
+                codec::write_i32(g_tx_inner, 0);
+                g_tx_inner.append(body);
             }
         } else {
-            codec::write_i32(inner, 0);
-            inner.append(body);
+            codec::write_i32(g_tx_inner, 0);
+            g_tx_inner.append(body);
         }
-        var pkt_hdr: u8[>..] = [];
-        codec::write_i32(pkt_hdr, inner.len as i32);
-        tx_append(c, pkt_hdr);
-        tx_append(c, inner);
+        g_tx_hdr.clear();
+        codec::write_i32(g_tx_hdr, g_tx_inner.len as i32);
+        tx_append(c, g_tx_hdr);
+        tx_append(c, g_tx_inner);
         pos += vn + plen;
     }
     flush_tx(c);
 }
 
-fn broadcast_play(s: Server&, pkt: const u8[:]) {
-    for &c in s.conns {
-        if c.fd >= 0 {
-            match c.state {
-                Play => { send_conn(c, pkt); },
-                _ => {},
-            }
-        }
-    }
-}
-
 fn broadcast_play_except(s: Server&, exclude_fd: i64, pkt: const u8[:]) {
-    for &c in s.conns {
-        if c.fd >= 0 && c.fd != exclude_fd {
-            match c.state {
-                Play => { send_conn(c, pkt); },
-                _ => {},
+    if pkt.len == 0 { return; }
+    var play_cnt:      i32 = 0;
+    var shared_thresh: i32 = -1;
+    for i in s.conns.len {
+        if s.conns[i].fd >= 0 && s.conns[i].fd != exclude_fd && s.conns[i].state == ConnState.Play {
+            if play_cnt == 0 {
+                shared_thresh = s.conns[i].compression_threshold;
             }
+            play_cnt++;
+        }
+    }
+    if play_cnt == 0 { return; }
+    // Compress/frame once when broadcasting to multiple compressed Play connections.
+    if play_cnt >= 2 && shared_thresh >= 0 {
+        frame_compressed_into(g_bcast_framed, pkt, shared_thresh);
+        for &c in s.conns {
+            if c.fd >= 0 && c.fd != exclude_fd && c.state == ConnState.Play {
+                if c.compression_threshold == shared_thresh {
+                    tx_append(c, g_bcast_framed);
+                    flush_tx(c);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
+        }
+        return;
+    }
+    for &c in s.conns {
+        if c.fd >= 0 && c.fd != exclude_fd && c.state == ConnState.Play {
+            send_conn(c, pkt);
         }
     }
 }
 
-fn broadcast_weather(s: Server&, raining: bool, thundering: bool) {
-    var wpkt: u8[>..] = [];
-    java_packets::encode_weather(wpkt, raining, thundering);
-    broadcast_play(s, wpkt);
+fn broadcast_play(s: Server&, pkt: const u8[:]) {
+    broadcast_play_except(s, -1, pkt);
+}
+
+fn broadcast_weather(s: Server&, raining: bool, rain_level: f32, thunder_level: f32) {
+    g_transport_pkt.clear();
+    java_packets::encode_weather(g_transport_pkt, raining, rain_level, thunder_level);
+    broadcast_play(s, g_transport_pkt);
+}
+
+fn broadcast_weather_levels(s: Server&, rain_changed: bool, rain_level: f32, thunder_changed: bool, thunder_level: f32) {
+    if !rain_changed && !thunder_changed { return; }
+    g_transport_pkt.clear();
+    java_packets::encode_weather_levels(g_transport_pkt, rain_changed, rain_level, thunder_changed, thunder_level);
+    broadcast_play(s, g_transport_pkt);
 }
 
 fn broadcast_block_update(s: Server&, x: i32, y: i32, z: i32, state: u16) {
-    var pkt: u8[>..] = [];
-    java_packets::encode_block_update(pkt, x, y, z, state);
-    broadcast_play(s, pkt);
+    g_transport_pkt.clear();
+    java_packets::encode_block_update(g_transport_pkt, x, y, z, state);
+    broadcast_play(s, g_transport_pkt);
     if s.pending_blocks.len < 32 {
         s.pending_blocks.push(JavaBlockRelay { x: x, y: y, z: z, state: state });
     }
 }
 
 fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&, x: i32, y: i32, z: i32) {
-    var changed:  redstone::ChangedBlock[>..] = [];
-    var tnt_hits: redstone::ChangedBlock[>..] = [];
-    let _ = redstone::propagate_collect(w, x, y, z, changed, tnt_hits);
-    for ch in changed {
+    g_rs_changed.clear();
+    g_rs_tnt.clear();
+    let _ = redstone::propagate_collect(w, x, y, z, g_rs_changed, g_rs_tnt);
+    for ch in g_rs_changed {
         broadcast_block_update(s, ch.x, ch.y, ch.z, ch.state);
-    }
-    for tnt in tnt_hits {
-        world::set_block(w, tnt.x, tnt.y, tnt.z, blocks::AIR);
-        broadcast_block_update(s, tnt.x, tnt.y, tnt.z, blocks::AIR);
-        let _ = combat_sim::explode(w, pmgr, tnt.x + 0.5, tnt.y + 0.5, tnt.z + 0.5, 3.0);
-        // Broadcast cleared crater blocks around TNT
-        var dz: i32 = -3;
-        while dz <= 3 {
-            var dy: i32 = -3;
-            while dy <= 3 {
-                var dx: i32 = -3;
-                while dx <= 3 {
-                    let bx = tnt.x + dx;
-                    let by = tnt.y + dy;
-                    let bz = tnt.z + dz;
-                    if world::get_block(w, bx, by, bz) == blocks::AIR {
-                        broadcast_block_update(s, bx, by, bz, blocks::AIR);
-                    }
-                    dx++;
-                }
-                dy++;
+        if redstone::is_bell(ch.state) && redstone::get_prop_bool(ch.state, "powered") {
+            g_transport_pkt.clear();
+            java_packets::encode_block_event(g_transport_pkt, ch.x, ch.y, ch.z, 1, 2, java_packets::JAVA_BLOCK_ID_BELL);
+            java_packets::encode_sound(g_transport_pkt, "minecraft:block.bell.use", 4, ch.x + 0.5, ch.y + 0.5, ch.z + 0.5, 2.0, 1.0, 0);
+            broadcast_play(s, g_transport_pkt);
+            if s.pending_effects.len < 32 {
+                s.pending_effects.push(JavaEffectRelay { kind: 4, entity_id: 0, x: ch.x, y: ch.y, z: ch.z, data: 2 });
             }
-            dz++;
         }
+    }
+    for tnt in g_rs_tnt {
+        let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, tnt.x, tnt.y, tnt.z);
+        broadcast_block_update(s, tnt.x, tnt.y, tnt.z, blocks::AIR);
     }
 }
 
 fn sync_hotbar(c: JavaConn&, p: player::Player&) {
-    var pkt: u8[>..] = [];
+    g_transport_pkt.clear();
     for i in 9 {
         let st = p.inventory[i];
-        java_packets::encode_set_container_slot(pkt, 0, c.state_id, (36 + i) as i16, st.item_id, st.count);
+        java_packets::encode_set_container_slot_stack(g_transport_pkt, 0, c.state_id, (36 + i) as i16, st);
     }
     var m: i64 = 9;
     while m < 36 {
         let st = p.inventory[m];
-        java_packets::encode_set_container_slot(pkt, 0, c.state_id, m as i16, st.item_id, st.count);
+        java_packets::encode_set_container_slot_stack(g_transport_pkt, 0, c.state_id, m as i16, st);
         m++;
     }
     for a in 4 {
         let st = p.inventory[39 - a];
-        java_packets::encode_set_container_slot(pkt, 0, c.state_id, (5 + a) as i16, st.item_id, st.count);
+        java_packets::encode_set_container_slot_stack(g_transport_pkt, 0, c.state_id, (5 + a) as i16, st);
     }
     let off = p.inventory[40];
-    java_packets::encode_set_container_slot(pkt, 0, c.state_id, 45, off.item_id, off.count);
-    send_conn(c, pkt);
+    java_packets::encode_set_container_slot_stack(g_transport_pkt, 0, c.state_id, 45, off);
+    send_conn(c, g_transport_pkt);
 }
 
 fn broadcast_system_chat_colored(s: Server&, message: const u8[:], color: const u8[:]) {
-    var pkt: u8[>..] = [];
-    java_packets::encode_system_chat_colored(pkt, message, color, false);
-    broadcast_play(s, pkt);
+    g_transport_pkt.clear();
+    java_packets::encode_system_chat_colored(g_transport_pkt, message, color, false);
+    broadcast_play(s, g_transport_pkt);
 }
 
 fn broadcast_system_chat(s: Server&, message: const u8[:]) {
@@ -226,13 +278,13 @@ fn sync_player_hotbar(s: Server&, entity_id: i32, p: player::Player&) {
 }
 
 fn sync_player_health(s: Server&, entity_id: i32, p: player::Player&) {
-    var hpkt: u8[>..] = [];
-    java_packets::encode_set_health(hpkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+    g_transport_pkt.clear();
+    java_packets::encode_set_health(g_transport_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
     for &c in s.conns {
         if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == entity_id {
             match c.state {
                 Play => {
-                    send_conn(c, hpkt);
+                    send_conn(c, g_transport_pkt);
                     return;
                 },
                 _ => {},
@@ -242,22 +294,24 @@ fn sync_player_health(s: Server&, entity_id: i32, p: player::Player&) {
 }
 
 fn sync_player_vitals(s: Server&, p: player::Player&, send_meta: bool, send_health: bool, send_hurt: bool) {
-    var wire: u8[>..] = [];
+    g_transport_pkt.clear();
     if send_meta {
-        java_packets::encode_player_metadata(wire, p);
+        java_packets::encode_player_metadata(g_transport_pkt, p);
     }
     if send_health {
-        java_packets::encode_set_health(wire, p.health, p.hunger_state.food, p.hunger_state.saturation);
+        java_packets::encode_set_health(g_transport_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
     }
     if send_hurt {
-        java_packets::encode_hurt_animation(wire, p.entity_id, 0.0);
+        java_packets::encode_hurt_animation(g_transport_pkt, p.entity_id, 0.0);
     }
-    if wire.len == 0 { return; }
+    if g_transport_pkt.len == 0 { return; }
+    var owner_fd: i64 = -1;
     for &c in s.conns {
         if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == p.entity_id {
             match c.state {
                 Play => {
-                    send_conn(c, wire);
+                    owner_fd = c.fd;
+                    send_conn(c, g_transport_pkt);
                     break;
                 },
                 _ => {},
@@ -265,20 +319,20 @@ fn sync_player_vitals(s: Server&, p: player::Player&, send_meta: bool, send_heal
         }
     }
     if send_hurt {
-        var hpkt: u8[>..] = [];
-        java_packets::encode_hurt_animation(hpkt, p.entity_id, 0.0);
-        broadcast_play(s, hpkt);
+        g_transport_pkt.clear();
+        java_packets::encode_hurt_animation(g_transport_pkt, p.entity_id, 0.0);
+        broadcast_play_except(s, owner_fd, g_transport_pkt);
     }
 }
 
 fn send_player_motion(s: Server&, entity_id: i32, vx: f64, vy: f64, vz: f64) {
-    var mpkt: u8[>..] = [];
-    java_packets::encode_set_entity_motion(mpkt, entity_id, vx, vy, vz);
+    g_transport_pkt.clear();
+    java_packets::encode_set_entity_motion(g_transport_pkt, entity_id, vx, vy, vz);
     for &c in s.conns {
         if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == entity_id {
             match c.state {
                 Play => {
-                    send_conn(c, mpkt);
+                    send_conn(c, g_transport_pkt);
                     return;
                 },
                 _ => {},
@@ -288,17 +342,17 @@ fn send_player_motion(s: Server&, entity_id: i32, vx: f64, vy: f64, vz: f64) {
 }
 
 fn send_mob_effect(s: Server&, entity_id: i32, effect_id: i32, amplifier: i32, duration_ticks: i32, remove: bool) {
-    var pkt: u8[>..] = [];
+    g_transport_pkt.clear();
     if remove {
-        java_packets::encode_remove_mob_effect(pkt, entity_id, effect_id);
+        java_packets::encode_remove_mob_effect(g_transport_pkt, entity_id, effect_id);
     } else {
-        java_packets::encode_update_mob_effect(pkt, entity_id, effect_id, amplifier, duration_ticks, 0x06);
+        java_packets::encode_update_mob_effect(g_transport_pkt, entity_id, effect_id, amplifier, duration_ticks, 0x06);
     }
     for &c in s.conns {
         if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == entity_id {
             match c.state {
                 Play => {
-                    send_conn(c, pkt);
+                    send_conn(c, g_transport_pkt);
                     return;
                 },
                 _ => {},

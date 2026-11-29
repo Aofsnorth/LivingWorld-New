@@ -170,10 +170,11 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
     var dmg:   f32      = 0.0;
     var cause: u8[..24] = "";
 
-    // 2. Underwater air supply & drowning
+    // 2. Underwater air supply & drowning (bubble columns refill air)
     let can_breathe_underwater = has_effect(p, EFFECT_WATER_BREATHING)
         || has_effect(p, EFFECT_CONDUIT_POWER)
-        || has_effect(p, EFFECT_BREATH_OF_THE_NAUTILUS);
+        || has_effect(p, EFFECT_BREATH_OF_THE_NAUTILUS)
+        || blocks::is_bubble_column(eye_id);
     if eye_in_water && !can_breathe_underwater {
         if p.breathing {
             p.breathing = false;

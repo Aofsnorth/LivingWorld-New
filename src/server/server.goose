@@ -23,6 +23,7 @@ import entity.player;
 import entity.mob;
 import protocol.java;
 import protocol.bedrock;
+import protocol.resourcepack;
 import plugin.plugin;
 import server.tui;
 import server.server_loop;
@@ -75,8 +76,11 @@ fn init_server(
     }
     if restored_thundering {
         w.weather_state.phase = weather::Phase.Thunder;
+        w.weather_state.rain_level = 1.0;
+        w.weather_state.thunder_level = 1.0;
     } else if restored_raining {
         w.weather_state.phase = weather::Phase.Rain;
+        w.weather_state.rain_level = 1.0;
     }
     if cfg.world.persistence {
         let init_meta = persistence::LevelMeta {
@@ -135,6 +139,9 @@ fn start_server(
     if !bedrock_proto::start(rt.bedrock_srv, rt.cfg) {
         java_proto::stop(java_srv);
         return false;
+    }
+    if resourcepack::load_bedrock_pack_dir(resourcepack::g_packs, "packs/livingworld_java_cooldown", false) {
+        logging::info("bedrock", "Loaded optional Bedrock HUD resource pack: packs/livingworld_java_cooldown");
     }
     bedrock_proto::nethernet_start_with_advertise(rt.cfg.bedrock.bind, rt.cfg.bedrock.port, rt.cfg.bedrock.advertise_ip);
     rt.started = true;
@@ -229,14 +236,16 @@ fn run_loop(
             }
         }
         tick_once(rt, w, players, mobs, drop_store, containers, perms, java_srv);
+        let online = player::online_count(players);
         if tui_st.active {
-            tui::render(tui_st, rt.cfg, player::online_count(players), rt.ticks_executed);
+            tui::set_work_mspt(tui_st, current_mspt_x10(rt));
+            tui::render(tui_st, rt.cfg, online, rt.ticks_executed);
         }
         if max_ticks > 0 && rt.ticks_executed >= max_ticks {
             break;
         }
         // Fixed-cadence pacing (default 50.0ms / 20.0 Hz, adjustable via /tick rate & /tick sprint)
-        // so entity interpolation (MoveActorDelta ticks=1) never drifts or stutters from sleep overshoot.
+        // using monotonic clock_ns() without oversleep drift or busy-spinning.
         let step_ns = world::tick_interval_ns(w);
         if step_ns <= 0 {
             next_tick_ns = clock_ns();
@@ -244,9 +253,32 @@ fn run_loop(
             next_tick_ns += step_ns;
             let now_after = clock_ns();
             if now_after < next_tick_ns {
-                let rem_ns = next_tick_ns - now_after;
-                if rem_ns >= 1000000 {
-                    sleep_ms(rem_ns / 1000000);
+                if java_srv.conns.len > 0 {
+                    java_proto::flush_all_tx(java_srv);
+                }
+                if max_ticks == 0 {
+                    // Adaptive sub-tick network polling:
+                    // - 2ms slices when players, Bedrock peers, or Java clients are active (keeps NetherNet
+                    //   HTTP/STUN/DTLS/SCTP, SubChunkRequest, and Java TX drains under 2ms)
+                    // - 10ms slices when completely idle (cuts idle wakeup overhead 5x)
+                    let slice_ms: i64 = if online > 0 || rt.bedrock_srv.peers.len > 0 || java_srv.conns.len > 0 { 2 } else { 10 };
+                    while !net::stop_requested() {
+                        let cur_ns = clock_ns();
+                        if cur_ns >= next_tick_ns { break; }
+                        let rem_ms = (next_tick_ns - cur_ns) / 1000000;
+                        if rem_ms <= 0 { break; }
+                        sleep_ms(if rem_ms > slice_ms { slice_ms } else { rem_ms });
+                        if clock_ns() >= next_tick_ns { break; }
+                        bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
+                        if java_srv.conns.len > 0 {
+                            java_proto::flush_all_tx(java_srv);
+                        }
+                    }
+                } else {
+                    let rem_ns = next_tick_ns - now_after;
+                    if rem_ns >= 1000000 {
+                        sleep_ms(rem_ns / 1000000);
+                    }
                 }
             } else if now_after - next_tick_ns > step_ns * 5 {
                 next_tick_ns = now_after;

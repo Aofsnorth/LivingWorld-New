@@ -17,8 +17,56 @@ import entity.mob.targeting;
 
 // --- GoalSelector + Brain Orchestration for a Single Mob Tick ---
 
+// Horizontal simulation distance (96 blocks) beyond which mob AI & physics fast-path skip.
+const SIM_DIST_SQ: f64 = 9216.0;
+
+fn is_within_sim_dist(x: f64, z: f64, pmgr: player::Manager&) -> bool {
+    for pi in pmgr.players.len {
+        if !pmgr.players[pi].online { continue; }
+        let dx = pmgr.players[pi].x - x;
+        let dz = pmgr.players[pi].z - z;
+        if (dx * dx + dz * dz) <= SIM_DIST_SQ { return true; }
+    }
+    return false;
+}
+
 fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&, r: rng&, is_day: bool) {
+    if s.mobs[idx].rider_entity_id > 0 {
+        return;
+    }
     let def = def_by_id(s.mobs[idx].species);
+
+    // 0. Fast-path proximity sensor & simulation-distance (>96 blocks XZ) skip
+    var nearest_pidx: i64 = -1;
+    var nearest_sq:   f64 = 1.0e18;
+    var has_online = false;
+    var min_dist_sq: f64 = 1.0e18;
+    var min_xz_sq:   f64 = 1.0e18;
+    let mx0 = s.mobs[idx].x;
+    let my0 = s.mobs[idx].y;
+    let mz0 = s.mobs[idx].z;
+    for pi in pmgr.players.len {
+        if !pmgr.players[pi].online { continue; }
+        has_online = true;
+        let dx = pmgr.players[pi].x - mx0;
+        let dy = pmgr.players[pi].y - my0;
+        let dz = pmgr.players[pi].z - mz0;
+        let xz_sq = dx * dx + dz * dz;
+        if xz_sq < min_xz_sq { min_xz_sq = xz_sq; }
+        let sq = xz_sq + dy * dy;
+        if sq < min_dist_sq { min_dist_sq = sq; }
+        if pmgr.players[pi].alive && sq < nearest_sq {
+            nearest_sq = sq;
+            nearest_pidx = pi;
+        }
+    }
+    s.mobs[idx].nearest_player_id = if nearest_pidx >= 0 { pmgr.players[nearest_pidx].entity_id } else { -1 };
+
+    if has_online && min_xz_sq > SIM_DIST_SQ {
+        s.mobs[idx].ai_tick++;
+        let _ = despawn_system(s.mobs[idx], def, pmgr, r);
+        return;
+    }
 
     // 1. Advance per-mob timers
     s.mobs[idx].ai_tick++;
@@ -49,29 +97,10 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     if water_damage_system(s, idx, def, w, r) { return; }
     if despawn_system(s.mobs[idx], def, pmgr, r) { return; }
 
-    // 3. Sensors: refresh nearest player memory + PaperMC-style Entity Activation Range (EAR)
-    var nearest_pidx: i64 = -1;
-    var nearest_sq:   f64 = 1.0e18;
-    var has_online = false;
-    var min_dist_sq: f64 = 1.0e18;
-    for pi in pmgr.players.len {
-        if !pmgr.players[pi].online { continue; }
-        has_online = true;
-        let dx = pmgr.players[pi].x - s.mobs[idx].x;
-        let dy = pmgr.players[pi].y - s.mobs[idx].y;
-        let dz = pmgr.players[pi].z - s.mobs[idx].z;
-        let sq = dx * dx + dy * dy + dz * dz;
-        if sq < min_dist_sq { min_dist_sq = sq; }
-        if pmgr.players[pi].alive && sq < nearest_sq {
-            nearest_sq = sq;
-            nearest_pidx = pi;
-        }
-    }
-    s.mobs[idx].nearest_player_id = if nearest_pidx >= 0 { pmgr.players[nearest_pidx].entity_id } else { -1 };
-
-    if pmgr.players.len > 0 && has_online && min_dist_sq > 1024.0 {
+    // 3. PaperMC-style Entity Activation Range (EAR) throttling
+    if has_online && min_dist_sq > 1024.0 {
         let damaged_or_burning = s.mobs[idx].hurt_ticks > 0 || s.mobs[idx].panic_ticks > 0 || s.mobs[idx].fire_ticks > 0;
-        let phase = s.mobs[idx].entity_id + s.mobs[idx].ai_tick;
+        let phase = idx + s.mobs[idx].ai_tick;
         if min_dist_sq <= 4096.0 {
             let targeting = s.mobs[idx].target_entity_id >= 0 || s.mobs[idx].fuse_progress > 0;
             if !damaged_or_burning && !targeting && (phase & 3) != 0 { return; }
@@ -86,16 +115,17 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     // 5. Goal Selector (priority order with mutually exclusive FLAG_MOVE / FLAG_LOOK / FLAG_JUMP)
     s.mobs[idx].active_flags = 0;
 
-    // Goal Priority 0: FloatGoal (FLAG_JUMP, non-aquatic mobs keep head above water)
-    if def.movement_mode != MOVE_SWIM && def.movement_mode != MOVE_FLY && def.movement_mode != MOVE_HOVER {
-        let sub_off = if mob_eye_height(s.mobs[idx], def) < 0.9 { 0.42 } else { 0.55 };
+    // Goal Priority 0: FloatGoal (FLAG_JUMP, floating land mobs bob naturally at water surface; Iron Golems sink)
+    if def.can_float && def.species_id != MOB_IRON_GOLEM
+        && def.movement_mode != MOVE_SWIM && def.movement_mode != MOVE_FLY && def.movement_mode != MOVE_HOVER {
+        let sub_off = if mob_eye_height(s.mobs[idx], def) < 0.9 { 0.35 } else { 0.45 };
         let fx = floor(s.mobs[idx].x) as i32;
         let fz = floor(s.mobs[idx].z) as i32;
-        if blocks::is_water(world::get_block(w, fx, floor(s.mobs[idx].y + sub_off) as i32, fz)) {
+        if is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + sub_off) as i32, fz)) {
             s.mobs[idx].active_flags |= FLAG_JUMP;
-            if s.mobs[idx].vy < 0.04 {
-                s.mobs[idx].vy += 0.035;
-                if s.mobs[idx].vy > 0.04 { s.mobs[idx].vy = 0.04; }
+            if s.mobs[idx].vy < WATER_SWIM_MAX_VY {
+                s.mobs[idx].vy += WATER_SWIM_IMPULSE;
+                if s.mobs[idx].vy > WATER_SWIM_MAX_VY { s.mobs[idx].vy = WATER_SWIM_MAX_VY; }
             }
             s.mobs[idx].on_ground = false;
         }
@@ -132,11 +162,17 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             let dx = tx - s.mobs[idx].x;
             let dy = ty - s.mobs[idx].y;
             let dz = tz - s.mobs[idx].z;
-            let d3_sq = dx * dx + dy * dy + dz * dz;
-            let los = has_line_of_sight(w, s.mobs[idx].x, s.mobs[idx].y + 1.0, s.mobs[idx].z, tx, ty + 1.0, tz);
+            let d_xz_sq = dx * dx + dz * dz;
+            let d3_sq = d_xz_sq + dy * dy;
             let armed_now = s.mobs[idx].fuse_progress > 0;
-            let start_swell = !armed_now && sqrt(dx * dx + dz * dz) <= 3.0 && abs(dy) <= 3.0 && los;
+            let in_start_range = !armed_now && d_xz_sq <= 9.0 && abs(dy) <= 3.0;
             let keep_swell = armed_now && d3_sq <= 49.0;
+            let los = if in_start_range || keep_swell {
+                has_line_of_sight(w, s.mobs[idx].x, s.mobs[idx].y + 1.0, s.mobs[idx].z, tx, ty + 1.0, tz)
+            } else {
+                false
+            };
+            let start_swell = in_start_range && los;
 
             if start_swell || keep_swell {
                 s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
@@ -176,35 +212,40 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
         let tz = pmgr.players[target_idx].z;
         let dx = tx - s.mobs[idx].x;
         let dz = tz - s.mobs[idx].z;
-        let dist = sqrt(dx * dx + dz * dz);
-        let max_range = sqrt(def.attack_range_sq);
+        let dist_sq = dx * dx + dz * dz;
         let min_range = if def.movement_mode == MOVE_FLY || def.movement_mode == MOVE_HOVER { 6.0 } else { 4.0 };
         look_at(s.mobs[idx], def, tx, ty + PLAYER_EYE_HEIGHT, tz, false);
-        let los = has_line_of_sight(w, s.mobs[idx].x, s.mobs[idx].y + 1.6, s.mobs[idx].z, tx, ty + 1.0, tz);
+        let in_range = dist_sq <= def.attack_range_sq;
+        let los = if in_range {
+            has_line_of_sight(w, s.mobs[idx].x, s.mobs[idx].y + 1.6, s.mobs[idx].z, tx, ty + 1.0, tz)
+        } else {
+            false
+        };
 
-        if dist > max_range || !los {
+        if !in_range || !los {
             s.mobs[idx].ai_state = AIState.Pursue;
             s.mobs[idx].draw_ticks = 0;
             navigate_to(s, idx, def, w, tx, ty, tz, def.chase_speed);
-        } else if dist < min_range {
-            s.mobs[idx].ai_state = AIState.Pursue;
-            s.mobs[idx].draw_ticks = 0;
-            flee_from(s, idx, def, w, tx, tz, def.wander_speed, r);
         } else {
             s.mobs[idx].ai_state = AIState.Shoot;
-            // Vanilla bow mobs (Skeleton/Stray/Bogged) strafe sideways while drawing.
-            let is_bow_mob = def.ranged_proj_kind == RANGED_ARROW
-                || def.ranged_proj_kind == RANGED_ARROW_SLOWNESS
-                || def.ranged_proj_kind == RANGED_ARROW_POISON;
-            if is_bow_mob {
-                if s.mobs[idx].strafe_ticks <= 0 {
-                    s.mobs[idx].strafe_ticks = 20;
-                    if r.rand_flt() < 0.3 {
-                        s.mobs[idx].strafe_dir = -s.mobs[idx].strafe_dir;
+            if dist_sq < min_range * min_range {
+                // Back away from close target while continuing to draw and fire (vanilla Skeleton/Blaze behavior).
+                step_horizontal(s, idx, def, w, -dx, -dz, def.wander_speed * 0.65, false);
+            } else {
+                // Vanilla bow mobs (Skeleton/Stray/Bogged) strafe sideways while drawing.
+                let is_bow_mob = def.ranged_proj_kind == RANGED_ARROW
+                    || def.ranged_proj_kind == RANGED_ARROW_SLOWNESS
+                    || def.ranged_proj_kind == RANGED_ARROW_POISON;
+                if is_bow_mob {
+                    if s.mobs[idx].strafe_ticks <= 0 {
+                        s.mobs[idx].strafe_ticks = 20;
+                        if r.rand_flt() < 0.3 {
+                            s.mobs[idx].strafe_dir = -s.mobs[idx].strafe_dir;
+                        }
                     }
+                    let sd = s.mobs[idx].strafe_dir as f64;
+                    step_horizontal(s, idx, def, w, -dz * sd, dx * sd, def.wander_speed * 0.5, false);
                 }
-                let sd = s.mobs[idx].strafe_dir as f64;
-                step_horizontal(s, idx, def, w, -dz * sd, dx * sd, def.wander_speed * 0.5, false);
             }
             if s.mobs[idx].draw_ticks == 0 && s.mobs[idx].attack_cooldown == 0 {
                 s.mobs[idx].draw_ticks = if def.ranged_warmup_ticks > 0 { def.ranged_warmup_ticks } else { 20 };
@@ -248,8 +289,9 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
         let vanilla_reach_sq = vanilla_reach * vanilla_reach;
         let eff_range_sq = if def.attack_range_sq < vanilla_reach_sq { def.attack_range_sq } else { vanilla_reach_sq };
         let y_overlap = s.mobs[idx].y <= ty + 1.8 && ty <= s.mobs[idx].y + mh;
-        let los = has_line_of_sight(w, s.mobs[idx].x, s.mobs[idx].y + 1.0, s.mobs[idx].z, tx, ty + 1.0, tz);
-        if dist_sq > eff_range_sq || !y_overlap || !los || def.has_explosion {
+        let can_hit = !def.has_explosion && dist_sq <= eff_range_sq && y_overlap
+            && has_line_of_sight(w, s.mobs[idx].x, s.mobs[idx].y + 1.0, s.mobs[idx].z, tx, ty + 1.0, tz);
+        if !can_hit {
             s.mobs[idx].ai_state = AIState.Pursue;
             navigate_to(s, idx, def, w, tx, ty, tz, def.chase_speed);
         } else {
@@ -284,53 +326,64 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
 
     // Goal Priority 4: BreedGoal (two in-love adults of same species approach and spawn a baby)
     if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && s.mobs[idx].love_ticks > 0 && !s.mobs[idx].baby {
-        var mate_idx: i64 = -1;
-        var mate_sq = BREED_SEARCH_RANGE_SQ;
-        let sp = s.mobs[idx].species;
-        for mi in s.mobs.len {
-            if mi == idx || !s.mobs[mi].alive || s.mobs[mi].species != sp { continue; }
-            if s.mobs[mi].baby || s.mobs[mi].love_ticks <= 0 { continue; }
-            let mdx = s.mobs[mi].x - s.mobs[idx].x;
-            let mdy = s.mobs[mi].y - s.mobs[idx].y;
-            let mdz = s.mobs[mi].z - s.mobs[idx].z;
-            let msq = mdx * mdx + mdy * mdy + mdz * mdz;
-            if msq <= mate_sq {
-                mate_sq = msq;
-                mate_idx = mi;
+        let breed_scan_due = s.mobs[idx].ai_tick <= 4
+            || s.mobs[idx].ai_state == AIState.Follow
+            || ((idx + s.mobs[idx].ai_tick) & 3) == 0;
+        if breed_scan_due {
+            var mate_idx: i64 = -1;
+            var mate_sq = BREED_SEARCH_RANGE_SQ;
+            let sp = s.mobs[idx].species;
+            for mi in s.mobs.len {
+                if mi == idx || !s.mobs[mi].alive || s.mobs[mi].species != sp { continue; }
+                if s.mobs[mi].baby || s.mobs[mi].love_ticks <= 0 { continue; }
+                let mdx = s.mobs[mi].x - s.mobs[idx].x;
+                let mdy = s.mobs[mi].y - s.mobs[idx].y;
+                let mdz = s.mobs[mi].z - s.mobs[idx].z;
+                let msq = mdx * mdx + mdy * mdy + mdz * mdz;
+                if msq <= mate_sq {
+                    mate_sq = msq;
+                    mate_idx = mi;
+                }
             }
-        }
-        if mate_idx >= 0 {
-            s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
-            s.mobs[idx].ai_state = AIState.Follow;
-            let mx = s.mobs[mate_idx].x;
-            let my = s.mobs[mate_idx].y;
-            let mz = s.mobs[mate_idx].z;
-            look_at(s.mobs[idx], def, mx, my + mob_eye_height(s.mobs[mate_idx], def), mz, false);
-            if mate_sq <= BREED_MATE_RANGE_SQ {
-                s.mobs[idx].love_ticks = 0;
-                s.mobs[idx].breed_cooldown = BREEDING_COOLDOWN_TICKS;
-                s.mobs[mate_idx].love_ticks = 0;
-                s.mobs[mate_idx].breed_cooldown = BREEDING_COOLDOWN_TICKS;
-                let _ = spawn_with_options(s, sp, (s.mobs[idx].x + mx) * 0.5, s.mobs[idx].y, (s.mobs[idx].z + mz) * 0.5, 0, true);
-            } else {
-                navigate_to(s, idx, def, w, mx, my, mz, def.wander_speed);
+            if mate_idx >= 0 {
+                s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+                s.mobs[idx].ai_state = AIState.Follow;
+                let mx = s.mobs[mate_idx].x;
+                let my = s.mobs[mate_idx].y;
+                let mz = s.mobs[mate_idx].z;
+                look_at(s.mobs[idx], def, mx, my + mob_eye_height(s.mobs[mate_idx], def), mz, false);
+                if mate_sq <= BREED_MATE_RANGE_SQ {
+                    s.mobs[idx].love_ticks = 0;
+                    s.mobs[idx].breed_cooldown = BREEDING_COOLDOWN_TICKS;
+                    s.mobs[mate_idx].love_ticks = 0;
+                    s.mobs[mate_idx].breed_cooldown = BREEDING_COOLDOWN_TICKS;
+                    let _ = spawn_with_options(s, sp, (s.mobs[idx].x + mx) * 0.5, s.mobs[idx].y, (s.mobs[idx].z + mz) * 0.5, 0, true);
+                } else {
+                    navigate_to(s, idx, def, w, mx, my, mz, def.wander_speed);
+                }
             }
         }
     }
 
     // Goal Priority 5: TemptGoal (passive mobs follow player holding preferred food item)
-    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && def.food_item.len > 0 {
-        let tidx = find_tempting_player(s.mobs[idx], def, pmgr);
-        if tidx >= 0 {
-            s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
-            s.mobs[idx].ai_state = AIState.Follow;
-            let tx = pmgr.players[tidx].x;
-            let ty = pmgr.players[tidx].y;
-            let tz = pmgr.players[tidx].z;
-            let dx = tx - s.mobs[idx].x;
-            let dz = tz - s.mobs[idx].z;
-            look_at(s.mobs[idx], def, tx, ty + PLAYER_EYE_HEIGHT, tz, false);
-            if dx * dx + dz * dz > 4.0 { navigate_to(s, idx, def, w, tx, ty, tz, def.wander_speed); }
+    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && def.food_item.len > 0
+        && nearest_pidx >= 0 && nearest_sq <= TEMPT_RANGE_SQ + 4.0 {
+        let tempt_scan_due = s.mobs[idx].ai_tick <= 4
+            || s.mobs[idx].ai_state == AIState.Follow
+            || ((idx + s.mobs[idx].ai_tick) & 3) == 0;
+        if tempt_scan_due {
+            let tidx = find_tempting_player(s.mobs[idx], def, pmgr);
+            if tidx >= 0 {
+                s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+                s.mobs[idx].ai_state = AIState.Follow;
+                let tx = pmgr.players[tidx].x;
+                let ty = pmgr.players[tidx].y;
+                let tz = pmgr.players[tidx].z;
+                let dx = tx - s.mobs[idx].x;
+                let dz = tz - s.mobs[idx].z;
+                look_at(s.mobs[idx], def, tx, ty + PLAYER_EYE_HEIGHT, tz, false);
+                if dx * dx + dz * dz > 4.0 { navigate_to(s, idx, def, w, tx, ty, tz, def.wander_speed); }
+            }
         }
     }
 
@@ -373,7 +426,11 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
 }
 
 fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
-    let is_day = w.daytime < 12000;
+    if w.difficulty <= 0 {
+        let _ = despawn_hostile_in_peaceful(s, w);
+    }
+    let tod = w.daytime % 24000;
+    let is_day = tod >= 0 && tod < 12000;
 
     let count = s.mobs.len;
     for i in count {
@@ -386,57 +443,73 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
         tick_single_mob(s, i, w, pmgr, r, is_day);
     }
 
-    // 1. Player -> Mob soft collision pushing (mirrors internal/mobs/ai/systems/systems.go:470-518)
-    for &m in s.mobs {
-        if !m.alive { continue; }
-        var rad: f64 = 0.95;
-        if (m.species == MOB_SLIME || m.species == MOB_MAGMA_CUBE) && m.size > 1 {
-            rad += ((m.size as i32) - 1) * 0.35;
-        }
-        let rad_sq = rad * rad;
-        var push_x: f64 = 0.0;
-        var push_z: f64 = 0.0;
-        for p in pmgr.players {
-            if !p.online || !p.alive || p.gamemode == 3 { continue; }
-            if abs(p.y - m.y) >= 1.2 { continue; }
-            var dx = m.x - p.x;
-            var dz = m.z - p.z;
-            var dist_sq = dx * dx + dz * dz;
-            if dist_sq >= rad_sq { continue; }
-            if dist_sq < 0.000001 {
-                dx = 0.01;
-                dz = 0.0;
-                dist_sq = 0.0001;
+    var has_online = false;
+    var has_push_player = false;
+    for pi in pmgr.players.len {
+        if pmgr.players[pi].online {
+            has_online = true;
+            if pmgr.players[pi].alive && pmgr.players[pi].gamemode != 3 {
+                has_push_player = true;
+                break;
             }
-            let dist = sqrt(dist_sq);
-            let overlap = (rad - dist) / rad;
-            var strength = 0.06 + overlap * 0.16;
-            if strength > 0.22 { strength = 0.22; }
-            push_x += (dx / dist) * strength;
-            push_z += (dz / dist) * strength;
-        }
-        if push_x != 0.0 || push_z != 0.0 {
-            if push_x > 0.22 { push_x = 0.22; } else if push_x < -0.22 { push_x = -0.22; }
-            if push_z > 0.22 { push_z = 0.22; } else if push_z < -0.22 { push_z = -0.22; }
-            try_nudge_xz(m, w, push_x, push_z);
         }
     }
 
-    // 2. Spatial hash grid Mob <-> Mob soft collision pushing (allocation-free hot-path scratch reuse)
+    // 1. Player -> Mob soft collision pushing (mirrors internal/mobs/ai/systems/systems.go:470-518)
+    if has_push_player {
+        for &m in s.mobs {
+            if !m.alive || m.nearest_player_id < 0 { continue; }
+            var rad: f64 = 0.95;
+            if (m.species == MOB_SLIME || m.species == MOB_MAGMA_CUBE) && m.size > 1 {
+                rad += ((m.size as i32) - 1) * 0.35;
+            }
+            let rad_sq = rad * rad;
+            var push_x: f64 = 0.0;
+            var push_z: f64 = 0.0;
+            for pi in pmgr.players.len {
+                if !pmgr.players[pi].online || !pmgr.players[pi].alive || pmgr.players[pi].gamemode == 3 { continue; }
+                if abs(pmgr.players[pi].y - m.y) >= 1.2 { continue; }
+                var dx = m.x - pmgr.players[pi].x;
+                var dz = m.z - pmgr.players[pi].z;
+                var dist_sq = dx * dx + dz * dz;
+                if dist_sq >= rad_sq { continue; }
+                if dist_sq < 0.000001 {
+                    dx = 0.01;
+                    dz = 0.0;
+                    dist_sq = 0.0001;
+                }
+                let dist = sqrt(dist_sq);
+                let overlap = (rad - dist) / rad;
+                var strength = 0.06 + overlap * 0.16;
+                if strength > 0.22 { strength = 0.22; }
+                push_x += (dx / dist) * strength;
+                push_z += (dz / dist) * strength;
+            }
+            if push_x != 0.0 || push_z != 0.0 {
+                if push_x > 0.22 { push_x = 0.22; } else if push_x < -0.22 { push_x = -0.22; }
+                if push_z > 0.22 { push_z = 0.22; } else if push_z < -0.22 { push_z = -0.22; }
+                try_nudge_xz(m, w, push_x, push_z);
+            }
+        }
+    }
+
+    // 2. Spatial hash grid Mob <-> Mob soft collision pushing (allocation-free hot-path scratch reuse; skips mobs > 96b)
     s.push_bodies.clear();
-    for m in s.mobs {
-        if m.alive {
-            let def = def_by_id(m.species);
-            let bw, _ = mob_hitbox_size(m, def);
-            s.push_bodies.push(spatial::Body { id: m.entity_id, x: m.x, y: m.y, z: m.z, radius: bw * 0.5 });
+    for i in s.mobs.len {
+        if s.mobs[i].alive && (!has_online || is_within_sim_dist(s.mobs[i].x, s.mobs[i].z, pmgr)) {
+            let def = def_by_id(s.mobs[i].species);
+            let bw, _ = mob_hitbox_size(s.mobs[i], def);
+            s.push_bodies.push(spatial::Body { id: s.mobs[i].entity_id, x: s.mobs[i].x, y: s.mobs[i].y, z: s.mobs[i].z, radius: bw * 0.5 });
         }
     }
     if s.push_bodies.len > 1 {
         spatial::resolve_pushes_with_scratch(s.push_bodies, s.push_next);
         var bi: i64 = 0;
         for &m in s.mobs {
-            if m.alive {
-                try_nudge_xz(m, w, s.push_bodies[bi].push_x, s.push_bodies[bi].push_z);
+            if m.alive && (!has_online || is_within_sim_dist(m.x, m.z, pmgr)) {
+                if s.push_bodies[bi].push_x != 0.0 || s.push_bodies[bi].push_z != 0.0 {
+                    try_nudge_xz(m, w, s.push_bodies[bi].push_x, s.push_bodies[bi].push_z);
+                }
                 bi++;
             }
         }

@@ -34,17 +34,19 @@ struct NetherNetPeer {
 }
 
 struct NetherNetState {
-    tcp_fd:       i64                   = -1,
-    initialized:  bool                  = false,
-    op_priv:      u8[..64]              = [],
-    op_pub:       u8[..128]             = [],
-    cert_der:     u8[..1024]            = [],
-    dtls_fp_hex:  u8[..128]             = "",
-    ice_ufrag:    u8[..16]              = "lwgo",
-    ice_pwd:      u8[..32]              = "livingworldnethernetpwd26",
-    advertise_ip: u8[..64]              = "",
-    conns:        NetherNetHttpConn[16] = [NetherNetHttpConn {}; 16],
-    peers:        NetherNetPeer[16]     = [NetherNetPeer {}; 16],
+    tcp_fd:        i64                   = -1,
+    initialized:   bool                  = false,
+    op_priv:       u8[..64]              = [],
+    op_pub:        u8[..128]             = [],
+    cert_der:      u8[..1024]            = [],
+    dtls_fp_hex:   u8[..128]             = "",
+    ice_ufrag:     u8[..16]              = "lwgo",
+    ice_pwd:       u8[..32]              = "livingworldnethernetpwd26",
+    advertise_ip:  u8[..64]              = "",
+    nonce:         u8[..24]              = "",
+    nonce_created: i64                   = 0,
+    conns:         NetherNetHttpConn[16] = [NetherNetHttpConn {}; 16],
+    peers:         NetherNetPeer[16]     = [NetherNetPeer {}; 16],
 }
 
 var g_nn = NetherNetState {};

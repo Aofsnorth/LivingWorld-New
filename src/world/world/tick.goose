@@ -85,7 +85,7 @@ fn tick_interval_ns(w: World&) -> i64 {
     return (1000000000.0 / rate) as i64;
 }
 
-fn tick(w: World&) {
+fn tick_budgeted(w: World&, max_scheduled: i32, max_light_chunks: i32) {
     if w.tick_frozen {
         if w.tick_step_remaining <= 0 {
             return;
@@ -96,14 +96,19 @@ fn tick(w: World&) {
     }
     w.age++;
     if w.day_night_cycle && !w.always_day {
-        w.daytime = (w.daytime + 1) % DAY_LENGTH_TICKS;
+        w.daytime++;
+        if w.daytime >= DAY_LENGTH_TICKS {
+            w.daytime = 0;
+        }
     } else if w.always_day {
         w.daytime = 6000;
     }
-    w.weather_changed = weather::tick(w.weather_state, w.rng_state);
+    if weather::tick(w.weather_state, w.rng_state) {
+        w.weather_changed = true;
+    }
 
-    // Process due scheduled ticks from min-heap
-    var budget: i32 = 256;
+    // Process due scheduled ticks from min-heap (O(1) skip when empty or none due)
+    var budget: i32 = if max_scheduled > 0 { max_scheduled } else { 0 };
     while w.scheduled.len > 0 && w.scheduled[0].due_tick <= w.age && budget > 0 {
         let st, ok = pop_scheduled_tick(w);
         if !ok { break; }
@@ -128,6 +133,13 @@ fn tick(w: World&) {
         }
     }
 
-    // Relight up to 4 dirty chunks per tick
-    let _ = process_dirty_light(w, 4);
+    // Relight up to max_light_chunks dirty chunks (and incremental block-light edits) per tick
+    // so rapid block edits or explosions spread lighting smoothly within the 50ms budget.
+    if max_light_chunks > 0 && w.chunks.len > 0 && (w.pending_light_edits.len > 0 || w.dirty_light.len > 0) {
+        let _ = process_dirty_light(w, max_light_chunks);
+    }
+}
+
+fn tick(w: World&) {
+    tick_budgeted(w, 256, 2);
 }

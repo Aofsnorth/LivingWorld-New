@@ -94,18 +94,58 @@ fn test_combat_math() {
     let kb = combat::knockback_vector(0.0, true, 1);
     assert(kb.z > 1.0 && kb.y > 0.4);
 
-    // Sword damage & sword detection
+    // Sword damage & sword detection (vanilla Java 1.9+ / 26.3 total attack damage)
+    let copper_sword = item::id_by_name("minecraft:copper_sword");
+    let golden_sword = item::id_by_name("minecraft:golden_sword");
+    let netherite_sword = item::id_by_name("minecraft:netherite_sword");
+    let trident_id = item::id_by_name("minecraft:trident");
+    let mace_id = item::id_by_name("minecraft:mace");
     assert(combat::is_sword_item(item::ITEM_WOODEN_SWORD));
     assert(combat::is_sword_item(item::ITEM_STONE_SWORD));
+    assert(combat::is_sword_item(copper_sword));
     assert(combat::is_sword_item(item::ITEM_IRON_SWORD));
+    assert(combat::is_sword_item(golden_sword));
     assert(combat::is_sword_item(item::ITEM_DIAMOND_SWORD));
+    assert(combat::is_sword_item(netherite_sword));
     assert(!combat::is_sword_item(item::ITEM_APPLE));
     assert(!combat::is_sword_item(item::ITEM_DIAMOND_AXE));
-    assert(abs(combat::sword_damage(item::ITEM_WOODEN_SWORD) - 5.0) < 0.0001);
-    assert(abs(combat::sword_damage(item::ITEM_STONE_SWORD) - 6.0) < 0.0001);
-    assert(abs(combat::sword_damage(item::ITEM_IRON_SWORD) - 7.0) < 0.0001);
-    assert(abs(combat::sword_damage(item::ITEM_DIAMOND_SWORD) - 8.0) < 0.0001);
+    assert(!combat::is_sword_item(trident_id));
+    assert(!combat::is_sword_item(mace_id));
+    assert(abs(combat::sword_damage(item::ITEM_WOODEN_SWORD) - 4.0) < 0.0001);
+    assert(abs(combat::sword_damage(golden_sword) - 4.0) < 0.0001);
+    assert(abs(combat::sword_damage(item::ITEM_STONE_SWORD) - 5.0) < 0.0001);
+    assert(abs(combat::sword_damage(copper_sword) - 5.0) < 0.0001);
+    assert(abs(combat::sword_damage(item::ITEM_IRON_SWORD) - 6.0) < 0.0001);
+    assert(abs(combat::sword_damage(item::ITEM_DIAMOND_SWORD) - 7.0) < 0.0001);
+    assert(abs(combat::sword_damage(netherite_sword) - 8.0) < 0.0001);
     assert(abs(combat::sword_damage(item::ITEM_AIR) - 1.0) < 0.0001);
+
+    // Axes, pickaxes, shovels, hoes, spears, trident, mace damage & attack speed (vanilla Java 26.3)
+    let copper_axe = item::id_by_name("minecraft:copper_axe");
+    let golden_axe = item::id_by_name("minecraft:golden_axe");
+    let netherite_axe = item::id_by_name("minecraft:netherite_axe");
+    assert(abs(combat::weapon_damage(item::ITEM_WOODEN_AXE) - 7.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::ITEM_STONE_AXE) - 9.0) < 0.0001);
+    assert(abs(combat::weapon_damage(copper_axe) - 9.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::ITEM_IRON_AXE) - 9.0) < 0.0001);
+    assert(abs(combat::weapon_damage(golden_axe) - 7.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::ITEM_DIAMOND_AXE) - 9.0) < 0.0001);
+    assert(abs(combat::weapon_damage(netherite_axe) - 10.0) < 0.0001);
+    assert(abs(combat::attack_speed(item::ITEM_WOODEN_AXE) - 0.8) < 0.0001);
+    assert(abs(combat::attack_speed(item::ITEM_STONE_AXE) - 0.8) < 0.0001);
+    assert(abs(combat::attack_speed(copper_axe) - 0.8) < 0.0001);
+    assert(abs(combat::attack_speed(item::ITEM_IRON_AXE) - 0.9) < 0.0001);
+    assert(abs(combat::attack_speed(golden_axe) - 1.0) < 0.0001);
+    assert(abs(combat::attack_speed(item::ITEM_DIAMOND_AXE) - 1.0) < 0.0001);
+    assert(abs(combat::attack_speed(netherite_axe) - 1.0) < 0.0001);
+    assert(abs(combat::weapon_damage(trident_id) - 9.0) < 0.0001);
+    assert(abs(combat::attack_speed(trident_id) - 1.1) < 0.0001);
+    assert(abs(combat::weapon_damage(mace_id) - 6.0) < 0.0001);
+    assert(abs(combat::attack_speed(mace_id) - 0.6) < 0.0001);
+    assert(abs(combat::weapon_damage(item::id_by_name("minecraft:copper_spear")) - 2.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::id_by_name("minecraft:netherite_spear")) - 5.0) < 0.0001);
+    assert(abs(combat::attack_speed(item::id_by_name("minecraft:copper_hoe")) - 2.0) < 0.0001);
+    assert(abs(combat::attack_speed(item::id_by_name("minecraft:iron_hoe")) - 3.0) < 0.0001);
 
     // Shield blocking & axe disable check
     let blk_dmg, was_blocked = combat::apply_shield_block(8.0, true, true);
@@ -122,9 +162,11 @@ fn test_combat_math() {
 
     // AttackSwing pipeline (mob vs armored player)
     let swing = combat::build_swing(item::ITEM_DIAMOND_SWORD, true, false, false);
-    assert(swing.is_sweep && abs(swing.base_damage - 8.0) < 0.0001);
-    assert(abs(combat::swing_final_damage(swing, 20.0, 8.0, 0, false) - 8.0) < 0.0001);
+    assert(swing.is_sweep && abs(swing.base_damage - 7.0) < 0.0001);
+    assert(abs(combat::swing_final_damage(swing, 20.0, 8.0, 0, false) - 7.0) < 0.0001);
     assert(combat::swing_final_damage(swing, 20.0, 8.0, 0, true) < 3.0);
+    let axe_swing = combat::build_swing(item::ITEM_DIAMOND_AXE, true, false, false);
+    assert(!axe_swing.is_sweep && abs(axe_swing.base_damage - 9.0) < 0.0001);
 
     // Velocity-preserving LivingEntity.knockback
     let v0 = combat::Vec3 { x: 0.2, y: 0.1, z: 0.0 };

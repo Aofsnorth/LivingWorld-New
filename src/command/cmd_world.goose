@@ -7,6 +7,7 @@ import gameplay.permission;
 import world.world;
 import world.weather;
 import entity.player;
+import entity.mob;
 import command.parser;
 import command.gamerule;
 import command.cmd_world_blocks;
@@ -247,14 +248,28 @@ fn dispatch_world(
         if !check_perm_level(sender, is_console, perms, "summon", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "summon"); return true; }
         if nargs < 1 {
             res.ok = false;
-            set_out(res, "Usage: /summon <pig|cow|chicken|sheep|creeper|zombie|skeleton> [x y z]");
+            set_out(res, "Usage: /summon <mob> [x y z]");
             return true;
         }
-        let raw_lc = lower_copy96(args.tokens[1]);
-        let short_name = strip_minecraft_prefix(raw_lc);
-        if !is_summonable_mob(short_name) {
+        let sp_id, ok_mob = mob::resolve_species_from_name(args.tokens[1]);
+        if !ok_mob {
             res.ok = false;
-            set_out(res, "Unknown mob (try pig, cow, chicken, sheep, creeper, zombie, skeleton)");
+            var err_buf: u8[>..] = [];
+            format(
+                err_buf,
+                "Unknown mob '",
+                args.tokens[1],
+                "'. Valid mobs: cow, pig, sheep, chicken, villager, wolf, horse, bee, iron_golem, zombie, skeleton, creeper, spider, enderman, slime, witch, blaze, ghast, phantom, drowned, husk, stray, bogged, wither_skeleton, cave_spider, magma_cube, piglin, zombified_piglin, zombie_villager",
+            );
+            set_out(res, err_buf);
+            return true;
+        }
+        let short_name = mob::canonical_short_name(sp_id);
+        if w.difficulty <= 0 && mob::is_hostile_mob(sp_id) {
+            res.ok = false;
+            var pbuf: u8[>..] = [];
+            format(pbuf, "Cannot summon hostile mob '", short_name, "' in Peaceful difficulty");
+            set_out(res, pbuf);
             return true;
         }
         var sx, sy, sz = sender_pos(pmgr, sender);

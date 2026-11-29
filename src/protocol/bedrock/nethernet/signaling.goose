@@ -198,7 +198,28 @@ fn nethernet_stop() {
     }
 }
 
-// Builds exact Mojang NetherNet GET /v1/join JSON metadata payload.
+fn nn_ensure_nonce() {
+    let now_ns = time_ns();
+    // BDS refreshes the status nonce every 300s (300_000_000_000 ns).
+    if g_nn.nonce.len > 0 && now_ns - g_nn.nonce_created < 300000000000 {
+        return;
+    }
+    var rnd: u8[>..] = [];
+    auth::random_bytes(8, rnd);
+    g_nn.nonce.clear();
+    let hex = "0123456789abcdef";
+    if rnd.len == 8 {
+        for b in rnd {
+            g_nn.nonce.push(hex[(b >> 4) & 0x0F]);
+            g_nn.nonce.push(hex[b & 0x0F]);
+        }
+    } else {
+        g_nn.nonce.append("4c57323636363031");
+    }
+    g_nn.nonce_created = now_ns;
+}
+
+// Builds exact BDS 1.26.60+ NetherNetServerLocator::ServerData JSON for GET /v1/join.
 fn build_nethernet_join_json(s: Server&, online: i32, out: u8[>..]&) {
     let cur = version::current();
     let proto = if cur.bedrock_protocol >= bedrock_packets::BEDROCK_PROTOCOL_VERSION {
@@ -208,15 +229,23 @@ fn build_nethernet_join_json(s: Server&, online: i32, out: u8[>..]&) {
     };
     var ver_str: u8[>..] = [];
     bedrock_version_string(ver_str);
+    nn_ensure_nonce();
 
     out.push('{');
+    json::format_key(out, "dataVersion"); json::format_int(out, 7); out.push(',');
     json::format_key(out, "name"); json::format_string(out, s.motd); out.push(',');
     json::format_key(out, "protocol"); json::format_int(out, proto); out.push(',');
     json::format_key(out, "version"); json::format_string(out, ver_str); out.push(',');
     json::format_key(out, "level"); json::format_string(out, s.world_name); out.push(',');
     json::format_key(out, "players"); json::format_int(out, online); out.push(',');
     json::format_key(out, "maxPlayers"); json::format_int(out, s.max_p); out.push(',');
-    json::format_key(out, "gameType"); json::format_int(out, s.default_gamemode);
+    json::format_key(out, "gameType"); json::format_int(out, s.default_gamemode); out.push(',');
+    json::format_key(out, "editor"); json::format_bool(out, false); out.push(',');
+    json::format_key(out, "hardcore"); json::format_bool(out, false); out.push(',');
+    json::format_key(out, "onlineAuth"); json::format_bool(out, !s.auth_disabled); out.push(',');
+    json::format_key(out, "selfSignedAuth"); json::format_bool(out, true); out.push(',');
+    json::format_key(out, "nonce"); json::format_string(out, g_nn.nonce); out.push(',');
+    json::format_key(out, "connection"); json::format_int(out, 4);
     out.push('}');
 }
 

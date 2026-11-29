@@ -13,7 +13,10 @@ import command.command;
 import world.world;
 import entity.player;
 import entity.mob;
+import entity.boat;
+import entity.vehicle.minecart;
 import protocol.codec;
+import protocol.skinbridge;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
@@ -53,7 +56,7 @@ fn handle_single_game_packet(
     } else if pk_id == bedrock_packets::PK_SET_LOCAL_PLAYER_INIT {
         logging::info("bedrock", "Bedrock client finished spawn initialization");
     } else if pk_id == bedrock_packets::PK_PLAYER_AUTH_INPUT {
-        handle_player_auth_input(s, peer_idx, body, w, pmgr, perms, drop_store, containers);
+        handle_player_auth_input(s, peer_idx, body, w, pmgr, perms, drop_store, mobs, containers);
     } else if pk_id == bedrock_packets::PK_TEXT {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len || body.len < 3 { return; }
@@ -182,6 +185,50 @@ fn handle_single_game_packet(
                     KickPlayer => {
                         let _ = kick_player(s, pmgr, res.target_name, res.extra_text);
                     },
+                    OpChange => {
+                        let tidx = player::find_by_name(pmgr, res.target_name);
+                        if tidx >= 0 && pmgr.players[tidx].online {
+                            let tp = pmgr.players[tidx];
+                            let op_lvl: u8 = if res.arg_i32 < 0 { 0 } else if res.arg_i32 > 4 { 4 } else { res.arg_i32 as u8 };
+                            let is_op = op_lvl > 0;
+                            let notify: const u8[:] = if res.extra_text.len > 0 {
+                                res.extra_text
+                            } else if is_op {
+                                "You are now a server operator"
+                            } else {
+                                "You are no longer a server operator"
+                            };
+                            match tp.edition {
+                                Bedrock => {
+                                    var ce: u8[>..] = [];
+                                    bedrock_packets::encode_set_commands_enabled(ce, true);
+                                    var ab: u8[>..] = [];
+                                    bedrock_packets::encode_update_abilities(ab, tp.entity_id, tp.gamemode, is_op);
+                                    var cmds: u8[>..] = [];
+                                    bedrock_packets::encode_available_commands_for_level(cmds, op_lvl);
+                                    var ntf: u8[>..] = [];
+                                    bedrock_packets::encode_text(ntf, 5, "", notify);
+                                    for i in s.peers.len {
+                                        if s.peers[i].active && s.peers[i].player_idx == tidx {
+                                            send_reliable(s, i, ce);
+                                            send_reliable(s, i, ab);
+                                            send_reliable(s, i, cmds);
+                                            send_reliable(s, i, ntf);
+                                            break;
+                                        }
+                                    }
+                                },
+                                Java => {
+                                    if s.pending_chats.len < 16 {
+                                        var relay = BedrockChatRelay { target_entity_id: tp.entity_id };
+                                        let n = if notify.len < 160 { notify.len } else { 160 };
+                                        for i in n { relay.text.push(notify[i]); }
+                                        s.pending_chats.push(relay);
+                                    }
+                                },
+                            }
+                        }
+                    },
                     _ => {},
                 }
             }
@@ -195,7 +242,32 @@ fn handle_single_game_packet(
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         let act, ok_i = bedrock_packets::decode_interact_action(body);
-        if ok_i && act == bedrock_packets::INTERACT_OPEN_INVENTORY && !s.peers[peer_idx].inv_opened {
+        if ok_i && act == bedrock_packets::INTERACT_LEAVE_VEHICLE && pmgr.players[pidx].riding_entity_id > 0 {
+            let dismounted_boat = boat::dismount_player(pmgr.players[pidx].entity_id, boat::ORIGIN_BEDROCK);
+            if dismounted_boat > 0 {
+                pmgr.players[pidx].riding_entity_id = -1;
+                var lnk: u8[>..] = [];
+                bedrock_packets::encode_set_actor_link(lnk, dismounted_boat, pmgr.players[pidx].entity_id, 0);
+                broadcast_game_packet(s, lnk);
+            } else {
+                let dismounted_mc = minecart::dismount_player(minecart::g_minecarts, pmgr.players[pidx]);
+                if dismounted_mc > 0 {
+                    var lnk: u8[>..] = [];
+                    bedrock_packets::encode_set_actor_link(lnk, dismounted_mc, pmgr.players[pidx].entity_id, 0);
+                    broadcast_game_packet(s, lnk);
+                } else {
+                    let vid = pmgr.players[pidx].riding_entity_id;
+                    pmgr.players[pidx].riding_entity_id = -1;
+                    let midx = mob::find_by_entity_id(mobs, vid);
+                    if midx >= 0 {
+                        mobs.mobs[midx].rider_entity_id = -1;
+                    }
+                    var lnk: u8[>..] = [];
+                    bedrock_packets::encode_set_actor_link(lnk, vid, pmgr.players[pidx].entity_id, 0);
+                    broadcast_game_packet(s, lnk);
+                }
+            }
+        } else if ok_i && act == bedrock_packets::INTERACT_OPEN_INVENTORY && !s.peers[peer_idx].inv_opened {
             s.peers[peer_idx].inv_opened = true;
             let p = pmgr.players[pidx];
             var cop: u8[>..] = [];
@@ -208,27 +280,48 @@ fn handle_single_game_packet(
         let wid, ctype, ok_cc = bedrock_packets::decode_container_close(body);
         if ok_cc {
             s.peers[peer_idx].inv_opened = false;
+            if wid == s.peers[peer_idx].open_window_id {
+                s.peers[peer_idx].open_window_id = 0;
+                s.peers[peer_idx].open_container_type = 0;
+            }
             if !item::is_empty(s.peers[peer_idx].cursor_item) {
                 let cur = s.peers[peer_idx].cursor_item;
                 s.peers[peer_idx].cursor_item = item::empty_stack();
-                let added = player::give_item(pmgr.players[pidx], cur);
-                if !added {
+                let rem = player::give_item_remainder(pmgr.players[pidx], cur);
+                if rem > 0 {
                     let p = pmgr.players[pidx];
-                    let _ = drops::spawn(drop_store, p.x, p.y + 1.3, p.z, cur);
+                    let dstack = item::ItemStack { item_id: cur.item_id, count: rem, durability: cur.durability };
+                    let _ = drops::spawn(drop_store, p.x, p.y + 1.3, p.z, dstack);
                 }
             }
+            for gi in 9 {
+                if !item::is_empty(s.peers[peer_idx].craft_grid[gi]) {
+                    let gst = s.peers[peer_idx].craft_grid[gi];
+                    s.peers[peer_idx].craft_grid[gi] = item::empty_stack();
+                    let rem = player::give_item_remainder(pmgr.players[pidx], gst);
+                    if rem > 0 {
+                        let p = pmgr.players[pidx];
+                        let dstack = item::ItemStack { item_id: gst.item_id, count: rem, durability: gst.durability };
+                        let _ = drops::spawn(drop_store, p.x, p.y + 1.3, p.z, dstack);
+                    }
+                }
+            }
+            s.peers[peer_idx].created_output = item::empty_stack();
             var ccl: u8[>..] = [];
             bedrock_packets::encode_container_close(ccl, wid, ctype, false);
             send_reliable(s, peer_idx, ccl);
             sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
         }
     } else if pk_id == bedrock_packets::PK_ITEM_STACK_REQUEST {
-        handle_item_stack_request(s, peer_idx, body, pmgr, drop_store);
+        handle_item_stack_request(s, peer_idx, body, w, pmgr, drop_store, containers);
     } else if pk_id == bedrock_packets::PK_MOB_EQUIPMENT {
         let pidx = s.peers[peer_idx].player_idx;
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         let hslot, wid, ok_me = bedrock_packets::decode_mob_equipment_slot(body);
         if ok_me && wid == 0 && hslot < 9 {
+            if pmgr.players[pidx].selected_slot != hslot {
+                pmgr.players[pidx].attack_ticks = 0;
+            }
             pmgr.players[pidx].selected_slot = hslot;
             let st = pmgr.players[pidx].inventory[hslot];
             var eq_pkt: u8[>..] = [];
@@ -240,6 +333,7 @@ fn handle_single_game_packet(
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         let act, ok_an = bedrock_packets::decode_animate_action(body);
         if ok_an && act == bedrock_packets::ANIMATE_SWING_ARM {
+            pmgr.players[pidx].attack_ticks = 0;
             pmgr.players[pidx].pending_swing = true;
             var an_pkt: u8[>..] = [];
             bedrock_packets::encode_animate(an_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "attack");
@@ -286,22 +380,38 @@ fn handle_single_game_packet(
         let sw, sh, slim, ok_sk = bedrock_packets::decode_player_skin(body, rgba);
         if ok_sk && sw > 0 && sh > 0 && rgba.len > 0 {
             pmgr.players[pidx].skin_rgba.clear();
-            for b in rgba { pmgr.players[pidx].skin_rgba.push(b); }
-            pmgr.players[pidx].skin_width = sw;
-            pmgr.players[pidx].skin_height = sh;
-            pmgr.players[pidx].skin_slim = slim;
-            pmgr.players[pidx].skin_java_pending = true;
-            var spkt: u8[>..] = [];
-            bedrock_packets::encode_player_skin(
-                spkt,
-                pmgr.players[pidx].uuid,
-                pmgr.players[pidx].entity_id,
-                rgba,
-                sw,
-                sh,
-                slim,
-            );
-            broadcast_game_packet_except(s, peer_idx, spkt);
+            var final_w = sw;
+            var final_h = sh;
+            if rgba.len <= 16384 {
+                for b in rgba { pmgr.players[pidx].skin_rgba.push(b); }
+            } else {
+                var norm64: u8[>..] = [];
+                if skinbridge::compress_bedrock_skin_rgba(rgba, sw as i32, sh as i32, norm64) && norm64.len == 16384 {
+                    for b in norm64 { pmgr.players[pidx].skin_rgba.push(b); }
+                    final_w = 64;
+                    final_h = 64;
+                }
+            }
+            if pmgr.players[pidx].skin_rgba.len > 0 {
+                pmgr.players[pidx].skin_width = final_w;
+                pmgr.players[pidx].skin_height = final_h;
+                pmgr.players[pidx].skin_slim = slim;
+                pmgr.players[pidx].skin_java_pending = true;
+                pmgr.players[pidx].skin_java_retries = 0;
+                pmgr.players[pidx].skin_java_next_tick = 0;
+                let sk_uuid = if s.peers[peer_idx].has_client_uuid { s.peers[peer_idx].client_uuid } else { pmgr.players[pidx].uuid };
+                var spkt: u8[>..] = [];
+                bedrock_packets::encode_player_skin(
+                    spkt,
+                    sk_uuid,
+                    pmgr.players[pidx].entity_id,
+                    pmgr.players[pidx].skin_rgba,
+                    final_w,
+                    final_h,
+                    slim,
+                );
+                broadcast_game_packet_except(s, peer_idx, spkt);
+            }
         }
     } else if pk_id == bedrock_packets::PK_RESPAWN {
         let pidx = s.peers[peer_idx].player_idx;

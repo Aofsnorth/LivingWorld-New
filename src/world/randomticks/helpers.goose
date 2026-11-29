@@ -24,6 +24,13 @@ struct LeafNode {
     dist: u8,
 }
 
+struct PendingLeaf {
+    dim: i32,
+    x:   i32,
+    y:   i32,
+    z:   i32,
+}
+
 fn has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || hay.len < needle.len { return false; }
     var i: i64 = 0;
@@ -49,8 +56,16 @@ fn leaf_sapling_item_id(leaf_name: const u8[:]) -> u16 {
     if has_sub(leaf_name, "acacia_leaves") { return item::id_by_name("minecraft:acacia_sapling"); }
     if has_sub(leaf_name, "cherry_leaves") { return item::id_by_name("minecraft:cherry_sapling"); }
     if has_sub(leaf_name, "poplar_leaves") { return item::id_by_name("minecraft:poplar_sapling"); }
+    if has_sub(leaf_name, "flowering_azalea_leaves") { return item::id_by_name("minecraft:flowering_azalea"); }
+    if has_sub(leaf_name, "azalea_leaves") { return item::id_by_name("minecraft:azalea"); }
     if has_sub(leaf_name, "mangrove_leaves") { return item::id_by_name("minecraft:mangrove_propagule"); }
     return item::ITEM_AIR;
+}
+
+fn is_persistent_leaf(id: u16) -> bool {
+    var st: u8[>..] = [];
+    blocks::append_canonical_state(id, st);
+    return has_sub(st, "persistent=true");
 }
 
 fn is_log_block(id: u16) -> bool {
@@ -58,7 +73,7 @@ fn is_log_block(id: u16) -> bool {
     if blocks::is_air_like(id) || !blocks::is_solid(id) { return false; }
     var name: u8[>..] = [];
     blocks::append_name(id, name);
-    return has_sub(name, "_log") || has_sub(name, "_wood") || has_sub(name, "_stem");
+    return has_sub(name, "_log") || has_sub(name, "_wood") || has_sub(name, "_stem") || has_sub(name, "_hyphae");
 }
 
 fn is_flammable(name: const u8[:]) -> bool {
@@ -144,14 +159,14 @@ fn is_mushroom_soil(name: const u8[:]) -> bool {
 }
 
 // Bounded 6-block BFS checking whether a leaf block is connected to a log within 6 blocks.
-fn has_nearby_log(w: world::World&, sx: i32, sy: i32, sz: i32) -> bool {
+fn has_nearby_log_dim(w: world::World&, dim: i32, sx: i32, sy: i32, sz: i32) -> bool {
     var q: LeafNode[>..] = [];
     q.push(LeafNode { x: sx, y: sy, z: sz, dist: 0 });
     let dx6: i32[6] = [1, -1, 0, 0, 0, 0];
     let dy6: i32[6] = [0, 0, 1, -1, 0, 0];
     let dz6: i32[6] = [0, 0, 0, 0, 1, -1];
     var head: i64 = 0;
-    while head < q.len && head < 256 {
+    while head < q.len && head < 512 {
         let cur = q[head];
         head++;
         if cur.dist >= 6 { continue; }
@@ -159,12 +174,12 @@ fn has_nearby_log(w: world::World&, sx: i32, sy: i32, sz: i32) -> bool {
             let nx = cur.x + dx6[d];
             let ny = cur.y + dy6[d];
             let nz = cur.z + dz6[d];
-            let nb, ok = world::get_block_if_loaded(w, nx, ny, nz);
+            let nb, ok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
             if !ok { return true; } // unloaded neighbor: assume supported to avoid false decay
             if is_log_block(nb) { return true; }
-            if blocks::is_leaves(nb) && cur.dist + 1 < 6 {
+            if blocks::is_leaves(nb) && cur.dist + 1 < 6 && q.len < 512 {
                 var seen = false;
-                for prev in q {
+                for &prev in q {
                     if prev.x == nx && prev.y == ny && prev.z == nz {
                         seen = true;
                         break;
@@ -177,6 +192,10 @@ fn has_nearby_log(w: world::World&, sx: i32, sy: i32, sz: i32) -> bool {
         }
     }
     return false;
+}
+
+fn has_nearby_log(w: world::World&, sx: i32, sy: i32, sz: i32) -> bool {
+    return has_nearby_log_dim(w, world::DIM_OVERWORLD, sx, sy, sz);
 }
 
 fn has_nearby_water(w: world::World&, x: i32, y: i32, z: i32) -> bool {

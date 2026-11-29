@@ -1,0 +1,244 @@
+// Edition-agnostic Boat & Chest Boat entity store (boarding, steering, dismounting, breaking, crossplay sync).
+namespace boat;
+
+import gameplay.item;
+
+const BOAT_EID_START:       i32 = 90000;
+const BOAT_BREAK_THRESHOLD: f32 = 40.0;
+
+// Cross-edition sync event kinds
+const EV_SPAWN:    u8 = 1;
+const EV_REMOVE:   u8 = 2;
+const EV_MOUNT:    u8 = 3;
+const EV_DISMOUNT: u8 = 4;
+const EV_MOVE:     u8 = 5;
+const EV_HURT:     u8 = 6;
+
+const ORIGIN_JAVA:    u8 = 1;
+const ORIGIN_BEDROCK: u8 = 2;
+
+struct Boat {
+    entity_id:     i32  = 0,
+    item_id:       u16  = 0,
+    is_chest_boat: bool = false,
+    wood_variant:  i32  = 0,
+    x:             f64  = 0.0,
+    y:             f64  = 0.0,
+    z:             f64  = 0.0,
+    yaw:           f32  = 0.0,
+    passenger_id:  i32  = -1,
+    damage:        f32  = 0.0,
+    alive:         bool = false,
+}
+
+struct SyncEvent {
+    kind:          u8   = 0,
+    origin:        u8   = 0,
+    entity_id:     i32  = 0,
+    passenger_id:  i32  = -1,
+    item_id:       u16  = 0,
+    is_chest_boat: bool = false,
+    wood_variant:  i32  = 0,
+    x:             f64  = 0.0,
+    y:             f64  = 0.0,
+    z:             f64  = 0.0,
+    yaw:           f32  = 0.0,
+}
+
+var g_next_eid:    i32             = BOAT_EID_START;
+var g_boats:       Boat[..128]     = [];
+var g_sync_events: SyncEvent[..64] = [];
+
+fn reset() {
+    g_next_eid = BOAT_EID_START;
+    g_boats.clear();
+    g_sync_events.clear();
+}
+
+fn push_event(ev: SyncEvent) {
+    if ev.kind == EV_MOVE {
+        for &cur in g_sync_events {
+            if cur.kind == EV_MOVE && cur.entity_id == ev.entity_id && cur.origin == ev.origin {
+                cur.x = ev.x;
+                cur.y = ev.y;
+                cur.z = ev.z;
+                cur.yaw = ev.yaw;
+                return;
+            }
+        }
+    }
+    if g_sync_events.len < 64 {
+        g_sync_events.push(ev);
+    }
+}
+
+fn find_by_entity_id(eid: i32) -> i64 {
+    if eid <= 0 { return -1; }
+    for i in g_boats.len {
+        if g_boats[i].alive && g_boats[i].entity_id == eid {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn find_by_passenger(player_eid: i32) -> i64 {
+    if player_eid <= 0 { return -1; }
+    for i in g_boats.len {
+        if g_boats[i].alive && g_boats[i].passenger_id == player_eid {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn spawn(
+    item_id:       u16,
+    is_chest_boat: bool,
+    wood_variant:  i32,
+    x:             f64,
+    y:             f64,
+    z:             f64,
+    yaw:           f32,
+    origin:        u8,
+) -> i32 {
+    let eid = g_next_eid;
+    g_next_eid++;
+    let b = Boat {
+        entity_id:     eid,
+        item_id:       item_id,
+        is_chest_boat: is_chest_boat,
+        wood_variant:  wood_variant,
+        x:             x,
+        y:             y,
+        z:             z,
+        yaw:           yaw,
+        passenger_id:  -1,
+        damage:        0.0,
+        alive:         true,
+    };
+    var placed = false;
+    for i in g_boats.len {
+        if !g_boats[i].alive {
+            g_boats[i] = b;
+            placed = true;
+            break;
+        }
+    }
+    if !placed && g_boats.len < 128 {
+        g_boats.push(b);
+    }
+    push_event(SyncEvent {
+        kind:          EV_SPAWN,
+        origin:        origin,
+        entity_id:     eid,
+        item_id:       item_id,
+        is_chest_boat: is_chest_boat,
+        wood_variant:  wood_variant,
+        x:             x,
+        y:             y,
+        z:             z,
+        yaw:           yaw,
+    });
+    return eid;
+}
+
+fn mount(bidx: i64, player_eid: i32, origin: u8) -> bool {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return false; }
+    if player_eid <= 0 || g_boats[bidx].passenger_id > 0 { return false; }
+    g_boats[bidx].passenger_id = player_eid;
+    push_event(SyncEvent {
+        kind:         EV_MOUNT,
+        origin:       origin,
+        entity_id:    g_boats[bidx].entity_id,
+        passenger_id: player_eid,
+        x:            g_boats[bidx].x,
+        y:            g_boats[bidx].y,
+        z:            g_boats[bidx].z,
+        yaw:          g_boats[bidx].yaw,
+    });
+    return true;
+}
+
+fn dismount(bidx: i64, player_eid: i32, origin: u8) -> bool {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return false; }
+    let old_p = if g_boats[bidx].passenger_id > 0 { g_boats[bidx].passenger_id } else { player_eid };
+    if g_boats[bidx].passenger_id != player_eid && player_eid > 0 { return false; }
+    g_boats[bidx].passenger_id = -1;
+    push_event(SyncEvent {
+        kind:         EV_DISMOUNT,
+        origin:       origin,
+        entity_id:    g_boats[bidx].entity_id,
+        passenger_id: old_p,
+        x:            g_boats[bidx].x,
+        y:            g_boats[bidx].y,
+        z:            g_boats[bidx].z,
+        yaw:          g_boats[bidx].yaw,
+    });
+    return true;
+}
+
+fn dismount_player(player_eid: i32, origin: u8) -> i32 {
+    let bidx = find_by_passenger(player_eid);
+    if bidx < 0 { return -1; }
+    let eid = g_boats[bidx].entity_id;
+    let _ = dismount(bidx, player_eid, origin);
+    return eid;
+}
+
+fn move_to(bidx: i64, x: f64, y: f64, z: f64, yaw: f32, origin: u8) {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return; }
+    g_boats[bidx].x = x;
+    g_boats[bidx].y = y;
+    g_boats[bidx].z = z;
+    g_boats[bidx].yaw = yaw;
+    push_event(SyncEvent {
+        kind:      EV_MOVE,
+        origin:    origin,
+        entity_id: g_boats[bidx].entity_id,
+        x:         x,
+        y:         y,
+        z:         z,
+        yaw:       yaw,
+    });
+}
+
+// Apply melee damage to a boat. Vanilla threshold: 40.0 damage (amount * 10.0 per hit, or instant in Creative).
+// Returns (broken, old_passenger_id, drop_item_id, x, y, z).
+fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool, i32, u16, f64, f64, f64 {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive {
+        return false, -1, item::ITEM_AIR, 0.0, 0.0, 0.0;
+    }
+    let bx = g_boats[bidx].x;
+    let by = g_boats[bidx].y;
+    let bz = g_boats[bidx].z;
+    let eid = g_boats[bidx].entity_id;
+    let hit_amt: f32 = if amount > 0.0 { amount } else { 1.0 };
+    g_boats[bidx].damage += hit_amt * 10.0;
+    if !instant_break && g_boats[bidx].damage < BOAT_BREAK_THRESHOLD {
+        push_event(SyncEvent {
+            kind:      EV_HURT,
+            origin:    origin,
+            entity_id: eid,
+            x:         bx,
+            y:         by,
+            z:         bz,
+        });
+        return false, -1, item::ITEM_AIR, bx, by, bz;
+    }
+    let old_rider = g_boats[bidx].passenger_id;
+    let drop_item = g_boats[bidx].item_id;
+    g_boats[bidx].passenger_id = -1;
+    g_boats[bidx].alive = false;
+    push_event(SyncEvent {
+        kind:         EV_REMOVE,
+        origin:       origin,
+        entity_id:    eid,
+        passenger_id: old_rider,
+        item_id:      drop_item,
+        x:            bx,
+        y:            by,
+        z:            bz,
+    });
+    return true, old_rider, drop_item, bx, by, bz;
+}

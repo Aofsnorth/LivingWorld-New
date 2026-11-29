@@ -5,11 +5,17 @@
 import std;
 import binary;
 import lw from "../src";
+import lw.core.config;
+import lw.entity.player;
 import lw.entity.sound;
+import lw.gameplay.blocks;
+import lw.gameplay.combat;
+import lw.world.world;
 import lw.protocol.codec;
 import lw.protocol.resourcepack;
 import lw.protocol.java_packets;
 import lw.protocol.bedrock_packets;
+import lw.protocol.bedrock;
 import lw.server.tui;
 
 fn str_has_sub(s: const u8[:], sub: const u8[:]) -> bool {
@@ -313,13 +319,152 @@ fn test_live_resource_pack_serving() {
     assert(resourcepack::g_packs.packs.len == 0);
 }
 
+fn test_footstep_sounds_and_cadence() {
+    // Java 26.3 & Bedrock 1.26.66 step sound parity across core and extended materials
+    assert(sound::block_step_sound("minecraft:grass_block") == "minecraft:block.grass.step");
+    assert(sound::bedrock_block_step_sound("minecraft:grass_block") == "step.grass");
+    assert(sound::block_step_sound("minecraft:stone") == "minecraft:block.stone.step");
+    assert(sound::bedrock_block_step_sound("minecraft:stone") == "step.stone");
+    assert(sound::block_step_sound("minecraft:sandstone") == "minecraft:block.stone.step");
+    assert(sound::block_step_sound("minecraft:sand") == "minecraft:block.sand.step");
+    assert(sound::bedrock_block_step_sound("minecraft:sand") == "step.sand");
+    assert(sound::block_step_sound("minecraft:oak_stairs") == "minecraft:block.wood.step");
+    assert(sound::bedrock_block_step_sound("minecraft:spruce_slab") == "step.wood");
+    assert(sound::block_step_sound("minecraft:gravel") == "minecraft:block.gravel.step");
+    assert(sound::bedrock_block_step_sound("minecraft:dirt") == "step.gravel");
+    assert(sound::bedrock_block_step_sound("minecraft:podzol") == "step.gravel");
+    assert(sound::block_step_sound("minecraft:snow_block") == "minecraft:block.snow.step");
+    assert(sound::bedrock_block_step_sound("minecraft:snow_block") == "step.snow");
+    assert(sound::bedrock_block_step_sound("minecraft:white_wool") == "step.cloth");
+    assert(sound::block_step_sound("minecraft:deepslate") == "minecraft:block.deepslate.step");
+    assert(sound::bedrock_block_step_sound("minecraft:deepslate") == "step.deepslate");
+    assert(sound::block_step_sound("minecraft:nether_bricks") == "minecraft:block.nether_bricks.step");
+    assert(sound::bedrock_block_step_sound("minecraft:nether_bricks") == "step.nether_brick");
+    assert(sound::block_step_sound("minecraft:tuff") == "minecraft:block.tuff.step");
+    assert(sound::bedrock_block_step_sound("minecraft:tuff") == "step.tuff");
+    assert(sound::block_step_sound("minecraft:calcite") == "minecraft:block.calcite.step");
+    assert(sound::bedrock_block_step_sound("minecraft:calcite") == "step.calcite");
+    assert(sound::block_step_sound("minecraft:amethyst_block") == "minecraft:block.amethyst_block.step");
+    assert(sound::bedrock_block_step_sound("minecraft:amethyst_block") == "step.amethyst_block");
+    assert(sound::block_step_sound("minecraft:scaffolding") == "minecraft:block.scaffolding.step");
+    assert(sound::bedrock_block_step_sound("minecraft:scaffolding") == "step.scaffolding");
+    assert(sound::block_step_sound("minecraft:ladder") == "minecraft:block.ladder.step");
+    assert(sound::bedrock_block_step_sound("minecraft:ladder") == "step.ladder");
+    assert(sound::block_step_sound("minecraft:soul_sand") == "minecraft:block.soul_sand.step");
+    assert(sound::bedrock_block_step_sound("minecraft:soul_sand") == "step.soul_sand");
+
+    // Step cadence accumulator (~1.67 blocks) and suppression states
+    var p = player::Player {};
+    assert(!player::advance_step_distance(p, 0.0, 0.0, 1.0, 0.0, true));
+    assert(player::advance_step_distance(p, 1.0, 0.0, 1.8, 0.0, true));
+    // Airborne, sneaking, flying, swimming, spectator, and teleports do not emit steps
+    p.step_dist = 1.6;
+    assert(!player::advance_step_distance(p, 0.0, 0.0, 1.0, 0.0, false));
+    p.sneaking = true;
+    assert(!player::advance_step_distance(p, 0.0, 0.0, 1.0, 0.0, true));
+    p.sneaking = false;
+    p.flying = true;
+    assert(!player::advance_step_distance(p, 0.0, 0.0, 1.0, 0.0, true));
+    p.flying = false;
+    p.gamemode = 3;
+    assert(!player::advance_step_distance(p, 0.0, 0.0, 1.0, 0.0, true));
+    p.gamemode = 0;
+    assert(!player::advance_step_distance(p, 0.0, 0.0, 10.0, 0.0, true)); // teleport ignored
+
+    // Supporting block lookup under player feet
+    var w = world::World {};
+    world::init(w, config::WorldConfig {}, 42);
+    world::set_block(w, 4, 63, 4, blocks::GRASS_BLOCK);
+    assert(player::step_block_under_feet(w, 4.5, 64.0, 4.5) == blocks::GRASS_BLOCK);
+    world::set_block(w, 4, 63, 4, blocks::AIR);
+    world::set_block(w, 4, 62, 4, blocks::AIR);
+    assert(player::step_block_under_feet(w, 4.5, 64.0, 4.5) == blocks::AIR);
+}
+
+fn test_bedrock_attack_cooldown_hud_and_pack() {
+    // 1. Vanilla Java attack cooldown progress & 10-step quantization
+    let sw0 = combat::attack_cooldown_progress(0, "minecraft:diamond_sword");
+    let sw6 = combat::attack_cooldown_progress(6, "minecraft:diamond_sword");
+    let sw12 = combat::attack_cooldown_progress(12, "minecraft:diamond_sword");
+    assert(sw0 > 0.0 && sw0 < 0.1);
+    assert(sw6 > 0.5 && sw6 < 0.6);
+    assert(sw12 >= 1.0);
+    assert(combat::attack_cooldown_step(sw0, 10) == 0);
+    assert(combat::attack_cooldown_step(sw6, 10) == 5);
+    assert(combat::attack_cooldown_step(sw12, 10) == 10);
+
+    let ax0 = combat::attack_cooldown_progress(0, "minecraft:wooden_axe");
+    let ax12 = combat::attack_cooldown_progress(12, "minecraft:wooden_axe");
+    let ax25 = combat::attack_cooldown_progress(25, "minecraft:wooden_axe");
+    assert(ax0 > 0.0 && ax0 < 0.05);
+    assert(ax12 >= 0.49 && ax12 <= 0.51);
+    assert(ax25 >= 1.0);
+
+    let fist0 = combat::attack_cooldown_progress(0, "");
+    let fist5 = combat::attack_cooldown_progress(5, "");
+    assert(fist0 >= 0.09 && fist0 <= 0.11);
+    assert(fist5 >= 1.0);
+
+    // 2. Actionbar recharge bar formatting
+    var bar: u8[>..] = [];
+    bedrock_proto::format_cooldown_actionbar(5, bar);
+    assert(bar == "§f▓▓▓▓▓§8░░░░░");
+    bedrock_proto::format_cooldown_actionbar(0, bar);
+    assert(bar == "§f§8░░░░░░░░░░");
+    bedrock_proto::format_cooldown_actionbar(9, bar);
+    assert(bar == "§f▓▓▓▓▓▓▓▓▓§8░");
+
+    // 3. Bedrock SetTitle (0x58) TITLE_ACTIONBAR wire encoding
+    var title_batch: u8[>..] = [];
+    bedrock_packets::encode_set_title(title_batch, bedrock_packets::TITLE_ACTIONBAR, "§f▓▓▓▓▓§8░░░░░", 0, 4, 0);
+    var inner: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(title_batch, inner));
+    let pk_id, off, blen, _, ok_u = bedrock_packets::unwrap_game_batch_at(inner, 0);
+    assert(ok_u && pk_id == bedrock_packets::PK_SET_TITLE && blen > 0);
+    let body = inner[off..off + blen];
+    let act, n1, ok1 = codec::read_zigzag32(body, 0);
+    assert(ok1 && act == bedrock_packets::TITLE_ACTIONBAR);
+    let txt, n2, ok2 = codec::read_string(body, n1, 128);
+    assert(ok2 && txt == "§f▓▓▓▓▓§8░░░░░");
+    let fi, n3, ok3 = codec::read_zigzag32(body, n1 + n2);
+    let st, n4, ok4 = codec::read_zigzag32(body, n1 + n2 + n3);
+    let fo, _, ok5 = codec::read_zigzag32(body, n1 + n2 + n3 + n4);
+    assert(ok3 && ok4 && ok5 && fi == 0 && st == 4 && fo == 0);
+
+    // 4. Built-in optional Bedrock cooldown HUD resource pack ZIP loader
+    var local_reg = resourcepack::Registry {};
+    assert(!resourcepack::load_bedrock_pack_dir(local_reg, "packs/does_not_exist", false));
+    assert(local_reg.packs.len == 0);
+    assert(resourcepack::load_bedrock_pack_dir(local_reg, "packs/livingworld_java_cooldown", false));
+    assert(local_reg.packs.len == 1);
+    // Idempotent duplicate load check
+    assert(resourcepack::load_bedrock_pack_dir(local_reg, "packs/livingworld_java_cooldown", false));
+    assert(local_reg.packs.len == 1);
+    let pk = local_reg.packs[0];
+    assert(pk.uuid == "7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47");
+    assert(pk.version == "1.0.0");
+    assert(!pk.mandatory);
+    assert(pk.url.len == 0);
+    assert(pk.size > 100);
+    var chunk0: u8[>..] = [];
+    let off0, ok0 = resourcepack::slice_chunk(local_reg, 0, 0, resourcepack::PACK_CHUNK_SIZE, chunk0);
+    assert(ok0 && off0 == 0 && chunk0.len == pk.size);
+    // Valid ZIP Local File Header magic (PK\x03\x04) and manifest/hud/icon entries
+    assert(chunk0[0] == 0x50 && chunk0[1] == 0x4B && chunk0[2] == 0x03 && chunk0[3] == 0x04);
+    assert(str_has_sub(chunk0, "manifest.json"));
+    assert(str_has_sub(chunk0, "ui/hud_screen.json"));
+    assert(str_has_sub(chunk0, "pack_icon.png"));
+}
+
 fn run_all() {
     test_sound_categories_and_events();
     test_block_sound_groups_26_3();
+    test_footstep_sounds_and_cadence();
     test_particle_and_animation_constants();
     test_map_canvas_and_abandoned_camp_marker();
     test_tui_banner_and_perf_stats();
     test_live_resource_pack_serving();
+    test_bedrock_attack_cooldown_hud_and_pack();
     print("[PASS] test_area13_sounds_hud");
 }
 

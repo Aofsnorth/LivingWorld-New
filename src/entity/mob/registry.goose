@@ -210,7 +210,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             width:        1.4, height: 2.7, eye_height: 2.3,
             hostile:      false, neutral: true, move_speed: 0.40, wander_speed: 0.20, chase_speed: 0.40,
             attack_dmg:   6.0, attack_range_sq: 9.0, attack_cooldown: 20, follow_range: 16.0,
-            throw_damage: 4.0, xp_drop: 0,
+            throw_damage: 4.0, can_float: false, xp_drop: 0,
         },
         // Legacy extras preserved for backwards compatibility
         MOB_WOLF => MobDef {
@@ -317,37 +317,118 @@ fn species_from_id(id: u8) -> MobSpecies {
     };
 }
 
+fn normalize_mob_name(raw: const u8[:]) -> u8[..64] {
+    var start: i64 = 0;
+    var end:   i64 = raw.len;
+    while start < end && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n') {
+        start++;
+    }
+    while end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t' || raw[end - 1] == '\r' || raw[end - 1] == '\n') {
+        end--;
+    }
+    var lowered: u8[..64] = "";
+    var i = start;
+    while i < end && lowered.len < 64 {
+        var c = raw[i];
+        if c >= 'A' && c <= 'Z' {
+            c = c + 32;
+        } else if c == '-' || c == ' ' {
+            c = '_';
+        }
+        lowered.push(c);
+        i++;
+    }
+    if lowered.len > 10 && lowered[0..10] == "minecraft:" {
+        var stripped: u8[..64] = "";
+        var j:        i64      = 10;
+        while j < lowered.len {
+            stripped.push(lowered[j]);
+            j++;
+        }
+        return stripped;
+    }
+    return lowered;
+}
+
+fn resolve_species_from_name(name: const u8[:]) -> u8, bool {
+    let norm = normalize_mob_name(name);
+    if norm == "cow" { return MOB_COW, true; }
+    if norm == "pig" { return MOB_PIG, true; }
+    if norm == "sheep" { return MOB_SHEEP, true; }
+    if norm == "chicken" { return MOB_CHICKEN, true; }
+    if norm == "zombie" { return MOB_ZOMBIE, true; }
+    if norm == "husk" { return MOB_HUSK, true; }
+    if norm == "zombie_villager" || norm == "zombievillager" { return MOB_ZOMBIE_VILLAGER, true; }
+    if norm == "drowned" { return MOB_DROWNED, true; }
+    if norm == "skeleton" { return MOB_SKELETON, true; }
+    if norm == "stray" { return MOB_STRAY, true; }
+    if norm == "bogged" { return MOB_BOGGED, true; }
+    if norm == "wither_skeleton" || norm == "witherskeleton" { return MOB_WITHER_SKELETON, true; }
+    if norm == "creeper" { return MOB_CREEPER, true; }
+    if norm == "spider" { return MOB_SPIDER, true; }
+    if norm == "cave_spider" || norm == "cavespider" { return MOB_CAVE_SPIDER, true; }
+    if norm == "enderman" || norm == "ender_man" { return MOB_ENDERMAN, true; }
+    if norm == "slime" { return MOB_SLIME, true; }
+    if norm == "magma_cube" || norm == "magmacube" || norm == "lava_slime" { return MOB_MAGMA_CUBE, true; }
+    if norm == "witch" { return MOB_WITCH, true; }
+    if norm == "phantom" { return MOB_PHANTOM, true; }
+    if norm == "blaze" { return MOB_BLAZE, true; }
+    if norm == "ghast" { return MOB_GHAST, true; }
+    if norm == "piglin" { return MOB_PIGLIN, true; }
+    if norm == "zombified_piglin" || norm == "zombifiedpiglin" || norm == "zombie_pigman" || norm == "pig_zombie" || norm == "pigzombie" {
+        return MOB_ZOMBIFIED_PIGLIN, true;
+    }
+    if norm == "iron_golem" || norm == "irongolem" || norm == "villager_golem" || norm == "golem" { return MOB_IRON_GOLEM, true; }
+    if norm == "wolf" { return MOB_WOLF, true; }
+    if norm == "villager" { return MOB_VILLAGER, true; }
+    if norm == "horse" { return MOB_HORSE, true; }
+    if norm == "bee" { return MOB_BEE, true; }
+    return MOB_COW, false;
+}
+
+fn canonical_short_name(species_id: u8) -> const u8[:] {
+    return match species_id {
+        MOB_COW => "cow",
+        MOB_PIG => "pig",
+        MOB_SHEEP => "sheep",
+        MOB_CHICKEN => "chicken",
+        MOB_ZOMBIE => "zombie",
+        MOB_HUSK => "husk",
+        MOB_ZOMBIE_VILLAGER => "zombie_villager",
+        MOB_DROWNED => "drowned",
+        MOB_SKELETON => "skeleton",
+        MOB_STRAY => "stray",
+        MOB_BOGGED => "bogged",
+        MOB_WITHER_SKELETON => "wither_skeleton",
+        MOB_CREEPER => "creeper",
+        MOB_SPIDER => "spider",
+        MOB_CAVE_SPIDER => "cave_spider",
+        MOB_ENDERMAN => "enderman",
+        MOB_SLIME => "slime",
+        MOB_MAGMA_CUBE => "magma_cube",
+        MOB_WITCH => "witch",
+        MOB_PHANTOM => "phantom",
+        MOB_BLAZE => "blaze",
+        MOB_GHAST => "ghast",
+        MOB_PIGLIN => "piglin",
+        MOB_ZOMBIFIED_PIGLIN => "zombified_piglin",
+        MOB_IRON_GOLEM => "iron_golem",
+        MOB_WOLF => "wolf",
+        MOB_VILLAGER => "villager",
+        MOB_HORSE => "horse",
+        MOB_BEE => "bee",
+        _ => "cow",
+    };
+}
+
+fn is_hostile_mob(species_id: u8) -> bool {
+    let def = def_by_id(species_id);
+    return def.hostile || def.spawn_cat == SPAWN_CAT_HOSTILE;
+}
+
 fn species_from_name(name: const u8[:]) -> u8 {
-    if name == "cow" || name == "minecraft:cow" { return MOB_COW; }
-    if name == "pig" || name == "minecraft:pig" { return MOB_PIG; }
-    if name == "sheep" || name == "minecraft:sheep" { return MOB_SHEEP; }
-    if name == "chicken" || name == "minecraft:chicken" { return MOB_CHICKEN; }
-    if name == "zombie" || name == "minecraft:zombie" { return MOB_ZOMBIE; }
-    if name == "husk" || name == "minecraft:husk" { return MOB_HUSK; }
-    if name == "zombie_villager" || name == "minecraft:zombie_villager" { return MOB_ZOMBIE_VILLAGER; }
-    if name == "drowned" || name == "minecraft:drowned" { return MOB_DROWNED; }
-    if name == "skeleton" || name == "minecraft:skeleton" { return MOB_SKELETON; }
-    if name == "stray" || name == "minecraft:stray" { return MOB_STRAY; }
-    if name == "bogged" || name == "minecraft:bogged" { return MOB_BOGGED; }
-    if name == "wither_skeleton" || name == "minecraft:wither_skeleton" { return MOB_WITHER_SKELETON; }
-    if name == "creeper" || name == "minecraft:creeper" { return MOB_CREEPER; }
-    if name == "spider" || name == "minecraft:spider" { return MOB_SPIDER; }
-    if name == "cave_spider" || name == "minecraft:cave_spider" { return MOB_CAVE_SPIDER; }
-    if name == "enderman" || name == "minecraft:enderman" { return MOB_ENDERMAN; }
-    if name == "slime" || name == "minecraft:slime" { return MOB_SLIME; }
-    if name == "magma_cube" || name == "minecraft:magma_cube" { return MOB_MAGMA_CUBE; }
-    if name == "witch" || name == "minecraft:witch" { return MOB_WITCH; }
-    if name == "phantom" || name == "minecraft:phantom" { return MOB_PHANTOM; }
-    if name == "blaze" || name == "minecraft:blaze" { return MOB_BLAZE; }
-    if name == "ghast" || name == "minecraft:ghast" { return MOB_GHAST; }
-    if name == "piglin" || name == "minecraft:piglin" { return MOB_PIGLIN; }
-    if name == "zombified_piglin" || name == "minecraft:zombified_piglin" { return MOB_ZOMBIFIED_PIGLIN; }
-    if name == "iron_golem" || name == "minecraft:iron_golem" { return MOB_IRON_GOLEM; }
-    if name == "wolf" || name == "minecraft:wolf" { return MOB_WOLF; }
-    if name == "villager" || name == "minecraft:villager" { return MOB_VILLAGER; }
-    if name == "horse" || name == "minecraft:horse" { return MOB_HORSE; }
-    if name == "bee" || name == "minecraft:bee" { return MOB_BEE; }
-    return MOB_COW;
+    let sp, ok = resolve_species_from_name(name);
+    return if ok { sp } else { MOB_COW };
 }
 
 fn kind_from_id(kind_id: u8) -> MobKind {

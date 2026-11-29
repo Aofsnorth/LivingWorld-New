@@ -5,7 +5,7 @@ import std;
 import command.parser;
 import command.advancement;
 
-const RECIPE_BOOK_COUNT: i64 = 32;
+const RECIPE_BOOK_COUNT: i64 = 43;
 
 struct PlayerRecipeBook {
     username:            u8[..32] = "",
@@ -58,6 +58,17 @@ fn recipe_id_at(idx: i64) -> const u8[:] {
         29 => "minecraft:clock",
         30 => "minecraft:piston",
         31 => "minecraft:repeater",
+        32 => "minecraft:copper_pickaxe",
+        33 => "minecraft:copper_sword",
+        34 => "minecraft:copper_axe",
+        35 => "minecraft:copper_shovel",
+        36 => "minecraft:copper_hoe",
+        37 => "minecraft:copper_helmet",
+        38 => "minecraft:copper_chestplate",
+        39 => "minecraft:copper_leggings",
+        40 => "minecraft:copper_boots",
+        41 => "minecraft:copper_nugget",
+        42 => "minecraft:copper_ingot",
         _ => "",
     };
 }

@@ -18,7 +18,7 @@ const SLOPE_MAX_LAVA_NETHR: i32 = 4;
 const SLOPE_NONE:           i32 = 1000;
 
 fn is_water_liquid(id: u16) -> bool {
-    return id >= blocks::WATER && id <= blocks::WATER + 15;
+    return (id >= blocks::WATER && id <= blocks::WATER + 15) || blocks::is_bubble_column(id);
 }
 
 fn is_lava_liquid(id: u16) -> bool {
@@ -39,6 +39,7 @@ fn fluid_level(id: u16, is_lava: bool) -> i32 {
     if is_lava {
         return if is_lava_liquid(id) { id - blocks::LAVA } else { -1 };
     }
+    if blocks::is_bubble_column(id) { return 0; }
     if is_water_liquid(id) { return id - blocks::WATER; }
     if blocks::is_waterlogged(id) { return 0; }
     return -1;

@@ -6,12 +6,13 @@ import binary;
 import gameplay.item;
 import entity.player;
 import entity.mob;
+import entity.vehicle.minecart;
 import protocol.codec;
 import protocol.java_packets.constants;
 
 fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
     var body: u8[>..] = [];
-    body.push(0x1D); // bits: 0x01 AddPlayer | 0x04 UpdateGameMode | 0x08 UpdateListed | 0x10 UpdateLatency
+    body.push(0x9D); // bits: 0x01 AddPlayer | 0x04 UpdateGameMode | 0x08 UpdateListed | 0x10 UpdateLatency | 0x80 UpdateHat
     codec::write_i32(body, 1); // 1 player entry
     for i in 16 { body.push(p.uuid[i]); }
     let name_len = if p.username.len > 16 { 16 } else { p.username.len };
@@ -32,6 +33,7 @@ fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
     codec::write_i32(body, p.gamemode);
     body.push(1); // listed = true
     codec::write_i32(body, 20); // latency ms
+    body.push(1); // show_hat = true (0x80 UpdateHat)
     codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
 }
 
@@ -156,6 +158,38 @@ fn encode_spawn_falling_block(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: 
     codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
 }
 
+// Update Primed TNT fuse metadata (Java 26.3 PrimedTnt DATA_FUSE_ID = index 8, VarInt).
+fn encode_tnt_fuse_meta(out: u8[>..]&, entity_id: i32, fuse_ticks: i32) {
+    var meta: u8[>..] = [];
+    codec::write_i32(meta, entity_id);
+    meta.push(8); // PrimedTnt DATA_FUSE_ID
+    codec::write_i32(meta, META_TYPE_VARINT);
+    codec::write_i32(meta, fuse_ticks);
+    meta.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, meta);
+}
+
+// Spawn a Primed TNT entity (type 136 = minecraft:tnt in Java 26.3) + fuse metadata.
+fn encode_spawn_tnt(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, fuse_ticks: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    for i in 16 {
+        let b = ((entity_id + i as i32 * 29) & 0xFF) as u8;
+        body.push(if i == 6 { (b & 0x0F) | 0x40 } else if i == 8 { (b & 0x3F) | 0x80 } else { b });
+    }
+    codec::write_i32(body, 136); // minecraft:tnt in Java 26.3
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    body.push(0); // lpVec3 zero velocity (followed by SetEntityMotion)
+    body.push(0); // pitch
+    body.push(0); // yaw
+    body.push(0); // head yaw
+    codec::write_i32(body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+    encode_tnt_fuse_meta(out, entity_id, fuse_ticks);
+}
+
 fn encode_hurt_animation(out: u8[>..]&, entity_id: i32, yaw: f32) {
     var body: u8[>..] = [];
     codec::write_i32(body, entity_id);
@@ -176,6 +210,17 @@ fn encode_take_item_entity(out: u8[>..]&, item_entity_id: i32, collector_entity_
     codec::write_i32(body, collector_entity_id);
     codec::write_i32(body, count);
     codec::frame_java_packet(out, CB_PLAY_TAKE_ITEM_ENTITY, body);
+}
+
+// Exact Protocol 777 (26.3) ClientboundPlayerCombatKillPacket (ID 69 / 0x45).
+fn encode_player_combat_kill(out: u8[>..]&, player_id: i32, message: const u8[:]) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, player_id);
+    // Network NBT Tag_String (0x08) text component
+    body.push(0x08);
+    binary::write_u16be(body, message.len as u16);
+    body.append(message);
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_COMBAT_KILL, body);
 }
 
 // Exact Protocol 777 (26.3) ClientboundRespawn packet.
@@ -315,6 +360,15 @@ fn encode_block_destruction(out: u8[>..]&, breaker_id: i32, x: i32, y: i32, z: i
     codec::frame_java_packet(out, CB_PLAY_BLOCK_DESTRUCTION, body);
 }
 
+fn encode_block_event(out: u8[>..]&, x: i32, y: i32, z: i32, action_id: u8, action_param: u8, block_type_id: i32) {
+    var body: u8[>..] = [];
+    binary::write_u64be(body, codec::pack_pos(x, y, z));
+    body.push(action_id);
+    body.push(action_param);
+    codec::write_i32(body, block_type_id);
+    codec::frame_java_packet(out, CB_PLAY_BLOCK_EVENT, body);
+}
+
 fn encode_level_event(out: u8[>..]&, event: i32, x: i32, y: i32, z: i32, data: i32, global: bool) {
     var body: u8[>..] = [];
     binary::write_i32be(body, event);
@@ -435,18 +489,121 @@ fn encode_waypoint_untrack(out: u8[>..]&, uuid: const u8[16]) {
     codec::frame_java_packet(out, CB_PLAY_WAYPOINT, body);
 }
 
+// Clientbound Explode (Java 26.3 Protocol 777 ID 36):
+// center (Vec3: 3x f64be), radius (f32be), blockCount (i32be / ByteBufCodecs.INT),
+// playerKnockback (Optional<Vec3>), explosionParticle (ParticleOptions),
+// explosionSound (Holder<SoundEvent>), blockParticles (WeightedList), playSound (bool).
 fn encode_explode(out: u8[>..]&, x: f64, y: f64, z: f64, radius: f32) {
     var body: u8[>..] = [];
     binary::write_f64be(body, x);
     binary::write_f64be(body, y);
     binary::write_f64be(body, z);
     binary::write_f32be(body, radius);
-    codec::write_i32(body, 0); // blockCount
+    binary::write_i32be(body, 0); // blockCount (ByteBufCodecs.INT: 4-byte big-endian int)
     body.push(0); // optional playerKnockback = false
     codec::write_i32(body, 29); // explosion_emitter particle ID (Java 26.3)
     codec::write_i32(body, 0); // direct SoundEvent
     codec::write_string(body, "minecraft:entity.generic.explode");
     body.push(0); // fixedRange = false
     codec::write_i32(body, 0); // blockParticles count = 0
+    body.push(1); // playSound = true (ByteBufCodecs.BOOL, Java 26.3)
     codec::frame_java_packet(out, CB_PLAY_EXPLODE, body);
+}
+
+// Clientbound SetPassengers (Java 26.3 Protocol 777 ID 109): passenger_id > 0 mounts, <= 0 dismounts.
+fn encode_set_passengers(out: u8[>..]&, vehicle_id: i32, passenger_id: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, vehicle_id);
+    if passenger_id > 0 {
+        codec::write_i32(body, 1);
+        codec::write_i32(body, passenger_id);
+    } else {
+        codec::write_i32(body, 0);
+    }
+    codec::frame_java_packet(out, CB_PLAY_SET_PASSENGERS, body);
+}
+
+// Exact Java 26.3 (Protocol 777) minecraft:entity_type IDs for all boats and rafts.
+fn java_boat_entity_type(item_name: const u8[:]) -> i32 {
+    if item_name == "minecraft:acacia_boat" { return 0; }
+    if item_name == "minecraft:acacia_chest_boat" { return 1; }
+    if item_name == "minecraft:bamboo_chest_raft" { return 8; }
+    if item_name == "minecraft:bamboo_raft" { return 9; }
+    if item_name == "minecraft:birch_boat" { return 12; }
+    if item_name == "minecraft:birch_chest_boat" { return 13; }
+    if item_name == "minecraft:cherry_boat" { return 23; }
+    if item_name == "minecraft:cherry_chest_boat" { return 24; }
+    if item_name == "minecraft:dark_oak_boat" { return 34; }
+    if item_name == "minecraft:dark_oak_chest_boat" { return 35; }
+    if item_name == "minecraft:jungle_boat" { return 75; }
+    if item_name == "minecraft:jungle_chest_boat" { return 76; }
+    if item_name == "minecraft:mangrove_boat" { return 82; }
+    if item_name == "minecraft:mangrove_chest_boat" { return 83; }
+    if item_name == "minecraft:oak_boat" { return 90; }
+    if item_name == "minecraft:oak_chest_boat" { return 91; }
+    if item_name == "minecraft:pale_oak_boat" { return 95; }
+    if item_name == "minecraft:pale_oak_chest_boat" { return 96; }
+    if item_name == "minecraft:poplar_boat" { return 106; }
+    if item_name == "minecraft:poplar_chest_boat" { return 107; }
+    if item_name == "minecraft:spruce_boat" { return 128; }
+    if item_name == "minecraft:spruce_chest_boat" { return 129; }
+    return 90;
+}
+
+fn encode_spawn_java_boat(
+    out:         u8[>..]&,
+    entity_id:   i32,
+    entity_type: i32,
+    x:           f64,
+    y:           f64,
+    z:           f64,
+    yaw:         f32,
+) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    for i in 16 {
+        let b = ((entity_id + i as i32 * 29) & 0xFF) as u8;
+        body.push(if i == 6 { (b & 0x0F) | 0x40 } else if i == 8 { (b & 0x3F) | 0x80 } else { b });
+    }
+    codec::write_i32(body, entity_type);
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    body.push(0); // lpVec3 zero velocity byte in 26.3
+    body.push(0); // pitch
+    body.push(deg_to_angle(yaw));
+    body.push(deg_to_angle(yaw));
+    codec::write_i32(body, 0);
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}
+
+// Exact Java 26.3 (Protocol 777) minecraft:entity_type IDs for all minecart variants.
+fn java_minecart_entity_type(kind: minecart::MinecartKind) -> i32 {
+    return match kind {
+        Regular => 86,
+        Chest => 25,
+        Furnace => 57,
+        Tnt => 137,
+        Hopper => 66,
+    };
+}
+
+// Spawn a minecart entity (Java 26.3 AddEntity wire layout).
+fn encode_spawn_minecart(out: u8[>..]&, m: minecart::Minecart&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, m.id);
+    for i in 16 {
+        let b = ((m.id + i as i32 * 37) & 0xFF) as u8;
+        body.push(if i == 6 { (b & 0x0F) | 0x40 } else if i == 8 { (b & 0x3F) | 0x80 } else { b });
+    }
+    codec::write_i32(body, java_minecart_entity_type(m.kind));
+    binary::write_f64be(body, m.x);
+    binary::write_f64be(body, m.y);
+    binary::write_f64be(body, m.z);
+    body.push(0); // lpVec3 zero velocity byte in 26.3
+    body.push(deg_to_angle(m.pitch));
+    body.push(deg_to_angle(m.yaw));
+    body.push(deg_to_angle(m.yaw)); // head yaw
+    codec::write_i32(body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
 }

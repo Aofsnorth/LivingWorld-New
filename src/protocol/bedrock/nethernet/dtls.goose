@@ -57,6 +57,7 @@ struct DtlsSession {
     msg_seq_tx:           u16        = 0,
     sctp_src_port:        u16        = 5000,
     sctp_dst_port:        u16        = 5000,
+    close_requested:      bool       = false,
     sctp:                 SctpAssoc  = SctpAssoc {},
 }
 

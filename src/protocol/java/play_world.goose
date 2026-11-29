@@ -10,8 +10,13 @@ import gameplay.container;
 import gameplay.anticheat;
 import world.world;
 import world.weather;
+import world.hunger;
 import world.redstone;
+import world.interact;
 import entity.player;
+import entity.mob;
+import entity.sound;
+import entity.combat_sim;
 import protocol.codec;
 import protocol.java_packets;
 import protocol.java.types;
@@ -68,6 +73,150 @@ fn validate_java_move(
     return true;
 }
 
+fn count_java_players_on_plate(pmgr: player::Manager&, bx: i32, by: i32, bz: i32) -> i32 {
+    var count: i32 = 0;
+    for &p in pmgr.players {
+        if !p.online || !p.alive || p.health <= 0.0 || p.gamemode == 3 { continue; }
+        let px = floor(p.x) as i32;
+        let py = floor(p.y + 0.05) as i32;
+        let pz = floor(p.z) as i32;
+        if px == bx && py == by && pz == bz && (p.y - py) < 0.25 {
+            count++;
+        }
+    }
+    return count;
+}
+
+fn java_plate_sound(blk: u16, on: bool) -> const u8[:] {
+    var bname: u8[>..] = [];
+    blocks::append_name(blk, bname);
+    if bname == "minecraft:light_weighted_pressure_plate" || bname == "minecraft:heavy_weighted_pressure_plate" {
+        return if on { "minecraft:block.metal_pressure_plate.click_on" } else { "minecraft:block.metal_pressure_plate.click_off" };
+    }
+    if bname == "minecraft:stone_pressure_plate" || bname == "minecraft:polished_blackstone_pressure_plate" {
+        return if on { "minecraft:block.stone_pressure_plate.click_on" } else { "minecraft:block.stone_pressure_plate.click_off" };
+    }
+    return if on { "minecraft:block.wooden_pressure_plate.click_on" } else { "minecraft:block.wooden_pressure_plate.click_off" };
+}
+
+fn check_java_pressure_plate(
+    s:     Server&,
+    c:     JavaConn&,
+    old_x: f64,
+    old_y: f64,
+    old_z: f64,
+    nx:    f64,
+    ny:    f64,
+    nz:    f64,
+    w:     world::World&,
+    pmgr:  player::Manager&,
+) {
+    let ox = floor(old_x) as i32;
+    let oy = floor(old_y + 0.05) as i32;
+    let oz = floor(old_z) as i32;
+    let old_touch = (old_y - oy) < 0.25;
+
+    let px = floor(nx) as i32;
+    let py = floor(ny + 0.05) as i32;
+    let pz = floor(nz) as i32;
+    let new_touch = (ny - py) < 0.25;
+
+    // Step-off check: if the player left a pressure plate cell, schedule vanilla release when unoccupied.
+    if old_touch && (!new_touch || ox != px || oy != py || oz != pz) {
+        let old_blk = world::get_block(w, ox, oy, oz);
+        if redstone::is_pressure_plate(old_blk) {
+            let rem = count_java_players_on_plate(pmgr, ox, oy, oz);
+            if redstone::release_pressure_plate(w, ox, oy, oz, rem, true) {
+                broadcast_block_update(s, ox, oy, oz, world::get_block(w, ox, oy, oz));
+                trigger_redstone_and_tnt(s, w, pmgr, ox, oy, oz);
+            }
+        }
+    }
+
+    // Step-on check: spectators/dead players do not depress pressure plates.
+    let p_cur = pmgr.players[c.player_idx];
+    if !new_touch || p_cur.gamemode == 3 || !p_cur.alive || p_cur.health <= 0.0 { return; }
+    let new_blk = world::get_block(w, px, py, pz);
+    if !redstone::is_pressure_plate(new_blk) { return; }
+
+    let cnt = count_java_players_on_plate(pmgr, px, py, pz);
+    let eff_cnt: i32 = if cnt > 0 { cnt } else { 1 };
+    if redstone::press_pressure_plate(w, px, py, pz, eff_cnt, true) {
+        let new_st = world::get_block(w, px, py, pz);
+        broadcast_block_update(s, px, py, pz, new_st);
+        var psnd: u8[>..] = [];
+        let sname = java_plate_sound(new_st, true);
+        java_packets::encode_sound(psnd, sname, 4, px + 0.5, py + 0.5, pz + 0.5, 0.3, 1.0, 0);
+        broadcast_play(s, psnd);
+        trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);
+    }
+}
+
+fn count_java_players_on_dripleaf(pmgr: player::Manager&, bx: i32, by: i32, bz: i32) -> i32 {
+    var count: i32 = 0;
+    for &p in pmgr.players {
+        if !p.online || !p.alive || p.health <= 0.0 || p.gamemode == 3 { continue; }
+        let px = floor(p.x) as i32;
+        let py = floor(p.y - 0.1) as i32;
+        let py2 = floor(p.y + 0.05) as i32;
+        let pz = floor(p.z) as i32;
+        if px == bx && pz == bz && (py == by || py2 == by) {
+            count++;
+        }
+    }
+    return count;
+}
+
+fn check_java_big_dripleaf(
+    s:     Server&,
+    c:     JavaConn&,
+    old_x: f64,
+    old_y: f64,
+    old_z: f64,
+    nx:    f64,
+    ny:    f64,
+    nz:    f64,
+    w:     world::World&,
+    pmgr:  player::Manager&,
+) {
+    let ox = floor(old_x) as i32;
+    let oy = floor(old_y - 0.1) as i32;
+    let oz = floor(old_z) as i32;
+    let px = floor(nx) as i32;
+    let py = floor(ny - 0.1) as i32;
+    let pz = floor(nz) as i32;
+
+    var evs: interact::DripleafEvent[>..] = [];
+    // Step-off check on previous cell (and exact feet cell)
+    if ox != px || oy != py || oz != pz {
+        if interact::is_big_dripleaf(world::get_block(w, ox, oy, oz)) && count_java_players_on_dripleaf(pmgr, ox, oy, oz) == 0 {
+            let _ = interact::step_big_dripleaf(w, ox, oy, oz, false, evs);
+        }
+    }
+
+    // Step-on check (skip spectators / dead players)
+    let p_cur = pmgr.players[c.player_idx];
+    if p_cur.gamemode != 3 && p_cur.alive && p_cur.health > 0.0 {
+        if interact::is_big_dripleaf(world::get_block(w, px, py, pz)) {
+            let _ = interact::step_big_dripleaf(w, px, py, pz, true, evs);
+        } else {
+            let py2 = floor(ny + 0.05) as i32;
+            if py2 != py && interact::is_big_dripleaf(world::get_block(w, px, py2, pz)) {
+                let _ = interact::step_big_dripleaf(w, px, py2, pz, true, evs);
+            }
+        }
+    }
+
+    for &ev in evs {
+        broadcast_block_update(s, ev.x, ev.y, ev.z, ev.new_state);
+        if ev.has_sound && ev.java_sound.len > 0 {
+            var dsnd: u8[>..] = [];
+            java_packets::encode_sound(dsnd, ev.java_sound, 4, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch, 0);
+            broadcast_play(s, dsnd);
+        }
+    }
+}
+
 fn finish_java_move(
     s:         Server&,
     c:         JavaConn&,
@@ -79,7 +228,33 @@ fn finish_java_move(
     w:         world::World&,
     pmgr:      player::Manager&,
 ) {
+    let old_x = pmgr.players[c.player_idx].x;
+    let old_y = pmgr.players[c.player_idx].y;
+    let old_z = pmgr.players[c.player_idx].z;
     let fdmg = player::update_movement_in_world(pmgr.players[c.player_idx], w, nx, ny, nz, on_ground);
+    check_java_pressure_plate(s, c, old_x, old_y, old_z, nx, ny, nz, w, pmgr);
+    check_java_big_dripleaf(s, c, old_x, old_y, old_z, nx, ny, nz, w, pmgr);
+    if player::advance_step_distance(pmgr.players[c.player_idx], old_x, old_z, nx, nz, on_ground) {
+        let step_blk = player::step_block_under_feet(w, nx, ny, nz);
+        if step_blk != blocks::AIR {
+            var sbname: u8[>..] = [];
+            blocks::append_name(step_blk, sbname);
+            let step_snd = sound::block_step_sound(sbname);
+            var spkt: u8[>..] = [];
+            java_packets::encode_sound(spkt, step_snd, 7, nx, ny, nz, 0.15, 1.0, 0);
+            broadcast_play_except(s, c.fd, spkt);
+            if s.pending_effects.len < 32 {
+                s.pending_effects.push(JavaEffectRelay {
+                    kind:      3,
+                    entity_id: pmgr.players[c.player_idx].entity_id,
+                    x:         floor(nx) as i32,
+                    y:         floor(ny) as i32,
+                    z:         floor(nz) as i32,
+                    data:      step_blk,
+                });
+            }
+        }
+    }
     if fdmg > 0.0 {
         var hpkt: u8[>..] = [];
         let p = pmgr.players[c.player_idx];
@@ -108,26 +283,38 @@ fn finish_java_move(
     broadcast_play_except(s, c.fd, mv);
 }
 
-fn handle_play_use_item_on(
+fn handle_play_use_item_on_inner(
     s:          Server&,
     c:          JavaConn&,
-    payload:    const u8[:],
+    hand:       i32,
+    bx:         i32,
+    by:         i32,
+    bz:         i32,
+    face:       i32,
+    cy:         f32,
     w:          world::World&,
     pmgr:       player::Manager&,
     drop_store: drops::Store&,
+    mobs:       mob::Store&,
     containers: container::Store&,
 ) {
-    let _, bx, by, bz, face, cy, seq, ok = java_packets::decode_use_item_on_full(payload);
-    if !ok { return; }
-    var ack: u8[>..] = [];
-    java_packets::encode_block_changed_ack(ack, seq);
-    send_conn(c, ack);
+    if hand != 0 {
+        // Offhand UseItemOn often fires right after main-hand placement/interact;
+        // do not re-open containers or place from main hand on offhand packets.
+        send_use_item_on_resync(c, w, bx, by, bz, face);
+        return;
+    }
     if !within_block_interact_reach(pmgr.players[c.player_idx], bx, by, bz) {
+        send_use_item_on_resync(c, w, bx, by, bz, face);
+        c.state_id++;
+        sync_hotbar(c, pmgr.players[c.player_idx]);
         return;
     }
     let target_blk = world::get_block(w, bx, by, bz);
     let sneaking = pmgr.players[c.player_idx].sneaking;
-    if !sneaking {
+    let slot_pre = pmgr.players[c.player_idx].selected_slot as i64;
+    let has_held_item = slot_pre >= 0 && slot_pre < 9 && !item::is_empty(pmgr.players[c.player_idx].inventory[slot_pre]);
+    if !sneaking || !has_held_item {
         var tname: u8[>..] = [];
         blocks::append_name(target_blk, tname);
         if target_blk == blocks::CRAFTING_TABLE || tname == "minecraft:crafting_table" {
@@ -159,7 +346,30 @@ fn handle_play_use_item_on(
             c.open_bx = bx;
             c.open_by = by;
             c.open_bz = bz;
+            c.state_id++;
+            let existed = container::find_chest(containers, bx, by, bz) >= 0;
             let cidx = container::ensure_chest(containers, bx, by, bz);
+            if !existed && tname != "minecraft:ender_chest" && !is_shulker {
+                var near_blks: u16[>..] = [];
+                var dy:        i32      = -2;
+                while dy <= 1 {
+                    var dz: i32 = -2;
+                    while dz <= 2 {
+                        var dx: i32 = -2;
+                        while dx <= 2 {
+                            if dx != 0 || dy != 0 || dz != 0 {
+                                near_blks.push(world::get_block(w, bx + dx, by + dy, bz + dz));
+                            }
+                            dx++;
+                        }
+                        dz++;
+                    }
+                    dy++;
+                }
+                let skind = container::classify_structure_chest_kind(near_blks, by);
+                container::populate_structure_chest_loot(containers.chests[cidx], skind, w.seed as! u64);
+                containers.dirty = true;
+            }
             var open_pkt: u8[>..] = [];
             java_packets::encode_open_screen(open_pkt, wid, wtype, title);
             encode_chest_content(open_pkt, wid, c.state_id, containers.chests[cidx], pmgr.players[c.player_idx], c.cursor);
@@ -195,6 +405,7 @@ fn handle_play_use_item_on(
             c.open_bx = bx;
             c.open_by = by;
             c.open_bz = bz;
+            c.state_id++;
             let fidx = container::ensure_furnace_kind(containers, bx, by, bz, fkind);
             let f = containers.furnaces[fidx];
             var open_pkt: u8[>..] = [];
@@ -251,31 +462,216 @@ fn handle_play_use_item_on(
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
+        if redstone::is_bell(target_blk) {
+            var bell_dir: i32 = if face >= 2 && face <= 5 { face } else { 2 };
+            if face < 2 || face > 5 {
+                var bcanon: u8[>..] = [];
+                blocks::append_canonical_state(target_blk, bcanon);
+                if java_has_sub(bcanon, "facing=south") { bell_dir = 3; }
+                else if java_has_sub(bcanon, "facing=west") { bell_dir = 4; }
+                else if java_has_sub(bcanon, "facing=east") { bell_dir = 5; }
+            }
+            var be_pkt: u8[>..] = [];
+            java_packets::encode_block_event(be_pkt, bx, by, bz, 1, bell_dir as u8, java_packets::JAVA_BLOCK_ID_BELL);
+            broadcast_play(s, be_pkt);
+            var bsnd: u8[>..] = [];
+            java_packets::encode_sound(bsnd, "minecraft:block.bell.use", 4, bx + 0.5, by + 0.5, bz + 0.5, 2.0, 1.0, 0);
+            broadcast_play(s, bsnd);
+            var sw_bell: u8[>..] = [];
+            java_packets::encode_entity_animation(sw_bell, pmgr.players[c.player_idx].entity_id, 0);
+            broadcast_play_except(s, c.fd, sw_bell);
+            pmgr.players[c.player_idx].pending_swing = true;
+            if s.pending_effects.len < 32 {
+                s.pending_effects.push(JavaEffectRelay { kind: 4, entity_id: c.entity_id, x: bx, y: by, z: bz, data: bell_dir });
+            }
+            send_use_item_on_resync(c, w, bx, by, bz, face);
+            return;
+        }
+        let ws_jtype, _, ws_title, is_ws = interact::workstation_menu_info(tname);
+        if is_ws {
+            let wid = next_container_window_id(c);
+            c.open_window_id = wid;
+            c.open_window_type = ws_jtype;
+            c.open_bx = bx;
+            c.open_by = by;
+            c.open_bz = bz;
+            var open_pkt: u8[>..] = [];
+            java_packets::encode_open_screen(open_pkt, wid, ws_jtype, ws_title);
+            send_conn(c, open_pkt);
+            send_use_item_on_resync(c, w, bx, by, bz, face);
+            return;
+        }
+        let fslot = pmgr.players[c.player_idx].selected_slot as i64;
+        let held_id: u16 = if fslot >= 0 && fslot < 9 && !item::is_empty(pmgr.players[c.player_idx].inventory[fslot]) {
+            pmgr.players[c.player_idx].inventory[fslot].item_id
+        } else {
+            item::ITEM_AIR
+        };
+        let fres = interact::interact_functional_block(
+            w,
+            bx,
+            by,
+            bz,
+            held_id,
+            pmgr.players[c.player_idx].hunger_state.food,
+            pmgr.players[c.player_idx].gamemode == 1,
+            false,
+        );
+        if fres.handled {
+            if fres.block_changed {
+                broadcast_block_update(s, bx, by, bz, fres.new_state);
+            }
+            if fres.has_second_block {
+                broadcast_block_update(s, fres.second_x, fres.second_y, fres.second_z, fres.second_state);
+            }
+            if fres.has_sound && fres.java_sound.len > 0 {
+                var fsnd: u8[>..] = [];
+                java_packets::encode_sound(fsnd, fres.java_sound, 4, bx + 0.5, by + 0.5, bz + 0.5, fres.sound_volume, fres.sound_pitch, 0);
+                broadcast_play(s, fsnd);
+            }
+            if fres.add_food > 0 {
+                hunger::eat(pmgr.players[c.player_idx].hunger_state, fres.add_food, fres.add_saturation);
+                var hpkt: u8[>..] = [];
+                let p_f = pmgr.players[c.player_idx];
+                java_packets::encode_set_health(hpkt, p_f.health, p_f.hunger_state.food, p_f.hunger_state.saturation);
+                send_conn(c, hpkt);
+            }
+            if fres.set_respawn {
+                pmgr.players[c.player_idx].has_respawn_point = true;
+                pmgr.players[c.player_idx].respawn_x = bx + 0.5;
+                pmgr.players[c.player_idx].respawn_y = by + 1.0;
+                pmgr.players[c.player_idx].respawn_z = bz + 0.5;
+            }
+            if fres.chat_message.len > 0 {
+                var cmsg: u8[>..] = [];
+                java_packets::encode_system_chat(cmsg, fres.chat_message, false);
+                send_conn(c, cmsg);
+            }
+            var inv_dirty = false;
+            if pmgr.players[c.player_idx].gamemode != 1 && fslot >= 0 && fslot < 9 {
+                if fres.replace_held_id != item::ITEM_AIR {
+                    if pmgr.players[c.player_idx].inventory[fslot].count <= 1 {
+                        pmgr.players[c.player_idx].inventory[fslot] = item::ItemStack { item_id: fres.replace_held_id, count: 1 };
+                    } else {
+                        pmgr.players[c.player_idx].inventory[fslot].count--;
+                        let rep_st = item::ItemStack { item_id: fres.replace_held_id, count: 1 };
+                        if !player::give_item(pmgr.players[c.player_idx], rep_st) {
+                            let p_r = pmgr.players[c.player_idx];
+                            let _ = drops::spawn(drop_store, p_r.x, p_r.y + 0.5, p_r.z, rep_st);
+                        }
+                    }
+                    inv_dirty = true;
+                } else if fres.consume_held && pmgr.players[c.player_idx].inventory[fslot].count > 0 {
+                    pmgr.players[c.player_idx].inventory[fslot].count--;
+                    if pmgr.players[c.player_idx].inventory[fslot].count == 0 {
+                        pmgr.players[c.player_idx].inventory[fslot] = item::empty_stack();
+                    }
+                    inv_dirty = true;
+                }
+            }
+            if fres.give_item_id != item::ITEM_AIR && fres.give_item_count > 0 {
+                let gst = item::ItemStack { item_id: fres.give_item_id, count: fres.give_item_count };
+                if !player::give_item(pmgr.players[c.player_idx], gst) {
+                    let _ = drops::spawn(drop_store, bx + 0.5, by + 0.8, bz + 0.5, gst);
+                }
+                inv_dirty = true;
+            }
+            if inv_dirty {
+                c.state_id++;
+                sync_hotbar(c, pmgr.players[c.player_idx]);
+            }
+            if fres.trigger_redstone {
+                trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
+            }
+            var fsw: u8[>..] = [];
+            java_packets::encode_entity_animation(fsw, pmgr.players[c.player_idx].entity_id, 0);
+            broadcast_play_except(s, c.fd, fsw);
+            pmgr.players[c.player_idx].pending_swing = true;
+            send_use_item_on_resync(c, w, bx, by, bz, face);
+            return;
+        }
         if redstone::interact_block(w, bx, by, bz) {
             let new_st = world::get_block(w, bx, by, bz);
             broadcast_block_update(s, bx, by, bz, new_st);
             var new_name: u8[>..] = [];
             blocks::append_name(new_st, new_name);
+            var new_canon: u8[>..] = [];
+            blocks::append_canonical_state(new_st, new_canon);
             if is_java_door_name(new_name) {
-                var new_canon: u8[>..] = [];
-                blocks::append_canonical_state(new_st, new_canon);
                 let other_y = if java_has_sub(new_canon, "half=lower") { by + 1 } else { by - 1 };
                 if other_y >= -64 && other_y <= 319 {
                     broadcast_block_update(s, bx, other_y, bz, world::get_block(w, bx, other_y, bz));
                 }
             }
+            let is_open_now = java_has_sub(new_canon, "open=true");
+            let dsnd_name = sound::door_toggle_sound(new_name, is_open_now);
+            if dsnd_name.len > 0 {
+                var dsnd: u8[>..] = [];
+                java_packets::encode_sound(dsnd, dsnd_name, 4, bx + 0.5, by + 0.5, bz + 0.5, 1.0, 1.0, 0);
+                broadcast_play(s, dsnd);
+                if s.pending_effects.len < 32 {
+                    s.pending_effects.push(JavaEffectRelay { kind: 5, entity_id: c.entity_id, x: bx, y: by, z: bz, data: new_st });
+                }
+            }
+            var sw_int: u8[>..] = [];
+            java_packets::encode_entity_animation(sw_int, pmgr.players[c.player_idx].entity_id, 0);
+            broadcast_play_except(s, c.fd, sw_int);
+            pmgr.players[c.player_idx].pending_swing = true;
             trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
     }
     let slot = pmgr.players[c.player_idx].selected_slot as i64;
+    if target_blk == blocks::TNT && slot >= 0 && slot < 9 {
+        let held_ign = pmgr.players[c.player_idx].inventory[slot];
+        if !item::is_empty(held_ign) {
+            if held_ign.item_id == item::id_by_name("minecraft:flint_and_steel") || held_ign.item_id == item::id_by_name("minecraft:fire_charge") {
+                let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, bx, by, bz);
+                broadcast_block_update(s, bx, by, bz, blocks::AIR);
+                var sw_pkt: u8[>..] = [];
+                java_packets::encode_entity_animation(sw_pkt, pmgr.players[c.player_idx].entity_id, 0);
+                broadcast_play_except(s, c.fd, sw_pkt);
+                pmgr.players[c.player_idx].pending_swing = true;
+                send_use_item_on_resync(c, w, bx, by, bz, face);
+                return;
+            }
+        }
+    }
+    if try_place_java_minecart(s, c, slot, bx, by, bz, w, pmgr) {
+        send_use_item_on_resync(c, w, bx, by, bz, face);
+        return;
+    }
+    if try_use_java_spawn_egg(s, c, slot, bx, by, bz, face, w, pmgr, mobs) {
+        send_use_item_on_resync(c, w, bx, by, bz, face);
+        return;
+    }
     if try_use_java_bucket(s, c, slot, true, bx, by, bz, face, w, pmgr, drop_store) {
         send_use_item_on_resync(c, w, bx, by, bz, face);
         return;
     }
-    place_java_block(s, c, slot, bx, by, bz, face, cy, target_blk, w, pmgr);
+    place_java_block(s, c, slot, bx, by, bz, face, cy, target_blk, w, pmgr, containers);
     send_use_item_on_resync(c, w, bx, by, bz, face);
+}
+
+fn handle_play_use_item_on(
+    s:          Server&,
+    c:          JavaConn&,
+    payload:    const u8[:],
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+    mobs:       mob::Store&,
+    containers: container::Store&,
+) {
+    let hand, bx, by, bz, face, cy, seq, ok = java_packets::decode_use_item_on_full(payload);
+    if !ok { return; }
+    handle_play_use_item_on_inner(s, c, hand, bx, by, bz, face, cy, w, pmgr, drop_store, mobs, containers);
+    // Send BlockChangedAck AFTER all BlockUpdate / container / inventory sync packets so
+    // the Java 1.19+ BlockStatePredictionHandler confirms placed blocks instead of rolling them back.
+    var ack: u8[>..] = [];
+    java_packets::encode_block_changed_ack(ack, seq);
+    send_conn(c, ack);
 }
 
 fn handle_play_world(
@@ -286,6 +682,21 @@ fn handle_play_world(
     w:          world::World&,
     pmgr:       player::Manager&,
     drop_store: drops::Store&,
+    containers: container::Store&,
+) -> bool {
+    var dummy_mobs = mob::Store {};
+    return handle_play_world(s, c, pid, payload, w, pmgr, drop_store, dummy_mobs, containers);
+}
+
+fn handle_play_world(
+    s:          Server&,
+    c:          JavaConn&,
+    pid:        i32,
+    payload:    const u8[:],
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+    mobs:       mob::Store&,
     containers: container::Store&,
 ) -> bool {
     if pid == 0x00 {
@@ -383,6 +794,10 @@ fn handle_play_world(
                 java_packets::encode_player_metadata(mp, pmgr.players[c.player_idx]);
                 broadcast_play_except(s, c.fd, mp);
             }
+            // Fall through to handle_play_actions for vehicle dismount / steering input
+            if pmgr.players[c.player_idx].riding_entity_id > 0 {
+                return false;
+            }
         }
     } else if pid == java_packets::SB_PLAY_CLIENT_INFO {
         let _, n1, ok1 = codec::read_string(payload, 0, 32);
@@ -393,7 +808,7 @@ fn handle_play_world(
     } else if pid == java_packets::SB_PLAY_PLAYER_ACTION {
         handle_play_player_action(s, c, payload, w, pmgr, drop_store, containers);
     } else if pid == java_packets::SB_PLAY_USE_ITEM_ON {
-        handle_play_use_item_on(s, c, payload, w, pmgr, drop_store, containers);
+        handle_play_use_item_on(s, c, payload, w, pmgr, drop_store, mobs, containers);
     } else {
         return false;
     }

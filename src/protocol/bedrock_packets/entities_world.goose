@@ -54,6 +54,29 @@ fn encode_set_time(out: u8[>..]&, daytime: i32) {
     wrap_game_batch(out, PK_SET_TIME, body);
 }
 
+// Protocol 2225 SetTitle (0x58, gophertunnel v1.62.0):
+//   ActionType(ZigZag32) + Text(string) + FadeIn(ZigZag32) + Stay(ZigZag32) + FadeOut(ZigZag32)
+//   + XUID(string) + PlatformOnlineID(string) + FilteredMessage(string).
+fn encode_set_title(
+    out:         u8[>..]&,
+    action_type: i32,
+    text:        const u8[:],
+    fade_in:     i32,
+    stay:        i32,
+    fade_out:    i32,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag32(body, action_type);
+    codec::write_string(body, text);
+    codec::write_zigzag32(body, fade_in);
+    codec::write_zigzag32(body, stay);
+    codec::write_zigzag32(body, fade_out);
+    codec::write_string(body, ""); // XUID
+    codec::write_string(body, ""); // PlatformOnlineID
+    codec::write_string(body, ""); // FilteredMessage
+    wrap_game_batch(out, PK_SET_TITLE, body);
+}
+
 // Encode Bedrock LevelEvent (0x19) — used for weather (3001=start rain, 3002=start thunder, 3003=stop rain, 3004=stop thunder).
 fn encode_level_event(out: u8[>..]&, event_id: i32, x: f32, y: f32, z: f32, data: i32) {
     var body: u8[>..] = [];
@@ -63,6 +86,17 @@ fn encode_level_event(out: u8[>..]&, event_id: i32, x: f32, y: f32, z: f32, data
     binary::write_f32le(body, z);
     codec::write_zigzag32(body, data);
     wrap_game_batch(out, PK_LEVEL_EVENT, body);
+}
+
+// Encode Bedrock BlockEvent (0x1A) — used for bell ring animation, chest open/close, note blocks.
+fn encode_block_event(out: u8[>..]&, x: i32, y: i32, z: i32, event_type: i32, event_data: i32) {
+    var body: u8[>..] = [];
+    codec::write_zigzag32(body, x);
+    codec::write_zigzag32(body, y);
+    codec::write_zigzag32(body, z);
+    codec::write_zigzag32(body, event_type);
+    codec::write_zigzag32(body, event_data);
+    wrap_game_batch(out, PK_BLOCK_EVENT, body);
 }
 
 // Protocol 2225 LevelSoundEvent (0x7B, gophertunnel v1.62.0):
@@ -110,6 +144,31 @@ fn encode_play_sound(out: u8[>..]&, sound_name: const u8[:], x: f32, y: f32, z: 
     body.push(0); // Optional[Handle] = absent
     body.push(0); // Optional[PlaybackPositionSeconds] = absent
     wrap_game_batch(out, PK_PLAY_SOUND, body);
+}
+
+// Protocol 2225 SpawnParticleEffect (0x76, gophertunnel v1.62.0):
+//   Dimension(u8), EntityUniqueID(ZigZag64), Position(3x f32le),
+//   ParticleName(string), MoLangVariables(Optional[string]).
+const PK_SPAWN_PARTICLE_EFFECT: i32 = 0x76;
+
+fn encode_spawn_particle_effect(
+    out:           u8[>..]&,
+    dimension:     u8,
+    entity_uid:    i64,
+    x:             f32,
+    y:             f32,
+    z:             f32,
+    particle_name: const u8[:],
+) {
+    var body: u8[>..] = [];
+    body.push(dimension);
+    codec::write_zigzag64(body, entity_uid);
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    codec::write_string(body, particle_name);
+    body.push(0); // Optional[MoLangVariables] = absent
+    wrap_game_batch(out, PK_SPAWN_PARTICLE_EFFECT, body);
 }
 
 // Helper: check if `hay` contains `needle` as a substring.
@@ -190,6 +249,16 @@ fn encode_container_close(out: u8[>..]&, window_id: u8, container_type: u8, serv
     body.push(container_type);
     body.push(if server_side { 1 } else { 0 });
     wrap_game_batch(out, PK_CONTAINER_CLOSE, body);
+}
+
+// Protocol 2225 ContainerSetData (0x33, gophertunnel v1.62.0):
+//   WindowID(u8), Key(ZigZag32), Value(ZigZag32).
+fn encode_container_set_data(out: u8[>..]&, window_id: u8, key: i32, value: i32) {
+    var body: u8[>..] = [];
+    body.push(window_id);
+    codec::write_zigzag32(body, key);
+    codec::write_zigzag32(body, value);
+    wrap_game_batch(out, PK_CONTAINER_SET_DATA, body);
 }
 
 // Decode Bedrock ContainerClose (0x2F): returns (window_id, container_type, ok).

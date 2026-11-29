@@ -2,6 +2,7 @@
 namespace crossplay;
 
 import std;
+import core.logging;
 import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
@@ -39,8 +40,7 @@ fn sync_player_positions(
         match p.edition {
             Bedrock => {
                 if p.online {
-                    if p.skin_java_pending && p.skin_rgba.len > 0 && p.skin_width > 0 && p.skin_height > 0 && java_present && jsrv.port != 39255 && jsrv.port != 39355 {
-                        p.skin_java_pending = false;
+                    if p.skin_java_pending && tick >= p.skin_java_next_tick && p.skin_rgba.len > 0 && p.skin_width > 0 && p.skin_height > 0 && java_present && jsrv.port != 39255 && jsrv.port != 39355 {
                         var tval: u8[>..] = [];
                         var tsig: u8[>..] = [];
                         if skinbridge::upload_mineskin_png(
@@ -53,10 +53,15 @@ fn sync_player_positions(
                             tval,
                             tsig,
                         ) && tval.len > 0 && tval.len <= 1024 && tsig.len <= 1024 {
+                            p.skin_java_pending = false;
+                            p.skin_java_retries = 0;
                             p.skin_tex_val.clear();
                             for i in tval.len { p.skin_tex_val.push(tval[i]); }
                             p.skin_tex_sig.clear();
                             for i in tsig.len { p.skin_tex_sig.push(tsig[i]); }
+                            var sklog: u8[>..] = [];
+                            format(sklog, "SkinBridge uploaded Bedrock skin for ", p.username, " -> Java (val=", tval.len, ", sig=", tsig.len, ")");
+                            logging::info("crossplay", sklog);
                             if p.java_spawned {
                                 var jref: u8[>..] = [];
                                 java_packets::encode_remove_entity(jref, p.entity_id);
@@ -64,6 +69,7 @@ fn sync_player_positions(
                                 java_packets::encode_player_info_add(jref, p);
                                 java_packets::encode_spawn_player_entity(jref, p);
                                 java_packets::encode_player_metadata(jref, p);
+                                java_packets::encode_rotate_head(jref, p.entity_id, p.yaw);
                                 let hs_r = if p.selected_slot < 9 { p.selected_slot } else { 0 };
                                 java_packets::encode_set_equipment(jref, p.entity_id, 0, p.inventory[hs_r]);
                                 java_packets::encode_set_equipment(jref, p.entity_id, 1, player::offhand_item(p));
@@ -72,6 +78,16 @@ fn sync_player_positions(
                                 java_packets::encode_set_equipment(jref, p.entity_id, 4, p.inventory[38]);
                                 java_packets::encode_set_equipment(jref, p.entity_id, 5, p.inventory[39]);
                                 java_proto::broadcast_play(jsrv, jref);
+                            }
+                        } else {
+                            p.skin_java_retries++;
+                            if p.skin_java_retries >= 3 {
+                                p.skin_java_pending = false;
+                                var skerr: u8[>..] = [];
+                                format(skerr, "SkinBridge MineSkin upload failed for ", p.username, " after 3 attempts");
+                                logging::warn("crossplay", skerr);
+                            } else {
+                                p.skin_java_next_tick = tick + 120;
                             }
                         }
                     }
@@ -173,6 +189,9 @@ fn sync_player_positions(
                     java_packets::encode_remove_entity(jrem, p.entity_id);
                     java_packets::encode_player_info_remove(jrem, p.uuid);
                     java_proto::broadcast_play(jsrv, jrem);
+                    var lmsg: u8[>..] = [];
+                    format(lmsg, p.username, " left the game");
+                    java_proto::broadcast_system_chat_colored(jsrv, lmsg, "yellow");
                     p.java_spawned = false;
                 }
             },
@@ -194,6 +213,21 @@ fn sync_player_positions(
                         var bap: u8[>..] = [];
                         bedrock_packets::encode_add_player(bap, p.uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.gamemode);
                         bedrock_proto::broadcast_game_packet(bsrv, bap);
+                        if p.skin_rgba.len > 0 && p.skin_width > 0 && p.skin_height > 0 {
+                            var bsk: u8[>..] = [];
+                            bedrock_packets::encode_player_skin(
+                                bsk,
+                                p.uuid,
+                                p.entity_id,
+                                p.skin_rgba,
+                                p.skin_width,
+                                p.skin_height,
+                                p.skin_slim,
+                            );
+                            if bsk.len > 0 {
+                                bedrock_proto::broadcast_game_packet(bsrv, bsk);
+                            }
+                        }
                         var bad: u8[>..] = [];
                         bedrock_packets::encode_set_actor_data_player(
                             bad,
@@ -328,6 +362,11 @@ fn sync_player_positions(
                     var bplr: u8[>..] = [];
                     bedrock_packets::encode_player_list_remove(bplr, p.uuid);
                     bedrock_proto::broadcast_game_packet(bsrv, bplr);
+                    var blmsg: u8[>..] = [];
+                    format(blmsg, "§e", p.username, " left the game");
+                    var btxt: u8[>..] = [];
+                    bedrock_packets::encode_text(btxt, 0, "", blmsg);
+                    bedrock_proto::broadcast_game_packet(bsrv, btxt);
                     p.bedrock_spawned = false;
                 }
             },

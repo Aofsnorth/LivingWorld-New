@@ -149,7 +149,15 @@ fn dispatch_admin(
             set_out(res, "Usage: /op <player> [1..4] | /deop <player>");
             return true;
         }
-        let target = args.tokens[1];
+        var target_name: u8[..32] = "";
+        let pidx = find_player_ci(pmgr, args.tokens[1]);
+        if pidx >= 0 {
+            let uname = pmgr.players[pidx].username;
+            for i in uname.len { if i < 32 { target_name.push(uname[i]); } }
+        } else {
+            let raw = args.tokens[1];
+            for i in raw.len { if i < 32 { target_name.push(raw[i]); } }
+        }
         let granting = cmd == "op";
         if granting {
             var level: u8 = permission::OP_LEVEL_OWNER;
@@ -162,23 +170,25 @@ fn dispatch_admin(
                 }
                 level = parsed as u8;
             }
-            permission::set_op_level(perms, target, level);
-            let _ = access::add_op(access::g_ops, target);
+            permission::set_op_level(perms, target_name, level);
+            let _ = access::add_op(access::g_ops, target_name);
             res.action = CommandActionKind.OpChange;
-            set_target(res, target);
+            set_target(res, target_name);
+            set_extra(res, "You are now a server operator");
             res.arg_i32 = level;
             var buf: u8[>..] = [];
-            format(buf, "Opped ", target, " (level ", level, ")");
+            format(buf, "Opped ", target_name, " (level ", level, ")");
             set_out(res, buf);
             return true;
         }
-        permission::set_op(perms, target, false);
-        let _ = access::remove_op(access::g_ops, target);
+        permission::set_op(perms, target_name, false);
+        let _ = access::remove_op(access::g_ops, target_name);
         res.action = CommandActionKind.OpChange;
-        set_target(res, target);
+        set_target(res, target_name);
+        set_extra(res, "You are no longer a server operator");
         res.arg_i32 = 0;
         var buf: u8[>..] = [];
-        format(buf, "De-opped ", target);
+        format(buf, "De-opped ", target_name);
         set_out(res, buf);
         return true;
     }
@@ -392,9 +402,26 @@ fn dispatch_admin(
                 set_out(res, "Op level must be between 0 and 4");
                 return true;
             }
-            permission::set_op_level(perms, target, lvl64 as u8);
+            var target_name: u8[..32] = "";
+            let pidx = find_player_ci(pmgr, target);
+            if pidx >= 0 {
+                let uname = pmgr.players[pidx].username;
+                for i in uname.len { if i < 32 { target_name.push(uname[i]); } }
+            } else {
+                for i in target.len { if i < 32 { target_name.push(target[i]); } }
+            }
+            permission::set_op_level(perms, target_name, lvl64 as u8);
+            if lvl64 > 0 {
+                let _ = access::add_op(access::g_ops, target_name);
+            } else {
+                let _ = access::remove_op(access::g_ops, target_name);
+            }
+            res.action = CommandActionKind.OpChange;
+            set_target(res, target_name);
+            res.arg_i32 = lvl64 as i32;
+            set_extra(res, if lvl64 > 0 { "You are now a server operator" } else { "You are no longer a server operator" });
             var buf: u8[>..] = [];
-            format(buf, "Set op level of ", target, " to ", lvl64);
+            format(buf, "Set op level of ", target_name, " to ", lvl64);
             set_out(res, buf);
             return true;
         }

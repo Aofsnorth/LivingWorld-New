@@ -14,6 +14,8 @@ import lw.world.weather;
 import lw.world.persistence;
 import lw.world.convert;
 import lw.world.world;
+import lw.protocol.java_packets;
+import lw.protocol.bedrock_packets;
 
 fn contains_bytes(haystack: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 { return true; }
@@ -375,6 +377,81 @@ fn test_weather_cycle_darkening_and_lightning() {
         }
     }
     assert(first_strike_1 == first_strike_2);
+
+    // 5. world::tick preserves pending weather_changed flag set by /weather commands or sleep
+    weather::set_phase(w.weather_state, weather::Phase.Rain, 6000);
+    w.weather_changed = true;
+    world::tick(w);
+    assert(w.weather_changed);
+    w.weather_changed = false;
+    world::tick(w);
+    assert(!w.weather_changed);
+
+    // 6. Smooth rain/thunder intro & outro ramp (0.01/tick = 100 ticks) + Java/Bedrock packet encoding
+    var r_smooth = rng { 555 };
+    var ws_smooth = weather::WeatherState { phase: weather::Phase.Clear, ticks_left: 6000, cycle_enabled: false };
+    weather::set_phase(ws_smooth, weather::Phase.Rain, 6000);
+    // Initial transition does NOT snap rain_level to 1.0
+    assert(ws_smooth.rain_level == 0.0);
+    for t in 100 {
+        let _ = weather::tick(ws_smooth, r_smooth);
+        assert(ws_smooth.rain_level_changed);
+        assert(!ws_smooth.thunder_level_changed);
+        if t < 99 {
+            assert(ws_smooth.rain_level > 0.0 && ws_smooth.rain_level < 1.0);
+        }
+    }
+    assert(ws_smooth.rain_level == 1.0);
+    let _ = weather::tick(ws_smooth, r_smooth);
+    assert(!ws_smooth.rain_level_changed && ws_smooth.rain_level == 1.0);
+
+    // Smooth thunder intro while rain stays at 1.0
+    weather::set_phase(ws_smooth, weather::Phase.Thunder, 6000);
+    for t in 100 {
+        let _ = weather::tick(ws_smooth, r_smooth);
+        assert(!ws_smooth.rain_level_changed);
+        assert(ws_smooth.thunder_level_changed);
+        if t < 99 {
+            assert(ws_smooth.thunder_level > 0.0 && ws_smooth.thunder_level < 1.0);
+        }
+    }
+    assert(ws_smooth.thunder_level == 1.0);
+
+    // Smooth rain + thunder outro (1.0 -> 0.0 over 100 ticks)
+    weather::set_phase(ws_smooth, weather::Phase.Clear, 6000);
+    assert(ws_smooth.rain_level == 1.0 && ws_smooth.thunder_level == 1.0);
+    for t in 100 {
+        let _ = weather::tick(ws_smooth, r_smooth);
+        assert(ws_smooth.rain_level_changed && ws_smooth.thunder_level_changed);
+        if t < 99 {
+            assert(ws_smooth.rain_level > 0.0 && ws_smooth.rain_level < 1.0);
+            assert(ws_smooth.thunder_level > 0.0 && ws_smooth.thunder_level < 1.0);
+        }
+    }
+    assert(ws_smooth.rain_level == 0.0 && ws_smooth.thunder_level == 0.0);
+    let _ = weather::tick(ws_smooth, r_smooth);
+    assert(!ws_smooth.rain_level_changed && !ws_smooth.thunder_level_changed);
+
+    // Java encode_weather emits gradual level (not snapped 1.0) and encode_weather_levels emits only changed fields
+    var jp_trans: u8[>..] = [];
+    java_packets::encode_weather(jp_trans, true, 0.0, 0.0);
+    var jp_snap: u8[>..] = [];
+    java_packets::encode_weather(jp_snap, true, 1.0, 0.0);
+    assert(jp_trans.len > 0 && jp_trans.len == jp_snap.len && jp_trans != jp_snap);
+
+    var jp_lvl_none: u8[>..] = [];
+    java_packets::encode_weather_levels(jp_lvl_none, false, 0.5, false, 0.0);
+    assert(jp_lvl_none.len == 0);
+
+    var jp_lvl_rain: u8[>..] = [];
+    java_packets::encode_weather_levels(jp_lvl_rain, true, 0.5, false, 0.0);
+    var jp_lvl_both: u8[>..] = [];
+    java_packets::encode_weather_levels(jp_lvl_both, true, 0.5, true, 0.25);
+    assert(jp_lvl_rain.len > 0 && jp_lvl_both.len == jp_lvl_rain.len * 2);
+
+    // Bedrock smooth transition data uses 10000 (not instant 65535 snap)
+    assert(bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA == 10000);
+    assert(bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA < bedrock_packets::LEVEL_EVENT_WEATHER_MAX_DATA);
 }
 
 fn test_chunk_lifecycle_dirty_unload_and_pool_reuse() {

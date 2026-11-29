@@ -11,14 +11,16 @@ enum Phase {
 }
 
 struct WeatherState {
-    phase:              Phase                    = Phase.Clear,
-    ticks_left:         i32                      = 12000,
-    rain_level:         f32                      = 0.0,
-    thunder_level:      f32                      = 0.0,
-    cycle_enabled:      bool                     = true,
-    durations:          config::WeatherDurations = config::WeatherDurations {},
-    lightning_cooldown: i32                      = 0,
-    lightning_pending:  bool                     = false,
+    phase:                 Phase                    = Phase.Clear,
+    ticks_left:            i32                      = 12000,
+    rain_level:            f32                      = 0.0,
+    thunder_level:         f32                      = 0.0,
+    rain_level_changed:    bool                     = false,
+    thunder_level_changed: bool                     = false,
+    cycle_enabled:         bool                     = true,
+    durations:             config::WeatherDurations = config::WeatherDurations {},
+    lightning_cooldown:    i32                      = 0,
+    lightning_pending:     bool                     = false,
 }
 
 fn phase_name(p: Phase) -> const u8[:] {
@@ -55,6 +57,8 @@ fn reset_on_sleep(w: WeatherState&, r: rng&) -> bool {
     w.ticks_left = roll_ticks(w.durations.clear_min_sec, w.durations.clear_max_sec, r);
     w.rain_level = 0.0;
     w.thunder_level = 0.0;
+    w.rain_level_changed = true;
+    w.thunder_level_changed = true;
     w.lightning_cooldown = 0;
     w.lightning_pending = false;
     return true;
@@ -123,22 +127,27 @@ fn tick(w: WeatherState&, r: rng&) -> bool {
 
     let target_rain:    f32 = match w.phase { Clear => 0.0, _ => 1.0 };
     let target_thunder: f32 = match w.phase { Thunder => 1.0, _ => 0.0 };
+    let prev_rain:      f32 = w.rain_level;
+    let prev_thunder:   f32 = w.thunder_level;
 
     if w.rain_level < target_rain {
         w.rain_level += 0.01;
-        if w.rain_level > 1.0 { w.rain_level = 1.0; }
+        if w.rain_level > 0.9999 { w.rain_level = 1.0; }
     } else if w.rain_level > target_rain {
         w.rain_level -= 0.01;
-        if w.rain_level < 0.0 { w.rain_level = 0.0; }
+        if w.rain_level < 0.0001 { w.rain_level = 0.0; }
     }
 
     if w.thunder_level < target_thunder {
         w.thunder_level += 0.01;
-        if w.thunder_level > 1.0 { w.thunder_level = 1.0; }
+        if w.thunder_level > 0.9999 { w.thunder_level = 1.0; }
     } else if w.thunder_level > target_thunder {
         w.thunder_level -= 0.01;
-        if w.thunder_level < 0.0 { w.thunder_level = 0.0; }
+        if w.thunder_level < 0.0001 { w.thunder_level = 0.0; }
     }
+
+    w.rain_level_changed = w.rain_level != prev_rain;
+    w.thunder_level_changed = w.thunder_level != prev_thunder;
 
     // Deterministic thunderstorm lightning strike scheduling
     if w.phase == Phase.Thunder {

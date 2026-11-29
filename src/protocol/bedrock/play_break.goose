@@ -15,6 +15,7 @@ import world.world;
 import world.hunger;
 import world.redstone;
 import world.crack;
+import world.randomticks;
 import entity.player;
 import protocol.blockconv;
 import protocol.bedrock_packets;
@@ -25,6 +26,66 @@ import protocol.bedrock.play_inventory;
 
 fn is_double_plant(block_id: u16) -> bool {
     return blocks::is_double_plant(block_id);
+}
+
+// Apply survival durability wear to a Bedrock player's hotbar tool slot, sync the updated slot
+// (with Damage NBT for the client durability bar), and play random.break + broadcast equipment on break.
+fn apply_bedrock_tool_wear(
+    s:        Server&,
+    peer_idx: i64,
+    pidx:     i64,
+    hslot:    i64,
+    wear:     i32,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+) {
+    if wear <= 0 || hslot < 0 || hslot >= 9 { return; }
+    if pmgr.players[pidx].gamemode == 1 { return; }
+    let cur = pmgr.players[pidx].inventory[hslot];
+    if item::is_empty(cur) || !item::is_damageable(cur.item_id) || item::armor_slot(cur.item_id) > 0 {
+        return;
+    }
+    let broke = item::damage_stack(pmgr.players[pidx].inventory[hslot], wear, 0, w.rng_state);
+    let upd = pmgr.players[pidx].inventory[hslot];
+    let net_id: i32 = if !item::is_empty(upd) { (hslot as i32) + 1 } else { 0 };
+    var target_peer = peer_idx;
+    if target_peer < 0 || target_peer >= s.peers.len {
+        for pi in s.peers.len {
+            if s.peers[pi].active && s.peers[pi].spawned && s.peers[pi].entity_id == pmgr.players[pidx].entity_id {
+                target_peer = pi;
+                break;
+            }
+        }
+    }
+    if target_peer >= 0 && target_peer < s.peers.len {
+        var spkt: u8[>..] = [];
+        bedrock_packets::encode_inventory_slot_damaged(
+            spkt,
+            0,
+            hslot as! u32,
+            upd.item_id,
+            upd.count,
+            net_id,
+            upd.durability,
+        );
+        send_reliable(s, target_peer, spkt);
+    }
+    if broke {
+        var bsnd: u8[>..] = [];
+        bedrock_packets::encode_play_sound(
+            bsnd,
+            "random.break",
+            pmgr.players[pidx].x as f32,
+            (pmgr.players[pidx].y + 1.0) as f32,
+            pmgr.players[pidx].z as f32,
+            1.0,
+            0.9,
+        );
+        broadcast_game_packet(s, bsnd);
+        if target_peer >= 0 && target_peer < s.peers.len {
+            broadcast_bedrock_equipment(s, target_peer, pmgr.players[pidx]);
+        }
+    }
 }
 
 fn bedrock_break_ticks(w: world::World&, p: player::Player&, block_id: u16) -> i32 {
@@ -111,6 +172,11 @@ fn break_block_bedrock(
         s.pending_effects.push(BedrockEffectRelay { kind: 2, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: cur_blk });
     }
 
+    // Queue nearby leaves for vanilla decay when a log/wood/stem is chopped.
+    if randomticks::is_log_block(cur_blk) {
+        randomticks::notify_log_broken(w, world::DIM_OVERWORLD, bx, by, bz);
+    }
+
     // Clear paired upper/lower half of 2-block-tall plants.
     if blocks::is_double_plant(cur_blk) {
         var cur_name: u8[>..] = [];
@@ -162,7 +228,7 @@ fn break_block_bedrock(
             }
             let _ = container::remove_chest(containers, bx, by, bz);
         }
-    } else if cur_blk == blocks::FURNACE || cur_blk == blocks::FURNACE_LIT {
+    } else if cur_blk == blocks::FURNACE || cur_blk == blocks::FURNACE_LIT || container::find_furnace(containers, bx, by, bz) >= 0 {
         let fidx = container::find_furnace(containers, bx, by, bz);
         if fidx >= 0 {
             if !item::is_empty(containers.furnaces[fidx].input) {
@@ -174,19 +240,35 @@ fn break_block_bedrock(
             if !item::is_empty(containers.furnaces[fidx].output) {
                 let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].output);
             }
+            let fxp = container::extract_furnace_xp(containers, fidx, w.rng_state);
+            if fxp > 0 {
+                let prev_lvl = pmgr.players[pidx].xp_state.level;
+                pmgr.players[pidx].xp_state = experience::add_points(pmgr.players[pidx].xp_state, fxp);
+                let xs = pmgr.players[pidx].xp_state;
+                let xp_p = pmgr.players[pidx];
+                var fxpk: u8[>..] = [];
+                bedrock_packets::encode_update_xp_attributes(fxpk, xp_p.entity_id as! u64, xs.level, xs.progress, w.age as! u64);
+                let sname: const u8[:] = if xs.level > prev_lvl { "random.levelup" } else { "random.orb" };
+                let svol:  f32         = if xs.level > prev_lvl { 0.75 } else { 0.2 };
+                bedrock_packets::encode_play_sound(fxpk, sname, xp_p.x as f32, xp_p.y as f32, xp_p.z as f32, svol, 1.0);
+                sync_player_xp_packet(s, xp_p.entity_id, fxpk);
+            }
             let _ = container::remove_furnace(containers, bx, by, bz);
         }
     }
     if pmgr.players[pidx].gamemode != 1 {
         hunger::exhaust_break_block(pmgr.players[pidx].hunger_state);
-        let held = pmgr.players[pidx].inventory[pmgr.players[pidx].selected_slot];
+        let hslot: i64 = pmgr.players[pidx].selected_slot;
+        let held = pmgr.players[pidx].inventory[hslot];
         var tk = blocks::ToolKind.None;
         var tier: u8 = 0;
         var with_shears = false;
+        var atk_dmg: f64 = 0.0;
         if !item::is_empty(held) {
             let ip = item::props(held.item_id);
             tk = ip.tool_kind;
             tier = ip.tool_tier;
+            atk_dmg = ip.attack_damage;
             with_shears = match tk { Shears => true, _ => false };
         }
         if blocks::can_harvest(cur_blk, tk, tier) {
@@ -198,8 +280,40 @@ fn break_block_bedrock(
                 }
             }
             if xp > 0 {
+                let prev_lvl = pmgr.players[pidx].xp_state.level;
                 pmgr.players[pidx].xp_state = experience::add_points(pmgr.players[pidx].xp_state, xp);
+                let xs = pmgr.players[pidx].xp_state;
+                let xp_p = pmgr.players[pidx];
+                var xpkt: u8[>..] = [];
+                bedrock_packets::encode_update_xp_attributes(xpkt, xp_p.entity_id as! u64, xs.level, xs.progress, w.age as! u64);
+                let sname: const u8[:] = if xs.level > prev_lvl { "random.levelup" } else { "random.orb" };
+                let svol:  f32         = if xs.level > prev_lvl { 0.75 } else { 0.2 };
+                bedrock_packets::encode_play_sound(xpkt, sname, xp_p.x as f32, xp_p.y as f32, xp_p.z as f32, svol, 1.0);
+                sync_player_xp_packet(s, xp_p.entity_id, xpkt);
             }
+        }
+        var tool_wear: i32 = 0;
+        if !item::is_empty(held) && item::is_damageable(held.item_id) && item::armor_slot(held.item_id) == 0 {
+            if with_shears {
+                tool_wear = 1;
+            } else if blocks::hardness(cur_blk) > 0.0 {
+                let is_tool_or_weapon = match tk {
+                    Pickaxe => true,
+                    Axe => true,
+                    Shovel => true,
+                    Sword => true,
+                    _ => item::is_hoe(held.item_id) || atk_dmg > 1.0,
+                };
+                if is_tool_or_weapon {
+                    tool_wear = match tk {
+                        Sword => 2,
+                        _ => 1,
+                    };
+                }
+            }
+        }
+        if tool_wear > 0 {
+            apply_bedrock_tool_wear(s, -1, pidx, hslot, tool_wear, w, pmgr);
         }
     }
 }
@@ -293,6 +407,7 @@ fn handle_bedrock_break_action(
             }
         }
     } else if act == bedrock_packets::PLAYER_ACTION_CRACK_BREAK {
+        broadcast_player_swing(s, peer_idx, pmgr, pidx);
         let cur_blk = world::get_block(w, bx, by, bz);
         if cur_blk != blocks::AIR {
             let f = if face >= 0 && face <= 5 { face } else { 1 };
@@ -343,6 +458,7 @@ fn handle_bedrock_break_action(
     } else if act == bedrock_packets::PLAYER_ACTION_DROP_ITEM {
         drop_held_bedrock_item(s, peer_idx, pidx, pmgr, drop_store);
     } else if act == bedrock_packets::PLAYER_ACTION_MISSED_SWING {
+        pmgr.players[pidx].attack_ticks = 0;
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
     } else if act == bedrock_packets::PLAYER_ACTION_JUMP {
         hunger::exhaust_jump(pmgr.players[pidx].hunger_state, pmgr.players[pidx].sprinting);

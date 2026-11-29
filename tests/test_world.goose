@@ -19,6 +19,7 @@ import lw.world.persistence;
 import lw.world.world;
 import lw.world.randomticks;
 import lw.world.redstone;
+import lw.world.interact;
 import lw.world.fluid;
 import lw.world.crack;
 import lw.entity.mobspawn;
@@ -37,6 +38,7 @@ fn run_all() {
     test_lwr2_region_and_anvil_roundtrip();
     test_world_ticks_events_and_eviction();
     test_fluid_flow_mechanics();
+    test_dripleaf_and_functional_blocks();
     print("[PASS] test_world");
 }
 
@@ -600,4 +602,136 @@ fn test_fluid_flow_mechanics() {
     world::set_block(w, 10, 4, 71, blocks::STONE);
     let _, _, _, _, rok_blocked = fluid::raycast_source(w, 10.5, 4.5, 70.5, 0.0, 0.0, 5.0);
     assert(!rok_blocked);
+}
+
+fn test_dripleaf_and_functional_blocks() {
+    interact::reset_dripleaf_state();
+    interact::reset_functional_state();
+
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 99);
+
+    // 1. Big Dripleaf full tilt lifecycle: none -> unstable (+10t) -> partial (+10t) -> full (+100t) -> none
+    let dl_none = blocks::id_by_state_str("minecraft:big_dripleaf[facing=north,tilt=none,waterlogged=false]");
+    assert(dl_none >= 0);
+    world::set_block(w, 10, -60, 10, dl_none as u16);
+    var evs: interact::DripleafEvent[>..] = [];
+    assert(interact::step_big_dripleaf(w, 10, -60, 10, true, evs));
+    assert(evs.len == 1 && evs[0].java_sound == "minecraft:block.big_dripleaf.tilt_down");
+    assert(interact::get_dripleaf_tilt_stage(world::get_block(w, 10, -60, 10)) == interact::DRIPLEAF_UNSTABLE);
+
+    for _ in 10 { w.age++; }
+    evs.clear();
+    assert(interact::tick_big_dripleaf(w, evs) == 1);
+    assert(interact::get_dripleaf_tilt_stage(world::get_block(w, 10, -60, 10)) == interact::DRIPLEAF_PARTIAL);
+
+    for _ in 10 { w.age++; }
+    evs.clear();
+    assert(interact::tick_big_dripleaf(w, evs) == 1);
+    let full_blk = world::get_block(w, 10, -60, 10);
+    assert(interact::is_big_dripleaf_full_tilt(full_blk));
+
+    for _ in 100 { w.age++; }
+    evs.clear();
+    assert(interact::tick_big_dripleaf(w, evs) == 1);
+    assert(evs[0].java_sound == "minecraft:block.big_dripleaf.tilt_up");
+    assert(interact::get_dripleaf_tilt_stage(world::get_block(w, 10, -60, 10)) == interact::DRIPLEAF_NONE);
+
+    // 2. Big Dripleaf step-off while unstable resets immediately to none
+    evs.clear();
+    assert(interact::step_big_dripleaf(w, 10, -60, 10, true, evs));
+    assert(interact::get_dripleaf_tilt_stage(world::get_block(w, 10, -60, 10)) == interact::DRIPLEAF_UNSTABLE);
+    evs.clear();
+    assert(interact::step_big_dripleaf(w, 10, -60, 10, false, evs));
+    assert(interact::get_dripleaf_tilt_stage(world::get_block(w, 10, -60, 10)) == interact::DRIPLEAF_NONE);
+
+    // 3. Big Dripleaf redstone power lock
+    let rs_blk = blocks::id_by_name("minecraft:redstone_block");
+    world::set_block(w, 11, -60, 10, rs_blk);
+    evs.clear();
+    assert(!interact::step_big_dripleaf(w, 10, -60, 10, true, evs));
+    assert(interact::get_dripleaf_tilt_stage(world::get_block(w, 10, -60, 10)) == interact::DRIPLEAF_NONE);
+    world::set_block(w, 11, -60, 10, blocks::AIR);
+
+    // 4. Note Block: increments note & resolves instrument from block underneath
+    let gold_blk = blocks::id_by_name("minecraft:gold_block");
+    let nb_init = blocks::id_by_state_str("minecraft:note_block[instrument=harp,note=0,powered=false]");
+    assert(nb_init >= 0);
+    world::set_block(w, 12, -61, 10, gold_blk);
+    world::set_block(w, 12, -60, 10, nb_init as u16);
+    let r_nb = interact::interact_functional_block(w, 12, -60, 10, item::ITEM_AIR, 20, false, false);
+    assert(r_nb.handled && r_nb.block_changed && r_nb.java_sound == "minecraft:block.note_block.bell" && r_nb.bedrock_sound == "note.bell");
+    assert(redstone::get_prop_int(world::get_block(w, 12, -60, 10), "note", 0) == 1);
+
+    // 5. Cake eating & candle cake
+    let cake0 = blocks::id_by_state_str("minecraft:cake[bites=0]");
+    world::set_block(w, 13, -60, 10, cake0 as u16);
+    let r_cake = interact::interact_functional_block(w, 13, -60, 10, item::ITEM_AIR, 10, false, false);
+    assert(r_cake.handled && r_cake.add_food == 2 && redstone::get_prop_int(world::get_block(w, 13, -60, 10), "bites", 0) == 1);
+
+    // 6. Composter fill & harvest bone_meal
+    let comp0 = blocks::id_by_state_str("minecraft:composter[level=0]");
+    world::set_block(w, 14, -60, 10, comp0 as u16);
+    let seeds = item::id_by_name("minecraft:wheat_seeds");
+    let r_comp = interact::interact_functional_block(w, 14, -60, 10, seeds, 20, false, false);
+    assert(r_comp.handled && r_comp.consume_held && redstone::get_prop_int(world::get_block(w, 14, -60, 10), "level", 0) == 1);
+    let comp8 = blocks::id_by_state_str("minecraft:composter[level=8]");
+    world::set_block(w, 14, -60, 10, comp8 as u16);
+    let r_comp_h = interact::interact_functional_block(w, 14, -60, 10, item::ITEM_AIR, 20, false, false);
+    assert(r_comp_h.handled && r_comp_h.give_item_id == item::id_by_name("minecraft:bone_meal"));
+    assert(redstone::get_prop_int(world::get_block(w, 14, -60, 10), "level", 8) == 0);
+
+    // 7. Cauldron fill & empty
+    let cauld = blocks::id_by_name("minecraft:cauldron");
+    world::set_block(w, 15, -60, 10, cauld);
+    let r_cf = interact::interact_functional_block(w, 15, -60, 10, item::id_by_name("minecraft:water_bucket"), 20, false, false);
+    assert(r_cf.handled && r_cf.replace_held_id == item::id_by_name("minecraft:bucket"));
+    assert(redstone::get_prop_int(world::get_block(w, 15, -60, 10), "level", 0) == 3);
+    let r_cb = interact::interact_functional_block(w, 15, -60, 10, item::id_by_name("minecraft:glass_bottle"), 20, false, false);
+    assert(r_cb.handled && r_cb.replace_held_id == item::id_by_name("minecraft:potion"));
+    assert(redstone::get_prop_int(world::get_block(w, 15, -60, 10), "level", 0) == 2);
+
+    // 8. Campfire extinguish & relight
+    let cf_lit = blocks::id_by_state_str("minecraft:campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]");
+    world::set_block(w, 16, -60, 10, cf_lit as u16);
+    let r_ext = interact::interact_functional_block(w, 16, -60, 10, item::ITEM_IRON_SHOVEL, 20, false, false);
+    assert(r_ext.handled && !redstone::get_prop_bool(world::get_block(w, 16, -60, 10), "lit"));
+    let r_ign = interact::interact_functional_block(w, 16, -60, 10, item::id_by_name("minecraft:flint_and_steel"), 20, false, false);
+    assert(r_ign.handled && redstone::get_prop_bool(world::get_block(w, 16, -60, 10), "lit"));
+
+    // 9. Respawn Anchor charge & set spawn
+    let ra0 = blocks::id_by_state_str("minecraft:respawn_anchor[charges=0]");
+    world::set_block(w, 17, -60, 10, ra0 as u16);
+    let r_ra1 = interact::interact_functional_block(w, 17, -60, 10, item::id_by_name("minecraft:glowstone"), 20, false, false);
+    assert(r_ra1.handled && r_ra1.consume_held && redstone::get_prop_int(world::get_block(w, 17, -60, 10), "charges", 0) == 1);
+    let r_ra2 = interact::interact_functional_block(w, 17, -60, 10, item::ITEM_AIR, 20, false, false);
+    assert(r_ra2.handled && r_ra2.set_respawn);
+
+    // 10. Jukebox insert & eject
+    let jb0 = blocks::id_by_state_str("minecraft:jukebox[has_record=false]");
+    world::set_block(w, 18, -60, 10, jb0 as u16);
+    let disc13 = item::id_by_name("minecraft:music_disc_13");
+    let r_jb1 = interact::interact_functional_block(w, 18, -60, 10, disc13, 20, false, false);
+    assert(r_jb1.handled && r_jb1.consume_held && redstone::get_prop_bool(world::get_block(w, 18, -60, 10), "has_record"));
+    let r_jb2 = interact::interact_functional_block(w, 18, -60, 10, item::ITEM_AIR, 20, false, false);
+    assert(r_jb2.handled && r_jb2.give_item_id == disc13 && !redstone::get_prop_bool(world::get_block(w, 18, -60, 10), "has_record"));
+
+    // 11. Dragon Egg teleport, Flower Pot, End Portal Frame, Sweet Berry Bush, Beehive, Tool interactions, Workstations
+    world::set_block(w, 19, -60, 10, blocks::DRAGON_EGG);
+    let r_egg = interact::interact_functional_block(w, 19, -60, 10, item::ITEM_AIR, 20, false, false);
+    assert(r_egg.handled && r_egg.has_second_block && world::get_block(w, 19, -60, 10) == blocks::AIR);
+    assert(world::get_block(w, r_egg.second_x, r_egg.second_y, r_egg.second_z) == blocks::DRAGON_EGG);
+
+    world::set_block(w, 20, -60, 10, blocks::id_by_name("minecraft:flower_pot"));
+    let r_pot1 = interact::interact_functional_block(w, 20, -60, 10, item::id_by_name("minecraft:poppy"), 20, false, false);
+    assert(r_pot1.handled && r_pot1.consume_held && world::get_block(w, 20, -60, 10) == blocks::id_by_name("minecraft:potted_poppy"));
+    let r_pot2 = interact::interact_functional_block(w, 20, -60, 10, item::ITEM_AIR, 20, false, false);
+    assert(r_pot2.handled && r_pot2.give_item_id == item::id_by_name("minecraft:poppy"));
+
+    world::set_block(w, 21, -60, 10, blocks::OAK_LOG);
+    let r_strip = interact::interact_functional_block(w, 21, -60, 10, item::ITEM_IRON_AXE, 20, false, false);
+    assert(r_strip.handled && r_strip.block_changed);
+
+    let w_jt, w_bt, _, w_ok = interact::workstation_menu_info("minecraft:anvil");
+    assert(w_ok && w_jt == 8 && w_bt == 5);
 }

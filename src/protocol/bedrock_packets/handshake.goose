@@ -58,15 +58,17 @@ fn encode_network_chunk_publisher_update(out: u8[>..]&, x: i32, y: i32, z: i32, 
 }
 
 // Exact gophertunnel v1.62.0 (Protocol 2225 / 26.66) StartGame packet wire layout.
-fn encode_start_game(
-    out:        u8[>..]&,
-    entity_id:  i64,
-    gamemode:   i32,
-    x:          f32,
-    y:          f32,
-    z:          f32,
-    seed:       i64,
-    level_name: const u8[:],
+fn encode_start_game_with_weather(
+    out:             u8[>..]&,
+    entity_id:       i64,
+    gamemode:        i32,
+    x:               f32,
+    y:               f32,
+    z:               f32,
+    seed:            i64,
+    level_name:      const u8[:],
+    rain_level:      f32,
+    lightning_level: f32,
 ) {
     var body: u8[>..] = [];
     codec::write_zigzag64(body, entity_id);       // EntityUniqueID (Varint64)
@@ -98,8 +100,8 @@ fn encode_start_game(
     codec::write_u32(body, 0);                    // EducationEditionOffer = 0
     body.push(1);                                 // EducationFeaturesEnabled = true (matches gophertunnel)
     codec::write_string(body, "");                // EducationProductID
-    binary::write_f32le(body, 0.0);               // RainLevel
-    binary::write_f32le(body, 0.0);               // LightningLevel
+    binary::write_f32le(body, rain_level);        // RainLevel
+    binary::write_f32le(body, lightning_level);   // LightningLevel
     body.push(0);                                 // ConfirmedPlatformLockedContent
     body.push(1);                                 // MultiPlayerGame = true
     body.push(1);                                 // LANBroadcastEnabled = true
@@ -165,6 +167,19 @@ fn encode_start_game(
     wrap_game_batch(out, PK_START_GAME, body);
 }
 
+fn encode_start_game(
+    out:        u8[>..]&,
+    entity_id:  i64,
+    gamemode:   i32,
+    x:          f32,
+    y:          f32,
+    z:          f32,
+    seed:       i64,
+    level_name: const u8[:],
+) {
+    encode_start_game_with_weather(out, entity_id, gamemode, x, y, z, seed, level_name, 0.0, 0.0);
+}
+
 fn encode_set_local_player_init(out: u8[>..]&, runtime_id: u64) {
     var body: u8[>..] = [];
     codec::write_i64(body, runtime_id as! i64);
@@ -184,40 +199,354 @@ fn encode_set_commands_enabled(out: u8[>..]&, enabled: bool) {
     wrap_game_batch(out, PK_SET_COMMANDS_ENABLED, body);
 }
 
-fn write_avail_cmd(body: u8[>..]&, name: const u8[:], desc: const u8[:], op_only: bool, optional_args: bool) {
+const BCMD_ARG_INT:     u32 = 0x100001; // CommandArgValid | CommandArgTypeInt (1)
+const BCMD_ARG_RAWTEXT: u32 = 0x100046; // CommandArgValid | CommandArgTypeRawText (70)
+
+fn bcmd_enum(idx: u32) -> u32 {
+    return 0x300000 | idx; // CommandArgValid | CommandArgEnum | enum_index
+}
+
+fn write_avail_param(body: u8[>..]&, name: const u8[:], param_type: u32, optional: bool) {
     codec::write_string(body, name);
-    codec::write_string(body, desc);
-    binary::write_u16le(body, 0); // Flags
-    codec::write_string(body, if op_only { "gamedirectors" } else { "any" });
-    binary::write_u32le(body, 0xFFFFFFFF); // AliasesOffset = none
-    codec::write_u32(body, 0); // ChainedSubcommandOffsets count = 0
-    codec::write_u32(body, 1); // Overloads count = 1
-    body.push(0); // Chaining = false
-    codec::write_u32(body, 1); // Parameters count = 1
-    codec::write_string(body, "args");
-    binary::write_u32le(body, 0x100046); // CommandArgValid | CommandArgTypeRawText (70)
-    body.push(if optional_args { 1 } else { 0 });
+    binary::write_u32le(body, param_type);
+    body.push(if optional { 1 } else { 0 });
     body.push(0); // Options = 0
 }
 
+fn write_avail_enum(body: u8[>..]&, type_name: const u8[:], indices: const u8[:]) {
+    codec::write_string(body, type_name);
+    codec::write_u32(body, indices.len as u32);
+    for i in indices.len {
+        // Protocol 880+ / 2225 Cereal AvailableCommandsPacketEnumData.Values encodes each index as fixed u32le.
+        binary::write_u32le(body, indices[i]);
+    }
+}
+
+fn write_avail_cmd_header(body: u8[>..]&, sp: command::CommandSpec, overload_count: u32) {
+    codec::write_string(body, sp.name);
+    codec::write_string(body, sp.description);
+    binary::write_u16le(body, 0); // Flags
+    let op_only = !sp.default_allowed && sp.op_level > 0;
+    codec::write_string(body, if op_only { "gamedirectors" } else { "any" });
+    binary::write_u32le(body, 0xFFFFFFFF); // AliasesOffset = none
+    codec::write_u32(body, 0); // ChainedSubcommandOffsets count = 0
+    codec::write_u32(body, overload_count);
+}
+
+fn write_avail_cmd_spec(body: u8[>..]&, sp: command::CommandSpec) {
+    let nm = sp.name;
+    if nm == "list" || nm == "lwversion" || nm == "ops" || nm == "seed" || nm == "stop" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0); // Chaining = false
+        codec::write_u32(body, 0);
+        return;
+    }
+    if nm == "help" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 1);
+        write_avail_param(body, "command", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    if nm == "msg" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "player", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "message", BCMD_ARG_RAWTEXT, false);
+        return;
+    }
+    if nm == "me" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 1);
+        write_avail_param(body, "action", BCMD_ARG_RAWTEXT, false);
+        return;
+    }
+    if nm == "say" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 1);
+        write_avail_param(body, "message", BCMD_ARG_RAWTEXT, false);
+        return;
+    }
+    if nm == "gamemode" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "gameMode", bcmd_enum(0), false);
+        write_avail_param(body, "targets", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    if nm == "tp" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "target", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "destination", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    if nm == "give" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 3);
+        write_avail_param(body, "targets", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "item", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "count", BCMD_ARG_INT, true);
+        return;
+    }
+    if nm == "time" {
+        write_avail_cmd_header(body, sp, 2);
+        // Overload 1: /time <query|set|add> [day|noon|night|midnight]
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "action", bcmd_enum(2), false);
+        write_avail_param(body, "preset", bcmd_enum(3), true);
+        // Overload 2: /time <query|set|add> <amount>
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "action", bcmd_enum(2), false);
+        write_avail_param(body, "amount", BCMD_ARG_INT, false);
+        return;
+    }
+    if nm == "weather" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "type", bcmd_enum(1), false);
+        write_avail_param(body, "duration", BCMD_ARG_INT, true);
+        return;
+    }
+    if nm == "summon" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "entity", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "pos", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    if nm == "setblock" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 5);
+        write_avail_param(body, "x", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "y", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "z", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "block", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "mode", bcmd_enum(13), true);
+        return;
+    }
+    if nm == "fill" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 8);
+        write_avail_param(body, "x1", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "y1", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "z1", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "x2", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "y2", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "z2", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "block", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "mode", bcmd_enum(14), true);
+        return;
+    }
+    if nm == "xp" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 3);
+        write_avail_param(body, "action", bcmd_enum(7), false);
+        write_avail_param(body, "targets", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "amount", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    if nm == "effect" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 4);
+        write_avail_param(body, "action", bcmd_enum(6), false);
+        write_avail_param(body, "targets", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "effect", BCMD_ARG_RAWTEXT, true);
+        write_avail_param(body, "seconds", BCMD_ARG_INT, true);
+        return;
+    }
+    if nm == "op" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "player", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "level", BCMD_ARG_INT, true);
+        return;
+    }
+    if nm == "deop" || nm == "pardon" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 1);
+        write_avail_param(body, "player", BCMD_ARG_RAWTEXT, false);
+        return;
+    }
+    if nm == "whitelist" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "action", bcmd_enum(5), false);
+        write_avail_param(body, "player", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    if nm == "kick" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "targets", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "reason", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    if nm == "ban" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "player", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "reason", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    if nm == "perm" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 3);
+        write_avail_param(body, "action", bcmd_enum(12), false);
+        write_avail_param(body, "player", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "value", BCMD_ARG_RAWTEXT, false);
+        return;
+    }
+    if nm == "gamerule" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "rule", BCMD_ARG_RAWTEXT, true);
+        write_avail_param(body, "value", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    if nm == "kill" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 1);
+        write_avail_param(body, "targets", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    if nm == "difficulty" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 1);
+        write_avail_param(body, "difficulty", bcmd_enum(4), true);
+        return;
+    }
+    if nm == "advancement" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 4);
+        write_avail_param(body, "action", bcmd_enum(8), false);
+        write_avail_param(body, "targets", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "mode", bcmd_enum(9), false);
+        write_avail_param(body, "advancement", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    if nm == "recipe" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 3);
+        write_avail_param(body, "action", bcmd_enum(10), false);
+        write_avail_param(body, "targets", BCMD_ARG_RAWTEXT, false);
+        write_avail_param(body, "recipe", BCMD_ARG_RAWTEXT, false);
+        return;
+    }
+    if nm == "tick" {
+        write_avail_cmd_header(body, sp, 1);
+        body.push(0);
+        codec::write_u32(body, 2);
+        write_avail_param(body, "action", bcmd_enum(11), false);
+        write_avail_param(body, "value", BCMD_ARG_RAWTEXT, true);
+        return;
+    }
+    write_avail_cmd_header(body, sp, 1);
+    body.push(0);
+    codec::write_u32(body, 1);
+    write_avail_param(body, "args", BCMD_ARG_RAWTEXT, sp.optional_args);
+}
+
 // Protocol 2225 AvailableCommands (0x4C, gophertunnel v1.62.0):
-// advertises all built-in LivingWorld commands from command::registry for Bedrock autocomplete.
-fn encode_available_commands(out: u8[>..]&) {
+// advertises LivingWorld commands from command::registry filtered by OP level with enum & argument hints.
+fn encode_available_commands_for_level(out: u8[>..]&, op_level: u8) {
     var body: u8[>..] = [];
-    codec::write_u32(body, 0); // EnumValues
+    // 45 unique enum values (Protocol 2225 Cereal encodes each enum index as fixed u32le)
+    let enum_vals: const u8[:][45] = [
+        "survival", "creative", "adventure", "spectator",     // 0..3
+        "clear", "rain", "thunder",                           // 4..6
+        "query", "set", "add",                                // 7..9
+        "day", "noon", "night", "midnight",                   // 10..13
+        "peaceful", "easy", "normal", "hard",                 // 14..17
+        "on", "off", "remove", "list",                        // 18..21
+        "give",                                               // 22
+        "grant", "revoke",                                    // 23..24
+        "everything", "only", "from", "through", "until",     // 25..29
+        "take",                                               // 30
+        "freeze", "unfreeze", "step", "rate", "sprint",       // 31..35
+        "check", "group", "unset", "oplevel",                 // 36..39
+        "replace", "keep", "destroy", "hollow", "outline",    // 40..44
+    ];
+    codec::write_u32(body, 45);
+    for v in enum_vals {
+        codec::write_string(body, v);
+    }
     codec::write_u32(body, 0); // ChainedSubcommandValues
     codec::write_u32(body, 0); // Suffixes
-    codec::write_u32(body, 0); // Enums
+    // 15 command parameter enums
+    codec::write_u32(body, 15);
+    let e0:  u8[4] = [0, 1, 2, 3];
+    let e1:  u8[3] = [4, 5, 6];
+    let e2:  u8[3] = [7, 8, 9];
+    let e3:  u8[4] = [10, 11, 12, 13];
+    let e4:  u8[4] = [14, 15, 16, 17];
+    let e5:  u8[5] = [18, 19, 9, 20, 21];
+    let e6:  u8[2] = [22, 4];
+    let e7:  u8[3] = [9, 8, 7];
+    let e8:  u8[2] = [23, 24];
+    let e9:  u8[5] = [25, 26, 27, 28, 29];
+    let e10: u8[2] = [22, 30];
+    let e11: u8[6] = [7, 31, 32, 33, 34, 35];
+    let e12: u8[7] = [36, 37, 8, 23, 24, 38, 39];
+    let e13: u8[3] = [40, 41, 42];
+    let e14: u8[5] = [40, 41, 42, 43, 44];
+    write_avail_enum(body, "GameMode", e0);
+    write_avail_enum(body, "WeatherType", e1);
+    write_avail_enum(body, "TimeAction", e2);
+    write_avail_enum(body, "TimePreset", e3);
+    write_avail_enum(body, "Difficulty", e4);
+    write_avail_enum(body, "WhitelistAction", e5);
+    write_avail_enum(body, "EffectAction", e6);
+    write_avail_enum(body, "XpAction", e7);
+    write_avail_enum(body, "AdvancementAction", e8);
+    write_avail_enum(body, "AdvancementMode", e9);
+    write_avail_enum(body, "RecipeAction", e10);
+    write_avail_enum(body, "TickAction", e11);
+    write_avail_enum(body, "PermAction", e12);
+    write_avail_enum(body, "BlockMode", e13);
+    write_avail_enum(body, "FillMode", e14);
     codec::write_u32(body, 0); // ChainedSubcommands
-    let n_cmds = command::spec_count();
+    let n_cmds = command::count_for_op_level(op_level);
     codec::write_u32(body, n_cmds as u32);
-    for i in n_cmds {
+    let total = command::total_spec_count();
+    for i in total {
         let sp = command::spec_at(i);
-        write_avail_cmd(body, sp.name, sp.description, !sp.default_allowed, sp.optional_args);
+        if command::spec_allowed_for_op_level(sp, op_level) {
+            write_avail_cmd_spec(body, sp);
+        }
     }
     codec::write_u32(body, 0); // DynamicEnums
     codec::write_u32(body, 0); // Constraints
     wrap_game_batch(out, PK_AVAILABLE_COMMANDS, body);
+}
+
+fn encode_available_commands(out: u8[>..]&) {
+    encode_available_commands_for_level(out, 4);
 }
 
 fn encode_set_player_game_type(out: u8[>..]&, gamemode: i32) {
@@ -234,7 +563,10 @@ fn encode_update_abilities(out: u8[>..]&, unique_id: i64, gamemode: i32, is_op: 
     codec::write_u32(body, 1); // 1 base layer
     binary::write_u16le(body, 1); // AbilityLayerTypeBase = 1
     let all_mask: u32 = 0xFFFFF;
-    var vals: u32 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 13) | (1 << 14) | (1 << 19);
+    var vals: u32 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 13) | (1 << 14) | (1 << 19);
+    if is_op {
+        vals = vals | (1 << 6) | (1 << 7); // operatorCommands, teleport
+    }
     if gamemode == 1 {
         vals = vals | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11); // invulnerable, flying, mayFly, instabuild
     }

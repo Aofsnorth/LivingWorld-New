@@ -82,10 +82,11 @@ const ITEM_GOLD_LEGGINGS:   u16 = 1090;
 const ITEM_GOLD_BOOTS:      u16 = 1091;
 
 // Critical hit & environment constants.
-const MIN_CRIT_FALL_DISTANCE: f64 = 0.08;
-const CRIT_GRACE_NS:          i64 = 150000000; // 150 ms
-const MAX_AIR_SUPPLY:         i16 = 300;
-const VOID_DAMAGE_Y:          f64 = -64.0;
+const MIN_CRIT_FALL_DISTANCE:  f64 = 0.08;
+const CRIT_GRACE_NS:           i64 = 150000000; // 150 ms
+const MAX_AIR_SUPPLY:          i16 = 300;
+const VOID_DAMAGE_Y:           f64 = -64.0;
+const STEP_DISTANCE_THRESHOLD: f64 = 1.67;
 
 struct StatusEffect {
     effect_id:      u8  = 0,
@@ -147,6 +148,8 @@ struct Player {
     skin_height:               u32                 = 0,
     skin_slim:                 bool                = false,
     skin_java_pending:         bool                = false,
+    skin_java_retries:         u8                  = 0,
+    skin_java_next_tick:       u64                 = 0,
     pending_kb:                bool                = false,
     pending_kb_x:              f64                 = 0.0,
     pending_kb_y:              f64                 = 0.0,
@@ -165,6 +168,7 @@ struct Player {
     fall_distance:             f64                 = 0.0,
     last_fall_distance:        f64                 = 0.0,
     last_airborne_ns:          i64                 = 0,
+    step_dist:                 f64                 = 0.0,
     selected_slot:             u8                  = 0, // 0..8
     inventory:                 item::ItemStack[46] = [item::ItemStack {}; 46], // 0..8 hotbar, 9..35 main, 36..39 armor, 40..44 craft/legacy offhand, 45 offhand
     hunger_state:              hunger::HungerState = hunger::HungerState {},
@@ -192,6 +196,7 @@ struct Player {
     respawn_y:                 f64                 = 64.0,
     respawn_z:                 f64                 = 0.0,
     times_slept_in_straw_bed:  i32                 = 0,
+    riding_entity_id:          i32                 = -1,
 }
 
 root struct Manager {

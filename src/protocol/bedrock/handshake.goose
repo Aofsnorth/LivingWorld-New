@@ -65,6 +65,9 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     var captured_skin: u8[>..] = [];
     var captured_sw:   u32     = 0;
     var captured_sh:   u32     = 0;
+    var captured_slim: bool    = false;
+    var captured_uuid: u8[16]  = [0; 16];
+    var has_cap_uuid:  bool    = false;
     if body.len > 8 {
         let req_len, n1, ok1 = codec::read_i32(body, 4);
         if ok1 && req_len > 8 && 4 + n1 + req_len <= body.len {
@@ -75,6 +78,30 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
                 uname.clear();
                 for i in bid.display_name.len {
                     if i < 32 { uname.push(bid.display_name[i]); }
+                }
+                if bcd.arm_size == "slim" {
+                    captured_slim = true;
+                }
+                if bid.identity_uuid.len >= 32 {
+                    var ub: i64 = 0;
+                    var hi: i32 = -1;
+                    for ci in bid.identity_uuid.len {
+                        let ch = bid.identity_uuid[ci];
+                        if ch == '-' { continue; }
+                        var nib: i32 = -1;
+                        if ch >= '0' && ch <= '9' { nib = ch - '0'; }
+                        else if ch >= 'a' && ch <= 'f' { nib = 10 + (ch - 'a'); }
+                        else if ch >= 'A' && ch <= 'F' { nib = 10 + (ch - 'A'); }
+                        if nib < 0 { break; }
+                        if hi < 0 {
+                            hi = nib;
+                        } else if ub < 16 {
+                            captured_uuid[ub] = ((hi << 4) | nib) as u8;
+                            ub++;
+                            hi = -1;
+                        }
+                    }
+                    if ub == 16 { has_cap_uuid = true; }
                 }
                 if bcd.skin_width > 0 && bcd.skin_height > 0 && skin_rgba.len == (bcd.skin_width as i64) * bcd.skin_height * 4 {
                     captured_skin.append(skin_rgba);
@@ -112,6 +139,7 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
         for i in captured_skin.len { pmgr.players[pidx].skin_rgba.push(captured_skin[i]); }
         pmgr.players[pidx].skin_width = captured_sw;
         pmgr.players[pidx].skin_height = captured_sh;
+        pmgr.players[pidx].skin_slim = captured_slim;
         pmgr.players[pidx].skin_java_pending = true;
     } else if captured_skin.len > 16384 && captured_sw > 0 && captured_sh > 0 {
         // Normalize HD Bedrock skins (128x128 / 256x256) to 64x64 RGBA via SkinBridge box filter
@@ -120,8 +148,15 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
             for i in norm64.len { pmgr.players[pidx].skin_rgba.push(norm64[i]); }
             pmgr.players[pidx].skin_width = 64;
             pmgr.players[pidx].skin_height = 64;
+            pmgr.players[pidx].skin_slim = captured_slim;
             pmgr.players[pidx].skin_java_pending = true;
         }
+    }
+    if has_cap_uuid {
+        for i in 16 { s.peers[peer_idx].client_uuid[i] = captured_uuid[i]; }
+        s.peers[peer_idx].has_client_uuid = true;
+    } else {
+        s.peers[peer_idx].has_client_uuid = false;
     }
     // Bedrock clients already supply their own RGBA skin in the Login JWT; never block
     // the RakNet UDP loop with synchronous Mojang/Ely.by HTTP requests during login.
@@ -129,7 +164,7 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     s.peers[peer_idx].entity_id = pmgr.players[pidx].entity_id;
     s.peers[peer_idx].logged_in = true;
     var jlog: u8[>..] = [];
-    format(jlog, "Player ", uname, " joined (Bedrock from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, ")");
+    format(jlog, "Player ", uname, " joined (Bedrock from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, ", skin=", pmgr.players[pidx].skin_width, "x", pmgr.players[pidx].skin_height, ")");
     logging::info("bedrock", jlog);
     let _ = plugin::emit_actor(plugin::EventKind.PlayerJoin, uname);
 
@@ -174,11 +209,15 @@ fn handle_resource_pack_client_resp(s: Server&, peer_idx: i64, body: const u8[:]
             }
         }
     } else if status == 2 {
+        if s.peers[peer_idx].rp_stack_sent || s.peers[peer_idx].start_game_sent { return; }
+        s.peers[peer_idx].rp_stack_sent = true;
         logging::info("bedrock", "ResourcePackClientResponse downloadingfinished -> sending ResourcePackStack");
         var stack: u8[>..] = [];
         bedrock_packets::encode_resource_pack_stack(stack);
         send_reliable(s, peer_idx, stack);
     } else if status == 3 {
+        if s.peers[peer_idx].start_game_sent { return; }
+        s.peers[peer_idx].start_game_sent = true;
         logging::info("bedrock", "ResourcePackClientResponse resourcepackstackfinished -> sending StartGame sequence");
         send_start_game_sequence(s, peer_idx, w, pmgr);
     }
@@ -288,6 +327,9 @@ fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: 
             s.peers[peer_idx].initial_radius_sent = true;
             let is_op = permission::is_op(perms, p.username);
             send_spawn_bootstrap(s, peer_idx, w, pmgr, drop_store, mobs, is_op);
+            var ur: u8[>..] = [];
+            bedrock_packets::encode_unlocked_recipes(ur);
+            send_reliable(s, peer_idx, ur);
         } else {
             pump_peer_chunks(s, peer_idx, w, 8);
         }

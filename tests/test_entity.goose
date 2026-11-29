@@ -19,6 +19,8 @@ import lw.entity.spatial;
 import lw.entity.sound;
 import lw.entity.mob;
 import lw.entity.combat_sim;
+import lw.entity.drops;
+import lw.entity.vehicle.minecart;
 
 fn run_all() {
     test_player_lifecycle_and_md5_uuid();
@@ -30,6 +32,7 @@ fn run_all() {
     test_all_24_mob_species_and_sounds();
     test_mob_ai_goals_ranged_and_behaviors();
     test_projectiles_7_kinds_and_explosions();
+    test_minecart_rail_placement_physics_mount_and_break();
     print("[PASS] test_entity");
 }
 
@@ -892,4 +895,138 @@ fn test_projectiles_7_kinds_and_explosions() {
     assert(was_blk && d_blk == 0.0 && panic_pmgr.players[atk_idx].health == 20.0 && panic_pmgr.players[atk_idx].pending_shield_block);
     let d_axe, was_axe_blk = player::apply_melee_damage(panic_pmgr.players[atk_idx], 7.0, false, axe_id);
     assert(!was_axe_blk && d_axe > 0.0 && panic_pmgr.players[atk_idx].health < 20.0);
+
+    // Primed TNT: 80-tick fuse, block removal, pop velocity, gravity, crafting_table/planks/chest/furnace
+    // destruction, obsidian/bedrock/water preservation, and chain-ignition (10..30 tick fuse).
+    var tnt_store = combat_sim::PrimedTntStore {};
+    var tnt_pmgr = player::Manager {};
+    var tnt_mobs = mob::Store {};
+    var tnt_exps: combat_sim::ExplosionResult[>..] = [];
+    // Clear 9x7x9 test volume around (40, 10, 40) with stone floor at y=9
+    for fy in 9..16 {
+        for fz in 36..45 {
+            for fx in 36..45 {
+                let blk = if fy == 9 { blocks::STONE } else { blocks::AIR };
+                world::set_block(w, fx as i32, fy as i32, fz as i32, blk);
+            }
+        }
+    }
+    world::set_block(w, 40, 10, 40, blocks::TNT);
+    world::set_block(w, 41, 10, 40, blocks::CRAFTING_TABLE);
+    world::set_block(w, 39, 10, 40, blocks::OAK_PLANKS);
+    world::set_block(w, 40, 10, 41, blocks::CHEST);
+    world::set_block(w, 40, 10, 39, blocks::FURNACE);
+    world::set_block(w, 42, 10, 40, blocks::TNT); // Chain-ignited TNT
+    world::set_block(w, 40, 11, 41, blocks::OBSIDIAN);
+    world::set_block(w, 40, 11, 39, blocks::BEDROCK);
+    world::set_block(w, 38, 10, 40, blocks::WATER);
+
+    let tid = combat_sim::spawn_primed_tnt_default(tnt_store, w, 40, 10, 40);
+    assert(tid >= 65000);
+    assert(world::get_block(w, 40, 10, 40) == blocks::AIR);
+    assert(tnt_store.items.len == 1 && tnt_store.items[0].fuse_ticks == combat_sim::TNT_DEFAULT_FUSE);
+    assert(tnt_store.items[0].vy == combat_sim::TNT_POP_VY);
+
+    // Tick 79 times: should still be alive and not detonated yet
+    for _ in 79 {
+        let d = combat_sim::tick_primed_tnt(tnt_store, w, tnt_pmgr, tnt_mobs, tnt_exps);
+        assert(d == 0);
+    }
+    assert(tnt_store.items[0].alive && tnt_store.items[0].fuse_ticks == 1);
+
+    // Tick 80: detonates!
+    let det = combat_sim::tick_primed_tnt(tnt_store, w, tnt_pmgr, tnt_mobs, tnt_exps);
+    assert(det == 1 && !tnt_store.items[0].alive && tnt_exps.len == 1);
+    assert(world::get_block(w, 41, 10, 40) == blocks::AIR); // crafting_table destroyed
+    assert(world::get_block(w, 39, 10, 40) == blocks::AIR); // oak_planks destroyed
+    assert(world::get_block(w, 40, 10, 41) == blocks::AIR); // chest destroyed
+    assert(world::get_block(w, 40, 10, 39) == blocks::AIR); // furnace destroyed
+    assert(world::get_block(w, 40, 11, 41) == blocks::OBSIDIAN); // obsidian preserved
+    assert(world::get_block(w, 40, 11, 39) == blocks::BEDROCK);  // bedrock preserved
+    assert(world::get_block(w, 38, 10, 40) == blocks::WATER);    // water preserved
+    // Chain-ignited TNT spawned with 10..30 tick fuse
+    assert(tnt_store.items.len == 2 && tnt_store.items[1].alive);
+    assert(tnt_store.items[1].fuse_ticks >= combat_sim::TNT_CHAIN_MIN_FUSE && tnt_store.items[1].fuse_ticks <= combat_sim::TNT_CHAIN_MAX_FUSE);
+}
+
+fn test_minecart_rail_placement_physics_mount_and_break() {
+    assert(minecart::is_minecart_item("minecraft:minecart"));
+    assert(minecart::is_minecart_item("minecraft:chest_minecart"));
+    assert(minecart::is_minecart_item("minecraft:furnace_minecart"));
+    assert(minecart::is_minecart_item("minecraft:tnt_minecart"));
+    assert(minecart::is_minecart_item("minecraft:hopper_minecart"));
+    assert(!minecart::is_minecart_item("minecraft:oak_boat"));
+
+    assert(minecart::is_rail_block("minecraft:rail"));
+    assert(minecart::is_rail_block("minecraft:powered_rail"));
+    assert(minecart::is_rail_block("minecraft:detector_rail"));
+    assert(minecart::is_rail_block("minecraft:activator_rail"));
+    assert(!minecart::is_rail_block("minecraft:stone"));
+
+    var w = world::World {};
+    world::init(w, config::default_config().world, 424242);
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "Rider", version::Edition.Java, 5.5, 64.0, 5.5, 0);
+    var dstore = drops::Store {};
+    var mstore = minecart::Store {};
+
+    // Non-rail block rejects minecart placement
+    world::set_block(w, 10, 64, 10, blocks::STONE);
+    assert(minecart::place_on_rail(mstore, w, 10, 64, 10, "minecraft:minecart") == -1);
+
+    // Flat rail spawns minecart at (bx + 0.5, by + 0.0625, bz + 0.5)
+    let flat_rail = blocks::id_by_state_str("minecraft:rail[shape=north_south,waterlogged=false]");
+    assert(flat_rail >= 0);
+    world::set_block(w, 10, 65, 10, flat_rail as u16);
+    world::set_block(w, 10, 65, 11, flat_rail as u16);
+    let cid = minecart::place_on_rail(mstore, w, 10, 65, 10, "minecraft:minecart");
+    assert(cid >= 80000);
+    let cidx = minecart::find_by_id(mstore, cid);
+    assert(cidx >= 0);
+    assert(abs(mstore.items[cidx].x - 10.5) < 0.001);
+    assert(abs(mstore.items[cidx].y - 65.0625) < 0.001);
+    assert(abs(mstore.items[cidx].z - 10.5) < 0.001);
+
+    // Ascending rail spawns minecart at by + 0.5
+    let asc_rail = blocks::id_by_state_str("minecraft:rail[shape=ascending_east,waterlogged=false]");
+    assert(asc_rail >= 0);
+    world::set_block(w, 12, 65, 10, asc_rail as u16);
+    let cid_asc = minecart::place_on_rail(mstore, w, 12, 65, 10, "minecraft:chest_minecart");
+    assert(cid_asc > cid);
+    let aidx = minecart::find_by_id(mstore, cid_asc);
+    assert(abs(mstore.items[aidx].y - 65.5) < 0.001);
+
+    // Regular minecart can be mounted and dismounted; chest minecart cannot be mounted
+    assert(!minecart::mount_player(mstore, cid_asc, pmgr.players[pidx]));
+    assert(minecart::mount_player(mstore, cid, pmgr.players[pidx]));
+    assert(pmgr.players[pidx].riding_entity_id == cid);
+    assert(mstore.items[cidx].rider_entity_id == pmgr.players[pidx].entity_id);
+    assert(minecart::dismount_player(mstore, pmgr.players[pidx]) == cid);
+    assert(pmgr.players[pidx].riding_entity_id == -1);
+
+    // Powered rail accelerates when powered=true and brakes when powered=false
+    let pr_on = blocks::id_by_state_str("minecraft:powered_rail[powered=true,shape=north_south,waterlogged=false]");
+    let pr_off = blocks::id_by_state_str("minecraft:powered_rail[powered=false,shape=north_south,waterlogged=false]");
+    assert(pr_on >= 0 && pr_off >= 0);
+    world::set_block(w, 10, 65, 10, pr_on as u16);
+    mstore.items[cidx].vz = 0.05;
+    minecart::tick_all(mstore, w, pmgr);
+    assert(mstore.items[cidx].vz > 0.09);
+
+    world::set_block(w, 10, 65, 10, pr_off as u16);
+    mstore.items[cidx].z = 10.5;
+    mstore.items[cidx].vz = 0.2;
+    minecart::tick_all(mstore, w, pmgr);
+    assert(mstore.items[cidx].vz < 0.12);
+
+    // Survival breaking accumulates damage and spawns item drop; Creative breaks instantly with no drop
+    let hit1, brk1 = minecart::attack_minecart(mstore, cid, 1.0, false, dstore, pmgr);
+    assert(hit1 && !brk1);
+    let hit2, brk2 = minecart::attack_minecart(mstore, cid, 4.0, false, dstore, pmgr);
+    assert(hit2 && brk2 && !mstore.items[cidx].alive);
+    assert(dstore.items.len == 1);
+
+    let hit_c, brk_c = minecart::attack_minecart(mstore, cid_asc, 1.0, true, dstore, pmgr);
+    assert(hit_c && brk_c && !mstore.items[aidx].alive);
+    assert(dstore.items.len == 1); // no extra drop in Creative
 }

@@ -13,6 +13,7 @@ import world.world;
 import entity.player;
 import entity.player.persistence;
 import entity.mob;
+import entity.boat;
 import protocol.codec;
 import protocol.java_packets;
 import protocol.java.types;
@@ -20,6 +21,15 @@ import protocol.java.transport;
 import protocol.java.chunks;
 import protocol.java.handshake;
 import protocol.java.handlers;
+
+// Cap packets drained per connection per 50ms tick so a client burst cannot stall the server loop.
+const MAX_PACKETS_PER_TICK: i32 = 64;
+
+// Module-level scratch buffers reused across ticks/connections to avoid per-tick allocations.
+var g_poll_pkt:  u8[>..] = [];
+var g_ka_pkt:    u8[>..] = [];
+var g_rx_tmp:    u8[>..] = [];
+var g_rx_decomp: u8[>..] = [];
 
 fn sync_open_furnaces(s: Server&, containers: container::Store&) {
     for &c in s.conns {
@@ -29,20 +39,111 @@ fn sync_open_furnaces(s: Server&, containers: container::Store&) {
             Play => {
                 let fidx = container::find_furnace(containers, c.open_bx, c.open_by, c.open_bz);
                 if fidx >= 0 {
-                    let f = containers.furnaces[fidx];
                     let wid = c.open_window_id;
-                    var pkt: u8[>..] = [];
-                    java_packets::encode_set_container_data(pkt, wid, 0, f.burn_ticks as i16);
-                    java_packets::encode_set_container_data(pkt, wid, 1, f.burn_max as i16);
-                    java_packets::encode_set_container_data(pkt, wid, 2, f.cook_ticks as i16);
-                    java_packets::encode_set_container_data(pkt, wid, 3, container::cook_time_for(f.kind) as i16);
-                    java_packets::encode_set_container_slot(pkt, wid, c.state_id, 0, f.input.item_id, f.input.count);
-                    java_packets::encode_set_container_slot(pkt, wid, c.state_id, 1, f.fuel.item_id, f.fuel.count);
-                    java_packets::encode_set_container_slot(pkt, wid, c.state_id, 2, f.output.item_id, f.output.count);
-                    send_conn(c, pkt);
+                    g_poll_pkt.clear();
+                    java_packets::encode_set_container_data(g_poll_pkt, wid, 0, containers.furnaces[fidx].burn_ticks as i16);
+                    java_packets::encode_set_container_data(g_poll_pkt, wid, 1, containers.furnaces[fidx].burn_max as i16);
+                    java_packets::encode_set_container_data(g_poll_pkt, wid, 2, containers.furnaces[fidx].cook_ticks as i16);
+                    java_packets::encode_set_container_data(g_poll_pkt, wid, 3, container::cook_time_for(containers.furnaces[fidx].kind) as i16);
+                    java_packets::encode_set_container_slot(g_poll_pkt, wid, c.state_id, 0, containers.furnaces[fidx].input.item_id, containers.furnaces[fidx].input.count);
+                    java_packets::encode_set_container_slot(g_poll_pkt, wid, c.state_id, 1, containers.furnaces[fidx].fuel.item_id, containers.furnaces[fidx].fuel.count);
+                    java_packets::encode_set_container_slot(g_poll_pkt, wid, c.state_id, 2, containers.furnaces[fidx].output.item_id, containers.furnaces[fidx].output.count);
+                    send_conn(c, g_poll_pkt);
                 }
             },
             _ => {},
+        }
+    }
+}
+
+fn disconnect_java_conn(
+    s:          Server&,
+    c:          JavaConn&,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+    reason:     const u8[:],
+) {
+    if c.fd >= 0 {
+        net::close(c.fd);
+    }
+    c.fd = -1;
+    c.state = ConnState.Closed;
+    c.tx_error = false;
+    c.tx_buf.clear();
+    c.rx_buf.clear();
+    if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
+        // Return any held cursor/crafting/enchanting items before persisting playerdata.
+        let pidx = c.player_idx;
+        let dc_x = pmgr.players[pidx].x;
+        let dc_y = pmgr.players[pidx].y + 1.32;
+        let dc_z = pmgr.players[pidx].z;
+        let dc_pitch = pmgr.players[pidx].pitch;
+        let dc_yaw = pmgr.players[pidx].yaw;
+        if !item::is_empty(c.cursor) {
+            let rem = player::give_item_remainder(pmgr.players[pidx], c.cursor);
+            if rem > 0 {
+                let dstack = item::ItemStack { item_id: c.cursor.item_id, count: rem, durability: c.cursor.durability };
+                let _ = drops::spawn_from_player(drop_store, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
+            }
+            c.cursor = item::empty_stack();
+        }
+        for gi in 9 {
+            if !item::is_empty(c.craft_grid[gi]) {
+                let rem = player::give_item_remainder(pmgr.players[pidx], c.craft_grid[gi]);
+                if rem > 0 {
+                    let dstack = item::ItemStack { item_id: c.craft_grid[gi].item_id, count: rem, durability: c.craft_grid[gi].durability };
+                    let _ = drops::spawn_from_player(drop_store, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
+                }
+                c.craft_grid[gi] = item::empty_stack();
+            }
+        }
+        for ei in 2 {
+            if !item::is_empty(c.enchant_slots[ei]) {
+                let rem = player::give_item_remainder(pmgr.players[pidx], c.enchant_slots[ei]);
+                if rem > 0 {
+                    let dstack = item::ItemStack { item_id: c.enchant_slots[ei].item_id, count: rem, durability: c.enchant_slots[ei].durability };
+                    let _ = drops::spawn_from_player(drop_store, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
+                }
+                c.enchant_slots[ei] = item::empty_stack();
+            }
+        }
+        if w.persistence_on {
+            var pdata_dir: u8[>..] = [];
+            format(pdata_dir, w.save_dir, "/playerdata");
+            let _ = player_persistence::save_player_by_uuid(pdata_dir, pmgr.players[c.player_idx]);
+        }
+        pmgr.players[c.player_idx].online = false;
+        let dc_boat = boat::dismount_player(pmgr.players[c.player_idx].entity_id, boat::ORIGIN_JAVA);
+        if dc_boat > 0 {
+            pmgr.players[c.player_idx].riding_entity_id = -1;
+            var dsp: u8[>..] = [];
+            java_packets::encode_set_passengers(dsp, dc_boat, 0);
+            broadcast_play(s, dsp);
+        }
+        var dmsg: u8[>..] = [];
+        if reason.len > 0 {
+            format(dmsg, "Player ", c.username, " disconnected (Java: ", reason, ")");
+        } else {
+            format(dmsg, "Player ", c.username, " disconnected (Java)");
+        }
+        logging::info("java", dmsg);
+        var rem: u8[>..] = [];
+        java_packets::encode_player_info_remove(rem, pmgr.players[c.player_idx].uuid);
+        java_packets::encode_remove_entity(rem, pmgr.players[c.player_idx].entity_id);
+        broadcast_play(s, rem);
+        var leave_msg: u8[>..] = [];
+        format(leave_msg, c.username, " left the game");
+        broadcast_system_chat_colored(s, leave_msg, "yellow");
+        let _ = plugin::emit_actor(plugin::EventKind.PlayerLeave, c.username);
+        anticheat::forget(anticheat::g_engine, c.username);
+    }
+}
+
+fn flush_all_tx(s: Server&) {
+    for &c in s.conns {
+        if c.fd >= 0 && c.tx_buf.len > 0 {
+            flush_tx(c);
         }
     }
 }
@@ -58,6 +159,7 @@ fn poll(
 ) {
     if s.listen_fd < 0 { return; }
     s.tick_count++;
+    begin_chunk_tick();
 
     var accepted = 0;
     while accepted < 16 {
@@ -68,9 +170,9 @@ fn poll(
     }
 
     let send_ka = (s.tick_count % 200) == 0;
-    var ka_pkt: u8[>..] = [];
     if send_ka {
-        java_packets::encode_keep_alive(ka_pkt, s.tick_count);
+        g_ka_pkt.clear();
+        java_packets::encode_keep_alive(g_ka_pkt, s.tick_count);
     }
 
     for &c in s.conns {
@@ -86,86 +188,55 @@ fn poll(
                 }
                 if send_ka {
                     c.last_keep_alive_id = s.tick_count;
-                    var cfg_ka: u8[>..] = [];
-                    java_packets::encode_config_keep_alive(cfg_ka, s.tick_count);
-                    send_conn(c, cfg_ka);
+                    g_poll_pkt.clear();
+                    java_packets::encode_config_keep_alive(g_poll_pkt, s.tick_count);
+                    send_conn(c, g_poll_pkt);
                 }
             },
             Play => {
-                if send_ka { send_conn(c, ka_pkt); }
-                if c.chunk_queue.len > 0 && c.tx_buf.len < 65536 {
-                    pump_chunk_queue(c, w, 4);
+                if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
+                    let pidx = c.player_idx;
+                    if (!pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0) && !c.death_sent {
+                        c.death_sent = true;
+                        g_poll_pkt.clear();
+                        java_packets::encode_set_health(g_poll_pkt, 0.0, pmgr.players[pidx].hunger_state.food, pmgr.players[pidx].hunger_state.saturation);
+                        let kill_msg: const u8[:] = if pmgr.players[pidx].pending_death_msg.len > 0 { pmgr.players[pidx].pending_death_msg } else { "You died!" };
+                        java_packets::encode_player_combat_kill(g_poll_pkt, pmgr.players[pidx].entity_id, kill_msg);
+                        send_conn(c, g_poll_pkt);
+                        g_poll_pkt.clear();
+                        java_packets::encode_entity_event(g_poll_pkt, pmgr.players[pidx].entity_id, 3);
+                        broadcast_play_except(s, c.fd, g_poll_pkt);
+                    }
                 }
+                if send_ka { send_conn(c, g_ka_pkt); }
             },
             _ => {},
         }
-        var tmp: u8[>..] = [];
-        let n = net::tcp_recv(c.fd, tmp, 16384);
+        let ka_timed_out = match c.state {
+            Play => (s.tick_count - c.keep_alive_tick) > 400,
+            Configuration => (s.tick_count - c.keep_alive_tick) > 600,
+            _ => (s.tick_count - c.keep_alive_tick) > 600,
+        };
+        if c.tx_error || ka_timed_out {
+            disconnect_java_conn(s, c, w, pmgr, drop_store, if c.tx_error { "connection reset" } else { "timed out" });
+            continue;
+        }
+        g_rx_tmp.clear();
+        let n = net::tcp_recv(c.fd, g_rx_tmp, 16384);
         if n < 0 {
-            net::close(c.fd);
-            c.fd = -1;
-            c.state = ConnState.Closed;
-            c.tx_buf.clear();
-            c.rx_buf.clear();
-            if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
-                // Return any held cursor/crafting/enchanting items before persisting playerdata.
-                let p_dc = pmgr.players[c.player_idx];
-                if !item::is_empty(c.cursor) {
-                    let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.cursor);
-                    if rem > 0 {
-                        let dstack = item::ItemStack { item_id: c.cursor.item_id, count: rem, durability: c.cursor.durability };
-                        let _ = drops::spawn_from_player(drop_store, p_dc.x, p_dc.y + 1.32, p_dc.z, p_dc.pitch, p_dc.yaw, dstack);
-                    }
-                    c.cursor = item::empty_stack();
-                }
-                for gi in 9 {
-                    if !item::is_empty(c.craft_grid[gi]) {
-                        let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.craft_grid[gi]);
-                        if rem > 0 {
-                            let dstack = item::ItemStack { item_id: c.craft_grid[gi].item_id, count: rem, durability: c.craft_grid[gi].durability };
-                            let _ = drops::spawn_from_player(drop_store, p_dc.x, p_dc.y + 1.32, p_dc.z, p_dc.pitch, p_dc.yaw, dstack);
-                        }
-                        c.craft_grid[gi] = item::empty_stack();
-                    }
-                }
-                for ei in 2 {
-                    if !item::is_empty(c.enchant_slots[ei]) {
-                        let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.enchant_slots[ei]);
-                        if rem > 0 {
-                            let dstack = item::ItemStack { item_id: c.enchant_slots[ei].item_id, count: rem, durability: c.enchant_slots[ei].durability };
-                            let _ = drops::spawn_from_player(drop_store, p_dc.x, p_dc.y + 1.32, p_dc.z, p_dc.pitch, p_dc.yaw, dstack);
-                        }
-                        c.enchant_slots[ei] = item::empty_stack();
-                    }
-                }
-                if w.persistence_on {
-                    var pdata_dir: u8[>..] = [];
-                    format(pdata_dir, w.save_dir, "/playerdata");
-                    let _ = player_persistence::save_player_by_uuid(pdata_dir, pmgr.players[c.player_idx]);
-                }
-                pmgr.players[c.player_idx].online = false;
-                var dmsg: u8[>..] = [];
-                format(dmsg, "Player ", c.username, " disconnected (Java)");
-                logging::info("java", dmsg);
-                var rem: u8[>..] = [];
-                java_packets::encode_player_info_remove(rem, pmgr.players[c.player_idx].uuid);
-                java_packets::encode_remove_entity(rem, pmgr.players[c.player_idx].entity_id);
-                broadcast_play(s, rem);
-                var leave_msg: u8[>..] = [];
-                format(leave_msg, c.username, " left the game");
-                broadcast_system_chat_colored(s, leave_msg, "yellow");
-                let _ = plugin::emit_actor(plugin::EventKind.PlayerLeave, c.username);
-                anticheat::forget(anticheat::g_engine, c.username);
-            }
+            disconnect_java_conn(s, c, w, pmgr, drop_store, "");
             continue;
         }
         if n > 0 {
-            for i in tmp.len {
-                if c.rx_buf.len < 32768 { c.rx_buf.push(tmp[i]); }
+            let avail = 32768 - c.rx_buf.len;
+            let take = if g_rx_tmp.len < avail { g_rx_tmp.len } else { avail };
+            for i in take {
+                c.rx_buf.push(g_rx_tmp[i]);
             }
         }
-        var consumed: i64 = 0;
-        while consumed < c.rx_buf.len {
+        var consumed:     i64 = 0;
+        var pkts_handled: i32 = 0;
+        while consumed < c.rx_buf.len && pkts_handled < MAX_PACKETS_PER_TICK {
             let plen, vn, ok = codec::read_i32(c.rx_buf, consumed);
             if !ok || plen <= 0 { break; }
             if consumed + vn + plen > c.rx_buf.len { break; }
@@ -180,11 +251,11 @@ fn poll(
                             handle_packet(s, c, pid, inner[idn..], w, pmgr, perms, drop_store, mobs, containers);
                         }
                     } else if data_len > 0 {
-                        var decomp: u8[>..] = [];
-                        if net::zlib_decompress(raw_frame[dvn..], decomp) && decomp.len > 0 {
-                            let pid, idn, idok = codec::read_i32(decomp, 0);
+                        g_rx_decomp.clear();
+                        if net::zlib_decompress(raw_frame[dvn..], g_rx_decomp) && g_rx_decomp.len > 0 {
+                            let pid, idn, idok = codec::read_i32(g_rx_decomp, 0);
                             if idok {
-                                handle_packet(s, c, pid, decomp[idn..], w, pmgr, perms, drop_store, mobs, containers);
+                                handle_packet(s, c, pid, g_rx_decomp[idn..], w, pmgr, perms, drop_store, mobs, containers);
                             }
                         }
                     }
@@ -196,6 +267,7 @@ fn poll(
                 }
             }
             consumed += vn + plen;
+            pkts_handled++;
         }
         if consumed > 0 {
             if consumed >= c.rx_buf.len {
@@ -211,5 +283,9 @@ fn poll(
             }
         }
         flush_tx(c);
+        if c.fd >= 0 && c.state == ConnState.Play && c.chunk_queue.len > 0 && c.tx_buf.len < 65536 {
+            pump_chunk_queue(c, w, 4);
+            flush_tx(c);
+        }
     }
 }

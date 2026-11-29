@@ -13,6 +13,7 @@ import world.world;
 import world.crack;
 import world.hunger;
 import world.redstone;
+import world.randomticks;
 import entity.player;
 import protocol.java_packets;
 import protocol.java.types;
@@ -35,6 +36,12 @@ fn handle_play_player_action(
         var ack: u8[>..] = [];
         java_packets::encode_block_changed_ack(ack, seq);
         send_conn(c, ack);
+    }
+    if status == 0 || status == 3 {
+        pmgr.players[c.player_idx].pending_swing = true;
+        var sw_anim: u8[>..] = [];
+        java_packets::encode_entity_animation(sw_anim, pmgr.players[c.player_idx].entity_id, 0);
+        broadcast_play_except(s, c.fd, sw_anim);
     }
     let cur_blk = world::get_block(w, bx, by, bz);
     let instant_zero = !blocks::is_air_like(cur_blk) && blocks::hardness(cur_blk) == 0.0;
@@ -99,6 +106,9 @@ fn handle_play_player_action(
             if redstone::is_redstone_block(cur_blk) {
                 trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
             }
+            if randomticks::is_log_block(cur_blk) {
+                randomticks::notify_log_broken(w, world::DIM_OVERWORLD, bx, by, bz);
+            }
             if cur_blk == blocks::CHEST {
                 let cidx = container::find_chest(containers, bx, by, bz);
                 if cidx >= 0 {
@@ -110,7 +120,7 @@ fn handle_play_player_action(
                     }
                     let _ = container::remove_chest(containers, bx, by, bz);
                 }
-            } else if cur_blk == blocks::FURNACE || cur_blk == blocks::FURNACE_LIT {
+            } else if cur_blk == blocks::FURNACE || cur_blk == blocks::FURNACE_LIT || container::find_furnace(containers, bx, by, bz) >= 0 {
                 let fidx = container::find_furnace(containers, bx, by, bz);
                 if fidx >= 0 {
                     if !item::is_empty(containers.furnaces[fidx].input) {
@@ -122,12 +132,28 @@ fn handle_play_player_action(
                     if !item::is_empty(containers.furnaces[fidx].output) {
                         let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].output);
                     }
+                    let fxp = container::extract_furnace_xp(containers, fidx, w.rng_state);
+                    if fxp > 0 {
+                        let prev_lvl = pmgr.players[c.player_idx].xp_state.level;
+                        pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, fxp);
+                        let xs = pmgr.players[c.player_idx].xp_state;
+                        let xp_p = pmgr.players[c.player_idx];
+                        var fxpk: u8[>..] = [];
+                        java_packets::encode_set_experience(fxpk, xs.progress, xs.level, xs.total_xp);
+                        if xs.level > prev_lvl {
+                            java_packets::encode_sound(fxpk, "minecraft:entity.player.levelup", 7, xp_p.x, xp_p.y, xp_p.z, 0.75, 1.0, 0);
+                        } else {
+                            java_packets::encode_sound(fxpk, "minecraft:entity.experience_orb.pickup", 7, xp_p.x, xp_p.y, xp_p.z, 0.2, 1.0, 0);
+                        }
+                        send_conn(c, fxpk);
+                    }
                     let _ = container::remove_furnace(containers, bx, by, bz);
                 }
             }
             if pmgr.players[c.player_idx].gamemode != 1 {
                 hunger::exhaust_break_block(pmgr.players[c.player_idx].hunger_state);
-                let held = pmgr.players[c.player_idx].inventory[pmgr.players[c.player_idx].selected_slot];
+                let sel_slot = pmgr.players[c.player_idx].selected_slot as i64;
+                let held = pmgr.players[c.player_idx].inventory[sel_slot];
                 var tk = blocks::ToolKind.None;
                 var tier: u8 = 0;
                 var with_shears = false;
@@ -151,6 +177,39 @@ fn handle_play_player_action(
                         var xpkt: u8[>..] = [];
                         java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
                         send_conn(c, xpkt);
+                    }
+                }
+                if !item::is_empty(held) && item::max_durability(held.item_id) > 0 {
+                    let is_tool_or_weapon = match tk {
+                        Pickaxe => true,
+                        Axe => true,
+                        Shovel => true,
+                        Sword => true,
+                        Shears => true,
+                        _ => item::is_hoe(held.item_id),
+                    };
+                    if is_tool_or_weapon && (blocks::hardness(cur_blk) > 0.0 || with_shears) {
+                        let wear: u16 = match tk { Sword => 2, _ => 1 };
+                        let broke = item::damage_tool(pmgr.players[c.player_idx].inventory[sel_slot], wear);
+                        c.state_id++;
+                        var spkt: u8[>..] = [];
+                        java_packets::encode_set_container_slot_stack(
+                            spkt,
+                            0,
+                            c.state_id,
+                            (36 + sel_slot) as i16,
+                            pmgr.players[c.player_idx].inventory[sel_slot],
+                        );
+                        send_conn(c, spkt);
+                        if broke {
+                            let bp = pmgr.players[c.player_idx];
+                            var bsnd: u8[>..] = [];
+                            java_packets::encode_sound(bsnd, "minecraft:entity.item.break", 7, bp.x, bp.y + 1.0, bp.z, 0.8, 0.9, 0);
+                            broadcast_play(s, bsnd);
+                            var beq: u8[>..] = [];
+                            java_packets::encode_set_equipment(beq, bp.entity_id, 0, item::empty_stack());
+                            broadcast_play_except(s, c.fd, beq);
+                        }
                     }
                 }
             }
@@ -178,6 +237,11 @@ fn handle_play_player_action(
                 pmgr.players[c.player_idx].inventory[slot].count -= drop_cnt;
             }
             sync_hotbar(c, pmgr.players[c.player_idx]);
+            pmgr.players[c.player_idx].pending_swing = true;
+            var drop_vis: u8[>..] = [];
+            java_packets::encode_set_equipment(drop_vis, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[slot]);
+            java_packets::encode_entity_animation(drop_vis, pmgr.players[c.player_idx].entity_id, 0);
+            broadcast_play_except(s, c.fd, drop_vis);
         }
     } else if status == 7 {
         // 7 = SWAP_ITEM_WITH_OFFHAND (F)

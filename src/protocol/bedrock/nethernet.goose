@@ -2,6 +2,7 @@
 namespace bedrock_proto;
 
 import std;
+import os;
 import binary;
 import core.net;
 import core.auth;
@@ -15,6 +16,13 @@ import protocol.bedrock.nethernet.sctp_chunks;
 import protocol.bedrock.nethernet.sctp;
 import protocol.bedrock.nethernet.dtls;
 import protocol.bedrock.nethernet.dtls_handshake;
+
+fn nethernet_release_slot(nn_slot: i64) {
+    if nn_slot >= 0 && nn_slot < NN_MAX_PEERS {
+        dtls_reset_slot(nn_slot);
+        g_nn.peers[nn_slot] = NetherNetPeer {};
+    }
+}
 
 fn nethernet_try_handle_udp(
     s:            Server&,
@@ -70,6 +78,12 @@ fn nethernet_try_handle_udp(
                 }
             }
 
+            if nn_slot >= 0 {
+                let st_pidx = g_nn.peers[nn_slot].peer_idx;
+                if st_pidx >= 0 && st_pidx < s.peers.len && s.peers[st_pidx].active {
+                    s.peers[st_pidx].last_recv_ns = time_ns();
+                }
+            }
             if nn_slot >= 0 && !g_nn.peers[nn_slot].stun_logged {
                 g_nn.peers[nn_slot].stun_logged = true;
                 var slog: u8[>..] = [];
@@ -100,6 +114,21 @@ fn nethernet_try_handle_udp(
         var app_data:   u8[>..] = [];
         let _ = dtls_handle_datagram(g_dtls[nn_slot], data, dtls_reply, app_data);
         g_nn.peers[nn_slot].dtls_state = g_dtls[nn_slot].state;
+
+        if g_dtls[nn_slot].close_requested {
+            let cpidx = g_nn.peers[nn_slot].peer_idx;
+            if cpidx >= 0 && cpidx < s.peers.len && s.peers[cpidx].active {
+                s.peers[cpidx].pending_disconnect = true;
+            } else {
+                dtls_reset_slot(nn_slot);
+                g_nn.peers[nn_slot] = NetherNetPeer {};
+            }
+            return true, -1;
+        }
+        let active_pidx = g_nn.peers[nn_slot].peer_idx;
+        if active_pidx >= 0 && active_pidx < s.peers.len && s.peers[active_pidx].active {
+            s.peers[active_pidx].last_recv_ns = time_ns();
+        }
 
         if dtls_reply.len > 0 {
             let _ = net::udp_sendto(s.udp_fd, host, rport, dtls_reply);
@@ -135,6 +164,13 @@ fn nethernet_try_handle_udp(
                         if dtls_encrypt_app_data(g_dtls[nn_slot], sctp_reply, dtls_out) {
                             let _ = net::udp_sendto(s.udp_fd, host, rport, dtls_out);
                         }
+                    }
+                    if was_ready && !g_dtls[nn_slot].sctp.established {
+                        let spidx = g_nn.peers[nn_slot].peer_idx;
+                        if spidx >= 0 && spidx < s.peers.len && s.peers[spidx].active {
+                            s.peers[spidx].pending_disconnect = true;
+                        }
+                        return true, -1;
                     }
                     if g_dtls[nn_slot].sctp.established || game_msg_out.len > 0 {
                         var pidx = g_nn.peers[nn_slot].peer_idx;

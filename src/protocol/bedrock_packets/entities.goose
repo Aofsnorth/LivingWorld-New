@@ -65,6 +65,47 @@ fn encode_update_attributes(
     wrap_game_batch(out, PK_UPDATE_ATTRIBUTES, body);
 }
 
+// Encode Bedrock UpdateAttributes (0x1D) for player XP level and experience bar progress.
+fn encode_update_xp_attributes(
+    out:        u8[>..]&,
+    runtime_id: u64,
+    level:      i32,
+    progress:   f32,
+    tick:       u64,
+) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    codec::write_u32(body, 2); // 2 attributes: player.level, player.experience
+
+    let lvl_f: f32 = if level > 0 { level } else { 0.0 };
+    var prog_f = progress;
+    if prog_f < 0.0 { prog_f = 0.0; }
+    else if prog_f > 1.0 { prog_f = 1.0; }
+
+    // 1. minecraft:player.level
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, 24791.0);
+    binary::write_f32le(body, lvl_f);
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, 24791.0);
+    binary::write_f32le(body, 0.0);
+    codec::write_string(body, "minecraft:player.level");
+    codec::write_u32(body, 0);
+
+    // 2. minecraft:player.experience
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, 1.0);
+    binary::write_f32le(body, prog_f);
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, 1.0);
+    binary::write_f32le(body, 0.0);
+    codec::write_string(body, "minecraft:player.experience");
+    codec::write_u32(body, 0);
+
+    codec::write_i64(body, tick as! i64);
+    wrap_game_batch(out, PK_UPDATE_ATTRIBUTES, body);
+}
+
 // Write Protocol 2225 mob EntityMetadata (HasCollision without HasGravity, Baby, OnFire,
 // Creeper Ignited, plus EntityDataKeyVariant for Slime/MagmaCube size & Drowned trident).
 fn write_mob_entity_metadata(
@@ -197,6 +238,51 @@ fn encode_add_actor(
     encode_add_actor_mob(out, entity_id, actor_type, x, y, z, 0.0, yaw, yaw, false, 1, false, false);
 }
 
+// Encode Bedrock AddActor (0x0D) for a Boat or Chest Boat entity.
+fn encode_add_actor_boat(
+    out:           u8[>..]&,
+    entity_id:     i64,
+    is_chest_boat: bool,
+    wood_variant:  i32,
+    x:             f32,
+    y:             f32,
+    z:             f32,
+    yaw:           f32,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag64(body, entity_id);
+    codec::write_i64(body, entity_id);
+    let actor_type: const u8[:] = if is_chest_boat { "minecraft:chest_boat" } else { "minecraft:boat" };
+    codec::write_string(body, actor_type);
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, 0.0);
+    binary::write_f32le(body, yaw);
+    binary::write_f32le(body, yaw);
+    binary::write_f32le(body, yaw);
+    codec::write_u32(body, 0); // attributes count
+    // 2 metadata entries: Key 0 Flags (HasCollision) + Key 2 Variant (wood type)
+    codec::write_u32(body, 2);
+    codec::write_u32(body, 0);
+    codec::write_u32(body, 7);
+    body.push(7);
+    let one: i64 = 1;
+    codec::write_zigzag64(body, one << ENTITY_FLAG_HAS_COLLISION);
+    codec::write_u32(body, 2);
+    codec::write_u32(body, 2);
+    body.push(2);
+    codec::write_zigzag32(body, wood_variant);
+    codec::write_u32(body, 0); // int properties
+    codec::write_u32(body, 0); // float properties
+    codec::write_u32(body, 0); // links count
+    body.push(0);              // PassengerBlockData absent (Protocol 2225)
+    wrap_game_batch(out, PK_ADD_ACTOR, body);
+}
+
 // Encode Bedrock AddActor (0x0D) for a FallingBlock entity (sand, gravel, concrete powder, anvil).
 // EntityDataKeyVariant (key 2) carries the exact Bedrock 26.66 block runtime ID.
 fn encode_add_actor_falling_block(
@@ -247,6 +333,130 @@ fn encode_add_actor_falling_block(
     codec::write_u32(body, 0); // links count
     body.push(0);              // PassengerBlockData (Optional = absent, Protocol 2225)
     wrap_game_batch(out, PK_ADD_ACTOR, body);
+}
+
+// Encode Bedrock AddActor (0x0D) for a Primed TNT entity ("minecraft:tnt").
+// Sets ENTITY_FLAG_IGNITED (bit 10) + EntityDataKeyFuseTime (key 55) for vanilla white-flash fuse animation.
+fn encode_add_actor_tnt(
+    out:        u8[>..]&,
+    entity_id:  i64,
+    x:          f32,
+    center_y:   f32,
+    z:          f32,
+    fuse_ticks: i32,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag64(body, entity_id);
+    codec::write_i64(body, entity_id);
+    codec::write_string(body, "minecraft:tnt");
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, center_y);
+    binary::write_f32le(body, z);
+    binary::write_f32le(body, 0.0); // vx (server-driven via 20Hz MoveActorDelta)
+    binary::write_f32le(body, 0.0); // vy
+    binary::write_f32le(body, 0.0); // vz
+    binary::write_f32le(body, 0.0); // pitch
+    binary::write_f32le(body, 0.0); // yaw
+    binary::write_f32le(body, 0.0); // head yaw
+    binary::write_f32le(body, 0.0); // body yaw
+    codec::write_u32(body, 0);      // attributes count
+    // EntityMetadata: Flags (key 0 = HasCollision | Ignited), Width (53 = 0.98),
+    // Height (54 = 0.98), FuseTime (55 = fuse_ticks).
+    codec::write_u32(body, 4);
+    codec::write_u32(body, 0);
+    codec::write_u32(body, 7);
+    body.push(7);
+    let one: i64 = 1;
+    codec::write_zigzag64(body, (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_IGNITED));
+    codec::write_u32(body, 53);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 0.98);
+    codec::write_u32(body, 54);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 0.98);
+    codec::write_u32(body, 55);
+    codec::write_u32(body, 2);
+    body.push(2);
+    codec::write_zigzag32(body, fuse_ticks);
+    codec::write_u32(body, 0); // int properties
+    codec::write_u32(body, 0); // float properties
+    codec::write_u32(body, 0); // links count
+    body.push(0);              // PassengerBlockData (Optional = absent, Protocol 2225)
+    wrap_game_batch(out, PK_ADD_ACTOR, body);
+}
+
+// Encode Bedrock AddActor (0x0D) for a Minecart entity ("minecraft:minecart", "minecraft:chest_minecart", etc.).
+fn encode_add_actor_minecart(
+    out:        u8[>..]&,
+    entity_id:  i64,
+    actor_type: const u8[:],
+    x:          f32,
+    y:          f32,
+    z:          f32,
+    yaw:        f32,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag64(body, entity_id);
+    codec::write_i64(body, entity_id);
+    codec::write_string(body, actor_type);
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    binary::write_f32le(body, 0.0); // vx
+    binary::write_f32le(body, 0.0); // vy
+    binary::write_f32le(body, 0.0); // vz
+    binary::write_f32le(body, 0.0); // pitch
+    binary::write_f32le(body, yaw); // yaw
+    binary::write_f32le(body, yaw); // head yaw
+    binary::write_f32le(body, yaw); // body yaw
+    codec::write_u32(body, 0);      // attributes count
+    // 3 metadata entries: Key 0 Flags (HasCollision), Key 53 Width (0.98), Key 54 Height (0.7)
+    codec::write_u32(body, 3);
+    codec::write_u32(body, 0);
+    codec::write_u32(body, 7);
+    body.push(7);
+    let one: i64 = 1;
+    codec::write_zigzag64(body, one << ENTITY_FLAG_HAS_COLLISION);
+    codec::write_u32(body, 53);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 0.98);
+    codec::write_u32(body, 54);
+    codec::write_u32(body, 3);
+    body.push(3);
+    binary::write_f32le(body, 0.7);
+    codec::write_u32(body, 0); // int properties
+    codec::write_u32(body, 0); // float properties
+    codec::write_u32(body, 0); // links count
+    body.push(0);              // PassengerBlockData (Optional = absent, Protocol 2225)
+    wrap_game_batch(out, PK_ADD_ACTOR, body);
+}
+
+// Encode Bedrock SetActorData (0x27) to keep Primed TNT fuse countdown & flash animation in sync.
+fn encode_set_actor_data_tnt(
+    out:        u8[>..]&,
+    runtime_id: u64,
+    fuse_ticks: i32,
+    tick:       u64,
+) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    codec::write_u32(body, 2);
+    codec::write_u32(body, 0);
+    codec::write_u32(body, 7);
+    body.push(7);
+    let one: i64 = 1;
+    codec::write_zigzag64(body, (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_IGNITED));
+    codec::write_u32(body, 55);
+    codec::write_u32(body, 2);
+    body.push(2);
+    codec::write_zigzag32(body, fuse_ticks);
+    codec::write_u32(body, 0); // int properties
+    codec::write_u32(body, 0); // float properties
+    codec::write_i64(body, tick as! i64);
+    wrap_game_batch(out, PK_SET_ACTOR_DATA, body);
 }
 
 // Encode Bedrock ActorEvent (0x1B) — event_type 2 = HurtAnimation (gophertunnel v1.62.0).

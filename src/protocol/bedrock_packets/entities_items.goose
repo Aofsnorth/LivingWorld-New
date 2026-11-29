@@ -38,8 +38,14 @@ fn read_item_instance(payload: const u8[:], at: i64) -> i32, u16, i64, bool {
     return nid, cnt, off, true;
 }
 
-// Write a Protocol 2225 ItemInstance with optional StackNetworkID (gophertunnel v1.62.0).
-fn write_item_instance_net(out: u8[>..]&, java_item_id: u16, count: u8, stack_net_id: i32) {
+// Write a Protocol 2225 ItemInstance with optional StackNetworkID and Little-Endian NBT Damage tag.
+fn write_item_instance_damaged(
+    out:          u8[>..]&,
+    java_item_id: u16,
+    count:        u8,
+    stack_net_id: i32,
+    damage:       i32,
+) {
     let net_id: i32 = if java_item_id == 0 || count == 0 { 0 } else { blockconv::java_item_to_bedrock(java_item_id) };
     if net_id == 0 || count == 0 {
         binary::write_i16le(out, 0);
@@ -60,16 +66,68 @@ fn write_item_instance_net(out: u8[>..]&, java_item_id: u16, count: u8, stack_ne
         out.push(0);
     }
     codec::write_u32(out, 0); // BlockRuntimeID = 0
-    // itemUserData when present (non-shield): [len=10][nbt_len=0 (i16le)][canBePlacedOn=0 (u32le)][canBreak=0 (u32le)]
-    codec::write_u32(out, 10);
-    binary::write_i16le(out, 0);
-    binary::write_u32le(out, 0);
-    binary::write_u32le(out, 0);
+    if damage > 0 {
+        // itemUserData with Little-Endian NBT compound { "Damage": TAG_Int(damage) }:
+        // [nbt_len=-1 (i16le)][nbt_ver=1 (u8)][TAG_Compound=10][root_name_len=0 (u16le)]
+        // [TAG_Int=3][name_len=6 (u16le)]["Damage"][damage (i32le)][TAG_End=0]
+        // [canBePlacedOn=0 (u32le)][canBreak=0 (u32le)]
+        var ud: u8[>..] = [];
+        binary::write_i16le(ud, -1);
+        ud.push(1);
+        ud.push(10); // TAG_Compound
+        binary::write_u16le(ud, 0);
+        ud.push(3);  // TAG_Int
+        binary::write_u16le(ud, 6);
+        ud.append("Damage");
+        binary::write_i32le(ud, damage);
+        ud.push(0);  // TAG_End
+        binary::write_u32le(ud, 0);
+        binary::write_u32le(ud, 0);
+        codec::write_u32(out, ud.len as u32);
+        out.append(ud);
+    } else {
+        // itemUserData when present (non-shield): [len=10][nbt_len=0 (i16le)][canBePlacedOn=0 (u32le)][canBreak=0 (u32le)]
+        codec::write_u32(out, 10);
+        binary::write_i16le(out, 0);
+        binary::write_u32le(out, 0);
+        binary::write_u32le(out, 0);
+    }
+}
+
+// Write a Protocol 2225 ItemInstance with optional StackNetworkID (gophertunnel v1.62.0).
+fn write_item_instance_net(out: u8[>..]&, java_item_id: u16, count: u8, stack_net_id: i32) {
+    write_item_instance_damaged(out, java_item_id, count, stack_net_id, 0);
 }
 
 // Write a Protocol 2225 ItemInstance (NetworkID i16le, Count u16le, Metadata u32, HasNetID bool, BlockRID u32, UserData).
 fn write_item_instance(out: u8[>..]&, java_item_id: u16, count: u8) {
-    write_item_instance_net(out, java_item_id, count, 0);
+    write_item_instance_damaged(out, java_item_id, count, 0, 0);
+}
+
+// Encode Bedrock InventoryContent (0x31) with real items, durability Damage NBT, and deterministic StackNetworkIDs.
+fn encode_inventory_content_damaged(
+    out:         u8[>..]&,
+    window_id:   u32,
+    item_ids:    const u16[:],
+    counts:      const u8[:],
+    damages:     const i16[:],
+    base_net_id: i32,
+) {
+    var body: u8[>..] = [];
+    codec::write_u32(body, window_id);
+    let n = if item_ids.len < counts.len { item_ids.len } else { counts.len };
+    codec::write_u32(body, n as u32);
+    for i in n {
+        let nid: i32 = if item_ids[i] != 0 && counts[i] > 0 { base_net_id + (i as i32) + 1 } else { 0 };
+        let dmg: i32 = if i < damages.len && damages[i] > 0 { damages[i] } else { 0 };
+        write_item_instance_damaged(body, item_ids[i], counts[i], nid, dmg);
+    }
+    // FullContainerName: ContainerID(u8) + DynamicContainerID Optional(0)
+    body.push(0);
+    body.push(0);
+    // StorageItem: empty ItemInstance
+    write_item_instance_damaged(body, 0, 0, 0, 0);
+    wrap_game_batch(out, PK_INVENTORY_CONTENT, body);
 }
 
 // Encode Bedrock InventoryContent (0x31) with real items and deterministic StackNetworkIDs (base_net_id + i + 1).
@@ -80,31 +138,52 @@ fn encode_inventory_content(
     counts:      const u8[:],
     base_net_id: i32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_u32(body, window_id);
-    let n = if item_ids.len < counts.len { item_ids.len } else { counts.len };
-    codec::write_u32(body, n as u32);
-    for i in n {
-        let nid: i32 = if item_ids[i] != 0 && counts[i] > 0 { base_net_id + (i as i32) + 1 } else { 0 };
-        write_item_instance_net(body, item_ids[i], counts[i], nid);
-    }
-    // FullContainerName: ContainerID(u8) + DynamicContainerID Optional(0)
-    body.push(0);
-    body.push(0);
-    // StorageItem: empty ItemInstance
-    write_item_instance_net(body, 0, 0, 0);
-    wrap_game_batch(out, PK_INVENTORY_CONTENT, body);
+    var empty_dmgs: i16[>..] = [];
+    encode_inventory_content_damaged(out, window_id, item_ids, counts, empty_dmgs, base_net_id);
 }
 
-// Encode Bedrock InventorySlot (0x32) to sync a single player inventory slot.
-fn encode_inventory_slot(out: u8[>..]&, window_id: u32, slot: u32, java_item_id: u16, count: u8) {
+// Encode Bedrock InventorySlot (0x32) to sync a single player inventory slot with StackNetworkID and Damage NBT.
+fn encode_inventory_slot_damaged(
+    out:          u8[>..]&,
+    window_id:    u32,
+    slot:         u32,
+    java_item_id: u16,
+    count:        u8,
+    stack_net_id: i32,
+    damage:       i32,
+) {
     var body: u8[>..] = [];
     codec::write_u32(body, window_id);
     codec::write_u32(body, slot);
     body.push(0); // Optional FullContainerName = absent
     body.push(0); // Optional StorageItem = absent
-    write_item_instance(body, java_item_id, count);
+    write_item_instance_damaged(body, java_item_id, count, stack_net_id, damage);
     wrap_game_batch(out, PK_INVENTORY_SLOT, body);
+}
+
+// Encode Bedrock InventorySlot (0x32) to sync a single player inventory slot.
+fn encode_inventory_slot(out: u8[>..]&, window_id: u32, slot: u32, java_item_id: u16, count: u8) {
+    encode_inventory_slot_damaged(out, window_id, slot, java_item_id, count, 0, 0);
+}
+
+// Protocol 2225 MobEquipment (0x1F) with Damage NBT for durability bar parity on held items.
+fn encode_mob_equipment_damaged(
+    out:          u8[>..]&,
+    runtime_id:   u64,
+    java_item_id: u16,
+    count:        u8,
+    damage:       i32,
+    inv_slot:     u8,
+    hotbar_slot:  u8,
+    window_id:    u8,
+) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    write_item_instance_damaged(body, java_item_id, count, 0, damage);
+    body.push(inv_slot);
+    body.push(hotbar_slot);
+    body.push(window_id);
+    wrap_game_batch(out, PK_MOB_EQUIPMENT, body);
 }
 
 // Protocol 2225 MobEquipment (0x1F, gophertunnel v1.62.0):
@@ -118,13 +197,7 @@ fn encode_mob_equipment(
     hotbar_slot:  u8,
     window_id:    u8,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    write_item_instance(body, java_item_id, count);
-    body.push(inv_slot);
-    body.push(hotbar_slot);
-    body.push(window_id);
-    wrap_game_batch(out, PK_MOB_EQUIPMENT, body);
+    encode_mob_equipment_damaged(out, runtime_id, java_item_id, count, 0, inv_slot, hotbar_slot, window_id);
 }
 
 // Decode Bedrock MobEquipment (0x1F) trailing (hotbar_slot, window_id, ok).
@@ -162,15 +235,18 @@ struct StackSlotRef {
 }
 
 struct StackAction {
-    kind:  u8           = 0,
-    count: u8           = 0,
-    src:   StackSlotRef = StackSlotRef {},
-    dst:   StackSlotRef = StackSlotRef {},
+    kind:          u8           = 0,
+    count:         u8           = 0,
+    src:           StackSlotRef = StackSlotRef {},
+    dst:           StackSlotRef = StackSlotRef {},
+    recipe_net_id: u32          = 0,
+    times_crafted: u8           = 0,
+    results_slot:  u8           = 0,
 }
 
 struct StackRequest {
-    request_id: i32              = 0,
-    actions:    StackAction[..8] = [],
+    request_id: i32               = 0,
+    actions:    StackAction[..24] = [],
 }
 
 struct StackRespSlot {
@@ -199,6 +275,63 @@ fn read_stack_slot_ref(payload: const u8[:], pos: i64) -> StackSlotRef, i64, boo
     return sr, p, true;
 }
 
+fn skip_stack_req_item_descriptor_count(payload: const u8[:], pos: i64) -> i64, bool {
+    var p = pos;
+    let variant, nv, okv = codec::read_i32(payload, p);
+    if !okv || p + nv >= payload.len { return p, false; }
+    p += nv + 1; // variant + legacyID byte
+    if variant == 0 {
+        // InvalidItemDescriptor: empty
+    } else if variant == 1 {
+        // DefaultItemDescriptor: Name(string) + MetadataValue(Varint32)
+        let _, ns, oks = codec::read_string(payload, p, 256);
+        if !oks { return p, false; }
+        p += ns;
+        let _, nm, okm = codec::read_zigzag32(payload, p);
+        if !okm { return p, false; }
+        p += nm;
+    } else if variant == 2 {
+        // MoLangItemDescriptor: Expression(string) + Version(i16le)
+        let _, ns, oks = codec::read_string(payload, p, 256);
+        if !oks || p + ns + 2 > payload.len { return p, false; }
+        p += ns + 2;
+    } else if variant == 3 {
+        // ItemTagItemDescriptor: Tag(string)
+        let _, ns, oks = codec::read_string(payload, p, 256);
+        if !oks { return p, false; }
+        p += ns;
+    } else {
+        return p, false;
+    }
+    if p + 2 > payload.len { return p, false; }
+    p += 2; // Count(u16le)
+    return p, true;
+}
+
+fn skip_stack_request_item(payload: const u8[:], pos: i64) -> i64, bool {
+    var p = pos;
+    let variant, nv, okv = codec::read_i32(payload, p);
+    if !okv || p + nv >= payload.len { return p, false; }
+    p += nv + 1; // variant + legacyVariant byte
+    if variant != 0 {
+        let _, ns, oks = codec::read_string(payload, p, 256);
+        if !oks { return p, false; }
+        p += ns;
+        let _, nm, okm = codec::read_zigzag32(payload, p);
+        if !okm { return p, false; }
+        p += nm;
+    }
+    if p + 2 > payload.len { return p, false; }
+    p += 2; // Count(i16le)
+    let _, nb, okb = codec::read_i32(payload, p); // BlockRuntimeID(Varuint32)
+    if !okb { return p, false; }
+    p += nb;
+    let ulen, nu, oku = codec::read_i32(payload, p); // itemUserData ByteSlice
+    if !oku || ulen < 0 || p + nu + ulen > payload.len { return p, false; }
+    p += nu + ulen;
+    return p, true;
+}
+
 // Decode Protocol 2225 ItemStackRequest (0x93, gophertunnel v1.62.0):
 //   Requests(Slice[ItemStackRequest]), each: RequestID(Varint32), Actions(Slice[variant+legacyID+body]),
 //   FilterStrings(Slice[string]), FilterCause(i32le).
@@ -210,7 +343,7 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
     req.request_id = rid;
     p += n1;
     let act_cnt, n2, ok2 = codec::read_i32(payload, p);
-    if !ok2 || act_cnt < 0 || act_cnt > 16 { return req, p, false; }
+    if !ok2 || act_cnt < 0 || act_cnt > 32 { return req, p, false; }
     p += n2;
     var parsed_all = true;
     for _ in act_cnt {
@@ -240,7 +373,7 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 break;
             }
             p = pd;
-            if req.actions.len < 8 {
+            if req.actions.len < 24 {
                 req.actions.push(StackAction { kind: aid, count: cnt, src: src, dst: dst });
             }
         } else if aid == STACK_ACT_SWAP {
@@ -255,7 +388,7 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 break;
             }
             p = pd;
-            if req.actions.len < 8 {
+            if req.actions.len < 24 {
                 req.actions.push(StackAction { kind: aid, count: 0, src: src, dst: dst });
             }
         } else if aid == STACK_ACT_DROP {
@@ -271,7 +404,7 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 break;
             }
             p = ps + 1; // Randomly bool
-            if req.actions.len < 8 {
+            if req.actions.len < 24 {
                 req.actions.push(StackAction { kind: aid, count: cnt, src: src });
             }
         } else if aid == STACK_ACT_DESTROY || aid == STACK_ACT_CONSUME {
@@ -287,9 +420,77 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
                 break;
             }
             p = ps;
-            if req.actions.len < 8 {
+            if req.actions.len < 24 {
                 req.actions.push(StackAction { kind: aid, count: cnt, src: src });
             }
+        } else if aid == STACK_ACT_CREATE {
+            if p >= payload.len {
+                parsed_all = false;
+                break;
+            }
+            let rslot = payload[p];
+            p++;
+            if req.actions.len < 24 {
+                req.actions.push(StackAction { kind: aid, results_slot: rslot });
+            }
+        } else if aid == STACK_ACT_CRAFT_RECIPE {
+            let rnid, nr, okr = codec::read_i32(payload, p);
+            if !okr || p + nr >= payload.len {
+                parsed_all = false;
+                break;
+            }
+            p += nr;
+            let times = payload[p];
+            p++;
+            if req.actions.len < 24 {
+                req.actions.push(StackAction { kind: aid, recipe_net_id: rnid as! u32, times_crafted: times });
+            }
+        } else if aid == STACK_ACT_CRAFT_RECIPE_AUTO {
+            let rnid, nr, okr = codec::read_i32(payload, p);
+            if !okr || p + nr >= payload.len {
+                parsed_all = false;
+                break;
+            }
+            p += nr;
+            let times = payload[p];
+            p++;
+            let icnt, ni, oki = codec::read_i32(payload, p);
+            if !oki || icnt < 0 || icnt > 32 {
+                parsed_all = false;
+                break;
+            }
+            p += ni;
+            var ok_ing = true;
+            for _ in icnt {
+                let np, okn = skip_stack_req_item_descriptor_count(payload, p);
+                if !okn { ok_ing = false; break; }
+                p = np;
+            }
+            if !ok_ing {
+                parsed_all = false;
+                break;
+            }
+            if req.actions.len < 24 {
+                req.actions.push(StackAction { kind: aid, recipe_net_id: rnid as! u32, times_crafted: times });
+            }
+        } else if aid == STACK_ACT_CRAFT_RESULTS_DEPRECATED {
+            let rcnt, nr, okr = codec::read_i32(payload, p);
+            if !okr || rcnt < 0 || rcnt > 16 {
+                parsed_all = false;
+                break;
+            }
+            p += nr;
+            var ok_res = true;
+            for _ in rcnt {
+                let np, okn = skip_stack_request_item(payload, p);
+                if !okn { ok_res = false; break; }
+                p = np;
+            }
+            if !ok_res || p >= payload.len {
+                parsed_all = false;
+                break;
+            }
+            p++; // TimesCrafted(u8)
         } else {
             parsed_all = false;
             break;

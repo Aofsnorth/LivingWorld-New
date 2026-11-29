@@ -55,6 +55,8 @@ struct JavaConn {
     compression_threshold: i32                = -1,
     keep_alive_tick:       i64                = 0,
     last_keep_alive_id:    i64                = -1,
+    tx_error:              bool               = false,
+    death_sent:            bool               = false,
     cfg_known_packs_ack:   bool               = false,
     cfg_registries_sent:   bool               = false,
     cfg_wait_polls:        i32                = 0,
@@ -95,7 +97,7 @@ struct JavaChatRelay {
 }
 
 struct JavaEffectRelay {
-    kind:      u8  = 0, // 1 = crack stage (data=0..10), 2 = destroy block (data=canonical_state)
+    kind:      u8  = 0, // 1 = crack stage (data=0..10), 2 = destroy block (data=canonical_state), 3 = footstep (data=canonical_state)
     entity_id: i32 = 0,
     x:         i32 = 0,
     y:         i32 = 0,

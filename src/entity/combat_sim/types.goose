@@ -32,6 +32,19 @@ const PLAYER_HEIGHT:     f64 = 1.8;
 const SPLASH_RADIUS:     f64 = 4.0;
 const DEG_TO_RAD:        f64 = 0.017453292519943295;
 
+// Vanilla Primed TNT physics & fuse constants (20Hz tick rate).
+const TNT_DEFAULT_FUSE:    i32 = 80;    // 4.0s default fuse
+const TNT_CHAIN_MIN_FUSE:  i32 = 10;    // 0.5s min chain-ignition fuse
+const TNT_CHAIN_MAX_FUSE:  i32 = 30;    // 1.5s max chain-ignition fuse
+const TNT_POWER:           f32 = 4.0;   // Vanilla TNT explosion power
+const TNT_GRAVITY:         f64 = 0.04;
+const TNT_AIR_DRAG:        f64 = 0.98;
+const TNT_GROUND_FRICTION: f64 = 0.7;
+const TNT_POP_VY:          f64 = 0.2;
+const TNT_POP_HORIZ:       f64 = 0.02;
+const TNT_HALF_WIDTH:      f64 = 0.49;
+const TNT_HEIGHT:          f64 = 0.98;
+
 enum HitTargetKind {
     None,
     Block,
@@ -108,13 +121,37 @@ struct BlockHit {
 }
 
 struct ExplosionResult {
-    x:         f64                      = 0.0,
-    y:         f64                      = 0.0,
-    z:         f64                      = 0.0,
-    power:     f32                      = 0.0,
-    radius:    f64                      = 0.0,
-    destroyed: i32                      = 0,
-    blocks:    BlockHit[..256]          = [],
-    players:   PlayerExplosionHit[..32] = [],
-    mobs:      MobExplosionHit[..64]    = [],
+    x:             f64                      = 0.0,
+    y:             f64                      = 0.0,
+    z:             f64                      = 0.0,
+    power:         f32                      = 0.0,
+    radius:        f64                      = 0.0,
+    destroyed:     i32                      = 0,
+    blocks:        BlockHit[..512]          = [],
+    tnt_ignitions: BlockHit[..64]           = [],
+    players:       PlayerExplosionHit[..32] = [],
+    mobs:          MobExplosionHit[..64]    = [],
 }
+
+struct PrimedTnt {
+    id:               i32,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    vx:               f64  = 0.0,
+    vy:               f64  = 0.0,
+    vz:               f64  = 0.0,
+    fuse_ticks:       i32  = TNT_DEFAULT_FUSE,
+    on_ground:        bool = false,
+    alive:            bool = true,
+    spawned_net:      bool = false,
+    despawn_notified: bool = false,
+}
+
+root struct PrimedTntStore {
+    next_id:   i32             = 65000,
+    rng_state: u64             = 0x544E543236330001,
+    items:     PrimedTnt[>..<] = [],
+}
+
+var g_primed_tnt = PrimedTntStore {};

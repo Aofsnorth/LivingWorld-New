@@ -160,6 +160,84 @@ fn sync_player_xp(
     }
 }
 
+fn eq_ci_name(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        let ca = if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32 } else { a[i] };
+        let cb = if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] };
+        if ca != cb { return false; }
+    }
+    return true;
+}
+
+fn find_online_player_ci(pmgr: player::Manager&, username: const u8[:]) -> i64 {
+    let exact = player::find_by_name(pmgr, username);
+    if exact >= 0 { return exact; }
+    for i in pmgr.players.len {
+        if pmgr.players[i].online && eq_ci_name(pmgr.players[i].username, username) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn sync_player_op_change(
+    jsrv:     java_proto::Server&,
+    bsrv:     bedrock_proto::Server&,
+    pmgr:     player::Manager&,
+    username: const u8[:],
+    op_level: u8,
+    notify:   const u8[:],
+) {
+    let pidx = find_online_player_ci(pmgr, username);
+    if pidx < 0 { return; }
+    let p = pmgr.players[pidx];
+    if !p.online { return; }
+    let clamped: u8 = if op_level > 4 { 4 } else { op_level };
+    let is_op = clamped > 0;
+    let msg: const u8[:] = if notify.len > 0 {
+        notify
+    } else if is_op {
+        "You are now a server operator"
+    } else {
+        "You are no longer a server operator"
+    };
+    match p.edition {
+        Java => {
+            var pkt: u8[>..] = [];
+            java_packets::encode_system_chat_colored(pkt, msg, if is_op { "yellow" } else { "gray" }, false);
+            // Vanilla Java EntityEvent op permission levels: 24 = OP 0 (/deop), 25..28 = OP 1..4 (/op)
+            java_packets::encode_entity_event(pkt, p.entity_id, 24 + clamped);
+            java_packets::encode_commands_for_level(pkt, clamped);
+            for &c in jsrv.conns {
+                if c.fd >= 0 && c.entity_id == p.entity_id {
+                    java_proto::send_conn(c, pkt);
+                    break;
+                }
+            }
+        },
+        Bedrock => {
+            var ce: u8[>..] = [];
+            bedrock_packets::encode_set_commands_enabled(ce, true);
+            var ab: u8[>..] = [];
+            bedrock_packets::encode_update_abilities(ab, p.entity_id, p.gamemode, is_op);
+            var cmds: u8[>..] = [];
+            bedrock_packets::encode_available_commands_for_level(cmds, clamped);
+            var txt: u8[>..] = [];
+            bedrock_packets::encode_text(txt, 5, "", msg);
+            for i in bsrv.peers.len {
+                if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
+                    bedrock_proto::send_reliable(bsrv, i, ce);
+                    bedrock_proto::send_reliable(bsrv, i, ab);
+                    bedrock_proto::send_reliable(bsrv, i, cmds);
+                    bedrock_proto::send_reliable(bsrv, i, txt);
+                    break;
+                }
+            }
+        },
+    }
+}
+
 fn send_private_message(
     jsrv:     java_proto::Server&,
     bsrv:     bedrock_proto::Server&,

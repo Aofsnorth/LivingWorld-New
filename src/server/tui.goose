@@ -14,6 +14,12 @@ import command.command;
 import world.world;
 import entity.player;
 
+var g_tui_up_buf:    u8[>..] = [];
+var g_tui_proto_buf: u8[>..] = [];
+var g_tui_perf_buf:  u8[>..] = [];
+var g_tui_frame_buf: u8[>..] = [];
+var g_tui_line_buf:  u8[>..] = [];
+
 struct State {
     active:         bool      = false,
     start_ns:       i64       = 0,
@@ -26,7 +32,15 @@ struct State {
     last_sample_ns: i64       = 0,
     mspt_x10:       i64       = 500, // tenths of ms per tick (500 = 50.0ms)
     tps_x10:        i64       = 200, // tenths of TPS (200 = 20.0 TPS)
+    work_mspt_x10:  i64       = 0,   // work-only MSPT in tenths of ms (excludes sleep)
+    has_work_mspt:  bool      = false,
     input:          u8[..160] = "",
+}
+
+fn set_work_mspt(st: State&, work_mspt_x10: i64) {
+    let clamped = if work_mspt_x10 < 0 { 0 } else { work_mspt_x10 };
+    st.work_mspt_x10 = clamped;
+    st.has_work_mspt = true;
 }
 
 fn push_ansi(out: u8[>..]&, seq: const u8[:]) {
@@ -47,6 +61,8 @@ fn start(st: State&) -> bool {
     st.last_sample_ns = now;
     st.mspt_x10 = 500;
     st.tps_x10 = 200;
+    st.work_mspt_x10 = 0;
+    st.has_work_mspt = false;
     st.input.clear();
     logging::tui_active = true;
     return true;
@@ -249,7 +265,7 @@ fn poll_input(
     return false;
 }
 
-fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
+fn render(st: State&, cfg: config::Config&, online: i32, ticks: i64) {
     if !st.active { return; }
 
     let sz = net::tui_size();
@@ -272,49 +288,51 @@ fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
     st.dirty = false;
     st.last_render = now;
 
-    var up_str: u8[>..] = [];
-    format_uptime((now - st.start_ns) / 1000000000, up_str);
+    g_tui_up_buf.clear();
+    format_uptime((now - st.start_ns) / 1000000000, g_tui_up_buf);
 
-    var proto_str: u8[>..] = [];
-    format_protocol_banner(proto_str);
+    if g_tui_proto_buf.len == 0 {
+        format_protocol_banner(g_tui_proto_buf);
+    }
 
-    var perf_str: u8[>..] = [];
-    format_perf_stats(st.mspt_x10, st.tps_x10, perf_str);
+    g_tui_perf_buf.clear();
+    let display_mspt = if st.has_work_mspt { st.work_mspt_x10 } else { st.mspt_x10 };
+    format_perf_stats(display_mspt, st.tps_x10, g_tui_perf_buf);
 
-    var frame: u8[>..] = [];
+    g_tui_frame_buf.clear();
     // Home cursor
-    push_ansi(frame, "[H");
+    push_ansi(g_tui_frame_buf, "[H");
 
     // Header Line 1: title + canonical Java 26.3 (777) | Bedrock 26.66 (2225) banner
-    push_ansi(frame, "[1;38;5;219m");
-    frame.append("⬢ LivingWorld");
-    push_ansi(frame, "[0;38;5;240m");
-    frame.append("  ");
-    frame.append(proto_str);
-    push_ansi(frame, "[0m");
-    push_ansi(frame, "[K");
-    frame.append("\r\n");
+    push_ansi(g_tui_frame_buf, "[1;38;5;219m");
+    g_tui_frame_buf.append("⬢ LivingWorld");
+    push_ansi(g_tui_frame_buf, "[0;38;5;240m");
+    g_tui_frame_buf.append("  ");
+    g_tui_frame_buf.append(g_tui_proto_buf);
+    push_ansi(g_tui_frame_buf, "[0m");
+    push_ansi(g_tui_frame_buf, "[K");
+    g_tui_frame_buf.append("\r\n");
 
     // Header Line 2: stats + TPS/MSPT + uptime
-    push_ansi(frame, "[38;5;117m");
-    format(frame, "Java ", cfg.java.bind, ":", cfg.java.port, "   Bedrock ", cfg.bedrock.bind, ":", cfg.bedrock.port, "   ");
-    push_ansi(frame, "[38;5;78m");
-    format(frame, online, " online   ", perf_str);
-    push_ansi(frame, "[38;5;240m");
-    format(frame, "   uptime ", up_str, "   (type 'help', 'stop' to quit)");
-    push_ansi(frame, "[0m");
-    push_ansi(frame, "[K");
-    frame.append("\r\n");
+    push_ansi(g_tui_frame_buf, "[38;5;117m");
+    format(g_tui_frame_buf, "Java ", cfg.java.bind, ":", cfg.java.port, "   Bedrock ", cfg.bedrock.bind, ":", cfg.bedrock.port, "   ");
+    push_ansi(g_tui_frame_buf, "[38;5;78m");
+    format(g_tui_frame_buf, online, " online   ", g_tui_perf_buf);
+    push_ansi(g_tui_frame_buf, "[38;5;240m");
+    format(g_tui_frame_buf, "   uptime ", g_tui_up_buf, "   (type 'help', 'stop' to quit)");
+    push_ansi(g_tui_frame_buf, "[0m");
+    push_ansi(g_tui_frame_buf, "[K");
+    g_tui_frame_buf.append("\r\n");
 
     // Header Line 3: horizontal rule (exact LivingWorld dim 240)
-    push_ansi(frame, "[38;5;240m");
+    push_ansi(g_tui_frame_buf, "[38;5;240m");
     let rule_w = if st.width > 0 && st.width <= 300 { st.width } else { 80 };
     for _ in rule_w {
-        frame.append("─");
+        g_tui_frame_buf.append("─");
     }
-    push_ansi(frame, "[0m");
-    push_ansi(frame, "[K");
-    frame.append("\r\n");
+    push_ansi(g_tui_frame_buf, "[0m");
+    push_ansi(g_tui_frame_buf, "[K");
+    g_tui_frame_buf.append("\r\n");
 
     // Log viewport (height - 4 lines, min 3 — exact LivingWorld layout)
     let vp_h: i64 = if st.height > 7 { st.height - 4 } else { 3 };
@@ -330,32 +348,32 @@ fn render(st: State&, cfg: config::Config, online: i32, ticks: i64) {
     var idx = start_idx;
     while row < vp_h {
         if idx < end_idx {
-            var ln: u8[>..] = [];
-            logging::get_line(idx, ln);
-            append_ansi_trunc(frame, ln, max_cols);
-            push_ansi(frame, "[0m");
+            g_tui_line_buf.clear();
+            logging::get_line(idx, g_tui_line_buf);
+            append_ansi_trunc(g_tui_frame_buf, g_tui_line_buf, max_cols);
+            push_ansi(g_tui_frame_buf, "[0m");
             idx++;
         }
-        push_ansi(frame, "[K");
-        frame.append("\r\n");
+        push_ansi(g_tui_frame_buf, "[K");
+        g_tui_frame_buf.append("\r\n");
         row++;
     }
 
     // Bottom Line: interactive command input bar (exact Charm bubbles/textinput style)
-    frame.append("❯ ");
+    g_tui_frame_buf.append("❯ ");
     if st.input.len == 0 {
         // Focused empty placeholder with reverse-video cursor on first character
-        push_ansi(frame, "[7m");
-        frame.push('c');
-        push_ansi(frame, "[0;38;5;240m");
-        frame.append("ommand… (help, list, say <text>, stop)");
-        push_ansi(frame, "[0m");
+        push_ansi(g_tui_frame_buf, "[7m");
+        g_tui_frame_buf.push('c');
+        push_ansi(g_tui_frame_buf, "[0;38;5;240m");
+        g_tui_frame_buf.append("ommand… (help, list, say <text>, stop)");
+        push_ansi(g_tui_frame_buf, "[0m");
     } else {
-        frame.append(st.input);
-        push_ansi(frame, "[7m ");
-        push_ansi(frame, "[0m");
+        g_tui_frame_buf.append(st.input);
+        push_ansi(g_tui_frame_buf, "[7m ");
+        push_ansi(g_tui_frame_buf, "[0m");
     }
-    push_ansi(frame, "[K");
+    push_ansi(g_tui_frame_buf, "[K");
 
-    net::tui_write(frame);
+    net::tui_write(g_tui_frame_buf);
 }

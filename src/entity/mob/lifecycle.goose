@@ -3,6 +3,7 @@ namespace mob;
 
 import std;
 import math;
+import world.world;
 import entity.sound;
 import entity.mob.types;
 import entity.mob.registry;
@@ -82,6 +83,35 @@ fn spawn_natural(s: Store&, species_id: u8, x: f64, y: f64, z: f64, r: rng&) -> 
 
 fn spawn(s: Store&, k: MobKind, x: f64, y: f64, z: f64) -> i32 {
     return spawn_by_id(s, kind_to_id(k), x, y, z);
+}
+
+fn spawn_with_difficulty(s: Store&, w: world::World&, species_id: u8, x: f64, y: f64, z: f64) -> i32 {
+    if w.difficulty <= 0 && is_hostile_mob(species_id) {
+        return -1;
+    }
+    return spawn_by_id(s, species_id, x, y, z);
+}
+
+// Immediately despawns a single hostile mob when the world is in Peaceful difficulty (0).
+fn despawn_mob_if_peaceful(m: MobEntity&, difficulty: i32) -> bool {
+    if difficulty > 0 || !m.alive { return false; }
+    if !is_hostile_mob(m.species) { return false; }
+    m.alive = false;
+    m.despawn = true;
+    m.target_entity_id = -1;
+    return true;
+}
+
+// Immediately despawns all active hostile mobs when world difficulty is Peaceful (0).
+fn despawn_hostile_in_peaceful(s: Store&, w: world::World&) -> i32 {
+    if w.difficulty > 0 { return 0; }
+    var removed: i32 = 0;
+    for i in s.mobs.len {
+        if despawn_mob_if_peaceful(s.mobs[i], w.difficulty) {
+            removed++;
+        }
+    }
+    return removed;
 }
 
 fn find_by_entity_id(s: Store&, eid: i32) -> i64 {

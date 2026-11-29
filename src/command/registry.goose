@@ -26,6 +26,21 @@ fn total_spec_count() -> i64 {
     return TOTAL_SPEC_COUNT;
 }
 
+fn spec_allowed_for_op_level(sp: CommandSpec, op_level: u8) -> bool {
+    if sp.default_allowed || sp.op_level == 0 { return true; }
+    return op_level >= sp.op_level;
+}
+
+fn count_for_op_level(op_level: u8) -> i64 {
+    var n: i64 = 0;
+    for i in TOTAL_SPEC_COUNT {
+        if spec_allowed_for_op_level(spec_at(i), op_level) {
+            n++;
+        }
+    }
+    return n;
+}
+
 fn spec_at(idx: i64) -> CommandSpec {
     if idx == 0 {
         return CommandSpec { name: "help", perm_node: "help", op_level: 0, default_allowed: true, optional_args: true, usage: "/help [command]", description: "List commands or inspect usage" };

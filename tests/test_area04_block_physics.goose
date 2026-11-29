@@ -310,6 +310,27 @@ fn test_fire_and_random_ticks() {
     randomticks::tick_block_collect_drops(w, r, 25, 12, 24, ldrops);
     assert(world::get_block(w, 25, 12, 24) == poplar_leaf_keep);
 
+    // 4b. Vanilla leaf decay speed: notify_log_broken must NOT rapidly clear leaves via an accelerated queue
+    for lx in 4 {
+        for lz in 4 {
+            world::set_block(w, 20 + (lx as i32), 14, 20 + (lz as i32), poplar_leaf_decay);
+        }
+    }
+    randomticks::notify_log_broken(w, world::DIM_OVERWORLD, 21, 13, 21);
+    for _ in 20 {
+        randomticks::tick_world_collect_drops(w, r, randomticks::DEFAULT_RANDOM_TICK_SPEED, ldrops);
+    }
+    var remaining_leaves: i32 = 0;
+    for lx in 4 {
+        for lz in 4 {
+            if world::get_block(w, 20 + (lx as i32), 14, 20 + (lz as i32)) == poplar_leaf_decay {
+                remaining_leaves++;
+            }
+        }
+    }
+    // After 1 second (20 ticks) at randomTickSpeed=3, expected decay is ~1.5% (<1 of 16 leaves); most must remain
+    assert(remaining_leaves >= 12);
+
     // 5. Grass & Mycelium spread and death under opaque block
     world::set_block(w, 4, 3, 24, blocks::MYCELIUM);
     world::set_block(w, 5, 3, 24, blocks::DIRT);

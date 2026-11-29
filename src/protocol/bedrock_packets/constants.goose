@@ -52,6 +52,8 @@ const PK_MOVE_ACTOR_ABS:              i32 = 0x12;
 const PK_MOVE_PLAYER:                 i32 = 0x13;
 const PK_UPDATE_BLOCK:                i32 = 0x15;
 const PK_LEVEL_EVENT:                 i32 = 0x19;
+const PK_BLOCK_EVENT:                 i32 = 0x1A;
+const BLOCK_EVENT_BELL_RING:          i32 = 1;
 const PK_ACTOR_EVENT:                 i32 = 0x1B;
 const PK_MOB_EFFECT:                  i32 = 0x1C;
 const PK_UPDATE_ATTRIBUTES:           i32 = 0x1D;
@@ -60,6 +62,8 @@ const PK_MOB_EQUIPMENT:               i32 = 0x1F;
 const PK_MOB_ARMOUR_EQUIPMENT:        i32 = 0x20;
 const PK_INTERACT:                    i32 = 0x21;
 const PK_PLAYER_ACTION:               i32 = 0x24;
+const PK_SET_ACTOR_LINK:              i32 = 0x29;
+const INTERACT_LEAVE_VEHICLE:         u8  = 3;
 const PK_SET_ACTOR_DATA:              i32 = 0x27;
 const PK_SET_ACTOR_MOTION:            i32 = 0x28;
 const PK_ANIMATE:                     i32 = 0x2C;
@@ -68,6 +72,9 @@ const PK_CONTAINER_OPEN:              i32 = 0x2E;
 const PK_CONTAINER_CLOSE:             i32 = 0x2F;
 const PK_INVENTORY_CONTENT:           i32 = 0x31;
 const PK_INVENTORY_SLOT:              i32 = 0x32;
+const PK_CONTAINER_SET_DATA:          i32 = 0x33;
+const PK_CRAFTING_DATA:               i32 = 0x34;
+const PK_BLOCK_ACTOR_DATA:            i32 = 0x38;
 const PK_LEVEL_CHUNK:                 i32 = 0x3A;
 const PK_SET_COMMANDS_ENABLED:        i32 = 0x3B;
 const PK_SET_PLAYER_GAME_TYPE:        i32 = 0x3E;
@@ -80,6 +87,7 @@ const PK_RESOURCE_PACK_DATA_INFO:     i32 = 0x52;
 const PK_RESOURCE_PACK_CHUNK_DATA:    i32 = 0x53;
 const PK_RESOURCE_PACK_CHUNK_REQUEST: i32 = 0x54;
 const PK_PLAY_SOUND:                  i32 = 0x56;
+const PK_SET_TITLE:                   i32 = 0x58;
 const PK_PLAYER_SKIN:                 i32 = 0x5D;
 const PK_SET_DEFAULT_GAME_TYPE:       i32 = 0x69;
 const PK_MOVE_ACTOR_DELTA:            i32 = 0x6F;
@@ -124,6 +132,14 @@ const RESPAWN_CLIENT_READY: u8 = 2;
 const INTERACT_OPEN_INVENTORY: u8 = 6;
 const ANIMATE_SWING_ARM:       u8 = 1;
 
+// SetTitle (0x58) action types (gophertunnel v1.62.0 protocol/packet/set_title.go)
+const TITLE_CLEAR:         i32 = 0;
+const TITLE_RESET:         i32 = 1;
+const TITLE_SET_TITLE:     i32 = 2;
+const TITLE_SET_SUBTITLE:  i32 = 3;
+const TITLE_ACTIONBAR:     i32 = 4;
+const TITLE_SET_DURATIONS: i32 = 5;
+
 // PlayerAction action type constants (gophertunnel v1.62.0 protocol/player.go)
 const PLAYER_ACTION_START_BREAK:      i32 = 0;
 const PLAYER_ACTION_ABORT_BREAK:      i32 = 1;
@@ -145,27 +161,47 @@ const PLAYER_ACTION_MISSED_SWING:     i32 = 31;
 const PLAYER_ACTION_START_FLYING:     i32 = 34;
 const PLAYER_ACTION_STOP_FLYING:      i32 = 35;
 
-// LevelEvent IDs for block breaking and cracking
-const LEVEL_EVENT_DESTROY_BLOCK: i32 = 2001;
-const LEVEL_EVENT_START_CRACK:   i32 = 3600;
-const LEVEL_EVENT_STOP_CRACK:    i32 = 3601;
-const LEVEL_EVENT_UPDATE_CRACK:  i32 = 3602;
+// LevelEvent IDs for block breaking, weather, and cracking
+const LEVEL_EVENT_DESTROY_BLOCK:       i32 = 2001;
+const LEVEL_EVENT_START_RAIN:          i32 = 3001;
+const LEVEL_EVENT_START_THUNDER:       i32 = 3002;
+const LEVEL_EVENT_STOP_RAIN:           i32 = 3003;
+const LEVEL_EVENT_STOP_THUNDER:        i32 = 3004;
+const LEVEL_EVENT_WEATHER_SMOOTH_DATA: i32 = 10000;
+const LEVEL_EVENT_WEATHER_MAX_DATA:    i32 = 65535;
+const LEVEL_EVENT_START_CRACK:         i32 = 3600;
+const LEVEL_EVENT_STOP_CRACK:          i32 = 3601;
+const LEVEL_EVENT_UPDATE_CRACK:        i32 = 3602;
 
 // Protocol 2225 Container IDs for ItemStackRequest/Response (gophertunnel v1.62.0 container.go)
-const CONTAINER_ARMOR:     u8 = 6;
-const CONTAINER_COMBINED:  u8 = 12;
-const CONTAINER_HOTBAR:    u8 = 28;
-const CONTAINER_INVENTORY: u8 = 29;
-const CONTAINER_OFFHAND:   u8 = 34;
-const CONTAINER_CURSOR:    u8 = 59;
+const CONTAINER_ARMOR:                    u8 = 6;
+const CONTAINER_LEVEL_ENTITY:             u8 = 7;
+const CONTAINER_COMBINED:                 u8 = 12;
+const CONTAINER_CRAFTING_INPUT:           u8 = 13;
+const CONTAINER_FURNACE_FUEL:             u8 = 24;
+const CONTAINER_FURNACE_INGREDIENT:       u8 = 25;
+const CONTAINER_FURNACE_RESULT:           u8 = 26;
+const CONTAINER_HOTBAR:                   u8 = 28;
+const CONTAINER_INVENTORY:                u8 = 29;
+const CONTAINER_OFFHAND:                  u8 = 34;
+const CONTAINER_BLAST_FURNACE_INGREDIENT: u8 = 45;
+const CONTAINER_SMOKER_INGREDIENT:        u8 = 46;
+const CONTAINER_BARREL:                   u8 = 53;
+const CONTAINER_SHULKER_BOX:              u8 = 54;
+const CONTAINER_CURSOR:                   u8 = 59;
+const CONTAINER_CREATED_OUTPUT:           u8 = 60;
 
 // StackRequestAction IDs
-const STACK_ACT_TAKE:    u8 = 0;
-const STACK_ACT_PLACE:   u8 = 1;
-const STACK_ACT_SWAP:    u8 = 2;
-const STACK_ACT_DROP:    u8 = 3;
-const STACK_ACT_DESTROY: u8 = 4;
-const STACK_ACT_CONSUME: u8 = 5;
+const STACK_ACT_TAKE:                     u8 = 0;
+const STACK_ACT_PLACE:                    u8 = 1;
+const STACK_ACT_SWAP:                     u8 = 2;
+const STACK_ACT_DROP:                     u8 = 3;
+const STACK_ACT_DESTROY:                  u8 = 4;
+const STACK_ACT_CONSUME:                  u8 = 5;
+const STACK_ACT_CREATE:                   u8 = 6;
+const STACK_ACT_CRAFT_RECIPE:             u8 = 12;
+const STACK_ACT_CRAFT_RECIPE_AUTO:        u8 = 13;
+const STACK_ACT_CRAFT_RESULTS_DEPRECATED: u8 = 20;
 
 // Protocol 2225 EntityMetadata flag bit indices (gophertunnel v1.62.0 entity_metadata.go)
 const ENTITY_FLAG_ON_FIRE:       i64 = 0;

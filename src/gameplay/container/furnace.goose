@@ -17,6 +17,8 @@ fn find_furnace(s: Store&, x: i32, y: i32, z: i32) -> i64 {
 }
 
 fn ensure_furnace(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    let idx = find_furnace(s, x, y, z);
+    if idx >= 0 { return idx; }
     return ensure_furnace_kind(s, x, y, z, FurnaceKind.Regular);
 }
 

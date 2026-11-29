@@ -9,6 +9,7 @@ import protocol.java.play_world_break;
 import protocol.java.play_world_place;
 import protocol.java.play_world;
 import protocol.java.play_actions_slots;
+import protocol.java.play_actions_quickmove;
 import protocol.java.play_actions_containers;
 import protocol.java.play_actions;
 import protocol.java.handlers;
