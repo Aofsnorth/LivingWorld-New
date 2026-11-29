@@ -630,6 +630,17 @@ fn test_nethernet_status_and_bedrock_crafting() {
     unwrap_body(cd, bedrock_packets::PK_CRAFTING_DATA, cd_body);
     assert(cd_body.len > 64);
     assert(cd_body[cd_body.len - 1] == 1); // ClearRecipes = true
+    // Verify RecipeUnlockRequirement.Context uses ZigZag32(1) = 0x02 (AlwaysUnlocked), not raw 0x01 (-1).
+    let expected_tail: u8[21] = [
+        14, 'c', 'r', 'a', 'f', 't', 'i', 'n', 'g', '_', 't', 'a', 'b', 'l', 'e',
+        0, // Priority = ZigZag32(0)
+        0, // AssumeSymmetry = false
+        1, // UnlockRequirement Optional = present
+        2, // Context = ZigZag32(1) AlwaysUnlocked
+        0, // Ingredients present = false
+        1, // RecipeNetworkID = 1
+    ];
+    assert(has_bytes(cd_body, expected_tail));
     let out_id, out_cnt, ok_rec = bedrock_packets::lookup_bedrock_recipe(1);
     assert(ok_rec && out_id != 0 && out_cnt == 4);
 

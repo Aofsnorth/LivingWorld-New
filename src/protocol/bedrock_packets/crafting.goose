@@ -93,7 +93,7 @@ fn write_recipe_tail(out: u8[>..]&, net_id: u32, is_shaped: bool) {
         out.push(0);                     // AssumeSymmetry = false
     }
     out.push(1);                         // UnlockRequirement Optional = present
-    out.push(1);                         // Context = AlwaysUnlocked (u8 enum: 1)
+    codec::write_zigzag32(out, 1);       // Context = AlwaysUnlocked (Varint32 / ZigZag32: 1 -> 0x02)
     out.push(0);                         // Ingredients present = false
     codec::write_u32(out, net_id);       // RecipeNetworkID
 }
