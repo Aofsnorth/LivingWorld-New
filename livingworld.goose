@@ -64,10 +64,14 @@ fn main() {
     format(banner, "LivingWorld v", lw::LW_APP_VERSION, " (build: ", lw::LW_BUILD_DATE, ")");
     logging::info("Server", banner);
 
-    let loaded_cfg, ok = config::load_file(config_path);
+    let loaded_cfg, ok, created = config::load_or_create_file(config_path);
     var cfg = loaded_cfg;
-    if !ok {
-        logging::warn("Server", "config file not found, using built-in defaults");
+    if created {
+        var cmsg: u8[>..] = [];
+        format(cmsg, "config file not found, auto-generated default config at ", config_path);
+        logging::info("Server", cmsg);
+    } else if !ok {
+        logging::warn("Server", "failed to load or generate config file, using built-in defaults");
     }
     cfg.java.debug_chunks = debug_chunks;
 

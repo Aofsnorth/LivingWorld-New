@@ -527,6 +527,30 @@ fn test_config_parser() {
     let _ = delete_file("config/_tmp_cfg_merge/config.yml");
     let _ = delete_file("config/_tmp_cfg_merge/ops.txt");
     let _ = delete_dir(tmp_dir);
+
+    // Auto-create default config.yml (including missing nested parent dirs)
+    let auto_root = "config/_tmp_cfg_autocreate";
+    let auto_sub = "config/_tmp_cfg_autocreate/nested";
+    let auto_path = "config/_tmp_cfg_autocreate/nested/config.yml";
+    let _ = delete_file(auto_path);
+    let _ = delete_dir(auto_sub);
+    let _ = delete_dir(auto_root);
+
+    let auto_cfg, auto_ok, auto_created = config::load_or_create_file(auto_path);
+    assert(auto_ok && auto_created);
+    assert(auto_cfg.server_name == "LivingWorld Server");
+    assert(auto_cfg.java.port == 25565);
+    assert(auto_cfg.bedrock.port == 19132);
+    assert(auto_cfg.world.spawn_mode == "java");
+
+    // Second call must reuse existing file without recreating
+    let reuse_cfg, reuse_ok, reuse_created = config::load_or_create_file(auto_path);
+    assert(reuse_ok && !reuse_created);
+    assert(reuse_cfg.java.port == 25565);
+
+    let _ = delete_file(auto_path);
+    let _ = delete_dir(auto_sub);
+    let _ = delete_dir(auto_root);
 }
 
 fn test_access_ops_and_whitelist() {

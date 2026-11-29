@@ -143,6 +143,82 @@ fn merge_ops_file(cfg: Config&, ops_path: const u8[:]) -> bool {
     return true;
 }
 
+fn ensure_parent_dir(path: const u8[:]) {
+    var i: i64 = 0;
+    while i < path.len {
+        if path[i] == '/' || path[i] == '\\' {
+            if i > 0 {
+                // Avoid trying to mkdir a Windows drive root like "C:"
+                if !(i == 2 && path[1] == ':') {
+                    let _ = make_dir(path[..i]);
+                }
+            }
+        }
+        i++;
+    }
+}
+
+fn default_yaml(out: u8[>..]&) {
+    out.append("# LivingWorld (Goose Edition) Server Configuration\n");
+    out.append("# Auto-generated default configuration.\n\n");
+    out.append("serverName: LivingWorld Server\n");
+    out.append("motd: LivingWorld Server\n");
+    out.append("pluginsDir: \"\"\n\n");
+    out.append("# Default gamemode for first-time players: 0=survival, 1=creative, 2=adventure, 3=spectator\n");
+    out.append("defaultGamemode: 0\n\n");
+    out.append("# Operators / admins (also mirrored to ops.txt)\n");
+    out.append("ops: []\n\n");
+    out.append("world:\n");
+    out.append("  type: overworld # superflat | overworld\n");
+    out.append("  seed: # leave blank or 0 for a random seed on first world creation\n");
+    out.append("  spawn:\n");
+    out.append("    x: 0\n");
+    out.append("    y: 4 # overworld: auto-snapped to terrain surface on startup\n");
+    out.append("    z: 0\n");
+    out.append("    yaw: 0\n");
+    out.append("    pitch: 0\n");
+    out.append("  persistence: true\n");
+    out.append("  directory: worlds\n");
+    out.append("  autosaveSeconds: 300\n");
+    out.append("  difficulty: normal # peaceful | easy | normal | hard\n");
+    out.append("  spawnMobs: true\n");
+    out.append("  spawnMode: java # java | bedrock\n");
+    out.append("  dayNightCycle: true\n");
+    out.append("  alwaysDay: false\n");
+    out.append("  weatherCycle: true\n");
+    out.append("  locatorBar: true\n");
+    out.append("  weatherDurations:\n");
+    out.append("    clearMinSeconds: 600\n");
+    out.append("    clearMaxSeconds: 1800\n");
+    out.append("    rainMinSeconds: 180\n");
+    out.append("    rainMaxSeconds: 420\n");
+    out.append("    thunderMinSeconds: 120\n");
+    out.append("    thunderMaxSeconds: 300\n\n");
+    out.append("java:\n");
+    out.append("  bind: 0.0.0.0\n");
+    out.append("  port: 25565\n");
+    out.append("  onlineMode: false\n");
+    out.append("  maxPlayers: 20\n");
+    out.append("  viewDistance: 10\n");
+    out.append("  simulationDistance: 10\n");
+    out.append("  mineSkinAPIKey: \"\"\n");
+    out.append("  skinSource: auto # auto | mojang | ely | none\n");
+    out.append("  bedrockHDSkins: true\n\n");
+    out.append("bedrock:\n");
+    out.append("  bind: 0.0.0.0\n");
+    out.append("  port: 19132\n");
+    out.append("  authDisabled: true\n");
+    out.append("  maxPlayers: 20\n");
+    out.append("  viewDistance: 10\n");
+}
+
+fn write_default_file(path: const u8[:]) -> bool {
+    ensure_parent_dir(path);
+    var yaml: u8[>..] = [];
+    default_yaml(yaml);
+    return write_file_atomic(path, yaml);
+}
+
 fn load_file(path: const u8[:]) -> Config, bool {
     var content: u8[>..] = [];
     if !read_file(path, content) {
@@ -158,4 +234,18 @@ fn load_file(path: const u8[:]) -> Config, bool {
     derive_ops_path(path, ops_path);
     let _ = merge_ops_file(cfg, ops_path);
     return cfg, true;
+}
+
+// Loads config from path; if missing, auto-creates a default YAML file (and parent dirs) first.
+// Returns (config, loaded_from_disk, created_new_file).
+fn load_or_create_file(path: const u8[:]) -> Config, bool, bool {
+    let cfg, ok = load_file(path);
+    if ok {
+        return cfg, true, false;
+    }
+    if write_default_file(path) {
+        let created_cfg, created_ok = load_file(path);
+        return created_cfg, created_ok, true;
+    }
+    return cfg, false, false;
 }
