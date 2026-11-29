@@ -299,7 +299,7 @@ fn handle_inventory_transaction(
         let cd_mult = combat::attack_cooldown_multiplier(pmgr.players[pidx].attack_ticks, cd_period);
         pmgr.players[pidx].attack_ticks = 0;
         let scaled_dmg = base_dmg * cd_mult;
-        let is_crit = cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD
+        let is_crit = (combat::is_bedrock_mechanics() || cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD)
             && combat::is_critical_hit(p_atk.fall_distance > 0.0, p_atk.on_ground, p_atk.sprinting, false);
         let final_dmg = if is_crit { combat::critical(scaled_dmg) } else { scaled_dmg };
         let kb = combat::knockback_vector(p_atk.yaw, p_atk.sprinting, 0);

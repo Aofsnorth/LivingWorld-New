@@ -117,6 +117,19 @@ fn test_hunger_and_starvation_parity() {
     }
     assert(abs(slow_healed - 1.0) < 0.001);
 
+    // Bedrock mechanics mode: no 10-tick fast saturation burst; heals 1 HP every 80 ticks even at food==20 & saturation>0
+    var br_hs = hunger::HungerState { food: 20, saturation: 5.0 };
+    var br_10: f32 = 0.0;
+    for _ in 10 {
+        br_10 += hunger::tick_with_mode(br_hs, 16.0, 20.0, 2, true).health_delta;
+    }
+    assert(br_10 == 0.0);
+    var br_80: f32 = 0.0;
+    for _ in 70 {
+        br_80 += hunger::tick_with_mode(br_hs, 16.0, 20.0, 2, true).health_delta;
+    }
+    assert(abs(br_80 - 1.0) < 0.001);
+
     // Starvation caps: Easy=10 HP, Normal=1 HP, Hard=0 HP
     var easy_hs = hunger::HungerState { food: 0, saturation: 0.0 };
     var easy_dmg: f32 = 0.0;

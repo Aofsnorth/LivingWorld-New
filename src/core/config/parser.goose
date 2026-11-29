@@ -121,7 +121,7 @@ fn parse_bool(s: const u8[:], fallback: bool) -> bool {
 
 fn parse_yaml(text: const u8[:]) -> Config {
     var cfg = default_config();
-    var section: i32 = 0;    // 0=root, 1=world, 2=java, 3=bedrock
+    var section: i32 = 0;    // 0=root, 1=world, 2=java, 3=bedrock, 4=mechanics
     var subsec:  i32 = 0;    // 0=none, 1=ops, 2=world.spawn, 3=world.weatherDurations
     var saw_ops = false;
     var pos: i64 = 0;
@@ -160,6 +160,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
             if key == "world" { section = 1; continue; }
             if key == "java" { section = 2; continue; }
             if key == "bedrock" { section = 3; continue; }
+            if key == "mechanics" { section = 4; continue; }
             section = 0;
             if key == "ops" {
                 subsec = 1;
@@ -184,6 +185,10 @@ fn parse_yaml(text: const u8[:]) -> Config {
             else if key == "motd" { copy_limited128(cfg.motd, val); }
             else if key == "pluginsDir" { copy_limited128(cfg.plugins_dir, val); }
             else if key == "defaultGamemode" { cfg.default_gamemode = parse_i64(val, 0) as i32; }
+            else if key == "mechanics_mode" || key == "mechanicsMode" {
+                if eq_ignore_case(val, "bedrock") { copy_limited(cfg.mechanics_mode, "bedrock"); }
+                else { copy_limited(cfg.mechanics_mode, "java"); }
+            }
         } else if section == 1 {
             if key == "spawn" && val.len == 0 { subsec = 2; continue; }
             if key == "weatherDurations" && val.len == 0 { subsec = 3; continue; }
@@ -247,6 +252,11 @@ fn parse_yaml(text: const u8[:]) -> Config {
             else if key == "authDisabled" { cfg.bedrock.auth_disabled = parse_bool(val, true); }
             else if key == "maxPlayers" { cfg.bedrock.max_players = parse_i64(val, 20) as i32; }
             else if key == "viewDistance" { cfg.bedrock.view_distance = parse_i64(val, 8) as i32; }
+        } else if section == 4 {
+            if key == "mode" {
+                if eq_ignore_case(val, "bedrock") { copy_limited(cfg.mechanics_mode, "bedrock"); }
+                else { copy_limited(cfg.mechanics_mode, "java"); }
+            }
         }
     }
     apply_env_overrides(cfg);

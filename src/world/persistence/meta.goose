@@ -9,11 +9,17 @@ import binary;
 import core.net;
 import world.chunk;
 
-const REGION_MAGIC:           const u8[:] = "LWR2";
-const CHUNK_FORMAT_VER_V5:    u8          = 5;
-const REGION_SLOTS:           i64         = 1024; // 32 * 32 chunks per region
-const JAVA_26_3_DATA_VERSION: i64         = 5023;
-const JAVA_26_3_MC_VERSION:   const u8[:] = "26.3";
+const REGION_MAGIC:             const u8[:] = "LWR2";
+const CHUNK_FORMAT_VER_V5:      u8          = 5;
+const CHUNK_FORMAT_VER_V6:      u8          = 6;
+const CHUNK_SEC_MODE_UNIFORM:   u8          = 0;
+const CHUNK_SEC_MODE_PALETTED:  u8          = 1;
+const CHUNK_SEC_MODE_DIRECT:    u8          = 2;
+const CHUNK_BIOME_MODE_UNIFORM: u8          = 0;
+const CHUNK_BIOME_MODE_MIXED:   u8          = 1;
+const REGION_SLOTS:             i64         = 1024; // 32 * 32 chunks per region
+const JAVA_26_3_DATA_VERSION:   i64         = 5023;
+const JAVA_26_3_MC_VERSION:     const u8[:] = "26.3";
 
 struct LevelMeta {
     seed:                 i64       = 0,

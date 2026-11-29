@@ -63,6 +63,7 @@ struct Config {
     motd:             u8[..128]      = "LivingWorld Server (Goose)",
     plugins_dir:      u8[..128]      = "",
     default_gamemode: i32            = 0,
+    mechanics_mode:   u8[..16]       = "java",
     default_op:       u8[..32]       = "Aofsnorth",
     ops:              u8[..32][..64] = [],
     world:            WorldConfig    = WorldConfig {},

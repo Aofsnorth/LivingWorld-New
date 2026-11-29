@@ -57,6 +57,11 @@ fn apply_env_kv(cfg: Config&, key: const u8[:], val: const u8[:]) -> bool {
         copy_limited128(cfg.java.mineskin_api_key, val);
         return true;
     }
+    if key == "LIVINGWORLD_MECHANICS_MODE" || key == "LW_MECHANICS_MODE" {
+        if eq_ignore_case(val, "bedrock") { copy_limited(cfg.mechanics_mode, "bedrock"); }
+        else { copy_limited(cfg.mechanics_mode, "java"); }
+        return true;
+    }
     return false;
 }
 
@@ -101,6 +106,10 @@ fn apply_env_overrides(cfg: Config&) {
     var b10: u8[>..] = [];
     if read_env_pair("LIVINGWORLD_MINESKIN_API_KEY", "LW_MINESKIN_API_KEY", b10) {
         let _ = apply_env_kv(cfg, "LIVINGWORLD_MINESKIN_API_KEY", b10);
+    }
+    var b11: u8[>..] = [];
+    if read_env_pair("LIVINGWORLD_MECHANICS_MODE", "LW_MECHANICS_MODE", b11) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_MECHANICS_MODE", b11);
     }
 }
 
@@ -166,6 +175,9 @@ fn default_yaml(out: u8[>..]&) {
     out.append("pluginsDir: \"\"\n\n");
     out.append("# Default gamemode for first-time players: 0=survival, 1=creative, 2=adventure, 3=spectator\n");
     out.append("defaultGamemode: 0\n\n");
+    out.append("# Server-wide combat & gameplay mechanics mode: java (default) | bedrock\n");
+    out.append("mechanics:\n");
+    out.append("  mode: java # java | bedrock\n\n");
     out.append("# Operators / admins (also mirrored to ops.txt)\n");
     out.append("ops: []\n\n");
     out.append("world:\n");

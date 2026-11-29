@@ -328,7 +328,7 @@ fn tick_all(mgr: Manager&, difficulty: i32) {
                 p.sprinting = false;
                 p.swimming = false;
             }
-            let hres = hunger::tick(p.hunger_state, p.health, p.max_health, difficulty);
+            let hres = hunger::tick_with_mode(p.hunger_state, p.health, p.max_health, difficulty, combat::is_bedrock_mechanics());
             if hres.health_delta != 0.0 {
                 if hres.health_delta < 0.0 {
                     record_damage_cause(p, "starve", "");

@@ -131,10 +131,294 @@ fn decode_chunk_v5(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool
     return decode_chunk_v5_checked(raw, cx, cz, c, err);
 }
 
-// Encodes a single chunk as a zlib-compressed v5 blob (matching LivingWorld compressChunkBlob(c.Encode())).
+// LivingWorld Chunk v6 binary format (paletted & uniform sections):
+//   byte     version (6)
+//   uint32le section bitmask (bit s set => section s is non-empty and follows)
+//   Per non-empty section (ascending section order):
+//     mode 0 (uniform):  u8(0) + u16le block_id (3 bytes)
+//     mode 1 (paletted): u8(1) + u8(palette_len - 1) + palette_len * u16le + 4096 * u8 indices
+//     mode 2 (direct):   u8(2) + 4096 * u16le block_ids
+//   uint32le biome bitmask (bit s set => section s biome data follows)
+//   Per present biome section (ascending section order):
+//     mode 0 (uniform): u8(0) + u16le biome_id (3 bytes)
+//     mode 1 (mixed):   u8(1) + 64 * u16le biome_ids
+fn encode_chunk_v6(c: chunk::Chunk&, out: u8[>..]&) {
+    out.push(CHUNK_FORMAT_VER_V6);
+    let mask_pos = out.len;
+    binary::write_u32le(out, 0);
+
+    var sec_mask: u32      = 0;
+    var pal:      u16[256] = [0; 256];
+    var idxs:     u8[4096] = [0; 4096];
+    var ht_idx:   i16[512] = [-1; 512];
+
+    for s in chunk::SECTIONS {
+        let uni, ublk = chunk::is_section_uniform_block(c, s);
+        if uni {
+            if ublk == 0 { continue; }
+            sec_mask |= (1 as u32) << (s as u32);
+            out.push(CHUNK_SEC_MODE_UNIFORM);
+            binary::write_u16le(out, ublk);
+            continue;
+        }
+
+        let slot = c.block_secs[s];
+        for h in 512 { ht_idx[h] = -1; }
+        var pal_len:  i32  = 0;
+        var direct:   bool = false;
+        var last_blk: u16  = 0;
+        var last_idx: u8   = 0;
+
+        for j in 4096 {
+            let blk = chunk::get_block_sec_at(slot, j);
+            if j > 0 && blk == last_blk {
+                idxs[j] = last_idx;
+                continue;
+            }
+            var h:     i64 = ((blk as i64) * 40503) & 511;
+            var found: i32 = -1;
+            while true {
+                let e = ht_idx[h];
+                if e < 0 { break; }
+                if pal[e] == blk {
+                    found = e;
+                    break;
+                }
+                h = (h + 1) & 511;
+            }
+            if found >= 0 {
+                last_blk = blk;
+                last_idx = found as u8;
+                idxs[j] = last_idx;
+            } else if pal_len < 256 {
+                let pi = pal_len;
+                pal[pi] = blk;
+                ht_idx[h] = pi as i16;
+                pal_len++;
+                last_blk = blk;
+                last_idx = pi as u8;
+                idxs[j] = last_idx;
+            } else {
+                direct = true;
+                break;
+            }
+        }
+
+        if !direct && pal_len == 1 {
+            if pal[0] == 0 { continue; }
+            sec_mask |= (1 as u32) << (s as u32);
+            out.push(CHUNK_SEC_MODE_UNIFORM);
+            binary::write_u16le(out, pal[0]);
+        } else if !direct {
+            sec_mask |= (1 as u32) << (s as u32);
+            out.push(CHUNK_SEC_MODE_PALETTED);
+            out.push((pal_len - 1) as u8);
+            for p in pal_len {
+                binary::write_u16le(out, pal[p]);
+            }
+            out.append(idxs);
+        } else {
+            sec_mask |= (1 as u32) << (s as u32);
+            out.push(CHUNK_SEC_MODE_DIRECT);
+            for j in 4096 {
+                binary::write_u16le(out, chunk::get_block_sec_at(slot, j));
+            }
+        }
+    }
+
+    out[mask_pos] = (sec_mask & 0xFF) as u8;
+    out[mask_pos + 1] = ((sec_mask >> 8) & 0xFF) as u8;
+    out[mask_pos + 2] = ((sec_mask >> 16) & 0xFF) as u8;
+    out[mask_pos + 3] = ((sec_mask >> 24) & 0xFF) as u8;
+
+    let biome_mask: u32 = 0x00FFFFFF; // all 24 sections
+    binary::write_u32le(out, biome_mask);
+    for s in chunk::SECTIONS {
+        let bbase = (s as i64) * 64;
+        let first = c.biomes[bbase];
+        var b_uni = true;
+        for j in 1..64 {
+            if c.biomes[bbase + j] != first {
+                b_uni = false;
+                break;
+            }
+        }
+        if b_uni {
+            out.push(CHUNK_BIOME_MODE_UNIFORM);
+            binary::write_u16le(out, first);
+        } else {
+            out.push(CHUNK_BIOME_MODE_MIXED);
+            for j in 64 {
+                binary::write_u16le(out, c.biomes[bbase + j]);
+            }
+        }
+    }
+}
+
+fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
+    if raw.len < 5 {
+        err_out.append("truncated chunk payload (< 5 bytes)");
+        return false;
+    }
+    if raw[0] != CHUNK_FORMAT_VER_V6 {
+        format(err_out, "unknown chunk format version ", raw[0], " (expected v6)");
+        return false;
+    }
+    let sec_mask, ok_m = binary::read_u32le(raw, 1);
+    if !ok_m {
+        err_out.append("corrupt chunk v6 section bitmask");
+        return false;
+    }
+    var pos: i64      = 5;
+    var pal: u16[256] = [0; 256];
+
+    chunk::clear_blocks(c);
+    for s in chunk::SECTIONS {
+        if (sec_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
+        if pos >= raw.len {
+            err_out.append("truncated chunk v6 block section mode");
+            return false;
+        }
+        let mode = raw[pos];
+        pos += 1;
+        if mode == CHUNK_SEC_MODE_UNIFORM {
+            if pos + 2 > raw.len {
+                err_out.append("truncated chunk v6 uniform block section");
+                return false;
+            }
+            let blk, _ = binary::read_u16le(raw, pos);
+            pos += 2;
+            c.block_secs[s] = chunk::encode_uniform_block(blk);
+        } else if mode == CHUNK_SEC_MODE_PALETTED {
+            if pos >= raw.len {
+                err_out.append("truncated chunk v6 paletted header");
+                return false;
+            }
+            let pal_len: i64 = (raw[pos] as i64) + 1;
+            pos += 1;
+            if pos + pal_len * 2 + 4096 > raw.len {
+                err_out.append("truncated chunk v6 paletted block section");
+                return false;
+            }
+            for p in pal_len {
+                let bid, _ = binary::read_u16le(raw, pos);
+                pos += 2;
+                pal[p] = bid;
+            }
+            let base = (s as i64) * 4096;
+            for j in 4096 {
+                let pi = raw[pos + j] as i64;
+                if pi >= pal_len {
+                    err_out.append("chunk v6 palette index out of bounds");
+                    return false;
+                }
+                let st = pal[pi];
+                if st != 0 { chunk::set_block_idx(c, base + j, st); }
+            }
+            pos += 4096;
+        } else if mode == CHUNK_SEC_MODE_DIRECT {
+            if pos + 4096 * 2 > raw.len {
+                err_out.append("truncated chunk v6 direct block section");
+                return false;
+            }
+            let base = (s as i64) * 4096;
+            for j in 4096 {
+                let st, _ = binary::read_u16le(raw, pos);
+                pos += 2;
+                if st != 0 { chunk::set_block_idx(c, base + j, st); }
+            }
+        } else {
+            format(err_out, "unknown chunk v6 section mode ", mode);
+            return false;
+        }
+    }
+    chunk::compact_block_sections(c);
+
+    chunk::fill_biomes(c, chunk::BIOME_PLAINS);
+    if pos + 4 <= raw.len {
+        let biome_mask, _ = binary::read_u32le(raw, pos);
+        pos += 4;
+        for s in chunk::SECTIONS {
+            if (biome_mask & ((1 as u32) << (s as u32))) == 0 { continue; }
+            if pos >= raw.len {
+                err_out.append("truncated chunk v6 biome mode");
+                return false;
+            }
+            let bmode = raw[pos];
+            pos += 1;
+            let bbase = (s as i64) * 64;
+            if bmode == CHUNK_BIOME_MODE_UNIFORM {
+                if pos + 2 > raw.len {
+                    err_out.append("truncated chunk v6 uniform biome section");
+                    return false;
+                }
+                let bid, _ = binary::read_u16le(raw, pos);
+                pos += 2;
+                let b8 = (bid & 0xFF) as u8;
+                for j in 64 {
+                    c.biomes[bbase + j] = b8;
+                }
+            } else if bmode == CHUNK_BIOME_MODE_MIXED {
+                if pos + 64 * 2 > raw.len {
+                    err_out.append("truncated chunk v6 mixed biome section");
+                    return false;
+                }
+                for j in 64 {
+                    let bid, _ = binary::read_u16le(raw, pos);
+                    pos += 2;
+                    c.biomes[bbase + j] = (bid & 0xFF) as u8;
+                }
+            } else {
+                format(err_out, "unknown chunk v6 biome mode ", bmode);
+                return false;
+            }
+        }
+    }
+
+    c.cx = cx;
+    c.cz = cz;
+    chunk::recompute_heightmap(c);
+    c.generated = true;
+    c.dirty = false;
+    c.light_dirty = true;
+    return true;
+}
+
+fn decode_chunk_v6(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
+    var err: u8[>..] = [];
+    return decode_chunk_v6_checked(raw, cx, cz, c, err);
+}
+
+// Default chunk encoder (writes compact paletted/uniform v6 format).
+fn encode_chunk(c: chunk::Chunk&, out: u8[>..]&) {
+    encode_chunk_v6(c, out);
+}
+
+// Transparently decodes both Chunk v6 (paletted/uniform) and legacy Chunk v5 payloads.
+fn decode_chunk_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&, err_out: u8[>..]&) -> bool {
+    if raw.len < 5 {
+        err_out.append("truncated chunk payload (< 5 bytes)");
+        return false;
+    }
+    if raw[0] == CHUNK_FORMAT_VER_V6 {
+        return decode_chunk_v6_checked(raw, cx, cz, c, err_out);
+    }
+    if raw[0] == CHUNK_FORMAT_VER_V5 {
+        return decode_chunk_v5_checked(raw, cx, cz, c, err_out);
+    }
+    format(err_out, "unknown chunk format version ", raw[0], " (expected v5 or v6)");
+    return false;
+}
+
+fn decode_chunk(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {
+    var err: u8[>..] = [];
+    return decode_chunk_checked(raw, cx, cz, c, err);
+}
+
+// Encodes a single chunk as a zlib-compressed v6 blob (backward-compatible reader accepts v5 & v6).
 fn encode_chunk_lwr2(c: chunk::Chunk&, out: u8[>..]&) {
     var raw: u8[>..] = [];
-    encode_chunk_v5(c, raw);
+    encode_chunk(c, raw);
     var comp: u8[>..] = [];
     if net::zlib_compress(raw, comp) && comp.len > 0 {
         out.append(comp);
@@ -150,9 +434,9 @@ fn decode_chunk_lwr2_checked(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chun
             err_out.append("failed to decompress LWR2 zlib chunk blob");
             return false;
         }
-        return decode_chunk_v5_checked(raw, cx, cz, c, err_out);
+        return decode_chunk_checked(raw, cx, cz, c, err_out);
     }
-    return decode_chunk_v5_checked(blob, cx, cz, c, err_out);
+    return decode_chunk_checked(blob, cx, cz, c, err_out);
 }
 
 fn decode_chunk_lwr2_at(blob: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&) -> bool {

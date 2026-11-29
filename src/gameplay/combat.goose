@@ -15,6 +15,17 @@ const PROTECTION_EPF_CAP:             i32 = 20; // 80% max damage reduction (20 
 const ATTACK_COOLDOWN_CRIT_THRESHOLD: f64 = 0.9;
 const VANILLA_FALL_SAFE_BLOCKS:       f64 = 3.0;
 
+// Server-wide mechanics mode flag: false = 1:1 Java mechanics (default), true = 1:1 Bedrock mechanics.
+var g_bedrock_mechanics: bool = false;
+
+fn set_bedrock_mechanics(enabled: bool) {
+    g_bedrock_mechanics = enabled;
+}
+
+fn is_bedrock_mechanics() -> bool {
+    return g_bedrock_mechanics;
+}
+
 struct Vec3 {
     x: f64 = 0.0,
     y: f64 = 0.0,
@@ -47,8 +58,56 @@ fn is_sword_item(item_id: u16) -> bool {
         || pr.name == "minecraft:netherite_sword";
 }
 
+// Exact Bedrock Edition melee weapon damage (total attack damage including 1.0 fist).
+fn bedrock_weapon_damage(item_name: const u8[:]) -> f64 {
+    if item_name.len == 0 { return 1.0; }
+    var name = item_name;
+    if name.len > 10 && name[..10] == "minecraft:" {
+        name = name[10..];
+    }
+    // Swords
+    if name == "wooden_sword" || name == "golden_sword" { return 5.0; }
+    if name == "stone_sword" || name == "copper_sword" { return 6.0; }
+    if name == "iron_sword" { return 7.0; }
+    if name == "diamond_sword" { return 8.0; }
+    if name == "netherite_sword" { return 9.0; }
+    // Axes
+    if name == "wooden_axe" || name == "golden_axe" { return 4.0; }
+    if name == "stone_axe" || name == "copper_axe" { return 5.0; }
+    if name == "iron_axe" { return 6.0; }
+    if name == "diamond_axe" { return 7.0; }
+    if name == "netherite_axe" { return 8.0; }
+    // Pickaxes
+    if name == "wooden_pickaxe" || name == "golden_pickaxe" { return 3.0; }
+    if name == "stone_pickaxe" || name == "copper_pickaxe" { return 4.0; }
+    if name == "iron_pickaxe" { return 5.0; }
+    if name == "diamond_pickaxe" { return 6.0; }
+    if name == "netherite_pickaxe" { return 7.0; }
+    // Shovels
+    if name == "wooden_shovel" || name == "golden_shovel" { return 2.0; }
+    if name == "stone_shovel" || name == "copper_shovel" { return 3.0; }
+    if name == "iron_shovel" { return 4.0; }
+    if name == "diamond_shovel" { return 5.0; }
+    if name == "netherite_shovel" { return 6.0; }
+    // Hoes
+    if name == "wooden_hoe" || name == "golden_hoe" { return 2.0; }
+    if name == "stone_hoe" || name == "copper_hoe" { return 3.0; }
+    if name == "iron_hoe" { return 4.0; }
+    if name == "diamond_hoe" { return 5.0; }
+    if name == "netherite_hoe" { return 6.0; }
+    // Special weapons
+    if name == "trident" { return 9.0; }
+    if name == "mace" { return 6.0; }
+    return 1.0;
+}
+
 // Vanilla Java 1.9+ / 26.3 sword attack damage (total melee damage including 1.0 base fist), or 1.0 for non-swords.
+// Uses Bedrock Edition sword damages when g_bedrock_mechanics is enabled.
 fn sword_damage(item_id: u16) -> f64 {
+    if g_bedrock_mechanics {
+        if !is_sword_item(item_id) { return 1.0; }
+        return bedrock_weapon_damage(item::props(item_id).name);
+    }
     if item_id == item::ITEM_WOODEN_SWORD { return 4.0; }
     if item_id == item::ITEM_STONE_SWORD { return 5.0; }
     if item_id == item::ITEM_IRON_SWORD { return 6.0; }
@@ -63,9 +122,12 @@ fn sword_damage(item_id: u16) -> f64 {
     return 1.0;
 }
 
-// Effective melee base damage for any held item (vanilla Java 26.3 total attack damage).
+// Effective melee base damage for any held item (Java 26.3 by default, or exact Bedrock Edition when g_bedrock_mechanics).
 fn weapon_damage(item_id: u16) -> f64 {
     if item_id == item::ITEM_AIR { return 1.0; }
+    if g_bedrock_mechanics {
+        return bedrock_weapon_damage(item::props(item_id).name);
+    }
     if is_sword_item(item_id) { return sword_damage(item_id); }
     let pr = item::props(item_id);
     if pr.name == "minecraft:stone_spear" || pr.name == "minecraft:copper_spear" { return 2.0; }
@@ -141,7 +203,9 @@ fn attack_cooldown_period(item_id: u16) -> f64 {
 }
 
 // Vanilla 1.9+ normalized attack cooldown progress: clamp((t + 0.5) / T, 0.0, 1.0).
+// In Bedrock mechanics mode, there is no attack cooldown so progress is immediately 1.0.
 fn attack_cooldown_strength(ticks_since_attack: f64, period_ticks: f64) -> f64 {
+    if g_bedrock_mechanics { return 1.0; }
     if period_ticks <= 0.0 { return 1.0; }
     let s = (ticks_since_attack + 0.5) / period_ticks;
     if s < 0.0 { return 0.0; }
@@ -151,6 +215,7 @@ fn attack_cooldown_strength(ticks_since_attack: f64, period_ticks: f64) -> f64 {
 
 // Normalized attack cooldown progress in [0.0, 1.0] for an item ID and tick counter.
 fn attack_cooldown_progress_item(attack_ticks: i32, item_id: u16) -> f64 {
+    if g_bedrock_mechanics { return 1.0; }
     let t: f64 = if attack_ticks < 0 { 0.0 } else { attack_ticks };
     let period = attack_cooldown_period(item_id);
     return attack_cooldown_strength(t, period);
@@ -158,6 +223,7 @@ fn attack_cooldown_progress_item(attack_ticks: i32, item_id: u16) -> f64 {
 
 // Normalized attack cooldown progress in [0.0, 1.0] for a held item name and tick counter.
 fn attack_cooldown_progress(attack_ticks: i32, held_item_name: const u8[:]) -> f64 {
+    if g_bedrock_mechanics { return 1.0; }
     let item_id: u16 = if held_item_name.len == 0 {
         item::ITEM_AIR
     } else {
@@ -178,7 +244,9 @@ fn attack_cooldown_step(progress: f64, steps: i32) -> i32 {
 }
 
 // Vanilla 1.9+ attack cooldown damage multiplier: 0.2 + ((t + 0.5) / T)^2 * 0.8.
+// In Bedrock mechanics mode, every swing deals full (1.0x) damage with no cooldown penalty.
 fn attack_cooldown_multiplier(ticks_since_attack: f64, period_ticks: f64) -> f64 {
+    if g_bedrock_mechanics { return 1.0; }
     let s = attack_cooldown_strength(ticks_since_attack, period_ticks);
     return 0.2 + s * s * 0.8;
 }
@@ -243,7 +311,7 @@ fn build_swing(held_item: u16, full_charge: bool, is_crit: bool, sprinting: bool
     let sword = is_sword_item(held_item);
     return AttackSwing {
         base_damage: weapon_damage(held_item),
-        is_sweep:    sword && full_charge && !is_crit && !sprinting,
+        is_sweep:    !g_bedrock_mechanics && sword && full_charge && !is_crit && !sprinting,
         is_critical: is_crit,
         sprinting:   sprinting,
     };
@@ -329,6 +397,7 @@ fn vanilla_sweep_damage(base: f64, sweeping_edge_level: i32) -> f64 {
 }
 
 // Vanilla 1.9+ sweep attack eligibility: sword held, cooldown > 0.9, on ground, not critical, not sprinting.
+// Disabled in Bedrock mechanics mode (Bedrock Edition has no sweep attack).
 fn is_sweep_attack(
     held_item:         u16,
     cooldown_strength: f64,
@@ -336,6 +405,7 @@ fn is_sweep_attack(
     is_crit:           bool,
     sprinting:         bool,
 ) -> bool {
+    if g_bedrock_mechanics { return false; }
     return is_sword_item(held_item)
         && cooldown_strength > ATTACK_COOLDOWN_CRIT_THRESHOLD
         && on_ground

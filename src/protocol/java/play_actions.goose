@@ -252,7 +252,7 @@ fn handle_play_actions(
             let cd_strength = player::attack_cooldown_strength(pmgr.players[c.player_idx]);
             let cd_mult = player::consume_attack_cooldown(pmgr.players[c.player_idx]);
             let scaled_dmg = base_dmg * cd_mult;
-            let is_crit = cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD && combat::is_critical_hit(
+            let is_crit = (combat::is_bedrock_mechanics() || cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD) && combat::is_critical_hit(
                 p_atk.fall_distance > 0.0,
                 p_atk.on_ground,
                 p_atk.sprinting,

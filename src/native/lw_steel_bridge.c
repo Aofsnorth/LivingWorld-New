@@ -20,6 +20,7 @@ static void *lw_lib_sym(lw_lib_handle h, const char *name) { return (void *)GetP
 static void lw_lib_close(lw_lib_handle h) { if (h) FreeLibrary(h); }
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 typedef void *lw_lib_handle;
 static lw_lib_handle lw_lib_open(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
 static void *lw_lib_sym(lw_lib_handle h, const char *name) { return dlsym(h, name); }
@@ -152,14 +153,41 @@ void lw_steel_shutdown(void) {
     }
 }
 
+static uint32_t lw_steel_default_workers(void) {
+    uint32_t cores = 2u;
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    if (si.dwNumberOfProcessors > 0u) {
+        cores = (uint32_t)si.dwNumberOfProcessors;
+    }
+#else
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n > 0) {
+        cores = (uint32_t)n;
+    }
+#endif
+    if (cores < 2u) cores = 2u;
+    if (cores > 8u) cores = 8u;
+    return cores;
+}
+
 bool lw_steel_init(int64_t seed, uint32_t workers, uint32_t cache_chunks, bool deterministic) {
     if (!lw_steel_ensure_loaded()) return false;
     if (g_steel_ctx && g_steel_seed == seed && g_steel_det == deterministic) {
         return true;
     }
     lw_steel_shutdown();
-    if (workers == 0) workers = 2;
-    if (cache_chunks == 0) cache_chunks = 64;
+    if (workers == 0u) {
+        workers = lw_steel_default_workers();
+    } else if (workers > 8u) {
+        workers = 8u;
+    }
+    if (cache_chunks == 0u) {
+        cache_chunks = 256u;
+    } else if (cache_chunks < 64u) {
+        cache_chunks = 64u;
+    }
     SteelBuffer err_buf;
     err_buf.data = NULL;
     err_buf.len = 0;
@@ -204,69 +232,94 @@ static bool lw_steel_decode_swg1(
     const uint8_t *data, size_t len,
     uint16_t *out_blocks, uint8_t *out_biomes
 ) {
-    if (!data || len < 8) return false;
+    if (!data || len < 8u) return false;
     if (data[0] != 'S' || data[1] != 'W' || data[2] != 'G' || data[3] != '1') return false;
 
-    size_t pos = 4;
+    size_t pos = 4u;
     uint16_t min_y_u = 0, sections = 0;
     if (!swg1_u16le(data, len, &pos, &min_y_u)) return false;
     if (!swg1_u16le(data, len, &pos, &sections)) return false;
     int16_t min_y = (int16_t)min_y_u;
     (void)min_y;
-    if (sections == 0 || sections > 64) return false;
-
-    memset(out_blocks, 0, 98304u * sizeof(uint16_t));
-    memset(out_biomes, 41, 1536u); /* default minecraft:plains = 41 */
+    if (sections == 0u || sections > 64u) return false;
 
     uint16_t bpal[4096];
     uint8_t biome_pal[64];
 
-    for (uint16_t sec = 0; sec < sections; sec++) {
-        uint16_t pal_len = 0;
+    for (uint16_t sec = 0u; sec < sections; sec++) {
+        uint16_t pal_len = 0u;
         if (!swg1_u16le(data, len, &pos, &pal_len)) return false;
-        if (pal_len == 0 || pal_len > 4096) return false;
+        if (pal_len == 0u || pal_len > 4096u) return false;
 
-        for (uint16_t i = 0; i < pal_len; i++) {
+        bool in_range = (sec < 24u);
+        for (uint16_t i = 0u; i < pal_len; i++) {
             const char *state_p = NULL, *def_p = NULL;
-            size_t state_n = 0, def_n = 0;
-            uint8_t flags = 0;
+            size_t state_n = 0u, def_n = 0u;
+            uint8_t flags = 0u;
             if (!swg1_str(data, len, &pos, &state_p, &state_n)) return false;
             if (!swg1_str(data, len, &pos, &def_p, &def_n)) return false;
             if (!swg1_u8(data, len, &pos, &flags)) return false;
-            bpal[i] = lw_block_resolve_swg1_state(state_p, state_n, def_p, def_n, flags);
+            if (in_range) {
+                bpal[i] = lw_block_resolve_swg1_state(state_p, state_n, def_p, def_n, flags);
+            }
         }
 
         if (len - pos < 4096u * 2u) return false;
-        if (sec < 24) {
+        if (in_range) {
             uint16_t *dst = out_blocks + ((size_t)sec * 4096u);
-            const uint8_t *src = data + pos;
-            for (size_t i = 0; i < 4096u; i++) {
-                uint16_t idx = (uint16_t)src[i * 2u] | ((uint16_t)src[i * 2u + 1u] << 8);
-                dst[i] = (idx < pal_len) ? bpal[idx] : 0u;
+            if (pal_len == 1u) {
+                uint16_t fill = bpal[0];
+                if (fill == 0u) {
+                    memset(dst, 0, 4096u * sizeof(uint16_t));
+                } else {
+                    for (size_t i = 0u; i < 4096u; i++) {
+                        dst[i] = fill;
+                    }
+                }
+            } else {
+                const uint8_t *src = data + pos;
+                for (size_t i = 0u; i < 4096u; i++) {
+                    uint16_t idx = (uint16_t)src[0] | ((uint16_t)src[1] << 8);
+                    src += 2u;
+                    dst[i] = (idx < pal_len) ? bpal[idx] : 0u;
+                }
             }
         }
         pos += 4096u * 2u;
 
-        uint16_t bpal_len = 0;
+        uint16_t bpal_len = 0u;
         if (!swg1_u16le(data, len, &pos, &bpal_len)) return false;
-        if (bpal_len == 0 || bpal_len > 64) return false;
-        for (uint16_t i = 0; i < bpal_len; i++) {
+        if (bpal_len == 0u || bpal_len > 64u) return false;
+        for (uint16_t i = 0u; i < bpal_len; i++) {
             const char *bname_p = NULL;
-            size_t bname_n = 0;
+            size_t bname_n = 0u;
             if (!swg1_str(data, len, &pos, &bname_p, &bname_n)) return false;
-            biome_pal[i] = lw_biome_id_by_name_raw(bname_p, bname_n);
+            if (in_range) {
+                biome_pal[i] = lw_biome_id_by_name_raw(bname_p, bname_n);
+            }
         }
 
         if (len - pos < 64u * 2u) return false;
-        if (sec < 24) {
+        if (in_range) {
             uint8_t *bdst = out_biomes + ((size_t)sec * 64u);
-            const uint8_t *bsrc = data + pos;
-            for (size_t i = 0; i < 64u; i++) {
-                uint16_t idx = (uint16_t)bsrc[i * 2u] | ((uint16_t)bsrc[i * 2u + 1u] << 8);
-                bdst[i] = (idx < bpal_len) ? biome_pal[idx] : 41u;
+            if (bpal_len == 1u) {
+                memset(bdst, biome_pal[0], 64u);
+            } else {
+                const uint8_t *bsrc = data + pos;
+                for (size_t i = 0u; i < 64u; i++) {
+                    uint16_t idx = (uint16_t)bsrc[0] | ((uint16_t)bsrc[1] << 8);
+                    bsrc += 2u;
+                    bdst[i] = (idx < bpal_len) ? biome_pal[idx] : 41u;
+                }
             }
         }
         pos += 64u * 2u;
+    }
+
+    if (sections < 24u) {
+        size_t rem = (size_t)(24u - sections);
+        memset(out_blocks + ((size_t)sections * 4096u), 0, rem * 4096u * sizeof(uint16_t));
+        memset(out_biomes + ((size_t)sections * 64u), 41, rem * 64u);
     }
 
     return true;

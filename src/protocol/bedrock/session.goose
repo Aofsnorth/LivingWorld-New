@@ -589,6 +589,18 @@ fn format_cooldown_actionbar(step: i32, out: u8[>..]&) {
 // Per-tick Bedrock visual melee attack-cooldown HUD synced via SetTitle (TITLE_ACTIONBAR).
 // Updates only when the quantized step (0..15) changes, and sends one clean clear when ready (progress >= 1.0).
 fn sync_attack_cooldown_hud(s: Server&, pmgr: player::Manager&) {
+    if combat::is_bedrock_mechanics() {
+        for i in s.peers.len {
+            if !s.peers[i].active || !s.peers[i].spawned { continue; }
+            if s.peers[i].cooldown_hud_step >= 0 {
+                g_sess_pkt.clear();
+                bedrock_packets::encode_set_title(g_sess_pkt, bedrock_packets::TITLE_ACTIONBAR, "", 0, 0, 0);
+                send_reliable(s, i, g_sess_pkt);
+                s.peers[i].cooldown_hud_step = -1;
+            }
+        }
+        return;
+    }
     for i in s.peers.len {
         if !s.peers[i].active || !s.peers[i].spawned { continue; }
         let pidx = s.peers[i].player_idx;

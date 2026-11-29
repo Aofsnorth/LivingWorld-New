@@ -396,13 +396,73 @@ fn test_lwr2_region_and_anvil_roundtrip() {
 
     var encoded: u8[>..] = [];
     persistence::encode_chunk_lwr2(c, encoded);
-    assert(encoded.len > 10 && encoded[0] == 0x78); // zlib-compressed Chunk v5 blob
+    assert(encoded.len > 10 && encoded[0] == 0x78); // zlib-compressed Chunk v6 blob
 
     var decoded = chunk::Chunk {};
     assert(persistence::decode_chunk_lwr2_at(encoded, -3, -2, decoded));
     assert(decoded.cx == -3 && decoded.cz == -2);
     assert(chunk::get_block(decoded, 5, 4, 5) == blocks::DIAMOND_ORE);
     assert(chunk::get_biome_3d(decoded, 5, 64, 5) == terrain::BIOME_DESERT);
+
+    // Chunk v6 vs v5 format verification: uniform (mode 0), paletted (mode 1), direct (mode 2),
+    // uniform/mixed biomes, size reduction vs v5, and backward-compatible v5 decoding.
+    var v6_src = chunk::Chunk {};
+    v6_src.cx = 7;
+    v6_src.cz = -4;
+    chunk::clear_blocks(v6_src);
+    chunk::fill_biomes(v6_src, terrain::BIOME_PLAINS);
+    // Section 0 (Y=-64..-49): uniform non-air section (mode 0 -> 3 bytes)
+    v6_src.block_secs[0] = chunk::encode_uniform_block(blocks::STONE);
+    // Section 1 (Y=-48..-33): paletted section (mode 1, 3 unique blocks)
+    chunk::set_block(v6_src, 0, -48, 0, blocks::DIRT);
+    chunk::set_block(v6_src, 1, -48, 0, blocks::GRASS_BLOCK);
+    chunk::set_block(v6_src, 2, -48, 0, blocks::DIAMOND_ORE);
+    // Section 2 (Y=-32..-17): direct section (mode 2, > 256 unique block states)
+    let sec2_base: i64 = 2 * 4096;
+    for j in 300 {
+        chunk::set_block_idx(v6_src, sec2_base + j, (j + 1) as u16);
+    }
+    // Uniform biome in section 0 (DESERT), mixed biome in section 1 (PLAINS + DESERT)
+    for j in 64 {
+        v6_src.biomes[j] = terrain::BIOME_DESERT;
+    }
+    v6_src.biomes[64 + 17] = terrain::BIOME_DESERT;
+
+    var raw_v6: u8[>..] = [];
+    var raw_v5: u8[>..] = [];
+    persistence::encode_chunk(v6_src, raw_v6);
+    persistence::encode_chunk_v5(v6_src, raw_v5);
+    assert(raw_v6.len > 5 && raw_v6[0] == persistence::CHUNK_FORMAT_VER_V6);
+    assert(raw_v5.len > 5 && raw_v5[0] == persistence::CHUNK_FORMAT_VER_V5);
+    // v6 must be significantly smaller than v5 (3B uniform + ~4.1KB paletted + 8.2KB direct vs 3 * 16.4KB)
+    assert(raw_v6.len * 3 < raw_v5.len);
+
+    var dec_v6 = chunk::Chunk {};
+    assert(persistence::decode_chunk(raw_v6, 7, -4, dec_v6));
+    assert(chunk::get_block(dec_v6, 8, -56, 8) == blocks::STONE);
+    let sec0_uni, sec0_blk = chunk::is_section_uniform_block(dec_v6, 0);
+    assert(sec0_uni && sec0_blk == blocks::STONE);
+    assert(chunk::get_block(dec_v6, 0, -48, 0) == blocks::DIRT);
+    assert(chunk::get_block(dec_v6, 1, -48, 0) == blocks::GRASS_BLOCK);
+    assert(chunk::get_block(dec_v6, 2, -48, 0) == blocks::DIAMOND_ORE);
+    assert(chunk::get_block(dec_v6, 3, -48, 0) == blocks::AIR);
+    for j in 300 {
+        assert(chunk::get_block_idx(dec_v6, sec2_base + j) == ((j + 1) as u16));
+    }
+    assert(chunk::get_block_idx(dec_v6, sec2_base + 300) == blocks::AIR);
+    assert(dec_v6.biomes[0] == terrain::BIOME_DESERT && dec_v6.biomes[63] == terrain::BIOME_DESERT);
+    assert(dec_v6.biomes[64] == terrain::BIOME_PLAINS && dec_v6.biomes[64 + 17] == terrain::BIOME_DESERT);
+
+    // Legacy v5 backward compatibility through unified decode_chunk & decode_chunk_lwr2_at
+    var dec_v5 = chunk::Chunk {};
+    assert(persistence::decode_chunk(raw_v5, 7, -4, dec_v5));
+    assert(chunk::get_block(dec_v5, 8, -56, 8) == blocks::STONE);
+    assert(chunk::get_block(dec_v5, 2, -48, 0) == blocks::DIAMOND_ORE);
+    assert(chunk::get_block_idx(dec_v5, sec2_base + 299) == 300);
+    assert(dec_v5.biomes[0] == terrain::BIOME_DESERT && dec_v5.biomes[64 + 17] == terrain::BIOME_DESERT);
+    var dec_v5_lwr = chunk::Chunk {};
+    assert(persistence::decode_chunk_lwr2_at(raw_v5, 7, -4, dec_v5_lwr));
+    assert(chunk::get_block(dec_v5_lwr, 8, -56, 8) == blocks::STONE);
 
     // Full LivingWorld on-disk LWR2 region + level.json roundtrip (<dim>/region/r.-1.-1.lwr)
     let tmp_dim = "worlds_lwr2_tmp";

@@ -184,6 +184,74 @@ fn test_combat_math() {
     // I-frames constants
     assert(combat::INVULN_TICKS == 10 && combat::IFRAMES_TICKS == 20);
     assert(combat::is_invulnerable(1) && !combat::is_invulnerable(0));
+
+    // 1:1 Bedrock mechanics mode (no cooldown, no sweep, exact Bedrock weapon damages)
+    assert(!combat::is_bedrock_mechanics());
+    combat::set_bedrock_mechanics(true);
+    assert(combat::is_bedrock_mechanics());
+
+    // Zero attack cooldown & full damage on every swing
+    assert(abs(combat::attack_cooldown_progress(0, "minecraft:diamond_sword") - 1.0) < 0.0001);
+    assert(abs(combat::attack_cooldown_progress_item(0, item::ITEM_WOODEN_AXE) - 1.0) < 0.0001);
+    assert(abs(combat::attack_cooldown_strength(0.0, 25.0) - 1.0) < 0.0001);
+    assert(abs(combat::attack_cooldown_multiplier(0.0, 25.0) - 1.0) < 0.0001);
+    assert(abs(combat::scale_attack_damage(8.0, 0.0, 12.5) - 8.0) < 0.0001);
+
+    // No sweep attack in Bedrock mode
+    assert(!combat::is_sweep_attack(item::ITEM_DIAMOND_SWORD, 1.0, true, false, false));
+    let br_swing = combat::build_swing(item::ITEM_DIAMOND_SWORD, true, false, false);
+    assert(!br_swing.is_sweep && abs(br_swing.base_damage - 8.0) < 0.0001);
+
+    // Exact Bedrock weapon damages (swords, axes, pickaxes, shovels, hoes, trident, mace, fist)
+    assert(abs(combat::weapon_damage(item::ITEM_WOODEN_SWORD) - 5.0) < 0.0001);
+    assert(abs(combat::weapon_damage(golden_sword) - 5.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::ITEM_STONE_SWORD) - 6.0) < 0.0001);
+    assert(abs(combat::weapon_damage(copper_sword) - 6.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::ITEM_IRON_SWORD) - 7.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::ITEM_DIAMOND_SWORD) - 8.0) < 0.0001);
+    assert(abs(combat::weapon_damage(netherite_sword) - 9.0) < 0.0001);
+
+    assert(abs(combat::weapon_damage(item::ITEM_WOODEN_AXE) - 4.0) < 0.0001);
+    assert(abs(combat::weapon_damage(golden_axe) - 4.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::ITEM_STONE_AXE) - 5.0) < 0.0001);
+    assert(abs(combat::weapon_damage(copper_axe) - 5.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::ITEM_IRON_AXE) - 6.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::ITEM_DIAMOND_AXE) - 7.0) < 0.0001);
+    assert(abs(combat::weapon_damage(netherite_axe) - 8.0) < 0.0001);
+
+    assert(abs(combat::bedrock_weapon_damage("minecraft:wooden_pickaxe") - 3.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:golden_pickaxe") - 3.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:stone_pickaxe") - 4.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:copper_pickaxe") - 4.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:iron_pickaxe") - 5.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:diamond_pickaxe") - 6.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:netherite_pickaxe") - 7.0) < 0.0001);
+
+    assert(abs(combat::bedrock_weapon_damage("minecraft:wooden_shovel") - 2.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:golden_shovel") - 2.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:stone_shovel") - 3.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:copper_shovel") - 3.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:iron_shovel") - 4.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:diamond_shovel") - 5.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:netherite_shovel") - 6.0) < 0.0001);
+
+    assert(abs(combat::bedrock_weapon_damage("minecraft:wooden_hoe") - 2.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:golden_hoe") - 2.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:stone_hoe") - 3.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:copper_hoe") - 3.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:iron_hoe") - 4.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:diamond_hoe") - 5.0) < 0.0001);
+    assert(abs(combat::bedrock_weapon_damage("minecraft:netherite_hoe") - 6.0) < 0.0001);
+
+    assert(abs(combat::weapon_damage(trident_id) - 9.0) < 0.0001);
+    assert(abs(combat::weapon_damage(mace_id) - 6.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::ITEM_AIR) - 1.0) < 0.0001);
+
+    // Restore default Java mechanics mode
+    combat::set_bedrock_mechanics(false);
+    assert(!combat::is_bedrock_mechanics());
+    assert(abs(combat::weapon_damage(item::ITEM_DIAMOND_SWORD) - 7.0) < 0.0001);
+    assert(abs(combat::weapon_damage(item::ITEM_DIAMOND_AXE) - 9.0) < 0.0001);
 }
 
 fn test_experience_curves() {

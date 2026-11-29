@@ -11,6 +11,7 @@ import core.net;
 import core.version;
 import core.access;
 import gameplay.permission;
+import gameplay.combat;
 import entity.drops;
 import gameplay.container;
 import command.command;
@@ -36,6 +37,7 @@ fn init_server(
 ) {
     rt.cfg = cfg;
     logging::debug_enabled = cfg.java.debug_chunks;
+    combat::set_bedrock_mechanics(config::eq_ignore_case(cfg.mechanics_mode, "bedrock"));
 
     // 1. Resolve world seed & level metadata from <dir>/dimensions/level.json (exact LivingWorld layout)
     var seed = cfg.world.seed;
@@ -140,7 +142,7 @@ fn start_server(
         java_proto::stop(java_srv);
         return false;
     }
-    if resourcepack::load_bedrock_pack_dir(resourcepack::g_packs, "packs/livingworld_java_cooldown", false) {
+    if !combat::is_bedrock_mechanics() && resourcepack::load_bedrock_pack_dir(resourcepack::g_packs, "packs/livingworld_java_cooldown", false) {
         logging::info("bedrock", "Loaded optional Bedrock HUD resource pack: packs/livingworld_java_cooldown");
     }
     bedrock_proto::nethernet_start_with_advertise(rt.cfg.bedrock.bind, rt.cfg.bedrock.port, rt.cfg.bedrock.advertise_ip);

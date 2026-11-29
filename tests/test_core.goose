@@ -498,7 +498,17 @@ fn test_config_parser() {
     assert(file_cfg.java.port == 25565);
     assert(file_cfg.bedrock.port == 19132);
     assert(file_cfg.world.spawn_mode == "java");
+    assert(file_cfg.mechanics_mode == "java");
     assert(config::is_op(file_cfg, "aofsnorth"));
+
+    // mechanics.mode (YAML section + root mechanics_mode + LW_MECHANICS_MODE / LIVINGWORLD_MECHANICS_MODE env)
+    let mech_yaml = "mechanics:\n  mode: bedrock\n";
+    let mech_cfg = config::parse_yaml(mech_yaml);
+    assert(mech_cfg.mechanics_mode == "bedrock");
+    let mech_root_cfg = config::parse_yaml("mechanics_mode: BEDROCK\n");
+    assert(mech_root_cfg.mechanics_mode == "bedrock");
+    let mech_invalid_cfg = config::parse_yaml("mechanics:\n  mode: unknown\n");
+    assert(mech_invalid_cfg.mechanics_mode == "java");
 
     // LIVINGWORLD_* and LW_* env override parity
     assert(config::apply_env_kv(cfg, "LIVINGWORLD_SERVER_NAME", "EnvWorld"));
@@ -506,6 +516,10 @@ fn test_config_parser() {
     assert(config::apply_env_kv(cfg, "LIVINGWORLD_JAVA_PORT", "25599"));
     assert(config::apply_env_kv(cfg, "LIVINGWORLD_BEDROCK_PORT", "19199"));
     assert(config::apply_env_kv(cfg, "LIVINGWORLD_SPAWN_MODE", "java"));
+    assert(config::apply_env_kv(cfg, "LW_MECHANICS_MODE", "bedrock"));
+    assert(cfg.mechanics_mode == "bedrock");
+    assert(config::apply_env_kv(cfg, "LIVINGWORLD_MECHANICS_MODE", "java"));
+    assert(cfg.mechanics_mode == "java");
     assert(config::apply_env_kv(cfg, "LW_ONLINE_MODE", "true"));
     assert(config::apply_env_kv(cfg, "LW_DIFFICULTY", "easy"));
     assert(cfg.server_name == "EnvWorld" && cfg.plugins_dir == "/opt/plugins");
