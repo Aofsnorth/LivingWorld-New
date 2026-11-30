@@ -1,0 +1,94 @@
+// Bedrock 26.66 (1.26.66 / Protocol 2225) LevelDB key encoding, level.dat header, and cross-edition metadata bridge.
+namespace worldconvert_bedrock;
+
+import std;
+import binary;
+import world.persistence;
+
+const BEDROCK_LEVELDAT_STORAGE_VERSION: i32         = 10;
+const BEDROCK_INVENTORY_VERSION:        const u8[:] = "1.26.66";
+const BEDROCK_CHUNK_VERSION:            u8          = 40;
+const BEDROCK_SUBCHUNK_VERSION:         u8          = 9;
+
+// Bedrock LevelDB chunk record tags
+const LDB_TAG_DATA_3D:         u8 = 43; // 0x2B (Heightmap + 3D Biomes)
+const LDB_TAG_VERSION:         u8 = 44; // 0x2C (ChunkVersion)
+const LDB_TAG_SUBCHUNK_PREFIX: u8 = 47; // 0x2F (+ i8 subchunk index)
+const LDB_TAG_BLOCK_ENTITY:    u8 = 49; // 0x31
+const LDB_TAG_ENTITY:          u8 = 50; // 0x32 (legacy)
+const LDB_TAG_FINALIZED_STATE: u8 = 54; // 0x36
+
+// Encodes a canonical Bedrock LevelDB key:
+// Overworld (dim == 0): [cx:i32le][cz:i32le][tag:u8] (+ [subchunk_y:i8] if has_subchunk) -> 9 or 10 bytes
+// Nether/End (dim != 0): [cx:i32le][cz:i32le][dim:i32le][tag:u8] (+ [subchunk_y:i8] if has_subchunk) -> 13 or 14 bytes
+fn encode_leveldb_chunk_key(
+    cx:           i32,
+    cz:           i32,
+    dim_id:       i32,
+    tag:          u8,
+    has_subchunk: bool,
+    subchunk_y:   i8,
+    out:          u8[>..]&,
+) {
+    binary::write_i32le(out, cx);
+    binary::write_i32le(out, cz);
+    if dim_id != 0 {
+        binary::write_i32le(out, dim_id);
+    }
+    out.push(tag);
+    if has_subchunk {
+        out.push(subchunk_y as! u8);
+    }
+}
+
+struct BedrockLevelDatHeader {
+    storage_version: i32 = 10,
+    payload_len:     i32 = 0,
+}
+
+fn encode_leveldat_header(payload_len: i32, out: u8[>..]&) {
+    binary::write_i32le(out, BEDROCK_LEVELDAT_STORAGE_VERSION);
+    binary::write_i32le(out, payload_len);
+}
+
+fn decode_leveldat_header(raw: const u8[:]) -> BedrockLevelDatHeader, bool {
+    if raw.len < 8 { return BedrockLevelDatHeader {}, false; }
+    let ver, ok1 = binary::read_i32le(raw, 0);
+    let plen, ok2 = binary::read_i32le(raw, 4);
+    if !ok1 || !ok2 || ver != BEDROCK_LEVELDAT_STORAGE_VERSION || plen < 0 || 8 + (plen as i64) > raw.len {
+        return BedrockLevelDatHeader {}, false;
+    }
+    return BedrockLevelDatHeader { storage_version: ver, payload_len: plen }, true;
+}
+
+// Cross-edition save metadata projection (Java 26.3 DataVersion 5023 <-> Bedrock 26.66 StorageVersion 10).
+struct BedrockWorldMeta {
+    storage_version: i32 = 10,
+    random_seed:     i64 = 0,
+    time:            i64 = 6000,
+    rain_level:      f32 = 0.0,
+    lightning_level: f32 = 0.0,
+    java_data_ver:   i64 = 5023,
+}
+
+fn java_meta_to_bedrock(m: persistence::LevelMeta) -> BedrockWorldMeta {
+    return BedrockWorldMeta {
+        storage_version: BEDROCK_LEVELDAT_STORAGE_VERSION,
+        random_seed:     m.seed,
+        time:            m.daytime,
+        rain_level:      if m.raining { 1.0 } else { 0.0 },
+        lightning_level: if m.thundering { 1.0 } else { 0.0 },
+        java_data_ver:   m.data_version,
+    };
+}
+
+fn bedrock_meta_to_java(b: BedrockWorldMeta) -> persistence::LevelMeta {
+    var m = persistence::LevelMeta {};
+    m.seed = b.random_seed;
+    m.daytime = b.time;
+    m.raining = b.rain_level > 0.2;
+    m.thundering = b.lightning_level > 0.2;
+    m.data_version = persistence::JAVA_26_3_DATA_VERSION;
+    m.minecraft_version = "26.3";
+    return m;
+}
