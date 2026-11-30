@@ -4,19 +4,23 @@ LivingWorld-New Official Vanilla Java 26.3 Oracle Runner.
 
 Launches the official Minecraft 26.3 server (.cache/mc-26.3/server.jar) in an
 isolated temporary directory with fixed seed, online-mode=false, configurable
-level-type (default minecraft:flat), and deterministic /tick freeze + /tick step <N>
-control via stdin or Source RCON.
+level-type (default minecraft:flat), strict Java 26.3 / protocol 777 / data
+version 5023 verification, deterministic /tick freeze + /tick step <N> control
+via stdin or Source RCON, and guaranteed process-tree / orphan cleanup.
 
-Can be used both as a standalone CLI and imported by tools/difftest/difftest.py.
+Can be used both as a standalone CLI and imported by tools/difftest/difftest.py
+and tools/oracle/java_pool.py.
 
 Examples:
-  python tools/oracle/run_java_oracle.py --verify-boot
-  python tools/oracle/run_java_oracle.py --seed 12345 --ticks 20 --port 25566 --verify-boot
-  python tools/oracle/run_java_oracle.py --seed 12345 --port 25566 --rcon-port 25575
+  python tools/oracle/run_java_oracle.py --check-jar-only
+  python tools/oracle/run_java_oracle.py --verify-boot --port-range 20400-20499
+  python tools/oracle/run_java_oracle.py --seed 12345 --ticks 20 --port 20400 --verify-boot
+  python tools/oracle/run_java_oracle.py --seed 12345 --port 20400 --rcon-port 20401
 """
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import queue
@@ -30,12 +34,59 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+from java_pool import PortAllocator, is_tcp_port_free, kill_process_tree  # noqa: E402
+from java_version import (  # noqa: E402
+    EXPECTED_DATA_VERSION,
+    EXPECTED_JAVA_VERSION,
+    EXPECTED_PROTOCOL_VERSION,
+    JarVersionInfo,
+    OracleVersionError,
+    resolve_default_jar,
+    verify_java_jar,
+    verify_runtime_status,
+    verify_runtime_version_log,
+)
+
+DEFAULT_JAR = resolve_default_jar()
+DONE_RE = re.compile(r'Done \(([0-9.]+)s\)! For help, type "help"')
+
+_LIVE_SERVERS_LOCK = threading.Lock()
+_LIVE_SERVERS: list[weakref.ReferenceType["JavaOracleServer"]] = []
 
 
-DEFAULT_JAR = os.path.join(".cache", "mc-26.3", "server.jar")
-DONE_RE = re.compile(r"Done \(([0-9.]+)s\)! For help, type \"help\"")
+def _cleanup_live_servers() -> None:
+    with _LIVE_SERVERS_LOCK:
+        refs = list(_LIVE_SERVERS)
+    for ref in refs:
+        srv = ref()
+        if srv is not None:
+            try:
+                srv.stop(timeout=5.0)
+            except Exception:
+                pass
+
+
+atexit.register(_cleanup_live_servers)
+
+
+def parse_port_range(spec: str) -> tuple[int, int]:
+    """Parse a 'MIN-MAX' port range string into (port_min, port_max)."""
+    raw = spec.strip()
+    parts = raw.split("-")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid port range {spec!r}; expected 'MIN-MAX' (e.g. '20400-20499')")
+    lo, hi = int(parts[0].strip()), int(parts[1].strip())
+    if lo <= 0 or hi > 65535 or lo > hi:
+        raise ValueError(f"Port range out of bounds: {lo}-{hi}")
+    return lo, hi
 
 
 class RconError(RuntimeError):
@@ -49,6 +100,7 @@ class RconClient:
     SERVERDATA_AUTH_RESPONSE = 2
     SERVERDATA_EXECCOMMAND = 2
     SERVERDATA_RESPONSE_VALUE = 0
+    MAX_PACKET_LEN = 1024 * 1024
 
     def __init__(self, host: str, port: int, password: str, timeout: float = 10.0):
         self.host = host
@@ -105,6 +157,8 @@ class RconClient:
 
     def _recv_packet(self) -> tuple[int, int, str]:
         length = struct.unpack("<i", self._recv_exact(4))[0]
+        if length < 10 or length > self.MAX_PACKET_LEN:
+            raise RconError(f"Invalid RCON packet length: {length}")
         raw = self._recv_exact(length)
         req_id, ptype = struct.unpack("<ii", raw[:8])
         payload = raw[8:-2].decode("utf-8", errors="replace")
@@ -120,7 +174,7 @@ class JavaOracleServer:
 
     def __init__(
         self,
-        jar_path: str = DEFAULT_JAR,
+        jar_path: str | None = None,
         seed: str | int = 12345,
         port: int = 25566,
         level_type: str = "minecraft:flat",
@@ -135,8 +189,11 @@ class JavaOracleServer:
         boot_timeout: float = 90.0,
         echo_logs: bool = False,
         jvm_args: list[str] | None = None,
+        verify_version: bool = True,
+        verify_status_ping: bool = True,
     ):
-        self.jar_path = os.path.abspath(jar_path)
+        resolved_jar = jar_path if jar_path is not None else resolve_default_jar()
+        self.jar_path = os.path.abspath(resolved_jar)
         self.seed = str(seed)
         self.port = int(port)
         self.level_type = level_type
@@ -147,9 +204,11 @@ class JavaOracleServer:
         self.memory = memory
         self.java_bin = java_bin
         self.keep_dir = keep_dir
-        self.boot_timeout = boot_timeout
+        self.boot_timeout = float(boot_timeout)
         self.echo_logs = echo_logs
         self.jvm_args = list(jvm_args or [])
+        self.verify_version = bool(verify_version)
+        self.verify_status_ping = bool(verify_status_ping)
 
         self._owns_dir = work_dir is None
         self.work_dir = os.path.abspath(work_dir) if work_dir else ""
@@ -160,6 +219,12 @@ class JavaOracleServer:
         self._reader_thread: threading.Thread | None = None
         self.boot_seconds: float | None = None
         self.frozen = False
+        self.jar_info: JarVersionInfo | None = None
+        self.runtime_version: str | None = None
+        self.status_response: dict[str, Any] | None = None
+
+        with _LIVE_SERVERS_LOCK:
+            _LIVE_SERVERS.append(weakref.ref(self))
 
     def __enter__(self) -> "JavaOracleServer":
         self.start()
@@ -168,9 +233,44 @@ class JavaOracleServer:
     def __exit__(self, exc_type, exc, tb) -> None:
         self.stop()
 
+    def is_alive(self) -> bool:
+        """Return True if the managed Java server process is currently running."""
+        return self.proc is not None and self.proc.poll() is None
+
+    def oracle_config_dict(self) -> dict[str, Any]:
+        """Return a canonical config dictionary suitable for trace cache keying."""
+        return {
+            "level_type": self.level_type,
+            "gamemode": self.gamemode,
+            "difficulty": self.difficulty,
+            "memory": self.memory,
+            "jvm_args": list(self.jvm_args),
+            "expected_version": EXPECTED_JAVA_VERSION,
+            "expected_protocol": EXPECTED_PROTOCOL_VERSION,
+            "expected_data_version": EXPECTED_DATA_VERSION,
+        }
+
     def _prepare_dir(self) -> None:
         if not os.path.isfile(self.jar_path):
             raise FileNotFoundError(f"Vanilla server.jar not found at: {self.jar_path}")
+
+        if self.verify_version:
+            self.jar_info = verify_java_jar(
+                self.jar_path,
+                expected_version=EXPECTED_JAVA_VERSION,
+                expected_protocol=EXPECTED_PROTOCOL_VERSION,
+                expected_data_version=EXPECTED_DATA_VERSION,
+            )
+
+        if self.port <= 0 or self.port > 65535:
+            raise ValueError(f"Invalid server port: {self.port}")
+        if not is_tcp_port_free(self.port):
+            raise OSError(f"TCP port {self.port} is already in use on 127.0.0.1")
+        if self.rcon_port > 0:
+            if self.rcon_port == self.port:
+                raise ValueError(f"rcon_port ({self.rcon_port}) cannot equal server port ({self.port})")
+            if not is_tcp_port_free(self.rcon_port):
+                raise OSError(f"RCON TCP port {self.rcon_port} is already in use on 127.0.0.1")
 
         if not self.work_dir:
             self.work_dir = tempfile.mkdtemp(prefix="lw_java_oracle_")
@@ -229,13 +329,19 @@ class JavaOracleServer:
                 f.write(f"{k}={v}\n")
 
     def _pump_stdout(self) -> None:
-        assert self.proc is not None and self.proc.stdout is not None
-        for raw_line in self.proc.stdout:
-            line = raw_line.rstrip("\r\n")
-            self.logs.append(line)
-            self._log_queue.put(line)
-            if self.echo_logs:
-                print(f"[vanilla-26.3] {line}", file=sys.stderr, flush=True)
+        proc = self.proc
+        if proc is None or proc.stdout is None:
+            return
+        try:
+            for raw_line in proc.stdout:
+                line = raw_line.rstrip("\r\n")
+                self.logs.append(line)
+                self._log_queue.put(line)
+                if self.echo_logs:
+                    print(f"[vanilla-26.3] {line}", file=sys.stderr, flush=True)
+        except ValueError:
+            # Pipe closed during shutdown
+            pass
 
     def _drain_queue(self) -> list[str]:
         out: list[str] = []
@@ -252,7 +358,6 @@ class JavaOracleServer:
         collected: list[str] = []
         while time.monotonic() < deadline:
             if self.proc is not None and self.proc.poll() is not None:
-                # Drain any remaining lines before failing
                 collected.extend(self._drain_queue())
                 for line in collected:
                     m = regex.search(line)
@@ -288,29 +393,53 @@ class JavaOracleServer:
             self.jar_path,
             "nogui",
         ]
-        self.proc = subprocess.Popen(
-            cmd,
-            cwd=self.work_dir,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-        )
-        self._reader_thread = threading.Thread(target=self._pump_stdout, daemon=True)
-        self._reader_thread.start()
+        popen_kwargs: dict[str, Any] = {
+            "cwd": self.work_dir,
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            popen_kwargs["start_new_session"] = True
 
-        match, _ = self.wait_for_log(DONE_RE, timeout=self.boot_timeout)
-        self.boot_seconds = float(match.group(1))
+        try:
+            self.proc = subprocess.Popen(cmd, **popen_kwargs)
+            self._reader_thread = threading.Thread(target=self._pump_stdout, daemon=True)
+            self._reader_thread.start()
 
-        if self.rcon_port > 0:
-            self.wait_for_log(r"RCON running on", timeout=10.0)
-            self._rcon = RconClient("127.0.0.1", self.rcon_port, self.rcon_password)
-            self._rcon.connect()
+            match, _ = self.wait_for_log(DONE_RE, timeout=self.boot_timeout)
+            self.boot_seconds = float(match.group(1))
 
-        return self.boot_seconds
+            if self.verify_version:
+                self.runtime_version = verify_runtime_version_log(
+                    self.logs,
+                    expected_version=EXPECTED_JAVA_VERSION,
+                )
+
+            if self.verify_status_ping:
+                self.status_response = verify_runtime_status(
+                    "127.0.0.1",
+                    self.port,
+                    expected_version=EXPECTED_JAVA_VERSION,
+                    expected_protocol=EXPECTED_PROTOCOL_VERSION,
+                    timeout=min(10.0, self.boot_timeout),
+                )
+
+            if self.rcon_port > 0:
+                self.wait_for_log(r"RCON running on", timeout=10.0)
+                self._rcon = RconClient("127.0.0.1", self.rcon_port, self.rcon_password)
+                self._rcon.connect()
+
+            return self.boot_seconds
+        except Exception:
+            self.stop(timeout=5.0)
+            raise
 
     def send_command(
         self,
@@ -359,8 +488,6 @@ class JavaOracleServer:
             return ""
         if not self.frozen:
             self.tick_freeze(timeout=timeout)
-        # Vanilla 26.3 logs "Stepping <N> tick(s)" and then "Stopped stepping after <N> ticks..."
-        # or "Stepped <N> ticks" depending on sub-version; match completion cleanly.
         out = self.send_command(
             f"tick step {int(ticks)}",
             wait_pattern=r"(?:Stopped stepping|Stepped \d+ tick|Stepping \d+ tick)",
@@ -394,29 +521,50 @@ class JavaOracleServer:
             self._rcon = None
 
         rc: int | None = None
-        if self.proc is not None:
-            if self.proc.poll() is None:
+        proc = self.proc
+        if proc is not None:
+            pid = proc.pid
+            if proc.poll() is None:
                 try:
-                    if self.proc.stdin is not None:
-                        self.proc.stdin.write("stop\n")
-                        self.proc.stdin.flush()
+                    if proc.stdin is not None and not proc.stdin.closed:
+                        proc.stdin.write("stop\n")
+                        proc.stdin.flush()
                 except Exception:
                     pass
                 try:
-                    rc = self.proc.wait(timeout=timeout)
+                    rc = proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
-                    self.proc.terminate()
                     try:
-                        rc = self.proc.wait(timeout=5.0)
+                        proc.terminate()
+                        rc = proc.wait(timeout=5.0)
                     except subprocess.TimeoutExpired:
-                        self.proc.kill()
-                        rc = self.proc.wait(timeout=5.0)
+                        kill_process_tree(pid)
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            rc = proc.wait(timeout=5.0)
+                        except subprocess.TimeoutExpired:
+                            rc = -1
             else:
-                rc = self.proc.returncode
+                rc = proc.returncode
+
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
             self.proc = None
+
+        if self._reader_thread is not None and self._reader_thread.is_alive():
+            self._reader_thread.join(timeout=2.0)
+        self._reader_thread = None
 
         if self._owns_dir and not self.keep_dir and self.work_dir and os.path.isdir(self.work_dir):
             shutil.rmtree(self.work_dir, ignore_errors=True)
+            self.work_dir = ""
         return rc
 
 
@@ -424,10 +572,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="Launch and deterministically step official Vanilla Java 26.3 server (.cache/mc-26.3/server.jar)."
     )
-    ap.add_argument("--jar", default=DEFAULT_JAR, help="Path to official Minecraft 26.3 server.jar")
+    ap.add_argument("--jar", default=None, help="Path to official Minecraft 26.3 server.jar")
     ap.add_argument("--seed", default="12345", help="Fixed world seed (default: 12345)")
     ap.add_argument("--ticks", type=int, default=0, help="Number of ticks to step deterministically after /tick freeze")
     ap.add_argument("--port", type=int, default=25566, help="TCP port to bind the vanilla server (default: 25566)")
+    ap.add_argument(
+        "--port-range",
+        default=None,
+        help="Optional 'MIN-MAX' TCP port range (e.g. 20400-20499) for automatic free port allocation",
+    )
     ap.add_argument("--level-type", default="minecraft:flat", help="World level-type (default: minecraft:flat)")
     ap.add_argument("--gamemode", default="creative", help="Default gamemode (default: creative)")
     ap.add_argument("--difficulty", default="normal", help="World difficulty (default: normal)")
@@ -442,6 +595,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--command", action="append", default=[], help="Command to execute after boot/freeze (repeatable)")
     ap.add_argument("--echo-logs", action="store_true", help="Stream vanilla server logs to stderr")
     ap.add_argument(
+        "--skip-version-check",
+        action="store_true",
+        help="Skip strict Java 26.3 / protocol 777 / data version 5023 verification (not recommended)",
+    )
+    ap.add_argument(
+        "--no-status-ping",
+        action="store_true",
+        help="Skip live TCP Server List Ping (SLP) protocol 777 readiness check",
+    )
+    ap.add_argument(
+        "--check-jar-only",
+        action="store_true",
+        help="Verify server.jar version.json (26.3 / 777 / 5023) and print SHA-256 JSON without booting",
+    )
+    ap.add_argument(
         "--verify-boot",
         action="store_true",
         help="Boot server, run /tick freeze (+ /tick step if --ticks > 0), stop cleanly, and print JSON status",
@@ -453,14 +621,39 @@ def main(argv: list[str] | None = None) -> int:
     ap = build_arg_parser()
     args = ap.parse_args(argv)
 
+    jar_path = os.path.abspath(args.jar) if args.jar else resolve_default_jar()
+
+    if args.check_jar_only:
+        try:
+            info = verify_java_jar(jar_path)
+            print(json.dumps({"ok": True, **info.to_dict()}, indent=2))
+            return 0
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc), "jar": jar_path}, indent=2))
+            return 1
+
+    port = int(args.port)
+    rcon_port = int(args.rcon_port)
+    if args.port_range:
+        try:
+            lo, hi = parse_port_range(args.port_range)
+            alloc = PortAllocator(lo, hi)
+            if rcon_port == -1:
+                port, rcon_port = alloc.allocate(2)
+            else:
+                port = alloc.allocate_one()
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc), "jar": jar_path}, indent=2))
+            return 1
+
     oracle = JavaOracleServer(
-        jar_path=args.jar,
+        jar_path=jar_path,
         seed=args.seed,
-        port=args.port,
+        port=port,
         level_type=args.level_type,
         gamemode=args.gamemode,
         difficulty=args.difficulty,
-        rcon_port=args.rcon_port,
+        rcon_port=rcon_port,
         rcon_password=args.rcon_password,
         memory=args.memory,
         java_bin=args.java,
@@ -468,6 +661,8 @@ def main(argv: list[str] | None = None) -> int:
         keep_dir=args.keep_dir,
         boot_timeout=args.timeout,
         echo_logs=args.echo_logs,
+        verify_version=not args.skip_version_check,
+        verify_status_ping=not args.no_status_ping,
     )
 
     stop_event = threading.Event()
@@ -494,9 +689,12 @@ def main(argv: list[str] | None = None) -> int:
         if step_ticks > 0:
             step_out = oracle.tick_step(step_ticks)
 
-        summary = {
+        summary: dict[str, Any] = {
             "ok": True,
             "jar": oracle.jar_path,
+            "jar_info": oracle.jar_info.to_dict() if oracle.jar_info else None,
+            "runtime_version": oracle.runtime_version,
+            "status_version": (oracle.status_response or {}).get("version"),
             "seed": oracle.seed,
             "port": oracle.port,
             "level_type": oracle.level_type,
@@ -517,7 +715,7 @@ def main(argv: list[str] | None = None) -> int:
 
         # Daemon mode: print readiness JSON and wait until interrupted
         print(json.dumps(summary, indent=2), flush=True)
-        while not stop_event.is_set() and oracle.proc is not None and oracle.proc.poll() is None:
+        while not stop_event.is_set() and oracle.is_alive():
             stop_event.wait(0.25)
         oracle.stop()
         return 0

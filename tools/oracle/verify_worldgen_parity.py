@@ -363,6 +363,24 @@ def hash_block_states(blocks: list[str]) -> str:
 # ---------------------------------------------------------------------------
 # Java 26.3 server.jar runner per seed
 # ---------------------------------------------------------------------------
+def _kill_java_proc_tree(proc: subprocess.Popen[str]) -> None:
+    try:
+        from java_pool import kill_process_tree
+    except ImportError:
+        from tools.oracle.java_pool import kill_process_tree
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5.0)
+        except Exception:
+            kill_process_tree(proc.pid)
+            try:
+                proc.kill()
+                proc.wait(timeout=5.0)
+            except Exception:
+                pass
+
+
 def run_java_seed(
     jar_path: Path,
     seed: int,
@@ -385,28 +403,43 @@ def run_java_seed(
             "generate-structures=true\n",
             encoding="utf-8",
         )
+        popen_kwargs: dict[str, Any] = {
+            "cwd": str(d),
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            popen_kwargs["start_new_session"] = True
         proc = subprocess.Popen(
             ["java", "-Xms512M", "-Xmx1G", "-jar", str(jar_path), "nogui"],
-            cwd=str(d),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
+            **popen_kwargs,
         )
         assert proc.stdin is not None and proc.stdout is not None
-        stage = 0
-        for line in proc.stdout:
-            if stage == 0 and "Done (" in line:
-                proc.stdin.write("forceload add -32 -32 32 32\nsave-all flush\n")
-                proc.stdin.flush()
-                stage = 1
-            elif stage == 1 and "Saved the game" in line:
-                proc.stdin.write("stop\n")
-                proc.stdin.flush()
-                stage = 2
-        proc.wait(timeout=120)
-        if proc.returncode != 0:
-            raise RuntimeError(f"Java server.jar exited with code {proc.returncode} for seed {seed}")
+        try:
+            stage = 0
+            for line in proc.stdout:
+                if stage == 0 and "Done (" in line:
+                    proc.stdin.write("forceload add -32 -32 32 32\nsave-all flush\n")
+                    proc.stdin.flush()
+                    stage = 1
+                elif stage == 1 and "Saved the game" in line:
+                    proc.stdin.write("stop\n")
+                    proc.stdin.flush()
+                    stage = 2
+            proc.wait(timeout=120)
+            if proc.returncode != 0:
+                raise RuntimeError(f"Java server.jar exited with code {proc.returncode} for seed {seed}")
+        finally:
+            _kill_java_proc_tree(proc)
+            for pipe in (proc.stdin, proc.stdout):
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
 
         region_dir = d / "world" / "dimensions" / "minecraft" / "overworld" / "region"
         if not region_dir.is_dir():
@@ -419,14 +452,11 @@ def run_java_seed(
 
 
 def resolve_default_jar() -> Path:
-    candidates = [
-        Path("D:/LivingWorld-New/.cache/mc-26.3/server.jar"),
-        Path("C:/Users/Axeliory/AppData/Local/Temp/lw-oracle/java-26.3/server.jar"),
-    ]
-    for p in candidates:
-        if p.is_file():
-            return p
-    return candidates[0]
+    try:
+        from java_version import resolve_default_jar as _resolve_jar
+    except ImportError:
+        from tools.oracle.java_version import resolve_default_jar as _resolve_jar
+    return Path(_resolve_jar())
 
 
 def resolve_default_dll() -> Path:
@@ -509,6 +539,16 @@ def main() -> int:
     if not args.jar.is_file():
         print(f"[ERROR] Java 26.3 server.jar not found: {args.jar}", file=sys.stderr)
         return 2
+    _this_dir = str(Path(__file__).resolve().parent)
+    if _this_dir not in sys.path:
+        sys.path.insert(0, _this_dir)
+    from java_version import verify_java_jar
+
+    try:
+        jar_info = verify_java_jar(args.jar)
+    except Exception as exc:
+        print(f"[ERROR] Java 26.3 jar verification failed: {exc}", file=sys.stderr)
+        return 2
     if not args.dll.is_file():
         print(f"[ERROR] steel_bridge shared library not found: {args.dll}", file=sys.stderr)
         return 2
@@ -520,7 +560,8 @@ def main() -> int:
     t_start = time.time()
     print(
         f"=== LivingWorld Overworld Chunk-Hash Parity vs Java 26.3 ===\n"
-        f"JAR: {args.jar}\n"
+        f"JAR: {args.jar} (id={jar_info.version_id}, protocol={jar_info.protocol_version}, "
+        f"data_version={jar_info.data_version}, sha256={jar_info.sha256[:12]}...)\n"
         f"DLL: {args.dll}\n"
         f"Grid: {len(seeds)} seeds x {len(CHUNK_COORDS)} chunks = {len(seeds) * len(CHUNK_COORDS)} chunks "
         f"(workers={args.workers})"
