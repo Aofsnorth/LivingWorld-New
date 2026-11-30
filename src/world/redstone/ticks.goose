@@ -7,6 +7,7 @@ import world.world;
 import world.redstone.types;
 import world.redstone.power;
 import world.redstone.components;
+import world.redstone.pistons;
 import world.redstone.propagate;
 
 struct ActivePlate {
@@ -271,6 +272,13 @@ fn tick_scheduled(w: world::World&) -> i32 {
             }
         } else if is_observer(cur) {
             if tick_observer(w, st.dim, st.x, st.y, st.z) {
+                processed++;
+            }
+        } else if is_moving_piston(cur) {
+            if tick_moving_piston(w, st.dim, st.x, st.y, st.z) {
+                if st.dim == world::DIM_OVERWORLD {
+                    let _ = propagate_from(w, st.x, st.y, st.z);
+                }
                 processed++;
             }
         }
