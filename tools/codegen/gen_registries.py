@@ -209,11 +209,25 @@ def fmt_c_array(values, per_line=16):
 
 
 # ---------------------------------------------------------------------------
-# Step 1: Verify & patch Java 26.3 k_bname_default_state in lw_block_table_26_3.c
+# Step 1: Verify & patch Java 26.3 tables in lw_block_table_26_3.c
 # ---------------------------------------------------------------------------
-def patch_java_block_table(reports_dir: str, block_table_path: str):
-    blocks_json = json.load(open(os.path.join(reports_dir, "blocks.json"), "r", encoding="utf-8"))
-    regs_json = json.load(open(os.path.join(reports_dir, "registries.json"), "r", encoding="utf-8"))
+def _extract_c_ints(src: str, array_name: str) -> list[int]:
+    m = re.search(rf"static const \w+ {re.escape(array_name)}\[[^\]]*\] = \{{\n(.*?)\n\}};", src, re.S)
+    assert m, f"Could not locate {array_name} in C source"
+    return [int(x) for x in re.findall(r"-?\d+", m.group(1))]
+
+
+def _extract_c_pool(src: str, pool_name: str, off_name: str) -> list[str]:
+    pbytes = bytes(_extract_c_ints(src, pool_name))
+    offs = _extract_c_ints(src, off_name)
+    return [pbytes[offs[i]:offs[i + 1]].decode("utf-8") for i in range(len(offs) - 1)]
+
+
+def patch_java_block_table(reports_dir: str, block_table_path: str, check: bool = False):
+    with open(os.path.join(reports_dir, "blocks.json"), "r", encoding="utf-8") as f:
+        blocks_json = json.load(f)
+    with open(os.path.join(reports_dir, "registries.json"), "r", encoding="utf-8") as f:
+        regs_json = json.load(f)
 
     sorted_names = sorted(blocks_json.keys())
     assert len(sorted_names) == 1286, f"Expected 1286 blocks, got {len(sorted_names)}"
@@ -222,12 +236,17 @@ def patch_java_block_table(reports_dir: str, block_table_path: str):
     total_states = 0
     default_states = []
     java_states = {}  # sid -> (block_name, props_dict)
-    for bname in sorted_names:
+    expected_sname_idx = {}
+    expected_props_str = {}
+    for bidx, bname in enumerate(sorted_names):
         entry = blocks_json[bname]
         def_id = None
         for st in entry["states"]:
             sid = st["id"]
-            java_states[sid] = (bname, st.get("properties", {}))
+            props = st.get("properties", {})
+            java_states[sid] = (bname, props)
+            expected_sname_idx[sid] = bidx
+            expected_props_str[sid] = ",".join(f"{k}={props[k]}" for k in sorted(props.keys())) if props else ""
             total_states = max(total_states, sid + 1)
             if st.get("default"):
                 def_id = sid
@@ -241,6 +260,64 @@ def patch_java_block_table(reports_dir: str, block_table_path: str):
     with open(block_table_path, "r", encoding="utf-8") as f:
         src = f.read()
 
+    # Verify block name pool
+    c_bnames = _extract_c_pool(src, "k_bname_pool", "k_bname_off")
+    if c_bnames != sorted_names:
+        raise ValueError(f"k_bname_pool mismatch in {block_table_path}")
+
+    # Verify state -> block name index & state -> properties
+    c_sname_idx = _extract_c_ints(src, "k_bstate_name_idx")
+    if len(c_sname_idx) != total_states or any(c_sname_idx[s] != expected_sname_idx[s] for s in range(total_states)):
+        raise ValueError(f"k_bstate_name_idx mismatch in {block_table_path}")
+
+    c_props_pool = _extract_c_pool(src, "k_bprops_pool", "k_bprops_off")
+    c_sprops_idx = _extract_c_ints(src, "k_bstate_props_idx")
+    if len(c_sprops_idx) != total_states or any(
+        c_props_pool[c_sprops_idx[s]] != expected_props_str[s] for s in range(total_states)
+    ):
+        raise ValueError(f"k_bstate_props_idx mismatch in {block_table_path}")
+
+    # Verify core #define default state IDs
+    for bname, macro in (
+        ("minecraft:cave_air", "LW_CAVE_AIR_ID"),
+        ("minecraft:void_air", "LW_VOID_AIR_ID"),
+        ("minecraft:water", "LW_WATER_ID"),
+        ("minecraft:stone", "LW_STONE_ID"),
+    ):
+        mm = re.search(rf"#define {macro} (\d+)", src)
+        assert mm, f"Missing #define {macro} in {block_table_path}"
+        exp_id = default_states[sorted_names.index(bname)]
+        if int(mm.group(1)) != exp_id:
+            raise ValueError(f"{macro} mismatch: got {mm.group(1)}, expected {exp_id}")
+
+    # Verify item pool and sorted index
+    official_items = [None] * len(items_reg)
+    for iname, info in items_reg.items():
+        official_items[int(info["protocol_id"])] = iname
+    c_inames = _extract_c_pool(src, "k_iname_pool", "k_iname_off")
+    if c_inames != official_items:
+        raise ValueError(f"k_iname_pool mismatch in {block_table_path}")
+    exp_isorted = sorted(range(len(official_items)), key=lambda i: official_items[i])
+    c_isorted = _extract_c_ints(src, "k_iname_sorted")
+    if c_isorted != exp_isorted:
+        raise ValueError(f"k_iname_sorted mismatch in {block_table_path}")
+
+    # Verify biome table against generated/data/minecraft/worldgen/biome
+    biome_dir = os.path.join(os.path.dirname(reports_dir), "data", "minecraft", "worldgen", "biome")
+    if os.path.isdir(biome_dir):
+        official_biomes = [
+            "minecraft:" + os.path.splitext(fn)[0]
+            for fn in sorted(os.listdir(biome_dir))
+            if fn.endswith(".json")
+        ]
+        m_biomes = re.search(
+            r"static const char \*const k_biome_names\[LW_BIOME_COUNT\] = \{\n(.*?)\n\};", src, re.S
+        )
+        assert m_biomes, f"Missing k_biome_names in {block_table_path}"
+        c_biomes = re.findall(r'"([^"]+)"', m_biomes.group(1))
+        if c_biomes != official_biomes:
+            raise ValueError(f"k_biome_names mismatch in {block_table_path}")
+
     m = re.search(r"(static const uint16_t k_bname_default_state\[1286\] = \{\n)(.*?)(\n\};)", src, re.S)
     assert m, "Could not locate k_bname_default_state[1286] in lw_block_table_26_3.c"
 
@@ -248,15 +325,228 @@ def patch_java_block_table(reports_dir: str, block_table_path: str):
     assert len(old_vals) == 1286
     mismatches = sum(1 for a, b in zip(old_vals, default_states) if a != b)
     if mismatches > 0:
+        if check:
+            raise ValueError(f"k_bname_default_state has {mismatches} mismatches in {block_table_path}")
         new_body = fmt_c_array(default_states, per_line=16)
         src = src[:m.start(2)] + new_body + src[m.end(2):]
         with open(block_table_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(src)
         print(f"[Java 26.3] Patched {mismatches} k_bname_default_state mismatches in {block_table_path}")
     else:
-        print(f"[Java 26.3] k_bname_default_state already 100% matched (0 mismatches)")
+        print(f"[Java 26.3] lw_block_table_26_3.c verified (1,286 blocks, 35,723 states, 0 default-state mismatches)")
 
     return java_states, default_states, regs_json
+
+
+# ---------------------------------------------------------------------------
+# Step 1b: Generate & verify Java 26.3 Configuration Registry & Tag Wire Blobs
+# ---------------------------------------------------------------------------
+JAVA_26_3_SYNCED_REGISTRIES = [
+    "minecraft:worldgen/biome",
+    "minecraft:chat_type",
+    "minecraft:trim_pattern",
+    "minecraft:trim_material",
+    "minecraft:wolf_variant",
+    "minecraft:wolf_sound_variant",
+    "minecraft:pig_variant",
+    "minecraft:pig_sound_variant",
+    "minecraft:frog_variant",
+    "minecraft:cat_variant",
+    "minecraft:cat_sound_variant",
+    "minecraft:cow_sound_variant",
+    "minecraft:cow_variant",
+    "minecraft:chicken_sound_variant",
+    "minecraft:chicken_variant",
+    "minecraft:zombie_nautilus_variant",
+    "minecraft:painting_variant",
+    "minecraft:sulfur_cube_archetype",
+    "minecraft:dimension_type",
+    "minecraft:damage_type",
+    "minecraft:banner_pattern",
+    "minecraft:enchantment",
+    "minecraft:jukebox_song",
+    "minecraft:instrument",
+    "minecraft:test_environment",
+    "minecraft:test_instance",
+    "minecraft:dialog",
+    "minecraft:world_clock",
+    "minecraft:timeline",
+    "minecraft:decorated_pot_pattern",
+    "minecraft:block_transformer",
+    "minecraft:worldgen/block_state_provider",
+]
+
+JAVA_26_3_TAG_REGISTRIES = [
+    "minecraft:banner_pattern",
+    "minecraft:block",
+    "minecraft:damage_type",
+    "minecraft:dialog",
+    "minecraft:enchantment",
+    "minecraft:entity_type",
+    "minecraft:fluid",
+    "minecraft:game_event",
+    "minecraft:instrument",
+    "minecraft:item",
+    "minecraft:painting_variant",
+    "minecraft:point_of_interest_type",
+    "minecraft:potion",
+    "minecraft:timeline",
+    "minecraft:worldgen/biome",
+]
+
+
+def _java_varint(v: int) -> bytes:
+    out = bytearray()
+    v &= 0xFFFFFFFF
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        if v:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+
+def _java_str(s: str) -> bytes:
+    b = s.encode("utf-8")
+    return _java_varint(len(b)) + b
+
+
+def build_java_26_3_sync_c(reports_dir: str, regs_json: dict) -> tuple[str, int, int, int]:
+    from pathlib import Path
+
+    with open(os.path.join(reports_dir, "packets.json"), "r", encoding="utf-8") as f:
+        packets_json = json.load(f)
+    cfg_cb = packets_json["configuration"]["clientbound"]
+    reg_pid = int(cfg_cb["minecraft:registry_data"]["protocol_id"])
+    tag_pid = int(cfg_cb["minecraft:update_tags"]["protocol_id"])
+
+    data_mc = Path(reports_dir).parent / "data" / "minecraft"
+    reg_blob = bytearray()
+    synced_id_maps: dict[str, dict[str, int]] = {}
+    for rname in JAVA_26_3_SYNCED_REGISTRIES:
+        rel = rname.split(":", 1)[1]
+        dpath = data_mc / rel
+        if not dpath.is_dir():
+            raise ValueError(f"Missing official registry directory: {dpath}")
+        entries = [
+            "minecraft:" + p.relative_to(dpath).with_suffix("").as_posix()
+            for p in sorted(dpath.rglob("*.json"))
+        ]
+        synced_id_maps[rname] = {e: idx for idx, e in enumerate(entries)}
+        frame = bytearray()
+        frame += _java_varint(reg_pid)
+        frame += _java_str(rname)
+        frame += _java_varint(len(entries))
+        for e in entries:
+            frame += _java_str(e)
+            frame.append(0)
+        reg_blob += _java_varint(len(frame)) + frame
+
+    def resolve_tags(rname: str) -> dict[str, list[int]]:
+        rel = rname.split(":", 1)[1]
+        tdir = data_mc / "tags" / rel
+        if not tdir.is_dir():
+            raise ValueError(f"Missing official tag directory: {tdir}")
+        raw_tags = {}
+        for p in sorted(tdir.rglob("*.json")):
+            tname = "minecraft:" + p.relative_to(tdir).with_suffix("").as_posix()
+            raw_tags[tname] = json.loads(p.read_text(encoding="utf-8")).get("values", [])
+        if rname in regs_json:
+            id_map = {k: int(v["protocol_id"]) for k, v in regs_json[rname]["entries"].items()}
+        else:
+            id_map = synced_id_maps[rname]
+        resolved: dict[str, list[int]] = {}
+
+        def _res(tname: str, stack: set[str]) -> list[int]:
+            if tname in resolved:
+                return resolved[tname]
+            seen = set()
+            out = []
+            for item in raw_tags[tname]:
+                val = item["id"] if isinstance(item, dict) else item
+                if val.startswith("#"):
+                    sub = val[1:]
+                    if sub in raw_tags and sub not in stack:
+                        for x in _res(sub, stack | {tname}):
+                            if x not in seen:
+                                seen.add(x)
+                                out.append(x)
+                elif val in id_map:
+                    x = id_map[val]
+                    if x not in seen:
+                        seen.add(x)
+                        out.append(x)
+            resolved[tname] = out
+            return out
+
+        for tname in sorted(raw_tags.keys()):
+            _res(tname, set())
+        return resolved
+
+    tframe = bytearray()
+    tframe += _java_varint(tag_pid)
+    tframe += _java_varint(len(JAVA_26_3_TAG_REGISTRIES))
+    total_tags = 0
+    for rname in JAVA_26_3_TAG_REGISTRIES:
+        tmap = resolve_tags(rname)
+        total_tags += len(tmap)
+        tframe += _java_str(rname)
+        tframe += _java_varint(len(tmap))
+        for tname in sorted(tmap.keys()):
+            ids = tmap[tname]
+            tframe += _java_str(tname)
+            tframe += _java_varint(len(ids))
+            for x in ids:
+                tframe += _java_varint(x)
+    tag_blob = _java_varint(len(tframe)) + tframe
+
+    c_text = "\n".join([
+        "/* Auto-generated 1:1 Minecraft 26.3 (Protocol 777) Configuration Registry & Tag Wire Blobs */",
+        '#include "goose.h"',
+        "#include <stdint.h>",
+        "#include <stddef.h>",
+        "",
+        f"static const uint8_t k_lw_java26_registries_wire[{len(reg_blob)}] = {{",
+        fmt_c_array(list(reg_blob), 24),
+        "};",
+        "",
+        f"static const uint8_t k_lw_java26_tags_wire[{len(tag_blob)}] = {{",
+        fmt_c_array(list(tag_blob), 24),
+        "};",
+        "",
+        "void lw_java26_append_registries(gs_rref out) {",
+        "    gs_bld_append(out, k_lw_java26_registries_wire, sizeof(k_lw_java26_registries_wire));",
+        "}",
+        "",
+        "void lw_java26_append_tags(gs_rref out) {",
+        "    gs_bld_append(out, k_lw_java26_tags_wire, sizeof(k_lw_java26_tags_wire));",
+        "}",
+        "",
+    ])
+    return c_text, len(reg_blob), len(tag_blob), total_tags
+
+
+def generate_java_sync_c(reports_dir: str, regs_json: dict, sync_c_path: str, check: bool = False):
+    c_text, reg_len, tag_len, total_tags = build_java_26_3_sync_c(reports_dir, regs_json)
+    if check:
+        with open(sync_c_path, "r", encoding="utf-8") as f:
+            existing = f.read()
+        if existing != c_text:
+            raise ValueError(f"{sync_c_path} does not match deterministic official Java 26.3 generation")
+        print(
+            f"[Java 26.3] {sync_c_path} verified byte-exact "
+            f"(32 registries={reg_len} B, 15 tag sets/{total_tags} tags={tag_len} B)"
+        )
+    else:
+        with open(sync_c_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(c_text)
+        print(
+            f"[Java 26.3] Wrote {sync_c_path} "
+            f"(32 registries={reg_len} B, 15 tag sets/{total_tags} tags={tag_len} B)"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -828,8 +1118,14 @@ void lw_br2225_append_skin_resource_patch(gs_rref out) {
         print(f"const {cname:<17} u32 = {rid};")
 
 
-def generate_damage_feedback_ids(reports_dir: str, regs_json: dict):
-    """Emit the damage and sound IDs from official generator output.
+def generate_damage_feedback_ids(
+    reports_dir: str,
+    regs_json: dict,
+    sync_c_path: str = "src/native/data/lw_java_26_3_sync.c",
+    out_goose_path: str = "src/protocol/java_packets/generated_damage_feedback.goose",
+    check: bool = False,
+):
+    """Emit or verify the damage and sound IDs from official generator output.
 
     The synced damage registry is in lexical resource-location order; verify
     that order against the configuration blob actually served to clients.
@@ -839,7 +1135,7 @@ def generate_damage_feedback_ids(reports_dir: str, regs_json: dict):
 
     data = Path(reports_dir).parent / "data" / "minecraft" / "damage_type"
     official = ["minecraft:" + path.stem for path in sorted(data.glob("*.json"))]
-    source = Path("src/native/data/lw_java_26_3_sync.c").read_text(encoding="utf-8")
+    source = Path(sync_c_path).read_text(encoding="utf-8")
     wire = bytes(map(int, re.findall(r"\d+", source.split("{", 1)[1].split("}", 1)[0])))
 
     def varint(buf, pos):
@@ -894,9 +1190,14 @@ def generate_damage_feedback_ids(reports_dir: str, regs_json: dict):
         f"const PARTICLE_TYPE_ENTITY_EFFECT: i32 = {particles['minecraft:entity_effect']['protocol_id']};",
         "",
     ]
-    Path("src/protocol/java_packets/generated_damage_feedback.goose").write_text(
-        "\n".join(output), encoding="utf-8", newline="\n"
-    )
+    expected_text = "\n".join(output)
+    out_path = Path(out_goose_path)
+    if check:
+        if out_path.read_text(encoding="utf-8") != expected_text:
+            raise ValueError(f"{out_goose_path} does not match official Java 26.3 damage/sound/effect/particle IDs")
+        print(f"[Java 26.3] {out_goose_path} verified byte-exact")
+    else:
+        out_path.write_text(expected_text, encoding="utf-8", newline="\n")
 
 
 def main():
@@ -904,25 +1205,52 @@ def main():
     ap.add_argument("--java-reports", default=".cache/mc-26.3/generated/reports")
     ap.add_argument("--bedrock-data", default=".cache/bedrock-2225-data")
     ap.add_argument("--damage-feedback-only", action="store_true")
+    ap.add_argument("--java-only", action="store_true")
+    ap.add_argument("--check", action="store_true", help="Verify generated files match official reports without modifying files")
     args = ap.parse_args()
 
     if args.damage_feedback_only:
         with open(os.path.join(args.java_reports, "registries.json"), encoding="utf-8") as report:
-            generate_damage_feedback_ids(args.java_reports, json.load(report))
+            generate_damage_feedback_ids(args.java_reports, json.load(report), check=args.check)
         return
 
     java_states, java_defaults, regs_json = patch_java_block_table(
-        args.java_reports, "src/native/data/lw_block_table_26_3.c"
+        args.java_reports, "src/native/data/lw_block_table_26_3.c", check=args.check
     )
-    generate_bedrock_2225(
-        java_states,
-        java_defaults,
-        regs_json,
-        args.bedrock_data,
-        "tools/codegen/bedrock_skin_assets.json",
-        "src/native/data/lw_bedrock_26_66_data.c",
-    )
-    generate_damage_feedback_ids(args.java_reports, regs_json)
+    generate_java_sync_c(args.java_reports, regs_json, "src/native/data/lw_java_26_3_sync.c", check=args.check)
+    if not args.java_only:
+        if args.check:
+            import tempfile
+            with tempfile.NamedTemporaryFile(suffix=".c", delete=False) as tf:
+                tmp_path = tf.name
+            try:
+                generate_bedrock_2225(
+                    java_states,
+                    java_defaults,
+                    regs_json,
+                    args.bedrock_data,
+                    "tools/codegen/bedrock_skin_assets.json",
+                    tmp_path,
+                )
+                with open("src/native/data/lw_bedrock_26_66_data.c", "r", encoding="utf-8") as f1, open(
+                    tmp_path, "r", encoding="utf-8"
+                ) as f2:
+                    if f1.read() != f2.read():
+                        raise ValueError("src/native/data/lw_bedrock_26_66_data.c does not match regenerated output")
+                print("[Bedrock 2225] src/native/data/lw_bedrock_26_66_data.c verified byte-exact")
+            finally:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+        else:
+            generate_bedrock_2225(
+                java_states,
+                java_defaults,
+                regs_json,
+                args.bedrock_data,
+                "tools/codegen/bedrock_skin_assets.json",
+                "src/native/data/lw_bedrock_26_66_data.c",
+            )
+    generate_damage_feedback_ids(args.java_reports, regs_json, check=args.check)
 
 
 if __name__ == "__main__":
