@@ -62,10 +62,42 @@ fn crafter_insert_one(c: CrafterData&, item_id: u16) -> bool {
     return false;
 }
 
-// Trigger automated crafting on rising-edge redstone pulse.
+// Vanilla container remainder item left behind in a crafting slot (e.g., milk_bucket -> bucket).
+fn crafter_remaining_item(item_id: u16) -> u16 {
+    if item_id == item::ITEM_AIR { return item::ITEM_AIR; }
+    var name: u8[>..] = [];
+    item::append_name(item_id, name);
+    if name == "minecraft:milk_bucket" || name == "minecraft:water_bucket"
+        || name == "minecraft:lava_bucket" || name == "minecraft:powder_snow_bucket" {
+        return item::id_by_name("minecraft:bucket");
+    }
+    if name == "minecraft:honey_bottle" || name == "minecraft:dragon_breath" {
+        return item::id_by_name("minecraft:glass_bottle");
+    }
+    return item::ITEM_AIR;
+}
+
+// Trigger automated crafting on rising-edge redstone pulse, preserving vanilla remaining items.
 fn crafter_pulse(c: CrafterData&, redstone_powered: bool) -> item::ItemStack, bool {
     let rising = redstone_powered && !c.powered;
     c.powered = redstone_powered;
     if !rising { return item::empty_stack(), false; }
-    return craft_once(c.slots, 3, 3);
+    var prev_ids: u16[9] = [0; 9];
+    var prev_cnt: u8[9]  = [0; 9];
+    for i in 9 {
+        prev_ids[i] = c.slots[i].item_id;
+        prev_cnt[i] = c.slots[i].count;
+    }
+    let out, ok = craft_once(c.slots, 3, 3);
+    if ok {
+        for i in 9 {
+            if prev_cnt[i] == 1 && item::is_empty(c.slots[i]) {
+                let rem = crafter_remaining_item(prev_ids[i]);
+                if rem != item::ITEM_AIR {
+                    c.slots[i] = item::ItemStack { item_id: rem, count: 1 };
+                }
+            }
+        }
+    }
+    return out, ok;
 }
