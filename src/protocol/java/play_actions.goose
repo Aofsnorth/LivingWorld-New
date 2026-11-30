@@ -75,6 +75,11 @@ fn handle_play_actions(
             format(cl, c.username, " issued command: /", cmd_str);
             logging::info("java", cl);
             let prev_gm = pmgr.players[c.player_idx].gamemode;
+            var prev_gms: i32[..64] = [];
+            let gm_snap_n = if pmgr.players.len < 64 { pmgr.players.len } else { 64 };
+            for pi in gm_snap_n {
+                prev_gms.push(pmgr.players[pi].gamemode);
+            }
             let prev_x = pmgr.players[c.player_idx].x;
             let prev_y = pmgr.players[c.player_idx].y;
             let prev_z = pmgr.players[c.player_idx].z;
@@ -93,14 +98,29 @@ fn handle_play_actions(
             if cmd_str.len >= 4 && cmd_str[..4] == "give" {
                 sync_hotbar(c, pmgr.players[c.player_idx]);
             }
-            // Sync live gamemode, teleport, time, and weather changes to clients
-            if pmgr.players[c.player_idx].gamemode != prev_gm {
-                let ngm = pmgr.players[c.player_idx].gamemode;
-                var gm_pkt: u8[>..] = [];
-                java_packets::encode_game_event(gm_pkt, 3, ngm);
-                java_packets::encode_player_abilities(gm_pkt, ngm);
-                send_conn(c, gm_pkt);
+            // Sync live gamemode changes (self and any target player) + broadcast PlayerInfoUpdate (0x04)
+            for pi in prev_gms.len {
+                if pi < pmgr.players.len && pmgr.players[pi].gamemode != prev_gms[pi] {
+                    let ngm = pmgr.players[pi].gamemode;
+                    var gm_pkt: u8[>..] = [];
+                    java_packets::encode_game_event(gm_pkt, 3, ngm);
+                    java_packets::encode_player_abilities(gm_pkt, ngm);
+                    if pi == c.player_idx {
+                        send_conn(c, gm_pkt);
+                    } else {
+                        for &tc in s.conns {
+                            if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == pi {
+                                send_conn(tc, gm_pkt);
+                                break;
+                            }
+                        }
+                    }
+                    var pi_gm: u8[>..] = [];
+                    java_packets::encode_player_info_gamemode(pi_gm, pmgr.players[pi].uuid, ngm);
+                    broadcast_play(s, pi_gm);
+                }
             }
+            let _ = prev_gm;
             if pmgr.players[c.player_idx].x != prev_x || pmgr.players[c.player_idx].y != prev_y || pmgr.players[c.player_idx].z != prev_z {
                 let p = pmgr.players[c.player_idx];
                 player::mark_server_teleport(pmgr.players[c.player_idx], p.x, p.y, p.z, 1000000000);
@@ -116,7 +136,7 @@ fn handle_play_actions(
             }
             if w.daytime != prev_time {
                 var tpkt: u8[>..] = [];
-                java_packets::encode_update_time(tpkt, w.age, w.daytime, w.day_night_cycle && !w.always_day);
+                java_packets::encode_update_time(tpkt, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
                 broadcast_play(s, tpkt);
             }
             if (res.ok && res.action == command::CommandActionKind.SetWeather) || w.weather_state.rain_level != prev_rain {
@@ -507,8 +527,7 @@ fn handle_play_actions(
             for i in pmgr.players.len {
                 if i != c.player_idx && pmgr.players[i].online {
                     java_packets::encode_player_info_add(world_ents, pmgr.players[i]);
-                    java_packets::encode_spawn_player_entity(world_ents, pmgr.players[i]);
-                    java_packets::encode_player_metadata(world_ents, pmgr.players[i]);
+                    java_packets::encode_spawn_player_bundle(world_ents, pmgr.players[i]);
                 }
             }
             for &m in mobs.mobs {
@@ -525,13 +544,11 @@ fn handle_play_actions(
                 send_conn(c, world_ents);
             }
 
-            // Broadcast respawned player re-appearance to other Java players
+            // Broadcast respawned player re-appearance to other Java players (atomic bundle)
             var rebcast: u8[>..] = [];
             java_packets::encode_remove_entity(rebcast, p.entity_id);
-            java_packets::encode_spawn_player_entity(rebcast, pmgr.players[c.player_idx]);
-            java_packets::encode_player_metadata(rebcast, pmgr.players[c.player_idx]);
             let hs = if p.selected_slot < 9 { p.selected_slot } else { 0 };
-            java_packets::encode_set_equipment(rebcast, p.entity_id, 0, pmgr.players[c.player_idx].inventory[hs]);
+            java_packets::encode_spawn_player_equip_bundle(rebcast, pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[hs]);
             broadcast_play_except(s, c.fd, rebcast);
         }
     } else if pid == java_packets::SB_PLAY_SET_HELD {
