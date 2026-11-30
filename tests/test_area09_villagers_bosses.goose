@@ -6,7 +6,11 @@
 
 import std;
 import lw from "../src";
+import lw.core.config;
+import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.world.world;
+import lw.entity.mob;
 import lw.entity.villager;
 import lw.entity.raid;
 import lw.entity.piglin;
@@ -16,7 +20,11 @@ fn run_all() {
     test_villager_professions_and_workstations();
     test_villager_5_tiers_trades_and_explorer_maps();
     test_villager_restock_demand_and_gossip();
+    test_villager_26_3_trade_sets_rebalance_and_wandering_trader();
     test_raid_omen_waves_composition_victory_and_defeat();
+    test_raid_boss_bar_hero_gifts_and_pillager_patrols();
+    test_iron_golem_combat_repair_cracks_and_village_spawn();
+    test_snow_golem_trail_melt_snowball_and_shear();
     test_piglin_barter_gold_armor_and_aggro();
     test_ender_dragon_crystals_phases_and_rewards();
     test_wither_invuln_skulls_armor_and_nether_star();
@@ -455,4 +463,243 @@ fn test_wither_invuln_skulls_armor_and_nether_star() {
     assert(boss::damage_wither(w, 20.0, true) == 0.0);
     assert(boss::damage_wither(w, 150.0, false) == 150.0);
     assert(!w.alive && w.dropped_nether_star && w.nether_star_item_id != item::ITEM_AIR && w.xp_dropped == 50);
+}
+
+fn test_villager_26_3_trade_sets_rebalance_and_wandering_trader() {
+    // Official Java 26.3 trade_set amounts: Librarian level 5 = 3, all other 64 sets = 2.
+    assert(villager::trade_set_amount_26_3(villager::Profession.Librarian, 5) == 3);
+    assert(villager::trade_set_amount_26_3(villager::Profession.Librarian, 1) == 2);
+    assert(villager::trade_set_amount_26_3(villager::Profession.Armorer, 5) == 2);
+    assert(villager::trade_set_amount_26_3(villager::Profession.Cartographer, 2) == 2);
+
+    // Official Java 26.3 trade_rebalance Master Librarian biome-specific enchanted books.
+    assert(villager::trade_rebalance_librarian_book(villager::VillagerBiome.Desert) == "minecraft:efficiency");
+    assert(villager::trade_rebalance_librarian_book(villager::VillagerBiome.Jungle) == "minecraft:unbreaking");
+    assert(villager::trade_rebalance_librarian_book(villager::VillagerBiome.Plains) == "minecraft:protection");
+    assert(villager::trade_rebalance_librarian_book(villager::VillagerBiome.Savanna) == "minecraft:sharpness");
+    assert(villager::trade_rebalance_librarian_book(villager::VillagerBiome.Snow) == "minecraft:silk_touch");
+    assert(villager::trade_rebalance_librarian_book(villager::VillagerBiome.Swamp) == "minecraft:mending");
+    assert(villager::trade_rebalance_librarian_book(villager::VillagerBiome.Taiga) == "minecraft:fortune");
+
+    // Wandering Trader 26.3 trade sets: 2 buying + 5 common + 2 uncommon = 9 unique offers.
+    var r1 = rng { 2603 };
+    var wt = villager::spawn_wandering_trader(501, 10.0, 64.0, 10.0, r1);
+    assert(wt.alive && wt.despawn_delay == villager::WANDERING_TRADER_DESPAWN_TICKS);
+    assert(villager::WANDERING_TRADER_DESPAWN_TICKS == 48000);
+    assert(wt.offers.len == 9);
+    assert(wt.buying_count == 2 && wt.common_count == 5 && wt.uncommon_count == 2);
+
+    let emerald_id = villager::resolve_item("emerald");
+    // First 2 offers are buying trades (player gives item, receives emerald, max_uses == 2).
+    for i in 2 {
+        assert(wt.offers[i].sell_item == emerald_id);
+        assert(wt.offers[i].buy_a_item != item::ITEM_AIR);
+        assert(wt.offers[i].max_uses == 2);
+    }
+    // Remaining 7 offers (5 common + 2 uncommon) take emerald and sell non-air items.
+    for i in 7 {
+        let off = wt.offers[2 + i];
+        assert(off.buy_a_item == emerald_id);
+        assert(off.sell_item != item::ITEM_AIR);
+        assert(off.max_uses >= 1);
+    }
+
+    // Execute a Wandering Trader buying trade and verify max_uses exhaustion.
+    let tr1 = villager::execute_wandering_trade(wt, 0);
+    let tr2 = villager::execute_wandering_trade(wt, 0);
+    let tr3 = villager::execute_wandering_trade(wt, 0);
+    assert(tr1.ok && tr2.ok && !tr3.ok);
+
+    // Despawn after 48000 ticks.
+    for _ in villager::WANDERING_TRADER_DESPAWN_TICKS {
+        villager::tick_wandering_trader(wt);
+    }
+    assert(!wt.alive);
+
+    // Wandering Trader spawner: 24000-tick cycle, chance ramps 25 -> 50 -> 75 (cap 75).
+    var sp = villager::WanderingTraderSpawner {};
+    assert(sp.spawn_chance == 25);
+    assert(villager::WANDERING_TRADER_SPAWN_INTERVAL == 24000);
+}
+
+fn test_raid_boss_bar_hero_gifts_and_pillager_patrols() {
+    // Exact vanilla Java 26.3 wave composition (wave 5: 4 vindicators; wave 7: 5 vindicators).
+    let w5 = raid::wave_composition(5, false, raid::DIFFICULTY_HARD);
+    let w7 = raid::wave_composition(7, false, raid::DIFFICULTY_HARD);
+    assert(w5.vindicators == 4 && w5.pillagers == 4 && w5.ravagers == 1 && w5.evokers == 1);
+    assert(w7.vindicators == 5 && w7.pillagers == 2 && w7.witches == 1 && w7.ravagers == 2 && w7.evokers == 2);
+
+    // Raid Boss Bar state across OmenCountdown, Ongoing, and Victory.
+    var mgr = raid::RaidManager {};
+    let ridx = raid::try_trigger_raid_omen(mgr, 77, 0.0, 64.0, 0.0, 2, 0.0, 64.0, 0.0, 3, raid::DIFFICULTY_EASY);
+    assert(ridx >= 0);
+    assert(mgr.raids[ridx].total_waves == 4); // Easy 3 + 1 bonus wave for Omen 2
+    let bb0 = raid::raid_boss_bar(mgr.raids[ridx]);
+    assert(bb0.color == raid::BOSS_BAR_COLOR_RED && bb0.overlay == raid::BOSS_BAR_OVERLAY_NOTCHED_10);
+    assert(bb0.progress == 0.0 && bb0.title_key == "event.minecraft.raid");
+
+    for _ in (raid::RAID_OMEN_TICKS / 2) {
+        raid::tick_raid(mgr.raids[ridx], 3);
+    }
+    let bb_half = raid::raid_boss_bar(mgr.raids[ridx]);
+    assert(bb_half.progress > 0.49 && bb_half.progress < 0.51);
+
+    for _ in (raid::RAID_OMEN_TICKS / 2) {
+        raid::tick_raid(mgr.raids[ridx], 3);
+    }
+    let bb_wave1 = raid::raid_boss_bar(mgr.raids[ridx]);
+    assert(bb_wave1.progress == 1.0 && bb_wave1.raiders_remaining == 3);
+
+    // Hero of the Village discount helper + exact 26.3 gift loot tables.
+    assert(raid::hero_discount_amount(20, 1) == 6);  // floor(20 * 0.30) = 6
+    assert(raid::hero_discount_amount(20, 5) == 11); // floor(20 * 0.55) = 11
+    assert(raid::hero_discount_amount(1, 1) == 1);   // minimum discount 1
+
+    var gr = rng { 4242 };
+    let g_baby = raid::roll_hero_gift("unemployed", true, gr);
+    assert(g_baby.item_name == "poppy" && g_baby.item_id != item::ITEM_AIR);
+    let g_unemp = raid::roll_hero_gift("unemployed", false, gr);
+    assert(g_unemp.item_name == "wheat_seeds" && g_unemp.item_id != item::ITEM_AIR);
+    let g_lib = raid::roll_hero_gift("librarian", false, gr);
+    assert(g_lib.item_name == "book" && g_lib.item_id != item::ITEM_AIR);
+    let g_arm = raid::roll_hero_gift("armorer", false, gr);
+    assert(g_arm.item_id != item::ITEM_AIR);
+    let g_cleric = raid::roll_hero_gift("cleric", false, gr);
+    assert((g_cleric.item_name == "redstone" || g_cleric.item_name == "lapis_lazuli") && g_cleric.item_id != item::ITEM_AIR);
+
+    // Pillager Patrols: 5-day cooldown (120000 ticks), captain with Ominous Banner, Ominous Bottle drop.
+    assert(raid::PATROL_INITIAL_DELAY_TICKS == 120000);
+    var psp = raid::PatrolSpawner {};
+    var pr = rng { 9001 };
+    // Blocked before 5 days (120000 ticks).
+    let p_early, ok_early = raid::try_spawn_patrol(psp, 100000, raid::DIFFICULTY_NORMAL, 2.0, false, true, 0.0, 64.0, 0.0, pr);
+    assert(!ok_early && p_early.members.len == 0);
+    // Blocked on Peaceful or near village or when doPatrolSpawning=false.
+    let _, ok_peace = raid::try_spawn_patrol(psp, 125000, raid::DIFFICULTY_PEACEFUL, 2.0, false, true, 0.0, 64.0, 0.0, pr);
+    let _, ok_vil = raid::try_spawn_patrol(psp, 125000, raid::DIFFICULTY_NORMAL, 2.0, true, true, 0.0, 64.0, 0.0, pr);
+    let _, ok_rule = raid::try_spawn_patrol(psp, 125000, raid::DIFFICULTY_NORMAL, 2.0, false, false, 0.0, 64.0, 0.0, pr);
+    assert(!ok_peace && !ok_vil && !ok_rule);
+
+    // Valid spawn after 5 days (retry until 20% roll hits).
+    var spawned_patrol = false;
+    for attempt in 40 {
+        let tick_now = 120000 + attempt * 14000;
+        psp.next_tick = 0;
+        let pat, ok = raid::try_spawn_patrol(psp, tick_now, raid::DIFFICULTY_NORMAL, 2.25, false, true, 100.0, 64.0, 100.0, pr);
+        if ok {
+            spawned_patrol = true;
+            assert(pat.members.len >= 2 && pat.members.len <= 5);
+            assert(pat.members[0].is_captain && pat.members[0].has_ominous_banner);
+            assert(raid::OMINOUS_BANNER_LAYER_COUNT == 8);
+            let drop = raid::on_patrol_captain_killed(pat.members[0], pr);
+            assert(drop.drops_ominous_banner && drop.ominous_bottle_level >= 1 && drop.ominous_bottle_level <= 5);
+            break;
+        }
+    }
+    assert(spawned_patrol);
+}
+
+fn test_iron_golem_combat_repair_cracks_and_village_spawn() {
+    var s = mob::Store {};
+    let eid = mob::spawn_by_id(s, mob::MOB_IRON_GOLEM, 0.5, -60.0, 0.5);
+    assert(eid > 0 && s.mobs.len == 1);
+    let idx = 0;
+    assert(s.mobs[idx].max_health == 100.0 && s.mobs[idx].health == 100.0);
+
+    // Crackiness stages (Crackiness.GOLEM): >=75% None, 50..74% Low, 25..49% Medium, <25% High.
+    assert(mob::iron_golem_crackiness(s.mobs[idx]) == mob::GolemCrackiness.None);
+    s.mobs[idx].health = 74.0;
+    assert(mob::iron_golem_crackiness(s.mobs[idx]) == mob::GolemCrackiness.Low);
+    s.mobs[idx].health = 49.0;
+    assert(mob::iron_golem_crackiness(s.mobs[idx]) == mob::GolemCrackiness.Medium);
+    s.mobs[idx].health = 24.0;
+    assert(mob::iron_golem_crackiness(s.mobs[idx]) == mob::GolemCrackiness.High);
+
+    // Iron ingot repair: +25 HP per ingot, clamped to 100 HP, rejects wrong item or full HP.
+    assert(!mob::repair_iron_golem(s.mobs[idx], item::ITEM_GOLD_INGOT));
+    assert(mob::repair_iron_golem(s.mobs[idx], item::ITEM_IRON_INGOT));
+    assert(s.mobs[idx].health == 49.0);
+    assert(mob::iron_golem_crackiness(s.mobs[idx]) == mob::GolemCrackiness.Medium);
+    assert(mob::repair_iron_golem(s.mobs[idx], item::ITEM_IRON_INGOT));
+    assert(s.mobs[idx].health == 74.0);
+    assert(mob::repair_iron_golem(s.mobs[idx], item::ITEM_IRON_INGOT));
+    assert(s.mobs[idx].health == 99.0);
+    assert(mob::repair_iron_golem(s.mobs[idx], item::ITEM_IRON_INGOT));
+    assert(s.mobs[idx].health == 100.0);
+    assert(!mob::repair_iron_golem(s.mobs[idx], item::ITEM_IRON_INGOT)); // already full
+
+    // Attack damage roll: Normal = 7.5..21.5, fling vy = 0.4.
+    var r = rng { 1337 };
+    var min_d: f32 = 999.0;
+    var max_d: f32 = 0.0;
+    for _ in 200 {
+        let d = mob::iron_golem_roll_attack_damage(2, r);
+        assert(d >= 7.5 && d <= 21.5);
+        if d < min_d { min_d = d; }
+        if d > max_d { max_d = d; }
+    }
+    assert(min_d < 10.0 && max_d > 19.0);
+    assert(mob::IRON_GOLEM_FLING_VY == 0.4);
+
+    // Village gossip/panic spawn in 16x13x16 box around villager.
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 555);
+    var vs = mob::Store {};
+    // Fewer than 3 villagers -> blocked.
+    assert(mob::try_spawn_village_iron_golem(vs, w, 0.0, -60.0, 0.0, 2, true, false, r) < 0);
+    // Did not sleep recently -> blocked.
+    assert(mob::try_spawn_village_iron_golem(vs, w, 0.0, -60.0, 0.0, 3, false, true, r) < 0);
+    // 3 villagers who slept + panic -> spawns inside 16x13x16 box.
+    let geid = mob::try_spawn_village_iron_golem(vs, w, 0.0, -60.0, 0.0, 3, true, true, r);
+    assert(geid > 0 && vs.mobs.len == 1 && vs.mobs[0].species == mob::MOB_IRON_GOLEM);
+    assert(vs.mobs[0].x >= -8.0 && vs.mobs[0].x <= 8.0);
+    assert(vs.mobs[0].y >= -66.0 && vs.mobs[0].y <= -54.0);
+    assert(vs.mobs[0].z >= -8.0 && vs.mobs[0].z <= 8.0);
+    // Second spawn blocked because an iron golem is already within 16 blocks.
+    assert(mob::try_spawn_village_iron_golem(vs, w, 0.0, -60.0, 0.0, 5, true, true, r) < 0);
+}
+
+fn test_snow_golem_trail_melt_snowball_and_shear() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 556);
+    var sg = mob::make_snow_golem(9001, 2.5, -60.0, 2.5);
+    assert(sg.alive && sg.health == 4.0 && sg.max_health == 4.0 && sg.has_pumpkin);
+
+    // Snow trail in cold/temperate biome (temp <= 0.8) with mobGriefing=true places snow layer.
+    let placed = mob::tick_snow_golem_trail(sg, w, 0.5, true);
+    assert(placed > 0);
+    let blk = world::get_block(w, 2, -60, 2);
+    assert(blk == blocks::SNOW);
+
+    // No snow trail in hot biome (temp > 0.8) or when mobGriefing=false.
+    sg.x = 6.5;
+    assert(mob::tick_snow_golem_trail(sg, w, 0.5, false) == 0);
+    assert(mob::tick_snow_golem_trail(sg, w, 1.5, true) == 0);
+
+    // Biome melt: 1.0 HP per 20 ticks in hot biome (temp > 1.0) or rain/water.
+    for _ in 20 {
+        mob::tick_snow_golem_environment(sg, 2.0, false, false);
+    }
+    assert(sg.health == 3.0 && sg.alive);
+    for _ in 20 {
+        mob::tick_snow_golem_environment(sg, 0.5, true, false); // rain
+    }
+    assert(sg.health == 2.0 && sg.alive);
+    for _ in 40 {
+        mob::tick_snow_golem_environment(sg, 0.5, false, true); // water
+    }
+    assert(!sg.alive && sg.health == 0.0);
+
+    // Snowball knockback + 3.0 damage vs Blaze, 0.0 vs Zombie.
+    var sg2 = mob::make_snow_golem(9002, 0.0, -60.0, 0.0);
+    let hit_blaze = mob::snow_golem_snowball_hit(mob::MOB_BLAZE);
+    let hit_zombie = mob::snow_golem_snowball_hit(mob::MOB_ZOMBIE);
+    assert(hit_blaze.damage == 3.0 && hit_blaze.knockback > 0.0);
+    assert(hit_zombie.damage == 0.0 && hit_zombie.knockback > 0.0);
+
+    // Shearing removes pumpkin once and returns carved_pumpkin item ID.
+    let drop_id, sheared = mob::shear_snow_golem(sg2);
+    assert(sheared && !sg2.has_pumpkin && drop_id != item::ITEM_AIR);
+    let _, sheared_again = mob::shear_snow_golem(sg2);
+    assert(!sheared_again);
 }
