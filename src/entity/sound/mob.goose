@@ -252,7 +252,7 @@ const SOUND_DECORATED_POT_SHATTER = "minecraft:block.decorated_pot.shatter";
 const SOUND_DECORATED_POT_INSERT = "minecraft:block.decorated_pot.insert";
 const SOUND_CARTOGRAPHY_TAKE_RESULT = "minecraft:ui.cartography_table.take_result";
 
-// Java 26.3 SoundSource category IDs (0..9)
+// Java 26.3 SoundSource category IDs (0..10, verified vs net.minecraft.sounds.SoundSource)
 const SOUND_CAT_MASTER:     i32 = 0;
 const SOUND_CAT_MUSIC:      i32 = 1;
 const SOUND_CAT_RECORD:     i32 = 2;
@@ -263,7 +263,8 @@ const SOUND_CAT_NEUTRAL:    i32 = 6;
 const SOUND_CAT_PLAYER:     i32 = 7;
 const SOUND_CAT_AMBIENT:    i32 = 8;
 const SOUND_CAT_VOICE:      i32 = 9;
-const SOUND_CATEGORY_COUNT: i32 = 10;
+const SOUND_CAT_UI:         i32 = 10;
+const SOUND_CATEGORY_COUNT: i32 = 11;
 
 enum SoundCategory {
     Master,
@@ -276,6 +277,7 @@ enum SoundCategory {
     Player,
     Ambient,
     Voice,
+    Ui,
 }
 
 fn sound_category_id(cat: SoundCategory) -> i32 {
@@ -290,6 +292,7 @@ fn sound_category_id(cat: SoundCategory) -> i32 {
         Player => SOUND_CAT_PLAYER,
         Ambient => SOUND_CAT_AMBIENT,
         Voice => SOUND_CAT_VOICE,
+        Ui => SOUND_CAT_UI,
     };
 }
 
@@ -305,6 +308,7 @@ fn sound_category_name(cat: SoundCategory) -> const u8[:] {
         Player => "player",
         Ambient => "ambient",
         Voice => "voice",
+        Ui => "ui",
     };
 }
 
@@ -319,7 +323,31 @@ fn sound_category_from_name(name: const u8[:]) -> SoundCategory {
     if name == "player" { return SoundCategory.Player; }
     if name == "ambient" { return SoundCategory.Ambient; }
     if name == "voice" { return SoundCategory.Voice; }
+    if name == "ui" { return SoundCategory.Ui; }
     return SoundCategory.Master;
+}
+
+// Vanilla Java 26.3 SoundEvent.getRange(volume): max(16.0, 16.0 * volume) when volume > 1.0.
+fn sound_attenuation_range(volume: f32) -> f64 {
+    if volume > 1.0 { return 16.0 * (volume as f64); }
+    return 16.0;
+}
+
+// Vanilla Java 26.3 ClientboundSoundPacket fixed-point coordinate encoding: Mth.floor(coord * 8.0).
+fn quantize_sound_coord(coord: f64) -> i32 {
+    let scaled = coord * 8.0;
+    let trunc = scaled as i32;
+    return if scaled < (trunc as f64) { trunc - 1 } else { trunc };
+}
+
+// Deterministic SplitMix64 step for ordered sound seed generation.
+fn next_sound_seed(state: u64&) -> i64 {
+    state += 0x9E3779B97F4A7C15;
+    var z = state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
+    z = z ^ (z >> 31);
+    return z as! i64;
 }
 
 fn sound_category_for_kind(kind: SoundKind, is_hostile: bool) -> SoundCategory {
