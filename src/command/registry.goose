@@ -16,7 +16,7 @@ struct CommandSpec {
 }
 
 const BUILTIN_SPEC_COUNT: i64 = 23;
-const TOTAL_SPEC_COUNT:   i64 = 32;
+const TOTAL_SPEC_COUNT:   i64 = 34;
 
 fn spec_count() -> i64 {
     return BUILTIN_SPEC_COUNT;
@@ -137,6 +137,12 @@ fn spec_at(idx: i64) -> CommandSpec {
     }
     if idx == 31 {
         return CommandSpec { name: "tick", perm_node: "tick", op_level: 3, default_allowed: false, usage: "/tick <query|freeze|unfreeze|step|rate|sprint> [args]", description: "Control server tick rate, freezing, stepping, and sprinting" };
+    }
+    if idx == 32 {
+        return CommandSpec { name: "damage", perm_node: "damage", op_level: 2, default_allowed: false, usage: "/damage <target> <amount> [<damageType>] [at <location> | by <entity> [from <cause>]]", description: "Apply typed damage to a target entity" };
+    }
+    if idx == 33 {
+        return CommandSpec { name: "execute", perm_node: "execute", op_level: 2, default_allowed: false, usage: "/execute <as|at|positioned|rotated|facing|align|anchored|in|if|unless|store|run> ...", description: "Execute a command with modified context and conditions" };
     }
     return CommandSpec {};
 }
