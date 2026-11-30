@@ -171,8 +171,11 @@ fn find_path_with_scratch(
             }
         }
 
-        // Flying and swimming mobs can also move vertically in place.
-        if prof.can_fly || prof.can_swim {
+        // Flying, swimming, ladder/vine-climbing, and wall-climbing mobs can move vertically in place.
+        let can_climb_here = blocks::is_climbable(world::get_block(w, cur.x, cur.y, cur.z))
+            || blocks::is_climbable(world::get_block(w, cur.x, cur.y + 1, cur.z))
+            || (prof.can_climb && has_adjacent_solid_wall(w, cur.x, cur.y, cur.z));
+        if prof.can_fly || prof.can_swim || can_climb_here {
             let dy_vert: i32[2] = [1, -1];
             for v in 2 {
                 let ny = cur.y + dy_vert[v];

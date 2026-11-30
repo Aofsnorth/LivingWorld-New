@@ -33,6 +33,9 @@ fn run_all() {
     test_astar_3d_doors_fluids_and_spatial_scratch();
     test_mob_fall_damage_and_high_drop_zombie();
     test_water_physics_iron_golem_water_damage_and_vanilla_ai();
+    test_ai_goal_priority_and_mutex_flags();
+    test_brain_sensors_and_memory_expiration();
+    test_astar_3d_node_costs_doors_fences_climbs_and_malus();
     print("[PASS] test_area08_mobs");
 }
 
@@ -615,4 +618,285 @@ fn test_water_physics_iron_golem_water_damage_and_vanilla_ai() {
         mob::tick_all(close_sk, w, close_pmgr, r);
     }
     assert(close_sk.pending_projectiles.len >= 1);
+}
+
+fn test_ai_goal_priority_and_mutex_flags() {
+    // 1. Canonical GoalSpec priorities and mutex flag arbitration
+    let sp_float = mob::goal_spec(mob::GoalKind.Float);
+    let sp_panic = mob::goal_spec(mob::GoalKind.Panic);
+    let sp_swell = mob::goal_spec(mob::GoalKind.Swell);
+    let sp_melee = mob::goal_spec(mob::GoalKind.MeleeAttack);
+    let sp_stroll = mob::goal_spec(mob::GoalKind.RandomStroll);
+    let sp_look = mob::goal_spec(mob::GoalKind.LookAtPlayer);
+    assert(sp_float.priority == 0 && sp_float.flags == mob::FLAG_JUMP);
+    assert(sp_panic.priority == 1 && sp_panic.flags == (mob::FLAG_MOVE | mob::FLAG_LOOK));
+    assert(sp_swell.priority == 2 && sp_swell.flags == (mob::FLAG_MOVE | mob::FLAG_LOOK));
+    assert(sp_melee.priority == 3 && sp_melee.flags == (mob::FLAG_MOVE | mob::FLAG_LOOK));
+    assert(sp_stroll.priority == 7 && sp_stroll.flags == mob::FLAG_MOVE);
+    assert(sp_look.priority == 8 && sp_look.flags == mob::FLAG_LOOK);
+
+    // Non-overlapping channels can coexist; overlapping channels are mutually exclusive
+    assert(mob::can_acquire_flags(mob::FLAG_JUMP, mob::FLAG_MOVE | mob::FLAG_LOOK));
+    assert(mob::can_acquire_flags(mob::FLAG_MOVE, mob::FLAG_LOOK));
+    assert(!mob::can_acquire_flags(mob::FLAG_MOVE | mob::FLAG_LOOK, mob::FLAG_MOVE));
+    assert(!mob::can_acquire_flags(mob::FLAG_MOVE | mob::FLAG_LOOK, mob::FLAG_LOOK));
+
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 901);
+    w.daytime = 18000;
+    var r = rng { 55 };
+
+    // 2. Cow in water + panicked + tempting wheat nearby:
+    //    FloatGoal (FLAG_JUMP) and PanicGoal (FLAG_MOVE|FLAG_LOOK) run concurrently,
+    //    while TemptGoal (prio 5) and RandomStroll (prio 7) are blocked by mutex.
+    for wx in 0..5 {
+        for wz in 0..5 {
+            world::set_block(w, wx as i32, -60, wz as i32, blocks::WATER);
+        }
+    }
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "WheatHolder", version::Edition.Java, 4.5, -60.0, 2.5, 0);
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: item::ITEM_WHEAT, count: 4 };
+    pmgr.players[pidx].selected_slot = 0;
+
+    var cow_store = mob::Store {};
+    let _ = mob::spawn_by_id(cow_store, mob::MOB_COW, 2.5, -60.0, 2.5);
+    let _, _, _ = mob::damage_mob_by_attacker(cow_store, 0, pmgr.players[pidx].entity_id, 1.0, 0.0, 0.0);
+    mob::tick_all(cow_store, w, pmgr, r);
+    assert((cow_store.mobs[0].active_flags & mob::FLAG_JUMP) != 0);
+    assert((cow_store.mobs[0].active_flags & (mob::FLAG_MOVE | mob::FLAG_LOOK)) == (mob::FLAG_MOVE | mob::FLAG_LOOK));
+    assert(cow_store.mobs[0].active_jump_goal == mob::GoalKind.Float);
+    assert(cow_store.mobs[0].active_move_goal == mob::GoalKind.Panic);
+    assert(cow_store.mobs[0].active_look_goal == mob::GoalKind.Panic);
+
+    // Once panic expires, TemptGoal wins FLAG_MOVE|FLAG_LOOK over RandomStroll
+    cow_store.mobs[0].panic_ticks = 0;
+    cow_store.mobs[0].fire_ticks = 0;
+    cow_store.mobs[0].x = 2.5;
+    cow_store.mobs[0].z = 2.5;
+    mob::tick_all(cow_store, w, pmgr, r);
+    assert(cow_store.mobs[0].active_move_goal == mob::GoalKind.Tempt);
+    assert(cow_store.mobs[0].active_look_goal == mob::GoalKind.Tempt);
+
+    // 3. Creeper within 3 blocks: SwellGoal (prio 2) preempts MeleeAttackGoal (prio 3) and sets FLAG_TARGET
+    var cr_store = mob::Store {};
+    let _ = mob::spawn_by_id(cr_store, mob::MOB_CREEPER, 20.5, -60.0, 20.5);
+    var cr_pmgr = player::Manager {};
+    let _ = player::spawn_player(cr_pmgr, "TargetP", version::Edition.Java, 22.0, -60.0, 20.5, 0);
+    mob::tick_all(cr_store, w, cr_pmgr, r);
+    assert((cr_store.mobs[0].active_flags & mob::FLAG_TARGET) != 0);
+    assert(cr_store.mobs[0].active_move_goal == mob::GoalKind.Swell);
+    assert(cr_store.mobs[0].active_look_goal == mob::GoalKind.Swell);
+}
+
+fn test_brain_sensors_and_memory_expiration() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 902);
+    w.daytime = 18000;
+    var r = rng { 59 };
+
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "BrainTester", version::Edition.Java, 0.5, -60.0, 0.5, 0);
+    let peid = pmgr.players[pidx].entity_id;
+
+    // 1. MEM_HURT_BY expires cleanly for hostile mobs after HURT_BY_FORGET_TICKS (100t)
+    var zstore = mob::Store {};
+    let _ = mob::spawn_by_id(zstore, mob::MOB_ZOMBIE, 10.5, -60.0, 0.5);
+    let _, _, _ = mob::damage_mob_by_attacker(zstore, 0, peid, 2.0, 0.0, 0.0);
+    assert(mob::has_memory_hurt_by(zstore.mobs[0]));
+    assert(zstore.mobs[0].hurt_by_entity_id == peid);
+    zstore.mobs[0].ai_tick = zstore.mobs[0].hurt_by_tick + mob::HURT_BY_FORGET_TICKS + 1;
+    mob::tick_all(zstore, w, pmgr, r);
+    assert(!mob::has_memory_hurt_by(zstore.mobs[0]));
+    assert(zstore.mobs[0].hurt_by_entity_id == -1);
+
+    // 2. MEM_ATTACK_TARGET & MEM_LAST_SEEN_POS expire when target switches to Creative or stays unseen >60t
+    for _ in 4 { mob::tick_all(zstore, w, pmgr, r); }
+    assert(zstore.mobs[0].target_entity_id == peid);
+    assert(zstore.mobs[0].last_seen_expire_tick > zstore.mobs[0].ai_tick);
+    assert((zstore.mobs[0].active_flags & mob::FLAG_TARGET) != 0);
+
+    // Creative mode immediately invalidates target memory
+    pmgr.players[pidx].gamemode = 1;
+    mob::tick_all(zstore, w, pmgr, r);
+    assert(zstore.mobs[0].target_entity_id == -1);
+    assert((zstore.mobs[0].active_flags & mob::FLAG_TARGET) == 0);
+
+    // Restore Survival, re-acquire target, then build an opaque wall between Zombie and Player
+    pmgr.players[pidx].gamemode = 0;
+    zstore.mobs[0].x = 10.5;
+    zstore.mobs[0].z = 0.5;
+    zstore.mobs[0].ai_tick = 3;
+    mob::tick_all(zstore, w, pmgr, r);
+    assert(zstore.mobs[0].target_entity_id == peid);
+    for wz in -2..3 {
+        world::set_block(w, 5, -60, wz as i32, blocks::STONE);
+        world::set_block(w, 5, -59, wz as i32, blocks::STONE);
+        world::set_block(w, 5, -58, wz as i32, blocks::STONE);
+    }
+    // Advance past TARGET_UNSEEN_TICKS (60t) with no LOS -> target memory expires cleanly
+    zstore.mobs[0].ai_tick = zstore.mobs[0].last_seen_expire_tick + 1;
+    mob::tick_all(zstore, w, pmgr, r);
+    assert(zstore.mobs[0].target_entity_id == -1);
+
+    // 3. Spectator player is excluded from proximity sensor & offline clears nearest_player_id
+    pmgr.players[pidx].gamemode = 3;
+    mob::tick_all(zstore, w, pmgr, r);
+    assert(zstore.mobs[0].nearest_player_id == -1);
+    pmgr.players[pidx].gamemode = 0;
+    pmgr.players[pidx].online = false;
+    mob::tick_all(zstore, w, pmgr, r);
+    assert(zstore.mobs[0].nearest_player_id == -1);
+
+    // 4. Enderman gaze sensor sets MEM_ANGRY_AT, which expires cleanly after GAZE_ANGER_TICKS (600t)
+    pmgr.players[pidx].online = true;
+    pmgr.players[pidx].x = 20.5;
+    pmgr.players[pidx].y = -60.0;
+    pmgr.players[pidx].z = 20.5;
+    pmgr.players[pidx].yaw = -90.0; // looking +X toward Enderman at x=28.5
+    pmgr.players[pidx].pitch = 0.0;
+    var estore = mob::Store {};
+    let _ = mob::spawn_by_id(estore, mob::MOB_ENDERMAN, 28.5, -60.0, 20.5);
+    mob::tick_all(estore, w, pmgr, r);
+    assert(mob::has_memory_anger(estore.mobs[0]));
+    assert(estore.mobs[0].anger_target_id == peid);
+    assert(estore.mobs[0].target_entity_id == peid);
+    // Player looks away (+180 deg) and anger TTL expires
+    pmgr.players[pidx].yaw = 90.0;
+    estore.mobs[0].ai_tick = estore.mobs[0].anger_expire_tick + 1;
+    mob::tick_all(estore, w, pmgr, r);
+    assert(!mob::has_memory_anger(estore.mobs[0]));
+    assert(estore.mobs[0].anger_target_id == -1);
+    assert(estore.mobs[0].target_entity_id == -1);
+}
+
+fn test_astar_3d_node_costs_doors_fences_climbs_and_malus() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 903);
+    var sc = pathfind::AStarScratch {};
+
+    let walk = pathfind::default_land_profile();
+    let door_opener = pathfind::nav_profile_for_species("minecraft:zombie");
+    let swimmer = pathfind::nav_profile_for_species("minecraft:drowned");
+    let water_avoider = pathfind::nav_profile_for_species("minecraft:enderman");
+    let climber = pathfind::nav_profile_for_species("minecraft:spider");
+    let fire_immune = pathfind::nav_profile_for_species("minecraft:wither_skeleton");
+
+    // 1. Land, Water, Lava, Fire/Magma node costs & PathNodeType classification
+    let land_cost, land_ok = pathfind::cell_cost_and_walkable(w, 0, -60, 0, walk, false);
+    assert(land_ok && land_cost == 1.0);
+
+    world::set_block(w, 2, -60, 0, blocks::WATER);
+    let w_walk_cost, w_walk_ok = pathfind::cell_cost_and_walkable(w, 2, -60, 0, walk, false);
+    let w_swim_cost, w_swim_ok = pathfind::cell_cost_and_walkable(w, 2, -60, 0, swimmer, false);
+    let _, w_avoid_ok = pathfind::cell_cost_and_walkable(w, 2, -60, 0, water_avoider, false);
+    assert(w_walk_ok && w_walk_cost == 9.0);
+    assert(w_swim_ok && w_swim_cost == 1.0);
+    assert(!w_avoid_ok);
+
+    world::set_block(w, 4, -60, 0, blocks::LAVA);
+    let _, lava_walk_ok = pathfind::cell_cost_and_walkable(w, 4, -60, 0, walk, false);
+    let lava_fi_cost, lava_fi_ok = pathfind::cell_cost_and_walkable(w, 4, -60, 0, fire_immune, false);
+    assert(!lava_walk_ok);
+    assert(lava_fi_ok && lava_fi_cost == 9.0);
+
+    world::set_block(w, 6, -61, 0, blocks::MAGMA_BLOCK);
+    let magma_walk_cost, magma_walk_ok = pathfind::cell_cost_and_walkable(w, 6, -60, 0, walk, false);
+    let magma_fi_cost, magma_fi_ok = pathfind::cell_cost_and_walkable(w, 6, -60, 0, fire_immune, false);
+    assert(magma_walk_ok && magma_walk_cost == 17.0);
+    assert(magma_fi_ok && magma_fi_cost == 1.0);
+
+    // 2. Doors: open wooden/iron door passable for ALL; closed wooden door passable ONLY for CanOpenDoors (with malus);
+    //    closed iron door blocked for ALL.
+    let oak_open_l = blocks::id_by_state_str("minecraft:oak_door[facing=east,half=lower,hinge=left,open=true,powered=false]") as u16;
+    let oak_open_u = blocks::id_by_state_str("minecraft:oak_door[facing=east,half=upper,hinge=left,open=true,powered=false]") as u16;
+    let oak_closed_l = blocks::id_by_state_str("minecraft:oak_door[facing=east,half=lower,hinge=left,open=false,powered=false]") as u16;
+    let oak_closed_u = blocks::id_by_state_str("minecraft:oak_door[facing=east,half=upper,hinge=left,open=false,powered=false]") as u16;
+    let iron_open_l = blocks::id_by_state_str("minecraft:iron_door[facing=east,half=lower,hinge=left,open=true,powered=true]") as u16;
+    let iron_open_u = blocks::id_by_state_str("minecraft:iron_door[facing=east,half=upper,hinge=left,open=true,powered=true]") as u16;
+    let iron_closed_l = blocks::id_by_state_str("minecraft:iron_door[facing=east,half=lower,hinge=left,open=false,powered=false]") as u16;
+    let iron_closed_u = blocks::id_by_state_str("minecraft:iron_door[facing=east,half=upper,hinge=left,open=false,powered=false]") as u16;
+
+    world::set_block(w, 10, -60, 0, oak_open_l);
+    world::set_block(w, 10, -59, 0, oak_open_u);
+    let do_cost, do_ok = pathfind::cell_cost_and_walkable(w, 10, -60, 0, walk, false);
+    assert(do_ok && do_cost == 1.0);
+
+    world::set_block(w, 11, -60, 0, oak_closed_l);
+    world::set_block(w, 11, -59, 0, oak_closed_u);
+    let _, dc_walk_ok = pathfind::cell_cost_and_walkable(w, 11, -60, 0, walk, false);
+    let dc_zomb_cost, dc_zomb_ok = pathfind::cell_cost_and_walkable(w, 11, -60, 0, door_opener, false);
+    assert(!dc_walk_ok);
+    assert(dc_zomb_ok && dc_zomb_cost > 1.0);
+
+    world::set_block(w, 12, -60, 0, iron_open_l);
+    world::set_block(w, 12, -59, 0, iron_open_u);
+    let io_cost, io_ok = pathfind::cell_cost_and_walkable(w, 12, -60, 0, walk, false);
+    assert(io_ok && io_cost == 1.0);
+
+    world::set_block(w, 13, -60, 0, iron_closed_l);
+    world::set_block(w, 13, -59, 0, iron_closed_u);
+    let _, ic_walk_ok = pathfind::cell_cost_and_walkable(w, 13, -60, 0, walk, false);
+    let _, ic_zomb_ok = pathfind::cell_cost_and_walkable(w, 13, -60, 0, door_opener, false);
+    assert(!ic_walk_ok && !ic_zomb_ok);
+
+    // 3. Fences, walls & closed fence gates are 1.5-block barriers (cannot step over); open fence gate is passable
+    let oak_fence = blocks::id_by_name("minecraft:oak_fence");
+    let cobble_wall = blocks::id_by_name("minecraft:cobblestone_wall");
+    let gate_closed = blocks::id_by_state_str("minecraft:oak_fence_gate[facing=north,in_wall=false,open=false,powered=false]") as u16;
+    let gate_open = blocks::id_by_state_str("minecraft:oak_fence_gate[facing=north,in_wall=false,open=true,powered=false]") as u16;
+    assert(pathfind::classify_block(oak_open_l) == pathfind::PathNodeType.DoorOpen);
+    assert(pathfind::classify_block(oak_closed_l) == pathfind::PathNodeType.DoorWoodClosed);
+    assert(pathfind::classify_block(iron_closed_l) == pathfind::PathNodeType.DoorIronClosed);
+    assert(pathfind::classify_block(oak_fence) == pathfind::PathNodeType.Fence);
+    assert(pathfind::classify_block(cobble_wall) == pathfind::PathNodeType.Fence);
+    assert(pathfind::classify_block(gate_closed) == pathfind::PathNodeType.Fence);
+    assert(pathfind::classify_block(gate_open) == pathfind::PathNodeType.DoorOpen);
+    assert(pathfind::classify_block(blocks::MAGMA_BLOCK) == pathfind::PathNodeType.DamageFire);
+    assert(pathfind::classify_block(blocks::CACTUS) == pathfind::PathNodeType.DamageOther);
+    // Build a closed fence pen around (20, -60, 10)
+    for fx in 19..22 {
+        world::set_block(w, fx as i32, -60, 9, oak_fence);
+        world::set_block(w, fx as i32, -60, 11, oak_fence);
+    }
+    world::set_block(w, 19, -60, 10, oak_fence);
+    world::set_block(w, 21, -60, 10, gate_closed);
+    let pen_blocked = pathfind::find_path_with_scratch(w, 20, -60, 10, 23, -60, 10, 128, walk, sc);
+    assert(!pen_blocked.found);
+
+    // Open the fence gate -> mob walks right out
+    world::set_block(w, 21, -60, 10, gate_open);
+    let pen_open = pathfind::find_path_with_scratch(w, 20, -60, 10, 23, -60, 10, 128, walk, sc);
+    assert(pen_open.found);
+
+    // 4. Climbable ladder shaft (y=-60..-57) allows land mob to climb up; solid 3-block wall allows Spider (Climb) only
+    let ladder = blocks::id_by_name("minecraft:ladder");
+    // Enclosed 3-block pillar at (31, -60..-58, 10) with ladder on west face (30, -60..-58, 10)
+    world::set_block(w, 31, -60, 10, blocks::STONE);
+    world::set_block(w, 31, -59, 10, blocks::STONE);
+    world::set_block(w, 31, -58, 10, blocks::STONE);
+    world::set_block(w, 30, -60, 10, ladder);
+    world::set_block(w, 30, -59, 10, ladder);
+    world::set_block(w, 30, -58, 10, ladder);
+    let ladder_res = pathfind::find_path_with_scratch(w, 29, -60, 10, 31, -57, 10, 256, walk, sc);
+    assert(ladder_res.found && ladder_res.nodes[ladder_res.nodes.len - 1].y == -57);
+
+    // Remove ladder: Walk mob cannot climb 3-block vertical pillar, Spider (Climb) CAN climb it
+    world::set_block(w, 30, -60, 10, blocks::AIR);
+    world::set_block(w, 30, -59, 10, blocks::AIR);
+    world::set_block(w, 30, -58, 10, blocks::AIR);
+    let wall_walk = pathfind::find_path_with_scratch(w, 29, -60, 10, 31, -57, 10, 256, walk, sc);
+    let wall_spider = pathfind::find_path_with_scratch(w, 29, -60, 10, 31, -57, 10, 256, climber, sc);
+    assert(!wall_walk.found);
+    assert(wall_spider.found && wall_spider.nodes[wall_spider.nodes.len - 1].y == -57);
+
+    // 5. LOS path smoothing must NOT string-pull through high-malus water puddle
+    for wz in 19..22 {
+        world::set_block(w, 40, -60, wz as i32, blocks::WATER);
+    }
+    let puddle_res = pathfind::find_path_with_scratch(w, 38, -60, 20, 42, -60, 20, 256, walk, sc);
+    assert(puddle_res.found);
+    for wp in puddle_res.nodes {
+        assert(!(wp.x == 40 && wp.z >= 19 && wp.z <= 21));
+    }
 }

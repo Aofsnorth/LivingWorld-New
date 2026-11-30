@@ -7,6 +7,7 @@ import gameplay.blocks;
 import world.world;
 import entity.player;
 import entity.spatial;
+import entity.pathfind;
 import entity.sound;
 import entity.mob.types;
 import entity.mob.registry;
@@ -14,6 +15,90 @@ import entity.mob.lifecycle;
 import entity.mob.physics;
 import entity.mob.movement;
 import entity.mob.targeting;
+
+// --- GoalSelector Priority & Mutex Framework + Brain Memory Expiration ---
+
+fn goal_spec(kind: GoalKind) -> GoalSpec {
+    return match kind {
+        Float => GoalSpec { kind: GoalKind.Float, priority: 0, flags: FLAG_JUMP },
+        Panic => GoalSpec { kind: GoalKind.Panic, priority: 1, flags: FLAG_MOVE | FLAG_LOOK },
+        Swell => GoalSpec { kind: GoalKind.Swell, priority: 2, flags: FLAG_MOVE | FLAG_LOOK },
+        RangedAttack => GoalSpec { kind: GoalKind.RangedAttack, priority: 3, flags: FLAG_MOVE | FLAG_LOOK },
+        MeleeAttack => GoalSpec { kind: GoalKind.MeleeAttack, priority: 3, flags: FLAG_MOVE | FLAG_LOOK },
+        LeapAtTarget => GoalSpec { kind: GoalKind.LeapAtTarget, priority: 3, flags: FLAG_JUMP },
+        Breed => GoalSpec { kind: GoalKind.Breed, priority: 4, flags: FLAG_MOVE | FLAG_LOOK },
+        Tempt => GoalSpec { kind: GoalKind.Tempt, priority: 5, flags: FLAG_MOVE | FLAG_LOOK },
+        RandomStroll => GoalSpec { kind: GoalKind.RandomStroll, priority: 7, flags: FLAG_MOVE },
+        LookAtPlayer => GoalSpec { kind: GoalKind.LookAtPlayer, priority: 8, flags: FLAG_LOOK },
+        RandomLookAround => GoalSpec { kind: GoalKind.RandomLookAround, priority: 8, flags: FLAG_LOOK },
+        None => GoalSpec { kind: GoalKind.None, priority: 255, flags: 0 },
+    };
+}
+
+fn can_acquire_flags(active_flags: u8, required_flags: u8) -> bool {
+    return (active_flags & required_flags) == 0;
+}
+
+fn try_acquire_goal(m: MobEntity&, kind: GoalKind) -> bool {
+    let spec = goal_spec(kind);
+    if !can_acquire_flags(m.active_flags, spec.flags) {
+        return false;
+    }
+    m.active_flags |= spec.flags;
+    if (spec.flags & FLAG_MOVE) != 0 { m.active_move_goal = kind; }
+    if (spec.flags & FLAG_LOOK) != 0 { m.active_look_goal = kind; }
+    if (spec.flags & FLAG_JUMP) != 0 { m.active_jump_goal = kind; }
+    return true;
+}
+
+fn has_memory_hurt_by(m: MobEntity&) -> bool {
+    return m.hurt_by_entity_id >= 0 && (m.ai_tick - m.hurt_by_tick) <= HURT_BY_FORGET_TICKS;
+}
+
+fn has_memory_anger(m: MobEntity&) -> bool {
+    return m.anger_target_id >= 0 && m.ai_tick < m.anger_expire_tick;
+}
+
+fn has_memory_target(m: MobEntity&) -> bool {
+    return m.target_entity_id >= 0;
+}
+
+fn expire_brain_memories(m: MobEntity&, def: MobDef, pmgr: player::Manager&) {
+    // 1. MEM_HURT_BY expiration (100 ticks or attacker offline/dead)
+    if m.hurt_by_entity_id >= 0 {
+        let expired = (m.ai_tick - m.hurt_by_tick) > HURT_BY_FORGET_TICKS;
+        let pidx = player::find_by_entity_id(pmgr, m.hurt_by_entity_id);
+        let invalid = pidx < 0 || !pmgr.players[pidx].online || !pmgr.players[pidx].alive;
+        if expired || invalid {
+            m.hurt_by_entity_id = -1;
+        }
+    }
+
+    // 2. MEM_ANGRY_AT expiration (600 ticks or target invalid)
+    if m.anger_target_id >= 0 {
+        let expired = m.ai_tick >= m.anger_expire_tick;
+        let pidx = player::find_by_entity_id(pmgr, m.anger_target_id);
+        let invalid = pidx < 0 || !is_valid_combat_target(pmgr.players[pidx]);
+        if expired || invalid {
+            let old_id = m.anger_target_id;
+            m.anger_target_id = -1;
+            if def.neutral && !def.aggravated_by_gaze {
+                m.provoked = false;
+            }
+            if m.target_entity_id == old_id && !has_memory_hurt_by(m) {
+                m.target_entity_id = -1;
+            }
+        }
+    }
+
+    // 3. MEM_ATTACK_TARGET validation (invalidate immediately if offline/dead/creative/spectator)
+    if m.target_entity_id >= 0 {
+        let pidx = player::find_by_entity_id(pmgr, m.target_entity_id);
+        if pidx < 0 || !is_valid_combat_target(pmgr.players[pidx]) {
+            m.target_entity_id = -1;
+        }
+    }
+}
 
 // --- GoalSelector + Brain Orchestration for a Single Mob Tick ---
 
@@ -30,7 +115,15 @@ fn is_within_sim_dist(x: f64, z: f64, pmgr: player::Manager&) -> bool {
     return false;
 }
 
-fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&, r: rng&, is_day: bool) {
+fn tick_single_mob_with_scratch(
+    s:        Store&,
+    idx:      i64,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+    r:        rng&,
+    is_day:   bool,
+    astar_sc: pathfind::AStarScratch&,
+) {
     if s.mobs[idx].rider_entity_id > 0 {
         return;
     }
@@ -55,7 +148,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
         if xz_sq < min_xz_sq { min_xz_sq = xz_sq; }
         let sq = xz_sq + dy * dy;
         if sq < min_dist_sq { min_dist_sq = sq; }
-        if pmgr.players[pi].alive && sq < nearest_sq {
+        if pmgr.players[pi].alive && pmgr.players[pi].gamemode != 3 && sq < nearest_sq {
             nearest_sq = sq;
             nearest_pidx = pi;
         }
@@ -64,12 +157,14 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
 
     if has_online && min_xz_sq > SIM_DIST_SQ {
         s.mobs[idx].ai_tick++;
+        expire_brain_memories(s.mobs[idx], def, pmgr);
         let _ = despawn_system(s.mobs[idx], def, pmgr, r);
         return;
     }
 
-    // 1. Advance per-mob timers
+    // 1. Advance per-mob timers & expire Brain memories
     s.mobs[idx].ai_tick++;
+    expire_brain_memories(s.mobs[idx], def, pmgr);
     if s.mobs[idx].attack_cooldown > 0 { s.mobs[idx].attack_cooldown--; }
     if s.mobs[idx].panic_ticks > 0 { s.mobs[idx].panic_ticks--; }
     if s.mobs[idx].invuln_ticks > 0 { s.mobs[idx].invuln_ticks--; }
@@ -109,11 +204,17 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
         }
     }
 
-    // 4. Target Selector
+    // 4. Target Selector & Goal Selector channel reset
+    s.mobs[idx].active_flags = 0;
+    s.mobs[idx].active_move_goal = GoalKind.None;
+    s.mobs[idx].active_look_goal = GoalKind.None;
+    s.mobs[idx].active_jump_goal = GoalKind.None;
     let target_idx = run_target_selector(s.mobs[idx], def, w, pmgr, is_day);
+    if target_idx >= 0 {
+        s.mobs[idx].active_flags |= FLAG_TARGET;
+    }
 
     // 5. Goal Selector (priority order with mutually exclusive FLAG_MOVE / FLAG_LOOK / FLAG_JUMP)
-    s.mobs[idx].active_flags = 0;
 
     // Goal Priority 0: FloatGoal (FLAG_JUMP, floating land mobs bob naturally at water surface; Iron Golems sink)
     if def.can_float && def.species_id != MOB_IRON_GOLEM
@@ -121,8 +222,8 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
         let sub_off = if mob_eye_height(s.mobs[idx], def) < 0.9 { 0.35 } else { 0.45 };
         let fx = floor(s.mobs[idx].x) as i32;
         let fz = floor(s.mobs[idx].z) as i32;
-        if is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + sub_off) as i32, fz)) {
-            s.mobs[idx].active_flags |= FLAG_JUMP;
+        if is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + sub_off) as i32, fz))
+            && try_acquire_goal(s.mobs[idx], GoalKind.Float) {
             if s.mobs[idx].vy < WATER_SWIM_MAX_VY {
                 s.mobs[idx].vy += WATER_SWIM_IMPULSE;
                 if s.mobs[idx].vy > WATER_SWIM_MAX_VY { s.mobs[idx].vy = WATER_SWIM_MAX_VY; }
@@ -134,8 +235,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     // Goal Priority 1: PanicGoal (passives when hurt or burning; FLAG_MOVE | FLAG_LOOK)
     if !def.hostile && !def.neutral && def.throw_damage == 0.0 {
         let panicking = s.mobs[idx].panic_ticks > 0 || s.mobs[idx].fire_ticks > 0;
-        if panicking {
-            s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+        if panicking && try_acquire_goal(s.mobs[idx], GoalKind.Panic) {
             s.mobs[idx].ai_state = AIState.Flee;
             var fx = s.mobs[idx].x - sin(s.mobs[idx].yaw * DEG_TO_RAD);
             var fz = s.mobs[idx].z + cos(s.mobs[idx].yaw * DEG_TO_RAD);
@@ -147,15 +247,13 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
                 }
             }
             flee_from(s, idx, def, w, fx, fz, def.wander_speed * PANIC_SPEED_MUL, r);
-        } else if s.mobs[idx].hurt_by_entity_id >= 0 && (s.mobs[idx].ai_tick - s.mobs[idx].hurt_by_tick) > PANIC_DURATION_TICKS {
-            s.mobs[idx].hurt_by_entity_id = -1;
         }
     }
 
     // Goal Priority 2: SwellGoal (Creeper fuse & detonation trigger; FLAG_MOVE | FLAG_LOOK)
     if def.has_explosion {
         var swelling = false;
-        if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && target_idx >= 0 {
+        if can_acquire_flags(s.mobs[idx].active_flags, FLAG_MOVE | FLAG_LOOK) && target_idx >= 0 {
             let tx = pmgr.players[target_idx].x;
             let ty = pmgr.players[target_idx].y;
             let tz = pmgr.players[target_idx].z;
@@ -174,8 +272,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             };
             let start_swell = in_start_range && los;
 
-            if start_swell || keep_swell {
-                s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+            if (start_swell || keep_swell) && try_acquire_goal(s.mobs[idx], GoalKind.Swell) {
                 look_at(s.mobs[idx], def, tx, ty + PLAYER_EYE_HEIGHT, tz, true);
                 if !armed_now {
                     push_sound(s, s.mobs[idx], def, sound::SoundKind.Fuse, 1.0, 1.0);
@@ -205,8 +302,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     }
 
     // Goal Priority 3a: RangedAttackGoal (Skeleton/Stray/Bogged/Drowned/Witch/Blaze/Ghast)
-    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && def.has_ranged && target_idx >= 0 {
-        s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+    if def.has_ranged && target_idx >= 0 && try_acquire_goal(s.mobs[idx], GoalKind.RangedAttack) {
         let tx = pmgr.players[target_idx].x;
         let ty = pmgr.players[target_idx].y;
         let tz = pmgr.players[target_idx].z;
@@ -225,7 +321,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
         if !in_range || !los {
             s.mobs[idx].ai_state = AIState.Pursue;
             s.mobs[idx].draw_ticks = 0;
-            navigate_to(s, idx, def, w, tx, ty, tz, def.chase_speed);
+            navigate_to_with_scratch(s, idx, def, w, tx, ty, tz, def.chase_speed, astar_sc);
         } else {
             s.mobs[idx].ai_state = AIState.Shoot;
             if dist_sq < min_range * min_range {
@@ -261,8 +357,8 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     }
 
     // Goal Priority 3b: MeleeAttackGoal (including Creeper approach, Iron Golem throw, and on-hit effects)
-    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && target_idx >= 0 && (def.attack_dmg > 0.0 || def.throw_damage > 0.0 || def.has_explosion) {
-        s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+    if target_idx >= 0 && (def.attack_dmg > 0.0 || def.throw_damage > 0.0 || def.has_explosion)
+        && try_acquire_goal(s.mobs[idx], GoalKind.MeleeAttack) {
         let tx = pmgr.players[target_idx].x;
         let ty = pmgr.players[target_idx].y;
         let tz = pmgr.players[target_idx].z;
@@ -272,10 +368,10 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
         look_at(s.mobs[idx], def, tx, ty + PLAYER_EYE_HEIGHT, tz, true);
 
         // LeapAtTargetGoal for spiders (FLAG_JUMP, 2..4 blocks away while grounded; footprint-checked against walls)
-        if (s.mobs[idx].active_flags & FLAG_JUMP) == 0 && def.movement_mode == MOVE_CLIMB
-            && s.mobs[idx].on_ground && s.mobs[idx].jump_cooldown == 0 && dist_sq >= 4.0 && dist_sq <= 16.0 {
+        if def.movement_mode == MOVE_CLIMB
+            && s.mobs[idx].on_ground && s.mobs[idx].jump_cooldown == 0 && dist_sq >= 4.0 && dist_sq <= 16.0
+            && try_acquire_goal(s.mobs[idx], GoalKind.LeapAtTarget) {
             let d = sqrt(dist_sq);
-            s.mobs[idx].active_flags |= FLAG_JUMP;
             s.mobs[idx].vy = 0.42;
             try_nudge_xz(s.mobs[idx], w, (dx / d) * 0.4, (dz / d) * 0.4);
             s.mobs[idx].on_ground = false;
@@ -293,7 +389,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
             && has_line_of_sight(w, s.mobs[idx].x, s.mobs[idx].y + 1.0, s.mobs[idx].z, tx, ty + 1.0, tz);
         if !can_hit {
             s.mobs[idx].ai_state = AIState.Pursue;
-            navigate_to(s, idx, def, w, tx, ty, tz, def.chase_speed);
+            navigate_to_with_scratch(s, idx, def, w, tx, ty, tz, def.chase_speed, astar_sc);
         } else {
             s.mobs[idx].ai_state = AIState.Melee;
             if s.mobs[idx].attack_cooldown == 0 {
@@ -325,7 +421,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     }
 
     // Goal Priority 4: BreedGoal (two in-love adults of same species approach and spawn a baby)
-    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && s.mobs[idx].love_ticks > 0 && !s.mobs[idx].baby {
+    if can_acquire_flags(s.mobs[idx].active_flags, FLAG_MOVE | FLAG_LOOK) && s.mobs[idx].love_ticks > 0 && !s.mobs[idx].baby {
         let breed_scan_due = s.mobs[idx].ai_tick <= 4
             || s.mobs[idx].ai_state == AIState.Follow
             || ((idx + s.mobs[idx].ai_tick) & 3) == 0;
@@ -345,8 +441,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
                     mate_idx = mi;
                 }
             }
-            if mate_idx >= 0 {
-                s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+            if mate_idx >= 0 && try_acquire_goal(s.mobs[idx], GoalKind.Breed) {
                 s.mobs[idx].ai_state = AIState.Follow;
                 let mx = s.mobs[mate_idx].x;
                 let my = s.mobs[mate_idx].y;
@@ -359,22 +454,21 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
                     s.mobs[mate_idx].breed_cooldown = BREEDING_COOLDOWN_TICKS;
                     let _ = spawn_with_options(s, sp, (s.mobs[idx].x + mx) * 0.5, s.mobs[idx].y, (s.mobs[idx].z + mz) * 0.5, 0, true);
                 } else {
-                    navigate_to(s, idx, def, w, mx, my, mz, def.wander_speed);
+                    navigate_to_with_scratch(s, idx, def, w, mx, my, mz, def.wander_speed, astar_sc);
                 }
             }
         }
     }
 
     // Goal Priority 5: TemptGoal (passive mobs follow player holding preferred food item)
-    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && def.food_item.len > 0
+    if can_acquire_flags(s.mobs[idx].active_flags, FLAG_MOVE | FLAG_LOOK) && def.food_item.len > 0
         && nearest_pidx >= 0 && nearest_sq <= TEMPT_RANGE_SQ + 4.0 {
         let tempt_scan_due = s.mobs[idx].ai_tick <= 4
             || s.mobs[idx].ai_state == AIState.Follow
             || ((idx + s.mobs[idx].ai_tick) & 3) == 0;
         if tempt_scan_due {
             let tidx = find_tempting_player(s.mobs[idx], def, pmgr);
-            if tidx >= 0 {
-                s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+            if tidx >= 0 && try_acquire_goal(s.mobs[idx], GoalKind.Tempt) {
                 s.mobs[idx].ai_state = AIState.Follow;
                 let tx = pmgr.players[tidx].x;
                 let ty = pmgr.players[tidx].y;
@@ -382,27 +476,29 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
                 let dx = tx - s.mobs[idx].x;
                 let dz = tz - s.mobs[idx].z;
                 look_at(s.mobs[idx], def, tx, ty + PLAYER_EYE_HEIGHT, tz, false);
-                if dx * dx + dz * dz > 4.0 { navigate_to(s, idx, def, w, tx, ty, tz, def.wander_speed); }
+                if dx * dx + dz * dz > 4.0 {
+                    navigate_to_with_scratch(s, idx, def, w, tx, ty, tz, def.wander_speed, astar_sc);
+                }
             }
         }
     }
 
     // Goal Priority 7: RandomStrollGoal (lowest-priority move goal)
-    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 {
-        s.mobs[idx].active_flags |= FLAG_MOVE;
+    if try_acquire_goal(s.mobs[idx], GoalKind.RandomStroll) {
         s.mobs[idx].ai_state = AIState.Idle;
         wander_step(s, idx, def, w, r);
     }
 
     // Goal Priority 8: LookAtPlayerGoal & RandomLookAroundGoal (FLAG_LOOK)
-    if (s.mobs[idx].active_flags & FLAG_LOOK) == 0 {
+    if can_acquire_flags(s.mobs[idx].active_flags, FLAG_LOOK) {
         let look_range = if def.hostile { 8.0 } else { 6.0 };
         if s.mobs[idx].look_ticks > 0 {
-            s.mobs[idx].active_flags |= FLAG_LOOK;
             s.mobs[idx].look_ticks--;
             if nearest_pidx >= 0 && nearest_sq <= look_range * look_range {
+                let _ = try_acquire_goal(s.mobs[idx], GoalKind.LookAtPlayer);
                 look_at(s.mobs[idx], def, pmgr.players[nearest_pidx].x, pmgr.players[nearest_pidx].y + PLAYER_EYE_HEIGHT, pmgr.players[nearest_pidx].z, s.mobs[idx].walk_ticks <= 0);
             } else {
+                let _ = try_acquire_goal(s.mobs[idx], GoalKind.RandomLookAround);
                 s.mobs[idx].head_yaw = approach_angle(s.mobs[idx].head_yaw, s.mobs[idx].look_yaw_target, MAX_HEAD_YAW_TURN) as f32;
                 s.mobs[idx].head_pitch = approach_angle(s.mobs[idx].head_pitch, 0.0, MAX_HEAD_PITCH_TURN) as f32;
                 clamp_head_to_body(s.mobs[idx]);
@@ -425,6 +521,11 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     }
 }
 
+fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&, r: rng&, is_day: bool) {
+    var astar_sc = pathfind::AStarScratch {};
+    tick_single_mob_with_scratch(s, idx, w, pmgr, r, is_day, astar_sc);
+}
+
 fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
     if w.difficulty <= 0 {
         let _ = despawn_hostile_in_peaceful(s, w);
@@ -432,6 +533,7 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
     let tod = w.daytime % 24000;
     let is_day = tod >= 0 && tod < 12000;
 
+    var astar_sc = pathfind::AStarScratch {};
     let count = s.mobs.len;
     for i in count {
         if !s.mobs[i].alive {
@@ -440,7 +542,7 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
             }
             continue;
         }
-        tick_single_mob(s, i, w, pmgr, r, is_day);
+        tick_single_mob_with_scratch(s, i, w, pmgr, r, is_day, astar_sc);
     }
 
     var has_online = false;

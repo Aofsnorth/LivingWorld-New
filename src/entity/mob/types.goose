@@ -92,6 +92,7 @@ const PLAYER_EYE_HEIGHT:        f64 = 1.62;
 const PANIC_DURATION_TICKS:     i32 = 100;
 const PANIC_SPEED_MUL:          f64 = 1.35;
 const HURT_BY_FORGET_TICKS:     i64 = 100;
+const TARGET_UNSEEN_TICKS:      i64 = 60;
 const GAZE_ANGER_TICKS:         i64 = 600;
 const GAZE_CONE_COS:            f64 = 0.985;
 const GAZE_MAX_DIST:            f64 = 64.0;
@@ -178,6 +179,28 @@ enum AIState {
     Shoot,
     Fuse,
     Follow,
+}
+
+// Canonical GoalSelector goal identifiers & priority/mutex descriptors.
+enum GoalKind {
+    None,
+    Float,
+    Panic,
+    Swell,
+    RangedAttack,
+    MeleeAttack,
+    LeapAtTarget,
+    Breed,
+    Tempt,
+    RandomStroll,
+    LookAtPlayer,
+    RandomLookAround,
+}
+
+struct GoalSpec {
+    kind:     GoalKind = GoalKind.None,
+    priority: u8       = 255,
+    flags:    u8       = 0,
 }
 
 struct MobDef {
@@ -338,20 +361,27 @@ struct MobEntity {
     ai_state:             AIState = AIState.Idle,
     ai_tick:              i64     = 0,
     // Inline Brain memories (zero heap allocations)
-    target_entity_id:  i32 = -1,
-    hurt_by_entity_id: i32 = -1,
-    hurt_by_tick:      i64 = -1000,
-    anger_target_id:   i32 = -1,
-    anger_expire_tick: i64 = 0,
-    nearest_player_id: i32 = -1,
-    // Active GoalSelector flag locks & A* waypoint cache
-    active_flags:    u8                       = 0,
-    path:            pathfind::Waypoint[..48] = [],
-    path_idx:        i32                      = 0,
-    path_tick:       i32                      = 0,
-    rider_entity_id: i32                      = -1,
-    tamed:           bool                     = false,
-    saddled:         bool                     = false,
+    target_entity_id:      i32 = -1,
+    hurt_by_entity_id:     i32 = -1,
+    hurt_by_tick:          i64 = -1000,
+    anger_target_id:       i32 = -1,
+    anger_expire_tick:     i64 = 0,
+    nearest_player_id:     i32 = -1,
+    last_seen_x:           f64 = 0.0,
+    last_seen_y:           f64 = 0.0,
+    last_seen_z:           f64 = 0.0,
+    last_seen_expire_tick: i64 = 0,
+    // Active GoalSelector flag locks, per-channel owners & A* waypoint cache
+    active_flags:     u8                       = 0,
+    active_move_goal: GoalKind                 = GoalKind.None,
+    active_look_goal: GoalKind                 = GoalKind.None,
+    active_jump_goal: GoalKind                 = GoalKind.None,
+    path:             pathfind::Waypoint[..48] = [],
+    path_idx:         i32                      = 0,
+    path_tick:        i32                      = 0,
+    rider_entity_id:  i32                      = -1,
+    tamed:            bool                     = false,
+    saddled:          bool                     = false,
 }
 
 root struct Store {

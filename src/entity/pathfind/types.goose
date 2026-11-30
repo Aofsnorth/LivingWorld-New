@@ -37,6 +37,21 @@ fn hash(k: PosKey) -> u64 {
     return h ^ (h >> 31);
 }
 
+enum PathNodeType {
+    Blocked,
+    Open,
+    Walkable,
+    DoorOpen,
+    DoorWoodClosed,
+    DoorIronClosed,
+    Fence,
+    Water,
+    Lava,
+    DamageFire,
+    DamageOther,
+    Climbable,
+}
+
 enum NavType {
     Walk,
     AvoidWater,
@@ -48,17 +63,20 @@ enum NavType {
 }
 
 struct NavProfile {
-    nav_type:       NavType = NavType.Walk,
-    avoid_water:    bool    = false,
-    can_open_doors: bool    = false,
-    can_swim:       bool    = false,
-    can_climb:      bool    = false,
-    can_fly:        bool    = false,
-    water_malus:    f32     = 8.0,
-    lava_malus:     f32     = MALUS_BLOCKED,
-    cactus_malus:   f32     = MALUS_BLOCKED,
-    max_step_up:    i32     = MAX_STEP_UP,
-    max_step_down:  i32     = MAX_STEP_DOWN,
+    nav_type:          NavType = NavType.Walk,
+    avoid_water:       bool    = false,
+    can_open_doors:    bool    = false,
+    can_swim:          bool    = false,
+    can_climb:         bool    = false,
+    can_fly:           bool    = false,
+    water_malus:       f32     = 8.0,
+    lava_malus:        f32     = MALUS_BLOCKED,
+    fire_malus:        f32     = 16.0,
+    cactus_malus:      f32     = MALUS_BLOCKED,
+    door_closed_malus: f32     = 2.0,
+    climb_malus:       f32     = 1.0,
+    max_step_up:       i32     = MAX_STEP_UP,
+    max_step_down:     i32     = MAX_STEP_DOWN,
 }
 
 struct PathResult {
@@ -89,17 +107,20 @@ root struct AStarScratch {
 
 fn default_land_profile() -> NavProfile {
     return NavProfile {
-        nav_type:       NavType.Walk,
-        avoid_water:    false,
-        can_open_doors: false,
-        can_swim:       false,
-        can_climb:      false,
-        can_fly:        false,
-        water_malus:    8.0,
-        lava_malus:     MALUS_BLOCKED,
-        cactus_malus:   MALUS_BLOCKED,
-        max_step_up:    MAX_STEP_UP,
-        max_step_down:  MAX_STEP_DOWN,
+        nav_type:          NavType.Walk,
+        avoid_water:       false,
+        can_open_doors:    false,
+        can_swim:          false,
+        can_climb:         false,
+        can_fly:           false,
+        water_malus:       8.0,
+        lava_malus:        MALUS_BLOCKED,
+        fire_malus:        16.0,
+        cactus_malus:      MALUS_BLOCKED,
+        door_closed_malus: 2.0,
+        climb_malus:       1.0,
+        max_step_up:       MAX_STEP_UP,
+        max_step_down:     MAX_STEP_DOWN,
     };
 }
 
@@ -111,20 +132,24 @@ fn profile_for_nav(nt: NavType) -> NavProfile {
             avoid_water:  true,
             water_malus:  MALUS_BLOCKED,
             lava_malus:   MALUS_BLOCKED,
+            fire_malus:   16.0,
             cactus_malus: MALUS_BLOCKED,
         },
         CanOpenDoors => NavProfile {
-            nav_type:       NavType.CanOpenDoors,
-            can_open_doors: true,
-            water_malus:    8.0,
-            lava_malus:     MALUS_BLOCKED,
-            cactus_malus:   MALUS_BLOCKED,
+            nav_type:          NavType.CanOpenDoors,
+            can_open_doors:    true,
+            water_malus:       8.0,
+            lava_malus:        MALUS_BLOCKED,
+            fire_malus:        16.0,
+            cactus_malus:      MALUS_BLOCKED,
+            door_closed_malus: 2.0,
         },
         Swim => NavProfile {
             nav_type:     NavType.Swim,
             can_swim:     true,
             water_malus:  0.0,
             lava_malus:   MALUS_BLOCKED,
+            fire_malus:   16.0,
             cactus_malus: MALUS_BLOCKED,
         },
         Climb => NavProfile {
@@ -132,13 +157,16 @@ fn profile_for_nav(nt: NavType) -> NavProfile {
             can_climb:    true,
             water_malus:  8.0,
             lava_malus:   MALUS_BLOCKED,
+            fire_malus:   16.0,
             cactus_malus: MALUS_BLOCKED,
+            climb_malus:  0.5,
             max_step_up:  2,
         },
         Hop => NavProfile {
             nav_type:     NavType.Hop,
             water_malus:  8.0,
             lava_malus:   MALUS_BLOCKED,
+            fire_malus:   16.0,
             cactus_malus: MALUS_BLOCKED,
         },
         Fly => NavProfile {
@@ -147,6 +175,7 @@ fn profile_for_nav(nt: NavType) -> NavProfile {
             avoid_water:  true,
             water_malus:  MALUS_BLOCKED,
             lava_malus:   8.0,
+            fire_malus:   0.0,
             cactus_malus: 0.0,
         },
     };
@@ -154,7 +183,11 @@ fn profile_for_nav(nt: NavType) -> NavProfile {
 
 // Mirrors internal/mobs/ai/navigation/navigation.go NavProfileFor(mobType, movement).
 fn nav_profile_for_species(mob_type: const u8[:]) -> NavProfile {
-    if mob_type == "minecraft:zombie" || mob_type == "minecraft:husk" || mob_type == "minecraft:zombie_villager" {
+    if mob_type == "minecraft:zombie"
+        || mob_type == "minecraft:husk"
+        || mob_type == "minecraft:zombie_villager"
+        || mob_type == "minecraft:villager"
+        || mob_type == "minecraft:piglin" {
         return profile_for_nav(NavType.CanOpenDoors);
     }
     if mob_type == "minecraft:drowned" {
@@ -174,13 +207,20 @@ fn nav_profile_for_species(mob_type: const u8[:]) -> NavProfile {
     if mob_type == "minecraft:magma_cube" {
         var p = profile_for_nav(NavType.Hop);
         p.lava_malus = 8.0;
+        p.fire_malus = 0.0;
         p.water_malus = 8.0;
         return p;
     }
-    if mob_type == "minecraft:wither_skeleton" {
+    if mob_type == "minecraft:wither_skeleton" || mob_type == "minecraft:zombified_piglin" {
         var p = default_land_profile();
         p.lava_malus = 8.0;
+        p.fire_malus = 0.0;
         p.water_malus = 8.0;
+        return p;
+    }
+    if mob_type == "minecraft:iron_golem" {
+        var p = default_land_profile();
+        p.water_malus = 0.0;
         return p;
     }
     if mob_type == "minecraft:blaze" || mob_type == "minecraft:phantom" || mob_type == "minecraft:ghast" {

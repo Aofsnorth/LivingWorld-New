@@ -155,12 +155,12 @@ fn path_goal_stale(m: MobEntity&, gx: i32, gz: i32) -> bool {
     return abs(last.x - gx) > 2 || abs(last.z - gz) > 2;
 }
 
-fn replan_path(m: MobEntity&, def: MobDef, w: world::World&, gx: i32, gy: i32, gz: i32) {
+fn replan_path_with_scratch(m: MobEntity&, def: MobDef, w: world::World&, gx: i32, gy: i32, gz: i32, sc: pathfind::AStarScratch&) {
     let sx = floor(m.x) as i32;
     let sy = floor(m.y) as i32;
     let sz = floor(m.z) as i32;
     let prof = pathfind::nav_profile_for_species(def.name);
-    let res = pathfind::find_path_with_profile(w, sx, sy, sz, gx, gy, gz, 256, prof);
+    let res = pathfind::find_path_with_scratch(w, sx, sy, sz, gx, gy, gz, 256, prof, sc);
     m.path.clear();
     m.path_idx = 0;
     if res.found && res.nodes.len > 0 {
@@ -176,7 +176,22 @@ fn replan_path(m: MobEntity&, def: MobDef, w: world::World&, gx: i32, gy: i32, g
     }
 }
 
-fn navigate_to(s: Store&, idx: i64, def: MobDef, w: world::World&, tx: f64, ty: f64, tz: f64, speed: f64) {
+fn replan_path(m: MobEntity&, def: MobDef, w: world::World&, gx: i32, gy: i32, gz: i32) {
+    var sc = pathfind::AStarScratch {};
+    replan_path_with_scratch(m, def, w, gx, gy, gz, sc);
+}
+
+fn navigate_to_with_scratch(
+    s:     Store&,
+    idx:   i64,
+    def:   MobDef,
+    w:     world::World&,
+    tx:    f64,
+    ty:    f64,
+    tz:    f64,
+    speed: f64,
+    sc:    pathfind::AStarScratch&,
+) {
     if def.movement_mode == MOVE_FLY || def.movement_mode == MOVE_HOVER {
         // Flying/hovering mobs glide smoothly in 3D toward target altitude.
         let dy = (ty + 1.5) - s.mobs[idx].y;
@@ -209,7 +224,7 @@ fn navigate_to(s: Store&, idx: i64, def: MobDef, w: world::World&, tx: f64, ty: 
     let gy = floor(ty) as i32;
     let gz = floor(tz) as i32;
     if path_goal_stale(s.mobs[idx], gx, gz) || s.mobs[idx].path_tick <= 0 {
-        replan_path(s.mobs[idx], def, w, gx, gy, gz);
+        replan_path_with_scratch(s.mobs[idx], def, w, gx, gy, gz, sc);
     }
 
     var dx = tx - s.mobs[idx].x;
@@ -235,6 +250,11 @@ fn navigate_to(s: Store&, idx: i64, def: MobDef, w: world::World&, tx: f64, ty: 
         }
     }
     step_horizontal(s, idx, def, w, dx, dz, speed, true);
+}
+
+fn navigate_to(s: Store&, idx: i64, def: MobDef, w: world::World&, tx: f64, ty: f64, tz: f64, speed: f64) {
+    var sc = pathfind::AStarScratch {};
+    navigate_to_with_scratch(s, idx, def, w, tx, ty, tz, speed, sc);
 }
 
 fn flee_from(s: Store&, idx: i64, def: MobDef, w: world::World&, fx: f64, fz: f64, speed: f64, r: rng&) {
