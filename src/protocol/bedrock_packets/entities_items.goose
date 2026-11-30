@@ -8,7 +8,7 @@ import protocol.blockconv;
 import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 
-// Read a Protocol 2225 ItemInstance (gophertunnel v1.62.0):
+// Read a Protocol 2225 NetworkItemStackDescriptor (v1.26.66):
 // NetworkID(i16le), Count(u16le), Metadata(u32), HasNetID(bool), [StackNetID(zz32)], BlockRID(u32), UserData(ByteSlice).
 fn read_item_instance(payload: const u8[:], at: i64) -> i32, u16, i64, bool {
     let nid, ok1 = binary::read_i16le(payload, at);
@@ -94,7 +94,7 @@ fn write_item_instance_damaged(
     }
 }
 
-// Write a Protocol 2225 ItemInstance with optional StackNetworkID (gophertunnel v1.62.0).
+// Write a Protocol 2225 NetworkItemStackDescriptor with optional StackNetworkID (v1.26.66).
 fn write_item_instance_net(out: u8[>..]&, java_item_id: u16, count: u8, stack_net_id: i32) {
     write_item_instance_damaged(out, java_item_id, count, stack_net_id, 0);
 }
@@ -153,7 +153,8 @@ fn encode_inventory_slot_damaged(
     damage:       i32,
 ) {
     var body: u8[>..] = [];
-    codec::write_u32(body, window_id);
+    // Protocol 2225 InventorySlotPacketPayload #0 Container Id is uint8 (1 byte).
+    body.push(window_id as u8);
     codec::write_u32(body, slot);
     body.push(0); // Optional FullContainerName = absent
     body.push(0); // Optional StorageItem = absent
@@ -186,7 +187,7 @@ fn encode_mob_equipment_damaged(
     wrap_game_batch(out, PK_MOB_EQUIPMENT, body);
 }
 
-// Protocol 2225 MobEquipment (0x1F, gophertunnel v1.62.0):
+// Protocol 2225 MobEquipment (0x1F, v1.26.66 MobEquipmentPacketPayload):
 //   EntityRuntimeID(VarUInt64), NewItem(ItemInstance), InventorySlot(u8), HotBarSlot(u8), WindowID(u8).
 fn encode_mob_equipment(
     out:          u8[>..]&,
@@ -208,7 +209,7 @@ fn decode_mob_equipment_slot(payload: const u8[:]) -> u8, u8, bool {
     return hotbar_slot, window_id, true;
 }
 
-// Protocol 2225 MobArmourEquipment (0x20, gophertunnel v1.62.0):
+// Protocol 2225 MobArmourEquipment (0x20, v1.26.66 MobArmorEquipmentPacketPayload):
 //   EntityRuntimeID(VarUInt64), Helmet, Chestplate, Leggings, Boots, Body (5x ItemInstance).
 fn encode_mob_armour_equipment(
     out:        u8[>..]&,
@@ -332,7 +333,7 @@ fn skip_stack_request_item(payload: const u8[:], pos: i64) -> i64, bool {
     return p, true;
 }
 
-// Decode Protocol 2225 ItemStackRequest (0x93, gophertunnel v1.62.0):
+// Decode Protocol 2225 ItemStackRequest (0x93, v1.26.66 ItemStackRequestPacketPayload):
 //   Requests(Slice[ItemStackRequest]), each: RequestID(Varint32), Actions(Slice[variant+legacyID+body]),
 //   FilterStrings(Slice[string]), FilterCause(i32le).
 fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackRequest, i64, bool {
@@ -526,7 +527,7 @@ fn decode_item_stack_requests(payload: const u8[:], out: StackRequest[>..]&) -> 
     return out.len > 0;
 }
 
-// Encode Protocol 2225 ItemStackResponse (0x94, gophertunnel v1.62.0) with Status=OK for one request.
+// Encode Protocol 2225 ItemStackResponse (0x94, v1.26.66 ItemStackResponsePacketPayload) with Status=OK for one request.
 fn encode_item_stack_response_ok(out: u8[>..]&, request_id: i32, slots: const StackRespSlot[:]) {
     var body: u8[>..] = [];
     codec::write_u32(body, 1); // Responses count = 1

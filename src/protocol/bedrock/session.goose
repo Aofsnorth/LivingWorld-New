@@ -27,7 +27,7 @@ const BEDROCK_MAX_NEW_CHUNKS_PER_BATCH: i32 = 2;       // cap brand-new terrain 
 var g_sess_lc:  u8[>..] = [];
 var g_sess_pkt: u8[>..] = [];
 
-// Phase 1 of Bedrock 26.66 (Protocol 2225) startGame sequence (matches gophertunnel v1.62.0):
+// Phase 1 of Bedrock 26.66 (Protocol 2225) startGame sequence (v1.26.66):
 // sends JigsawStructureData -> VoxelShapes -> StartGame -> ItemRegistry, then waits for
 // the client's RequestChunkRadius before sending ChunkRadiusUpdated + PlayerSpawn + chunks.
 fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&) {
@@ -62,7 +62,7 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
 }
 
 // Phase 2 of Bedrock 26.66 spawn sequence: called right after ChunkRadiusUpdated on the
-// client's first RequestChunkRadius (matches gophertunnel v1.62.0 + LivingWorld Go order).
+// client's first RequestChunkRadius (Protocol 2225 / v1.26.66 order).
 fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: player::Manager&, drop_store: drops::Store&, mobs: mob::Store&, is_op: bool) {
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
@@ -515,6 +515,22 @@ fn send_mob_effect(
             return;
         }
     }
+}
+
+fn send_boss_event(
+    s:               Server&,
+    target_actor_id: i64,
+    event_type:      u8,
+    name:            const u8[:],
+    filtered_name:   const u8[:],
+    health_percent:  f32,
+    color:           u8,
+    overlay:         u8,
+) {
+    if !has_spawned_peers(s) { return; }
+    g_sess_pkt.clear();
+    bedrock_packets::encode_boss_event(g_sess_pkt, target_actor_id, event_type, name, filtered_name, health_percent, color, overlay);
+    broadcast_game_packet(s, g_sess_pkt);
 }
 
 fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason: const u8[:]) -> bool {

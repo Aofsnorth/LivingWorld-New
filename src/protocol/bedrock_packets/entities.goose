@@ -459,7 +459,7 @@ fn encode_set_actor_data_tnt(
     wrap_game_batch(out, PK_SET_ACTOR_DATA, body);
 }
 
-// Encode Bedrock ActorEvent (0x1B) — event_type 2 = HurtAnimation (gophertunnel v1.62.0).
+// Encode Bedrock ActorEvent (0x1B) — event_type 2 = HURT (v1.26.66 ActorEventPacketPayload).
 fn encode_actor_event(out: u8[>..]&, runtime_id: u64, event_type: u8, event_data: i32) {
     var body: u8[>..] = [];
     codec::write_i64(body, runtime_id as! i64);

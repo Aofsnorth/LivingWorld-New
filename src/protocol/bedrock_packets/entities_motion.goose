@@ -118,7 +118,7 @@ fn encode_move_actor_absolute(
     encode_move_actor_absolute_rot(out, runtime_id, x, y, z, pitch, yaw, yaw, on_ground);
 }
 
-// Encode Bedrock SetActorMotion (0x28) to apply knockback/velocity to an entity (gophertunnel v1.62.0).
+// Encode Bedrock SetActorMotion (0x28) to apply knockback/velocity to an entity (v1.26.66 SetActorMotionPacketPayload).
 fn encode_set_actor_motion(out: u8[>..]&, runtime_id: u64, vx: f32, vy: f32, vz: f32, tick: u64) {
     var body: u8[>..] = [];
     codec::write_i64(body, runtime_id as! i64);
@@ -160,6 +160,7 @@ struct BlockAction {
 struct AuthInput {
     pitch:            f32               = 0.0,
     yaw:              f32               = 0.0,
+    head_yaw:         f32               = 0.0,
     x:                f32               = 0.0,
     y:                f32               = 0.0,
     z:                f32               = 0.0,
@@ -174,8 +175,17 @@ struct AuthInput {
     item_bz:          i32               = 0,
     item_face:        i32               = 1,
     item_hotbar_slot: i32               = -1,
+    item_hand:        u8                = 0,
     stack_req_off:    i64               = -1,
     block_actions:    BlockAction[..16] = [],
+    has_tail_vectors: bool              = false,
+    analog_move_x:    f32               = 0.0,
+    analog_move_z:    f32               = 0.0,
+    camera_x:         f32               = 0.0,
+    camera_y:         f32               = 0.0,
+    camera_z:         f32               = 0.0,
+    raw_move_x:       f32               = 0.0,
+    raw_move_z:       f32               = 0.0,
 }
 
 // Decode Protocol 2225 PlayerAuthInput (0x90):
@@ -194,6 +204,7 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
     if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 { return a, false; }
     a.pitch = pitch;
     a.yaw = yaw;
+    a.head_yaw = yaw;
     a.x = x;
     a.y = y;
     a.z = z;
@@ -201,9 +212,13 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
     if payload.len >= 34 {
         let mx, okmx = binary::read_f32le(payload, 20);
         let mz, okmz = binary::read_f32le(payload, 24);
+        let hy, okhy = binary::read_f32le(payload, 28);
         if okmx && okmz {
             a.move_x = mx;
             a.move_z = mz;
+        }
+        if okhy {
+            a.head_yaw = hy;
         }
         let cnt, n1, okc = codec::read_i32(payload, 32);
         if okc && cnt >= 0 && cnt <= 80 {
@@ -324,6 +339,7 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                                                                             let ihs, nihs, okihs = codec::read_zigzag32(payload, off);
                                                                             if okihs && off + nihs + 1 <= payload.len {
                                                                                 a.item_hotbar_slot = ihs;
+                                                                                a.item_hand = payload[off + nihs];
                                                                                 off += nihs + 1; // HotBarSlot + Hand(u8)
                                                                                 let _, _, off_hi, ok_hi = read_item_instance(payload, off);
                                                                                 if ok_hi && off_hi + 24 <= payload.len {
@@ -409,6 +425,44 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                                                     }
                                                 }
                                             }
+                                        }
+                                    }
+                                    // #14 VehicleRotation [OPT], #15 ClientPredictedVehicle [OPT],
+                                    // #16 AnalogMoveVector(Vec2), #17 CameraOrientation(Vec3), #18 RawMoveVector(Vec2).
+                                    if can_continue && off + 1 <= payload.len {
+                                        let has_vrot = payload[off] != 0;
+                                        off++;
+                                        if has_vrot {
+                                            if off + 8 <= payload.len { off += 8; }
+                                            else { can_continue = false; }
+                                        }
+                                    }
+                                    if can_continue && off + 1 <= payload.len {
+                                        let has_veh = payload[off] != 0;
+                                        off++;
+                                        if has_veh {
+                                            let _, nv, okv = codec::read_zigzag64(payload, off);
+                                            if okv { off += nv; }
+                                            else { can_continue = false; }
+                                        }
+                                    }
+                                    if can_continue && off + 28 <= payload.len {
+                                        let amx, oamx = binary::read_f32le(payload, off);
+                                        let amz, oamz = binary::read_f32le(payload, off + 4);
+                                        let cx, ocx = binary::read_f32le(payload, off + 8);
+                                        let cy, ocy = binary::read_f32le(payload, off + 12);
+                                        let cz, ocz = binary::read_f32le(payload, off + 16);
+                                        let rmx, ormx = binary::read_f32le(payload, off + 20);
+                                        let rmz, ormz = binary::read_f32le(payload, off + 24);
+                                        if oamx && oamz && ocx && ocy && ocz && ormx && ormz {
+                                            a.has_tail_vectors = true;
+                                            a.analog_move_x = amx;
+                                            a.analog_move_z = amz;
+                                            a.camera_x = cx;
+                                            a.camera_y = cy;
+                                            a.camera_z = cz;
+                                            a.raw_move_x = rmx;
+                                            a.raw_move_z = rmz;
                                         }
                                     }
                                 }
