@@ -466,6 +466,11 @@ fn handle_play_actions(
             }
         }
     } else if pid == java_packets::SB_PLAY_PUNCH {
+        // Java 26.3 punch is the empty-payload attack reset, not merely an
+        // observer animation. Oracle punch immediately before attack yields
+        // the zero-tick strength (0.21 HP bare hand, 1.21 HP iron sword).
+        if payload.len != 0 { return; }
+        pmgr.players[c.player_idx].attack_ticks = 0;
         pmgr.players[c.player_idx].pending_swing = true;
         var anim: u8[>..] = [];
         java_packets::encode_entity_animation(anim, pmgr.players[c.player_idx].entity_id, 0);
