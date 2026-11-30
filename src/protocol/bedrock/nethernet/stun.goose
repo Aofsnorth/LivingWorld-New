@@ -199,6 +199,7 @@ fn build_stun_binding_response(
     ice_pwd: const u8[:],
     out:     u8[>..]&,
 ) -> bool {
+    out.clear();
     if tx_id.len != 12 { return false; }
     var oct: u8[4] = [0, 0, 0, 0];
     let _ = nn_parse_ipv4_octets(host, oct);
@@ -251,6 +252,7 @@ fn build_stun_binding_request(
     remote_pwd:   const u8[:],
     out:          u8[>..]&,
 ) -> bool {
+    out.clear();
     if tx_id.len != 12 || remote_ufrag.len == 0 || local_ufrag.len == 0 || remote_pwd.len == 0 {
         return false;
     }

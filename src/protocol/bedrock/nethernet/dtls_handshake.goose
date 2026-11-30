@@ -146,6 +146,8 @@ fn dtls_handle_client_hello(
 
     // Verified ClientHello: start transcript fresh with this ClientHello (excluding HVR).
     sess.handshake_transcript.clear();
+    sess.server_fin_flight.clear();
+    sess.keys_derived = false;
     sess.epoch = 0;
     sess.msg_seq_tx = if sess.cookie_set { 1 } else { 0 };
     sess.use_ems = client_ems;
@@ -267,6 +269,7 @@ fn dtls_handle_client_key_exchange(sess: DtlsSession&, msg_seq: u16, body: const
         logging::warn("bedrock", "NetherNet DTLS key derivation failed");
         return false;
     }
+    sess.keys_derived = true;
     return true;
 }
 
@@ -276,7 +279,15 @@ fn dtls_handle_client_finished(
     body:      const u8[:],
     reply_out: u8[>..]&,
 ) -> bool {
-    if sess.state != DTLS_STATE_CCS_RX || body.len != 12 {
+    // RFC 6347 s4.2.4: If our Server CCS+Finished flight was lost over UDP and the client
+    // retransmits ClientFinished after we reached ESTABLISHED, re-emit the cached flight.
+    if sess.state == DTLS_STATE_ESTABLISHED && sess.server_fin_flight.len > 0 && body.len == 12 {
+        for b in sess.server_fin_flight {
+            reply_out.push(b);
+        }
+        return true;
+    }
+    if sess.state != DTLS_STATE_CCS_RX || !sess.keys_derived || body.len != 12 {
         logging::warn("bedrock", "NetherNet DTLS ClientFinished invalid state or length");
         return false;
     }
@@ -302,9 +313,10 @@ fn dtls_handle_client_finished(
     auth::tls12_prf_sha256(sess.master_secret, "server finished", shash, 12, server_vd);
     if server_vd.len != 12 { return false; }
 
+    var flight: u8[>..] = [];
     // 1. ChangeCipherSpec (epoch 0)
     let ccs: u8[1] = [0x01];
-    dtls_append_plain_record(sess, DTLS_CT_CCS, ccs, reply_out);
+    dtls_append_plain_record(sess, DTLS_CT_CCS, ccs, flight);
 
     // 2. Advance to epoch 1, tx_seq 0, and send AES-128-GCM encrypted Finished
     sess.epoch = 1;
@@ -320,9 +332,15 @@ fn dtls_handle_client_finished(
     dtls_write_u24be(fin_hs, 12);
     fin_hs.append(server_vd);
 
-    if !dtls_encrypt_record(sess, DTLS_CT_HANDSHAKE, fin_hs, reply_out) {
+    if !dtls_encrypt_record(sess, DTLS_CT_HANDSHAKE, fin_hs, flight) {
         return false;
     }
+
+    sess.server_fin_flight.clear();
+    if flight.len <= 128 {
+        for b in flight { sess.server_fin_flight.push(b); }
+    }
+    reply_out.append(flight);
 
     sess.state = DTLS_STATE_ESTABLISHED;
     return true;
@@ -373,7 +391,7 @@ fn dtls_handle_datagram(
                     }
                 }
             } else if ct == DTLS_CT_CCS {
-                if frag.len >= 1 && frag[0] == 0x01 && sess.state == DTLS_STATE_HELLO_SENT {
+                if frag.len >= 1 && frag[0] == 0x01 && sess.state == DTLS_STATE_HELLO_SENT && sess.keys_derived {
                     sess.state = DTLS_STATE_CCS_RX;
                     sess.rx_seq = 0;
                 }
@@ -406,6 +424,9 @@ fn dtls_handle_datagram(
                 }
             }
         } else {
+            if rec_epoch != 1 || !sess.keys_derived || sess.state < DTLS_STATE_CCS_RX {
+                continue;
+            }
             var plain: u8[>..] = [];
             if !dtls_decrypt_record(sess, ct, ver_maj, ver_min, rec_epoch, rec_seq, frag, plain) {
                 var dlog: u8[>..] = [];

@@ -63,6 +63,8 @@ struct SctpAssoc {
     reliable_ssn:      u16          = 0,
     unreliable_ssn:    u16          = 0,
     reliable_open:     bool         = false,
+    unreliable_open:   bool         = false,
+    frag_active:       bool         = false,
     sctp_seg_rem:      u8           = 0,
     frag_buf:          u8[..262144] = [],
 }

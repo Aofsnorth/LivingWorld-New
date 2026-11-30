@@ -42,6 +42,7 @@ struct DtlsSession {
     rx_seq:               u64        = 0,
     state:                u8         = 0, // 0=init, 1=hello_sent, 2=ccs_rx, 3=established
     use_ems:              bool       = false,
+    keys_derived:         bool       = false,
     cookie_set:           bool       = false,
     cookie:               u8[16]     = [0; 16],
     client_random:        u8[32]     = [0; 32],
@@ -54,6 +55,7 @@ struct DtlsSession {
     client_write_iv:      u8[4]      = [0; 4],
     server_write_iv:      u8[4]      = [0; 4],
     handshake_transcript: u8[..8192] = [],
+    server_fin_flight:    u8[..128]  = [],
     msg_seq_tx:           u16        = 0,
     sctp_src_port:        u16        = 5000,
     sctp_dst_port:        u16        = 5000,
