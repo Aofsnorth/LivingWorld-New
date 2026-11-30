@@ -366,3 +366,31 @@ fn spawn_egg_mob_name(id: u16, out: u8[>..]&) -> bool {
     out.append(name[0..trim_len]);
     return true;
 }
+
+// Vanilla Java 26.3 consumable eat/drink duration in ticks (16t fast, 32t normal, 40t honey_bottle).
+fn food_eat_ticks(id: u16) -> i32 {
+    if id == ITEM_AIR || id >= c_item_count() { return 0; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    if name == "minecraft:dried_kelp" { return 16; }
+    if name == "minecraft:honey_bottle" { return 40; }
+    if name == "minecraft:milk_bucket" || name == "minecraft:potion" || name == "minecraft:ominous_bottle" {
+        return 32;
+    }
+    if is_food(id) { return 32; }
+    return 0;
+}
+
+fn is_cure_all_consumable(id: u16) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    return name == "minecraft:milk_bucket";
+}
+
+fn is_cure_poison_consumable(id: u16) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    return name == "minecraft:honey_bottle";
+}
