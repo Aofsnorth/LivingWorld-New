@@ -219,7 +219,17 @@ fn relight_block_change_3x3(
                 var col_idx = cidx;
                 while cy >= chunk::MIN_Y {
                     let col_op = blocks::light_opacity(chunk::get_block_idx(chunks[center_idx], col_idx));
-                    if col_op > 0 { break; }
+                    if col_op >= 15 { break; }
+                    if col_op > 0 {
+                        let filtered = 15 - step_loss(col_op);
+                        if chunk::try_raise_sky_light_idx(chunks[center_idx], col_idx, filtered) {
+                            touched_mask |= (1 as u16) << 4;
+                        }
+                        if filtered > 1 {
+                            g_sky_q.push(LightNode { x: lx as i16, y: cy as i16, z: lz as i16, level: filtered });
+                        }
+                        break;
+                    }
                     if chunk::try_raise_sky_light_idx(chunks[center_idx], col_idx, 15) {
                         touched_mask |= (1 as u16) << 4;
                     }
