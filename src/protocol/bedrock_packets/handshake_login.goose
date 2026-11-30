@@ -51,7 +51,7 @@ fn encode_network_settings(out: u8[>..]&, threshold: u16, algorithm: u16) {
     wrap_game_batch_raw(out, PK_NETWORK_SETTINGS, body);
 }
 
-// Exact gophertunnel v1.62.0 (Protocol 2225 / 26.66) ResourcePacksInfo wire format.
+// Protocol 2225 (Bedrock 26.66 / Mojang bedrock-protocol-docs v1.26.66) ResourcePacksInfo wire format.
 fn encode_resource_packs_info(out: u8[>..]&) {
     var body: u8[>..] = [];
     var any_mandatory = false;
@@ -91,7 +91,7 @@ fn encode_resource_packs_info(out: u8[>..]&) {
     wrap_game_batch(out, PK_RESOURCE_PACKS_INFO, body);
 }
 
-// Exact gophertunnel v1.62.0 (Protocol 2225 / 26.66) ResourcePackStack wire format.
+// Protocol 2225 (Bedrock 26.66 / Mojang bedrock-protocol-docs v1.26.66) ResourcePackStack wire format.
 fn encode_resource_pack_stack(out: u8[>..]&) {
     var body: u8[>..] = [];
     var any_mandatory = false;

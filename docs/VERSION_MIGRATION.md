@@ -63,3 +63,19 @@ Verified via structural JSON diff of `Mojang/bedrock-protocol-docs` `v1.26.51` v
 - `src/native/steel_bridge.dll` (`SteelMC 0.16.0+mc26.3`) already targets **Java 26.3** for **Overworld** (including `dappled_forest`, `poplar*`, `red_shrub`, `shelf_mushroom`, `abandoned_camp`).
 - **Gap**: `steel_bridge.dll` FFI only exposes Overworld; Nether and End currently use synthetic pure-Goose generators (`src/world/terrain.goose:425-538`).
 - Phase 1 will verify Overworld chunk-hash parity against the official Java `26.3` `server.jar` (`>= 20 seeds x 25 chunks`) and investigate/expose Nether & End native worldgen from `D:\LivingWorld\native` if buildable, or log any upstream SteelMC limitation in `docs/BLOCKERS.md`.
+
+## 6. F13 Old-Version Sweep Status (`2026-12-01`, branch `wp/f13`)
+
+- **Exclusive Targets Verified**: Java Edition `26.3` (Protocol `777`, Data Version `5023`, Data Pack `121.0`, Resource Pack `97.1`) and Bedrock Edition `26.66` (`1.26.66`, Protocol `2225`).
+- **Owned-Path Sweep (`0` remaining old-version hits)**:
+  - `src/core/version.goose`: Verified clean (`label: "26.3/26.66"`, Java `777` / `26.3`, Bedrock `2225` / `26.66`).
+  - `src/protocol/bedrock_packets/handshake_login.goose`: Verified `"1.26.66"` wire strings (no `"1.26.40"` present on `wp/f13`); replaced 2 stale `gophertunnel v1.62.0` citations with `Protocol 2225 / Mojang bedrock-protocol-docs v1.26.66`.
+  - `src/protocol/java_packets/chunks.goose`: Replaced 5 stale `Protocol 774+`, `1.21.5+`, and `1.20.2+` comments with `Java 26.3 / Protocol 777`.
+  - `src/protocol/java_packets/containers.goose`: Replaced stale `Java 1.21.2+` comment with `Java 26.3 (Protocol 777)`.
+  - `README.md`: Replaced stale `26 (B)` `LWVersion` table labels with `26.3/26.66`.
+- **Non-Owned Hits Logged as ICRs in `docs/work/F13.md`**:
+  - `packs/livingworld_java_cooldown/` (tracked on `wp/f13` with `min_engine_version: [1, 21, 0]`; coupled to non-owned `src/server/server.goose` & `tests/test_area13_sounds_hud.goose`).
+  - Legacy pre-Cereal `u16le` fallback in `handshake_login.goose:164,196-215` (coupled to positive assertion in non-owned `tests/test_area13_sounds_hud.goose:314-321`).
+  - 24 stale `gophertunnel v1.62.0` comments across 7 non-owned Bedrock protocol files, 7 stale `26.60+`/`Protocol 880+` comments, and 8 stale Java `1.20+`/`1.21.5+`/`774+` comments.
+  - Intentional negative rejection tests (`tests/test_core.goose`, `tests/test_area01_java_protocol.goose`, `tests/test_area02_bedrock_protocol.goose`, `tests/test_area13_sounds_hud.goose`, `tests/test_area14_crossplay.goose`, `tests/test_entity.goose`) and historical migration docs are preserved.
+

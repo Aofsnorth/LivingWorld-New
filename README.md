@@ -100,8 +100,8 @@ LivingWorld uses a unified `LWVersion` capability matrix (`--version` / `/lwvers
 
 | Edition | `LWVersion` | Target Releases | Protocol | Default Port | Transport |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Minecraft: Java Edition** | `26 (B)` *(Current)* | `26.3` | `777` | `25565` | TCP |
-| **Minecraft: Bedrock Edition** | `26 (B)` *(Current)* | `26.66` | `2225` | `19132` | UDP / RakNet |
+| **Minecraft: Java Edition** | `26.3/26.66` *(Current)* | `26.3` | `777` | `25565` | TCP |
+| **Minecraft: Bedrock Edition** | `26.3/26.66` *(Current)* | `26.66` | `2225` | `19132` | UDP / RakNet |
 
 ---
 
