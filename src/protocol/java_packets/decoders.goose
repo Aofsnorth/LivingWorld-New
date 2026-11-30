@@ -1,9 +1,10 @@
-// Java Edition Protocol 777 serverbound play packet decoders.
+// Java Edition Protocol 777 serverbound decoders and handshake/login/config helpers.
 namespace java_packets;
 
 import std;
 import binary;
 import protocol.codec;
+import protocol.java_packets.constants;
 
 fn decode_container_click(payload: const u8[:]) -> i32, i32, i16, i8, i32, bool {
     let win_id, n1, ok1 = codec::read_i32(payload, 0);
@@ -149,4 +150,57 @@ fn decode_config_resource_pack_response(payload: const u8[:]) -> u8[16], i32, bo
     let status, _, ok = codec::read_i32(payload, 16);
     if !ok || status < 0 || status > 7 { return uuid, 0, false; }
     return uuid, status, true;
+}
+
+// Serverbound Handshake Intention (ID 0): protocol_version, server_address(255), server_port(u16be), intent(VarInt).
+fn decode_handshake_intention(payload: const u8[:]) -> i32, i32, bool {
+    let proto, n1, ok1 = codec::read_i32(payload, 0);
+    if !ok1 { return 0, 0, false; }
+    let _, n2, ok2 = codec::read_string(payload, n1, 255);
+    if !ok2 { return 0, 0, false; }
+    let _, ok3 = binary::read_u16be(payload, n1 + n2);
+    if !ok3 { return 0, 0, false; }
+    let next_state, n4, ok4 = codec::read_i32(payload, n1 + n2 + 2);
+    if !ok4 || n1 + n2 + 2 + n4 != payload.len { return 0, 0, false; }
+    return proto, next_state, true;
+}
+
+// Validate Java username: 1..=16 printable non-whitespace ASCII bytes (0x21..=0x7E).
+fn is_valid_java_username(name: const u8[:]) -> bool {
+    if name.len < 1 || name.len > 16 { return false; }
+    for i in name.len {
+        let ch = name[i];
+        if ch <= 0x20 || ch > 0x7E { return false; }
+    }
+    return true;
+}
+
+// Serverbound Configuration CustomPayload (ID 2): channel(32767) + raw payload bytes.
+fn decode_config_custom_payload(payload: const u8[:]) -> const u8[:], bool {
+    let channel, n1, ok = codec::read_string(payload, 0, 256);
+    if !ok || channel.len == 0 || n1 > payload.len { return "", false; }
+    return channel, true;
+}
+
+// Clientbound Login Disconnect (ID 0): JSON text component string.
+fn encode_login_disconnect(out: u8[>..]&, reason_json: const u8[:]) {
+    var body: u8[>..] = [];
+    codec::write_string(body, reason_json);
+    codec::frame_java_packet(out, CB_LOGIN_DISCONNECT, body);
+}
+
+// Clientbound Configuration CustomPayload (ID 1) for minecraft:brand.
+fn encode_config_brand(out: u8[>..]&, brand: const u8[:]) {
+    var body: u8[>..] = [];
+    codec::write_string(body, "minecraft:brand");
+    codec::write_string(body, brand);
+    codec::frame_java_packet(out, CB_CFG_CUSTOM_PAYLOAD, body);
+}
+
+// Clientbound Configuration UpdateEnabledFeatures (ID 13): ["minecraft:vanilla"].
+fn encode_config_feature_flags(out: u8[>..]&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 1);
+    codec::write_string(body, "minecraft:vanilla");
+    codec::frame_java_packet(out, CB_CFG_UPDATE_ENABLED_FEATURES, body);
 }

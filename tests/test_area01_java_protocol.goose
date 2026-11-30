@@ -32,6 +32,7 @@ fn run_all() {
     test_explode_particle_id_29();
     test_decode_known_packs_and_bounds();
     test_config_known_packs_handshake_and_keep_alive();
+    test_strict_protocol_admission_and_handshake_gates();
     test_resourcepack_format_97_1();
     test_inventory_drag_and_close_cursor_clear();
     test_java_shift_click_quick_move_and_double_click();
@@ -88,19 +89,43 @@ fn contains_bytes(haystack: const u8[:], needle: const u8[:]) -> bool {
 }
 
 fn test_java_26_3_packet_ids() {
+    // Handshake, Status & Login (Protocol 777)
+    assert(java_packets::SB_HS_INTENTION == 0);
+    assert(java_packets::HS_INTENT_STATUS == 1);
+    assert(java_packets::HS_INTENT_LOGIN == 2);
+    assert(java_packets::HS_INTENT_TRANSFER == 3);
+    assert(java_packets::SB_STATUS_REQUEST == 0);
+    assert(java_packets::SB_STATUS_PING == 1);
+    assert(java_packets::CB_STATUS_RESPONSE == 0);
+    assert(java_packets::CB_STATUS_PONG == 1);
+    assert(java_packets::CB_LOGIN_DISCONNECT == 0);
+    assert(java_packets::CB_LOGIN_HELLO == 1);
+    assert(java_packets::CB_LOGIN_FINISHED == 2);
+    assert(java_packets::CB_LOGIN_COMPRESSION == 3);
+    assert(java_packets::SB_LOGIN_HELLO == 0);
+    assert(java_packets::SB_LOGIN_ACK == 3);
+
     // Clientbound Configuration (Protocol 777)
+    assert(java_packets::CB_CFG_COOKIE_REQUEST == 0);
+    assert(java_packets::CB_CFG_CUSTOM_PAYLOAD == 1);
+    assert(java_packets::CB_CFG_DISCONNECT == 2);
     assert(java_packets::CB_CFG_FINISH == 3);
     assert(java_packets::CB_CFG_KEEP_ALIVE == 4);
     assert(java_packets::CB_CFG_PING == 5);
     assert(java_packets::CB_CFG_REGISTRY_DATA == 7);
+    assert(java_packets::CB_CFG_RESOURCE_PACK_POP == 8);
+    assert(java_packets::CB_CFG_RESOURCE_PACK_PUSH == 9);
+    assert(java_packets::CB_CFG_UPDATE_ENABLED_FEATURES == 13);
     assert(java_packets::CB_CFG_UPDATE_TAGS == 14);
     assert(java_packets::CB_CFG_KNOWN_PACKS == 15);
 
     // Serverbound Configuration (Protocol 777)
     assert(java_packets::SB_CFG_CLIENT_INFO == 0);
+    assert(java_packets::SB_CFG_CUSTOM_PAYLOAD == 2);
     assert(java_packets::SB_CFG_FINISH == 3);
     assert(java_packets::SB_CFG_KEEP_ALIVE == 4);
     assert(java_packets::SB_CFG_PONG == 5);
+    assert(java_packets::SB_CFG_RESOURCE_PACK == 6);
     assert(java_packets::SB_CFG_KNOWN_PACKS == 7);
 
     // Key Clientbound/Serverbound Play IDs (Protocol 777)
@@ -257,7 +282,8 @@ fn test_config_known_packs_handshake_and_keep_alive() {
     }
     assert(lresp.len > 16 && jsrv.conns.len == 1);
 
-    // Login Acknowledged (0x03) -> server enters Configuration and sends ONLY CB_CFG_KNOWN_PACKS
+    // Login Acknowledged (0x03) -> server enters Configuration and sends Vanilla 26.3 exact 3-packet intro:
+    // 1) CB_CFG_CUSTOM_PAYLOAD (minecraft:brand), 2) CB_CFG_UPDATE_ENABLED_FEATURES (minecraft:vanilla), 3) CB_CFG_KNOWN_PACKS
     var empty: u8[>..] = [];
     var ack:   u8[>..] = [];
     codec::frame_java_packet(ack, 0x03, empty);
@@ -274,9 +300,35 @@ fn test_config_known_packs_handshake_and_keep_alive() {
     assert(!jsrv.conns[0].cfg_known_packs_ack);
     assert(!jsrv.conns[0].cfg_registries_sent);
 
-    let kplen, kpn0, kpok0 = codec::read_i32(kp_resp, 0);
-    assert(kpok0 && kpn0 + kplen == kp_resp.len);
-    let kpbody = kp_resp[kpn0..(kpn0 + kplen)];
+    // Packet 1: CB_CFG_CUSTOM_PAYLOAD (ID 1) minecraft:brand
+    var off_intro: i64 = 0;
+    let p1len, p1n0, p1ok0 = codec::read_i32(kp_resp, off_intro);
+    assert(p1ok0 && off_intro + p1n0 + p1len <= kp_resp.len);
+    let p1body = kp_resp[(off_intro + p1n0)..(off_intro + p1n0 + p1len)];
+    off_intro += p1n0 + p1len;
+    let p1pid, p1n1, p1ok1 = codec::read_i32(p1body, 0);
+    assert(p1ok1 && p1pid == java_packets::CB_CFG_CUSTOM_PAYLOAD);
+    let ch_name, p1n2, p1ok2 = codec::read_string(p1body, p1n1, 64);
+    assert(p1ok2 && ch_name == "minecraft:brand");
+    let brand_s, _, p1ok3 = codec::read_string(p1body, p1n1 + p1n2, 64);
+    assert(p1ok3 && brand_s.len > 0);
+
+    // Packet 2: CB_CFG_UPDATE_ENABLED_FEATURES (ID 13) ["minecraft:vanilla"]
+    let p2len, p2n0, p2ok0 = codec::read_i32(kp_resp, off_intro);
+    assert(p2ok0 && off_intro + p2n0 + p2len <= kp_resp.len);
+    let p2body = kp_resp[(off_intro + p2n0)..(off_intro + p2n0 + p2len)];
+    off_intro += p2n0 + p2len;
+    let p2pid, p2n1, p2ok1 = codec::read_i32(p2body, 0);
+    assert(p2ok1 && p2pid == java_packets::CB_CFG_UPDATE_ENABLED_FEATURES);
+    let fcnt, p2n2, p2ok2 = codec::read_i32(p2body, p2n1);
+    assert(p2ok2 && fcnt == 1);
+    let fname, p2n3, p2ok3 = codec::read_string(p2body, p2n1 + p2n2, 64);
+    assert(p2ok3 && fname == "minecraft:vanilla" && p2n1 + p2n2 + p2n3 == p2body.len);
+
+    // Packet 3: CB_CFG_KNOWN_PACKS (ID 15) [("minecraft", "core", "26.3")]
+    let kplen, kpn0, kpok0 = codec::read_i32(kp_resp, off_intro);
+    assert(kpok0 && off_intro + kpn0 + kplen == kp_resp.len);
+    let kpbody = kp_resp[(off_intro + kpn0)..(off_intro + kpn0 + kplen)];
     let kppid, kpn1, kpok1 = codec::read_i32(kpbody, 0);
     assert(kpok1 && kppid == java_packets::CB_CFG_KNOWN_PACKS);
     let kpcnt, kpok2 = java_packets::decode_known_packs(kpbody[kpn1..]);
@@ -318,16 +370,215 @@ fn test_config_known_packs_handshake_and_keep_alive() {
 
     var reg_resp: u8[>..] = [];
     tries = 0;
-    while tries < 200 {
+    var idle_polls = 0;
+    while tries < 300 && idle_polls < 20 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
-        let got = net::tcp_recv(cli, reg_resp, 4096);
-        if got <= 0 && reg_resp.len > 3000 { break; }
+        let got = net::tcp_recv(cli, reg_resp, 8192);
+        if got > 0 {
+            idle_polls = 0;
+        } else if reg_resp.len > 3000 {
+            idle_polls++;
+        }
         tries++;
     }
     assert(jsrv.conns[0].cfg_known_packs_ack && jsrv.conns[0].cfg_registries_sent);
     assert(reg_resp.len > 3000 && java_registries::REGISTRY_COUNT == 32);
 
+    // Verify exact post-KnownPacks sequence: 32 RegistryData (7) + 1 UpdateTags (14, 15 sections) + 1 FinishConfiguration (3)
+    var rpos:     i64 = 0;
+    var reg_pkts: i32 = 0;
+    var tag_pkts: i32 = 0;
+    var fin_pkts: i32 = 0;
+    var last_pid: i32 = -1;
+    while rpos < reg_resp.len {
+        let flen, fn0, fok0 = codec::read_i32(reg_resp, rpos);
+        assert(fok0 && flen > 0 && rpos + fn0 + flen <= reg_resp.len);
+        let fbody = reg_resp[(rpos + fn0)..(rpos + fn0 + flen)];
+        rpos += fn0 + flen;
+        let fpid, fn1, fok1 = codec::read_i32(fbody, 0);
+        assert(fok1);
+        last_pid = fpid;
+        if fpid == java_packets::CB_CFG_REGISTRY_DATA {
+            reg_pkts++;
+        } else if fpid == java_packets::CB_CFG_UPDATE_TAGS {
+            let sec_cnt, _, sok = codec::read_i32(fbody, fn1);
+            assert(sok && sec_cnt == java_registries::TAG_SECTION_COUNT);
+            tag_pkts++;
+        } else if fpid == java_packets::CB_CFG_FINISH {
+            assert(fn1 == fbody.len);
+            fin_pkts++;
+        }
+    }
+    assert(reg_pkts == 32 && tag_pkts == 1 && fin_pkts == 1 && last_pid == java_packets::CB_CFG_FINISH);
+
     net::close(cli);
+    java_proto::stop(jsrv);
+}
+
+fn send_handshake_packet(fd: i64, proto: i32, port: u16, intent: i32) {
+    var hs: u8[>..] = [];
+    codec::write_i32(hs, proto);
+    codec::write_string(hs, "127.0.0.1");
+    binary::write_u16be(hs, port);
+    codec::write_i32(hs, intent);
+    var wire: u8[>..] = [];
+    codec::frame_java_packet(wire, java_packets::SB_HS_INTENTION, hs);
+    assert(net::tcp_send(fd, wire) == wire.len);
+}
+
+fn test_strict_protocol_admission_and_handshake_gates() {
+    var cfg = config::default_config();
+    cfg.world.world_type = "superflat";
+    cfg.world.persistence = false;
+    cfg.java.bind = "127.0.0.1";
+    cfg.java.port = 27005;
+    cfg.java.skin_source = "none";
+
+    var w = world::World {};
+    world::init(w, cfg.world, 42);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server {};
+    assert(java_proto::start(jsrv, cfg));
+    jsrv.enable_compression = false;
+
+    // 1. Status SLP + Ping/Pong (mismatched protocol 769 still returns 777 SLP + exact Pong)
+    let c_slp = net::tcp_connect("127.0.0.1", 27005);
+    assert(c_slp >= 0);
+    send_handshake_packet(c_slp, 769, 27005, java_packets::HS_INTENT_STATUS);
+    var empty: u8[>..] = [];
+    var req:   u8[>..] = [];
+    codec::frame_java_packet(req, java_packets::SB_STATUS_REQUEST, empty);
+    assert(net::tcp_send(c_slp, req) == req.len);
+    var slp_rx: u8[>..] = [];
+    var tries = 0;
+    while slp_rx.len == 0 && tries < 200 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let _ = net::tcp_recv(c_slp, slp_rx, 2048);
+        tries++;
+    }
+    assert(slp_rx.len > 16);
+    let slen, sn0, sok0 = codec::read_i32(slp_rx, 0);
+    assert(sok0 && sn0 + slen == slp_rx.len);
+    let sbody = slp_rx[sn0..(sn0 + slen)];
+    let spid, sn1, sok1 = codec::read_i32(sbody, 0);
+    assert(sok1 && spid == java_packets::CB_STATUS_RESPONSE);
+    let sjson, _, sok2 = codec::read_string(sbody, sn1, 2048);
+    assert(sok2 && contains_bytes(sjson, "\"protocol\":777"));
+
+    var ping_body: u8[>..] = [];
+    binary::write_i64be(ping_body, 72623859790382856);
+    var ping_wire: u8[>..] = [];
+    codec::frame_java_packet(ping_wire, java_packets::SB_STATUS_PING, ping_body);
+    assert(net::tcp_send(c_slp, ping_wire) == ping_wire.len);
+    var pong_rx: u8[>..] = [];
+    tries = 0;
+    while pong_rx.len == 0 && tries < 200 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let _ = net::tcp_recv(c_slp, pong_rx, 256);
+        tries++;
+    }
+    let plen_p, pn0, pok0 = codec::read_i32(pong_rx, 0);
+    assert(pok0 && pn0 + plen_p == pong_rx.len);
+    let pbody = pong_rx[pn0..(pn0 + plen_p)];
+    let ppid, pn1, pok1 = codec::read_i32(pbody, 0);
+    let pts, pok2 = binary::read_i64be(pbody, pn1);
+    assert(pok1 && pok2 && ppid == java_packets::CB_STATUS_PONG && pts == 72623859790382856);
+    net::close(c_slp);
+
+    // 2. Wrong protocol version (776) -> immediate LoginDisconnect on Handshake without Login Start
+    let c_old = net::tcp_connect("127.0.0.1", 27005);
+    assert(c_old >= 0);
+    send_handshake_packet(c_old, 776, 27005, java_packets::HS_INTENT_LOGIN);
+    var old_rx: u8[>..] = [];
+    tries = 0;
+    while old_rx.len == 0 && tries < 200 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let _ = net::tcp_recv(c_old, old_rx, 1024);
+        tries++;
+    }
+    assert(old_rx.len > 0);
+    let olen, on0, ook0 = codec::read_i32(old_rx, 0);
+    assert(ook0 && on0 + olen == old_rx.len);
+    let obody = old_rx[on0..(on0 + olen)];
+    let opid, on1, ook1 = codec::read_i32(obody, 0);
+    let omsg, _, ook2 = codec::read_string(obody, on1, 512);
+    assert(ook1 && ook2 && opid == java_packets::CB_LOGIN_DISCONNECT);
+    assert(omsg == "{\"translate\":\"multiplayer.disconnect.incompatible\",\"with\":[\"26.3\"]}");
+    assert(jsrv.conns[jsrv.conns.len - 1].state == java_proto::ConnState.Closed);
+    net::close(c_old);
+
+    // 3. Transfer intent (3) -> immediate LoginDisconnect transfers_disabled & closed
+    let c_tr = net::tcp_connect("127.0.0.1", 27005);
+    assert(c_tr >= 0);
+    send_handshake_packet(c_tr, 777, 27005, java_packets::HS_INTENT_TRANSFER);
+    var tr_rx: u8[>..] = [];
+    tries = 0;
+    while tr_rx.len == 0 && tries < 200 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let _ = net::tcp_recv(c_tr, tr_rx, 1024);
+        tries++;
+    }
+    assert(tr_rx.len > 0);
+    let tlen, tn0, tok0 = codec::read_i32(tr_rx, 0);
+    assert(tok0 && tn0 + tlen == tr_rx.len);
+    let tbody = tr_rx[tn0..(tn0 + tlen)];
+    let tpid, tn1, tok1 = codec::read_i32(tbody, 0);
+    let tmsg, _, tok2 = codec::read_string(tbody, tn1, 512);
+    assert(tok1 && tok2 && tpid == java_packets::CB_LOGIN_DISCONNECT);
+    assert(tmsg == "{\"translate\":\"multiplayer.disconnect.transfers_disabled\"}");
+    assert(jsrv.conns[jsrv.conns.len - 1].state == java_proto::ConnState.Closed);
+    net::close(c_tr);
+
+    // 4. Invalid Handshake intent (99) -> immediately closed
+    let c_inv = net::tcp_connect("127.0.0.1", 27005);
+    assert(c_inv >= 0);
+    send_handshake_packet(c_inv, 777, 27005, 99);
+    tries = 0;
+    while jsrv.conns.len < 4 || (jsrv.conns[jsrv.conns.len - 1].state != java_proto::ConnState.Closed && tries < 200) {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
+    assert(jsrv.conns[jsrv.conns.len - 1].state == java_proto::ConnState.Closed);
+    net::close(c_inv);
+
+    // 5. Premature SB_CFG_FINISH before SB_CFG_KNOWN_PACKS -> CB_CFG_DISCONNECT & Closed (never Play)
+    let c_pre = net::tcp_connect("127.0.0.1", 27005);
+    assert(c_pre >= 0);
+    send_handshake_packet(c_pre, 777, 27005, java_packets::HS_INTENT_LOGIN);
+    var ls_pre: u8[>..] = [];
+    codec::write_string(ls_pre, "PreFinBot");
+    var ls_wire: u8[>..] = [];
+    codec::frame_java_packet(ls_wire, java_packets::SB_LOGIN_HELLO, ls_pre);
+    assert(net::tcp_send(c_pre, ls_wire) == ls_wire.len);
+    var l_rx: u8[>..] = [];
+    tries = 0;
+    while l_rx.len <= 16 && tries < 200 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        let _ = net::tcp_recv(c_pre, l_rx, 1024);
+        tries++;
+    }
+    var ack_w: u8[>..] = [];
+    codec::frame_java_packet(ack_w, java_packets::SB_LOGIN_ACK, empty);
+    codec::frame_java_packet(ack_w, java_packets::SB_CFG_FINISH, empty);
+    assert(net::tcp_send(c_pre, ack_w) == ack_w.len);
+    tries = 0;
+    while jsrv.conns[jsrv.conns.len - 1].state != java_proto::ConnState.Closed && tries < 200 {
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        tries++;
+    }
+    assert(jsrv.conns[jsrv.conns.len - 1].state == java_proto::ConnState.Closed);
+    net::close(c_pre);
+
+    // 6. Decoder bounds: invalid username & handshake intention trailing bytes
+    assert(!java_packets::is_valid_java_username(""));
+    assert(!java_packets::is_valid_java_username("bad name"));
+    assert(!java_packets::is_valid_java_username("this_username_is_too_long"));
+    assert(java_packets::is_valid_java_username("Steve_26"));
+
     java_proto::stop(jsrv);
 }
 

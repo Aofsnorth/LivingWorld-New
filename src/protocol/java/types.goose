@@ -57,6 +57,7 @@ struct JavaConn {
     last_keep_alive_id:    i64                = -1,
     tx_error:              bool               = false,
     death_sent:            bool               = false,
+    login_finished_sent:   bool               = false,
     cfg_known_packs_ack:   bool               = false,
     cfg_registries_sent:   bool               = false,
     cfg_wait_polls:        i32                = 0,

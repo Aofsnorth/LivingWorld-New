@@ -238,7 +238,18 @@ fn poll(
         var pkts_handled: i32 = 0;
         while consumed < c.rx_buf.len && pkts_handled < MAX_PACKETS_PER_TICK {
             let plen, vn, ok = codec::read_i32(c.rx_buf, consumed);
-            if !ok || plen <= 0 { break; }
+            if !ok {
+                if c.rx_buf.len - consumed >= 5 {
+                    disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed packet length");
+                    consumed = c.rx_buf.len;
+                }
+                break;
+            }
+            if plen <= 0 || plen > 32768 {
+                disconnect_java_conn(s, c, w, pmgr, drop_store, "invalid packet length");
+                consumed = c.rx_buf.len;
+                break;
+            }
             if consumed + vn + plen > c.rx_buf.len { break; }
             let raw_frame = c.rx_buf[consumed + vn..consumed + vn + plen];
             if c.compression_threshold >= 0 {
@@ -265,6 +276,10 @@ fn poll(
                 if idok {
                     handle_packet(s, c, pid, raw_frame[idn..], w, pmgr, perms, drop_store, mobs, containers);
                 }
+            }
+            if c.fd < 0 || c.state == ConnState.Closed {
+                consumed = c.rx_buf.len;
+                break;
             }
             consumed += vn + plen;
             pkts_handled++;

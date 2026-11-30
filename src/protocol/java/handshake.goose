@@ -159,6 +159,28 @@ fn send_configuration_registries(c: JavaConn&) {
     send_conn(c, cfg_wire);
 }
 
+fn close_pre_play_conn(c: JavaConn&) {
+    if c.fd >= 0 {
+        net::close(c.fd);
+    }
+    c.fd = -1;
+    c.state = ConnState.Closed;
+}
+
+fn send_login_disconnect_and_close(c: JavaConn&, reason_json: const u8[:]) {
+    var pkt: u8[>..] = [];
+    java_packets::encode_login_disconnect(pkt, reason_json);
+    send_conn(c, pkt);
+    close_pre_play_conn(c);
+}
+
+fn send_incompatible_protocol_disconnect(c: JavaConn&) {
+    let cur = version::current();
+    var reason: u8[>..] = [];
+    format(reason, "{\"translate\":\"multiplayer.disconnect.incompatible\",\"with\":[\"", cur.java_builds, "\"]}");
+    send_login_disconnect_and_close(c, reason);
+}
+
 fn handle_pre_play(
     s:          Server&,
     c:          JavaConn&,
@@ -171,67 +193,74 @@ fn handle_pre_play(
 ) {
     match c.state {
         Handshake => {
-            if pid != 0x00 { return; }
-            let proto, n1, ok1 = codec::read_i32(payload, 0);
-            if !ok1 { return; }
-            let _, n2, ok2 = codec::read_string(payload, n1, 255);
-            if !ok2 { return; }
-            let _, ok3 = binary::read_u16be(payload, n1 + n2);
-            if !ok3 { return; }
-            let next_state, _, ok4 = codec::read_i32(payload, n1 + n2 + 2);
-            if !ok4 { return; }
+            if pid != java_packets::SB_HS_INTENTION {
+                close_pre_play_conn(c);
+                return;
+            }
+            let proto, next_state, ok = java_packets::decode_handshake_intention(payload);
+            if !ok {
+                close_pre_play_conn(c);
+                return;
+            }
             c.protocol_version = proto;
-            if next_state == 1 {
+            if next_state == java_packets::HS_INTENT_STATUS {
                 c.state = ConnState.Status;
-            } else if next_state == 2 {
+            } else if next_state == java_packets::HS_INTENT_LOGIN {
+                let _, ver_ok = version::resolve(version::Edition.Java, proto);
+                if !ver_ok {
+                    send_incompatible_protocol_disconnect(c);
+                    return;
+                }
                 c.state = ConnState.Login;
+            } else if next_state == java_packets::HS_INTENT_TRANSFER {
+                send_login_disconnect_and_close(c, "{\"translate\":\"multiplayer.disconnect.transfers_disabled\"}");
+            } else {
+                close_pre_play_conn(c);
             }
         },
         Status => {
-            if pid == 0x00 {
+            if pid == java_packets::SB_STATUS_REQUEST {
                 var json_buf: u8[>..] = [];
                 build_slp_json(s, player::online_count(pmgr), json_buf);
                 var body: u8[>..] = [];
                 codec::write_string(body, json_buf);
                 var pkt: u8[>..] = [];
-                codec::frame_java_packet(pkt, 0x00, body);
+                codec::frame_java_packet(pkt, java_packets::CB_STATUS_RESPONSE, body);
                 send_conn(c, pkt);
-            } else if pid == 0x01 {
+            } else if pid == java_packets::SB_STATUS_PING {
+                if payload.len != 8 {
+                    close_pre_play_conn(c);
+                    return;
+                }
                 let ts, ok = binary::read_i64be(payload, 0);
                 if ok {
                     var body: u8[>..] = [];
                     binary::write_i64be(body, ts);
                     var pkt: u8[>..] = [];
-                    codec::frame_java_packet(pkt, 0x01, body);
+                    codec::frame_java_packet(pkt, java_packets::CB_STATUS_PONG, body);
                     send_conn(c, pkt);
+                } else {
+                    close_pre_play_conn(c);
                 }
+            } else {
+                close_pre_play_conn(c);
             }
         },
         Login => {
-            if pid == 0x00 {
-                let uname, _, ok = codec::read_string(payload, 0, 16);
-                if !ok { return; }
+            if pid == java_packets::SB_LOGIN_HELLO {
+                let uname, n1, ok = codec::read_string(payload, 0, 16);
+                let tail_ok = payload.len == n1 || payload.len == n1 + 16;
+                if !ok || !tail_ok || !java_packets::is_valid_java_username(uname) {
+                    send_login_disconnect_and_close(c, "{\"text\":\"Invalid username\"}");
+                    return;
+                }
                 let _, ver_ok = version::resolve(version::Edition.Java, c.protocol_version);
                 if !ver_ok {
-                    var body: u8[>..] = [];
-                    codec::write_string(body, "{\"text\":\"Unsupported Java protocol version\"}");
-                    var pkt: u8[>..] = [];
-                    codec::frame_java_packet(pkt, 0x00, body);
-                    send_conn(c, pkt);
-                    net::close(c.fd);
-                    c.fd = -1;
-                    c.state = ConnState.Closed;
+                    send_incompatible_protocol_disconnect(c);
                     return;
                 }
                 if !access::allowed(access::g_whitelist, uname) {
-                    var body: u8[>..] = [];
-                    codec::write_string(body, "{\"text\":\"You are not whitelisted on this server\"}");
-                    var pkt: u8[>..] = [];
-                    codec::frame_java_packet(pkt, 0x00, body);
-                    send_conn(c, pkt);
-                    net::close(c.fd);
-                    c.fd = -1;
-                    c.state = ConnState.Closed;
+                    send_login_disconnect_and_close(c, "{\"translate\":\"multiplayer.disconnect.not_whitelisted\"}");
                     return;
                 }
                 c.username.clear();
@@ -305,21 +334,38 @@ fn handle_pre_play(
                 }
                 for i in 16 { body.push(pmgr.players[pidx].uuid[i] ^ 0xA5); }
                 var pkt: u8[>..] = [];
-                codec::frame_java_packet(pkt, 0x02, body);
+                codec::frame_java_packet(pkt, java_packets::CB_LOGIN_FINISHED, body);
                 send_conn(c, pkt);
-            } else if pid == 0x03 {
-                // Login Acknowledged -> Configuration: send KnownPacks and await SB_CFG_KNOWN_PACKS (7)
+                c.login_finished_sent = true;
+            } else if pid == java_packets::SB_LOGIN_ACK {
+                if !c.login_finished_sent {
+                    close_pre_play_conn(c);
+                    return;
+                }
+                // Login Acknowledged -> Configuration: match Vanilla 26.3 exact intro sequence:
+                // 1) CB_CFG_CUSTOM_PAYLOAD (minecraft:brand), 2) CB_CFG_UPDATE_ENABLED_FEATURES, 3) CB_CFG_KNOWN_PACKS
                 c.state = ConnState.Configuration;
                 c.cfg_known_packs_ack = false;
                 c.cfg_registries_sent = false;
                 c.cfg_wait_polls = 0;
                 var cfg_wire: u8[>..] = [];
+                java_packets::encode_config_brand(cfg_wire, "LivingWorld");
+                java_packets::encode_config_feature_flags(cfg_wire);
                 java_packets::encode_known_packs(cfg_wire);
                 send_conn(c, cfg_wire);
+            } else {
+                close_pre_play_conn(c);
             }
         },
         Configuration => {
             if pid == java_packets::SB_CFG_FINISH {
+                if !c.cfg_registries_sent {
+                    var disc_pkt: u8[>..] = [];
+                    java_packets::encode_config_disconnect(disc_pkt, "Unexpected finish_configuration before registries");
+                    send_conn(c, disc_pkt);
+                    close_pre_play_conn(c);
+                    return;
+                }
                 c.state = ConnState.Play;
                 c.keep_alive_tick = s.tick_count;
                 c.death_sent = false;
@@ -337,6 +383,8 @@ fn handle_pre_play(
                     c.cfg_known_packs_ack = true;
                     send_configuration_registries(c);
                 }
+            } else if pid == java_packets::SB_CFG_CUSTOM_PAYLOAD {
+                let _, _ = java_packets::decode_config_custom_payload(payload);
             } else if pid == java_packets::SB_CFG_KEEP_ALIVE {
                 let ka_id, ok = binary::read_i64be(payload, 0);
                 if ok {
@@ -357,9 +405,7 @@ fn handle_pre_play(
                         var disc_pkt: u8[>..] = [];
                         java_packets::encode_config_disconnect(disc_pkt, "Mandatory server resource pack was declined or failed to load");
                         send_conn(c, disc_pkt);
-                        net::close(c.fd);
-                        c.fd = -1;
-                        c.state = ConnState.Closed;
+                        close_pre_play_conn(c);
                     }
                 }
             } else if pid == java_packets::SB_CFG_PONG {
