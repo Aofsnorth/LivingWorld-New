@@ -52,6 +52,7 @@ fn is_repair_material_for(gear_id: u16, mat_id: u16) -> bool {
     if gname == "minecraft:elytra" { return is_named(mat_id, "minecraft:phantom_membrane"); }
     if gname == "minecraft:turtle_helmet" { return is_named(mat_id, "minecraft:turtle_scute"); }
     if gname == "minecraft:mace" { return is_named(mat_id, "minecraft:breeze_rod"); }
+    if gname == "minecraft:wolf_armor" { return is_named(mat_id, "minecraft:armadillo_scute"); }
     return false;
 }
 
@@ -219,7 +220,13 @@ fn anvil_process(
     }
     var total_cost = penalty + work_cost;
 
-    // Pure rename without right input does not increment prior work penalty in vanilla.
+    // Pure rename without right input caps cost at 39 (MAX_COST - 1) in vanilla Java 26.3
+    // even when prior work penalty >= 40, and does not increment prior work penalty.
+    let pure_rename = rename_requested && !used_right;
+    if pure_rename && total_cost >= ANVIL_TOO_EXPENSIVE {
+        total_cost = ANVIL_TOO_EXPENSIVE - 1;
+    }
+
     var next_pw = left_prior_work;
     if used_right {
         let max_pw = if left_prior_work > right_prior_work { left_prior_work } else { right_prior_work };
@@ -231,7 +238,7 @@ fn anvil_process(
     res.level_cost = total_cost;
     res.result_prior_work = next_pw;
 
-    if !creative && total_cost >= ANVIL_TOO_EXPENSIVE {
+    if !creative && !pure_rename && total_cost >= ANVIL_TOO_EXPENSIVE {
         res.too_expensive = true;
         res.ok = false;
         return res;
@@ -239,4 +246,10 @@ fn anvil_process(
 
     res.ok = true;
     return res;
+}
+
+// Vanilla Java 26.3 anvil degradation: 12% chance per use in Survival (0% in Creative).
+fn anvil_should_damage(creative: bool, r: rng&) -> bool {
+    if creative { return false; }
+    return r.rand_int(100) < 12;
 }
