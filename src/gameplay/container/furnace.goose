@@ -81,6 +81,25 @@ fn smelt_ore_result(input_id: u16) -> u16 {
     if is_named(input_id, "minecraft:ancient_debris") {
         return item::id_by_name("minecraft:netherite_scrap");
     }
+    // Vanilla 26.3 iron/chainmail/gold gear recycling into nuggets
+    var oname: u8[>..] = [];
+    item::append_name(input_id, oname);
+    if (item::has_prefix(oname, "minecraft:iron_") || item::has_prefix(oname, "minecraft:chainmail_"))
+        && (item::has_suffix(oname, "_sword") || item::has_suffix(oname, "_pickaxe")
+            || item::has_suffix(oname, "_axe") || item::has_suffix(oname, "_shovel")
+            || item::has_suffix(oname, "_hoe") || item::has_suffix(oname, "_helmet")
+            || item::has_suffix(oname, "_chestplate") || item::has_suffix(oname, "_leggings")
+            || item::has_suffix(oname, "_boots") || oname == "minecraft:iron_horse_armor") {
+            return item::id_by_name("minecraft:iron_nugget");
+        }
+    if item::has_prefix(oname, "minecraft:golden_")
+        && (item::has_suffix(oname, "_sword") || item::has_suffix(oname, "_pickaxe")
+            || item::has_suffix(oname, "_axe") || item::has_suffix(oname, "_shovel")
+            || item::has_suffix(oname, "_hoe") || item::has_suffix(oname, "_helmet")
+            || item::has_suffix(oname, "_chestplate") || item::has_suffix(oname, "_leggings")
+            || item::has_suffix(oname, "_boots") || oname == "minecraft:golden_horse_armor") {
+            return item::id_by_name("minecraft:gold_nugget");
+        }
     return item::ITEM_AIR;
 }
 
@@ -127,6 +146,13 @@ fn smelt_misc_result(input_id: u16) -> u16 {
     if is_named(input_id, "minecraft:quartz_block") { return item::id_by_name("minecraft:smooth_quartz"); }
     if is_named(input_id, "minecraft:cactus") { return item::id_by_name("minecraft:green_dye"); }
     if is_named(input_id, "minecraft:wet_sponge") { return item::id_by_name("minecraft:sponge"); }
+    if is_named(input_id, "minecraft:chorus_fruit") { return item::id_by_name("minecraft:popped_chorus_fruit"); }
+    if is_named(input_id, "minecraft:sea_pickle") { return item::id_by_name("minecraft:lime_dye"); }
+    if is_named(input_id, "minecraft:nether_bricks") { return item::id_by_name("minecraft:cracked_nether_bricks"); }
+    if is_named(input_id, "minecraft:deepslate_bricks") { return item::id_by_name("minecraft:cracked_deepslate_bricks"); }
+    if is_named(input_id, "minecraft:deepslate_tiles") { return item::id_by_name("minecraft:cracked_deepslate_tiles"); }
+    if is_named(input_id, "minecraft:polished_blackstone_bricks") { return item::id_by_name("minecraft:cracked_polished_blackstone_bricks"); }
+    if is_named(input_id, "minecraft:resin_clump") { return item::id_by_name("minecraft:resin_brick"); }
     return item::ITEM_AIR;
 }
 
@@ -222,9 +248,32 @@ fn fuel_burn_ticks(fuel_id: u16) -> i32 {
     }
     if fuel_id == item::ITEM_STICK
         || is_named(fuel_id, "minecraft:bowl")
-        || is_named(fuel_id, "minecraft:bamboo") {
+        || is_named(fuel_id, "minecraft:bamboo")
+        || is_named(fuel_id, "minecraft:dead_bush")
+        || is_named(fuel_id, "minecraft:azalea")
+        || is_named(fuel_id, "minecraft:flowering_azalea") {
         return 100;
     }
+    if is_named(fuel_id, "minecraft:scaffolding") { return 50; }
+    if is_named(fuel_id, "minecraft:crossbow")
+        || is_named(fuel_id, "minecraft:fishing_rod")
+        || is_named(fuel_id, "minecraft:barrel")
+        || is_named(fuel_id, "minecraft:lectern")
+        || is_named(fuel_id, "minecraft:composter")
+        || is_named(fuel_id, "minecraft:jukebox")
+        || is_named(fuel_id, "minecraft:note_block")
+        || is_named(fuel_id, "minecraft:daylight_detector")
+        || is_named(fuel_id, "minecraft:loom")
+        || is_named(fuel_id, "minecraft:cartography_table")
+        || is_named(fuel_id, "minecraft:fletching_table")
+        || is_named(fuel_id, "minecraft:smithing_table")
+        || is_named(fuel_id, "minecraft:chiseled_bookshelf")
+        || is_named(fuel_id, "minecraft:mangrove_roots")
+        || is_named(fuel_id, "minecraft:bamboo_mosaic")
+        || is_named(fuel_id, "minecraft:bamboo_mosaic_stairs") {
+        return 300;
+    }
+    if is_named(fuel_id, "minecraft:bamboo_mosaic_slab") { return 150; }
 
     var name: u8[>..] = [];
     item::append_name(fuel_id, name);
@@ -232,6 +281,11 @@ fn fuel_burn_ticks(fuel_id: u16) -> i32 {
     if item::has_prefix(name, "minecraft:crimson_") || item::has_prefix(name, "minecraft:warped_") {
         return 0;
     }
+    if item::has_suffix(name, "_boat") || item::has_suffix(name, "_raft") { return 1200; }
+    if item::has_suffix(name, "_hanging_sign") { return 800; }
+    if item::has_suffix(name, "_sign") { return 200; }
+    if item::has_suffix(name, "_banner") { return 300; }
+    if item::has_suffix(name, "_carpet") { return 67; }
     if item::has_suffix(name, "_planks")
         || item::has_suffix(name, "_log")
         || item::has_suffix(name, "_wood")
@@ -404,8 +458,11 @@ fn tick_furnaces(s: Store&) -> i32 {
                 smelted++;
                 s.dirty = true;
             }
-        } else {
+        } else if !can_smelt {
             f.cook_ticks = 0;
+        } else if f.cook_ticks > 0 {
+            // Vanilla Java 26.3 AbstractFurnaceBlockEntity: cook progress decays by 2/tick when fuel runs out.
+            f.cook_ticks = if f.cook_ticks > 2 { f.cook_ticks - 2 } else { 0 };
         }
 
         let lit_after = f.burn_ticks > 0;
@@ -413,4 +470,24 @@ fn tick_furnaces(s: Store&) -> i32 {
         f.was_lit = lit_after;
     }
     return smelted;
+}
+
+// Vanilla Java 26.3 comparator output (0..15) for a 3-slot furnace (input, fuel, output).
+fn furnace_comparator_signal(f: FurnaceData) -> i32 {
+    var total_fill: f64 = 0.0;
+    var non_empty:  i32 = 0;
+    let slots: item::ItemStack[3] = [f.input, f.fuel, f.output];
+    for st in slots {
+        if !item::is_empty(st) {
+            let max_st = item::props(st.item_id).max_stack as f64;
+            if max_st > 0.0 {
+                total_fill += (st.count as f64) / max_st;
+            }
+            non_empty++;
+        }
+    }
+    if non_empty == 0 { return 0; }
+    let avg = total_fill / 3.0;
+    let sig = (1.0 + avg * 14.0) as i32;
+    return if sig > 15 { 15 } else { sig };
 }
