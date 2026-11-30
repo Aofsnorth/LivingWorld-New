@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Measure instrumented LivingWorld tick work, optionally with real Java clients.
+"""Measure instrumented LivingWorld tick work, capacity, I/O, memory, and oracle comparisons.
 
 Examples (run an instrumented binary on an otherwise idle host):
   python tools/bench/bench_mspt.py --binary ./livingworld.exe --ticks 250
-  python tools/bench/bench_mspt.py --binary ./livingworld.exe --bots 2 --ticks 400
+  python tools/bench/bench_mspt.py --binary ./livingworld.exe --scenario idle
+  python tools/bench/bench_mspt.py --binary ./livingworld.exe --scenario bots20
+  python tools/bench/bench_mspt.py --binary ./livingworld.exe --scenario bots100
+  python tools/bench/bench_mspt.py --binary ./livingworld.exe --scenario bots300
+  python tools/bench/bench_mspt.py --binary ./livingworld.exe --scenario chunkgen
+  python tools/bench/bench_mspt.py --binary ./livingworld.exe --scenario world_io
   python tools/bench/bench_mspt.py --binary ./livingworld.exe --workload lava --lava-trials 3
+  python tools/bench/bench_mspt.py --compare-reports baseline.json candidate.json
   python tools/bench/bench_mspt.py --self-test
 
 Work MSPT is the elapsed time inside tick_once, excluding pacing sleep and
@@ -15,12 +21,15 @@ Telemetry does not acknowledge when the server processes individual packets.
 """
 import argparse
 from collections import deque
+import ctypes
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import platform
 import queue
 import re
 import socket
@@ -33,11 +42,12 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "difftest"))
-from difftest import Java263Bot, decode_varint_from_buf  # noqa: E402
+from difftest import Java263Bot, decode_varint_from_buf, encode_varint  # noqa: E402
 
 
 TARGET_TICK_MS = 50.0
 MIN_BENCH_TICKS = 200
+MAX_BENCH_BOTS = 300
 TAIL_TICKS = 10
 MOVEMENT_WARMUP_TICKS = 40
 MAX_DISPATCH_LAG_NS = 15_000_000
@@ -45,6 +55,74 @@ LAVA_COMMAND_SPACING = 4
 LAVA_SETUP_SETTLE = 20
 LAVA_MIN_TICKS = 20
 LAVA_MAX_TICKS = 32
+DEFAULT_REGRESSION_THRESHOLD = 0.05
+SUPPORTED_ENGINES = ("livingworld", "java_26.3_oracle", "bds_26.66_oracle")
+EXECUTION_SLOTS = ("exclusive", "shared_load_proxy")
+SUPPORTED_WORKLOAD_VERSIONS = (
+    "tick_boundary_v1",
+    "lava_contact_v1",
+    "chunkgen_v1",
+    "world_io_v1",
+    "oracle_bench_v1",
+)
+SCENARIO_PRESETS: dict[str, dict] = {
+    "idle": {
+        "workload": "movement",
+        "bots": 0,
+        "ticks": 250,
+        "warmup_ticks": 200,
+        "world_type": "superflat",
+        "persistence": False,
+    },
+    "bots20": {
+        "workload": "movement",
+        "bots": 20,
+        "ticks": 250,
+        "warmup_ticks": 200,
+        "world_type": "superflat",
+        "persistence": False,
+    },
+    "bots100": {
+        "workload": "movement",
+        "bots": 100,
+        "ticks": 250,
+        "warmup_ticks": 300,
+        "world_type": "superflat",
+        "persistence": False,
+    },
+    "bots300": {
+        "workload": "movement",
+        "bots": 300,
+        "ticks": 250,
+        "warmup_ticks": 400,
+        "world_type": "superflat",
+        "persistence": False,
+    },
+    "chunkgen": {
+        "workload": "chunkgen",
+        "bots": 2,
+        "ticks": 200,
+        "warmup_ticks": 100,
+        "world_type": "overworld",
+        "persistence": False,
+    },
+    "world_io": {
+        "workload": "world_io",
+        "bots": 0,
+        "ticks": 200,
+        "warmup_ticks": 100,
+        "world_type": "superflat",
+        "persistence": True,
+    },
+    "lava": {
+        "workload": "lava",
+        "bots": 2,
+        "ticks": 32,
+        "warmup_ticks": 200,
+        "world_type": "superflat",
+        "persistence": False,
+    },
+}
 LAVA_TRACE_PACKETS = {
     8: "block_update", 25: "damage_event", 34: "entity_event", 39: "game_event",
     43: "hurt_animation", 73: "player_position", 84: "respawn",
@@ -53,7 +131,39 @@ LAVA_TRACE_PACKETS = {
 }
 TELEMETRY_RE = re.compile(
     r"LW_BENCH tick=(\d+) work_ns=(\d+) online=(\d+) end_ns=(\d+)"
+    r"(?: chunks=(\d+))?(?: entities=(\d+))?"
 )
+PHASES = ("input", "scheduled", "random", "players", "entities", "tail")
+PROFILE_RE = re.compile(r"LW_PROFILE tick=(\d+)" + "".join(fr" {p}=(\d+)" for p in PHASES))
+SHUTDOWN_SAVED_RE = re.compile(r"Shutdown complete \(saved (\d+) dirty chunks\)")
+JAVA_DONE_RE = re.compile(r'Done \(([0-9.]+)s\)! For help, type "help"')
+JAVA_TICK_AVG_RE = re.compile(r"Average time per tick:\s*([0-9.]+)ms")
+JAVA_TICK_PCT_RE = re.compile(
+    r"Percentiles:\s*P50:\s*([0-9.]+)ms\s+P95:\s*([0-9.]+)ms\s+P99:\s*([0-9.]+)ms,\s*sample:\s*(\d+)"
+)
+BDS_STARTED_RE = re.compile(r"Server started\.")
+
+# Comparison metric directionality: True means lower is better, False means higher is better.
+METRIC_LOWER_IS_BETTER: dict[str, bool] = {
+    "mspt_mean": True,
+    "mspt_p50": True,
+    "mspt_p95": True,
+    "mspt_p99": True,
+    "mspt_max": True,
+    "effective_tps": False,
+    "startup_time_ms": True,
+    "join_ms_p95": True,
+    "chunkgen_chunks_per_sec": False,
+    "world_load_ms": True,
+    "world_save_ms": True,
+    "rss_peak_bytes": True,
+    "bytes_per_loaded_chunk": True,
+    "bytes_per_entity": True,
+    "net_rx_bytes_per_player_sec": True,
+    "net_tx_bytes_per_player_sec": True,
+    "net_rx_pps_per_player": True,
+    "net_tx_pps_per_player": True,
+}
 
 
 @dataclass(frozen=True)
@@ -62,6 +172,8 @@ class TickSample:
     work_ns: int
     online: int
     end_ns: int
+    chunks: int | None = None
+    entities: int | None = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +181,120 @@ class MovementDispatch:
     after_tick: int
     received_ns: int
     sent_ns: tuple[int, ...]
+
+
+class _ProcessMemoryCounters(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_uint32),
+        ("PageFaultCount", ctypes.c_uint32),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
+
+
+def sample_process_rss_bytes(pid: int) -> tuple[int, int] | None:
+    """Return (working_set_bytes, peak_working_set_bytes) for pid, or None."""
+    if pid <= 0:
+        return None
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        PROCESS_VM_READ = 0x0010
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, int(pid))
+        if not handle:
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return None
+        try:
+            counters = _ProcessMemoryCounters()
+            counters.cb = ctypes.sizeof(counters)
+            get_mem = getattr(kernel32, "K32GetProcessMemoryInfo", None)
+            if get_mem is None:
+                get_mem = ctypes.windll.psapi.GetProcessMemoryInfo
+            ok = get_mem(handle, ctypes.byref(counters), counters.cb)
+            if not ok:
+                return None
+            return int(counters.WorkingSetSize), int(counters.PeakWorkingSetSize)
+        finally:
+            kernel32.CloseHandle(handle)
+    status_path = Path(f"/proc/{pid}/status")
+    if status_path.exists():
+        rss = None
+        hwm = None
+        try:
+            for line in status_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("VmRSS:"):
+                    rss = int(line.split()[1]) * 1024
+                elif line.startswith("VmHWM:"):
+                    hwm = int(line.split()[1]) * 1024
+            if rss is not None:
+                return rss, max(rss, hwm or rss)
+        except (OSError, ValueError, IndexError):
+            return None
+    return None
+
+
+def file_sha256(path: str | Path | None) -> str | None:
+    if not path:
+        return None
+    p = Path(path)
+    if not p.is_file():
+        return None
+    h = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _git_provenance(cwd: Path | None = None) -> tuple[str | None, bool | None]:
+    run_cwd = str(cwd or Path(__file__).resolve().parents[2])
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "--short=12", "HEAD"], cwd=run_cwd,
+            stderr=subprocess.DEVNULL, text=True, timeout=5,
+        ).strip()
+        dirty_out = subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=run_cwd,
+            stderr=subprocess.DEVNULL, text=True, timeout=5,
+        ).strip()
+        return commit or None, bool(dirty_out)
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+
+
+def build_provenance(engine: str = "livingworld", binary: str | None = None,
+                     execution_slot: str = "exclusive", cwd: Path | None = None) -> dict:
+    if engine not in SUPPORTED_ENGINES:
+        raise ValueError(f"Unsupported engine {engine!r}; expected one of {SUPPORTED_ENGINES}")
+    if execution_slot not in EXECUTION_SLOTS:
+        raise ValueError(f"Unsupported execution_slot {execution_slot!r}; expected one of {EXECUTION_SLOTS}")
+    commit, dirty = _git_provenance(cwd)
+    prov = {
+        "engine": engine,
+        "binary_path": str(binary) if binary else None,
+        "binary_sha256": file_sha256(binary) if binary else None,
+        "git_commit": commit,
+        "git_dirty": dirty,
+        "host_os": platform.platform(),
+        "host_arch": platform.machine(),
+        "cpu_count": os.cpu_count(),
+        "python_version": platform.python_version(),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "execution_slot": execution_slot,
+        "exclusive_slot_eligible": execution_slot == "exclusive",
+    }
+    if execution_slot == "shared_load_proxy":
+        prov["exclusive_slot_note"] = (
+            "Shared-load proxy run; MSPT/RSS/throughput are NOT valid for exclusive-slot main regression gates."
+        )
+    return prov
 
 
 def movement_position(anchor: tuple[float, float, float], step: int) -> tuple[float, float, float]:
@@ -79,21 +305,32 @@ def movement_position(anchor: tuple[float, float, float], step: int) -> tuple[fl
     return x + direction * (0.15 if step % 2 == 0 else 0.30), y, z
 
 
+def chunkgen_position(anchor: tuple[float, float, float], step: int, bot_index: int = 0) -> tuple[float, float, float]:
+    """Advance deterministically across chunk boundaries (+16 blocks/step) along distinct bot lanes."""
+    x, y, z = anchor
+    lane_z = z + bot_index * 32.0
+    # Stay inside safe world coordinates while forcing fresh chunk generation each step.
+    return x + (step + 1) * 16.0, y, lane_z
+
+
 def validate_dispatch(dispatch: MovementDispatch, following: TickSample,
                       following_received_ns: int, clock_offset_upper_ns: int,
-                      bots: int) -> tuple[int, int]:
+                      bots: int, max_lag_ns: int | None = None) -> tuple[int, int]:
     if bots <= 0 or dispatch.after_tick + 1 != following.tick or len(dispatch.sent_ns) != bots:
         raise ValueError("Incomplete movement dispatch at tick boundary")
     if tuple(sorted(dispatch.sent_ns)) != dispatch.sent_ns or dispatch.sent_ns[0] < dispatch.received_ns:
         raise ValueError("Non-monotonic movement dispatch")
     completed_ns = dispatch.sent_ns[-1]
     lag_ns = completed_ns - dispatch.received_ns
+    # Scale dispatch budget modestly for large bot counts (20/100/300 bots) while
+    # keeping the strict 15ms default for small runs.
+    effective_max_lag = MAX_DISPATCH_LAG_NS if max_lag_ns is None else max_lag_ns
     # For two monotonic clocks with the same rate, receipt minus server end
     # time is an upper bound on their offset (it includes transport delay).
     # This catches definitely late sends; it cannot prove timely processing.
     latest_possible_start_ns = following.end_ns - following.work_ns + clock_offset_upper_ns
     lead_upper_ns = latest_possible_start_ns - completed_ns
-    if lag_ns > MAX_DISPATCH_LAG_NS or completed_ns >= following_received_ns or lead_upper_ns <= 0:
+    if lag_ns > effective_max_lag or completed_ns >= following_received_ns or lead_upper_ns <= 0:
         raise ValueError(f"Late movement dispatch after tick {dispatch.after_tick}: "
                          f"lag={lag_ns / 1e6:.3f}ms, next-tick lead upper bound={lead_upper_ns / 1e6:.3f}ms")
     return lag_ns, lead_upper_ns
@@ -108,7 +345,7 @@ def verify_workload_match(report: dict, reference: dict):
     if not isinstance(reference, dict):
         raise ValueError("Reference report must be a JSON object")
     spec = reference.get("workload_spec")
-    if (not isinstance(spec, dict) or spec.get("version") not in ("tick_boundary_v1", "lava_contact_v1")
+    if (not isinstance(spec, dict) or spec.get("version") not in SUPPORTED_WORKLOAD_VERSIONS
             or workload_fingerprint(spec) != reference.get("workload_fingerprint")):
         raise ValueError("Reference report lacks a valid scheduled workload fingerprint")
     if report.get("workload_fingerprint") != reference["workload_fingerprint"]:
@@ -122,10 +359,50 @@ def parse_tick(line: str) -> TickSample | None:
     match = TELEMETRY_RE.fullmatch(line)
     if match is None:
         raise ValueError(f"Malformed benchmark telemetry: {line}")
-    return TickSample(*map(int, match.groups()))
+    tick, work_ns, online, end_ns, chunks, entities = match.groups()
+    return TickSample(
+        tick=int(tick),
+        work_ns=int(work_ns),
+        online=int(online),
+        end_ns=int(end_ns),
+        chunks=int(chunks) if chunks is not None else None,
+        entities=int(entities) if entities is not None else None,
+    )
+
+
+def parse_java_oracle_tick_query(output: str) -> dict:
+    """Parse official Java 26.3 `/tick query` stdout into normalized MSPT stats."""
+    avg_match = JAVA_TICK_AVG_RE.search(output)
+    pct_match = JAVA_TICK_PCT_RE.search(output)
+    if avg_match is None or pct_match is None:
+        raise ValueError("Missing Java 26.3 /tick query average or percentile lines")
+    mean_ms = float(avg_match.group(1))
+    p50_ms, p95_ms, p99_ms = map(float, pct_match.groups()[:3])
+    sample_count = int(pct_match.group(4))
+    if sample_count <= 0 or not (0 <= p50_ms <= p95_ms <= p99_ms):
+        raise ValueError(f"Invalid Java 26.3 /tick query percentiles: p50={p50_ms}, p95={p95_ms}, p99={p99_ms}")
+    return {
+        "mspt_mean": round(mean_ms, 6),
+        "mspt_p50": round(p50_ms, 6),
+        "mspt_p95": round(p95_ms, 6),
+        "mspt_p99": round(p99_ms, 6),
+        "sample_count": sample_count,
+        "measurement_mode": "java_26.3_tick_query",
+    }
+
+
+def parse_startup_seconds_from_log(log_text: str, engine: str = "java_26.3_oracle") -> float | None:
+    if engine == "java_26.3_oracle":
+        m = JAVA_DONE_RE.search(log_text)
+        return float(m.group(1)) if m else None
+    if engine == "bds_26.66_oracle":
+        return 0.0 if BDS_STARTED_RE.search(log_text) else None
+    return None
 
 
 def percentile(sorted_vals: list[float], p: float) -> float:
+    if not sorted_vals:
+        raise ValueError("Cannot compute percentile of empty sequence")
     k = (len(sorted_vals) - 1) * (p / 100.0)
     f = math.floor(k)
     c = math.ceil(k)
@@ -170,8 +447,321 @@ def summarize_mspt(samples: list[TickSample], preceding: TickSample, ticks: int,
     }
 
 
+def summarize_rss(rss_samples: list[int], peak_bytes: int | None = None,
+                  loaded_chunks: int | None = None, entity_count: int | None = None,
+                  chunk_source: str = "unreported") -> dict:
+    if any(x < 0 for x in rss_samples):
+        raise ValueError("RSS samples must be non-negative")
+    if peak_bytes is not None and peak_bytes < 0:
+        raise ValueError("Peak RSS must be non-negative")
+    if loaded_chunks is not None and loaded_chunks < 0:
+        raise ValueError("loaded_chunks must be non-negative")
+    if entity_count is not None and entity_count < 0:
+        raise ValueError("entity_count must be non-negative")
+    if not rss_samples:
+        peak = peak_bytes
+        return {
+            "sample_count": 0,
+            "rss_bytes_min": None,
+            "rss_bytes_mean": None,
+            "rss_bytes_p50": None,
+            "rss_bytes_p95": None,
+            "rss_bytes_max": None,
+            "rss_peak_bytes": peak,
+            "loaded_chunks": loaded_chunks,
+            "loaded_chunks_source": chunk_source,
+            "entity_count": entity_count,
+            "bytes_per_loaded_chunk": round(peak / loaded_chunks, 2) if peak and loaded_chunks else None,
+            "bytes_per_entity": round(peak / entity_count, 2) if peak and entity_count else None,
+        }
+    vals = sorted(float(x) for x in rss_samples)
+    rss_max = int(vals[-1])
+    peak = max(rss_max, peak_bytes or 0)
+    return {
+        "sample_count": len(vals),
+        "rss_bytes_min": int(vals[0]),
+        "rss_bytes_mean": round(statistics.fmean(vals), 2),
+        "rss_bytes_p50": round(percentile(vals, 50), 2),
+        "rss_bytes_p95": round(percentile(vals, 95), 2),
+        "rss_bytes_max": rss_max,
+        "rss_peak_bytes": peak,
+        "loaded_chunks": loaded_chunks,
+        "loaded_chunks_source": chunk_source,
+        "entity_count": entity_count,
+        "bytes_per_loaded_chunk": round(peak / loaded_chunks, 2) if loaded_chunks and loaded_chunks > 0 else None,
+        "bytes_per_entity": round(peak / entity_count, 2) if entity_count and entity_count > 0 else None,
+    }
+
+
+def summarize_join_times(join_records: list[dict]) -> dict:
+    if not join_records:
+        return {
+            "count": 0,
+            "join_ms_min": None,
+            "join_ms_mean": None,
+            "join_ms_p50": None,
+            "join_ms_p95": None,
+            "join_ms_p99": None,
+            "join_ms_max": None,
+            "login_ms_mean": None,
+            "login_ms_p95": None,
+        }
+    join_vals = sorted(float(r["join_total_ms"]) for r in join_records)
+    login_vals = sorted(float(r["login_ms"]) for r in join_records)
+    if any(not math.isfinite(v) or v < 0 for v in (*join_vals, *login_vals)):
+        raise ValueError("Join/login durations must be finite and non-negative")
+    return {
+        "count": len(join_vals),
+        "join_ms_min": round(join_vals[0], 3),
+        "join_ms_mean": round(statistics.fmean(join_vals), 3),
+        "join_ms_p50": round(percentile(join_vals, 50), 3),
+        "join_ms_p95": round(percentile(join_vals, 95), 3),
+        "join_ms_p99": round(percentile(join_vals, 99), 3),
+        "join_ms_max": round(join_vals[-1], 3),
+        "login_ms_mean": round(statistics.fmean(login_vals), 3),
+        "login_ms_p95": round(percentile(login_vals, 95), 3),
+    }
+
+
+def summarize_network(net_records: list[dict], wall_sec: float) -> dict:
+    if not math.isfinite(wall_sec) or wall_sec <= 0:
+        raise ValueError("wall_sec must be finite and positive")
+    if not net_records:
+        return {
+            "player_count": 0,
+            "wall_sec": round(wall_sec, 6),
+            "tx_bytes_total": 0,
+            "rx_bytes_total": 0,
+            "tx_packets_total": 0,
+            "rx_packets_total": 0,
+            "tx_bytes_per_player_sec": 0.0,
+            "rx_bytes_per_player_sec": 0.0,
+            "tx_pps_per_player": 0.0,
+            "rx_pps_per_player": 0.0,
+        }
+    tx_b = sum(int(r["tx_bytes"]) for r in net_records)
+    rx_b = sum(int(r["rx_bytes"]) for r in net_records)
+    tx_p = sum(int(r["tx_packets"]) for r in net_records)
+    rx_p = sum(int(r["rx_packets"]) for r in net_records)
+    if min(tx_b, rx_b, tx_p, rx_p) < 0:
+        raise ValueError("Network counters must be non-negative")
+    n = len(net_records)
+    denom = n * wall_sec
+    return {
+        "player_count": n,
+        "wall_sec": round(wall_sec, 6),
+        "tx_bytes_total": tx_b,
+        "rx_bytes_total": rx_b,
+        "tx_packets_total": tx_p,
+        "rx_packets_total": rx_p,
+        "tx_bytes_per_player_sec": round(tx_b / denom, 3),
+        "rx_bytes_per_player_sec": round(rx_b / denom, 3),
+        "tx_pps_per_player": round(tx_p / denom, 3),
+        "rx_pps_per_player": round(rx_p / denom, 3),
+    }
+
+
+def summarize_chunkgen(initial_chunks: list[int], final_chunks: list[int],
+                       wall_sec: float, warmup_sec: float | None = None) -> dict:
+    if len(initial_chunks) != len(final_chunks):
+        raise ValueError("initial_chunks and final_chunks length mismatch")
+    if not math.isfinite(wall_sec) or wall_sec <= 0:
+        raise ValueError("wall_sec must be finite and positive")
+    if any(f < i or i < 0 for i, f in zip(initial_chunks, final_chunks)):
+        raise ValueError("Chunk counts must be non-negative and non-decreasing")
+    init_total = sum(initial_chunks)
+    final_total = sum(final_chunks)
+    during_total = final_total - init_total
+    return {
+        "chunks_initial_total": init_total,
+        "chunks_final_total": final_total,
+        "chunks_during_measurement_total": during_total,
+        "chunkgen_chunks_per_sec": round(during_total / wall_sec, 3),
+        "initial_chunks_per_sec": (
+            round(init_total / warmup_sec, 3)
+            if warmup_sec is not None and warmup_sec > 0
+            else None
+        ),
+    }
+
+
+def summarize_world_io(startup_time_ms: float, world_load_ms: float | None,
+                       world_save_ms: float | None, saved_dirty_chunks: int | None,
+                       persistence: bool, reload_world_load_ms: float | None = None) -> dict:
+    for name, val in (
+        ("startup_time_ms", startup_time_ms),
+        ("world_load_ms", world_load_ms),
+        ("world_save_ms", world_save_ms),
+        ("reload_world_load_ms", reload_world_load_ms),
+    ):
+        if val is not None and (not math.isfinite(val) or val < 0):
+            raise ValueError(f"{name} must be finite and non-negative")
+    if saved_dirty_chunks is not None and saved_dirty_chunks < 0:
+        raise ValueError("saved_dirty_chunks must be non-negative")
+    return {
+        "startup_time_ms": round(startup_time_ms, 3),
+        "world_load_ms": round(world_load_ms, 3) if world_load_ms is not None else None,
+        "world_save_ms": round(world_save_ms, 3) if world_save_ms is not None else None,
+        "reload_world_load_ms": round(reload_world_load_ms, 3) if reload_world_load_ms is not None else None,
+        "saved_dirty_chunks": saved_dirty_chunks,
+        "persistence": persistence,
+    }
+
+
+def build_oracle_report(engine: str, workload_spec: dict, metrics: dict,
+                        binary_path: str | None = None,
+                        execution_slot: str = "exclusive") -> dict:
+    """Create a normalized benchmark report for Java 26.3 or BDS 1.26.66 oracles."""
+    if engine not in ("java_26.3_oracle", "bds_26.66_oracle"):
+        raise ValueError("Oracle engine must be 'java_26.3_oracle' or 'bds_26.66_oracle'")
+    spec = dict(workload_spec)
+    spec.setdefault("version", "oracle_bench_v1")
+    report = {
+        "ok": True,
+        "provenance": build_provenance(engine=engine, binary=binary_path, execution_slot=execution_slot),
+        "workload_spec": spec,
+        "workload_fingerprint": workload_fingerprint(spec),
+        "measurement_mode": f"{engine}_normalized",
+    }
+    report.update(metrics)
+    return report
+
+
+def _extract_comparable_metrics(report: dict) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for key in METRIC_LOWER_IS_BETTER:
+        val = report.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            out[key] = float(val)
+    # Also pull nested section metrics if not already flattened at top level.
+    nested_map = (
+        ("join_summary", "join_ms_p95", "join_ms_p95"),
+        ("chunkgen_summary", "chunkgen_chunks_per_sec", "chunkgen_chunks_per_sec"),
+        ("world_io", "startup_time_ms", "startup_time_ms"),
+        ("world_io", "world_load_ms", "world_load_ms"),
+        ("world_io", "world_save_ms", "world_save_ms"),
+        ("memory_summary", "rss_peak_bytes", "rss_peak_bytes"),
+        ("memory_summary", "bytes_per_loaded_chunk", "bytes_per_loaded_chunk"),
+        ("memory_summary", "bytes_per_entity", "bytes_per_entity"),
+        ("network_summary", "rx_bytes_per_player_sec", "net_rx_bytes_per_player_sec"),
+        ("network_summary", "tx_bytes_per_player_sec", "net_tx_bytes_per_player_sec"),
+        ("network_summary", "rx_pps_per_player", "net_rx_pps_per_player"),
+        ("network_summary", "tx_pps_per_player", "net_tx_pps_per_player"),
+    )
+    for section, subkey, flatkey in nested_map:
+        if flatkey not in out and isinstance(report.get(section), dict):
+            val = report[section].get(subkey)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+                out[flatkey] = float(val)
+    return out
+
+
+def compare_reports(baseline: dict, candidate: dict,
+                    regression_threshold: float = DEFAULT_REGRESSION_THRESHOLD,
+                    require_workload_match: bool = True,
+                    allow_shared_load: bool = False) -> dict:
+    """Compare two benchmark reports (LivingWorld vs main baseline, Java 26.3 oracle, or BDS oracle)."""
+    if not isinstance(baseline, dict) or not isinstance(candidate, dict):
+        raise ValueError("Both baseline and candidate reports must be JSON objects")
+    if not math.isfinite(regression_threshold) or regression_threshold < 0:
+        raise ValueError("regression_threshold must be finite and non-negative")
+    if require_workload_match:
+        verify_workload_match(candidate, baseline)
+
+    base_prov = baseline.get("provenance") if isinstance(baseline.get("provenance"), dict) else {}
+    cand_prov = candidate.get("provenance") if isinstance(candidate.get("provenance"), dict) else {}
+    base_engine = base_prov.get("engine", "livingworld")
+    cand_engine = cand_prov.get("engine", "livingworld")
+    base_slot = base_prov.get("execution_slot", "exclusive")
+    cand_slot = cand_prov.get("execution_slot", "exclusive")
+
+    if base_engine == "livingworld" and cand_engine == "livingworld":
+        mode = "livingworld_vs_livingworld"
+    elif base_engine == "java_26.3_oracle":
+        mode = "livingworld_vs_java_26.3_oracle"
+    elif base_engine == "bds_26.66_oracle":
+        mode = "livingworld_vs_bds_26.66_oracle"
+    else:
+        mode = f"{cand_engine}_vs_{base_engine}"
+
+    timing_gate_valid = (base_slot == "exclusive" and cand_slot == "exclusive") or allow_shared_load
+    base_metrics = _extract_comparable_metrics(baseline)
+    cand_metrics = _extract_comparable_metrics(candidate)
+    shared_keys = sorted(set(base_metrics) & set(cand_metrics))
+    if not shared_keys:
+        raise ValueError("No overlapping numeric metrics found between baseline and candidate reports")
+
+    comparisons: dict[str, dict] = {}
+    regressions: list[str] = []
+    oracle_misses: list[str] = []
+    for key in shared_keys:
+        b = base_metrics[key]
+        c = cand_metrics[key]
+        lower_better = METRIC_LOWER_IS_BETTER[key]
+        delta = c - b
+        pct = ((delta / b) * 100.0) if b != 0 else (0.0 if c == 0 else math.inf)
+        if lower_better:
+            regressed = (b > 0 and (c - b) / b > regression_threshold) or (b == 0 and c > 0)
+            beats_or_matches = c <= b
+        else:
+            regressed = (b > 0 and (b - c) / b > regression_threshold)
+            beats_or_matches = c >= b
+        comparisons[key] = {
+            "baseline": round(b, 6),
+            "candidate": round(c, 6),
+            "delta": round(delta, 6),
+            "pct_change": round(pct, 3) if math.isfinite(pct) else None,
+            "direction": "lower_is_better" if lower_better else "higher_is_better",
+            "within_regression_budget": not regressed,
+            "beats_or_matches_baseline": beats_or_matches,
+        }
+        if regressed:
+            regressions.append(key)
+        if not beats_or_matches:
+            oracle_misses.append(key)
+
+    proxy_comparison: dict[str, dict] = {}
+    base_proxies = baseline.get("deterministic_proxies")
+    cand_proxies = candidate.get("deterministic_proxies")
+    if isinstance(base_proxies, dict) and isinstance(cand_proxies, dict):
+        for pkey in sorted(set(base_proxies) & set(cand_proxies)):
+            bv, cv = base_proxies[pkey], cand_proxies[pkey]
+            proxy_comparison[pkey] = {
+                "baseline": bv,
+                "candidate": cv,
+                "equal": bv == cv,
+            }
+
+    if not timing_gate_valid:
+        gate_status = "pending_exclusive_slot"
+        ok = True
+    elif mode == "livingworld_vs_livingworld":
+        gate_status = "pass" if not regressions else "fail_regression_budget"
+        ok = not regressions
+    else:
+        gate_status = "pass_oracle_target" if not oracle_misses else "below_oracle_target"
+        ok = not oracle_misses
+
+    return {
+        "ok": ok,
+        "comparison_mode": mode,
+        "gate_status": gate_status,
+        "timing_gate_valid": timing_gate_valid,
+        "regression_threshold_pct": round(regression_threshold * 100.0, 2),
+        "workload_fingerprint": candidate.get("workload_fingerprint"),
+        "baseline_provenance": base_prov,
+        "candidate_provenance": cand_prov,
+        "metrics": comparisons,
+        "regressions": regressions,
+        "oracle_misses": oracle_misses,
+        "deterministic_proxy_comparison": proxy_comparison,
+    }
+
+
 def write_bench_config(cfg_path: Path, java_port: int, bedrock_port: int,
-                       world_type: str, bots: int, lava_trial: bool = False):
+                       world_type: str, bots: int, lava_trial: bool = False,
+                       seed: int = 12345, view_distance: int = 4,
+                       simulation_distance: int = 4, persistence: bool = False):
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(
         "serverName: LivingWorldBench\n"
@@ -180,8 +770,8 @@ def write_bench_config(cfg_path: Path, java_port: int, bedrock_port: int,
         "defaultGamemode: 1\n"
         "world:\n"
         f"  type: {world_type}\n"
-        "  seed: 12345\n"
-        "  persistence: false\n"
+        f"  seed: {seed}\n"
+        f"  persistence: {'true' if persistence else 'false'}\n"
         "  directory: worlds\n"
         "  difficulty: normal\n"
         "  spawnMobs: true\n"
@@ -191,14 +781,14 @@ def write_bench_config(cfg_path: Path, java_port: int, bedrock_port: int,
         f"  port: {java_port}\n"
         "  onlineMode: false\n"
         f"  maxPlayers: {max(2, bots)}\n"
-        "  viewDistance: 4\n"
-        "  simulationDistance: 4\n"
+        f"  viewDistance: {view_distance}\n"
+        f"  simulationDistance: {simulation_distance}\n"
         "  skinSource: none\n"
         "bedrock:\n"
         "  bind: 127.0.0.1\n"
         f"  port: {bedrock_port}\n"
         "  authDisabled: true\n"
-        "  viewDistance: 4\n",
+        f"  viewDistance: {view_distance}\n",
         encoding="utf-8",
     )
     if lava_trial:
@@ -208,16 +798,44 @@ def write_bench_config(cfg_path: Path, java_port: int, bedrock_port: int,
 
 
 class ScheduledJavaBot(Java263Bot):
-    """Serialize writes from the receiver and benchmark scheduler."""
+    """Serialize writes from the receiver and benchmark scheduler, with TX/RX accounting."""
 
     def __init__(self, *args, **kwargs):
         self.send_lock = threading.RLock()
+        self.net_lock = threading.Lock()
+        self.tx_packets = 0
+        self.tx_bytes = 0
+        self.rx_packets = 0
+        self.rx_bytes = 0
         super().__init__(*args, **kwargs)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+    def net_snapshot(self) -> dict[str, int]:
+        with self.net_lock:
+            return {
+                "tx_packets": self.tx_packets,
+                "tx_bytes": self.tx_bytes,
+                "rx_packets": self.rx_packets,
+                "rx_bytes": self.rx_bytes,
+            }
 
     def send_packet(self, pid: int, payload: bytes = b""):
         with self.send_lock:
             super().send_packet(pid, payload)
+            body_len = len(encode_varint(pid)) + len(payload)
+            frame_len = len(encode_varint(body_len)) + body_len
+            with self.net_lock:
+                self.tx_packets += 1
+                self.tx_bytes += frame_len
+
+    def recv_packet(self) -> tuple[int, bytes]:
+        pid, data = super().recv_packet()
+        body_len = len(encode_varint(pid)) + len(data)
+        frame_len = len(encode_varint(body_len)) + body_len
+        with self.net_lock:
+            self.rx_packets += 1
+            self.rx_bytes += frame_len
+        return pid, data
 
     def move_to(self, x: float, y: float, z: float, on_ground: bool = True):
         with self.send_lock:
@@ -227,9 +845,11 @@ class ScheduledJavaBot(Java263Bot):
 class LoadBot(threading.Thread):
     """Drain one Java client's packets; the main thread schedules movement."""
 
-    def __init__(self, port: int, index: int, stop: threading.Event, capture: bool = False):
+    def __init__(self, port: int, index: int, stop: threading.Event,
+                 capture: bool = False, chunkgen_mode: bool = False):
         super().__init__(daemon=True)
         self.port = port
+        self.index = index
         self.name = f"BenchBot{index}"
         self.stop = stop
         self.ready = threading.Event()
@@ -239,12 +859,30 @@ class LoadBot(threading.Thread):
         self.anchor: tuple[float, float, float] | None = None
         self.bot: ScheduledJavaBot | None = None
         self.capture = capture
+        self.chunkgen_mode = chunkgen_mode
         self.trace: list[dict] = []
         self.trace_lock = threading.Lock()
+        self.connect_start_ns: int = 0
+        self.login_done_ns: int = 0
+        self.ready_ns: int = 0
 
     def snapshot_trace(self) -> list[dict]:
         with self.trace_lock:
             return self.trace[:]
+
+    def net_snapshot(self) -> dict[str, int]:
+        if self.bot is None:
+            return {"tx_packets": 0, "tx_bytes": 0, "rx_packets": 0, "rx_bytes": 0}
+        return self.bot.net_snapshot()
+
+    def join_record(self) -> dict:
+        login_ms = max(0.0, (self.login_done_ns - self.connect_start_ns) / 1e6) if self.login_done_ns else 0.0
+        total_ms = max(0.0, (self.ready_ns - self.connect_start_ns) / 1e6) if self.ready_ns else 0.0
+        return {
+            "name": self.name,
+            "login_ms": round(login_ms, 3),
+            "join_total_ms": round(total_ms, 3),
+        }
 
     def send_command(self, command: str) -> int:
         if not self.ready.is_set() or self.bot is None:
@@ -255,15 +893,21 @@ class LoadBot(threading.Thread):
     def send_movement(self, step: int) -> int:
         if not self.ready.is_set() or self.anchor is None or self.bot is None:
             raise RuntimeError(f"{self.name}: not ready for scheduled movement")
-        self.bot.move_to(*movement_position(self.anchor, step))
+        if self.chunkgen_mode:
+            pos = chunkgen_position(self.anchor, step, self.index)
+        else:
+            pos = movement_position(self.anchor, step)
+        self.bot.move_to(*pos)
         self.moves += 1
         return time.perf_counter_ns()
 
     def run(self):
         try:
+            self.connect_start_ns = time.perf_counter_ns()
             self.bot = ScheduledJavaBot("127.0.0.1", self.port, self.name)
             if not self.bot.login():
                 raise RuntimeError(f"login failed: {self.bot.disconnected_reason}")
+            self.login_done_ns = time.perf_counter_ns()
             self.bot.sock.settimeout(0.01)
             while not self.stop.is_set():
                 try:
@@ -283,6 +927,7 @@ class LoadBot(threading.Thread):
                     if self.bot.player_eid < 0 or not self.bot._sent_player_loaded or not self.chunks_received:
                         continue
                     self.anchor = tuple(self.bot.pos)
+                    self.ready_ns = time.perf_counter_ns()
                     self.ready.set()
         except Exception as exc:
             if not self.stop.is_set():
@@ -352,8 +997,6 @@ def lava_observation(clients: list[LoadBot], commands: list[dict]) -> dict:
     if victim.bot is None or observer.bot is None:
         raise RuntimeError("Lava clients never joined")
     survival, creative = commands[-2:]
-    # Packet order on the victim TCP stream provides stronger phase evidence
-    # than comparing independent client/server clocks.
     victim_trace = traces[0]
     gm0 = struct.pack(">Bf", 3, 0.0).hex()
     gm1 = struct.pack(">Bf", 3, 1.0).hex()
@@ -383,11 +1026,7 @@ def lava_observation(clients: list[LoadBot], commands: list[dict]) -> dict:
         raise ValueError("Health changed after creative-mode feedback")
     counts = []
     for role, client, trace in zip(("victim", "observer"), clients, traces):
-        # Include late feedback during the fixed tail; no inference that
-        # packet receipt time equals server enqueue time or simulation tick.
         window = [p for p in trace if p["received_ns"] >= survival["received_ns"]]
-        # Filter entity-addressed feedback to the actual victim. Positional
-        # sound packets cannot be attributed by entity ID.
         addressed = [p for p in window if p["packet"] in ("damage_event", "hurt_animation")
                      and decode_varint_from_buf(bytes.fromhex(p["payload"]))[0] == victim.bot.player_eid]
         damage_events = []
@@ -418,18 +1057,27 @@ def lava_observation(clients: list[LoadBot], commands: list[dict]) -> dict:
 
 def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat",
                      java_port: int = 39655, bedrock_port: int = 39632,
-                     bots: int = 0, warmup_ticks: int = 200, lava_trial: bool = False) -> dict:
+                     bots: int = 0, warmup_ticks: int = 200, lava_trial: bool = False,
+                     profile: bool = False, chunkgen_mode: bool = False,
+                     persistence: bool = False, seed: int = 12345,
+                     view_distance: int = 4, simulation_distance: int = 4,
+                     execution_slot: str = "exclusive",
+                     work_dir: Path | None = None) -> dict:
     if lava_trial:
         if not LAVA_MIN_TICKS <= ticks <= LAVA_MAX_TICKS or bots != 2:
             raise ValueError("Lava trials require two bots and 20–32 measured ticks")
-    elif ticks < MIN_BENCH_TICKS or warmup_ticks < 1 or not 0 <= bots <= 16:
-        raise ValueError(f"Require ticks >= {MIN_BENCH_TICKS}, warmup >= 1, and 0..16 bots")
+    elif ticks < MIN_BENCH_TICKS or warmup_ticks < 1 or not 0 <= bots <= MAX_BENCH_BOTS:
+        raise ValueError(f"Require ticks >= {MIN_BENCH_TICKS}, warmup >= 1, and 0..{MAX_BENCH_BOTS} bots")
+    if chunkgen_mode and bots < 1:
+        raise ValueError("Chunkgen workload requires at least 1 bot")
+    if execution_slot not in EXECUTION_SLOTS:
+        raise ValueError(f"Unsupported execution_slot: {execution_slot}")
     schedule = lava_schedule(warmup_ticks, ticks) if lava_trial else {}
     binary = str(Path(binary).resolve(strict=True))
     ensure_ports_available(java_port, bedrock_port)
     stop = threading.Event()
     clients: list[LoadBot] = []
-    tail = deque(maxlen=20)
+    tail = deque(maxlen=40)
     lines: queue.Queue = queue.Queue()
     total_ticks = warmup_ticks + ticks + TAIL_TICKS
     movement_warmup = min(MOVEMENT_WARMUP_TICKS, warmup_ticks // 2)
@@ -437,15 +1085,21 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
     measurement_end = warmup_ticks + ticks
     ready_tick = min(schedule) if lava_trial else movement_start
     keep_online_until = total_ticks - 1 if lava_trial else measurement_end
-    with tempfile.TemporaryDirectory(prefix="lw_mspt_") as tmpdir:
-        # Relative config path avoids the server's fixed-length path limit.
-        write_bench_config(Path(tmpdir) / "config/config.yml", java_port, bedrock_port, world_type, bots, lava_trial)
+    max_lag_ns = MAX_DISPATCH_LAG_NS if bots <= 16 else min(40_000_000, MAX_DISPATCH_LAG_NS + bots * 80_000)
+
+    def _run_in_dir(run_dir: Path) -> dict:
+        write_bench_config(
+            run_dir / "config/config.yml", java_port, bedrock_port, world_type,
+            bots, lava_trial, seed=seed, view_distance=view_distance,
+            simulation_distance=simulation_distance, persistence=persistence,
+        )
         env = {k: v for k, v in os.environ.items()
                if not k.upper().startswith(("LW_", "LIVINGWORLD_"))}
+        proc_start_ns = time.perf_counter_ns()
         proc = subprocess.Popen(
             [binary, "--no-tui", "--config", "config/config.yml",
-             "--bench-metrics", "--ticks", str(total_ticks)],
-            cwd=tmpdir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+             "--bench-metrics", "--ticks", str(total_ticks)] + (["--bench-profile"] if profile else []),
+            cwd=str(run_dir), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
         )
 
@@ -460,16 +1114,25 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
         reader.start()
         previous = None
         preceding = None
-        samples = []
+        samples: list[TickSample] = []
+        profile_rows = {}
         pending_dispatch = None
         dispatches = []
         clock_offset_upper_ns = None
-        initial_chunks = []
-        final_chunks = []
+        initial_chunks: list[int] = []
+        final_chunks: list[int] = []
+        initial_net: list[dict[str, int]] = []
+        final_net: list[dict[str, int]] = []
         commands = []
         fixture_positions = []
+        rss_samples: list[int] = []
+        rss_peak_observed: int | None = None
+        first_tick_received_ns: int | None = None
+        last_tick_received_ns: int | None = None
+        shutdown_saved_ns: int | None = None
+        saved_dirty_chunks: int | None = None
         try:
-            deadline = time.monotonic() + max(60, total_ticks * 0.25 + 30)
+            deadline = time.monotonic() + max(60, total_ticks * 0.25 + 30 + bots * 0.5)
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -482,20 +1145,35 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                 if item is None:
                     break
                 line, received_ns = item
-                tail.append(line.rstrip())
+                stripped = line.rstrip()
+                tail.append(stripped)
+                save_match = SHUTDOWN_SAVED_RE.search(stripped)
+                if save_match is not None:
+                    saved_dirty_chunks = int(save_match.group(1))
+                    shutdown_saved_ns = received_ns
+                if line.startswith("LW_PROFILE"):
+                    match = PROFILE_RE.fullmatch(line.strip())
+                    if not profile or match is None:
+                        raise ValueError("Unexpected/malformed phase telemetry")
+                    tick, *values = map(int, match.groups())
+                    if tick in profile_rows:
+                        raise ValueError("Duplicate phase telemetry")
+                    profile_rows[tick] = values
                 sample = parse_tick(line)
                 if sample is None:
                     continue
                 if previous is None:
                     if sample.tick != 1:
                         raise ValueError("Benchmark telemetry must begin at tick 1")
+                    first_tick_received_ns = received_ns
                     for i in range(bots):
-                        client = LoadBot(java_port, i, stop, capture=lava_trial)
+                        client = LoadBot(java_port, i, stop, capture=lava_trial, chunkgen_mode=chunkgen_mode)
                         clients.append(client)
                         client.start()
                 elif sample.tick != previous.tick + 1 or sample.end_ns <= previous.end_ns:
                     raise ValueError(f"Missing, duplicate, or non-monotonic tick: {sample}")
                 previous = sample
+                last_tick_received_ns = received_ns
                 if sample.tick <= keep_online_until:
                     offset = received_ns - sample.end_ns
                     clock_offset_upper_ns = (offset if clock_offset_upper_ns is None
@@ -503,7 +1181,7 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                     check_bots(clients, require_ready=sample.tick >= ready_tick)
                 if pending_dispatch is not None:
                     validate_dispatch(pending_dispatch, sample, received_ns, clock_offset_upper_ns,
-                                      1 if lava_trial else bots)
+                                      1 if lava_trial else bots, max_lag_ns=max_lag_ns)
                     dispatches.append((pending_dispatch, sample, received_ns))
                     pending_dispatch = None
                 if ready_tick <= sample.tick <= keep_online_until and sample.online != bots:
@@ -512,8 +1190,14 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                 if sample.tick == warmup_ticks:
                     preceding = sample
                     initial_chunks = [bot.chunks_received for bot in clients]
+                    initial_net = [bot.net_snapshot() for bot in clients]
                 elif warmup_ticks < sample.tick <= measurement_end:
                     samples.append(sample)
+                    if (sample.tick - warmup_ticks) % 10 == 0 or sample.tick == measurement_end:
+                        rss_info = sample_process_rss_bytes(proc.pid)
+                        if rss_info is not None:
+                            rss_samples.append(rss_info[0])
+                            rss_peak_observed = max(rss_peak_observed or 0, rss_info[1])
                 if lava_trial and sample.tick in schedule:
                     if commands:
                         last = commands[-1]
@@ -529,7 +1213,7 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                         if not initial_hp or initial_hp[-1]["hp"] != 20.0:
                             raise ValueError("Fresh victim must have observed full health before exposure")
                     sender, command, expected_reply = schedule[sample.tick]
-                    if time.perf_counter_ns() - received_ns > MAX_DISPATCH_LAG_NS:
+                    if time.perf_counter_ns() - received_ns > max_lag_ns:
                         raise RuntimeError(f"Telemetry backlog at command tick {sample.tick}")
                     sent_ns = clients[sender].send_command(command)
                     commands.append({"after_tick": sample.tick, "sender": sender, "command": command,
@@ -537,21 +1221,107 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                                      "sent_ns": sent_ns})
                     pending_dispatch = MovementDispatch(sample.tick, received_ns, (sent_ns,))
                 elif not lava_trial and bots and movement_start <= sample.tick < measurement_end:
-                    if time.perf_counter_ns() - received_ns > MAX_DISPATCH_LAG_NS:
+                    if time.perf_counter_ns() - received_ns > max_lag_ns:
                         raise RuntimeError(f"Telemetry backlog at tick {sample.tick}")
                     sent_ns = tuple(bot.send_movement(sample.tick - movement_start) for bot in clients)
                     pending_dispatch = MovementDispatch(sample.tick, received_ns, sent_ns)
                 if sample.tick == measurement_end:
                     final_chunks = [bot.chunks_received for bot in clients]
+                    final_net = [bot.net_snapshot() for bot in clients]
                 if sample.tick == keep_online_until:
                     stop.set()
-            if proc.wait(timeout=10) != 0:
+            if proc.wait(timeout=15) != 0:
                 raise RuntimeError(f"Server exited with code {proc.returncode}")
+            proc_exit_ns = time.perf_counter_ns()
             if previous is None:
                 raise RuntimeError("No LW_BENCH telemetry: cannot infer MSPT from paced wall time")
             if previous.tick != total_ticks or preceding is None:
                 raise RuntimeError(f"Incomplete benchmark: final tick {previous.tick}, expected {total_ticks}")
             stats = summarize_mspt(samples, preceding, ticks, bots)
+
+            startup_ms = max(0.0, ((first_tick_received_ns or proc_start_ns) - proc_start_ns) / 1e6)
+            world_save_ms = None
+            if persistence and last_tick_received_ns is not None:
+                end_ref = shutdown_saved_ns or proc_exit_ns
+                world_save_ms = max(0.0, (end_ref - last_tick_received_ns) / 1e6)
+            world_io = summarize_world_io(
+                startup_time_ms=startup_ms,
+                world_load_ms=startup_ms,
+                world_save_ms=world_save_ms,
+                saved_dirty_chunks=saved_dirty_chunks,
+                persistence=persistence,
+            )
+
+            server_chunks = [s.chunks for s in samples if s.chunks is not None]
+            server_entities = [s.entities for s in samples if s.entities is not None]
+            if server_chunks:
+                loaded_chunks = server_chunks[-1]
+                chunk_source = "server_telemetry"
+            elif final_chunks:
+                loaded_chunks = sum(final_chunks)
+                chunk_source = "client_observed_sum_proxy"
+            else:
+                loaded_chunks = None
+                chunk_source = "unreported"
+            entity_count = server_entities[-1] if server_entities else (bots if bots > 0 else None)
+            mem_summary = summarize_rss(
+                rss_samples, peak_bytes=rss_peak_observed,
+                loaded_chunks=loaded_chunks, entity_count=entity_count,
+                chunk_source=chunk_source,
+            )
+            join_records = [bot.join_record() for bot in clients]
+            join_summary = summarize_join_times(join_records)
+            net_deltas = []
+            for start_n, end_n in zip(initial_net, final_net):
+                net_deltas.append({
+                    "tx_packets": max(0, end_n["tx_packets"] - start_n["tx_packets"]),
+                    "tx_bytes": max(0, end_n["tx_bytes"] - start_n["tx_bytes"]),
+                    "rx_packets": max(0, end_n["rx_packets"] - start_n["rx_packets"]),
+                    "rx_bytes": max(0, end_n["rx_bytes"] - start_n["rx_bytes"]),
+                })
+            net_summary = summarize_network(net_deltas, stats["total_wall_sec"])
+            warmup_sec = (preceding.end_ns - (samples[0].end_ns - samples[0].work_ns)) / 1e9 if samples else None
+            chunkgen_summary = summarize_chunkgen(
+                initial_chunks, final_chunks, stats["total_wall_sec"],
+                warmup_sec=abs(warmup_sec) if warmup_sec and warmup_sec > 0 else None,
+            )
+            provenance = build_provenance(engine="livingworld", binary=binary, execution_slot=execution_slot)
+
+            phase_partition_exact = None
+            if profile:
+                if set(profile_rows) != set(range(1, total_ticks + 1)):
+                    raise ValueError("Incomplete phase telemetry")
+                if any(sum(profile_rows[s.tick]) != s.work_ns for s in samples):
+                    raise ValueError("Phase timings do not partition measured tick work")
+                phase_partition_exact = True
+                stats["phase_profile"] = {
+                    name: {
+                        "mean_ms": statistics.fmean(profile_rows[s.tick][i] for s in samples) / 1e6,
+                        "p95_ms": percentile(sorted(profile_rows[s.tick][i] / 1e6 for s in samples), 95),
+                    } for i, name in enumerate(PHASES)
+                }
+                stats["profile_samples_ns"] = [dict(tick=s.tick, **dict(zip(PHASES, profile_rows[s.tick])))
+                                               for s in samples]
+
+            deterministic_proxies = {
+                "ticks_executed": total_ticks,
+                "warmup_ticks": warmup_ticks,
+                "measured_ticks": ticks,
+                "expected_online_bots": bots,
+                "observed_online_min": stats["online_min"],
+                "observed_online_max": stats["online_max"],
+                "scheduled_dispatches": len(dispatches),
+                "chunks_initial_total": chunkgen_summary["chunks_initial_total"],
+                "chunks_during_measurement_total": chunkgen_summary["chunks_during_measurement_total"],
+                "chunks_final_total": chunkgen_summary["chunks_final_total"],
+                "net_tx_packets_total": net_summary["tx_packets_total"],
+                "net_tx_bytes_total": net_summary["tx_bytes_total"],
+                "net_rx_packets_total": net_summary["rx_packets_total"],
+                "net_rx_bytes_total": net_summary["rx_bytes_total"],
+                "saved_dirty_chunks": saved_dirty_chunks,
+                "phase_partition_exact": phase_partition_exact,
+            }
+
             if lava_trial:
                 if [d.after_tick for d, _, _ in dispatches] != list(schedule):
                     raise ValueError("Incomplete lava command schedule")
@@ -560,7 +1330,7 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                     if bot.is_alive() or bot.error:
                         raise RuntimeError(f"{bot.name}: receiver did not finish cleanly: {bot.error}")
                 for record, (d, following, received) in zip(commands, dispatches):
-                    lag, lead = validate_dispatch(d, following, received, clock_offset_upper_ns, 1)
+                    lag, lead = validate_dispatch(d, following, received, clock_offset_upper_ns, 1, max_lag_ns=max_lag_ns)
                     record.update(dispatch_lag_ns=lag, next_tick_lead_upper_ns=lead,
                                   following_tick=asdict(following), following_received_ns=received)
                 for record in commands:
@@ -569,72 +1339,104 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                     if reply is None:
                         raise ValueError(f"Missing command reply: {record['command']}")
                     record["reply"] = reply
-                spec = {"version": "lava_contact_v1", "world_type": world_type, "seed": 12345,
+                spec = {"version": "lava_contact_v1", "world_type": world_type, "seed": seed,
                         "warmup_ticks": warmup_ticks, "ticks": ticks, "java_bots": bots,
-                        "anchors": [bot.anchor for bot in clients], "view_distance": 4,
-                        "simulation_distance": 4, "spawn_mobs": True, "persistence": False,
+                        "anchors": [bot.anchor for bot in clients], "view_distance": view_distance,
+                        "simulation_distance": simulation_distance, "spawn_mobs": True, "persistence": persistence,
                         "weather_cycle": False, "initial_gamemode": "creative",
                         "schedule": [[tick, *action] for tick, action in schedule.items()],
                         "tail_ticks": TAIL_TICKS, "heals": 0}
-                stats.update(ok=True, binary=binary, workload="java_physical_lava_contact",
-                             workload_spec=spec, workload_fingerprint=workload_fingerprint(spec),
-                             lava_observation=lava_observation(clients, commands),
-                             command_dispatches=commands, clock_offset_upper_ns=clock_offset_upper_ns,
-                             confirmed_fixture_positions=fixture_positions,
-                             chunks_before_measurement=initial_chunks, chunks_at_measurement_end=final_chunks,
-                             clock_scope="client perf_counter_ns; independent server monotonic clock",
-                             tick_samples=[asdict(s) for s in samples], preceding_sample=asdict(preceding),
-                             packet_traces={bot.name: bot.snapshot_trace() for bot in clients})
+                stats.update(
+                    ok=True, binary=binary, provenance=provenance,
+                    workload="java_physical_lava_contact",
+                    workload_spec=spec, workload_fingerprint=workload_fingerprint(spec),
+                    lava_observation=lava_observation(clients, commands),
+                    command_dispatches=commands, clock_offset_upper_ns=clock_offset_upper_ns,
+                    confirmed_fixture_positions=fixture_positions,
+                    chunks_before_measurement=initial_chunks, chunks_at_measurement_end=final_chunks,
+                    world_io=world_io, memory_summary=mem_summary, join_summary=join_summary,
+                    network_summary=net_summary, chunkgen_summary=chunkgen_summary,
+                    deterministic_proxies=deterministic_proxies,
+                    clock_scope="client perf_counter_ns; independent server monotonic clock",
+                    tick_samples=[asdict(s) for s in samples], preceding_sample=asdict(preceding),
+                    packet_traces={bot.name: bot.snapshot_trace() for bot in clients},
+                )
                 return stats
+
             expected_schedule = list(range(movement_start, measurement_end)) if bots else []
             if [d.after_tick for d, _, _ in dispatches] != expected_schedule:
                 raise RuntimeError("Incomplete scheduled movement workload")
             measured_dispatches = [(d, following, received) for d, following, received in dispatches
                                    if d.after_tick >= warmup_ticks]
-            timing = [validate_dispatch(d, following, received, clock_offset_upper_ns, bots)
+            timing = [validate_dispatch(d, following, received, clock_offset_upper_ns, bots, max_lag_ns=max_lag_ns)
                       for d, following, received in dispatches]
             measured_timing = timing[-ticks:] if bots else []
             load = []
-            for bot, start_chunks, end_chunks in zip(clients, initial_chunks, final_chunks):
+            for bot, start_chunks, end_chunks, jrec, ndelta in zip(
+                clients, initial_chunks, final_chunks, join_records, net_deltas
+            ):
                 if bot.moves != len(expected_schedule):
                     raise RuntimeError(f"{bot.name}: expected {len(expected_schedule)} total moves, got {bot.moves}")
-                load.append({"name": bot.name, "chunks_received": end_chunks,
-                             "chunks_before_measurement": start_chunks,
-                             "chunks_during_measurement": end_chunks - start_chunks,
-                             "anchor": bot.anchor, "movement_warmup_packets_sent": movement_warmup,
-                             "movement_packets_sent": len(measured_dispatches),
-                             "client_tick_end_packets_sent": len(measured_dispatches),
-                             "movement_packets_per_sec": round(ticks / stats["total_wall_sec"], 3)})
+                load.append({
+                    "name": bot.name,
+                    "chunks_received": end_chunks,
+                    "chunks_before_measurement": start_chunks,
+                    "chunks_during_measurement": end_chunks - start_chunks,
+                    "anchor": bot.anchor,
+                    "join_total_ms": jrec["join_total_ms"],
+                    "login_ms": jrec["login_ms"],
+                    "tx_bytes": ndelta["tx_bytes"],
+                    "rx_bytes": ndelta["rx_bytes"],
+                    "tx_packets": ndelta["tx_packets"],
+                    "rx_packets": ndelta["rx_packets"],
+                    "movement_warmup_packets_sent": movement_warmup,
+                    "movement_packets_sent": len(measured_dispatches),
+                    "client_tick_end_packets_sent": len(measured_dispatches),
+                    "movement_packets_per_sec": round(ticks / stats["total_wall_sec"], 3),
+                })
+            spec_version = "chunkgen_v1" if chunkgen_mode else "tick_boundary_v1"
             spec = {
-                "version": "tick_boundary_v1", "world_type": world_type, "seed": 12345,
+                "version": spec_version, "world_type": world_type, "seed": seed,
                 "warmup_ticks": warmup_ticks, "ticks": ticks, "java_bots": bots,
                 "movement_warmup_ticks": movement_warmup if bots else 0,
                 "movement_per_bot_per_tick": 1 if bots else 0,
-                "anchors": [bot.anchor for bot in clients], "view_distance": 4,
-                "simulation_distance": 4, "spawn_mobs": True, "persistence": False,
+                "anchors": [bot.anchor for bot in clients], "view_distance": view_distance,
+                "simulation_distance": simulation_distance, "spawn_mobs": True, "persistence": persistence,
                 "weather_cycle": False, "gamemode": "creative",
             }
-            stats.update(ok=True, binary=binary, world_type=world_type, seed=12345,
-                         warmup_ticks=warmup_ticks, java_bots=bots, view_distance=4,
-                         simulation_distance=4, spawn_mobs=True, persistence=False,
-                         weather_cycle=False, gamemode="creative",
-                         workload="java_spawn_movement_tick_scheduled" if bots else "idle",
-                         workload_spec=spec, workload_fingerprint=workload_fingerprint(spec),
-                         movement_scope="one position + ClientTickEnd pair per observed tick boundary; "
-                                        "server receive/processing tick not acknowledged",
-                         movement_dispatch_clock_scope="client perf_counter_ns, estimated offset upper bound "
-                                                       "assuming the same monotonic clock rate as server",
-                         movement_dispatch_max_lag_ms=round(max(lag for lag, _ in measured_timing) / 1e6, 6)
-                         if bots else None,
-                         movement_next_tick_lead_upper_min_ms=round(min(lead for _, lead in measured_timing) / 1e6, 6)
-                         if bots else None,
-                         bot_activity=load,
-                         movement_dispatches=[dict(asdict(d), following_tick=asdict(following),
-                                                   following_received_ns=received)
-                                              for d, following, received in dispatches],
-                         clock_offset_upper_ns=clock_offset_upper_ns,
-                         tick_samples=[asdict(s) for s in samples],
-                         preceding_sample=asdict(preceding))
+            if chunkgen_mode:
+                workload_name = "java_chunkgen_throughput"
+            elif bots:
+                workload_name = "java_spawn_movement_tick_scheduled"
+            else:
+                workload_name = "idle"
+            stats.update(
+                ok=True, binary=binary, provenance=provenance,
+                world_type=world_type, seed=seed,
+                warmup_ticks=warmup_ticks, java_bots=bots, view_distance=view_distance,
+                simulation_distance=simulation_distance, spawn_mobs=True, persistence=persistence,
+                weather_cycle=False, gamemode="creative",
+                workload=workload_name,
+                workload_spec=spec, workload_fingerprint=workload_fingerprint(spec),
+                world_io=world_io, memory_summary=mem_summary, join_summary=join_summary,
+                network_summary=net_summary, chunkgen_summary=chunkgen_summary,
+                deterministic_proxies=deterministic_proxies,
+                movement_scope="one position + ClientTickEnd pair per observed tick boundary; "
+                               "server receive/processing tick not acknowledged",
+                movement_dispatch_clock_scope="client perf_counter_ns, estimated offset upper bound "
+                                              "assuming the same monotonic clock rate as server",
+                movement_dispatch_max_lag_ms=round(max(lag for lag, _ in measured_timing) / 1e6, 6)
+                if bots else None,
+                movement_next_tick_lead_upper_min_ms=round(min(lead for _, lead in measured_timing) / 1e6, 6)
+                if bots else None,
+                bot_activity=load,
+                movement_dispatches=[dict(asdict(d), following_tick=asdict(following),
+                                          following_received_ns=received)
+                                     for d, following, received in dispatches],
+                clock_offset_upper_ns=clock_offset_upper_ns,
+                tick_samples=[asdict(s) for s in samples],
+                preceding_sample=asdict(preceding),
+            )
             return stats
         except (OSError, RuntimeError, ValueError, EOFError, struct.error, subprocess.TimeoutExpired) as exc:
             return {"ok": False, "error": str(exc), "server_log_tail": list(tail),
@@ -657,9 +1459,85 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
             for bot in clients:
                 bot.join(timeout=5)
 
+    if work_dir is not None:
+        return _run_in_dir(work_dir)
+    with tempfile.TemporaryDirectory(prefix="lw_mspt_") as tmpdir:
+        return _run_in_dir(Path(tmpdir))
+
+
+def benchmark_world_io(binary: str, ticks: int = 200, world_type: str = "superflat",
+                       java_port: int = 39655, bedrock_port: int = 39632,
+                       warmup_ticks: int = 100, seed: int = 12345,
+                       view_distance: int = 4, simulation_distance: int = 4,
+                       execution_slot: str = "exclusive") -> dict:
+    """Measure fresh world creation+save followed by persisted world reload+save in one temp dir."""
+    with tempfile.TemporaryDirectory(prefix="lw_world_io_") as tmpdir:
+        run_dir = Path(tmpdir)
+        phase1 = benchmark_binary(
+            binary, ticks=ticks, world_type=world_type,
+            java_port=java_port, bedrock_port=bedrock_port,
+            bots=0, warmup_ticks=warmup_ticks, persistence=True,
+            seed=seed, view_distance=view_distance, simulation_distance=simulation_distance,
+            execution_slot=execution_slot, work_dir=run_dir,
+        )
+        if not phase1.get("ok"):
+            return {"ok": False, "error": f"World IO phase 1 failed: {phase1.get('error')}", "phase1": phase1}
+        phase2 = benchmark_binary(
+            binary, ticks=ticks, world_type=world_type,
+            java_port=java_port, bedrock_port=bedrock_port,
+            bots=0, warmup_ticks=warmup_ticks, persistence=True,
+            seed=seed, view_distance=view_distance, simulation_distance=simulation_distance,
+            execution_slot=execution_slot, work_dir=run_dir,
+        )
+        if not phase2.get("ok"):
+            return {"ok": False, "error": f"World IO phase 2 failed: {phase2.get('error')}",
+                    "phase1": phase1, "phase2": phase2}
+        spec = {
+            "version": "world_io_v1",
+            "world_type": world_type,
+            "seed": seed,
+            "warmup_ticks": warmup_ticks,
+            "ticks": ticks,
+            "view_distance": view_distance,
+            "simulation_distance": simulation_distance,
+            "persistence": True,
+        }
+        wio = summarize_world_io(
+            startup_time_ms=phase1["world_io"]["startup_time_ms"],
+            world_load_ms=phase2["world_io"]["world_load_ms"],
+            world_save_ms=phase1["world_io"]["world_save_ms"],
+            saved_dirty_chunks=phase1["world_io"]["saved_dirty_chunks"],
+            persistence=True,
+            reload_world_load_ms=phase2["world_io"]["world_load_ms"],
+        )
+        return {
+            "ok": True,
+            "binary": phase1["binary"],
+            "provenance": phase1["provenance"],
+            "workload": "world_load_save_io",
+            "workload_spec": spec,
+            "workload_fingerprint": workload_fingerprint(spec),
+            "mspt_mean": phase2["mspt_mean"],
+            "mspt_p50": phase2["mspt_p50"],
+            "mspt_p95": phase2["mspt_p95"],
+            "mspt_p99": phase2["mspt_p99"],
+            "mspt_max": phase2["mspt_max"],
+            "effective_tps": phase2["effective_tps"],
+            "ticks_over_50ms": phase2["ticks_over_50ms"],
+            "world_io": wio,
+            "memory_summary": phase2["memory_summary"],
+            "deterministic_proxies": {
+                "phase1_ticks": phase1["deterministic_proxies"]["ticks_executed"],
+                "phase2_ticks": phase2["deterministic_proxies"]["ticks_executed"],
+                "phase1_saved_dirty_chunks": phase1["world_io"]["saved_dirty_chunks"],
+                "phase2_saved_dirty_chunks": phase2["world_io"]["saved_dirty_chunks"],
+            },
+        }
+
 
 def benchmark_lava(binary: str, ticks: int, trials: int, world_type: str,
-                   java_port: int, bedrock_port: int, warmup_ticks: int) -> dict:
+                   java_port: int, bedrock_port: int, warmup_ticks: int,
+                   execution_slot: str = "exclusive") -> dict:
     if not 1 <= trials <= 20:
         raise ValueError("--lava-trials must be between 1 and 20")
     if not LAVA_MIN_TICKS <= ticks <= LAVA_MAX_TICKS:
@@ -672,10 +1550,9 @@ def benchmark_lava(binary: str, ticks: int, trials: int, world_type: str,
         raise ValueError("Lava trials need disjoint valid consecutive Java and Bedrock port ranges")
     results = []
     for index, (jp, bp) in enumerate(zip(java_ports, bedrock_ports), start=1):
-        # A fresh process and temporary world guarantee no persisted victim
-        # health, effects, or damage cooldown from the prior trial.
         try:
-            trial = benchmark_binary(binary, ticks, world_type, jp, bp, 2, warmup_ticks, lava_trial=True)
+            trial = benchmark_binary(binary, ticks, world_type, jp, bp, 2, warmup_ticks,
+                                     lava_trial=True, execution_slot=execution_slot)
         except (OSError, ValueError) as exc:
             trial = {"ok": False, "error": str(exc)}
         trial.update(trial=index, java_port=jp, bedrock_port=bp)
@@ -687,13 +1564,12 @@ def benchmark_lava(binary: str, ticks: int, trials: int, world_type: str,
                 verify_workload_match(trial, results[0])
             except ValueError as exc:
                 return {"ok": False, "error": f"Lava trial {index}: {exc}", "trials": results}
-    # Pool work samples, not per-trial percentiles. Keep the individual
-    # distributions and observed damage counts available in the report.
     work = sorted(sample["work_ns"] / 1e6 for trial in results for sample in trial["tick_samples"])
     spec = dict(results[0]["workload_spec"], trials=trials)
     elapsed = sum(trial["total_wall_sec"] for trial in results)
     return {
-        "ok": True, "binary": results[0]["binary"], "workload": "java_physical_lava_contact",
+        "ok": True, "binary": results[0]["binary"], "provenance": results[0]["provenance"],
+        "workload": "java_physical_lava_contact",
         "workload_spec": spec, "workload_fingerprint": workload_fingerprint(spec),
         "ticks_per_trial": ticks, "trial_count": trials, "sample_count": len(work),
         "total_wall_sec": round(elapsed, 6), "effective_tps": round(len(work) / elapsed, 4),
@@ -716,6 +1592,8 @@ def benchmark_lava(binary: str, ticks: int, trials: int, world_type: str,
 
 def run_self_test() -> dict:
     preceding = parse_tick("LW_BENCH tick=100 work_ns=1000 online=2 end_ns=5000000000")
+    ext_sample = parse_tick("LW_BENCH tick=101 work_ns=2000 online=2 end_ns=5050000000 chunks=162 entities=44")
+    assert ext_sample is not None and ext_sample.chunks == 162 and ext_sample.entities == 44
     samples = [
         TickSample(101 + i, 450_000 + (i % 17) * 80_000, 2,
                    preceding.end_ns + (i + 1) * 50_000_000)
@@ -728,8 +1606,11 @@ def run_self_test() -> dict:
     assert parse_tick("legacy mspt=50") is None
     assert movement_position((0.0, 4.0, 0.0), 0) == (0.15, 4.0, 0.0)
     assert movement_position((0.0, 4.0, 0.0), 1) == (0.30, 4.0, 0.0)
+    assert chunkgen_position((0.0, 64.0, 0.0), 0, bot_index=1) == (16.0, 64.0, 32.0)
+    assert chunkgen_position((0.0, 64.0, 0.0), 1, bot_index=1) == (32.0, 64.0, 32.0)
+
     # Check the actual inherited movement encoder and frame order without
-    # opening sockets, including the ClientTickEnd packet for every step.
+    # opening sockets, including the ClientTickEnd packet and TX accounting.
     class CaptureSocket:
         def __init__(self):
             self.frames = []
@@ -739,6 +1620,11 @@ def run_self_test() -> dict:
 
     client = ScheduledJavaBot.__new__(ScheduledJavaBot)
     client.send_lock = threading.RLock()
+    client.net_lock = threading.Lock()
+    client.tx_packets = 0
+    client.tx_bytes = 0
+    client.rx_packets = 0
+    client.rx_bytes = 0
     client.sock = CaptureSocket()
     client.compression_threshold = -1
     bot = LoadBot(0, 0, threading.Event())
@@ -752,6 +1638,9 @@ def run_self_test() -> dict:
         b"\x1a\x1e" + struct.pack(">dddB", 0.15, 4.0, 0.0, 1), b"\x01\x0d",
         b"\x1a\x1e" + struct.pack(">dddB", 0.30, 4.0, 0.0, 1), b"\x01\x0d",
     ]
+    nsnap = bot.net_snapshot()
+    assert nsnap["tx_packets"] == 4 and nsnap["tx_bytes"] == sum(len(f) for f in client.sock.frames)
+
     for x in (-16.0, -0.01, 0.0, 15.99, 16.0):
         assert all(math.floor(movement_position((x, 4.0, 0.0), step)[0] / 16)
                    == math.floor(x / 16) for step in (0, 1))
@@ -761,9 +1650,88 @@ def run_self_test() -> dict:
     following_received = samples[0].end_ns + offset + 1_000_000
     lag, lead = validate_dispatch(dispatched, samples[0], following_received, offset, 2)
     assert lag == 2_000_000 and lead == 46_550_000
+
+    # Validate 20/100/300 bot presets & RSS / Join / Net / Chunkgen / World IO summaries.
+    for preset_name in ("idle", "bots20", "bots100", "bots300", "chunkgen", "world_io", "lava"):
+        assert preset_name in SCENARIO_PRESETS
+    assert SCENARIO_PRESETS["bots300"]["bots"] == 300 and MAX_BENCH_BOTS >= 300
+    rss_self = sample_process_rss_bytes(os.getpid())
+    if os.name == "nt" or Path(f"/proc/{os.getpid()}/status").exists():
+        assert rss_self is not None and rss_self[0] > 0 and rss_self[1] >= rss_self[0]
+    rss_sum = summarize_rss([50_000_000, 60_000_000, 70_000_000], peak_bytes=75_000_000,
+                            loaded_chunks=150, entity_count=300, chunk_source="server_telemetry")
+    assert rss_sum["rss_peak_bytes"] == 75_000_000
+    assert rss_sum["bytes_per_loaded_chunk"] == 500_000.0
+    assert rss_sum["bytes_per_entity"] == 250_000.0
+    join_sum = summarize_join_times([
+        {"login_ms": 10.0, "join_total_ms": 25.0},
+        {"login_ms": 14.0, "join_total_ms": 40.0},
+        {"login_ms": 12.0, "join_total_ms": 30.0},
+    ])
+    assert join_sum["count"] == 3 and join_sum["join_ms_p50"] == 30.0 and join_sum["join_ms_max"] == 40.0
+    net_sum = summarize_network(
+        [{"tx_bytes": 1000, "rx_bytes": 5000, "tx_packets": 20, "rx_packets": 40},
+         {"tx_bytes": 1000, "rx_bytes": 5000, "tx_packets": 20, "rx_packets": 40}],
+        wall_sec=10.0,
+    )
+    assert net_sum["tx_bytes_per_player_sec"] == 100.0 and net_sum["rx_pps_per_player"] == 4.0
+    cg_sum = summarize_chunkgen([81, 81], [121, 121], wall_sec=10.0, warmup_sec=2.0)
+    assert cg_sum["chunks_during_measurement_total"] == 80 and cg_sum["chunkgen_chunks_per_sec"] == 8.0
+    wio_sum = summarize_world_io(120.5, 118.0, 22.4, 14, persistence=True, reload_world_load_ms=65.2)
+    assert wio_sum["saved_dirty_chunks"] == 14 and wio_sum["reload_world_load_ms"] == 65.2
+
+    # Validate Java 26.3 oracle parser & oracle/baseline comparison mode + shared-load guard.
+    java_tick_out = (
+        "The game is running normally\n"
+        "Target tick rate: 20.0 per second.\n"
+        "Average time per tick: 2.4ms (Target: 50.0ms)\n"
+        "Percentiles: P50: 2.1ms P95: 3.4ms P99: 4.8ms, sample: 100\n"
+    )
+    parsed_java = parse_java_oracle_tick_query(java_tick_out)
+    assert parsed_java["mspt_mean"] == 2.4 and parsed_java["mspt_p95"] == 3.4 and parsed_java["sample_count"] == 100
+    assert parse_startup_seconds_from_log('[01:02:03] [Server thread/INFO]: Done (1.842s)! For help, type "help"') == 1.842
+    assert parse_startup_seconds_from_log("INFO] Server started.", engine="bds_26.66_oracle") == 0.0
+
     spec = {"version": "tick_boundary_v1", "ticks": 250, "anchors": [[0.0, 4.0, 0.0]]}
     reference = {"workload_spec": spec, "workload_fingerprint": workload_fingerprint(spec)}
     verify_workload_match(reference, reference)
+
+    oracle_rep = build_oracle_report(
+        "java_26.3_oracle", spec,
+        {"mspt_mean": 2.4, "mspt_p95": 3.4, "effective_tps": 20.0, "rss_peak_bytes": 400_000_000},
+        execution_slot="exclusive",
+    )
+    lw_rep = {
+        "ok": True,
+        "provenance": build_provenance("livingworld", execution_slot="exclusive"),
+        "workload_spec": spec,
+        "workload_fingerprint": workload_fingerprint(spec),
+        "mspt_mean": 0.35,
+        "mspt_p95": 0.55,
+        "effective_tps": 20.0,
+        "rss_peak_bytes": 45_000_000,
+        "deterministic_proxies": {"ticks_executed": 460, "chunks_initial_total": 81},
+    }
+    cmp_oracle = compare_reports(oracle_rep, lw_rep)
+    assert cmp_oracle["ok"] and cmp_oracle["gate_status"] == "pass_oracle_target"
+    assert cmp_oracle["comparison_mode"] == "livingworld_vs_java_26.3_oracle"
+
+    bds_rep = build_oracle_report(
+        "bds_26.66_oracle", spec,
+        {"mspt_p95": 1.2, "rss_peak_bytes": 120_000_000},
+        execution_slot="exclusive",
+    )
+    cmp_bds = compare_reports(bds_rep, lw_rep)
+    assert cmp_bds["ok"] and cmp_bds["comparison_mode"] == "livingworld_vs_bds_26.66_oracle"
+
+    lw_regressed = dict(lw_rep, mspt_p95=0.70)
+    cmp_reg = compare_reports(lw_rep, lw_regressed, regression_threshold=0.05)
+    assert not cmp_reg["ok"] and "mspt_p95" in cmp_reg["regressions"]
+
+    lw_shared = dict(lw_rep, provenance=build_provenance("livingworld", execution_slot="shared_load_proxy"))
+    cmp_shared = compare_reports(lw_rep, lw_shared)
+    assert cmp_shared["gate_status"] == "pending_exclusive_slot" and not cmp_shared["timing_gate_valid"]
+
     schedule = lava_schedule(200, 32)
     assert schedule[200][1] == "gamemode survival BenchBot0"
     assert schedule[232][1] == "gamemode creative BenchBot0"
@@ -771,10 +1739,13 @@ def run_self_test() -> dict:
     assert not any("effect" in a[1] or "damage " in a[1] for a in schedule.values())
     assert list(schedule) == sorted(schedule)
     assert max(t for t in schedule if t < 200) <= 200 - LAVA_SETUP_SETTLE
+
     def packet(name, payload, received_ns):
         return {"packet": name, "payload": payload.hex(), "received_ns": received_ns}
+
     def health(hp, when):
         return packet("set_health", struct.pack(">f", hp), when)
+
     victim = LoadBot(0, 0, threading.Event())
     observer = LoadBot(0, 1, threading.Event())
     victim.bot = client
@@ -818,7 +1789,7 @@ def run_self_test() -> dict:
         lambda: validate_dispatch(dispatched, samples[0], following_received, offset, 1),
         lambda: validate_dispatch(dispatched, samples[0], received, offset, 2),
         lambda: validate_dispatch(MovementDispatch(preceding.tick, received,
-                                                    (received + 1, received + 16_000_000)),
+                                                   (received + 1, received + 16_000_000)),
                                   samples[0], following_received, offset, 2),
         lambda: validate_dispatch(dispatched, TickSample(101, 49_000_000, 2, samples[0].end_ns),
                                   following_received, offset, 2),
@@ -827,6 +1798,13 @@ def run_self_test() -> dict:
         lambda: verify_workload_match(reference, None),
         lambda: lava_observation([victim, observer], commands),
         lambda: lava_schedule(20, 32),
+        lambda: summarize_rss([-1]),
+        lambda: summarize_join_times([{"login_ms": -1.0, "join_total_ms": 1.0}]),
+        lambda: summarize_network([{"tx_bytes": 1, "rx_bytes": 1, "tx_packets": 1, "rx_packets": 1}], 0.0),
+        lambda: summarize_chunkgen([10], [5], 1.0),
+        lambda: parse_java_oracle_tick_query("not tick output"),
+        lambda: build_provenance(engine="unknown_engine"),
+        lambda: compare_reports(oracle_rep, dict(lw_rep, workload_fingerprint="mismatch")),
     ):
         try:
             invalid()
@@ -834,61 +1812,122 @@ def run_self_test() -> dict:
             pass
         else:
             raise AssertionError("Invalid measurement was accepted")
-    stats.update(ok=True, measurement_mode="self_test")
+    stats.update(
+        ok=True,
+        measurement_mode="self_test",
+        provenance=build_provenance("livingworld", execution_slot="shared_load_proxy"),
+        supported_scenarios=sorted(SCENARIO_PRESETS),
+        max_bots=MAX_BENCH_BOTS,
+        rss_sampler_available=rss_self is not None,
+    )
     return stats
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--binary", default="livingworld.exe" if os.name == "nt" else "./livingworld")
-    ap.add_argument("--ticks", type=int, default=250, help="Measured ticks (minimum 200)")
-    ap.add_argument("--warmup-ticks", type=int, default=200, help="Ticks excluded before measurement")
-    ap.add_argument("--bots", type=int, default=0, help="Number of real Java movement clients (0..16)")
-    ap.add_argument("--workload", choices=["movement", "lava"], default="movement")
+    ap.add_argument("--scenario", choices=sorted(SCENARIO_PRESETS), default=None,
+                    help="Named scenario preset (idle, bots20, bots100, bots300, chunkgen, world_io, lava)")
+    ap.add_argument("--ticks", type=int, default=None, help="Measured ticks (minimum 200; 20-32 for lava)")
+    ap.add_argument("--warmup-ticks", type=int, default=None, help="Ticks excluded before measurement")
+    ap.add_argument("--bots", type=int, default=None, help=f"Number of real Java clients (0..{MAX_BENCH_BOTS})")
+    ap.add_argument("--workload", choices=["movement", "lava", "chunkgen", "world_io"], default=None)
     ap.add_argument("--lava-ticks", type=int, default=32, help="Nonlethal measured ticks per fresh lava victim (20–32)")
     ap.add_argument("--lava-trials", type=int, default=3, help="Fresh isolated lava trials, sequential ports")
-    ap.add_argument("--world-type", default="superflat", choices=["superflat", "overworld"])
+    ap.add_argument("--world-type", default=None, choices=["superflat", "overworld"])
+    ap.add_argument("--seed", type=int, default=12345)
+    ap.add_argument("--view-distance", type=int, default=4)
+    ap.add_argument("--simulation-distance", type=int, default=4)
+    ap.add_argument("--persistence", action="store_true", help="Enable world persistence and measure save timing")
     ap.add_argument("--java-port", type=int, default=39655)
     ap.add_argument("--bedrock-port", type=int, default=39632)
     ap.add_argument("--budget-p95", type=float, default=50.0, help="Maximum allowed work MSPT p95")
+    ap.add_argument("--execution-slot", choices=EXECUTION_SLOTS, default="exclusive",
+                    help="Mark run as exclusive bench slot or shared_load_proxy")
+    ap.add_argument("--shared-load", action="store_true",
+                    help="Shorthand for --execution-slot shared_load_proxy")
     ap.add_argument("--out", default="", help="Optional JSON report including raw tick samples")
     ap.add_argument("--compare-workload", type=Path,
                     help="Require the same offered movement workload as this scheduled benchmark JSON")
-    ap.add_argument("--self-test", action="store_true", help="Run offline telemetry and math checks")
+    ap.add_argument("--compare-reports", nargs=2, metavar=("BASELINE", "CANDIDATE"), type=Path,
+                    help="Compare two benchmark JSON reports (main baseline, Java 26.3 oracle, or BDS oracle)")
+    ap.add_argument("--regression-threshold", type=float, default=DEFAULT_REGRESSION_THRESHOLD,
+                    help="Max allowed relative regression for LivingWorld-vs-LivingWorld comparisons (default 0.05)")
+    ap.add_argument("--allow-shared-load", action="store_true",
+                    help="Allow comparison gate evaluation on shared_load_proxy reports")
+    ap.add_argument("--self-test", action="store_true", help="Run offline telemetry, metric, and oracle checks")
+    ap.add_argument("--profile-tick", action="store_true", help="Measure internal phases in a separate diagnostic run")
     args = ap.parse_args()
+
+    preset = SCENARIO_PRESETS[args.scenario] if args.scenario else {}
+    workload = args.workload or preset.get("workload", "movement")
+    bots = args.bots if args.bots is not None else preset.get("bots", 0)
+    ticks = args.ticks if args.ticks is not None else preset.get("ticks", 250)
+    warmup_ticks = args.warmup_ticks if args.warmup_ticks is not None else preset.get("warmup_ticks", 200)
+    world_type = args.world_type or preset.get("world_type", "superflat")
+    persistence = args.persistence or preset.get("persistence", False)
+    execution_slot = "shared_load_proxy" if args.shared_load else args.execution_slot
 
     try:
         if not math.isfinite(args.budget_p95) or args.budget_p95 < 0:
             raise ValueError("--budget-p95 must be finite and non-negative")
-        reference = json.loads(args.compare_workload.read_text(encoding="utf-8")) if args.compare_workload else None
-        if args.compare_workload:
-            verify_workload_match(reference, reference)
-        if args.self_test:
-            report = run_self_test()
-        elif args.workload == "lava":
-            if args.bots not in (0, 2):
-                raise ValueError("Lava workload uses exactly two clients: victim and observer")
-            report = benchmark_lava(args.binary, args.lava_ticks, args.lava_trials,
-                                    args.world_type, args.java_port, args.bedrock_port, args.warmup_ticks)
+        if args.compare_reports:
+            base_doc = json.loads(args.compare_reports[0].read_text(encoding="utf-8"))
+            cand_doc = json.loads(args.compare_reports[1].read_text(encoding="utf-8"))
+            report = compare_reports(
+                base_doc, cand_doc,
+                regression_threshold=args.regression_threshold,
+                allow_shared_load=args.allow_shared_load,
+            )
         else:
-            report = benchmark_binary(args.binary, args.ticks, args.world_type, args.java_port,
-                                      args.bedrock_port, args.bots, args.warmup_ticks)
-        if report.get("ok") and report["mspt_p95"] > args.budget_p95:
-            report.update(ok=False, error=f"Work MSPT p95 exceeded {args.budget_p95} ms")
-        if reference is not None and "workload_fingerprint" in report:
-            try:
-                verify_workload_match(report, reference)
-                report["workload_matches_reference"] = True
-            except ValueError as exc:
-                report.update(ok=False, error=str(exc), workload_matches_reference=False)
+            reference = json.loads(args.compare_workload.read_text(encoding="utf-8")) if args.compare_workload else None
+            if args.compare_workload:
+                verify_workload_match(reference, reference)
+            if args.self_test:
+                report = run_self_test()
+            elif workload == "lava":
+                if args.profile_tick:
+                    raise ValueError("Phase profiling is currently supported for movement workload only")
+                if bots not in (0, 2):
+                    raise ValueError("Lava workload uses exactly two clients: victim and observer")
+                lava_ticks = args.ticks if args.ticks is not None else args.lava_ticks
+                report = benchmark_lava(args.binary, lava_ticks, args.lava_trials,
+                                        world_type, args.java_port, args.bedrock_port, warmup_ticks,
+                                        execution_slot=execution_slot)
+            elif workload == "world_io":
+                report = benchmark_world_io(
+                    args.binary, ticks=ticks, world_type=world_type,
+                    java_port=args.java_port, bedrock_port=args.bedrock_port,
+                    warmup_ticks=warmup_ticks, seed=args.seed,
+                    view_distance=args.view_distance, simulation_distance=args.simulation_distance,
+                    execution_slot=execution_slot,
+                )
+            else:
+                report = benchmark_binary(
+                    args.binary, ticks, world_type, args.java_port, args.bedrock_port,
+                    bots, warmup_ticks, profile=args.profile_tick,
+                    chunkgen_mode=(workload == "chunkgen"), persistence=persistence,
+                    seed=args.seed, view_distance=args.view_distance,
+                    simulation_distance=args.simulation_distance,
+                    execution_slot=execution_slot,
+                )
+            if report.get("ok") and "mspt_p95" in report and report["mspt_p95"] > args.budget_p95:
+                report.update(ok=False, error=f"Work MSPT p95 exceeded {args.budget_p95} ms")
+            if reference is not None and "workload_fingerprint" in report:
+                try:
+                    verify_workload_match(report, reference)
+                    report["workload_matches_reference"] = True
+                except ValueError as exc:
+                    report.update(ok=False, error=str(exc), workload_matches_reference=False)
     except (OSError, ValueError) as exc:
         report = {"ok": False, "error": str(exc)}
     output = json.dumps(report, indent=2)
     if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(output + "\n", encoding="utf-8")
     # Raw samples remain available in the JSON file; keep terminal output concise.
     print(json.dumps({k: v for k, v in report.items()
-                      if k not in ("tick_samples", "movement_dispatches", "packet_traces", "trials")}, indent=2))
+                      if k not in ("tick_samples", "movement_dispatches", "packet_traces", "trials", "profile_samples_ns")}, indent=2))
     return 0 if report.get("ok") else 1
 
 
