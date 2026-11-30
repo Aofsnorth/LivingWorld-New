@@ -19,6 +19,62 @@ fn armor_sig(p: player::Player&) -> u64 {
     return b | (l << 16) | (c << 32) | (h << 48);
 }
 
+// Translate canonical player posture booleans to Java 26.3 (Protocol 777) EntityPose ID.
+fn translate_player_pose_java(sneaking: bool, swimming: bool) -> i32 {
+    if swimming { return java_packets::POSE_SWIMMING; }
+    if sneaking { return java_packets::POSE_CROUCHING; }
+    return java_packets::POSE_STANDING;
+}
+
+// Translate canonical player posture booleans to Bedrock 26.66 (Protocol 2225) BoundingBoxHeight.
+fn translate_player_height_bedrock(sneaking: bool, swimming: bool) -> f32 {
+    if swimming { return 0.6; }
+    if sneaking { return 1.5; }
+    return 1.8;
+}
+
+// Encode symmetric Java SetEntityData + Bedrock SetActorData (0x27) metadata & pose packets.
+fn encode_player_metadata_crossplay(
+    jout: u8[>..]&,
+    bout: u8[>..]&,
+    p:    player::Player&,
+    tick: u64,
+) {
+    java_packets::encode_player_metadata(jout, p);
+    bedrock_packets::encode_set_actor_data_player(
+        bout,
+        p.entity_id as! u64,
+        p.air_supply,
+        p.breathing,
+        p.sneaking,
+        p.sprinting,
+        p.swimming,
+        p.on_fire,
+        tick,
+    );
+}
+
+// Encode symmetric combat feedback (HurtAnimation/ActorEvent=HURT, Death=3, CriticalHit=4) for both editions.
+fn encode_combat_feedback_crossplay(
+    jout:      u8[>..]&,
+    bout:      u8[>..]&,
+    entity_id: i32,
+    hurt_yaw:  f32,
+    is_crit:   bool,
+    is_death:  bool,
+) {
+    java_packets::encode_hurt_animation(jout, entity_id, hurt_yaw);
+    bedrock_packets::encode_actor_event(bout, entity_id as! u64, 2, 0);
+    if is_death {
+        java_packets::encode_entity_event(jout, entity_id, 3);
+        bedrock_packets::encode_actor_event(bout, entity_id as! u64, 3, 0);
+    }
+    if is_crit {
+        java_packets::encode_animate_effect(jout, entity_id, 4);
+        bedrock_packets::encode_animate(bout, 4, entity_id as! u64, "");
+    }
+}
+
 // Synchronize cross-edition player visibility (join/leave), smooth 20Hz positions,
 // and pose/metadata flags (sneaking, sprinting, swimming, on_fire):
 // Java clients see Bedrock players, Bedrock clients see Java players.
@@ -246,10 +302,12 @@ fn sync_player_positions(
                         let hstj0 = p.inventory[hsj0];
                         let offj0 = player::offhand_item(p);
                         var beq0: u8[>..] = [];
-                        bedrock_packets::encode_mob_equipment(beq0, p.entity_id as! u64, hstj0.item_id, hstj0.count, hsj0, hsj0, 0);
+                        let hdmg0: i32 = if hstj0.durability > 0 { hstj0.durability } else { 0 };
+                        bedrock_packets::encode_mob_equipment_damaged(beq0, p.entity_id as! u64, hstj0.item_id, hstj0.count, hdmg0, hsj0, hsj0, 0);
                         bedrock_proto::broadcast_game_packet(bsrv, beq0);
                         var boff0: u8[>..] = [];
-                        bedrock_packets::encode_mob_equipment(boff0, p.entity_id as! u64, offj0.item_id, offj0.count, 0, 0, 119);
+                        let odmg0: i32 = if offj0.durability > 0 { offj0.durability } else { 0 };
+                        bedrock_packets::encode_mob_equipment_damaged(boff0, p.entity_id as! u64, offj0.item_id, offj0.count, odmg0, 0, 0, 119);
                         bedrock_proto::broadcast_game_packet(bsrv, boff0);
                         var barm0: u8[>..] = [];
                         bedrock_packets::encode_mob_armour_equipment(
@@ -322,7 +380,8 @@ fn sync_player_positions(
                         let hstj = p.inventory[hsj];
                         if hstj.item_id != p.last_sync_held_id || hstj.count != p.last_sync_held_cnt {
                             var beq: u8[>..] = [];
-                            bedrock_packets::encode_mob_equipment(beq, p.entity_id as! u64, hstj.item_id, hstj.count, hsj, hsj, 0);
+                            let hdmg: i32 = if hstj.durability > 0 { hstj.durability } else { 0 };
+                            bedrock_packets::encode_mob_equipment_damaged(beq, p.entity_id as! u64, hstj.item_id, hstj.count, hdmg, hsj, hsj, 0);
                             bedrock_proto::broadcast_game_packet(bsrv, beq);
                             p.last_sync_held_id = hstj.item_id;
                             p.last_sync_held_cnt = hstj.count;
@@ -330,7 +389,8 @@ fn sync_player_positions(
                         let offj = player::offhand_item(p);
                         if offj.item_id != p.last_sync_off_id || offj.count != p.last_sync_off_cnt {
                             var boff: u8[>..] = [];
-                            bedrock_packets::encode_mob_equipment(boff, p.entity_id as! u64, offj.item_id, offj.count, 0, 0, 119);
+                            let odmg: i32 = if offj.durability > 0 { offj.durability } else { 0 };
+                            bedrock_packets::encode_mob_equipment_damaged(boff, p.entity_id as! u64, offj.item_id, offj.count, odmg, 0, 0, 119);
                             bedrock_proto::broadcast_game_packet(bsrv, boff);
                             p.last_sync_off_id = offj.item_id;
                             p.last_sync_off_cnt = offj.count;
