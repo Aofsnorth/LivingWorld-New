@@ -1,0 +1,110 @@
+// MB3: Hostile Overworld A vanilla 26.3 mechanics (Zombie/Husk/Drowned conversion,
+// Skeleton/Stray/Bogged bow cadence, Creeper swell/charged explosion, Spider/Cave Spider,
+// Slime size scaling).
+namespace mob;
+
+import std;
+import entity.mob.types;
+
+const ZOMBIE_DROWN_SUBMERGE_TICKS: i32 = 600; // 30s underwater before shaking
+const ZOMBIE_DROWN_CONVERT_TICKS:  i32 = 300; // 15s shaking -> Drowned / Zombie
+const CREEPER_FUSE_TICKS:          i32 = 30;
+const CREEPER_IGNITE_RANGE_SQ:     f64 = 9.0;  // 3.0 blocks
+const CREEPER_CANCEL_RANGE_SQ:     f64 = 49.0; // 7.0 blocks
+const CREEPER_POWER_NORMAL:        f32 = 3.0;
+const CREEPER_POWER_CHARGED:       f32 = 6.0;
+
+struct DrownConvertState {
+    species:          u8   = MOB_ZOMBIE,
+    submerged_ticks:  i32  = 0,
+    converting_ticks: i32  = 0,
+    is_converting:    bool = false,
+}
+
+// Vanilla 26.3 Zombie->Drowned and Husk->Zombie underwater conversion.
+// Returns (converted, new_species).
+fn tick_underwater_conversion(st: DrownConvertState&, in_water: bool) -> bool, u8 {
+    if st.species != MOB_ZOMBIE && st.species != MOB_HUSK {
+        return false, st.species;
+    }
+    if !in_water {
+        st.submerged_ticks = 0;
+        st.converting_ticks = 0;
+        st.is_converting = false;
+        return false, st.species;
+    }
+    if !st.is_converting {
+        st.submerged_ticks++;
+        if st.submerged_ticks >= ZOMBIE_DROWN_SUBMERGE_TICKS {
+            st.is_converting = true;
+            st.converting_ticks = 0;
+        }
+        return false, st.species;
+    }
+    st.converting_ticks++;
+    if st.converting_ticks >= ZOMBIE_DROWN_CONVERT_TICKS {
+        let next_sp = if st.species == MOB_HUSK { MOB_ZOMBIE } else { MOB_DROWNED };
+        st.species = next_sp;
+        st.submerged_ticks = 0;
+        st.converting_ticks = 0;
+        st.is_converting = false;
+        return true, next_sp;
+    }
+    return false, st.species;
+}
+
+// Vanilla 26.3 Skeleton / Stray / Bogged bow attack interval (ticks).
+// Bogged fires every 70 ticks (3.5s) on Easy/Normal and 50 ticks on Hard;
+// Skeleton/Stray fire every 40 ticks (2.0s) on Easy/Normal and 20 ticks on Hard.
+fn skeleton_attack_interval(species_id: u8, difficulty: i32) -> i32 {
+    if species_id == MOB_BOGGED {
+        return if difficulty >= 3 { 50 } else { 70 };
+    }
+    return if difficulty >= 3 { 20 } else { 40 };
+}
+
+// Vanilla 26.3 Creeper swell/cancel tick.
+// Returns (exploded, explosion_power).
+fn tick_creeper_fuse(fuse: i32&, dist_sq: f64, has_los: bool, charged: bool) -> bool, f32 {
+    if has_los && (dist_sq <= CREEPER_IGNITE_RANGE_SQ || (fuse > 0 && dist_sq <= CREEPER_CANCEL_RANGE_SQ)) {
+        fuse++;
+        if fuse >= CREEPER_FUSE_TICKS {
+            fuse = 0;
+            let pwr = if charged { CREEPER_POWER_CHARGED } else { CREEPER_POWER_NORMAL };
+            return true, pwr;
+        }
+    } else if fuse > 0 {
+        fuse--;
+    }
+    return false, 0.0;
+}
+
+// Vanilla 26.3 Spider daytime neutrality: neutral when light >= 12 unless provoked.
+fn is_spider_hostile(light_level: i32, provoked: bool) -> bool {
+    if provoked { return true; }
+    return light_level < 12;
+}
+
+// Vanilla 26.3 Cave Spider poison duration by difficulty (Easy=0, Normal=140t/7s, Hard=300t/15s).
+fn cave_spider_poison_ticks(difficulty: i32) -> i32 {
+    if difficulty <= 1 { return 0; }
+    if difficulty == 2 { return 140; }
+    return 300;
+}
+
+// Vanilla 26.3 Slime & Magma Cube size-scaled HP (size * size) and melee attack damage.
+// Tiny slime (size 1) deals 0 damage; medium (2) deals 2; large (4) deals 4.
+// Magma Cube deals size + 2 (tiny=3, medium=4, large=6).
+fn slime_max_health(size: u8) -> f32 {
+    let s = if size == 0 { 1 } else { size as i32 };
+    return s * s;
+}
+
+fn slime_attack_damage(species_id: u8, size: u8) -> f32 {
+    let s = if size == 0 { 1 } else { size as i32 };
+    if species_id == MOB_MAGMA_CUBE {
+        return s + 2;
+    }
+    if s <= 1 { return 0.0; }
+    return s;
+}

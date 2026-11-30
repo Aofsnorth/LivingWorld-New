@@ -8,3 +8,6 @@ import entity.mob.physics;
 import entity.mob.movement;
 import entity.mob.targeting;
 import entity.mob.brain;
+import entity.mob.hostile_a;
+import entity.mob.hostile_b;
+import entity.mob.passive_taming;

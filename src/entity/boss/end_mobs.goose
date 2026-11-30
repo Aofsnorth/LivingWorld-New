@@ -1,0 +1,122 @@
+// MB8: End Mobs & Bosses extensions (Bedrock Wither 600 HP, Elder Guardian,
+// Shulker peek/armor/bullet/duplication, Endermite lifetime).
+namespace boss;
+
+import std;
+import entity.boss.dragon;
+import entity.boss.wither;
+
+// --- Bedrock vs Java Wither ---
+const WITHER_BEDROCK_MAX_HP: f32 = 600.0;
+
+fn spawn_wither_edition(x: f64, y: f64, z: f64, is_bedrock: bool) -> Wither {
+    var w = spawn_wither(x, y, z);
+    if is_bedrock {
+        w.max_health = WITHER_BEDROCK_MAX_HP;
+        w.health = 200.0;
+    }
+    return w;
+}
+
+// Vanilla Wither skull Wither effect duration: Easy=0, Normal=200t (10s), Hard=800t (40s).
+fn wither_skull_effect_ticks(difficulty: i32) -> i32 {
+    if difficulty <= 1 { return 0; }
+    if difficulty == 2 { return 200; }
+    return 800;
+}
+
+// --- Elder Guardian ---
+const ELDER_GUARDIAN_MAX_HP:         f32 = 80.0;
+const ELDER_GUARDIAN_CURSE_INTERVAL: i32 = 1200; // 60 seconds
+const ELDER_GUARDIAN_CURSE_RANGE_SQ: f64 = 2500.0; // 50 blocks
+const ELDER_GUARDIAN_FATIGUE_TICKS:  i32 = 6000;  // 5 minutes
+const ELDER_GUARDIAN_FATIGUE_AMP:    u8  = 2;     // Mining Fatigue III
+
+struct ElderGuardian {
+    x:           f64  = 0.0,
+    y:           f64  = 48.0,
+    z:           f64  = 0.0,
+    health:      f32  = ELDER_GUARDIAN_MAX_HP,
+    curse_timer: i32  = 0,
+    alive:       bool = true,
+}
+
+// Returns true when Mining Fatigue III (6000t) should be inflicted on a Survival/Adventure player.
+fn tick_elder_guardian_curse(eg: ElderGuardian&, px: f64, py: f64, pz: f64, is_survival_or_adv: bool) -> bool {
+    if !eg.alive { return false; }
+    eg.curse_timer++;
+    if eg.curse_timer < ELDER_GUARDIAN_CURSE_INTERVAL {
+        return false;
+    }
+    eg.curse_timer = 0;
+    if !is_survival_or_adv { return false; }
+    let dx = eg.x - px;
+    let dy = eg.y - py;
+    let dz = eg.z - pz;
+    return (dx * dx + dy * dy + dz * dz) <= ELDER_GUARDIAN_CURSE_RANGE_SQ;
+}
+
+// --- Shulker ---
+const SHULKER_MAX_HP:           f32 = 30.0;
+const SHULKER_CLOSED_ARMOR:     f32 = 20.0;
+const SHULKER_BULLET_DAMAGE:    f32 = 4.0;
+const SHULKER_LEVITATION_TICKS: i32 = 200; // 10 seconds
+
+struct Shulker {
+    x:              f64  = 0.0,
+    y:              f64  = 64.0,
+    z:              f64  = 0.0,
+    health:         f32  = SHULKER_MAX_HP,
+    peek:           u8   = 0, // 0=closed, 30=peek, 100=open
+    shoot_cooldown: i32  = 40,
+    alive:          bool = true,
+}
+
+fn shulker_armor(s: Shulker&) -> f32 {
+    return if s.peek == 0 { SHULKER_CLOSED_ARMOR } else { 0.0 };
+}
+
+// Shulker closed shell deflects arrows completely; open/peeking takes damage.
+// Returns (applied_damage, should_duplicate).
+fn damage_shulker(s: Shulker&, amount: f32, is_arrow: bool, is_shulker_bullet: bool, nearby_shulkers: i32, r: rng&) -> f32, bool {
+    if !s.alive || amount <= 0.0 { return 0.0, false; }
+    if is_arrow && s.peek == 0 { return 0.0, false; }
+    let applied = if amount > s.health { s.health } else { amount };
+    s.health -= applied;
+    if s.health <= 0.0 {
+        s.health = 0.0;
+        s.alive = false;
+        return applied, false;
+    }
+    // Vanilla 1.17+ / 26.3 Shulker duplication when hit by another Shulker's bullet while open.
+    var dup = false;
+    if is_shulker_bullet && s.peek > 0 && nearby_shulkers < 5 {
+        let chance = 1.0 - (nearby_shulkers as f32) * 0.2;
+        if r.rand_f32() < chance {
+            dup = true;
+        }
+    }
+    return applied, dup;
+}
+
+// --- Endermite ---
+const ENDERMITE_MAX_HP:         f32 = 8.0;
+const ENDERMITE_LIFETIME_TICKS: i32 = 2400; // 2 minutes
+
+struct Endermite {
+    health:     f32  = ENDERMITE_MAX_HP,
+    life_ticks: i32  = 0,
+    persistent: bool = false,
+    alive:      bool = true,
+}
+
+// Returns true when Endermite despawns from 2400-tick lifetime expiration.
+fn tick_endermite(em: Endermite&) -> bool {
+    if !em.alive || em.persistent { return false; }
+    em.life_ticks++;
+    if em.life_ticks >= ENDERMITE_LIFETIME_TICKS {
+        em.alive = false;
+        return true;
+    }
+    return false;
+}

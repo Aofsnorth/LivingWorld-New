@@ -20,6 +20,9 @@ fn run_all() {
     test_piglin_barter_gold_armor_and_aggro();
     test_ender_dragon_crystals_phases_and_rewards();
     test_wither_invuln_skulls_armor_and_nether_star();
+    test_mb7_nether_mobs_brute_zombify_and_repellents();
+    test_mb8_end_mobs_elder_guardian_shulker_endermite();
+    test_mb9_villager_schedule_gossip_decay_breeding_and_curing();
     print("[PASS] test_area09_villagers_bosses");
 }
 
@@ -455,4 +458,81 @@ fn test_wither_invuln_skulls_armor_and_nether_star() {
     assert(boss::damage_wither(w, 20.0, true) == 0.0);
     assert(boss::damage_wither(w, 150.0, false) == 150.0);
     assert(!w.alive && w.dropped_nether_star && w.nether_star_item_id != item::ITEM_AIR && w.xp_dropped == 50);
+}
+
+fn test_mb7_nether_mobs_brute_zombify_and_repellents() {
+    assert(piglin::is_brute_hostile_to_player(true));
+    assert(piglin::is_soul_fire_repellent("minecraft:soul_lantern"));
+    assert(piglin::is_hoglin_repellent("minecraft:warped_fungus"));
+    var zt: i32 = 0;
+    var converted = false;
+    for _ in 300 {
+        if piglin::tick_nether_zombification(zt, false, false) { converted = true; }
+    }
+    assert(converted);
+    assert(!piglin::tick_nether_zombification(zt, true, false));
+    assert(!piglin::tick_nether_zombification(zt, false, true));
+}
+
+fn test_mb8_end_mobs_elder_guardian_shulker_endermite() {
+    let wb = boss::spawn_wither_edition(0.0, 70.0, 0.0, true);
+    assert(wb.max_health == 600.0);
+    assert(boss::wither_skull_effect_ticks(1) == 0 && boss::wither_skull_effect_ticks(2) == 200 && boss::wither_skull_effect_ticks(3) == 800);
+
+    var eg = boss::ElderGuardian { x: 0.0, y: 48.0, z: 0.0 };
+    var cursed = false;
+    for _ in 1200 {
+        if boss::tick_elder_guardian_curse(eg, 30.0, 48.0, 0.0, true) { cursed = true; }
+    }
+    assert(cursed);
+
+    var r = rng { 11 };
+    var sh = boss::Shulker { peek: 0 };
+    assert(boss::shulker_armor(sh) == 20.0);
+    let dmg0, _ = boss::damage_shulker(sh, 10.0, true, false, 0, r);
+    assert(dmg0 == 0.0);
+    sh.peek = 100;
+    assert(boss::shulker_armor(sh) == 0.0);
+    let dmg1, dup = boss::damage_shulker(sh, 4.0, false, true, 0, r);
+    assert(dmg1 == 4.0 && dup);
+
+    var em = boss::Endermite {};
+    var despawned = false;
+    for _ in 2400 {
+        if boss::tick_endermite(em) { despawned = true; }
+    }
+    assert(despawned && !em.alive);
+}
+
+fn test_mb9_villager_schedule_gossip_decay_breeding_and_curing() {
+    assert(villager::activity_for_time(1000, false) == villager::VillagerActivity.Wander);
+    assert(villager::activity_for_time(3000, false) == villager::VillagerActivity.Work);
+    assert(villager::activity_for_time(3000, true) == villager::VillagerActivity.Wander);
+    assert(villager::activity_for_time(9500, false) == villager::VillagerActivity.Gather);
+    assert(villager::activity_for_time(15000, false) == villager::VillagerActivity.Sleep);
+
+    var v = villager::make_villager(99, 0.0, 64.0, 0.0, false);
+    villager::add_gossip(v, 7, villager::GossipKind.MajorPositive, 20);
+    villager::add_gossip(v, 7, villager::GossipKind.MinorPositive, 10);
+    villager::add_gossip(v, 7, villager::GossipKind.MinorNegative, 25);
+    villager::decay_gossip(v);
+    assert(v.gossip[0].major_positive == 20 && v.gossip[0].minor_positive == 9 && v.gossip[0].minor_negative == 5);
+
+    assert(villager::villager_food_points(3, 0, 0, 0) == 12);
+    assert(villager::can_breed_villagers(12, 12, 0, 0, 1));
+    assert(!villager::can_breed_villagers(12, 11, 0, 0, 1));
+    assert(villager::zombie_convert_chance_pct(1) == 0 && villager::zombie_convert_chance_pct(2) == 50 && villager::zombie_convert_chance_pct(3) == 100);
+
+    var r = rng { 33 };
+    var zv = villager::ZombieVillagerCure { saved_prof: villager::Profession.Librarian, saved_tier: 3, saved_xp: 80 };
+    assert(!villager::start_zombie_villager_cure(zv, 7, false, r));
+    assert(villager::start_zombie_villager_cure(zv, 7, true, r));
+    assert(zv.cure_ticks_left >= 3600 && zv.cure_ticks_left <= 6000);
+    var cured_v = villager::make_villager(100, 0.0, 64.0, 0.0, false);
+    var done = false;
+    for _ in 6000 {
+        if villager::tick_zombie_villager_cure(zv, cured_v, 0, r) { done = true; break; }
+    }
+    assert(done && cured_v.profession == villager::Profession.Librarian && cured_v.tier == 3);
+    assert(villager::reputation_for(cured_v, 7) == 125);
 }

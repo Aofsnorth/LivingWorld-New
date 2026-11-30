@@ -226,3 +226,57 @@ fn tick_piglin(p: PiglinState&, r: rng&) -> BarterResult, bool {
     }
     return BarterResult {}, false;
 }
+
+// --- MB7: Piglin Brute, Zombification, Soul Fire Fear, Hoglin/Zoglin, Ghast, Blaze ---
+
+const ZOMBIFY_TICKS:         i32 = 300; // 15 seconds in Overworld/End
+const PIGLIN_BRUTE_MAX_HP:   f32 = 50.0;
+const GHAST_SIGHT_RANGE:     f64 = 100.0;
+const GHAST_CHARGE_TICKS:    i32 = 20;
+const BLAZE_VOLLEY_SHOTS:    i32 = 3;
+const BLAZE_VOLLEY_INTERVAL: i32 = 6;
+const BLAZE_CHARGE_TICKS:    i32 = 60;
+const BLAZE_COOLDOWN_TICKS:  i32 = 100;
+const BLAZE_SNOWBALL_DAMAGE: f32 = 3.0;
+
+struct PiglinBruteState {
+    id:             i64  = 0,
+    health:         f32  = PIGLIN_BRUTE_MAX_HP,
+    zombify_ticks:  i32  = 0,
+    immune_zombify: bool = false,
+}
+
+// Piglin Brute ALWAYS ignores gold armor and is hostile to players.
+fn is_brute_hostile_to_player(wearing_gold: bool) -> bool {
+    let _ = wearing_gold;
+    return true;
+}
+
+fn is_soul_fire_repellent(block_name: const u8[:]) -> bool {
+    return block_name == "soul_fire" || block_name == "minecraft:soul_fire"
+        || block_name == "soul_torch" || block_name == "minecraft:soul_torch"
+        || block_name == "soul_wall_torch" || block_name == "minecraft:soul_wall_torch"
+        || block_name == "soul_lantern" || block_name == "minecraft:soul_lantern"
+        || block_name == "soul_campfire" || block_name == "minecraft:soul_campfire";
+}
+
+fn is_hoglin_repellent(block_name: const u8[:]) -> bool {
+    return block_name == "warped_fungus" || block_name == "minecraft:warped_fungus"
+        || block_name == "nether_portal" || block_name == "minecraft:nether_portal"
+        || block_name == "respawn_anchor" || block_name == "minecraft:respawn_anchor";
+}
+
+// Vanilla 300-tick Overworld/End zombification for Piglin, Piglin Brute, and Hoglin.
+// Returns true on the tick it converts to Zombified Piglin / Zoglin.
+fn tick_nether_zombification(zombify_ticks: i32&, in_nether: bool, immune: bool) -> bool {
+    if in_nether || immune {
+        zombify_ticks = 0;
+        return false;
+    }
+    zombify_ticks++;
+    if zombify_ticks >= ZOMBIFY_TICKS {
+        zombify_ticks = 0;
+        return true;
+    }
+    return false;
+}

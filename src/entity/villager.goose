@@ -6,3 +6,4 @@ namespace villager;
 import entity.villager.types;
 import entity.villager.offers;
 import entity.villager.trading;
+import entity.villager.lifecycle;
