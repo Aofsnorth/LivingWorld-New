@@ -299,3 +299,28 @@ fn tick_projectiles(s: ProjectileStore&, w: world::World&, pmgr: player::Manager
 fn tick_projectiles_full(s: ProjectileStore&, w: world::World&, pmgr: player::Manager&, mstore: mob::Store&) -> i32 {
     return tick_projectiles_internal(s, w, pmgr, mstore, true);
 }
+
+// Vanilla Java 26.3 bow power curve: f = charge_ticks/20; f = (f*f + f*2)/3; min(f, 1.0).
+fn bow_power_for_ticks(charge_ticks: i32) -> f64 {
+    if charge_ticks <= 0 { return 0.0; }
+    let f = (charge_ticks as f64) / 20.0;
+    let p = (f * f + f * 2.0) / 3.0;
+    return if p > 1.0 { 1.0 } else { p };
+}
+
+// Vanilla Java 26.3 fishing bobber base wait range in ticks (100..600 reduced by 100*lure).
+fn fishing_wait_bounds(lure_level: i32) -> i32, i32 {
+    let lure = if lure_level < 0 { 0 } else if lure_level > 5 { 5 } else { lure_level };
+    var lo = 100 - lure * 100;
+    if lo < 20 { lo = 20; }
+    var hi = 600 - lure * 100;
+    if hi < lo { hi = lo; }
+    return lo, hi;
+}
+
+// Vanilla Java 26.3 ender pearl teleport damage (5.0 HP fall damage) & 5% endermite spawn roll.
+const ENDER_PEARL_TELEPORT_DAMAGE: f64 = 5.0;
+
+fn ender_pearl_spawns_endermite(r: rng&) -> bool {
+    return r.rand_int(100) < 5;
+}
