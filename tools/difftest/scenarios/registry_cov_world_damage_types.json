@@ -1,0 +1,605 @@
+[
+  {
+    "name": "registry_cov_world_damage_types_batch_01",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "gamemode survival @s"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:arrow"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:bad_respawn_point"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:cactus"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:campfire"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:cramming"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:dragon_breath"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:drown"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:dry_out"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:ender_pearl"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:explosion"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:fall"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:falling_anvil"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:falling_block"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:falling_stalactite"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:fireball"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:fireworks"
+      },
+      {
+        "action": "command",
+        "cmd": "gamemode creative @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:damage_event",
+      "play/clientbound/minecraft:set_health"
+    ],
+    "coverage_references": {
+      "damage_type": [
+        "minecraft:arrow",
+        "minecraft:bad_respawn_point",
+        "minecraft:cactus",
+        "minecraft:campfire",
+        "minecraft:cramming",
+        "minecraft:dragon_breath",
+        "minecraft:drown",
+        "minecraft:dry_out",
+        "minecraft:ender_pearl",
+        "minecraft:explosion",
+        "minecraft:fall",
+        "minecraft:falling_anvil",
+        "minecraft:falling_block",
+        "minecraft:falling_stalactite",
+        "minecraft:fireball",
+        "minecraft:fireworks"
+      ],
+      "command": [
+        "damage",
+        "effect",
+        "gamemode"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_cov_world_damage_types_batch_02",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "gamemode survival @s"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:fly_into_wall"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:freeze"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:generic"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:generic_kill"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:hot_floor"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:in_fire"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:in_wall"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:indirect_magic"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:lava"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:lightning_bolt"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:mace_smash"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:magic"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:mob_attack"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:mob_attack_no_aggro"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:mob_projectile"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:on_fire"
+      },
+      {
+        "action": "command",
+        "cmd": "gamemode creative @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:damage_event",
+      "play/clientbound/minecraft:set_health"
+    ],
+    "coverage_references": {
+      "damage_type": [
+        "minecraft:fly_into_wall",
+        "minecraft:freeze",
+        "minecraft:generic",
+        "minecraft:generic_kill",
+        "minecraft:hot_floor",
+        "minecraft:in_fire",
+        "minecraft:in_wall",
+        "minecraft:indirect_magic",
+        "minecraft:lava",
+        "minecraft:lightning_bolt",
+        "minecraft:mace_smash",
+        "minecraft:magic",
+        "minecraft:mob_attack",
+        "minecraft:mob_attack_no_aggro",
+        "minecraft:mob_projectile",
+        "minecraft:on_fire"
+      ],
+      "command": [
+        "damage",
+        "effect",
+        "gamemode"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_cov_world_damage_types_batch_03",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "gamemode survival @s"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:out_of_world"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:outside_border"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:player_attack"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:player_explosion"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:sonic_boom"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:spear"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:spit"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:stalagmite"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:starve"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:sting"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:sulfur_cube_hot"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:sweet_berry_bush"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:thorns"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:thrown"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:trident"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:unattributed_fireball"
+      },
+      {
+        "action": "command",
+        "cmd": "gamemode creative @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:damage_event",
+      "play/clientbound/minecraft:set_health"
+    ],
+    "coverage_references": {
+      "damage_type": [
+        "minecraft:out_of_world",
+        "minecraft:outside_border",
+        "minecraft:player_attack",
+        "minecraft:player_explosion",
+        "minecraft:sonic_boom",
+        "minecraft:spear",
+        "minecraft:spit",
+        "minecraft:stalagmite",
+        "minecraft:starve",
+        "minecraft:sting",
+        "minecraft:sulfur_cube_hot",
+        "minecraft:sweet_berry_bush",
+        "minecraft:thorns",
+        "minecraft:thrown",
+        "minecraft:trident",
+        "minecraft:unattributed_fireball"
+      ],
+      "command": [
+        "damage",
+        "effect",
+        "gamemode"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_cov_world_damage_types_batch_04",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "gamemode survival @s"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:wind_charge"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:wither"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 1 10 true"
+      },
+      {
+        "action": "command",
+        "cmd": "damage @s 1 minecraft:wither_skull"
+      },
+      {
+        "action": "command",
+        "cmd": "gamemode creative @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:damage_event",
+      "play/clientbound/minecraft:set_health"
+    ],
+    "coverage_references": {
+      "damage_type": [
+        "minecraft:wind_charge",
+        "minecraft:wither",
+        "minecraft:wither_skull"
+      ],
+      "command": [
+        "damage",
+        "effect",
+        "gamemode"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  }
+]
