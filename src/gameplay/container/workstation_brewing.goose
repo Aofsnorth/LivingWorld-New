@@ -327,6 +327,8 @@ fn brew_potion_slot(slot: PotionSlot, ingredient_id: u16) -> PotionSlot, bool {
         if slot.kind == PotionKind.NightVision { out.kind = PotionKind.Invisibility; return out, true; }
         if slot.kind == PotionKind.Swiftness || slot.kind == PotionKind.Leaping {
             out.kind = PotionKind.Slowness;
+            // Vanilla 26.3: strong_swiftness/strong_leaping -> base slowness (not strong_slowness)
+            out.amplified = false;
             return out, true;
         }
         if slot.kind == PotionKind.Healing || slot.kind == PotionKind.Poison {
@@ -337,6 +339,43 @@ fn brew_potion_slot(slot: PotionSlot, ingredient_id: u16) -> PotionSlot, bool {
     }
 
     return slot, false;
+}
+
+// Bitmask of occupied bottle slots (bit 0..2 -> has_bottle_0/1/2 block-state properties).
+fn brewing_bottle_mask(b: BrewingStandData&) -> u8 {
+    var mask: u8 = 0;
+    for i in 3 {
+        if b.bottles[i].kind != PotionKind.Empty {
+            mask = mask | ((1 as u8) << i);
+        }
+    }
+    return mask;
+}
+
+// Vanilla Java 26.3 comparator output (0..15) for a 5-slot brewing stand (3 bottles + ingredient + fuel).
+fn brewing_comparator_signal(b: BrewingStandData&) -> i32 {
+    var total_fill: f64 = 0.0;
+    var non_empty:  i32 = 0;
+    for i in 3 {
+        if b.bottles[i].kind != PotionKind.Empty {
+            total_fill += 1.0;
+            non_empty++;
+        }
+    }
+    if !item::is_empty(b.ingredient) {
+        let max_st = item::props(b.ingredient.item_id).max_stack as f64;
+        if max_st > 0.0 { total_fill += (b.ingredient.count as f64) / max_st; }
+        non_empty++;
+    }
+    if !item::is_empty(b.fuel) {
+        let max_st = item::props(b.fuel.item_id).max_stack as f64;
+        if max_st > 0.0 { total_fill += (b.fuel.count as f64) / max_st; }
+        non_empty++;
+    }
+    if non_empty == 0 { return 0; }
+    let avg = total_fill / 5.0;
+    let sig = (1.0 + avg * 14.0) as i32;
+    return if sig > 15 { 15 } else { sig };
 }
 
 fn can_brew_stand(b: BrewingStandData&) -> bool {
