@@ -48,6 +48,7 @@ fn run_all() {
     test_boats_board_steer_dismount_break_crossplay();
     test_bedrock_terracotta_and_door_blockconv();
     test_bedrock_leave_broadcast_to_java();
+    test_xt4_crossplay_chat_scoreboard_bossbar_wire();
     print("[PASS] test_crossplay");
 }
 
@@ -2002,6 +2003,102 @@ fn test_bedrock_leave_broadcast_to_java() {
     }
     assert(contains_bytes(leave_rx, "BedrockLeaver left the game"));
     assert(contains_bytes(leave_rx, "yellow"));
+
+    net::close(cli_fd);
+    net::close(srv_fd);
+    net::close(lfd);
+}
+
+fn test_xt4_crossplay_chat_scoreboard_bossbar_wire() {
+    var pmgr = player::Manager {};
+    var jsrv = java_proto::Server {};
+    var bsrv = bedrock_proto::Server {};
+
+    let j_pidx = player::spawn_player(pmgr, "JavaXT4", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    assert(j_pidx >= 0);
+
+    let lfd = net::tcp_listen("127.0.0.1", 27905);
+    assert(lfd >= 0);
+    let cli_fd = net::tcp_connect("127.0.0.1", 27905);
+    assert(cli_fd >= 0);
+    var srv_fd: i64 = -1;
+    for _ in 50 {
+        srv_fd = net::tcp_accept(lfd);
+        if srv_fd >= 0 { break; }
+        sleep_ms(2);
+    }
+    assert(srv_fd >= 0);
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    srv_fd,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            j_pidx,
+        entity_id:             pmgr.players[j_pidx].entity_id,
+        compression_threshold: -1,
+    });
+
+    // 1. Colored system message + case-insensitive private message + actionbar + title
+    crossplay::broadcast_colored_system_message(jsrv, bsrv, "XT4 Alert", "gold");
+    crossplay::send_private_message(jsrv, bsrv, pmgr, "javaxt4", "Secret Whisper");
+    crossplay::broadcast_actionbar(jsrv, bsrv, "Action Bar Text");
+    crossplay::broadcast_title(jsrv, bsrv, "Main Title", "Sub Title", 10, 40, 10);
+
+    // 2. Scoreboard objective + score + reset + remove
+    crossplay::broadcast_scoreboard_objective(jsrv, bsrv, "xt4_board", "XT4 Scoreboard", 1, 1);
+    crossplay::broadcast_scoreboard_score(jsrv, bsrv, 501, "xt4_board", "JavaXT4", 99);
+    crossplay::broadcast_scoreboard_reset_score(jsrv, bsrv, 501, "xt4_board", "JavaXT4");
+    crossplay::broadcast_scoreboard_remove(jsrv, bsrv, "xt4_board");
+
+    // 3. Bossbar add (White=6 -> Bedrock 7) + update health + remove
+    var buuid: u8[16] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160];
+    crossplay::broadcast_bossbar_add(jsrv, bsrv, buuid, 7777, "Wither Boss", 0.8, 6, 0, 0);
+    crossplay::broadcast_bossbar_update_health(jsrv, bsrv, buuid, 7777, "Wither Boss", 0.4, 6, 0);
+    crossplay::broadcast_bossbar_remove(jsrv, bsrv, buuid, 7777);
+
+    // Drain framed Java packets and verify every XT4 packet ID was delivered cleanly
+    var rx: u8[>..] = [];
+    var idle = 0;
+    for _ in 200 {
+        let got = net::tcp_recv(cli_fd, rx, 8192);
+        if got > 0 {
+            idle = 0;
+        } else if rx.len > 0 {
+            idle++;
+            if idle >= 15 { break; }
+        }
+        sleep_ms(2);
+    }
+    assert(rx.len > 0);
+    var saw_chat = false;
+    var saw_actionbar = false;
+    var saw_title = false;
+    var saw_subtitle = false;
+    var saw_obj = false;
+    var saw_disp = false;
+    var saw_score = false;
+    var saw_reset = false;
+    var boss_pkts: i32 = 0;
+    var pos:       i64 = 0;
+    while pos < rx.len {
+        let plen, vn, ok_len = codec::read_i32(rx, pos);
+        assert(ok_len && plen > 0 && pos + vn + plen <= rx.len);
+        let body = rx[(pos + vn)..(pos + vn + plen)];
+        pos += vn + plen;
+        let pid, _, ok_pid = codec::read_i32(body, 0);
+        assert(ok_pid);
+        if pid == java_packets::CB_PLAY_SYSTEM_CHAT { saw_chat = true; }
+        if pid == crossplay::JAVA_CB_PLAY_SET_ACTION_BAR { saw_actionbar = true; }
+        if pid == crossplay::JAVA_CB_PLAY_SET_TITLE_TEXT { saw_title = true; }
+        if pid == crossplay::JAVA_CB_PLAY_SET_SUBTITLE_TEXT { saw_subtitle = true; }
+        if pid == crossplay::JAVA_CB_PLAY_SET_OBJECTIVE { saw_obj = true; }
+        if pid == crossplay::JAVA_CB_PLAY_SET_DISPLAY_OBJECTIVE { saw_disp = true; }
+        if pid == crossplay::JAVA_CB_PLAY_SET_SCORE { saw_score = true; }
+        if pid == crossplay::JAVA_CB_PLAY_RESET_SCORE { saw_reset = true; }
+        if pid == crossplay::JAVA_CB_PLAY_BOSS_EVENT { boss_pkts++; }
+    }
+    assert(saw_chat && saw_actionbar && saw_title && saw_subtitle);
+    assert(saw_obj && saw_disp && saw_score && saw_reset && boss_pkts == 3);
+    assert(contains_bytes(rx, "Secret Whisper"));
+    assert(contains_bytes(rx, "XT4 Alert"));
 
     net::close(cli_fd);
     net::close(srv_fd);

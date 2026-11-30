@@ -9,6 +9,8 @@ import core.net;
 
 const JAVA_SKIN_DIM:     i32         = 64;
 const JAVA_SKIN_BYTES:   i64         = 16384; // 64 * 64 * 4
+const MAX_SKIN_DIM:      i32         = 1024;
+const MAX_CACHE_ENTRIES: i64         = 256;
 const MINESKIN_BOUNDARY: const u8[:] = "----LivingWorldSkinBridge7f9a2b";
 
 struct CachedSkin {
@@ -42,8 +44,20 @@ fn cache_store(c: SkinCache&, sha256: const u8[:], value: const u8[:], sig: cons
     if idx >= 0 {
         c.entries[idx] = e;
     } else {
-        c.entries.push(e);
+        if c.entries.len >= MAX_CACHE_ENTRIES {
+            // Bounded FIFO eviction to prevent unbounded data-stack growth.
+            for i in c.entries.len - 1 {
+                c.entries[i] = c.entries[i + 1];
+            }
+            c.entries[c.entries.len - 1] = e;
+        } else {
+            c.entries.push(e);
+        }
     }
+}
+
+fn bedrock_skin_arm_size(slim: bool) -> const u8[:] {
+    return if slim { "slim" } else { "wide" };
 }
 
 // Returns true if pixel (x, y) in a 64x64 Java skin lies in an opaque base-layer UV region
@@ -67,9 +81,49 @@ fn is_base_layer_uv(x: i32, y: i32) -> bool {
 // Perceptual box-filter downscaler normalizing 64x32, 64x64, 128x128, or 256x256 RGBA skins
 // into a 64x64 RGBA buffer with full base-layer UV alpha sanitization.
 fn compress_bedrock_skin_rgba(src: const u8[:], width: i32, height: i32, out: u8[>..]&) -> bool {
-    if width <= 0 || height <= 0 { return false; }
+    if width <= 0 || height <= 0 || width > MAX_SKIN_DIM || height > MAX_SKIN_DIM { return false; }
     let expected = (width as i64) * height * 4;
     if src.len != expected { return false; }
+
+    // Legacy 64x32 -> 64x64 official UV upgrade: top half 1:1, Right Leg -> Left Leg,
+    // Right Arm -> Left Arm, and bottom-half overlay pixels stay transparent.
+    if width == JAVA_SKIN_DIM && height == 32 {
+        for y in JAVA_SKIN_DIM {
+            for x in JAVA_SKIN_DIM {
+                var r: u8 = 0;
+                var g: u8 = 0;
+                var b: u8 = 0;
+                var a: u8 = 0;
+                if y < 32 {
+                    let idx = ((y as i64) * width + x) * 4;
+                    r = src[idx];
+                    g = src[idx + 1];
+                    b = src[idx + 2];
+                    a = src[idx + 3];
+                } else if y >= 48 && y < 64 && x >= 16 && x < 32 {
+                    let idx = (((y - 32) as i64) * width + (x - 16)) * 4;
+                    r = src[idx];
+                    g = src[idx + 1];
+                    b = src[idx + 2];
+                    a = src[idx + 3];
+                } else if y >= 48 && y < 64 && x >= 32 && x < 48 {
+                    let idx = (((y - 32) as i64) * width + (x + 8)) * 4;
+                    r = src[idx];
+                    g = src[idx + 1];
+                    b = src[idx + 2];
+                    a = src[idx + 3];
+                }
+                if is_base_layer_uv(x, y) {
+                    a = 255;
+                }
+                out.push(r);
+                out.push(g);
+                out.push(b);
+                out.push(a);
+            }
+        }
+        return true;
+    }
 
     let scale_x = if width >= JAVA_SKIN_DIM { width / JAVA_SKIN_DIM } else { 1 };
     let scale_y = if height >= JAVA_SKIN_DIM { height / JAVA_SKIN_DIM } else { 1 };
@@ -83,7 +137,7 @@ fn compress_bedrock_skin_rgba(src: const u8[:], width: i32, height: i32, out: u8
             var w_sum: i32 = 0;
             var cnt:   i32 = 0;
 
-            let base_sy = if height == 32 && y >= 32 { y - 32 } else { (y * height) / JAVA_SKIN_DIM };
+            let base_sy = (y * height) / JAVA_SKIN_DIM;
             let base_sx = (x * width) / JAVA_SKIN_DIM;
 
             for dy in scale_y {
@@ -121,6 +175,10 @@ fn compress_bedrock_skin_rgba(src: const u8[:], width: i32, height: i32, out: u8
     return true;
 }
 
+fn normalize_java_skin_for_bedrock(src_rgba: const u8[:], width: i32, height: i32, out: u8[>..]&) -> bool {
+    return compress_bedrock_skin_rgba(src_rgba, width, height, out);
+}
+
 fn cache_key(rgba: const u8[:], out_hex: u8[>..]&) {
     net::sha256_hex(rgba, out_hex);
 }
@@ -139,7 +197,7 @@ fn build_http_png_response(png_bytes: const u8[:], out: u8[>..]&) {
     out.append(png_bytes);
 }
 
-// Parse MineSkin JSON response (`data.texture.value` and `data.texture.signature`).
+// Parse MineSkin JSON response: v1 (`data.texture.{value,signature}`) or v2 (`skin.texture.data.{value,signature}`).
 fn parse_mineskin_texture_json(raw_json: const u8[:], out_val: u8[>..]&, out_sig: u8[>..]&) -> bool {
     out_val.clear();
     out_sig.clear();
@@ -153,23 +211,26 @@ fn parse_mineskin_texture_json(raw_json: const u8[:], out_val: u8[>..]&, out_sig
 
     var k_data: u8[>..] = [];
     k_data.append("data");
-    let n_data = json::member(root, k_data);
-    if !n_data { return false; }
-
     var k_tex: u8[>..] = [];
     k_tex.append("texture");
-    let n_tex = json::member(n_data, k_tex);
-    if !n_tex { return false; }
-
+    var k_skin: u8[>..] = [];
+    k_skin.append("skin");
     var k_val: u8[>..] = [];
     k_val.append("value");
-    let val_s, ok_v = json::as_string(json::member(n_tex, k_val));
+    var k_sig: u8[>..] = [];
+    k_sig.append("signature");
+
+    var tex_obj = json::member(json::member(root, k_data), k_tex);
+    if !tex_obj {
+        tex_obj .= json::member(json::member(json::member(root, k_skin), k_tex), k_data);
+    }
+    if !tex_obj { return false; }
+
+    let val_s, ok_v = json::as_string(json::member(tex_obj, k_val));
     if !ok_v || val_s.len == 0 { return false; }
     out_val.append(val_s);
 
-    var k_sig: u8[>..] = [];
-    k_sig.append("signature");
-    let sig_s, ok_s = json::as_string(json::member(n_tex, k_sig));
+    let sig_s, ok_s = json::as_string(json::member(tex_obj, k_sig));
     if !ok_s || sig_s.len == 0 {
         out_val.clear();
         return false;
