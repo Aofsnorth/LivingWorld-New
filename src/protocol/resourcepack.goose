@@ -39,6 +39,16 @@ struct ConvertReport {
 
 const PACK_CHUNK_SIZE: u32 = 131072; // 128 KiB standard Bedrock pack transfer chunk size
 
+// Quarantined historical LivingWorld Java Cooldown HUD v1.0.4/v1.0.5 UUIDs (fail-closed rejection).
+const QUARANTINED_HUD_HEADER_UUID: u8[16] = [
+    0x7C, 0x2F, 0x4B, 0x8E, 0x91, 0xD4, 0x4E, 0x6A,
+    0xB5, 0xC3, 0x2A, 0x8F, 0x0D, 0x1E, 0x9B, 0x47,
+];
+const QUARANTINED_HUD_MODULE_UUID: u8[16] = [
+    0x3E, 0x9A, 0x1C, 0x5D, 0x64, 0xB8, 0x4F, 0x20,
+    0x9A, 0x7E, 0x8C, 0x1D, 0x4B, 0x6F, 0x2A, 0x93,
+];
+
 struct PackEntry {
     uuid:        u8[..40],
     version:     u8[..16],
@@ -106,6 +116,57 @@ fn clear_packs(reg: Registry&) {
     reg.blob.clear();
 }
 
+fn contains_ci(hay: const u8[:], needle_lower: const u8[:]) -> bool {
+    if needle_lower.len == 0 || hay.len < needle_lower.len { return false; }
+    var i: i64 = 0;
+    while i + needle_lower.len <= hay.len {
+        var matched = true;
+        for j in needle_lower.len {
+            var c = hay[i + j];
+            if c >= 'A' && c <= 'Z' { c = c - 'A' + 'a'; }
+            if c != needle_lower[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return true; }
+        i++;
+    }
+    return false;
+}
+
+fn uuid_bytes_equal(a: u8[16], b: u8[16]) -> bool {
+    for i in 16 {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+// Fail-closed quarantine check for historical HUD v1.0.4/v1.0.5 UUID bytes.
+fn is_quarantined_uuid_bytes(ub: u8[16]) -> bool {
+    return uuid_bytes_equal(ub, QUARANTINED_HUD_HEADER_UUID) || uuid_bytes_equal(ub, QUARANTINED_HUD_MODULE_UUID);
+}
+
+// Fail-closed quarantine check for historical HUD v1.0.4/v1.0.5 UUID strings (any case, dashed or undashed).
+fn is_quarantined_uuid(uuid: const u8[:]) -> bool {
+    if contains_ci(uuid, "7c2f4b8e") { return true; }
+    let ub, ok = parse_uuid_bytes(uuid);
+    if ok && is_quarantined_uuid_bytes(ub) { return true; }
+    return false;
+}
+
+fn is_quarantined_path(path: const u8[:]) -> bool {
+    return contains_ci(path, "livingworld_java_cooldown");
+}
+
+fn is_quarantined_manifest(mjson: const u8[:]) -> bool {
+    if contains_ci(mjson, "7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47") { return true; }
+    if contains_ci(mjson, "7c2f4b8e91d44e6ab5c32a8f0d1e9b47") { return true; }
+    if contains_ci(mjson, "3e9a1c5d-64b8-4f20-9a7e-8c1d4b6f2a93") { return true; }
+    if contains_ci(mjson, "3e9a1c5d64b84f209a7e8c1d4b6f2a93") { return true; }
+    return false;
+}
+
 fn register_pack(
     reg:       Registry&,
     uuid:      const u8[:],
@@ -115,6 +176,9 @@ fn register_pack(
     data:      const u8[:],
     mandatory: bool,
 ) {
+    if is_quarantined_uuid(uuid) { return; }
+    let ub, ub_ok = parse_uuid_bytes(uuid);
+    if ub_ok && is_quarantined_uuid_bytes(ub) { return; }
     let off = reg.blob.len;
     reg.blob.append(data);
     var e = PackEntry {
@@ -136,7 +200,6 @@ fn register_pack(
     for i in nurl { e.url.push(url[i]); }
     let npr = if prompt.len < 128 { prompt.len } else { 128 };
     for i in npr { e.prompt.push(prompt[i]); }
-    let ub, ub_ok = parse_uuid_bytes(uuid);
     if ub_ok { e.uuid_bytes = ub; }
     var h: u8[>..] = [];
     net::sha256_hex(data, h);
@@ -209,8 +272,9 @@ fn register_java_pack(
     prompt:    const u8[:],
     mandatory: bool,
 ) -> bool {
+    if is_quarantined_uuid(uuid) { return false; }
     let ub, ub_ok = parse_uuid_bytes(uuid);
-    if !ub_ok { return false; }
+    if !ub_ok || is_quarantined_uuid_bytes(ub) { return false; }
     if !validate_java_pack_config(url, sha1_hex) { return false; }
     if find_by_uuid(reg, uuid) >= 0 { return true; }
 
@@ -325,7 +389,7 @@ fn build_bedrock_manifest_json(
         "{\n  \"format_version\": 2,\n  \"header\": {\n    \"name\": \"", name,
         "\",\n    \"description\": \"", description,
         "\",\n    \"uuid\": \"", header_uuid,
-        "\",\n    \"version\": [1, 0, 0],\n    \"min_engine_version\": [1, 26, 0]\n  },\n  \"modules\": [\n    {\n      \"type\": \"resources\",\n      \"uuid\": \"",
+        "\",\n    \"version\": [1, 0, 0],\n    \"min_engine_version\": [1, 26, 66]\n  },\n  \"modules\": [\n    {\n      \"type\": \"resources\",\n      \"uuid\": \"",
         module_uuid,
         "\",\n      \"version\": [1, 0, 0]\n    }\n  ]\n}\n",
     );
@@ -642,6 +706,7 @@ fn pack_dir_to_zip(dir_path: const u8[:], out: u8[>..]&) -> bool {
                         queue.push(sub);
                     }
                 } else {
+                    if rel_path.len > 256 { continue; }
                     var fdata: u8[>..] = [];
                     if !read_file(full_path, fdata) { continue; }
                     let local_off = out.len as u32;
@@ -781,15 +846,18 @@ fn extract_manifest_version(json: const u8[:], out: u8[>..]&) -> bool {
 // in-memory ZIP archive, and registers it in `reg` (with empty URL so only Bedrock serves it).
 // Returns false safely when the directory or manifest is absent.
 fn load_bedrock_pack_dir(reg: Registry&, dir_path: const u8[:], mandatory: bool) -> bool {
+    if is_quarantined_path(dir_path) { return false; }
     var mpath: u8[>..] = [];
     format(mpath, dir_path, "/manifest.json");
     if !file_exists(mpath) { return false; }
     var mjson: u8[>..] = [];
     if !read_file(mpath, mjson) || mjson.len == 0 { return false; }
+    if is_quarantined_manifest(mjson) { return false; }
     var uuid: u8[>..] = [];
     if !extract_manifest_uuid(mjson, uuid) { return false; }
-    let _, valid_uuid = parse_uuid_bytes(uuid);
-    if !valid_uuid { return false; }
+    if is_quarantined_uuid(uuid) { return false; }
+    let ub, valid_uuid = parse_uuid_bytes(uuid);
+    if !valid_uuid || is_quarantined_uuid_bytes(ub) { return false; }
     if find_by_uuid(reg, uuid) >= 0 { return true; }
     var ver: u8[>..] = [];
     if !extract_manifest_version(mjson, ver) {
@@ -894,15 +962,18 @@ fn extract_zip_manifest(zip_data: const u8[:], out: u8[>..]&) -> bool {
 // UUID and version from `manifest.json`, and registers its raw ZIP bytes for chunked
 // Bedrock serving. Returns false safely if missing or invalid.
 fn load_bedrock_pack_zip(reg: Registry&, file_path: const u8[:], mandatory: bool) -> bool {
+    if is_quarantined_path(file_path) { return false; }
     if !file_exists(file_path) { return false; }
     var zip_bytes: u8[>..] = [];
     if !read_file(file_path, zip_bytes) || zip_bytes.len < 22 { return false; }
     var mjson: u8[>..] = [];
     if !extract_zip_manifest(zip_bytes, mjson) { return false; }
+    if is_quarantined_manifest(mjson) { return false; }
     var uuid: u8[>..] = [];
     if !extract_manifest_uuid(mjson, uuid) { return false; }
-    let _, valid_uuid = parse_uuid_bytes(uuid);
-    if !valid_uuid { return false; }
+    if is_quarantined_uuid(uuid) { return false; }
+    let ub, valid_uuid = parse_uuid_bytes(uuid);
+    if !valid_uuid || is_quarantined_uuid_bytes(ub) { return false; }
     if find_by_uuid(reg, uuid) >= 0 { return true; }
     var ver: u8[>..] = [];
     if !extract_manifest_version(mjson, ver) {
@@ -915,6 +986,7 @@ fn load_bedrock_pack_zip(reg: Registry&, file_path: const u8[:], mandatory: bool
 // Unified Bedrock pack loader: accepts either an unpacked pack directory (containing
 // `manifest.json`) or a pre-packaged `.zip` / `.mcpack` archive.
 fn load_bedrock_pack(reg: Registry&, path: const u8[:], mandatory: bool) -> bool {
+    if is_quarantined_path(path) { return false; }
     if is_dir(path) {
         return load_bedrock_pack_dir(reg, path, mandatory);
     }

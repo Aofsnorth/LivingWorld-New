@@ -3,6 +3,7 @@
 namespace test_crossplay;
 
 import std;
+import os;
 import binary;
 import lw.core.net;
 import lw.core.config;
@@ -27,6 +28,7 @@ import lw.protocol.codec;
 import lw.protocol.nbt;
 import lw.protocol.blockconv;
 import lw.protocol.skinbridge;
+import lw.protocol.resourcepack;
 import lw.protocol.java;
 import lw.protocol.java_packets;
 import lw.protocol.java_registries;
@@ -48,6 +50,7 @@ fn run_all() {
     test_boats_board_steer_dismount_break_crossplay();
     test_bedrock_terracotta_and_door_blockconv();
     test_bedrock_leave_broadcast_to_java();
+    test_unified_resourcepack_wire_and_quarantine();
     print("[PASS] test_crossplay");
 }
 
@@ -565,9 +568,10 @@ fn test_bedrock_udp_raknet_ping() {
     assert(player::online_count(pmgr) == 1);
     assert(player::find_by_name(pmgr, "AlexBedrock") == 0);
 
-    // 3. ResourcePackClientResponse(status=4 COMPLETED) -> sends StartGame + ItemRegistry
+    // 3. ResourcePackClientResponse(3 = "resourcepackstackfinished") -> sends StartGame + ItemRegistry
     var rp_body: u8[>..] = [];
-    rp_body.push(4);
+    codec::write_u32(rp_body, 3);
+    codec::write_string(rp_body, "resourcepackstackfinished");
     var rp_batch: u8[>..] = [];
     bedrock_packets::wrap_game_batch(rp_batch, bedrock_packets::PK_RESOURCE_PACK_CLIENT_RESP, rp_body);
     var rp_fs: u8[>..] = [];
@@ -2006,4 +2010,127 @@ fn test_bedrock_leave_broadcast_to_java() {
     net::close(cli_fd);
     net::close(srv_fd);
     net::close(lfd);
+}
+
+fn rp_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false; }
+    var i: i64 = 0;
+    while i + needle.len <= hay.len {
+        if hay[i..i + needle.len] == needle { return true; }
+        i++;
+    }
+    return false;
+}
+
+fn test_unified_resourcepack_wire_and_quarantine() {
+    // 1. Java 26.3 / Protocol 777 Resource Pack format 97.1 + HTTP/SHA-1 push wire round-trip
+    var mcmeta: u8[>..] = [];
+    resourcepack::build_java_pack_mcmeta("LivingWorld 26.3 Pack", 0, mcmeta);
+    assert(rp_has_sub(mcmeta, "\"pack_format\": 97"));
+    assert(rp_has_sub(mcmeta, "\"min_format\": [97, 1]"));
+    assert(rp_has_sub(mcmeta, "\"max_format\": [97, 1]"));
+
+    var jreg = resourcepack::Registry {};
+    let java_uuid = "a1b2c3d4-e5f6-4789-abcd-0123456789ef";
+    let java_url = "https://cdn.livingworld.test/packs/wilderness.zip";
+    let java_sha1_up = "0123456789ABCDEF0123456789ABCDEF01234567";
+    let java_sha1_lo = "0123456789abcdef0123456789abcdef01234567";
+    assert(!resourcepack::register_java_pack(jreg, java_uuid, "1.0.0", "ftp://bad.example/p.zip", java_sha1_lo, "", true));
+    assert(!resourcepack::register_java_pack(jreg, java_uuid, "1.0.0", java_url, "not-a-sha1", "", true));
+    assert(resourcepack::register_java_pack(jreg, java_uuid, "1.0.0", java_url, java_sha1_up, "Accept pack", true));
+    assert(jreg.packs.len == 1 && jreg.packs[0].sha256 == java_sha1_lo && jreg.packs[0].mandatory);
+
+    var push_pkt: u8[>..] = [];
+    java_packets::encode_config_resource_pack_push(
+        push_pkt,
+        jreg.packs[0].uuid_bytes,
+        jreg.packs[0].url,
+        jreg.packs[0].sha256,
+        jreg.packs[0].mandatory,
+        jreg.packs[0].prompt,
+    );
+    let _, fn1, fok1 = codec::read_i32(push_pkt, 0);
+    let push_pid, fn2, fok2 = codec::read_i32(push_pkt, fn1);
+    assert(fok1 && fok2 && push_pid == java_packets::CB_CFG_RESOURCE_PACK_PUSH);
+    let pbody = push_pkt[fn1 + fn2..];
+    assert(pbody.len > 16);
+    for i in 16 { assert(pbody[i] == jreg.packs[0].uuid_bytes[i]); }
+    let dec_url, un1, uok1 = codec::read_string(pbody, 16, 256);
+    let dec_sha, un2, uok2 = codec::read_string(pbody, 16 + un1, 64);
+    assert(uok1 && dec_url == java_url && uok2 && dec_sha == java_sha1_lo);
+    assert(pbody[16 + un1 + un2] == 1); // mandatory = true
+
+    var resp_in: u8[>..] = [];
+    for i in 16 { resp_in.push(jreg.packs[0].uuid_bytes[i]); }
+    codec::write_i32(resp_in, java_packets::RP_STATUS_SUCCESSFULLY_LOADED);
+    let resp_uuid, resp_st, resp_ok = java_packets::decode_config_resource_pack_response(resp_in);
+    assert(resp_ok && resp_st == java_packets::RP_STATUS_SUCCESSFULLY_LOADED);
+    assert(resourcepack::find_by_uuid_bytes(jreg, resp_uuid) == 0);
+
+    // 2. Bedrock 26.66 / Protocol 2225 manifest + STORED ZIP (.mcpack) + Cereal chunked serving
+    var bmanifest: u8[>..] = [];
+    let br_uuid = "22222222-3333-4444-8555-666666666666";
+    let br_mod_uuid = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+    resourcepack::build_bedrock_manifest_json("Test 26.66 Pack", "Audit Pack", br_uuid, br_mod_uuid, bmanifest);
+    assert(rp_has_sub(bmanifest, "\"min_engine_version\": [1, 26, 66]"));
+
+    let tmp_root = ".cache/tmp/S8_F2_RESPACK/ut_valid_pack";
+    let tmp_zip = ".cache/tmp/S8_F2_RESPACK/ut_valid_pack.mcpack";
+    resourcepack::make_dir_all(tmp_root);
+    var mpath: u8[>..] = [];
+    format(mpath, tmp_root, "/manifest.json");
+    assert(write_file(mpath, bmanifest));
+    var fpath: u8[>..] = [];
+    format(fpath, tmp_root, "/pack_icon.png");
+    assert(write_file(fpath, "PNG_TEST_DATA_2666_STORED_ZIP"));
+
+    var zip_buf: u8[>..] = [];
+    assert(resourcepack::pack_dir_to_zip(tmp_root, zip_buf));
+    // Verify STORED ZIP signatures (PK\x03\x04, method=0, EOCD PK\x05\x06)
+    let lfh_sig, ok_lfh = binary::read_u32le(zip_buf, 0);
+    let comp_method, ok_cm = binary::read_u16le(zip_buf, 8);
+    assert(ok_lfh && lfh_sig == 0x04034B50 && ok_cm && comp_method == 0);
+    assert(write_file(tmp_zip, zip_buf));
+
+    var breg = resourcepack::Registry {};
+    assert(resourcepack::load_bedrock_pack(breg, tmp_zip, true));
+    assert(breg.packs.len == 1 && breg.packs[0].uuid == br_uuid && breg.packs[0].size == zip_buf.len);
+    assert(resourcepack::is_valid_sha256_hex(breg.packs[0].sha256));
+    let cnt = resourcepack::chunk_count(breg.packs[0].size, 64);
+    assert(cnt >= 2);
+    var reasm: u8[>..] = [];
+    var ci:    u32     = 0;
+    while ci < cnt {
+        let boff, ok_sl = resourcepack::slice_chunk(breg, 0, ci, 64, reasm);
+        assert(ok_sl && boff == (ci as u64) * 64);
+        ci++;
+    }
+    assert(reasm == zip_buf);
+
+    // 3. Fail-closed HUD v1.0.4/v1.0.5 quarantine (historical header + module UUIDs & path)
+    var qreg = resourcepack::Registry {};
+    resourcepack::register_bytes(qreg, "7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47", "1.0.5", "hud", false);
+    resourcepack::register_bytes(qreg, "7C2F4B8E-91D4-4E6A-B5C3-2A8F0D1E9B47", "1.0.4", "hud", false);
+    resourcepack::register_bytes(qreg, "7c2f4b8e91d44e6ab5c32a8f0d1e9b47", "1.0.5", "hud", false);
+    resourcepack::register_bytes(qreg, "3e9a1c5d-64b8-4f20-9a7e-8c1d4b6f2a93", "1.0.1", "hud", false);
+    assert(qreg.packs.len == 0 && qreg.blob.len == 0);
+    assert(!resourcepack::register_java_pack(qreg, "7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47", "1.0.5", java_url, java_sha1_lo, "", false));
+    assert(!resourcepack::load_bedrock_pack_dir(qreg, "packs/livingworld_java_cooldown", false));
+    assert(resourcepack::load_bedrock_packs_root(qreg, "packs", false) == 0);
+    assert(qreg.packs.len == 0);
+
+    // Repackaged archive embedding quarantined module UUID with a fresh header UUID must also be rejected
+    let q_dir = ".cache/tmp/S8_F2_RESPACK/ut_quarantined_mod";
+    let q_zip = ".cache/tmp/S8_F2_RESPACK/ut_quarantined_mod.mcpack";
+    resourcepack::make_dir_all(q_dir);
+    var qmanifest: u8[>..] = [];
+    resourcepack::build_bedrock_manifest_json("Sneaky", "Quarantined Module", "99999999-aaaa-4bbb-8ccc-dddddddddddd", "3e9a1c5d-64b8-4f20-9a7e-8c1d4b6f2a93", qmanifest);
+    var qmpath: u8[>..] = [];
+    format(qmpath, q_dir, "/manifest.json");
+    assert(write_file(qmpath, qmanifest));
+    var qzip_buf: u8[>..] = [];
+    assert(resourcepack::pack_dir_to_zip(q_dir, qzip_buf));
+    assert(write_file(q_zip, qzip_buf));
+    assert(!resourcepack::load_bedrock_pack(qreg, q_zip, false));
+    assert(qreg.packs.len == 0);
 }
