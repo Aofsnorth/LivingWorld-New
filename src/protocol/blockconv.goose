@@ -60,6 +60,37 @@ const BR_SILVER_GLAZED_TERRACOTTA_MIN:       u32 = 6060;
 const BR_SILVER_GLAZED_TERRACOTTA_NORTH:     u32 = 6062;
 const BR_SILVER_GLAZED_TERRACOTTA_MAX:       u32 = 6065;
 
+// Bedrock 26.66 (Protocol 2225) light_block_0..15 runtime IDs (exact FNV-sorted values).
+const BR_LIGHT_RIDS: u32[16] = [
+    3272, 3271, 3270, 3269, 3268, 3267, 3266, 3265,
+    3264, 3263, 18518, 18519, 18516, 18517, 18520, 18521,
+];
+
+// Bedrock 26.66 *_hanging_sign base RIDs in Java wall_hanging_sign order (8335..8438, 8 states each):
+// oak, spruce, birch, acacia, cherry, jungle, dark_oak, pale_oak, mangrove, poplar, crimson, warped, bamboo.
+const BR_HANGING_SIGN_BASES: u32[13] = [
+    12078, 15037, 2872, 5493, 564, 8789, 6107, 13648, 15621, 4859, 20238, 16442, 11319,
+];
+
+fn map_java_stairs_to_bedrock(off: u16, br_base: u32) -> u32 {
+    let facing_idx = off / 20; // 0=north, 1=south, 2=west, 3=east
+    let rem = off % 20;
+    let upside_down: u32 = if rem < 10 { 1 } else { 0 };
+    let shape = ((rem % 10) / 2) as u32;
+    let weirdo = (3 - facing_idx) as u32; // east=0, west=1, south=2, north=3
+    return br_base + shape * 8 + upside_down * 4 + weirdo;
+}
+
+fn map_bedrock_stairs_to_java(off: u32, java_base: u16) -> u16 {
+    let shape = (off / 8) as u16;
+    let rem = off % 8;
+    let upside_down = rem / 4;
+    let weirdo = (rem % 4) as u16;
+    let facing_idx = 3 - weirdo;
+    let half_off: u16 = if upside_down == 1 { 0 } else { 10 };
+    return java_base + facing_idx * 20 + half_off + shape * 2 + 1; // waterlogged=false
+}
+
 // Returns true if canonical Java 26.3 state is any of the 22 door blocks with hinge=right.
 // All 22 Java doors occupy 64 contiguous states each where ((state - block_min) & 4) != 0 encodes hinge=right,
 // and all 22 Bedrock 26.66 doors occupy 32 contiguous RIDs where +16 sets door_hinge_bit=1.
@@ -127,6 +158,121 @@ fn java_to_canonical(java_state: i32) -> u16 {
     return java_state as u16;
 }
 
+fn canonical_to_bedrock_renamed(canonical: u16) -> u32, bool {
+    // 1. Renamed stair families (240 states)
+    if canonical >= 7335 && canonical <= 7414 {
+        return map_java_stairs_to_bedrock(canonical - 7335, 7090), true; // cobblestone_stairs -> stone_stairs
+    }
+    if canonical >= 14561 && canonical <= 14640 {
+        return map_java_stairs_to_bedrock(canonical - 14561, 1399), true; // prismarine_brick_stairs -> prismarine_bricks_stairs
+    }
+    if canonical >= 19053 && canonical <= 19132 {
+        return map_java_stairs_to_bedrock(canonical - 19053, 18372), true; // end_stone_brick_stairs -> end_brick_stairs
+    }
+    // 2. stone_slab (15249..15254) -> normal_stone_slab / normal_stone_double_slab
+    if canonical >= 15249 && canonical <= 15254 {
+        let off = canonical - 15249;
+        if off < 2 { return 9746, true; }  // top
+        if off < 4 { return 9745, true; }  // bottom
+        return 10435, true;                // double
+    }
+    // 3. Standing signs (12 woods x 32 states = 384 states) -> *_standing_sign
+    if canonical >= 6923 && canonical <= 7242 {
+        let idx = (canonical - 6923) / 32;
+        let rot = ((canonical - 6923) % 32) >> 1;
+        let bases: u32[10] = [19948, 13, 18065, 15567, 16916, 20983, 18926, 9824, 4094, 20711];
+        return bases[idx] + rot, true;
+    }
+    if canonical >= 24999 && canonical <= 25030 { return 20967 + ((canonical - 24999) >> 1), true; } // crimson_standing_sign
+    if canonical >= 25031 && canonical <= 25062 { return 20691 + ((canonical - 25031) >> 1), true; } // warped_standing_sign
+    // 4. dark_oak_wall_sign (7463..7470) -> darkoak_wall_sign (13341..13346)
+    if canonical >= 7463 && canonical <= 7470 { return 13343 + ((canonical - 7463) >> 1), true; }
+    // 5. All 13 wall_hanging_signs (8335..8438) -> *_hanging_sign (attached=0, hanging=0, facing=2..5)
+    if canonical >= 8335 && canonical <= 8438 {
+        let idx = (canonical - 8335) / 8;
+        let dir = ((canonical - 8335) % 8) >> 1;
+        return BR_HANGING_SIGN_BASES[idx] + 2 + dir, true;
+    }
+    // 6. Cauldrons (water, lava, powder_snow) -> minecraft:cauldron
+    if canonical >= 11195 && canonical <= 11197 { return 21770 + ((canonical - 11195) as u32) * 2, true; }
+    if canonical == 11198 { return 21781, true; }
+    if canonical >= 11199 && canonical <= 11201 { return 21784 + ((canonical - 11199) as u32) * 2, true; }
+    // 7. Light (14382..14413) -> light_block_0..15
+    if canonical >= 14382 && canonical <= 14413 {
+        return BR_LIGHT_RIDS[(canonical - 14382) >> 1], true;
+    }
+    // 8. Wall heads & skulls (7 blocks x 8 states = 56 states)
+    if canonical >= 12714 && canonical <= 12721 { return 13476 + ((canonical - 12714) >> 1), true; } // skeleton_skull
+    if canonical >= 12754 && canonical <= 12761 { return 20747 + ((canonical - 12754) >> 1), true; } // wither_skeleton_skull
+    if canonical >= 12794 && canonical <= 12801 { return 35 + ((canonical - 12794) >> 1), true; }    // zombie_head
+    if canonical >= 12834 && canonical <= 12841 { return 7298 + ((canonical - 12834) >> 1), true; }  // player_head
+    if canonical >= 12874 && canonical <= 12881 { return 15430 + ((canonical - 12874) >> 1), true; } // creeper_head
+    if canonical >= 12914 && canonical <= 12921 { return 15486 + ((canonical - 12914) >> 1), true; } // dragon_head
+    if canonical >= 12954 && canonical <= 12961 { return 19918 + ((canonical - 12954) >> 1), true; } // piglin_head
+    // 9. Remaining renamed / multi-block Bedrock equivalents
+    if canonical >= 631 && canonical <= 658 {
+        let persistent: u32 = if (((canonical - 631) % 4) < 2) { 1 } else { 0 };
+        return 18264 + persistent, true; // flowering_azalea_leaves -> azalea_leaves_flowered
+    }
+    if canonical == 2371 { return 1625, true; } // tall_seagrass[half=upper] -> seagrass[double_top]
+    if canonical == 2372 { return 1626, true; } // tall_seagrass[half=lower] -> seagrass[double_bot]
+    if canonical >= 8682 && canonical <= 8685 {
+        let map_ct: u32[4] = [9849, 9848, 9847, 9846]; // copper_wall_torch N/S/W/E -> S/N/E/W
+        return map_ct[canonical - 8682], true;
+    }
+    if canonical >= 10068 && canonical <= 10071 { return 18239 + ((canonical - 10068) as u32) * 8, true; } // attached_pumpkin_stem
+    if canonical >= 10072 && canonical <= 10075 { return 12486 + ((canonical - 10072) as u32) * 8, true; } // attached_melon_stem
+    if canonical >= 16792 && canonical <= 16795 {
+        let br_beet: u32[4] = [13262, 13264, 13266, 13269];
+        return br_beet[canonical - 16792], true; // beetroots -> beetroot
+    }
+    if canonical >= 16845 && canonical <= 16850 { return 7059, true; }  // shulker_box -> undyed_shulker_box
+    if canonical == 18445 { return 13538, true; }                       // kelp_plant -> kelp
+    if canonical == 24360 { return 14032, true; }                       // weeping_vines_plant -> weeping_vines
+    if canonical == 24387 { return 14745, true; }                       // twisting_vines_plant -> twisting_vines
+    if canonical == 33658 { return 16330, true; }                       // cave_vines_plant[berries=true]
+    if canonical == 33659 { return 12015, true; }                       // cave_vines_plant[berries=false]
+    if canonical >= 33745 && canonical <= 33752 {
+        let stem_dir: u32[4] = [16425, 16409, 16417, 16433]; // N, S, W, E
+        return stem_dir[(canonical - 33745) >> 1], true; // big_dripleaf_stem -> big_dripleaf[head=0]
+    }
+    if canonical >= 33753 && canonical <= 33768 {
+        let off = canonical - 33753;
+        let sd_dir: u32[4] = [10308, 10304, 10306, 10310]; // N, S, W, E
+        let upper:  u32    = if (off % 4) < 2 { 1 } else { 0 };
+        return sd_dir[off / 4] + upper, true; // small_dripleaf -> small_dripleaf_block
+    }
+    if canonical == 33771 { return 13453, true; } // rooted_dirt -> dirt_with_roots
+    if canonical == 35441 { return 10617, true; } // frogspawn -> frog_spawn
+    return 0, false;
+}
+
+fn bedrock_to_canonical_renamed(runtime_id: u32) -> u16, bool {
+    if runtime_id >= 7090 && runtime_id <= 7129 { return map_bedrock_stairs_to_java(runtime_id - 7090, 7335), true; }
+    if runtime_id >= 1399 && runtime_id <= 1438 { return map_bedrock_stairs_to_java(runtime_id - 1399, 14561), true; }
+    if runtime_id >= 18372 && runtime_id <= 18411 { return map_bedrock_stairs_to_java(runtime_id - 18372, 19053), true; }
+    if runtime_id == 9745 { return 15252, true; }  // normal_stone_slab[bottom] -> stone_slab[bottom,waterlogged=false]
+    if runtime_id == 9746 { return 15250, true; }  // normal_stone_slab[top] -> stone_slab[top,waterlogged=false]
+    if runtime_id == 10435 || runtime_id == 10436 { return 15254, true; } // normal_stone_double_slab -> stone_slab[double]
+    if runtime_id == 13453 { return 33771, true; } // dirt_with_roots -> rooted_dirt
+    if runtime_id == 10617 { return 35441, true; } // frog_spawn -> frogspawn
+    if runtime_id == 7059 { return 16849, true; }  // undyed_shulker_box -> shulker_box[facing=up]
+    if runtime_id >= 18264 && runtime_id <= 18267 {
+        return if (runtime_id & 1) == 1 { 631 } else { 633 }, true; // azalea_leaves_flowered
+    }
+    if runtime_id == 1625 { return 2371, true; }
+    if runtime_id == 1626 { return 2372, true; }
+    if runtime_id >= 3263 && runtime_id <= 3272 {
+        return (14383 + (3272 - runtime_id) * 2) as u16, true; // light_block_0..9
+    }
+    for lvl in 10..16 {
+        if runtime_id == BR_LIGHT_RIDS[lvl] {
+            return (14383 + lvl * 2) as u16, true; // light_block_10..15
+        }
+    }
+    return 0, false;
+}
+
 fn canonical_to_bedrock(canonical: u16) -> u32 {
     if canonical >= JAVA_VINE_MIN && canonical <= JAVA_VINE_MAX {
         let off = (canonical - JAVA_VINE_MIN) as u32;
@@ -140,6 +286,8 @@ fn canonical_to_bedrock(canonical: u16) -> u32 {
     if canonical >= JAVA_LIGHT_GRAY_GLAZED_TERRACOTTA_MIN && canonical <= JAVA_LIGHT_GRAY_GLAZED_TERRACOTTA_MAX {
         return BR_SILVER_GLAZED_TERRACOTTA_NORTH + (canonical - JAVA_LIGHT_GRAY_GLAZED_TERRACOTTA_MIN);
     }
+    let renamed_rid, ok_ren = canonical_to_bedrock_renamed(canonical);
+    if ok_ren { return renamed_rid; }
     let rid = c_java_to_bedrock_rid(canonical);
     if is_java_door_right_hinge(canonical) {
         return rid + 16;
@@ -166,6 +314,8 @@ fn bedrock_to_canonical(runtime_id: u32) -> u16 {
         }
         return JAVA_LIGHT_GRAY_GLAZED_TERRACOTTA_MIN;
     }
+    let renamed_java, ok_ren = bedrock_to_canonical_renamed(runtime_id);
+    if ok_ren { return renamed_java; }
     if is_bedrock_door_right_hinge(runtime_id) {
         return c_bedrock_rid_to_java(runtime_id - 16) + 4;
     }
@@ -185,10 +335,58 @@ fn java_biome_to_bedrock(java_biome: u8) -> u32 {
 }
 
 fn java_item_to_bedrock(java_item_id: u16) -> i32 {
+    // Disambiguate duplicate C-LUT item RIDs against official Bedrock 2225 item_registry:
+    if java_item_id == 410 { return 78; }   // minecraft:snow -> minecraft:snow_layer (78)
+    if java_item_id == 412 { return 80; }   // minecraft:snow_block -> minecraft:snow (80)
+    if java_item_id == 498 { return 112; }  // minecraft:nether_bricks -> minecraft:nether_brick block (112)
+    if java_item_id == 1396 { return 533; } // minecraft:nether_brick -> minecraft:netherbrick item (533)
+    // Exact Bedrock 2225 item RIDs for renamed Java 26.3 items missing in C LUT:
+    if java_item_id == 58 { return -318; }  // rooted_dirt -> dirt_with_roots
+    if java_item_id == 228 { return -325; } // flowering_azalea_leaves -> azalea_leaves_flowered
+    if java_item_id == 339 { return -336; } // small_dripleaf -> small_dripleaf_block
+    if java_item_id == 355 { return -899; } // stone_slab -> normal_stone_slab
+    if java_item_id == 409 { return 67; }   // cobblestone_stairs -> stone_stairs
+    if java_item_id == 578 { return -943; } // light -> light_block_15
+    if java_item_id == 641 { return -4; }   // prismarine_brick_stairs -> prismarine_bricks_stairs
+    if java_item_id == 681 { return 228; }  // light_gray_glazed_terracotta -> silver_glazed_terracotta
+    if java_item_id == 793 { return -178; } // end_stone_brick_stairs -> end_brick_stairs
+    if java_item_id == 968 { return 373; }  // furnace_minecart -> minecart (Bedrock visual fallback)
+    if java_item_id >= 1219 && java_item_id <= 1234 { return 421; } // all 16 *_bed -> bed
+    if java_item_id >= 1239 && java_item_id <= 1254 { return 423; } // all 16 explorer maps -> filled_map
+    if java_item_id == 1363 { return 452; } // zombified_piglin_spawn_egg -> zombie_pigman_spawn_egg
+    if java_item_id == 1375 { return 524; } // item_frame -> frame
+    if java_item_id == 1376 { return 638; } // glow_item_frame -> glow_frame
+    if java_item_id == 1382 { return 526; } // map -> empty_map
+    if java_item_id >= 1417 && java_item_id <= 1432 { return 577; } // all 16 *_banner -> banner
+    if java_item_id == 1443 || java_item_id == 1444 { return 303; } // spectral/tipped_arrow -> arrow
+    if java_item_id == 1458 { return 390; } // knowledge_book -> book (Bedrock visual fallback)
+    if java_item_id == 1459 { return 323; } // debug_stick -> stick (Bedrock visual fallback)
+    if java_item_id == 1576 { return -468; } // frogspawn -> frog_spawn
     return c_java_item_to_bedrock(java_item_id);
 }
 
 fn bedrock_item_to_java(bedrock_rid: i32) -> u16 {
+    if bedrock_rid == 78 { return 410; }   // snow_layer -> minecraft:snow
+    if bedrock_rid == 80 { return 412; }   // snow -> minecraft:snow_block
+    if bedrock_rid == 112 { return 498; }  // nether_brick (block) -> minecraft:nether_bricks
+    if bedrock_rid == 533 { return 1396; } // netherbrick (item) -> minecraft:nether_brick
+    if bedrock_rid == -318 { return 58; }  // dirt_with_roots -> rooted_dirt
+    if bedrock_rid == -325 { return 228; } // azalea_leaves_flowered -> flowering_azalea_leaves
+    if bedrock_rid == -336 { return 339; } // small_dripleaf_block -> small_dripleaf
+    if bedrock_rid == -899 { return 355; } // normal_stone_slab -> stone_slab
+    if bedrock_rid == 67 { return 409; }   // stone_stairs -> cobblestone_stairs
+    if bedrock_rid == -943 { return 578; } // light_block_15 -> light
+    if bedrock_rid == -4 { return 641; }   // prismarine_bricks_stairs -> prismarine_brick_stairs
+    if bedrock_rid == 228 { return 681; }  // silver_glazed_terracotta -> light_gray_glazed_terracotta
+    if bedrock_rid == -178 { return 793; } // end_brick_stairs -> end_stone_brick_stairs
+    if bedrock_rid == 421 { return 1219; } // bed -> white_bed
+    if bedrock_rid == 423 { return 1249; } // filled_map -> buried_treasure_map
+    if bedrock_rid == 452 { return 1363; } // zombie_pigman_spawn_egg -> zombified_piglin_spawn_egg
+    if bedrock_rid == 524 { return 1375; } // frame -> item_frame
+    if bedrock_rid == 638 { return 1376; } // glow_frame -> glow_item_frame
+    if bedrock_rid == 526 { return 1382; } // empty_map -> map
+    if bedrock_rid == 577 { return 1417; } // banner -> white_banner
+    if bedrock_rid == -468 { return 1576; } // frog_spawn -> frogspawn
     return c_bedrock_item_to_java(bedrock_rid);
 }
 

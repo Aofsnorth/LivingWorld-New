@@ -52,8 +52,12 @@ fn broadcast_block_crack(
     java_proto::broadcast_play(jsrv, jpkt);
 
     var bpkt: u8[>..] = [];
-    let ev_id: i32 = if stage >= 10 { 3601 } else { 3600 };
-    let data:  i32 = if stage >= 10 { 0 } else { (stage as i32 + 1) * 6553 };
+    let ev_id: i32 = if stage >= 10 {
+        bedrock_packets::LEVEL_EVENT_STOP_CRACK
+    } else {
+        bedrock_packets::LEVEL_EVENT_START_CRACK
+    };
+    let data: i32 = if stage >= 10 { 0 } else { (stage as i32 + 1) * 6553 };
     bedrock_packets::encode_level_event(bpkt, ev_id, x, y, z, data);
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
 }
@@ -138,7 +142,8 @@ fn sync_falling_blocks(
     }
 }
 
-// Keep Furnace lit/unlit visual block states synchronized across both Java and Bedrock editions.
+// Keep Furnace lit/unlit visual block states synchronized across both Java and Bedrock editions
+// while preserving horizontal facing (Java furnace states 6883..6890: N/S/W/E x lit=true/false).
 fn sync_furnace_block_states(
     containers: container::Store&,
     w:          world::World&,
@@ -146,16 +151,22 @@ fn sync_furnace_block_states(
     bsrv:       bedrock_proto::Server&,
 ) -> i32 {
     var transitions: i32 = 0;
+    let furn_lit_base = blocks::FURNACE_LIT;
+    let furn_max = furn_lit_base + 7;
     for f in containers.furnaces {
         if !f.active { continue; }
         let cur = world::get_block(w, f.x, f.y, f.z);
-        if f.burn_ticks > 0 && cur == blocks::FURNACE {
-            world::set_block(w, f.x, f.y, f.z, blocks::FURNACE_LIT);
-            broadcast_block_change(jsrv, bsrv, f.x, f.y, f.z, blocks::FURNACE_LIT);
+        if cur < furn_lit_base || cur > furn_max { continue; }
+        let is_unlit = ((cur - furn_lit_base) & 1) == 1;
+        if f.burn_ticks > 0 && is_unlit {
+            let next_lit = cur - 1;
+            world::set_block(w, f.x, f.y, f.z, next_lit);
+            broadcast_block_change(jsrv, bsrv, f.x, f.y, f.z, next_lit);
             transitions++;
-        } else if f.burn_ticks == 0 && cur == blocks::FURNACE_LIT {
-            world::set_block(w, f.x, f.y, f.z, blocks::FURNACE);
-            broadcast_block_change(jsrv, bsrv, f.x, f.y, f.z, blocks::FURNACE);
+        } else if f.burn_ticks == 0 && !is_unlit {
+            let next_unlit = cur + 1;
+            world::set_block(w, f.x, f.y, f.z, next_unlit);
+            broadcast_block_change(jsrv, bsrv, f.x, f.y, f.z, next_unlit);
             transitions++;
         }
     }
