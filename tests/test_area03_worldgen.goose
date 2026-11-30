@@ -8,8 +8,16 @@ import lw.world.chunk;
 import lw.world.terrain;
 import lw.world.dimension;
 import lw.world.world;
+import lw.world.worldgen.rng;
+import lw.world.worldgen.noise;
+import lw.world.worldgen.spline;
+import lw.world.worldgen.density;
 
 fn main() {
+    test_java263_worldgen_rng_oracle();
+    test_java263_worldgen_noise_oracle();
+    test_java263_worldgen_spline_oracle();
+    test_java263_worldgen_density_oracle();
     test_overworld_biomes_and_determinism();
     test_abandoned_camp_locator();
     test_nether_invariants_and_biomes();
@@ -404,4 +412,341 @@ fn test_portal_scaling_and_dimension_specs() {
 
     let eid, etx, ety, etz = dimension::portal_transition(dimension::DimensionKind.Overworld, dimension::DimensionKind.End, 50.0, 70.0, -30.0);
     assert(eid == world::DIM_END && etx == 100.5 && ety == 49.0 && etz == 0.5);
+}
+
+fn assert_f32_close(actual: f32, expected: f32, eps: f32) {
+    let diff = actual - expected;
+    let ad = if diff < 0.0 { -diff } else { diff };
+    if ad > eps {
+        print("f32 mismatch: actual=", actual, " expected=", expected, " diff=", ad);
+    }
+    assert(ad <= eps);
+}
+
+fn assert_f64_close(actual: f64, expected: f64, eps: f64) {
+    let diff = actual - expected;
+    let ad = if diff < 0.0 { -diff } else { diff };
+    if ad > eps {
+        print("f64 mismatch: actual=", actual, " expected=", expected, " diff=", ad);
+    }
+    assert(ad <= eps);
+}
+
+fn test_java263_worldgen_rng_oracle() {
+    // Vectors extracted directly from official Java 26.3 server-26.3.jar
+    assert(worldgen::mix_stafford13(0) == 0);
+    assert(worldgen::mix_stafford13(1) == 0x5692161d100b05e5);
+    assert(worldgen::mix_stafford13(42) == 0xa759ea27d4727622);
+    assert(worldgen::mix_stafford13(12345) == 0xf36cf1164265dd51);
+    assert(worldgen::mix_stafford13(0xffffffffffffffff) == 0xb4d055fcf2cbbd7b);
+
+    let s0 = worldgen::upgrade_seed_to_128bit(0);
+    assert(s0.lo == 0x3564b439cd1e1f16 && s0.hi == 0x63cfc62a2b097592);
+    let s42 = worldgen::upgrade_seed_to_128bit(42);
+    assert(s42.lo == 0x5d4520bed6c96db9 && s42.hi == 0xd86e1008eac15bc5);
+    let s12345 = worldgen::upgrade_seed_to_128bit(12345);
+    assert(s12345.lo == 0x0a2c34e6ca54dd9e && s12345.hi == 0xcf828dadc78bbeeb);
+    let sneg = worldgen::upgrade_seed_to_128bit(-9876543210123);
+    assert(sneg.lo == 0x835b4a6fad7f6daa && sneg.hi == 0x47136a25ad025200);
+
+    let hc = worldgen::seed_from_hash_of("minecraft:continentalness");
+    assert(hc.lo == 0x83886c9d0ae3a662 && hc.hi == 0xafa638a61b42e8ad);
+    let ht = worldgen::seed_from_hash_of("minecraft:temperature");
+    assert(ht.lo == 0x5c7e6b29735f0d7f && ht.hi == 0xf7d86f1bbc734988);
+    let he = worldgen::seed_from_hash_of("");
+    assert(he.lo == 0xd41d8cd98f00b204 && he.hi == 0xe9800998ecf8427e);
+
+    // XoroshiroRandomSource(12345)
+    var xr = worldgen::xoroshiro_from_seed(12345);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x8f5558a8036890fb);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x725fe51ad193097e);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x3981933fe0893743);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x1105672904b629a9);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x904054108e0989d4);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x3100e22bb160ea52);
+    assert(worldgen::xoroshiro_next_int(xr) == 882826897);
+    assert(worldgen::xoroshiro_next_int(xr) == -2131869350);
+    assert(worldgen::xoroshiro_next_int(xr) == 1264443308);
+    assert(worldgen::xoroshiro_next_int(xr) == -69911656);
+    assert(worldgen::xoroshiro_next_int_bound(xr, 16) == 11);
+    assert(worldgen::xoroshiro_next_int_bound(xr, 100) == 92);
+    assert(worldgen::xoroshiro_next_int_bound(xr, 256) == 248);
+    assert(worldgen::xoroshiro_next_int_bound(xr, 1000000) == 443007);
+    assert_f32_close(worldgen::xoroshiro_next_float(xr), 0.7831126, 1.0e-7);
+    assert_f32_close(worldgen::xoroshiro_next_float(xr), 0.6489255, 1.0e-7);
+    assert_f32_close(worldgen::xoroshiro_next_float(xr), 0.79743594, 1.0e-7);
+    assert_f32_close(worldgen::xoroshiro_next_float(xr), 0.4113344, 1.0e-7);
+    assert_f64_close(worldgen::xoroshiro_next_double(xr), 0.4277471052709705, 1.0e-15);
+    assert_f64_close(worldgen::xoroshiro_next_double(xr), 0.8754651568563676, 1.0e-15);
+    assert_f64_close(worldgen::xoroshiro_next_double(xr), 0.29834085490999573, 1.0e-15);
+    assert_f64_close(worldgen::xoroshiro_next_double(xr), 0.7846108387950401, 1.0e-15);
+    assert(!worldgen::xoroshiro_next_boolean(xr));
+    assert(!worldgen::xoroshiro_next_boolean(xr));
+    assert(!worldgen::xoroshiro_next_boolean(xr));
+    assert(worldgen::xoroshiro_next_boolean(xr));
+    assert_f64_close(worldgen::xoroshiro_next_gaussian(xr), -1.414393170921165, 1.0e-12);
+    assert_f64_close(worldgen::xoroshiro_next_gaussian(xr), -0.7813427188492638, 1.0e-12);
+    assert_f64_close(worldgen::xoroshiro_next_gaussian(xr), -0.17337593096948936, 1.0e-12);
+    assert_f64_close(worldgen::xoroshiro_next_gaussian(xr), 0.20071322984742407, 1.0e-12);
+
+    var xf = worldgen::xoroshiro_fork(xr);
+    assert(worldgen::xoroshiro_next_u64(xf) == 0x9496ce0eb4c5d99e);
+    assert(worldgen::xoroshiro_next_u64(xf) == 0x17fb1290fa797fa3);
+    assert(worldgen::xoroshiro_next_u64(xf) == 0x3d21e2373bc13c4c);
+
+    let xp = worldgen::xoroshiro_fork_positional(xr);
+    var xp0 = worldgen::xoroshiro_pos_at(xp, 0, 0, 0);
+    assert(worldgen::xoroshiro_next_u64(xp0) == 0x8a0935c04ffedd01);
+    assert(worldgen::xoroshiro_next_u64(xp0) == 0x115556bdd3f8a5c4);
+    var xp1 = worldgen::xoroshiro_pos_at(xp, 123, -64, 456);
+    assert(worldgen::xoroshiro_next_u64(xp1) == 0x99f882e2820217fe);
+    assert(worldgen::xoroshiro_next_u64(xp1) == 0xe6802b24aca7caee);
+    var xp2 = worldgen::xoroshiro_pos_at(xp, -1000, 319, 2000);
+    assert(worldgen::xoroshiro_next_u64(xp2) == 0x9d5469d855c41547);
+    assert(worldgen::xoroshiro_next_u64(xp2) == 0x3120a5ba6efc4b6f);
+    var xph = worldgen::xoroshiro_pos_from_hash(xp, "minecraft:continentalness");
+    assert(worldgen::xoroshiro_next_u64(xph) == 0x50f7979bc569835f);
+    assert(worldgen::xoroshiro_next_u64(xph) == 0x5d11f4f506c7319e);
+    var xps = worldgen::xoroshiro_pos_from_seed(xp, 999999);
+    assert(worldgen::xoroshiro_next_u64(xps) == 0x8a0935c950101ef6);
+    assert(worldgen::xoroshiro_next_u64(xps) == 0x8d8756bdd3d59e16);
+
+    // LegacyRandomSource(12345)
+    var lr = worldgen::legacy_from_seed(12345);
+    assert(worldgen::legacy_next_int(lr) == 1553932502);
+    assert(worldgen::legacy_next_int(lr) == -2090749135);
+    assert(worldgen::legacy_next_int(lr) == -287790814);
+    assert(worldgen::legacy_next_int(lr) == -355989640);
+    assert(worldgen::legacy_next_int(lr) == -716867186);
+    assert(worldgen::legacy_next_int(lr) == 161804169);
+    assert(worldgen::legacy_next_int_bound(lr, 16) == 5);
+    assert(worldgen::legacy_next_int_bound(lr, 100) == 2);
+    assert(worldgen::legacy_next_int_bound(lr, 256) == 60);
+    assert(worldgen::legacy_next_int_bound(lr, 1000000) == 883389);
+    assert((worldgen::legacy_next_long(lr) as! u64) == 0x595f9fb9fcf0e5bc);
+    assert((worldgen::legacy_next_long(lr) as! u64) == 0x72b5373be9f1db2d);
+    assert((worldgen::legacy_next_long(lr) as! u64) == 0xa35dfdc91d9763e0);
+    assert((worldgen::legacy_next_long(lr) as! u64) == 0x288427c5ee03f47e);
+    assert_f32_close(worldgen::legacy_next_float(lr), 0.76888806, 1.0e-7);
+    assert_f32_close(worldgen::legacy_next_float(lr), 0.2626493, 1.0e-7);
+    assert_f32_close(worldgen::legacy_next_float(lr), 0.9450734, 1.0e-7);
+    assert_f32_close(worldgen::legacy_next_float(lr), 0.14479935, 1.0e-7);
+    assert_f64_close(worldgen::legacy_next_double(lr), 0.06558504072066074, 1.0e-15);
+    assert_f64_close(worldgen::legacy_next_double(lr), 0.8102312734654696, 1.0e-15);
+    assert_f64_close(worldgen::legacy_next_double(lr), 0.47791537253375116, 1.0e-15);
+    assert_f64_close(worldgen::legacy_next_double(lr), 0.3325863969722369, 1.0e-15);
+    assert(worldgen::legacy_next_boolean(lr));
+    assert(worldgen::legacy_next_boolean(lr));
+    assert(worldgen::legacy_next_boolean(lr));
+    assert(!worldgen::legacy_next_boolean(lr));
+    assert_f64_close(worldgen::legacy_next_gaussian(lr), -0.2530401580677791, 1.0e-12);
+    assert_f64_close(worldgen::legacy_next_gaussian(lr), -0.6952290375294979, 1.0e-12);
+    assert_f64_close(worldgen::legacy_next_gaussian(lr), 0.1297177308909056, 1.0e-12);
+    assert_f64_close(worldgen::legacy_next_gaussian(lr), -0.9300881550559488, 1.0e-12);
+
+    var lf = worldgen::legacy_fork(lr);
+    assert(worldgen::legacy_next_int(lf) == -1451347406);
+    assert(worldgen::legacy_next_int(lf) == -2096764935);
+    assert(worldgen::legacy_next_int(lf) == 959789694);
+
+    let lp = worldgen::legacy_fork_positional(lr);
+    var lp0 = worldgen::legacy_pos_at(lp, 0, 0, 0);
+    assert((worldgen::legacy_next_long(lp0) as! u64) == 0x5c63c5587ebb70cb);
+    assert((worldgen::legacy_next_long(lp0) as! u64) == 0x1000bc456a630b44);
+    var lp1 = worldgen::legacy_pos_at(lp, 123, -64, 456);
+    assert((worldgen::legacy_next_long(lp1) as! u64) == 0x6bb2ff48a8243d67);
+    assert((worldgen::legacy_next_long(lp1) as! u64) == 0x209ece77460ebf2a);
+    var lph = worldgen::legacy_pos_from_hash(lp, "minecraft:continentalness");
+    assert((worldgen::legacy_next_long(lph) as! u64) == 0x9698aec95a36c164);
+    assert((worldgen::legacy_next_long(lph) as! u64) == 0xb7a43d35e9ec16a4);
+}
+
+fn test_java263_worldgen_noise_oracle() {
+    // Single-octave PerlinNoise / ImprovedNoise (Xoroshiro 12345)
+    var r1 = worldgen::xoroshiro_from_seed(12345);
+    let pn = worldgen::improved_noise_from_xoroshiro(r1);
+    assert_f32_close(worldgen::improved_noise_sample(pn, 0.0, 0.0, 0.0), -0.2742316, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pn, 0.5, 0.5, 0.5), 0.1466926, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pn, 1.25, -3.75, 4.125), -0.31530797, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pn, -17.3, 64.2, 102.9), 0.25626743, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pn, 1000.5, -64.0, -2000.25), -0.55377233, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pn, 33554433.25, 12.5, -33554434.75), 0.119297504, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample_2d(pn, 1.25, 4.125), -0.35322708, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample_2d(pn, -17.3, 102.9), -0.24199368, 1.0e-5);
+
+    // Single-octave PerlinNoise (Legacy 42)
+    var r_leg = worldgen::legacy_from_seed(42);
+    let pnl = worldgen::improved_noise_from_legacy(r_leg);
+    assert_f32_close(worldgen::improved_noise_sample(pnl, 0.0, 0.0, 0.0), 0.07034227, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pnl, 0.5, 0.5, 0.5), -0.6076361, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pnl, 1.25, -3.75, 4.125), 0.4618206, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pnl, -17.3, 64.2, 102.9), 0.043112457, 1.0e-5);
+
+    // Multi-octave NoiseStack / PerlinNoise (Xoroshiro 99)
+    var r_st = worldgen::xoroshiro_from_seed(99);
+    var stack = worldgen::perlin_noise_empty();
+    worldgen::perlin_noise_add_layer(stack, worldgen::improved_noise_from_xoroshiro(r_st), 0.25, 0.5);
+    worldgen::perlin_noise_add_layer(stack, worldgen::improved_noise_from_xoroshiro(r_st), 0.5, 0.3);
+    worldgen::perlin_noise_add_layer(stack, worldgen::improved_noise_from_xoroshiro(r_st), 1.0, 0.2);
+    assert_f32_close(worldgen::perlin_noise_sample(stack, 0.0, 0.0, 0.0), 0.24845877, 1.0e-5);
+    assert_f32_close(worldgen::perlin_noise_sample(stack, 0.5, 0.5, 0.5), 0.47043115, 1.0e-5);
+    assert_f32_close(worldgen::perlin_noise_sample(stack, 1.25, -3.75, 4.125), 0.09363693, 1.0e-5);
+    assert_f32_close(worldgen::perlin_noise_sample(stack, -17.3, 64.2, 102.9), 0.29267737, 1.0e-5);
+
+    // NormalNoise.createParity(-7, [1,1,2,2,2,1,1,1,1])
+    var r_nn1 = worldgen::xoroshiro_from_seed(12345);
+    let amps1: f64[9] = [1.0, 1.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0];
+    let nn1 = worldgen::normal_noise_create_parity(r_nn1, -7, amps1);
+    assert_f32_close(worldgen::normal_noise_sample(nn1, 0.0, 0.0, 0.0), 0.24139626, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn1, 0.5, 0.5, 0.5), 0.26029688, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn1, 1.25, -3.75, 4.125), 0.22346577, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn1, -17.3, 64.2, 102.9), 0.22736691, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn1, 1000.5, -64.0, -2000.25), -0.55909115, 1.0e-5);
+
+    // NormalNoise.createParity(-5, [1,0,1]) with zero amplitude
+    var r_nn2 = worldgen::xoroshiro_from_seed(42);
+    let amps2: f64[3] = [1.0, 0.0, 1.0];
+    let nn2 = worldgen::normal_noise_create_parity(r_nn2, -5, amps2);
+    assert_f32_close(worldgen::normal_noise_sample(nn2, 0.0, 0.0, 0.0), 0.08865835, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn2, 0.5, 0.5, 0.5), 0.033372134, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn2, 1.25, -3.75, 4.125), 0.20265326, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn2, -17.3, 64.2, 102.9), -0.5506852, 1.0e-5);
+
+    // Java 26.3 NormalNoise.builder (continentalness.json)
+    var r_nn3 = worldgen::xoroshiro_from_seed(12345);
+    let mods3: f64[9] = [1.0, 1.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0];
+    let nn3 = worldgen::normal_noise_create_263(r_nn3, 0.8880832896205223, -9, 9, mods3, worldgen::NORM_ENABLED);
+    assert_f32_close(worldgen::normal_noise_sample(nn3, 0.0, 0.0, 0.0), -0.075973205, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn3, 0.5, 0.5, 0.5), -0.06712639, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn3, 1.25, -3.75, 4.125), -0.064226314, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn3, -17.3, 64.2, 102.9), -0.025262767, 1.0e-5);
+}
+
+fn test_java263_worldgen_spline_oracle() {
+    var arena = worldgen::SplineArena {};
+    let v0 = worldgen::spline_add_constant(arena, 0.1);
+    let v1 = worldgen::spline_add_constant(arena, 0.5);
+    let v2 = worldgen::spline_add_constant(arena, -0.3);
+    let v3 = worldgen::spline_add_constant(arena, 0.8);
+    let locs: f32[4] = [-1.0, -0.2, 0.3, 1.0];
+    let vals: i32[4] = [v0, v1, v2, v3];
+    let ders: f32[4] = [0.5, 0.0, -0.4, 0.2];
+    let sp1 = worldgen::spline_add_multipoint(arena, 0, locs, vals, ders);
+
+    let xs: f32[9] = [-1.5, -1.0, -0.6, -0.2, 0.05, 0.3, 0.7, 1.0, 1.5];
+    let ex: f32[9] = [-0.15, 0.1, 0.34999996, 0.5, 0.124999985, -0.3, 0.31807575, 0.8, 0.90000004];
+    for i in 9 {
+        let c: f32[2] = [xs[i], 0.0];
+        assert_f32_close(worldgen::spline_eval(arena, sp1, c), ex[i], 1.0e-5);
+    }
+
+    // 2D nested spline
+    let ia0 = worldgen::spline_add_constant(arena, 1.0);
+    let ia1 = worldgen::spline_add_constant(arena, 2.0);
+    let l01: f32[2] = [0.0, 1.0];
+    let va:  i32[2] = [ia0, ia1];
+    let da:  f32[2] = [0.0, 0.5];
+    let inner_a = worldgen::spline_add_multipoint(arena, 1, l01, va, da);
+
+    let ib0 = worldgen::spline_add_constant(arena, -1.0);
+    let ib1 = worldgen::spline_add_constant(arena, 0.5);
+    let vb: i32[2] = [ib0, ib1];
+    let db: f32[2] = [0.2, -0.3];
+    let inner_b = worldgen::spline_add_multipoint(arena, 1, l01, vb, db);
+
+    let vo:     i32[2] = [inner_a, inner_b];
+    let d_zero: f32[2] = [0.0, 0.0];
+    let sp2 = worldgen::spline_add_multipoint(arena, 0, l01, vo, d_zero);
+
+    let c0: f32[2] = [0.0, 0.5];
+    let c1: f32[2] = [0.5, 0.5];
+    let c2: f32[2] = [0.75, 0.25];
+    let c3: f32[2] = [1.0, 0.8];
+    assert_f32_close(worldgen::spline_eval(arena, sp2, c0), 1.4375, 1.0e-5);
+    assert_f32_close(worldgen::spline_eval(arena, sp2, c1), 0.625, 1.0e-5);
+    assert_f32_close(worldgen::spline_eval(arena, sp2, c2), -0.43339854, 1.0e-5);
+    assert_f32_close(worldgen::spline_eval(arena, sp2, c3), 0.38880005, 1.0e-5);
+}
+
+fn test_java263_worldgen_density_oracle() {
+    var g = worldgen::DensityGraph {};
+    var r1 = worldgen::xoroshiro_from_seed(12345);
+    let amps1: f64[9] = [1.0, 1.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0];
+    let nid_cont = worldgen::df_add_noise_source(g, worldgen::normal_noise_create_parity(r1, -7, amps1));
+
+    var r2 = worldgen::xoroshiro_from_seed(42);
+    let amps2: f64[3] = [1.0, 0.0, 1.0];
+    let nid_shift = worldgen::df_add_noise_source(g, worldgen::normal_noise_create_parity(r2, -5, amps2));
+
+    let df_grad = worldgen::df_y_clamped_gradient(g, -64, 320, 1.5, -1.5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, -80, 0), 1.5, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, -64, 0), 1.5, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, 0, 0), 1.0, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, 64, 0), 0.5, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, 128, 0), 0.0, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, 320, 0), -1.5, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, 400, 0), -1.5, 1.0e-5);
+
+    let df_zero = worldgen::df_constant(g, 0.0);
+    let df_noise = worldgen::df_noise(g, nid_cont, 0.25, 0.5);
+    let df_sa = worldgen::df_shift_a(g, nid_shift);
+    let df_sb = worldgen::df_shift_b(g, nid_shift);
+    let df_shifted = worldgen::df_shifted_noise(g, df_sa, df_zero, df_sb, 0.25, 0.0, nid_cont);
+
+    let df_add = worldgen::df_add(g, df_grad, df_noise);
+    let df_mul = worldgen::df_mul(g, df_grad, df_noise);
+    let df_min = worldgen::df_min(g, df_grad, df_noise);
+    let df_max = worldgen::df_max(g, df_grad, df_noise);
+    let df_clamp = worldgen::df_clamp(g, df_add, -0.5, 0.75);
+    let df_abs = worldgen::df_abs(g, df_grad);
+    let df_squeeze = worldgen::df_squeeze(g, df_add);
+
+    let coord_grad = worldgen::df_register_spline_coord(g, df_grad);
+    let sv0 = worldgen::spline_add_constant(g.splines, -0.5);
+    let sv1 = worldgen::spline_add_constant(g.splines, 0.25);
+    let sv2 = worldgen::spline_add_constant(g.splines, 1.0);
+    let slocs: f32[3] = [-1.5, 0.0, 1.5];
+    let svals: i32[3] = [sv0, sv1, sv2];
+    let sders: f32[3] = [0.0, 0.5, 0.0];
+    let sp_root = worldgen::spline_add_multipoint(g.splines, coord_grad, slocs, svals, sders);
+    let df_sp = worldgen::df_spline(g, sp_root);
+
+    // Check against official Java 26.3 oracle outputs
+    assert_f32_close(worldgen::df_sample(g, df_noise, 0, 64, 0), 0.02345218, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_noise, 16, 0, -32), -0.03197992, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_noise, -128, 128, 256), 0.5399654, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_noise, 500, -40, -700), -0.3861781, 1.0e-5);
+
+    assert_f32_close(worldgen::df_sample(g, df_sa, 0, 64, 0), 0.3546334, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sa, 16, 0, -32), 0.5598065, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sb, 16, 0, -32), -0.15784004, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sb, -128, 128, 256), -1.062014, 1.0e-5);
+
+    assert_f32_close(worldgen::df_sample(g, df_shifted, 0, 64, 0), 0.24883161, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_shifted, 16, 0, -32), -0.036268674, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_shifted, -128, 128, 256), 0.32521024, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_shifted, 500, -40, -700), -0.12987557, 1.0e-5);
+
+    assert_f32_close(worldgen::df_sample(g, df_add, 0, 64, 0), 0.52345216, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_mul, 500, -40, -700), -0.50685877, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_min, 500, -40, -700), -0.3861781, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_max, 500, -40, -700), 1.3125, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_clamp, 16, 0, -32), 0.75, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_abs, 500, -40, -700), 1.3125, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_squeeze, 0, 64, 0), 0.25574994, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_squeeze, 16, 0, -32), 0.44621438, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_squeeze, -128, 128, 256), 0.26342297, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_squeeze, 500, -40, -700), 0.43004215, 1.0e-5);
+
+    assert_f32_close(worldgen::df_sample(g, df_sp, 0, 64, 0), 0.5555556, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sp, 16, 0, -32), 0.8611111, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sp, -128, 128, 256), 0.25, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sp, 500, -40, -700), 0.97802734, 1.0e-5);
+
+    // WeirdScaledSampler (rarity_value_mapper type1 & type2)
+    let df_ws1 = worldgen::df_weird_scaled_sampler(g, df_grad, nid_cont, worldgen::RARITY_TYPE1);
+    let df_ws2 = worldgen::df_weird_scaled_sampler(g, df_grad, nid_cont, worldgen::RARITY_TYPE2);
+    let ws1_v = worldgen::df_sample(g, df_ws1, 16, 0, -32);
+    let ws2_v = worldgen::df_sample(g, df_ws2, 16, 0, -32);
+    assert(ws1_v >= 0.0 && ws2_v >= 0.0);
 }
