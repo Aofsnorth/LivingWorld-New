@@ -57,7 +57,7 @@ fn encode_network_chunk_publisher_update(out: u8[>..]&, x: i32, y: i32, z: i32, 
     wrap_game_batch(out, PK_NET_CHUNK_PUBLISHER_UPDATE, body);
 }
 
-// Exact gophertunnel v1.62.0 (Protocol 2225 / 26.66) StartGame packet wire layout.
+// Protocol 2225 (26.66) StartGame packet wire layout (bedrock-protocol-docs v1.26.66 / gophertunnel v1.63.0).
 fn encode_start_game_with_weather(
     out:             u8[>..]&,
     entity_id:       i64,
@@ -95,7 +95,7 @@ fn encode_start_game_with_weather(
     codec::write_zigzag32(body, 0);               // EditorWorldType = 0
     body.push(0);                                 // CreatedInEditor = false
     body.push(0);                                 // ExportedFromEditor = false
-    body.push(0);                                 // EditorLevelMigrationVersion = 0 (Legacy, int8, Protocol 2225)
+    codec::write_zigzag32(body, 0);               // EditorLevelMigrationVersion = 0 (Legacy, int8 Compression)
     codec::write_zigzag32(body, -1);              // DayCycleLockTime = -1 (unlocked daylight cycle)
     codec::write_u32(body, 0);                    // EducationEditionOffer = 0
     body.push(1);                                 // EducationFeaturesEnabled = true (matches gophertunnel)
@@ -114,7 +114,7 @@ fn encode_start_game_with_weather(
     body.push(0);                                 // ExperimentsPreviouslyToggled
     body.push(0);                                 // BonusChestEnabled
     body.push(0);                                 // StartWithMapEnabled
-    body.push(2);                                 // PlayerPermissions = Operator (2)
+    codec::write_zigzag32(body, 2);               // PlayerPermissions = Operator (2, int8 Compression per LevelSettings.json)
     binary::write_i32le(body, 4);                 // ServerChunkTickRadius
     body.push(0);                                 // HasLockedBehaviourPack
     body.push(0);                                 // HasLockedTexturePack
@@ -472,7 +472,7 @@ fn write_avail_cmd_spec(body: u8[>..]&, sp: command::CommandSpec) {
     write_avail_param(body, "args", BCMD_ARG_RAWTEXT, sp.optional_args);
 }
 
-// Protocol 2225 AvailableCommands (0x4C, gophertunnel v1.62.0):
+// Protocol 2225 AvailableCommands (0x4C, bedrock-protocol-docs v1.26.66 / gophertunnel v1.63.0):
 // advertises LivingWorld commands from command::registry filtered by OP level with enum & argument hints.
 fn encode_available_commands_for_level(out: u8[>..]&, op_level: u8) {
     var body: u8[>..] = [];

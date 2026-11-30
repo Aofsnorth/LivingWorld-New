@@ -25,25 +25,22 @@ import protocol.bedrock.session;
 
 fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:]) {
     let cli_proto, ok_p = binary::read_i32be(body, 0);
-    if ok_p {
-        let _, ver_ok = version::resolve(version::Edition.Bedrock, cli_proto);
-        if cli_proto < bedrock_packets::BEDROCK_PROTOCOL_VERSION || (!ver_ok && cli_proto != bedrock_packets::BEDROCK_PROTOCOL_VERSION) {
-            var rlog: u8[>..] = [];
-            format(rlog, "Rejecting Bedrock client from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, " (proto=", cli_proto, ", expected=", bedrock_packets::BEDROCK_PROTOCOL_VERSION, ")");
-            logging::warn("bedrock", rlog);
-            var disc: u8[>..] = [];
-            bedrock_packets::encode_disconnect_raw(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
-            send_reliable(s, peer_idx, disc);
-            s.peers[peer_idx].active = false;
-            return;
+    if !ok_p || body.len != 4 || cli_proto != bedrock_packets::BEDROCK_PROTOCOL_VERSION {
+        var rlog: u8[>..] = [];
+        if ok_p {
+            format(rlog, "Rejecting Bedrock RequestNetworkSettings from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, " (proto=", cli_proto, ", len=", body.len, ", expected=", bedrock_packets::BEDROCK_PROTOCOL_VERSION, ")");
+        } else {
+            format(rlog, "Rejecting malformed Bedrock RequestNetworkSettings from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, " (len=", body.len, ")");
         }
+        logging::warn("bedrock", rlog);
+        var disc: u8[>..] = [];
+        bedrock_packets::encode_disconnect_raw(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
+        send_reliable(s, peer_idx, disc);
+        s.peers[peer_idx].active = false;
+        return;
     }
     var log_buf: u8[>..] = [];
-    if ok_p {
-        format(log_buf, "RequestNetworkSettings (proto=", cli_proto, ") -> sending NetworkSettings (Flate, threshold=256)");
-    } else {
-        format(log_buf, "RequestNetworkSettings -> sending NetworkSettings (Flate, threshold=256)");
-    }
+    format(log_buf, "RequestNetworkSettings (proto=", cli_proto, ") -> sending NetworkSettings (Flate, threshold=256)");
     logging::info("bedrock", log_buf);
     var ns: u8[>..] = [];
     bedrock_packets::encode_network_settings(ns, 256, 0x0000); // Flate (0x00), threshold=256
@@ -53,9 +50,23 @@ fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:])
 
 fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&) {
     let cli_proto, ok_p = binary::read_i32be(body, 0);
-    if ok_p && cli_proto < bedrock_packets::BEDROCK_PROTOCOL_VERSION {
+    if !ok_p || cli_proto != bedrock_packets::BEDROCK_PROTOCOL_VERSION {
+        if ok_p && s.peers[peer_idx].compression_enabled {
+            let ps_code = if cli_proto < bedrock_packets::BEDROCK_PROTOCOL_VERSION {
+                bedrock_packets::PLAY_STATUS_LOGIN_FAILED_CLIENT_OLD
+            } else {
+                bedrock_packets::PLAY_STATUS_LOGIN_FAILED_SERVER_OLD
+            };
+            var ps_fail: u8[>..] = [];
+            bedrock_packets::encode_play_status(ps_fail, ps_code);
+            send_reliable(s, peer_idx, ps_fail);
+        }
         var disc: u8[>..] = [];
-        bedrock_packets::encode_disconnect(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
+        if s.peers[peer_idx].compression_enabled {
+            bedrock_packets::encode_disconnect(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
+        } else {
+            bedrock_packets::encode_disconnect_raw(disc, "Unsupported Bedrock protocol version (requires 26.66 / protocol 2225)");
+        }
         send_reliable(s, peer_idx, disc);
         s.peers[peer_idx].active = false;
         return;

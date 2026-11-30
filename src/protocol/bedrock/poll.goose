@@ -48,6 +48,9 @@ fn disconnect_bedrock_peer(
     let cuuid = s.peers[peer_idx].client_uuid;
     s.peers[peer_idx].active = false;
     s.peers[peer_idx].connected = false;
+    s.peers[peer_idx].logged_in = false;
+    s.peers[peer_idx].rp_stack_sent = false;
+    s.peers[peer_idx].start_game_sent = false;
     s.peers[peer_idx].spawned = false;
     s.peers[peer_idx].pending_disconnect = false;
     s.peers[peer_idx].death_sent = false;
@@ -295,6 +298,8 @@ fn poll(
                 s.peers[pidx].next_split = 0;
                 s.peers[pidx].connected = false;
                 s.peers[pidx].logged_in = false;
+                s.peers[pidx].rp_stack_sent = false;
+                s.peers[pidx].start_game_sent = false;
                 s.peers[pidx].spawned = false;
                 s.peers[pidx].initial_radius_sent = false;
                 s.peers[pidx].player_idx = -1;

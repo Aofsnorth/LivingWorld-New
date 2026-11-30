@@ -20,11 +20,11 @@ fn encode_play_status(out: u8[>..]&, status: i32) {
     wrap_game_batch(out, PK_PLAY_STATUS, body);
 }
 
-// Protocol 2225 Disconnect (0x05): Reason(VarInt) + HideDisconnectionScreen(bool) + Message(string) + FilteredMessage(string)
+// Protocol 2225 Disconnect (0x05): Reason(ZigZag32) + Messages oneOf(VarUInt32 0=DisconnectPacketMessages, 1=null) + Message + FilteredMessage.
 fn encode_disconnect(out: u8[>..]&, message: const u8[:]) {
     var body: u8[>..] = [];
     codec::write_zigzag32(body, 0);
-    body.push(0); // HideDisconnectionScreen = false
+    body.push(0); // Messages variant 0 = DisconnectPacketMessages present
     codec::write_string(body, message);
     codec::write_string(body, message);
     wrap_game_batch(out, PK_DISCONNECT, body);
@@ -34,7 +34,7 @@ fn encode_disconnect(out: u8[>..]&, message: const u8[:]) {
 fn encode_disconnect_raw(out: u8[>..]&, message: const u8[:]) {
     var body: u8[>..] = [];
     codec::write_zigzag32(body, 0);
-    body.push(0); // HideDisconnectionScreen = false
+    body.push(0); // Messages variant 0 = DisconnectPacketMessages present
     codec::write_string(body, message);
     codec::write_string(body, message);
     wrap_game_batch_raw(out, PK_DISCONNECT, body);
@@ -51,7 +51,7 @@ fn encode_network_settings(out: u8[>..]&, threshold: u16, algorithm: u16) {
     wrap_game_batch_raw(out, PK_NETWORK_SETTINGS, body);
 }
 
-// Exact gophertunnel v1.62.0 (Protocol 2225 / 26.66) ResourcePacksInfo wire format.
+// Protocol 2225 (26.66) ResourcePacksInfo wire format (bedrock-protocol-docs v1.26.66 / gophertunnel v1.63.0).
 fn encode_resource_packs_info(out: u8[>..]&) {
     var body: u8[>..] = [];
     var any_mandatory = false;
@@ -91,7 +91,7 @@ fn encode_resource_packs_info(out: u8[>..]&) {
     wrap_game_batch(out, PK_RESOURCE_PACKS_INFO, body);
 }
 
-// Exact gophertunnel v1.62.0 (Protocol 2225 / 26.66) ResourcePackStack wire format.
+// Protocol 2225 (26.66) ResourcePackStack wire format (bedrock-protocol-docs v1.26.66 / gophertunnel v1.63.0).
 fn encode_resource_pack_stack(out: u8[>..]&) {
     var body: u8[>..] = [];
     var any_mandatory = false;
@@ -158,19 +158,18 @@ fn encode_resource_pack_chunk_data(
     wrap_game_batch(out, PK_RESOURCE_PACK_CHUNK_DATA, body);
 }
 
-// Decode Protocol 2225 ResourcePackChunkRequest (0x54): ResourceName(string) + Chunk(i32le).
+// Decode Protocol 2225 ResourcePackChunkRequest (0x54): ResourceName(string) + Chunk(i32le), exact EOF.
 fn decode_resource_pack_chunk_request(body: const u8[:], pack_id_out: u8[>..]&) -> u32, bool {
     let name, n1, ok1 = codec::read_string(body, 0, 128);
-    if !ok1 || name.len == 0 || n1 + 4 > body.len { return 0, false; }
+    if !ok1 || name.len == 0 || n1 + 4 != body.len { return 0, false; }
     let chunk_i, ok2 = binary::read_i32le(body, n1);
     if !ok2 || chunk_i < 0 { return 0, false; }
     pack_id_out.append(name);
     return chunk_i as u32, true;
 }
 
-// Decode Downloading pack IDs from Protocol 2225 ResourcePackClientResponse (status == 1 / "downloading"):
-// Cereal format: VarUInt32(1) + String("downloading") + VarUInt32(count) + strings.
-// Falls back to legacy u16le count only if Cereal VarUInt32 parse does not match.
+// Decode Downloading pack IDs from Protocol 2225 Cereal ResourcePackClientResponse (status == 1 / "downloading"):
+// VarUInt32(1) + String("downloading") + VarUInt32(count) + strings, with exact EOF and atomic output.
 fn decode_resource_pack_downloading_ids(body: const u8[:], ids_out: u8[..64][>..]&) -> bool {
     let resp, n1, ok1 = codec::read_i32(body, 0);
     if !ok1 || resp != 1 { return false; }
@@ -179,55 +178,45 @@ fn decode_resource_pack_downloading_ids(body: const u8[:], ids_out: u8[..64][>..
     let list_off: i64 = n1 + n2;
     if list_off >= body.len { return false; }
 
-    // 1) Protocol 2225 Cereal array: VarUInt32 count + length-prefixed pack ID strings
     let vcnt, n_cnt, ok_vc = codec::read_i32(body, list_off);
-    if ok_vc && vcnt > 0 && vcnt <= 32 {
-        var off = list_off + n_cnt;
-        var tmp: u8[..64][>..] = [];
-        var all_ok = true;
-        for _ in vcnt {
-            let pid_s, np, okp = codec::read_string(body, off, 64);
-            if !okp || pid_s.len == 0 {
-                all_ok = false;
-                break;
-            }
-            off += np;
-            var entry: u8[..64] = "";
-            for k in pid_s.len { entry.push(pid_s[k]); }
-            tmp.push(entry);
-        }
-        if all_ok && off == body.len && tmp.len > 0 {
-            for ti in tmp.len { ids_out.push(tmp[ti]); }
-            return true;
-        }
-    }
-
-    // 2) Legacy pre-Cereal fallback: u16le count + strings
-    if list_off + 2 > body.len { return false; }
-    let cnt, ok_c = binary::read_u16le(body, list_off);
-    if !ok_c || cnt == 0 || cnt > 32 { return false; }
-    var off = list_off + 2;
-    for _ in cnt {
+    if !ok_vc || vcnt <= 0 || vcnt > 32 { return false; }
+    var off = list_off + n_cnt;
+    var tmp: u8[..64][>..] = [];
+    for _ in vcnt {
         let pid_s, np, okp = codec::read_string(body, off, 64);
-        if !okp || pid_s.len == 0 { break; }
+        if !okp || pid_s.len == 0 {
+            return false;
+        }
         off += np;
         var entry: u8[..64] = "";
         for k in pid_s.len { entry.push(pid_s[k]); }
-        ids_out.push(entry);
+        tmp.push(entry);
     }
-    return ids_out.len > 0;
+    if off != body.len || tmp.len == 0 { return false; }
+    for ti in tmp.len { ids_out.push(tmp[ti]); }
+    return true;
 }
 
-// Decode Protocol 2225 ResourcePackClientResponse (0x08):
-// Varuint32(response) + String(name). Returns 0..3 (0=cancel, 1=downloading, 2=downloadingfinished, 3=resourcepackstackfinished).
+// Decode Protocol 2225 Cereal ResourcePackClientResponse (0x08):
+// VarUInt32 selector (0..3) paired strictly with its canonical variant name and exact EOF.
+// Only variant 1 ("downloading") carries a Cereal Downloading Packs list.
 fn decode_resource_pack_client_response(body: const u8[:]) -> i32, bool {
     if body.len == 0 { return 0, false; }
     let resp, n1, ok1 = codec::read_i32(body, 0);
-    if ok1 && resp >= 0 && resp <= 3 {
-        let name, _, ok2 = codec::read_string(body, n1, 64);
-        if ok2 && (name == "cancel" || name == "downloading" || name == "downloadingfinished" || name == "resourcepackstackfinished") {
-            return resp, true;
-        }
+    if !ok1 || resp < 0 || resp > 3 { return 0, false; }
+    let name, n2, ok2 = codec::read_string(body, n1, 64);
+    if !ok2 { return 0, false; }
+    let end_off = n1 + n2;
+    if resp == 0 {
+        return 0, name == "cancel" && end_off == body.len;
     }
-    return 0, false;
+    if resp == 1 {
+        if name != "downloading" { return 0, false; }
+        var check_ids: u8[..64][>..] = [];
+        return 1, decode_resource_pack_downloading_ids(body, check_ids);
+    }
+    if resp == 2 {
+        return 2, name == "downloadingfinished" && end_off == body.len;
+    }
+    return 3, name == "resourcepackstackfinished" && end_off == body.len;
 }

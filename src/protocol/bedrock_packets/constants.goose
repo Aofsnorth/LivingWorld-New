@@ -119,9 +119,11 @@ const PK_SB_CURSOR_ITEM_DRAG:       i32 = 358;
 const PK_CB_PLAY_AUDIO_CONTENT:     i32 = 359;
 const PK_SB_REGISTER_AUDIO_CONTENT: i32 = 360;
 
-// PlayStatus codes
-const PLAY_STATUS_LOGIN_SUCCESS: i32 = 0;
-const PLAY_STATUS_PLAYER_SPAWN:  i32 = 3;
+// PlayStatus codes (bedrock-protocol-docs v1.26.66 PlayStatus.json)
+const PLAY_STATUS_LOGIN_SUCCESS:           i32 = 0;
+const PLAY_STATUS_LOGIN_FAILED_CLIENT_OLD: i32 = 1;
+const PLAY_STATUS_LOGIN_FAILED_SERVER_OLD: i32 = 2;
+const PLAY_STATUS_PLAYER_SPAWN:            i32 = 3;
 
 // Respawn 3-way handshake states
 const RESPAWN_SEARCHING:    u8 = 0;
@@ -132,7 +134,7 @@ const RESPAWN_CLIENT_READY: u8 = 2;
 const INTERACT_OPEN_INVENTORY: u8 = 6;
 const ANIMATE_SWING_ARM:       u8 = 1;
 
-// SetTitle (0x58) action types (gophertunnel v1.62.0 protocol/packet/set_title.go)
+// SetTitle (0x58) action types (bedrock-protocol-docs v1.26.66 / gophertunnel v1.63.0)
 const TITLE_CLEAR:         i32 = 0;
 const TITLE_RESET:         i32 = 1;
 const TITLE_SET_TITLE:     i32 = 2;
@@ -140,7 +142,7 @@ const TITLE_SET_SUBTITLE:  i32 = 3;
 const TITLE_ACTIONBAR:     i32 = 4;
 const TITLE_SET_DURATIONS: i32 = 5;
 
-// PlayerAction action type constants (gophertunnel v1.62.0 protocol/player.go)
+// PlayerAction action type constants (bedrock-protocol-docs v1.26.66 / gophertunnel v1.63.0)
 const PLAYER_ACTION_START_BREAK:      i32 = 0;
 const PLAYER_ACTION_ABORT_BREAK:      i32 = 1;
 const PLAYER_ACTION_STOP_BREAK:       i32 = 2;
@@ -173,7 +175,7 @@ const LEVEL_EVENT_START_CRACK:         i32 = 3600;
 const LEVEL_EVENT_STOP_CRACK:          i32 = 3601;
 const LEVEL_EVENT_UPDATE_CRACK:        i32 = 3602;
 
-// Protocol 2225 Container IDs for ItemStackRequest/Response (gophertunnel v1.62.0 container.go)
+// Protocol 2225 Container IDs for ItemStackRequest/Response (bedrock-protocol-docs v1.26.66 / gophertunnel v1.63.0)
 const CONTAINER_ARMOR:                    u8 = 6;
 const CONTAINER_LEVEL_ENTITY:             u8 = 7;
 const CONTAINER_COMBINED:                 u8 = 12;
@@ -203,7 +205,7 @@ const STACK_ACT_CRAFT_RECIPE:             u8 = 12;
 const STACK_ACT_CRAFT_RECIPE_AUTO:        u8 = 13;
 const STACK_ACT_CRAFT_RESULTS_DEPRECATED: u8 = 20;
 
-// Protocol 2225 EntityMetadata flag bit indices (gophertunnel v1.62.0 entity_metadata.go)
+// Protocol 2225 EntityMetadata flag bit indices (bedrock-protocol-docs v1.26.66 / gophertunnel v1.63.0)
 const ENTITY_FLAG_ON_FIRE:       i64 = 0;
 const ENTITY_FLAG_SNEAKING:      i64 = 1;
 const ENTITY_FLAG_SPRINTING:     i64 = 3;
