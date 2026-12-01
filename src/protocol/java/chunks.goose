@@ -191,9 +191,7 @@ fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
             for j in keep {
                 c.chunk_queue[j] = c.chunk_queue[head + j];
             }
-            while c.chunk_queue.len > keep {
-                let _ = c.chunk_queue.pop();
-            }
+            c.chunk_queue.resize(keep);
             c.chunk_q_head = 0;
         }
     }
@@ -202,20 +200,48 @@ fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
 
 fn broadcast_chunk_update(s: Server&, w: world::World&, cx: i32, cz: i32) {
     let key = pack_chunk_key(cx, cz);
-    var any_viewer = false;
+    var viewers:       i32 = 0;
+    var shared_thresh: i32 = -1;
     for &c in s.conns {
         if c.fd >= 0 && c.state == ConnState.Play && has_loaded_chunk(c, key) {
-            any_viewer = true;
-            break;
+            if viewers == 0 {
+                shared_thresh = c.compression_threshold;
+            }
+            viewers++;
         }
     }
-    if !any_viewer { return; }
+    if viewers == 0 { return; }
     let cidx = world::find_chunk(w, cx, cz);
     if cidx < 0 { return; }
     g_chunk_pkt.clear();
     java_packets::encode_chunk_batch_start(g_chunk_pkt);
     java_packets::encode_chunk_data_with_light(g_chunk_pkt, w.chunks[cidx]);
     java_packets::encode_chunk_batch_finished(g_chunk_pkt, 1);
+    if viewers >= 2 && shared_thresh >= 0 {
+        frame_compressed_into(g_bcast_framed, g_chunk_pkt, shared_thresh);
+        for &c in s.conns {
+            if c.fd >= 0 && c.state == ConnState.Play && has_loaded_chunk(c, key) {
+                if c.compression_threshold == shared_thresh {
+                    tx_append(c, g_bcast_framed);
+                } else {
+                    send_conn(c, g_chunk_pkt);
+                }
+            }
+        }
+        return;
+    }
+    if viewers >= 2 && shared_thresh < 0 {
+        for &c in s.conns {
+            if c.fd >= 0 && c.state == ConnState.Play && has_loaded_chunk(c, key) {
+                if c.compression_threshold < 0 {
+                    tx_append(c, g_chunk_pkt);
+                } else {
+                    send_conn(c, g_chunk_pkt);
+                }
+            }
+        }
+        return;
+    }
     for &c in s.conns {
         if c.fd >= 0 && c.state == ConnState.Play && has_loaded_chunk(c, key) {
             send_conn(c, g_chunk_pkt);

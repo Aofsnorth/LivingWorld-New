@@ -65,9 +65,9 @@ fn disconnect_bedrock_peer(
     }
     if pidx >= 0 && pidx < pmgr.players.len {
         if w.persistence_on {
-            var pdata_dir: u8[>..] = [];
-            format(pdata_dir, w.save_dir, "/playerdata");
-            let _ = player_persistence::save_player_by_uuid(pdata_dir, pmgr.players[pidx]);
+            g_poll_pkt.clear();
+            format(g_poll_pkt, w.save_dir, "/playerdata");
+            let _ = player_persistence::save_player_by_uuid(g_poll_pkt, pmgr.players[pidx]);
         }
         pmgr.players[pidx].online = false;
         let dc_boat = boat::dismount_player(pmgr.players[pidx].entity_id, boat::ORIGIN_BEDROCK);
@@ -79,13 +79,13 @@ fn disconnect_bedrock_peer(
                 broadcast_game_packet(s, g_poll_pkt);
             }
         }
-        var dlog: u8[>..] = [];
+        g_poll_pkt.clear();
         if reason.len > 0 {
-            format(dlog, "Player ", pmgr.players[pidx].username, " disconnected (Bedrock: ", reason, ")");
+            format(g_poll_pkt, "Player ", pmgr.players[pidx].username, " disconnected (Bedrock: ", reason, ")");
         } else {
-            format(dlog, "Player ", pmgr.players[pidx].username, " disconnected (Bedrock)");
+            format(g_poll_pkt, "Player ", pmgr.players[pidx].username, " disconnected (Bedrock)");
         }
-        logging::info("bedrock", dlog);
+        logging::info("bedrock", g_poll_pkt);
         if has_spawned_peers(s) {
             g_poll_pkt.clear();
             bedrock_packets::encode_remove_actor(g_poll_pkt, pmgr.players[pidx].entity_id);
@@ -93,10 +93,10 @@ fn disconnect_bedrock_peer(
             g_poll_pkt.clear();
             bedrock_packets::encode_player_list_remove(g_poll_pkt, if has_cuuid { cuuid } else { pmgr.players[pidx].uuid });
             broadcast_game_packet(s, g_poll_pkt);
-            var lmsg: u8[>..] = [];
-            format(lmsg, "§e", pmgr.players[pidx].username, " left the game");
+            g_poll_resp.clear();
+            format(g_poll_resp, "§e", pmgr.players[pidx].username, " left the game");
             g_poll_pkt.clear();
-            bedrock_packets::encode_text(g_poll_pkt, 0, "", lmsg);
+            bedrock_packets::encode_text(g_poll_pkt, 0, "", g_poll_resp);
             broadcast_game_packet(s, g_poll_pkt);
         }
         let _ = plugin::emit_actor(plugin::EventKind.PlayerLeave, pmgr.players[pidx].username);
@@ -126,9 +126,9 @@ fn handle_connected_payload(
         }
     } else if pid == bedrock_packets::RAK_NEW_INCOMING_CONN {
         s.peers[peer_idx].connected = true;
-        var clog: u8[>..] = [];
-        format(clog, "RakNet session established with ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port);
-        logging::info("bedrock", clog);
+        g_poll_pkt.clear();
+        format(g_poll_pkt, "RakNet session established with ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port);
+        logging::info("bedrock", g_poll_pkt);
     } else if pid == bedrock_packets::RAK_CONNECTED_PING && payload.len >= 9 {
         let ptime, ok_p = binary::read_i64be(payload, 1);
         if ok_p {
@@ -257,9 +257,9 @@ fn poll(
                 build_unconnected_pong(s, ping_time, player::online_count(pmgr), g_poll_resp);
                 let sent = net::udp_sendto(s.udp_fd, host, rport, g_poll_resp);
                 if sent < 0 {
-                    var wlog: u8[>..] = [];
-                    format(wlog, "Failed to send UnconnectedPong MOTD to ", host, ":", rport);
-                    logging::warn("bedrock", wlog);
+                    g_poll_pkt.clear();
+                    format(g_poll_pkt, "Failed to send UnconnectedPong MOTD to ", host, ":", rport);
+                    logging::warn("bedrock", g_poll_pkt);
                 }
             }
         } else if pkt_id == ID_OPEN_CONN_REQ_1 && g_poll_data.len >= 18 && has_magic(g_poll_data, 1) {

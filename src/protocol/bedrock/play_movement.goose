@@ -26,6 +26,11 @@ import protocol.bedrock.play_inventory;
 import protocol.bedrock.play_break;
 import protocol.bedrock.play_blocks;
 
+// Module-level reusable scratch buffers for 20 Hz Bedrock PlayerAuthInput movement hot paths.
+var g_bmv_pkt:          u8[>..]                      = [];
+var g_bmv_str:          u8[>..]                      = [];
+var g_bmv_dripleaf_evs: interact::DripleafEvent[>..] = [];
+
 fn is_solid_support_block(blk: u16) -> bool {
     if blk == blocks::AIR || blocks::is_replaceable(blk) || blocks::is_fluid(blk) || blocks::is_fall_reset(blk) {
         return false;
@@ -174,9 +179,9 @@ fn is_solid_ground_at(w: world::World&, x: f64, feet_y: f64, z: f64) -> bool {
             let bz = floor(z + oz[i]) as i32;
             let blk = world::get_block(w, bx, by_slab, bz);
             if !is_solid_support_block(blk) { continue; }
-            var bname: u8[>..] = [];
-            blocks::append_name(blk, bname);
-            if name_contains(bname, "slab") || name_contains(bname, "stairs") {
+            g_bmv_str.clear();
+            blocks::append_name(blk, g_bmv_str);
+            if name_contains(g_bmv_str, "slab") || name_contains(g_bmv_str, "stairs") {
                 return true;
             }
         }
@@ -243,9 +248,9 @@ fn check_bedrock_pressure_plate(
     if redstone::press_pressure_plate(w, px, py, pz, eff_cnt, true) {
         let new_st = world::get_block(w, px, py, pz);
         emit_block_change(s, px, py, pz, new_st);
-        var psnd: u8[>..] = [];
-        bedrock_packets::encode_play_sound(psnd, "random.click", px + 0.5, py + 0.5, pz + 0.5, 0.3, 0.6);
-        broadcast_game_packet(s, psnd);
+        g_bmv_pkt.clear();
+        bedrock_packets::encode_play_sound(g_bmv_pkt, "random.click", px + 0.5, py + 0.5, pz + 0.5, 0.3, 0.6);
+        broadcast_game_packet(s, g_bmv_pkt);
         trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);
     }
 }
@@ -284,31 +289,31 @@ fn check_bedrock_big_dripleaf(
     let py = floor(ny - 0.1) as i32;
     let pz = floor(nz) as i32;
 
-    var evs: interact::DripleafEvent[>..] = [];
+    g_bmv_dripleaf_evs.clear();
     if ox != px || oy != py || oz != pz {
         if interact::is_big_dripleaf(world::get_block(w, ox, oy, oz)) && count_bedrock_players_on_dripleaf(pmgr, ox, oy, oz) == 0 {
-            let _ = interact::step_big_dripleaf(w, ox, oy, oz, false, evs);
+            let _ = interact::step_big_dripleaf(w, ox, oy, oz, false, g_bmv_dripleaf_evs);
         }
     }
 
     let p_cur = pmgr.players[pidx];
     if p_cur.gamemode != 3 && p_cur.alive && p_cur.health > 0.0 {
         if interact::is_big_dripleaf(world::get_block(w, px, py, pz)) {
-            let _ = interact::step_big_dripleaf(w, px, py, pz, true, evs);
+            let _ = interact::step_big_dripleaf(w, px, py, pz, true, g_bmv_dripleaf_evs);
         } else {
             let py2 = floor(ny + 0.05) as i32;
             if py2 != py && interact::is_big_dripleaf(world::get_block(w, px, py2, pz)) {
-                let _ = interact::step_big_dripleaf(w, px, py2, pz, true, evs);
+                let _ = interact::step_big_dripleaf(w, px, py2, pz, true, g_bmv_dripleaf_evs);
             }
         }
     }
 
-    for &ev in evs {
+    for &ev in g_bmv_dripleaf_evs {
         emit_block_change(s, ev.x, ev.y, ev.z, ev.new_state);
         if ev.has_sound && ev.bedrock_sound.len > 0 {
-            var dsnd: u8[>..] = [];
-            bedrock_packets::encode_play_sound(dsnd, ev.bedrock_sound, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch);
-            broadcast_game_packet(s, dsnd);
+            g_bmv_pkt.clear();
+            bedrock_packets::encode_play_sound(g_bmv_pkt, ev.bedrock_sound, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch);
+            broadcast_game_packet(s, g_bmv_pkt);
         }
     }
 }
@@ -389,9 +394,9 @@ fn handle_player_auth_input(
             return;
         } else {
             pmgr.players[pidx].tp_grace_until_ns = now_ns + 500000000;
-            var sb_re: u8[>..] = [];
+            g_bmv_pkt.clear();
             bedrock_packets::encode_move_player_teleport(
-                sb_re,
+                g_bmv_pkt,
                 pmgr.players[pidx].entity_id as! u64,
                 pmgr.players[pidx].tp_x as f32,
                 (pmgr.players[pidx].tp_y + 1.62) as f32,
@@ -399,7 +404,7 @@ fn handle_player_auth_input(
                 pmgr.players[pidx].pitch,
                 pmgr.players[pidx].yaw,
             );
-            send_reliable(s, peer_idx, sb_re);
+            send_reliable(s, peer_idx, g_bmv_pkt);
             return;
         }
     }
@@ -448,9 +453,9 @@ fn handle_player_auth_input(
             }
             if nx != bt.x || ny != bt.y || nz != bt.z || nyaw != bt.yaw {
                 boat::move_to(bidx, nx, ny, nz, nyaw, boat::ORIGIN_BEDROCK);
-                var bmv: u8[>..] = [];
-                bedrock_packets::encode_move_actor_absolute(bmv, riding_vid as! u64, nx as f32, ny as f32, nz as f32, 0.0, nyaw, true);
-                broadcast_game_packet(s, bmv);
+                g_bmv_pkt.clear();
+                bedrock_packets::encode_move_actor_absolute(g_bmv_pkt, riding_vid as! u64, nx as f32, ny as f32, nz as f32, 0.0, nyaw, true);
+                broadcast_game_packet(s, g_bmv_pkt);
             }
             pmgr.players[pidx].x = nx;
             pmgr.players[pidx].y = ny;
@@ -568,9 +573,9 @@ fn handle_player_auth_input(
             pmgr.players[pidx].pitch = ai.pitch;
             pmgr.players[pidx].fall_distance = 0.0;
 
-            var hmv: u8[>..] = [];
+            g_bmv_pkt.clear();
             bedrock_packets::encode_move_actor_absolute_rot(
-                hmv,
+                g_bmv_pkt,
                 riding_vid as! u64,
                 nx as f32,
                 ny as f32,
@@ -580,7 +585,7 @@ fn handle_player_auth_input(
                 mobs.mobs[midx].head_yaw,
                 mobs.mobs[midx].on_ground,
             );
-            broadcast_game_packet(s, hmv);
+            broadcast_game_packet(s, g_bmv_pkt);
             return;
         }
     }
@@ -616,9 +621,9 @@ fn handle_player_auth_input(
         ac_mult,
     ) {
         player::mark_server_teleport(pmgr.players[pidx], p0.x, p0.y, p0.z, 600000000);
-        var sb: u8[>..] = [];
+        g_bmv_pkt.clear();
         bedrock_packets::encode_move_player_teleport(
-            sb,
+            g_bmv_pkt,
             p0.entity_id as! u64,
             p0.x as f32,
             (p0.y + 1.62) as f32,
@@ -626,7 +631,7 @@ fn handle_player_auth_input(
             p0.pitch,
             p0.yaw,
         );
-        send_reliable(s, peer_idx, sb);
+        send_reliable(s, peer_idx, g_bmv_pkt);
         return;
     }
     pmgr.players[pidx].last_move_ns = now_ns;
@@ -642,9 +647,9 @@ fn handle_player_auth_input(
     check_bedrock_big_dripleaf(s, pidx, p0.x, p0.y, p0.z, ai.x, feet_y, ai.z, w, pmgr);
     if fdmg > 0.0 {
         sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, false, true);
-        var hurt_ev: u8[>..] = [];
-        bedrock_packets::encode_actor_event(hurt_ev, pmgr.players[pidx].entity_id as! u64, 2, 0);
-        broadcast_game_packet(s, hurt_ev);
+        g_bmv_pkt.clear();
+        bedrock_packets::encode_actor_event(g_bmv_pkt, pmgr.players[pidx].entity_id as! u64, 2, 0);
+        broadcast_game_packet(s, g_bmv_pkt);
     }
     // Sync sneaking/sprinting/swimming state decoded from PlayerAuthInput flags above.
     var new_swim = pmgr.players[pidx].swimming;
@@ -654,10 +659,10 @@ fn handle_player_auth_input(
         pmgr.players[pidx].sprinting = flag_sprint;
         pmgr.players[pidx].swimming = new_swim;
         pmgr.players[pidx].meta_dirty = true;
-        var ad: u8[>..] = [];
+        g_bmv_pkt.clear();
         let p = pmgr.players[pidx];
         bedrock_packets::encode_set_actor_data_player(
-            ad,
+            g_bmv_pkt,
             p.entity_id as! u64,
             p.air_supply,
             p.breathing,
@@ -667,17 +672,17 @@ fn handle_player_auth_input(
             p.on_fire,
             w.age as! u64,
         );
-        broadcast_game_packet_except(s, peer_idx, ad);
+        broadcast_game_packet_except(s, peer_idx, g_bmv_pkt);
     }
     if player::advance_step_distance(pmgr.players[pidx], p0.x, p0.z, ai.x, ai.z, on_ground) {
         let step_blk = player::step_block_under_feet(w, ai.x, feet_y, ai.z);
         if step_blk != blocks::AIR {
-            var sbname: u8[>..] = [];
-            blocks::append_name(step_blk, sbname);
-            let bsnd = sound::bedrock_block_step_sound(sbname);
-            var spkt: u8[>..] = [];
-            bedrock_packets::encode_play_sound(spkt, bsnd, ai.x, feet_y as f32, ai.z, 0.25, 1.0);
-            broadcast_game_packet(s, spkt);
+            g_bmv_str.clear();
+            blocks::append_name(step_blk, g_bmv_str);
+            let bsnd = sound::bedrock_block_step_sound(g_bmv_str);
+            g_bmv_pkt.clear();
+            bedrock_packets::encode_play_sound(g_bmv_pkt, bsnd, ai.x, feet_y as f32, ai.z, 0.25, 1.0);
+            broadcast_game_packet(s, g_bmv_pkt);
             if s.pending_effects.len < 32 {
                 s.pending_effects.push(BedrockEffectRelay {
                     kind:      3,
@@ -707,9 +712,9 @@ fn handle_player_auth_input(
         s.peers[peer_idx].last_cx = ncx;
         s.peers[peer_idx].last_cz = ncz;
         let r = if s.peers[peer_idx].view_dist > 10 { 10 } else { s.peers[peer_idx].view_dist };
-        var pub: u8[>..] = [];
-        bedrock_packets::encode_network_chunk_publisher_update(pub, ncx * 16 + 8, floor(feet_y) as i32, ncz * 16 + 8, ((r + 2) * 16) as u32);
-        send_reliable(s, peer_idx, pub);
+        g_bmv_pkt.clear();
+        bedrock_packets::encode_network_chunk_publisher_update(g_bmv_pkt, ncx * 16 + 8, floor(feet_y) as i32, ncz * 16 + 8, ((r + 2) * 16) as u32);
+        send_reliable(s, peer_idx, g_bmv_pkt);
         var dz = -r;
         while dz <= r {
             var dx = -r;
@@ -726,9 +731,9 @@ fn handle_player_auth_input(
         pump_peer_chunks(s, peer_idx, w, 2);
     }
     if moved {
-        var mv: u8[>..] = [];
-        bedrock_packets::encode_move_player_tick(mv, pmgr.players[pidx].entity_id as! u64, ai.x, ai.y, ai.z, ai.pitch, ai.yaw, on_ground, w.age as! u64);
-        broadcast_game_packet_except(s, peer_idx, mv);
+        g_bmv_pkt.clear();
+        bedrock_packets::encode_move_player_tick(g_bmv_pkt, pmgr.players[pidx].entity_id as! u64, ai.x, ai.y, ai.z, ai.pitch, ai.yaw, on_ground, w.age as! u64);
+        broadcast_game_packet_except(s, peer_idx, g_bmv_pkt);
     }
     // Process ServerAuthoritativeBlockBreaking actions from PlayerAuthInput.BlockActions
     for ba in ai.block_actions {
