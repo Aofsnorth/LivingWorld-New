@@ -1403,6 +1403,12 @@ fn test_java_26_3_gamemode_player_info_and_respawn_bundles() {
     var resp_body: u8[>..] = [];
     codec::write_i32(resp_body, 0);
     java_proto::handle_play_actions(jsrv, c1, java_packets::SB_PLAY_CLIENT_CMD, resp_body, w, pmgr, perms, drop_store, mobs, containers);
+    for _ in 2 {
+        jsrv.tick_count++;
+        if c1.respawn_tick >= 0 {
+            java_proto::sync_player_respawn(jsrv, c1, pmgr, mobs, drop_store);
+        }
+    }
 
     var rx: u8[>..] = [];
     var rx_tries = 0;
