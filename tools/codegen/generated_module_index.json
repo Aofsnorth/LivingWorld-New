@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "50fb3346ed027c692d4d7c71c30cb5035b63018105ba1c804fda7928afdd402c",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -216,9 +216,15 @@
       "src/world/convert.goose",
       "src/world/convert_bedrock.goose",
       "src/world/crack.goose",
+      "src/world/crack_mining.goose",
+      "src/world/crack_support.goose",
       "src/world/dimension.goose",
       "src/world/fire.goose",
+      "src/world/fire_flammability.goose",
+      "src/world/fire_tick.goose",
       "src/world/fluid.goose",
+      "src/world/fluid_flow.goose",
+      "src/world/fluid_state.goose",
       "src/world/hunger.goose",
       "src/world/interact.goose",
       "src/world/interact/dripleaf.goose",
@@ -235,8 +241,10 @@
       "src/world/persistence_upgrade.goose",
       "src/world/randomticks.goose",
       "src/world/randomticks/growth.goose",
+      "src/world/randomticks/growth_crops.goose",
       "src/world/randomticks/helpers.goose",
       "src/world/randomticks/tick.goose",
+      "src/world/randomticks/tick_helpers.goose",
       "src/world/redstone.goose",
       "src/world/redstone/components.goose",
       "src/world/redstone/devices.goose",
@@ -329,5 +337,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 316
 }
