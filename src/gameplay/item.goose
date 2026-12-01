@@ -234,6 +234,7 @@ fn is_fire_resistant(id: u16) -> bool {
     if id == ITEM_AIR || id >= c_item_count() { return false; }
     var name: u8[>..] = [];
     c_item_append_name(id, name);
+    if name == "minecraft:netherite_upgrade_smithing_template" { return false; }
     return has_prefix(name, "minecraft:netherite_") || name == "minecraft:ancient_debris";
 }
 
@@ -367,7 +368,7 @@ fn spawn_egg_mob_name(id: u16, out: u8[>..]&) -> bool {
     return true;
 }
 
-// Official Java 26.3 armor knockback resistance (0.1 per Netherite armor piece).
+// Official Java 26.3 armor knockback resistance (0.1 per Netherite player/horse/nautilus armor piece).
 fn armor_knockback_resistance(id: u16) -> f64 {
     if id == ITEM_AIR || id >= c_item_count() { return 0.0; }
     var name: u8[>..] = [];
@@ -375,10 +376,41 @@ fn armor_knockback_resistance(id: u16) -> f64 {
     if has_prefix(name, "minecraft:netherite_") && armor_slot(id) > 0 {
         return 0.1;
     }
+    if name == "minecraft:netherite_horse_armor" || name == "minecraft:netherite_nautilus_armor" {
+        return 0.1;
+    }
     return 0.0;
 }
 
-// Official Java 26.3 weapon/tool base attack speed (attacks per second).
+// Official Java 26.3 body-slot animal armor defense points (wolf/horse/nautilus armor).
+fn animal_armor_defense(id: u16) -> f64 {
+    if id == ITEM_AIR || id >= c_item_count() { return 0.0; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    if name == "minecraft:leather_horse_armor" { return 3.0; }
+    if name == "minecraft:copper_horse_armor" || name == "minecraft:copper_nautilus_armor" { return 4.0; }
+    if name == "minecraft:iron_horse_armor" || name == "minecraft:iron_nautilus_armor" { return 5.0; }
+    if name == "minecraft:golden_horse_armor" || name == "minecraft:golden_nautilus_armor" { return 7.0; }
+    if name == "minecraft:diamond_horse_armor"
+        || name == "minecraft:diamond_nautilus_armor"
+        || name == "minecraft:wolf_armor" {
+        return 11.0;
+    }
+    if name == "minecraft:netherite_horse_armor" || name == "minecraft:netherite_nautilus_armor" { return 19.0; }
+    return 0.0;
+}
+
+// Official Java 26.3 body-slot animal armor toughness (diamond/netherite horse & nautilus armor).
+fn animal_armor_toughness(id: u16) -> f64 {
+    if id == ITEM_AIR || id >= c_item_count() { return 0.0; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    if name == "minecraft:diamond_horse_armor" || name == "minecraft:diamond_nautilus_armor" { return 2.0; }
+    if name == "minecraft:netherite_horse_armor" || name == "minecraft:netherite_nautilus_armor" { return 3.0; }
+    return 0.0;
+}
+
+// Official Java 26.3 weapon/tool base attack speed (attacks per second = 4.0 + attribute modifier).
 fn weapon_attack_speed(id: u16) -> f64 {
     if id == ITEM_AIR || id >= c_item_count() { return 4.0; }
     var name: u8[>..] = [];
@@ -387,8 +419,12 @@ fn weapon_attack_speed(id: u16) -> f64 {
     if has_suffix(name, "_pickaxe") { return 1.2; }
     if has_suffix(name, "_shovel") { return 1.0; }
     if has_suffix(name, "_axe") {
-        if has_prefix(name, "minecraft:wooden_") || has_prefix(name, "minecraft:stone_") { return 0.8; }
-        if has_prefix(name, "minecraft:iron_") || has_prefix(name, "minecraft:copper_") { return 0.9; }
+        if has_prefix(name, "minecraft:wooden_")
+            || has_prefix(name, "minecraft:stone_")
+            || has_prefix(name, "minecraft:copper_") {
+            return 0.8;
+        }
+        if has_prefix(name, "minecraft:iron_") { return 0.9; }
         return 1.0; // golden, diamond, netherite
     }
     if has_suffix(name, "_hoe") {
@@ -396,6 +432,16 @@ fn weapon_attack_speed(id: u16) -> f64 {
         if has_prefix(name, "minecraft:stone_") || has_prefix(name, "minecraft:copper_") { return 2.0; }
         if has_prefix(name, "minecraft:iron_") { return 3.0; }
         return 4.0; // diamond, netherite
+    }
+    if has_suffix(name, "_spear") {
+        if has_prefix(name, "minecraft:wooden_") { return 4.0 - 2.4615384340286255; }
+        if has_prefix(name, "minecraft:stone_") { return 4.0 - 2.666666626930237; }
+        if has_prefix(name, "minecraft:copper_") { return 4.0 - 2.8235294818878174; }
+        if has_prefix(name, "minecraft:iron_") || has_prefix(name, "minecraft:golden_") {
+            return 4.0 - 2.9473683834075928;
+        }
+        if has_prefix(name, "minecraft:diamond_") { return 4.0 - 3.0476189851760864; }
+        if has_prefix(name, "minecraft:netherite_") { return 4.0 - 3.13043475151062; }
     }
     if name == "minecraft:trident" { return 1.1; }
     if name == "minecraft:mace" { return 0.6; }
