@@ -9,6 +9,7 @@ import gameplay.crafting;
 import gameplay.container;
 import world.world;
 import entity.player;
+import protocol.codec;
 import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
@@ -160,6 +161,7 @@ fn handle_quick_craft_drag(
     let is_table = has_open_win && c.open_window_type == MENU_TYPE_CRAFTING;
     let is_chest = has_open_win && (c.open_window_type == MENU_TYPE_GENERIC_9X3 || c.open_window_type == MENU_TYPE_SHULKER_BOX);
     let is_furnace = has_open_win && (c.open_window_type == MENU_TYPE_FURNACE || c.open_window_type == MENU_TYPE_BLAST_FURNACE || c.open_window_type == MENU_TYPE_SMOKER);
+    let is_brewing = has_open_win && c.open_window_type == MENU_TYPE_BREWING_STAND;
     let is_player_win = win_id == 0;
     let nslots = c.drag_slots.len as i32;
     let per_slot: i32 = if c.drag_mode == 1 {
@@ -213,6 +215,25 @@ fn handle_quick_craft_drag(
                     if sl >= 30 && sl <= 38 { inv_idx = sl - 30; }
                     else if sl >= 3 && sl <= 29 { inv_idx = sl + 6; }
                     if inv_idx >= 0 && inv_idx <= player::SLOT_OFFHAND_LEGACY && apply_drag_add(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, per_slot) {
+                        let st = pmgr.players[c.player_idx].inventory[inv_idx];
+                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                    }
+                }
+            } else if is_brewing {
+                let bidx = ensure_java_brewing_stand(c.open_bx, c.open_by, c.open_bz);
+                if sl == BREWING_SLOT_INGREDIENT {
+                    if is_brewing_ingredient_item(c.cursor.item_id) && apply_drag_add(g_java_brewing_stands[bidx].data.ingredient, c.cursor, per_slot) {
+                        let st = g_java_brewing_stands[bidx].data.ingredient;
+                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                    }
+                } else if sl == BREWING_SLOT_FUEL {
+                    if is_brewing_fuel_item(c.cursor.item_id) && apply_drag_add(g_java_brewing_stands[bidx].data.fuel, c.cursor, per_slot) {
+                        let st = g_java_brewing_stands[bidx].data.fuel;
+                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                    }
+                } else if sl >= 5 && sl <= 40 {
+                    let inv_idx: i64 = if sl >= 32 { sl - 32 } else { sl + 4 };
+                    if apply_drag_add(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, per_slot) {
                         let st = pmgr.players[c.player_idx].inventory[inv_idx];
                         java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
                     }
@@ -392,6 +413,48 @@ fn sync_brewing_stand_block_state(s: Server&, w: world::World&, bidx: i64) {
     }
 }
 
+// Encode full 41-slot SetContainerContent for an open Brewing Stand window (3 bottles,
+// ingredient, fuel, 27 main inventory, 9 hotbar) plus carried cursor item.
+fn encode_brewing_stand_content(
+    out:      u8[>..]&,
+    win_id:   i32,
+    state_id: i32,
+    bidx:     i64,
+    p:        player::Player&,
+    carried:  item::ItemStack,
+) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, win_id);
+    codec::write_i32(body, state_id);
+    codec::write_i32(body, BREWING_CONTENT_SLOT_COUNT);
+    if bidx >= 0 && bidx < g_java_brewing_stands.len {
+        for bi in BREWING_BOTTLE_COUNT {
+            java_packets::write_slot_stack(body, g_java_brewing_stands[bidx].bottle_items[bi]);
+        }
+        java_packets::write_slot_stack(body, g_java_brewing_stands[bidx].data.ingredient);
+        java_packets::write_slot_stack(body, g_java_brewing_stands[bidx].data.fuel);
+    } else {
+        for _ in 5 { java_packets::write_slot_stack(body, item::empty_stack()); }
+    }
+    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(body, p.inventory[player::HOTBAR_SIZE + i]); }
+    for i in player::HOTBAR_SIZE { java_packets::write_slot_stack(body, p.inventory[i]); }
+    java_packets::write_slot_stack(body, carried);
+    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, body);
+}
+
+// Encode SetContainerData properties (0 = brew time remaining, 1 = fuel uses) for an open Brewing Stand.
+fn encode_brewing_stand_data(out: u8[>..]&, win_id: i32, bidx: i64) {
+    if bidx < 0 || bidx >= g_java_brewing_stands.len { return; }
+    let d = g_java_brewing_stands[bidx].data;
+    let brew_rem: i16 = if d.brew_ticks > 0 && d.brew_ticks < container::BREW_TIME_TICKS {
+        (container::BREW_TIME_TICKS - d.brew_ticks) as i16
+    } else {
+        0
+    };
+    java_packets::encode_set_container_data(out, win_id, BREWING_PROP_BREW_TIME, brew_rem);
+    java_packets::encode_set_container_data(out, win_id, BREWING_PROP_FUEL, d.fuel_uses as i16);
+}
+
 // Handle Java 26.3 ContainerClick for an open Brewing Stand window (MENU_TYPE_BREWING_STAND = 11):
 // slots 0..2 = bottles, slot 3 = ingredient, slot 4 = fuel (blaze powder),
 // slots 5..31 = player main inventory (inv[9..35]), slots 32..40 = player hotbar (inv[0..8]).
@@ -466,6 +529,11 @@ fn handle_brewing_stand_container_click(
                 } else {
                     c.cursor.count--;
                 }
+                sync_brewing_stand_block_state(s, w, bidx);
+            } else if is_brewing_bottle_item(c.cursor.item_id) && c.cursor.count == 1 && !item::is_empty(g_java_brewing_stands[bidx].bottle_items[bi]) {
+                let tmp = g_java_brewing_stands[bidx].bottle_items[bi];
+                g_java_brewing_stands[bidx].bottle_items[bi] = c.cursor;
+                c.cursor = tmp;
                 sync_brewing_stand_block_state(s, w, bidx);
             }
             var spkt: u8[>..] = [];

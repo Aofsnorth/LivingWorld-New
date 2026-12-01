@@ -37,18 +37,21 @@ const MENU_TYPE_SHULKER_BOX:   i32 = 20;
 const MENU_TYPE_SMOKER:        i32 = 22;
 
 // Java 26.3 ContainerClick modes, special slots, and button indices.
-const CLICK_MODE_PICKUP:       i32 = 0;
-const CLICK_MODE_QUICK_MOVE:   i32 = 1;
-const CLICK_MODE_SWAP:         i32 = 2;
-const CLICK_MODE_THROW:        i32 = 4;
-const CLICK_MODE_QUICK_CRAFT:  i32 = 5;
-const CLICK_MODE_PICKUP_ALL:   i32 = 6;
-const CONTAINER_SLOT_OUTSIDE:  i16 = -999;
-const SWAP_BUTTON_OFFHAND:     i8  = 40;
-const CHEST_SLOT_COUNT:        i64 = 27;
-const BREWING_BOTTLE_COUNT:    i64 = 3;
-const BREWING_SLOT_INGREDIENT: i16 = 3;
-const BREWING_SLOT_FUEL:       i16 = 4;
+const CLICK_MODE_PICKUP:          i32 = 0;
+const CLICK_MODE_QUICK_MOVE:      i32 = 1;
+const CLICK_MODE_SWAP:            i32 = 2;
+const CLICK_MODE_THROW:           i32 = 4;
+const CLICK_MODE_QUICK_CRAFT:     i32 = 5;
+const CLICK_MODE_PICKUP_ALL:      i32 = 6;
+const CONTAINER_SLOT_OUTSIDE:     i16 = -999;
+const SWAP_BUTTON_OFFHAND:        i8  = 40;
+const CHEST_SLOT_COUNT:           i64 = 27;
+const BREWING_BOTTLE_COUNT:       i64 = 3;
+const BREWING_SLOT_INGREDIENT:    i16 = 3;
+const BREWING_SLOT_FUEL:          i16 = 4;
+const BREWING_CONTENT_SLOT_COUNT: i32 = 41;
+const BREWING_PROP_BREW_TIME:     i16 = 0;
+const BREWING_PROP_FUEL:          i16 = 1;
 
 // Java 26.3 Serverbound Play packet IDs not declared in java_packets::constants.
 const SB_PLAY_CHUNK_BATCH_RECEIVED: i32 = 11; // 0x0B minecraft:chunk_batch_received
