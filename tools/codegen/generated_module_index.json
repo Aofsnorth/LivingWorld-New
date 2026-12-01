@@ -1,23 +1,40 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "3a9a5a2eddf029c5832f9ff9668b59ffd37c309c8090d0fe4025dce991d5496a",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
       "src/command/advancement.goose",
       "src/command/advancement_data.goose",
+      "src/command/advancement_data_adv_b.goose",
+      "src/command/advancement_data_end_adv_a.goose",
+      "src/command/advancement_data_husbandry.goose",
+      "src/command/advancement_data_story_nether.goose",
+      "src/command/advancement_store.goose",
       "src/command/cmd_admin.goose",
+      "src/command/cmd_admin_bans.goose",
       "src/command/cmd_damage.goose",
+      "src/command/cmd_damage_types.goose",
       "src/command/cmd_player.goose",
+      "src/command/cmd_player_inv.goose",
       "src/command/cmd_player_meta.goose",
+      "src/command/cmd_player_meta_score.goose",
+      "src/command/cmd_player_meta_store.goose",
       "src/command/cmd_world.goose",
       "src/command/cmd_world_blocks.goose",
+      "src/command/cmd_world_border.goose",
       "src/command/command.goose",
       "src/command/dispatch.goose",
+      "src/command/dispatch_exec_cond.goose",
+      "src/command/dispatch_execute.goose",
       "src/command/gamerule.goose",
       "src/command/parser.goose",
+      "src/command/parser_coords.goose",
+      "src/command/parser_types.goose",
       "src/command/recipe_book.goose",
       "src/command/registry.goose",
-      "src/command/selector.goose"
+      "src/command/selector.goose",
+      "src/command/selector_meta.goose",
+      "src/command/selector_parse.goose"
     ],
     "src/core": [
       "src/core/access.goose",
@@ -329,5 +346,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 325
 }
