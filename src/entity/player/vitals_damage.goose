@@ -285,8 +285,9 @@ fn update_movement_at_ns_rules(
             && eff_fall > combat::VANILLA_FALL_SAFE_BLOCKS
             && (p.gamemode == 0 || p.gamemode == 2)
             && !has_effect(p, EFFECT_SLOW_FALLING) {
-            let raw = combat::vanilla_fall_damage(eff_fall, p.feather_falling_level);
-            fall_dmg = apply_damage_with_epf_cause(p, raw, false, true, p.protection_epf, "fall");
+            let raw = combat::vanilla_fall_damage(eff_fall, 0);
+            let ff_epf = if p.feather_falling_level > 0 { p.feather_falling_level * 3 } else { 0 };
+            fall_dmg = apply_damage_with_epf_cause(p, raw, false, true, p.protection_epf + ff_epf, "fall");
         }
         p.fall_distance = 0.0;
     }
@@ -622,11 +623,10 @@ fn tick_player_suffocation(p: Player&, w: world::World&) -> f64 {
     }
     p.suffocation_ticks++;
     if p.invuln_ticks > 0 { return 0.0; }
-    record_damage_cause(p, "inWall", "");
-    return apply_damage(p, 1.0, false, true);
+    return apply_damage_with_epf_cause(p, 1.0, false, true, p.protection_epf, "inWall");
 }
 
-// Tick powder snow freezing (Java 26.3: +1/tick up to 140, 1 HP every 40 ticks above 140 unless leather armor).
+// Tick powder snow freezing (Java 26.3: +1/tick up to 140, 1 HP every 40 ticks while fully frozen unless leather armor or on fire).
 fn tick_player_powder_snow_freeze(p: Player&, w: world::World&, freeze_damage_enabled: bool) -> f64 {
     if !p.online || !p.alive || p.gamemode == 1 || p.gamemode == 3 {
         p.frozen_ticks = 0;
@@ -641,14 +641,16 @@ fn tick_player_powder_snow_freeze(p: Player&, w: world::World&, freeze_damage_en
     let in_ps = (!blocks::is_air_like(feet) && blocks::props(feet).name == "minecraft:powder_snow")
         || (!blocks::is_air_like(body) && blocks::props(body).name == "minecraft:powder_snow");
     p.in_powder_snow = in_ps;
-    if in_ps && !wearing_any_leather_armor(p) {
-        if p.frozen_ticks < MAX_FROZEN_TICKS + FREEZE_DAMAGE_TICK {
-            p.frozen_ticks++;
-        }
-        if freeze_damage_enabled && p.frozen_ticks >= MAX_FROZEN_TICKS
+    if in_ps && !wearing_any_leather_armor(p) && !p.on_fire {
+        p.frozen_ticks++;
+        if p.frozen_ticks >= MAX_FROZEN_TICKS
             && ((p.frozen_ticks - MAX_FROZEN_TICKS) % FREEZE_DAMAGE_TICK) == 0 {
-            record_damage_cause(p, "freeze", "");
-            return apply_damage(p, 1.0, false, true);
+            if p.frozen_ticks > MAX_FROZEN_TICKS {
+                p.frozen_ticks = MAX_FROZEN_TICKS;
+            }
+            if freeze_damage_enabled {
+                return apply_damage_with_epf_cause(p, 1.0, false, true, p.protection_epf, "freeze");
+            }
         }
     } else if p.frozen_ticks > 0 {
         p.frozen_ticks -= 2;
