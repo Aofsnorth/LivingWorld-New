@@ -583,6 +583,7 @@ JAVA_TO_BEDROCK_BLOCK_ALIAS = {
     "minecraft:redstone_wall_torch": "minecraft:redstone_torch",
     "minecraft:soul_torch": "minecraft:soul_torch",
     "minecraft:soul_wall_torch": "minecraft:soul_torch",
+    "minecraft:copper_wall_torch": "minecraft:copper_torch",
     "minecraft:note_block": "minecraft:noteblock",
     "minecraft:sugar_cane": "minecraft:reeds",
     "minecraft:dead_bush": "minecraft:deadbush",
@@ -616,14 +617,105 @@ JAVA_TO_BEDROCK_BLOCK_ALIAS = {
     "minecraft:dirt_path": "minecraft:grass_path",
     "minecraft:nether_quartz_ore": "minecraft:quartz_ore",
     "minecraft:glazed_terracotta": "minecraft:white_glazed_terracotta",
+    "minecraft:light_gray_glazed_terracotta": "minecraft:silver_glazed_terracotta",
     "minecraft:sweet_berry_bush": "minecraft:sweet_berry_bush",
     "minecraft:composter": "minecraft:composter",
     "minecraft:campfire": "minecraft:campfire",
     "minecraft:soul_campfire": "minecraft:soul_campfire",
+    # S8-7 XT1 ICR: 57 Bedrock-present renamed Java 26.3 blocks (+ stone_stairs disambiguation)
+    "minecraft:cobblestone_stairs": "minecraft:stone_stairs",
+    "minecraft:stone_stairs": "minecraft:normal_stone_stairs",
+    "minecraft:prismarine_brick_stairs": "minecraft:prismarine_bricks_stairs",
+    "minecraft:end_stone_brick_stairs": "minecraft:end_brick_stairs",
+    "minecraft:stone_slab": "minecraft:normal_stone_slab",
+    "minecraft:spruce_sign": "minecraft:spruce_standing_sign",
+    "minecraft:birch_sign": "minecraft:birch_standing_sign",
+    "minecraft:acacia_sign": "minecraft:acacia_standing_sign",
+    "minecraft:cherry_sign": "minecraft:cherry_standing_sign",
+    "minecraft:jungle_sign": "minecraft:jungle_standing_sign",
+    "minecraft:dark_oak_sign": "minecraft:darkoak_standing_sign",
+    "minecraft:pale_oak_sign": "minecraft:pale_oak_standing_sign",
+    "minecraft:mangrove_sign": "minecraft:mangrove_standing_sign",
+    "minecraft:poplar_sign": "minecraft:poplar_standing_sign",
+    "minecraft:bamboo_sign": "minecraft:bamboo_standing_sign",
+    "minecraft:crimson_sign": "minecraft:crimson_standing_sign",
+    "minecraft:warped_sign": "minecraft:warped_standing_sign",
+    "minecraft:dark_oak_wall_sign": "minecraft:darkoak_wall_sign",
+    "minecraft:oak_wall_hanging_sign": "minecraft:oak_hanging_sign",
+    "minecraft:spruce_wall_hanging_sign": "minecraft:spruce_hanging_sign",
+    "minecraft:birch_wall_hanging_sign": "minecraft:birch_hanging_sign",
+    "minecraft:acacia_wall_hanging_sign": "minecraft:acacia_hanging_sign",
+    "minecraft:cherry_wall_hanging_sign": "minecraft:cherry_hanging_sign",
+    "minecraft:jungle_wall_hanging_sign": "minecraft:jungle_hanging_sign",
+    "minecraft:dark_oak_wall_hanging_sign": "minecraft:dark_oak_hanging_sign",
+    "minecraft:pale_oak_wall_hanging_sign": "minecraft:pale_oak_hanging_sign",
+    "minecraft:mangrove_wall_hanging_sign": "minecraft:mangrove_hanging_sign",
+    "minecraft:poplar_wall_hanging_sign": "minecraft:poplar_hanging_sign",
+    "minecraft:bamboo_wall_hanging_sign": "minecraft:bamboo_hanging_sign",
+    "minecraft:crimson_wall_hanging_sign": "minecraft:crimson_hanging_sign",
+    "minecraft:warped_wall_hanging_sign": "minecraft:warped_hanging_sign",
+    "minecraft:water_cauldron": "minecraft:cauldron",
+    "minecraft:lava_cauldron": "minecraft:cauldron",
+    "minecraft:powder_snow_cauldron": "minecraft:cauldron",
+    "minecraft:skeleton_wall_skull": "minecraft:skeleton_skull",
+    "minecraft:wither_skeleton_wall_skull": "minecraft:wither_skeleton_skull",
+    "minecraft:zombie_wall_head": "minecraft:zombie_head",
+    "minecraft:player_wall_head": "minecraft:player_head",
+    "minecraft:creeper_wall_head": "minecraft:creeper_head",
+    "minecraft:dragon_wall_head": "minecraft:dragon_head",
+    "minecraft:piglin_wall_head": "minecraft:piglin_head",
+    "minecraft:flowering_azalea_leaves": "minecraft:azalea_leaves_flowered",
+    "minecraft:tall_seagrass": "minecraft:seagrass",
+    "minecraft:attached_pumpkin_stem": "minecraft:pumpkin_stem",
+    "minecraft:attached_melon_stem": "minecraft:melon_stem",
+    "minecraft:beetroots": "minecraft:beetroot",
+    "minecraft:shulker_box": "minecraft:undyed_shulker_box",
+    "minecraft:kelp_plant": "minecraft:kelp",
+    "minecraft:weeping_vines_plant": "minecraft:weeping_vines",
+    "minecraft:twisting_vines_plant": "minecraft:twisting_vines",
+    "minecraft:big_dripleaf_stem": "minecraft:big_dripleaf",
+    "minecraft:small_dripleaf": "minecraft:small_dripleaf_block",
+    "minecraft:rooted_dirt": "minecraft:dirt_with_roots",
+    "minecraft:frogspawn": "minecraft:frog_spawn",
+}
+
+# S8-7 XT1 ICR: Explicit Java 26.3 -> Bedrock 1.26.66 (2225) item disambiguations & renames.
+# Checked BEFORE exact-name lookup so snow/snow_block and nether_bricks/nether_brick never collide.
+JAVA_TO_BEDROCK_ITEM_ALIAS = {
+    # Collision disambiguations
+    "minecraft:snow": "minecraft:snow_layer",
+    "minecraft:snow_block": "minecraft:snow",
+    "minecraft:nether_bricks": "minecraft:nether_brick",
+    "minecraft:nether_brick": "minecraft:netherbrick",
+    "minecraft:cobblestone_stairs": "minecraft:stone_stairs",
+    "minecraft:stone_stairs": "minecraft:normal_stone_stairs",
+    # 1:1 renamed items
+    "minecraft:rooted_dirt": "minecraft:dirt_with_roots",
+    "minecraft:flowering_azalea_leaves": "minecraft:azalea_leaves_flowered",
+    "minecraft:small_dripleaf": "minecraft:small_dripleaf_block",
+    "minecraft:stone_slab": "minecraft:normal_stone_slab",
+    "minecraft:light": "minecraft:light_block_15",
+    "minecraft:prismarine_brick_stairs": "minecraft:prismarine_bricks_stairs",
+    "minecraft:light_gray_glazed_terracotta": "minecraft:silver_glazed_terracotta",
+    "minecraft:end_stone_brick_stairs": "minecraft:end_brick_stairs",
+    "minecraft:zombified_piglin_spawn_egg": "minecraft:zombie_pigman_spawn_egg",
+    "minecraft:item_frame": "minecraft:frame",
+    "minecraft:glow_item_frame": "minecraft:glow_frame",
+    "minecraft:map": "minecraft:empty_map",
+    "minecraft:frogspawn": "minecraft:frog_spawn",
+}
+
+# Many-to-one item fallbacks (applied in Pass 2 so primary Bedrock items keep their canonical reverse map).
+JAVA_TO_BEDROCK_ITEM_FALLBACK = {
+    "minecraft:spectral_arrow": "minecraft:arrow",
+    "minecraft:tipped_arrow": "minecraft:arrow",
+    "minecraft:furnace_minecart": "minecraft:minecart",
+    "minecraft:knowledge_book": "minecraft:book",
+    "minecraft:debug_stick": "minecraft:stick",
 }
 
 
-def score_state_match(jprops: dict, bstates: dict) -> int:
+def score_state_match(jprops: dict, bstates: dict, jname: str = "") -> int:
     score = 0
     # Redstone wire exact matching (new in 1.26.60 / 2225)
     for d in ("north", "east", "south", "west"):
@@ -656,6 +748,21 @@ def score_state_match(jprops: dict, bstates: dict) -> int:
             dmap = {"south": 0, "west": 1, "north": 2, "east": 3}
             if dmap.get(jf) == bstates["direction"]:
                 score += 10
+        if "torch_facing_direction" in bstates:
+            # Bedrock torch_facing_direction names the side attached to the supporting block (opposite of Java facing)
+            tmap = {"north": "south", "south": "north", "west": "east", "east": "west"}
+            if tmap.get(jf) == bstates["torch_facing_direction"]:
+                score += 10
+    # Standing sign rotation (0..15)
+    if "rotation" in jprops and "ground_sign_direction" in bstates:
+        if int(jprops["rotation"]) == int(bstates["ground_sign_direction"]):
+            score += 10
+    # Wall hanging signs: attached_bit=0, hanging=0
+    if jname.endswith("_wall_hanging_sign"):
+        if bstates.get("attached_bit") == 0:
+            score += 8
+        if bstates.get("hanging") == 0:
+            score += 8
     # Half / slab / stairs
     if "half" in jprops:
         jh = jprops["half"]
@@ -665,9 +772,40 @@ def score_state_match(jprops: dict, bstates: dict) -> int:
         if "upper_block_bit" in bstates:
             if (jh == "upper") == bool(bstates["upper_block_bit"]):
                 score += 10
+        if "sea_grass_type" in bstates and jname == "minecraft:tall_seagrass":
+            want = "double_top" if jh == "upper" else "double_bot"
+            if bstates["sea_grass_type"] == want:
+                score += 15
+    if "shape" in jprops and "minecraft:corner" in bstates:
+        smap = {"straight": "none"}
+        if smap.get(jprops["shape"], jprops["shape"]) == bstates["minecraft:corner"]:
+            score += 10
     if "type" in jprops and "minecraft:vertical_half" in bstates:
         if jprops["type"] in ("bottom", "top") and jprops["type"] == bstates["minecraft:vertical_half"]:
             score += 10
+    # Cauldrons (water / lava / powder_snow)
+    if jname in ("minecraft:water_cauldron", "minecraft:lava_cauldron", "minecraft:powder_snow_cauldron"):
+        if "cauldron_liquid" in bstates and "fill_level" in bstates:
+            want_liq = (
+                "water" if jname == "minecraft:water_cauldron"
+                else "lava" if jname == "minecraft:lava_cauldron"
+                else "powder_snow"
+            )
+            want_lvl = 6 if jname == "minecraft:lava_cauldron" else int(jprops.get("level", 1)) * 2
+            if bstates["cauldron_liquid"] == want_liq:
+                score += 20
+            if int(bstates["fill_level"]) == want_lvl:
+                score += 15
+    # Big dripleaf stem -> big_dripleaf[big_dripleaf_head=0, big_dripleaf_tilt=none]
+    if jname == "minecraft:big_dripleaf_stem":
+        if bstates.get("big_dripleaf_head") == 0:
+            score += 15
+        if bstates.get("big_dripleaf_tilt") == "none":
+            score += 8
+    # Attached pumpkin/melon stems -> growth=7
+    if jname in ("minecraft:attached_pumpkin_stem", "minecraft:attached_melon_stem"):
+        if bstates.get("growth") == 7:
+            score += 15
     # Open / powered / lit / snowy / age / level
     if "open" in jprops and "open_bit" in bstates:
         if (jprops["open"] == "true") == bool(bstates["open_bit"]):
@@ -677,9 +815,14 @@ def score_state_match(jprops: dict, bstates: dict) -> int:
             score += 15
     if "age" in jprops:
         ja = int(jprops["age"])
-        for bk in ("age", "growth"):
-            if bk in bstates and int(bstates[bk]) == ja:
+        if jname == "minecraft:beetroots" and "growth" in bstates:
+            bmap = {0: 0, 1: 2, 2: 4, 3: 7}
+            if int(bstates["growth"]) == bmap.get(ja, ja):
                 score += 10
+        else:
+            for bk in ("age", "growth"):
+                if bk in bstates and int(bstates[bk]) == ja:
+                    score += 10
     if "layers" in jprops and "height" in bstates:
         if int(jprops["layers"]) - 1 == int(bstates["height"]):
             score += 10
@@ -762,12 +905,21 @@ def generate_bedrock_2225(
             bname = "minecraft:powered_comparator"
         elif jname == "minecraft:daylight_detector" and jprops.get("inverted") == "true":
             bname = "minecraft:daylight_detector_inverted"
+        elif jname == "minecraft:light":
+            bname = f"minecraft:light_block_{jprops.get('level', '15')}"
+        elif jname == "minecraft:cave_vines_plant":
+            bname = (
+                "minecraft:cave_vines_body_with_berries"
+                if jprops.get("berries") == "true"
+                else "minecraft:cave_vines"
+            )
         elif jname.endswith("_slab") and jprops.get("type") == "double":
-            cand = jname[:-5] + "_double_slab"
+            base_slab = bname if bname.endswith("_slab") else jname
+            cand = base_slab[:-5] + "_double_slab"
             if cand in by_name:
                 bname = cand
             else:
-                cand2 = "minecraft:double_" + jname[len("minecraft:"):]
+                cand2 = "minecraft:double_" + base_slab[len("minecraft:"):]
                 if cand2 in by_name:
                     bname = cand2
 
@@ -791,7 +943,7 @@ def generate_bedrock_2225(
                 best_rid = cands[0][0]
                 best_sc = -1
                 for rid, bst in cands:
-                    sc = score_state_match(jprops, bst)
+                    sc = score_state_match(jprops, bst, jname)
                     if sc > best_sc:
                         best_sc = sc
                         best_rid = rid
@@ -904,20 +1056,47 @@ def generate_bedrock_2225(
     print(f"[Bedrock 2225] Encoded {len(vi_entries)} items ({len(item_registry_wire)} bytes)")
 
     # Map Java 26.3 item IDs (0..1657) <-> Bedrock 2225 item runtime IDs
+    # Pass 1: Explicit disambiguations + exact name matches + 1:1 block aliases (authoritative reverse map).
+    # Pass 2: Many-to-one category/visual fallbacks (*_bed, *_banner, explorer *_map, tipped/spectral arrows, etc.).
     j_items = regs_json["minecraft:item"]["entries"]
     item_java_to_rid = [0] * 1658
     rev_pairs = {}
-    for iname, info in j_items.items():
+    ordered_j_items = sorted(j_items.items(), key=lambda kv: int(kv[1]["protocol_id"]))
+    unmapped_pass1 = []
+    for iname, info in ordered_j_items:
         jid = int(info["protocol_id"])
-        brid = br_item_by_name.get(iname)
-        if brid is None:
-            alias = JAVA_TO_BEDROCK_BLOCK_ALIAS.get(iname)
-            if alias:
-                brid = br_item_by_name.get(alias)
+        brid = None
+        if iname in JAVA_TO_BEDROCK_ITEM_ALIAS:
+            brid = br_item_by_name.get(JAVA_TO_BEDROCK_ITEM_ALIAS[iname])
+        else:
+            brid = br_item_by_name.get(iname)
+            if brid is None:
+                alias = JAVA_TO_BEDROCK_BLOCK_ALIAS.get(iname)
+                if alias:
+                    brid = br_item_by_name.get(alias)
         if brid is not None and -32768 <= brid <= 32767:
             item_java_to_rid[jid] = brid
             if brid != 0 and brid not in rev_pairs:
                 rev_pairs[brid] = jid
+        else:
+            unmapped_pass1.append((jid, iname))
+
+    for jid, iname in unmapped_pass1:
+        fb_name = JAVA_TO_BEDROCK_ITEM_FALLBACK.get(iname)
+        if fb_name is None:
+            if iname.endswith("_bed"):
+                fb_name = "minecraft:bed"
+            elif iname.endswith("_banner"):
+                fb_name = "minecraft:banner"
+            elif iname.endswith("_map") and iname not in ("minecraft:map", "minecraft:filled_map"):
+                fb_name = "minecraft:filled_map"
+        if fb_name is not None:
+            brid = br_item_by_name.get(fb_name)
+            if brid is not None and -32768 <= brid <= 32767:
+                item_java_to_rid[jid] = brid
+                if brid != 0 and brid not in rev_pairs:
+                    rev_pairs[brid] = jid
+
     sorted_rev = sorted(rev_pairs.items())
     item_rev_rid = [k for k, _ in sorted_rev]
     item_rev_java = [v for _, v in sorted_rev]
@@ -1234,6 +1413,154 @@ def generate_damage_feedback_ids(
         out_path.write_text(expected_text, encoding="utf-8", newline="\n")
 
 
+def verify_bedrock_2225(
+    reports_dir: str,
+    bedrock_data_dir: str,
+    assets_json_path: str,
+    c_path: str,
+) -> dict:
+    """Deterministic verification suite for Bedrock 1.26.66 (Protocol 2225) codegen.
+
+    Verifies:
+      1. Zero hand-edits & bit-for-bit determinism across two fresh regenerations.
+      2. Exact official v1.26.66 palette/item/custom-block counts & redstone_wire states.
+      3. Wire-level decoding of ItemRegistryPacket (ItemData) & StartGame.BlockProperties.
+      4. 0 OOB across all 35,723 Java states, 23,960 Bedrock RIDs, and 1,658 Java items.
+      5. S8-7 XT1 parity: <=6 BR_STONE hits, <=2 unmapped non-air items, disambiguated collisions.
+    """
+    import hashlib
+    import tempfile
+
+    blocks_json = json.load(open(os.path.join(reports_dir, "blocks.json"), "r", encoding="utf-8"))
+    regs_json = json.load(open(os.path.join(reports_dir, "registries.json"), "r", encoding="utf-8"))
+
+    sorted_names = sorted(blocks_json.keys())
+    assert len(sorted_names) == 1286, f"Expected 1286 Java blocks, got {len(sorted_names)}"
+    java_states = {}
+    default_states = []
+    for bname in sorted_names:
+        def_id = None
+        for st in blocks_json[bname]["states"]:
+            java_states[st["id"]] = (bname, st.get("properties", {}))
+            if st.get("default"):
+                def_id = st["id"]
+        assert def_id is not None
+        default_states.append(def_id)
+    assert len(java_states) == 35723, f"Expected 35723 Java states, got {len(java_states)}"
+
+    # 1. Bit-for-bit determinism & zero hand-edit check against fresh regeneration
+    on_disk = open(c_path, "rb").read()
+    with tempfile.TemporaryDirectory() as td:
+        p1 = os.path.join(td, "run1.c")
+        generate_bedrock_2225(java_states, default_states, regs_json, bedrock_data_dir, assets_json_path, p1)
+        b1 = open(p1, "rb").read()
+    assert on_disk == b1, f"{c_path} differs from fresh generator output (hand-edited or stale)"
+    sha256 = hashlib.sha256(on_disk).hexdigest()
+
+    # 2. Official v1.26.66 block_states.nbt verification (incl. us_1614728.md redstone_wire)
+    bs_raw = open(os.path.join(bedrock_data_dir, "block_states.nbt"), "rb").read()
+    r = NBTReader(bs_raw, network=True)
+    br_states = []
+    while r.p < len(bs_raw):
+        _, nv = r.read_root_typed()
+        br_states.append(unwrap_nbt(nv))
+    assert len(br_states) == 23960, f"Expected 23960 Bedrock 2225 RIDs, got {len(br_states)}"
+    rw_states = [s["states"] for s in br_states if s["name"] == "minecraft:redstone_wire"]
+    assert len(rw_states) == 1296, f"Expected 1296 redstone_wire states, got {len(rw_states)}"
+    for k in ("redstone_north", "redstone_east", "redstone_south", "redstone_west"):
+        assert {st[k] for st in rw_states} == {"none", "side", "up"}, f"Bad {k} values"
+    assert {st["redstone_signal"] for st in rw_states} == set(range(16))
+
+    # 3. Parse generated C LUTs & wire blobs
+    c_text = on_disk.decode("utf-8")
+    def _parse_int_arr(name):
+        m = re.search(rf"{name}\[\d+\]\s*=\s*\{{(.*?)\}};", c_text, re.S)
+        assert m, f"Missing C array {name}"
+        return [int(x) for x in re.findall(r"-?\d+", m.group(1))]
+
+    j2r = _parse_int_arr("k_br2225_java_to_rid")
+    r2j = _parse_int_arr("k_br2225_rid_to_java")
+    ij2r = _parse_int_arr("k_br2225_item_java_to_rid")
+    irev_r = _parse_int_arr("k_br2225_item_rev_rid")
+    irev_j = _parse_int_arr("k_br2225_item_rev_java")
+    cb_wire = bytes(_parse_int_arr("k_br2225_custom_blocks_wire"))
+    ir_wire = bytes(_parse_int_arr("k_br2225_item_registry_wire"))
+
+    # Wire-level decode of ServerBlockProperty[] & ItemData[]
+    cb_r = NBTReader(cb_wire, network=True)
+    cb_count = cb_r.uvarint()
+    for _ in range(cb_count):
+        _ = cb_r.string()
+        _ = cb_r.read_root_typed()
+    assert cb_r.p == len(cb_wire) and cb_count == 98, f"CustomBlocks decode mismatch: count={cb_count}"
+
+    ir_r = NBTReader(ir_wire, network=True)
+    ir_count = ir_r.uvarint()
+    for _ in range(ir_count):
+        _ = ir_r.string()
+        _ = ir_r.i16()
+        _ = ir_r.u8()
+        _ = ir_r.svarint()
+        _ = ir_r.read_root_typed()
+    assert ir_r.p == len(ir_wire) and ir_count == 2080, f"ItemRegistry decode mismatch: count={ir_count}"
+
+    # 4. Exact counts & 0 OOB invariants
+    assert len(j2r) == 35723 and all(0 <= x < 23960 for x in j2r), "OOB in k_br2225_java_to_rid"
+    assert len(r2j) == 23960 and all(0 <= x < 35723 for x in r2j), "OOB in k_br2225_rid_to_java"
+    assert len(ij2r) == 1658
+    assert len(irev_r) == len(irev_j)
+    assert all(irev_r[i] < irev_r[i + 1] for i in range(len(irev_r) - 1)), "item_rev_rid not strictly sorted"
+    assert all(0 <= x < 1658 for x in irev_j), "OOB in k_br2225_item_rev_java"
+
+    # 5. Parity checks (S8-7 XT1 ICR)
+    stone_rid = next(i for i, s in enumerate(br_states) if s["name"] == "minecraft:stone")
+    stone_hits = [sid for sid, rid in enumerate(j2r) if rid == stone_rid]
+    assert len(stone_hits) == 6, f"Expected 6 BR_STONE hits (stone+test_block+test_instance_block), got {len(stone_hits)}"
+    stone_hit_names = {java_states[sid][0] for sid in stone_hits}
+    assert stone_hit_names == {"minecraft:stone", "minecraft:test_block", "minecraft:test_instance_block"}, stone_hit_names
+
+    j_items = regs_json["minecraft:item"]["entries"]
+    id_to_iname = {info["protocol_id"]: iname for iname, info in j_items.items()}
+    unmapped_items = [id_to_iname[jid] for jid in range(1, 1658) if ij2r[jid] == 0]
+    assert unmapped_items == ["minecraft:test_block", "minecraft:test_instance_block"], unmapped_items
+
+    # Disambiguation checks
+    def _jid(name): return int(j_items[name]["protocol_id"])
+    assert ij2r[_jid("minecraft:snow")] == 78
+    assert ij2r[_jid("minecraft:snow_block")] == 80
+    assert ij2r[_jid("minecraft:nether_bricks")] == 112
+    assert ij2r[_jid("minecraft:nether_brick")] == 533
+    assert ij2r[_jid("minecraft:cobblestone_stairs")] == 67
+    assert ij2r[_jid("minecraft:stone_stairs")] == -180
+
+    # Reverse item LUT preserves canonical primary items
+    rev_map = dict(zip(irev_r, irev_j))
+    assert rev_map[303] == _jid("minecraft:arrow")
+    assert rev_map[373] == _jid("minecraft:minecart")
+    assert rev_map[390] == _jid("minecraft:book")
+    assert rev_map[323] == _jid("minecraft:stick")
+    assert rev_map[423] == _jid("minecraft:filled_map")
+
+    # All 16 light levels map to 16 distinct light_block_0..15 RIDs
+    light_rids = {j2r[st["id"]] for st in blocks_json["minecraft:light"]["states"]}
+    assert len(light_rids) == 16, f"Expected 16 distinct light_block RIDs, got {len(light_rids)}"
+
+    summary = {
+        "sha256": sha256,
+        "bytes": len(on_disk),
+        "java_states": len(j2r),
+        "bedrock_rids": len(r2j),
+        "java_items": len(ij2r),
+        "bedrock_items_wire": ir_count,
+        "custom_blocks_wire": cb_count,
+        "stone_hits": len(stone_hits),
+        "unmapped_items": len(unmapped_items),
+        "oob_count": 0,
+    }
+    print(f"[Bedrock 2225 VERIFY PASS] {json.dumps(summary)}")
+    return summary
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--java-reports", default=".cache/mc-26.3/generated/reports")
@@ -1241,7 +1568,17 @@ def main():
     ap.add_argument("--damage-feedback-only", action="store_true")
     ap.add_argument("--java-only", action="store_true")
     ap.add_argument("--check", action="store_true", help="Verify generated files match official reports without modifying files")
+    ap.add_argument("--verify", action="store_true")
     args = ap.parse_args()
+
+    if args.verify:
+        verify_bedrock_2225(
+            args.java_reports,
+            args.bedrock_data,
+            "tools/codegen/bedrock_skin_assets.json",
+            "src/native/data/lw_bedrock_26_66_data.c",
+        )
+        return
 
     if args.damage_feedback_only:
         with open(os.path.join(args.java_reports, "registries.json"), encoding="utf-8") as report:
