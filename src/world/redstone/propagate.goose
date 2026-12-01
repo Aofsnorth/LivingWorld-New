@@ -99,6 +99,7 @@ fn propagate_collect(
 ) -> i32 {
     var seeds: BlockPos[>..] = [];
     seeds.push(BlockPos { x: sx, y: sy, z: sz });
+    let _ = notify_observers(w, sx, sy, sz);
     var seed_idx:      i64 = 0;
     var lamps_updated: i32 = 0;
 

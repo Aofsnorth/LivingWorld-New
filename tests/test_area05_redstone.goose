@@ -394,7 +394,7 @@ fn test_pistons_push_limit_immovable_and_sticky() {
     let sticky_e = state_id("minecraft:sticky_piston[extended=false,facing=east]");
     let lever_off = state_id("minecraft:lever[face=floor,facing=north,powered=false]");
 
-    // 6a. Exact 12-block push succeeds
+    // 6a. Exact 12-block push succeeds (with 2-tick B36 moving_piston transition)
     world::set_block(w, 0, 5, 90, lever_off);
     world::set_block(w, 1, 5, 90, piston_e);
     for i in 2..14 {
@@ -402,11 +402,15 @@ fn test_pistons_push_limit_immovable_and_sticky() {
     }
     assert(redstone::interact_block(w, 0, 5, 90));
     assert(redstone::get_prop_bool(world::get_block(w, 1, 5, 90), "extended"));
+    assert(redstone::is_moving_piston(world::get_block(w, 2, 5, 90)));
+    assert(redstone::is_moving_piston(world::get_block(w, 14, 5, 90)));
+    advance_ticks(w, 2);
     assert(redstone::is_piston_head(world::get_block(w, 2, 5, 90)));
     assert(world::get_block(w, 14, 5, 90) == blocks::STONE);
 
     // Normal piston retraction leaves pushed block behind
     assert(redstone::interact_block(w, 0, 5, 90));
+    advance_ticks(w, 2);
     assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, 90), "extended"));
     assert(world::get_block(w, 2, 5, 90) == blocks::AIR);
     assert(world::get_block(w, 3, 5, 90) == blocks::STONE);
@@ -418,6 +422,7 @@ fn test_pistons_push_limit_immovable_and_sticky() {
         world::set_block(w, i as i32, 5, 94, blocks::STONE);
     }
     assert(redstone::interact_block(w, 0, 5, 94));
+    advance_ticks(w, 2);
     assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, 94), "extended"));
     assert(world::get_block(w, 15, 5, 94) == blocks::AIR);
 
@@ -431,6 +436,7 @@ fn test_pistons_push_limit_immovable_and_sticky() {
         world::set_block(w, 1, 5, z, piston_e);
         world::set_block(w, 2, 5, z, immovables[idx]);
         assert(redstone::interact_block(w, 0, 5, z));
+        advance_ticks(w, 2);
         assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, z), "extended"));
         assert(world::get_block(w, 2, 5, z) == immovables[idx]);
     }
@@ -441,10 +447,13 @@ fn test_pistons_push_limit_immovable_and_sticky() {
     world::set_block(w, 2, 5, 110, blocks::OAK_PLANKS);
     assert(redstone::interact_block(w, 0, 5, 110));
     assert(redstone::get_prop_bool(world::get_block(w, 1, 5, 110), "extended"));
+    advance_ticks(w, 2);
     assert(world::get_block(w, 3, 5, 110) == blocks::OAK_PLANKS);
 
     assert(redstone::interact_block(w, 0, 5, 110));
     assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, 110), "extended"));
+    assert(redstone::is_moving_piston(world::get_block(w, 2, 5, 110)));
+    advance_ticks(w, 2);
     assert(world::get_block(w, 2, 5, 110) == blocks::OAK_PLANKS);
     assert(world::get_block(w, 3, 5, 110) == blocks::AIR);
 }
@@ -566,6 +575,8 @@ fn test_piston_facing_state_ids() {
     world::set_block(w, 11, 64, 2, rb);
     let _ = redstone::propagate_from(w, 11, 64, 2);
     assert(world::get_block(w, 12, 64, 2) == 2374);
+    assert(redstone::is_moving_piston(world::get_block(w, 13, 64, 2)));
+    advance_ticks(w, 2);
     assert(redstone::is_piston_head(world::get_block(w, 13, 64, 2)));
     assert(world::get_block(w, 14, 64, 2) == blocks::STONE);
     assert(world::get_block(w, 15, 64, 2) == blocks::STONE);
@@ -633,6 +644,126 @@ fn test_unsupported_wire_and_repeater_cansurvive() {
     assert(world::get_block(w, 13, 64, 12) == blocks::REDSTONE_LAMP);
 }
 
+// 10. BP8: Destroyable blocks, slime/honey/glazed terracotta adhesion, QC, 1-tick spitting & B36 2-tick lifecycle.
+fn test_bp8_pistons_slime_honey_destroy_qc_spit_b36() {
+    var w = world::World {};
+    make_flat_world(w);
+    redstone::reset_piston_runtime_state();
+    place_support_floor(w, 0, 20, 4, 140, 149);
+
+    let piston_e = state_id("minecraft:piston[extended=false,facing=east]");
+    let sticky_e = state_id("minecraft:sticky_piston[extended=false,facing=east]");
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    let slime = blocks::id_by_name("minecraft:slime_block");
+    let honey = blocks::id_by_name("minecraft:honey_block");
+    let terracotta = blocks::id_by_name("minecraft:magenta_glazed_terracotta");
+    let torch = blocks::id_by_name("minecraft:torch");
+    let dandelion = blocks::id_by_name("minecraft:dandelion");
+    let lever_off = state_id("minecraft:lever[face=floor,facing=north,powered=false]");
+    let stone_btn = state_id("minecraft:stone_button[face=floor,facing=north,powered=false]");
+
+    // 10a. Destroyable blocks (torch, redstone_wire, lever, button, flower) are broken to air, NOT pushed
+    let destroyables: u16[5] = [torch, blocks::REDSTONE_WIRE, lever_off, stone_btn, dandelion];
+    for idx in 5 {
+        let z: i32 = 140 + (idx as i32) * 2;
+        world::set_block(w, 2, 5, z, piston_e);
+        world::set_block(w, 3, 5, z, destroyables[idx]);
+        world::set_block(w, 1, 5, z, rb);
+        let _ = redstone::propagate_from(w, 1, 5, z);
+        advance_ticks(w, 2);
+        assert(redstone::get_prop_bool(world::get_block(w, 2, 5, z), "extended"));
+        assert(redstone::is_piston_head(world::get_block(w, 3, 5, z)));
+        assert(world::get_block(w, 4, 5, z) == blocks::AIR);
+    }
+
+    // 10b. Slime sticks to stone, does NOT stick to honey or glazed terracotta
+    world::set_block(w, 2, 5, 154, sticky_e);
+    world::set_block(w, 3, 5, 154, slime);
+    world::set_block(w, 3, 6, 154, blocks::STONE);
+    world::set_block(w, 3, 5, 155, honey);
+    world::set_block(w, 3, 5, 153, terracotta);
+    world::set_block(w, 1, 5, 154, rb);
+    let _ = redstone::propagate_from(w, 1, 5, 154);
+    // Tick 0 & Tick 1: B36 moving_piston in flight
+    assert(redstone::is_moving_piston(world::get_block(w, 4, 5, 154)));
+    assert(redstone::is_moving_piston(world::get_block(w, 4, 6, 154)));
+    advance_ticks(w, 1);
+    assert(redstone::is_moving_piston(world::get_block(w, 4, 5, 154)));
+    // Tick 2: B36 settles to slime + stone; honey & terracotta did NOT move
+    advance_ticks(w, 1);
+    assert(redstone::is_piston_head(world::get_block(w, 3, 5, 154)));
+    assert(world::get_block(w, 4, 5, 154) == slime);
+    assert(world::get_block(w, 4, 6, 154) == blocks::STONE);
+    assert(world::get_block(w, 3, 5, 155) == honey);
+    assert(world::get_block(w, 4, 5, 155) == blocks::AIR);
+    assert(world::get_block(w, 3, 5, 153) == terracotta);
+    assert(world::get_block(w, 4, 5, 153) == blocks::AIR);
+
+    // Retract sticky piston: pulls BOTH slime and stone back
+    world::set_block(w, 1, 5, 154, blocks::AIR);
+    let _ = redstone::propagate_from(w, 1, 5, 154);
+    advance_ticks(w, 2);
+    assert(world::get_block(w, 3, 5, 154) == slime);
+    assert(world::get_block(w, 3, 6, 154) == blocks::STONE);
+    assert(world::get_block(w, 4, 5, 154) == blocks::AIR);
+    assert(world::get_block(w, 4, 6, 154) == blocks::AIR);
+
+    // 10c. Honey sticks to oak_planks (push & pull)
+    world::set_block(w, 2, 5, 160, sticky_e);
+    world::set_block(w, 3, 5, 160, honey);
+    world::set_block(w, 3, 6, 160, blocks::OAK_PLANKS);
+    world::set_block(w, 1, 5, 160, rb);
+    let _ = redstone::propagate_from(w, 1, 5, 160);
+    advance_ticks(w, 2);
+    assert(world::get_block(w, 4, 5, 160) == honey);
+    assert(world::get_block(w, 4, 6, 160) == blocks::OAK_PLANKS);
+    world::set_block(w, 1, 5, 160, blocks::AIR);
+    let _ = redstone::propagate_from(w, 1, 5, 160);
+    advance_ticks(w, 2);
+    assert(world::get_block(w, 3, 5, 160) == honey);
+    assert(world::get_block(w, 3, 6, 160) == blocks::OAK_PLANKS);
+    assert(world::get_block(w, 4, 6, 160) == blocks::AIR);
+
+    // 10d. Glazed terracotta PUSH_ONLY: pushed forward, NEVER pulled back by sticky piston
+    world::set_block(w, 2, 5, 166, sticky_e);
+    world::set_block(w, 3, 5, 166, terracotta);
+    world::set_block(w, 1, 5, 166, rb);
+    let _ = redstone::propagate_from(w, 1, 5, 166);
+    advance_ticks(w, 2);
+    assert(world::get_block(w, 4, 5, 166) == terracotta);
+    world::set_block(w, 1, 5, 166, blocks::AIR);
+    let _ = redstone::propagate_from(w, 1, 5, 166);
+    advance_ticks(w, 2);
+    assert(world::get_block(w, 3, 5, 166) == blocks::AIR);
+    assert(world::get_block(w, 4, 5, 166) == terracotta);
+
+    // 10e. Quasi-connectivity (QC): redstone_block 2 blocks above (y+2) powers piston on neighbor update
+    world::set_block(w, 2, 5, 172, piston_e);
+    world::set_block(w, 3, 5, 172, blocks::STONE);
+    world::set_block(w, 2, 7, 172, rb);
+    // Block update adjacent to piston wakes it up -> QC detects power entering (2, 6, 172) from (2, 7, 172)
+    world::set_block(w, 2, 5, 173, blocks::STONE);
+    let _ = redstone::propagate_from(w, 2, 5, 173);
+    advance_ticks(w, 2);
+    assert(redstone::get_prop_bool(world::get_block(w, 2, 5, 172), "extended"));
+    assert(redstone::is_piston_head(world::get_block(w, 3, 5, 172)));
+    assert(world::get_block(w, 4, 5, 172) == blocks::STONE);
+
+    // 10f. 1-tick / 2-game-tick observer pulse sticky piston block spitting
+    let obs_w = state_id("minecraft:observer[facing=west,powered=false]");
+    let gold = blocks::id_by_name("minecraft:gold_block");
+    world::set_block(w, 2, 5, 178, obs_w);
+    world::set_block(w, 3, 5, 178, sticky_e);
+    world::set_block(w, 4, 5, 178, gold);
+    // Trigger observer -> 2gt pulse starts at tick +2, ends at tick +4 while B36 is in flight -> spits gold_block!
+    world::set_block(w, 1, 5, 178, blocks::STONE);
+    let _ = redstone::propagate_from(w, 1, 5, 178);
+    advance_ticks(w, 6);
+    assert(!redstone::get_prop_bool(world::get_block(w, 3, 5, 178), "extended"));
+    assert(world::get_block(w, 4, 5, 178) == blocks::AIR);
+    assert(world::get_block(w, 5, 5, 178) == gold);
+}
+
 fn main() {
     print("=== Area 05 Redstone & Pistons Tests ===");
     test_wire_power_connections_strong_weak_and_redirection();
@@ -644,5 +775,6 @@ fn main() {
     test_buttons_plates_doors_lamps_and_tnt();
     test_piston_facing_state_ids();
     test_unsupported_wire_and_repeater_cansurvive();
+    test_bp8_pistons_slime_honey_destroy_qc_spit_b36();
     print("=== AREA 05 TESTS PASSED ===");
 }
