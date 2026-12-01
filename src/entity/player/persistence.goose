@@ -241,11 +241,7 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
     let air = read_i64_field(root, "air_supply", p.air_supply);
     if air >= -20 && air <= 300 { p.air_supply = air as i16; }
     let fire = read_i64_field(root, "fire_ticks", p.fire_ticks);
-    p.fire_ticks = if p.edition == version::Edition.Java {
-        clamp_i32(fire, -20, 2147483647)
-    } else {
-        clamp_i32(fire, 0, 2147483647)
-    };
+    p.fire_ticks = clamp_i32(fire, player::cleared_fire_ticks_for(p), 2147483647);
     p.on_fire = p.fire_ticks > 0;
 
     // XP restore: support xp_total, legacy total_xp, and xp_level/xp_progress with strict bounds.
