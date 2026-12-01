@@ -97,7 +97,12 @@ fn sync_player_positions(
         match p.edition {
             Bedrock => {
                 if p.online {
-                    if p.skin_java_pending && tick >= p.skin_java_next_tick && p.skin_rgba.len > 0 && p.skin_width > 0 && p.skin_height > 0 && java_present && jsrv.port != 39255 && jsrv.port != 39355 {
+                    let skip_mineskin = jsrv.skin_source == "none"
+                        || (!jsrv.online_mode && jsrv.skin_source == "auto" && jsrv.port != 25565);
+                    if p.skin_java_pending && skip_mineskin {
+                        p.skin_java_pending = false;
+                    }
+                    if p.skin_java_pending && tick >= p.skin_java_next_tick && p.skin_rgba.len > 0 && p.skin_width > 0 && p.skin_height > 0 && java_present {
                         var tval: u8[>..] = [];
                         var tsig: u8[>..] = [];
                         if skinbridge::upload_mineskin_png(

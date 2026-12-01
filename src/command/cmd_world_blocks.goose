@@ -101,9 +101,15 @@ fn dispatch_world_blocks(
                 return true;
             }
         }
-        if mode == "keep" && world::get_block(w, x, y, z) != blocks::AIR {
+        let old_bid = world::get_block(w, x, y, z);
+        if mode == "keep" && old_bid != blocks::AIR {
             res.ok = false;
             set_out(res, "Block already occupied (keep mode)");
+            return true;
+        }
+        if mode == "replace" && old_bid == bid {
+            res.ok = false;
+            set_out(res, "Could not set the block");
             return true;
         }
         world::set_block(w, x, y, z, bid);

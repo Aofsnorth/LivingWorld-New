@@ -708,8 +708,8 @@ fn handle_play_use_item_on_inner(
     if slot >= 0 && slot < 9 && !item::is_empty(pmgr.players[c.player_idx].inventory[slot]) {
         held_before_place = pmgr.players[c.player_idx].inventory[slot].item_id;
     }
-    place_java_block(s, c, slot, bx, by, bz, face, cy, target_blk, w, pmgr, containers);
     if held_before_place != item::ITEM_AIR {
+        place_java_block(s, c, slot, bx, by, bz, face, cy, target_blk, w, pmgr, containers);
         var pl_name: u8[>..] = [];
         item::append_name(held_before_place, pl_name);
         if pl_name == "minecraft:wheat_seeds" || pl_name == "minecraft:pumpkin_seeds"
@@ -719,8 +719,8 @@ fn handle_play_use_item_on_inner(
         {
             let _ = command::trigger_plant_seed(command::g_advancements, pmgr.players[c.player_idx].username);
         }
+        send_use_item_on_resync(c, w, bx, by, bz, face);
     }
-    send_use_item_on_resync(c, w, bx, by, bz, face);
 }
 
 fn handle_play_use_item_on(
@@ -768,7 +768,7 @@ fn handle_play_world(
     mobs:       mob::Store&,
     containers: container::Store&,
 ) -> bool {
-    if pid == 0x00 {
+    if pid == java_packets::SB_PLAY_ACCEPT_TELEPORT {
         // SB 0x00: minecraft:accept_teleportation (Java 26.3 Protocol 777:
         // VarInt id, f64 x, f64 y, f64 z, f32 yRot, f32 xRot)
         let _, n1, ok1 = codec::read_i32(payload, 0);

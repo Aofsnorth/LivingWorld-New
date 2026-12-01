@@ -168,6 +168,7 @@ const CB_PLAY_UPDATE_MOB_EFFECT:   i32 = 135;
 const CB_PLAY_WAYPOINT:            i32 = 141;
 
 // Serverbound Play Packet IDs (exact 26.3 / Protocol 777)
+const SB_PLAY_ACCEPT_TELEPORT:     i32 = 0;
 const SB_PLAY_ATTACK:              i32 = 1;
 const SB_PLAY_CHAT_CMD:            i32 = 7;
 const SB_PLAY_CHAT_CMD_SIGNED:     i32 = 8;
