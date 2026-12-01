@@ -1106,6 +1106,8 @@ fn test_contact_delta_movement_and_t1_motion_sync() {
     assert(lbody.len == 6);
     for i in 6 { assert(lbody[i] == want_lava_body[i] && owner_rx[lvn + lpn + len + i] == want_lava_body[i]); }
     net::close(owner_cli); net::close(obs_cli); net::close(owner_srv); net::close(obs_srv); net::close(lfd);
+}
+
 fn collect_packet_ids(wire: const u8[:], ids: i32[>..]&) {
     var pos: i64 = 0;
     while pos < wire.len {

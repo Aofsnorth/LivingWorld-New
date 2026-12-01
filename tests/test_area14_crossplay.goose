@@ -1,0 +1,480 @@
+// Standalone Area 14 crossplay & version migration tests:
+// Verifies Java 26.3 (777) + Bedrock 26.66 (2225) version matrix, Bedrock 2225 FFI LUTs,
+// core runtime ID constants, wire asset payloads, and skinbridge normalization.
+import std;
+import binary;
+import lw from "../src";
+import lw.core.version;
+import lw.gameplay.blocks;
+import lw.gameplay.item;
+import lw.entity.player;
+import lw.entity.vehicle.minecart;
+import lw.protocol.codec;
+import lw.protocol.blockconv;
+import lw.protocol.skinbridge;
+import lw.protocol.java;
+import lw.protocol.java_packets;
+import lw.protocol.bedrock;
+import lw.protocol.bedrock_packets;
+import lw.protocol.crossplay;
+
+fn test_version_matrix_26_3_and_26_66() {
+    version::reset_versions();
+    let cur = version::current();
+    assert(cur.label == "26.3/26.66");
+    assert(cur.java_protocol == 777);
+    assert(cur.java_builds == "26.3");
+    assert(cur.bedrock_protocol == 2225);
+    assert(cur.bedrock_builds == "26.66");
+    assert(cur.changelog_url == "https://github.com/Aofsnorth/LivingWorld-New/releases/tag/v26.3-26.66");
+
+    let jv, jok = version::resolve(version::Edition.Java, 777);
+    assert(jok && jv.label == "26.3/26.66");
+    let _, jold_ok = version::resolve(version::Edition.Java, 776);
+    assert(!jold_ok);
+
+    let bv, bok = version::resolve(version::Edition.Bedrock, 2225);
+    assert(bok && bv.label == "26.3/26.66");
+    let _, bold_ok = version::resolve(version::Edition.Bedrock, 2193);
+    assert(!bold_ok);
+
+    var jbuilds: u8[..32][>..] = [];
+    version::sorted_builds(version::Edition.Java, jbuilds);
+    assert(jbuilds.len == 1 && jbuilds[0] == "26.3");
+
+    var bbuilds: u8[..32][>..] = [];
+    version::sorted_builds(version::Edition.Bedrock, bbuilds);
+    assert(bbuilds.len == 1 && bbuilds[0] == "26.66");
+}
+
+fn test_blockconv_2225_rids_and_assets() {
+    assert(blockconv::air_rid() == blockconv::BR_AIR);
+    assert(blockconv::BR_AIR == 18894);
+    assert(blockconv::still_water_rid() == blockconv::BR_WATER);
+    assert(blockconv::BR_WATER == 14122);
+    assert(blockconv::bedrock_rid_count() > 20000);
+
+    // Verify core canonical -> Bedrock 2225 runtime IDs match exact FNV-sorted values.
+    assert(blockconv::canonical_to_bedrock(blocks::AIR) == blockconv::BR_AIR);
+    assert(blockconv::canonical_to_bedrock(blocks::STONE) == blockconv::BR_STONE);
+    assert(blockconv::canonical_to_bedrock(blocks::GRASS_BLOCK) == blockconv::BR_GRASS_BLOCK);
+    assert(blockconv::canonical_to_bedrock(blocks::DIRT) == blockconv::BR_DIRT);
+    assert(blockconv::canonical_to_bedrock(blocks::COBBLESTONE) == blockconv::BR_COBBLESTONE);
+    assert(blockconv::canonical_to_bedrock(blocks::BEDROCK) == blockconv::BR_BEDROCK);
+    assert(blockconv::canonical_to_bedrock(blocks::OBSIDIAN) == blockconv::BR_OBSIDIAN);
+    assert(blockconv::canonical_to_bedrock(blocks::DEEPSLATE) == blockconv::BR_DEEPSLATE);
+    assert(blockconv::canonical_to_bedrock(blocks::TNT) == blockconv::BR_TNT);
+
+    // Reverse lookup Bedrock 2225 -> Canonical Java 26.3.
+    assert(blockconv::bedrock_to_canonical(blockconv::BR_AIR) == blocks::AIR);
+    assert(blockconv::bedrock_to_canonical(blockconv::BR_STONE) == blocks::STONE);
+    assert(blockconv::bedrock_to_canonical(blockconv::BR_DIRT) == blocks::DIRT);
+    assert(blockconv::bedrock_to_canonical(blockconv::BR_BEDROCK) == blocks::BEDROCK);
+    assert(blockconv::bedrock_blocks_light(blockconv::BR_STONE));
+    assert(!blockconv::bedrock_blocks_light(blockconv::BR_AIR));
+
+    // Pre-encoded Protocol 2225 wire assets.
+    var cb: u8[>..] = [];
+    blockconv::append_custom_blocks(cb);
+    assert(cb.len == blockconv::custom_blocks_len() && cb.len > 0);
+
+    var ir: u8[>..] = [];
+    blockconv::append_item_registry(ir);
+    assert(ir.len == blockconv::item_registry_len() && ir.len > 0);
+
+    var sg: u8[>..] = [];
+    blockconv::append_skin_geometry(sg);
+    assert(sg.len == blockconv::skin_geometry_len() && sg.len > 0);
+
+    var srp: u8[>..] = [];
+    blockconv::append_skin_resource_patch(srp);
+    assert(srp.len == blockconv::skin_resource_patch_len() && srp.len > 0);
+
+    // Item mapping roundtrip.
+    let stone_br = blockconv::java_item_to_bedrock(item::ITEM_STONE);
+    assert(stone_br != 0);
+    assert(blockconv::bedrock_item_to_java(stone_br) == item::ITEM_STONE);
+}
+
+fn test_skinbridge_normalization() {
+    assert(skinbridge::is_base_layer_uv(10, 4));
+    var src: u8[>..] = [];
+    for _ in 64 * 64 {
+        src.push(100);
+        src.push(150);
+        src.push(200);
+        src.push(0);
+    }
+    var out: u8[>..] = [];
+    assert(skinbridge::compress_bedrock_skin_rgba(src, 64, 64, out));
+    assert(out.len == skinbridge::JAVA_SKIN_BYTES);
+    // Head base pixel (10, 4) must be sanitized to opaque alpha 255.
+    let head_idx = ((4 as i64) * 64 + 10) * 4 + 3;
+    assert(out[head_idx] == 255);
+}
+
+fn test_xt1_exhaustive_block_and_item_lut_parity() {
+    // 1. Exhaustive 35,723-state Java 26.3 -> Bedrock 26.66 (Protocol 2225) block LUT scan:
+    //    - Zero out-of-bounds Bedrock RIDs (< 23960).
+    //    - Only minecraft:stone (1) and genuinely Java-only test_block (4) + test_instance_block (1)
+    //      may map to BR_STONE (3317) -> total <= 6 states (previously 930 states!).
+    let state_cnt = blocks::state_count();
+    let rid_cnt = blockconv::bedrock_rid_count() as u32;
+    assert(state_cnt == 35723 && rid_cnt == 23960);
+    var stone_hits: i32 = 0;
+    for st in state_cnt {
+        let rid = blockconv::canonical_to_bedrock(st as u16);
+        assert(rid < rid_cnt);
+        if rid == blockconv::BR_STONE {
+            stone_hits++;
+        }
+    }
+    assert(stone_hits <= 6);
+
+    // 2. Spot-check exact property-preserving block mappings for previously-fallback families:
+    //    cobblestone_stairs -> stone_stairs (7090..7129)
+    let cob_n_bot = blocks::id_by_state_str("minecraft:cobblestone_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]") as u16;
+    assert(blockconv::canonical_to_bedrock(cob_n_bot) == 7093);
+    assert(blockconv::bedrock_to_canonical(7093) == cob_n_bot);
+    //    stone_slab -> normal_stone_slab (9745 bottom, 9746 top) / normal_stone_double_slab (10435)
+    let slab_bot = blocks::id_by_state_str("minecraft:stone_slab[type=bottom,waterlogged=false]") as u16;
+    let slab_top = blocks::id_by_state_str("minecraft:stone_slab[type=top,waterlogged=false]") as u16;
+    let slab_dbl = blocks::id_by_state_str("minecraft:stone_slab[type=double,waterlogged=false]") as u16;
+    assert(blockconv::canonical_to_bedrock(slab_bot) == 9745);
+    assert(blockconv::canonical_to_bedrock(slab_top) == 9746);
+    assert(blockconv::canonical_to_bedrock(slab_dbl) == 10435);
+    assert(blockconv::bedrock_to_canonical(9745) == slab_bot);
+    assert(blockconv::bedrock_to_canonical(9746) == slab_top);
+    assert(blockconv::bedrock_to_canonical(10435) == slab_dbl);
+    //    rooted_dirt <-> dirt_with_roots (13453), frogspawn <-> frog_spawn (10617), shulker_box <-> undyed_shulker_box (7059)
+    let rd = blocks::id_by_state_str("minecraft:rooted_dirt") as u16;
+    let fs = blocks::id_by_state_str("minecraft:frogspawn") as u16;
+    let sb = blocks::id_by_state_str("minecraft:shulker_box[facing=up]") as u16;
+    assert(blockconv::canonical_to_bedrock(rd) == 13453 && blockconv::bedrock_to_canonical(13453) == rd);
+    assert(blockconv::canonical_to_bedrock(fs) == 10617 && blockconv::bedrock_to_canonical(10617) == fs);
+    assert(blockconv::canonical_to_bedrock(sb) == 7059);
+    //    light[level=15] -> light_block_15 (18521), light[level=0] -> light_block_0 (3272)
+    let l0 = blocks::id_by_state_str("minecraft:light[level=0,waterlogged=false]") as u16;
+    let l15 = blocks::id_by_state_str("minecraft:light[level=15,waterlogged=false]") as u16;
+    assert(blockconv::canonical_to_bedrock(l0) == 3272 && blockconv::bedrock_to_canonical(3272) == l0);
+    assert(blockconv::canonical_to_bedrock(l15) == 18521 && blockconv::bedrock_to_canonical(18521) == l15);
+    //    cauldrons: water(1..3), lava, powder_snow(1..3)
+    let wc3 = blocks::id_by_state_str("minecraft:water_cauldron[level=3]") as u16;
+    let lc = blocks::id_by_state_str("minecraft:lava_cauldron") as u16;
+    let psc3 = blocks::id_by_state_str("minecraft:powder_snow_cauldron[level=3]") as u16;
+    assert(blockconv::canonical_to_bedrock(wc3) == 21774);
+    assert(blockconv::canonical_to_bedrock(lc) == 21781);
+    assert(blockconv::canonical_to_bedrock(psc3) == 21788);
+
+    // 3. Exhaustive 23,960-RID Bedrock 26.66 -> Java 26.3 scan: zero OOB Java states.
+    for rid in rid_cnt {
+        let jst = blockconv::bedrock_to_canonical(rid);
+        assert(jst < state_cnt);
+    }
+
+    // 4. Exhaustive 1,658-item Java 26.3 <-> Bedrock 26.66 item runtime ID parity:
+    //    - Fix duplicate collisions: snow (78 snow_layer) vs snow_block (80 snow);
+    //      nether_bricks (112 nether_brick block) vs nether_brick (533 netherbrick item).
+    let id_snow = item::id_by_name("minecraft:snow");
+    let id_snow_blk = item::id_by_name("minecraft:snow_block");
+    let id_nbricks = item::id_by_name("minecraft:nether_bricks");
+    let id_nbrick = item::id_by_name("minecraft:nether_brick");
+    assert(blockconv::java_item_to_bedrock(id_snow) == 78 && blockconv::bedrock_item_to_java(78) == id_snow);
+    assert(blockconv::java_item_to_bedrock(id_snow_blk) == 80 && blockconv::bedrock_item_to_java(80) == id_snow_blk);
+    assert(blockconv::java_item_to_bedrock(id_nbricks) == 112 && blockconv::bedrock_item_to_java(112) == id_nbricks);
+    assert(blockconv::java_item_to_bedrock(id_nbrick) == 533 && blockconv::bedrock_item_to_java(533) == id_nbrick);
+
+    //    - Previously-unmapped Bedrock-present Java items now map to exact Bedrock 2225 item RIDs:
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:rooted_dirt")) == -318);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:flowering_azalea_leaves")) == -325);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:small_dripleaf")) == -336);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:stone_slab")) == -899);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:cobblestone_stairs")) == 67);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:prismarine_brick_stairs")) == -4);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:light_gray_glazed_terracotta")) == 228);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:end_stone_brick_stairs")) == -178);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:red_bed")) == 421);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:white_banner")) == 577);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:item_frame")) == 524);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:glow_item_frame")) == 638);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:map")) == 526);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:zombified_piglin_spawn_egg")) == 452);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:frogspawn")) == -468);
+    assert(blockconv::java_item_to_bedrock(item::id_by_name("minecraft:buried_treasure_map")) == 423);
+
+    //    - Reverse roundtrip for key newly-mapped 1:1 items:
+    assert(blockconv::bedrock_item_to_java(-318) == item::id_by_name("minecraft:rooted_dirt"));
+    assert(blockconv::bedrock_item_to_java(67) == item::id_by_name("minecraft:cobblestone_stairs"));
+    assert(blockconv::bedrock_item_to_java(228) == item::id_by_name("minecraft:light_gray_glazed_terracotta"));
+    assert(blockconv::bedrock_item_to_java(524) == item::id_by_name("minecraft:item_frame"));
+    assert(blockconv::bedrock_item_to_java(638) == item::id_by_name("minecraft:glow_item_frame"));
+    assert(blockconv::bedrock_item_to_java(-468) == item::id_by_name("minecraft:frogspawn"));
+
+    //    - Count unmapped non-AIR items across all 1,658 Java items: <= 2 (test_block & test_instance_block only).
+    var unmapped_items: i32 = 0;
+    for jid in 1..1658 {
+        if blockconv::java_item_to_bedrock(jid as u16) == 0 {
+            unmapped_items++;
+        }
+    }
+    assert(unmapped_items <= 2);
+}
+
+fn xt2_unwrap_bedrock_body(batch: const u8[:], expected_pk: i32, out_body: u8[>..]&) {
+    out_body.clear();
+    var inner: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(batch, inner));
+    let pk_id, off, blen, _, ok = bedrock_packets::unwrap_game_batch_at(inner, 0);
+    assert(ok && pk_id == expected_pk && blen > 0);
+    out_body.append(inner[off..off + blen]);
+}
+
+fn xt2_read_java_packet_id(wire: const u8[:], at: i64) -> i32, i64, i64, bool {
+    let plen, n1, ok1 = codec::read_i32(wire, at);
+    if !ok1 || plen <= 0 || at + n1 + plen > wire.len { return 0, 0, at, false; }
+    let pid, n2, ok2 = codec::read_i32(wire, at + n1);
+    if !ok2 { return 0, 0, at, false; }
+    return pid, at + n1 + n2, at + n1 + plen, true;
+}
+
+fn test_xt2_player_metadata_and_poses() {
+    assert(crossplay::translate_player_pose_java(false, false) == java_packets::POSE_STANDING);
+    assert(crossplay::translate_player_pose_java(true, false) == java_packets::POSE_CROUCHING);
+    assert(crossplay::translate_player_pose_java(false, true) == java_packets::POSE_SWIMMING);
+    assert(crossplay::translate_player_pose_java(true, true) == java_packets::POSE_SWIMMING);
+
+    assert(crossplay::translate_player_height_bedrock(false, false) == 1.8);
+    assert(crossplay::translate_player_height_bedrock(true, false) == 1.5);
+    assert(crossplay::translate_player_height_bedrock(false, true) == 0.6);
+
+    var p = player::Player {
+        entity_id:  42,
+        health:     16.5,
+        air_supply: 240,
+        breathing:  true,
+        sneaking:   true,
+        sprinting:  false,
+        swimming:   false,
+        on_fire:    true,
+    };
+    var jwire: u8[>..] = [];
+    var bwire: u8[>..] = [];
+    crossplay::encode_player_metadata_crossplay(jwire, bwire, p, 100);
+
+    // Verify Java SetEntityData packet ID and entity ID
+    let jpid, jbody, jnext, jok = xt2_read_java_packet_id(jwire, 0);
+    assert(jok && jpid == java_packets::CB_PLAY_ENTITY_META && jnext == jwire.len);
+    let jeid, _, ok_je = codec::read_i32(jwire, jbody);
+    assert(ok_je && jeid == 42);
+
+    // Verify Bedrock SetActorData (0x27) runtime ID and flags bitmask (OnFire=0, Sneaking=1, Breathing=35, HasCollision=48, HasGravity=49)
+    var bbody: u8[>..] = [];
+    xt2_unwrap_bedrock_body(bwire, bedrock_packets::PK_SET_ACTOR_DATA, bbody);
+    let brid, n0, ok_br = codec::read_i64(bbody, 0);
+    assert(ok_br && brid == 42);
+    let cnt, n1, ok_cnt = codec::read_i32(bbody, n0);
+    assert(ok_cnt && cnt == 6);
+    var boff = n0 + n1;
+    let k0, nk0, okk0 = codec::read_i32(bbody, boff);
+    boff += nk0;
+    let t0, nt0, okt0 = codec::read_i32(bbody, boff);
+    boff += nt0 + 1; // cereal type + legacyType byte
+    let flags, _, okf = codec::read_zigzag64(bbody, boff);
+    assert(okk0 && okt0 && okf && k0 == 0 && t0 == 7);
+    let one: i64 = 1;
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_ON_FIRE)) != 0);
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_SNEAKING)) != 0);
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_SWIMMING)) == 0);
+}
+
+fn test_xt2_mob_effects_and_attributes() {
+    // Java 0-based -> Bedrock 1-based mapping (including Java-only gaps & shifted high IDs)
+    assert(crossplay::java_effect_to_bedrock(0) == 1);   // speed -> 1
+    assert(crossplay::java_effect_to_bedrock(9) == 10);  // regeneration -> 10
+    assert(crossplay::java_effect_to_bedrock(18) == 19); // poison -> 19
+    assert(crossplay::java_effect_to_bedrock(22) == 23); // saturation -> 23
+    assert(crossplay::java_effect_to_bedrock(23) == 0);  // glowing -> unsupported on Bedrock
+    assert(crossplay::java_effect_to_bedrock(24) == 24); // levitation -> 24
+    assert(crossplay::java_effect_to_bedrock(25) == 0);  // luck -> unsupported
+    assert(crossplay::java_effect_to_bedrock(26) == 0);  // unluck -> unsupported
+    assert(crossplay::java_effect_to_bedrock(27) == 27); // slow_falling -> 27
+    assert(crossplay::java_effect_to_bedrock(28) == 26); // conduit_power -> 26
+    assert(crossplay::java_effect_to_bedrock(29) == 0);  // dolphins_grace -> unsupported
+    assert(crossplay::java_effect_to_bedrock(30) == 28); // bad_omen -> 28
+    assert(crossplay::java_effect_to_bedrock(31) == 29); // hero_of_the_village -> 29
+    assert(crossplay::java_effect_to_bedrock(32) == 30); // darkness -> 30
+
+    // Wire-level MobEffect crossplay encoding (Add + Remove)
+    var jadd: u8[>..] = [];
+    var badd: u8[>..] = [];
+    crossplay::encode_mob_effect_crossplay(jadd, badd, 55, 9, 1, 200, 0x02, 77);
+    let jpid, _, jend, jok = xt2_read_java_packet_id(jadd, 0);
+    assert(jok && jpid == java_packets::CB_PLAY_UPDATE_MOB_EFFECT && jend == jadd.len);
+    var bbody: u8[>..] = [];
+    xt2_unwrap_bedrock_body(badd, bedrock_packets::PK_MOB_EFFECT, bbody);
+    let brid, n0, ok0 = codec::read_i64(bbody, 0);
+    assert(ok0 && brid == 55 && bbody[n0] == 1); // Operation = 1 (Add)
+    let beff, n1, ok1 = codec::read_zigzag32(bbody, n0 + 1);
+    let bamp, _, ok2 = codec::read_zigzag32(bbody, n0 + 1 + n1);
+    assert(ok1 && ok2 && beff == 10 && bamp == 1);
+
+    var jrem: u8[>..] = [];
+    var brem: u8[>..] = [];
+    crossplay::encode_remove_mob_effect_crossplay(jrem, brem, 55, 9, 78);
+    let jrpid, _, jrend, jrok = xt2_read_java_packet_id(jrem, 0);
+    assert(jrok && jrpid == java_packets::CB_PLAY_REMOVE_MOB_EFFECT && jrend == jrem.len);
+    var rbbody: u8[>..] = [];
+    xt2_unwrap_bedrock_body(brem, bedrock_packets::PK_MOB_EFFECT, rbbody);
+    let rrid, rn0, rok0 = codec::read_i64(rbbody, 0);
+    assert(rok0 && rrid == 55 && rbbody[rn0] == 3); // Operation = 3 (Remove)
+}
+
+fn test_xt2_motion_combat_and_vehicles() {
+    // 1. Symmetric entity motion (Java SetEntityMotion + Bedrock SetActorMotion)
+    var jmot: u8[>..] = [];
+    var bmot: u8[>..] = [];
+    crossplay::encode_entity_motion_crossplay(jmot, bmot, 77, 0.25, 0.5, -0.25, 90);
+    let jmpid, _, jmend, jmok = xt2_read_java_packet_id(jmot, 0);
+    assert(jmok && jmpid == java_packets::CB_PLAY_SET_ENTITY_MOTION && jmend == jmot.len);
+    var bmot_body: u8[>..] = [];
+    xt2_unwrap_bedrock_body(bmot, bedrock_packets::PK_SET_ACTOR_MOTION, bmot_body);
+    let mrid, mn0, mok0 = codec::read_i64(bmot_body, 0);
+    let mvx, okx = binary::read_f32le(bmot_body, mn0);
+    let mvy, oky = binary::read_f32le(bmot_body, mn0 + 4);
+    let mvz, okz = binary::read_f32le(bmot_body, mn0 + 8);
+    let mtk, mn1, okt = codec::read_i64(bmot_body, mn0 + 12);
+    assert(mok0 && okx && oky && okz && okt && mrid == 77 && mvx == 0.25 && mvy == 0.5 && mvz == -0.25 && mtk == 90 && mn0 + 12 + mn1 == bmot_body.len);
+
+    // 2. Symmetric combat feedback (Hurt + Crit + Death)
+    var jcmb: u8[>..] = [];
+    var bcmb: u8[>..] = [];
+    crossplay::encode_combat_feedback_crossplay(jcmb, bcmb, 88, 90.0, true, true);
+    let p1, _, n1, ok1 = xt2_read_java_packet_id(jcmb, 0);
+    let p2, _, n2, ok2 = xt2_read_java_packet_id(jcmb, n1);
+    let p3, _, n3, ok3 = xt2_read_java_packet_id(jcmb, n2);
+    assert(ok1 && ok2 && ok3 && p1 == java_packets::CB_PLAY_HURT_ANIM && p2 == java_packets::CB_PLAY_ENTITY_EVENT && p3 == java_packets::CB_PLAY_ANIMATE && n3 == jcmb.len);
+    assert(bcmb.len > 0);
+
+    // 3. Symmetric vehicle mount & dismount (Java SetPassengers + Bedrock SetActorLink)
+    var jmnt: u8[>..] = [];
+    var bmnt: u8[>..] = [];
+    crossplay::encode_vehicle_link_crossplay(jmnt, bmnt, 500, 42, true);
+    let vpid, _, vend, vok = xt2_read_java_packet_id(jmnt, 0);
+    assert(vok && vpid == java_packets::CB_PLAY_SET_PASSENGERS && vend == jmnt.len);
+    var bmnt_body: u8[>..] = [];
+    xt2_unwrap_bedrock_body(bmnt, bedrock_packets::PK_SET_ACTOR_LINK, bmnt_body);
+    let vid, vn0, vok0 = codec::read_zigzag64(bmnt_body, 0);
+    let rid, vn1, vok1 = codec::read_zigzag64(bmnt_body, vn0);
+    assert(vok0 && vok1 && vid == 500 && rid == 42 && bmnt_body[vn0 + vn1] == 1); // link_type=1 (Rider)
+
+    var jdis: u8[>..] = [];
+    var bdis: u8[>..] = [];
+    crossplay::encode_vehicle_link_crossplay(jdis, bdis, 500, 42, false);
+    var bdis_body: u8[>..] = [];
+    xt2_unwrap_bedrock_body(bdis, bedrock_packets::PK_SET_ACTOR_LINK, bdis_body);
+    let dvid, dn0, dok0 = codec::read_zigzag64(bdis_body, 0);
+    let drid, dn1, dok1 = codec::read_zigzag64(bdis_body, dn0);
+    assert(dok0 && dok1 && dvid == 500 && drid == 42 && bdis_body[dn0 + dn1] == 0); // link_type=0 (Remove)
+}
+
+fn test_xt3_inventory_ui_translation() {
+    // 1. Window type translation: Java 26.3 (minecraft:menu) <-> Bedrock 26.66 (ContainerType.json)
+    assert(crossplay::java_menu_to_bedrock_container_type(2) == 0);   // generic_9x3 -> CONTAINER
+    assert(crossplay::java_menu_to_bedrock_container_type(20) == 0);  // shulker_box -> CONTAINER
+    assert(crossplay::java_menu_to_bedrock_container_type(12) == 1);  // crafting -> WORKBENCH
+    assert(crossplay::java_menu_to_bedrock_container_type(14) == 2);  // furnace -> FURNACE
+    assert(crossplay::java_menu_to_bedrock_container_type(13) == 3);  // enchantment -> ENCHANTMENT
+    assert(crossplay::java_menu_to_bedrock_container_type(11) == 4);  // brewing_stand -> BREWING_STAND
+    assert(crossplay::java_menu_to_bedrock_container_type(8) == 5);   // anvil -> ANVIL
+    assert(crossplay::java_menu_to_bedrock_container_type(16) == 8);  // hopper -> HOPPER
+    assert(crossplay::java_menu_to_bedrock_container_type(9) == 13);  // beacon -> BEACON
+    assert(crossplay::java_menu_to_bedrock_container_type(19) == 15); // merchant -> TRADE
+    assert(crossplay::java_menu_to_bedrock_container_type(18) == 24); // loom -> LOOM
+    assert(crossplay::java_menu_to_bedrock_container_type(17) == 25); // lectern -> LECTERN
+    assert(crossplay::java_menu_to_bedrock_container_type(15) == 26); // grindstone -> GRINDSTONE
+    assert(crossplay::java_menu_to_bedrock_container_type(10) == 27); // blast_furnace -> BLAST_FURNACE
+    assert(crossplay::java_menu_to_bedrock_container_type(22) == 28); // smoker -> SMOKER
+    assert(crossplay::java_menu_to_bedrock_container_type(24) == 29); // stonecutter -> STONECUTTER
+    assert(crossplay::java_menu_to_bedrock_container_type(23) == 30); // cartography_table -> CARTOGRAPHY (30, not 25)
+    assert(crossplay::java_menu_to_bedrock_container_type(21) == 33); // smithing -> SMITHING_TABLE
+    assert(crossplay::java_menu_to_bedrock_container_type(7) == 36);  // crafter_3x3 -> CRAFTER
+    assert(crossplay::bedrock_container_type_to_java_menu(30) == 23); // CARTOGRAPHY -> cartography_table
+    assert(crossplay::bedrock_container_type_to_java_menu(25) == 17); // LECTERN -> lectern
+    assert(crossplay::bedrock_container_type_to_java_menu(5) == 8);   // ANVIL -> anvil
+
+    // 2. Furnace ContainerSetData property ID translation (Java 0/1/2/3 <-> Bedrock 1/2/0)
+    assert(crossplay::java_furnace_prop_to_bedrock(0) == 1); // burn_ticks -> LitTime
+    assert(crossplay::java_furnace_prop_to_bedrock(1) == 2); // burn_max -> LitDuration
+    assert(crossplay::java_furnace_prop_to_bedrock(2) == 0); // cook_ticks -> TickCount
+    assert(crossplay::java_furnace_prop_to_bedrock(3) == -1);
+    assert(crossplay::bedrock_furnace_prop_to_java(0) == 2);
+    assert(crossplay::bedrock_furnace_prop_to_java(1) == 0);
+    assert(crossplay::bedrock_furnace_prop_to_java(2) == 1);
+
+    // 3. Slot translation across Player, Chest, Crafting 3x3, Furnace, Enchanting, and Anvil UIs
+    // Player inventory (menu -1): armor reversed, hotbar 36..44 -> 0..8, offhand 45 -> 0, 2x2 craft 1..4 -> 28..31
+    let bc0, bs0, ok0 = crossplay::java_slot_to_bedrock(-1, 36);
+    assert(ok0 && bc0 == 28 && bs0 == 0); // HotbarContainer(28), slot 0
+    let bc1, bs1, ok1 = crossplay::java_slot_to_bedrock(-1, 5);
+    assert(ok1 && bc1 == 6 && bs1 == 0);  // ArmorContainer(6), helmet slot 0
+    let bc2, bs2, ok2 = crossplay::java_slot_to_bedrock(-1, 45);
+    assert(ok2 && bc2 == 34 && bs2 == 0); // OffhandContainer(34), slot 0
+    let bc3, bs3, ok3 = crossplay::java_slot_to_bedrock(-1, 1);
+    assert(ok3 && bc3 == 13 && bs3 == 28); // CraftingInput(13), 2x2 slot 28
+
+    // Crafting 3x3 (menu 12): output 0 -> CreatedOutput(60)/50, grid 1..9 -> CraftingInput(13)/32..40
+    let cc0, cs0, cok0 = crossplay::java_slot_to_bedrock(12, 0);
+    assert(cok0 && cc0 == 60 && cs0 == 50);
+    let cc1, cs1, cok1 = crossplay::java_slot_to_bedrock(12, 9);
+    assert(cok1 && cc1 == 13 && cs1 == 40);
+    let jcs1, jok1 = crossplay::bedrock_slot_to_java(12, 13, 40);
+    assert(jok1 && jcs1 == 9);
+
+    // Enchanting Table (menu 13): slot 0 -> EnchantingInput(21)/14, slot 1 -> EnchantingMaterial(22)/15
+    let ec0, es0, eok0 = crossplay::java_slot_to_bedrock(13, 0);
+    assert(eok0 && ec0 == 21 && es0 == 14);
+    let ec1, es1, eok1 = crossplay::java_slot_to_bedrock(13, 1);
+    assert(eok1 && ec1 == 22 && es1 == 15);
+    let jec1, jeok1 = crossplay::bedrock_slot_to_java(13, 22, 15);
+    assert(jeok1 && jec1 == 1);
+
+    // Anvil (menu 8): slot 0 -> AnvilInput(0)/1, slot 1 -> AnvilMaterial(1)/2, slot 2 -> CreatedOutput(60)/50
+    let ac0, as0, aok0 = crossplay::java_slot_to_bedrock(8, 0);
+    assert(aok0 && ac0 == 0 && as0 == 1);
+    let ac1, as1, aok1 = crossplay::java_slot_to_bedrock(8, 1);
+    assert(aok1 && ac1 == 1 && as1 == 2);
+    let ac2, as2, aok2 = crossplay::java_slot_to_bedrock(8, 2);
+    assert(aok2 && ac2 == 60 && as2 == 50);
+    let jac1, jaok1 = crossplay::bedrock_slot_to_java(8, 1, 2);
+    assert(jaok1 && jac1 == 1);
+
+    // Furnace / Blast Furnace / Smoker (menus 14 / 10 / 22)
+    let fc0, fs0, fok0 = crossplay::java_slot_to_bedrock(14, 0);
+    assert(fok0 && fc0 == 25 && fs0 == 0); // FurnaceIngredient(25)
+    let fc1, fs1, fok1 = crossplay::java_slot_to_bedrock(10, 0);
+    assert(fok1 && fc1 == 45 && fs1 == 0); // BlastFurnaceIngredient(45)
+    let fc2, fs2, fok2 = crossplay::java_slot_to_bedrock(22, 0);
+    assert(fok2 && fc2 == 46 && fs2 == 0); // SmokerIngredient(46)
+    let fc3, fs3, fok3 = crossplay::java_slot_to_bedrock(14, 1);
+    assert(fok3 && fc3 == 24 && fs3 == 1); // FurnaceFuel(24)
+    let fc4, fs4, fok4 = crossplay::java_slot_to_bedrock(14, 2);
+    assert(fok4 && fc4 == 26 && fs4 == 2); // FurnaceResult(26)
+
+    // Shulker Box (menu 20) -> ShulkerBoxContainer(30) per official v1.26.66 ContainerEnumName.json
+    let sc0, ss0, sok0 = crossplay::java_slot_to_bedrock(20, 13);
+    assert(sok0 && sc0 == 30 && ss0 == 13);
+    let jsc0, jsok0 = crossplay::bedrock_slot_to_java(20, 30, 13);
+    assert(jsok0 && jsc0 == 13);
+}
+
+fn main() {
+    test_version_matrix_26_3_and_26_66();
+    test_blockconv_2225_rids_and_assets();
+    test_skinbridge_normalization();
+    test_xt1_exhaustive_block_and_item_lut_parity();
+    test_xt2_player_metadata_and_poses();
+    test_xt2_mob_effects_and_attributes();
+    test_xt2_motion_combat_and_vehicles();
+    test_xt3_inventory_ui_translation();
+    print("[PASS] test_area14_crossplay");
+}

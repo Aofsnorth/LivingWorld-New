@@ -14,13 +14,6 @@ import protocol.java_packets.constants;
 
 const CB_PLAY_BUNDLE_DELIMITER_ID: i32 = 0;
 
-// Java 26.3 (Protocol 777) ClientboundBundleDelimiterPacket (ID 0, empty body).
-// Wraps atomic multi-packet entity spawns (AddEntity + SetEntityData [+ SetEquipment]).
-fn encode_bundle_delimiter(out: u8[>..]&) {
-    var empty: u8[>..] = [];
-    codec::frame_java_packet(out, CB_PLAY_BUNDLE_DELIMITER_ID, empty);
-}
-
 // Java 26.3 (Protocol 777) ClientboundPlayerInfoUpdatePacket (ID 71 / 0x47).
 // Matches Vanilla 26.3 full join action bitmask 0xFF:
 // 0x01 AddPlayer | 0x02 InitChat | 0x04 UpdateGameMode | 0x08 UpdateListed |

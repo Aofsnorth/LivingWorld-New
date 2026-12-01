@@ -882,6 +882,8 @@ fn test_nethernet_stun_rebind_and_dtls_epoch_guard() {
 
     bedrock_proto::dtls_reset_slot(slot);
     bedrock_proto::nn_reset_peers();
+}
+
 fn test_request_network_settings_and_network_settings_2225_schema() {
     // 1. Verify NetworkSettings (0x8F) wire schema: pre-compression raw 0xFE batch, exact 10-byte body.
     var ns_batch: u8[>..] = [];
@@ -1098,6 +1100,8 @@ fn test_disconnect_and_start_game_cereal_2225_schema() {
         7, '1', '.', '2', '6', '.', '6', '6', // BaseGameVersion
     ];
     assert(has_bytes(sbody, marker));
+}
+
 fn test_nethernet_countdown_and_dual_channel_isolation() {
     // Mojang NetherNetOnboardingGuide.md s6.1:
     // - ReliableDataChannel supports 1-byte descending countdown fragmentation (N..0).
@@ -1312,6 +1316,8 @@ fn test_bedrock_change_dimension_2666_wire_and_handler() {
     unwrap_body(cd_respawn, bedrock_proto::PK_CHANGE_DIMENSION_WIRE, cd_rbody);
     assert(cd_rbody.len == 15 && cd_rbody[13] == 0x01 && cd_rbody[14] == 0x00);
     assert(!bedrock_proto::begin_bedrock_change_dimension(st, 3, 0.0, 64.0, 0.0, false, cd_respawn));
+}
+
 fn test_start_game_2225_schema_difftest() {
     var batch: u8[>..] = [];
     bedrock_packets::encode_start_game_with_weather(batch, 7, 1, 10.5, 65.62, -4.25, 987654321, "SchemaWorld", 0.25, 0.5);
