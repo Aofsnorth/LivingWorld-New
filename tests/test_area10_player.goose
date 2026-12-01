@@ -351,6 +351,90 @@ fn test_java_accept_teleportation_and_move_no_snapback() {
     assert(abs(pmgr.players[pidx].z - 1.5) < 0.0001);
 }
 
+fn test_pl1_movement_physics_and_motion_sync() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 12345);
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "PL1Bot", version::Edition.Java, 0.5, 5.0, 0.5, 0);
+    assert(player::online_count(pmgr) == 1);
+    let p .= pmgr.players[idx];
+
+    // 1. Exact Java 26.3 grounded resting motion_y = -0.08 * (f32)0.98 = -0.0784000015258789
+    assert(abs(player::java_ground_motion_y() - (-0.0784000015258789)) < 1e-12);
+    p.on_ground = true;
+    p.motion_x = 1.0;
+    p.motion_z = 0.0;
+    world::set_block(w, 0, 4, 0, blocks::STONE);
+    player::tick_player_motion(p, w);
+    assert(p.motion_dirty);
+    assert(abs(p.motion_y - (-0.0784000015258789)) < 1e-12);
+    // Stone friction 0.6 * 0.91 = 0.546
+    assert(abs(p.motion_x - 0.546) < 0.001);
+
+    // 2. Blue ice slipperiness (0.989) vs ice (0.98) vs slime (0.8)
+    let blue_ice = blocks::id_by_name("minecraft:blue_ice");
+    let slime = blocks::id_by_name("minecraft:slime_block");
+    assert(abs(player::block_slipperiness(blocks::ICE) - 0.98) < 0.0001);
+    if blue_ice != 0 { assert(abs(player::block_slipperiness(blue_ice) - 0.989) < 0.0001); }
+    if slime != 0 { assert(abs(player::block_slipperiness(slime) - 0.8) < 0.0001); }
+
+    // 3. Airborne gravity + drag
+    p.on_ground = false;
+    p.motion_y = 0.0;
+    player::tick_player_motion(p, w);
+    assert(abs(p.motion_y - (-0.0784000015258789)) < 1e-12);
+
+    // 4. Lava swimming motion_y = -0.02 & water motion_y = -0.005
+    world::set_block(w, 0, 5, 0, blocks::LAVA);
+    player::tick_player_motion(p, w);
+    assert(abs(p.motion_y - (-0.02)) < 1e-9);
+    world::set_block(w, 0, 5, 0, blocks::WATER);
+    player::tick_player_motion(p, w);
+    assert(abs(p.motion_y - (-0.005)) < 1e-9);
+
+    // 5. Climbing ladder: clamps descent to -0.15, sneaking holds 0.0
+    let ladder = blocks::id_by_name("minecraft:ladder");
+    if ladder != 0 {
+        world::set_block(w, 0, 5, 0, ladder);
+        p.motion_y = -0.5;
+        p.sneaking = false;
+        player::tick_player_motion(p, w);
+        assert(p.climbing && abs(p.motion_y - (-0.15)) < 1e-9);
+        p.sneaking = true;
+        p.motion_y = -0.5;
+        player::tick_player_motion(p, w);
+        assert(p.climbing && abs(p.motion_y) < 1e-9);
+        p.sneaking = false;
+    }
+
+    // 6. Sneak (0.3x) & Sprint (1.3x) effective speed factors
+    p.sneaking = true;
+    p.sprinting = false;
+    assert(abs(player::effective_move_speed_factor(p) - 0.3) < 0.001);
+    p.sneaking = false;
+    p.sprinting = true;
+    assert(abs(player::effective_move_speed_factor(p) - 1.3) < 0.001);
+
+    // 7. Elytra flight lift/drag
+    world::set_block(w, 0, 5, 0, blocks::AIR);
+    let elytra_id = item::id_by_name("minecraft:elytra");
+    if elytra_id != 0 {
+        p.inventory[player::SLOT_CHESTPLATE] = item::ItemStack { item_id: elytra_id, count: 1 };
+        p.on_ground = false;
+        p.sprinting = false;
+        p.swimming = false;
+        assert(player::can_start_elytra_glide(p, w));
+        p.elytra_flying = true;
+        p.pitch = 0.0;
+        p.yaw = 0.0;
+        p.motion_x = 0.0;
+        p.motion_y = -0.2;
+        p.motion_z = 0.5;
+        player::tick_player_motion(p, w);
+        assert(p.elytra_flying && p.motion_z > 0.4 && p.fall_distance == 0.0);
+    }
+}
+
 fn run_all() {
     test_attack_cooldown_and_combat_formulas();
     test_hunger_and_starvation_parity();
@@ -358,6 +442,7 @@ fn run_all() {
     test_vitals_drowning_fall_straw_bed_and_iframes();
     test_projectiles_and_explosions();
     test_java_accept_teleportation_and_move_no_snapback();
+    test_pl1_movement_physics_and_motion_sync();
     print("[PASS] test_area10_player");
 }
 

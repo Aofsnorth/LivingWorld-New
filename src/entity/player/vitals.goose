@@ -4,6 +4,7 @@ namespace player;
 import std;
 import math;
 import gameplay.blocks;
+import gameplay.item;
 import gameplay.combat;
 import world.world;
 import world.hunger;
@@ -307,6 +308,200 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
         }
     }
     return out;
+}
+
+// --- PL1: Java 26.3 Player Movement, Gravity, Friction, Swimming, Climbing, Elytra & T+1 Motion Sync ---
+
+// Exact Java 26.3 grounded resting deltaMovement.y = -0.08 * (f32)0.98 = -0.0784000015258789.
+fn java_ground_motion_y() -> f64 {
+    let gravity:  f64 = 0.08;
+    let drag_f32: f32 = 0.98;
+    let drag:     f64 = drag_f32;
+    return -gravity * drag;
+}
+
+// Vanilla Java 26.3 block slipperiness (BlockBehaviour.getFriction).
+fn block_slipperiness(id: u16) -> f32 {
+    if id == blocks::ICE { return 0.98; }
+    if blocks::is_air_like(id) { return 0.6; }
+    let name = blocks::props(id).name;
+    if name == "minecraft:packed_ice" || name == "minecraft:frosted_ice" { return 0.98; }
+    if name == "minecraft:blue_ice" { return 0.989; }
+    if name == "minecraft:slime_block" { return 0.8; }
+    return 0.6;
+}
+
+fn is_climbable_block(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    let name = blocks::props(id).name;
+    return name == "minecraft:ladder"
+        || name == "minecraft:vine"
+        || name == "minecraft:scaffolding"
+        || name == "minecraft:weeping_vines"
+        || name == "minecraft:weeping_vines_plant"
+        || name == "minecraft:twisting_vines"
+        || name == "minecraft:twisting_vines_plant"
+        || name == "minecraft:cave_vines"
+        || name == "minecraft:cave_vines_plant";
+}
+
+fn is_wearing_usable_elytra(p: Player&) -> bool {
+    let chest = p.inventory[SLOT_CHESTPLATE];
+    if item::is_empty(chest) { return false; }
+    let pr = item::props(chest.item_id);
+    if pr.name != "minecraft:elytra" { return false; }
+    // Elytra breaks at durability 1 remaining (432 max durability -> 431 damage).
+    if chest.durability >= 431 {
+        return false;
+    }
+    return true;
+}
+
+fn can_start_elytra_glide(p: Player&, w: world::World&) -> bool {
+    if !p.alive || p.on_ground || p.flying || p.swimming || p.gamemode == 3 {
+        return false;
+    }
+    if has_effect(p, EFFECT_LEVITATION) { return false; }
+    if !is_wearing_usable_elytra(p) { return false; }
+    if is_player_in_water(w, p.x, p.y, p.z) { return false; }
+    return true;
+}
+
+// Vanilla Java 26.3 Elytra fall-flying velocity step (LivingEntity.updateFallFlyingMovement).
+fn tick_elytra_motion(p: Player&) {
+    let pitch_rad = (p.pitch as f64) * 3.141592653589793 / 180.0;
+    let yaw_rad = (p.yaw as f64) * 3.141592653589793 / 180.0;
+    let look_x = -sin(yaw_rad) * cos(pitch_rad);
+    let look_y = -sin(pitch_rad);
+    let look_z = cos(yaw_rad) * cos(pitch_rad);
+    let horiz_look = sqrt(look_x * look_x + look_z * look_z);
+    let horiz_vel = sqrt(p.motion_x * p.motion_x + p.motion_z * p.motion_z);
+    let cos_p = cos(pitch_rad);
+    let cos_p2 = cos_p * cos_p;
+    let gravity: f64 = if has_effect(p, EFFECT_SLOW_FALLING) && p.motion_y <= 0.0 { 0.01 } else { 0.08 };
+
+    var vx = p.motion_x;
+    var vy = p.motion_y + gravity * (-1.0 + cos_p2 * 0.75);
+    var vz = p.motion_z;
+
+    if vy < 0.0 && horiz_look > 0.0 {
+        let lift = vy * -0.1 * cos_p2;
+        vx += look_x * lift / horiz_look;
+        vy += lift;
+        vz += look_z * lift / horiz_look;
+    }
+    if pitch_rad < 0.0 && horiz_look > 0.0 {
+        let dive = horiz_vel * (-sin(pitch_rad)) * 0.04;
+        vx += -look_x * dive / horiz_look;
+        vy += dive * 3.2;
+        vz += -look_z * dive / horiz_look;
+    }
+    if horiz_look > 0.0 {
+        vx += (look_x / horiz_look * horiz_vel - vx) * 0.1;
+        vz += (look_z / horiz_look * horiz_vel - vz) * 0.1;
+    }
+
+    p.motion_x = vx * 0.99;
+    p.motion_y = vy * 0.98;
+    p.motion_z = vz * 0.99;
+    p.fall_distance = 0.0;
+}
+
+// Effective horizontal move speed factor for sneaking (0.3x) and sprinting (1.3x).
+fn effective_move_speed_factor(p: Player&) -> f64 {
+    var factor = movement_speed_multiplier(p);
+    if p.sneaking {
+        factor *= 0.3;
+    } else if p.sprinting && hunger::can_sprint(p.hunger_state) && !has_effect(p, EFFECT_BLINDNESS) {
+        factor *= 1.3;
+    }
+    return factor;
+}
+
+// Tick authoritative Java 26.3 player deltaMovement & T+1 motion_dirty tracking.
+fn tick_player_motion(p: Player&, w: world::World&) {
+    if !p.online || !p.alive { return; }
+    let prev_x = p.motion_x;
+    let prev_y = p.motion_y;
+    let prev_z = p.motion_z;
+
+    let bx = floor(p.x) as i32;
+    let by = floor(p.y) as i32;
+    let bz = floor(p.z) as i32;
+    let feet_id = world::get_block(w, bx, by, bz);
+    let body_y = floor(p.y + 0.9) as i32;
+    let body_id = if body_y == by { feet_id } else { world::get_block(w, bx, body_y, bz) };
+    let eye_y = floor(p.y + 1.62) as i32;
+    let eye_id = if eye_y == body_y {
+        body_id
+    } else if eye_y == by {
+        feet_id
+    } else {
+        world::get_block(w, bx, eye_y, bz)
+    };
+
+    if p.elytra_flying {
+        if p.on_ground || p.flying || is_player_in_water(w, p.x, p.y, p.z) || !is_wearing_usable_elytra(p) {
+            p.elytra_flying = false;
+        } else {
+            tick_elytra_motion(p);
+            if p.motion_x != prev_x || p.motion_y != prev_y || p.motion_z != prev_z {
+                p.motion_dirty = true;
+            }
+            return;
+        }
+    }
+
+    let in_lava = blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id);
+    let in_water = blocks::is_water(feet_id) || blocks::is_water(body_id) || blocks::is_water(eye_id);
+
+    if in_lava {
+        p.climbing = false;
+        p.motion_x *= 0.5;
+        p.motion_z *= 0.5;
+        p.motion_y = -0.02;
+    } else if in_water {
+        p.climbing = false;
+        let drag: f64 = if p.sprinting || p.swimming { 0.9 } else { 0.8 };
+        p.motion_x *= drag;
+        p.motion_z *= drag;
+        p.motion_y = -0.005;
+    } else if is_climbable_block(feet_id) {
+        p.climbing = true;
+        p.fall_distance = 0.0;
+        if p.motion_x < -0.15 { p.motion_x = -0.15; }
+        if p.motion_x > 0.15 { p.motion_x = 0.15; }
+        if p.motion_z < -0.15 { p.motion_z = -0.15; }
+        if p.motion_z > 0.15 { p.motion_z = 0.15; }
+        if p.sneaking {
+            if p.motion_y < 0.0 { p.motion_y = 0.0; }
+        } else if p.motion_y < -0.15 {
+            p.motion_y = -0.15;
+        }
+    } else {
+        p.climbing = false;
+        let drag_f32: f32 = 0.98;
+        let drag:     f64 = drag_f32;
+        let gravity:  f64 = if has_effect(p, EFFECT_SLOW_FALLING) && p.motion_y <= 0.0 { 0.01 } else { 0.08 };
+        if p.on_ground {
+            let under_id = world::get_block(w, bx, floor(p.y - 0.500001) as i32, bz);
+            let slip: f64 = block_slipperiness(under_id);
+            let hdrag = slip * 0.91;
+            p.motion_x *= hdrag;
+            p.motion_z *= hdrag;
+            p.motion_y = -gravity * drag;
+        } else {
+            p.motion_x *= 0.91;
+            p.motion_z *= 0.91;
+            p.motion_y = (p.motion_y - gravity) * drag;
+        }
+    }
+
+    if abs(p.motion_x) < 0.003 { p.motion_x = 0.0; }
+    if abs(p.motion_z) < 0.003 { p.motion_z = 0.0; }
+    if p.motion_x != prev_x || p.motion_y != prev_y || p.motion_z != prev_z {
+        p.motion_dirty = true;
+    }
 }
 
 fn tick_environment(mgr: Manager&, w: world::World&) -> i32 {

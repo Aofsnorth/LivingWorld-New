@@ -14,7 +14,7 @@ fn spawn_player(mgr: Manager&, username: const u8[:], ed: version::Edition, x: f
     mgr.next_entity_id++;
     var uid = offline_uuid(username);
     // Avoid UUID collision when the same username joins from both Java and Bedrock.
-    for existing in mgr.players {
+    for &existing in mgr.players {
         if existing.online && existing.uuid == uid {
             uid[14] = uid[14] ^ 0xED;
             uid[15] = uid[15] ^ ((eid & 0xFF) as u8 ^ 0xBE);
@@ -56,7 +56,7 @@ fn find_by_entity_id(mgr: Manager&, entity_id: i32) -> i64 {
 
 fn online_count(mgr: Manager&) -> i32 {
     var c: i32 = 0;
-    for p in mgr.players {
+    for &p in mgr.players {
         if p.online { c++; }
     }
     return c;
