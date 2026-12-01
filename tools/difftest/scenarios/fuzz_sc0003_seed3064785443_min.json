@@ -1,0 +1,28 @@
+[
+  {
+    "name": "fuzz_sc0003_seed3064785443_regression",
+    "area": "fuzz_regression",
+    "seed": 3064785443,
+    "username": "Fuzz103",
+    "original_step_count": 200,
+    "minimized_step_count": 1,
+    "shrink_evaluations": 12,
+    "divergence": [
+      {
+        "field": "block[3,64,3]",
+        "reference": null,
+        "candidate": 5544
+      }
+    ],
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "setblock 3 64 3 minecraft:chest",
+        "ticks": 25
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  }
+]
