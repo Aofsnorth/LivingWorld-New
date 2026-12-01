@@ -1,0 +1,347 @@
+// Player command-effect, vitals/environment, and post-tick sync/maintenance phases.
+namespace server;
+
+import std;
+import core.version;
+import core.logging;
+import core.net;
+import gameplay.permission;
+import gameplay.container;
+import gameplay.anticheat;
+import command.command;
+import world.world;
+import world.terrain;
+import entity.player;
+import entity.mob;
+import protocol.java;
+import protocol.bedrock;
+import protocol.crossplay;
+import plugin.plugin;
+import server.tick_state;
+
+fn apply_console_command_result(
+    res:      command::CommandResult,
+    rt:       Runtime&,
+    w:        world::World&,
+    players:  player::Manager&,
+    mobs:     mob::Store&,
+    perms:    permission::Engine&,
+    java_srv: java_proto::Server&,
+) {
+    if res.ok {
+        match res.action {
+            BroadcastChat => {
+                crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, res.extra_text);
+            },
+            PrivateMessage => {
+                crossplay::send_private_message(java_srv, rt.bedrock_srv, players, res.target_name, res.extra_text);
+            },
+            KickPlayer => {
+                let _ = crossplay::kick_player(java_srv, rt.bedrock_srv, players, res.target_name, res.extra_text);
+            },
+            SetGamemode => {
+                crossplay::sync_player_gamemode(java_srv, rt.bedrock_srv, players, res.target_name, permission::is_op(perms, res.target_name));
+            },
+            Teleport => {
+                crossplay::sync_player_teleport(java_srv, rt.bedrock_srv, players, res.target_name);
+            },
+            GiveItem => {
+                crossplay::sync_player_inventory_by_name(java_srv, rt.bedrock_srv, players, res.target_name);
+            },
+            XpChange => {
+                crossplay::sync_player_xp(java_srv, players, res.target_name);
+            },
+            SetTime => {
+                crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
+            },
+            TickChange => {
+                crossplay::broadcast_tick_state(java_srv, w.tick_rate, w.tick_frozen, w.tick_step_remaining);
+                crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
+                w.tick_state_dirty = false;
+            },
+            SetWeather => {
+                crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state);
+            },
+            SetBlock => {
+                crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
+            },
+            FillRegion => {
+                crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+                w.block_changes.clear();
+            },
+            SummonMob => {
+                let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+            },
+            OpChange => {
+                crossplay::sync_player_op_change(java_srv, rt.bedrock_srv, players, res.target_name, res.arg_i32 as u8, res.extra_text);
+            },
+            _ => {},
+        }
+    }
+    if res.request_stop {
+        net::request_stop();
+    }
+}
+
+// Authoritative command-effect phase after polling and before ordinary vitals
+// snapshots. The Java adapter only publishes the accepted domain transitions.
+fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::Manager&, simulate: bool) {
+    if players.players.len == 0 { return; }
+    for &p in players.players {
+        let state .= p.command_instant_health;
+        if !state.pending_add && !state.active && !state.pending_remove && !state.particles && !state.health_dirty { continue; }
+        let phase = player::prepare_command_instant_health_tick(p, simulate);
+        if !p.online { continue; }
+        if phase.publish_health || phase.clear_particles {
+            java_proto::send_command_health_metadata(java_srv, p, phase.publish_health, false, phase.clear_particles);
+        }
+        if phase.remove {
+            java_proto::send_command_instant_health_effect(java_srv, p.entity_id, 0, 0, true);
+        }
+        if phase.add {
+            java_proto::send_command_instant_health_effect(java_srv, p.entity_id, phase.amplifier, phase.duration_ticks, false);
+        }
+        if !phase.apply { continue; }
+        if phase.start_particles {
+            java_proto::send_command_health_metadata(java_srv, p, false, true, true);
+        }
+        if java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(p, "command_effect:before"); }
+        let outcome = player::tick_command_instant_health(p);
+        if outcome.expired {
+            java_proto::send_command_instant_health_effect(java_srv, p.entity_id, 0, 0, true);
+        }
+        if outcome.health_changed { java_proto::sync_player_health(java_srv, p.entity_id, p); }
+        if java_proto::g_damage_trace_enabled { java_proto::damage_trace_player(p, "command_effect:after"); }
+    }
+}
+
+fn is_contact_damage_cause(cause: const u8[:]) -> bool {
+    return cause == "cactus" || cause == "hotFloor" || cause == "lava" || cause == "in_fire" || cause == "on_fire";
+}
+
+fn tick_players_phase(
+    rt:         Runtime&,
+    w:          world::World&,
+    players:    player::Manager&,
+    java_srv:   java_proto::Server&,
+    online_cnt: i32,
+) {
+    g_prev_hp.clear();
+    g_prev_food.clear();
+    for &p in players.players {
+        g_prev_hp.push(p.health);
+        g_prev_food.push(p.hunger_state.food);
+    }
+    player::tick_all_with_rules(players, w.difficulty, w.natural_health_regeneration);
+    for pi in players.players.len {
+        if !players.players[pi].online { continue; }
+        if !players.players[pi].alive {
+            if players.players[pi].edition == version::Edition.Java && g_prev_hp[pi] > 0.0 {
+                let tick_cause: const u8[:] = if players.players[pi].hunger_state.food == 0 {
+                    "starve"
+                } else {
+                    "generic"
+                };
+                java_proto::sync_player_env_fatal_damage(java_srv, players, pi, tick_cause);
+                players.players[pi].pending_hurt = false;
+                continue;
+            }
+            if players.players[pi].death_ticks < DEATH_POOF_TICKS {
+                players.players[pi].death_ticks++;
+                if players.players[pi].death_ticks == DEATH_POOF_TICKS && players.players[pi].edition == version::Edition.Java {
+                    java_proto::sync_player_death_poof(java_srv, players.players[pi].entity_id);
+                    java_proto::remove_player_waypoints(java_srv, players, pi);
+                }
+            }
+            continue;
+        }
+        let was_on_fire = players.players[pi].on_fire;
+        let prev_air = players.players[pi].air_supply;
+        let prev_breathing = players.players[pi].breathing;
+        let prev_swimming = players.players[pi].swimming;
+        if java_proto::g_damage_trace_enabled {
+            java_proto::damage_trace_player(players.players[pi], "environment:before");
+        }
+        let env = player::tick_player_motion_and_environment(players.players[pi], w);
+        if java_proto::g_damage_trace_enabled {
+            java_proto::damage_trace_player(players.players[pi], "environment:after");
+        }
+        let hp_changed = players.players[pi].health != g_prev_hp[pi];
+        let food_changed = players.players[pi].hunger_state.food != g_prev_food[pi];
+        let took_dmg = players.players[pi].health < g_prev_hp[pi] || env.damage > 0.0;
+        let send_health = hp_changed || food_changed || env.damage > 0.0;
+        let p .= players.players[pi];
+        if p.edition == version::Edition.Java && env.fire_extinguished {
+            java_proto::sync_player_fire_extinguished(java_srv, players, pi);
+        }
+        let air_changed = p.air_supply != prev_air;
+        let other_visible_change = p.on_fire != was_on_fire || p.swimming != prev_swimming;
+        if env.meta_changed { p.meta_dirty = true; }
+        if p.edition == version::Edition.Java && env.died {
+            if env.damage_cause == "drown" {
+                java_proto::sync_player_drowning(java_srv, players, pi);
+            } else if is_contact_damage_cause(env.damage_cause) {
+                crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, env.damage_cause);
+            } else {
+                let fatal_cause: const u8[:] = if env.damage_cause.len > 0 {
+                    env.damage_cause
+                } else if p.y < player::VOID_DAMAGE_Y {
+                    "void"
+                } else {
+                    "generic"
+                };
+                java_proto::sync_player_env_fatal_damage(java_srv, players, pi, fatal_cause);
+            }
+            p.pending_hurt = false;
+            continue;
+        }
+        let drowning_feedback = p.edition == version::Edition.Java && env.drowning_only && !env.died && env.damage > 0.0;
+        if p.edition == version::Edition.Java && air_changed && !env.died {
+            java_proto::queue_player_air_metadata(java_srv, p, drowning_feedback);
+        }
+        if drowning_feedback {
+            java_proto::sync_player_drowning(java_srv, players, pi);
+            if other_visible_change {
+                java_proto::sync_player_vitals(java_srv, p, true, false, false);
+            }
+            continue;
+        }
+        if p.edition == version::Edition.Bedrock && env.drowning_only && !env.died && env.damage > 0.0 {
+            p.pending_hurt = true;
+            p.pending_hurt_yaw = 0.0;
+        }
+        let air_only = p.edition == version::Edition.Java && !other_visible_change && !env.died
+            && !send_health && (air_changed || p.breathing != prev_breathing);
+        if air_only { continue; }
+        let contact_feedback = is_contact_damage_cause(env.damage_cause) && !env.died;
+        if contact_feedback {
+            if p.edition == version::Edition.Java && env.damage > 0.0 {
+                java_proto::queue_player_motion(java_srv, p.entity_id, p.motion_x, p.motion_y, p.motion_z, true);
+            }
+            crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, env.damage_cause);
+        }
+        if env.meta_changed || (send_health && !contact_feedback) {
+            match players.players[pi].edition {
+                Bedrock => {
+                    bedrock_proto::sync_player_vitals(rt.bedrock_srv, players.players[pi], w.age as! u64, env.meta_changed, send_health && !contact_feedback);
+                },
+                Java => {
+                    let fire_only = env.meta_changed && p.on_fire != was_on_fire
+                        && p.air_supply == prev_air && p.breathing == prev_breathing
+                        && p.swimming == prev_swimming && !env.died;
+                    if fire_only {
+                        java_proto::queue_player_fire_flags(java_srv, p);
+                    }
+                    java_proto::sync_player_vitals(java_srv, p, env.meta_changed && !fire_only, send_health && !contact_feedback, took_dmg && !contact_feedback);
+                },
+            }
+        }
+    }
+    crossplay::sync_player_effects(java_srv, rt.bedrock_srv, players, w.age as! u64);
+    if online_cnt >= 2 {
+        crossplay::tick_player_push(java_srv, rt.bedrock_srv, players, w.age as! u64);
+    }
+}
+
+fn tick_maintenance_phase(
+    rt:            Runtime&,
+    w:             world::World&,
+    players:       player::Manager&,
+    mobs:          mob::Store&,
+    containers:    container::Store&,
+    perms:         permission::Engine&,
+    java_srv:      java_proto::Server&,
+    has_online:    bool,
+    tick_start_ns: i64,
+) {
+    if (rt.ticks_executed % TIME_SYNC_PERIOD_TICKS) == IDLE_WORLDGEN_PHASE {
+        terrain::release_steel_if_idle(IDLE_WORLDGEN_RELEASE_NS);
+    }
+    if plugin::g_bus.host_actions.len > 0 {
+        g_host_acts.clear();
+        plugin::drain_host_actions(plugin::g_bus, g_host_acts);
+        for &a in g_host_acts {
+            match a.kind {
+                Broadcast => {
+                    crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, a.text);
+                },
+                Kick => {
+                    let _ = crossplay::kick_player(java_srv, rt.bedrock_srv, players, a.target, a.text);
+                },
+                SetBlock => {
+                    world::set_block(w, a.x, a.y, a.z, a.block_id);
+                    crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, a.x, a.y, a.z, a.block_id);
+                },
+                RunCommand => {
+                    let pres = command::dispatch("plugin", true, a.text, w, players, perms);
+                    apply_console_command_result(pres, rt, w, players, mobs, perms, java_srv);
+                },
+            }
+        }
+    }
+    if (rt.ticks_executed % CHUNK_EVICT_PERIOD_TICKS) == CHUNK_EVICT_PHASE {
+        rt.evict_pending = true;
+    }
+    var did_evict = false;
+    if rt.evict_pending {
+        if w.chunks.len == 0 {
+            rt.evict_pending = false;
+        } else if (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
+            var found_p = false;
+            var pcx:        i32 = 0;
+            var pcz:        i32 = 0;
+            var online_cnt: i32 = 0;
+            for &p in players.players {
+                if p.online {
+                    online_cnt++;
+                    if !found_p {
+                        pcx = world::floor_div16(p.x as i32);
+                        pcz = world::floor_div16(p.z as i32);
+                        found_p = true;
+                    }
+                }
+            }
+            if online_cnt == 0 {
+                let _ = world::evict_far_chunks(w, world::floor_div16(w.spawn_x), world::floor_div16(w.spawn_z), 1);
+            } else if online_cnt == 1 {
+                let keep_r = (if rt.cfg.java.view_distance > rt.cfg.bedrock.view_distance { rt.cfg.java.view_distance } else { rt.cfg.bedrock.view_distance }) + CHUNK_EVICT_KEEP_MARGIN;
+                let _ = world::evict_far_chunks(w, pcx, pcz, keep_r);
+            }
+            rt.evict_pending = false;
+            did_evict = true;
+        }
+    }
+    if !logging::tui_active {
+        g_cmd_line.clear();
+        if net::stdin_readline(g_cmd_line) {
+            let res = command::dispatch("console", true, g_cmd_line, w, players, perms);
+            if res.output.len > 0 {
+                logging::info("console", res.output);
+            }
+            apply_console_command_result(res, rt, w, players, mobs, perms, java_srv);
+        }
+    }
+    let autosave_ticks = rt.cfg.world.autosave_seconds * TICKS_PER_SECOND;
+    if rt.cfg.world.persistence && autosave_ticks > 0 {
+        if (rt.ticks_executed % autosave_ticks) == 0 {
+            rt.autosave_pending = true;
+        }
+        if rt.autosave_pending && !did_evict && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
+            let saved = world::save_dirty_chunks(w);
+            if has_online {
+                save_all_players(rt, players);
+            }
+            if containers.dirty {
+                g_save_dir.clear();
+                format(g_save_dir, rt.cfg.world.directory, "/dimensions");
+                let _ = container::save_file(g_save_dir, containers);
+            }
+            if saved > 0 {
+                g_save_msg.clear();
+                format(g_save_msg, "Autosaved ", saved, " dirty chunks");
+                logging::info("Server", g_save_msg);
+            }
+            rt.autosave_pending = false;
+        }
+    }
+}

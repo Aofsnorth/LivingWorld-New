@@ -1,0 +1,242 @@
+// World, random-tick, falling-block, and entity simulation phases for the 20 Hz server tick.
+namespace server;
+
+import std;
+import core.config;
+import core.version;
+import gameplay.item;
+import gameplay.container;
+import world.world;
+import world.redstone;
+import world.interact;
+import world.fluid;
+import world.fire;
+import world.randomticks;
+import world.crack;
+import entity.drops;
+import entity.falling;
+import entity.mob;
+import entity.mobspawn;
+import entity.combat_sim;
+import entity.vehicle.minecart;
+import entity.player;
+import protocol.java;
+import protocol.crossplay;
+import server.tick_state;
+
+fn tick_world_phase(
+    rt:            Runtime&,
+    w:             world::World&,
+    players:       player::Manager&,
+    containers:    container::Store&,
+    java_srv:      java_proto::Server&,
+    tick_start_ns: i64,
+) {
+    w.block_changes.clear();
+    var light_budget: i32 = DEFAULT_LIGHT_BUDGET;
+    var sched_budget: i32 = DEFAULT_SCHED_BUDGET;
+    if w.scheduled.len > 0 || w.pending_light_edits.len > 0 || w.dirty_light.len > 0 {
+        let pre_world_ns = clock_ns() - tick_start_ns;
+        if pre_world_ns >= MAINTENANCE_BUDGET_NS {
+            light_budget = OVERLOAD_LIGHT_BUDGET;
+            sched_budget = OVERLOAD_SCHED_BUDGET;
+        } else if pre_world_ns >= WORLD_LIGHT_PRESSURE_NS {
+            light_budget = PRESSURE_LIGHT_BUDGET;
+        }
+    }
+    world::tick_budgeted(w, sched_budget, light_budget);
+    if w.due_gravity.len > 0 {
+        let _ = falling::spawn_due_from_world(g_falling, w);
+    }
+    if w.due_redstone.len > 0 {
+        let _ = redstone::tick_scheduled(w);
+    }
+    if w.due_fluids.len > 0 {
+        let _ = fluid::tick_scheduled(w);
+    }
+    g_due_fire.clear();
+    world::drain_due_fire(w, g_due_fire);
+    if g_due_fire.len > 0 {
+        g_fire_players.clear();
+        for &fp in players.players {
+            if fp.online {
+                g_fire_players.push(fire::PlayerPos {
+                    dim: 0,
+                    x:   floor(fp.x) as i32,
+                    y:   floor(fp.y) as i32,
+                    z:   floor(fp.z) as i32,
+                });
+            }
+        }
+        g_ignited_tnt.clear();
+        let frules = fire::FireRules {};
+        for &ft in g_due_fire {
+            let fres = fire::tick_fire_block(w, ft.dim, ft.x, ft.y, ft.z, g_fire_rng, frules, g_fire_players, g_ignited_tnt);
+            if !fres.extinguished && fres.next_delay_ticks > 0 {
+                world::schedule_tick(w, ft.dim, ft.x, ft.y, ft.z, fres.next_delay_ticks, world::TICK_KIND_FIRE, world::TICK_PRIORITY_NORMAL);
+            }
+        }
+    }
+    if interact::dripleaf_active_count() > 0 {
+        g_dripleaf_events.clear();
+        let _ = interact::tick_big_dripleaf(w, g_dripleaf_events);
+        for &ev in g_dripleaf_events {
+            crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, ev.x, ev.y, ev.z, ev.new_state);
+            if ev.has_sound {
+                crossplay::broadcast_named_sound(java_srv, rt.bedrock_srv, ev.java_sound, ev.bedrock_sound, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch);
+            }
+        }
+    }
+    if w.relit_chunks.len > 0 {
+        let _ = crossplay::sync_relit_chunks(java_srv, w);
+    }
+    if containers.furnaces.len > 0 {
+        let _ = container::tick_furnaces(containers);
+    }
+}
+
+fn tick_random_ticks_phase(
+    w:             world::World&,
+    players:       player::Manager&,
+    drop_store:    drops::Store&,
+    has_online:    bool,
+    tick_start_ns: i64,
+) {
+    if !(has_online && w.random_tick_speed > 0 && w.chunks.len > 0 && (clock_ns() - tick_start_ns) < RANDOM_TICK_BUDGET_NS) {
+        return;
+    }
+    g_rt_drops.clear();
+    g_rt_centers.clear();
+    for &p in players.players {
+        if p.online {
+            let pcx = world::floor_div16(p.x as i32);
+            let pcz = world::floor_div16(p.z as i32);
+            var dup = false;
+            for &c in g_rt_centers {
+                if c.cx == pcx && c.cz == pcz {
+                    dup = true;
+                    break;
+                }
+            }
+            if !dup {
+                g_rt_centers.push(randomticks::PlayerChunk {
+                    cx: pcx,
+                    cz: pcz,
+                });
+            }
+        }
+    }
+    if g_rt_centers.len > 0 {
+        randomticks::tick_world_near_players_collect_drops(w, w.rng_state, w.random_tick_speed, g_rt_centers, randomticks::DEFAULT_SIM_DISTANCE, g_rt_drops);
+    }
+    for &rd in g_rt_drops {
+        let _ = drops::spawn(drop_store, rd.x + 0.5, rd.y + 0.25, rd.z + 0.5, item::ItemStack { item_id: rd.item_id, count: rd.count });
+    }
+}
+
+fn tick_falling_blocks_phase(
+    rt:         Runtime&,
+    w:          world::World&,
+    players:    player::Manager&,
+    drop_store: drops::Store&,
+    java_srv:   java_proto::Server&,
+) {
+    if falling::active_count(g_falling) == 0 { return; }
+    crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
+    falling::tick_world(g_falling, w, drop_store);
+    g_anvil_impacts.clear();
+    falling::drain_anvil_impacts(g_falling, g_anvil_impacts);
+    for &imp in g_anvil_impacts {
+        if imp.damage <= 0.0 || imp.dim != 0 { continue; }
+        for pi in players.players.len {
+            let p = players.players[pi];
+            if !p.online || !p.alive { continue; }
+            if p.x >= imp.x - 0.3 && p.x <= imp.x + 1.3 && p.z >= imp.z - 0.3 && p.z <= imp.z + 1.3 && p.y >= imp.y - 1.8 && p.y <= imp.y + 1.1 {
+                let died = player::apply_env_damage(players.players[pi], imp.damage as f32, "falling_anvil", false);
+                if players.players[pi].edition == version::Edition.Java {
+                    if died {
+                        java_proto::sync_player_env_fatal_damage(java_srv, players, pi, "falling_anvil");
+                    } else {
+                        java_proto::sync_player_contact_damage(java_srv, players, pi, "falling_anvil");
+                    }
+                } else {
+                    players.players[pi].pending_hurt = true;
+                }
+            }
+        }
+    }
+    if w.block_changes.len > 0 {
+        crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+        w.block_changes.clear();
+    }
+    crossplay::sync_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
+}
+
+fn tick_entities_phase(
+    rt:            Runtime&,
+    w:             world::World&,
+    players:       player::Manager&,
+    mobs:          mob::Store&,
+    drop_store:    drops::Store&,
+    java_srv:      java_proto::Server&,
+    has_online:    bool,
+    tick_start_ns: i64,
+) {
+    if mobs.mobs.len > 0 {
+        mob::tick_all(mobs, w, players, w.rng_state);
+        if mobs.pending_sounds.len > 0 {
+            let _ = crossplay::publish_mob_sounds(java_srv, rt.bedrock_srv, mobs);
+        }
+        if mobs.pending_projectiles.len > 0 {
+            let _ = combat_sim::drain_mob_projectiles(mobs, g_projectiles);
+        }
+    }
+    if g_projectiles.items.len > 0 {
+        let _ = combat_sim::tick_projectiles_full(g_projectiles, w, players, mobs);
+    }
+    if mobs.mobs.len > 0 && mobs.pending_explosions.len > 0 {
+        g_detonated.clear();
+        let _ = combat_sim::process_mob_explosions_collect(mobs, w, players, true, g_detonated);
+        for &q in g_detonated {
+            crossplay::broadcast_explosion(java_srv, rt.bedrock_srv, q.x, q.y, q.z, q.power);
+        }
+    }
+    if combat_sim::g_primed_tnt.items.len > 0 {
+        crossplay::sync_new_primed_tnt(java_srv, rt.bedrock_srv, combat_sim::g_primed_tnt);
+        g_tnt_expls.clear();
+        let _ = combat_sim::tick_primed_tnt(combat_sim::g_primed_tnt, w, players, mobs, g_tnt_expls);
+        for &ex in g_tnt_expls {
+            crossplay::broadcast_tnt_explosion(java_srv, rt.bedrock_srv, ex.x, ex.y, ex.z, ex.power);
+        }
+        crossplay::sync_primed_tnt(java_srv, rt.bedrock_srv, combat_sim::g_primed_tnt, w.age as! u64);
+        combat_sim::compact_primed_tnt(combat_sim::g_primed_tnt);
+    }
+    if minecart::g_minecarts.items.len > 0 {
+        crossplay::sync_new_minecarts(java_srv, rt.bedrock_srv, minecart::g_minecarts);
+        minecart::tick_all(minecart::g_minecarts, w, players);
+        crossplay::sync_minecarts(java_srv, rt.bedrock_srv, minecart::g_minecarts);
+    }
+    if w.block_changes.len > 0 {
+        crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+        w.block_changes.clear();
+    }
+    if has_online {
+        crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
+        for &p in players.players {
+            if p.pending_death_msg.len > 0 {
+                crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, p.pending_death_msg);
+                p.pending_death_msg.clear();
+            }
+        }
+    }
+    if has_online && rt.cfg.world.spawn_mobs && (rt.ticks_executed % MOB_SPAWN_PERIOD_TICKS) == MOB_SPAWN_PHASE && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
+        let bedrock_spawn = config::eq_ignore_case(rt.cfg.world.spawn_mode, "bedrock");
+        let _ = mobspawn::spawn_tick(w, players, mobs, w.rng_state, bedrock_spawn);
+    }
+    if drop_store.items.len > 0 || drop_store.orbs.len > 0 {
+        if has_online {
+            crossplay::sync_new_drops(java_srv, rt.bedrock_srv, drop_store);
+        }
+        drops::tick_world(drop_store, w);
+    }
+}

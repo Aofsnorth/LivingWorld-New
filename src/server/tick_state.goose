@@ -1,0 +1,123 @@
+// LivingWorld Server Runtime State, tick budget constants, and reusable per-tick scratch buffers.
+namespace server;
+
+import std;
+import core.config;
+import world.world;
+import world.fire;
+import world.randomticks;
+import world.interact;
+import world.crack;
+import entity.falling;
+import entity.mob;
+import entity.combat_sim;
+import entity.player;
+import entity.player.persistence;
+import protocol.bedrock;
+import plugin.plugin;
+
+const TICK_INTERVAL_NS:         i64 = 50000000;   // 20 Hz = 50 ms
+const RANDOM_TICK_BUDGET_NS:    i64 = 20000000;   // skip random ticks if tick work already exceeds 20 ms
+const MAINTENANCE_BUDGET_NS:    i64 = 25000000;   // defer non-critical maintenance if tick work > 25 ms
+const WORLD_LIGHT_PRESSURE_NS:  i64 = 15000000;   // halve light budget when pre-world work >= 15 ms
+const MSPT_SAMPLE_WINDOW:       i64 = 10;         // rolling tick window for work MSPT average
+const TENTHS_MS_NS:             i64 = 100000;     // 0.1 ms in nanoseconds
+const TICKS_PER_SECOND:         i64 = 20;
+const DEFAULT_LIGHT_BUDGET:     i32 = 2;
+const PRESSURE_LIGHT_BUDGET:    i32 = 1;
+const OVERLOAD_LIGHT_BUDGET:    i32 = 0;
+const DEFAULT_SCHED_BUDGET:     i32 = 256;
+const OVERLOAD_SCHED_BUDGET:    i32 = 64;
+const DEATH_POOF_TICKS:         i32 = 20;
+const MOB_SYNC_PERIOD_TICKS:    i64 = 2;
+const MOB_SPAWN_PERIOD_TICKS:   i64 = 5;
+const MOB_SPAWN_PHASE:          i64 = 1;
+const FURNACE_SYNC_PERIOD:      i64 = 5;
+const FURNACE_SYNC_PHASE:       i64 = 3;
+const TIME_SYNC_PERIOD_TICKS:   i64 = 20;
+const IDLE_WORLDGEN_PHASE:      i64 = 10;
+const IDLE_WORLDGEN_RELEASE_NS: i64 = 3000000000; // 3 s idle threshold for SteelMC release
+const CHUNK_EVICT_PERIOD_TICKS: i64 = 200;
+const CHUNK_EVICT_PHASE:        i64 = 107;
+const CHUNK_EVICT_KEEP_MARGIN:  i32 = 2;
+const FIRE_RNG_SEED:            i64 = 1337;
+
+var g_projectiles = combat_sim::ProjectileStore {};
+var g_cracks = crack::Tracker {};
+var g_falling = falling::Store {};
+var g_rt_drops:        randomticks::LeafDrop[>..]       = [];
+var g_rt_centers:      randomticks::PlayerChunk[>..<]   = [];
+var g_detonated:       mob::QueuedExplosion[>..]        = [];
+var g_due_fire:        world::ScheduledTick[>..]        = [];
+var g_fire_players:    fire::PlayerPos[>..]             = [];
+var g_ignited_tnt:     fire::IgnitedTnt[>..]            = [];
+var g_anvil_impacts:   falling::AnvilImpact[>..]        = [];
+var g_fire_rng:        fire::JavaRng                    = fire::java_rng_from_seed(FIRE_RNG_SEED);
+var g_tnt_expls:       combat_sim::ExplosionResult[>..] = [];
+var g_dripleaf_events: interact::DripleafEvent[>..]     = [];
+var g_prev_hp:         f32[>..<]                        = [];
+var g_prev_food:       i32[>..<]                        = [];
+var g_host_acts:       plugin::HostAction[>..]          = [];
+var g_cmd_line:        u8[>..]                          = [];
+var g_save_dir:        u8[>..]                          = [];
+var g_save_msg:        u8[>..]                          = [];
+
+struct Runtime {
+    cfg:                config::Config        = config::Config {},
+    bedrock_srv:        bedrock_proto::Server = bedrock_proto::Server {},
+    started:            bool                  = false,
+    stopped:            bool                  = false,
+    use_tui:            bool                  = false,
+    bench_metrics:      bool                  = false,
+    bench_profile:      bool                  = false,
+    profile_ns:         i64[6]                = [0; 6],
+    ticks_executed:     i64                   = 0,
+    last_tick_work_ns:  i64                   = 0,
+    tick_work_accum_ns: i64                   = 0,
+    tick_work_samples:  i64                   = 0,
+    mspt_work_x10:      i64                   = 0, // work-only MSPT in tenths of ms (excludes sleep)
+    peak_tick_work_ns:  i64                   = 0,
+    evict_pending:      bool                  = false,
+    autosave_pending:   bool                  = false,
+}
+
+fn record_tick_work(rt: Runtime&, work_ns: i64) {
+    let clamped = if work_ns < 0 { 0 } else { work_ns };
+    rt.last_tick_work_ns = clamped;
+    if clamped > rt.peak_tick_work_ns {
+        rt.peak_tick_work_ns = clamped;
+    }
+    rt.tick_work_accum_ns += clamped;
+    rt.tick_work_samples++;
+    if rt.tick_work_samples >= MSPT_SAMPLE_WINDOW {
+        rt.mspt_work_x10 = (rt.tick_work_accum_ns / rt.tick_work_samples) / TENTHS_MS_NS;
+        rt.tick_work_accum_ns = 0;
+        rt.tick_work_samples = 0;
+    } else if rt.ticks_executed <= 1 {
+        rt.mspt_work_x10 = clamped / TENTHS_MS_NS;
+    }
+}
+
+fn current_mspt_x10(rt: Runtime&) -> i64 {
+    return rt.mspt_work_x10;
+}
+
+fn count_online_players(players: player::Manager&) -> i32 {
+    var count: i32 = 0;
+    for &p in players.players {
+        if p.online { count++; }
+    }
+    return count;
+}
+
+fn save_all_players(rt: Runtime&, players: player::Manager&) {
+    if !rt.cfg.world.persistence { return; }
+    if count_online_players(players) == 0 { return; }
+    g_save_dir.clear();
+    format(g_save_dir, rt.cfg.world.directory, "/playerdata");
+    for &p in players.players {
+        if p.online && p.username.len > 0 {
+            let _ = player_persistence::save_player_by_uuid(g_save_dir, p);
+        }
+    }
+}
