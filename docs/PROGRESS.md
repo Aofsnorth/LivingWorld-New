@@ -3,6 +3,26 @@
 > **Program Targets (re-verified 2026-12-01)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
 > **Rules**: `AGENTS.md` + `docs/SUBAGENT_RULES.md`. Every WP has its brief + final report in `docs/work/<WP>.md`.
 
+## 2026-12-01 — Wave 5 Integration Checkpoint (`main` @ `49d7972`, 25/25 Subagents Merged, GitHub Actions 7/7 GREEN)
+
+- [x] **All 25 Wave 5 Subagents Merged onto `main` (`5cfecc3` → `7e0063b`)**:
+  - **Worker Tab #1 — Live Paired Java `26.3` Oracle & Runtime Coverage (`W5-ORACLE-01..10`, `wp/w5-oracle-03 @ ba53292`, `docs/work/W5_TAB1_ORACLE.md`)**: Integrated `cg1_cg10_containers_workstations.json` and `composter_chance_percent` parity fix; expanded provenance-bound paired runtime registry coverage from `152 → 1,008 / 46,955` (**`+856`**, **6.63×**) across `28` reports (`185` accepted paired runs; `0` strict-certified). Verified `bp1`, `bp7`, `bp11`, `bp12_14`, `containers_crafting`, `enchant_anvil_brewing`, `player_spawn_inventory`, `items_enchants_effects`, `particles`, `melee`, `fall_damage`, `fatal_fall`, `absorption`, `respawn`, `s5_mobs_ai_vehicles_oracle`, and `s7_world_systems_fx_oracle` PASS against official Java `26.3`.
+  - **Worker Tab #2 — Fuzz, Bedrock, Worldgen & Clean-Checkout Audits (`W5-FUZZ-01..04`, `W5-BEDROCK-01..02`, `W5-WG-VERIFY`, `W5-VER-CLEAN-01..02`, `W5-VER-DOCS`, `81c10f1`, `docs/work/W5_TAB2_FUZZ_VERIFY.md`)**: `1,000/1,000` LivingWorld stability fuzz (`5,000,000` ticks, `200,000` actions, `0` crashes/disconnects) + `23` live `--use-oracle --shrink` runs (`12` minimized regression scenarios committed); `W5-BEDROCK-01` `6/6` scripts PASS (`bedrock_stats.py` `1,100/1,100`, `100.000%`); `W5-BEDROCK-02` `5/5` simultaneous Java+Bedrock crossplay E2E PASS (`crossplay_e2e_fixture.py`); `W5-WG-VERIFY` `30,000` multi-dimension chunks (`0` crashes, `100%` determinism, `100.0000%` 3D biomes, `99.6833%` exact / `99.7266%` air-normalized Overworld block states); `W5-VER-CLEAN-01..02` DAG/codegen/architecture audits & `W5-VER-DOCS` reconciliation.
+  - **Worker Tab #3 — Performance, BCE/Zero-Alloc & Soak Harnesses (`W5-PERF-01..05`, `530763c`, `docs/work/W5_TAB3_PERF_SOAK.md`)**: `W5-PERF-01` (`1c61445`) eliminated `367 → 0` kept bounds checks across `12` owned world/light/redstone files; `W5-PERF-02` (`25802d6`) eliminated hot local scratch allocations and coalesced multi-player TX (`broadcast_play_nearby`, shared compression framing); `W5-PERF-03` (`202ec71`) shrank `MobEntity` `941 → 336 B` (`-64.3%`) and `Villager` `818 → 578 B` (`-29.3%`); `W5-PERF-04` (`c2ffaa4`) hardened `bench_mspt.py` with sharded `DefaultSelector` + coalesced TX (`bots100` dispatch lag `41.7 → 10.918 ms`); `W5-PERF-05` (`746613e`) added `--bots` multi-bot support to `bench_soak.py` (60s 4-bot smoke PASS, `0` ticks >50ms).
+- [x] **Post-Wave-5 Integration Fixes (`fca6cb4` → `49d7972`)**:
+  - **`996c66f`**: Eliminated `ICR-CROSSPLAY-SKINBRIDGE-01` `4.5s` main-thread join stall, suppressed `UseItemOn` air echo on out-of-reach/empty-hand clicks, fixed `/setblock` broadcast (`ICR-S9-02`), and removed hardcoded `0x00` packet literal in `play_world.goose`.
+  - **`fca6cb4`**: Matched BDS `1.26.66.1` `a=identity idp.domain=self` SDP format in `src/protocol/bedrock/nethernet/signaling.goose`.
+  - **`69be6f9`**: Fixed retail Bedrock `Rabbit / InitialConnection-58` — removed synthetic `d34cfa4b` pack from `ResourcePackStack` and used `*` `BaseGameVersion`; verified in retail Bedrock `1.26.65` connecting and spawning in-game.
+  - **`d7cde8f` & `3ff7356`**: Fixed CI clean-runner failures (`test_area13_sounds_hud`, driver-scenario schema, 2000-line module cap, and updated `COOLDOWN_PACK_SHA256` to match regenerated v1.0.5 archive).
+  - **`49d7972`**: Mapped `huge_mushroom_bits` for mushroom blocks and restyled BossEvent cooldown HUD v2.3.0.
+- [x] **CI Status (`49d7972`)**: GitHub Actions **7/7 GREEN** on `main @ 49d7972`.
+- [ ] **Remaining Open Items on `49d7972` (Honest Status — Zero Unverified 1:1 Claims)**:
+  - (1) **Exclusive-slot performance gate**: Uncontended `bench_mspt.py` A/B/B/A comparison vs Java `26.3` oracle on `49d7972` (Tab #3 numbers are deterministic proxies / shared-load smoke runs only).
+  - (2) **Full 1-hour soak**: `bench_soak.py --duration-sec 3600` (only 60s smoke runs completed to date).
+  - (3) **Official BDS `1.26.66.1` Xbox Live auth**: Authenticated Xbox Live / PlayFab NetherNet Login against official BDS remains blocked (`docs/BLOCKERS.md`).
+  - (4) **Upstream `steel_bridge.dll` FFI**: Overworld-only FFI with `~0.28%` (`0.2771%` normalized / `0.3167%` exact) residual block-state delta vs vanilla (`docs/BLOCKERS.md`, `docs/WORLDGEN_PARITY_REPORT.md`).
+  - (5) **Runtime coverage & remaining ICRs**: `49d7972`-bound `runtime_coverage.py` paired re-capture (`1,008 / 46,955` observed on `5cfecc3`, `0` strict-certified), plus open ICRs (`ICR-S3-BP8-01`, `W5-ORACLE-03` ICR-1..3, `W5-PERF-03` ICR-01/02, and `W5-VER-CLEAN-02` 13 domain `Edition.Java` branches / 42 unwired standalone tests).
+
 ## 2026-12-01 — Wave 5 Docs Reconciliation Checkpoint (`main` @ `5cfecc3`, All 10 Squads Integrated)
 
 - [x] **Post-`b72317f` Squad Closures Merged onto `main` (`610a962` → `5cfecc3`)**:
@@ -40,7 +60,7 @@
 - [x] **Coverage & Exclusive Idle Benchmark**: Static registry scenario references `46,955 / 46,955` (`100.00%`, `coverage_report.py --require-scenarios` exit `0`). Exclusive-slot idle benchmark (`bench_mspt.py`, 200 ticks): startup `35.84 ms`, MSPT mean `0.0568 ms`, p50 `0.0546 ms`, p95 `0.0822 ms`, p99 `0.1358 ms`, max `0.2975 ms`, `0` ticks >50 ms, `19.9991` TPS, RSS mean `9.02 MiB` / peak `9.21 MiB`.
 - [ ] **Remaining Open Items**: Full 1-hour soak (`python tools/bench/bench_soak.py --duration-sec 3600`), multi-bot A/B/B/A vs Java 26.3 oracle comparison, expanded live paired runtime oracle coverage (`runtime_coverage.py`), upstream `steel_bridge.dll` Overworld-only FFI, official BDS `1.26.66.1` authenticated NetherNet Login, and retail Bedrock `1.26.65`/`1.26.66` live connect (`Rabbit / InitialConnection-58` triage).
 
-## Master Work Package Table (Reconciled against `main @ 5cfecc3`)
+## Master Work Package Table (Reconciled against `main @ 49d7972`)
 
 | WP | Wave | Owner | Branch / Merge SHA | Status | Evidence / Open Diffs | Blockers |
 |---|---|---|---|---|---|---|
@@ -70,10 +90,10 @@
 | WS1-WS7 | 3 | Squad 7 (World Systems) | `wp/s7-world-systems-fx` (`8b3ff2b`, `98291a5`) | `done` | 12/12 Area 12/13 suites PASS; live Java 26.3 oracle PASS (`docs/work/S7_WORLD_SYSTEMS_FX.md`) | None |
 | FX1-FX3 | 3 | Squad 7 (FX) | `wp/s7-world-systems-fx` (`8b3ff2b`, `98291a5`) | `done` | `sound_event=1991`, `particle_type=128`, `SOUND_CATEGORY_COUNT=11` (`docs/work/FX*.md`) | Exact vanilla sound RNG unverified |
 | XT1-XT4 | 3 | Squad 8 (Cross-Edition) | `wp/s8-protocol-crossplay-icrs` (`d6f8577`, `e69d7ea`) | `done` | `ICR-NET-01/03/04`, `Pl9DomainStore` bridges, shared containers (`XT3`), mob meta (`XT2`) (`docs/work/XT*.md`) | Manual retail Java + Bedrock GUI smoke open |
-| VER-FUZZ | 4 | Squad 9 | `wp/s9-coverage-fuzz-closure` (`ec4d3f3`, `ee4a932`) | `in_progress` | `1,000/1,000` stability fuzz + `10/10` burst PASS; `ICR-S9-01` fixed (`1398e98`) | `ICR-S9-02` remote `/setblock` broadcast; `5cfecc3` re-run |
-| VER-COV | 4 | Squad 9 | `wp/s9-coverage-fuzz-closure` (`ec4d3f3`, `ee4a932`) | `in_progress` | Static `46,955/46,955` (`100%`); prior `ae2416e` paired runtime `152/46,955` (`0` strict-certified) | `5cfecc3` paired runtime re-capture & expansion |
-| PERF-OPT | 4 | Squad 10 / Orch | `main` (`c174a94..76a45d0`, `38ec819`, `ba2f291`, `b25633a`) | `in_progress` | `bots100` `129.11 -> 12.72 ms` (-90.1%), `60s` flat-RSS soak PASS (`docs/PERF_LOG.md`) | Full 1-hour soak (`3600s`) & `5cfecc3` A/B/B/A vs oracle |
-| REL-FINAL | 5 | Orchestrator + Wave 5 | `main` / `wp/W5-VER-DOCS` | `in_progress` | Docs reconciled against `5cfecc3` (`docs/work/W5-VER-DOCS.md`, `REL-GATE.md`) | Open release gates (BDS auth, 1h soak, runtime cov, retail smoke) |
+| VER-FUZZ | 4 | Squad 9 / W5 Tab #2 | `wp/W5-FUZZ-01..04` (`685d1b8`, `996c66f`) | `in_progress` | `1,000/1,000` stability fuzz + `23` oracle-diff (`12` min. regressions); `UseItemOn` air echo & `/setblock` broadcast fixed (`996c66f`) | Full 1,000-scenario `--use-oracle` sweep & flat-Y alignment |
+| VER-COV | 4 | Squad 9 / W5 Tab #1 | `wp/w5-oracle-03` (`ba53292`, `7e0063b`) | `in_progress` | Static `46,955/46,955` (`100%`); `5cfecc3` paired runtime `1,008/46,955` (`0` strict-certified) | `49d7972` paired runtime re-capture & expansion |
+| PERF-OPT | 4 | Squad 10 / W5 Tab #3 | `wp/W5-PERF-01..05` (`1c61445..746613e`) | `in_progress` | BCE `367→0` (12 world files), hot allocs eliminated, `MobEntity` `-64.3%`, `bots100` lag `41.7→10.918 ms`, 60s 4-bot soak PASS | Exclusive `49d7972` A/B/B/A vs oracle & 1-hour soak (`3600s`) |
+| REL-FINAL | 5 | Orchestrator + Wave 5 | `main @ 49d7972` (CI 7/7 GREEN) | `in_progress` | 25/25 W5 subagents merged; retail Bedrock `1.26.65` connect/spawn verified (`69be6f9`); CI 7/7 GREEN (`d7cde8f`, `3ff7356`, `49d7972`) | Exclusive bench slot, 1h soak, BDS Xbox Live auth, `steel_bridge.dll` `0.28%` delta |
 
 ---
 
