@@ -1,10 +1,12 @@
 {
-  "index_sha256": "b45db9ef2a66b1273a685edaa7ca0fc1de689052d0d87ccd1ecc4b81e8df571d",
+  "index_sha256": "f1101cf574a1874aeca26f18903e135a51d90a394fd5477cb8ecf4ec40a0c4f7",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
       "src/command/advancement.goose",
+      "src/command/advancement_data.goose",
       "src/command/cmd_admin.goose",
+      "src/command/cmd_damage.goose",
       "src/command/cmd_player.goose",
       "src/command/cmd_player_meta.goose",
       "src/command/cmd_world.goose",
@@ -116,6 +118,7 @@
     ],
     "src/protocol": [
       "src/protocol/bedrock.goose",
+      "src/protocol/bedrock/cooldown_hud.goose",
       "src/protocol/bedrock/handshake.goose",
       "src/protocol/bedrock/nethernet.goose",
       "src/protocol/bedrock/nethernet/dtls.goose",
@@ -140,6 +143,7 @@
       "src/protocol/bedrock_packets/chunks.goose",
       "src/protocol/bedrock_packets/constants.goose",
       "src/protocol/bedrock_packets/crafting.goose",
+      "src/protocol/bedrock_packets/creative.goose",
       "src/protocol/bedrock_packets/entities.goose",
       "src/protocol/bedrock_packets/entities_items.goose",
       "src/protocol/bedrock_packets/entities_motion.goose",
@@ -169,9 +173,12 @@
       "src/protocol/java/play_world_break.goose",
       "src/protocol/java/play_world_place.goose",
       "src/protocol/java/poll.goose",
+      "src/protocol/java/respawn.goose",
       "src/protocol/java/transport.goose",
       "src/protocol/java/types.goose",
+      "src/protocol/java/waypoints.goose",
       "src/protocol/java_packets.goose",
+      "src/protocol/java_packets/advancements.goose",
       "src/protocol/java_packets/chunks.goose",
       "src/protocol/java_packets/constants.goose",
       "src/protocol/java_packets/containers.goose",
@@ -183,6 +190,10 @@
       "src/protocol/java_registries.goose",
       "src/protocol/nbt.goose",
       "src/protocol/resourcepack.goose",
+      "src/protocol/resourcepack_archive.goose",
+      "src/protocol/resourcepack_auto.goose",
+      "src/protocol/resourcepack_cooldown.goose",
+      "src/protocol/resourcepack_http.goose",
       "src/protocol/skinbridge.goose"
     ],
     "src/server": [
@@ -258,8 +269,9 @@
       "tests/test_gameplay.goose",
       "tests/test_registries.goose",
       "tests/test_server.goose",
+      "tests/test_vanilla_parity.goose",
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 240
+  "total_goose_files": 252
 }
