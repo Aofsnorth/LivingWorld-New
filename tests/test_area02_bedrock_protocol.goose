@@ -882,6 +882,222 @@ fn test_nethernet_stun_rebind_and_dtls_epoch_guard() {
 
     bedrock_proto::dtls_reset_slot(slot);
     bedrock_proto::nn_reset_peers();
+fn test_request_network_settings_and_network_settings_2225_schema() {
+    // 1. Verify NetworkSettings (0x8F) wire schema: pre-compression raw 0xFE batch, exact 10-byte body.
+    var ns_batch: u8[>..] = [];
+    bedrock_packets::encode_network_settings(ns_batch, 256, 0x0000);
+    assert(ns_batch.len > 4 && ns_batch[0] == bedrock_packets::RAK_GAME_BATCH);
+    // Pre-NetworkSettings raw batch must NOT carry 0x00 or 0xFF compression algorithm prefix.
+    assert(ns_batch[1] != 0x00 && ns_batch[1] != 0xFF);
+    let pk_ns, boff_ns, blen_ns, next_ns, ok_ns = bedrock_packets::unwrap_game_batch_at(ns_batch, 1);
+    assert(ok_ns && pk_ns == bedrock_packets::PK_NETWORK_SETTINGS);
+    assert(blen_ns == 10 && next_ns == ns_batch.len);
+    let thresh, ok_th = binary::read_u16le(ns_batch, boff_ns);
+    let alg, ok_al = binary::read_u16le(ns_batch, boff_ns + 2);
+    let throt_en = ns_batch[boff_ns + 4];
+    let throt_th = ns_batch[boff_ns + 5];
+    let throt_sc, ok_sc = binary::read_f32le(ns_batch, boff_ns + 6);
+    assert(ok_th && thresh == 256 && ok_al && alg == 0x0000);
+    assert(throt_en == 0 && throt_th == 0 && ok_sc && throt_sc == 0.0);
+
+    // 2. Verify RequestNetworkSettings (0xC1) enforces exact 4-byte BE int32 == 2225.
+    var srv = bedrock_proto::Server {};
+    srv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 27201, active: true });
+    var valid_req: u8[>..] = [];
+    binary::write_i32be(valid_req, 2225);
+    bedrock_proto::handle_request_network_settings(srv, 0, valid_req);
+    assert(srv.peers[0].active && srv.peers[0].compression_enabled);
+
+    // Truncated body (2 bytes) must be rejected without enabling compression.
+    srv.peers[0].active = true;
+    srv.peers[0].compression_enabled = false;
+    let trunc_req: u8[2] = [0x00, 0x00];
+    bedrock_proto::handle_request_network_settings(srv, 0, trunc_req);
+    assert(!srv.peers[0].active && !srv.peers[0].compression_enabled);
+
+    // Trailing byte (5 bytes) must be rejected.
+    srv.peers[0].active = true;
+    srv.peers[0].compression_enabled = false;
+    var trail_req: u8[>..] = [];
+    binary::write_i32be(trail_req, 2225);
+    trail_req.push(0x00);
+    bedrock_proto::handle_request_network_settings(srv, 0, trail_req);
+    assert(!srv.peers[0].active && !srv.peers[0].compression_enabled);
+
+    // Legacy protocol 2193 and future preview 2259 must both be rejected.
+    srv.peers[0].active = true;
+    srv.peers[0].compression_enabled = false;
+    var old_req: u8[>..] = [];
+    binary::write_i32be(old_req, 2193);
+    bedrock_proto::handle_request_network_settings(srv, 0, old_req);
+    assert(!srv.peers[0].active && !srv.peers[0].compression_enabled);
+
+    srv.peers[0].active = true;
+    srv.peers[0].compression_enabled = false;
+    var preview_req: u8[>..] = [];
+    binary::write_i32be(preview_req, 2259);
+    bedrock_proto::handle_request_network_settings(srv, 0, preview_req);
+    assert(!srv.peers[0].active && !srv.peers[0].compression_enabled);
+}
+
+fn test_login_protocol_2225_strict_rejection() {
+    var srv = bedrock_proto::Server {};
+    srv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 27202, active: true });
+    var w = world::World {};
+    var pmgr = player::Manager {};
+
+    // Truncated Login (< 4 bytes) must be rejected without spawning a player.
+    let trunc_login: u8[2] = [0x00, 0x00];
+    bedrock_proto::handle_login(srv, 0, trunc_login, w, pmgr);
+    assert(!srv.peers[0].active && player::online_count(pmgr) == 0);
+
+    // Preview Login (protocol 2259 != 2225) must be rejected without spawning a player.
+    srv.peers[0].active = true;
+    var preview_login: u8[>..] = [];
+    binary::write_i32be(preview_login, 2259);
+    codec::write_string(preview_login, "PreviewClient");
+    bedrock_proto::handle_login(srv, 0, preview_login, w, pmgr);
+    assert(!srv.peers[0].active && player::online_count(pmgr) == 0);
+}
+
+fn test_resource_pack_cereal_2225_strict_and_negative_vectors() {
+    // 1. All 4 canonical Cereal selector/name pairs accepted with exact EOF.
+    var c0: u8[>..] = [];
+    codec::write_u32(c0, 0);
+    codec::write_string(c0, "cancel");
+    let s0, ok0 = bedrock_packets::decode_resource_pack_client_response(c0);
+    assert(ok0 && s0 == 0);
+
+    var c1: u8[>..] = [];
+    codec::write_u32(c1, 1);
+    codec::write_string(c1, "downloading");
+    codec::write_u32(c1, 1);
+    codec::write_string(c1, "11111111-2222-3333-4444-555555555555_1.0.0");
+    let s1, ok1 = bedrock_packets::decode_resource_pack_client_response(c1);
+    assert(ok1 && s1 == 1);
+    var dl_ids: u8[..64][>..] = [];
+    assert(bedrock_packets::decode_resource_pack_downloading_ids(c1, dl_ids));
+    assert(dl_ids.len == 1 && dl_ids[0] == "11111111-2222-3333-4444-555555555555_1.0.0");
+
+    var c2: u8[>..] = [];
+    codec::write_u32(c2, 2);
+    codec::write_string(c2, "downloadingfinished");
+    let s2, ok2 = bedrock_packets::decode_resource_pack_client_response(c2);
+    assert(ok2 && s2 == 2);
+
+    var c3: u8[>..] = [];
+    codec::write_u32(c3, 3);
+    codec::write_string(c3, "resourcepackstackfinished");
+    let s3, ok3 = bedrock_packets::decode_resource_pack_client_response(c3);
+    assert(ok3 && s3 == 3);
+
+    // 2. Mismatched selector/name pairs MUST be rejected.
+    var bad_pair1: u8[>..] = [];
+    codec::write_u32(bad_pair1, 0);
+    codec::write_string(bad_pair1, "resourcepackstackfinished");
+    let _, ok_bp1 = bedrock_packets::decode_resource_pack_client_response(bad_pair1);
+    assert(!ok_bp1);
+
+    var bad_pair2: u8[>..] = [];
+    codec::write_u32(bad_pair2, 3);
+    codec::write_string(bad_pair2, "cancel");
+    let _, ok_bp2 = bedrock_packets::decode_resource_pack_client_response(bad_pair2);
+    assert(!ok_bp2);
+
+    var bad_pair3: u8[>..] = [];
+    codec::write_u32(bad_pair3, 2);
+    codec::write_string(bad_pair3, "downloading");
+    let _, ok_bp3 = bedrock_packets::decode_resource_pack_client_response(bad_pair3);
+    assert(!ok_bp3);
+
+    // 3. Trailing bytes on non-downloading variants (0, 2, 3) MUST be rejected.
+    c0.push(0x00);
+    let _, ok_c0_trail = bedrock_packets::decode_resource_pack_client_response(c0);
+    assert(!ok_c0_trail);
+
+    c2.push(0x00);
+    let _, ok_c2_trail = bedrock_packets::decode_resource_pack_client_response(c2);
+    assert(!ok_c2_trail);
+
+    c3.push(0x00);
+    let _, ok_c3_trail = bedrock_packets::decode_resource_pack_client_response(c3);
+    assert(!ok_c3_trail);
+
+    // 4. Legacy pre-Cereal single-byte status [4] and u16le Downloading list MUST be rejected atomically.
+    let legacy_byte: u8[1] = [4];
+    let _, ok_lb = bedrock_packets::decode_resource_pack_client_response(legacy_byte);
+    assert(!ok_lb);
+
+    var dl_legacy: u8[>..] = [];
+    codec::write_u32(dl_legacy, 1);
+    codec::write_string(dl_legacy, "downloading");
+    binary::write_u16le(dl_legacy, 1);
+    codec::write_string(dl_legacy, "11111111-2222-3333-4444-555555555555_1.0.0");
+    let _, ok_leg_resp = bedrock_packets::decode_resource_pack_client_response(dl_legacy);
+    assert(!ok_leg_resp);
+    var leg_ids: u8[..64][>..] = [];
+    assert(!bedrock_packets::decode_resource_pack_downloading_ids(dl_legacy, leg_ids));
+    assert(leg_ids.len == 0);
+
+    // 5. Truncation, trailing bytes, and count overflow on Downloading MUST fail atomically.
+    var dl_trail: u8[>..] = [];
+    codec::write_u32(dl_trail, 1);
+    codec::write_string(dl_trail, "downloading");
+    codec::write_u32(dl_trail, 1);
+    codec::write_string(dl_trail, "pack_a_1.0.0");
+    dl_trail.push(0x7F);
+    var trail_ids: u8[..64][>..] = [];
+    assert(!bedrock_packets::decode_resource_pack_downloading_ids(dl_trail, trail_ids));
+    assert(trail_ids.len == 0);
+
+    var dl_overflow: u8[>..] = [];
+    codec::write_u32(dl_overflow, 1);
+    codec::write_string(dl_overflow, "downloading");
+    codec::write_u32(dl_overflow, 33);
+    var ov_ids: u8[..64][>..] = [];
+    assert(!bedrock_packets::decode_resource_pack_downloading_ids(dl_overflow, ov_ids));
+    assert(ov_ids.len == 0);
+
+    // 6. ResourcePackChunkRequest (0x54) rejects trailing bytes.
+    var creq_trail: u8[>..] = [];
+    codec::write_string(creq_trail, "11111111-2222-3333-4444-555555555555_1.0.0");
+    binary::write_i32le(creq_trail, 0);
+    creq_trail.push(0x00);
+    var out_pid: u8[>..] = [];
+    let _, ok_ct = bedrock_packets::decode_resource_pack_chunk_request(creq_trail, out_pid);
+    assert(!ok_ct && out_pid.len == 0);
+}
+
+fn test_disconnect_and_start_game_cereal_2225_schema() {
+    // 1. DisconnectPacketPayload (0x05): Reason(ZigZag32) + Messages oneOf(VarUInt32 0 = Messages) + Msg + FilteredMsg.
+    var disc: u8[>..] = [];
+    bedrock_packets::encode_disconnect(disc, "Test disconnect");
+    var dbody: u8[>..] = [];
+    unwrap_body(disc, bedrock_packets::PK_DISCONNECT, dbody);
+    let reason, n1, ok1 = codec::read_zigzag32(dbody, 0);
+    assert(ok1 && reason == 0);
+    let msg_tag, n2, ok2 = codec::read_i32(dbody, n1);
+    assert(ok2 && msg_tag == 0);
+    let msg_s, n3, ok3 = codec::read_string(dbody, n1 + n2, 128);
+    assert(ok3 && msg_s == "Test disconnect");
+    let fmsg_s, n4, ok4 = codec::read_string(dbody, n1 + n2 + n3, 128);
+    assert(ok4 && fmsg_s == "Test disconnect");
+    assert(n1 + n2 + n3 + n4 == dbody.len);
+
+    // 2. StartGame LevelSettings.PlayerPermissions (ordinal 29) uses Compression (ZigZag32(2) = 0x04).
+    var sg: u8[>..] = [];
+    bedrock_packets::encode_start_game(sg, 1, 0, 0.0, 64.0, 0.0, 12345, "LivingWorld");
+    var sbody: u8[>..] = [];
+    unwrap_body(sg, bedrock_packets::PK_START_GAME, sbody);
+    // Locate "1.26.66" (BaseGameVersion at ordinal 41). Immediately preceding it are 10 bools (0x00 x10),
+    // ServerChunkTickRange (i32le = 4 -> 0x04,0x00,0x00,0x00), and PlayerPermissions (ZigZag32(2) = 0x04).
+    let marker: u8[23] = [
+        0x04,                   // PlayerPermissions = ZigZag32(2) Operator
+        0x04, 0x00, 0x00, 0x00, // ServerChunkTickRange = 4
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 10 bool flags (ordinals 31..40)
+        7, '1', '.', '2', '6', '.', '6', '6', // BaseGameVersion
+    ];
+    assert(has_bytes(sbody, marker));
 }
 
 fn run_all() {
@@ -898,6 +1114,10 @@ fn run_all() {
     test_nethernet_batch_framing();
     test_nethernet_status_and_bedrock_crafting();
     test_nethernet_stun_rebind_and_dtls_epoch_guard();
+    test_request_network_settings_and_network_settings_2225_schema();
+    test_login_protocol_2225_strict_rejection();
+    test_resource_pack_cereal_2225_strict_and_negative_vectors();
+    test_disconnect_and_start_game_cereal_2225_schema();
     print("[PASS] test_area02_bedrock_protocol");
 }
 
