@@ -368,7 +368,7 @@ fn java_random_next(jr: JavaRandom&, bits: i32) -> i32 {
 fn java_random_next_int(jr: JavaRandom&, bound: i32) -> i32 {
     if bound <= 0 { return 0; }
     if (bound & (bound - 1)) == 0 {
-        let v = (bound as i64) * (java_random_next(jr, 31) as i64);
+        let v = (bound as i64) * java_random_next(jr, 31);
         return (v >> 31) as i32;
     }
     var bits: i32 = 0;
@@ -382,7 +382,7 @@ fn java_random_next_int(jr: JavaRandom&, bound: i32) -> i32 {
 }
 
 fn java_random_next_float(jr: JavaRandom&) -> f32 {
-    return (java_random_next(jr, 24) as f32) / 16777216.0;
+    return (java_random_next(jr, 24) / 16777216.0) as f32;
 }
 
 // Official Java 26.3 item enchantability table (0 = non-enchantable).

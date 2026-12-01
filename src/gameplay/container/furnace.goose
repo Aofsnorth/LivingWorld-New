@@ -481,7 +481,7 @@ fn furnace_comparator_signal(f: FurnaceData) -> i32 {
         if !item::is_empty(st) {
             let max_st = item::props(st.item_id).max_stack as f64;
             if max_st > 0.0 {
-                total_fill += (st.count as f64) / max_st;
+                total_fill += st.count / max_st;
             }
             non_empty++;
         }

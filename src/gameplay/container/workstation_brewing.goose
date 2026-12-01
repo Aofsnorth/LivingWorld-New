@@ -364,12 +364,12 @@ fn brewing_comparator_signal(b: BrewingStandData&) -> i32 {
     }
     if !item::is_empty(b.ingredient) {
         let max_st = item::props(b.ingredient.item_id).max_stack as f64;
-        if max_st > 0.0 { total_fill += (b.ingredient.count as f64) / max_st; }
+        if max_st > 0.0 { total_fill += b.ingredient.count / max_st; }
         non_empty++;
     }
     if !item::is_empty(b.fuel) {
         let max_st = item::props(b.fuel.item_id).max_stack as f64;
-        if max_st > 0.0 { total_fill += (b.fuel.count as f64) / max_st; }
+        if max_st > 0.0 { total_fill += b.fuel.count / max_st; }
         non_empty++;
     }
     if non_empty == 0 { return 0; }

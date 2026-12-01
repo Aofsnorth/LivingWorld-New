@@ -496,7 +496,7 @@ fn tick_single_mob_with_scratch(
                     let fling_vy = if def.species_id == MOB_IRON_GOLEM { IRON_GOLEM_FLING_VY } else { 0.65 };
                     pmgr.players[target_idx].push_vy += fling_vy;
                     if s.pending_throws.len >= MAX_QUEUE_LEN { s.pending_throws.clear(); }
-                    s.pending_throws.push(QueuedThrow { mob_id: s.mobs[idx].entity_id, target_id: pmgr.players[target_idx].entity_id, damage: hit_dmg as f32, vy: fling_vy });
+                    s.pending_throws.push(QueuedThrow { mob_id: s.mobs[idx].entity_id, target_id: pmgr.players[target_idx].entity_id, damage: eff_dmg as f32, vy: fling_vy });
                 }
                 if !blocked && def.on_hit_effect != player::EFFECT_NONE {
                     let _ = player::apply_effect(pmgr.players[target_idx], def.on_hit_effect, def.on_hit_effect_amp, def.on_hit_effect_ticks);

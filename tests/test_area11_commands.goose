@@ -911,6 +911,8 @@ fn test_pl8_damage_command() {
     assert(dm_n_mob.ok);
     let dm_n_any = command::dispatch_with_mobs("Steve", false, "/damage @n 2 generic", w, pmgr, mobs, perms);
     assert(dm_n_any.ok && abs((pmgr.players[s_idx].health as f64) - 18.0) < 0.01);
+}
+
 fn test_pl9_remaining_26_3_commands() {
     command::reset_pl9_stores();
     command::reset_world_cmd_state();
@@ -1013,6 +1015,8 @@ fn test_pl9_remaining_26_3_commands() {
     assert(r_dg.ok && r_dg.extra_text == "42");
     assert(command::dispatch("Steve", false, "/data remove storage lw:state counter", w, pmgr, perms).ok);
     assert(!command::dispatch("Steve", false, "/data get storage lw:state counter", w, pmgr, perms).ok);
+}
+
 fn test_pl10_admin_and_permissions() {
     command::reset_bans();
     command::reset_ip_bans();

@@ -802,6 +802,8 @@ fn test_pl1_movement_physics_and_motion_sync() {
         player::tick_player_motion(p, w);
         assert(p.elytra_flying && p.motion_z > 0.4 && p.fall_distance == 0.0);
     }
+}
+
 fn test_pl2_collision_stepup_suffocation_and_push() {
     var w = world::World {};
     world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 12345);
@@ -870,6 +872,8 @@ fn test_pl2_collision_stepup_suffocation_and_push() {
     assert(px > 0.0 && abs(pz) < 1e-9);
     let zpx, zpz = player::compute_entity_push(0.0, 0.0, 0.001, 0.001, 0.0);
     assert(abs(zpx) < 1e-9 && abs(zpz) < 1e-9);
+}
+
 fn test_pl3_combat_armor_shield_crit_sweep_kb_cooldown() {
     var w = world::World {};
     world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 12345);
@@ -930,6 +934,8 @@ fn test_pl3_combat_armor_shield_crit_sweep_kb_cooldown() {
     assert(kb_sprint.z > kb_ground.z + 0.45);
     let kb_immune = combat::pvp_knockback(combat::Vec3 { x: 0.0, y: 0.0, z: 0.0 }, 0.0, true, 2, 1.0, true);
     assert(abs(kb_immune.x) < 1e-9 && abs(kb_immune.z) < 1e-9);
+}
+
 fn test_pl5_hunger_regen_and_status_effects() {
     var pmgr = player::Manager {};
     // Adventure mode (2) MUST tick hunger, exhaustion, natural regen, and status effects
@@ -981,6 +987,8 @@ fn test_pl5_hunger_regen_and_status_effects() {
     assert(player::apply_effect(p, player::EFFECT_WITHER, 0, 40));
     player::tick_all_with_rules(pmgr, 2, false);
     assert(!p.alive && p.health == 0.0);
+}
+
 fn test_pl6_gamemodes_and_respawn_lifecycle() {
     var pmgr = player::Manager {};
     let idx = player::spawn_player(pmgr, "PL6Bot", version::Edition.Java, 0.5, 64.0, 0.5, 0);

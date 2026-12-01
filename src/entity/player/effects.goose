@@ -238,16 +238,15 @@ fn compact_expired_effects(p: Player&) {
         p.absorption = 0.0;
         p.max_absorption = 0.0;
     }
-}
-
-// Deducts damage from absorption shield HP before normal HP.
-// Returns the amount of damage applied to normal HP (0.0 if fully absorbed).
-// Automatically removes EFFECT_ABSORPTION when the shield is depleted to 0.0.
     if health_boost_expired {
         p.max_health = 20.0;
         if p.health > p.max_health { p.health = p.max_health; }
     }
 }
+
+// Deducts damage from absorption shield HP before normal HP.
+// Returns the amount of damage applied to normal HP (0.0 if fully absorbed).
+// Automatically removes EFFECT_ABSORPTION when the shield is depleted to 0.0.
 
 fn apply_absorbed_health_loss(p: Player&, amount: f32) -> f32 {
     if amount <= 0.0 {

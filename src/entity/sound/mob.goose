@@ -334,7 +334,7 @@ fn sound_attenuation_range(volume: f32) -> f64 {
 fn quantize_sound_coord(coord: f64) -> i32 {
     let scaled = coord * 8.0;
     let trunc = scaled as i32;
-    return if scaled < (trunc as f64) { trunc - 1 } else { trunc };
+    return if scaled < trunc { trunc - 1 } else { trunc };
 }
 
 // Deterministic SplitMix64 step for ordered sound seed generation.

@@ -594,14 +594,6 @@ fn tick_player_environment_cached(
 
 // --- PL1: Java 26.3 Player Movement, Gravity, Friction, Swimming, Climbing, Elytra & T+1 Motion Sync ---
 
-// Exact Java 26.3 grounded resting deltaMovement.y = -0.08 * (f32)0.98 = -0.0784000015258789.
-fn java_ground_motion_y() -> f64 {
-    let gravity:  f64 = 0.08;
-    let drag_f32: f32 = 0.98;
-    let drag:     f64 = drag_f32;
-    return -gravity * drag;
-}
-
 // Vanilla Java 26.3 block slipperiness (BlockBehaviour.getFriction).
 fn block_slipperiness(id: u16) -> f32 {
     if id == blocks::ICE { return 0.98; }

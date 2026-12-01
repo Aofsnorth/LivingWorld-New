@@ -30,13 +30,13 @@ fn container_comparator_signal(slots: const item::ItemStack[:]) -> i32 {
         if !item::is_empty(st) {
             let max_st = item::props(st.item_id).max_stack as f64;
             if max_st > 0.0 {
-                total_fill += (st.count as f64) / max_st;
+                total_fill += st.count / max_st;
             }
             non_empty++;
         }
     }
     if non_empty == 0 { return 0; }
-    let avg = total_fill / (slots.len as f64);
+    let avg = total_fill / slots.len;
     let sig = (1.0 + avg * 14.0) as i32;
     return if sig > 15 { 15 } else { sig };
 }
@@ -79,7 +79,7 @@ fn lectern_comparator_signal(has_book: bool, page: i32, total_pages: i32) -> i32
     var p = page;
     if p < 0 { p = 0; }
     if p >= total_pages { p = total_pages - 1; }
-    let ratio = (p as f64) / ((total_pages - 1) as f64);
+    let ratio = (p as f64) / (total_pages - 1);
     let sig = (1.0 + ratio * 14.0) as i32;
     return if sig > 15 { 15 } else { sig };
 }

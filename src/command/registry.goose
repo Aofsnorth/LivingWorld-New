@@ -16,7 +16,7 @@ struct CommandSpec {
 }
 
 const BUILTIN_SPEC_COUNT: i64 = 23;
-const TOTAL_SPEC_COUNT: i64 = 52;
+const TOTAL_SPEC_COUNT:   i64 = 52;
 
 fn spec_count() -> i64 {
     return BUILTIN_SPEC_COUNT;

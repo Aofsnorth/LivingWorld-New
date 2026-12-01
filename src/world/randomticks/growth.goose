@@ -554,21 +554,6 @@ fn tick_sweet_berry_bush(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: 
     return false;
 }
 
-// Vanilla WeatheringCopper stage classifier:
-// Returns 0 (unaffected), 1 (exposed), 2 (weathered), 3 (oxidized), or -1 (non-weathering / waxed).
-fn copper_oxidation_stage(name: const u8[:]) -> i32 {
-    if !has_sub(name, "copper") || str_starts_with(name, "minecraft:waxed_") { return -1; }
-    if name == "minecraft:copper_ore" || name == "minecraft:deepslate_copper_ore" ||
-       name == "minecraft:raw_copper_block" || name == "minecraft:copper_torch" ||
-       name == "minecraft:copper_wall_torch" {
-        return -1;
-    }
-    if str_starts_with(name, "minecraft:exposed_") { return 1; }
-    if str_starts_with(name, "minecraft:weathered_") { return 2; }
-    if str_starts_with(name, "minecraft:oxidized_") { return 3; }
-    return 0;
-}
-
 // Maps any unwaxed weathering copper state to its next oxidation stage while preserving blockstate properties.
 fn next_copper_oxidation_state(id: u16) -> u16, bool {
     var name: u8[>..] = [];
