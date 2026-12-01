@@ -259,13 +259,11 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
     if xp_prog >= 1.0 { xp_prog = 0.9999; }
     if total_xp_raw > 0 {
         let total_xp = clamp_i32(total_xp_raw, 0, 2147483647);
-        p.xp_state = experience::state_from_total_xp(total_xp);
+        p.xp_state = experience::restore_state(total_xp, xp_level, xp_prog);
     } else if xp_level > 0 || xp_prog > 0.0 {
         let base = experience::total_xp_for_level(xp_level);
         let extra = (xp_prog * experience::xp_to_next_level(xp_level)) as i32;
-        p.xp_state = experience::state_from_total_xp(base + extra);
-        p.xp_state.level = xp_level;
-        p.xp_state.progress = xp_prog;
+        p.xp_state = experience::restore_state(base + extra, xp_level, xp_prog);
     } else if total_xp_raw == 0 {
         p.xp_state = experience::State {};
     }

@@ -433,14 +433,20 @@ fn tick_once(
                     p.pending_hurt = false;
                     continue;
                 }
-                let drowning_feedback = p.edition == version::Edition.Java && env.drowning_only && !env.died
-                    && air_changed && !other_visible_change && !food_changed && env.damage == 2.0 && p.health == g_prev_hp[pi] - 2.0;
+                let drowning_feedback = p.edition == version::Edition.Java && env.drowning_only && !env.died && env.damage > 0.0;
                 if p.edition == version::Edition.Java && air_changed && !env.died {
                     java_proto::queue_player_air_metadata(java_srv, p, drowning_feedback);
                 }
                 if drowning_feedback {
                     java_proto::sync_player_drowning(java_srv, players, pi);
+                    if other_visible_change {
+                        java_proto::sync_player_vitals(java_srv, p, true, false, false);
+                    }
                     continue;
+                }
+                if p.edition == version::Edition.Bedrock && env.drowning_only && !env.died && env.damage > 0.0 {
+                    p.pending_hurt = true;
+                    p.pending_hurt_yaw = 0.0;
                 }
                 let air_only = p.edition == version::Edition.Java && !other_visible_change && !env.died
                     && !send_health && (air_changed || p.breathing != prev_breathing);

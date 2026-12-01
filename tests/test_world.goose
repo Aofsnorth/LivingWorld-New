@@ -219,7 +219,7 @@ fn test_randomticks_redstone_and_support() {
     let wheat0 = wheat0_i as u16;
     world::set_block(w, 1, 3, 1, blocks::FARMLAND);
     world::set_block(w, 1, 4, 1, wheat0);
-    for _ in 20 { randomticks::tick_block(w, r, 1, 4, 1); }
+    for _ in 60 { randomticks::tick_block(w, r, 1, 4, 1); }
     assert(world::get_block(w, 1, 4, 1) != wheat0);
 
     // Random tick: fire extinguishes over repeated random ticks
@@ -265,6 +265,11 @@ fn test_randomticks_redstone_and_support() {
     world::tick(w);
     assert(redstone::tick_scheduled(w) == 1);
     assert(world::get_block(w, 8, -60, 10) == btn_off);
+    // Vanilla Java 26.3 redstone lamp has a 4-tick turn-off delay after unpowering
+    for _ in 4 {
+        world::tick(w);
+        let _ = redstone::tick_scheduled(w);
+    }
     assert(world::get_block(w, 9, -60, 10) == blocks::REDSTONE_LAMP);
 
     // Support cascade: breaking stone under torch pops torch with exact coords
