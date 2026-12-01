@@ -48,15 +48,39 @@ fn apply_damage(p: Player&, raw_damage: f64, is_crit: bool, bypass_armor: bool) 
     return apply_damage_with_epf(p, raw_damage, is_crit, bypass_armor, 0);
 }
 
-// Vanilla 1.9+ attack cooldown progress & multiplier for the player's currently held weapon.
+// Vanilla 1.9+ attack cooldown progress & multiplier for the player's currently held weapon (with Haste/Fatigue).
+fn attack_cooldown_period_for_item(p: Player&, item_id: u16) -> f64 {
+    let spd = combat::attack_speed(item_id) * attack_speed_multiplier(p);
+    if spd <= 0.0 { return 0.0; }
+    return 20.0 / spd;
+}
+
+fn attack_cooldown_strength_for_item(p: Player&, item_id: u16) -> f64 {
+    if combat::is_bedrock_mechanics() { return 1.0; }
+    let period = attack_cooldown_period_for_item(p, item_id);
+    if period <= 0.0 { return 0.0; }
+    let t: f64 = if p.attack_ticks < 0 { 0.0 } else { p.attack_ticks };
+    return combat::attack_cooldown_strength(t, period);
+}
+
+fn attack_cooldown_multiplier_for_item(p: Player&, item_id: u16) -> f64 {
+    if combat::is_bedrock_mechanics() { return 1.0; }
+    let period = attack_cooldown_period_for_item(p, item_id);
+    if period <= 0.0 { return 0.2; }
+    let t: f64 = if p.attack_ticks < 0 { 0.0 } else { p.attack_ticks };
+    return combat::attack_cooldown_multiplier(t, period);
+}
+
 fn attack_cooldown_strength(p: Player&) -> f64 {
-    let period = combat::attack_cooldown_period(held_item(p).item_id);
-    return combat::attack_cooldown_strength(p.attack_ticks, period);
+    return attack_cooldown_strength_for_item(p, held_item(p).item_id);
 }
 
 fn attack_cooldown_multiplier(p: Player&) -> f64 {
-    let period = combat::attack_cooldown_period(held_item(p).item_id);
-    return combat::attack_cooldown_multiplier(p.attack_ticks, period);
+    return attack_cooldown_multiplier_for_item(p, held_item(p).item_id);
+}
+
+fn reset_attack_cooldown(p: Player&) {
+    p.attack_ticks = 0;
 }
 
 fn consume_attack_cooldown(p: Player&) -> f64 {
@@ -65,13 +89,17 @@ fn consume_attack_cooldown(p: Player&) -> f64 {
     return mult;
 }
 
-// Apply melee damage with vanilla offhand/mainhand shield blocking (sneaking + shield,
-// bypassed by axes via combat::disables_shield). Returns (dealt_damage, was_blocked).
+// Apply melee damage with vanilla offhand/mainhand shield blocking & 100-tick axe disable cooldown.
+// Returns (dealt_damage, was_blocked).
 fn apply_melee_damage(p: Player&, raw_damage: f64, is_crit: bool, attacker_item_id: u16) -> f64, bool {
     if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return 0.0, false; }
     if p.invuln_ticks > 0 { return 0.0, false; }
     let has_shield = combat::is_shield_item(offhand_item(p).item_id) || combat::is_shield_item(held_item(p).item_id);
-    let blocking = p.sneaking && !combat::disables_shield(attacker_item_id);
+    let axe_disable = combat::disables_shield(attacker_item_id);
+    if has_shield && p.sneaking && p.shield_disable_ticks <= 0 && axe_disable {
+        p.shield_disable_ticks = combat::SHIELD_DISABLE_TICKS;
+    }
+    let blocking = p.sneaking && p.shield_disable_ticks <= 0 && !axe_disable;
     let rem, blocked = combat::apply_shield_block(raw_damage, has_shield, blocking);
     if blocked {
         p.pending_shield_block = true;
@@ -157,7 +185,8 @@ fn is_crit_blocking_block(id: u16) -> bool {
 
 // Vanilla 1.20+ critical hit check with 150ms landing grace window, blindness, water, and climbable checks.
 fn can_crit_at_ns(p: Player&, w: world::World&, now_ns: i64) -> bool {
-    if !p.alive || p.health <= 0.0 || p.sprinting || p.swimming || p.flying || p.gamemode == 1 || p.gamemode == 3 {
+    if !p.alive || p.health <= 0.0 || p.sprinting || p.swimming || p.flying || p.gamemode == 1 || p.gamemode == 3
+        || p.riding_entity_id >= 0 {
         return false;
     }
     if has_effect(p, EFFECT_BLINDNESS) {

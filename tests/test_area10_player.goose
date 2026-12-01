@@ -351,6 +351,68 @@ fn test_java_accept_teleportation_and_move_no_snapback() {
     assert(abs(pmgr.players[pidx].z - 1.5) < 0.0001);
 }
 
+fn test_pl3_combat_armor_shield_crit_sweep_kb_cooldown() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 12345);
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "PL3Bot", version::Edition.Java, 0.5, 4.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+
+    // 1. Damage type bypass flags
+    let f_void = combat::damage_type_flags("out_of_world");
+    assert(f_void.bypasses_armor && f_void.bypasses_shield && f_void.bypasses_invulnerability && f_void.bypasses_resistance);
+    let f_fall = combat::damage_type_flags("fall");
+    assert(f_fall.bypasses_armor && f_fall.bypasses_shield && f_fall.is_fall && !f_fall.bypasses_resistance);
+    let f_infire = combat::damage_type_flags("in_fire");
+    assert(!f_infire.bypasses_armor && f_infire.is_fire);
+
+    // 2. Shield blocking + 100-tick axe disable cooldown
+    let shield_id = item::id_by_name("minecraft:shield");
+    if shield_id != 0 {
+        p.inventory[player::SLOT_OFFHAND] = item::ItemStack { item_id: shield_id, count: 1 };
+        p.sneaking = true;
+        p.invuln_ticks = 0;
+        let d_blk, was_blk = player::apply_melee_damage(p, 6.0, false, item::ITEM_IRON_SWORD);
+        assert(was_blk && d_blk == 0.0 && p.shield_disable_ticks == 0);
+        // Axe disables shield for 100 ticks and deals damage
+        let d_axe, axe_blk = player::apply_melee_damage(p, 6.0, false, item::ITEM_DIAMOND_AXE);
+        assert(!axe_blk && d_axe > 0.0 && p.shield_disable_ticks == combat::SHIELD_DISABLE_TICKS);
+        // Subsequent sword hit while disabled cannot block
+        p.invuln_ticks = 0;
+        let d_dis, dis_blk = player::apply_melee_damage(p, 4.0, false, item::ITEM_IRON_SWORD);
+        assert(!dis_blk && d_dis > 0.0);
+    }
+
+    // 3. Haste / Mining Fatigue attack speed modifier & punch cooldown reset
+    p.attack_ticks = 10;
+    let base_period = player::attack_cooldown_period_for_item(p, item::ITEM_IRON_SWORD);
+    let _ = player::apply_effect(p, player::EFFECT_HASTE, 0, 200);
+    let haste_period = player::attack_cooldown_period_for_item(p, item::ITEM_IRON_SWORD);
+    assert(haste_period < base_period);
+    player::reset_attack_cooldown(p);
+    assert(p.attack_ticks == 0);
+
+    // 4. Riding disables critical hits
+    p.on_ground = false;
+    p.fall_distance = 0.5;
+    p.sprinting = false;
+    p.swimming = false;
+    p.riding_entity_id = 42;
+    assert(!player::can_crit_at_ns(p, w, 1000000));
+    p.riding_entity_id = -1;
+    assert(player::can_crit_at_ns(p, w, 1000000));
+
+    // 5. PvP knockback: grounded vs airborne + sprint bonus + knockback resistance
+    let kb_ground = combat::pvp_knockback(combat::Vec3 { x: 0.0, y: 0.0, z: 0.0 }, 0.0, false, 0, 0.0, true);
+    assert(kb_ground.y > 0.3 && kb_ground.z > 0.3);
+    let kb_air = combat::pvp_knockback(combat::Vec3 { x: 0.0, y: -0.2, z: 0.0 }, 0.0, false, 0, 0.0, false);
+    assert(abs(kb_air.y - (-0.2)) < 1e-9);
+    let kb_sprint = combat::pvp_knockback(combat::Vec3 { x: 0.0, y: 0.0, z: 0.0 }, 0.0, true, 0, 0.0, true);
+    assert(kb_sprint.z > kb_ground.z + 0.45);
+    let kb_immune = combat::pvp_knockback(combat::Vec3 { x: 0.0, y: 0.0, z: 0.0 }, 0.0, true, 2, 1.0, true);
+    assert(abs(kb_immune.x) < 1e-9 && abs(kb_immune.z) < 1e-9);
+}
+
 fn run_all() {
     test_attack_cooldown_and_combat_formulas();
     test_hunger_and_starvation_parity();
@@ -358,6 +420,7 @@ fn run_all() {
     test_vitals_drowning_fall_straw_bed_and_iframes();
     test_projectiles_and_explosions();
     test_java_accept_teleportation_and_move_no_snapback();
+    test_pl3_combat_armor_shield_crit_sweep_kb_cooldown();
     print("[PASS] test_area10_player");
 }
 

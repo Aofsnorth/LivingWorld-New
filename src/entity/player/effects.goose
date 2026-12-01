@@ -163,6 +163,20 @@ fn mining_speed_multiplier(p: Player&) -> f64 {
     return mult;
 }
 
+// Vanilla Java Attributes.ATTACK_SPEED status effect modifiers (ADD_MULTIPLIED_TOTAL):
+// Haste +10%*(amp+1), Mining Fatigue -10%*(amp+1), clamped >= 0.0.
+fn attack_speed_multiplier(p: Player&) -> f64 {
+    var mult: f64 = 1.0;
+    let haste = effect_amplifier(p, EFFECT_HASTE);
+    if haste >= 0 { mult *= 1.0 + 0.1 * (haste + 1); }
+    let fatigue = effect_amplifier(p, EFFECT_MINING_FATIGUE);
+    if fatigue >= 0 {
+        let s = 1.0 - 0.1 * (fatigue + 1);
+        mult *= if s > 0.0 { s } else { 0.0 };
+    }
+    return mult;
+}
+
 fn melee_damage_modifier(p: Player&) -> f64 {
     var delta: f64 = 0.0;
     let str_amp = effect_amplifier(p, EFFECT_STRENGTH);

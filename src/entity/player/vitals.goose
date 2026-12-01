@@ -329,6 +329,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
         if !p.online || !p.alive { continue; }
         if p.invuln_ticks > 0 { p.invuln_ticks--; }
         if p.hurt_time > 0 { p.hurt_time--; }
+        if p.shield_disable_ticks > 0 { p.shield_disable_ticks--; }
         if p.attack_ticks < 1000 { p.attack_ticks++; }
         if p.sleeping { p.sleep_ticks++; }
 

@@ -10,6 +10,7 @@ import gameplay.item;
 const INVULN_TICKS:                   i32 = 10;  // half-second hurt invulnerability window
 const HURT_TIME_TICKS:                i32 = 20;  // full 1-second vanilla hurtTime / invulnerableTime
 const IFRAMES_TICKS:                  i32 = 20;  // full 1-second vanilla invulnerability reference
+const SHIELD_DISABLE_TICKS:           i32 = 100; // 5-second axe shield-disable cooldown (Java 26.3)
 const SWEEP_RADIUS:                   f64 = 1.0;
 const PROTECTION_EPF_CAP:             i32 = 20; // 80% max damage reduction (20 / 25)
 const ATTACK_COOLDOWN_CRIT_THRESHOLD: f64 = 0.9;
@@ -440,4 +441,102 @@ fn resolve_damage_with_epf(
     d = after_resistance(d, resistance_lvl);
     d = after_protection(d, protection_epf);
     return if d < 0.0 { 0.0 } else { d };
+}
+
+// --- PL3: Java 26.3 Damage Type Flags, 65536-grid Trig & Sprint/Airborne PvP Knockback ---
+
+struct DamageTypeFlags {
+    bypasses_armor:           bool = false,
+    bypasses_shield:          bool = false,
+    bypasses_invulnerability: bool = false,
+    bypasses_enchantments:    bool = false,
+    bypasses_resistance:      bool = false,
+    is_fire:                  bool = false,
+    is_fall:                  bool = false,
+    is_explosion:             bool = false,
+    is_projectile:            bool = false,
+}
+
+fn damage_type_flags(cause: const u8[:]) -> DamageTypeFlags {
+    var f = DamageTypeFlags {};
+    if cause == "void" || cause == "out_of_world" || cause == "generic_kill" {
+        f.bypasses_armor = true;
+        f.bypasses_shield = true;
+        f.bypasses_invulnerability = true;
+        f.bypasses_enchantments = true;
+        f.bypasses_resistance = true;
+        return f;
+    }
+    if cause == "fall" {
+        f.bypasses_armor = true;
+        f.bypasses_shield = true;
+        f.is_fall = true;
+        return f;
+    }
+    if cause == "on_fire" || cause == "fire" {
+        f.bypasses_armor = true;
+        f.bypasses_shield = true;
+        f.is_fire = true;
+        return f;
+    }
+    if cause == "in_fire" || cause == "lava" || cause == "hotFloor" || cause == "hot_floor" {
+        f.bypasses_shield = true;
+        f.is_fire = true;
+        return f;
+    }
+    if cause == "drown" || cause == "starve" || cause == "inWall" || cause == "in_wall"
+        || cause == "wither" || cause == "magic" || cause == "freeze" {
+        f.bypasses_armor = true;
+        f.bypasses_shield = true;
+        return f;
+    }
+    if cause == "explosion" || cause == "player_explosion" {
+        f.is_explosion = true;
+        return f;
+    }
+    if cause == "projectile" || cause == "arrow" || cause == "trident" {
+        f.is_projectile = true;
+        return f;
+    }
+    return f;
+}
+
+// Java Mth.sin / Mth.cos 65536-entry float32 sine grid approximation for exact sweep/KB direction.
+fn java_sin_f32(rad: f32) -> f32 {
+    let idx = ((rad * 10430.378) as i32) & 65535;
+    let q = (idx as f64) * 6.283185307179586 / 65536.0;
+    return sin(q) as f32;
+}
+
+fn java_cos_f32(rad: f32) -> f32 {
+    let idx = (((rad * 10430.378) + 16384.0) as i32) & 65535;
+    let q = (idx as f64) * 6.283185307179586 / 65536.0;
+    return sin(q) as f32;
+}
+
+// Java 26.3 PvP knockback: base 0.4 via LivingEntity.knockback (preserves vel.y when airborne),
+// plus extra 0.5 * (sprint + kb_level) horizontal push without upward boost.
+fn pvp_knockback(
+    vel:              Vec3,
+    attacker_yaw_deg: f32,
+    sprinting:        bool,
+    knockback_level:  i32,
+    kb_resistance:    f64,
+    victim_on_ground: bool,
+) -> Vec3 {
+    let rad = attacker_yaw_deg * 0.017453292;
+    let sx: f64 = java_sin_f32(rad);
+    let cz: f64 = java_cos_f32(rad);
+    // Base hit knockback (strength 0.4, dir from victim to attacker = (sin, -cos))
+    var out = knockback(vel, 0.4, sx, -cz, kb_resistance, victim_on_ground);
+    let extra = (if sprinting { 1 } else { 0 }) + (if knockback_level > 0 { knockback_level } else { 0 });
+    if extra > 0 {
+        var resist = kb_resistance;
+        if resist < 0.0 { resist = 0.0; }
+        if resist > 1.0 { resist = 1.0; }
+        let push = extra * 0.5 * (1.0 - resist);
+        out.x += -sx * push;
+        out.z += cz * push;
+    }
+    return out;
 }
