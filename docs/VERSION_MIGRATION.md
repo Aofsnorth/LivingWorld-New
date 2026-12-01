@@ -72,11 +72,13 @@ Verified via structural JSON diff of `Mojang/bedrock-protocol-docs` `v1.26.51` v
 - `handshake_login.goose` pre-Cereal ResourcePackClientResponse fallback removed after official stable schema/changelog and gophertunnel v1.63.0 (`8c30047d86617a56e1f1871e3a1d47ec4f670d99`) audit. Canonical four variants, bounded lengths/counts, selector/name agreement, exact EOF, atomic output; negative vectors reject old bare status and u16 list count. Isolated combined snapshot session 69821 passes all five mandatory Goose gates and local smoke StartGame/PlayerSpawn. Not official BDS admission or full negotiation evidence.
 - Official BDS startup evidence says NetherNet only. Existing RakNet tests are LivingWorld transport smoke, not official BDS gameplay verification. The six saved NetherNet Login failures have no StartGame/spawn; a legitimate authenticated control is required before further retries.
 
-## 7. Wave 0 Re-Verification Audit (2026-12-01)
+## 7. Wave 0 Re-Verification & F13 Old-Version Sweep (`2026-12-01`)
 
 - Re-verified latest stable targets on `2026-12-01`: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`; `26.4` is Pre-Release 2) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`; `26.70` is Preview).
-- **Live `src/` grep (`2026-12-01`)**:
-  - **Code hit (to remove in F13)**: `src/protocol/bedrock_packets/handshake_login.goose:107` still writes `"1.26.40"` (`codec::write_string(body, "1.26.40");`).
-  - **Comment-only hits**: `src/protocol/java_packets/chunks.goose:94,151` and `src/protocol/java_packets/containers.goose:80` reference `1.21.x` in historical comments (clean up in F13).
-  - **Tests**: All 15 matches in `tests/` are intentional negative rejection assertions (`assert(!has_bytes(..., "1.26.50"))`, `assert(!bad2193)`).
 - Official intermediate changelogs saved in `docs/changes/{java-26.1,java-26.2,java-26.3,bedrock-26.50-26.52,bedrock-26.60,bedrock-26.61-26.66}.md`.
+- **F13 Owned-Path Sweep (`0` remaining old-version hits)**:
+  - `src/core/version.goose`: Verified clean (`label: "26.3/26.66"`, Java `777` / `26.3`, Bedrock `2225` / `26.66`).
+  - `src/protocol/bedrock_packets/handshake_login.goose`: Verified `"1.26.66"` wire strings and replaced 2 stale `gophertunnel v1.62.0` citations.
+  - `src/protocol/java_packets/chunks.goose` & `containers.goose`: Cleaned stale `Protocol 774+`/`1.21.x`/`1.20.2+` comments.
+  - `README.md`: Updated `LWVersion` labels to `26.3/26.66`.
+  - Non-owned ICRs logged in `docs/work/F13.md` for coordinated sweep.

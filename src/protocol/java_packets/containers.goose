@@ -77,7 +77,7 @@ fn write_slot_stack(body: u8[>..]&, st: item::ItemStack) {
 }
 
 // Clientbound SetCursorItem (Protocol 777 ID 98): ItemStack (Slot format).
-// Replaces legacy ContainerSetSlot(window_id=-1, slot=-1) removed in Java 1.21.2+.
+// Dedicated Java 26.3 (Protocol 777) carried-cursor item sync packet.
 fn encode_set_cursor_item(out: u8[>..]&, st: item::ItemStack) {
     var body: u8[>..] = [];
     write_slot_stack(body, st);

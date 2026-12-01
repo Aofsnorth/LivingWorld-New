@@ -89,9 +89,9 @@ fn java_block_entity_type(raw: u16) -> i32 {
 }
 
 // Encode full 24-section Java 26.3 Chunk Data & Update Light packet:
-// - Protocol 774+ VarInt heightmaps array: WORLD_SURFACE (1) + MOTION_BLOCKING (4)
+// - Protocol 777 VarInt heightmaps array: WORLD_SURFACE (1) + MOTION_BLOCKING (4)
 // - Section header: Short(non_air) + Short(fluid_count)
-// - Protocol 1.21.5+ PaletteContainer (no VarInt long-array length prefix)
+// - Java 26.3 (Protocol 777) PaletteContainer (no VarInt long-array length prefix)
 // - Block entities array (chests, spawners, furnaces, signs, banners, etc.)
 // - Protocol 777 codecBitSet sky/block light masks + nibble arrays + above-world full-sky section
 fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
@@ -99,7 +99,7 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
     binary::write_i32be(body, c.cx);
     binary::write_i32be(body, c.cz);
 
-    // Protocol 774+ heightmaps: WORLD_SURFACE (1) and MOTION_BLOCKING (4)
+    // Protocol 777 heightmaps: WORLD_SURFACE (1) and MOTION_BLOCKING (4)
     codec::write_i32(body, 2);
     write_heightmap_9bit(body, 1, c.heightmap);
     write_heightmap_9bit(body, 4, c.motion_blocking);
@@ -148,7 +148,7 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
         binary::write_i16be(sec_data, non_air);
         binary::write_i16be(sec_data, fluid_cnt);
         if uniform {
-            // Single-value palette (1.21.5+: bits=0 + VarInt(value), no data length)
+            // Single-value palette (Java 26.3 / Protocol 777: bits=0 + VarInt(value), no data length)
             sec_data.push(0);
             codec::write_i32(sec_data, blockconv::canonical_to_java(first));
         } else {
@@ -321,7 +321,7 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
         body.push(be_xz[bi]);
         binary::write_i16be(body, be_y[bi]);
         codec::write_i32(body, be_type[bi]);
-        body.push(0x0A); // TAG_Compound (Java 1.20.2+ unnamed network NBT root)
+        body.push(0x0A); // TAG_Compound (Java 26.3 / Protocol 777 unnamed network NBT root)
         body.push(0x00); // TAG_End (empty compound)
     }
 
