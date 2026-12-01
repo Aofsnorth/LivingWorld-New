@@ -98,22 +98,22 @@ fn tick_bamboo(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bo
         new_age = 1;
     }
 
-    var top_has_large = false;
+    var top_leaves_kind: i32 = 0; // 0=none, 1=small, 2=large
     if below_cnt >= 1 {
         let b1, b1ok = world::get_block_if_loaded(w, x, y - 1, z);
         if b1ok && is_bamboo_state(b1) {
             var st1: u8[>..] = [];
             blocks::append_canonical_state(b1, st1);
             if !has_sub(st1, "leaves=none") {
-                top_has_large = true;
-                let b1_age = parse_int_prop(st1, "age=", 0);
-                let b1_upd = make_bamboo_state(b1_age, "small", 0);
-                if b1_upd >= 0 {
-                    world::set_block(w, x, y - 1, z, b1_upd as u16);
-                }
+                top_leaves_kind = 2;
                 if below_cnt >= 2 {
                     let b2, b2ok = world::get_block_if_loaded(w, x, y - 2, z);
                     if b2ok && is_bamboo_state(b2) {
+                        let b1_age = parse_int_prop(st1, "age=", 0);
+                        let b1_upd = make_bamboo_state(b1_age, "small", 0);
+                        if b1_upd >= 0 {
+                            world::set_block(w, x, y - 1, z, b1_upd as u16);
+                        }
                         var st2: u8[>..] = [];
                         blocks::append_canonical_state(b2, st2);
                         let b2_age = parse_int_prop(st2, "age=", 0);
@@ -123,12 +123,16 @@ fn tick_bamboo(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bo
                         }
                     }
                 }
+            } else {
+                top_leaves_kind = 1;
             }
+        } else {
+            top_leaves_kind = 1;
         }
     }
 
     let new_stage: i32 = if (total_h >= 11 && r.rand_int(4) == 0) || total_h >= 15 { 1 } else { 0 };
-    let top_leaves = if top_has_large { "large" } else { "small" };
+    let top_leaves = if top_leaves_kind == 2 { "large" } else if top_leaves_kind == 1 { "small" } else { "none" };
     let top_id = make_bamboo_state(new_age, top_leaves, new_stage);
     if top_id < 0 { return false; }
     world::set_block(w, x, y + 1, z, top_id as u16);
