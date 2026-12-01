@@ -77,6 +77,15 @@ fn try_mix_fluids(
     return true;
 }
 
+// Vanilla FlowingFluid.isWaterHole: same fluid OR any block that can hold the fluid
+// (including opposite pure liquid: lava can fall into pure water -> stone,
+// water can fall onto lava -> obsidian/cobblestone; excludes waterlogged blocks for lava).
+fn is_slope_drop_hole(below: u16, is_lava: bool) -> bool {
+    if is_water_hole(below, is_lava) { return true; }
+    if is_lava { return is_pure_water(below); }
+    return is_lava_liquid(below);
+}
+
 // Allocation-free iterative BFS (depth <= 4) finding the shortest distance to the nearest downward drop-off.
 fn slope_distance_bfs(
     w:         world::World&,
@@ -119,7 +128,7 @@ fn slope_distance_bfs(
 
         if y > chunk::MIN_Y {
             let below, bok = world::get_block_if_loaded_dim(w, dim, cx, y - 1, cz);
-            if bok && is_water_hole(below, is_lava) {
+            if bok && is_slope_drop_hole(below, is_lava) {
                 return dist;
             }
         }
