@@ -25,6 +25,53 @@ PY_TEST_DIRS: tuple[str, ...] = (
     "tools/difftest",
     "tools/oracle",
 )
+# Verified passing standalone tests/test_*.goose suites (not imported by tests/run_tests.goose).
+# Executed sequentially to prevent any port or scratch-dir collisions.
+# Excluded (failing on main @ c0cff80; tracked as ICRs in docs/work/W6-TESTS-01.md):
+#   - tests/test_area02_bedrock_protocol.goose (assert failed at line 1102)
+#   - tests/test_area06_containers.goose (assert failed at line 292)
+STANDALONE_GOOSE_TESTS: tuple[str, ...] = (
+    "tests/test_area03_worldgen.goose",
+    "tests/test_area04_block_physics.goose",
+    "tests/test_area05_redstone.goose",
+    "tests/test_area06_cg1_furnace.goose",
+    "tests/test_area06_cg2_enchant.goose",
+    "tests/test_area06_cg3_anvil_smithing.goose",
+    "tests/test_area06_cg4_brewing.goose",
+    "tests/test_area06_cg5_crafting.goose",
+    "tests/test_area06_cg678_block_entities.goose",
+    "tests/test_area06_cg910_inv_clicks.goose",
+    "tests/test_area07_it123_enchants_items.goose",
+    "tests/test_area07_it456_drops_food.goose",
+    "tests/test_area07_it78_projectiles_misc.goose",
+    "tests/test_area07_items.goose",
+    "tests/test_area08_mobs.goose",
+    "tests/test_area09_villagers_bosses.goose",
+    "tests/test_area10_player.goose",
+    "tests/test_area11_commands.goose",
+    "tests/test_area12_world_systems.goose",
+    "tests/test_area12_ws1_time_weather.goose",
+    "tests/test_area12_ws2_portals.goose",
+    "tests/test_area12_ws3_light.goose",
+    "tests/test_area12_ws4_java_save.goose",
+    "tests/test_area12_ws5_bedrock_save.goose",
+    "tests/test_area12_ws6_nbt_persistence.goose",
+    "tests/test_area12_ws7_hud_border.goose",
+    "tests/test_area13_fx1_sounds.goose",
+    "tests/test_area13_fx2_particles.goose",
+    "tests/test_area13_fx3_anim_meta.goose",
+    "tests/test_area13_sounds_hud.goose",
+    "tests/test_area14_crossplay.goose",
+    "tests/test_bp11_devices.goose",
+    "tests/test_bp12_14_interact.goose",
+    "tests/test_bp3_fire.goose",
+    "tests/test_bp4_bp5_crops.goose",
+    "tests/test_bp6_randomticks.goose",
+    "tests/test_bp7_support.goose",
+    "tests/test_bp9_bp10_redstone.goose",
+    "tests/test_door_parity.goose",
+    "tests/test_fluid_parity.goose",
+)
 
 
 @dataclass(frozen=True)
@@ -75,11 +122,24 @@ def discover_py_test_dirs(
     return discovered
 
 
+def discover_standalone_goose_tests(
+    cwd: Path,
+    candidates: tuple[str, ...] = STANDALONE_GOOSE_TESTS,
+) -> list[str]:
+    """Return existing verified standalone tests/test_*.goose suites under cwd."""
+    found: list[str] = []
+    for rel_path in candidates:
+        if (cwd / Path(*rel_path.split("/"))).is_file():
+            found.append(rel_path)
+    return found
+
+
 def assemble_ci_steps(
     cwd: Path,
     out_bin: Path,
     python_exe: str | None = None,
     skip_py_tests: bool = False,
+    skip_standalone_tests: bool = False,
 ) -> list[StepSpec]:
     """Assemble the ordered list of CI verification commands for a repo or worktree."""
     py = python_exe or sys.executable
@@ -102,6 +162,17 @@ def assemble_ci_steps(
             timeout=240,
         ),
     ]
+
+    if not skip_standalone_tests:
+        for rel_path in discover_standalone_goose_tests(cwd):
+            stem = Path(rel_path).stem
+            steps.append(
+                StepSpec(
+                    f"goose_standalone:{stem}",
+                    ["goose", "run", rel_path],
+                    timeout=120,
+                )
+            )
 
     gen_indexes_script = cwd / "tools" / "codegen" / "gen_indexes.py"
     gen_indexes_json = cwd / "tools" / "codegen" / "generated_module_index.json"
@@ -203,6 +274,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--skip-py-tests", action="store_true", help="Skip Python unit tests")
     parser.add_argument(
+        "--skip-standalone-tests",
+        action="store_true",
+        help="Skip standalone tests/test_*.goose suites",
+    )
+    parser.add_argument(
         "--allow-old-versions",
         action="store_true",
         help="Do not fail on old-version grep",
@@ -232,6 +308,7 @@ def main(argv: list[str] | None = None) -> int:
             out_bin=out_bin,
             python_exe=sys.executable,
             skip_py_tests=args.skip_py_tests,
+            skip_standalone_tests=args.skip_standalone_tests,
         )
         steps = [
             run_step(spec.name, spec.cmd, cwd, env, timeout=spec.timeout)
