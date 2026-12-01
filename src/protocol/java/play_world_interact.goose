@@ -21,6 +21,7 @@ import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.play_actions_quickmove;
 import protocol.java.play_actions_slots;
+import protocol.java.play_actions_containers;
 import protocol.java.play_world_place;
 import protocol.java.play_world_items;
 import protocol.java.play_world_move;
@@ -62,6 +63,7 @@ fn handle_play_use_item_on_inner(
         var tname: u8[>..] = [];
         blocks::append_name(target_blk, tname);
         if target_blk == blocks::CRAFTING_TABLE || tname == "minecraft:crafting_table" {
+            close_open_barrel_for_conn(s, c, w);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_CRAFTING;
@@ -74,8 +76,13 @@ fn handle_play_use_item_on_inner(
         }
         let is_shulker = tname.len >= 11 && tname[tname.len - 11..] == "shulker_box";
         if target_blk == blocks::CHEST || tname == "minecraft:chest" || tname == "minecraft:trapped_chest" || tname == "minecraft:barrel" || tname == "minecraft:ender_chest" || is_shulker {
+            let is_barrel = tname == "minecraft:barrel";
+            let same_open_barrel = is_barrel && c.open_window_id > 0 && c.open_bx == bx && c.open_by == by && c.open_bz == bz;
+            if !same_open_barrel {
+                close_open_barrel_for_conn(s, c, w);
+            }
             let wtype: i32 = if is_shulker { MENU_TYPE_SHULKER_BOX } else { MENU_TYPE_GENERIC_9X3 };
-            let title: const u8[:] = if tname == "minecraft:barrel" {
+            let title: const u8[:] = if is_barrel {
                 "Barrel"
             } else if tname == "minecraft:ender_chest" {
                 "Ender Chest"
@@ -114,6 +121,9 @@ fn handle_play_use_item_on_inner(
                 container::populate_structure_chest_loot(containers.chests[cidx], skind, w.seed as! u64);
                 containers.dirty = true;
             }
+            if is_barrel {
+                let _ = set_barrel_open_state(s, w, bx, by, bz, true);
+            }
             var open_pkt: u8[>..] = [];
             java_packets::encode_open_screen(open_pkt, wid, wtype, title);
             encode_chest_content(open_pkt, wid, c.state_id, containers.chests[cidx], pmgr.players[c.player_idx], c.cursor);
@@ -122,6 +132,7 @@ fn handle_play_use_item_on_inner(
             return;
         }
         if target_blk == blocks::FURNACE || target_blk == blocks::FURNACE_LIT || tname == "minecraft:furnace" || tname == "minecraft:blast_furnace" || tname == "minecraft:smoker" {
+            close_open_barrel_for_conn(s, c, w);
             let wtype: i32 = if tname == "minecraft:blast_furnace" {
                 MENU_TYPE_BLAST_FURNACE
             } else if tname == "minecraft:smoker" {
@@ -164,6 +175,7 @@ fn handle_play_use_item_on_inner(
             return;
         }
         if tname == "minecraft:enchanting_table" {
+            close_open_barrel_for_conn(s, c, w);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = MENU_TYPE_ENCHANTMENT;
@@ -235,6 +247,7 @@ fn handle_play_use_item_on_inner(
         }
         let ws_jtype, _, ws_title, is_ws = interact::workstation_menu_info(tname);
         if is_ws {
+            close_open_barrel_for_conn(s, c, w);
             let wid = next_container_window_id(c);
             c.open_window_id = wid;
             c.open_window_type = ws_jtype;
