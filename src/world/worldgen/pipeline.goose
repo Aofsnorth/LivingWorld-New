@@ -5,7 +5,7 @@ namespace worldgen;
 import std;
 import gameplay.blocks;
 import world.chunk;
-import world.terrain;
+import world.terrain.biomes;
 
 // Exact Java 26.3 ChunkStatus progression (12 stages, 0..11).
 const STATUS_EMPTY:                i32 = 0;

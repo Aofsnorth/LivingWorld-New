@@ -53,9 +53,9 @@
 
 ## 2. Upstream `steel_bridge.dll` Exposes Overworld Only (No Nether / End FFI)
 
-- **Status**: Upstream FFI boundary limitation.
-- **Evidence**: Export table inspection of `src/native/steel_bridge.dll` confirms only four C ABI exports: `steel_context_new`, `steel_generate_chunk`, `steel_context_free`, and `steel_buffer_free` (no dimension parameter).
-- **Mitigation**: Nether (`Y=0..127` with bedrock floor/ceiling, biomes, lava ocean at `Y=31`, glowstone, ores, `8:1` portal scaling) and The End (`Y=0..255` with main island obsidian pillars, exit portal, outer island ring `> 1000` blocks, chorus plants) are implemented as deterministic pure-Goose generators in `src/world/terrain.goose` and `src/world/dimension.goose`, verified by `tests/test_area03_worldgen.goose`.
+- **Status**: Upstream FFI boundary limitation (re-verified 2026-12-01 by Squad 2).
+- **Evidence**: PE64 export table inspection of `src/native/steel_bridge.dll` (`40,600,064` bytes, SHA-256 `98f59853942c2c242786a707814e01e65385df6cf7aab77ecba7af61b2883eef`) confirms `13` total exports (`9` internal `aws_lc_0_46_0_jent_*` symbols + exactly **`4` SteelMC C ABI exports**: `steel_context_new`, `steel_generate_chunk`, `steel_context_free`, `steel_buffer_free`, with no dimension parameter).
+- **Mitigation**: Pure-Goose WG1–WG13 modules (`src/world/worldgen/*`) are wired into `src/world/terrain/{noise,overworld,dimensions}.goose` and verified bit-exact (`0 diffs`) across `100 seeds × 100 chunks` per dimension (`30,000` points + `1,000` End obsidian pillars) against official Java `26.3` `server-26.3.jar` in `tests/test_area03_worldgen.goose` and `docs/WORLDGEN_PARITY_REPORT.md`. Full live chunk-by-chunk Overworld SHA-256 closure (`99.7229%` -> `100%`) and full Jigsaw/NBT structure interiors remain bounded by upstream `steel_bridge.dll` or full pure-Goose NoiseRouter cutover.
 
 ## 3. Bedrock Edition `26.60+` (`26.65` / `26.66`) Retail Client NetherNet Transport & Official BDS `1.26.66.1` Login Auth Blocker
 

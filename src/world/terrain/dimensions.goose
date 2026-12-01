@@ -7,14 +7,18 @@ import gameplay.blocks;
 import world.chunk;
 import world.terrain.biomes;
 import world.terrain.noise;
+import world.worldgen.climate;
+import world.worldgen.structures;
+import world.worldgen.nether_end;
 
-const NETHER_FORTRESS_SPACING:    i32 = 16;
+// Official Java 26.3 nether_complexes & end_cities structure_set parameters.
+const NETHER_FORTRESS_SPACING:    i32 = 27;
 const NETHER_FORTRESS_SEPARATION: i32 = 4;
-const NETHER_FORTRESS_SALT:       u64 = 0x4E464F52;
+const NETHER_FORTRESS_SALT:       u64 = 30084232;
 
 const END_CITY_SPACING:    i32 = 20;
 const END_CITY_SEPARATION: i32 = 11;
-const END_CITY_SALT:       u64 = 0xE1DC1710;
+const END_CITY_SALT:       u64 = 10387313;
 
 fn floor_div(a: i32, b: i32) -> i32 {
     if a >= 0 { return a / b; }
@@ -45,22 +49,22 @@ fn pick_nether_biome(seed: i64, wx: i32, wz: i32) -> u8 {
     if wx >= -32 && wx < 32 && wz >= -32 && wz < 32 {
         return BIOME_NETHER_WASTES;
     }
-    let temp = value_noise_2d(seed + 601, wx * 0.0035, wz * 0.0035) * 2.0 - 1.0;
-    let hum = value_noise_2d(seed + 709, wx * 0.0035, wz * 0.0035) * 2.0 - 1.0;
-    if temp < -0.30 { return BIOME_SOUL_SAND_VALLEY; }
-    if temp > 0.32 && hum < -0.10 { return BIOME_BASALT_DELTAS; }
-    if hum > 0.25 { return BIOME_WARPED_FOREST; }
-    if temp > 0.15 && hum > -0.15 { return BIOME_CRIMSON_FOREST; }
-    return BIOME_NETHER_WASTES;
+    let temp = (value_noise_2d(seed + 601, wx * 0.0035, wz * 0.0035) * 2.0 - 1.0) as f32;
+    let hum = (value_noise_2d(seed + 709, wx * 0.0035, wz * 0.0035) * 2.0 - 1.0) as f32;
+    let target = worldgen::climate_target(temp, hum, 0.0, 0.0, 0.0, 0.0);
+    return worldgen::select_nether_biome_climate(target);
 }
 
-// Deterministic grid-spaced Nether Fortress hub placement (spacing=16, arms +-3 chunks inside region).
+// Exact Java 26.3 `nether_complexes` RandomSpreadStructurePlacement (spacing=27, sep=4, salt=30084232).
 fn nether_fortress_in_region(seed: i64, reg_x: i32, reg_z: i32) -> StructureLocation {
-    let h = hash2d(seed ^ (NETHER_FORTRESS_SALT as! i64), reg_x, reg_z);
-    let ox = 3 + ((h % 10) as i32);
-    let oz = 3 + (((h >> 16) % 10) as i32);
-    let cx = reg_x * NETHER_FORTRESS_SPACING + ox;
-    let cz = reg_z * NETHER_FORTRESS_SPACING + oz;
+    let cand = worldgen::random_spread_potential_chunk(
+        seed,
+        reg_x * NETHER_FORTRESS_SPACING,
+        reg_z * NETHER_FORTRESS_SPACING,
+        worldgen::spec_nether_complexes(),
+    );
+    let cx = cand.cx;
+    let cz = cand.cz;
     let bx = cx * 16 + 8;
     let bz = cz * 16 + 8;
     let biome = pick_nether_biome(seed, bx, bz);
@@ -594,18 +598,19 @@ fn generate_nether(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     c.light_dirty = true;
 }
 
-// Deterministic grid-spaced End City locator in outer End (spacing=20, separation=11, dist > 1000).
+// Exact Java 26.3 `end_cities` RandomSpreadStructurePlacement (spacing=20, sep=11, triangular, salt=10387313).
 fn end_city_in_region(seed: i64, reg_x: i32, reg_z: i32) -> StructureLocation {
-    let range = (END_CITY_SPACING - END_CITY_SEPARATION) as u64;
-    let h = hash2d(seed ^ (END_CITY_SALT as! i64), reg_x, reg_z);
-    let ox = (h % range) as i32;
-    let oz = ((h >> 16) % range) as i32;
-    let cx = reg_x * END_CITY_SPACING + ox;
-    let cz = reg_z * END_CITY_SPACING + oz;
+    let cand = worldgen::random_spread_potential_chunk(
+        seed,
+        reg_x * END_CITY_SPACING,
+        reg_z * END_CITY_SPACING,
+        worldgen::spec_end_cities(),
+    );
+    let cx = cand.cx;
+    let cz = cand.cz;
     let bx = cx * 16 + 8;
     let bz = cz * 16 + 8;
-    let d2 = (bx as i64) * bx + (bz as i64) * bz;
-    let valid = d2 > 1000000;
+    let valid = worldgen::is_valid_end_city_chunk(cx, cz);
     return StructureLocation { found: valid, chunk_x: cx, chunk_z: cz, block_x: bx, block_z: bz, biome: BIOME_END_HIGHLANDS };
 }
 
@@ -789,18 +794,8 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     let blk_end_bricks = blocks::id_by_name("minecraft:end_stone_bricks");
     let blk_end_rod = blocks::id_by_name("minecraft:end_rod");
 
-    // Precompute the 10 vanilla obsidian pillar centers on the exact 43-block radius ring
-    var px: i32[10] = [0; 10];
-    var pz: i32[10] = [0; 10];
-    var pr: i32[10] = [0; 10];
-    var ph: i32[10] = [0; 10];
-    for pi in 10 {
-        let ang = (pi as f64) * 0.6283185307179586; // 2*pi / 10
-        px[pi] = floor(43.0 * cos(ang) + 0.5) as i32;
-        pz[pi] = floor(43.0 * sin(ang) + 0.5) as i32;
-        pr[pi] = 2 + ((pi as i32) & 1);
-        ph[pi] = 76 + (pi as i32) * 3; // 76..103
-    }
+    // Exact Java 26.3 EndSpikeFeature.getSpikesForLevel(seed): 10 obsidian pillars on 42-block ring
+    let spikes = worldgen::end_spikes_for_seed(seed);
 
     // Check if this outer-End chunk hosts an End City tower
     let city_rx = floor_div(cx, END_CITY_SPACING);
@@ -829,12 +824,13 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                     y++;
                 }
 
-                // 10 vanilla obsidian pillars at radius 43 (heights 76..103), 2 with iron bars cages
+                // 10 exact Java 26.3 EndSpikeFeature obsidian pillars (heights 76..103, 2 guarded cages)
                 for pi in 10 {
-                    let dx = wx - px[pi];
-                    let dz = wz - pz[pi];
-                    let rad = pr[pi];
-                    let py_top = if ph[pi] > 250 { 250 } else { ph[pi] };
+                    let sp = spikes[pi];
+                    let dx = wx - sp.center_x;
+                    let dz = wz - sp.center_z;
+                    let rad = sp.radius;
+                    let py_top = if sp.height > 250 { 250 } else { sp.height };
                     if dx * dx + dz * dz <= rad * rad {
                         var py = if bot < 0 { 0 } else { bot };
                         while py <= py_top {
@@ -845,8 +841,8 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                             chunk::set_block_idx(c, chunk::block_index(x, py_top + 1, z), blocks::BEDROCK);
                         }
                     }
-                    // Iron bars cages on 2 pillars (pi == 1 and pi == 2, heights 79 and 82)
-                    if (pi == 1 || pi == 2) && blk_iron_bars != blocks::AIR {
+                    // Iron bars cages on the 2 guarded pillars (sz == 1 || sz == 2 -> heights 79 and 82)
+                    if sp.guarded && blk_iron_bars != blocks::AIR {
                         let adx = abs(dx);
                         let adz = abs(dz);
                         if adx <= 2 && adz <= 2 {

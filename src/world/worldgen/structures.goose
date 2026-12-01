@@ -93,6 +93,44 @@ fn spec_end_cities() -> RandomSpreadSpec {
     return RandomSpreadSpec { spacing: 20, separation: 11, spread_type: SPREAD_TRIANGULAR, salt: 10387313 };
 }
 
+fn spec_ruined_portals() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 40, separation: 15, spread_type: SPREAD_LINEAR, salt: 34222645 };
+}
+
+fn spec_shipwrecks() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 24, separation: 4, spread_type: SPREAD_LINEAR, salt: 165745295 };
+}
+
+fn spec_ocean_ruins() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 20, separation: 8, spread_type: SPREAD_LINEAR, salt: 14357621 };
+}
+
+fn spec_nether_fossils() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 2, separation: 1, spread_type: SPREAD_LINEAR, salt: 14357921 };
+}
+
+fn spec_buried_treasures() -> RandomSpreadSpec {
+    return RandomSpreadSpec {
+        spacing:     1,
+        separation:  0,
+        spread_type: SPREAD_LINEAR,
+        salt:        0,
+        frequency:   0.01,
+        freq_method: FREQ_LEGACY_TYPE_2,
+    };
+}
+
+fn spec_mineshafts() -> RandomSpreadSpec {
+    return RandomSpreadSpec {
+        spacing:     1,
+        separation:  0,
+        spread_type: SPREAD_LINEAR,
+        salt:        0,
+        frequency:   0.004,
+        freq_method: FREQ_LEGACY_TYPE_3,
+    };
+}
+
 fn floor_div_i32(a: i32, b: i32) -> i32 {
     var q = a / b;
     let r = a - q * b;
@@ -130,6 +168,20 @@ fn frequency_passes_legacy_type_1(world_seed: i64, cx: i32, cz: i32, frequency: 
     let _ = legacy_next_int(r);
     let bound = (1.0 / frequency) as i32;
     return legacy_next_int_bound(r, bound) == 0;
+}
+
+// Exact Java legacy_type_2 frequency check (used by buried_treasures, salt=10387320, frequency=0.01)
+fn frequency_passes_legacy_type_2(world_seed: i64, cx: i32, cz: i32, frequency: f32) -> bool {
+    var r = legacy_from_seed(0);
+    wg_set_large_feature_with_salt(r, world_seed, cx, cz, 10387320);
+    return legacy_next_float(r) < frequency;
+}
+
+// Exact Java legacy_type_3 frequency check (used by mineshafts, frequency=0.004)
+fn frequency_passes_legacy_type_3(world_seed: i64, cx: i32, cz: i32, frequency: f32) -> bool {
+    var r = legacy_from_seed(0);
+    wg_set_large_feature_seed(r, world_seed, cx, cz);
+    return legacy_next_double(r) < frequency;
 }
 
 // Exact Java ExclusionZone check (e.g., pillager_outpost excludes within 10 chunks of any village).

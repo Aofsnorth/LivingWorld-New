@@ -7,7 +7,7 @@ namespace worldgen;
 
 import std;
 import gameplay.blocks;
-import world.terrain;
+import world.terrain.biomes;
 
 const MC263_ABANDONED_CAMP_VARIANT_COUNT: i32 = 18;
 const MC263_NEW_WORLDGEN_JSON_COUNT:      i32 = 114;

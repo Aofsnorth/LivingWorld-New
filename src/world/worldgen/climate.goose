@@ -4,7 +4,7 @@
 namespace worldgen;
 
 import std;
-import world.terrain;
+import world.terrain.biomes;
 
 const CLIMATE_QUANTIZATION_FACTOR: f32 = 10000.0;
 

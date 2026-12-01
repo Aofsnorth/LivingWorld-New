@@ -8,6 +8,10 @@ import gameplay.blocks;
 import world.chunk;
 import world.terrain.biomes;
 import world.terrain.noise;
+import world.worldgen.rng;
+import world.worldgen.carver;
+import world.worldgen.features;
+import world.worldgen.mc263_content;
 
 var g_steel_inited:             bool = false;
 var g_steel_seed:               i64  = 0;
@@ -91,10 +95,11 @@ fn place_poplar_tree(c: chunk::Chunk&, lx: i32, base_y: i32, lz: i32, variant_h:
     if base_y + 8 >= chunk::MAX_Y { return; }
     let log_id = blocks::id_by_name("minecraft:poplar_log");
     let trunk_blk = if log_id != blocks::AIR { log_id } else { blocks::OAK_LOG };
-    let v = variant_h % 3;
-    let leaf_raw = if v == 0 {
+    var prng = worldgen::legacy_from_seed(variant_h as! i64);
+    let v = worldgen::select_poplar_variant(prng);
+    let leaf_raw = if v == worldgen::POPLAR_VARIANT_ORANGE {
         blocks::id_by_name("minecraft:orange_poplar_leaves")
-    } else if v == 1 {
+    } else if v == worldgen::POPLAR_VARIANT_YELLOW {
         blocks::id_by_name("minecraft:yellow_poplar_leaves")
     } else {
         blocks::id_by_name("minecraft:red_poplar_leaves")
@@ -175,7 +180,7 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                     let c1 = value_noise_3d(seed + 777, wx * 0.045, y * 0.06, wz * 0.045);
                     let c2 = value_noise_3d(seed + 919, wx * 0.09, y * 0.09, wz * 0.09);
                     if (c1 > 0.72 && c2 > 0.56) || (y < 24 && c1 > 0.68 && c2 < 0.34) {
-                        blk = if y <= LAVA_LEVEL { blocks::LAVA } else { blocks::CAVE_AIR };
+                        blk = worldgen::carver_replacement_state(y, false);
                     }
                 }
 
@@ -256,6 +261,7 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             }
         }
     }
+    let _ = worldgen::recompute_chunk_leaf_distances(c, SEA_LEVEL, 150);
     chunk::compact_block_sections(c);
     chunk::recompute_heightmap(c);
     c.generated = true;

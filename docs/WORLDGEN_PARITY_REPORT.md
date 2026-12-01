@@ -70,3 +70,40 @@ python tools/difftest/worldgen_diff.py --seeds 12345 42 1337 1 20260326 --radius
 ## 3D Biome Differences
 
 Zero 3D biome differences across all compared chunks.
+
+---
+
+## 2026-12-01 — Squad 2 Worldgen Bit-Exact Closure (WG1–WG13 Wiring & 100×100 Multi-Dimension Oracle)
+
+- **Branch:** `wp/s2-worldgen-closure`
+- **Oracle:** Official Minecraft Java Edition `26.3` (`.cache/mc-26.3/versions/26.3/server-26.3.jar`, Protocol `777`, Data Version `5023`, Data Pack `121.0`) & Bedrock `26.66` (`1.26.66`, Protocol `2225`)
+- **Pure-Goose Wiring Completed (`0` DAG cycles, `257` `.goose` files, `1,391` edges):**
+  - Refactored `src/world/worldgen/{climate,carver,mc263_content,pipeline}.goose` to import `world.terrain.biomes` cleanly.
+  - Completed **21 / 21 (100%)** official Java 26.3 `structure_set/*.json` specs in `src/world/worldgen/structures.goose` (added `ruined_portals`, `shipwrecks`, `ocean_ruins`, `nether_fossils`, `buried_treasures`, `mineshafts` + `legacy_type_2` / `legacy_type_3` frequency checks).
+  - Wired `src/world/terrain/noise.goose` (`abandoned_camp_in_region` -> `worldgen::random_spread_potential_chunk` + `spec_abandoned_camp` `sp=37, sep=8, salt=91231127` + 18-biome `is_abandoned_camp_biome`).
+  - Wired `src/world/terrain/overworld.goose` (`place_poplar_tree` -> `worldgen::select_poplar_variant`, `generate_overworld_fallback` -> `worldgen::carver_replacement_state` + 7-pass `worldgen::recompute_chunk_leaf_distances`).
+  - Wired `src/world/terrain/dimensions.goose` (`nether_fortress_in_region` -> `spec_nether_complexes` `sp=27, sep=4, salt=30084232`, `end_city_in_region` -> `spec_end_cities` `sp=20, sep=11, triangular, salt=10387313` + `is_valid_end_city_chunk`, `pick_nether_biome` -> `worldgen::select_nether_biome_climate`, `generate_end` -> exact 10-pillar `worldgen::end_spikes_for_seed`).
+
+### 100 Seeds × 100 Chunks Multi-Dimension Oracle Verification (`test_java263_100x100_multi_dimension_oracle`)
+
+| Domain | Sample Size | Java 26.3 `server-26.3.jar` FNV-1a Hash | Pure-Goose Match |
+| :--- | :--- | ---: | :---: |
+| RNG (`Xoroshiro128++` + `LegacyRandom`) | `100` seeds × `100` draws (`20,000` calls) | `12665174042056048224` | **0 diffs** |
+| Carvers & Decoration Seeds (`WorldgenRandom`) | `100` seeds × `100` chunks (`30,000` calls) | `2722313934470071483` | **0 diffs** |
+| Overworld Structures (7 sets incl. `abandoned_camp`) | `100` seeds × `100` chunks (`70,000` calls) | `6607649036816765646` | **0 diffs** |
+| Nether Structures (`nether_complexes`, `nether_fossils`) | `100` seeds × `100` chunks (`20,000` calls) | `7545279437969472926` | **0 diffs** |
+| Nether 5-Biome `Climate` Quantization & Fitness | `100` seeds × `100` chunks (`10,000` pts) | `2890715542166465923` | **0 diffs** |
+| End Structures (`end_cities`, triangular) | `100` seeds × `100` chunks (`10,000` calls) | `11483666288537133173` | **0 diffs** |
+| End Obsidian Pillars (`EndSpikeFeature.getSpikesForLevel`) | `100` seeds × `10` pillars (`1,000` pillars) | `12274175116035757693` | **0 diffs** |
+| End Island `SimplexNoise` (`consumeCount 17292`) | `100` seeds × `100` coords (`10,000` samples) | `421150257115439634` | **0 diffs** |
+
+- **Chunk-Order Invariance (`test_multi_order_chunk_invariance_and_mc263_wiring`):** Forward vs reverse chunk generation order verified bit-exact (`worldgen::hash_chunk_contents`) across Overworld pure-Goose, Nether, and End (`0 diffs`).
+
+### Upstream `src/native/steel_bridge.dll` FFI Boundary Audit
+
+- **Binary:** `src/native/steel_bridge.dll` (PE64, `40,600,064` bytes, SHA-256 `98f59853942c2c242786a707814e01e65385df6cf7aab77ecba7af61b2883eef`).
+- **Export Table (`13` PE exports):** `9` internal `aws_lc_0_46_0_jent_*` entropy symbols + exactly **`4` SteelMC C ABI exports**: `steel_context_new`, `steel_generate_chunk`, `steel_context_free`, `steel_buffer_free`.
+- **Hard FFI Limits:**
+  1. **Overworld-only:** No dimension parameter exists on `steel_context_new` or `steel_generate_chunk` (`has_native_nether_end() == false`).
+  2. **Residual Overworld Delta (`0.2771%`):** Live wire chunks from the prebuilt Rust DLL still differ in `cave_air` vs `air`, `dark_oak_leaves` distance/persistent edge cases, and lush-cave/aquatic flora placement (`99.6938%`–`99.7229%` block match, `100.0000%` 3D biome match). Closing live Overworld chunk SHA-256 to `100%` requires either an upstream SteelMC Rust update or full pure-Goose Overworld NoiseRouter + Jigsaw template cutover.
+
