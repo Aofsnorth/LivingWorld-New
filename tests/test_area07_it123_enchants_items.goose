@@ -1,8 +1,9 @@
 // IT1+IT2+IT3 Enchantment Effects, Durability, Tools, Armor & Attributes regression tests.
 // Verified against official Minecraft Java Edition 26.3 data & live paired oracle difftest.
 
+namespace test_area07_it123_enchants_items;
+
 import std;
-import lw from "../src";
 import lw.gameplay.item;
 import lw.gameplay.enchant;
 
@@ -180,7 +181,7 @@ fn test_it3_armor_and_attributes() {
     assert(approx_eq(av, 21.6, 0.0001));
 }
 
-fn main() {
+fn run_all() {
     test_it1_enchantment_effects();
     test_it2_durability_and_tools();
     test_it3_armor_and_attributes();

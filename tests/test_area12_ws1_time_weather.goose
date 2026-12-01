@@ -4,8 +4,9 @@
 // - Smooth rain/thunder level interpolation, multiplicative thunder level, isRaining/isThundering
 // - Lightning strike conditions (>0.2 rain, >0.9 effective thunder, 1/100000 chunk roll, trap roll)
 // - Sleep eligibility windows (clear/rain/thunder), 100-tick deep sleep timer, playersSleepingPercentage
+namespace test_area12_ws1_time_weather;
+
 import std;
-import lw from "../src";
 import lw.core.config;
 import lw.world.weather;
 
@@ -320,8 +321,4 @@ fn run_all() {
     test_vanilla_dual_timer_weather_cycle();
     test_sleep_eligibility_timer_and_percentage();
     print("[PASS] test_area12_ws1_time_weather");
-}
-
-fn main() {
-    run_all();
 }

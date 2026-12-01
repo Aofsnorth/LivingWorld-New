@@ -5,8 +5,9 @@
 // iron door/trapdoor (redstone-only), wooden door/trapdoor/fence gate toggle, bell rising-edge ring,
 // and copper bulb (rising-edge toggle + comparator signal 15 when lit).
 
+namespace test_bp11_devices;
+
 import std;
-import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
@@ -514,7 +515,7 @@ fn test_propagate_ticks_and_interact_wiring() {
     assert(redstone::get_prop_bool(world::get_block(w, 20, 64, 52), "inverted"));
 }
 
-fn main() {
+fn run_all() {
     print("=== BP11 Redstone Devices & Container I/O Tests ===");
     test_dispenser_dropper_qc_and_slots();
     test_hopper_redstone_lock_and_cooldown();

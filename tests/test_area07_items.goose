@@ -3,9 +3,10 @@
 // item entity merging (0.5b), pickup delay (10/40t), 6000t despawn, fire/lava netherite immunity,
 // and Fortune / Silk Touch / Looting loot evaluation.
 
+namespace test_area07_items;
+
 import std;
 import math;
-import lw from "../src";
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.enchant;
@@ -290,7 +291,7 @@ fn test_loot_fortune_silk_touch_looting() {
     assert(total_l3 > total_l0);
 }
 
-fn main() {
+fn run_all() {
     print("=== Area 07 Items/Enchants/XP/Loot/Drops Tests ===");
     test_item_durability_and_repair();
     test_enchantment_registry_and_formulas();

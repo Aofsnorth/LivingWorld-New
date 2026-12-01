@@ -4,8 +4,9 @@
 //   - Trapdoor & fence gate manual toggle and redstone power override
 //   - Two-block door support-break cascade (lower break, upper break, floor break)
 //   - Button-driven door pulse timing (stone button 20 ticks)
+namespace test_door_parity;
+
 import std;
-import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.world.world;
@@ -427,7 +428,7 @@ fn test_bell_redstone_and_block_event_packets() {
     assert(bba.len > 20);
 }
 
-fn main() {
+fn run_all() {
     test_wooden_door_hand_toggle_and_half_sync();
     test_iron_door_redstone_only_and_half_power_sync();
     test_trapdoor_and_fence_gate_parity();
