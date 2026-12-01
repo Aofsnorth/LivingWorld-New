@@ -36,12 +36,12 @@ Strict vanilla parity remains a work in progress (baseline `main @ 49d7972`, Git
 
 | Subsystem | Current Status | Verified Notes (`main @ 49d7972`) |
 | :--- | :--- | :--- |
-| **Core Architecture & CI** | 🟢 Working | Strictly acyclic 7-layer DAG (`check_deps.py`: 257 `.goose` files, 1,394 edges, 0 cycles), 7/7 GitHub Actions jobs GREEN (Ubuntu / Windows / macOS), ~2.5 MB native C99 FFI binary |
+| **Core Architecture & CI** | 🟢 Working | Strictly acyclic 7-layer DAG (`check_deps.py`: 257 `.goose` files, 1,394 edges, 0 cycles), 7/7 GitHub Actions jobs GREEN (Ubuntu / Windows / macOS), ~5.6 MiB (`5.84 MB`) native C99 FFI binary |
 | **Java Edition (`26.3`, `777`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End), movement, Java 1.9+ tool attack cooldown & combat (5/5 melee/fall/fatal-fall/absorption/respawn oracle fixtures PASS), containers & quick-move, redstone/pistons/devices, boats & minecarts, smooth weather, Locator Bar (`Waypoint`), chat, commands, clean disconnect, and block/crack sync |
-| **Bedrock Edition (`26.66`, `2225`)** | 🟡 Playable / Active WIP | NetherNet + RakNet v11; retail Bedrock `1.26.65` connects & spawns in-game after fixing Rabbit `InitialConnection-58` (`ResourcePackStack` wildcard `"*"` `BaseGameVersion` & removing synthetic `d34cfa4b` pack in `69be6f9`) and matching BDS `1.26.66.1` `a=identity idp.domain=self` SDP (`fca6cb4`); `huge_mushroom_bits` mapped (`49d7972`); 1,100/1,100 stats trials PASS |
+| **Bedrock Edition (`26.66`, `2225`)** | 🟢 Playable *(BDS auth open)* | NetherNet + RakNet v11; retail Bedrock `1.26.65` connects & spawns in-game after fixing Rabbit `InitialConnection-58` (`ResourcePackStack` wildcard `"*"` `BaseGameVersion` & removing synthetic `d34cfa4b` pack in `69be6f9`) and matching BDS `1.26.66.1` `a=identity idp.domain=self` SDP (`fca6cb4`); `huge_mushroom_bits` mapped (`49d7972`); 1,100/1,100 stats trials PASS |
 | **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, 5/5 simultaneous Java + Bedrock E2E steps PASS (login, visibility, bidirectional block edits, chest/furnace sync, `/stop` persistence reload), `SkinBridge` 4.5s main-thread join stall eliminated (`996c66f`), Ely.by + Mojang + HD RGBA downscaler |
 | **Performance & Memory** | 🟢 Working | `367 → 0` kept bounds checks in owned `src/world/{chunk,light/*,redstone/*}` kernels, `MobEntity` `941 → 336 B`, `Villager` `818 → 578 B`, zero-alloc transport/poll scratch buffers, work-only MSPT tracking, budgeted 20 Hz tick loop |
-| **Resource Packs & Cooldown HUD** | 🟡 Active WIP | Unified Java (HTTP + SHA-1) and Bedrock (pure-Goose STORED ZIP / `.mcpack` + Protocol `2225` handshake) serving; opt-in BossEvent cooldown HUD candidate **v2.3.0** (`gen_bedrock_cooldown_pack.py --boss --download`, distinct UUID) verified independently from quarantined `v1.0.4`/`v1.0.5` |
+| **Resource Packs & Cooldown HUD** | 🟢 Working *(Opt-in HUD)* | Unified Java (HTTP + SHA-1) and Bedrock (pure-Goose STORED ZIP / `.mcpack` + Protocol `2225` handshake) serving; opt-in BossEvent cooldown HUD **v2.3.0** (`gen_bedrock_cooldown_pack.py --boss --download`, distinct UUID, Java-styled crosshair alpha) verified independently from quarantined `v1.0.4`/`v1.0.5` |
 
 ### Honest Limitations & Open Gaps
 
@@ -70,11 +70,12 @@ Grounded in `main @ 49d7972` and the consolidated Wave 5 reports ([Tab 1: Oracle
 
 Measured on Windows x64 (`livingworld.exe` built with `goose build -o livingworld.exe livingworld.goose`, `--no-tui`):
 
-| Metric | Measured / Estimated Value | Notes |
+| Metric | Measured Value | Notes |
 | :--- | :--- | :--- |
-| **Native Binary Size** | **~2.53 MB** | Single standalone executable (`livingworld.exe`), zero JVM, zero runtime dependencies |
-| **Idle / Ticking Working Set (RSS)** | **~5.6 MB** *(Peak: 5.60 MB)* | Measured across 80 ticks at 20 Hz with 0 online players |
-| **Private Commit (Virtual)** | **~19.1 MB** | Reserved Goose inline data-stack & OS pages (untouched physical RAM stays ~5.6 MB) |
+| **Native Binary Size** | **~5.57 MiB** (`5.84 MB` / `5,843,456 B`) | Single standalone Windows x64 executable (`livingworld.exe`) including baked Java `26.3` + Bedrock `2225` LUTs, NetherNet DTLS/SCTP, and pure-Goose worldgen (zero JVM) |
+| **Idle Superflat Working Set (RSS)** | **~8.3–9.1 MiB** *(Peak: 9.31 MiB)* | Measured in exclusive slot (`bench_mspt.py` 250 ticks & `bench_soak.py` 60s flat-RSS soak, 0 players, `--no-tui`) |
+| **Active Load RSS (`20` Java Bots)** | **~15.93 MiB** *(Peak: 15.95 MiB)* | Exclusive-slot `bench_mspt.py` (`bots20`, superflat, `view_distance=4`, mean MSPT `3.05 ms`, 0 ticks > 50 ms) |
+| **Overworld Live RSS (`steel_bridge.dll`)** | **~100–160 MiB** | Live Overworld with native `steel_bridge.dll` (`40.6 MB`) + `viewDistance=10` loaded chunks (`terrain::release_steel_if_idle` unloads bridge after 3s idle) |
 | **Per Loaded Chunk (`bench_chunk_mem.py`)** | **~102.7 KiB** *(Overworld typical)* | `2,767 B` chunk header + inline 24-section storage (`16×16×384`); projected RSS `16.0 / 106.3 / 1009.3 MiB` at `100 / 1k / 10k` chunks |
 | **Packed Entity Layouts** | **`MobEntity` 336 B · `Villager` 578 B** | Reduced from `941 B` / `818 B` in Wave 5 (`+577 B` pooled `MobPath` only while actively pathing) |
 
