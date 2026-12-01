@@ -236,7 +236,8 @@ class RuntimeCoverageTest(unittest.TestCase):
         blk_upd = packet('minecraft:block_update', (b'\x00' * 8 + bytes([1])).hex())
         # section_blocks_update: 8B section pos + count=1 + VarLong((12 << 12) | 0 = 49152 -> 0x80 0x80 0x03)
         sec_upd = packet('minecraft:section_blocks_update', (b'\x00' * 8 + bytes([1, 0x80, 0x80, 0x03])).hex())
-        part = packet('minecraft:level_particles', (b'\x00' * 46 + bytes([3])).hex())
+        # MC 26.3 level_particles: ptype(VarInt=3) + override(1) + always_show(1) + xyz(24) + oxyz(12) + sxyz(12) + count(1) + rand_type(1) = 53B
+        part = packet('minecraft:level_particles', (bytes([3]) + b'\x00' * 50 + bytes([1, 0])).hex())
         pkts = [add_ent, blk_upd, sec_upd, part]
 
         def scripted_side(eid, raw_pkts, complete=True):
@@ -266,6 +267,213 @@ class RuntimeCoverageTest(unittest.TestCase):
         bad_res = self.run_report([self.save('scripted_bad', report(A, [bad_entry]))])
         self.assertTrue(bad_res['rejected'])
         self.assertFalse(bad_res['executions'])
+
+    def test_all_ten_registry_decoders(self):
+        import struct
+
+        def encode_vi(val):
+            out = bytearray()
+            v = val & 0xFFFFFFFF
+            while True:
+                b = v & 0x7F
+                v >>= 7
+                if v:
+                    out.append(b | 0x80)
+                else:
+                    out.append(b)
+                    return bytes(out)
+
+        def encode_str(text):
+            raw = text.encode('utf-8')
+            return encode_vi(len(raw)) + raw
+
+        def encode_nbt_compound_str(key, val):
+            kb, vb = key.encode('utf-8'), val.encode('utf-8')
+            return (b'\x0a\x08' + struct.pack('>H', len(kb)) + kb
+                    + struct.pack('>H', len(vb)) + vb + b'\x00')
+
+        # Populate registries, commands, and data files for all 10 decoders
+        regs = json.loads((self.root / 'registries.json').read_text(encoding='utf-8'))
+        regs['minecraft:item'] = {'entries': {
+            'minecraft:diamond_sword': {'protocol_id': 10},
+            'minecraft:potion': {'protocol_id': 11},
+            'minecraft:enchanted_book': {'protocol_id': 12},
+        }}
+        regs['minecraft:potion'] = {'entries': {
+            'minecraft:swiftness': {'protocol_id': 2},
+        }}
+        regs['minecraft:particle_type'] = {'entries': {
+            'minecraft:flame': {'protocol_id': 3},
+        }}
+        regs['minecraft:data_component_type'] = {'entries': {
+            'minecraft:enchantments': {'protocol_id': 13},
+            'minecraft:stored_enchantments': {'protocol_id': 45},
+            'minecraft:potion_contents': {'protocol_id': 53},
+        }}
+        (self.root / 'registries.json').write_text(json.dumps(regs), encoding='utf-8')
+        (self.root / 'commands.json').write_text(
+            json.dumps({'type': 'root', 'children': {'give': {'type': 'literal'}}}),
+            encoding='utf-8',
+        )
+        for rel in (
+            'enchantment/sharpness.json',
+            'enchantment/unbreaking.json',
+            'recipe/diamond_sword.json',
+            'recipe/oak_planks.json',
+            'loot_table/chests/simple_dungeon.json',
+            'advancement/story/root.json',
+            'advancement/story/mine_stone.json',
+            'worldgen/biome/plains.json',
+            'worldgen/biome/taiga.json',
+            'worldgen/structure/village_plains.json',
+        ):
+            p = self.data / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text('{}', encoding='utf-8')
+
+        extra_packets = {
+            'play/clientbound/minecraft:container_set_slot',
+            'play/clientbound/minecraft:set_player_inventory',
+            'play/clientbound/minecraft:set_cursor_item',
+            'play/clientbound/minecraft:recipe_book_add',
+            'play/clientbound/minecraft:update_recipes',
+            'play/clientbound/minecraft:update_advancements',
+            'play/clientbound/minecraft:select_advancements_tab',
+            'play/clientbound/minecraft:commands',
+            'play/clientbound/minecraft:chunks_biomes',
+            'play/clientbound/minecraft:level_chunk_with_light',
+            'play/clientbound/minecraft:block_entity_data',
+            'play/clientbound/minecraft:system_chat',
+            'play/clientbound/minecraft:level_particles',
+        }
+        for reg, items in (
+            ('packet', sorted(PACKETS | extra_packets)),
+            ('item', ['minecraft:diamond_sword', 'minecraft:potion', 'minecraft:enchanted_book']),
+            ('potion', ['minecraft:swiftness']),
+            ('enchantment', ['minecraft:sharpness', 'minecraft:unbreaking']),
+            ('recipe', ['minecraft:diamond_sword', 'minecraft:oak_planks']),
+            ('loot_table', ['minecraft:chests/simple_dungeon']),
+            ('advancement', ['minecraft:story/root', 'minecraft:story/mine_stone']),
+            ('command', ['give']),
+            ('biome', ['minecraft:plains', 'minecraft:taiga']),
+            ('structure', ['minecraft:village_plains']),
+            ('particle', ['minecraft:flame']),
+        ):
+            self.inventory['details'][reg] = {'covered': [], 'uncovered': items}
+
+        # 1. item + enchantment via container_set_slot (enchantments cid=13, eid=0 -> sharpness)
+        p_slot = packet('minecraft:container_set_slot', (
+            encode_vi(0) + encode_vi(1) + b'\x00\x00'
+            + encode_vi(1) + encode_vi(10) + encode_vi(1) + encode_vi(0)
+            + encode_vi(13) + encode_vi(1) + encode_vi(0) + encode_vi(5)
+        ).hex())
+        # 2. item + potion via set_player_inventory (potion_contents cid=53, pid=2 -> swiftness)
+        p_inv = packet('minecraft:set_player_inventory', (
+            encode_vi(0) + encode_vi(1) + encode_vi(11) + encode_vi(1) + encode_vi(0)
+            + encode_vi(53) + b'\x01' + encode_vi(2) + b'\x00' + encode_vi(0) + b'\x00'
+        ).hex())
+        # 3. item + stored_enchantments via set_cursor_item (cid=45, eid=1 -> unbreaking)
+        p_cur = packet('minecraft:set_cursor_item', (
+            encode_vi(1) + encode_vi(12) + encode_vi(1) + encode_vi(0)
+            + encode_vi(45) + encode_vi(1) + encode_vi(1) + encode_vi(3)
+        ).hex())
+        # 4. recipe via recipe_book_add (stonecutter with tag HolderSet ing + result=diamond_sword) + update_recipes (oak_planks)
+        p_rba = packet('minecraft:recipe_book_add', (
+            encode_vi(1) + encode_vi(1) + encode_vi(3)
+            + encode_vi(6) + encode_vi(0) + encode_str('minecraft:planks')
+            + encode_vi(4) + encode_vi(10)
+            + encode_vi(0)
+            + encode_vi(0) + encode_vi(0) + b'\x00\x00\x00'
+        ).hex())
+        p_ur = packet('minecraft:update_recipes', (
+            encode_vi(1) + encode_str('minecraft:oak_planks') + encode_vi(1) + encode_vi(10)
+            + encode_vi(0)
+        ).hex())
+        # 5. advancement via update_advancements (MC 26.3 unconditional 8B coords) + select_advancements_tab
+        p_adv = packet('minecraft:update_advancements', (
+            b'\x00' + encode_vi(1) + encode_str('minecraft:story/root')
+            + b'\x00\x00' + encode_vi(0) + b'\x00' + b'\x00' * 8
+            + encode_vi(0) + encode_vi(0) + b'\x01'
+        ).hex())
+        p_adv_tab = packet('minecraft:select_advancements_tab', (
+            b'\x01' + encode_str('minecraft:story/mine_stone')
+        ).hex())
+        # 6. command via Brigadier commands graph (root -> literal 'give' -> integer arg)
+        p_cmd = packet('minecraft:commands', (
+            encode_vi(3)
+            + b'\x00' + encode_vi(1) + encode_vi(1)
+            + b'\x01' + encode_vi(1) + encode_vi(2) + encode_str('give')
+            + b'\x02' + encode_vi(0) + encode_str('amount') + encode_vi(3) + b'\x00'
+            + encode_vi(0)
+        ).hex())
+        # 7. biome via chunks_biomes (plains=0) + level_chunk_with_light (taiga=1)
+        p_cb = packet('minecraft:chunks_biomes', (
+            encode_vi(1) + b'\x00' * 8 + encode_vi(2) + b'\x00' + encode_vi(0)
+        ).hex())
+        sec_bytes = b'\x00' * 4 + b'\x00' + encode_vi(1) + b'\x00' + encode_vi(1)
+        p_chunk = packet('minecraft:level_chunk_with_light', (
+            b'\x00' * 8 + encode_vi(0) + encode_vi(len(sec_bytes)) + sec_bytes
+        ).hex())
+        # 8. loot_table via block_entity_data Network NBT (with and without LootTable key)
+        p_be = packet('minecraft:block_entity_data', (
+            b'\x00' * 8 + encode_vi(0)
+            + encode_nbt_compound_str('LootTable', 'minecraft:chests/simple_dungeon')
+        ).hex())
+        p_be_empty = packet('minecraft:block_entity_data', (
+            b'\x00' * 8 + encode_vi(0)
+            + encode_nbt_compound_str('CustomName', 'plain chest')
+        ).hex())
+        # 9. structure via system_chat Network NBT
+        p_chat = packet('minecraft:system_chat', (
+            encode_nbt_compound_str('text', 'Located minecraft:village_plains') + b'\x00'
+        ).hex())
+        # 10. particle via MC 26.3 level_particles (53B layout, ptype at offset 0)
+        p_part = packet('minecraft:level_particles', (
+            encode_vi(3) + b'\x00' * 50 + encode_vi(1) + encode_vi(0)
+        ).hex())
+
+        all_pkts = [p_slot, p_inv, p_cur, p_rba, p_ur, p_adv, p_adv_tab,
+                    p_cmd, p_cb, p_chunk, p_be, p_be_empty, p_chat, p_part]
+
+        def scripted_side(eid, raw_pkts):
+            return {'ok': True, 'snapshot': {
+                'protocol': 777, 'logged_in': True, 'complete': True,
+                'player_eid': eid, 'raw_packets': copy.deepcopy(raw_pkts),
+            }}
+
+        sc_entry = entry('all_10_decoders', scripted_side(1, all_pkts),
+                         scripted_side(99, all_pkts), driver='scripted')
+        sc_entry['diffs'] = []
+        result = self.run_report([self.save('decoders_10', report(A, [sc_entry]))])
+        self.assertFalse(result['rejected'])
+        self.assertEqual(set(result['details']['item']['observed_on_both']),
+                         {'minecraft:diamond_sword', 'minecraft:potion', 'minecraft:enchanted_book'})
+        self.assertEqual(set(result['details']['potion']['observed_on_both']),
+                         {'minecraft:swiftness'})
+        self.assertEqual(set(result['details']['enchantment']['observed_on_both']),
+                         {'minecraft:sharpness', 'minecraft:unbreaking'})
+        self.assertEqual(set(result['details']['recipe']['observed_on_both']),
+                         {'minecraft:diamond_sword', 'minecraft:oak_planks'})
+        self.assertEqual(set(result['details']['loot_table']['observed_on_both']),
+                         {'minecraft:chests/simple_dungeon'})
+        self.assertEqual(set(result['details']['advancement']['observed_on_both']),
+                         {'minecraft:story/root', 'minecraft:story/mine_stone'})
+        self.assertEqual(set(result['details']['command']['observed_on_both']),
+                         {'give'})
+        self.assertEqual(set(result['details']['biome']['observed_on_both']),
+                         {'minecraft:plains', 'minecraft:taiga'})
+        self.assertEqual(set(result['details']['structure']['observed_on_both']),
+                         {'minecraft:village_plains'})
+        self.assertEqual(set(result['details']['particle']['observed_on_both']),
+                         {'minecraft:flame'})
+
+        # Truncated MC 26.3 level_particles (<47B) must be rejected fail-closed
+        bad_part = packet('minecraft:level_particles', (encode_vi(3) + b'\x00' * 40).hex())
+        bad_entry = entry('bad_part', scripted_side(1, [bad_part]),
+                          scripted_side(99, [bad_part]), driver='scripted')
+        bad_entry['diffs'] = []
+        bad_res = self.run_report([self.save('bad_part', report(A, [bad_entry]))])
+        self.assertTrue(bad_res['rejected'])
 
     def test_registered_sound_payload(self):
         raw = '0107' + '00' * 28
