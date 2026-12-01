@@ -34,11 +34,12 @@ struct Group {
 }
 
 struct UserRecord {
-    username:    u8[..32],
-    is_op:       bool = false,
-    op_level:    u8   = 0,
-    groups:      u8[..32][..16],
-    permissions: PermRule[..64],
+    username:              u8[..32],
+    is_op:                 bool = false,
+    op_level:              u8   = 0,
+    bypasses_player_limit: bool = false,
+    groups:                u8[..32][..16],
+    permissions:           PermRule[..64],
 }
 
 root struct Engine {

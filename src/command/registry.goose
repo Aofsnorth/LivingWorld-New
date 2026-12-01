@@ -16,11 +16,7 @@ struct CommandSpec {
 }
 
 const BUILTIN_SPEC_COUNT: i64 = 23;
-<<<<<<< HEAD
-const TOTAL_SPEC_COUNT:   i64 = 34;
-=======
-const TOTAL_SPEC_COUNT:   i64 = 50;
->>>>>>> wp/s6-pl9
+const TOTAL_SPEC_COUNT: i64 = 52;
 
 fn spec_count() -> i64 {
     return BUILTIN_SPEC_COUNT;

@@ -1013,6 +1013,83 @@ fn test_pl9_remaining_26_3_commands() {
     assert(r_dg.ok && r_dg.extra_text == "42");
     assert(command::dispatch("Steve", false, "/data remove storage lw:state counter", w, pmgr, perms).ok);
     assert(!command::dispatch("Steve", false, "/data get storage lw:state counter", w, pmgr, perms).ok);
+fn test_pl10_admin_and_permissions() {
+    command::reset_bans();
+    command::reset_ip_bans();
+    command::reset_admin_state();
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26310);
+    var pmgr = player::Manager {};
+    let _ = player::spawn_player(pmgr, "P1", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let _ = player::spawn_player(pmgr, "P2", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let _ = player::spawn_player(pmgr, "P3", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let _ = player::spawn_player(pmgr, "P4", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "P1", 1);
+    permission::set_op_level(perms, "P2", 2);
+    permission::set_op_level(perms, "P3", 3);
+    permission::set_op_level(perms, "P4", 4);
+
+    // Spawn protection bypass (op_level >= 1) & bypasses_player_limit + JSON round-trip
+    assert(!permission::can_bypass_spawn_protection(perms, "Guest"));
+    assert(permission::can_bypass_spawn_protection(perms, "P1"));
+    assert(!permission::bypasses_player_limit(perms, "P3"));
+    assert(!permission::can_join_when_full(perms, "P3", 20, 20));
+    assert(command::dispatch("P3", false, "/perm bypass P3 true", w, pmgr, perms).ok);
+    assert(permission::bypasses_player_limit(perms, "P3"));
+    assert(permission::can_join_when_full(perms, "P3", 20, 20));
+
+    let tmp_path = "tmp_area11_pl10_perms.json";
+    let _ = delete_file(tmp_path);
+    assert(permission::save_file(perms, tmp_path));
+    var reloaded = permission::Engine {};
+    assert(permission::load_file(reloaded, tmp_path));
+    assert(permission::bypasses_player_limit(reloaded, "P3"));
+    assert(!permission::bypasses_player_limit(reloaded, "P2"));
+    let _ = delete_file(tmp_path);
+
+    // /list & /list uuids
+    let r_list = command::dispatch("P1", false, "/list uuids", w, pmgr, perms);
+    assert(r_list.ok && r_list.arg_i32 == 4 && contains_substr(r_list.output, "eid="));
+
+    // /ban-ip, /pardon-ip, /banlist (OP level 3)
+    assert(!command::dispatch("P2", false, "/ban-ip 192.0.2.10 spam", w, pmgr, perms).ok);
+    let r_bip = command::dispatch("P3", false, "/ban-ip 192.0.2.10 spam", w, pmgr, perms);
+    assert(r_bip.ok && command::is_ip_banned("192.0.2.10"));
+    assert(!command::dispatch("P3", false, "/ban-ip not-an-ip", w, pmgr, perms).ok);
+    assert(!command::dispatch("P3", false, "/ban-ip 192.0.2.10 dup", w, pmgr, perms).ok);
+
+    let r_bl_ips = command::dispatch("P3", false, "/banlist ips", w, pmgr, perms);
+    assert(r_bl_ips.ok && r_bl_ips.arg_i32 == 1 && contains_substr(r_bl_ips.output, "192.0.2.10"));
+    assert(command::dispatch("P3", false, "/ban P1 grief", w, pmgr, perms).ok);
+    let r_bl_pl = command::dispatch("P3", false, "/banlist players", w, pmgr, perms);
+    assert(r_bl_pl.ok && r_bl_pl.arg_i32 == 1 && contains_substr(r_bl_pl.output, "p1"));
+
+    assert(command::dispatch("P3", false, "/pardon-ip 192.0.2.10", w, pmgr, perms).ok);
+    assert(!command::is_ip_banned("192.0.2.10"));
+    assert(!command::dispatch("P3", false, "/pardon-ip 192.0.2.10", w, pmgr, perms).ok);
+
+    // /whitelist reload
+    assert(command::dispatch("P3", false, "/whitelist reload", w, pmgr, perms).ok);
+
+    // /reload (OP level 2)
+    assert(!command::dispatch("P1", false, "/reload", w, pmgr, perms).ok);
+    let r_rel = command::dispatch("P2", false, "/reload", w, pmgr, perms);
+    assert(r_rel.ok && r_rel.arg_i32 == 1);
+
+    // /save-all, /save-off, /save-on, /perf (OP level 4)
+    assert(!command::dispatch("P3", false, "/save-all", w, pmgr, perms).ok);
+    let r_sa = command::dispatch("P4", false, "/save-all flush", w, pmgr, perms);
+    assert(r_sa.ok && r_sa.arg_i32 == 2 && command::g_admin_save_requests == 1);
+    assert(!command::dispatch("P4", false, "/save-on", w, pmgr, perms).ok);
+    assert(command::dispatch("P4", false, "/save-off", w, pmgr, perms).ok && !command::g_autosave_enabled);
+    assert(command::dispatch("P4", false, "/save-on", w, pmgr, perms).ok && command::g_autosave_enabled);
+
+    assert(!command::dispatch("P3", false, "/perf start", w, pmgr, perms).ok);
+    assert(command::dispatch("P4", false, "/perf start", w, pmgr, perms).ok && command::g_perf_running);
+    assert(!command::dispatch("P4", false, "/perf start", w, pmgr, perms).ok);
+    assert(command::dispatch("P4", false, "/perf stop", w, pmgr, perms).ok && !command::g_perf_running);
 }
 
 fn run_all() {
@@ -1028,6 +1105,7 @@ fn run_all() {
     test_pl8_execute_subcommands();
     test_pl8_damage_command();
     test_pl9_remaining_26_3_commands();
+    test_pl10_admin_and_permissions();
     print("[PASS] test_area11_commands");
 }
 
