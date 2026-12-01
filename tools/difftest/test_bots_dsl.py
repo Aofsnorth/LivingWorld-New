@@ -13,9 +13,16 @@ if str(DIFF_DIR) not in sys.path:
 
 import bedrock_bot
 import difftest
+import java_bot
 
 
 class TestBotsAndScenarioDsl(unittest.TestCase):
+    def test_java_bot_module_exports(self) -> None:
+        self.assertIs(java_bot.Java263Bot, difftest.Java263Bot)
+        self.assertEqual(java_bot.JAVA_PROTOCOL, 777)
+        self.assertEqual(java_bot.JAVA_VERSION, "26.3")
+        self.assertEqual(java_bot.JAVA_DATA_VERSION, 5023)
+
     def test_java_varint_and_block_pos_roundtrip(self) -> None:
         for val in (0, 1, 127, 128, 777, 35723, 2147483647):
             enc = difftest.encode_varint(val)

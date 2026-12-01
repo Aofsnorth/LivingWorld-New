@@ -22,8 +22,13 @@ from java_pool import JavaOraclePool
 
 
 def parse_port_range(spec: str) -> tuple[int, int]:
-    lo, hi = spec.split("-", 1)
-    return int(lo), int(hi)
+    if "-" not in spec:
+        raise ValueError(f"Invalid port range {spec!r}; expected 'min-max'")
+    lo_s, hi_s = spec.split("-", 1)
+    lo, hi = int(lo_s.strip()), int(hi_s.strip())
+    if lo < 1 or hi > 65535 or lo > hi:
+        raise ValueError(f"Port range out of bounds: {lo}..{hi}")
+    return lo, hi
 from java_version import (
     EXPECTED_DATA_VERSION,
     EXPECTED_JAVA_VERSION,

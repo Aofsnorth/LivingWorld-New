@@ -1,4 +1,4 @@
-// Pure-Goose Bedrock 26.60+ NetherNet HTTP/1.1 Signaling Transport & Request Routing.
+// Pure-Goose Bedrock 26.66 (Protocol 2225) NetherNet HTTP/1.1 Signaling Transport & Request Routing.
 namespace bedrock_proto;
 
 import std;
@@ -32,7 +32,9 @@ fn nn_header_starts_with_ci(line: const u8[:], prefix: const u8[:]) -> bool {
 }
 
 fn nn_parse_content_length(hdr: const u8[:]) -> i64 {
-    var pos: i64 = 0;
+    var pos:   i64  = 0;
+    var found: bool = false;
+    var first: i64  = 0;
     while pos < hdr.len {
         var eol = pos;
         while eol < hdr.len && hdr[eol] != '\r' && hdr[eol] != '\n' { eol++; }
@@ -40,18 +42,24 @@ fn nn_parse_content_length(hdr: const u8[:]) -> i64 {
         if nn_header_starts_with_ci(line, "content-length:") {
             var j: i64 = 15;
             while j < line.len && (line[j] == ' ' || line[j] == '\t') { j++; }
-            var val: i64 = 0;
+            var val:    i64 = 0;
+            var digits: i64 = 0;
             while j < line.len && line[j] >= '0' && line[j] <= '9' {
                 val = val * 10 + (line[j] - '0');
                 if val > NN_HTTP_RX_CAP { return NN_HTTP_RX_CAP + 1; }
+                digits++;
                 j++;
             }
-            return val;
+            while j < line.len && (line[j] == ' ' || line[j] == '\t') { j++; }
+            if digits == 0 || j != line.len { return -1; }
+            if found && val != first { return -1; }
+            found = true;
+            first = val;
         }
         pos = eol + 1;
         if pos < hdr.len && hdr[pos] == '\n' { pos++; }
     }
-    return 0;
+    return if found { first } else { 0 };
 }
 
 fn nn_contains_ci(hay: const u8[:], needle: const u8[:]) -> bool {
@@ -227,7 +235,11 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
         clen = chunked_body.len;
     } else {
         clen = nn_parse_content_length(hdr);
-        if clen < 0 || clen > 14000 || body_off + clen > NN_HTTP_RX_CAP {
+        if clen < 0 {
+            nn_queue_http_response(conn, "400 Bad Request", "text/plain", "invalid content-length");
+            return;
+        }
+        if clen > 14000 || body_off + clen > NN_HTTP_RX_CAP {
             nn_queue_http_response(conn, "413 Payload Too Large", "text/plain", "payload too large");
             return;
         }
@@ -286,6 +298,10 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
         var net_id = path[9..];
         if net_id.len > 0 && net_id[net_id.len - 1] == '/' {
             net_id = net_id[..net_id.len - 1];
+        }
+        if net_id.len == 0 || net_id.len > 64 {
+            nn_queue_http_response(conn, "400 Bad Request", "text/plain", "invalid network id");
+            return;
         }
         let body: const u8[:] = if is_chunked { chunked_body } else { conn.rx_buf[body_off..body_off + clen] };
 
@@ -405,7 +421,7 @@ fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
             if closed_fd { continue; }
             if got_any {
                 // Immediately reject TLS ClientHello (0x16) when running plain HTTP signaling
-                // so Bedrock 26.60+ clients fall back from HTTPS -> HTTP in <5ms instead of hanging.
+                // so Bedrock 26.66 (Protocol 2225) clients fall back from HTTPS -> HTTP in <5ms instead of hanging.
                 if g_nn.conns[i].rx_buf.len > 0 && g_nn.conns[i].rx_buf[0] == 0x16 {
                     net::close(fd);
                     g_nn.conns[i].fd = -1;

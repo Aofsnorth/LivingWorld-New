@@ -192,6 +192,7 @@ fn sctp_handle_packet(
             sctp_append_init_ack(sctp_reply_out, assoc);
             logging::info("bedrock", "NetherNet SCTP INIT received -> INIT-ACK sent");
         } else if chunk_type == SCTP_CHUNK_COOKIE_ECHO {
+            if assoc.remote_tag == 0 { return false; }
             assoc.established = true;
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
             sctp_append_simple_chunk(sctp_reply_out, SCTP_CHUNK_COOKIE_ACK);
@@ -227,18 +228,17 @@ fn sctp_handle_packet(
         } else if chunk_type == SCTP_CHUNK_SACK {
             // Accepted without reply
         } else if chunk_type == SCTP_CHUNK_FORWARD_TSN {
-            if chunk_len >= 8 {
-                let new_cum_tsn, ok_ft = binary::read_u32be(pkt, off + 4);
-                if ok_ft {
-                    if !assoc.has_remote_tsn || sctp_tsn_after(new_cum_tsn, assoc.remote_tsn) {
-                        assoc.remote_tsn = new_cum_tsn;
-                        assoc.has_remote_tsn = true;
-                    }
-                    need_sack = true;
+            if chunk_len < 8 { return false; }
+            let new_cum_tsn, ok_ft = binary::read_u32be(pkt, off + 4);
+            if ok_ft {
+                if !assoc.has_remote_tsn || sctp_tsn_after(new_cum_tsn, assoc.remote_tsn) {
+                    assoc.remote_tsn = new_cum_tsn;
+                    assoc.has_remote_tsn = true;
                 }
+                need_sack = true;
             }
         } else if chunk_type == SCTP_CHUNK_DATA {
-            if chunk_len < SCTP_DATA_HDR_LEN { return false; }
+            if !assoc.established || chunk_len < SCTP_DATA_HDR_LEN { return false; }
             let tsn, ok_t = binary::read_u32be(pkt, off + 4);
             let stream_id, ok_sid = binary::read_u16be(pkt, off + 8);
             let _, ok_ssn = binary::read_u16be(pkt, off + 10);

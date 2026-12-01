@@ -81,4 +81,5 @@ Verified via structural JSON diff of `Mojang/bedrock-protocol-docs` `v1.26.51` v
   - `src/protocol/bedrock_packets/handshake_login.goose`: Verified `"1.26.66"` wire strings and replaced 2 stale `gophertunnel v1.62.0` citations.
   - `src/protocol/java_packets/chunks.goose` & `containers.goose`: Cleaned stale `Protocol 774+`/`1.21.x`/`1.20.2+` comments.
   - `README.md`: Updated `LWVersion` labels to `26.3/26.66`.
+  - `src/protocol/bedrock/nethernet/{signaling,signaling_http}.goose`: Cleaned remaining `26.60+` / `1.26.60+` comments to `26.66` (`2225`) on `wp/s1-oracle-bedrock-closure` (`b72317f` base); `0` live old-version hits across Squad 1 owned paths (`run_ci.py` `old_version_grep` PASS).
   - Non-owned ICRs logged in `docs/work/F13.md` for coordinated sweep.

@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""LivingWorld-New unified CI & pre-merge verification gate (WP F12 — ICR-MQ-01 fixed)."""
+"""LivingWorld-New unified CI & pre-merge verification gate (WP F12)."""
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,6 +27,103 @@ PY_TEST_DIRS: tuple[str, ...] = (
 )
 
 
+@dataclass(frozen=True)
+class StepSpec:
+    name: str
+    cmd: list[str]
+    timeout: int = 300
+
+
+def default_exe_name(os_name: str | None = None) -> str:
+    return "livingworld.exe" if (os_name or os.name) == "nt" else "livingworld"
+
+
+def resolve_out_bin(
+    cwd: Path,
+    out_bin_arg: str,
+    temp_dir: Path | None = None,
+    os_name: str | None = None,
+) -> tuple[Path, bool]:
+    """Resolve build output binary path.
+
+    When ``out_bin_arg`` is omitted, place the compiled binary inside ``temp_dir``
+    so isolated git worktrees are never dirtied by build artifacts.
+    """
+    if out_bin_arg:
+        candidate = Path(out_bin_arg)
+        if not candidate.is_absolute():
+            candidate = cwd / candidate
+        return candidate.resolve(), False
+    if temp_dir is None:
+        raise ValueError("temp_dir is required when out_bin_arg is empty")
+    return (temp_dir / default_exe_name(os_name)).resolve(), True
+
+
+def discover_py_test_dirs(
+    cwd: Path,
+    candidate_dirs: tuple[str, ...] = PY_TEST_DIRS,
+) -> list[tuple[str, list[Path]]]:
+    """Discover all directories under tools/{cli,codegen,difftest,oracle} with test_*.py files."""
+    discovered: list[tuple[str, list[Path]]] = []
+    for rel_dir in candidate_dirs:
+        full_dir = cwd / Path(*rel_dir.split("/"))
+        if not full_dir.is_dir():
+            continue
+        tests = sorted(p for p in full_dir.glob("test_*.py") if p.is_file())
+        if tests:
+            discovered.append((rel_dir, tests))
+    return discovered
+
+
+def assemble_ci_steps(
+    cwd: Path,
+    out_bin: Path,
+    python_exe: str | None = None,
+    skip_py_tests: bool = False,
+) -> list[StepSpec]:
+    """Assemble the ordered list of CI verification commands for a repo or worktree."""
+    py = python_exe or sys.executable
+    check_deps_script = cwd / "tools" / "cli" / "check_deps.py"
+    steps: list[StepSpec] = [
+        StepSpec(
+            "goose_format",
+            ["goose", "format", "--check", "src", "tests", "tools", "livingworld.goose"],
+        ),
+        StepSpec("goose_check_main", ["goose", "check", "livingworld.goose"]),
+        StepSpec("goose_check_tests", ["goose", "check", "tests/run_tests.goose"]),
+        StepSpec(
+            "dag_check",
+            [py, str(check_deps_script), "--root", str(cwd)],
+        ),
+        StepSpec("goose_test_suite", ["goose", "run", "tests/run_tests.goose"], timeout=240),
+        StepSpec(
+            "goose_build",
+            ["goose", "build", "-o", str(out_bin), "livingworld.goose"],
+            timeout=240,
+        ),
+    ]
+
+    gen_indexes_script = cwd / "tools" / "codegen" / "gen_indexes.py"
+    gen_indexes_json = cwd / "tools" / "codegen" / "generated_module_index.json"
+    if gen_indexes_script.is_file() and gen_indexes_json.is_file():
+        steps.append(
+            StepSpec("gen_indexes_check", [py, str(gen_indexes_script), "--check"])
+        )
+
+    if not skip_py_tests:
+        for rel_dir, _ in discover_py_test_dirs(cwd):
+            full_dir = cwd / Path(*rel_dir.split("/"))
+            steps.append(
+                StepSpec(
+                    f"py_tests:{rel_dir}",
+                    [py, "-m", "unittest", "discover", "-s", str(full_dir), "-p", "test_*.py"],
+                    timeout=180,
+                )
+            )
+
+    return steps
+
+
 def run_step(name: str, cmd: list[str], cwd: Path, env: dict[str, str], timeout: int = 300) -> dict:
     t0 = time.perf_counter()
     try:
@@ -33,12 +133,23 @@ def run_step(name: str, cmd: list[str], cwd: Path, env: dict[str, str], timeout:
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
         ok = proc.returncode == 0
         out = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
     except subprocess.TimeoutExpired as exc:
         out = f"TIMEOUT after {timeout}s: {exc}"
+        return {
+            "name": name,
+            "ok": False,
+            "returncode": -1,
+            "duration_s": round(time.perf_counter() - t0, 3),
+            "output_tail": out[-2000:],
+        }
+    except OSError as exc:
+        out = f"OSERROR launching {cmd[0] if cmd else ''}: {exc}"
         return {
             "name": name,
             "ok": False,
@@ -60,15 +171,18 @@ def check_old_versions(cwd: Path) -> dict:
     hits: list[str] = []
     for rel in ("src", "livingworld.goose"):
         target = cwd / rel
+        if not target.exists():
+            continue
         files = [target] if target.is_file() else sorted(target.rglob("*.goose"))
         for f in files:
             try:
                 text = f.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
+            rel_posix = f.relative_to(cwd).as_posix()
             for lineno, line in enumerate(text.splitlines(), 1):
                 if OLD_VERSION_PATTERN.search(line):
-                    hits.append(f"{f.relative_to(cwd)}:{lineno}: {line.strip()}")
+                    hits.append(f"{rel_posix}:{lineno}: {line.strip()}")
     return {
         "name": "old_version_grep",
         "ok": len(hits) == 0,
@@ -78,60 +192,65 @@ def check_old_versions(cwd: Path) -> dict:
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run LivingWorld-New CI verification gate.")
     parser.add_argument("--cwd", default=str(ROOT), help="Repo or worktree directory")
     parser.add_argument("--goose-home", default="", help="Isolated GOOSE_HOME directory")
-    parser.add_argument("--out-bin", default="", help="Output binary path for goose build")
+    parser.add_argument(
+        "--out-bin",
+        default="",
+        help="Output binary path for goose build (defaults to a temporary scratch path)",
+    )
     parser.add_argument("--skip-py-tests", action="store_true", help="Skip Python unit tests")
-    parser.add_argument("--allow-old-versions", action="store_true", help="Do not fail on old-version grep")
+    parser.add_argument(
+        "--allow-old-versions",
+        action="store_true",
+        help="Do not fail on old-version grep",
+    )
     parser.add_argument("--json", action="store_true", help="Print JSON summary")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     cwd = Path(args.cwd).resolve()
     env = os.environ.copy()
     if args.goose_home:
-        env["GOOSE_HOME"] = args.goose_home
-        Path(args.goose_home).mkdir(parents=True, exist_ok=True)
+        goose_home = Path(args.goose_home)
+        if not goose_home.is_absolute():
+            goose_home = cwd / goose_home
+        goose_home = goose_home.resolve()
+        goose_home.mkdir(parents=True, exist_ok=True)
+        env["GOOSE_HOME"] = str(goose_home)
 
-    exe_name = "livingworld.exe" if os.name == "nt" else "livingworld"
-    out_bin = args.out_bin or str(cwd / exe_name)
+    with contextlib.ExitStack() as stack:
+        temp_dir: Path | None = None
+        if not args.out_bin:
+            temp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="lw_ci_build_")))
+        out_bin, used_temp_bin = resolve_out_bin(cwd, args.out_bin, temp_dir=temp_dir)
+        out_bin.parent.mkdir(parents=True, exist_ok=True)
 
-    steps = [
-        run_step("goose_format", ["goose", "format", "--check", "src", "tests", "tools", "livingworld.goose"], cwd, env),
-        run_step("goose_check_main", ["goose", "check", "livingworld.goose"], cwd, env),
-        run_step("goose_check_tests", ["goose", "check", "tests/run_tests.goose"], cwd, env),
-        run_step("dag_check", [sys.executable, "tools/cli/check_deps.py"], cwd, env),
-        run_step("goose_test_suite", ["goose", "run", "tests/run_tests.goose"], cwd, env, timeout=240),
-        run_step("goose_build", ["goose", "build", "-o", out_bin, "livingworld.goose"], cwd, env, timeout=240),
-    ]
-
-    if (cwd / "tools/codegen/gen_indexes.py").is_file() and (cwd / "tools/codegen/generated_module_index.json").is_file():
-        steps.append(
-            run_step("gen_indexes_check", [sys.executable, "tools/codegen/gen_indexes.py", "--check"], cwd, env)
+        step_specs = assemble_ci_steps(
+            cwd=cwd,
+            out_bin=out_bin,
+            python_exe=sys.executable,
+            skip_py_tests=args.skip_py_tests,
         )
+        steps = [
+            run_step(spec.name, spec.cmd, cwd, env, timeout=spec.timeout)
+            for spec in step_specs
+        ]
 
-    if not args.skip_py_tests:
-        for test_dir in PY_TEST_DIRS:
-            full_dir = cwd / test_dir
-            if full_dir.is_dir() and list(full_dir.glob("test_*.py")):
-                steps.append(
-                    run_step(
-                        f"py_tests:{test_dir}",
-                        [sys.executable, "-m", "unittest", "discover", "-s", test_dir, "-p", "test_*.py"],
-                        cwd,
-                        env,
-                        timeout=180,
-                    )
-                )
-
-    old_ver = check_old_versions(cwd)
-    if args.allow_old_versions:
-        old_ver["advisory_only"] = True
-    steps.append(old_ver)
+        old_ver = check_old_versions(cwd)
+        if args.allow_old_versions:
+            old_ver["advisory_only"] = True
+        steps.append(old_ver)
 
     all_ok = all(s["ok"] or s.get("advisory_only") for s in steps)
-    summary = {"ok": all_ok, "cwd": str(cwd), "steps": steps}
+    summary = {
+        "ok": all_ok,
+        "cwd": str(cwd),
+        "out_bin": str(out_bin),
+        "temp_out_bin": used_temp_bin,
+        "steps": steps,
+    }
 
     if args.json:
         print(json.dumps(summary, indent=2))

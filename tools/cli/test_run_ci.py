@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/cli/run_ci.py (no mutation of the real repository)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_ci  # noqa: E402
+
+
+def write_tree(root: Path, files: dict[str, str]) -> None:
+    for rel, content in files.items():
+        target = root / Path(*rel.split("/"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+
+class RunCiTests(unittest.TestCase):
+    def test_resolve_out_bin_defaults_to_temp_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as wt_tmp, tempfile.TemporaryDirectory() as scratch_tmp:
+            wt = Path(wt_tmp).resolve()
+            scratch = Path(scratch_tmp).resolve()
+
+            win_bin, is_temp = run_ci.resolve_out_bin(wt, "", temp_dir=scratch, os_name="nt")
+            self.assertTrue(is_temp)
+            self.assertEqual(win_bin.name, "livingworld.exe")
+            self.assertTrue(win_bin.is_relative_to(scratch))
+            self.assertFalse(win_bin.is_relative_to(wt))
+
+            posix_bin, is_temp_posix = run_ci.resolve_out_bin(wt, "", temp_dir=scratch, os_name="posix")
+            self.assertTrue(is_temp_posix)
+            self.assertEqual(posix_bin.name, "livingworld")
+
+            explicit_rel, is_temp_rel = run_ci.resolve_out_bin(wt, "out/custom.exe", temp_dir=scratch)
+            self.assertFalse(is_temp_rel)
+            self.assertEqual(explicit_rel, (wt / "out" / "custom.exe").resolve())
+
+            explicit_abs_target = scratch / "explicit.exe"
+            explicit_abs, is_temp_abs = run_ci.resolve_out_bin(wt, str(explicit_abs_target))
+            self.assertFalse(is_temp_abs)
+            self.assertEqual(explicit_abs, explicit_abs_target.resolve())
+
+    def test_discover_py_test_dirs_all_four_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_tree(
+                root,
+                {
+                    "tools/cli/test_a.py": "",
+                    "tools/cli/helper.py": "",
+                    "tools/codegen/test_b.py": "",
+                    "tools/difftest/test_c.py": "",
+                    "tools/oracle/test_d.py": "",
+                    "tools/bench/test_ignored.py": "",
+                },
+            )
+            discovered = run_ci.discover_py_test_dirs(root)
+            rel_dirs = [rel for rel, _ in discovered]
+            self.assertEqual(
+                rel_dirs,
+                ["tools/cli", "tools/codegen", "tools/difftest", "tools/oracle"],
+            )
+            for _, files in discovered:
+                self.assertEqual(len(files), 1)
+                self.assertTrue(files[0].name.startswith("test_"))
+
+    def test_assemble_ci_steps_includes_all_gates_and_optional_gen_indexes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            out_bin = root / ".scratch" / "livingworld.exe"
+            write_tree(
+                root,
+                {
+                    "tools/cli/check_deps.py": "",
+                    "tools/cli/test_cli.py": "",
+                    "tools/codegen/gen_indexes.py": "",
+                    "tools/codegen/generated_module_index.json": "{}",
+                    "tools/codegen/test_codegen.py": "",
+                    "tools/difftest/test_diff.py": "",
+                    "tools/oracle/test_oracle.py": "",
+                },
+            )
+
+            steps = run_ci.assemble_ci_steps(root, out_bin, python_exe="python3", skip_py_tests=False)
+            names = [s.name for s in steps]
+            self.assertEqual(
+                names,
+                [
+                    "goose_format",
+                    "goose_check_main",
+                    "goose_check_tests",
+                    "dag_check",
+                    "goose_test_suite",
+                    "goose_build",
+                    "gen_indexes_check",
+                    "py_tests:tools/cli",
+                    "py_tests:tools/codegen",
+                    "py_tests:tools/difftest",
+                    "py_tests:tools/oracle",
+                ],
+            )
+            by_name = {s.name: s for s in steps}
+            self.assertEqual(by_name["goose_build"].cmd, ["goose", "build", "-o", str(out_bin), "livingworld.goose"])
+            self.assertIn("--root", by_name["dag_check"].cmd)
+            self.assertIn(str(root), by_name["dag_check"].cmd)
+
+            # Skipping Python tests omits all py_tests:* steps.
+            steps_no_py = run_ci.assemble_ci_steps(root, out_bin, python_exe="python3", skip_py_tests=True)
+            self.assertFalse(any(s.name.startswith("py_tests:") for s in steps_no_py))
+
+            # Removing generated_module_index.json omits gen_indexes_check.
+            (root / "tools" / "codegen" / "generated_module_index.json").unlink()
+            steps_no_idx = run_ci.assemble_ci_steps(root, out_bin, python_exe="python3", skip_py_tests=True)
+            self.assertNotIn("gen_indexes_check", [s.name for s in steps_no_idx])
+
+    def test_check_old_versions_posix_paths_and_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_tree(
+                root,
+                {
+                    "livingworld.goose": "const VER = 26.3;\n",
+                    "src/core/ok.goose": "const PROTO = 777;\n",
+                },
+            )
+            clean = run_ci.check_old_versions(root)
+            self.assertTrue(clean["ok"])
+            self.assertEqual(clean["hits"], [])
+
+            write_tree(root, {"src/core/bad.goose": "const ok = 1;\nconst legacy = 26.50;\n"})
+            dirty = run_ci.check_old_versions(root)
+            self.assertFalse(dirty["ok"])
+            self.assertEqual(len(dirty["hits"]), 1)
+            self.assertTrue(dirty["hits"][0].startswith("src/core/bad.goose:2:"))
+
+    def test_run_step_handles_missing_binary_and_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            res = run_ci.run_step("missing_tool", ["__definitely_nonexistent_binary_xyz__"], cwd, {})
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["returncode"], -1)
+            self.assertIn("OSERROR", res["output_tail"])
+
+            timeout_res = run_ci.run_step(
+                "slow_step",
+                [sys.executable, "-c", "import time; time.sleep(5)"],
+                cwd,
+                {},
+                timeout=1,
+            )
+            self.assertFalse(timeout_res["ok"])
+            self.assertEqual(timeout_res["returncode"], -1)
+            self.assertIn("TIMEOUT", timeout_res["output_tail"])
+
+    def test_main_uses_temp_out_bin_and_propagates_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            write_tree(
+                root,
+                {
+                    "livingworld.goose": "const VER = 26.3;\n",
+                    "src/core/version.goose": "const PROTO = 777;\n",
+                    "tools/cli/test_dummy.py": "",
+                },
+            )
+            recorded_cmds: list[tuple[str, list[str]]] = []
+
+            def fake_run_step(name: str, cmd: list[str], cwd: Path, env: dict[str, str], timeout: int = 300) -> dict:
+                recorded_cmds.append((name, cmd))
+                return {
+                    "name": name,
+                    "ok": True,
+                    "returncode": 0,
+                    "duration_s": 0.01,
+                    "output_tail": "",
+                }
+
+            buf = io.StringIO()
+            with mock.patch.object(run_ci, "run_step", side_effect=fake_run_step):
+                with contextlib.redirect_stdout(buf):
+                    rc = run_ci.main(["--cwd", str(root), "--json"])
+
+            self.assertEqual(rc, 0)
+            summary = json.loads(buf.getvalue())
+            self.assertTrue(summary["ok"])
+            self.assertTrue(summary["temp_out_bin"])
+            out_bin_path = Path(summary["out_bin"]).resolve()
+            self.assertFalse(out_bin_path.is_relative_to(root))
+            self.assertIn("py_tests:tools/cli", [name for name, _ in recorded_cmds])
+
+            # Confirm failure propagation when any step fails.
+            def failing_run_step(name: str, cmd: list[str], cwd: Path, env: dict[str, str], timeout: int = 300) -> dict:
+                ok = name != "dag_check"
+                return {
+                    "name": name,
+                    "ok": ok,
+                    "returncode": 0 if ok else 1,
+                    "duration_s": 0.01,
+                    "output_tail": "" if ok else "DAG failure",
+                }
+
+            buf2 = io.StringIO()
+            with mock.patch.object(run_ci, "run_step", side_effect=failing_run_step):
+                with contextlib.redirect_stdout(buf2):
+                    rc2 = run_ci.main(["--cwd", str(root), "--json"])
+            self.assertEqual(rc2, 1)
+            self.assertFalse(json.loads(buf2.getvalue())["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
