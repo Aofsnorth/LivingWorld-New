@@ -361,8 +361,15 @@ def _decode_slot_display(raw, off, items, enchantments, potions, comp_ids, found
             found.add(('item', items[iid]))
         off, ok = _decode_component_patch(raw, off, enchantments, potions, comp_ids, found)
         return off, [iid], ok
-    if dtype == 6:  # tag
-        _, off = vstr(raw, off)
+    if dtype == 6:  # tag (MC 26.3 HolderSet / TagKey)
+        hs_len, off = vi(raw, off)
+        if hs_len == 0:
+            _, off = vstr(raw, off)
+        elif hs_len > 0:
+            for _ in range(hs_len - 1):
+                _, off = vi(raw, off)
+        else:
+            raise ValueError('negative SlotDisplay tag HolderSet length')
         return off, [], True
     if dtype in (7, 9):  # dyed, with_remainder
         off, a_ids, ok = _decode_slot_display(raw, off, items, enchantments, potions, comp_ids, found, depth + 1)
@@ -583,10 +590,9 @@ def _decode_update_advancements(raw, advancements, items, enchantments, potions,
         if off >= len(raw) or raw[off] not in (0, 1):
             raise ValueError('malformed advancement telemetry flag')
         off += 1
-        if has_display:
-            if off + 8 > len(raw):
-                raise ValueError('truncated PositionedAdvancement coords')
-            off += 8
+        if off + 8 > len(raw):
+            raise ValueError('truncated PositionedAdvancement coords')
+        off += 8
     removed_count, off = vi(raw, off)
     if removed_count < 0 or removed_count > 16384:
         raise ValueError('invalid update_advancements removed count')
@@ -955,7 +961,7 @@ def _decode_packet_observations(name, raw, target, packet_keys, damage_types, so
         strings, end_off, kv_strings = _decode_network_nbt_strings(raw, off)
         if end_off != len(raw):
             raise ValueError('trailing bytes in block_entity_data')
-        for val in kv_strings.get('LootTable', ()) + strings:
+        for val in list(kv_strings.get('LootTable', ())) + strings:
             for tok in RESLOC_RE.findall(val):
                 if tok in loot_tables:
                     found.add(('loot_table', tok))

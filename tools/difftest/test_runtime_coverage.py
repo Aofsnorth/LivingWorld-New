@@ -377,10 +377,10 @@ class RuntimeCoverageTest(unittest.TestCase):
             encode_vi(1) + encode_vi(12) + encode_vi(1) + encode_vi(0)
             + encode_vi(45) + encode_vi(1) + encode_vi(1) + encode_vi(3)
         ).hex())
-        # 4. recipe via recipe_book_add (stonecutter result=diamond_sword) + update_recipes (oak_planks)
+        # 4. recipe via recipe_book_add (stonecutter with tag HolderSet ing + result=diamond_sword) + update_recipes (oak_planks)
         p_rba = packet('minecraft:recipe_book_add', (
             encode_vi(1) + encode_vi(1) + encode_vi(3)
-            + encode_vi(4) + encode_vi(10)
+            + encode_vi(6) + encode_vi(0) + encode_str('minecraft:planks')
             + encode_vi(4) + encode_vi(10)
             + encode_vi(0)
             + encode_vi(0) + encode_vi(0) + b'\x00\x00\x00'
@@ -389,10 +389,10 @@ class RuntimeCoverageTest(unittest.TestCase):
             encode_vi(1) + encode_str('minecraft:oak_planks') + encode_vi(1) + encode_vi(10)
             + encode_vi(0)
         ).hex())
-        # 5. advancement via update_advancements + select_advancements_tab
+        # 5. advancement via update_advancements (MC 26.3 unconditional 8B coords) + select_advancements_tab
         p_adv = packet('minecraft:update_advancements', (
             b'\x00' + encode_vi(1) + encode_str('minecraft:story/root')
-            + b'\x00\x00' + encode_vi(0) + b'\x00'
+            + b'\x00\x00' + encode_vi(0) + b'\x00' + b'\x00' * 8
             + encode_vi(0) + encode_vi(0) + b'\x01'
         ).hex())
         p_adv_tab = packet('minecraft:select_advancements_tab', (
@@ -414,10 +414,14 @@ class RuntimeCoverageTest(unittest.TestCase):
         p_chunk = packet('minecraft:level_chunk_with_light', (
             b'\x00' * 8 + encode_vi(0) + encode_vi(len(sec_bytes)) + sec_bytes
         ).hex())
-        # 8. loot_table via block_entity_data Network NBT
+        # 8. loot_table via block_entity_data Network NBT (with and without LootTable key)
         p_be = packet('minecraft:block_entity_data', (
             b'\x00' * 8 + encode_vi(0)
             + encode_nbt_compound_str('LootTable', 'minecraft:chests/simple_dungeon')
+        ).hex())
+        p_be_empty = packet('minecraft:block_entity_data', (
+            b'\x00' * 8 + encode_vi(0)
+            + encode_nbt_compound_str('CustomName', 'plain chest')
         ).hex())
         # 9. structure via system_chat Network NBT
         p_chat = packet('minecraft:system_chat', (
@@ -429,7 +433,7 @@ class RuntimeCoverageTest(unittest.TestCase):
         ).hex())
 
         all_pkts = [p_slot, p_inv, p_cur, p_rba, p_ur, p_adv, p_adv_tab,
-                    p_cmd, p_cb, p_chunk, p_be, p_chat, p_part]
+                    p_cmd, p_cb, p_chunk, p_be, p_be_empty, p_chat, p_part]
 
         def scripted_side(eid, raw_pkts):
             return {'ok': True, 'snapshot': {
