@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "ed77d8ec49ac223939ea67c1ef459411f1de69d3f1135cc76004403262852f43",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -190,11 +190,15 @@
       "src/protocol/java_packets.goose",
       "src/protocol/java_packets/advancements.goose",
       "src/protocol/java_packets/chunks.goose",
+      "src/protocol/java_packets/commands.goose",
+      "src/protocol/java_packets/commands_builders.goose",
       "src/protocol/java_packets/constants.goose",
       "src/protocol/java_packets/containers.goose",
       "src/protocol/java_packets/damage_feedback.goose",
       "src/protocol/java_packets/decoders.goose",
       "src/protocol/java_packets/entities.goose",
+      "src/protocol/java_packets/entity_meta.goose",
+      "src/protocol/java_packets/entity_spawn.goose",
       "src/protocol/java_packets/generated_damage_feedback.goose",
       "src/protocol/java_packets/play_state.goose",
       "src/protocol/java_registries.goose",
@@ -329,5 +333,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 312
 }

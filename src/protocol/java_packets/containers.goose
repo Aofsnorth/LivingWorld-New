@@ -6,6 +6,7 @@ import binary;
 import gameplay.item;
 import entity.player;
 import protocol.codec;
+import protocol.nbt;
 import protocol.java_packets.constants;
 
 fn encode_set_container_slot(out: u8[>..]&, window_id: i32, state_id: i32, slot: i16, item_id: i32, count: i32) {
@@ -43,11 +44,6 @@ fn encode_open_screen(out: u8[>..]&, window_id: i32, window_type: i32, title: co
     body.append(title);
     codec::frame_java_packet(out, CB_PLAY_OPEN_SCREEN, body);
 }
-
-// Decode Serverbound ContainerClick header: window_id (VarInt), state_id (VarInt), slot (i16be), button (i8), mode (VarInt)
-
-// Java 26.3 (Protocol 777) minecraft:data_component_type protocol_id for minecraft:damage.
-const DATA_COMP_DAMAGE_ID: i32 = 3;
 
 fn encode_set_container_slot_stack(out: u8[>..]&, window_id: i32, state_id: i32, slot: i16, st: item::ItemStack) {
     var body: u8[>..] = [];
@@ -105,19 +101,6 @@ fn encode_set_container_content_player(out: u8[>..]&, state_id: i32, p: player::
     codec::frame_java_packet(out, CB_PLAY_SET_CONTENT, body);
 }
 
-// Basic Brigadier Commands tree (ID 16) with root + core server commands
-
-// Java 26.3 (Protocol 777) Recipe Book & UpdateRecipes packet IDs
-const CB_PLAY_RECIPE_BOOK_ADD:      i32 = 0x4B; // 75
-const CB_PLAY_RECIPE_BOOK_SETTINGS: i32 = 0x4D; // 77
-const CB_PLAY_UPDATE_RECIPES:       i32 = 0x88; // 136
-
-// RecipeBookCategory registry IDs (minecraft:recipe_book_category)
-const JAVA_RBC_BUILDING_BLOCKS: i32 = 0;
-const JAVA_RBC_REDSTONE:        i32 = 1;
-const JAVA_RBC_EQUIPMENT:       i32 = 2;
-const JAVA_RBC_MISC:            i32 = 3;
-
 var g_java_recipe_book_inited: bool    = false;
 var g_java_recipe_book_pkt:    u8[>..] = [];
 
@@ -154,10 +137,6 @@ fn java_collect_plank_ids(ids: i32[>..]&) {
         }
     }
 }
-
-const JAVA_SLOT_DISPLAY_EMPTY:     i32 = 0;
-const JAVA_SLOT_DISPLAY_ITEM:      i32 = 4;
-const JAVA_SLOT_DISPLAY_COMPOSITE: i32 = 10;
 
 fn write_java_slot_display(out: u8[>..]&, name: const u8[:]) {
     if name.len == 0 {
