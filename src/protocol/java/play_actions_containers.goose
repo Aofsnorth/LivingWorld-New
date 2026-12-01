@@ -9,6 +9,7 @@ import gameplay.container;
 import world.world;
 import world.redstone;
 import entity.player;
+import protocol.codec;
 import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
@@ -261,6 +262,29 @@ fn handle_player_or_crafting_click(
             send_conn(c, spkt);
         }
     }
+}
+
+const BREWING_CONTENT_SLOT_COUNT: i32 = 41; // 5 brewing (3 bottles + ingredient + fuel) + 27 main + 9 hotbar
+
+fn encode_brewing_stand_content(
+    out:      u8[>..]&,
+    win_id:   i32,
+    state_id: i32,
+    bs:       JavaBrewingStandState&,
+    p:        player::Player&,
+    carried:  item::ItemStack,
+) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, win_id);
+    codec::write_i32(body, state_id);
+    codec::write_i32(body, BREWING_CONTENT_SLOT_COUNT);
+    for i in BREWING_BOTTLE_COUNT { java_packets::write_slot_stack(body, bs.bottle_items[i]); }
+    java_packets::write_slot_stack(body, bs.data.ingredient);
+    java_packets::write_slot_stack(body, bs.data.fuel);
+    for i in CHEST_SLOT_COUNT { java_packets::write_slot_stack(body, p.inventory[player::HOTBAR_SIZE + i]); }
+    for i in player::HOTBAR_SIZE { java_packets::write_slot_stack(body, p.inventory[i]); }
+    java_packets::write_slot_stack(body, carried);
+    codec::frame_java_packet(out, java_packets::CB_PLAY_SET_CONTENT, body);
 }
 
 fn handle_container_click(
