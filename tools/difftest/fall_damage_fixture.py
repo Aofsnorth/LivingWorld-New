@@ -7,16 +7,14 @@ LivingWorld, using identical vanilla-gravity movement steps and ClientTickEnd
 pairs for both victim (DiffBot) and observer (Steve).
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import shutil
-import socket
 import struct
 import subprocess
 import time
 
-from contact_motion import raw_packet, varint, parse_trace
+from contact_motion import raw_packet, varint
 from contact_motion_fixture import CaptureBot, TraceTail, drain, next_boundary, packet_ids
 from difftest import (JavaOracleServer, DEFAULT_ORACLE_JAR, _prepare_lw_workdir,
                       _wait_for_tcp_port)

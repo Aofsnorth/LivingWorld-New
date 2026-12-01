@@ -14,7 +14,6 @@ import json
 import os
 import re
 import struct
-import sys
 from collections import defaultdict
 
 

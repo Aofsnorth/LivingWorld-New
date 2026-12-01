@@ -54,12 +54,12 @@ class RuntimeCoverageTest(unittest.TestCase):
         self.data = self.root / 'data'
         (self.data / 'damage_type').mkdir(parents=True)
         for name in ('cactus', 'lava'):
-            (self.data / 'damage_type' / (name + '.json')).write_text('{}')
+            (self.data / 'damage_type' / (name + '.json')).write_text('{}', encoding='utf-8')
         regs = {'minecraft:sound_event': {'entries': {
             SOUNDS[0]: {'protocol_id': 0}}},
             'minecraft:mob_effect': {'entries': {
                 EFFECTS[0]: {'protocol_id': 0}}}}
-        (self.root / 'registries.json').write_text(json.dumps(regs))
+        (self.root / 'registries.json').write_text(json.dumps(regs), encoding='utf-8')
         universe = {'packet': sorted(PACKETS), 'damage_type': DAMAGE_TYPES,
                     'sound': list(SOUNDS.values()), 'mob_effect': list(EFFECTS.values()),
                     'block': ['minecraft:stone']}
@@ -150,7 +150,7 @@ class RuntimeCoverageTest(unittest.TestCase):
 
     def test_malformed_inputs_fail_closed_and_continue(self):
         broken_json = self.root / 'broken.json'
-        broken_json.write_text('{')
+        broken_json.write_text('{', encoding='utf-8')
         malformed = []
         for payload in ('zz', '0', '01 00', '80', 'ffffffff7f00000000', '01000000'):
             e = self.pair()

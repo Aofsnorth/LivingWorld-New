@@ -16,7 +16,6 @@ from bedrock_cooldown_fixture import (
     SET_TITLE, PK_START_GAME,
 )
 from bedrock_bot import PK_DISCONNECT, encode_string, decode_string
-import struct
 
 
 def probe(binary, archive, out, port, explicit):

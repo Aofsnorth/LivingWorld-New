@@ -9,7 +9,6 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-import time
 
 from contact_motion_fixture import CaptureBot, TraceTail, drain, next_boundary, packet_ids
 from difftest import JavaOracleServer, DEFAULT_ORACLE_JAR, _prepare_lw_workdir, _wait_for_tcp_port

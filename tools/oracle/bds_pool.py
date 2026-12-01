@@ -17,13 +17,11 @@ Authentication Blocker (per docs/BLOCKERS.md & docs/BEDROCK_LOGIN_EVIDENCE.md):
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
-import shutil
 import socket
-import subprocess
-import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +30,6 @@ from typing import Any
 EXPECTED_BEDROCK_VERSION = "1.26.66"
 EXPECTED_BEDROCK_PROTOCOL = 2225
 DEFAULT_BDS_SUBDIR = os.path.join(".cache", "bds-1.26.66.1")
-DEFAULT_CACHE_SUBDIR = os.path.join(".cache", "oracle-traces")
 
 
 @dataclass(frozen=True)
@@ -201,8 +198,26 @@ def record_bds_scenario(
         alloc.release_pair(p4, p6)
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="BDS 1.26.66.1 deterministic oracle harness.")
+    parser.add_argument("scenario", nargs="?", default="smoke_nethernet", help="Scenario name or JSON path")
+    parser.add_argument("--seed", default="0", help="World seed (default: 0)")
+    parser.add_argument(
+        "--port-range",
+        default=os.environ.get("LW_BDS_PORT_RANGE", "20400-20499"),
+        help="Isolated UDP port range (default: LW_BDS_PORT_RANGE or 20400-20499)",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Compute deterministic cache key without live auth")
+    args = parser.parse_args(argv)
+    result = record_bds_scenario(
+        args.scenario,
+        seed=args.seed,
+        port_range=args.port_range,
+        dry_run=args.dry_run,
+    )
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
 if __name__ == "__main__":
-    import sys
-    dry = "--dry-run" in sys.argv
-    scen = next((a for a in sys.argv[1:] if not a.startswith("--")), "smoke_nethernet")
-    print(json.dumps(record_bds_scenario(scen, dry_run=dry), indent=2, sort_keys=True))
+    raise SystemExit(main())

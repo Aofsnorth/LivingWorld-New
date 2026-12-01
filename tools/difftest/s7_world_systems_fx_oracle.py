@@ -37,24 +37,8 @@ for _p in (str(_THIS_DIR), str(_ORACLE_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from difftest import Java263Bot, run_scenario_on_port  # noqa: E402
+from difftest import run_scenario_on_port  # noqa: E402
 from run_java_oracle import DEFAULT_JAR, JavaOracleServer  # noqa: E402
-
-# Verified Java 26.3 (Protocol 777) clientbound play packet IDs
-PID_ANIMATE = 2
-PID_BOSS_EVENT = 9
-PID_GAME_EVENT = 39
-PID_INITIALIZE_BORDER = 44
-PID_LEVEL_CHUNK_WITH_LIGHT = 46
-PID_LEVEL_PARTICLES = 48
-PID_LIGHT_UPDATE = 49
-PID_PLAYER_INFO_UPDATE = 71
-PID_SET_BORDER_SIZE = 92
-PID_SET_ENTITY_DATA = 101
-PID_SET_OBJECTIVE = 108
-PID_SET_TIME = 115
-PID_SET_TITLE_TEXT = 116
-PID_SOUND = 119
 
 S7_SCENARIO = {
     "name": "s7_world_systems_fx_paired",
@@ -150,10 +134,10 @@ def _verify_registries(repo_root: Path) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Squad 7 live paired Java 26.3 oracle difftest")
     ap.add_argument("--binary", required=True, help="Path to livingworld.exe")
-    ap.add_argument("--oracle-port", type=int, default=26001)
-    ap.add_argument("--lw-port", type=int, default=26002)
-    ap.add_argument("--bedrock-port", type=int, default=26003)
-    ap.add_argument("--http-port", type=int, default=26004)
+    ap.add_argument("--oracle-port", type=int, default=int(os.environ.get("LW_ORACLE_PORT", "26001")))
+    ap.add_argument("--lw-port", type=int, default=int(os.environ.get("LW_JAVA_PORT", "26002")))
+    ap.add_argument("--bedrock-port", type=int, default=int(os.environ.get("LW_BEDROCK_PORT", "26003")))
+    ap.add_argument("--http-port", type=int, default=int(os.environ.get("LW_HTTP_PORT", "26004")))
     ap.add_argument("--out", default="", help="Optional JSON output report path")
     args = ap.parse_args()
 

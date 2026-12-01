@@ -170,7 +170,7 @@ def main():
                      "level-type": "FLAT", "enable-lan-visibility": "false", "transport": "nethernet"}
         lines = [line for line in properties.read_text(encoding="utf-8-sig").splitlines()
                  if line.partition("=")[0] not in overrides]
-        properties.write_text("\n".join(lines + [f"{k}={v}" for k, v in overrides.items()]) + "\n")
+        properties.write_text("\n".join(lines + [f"{k}={v}" for k, v in overrides.items()]) + "\n", encoding="utf-8")
         exe = root / ("bedrock_server.exe" if (root / "bedrock_server.exe").exists() else "bedrock_server")
         log_path = Path(tmp) / "server.log"
         with log_path.open("wb") as log:
@@ -179,7 +179,7 @@ def main():
             try:
                 deadline = time.monotonic() + 60
                 while time.monotonic() < deadline and proc.poll() is None:
-                    if "Server started" in log_path.read_text(errors="replace"):
+                    if "Server started" in log_path.read_text(encoding="utf-8", errors="replace"):
                         break
                     time.sleep(.25)
                 for number in range(1, 4):
@@ -201,7 +201,7 @@ def main():
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait()
-        report["server_log"] = log_path.read_text(errors="replace")
+        report["server_log"] = log_path.read_text(encoding="utf-8", errors="replace")
     report["ok"] = any(attempt["ok"] for attempt in report["attempts"])
     Path(args.out).write_text(json.dumps(report, indent=2), encoding="utf-8")
     return 0 if report["ok"] else 1

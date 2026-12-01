@@ -22,6 +22,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -460,19 +461,21 @@ def resolve_default_jar() -> Path:
 
 
 def resolve_default_dll() -> Path:
-    candidates = [
-        Path("D:/LivingWorld-New/src/native/steel_bridge.dll"),
-        Path("D:/LivingWorld/native/target/release/steel_bridge.dll"),
+    repo_root = Path(__file__).resolve().parents[2]
+    candidates: list[Path] = []
+    env_dll = os.environ.get("LW_STEEL_BRIDGE_DLL")
+    if env_dll:
+        candidates.append(Path(env_dll))
+    candidates.extend([
+        repo_root / "src" / "native" / "steel_bridge.dll",
         Path("./src/native/steel_bridge.dll"),
         Path("./steel_bridge.dll"),
-    ]
+    ])
     for p in candidates:
         if p.is_file():
             return p
     return candidates[0]
 
-
-import threading
 
 _STEEL_LOCK = threading.Lock()
 

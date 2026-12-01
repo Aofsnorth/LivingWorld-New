@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,7 +17,15 @@ ORACLE_DIR = Path(__file__).resolve().parent
 if str(ORACLE_DIR) not in sys.path:
     sys.path.insert(0, str(ORACLE_DIR))
 
-from java_pool import JavaOraclePool
+from java_pool import JavaOraclePool  # noqa: E402
+from java_version import (  # noqa: E402
+    EXPECTED_DATA_VERSION,
+    EXPECTED_JAVA_VERSION,
+    EXPECTED_PROTOCOL_VERSION,
+    resolve_default_jar,
+    verify_java_jar,
+)
+from trace_cache import TraceCache, compute_scenario_hash, compute_trace_cache_key  # noqa: E402
 
 
 def parse_port_range(spec: str) -> tuple[int, int]:
@@ -29,14 +36,6 @@ def parse_port_range(spec: str) -> tuple[int, int]:
     if lo < 1 or hi > 65535 or lo > hi:
         raise ValueError(f"Port range out of bounds: {lo}..{hi}")
     return lo, hi
-from java_version import (
-    EXPECTED_DATA_VERSION,
-    EXPECTED_JAVA_VERSION,
-    EXPECTED_PROTOCOL_VERSION,
-    resolve_default_jar,
-    verify_java_jar,
-)
-from trace_cache import TraceCache, compute_scenario_hash, compute_trace_cache_key
 
 
 def load_scenario_spec(scenario_arg: str) -> tuple[str, dict[str, Any]]:

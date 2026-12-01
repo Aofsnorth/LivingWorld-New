@@ -61,7 +61,7 @@ def fixture_commands():
 
 def run(args):
     names = packet_ids()
-    serverbound = json.loads(Path(".cache/mc-26.3/generated/reports/packets.json").read_text())["play"]["serverbound"]
+    serverbound = json.loads(Path(".cache/mc-26.3/generated/reports/packets.json").read_text(encoding="utf-8"))["play"]["serverbound"]
     if serverbound.get("minecraft:player_input", {}).get("protocol_id") != INPUT_ID:
         raise ValueError("Official serverbound PlayerInput packet id mismatch")
     out = Path(args.out_dir)

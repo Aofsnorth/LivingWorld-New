@@ -184,7 +184,7 @@ def check_contact_feedback(trace, damage_id, sound_id):
     damage_per_hit = 4.0 if lava else 1.0
     burn_id = None
     if lava:
-        registries = json.loads(Path(".cache/mc-26.3/generated/reports/registries.json").read_text())
+        registries = json.loads(Path(".cache/mc-26.3/generated/reports/registries.json").read_text(encoding="utf-8"))
         burn_id = registries["minecraft:sound_event"]["entries"]["minecraft:entity.generic.burn"]["protocol_id"] + 1
     eid = encode_varint(trace["victim_eid"])
     damage_payload = eid + encode_varint(damage_id) + b"\0\0\0"
@@ -253,9 +253,9 @@ def check_contact_feedback(trace, damage_id, sound_id):
 
 def load_feedback_registry(hazard="cactus"):
     reports = Path(".cache/mc-26.3/generated/reports")
-    packets = json.loads((reports / "packets.json").read_text())
+    packets = json.loads((reports / "packets.json").read_text(encoding="utf-8"))
     names = {v["protocol_id"]: k for k, v in packets["play"]["clientbound"].items()}
-    registries = json.loads((reports / "registries.json").read_text())
+    registries = json.loads((reports / "registries.json").read_text(encoding="utf-8"))
     sound = "minecraft:entity.player.hurt_on_fire" if hazard in ("magma", "lava") else "minecraft:entity.player.hurt"
     sound_id = registries["minecraft:sound_event"]["entries"][sound]["protocol_id"]
     damage_types = sorted((reports.parent / "data/minecraft/damage_type").glob("*.json"))
@@ -304,7 +304,7 @@ def main():
     if args.check_feedback:
         failed = False
         for label, path in zip(("oracle", "candidate"), args.check_feedback):
-            trace = json.loads(Path(path).read_text())
+            trace = json.loads(Path(path).read_text(encoding="utf-8"))
             failures = check_contact_feedback(trace, damage_id, sound_id)
             print(label, "PASS" if not failures else "\n  " + "\n  ".join(failures))
             failed |= bool(failures)
