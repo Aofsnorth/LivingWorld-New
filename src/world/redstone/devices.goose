@@ -118,6 +118,13 @@ fn is_iron_trapdoor(id: u16) -> bool {
     return name == "minecraft:iron_trapdoor";
 }
 
+fn is_tnt(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return name == "minecraft:tnt";
+}
+
 // Copper Bulb comparator analog output: 15 when lit=true, 0 when lit=false (all 8 variants).
 fn copper_bulb_comparator_signal(id: u16) -> u8 {
     if !is_copper_bulb(id) { return 0; }
@@ -373,7 +380,7 @@ fn tick_redstone_lamp(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
 fn check_tnt_redstone_ignition(w: world::World&, x: i32, y: i32, z: i32) -> TntIgnition {
     var res = TntIgnition {};
     let cur = world::get_block(w, x, y, z);
-    if cur != blocks::TNT { return res; }
+    if !is_tnt(cur) { return res; }
 
     var powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
     if !powered {
@@ -482,7 +489,7 @@ fn note_block_instrument_from_below(below_id: u16) -> const u8[:] {
     return "harp";
 }
 
-// Updates note block `instrument` (from block below) and `powered` state on redstone change.
+// Updates note block `instrument` (from block below) and `powered` state on redstone/neighbor change.
 // Plays on rising edge ONLY when the block directly above (x, y + 1, z) is air-like.
 fn update_note_block_redstone(w: world::World&, x: i32, y: i32, z: i32) -> NoteBlockTrigger {
     var res = NoteBlockTrigger {};
@@ -491,8 +498,11 @@ fn update_note_block_redstone(w: world::World&, x: i32, y: i32, z: i32) -> NoteB
 
     let want_powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
     let was_powered = get_prop_bool(cur, "powered");
+    let inst = note_block_instrument_from_below(world::get_block(w, x, y - 1, z));
 
     var updated = cur;
+    let s1, ok1 = set_prop_str(updated, "instrument", inst);
+    if ok1 { updated = s1; }
     if want_powered != was_powered {
         let s2, ok2 = set_bool_prop(updated, "powered", want_powered);
         if ok2 { updated = s2; }
@@ -503,18 +513,8 @@ fn update_note_block_redstone(w: world::World&, x: i32, y: i32, z: i32) -> NoteB
     }
 
     res.note = get_prop_int(updated, "note", 0);
-    var st_buf: u8[>..] = [];
-    blocks::append_canonical_state(updated, st_buf);
-    var cur_inst: u8[>..] = [];
-    if get_prop_value(st_buf, "instrument", cur_inst) && cur_inst.len > 0 {
-        for i in cur_inst.len {
-            if i < 32 { res.instrument.push(cur_inst[i]); }
-        }
-    } else {
-        let inst = note_block_instrument_from_below(world::get_block(w, x, y - 1, z));
-        for i in inst.len {
-            if i < 32 { res.instrument.push(inst[i]); }
-        }
+    for i in inst.len {
+        if i < 32 { res.instrument.push(inst[i]); }
     }
     if want_powered && !was_powered && blocks::is_air_like(world::get_block(w, x, y + 1, z)) {
         res.played = true;

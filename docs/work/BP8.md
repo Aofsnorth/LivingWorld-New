@@ -65,9 +65,38 @@ python tools/difftest/difftest.py --use-oracle --oracle-jar D:\LivingWorld-New\.
 
 ## Mandatory 5-Command Goose Gate
 
-All 5 commands passed with **0 errors and 0 warnings** (`GOOSE_HOME=D:\LivingWorld-New\.cache\tmp\BP8\goose_home`):
+All 5 commands passed with **0 errors and 0 warnings** (`GOOSE_HOME=D:\LivingWorld-New\.cache\goose_home\s3_bp8`):
 1. `goose format --check src tests tools livingworld.goose` — PASS (exit 0)
 2. `goose check livingworld.goose` — PASS (exit 0)
 3. `goose check tests/run_tests.goose` — PASS (exit 0)
 4. `goose run tests/run_tests.goose` — PASS (`=== ALL TESTS PASSED ===`, plus `goose run tests/test_area05_redstone.goose` `=== AREA 05 TESTS PASSED ===`)
 5. `goose build -o livingworld.exe livingworld.goose` — PASS (`built livingworld.exe`, removed binary before commit)
+
+---
+
+## Wave 6 Squad 3-2 Audit & Hardening (`wp/s3-bp8`, base `main@b72317f`)
+
+### Live Java 26.3 Oracle Re-Verification
+1. **Deterministic (`--oracle-step 5`, `frozen=true`, ports `22111/22112/22113`)**:
+   - **7/7 PASS, 0 diffs** across all 150 tracked piston/redstone block positions (`bp8_oracle_warmup`, `bp8_regular_and_sticky_push_retract`, `bp8_push_limit_12_vs_13`, `bp8_immovable_blocks`, `bp8_destroyable_blocks`, `bp8_slime_honey_terracotta_adhesion`, `bp8_qc_and_1tick_spitting`).
+2. **Real-Time (`frozen=false`, no `--oracle-step`, ports `22121/22122/22124`)**:
+   - **6/7 PASS, 1 diff** — all 150 tracked piston/redstone blocks matched 100%; the single diff (`bp8_qc_and_1tick_spitting`: `block[55,-61,-13] ref=10 dirt, cand=None`) was an ambient Vanilla superflat sheep (`type 114`) eating grass at `y=-61`.
+3. **Root-Cause Diagnosis of `S9_ORACLE_WORLD.md` `6/7` Diff (`bp8_destroyable_blocks`: `block[11,63,60] ref=9 grass_block, cand=10 dirt`)**:
+   - Inspected `src/native/data/lw_block_table_26_3.c` against `.cache/mc-26.3/generated/reports/blocks.json`:
+     - `minecraft:piston_head` (IDs `2385..2408`): `opacity = 0`, `flags = 0x1` (correct).
+     - `minecraft:moving_piston` (IDs `3801..3812`): `opacity = 15`, `flags = 0x801` (`FLAG_SOLID | FLAG_REDSTONE_SOLID`) — **bug in shared block table**.
+   - During the 2-tick B36 transition when `moving_piston` occupies `(11, 64, 60)` above `grass_block` `(11, 63, 60)`, any random tick hitting `(11, 63, 60)` calls `can_be_grass_at` (`src/world/randomticks/helpers.goose:383`), sees `blocks::light_opacity(moving_piston) == 15 >= 15` (and/or skylight darkened to `0`), and decays `grass_block` to `dirt`. In Vanilla Java 26.3, `MovingPistonBlock` has `light_opacity = 0` and is non-occluding.
+
+### Owned-Path Fixes Applied (`src/world/redstone/pistons.goose` & `tests/test_area05_redstone.goose`)
+1. **`add_block_line` backward sticky pull chain**: Changed `while true` to `while is_sticky_block(cur_blk)` and added `find_pos_in_list(to_push, bx, by, bz) >= 0` break, matching Vanilla `PistonStructureResolver.addBlockLine` so non-sticky blocks stop backward pulls (preventing `slime -> stone -> slime` over-pull) and cyclic slime/honey shapes never duplicate entries in `to_push`.
+2. **`resolve_piston_structure` post-reorder sticky branch expansion**: Tracked expanded coordinates across passes so blocks moved earlier in `to_push` by `reorder_push_at_collision` still expand their lateral sticky branches.
+3. **`try_extend_piston` observer notifications**: Added `notify_observers(w, bp.x, bp.y, bp.z)` when clearing vacated `to_push` cells to air.
+4. **Regression tests (`tests/test_area05_redstone.goose`)**: Added sub-cases `10g` (backward sticky chain stops at non-sticky stone) and `10h` (cyclic 2x2 slime assembly).
+
+### Interface Change Request (ICR) — Shared Block Table
+- **`ICR-S3-BP8-01` (Shared Block Table / `src/gameplay/blocks.goose` & `src/native/data/lw_block_table_26_3.c`)**:
+  - **Symptom**: Under real-time random ticks, `minecraft:moving_piston` (B36, state IDs `3801..3812`) causes `grass_block` directly beneath an extending/retracting piston head or moved block to decay to `dirt` (`bp8_destroyable_blocks` `block[11,63,60] ref=9, cand=10`).
+  - **Root Cause**: `lw_block_table_26_3.c` encodes `minecraft:moving_piston` (IDs `3801..3812`) with `opacity = 15` and `flags = 0x801` (`FLAG_SOLID | FLAG_REDSTONE_SOLID`), whereas Vanilla Java `26.3` `MovingPistonBlock` has `light_opacity = 0` (`propagatesSkylightDown`, non-occluding) and is not a redstone conductor.
+  - **Requested Change**: Set `light_opacity` to `0` (and clear `FLAG_REDSTONE_SOLID`) for `minecraft:moving_piston` (`3801..3812`) in `src/gameplay/blocks.goose` (`light_opacity` / `is_redstone_solid`) or regenerate `src/native/data/lw_block_table_26_3.c`.
+  - **Not edited by Squad 3**: `src/gameplay/blocks.goose` and `src/native/data/lw_block_table_26_3.c` are outside Squad 3 owned paths.
+

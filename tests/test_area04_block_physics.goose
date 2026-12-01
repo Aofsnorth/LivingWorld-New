@@ -117,6 +117,32 @@ fn test_falling_blocks_parity() {
     assert(world::get_block(w, 11, -60, 4) == white_concrete);
     assert(world::get_block(w, 11, -59, 4) == blocks::AIR);
 
+    // 4b2. Concrete powder landing on dry stone whose horizontal neighbor is water must NOT falsely harden
+    world::set_block(w, 18, -60, 4, blocks::STONE);
+    world::set_block(w, 19, -60, 4, blocks::WATER);
+    world::set_block(w, 18, -57, 4, white_powder);
+    for _ in 40 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(falling::active_count(fstore) == 0);
+    assert(world::get_block(w, 18, -59, 4) == white_powder);
+
+    // 4b3. Falling sand shatters into an item drop on mud (14/16 collision height, same as soul_sand)
+    let mud_id = blocks::id_by_name("minecraft:mud");
+    assert(mud_id != 0);
+    let drops_before_mud = dstore.items.len;
+    world::set_block(w, 20, -60, 4, mud_id);
+    world::set_block(w, 20, -57, 4, blocks::SAND);
+    for _ in 40 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(world::get_block(w, 20, -59, 4) == blocks::AIR);
+    assert(dstore.items.len > drops_before_mud);
+
     // 4c. Gravel falling onto a torch ALWAYS drops gravel (never flint)
     let gravel_item = item::id_by_name("minecraft:gravel");
     assert(gravel_item != 0);
