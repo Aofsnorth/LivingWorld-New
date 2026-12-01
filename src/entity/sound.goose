@@ -5,3 +5,4 @@ import entity.sound.mob;
 import entity.sound.blocks;
 import entity.sound.effects_map;
 import entity.sound.particles;
+import entity.sound.poses;
