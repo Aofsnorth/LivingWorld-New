@@ -373,6 +373,94 @@ fn test_xt2_motion_combat_and_vehicles() {
     let dvid, dn0, dok0 = codec::read_zigzag64(bdis_body, 0);
     let drid, dn1, dok1 = codec::read_zigzag64(bdis_body, dn0);
     assert(dok0 && dok1 && dvid == 500 && drid == 42 && bdis_body[dn0 + dn1] == 0); // link_type=0 (Remove)
+fn test_xt3_inventory_ui_translation() {
+    // 1. Window type translation: Java 26.3 (minecraft:menu) <-> Bedrock 26.66 (ContainerType.json)
+    assert(crossplay::java_menu_to_bedrock_container_type(2) == 0);   // generic_9x3 -> CONTAINER
+    assert(crossplay::java_menu_to_bedrock_container_type(20) == 0);  // shulker_box -> CONTAINER
+    assert(crossplay::java_menu_to_bedrock_container_type(12) == 1);  // crafting -> WORKBENCH
+    assert(crossplay::java_menu_to_bedrock_container_type(14) == 2);  // furnace -> FURNACE
+    assert(crossplay::java_menu_to_bedrock_container_type(13) == 3);  // enchantment -> ENCHANTMENT
+    assert(crossplay::java_menu_to_bedrock_container_type(11) == 4);  // brewing_stand -> BREWING_STAND
+    assert(crossplay::java_menu_to_bedrock_container_type(8) == 5);   // anvil -> ANVIL
+    assert(crossplay::java_menu_to_bedrock_container_type(16) == 8);  // hopper -> HOPPER
+    assert(crossplay::java_menu_to_bedrock_container_type(9) == 13);  // beacon -> BEACON
+    assert(crossplay::java_menu_to_bedrock_container_type(19) == 15); // merchant -> TRADE
+    assert(crossplay::java_menu_to_bedrock_container_type(18) == 24); // loom -> LOOM
+    assert(crossplay::java_menu_to_bedrock_container_type(17) == 25); // lectern -> LECTERN
+    assert(crossplay::java_menu_to_bedrock_container_type(15) == 26); // grindstone -> GRINDSTONE
+    assert(crossplay::java_menu_to_bedrock_container_type(10) == 27); // blast_furnace -> BLAST_FURNACE
+    assert(crossplay::java_menu_to_bedrock_container_type(22) == 28); // smoker -> SMOKER
+    assert(crossplay::java_menu_to_bedrock_container_type(24) == 29); // stonecutter -> STONECUTTER
+    assert(crossplay::java_menu_to_bedrock_container_type(23) == 30); // cartography_table -> CARTOGRAPHY (30, not 25)
+    assert(crossplay::java_menu_to_bedrock_container_type(21) == 33); // smithing -> SMITHING_TABLE
+    assert(crossplay::java_menu_to_bedrock_container_type(7) == 36);  // crafter_3x3 -> CRAFTER
+    assert(crossplay::bedrock_container_type_to_java_menu(30) == 23); // CARTOGRAPHY -> cartography_table
+    assert(crossplay::bedrock_container_type_to_java_menu(25) == 17); // LECTERN -> lectern
+    assert(crossplay::bedrock_container_type_to_java_menu(5) == 8);   // ANVIL -> anvil
+
+    // 2. Furnace ContainerSetData property ID translation (Java 0/1/2/3 <-> Bedrock 1/2/0)
+    assert(crossplay::java_furnace_prop_to_bedrock(0) == 1); // burn_ticks -> LitTime
+    assert(crossplay::java_furnace_prop_to_bedrock(1) == 2); // burn_max -> LitDuration
+    assert(crossplay::java_furnace_prop_to_bedrock(2) == 0); // cook_ticks -> TickCount
+    assert(crossplay::java_furnace_prop_to_bedrock(3) == -1);
+    assert(crossplay::bedrock_furnace_prop_to_java(0) == 2);
+    assert(crossplay::bedrock_furnace_prop_to_java(1) == 0);
+    assert(crossplay::bedrock_furnace_prop_to_java(2) == 1);
+
+    // 3. Slot translation across Player, Chest, Crafting 3x3, Furnace, Enchanting, and Anvil UIs
+    // Player inventory (menu -1): armor reversed, hotbar 36..44 -> 0..8, offhand 45 -> 0, 2x2 craft 1..4 -> 28..31
+    let bc0, bs0, ok0 = crossplay::java_slot_to_bedrock(-1, 36);
+    assert(ok0 && bc0 == 28 && bs0 == 0); // HotbarContainer(28), slot 0
+    let bc1, bs1, ok1 = crossplay::java_slot_to_bedrock(-1, 5);
+    assert(ok1 && bc1 == 6 && bs1 == 0);  // ArmorContainer(6), helmet slot 0
+    let bc2, bs2, ok2 = crossplay::java_slot_to_bedrock(-1, 45);
+    assert(ok2 && bc2 == 34 && bs2 == 0); // OffhandContainer(34), slot 0
+    let bc3, bs3, ok3 = crossplay::java_slot_to_bedrock(-1, 1);
+    assert(ok3 && bc3 == 13 && bs3 == 28); // CraftingInput(13), 2x2 slot 28
+
+    // Crafting 3x3 (menu 12): output 0 -> CreatedOutput(60)/50, grid 1..9 -> CraftingInput(13)/32..40
+    let cc0, cs0, cok0 = crossplay::java_slot_to_bedrock(12, 0);
+    assert(cok0 && cc0 == 60 && cs0 == 50);
+    let cc1, cs1, cok1 = crossplay::java_slot_to_bedrock(12, 9);
+    assert(cok1 && cc1 == 13 && cs1 == 40);
+    let jcs1, jok1 = crossplay::bedrock_slot_to_java(12, 13, 40);
+    assert(jok1 && jcs1 == 9);
+
+    // Enchanting Table (menu 13): slot 0 -> EnchantingInput(21)/14, slot 1 -> EnchantingMaterial(22)/15
+    let ec0, es0, eok0 = crossplay::java_slot_to_bedrock(13, 0);
+    assert(eok0 && ec0 == 21 && es0 == 14);
+    let ec1, es1, eok1 = crossplay::java_slot_to_bedrock(13, 1);
+    assert(eok1 && ec1 == 22 && es1 == 15);
+    let jec1, jeok1 = crossplay::bedrock_slot_to_java(13, 22, 15);
+    assert(jeok1 && jec1 == 1);
+
+    // Anvil (menu 8): slot 0 -> AnvilInput(0)/1, slot 1 -> AnvilMaterial(1)/2, slot 2 -> CreatedOutput(60)/50
+    let ac0, as0, aok0 = crossplay::java_slot_to_bedrock(8, 0);
+    assert(aok0 && ac0 == 0 && as0 == 1);
+    let ac1, as1, aok1 = crossplay::java_slot_to_bedrock(8, 1);
+    assert(aok1 && ac1 == 1 && as1 == 2);
+    let ac2, as2, aok2 = crossplay::java_slot_to_bedrock(8, 2);
+    assert(aok2 && ac2 == 60 && as2 == 50);
+    let jac1, jaok1 = crossplay::bedrock_slot_to_java(8, 1, 2);
+    assert(jaok1 && jac1 == 1);
+
+    // Furnace / Blast Furnace / Smoker (menus 14 / 10 / 22)
+    let fc0, fs0, fok0 = crossplay::java_slot_to_bedrock(14, 0);
+    assert(fok0 && fc0 == 25 && fs0 == 0); // FurnaceIngredient(25)
+    let fc1, fs1, fok1 = crossplay::java_slot_to_bedrock(10, 0);
+    assert(fok1 && fc1 == 45 && fs1 == 0); // BlastFurnaceIngredient(45)
+    let fc2, fs2, fok2 = crossplay::java_slot_to_bedrock(22, 0);
+    assert(fok2 && fc2 == 46 && fs2 == 0); // SmokerIngredient(46)
+    let fc3, fs3, fok3 = crossplay::java_slot_to_bedrock(14, 1);
+    assert(fok3 && fc3 == 24 && fs3 == 1); // FurnaceFuel(24)
+    let fc4, fs4, fok4 = crossplay::java_slot_to_bedrock(14, 2);
+    assert(fok4 && fc4 == 26 && fs4 == 2); // FurnaceResult(26)
+
+    // Shulker Box (menu 20) -> ShulkerBoxContainer(30) per official v1.26.66 ContainerEnumName.json
+    let sc0, ss0, sok0 = crossplay::java_slot_to_bedrock(20, 13);
+    assert(sok0 && sc0 == 30 && ss0 == 13);
+    let jsc0, jsok0 = crossplay::bedrock_slot_to_java(20, 30, 13);
+    assert(jsok0 && jsc0 == 13);
 }
 
 fn main() {
@@ -383,5 +471,6 @@ fn main() {
     test_xt2_player_metadata_and_poses();
     test_xt2_mob_effects_and_attributes();
     test_xt2_motion_combat_and_vehicles();
+    test_xt3_inventory_ui_translation();
     print("[PASS] test_area14_crossplay");
 }

@@ -58,6 +58,7 @@ fn run_all() {
     test_bedrock_leave_broadcast_to_java();
     test_wolf_peaceful_death_anim_and_bedrock_stack_resp();
     test_unified_resourcepack_wire_and_quarantine();
+    test_xt3_crossplay_inventory_and_ui_wire();
     print("[PASS] test_crossplay");
 }
 
@@ -2543,4 +2544,174 @@ fn test_unified_resourcepack_wire_and_quarantine() {
     assert(write_file(q_zip, qzip_buf));
     assert(!resourcepack::load_bedrock_pack(qreg, q_zip, false));
     assert(qreg.packs.len == 0);
+fn test_xt3_crossplay_inventory_and_ui_wire() {
+    // 1. Roundtrip window-type & slot-index translation across crafting, enchanting, anvil, furnace, chest, shulker
+    let menus: i32[9] = [-1, 2, 20, 12, 14, 10, 22, 13, 8];
+    for m in menus {
+        let br_t = crossplay::java_menu_to_bedrock_container_type(m);
+        assert(br_t != -9);
+        let j_back = crossplay::bedrock_container_type_to_java_menu(br_t);
+        if m == 20 {
+            assert(j_back == 2); // shulker_box shares Bedrock CONTAINER (0) with generic_9x3
+        } else {
+            assert(j_back == m);
+        }
+    }
+    // Verify Cartography Table maps to official Bedrock 26.66 CARTOGRAPHY (30), not LECTERN (25)
+    assert(crossplay::java_menu_to_bedrock_container_type(23) == 30);
+    assert(crossplay::bedrock_container_type_to_java_menu(30) == 23);
+    assert(crossplay::bedrock_container_type_to_java_menu(25) == 17);
+
+    // Roundtrip all 46 player slots, all 10 crafting 3x3 slots, enchanting, anvil, and furnace slots
+    for s in 46 {
+        let cid, bslot, ok = crossplay::java_slot_to_bedrock(-1, s as i32);
+        assert(ok);
+        let jslot, ok_back = crossplay::bedrock_slot_to_java(-1, cid, bslot);
+        assert(ok_back && jslot == (s as i32));
+    }
+    for s in 46 {
+        let cid, bslot, ok = crossplay::java_slot_to_bedrock(12, s as i32);
+        assert(ok);
+        let jslot, ok_back = crossplay::bedrock_slot_to_java(12, cid, bslot);
+        assert(ok_back && jslot == (s as i32));
+    }
+    for s in 38 {
+        let cid, bslot, ok = crossplay::java_slot_to_bedrock(13, s as i32);
+        assert(ok);
+        let jslot, ok_back = crossplay::bedrock_slot_to_java(13, cid, bslot);
+        assert(ok_back && jslot == (s as i32));
+    }
+    for s in 39 {
+        let cid, bslot, ok = crossplay::java_slot_to_bedrock(8, s as i32);
+        assert(ok);
+        let jslot, ok_back = crossplay::bedrock_slot_to_java(8, cid, bslot);
+        assert(ok_back && jslot == (s as i32));
+    }
+    for s in 39 {
+        let cid, bslot, ok = crossplay::java_slot_to_bedrock(14, s as i32);
+        assert(ok);
+        let jslot, ok_back = crossplay::bedrock_slot_to_java(14, cid, bslot);
+        assert(ok_back && jslot == (s as i32));
+    }
+
+    // 2. Wire-level live shared chest & furnace broadcast to both Java TCP (port 27810) and Bedrock peer
+    let lfd = net::tcp_listen("127.0.0.1", 27810);
+    assert(lfd >= 0);
+    let cli_fd = net::tcp_connect("127.0.0.1", 27810);
+    assert(cli_fd >= 0);
+    var srv_fd: i64 = -1;
+    var tries:  i32 = 0;
+    while srv_fd < 0 && tries < 200 {
+        srv_fd = net::tcp_accept(lfd);
+        tries++;
+    }
+    assert(srv_fd >= 0);
+
+    var jsrv = java_proto::Server {};
+    var jconn = java_proto::JavaConn {
+        fd:                    srv_fd,
+        state:                 java_proto::ConnState.Play,
+        compression_threshold: -1,
+        open_window_id:        1,
+        open_window_type:      2,
+        open_bx:               5,
+        open_by:               64,
+        open_bz:               5,
+        state_id:              1,
+    };
+    jsrv.conns.push(jconn);
+
+    var bsrv = bedrock_proto::Server {};
+    var bpeer = bedrock_proto::BedrockPeer {
+        connected:           true,
+        spawned:             true,
+        open_window_id:      1,
+        open_container_type: 0,
+        open_bx:             5,
+        open_by:             64,
+        open_bz:             5,
+        active:              true,
+    };
+    bsrv.peers.push(bpeer);
+
+    // Broadcast shared chest slot 0 (3 diamonds) -> both Java & Bedrock viewers synced
+    let synced_chest = crossplay::broadcast_shared_chest_slot(
+        jsrv,
+        bsrv,
+        5,
+        64,
+        5,
+        0,
+        item::ItemStack { item_id: item::ITEM_DIAMOND, count: 3 },
+    );
+    assert(synced_chest == 2);
+    assert(jsrv.conns[0].state_id == 2);
+
+    // Switch both viewers to shared furnace at (6, 64, 6) and broadcast furnace state + close
+    jsrv.conns[0].open_window_id = 2;
+    jsrv.conns[0].open_window_type = 14;
+    jsrv.conns[0].open_bx = 6;
+    jsrv.conns[0].open_by = 64;
+    jsrv.conns[0].open_bz = 6;
+    bsrv.peers[0].open_window_id = 2;
+    bsrv.peers[0].open_container_type = 2;
+    bsrv.peers[0].open_bx = 6;
+    bsrv.peers[0].open_by = 64;
+    bsrv.peers[0].open_bz = 6;
+
+    var furn = container::FurnaceData {
+        x:          6,
+        y:          64,
+        z:          6,
+        kind:       container::FurnaceKind.Regular,
+        input:      item::ItemStack { item_id: item::ITEM_RAW_IRON, count: 4 },
+        fuel:       item::ItemStack { item_id: item::ITEM_COAL, count: 2 },
+        output:     item::ItemStack { item_id: item::ITEM_IRON_INGOT, count: 1 },
+        burn_ticks: 120,
+        burn_max:   1600,
+        cook_ticks: 45,
+    };
+    let synced_furn = crossplay::broadcast_shared_furnace_state(jsrv, bsrv, furn);
+    assert(synced_furn == 2);
+
+    let closed_cnt = crossplay::broadcast_shared_container_close(jsrv, bsrv, 6, 64, 6);
+    assert(closed_cnt == 2);
+    assert(jsrv.conns[0].open_window_id == 0 && bsrv.peers[0].open_window_id == 0);
+
+    // Decode all Java wire packets received on cli_fd:
+    // 1x CB_PLAY_SET_SLOT (chest) + 4x CB_PLAY_SET_DATA (furnace) + 3x CB_PLAY_SET_SLOT (furnace) + 1x container_close (17)
+    var rx: u8[>..] = [];
+    var rx_tries = 0;
+    var rx_idle = 0;
+    while rx_tries < 500 && rx_idle < 30 {
+        let got = net::tcp_recv(cli_fd, rx, 8192);
+        if got > 0 {
+            rx_idle = 0;
+        } else if rx.len > 0 {
+            rx_idle++;
+        }
+        rx_tries++;
+    }
+    var set_slot_cnt:  i32 = 0;
+    var set_data_cnt:  i32 = 0;
+    var close_pkt_cnt: i32 = 0;
+    var pos:           i64 = 0;
+    while pos < rx.len {
+        let plen, vn, ok_l = codec::read_i32(rx, pos);
+        assert(ok_l && plen > 0 && pos + vn + plen <= rx.len);
+        let body = rx[(pos + vn)..(pos + vn + plen)];
+        let pid, _, ok_p = codec::read_i32(body, 0);
+        assert(ok_p);
+        if pid == java_packets::CB_PLAY_SET_SLOT { set_slot_cnt++; }
+        else if pid == java_packets::CB_PLAY_SET_DATA { set_data_cnt++; }
+        else if pid == 17 { close_pkt_cnt++; }
+        pos += vn + plen;
+    }
+    assert(set_slot_cnt == 4);
+    assert(set_data_cnt == 4);
+    assert(close_pkt_cnt == 1);
+
+    net::close(cli_fd);
+    net::close(srv_fd);
+    net::close(lfd);
 }
