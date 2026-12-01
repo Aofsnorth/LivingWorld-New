@@ -110,6 +110,9 @@ fn set_op(eng: Engine&, username: const u8[:], is_op_flag: bool) {
     if idx < 0 { return; }
     eng.users[idx].is_op = is_op_flag;
     eng.users[idx].op_level = if is_op_flag { OP_LEVEL_OWNER } else { OP_LEVEL_NONE };
+    if !is_op_flag {
+        eng.users[idx].bypasses_player_limit = false;
+    }
 }
 
 fn set_op_level(eng: Engine&, username: const u8[:], level: u8) {
@@ -118,6 +121,16 @@ fn set_op_level(eng: Engine&, username: const u8[:], level: u8) {
     let clamped = clamp_op_level(level);
     eng.users[idx].op_level = clamped;
     eng.users[idx].is_op = clamped > OP_LEVEL_NONE;
+    if clamped == OP_LEVEL_NONE {
+        eng.users[idx].bypasses_player_limit = false;
+    }
+}
+
+fn has_any_op(eng: Engine&) -> bool {
+    for u in eng.users {
+        if u.op_level > OP_LEVEL_NONE || u.is_op { return true; }
+    }
+    return false;
 }
 
 fn op_level_of(eng: Engine&, username: const u8[:]) -> u8 {
@@ -140,6 +153,27 @@ fn meets_op_level(eng: Engine&, username: const u8[:], required_level: u8, is_co
 
 fn can_bypass_spawn_protection(eng: Engine&, username: const u8[:]) -> bool {
     return op_level_of(eng, username) >= OP_LEVEL_BYPASS;
+}
+
+// Vanilla Java 26.3 DedicatedServer.isUnderSpawnProtection semantics (Overworld):
+// disabled if radius <= 0, no operators exist, or player has op_level >= 1;
+// otherwise Chebyshev distance max(|x - spawn_x|, |z - spawn_z|) <= radius.
+fn is_protected_spawn_block(
+    eng:      Engine&,
+    username: const u8[:],
+    block_x:  i32,
+    block_z:  i32,
+    spawn_x:  i32,
+    spawn_z:  i32,
+    radius:   i32,
+) -> bool {
+    if radius <= 0 { return false; }
+    if !has_any_op(eng) { return false; }
+    if can_bypass_spawn_protection(eng, username) { return false; }
+    let dx = if block_x >= spawn_x { block_x - spawn_x } else { spawn_x - block_x };
+    let dz = if block_z >= spawn_z { block_z - spawn_z } else { spawn_z - block_z };
+    let dist = if dx > dz { dx } else { dz };
+    return dist <= radius;
 }
 
 fn set_bypasses_player_limit(eng: Engine&, username: const u8[:], bypass: bool) {
