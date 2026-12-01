@@ -41,7 +41,7 @@ def main():
             try:
                 deadline = time.monotonic() + 60
                 while time.monotonic() < deadline and proc.poll() is None:
-                    if "Server started" in log_path.read_text(errors="replace"):
+                    if "Server started" in log_path.read_text(encoding="utf-8", errors="replace"):
                         break
                     time.sleep(0.25)
                 for attempt in range(1, 4):
@@ -74,7 +74,7 @@ def main():
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait()
-        result["server_log"] = log_path.read_text(errors="replace")
+        result["server_log"] = log_path.read_text(encoding="utf-8", errors="replace")
         result["ok"] = any(a["ok"] for a in result["attempts"])
     Path(args.out).write_text(json.dumps(result, indent=2), encoding="utf-8")
     return 0 if result["ok"] else 1

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -121,10 +122,10 @@ def _verify_jar_data(repo_root: Path) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Squad 5 live paired Java 26.3 oracle difftest")
     ap.add_argument("--binary", required=True, help="Path to livingworld.exe")
-    ap.add_argument("--oracle-port", type=int, default=24001)
-    ap.add_argument("--lw-port", type=int, default=24002)
-    ap.add_argument("--bedrock-port", type=int, default=24003)
-    ap.add_argument("--http-port", type=int, default=24004)
+    ap.add_argument("--oracle-port", type=int, default=int(os.environ.get("LW_ORACLE_PORT", "24001")))
+    ap.add_argument("--lw-port", type=int, default=int(os.environ.get("LW_JAVA_PORT", "24002")))
+    ap.add_argument("--bedrock-port", type=int, default=int(os.environ.get("LW_BEDROCK_PORT", "24003")))
+    ap.add_argument("--http-port", type=int, default=int(os.environ.get("LW_HTTP_PORT", "24004")))
     ap.add_argument("--out", default="", help="Optional JSON output report path")
     args = ap.parse_args()
 

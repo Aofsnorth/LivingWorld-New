@@ -670,7 +670,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="Run deterministic harness unit tests")
     parser.add_argument("--binary", type=Path, default=ROOT / "livingworld.exe")
-    parser.add_argument("--port", type=int, default=29600)
+    parser.add_argument("--port", type=int, default=int(os.environ.get("LW_BENCH_PORT", "29600")))
     parser.add_argument("--bots", type=int, default=0, help="Number of Java 26.3 bots to keep active during soak")
     parser.add_argument("--move-interval-sec", type=float, default=0.5, help="Per-bot movement cadence during soak")
     parser.add_argument("--duration-sec", type=float, default=3600.0, help="Soak duration (default 3600s = 1h)")

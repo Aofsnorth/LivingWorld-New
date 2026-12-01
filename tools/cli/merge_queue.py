@@ -27,8 +27,6 @@ from typing import Callable, Iterator
 
 ROOT = Path(__file__).resolve().parents[2]
 QUEUE_FILE = ROOT / ".cache" / "merge_queue.json"
-WORKTREE_ROOT = ROOT / ".cache" / "wt_active"
-SCRATCH_ROOT = ROOT / ".cache" / "tmp" / "lw"
 
 WP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 BRANCH_BAD_RE = re.compile(r"[\s~^:?*\[\]\\]|\.\.|@\{|//|/$|^\.|^-|\.lock$")

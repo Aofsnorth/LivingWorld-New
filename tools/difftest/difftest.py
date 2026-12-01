@@ -36,7 +36,7 @@ for _p in (_SCRIPT_DIR, _ORACLE_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from bedrock_bot import BEDROCK_PROTOCOL, BEDROCK_VERSION, Bedrock2666Bot, run_bedrock_scenario  # noqa: E402
+from bedrock_bot import BEDROCK_PROTOCOL, BEDROCK_VERSION, run_bedrock_scenario  # noqa: E402
 from run_java_oracle import DEFAULT_JAR as DEFAULT_ORACLE_JAR, JavaOracleServer  # noqa: E402
 
 

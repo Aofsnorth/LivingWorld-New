@@ -1,6 +1,7 @@
 """Build the optional passive tick/packet enqueue agent with the oracle's JDK."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import subprocess
 import sys
@@ -52,5 +53,14 @@ def build_tick_agent(cache: str | Path = Path(".cache/java-tick-agent"), *, forc
     return jar
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build the optional passive Java tick/packet trace agent.")
+    parser.add_argument("--cache", type=Path, default=Path(".cache/java-tick-agent"), help="Agent build cache dir")
+    parser.add_argument("--force", action="store_true", help="Rebuild even if source fingerprint matches")
+    args = parser.parse_args(argv)
+    print(build_tick_agent(cache=args.cache, force=args.force))
+    return 0
+
+
 if __name__ == "__main__":
-    print(build_tick_agent())
+    raise SystemExit(main())

@@ -464,7 +464,7 @@ def main():
     parser.add_argument("--tick-trace", help="Passive server enqueue/state trace output (oracle requires JDK 25)")
     args = parser.parse_args()
     if args.compare:
-        reference, candidate = [json.loads(Path(p).read_text()) for p in args.compare]
+        reference, candidate = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.compare]
         result = {"oracle_failures": check(reference), "candidate_failures": check(candidate),
                   "strict_differences": compare(reference, candidate)}
         if reference.get("implementation") != "official_java_26.3" or reference.get("jar_sha1") != ORACLE_SHA1:
@@ -490,14 +490,14 @@ def main():
     else:
         if not 39780 <= args.port < 65535 or (args.absorption and args.damage_mode != "command"):
             parser.error("Use isolated port >=39780; absorption requires command mode")
-        packet_report = json.loads((REPORTS / "packets.json").read_text())
+        packet_report = json.loads((REPORTS / "packets.json").read_text(encoding="utf-8"))
         names = {v["protocol_id"]: k for k, v in packet_report["play"]["clientbound"].items()}
         result = {"implementation": "candidate" if args.binary else "official_java_26.3",
                   "protocol": JAVA_PROTOCOL, "damage_mode": args.damage_mode,
                   "absorption_requested": args.absorption, "windows": [], "complete": False,
                   "tick_trace_requested": bool(args.tick_trace)}
         if args.absorption:
-            registries = json.loads((REPORTS / "registries.json").read_text())
+            registries = json.loads((REPORTS / "registries.json").read_text(encoding="utf-8"))
             result["absorption_effect_id"] = registries["minecraft:mob_effect"]["entries"]["minecraft:absorption"]["protocol_id"]
         oracle = proc = directory = log = None
         trace_path = Path(args.tick_trace).resolve() if args.tick_trace else None

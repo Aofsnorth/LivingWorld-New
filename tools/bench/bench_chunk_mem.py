@@ -35,7 +35,7 @@ CURRENT_CHUNK_HEADER_FIELDS = {
     "light_secs (i32[24])": 24 * 4,
     "heightmap (i16[256])": 256 * 2,
     "motion_blocking (i16[256])": 256 * 2,
-    "biomes (u8[1536])": 1536 * 1,
+    "biomes (u8[1536])": BIOME_COUNT * 1,
 }
 CURRENT_CHUNK_HEADER_BYTES = sum(CURRENT_CHUNK_HEADER_FIELDS.values())  # 2,767 B
 CURRENT_BLOCK_SEC_BYTES = SECTION_VOLUME * 2  # u16[4096] = 8,192 B
