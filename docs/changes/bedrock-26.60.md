@@ -1,0 +1,23 @@
+# Minecraft: Bedrock Edition 26.60 (`1.26.60`, Protocol 2225) — Official Patch Notes & Wire Changes
+
+> Collected 2026-12-01 from official Mojang release notes and protocol docs. **Experimental Drop 4 ("Deep Freeze" / Ice Caves) features are explicitly EXCLUDED from LivingWorld-New.**
+
+## Version Metadata
+- **Release**: `26.60` (`1.26.60`, released `2026-10-27`) ([Minecraft.net: 26.60](https://www.minecraft.net/en-us/article/minecraft--bedrock-edition-26-60-changelog))
+- **Protocol Version**: `2225` (supersedes `2193` from `1.26.50`–`1.26.52`; shared across `1.26.60`–`1.26.66`) ([EndstoneMC/bedrock-protocol](https://github.com/EndstoneMC/bedrock-protocol))
+- **Excluded Experimental Content**: Ice Cave biome, Ice Crystals, Icicles, Frostbite mob & spawn egg, Ice Ball projectile, Freezing effect & potions/arrows, custom Ice sounds ([Minecraft Feedback: 26.60](https://feedback.minecraft.net/hc/en-us/articles/49852828563853-Minecraft-Bedrock-Edition-26-60-Changelog)).
+
+## Protocol 2225 Wire-Breaking Changes
+- **8 New Packets (no existing packet IDs renumbered)**: `0x161` `ClientboundMatchmakingStatePacket`, `0x162` `ServerboundStonecutterSetRecipePacket`, `0x163` `ClientboundStonecutterSetRecipePacket`, `0x164` `ServerboundMatchmakingCancelPacket`, `0x165` `SetPassengerOfBlockPacket`, `0x166` `ServerboundCursorItemDragPacket`, `0x167` `ClientboundPlayAudioContentPacket`, `0x168` `ServerboundRegisterAudioContentPacket` ([JSPrismarine Protocol 2225 Notes](https://jsprismarine.dev/research/protocol-2225-added-packets)).
+- **Modified Packets & Wire Types**:
+  - `SubChunkPacket`: `SubChunk Request Result` enum shifted by +1 (`Success` `0->1` .. `SuccessAllAir` `5->6`) ([Mojang Protocol Docs: SubChunkPacket](https://mojang.github.io/bedrock-protocol-docs/1.26.60/packets/sub-chunk-packet/)).
+  - `ContainerRegistryCleanupPacket`: `ContainerEnumName` renumbered (`RecipeFoodContainer` `18->64`, `RecipeBlocksContainer` `19->65`, `RecipeFurnaceItemsContainer` `20->66`; `21..66` shifted down by 3); `FullContainerName.Dynamic ID` is now optional ([Mojang Protocol Docs: ContainerRegistryCleanupPacket](https://mojang.github.io/bedrock-protocol-docs/1.26.60/packets/container-registry-cleanup-packet/)).
+  - `MoveActorDeltaPacket`: Added field `11` `Ticks` (`varuint64`) ([Mojang Protocol Docs: MoveActorDeltaPacket](https://mojang.github.io/bedrock-protocol-docs/1.26.60/packets/move-actor-delta-packet/)).
+  - `TransferPacket`: `gatheringsConfig` ID fields are now optional ([Mojang Protocol Docs: TransferPacket](https://mojang.github.io/bedrock-protocol-docs/1.26.60/packets/transfer-packet/)).
+  - `GraphicsOverrideParameterPacket`: `Float Value` and `Vec3 Value` are now optional ([Mojang Protocol Docs: GraphicsOverrideParameterPacket](https://mojang.github.io/bedrock-protocol-docs/1.26.60/packets/graphics-override-parameter-packet/)).
+  - Additional `2193 -> 2225` field changes documented in `docs/VERSION_MIGRATION.md` (`StartGamePacket`, `LevelChunkPacket`, `AddActorPacket`, `AddPlayerPacket`, `SerializedSkin`/`PlayerListPacket`/`PlayerSkinPacket`, `AnimatePacket`, `InventoryTransactionPacket`).
+
+## Gameplay, Block, Entity & BDS Technical Changes
+- **Block States**: Redstone Dust exposes `redstone_north/east/south/west` (`none`/`side`/`up`), shifting FNV-sorted Bedrock block runtime IDs; Chorus Plant and Fire expose `minecraft:connection_*` states ([Minecraft Feedback: 26.60](https://feedback.minecraft.net/hc/en-us/articles/49852828563853-Minecraft-Bedrock-Edition-26-60-Changelog)).
+- **Gameplay & Commands**: World Clocks `/time of <clock>`, `/time pause|resume`, `/time set <TimeMarker>` promoted to non-experimental; Shulkers pushed by pistons; Striders dismount in look direction; weaker longer effects resume after stronger shorter effects expire; fall damage at water boundary; snappable trapdoor placement; Explorer Map renames matching Java 26.3 ([Minecraft Feedback: 26.60](https://feedback.minecraft.net/hc/en-us/articles/49852828563853-Minecraft-Bedrock-Edition-26-60-Changelog)).
+- **BDS Networking & `server.properties`**: RakNet deprecated to **error** (26.60+ clients require `transport=nethernet`); added `persistent-ticking-area-max-count` (`10`), `persistent-ticking-area-max-chunks` (`100`), `transient-ticking-area-max-chunks` (`300`), `server-authoritative-entity-attack-request-validation`, `server-authoritative-entity-attack-range-validation`, and `server-authoritative-entity-attack-range-tolerance` (`0.5`) ([Minecraft Feedback: 26.60](https://feedback.minecraft.net/hc/en-us/articles/49852828563853-Minecraft-Bedrock-Edition-26-60-Changelog), [GameServerKings BDS Reference](https://www.gameserverkings.com/knowledge-base/minecraft/bedrock-server-properties/)).

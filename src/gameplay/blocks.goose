@@ -444,7 +444,16 @@ fn break_ticks(id: u16, tool: ToolKind, tier: u8, speed_mult: f32) -> i32 {
     if h == 0.0 { return 1; }
     let harvestable = can_harvest(id, tool, tier);
     let divisor = if harvestable { 30.0 } else { 100.0 };
-    let spd = if speed_mult > 1.0 { speed_mult } else { 1.0 };
+    let pref = preferred_tool(id);
+    let tool_matches = match pref {
+        Pickaxe => match tool { Pickaxe => true, _ => false },
+        Axe => match tool { Axe => true, _ => false },
+        Shovel => match tool { Shovel => true, _ => false },
+        Sword => match tool { Sword => true, _ => false },
+        Shears => match tool { Shears => true, _ => false },
+        None => false,
+    };
+    let spd = if tool_matches && speed_mult > 1.0 { speed_mult } else { 1.0 };
     let dmg_per_tick = spd / (h * divisor);
     if dmg_per_tick >= 1.0 { return 1; }
     let ticks = (1.0 / dmg_per_tick) as i32 + 1;

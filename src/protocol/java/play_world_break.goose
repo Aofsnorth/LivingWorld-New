@@ -15,6 +15,7 @@ import world.hunger;
 import world.redstone;
 import world.randomticks;
 import entity.player;
+import entity.mob;
 import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
@@ -151,6 +152,11 @@ fn handle_play_player_action(
                 }
             }
             if pmgr.players[c.player_idx].gamemode != 1 {
+                var brk_bname: u8[>..] = [];
+                blocks::append_name(cur_blk, brk_bname);
+                if brk_bname == "minecraft:bee_nest" || brk_bname == "minecraft:beehive" {
+                    mob::queue_bee_hive_anger(bx, by, bz, pmgr.players[c.player_idx].entity_id, 2);
+                }
                 hunger::exhaust_break_block(pmgr.players[c.player_idx].hunger_state);
                 let sel_slot = pmgr.players[c.player_idx].selected_slot as i64;
                 let held = pmgr.players[c.player_idx].inventory[sel_slot];
@@ -202,6 +208,7 @@ fn handle_play_player_action(
                         );
                         send_conn(c, spkt);
                         if broke {
+                            pmgr.players[c.player_idx].attack_ticks = 0;
                             let bp = pmgr.players[c.player_idx];
                             var bsnd: u8[>..] = [];
                             java_packets::encode_sound(bsnd, "minecraft:entity.item.break", 7, bp.x, bp.y + 1.0, bp.z, 0.8, 0.9, 0);
@@ -233,6 +240,7 @@ fn handle_play_player_action(
             );
             if drop_cnt >= held.count {
                 pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
+                pmgr.players[c.player_idx].attack_ticks = 0;
             } else {
                 pmgr.players[c.player_idx].inventory[slot].count -= drop_cnt;
             }
@@ -247,8 +255,12 @@ fn handle_play_player_action(
         // 7 = SWAP_ITEM_WITH_OFFHAND (F)
         let slot = pmgr.players[c.player_idx].selected_slot as i64;
         let tmp = pmgr.players[c.player_idx].inventory[slot];
-        pmgr.players[c.player_idx].inventory[slot] = pmgr.players[c.player_idx].inventory[40];
+        let off = pmgr.players[c.player_idx].inventory[40];
+        pmgr.players[c.player_idx].inventory[slot] = off;
         pmgr.players[c.player_idx].inventory[40] = tmp;
+        if tmp.item_id != off.item_id || tmp.count != off.count || tmp.durability != off.durability {
+            pmgr.players[c.player_idx].attack_ticks = 0;
+        }
         sync_hotbar(c, pmgr.players[c.player_idx]);
         var eq: u8[>..] = [];
         java_packets::encode_set_equipment(eq, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[slot]);

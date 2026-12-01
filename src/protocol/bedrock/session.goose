@@ -69,17 +69,34 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     let p = pmgr.players[pidx];
     let eye_y: f32 = (p.y + 1.62) as f32;
 
-    var ps: u8[>..] = [];
-    bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
-    send_reliable(s, peer_idx, ps);
-
     var cc: u8[>..] = [];
-    bedrock_packets::encode_creative_content_empty(cc);
+    bedrock_packets::encode_creative_content(cc);
     send_reliable(s, peer_idx, cc);
 
     var cd: u8[>..] = [];
     bedrock_packets::encode_crafting_data(cd);
     send_reliable(s, peer_idx, cd);
+
+    var ur: u8[>..] = [];
+    bedrock_packets::encode_unlocked_recipes(ur);
+    send_reliable(s, peer_idx, ur);
+
+    var ps: u8[>..] = [];
+    bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
+    send_reliable(s, peer_idx, ps);
+
+    // Register Bedrock 26.66 actor property schemas (climate_variant + sound_variant) before any AddActor.
+    var sp_pig: u8[>..] = [];
+    bedrock_packets::encode_sync_actor_property_pig(sp_pig);
+    send_reliable(s, peer_idx, sp_pig);
+
+    var sp_chicken: u8[>..] = [];
+    bedrock_packets::encode_sync_actor_property_chicken(sp_chicken);
+    send_reliable(s, peer_idx, sp_chicken);
+
+    var sp_cow: u8[>..] = [];
+    bedrock_packets::encode_sync_actor_property_cow(sp_cow);
+    send_reliable(s, peer_idx, sp_cow);
 
     var ce: u8[>..] = [];
     bedrock_packets::encode_set_commands_enabled(ce, true);
@@ -140,8 +157,9 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     bedrock_packets::encode_set_actor_data_local(ad, p.entity_id as! u64, w.age as! u64);
     send_reliable(s, peer_idx, ad);
 
-    // Sync persisted/initial inventory (main 36 + armor 4 + offhand 1 + MobEquipment) + empty UI window
+    // Sync persisted/initial inventory (main 36 + armor 4 + offhand 1 + initial MobEquipment) + empty UI window
     sync_player_inventory(s, p.entity_id, pmgr.players[pidx]);
+    sync_player_held_equipment(s, p.entity_id, pmgr.players[pidx]);
     var inv_ui: u8[>..] = [];
     bedrock_packets::encode_inventory_content_empty(inv_ui, 124, 54);
     send_reliable(s, peer_idx, inv_ui);
@@ -236,7 +254,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
             }
             if op.skin_rgba.len >= 16384 && op.skin_width > 0 && op.skin_height > 0 {
                 var oskin: u8[>..] = [];
-                bedrock_packets::encode_player_skin(oskin, op.uuid, op.entity_id, op.skin_rgba, op.skin_width, op.skin_height, op.skin_slim);
+                bedrock_packets::encode_player_skin(oskin, op_uuid, op.entity_id, op.skin_rgba, op.skin_width, op.skin_height, op.skin_slim);
                 if oskin.len > 0 {
                     send_reliable(s, peer_idx, oskin);
                 }
@@ -246,7 +264,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     }
 
     // Introduce all already-alive mobs within 80-block AOI (matches Go spawnExistingMobs in mobs.go:301)
-    for m in mobs.mobs {
+    for &m in mobs.mobs {
         if !m.alive || !m.spawned_net { continue; }
         let dx = m.x - p.x;
         let dz = m.z - p.z;
@@ -266,6 +284,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
             m.size,
             m.fire_ticks > 0,
             m.fuse_progress > 0,
+            mob::is_mob_angry(m),
         );
         send_reliable(s, peer_idx, g_sess_pkt);
     }
@@ -387,7 +406,7 @@ fn sync_player_vitals(s: Server&, p: player::Player&, tick: u64, send_meta: bool
             }
             if send_attrs {
                 g_sess_pkt.clear();
-                bedrock_packets::encode_update_attributes(
+                bedrock_packets::encode_update_vitals_attributes(
                     g_sess_pkt,
                     p.entity_id as! u64,
                     p.health,
@@ -474,11 +493,42 @@ fn sync_player_inventory(s: Server&, entity_id: i32, p: player::Player&) {
             g_sess_pkt.clear();
             bedrock_packets::encode_inventory_content_damaged(g_sess_pkt, 119, off_ids, off_cnt, off_dmg, 40);
             send_reliable(s, i, g_sess_pkt);
+            return;
+        }
+    }
+}
 
-            let hs = if p.selected_slot < 9 { p.selected_slot } else { 0 };
-            let hs_dmg: i32 = if main_dmg[hs] > 0 { main_dmg[hs] } else { 0 };
+// Sync a single main-inventory slot (0..35) to a Bedrock player via InventorySlot (0x32)
+// so non-held slot updates (such as item pickups) never overwrite the held hotbar slot
+// or interrupt first-person hand swing animations.
+fn sync_player_inventory_slot(s: Server&, entity_id: i32, slot: i64, p: player::Player&) {
+    if slot < 0 || slot >= 36 { return; }
+    for i in s.peers.len {
+        if !s.peers[i].active || !s.peers[i].spawned { continue; }
+        if s.peers[i].entity_id == entity_id {
+            let st = p.inventory[slot];
+            let nid: i32 = if !item::is_empty(st) { (slot as i32) + 1 } else { 0 };
+            let dmg: i32 = if st.durability > 0 { st.durability } else { 0 };
             g_sess_pkt.clear();
-            bedrock_packets::encode_mob_equipment_damaged(g_sess_pkt, p.entity_id as! u64, main_ids[hs], main_cnt[hs], hs_dmg, hs, hs, 0);
+            bedrock_packets::encode_inventory_slot_damaged(g_sess_pkt, 0, slot as! u32, st.item_id, st.count, nid, dmg);
+            send_reliable(s, i, g_sess_pkt);
+            return;
+        }
+    }
+}
+
+// Send initial/respawn MobEquipment to the local Bedrock player so their active hotbar slot is selected.
+// Kept separate from sync_player_inventory because sending self-MobEquipment on routine inventory updates
+// replays the first-person equip-rise bob and makes hand swing animations look choppy.
+fn sync_player_held_equipment(s: Server&, entity_id: i32, p: player::Player&) {
+    for i in s.peers.len {
+        if !s.peers[i].active || !s.peers[i].spawned { continue; }
+        if s.peers[i].entity_id == entity_id {
+            let hs = if p.selected_slot < 9 { p.selected_slot } else { 0 };
+            let st = p.inventory[hs];
+            let hs_dmg: i32 = if st.durability > 0 { st.durability } else { 0 };
+            g_sess_pkt.clear();
+            bedrock_packets::encode_mob_equipment_damaged(g_sess_pkt, p.entity_id as! u64, st.item_id, st.count, hs_dmg, hs, hs, 0);
             send_reliable(s, i, g_sess_pkt);
             return;
         }
@@ -568,71 +618,5 @@ fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&
     for tnt in tnt_hits {
         let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, tnt.x, tnt.y, tnt.z);
         emit_block_change(s, tnt.x, tnt.y, tnt.z, blocks::AIR);
-    }
-}
-
-const COOLDOWN_HUD_STEPS: i32 = 16;
-
-// Formats a 1:1 Minecraft Java crosshair attack-indicator glyph for Bedrock's actionbar HUD.
-// Maps step 0..16 to Unicode PUA U+E000..U+E010 (UTF-8: 0xEE 0x80 (0x80 + step)) backed by
-// `packs/livingworld_java_cooldown/font/glyph_E0.png`.
-fn format_cooldown_actionbar(step: i32, out: u8[>..]&) {
-    out.clear();
-    var clamped = step;
-    if clamped < 0 { clamped = 0; }
-    if clamped > COOLDOWN_HUD_STEPS { clamped = COOLDOWN_HUD_STEPS; }
-    out.push(0xEE);
-    out.push(0x80);
-    out.push((0x80 + clamped) as u8);
-}
-
-// Per-tick Bedrock visual melee attack-cooldown HUD synced via SetTitle (TITLE_ACTIONBAR).
-// Updates only when the quantized step (0..15) changes, and sends one clean clear when ready (progress >= 1.0).
-fn sync_attack_cooldown_hud(s: Server&, pmgr: player::Manager&) {
-    if combat::is_bedrock_mechanics() {
-        for i in s.peers.len {
-            if !s.peers[i].active || !s.peers[i].spawned { continue; }
-            if s.peers[i].cooldown_hud_step >= 0 {
-                g_sess_pkt.clear();
-                bedrock_packets::encode_set_title(g_sess_pkt, bedrock_packets::TITLE_ACTIONBAR, "", 0, 0, 0);
-                send_reliable(s, i, g_sess_pkt);
-                s.peers[i].cooldown_hud_step = -1;
-            }
-        }
-        return;
-    }
-    for i in s.peers.len {
-        if !s.peers[i].active || !s.peers[i].spawned { continue; }
-        let pidx = s.peers[i].player_idx;
-        if pidx < 0 || pidx >= pmgr.players.len { continue; }
-        let p = pmgr.players[pidx];
-        if !p.online || !p.alive || p.gamemode == 3 {
-            if s.peers[i].cooldown_hud_step >= 0 {
-                g_sess_pkt.clear();
-                bedrock_packets::encode_set_title(g_sess_pkt, bedrock_packets::TITLE_ACTIONBAR, "", 0, 0, 0);
-                send_reliable(s, i, g_sess_pkt);
-                s.peers[i].cooldown_hud_step = -1;
-            }
-            continue;
-        }
-        let hs: i64 = if p.selected_slot < 9 { p.selected_slot } else { 0 };
-        let held_st = p.inventory[hs];
-        let held_id: u16 = if !item::is_empty(held_st) { held_st.item_id } else { item::ITEM_AIR };
-        let progress = combat::attack_cooldown_progress_item(p.attack_ticks, held_id);
-        if progress < 1.0 {
-            let step = combat::attack_cooldown_step(progress, COOLDOWN_HUD_STEPS);
-            if step != s.peers[i].cooldown_hud_step {
-                format_cooldown_actionbar(step, g_sess_lc);
-                g_sess_pkt.clear();
-                bedrock_packets::encode_set_title(g_sess_pkt, bedrock_packets::TITLE_ACTIONBAR, g_sess_lc, 0, 4, 0);
-                send_reliable(s, i, g_sess_pkt);
-                s.peers[i].cooldown_hud_step = step as i8;
-            }
-        } else if s.peers[i].cooldown_hud_step >= 0 {
-            g_sess_pkt.clear();
-            bedrock_packets::encode_set_title(g_sess_pkt, bedrock_packets::TITLE_ACTIONBAR, "", 0, 0, 0);
-            send_reliable(s, i, g_sess_pkt);
-            s.peers[i].cooldown_hud_step = -1;
-        }
     }
 }

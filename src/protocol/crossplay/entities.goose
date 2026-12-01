@@ -52,10 +52,14 @@ fn sync_mobs(
         if m.alive {
             if !m.spawned_net {
                 java_packets::encode_spawn_mob(jmob_wire, m);
-                var btype: u8[>..] = [];
-                ensure_mc_prefix(mob::def_by_id(m.species).name, btype);
                 let on_fire = m.fire_ticks > 0;
                 let ignited = m.fuse_progress > 0;
+                let angry = mob::is_mob_angry(m);
+                if m.species == mob::MOB_WOLF && angry {
+                    java_packets::encode_wolf_anger_metadata(jmob_wire, m.entity_id, true);
+                }
+                var btype: u8[>..] = [];
+                ensure_mc_prefix(mob::def_by_id(m.species).name, btype);
                 var bsp: u8[>..] = [];
                 bedrock_packets::encode_add_actor_mob(
                     bsp,
@@ -71,10 +75,12 @@ fn sync_mobs(
                     m.size,
                     on_fire,
                     ignited,
+                    angry,
                 );
                 bedrock_proto::broadcast_game_packet(bsrv, bsp);
                 m.last_on_fire_net = on_fire;
                 m.last_ignited_net = ignited;
+                m.last_angry_net = angry;
                 m.spawned_net = true;
             } else {
                 java_packets::encode_entity_position_sync(jmob_wire, m.entity_id, m.x, m.y, m.z, m.yaw, m.head_pitch, m.on_ground);
@@ -94,7 +100,11 @@ fn sync_mobs(
                 bedrock_proto::broadcast_game_packet(bsrv, bmv);
                 let on_fire = m.fire_ticks > 0;
                 let ignited = m.fuse_progress > 0;
-                if on_fire != m.last_on_fire_net || ignited != m.last_ignited_net {
+                let angry = mob::is_mob_angry(m);
+                if on_fire != m.last_on_fire_net || ignited != m.last_ignited_net || angry != m.last_angry_net {
+                    if m.species == mob::MOB_WOLF && angry != m.last_angry_net {
+                        java_packets::encode_wolf_anger_metadata(jmob_wire, m.entity_id, angry);
+                    }
                     var btype: u8[>..] = [];
                     ensure_mc_prefix(mob::def_by_id(m.species).name, btype);
                     var bmd: u8[>..] = [];
@@ -107,18 +117,34 @@ fn sync_mobs(
                         on_fire,
                         ignited,
                         m.ai_tick as! u64,
+                        angry,
                     );
                     bedrock_proto::broadcast_game_packet(bsrv, bmd);
                     m.last_on_fire_net = on_fire;
                     m.last_ignited_net = ignited;
+                    m.last_angry_net = angry;
                 }
             }
         } else if m.spawned_net && !m.despawn_notified {
-            java_packets::encode_remove_entity(jmob_wire, m.entity_id);
-            var brem: u8[>..] = [];
-            bedrock_packets::encode_remove_actor(brem, m.entity_id);
-            bedrock_proto::broadcast_game_packet(bsrv, brem);
-            m.despawn_notified = true;
+            if m.death_anim_ticks > 0 {
+                if !m.death_notified {
+                    java_packets::encode_mob_health_metadata(jmob_wire, m.entity_id, 0.0);
+                    java_packets::encode_entity_event(jmob_wire, m.entity_id, java_packets::ENTITY_EVENT_DEATH);
+                    var bdie: u8[>..] = [];
+                    bedrock_packets::encode_actor_event(bdie, m.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
+                    bedrock_proto::broadcast_game_packet(bsrv, bdie);
+                    m.death_notified = true;
+                }
+            } else {
+                if m.death_notified {
+                    java_packets::encode_entity_event(jmob_wire, m.entity_id, java_packets::ENTITY_EVENT_DEATH_POOF);
+                }
+                java_packets::encode_remove_entity(jmob_wire, m.entity_id);
+                var brem: u8[>..] = [];
+                bedrock_packets::encode_remove_actor(brem, m.entity_id);
+                bedrock_proto::broadcast_game_packet(bsrv, brem);
+                m.despawn_notified = true;
+            }
         }
     }
     if jmob_wire.len > 0 {
@@ -224,6 +250,20 @@ fn sync_drops(
         if pidx >= 0 {
             let drop_id = drop_store.items[pidx].id;
             let picked = drop_store.items[pidx].stack;
+            var before_ids: u16[36] = [0; 36];
+            var before_cnt: u8[36]  = [0; 36];
+            var before_dmg: i16[36] = [0; 36];
+            let is_bedrock_picker = match p.edition {
+                Bedrock => true,
+                _ => false,
+            };
+            if is_bedrock_picker {
+                for si in 36 {
+                    before_ids[si] = p.inventory[si].item_id;
+                    before_cnt[si] = p.inventory[si].count;
+                    before_dmg[si] = p.inventory[si].durability;
+                }
+            }
             if player::give_item(p, picked) {
                 drops::claim_drop_at(drop_store, pidx);
                 if has_java {
@@ -240,7 +280,14 @@ fn sync_drops(
                 }
                 match p.edition {
                     Java => { java_proto::sync_player_hotbar(jsrv, p.entity_id, p); },
-                    Bedrock => { bedrock_proto::sync_player_inventory(bsrv, p.entity_id, p); },
+                    Bedrock => {
+                        for si in 36 {
+                            let st = p.inventory[si];
+                            if st.item_id != before_ids[si] || st.count != before_cnt[si] || st.durability != before_dmg[si] {
+                                bedrock_proto::sync_player_inventory_slot(bsrv, p.entity_id, si, p);
+                            }
+                        }
+                    },
                 }
             } else {
                 // Inventory full: keep existing drop alive with a short retry cooldown (no ghost re-spawn).
@@ -400,15 +447,23 @@ fn publish_mob_sounds(
     var sent:   i32     = 0;
     for ev in mobs.pending_sounds {
         if ev.sound_id.len == 0 { continue; }
+        var mob_cat: i32 = sound::SOUND_CAT_HOSTILE;
+        for m in mobs.mobs {
+            if m.entity_id == ev.mob_id {
+                let def = mob::def_by_id(m.species);
+                mob_cat = if def.hostile { sound::SOUND_CAT_HOSTILE } else { sound::SOUND_CAT_NEUTRAL };
+                break;
+            }
+        }
         let jcat: i32 = match ev.kind {
-            Ambient => 8, // AMBIENT
-            Hurt => 0, // MASTER
-            Death => 0, // MASTER
-            Shoot => 5, // HOSTILE
-            Fuse => 5, // HOSTILE
-            _ => 5,
+            Ambient => mob_cat,
+            Hurt => mob_cat,
+            Death => mob_cat,
+            Shoot => sound::SOUND_CAT_HOSTILE,
+            Fuse => sound::SOUND_CAT_HOSTILE,
+            _ => mob_cat,
         };
-        java_packets::encode_sound(jsound, ev.sound_id, jcat, ev.x, ev.y, ev.z, ev.volume, ev.pitch, 0);
+        java_packets::encode_sound(jsound, ev.sound_id, jcat, ev.x, ev.y, ev.z, ev.volume, ev.pitch, random_seed() as! i64);
         // Bedrock Protocol 2225 LevelSoundEvent string identifiers
         let btype: const u8[:] = match ev.kind {
             Shoot => "bow",

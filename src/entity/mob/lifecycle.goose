@@ -19,11 +19,17 @@ fn clear_queues(s: Store&) {
     s.pending_throws.clear();
 }
 
+fn mob_voice_pitch() -> f32 {
+    let r1: f32 = (random_seed() & 0xFFFFFF) / 16777216.0;
+    let r2: f32 = (random_seed() & 0xFFFFFF) / 16777216.0;
+    return (r1 - r2) * 0.2 + 1.0;
+}
+
 fn push_sound(s: Store&, m: MobEntity&, def: MobDef, skind: sound::SoundKind, vol: f32, pitch: f32) {
     let sid = sound::sound_for_kind(def.name, skind);
     if sid.len == 0 { return; }
     if s.pending_sounds.len >= MAX_QUEUE_LEN { s.pending_sounds.clear(); }
-    let eff_pitch = if m.baby { pitch * 1.5 } else { pitch };
+    let eff_pitch = if m.baby { pitch + 0.5 } else { pitch };
     s.pending_sounds.push(sound::make_emit(m.entity_id, skind, sid, def.name, vol, eff_pitch, m.x, m.y, m.z));
 }
 
@@ -131,6 +137,10 @@ fn alive_count(s: Store&) -> i64 {
     return c;
 }
 
+fn is_mob_angry(m: MobEntity&) -> bool {
+    return m.alive && (m.provoked || m.anger_target_id >= 0);
+}
+
 // --- Feeding & Breeding (love mode 600t, baby growth 24000t, cooldown 6000t) ---
 
 fn is_breed_food(def: MobDef, item_name: const u8[:]) -> bool {
@@ -166,12 +176,169 @@ fn feed_mob(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
     return true;
 }
 
+fn is_horse_food(item_name: const u8[:]) -> bool {
+    return item_name == "minecraft:sugar"
+        || item_name == "minecraft:wheat"
+        || item_name == "minecraft:apple"
+        || item_name == "minecraft:golden_carrot"
+        || item_name == "minecraft:golden_apple"
+        || item_name == "minecraft:enchanted_golden_apple"
+        || item_name == "minecraft:hay_block"
+        || item_name == "sugar"
+        || item_name == "wheat"
+        || item_name == "apple"
+        || item_name == "golden_carrot"
+        || item_name == "golden_apple"
+        || item_name == "enchanted_golden_apple"
+        || item_name == "hay_block";
+}
+
+fn is_horse_saddle(item_name: const u8[:]) -> bool {
+    return item_name == "minecraft:saddle" || item_name == "saddle";
+}
+
+fn is_horse_armor(item_name: const u8[:]) -> bool {
+    return item_name == "minecraft:leather_horse_armor"
+        || item_name == "minecraft:iron_horse_armor"
+        || item_name == "minecraft:golden_horse_armor"
+        || item_name == "minecraft:diamond_horse_armor"
+        || item_name == "leather_horse_armor"
+        || item_name == "iron_horse_armor"
+        || item_name == "golden_horse_armor"
+        || item_name == "diamond_horse_armor";
+}
+
+fn feed_horse(s: Store&, mob_idx: i64, item_name: const u8[:]) -> bool {
+    if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return false; }
+    if s.mobs[mob_idx].species != MOB_HORSE || !is_horse_food(item_name) { return false; }
+    var heal:       f32 = 2.0;
+    var temper_add: i32 = 3;
+    var can_breed = false;
+    if item_name == "minecraft:sugar" || item_name == "sugar" {
+        heal = 1.0;
+        temper_add = 3;
+    } else if item_name == "minecraft:wheat" || item_name == "wheat" {
+        heal = 2.0;
+        temper_add = 3;
+    } else if item_name == "minecraft:apple" || item_name == "apple" {
+        heal = 3.0;
+        temper_add = 3;
+    } else if item_name == "minecraft:golden_carrot" || item_name == "golden_carrot" {
+        heal = 4.0;
+        temper_add = 5;
+        can_breed = true;
+    } else if item_name == "minecraft:golden_apple" || item_name == "golden_apple"
+        || item_name == "minecraft:enchanted_golden_apple" || item_name == "enchanted_golden_apple" {
+        heal = 10.0;
+        temper_add = 10;
+        can_breed = true;
+    } else if item_name == "minecraft:hay_block" || item_name == "hay_block" {
+        heal = 20.0;
+        temper_add = 5;
+    }
+    var used = false;
+    if s.mobs[mob_idx].health < s.mobs[mob_idx].max_health {
+        s.mobs[mob_idx].health += heal;
+        if s.mobs[mob_idx].health > s.mobs[mob_idx].max_health {
+            s.mobs[mob_idx].health = s.mobs[mob_idx].max_health;
+        }
+        used = true;
+    }
+    if s.mobs[mob_idx].baby {
+        let rem = -s.mobs[mob_idx].age_ticks;
+        let boost = if rem >= 10 { rem / 10 } else { 1 };
+        s.mobs[mob_idx].age_ticks += boost;
+        if s.mobs[mob_idx].age_ticks >= 0 {
+            s.mobs[mob_idx].age_ticks = 0;
+            s.mobs[mob_idx].baby = false;
+        }
+        used = true;
+    } else {
+        if !s.mobs[mob_idx].tamed {
+            s.mobs[mob_idx].temper += temper_add;
+            if s.mobs[mob_idx].temper >= 100 {
+                s.mobs[mob_idx].temper = 100;
+                s.mobs[mob_idx].tamed = true;
+            }
+            used = true;
+        }
+        if can_breed && s.mobs[mob_idx].tamed && s.mobs[mob_idx].breed_cooldown <= 0 && s.mobs[mob_idx].love_ticks <= 0 {
+            s.mobs[mob_idx].love_ticks = LOVE_DURATION_TICKS;
+            used = true;
+        }
+    }
+    return used;
+}
+
 // --- Damage, Knockback, Retaliation, Panic & Split-on-Death ---
+
+struct PendingBeeAnger {
+    x:           i32 = 0,
+    y:           i32 = 0,
+    z:           i32 = 0,
+    attacker_id: i32 = -1,
+    spawn_count: i32 = 0,
+}
+
+var g_pending_bee_anger: PendingBeeAnger[..16] = [];
+
+fn queue_bee_hive_anger(bx: i32, by: i32, bz: i32, attacker_id: i32, spawn_count: i32) {
+    if attacker_id < 0 || g_pending_bee_anger.len >= 16 { return; }
+    g_pending_bee_anger.push(PendingBeeAnger {
+        x:           bx,
+        y:           by,
+        z:           bz,
+        attacker_id: attacker_id,
+        spawn_count: spawn_count,
+    });
+}
+
+// Spawn angry bees emerging from a disturbed bee_nest/beehive and provoke nearby bees within 16 blocks.
+fn flush_pending_bee_anger(s: Store&) {
+    if g_pending_bee_anger.len == 0 { return; }
+    for ev in g_pending_bee_anger {
+        let cx = (ev.x as f64) + 0.5;
+        let cy = (ev.y as f64) + 0.5;
+        let cz = (ev.z as f64) + 0.5;
+        // Provoke existing bees within 16 blocks
+        for i in s.mobs.len {
+            if !s.mobs[i].alive || s.mobs[i].species != MOB_BEE { continue; }
+            let dx = s.mobs[i].x - cx;
+            let dy = s.mobs[i].y - cy;
+            let dz = s.mobs[i].z - cz;
+            if dx * dx + dy * dy + dz * dz <= 256.0 {
+                s.mobs[i].provoked = true;
+                s.mobs[i].hurt_by_entity_id = ev.attacker_id;
+                s.mobs[i].hurt_by_tick = s.mobs[i].ai_tick;
+                s.mobs[i].anger_target_id = ev.attacker_id;
+                s.mobs[i].anger_expire_tick = s.mobs[i].ai_tick + NEUTRAL_ANGER_TICKS;
+                s.mobs[i].target_entity_id = ev.attacker_id;
+            }
+        }
+        // Spawn bees emerging from inside the hive/nest (capped at 3)
+        let cnt = if ev.spawn_count > 3 { 3 } else if ev.spawn_count < 0 { 0 } else { ev.spawn_count };
+        for si in cnt {
+            let off_x = ((si as f64) - 1.0) * 0.35;
+            let off_z = if (si & 1) == 0 { 0.3 } else { -0.3 };
+            let eid = spawn_with_options(s, MOB_BEE, cx + off_x, cy + 0.2, cz + off_z, 1, false);
+            let midx = find_by_entity_id(s, eid);
+            if midx >= 0 {
+                s.mobs[midx].provoked = true;
+                s.mobs[midx].hurt_by_entity_id = ev.attacker_id;
+                s.mobs[midx].hurt_by_tick = s.mobs[midx].ai_tick;
+                s.mobs[midx].anger_target_id = ev.attacker_id;
+                s.mobs[midx].anger_expire_tick = s.mobs[midx].ai_tick + NEUTRAL_ANGER_TICKS;
+                s.mobs[midx].target_entity_id = ev.attacker_id;
+            }
+        }
+    }
+    g_pending_bee_anger.clear();
+}
 
 fn alert_pack_anger(s: Store&, source_idx: i64, attacker_id: i32) {
     if attacker_id < 0 { return; }
     let sp = s.mobs[source_idx].species;
-    if sp != MOB_WOLF && sp != MOB_ZOMBIFIED_PIGLIN { return; }
+    if sp != MOB_WOLF && sp != MOB_ZOMBIFIED_PIGLIN && sp != MOB_BEE { return; }
     let sx = s.mobs[source_idx].x;
     let sy = s.mobs[source_idx].y;
     let sz = s.mobs[source_idx].z;
@@ -247,7 +414,12 @@ fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
         s.mobs[mob_idx].health = 0.0;
         s.mobs[mob_idx].alive = false;
         s.mobs[mob_idx].despawn = true;
-        push_sound(s, s.mobs[mob_idx], def, sound::SoundKind.Death, 1.0, 1.0);
+        s.mobs[mob_idx].death_anim_ticks = DEATH_ANIM_TICKS;
+        s.mobs[mob_idx].death_notified = false;
+        s.mobs[mob_idx].provoked = false;
+        s.mobs[mob_idx].anger_target_id = -1;
+        s.mobs[mob_idx].target_entity_id = -1;
+        push_sound(s, s.mobs[mob_idx], def, sound::SoundKind.Death, 1.0, mob_voice_pitch());
         if def.split_on_death && s.mobs[mob_idx].size > 1 {
             let child_sz = s.mobs[mob_idx].size / 2;
             let cx = s.mobs[mob_idx].x;
@@ -259,6 +431,6 @@ fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
         }
         return def.xp_drop;
     }
-    push_sound(s, s.mobs[mob_idx], def, sound::SoundKind.Hurt, 1.0, 1.0);
+    push_sound(s, s.mobs[mob_idx], def, sound::SoundKind.Hurt, 1.0, mob_voice_pitch());
     return 0;
 }

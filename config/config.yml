@@ -71,3 +71,9 @@ bedrock:
   authDisabled: true
   maxPlayers: 2
   viewDistance: 10
+
+resourcePacks:
+  directory: "packs"
+  autoDiscover: true
+  javaHttpPort: 25567
+  entries:

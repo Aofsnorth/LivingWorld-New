@@ -200,15 +200,21 @@ fn sync_player_positions(
                 if p.online {
                     if !p.bedrock_spawned {
                         var bpl: u8[>..] = [];
-                        bedrock_packets::encode_player_list_add_skin(
+                        bedrock_packets::encode_player_list_add_full(
                             bpl,
                             p.uuid,
                             p.entity_id,
                             p.username,
+                            p.xuid,
+                            p.playfab_id,
                             p.skin_rgba,
                             p.skin_width,
                             p.skin_height,
                             p.skin_slim,
+                            p.cape_rgba,
+                            p.cape_width,
+                            p.cape_height,
+                            p.cape_id,
                         );
                         bedrock_proto::broadcast_game_packet(bsrv, bpl);
                         var bap: u8[>..] = [];
@@ -216,7 +222,7 @@ fn sync_player_positions(
                         bedrock_proto::broadcast_game_packet(bsrv, bap);
                         if p.skin_rgba.len > 0 && p.skin_width > 0 && p.skin_height > 0 {
                             var bsk: u8[>..] = [];
-                            bedrock_packets::encode_player_skin(
+                            bedrock_packets::encode_player_skin_full(
                                 bsk,
                                 p.uuid,
                                 p.entity_id,
@@ -224,6 +230,10 @@ fn sync_player_positions(
                                 p.skin_width,
                                 p.skin_height,
                                 p.skin_slim,
+                                p.cape_rgba,
+                                p.cape_width,
+                                p.cape_height,
+                                p.cape_id,
                             );
                             if bsk.len > 0 {
                                 bedrock_proto::broadcast_game_packet(bsrv, bsk);

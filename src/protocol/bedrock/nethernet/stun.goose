@@ -124,6 +124,50 @@ fn nn_is_stun_binding_request(data: const u8[:]) -> bool {
     return data[0] == 0x00 && data[1] == 0x01;
 }
 
+struct StunBindingRequest {
+    has_username:  bool     = false,
+    remote_ufrag:  u8[..32] = "",
+    use_candidate: bool     = false,
+}
+
+// Parses a STUN Binding Request, extracting <remote_ufrag> from USERNAME (0x0006)
+// and whether USE-CANDIDATE (0x0025) is present.
+fn nn_parse_stun_binding_request(data: const u8[:]) -> StunBindingRequest, bool {
+    var res = StunBindingRequest {};
+    if !nn_is_stun_binding_request(data) { return res, false; }
+    let msg_len_u16, ok_ml = binary::read_u16be(data, 2);
+    if !ok_ml { return res, false; }
+    let end = 20 + (msg_len_u16 as i64);
+    let lim = if end <= data.len { end } else { data.len };
+    var off: i64 = 20;
+    while off + 4 <= lim {
+        let atype, ok_at = binary::read_u16be(data, off);
+        let alen_u16, ok_al = binary::read_u16be(data, off + 2);
+        if !ok_at || !ok_al { return res, false; }
+        let alen = alen_u16 as i64;
+        off += 4;
+        if off + alen > lim { return res, false; }
+        if atype == 0x0006 {
+            let val = data[off..off + alen];
+            for i in val.len {
+                if val[i] == ':' && i + 1 < val.len {
+                    res.remote_ufrag.clear();
+                    let rem = val[i + 1..];
+                    let n = if rem.len < 32 { rem.len } else { 32 };
+                    for j in n { res.remote_ufrag.push(rem[j]); }
+                    res.has_username = true;
+                    break;
+                }
+            }
+        } else if atype == 0x0025 {
+            res.use_candidate = true;
+        }
+        let padded = ((alen + 3) / 4) * 4;
+        off += padded;
+    }
+    return res, true;
+}
+
 // Extracts <remote_ufrag> from STUN USERNAME attribute (0x0006, "<local>:<remote>").
 fn nn_parse_stun_username_remote(data: const u8[:], out: u8[>..]&) -> bool {
     if !nn_is_stun_packet(data) { return false; }

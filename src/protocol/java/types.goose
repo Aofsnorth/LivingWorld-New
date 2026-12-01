@@ -57,6 +57,10 @@ struct JavaConn {
     last_keep_alive_id:    i64                = -1,
     tx_error:              bool               = false,
     death_sent:            bool               = false,
+    pending_death_health:  bool               = false,
+    respawn_tick:          i64                = -1,
+    receives_waypoints:    bool               = false,
+    tracked_motion:        f64[3]             = [0.0; 3],
     cfg_known_packs_ack:   bool               = false,
     cfg_registries_sent:   bool               = false,
     cfg_wait_polls:        i32                = 0,
@@ -105,26 +109,71 @@ struct JavaEffectRelay {
     data:      i32 = 0,
 }
 
+// Snapshot a dirty air field at simulation tick T for tracking at T+1.
+struct JavaAirMetadata {
+    entity_id:      i32  = 0,
+    air:            i16  = 0,
+    health:         f32  = 0.0,
+    include_health: bool = false,
+}
+
+struct JavaContactMetadata {
+    entity_id:      i32  = 0,
+    flags:          u8   = 0,
+    health:         f32  = 0.0,
+    include_flags:  bool = false,
+    include_health: bool = false,
+}
+
+struct JavaMotionUpdate {
+    entity_id:     i32  = 0,
+    motion_x:      f64  = 0.0,
+    motion_y:      f64  = 0.0,
+    motion_z:      f64  = 0.0,
+    include_owner: bool = false,
+}
+
+struct JavaMeleeVitals {
+    entity_id:  i32,
+    health:     f32,
+    food:       i32,
+    saturation: f32,
+}
+
+// Published player position shared by all Java locator bar receivers.
+struct PlayerWaypoint {
+    tracked:        bool = false,
+    available_tick: i64  = 0,
+    x:              i32  = 0,
+    y:              i32  = 0,
+    z:              i32  = 0,
+}
+
 root struct Server {
-    listen_fd:                i64                   = -1,
-    port:                     i32                   = 25565,
-    motd:                     u8[..128]             = "LivingWorld Server (Goose)",
-    max_p:                    i32                   = 20,
-    view_dist:                i32                   = 10,
-    sim_dist:                 i32                   = 10,
-    default_gamemode:         i32                   = 0,
-    difficulty:               u8                    = 2,
-    online_mode:              bool                  = false,
-    skin_source:              u8[..16]              = "auto",
-    mineskin_api_key:         u8[..128]             = "",
-    enable_compression:       bool                  = true,
-    tick_count:               i64                   = 0,
-    conns:                    JavaConn[>..]         = [],
-    pending_blocks:           JavaBlockRelay[..32]  = [],
-    pending_chats:            JavaChatRelay[..16]   = [],
-    pending_effects:          JavaEffectRelay[..32] = [],
-    pending_contact_metadata: u8[>..]               = [],
-    pending_fire_flags:       u8[>..]               = [],
+    listen_fd:                i64                      = -1,
+    port:                     i32                      = 25565,
+    motd:                     u8[..128]                = "LivingWorld Server (Goose)",
+    max_p:                    i32                      = 20,
+    view_dist:                i32                      = 10,
+    sim_dist:                 i32                      = 10,
+    default_gamemode:         i32                      = 0,
+    difficulty:               u8                       = 2,
+    online_mode:              bool                     = false,
+    skin_source:              u8[..16]                 = "auto",
+    mineskin_api_key:         u8[..128]                = "",
+    enable_compression:       bool                     = true,
+    locator_bar:              bool                     = true,
+    waypoints:                PlayerWaypoint[>..]      = [],
+    tick_count:               i64                      = 0,
+    conns:                    JavaConn[>..]            = [],
+    pending_blocks:           JavaBlockRelay[..32]     = [],
+    pending_chats:            JavaChatRelay[..16]      = [],
+    pending_effects:          JavaEffectRelay[..32]    = [],
+    pending_contact_metadata: JavaContactMetadata[>..] = [],
+    pending_air_metadata:     JavaAirMetadata[>..]     = [],
+    pending_fire_flags:       JavaContactMetadata[>..] = [],
+    pending_motion:           JavaMotionUpdate[>..]    = [],
+    pending_melee_vitals:     JavaMeleeVitals[>..]     = [],
 }
 
 fn parse_difficulty(s: const u8[:]) -> u8 {
@@ -142,6 +191,7 @@ fn start(s: Server&, cfg: config::Config) -> bool {
     s.default_gamemode = cfg.default_gamemode;
     s.difficulty = parse_difficulty(cfg.world.difficulty);
     s.online_mode = cfg.java.online_mode;
+    s.locator_bar = cfg.world.locator_bar;
     s.skin_source.clear();
     for i in cfg.java.skin_source.len {
         if i < 16 { s.skin_source.push(cfg.java.skin_source[i]); }

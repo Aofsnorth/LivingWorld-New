@@ -737,16 +737,18 @@ def _fast_login(bot: Bedrock2666Bot) -> bool:
     bot.send_game_packet(PK_LOGIN, build_offline_login_payload(bot.username, BEDROCK_PROTOCOL))
     bot.logged_in = True
 
+    sent_download_done = False
     sent_rp_done = False
     sent_chunk_radius = False
     sent_init = False
     deadline = time.perf_counter() + 5.0
     while time.perf_counter() < deadline and not (bot.spawned and bot.chunks_received > 0 and sent_init):
         bot._poll_once(0.02)
-        if not sent_rp_done and (
-            str(PK_RESOURCE_PACKS_INFO) in bot.packet_counts
-            or str(PK_RESOURCE_PACK_STACK) in bot.packet_counts
-        ):
+        if not sent_download_done and str(PK_RESOURCE_PACKS_INFO) in bot.packet_counts:
+            bot.send_game_packet(PK_RESOURCE_PACK_CLIENT_RESP,
+                                 encode_varuint32(2) + encode_string("downloadingfinished"))
+            sent_download_done = True
+        if sent_download_done and not sent_rp_done and str(PK_RESOURCE_PACK_STACK) in bot.packet_counts:
             bot.send_game_packet(
                 PK_RESOURCE_PACK_CLIENT_RESP,
                 encode_varuint32(3) + encode_string("resourcepackstackfinished"),

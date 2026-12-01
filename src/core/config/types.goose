@@ -50,25 +50,50 @@ struct JavaConfig {
 }
 
 struct BedrockConfig {
-    bind:          u8[..32] = "0.0.0.0",
-    advertise_ip:  u8[..64] = "",
-    port:          i32      = 19132,
-    auth_disabled: bool     = true,
-    max_players:   i32      = 20,
-    view_distance: i32      = 8,
+    bind:                  u8[..32]  = "0.0.0.0",
+    advertise_ip:          u8[..64]  = "",
+    port:                  i32       = 19132,
+    auth_disabled:         bool      = true,
+    max_players:           i32       = 20,
+    view_distance:         i32       = 8,
+    resource_pack_path:    u8[..128] = "",
+    resource_pack_subpack: u8[..64]  = "",
+}
+
+enum PackAudience {
+    Both,
+    Java,
+    Bedrock,
+    Disabled,
+}
+
+struct ResourcePackConfig {
+    path:     u8[..128]    = "",
+    editions: PackAudience = PackAudience.Both,
+    subpack:  u8[..64]     = "",
+    required: bool         = false,
+}
+
+struct ResourcePacksConfig {
+    directory:      u8[..128]                = "packs",
+    auto_discover:  bool                     = true,
+    java_http_port: i32                      = 25567,
+    java_base_url:  u8[..128]                = "",
+    entries:        ResourcePackConfig[..32] = [],
 }
 
 struct Config {
-    server_name:      u8[..64]       = "LivingWorld Server",
-    motd:             u8[..128]      = "LivingWorld Server (Goose)",
-    plugins_dir:      u8[..128]      = "",
-    default_gamemode: i32            = 0,
-    mechanics_mode:   u8[..16]       = "java",
-    default_op:       u8[..32]       = "Aofsnorth",
-    ops:              u8[..32][..64] = [],
-    world:            WorldConfig    = WorldConfig {},
-    java:             JavaConfig     = JavaConfig {},
-    bedrock:          BedrockConfig  = BedrockConfig {},
+    server_name:      u8[..64]            = "LivingWorld Server",
+    motd:             u8[..128]           = "LivingWorld Server (Goose)",
+    plugins_dir:      u8[..128]           = "",
+    default_gamemode: i32                 = 0,
+    mechanics_mode:   u8[..16]            = "java",
+    default_op:       u8[..32]            = "Aofsnorth",
+    ops:              u8[..32][..64]      = [],
+    world:            WorldConfig         = WorldConfig {},
+    java:             JavaConfig          = JavaConfig {},
+    bedrock:          BedrockConfig       = BedrockConfig {},
+    resource_packs:   ResourcePacksConfig = ResourcePacksConfig {},
 }
 
 fn default_config() -> Config {

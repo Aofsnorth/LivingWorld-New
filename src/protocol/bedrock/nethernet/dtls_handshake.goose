@@ -406,6 +406,9 @@ fn dtls_handle_datagram(
                 }
             }
         } else {
+            if sess.state < DTLS_STATE_CCS_RX {
+                continue;
+            }
             var plain: u8[>..] = [];
             if !dtls_decrypt_record(sess, ct, ver_maj, ver_min, rec_epoch, rec_seq, frag, plain) {
                 var dlog: u8[>..] = [];

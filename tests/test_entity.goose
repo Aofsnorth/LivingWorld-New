@@ -25,7 +25,11 @@ import lw.entity.vehicle.minecart;
 fn run_all() {
     test_player_lifecycle_and_md5_uuid();
     test_all_20_status_effects();
+    test_absorption_lifecycle_and_damage();
     test_player_crit_environment_and_death_messages();
+    test_java_drowning_recovery();
+    test_java_interrupted_fire_contact();
+    test_java_resistant_fire_contact();
     test_player_persistence_json_and_quarantine();
     test_spatial_negative_coords_and_player_push();
     test_astar_pathfinding_smoothing_and_profiles();
@@ -34,6 +38,100 @@ fn run_all() {
     test_projectiles_7_kinds_and_explosions();
     test_minecart_rail_placement_physics_mount_and_break();
     print("[PASS] test_entity");
+}
+
+fn test_java_drowning_recovery() {
+    var w = world::World { seed: 42 };
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "DrowningRecovery", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+    world::set_block(w, 0, 64, 0, blocks::WATER);
+    world::set_block(w, 0, 65, 0, blocks::WATER);
+    for i in 319 {
+        let env = player::tick_player_environment(p, w);
+        assert(env.damage == 0.0 && !env.drowning_only);
+        assert(p.air_supply == 299 - i as i16);
+    }
+    let hit = player::tick_player_environment(p, w);
+    assert(hit.drowning_only && !hit.died && hit.damage == 2.0);
+    assert(p.air_supply == 0 && p.health == 18.0);
+    for _ in 4 { let _ = player::tick_player_environment(p, w); }
+    assert(p.air_supply == -4);
+    world::set_block(w, 0, 64, 0, blocks::AIR);
+    world::set_block(w, 0, 65, 0, blocks::AIR);
+    let _ = player::tick_player_environment(p, w);
+    assert(p.air_supply == 0 && p.breathing);
+    for i in 75 {
+        let env = player::tick_player_environment(p, w);
+        assert(env.damage == 0.0 && p.health == 18.0);
+        assert(p.air_supply == (i + 1) as i16 * 4);
+    }
+    let _ = player::tick_player_environment(p, w);
+    assert(p.air_supply == 300);
+}
+
+fn test_java_interrupted_fire_contact() {
+    var w = world::World { seed: 42 };
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "InterruptedFire", version::Edition.Java, 0.5, 100.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+    let fire = blocks::id_by_name("minecraft:fire");
+    assert(fire != blocks::AIR);
+    world::set_block(w, 0, 99, 0, blocks::id_by_name("minecraft:netherrack"));
+    world::set_block(w, 0, 100, 0, fire);
+    for i in 8 {
+        let _ = player::tick_player_environment(p, w);
+        assert(p.fire_ticks == -19 + i && !p.on_fire);
+    }
+    world::set_block(w, 0, 100, 0, blocks::AIR);
+    let _ = player::tick_player_environment(p, w);
+    assert(p.fire_ticks == -20 && !p.on_fire);
+    world::set_block(w, 0, 100, 0, fire);
+    for i in 19 {
+        let _ = player::tick_player_environment(p, w);
+        assert(p.fire_ticks == -19 + i && !p.on_fire);
+    }
+    let _ = player::tick_player_environment(p, w);
+    assert(p.fire_ticks == 160 && p.on_fire);
+    // Vanilla's level RNG can extend the positive timer by zero or one
+    // after the decrement. This is not a fixed 160/161 sequence.
+    var saw_extension = false;
+    for _ in 32 {
+        let previous = p.fire_ticks;
+        let _ = player::tick_player_environment(p, w);
+        assert(p.fire_ticks == previous || p.fire_ticks == previous + 1);
+        if p.fire_ticks > previous { saw_extension = true; }
+    }
+    assert(saw_extension);
+    world::set_block(w, 0, 100, 0, blocks::AIR);
+    let previous = p.fire_ticks;
+    let _ = player::tick_player_environment(p, w);
+    assert(p.on_fire && p.fire_ticks == previous - 1);
+}
+
+fn test_java_resistant_fire_contact() {
+    var w = world::World { seed: 42 };
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "ResistantFire", version::Edition.Java, 0.5, 100.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+    assert(player::apply_effect(p, player::EFFECT_FIRE_RESISTANCE, 0, 1200));
+    world::set_block(w, 0, 99, 0, blocks::id_by_name("minecraft:netherrack"));
+    world::set_block(w, 0, 100, 0, blocks::id_by_name("minecraft:fire"));
+    for i in 19 {
+        let env = player::tick_player_environment(p, w);
+        assert(env.damage == 0.0 && p.health == 20.0);
+        assert(p.fire_ticks == -19 + i && !p.on_fire);
+    }
+    let env = player::tick_player_environment(p, w);
+    assert(env.damage == 0.0 && p.health == 20.0 && p.fire_ticks == 160 && p.on_fire);
+    world::set_block(w, 0, 100, 0, blocks::AIR);
+    for i in 30 {
+        let residual = player::tick_player_environment(p, w);
+        assert(residual.damage == 0.0 && p.health == 20.0 && p.on_fire && p.fire_ticks == 159 - i);
+    }
+    world::set_block(w, 0, 100, 0, blocks::WATER);
+    let _ = player::tick_player_environment(p, w);
+    assert(!p.on_fire && p.fire_ticks == -20 && p.health == 20.0);
 }
 
 fn hex_of_16(bytes: const u8[16], out: u8[>..]&) {
@@ -208,6 +306,66 @@ fn test_all_20_status_effects() {
     assert(pmgr.players[idx].pending_death_msg == "EffectTester withered away");
 }
 
+fn test_absorption_lifecycle_and_damage() {
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "AbsorbTester", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let p .= pmgr.players[idx];
+    p.health = 18.0;
+
+    // 1. Grant Absorption I (amp=0, 30s = 600 ticks): 4.0 shield HP, max_absorption = 4.0
+    assert(player::apply_effect(p, player::EFFECT_ABSORPTION, 0, 600));
+    assert(player::has_effect(p, player::EFFECT_ABSORPTION));
+    assert(abs((p.absorption as f64) - 4.0) < 0.001);
+    assert(abs((p.max_absorption as f64) - 4.0) < 0.001);
+
+    // 2. Fully absorbed hit (2.0 dmg): shield 4.0 -> 2.0, normal HP unchanged (18.0)
+    let dealt1 = player::apply_damage(p, 2.0, false, true);
+    assert(abs(dealt1 - 2.0) < 0.001);
+    assert(abs((p.absorption as f64) - 2.0) < 0.001);
+    assert(abs((p.health as f64) - 18.0) < 0.001);
+    assert(p.last_damage_absorbed_only);
+    assert(player::has_effect(p, player::EFFECT_ABSORPTION));
+
+    // 3. Depleting hit (4.0 dmg): shield 2.0 -> 0.0, remaining 2.0 reduces normal HP 18.0 -> 16.0,
+    //    and EFFECT_ABSORPTION is automatically removed on depletion.
+    p.invuln_ticks = 0;
+    let dealt2 = player::apply_damage(p, 4.0, false, true);
+    assert(abs(dealt2 - 4.0) < 0.001);
+    assert(p.absorption == 0.0);
+    assert(p.max_absorption == 0.0);
+    assert(abs((p.health as f64) - 16.0) < 0.001);
+    assert(!p.last_damage_absorbed_only);
+    assert(!player::has_effect(p, player::EFFECT_ABSORPTION));
+
+    // 4. Environmental damage also deducts shield HP before normal HP
+    assert(player::apply_effect(p, player::EFFECT_ABSORPTION, 0, 600));
+    let died = player::apply_env_damage(p, 2.0, "cactus", false);
+    assert(!died);
+    assert(abs((p.absorption as f64) - 2.0) < 0.001);
+    assert(abs((p.health as f64) - 16.0) < 0.001);
+    assert(p.last_damage_absorbed_only);
+
+    // 5. Explicit remove_effect clears shield HP and max_absorption
+    assert(player::remove_effect(p, player::EFFECT_ABSORPTION));
+    assert(p.absorption == 0.0 && p.max_absorption == 0.0);
+
+    // 6. Absorption II (amp=1, 20 ticks): 8.0 shield HP, expires cleanly after 20 ticks
+    assert(player::apply_effect(p, player::EFFECT_ABSORPTION, 1, 20));
+    assert(abs((p.absorption as f64) - 8.0) < 0.001);
+    assert(abs((p.max_absorption as f64) - 8.0) < 0.001);
+    for _ in 20 { player::tick_all(pmgr, 2); }
+    assert(!player::has_effect(p, player::EFFECT_ABSORPTION));
+    assert(p.absorption == 0.0 && p.max_absorption == 0.0);
+
+    // 7. clear_effects and respawn clear absorption state
+    assert(player::apply_effect(p, player::EFFECT_ABSORPTION, 0, 100));
+    player::clear_effects(p);
+    assert(p.absorption == 0.0 && p.max_absorption == 0.0);
+    assert(player::apply_effect(p, player::EFFECT_ABSORPTION, 0, 100));
+    player::respawn(p, 0.0, 64.0, 0.0);
+    assert(p.absorption == 0.0 && p.max_absorption == 0.0 && !p.last_damage_absorbed_only);
+}
+
 fn test_player_crit_environment_and_death_messages() {
     var w = world::World {};
     world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
@@ -275,8 +433,8 @@ fn test_player_crit_environment_and_death_messages() {
     // Move into water -> fire extinguished immediately
     pmgr.players[idx].x = 10.5;
     pmgr.players[idx].z = 10.5;
-    let _ = player::tick_player_environment(pmgr.players[idx], w);
-    assert(!pmgr.players[idx].on_fire && pmgr.players[idx].fire_ticks == 0);
+    let water_out = player::tick_player_environment(pmgr.players[idx], w);
+    assert(water_out.fire_extinguished && !pmgr.players[idx].on_fire && pmgr.players[idx].fire_ticks == -20);
 
     // Fire Resistance prevents lava damage
     assert(player::apply_effect(pmgr.players[idx], player::EFFECT_FIRE_RESISTANCE, 0, 200));
@@ -299,8 +457,8 @@ fn test_player_crit_environment_and_death_messages() {
         let fl_out = player::tick_player_environment(pmgr.players[idx], w);
         assert(fl_out.damage == 4.0 && pmgr.players[idx].on_fire);
         pmgr.players[idx].x = 18.5;
-        let _ = player::tick_player_environment(pmgr.players[idx], w);
-        assert(!pmgr.players[idx].on_fire && pmgr.players[idx].fire_ticks == 0);
+        let flow_water_out = player::tick_player_environment(pmgr.players[idx], w);
+        assert(flow_water_out.fire_extinguished && !pmgr.players[idx].on_fire && pmgr.players[idx].fire_ticks == -20);
     }
 
     // 1-block-deep water over solid stone must cancel fall damage completely (even when landing on_ground=true)

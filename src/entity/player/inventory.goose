@@ -30,6 +30,12 @@ fn spawn_player(mgr: Manager&, username: const u8[:], ed: version::Edition, x: f
         z:         z,
         gamemode:  gamemode,
     };
+    // Java entities begin with the 20-tick post-extinguish fire immunity timer.
+    // Bedrock retains its existing representation until the BDS oracle is available.
+    if ed == version::Edition.Java {
+        p.fire_ticks = -20;
+        p.motion_y = java_ground_motion_y();
+    }
     copy_name(p.username, username);
     let idx = mgr.players.len;
     mgr.players.push(p);

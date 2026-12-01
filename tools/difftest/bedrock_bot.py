@@ -77,6 +77,7 @@ PK_INVENTORY_CONTENT = 0x31
 PK_LEVEL_CHUNK = 0x3A
 PK_REQUEST_CHUNK_RADIUS = 0x45
 PK_CHUNK_RADIUS_UPDATED = 0x46
+PK_BOSS_EVENT = 0x4A
 PK_COMMAND_REQUEST = 0x4D
 PK_SET_LOCAL_PLAYER_INIT = 0x71
 PK_NETWORK_SETTINGS = 0x8F
@@ -156,6 +157,33 @@ def decode_varuint64(buf: bytes, pos: int = 0) -> tuple[int, int]:
         shift += 7
         if shift > 70:
             raise ValueError("VarUInt64 overflow")
+
+
+def decode_zigzag64(buf: bytes, pos: int = 0) -> tuple[int, int]:
+    u, pos = decode_varuint64(buf, pos)
+    return (u >> 1) ^ -(u & 1), pos
+
+
+def decode_boss_event(body: bytes) -> dict:
+    """Decode Protocol 2225 Cereal BossEventPacket (0x4A)."""
+    boss_uid, pos = decode_zigzag64(body, 0)
+    event_type = body[pos]
+    pos += 1
+    title, pos = decode_string(body, pos)
+    filtered_name, pos = decode_string(body, pos)
+    health_pct = struct.unpack_from("<f", body, pos)[0]
+    pos += 4
+    color = body[pos]
+    overlay = body[pos + 1]
+    return {
+        "boss_uid": boss_uid,
+        "event_type": event_type,
+        "title": title,
+        "filtered_name": filtered_name,
+        "health_pct": health_pct,
+        "color": color,
+        "overlay": overlay,
+    }
 
 
 def encode_string(s: str) -> bytes:
@@ -419,24 +447,23 @@ class Bedrock2666Bot:
 
         # Wait for ResourcePacksInfo / ResourcePackStack / StartGame / PlayStatus
         deadline = time.time() + 10.0
+        sent_download_done = False
         sent_rp_done = False
         sent_chunk_radius = False
         while time.time() < deadline and not self.spawned:
             self._poll_once(0.1)
-            if not sent_rp_done and (
-                str(PK_RESOURCE_PACKS_INFO) in self.packet_counts
-                or str(PK_RESOURCE_PACK_STACK) in self.packet_counts
-                or time.time() > deadline - 8.5
-            ):
+            if not sent_download_done and str(PK_RESOURCE_PACKS_INFO) in self.packet_counts:
+                self.send_game_packet(PK_RESOURCE_PACK_CLIENT_RESP,
+                                      encode_varuint32(2) + encode_string("downloadingfinished"))
+                sent_download_done = True
+            if sent_download_done and not sent_rp_done and str(PK_RESOURCE_PACK_STACK) in self.packet_counts:
                 # Protocol 2225 ResourcePackClientResponse: VarUInt32(3=completed) + string
                 self.send_game_packet(
                     PK_RESOURCE_PACK_CLIENT_RESP,
                     encode_varuint32(3) + encode_string("resourcepackstackfinished"),
                 )
                 sent_rp_done = True
-            if sent_rp_done and not sent_chunk_radius and (
-                str(PK_START_GAME) in self.packet_counts or time.time() > deadline - 7.0
-            ):
+            if sent_rp_done and not sent_chunk_radius and str(PK_START_GAME) in self.packet_counts:
                 self.send_game_packet(PK_REQUEST_CHUNK_RADIUS, encode_zigzag32(6))
                 sent_chunk_radius = True
             if self.chunks_received > 0 and sent_chunk_radius:

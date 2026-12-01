@@ -21,6 +21,8 @@ run_tests.c
 
 # Runtime world saves, keys & logs
 worlds/
+logs/
+package/
 *.log
 *.prof
 permissions.json
@@ -42,3 +44,5 @@ Thumbs.db
 # Local reference data & worktrees (never commit Mojang jars/assets)
 .cache/
 .worktrees/
+/packs/livingworld_bedrock_cooldown.mcpack
+/packs/livingworld_bedrock_boss_cooldown.mcpack

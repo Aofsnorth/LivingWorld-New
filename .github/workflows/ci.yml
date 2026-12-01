@@ -171,6 +171,12 @@ jobs:
           )
           PY
 
+      - name: Enforce layered DAG & edition isolation
+        shell: bash
+        run: |
+          python3 tools/cli/check_deps.py
+          python3 -m unittest tools/cli/test_check_deps.py
+
   static-typecheck:
     name: Static typecheck (server, tests & CLI tools)
     runs-on: ubuntu-latest
@@ -376,11 +382,15 @@ jobs:
           goose version
           goose toolchain
 
+      - name: Generate local Bedrock cooldown pack from pinned Java client
+        run: python tools/codegen/gen_bedrock_cooldown_pack.py --download
+
       - name: Run master test suite
         run: goose run tests/run_tests.goose
 
       - name: Run standalone parity tests
         run: |
+          goose run tests/test_area13_sounds_hud.goose
           goose run tests/test_fluid_parity.goose
           goose run tests/test_door_parity.goose
 

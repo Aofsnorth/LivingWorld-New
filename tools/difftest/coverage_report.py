@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
@@ -639,7 +640,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--markdown", dest="md_out", default="", help="Write Markdown coverage report to file (or '-' for stdout)")
     ap.add_argument("--max-uncovered", type=int, default=100, help="Max uncovered entries listed per registry in Markdown (0 = unlimited)")
     ap.add_argument("--require-scenarios", action="store_true", help="Fail if any registry entry lacks a scenario reference; this is a prerequisite, not oracle verification")
+    ap.add_argument("--runtime-report", action="append", default=[], help="Paired raw difftest report with target-build provenance; repeatable")
+    ap.add_argument("--runtime-binary", default="", help="Restrict observations to the SHA256 of this actual candidate executable")
+    ap.add_argument("--require-runtime", action="store_true", help="Fail if any entry lacks paired runtime observation; not a strict parity certificate")
     args = ap.parse_args(argv)
+    if args.runtime_binary and not (args.runtime_report or args.require_runtime):
+        ap.error("--runtime-binary requires runtime evidence")
 
     report = build_report(
         reports_dir=args.reports_dir,
@@ -647,6 +653,14 @@ def main(argv: list[str] | None = None) -> int:
         scenarios_dir=args.scenarios_dir,
         tests_dir=args.tests_dir,
     )
+    if args.runtime_report or args.require_runtime:
+        from runtime_coverage import runtime_report
+        candidate_sha256 = None
+        if args.runtime_binary:
+            with open(args.runtime_binary, 'rb') as binary:
+                candidate_sha256 = hashlib.file_digest(binary, 'sha256').hexdigest()
+        report['runtime'] = runtime_report(args.runtime_report, report, args.reports_dir, args.data_dir,
+                                           candidate_sha256=candidate_sha256)
 
     if args.json_out:
         if args.json_out == "-":
@@ -667,6 +681,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.summary or (not args.json_out and not args.md_out):
         print(format_summary_text(report))
+
+    if 'runtime' in report:
+        runtime = report['runtime']
+        print('Paired runtime observations (not parity):',
+              sum(x['observed_on_both'] for x in runtime['summary'].values()),
+              '/', sum(x['total'] for x in runtime['summary'].values()), file=sys.stderr)
+        if args.require_runtime and (runtime['rejected'] or not runtime['executions'] or any(
+                x['unobserved'] or not x['total'] for x in runtime['summary'].values())):
+            print('Runtime observation gate FAIL: missing paired observations or invalid evidence', file=sys.stderr)
+            return 1
 
     if args.require_scenarios:
         missing = {reg: stats["total"] - stats["covered_by_scenarios"]

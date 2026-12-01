@@ -1,0 +1,742 @@
+[
+  {
+    "name": "registry_cov_world_particles_batch_01",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "particle minecraft:angry_villager ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:ash ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:block{block_state:\"minecraft:stone\"} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:block_crumble{block_state:\"minecraft:stone\"} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:block_marker{block_state:\"minecraft:stone\"} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:bubble ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:bubble_column_up ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:bubble_pop ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:campfire_cosy_smoke ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:campfire_signal_smoke ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:cherry_leaves ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:cloud ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:composter ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:copper_fire_flame ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:crimson_spore ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:crit ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:current_down ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:damage_indicator ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dolphin ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dragon_breath ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dripping_dripstone_lava ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dripping_dripstone_water ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dripping_honey ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dripping_lava ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dripping_obsidian_tear ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dripping_water ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dust{color:[1.0,0.0,0.0],scale:1.0} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dust_color_transition{from_color:[1.0,0.0,0.0],to_color:[0.0,0.0,1.0],scale:1.0} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dust_pillar{block_state:\"minecraft:stone\"} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:dust_plume ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:effect ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:egg_crack ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:level_particles"
+    ],
+    "coverage_references": {
+      "particle": [
+        "minecraft:angry_villager",
+        "minecraft:ash",
+        "minecraft:block",
+        "minecraft:block_crumble",
+        "minecraft:block_marker",
+        "minecraft:bubble",
+        "minecraft:bubble_column_up",
+        "minecraft:bubble_pop",
+        "minecraft:campfire_cosy_smoke",
+        "minecraft:campfire_signal_smoke",
+        "minecraft:cherry_leaves",
+        "minecraft:cloud",
+        "minecraft:composter",
+        "minecraft:copper_fire_flame",
+        "minecraft:crimson_spore",
+        "minecraft:crit",
+        "minecraft:current_down",
+        "minecraft:damage_indicator",
+        "minecraft:dolphin",
+        "minecraft:dragon_breath",
+        "minecraft:dripping_dripstone_lava",
+        "minecraft:dripping_dripstone_water",
+        "minecraft:dripping_honey",
+        "minecraft:dripping_lava",
+        "minecraft:dripping_obsidian_tear",
+        "minecraft:dripping_water",
+        "minecraft:dust",
+        "minecraft:dust_color_transition",
+        "minecraft:dust_pillar",
+        "minecraft:dust_plume",
+        "minecraft:effect",
+        "minecraft:egg_crack"
+      ],
+      "command": [
+        "particle"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_cov_world_particles_batch_02",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "particle minecraft:elder_guardian ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:electric_spark ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:enchant ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:enchanted_hit ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:end_rod ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:entity_effect{color:[1.0,0.0,0.0,1.0]} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:explosion ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:explosion_emitter ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:falling_dripstone_lava ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:falling_dripstone_water ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:falling_dust{block_state:\"minecraft:sand\"} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:falling_honey ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:falling_lava ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:falling_nectar ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:falling_obsidian_tear ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:falling_spore_blossom ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:falling_water ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:firefly ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:firework ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:fishing ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:flame ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:flash{color:[1.0,1.0,1.0,1.0]} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:geyser ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:geyser_base ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:geyser_plume ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:geyser_poof ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:glow ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:glow_squid_ink ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:gust ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:gust_emitter_large ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:gust_emitter_small ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:happy_villager ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:level_particles"
+    ],
+    "coverage_references": {
+      "particle": [
+        "minecraft:elder_guardian",
+        "minecraft:electric_spark",
+        "minecraft:enchant",
+        "minecraft:enchanted_hit",
+        "minecraft:end_rod",
+        "minecraft:entity_effect",
+        "minecraft:explosion",
+        "minecraft:explosion_emitter",
+        "minecraft:falling_dripstone_lava",
+        "minecraft:falling_dripstone_water",
+        "minecraft:falling_dust",
+        "minecraft:falling_honey",
+        "minecraft:falling_lava",
+        "minecraft:falling_nectar",
+        "minecraft:falling_obsidian_tear",
+        "minecraft:falling_spore_blossom",
+        "minecraft:falling_water",
+        "minecraft:firefly",
+        "minecraft:firework",
+        "minecraft:fishing",
+        "minecraft:flame",
+        "minecraft:flash",
+        "minecraft:geyser",
+        "minecraft:geyser_base",
+        "minecraft:geyser_plume",
+        "minecraft:geyser_poof",
+        "minecraft:glow",
+        "minecraft:glow_squid_ink",
+        "minecraft:gust",
+        "minecraft:gust_emitter_large",
+        "minecraft:gust_emitter_small",
+        "minecraft:happy_villager"
+      ],
+      "command": [
+        "particle"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_cov_world_particles_batch_03",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "particle minecraft:heart ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:infested ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:instant_effect ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:item{item:\"minecraft:stone\"} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:item_cobweb ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:item_slime ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:item_snowball ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:landing_honey ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:landing_lava ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:landing_obsidian_tear ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:large_smoke ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:lava ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:mycelium ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:nautilus ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:note ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:noxious_gas ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:noxious_gas_cloud ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:ominous_spawning ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:orange_poplar_leaves ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:pale_oak_leaves ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:pause_mob_growth ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:poof ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:portal ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:raid_omen ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:rain ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:red_poplar_leaves ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:reset_mob_growth ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:reverse_portal ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:scrape ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:sculk_charge{roll:0.0} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:sculk_charge_pop ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:sculk_soul ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:level_particles"
+    ],
+    "coverage_references": {
+      "particle": [
+        "minecraft:heart",
+        "minecraft:infested",
+        "minecraft:instant_effect",
+        "minecraft:item",
+        "minecraft:item_cobweb",
+        "minecraft:item_slime",
+        "minecraft:item_snowball",
+        "minecraft:landing_honey",
+        "minecraft:landing_lava",
+        "minecraft:landing_obsidian_tear",
+        "minecraft:large_smoke",
+        "minecraft:lava",
+        "minecraft:mycelium",
+        "minecraft:nautilus",
+        "minecraft:note",
+        "minecraft:noxious_gas",
+        "minecraft:noxious_gas_cloud",
+        "minecraft:ominous_spawning",
+        "minecraft:orange_poplar_leaves",
+        "minecraft:pale_oak_leaves",
+        "minecraft:pause_mob_growth",
+        "minecraft:poof",
+        "minecraft:portal",
+        "minecraft:raid_omen",
+        "minecraft:rain",
+        "minecraft:red_poplar_leaves",
+        "minecraft:reset_mob_growth",
+        "minecraft:reverse_portal",
+        "minecraft:scrape",
+        "minecraft:sculk_charge",
+        "minecraft:sculk_charge_pop",
+        "minecraft:sculk_soul"
+      ],
+      "command": [
+        "particle"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_cov_world_particles_batch_04",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "particle minecraft:shriek{delay:0} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:small_flame ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:small_gust ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:smoke ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:sneeze ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:snowflake ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:sonic_boom ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:soul ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:soul_fire_flame ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:spit ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:splash ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:spore_blossom_air ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:squid_ink ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:sulfur_bubbles ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:sulfur_cube_goo ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:sweep_attack ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:tinted_leaves{color:[0.0,1.0,0.0,1.0]} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:totem_of_undying ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:trail{target:[0.0,64.0,0.0],color:[1.0,0.5,0.0],duration:10} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:trial_omen ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:trial_spawner_detection ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:trial_spawner_detection_ominous ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:underwater ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:vault_connection ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:vibration{destination:{type:\"block\",pos:[0,64,0]},arrival_in_ticks:5} ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:warped_spore ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:wax_off ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:wax_on ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:white_ash ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:white_smoke ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:witch ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "command",
+        "cmd": "particle minecraft:yellow_poplar_leaves ~ ~2 ~ 0 0 0 0 1 force @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:level_particles"
+    ],
+    "coverage_references": {
+      "particle": [
+        "minecraft:shriek",
+        "minecraft:small_flame",
+        "minecraft:small_gust",
+        "minecraft:smoke",
+        "minecraft:sneeze",
+        "minecraft:snowflake",
+        "minecraft:sonic_boom",
+        "minecraft:soul",
+        "minecraft:soul_fire_flame",
+        "minecraft:spit",
+        "minecraft:splash",
+        "minecraft:spore_blossom_air",
+        "minecraft:squid_ink",
+        "minecraft:sulfur_bubbles",
+        "minecraft:sulfur_cube_goo",
+        "minecraft:sweep_attack",
+        "minecraft:tinted_leaves",
+        "minecraft:totem_of_undying",
+        "minecraft:trail",
+        "minecraft:trial_omen",
+        "minecraft:trial_spawner_detection",
+        "minecraft:trial_spawner_detection_ominous",
+        "minecraft:underwater",
+        "minecraft:vault_connection",
+        "minecraft:vibration",
+        "minecraft:warped_spore",
+        "minecraft:wax_off",
+        "minecraft:wax_on",
+        "minecraft:white_ash",
+        "minecraft:white_smoke",
+        "minecraft:witch",
+        "minecraft:yellow_poplar_leaves"
+      ],
+      "command": [
+        "particle"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  }
+]

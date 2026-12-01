@@ -54,6 +54,8 @@ LAVA_TRACE_PACKETS = {
 TELEMETRY_RE = re.compile(
     r"LW_BENCH tick=(\d+) work_ns=(\d+) online=(\d+) end_ns=(\d+)"
 )
+PHASES = ("input", "scheduled", "random", "players", "entities", "tail")
+PROFILE_RE = re.compile(r"LW_PROFILE tick=(\d+)" + "".join(fr" {p}=(\d+)" for p in PHASES))
 
 
 @dataclass(frozen=True)
@@ -418,7 +420,8 @@ def lava_observation(clients: list[LoadBot], commands: list[dict]) -> dict:
 
 def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat",
                      java_port: int = 39655, bedrock_port: int = 39632,
-                     bots: int = 0, warmup_ticks: int = 200, lava_trial: bool = False) -> dict:
+                     bots: int = 0, warmup_ticks: int = 200, lava_trial: bool = False,
+                     profile: bool = False) -> dict:
     if lava_trial:
         if not LAVA_MIN_TICKS <= ticks <= LAVA_MAX_TICKS or bots != 2:
             raise ValueError("Lava trials require two bots and 20–32 measured ticks")
@@ -444,7 +447,7 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                if not k.upper().startswith(("LW_", "LIVINGWORLD_"))}
         proc = subprocess.Popen(
             [binary, "--no-tui", "--config", "config/config.yml",
-             "--bench-metrics", "--ticks", str(total_ticks)],
+             "--bench-metrics", "--ticks", str(total_ticks)] + (["--bench-profile"] if profile else []),
             cwd=tmpdir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
         )
@@ -461,6 +464,7 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
         previous = None
         preceding = None
         samples = []
+        profile_rows = {}
         pending_dispatch = None
         dispatches = []
         clock_offset_upper_ns = None
@@ -483,6 +487,14 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                     break
                 line, received_ns = item
                 tail.append(line.rstrip())
+                if line.startswith("LW_PROFILE"):
+                    match = PROFILE_RE.fullmatch(line.strip())
+                    if not profile or match is None:
+                        raise ValueError("Unexpected/malformed phase telemetry")
+                    tick, *values = map(int, match.groups())
+                    if tick in profile_rows:
+                        raise ValueError("Duplicate phase telemetry")
+                    profile_rows[tick] = values
                 sample = parse_tick(line)
                 if sample is None:
                     continue
@@ -552,6 +564,19 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
             if previous.tick != total_ticks or preceding is None:
                 raise RuntimeError(f"Incomplete benchmark: final tick {previous.tick}, expected {total_ticks}")
             stats = summarize_mspt(samples, preceding, ticks, bots)
+            if profile:
+                if set(profile_rows) != set(range(1, total_ticks+1)):
+                    raise ValueError("Incomplete phase telemetry")
+                if any(sum(profile_rows[s.tick]) != s.work_ns for s in samples):
+                    raise ValueError("Phase timings do not partition measured tick work")
+                stats["phase_profile"] = {
+                    name: {
+                        "mean_ms": statistics.fmean(profile_rows[s.tick][i] for s in samples) / 1e6,
+                        "p95_ms": percentile(sorted(profile_rows[s.tick][i] / 1e6 for s in samples), 95),
+                    } for i, name in enumerate(PHASES)
+                }
+                stats["profile_samples_ns"] = [dict(tick=s.tick, **dict(zip(PHASES, profile_rows[s.tick])))
+                                               for s in samples]
             if lava_trial:
                 if [d.after_tick for d, _, _ in dispatches] != list(schedule):
                     raise ValueError("Incomplete lava command schedule")
@@ -855,6 +880,7 @@ def main():
     ap.add_argument("--compare-workload", type=Path,
                     help="Require the same offered movement workload as this scheduled benchmark JSON")
     ap.add_argument("--self-test", action="store_true", help="Run offline telemetry and math checks")
+    ap.add_argument("--profile-tick", action="store_true", help="Measure internal phases in a separate diagnostic run")
     args = ap.parse_args()
 
     try:
@@ -866,13 +892,15 @@ def main():
         if args.self_test:
             report = run_self_test()
         elif args.workload == "lava":
+            if args.profile_tick:
+                raise ValueError("Phase profiling is currently supported for movement workload only")
             if args.bots not in (0, 2):
                 raise ValueError("Lava workload uses exactly two clients: victim and observer")
             report = benchmark_lava(args.binary, args.lava_ticks, args.lava_trials,
                                     args.world_type, args.java_port, args.bedrock_port, args.warmup_ticks)
         else:
             report = benchmark_binary(args.binary, args.ticks, args.world_type, args.java_port,
-                                      args.bedrock_port, args.bots, args.warmup_ticks)
+                                      args.bedrock_port, args.bots, args.warmup_ticks, profile=args.profile_tick)
         if report.get("ok") and report["mspt_p95"] > args.budget_p95:
             report.update(ok=False, error=f"Work MSPT p95 exceeded {args.budget_p95} ms")
         if reference is not None and "workload_fingerprint" in report:
@@ -888,7 +916,7 @@ def main():
         Path(args.out).write_text(output + "\n", encoding="utf-8")
     # Raw samples remain available in the JSON file; keep terminal output concise.
     print(json.dumps({k: v for k, v in report.items()
-                      if k not in ("tick_samples", "movement_dispatches", "packet_traces", "trials")}, indent=2))
+                      if k not in ("tick_samples", "movement_dispatches", "packet_traces", "trials", "profile_samples_ns")}, indent=2))
     return 0 if report.get("ok") else 1
 
 

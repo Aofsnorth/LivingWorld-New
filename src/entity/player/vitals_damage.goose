@@ -14,7 +14,14 @@ import entity.player.effects;
 
 // --- Damage, Fall, Crit & Movement ---
 
-fn apply_damage_with_epf(p: Player&, raw_damage: f64, is_crit: bool, bypass_armor: bool, extra_epf: i32) -> f64 {
+fn apply_damage_with_epf_cause(
+    p:            Player&,
+    raw_damage:   f64,
+    is_crit:      bool,
+    bypass_armor: bool,
+    extra_epf:    i32,
+    cause:        const u8[:],
+) -> f64 {
     if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return 0.0; }
     if p.invuln_ticks > 0 { return 0.0; }
 
@@ -32,7 +39,8 @@ fn apply_damage_with_epf(p: Player&, raw_damage: f64, is_crit: bool, bypass_armo
     }
     if dmg <= 0.0 { return 0.0; }
 
-    p.health -= dmg as f32;
+    if cause.len > 0 { record_damage_cause(p, cause, ""); }
+    let _ = apply_absorbed_health_loss(p, dmg as f32);
     p.invuln_ticks = combat::INVULN_TICKS;
     p.hurt_time = combat::HURT_TIME_TICKS;
     if p.gamemode == 0 {
@@ -44,19 +52,43 @@ fn apply_damage_with_epf(p: Player&, raw_damage: f64, is_crit: bool, bypass_armo
     return dmg;
 }
 
+fn apply_damage_with_epf(p: Player&, raw_damage: f64, is_crit: bool, bypass_armor: bool, extra_epf: i32) -> f64 {
+    return apply_damage_with_epf_cause(p, raw_damage, is_crit, bypass_armor, extra_epf, "");
+}
+
 fn apply_damage(p: Player&, raw_damage: f64, is_crit: bool, bypass_armor: bool) -> f64 {
     return apply_damage_with_epf(p, raw_damage, is_crit, bypass_armor, 0);
 }
 
-// Vanilla 1.9+ attack cooldown progress & multiplier for the player's currently held weapon.
+// Vanilla 1.9+ attack cooldown period, progress & multiplier for an item with player status effects.
+fn attack_cooldown_period_for_item(p: Player&, item_id: u16) -> f64 {
+    let spd = combat::attack_speed(item_id) * attack_speed_multiplier(p);
+    if spd <= 0.0 { return 0.0; }
+    return 20.0 / spd;
+}
+
+fn attack_cooldown_strength_for_item(p: Player&, item_id: u16) -> f64 {
+    if combat::is_bedrock_mechanics() { return 1.0; }
+    let period = attack_cooldown_period_for_item(p, item_id);
+    if period <= 0.0 { return 0.0; }
+    let t: f64 = if p.attack_ticks < 0 { 0.0 } else { p.attack_ticks };
+    return combat::attack_cooldown_strength(t, period);
+}
+
+fn attack_cooldown_multiplier_for_item(p: Player&, item_id: u16) -> f64 {
+    if combat::is_bedrock_mechanics() { return 1.0; }
+    let period = attack_cooldown_period_for_item(p, item_id);
+    if period <= 0.0 { return 0.2; }
+    let t: f64 = if p.attack_ticks < 0 { 0.0 } else { p.attack_ticks };
+    return combat::attack_cooldown_multiplier(t, period);
+}
+
 fn attack_cooldown_strength(p: Player&) -> f64 {
-    let period = combat::attack_cooldown_period(held_item(p).item_id);
-    return combat::attack_cooldown_strength(p.attack_ticks, period);
+    return attack_cooldown_strength_for_item(p, held_item(p).item_id);
 }
 
 fn attack_cooldown_multiplier(p: Player&) -> f64 {
-    let period = combat::attack_cooldown_period(held_item(p).item_id);
-    return combat::attack_cooldown_multiplier(p.attack_ticks, period);
+    return attack_cooldown_multiplier_for_item(p, held_item(p).item_id);
 }
 
 fn consume_attack_cooldown(p: Player&) -> f64 {
@@ -87,7 +119,7 @@ fn apply_env_damage(p: Player&, amount: f32, cause: const u8[:], allow_creative:
     if !allow_creative && (p.gamemode == 1 || p.gamemode == 3) { return false; }
     if p.gamemode == 3 { return false; }
     record_damage_cause(p, cause, "");
-    p.health -= amount;
+    let _ = apply_absorbed_health_loss(p, amount);
     if p.gamemode == 0 {
         hunger::add_exhaustion(p.hunger_state, 0.1);
     }
@@ -198,12 +230,24 @@ fn consume_crit(p: Player&, w: world::World&) -> bool {
     return consume_crit_at_ns(p, w, clock_ns());
 }
 
-fn update_movement_at_ns(p: Player&, nx: f64, ny: f64, nz: f64, on_ground: bool, now_ns: i64) -> f64 {
+fn update_movement_at_ns_rules(
+    p:                   Player&,
+    nx:                  f64,
+    ny:                  f64,
+    nz:                  f64,
+    on_ground:           bool,
+    now_ns:              i64,
+    fall_damage_enabled: bool,
+) -> f64 {
     let dy = ny - p.y;
     let prev_on_ground = p.on_ground;
+    // A lethal landing records the destination as the death location.
+    p.x = nx;
+    p.y = ny;
+    p.z = nz;
     var fall_dmg: f64 = 0.0;
 
-    if p.swimming || p.flying {
+    if p.swimming || p.flying || p.gamemode == 1 || p.gamemode == 3 {
         p.fall_distance = 0.0;
         p.last_fall_distance = 0.0;
         p.last_airborne_ns = 0;
@@ -228,19 +272,22 @@ fn update_movement_at_ns(p: Player&, nx: f64, ny: f64, nz: f64, on_ground: bool,
             p.last_airborne_ns = 0;
         }
         let eff_fall = p.fall_distance - jump_boost_level(p);
-        if eff_fall > combat::FALL_SAFE_BLOCKS && p.gamemode == 0 && !has_effect(p, EFFECT_SLOW_FALLING) {
-            record_damage_cause(p, "fall", "");
-            let raw = combat::fall_damage(eff_fall, p.feather_falling_level);
-            fall_dmg = apply_damage(p, raw, false, true);
+        if fall_damage_enabled
+            && eff_fall > combat::VANILLA_FALL_SAFE_BLOCKS
+            && (p.gamemode == 0 || p.gamemode == 2)
+            && !has_effect(p, EFFECT_SLOW_FALLING) {
+            let raw = combat::vanilla_fall_damage(eff_fall, p.feather_falling_level);
+            fall_dmg = apply_damage_with_epf_cause(p, raw, false, true, p.protection_epf, "fall");
         }
         p.fall_distance = 0.0;
     }
 
-    p.x = nx;
-    p.y = ny;
-    p.z = nz;
     p.on_ground = on_ground;
     return fall_dmg;
+}
+
+fn update_movement_at_ns(p: Player&, nx: f64, ny: f64, nz: f64, on_ground: bool, now_ns: i64) -> f64 {
+    return update_movement_at_ns_rules(p, nx, ny, nz, on_ground, now_ns, true);
 }
 
 fn is_fall_cushioned_block(id: u16) -> bool {
@@ -288,7 +335,7 @@ fn update_movement_in_world(p: Player&, w: world::World&, nx: f64, ny: f64, nz: 
         p.on_ground = on_ground;
         return 0.0;
     }
-    return update_movement(p, nx, ny, nz, on_ground);
+    return update_movement_at_ns_rules(p, nx, ny, nz, on_ground, clock_ns(), w.fall_damage);
 }
 
 fn update_movement(p: Player&, nx: f64, ny: f64, nz: f64, on_ground: bool) -> f64 {

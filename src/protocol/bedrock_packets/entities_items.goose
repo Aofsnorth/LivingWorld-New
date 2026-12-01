@@ -228,6 +228,8 @@ fn encode_mob_armour_equipment(
     wrap_game_batch(out, PK_MOB_ARMOUR_EQUIPMENT, body);
 }
 
+const STACK_ACT_CRAFT_CREATIVE: u8 = 14;
+
 struct StackSlotRef {
     container_id: u8  = 0,
     slot:         u8  = 0,
@@ -473,7 +475,19 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
             if req.actions.len < 24 {
                 req.actions.push(StackAction { kind: aid, recipe_net_id: rnid as! u32, times_crafted: times });
             }
-        } else if aid == STACK_ACT_CRAFT_RESULTS_DEPRECATED {
+        } else if aid == STACK_ACT_CRAFT_CREATIVE {
+            let cnid, nr, okr = codec::read_i32(payload, p);
+            if !okr || p + nr >= payload.len {
+                parsed_all = false;
+                break;
+            }
+            p += nr;
+            let times = payload[p];
+            p++;
+            if req.actions.len < 24 {
+                req.actions.push(StackAction { kind: aid, recipe_net_id: cnid as! u32, times_crafted: times });
+            }
+        } else if aid == 19 || aid == STACK_ACT_CRAFT_RESULTS_DEPRECATED {
             let rcnt, nr, okr = codec::read_i32(payload, p);
             if !okr || rcnt < 0 || rcnt > 16 {
                 parsed_all = false;
@@ -536,27 +550,74 @@ fn encode_item_stack_response_ok(out: u8[>..]&, request_id: i32, slots: const St
         body.push(0); // Optional[ContainerInfo] = absent
     } else {
         body.push(1); // Optional[ContainerInfo] = present
-        // Emit one container entry per touched slot (valid per gophertunnel/Bedrock spec)
-        codec::write_u32(body, slots.len as u32);
+        // Group touched slots by container_id so each ContainerInfo appears once.
+        var uniq_cids: u8[>..] = [];
         for sl in slots {
-            // FullContainerName: ContainerID(u8), Optional[DynamicContainerID]=0
-            body.push(sl.container_id);
-            body.push(0);
-            // SlotInfo count = 1
-            codec::write_u32(body, 1);
-            body.push(sl.slot);
-            body.push(sl.slot); // HotbarSlot = Slot
-            body.push(sl.count);
-            if sl.stack_net_id > 0 {
-                body.push(1);
-                codec::write_zigzag32(body, sl.stack_net_id);
-            } else {
-                body.push(0);
+            var seen = false;
+            for cid in uniq_cids {
+                if cid == sl.container_id {
+                    seen = true;
+                    break;
+                }
             }
-            codec::write_string(body, ""); // CustomName = ""
-            body.push(0);                  // Optional[FilteredCustomName] = absent
-            codec::write_zigzag32(body, 0); // DurabilityCorrection = 0
+            if !seen {
+                uniq_cids.push(sl.container_id);
+            }
+        }
+        codec::write_u32(body, uniq_cids.len as u32);
+        for cid in uniq_cids {
+            // FullContainerName: ContainerID(u8), Optional[DynamicContainerID]=0
+            body.push(cid);
+            body.push(0);
+            var cnt: u32 = 0;
+            for sl in slots {
+                if sl.container_id == cid { cnt++; }
+            }
+            codec::write_u32(body, cnt);
+            for sl in slots {
+                if sl.container_id != cid { continue; }
+                body.push(sl.slot);
+                body.push(sl.slot); // HotbarSlot = Slot
+                body.push(sl.count);
+                if sl.stack_net_id > 0 {
+                    body.push(1);
+                    codec::write_zigzag32(body, sl.stack_net_id);
+                } else {
+                    body.push(0);
+                }
+                codec::write_string(body, ""); // CustomName = ""
+                body.push(0);                  // Optional[FilteredCustomName] = absent
+                codec::write_zigzag32(body, 0); // DurabilityCorrection = 0
+            }
         }
     }
     wrap_game_batch(out, PK_ITEM_STACK_RESPONSE, body);
+}
+
+// Encode Protocol 2225 ItemStackResponse (0x94, gophertunnel v1.62.0) with Status=Error (1) for one request.
+fn encode_item_stack_response_err(out: u8[>..]&, request_id: i32) {
+    var body: u8[>..] = [];
+    codec::write_u32(body, 1); // Responses count = 1
+    body.push(1);              // Status = ItemStackResponseStatusError (1)
+    codec::write_zigzag32(body, request_id);
+    wrap_game_batch(out, PK_ITEM_STACK_RESPONSE, body);
+}
+
+// Decode Protocol 2225 BlockPickRequest (0x22, gophertunnel v1.62.0):
+//   Position(x: ZigZag32, y: ZigZag32, z: ZigZag32), AddBlockNBT(bool), HotBarSlot(u8).
+fn decode_block_pick_request(payload: const u8[:]) -> i32, i32, i32, bool, u8, bool {
+    var off: i64 = 0;
+    let bx, n1, ok1 = codec::read_zigzag32(payload, off);
+    if !ok1 { return 0, 0, 0, false, 0, false; }
+    off += n1;
+    let by, n2, ok2 = codec::read_zigzag32(payload, off);
+    if !ok2 { return 0, 0, 0, false, 0, false; }
+    off += n2;
+    let bz, n3, ok3 = codec::read_zigzag32(payload, off);
+    if !ok3 { return 0, 0, 0, false, 0, false; }
+    off += n3;
+    if off + 2 > payload.len { return 0, 0, 0, false, 0, false; }
+    let add_user_data = payload[off] != 0;
+    let hotbar_slot = payload[off + 1];
+    return bx, by, bz, add_user_data, hotbar_slot, true;
 }

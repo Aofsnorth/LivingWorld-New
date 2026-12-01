@@ -9,10 +9,19 @@ import protocol.bedrock_packets.raknet;
 import protocol.bedrock_packets.entities_items;
 
 fn encode_text(out: u8[>..]&, text_type: u8, source: const u8[:], message: const u8[:]) {
+    // Preserve the historical system-message caller contract.
+    encode_text_wire(out, if text_type == 5 { 6 } else { text_type }, source, message);
+}
+
+// The actual tip variant must not be normalized to a system/chat message.
+fn encode_text_tip(out: u8[>..]&, message: const u8[:]) {
+    encode_text_wire(out, TEXT_TIP, "", message);
+}
+
+fn encode_text_wire(out: u8[>..]&, tt: u8, source: const u8[:], message: const u8[:]) {
     var body: u8[>..] = [];
     body.push(0); // NeedsTranslation = false
-    let tt:  u8 = if text_type == 5 { 6 } else { text_type }; // normalize system=6 in 2225
-    let cat: u8 = if tt == 1 || tt == 7 || tt == 8 { 1 } else { 0 };
+    let cat: u8 = if tt == 1 || tt == 7 || tt == 8 { 1 } else { TEXT_MESSAGE_ONLY };
     body.push(cat);
     body.push(tt);
     if cat == 1 {
@@ -75,6 +84,14 @@ fn encode_set_title(
     codec::write_string(body, ""); // PlatformOnlineID
     codec::write_string(body, ""); // FilteredMessage
     wrap_game_batch(out, PK_SET_TITLE, body);
+}
+
+// Protocol 2225 ToastRequest (0xBA, gophertunnel v1.62.0): Title(string) + Content(string).
+fn encode_toast_request(out: u8[>..]&, title: const u8[:], content: const u8[:]) {
+    var body: u8[>..] = [];
+    codec::write_string(body, title);
+    codec::write_string(body, content);
+    wrap_game_batch(out, PK_TOAST_REQUEST, body);
 }
 
 // Encode Bedrock LevelEvent (0x19) — used for weather (3001=start rain, 3002=start thunder, 3003=stop rain, 3004=stop thunder).
@@ -456,4 +473,44 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
         return tx, true;
     }
     return tx, false;
+}
+
+// Encode Protocol 2225 BossEventPacket (0x4A) — Cereal layout always carries all 7 fields for every EventType.
+fn encode_boss_event_wire(
+    out:        u8[>..]&,
+    boss_uid:   i64,
+    event_type: u8,
+    title:      const u8[:],
+    health_pct: f32,
+    color:      u8,
+    overlay:    u8,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag64(body, boss_uid);
+    body.push(event_type);
+    codec::write_string(body, title);
+    codec::write_string(body, ""); // FilteredName
+    binary::write_f32le(body, health_pct);
+    body.push(color);
+    body.push(overlay);
+    wrap_game_batch(out, PK_BOSS_EVENT, body);
+}
+
+fn encode_boss_event_add(
+    out:        u8[>..]&,
+    boss_uid:   i64,
+    title:      const u8[:],
+    health_pct: f32,
+    color:      u8,
+    overlay:    u8,
+) {
+    encode_boss_event_wire(out, boss_uid, BOSS_EVENT_ADD, title, health_pct, color, overlay);
+}
+
+fn encode_boss_event_update_name(out: u8[>..]&, boss_uid: i64, title: const u8[:]) {
+    encode_boss_event_wire(out, boss_uid, BOSS_EVENT_UPDATE_NAME, title, 1.0, 0, 0);
+}
+
+fn encode_boss_event_remove(out: u8[>..]&, boss_uid: i64) {
+    encode_boss_event_wire(out, boss_uid, BOSS_EVENT_REMOVE, "", 0.0, 0, 0);
 }

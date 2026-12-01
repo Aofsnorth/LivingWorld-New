@@ -9,6 +9,7 @@ import entity.player;
 import entity.mob;
 import entity.vehicle.minecart;
 import protocol.codec;
+import protocol.nbt;
 import protocol.java_packets.constants;
 
 fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
@@ -43,6 +44,10 @@ fn encode_player_info_remove(out: u8[>..]&, uuid: const u8[16]) {
     codec::write_i32(body, 1);
     for i in 16 { body.push(uuid[i]); }
     codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_REM, body);
+}
+
+fn encode_bundle_delimiter(out: u8[>..]&) {
+    codec::frame_java_packet(out, CB_PLAY_BUNDLE_DELIMITER, "");
 }
 
 // Spawn a remote player entity (type ID 159 = minecraft:player in Java 26.3 / Protocol 777)
@@ -224,20 +229,42 @@ fn encode_player_combat_kill(out: u8[>..]&, player_id: i32, message: const u8[:]
     codec::frame_java_packet(out, CB_PLAY_PLAYER_COMBAT_KILL, body);
 }
 
-// Exact Protocol 777 (26.3) ClientboundRespawn packet.
-fn encode_respawn(out: u8[>..]&, hashed_seed: i64, gamemode: u8, data_kept: u8) {
+fn encode_player_combat_kill_translate(out: u8[>..]&, player_id: i32, key: const u8[:], arg_text: const u8[:]) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, player_id);
+    nbt::write_translate_component(body, key, arg_text);
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_COMBAT_KILL, body);
+}
+
+struct RespawnInfo {
+    hashed_seed:       i64,
+    gamemode:          i32,
+    previous_gamemode: i32    = -1,
+    is_flat:           bool   = false,
+    has_death_pos:     bool   = false,
+    death_pos:         i32[3] = [0; 3],
+    sea_level:         i32    = 63,
+    data_kept:         u8     = 0,
+}
+
+// Protocol 777 respawn in the Java adapter's Overworld.
+fn encode_respawn(out: u8[>..]&, info: RespawnInfo) {
     var body: u8[>..] = [];
     codec::write_i32(body, 0); // dimension type ID 0 (overworld)
     codec::write_string(body, "minecraft:overworld");
-    binary::write_i64be(body, hashed_seed);
-    codec::write_i32(body, gamemode); // GameType.STREAM_CODEC = VarInt
-    codec::write_i32(body, 0); // previousGamemode (OPTIONAL_VAR_INT: 0 = empty)
-    body.push(0); // is_debug = false
-    body.push(0); // is_flat = false
-    body.push(0); // has_death_location = false
+    binary::write_i64be(body, info.hashed_seed);
+    codec::write_i32(body, info.gamemode);
+    codec::write_i32(body, info.previous_gamemode + 1); // 0 = absent
+    body.push(0); // is_debug
+    body.push(if info.is_flat { 1 } else { 0 });
+    body.push(if info.has_death_pos { 1 } else { 0 });
+    if info.has_death_pos {
+        codec::write_string(body, "minecraft:overworld");
+        binary::write_u64be(body, codec::pack_pos(info.death_pos[0], info.death_pos[1], info.death_pos[2]));
+    }
     codec::write_i32(body, 0); // portal cooldown
-    codec::write_i32(body, 63); // sea level
-    body.push(data_kept);
+    codec::write_i32(body, info.sea_level);
+    body.push(info.data_kept);
     codec::frame_java_packet(out, CB_PLAY_RESPAWN, body);
 }
 
@@ -254,6 +281,31 @@ fn encode_entity_position_sync(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z:
     binary::write_f32be(body, pitch);
     body.push(if on_ground { 1 } else { 0 });
     codec::frame_java_packet(out, CB_PLAY_ENTITY_POS_SYNC, body);
+}
+
+// The respawn tracker uses the sampled path variant with one point over two ticks.
+fn encode_respawn_position_sync(out: u8[>..]&, p: player::Player&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, p.entity_id);
+    codec::write_i32(body, 1); // sampled position path
+    codec::write_i32(body, 1); // one position
+    binary::write_f64be(body, p.x);
+    binary::write_f64be(body, p.y);
+    binary::write_f64be(body, p.z);
+    codec::write_i32(body, 2); // interpolation ticks
+    binary::write_f32be(body, p.yaw);
+    binary::write_f32be(body, p.pitch);
+    body.push(if p.on_ground { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_POS_SYNC, body);
+}
+
+// The first post-respawn position delta establishes the tracked ground state.
+fn encode_spawn_position_delta(out: u8[>..]&, entity_id: i32, on_ground: bool) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    for _ in 3 { binary::write_i16be(body, 0); }
+    body.push(if on_ground { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_MOVE_ENTITY_POS, body);
 }
 
 // Smooth body yaw + pitch rotation without position change (Java 26.3 ClientboundMoveEntityPacket.Rot, ID 57).
@@ -341,12 +393,132 @@ fn encode_player_metadata(out: u8[>..]&, p: player::Player&) {
     binary::write_f32be(body, p.health);
     body.push(META_INDEX_MAIN_HAND);
     codec::write_i32(body, META_TYPE_HUMANOID_ARM);
-    codec::write_i32(body, 1); // HumanoidArm.RIGHT
+    codec::write_i32(body, if p.main_hand == 0 { 0 } else { 1 }); // HumanoidArm (0=LEFT, 1=RIGHT)
     body.push(META_INDEX_SKIN_PARTS);
     codec::write_i32(body, META_TYPE_BYTE);
-    body.push(0x7F);
+    body.push(p.skin_parts);
     body.push(0xFF);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
+}
+
+// A newly tracked player starts with the client defaults for flags and pose.
+fn encode_respawn_player_metadata(out: u8[>..]&, p: player::Player&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, p.entity_id);
+    let flags = player_metadata_flags(p);
+    if flags != 0 {
+        body.push(META_INDEX_FLAGS);
+        codec::write_i32(body, META_TYPE_BYTE);
+        body.push(flags);
+    }
+    if p.swimming || p.sneaking {
+        body.push(META_INDEX_POSE);
+        codec::write_i32(body, META_TYPE_POSE);
+        codec::write_i32(body, if p.swimming { POSE_SWIMMING } else { POSE_CROUCHING });
+    }
+    body.push(META_INDEX_HEALTH);
+    codec::write_i32(body, META_TYPE_FLOAT);
+    binary::write_f32be(body, p.health);
+    if p.main_hand == 0 {
+        body.push(META_INDEX_MAIN_HAND);
+        codec::write_i32(body, META_TYPE_HUMANOID_ARM);
+        codec::write_i32(body, 0);
+    }
+    body.push(META_INDEX_SKIN_PARTS);
+    codec::write_i32(body, META_TYPE_BYTE);
+    body.push(p.skin_parts);
+    body.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
+}
+
+// Registry IDs from the official Java 26.3 attribute report.
+const ATTRIBUTE_BLOCK_INTERACTION_RANGE:  i32 = 8;
+const ATTRIBUTE_ENTITY_INTERACTION_RANGE: i32 = 13;
+const ATTRIBUTE_MOVEMENT_SPEED:           i32 = 26;
+
+fn write_player_attribute(out: u8[>..]&, kind: i32, base: f64, modifier: const u8[:] = "", amount: f64 = 0.0) {
+    codec::write_i32(out, kind);
+    binary::write_f64be(out, base);
+    codec::write_i32(out, if modifier.len > 0 { 1 } else { 0 });
+    if modifier.len > 0 {
+        codec::write_string(out, modifier);
+        binary::write_f64be(out, amount);
+        out.push(0); // AddValue
+    }
+}
+
+fn write_player_entity_range(out: u8[>..]&, creative: bool) {
+    let modifier: const u8[:] = if creative { "minecraft:creative_mode_entity_range" } else { "" };
+    write_player_attribute(out, ATTRIBUTE_ENTITY_INTERACTION_RANGE, 3.0, modifier, 2.0);
+}
+
+fn encode_respawn_player_attributes(out: u8[>..]&, p: player::Player&, pairing: bool) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, p.entity_id);
+    codec::write_i32(body, 3);
+    let creative = p.gamemode == 1;
+    let speed: f32 = 0.1;
+    if pairing { write_player_entity_range(body, creative); }
+    write_player_attribute(body, ATTRIBUTE_MOVEMENT_SPEED, speed);
+    if !pairing { write_player_entity_range(body, creative); }
+    let modifier: const u8[:] = if creative { "minecraft:creative_mode_block_range" } else { "" };
+    write_player_attribute(body, ATTRIBUTE_BLOCK_INTERACTION_RANGE, 4.5, modifier, 0.5);
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ATTRIBUTES, body);
+}
+
+// Java 26.3 (Protocol 777) packet IDs for Pick Block and Set Held Slot.
+const SB_PLAY_PICK_ITEM_FROM_BLOCK: i32 = 36;
+const CB_PLAY_SET_HELD_SLOT:        i32 = 107;
+
+// Clientbound SetHeldSlot (Java 26.3 Protocol 777 ID 107): slot (VarInt 0..8).
+fn encode_set_held_slot(out: u8[>..]&, slot: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, slot);
+    codec::frame_java_packet(out, CB_PLAY_SET_HELD_SLOT, body);
+}
+
+// Encode Java 26.3 Wolf DATA_ANGER_END_TIME (index 22, VarLong: > gameTime = angry/red eyes, -1 = calm).
+fn encode_wolf_anger_metadata(out: u8[>..]&, entity_id: i32, angry: bool) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    body.push(META_INDEX_WOLF_ANGER_END_TIME);
+    codec::write_i32(body, META_TYPE_VARLONG);
+    let end_time: i64 = if angry { 0x3FFFFFFFFFFFFFFF } else { -1 };
+    codec::write_i64(body, end_time);
+    body.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
+}
+
+// Update a mob's LivingEntity health metadata (index 9, Float) — e.g. 0.0 to trigger client death animation.
+fn encode_mob_health_metadata(out: u8[>..]&, entity_id: i32, health: f32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    body.push(META_INDEX_HEALTH);
+    codec::write_i32(body, META_TYPE_FLOAT);
+    binary::write_f32be(body, health);
+    body.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
+}
+
+// Encode Java 26.3 AbstractHorse Entity Metadata (DATA_ID_FLAGS index 17: 0x02=TAME, 0x04=SADDLE)
+// plus EquipmentSlot.SADDLE (slot 7) when saddled so the client renders and steers the horse.
+fn encode_horse_metadata(out: u8[>..]&, m: mob::MobEntity&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, m.entity_id);
+    var flags: u8 = 0;
+    if m.tamed { flags = flags | 0x02; }
+    if m.saddled { flags = flags | 0x04; }
+    body.push(17); // AbstractHorse DATA_ID_FLAGS
+    codec::write_i32(body, META_TYPE_BYTE);
+    body.push(flags);
+    body.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
+    if m.saddled {
+        let saddle_id = item::id_by_name("minecraft:saddle");
+        if saddle_id != 0 {
+            encode_set_equipment(out, m.entity_id, 7, item::ItemStack { item_id: saddle_id, count: 1 });
+        }
+    }
 }
 
 fn encode_set_equipment(out: u8[>..]&, entity_id: i32, equip_slot: u8, stack: item::ItemStack) {

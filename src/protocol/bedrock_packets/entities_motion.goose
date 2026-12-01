@@ -386,6 +386,19 @@ fn decode_player_auth_input(payload: const u8[:]) -> AuthInput, bool {
                                                     let act, na, oka = codec::read_zigzag32(payload, off);
                                                     if !oka { break; }
                                                     off += na;
+                                                    if act == PLAYER_ACTION_STOP_BREAK {
+                                                        // Protocol 2225 PlayerBlockAction: StopBreak (2) carries no BlockPos or Face.
+                                                        if a.block_actions.len < 16 {
+                                                            a.block_actions.push(BlockAction {
+                                                                action: act,
+                                                                x:      0,
+                                                                y:      0,
+                                                                z:      0,
+                                                                face:   0,
+                                                            });
+                                                        }
+                                                        continue;
+                                                    }
                                                     let bx, nx, okx = codec::read_zigzag32(payload, off);
                                                     if !okx { break; }
                                                     off += nx;

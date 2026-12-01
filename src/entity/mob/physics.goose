@@ -221,10 +221,13 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
             return false;
         }
         // Flying mobs (Phantom/Blaze/Bee) control vertical position directly without gravity.
-        let sy = world::surface_y(w, fx, fz) + 1;
-        let min_alt = (sy as f64) + 1.5;
-        if s.mobs[idx].y < min_alt {
-            s.mobs[idx].y += 0.08;
+        // Only enforce minimum hover altitude when idle so pursuing bees/phantoms can swoop to ground targets.
+        if s.mobs[idx].target_entity_id < 0 {
+            let sy = world::surface_y(w, fx, fz) + 1;
+            let min_alt = (sy as f64) + 1.5;
+            if s.mobs[idx].y < min_alt {
+                s.mobs[idx].y += 0.08;
+            }
         }
         s.mobs[idx].vy = 0.0;
         s.mobs[idx].on_ground = false;
@@ -316,6 +319,10 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
     }
 
     let prev_y = s.mobs[idx].y;
+    // Vanilla Chicken slow-fall flapping: cap downward speed at -0.12 blocks/tick.
+    if def.species_id == MOB_CHICKEN && s.mobs[idx].vy < -0.12 {
+        s.mobs[idx].vy = -0.12;
+    }
     s.mobs[idx].y += s.mobs[idx].vy;
     s.mobs[idx].vy -= 0.08;
 
@@ -485,6 +492,38 @@ fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rn
         }
     }
     return false;
+}
+
+// Vanilla Cactus contact damage: any living mob touching a cactus takes 1.0 HP every 10 ticks (invuln_ticks).
+fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
+    if s.mobs[idx].invuln_ticks > 0 { return false; }
+    let hw = def.width * 0.5 + 0.08;
+    let min_x = floor(s.mobs[idx].x - hw) as i32;
+    let max_x = floor(s.mobs[idx].x + hw) as i32;
+    let min_y = floor(s.mobs[idx].y - 0.08) as i32;
+    let max_y = floor(s.mobs[idx].y + def.height) as i32;
+    let min_z = floor(s.mobs[idx].z - hw) as i32;
+    let max_z = floor(s.mobs[idx].z + hw) as i32;
+    var touching = false;
+    var bx = min_x;
+    while bx <= max_x && !touching {
+        var by = min_y;
+        while by <= max_y && !touching {
+            var bz = min_z;
+            while bz <= max_z && !touching {
+                let blk = world::get_block(w, bx, by, bz);
+                if blk >= blocks::CACTUS && blk < blocks::CACTUS + 16 {
+                    touching = true;
+                }
+                bz++;
+            }
+            by++;
+        }
+        bx++;
+    }
+    if !touching { return false; }
+    let _ = damage_mob(s, idx, 1.0);
+    return !s.mobs[idx].alive;
 }
 
 // Vanilla natural despawn distances: >128 blocks immediate, >32 blocks random after 600 idle ticks.

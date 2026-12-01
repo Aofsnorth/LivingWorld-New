@@ -58,6 +58,18 @@ fn write_string(out: u8[>..]&, name: const u8[:], v: const u8[:]) {
     out.append(v);
 }
 
+// Network NBT translate text component: {"translate": key, "with": [{"text": arg_text}]}.
+fn write_translate_component(out: u8[>..]&, key: const u8[:], arg_text: const u8[:]) {
+    begin_network_compound(out);
+    write_string(out, "translate", key);
+    write_tag_header(out, TAG_LIST, "with");
+    out.push(TAG_COMPOUND);
+    binary::write_i32be(out, 1);
+    write_string(out, "text", arg_text);
+    end_compound(out);
+    end_compound(out);
+}
+
 fn read_string_payload(data: const u8[:], at: i64) -> const u8[:], i64, bool {
     let slen, ok = binary::read_u16be(data, at);
     if !ok || at + 2 + slen > data.len { return data[..0], 0, false; }

@@ -1,0 +1,102 @@
+[
+  {
+    "name": "fuzz_sc0000_seed832703729_regression",
+    "area": "fuzz_regression",
+    "seed": 832703729,
+    "username": "Fuzz100",
+    "original_step_count": 16,
+    "minimized_step_count": 1,
+    "shrink_evaluations": 8,
+    "divergence": [
+      {
+        "field": "logged_in",
+        "expected": true,
+        "actual": false
+      },
+      {
+        "field": "run_ok",
+        "expected": true,
+        "actual": false,
+        "error": "Protocol/socket error: timed out"
+      },
+      {
+        "field": "logged_in",
+        "reference": true,
+        "candidate": false
+      },
+      {
+        "field": "chunks_received_gt0",
+        "reference": true,
+        "candidate": false
+      },
+      {
+        "field": "block[-1,65,1]",
+        "reference": 0,
+        "candidate": null
+      },
+      {
+        "field": "block[-1,65,2]",
+        "reference": 0,
+        "candidate": null
+      },
+      {
+        "field": "block[0,65,1]",
+        "reference": 0,
+        "candidate": null
+      },
+      {
+        "field": "block[0,65,2]",
+        "reference": 0,
+        "candidate": null
+      },
+      {
+        "field": "block[1,64,0]",
+        "reference": 0,
+        "candidate": null
+      },
+      {
+        "field": "block[1,65,0]",
+        "reference": 0,
+        "candidate": null
+      },
+      {
+        "field": "block[3,64,3]",
+        "reference": 6884,
+        "candidate": null
+      },
+      {
+        "field": "block[3,65,3]",
+        "reference": 0,
+        "candidate": null
+      },
+      {
+        "field": "block[4,64,3]",
+        "reference": 6884,
+        "candidate": null
+      },
+      {
+        "field": "open_windows",
+        "reference": [
+          {
+            "window_id": 1,
+            "type": 14
+          }
+        ],
+        "candidate": []
+      }
+    ],
+    "steps": [
+      {
+        "action": "container_open",
+        "x": 3,
+        "y": 64,
+        "z": 3,
+        "face": 1,
+        "ticks": 13
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  }
+]

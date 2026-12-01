@@ -178,7 +178,7 @@ static void lw_sha1_block(uint32_t h[5], const uint8_t blk[64]) {
     h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
 }
 
-void lw_mc_sha1_hex(lw_csl_u8 data, gs_rref out) {
+static void lw_sha1_digest(lw_csl_u8 data, uint8_t digest[20]) {
     uint32_t h[5] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u };
     int64_t pos = 0;
     while (pos + 64 <= data.len) {
@@ -196,13 +196,29 @@ void lw_mc_sha1_hex(lw_csl_u8 data, gs_rref out) {
     lw_sha1_block(h, tail);
     if (total == 128) lw_sha1_block(h, tail + 64);
 
-    uint8_t digest[20];
     for (int i = 0; i < 5; i++) {
         digest[i*4]   = (uint8_t)(h[i] >> 24);
         digest[i*4+1] = (uint8_t)(h[i] >> 16);
         digest[i*4+2] = (uint8_t)(h[i] >> 8);
         digest[i*4+3] = (uint8_t)(h[i]);
     }
+}
+
+void lw_sha1_hex(lw_csl_u8 data, gs_rref out) {
+    static const char hex[] = "0123456789abcdef";
+    uint8_t digest[20];
+    char buf[40];
+    lw_sha1_digest(data, digest);
+    for (int i = 0; i < 20; i++) {
+        buf[i*2] = hex[digest[i] >> 4];
+        buf[i*2+1] = hex[digest[i] & 0xFu];
+    }
+    gs_bld_append(out, buf, sizeof(buf));
+}
+
+void lw_mc_sha1_hex(lw_csl_u8 data, gs_rref out) {
+    uint8_t digest[20];
+    lw_sha1_digest(data, digest);
     bool neg = (digest[0] & 0x80u) != 0;
     if (neg) {
         uint16_t carry = 1;

@@ -6,4 +6,5 @@ import protocol.java_packets.play_state;
 import protocol.java_packets.entities;
 import protocol.java_packets.chunks;
 import protocol.java_packets.containers;
+import protocol.java_packets.advancements;
 import protocol.java_packets.decoders;

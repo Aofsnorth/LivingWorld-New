@@ -1,0 +1,362 @@
+[
+  {
+    "name": "registry_cov_world_structures_batch_01",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_bamboo_jungle"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_birch_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_cherry_grove"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_dappled_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_flower_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_meadow"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_old_growth_birch_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_old_growth_pine_taiga"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_old_growth_spruce_taiga"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_pale_garden"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_savanna"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_snowy_taiga"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_sparse_jungle"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_swamp"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_taiga"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:system_chat"
+    ],
+    "coverage_references": {
+      "structure": [
+        "minecraft:abandoned_camp_bamboo_jungle",
+        "minecraft:abandoned_camp_birch_forest",
+        "minecraft:abandoned_camp_cherry_grove",
+        "minecraft:abandoned_camp_dappled_forest",
+        "minecraft:abandoned_camp_flower_forest",
+        "minecraft:abandoned_camp_forest",
+        "minecraft:abandoned_camp_meadow",
+        "minecraft:abandoned_camp_old_growth_birch_forest",
+        "minecraft:abandoned_camp_old_growth_pine_taiga",
+        "minecraft:abandoned_camp_old_growth_spruce_taiga",
+        "minecraft:abandoned_camp_pale_garden",
+        "minecraft:abandoned_camp_savanna",
+        "minecraft:abandoned_camp_snowy_taiga",
+        "minecraft:abandoned_camp_sparse_jungle",
+        "minecraft:abandoned_camp_swamp",
+        "minecraft:abandoned_camp_taiga"
+      ],
+      "command": [
+        "locate"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_cov_world_structures_batch_02",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_windswept_forest"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:abandoned_camp_wooded_badlands"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:ancient_city"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:bastion_remnant"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:buried_treasure"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:desert_pyramid"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:end_city"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:fortress"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:igloo"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:jungle_pyramid"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:mansion"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:mineshaft"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:mineshaft_mesa"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:monument"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:nether_fossil"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:ocean_ruin_cold"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:system_chat"
+    ],
+    "coverage_references": {
+      "structure": [
+        "minecraft:abandoned_camp_windswept_forest",
+        "minecraft:abandoned_camp_wooded_badlands",
+        "minecraft:ancient_city",
+        "minecraft:bastion_remnant",
+        "minecraft:buried_treasure",
+        "minecraft:desert_pyramid",
+        "minecraft:end_city",
+        "minecraft:fortress",
+        "minecraft:igloo",
+        "minecraft:jungle_pyramid",
+        "minecraft:mansion",
+        "minecraft:mineshaft",
+        "minecraft:mineshaft_mesa",
+        "minecraft:monument",
+        "minecraft:nether_fossil",
+        "minecraft:ocean_ruin_cold"
+      ],
+      "command": [
+        "locate"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_cov_world_structures_batch_03",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:ocean_ruin_warm"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:pillager_outpost"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:ruined_portal"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:ruined_portal_desert"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:ruined_portal_jungle"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:ruined_portal_mountain"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:ruined_portal_nether"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:ruined_portal_ocean"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:ruined_portal_swamp"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:shipwreck"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:shipwreck_beached"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:stronghold"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:swamp_hut"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:trail_ruins"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:trial_chambers"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:village_desert"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:system_chat"
+    ],
+    "coverage_references": {
+      "structure": [
+        "minecraft:ocean_ruin_warm",
+        "minecraft:pillager_outpost",
+        "minecraft:ruined_portal",
+        "minecraft:ruined_portal_desert",
+        "minecraft:ruined_portal_jungle",
+        "minecraft:ruined_portal_mountain",
+        "minecraft:ruined_portal_nether",
+        "minecraft:ruined_portal_ocean",
+        "minecraft:ruined_portal_swamp",
+        "minecraft:shipwreck",
+        "minecraft:shipwreck_beached",
+        "minecraft:stronghold",
+        "minecraft:swamp_hut",
+        "minecraft:trail_ruins",
+        "minecraft:trial_chambers",
+        "minecraft:village_desert"
+      ],
+      "command": [
+        "locate"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_cov_world_structures_batch_04",
+    "area": "15_registries_world",
+    "seed": 12345,
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:village_plains"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:village_savanna"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:village_snowy"
+      },
+      {
+        "action": "command",
+        "cmd": "locate structure minecraft:village_taiga"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "packets": [
+      "play/serverbound/minecraft:chat_command",
+      "play/clientbound/minecraft:system_chat"
+    ],
+    "coverage_references": {
+      "structure": [
+        "minecraft:village_plains",
+        "minecraft:village_savanna",
+        "minecraft:village_snowy",
+        "minecraft:village_taiga"
+      ],
+      "command": [
+        "locate"
+      ]
+    },
+    "expect": {
+      "logged_in": true
+    }
+  }
+]

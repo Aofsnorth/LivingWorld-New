@@ -121,7 +121,7 @@ fn parse_bool(s: const u8[:], fallback: bool) -> bool {
 
 fn parse_yaml(text: const u8[:]) -> Config {
     var cfg = default_config();
-    var section: i32 = 0;    // 0=root, 1=world, 2=java, 3=bedrock, 4=mechanics
+    var section: i32 = 0;    // 0=root, 1=world, 2=java, 3=bedrock, 4=mechanics, 5=resourcePacks
     var subsec:  i32 = 0;    // 0=none, 1=ops, 2=world.spawn, 3=world.weatherDurations
     var saw_ops = false;
     var pos: i64 = 0;
@@ -136,6 +136,8 @@ fn parse_yaml(text: const u8[:]) -> Config {
         while indent < raw_line.len && (raw_line[indent] == ' ' || raw_line[indent] == '\t') { indent++; }
         let line = trim_ws(raw_line);
         if line.len == 0 { continue; }
+        let pack_item = section == 5 && indent > 0 && line.len >= 2 && line[..2] == "- ";
+        let setting = if pack_item { trim_ws(line[2..]) } else { line };
 
         // YAML list item under root ops: (e.g. "  - Aofsnorth")
         if line.len > 2 && line[0] == '-' && line[1] == ' ' && section == 0 && subsec == 1 {
@@ -145,15 +147,15 @@ fn parse_yaml(text: const u8[:]) -> Config {
 
         // Split key: value
         var colon: i64 = -1;
-        for i in line.len {
-            if line[i] == ':' {
+        for i in setting.len {
+            if setting[i] == ':' {
                 colon = i;
                 break;
             }
         }
         if colon < 0 { continue; }
-        let key = trim_ws(line[..colon]);
-        let val = unquote(line[colon + 1..]);
+        let key = trim_ws(setting[..colon]);
+        let val = unquote(setting[colon + 1..]);
 
         if indent == 0 {
             subsec = 0;
@@ -161,6 +163,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
             if key == "java" { section = 2; continue; }
             if key == "bedrock" { section = 3; continue; }
             if key == "mechanics" { section = 4; continue; }
+            if key == "resourcePacks" { section = 5; continue; }
             section = 0;
             if key == "ops" {
                 subsec = 1;
@@ -252,6 +255,36 @@ fn parse_yaml(text: const u8[:]) -> Config {
             else if key == "authDisabled" { cfg.bedrock.auth_disabled = parse_bool(val, true); }
             else if key == "maxPlayers" { cfg.bedrock.max_players = parse_i64(val, 20) as i32; }
             else if key == "viewDistance" { cfg.bedrock.view_distance = parse_i64(val, 8) as i32; }
+            else if key == "resourcePackPath" { copy_limited128(cfg.bedrock.resource_pack_path, val); }
+            else if key == "resourcePackSubpack" { copy_limited64(cfg.bedrock.resource_pack_subpack, val); }
+        } else if section == 5 {
+            if pack_item {
+                if key == "path" && val.len > 0 && val.len <= 128 && cfg.resource_packs.entries.len < 32 {
+                    var entry = ResourcePackConfig {};
+                    copy_limited128(entry.path, val);
+                    cfg.resource_packs.entries.push(entry);
+                    subsec = 1;
+                } else {
+                    subsec = 0;
+                }
+            } else if indent >= 6 && subsec == 1 {
+                let entry .= cfg.resource_packs.entries[cfg.resource_packs.entries.len - 1];
+                if key == "editions" {
+                    entry.editions = if eq_ignore_case(val, "both") { PackAudience.Both }
+                        else if eq_ignore_case(val, "java") { PackAudience.Java }
+                        else if eq_ignore_case(val, "bedrock") { PackAudience.Bedrock }
+                        else { PackAudience.Disabled };
+                } else if key == "subpack" { copy_limited64(entry.subpack, val); }
+                else if key == "required" { entry.required = parse_bool(val, false); }
+            } else {
+                subsec = 0;
+                if key == "directory" { copy_limited128(cfg.resource_packs.directory, val); }
+                else if key == "autoDiscover" { cfg.resource_packs.auto_discover = parse_bool(val, true); }
+                else if key == "javaHttpPort" {
+                    let port = parse_i64(val, cfg.resource_packs.java_http_port);
+                    if port > 0 && port <= 65535 { cfg.resource_packs.java_http_port = port as i32; }
+                } else if key == "javaBaseUrl" { copy_limited128(cfg.resource_packs.java_base_url, val); }
+            }
         } else if section == 4 {
             if key == "mode" {
                 if eq_ignore_case(val, "bedrock") { copy_limited(cfg.mechanics_mode, "bedrock"); }

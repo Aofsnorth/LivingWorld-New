@@ -8,6 +8,7 @@ import protocol.bedrock_packets.handshake;
 import protocol.bedrock_packets.chunks;
 import protocol.bedrock_packets.entities_items;
 import protocol.bedrock_packets.crafting;
+import protocol.bedrock_packets.creative;
 import protocol.bedrock_packets.entities_motion;
 import protocol.bedrock_packets.entities_spawn;
 import protocol.bedrock_packets.entities_world;

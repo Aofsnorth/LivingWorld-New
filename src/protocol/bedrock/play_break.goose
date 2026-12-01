@@ -17,6 +17,7 @@ import world.redstone;
 import world.crack;
 import world.randomticks;
 import entity.player;
+import entity.mob;
 import protocol.blockconv;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
@@ -71,6 +72,9 @@ fn apply_bedrock_tool_wear(
         send_reliable(s, target_peer, spkt);
     }
     if broke {
+        if hslot == pmgr.players[pidx].selected_slot {
+            pmgr.players[pidx].attack_ticks = 0;
+        }
         var bsnd: u8[>..] = [];
         bedrock_packets::encode_play_sound(
             bsnd,
@@ -216,6 +220,13 @@ fn break_block_bedrock(
     }
     if redstone::is_redstone_block(cur_blk) {
         trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
+    }
+    if pmgr.players[pidx].gamemode != 1 {
+        var bee_bname: u8[>..] = [];
+        blocks::append_name(cur_blk, bee_bname);
+        if bee_bname == "minecraft:bee_nest" || bee_bname == "minecraft:beehive" {
+            mob::queue_bee_hive_anger(bx, by, bz, pmgr.players[pidx].entity_id, 2);
+        }
     }
     if cur_blk == blocks::CHEST {
         let cidx = container::find_chest(containers, bx, by, bz);
@@ -462,8 +473,7 @@ fn handle_bedrock_break_action(
     } else if act == bedrock_packets::PLAYER_ACTION_DROP_ITEM {
         drop_held_bedrock_item(s, peer_idx, pidx, pmgr, drop_store);
     } else if act == bedrock_packets::PLAYER_ACTION_MISSED_SWING {
-        pmgr.players[pidx].attack_ticks = 0;
-        broadcast_player_swing(s, peer_idx, pmgr, pidx);
+        handle_bedrock_missed_swing(s, peer_idx, pmgr, pidx);
     } else if act == bedrock_packets::PLAYER_ACTION_JUMP {
         hunger::exhaust_jump(pmgr.players[pidx].hunger_state, pmgr.players[pidx].sprinting);
     } else if act == bedrock_packets::PLAYER_ACTION_START_FLYING || act == bedrock_packets::PLAYER_ACTION_STOP_FLYING {
@@ -472,4 +482,11 @@ fn handle_bedrock_break_action(
             send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
         }
     }
+}
+
+fn handle_bedrock_missed_swing(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64) {
+    if pmgr.players[pidx].alive && pmgr.players[pidx].gamemode != 3 {
+        pmgr.players[pidx].attack_ticks = 0;
+    }
+    broadcast_player_swing(s, peer_idx, pmgr, pidx);
 }

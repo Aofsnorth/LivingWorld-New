@@ -9,6 +9,7 @@ import lw.core.config;
 import lw.core.version;
 import lw.core.auth;
 import lw.gameplay.blocks;
+import lw.gameplay.combat;
 import lw.gameplay.item;
 import lw.entity.drops;
 import lw.entity.falling;
@@ -28,10 +29,12 @@ import lw.protocol.nbt;
 import lw.protocol.blockconv;
 import lw.protocol.skinbridge;
 import lw.protocol.java;
+import lw.protocol.java.respawn;
 import lw.protocol.java_packets;
 import lw.protocol.java_registries;
 import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
+import lw.protocol.resourcepack;
 import lw.protocol.crossplay;
 
 fn run_all() {
@@ -41,6 +44,9 @@ fn run_all() {
     test_java_play_packets_and_chunk_wire();
     test_java_tcp_slp_and_login();
     test_bedrock_raknet_and_subchunk_packets();
+    test_resource_pack_client_response_2225();
+    test_bedrock_resource_subpack_and_cooldown();
+    test_java_respawn_wire();
     test_bedrock_udp_raknet_ping();
     test_bedrock_sprint_jump_and_buckets();
     test_bedrock_sound_swim_and_drop_sync();
@@ -48,6 +54,7 @@ fn run_all() {
     test_boats_board_steer_dismount_break_crossplay();
     test_bedrock_terracotta_and_door_blockconv();
     test_bedrock_leave_broadcast_to_java();
+    test_wolf_peaceful_death_anim_and_bedrock_stack_resp();
     print("[PASS] test_crossplay");
 }
 
@@ -158,7 +165,7 @@ fn test_java_play_packets_and_chunk_wire() {
     assert(hurt_pkt.len > 5);
 
     var rsp_pkt: u8[>..] = [];
-    java_packets::encode_respawn(rsp_pkt, 12345, 0, 0);
+    java_packets::encode_respawn(rsp_pkt, java_packets::RespawnInfo { hashed_seed: 12345, gamemode: 0 });
     assert(rsp_pkt.len > 20);
 
     // OpenScreen + ContainerSetData + ContainerClick wire codecs
@@ -514,6 +521,224 @@ fn test_bedrock_raknet_and_subchunk_packets() {
     assert(sc_v9.len > 4 && sc_v9[0] == 9 && (sc_v9[1] == 1 || sc_v9[1] == 2) && sc_v9[2] == 4);
 }
 
+// Schema-level vectors from Mojang v1.26.66 ResourcePackClientResponse
+// variants and protocol-2225 gophertunnel v1.63.0 Marshal/FuncSlice.
+// Construct literal bytes independently of codec::write_*; not BDS captures.
+fn assert_invalid_pack_response_2225(body: const u8[:]) {
+    let _, ok = bedrock_packets::decode_resource_pack_client_response(body);
+    assert(!ok);
+    var ids:      u8[..64][>..] = [];
+    var sentinel: u8[..64]      = "unchanged";
+    ids.push(sentinel);
+    assert(!bedrock_packets::decode_resource_pack_downloading_ids(body, ids));
+    assert(ids.len == 1 && ids[0] == "unchanged");
+}
+
+fn assert_pack_response_2225(body: const u8[:], expected: i32) {
+    let status, ok = bedrock_packets::decode_resource_pack_client_response(body);
+    assert(ok && status == expected);
+    for n in body.len { assert_invalid_pack_response_2225(body[..n]); }
+    var extra: u8[>..] = [];
+    extra.append(body);
+    extra.push(0);
+    assert_invalid_pack_response_2225(extra);
+}
+
+fn test_java_respawn_wire() {
+    // Vanilla 26.3 fixture: creative -> survival, flat Overworld, fatal landing at (0, 100, 0).
+    var out: u8[>..] = [];
+    java_packets::encode_respawn(out, java_packets::RespawnInfo {
+        hashed_seed:       java_proto::respawn_seed_hash(12345),
+        gamemode:          0,
+        previous_gamemode: 1,
+        is_flat:           true,
+        has_death_pos:     true,
+        death_pos:         [0, 100, 0],
+        sea_level:         -63,
+    });
+    let len, frame_size, frame_ok = codec::read_i32(out, 0);
+    let id, id_size, id_ok = codec::read_i32(out, frame_size);
+    assert(frame_ok && id_ok && id == java_packets::CB_PLAY_RESPAWN && len + frame_size == out.len);
+    let expected: u8[69] = [
+        0x00, 0x13, 0x6d, 0x69, 0x6e, 0x65, 0x63, 0x72, 0x61, 0x66, 0x74, 0x3a, 0x6f, 0x76,
+        0x65, 0x72, 0x77, 0x6f, 0x72, 0x6c, 0x64, 0x04, 0x13, 0x91, 0x24, 0x51, 0x35, 0x54,
+        0xe1, 0x00, 0x02, 0x00, 0x01, 0x01, 0x13, 0x6d, 0x69, 0x6e, 0x65, 0x63, 0x72, 0x61,
+        0x66, 0x74, 0x3a, 0x6f, 0x76, 0x65, 0x72, 0x77, 0x6f, 0x72, 0x6c, 0x64, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0xc1, 0xff, 0xff, 0xff, 0x0f, 0x00,
+    ];
+    assert(out[frame_size + id_size..] == expected);
+}
+
+fn test_bedrock_resource_subpack_and_cooldown() {
+    let cfg = config::parse_yaml("bedrock:\n  resourcePackPath: \"packs/cooldown.mcpack\"\n  resourcePackSubpack: Crosshair\n");
+    assert(cfg.bedrock.resource_pack_path == "packs/cooldown.mcpack");
+    assert(cfg.bedrock.resource_pack_subpack == "Crosshair");
+
+    var multi_yaml: u8[>..] = [];
+    multi_yaml.append("resourcePacks:\n  javaHttpPort: 25699\n  autoDiscover: false\n  entries:\n");
+    multi_yaml.append("    - path: packs/only-bedrock.mcpack\n      editions: bedrock\n      subpack: Crosshair\n");
+    multi_yaml.append("    - path: packs/a-java-pack.zip\n      editions: both\n      required: true\n");
+    let multi = config::parse_yaml(multi_yaml);
+    assert(multi.resource_packs.java_http_port == 25699 && !multi.resource_packs.auto_discover);
+    assert(multi.resource_packs.entries.len == 2);
+    let bedrock_entry = multi.resource_packs.entries[0];
+    assert(bedrock_entry.path == "packs/only-bedrock.mcpack");
+    assert(bedrock_entry.editions == config::PackAudience.Bedrock && bedrock_entry.subpack == "Crosshair");
+    let shared_entry = multi.resource_packs.entries[1];
+    assert(shared_entry.editions == config::PackAudience.Both && shared_entry.required);
+
+    let uuid = "11111111-2222-3333-4444-555555555555";
+    resourcepack::clear_packs(resourcepack::g_packs);
+    resourcepack::register_bytes(resourcepack::g_packs, uuid, "1.0.0", "pack", false, cfg.bedrock.resource_pack_subpack);
+
+    let java_uuid = "22222222-3333-4444-5555-666666666666";
+    assert(resourcepack::register_java_pack(
+        resourcepack::g_packs, java_uuid, "1.0.0", "https://example.invalid/pack.zip", "", "", true,
+    ));
+    assert(resourcepack::find_by_pack_id(resourcepack::g_packs, java_uuid) == -1);
+    assert(resourcepack::find_by_pack_id(resourcepack::g_packs, "11111111-2222-3333-4444-555555555555_0.0.1") == -1);
+    var batch: u8[>..] = [];
+    var raw:   u8[>..] = [];
+    bedrock_packets::encode_resource_packs_info(batch);
+    assert(bedrock_packets::decompress_game_batch(batch, raw));
+    let info_id, info_off, info_len, _, info_ok = bedrock_packets::unwrap_game_batch_at(raw, 0);
+    assert(info_ok && info_id == bedrock_packets::PK_RESOURCE_PACKS_INFO);
+    let info = raw[info_off..info_off + info_len];
+    let count, count_len, count_ok = codec::read_i32(info, 21);
+    assert(count_ok && count == 1 && info[0] == 0);
+    let version, version_len, version_ok = codec::read_string(info, 21 + count_len + 16, 16);
+    assert(version_ok && version == "1.0.0");
+    let key_offset = 21 + count_len + 16 + version_len + 8;
+    let _, key_len, key_ok = codec::read_string(info, key_offset, 64);
+    assert(key_ok);
+    let subpack, _, subpack_ok = codec::read_string(info, key_offset + key_len, 64);
+    assert(subpack_ok && subpack == "Crosshair");
+
+    batch.clear();
+    raw.clear();
+    bedrock_packets::encode_resource_pack_stack(batch);
+    assert(bedrock_packets::decompress_game_batch(batch, raw));
+    let stack_id, stack_off, stack_len, _, stack_ok = bedrock_packets::unwrap_game_batch_at(raw, 0);
+    assert(stack_ok && stack_id == bedrock_packets::PK_RESOURCE_PACK_STACK);
+    let stack = raw[stack_off..stack_off + stack_len];
+    let stack_count, stack_count_len, stack_count_ok = codec::read_i32(stack, 1);
+    assert(stack_count_ok && stack_count == 2 && stack[0] == 0);
+    let pack_id, id_len, id_ok = codec::read_string(stack, 1 + stack_count_len, 64);
+    assert(id_ok && pack_id == uuid);
+    let stack_version, stack_version_len, stack_version_ok = codec::read_string(stack, 1 + stack_count_len + id_len, 16);
+    assert(stack_version_ok && stack_version == "1.0.0");
+    let stack_subpack, _, stack_subpack_ok = codec::read_string(stack, 1 + stack_count_len + id_len + stack_version_len, 64);
+    assert(stack_subpack_ok && stack_subpack == cfg.bedrock.resource_pack_subpack);
+    resourcepack::clear_packs(resourcepack::g_packs);
+
+    let previous_mode = combat::is_bedrock_mechanics();
+    combat::set_bedrock_mechanics(false);
+    var players = player::Manager {};
+    players.players.push(player::Player { online: true, attack_ticks: 0 });
+    var mobs = mob::Store {};
+    // Preserve numerical progress/lifecycle checks without emitting any HUD.
+    assert(bedrock_proto::desired_cooldown_hud_step(players.players[0], 0, players, mobs) == 0);
+    players.players[0].attack_ticks = 4;
+    assert(bedrock_proto::desired_cooldown_hud_step(players.players[0], 0, players, mobs) == 13);
+    players.players[0].attack_ticks = 5;
+    assert(bedrock_proto::desired_cooldown_hud_step(players.players[0], 0, players, mobs) == -1);
+    players.players[0].attack_ticks = 0;
+    players.players[0].gamemode = 3;
+    assert(bedrock_proto::desired_cooldown_hud_step(players.players[0], 0, players, mobs) == -1);
+    players.players[0].gamemode = 0;
+    assert(bedrock_proto::desired_cooldown_hud_step(players.players[0], 0, players, mobs) == 0);
+    combat::set_bedrock_mechanics(true);
+    assert(bedrock_proto::desired_cooldown_hud_step(players.players[0], 0, players, mobs) == -1);
+    // General transfer lifecycle: duplicate and out-of-range chunks do not
+    // advance completion, including bitmap word boundaries.
+    var peer = bedrock_proto::BedrockPeer {};
+    peer.pack_downloads.push(bedrock_proto::PackDownload { pack_idx: 7, count: 65 });
+    assert(bedrock_proto::find_pack_download(peer, 7) == 0);
+    assert(bedrock_proto::find_pack_download(peer, 8) == -1);
+    bedrock_proto::mark_pack_chunk_sent(peer.pack_downloads[0], 64);
+    bedrock_proto::mark_pack_chunk_sent(peer.pack_downloads[0], 64);
+    bedrock_proto::mark_pack_chunk_sent(peer.pack_downloads[0], 65);
+    assert(peer.pack_downloads[0].sent == 1 && !bedrock_proto::pack_downloads_complete(peer));
+    for chunk in 64 { bedrock_proto::mark_pack_chunk_sent(peer.pack_downloads[0], chunk as u32); }
+    assert(bedrock_proto::pack_downloads_complete(peer));
+    peer.pack_downloads.clear();
+    assert(bedrock_proto::pack_downloads_complete(peer));
+    combat::set_bedrock_mechanics(previous_mode);
+}
+
+fn test_resource_pack_client_response_2225() {
+    var cancel: u8[>..] = [0, 6];
+    cancel.append("cancel");
+    assert_pack_response_2225(cancel, 0);
+    var downloading: u8[>..] = [1, 11];
+    downloading.append("downloading");
+    downloading.push(2);
+    downloading.push(1);
+    downloading.append("A");
+    downloading.push(1);
+    downloading.append("B");
+    assert_pack_response_2225(downloading, 1);
+    var ids: u8[..64][>..] = [];
+    assert(bedrock_packets::decode_resource_pack_downloading_ids(downloading, ids));
+    assert(ids.len == 2 && ids[0] == "A" && ids[1] == "B");
+    var finished: u8[>..] = [2, 19];
+    finished.append("downloadingfinished");
+    assert_pack_response_2225(finished, 2);
+    var stack: u8[>..] = [3, 25];
+    stack.append("resourcepackstackfinished");
+    assert_pack_response_2225(stack, 3);
+    assert(!bedrock_packets::decode_resource_pack_downloading_ids(stack, ids));
+    assert(ids.len == 2 && ids[0] == "A" && ids[1] == "B");
+
+    // Obsolete one-byte completion status and u16le list count.
+    var legacy_done: u8[>..] = [4];
+    assert_invalid_pack_response_2225(legacy_done);
+    var legacy_list: u8[>..] = [1, 11];
+    legacy_list.append("downloading");
+    legacy_list.push(1);
+    legacy_list.push(0);
+    legacy_list.push(1);
+    legacy_list.append("A");
+    assert_invalid_pack_response_2225(legacy_list);
+    legacy_list[13] = 2; // Legacy partial list must also fail atomically.
+    assert_invalid_pack_response_2225(legacy_list);
+    stack[0] = 2;
+    assert_invalid_pack_response_2225(stack); // Wrong name for selector.
+    stack[0] = 4;
+    assert_invalid_pack_response_2225(stack);
+    var overlong_selector: u8[>..] = [0x80, 0, 6];
+    overlong_selector.append("cancel");
+    assert_invalid_pack_response_2225(overlong_selector);
+    var overflow_count: u8[>..] = [1, 11];
+    overflow_count.append("downloading");
+    var overflow_tail: u8[>..] = [0x81, 0x80, 0x80, 0x80, 0x10, 1, 65];
+    overflow_count.append(overflow_tail);
+    assert_invalid_pack_response_2225(overflow_count);
+
+    // Implementation-local count/length limits, not claims about BDS caps.
+    var max_list: u8[>..] = [1, 11];
+    max_list.append("downloading");
+    max_list.push(32);
+    for _ in 32 {
+        max_list.push(64);
+        for _ in 64 { max_list.push(65); }
+    }
+    let max_status, max_ok = bedrock_packets::decode_resource_pack_client_response(max_list);
+    assert(max_ok && max_status == 1);
+    var max_ids: u8[..64][>..] = [];
+    assert(bedrock_packets::decode_resource_pack_downloading_ids(max_list, max_ids));
+    assert(max_ids.len == 32 && max_ids[31].len == 64);
+    max_list[13] = 33;
+    assert_invalid_pack_response_2225(max_list);
+    max_list[13] = 0;
+    assert_invalid_pack_response_2225(max_list);
+    max_list[13] = 32;
+    max_list[14] = 65;
+    assert_invalid_pack_response_2225(max_list);
+    max_list[14] = 0;
+    assert_invalid_pack_response_2225(max_list);
+}
+
 fn test_bedrock_udp_raknet_ping() {
     var cfg = config::default_config();
     cfg.bedrock.bind = "127.0.0.1";
@@ -565,15 +790,27 @@ fn test_bedrock_udp_raknet_ping() {
     assert(player::online_count(pmgr) == 1);
     assert(player::find_by_name(pmgr, "AlexBedrock") == 0);
 
-    // 3. ResourcePackClientResponse(status=4 COMPLETED) -> sends StartGame + ItemRegistry
-    var rp_body: u8[>..] = [];
-    rp_body.push(4);
+    // 3. Empty/cached pack flow: downloadingfinished then stack acknowledgement.
+    var rp_body: u8[>..] = [3, 25];
+    rp_body.append("resourcepackstackfinished");
     var rp_batch: u8[>..] = [];
     bedrock_packets::wrap_game_batch(rp_batch, bedrock_packets::PK_RESOURCE_PACK_CLIENT_RESP, rp_body);
+    var finished: u8[>..] = [2, 19];
+    finished.append("downloadingfinished");
+    var finished_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(finished_batch, bedrock_packets::PK_RESOURCE_PACK_CLIENT_RESP, finished);
+    finished_batch.append(rp_batch[2..]);
     var rp_fs: u8[>..] = [];
-    bedrock_packets::encode_frameset_reliable_ordered(rp_fs, 2, 2, 2, rp_batch);
+    bedrock_packets::encode_frameset_reliable_ordered(rp_fs, 2, 2, 2, finished_batch);
     assert(net::udp_sendto(cli, "127.0.0.1", 39132, rp_fs) == rp_fs.len);
     for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    var rp_completed = false;
+    for pi in bsrv.peers.len {
+        if bsrv.peers[pi].active && bsrv.peers[pi].logged_in && bsrv.peers[pi].player_idx == 0 {
+            rp_completed = bsrv.peers[pi].start_game_sent;
+        }
+    }
+    assert(rp_completed);
 
     // 3b. RequestChunkRadius -> sends ChunkRadiusUpdated + PlayStatus(SPAWN) + LevelChunks + SetLocalPlayerAsInitialised
     var rcr_body: u8[>..] = [];
@@ -832,7 +1069,7 @@ fn test_bedrock_udp_raknet_ping() {
 
     // 3. Java Respawn uses VarInt gamemode (no raw u8) + VarInt(0) dataKept
     var rsp: u8[>..] = [];
-    java_packets::encode_respawn(rsp, 12345, 1, 0);
+    java_packets::encode_respawn(rsp, java_packets::RespawnInfo { hashed_seed: 12345, gamemode: 1 });
     let _, rsp_n1, ok_rsp1 = codec::read_i32(rsp, 0);
     let rsp_pid, _, ok_rsp2 = codec::read_i32(rsp, rsp_n1);
     assert(ok_rsp1 && ok_rsp2 && rsp_pid == java_packets::CB_PLAY_RESPAWN);
@@ -1066,6 +1303,48 @@ fn test_bedrock_udp_raknet_ping() {
     let xp_pre_ore = bpmgr.players[bpidx].xp_state.total_xp;
     bedrock_proto::break_block_bedrock(bsrv_m, bpidx, 4, 4, 0, bw, bpmgr, bdrop, bcont);
     assert(bpmgr.players[bpidx].xp_state.total_xp > xp_pre_ore);
+
+    // Breaking oak log, oak planks, and crafting table with an iron axe on Bedrock drops each item
+    bpmgr.players[bpidx].inventory[1] = item::ItemStack { item_id: item::ITEM_IRON_AXE, count: 1 };
+    bpmgr.players[bpidx].selected_slot = 1;
+    world::set_block(bw, 1, 4, 0, blocks::OAK_LOG);
+    world::set_block(bw, 2, 4, 0, blocks::OAK_PLANKS);
+    world::set_block(bw, 3, 4, 0, blocks::CRAFTING_TABLE);
+    let drops_pre_wood = bdrop.items.len;
+    bedrock_proto::break_block_bedrock(bsrv_m, bpidx, 1, 4, 0, bw, bpmgr, bdrop, bcont);
+    bedrock_proto::break_block_bedrock(bsrv_m, bpidx, 2, 4, 0, bw, bpmgr, bdrop, bcont);
+    bedrock_proto::break_block_bedrock(bsrv_m, bpidx, 3, 4, 0, bw, bpmgr, bdrop, bcont);
+    assert(bdrop.items.len == drops_pre_wood + 3);
+    assert(bdrop.items[drops_pre_wood].stack.item_id == item::ITEM_OAK_LOG && bdrop.items[drops_pre_wood].stack.count == 1);
+    assert(bdrop.items[drops_pre_wood + 1].stack.item_id == item::ITEM_OAK_PLANKS && bdrop.items[drops_pre_wood + 1].stack.count == 1);
+    assert(bdrop.items[drops_pre_wood + 2].stack.item_id == item::ITEM_CRAFTING_TABLE && bdrop.items[drops_pre_wood + 2].stack.count == 1);
+
+    // PlayerAuthInput BlockActions: StopBreak (2) carries no BlockPos/Face and must not corrupt trailing PredictDestroy
+    var pai_sb: u8[>..] = [];
+    for _ in 8 { binary::write_f32le(pai_sb, 0.0); }
+    codec::write_u32(pai_sb, 1);
+    codec::write_zigzag32(pai_sb, 35); // InputFlagPerformBlockActions
+    codec::write_u32(pai_sb, 1);
+    codec::write_u32(pai_sb, 0);
+    codec::write_zigzag32(pai_sb, 1);
+    binary::write_f32le(pai_sb, 0.0);
+    binary::write_f32le(pai_sb, 0.0);
+    codec::write_i64(pai_sb, 502);
+    for _ in 3 { binary::write_f32le(pai_sb, 0.0); }
+    pai_sb.push(0); // Optional[ItemInteractionData] = absent
+    pai_sb.push(0); // Optional[ItemStackRequest] = absent
+    pai_sb.push(1); // Optional[BlockActions] = present
+    codec::write_u32(pai_sb, 2);
+    codec::write_zigzag32(pai_sb, bedrock_packets::PLAYER_ACTION_STOP_BREAK);
+    codec::write_zigzag32(pai_sb, bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY);
+    codec::write_zigzag32(pai_sb, 5);
+    codec::write_zigzag32(pai_sb, 64);
+    codec::write_zigzag32(pai_sb, -3);
+    codec::write_zigzag32(pai_sb, 1);
+    let ai_sb, ok_sb = bedrock_packets::decode_player_auth_input(pai_sb);
+    assert(ok_sb && ai_sb.block_actions.len == 2);
+    assert(ai_sb.block_actions[0].action == bedrock_packets::PLAYER_ACTION_STOP_BREAK && ai_sb.block_actions[0].x == 0);
+    assert(ai_sb.block_actions[1].action == bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY && ai_sb.block_actions[1].x == 5 && ai_sb.block_actions[1].y == 64 && ai_sb.block_actions[1].z == -3);
 
     // 18. Bedrock PlayerSkin (0x5D) encode/decode roundtrip & offhand equipment helper
     var sk_rgba: u8[>..] = [];
@@ -2006,4 +2285,117 @@ fn test_bedrock_leave_broadcast_to_java() {
     net::close(cli_fd);
     net::close(srv_fd);
     net::close(lfd);
+}
+
+fn test_wolf_peaceful_death_anim_and_bedrock_stack_resp() {
+    // 1. Wolf Peaceful difficulty clears hostility/anger and deals 0 melee damage; Normal keeps anger
+    var w = world::World {};
+    world::init(w, config::WorldConfig {}, 1337);
+    w.difficulty = 0; // Peaceful
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "PeacefulTester", version::Edition.Java, 0.5, 64.0, 1.2, 0);
+    pmgr.players[pidx].health = 20.0;
+    var mobs = mob::Store {};
+    let wolf_eid = mob::spawn_by_id(mobs, mob::MOB_WOLF, 0.5, 64.0, 0.5);
+    let widx = mob::find_by_entity_id(mobs, wolf_eid);
+    assert(widx >= 0);
+
+    var r = rng { 12345 };
+    let _, hit1, _ = mob::damage_mob_by_attacker(mobs, widx, pmgr.players[pidx].entity_id, 1.0, 0.0, 0.0);
+    assert(hit1);
+    for _ in 10 {
+        mob::tick_all(mobs, w, pmgr, r);
+    }
+    assert(!mob::is_mob_angry(mobs.mobs[widx]));
+    assert(!mobs.mobs[widx].provoked && mobs.mobs[widx].anger_target_id < 0);
+    assert(pmgr.players[pidx].health == 20.0);
+
+    w.difficulty = 2; // Normal
+    let _, hit2, _ = mob::damage_mob_by_attacker(mobs, widx, pmgr.players[pidx].entity_id, 1.0, 0.0, 0.0);
+    assert(hit2);
+    assert(mob::is_mob_angry(mobs.mobs[widx]));
+
+    // 2. 20-tick mob death animation & crossplay death_notified -> despawn_notified ordering
+    var jsrv = java_proto::Server {};
+    var bsrv = bedrock_proto::Server {};
+    crossplay::sync_mobs(jsrv, bsrv, mobs);
+    assert(mobs.mobs[widx].spawned_net);
+
+    let _ = mob::damage_mob(mobs, widx, 100.0);
+    assert(!mobs.mobs[widx].alive);
+    assert(mobs.mobs[widx].death_anim_ticks == 20);
+
+    crossplay::sync_mobs(jsrv, bsrv, mobs);
+    assert(mobs.mobs[widx].death_notified);
+    assert(!mobs.mobs[widx].despawn_notified);
+
+    mob::tick_all(mobs, w, pmgr, r);
+    assert(mobs.mobs[widx].death_anim_ticks == 19);
+    for _ in 19 {
+        mob::tick_all(mobs, w, pmgr, r);
+    }
+    assert(mobs.mobs[widx].death_anim_ticks == 0);
+
+    crossplay::sync_mobs(jsrv, bsrv, mobs);
+    assert(mobs.mobs[widx].despawn_notified);
+
+    // 3. Bedrock CONTAINER_HOTBAR_AND_INVENTORY (27) mapping + grouped ItemStackResponse OK & Error
+    assert(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY == 27);
+    assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY, 0) == 0);
+    assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY, 8) == 8);
+    assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY, 35) == 35);
+    assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY, 36) == -1);
+
+    var resp_slots: bedrock_packets::StackRespSlot[>..] = [];
+    resp_slots.push(bedrock_packets::StackRespSlot {
+        container_id: bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY,
+        slot:         0,
+        count:        0,
+        stack_net_id: 0,
+    });
+    resp_slots.push(bedrock_packets::StackRespSlot {
+        container_id: bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY,
+        slot:         9,
+        count:        1,
+        stack_net_id: 5,
+    });
+    resp_slots.push(bedrock_packets::StackRespSlot {
+        container_id: bedrock_packets::CONTAINER_CURSOR,
+        slot:         0,
+        count:        0,
+        stack_net_id: 0,
+    });
+    var ok_batch: u8[>..] = [];
+    bedrock_packets::encode_item_stack_response_ok(ok_batch, 42, resp_slots);
+    var ok_inner: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(ok_batch, ok_inner));
+    let ok_pid, ok_off, ok_len, _, ok_u = bedrock_packets::unwrap_game_batch_at(ok_inner, 0);
+    assert(ok_u && ok_pid == bedrock_packets::PK_ITEM_STACK_RESPONSE && ok_len > 0);
+    let ok_body = ok_inner[ok_off..ok_off + ok_len];
+    let rc, n1, b1 = codec::read_i32(ok_body, 0);
+    assert(b1 && rc == 1);
+    assert(ok_body[n1] == 0); // Status = OK
+    let req_id, n2, b2 = codec::read_zigzag32(ok_body, n1 + 1);
+    assert(b2 && req_id == 42);
+    let opt_pos = n1 + 1 + n2;
+    assert(ok_body[opt_pos] == 1); // Optional[ContainerInfo] = present
+    let cid_cnt, n3, b3 = codec::read_i32(ok_body, opt_pos + 1);
+    assert(b3 && cid_cnt == 2); // Grouped into 2 ContainerInfo entries (27 and 58)
+    let c0_pos = opt_pos + 1 + n3;
+    assert(ok_body[c0_pos] == bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY && ok_body[c0_pos + 1] == 0);
+    let c0_slots, _, b4 = codec::read_i32(ok_body, c0_pos + 2);
+    assert(b4 && c0_slots == 2);
+
+    var err_batch: u8[>..] = [];
+    bedrock_packets::encode_item_stack_response_err(err_batch, 77);
+    var err_inner: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(err_batch, err_inner));
+    let err_pid, err_off, err_len, _, err_u = bedrock_packets::unwrap_game_batch_at(err_inner, 0);
+    assert(err_u && err_pid == bedrock_packets::PK_ITEM_STACK_RESPONSE && err_len > 0);
+    let err_body = err_inner[err_off..err_off + err_len];
+    let erc, en1, eb1 = codec::read_i32(err_body, 0);
+    assert(eb1 && erc == 1);
+    assert(err_body[en1] == 1); // Status = Error (1)
+    let ereq_id, _, eb2 = codec::read_zigzag32(err_body, en1 + 1);
+    assert(eb2 && ereq_id == 77);
 }

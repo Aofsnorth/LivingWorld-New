@@ -291,7 +291,6 @@ fn handle_container_close(
     // Return any held cursor, crafting grid, or enchanting table items back to player inventory,
     // dropping exact leftovers into the world when full, and explicitly clear client cursor/crafting slots.
     let p_cl = pmgr.players[c.player_idx];
-    var had_craft = false;
     if !item::is_empty(c.cursor) {
         let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.cursor);
         if rem > 0 {
@@ -302,7 +301,6 @@ fn handle_container_close(
     }
     for i in 9 {
         if !item::is_empty(c.craft_grid[i]) {
-            had_craft = true;
             let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.craft_grid[i]);
             if rem > 0 {
                 let dstack = item::ItemStack { item_id: c.craft_grid[i].item_id, count: rem, durability: c.craft_grid[i].durability };
@@ -327,13 +325,11 @@ fn handle_container_close(
     c.open_window_type = 0;
     c.state_id++;
     var clpkt: u8[>..] = [];
-    // Always send SetCursorItem(empty) (Protocol 777 ID 98) on container close so the
-    // client never retains a ghost carried item when reopening inventory.
+    // Always send SetCursorItem(empty) (Protocol 777 ID 98) and clear crafting slots 0..4 on
+    // container close so the client never retains a ghost carried or crafting item.
     java_packets::encode_set_cursor_item(clpkt, item::empty_stack());
-    if had_craft {
-        for gi in 5 {
-            java_packets::encode_set_container_slot(clpkt, 0, c.state_id, gi as i16, 0, 0);
-        }
+    for gi in 5 {
+        java_packets::encode_set_container_slot(clpkt, 0, c.state_id, gi as i16, 0, 0);
     }
     send_conn(c, clpkt);
     sync_hotbar(c, pmgr.players[c.player_idx]);

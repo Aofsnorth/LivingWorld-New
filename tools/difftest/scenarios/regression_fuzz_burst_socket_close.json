@@ -1,0 +1,34 @@
+[
+  {
+    "name": "fuzz_sc0009_seed1025837456_regression",
+    "area": "fuzz_regression",
+    "seed": 1025837456,
+    "username": "Fuzz109",
+    "original_step_count": 200,
+    "minimized_step_count": 1,
+    "shrink_evaluations": 8,
+    "divergence": [
+      {
+        "field": "run_ok",
+        "expected": true,
+        "actual": false,
+        "error": "Server closed socket unexpectedly"
+      },
+      {
+        "field": "socket_closed_unexpectedly",
+        "expected": false,
+        "actual": true
+      }
+    ],
+    "steps": [
+      {
+        "action": "sprint",
+        "active": true,
+        "ticks": 25
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  }
+]

@@ -49,6 +49,8 @@ root struct World {
     daytime:                     i64                   = 1000,
     day_night_cycle:             bool                  = true,
     natural_health_regeneration: bool                  = true,
+    fall_damage:                 bool                  = true,
+    random_tick_speed:           i32                   = 3,
     always_day:                  bool                  = false,
     difficulty:                  i32                   = 2, // 0=peaceful, 1=easy, 2=normal, 3=hard
     spawn_mode:                  u8[..16]              = "java",
@@ -102,6 +104,7 @@ fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
     w.seed = if seed_override != 0 { seed_override } else if cfg.seed != 0 { cfg.seed } else { 424242 };
     w.is_superflat = cfg.world_type == "superflat";
     w.day_night_cycle = cfg.day_night_cycle;
+    w.random_tick_speed = 3;
     w.always_day = cfg.always_day;
     w.difficulty = difficulty_from_name(cfg.difficulty);
     w.persistence_on = cfg.persistence;

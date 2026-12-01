@@ -21,6 +21,7 @@ namespace resourcepack;
 import std;
 import os;
 import binary;
+import core.logging;
 import core.net;
 
 enum PackEdition {
@@ -37,11 +38,19 @@ struct ConvertReport {
     ok:      bool        = false,
 }
 
+const MAX_PACK_ARCHIVE_BYTES: i64 = 128 * 1024 * 1024;
+
 const PACK_CHUNK_SIZE: u32 = 131072; // 128 KiB standard Bedrock pack transfer chunk size
+// All historical LivingWorld cooldown packs share this identity. The
+// renderer is quarantined until an independent native HUD transport exists.
+const COOLDOWN_PACK_UUID = "7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47";
+const BOSS_COOLDOWN_PACK_UUID = "8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51";
 
 struct PackEntry {
     uuid:        u8[..40],
     version:     u8[..16],
+    subpack:     u8[..64]  = "",
+    java_only:   bool      = false,
     url:         u8[..256] = "",
     prompt:      u8[..128] = "",
     size:        i64,
@@ -106,6 +115,23 @@ fn clear_packs(reg: Registry&) {
     reg.blob.clear();
 }
 
+fn is_reserved_cooldown_uuid(uuid: const u8[:]) -> bool {
+    let actual, valid = parse_uuid_bytes(uuid);
+    if !valid { return false; }
+    let expected, _ = parse_uuid_bytes(COOLDOWN_PACK_UUID);
+    for i in 16 {
+        if actual[i] != expected[i] { return false; }
+    }
+    return true;
+}
+
+fn has_boss_cooldown_pack(reg: Registry&) -> bool {
+    let expected, ok = parse_uuid_bytes(BOSS_COOLDOWN_PACK_UUID);
+    if !ok { return false; }
+    let idx = find_by_uuid_bytes(reg, expected);
+    return idx >= 0 && !reg.packs[idx].java_only;
+}
+
 fn register_pack(
     reg:       Registry&,
     uuid:      const u8[:],
@@ -114,7 +140,9 @@ fn register_pack(
     prompt:    const u8[:],
     data:      const u8[:],
     mandatory: bool,
+    subpack:   const u8[:] = "",
 ) {
+    if is_reserved_cooldown_uuid(uuid) { return; }
     let off = reg.blob.len;
     reg.blob.append(data);
     var e = PackEntry {
@@ -136,6 +164,7 @@ fn register_pack(
     for i in nurl { e.url.push(url[i]); }
     let npr = if prompt.len < 128 { prompt.len } else { 128 };
     for i in npr { e.prompt.push(prompt[i]); }
+    for i in min(subpack.len, 64) { e.subpack.push(subpack[i]); }
     let ub, ub_ok = parse_uuid_bytes(uuid);
     if ub_ok { e.uuid_bytes = ub; }
     var h: u8[>..] = [];
@@ -147,8 +176,11 @@ fn register_pack(
     reg.packs.push(e);
 }
 
-fn register_bytes(reg: Registry&, uuid: const u8[:], version: const u8[:], data: const u8[:], mandatory: bool) {
-    register_pack(reg, uuid, version, "", "", data, mandatory);
+fn register_bytes(
+    reg:       Registry&, uuid: const u8[:], version: const u8[:], data: const u8[:],
+    mandatory: bool, subpack: const u8[:] = "",
+) {
+    register_pack(reg, uuid, version, "", "", data, mandatory, subpack);
 }
 
 // Validates that `url` is a well-formed HTTP/HTTPS URL suitable for Java
@@ -210,7 +242,7 @@ fn register_java_pack(
     mandatory: bool,
 ) -> bool {
     let ub, ub_ok = parse_uuid_bytes(uuid);
-    if !ub_ok { return false; }
+    if !ub_ok || is_reserved_cooldown_uuid(uuid) { return false; }
     if !validate_java_pack_config(url, sha1_hex) { return false; }
     if find_by_uuid(reg, uuid) >= 0 { return true; }
 
@@ -219,6 +251,7 @@ fn register_java_pack(
         version:     "",
         url:         "",
         prompt:      "",
+        java_only:   true,
         size:        0,
         sha256:      "",
         uuid_bytes:  ub,
@@ -268,23 +301,47 @@ fn find_by_uuid_bytes(reg: Registry&, uuid_bytes: u8[16]) -> i64 {
 }
 
 // Matches either "<uuid>" or "<uuid>_<version>" (Bedrock ResourcePackChunkRequest / Downloading format).
-fn find_by_pack_id(reg: Registry&, pack_id: const u8[:]) -> i64 {
-    var split_at: i64 = -1;
-    for i in pack_id.len {
-        if pack_id[i] == '_' {
-            split_at = i;
-            break;
-        }
+fn bedrock_stack_info(reg: Registry&) -> i64, bool {
+    var count = 0;
+    var mandatory = false;
+    for pack in reg.packs {
+        if pack.java_only { continue; }
+        count++;
+        mandatory = mandatory || pack.mandatory;
     }
+    return count, mandatory;
+}
+
+fn match_pack_id_split(reg: Registry&, pack_id: const u8[:], split_at: i64) -> i64 {
     let want_uuid = if split_at >= 0 { pack_id[..split_at] } else { pack_id };
     for i in reg.packs.len {
-        if reg.packs[i].uuid == want_uuid { return i; }
+        if !reg.packs[i].java_only && reg.packs[i].uuid == want_uuid {
+            if split_at < 0 || pack_id[split_at + 1..] == reg.packs[i].version { return i; }
+            return -1;
+        }
     }
     let ub, ok_u = parse_uuid_bytes(want_uuid);
     if ok_u {
-        return find_by_uuid_bytes(reg, ub);
+        let found = find_by_uuid_bytes(reg, ub);
+        if found >= 0 && !reg.packs[found].java_only {
+            if split_at < 0 || pack_id[split_at + 1..] == reg.packs[found].version { return found; }
+        }
     }
     return -1;
+}
+
+fn find_by_pack_id(reg: Registry&, pack_id: const u8[:]) -> i64 {
+    var first_split: i64 = -1;
+    var last_split:  i64 = -1;
+    for i in pack_id.len {
+        if pack_id[i] == '_' {
+            if first_split < 0 { first_split = i; }
+            last_split = i;
+        }
+    }
+    let idx = match_pack_id_split(reg, pack_id, last_split);
+    if idx >= 0 || first_split == last_split { return idx; }
+    return match_pack_id_split(reg, pack_id, first_split);
 }
 
 fn chunk_count(size: i64, chunk_sz: u32) -> u32 {
@@ -644,35 +701,39 @@ fn pack_dir_to_zip(dir_path: const u8[:], out: u8[>..]&) -> bool {
                 } else {
                     var fdata: u8[>..] = [];
                     if !read_file(full_path, fdata) { continue; }
-                    let local_off = out.len as u32;
-                    let crc = zip_crc32(fdata);
-                    let fsize = fdata.len as u32;
-                    let nlen = rel_path.len as u16;
-
-                    // Local File Header (PK\x03\x04)
-                    binary::write_u32le(out, 0x04034B50);
-                    binary::write_u16le(out, 20);    // version needed to extract (2.0)
-                    binary::write_u16le(out, 0);     // general purpose bit flag
-                    binary::write_u16le(out, 0);     // compression method = 0 (STORED)
-                    binary::write_u16le(out, 0);     // mod time
-                    binary::write_u16le(out, 0);     // mod date
-                    binary::write_u32le(out, crc);
-                    binary::write_u32le(out, fsize); // compressed size
-                    binary::write_u32le(out, fsize); // uncompressed size
-                    binary::write_u16le(out, nlen);
-                    binary::write_u16le(out, 0);     // extra field length
-                    out.append(rel_path);
-                    out.append(fdata);
-
-                    var meta = ZipEntryMeta { crc: crc, size: fsize, local_of: local_off };
-                    let cap = if rel_path.len < 256 { rel_path.len } else { 256 };
-                    for k in cap { meta.name.push(rel_path[k]); }
-                    entries.push(meta);
+                    if !write_zip_member(out, entries, rel_path, fdata) { return false; }
                 }
             }
         }
     }
 
+    return finish_zip(out, entries);
+}
+
+fn write_zip_member(out: u8[>..]&, entries: ZipEntryMeta[>..]&, path: const u8[:], data: const u8[:]) -> bool {
+    if path.len == 0 || path.len > 256 || entries.len >= 65535 || out.len + data.len > MAX_PACK_ARCHIVE_BYTES {
+        return false;
+    }
+    let offset = out.len as u32;
+    let crc = net::crc32(data);
+    let size = data.len as u32;
+    binary::write_u32le(out, 0x04034B50);
+    binary::write_u16le(out, 20); // ZIP 2.0
+    for _ in 4 { binary::write_u16le(out, 0); } // flags, STORED, time, date
+    binary::write_u32le(out, crc);
+    binary::write_u32le(out, size);
+    binary::write_u32le(out, size);
+    binary::write_u16le(out, path.len as u16);
+    binary::write_u16le(out, 0); // extra fields
+    out.append(path);
+    out.append(data);
+    var meta = ZipEntryMeta { crc: crc, size: size, local_of: offset };
+    for b in path { meta.name.push(b); }
+    entries.push(meta);
+    return true;
+}
+
+fn finish_zip(out: u8[>..]&, entries: const ZipEntryMeta[:]) -> bool {
     if entries.len == 0 { return false; }
 
     let cd_start = out.len as u32;
@@ -780,7 +841,7 @@ fn extract_manifest_version(json: const u8[:], out: u8[>..]&) -> bool {
 // Loads a Bedrock resource pack directory (containing `manifest.json`), packages it into an
 // in-memory ZIP archive, and registers it in `reg` (with empty URL so only Bedrock serves it).
 // Returns false safely when the directory or manifest is absent.
-fn load_bedrock_pack_dir(reg: Registry&, dir_path: const u8[:], mandatory: bool) -> bool {
+fn load_bedrock_pack_dir(reg: Registry&, dir_path: const u8[:], mandatory: bool, subpack: const u8[:] = "") -> bool {
     var mpath: u8[>..] = [];
     format(mpath, dir_path, "/manifest.json");
     if !file_exists(mpath) { return false; }
@@ -788,6 +849,7 @@ fn load_bedrock_pack_dir(reg: Registry&, dir_path: const u8[:], mandatory: bool)
     if !read_file(mpath, mjson) || mjson.len == 0 { return false; }
     var uuid: u8[>..] = [];
     if !extract_manifest_uuid(mjson, uuid) { return false; }
+    if is_reserved_cooldown_uuid(uuid) { return false; }
     let _, valid_uuid = parse_uuid_bytes(uuid);
     if !valid_uuid { return false; }
     if find_by_uuid(reg, uuid) >= 0 { return true; }
@@ -797,7 +859,7 @@ fn load_bedrock_pack_dir(reg: Registry&, dir_path: const u8[:], mandatory: bool)
     }
     var zip_bytes: u8[>..] = [];
     if !pack_dir_to_zip(dir_path, zip_bytes) || zip_bytes.len == 0 { return false; }
-    register_bytes(reg, uuid, ver, zip_bytes, mandatory);
+    register_bytes(reg, uuid, ver, zip_bytes, mandatory, subpack);
     return true;
 }
 
@@ -893,14 +955,24 @@ fn extract_zip_manifest(zip_data: const u8[:], out: u8[>..]&) -> bool {
 // Loads a pre-packaged Bedrock `.zip` or `.mcpack` resource pack archive, extracts its
 // UUID and version from `manifest.json`, and registers its raw ZIP bytes for chunked
 // Bedrock serving. Returns false safely if missing or invalid.
-fn load_bedrock_pack_zip(reg: Registry&, file_path: const u8[:], mandatory: bool) -> bool {
+fn load_bedrock_pack_zip(reg: Registry&, file_path: const u8[:], mandatory: bool, subpack: const u8[:] = "") -> bool {
     if !file_exists(file_path) { return false; }
     var zip_bytes: u8[>..] = [];
     if !read_file(file_path, zip_bytes) || zip_bytes.len < 22 { return false; }
+    if zip_bytes.len > MAX_PACK_ARCHIVE_BYTES {
+        var msg: u8[>..] = [];
+        format(
+            msg, "Rejecting oversized Bedrock pack archive ", file_path,
+            " (", zip_bytes.len, " > ", MAX_PACK_ARCHIVE_BYTES, " bytes)",
+        );
+        logging::warn("resourcepack", msg);
+        return false;
+    }
     var mjson: u8[>..] = [];
     if !extract_zip_manifest(zip_bytes, mjson) { return false; }
     var uuid: u8[>..] = [];
     if !extract_manifest_uuid(mjson, uuid) { return false; }
+    if is_reserved_cooldown_uuid(uuid) { return false; }
     let _, valid_uuid = parse_uuid_bytes(uuid);
     if !valid_uuid { return false; }
     if find_by_uuid(reg, uuid) >= 0 { return true; }
@@ -908,18 +980,18 @@ fn load_bedrock_pack_zip(reg: Registry&, file_path: const u8[:], mandatory: bool
     if !extract_manifest_version(mjson, ver) {
         ver.append("1.0.0");
     }
-    register_bytes(reg, uuid, ver, zip_bytes, mandatory);
+    register_bytes(reg, uuid, ver, zip_bytes, mandatory, subpack);
     return true;
 }
 
 // Unified Bedrock pack loader: accepts either an unpacked pack directory (containing
 // `manifest.json`) or a pre-packaged `.zip` / `.mcpack` archive.
-fn load_bedrock_pack(reg: Registry&, path: const u8[:], mandatory: bool) -> bool {
+fn load_bedrock_pack(reg: Registry&, path: const u8[:], mandatory: bool, subpack: const u8[:] = "") -> bool {
     if is_dir(path) {
-        return load_bedrock_pack_dir(reg, path, mandatory);
+        return load_bedrock_pack_dir(reg, path, mandatory, subpack);
     }
     if ends_with_ci(path, ".zip") || ends_with_ci(path, ".mcpack") {
-        return load_bedrock_pack_zip(reg, path, mandatory);
+        return load_bedrock_pack_zip(reg, path, mandatory, subpack);
     }
     return false;
 }

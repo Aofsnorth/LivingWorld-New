@@ -2,6 +2,7 @@
 namespace java_proto;
 
 import gameplay.item;
+import gameplay.crafting;
 import gameplay.container;
 import entity.player;
 import protocol.java_packets;
@@ -164,6 +165,11 @@ fn quick_move_to_chest(chest: container::ChestData&, src: item::ItemStack&) -> b
 fn sync_player_inv_and_cursor(c: JavaConn&, p: player::Player&) {
     sync_hotbar(c, p);
     var cpkt: u8[>..] = [];
+    let preview = crafting::preview_stacks(c.craft_grid[..4], 2, 2);
+    java_packets::encode_set_container_slot_stack(cpkt, 0, c.state_id, 0, preview);
+    for gi in 4 {
+        java_packets::encode_set_container_slot_stack(cpkt, 0, c.state_id, (gi + 1) as i16, c.craft_grid[gi]);
+    }
     java_packets::encode_set_cursor_item(cpkt, c.cursor);
     send_conn(c, cpkt);
 }

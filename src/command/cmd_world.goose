@@ -186,6 +186,7 @@ fn dispatch_world(
                 return true;
             }
             let _ = gamerule_set_int(g_gamerules, ridx, n as i32);
+            sync_gamerule_to_world(g_gamerules, w, ridx);
             res.arg_i32 = n as i32;
         } else {
             let b, ok_b = parse_bool_strict(args.tokens[2]);

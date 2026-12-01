@@ -2,6 +2,8 @@
 
 All commands below are intended to be run from the repository root (`D:\LivingWorld-New`).
 
+The HUD generator is historical evidence only: `python tools/codegen/gen_bedrock_cooldown_pack.py --check` verifies the quarantined cache archive without installation. Never place v1.0.4/v1.0.5 in active packs. New oracle fixtures: `fire_contact_fixture.py --scenario resistant`, `random_tick_rule_fixture.py` (capture with --agent or --binary, compare with --compare ORACLE CANDIDATE --out REPORT), and `bedrock_version_fixture.py --out DIR` for local headless admission. `bench_mspt.py --profile-tick` enables the diagnostic phase partition; use separate unprofiled runs for the regression gate.
+
 ## Directory Overview
 
 - `tools/cli/` — Standalone Goose CLI utilities (`goose check` / `goose run`).
@@ -25,12 +27,15 @@ All commands below are intended to be run from the repository root (`D:\LivingWo
 
 ---
 
+The Python migration inspector inventories external plugin packages without loading them. Run `python -B tools/cli/plugin_migration.py <plugin-directory>` to identify the host API and runtime needed by each package.
+
 ## `tools/codegen/` — Code & Registry Generation
 
 | File | Description | Command |
 | :--- | :--- | :--- |
 | `gen_registries.py` | Regenerates Java 26.3 (`src/native/data/lw_block_table_26_3.c`) and Bedrock 2225 (`src/native/data/lw_bedrock_26_66_data.c`) registry/state tables from Mojang reports and Bedrock NBT data. | `python tools/codegen/gen_registries.py [--java-reports .cache/mc-26.3/generated/reports] [--bedrock-data .cache/bedrock-2225-data]` |
 | `bedrock_skin_assets.json` | Default Bedrock skin asset metadata consumed by `gen_registries.py`. | *(data file)* |
+| `gen_bedrock_cooldown_pack.py` | Reproduces the quarantined historical Bedrock-only attack indicator experiment under `.cache/bedrock-cooldown-v2/`. Official assets remain ignored by Git. | `python tools/codegen/gen_bedrock_cooldown_pack.py --download` (`--check` verifies; `--install` explicitly opts into manual retail testing) |
 
 ---
 
@@ -62,6 +67,13 @@ All commands below are intended to be run from the repository root (`D:\LivingWo
 | `bedrock_stats.py` | Audits Bedrock protocol/registry parity and runtime stats (imports `NBTReader` from `tools/codegen/gen_registries.py`). | `python tools/difftest/bedrock_stats.py` |
 | `nethernet_smoke.py` | Smoke test for Bedrock NetherNet transport connectivity. | `python tools/difftest/nethernet_smoke.py` |
 | `coverage_report.py` | Computes registry/packet scenario coverage from `tools/difftest/scenarios/*.json`. | `python tools/difftest/coverage_report.py --summary` |
+| `drowning_feedback.py` | Physical two-client drowning with focused wire, actual air/health and recovery tick gates; strict raw comparison is separate. | `python -B tools/difftest/drowning_feedback.py --compare .cache/drowning-oracle-r2.json .cache/drowning-candidate-r2.json --strict --out .cache/drowning-comparison.json` |
+| `contact_motion.py` | Four-hit physical lava motion gate, including raw packets and comparable internal state; absent state fails strict mode. | `python -B tools/difftest/contact_motion.py --self-test` |
+| `contact_motion_fixture.py` | Controlled dry/magma/lava motion evidence acquisition. Capture validity is not parity; offered movement timestamps are not actual input processing ticks. | `python -B tools/difftest/contact_motion_fixture.py --agent .cache/java-tick-agent/tick-agent.jar --port 39920 --out-dir .cache/contact-motion-fresh` |
+| `contact_motion_matched.py` | Compare independent 36-step oracle/candidate fixtures; retain original entity IDs and payloads, reject unavailable comparable motion. | `python -B tools/difftest/contact_motion_matched.py .cache/contact-motion-fresh .cache/contact-motion-candidate --out .cache/contact-motion-matched-comparison.json` |
+| `fire_contact_fixture.py` | Physical fire contact, dry residual burn and water extinguish; captures actual block updates, paired state and raw two-client feedback. | `python -B tools/difftest/fire_contact_fixture.py --agent .cache/java-motion-input-agent/tick-agent.jar --port 39960 --out .cache/fire-contact-oracle` |
 | `gen_parity_doc.py` | Auto-generates `docs/PARITY.md` from live `coverage_report.py` data. | `python tools/difftest/gen_parity_doc.py --out docs/PARITY.md` |
 | `gen_registry_scenarios.py` | Generates registry coverage scenario JSON files under `tools/difftest/scenarios/`. | `python tools/difftest/gen_registry_scenarios.py` |
 | `scenarios/` | JSON scenario definitions (`core_scenarios.json`, `crossplay_smoke.json`, `combat_mobs.json`, `redstone_pistons.json`, registry suites, etc.). | *(data directory)* |
+
+The integrated drowning fixture (`player_drowning_feedback.json`) requires `--damage-trace-dir` for actual tick evidence. An existing passive agent and sibling sink can be selected with `--damage-trace-agent`; their SHA256 hashes, the official Java JAR SHA1 and candidate binary SHA256 are retained in fresh reports. Runtime coverage (`coverage_report.py --runtime-report <report> --runtime-binary <binary> --require-runtime`) counts paired observed registry/packet fields for the selected executable, not strict parity. Missing or invalid evidence fails the gate; never add provenance to old captures retroactively. For candidate motion acquisition use `contact_motion_fixture.py --binary <binary> --port 39930 --out-dir .cache/contact-motion-candidate`; the new passive Java agent additionally records actual main-thread input-handler entry/return and sampled movement fields, but the candidate still lacks comparable motion state. The fire-detail agent adds `FIRE_DETAIL`/`HURT_DETAIL` rows for actual connected ServerPlayer method boundaries, timer setter/ignition arguments and damage returns. Nested class-qualified calls are not independent hits. Build to a separate cache using `build_tick_agent(cache)` and retain the agent/sink hashes; `.cache/fire-contact-detail-oracle/` is the first live detail capture.

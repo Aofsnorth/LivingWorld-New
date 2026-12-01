@@ -3,6 +3,7 @@ namespace bedrock_packets;
 
 import std;
 import binary;
+import gameplay.blocks;
 import gameplay.item;
 import protocol.codec;
 import protocol.blockconv;
@@ -37,7 +38,13 @@ fn write_recipe_item(out: u8[>..]&, java_item_id: u16, count: u8) {
     codec::write_zigzag32(out, net_id);
     binary::write_u16le(out, count);
     codec::write_u32(out, 0);
-    codec::write_zigzag32(out, 0);
+    let placed_state = item::places_block(java_item_id);
+    let block_rid: i32 = if placed_state != blocks::AIR {
+        blockconv::canonical_to_bedrock(placed_state) as! i32
+    } else {
+        0
+    };
+    codec::write_zigzag32(out, block_rid);
     codec::write_u32(out, 10);
     binary::write_i16le(out, 0);
     binary::write_u32le(out, 0);

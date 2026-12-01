@@ -8,6 +8,7 @@ import gameplay.item;
 import entity.drops;
 import gameplay.container;
 import gameplay.anticheat;
+import command.advancement;
 import world.world;
 import world.weather;
 import world.hunger;
@@ -228,10 +229,20 @@ fn finish_java_move(
     w:         world::World&,
     pmgr:      player::Manager&,
 ) {
+    if !pmgr.players[c.player_idx].alive { return; }
     let old_x = pmgr.players[c.player_idx].x;
     let old_y = pmgr.players[c.player_idx].y;
     let old_z = pmgr.players[c.player_idx].z;
+    let was_on_ground = pmgr.players[c.player_idx].on_ground;
     let fdmg = player::update_movement_in_world(pmgr.players[c.player_idx], w, nx, ny, nz, on_ground);
+    let p .= pmgr.players[c.player_idx];
+    // A positive vertical position delta from the grounded state produces the
+    // measured Java jump velocity even when the PlayerInput jump bit is clear.
+    if p.edition == version::Edition.Java && was_on_ground && !on_ground && ny > old_y && !p.flying {
+        let jump_velocity: f32 = 0.42;
+        p.motion_y = jump_velocity;
+        queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, false);
+    }
     check_java_pressure_plate(s, c, old_x, old_y, old_z, nx, ny, nz, w, pmgr);
     check_java_big_dripleaf(s, c, old_x, old_y, old_z, nx, ny, nz, w, pmgr);
     if player::advance_step_distance(pmgr.players[c.player_idx], old_x, old_z, nx, nz, on_ground) {
@@ -256,15 +267,8 @@ fn finish_java_move(
         }
     }
     if fdmg > 0.0 {
-        var hpkt: u8[>..] = [];
-        let p = pmgr.players[c.player_idx];
-        java_packets::encode_set_health(hpkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
-        send_conn(c, hpkt);
-        var hurt: u8[>..] = [];
-        java_packets::encode_hurt_animation(hurt, p.entity_id, 0.0);
-        let fall_snd: const u8[:] = if fdmg > 4.0 { "minecraft:entity.player.big_fall" } else { "minecraft:entity.player.small_fall" };
-        java_packets::encode_sound(hurt, fall_snd, 7, p.x, p.y, p.z, 1.0, 1.0, 0);
-        broadcast_play(s, hurt);
+        let fall_blk = player::step_block_under_feet(w, nx, ny, nz);
+        sync_player_fall_damage(s, pmgr, c.player_idx, fdmg, fall_blk);
     }
     let ncx = world::floor_div16(floor(nx) as i32);
     let ncz = world::floor_div16(floor(nz) as i32);
@@ -274,6 +278,7 @@ fn finish_java_move(
         update_chunk_window(s, c, ncx, ncz);
         pump_chunk_queue(c, w, 4);
     }
+    if nx == old_x && ny == old_y && nz == old_z && on_ground == was_on_ground && !with_head { return; }
     var mv: u8[>..] = [];
     let p_end = pmgr.players[c.player_idx];
     java_packets::encode_entity_position_sync(mv, p_end.entity_id, nx, ny, nz, p_end.yaw, p_end.pitch, on_ground);
@@ -456,6 +461,7 @@ fn handle_play_use_item_on_inner(
             let tod = w.daytime % world::DAY_LENGTH_TICKS;
             let is_night = (tod >= 12541 && tod <= 23458) || w.weather_state.phase == weather::Phase.Thunder;
             let _ = player::start_sleep(pmgr.players[c.player_idx], bx, by, bz, target_blk, is_night);
+            let _ = command::trigger_sleep_in_bed(command::g_advancements, pmgr.players[c.player_idx].username);
             var sp_msg: u8[>..] = [];
             java_packets::encode_system_chat(sp_msg, "Respawn point set", false);
             send_conn(c, sp_msg);
@@ -531,6 +537,7 @@ fn handle_play_use_item_on_inner(
             }
             if fres.add_food > 0 {
                 hunger::eat(pmgr.players[c.player_idx].hunger_state, fres.add_food, fres.add_saturation);
+                let _ = command::trigger_consume_food(command::g_advancements, pmgr.players[c.player_idx].username);
                 var hpkt: u8[>..] = [];
                 let p_f = pmgr.players[c.player_idx];
                 java_packets::encode_set_health(hpkt, p_f.health, p_f.hunger_state.food, p_f.hunger_state.saturation);
@@ -546,6 +553,16 @@ fn handle_play_use_item_on_inner(
                 var cmsg: u8[>..] = [];
                 java_packets::encode_system_chat(cmsg, fres.chat_message, false);
                 send_conn(c, cmsg);
+            }
+            if fres.anger_bees {
+                mob::queue_bee_hive_anger(bx, by, bz, pmgr.players[c.player_idx].entity_id, 2);
+            }
+            if fres.safely_harvested_honey {
+                let hidx = command::find_advancement_index("minecraft:husbandry/safely_harvest_honey");
+                if hidx >= 0 {
+                    let hlo, hhi = command::adv_bit_at(hidx);
+                    let _ = command::adv_apply_masks(command::g_advancements, pmgr.players[c.player_idx].username, hlo, hhi, true);
+                }
             }
             var inv_dirty = false;
             if pmgr.players[c.player_idx].gamemode != 1 && fslot >= 0 && fslot < 9 {
@@ -579,6 +596,16 @@ fn handle_play_use_item_on_inner(
             if inv_dirty {
                 c.state_id++;
                 sync_hotbar(c, pmgr.players[c.player_idx]);
+                if fres.replace_held_id != item::ITEM_AIR {
+                    var rname: u8[>..] = [];
+                    item::append_name(fres.replace_held_id, rname);
+                    let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, rname);
+                }
+                if fres.give_item_id != item::ITEM_AIR && fres.give_item_count > 0 {
+                    var gname: u8[>..] = [];
+                    item::append_name(fres.give_item_id, gname);
+                    let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, gname);
+                }
             }
             if fres.trigger_redstone {
                 trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
@@ -647,10 +674,30 @@ fn handle_play_use_item_on_inner(
         return;
     }
     if try_use_java_bucket(s, c, slot, true, bx, by, bz, face, w, pmgr, drop_store) {
+        if slot >= 0 && slot < 9 && !item::is_empty(pmgr.players[c.player_idx].inventory[slot]) {
+            var bkt_name: u8[>..] = [];
+            item::append_name(pmgr.players[c.player_idx].inventory[slot].item_id, bkt_name);
+            let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, bkt_name);
+        }
         send_use_item_on_resync(c, w, bx, by, bz, face);
         return;
     }
+    var held_before_place: u16 = item::ITEM_AIR;
+    if slot >= 0 && slot < 9 && !item::is_empty(pmgr.players[c.player_idx].inventory[slot]) {
+        held_before_place = pmgr.players[c.player_idx].inventory[slot].item_id;
+    }
     place_java_block(s, c, slot, bx, by, bz, face, cy, target_blk, w, pmgr, containers);
+    if held_before_place != item::ITEM_AIR {
+        var pl_name: u8[>..] = [];
+        item::append_name(held_before_place, pl_name);
+        if pl_name == "minecraft:wheat_seeds" || pl_name == "minecraft:pumpkin_seeds"
+            || pl_name == "minecraft:melon_seeds" || pl_name == "minecraft:beetroot_seeds"
+            || pl_name == "minecraft:torchflower_seeds" || pl_name == "minecraft:pitcher_pod"
+            || pl_name == "minecraft:nether_wart"
+        {
+            let _ = command::trigger_plant_seed(command::g_advancements, pmgr.players[c.player_idx].username);
+        }
+    }
     send_use_item_on_resync(c, w, bx, by, bz, face);
 }
 
@@ -729,16 +776,28 @@ fn handle_play_world(
             if !validate_java_move(c, nx, ny, nz, yaw, pitch, on_ground, w, pmgr) {
                 return true;
             }
+            let rotation_changed = yaw != pmgr.players[c.player_idx].yaw || pitch != pmgr.players[c.player_idx].pitch;
             pmgr.players[c.player_idx].yaw = yaw;
             pmgr.players[c.player_idx].pitch = pitch;
-            finish_java_move(s, c, nx, ny, nz, on_ground, true, w, pmgr);
+            finish_java_move(s, c, nx, ny, nz, on_ground, rotation_changed, w, pmgr);
         }
     } else if pid == java_packets::SB_PLAY_MOVE_ROT {
         let yaw, pitch, on_ground, ok = java_packets::decode_move_rot(payload);
         if ok {
             pmgr.players[c.player_idx].yaw = yaw;
             pmgr.players[c.player_idx].pitch = pitch;
-            pmgr.players[c.player_idx].on_ground = on_ground;
+            if !pmgr.players[c.player_idx].on_ground && on_ground {
+                let px = pmgr.players[c.player_idx].x;
+                let py = pmgr.players[c.player_idx].y;
+                let pz = pmgr.players[c.player_idx].z;
+                let fdmg = player::update_movement_in_world(pmgr.players[c.player_idx], w, px, py, pz, on_ground);
+                if fdmg > 0.0 {
+                    let fall_blk = player::step_block_under_feet(w, px, py, pz);
+                    sync_player_fall_damage(s, pmgr, c.player_idx, fdmg, fall_blk);
+                }
+            } else {
+                pmgr.players[c.player_idx].on_ground = on_ground;
+            }
             var rot: u8[>..] = [];
             java_packets::encode_move_entity_rot(rot, pmgr.players[c.player_idx].entity_id, yaw, pitch, on_ground);
             java_packets::encode_rotate_head(rot, pmgr.players[c.player_idx].entity_id, yaw);
@@ -747,7 +806,27 @@ fn handle_play_world(
     } else if pid == java_packets::SB_PLAY_MOVE_STATUS {
         let og, ok = java_packets::decode_move_status(payload);
         if ok {
-            pmgr.players[c.player_idx].on_ground = og;
+            if !pmgr.players[c.player_idx].on_ground && og {
+                let px = pmgr.players[c.player_idx].x;
+                let py = pmgr.players[c.player_idx].y;
+                let pz = pmgr.players[c.player_idx].z;
+                let fdmg = player::update_movement_in_world(pmgr.players[c.player_idx], w, px, py, pz, og);
+                if fdmg > 0.0 {
+                    let fall_blk = player::step_block_under_feet(w, px, py, pz);
+                    sync_player_fall_damage(s, pmgr, c.player_idx, fdmg, fall_blk);
+                }
+            } else {
+                pmgr.players[c.player_idx].on_ground = og;
+            }
+        }
+    } else if pid == java_packets::SB_PLAY_PLAYER_ABILITIES {
+        if payload.len >= 1 {
+            let flags = payload[0];
+            let gm = pmgr.players[c.player_idx].gamemode;
+            pmgr.players[c.player_idx].flying = (flags & 0x02) != 0 && (gm == 1 || gm == 3);
+            if pmgr.players[c.player_idx].flying {
+                pmgr.players[c.player_idx].fall_distance = 0.0;
+            }
         }
     } else if pid == java_packets::SB_PLAY_PLAYER_COMMAND {
         // Exact Java 26.3 ServerboundPlayerCommandPacket.Action ordinals:
@@ -772,6 +851,7 @@ fn handle_play_world(
     } else if pid == java_packets::SB_PLAY_PLAYER_INPUT {
         let flags, ok = java_packets::decode_player_input(payload);
         if ok {
+            pmgr.players[c.player_idx].input_flags = flags;
             let sneaking = (flags & 0x20) != 0;
             var changed = false;
             if pmgr.players[c.player_idx].sneaking != sneaking {
@@ -804,9 +884,49 @@ fn handle_play_world(
         if ok1 && n1 < payload.len {
             let vd = payload[n1] as i32;
             if vd > 0 { c.client_view_dist = vd; }
+            let _, n2, ok2 = codec::read_i32(payload, n1 + 1);
+            if ok2 {
+                let sp_off = n1 + 1 + n2 + 1;
+                if sp_off < payload.len {
+                    let skin_parts = payload[sp_off];
+                    var main_hand = pmgr.players[c.player_idx].main_hand;
+                    let mh, _, ok_mh = codec::read_i32(payload, sp_off + 1);
+                    if ok_mh {
+                        main_hand = if mh == 0 { 0 } else { 1 };
+                    }
+                    let meta_changed = pmgr.players[c.player_idx].skin_parts != skin_parts
+                        || pmgr.players[c.player_idx].main_hand != main_hand;
+                    pmgr.players[c.player_idx].skin_parts = skin_parts;
+                    pmgr.players[c.player_idx].main_hand = main_hand;
+                    if meta_changed {
+                        pmgr.players[c.player_idx].meta_dirty = true;
+                        var mp: u8[>..] = [];
+                        java_packets::encode_player_metadata(mp, pmgr.players[c.player_idx]);
+                        broadcast_play(s, mp);
+                    }
+                }
+            }
         }
     } else if pid == java_packets::SB_PLAY_PLAYER_ACTION {
+        let act_st, abx, aby, abz, _, _, act_ok = java_packets::decode_player_action(payload);
+        var prev_blk: u16 = blocks::AIR;
+        if act_ok && (act_st == 0 || act_st == 3) {
+            prev_blk = world::get_block(w, abx, aby, abz);
+        }
         handle_play_player_action(s, c, payload, w, pmgr, drop_store, containers);
+        if act_ok && !blocks::is_air_like(prev_blk) && world::get_block(w, abx, aby, abz) == blocks::AIR {
+            var bname: u8[>..] = [];
+            blocks::append_name(prev_blk, bname);
+            if bname == "minecraft:stone" {
+                let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, "cobblestone");
+            } else if bname == "minecraft:deepslate" {
+                let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, "cobbled_deepslate");
+            } else if bname == "minecraft:diamond_ore" || bname == "minecraft:deepslate_diamond_ore" {
+                let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, "diamond");
+            } else {
+                let _ = command::trigger_inventory_changed(command::g_advancements, pmgr.players[c.player_idx].username, bname);
+            }
+        }
     } else if pid == java_packets::SB_PLAY_USE_ITEM_ON {
         handle_play_use_item_on(s, c, payload, w, pmgr, drop_store, mobs, containers);
     } else {

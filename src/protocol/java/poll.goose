@@ -21,6 +21,7 @@ import protocol.java.transport;
 import protocol.java.chunks;
 import protocol.java.handshake;
 import protocol.java.handlers;
+import protocol.java.respawn;
 
 // Cap packets drained per connection per 50ms tick so a client burst cannot stall the server loop.
 const MAX_PACKETS_PER_TICK: i32 = 64;
@@ -196,6 +197,15 @@ fn poll(
             Play => {
                 if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
                     let pidx = c.player_idx;
+                    if c.respawn_tick >= 0 {
+                        sync_player_respawn(s, c, pmgr, mobs, drop_store);
+                    }
+                    if c.pending_death_health {
+                        c.pending_death_health = false;
+                        g_poll_pkt.clear();
+                        java_packets::encode_set_health(g_poll_pkt, 0.0, pmgr.players[pidx].hunger_state.food, pmgr.players[pidx].hunger_state.saturation);
+                        send_conn(c, g_poll_pkt);
+                    }
                     if (!pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0) && !c.death_sent {
                         c.death_sent = true;
                         g_poll_pkt.clear();
@@ -204,8 +214,8 @@ fn poll(
                         java_packets::encode_player_combat_kill(g_poll_pkt, pmgr.players[pidx].entity_id, kill_msg);
                         send_conn(c, g_poll_pkt);
                         g_poll_pkt.clear();
-                        java_packets::encode_entity_event(g_poll_pkt, pmgr.players[pidx].entity_id, 3);
-                        broadcast_play_except(s, c.fd, g_poll_pkt);
+                        java_packets::encode_entity_event(g_poll_pkt, pmgr.players[pidx].entity_id, java_packets::ENTITY_EVENT_DEATH);
+                        send_observers_then_owner(s, pmgr.players[pidx].entity_id, g_poll_pkt);
                     }
                 }
                 if send_ka { send_conn(c, g_ka_pkt); }

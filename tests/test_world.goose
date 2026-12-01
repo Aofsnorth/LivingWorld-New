@@ -34,12 +34,27 @@ fn run_all() {
     test_lighting_3x3_and_bfs();
     test_weather_and_hunger();
     test_randomticks_redstone_and_support();
+    test_disabled_random_ticks();
     test_mobspawn_director();
     test_lwr2_region_and_anvil_roundtrip();
     test_world_ticks_events_and_eviction();
     test_fluid_flow_mechanics();
     test_dripleaf_and_functional_blocks();
     print("[PASS] test_world");
+}
+
+fn test_disabled_random_ticks() {
+    var w = world::World { seed: 42, is_superflat: true };
+    world::set_block(w, 0, 100, 0, blocks::GRASS_BLOCK);
+    world::set_block(w, 0, 101, 0, blocks::STONE);
+    var a = rng { 12345 };
+    var b = rng { 12345 };
+    var out: randomticks::LeafDrop[>..] = [];
+    let centers = [randomticks::PlayerChunk { cx: 0, cz: 0 }];
+    randomticks::tick_world_collect_drops(w, a, 0, out);
+    randomticks::tick_world_near_players_collect_drops(w, a, 0, centers, 8, out);
+    assert(a.rand_int(65536) == b.rand_int(65536));
+    assert(world::get_block(w, 0, 100, 0) == blocks::GRASS_BLOCK && out.len == 0);
 }
 
 fn test_terrain_and_chunk() {

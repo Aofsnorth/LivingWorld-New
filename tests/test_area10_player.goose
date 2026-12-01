@@ -8,11 +8,15 @@ import binary;
 import lw from "../src";
 import lw.core.version;
 import lw.core.config;
+import lw.core.net;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.combat;
 import lw.gameplay.anticheat;
 import lw.gameplay.container;
+import lw.gameplay.permission;
+import lw.command.command;
+import lw.command.gamerule;
 import lw.world.world;
 import lw.world.hunger;
 import lw.entity.player;
@@ -21,7 +25,10 @@ import lw.entity.drops;
 import lw.entity.combat_sim;
 import lw.protocol.codec;
 import lw.protocol.java_packets;
+import lw.protocol.java_packets.damage_feedback;
+import lw.protocol.java_packets.generated_damage_feedback;
 import lw.protocol.java.types;
+import lw.protocol.java.transport;
 import lw.protocol.java.handshake;
 import lw.protocol.java.play_world;
 
@@ -215,10 +222,34 @@ fn test_vitals_drowning_fall_straw_bed_and_iframes() {
     }
     assert(pmgr.players[idx].air_supply == 0);
     assert(pmgr.players[idx].health == 20.0);
-    for _ in 20 {
-        let _ = player::tick_player_environment(pmgr.players[idx], w);
+    for i in 19 {
+        let env = player::tick_player_environment(pmgr.players[idx], w);
+        assert(env.damage == 0.0 && !env.drowning_only);
+        assert(pmgr.players[idx].air_supply == -(i + 1) as i16);
     }
+    let hit = player::tick_player_environment(pmgr.players[idx], w);
+    assert(hit.drowning_only && !hit.died && hit.damage == 2.0);
+    assert(pmgr.players[idx].air_supply == 0);
     assert(abs(pmgr.players[idx].health - 18.0) < 0.001);
+
+    // Physical recovery after leaving the water is +4 per tick, capped at 300.
+    world::set_block(w, 0, 64, 0, blocks::AIR);
+    world::set_block(w, 0, 65, 0, blocks::AIR);
+    pmgr.players[idx].air_supply = -7;
+    let _ = player::tick_player_environment(pmgr.players[idx], w);
+    assert(pmgr.players[idx].air_supply == -3);
+    let _ = player::tick_player_environment(pmgr.players[idx], w);
+    assert(pmgr.players[idx].air_supply == 1);
+    pmgr.players[idx].air_supply = -4;
+    let _ = player::tick_player_environment(pmgr.players[idx], w);
+    assert(pmgr.players[idx].air_supply == 0);
+    let _ = player::tick_player_environment(pmgr.players[idx], w);
+    assert(pmgr.players[idx].air_supply == 4);
+    pmgr.players[idx].air_supply = 297;
+    let _ = player::tick_player_environment(pmgr.players[idx], w);
+    assert(pmgr.players[idx].air_supply == 300);
+    world::set_block(w, 0, 64, 0, blocks::WATER);
+    world::set_block(w, 0, 65, 0, blocks::WATER);
 
     // Breath of the Nautilus prevents drowning underwater
     assert(player::apply_effect(pmgr.players[idx], player::EFFECT_BREATH_OF_THE_NAUTILUS, 0, 100));
@@ -351,6 +382,344 @@ fn test_java_accept_teleportation_and_move_no_snapback() {
     assert(abs(pmgr.players[pidx].z - 1.5) < 0.0001);
 }
 
+fn assert_java_frame_bytes(frame: const u8[:], want_pid: i32, want_payload: const u8[:]) {
+    let plen, vn, ok = codec::read_i32(frame, 0);
+    assert(ok && vn + plen == frame.len);
+    let pid, pn, pok = codec::read_i32(frame, vn);
+    assert(pok && pid == want_pid);
+    let payload = frame[vn + pn..vn + plen];
+    assert(payload.len == want_payload.len);
+    for i in want_payload.len {
+        assert(payload[i] == want_payload[i]);
+    }
+}
+
+fn test_absorption_java_26_3_wire_parity() {
+    // 1. Registry & protocol constants verified against Java 26.3 oracle
+    assert(java_packets::CB_PLAY_UPDATE_ATTRIBUTES == 134);
+    assert(java_packets::META_INDEX_ABSORPTION == 17);
+    assert(java_packets::MOB_EFFECT_ABSORPTION == 21);
+    assert(java_packets::ATTRIBUTE_MAX_ABSORPTION == 22);
+    assert(player::effect_protocol_id(player::EFFECT_ABSORPTION) == 21);
+
+    // 2. Grant metadata (index 10 entity_effect 0xFF2552A5 + index 17 float 4.0)
+    var buf: u8[>..] = [];
+    java_packets::encode_absorption_effect_metadata(buf, 1, true, true, true, 4.0);
+    let want_grant_meta: u8[16] = [
+        0x01, 0x0a, 0x11, 0x01, 0x1c, 0xff, 0x25, 0x52, 0xa5,
+        0x11, 0x03, 0x40, 0x80, 0x00, 0x00, 0xff,
+    ];
+    assert_java_frame_bytes(buf, java_packets::CB_PLAY_ENTITY_META, want_grant_meta);
+
+    // 3. Grant UpdateAttributes (packet 134, attr 22 max_absorption, mod "minecraft:effect.absorption" +4.0 op 0)
+    buf.clear();
+    java_packets::encode_update_max_absorption_attribute(buf, 1, 4.0, true);
+    let want_grant_attr: u8[49] = [
+        0x01, 0x01, 0x16,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x1b,
+        0x6d, 0x69, 0x6e, 0x65, 0x63, 0x72, 0x61, 0x66, 0x74, 0x3a,
+        0x65, 0x66, 0x66, 0x65, 0x63, 0x74, 0x2e,
+        0x61, 0x62, 0x73, 0x6f, 0x72, 0x70, 0x74, 0x69, 0x6f, 0x6e,
+        0x40, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ];
+    assert_java_frame_bytes(buf, java_packets::CB_PLAY_UPDATE_ATTRIBUTES, want_grant_attr);
+
+    // 4. Fully absorbed hit metadata (index 17 float 2.0 only — no index 9 health)
+    buf.clear();
+    java_packets::encode_absorption_metadata(buf, 1, 2.0);
+    let want_abs2: u8[8] = [0x01, 0x11, 0x03, 0x40, 0x00, 0x00, 0x00, 0xff];
+    assert_java_frame_bytes(buf, java_packets::CB_PLAY_ENTITY_META, want_abs2);
+
+    // 5. Depleting hit metadata (index 9 health 16.0 + index 17 absorption 0.0)
+    buf.clear();
+    java_packets::encode_health_and_absorption_metadata(buf, 1, 16.0, true, 0.0, true);
+    let want_deplete: u8[14] = [
+        0x01, 0x09, 0x03, 0x41, 0x80, 0x00, 0x00,
+        0x11, 0x03, 0x00, 0x00, 0x00, 0x00, 0xff,
+    ];
+    assert_java_frame_bytes(buf, java_packets::CB_PLAY_ENTITY_META, want_deplete);
+
+    // 6. Removal particle clear metadata (index 10 empty list) & UpdateAttributes (mod_count=0)
+    buf.clear();
+    java_packets::encode_absorption_effect_metadata(buf, 1, true, false, false, 0.0);
+    let want_clear_meta: u8[5] = [0x01, 0x0a, 0x11, 0x00, 0xff];
+    assert_java_frame_bytes(buf, java_packets::CB_PLAY_ENTITY_META, want_clear_meta);
+
+    buf.clear();
+    java_packets::encode_update_max_absorption_attribute(buf, 1, 0.0, false);
+    let want_clear_attr: u8[12] = [
+        0x01, 0x01, 0x16,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    ];
+    assert_java_frame_bytes(buf, java_packets::CB_PLAY_UPDATE_ATTRIBUTES, want_clear_attr);
+}
+
+fn test_fall_damage_gamerule_and_block_sounds() {
+    command::reset_gamerules();
+    var w = world::World { seed: 42 };
+    world::set_block(w, 0, 63, 0, blocks::STONE);
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "FallTester", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "GM", permission::OP_LEVEL_GAMEMASTER);
+
+    assert(w.fall_damage == true);
+    assert(command::g_gamerules.fall_damage == true);
+    assert(command::find_gamerule_index("fallDamage") == 8);
+    assert(command::find_gamerule_index("fall_damage") == 8);
+    assert(command::find_gamerule_index("minecraft:fall_damage") == 8);
+
+    // Disable fall damage via /gamerule fallDamage false
+    let r_off = command::dispatch("GM", false, "/gamerule fallDamage false", w, pmgr, perms);
+    assert(r_off.ok && !command::g_gamerules.fall_damage && !w.fall_damage);
+
+    pmgr.players[idx].health = 20.0;
+    pmgr.players[idx].invuln_ticks = 0;
+    let _ = player::update_movement_in_world(pmgr.players[idx], w, 0.5, 74.0, 0.5, false);
+    let _ = player::update_movement_in_world(pmgr.players[idx], w, 0.5, 64.0, 0.5, false);
+    let dmg_off = player::update_movement_in_world(pmgr.players[idx], w, 0.5, 64.0, 0.5, true);
+    assert(dmg_off == 0.0);
+    assert(pmgr.players[idx].health == 20.0);
+    assert(pmgr.players[idx].fall_distance == 0.0);
+
+    // Re-enable fall damage via /gamerule fall_damage true
+    let r_on = command::dispatch("GM", false, "/gamerule fall_damage true", w, pmgr, perms);
+    assert(r_on.ok && command::g_gamerules.fall_damage && w.fall_damage);
+
+    let _ = player::update_movement_in_world(pmgr.players[idx], w, 0.5, 74.0, 0.5, false);
+    let _ = player::update_movement_in_world(pmgr.players[idx], w, 0.5, 64.0, 0.5, false);
+    let dmg_on = player::update_movement_in_world(pmgr.players[idx], w, 0.5, 64.0, 0.5, true);
+    assert(abs(dmg_on - 7.0) < 0.001);
+    assert(abs(pmgr.players[idx].health - 13.0) < 0.001);
+    assert(pmgr.players[idx].fall_distance == 0.0);
+
+    // Registered block-specific fall sounds
+    assert(java_proto::registered_block_fall_sound(blocks::GRASS_BLOCK) == java_packets::SOUND_EVENT_BLOCK_GRASS_FALL);
+    assert(java_proto::registered_block_fall_sound(blocks::DIRT) == java_packets::SOUND_EVENT_BLOCK_GRASS_FALL);
+    assert(java_proto::registered_block_fall_sound(blocks::OAK_PLANKS) == java_packets::SOUND_EVENT_BLOCK_WOOD_FALL);
+    assert(java_proto::registered_block_fall_sound(blocks::OAK_LOG) == java_packets::SOUND_EVENT_BLOCK_WOOD_FALL);
+    assert(java_proto::registered_block_fall_sound(blocks::SAND) == java_packets::SOUND_EVENT_BLOCK_SAND_FALL);
+    assert(java_proto::registered_block_fall_sound(blocks::GRAVEL) == java_packets::SOUND_EVENT_BLOCK_GRAVEL_FALL);
+    assert(java_proto::registered_block_fall_sound(blocks::STONE) == java_packets::SOUND_EVENT_BLOCK_STONE_FALL);
+    assert(java_proto::registered_block_fall_sound(blocks::AIR) == java_packets::SOUND_EVENT_BLOCK_STONE_FALL);
+
+    world::set_block(w, 0, 63, 0, blocks::SAND);
+    let under = player::step_block_under_feet(w, 0.5, 64.0, 0.5);
+    assert(java_proto::registered_block_fall_sound(under) == java_packets::SOUND_EVENT_BLOCK_SAND_FALL);
+
+    command::reset_gamerules();
+}
+
+fn collect_java_packet_ids(buf: const u8[:], ids: i32[>..]&) {
+    ids.clear();
+    var pos: i64 = 0;
+    while pos < buf.len {
+        let plen, vn, ok = codec::read_i32(buf, pos);
+        assert(ok && plen > 0 && pos + vn + plen <= buf.len);
+        let pid, _, pok = codec::read_i32(buf, pos + vn);
+        assert(pok);
+        ids.push(pid);
+        pos += vn + plen;
+    }
+}
+
+fn drain_loopback_packet_ids(cli_fd: i64, ids: i32[>..]&) {
+    var rx:    u8[>..] = [];
+    var tries: i32     = 0;
+    var idle:  i32     = 0;
+    while tries < 1000 && idle < 50 {
+        let got = net::tcp_recv(cli_fd, rx, 8192);
+        if got > 0 {
+            idle = 0;
+        } else if rx.len > 0 {
+            idle++;
+        }
+        tries++;
+    }
+    collect_java_packet_ids(rx, ids);
+}
+
+fn test_java_26_3_fatal_env_death_parity() {
+    // 1. Translation key & official damage_type registry mapping for all environmental causes
+    assert(java_proto::death_translate_key_for_cause("fall") == "death.fell.accident.generic");
+    assert(java_proto::death_translate_key_for_cause("cactus") == "death.attack.cactus");
+    assert(java_proto::death_translate_key_for_cause("hotFloor") == "death.attack.hotFloor");
+    assert(java_proto::death_translate_key_for_cause("lava") == "death.attack.lava");
+    assert(java_proto::death_translate_key_for_cause("in_fire") == "death.attack.inFire");
+    assert(java_proto::death_translate_key_for_cause("on_fire") == "death.attack.onFire");
+    assert(java_proto::death_translate_key_for_cause("fire") == "death.attack.onFire");
+    assert(java_proto::death_translate_key_for_cause("drown") == "death.attack.drown");
+    assert(java_proto::death_translate_key_for_cause("void") == "death.attack.outOfWorld");
+    assert(java_proto::death_translate_key_for_cause("starve") == "death.attack.starve");
+    assert(java_proto::death_translate_key_for_cause("unknown") == "death.attack.generic");
+
+    assert(java_proto::damage_type_for_cause("fall") == java_packets::DAMAGE_TYPE_FALL);
+    assert(java_proto::damage_type_for_cause("cactus") == java_packets::DAMAGE_TYPE_CACTUS);
+    assert(java_proto::damage_type_for_cause("hotFloor") == java_packets::DAMAGE_TYPE_HOT_FLOOR);
+    assert(java_proto::damage_type_for_cause("lava") == java_packets::DAMAGE_TYPE_LAVA);
+    assert(java_proto::damage_type_for_cause("in_fire") == java_packets::DAMAGE_TYPE_IN_FIRE);
+    assert(java_proto::damage_type_for_cause("on_fire") == java_packets::DAMAGE_TYPE_ON_FIRE);
+    assert(java_proto::damage_type_for_cause("drown") == java_packets::DAMAGE_TYPE_DROWN);
+    assert(java_proto::damage_type_for_cause("void") == java_proto::DAMAGE_TYPE_OUT_OF_WORLD);
+    assert(java_proto::damage_type_for_cause("starve") == java_proto::DAMAGE_TYPE_STARVE);
+    assert(java_proto::damage_type_for_cause("unknown") == java_proto::DAMAGE_TYPE_GENERIC);
+
+    // 2. Real loopback wire-order verification with an observer + victim in Play state
+    var pmgr = player::Manager {};
+    let victim_idx = player::spawn_player(pmgr, "Victim", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let obs_idx = player::spawn_player(pmgr, "Observer", version::Edition.Java, 2.5, 64.0, 0.5, 0);
+
+    let lfd = net::tcp_listen("127.0.0.1", 39267);
+    assert(lfd >= 0);
+    let owner_cli = net::tcp_connect("127.0.0.1", 39267);
+    assert(owner_cli >= 0);
+    var owner_srv: i64 = -1;
+    var tries:     i32 = 0;
+    while owner_srv < 0 && tries < 200 {
+        owner_srv = net::tcp_accept(lfd);
+        tries++;
+    }
+    assert(owner_srv >= 0);
+    let obs_cli = net::tcp_connect("127.0.0.1", 39267);
+    assert(obs_cli >= 0);
+    var obs_srv: i64 = -1;
+    tries = 0;
+    while obs_srv < 0 && tries < 200 {
+        obs_srv = net::tcp_accept(lfd);
+        tries++;
+    }
+    assert(obs_srv >= 0);
+
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    owner_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            victim_idx,
+        entity_id:             pmgr.players[victim_idx].entity_id,
+        compression_threshold: -1,
+    });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    obs_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            obs_idx,
+        entity_id:             pmgr.players[obs_idx].entity_id,
+        compression_threshold: -1,
+    });
+
+    var owner_ids: i32[>..] = [];
+    var obs_ids:   i32[>..] = [];
+
+    // 2a. Fatal cactus death via sync_player_contact_damage
+    pmgr.players[victim_idx].alive = false;
+    pmgr.players[victim_idx].health = 0.0;
+    pmgr.players[victim_idx].pending_death_msg = "Victim was pricked to death";
+    java_proto::sync_player_contact_damage(jsrv, pmgr, victim_idx, "cactus");
+    drain_loopback_packet_ids(owner_cli, owner_ids);
+    drain_loopback_packet_ids(obs_cli, obs_ids);
+    assert(owner_ids.len == 4);
+    assert(owner_ids[0] == java_packets::CB_PLAY_DAMAGE_EVENT);
+    assert(owner_ids[1] == java_packets::CB_PLAY_PLAYER_COMBAT_KILL);
+    assert(owner_ids[2] == java_packets::CB_PLAY_SYSTEM_CHAT);
+    assert(owner_ids[3] == java_packets::CB_PLAY_ENTITY_EVENT);
+    assert(obs_ids.len == 4);
+    assert(obs_ids[0] == java_packets::CB_PLAY_DAMAGE_EVENT);
+    assert(obs_ids[1] == java_packets::CB_PLAY_SOUND);
+    assert(obs_ids[2] == java_packets::CB_PLAY_SYSTEM_CHAT);
+    assert(obs_ids[3] == java_packets::CB_PLAY_ENTITY_EVENT);
+    assert(jsrv.conns[0].death_sent && jsrv.conns[0].pending_death_health);
+    assert(pmgr.players[victim_idx].pending_death_msg.len == 0);
+    assert(jsrv.pending_contact_metadata.len == 1 && jsrv.pending_contact_metadata[0].health == 0.0);
+    assert(jsrv.pending_motion.len == 1);
+
+    // 2b. Fatal lava death includes SOUND_EVENT_GENERIC_BURN on observer + owner
+    jsrv.conns[0].death_sent = false;
+    jsrv.conns[0].pending_death_health = false;
+    jsrv.pending_contact_metadata.clear();
+    jsrv.pending_motion.clear();
+    pmgr.players[victim_idx].pending_death_msg = "Victim tried to swim in lava";
+    java_proto::sync_player_contact_damage(jsrv, pmgr, victim_idx, "lava");
+    drain_loopback_packet_ids(owner_cli, owner_ids);
+    drain_loopback_packet_ids(obs_cli, obs_ids);
+    assert(owner_ids.len == 5);
+    assert(owner_ids[0] == java_packets::CB_PLAY_DAMAGE_EVENT);
+    assert(owner_ids[1] == java_packets::CB_PLAY_SOUND);
+    assert(owner_ids[2] == java_packets::CB_PLAY_PLAYER_COMBAT_KILL);
+    assert(owner_ids[3] == java_packets::CB_PLAY_SYSTEM_CHAT);
+    assert(owner_ids[4] == java_packets::CB_PLAY_ENTITY_EVENT);
+    assert(obs_ids.len == 5);
+    assert(obs_ids[0] == java_packets::CB_PLAY_DAMAGE_EVENT);
+    assert(obs_ids[1] == java_packets::CB_PLAY_SOUND);
+    assert(obs_ids[2] == java_packets::CB_PLAY_SOUND);
+    assert(obs_ids[3] == java_packets::CB_PLAY_SYSTEM_CHAT);
+    assert(obs_ids[4] == java_packets::CB_PLAY_ENTITY_EVENT);
+    assert(jsrv.conns[0].death_sent && jsrv.conns[0].pending_death_health);
+    assert(pmgr.players[victim_idx].pending_death_msg.len == 0);
+
+    // 2c. Fatal drowning death via sync_player_drowning
+    jsrv.conns[0].death_sent = false;
+    jsrv.conns[0].pending_death_health = false;
+    jsrv.pending_contact_metadata.clear();
+    jsrv.pending_motion.clear();
+    pmgr.players[victim_idx].pending_death_msg = "Victim drowned";
+    java_proto::sync_player_drowning(jsrv, pmgr, victim_idx);
+    drain_loopback_packet_ids(owner_cli, owner_ids);
+    drain_loopback_packet_ids(obs_cli, obs_ids);
+    assert(owner_ids.len == 5);
+    assert(owner_ids[0] == java_packets::CB_PLAY_ENTITY_EVENT);
+    assert(owner_ids[1] == java_packets::CB_PLAY_DAMAGE_EVENT);
+    assert(owner_ids[2] == java_packets::CB_PLAY_PLAYER_COMBAT_KILL);
+    assert(owner_ids[3] == java_packets::CB_PLAY_SYSTEM_CHAT);
+    assert(owner_ids[4] == java_packets::CB_PLAY_ENTITY_EVENT);
+    assert(obs_ids.len == 5);
+    assert(obs_ids[0] == java_packets::CB_PLAY_ENTITY_EVENT);
+    assert(obs_ids[1] == java_packets::CB_PLAY_DAMAGE_EVENT);
+    assert(obs_ids[2] == java_packets::CB_PLAY_SOUND);
+    assert(obs_ids[3] == java_packets::CB_PLAY_SYSTEM_CHAT);
+    assert(obs_ids[4] == java_packets::CB_PLAY_ENTITY_EVENT);
+    assert(jsrv.conns[0].death_sent && jsrv.conns[0].pending_death_health);
+    assert(pmgr.players[victim_idx].pending_death_msg.len == 0);
+
+    // 2d. Fatal void & starve deaths via sync_player_env_fatal_damage
+    jsrv.conns[0].death_sent = false;
+    jsrv.conns[0].pending_death_health = false;
+    jsrv.pending_contact_metadata.clear();
+    jsrv.pending_motion.clear();
+    pmgr.players[victim_idx].pending_death_msg = "Victim fell out of the world";
+    java_proto::sync_player_env_fatal_damage(jsrv, pmgr, victim_idx, "void");
+    drain_loopback_packet_ids(owner_cli, owner_ids);
+    drain_loopback_packet_ids(obs_cli, obs_ids);
+    assert(owner_ids.len == 4 && obs_ids.len == 4);
+    assert(owner_ids[0] == java_packets::CB_PLAY_DAMAGE_EVENT);
+    assert(owner_ids[1] == java_packets::CB_PLAY_PLAYER_COMBAT_KILL);
+    assert(owner_ids[2] == java_packets::CB_PLAY_SYSTEM_CHAT);
+    assert(owner_ids[3] == java_packets::CB_PLAY_ENTITY_EVENT);
+    assert(obs_ids[1] == java_packets::CB_PLAY_SOUND);
+    assert(jsrv.conns[0].death_sent && jsrv.conns[0].pending_death_health);
+    assert(pmgr.players[victim_idx].pending_death_msg.len == 0);
+
+    jsrv.conns[0].death_sent = false;
+    jsrv.conns[0].pending_death_health = false;
+    pmgr.players[victim_idx].pending_death_msg = "Victim starved to death";
+    java_proto::sync_player_env_fatal_damage(jsrv, pmgr, victim_idx, "starve");
+    drain_loopback_packet_ids(owner_cli, owner_ids);
+    drain_loopback_packet_ids(obs_cli, obs_ids);
+    assert(owner_ids.len == 4 && obs_ids.len == 4);
+    assert(owner_ids[0] == java_packets::CB_PLAY_DAMAGE_EVENT);
+    assert(owner_ids[1] == java_packets::CB_PLAY_PLAYER_COMBAT_KILL);
+    assert(jsrv.conns[0].death_sent && jsrv.conns[0].pending_death_health);
+    assert(pmgr.players[victim_idx].pending_death_msg.len == 0);
+
+    net::close(owner_cli);
+    net::close(obs_cli);
+    net::close(owner_srv);
+    net::close(obs_srv);
+    net::close(lfd);
+}
+
 fn run_all() {
     test_attack_cooldown_and_combat_formulas();
     test_hunger_and_starvation_parity();
@@ -358,6 +727,9 @@ fn run_all() {
     test_vitals_drowning_fall_straw_bed_and_iframes();
     test_projectiles_and_explosions();
     test_java_accept_teleportation_and_move_no_snapback();
+    test_absorption_java_26_3_wire_parity();
+    test_fall_damage_gamerule_and_block_sounds();
+    test_java_26_3_fatal_env_death_parity();
     print("[PASS] test_area10_player");
 }
 

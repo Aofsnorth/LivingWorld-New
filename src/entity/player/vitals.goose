@@ -3,6 +3,7 @@ namespace player;
 
 import std;
 import math;
+import core.version;
 import gameplay.blocks;
 import gameplay.combat;
 import world.world;
@@ -63,7 +64,9 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.y = sy;
     p.z = sz;
     p.health = p.max_health;
+    p.last_damage_absorbed_only = false;
     p.alive = true;
+    p.death_ticks = 0;
     p.on_ground = true;
     p.sneaking = false;
     p.sprinting = false;
@@ -74,7 +77,11 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.on_fire = false;
     p.breathing = true;
     p.air_supply = MAX_AIR_SUPPLY;
-    p.fire_ticks = 0;
+    p.fire_ticks = if p.edition == version::Edition.Java { -20 } else { 0 };
+    p.input_flags = 0;
+    p.motion_x = 0.0;
+    p.motion_y = if p.edition == version::Edition.Java { java_ground_motion_y() } else { 0.0 };
+    p.motion_z = 0.0;
     p.lava_tick_cooldown = 0;
     p.void_tick_cooldown = 0;
     p.fall_distance = 0.0;
@@ -82,7 +89,7 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.last_airborne_ns = 0;
     p.invuln_ticks = 20;
     p.hurt_time = 0;
-    p.attack_ticks = 20;
+    p.attack_ticks = 0;
     p.hunger_state = hunger::HungerState {};
     p.last_damage_cause.clear();
     p.last_attacker.clear();
@@ -127,9 +134,128 @@ fn is_player_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
     return false;
 }
 
+var g_fire_default_state: u16 = 0;
+
+fn is_fire_state(id: u16) -> bool {
+    if id == 0 || blocks::is_air_like(id) { return false; }
+    if g_fire_default_state == 0 {
+        g_fire_default_state = blocks::id_by_name("minecraft:fire");
+    }
+    return g_fire_default_state != 0 && blocks::default_state_id(id) == g_fire_default_state;
+}
+
+// Fire's inside-block effect uses the player's actual body AABB, not only the
+// supporting block. This scans the occupied block cells and leaves soul fire,
+// campfires and other hot blocks out until their own oracle fixtures exist.
+fn is_player_touching_fire(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    let min_x = floor(x - 0.3) as i32;
+    let max_x = floor(x + 0.3) as i32;
+    let min_y = floor(y) as i32;
+    let max_y = floor(y + 1.8 - 0.001) as i32;
+    let min_z = floor(z - 0.3) as i32;
+    let max_z = floor(z + 0.3) as i32;
+    var bx = min_x;
+    while bx <= max_x {
+        var by = min_y;
+        while by <= max_y {
+            var bz = min_z;
+            while bz <= max_z {
+                if is_fire_state(world::get_block(w, bx, by, bz)) { return true; }
+                bz++;
+            }
+            by++;
+        }
+        bx++;
+    }
+    return false;
+}
+
+// Java ServerPlayer keeps deltaMovement separately from accepted position
+// packets. These grounded/lava vectors and float32 airborne gravity/drag are
+// measured from the 26.3 oracle; this function does not integrate position.
+fn java_ground_motion_y() -> f64 {
+    let gravity:  f64 = 0.08;
+    let drag_f32: f32 = 0.98;
+    let drag:     f64 = drag_f32;
+    return -gravity * drag;
+}
+
+fn apply_player_motion_from_column(p: Player&, feet_id: u16, body_id: u16, eye_id: u16) {
+    if blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id) {
+        p.motion_y = -0.02;
+        return;
+    }
+    if blocks::is_water(feet_id) || blocks::is_water(body_id) || blocks::is_water(eye_id) {
+        // Measured for the fire-extinguish fixture's 0.8888889 fluid height.
+        // Other fluid heights/flowing-water vectors remain a separate oracle scope.
+        p.motion_y = -0.005;
+        return;
+    }
+    let gravity:  f64 = 0.08;
+    let drag_f32: f32 = 0.98;
+    let drag:     f64 = drag_f32;
+    if p.on_ground { p.motion_y = -gravity * drag; }
+    else { p.motion_y = (p.motion_y - gravity) * drag; }
+}
+
+fn tick_player_motion(p: Player&, w: world::World&) {
+    if p.edition != version::Edition.Java || !p.online || !p.alive { return; }
+    let bx = floor(p.x) as i32;
+    let by = floor(p.y) as i32;
+    let bz = floor(p.z) as i32;
+    let feet_id = world::get_block(w, bx, by, bz);
+    let body_y = floor(p.y + 0.9) as i32;
+    let body_id = if body_y == by { feet_id } else { world::get_block(w, bx, body_y, bz) };
+    let eye_y = floor(p.y + 1.62) as i32;
+    let eye_id = if eye_y == body_y {
+        body_id
+    } else if eye_y == by {
+        feet_id
+    } else {
+        world::get_block(w, bx, eye_y, bz)
+    };
+    apply_player_motion_from_column(p, feet_id, body_id, eye_id);
+}
+
+fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
+    if p.edition == version::Edition.Java && p.online && p.alive {
+        let bx = floor(p.x) as i32;
+        let by = floor(p.y) as i32;
+        let bz = floor(p.z) as i32;
+        let feet_id = world::get_block(w, bx, by, bz);
+        let mid_y = floor(p.y + 0.9) as i32;
+        let mid_id = if mid_y == by { feet_id } else { world::get_block(w, bx, mid_y, bz) };
+        let head_y = floor(p.y + 1.62) as i32;
+        let head_id = if head_y == mid_y {
+            mid_id
+        } else if head_y == by {
+            feet_id
+        } else {
+            world::get_block(w, bx, head_y, bz)
+        };
+        apply_player_motion_from_column(p, feet_id, mid_id, head_id);
+        return tick_player_environment_cached(p, w, true, by, feet_id, mid_y, mid_id, head_y, head_id);
+    }
+    return tick_player_environment_cached(p, w, false, 0, 0, 0, 0, 0, 0);
+}
+
 // Per-player environment tick: swimming AABB, air supply/drowning, fire/lava, cactus/magma, and void damage.
 // Mirrors internal/player/effects.go TickEnvironment + vanilla void damage.
 fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
+    return tick_player_environment_cached(p, w, false, 0, 0, 0, 0, 0, 0);
+}
+
+fn tick_player_environment_cached(
+    p:              Player&,
+    w:              world::World&,
+    has_col_cache:  bool,
+    cached_feet_y:  i32,
+    cached_feet_id: u16,
+    cached_mid_y:   i32,
+    cached_mid_id:  u16,
+    cached_head_y:  i32,
+    cached_head_id: u16,
+) -> EnvTickOutcome {
     var out = EnvTickOutcome {};
     if !p.online || !p.alive || p.health <= 0.0 { return out; }
 
@@ -150,11 +276,12 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
 
     // Creative / Spectator do not drown or burn.
     if p.gamemode == 1 || p.gamemode == 3 {
-        if p.air_supply != MAX_AIR_SUPPLY || !p.breathing || p.on_fire || p.fire_ticks != 0 {
+        let cleared_fire_ticks: i32 = if p.edition == version::Edition.Java { -20 } else { 0 };
+        if p.air_supply != MAX_AIR_SUPPLY || !p.breathing || p.on_fire || p.fire_ticks != cleared_fire_ticks {
             p.air_supply = MAX_AIR_SUPPLY;
             p.breathing = true;
             p.on_fire = false;
-            p.fire_ticks = 0;
+            p.fire_ticks = cleared_fire_ticks;
             p.lava_tick_cooldown = 0;
             out.meta_changed = true;
         }
@@ -166,7 +293,9 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
         return out;
     }
 
-    if p.air_supply == 0 && p.breathing {
+    // Java zero is a valid intermediate recovery value, not an uninitialized
+    // supply. Preserve the existing Bedrock path until its oracle is available.
+    if p.edition != version::Edition.Java && p.air_supply == 0 && p.breathing {
         p.air_supply = MAX_AIR_SUPPLY;
     }
 
@@ -177,13 +306,36 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
     let eye_offset = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
     let eye_y = floor(p.y + eye_offset) as i32;
 
-    let feet_id = world::get_block(w, bx, feet_y, bz);
-    let body_id = world::get_block(w, bx, body_y, bz);
-    let eye_id = world::get_block(w, bx, eye_y, bz);
+    let feet_id = if has_col_cache && feet_y == cached_feet_y {
+        cached_feet_id
+    } else {
+        world::get_block(w, bx, feet_y, bz)
+    };
+    let body_id = if body_y == feet_y {
+        feet_id
+    } else if has_col_cache && body_y == cached_mid_y {
+        cached_mid_id
+    } else if has_col_cache && body_y == cached_head_y {
+        cached_head_id
+    } else {
+        world::get_block(w, bx, body_y, bz)
+    };
+    let eye_id = if eye_y == body_y {
+        body_id
+    } else if eye_y == feet_y {
+        feet_id
+    } else if has_col_cache && eye_y == cached_head_y {
+        cached_head_id
+    } else if has_col_cache && eye_y == cached_mid_y {
+        cached_mid_id
+    } else {
+        world::get_block(w, bx, eye_y, bz)
+    };
 
     let in_water = blocks::is_water(feet_id) || blocks::is_water(body_id) || is_player_in_water(w, p.x, p.y, p.z);
     let eye_in_water = blocks::is_water(eye_id);
     let in_lava = blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id);
+    let has_fire_res = has_effect(p, EFFECT_FIRE_RESISTANCE);
 
     if in_water {
         p.fall_distance = 0.0;
@@ -236,15 +388,18 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
 
     // 3. Water extinguishes fire immediately
     if in_water || eye_in_water {
-        if p.fire_ticks > 0 || p.on_fire {
-            p.fire_ticks = 0;
+        let cleared_fire_ticks: i32 = if p.edition == version::Edition.Java { -20 } else { 0 };
+        if p.fire_ticks != cleared_fire_ticks || p.on_fire {
+            if p.on_fire {
+                out.fire_extinguished = true;
+                out.meta_changed = true;
+            }
+            p.fire_ticks = cleared_fire_ticks;
             p.on_fire = false;
-            out.meta_changed = true;
         }
     }
 
     // 4. Lava contact damage & fire ignition (4 HP per 10 ticks + 15s fire)
-    let has_fire_res = has_effect(p, EFFECT_FIRE_RESISTANCE);
     if in_lava {
         if !has_fire_res {
             p.fire_ticks = 300;
@@ -263,17 +418,78 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
         p.lava_tick_cooldown = 0;
     }
 
-    // 5. Residual fire ticks (1 HP every 20 ticks outside lava)
-    if p.fire_ticks > 0 {
-        // Active lava contact refreshes the timer to 300, as observed in Java.
-        if !in_lava || has_fire_res { p.fire_ticks--; }
-        if !in_lava && (p.fire_ticks % 20) == 0 && !has_fire_res {
-            dmg += 1.0;
-            if cause.len == 0 { copy_cause(cause, "fire"); }
+    // 5. Java physical fire contact and residual burning. The oracle shows
+    // one in_fire attempt per inside-block tick, a -20..-1 contact timer,
+    // 8-second ignition at zero, and on_fire attempts on 20-tick boundaries.
+    // in_fire respects armor; on_fire is tagged to bypass armor. Both share
+    // the normal 10-tick hurt immunity rather than aggregate environmental damage.
+    // Fire Resistance rejects fire damage, not the physical ignition effect.
+    // The 26.3 resistant-contact oracle still reaches 160 ticks at ignition
+    // and burns visually until water extinguishes it.
+    let in_fire = p.edition == version::Edition.Java && !in_lava && !in_water && !eye_in_water
+        && is_player_touching_fire(w, p.x, p.y, p.z);
+    if p.edition == version::Edition.Java {
+        if p.fire_ticks > 0 && (!in_lava || has_fire_res) {
+            if !has_fire_res && dmg == 0.0 && p.on_fire && (p.fire_ticks % 20) == 0 {
+                let dealt = apply_damage_with_epf_cause(p, 1.0, false, true, 0, "on_fire");
+                if dealt > 0.0 {
+                    out.damage += dealt as f32;
+                    copy_cause(out.damage_cause, "on_fire");
+                    out.died = !p.alive;
+                }
+            }
+            p.fire_ticks--;
+            if p.fire_ticks == 0 && p.on_fire {
+                p.on_fire = false;
+                out.meta_changed = true;
+            }
         }
-        if p.fire_ticks == 0 && p.on_fire {
-            p.on_fire = false;
-            out.meta_changed = true;
+        if in_fire {
+            if p.fire_ticks < 0 {
+                p.fire_ticks++;
+                if p.fire_ticks == 0 {
+                    p.fire_ticks = 160;
+                    p.on_fire = true;
+                    out.meta_changed = true;
+                }
+            } else if !p.on_fire {
+                p.fire_ticks = 160;
+                p.on_fire = true;
+                out.meta_changed = true;
+            } else {
+                // Java 26.3 BaseFireBlock draws an increment in [1, 2]
+                // from the level RNG after the normal burn decrement.
+                // The subsequent 8-second ignition extends, never shortens.
+                p.fire_ticks += 1 + w.rng_state.rand_int(2) as i32;
+                if p.fire_ticks < 160 { p.fire_ticks = 160; }
+            }
+            if !has_fire_res && dmg == 0.0 && out.damage == 0.0 && p.alive {
+                let dealt = apply_damage_with_epf_cause(p, 1.0, false, false, 0, "in_fire");
+                if dealt > 0.0 {
+                    out.damage += dealt as f32;
+                    copy_cause(out.damage_cause, "in_fire");
+                    out.died = !p.alive;
+                }
+            }
+        } else {
+            // Interrupted dry contact does not accumulate toward ignition.
+            // Keep a positive residual burn until it naturally expires.
+            if !in_lava && p.fire_ticks <= 0 {
+                p.fire_ticks = -20;
+            }
+        }
+    } else {
+        // Preserve the unverified Bedrock fire arithmetic until BDS evidence exists.
+        if p.fire_ticks > 0 {
+            if !in_lava || has_fire_res { p.fire_ticks--; }
+            if !in_lava && (p.fire_ticks % 20) == 0 && !has_fire_res {
+                dmg += 1.0;
+                if cause.len == 0 { copy_cause(cause, "fire"); }
+            }
+            if p.fire_ticks == 0 && p.on_fire {
+                p.on_fire = false;
+                out.meta_changed = true;
+            }
         }
     }
 
@@ -286,7 +502,8 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
 
     // 7. Magma block floor damage (1.0 HP every 10 ticks unless sneaking or Fire Resistance)
     if dmg == 0.0 && p.invuln_ticks <= 0 && p.on_ground && !p.sneaking && !has_fire_res {
-        let under_blk = world::get_block(w, bx, floor(p.y - 0.08) as i32, bz);
+        let under_y = floor(p.y - 0.08) as i32;
+        let under_blk = if under_y == feet_y { feet_id } else { world::get_block(w, bx, under_y, bz) };
         if under_blk == blocks::MAGMA_BLOCK {
             dmg += 1.0;
             p.invuln_ticks = 10;
@@ -297,6 +514,9 @@ fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
     if dmg > 0.0 {
         let res_dmg = combat::after_resistance(dmg, resistance_level(p)) as f32;
         if res_dmg > 0.0 {
+            // Distinguish isolated drowning from aggregated environmental damage.
+            // This is a feedback classification only; air and damage arithmetic stay unchanged.
+            out.drowning_only = cause == "drown" && dmg == 2.0 && out.damage == 0.0;
             out.damage += res_dmg;
             copy_cause(out.damage_cause, cause);
             if cause == "cactus" || cause == "hotFloor" {
@@ -329,7 +549,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
         if !p.online || !p.alive { continue; }
         if p.invuln_ticks > 0 { p.invuln_ticks--; }
         if p.hurt_time > 0 { p.hurt_time--; }
-        if p.attack_ticks < 1000 { p.attack_ticks++; }
+        if p.gamemode != 3 && p.attack_ticks < 1000 { p.attack_ticks++; }
         if p.sleeping { p.sleep_ticks++; }
 
         var any_expired = false;
@@ -345,13 +565,26 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                 if eff.duration_ticks % iv == 0 && p.health < p.max_health {
                     p.health += 1.0;
                     if p.health > p.max_health { p.health = p.max_health; }
+                    p.last_damage_absorbed_only = false;
                 }
             } else if eff.effect_id == EFFECT_POISON {
                 var iv = 25 >> shift;
                 if iv < 1 { iv = 1; }
                 if eff.duration_ticks % iv == 0 && p.health > 1.0 {
-                    p.health -= 1.0;
-                    if p.health < 1.0 { p.health = 1.0; }
+                    if p.absorption > 0.0 {
+                        let _ = apply_absorbed_health_loss(p, 1.0);
+                        if p.health < 1.0 { p.health = 1.0; }
+                    } else {
+                        p.health -= 1.0;
+                        if p.health < 1.0 { p.health = 1.0; }
+                        p.last_damage_absorbed_only = false;
+                    }
+                }
+            } else if eff.effect_id == EFFECT_ABSORPTION {
+                if p.absorption <= 0.0 {
+                    eff.duration_ticks = 0;
+                    any_expired = true;
+                    continue;
                 }
             } else if eff.effect_id == EFFECT_WITHER {
                 var iv = 40 >> shift;
@@ -387,9 +620,12 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             if hres.health_delta != 0.0 {
                 if hres.health_delta < 0.0 {
                     record_damage_cause(p, "starve", "");
+                    let _ = apply_absorbed_health_loss(p, -hres.health_delta);
+                } else {
+                    p.health += hres.health_delta;
+                    if p.health > p.max_health { p.health = p.max_health; }
+                    p.last_damage_absorbed_only = false;
                 }
-                p.health += hres.health_delta;
-                if p.health > p.max_health { p.health = p.max_health; }
                 if p.health <= 0.0 {
                     finalize_player_death(p);
                 }

@@ -269,6 +269,17 @@ fn is_valid_spawn_surface(top: u16) -> bool {
     return blocks::is_solid(top);
 }
 
+// Refresh the landing height at an already selected world spawn column.
+fn safe_respawn_y(w: World&, x: i32, z: i32, fallback: f64) -> f64 {
+    let top = surface_y(w, x, z);
+    if is_valid_spawn_surface(get_block(w, x, top, z))
+        && !blocks::is_solid(get_block(w, x, top + 1, z))
+        && !blocks::is_solid(get_block(w, x, top + 2, z)) {
+        return top + 1;
+    }
+    return fallback;
+}
+
 // Compute safe dry spawn once and cache it. Accepts any valid non-water/non-ice solid surface > SEA_LEVEL.
 fn find_safe_spawn(w: World&) -> i32, f64, i32 {
     if w.spawn_computed {

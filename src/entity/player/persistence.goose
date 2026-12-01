@@ -7,6 +7,7 @@ import std;
 import math;
 import os;
 import json;
+import core.version;
 import gameplay.item;
 import gameplay.experience;
 import entity.player;
@@ -62,6 +63,18 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
         json::format_int(out, p.gamemode);
     }
 
+    if p.previous_gamemode >= 0 {
+        out.push(',');
+        json::format_key(out, "previous_gamemode");
+        json::format_int(out, p.previous_gamemode);
+    }
+    if p.has_last_death {
+        out.push(',');
+        json::format_key(out, "last_death_x"); json::format_int(out, p.last_death_pos[0]); out.push(',');
+        json::format_key(out, "last_death_y"); json::format_int(out, p.last_death_pos[1]); out.push(',');
+        json::format_key(out, "last_death_z"); json::format_int(out, p.last_death_pos[2]);
+    }
+
     // Forward-compatible optional Goose extensions (omitted when default so clean saves match LivingWorld verbatim)
     if p.xp_state.total_xp != 0 {
         out.push(',');
@@ -109,6 +122,16 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
         out.push(',');
         json::format_key(out, "times_slept_in_straw_bed");
         json::format_int(out, p.times_slept_in_straw_bed);
+    }
+    if p.adv_mask_lo != 0 {
+        out.push(',');
+        json::format_key(out, "advancements_lo");
+        json::format_int(out, p.adv_mask_lo as! i64);
+    }
+    if p.adv_mask_hi != 0 {
+        out.push(',');
+        json::format_key(out, "advancements_hi");
+        json::format_int(out, p.adv_mask_hi as! i64);
     }
 
     out.push('}');
@@ -202,6 +225,15 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
 
     let gm = read_i64_field(root, "gamemode", p.gamemode);
     if gm >= 0 && gm <= 3 { p.gamemode = gm as i32; }
+    let old_mode = read_i64_field(root, "previous_gamemode", -1);
+    p.previous_gamemode = if old_mode >= 0 && old_mode <= 3 { old_mode as i32 } else { -1 };
+    let dx, dx_ok = json::as_i64(json::member(root, "last_death_x"));
+    let dy, dy_ok = json::as_i64(json::member(root, "last_death_y"));
+    let dz, dz_ok = json::as_i64(json::member(root, "last_death_z"));
+    p.has_last_death = dx_ok && dy_ok && dz_ok
+        && dx >= -33554432 && dx <= 33554431 && dz >= -33554432 && dz <= 33554431
+        && dy >= -2048 && dy <= 2047;
+    if p.has_last_death { p.last_death_pos = [dx as i32, dy as i32, dz as i32]; }
 
     let sel = read_i64_field(root, "selected_slot", p.selected_slot);
     if sel >= 0 && sel < 9 { p.selected_slot = sel as u8; }
@@ -209,7 +241,11 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
     let air = read_i64_field(root, "air_supply", p.air_supply);
     if air >= -20 && air <= 300 { p.air_supply = air as i16; }
     let fire = read_i64_field(root, "fire_ticks", p.fire_ticks);
-    p.fire_ticks = clamp_i32(fire, 0, 2147483647);
+    p.fire_ticks = if p.edition == version::Edition.Java {
+        clamp_i32(fire, -20, 2147483647)
+    } else {
+        clamp_i32(fire, 0, 2147483647)
+    };
     p.on_fire = p.fire_ticks > 0;
 
     // XP restore: support xp_total, legacy total_xp, and xp_level/xp_progress with strict bounds.
@@ -327,6 +363,17 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
     let straw_sleeps = read_i64_field(root, "times_slept_in_straw_bed", p.times_slept_in_straw_bed);
     if straw_sleeps > 0 {
         p.times_slept_in_straw_bed = clamp_i32(straw_sleeps, 0, 2147483647);
+    }
+
+    let adv_lo_node = json::member(root, "advancements_lo");
+    if adv_lo_node {
+        let lo_v, lo_ok = json::as_i64(adv_lo_node);
+        if lo_ok { p.adv_mask_lo = lo_v as! u64; }
+    }
+    let adv_hi_node = json::member(root, "advancements_hi");
+    if adv_hi_node {
+        let hi_v, hi_ok = json::as_i64(adv_hi_node);
+        if hi_ok { p.adv_mask_hi = hi_v as! u64; }
     }
 
     return true;

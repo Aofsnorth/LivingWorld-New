@@ -35,21 +35,35 @@ fn nethernet_try_handle_udp(
 
     if nn_is_stun_packet(data) {
         if nn_is_stun_binding_request(data) {
-            var r_ufrag: u8[>..] = [];
-            var nn_slot: i64     = -1;
-            if nn_parse_stun_username_remote(data, r_ufrag) {
-                nn_slot = nn_find_peer_by_ufrag(r_ufrag);
-                if nn_slot >= 0 {
-                    nn_copy_u8_64(g_nn.peers[nn_slot].host, host);
-                    g_nn.peers[nn_slot].port = rport;
-                }
-            }
-            if nn_slot < 0 {
-                nn_slot = nn_find_or_alloc_peer_by_addr(host, rport);
+            let stun, ok_stun = nn_parse_stun_binding_request(data);
+            var nn_slot: i64 = -1;
+            if ok_stun && stun.has_username {
+                nn_slot = nn_find_peer_by_ufrag(stun.remote_ufrag);
             }
             if nn_slot >= 0 && g_nn.peers[nn_slot].dtls_reset_pending {
                 dtls_reset_slot(nn_slot);
+                g_nn.peers[nn_slot].dtls_state = DTLS_STATE_INIT;
                 g_nn.peers[nn_slot].dtls_reset_pending = false;
+            }
+            if nn_slot >= 0 {
+                let dtls_in_init = g_nn.peers[nn_slot].dtls_state == DTLS_STATE_INIT
+                    && (nn_slot >= g_dtls.len || g_dtls[nn_slot].state == DTLS_STATE_INIT);
+                if g_nn.peers[nn_slot].port == 0 || dtls_in_init || stun.use_candidate {
+                    nn_copy_u8_64(g_nn.peers[nn_slot].host, host);
+                    g_nn.peers[nn_slot].port = rport;
+                    let bpidx = g_nn.peers[nn_slot].peer_idx;
+                    if bpidx >= 0 && bpidx < s.peers.len && s.peers[bpidx].active {
+                        nn_copy_u8_64(s.peers[bpidx].host, host);
+                        s.peers[bpidx].port = rport;
+                    }
+                }
+            } else {
+                nn_slot = nn_find_or_alloc_peer_by_addr(host, rport);
+                if nn_slot >= 0 && g_nn.peers[nn_slot].dtls_reset_pending {
+                    dtls_reset_slot(nn_slot);
+                    g_nn.peers[nn_slot].dtls_state = DTLS_STATE_INIT;
+                    g_nn.peers[nn_slot].dtls_reset_pending = false;
+                }
             }
 
             var resp: u8[>..] = [];
@@ -100,12 +114,20 @@ fn nethernet_try_handle_udp(
 
     // Handle incoming DTLS 1.2 records (content_type 20..23, version 0xFE 0xFD or 0xFE 0xFF).
     if data.len >= 13 && data[0] >= 20 && data[0] <= 23 && data[1] == 0xFE && (data[2] == 0xFD || data[2] == 0xFF) {
-        let nn_slot = nn_find_or_alloc_peer_by_addr(host, rport);
+        var nn_slot = nn_find_peer_by_addr(host, rport);
+        if nn_slot < 0 {
+            let rec_epoch, ok_ep = binary::read_u16be(data, 3);
+            if !ok_ep || rec_epoch > 0 {
+                return true, -1;
+            }
+            nn_slot = nn_find_or_alloc_peer_by_addr(host, rport);
+        }
         if nn_slot < 0 || !dtls_ensure_slot(nn_slot) {
             return true, -1;
         }
         if g_nn.peers[nn_slot].dtls_reset_pending {
             dtls_reset_slot(nn_slot);
+            g_nn.peers[nn_slot].dtls_state = DTLS_STATE_INIT;
             g_nn.peers[nn_slot].dtls_reset_pending = false;
         }
         let prev_cookie = g_dtls[nn_slot].cookie_set;

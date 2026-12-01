@@ -161,7 +161,12 @@ fn parse_certificate_chain_array(chain_node: json::Node?, out_id: BedrockIdentit
     return found;
 }
 
-fn parse_bedrock_client_data_jwt(raw_token: const u8[:], out_cd: BedrockClientData&, out_skin_rgba: u8[>..]&) -> bool {
+fn parse_bedrock_client_data_jwt(
+    raw_token:     const u8[:],
+    out_cd:        BedrockClientData&,
+    out_skin_rgba: u8[>..]&,
+    out_cape_rgba: u8[>..]&,
+) -> bool {
     let dot1, dot2, ok = split_jwt_parts(raw_token);
     if !ok { return false; }
     var pay: u8[>..] = [];
@@ -194,6 +199,10 @@ fn parse_bedrock_client_data_jwt(raw_token: const u8[:], out_cd: BedrockClientDa
     if ok_cw { out_cd.cape_width = cw as i32; }
     let ch, ok_ch = json::as_i64(json::member(root, "CapeImageHeight"));
     if ok_ch { out_cd.cape_height = ch as i32; }
+    let cdata, ok_cdata = json::as_string(json::member(root, "CapeData"));
+    if ok_cdata && cdata.len > 0 && cdata.len <= 131072 {
+        let _ = base64url_decode(cdata, out_cape_rgba);
+    }
 
     let dos, ok_dos = json::as_i64(json::member(root, "DeviceOS"));
     if ok_dos { out_cd.device_os = dos as i32; }
@@ -232,14 +241,15 @@ fn parse_bedrock_client_data_jwt(raw_token: const u8[:], out_cd: BedrockClientDa
     return true;
 }
 
-// Parse full Bedrock 26.66 / Protocol 2225 Login ConnectionRequest bytes:
+// Parse full Bedrock 26.66 / Protocol 2225 Login ConnectionRequest bytes including CapeData:
 //   LE32(chain_json_len) + chain_json + LE32(raw_token_len) + raw_token (ClientData JWT).
 // Supports Protocol 2225 OIDC `Token` (xname/xid/cpk/leguuid) and SelfSigned `Certificate`/`chain` extraData.
-fn parse_bedrock_login_payload(
+fn parse_bedrock_login_payload_with_cape(
     conn_req:      const u8[:],
     out_id:        BedrockIdentityData&,
     out_cd:        BedrockClientData&,
     out_skin_rgba: u8[>..]&,
+    out_cape_rgba: u8[>..]&,
 ) -> bool {
     out_id = BedrockIdentityData {};
     out_cd = BedrockClientData {};
@@ -337,8 +347,21 @@ fn parse_bedrock_login_payload(
         let raw_len = raw_len_i as i64;
         if raw_off + 4 + raw_len > conn_req.len { return false; }
         if raw_len > 0 {
-            let _ = parse_bedrock_client_data_jwt(conn_req[raw_off + 4..raw_off + 4 + raw_len], out_cd, out_skin_rgba);
+            let _ = parse_bedrock_client_data_jwt(
+                conn_req[raw_off + 4..raw_off + 4 + raw_len], out_cd, out_skin_rgba, out_cape_rgba,
+            );
         }
     }
     return got_identity;
+}
+
+// Wrapper preserving the 4-argument signature for callers that do not need CapeData RGBA bytes.
+fn parse_bedrock_login_payload(
+    conn_req:      const u8[:],
+    out_id:        BedrockIdentityData&,
+    out_cd:        BedrockClientData&,
+    out_skin_rgba: u8[>..]&,
+) -> bool {
+    var unused_cape: u8[>..] = [];
+    return parse_bedrock_login_payload_with_cape(conn_req, out_id, out_cd, out_skin_rgba, unused_cape);
 }

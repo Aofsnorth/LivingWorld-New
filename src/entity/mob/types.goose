@@ -114,6 +114,7 @@ const WATER_DRAG:               f64 = 0.8;
 const WATER_SWIM_IMPULSE:       f64 = 0.04;
 const WATER_SWIM_MAX_VY:        f64 = 0.16;
 const WATER_DAMAGE_TICKS:       i32 = 10;
+const DEATH_ANIM_TICKS:         i32 = 20;
 
 // Legacy 18-variant MobKind preserved verbatim so protocol/java_packets.goose compiles unchanged.
 enum MobKind {
@@ -312,6 +313,9 @@ struct MobEntity {
     despawn_notified:     bool    = false,
     last_on_fire_net:     bool    = false,
     last_ignited_net:     bool    = false,
+    last_angry_net:       bool    = false,
+    death_notified:       bool    = false,
+    death_anim_ticks:     i32     = 0,
     dead_ticks:           i32     = 0,
     invuln_ticks:         i32     = 0,
     provoked:             bool    = false,
@@ -345,13 +349,23 @@ struct MobEntity {
     anger_expire_tick: i64 = 0,
     nearest_player_id: i32 = -1,
     // Active GoalSelector flag locks & A* waypoint cache
-    active_flags:    u8                       = 0,
-    path:            pathfind::Waypoint[..48] = [],
-    path_idx:        i32                      = 0,
-    path_tick:       i32                      = 0,
-    rider_entity_id: i32                      = -1,
-    tamed:           bool                     = false,
-    saddled:         bool                     = false,
+    active_flags:        u8                       = 0,
+    path:                pathfind::Waypoint[..48] = [],
+    path_idx:            i32                      = 0,
+    path_tick:           i32                      = 0,
+    rider_entity_id:     i32                      = -1,
+    tamed:               bool                     = false,
+    saddled:             bool                     = false,
+    temper:              i32                      = 0,
+    horse_armor_item_id: u16                      = 0,
+    jump_charge:         f32                      = 0.0,
+    has_stung:           bool                     = false,
+    sting_death_ticks:   i32                      = 0,
+    sitting:             bool                     = false,
+    owner_entity_id:     i32                      = -1,
+    sheared:             bool                     = false,
+    eat_grass_cd:        i32                      = 0,
+    teleport_cd:         i32                      = 0,
 }
 
 root struct Store {

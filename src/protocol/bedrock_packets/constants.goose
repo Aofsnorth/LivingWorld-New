@@ -61,6 +61,7 @@ const PK_INVENTORY_TRANSACTION:       i32 = 0x1E;
 const PK_MOB_EQUIPMENT:               i32 = 0x1F;
 const PK_MOB_ARMOUR_EQUIPMENT:        i32 = 0x20;
 const PK_INTERACT:                    i32 = 0x21;
+const PK_BLOCK_PICK_REQUEST:          i32 = 0x22;
 const PK_PLAYER_ACTION:               i32 = 0x24;
 const PK_SET_ACTOR_LINK:              i32 = 0x29;
 const INTERACT_LEAVE_VEHICLE:         u8  = 3;
@@ -81,6 +82,11 @@ const PK_SET_PLAYER_GAME_TYPE:        i32 = 0x3E;
 const PK_PLAYER_LIST:                 i32 = 0x3F;
 const PK_REQUEST_CHUNK_RADIUS:        i32 = 0x45;
 const PK_CHUNK_RADIUS_UPDATED:        i32 = 0x46;
+const PK_BOSS_EVENT:                  i32 = 0x4A;
+const BOSS_EVENT_ADD:                 u8  = 0;
+const BOSS_EVENT_REMOVE:              u8  = 2;
+const BOSS_EVENT_UPDATE_PERCENT:      u8  = 4;
+const BOSS_EVENT_UPDATE_NAME:         u8  = 5;
 const PK_AVAILABLE_COMMANDS:          i32 = 0x4C;
 const PK_COMMAND_REQUEST:             i32 = 0x4D;
 const PK_RESOURCE_PACK_DATA_INFO:     i32 = 0x52;
@@ -105,6 +111,7 @@ const PK_ITEM_REGISTRY:               i32 = 0xA2;
 const PK_SUB_CHUNK:                   i32 = 0xAE;
 const PK_SUB_CHUNK_REQUEST:           i32 = 0xAF;
 const PK_REQUEST_ABILITY:             i32 = 0xB8;
+const PK_TOAST_REQUEST:               i32 = 0xBA;
 const PK_UPDATE_ABILITIES:            i32 = 0xBB;
 const PK_REQUEST_NETWORK_SETTINGS:    i32 = 0xC1;
 const PK_JIGSAW_STRUCTURE_DATA:       i32 = 313;
@@ -139,6 +146,10 @@ const TITLE_SET_TITLE:     i32 = 2;
 const TITLE_SET_SUBTITLE:  i32 = 3;
 const TITLE_ACTIONBAR:     i32 = 4;
 const TITLE_SET_DURATIONS: i32 = 5;
+
+// Mojang 2225 MessageOnly variant: tip is distinct from systemMessage (6).
+const TEXT_MESSAGE_ONLY: u8 = 0;
+const TEXT_TIP:          u8 = 5;
 
 // PlayerAction action type constants (gophertunnel v1.62.0 protocol/player.go)
 const PLAYER_ACTION_START_BREAK:      i32 = 0;
@@ -181,6 +192,7 @@ const CONTAINER_CRAFTING_INPUT:           u8 = 13;
 const CONTAINER_FURNACE_FUEL:             u8 = 24;
 const CONTAINER_FURNACE_INGREDIENT:       u8 = 25;
 const CONTAINER_FURNACE_RESULT:           u8 = 26;
+const CONTAINER_HOTBAR_AND_INVENTORY:     u8 = 27;
 const CONTAINER_HOTBAR:                   u8 = 28;
 const CONTAINER_INVENTORY:                u8 = 29;
 const CONTAINER_OFFHAND:                  u8 = 34;
@@ -203,14 +215,24 @@ const STACK_ACT_CRAFT_RECIPE:             u8 = 12;
 const STACK_ACT_CRAFT_RECIPE_AUTO:        u8 = 13;
 const STACK_ACT_CRAFT_RESULTS_DEPRECATED: u8 = 20;
 
+// Protocol 2225 ActorEvent (0x1B) event type constants
+const ACTOR_EVENT_HURT:  u8 = 2;
+const ACTOR_EVENT_DEATH: u8 = 3;
+
 // Protocol 2225 EntityMetadata flag bit indices (gophertunnel v1.62.0 entity_metadata.go)
 const ENTITY_FLAG_ON_FIRE:       i64 = 0;
 const ENTITY_FLAG_SNEAKING:      i64 = 1;
 const ENTITY_FLAG_SPRINTING:     i64 = 3;
 const ENTITY_FLAG_IGNITED:       i64 = 10;
 const ENTITY_FLAG_BABY:          i64 = 11;
+const ENTITY_FLAG_ANGRY:         i64 = 25;
 const ENTITY_FLAG_BREATHING:     i64 = 35;
 const ENTITY_FLAG_HAS_COLLISION: i64 = 48;
 const ENTITY_FLAG_HAS_GRAVITY:   i64 = 49;
 const ENTITY_FLAG_SPIN_ATTACK:   i64 = 56; // EntityDataFlagDamageNearbyMobs (Riptide spin)
 const ENTITY_FLAG_SWIMMING:      i64 = 57; // EntityDataFlagSwimming
+
+// Protocol 2225 EntityMetadata data keys
+const ENTITY_DATA_SCALE:     u32 = 38;
+const ENTITY_DATA_BB_WIDTH:  u32 = 53;
+const ENTITY_DATA_BB_HEIGHT: u32 = 54;

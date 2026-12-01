@@ -1,5 +1,5 @@
 // Area 11 deterministic unit tests: Vanilla 26.3 commands, target selectors (@p/@a/@r/@s/@e),
-// relative coordinates (~), all 17 gamerules, advancements & recipe book, and RBAC op-levels 0..4.
+// relative coordinates (~), implemented gamerule subset, advancements & recipe book, and RBAC op-levels 0..4.
 
 import std;
 import math;
@@ -109,8 +109,10 @@ fn test_gamerules_vanilla_26_3() {
     permission::init_defaults(perms);
     permission::set_op_level(perms, "GM", permission::OP_LEVEL_GAMEMASTER);
 
-    // Verify all 17 vanilla 26.3 gamerules and defaults
-    assert(command::GAMERULE_COUNT == 17);
+    // Verify the 18 implemented rules (not the complete vanilla registry).
+    assert(command::GAMERULE_COUNT == 18);
+    assert(command::g_gamerules.announce_advancements);
+    assert(command::find_gamerule_index("minecraft:show_advancement_messages") == 17);
     assert(command::g_gamerules.do_daylight_cycle == true);
     assert(command::g_gamerules.do_weather_cycle == true);
     assert(command::g_gamerules.keep_inventory == false);
@@ -149,6 +151,9 @@ fn test_gamerules_vanilla_26_3() {
     // Set integer gamerules & reject negative/non-integer/wrong-type
     let r_rts = command::dispatch("GM", false, "/gamerule randomTickSpeed 12", w, pmgr, perms);
     assert(r_rts.ok && command::g_gamerules.random_tick_speed == 12 && r_rts.arg_i32 == 12);
+    assert(w.random_tick_speed == 12);
+    let r_zero = command::dispatch("GM", false, "/gamerule minecraft:random_tick_speed 0", w, pmgr, perms);
+    assert(r_zero.ok && w.random_tick_speed == 0 && command::g_gamerules.random_tick_speed == 0);
 
     let r_sleep = command::dispatch("GM", false, "/gamerule playersSleepingPercentage 50", w, pmgr, perms);
     assert(r_sleep.ok && command::g_gamerules.players_sleeping_percentage == 50);
@@ -198,9 +203,13 @@ fn test_advancements_and_recipe_book() {
     assert(command::adv_has(command::g_advancements, "Alex", "story/upgrade_tools"));
     assert(command::adv_has(command::g_advancements, "Alex", "story/smelt_iron"));
 
+    // Vanilla 26.3 end/kill_dragon subtree: kill_dragon + dragon_egg, enter_end_gateway,
+    // respawn_dragon, dragon_breath, find_end_city, elytra, levitate (8 total).
     let a3 = command::dispatch("Steve", false, "/advancement grant Alex from end/kill_dragon", w, pmgr, perms);
-    assert(a3.ok && a3.arg_i32 == 5);
+    assert(a3.ok && a3.arg_i32 == 8);
     assert(command::adv_has(command::g_advancements, "Alex", "end/elytra"));
+    assert(command::adv_has(command::g_advancements, "Alex", "end/levitate"));
+    assert(command::adv_has(command::g_advancements, "Alex", "end/dragon_breath"));
 
     let a4 = command::dispatch("Steve", false, "/advancement revoke Alex everything", w, pmgr, perms);
     assert(a4.ok && command::adv_completed_count(command::g_advancements, "Alex") == 0);
@@ -371,13 +380,15 @@ fn test_core_vanilla_commands_dispatch() {
 
     // Registry backward compatibility + extended count
     assert(command::spec_count() == 23);
-    assert(command::total_spec_count() == 32);
+    assert(command::total_spec_count() == 33);
     let _, ok_gr = command::find_spec("gamerule");
     assert(ok_gr);
     let _, ok_adv = command::find_spec("advancement");
     assert(ok_adv);
     let _, ok_rec = command::find_spec("recipe");
     assert(ok_rec);
+    let sp_dmg, ok_dmg = command::find_spec("damage");
+    assert(ok_dmg && sp_dmg.op_level == 2);
 }
 
 fn test_summon_zombie_id_and_centering() {

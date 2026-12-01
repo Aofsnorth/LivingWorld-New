@@ -68,11 +68,38 @@ fn test_blocks_and_items() {
 }
 
 fn test_combat_math() {
-    // Critical hit 1.5x
+    // Critical hit 1.5x and water/status/ground/sprint guards
     assert(abs(combat::critical(7.0) - 10.5) < 0.0001);
     assert(combat::is_critical_hit(true, false, false, false));
+    assert(!combat::is_critical_hit(false, false, false, false));
     assert(!combat::is_critical_hit(true, true, false, false));
     assert(!combat::is_critical_hit(true, false, true, false));
+    assert(!combat::is_critical_hit(true, false, false, true));
+
+    // Sweeping Edge damage curve (0 -> 1.0, lvl -> 1 + base * lvl/(lvl+1)) & sweep eligibility
+    assert(abs(combat::vanilla_sweep_damage(7.0, 0) - 1.0) < 0.0001);
+    assert(abs(combat::vanilla_sweep_damage(7.0, 1) - 4.5) < 0.0001);
+    assert(abs(combat::vanilla_sweep_damage(6.0, 2) - 5.0) < 0.0001);
+    assert(abs(combat::vanilla_sweep_damage(8.0, 3) - 7.0) < 0.0001);
+    assert(combat::is_sweep_attack(item::ITEM_DIAMOND_SWORD, 0.95, true, false, false));
+    assert(!combat::is_sweep_attack(item::ITEM_DIAMOND_SWORD, 0.85, true, false, false));
+    assert(!combat::is_sweep_attack(item::ITEM_DIAMOND_SWORD, 1.0, false, false, false));
+    assert(!combat::is_sweep_attack(item::ITEM_DIAMOND_SWORD, 1.0, true, true, false));
+    assert(!combat::is_sweep_attack(item::ITEM_DIAMOND_SWORD, 1.0, true, false, true));
+    assert(!combat::is_sweep_attack(item::ITEM_DIAMOND_AXE, 1.0, true, false, false));
+
+    // Crit-blocking status effects (Blindness, Slow Falling) & water/climbable checks
+    var cw = world::World {};
+    world::set_block(cw, 4, 64, 4, blocks::WATER);
+    assert(player::is_player_in_water(cw, 4.5, 64.0, 4.5));
+    assert(player::is_crit_blocking_block(blocks::WATER));
+    var cp = player::Player {};
+    assert(!player::has_effect(cp, player::EFFECT_BLINDNESS));
+    assert(!player::has_effect(cp, player::EFFECT_SLOW_FALLING));
+    let _ = player::apply_effect(cp, player::EFFECT_BLINDNESS, 0, 100);
+    let _ = player::apply_effect(cp, player::EFFECT_SLOW_FALLING, 0, 100);
+    assert(player::has_effect(cp, player::EFFECT_BLINDNESS));
+    assert(player::has_effect(cp, player::EFFECT_SLOW_FALLING));
 
     // Full diamond armor (20 armor, 8 toughness) against 10 dmg:
     // b = 20 - 10/(2+2) = 17.5 -> 10 * (1 - 17.5/25) = 3.0

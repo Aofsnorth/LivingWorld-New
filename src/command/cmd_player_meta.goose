@@ -214,7 +214,7 @@ fn dispatch_player_meta(
                 return true;
             }
         }
-        let mask, ok_mode = adv_mode_mask(mode, adv_idx);
+        let mask_lo, mask_hi, ok_mode = adv_mode_masks(mode, adv_idx);
         if !ok_mode {
             res.ok = false;
             set_out(res, "Invalid advancement mode (use everything|only|from|through|until)");
@@ -223,7 +223,7 @@ fn dispatch_player_meta(
         let granting = op == "grant";
         var total_changed: i32 = 0;
         for pidx in targets.indices {
-            total_changed += adv_apply_mask(g_advancements, pmgr.players[pidx].username, mask, granting);
+            total_changed += adv_apply_masks(g_advancements, pmgr.players[pidx].username, mask_lo, mask_hi, granting);
         }
         let first_p = targets.indices[0];
         res.action = CommandActionKind.AdvancementChange;

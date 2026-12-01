@@ -15,7 +15,8 @@ fn damage_trace_player(p: player::Player&, phase: const u8[:]) {
     print("LW_DAMAGE_STATE tick=", g_damage_trace_tick, " player=", p.username,
         " phase=", phase, " entity=", p.entity_id, " health=", p.health,
         " air=", p.air_supply, " fireTicks=", p.fire_ticks, " onFire=", p.on_fire,
-        " pos=", p.x, ",", p.y, ",", p.z,
+        " pos=", p.x, ",", p.y, ",", p.z, " onGround=", p.on_ground,
+        " motion=", p.motion_x, ",", p.motion_y, ",", p.motion_z, " inputFlags=", p.input_flags,
         " push=", p.push_vx, ",", p.push_vy, ",", p.push_vz);
 }
 

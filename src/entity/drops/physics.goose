@@ -10,6 +10,35 @@ import world.world;
 
 var g_blk_name_scratch: u8[>..] = [];
 
+fn is_cactus_block(blk: u16) -> bool {
+    return blk >= blocks::CACTUS && blk < blocks::CACTUS + 16;
+}
+
+fn is_drop_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    let min_x = floor(x - 0.16) as i32;
+    let max_x = floor(x + 0.16) as i32;
+    let min_y = floor(y - 0.05) as i32;
+    let max_y = floor(y + 0.25) as i32;
+    let min_z = floor(z - 0.16) as i32;
+    let max_z = floor(z + 0.16) as i32;
+    var bx = min_x;
+    while bx <= max_x {
+        var by = min_y;
+        while by <= max_y {
+            var bz = min_z;
+            while bz <= max_z {
+                if is_cactus_block(world::get_block(w, bx, by, bz)) {
+                    return true;
+                }
+                bz++;
+            }
+            by++;
+        }
+        bx++;
+    }
+    return false;
+}
+
 fn is_fire_or_lava_block(blk: u16) -> bool {
     if blocks::is_lava(blk) { return true; }
     if blocks::is_air_like(blk) || blocks::is_solid(blk) { return false; }
@@ -212,6 +241,10 @@ fn tick_world(s: Store&, w: world::World&) {
                 d.alive = false;
                 continue;
             }
+        }
+        if is_drop_touching_cactus(w, d.x, d.y, d.z) {
+            d.alive = false;
+            continue;
         }
         let below_blk = world::get_block(w, floor(d.x) as i32, floor(d.y - 0.05) as i32, floor(d.z) as i32);
         let below_solid = !blocks::is_air_like(below_blk) && blocks::is_solid(below_blk);

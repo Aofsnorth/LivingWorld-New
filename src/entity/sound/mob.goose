@@ -187,17 +187,14 @@ fn step_sound_for(mob_type: const u8[:]) -> const u8[:] {
     return "";
 }
 
-// Vanilla melee attack sound ID per mob species.
+// Vanilla melee attack sound ID per mob species (empty for mobs with no distinct melee hit SFX).
 fn attack_sound_for(mob_type: const u8[:]) -> const u8[:] {
     if mob_type == "minecraft:iron_golem" { return "minecraft:entity.iron_golem.attack"; }
     if mob_type == "minecraft:phantom" { return "minecraft:entity.phantom.bite"; }
     if mob_type == "minecraft:slime" { return "minecraft:entity.slime.attack"; }
     if mob_type == "minecraft:magma_cube" { return "minecraft:entity.magma_cube.squish"; }
     if mob_type == "minecraft:enderman" { return "minecraft:entity.enderman.scream"; }
-    if mob_type == "minecraft:zombie" || mob_type == "minecraft:husk" || mob_type == "minecraft:zombie_villager" || mob_type == "minecraft:drowned" {
-        return "minecraft:entity.zombie.attack_wooden_door";
-    }
-    return "minecraft:entity.player.attack.strong";
+    return "";
 }
 
 // Vanilla ranged shoot/throw sound ID per mob species.

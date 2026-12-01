@@ -1,5 +1,106 @@
 # Benchmark results
 
+## 2026-11-30 — Bedrock BossEvent (0x4A) v2.0.1 cooldown HUD vs no-pack (A/B/B/A)
+
+Sequential A/B/B/A (`tools/bench/bench_bedrock_cooldown.py`), one protocol-2225 headless Bedrock player, fixed superflat seed 12345, 200 measured work ticks each, `PK_ANIMATE` (`SwingArm`) every 10 ticks (`--boss` observed 20 starts, 20 clears, 100 `BossEvent` packets per run; `--no-pack` observed 0). Raw `.cache/abba-{boss-1,nopack-1,nopack-2,boss-2}/summary.json`.
+
+| Metric | A1 (`--boss`) | B1 (`--no-pack`) | B2 (`--no-pack`) | A2 (`--boss`) | Mean `--boss` vs `--no-pack` |
+|---|---:|---:|---:|---:|---:|
+| Work mean (ms) | 0.179191 | 0.174458 | 0.186973 | 0.169102 | 0.174147 vs 0.180716 (-3.63%) |
+| Work p50 (ms) | 0.16995 | 0.17710 | 0.18205 | 0.16515 | 0.16755 vs 0.17958 (-6.70%) |
+| Work p95 (ms) | 0.272790 | 0.253935 | 0.264140 | 0.255395 | 0.264093 vs 0.259038 (+1.95%) |
+| Work p99 (ms) | 0.402262 | 0.275021 | 0.321638 | 0.281616 | 0.341939 vs 0.298330 (+14.62%) |
+| Work max (ms) | 0.5132 | 0.2803 | 1.2704 | 0.3116 | 0.4124 vs 0.7754 (-46.81%) |
+| TPS | 20.0009 | 20.0025 | 19.9988 | 19.9998 | 20.0004 vs 20.0007 |
+| Ticks >50 ms | 0 | 0 | 0 | 0 | 0 |
+
+All four runs ~20 TPS with 0 ticks over 50 ms; mean, p50, and p95 (`+1.95%`) stay within the 5% threshold. Excludes out-of-tick polling and retail client rendering.
+
+## 2026-11-30 — Resistant fire, exclusive admission and sampled-state optimization
+
+Immediate baseline .cache/p0-next/before.exe vs final livingworld.exe, sequential A/B/B/A, two creative Java movement bots, fixed seed 12345, 100 warmup and 200 measured ticks each. All four workload fingerprints match 715313dcddda38042afccc786cacff4372656fa6fa4936867ebae91d5e25cbb3, 81 preloaded chunks/bot, no chunks during measurement, one position/ClientTickEnd pair per bot per boundary. No profiler active. Raw .cache/p0-next/{a1,b1,b2,a2}.json.
+
+| Metric | A1 | B1 | B2 | A2 | Pair 1 change | Pair 2 change |
+|---|---:|---:|---:|---:|---:|---:|
+| Mean ms | 0.332415 | 0.318611 | 0.321644 | 0.324603 | -4.15% | -0.91% |
+| p50 ms | 0.3064 | 0.30485 | 0.3107 | 0.3144 | -0.51% | -1.18% |
+| p95 ms | 0.442005 | 0.42452 | 0.42786 | 0.426205 | -3.96% | +0.39% |
+| p99 ms | 0.574268 | 0.524518 | 0.487623 | 0.47447 | -8.66% | +2.77% |
+| Min ms | 0.2302 | 0.2070 | 0.2173 | 0.2222 | -10.08% | -2.21% |
+| Max ms | 2.3118 | 0.9872 | 0.5208 | 0.4899 | -57.30% | +6.31% |
+| TPS | 20.0037 | 19.9989 | 19.9991 | 19.9966 | -0.02% | +0.01% |
+| Wall sec | 9.998155 | 10.000538 | 10.000459 | 10.001693 | +0.02% | -0.01% |
+| Client dispatch max lag ms | 0.3623 | 0.4250 | 0.3313 | 0.3548 | +17.31% | -6.62% |
+| Client min lead upper bound ms | 47.7436 | 47.3846 | 47.2556 | 47.4835 | -0.75% | -0.48% |
+| Ticks >50ms | 0 | 0 | 0 | 0 | 0 | 0 |
+
+**Full 5% gate remains failed:** max on pair 2 and client dispatch lag on pair 1 exceed 5%. The max varies widely across runs; do not discard outliers or infer that all earlier regression causes have been isolated. These metrics exclude out-of-tick polling and do not measure active combat, retail HUD or capacity/soak.
+
+Separate diagnostic runs (same offered workload, 200 ticks, profiler on, before final high-speed guard and advancement-name alias): .cache/p0-next/profile-{before,after}.json. Input phase mean 0.135249 -> 0.129517 ms (-4.24%); random phase mean 0.098592 -> 0.0828785 ms (-15.94%), p95 0.12325 -> 0.10354 ms (-15.99%). Total profile mean 0.331788 -> 0.312455 ms (-5.83%). Partition sums exactly match tick work. Phase attribution is not per-function CPU attribution, and profiled runs are not part of the A/B/B/A gate. No active high-speed overload, 20/100/300 player capacity or one-hour soak certification.
+
+## 2026-11-30 — HUD quarantine + fire/melee correction, matched movement A/B/B/A
+
+Two creative Java bots, superflat seed 12345, 100 warmup/200 measured ticks per run. Same offered workload fingerprint 715313dcddda38042afccc786cacff4372656fa6fa4936867ebae91d5e25cbb3; all 81 chunks per bot before measurement, 200 movement and ClientTickEnd pairs per bot. No active HUD pack, no active fire or melee. Tick work excludes polling. No profiler active.
+
+| Metric (ms) | A1 | B1 | B2 | A2 | Pair 1 | Pair 2 |
+|---|---:|---:|---:|---:|---:|---:|
+| Mean | 0.329787 | 0.348052 | 0.329037 | 0.327171 | +5.54% | +0.57% |
+| p50 | 0.3235 | 0.3500 | 0.3238 | 0.31225 | +8.19% | +3.70% |
+| p95 | 0.43436 | 0.450045 | 0.44951 | 0.427055 | +3.61% | +5.26% |
+| p99 | 0.472037 | 0.511437 | 0.495111 | 0.456413 | +8.35% | +8.48% |
+| Max | 0.5707 | 0.6465 | 0.5367 | 0.9765 | +13.28% | -45.04% |
+
+All four runs ~20 TPS, zero ticks over 50 ms. **Relative 5% gate fails**; no function attribution or claim of improved performance. Source audit: the changed fire branch is bypassed in creative, no Bedrock peers exist, no attack packets offered, and per-tick overlay projection is removed. These facts do not prove timing variation is noise. Raw .cache/bench-hud-safe-{a1,b1,b2,a2}.json. A binary was preserved immediately before this pass.
+
+## 2026-11-30 — Bedrock cooldown v1.0.4 versus v1.0.5 (active wire workload)
+
+Sequential A/B/B/A, one protocol-2225 headless Bedrock player, fixed superflat seed 12345, 200 work ticks each, attack reset probe every ten ticks. All runs offered 20 identical nonexistent-entity attacks and observed 20 resets, 20 clears, 120 marker packets, exactly one online player and zero ticks over 50 ms. Cached-pack handshake precedes measurement. This measures active HUD wire traffic and tick work, not actual entity damage, retail rendering, or polling work outside `tick_once`.
+
+| Metric | A1 (old) | B1 (new) | B2 (new) | A2 (old) |
+|---|---:|---:|---:|---:|
+| Work mean (ms) | 0.193732 | 0.188256 | 0.189599 | 0.181079 |
+| Work p50 (ms) | 0.19115 | 0.17960 | 0.18535 | 0.17155 |
+| Work p95 (ms) | 0.274490 | 0.264455 | 0.271040 | 0.266510 |
+| Work p99 (ms) | 0.320224 | 0.314901 | 0.288205 | 0.294337 |
+| Work max (ms) | 0.3282 | 0.5643 | 0.3120 | 1.1006 |
+| TPS | 20.0011 | 20.0030 | 20.0011 | 20.0002 |
+
+Paired p95 changes -3.66%/+1.70%; paired p50 -6.04%/+8.04%, mean -2.83%/+4.71%, max +71.94%/-71.65%. The full 5% gate is **not passed**: B2 median and B1 max exceed it. Tail variability prevents attribution to the overlay without profiling. Raw summaries and server logs `.cache/bedrock-cooldown-v2/bench-{a,b,b2,a2}/`. Reproduce via `tools/bench/bench_bedrock_cooldown.py`. No active combat, vanilla budget, or large-player-count claim.
+
+## 2026-11-30 — Hot-path MSPT optimization, movement check
+
+Post-optimization build (O(1) `is_fire_state`, shared column `world::get_block` in `tick_player_motion_and_environment`, `AdvancementStore.pending_players` fast-path gate, zero-copy `Player&`/`Mob&` refs and empty-peer early-return in `src/protocol/bedrock/session.goose`, guarded `sync_attack_cooldown_hud`). Two creative Java bots, 200 warmup/400 measured ticks, identical offered workload SHA256 `ea7389a351a86f85cbdf49031ea6b4806e5d82c608dcb68f156b2f1fc58b1d20`. Raw `.cache/bench-opt-after.json`.
+
+| Metric | Drowning A1 | Drowning A2 | Post-opt |
+|---|---:|---:|---:|
+| Effective TPS | 20.0012 | 19.9990 | 19.9999 |
+| Work mean (ms) | 0.337431 | 0.307308 | 0.315017 |
+| Work p50 (ms) | 0.34015 | 0.30005 | 0.29725 |
+| Work p95 (ms) | 0.421530 | 0.393110 | 0.422325 |
+| Work p99 (ms) | 0.463001 | 0.439689 | 0.470198 |
+| Work max (ms) | 0.5659 | 0.7311 | 0.5579 |
+| Ticks >50 ms | 0 | 0 | 0 |
+
+Median (`0.29725 ms`) and max (`0.5579 ms`) both improve below both prior A1/A2 baselines while absorbing fall damage, absorption, unified fatal environmental death, and Bedrock cooldown HUD additions. Single-run p95/p99 remain noisy on Windows; full A/B/B/A and active-damage/vanilla comparisons remain open.
+
+## 2026-11-30 — Drowning lifecycle, movement A/B/B/A
+
+Immediate previous `stage-instant-health` versus `stage-drowning`, two creative Java bots, 200 warmup/400 measured ticks per run, identical offered workload SHA256 `ea7389a351a86f85cbdf49031ea6b4806e5d82c608dcb68f156b2f1fc58b1d20`. Four successful runs, 81 chunks per bot before measurement, none during; each bot offers 400 position/ClientTickEnd pairs. No profiler active during these four runs.
+
+| Metric | A1 before | B1 after | B2 after | A2 before |
+|---|---:|---:|---:|---:|
+| Effective TPS | 20.0012 | 19.9998 | 19.9995 | 19.9990 |
+| Work mean (ms) | 0.337431 | 0.317257 | 0.310265 | 0.307308 |
+| Work p50 (ms) | 0.34015 | 0.30990 | 0.30195 | 0.30005 |
+| Work p95 (ms) | 0.421530 | 0.409610 | 0.413315 | 0.393110 |
+| Work p99 (ms) | 0.463001 | 0.469223 | 0.458408 | 0.439689 |
+| Work max (ms) | 0.5659 | 0.6040 | 0.4964 | 0.7311 |
+| Ticks >50 ms | 0 | 0 | 0 | 0 |
+
+Paired B1/A1 and B2/A2 changes: mean -5.98%/+0.96%, p50 -8.89%/+0.63%, p95 -2.83%/+5.14%, p99 +1.34%/+4.26%, max +6.73%/-32.10%. **Full relative 5% gate fails**, despite all samples below 50 ms. This is creative movement, not active drowning/heal cost; actual input consumption ticks and out-of-tick work remain outside the metric. Do not infer a specific hot function from noisy tail results. Raw `.cache/bench-drowning-{a1,b1,b2,a2}.json`.
+
+Separate profiled baseline: WPR CPU capture `.cache/profile-drowning-baseline.etl` (395,313,152 bytes), 400 measured ticks, p95 0.629335 ms under profiler. `tracerpt` successfully processed 3,733,826 events, zero lost, 168,561 system-wide sampled-profile events and 1,655,469 stack events. Summary `.cache/profile-drowning-baseline-summary.txt`. WPA/xperf symbol-attributed analysis unavailable on the current host; aggregate event counts are not function-level evidence. Profiled timing is excluded from A/B/B/A.
+
 ## 2026-11-30 — Instant-health lifecycle, movement A/B/B/A
 
 Before: `stage-controlled-bench` (HEAD 4a31779); after: `stage-instant-health`. Same fixed seed, 200 warmup/200 measured ticks, two creative Java bots, identical offered workload fingerprint `c0d73711f7a4a35f53625dbf3406dd3f4822918ba3a1efe1944df41a8e26fbca`, 200 movement/ClientTickEnd pairs per bot and no new chunks in the measured window. All four runs completed.

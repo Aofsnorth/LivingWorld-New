@@ -13,28 +13,30 @@ import world.world;
 import world.redstone;
 
 struct InteractResult {
-    handled:          bool     = false,
-    block_changed:    bool     = false,
-    new_state:        u16      = 0,
-    has_second_block: bool     = false,
-    second_x:         i32      = 0,
-    second_y:         i32      = 0,
-    second_z:         i32      = 0,
-    second_state:     u16      = 0,
-    has_sound:        bool     = false,
-    java_sound:       u8[..64] = "",
-    bedrock_sound:    u8[..64] = "",
-    sound_volume:     f32      = 1.0,
-    sound_pitch:      f32      = 1.0,
-    consume_held:     bool     = false,
-    replace_held_id:  u16      = 0,
-    give_item_id:     u16      = 0,
-    give_item_count:  u8       = 0,
-    add_food:         i32      = 0,
-    add_saturation:   f32      = 0.0,
-    set_respawn:      bool     = false,
-    chat_message:     u8[..64] = "",
-    trigger_redstone: bool     = false,
+    handled:                bool     = false,
+    block_changed:          bool     = false,
+    new_state:              u16      = 0,
+    has_second_block:       bool     = false,
+    second_x:               i32      = 0,
+    second_y:               i32      = 0,
+    second_z:               i32      = 0,
+    second_state:           u16      = 0,
+    has_sound:              bool     = false,
+    java_sound:             u8[..64] = "",
+    bedrock_sound:          u8[..64] = "",
+    sound_volume:           f32      = 1.0,
+    sound_pitch:            f32      = 1.0,
+    consume_held:           bool     = false,
+    replace_held_id:        u16      = 0,
+    give_item_id:           u16      = 0,
+    give_item_count:        u8       = 0,
+    add_food:               i32      = 0,
+    add_saturation:         f32      = 0.0,
+    set_respawn:            bool     = false,
+    chat_message:           u8[..64] = "",
+    trigger_redstone:       bool     = false,
+    anger_bees:             bool     = false,
+    safely_harvested_honey: bool     = false,
 }
 
 struct JukeboxEntry {
@@ -804,10 +806,27 @@ fn interact_functional_block(
         return res;
     }
 
-    // 13. Beehive & Bee Nest honey harvest
+    // 13. Beehive & Bee Nest honey harvest (with vanilla 5-block lit campfire smoke check)
     if bname == "minecraft:beehive" || bname == "minecraft:bee_nest" {
         let hlvl = redstone::get_prop_int(cur, "honey_level", 0);
         if hlvl == 5 {
+            var has_campfire = false;
+            var dy: i32 = 1;
+            while dy <= 5 {
+                let cy = y - dy;
+                if cy < -64 { break; }
+                let cb = world::get_block(w, x, cy, z);
+                var cname: u8[>..] = [];
+                blocks::append_name(cb, cname);
+                if (cname == "minecraft:campfire" || cname == "minecraft:soul_campfire") && redstone::get_prop_bool(cb, "lit") {
+                    has_campfire = true;
+                    break;
+                }
+                if blocks::is_solid(cb) && cname != "minecraft:hay_block" && !str_has_suffix(cname, "_carpet") {
+                    break;
+                }
+                dy++;
+            }
             if iname == "minecraft:shears" {
                 let next, ok = redstone::set_prop_int(cur, "honey_level", 0);
                 if ok {
@@ -817,6 +836,8 @@ fn interact_functional_block(
                     res.new_state = next;
                     res.give_item_id = item::id_by_name("minecraft:honeycomb");
                     res.give_item_count = 3;
+                    res.anger_bees = !has_campfire && !creative;
+                    res.safely_harvested_honey = has_campfire;
                     set_result_sound(res, "minecraft:block.beehive.shear", "block.beehive.shear", 1.0, 1.0);
                     return res;
                 }
@@ -828,6 +849,8 @@ fn interact_functional_block(
                     res.block_changed = true;
                     res.new_state = next;
                     res.replace_held_id = item::id_by_name("minecraft:honey_bottle");
+                    res.anger_bees = !has_campfire && !creative;
+                    res.safely_harvested_honey = has_campfire;
                     set_result_sound(res, "minecraft:item.bottle.fill", "bucket.fill_water", 1.0, 1.0);
                     return res;
                 }

@@ -16,6 +16,7 @@ Usage:
 """
 import argparse
 import glob
+import hashlib
 import json
 import os
 import shutil
@@ -41,6 +42,7 @@ from run_java_oracle import DEFAULT_JAR as DEFAULT_ORACLE_JAR, JavaOracleServer 
 
 JAVA_PROTOCOL = 777
 JAVA_VERSION = "26.3"
+JAVA_ORACLE_SHA1 = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c"
 
 
 # ---------------------------------------------------------------------------
@@ -649,6 +651,7 @@ def _prepare_lw_workdir(
     level_type: str = "minecraft:flat",
     gamemode: str = "creative",
     extra_ops: list[str] | None = None,
+    base_ops: tuple[str, ...] = ("DiffBot", "Steve", "Alex"),
 ) -> str:
     """Create an isolated temp working directory for LivingWorld with ops.txt and config.yml."""
     work_dir = tempfile.mkdtemp(prefix="lw_difftest_")
@@ -657,7 +660,7 @@ def _prepare_lw_workdir(
 
     ops: list[str] = []
     seen: set[str] = set()
-    for name in ("DiffBot", "Steve", "Alex", *(extra_ops or [])):
+    for name in (*base_ops, *(extra_ops or [])):
         clean = str(name).strip()
         if clean and clean.lower() not in seen:
             seen.add(clean.lower())
@@ -766,6 +769,7 @@ def main():
     ap.add_argument("--oracle-timeout", type=float, default=90.0, help="Boot timeout in seconds for JavaOracleServer")
     ap.add_argument("--oracle-echo-logs", action="store_true", help="Stream vanilla oracle logs to stderr")
     ap.add_argument("--damage-trace-dir", default="", help="Capture real enqueue/state ticks for the two-client damage scenarios (requires owned Java oracle and candidate)")
+    ap.add_argument("--damage-trace-agent", default="", help="Reuse an existing passive agent JAR and its sibling tick-sink.jar")
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
@@ -779,6 +783,8 @@ def main():
     effect_scenarios = [sc for sc in scenarios if sc.get("driver") == "java_effect_feedback"]
     if len(effect_scenarios) > 1:
         ap.error("java_effect_feedback currently requires one dedicated fixture per run")
+    if sum(sc.get("driver") == "java_drowning_feedback" for sc in scenarios) > 1:
+        ap.error("java_drowning_feedback requires one dedicated fixture per run")
     use_oracle = bool(args.use_oracle or args.oracle_step > 0)
     oracle: JavaOracleServer | None = None
     oracle_meta: dict | None = None
@@ -787,6 +793,9 @@ def main():
     default_seed = str(args.oracle_seed or (scenarios[0].get("seed", 12345) if scenarios else 12345))
     trace_dir = None
     lw_trace = None
+    provenance = {}
+    if args.damage_trace_agent and not args.damage_trace_dir:
+        ap.error("--damage-trace-agent requires --damage-trace-dir")
     if args.damage_trace_dir:
         if args.edition != "java" or args.mode != "both" or not use_oracle or not args.lw_bin:
             ap.error("--damage-trace-dir requires --edition java --mode both --use-oracle --lw-bin")
@@ -797,10 +806,20 @@ def main():
     total_diffs = 0
     try:
         if use_oracle and args.edition == "java" and args.mode in ("both", "vanilla-only"):
+            with open(args.oracle_jar, "rb") as jar:
+                sha1 = hashlib.file_digest(jar, "sha1").hexdigest()
+            if sha1 != JAVA_ORACLE_SHA1:
+                raise RuntimeError("Java oracle JAR is not the official target build")
+            provenance["java_oracle_sha1"] = sha1
             jvm_args = []
             if trace_dir:
                 from build_tick_agent import build_tick_agent
-                jvm_args.append(f"-javaagent:{build_tick_agent()}={os.path.join(trace_dir, 'vanilla.tsv')}")
+                agent = os.path.abspath(args.damage_trace_agent or build_tick_agent())
+                sink = os.path.join(os.path.dirname(agent), "tick-sink.jar")
+                with open(agent, "rb") as jar, open(sink, "rb") as sink_jar:
+                    provenance["trace_agent_sha256"] = hashlib.file_digest(jar, "sha256").hexdigest()
+                    provenance["trace_sink_sha256"] = hashlib.file_digest(sink_jar, "sha256").hexdigest()
+                jvm_args.append(f"-javaagent:{agent}={os.path.join(trace_dir, 'vanilla.tsv')}")
             oracle = JavaOracleServer(
                 jar_path=args.oracle_jar,
                 seed=default_seed,
@@ -828,6 +847,8 @@ def main():
             }
 
         if args.lw_bin and args.mode in ("both", "livingworld-only"):
+            with open(args.lw_bin, "rb") as binary:
+                provenance["livingworld_sha256"] = hashlib.file_digest(binary, "sha256").hexdigest()
             scenario_usernames = [str(sc[key]) for sc in scenarios for key in ("username", "observer_username")
                                   if sc.get(key)]
             lw_work_dir = _prepare_lw_workdir(
@@ -852,6 +873,48 @@ def main():
 
         for sc in scenarios:
             entry = {"name": sc["name"], "area": sc.get("area", "general"), "source": sc.get("_source", "")}
+            entry["driver"] = sc.get("driver", "scripted")
+            if sc.get("driver") == "java_drowning_feedback":
+                if args.edition != "java":
+                    entry["skipped"] = "requires Java two-client driver"
+                    results.append(entry)
+                    continue
+                from drowning_feedback import capture, focused, registry, strict_compare, VICTIM, OBSERVER
+                if (sc.get("username"), sc.get("observer_username")) != (VICTIM, OBSERVER):
+                    raise ValueError("Drowning fixture requires dedicated accounts")
+                if args.oracle_step:
+                    raise ValueError("Physical drowning requires continuous player ticks")
+                names, damage_id, sound_id = registry()
+                for label, enabled, port, server, failure_key in (
+                    ("vanilla", args.mode in ("both", "vanilla-only"), args.vanilla_port, oracle, "oracle_contract_failures"),
+                    ("livingworld", args.mode in ("both", "livingworld-only"), args.lw_port, None, "expect_failures"),
+                ):
+                    if not enabled:
+                        continue
+                    if label == "vanilla" and server is None:
+                        raise RuntimeError("java_drowning_feedback requires --use-oracle")
+                    result = {"implementation": "official_java_26.3" if server else "candidate",
+                              "protocol": JAVA_PROTOCOL, "hazard": "water", "clock": "wall_clock",
+                              "windows": [], "complete": False}
+                    entry[label] = result
+                    try:
+                        capture(port, names, result, server, origin_x=64)
+                    except Exception as exc:
+                        result["error"] = repr(exc)
+                    failures, profiles = focused(result, damage_id, sound_id)
+                    if not result["complete"]:
+                        failures.append("incomplete capture: " + str(result.get("error")))
+                    entry[failure_key] = failures
+                    result["profiles"] = profiles
+                    total_diffs += len(failures)
+                if args.mode == "both":
+                    entry["diffs"] = strict_compare(entry["vanilla"], entry["livingworld"])
+                    total_diffs += len(entry["diffs"])
+                    if not trace_dir:
+                        entry["drowning_timing"] = {"error": "missing actual per-tick evidence; use --damage-trace-dir"}
+                        total_diffs += 1
+                results.append(entry)
+                continue
             if sc.get("driver") == "java_effect_feedback":
                 if args.edition != "java":
                     entry["skipped"] = "requires Java two-client driver"
@@ -970,6 +1033,17 @@ def main():
         by_name = {sc["name"]: sc for sc in scenarios}
         for entry in results:
             sc = by_name[entry["name"]]
+            if sc.get("driver") == "java_drowning_feedback":
+                from drowning_feedback import tick_summary
+                evidence = {}
+                for label, path in (("vanilla", oracle_path), ("livingworld", candidate_path)):
+                    try:
+                        evidence[label] = tick_summary(path, label == "vanilla", entry[label])
+                    except (OSError, ValueError, KeyError, TypeError, IndexError, EOFError, struct.error) as exc:
+                        evidence[label] = {"errors": [f"incomplete or malformed tick evidence: {exc}"]}
+                    total_diffs += len(evidence[label]["errors"])
+                entry["drowning_timing"] = evidence
+                continue
             if sc.get("driver") == "java_effect_feedback":
                 from effect_feedback import tick_evidence, REPORTS
                 with open(REPORTS / "packets.json", encoding="utf-8") as f:
@@ -996,8 +1070,27 @@ def main():
             entry["metadata_timing"] = {"oracle": profiles[0], "candidate": profiles[1], "failures": failures,
                                        "scope": "focused lava field/timing gate, not full state parity"}
             total_diffs += len(failures)
+            # Independently validate actual player motion, not the push accumulator.
+            # The original raw packet diff above remains unchanged.
+            from contact_motion import capture_profile, compare as compare_motion
+            roles = {"victim": victim, "observer": observer}
+            try:
+                motion = compare_motion(capture_profile(oracle_path, entry["vanilla"], roles),
+                                        capture_profile(candidate_path, entry["livingworld"], roles))
+            except (OSError, ValueError, KeyError, TypeError, IndexError, EOFError, struct.error) as exc:
+                entry["motion_timing"] = {"focused_packet_pass": False, "error": str(exc),
+                                          "scope": "incomplete or inconsistent motion evidence"}
+                total_diffs += 1
+            else:
+                entry["motion_timing"] = motion
+                state = motion["state_comparison"]
+                total_diffs += (len(motion["focused_failures"])
+                                + len(motion["strict_original_motion_payload_failures"])
+                                + len(state["failures"]) + len(state["position_failures"])
+                                + int(state["status"] == "unavailable"))
 
     report = {
+        "provenance": provenance,
         "edition": args.edition,
         "java_protocol": JAVA_PROTOCOL,
         "bedrock_protocol": BEDROCK_PROTOCOL,

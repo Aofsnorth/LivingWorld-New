@@ -64,8 +64,11 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         m.target_entity_id = -1;
         return -1;
     }
-    if def.hostile && w.difficulty == 0 {
+    if w.difficulty <= 0 {
         m.target_entity_id = -1;
+        m.anger_target_id = -1;
+        m.hurt_by_entity_id = -1;
+        m.provoked = false;
         return -1;
     }
     // Stagger expensive full player/LOS scans across ticks (every 4 ticks after initial 4-tick spawn window).

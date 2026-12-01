@@ -7,6 +7,7 @@ import gameplay.container;
 import world.world;
 import entity.player;
 import entity.mob;
+import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.handshake;
 import protocol.java.play_world;
@@ -27,6 +28,15 @@ fn handle_packet(
     match c.state {
         Play => {
             if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
+            if pid == java_packets::SB_PLAY_SEEN_ADVANCEMENTS {
+                var adv_tab: u8[>..] = [];
+                let _, _ = java_packets::decode_seen_advancements(payload, adv_tab);
+                return;
+            }
+            if pid == java_packets::SB_PLAY_PICK_ITEM_FROM_BLOCK {
+                handle_java_pick_block(s, c, payload, w, pmgr);
+                return;
+            }
             if !handle_play_world(s, c, pid, payload, w, pmgr, drop_store, mobs, containers) {
                 handle_play_actions(s, c, pid, payload, w, pmgr, perms, drop_store, mobs, containers);
             }

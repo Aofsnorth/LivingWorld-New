@@ -1,8 +1,18 @@
 # LivingWorld-New Vanilla & Cross-Play Parity Matrix
 
+> **Current P0 checkpoint (2026-11-30):** Actual Java resistant physical fire focused comparator now passes (3 prior groups -> 0; 2 strict raw groups remain). Random tick speed 0 matches all 256 covered grass states exactly; speed 64 restores decay but stochastic state equality fails. Bedrock 2225 admission rejects wrong protocol, malformed settings and duplicate login, with 5 local headless cases passing. Quarantine and external pack regression pass again. No independent HUD rendering, BDS gameplay, full RNG or strict certification.
+
+> **Current update (2026-11-30):** Historical Bedrock overlay v1.0.4/v1.0.5 quarantined by UUID, runtime HUD sends removed; no visual parity claim. External pack two-chunk transfer/cancellation/reconnect verified headlessly. Java missing-target then valid melee comparator passes all three measured scenarios (12 prior failures). Interrupted fire deterministic ignition prefix now matches, full focused 1 and strict 4 groups still differ; RNG and raw bytes remain open. This supersedes previous HUD activation notes.
+
+> **Bedrock Java attack indicator (2026-11-30):** v1.0.4 failed user retail testing because private-use markers rendered as controller glyphs. Local v1.0.5 candidate retains the three original Java 26.3 sprites, uses ASCII Text tip markers and no SetTitle. Live headless transfer/acknowledgement, no-pack silence, edition isolation and marker progression pass. Exact source assets and protocol behavior do not establish retail rendering or timing; native tips still share the tip channel. The candidate remains uninstalled and partial. Java punch-before-attack separately matches the three focused vanilla melee cases after resetting the shared cooldown counter on the empty-payload punch packet.
+
 > **Evidence reset (2026-11-29):** historical `Verified` labels below are legacy assertions, not accepted oracle verification. See `PROGRESS.md` for current reproducible evidence. Java nonlethal cactus/magma feedback passes focused two-client all-hit and enqueue timing gates. Seven official motion codec fixtures pass. Complete state, missing motion feedback, sound RNG, tracking, other damage and Bedrock behavior remain unverified.
 
 > **Current damage evidence:** nonlethal physical lava focused packet feedback and 10-tick hit intervals match the oracle. The field-aware lava metadata gate passes for victim and observer (health T+1, ignition/creative-clear flag T+2 from the observed transition; active fire timer 300). The post-instant-health contact run preserves all three focused passes but fails strict comparison (69 cactus, 103 magma, 38 lava differences). Creative internal fire state, motion, tracking, mixed metadata and other fire transitions remain open. The explicit Java `instant_health 1 0` command after physical cactus damage now passes focused packet and command-relative enqueue timing gates on actual oracle/candidate runs (14→18 HP, heal T+1, clear metadata T+2); four strict raw differences remain. Other effect lifecycles, absorption, drowning and full state/packet parity remain unverified. NetherNet transport and NetworkSettings work against BDS; Login fails before gameplay.
+
+> **2026-11-30 drowning evidence:** Actual physical three-hit Java drowning now passes focused raw feedback and authoritative state/metadata/recovery timing on both roles (15 prepatch failures under the strengthened gate, zero after). The recovery zero-air jump is corrected; both fresh captures have 83 post-hit transitions through air 300. Observer-before-owner enqueue ordering of selected packet types matches; old oracle agent lacks bubble/sound payload identity at enqueue, checked separately on raw wire. Strict 381 window differences remain. Postpatch cactus/magma/lava focused checks and heal timing still pass; strict contact 69/95/35, heal four; motion still missing eight packets. Paired runtime gate observes 24/46,955 entries from one actual executable, zero strictly certified. No fatal/mixed/Bedrock/general effect or full state parity claim.
+
+> **2026-11-30 additional evidence:** Physical dry/magma/lava matched fixtures preserve sampled HP/position and offered input but expose absent candidate motion at T+1 for each hit. Vanilla input instrumentation confirms main-thread consumption of all 36 offered pairs per role; candidate comparable internal motion remains unavailable. Actual fire-contact/residual/water fixture fails on candidate (20 HP throughout vs vanilla 16 HP, no ignition; nine behavior failures and six strict groups). Bedrock Cereal ResourcePackClientResponse parser rejects legacy payloads and passes local smoke through StartGame; this is not BDS gameplay evidence. No new strict-certified registry entries.
 
 > **Target Versions (Exclusive):**
 > - **Minecraft: Java Edition `26.3` ("Wilderness Bound")** — Protocol `777`, Data Version `5023`, Data Pack `121.0`, Resource Pack `97.1` (`server.jar` SHA1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c`)
@@ -28,7 +38,7 @@
 | **P0** | Explosion Particle ID (`encode_explode`) | Particle ID `29` (`explosion_emitter`), not `22` (`dust_color_transition`) | Verified | `tests/test_area01_java_protocol.goose` asserts VarInt `29` in `CB_PLAY_EXPLODE` |
 | **P1** | Configuration `KnownPacks` & `KeepAlive` | Await `SB_CFG_KNOWN_PACKS` (`0x07`) before registry dump; reply `CB_CFG_KEEP_ALIVE` (`0x04`) not `CB_CFG_PING` | Verified | `tests/test_area01_java_protocol.goose` + headless Java `26.3` bot Config round-trip |
 | **P1** | Play Packet IDs & Framing | All 64 constants in `src/protocol/java_packets/constants.goose` match `reports/packets.json` 1:1 (`SwingAnimation=123`, `Animate=2`) | Verified | `tests/test_crossplay.goose` wire assertions + `difftest.py` packet trace |
-| **P2** | Locator Bar (`CB_PLAY_WAYPOINT`) & Tab List | `Waypoint` track/untrack packets; guarded when disabled | Verified | `tests/test_crossplay.goose` Locator Bar guard + live Java `26.3` client check |
+| **P2** | Locator Bar (`CB_PLAY_WAYPOINT`) & Tab List | Track, update and untrack visible players | In Progress | The controlled physical fall matches vanilla death/respawn waypoint bodies and relative wire order for both receivers. Movement updates, range and broader visibility rules remain open. See `tools/difftest/respawn_lifecycle_fixture.py`. |
 
 ---
 
@@ -108,9 +118,9 @@
 
 | Priority | Feature / Requirement | Official 26.3 Target | Status | Verification Criteria |
 | :--- | :--- | :--- | :--- | :--- |
-| **P0** | Spawn, Respawn & Death | Safe spawn lookup, death drops, Java `CB_PLAY_RESPAWN` (VarInt gamemode) & Bedrock 3-way `Respawn` handshake | Verified | `tests/test_entity.goose` + `tests/test_crossplay.goose` |
+| **P0** | Spawn, Respawn & Death | Java 26.3 owner and observer lifecycle, Bedrock respawn, safe spawn and death drops | Partial | Controlled 25 m fall lifecycle comparison passes. Broad wire order, spawn-radius behavior, and BDS parity remain open. See docs/PROGRESS.md. |
 | **P0** | Health, Armor, Fall Damage & Vitals | `20.0` HP, armor/toughness damage reduction, `0.5 s` invulnerability frames, fall distance `(d - 3.0)`, hunger/exhaustion/regen | Verified | `tests/test_gameplay.goose` + `tests/test_entity.goose` |
-| **P1** | Combat & Knockback | Java attack cooldown + crits (`CB_PLAY_ANIMATE` action `4`), Bedrock spam-free hit registration, directional knockback, shield blocking | Verified | `tests/test_entity.goose` + `tests/test_crossplay.goose` |
+| **P1** | Combat & Knockback | Java attack cooldown and knockback, critical hits, blocking, Bedrock hit behavior | Partial | Three standing Java hit types at four yaws pass the fixture with exact particle and projected motion bodies. Broader attack states, raw sound/RNG and BDS behavior remain open. |
 | **P1** | Player Persistence (`playerdata`) | Atomic JSON save/load by UUID (position, gamemode, inventory, health, food, XP, effects) | Verified | `tests/test_entity.goose` player persistence round-trip |
 | **P2** | Status Effects & Swimming/Oxygen | Poison, Regeneration, Speed, Strength, Absorption, Fire Resistance, drowning oxygen ticks | Verified | `tests/test_entity.goose` status effect tick & wire sync tests |
 
@@ -3975,3 +3985,18 @@
 </details>
 
 <!-- END GENERATED REGISTRY PARITY MATRIX -->
+
+
+---
+
+## Wave 4 Independent Verification & Registry Coverage Audit (Squad 9, 2026-12-01)
+
+> **Strict Evidence Policy (`docs/SUBAGENT_RULES.md`):** Zero registry entries are promoted to `verified` without live paired oracle equality traces for the exact target binary (`livingworld.exe` SHA-256 `c520eb68c6f728cdc91b15e4c49c2294f0dd00b25496fce54c087abab80d6807` vs Java `26.3` `server.jar` SHA-1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c` / BDS `1.26.66.1`).
+
+| Verification Track | Status | Scenario / Evidence | Verifier |
+| :--- | :--- | :--- | :--- |
+| Registry Static Scenario Closure (`46,955` entries, 17 registries) | Mapped (`100.00%` static; **not** oracle parity) | `tools/difftest/scenarios/registry_cov_*.json`, `coverage_report.py --require-scenarios` (exit `0`), `docs/COVERAGE_REPORT.md` | `VER-COV-1`, `VER-COV-2`, `VER-COV-3` (`c178960`) |
+| Paired Runtime Oracle Observations (`runtime_coverage.py`) | In Progress (`13 / 46,955` observed; **`0` strict-certified**) | `player_effect_feedback.json` (`0` contract failures, `4` strict raw window diffs; `c520eb68...`) | `VER-COV-1`, `VER-COV-3`, `VER-AUDIT` |
+| Differential Fuzz Fleet (`1,000` scenarios × `5,000` ticks) | Stability Pass (`1,000/1,000` `livingworld-only`; `2` minimized regressions) | `docs/FUZZ_REPORT.md`, `regression_fuzz_sc0000_seed832703729_min.json`, `regression_fuzz_burst_socket_close.json` | `VER-FUZZ-1..4`, `VER-MIN` |
+| Bedrock `26.66` (`2225`) Statistical Equivalence (`>= 1,000` trials) | Regression Found (`1,085/1,100`, `98.636%`, 95% CI `[97.76%, 99.17%]`) | `docs/BEDROCK_STATS_REPORT.md` (Suite 4 DTLS+SCTP `15/30` odd-trial failure in `nethernet.goose:182-196`; `6/6` fixtures PASS; BDS gameplay oracle blocked) | `VER-BDS` (`9d568e4`) |
+| Clean-Checkout Independent Branch Audit | Partial Pass (`3/5` full 6/6; `1` `test_server.goose:206` fail; `1` doc-only build timeout) | `docs/work/VER-AUDIT.md` (`main` `836d04f`, `wp/s8-xt1-blocks-items` `498a506`, `wp/s9-ver-cov-3` `c178960` PASS; `wp/s10-perf-spatial` `bba6d32` FAIL) | `VER-AUDIT` |

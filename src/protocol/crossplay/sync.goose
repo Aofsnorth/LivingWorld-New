@@ -12,6 +12,10 @@ import entity.boat;
 import entity.sound;
 import gameplay.blocks;
 import gameplay.item;
+import gameplay.experience;
+import command.advancement;
+import command.advancement_data;
+import command.gamerule;
 import world.weather;
 import world.world;
 import world.redstone;
@@ -556,16 +560,27 @@ fn sync_player_effects(
 ) {
     for &p in pmgr.players {
         if !p.online { continue; }
-        if p.effects.len == 0 && p.synced_effect_mask == 0 { continue; }
-        var cur_mask: u32 = 0;
+        if p.effects.len == 0 && p.synced_effect_mask == 0
+            && p.absorption == p.synced_absorption && p.max_absorption == p.synced_max_absorption {
+            continue;
+        }
+        var cur_mask: u64 = 0;
         for eff in p.effects {
-            if eff.effect_id >= 1 && eff.effect_id <= 27 && eff.duration_ticks > 0 {
-                let bit: u32 = 1 << eff.effect_id;
+            if eff.effect_id >= 1 && eff.effect_id <= player::EFFECT_MAX && eff.duration_ticks > 0 {
+                let bit: u64 = (1 as u64) << eff.effect_id;
                 cur_mask = cur_mask | bit;
                 if (p.synced_effect_mask & bit) == 0 {
                     match p.edition {
                         Java => {
-                            java_proto::send_mob_effect(jsrv, p.entity_id, eff.effect_id, eff.amplifier, eff.duration_ticks, false);
+                            if eff.effect_id == player::EFFECT_ABSORPTION {
+                                java_proto::send_absorption_mob_effect(jsrv, p.entity_id, eff.amplifier, eff.duration_ticks, false);
+                                java_proto::send_absorption_grant_sync(jsrv, p);
+                            } else {
+                                let proto_id = player::effect_protocol_id(eff.effect_id);
+                                if proto_id >= 0 {
+                                    java_proto::send_mob_effect(jsrv, p.entity_id, proto_id, eff.amplifier, eff.duration_ticks, false);
+                                }
+                            }
                         },
                         Bedrock => {
                             var dur_sec = eff.duration_ticks / 20;
@@ -573,17 +588,37 @@ fn sync_player_effects(
                             bedrock_proto::send_mob_effect(bsrv, p.entity_id, 1, eff.effect_id, eff.amplifier, dur_sec, tick);
                         },
                     }
+                } else if eff.effect_id == player::EFFECT_ABSORPTION {
+                    match p.edition {
+                        Java => {
+                            if p.absorption != p.synced_absorption {
+                                java_proto::send_absorption_metadata(jsrv, p);
+                            }
+                            if p.max_absorption != p.synced_max_absorption {
+                                java_proto::send_absorption_attribute_update(jsrv, p);
+                            }
+                        },
+                        Bedrock => {},
+                    }
                 }
             }
         }
         let removed = p.synced_effect_mask & (~cur_mask);
         if removed != 0 {
-            var eid: u32 = 1;
-            while eid <= 27 {
-                if (removed & (1 << eid)) != 0 {
+            var eid: u64 = 1;
+            while eid <= player::EFFECT_MAX {
+                if (removed & ((1 as u64) << eid)) != 0 {
                     match p.edition {
                         Java => {
-                            java_proto::send_mob_effect(jsrv, p.entity_id, eid as i32, 0, 0, true);
+                            if (eid as u8) == player::EFFECT_ABSORPTION {
+                                java_proto::send_absorption_mob_effect(jsrv, p.entity_id, 0, 0, true);
+                                java_proto::send_absorption_clear_sync(jsrv, p);
+                            } else {
+                                let proto_id = player::effect_protocol_id(eid as u8);
+                                if proto_id >= 0 {
+                                    java_proto::send_mob_effect(jsrv, p.entity_id, proto_id, 0, 0, true);
+                                }
+                            }
                         },
                         Bedrock => {
                             bedrock_proto::send_mob_effect(bsrv, p.entity_id, 3, eid as i32, 0, 0, tick);
@@ -594,41 +629,159 @@ fn sync_player_effects(
             }
         }
         p.synced_effect_mask = cur_mask;
+        match p.edition {
+            Java => {
+                if p.absorption != p.synced_absorption {
+                    java_proto::send_absorption_metadata(jsrv, p);
+                }
+                if p.max_absorption != p.synced_max_absorption {
+                    java_proto::send_absorption_attribute_update(jsrv, p);
+                }
+            },
+            Bedrock => {},
+        }
     }
 }
 
-// Synchronize Java 26.3 Locator Bar waypoints (CB_PLAY_WAYPOINT 141) across all online players
-// (Java + Bedrock targets visible to Java viewers; sneaking/spectator/offline targets untracked).
-fn sync_locator_bar(
-    jsrv:    java_proto::Server&,
-    pmgr:    player::Manager&,
-    enabled: bool,
-) -> i32 {
-    if !enabled || pmgr.players.len < 2 || !has_active_java(jsrv) { return 0; }
-    var sent: i32 = 0;
-    for &c in jsrv.conns {
-        if c.fd < 0 || c.state != java_proto::ConnState.Play || c.player_idx < 0 || c.player_idx >= pmgr.players.len {
-            continue;
+// Include both editions as targets for Java locator bar receivers.
+fn sync_locator_bar(jsrv: java_proto::Server&, pmgr: player::Manager&, enabled: bool) -> i32 {
+    if !enabled || !has_active_java(jsrv) { return 0; }
+    return java_proto::sync_player_waypoints(jsrv, pmgr);
+}
+
+// Drain pending per-player advancements, update persisted Player bitmasks, send Java delta
+// packets / Bedrock ToastRequest popups, award XP rewards, and broadcast colored chat announcements.
+fn flush_advancement_notifications(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    pmgr: player::Manager&,
+) {
+    if !command::has_pending_notifications(command::g_advancements) { return; }
+    let j_active = has_active_java(jsrv);
+    let b_active = has_active_bedrock(bsrv);
+    let now_ms = clock_ns() / 1000000;
+
+    for &p in pmgr.players {
+        if !p.online || p.username.len == 0 { continue; }
+        let pend_lo, pend_hi = command::adv_take_pending(command::g_advancements, p.username);
+        if pend_lo == 0 && pend_hi == 0 { continue; }
+
+        let cur_lo, cur_hi = command::adv_get_masks(command::g_advancements, p.username);
+        p.adv_mask_lo = cur_lo;
+        p.adv_mask_hi = cur_hi;
+
+        var any_toast = false;
+        var total_xp: i32 = 0;
+        for ai in command::ADV_COUNT {
+            if !command::adv_has_bit(pend_lo, pend_hi, ai) { continue; }
+            let sp = command::advancement_spec_at(ai);
+            if sp.show_toast { any_toast = true; }
+            if sp.xp_reward > 0 { total_xp += sp.xp_reward; }
         }
-        g_sync_jpkt.clear();
-        for i in pmgr.players.len {
-            if i == c.player_idx { continue; }
-            if pmgr.players[i].online && pmgr.players[i].alive && !pmgr.players[i].sneaking && pmgr.players[i].gamemode != 3 {
-                java_packets::encode_waypoint_track(
-                    g_sync_jpkt,
-                    pmgr.players[i].uuid,
-                    floor(pmgr.players[i].x) as i32,
-                    floor(pmgr.players[i].y) as i32,
-                    floor(pmgr.players[i].z) as i32,
-                );
-                sent++;
-            } else {
-                java_packets::encode_waypoint_untrack(g_sync_jpkt, pmgr.players[i].uuid);
+
+        // Send incremental Java UpdateAdvancements delta to the unlocking Java player.
+        match p.edition {
+            Java => {
+                g_sync_jpkt.clear();
+                java_packets::encode_update_advancements_delta(g_sync_jpkt, pend_lo, pend_hi, now_ms, any_toast);
+                for &c in jsrv.conns {
+                    if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.entity_id == p.entity_id {
+                        java_proto::send_conn(c, g_sync_jpkt);
+                        break;
+                    }
+                }
+            },
+            Bedrock => {},
+        }
+
+        // Per-advancement Bedrock ToastRequest + cross-edition colored chat announcements.
+        for ai in command::ADV_COUNT {
+            if !command::adv_has_bit(pend_lo, pend_hi, ai) { continue; }
+            let sp = command::advancement_spec_at(ai);
+
+            if sp.show_toast {
+                match p.edition {
+                    Bedrock => {
+                        let toast_hdr: const u8[:] = if sp.frame_type == command::ADV_FRAME_CHALLENGE {
+                            "Challenge Complete!"
+                        } else if sp.frame_type == command::ADV_FRAME_GOAL {
+                            "Goal Reached!"
+                        } else {
+                            "Advancement Made!"
+                        };
+                        g_sync_bpkt.clear();
+                        bedrock_packets::encode_toast_request(g_sync_bpkt, toast_hdr, sp.title);
+                        for bi in bsrv.peers.len {
+                            if bsrv.peers[bi].active && bsrv.peers[bi].spawned && bsrv.peers[bi].entity_id == p.entity_id {
+                                bedrock_proto::send_reliable(bsrv, bi, g_sync_bpkt);
+                                break;
+                            }
+                        }
+                    },
+                    Java => {},
+                }
+            }
+
+            if command::g_gamerules.announce_advancements && sp.announce_to_chat {
+                let verb: const u8[:] = if sp.frame_type == command::ADV_FRAME_CHALLENGE {
+                    " has completed the challenge "
+                } else if sp.frame_type == command::ADV_FRAME_GOAL {
+                    " has reached the goal "
+                } else {
+                    " has made the advancement "
+                };
+                if j_active {
+                    let jcolor: const u8[:] = if sp.frame_type == command::ADV_FRAME_CHALLENGE {
+                        "dark_purple"
+                    } else {
+                        "green"
+                    };
+                    var jmsg: u8[>..] = [];
+                    format(jmsg, p.username, verb, "[", sp.title, "]");
+                    g_sync_jpkt.clear();
+                    java_packets::encode_system_chat_colored(g_sync_jpkt, jmsg, jcolor, false);
+                    java_proto::broadcast_play(jsrv, g_sync_jpkt);
+                }
+                if b_active {
+                    let bcolor: const u8[:] = if sp.frame_type == command::ADV_FRAME_CHALLENGE {
+                        "§5"
+                    } else {
+                        "§a"
+                    };
+                    var bmsg: u8[>..] = [];
+                    format(bmsg, p.username, verb, bcolor, "[", sp.title, "]§r");
+                    g_sync_bpkt.clear();
+                    bedrock_packets::encode_text(g_sync_bpkt, 0, "", bmsg);
+                    bedrock_proto::broadcast_game_packet(bsrv, g_sync_bpkt);
+                }
             }
         }
-        if g_sync_jpkt.len > 0 {
-            java_proto::send_conn(c, g_sync_jpkt);
+
+        // Award challenge XP rewards and sync updated experience bar.
+        if total_xp > 0 {
+            p.xp_state = experience::add_points(p.xp_state, total_xp);
+            match p.edition {
+                Java => {
+                    g_sync_jpkt.clear();
+                    java_packets::encode_set_experience(g_sync_jpkt, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
+                    for &c in jsrv.conns {
+                        if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.entity_id == p.entity_id {
+                            java_proto::send_conn(c, g_sync_jpkt);
+                            break;
+                        }
+                    }
+                },
+                Bedrock => {
+                    g_sync_bpkt.clear();
+                    bedrock_packets::encode_update_xp_attributes(g_sync_bpkt, p.entity_id as! u64, p.xp_state.level, p.xp_state.progress, 0);
+                    for bi in bsrv.peers.len {
+                        if bsrv.peers[bi].active && bsrv.peers[bi].spawned && bsrv.peers[bi].entity_id == p.entity_id {
+                            bedrock_proto::send_reliable(bsrv, bi, g_sync_bpkt);
+                            break;
+                        }
+                    }
+                },
+            }
         }
     }
-    return sent;
 }

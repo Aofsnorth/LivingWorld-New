@@ -1,0 +1,443 @@
+[
+  {
+    "name": "registry_cov_enchantments_all",
+    "area": "15_registries_items",
+    "seed": 24001,
+    "coverage_references": {
+      "enchantment": [
+        "minecraft:aqua_affinity",
+        "minecraft:bane_of_arthropods",
+        "minecraft:binding_curse",
+        "minecraft:blast_protection",
+        "minecraft:breach",
+        "minecraft:channeling",
+        "minecraft:density",
+        "minecraft:depth_strider",
+        "minecraft:efficiency",
+        "minecraft:feather_falling",
+        "minecraft:fire_aspect",
+        "minecraft:fire_protection",
+        "minecraft:flame",
+        "minecraft:fortune",
+        "minecraft:frost_walker",
+        "minecraft:impaling",
+        "minecraft:infinity",
+        "minecraft:knockback",
+        "minecraft:looting",
+        "minecraft:loyalty",
+        "minecraft:luck_of_the_sea",
+        "minecraft:lunge",
+        "minecraft:lure",
+        "minecraft:mending",
+        "minecraft:multishot",
+        "minecraft:piercing",
+        "minecraft:power",
+        "minecraft:projectile_protection",
+        "minecraft:protection",
+        "minecraft:punch",
+        "minecraft:quick_charge",
+        "minecraft:respiration",
+        "minecraft:riptide",
+        "minecraft:sharpness",
+        "minecraft:silk_touch",
+        "minecraft:smite",
+        "minecraft:soul_speed",
+        "minecraft:sweeping_edge",
+        "minecraft:swift_sneak",
+        "minecraft:thorns",
+        "minecraft:unbreaking",
+        "minecraft:vanishing_curse",
+        "minecraft:wind_burst"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_sword 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:aqua_affinity 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:bane_of_arthropods 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:binding_curse 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:blast_protection 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:breach 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:channeling 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:density 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:depth_strider 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:efficiency 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:feather_falling 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:fire_aspect 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:fire_protection 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:flame 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:fortune 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:frost_walker 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:impaling 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:infinity 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:knockback 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:looting 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:loyalty 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:luck_of_the_sea 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:lunge 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:lure 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:mending 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:multishot 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:piercing 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:power 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:projectile_protection 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:protection 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:punch 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:quick_charge 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:respiration 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:riptide 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:sharpness 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:silk_touch 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:smite 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:soul_speed 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:sweeping_edge 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:swift_sneak 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:thorns 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:unbreaking 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:vanishing_curse 1"
+      },
+      {
+        "action": "command",
+        "cmd": "enchant @s minecraft:wind_burst 1"
+      }
+    ]
+  },
+  {
+    "name": "registry_cov_mob_effects_all",
+    "area": "15_registries_items",
+    "seed": 24002,
+    "coverage_references": {
+      "mob_effect": [
+        "minecraft:absorption",
+        "minecraft:bad_omen",
+        "minecraft:blindness",
+        "minecraft:breath_of_the_nautilus",
+        "minecraft:conduit_power",
+        "minecraft:darkness",
+        "minecraft:dolphins_grace",
+        "minecraft:fire_resistance",
+        "minecraft:glowing",
+        "minecraft:haste",
+        "minecraft:health_boost",
+        "minecraft:hero_of_the_village",
+        "minecraft:hunger",
+        "minecraft:infested",
+        "minecraft:instant_damage",
+        "minecraft:instant_health",
+        "minecraft:invisibility",
+        "minecraft:jump_boost",
+        "minecraft:levitation",
+        "minecraft:luck",
+        "minecraft:mining_fatigue",
+        "minecraft:nausea",
+        "minecraft:night_vision",
+        "minecraft:oozing",
+        "minecraft:poison",
+        "minecraft:raid_omen",
+        "minecraft:regeneration",
+        "minecraft:resistance",
+        "minecraft:saturation",
+        "minecraft:slow_falling",
+        "minecraft:slowness",
+        "minecraft:speed",
+        "minecraft:strength",
+        "minecraft:trial_omen",
+        "minecraft:unluck",
+        "minecraft:water_breathing",
+        "minecraft:weakness",
+        "minecraft:weaving",
+        "minecraft:wind_charged",
+        "minecraft:wither"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:absorption 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:bad_omen 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:blindness 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:breath_of_the_nautilus 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:conduit_power 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:darkness 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:dolphins_grace 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:fire_resistance 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:glowing 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:haste 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:health_boost 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:hero_of_the_village 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:hunger 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:infested 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_damage 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:instant_health 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:invisibility 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:jump_boost 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:levitation 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:luck 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:mining_fatigue 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:nausea 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:night_vision 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:oozing 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:poison 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:raid_omen 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:regeneration 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:resistance 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:saturation 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:slow_falling 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:slowness 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:speed 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:strength 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:trial_omen 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:unluck 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:water_breathing 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:weakness 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:weaving 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:wind_charged 5 0"
+      },
+      {
+        "action": "command",
+        "cmd": "effect give @s minecraft:wither 5 0"
+      }
+    ]
+  }
+]

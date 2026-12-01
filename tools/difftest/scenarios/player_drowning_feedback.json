@@ -1,0 +1,22 @@
+[
+  {
+    "name": "java_physical_drowning_victim_and_observer",
+    "area": "P0_player_damage",
+    "seed": 12345,
+    "driver": "java_drowning_feedback",
+    "username": "DrownVictim",
+    "observer_username": "DrownObserver",
+    "packets": [
+      "play/clientbound/minecraft:entity_event",
+      "play/clientbound/minecraft:damage_event",
+      "play/clientbound/minecraft:set_entity_data",
+      "play/clientbound/minecraft:set_health",
+      "play/clientbound/minecraft:sound"
+    ],
+    "coverage_references": {
+      "block": ["minecraft:water", "minecraft:stone"],
+      "damage_type": ["minecraft:drown"],
+      "sound": ["minecraft:entity.player.hurt_drown"]
+    }
+  }
+]

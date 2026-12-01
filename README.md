@@ -38,14 +38,14 @@ Strict vanilla parity remains a work in progress. See [oracle evidence and phase
 | :--- | :--- | :--- |
 | **Core Architecture & Build** | 🟢 Working | Strictly acyclic 7-layer architecture, 7/7 passing test suites, ~2.5 MB native C99 FFI binary |
 | **Java Edition (`26.3`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End generators), movement, Java 1.9+ tool attack cooldown & combat, temple chests & loot, container quick-move, pressure plates, doors/trapdoors/fence gates/bells, big dripleaf & functional blocks, boats & minecarts, footstep sounds, smooth weather, respawn, drops, vitals/effects, Locator Bar (`Waypoint`), chat, commands, clean disconnect, and block/crack sync |
-| **Bedrock Edition (`26.66`)** | 🟡 Playable / Active WIP | RakNet v11 + NetherNet LAN, SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, Bedrock Java-cooldown HUD resource pack (`packs/livingworld_java_cooldown/`), boats & minecarts, pressure plates, doors/trapdoors/fence gates/bells, big dripleaf & functional blocks, footstep sounds, smooth weather, 20 TPS drop & falling-block physics, respawn, TNT/explosions, `LevelSoundEvent`, and clean disconnect; edge-case visual/chunk tuning ongoing |
-| **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, batched block/crack/destroy/chat/sound/effect/explosion sync, Java 1.9+ attack cooldown parity with Bedrock HUD pack, mob & vehicle sync, PvP & player push, Ely.by + Mojang + SkinBridge HD downscaler |
+| **Bedrock Edition (`26.66`)** | 🟡 Playable / Active WIP | RakNet v11 + NetherNet LAN, SubChunk streaming, `AvailableCommands` (`0x4C`) autocomplete, Java-style shared combat (Bedrock visual HUD quarantined), boats & minecarts, pressure plates, doors/trapdoors/fence gates/bells, big dripleaf & functional blocks, footstep sounds, smooth weather, 20 TPS drop & falling-block physics, respawn, TNT/explosions, `LevelSoundEvent`, and clean disconnect; edge-case visual/chunk tuning ongoing |
+| **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, batched block/crack/destroy/chat/sound/effect/explosion sync, Java attack cooldown with Bedrock HUD disabled pending independent rendering, mob & vehicle sync, PvP & player push, Ely.by + Mojang + SkinBridge HD downscaler |
 | **Security, Perf & Plugins** | 🟢 Working | Work-only MSPT tracking, budgeted 20 Hz tick loop & chunk/lighting pacing, runtime Anti-Cheat, `/whitelist` & persistent `/op`, cancellable Plugin Event Bus |
-| **Lighting Engine & Resource Packs** | 🟡 Active WIP | Unified Resource Pack System (`src/protocol/resourcepack.goose`) serves Java (HTTP URL + SHA-1 push) and Bedrock (built-in pure-Goose STORED ZIP / `.zip`/`.mcpack` + Protocol `2225` Cereal handshake, including `packs/livingworld_java_cooldown/`); cross-chunk skylight/blocklight edge cases are still being refined |
+| **Lighting Engine & Resource Packs** | 🟡 Active WIP | Unified Resource Pack System (`src/protocol/resourcepack.goose`) serves Java (HTTP URL + SHA-1 push) and Bedrock (built-in pure-Goose STORED ZIP / `.zip`/`.mcpack` + Protocol `2225` Cereal handshake for external packs; historical HUD UUID quarantined); cross-chunk skylight/blocklight edge cases are still being refined |
 
 ### Known Active Gaps
 - **Damage feedback**: Focused Java nonlethal cactus, magma and lava packet contracts pass against vanilla 26.3; strict packet/state comparison, motion, fire metadata, sound RNG, death and other sources remain open.
-- **Bedrock oracle**: Official BDS 1.26.66.1 reports NetherNet-only transport. The oracle probe connects and negotiates NetworkSettings but fails Login; current LivingWorld RakNet tests are not proof of BDS gameplay parity.
+- **Bedrock oracle**: Official BDS 1.26.66.1 reports NetherNet-only transport. Six saved connected NetherNet attempts negotiate NetworkSettings but fail Login; current LivingWorld RakNet tests are not proof of BDS gameplay parity. Independent protocol-2225 client source corroborates the framing but not authentication acceptance; see `docs/BEDROCK_LOGIN_EVIDENCE.md`.
 - **World Lighting**: Cross-chunk skylight/blocklight edge cases still need further tuning.
 - **Resource Pack Conversion**: Unified Java + Bedrock pack serving is live; broader Java↔Bedrock asset conversion edge cases in `tools/packconvert.goose` remain WIP.
 - **Survival Parity**: Advanced vanilla interactions, some container/UI edge cases, and dimension portal transitions are still undergoing live client testing.
@@ -101,7 +101,7 @@ LivingWorld uses a unified `LWVersion` capability matrix (`--version` / `/lwvers
 | Edition | `LWVersion` | Target Releases | Protocol | Default Port | Transport |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Minecraft: Java Edition** | `26 (B)` *(Current)* | `26.3` | `777` | `25565` | TCP |
-| **Minecraft: Bedrock Edition** | `26 (B)` *(Current)* | `26.66` | `2225` | `19132` | UDP / RakNet |
+| **Minecraft: Bedrock Edition** | `26 (B)` *(Current)* | `26.66` | `2225` | `19132` | LivingWorld RakNet / NetherNet; official BDS NetherNet only |
 
 ---
 
@@ -170,8 +170,8 @@ LivingWorld-New/
 │   │                              #          java/ (incl. play_actions_quickmove), java_packets/, java_registries,
 │   │                              #          bedrock/, bedrock_packets/
 │   └── server/                    # Layer 6: composition root (server.goose) & interactive TUI (tui.goose)
-├── packs/                         # Bundled Bedrock resource packs
-│   └── livingworld_java_cooldown/ # Bedrock HUD resource pack for Java 1.9+ attack cooldown indicator
+├── packs/                         # Optional external packs (empty by default here)
+│   └── (user-supplied packs only; cooldown experiment quarantined)
 ├── tools/                         # Standalone CLI utilities
 │   ├── versioncheck.goose         # Prints & validates the LWVersion compatibility matrix
 │   ├── worldstat.goose            # Inspects level.json world metadata
@@ -194,8 +194,8 @@ LivingWorld-New/
 
 ## ✨ Implemented Modules
 
-- **Configurable Mechanics Mode (`mechanics.mode: java | bedrock`)**: Defaults to `java` — enabling Java 1.9+ tool attack cooldown across both editions and automatically serving the Bedrock 1:1 crosshair pixel-sprite HUD resource pack (`packs/livingworld_java_cooldown/`). Setting `mechanics.mode: bedrock` switches to 1:1 Bedrock combat, damage, and regeneration rules without attack cooldown.
-- **World Format (`LWR2 v6` Paletted) & Worldgen Parity (`src/world/`)**: Flat 24-section inline chunks (`16×16×384`, `Y = -64..319`), CRC-32 verified **`LWR2 v6` paletted** region persistence + Anvil `.mca` conversion, SteelMC native Rust bridge (`worldgen=steelmc-native`) providing **~99.7% 1:1 vanilla Java Overworld parity**, plus upgraded procedural **Nether** (5 biomes, huge fungi, ancient debris, Nether Fortresses) and **End** (10 obsidian pillars, exit fountain, outer islands, chorus plants, End Cities) generators, budgeted 3×3 cross-chunk BFS skylight/blocklight, smooth weather transitions, redstone/pressure plates/pistons/TNT, interactive blocks (`src/world/interact/dripleaf.goose`, `src/world/interact/functional.goose`), and gravity/fluid flow.
+- **Configurable Mechanics Mode (`mechanics.mode: java | bedrock`)**: Defaults to `java` — enabling Java attack cooldown across both editions without sending any Bedrock overlay packets. Setting `mechanics.mode: bedrock` switches to Bedrock-oriented combat, damage, and regeneration rules without attack cooldown; strict oracle parity remains unverified.
+- **World Format (`LWR2 v6` Paletted) & Worldgen (`src/world/`)**: Flat 24-section inline chunks (`16×16×384`, `Y = -64..319`), CRC-32 verified **`LWR2 v6` paletted** region persistence + Anvil `.mca` conversion, SteelMC native Rust bridge (`worldgen=steelmc-native`; historical sample agreement is not strict 26.3 parity), plus procedural **Nether** and **End** generators, budgeted 3×3 cross-chunk BFS skylight/blocklight, smooth weather transitions, redstone/pressure plates/pistons/TNT, interactive blocks (`src/world/interact/dripleaf.goose`, `src/world/interact/functional.goose`), and gravity/fluid flow. The required multi-dimension oracle campaign remains open.
 - **Unified Resource Pack System (`src/protocol/resourcepack.goose`, `packs/`)**:
   - **Java Edition (`26.3`, Protocol `777`)**: Pushes validated HTTP/HTTPS resource pack URLs with 40-char hex SHA-1 digest, `mandatory` enforcement, and optional prompt text during Configuration via `CB_CFG_RESOURCE_PACK_PUSH` (`0x09`).
   - **Bedrock Edition (`26.66`, Protocol `2225`)**: Loads unpacked folder packs (auto-packaged on the fly with a built-in pure-Goose **STORED ZIP** packager) or pre-packaged `.zip` / `.mcpack` archives and streams them in 128 KiB chunks with SHA-256 verification over the Protocol `2225` Cereal handshake (`ResourcePacksInfo` → `ResourcePackDataInfo` → `ResourcePackChunkData` → `ResourcePackStack`).
@@ -292,9 +292,41 @@ Server settings are loaded from [`config/config.yml`](./config/config.yml) and c
 | `LW_DIFFICULTY` | `world.difficulty` | `normal` | World difficulty (`peaceful`, `easy`, `normal`, `hard`) |
 | `LW_ONLINE_MODE` | `java.onlineMode` | `false` | Enable Mojang session authentication & encryption for Java clients |
 | `LW_SKIN_MODE` | `java.skinSource` | `auto` | Skin lookup provider (`auto`, `mojang`, `ely`, `off`) |
-| — | `mechanics.mode` | `java` | Combat/gameplay mechanics profile: `java` (1.9+ tool attack cooldown + Bedrock crosshair cooldown HUD pack `packs/livingworld_java_cooldown`) or `bedrock` (1:1 Bedrock combat/damage/regen without cooldown) |
+| — | `mechanics.mode` | `java` | Combat/gameplay mechanics profile: `java` (attack cooldown; Bedrock overlay disabled) or `bedrock` (Bedrock-oriented combat/damage/regen without cooldown; parity unverified) |
 
 ---
+
+### Resource packs for both editions
+
+Place a Java ZIP, Bedrock .mcpack, or unpacked pack in the top level of packs/. LivingWorld discovers the source edition from its manifest at startup, serves the native pack, and converts supported PNG texture paths for the other edition. The source archive stays intact. Edition-specific UI, fonts, animations, models, shaders, sounds, scripts and subpack overlays need edition-native assets. Conversion logs report files without an automatic mapping.
+
+Use `resourcePacks.entries` to include a pack at another path or override automatic discovery for that path. The editions values are both, java, bedrock and disabled. For Bedrock, subpack is the exact manifest `folder_name`. Relative paths start at the server's working directory.
+
+~~~yaml
+resourcePacks:
+  directory: "packs"
+  autoDiscover: true
+  javaHttpPort: 25567
+  entries:
+    - path: "packs/optional-cooldown.mcpack"
+      editions: bedrock
+      subpack: Crosshair
+    - path: "packs/java-only.zip"
+      editions: java
+      required: true
+~~~
+
+Java downloads use TCP 25567 by default. If clients connect through a public hostname or reverse proxy, set `resourcePacks.javaBaseUrl` to the HTTP or HTTPS origin they can reach and route `/resourcepacks/` to the download listener. Bedrock downloads use its existing game connection. Restart LivingWorld after changing packs.
+
+### Bedrock-only Java attack indicator
+
+Run `python tools/codegen/gen_bedrock_cooldown_pack.py --download` from the repository root. This generates the candidate at `.cache/bedrock-cooldown-v2/livingworld_bedrock_cooldown.mcpack` from the SHA-1-verified official Java 26.3 client, with the original 16×4 background/progress sprites and 16×16 ready sprite. The client JAR and generated archive stay out of Git. The generator does not install the candidate by default. Generate this archive before running the standalone HUD tests.
+
+Versions 1.0.4 and 1.0.5 are quarantined. The first displayed controller glyphs; the second shared the native tip channel and cannot prove isolation. The reserved UUID is rejected even if renamed or explicitly configured, and the server sends no synthetic cooldown HUD messages. The generator reproduces historical evidence only; no install option exists. Keep active packs empty unless adding an unrelated validated pack. No independent gameplay HUD channel or retail 26.66 pixel parity has been established.
+
+### Plugin migration
+
+LivingWorld has a native event bus. Existing Paper/Bukkit, Nukkit, PocketMine-MP, Dragonfly and proxy plugins require their host APIs and loaders. To inventory a source server's plugins, run `python -B tools/cli/plugin_migration.py <plugin-directory>`. The report identifies the runtime required by each package without executing it.
 
 ## 🧪 Verification Gate & CI
 

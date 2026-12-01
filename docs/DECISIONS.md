@@ -1,5 +1,51 @@
 # LivingWorld-New Engineering Decisions
 
+## 2026-11-30 — Bedrock 26.66 HUD channel verification and pack/cooldown hardening
+
+- Primary-source verification confirms Protocol 2225 DDUI (`ClientboundDataDrivenUIShowScreen` 0x14D / `ClientboundDataStore`) is modal-only (CustomForm/MessageBox in Ore UI, blocking gameplay input) and `SetHud` (0x134) is visibility-only; no independent non-colliding HUD overlay channel exists in Bedrock 26.66/2225. Keep Bedrock cooldown HUD transport fail-closed and historical HUD packs quarantined.
+- Bedrock 26.66 (2026-11-18, Protocol 2225) is Android/ChromeOS + BDS 1.26.66.1 only (0 packet changes vs 26.65); Windows retail 1.26.6501.0 is the latest Windows Protocol 2225 client.
+- Completed pack lifecycle and server-authoritative cooldown state hardening: fail-closed Disconnect on invalid or out-of-order `ResourcePackClientResponse`, `MAX_PACK_ARCHIVE_BYTES` enforcement, `StartGame.TexturePackRequired` sync, `'_'` pack-version split fix in `resourcepack::find_by_pack_id`, and server-authoritative cooldown fixes across item-change, eat, break, pick, offhand, drop, spectator, respawn, and animate paths.
+
+## 2026-11-30 — Physical ignition, random tick rules and admission
+
+Fire Resistance is damage eligibility, not ignition immunity, for the observed Java physical-fire case. Do not change lava, mixed-source or Bedrock behavior without separate oracle evidence. Official 26.3 Level initializes its level RNG and sound seed generator separately from world seed using unique runtime seeds; existing same-scenario oracle captures differ in their post-ignition timer. Preserve strict comparison and investigate RNG streams with controlled initialization rather than replaying recorded outputs.
+
+Random tick speed is world simulation state; zero consumes no random tick draws, and both edition spellings map to the same supported rule. Direct sampled-state lookup removes redundant world indexing, not random draws or mutations. The existing wall-time budget can defer chunks and now checks exceptionally high speeds within a section; this is an explicit overload approximation, not vanilla scheduling parity.
+
+Admission requires exact canonical protocol IDs and exact NetworkSettings size. Duplicate Bedrock Login cannot create another player or restart pack negotiation. This does not certify authentication, abnormal endpoint reuse, or full Bedrock gameplay parity. Keep historical HUD quarantine intact.
+
+## 2026-11-30 — Supersede shared-text HUD experiments
+
+Quarantine all versions of the historical cooldown UUID, even when renamed or explicitly configured. Neither private-use controller glyphs nor ordinary tip/actionbar channels meet isolation requirements. Protocol 2225 exposes fixed HUD visibility, native item cooldown, and data-driven forms; an independent gameplay overlay binding has not been demonstrated. Preserve the archive as reproducible historical evidence, not a deployable pack. No runtime HUD transport is enabled. Native Java HUD and shared combat simulation remain independent.
+
+Track requested packs and unique chunk indices per connection, not per HUD. Cached acceptance is a protocol acknowledgement, not proof of rendering. Java cooldown is consumed on accepted supported attack dispatch, not unresolved IDs; explicit punch still resets it. Java physical-fire contact resets on dry interruption before ignition; burning contact uses existing level RNG with vanilla increment bounds. Bit-identical RNG remains unverified.
+
+## 2026-11-30 — Java attack indicator on Bedrock
+
+- Generate the Bedrock-exclusive local archive from the pinned official Java 26.3 client (SHA-1 `e877b6a07acd633fb3bb475002175cec036e7b87`). Keep Mojang binaries and generated assets out of Git. Version 1.0.4 actionbar/PUA markers failed in retail as controller glyphs. Supersede them with version 1.0.5 ASCII markers and one native tip factory override, not SetTitle. Native tips still share that channel. Keep the candidate out of active `packs/` until explicit installation; require the matching SHA-256 and stack acknowledgement before emitting markers. No dedicated general HUD data binding was established for 2225.
+- Keep cooldown visualization in the Bedrock adapter. The Java HUD's reference geometry is a 16-pixel-wide bar starting nine GUI units below screen center, with widths 0–16 before the separate ready sprite. The visual tick sample is separate from the shared damage strength formula. References checked 2026-11-30: [Java HUD reference](https://minecraft.wiki/w/HUD), [Bedrock JSON UI factory/variables](https://wiki.bedrock.dev/json-ui/json-ui-intro.html), [sprite properties](https://wiki.bedrock.dev/json-ui/json-ui-documentation.html), and [Mojang HUD sample](https://github.com/Mojang/bedrock-samples/blob/main/resource_pack/ui/hud_screen.json). No retail screenshot equivalence claim.
+
+## 2026-11-30 — Resource pack conversion and plugin hosting
+
+- Preserve the native pack archive and use its manifest to select its edition. Translate mapped PNG texture paths into their own ZIP with the destination manifest. Java offers use verified SHA-1 and a bounded read-only HTTP endpoint. Bedrock advertises only packs registered for Bedrock. Explicit entries take precedence over discovery at the same relative path.
+- Keep edition-specific assets in their native packs. The local cooldown HUD uses the Bedrock-only override and the Crosshair subpack.
+- External plugin compatibility requires a runtime plus an API adapter for each host. Paper/Bukkit plugins rely on Java APIs and may call version-specific Minecraft internals. Nukkit has its own PluginBase and JVM class loader. PocketMine-MP checks API versions and PHP prerequisites. Dragonfly extensions normally compile against its Go library. LivingWorld's event bus alone provides none of those environments. The migration inspector identifies package types without loading code; plugin execution remains open.
+- Primary reference pages checked on 2026-11-30. [Paper lifecycle and dependencies](https://docs.papermc.io/paper/dev/getting-started/paper-plugins/), [Paper internals](https://docs.papermc.io/paper/dev/internals/), [Nukkit loader](https://github.com/CloudburstMC/Nukkit/blob/master/src/main/java/cn/nukkit/plugin/JavaPluginLoader.java), [PocketMine-MP manifest and API](https://doc.pmmp.io/en/rtfd/developers/plugin-docs/plugin-manifest.html), and [Dragonfly Go library](https://github.com/df-mc/dragonfly).
+
+## 2026-11-30 — Bedrock HUD resource packs
+
+- An explicitly configured Bedrock archive supplies its own visuals. Preserve the original bytes and advertise the selected subpack in both resource-pack handshake packets. Emit LivingWorld glyphs only for the bundled pack after the client enters Play through its pack stack.
+
+## 2026-11-30 — Physical drowning and differential safety net
+
+- Preserve the measured Java underwater air decrement and 20-tick damage cadence. Physical recovery evidence exposed a separate zero-air sentinel bug: the candidate changed `-4 -> 0 -> 300`, whereas the oracle recovers by four per tick capped at 300. Java treats zero as a real intermediate value; leave the existing Bedrock behavior unchanged pending BDS evidence.
+- Publish each changed Java air value at the next tracker tick. For isolated nonfatal 2-HP drowning, use the shared environment outcome, observer-before-owner bubble and damage events, observer-only registered hurt-drown sound, owner HUD, then combined air/health metadata. Retain shared dirty-state signaling for Bedrock observers; do not invent mixed/fatal or exact tracking behavior.
+- Distinguish state/packet observation from strict equivalence. A report must bind its actual oracle JAR and candidate binary hashes; do not retrofit provenance to old reports. Per-build paired runtime observations are not verified registry entries. Keep raw strict payloads, including EIDs and seeds.
+- Fresh dry/magma/lava captures show stationary internal motion before damage; do not use push or hardcode a hazard-dependent damage impulse. Measure actual input processing and fluid/ground/flight state before modifying the simulation.
+- Treat official BDS as NetherNet-only based on startup evidence. A compatible source revision confirms Login length framing but cannot substitute for authenticated admission; stop synthetic retries. See `BEDROCK_LOGIN_EVIDENCE.md`.
+- Remove the obsolete ResourcePackClientResponse pre-Cereal list fallback; require selector/name agreement, bounded canonical lengths, exact end of payload and atomic decode. The existing 32-ID/64-byte local bounds are not claimed as BDS limits. Correct local headless smoke completion to the current Cereal variant, explicitly not full pack negotiation. The combined isolated master suite and build pass; real BDS acceptance remains unknown.
+- Physical fire contact is independently confirmed missing in the candidate. Preserve separate in_fire/on_fire damage types and distinguish ignition, residual ticking and water extinguish. Do not hardcode the observed four-hit schedule or generalize a timer from one fixed fixture.
+
 ## 2026-11-29 — Strict oracle evidence and damage feedback
 
 - The earlier accepted worldgen delta (decision 6 below) is superseded by the strict zero-mismatch acceptance criterion. Existing measurements remain historical evidence of an unresolved gap.

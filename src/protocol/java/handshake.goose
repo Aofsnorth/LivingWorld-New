@@ -18,6 +18,7 @@ import gameplay.loot;
 import entity.drops;
 import gameplay.permission;
 import command.command;
+import command.advancement;
 import gameplay.crafting;
 import gameplay.container;
 import plugin.plugin;
@@ -31,9 +32,11 @@ import entity.mob;
 import entity.boat;
 import entity.combat_sim;
 import protocol.codec;
+import protocol.skinbridge;
 import protocol.resourcepack;
 import protocol.java_packets;
 import protocol.java_registries;
+import protocol.resourcepack_http;
 import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.chunks;
@@ -81,6 +84,13 @@ fn send_initial_play(
     java_packets::encode_update_recipes(wire);
     java_packets::encode_recipe_book_settings(wire, false, false);
     java_packets::encode_recipe_book_add_initial(wire);
+    let cur_adv_lo, cur_adv_hi = command::adv_get_masks(command::g_advancements, p.username);
+    let merged_adv_lo = cur_adv_lo | p.adv_mask_lo;
+    let merged_adv_hi = cur_adv_hi | p.adv_mask_hi;
+    command::adv_set_masks(command::g_advancements, p.username, merged_adv_lo, merged_adv_hi);
+    pmgr.players[c.player_idx].adv_mask_lo = merged_adv_lo;
+    pmgr.players[c.player_idx].adv_mask_hi = merged_adv_hi;
+    java_packets::encode_update_advancements_initial(wire, merged_adv_lo, merged_adv_hi, clock_ns() / 1000000);
     java_packets::encode_player_info_add(wire, pmgr.players[c.player_idx]);
     java_packets::encode_player_metadata(wire, pmgr.players[c.player_idx]);
     send_conn(c, wire);
@@ -113,6 +123,9 @@ fn send_initial_play(
     for &m in mobs.mobs {
         if m.alive {
             java_packets::encode_spawn_mob(ent_wire, m);
+            if m.species == mob::MOB_WOLF && mob::is_mob_angry(m) {
+                java_packets::encode_wolf_anger_metadata(ent_wire, m.entity_id, true);
+            }
         }
     }
     for d in drop_store.items {
@@ -144,7 +157,7 @@ fn send_configuration_registries(c: JavaConn&) {
     java_registries::encode_update_tags(cfg_wire);
     for pi in resourcepack::g_packs.packs.len {
         let pk = resourcepack::g_packs.packs[pi];
-        if pk.url.len > 0 {
+        if pk.java_only && pk.url.len > 0 && (pk.data_len == 0 || resourcepack::pack_http_running()) {
             java_packets::encode_config_resource_pack_push(
                 cfg_wire,
                 pk.uuid_bytes,
@@ -211,8 +224,7 @@ fn handle_pre_play(
             if pid == 0x00 {
                 let uname, _, ok = codec::read_string(payload, 0, 16);
                 if !ok { return; }
-                let _, ver_ok = version::resolve(version::Edition.Java, c.protocol_version);
-                if !ver_ok {
+                if c.protocol_version != version::current().java_protocol {
                     var body: u8[>..] = [];
                     codec::write_string(body, "{\"text\":\"Unsupported Java protocol version\"}");
                     var pkt: u8[>..] = [];
@@ -248,27 +260,42 @@ fn handle_pre_play(
                 c.player_idx = pidx;
                 c.entity_id = pmgr.players[pidx].entity_id;
 
-                // Fetch real Mojang skin (signed textures for Java + decoded RGBA for Bedrock cross-play)
+                // Fetch real Mojang/Ely.by skin & cape (signed textures for Java + normalized 64x64 RGBA for Bedrock cross-play)
                 if s.port != 39255 && s.port != 39355 {
                     var tval:  u8[>..] = [];
                     var tsig:  u8[>..] = [];
                     var srgba: u8[>..] = [];
-                    let sw, sh, slim, skin_ok = auth::fetch_skin_by_source(s.skin_source, uname, tval, tsig, srgba);
+                    var crgba: u8[>..] = [];
+                    let sw, sh, slim, cw, ch, skin_ok = auth::fetch_skin_and_cape_by_source(
+                        s.skin_source, uname, tval, tsig, srgba, crgba,
+                    );
                     if skin_ok {
                         if tval.len <= 1024 {
+                            pmgr.players[pidx].skin_tex_val.clear();
                             for i in tval.len { pmgr.players[pidx].skin_tex_val.push(tval[i]); }
                         }
                         if tsig.len <= 1024 {
+                            pmgr.players[pidx].skin_tex_sig.clear();
                             for i in tsig.len { pmgr.players[pidx].skin_tex_sig.push(tsig[i]); }
                         }
-                        if srgba.len > 0 && srgba.len <= 16384 && sw == 64 && sh == 64 {
-                            for i in srgba.len { pmgr.players[pidx].skin_rgba.push(srgba[i]); }
-                            pmgr.players[pidx].skin_width = sw;
-                            pmgr.players[pidx].skin_height = sh;
+                        if srgba.len > 0 && sw > 0 && sh > 0 {
+                            var norm_rgba: u8[>..] = [];
+                            if skinbridge::normalize_java_skin_rgba(srgba, sw as i32, sh as i32, norm_rgba) && norm_rgba.len == 16384 {
+                                pmgr.players[pidx].skin_rgba.clear();
+                                for i in norm_rgba.len { pmgr.players[pidx].skin_rgba.push(norm_rgba[i]); }
+                                pmgr.players[pidx].skin_width = 64;
+                                pmgr.players[pidx].skin_height = 64;
+                            }
+                        }
+                        if crgba.len > 0 && crgba.len <= 8192 && cw > 0 && ch > 0 {
+                            pmgr.players[pidx].cape_rgba.clear();
+                            for i in crgba.len { pmgr.players[pidx].cape_rgba.push(crgba[i]); }
+                            pmgr.players[pidx].cape_width = cw;
+                            pmgr.players[pidx].cape_height = ch;
                         }
                         pmgr.players[pidx].skin_slim = slim;
                         var sklog: u8[>..] = [];
-                        format(sklog, "Loaded Java skin for ", uname, " (val=", tval.len, ", sig=", tsig.len, ", rgba=", sw, "x", sh, ")");
+                        format(sklog, "Loaded Java skin for ", uname, " (val=", tval.len, ", sig=", tsig.len, ", rgba=", sw, "x", sh, ", cape=", cw, "x", ch, ")");
                         logging::info("java", sklog);
                     } else {
                         var skwarn: u8[>..] = [];
@@ -323,6 +350,7 @@ fn handle_pre_play(
                 c.state = ConnState.Play;
                 c.keep_alive_tick = s.tick_count;
                 c.death_sent = false;
+                c.pending_death_health = false;
                 send_initial_play(s, c, w, pmgr, mobs, drop_store);
                 var log_msg: u8[>..] = [];
                 format(log_msg, "Player ", c.username, " joined (Java protocol ", c.protocol_version, ")");
@@ -369,6 +397,17 @@ fn handle_pre_play(
                 if ok1 && n1 < payload.len {
                     let vd = payload[n1] as i32;
                     if vd > 0 { c.client_view_dist = vd; }
+                    let _, n2, ok2 = codec::read_i32(payload, n1 + 1);
+                    if ok2 {
+                        let sp_off = n1 + 1 + n2 + 1;
+                        if sp_off < payload.len && c.player_idx >= 0 && c.player_idx < pmgr.players.len {
+                            pmgr.players[c.player_idx].skin_parts = payload[sp_off];
+                            let mh, _, ok_mh = codec::read_i32(payload, sp_off + 1);
+                            if ok_mh {
+                                pmgr.players[c.player_idx].main_hand = if mh == 0 { 0 } else { 1 };
+                            }
+                        }
+                    }
                 }
             }
         },

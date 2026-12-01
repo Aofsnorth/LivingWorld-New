@@ -44,7 +44,11 @@ fn dispatch_player(
             return true;
         }
         for idx in targets.indices {
-            pmgr.players[idx].gamemode = gm;
+            let p .= pmgr.players[idx];
+            if p.gamemode != gm {
+                p.previous_gamemode = p.gamemode;
+                p.gamemode = gm;
+            }
         }
         let first_idx = targets.indices[0];
         res.action = CommandActionKind.SetGamemode;

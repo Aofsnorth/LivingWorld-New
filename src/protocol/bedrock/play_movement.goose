@@ -16,6 +16,7 @@ import world.interact;
 import entity.player;
 import entity.mob;
 import entity.boat;
+import entity.vehicle.minecart;
 import entity.sound;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
@@ -32,6 +33,113 @@ fn is_solid_support_block(blk: u16) -> bool {
     if interact::is_big_dripleaf_full_tilt(blk) {
         return false;
     }
+    return true;
+}
+
+// Compute a safe solid floor Y for vehicle/horse dismount so Bedrock players never fall 1 block through the floor.
+fn compute_safe_dismount_y(w: world::World&, vx: f64, vy: f64, vz: f64) -> f64 {
+    let bx = floor(vx) as i32;
+    let by = floor(vy) as i32;
+    let bz = floor(vz) as i32;
+    if is_solid_support_block(world::get_block(w, bx, by, bz)) {
+        return by + 1.0;
+    }
+    if is_solid_support_block(world::get_block(w, bx, by - 1, bz)) {
+        return by;
+    }
+    return vy + 0.5;
+}
+
+fn send_bedrock_dismount_sync(
+    s:          Server&,
+    peer_idx:   i64,
+    pmgr:       player::Manager&,
+    pidx:       i64,
+    vehicle_id: i32,
+    vx:         f64,
+    vy:         f64,
+    vz:         f64,
+    w:          world::World&,
+) {
+    let safe_y = compute_safe_dismount_y(w, vx, vy, vz);
+    pmgr.players[pidx].riding_entity_id = -1;
+    pmgr.players[pidx].x = vx;
+    pmgr.players[pidx].y = safe_y;
+    pmgr.players[pidx].z = vz;
+    pmgr.players[pidx].on_ground = true;
+    pmgr.players[pidx].fall_distance = 0.0;
+    player::mark_server_teleport(pmgr.players[pidx], vx, safe_y, vz, 600000000);
+    var ulnk: u8[>..] = [];
+    bedrock_packets::encode_set_actor_link(ulnk, vehicle_id, pmgr.players[pidx].entity_id, 0);
+    broadcast_game_packet(s, ulnk);
+    var tp_pkt: u8[>..] = [];
+    bedrock_packets::encode_move_player_teleport(
+        tp_pkt,
+        pmgr.players[pidx].entity_id as! u64,
+        vx as f32,
+        (safe_y + 1.62) as f32,
+        vz as f32,
+        pmgr.players[pidx].pitch,
+        pmgr.players[pidx].yaw,
+    );
+    send_reliable(s, peer_idx, tp_pkt);
+}
+
+fn dismount_bedrock_rider_by_entity_id(
+    s:          Server&,
+    pmgr:       player::Manager&,
+    rider_eid:  i32,
+    vehicle_id: i32,
+    vx:         f64,
+    vy:         f64,
+    vz:         f64,
+    w:          world::World&,
+) {
+    if rider_eid <= 0 { return; }
+    let safe_y = compute_safe_dismount_y(w, vx, vy, vz);
+    var rider_pidx: i64 = -1;
+    for ri in pmgr.players.len {
+        if pmgr.players[ri].entity_id == rider_eid {
+            pmgr.players[ri].riding_entity_id = -1;
+            pmgr.players[ri].x = vx;
+            pmgr.players[ri].y = safe_y;
+            pmgr.players[ri].z = vz;
+            pmgr.players[ri].on_ground = true;
+            pmgr.players[ri].fall_distance = 0.0;
+            player::mark_server_teleport(pmgr.players[ri], vx, safe_y, vz, 600000000);
+            rider_pidx = ri;
+            break;
+        }
+    }
+    var ulnk: u8[>..] = [];
+    bedrock_packets::encode_set_actor_link(ulnk, vehicle_id, rider_eid, 0);
+    broadcast_game_packet(s, ulnk);
+    if rider_pidx >= 0 {
+        for pi in s.peers.len {
+            if s.peers[pi].active && s.peers[pi].spawned && s.peers[pi].player_idx == rider_pidx {
+                var tp_pkt: u8[>..] = [];
+                bedrock_packets::encode_move_player_teleport(
+                    tp_pkt,
+                    rider_eid as! u64,
+                    vx as f32,
+                    (safe_y + 1.62) as f32,
+                    vz as f32,
+                    pmgr.players[rider_pidx].pitch,
+                    pmgr.players[rider_pidx].yaw,
+                );
+                send_reliable(s, pi, tp_pkt);
+                break;
+            }
+        }
+    }
+}
+
+fn horse_can_occupy(w: world::World&, x: f64, y: f64, z: f64) -> bool {
+    let bx = floor(x) as i32;
+    let by = floor(y) as i32;
+    let bz = floor(z) as i32;
+    if is_solid_support_block(world::get_block(w, bx, by, bz)) { return false; }
+    if is_solid_support_block(world::get_block(w, bx, by + 1, bz)) { return false; }
     return true;
 }
 
@@ -296,19 +404,22 @@ fn handle_player_auth_input(
         }
     }
 
-    // Boat riding: handle steering and sneak-dismount before walking movement / anticheat.
+    if flag_missed_swing {
+        handle_bedrock_missed_swing(s, peer_idx, pmgr, pidx);
+    }
+
+    // Boat, Minecart, and Horse riding: handle steering, jumping, and sneak-dismount before walking movement / anticheat.
     let riding_vid = pmgr.players[pidx].riding_entity_id;
     if riding_vid > 0 {
         let bidx = boat::find_by_entity_id(riding_vid);
         if bidx >= 0 {
             pmgr.players[pidx].last_move_ns = now_ns;
             if flag_sneak {
+                let bx = boat::g_boats[bidx].x;
+                let by = boat::g_boats[bidx].y;
+                let bz = boat::g_boats[bidx].z;
                 let _ = boat::dismount(bidx, pmgr.players[pidx].entity_id, boat::ORIGIN_BEDROCK);
-                pmgr.players[pidx].riding_entity_id = -1;
-                pmgr.players[pidx].y = boat::g_boats[bidx].y + 0.6;
-                var ulnk: u8[>..] = [];
-                bedrock_packets::encode_set_actor_link(ulnk, riding_vid, pmgr.players[pidx].entity_id, 0);
-                broadcast_game_packet(s, ulnk);
+                send_bedrock_dismount_sync(s, peer_idx, pmgr, pidx, riding_vid, bx, by, bz, w);
                 return;
             }
             let bt = boat::g_boats[bidx];
@@ -346,6 +457,130 @@ fn handle_player_auth_input(
             pmgr.players[pidx].z = nz;
             pmgr.players[pidx].yaw = ai.yaw;
             pmgr.players[pidx].pitch = ai.pitch;
+            return;
+        }
+
+        let mc_idx = minecart::find_by_id(minecart::g_minecarts, riding_vid);
+        if mc_idx >= 0 {
+            pmgr.players[pidx].last_move_ns = now_ns;
+            let mx = minecart::g_minecarts.items[mc_idx].x;
+            let my = minecart::g_minecarts.items[mc_idx].y;
+            let mz = minecart::g_minecarts.items[mc_idx].z;
+            if flag_sneak {
+                let _ = minecart::dismount_player(minecart::g_minecarts, pmgr.players[pidx]);
+                send_bedrock_dismount_sync(s, peer_idx, pmgr, pidx, riding_vid, mx, my, mz, w);
+                return;
+            }
+            minecart::nudge_from_rider(minecart::g_minecarts, riding_vid, ai.yaw, ai.move_z > 0.05, ai.move_z < -0.05);
+            pmgr.players[pidx].x = mx;
+            pmgr.players[pidx].y = my;
+            pmgr.players[pidx].z = mz;
+            pmgr.players[pidx].yaw = ai.yaw;
+            pmgr.players[pidx].pitch = ai.pitch;
+            pmgr.players[pidx].fall_distance = 0.0;
+            return;
+        }
+
+        let midx = mob::find_by_entity_id(mobs, riding_vid);
+        if midx >= 0 && mobs.mobs[midx].alive && mobs.mobs[midx].species == mob::MOB_HORSE {
+            pmgr.players[pidx].last_move_ns = now_ns;
+            let hx = mobs.mobs[midx].x;
+            let hy = mobs.mobs[midx].y;
+            let hz = mobs.mobs[midx].z;
+            if flag_sneak {
+                mobs.mobs[midx].rider_entity_id = -1;
+                mobs.mobs[midx].jump_charge = 0.0;
+                send_bedrock_dismount_sync(s, peer_idx, pmgr, pidx, riding_vid, hx, hy, hz, w);
+                return;
+            }
+
+            // Orient horse to rider look direction.
+            mobs.mobs[midx].yaw = ai.yaw;
+            mobs.mobs[midx].head_yaw = ai.yaw;
+            mobs.mobs[midx].head_pitch = ai.pitch * 0.5;
+
+            var nx = hx;
+            var ny = hy;
+            var nz = hz;
+
+            // WASD steering at vanilla horse speed (~0.28 b/t forward, slower reverse/strafe).
+            var fwd: f64 = 0.0;
+            if ai.move_z > 0.05 {
+                fwd = (ai.move_z as f64) * 0.28;
+            } else if ai.move_z < -0.05 {
+                fwd = (ai.move_z as f64) * 0.14;
+            }
+            var strafe: f64 = 0.0;
+            if ai.move_x > 0.05 || ai.move_x < -0.05 {
+                strafe = (ai.move_x as f64) * 0.16;
+            }
+
+            if fwd != 0.0 || strafe != 0.0 {
+                let rad: f64 = (ai.yaw as f64) * 0.017453292519943295;
+                let dx = -sin(rad) * fwd + cos(rad) * strafe;
+                let dz = cos(rad) * fwd + sin(rad) * strafe;
+                let cand_x = hx + dx;
+                let cand_z = hz + dz;
+                let step_y = floor(hy) + 1.0;
+
+                if horse_can_occupy(w, cand_x, hy, cand_z) {
+                    nx = cand_x;
+                    nz = cand_z;
+                } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, cand_x, step_y, cand_z) {
+                    // Vanilla horse 1.0 full-block auto step-up.
+                    nx = cand_x;
+                    ny = step_y;
+                    nz = cand_z;
+                } else {
+                    // Slide smoothly along individual axes when brushing against a wall.
+                    if horse_can_occupy(w, cand_x, hy, hz) {
+                        nx = cand_x;
+                    } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, cand_x, step_y, hz) {
+                        nx = cand_x;
+                        ny = step_y;
+                    }
+                    if horse_can_occupy(w, nx, ny, cand_z) {
+                        nz = cand_z;
+                    } else if mobs.mobs[midx].on_ground && horse_can_occupy(w, nx, step_y, cand_z) {
+                        nz = cand_z;
+                        ny = step_y;
+                    }
+                }
+            }
+
+            // Horse jump when jump input is pressed on ground.
+            if (flag_jump_input || flag_start_jump) && mobs.mobs[midx].on_ground && mobs.mobs[midx].jump_cooldown <= 0 {
+                mobs.mobs[midx].vy = 0.72;
+                mobs.mobs[midx].on_ground = false;
+                mobs.mobs[midx].jump_cooldown = 10;
+                mobs.mobs[midx].jump_charge = 1.0;
+            }
+
+            mobs.mobs[midx].x = nx;
+            mobs.mobs[midx].y = ny;
+            mobs.mobs[midx].z = nz;
+
+            // Sync rider position to horse + seat offset.
+            pmgr.players[pidx].x = nx;
+            pmgr.players[pidx].y = ny + 0.85;
+            pmgr.players[pidx].z = nz;
+            pmgr.players[pidx].yaw = ai.yaw;
+            pmgr.players[pidx].pitch = ai.pitch;
+            pmgr.players[pidx].fall_distance = 0.0;
+
+            var hmv: u8[>..] = [];
+            bedrock_packets::encode_move_actor_absolute_rot(
+                hmv,
+                riding_vid as! u64,
+                nx as f32,
+                ny as f32,
+                nz as f32,
+                mobs.mobs[midx].head_pitch,
+                mobs.mobs[midx].yaw,
+                mobs.mobs[midx].head_yaw,
+                mobs.mobs[midx].on_ground,
+            );
+            broadcast_game_packet(s, hmv);
             return;
         }
     }
@@ -458,10 +693,6 @@ fn handle_player_auth_input(
     if flag_start_jump {
         hunger::exhaust_jump(pmgr.players[pidx].hunger_state, pmgr.players[pidx].sprinting);
     }
-    if flag_missed_swing {
-        pmgr.players[pidx].attack_ticks = 0;
-        broadcast_player_swing(s, peer_idx, pmgr, pidx);
-    }
     if flag_fly_toggle {
         let gm = pmgr.players[pidx].gamemode;
         if gm != 1 && gm != 3 && !permission::is_op(perms, pmgr.players[pidx].username) {
@@ -507,6 +738,9 @@ fn handle_player_auth_input(
     if ai.has_item_tx {
         if ai.item_action_type == 2 {
             // UseItemActionBreakBlock
+            if ai.item_hotbar_slot >= 0 && ai.item_hotbar_slot < 9 {
+                pmgr.players[pidx].selected_slot = ai.item_hotbar_slot as u8;
+            }
             broadcast_player_swing(s, peer_idx, pmgr, pidx);
             clear_peer_crack(s, peer_idx, pmgr, pidx);
             break_block_bedrock(s, pidx, ai.item_bx, ai.item_by, ai.item_bz, w, pmgr, drop_store, containers);
@@ -526,7 +760,7 @@ fn handle_player_auth_input(
         let req, _, ok_sr = bedrock_packets::decode_single_item_stack_request(body, ai.stack_req_off);
         if ok_sr {
             apply_item_stack_request_in_world(s, peer_idx, pidx, req, pmgr, drop_store, containers, w.rng_state, w.age as! u64);
-            sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
+            broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
         }
     }
 }
@@ -583,6 +817,7 @@ fn handle_bedrock_respawn(
     send_player_motion(s, pmgr.players[pidx].entity_id, 0.0, 0.0, 0.0, w.age as! u64);
     send_authoritative_gamemode(s, peer_idx, pmgr, pidx, perms);
     sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
+    sync_player_held_equipment(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
 
     // Re-spawn player entity for other online Bedrock players
     let rp = pmgr.players[pidx];

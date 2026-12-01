@@ -63,8 +63,9 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
         }
     }
 
-    // Once jumped >= 0.50 blocks above base_y, check clearance at base_y+1 to land on the ledge.
-    let eff_y = if !s.mobs[idx].on_ground && (s.mobs[idx].y - base_y) >= 0.50 { base_y + 1 } else { base_y };
+    // Only clear a 1-block ledge once the mob has actually risen near or above the top of the block
+    // (vanilla jump apex is ~1.25 blocks), and let gravity land it smoothly without snapping y upward.
+    let eff_y = if !s.mobs[idx].on_ground && (s.mobs[idx].y - base_y) >= 0.95 { base_y + 1 } else { base_y };
 
     let probe_x = floor(nx + copysign(MOB_HALF_WIDTH, dx)) as i32;
     let probe_z = floor(nz + copysign(MOB_HALF_WIDTH, dz)) as i32;
@@ -72,11 +73,6 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
     let blocked_head = solid_at_footprint(w, nx, eff_y + 1, nz, MOB_HALF_WIDTH);
 
     if !blocked_feet && !blocked_head {
-        if eff_y > base_y && solid_at_footprint(w, nx, base_y, nz, MOB_HALF_WIDTH) {
-            s.mobs[idx].y = base_y + 1;
-            s.mobs[idx].vy = 0.0;
-            s.mobs[idx].on_ground = true;
-        }
         s.mobs[idx].stuck_ticks = 0;
         s.mobs[idx].x = nx;
         s.mobs[idx].z = nz;
@@ -94,7 +90,18 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
             world::set_block(w, probe_x, base_y, probe_z, blocks::AIR);
             if s.pending_door_breaks.len >= MAX_QUEUE_LEN { s.pending_door_breaks.clear(); }
             s.pending_door_breaks.push(QueuedDoorBreak { mob_id: s.mobs[idx].entity_id, x: probe_x, y: base_y, z: probe_z });
-            push_sound(s, s.mobs[idx], def, sound::SoundKind.Attack, 1.0, 1.0);
+            if s.pending_sounds.len >= MAX_QUEUE_LEN { s.pending_sounds.clear(); }
+            s.pending_sounds.push(sound::make_emit(
+                s.mobs[idx].entity_id,
+                sound::SoundKind.Attack,
+                "minecraft:entity.zombie.break_wooden_door",
+                def.name,
+                1.0,
+                1.0,
+                s.mobs[idx].x,
+                s.mobs[idx].y,
+                s.mobs[idx].z,
+            ));
             s.mobs[idx].stuck_ticks = 0;
             s.mobs[idx].x = nx;
             s.mobs[idx].z = nz;

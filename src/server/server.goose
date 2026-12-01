@@ -25,6 +25,9 @@ import entity.mob;
 import protocol.java;
 import protocol.bedrock;
 import protocol.resourcepack;
+import protocol.resourcepack_auto;
+import protocol.resourcepack_cooldown;
+import protocol.resourcepack_http;
 import plugin.plugin;
 import server.tui;
 import server.server_loop;
@@ -142,9 +145,7 @@ fn start_server(
         java_proto::stop(java_srv);
         return false;
     }
-    if !combat::is_bedrock_mechanics() && resourcepack::load_bedrock_pack_dir(resourcepack::g_packs, "packs/livingworld_java_cooldown", false) {
-        logging::info("bedrock", "Loaded optional Bedrock HUD resource pack: packs/livingworld_java_cooldown");
-    }
+    load_server_resource_packs(rt.cfg);
     bedrock_proto::nethernet_start_with_advertise(rt.cfg.bedrock.bind, rt.cfg.bedrock.port, rt.cfg.bedrock.advertise_ip);
     rt.started = true;
     rt.stopped = false;
@@ -153,6 +154,61 @@ fn start_server(
     let _ = plugin::dispatch(plugin::g_bus, ev);
     logging::info("server", "LivingWorld (Goose Edition) started — Java + Bedrock cross-play active");
     return true;
+}
+
+fn load_server_resource_packs(cfg: config::Config) {
+    let settings = cfg.resource_packs;
+    var base: u8[>..] = [];
+    if settings.java_base_url.len > 0 {
+        var end = settings.java_base_url.len;
+        while end > 0 && settings.java_base_url[end - 1] == '/' { end--; }
+        base.append(settings.java_base_url[..end]);
+    } else {
+        var host: u8[>..] = [];
+        if cfg.java.bind == "0.0.0.0" || cfg.java.bind == "::" || cfg.java.bind == "*" {
+            if !net::local_ipv4(host) { host.append("127.0.0.1"); }
+        } else {
+            host.append(cfg.java.bind);
+        }
+        format(base, "http://", host, ":", settings.java_http_port);
+    }
+    for entry in settings.entries {
+        resourcepack::prepare_local_pack(resourcepack::g_packs, entry, base);
+    }
+    resourcepack::discover_local_packs(resourcepack::g_packs, settings, base, cfg.bedrock.resource_pack_path);
+    load_server_bedrock_pack(cfg.bedrock);
+
+    for pack in resourcepack::g_packs.packs {
+        if !pack.java_only || pack.data_len == 0 { continue; }
+        var message: u8[>..] = [];
+        if resourcepack::start_pack_http(cfg.java.bind, settings.java_http_port) {
+            format(message, "Java pack downloads available at ", base, "/resourcepacks/");
+            logging::info("resourcepack", message);
+        } else {
+            format(message, "Could not bind Java resource pack HTTP port ", settings.java_http_port);
+            logging::warn("resourcepack", message);
+        }
+        break;
+    }
+}
+
+// Only non-quarantined external packs are eligible.
+fn load_server_bedrock_pack(cfg: config::BedrockConfig) {
+    if cfg.resource_pack_path.len > 0 && cfg.resource_pack_path != resourcepack::COOLDOWN_PACK_PATH {
+        var msg:     u8[>..] = [];
+        var archive: u8[>..] = [];
+        if resourcepack::read_pack_archive(cfg.resource_pack_path, archive)
+            && !resourcepack::is_reserved_cooldown_archive(archive)
+            && resourcepack::register_native_bedrock_zip(resourcepack::g_packs, archive, cfg.resource_pack_subpack, false) {
+            format(msg, "Loaded Bedrock resource pack: ", cfg.resource_pack_path);
+            if cfg.resource_pack_subpack.len > 0 { format(msg, " (subpack ", cfg.resource_pack_subpack, ")"); }
+            logging::info("bedrock", msg);
+        } else {
+            format(msg, "Could not load Bedrock resource pack: ", cfg.resource_pack_path);
+            logging::warn("bedrock", msg);
+        }
+        return;
+    }
 }
 
 fn exec_command(
@@ -180,6 +236,7 @@ fn stop_server(
 
     java_proto::stop(java_srv);
     bedrock_proto::nethernet_stop();
+    resourcepack::stop_pack_http();
     bedrock_proto::stop(rt.bedrock_srv);
 
     if rt.cfg.world.persistence {
@@ -239,6 +296,10 @@ fn run_loop(
         }
         tick_once(rt, w, players, mobs, drop_store, containers, perms, java_srv);
         let online = player::online_count(players);
+        if rt.bench_profile {
+            print("LW_PROFILE tick=", rt.ticks_executed, " input=", rt.profile_ns[0], " scheduled=", rt.profile_ns[1],
+                " random=", rt.profile_ns[2], " players=", rt.profile_ns[3], " entities=", rt.profile_ns[4], " tail=", rt.profile_ns[5]);
+        }
         if rt.bench_metrics {
             print("LW_BENCH tick=", rt.ticks_executed, " work_ns=", rt.last_tick_work_ns, " online=", online, " end_ns=", clock_ns());
         }

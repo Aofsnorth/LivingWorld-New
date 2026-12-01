@@ -370,7 +370,7 @@ fn knockback_vector(attacker_yaw_deg: f64, sprinting: bool, knockback_level: i32
     let horiz = base_strength + bonus * 0.5;
     let vx = -sin(rad) * horiz;
     let vz = cos(rad) * horiz;
-    let vy = if sprinting { 0.42 } else { 0.36 };
+    let vy = if sprinting { 0.42 } else { 0.3608 };
     return Vec3 { x: vx, y: vy, z: vz };
 }
 

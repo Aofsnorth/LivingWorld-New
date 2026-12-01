@@ -28,7 +28,9 @@ import lw.protocol.resourcepack;
 fn run_all() {
     test_java_26_3_packet_ids();
     test_motion_codec_oracle_vectors();
+    test_contact_delta_movement_and_t1_motion_sync();
     test_command_instant_health_metadata();
+    test_drowning_feedback_vectors();
     test_explode_particle_id_29();
     test_decode_known_packs_and_bounds();
     test_config_known_packs_handshake_and_keep_alive();
@@ -75,6 +77,42 @@ fn test_command_instant_health_metadata() {
     // Exact bodies from .cache/effects-oracle-cactus-ticks-r2.json (entity 1).
     assert_command_health_metadata(14.0, false, true, [0x01, 0x0a, 0x11, 0x01, 0x1c, 0xff, 0xf8, 0x24, 0x23, 0xff]);
     assert_command_health_metadata(18.0, true, false, [0x01, 0x09, 0x03, 0x41, 0x90, 0, 0, 0x0a, 0x11, 0, 0xff]);
+}
+
+fn assert_drowning_packet(pkt: const u8[:], packet_id: i32, expected: const u8[:]) {
+    let plen, n0, ok0 = codec::read_i32(pkt, 0);
+    let pid, n1, ok1 = codec::read_i32(pkt, n0);
+    assert(ok0 && ok1 && plen + n0 == pkt.len && pid == packet_id);
+    assert(pkt[n0 + n1..] == expected);
+}
+
+fn test_drowning_feedback_vectors() {
+    // Exact packet bodies from .cache/drowning-oracle-r2.json, entity 1.
+    var pkt: u8[>..] = [];
+    java_packets::encode_living_air_metadata(pkt, 1, 299, 20.0, false);
+    assert_drowning_packet(pkt, java_packets::CB_PLAY_ENTITY_META, [0x01, 0x01, 0x01, 0xab, 0x02, 0xff]);
+    pkt.clear();
+    java_packets::encode_living_air_metadata(pkt, 1, -19, 20.0, false);
+    assert_drowning_packet(pkt, java_packets::CB_PLAY_ENTITY_META, [0x01, 0x01, 0x01, 0xed, 0xff, 0xff, 0xff, 0x0f, 0xff]);
+    pkt.clear();
+    java_packets::encode_entity_event(pkt, 1, java_packets::ENTITY_EVENT_DROWNING_BUBBLES);
+    assert_drowning_packet(pkt, java_packets::CB_PLAY_ENTITY_EVENT, [0, 0, 0, 1, 0x43]);
+    pkt.clear();
+    java_packets::encode_contact_damage_event(pkt, 1, java_packets::DAMAGE_TYPE_DROWN);
+    assert_drowning_packet(pkt, java_packets::CB_PLAY_DAMAGE_EVENT, [1, 6, 0, 0, 0]);
+    pkt.clear();
+    java_packets::encode_living_air_metadata(pkt, 1, 0, 18.0, true);
+    assert_drowning_packet(pkt, java_packets::CB_PLAY_ENTITY_META, [1, 1, 1, 0, 9, 3, 0x41, 0x90, 0, 0, 0xff]);
+    pkt.clear();
+    java_packets::encode_living_air_metadata(pkt, 1, 5, 14.0, false);
+    assert_drowning_packet(pkt, java_packets::CB_PLAY_ENTITY_META, [1, 1, 1, 5, 0xff]);
+    pkt.clear();
+    java_packets::encode_set_health(pkt, 18.0, 20, 5.0);
+    assert_drowning_packet(pkt, java_packets::CB_PLAY_SET_HEALTH, [0x41, 0x90, 0, 0, 0x14, 0x40, 0xa0, 0, 0]);
+    pkt.clear();
+    java_packets::encode_registered_player_sound(pkt, java_packets::SOUND_EVENT_PLAYER_DROWN, 0.5, 100.0, 0.5, 1.0, 1.0, 0x32efd83578a95a4d);
+    assert_drowning_packet(pkt, java_packets::CB_PLAY_SOUND, [0xa6, 0x0a, 7, 0, 0, 0, 4, 0, 0, 3, 0x20, 0, 0, 0, 4,
+        0x3f, 0x80, 0, 0, 0x3f, 0x80, 0, 0, 0x32, 0xef, 0xd8, 0x35, 0x78, 0xa9, 0x5a, 0x4d]);
 }
 
 fn contains_bytes(haystack: const u8[:], needle: const u8[:]) -> bool {
@@ -726,4 +764,90 @@ fn test_java_shift_click_quick_move_and_double_click() {
     java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p11b, w, pmgr, perms, drop_store, mobs, containers);
     assert(containers.furnaces[fidx].input.item_id == raw_iron && containers.furnaces[fidx].input.count == 4);
     assert(containers.furnaces[fidx].fuel.item_id == coal && containers.furnaces[fidx].fuel.count == 2);
+}
+
+fn test_contact_delta_movement_and_t1_motion_sync() {
+    let ground_vy = player::java_ground_motion_y();
+    assert(abs(ground_vy - (-0.0784000015258789)) < 1e-15);
+    var w = world::World { seed: 77 };
+    world::set_block(w, 0, 99, 0, blocks::STONE);
+    world::set_block(w, 0, 100, 0, blocks::AIR);
+    world::set_block(w, 2, 99, 0, blocks::STONE);
+    world::set_block(w, 2, 100, 0, blocks::AIR);
+    var pmgr = player::Manager {};
+    let vidx = player::spawn_player(pmgr, "DiffBot", version::Edition.Java, 0.5, 100.0, 0.5, 0);
+    let oidx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 2.5, 100.0, 0.5, 0);
+    assert(pmgr.players[vidx].motion_y == ground_vy);
+    assert(pmgr.players[oidx].motion_y == ground_vy);
+    let dry_env = player::tick_player_motion_and_environment(pmgr.players[vidx], w);
+    assert(dry_env.damage == 0.0 && pmgr.players[vidx].motion_y == ground_vy);
+    world::set_block(w, 0, 99, 0, blocks::MAGMA_BLOCK);
+    pmgr.players[vidx].invuln_ticks = 0;
+    let magma_env = player::tick_player_motion_and_environment(pmgr.players[vidx], w);
+    assert(magma_env.damage == 1.0 && magma_env.damage_cause == "hotFloor");
+    assert(pmgr.players[vidx].motion_y == ground_vy);
+    world::set_block(w, 0, 99, 0, blocks::STONE);
+    world::set_block(w, 0, 100, 0, blocks::LAVA);
+    pmgr.players[vidx].invuln_ticks = 0;
+    pmgr.players[vidx].lava_tick_cooldown = 0;
+    let lava_env = player::tick_player_motion_and_environment(pmgr.players[vidx], w);
+    assert(lava_env.damage == 4.0 && lava_env.damage_cause == "lava");
+    assert(pmgr.players[vidx].motion_y == -0.02);
+    let lfd = net::tcp_listen("127.0.0.1", 39271);
+    assert(lfd >= 0);
+    let owner_cli = net::tcp_connect("127.0.0.1", 39271);
+    assert(owner_cli >= 0);
+    var owner_srv: i64 = -1;
+    var tries:     i32 = 0;
+    while owner_srv < 0 && tries < 200 { owner_srv = net::tcp_accept(lfd); tries++; }
+    assert(owner_srv >= 0);
+    let obs_cli = net::tcp_connect("127.0.0.1", 39271);
+    assert(obs_cli >= 0);
+    var obs_srv: i64 = -1;
+    tries = 0;
+    while obs_srv < 0 && tries < 200 { obs_srv = net::tcp_accept(lfd); tries++; }
+    assert(obs_srv >= 0);
+    var jsrv = java_proto::Server {};
+    let veid = pmgr.players[vidx].entity_id;
+    jsrv.conns.push(java_proto::JavaConn { fd: owner_srv, state: java_proto::ConnState.Play, player_idx: vidx, entity_id: veid, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: obs_srv, state: java_proto::ConnState.Play, player_idx: oidx, entity_id: pmgr.players[oidx].entity_id, compression_threshold: -1 });
+    java_proto::queue_player_motion(jsrv, veid, 0.0, ground_vy, 0.0, true);
+    assert(jsrv.pending_motion.len == 1);
+    java_proto::flush_player_motion(jsrv);
+    assert(jsrv.pending_motion.len == 0 && jsrv.conns[0].tracked_motion[1] == ground_vy);
+    var owner_rx: u8[>..] = [];
+    var obs_rx:   u8[>..] = [];
+    var idle:     i32     = 0;
+    tries = 0;
+    while tries < 1000 && idle < 50 { let g1 = net::tcp_recv(owner_cli, owner_rx, 1024); let g2 = net::tcp_recv(obs_cli, obs_rx, 1024); if g1 > 0 || g2 > 0 { idle = 0; } else if owner_rx.len > 0 && obs_rx.len > 0 { idle++; } tries++; }
+    let want_magma_body: u8[6] = [0xf9, 0xff, 0x7f, 0xfe, 0xeb, 0xed];
+    assert(owner_rx.len == obs_rx.len && owner_rx.len >= 9);
+    let mlen, mvn, mok = codec::read_i32(obs_rx, 0);
+    assert(mok && mvn + mlen == obs_rx.len);
+    let mpid, mpn, mpok = codec::read_i32(obs_rx, mvn);
+    assert(mpok && mpid == java_packets::CB_PLAY_SET_ENTITY_MOTION);
+    let meid, men, meok = codec::read_i32(obs_rx, mvn + mpn);
+    assert(meok && meid == veid);
+    let mbody = obs_rx[mvn + mpn + men..];
+    assert(mbody.len == 6);
+    for i in 6 { assert(mbody[i] == want_magma_body[i] && owner_rx[mvn + mpn + men + i] == want_magma_body[i]); }
+    owner_rx.clear();
+    obs_rx.clear();
+    java_proto::queue_player_motion(jsrv, veid, 0.0, -0.02, 0.0, true);
+    java_proto::flush_player_motion(jsrv);
+    assert(jsrv.conns[0].tracked_motion[1] == -0.02);
+    idle = 0;
+    tries = 0;
+    while tries < 1000 && idle < 50 { let g1 = net::tcp_recv(owner_cli, owner_rx, 1024); let g2 = net::tcp_recv(obs_cli, obs_rx, 1024); if g1 > 0 || g2 > 0 { idle = 0; } else if owner_rx.len > 0 && obs_rx.len > 0 { idle++; } tries++; }
+    let want_lava_body: u8[6] = [0xf9, 0xff, 0x7f, 0xfe, 0xfa, 0xdd];
+    let llen, lvn, lok = codec::read_i32(obs_rx, 0);
+    assert(lok && lvn + llen == obs_rx.len);
+    let lpid, lpn, lpok = codec::read_i32(obs_rx, lvn);
+    assert(lpok && lpid == java_packets::CB_PLAY_SET_ENTITY_MOTION);
+    let leid, len, leok = codec::read_i32(obs_rx, lvn + lpn);
+    assert(leok && leid == veid);
+    let lbody = obs_rx[lvn + lpn + len..];
+    assert(lbody.len == 6);
+    for i in 6 { assert(lbody[i] == want_lava_body[i] && owner_rx[lvn + lpn + len + i] == want_lava_body[i]); }
+    net::close(owner_cli); net::close(obs_cli); net::close(owner_srv); net::close(obs_srv); net::close(lfd);
 }

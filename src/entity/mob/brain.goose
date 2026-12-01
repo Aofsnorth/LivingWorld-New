@@ -31,10 +31,46 @@ fn is_within_sim_dist(x: f64, z: f64, pmgr: player::Manager&) -> bool {
 }
 
 fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&, r: rng&, is_day: bool) {
-    if s.mobs[idx].rider_entity_id > 0 {
-        return;
-    }
     let def = def_by_id(s.mobs[idx].species);
+    if s.mobs[idx].rider_entity_id > 0 {
+        let ridx = player::find_by_entity_id(pmgr, s.mobs[idx].rider_entity_id);
+        if ridx < 0 || !pmgr.players[ridx].online || !pmgr.players[ridx].alive
+            || pmgr.players[ridx].riding_entity_id != s.mobs[idx].entity_id {
+            s.mobs[idx].rider_entity_id = -1;
+            s.mobs[idx].jump_charge = 0.0;
+        } else {
+            // Ridden mob (e.g. Horse): skip autonomous wander/panic/target AI,
+            // advance timers + temper taming, and apply gravity so jumps land smoothly.
+            s.mobs[idx].ai_tick++;
+            if s.mobs[idx].invuln_ticks > 0 { s.mobs[idx].invuln_ticks--; }
+            if s.mobs[idx].hurt_ticks > 0 { s.mobs[idx].hurt_ticks--; }
+            if s.mobs[idx].jump_cooldown > 0 { s.mobs[idx].jump_cooldown--; }
+            if s.mobs[idx].fire_ticks > 0 { s.mobs[idx].fire_ticks--; }
+            if s.mobs[idx].species == MOB_HORSE && !s.mobs[idx].tamed {
+                if (s.mobs[idx].ai_tick % 10) == 0 {
+                    s.mobs[idx].temper += 15;
+                    if s.mobs[idx].temper >= 100 {
+                        s.mobs[idx].temper = 100;
+                        s.mobs[idx].tamed = true;
+                        push_sound(s, s.mobs[idx], def, sound::SoundKind.Ambient, 1.0, 1.15);
+                    }
+                }
+            }
+            if apply_gravity(s, idx, def, w) {
+                s.mobs[idx].rider_entity_id = -1;
+                pmgr.players[ridx].riding_entity_id = -1;
+                return;
+            }
+            if s.mobs[idx].on_ground && s.mobs[idx].jump_charge > 0.0 {
+                s.mobs[idx].jump_charge = 0.0;
+            }
+            pmgr.players[ridx].x = s.mobs[idx].x;
+            pmgr.players[ridx].y = s.mobs[idx].y + 0.85;
+            pmgr.players[ridx].z = s.mobs[idx].z;
+            pmgr.players[ridx].fall_distance = 0.0;
+            return;
+        }
+    }
 
     // 0. Fast-path proximity sensor & simulation-distance (>96 blocks XZ) skip
     var nearest_pidx: i64 = -1;
@@ -82,6 +118,16 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     if s.mobs[idx].love_ticks > 0 { s.mobs[idx].love_ticks--; }
     if s.mobs[idx].breed_cooldown > 0 { s.mobs[idx].breed_cooldown--; }
     if s.mobs[idx].strafe_ticks > 0 { s.mobs[idx].strafe_ticks--; }
+    if s.mobs[idx].eat_grass_cd > 0 { s.mobs[idx].eat_grass_cd--; }
+    if s.mobs[idx].teleport_cd > 0 { s.mobs[idx].teleport_cd--; }
+    // Vanilla Bee dies ~50-60s (1000-1200 ticks) after losing its stinger.
+    if s.mobs[idx].has_stung && s.mobs[idx].sting_death_ticks > 0 {
+        s.mobs[idx].sting_death_ticks--;
+        if s.mobs[idx].sting_death_ticks == 0 {
+            let _ = damage_mob(s, idx, s.mobs[idx].health + 10.0);
+            return;
+        }
+    }
     if s.mobs[idx].baby {
         s.mobs[idx].age_ticks++;
         if s.mobs[idx].age_ticks >= 0 {
@@ -95,6 +141,7 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     if apply_gravity(s, idx, def, w) { return; }
     if sunburn_system(s, idx, def, w, is_day) { return; }
     if water_damage_system(s, idx, def, w, r) { return; }
+    if cactus_damage_system(s, idx, def, w) { return; }
     if despawn_system(s.mobs[idx], def, pmgr, r) { return; }
 
     // 3. PaperMC-style Entity Activation Range (EAR) throttling
@@ -261,7 +308,8 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
     }
 
     // Goal Priority 3b: MeleeAttackGoal (including Creeper approach, Iron Golem throw, and on-hit effects)
-    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && target_idx >= 0 && (def.attack_dmg > 0.0 || def.throw_damage > 0.0 || def.has_explosion) {
+    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && target_idx >= 0 && w.difficulty > 0
+        && (def.attack_dmg > 0.0 || def.throw_damage > 0.0 || def.has_explosion) {
         s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
         let tx = pmgr.players[target_idx].x;
         let ty = pmgr.players[target_idx].y;
@@ -294,11 +342,42 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
         if !can_hit {
             s.mobs[idx].ai_state = AIState.Pursue;
             navigate_to(s, idx, def, w, tx, ty, tz, def.chase_speed);
+            // 3D vertical flight steering for flying/hovering pursuers (Bee, Phantom, Blaze, Ghast)
+            if def.movement_mode == MOVE_FLY || def.movement_mode == MOVE_HOVER {
+                let desired_y = if def.species_id == MOB_GHAST {
+                    ty + 6.0
+                } else if def.species_id == MOB_BLAZE {
+                    ty + 2.0
+                } else {
+                    ty + 0.5
+                };
+                let dy_fly = desired_y - s.mobs[idx].y;
+                let max_vy: f64 = 0.16;
+                let step_y = if dy_fly > max_vy { max_vy } else if dy_fly < -max_vy { -max_vy } else { dy_fly };
+                let ny = s.mobs[idx].y + step_y;
+                if !solid_at_footprint(w, s.mobs[idx].x, floor(ny) as i32, s.mobs[idx].z, MOB_HALF_WIDTH) {
+                    s.mobs[idx].y = ny;
+                }
+            }
+            // Enderman combat teleport when chasing a distant target (>16 blocks away)
+            if def.species_id == MOB_ENDERMAN && dist_sq > 256.0 && s.mobs[idx].teleport_cd == 0 {
+                if teleport_enderman_random(s.mobs[idx], w, r) {
+                    s.mobs[idx].teleport_cd = 60;
+                }
+            }
         } else {
             s.mobs[idx].ai_state = AIState.Melee;
             if s.mobs[idx].attack_cooldown == 0 {
                 player::record_damage_cause(pmgr.players[target_idx], "mob", def.name);
-                let dealt, blocked = player::apply_melee_damage(pmgr.players[target_idx], def.attack_dmg, false, 0);
+                // Vanilla difficulty scaling for mob melee damage: Easy = min(d/2+1, d), Normal = d, Hard = d*1.5
+                var eff_dmg = def.attack_dmg;
+                if w.difficulty == 1 {
+                    let easy_d = eff_dmg * 0.5 + 1.0;
+                    if easy_d < eff_dmg { eff_dmg = easy_d; }
+                } else if w.difficulty >= 3 {
+                    eff_dmg = eff_dmg * 1.5;
+                }
+                let dealt, blocked = player::apply_melee_damage(pmgr.players[target_idx], eff_dmg, false, 0);
                 if dealt > 0.0 {
                     let klen = sqrt(dist_sq);
                     pmgr.players[target_idx].pending_hurt = true;
@@ -318,6 +397,20 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
                     let _ = player::apply_effect(pmgr.players[target_idx], def.on_hit_effect, def.on_hit_effect_amp, def.on_hit_effect_ticks);
                     if s.pending_hit_effects.len >= MAX_QUEUE_LEN { s.pending_hit_effects.clear(); }
                     s.pending_hit_effects.push(QueuedHitEffect { mob_id: s.mobs[idx].entity_id, target_id: pmgr.players[target_idx].entity_id, effect_id: def.on_hit_effect, amplifier: def.on_hit_effect_amp, ticks: def.on_hit_effect_ticks });
+                }
+                // Vanilla Bee sting: inflicts Poison (10s Normal / 18s Hard), loses stinger, clears aggro, dies 50-60s later
+                if !blocked && def.species_id == MOB_BEE && !s.mobs[idx].has_stung {
+                    let poison_ticks: i32 = if w.difficulty >= 3 { 360 } else if w.difficulty == 2 { 200 } else { 0 };
+                    if poison_ticks > 0 {
+                        let _ = player::apply_effect(pmgr.players[target_idx], player::EFFECT_POISON, 0, poison_ticks);
+                        if s.pending_hit_effects.len >= MAX_QUEUE_LEN { s.pending_hit_effects.clear(); }
+                        s.pending_hit_effects.push(QueuedHitEffect { mob_id: s.mobs[idx].entity_id, target_id: pmgr.players[target_idx].entity_id, effect_id: player::EFFECT_POISON, amplifier: 0, ticks: poison_ticks });
+                    }
+                    s.mobs[idx].has_stung = true;
+                    s.mobs[idx].sting_death_ticks = 1000 + (r.rand_int(200) as i32);
+                    s.mobs[idx].provoked = false;
+                    s.mobs[idx].anger_target_id = -1;
+                    s.mobs[idx].target_entity_id = -1;
                 }
                 s.mobs[idx].attack_cooldown = def.attack_cooldown;
             }
@@ -387,6 +480,111 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
         }
     }
 
+    // Goal Priority 5b: Tamed Wolf Sitting & FollowOwnerGoal (1:1 vanilla)
+    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && def.species_id == MOB_WOLF && s.mobs[idx].tamed {
+        if s.mobs[idx].sitting {
+            s.mobs[idx].active_flags |= FLAG_MOVE;
+            s.mobs[idx].ai_state = AIState.Idle;
+        } else if s.mobs[idx].owner_entity_id >= 0 {
+            let oidx = player::find_by_entity_id(pmgr, s.mobs[idx].owner_entity_id);
+            if oidx >= 0 && pmgr.players[oidx].online && pmgr.players[oidx].alive {
+                let ox = pmgr.players[oidx].x;
+                let oy = pmgr.players[oidx].y;
+                let oz = pmgr.players[oidx].z;
+                let odx = ox - s.mobs[idx].x;
+                let odz = oz - s.mobs[idx].z;
+                let od_sq = odx * odx + odz * odz;
+                if od_sq > 144.0 {
+                    // Teleport near owner if >12 blocks away
+                    let tx = floor(ox) as i32;
+                    let tz = floor(oz) as i32;
+                    let sy = world::surface_y(w, tx, tz) + 1;
+                    s.mobs[idx].x = ox;
+                    s.mobs[idx].y = sy;
+                    s.mobs[idx].z = oz;
+                    s.mobs[idx].path.clear();
+                    s.mobs[idx].path_idx = 0;
+                    s.mobs[idx].active_flags |= FLAG_MOVE;
+                } else if od_sq > 16.0 {
+                    s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+                    s.mobs[idx].ai_state = AIState.Follow;
+                    look_at(s.mobs[idx], def, ox, oy + PLAYER_EYE_HEIGHT, oz, false);
+                    navigate_to(s, idx, def, w, ox, oy, oz, def.chase_speed);
+                }
+            }
+        }
+    }
+
+    // Goal Priority 6a: Undead SeekShadeGoal in daylight when burning
+    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && def.burns_in_daylight && is_day && s.mobs[idx].fire_ticks > 0 {
+        let bx = floor(s.mobs[idx].x) as i32;
+        let by = floor(s.mobs[idx].y) as i32;
+        let bz = floor(s.mobs[idx].z) as i32;
+        let offs: i32[8] = [-4, 0, 4, 0, 0, -4, 0, 4];
+        var shade_found = false;
+        var sx: f64 = 0.0;
+        var sz: f64 = 0.0;
+        for oi in 4 {
+            let cx = bx + offs[oi * 2];
+            let cz = bz + offs[oi * 2 + 1];
+            let cblk = world::get_block(w, cx, by, cz);
+            if !is_sky_exposed(w, cx + 0.5, by, cz + 0.5) || is_block_wet(cblk) {
+                sx = cx + 0.5;
+                sz = cz + 0.5;
+                shade_found = true;
+                break;
+            }
+        }
+        if shade_found {
+            s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+            s.mobs[idx].ai_state = AIState.Flee;
+            navigate_to(s, idx, def, w, sx, s.mobs[idx].y, sz, def.chase_speed);
+        }
+    }
+
+    // Goal Priority 6b: Baby Animal FollowParentGoal (1:1 vanilla)
+    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && s.mobs[idx].baby && !def.hostile && ((idx + s.mobs[idx].ai_tick) & 3) == 0 {
+        var par_idx: i64 = -1;
+        var par_sq:  f64 = 64.0; // 8-block search radius
+        let sp = s.mobs[idx].species;
+        for pi in s.mobs.len {
+            if pi == idx || !s.mobs[pi].alive || s.mobs[pi].baby || s.mobs[pi].species != sp { continue; }
+            let pdx = s.mobs[pi].x - s.mobs[idx].x;
+            let pdz = s.mobs[pi].z - s.mobs[idx].z;
+            let psq = pdx * pdx + pdz * pdz;
+            if psq < par_sq {
+                par_sq = psq;
+                par_idx = pi;
+            }
+        }
+        if par_idx >= 0 && par_sq > 9.0 {
+            s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+            s.mobs[idx].ai_state = AIState.Follow;
+            look_at(s.mobs[idx], def, s.mobs[par_idx].x, s.mobs[par_idx].y + def.eye_height, s.mobs[par_idx].z, false);
+            navigate_to(s, idx, def, w, s.mobs[par_idx].x, s.mobs[par_idx].y, s.mobs[par_idx].z, def.wander_speed * 1.1);
+        }
+    }
+
+    // Goal Priority 6c: Sheep EatGrassGoal (turns grass_block -> dirt, regrows wool, accelerates baby growth)
+    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && def.species_id == MOB_SHEEP
+        && s.mobs[idx].on_ground && s.mobs[idx].eat_grass_cd == 0 {
+        let chance: f64 = if s.mobs[idx].baby { 0.02 } else { 0.001 };
+        if r.rand_flt() < chance {
+            let gx = floor(s.mobs[idx].x) as i32;
+            let gy = (floor(s.mobs[idx].y) as i32) - 1;
+            let gz = floor(s.mobs[idx].z) as i32;
+            if world::get_block(w, gx, gy, gz) == blocks::GRASS_BLOCK {
+                world::set_block(w, gx, gy, gz, blocks::DIRT);
+                s.mobs[idx].sheared = false;
+                s.mobs[idx].eat_grass_cd = 40;
+                if s.mobs[idx].baby {
+                    s.mobs[idx].age_ticks += 1200;
+                }
+                s.mobs[idx].active_flags |= FLAG_MOVE;
+            }
+        }
+    }
+
     // Goal Priority 7: RandomStrollGoal (lowest-priority move goal)
     if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 {
         s.mobs[idx].active_flags |= FLAG_MOVE;
@@ -426,8 +624,17 @@ fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&
 }
 
 fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
+    flush_pending_bee_anger(s);
     if w.difficulty <= 0 {
         let _ = despawn_hostile_in_peaceful(s, w);
+        for &m in s.mobs {
+            if m.alive && (m.provoked || m.anger_target_id >= 0 || m.target_entity_id >= 0) {
+                m.provoked = false;
+                m.anger_target_id = -1;
+                m.hurt_by_entity_id = -1;
+                m.target_entity_id = -1;
+            }
+        }
     }
     let tod = w.daytime % 24000;
     let is_day = tod >= 0 && tod < 12000;
@@ -435,6 +642,9 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
     let count = s.mobs.len;
     for i in count {
         if !s.mobs[i].alive {
+            if s.mobs[i].spawned_net && s.mobs[i].death_anim_ticks > 0 {
+                s.mobs[i].death_anim_ticks--;
+            }
             if (!s.mobs[i].spawned_net || s.mobs[i].despawn_notified) && s.mobs[i].dead_ticks < 1000 {
                 s.mobs[i].dead_ticks++;
             }

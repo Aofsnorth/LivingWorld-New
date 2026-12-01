@@ -24,6 +24,7 @@ fn main() {
     var debug_chunks = false;
     var no_tui = false;
     var bench_metrics = false;
+    var bench_profile = false;
     var max_ticks: i64 = 0;
 
     var i: i64 = 1;
@@ -37,6 +38,9 @@ fn main() {
             no_tui = true;
         } else if a == "--bench-metrics" {
             bench_metrics = true;
+        } else if a == "--bench-profile" {
+            bench_metrics = true;
+            bench_profile = true;
         } else if a == "--trace-damage" {
             java_proto::g_damage_trace_enabled = true;
         } else if a == "--config" && i + 1 < argv.len {
@@ -94,5 +98,6 @@ fn main() {
     server::init_server(rt, cfg, w, perms);
     rt.use_tui = want_tui;
     rt.bench_metrics = bench_metrics;
+    rt.bench_profile = bench_profile;
     let _ = server::run_loop(rt, w, players, mobs, drop_store, containers, perms, java_srv, plugins, max_ticks);
 }

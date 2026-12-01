@@ -49,6 +49,12 @@ fn disconnect_bedrock_peer(
     s.peers[peer_idx].active = false;
     s.peers[peer_idx].connected = false;
     s.peers[peer_idx].spawned = false;
+    s.peers[peer_idx].rp_stack_sent = false;
+    s.peers[peer_idx].start_game_sent = false;
+    s.peers[peer_idx].pack_downloads.clear();
+    s.peers[peer_idx].cooldown_hud_enabled = false;
+    s.peers[peer_idx].cooldown_hud_active = false;
+    s.peers[peer_idx].cooldown_hud_step = -1;
     s.peers[peer_idx].pending_disconnect = false;
     s.peers[peer_idx].death_sent = false;
     s.peers[peer_idx].player_idx = -1;
@@ -295,6 +301,9 @@ fn poll(
                 s.peers[pidx].next_split = 0;
                 s.peers[pidx].connected = false;
                 s.peers[pidx].logged_in = false;
+                s.peers[pidx].rp_stack_sent = false;
+                s.peers[pidx].start_game_sent = false;
+                s.peers[pidx].pack_downloads.clear();
                 s.peers[pidx].spawned = false;
                 s.peers[pidx].initial_radius_sent = false;
                 s.peers[pidx].player_idx = -1;

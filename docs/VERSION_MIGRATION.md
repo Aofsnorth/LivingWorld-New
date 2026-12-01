@@ -11,9 +11,9 @@
 
 **Non-goals**: Java `26.4` (pre-release only), Bedrock `26.70` Preview (protocol `2259`), Bedrock experimental Ice Caves features, multi-version compatibility.
 
-## 2. Old Version Identifier Inventory (To Be Replaced/Deleted)
+## 2. Historical Old Version Identifier Inventory (2026-11-28)
 
-Across the repo, 192 occurrences of old Bedrock/version identifiers (`2193`, `26.52`, `26.50`, `26_50`, `v26-B`, `lw_br2193`, `1.26.40`) exist across 26 files:
+At that checkpoint, 192 occurrences of old Bedrock/version identifiers (`2193`, `26.52`, `26.50`, `26_50`, `v26-B`, `lw_br2193`, `1.26.40`) existed across 26 files. This is historical inventory, not a current grep result:
 - **Version Matrix & Build**: `src/core/version.goose` (`bedrock_protocol: 2193`, `bedrock_builds: "26.52"`, `label: "26 (B)"`, `v26-B`), `src/lw.build` (`native/data/lw_bedrock_26_50_data.c`).
 - **Native C LUTs & FFI**: `src/native/data/lw_bedrock_26_50_data.c` (delete and replace with `lw_bedrock_26_66_data.c` + `lw_br2225_*` symbols), `src/protocol/blockconv.goose` (18 `extern fn` bindings).
 - **Protocol Wire Strings & Handlers**:
@@ -62,4 +62,21 @@ Verified via structural JSON diff of `Mojang/bedrock-protocol-docs` `v1.26.51` v
 
 - `src/native/steel_bridge.dll` (`SteelMC 0.16.0+mc26.3`) already targets **Java 26.3** for **Overworld** (including `dappled_forest`, `poplar*`, `red_shrub`, `shelf_mushroom`, `abandoned_camp`).
 - **Gap**: `steel_bridge.dll` FFI only exposes Overworld; Nether and End currently use synthetic pure-Goose generators (`src/world/terrain.goose:425-538`).
-- Phase 1 will verify Overworld chunk-hash parity against the official Java `26.3` `server.jar` (`>= 20 seeds x 25 chunks`) and investigate/expose Nether & End native worldgen from `D:\LivingWorld\native` if buildable, or log any upstream SteelMC limitation in `docs/BLOCKERS.md`.
+- The old 20-seed/25-chunk proposal is superseded: acceptance requires at least 100 seeds × 100 chunks per dimension, all biomes and structure types, different generation orders, zero mismatches in block states, biomes, heightmaps, lighting, block entities, structure starts/references and initial entities. Historical Overworld results do not satisfy this gate. Investigate/expose Nether & End native worldgen from `D:\LivingWorld\native` if buildable; document limitations in `docs/BLOCKERS.md`.
+
+## 6. Follow-up audit (2026-11-30)
+
+- Mojang's live release manifest still lists Java 26.3 (snapshot 26.4-pre-2); local official JAR SHA1 matches. The latest Mojang Bedrock schema release is v1.26.66 (2026-11-18, protocol 2225). Exact opened URLs, revisions, and the read-only grep commands are in `BEDROCK_LOGIN_EVIDENCE.md`.
+- Live non-generated target paths searched advertise 777/2225, with no old target literals found in that scoped search. Negative protocol-rejection tests and this migration history are intentionally retained. Generated data, save compatibility and complete registry/wire replacement still require verification; this is not a global zero-obsolete-support pass.
+- Nine Bedrock source files cite gophertunnel v1.62.0 as 2225, although that revision actually declares 2193. Pinned v1.63.0 declares 2225/1.26.60. Audit each affected layout against the official stable schema and real runtime evidence instead of changing citations mechanically.
+- `handshake_login.goose` pre-Cereal ResourcePackClientResponse fallback removed after official stable schema/changelog and gophertunnel v1.63.0 (`8c30047d86617a56e1f1871e3a1d47ec4f670d99`) audit. Canonical four variants, bounded lengths/counts, selector/name agreement, exact EOF, atomic output; negative vectors reject old bare status and u16 list count. Isolated combined snapshot session 69821 passes all five mandatory Goose gates and local smoke StartGame/PlayerSpawn. Not official BDS admission or full negotiation evidence.
+- Official BDS startup evidence says NetherNet only. Existing RakNet tests are LivingWorld transport smoke, not official BDS gameplay verification. The six saved NetherNet Login failures have no StartGame/spawn; a legitimate authenticated control is required before further retries.
+
+## 7. Wave 0 Re-Verification Audit (2026-12-01)
+
+- Re-verified latest stable targets on `2026-12-01`: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`; `26.4` is Pre-Release 2) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`; `26.70` is Preview).
+- **Live `src/` grep (`2026-12-01`)**:
+  - **Code hit (to remove in F13)**: `src/protocol/bedrock_packets/handshake_login.goose:107` still writes `"1.26.40"` (`codec::write_string(body, "1.26.40");`).
+  - **Comment-only hits**: `src/protocol/java_packets/chunks.goose:94,151` and `src/protocol/java_packets/containers.goose:80` reference `1.21.x` in historical comments (clean up in F13).
+  - **Tests**: All 15 matches in `tests/` are intentional negative rejection assertions (`assert(!has_bytes(..., "1.26.50"))`, `assert(!bad2193)`).
+- Official intermediate changelogs saved in `docs/changes/{java-26.1,java-26.2,java-26.3,bedrock-26.50-26.52,bedrock-26.60,bedrock-26.61-26.66}.md`.

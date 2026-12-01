@@ -43,6 +43,7 @@ enum CommandActionKind {
     AdvancementChange,
     RecipeChange,
     TickChange,
+    DamageTarget,
 }
 
 struct CommandResult {

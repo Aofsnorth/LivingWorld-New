@@ -357,14 +357,27 @@ fn test_headless_cross_edition_smoke() {
     let bidx = player::find_by_name(pmgr, "SmokeBedrock");
     assert(bidx >= 0);
 
-    var brp: u8[>..] = [];
-    brp.push(4);
+    // Canonical Cereal empty/cached pack flow and stack acknowledgement.
+    var brp: u8[>..] = [3, 25];
+    brp.append("resourcepackstackfinished");
     var brp_b: u8[>..] = [];
     bedrock_packets::wrap_game_batch(brp_b, bedrock_packets::PK_RESOURCE_PACK_CLIENT_RESP, brp);
+    var finished: u8[>..] = [2, 19];
+    finished.append("downloadingfinished");
+    var finished_batch: u8[>..] = [];
+    bedrock_packets::wrap_game_batch(finished_batch, bedrock_packets::PK_RESOURCE_PACK_CLIENT_RESP, finished);
+    finished_batch.append(brp_b[2..]);
     var brp_fs: u8[>..] = [];
-    bedrock_packets::encode_frameset_reliable_ordered(brp_fs, 2, 2, 2, brp_b);
+    bedrock_packets::encode_frameset_reliable_ordered(brp_fs, 2, 2, 2, finished_batch);
     assert(net::udp_sendto(bcli, "127.0.0.1", 39432, brp_fs) == brp_fs.len);
     for _ in 400 { bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers); }
+    var rp_completed = false;
+    for pi in bsrv.peers.len {
+        if bsrv.peers[pi].active && bsrv.peers[pi].logged_in && bsrv.peers[pi].player_idx == bidx {
+            rp_completed = bsrv.peers[pi].start_game_sent;
+        }
+    }
+    assert(rp_completed);
 
     var brcr: u8[>..] = [];
     codec::write_zigzag32(brcr, 4);

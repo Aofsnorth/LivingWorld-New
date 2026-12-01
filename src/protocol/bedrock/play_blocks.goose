@@ -19,6 +19,7 @@ import world.interact;
 import world.fluid;
 import entity.player;
 import entity.sound;
+import command.advancement;
 import protocol.codec;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
@@ -473,10 +474,7 @@ fn try_place_bedrock_boat(
     bedrock_packets::encode_add_actor_boat(pkt, eid, is_chest, variant, sx as f32, sy as f32, sz as f32, p.yaw);
     broadcast_game_packet(s, pkt);
 
-    var sw: u8[>..] = [];
-    bedrock_packets::encode_animate(sw, bedrock_packets::ANIMATE_SWING_ARM, p.entity_id as! u64, "build");
-    broadcast_game_packet(s, sw);
-    pmgr.players[pidx].pending_swing = true;
+    broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
 
     if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
         pmgr.players[pidx].inventory[hslot].count--;
@@ -523,10 +521,7 @@ fn try_place_bedrock_minecart(
     let eid = minecart::place_on_rail(minecart::g_minecarts, w, bx, by, bz, iname);
     if eid < 0 { return true; }
 
-    var sw: u8[>..] = [];
-    bedrock_packets::encode_animate(sw, bedrock_packets::ANIMATE_SWING_ARM, p.entity_id as! u64, "build");
-    broadcast_game_packet(s, sw);
-    pmgr.players[pidx].pending_swing = true;
+    broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
 
     if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
         pmgr.players[pidx].inventory[hslot].count--;
@@ -593,10 +588,7 @@ fn try_use_bedrock_spawn_egg(
 
     let _ = mob::spawn_by_id(mobs, sp, px + 0.5, py, pz + 0.5);
 
-    var sw: u8[>..] = [];
-    bedrock_packets::encode_animate(sw, bedrock_packets::ANIMATE_SWING_ARM, p.entity_id as! u64, "build");
-    broadcast_game_packet(s, sw);
-    pmgr.players[pidx].pending_swing = true;
+    broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
 
     if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
         pmgr.players[pidx].inventory[hslot].count--;
@@ -674,15 +666,11 @@ fn try_use_bedrock_bucket(
         let sname: const u8[:] = if is_lava_b { "bucket.empty_lava" } else { "bucket.empty_water" };
         bedrock_packets::encode_play_sound(psnd, sname, px + 0.5, py + 0.5, pz + 0.5, 1.0, 1.0);
         send_reliable(s, peer_idx, psnd);
-        var sw: u8[>..] = [];
-        bedrock_packets::encode_animate(sw, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "build");
-        broadcast_game_packet(s, sw);
+        broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
         if pmgr.players[pidx].gamemode != 1 {
             let empty_id = item::id_by_name("minecraft:bucket");
             pmgr.players[pidx].inventory[hslot] = item::ItemStack { item_id: empty_id, count: 1 };
-            var spkt: u8[>..] = [];
-            bedrock_packets::encode_inventory_slot(spkt, 0, hslot as! u32, empty_id, 1);
-            send_reliable(s, peer_idx, spkt);
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         }
         return true;
     }
@@ -717,16 +705,12 @@ fn try_use_bedrock_bucket(
     let fsname: const u8[:] = if fblk == blocks::LAVA { "bucket.fill_lava" } else { "bucket.fill_water" };
     bedrock_packets::encode_play_sound(fsnd, fsname, fx + 0.5, fy + 0.5, fz + 0.5, 1.0, 1.0);
     send_reliable(s, peer_idx, fsnd);
-    var sw2: u8[>..] = [];
-    bedrock_packets::encode_animate(sw2, bedrock_packets::ANIMATE_SWING_ARM, p.entity_id as! u64, "build");
-    broadcast_game_packet(s, sw2);
+    broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
     if pmgr.players[pidx].gamemode != 1 {
         let filled_id = item::id_by_name(if fblk == blocks::LAVA { "minecraft:lava_bucket" } else { "minecraft:water_bucket" });
         if pmgr.players[pidx].inventory[hslot].count <= 1 {
             pmgr.players[pidx].inventory[hslot] = item::ItemStack { item_id: filled_id, count: 1 };
-            var spkt: u8[>..] = [];
-            bedrock_packets::encode_inventory_slot(spkt, 0, hslot as! u32, filled_id, 1);
-            send_reliable(s, peer_idx, spkt);
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
         } else {
             pmgr.players[pidx].inventory[hslot].count--;
             let filled_st = item::ItemStack { item_id: filled_id, count: 1 };
@@ -943,10 +927,7 @@ fn handle_bedrock_click_block(
         var bsnd: u8[>..] = [];
         bedrock_packets::encode_play_sound(bsnd, "block.bell.hit", bx + 0.5, by + 0.5, bz + 0.5, 2.0, 1.0);
         broadcast_game_packet(s, bsnd);
-        var sw_bell: u8[>..] = [];
-        bedrock_packets::encode_animate(sw_bell, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "build");
-        broadcast_game_packet(s, sw_bell);
-        pmgr.players[pidx].pending_swing = true;
+        broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
         if s.pending_effects.len < 32 {
             s.pending_effects.push(BedrockEffectRelay { kind: 4, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: bell_dir });
         }
@@ -1008,6 +989,16 @@ fn handle_bedrock_click_block(
                 bedrock_packets::encode_text(cmsg, 0, "", fres.chat_message);
                 send_reliable(s, peer_idx, cmsg);
             }
+            if fres.anger_bees {
+                mob::queue_bee_hive_anger(bx, by, bz, pmgr.players[pidx].entity_id, 2);
+            }
+            if fres.safely_harvested_honey {
+                let hidx = command::find_advancement_index("minecraft:husbandry/safely_harvest_honey");
+                if hidx >= 0 {
+                    let hlo, hhi = command::adv_bit_at(hidx);
+                    let _ = command::adv_apply_masks(command::g_advancements, pmgr.players[pidx].username, hlo, hhi, true);
+                }
+            }
             var inv_dirty = false;
             if pmgr.players[pidx].gamemode != 1 && hslot >= 0 && hslot < 9 {
                 if fres.replace_held_id != item::ITEM_AIR {
@@ -1043,10 +1034,7 @@ fn handle_bedrock_click_block(
             if fres.trigger_redstone {
                 trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
             }
-            var fsw: u8[>..] = [];
-            bedrock_packets::encode_animate(fsw, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "build");
-            broadcast_game_packet(s, fsw);
-            pmgr.players[pidx].pending_swing = true;
+            broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
             return;
         }
     }
@@ -1074,10 +1062,7 @@ fn handle_bedrock_click_block(
                 s.pending_effects.push(BedrockEffectRelay { kind: 5, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: new_st });
             }
         }
-        var sw_int: u8[>..] = [];
-        bedrock_packets::encode_animate(sw_int, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "build");
-        broadcast_game_packet(s, sw_int);
-        pmgr.players[pidx].pending_swing = true;
+        broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
         trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
         return;
     }
@@ -1087,10 +1072,7 @@ fn handle_bedrock_click_block(
             if held_ign.item_id == item::id_by_name("minecraft:flint_and_steel") || held_ign.item_id == item::id_by_name("minecraft:fire_charge") {
                 let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, bx, by, bz);
                 emit_block_change(s, bx, by, bz, blocks::AIR);
-                var sw_tnt: u8[>..] = [];
-                bedrock_packets::encode_animate(sw_tnt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "build");
-                broadcast_game_packet(s, sw_tnt);
-                pmgr.players[pidx].pending_swing = true;
+                broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
                 return;
             }
         }
@@ -1122,9 +1104,7 @@ fn handle_bedrock_click_block(
             var psnd_m: u8[>..] = [];
             bedrock_packets::encode_play_sound(psnd_m, bedrock_packets::place_sound_for_block(bname), bx + 0.5, by + 0.5, bz + 0.5, 1.0, 0.79);
             send_reliable(s, peer_idx, psnd_m);
-            var sw_m: u8[>..] = [];
-            bedrock_packets::encode_animate(sw_m, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "build");
-            broadcast_game_packet(s, sw_m);
+            broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
             if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
                 pmgr.players[pidx].inventory[hslot].count--;
                 if pmgr.players[pidx].inventory[hslot].count == 0 {
@@ -1236,10 +1216,7 @@ fn handle_bedrock_click_block(
                 0.79,
             );
             send_reliable(s, peer_idx, psnd);
-            var sw_pkt: u8[>..] = [];
-            bedrock_packets::encode_animate(sw_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "build");
-            broadcast_game_packet(s, sw_pkt);
-            pmgr.players[pidx].pending_swing = true;
+            broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
             if redstone::is_redstone_block(place_id) {
                 trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);
             }
@@ -1248,10 +1225,7 @@ fn handle_bedrock_click_block(
                 if pmgr.players[pidx].inventory[hslot].count == 0 {
                     pmgr.players[pidx].inventory[hslot] = item::empty_stack();
                 }
-                var spkt: u8[>..] = [];
-                let rem = pmgr.players[pidx].inventory[hslot];
-                bedrock_packets::encode_inventory_slot(spkt, 0, hslot as! u32, rem.item_id, rem.count);
-                send_reliable(s, peer_idx, spkt);
+                resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
                 broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
             }
         } else {

@@ -5,6 +5,7 @@ import std;
 import binary;
 import protocol.codec;
 import protocol.blockconv;
+import protocol.skinbridge;
 import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 import protocol.bedrock_packets.entities_items;
@@ -113,16 +114,23 @@ fn format_skin_id(out: u8[>..]&, entity_id: i64, skin_rgba: const u8[:], skin_sl
     }
 }
 
-// Encode Bedrock PlayerList (0x3F) ActionAdd (variant=1, legacy=0) with real RGBA skin or default Steve fallback.
-fn encode_player_list_add_skin(
-    out:       u8[>..]&,
-    uuid:      const u8[16],
-    entity_id: i64,
-    username:  const u8[:],
-    skin_rgba: const u8[:],
-    skin_w:    u32,
-    skin_h:    u32,
-    skin_slim: bool,
+// Encode Bedrock PlayerList (0x3F) ActionAdd (variant=1, legacy=0) with real XUID, PlayFabID,
+// RGBA skin (or vanilla Steve/Alex fallback via SkinBridge), and optional RGBA cape.
+fn encode_player_list_add_full(
+    out:        u8[>..]&,
+    uuid:       const u8[16],
+    entity_id:  i64,
+    username:   const u8[:],
+    xuid:       const u8[:],
+    playfab_id: const u8[:],
+    skin_rgba:  const u8[:],
+    skin_w:     u32,
+    skin_h:     u32,
+    skin_slim:  bool,
+    cape_rgba:  const u8[:],
+    cape_w:     u32,
+    cape_h:     u32,
+    cape_id:    const u8[:],
 ) {
     var body: u8[>..] = [];
     codec::write_u32(body, 1); // Entries count = 1
@@ -131,10 +139,10 @@ fn encode_player_list_add_skin(
     write_bedrock_uuid(body, uuid);
     codec::write_zigzag64(body, entity_id);
     codec::write_string(body, username);
-    codec::write_string(body, ""); // XUID
-    codec::write_string(body, ""); // PlayFabID (moved from SerializedSkin in Protocol 2225)
-    codec::write_string(body, ""); // PlatformChatID
-    binary::write_i32le(body, -1); // BuildPlatform = DeviceUnknown (-1)
+    codec::write_string(body, xuid);       // XUID
+    codec::write_string(body, playfab_id); // PlayFabID (moved from SerializedSkin in Protocol 2225)
+    codec::write_string(body, "");         // PlatformChatID
+    binary::write_i32le(body, -1);         // BuildPlatform = DeviceUnknown (-1)
 
     // Skin (Protocol 2225 SerializedSkin: PlayFabID removed)
     var skin_id: u8[>..] = [];
@@ -153,34 +161,45 @@ fn encode_player_list_add_skin(
         codec::write_u32(body, skin_rgba.len as u32);
         body.append(skin_rgba);
     } else {
+        var def_rgba: u8[>..] = [];
+        skinbridge::generate_default_skin_rgba(skin_slim, def_rgba);
         binary::write_u32le(body, 64); // SkinImageWidth
         binary::write_u32le(body, 64); // SkinImageHeight
-        codec::write_u32(body, 64 * 64 * 4); // SkinData len = 16384
-        // Compact Steve-colored RGBA texture (skin/shirt/pants tones)
-        for row in 64 {
-            for col in 64 {
-                let is_head = row < 16 && col < 32;
-                let is_shirt = row >= 16 && row < 32;
-                if is_head {
-                    body.push(0xC6); body.push(0x96); body.push(0x74); body.push(0xFF);
-                } else if is_shirt {
-                    body.push(0x00); body.push(0xAA); body.push(0xAA); body.push(0xFF);
-                } else {
-                    body.push(0x3B); body.push(0x4C); body.push(0x9E); body.push(0xFF);
-                }
-            }
-        }
+        codec::write_u32(body, def_rgba.len as u32); // SkinData len = 16384
+        body.append(def_rgba);
     }
     codec::write_u32(body, 0); // Animations count
-    binary::write_u32le(body, 0); // CapeImageWidth
-    binary::write_u32le(body, 0); // CapeImageHeight
-    codec::write_u32(body, 0);    // CapeData len
+    let has_cape = cape_w > 0 && cape_h > 0 && cape_rgba.len == ((cape_w as i64) * cape_h * 4);
+    if has_cape {
+        binary::write_u32le(body, cape_w);
+        binary::write_u32le(body, cape_h);
+        codec::write_u32(body, cape_rgba.len as u32);
+        body.append(cape_rgba);
+    } else {
+        binary::write_u32le(body, 0); // CapeImageWidth
+        binary::write_u32le(body, 0); // CapeImageHeight
+        codec::write_u32(body, 0);    // CapeData len
+    }
     codec::write_u32(body, blockconv::skin_geometry_len() as u32);
     blockconv::append_skin_geometry(body); // Valid JSON defining geometry.humanoid.custom & customSlim
     codec::write_string(body, "1.26.66"); // GeometryDataEngineVersion (wire SemVersion for Protocol 2225 / 26.66)
     codec::write_u32(body, 0);            // AnimationData len
-    codec::write_string(body, "");        // CapeID
-    codec::write_string(body, skin_id);   // FullID
+    var eff_cape_id: u8[>..] = [];
+    if has_cape {
+        if cape_id.len > 0 {
+            eff_cape_id.append(cape_id);
+        } else {
+            format(eff_cape_id, "cape-", entity_id);
+        }
+    }
+    codec::write_string(body, eff_cape_id); // CapeID
+    var full_id: u8[>..] = [];
+    full_id.append(skin_id);
+    if eff_cape_id.len > 0 {
+        full_id.push('_');
+        full_id.append(eff_cape_id);
+    }
+    codec::write_string(body, full_id); // FullID
     body.push(if skin_slim { 0 } else { 1 }); // ArmSize: 0=Slim, 1=Wide
     binary::write_i32le(body, 0);         // SkinColor (Color.int32)
     codec::write_u32(body, 0);            // PersonaPieces count
@@ -200,6 +219,21 @@ fn encode_player_list_add_skin(
     wrap_game_batch(out, PK_PLAYER_LIST, body);
 }
 
+// Encode Bedrock PlayerList (0x3F) ActionAdd (variant=1, legacy=0) with real RGBA skin or default Steve/Alex fallback.
+fn encode_player_list_add_skin(
+    out:       u8[>..]&,
+    uuid:      const u8[16],
+    entity_id: i64,
+    username:  const u8[:],
+    skin_rgba: const u8[:],
+    skin_w:    u32,
+    skin_h:    u32,
+    skin_slim: bool,
+) {
+    var empty_cape: u8[>..] = [];
+    encode_player_list_add_full(out, uuid, entity_id, username, "", "", skin_rgba, skin_w, skin_h, skin_slim, empty_cape, 0, 0, "");
+}
+
 // Encode Bedrock PlayerList (0x3F) ActionAdd with default Steve skin.
 fn encode_player_list_add(out: u8[>..]&, uuid: const u8[16], entity_id: i64, username: const u8[:]) {
     var empty: u8[>..] = [];
@@ -216,8 +250,8 @@ fn encode_player_list_remove(out: u8[>..]&, uuid: const u8[16]) {
     wrap_game_batch(out, PK_PLAYER_LIST, body);
 }
 
-// Encode Bedrock PlayerSkin (0x5D) for runtime skin updates.
-fn encode_player_skin(
+// Encode Bedrock PlayerSkin (0x5D) for runtime skin & cape updates.
+fn encode_player_skin_full(
     out:       u8[>..]&,
     uuid:      const u8[16],
     entity_id: i64,
@@ -225,6 +259,10 @@ fn encode_player_skin(
     skin_w:    u32,
     skin_h:    u32,
     skin_slim: bool,
+    cape_rgba: const u8[:],
+    cape_w:    u32,
+    cape_h:    u32,
+    cape_id:   const u8[:],
 ) {
     let expected = (skin_w as i64) * skin_h * 4;
     if skin_w == 0 || skin_h == 0 || skin_rgba.len != expected { return; }
@@ -244,15 +282,37 @@ fn encode_player_skin(
     codec::write_u32(body, skin_rgba.len as u32);
     body.append(skin_rgba);
     codec::write_u32(body, 0); // Animations count
-    binary::write_u32le(body, 0); // CapeImageWidth
-    binary::write_u32le(body, 0); // CapeImageHeight
-    codec::write_u32(body, 0);    // CapeData len
+    let has_cape = cape_w > 0 && cape_h > 0 && cape_rgba.len == ((cape_w as i64) * cape_h * 4);
+    if has_cape {
+        binary::write_u32le(body, cape_w);
+        binary::write_u32le(body, cape_h);
+        codec::write_u32(body, cape_rgba.len as u32);
+        body.append(cape_rgba);
+    } else {
+        binary::write_u32le(body, 0); // CapeImageWidth
+        binary::write_u32le(body, 0); // CapeImageHeight
+        codec::write_u32(body, 0);    // CapeData len
+    }
     codec::write_u32(body, blockconv::skin_geometry_len() as u32);
     blockconv::append_skin_geometry(body);
     codec::write_string(body, "1.26.66");
     codec::write_u32(body, 0);
-    codec::write_string(body, "");
-    codec::write_string(body, skin_id);
+    var eff_cape_id: u8[>..] = [];
+    if has_cape {
+        if cape_id.len > 0 {
+            eff_cape_id.append(cape_id);
+        } else {
+            format(eff_cape_id, "cape-", entity_id);
+        }
+    }
+    codec::write_string(body, eff_cape_id);
+    var full_id: u8[>..] = [];
+    full_id.append(skin_id);
+    if eff_cape_id.len > 0 {
+        full_id.push('_');
+        full_id.append(eff_cape_id);
+    }
+    codec::write_string(body, full_id);
     body.push(if skin_slim { 0 } else { 1 });
     binary::write_i32le(body, 0);
     codec::write_u32(body, 0);
@@ -269,6 +329,20 @@ fn encode_player_skin(
     wrap_game_batch(out, PK_PLAYER_SKIN, body);
 }
 
+// Encode Bedrock PlayerSkin (0x5D) for runtime skin updates.
+fn encode_player_skin(
+    out:       u8[>..]&,
+    uuid:      const u8[16],
+    entity_id: i64,
+    skin_rgba: const u8[:],
+    skin_w:    u32,
+    skin_h:    u32,
+    skin_slim: bool,
+) {
+    var empty_cape: u8[>..] = [];
+    encode_player_skin_full(out, uuid, entity_id, skin_rgba, skin_w, skin_h, skin_slim, empty_cape, 0, 0, "");
+}
+
 fn contains_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || hay.len < needle.len { return false; }
     var i: i64 = 0;
@@ -279,33 +353,84 @@ fn contains_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
     return false;
 }
 
-// Decode Bedrock PlayerSkin (0x5D): extracts SkinImageWidth, SkinImageHeight, slim flag, and RGBA bytes.
-fn decode_player_skin(payload: const u8[:], out_rgba: u8[>..]&) -> u32, u32, bool, bool {
+// Decode Bedrock PlayerSkin (0x5D): extracts SkinImageWidth, SkinImageHeight, slim flag,
+// SkinData RGBA bytes, and optional CapeImageWidth, CapeImageHeight, CapeData RGBA bytes.
+fn decode_player_skin_with_cape(
+    payload:       const u8[:],
+    out_rgba:      u8[>..]&,
+    out_cape_rgba: u8[>..]&,
+) -> u32, u32, bool, u32, u32, bool {
     out_rgba.clear();
-    if payload.len < 24 { return 0, 0, false, false; }
+    out_cape_rgba.clear();
+    if payload.len < 24 { return 0, 0, false, 0, 0, false; }
     var off: i64 = 16; // skip UUID (16 bytes)
     let _, n1, ok1 = codec::read_string(payload, off, 256); // SkinID
-    if !ok1 { return 0, 0, false, false; }
+    if !ok1 { return 0, 0, false, 0, 0, false; }
     off += n1;
     let patch, n3, ok3 = codec::read_string(payload, off, 4096); // SkinResourcePatch (PlayFabID removed in Protocol 2225)
-    if !ok3 { return 0, 0, false, false; }
+    if !ok3 { return 0, 0, false, 0, 0, false; }
     off += n3;
     let slim = contains_bytes(patch, "customSlim") || contains_bytes(patch, "slim");
-    if off + 8 > payload.len { return 0, 0, false, false; }
+    if off + 8 > payload.len { return 0, 0, false, 0, 0, false; }
     let w, okw = binary::read_u32le(payload, off);
     let h, okh = binary::read_u32le(payload, off + 4);
-    if !okw || !okh { return 0, 0, false, false; }
+    if !okw || !okh { return 0, 0, false, 0, 0, false; }
     off += 8;
     let dlen_i, nd, okd = codec::read_i32(payload, off);
-    if !okd || dlen_i <= 0 { return 0, 0, false, false; }
+    if !okd || dlen_i <= 0 { return 0, 0, false, 0, 0, false; }
     off += nd;
     let dlen = dlen_i as i64;
     let expected = (w as i64) * h * 4;
     if w == 0 || h == 0 || dlen != expected || dlen > 262144 || off + dlen > payload.len {
-        return 0, 0, false, false;
+        return 0, 0, false, 0, 0, false;
     }
     for i in dlen { out_rgba.push(payload[off + i]); }
-    return w, h, slim, true;
+    off += dlen;
+
+    // Parse optional SkinAnimations + CapeData (if present and well-formed).
+    var cape_w: u32 = 0;
+    var cape_h: u32 = 0;
+    let anim_cnt, na, oka = codec::read_i32(payload, off);
+    if oka && anim_cnt >= 0 && anim_cnt <= 32 {
+        off += na;
+        var anim_ok = true;
+        for _ in anim_cnt {
+            if off + 8 > payload.len { anim_ok = false; break; }
+            off += 8; // ImageWidth, ImageHeight
+            let alen_i, nal, okal = codec::read_i32(payload, off);
+            if !okal || alen_i < 0 || off + nal + alen_i + 12 > payload.len {
+                anim_ok = false;
+                break;
+            }
+            off += nal + alen_i + 12; // ImageData + AnimationType(4) + FrameCount(4) + ExpressionType(4)
+        }
+        if anim_ok && off + 8 <= payload.len {
+            let cw, okcw = binary::read_u32le(payload, off);
+            let ch, okch = binary::read_u32le(payload, off + 4);
+            off += 8;
+            if okcw && okch && cw > 0 && ch > 0 {
+                let clen_i, nc, okc = codec::read_i32(payload, off);
+                if okc && clen_i > 0 {
+                    off += nc;
+                    let clen = clen_i as i64;
+                    let cexp = (cw as i64) * ch * 4;
+                    if clen == cexp && clen <= 8192 && off + clen <= payload.len {
+                        for i in clen { out_cape_rgba.push(payload[off + i]); }
+                        cape_w = cw;
+                        cape_h = ch;
+                    }
+                }
+            }
+        }
+    }
+    return w, h, slim, cape_w, cape_h, true;
+}
+
+// Decode Bedrock PlayerSkin (0x5D): extracts SkinImageWidth, SkinImageHeight, slim flag, and RGBA bytes.
+fn decode_player_skin(payload: const u8[:], out_rgba: u8[>..]&) -> u32, u32, bool, bool {
+    var dummy_cape: u8[>..] = [];
+    let w, h, slim, _, _, ok = decode_player_skin_with_cape(payload, out_rgba, dummy_cape);
+    return w, h, slim, ok;
 }
 
 // Encode Bedrock AddPlayer (0x0C) so Bedrock clients see Java (and other Bedrock) players.

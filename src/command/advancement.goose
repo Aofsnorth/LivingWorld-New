@@ -1,72 +1,35 @@
-// Vanilla Java 26.3 per-player Advancement state tracking (story, nether, end trees),
-// parent/child DAG traversal (only/from/through/until/everything), and core gameplay triggers.
+// Vanilla Java 26.3 per-player Advancement state tracking (128-bit bitmask across all 5 tabs),
+// parent/child DAG traversal (only/from/through/until/everything), pending toast queue, and gameplay triggers.
 namespace command;
 
 import std;
 import world.world;
 import command.parser;
-
-const ADV_COUNT: i64 = 30;
-
-struct AdvancementSpec {
-    id:        const u8[:] = "",
-    parent_id: i64         = -1, // -1 for root advancements
-    tree:      const u8[:] = "",
-}
+import command.advancement_data;
 
 struct PlayerAdvancements {
-    username:       u8[..32] = "",
-    completed_mask: u64      = 0,
-    trigger_count:  i32      = 0,
+    username:      u8[..32] = "",
+    mask_lo:       u64      = 0,
+    mask_hi:       u64      = 0,
+    pending_lo:    u64      = 0,
+    pending_hi:    u64      = 0,
+    trigger_count: i32      = 0,
 }
 
 root struct AdvancementStore {
-    players: PlayerAdvancements[>..] = [],
+    players:         PlayerAdvancements[>..] = [],
+    pending_players: i32                     = 0,
 }
 
 var g_advancements = AdvancementStore {};
 
 fn reset_advancements() {
     g_advancements.players.clear();
+    g_advancements.pending_players = 0;
 }
 
-fn advancement_spec_at(idx: i64) -> AdvancementSpec {
-    return match idx {
-        // Story tree (0..15)
-        0 => AdvancementSpec { id: "minecraft:story/root", parent_id: -1, tree: "story" },
-        1 => AdvancementSpec { id: "minecraft:story/mine_stone", parent_id: 0, tree: "story" },
-        2 => AdvancementSpec { id: "minecraft:story/upgrade_tools", parent_id: 1, tree: "story" },
-        3 => AdvancementSpec { id: "minecraft:story/smelt_iron", parent_id: 2, tree: "story" },
-        4 => AdvancementSpec { id: "minecraft:story/obtain_armor", parent_id: 3, tree: "story" },
-        5 => AdvancementSpec { id: "minecraft:story/lava_bucket", parent_id: 3, tree: "story" },
-        6 => AdvancementSpec { id: "minecraft:story/iron_tools", parent_id: 3, tree: "story" },
-        7 => AdvancementSpec { id: "minecraft:story/deflect_arrow", parent_id: 4, tree: "story" },
-        8 => AdvancementSpec { id: "minecraft:story/form_obsidian", parent_id: 5, tree: "story" },
-        9 => AdvancementSpec { id: "minecraft:story/mine_diamond", parent_id: 6, tree: "story" },
-        10 => AdvancementSpec { id: "minecraft:story/enter_the_nether", parent_id: 8, tree: "story" },
-        11 => AdvancementSpec { id: "minecraft:story/shiny_gear", parent_id: 9, tree: "story" },
-        12 => AdvancementSpec { id: "minecraft:story/enchant_item", parent_id: 9, tree: "story" },
-        13 => AdvancementSpec { id: "minecraft:story/cure_zombie_villager", parent_id: 10, tree: "story" },
-        14 => AdvancementSpec { id: "minecraft:story/follow_ender_eye", parent_id: 10, tree: "story" },
-        15 => AdvancementSpec { id: "minecraft:story/enter_the_end", parent_id: 14, tree: "story" },
-        // Nether tree (16..23)
-        16 => AdvancementSpec { id: "minecraft:nether/root", parent_id: -1, tree: "nether" },
-        17 => AdvancementSpec { id: "minecraft:nether/return_to_sender", parent_id: 16, tree: "nether" },
-        18 => AdvancementSpec { id: "minecraft:nether/find_bastion", parent_id: 16, tree: "nether" },
-        19 => AdvancementSpec { id: "minecraft:nether/obtain_ancient_debris", parent_id: 16, tree: "nether" },
-        20 => AdvancementSpec { id: "minecraft:nether/find_fortress", parent_id: 16, tree: "nether" },
-        21 => AdvancementSpec { id: "minecraft:nether/obtain_blaze_rod", parent_id: 20, tree: "nether" },
-        22 => AdvancementSpec { id: "minecraft:nether/brew_potion", parent_id: 21, tree: "nether" },
-        23 => AdvancementSpec { id: "minecraft:nether/summon_wither", parent_id: 21, tree: "nether" },
-        // End tree (24..29)
-        24 => AdvancementSpec { id: "minecraft:end/root", parent_id: -1, tree: "end" },
-        25 => AdvancementSpec { id: "minecraft:end/kill_dragon", parent_id: 24, tree: "end" },
-        26 => AdvancementSpec { id: "minecraft:end/dragon_egg", parent_id: 25, tree: "end" },
-        27 => AdvancementSpec { id: "minecraft:end/enter_end_gateway", parent_id: 25, tree: "end" },
-        28 => AdvancementSpec { id: "minecraft:end/find_end_city", parent_id: 27, tree: "end" },
-        29 => AdvancementSpec { id: "minecraft:end/elytra", parent_id: 28, tree: "end" },
-        _ => AdvancementSpec {},
-    };
+fn has_pending_notifications(store: AdvancementStore&) -> bool {
+    return store.pending_players > 0;
 }
 
 fn find_advancement_index(raw_id: const u8[:]) -> i64 {
@@ -97,14 +60,6 @@ fn ensure_adv_player(store: AdvancementStore&, username: const u8[:]) -> i64 {
     return store.players.len - 1;
 }
 
-fn adv_bit(idx: i64) -> u64 {
-    return (1 as u64) << (idx as u64);
-}
-
-fn adv_all_mask() -> u64 {
-    return ((1 as u64) << (ADV_COUNT as u64)) - 1;
-}
-
 fn popcount_u64(mask: u64) -> i32 {
     var m = mask;
     var c: i32 = 0;
@@ -115,147 +70,477 @@ fn popcount_u64(mask: u64) -> i32 {
     return c;
 }
 
+fn adv_bit_at(idx: i64) -> u64, u64 {
+    if idx < 0 || idx >= ADV_COUNT { return 0, 0; }
+    if idx < 64 {
+        return (1 as u64) << (idx as u64), 0;
+    }
+    return 0, (1 as u64) << ((idx - 64) as u64);
+}
+
+fn adv_has_bit(lo: u64, hi: u64, idx: i64) -> bool {
+    let blo, bhi = adv_bit_at(idx);
+    return (lo & blo) != 0 || (hi & bhi) != 0;
+}
+
+fn adv_all_masks() -> u64, u64 {
+    if ADV_COUNT <= 0 { return 0, 0; }
+    if ADV_COUNT < 64 {
+        return ((1 as u64) << (ADV_COUNT as u64)) - 1, 0;
+    }
+    let lo = ~(0 as u64);
+    if ADV_COUNT >= 128 {
+        return lo, ~(0 as u64);
+    }
+    let hi = ((1 as u64) << ((ADV_COUNT - 64) as u64)) - 1;
+    return lo, hi;
+}
+
+fn adv_popcount(lo: u64, hi: u64) -> i32 {
+    return popcount_u64(lo) + popcount_u64(hi);
+}
+
+fn adv_get_masks(store: AdvancementStore&, username: const u8[:]) -> u64, u64 {
+    let pidx = find_adv_player_index(store, username);
+    if pidx < 0 { return 0, 0; }
+    return store.players[pidx].mask_lo, store.players[pidx].mask_hi;
+}
+
+fn adv_set_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi: u64) {
+    let pidx = ensure_adv_player(store, username);
+    let all_lo, all_hi = adv_all_masks();
+    store.players[pidx].mask_lo = lo & all_lo;
+    store.players[pidx].mask_hi = hi & all_hi;
+}
+
+fn adv_take_pending(store: AdvancementStore&, username: const u8[:]) -> u64, u64 {
+    let pidx = find_adv_player_index(store, username);
+    if pidx < 0 { return 0, 0; }
+    let plo = store.players[pidx].pending_lo;
+    let phi = store.players[pidx].pending_hi;
+    if plo != 0 || phi != 0 {
+        store.players[pidx].pending_lo = 0;
+        store.players[pidx].pending_hi = 0;
+        if store.pending_players > 0 { store.pending_players--; }
+    }
+    return plo, phi;
+}
+
 fn adv_has(store: AdvancementStore&, username: const u8[:], adv_id: const u8[:]) -> bool {
     let aidx = find_advancement_index(adv_id);
     if aidx < 0 { return false; }
     let pidx = find_adv_player_index(store, username);
     if pidx < 0 { return false; }
-    return (store.players[pidx].completed_mask & adv_bit(aidx)) != 0;
+    return adv_has_bit(store.players[pidx].mask_lo, store.players[pidx].mask_hi, aidx);
 }
 
 fn adv_completed_count(store: AdvancementStore&, username: const u8[:]) -> i32 {
     let pidx = find_adv_player_index(store, username);
     if pidx < 0 { return 0; }
-    return popcount_u64(store.players[pidx].completed_mask);
+    return adv_popcount(store.players[pidx].mask_lo, store.players[pidx].mask_hi);
 }
 
-fn adv_ancestors_mask(idx: i64) -> u64 {
-    var mask: u64 = 0;
+fn adv_xp_reward_for_masks(lo: u64, hi: u64) -> i32 {
+    var total: i32 = 0;
+    for i in ADV_COUNT {
+        if adv_has_bit(lo, hi, i) {
+            total += advancement_spec_at(i).xp_reward;
+        }
+    }
+    return total;
+}
+
+fn adv_ancestors_masks(idx: i64) -> u64, u64 {
+    var lo: u64 = 0;
+    var hi: u64 = 0;
     var cur = idx;
     var steps: i32 = 0;
-    while cur >= 0 && cur < ADV_COUNT && steps < 32 {
-        mask = mask | adv_bit(cur);
+    while cur >= 0 && cur < ADV_COUNT && steps < 64 {
+        let blo, bhi = adv_bit_at(cur);
+        lo = lo | blo;
+        hi = hi | bhi;
         cur = advancement_spec_at(cur).parent_id;
         steps++;
     }
-    return mask;
+    return lo, hi;
 }
 
-fn adv_descendants_mask(idx: i64) -> u64 {
-    var mask: u64 = adv_bit(idx);
+fn adv_descendants_masks(idx: i64) -> u64, u64 {
+    var lo, hi = adv_bit_at(idx);
     var changed = true;
     while changed {
         changed = false;
         for i in ADV_COUNT {
-            let b = adv_bit(i);
-            if (mask & b) != 0 { continue; }
+            if adv_has_bit(lo, hi, i) { continue; }
             let par = advancement_spec_at(i).parent_id;
-            if par >= 0 && (mask & adv_bit(par)) != 0 {
-                mask = mask | b;
+            if par >= 0 && adv_has_bit(lo, hi, par) {
+                let blo, bhi = adv_bit_at(i);
+                lo = lo | blo;
+                hi = hi | bhi;
                 changed = true;
             }
         }
     }
-    return mask;
+    return lo, hi;
 }
 
-// Compute mask for vanilla /advancement mode: "everything", "only", "from", "until", "through".
-fn adv_mode_mask(mode: const u8[:], adv_idx: i64) -> u64, bool {
-    if mode == "everything" { return adv_all_mask(), true; }
-    if adv_idx < 0 || adv_idx >= ADV_COUNT { return 0, false; }
-    if mode == "only" { return adv_bit(adv_idx), true; }
-    if mode == "from" { return adv_descendants_mask(adv_idx), true; }
-    if mode == "until" { return adv_ancestors_mask(adv_idx), true; }
-    if mode == "through" { return adv_ancestors_mask(adv_idx) | adv_descendants_mask(adv_idx), true; }
-    return 0, false;
+// Compute 128-bit mask for vanilla /advancement mode: "everything", "only", "from", "until", "through".
+fn adv_mode_masks(mode: const u8[:], adv_idx: i64) -> u64, u64, bool {
+    if mode == "everything" {
+        let alo, ahi = adv_all_masks();
+        return alo, ahi, true;
+    }
+    if adv_idx < 0 || adv_idx >= ADV_COUNT { return 0, 0, false; }
+    if mode == "only" {
+        let blo, bhi = adv_bit_at(adv_idx);
+        return blo, bhi, true;
+    }
+    if mode == "from" {
+        let dlo, dhi = adv_descendants_masks(adv_idx);
+        return dlo, dhi, true;
+    }
+    if mode == "until" {
+        let alo, ahi = adv_ancestors_masks(adv_idx);
+        return alo, ahi, true;
+    }
+    if mode == "through" {
+        let alo, ahi = adv_ancestors_masks(adv_idx);
+        let dlo, dhi = adv_descendants_masks(adv_idx);
+        return alo | dlo, ahi | dhi, true;
+    }
+    return 0, 0, false;
 }
 
-// Grant or revoke a bitmask of advancements for one player; returns number of changed advancements.
-fn adv_apply_mask(store: AdvancementStore&, username: const u8[:], mask: u64, granting: bool) -> i32 {
+// Grant or revoke a 128-bit mask of advancements for one player; queues newly granted bits in pending.
+fn adv_apply_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi: u64, granting: bool) -> i32 {
     let pidx = ensure_adv_player(store, username);
-    let prev = store.players[pidx].completed_mask;
-    let next = if granting { prev | mask } else { prev & (~mask) };
-    store.players[pidx].completed_mask = next;
-    return popcount_u64(prev ^ next);
+    let prev_lo = store.players[pidx].mask_lo;
+    let prev_hi = store.players[pidx].mask_hi;
+    let next_lo = if granting { prev_lo | lo } else { prev_lo & (~lo) };
+    let next_hi = if granting { prev_hi | hi } else { prev_hi & (~hi) };
+    let diff_lo = prev_lo ^ next_lo;
+    let diff_hi = prev_hi ^ next_hi;
+    store.players[pidx].mask_lo = next_lo;
+    store.players[pidx].mask_hi = next_hi;
+    let had_pending = store.players[pidx].pending_lo != 0 || store.players[pidx].pending_hi != 0;
+    if granting {
+        store.players[pidx].pending_lo = store.players[pidx].pending_lo | diff_lo;
+        store.players[pidx].pending_hi = store.players[pidx].pending_hi | diff_hi;
+    } else {
+        store.players[pidx].pending_lo = store.players[pidx].pending_lo & (~diff_lo);
+        store.players[pidx].pending_hi = store.players[pidx].pending_hi & (~diff_hi);
+    }
+    let now_pending = store.players[pidx].pending_lo != 0 || store.players[pidx].pending_hi != 0;
+    if !had_pending && now_pending {
+        store.pending_players++;
+    } else if had_pending && !now_pending && store.pending_players > 0 {
+        store.pending_players--;
+    }
+    return adv_popcount(diff_lo, diff_hi);
 }
 
-// Core gameplay triggers (deterministic, zero-heap).
+fn adv_or_bit(lo: u64&, hi: u64&, idx: i64) {
+    let blo, bhi = adv_bit_at(idx);
+    lo = lo | blo;
+    hi = hi | bhi;
+}
+
+fn adv_commit_trigger(store: AdvancementStore&, username: const u8[:], lo: u64, hi: u64) -> i32 {
+    if lo == 0 && hi == 0 { return 0; }
+    let pidx = ensure_adv_player(store, username);
+    store.players[pidx].trigger_count++;
+    return adv_apply_masks(store, username, lo, hi, true);
+}
+
+// Generic single-advancement trigger by canonical ID.
+fn trigger_grant_id(store: AdvancementStore&, username: const u8[:], adv_id: const u8[:]) -> i32 {
+    let idx = find_advancement_index(adv_id);
+    if idx < 0 { return 0; }
+    let lo, hi = adv_bit_at(idx);
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+// Comprehensive gameplay triggers (deterministic, zero-heap).
 fn trigger_inventory_changed(store: AdvancementStore&, username: const u8[:], raw_item: const u8[:]) -> i32 {
     let lc = lower_copy96(raw_item);
     let item_name = strip_minecraft_prefix(lc);
-    var mask: u64 = 0;
-    if item_name == "crafting_table" || item_name == "oak_log" || item_name == "spruce_log" || item_name == "birch_log" {
-        mask = mask | adv_bit(0); // story/root
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+
+    // Story tab triggers
+    if item_name == "crafting_table" || item_name == "oak_log" || item_name == "spruce_log"
+        || item_name == "birch_log" || item_name == "jungle_log" || item_name == "acacia_log"
+        || item_name == "dark_oak_log" || item_name == "mangrove_log" || item_name == "cherry_log"
+    {
+        adv_or_bit(lo, hi, 0); // story/root
     }
     if item_name == "cobblestone" || item_name == "cobbled_deepslate" || item_name == "blackstone" {
-        mask = mask | adv_bit(0) | adv_bit(1); // story/mine_stone
+        adv_or_bit(lo, hi, 0); // story/root
+        adv_or_bit(lo, hi, 1); // story/mine_stone
     }
     if item_name == "stone_pickaxe" {
-        mask = mask | adv_bit(2); // story/upgrade_tools
+        adv_or_bit(lo, hi, 2); // story/upgrade_tools
     }
     if item_name == "iron_ingot" {
-        mask = mask | adv_bit(3); // story/smelt_iron
+        adv_or_bit(lo, hi, 3); // story/smelt_iron
     }
-    if item_name == "iron_helmet" || item_name == "iron_chestplate" || item_name == "iron_leggings" || item_name == "iron_boots" {
-        mask = mask | adv_bit(4); // story/obtain_armor
+    if item_name == "iron_helmet" || item_name == "iron_chestplate"
+        || item_name == "iron_leggings" || item_name == "iron_boots"
+    {
+        adv_or_bit(lo, hi, 4); // story/obtain_armor
     }
     if item_name == "lava_bucket" {
-        mask = mask | adv_bit(5); // story/lava_bucket
+        adv_or_bit(lo, hi, 5); // story/lava_bucket
     }
     if item_name == "iron_pickaxe" {
-        mask = mask | adv_bit(6); // story/iron_tools
+        adv_or_bit(lo, hi, 6); // story/iron_tools
     }
     if item_name == "obsidian" {
-        mask = mask | adv_bit(8); // story/form_obsidian
+        adv_or_bit(lo, hi, 8); // story/form_obsidian
     }
     if item_name == "diamond" {
-        mask = mask | adv_bit(9); // story/mine_diamond
+        adv_or_bit(lo, hi, 9); // story/mine_diamond
     }
-    if item_name == "diamond_helmet" || item_name == "diamond_chestplate" || item_name == "diamond_leggings" || item_name == "diamond_boots" {
-        mask = mask | adv_bit(11); // story/shiny_gear
+    if item_name == "diamond_helmet" || item_name == "diamond_chestplate"
+        || item_name == "diamond_leggings" || item_name == "diamond_boots"
+    {
+        adv_or_bit(lo, hi, 11); // story/shiny_gear
     }
+
+    // Nether tab triggers
     if item_name == "ancient_debris" {
-        mask = mask | adv_bit(19); // nether/obtain_ancient_debris
+        adv_or_bit(lo, hi, 19); // nether/obtain_ancient_debris
+    }
+    if item_name == "crying_obsidian" {
+        adv_or_bit(lo, hi, 22); // nether/obtain_crying_obsidian
+    }
+    if item_name == "netherite_helmet" || item_name == "netherite_chestplate"
+        || item_name == "netherite_leggings" || item_name == "netherite_boots"
+    {
+        adv_or_bit(lo, hi, 27); // nether/netherite_armor
+    }
+    if item_name == "wither_skeleton_skull" {
+        adv_or_bit(lo, hi, 29); // nether/get_wither_skull
     }
     if item_name == "blaze_rod" {
-        mask = mask | adv_bit(21); // nether/obtain_blaze_rod
+        adv_or_bit(lo, hi, 30); // nether/obtain_blaze_rod
     }
+    if item_name == "potion" || item_name == "splash_potion" || item_name == "lingering_potion" {
+        adv_or_bit(lo, hi, 35); // nether/brew_potion
+    }
+
+    // End tab triggers
     if item_name == "dragon_egg" {
-        mask = mask | adv_bit(26); // end/dragon_egg
+        adv_or_bit(lo, hi, 42); // end/dragon_egg
+    }
+    if item_name == "dragon_breath" {
+        adv_or_bit(lo, hi, 45); // end/dragon_breath
     }
     if item_name == "elytra" {
-        mask = mask | adv_bit(29); // end/elytra
+        adv_or_bit(lo, hi, 47); // end/elytra
     }
-    if mask == 0 { return 0; }
-    let pidx = ensure_adv_player(store, username);
-    store.players[pidx].trigger_count++;
-    return adv_apply_mask(store, username, mask, true);
+
+    // Husbandry tab triggers
+    if item_name == "honey_bottle" {
+        adv_or_bit(lo, hi, 92); // husbandry/root
+        adv_or_bit(lo, hi, 93); // husbandry/safely_harvest_honey
+    }
+    if item_name == "tadpole_bucket" {
+        adv_or_bit(lo, hi, 92);  // husbandry/root
+        adv_or_bit(lo, hi, 101); // husbandry/tadpole_in_a_bucket
+    }
+    if item_name == "sniffer_egg" {
+        adv_or_bit(lo, hi, 92);  // husbandry/root
+        adv_or_bit(lo, hi, 102); // husbandry/obtain_sniffer_egg
+    }
+    if item_name == "cod_bucket" || item_name == "salmon_bucket"
+        || item_name == "pufferfish_bucket" || item_name == "tropical_fish_bucket"
+    {
+        adv_or_bit(lo, hi, 92);  // husbandry/root
+        adv_or_bit(lo, hi, 110); // husbandry/tactical_fishing
+    }
+    if item_name == "netherite_hoe" {
+        adv_or_bit(lo, hi, 92);  // husbandry/root
+        adv_or_bit(lo, hi, 114); // husbandry/obtain_netherite_hoe
+    }
+    if item_name == "axolotl_bucket" {
+        adv_or_bit(lo, hi, 92);  // husbandry/root
+        adv_or_bit(lo, hi, 117); // husbandry/axolotl_in_a_bucket
+    }
+    if item_name == "armadillo_scute" {
+        adv_or_bit(lo, hi, 92);  // husbandry/root
+        adv_or_bit(lo, hi, 121); // husbandry/brush_armadillo
+    }
+
+    return adv_commit_trigger(store, username, lo, hi);
 }
 
 fn trigger_dimension_changed(store: AdvancementStore&, username: const u8[:], dim: i32) -> i32 {
-    var mask: u64 = 0;
+    var lo: u64 = 0;
+    var hi: u64 = 0;
     if dim == world::DIM_NETHER {
-        mask = adv_bit(10) | adv_bit(16); // story/enter_the_nether + nether/root
+        adv_or_bit(lo, hi, 10); // story/enter_the_nether
+        adv_or_bit(lo, hi, 16); // nether/root
     } else if dim == world::DIM_END {
-        mask = adv_bit(15) | adv_bit(24); // story/enter_the_end + end/root
+        adv_or_bit(lo, hi, 15); // story/enter_the_end
+        adv_or_bit(lo, hi, 40); // end/root
     }
-    if mask == 0 { return 0; }
-    let pidx = ensure_adv_player(store, username);
-    store.players[pidx].trigger_count++;
-    return adv_apply_mask(store, username, mask, true);
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn is_hostile_mob_name(mob_name: const u8[:]) -> bool {
+    return mob_name == "zombie" || mob_name == "skeleton" || mob_name == "creeper"
+        || mob_name == "spider" || mob_name == "cave_spider" || mob_name == "enderman"
+        || mob_name == "witch" || mob_name == "slime" || mob_name == "magma_cube"
+        || mob_name == "blaze" || mob_name == "wither_skeleton" || mob_name == "piglin_brute"
+        || mob_name == "pillager" || mob_name == "vindicator" || mob_name == "evoker"
+        || mob_name == "ravager" || mob_name == "phantom" || mob_name == "drowned"
+        || mob_name == "husk" || mob_name == "stray" || mob_name == "bogged"
+        || mob_name == "hoglin" || mob_name == "zoglin" || mob_name == "shulker"
+        || mob_name == "guardian" || mob_name == "elder_guardian" || mob_name == "silverfish"
+        || mob_name == "endermite" || mob_name == "vex" || mob_name == "warden"
+        || mob_name == "wither";
 }
 
 fn trigger_entity_killed(store: AdvancementStore&, username: const u8[:], raw_mob: const u8[:]) -> i32 {
     let lc = lower_copy96(raw_mob);
     let mob_name = strip_minecraft_prefix(lc);
-    var mask: u64 = 0;
+    var lo: u64 = 0;
+    var hi: u64 = 0;
     if mob_name == "ender_dragon" {
-        mask = adv_bit(25); // end/kill_dragon
+        adv_or_bit(lo, hi, 41); // end/kill_dragon
     } else if mob_name == "ghast" {
-        mask = adv_bit(17); // nether/return_to_sender
+        adv_or_bit(lo, hi, 17); // nether/return_to_sender
+    } else if mob_name == "breeze" {
+        adv_or_bit(lo, hi, 49); // adventure/root
+        adv_or_bit(lo, hi, 52); // adventure/kill_a_mob
+        adv_or_bit(lo, hi, 85); // adventure/blowback
+    } else if is_hostile_mob_name(mob_name) {
+        adv_or_bit(lo, hi, 49); // adventure/root
+        adv_or_bit(lo, hi, 52); // adventure/kill_a_mob
     }
-    if mask == 0 { return 0; }
-    let pidx = ensure_adv_player(store, username);
-    store.players[pidx].trigger_count++;
-    return adv_apply_mask(store, username, mask, true);
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_enchant_item(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    let lo, hi = adv_bit_at(12); // story/enchant_item
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_deflect_arrow(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    let lo, hi = adv_bit_at(7); // story/deflect_arrow
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_brew_potion(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    let lo, hi = adv_bit_at(35); // nether/brew_potion
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_summon_wither(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    let lo, hi = adv_bit_at(34); // nether/summon_wither
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_create_beacon(store: AdvancementStore&, username: const u8[:], full_power: bool) -> i32 {
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    adv_or_bit(lo, hi, 36); // nether/create_beacon
+    if full_power {
+        adv_or_bit(lo, hi, 38); // nether/create_full_beacon
+    }
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_sleep_in_bed(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    adv_or_bit(lo, hi, 49); // adventure/root
+    adv_or_bit(lo, hi, 62); // adventure/sleep_in_bed
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_villager_trade(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    adv_or_bit(lo, hi, 49); // adventure/root
+    adv_or_bit(lo, hi, 54); // adventure/trade
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_shoot_projectile(store: AdvancementStore&, username: const u8[:], is_crossbow: bool) -> i32 {
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    adv_or_bit(lo, hi, 49); // adventure/root
+    if is_crossbow {
+        adv_or_bit(lo, hi, 57); // adventure/ol_betsy
+    } else {
+        adv_or_bit(lo, hi, 68); // adventure/shoot_arrow
+    }
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_totem_used(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    adv_or_bit(lo, hi, 49); // adventure/root
+    adv_or_bit(lo, hi, 70); // adventure/totem_of_undying
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_tame_animal(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    adv_or_bit(lo, hi, 92); // husbandry/root
+    adv_or_bit(lo, hi, 97); // husbandry/tame_an_animal
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_breed_animal(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    adv_or_bit(lo, hi, 92); // husbandry/root
+    adv_or_bit(lo, hi, 94); // husbandry/breed_an_animal
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_plant_seed(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    adv_or_bit(lo, hi, 92);  // husbandry/root
+    adv_or_bit(lo, hi, 103); // husbandry/plant_seed
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_fish_caught(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    adv_or_bit(lo, hi, 92); // husbandry/root
+    adv_or_bit(lo, hi, 99); // husbandry/fishy_business
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_consume_food(store: AdvancementStore&, username: const u8[:]) -> i32 {
+    let lo, hi = adv_bit_at(92); // husbandry/root
+    return adv_commit_trigger(store, username, lo, hi);
+}
+
+fn trigger_structure_entered(store: AdvancementStore&, username: const u8[:], raw_structure: const u8[:]) -> i32 {
+    let lc = lower_copy96(raw_structure);
+    let name = strip_minecraft_prefix(lc);
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    if name == "stronghold" {
+        adv_or_bit(lo, hi, 14); // story/follow_ender_eye
+    } else if name == "bastion_remnant" || name == "bastion" {
+        adv_or_bit(lo, hi, 18); // nether/find_bastion
+    } else if name == "fortress" || name == "nether_fortress" {
+        adv_or_bit(lo, hi, 21); // nether/find_fortress
+    } else if name == "end_city" {
+        adv_or_bit(lo, hi, 46); // end/find_end_city
+    } else if name == "trial_chambers" || name == "trial_chamber" {
+        adv_or_bit(lo, hi, 49); // adventure/root
+        adv_or_bit(lo, hi, 63); // adventure/minecraft_trials_edition
+    }
+    return adv_commit_trigger(store, username, lo, hi);
 }

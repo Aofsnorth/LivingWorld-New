@@ -86,7 +86,14 @@ fn tick_pending_leaves(w: world::World&, r: rng&, budget: i32, out_drops: LeafDr
 
 fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, out_drops: LeafDrop[>..]&) {
     let id, ok = world::get_block_if_loaded(w, x, y, z);
-    if !ok || blocks::is_air_like(id) { return; }
+    if !ok { return; }
+    tick_block_state_collect_drops(w, r, x, y, z, id, out_drops);
+}
+
+// The driver already knows the loaded chunk. Reuse its sampled state without
+// another world lookup; retain exactly the same random draws and mutations.
+fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16, out_drops: LeafDrop[>..]&) {
+    if id == blocks::STONE || id == blocks::DIRT || id == blocks::BEDROCK || blocks::is_air_like(id) { return; }
 
     let is_grass = id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1;
     let is_mycel = id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;
@@ -311,8 +318,8 @@ fn tick_world_near_players_collect_drops(
 ) {
     let t_start = clock_ns();
     let nchunks = w.chunks.len;
-    if nchunks == 0 || centers.len == 0 { return; }
-    let sp = if speed > 0 { speed } else { DEFAULT_RANDOM_TICK_SPEED };
+    if nchunks == 0 || centers.len == 0 || speed <= 0 { return; }
+    let sp = speed;
     let radius = if sim_dist > 0 { sim_dist } else { DEFAULT_SIM_DISTANCE };
     if g_rt_cursor >= nchunks { g_rt_cursor = 0; }
     var scanned: i64 = 0;
@@ -325,21 +332,30 @@ fn tick_world_near_players_collect_drops(
         let cx = w.chunks[ci].cx;
         let cz = w.chunks[ci].cz;
         if is_chunk_near_any_player(cx, cz, centers, radius) {
+            var exhausted = false;
             for sec in chunk::SECTIONS {
                 let unif, ublk = chunk::is_section_uniform_block(w.chunks[ci], sec);
                 if unif && blocks::is_air_like(ublk) { continue; }
-                for _ in sp {
+                for sample in sp {
+                    // High operator-configured speeds must not bypass the
+                    // existing per-tick work budget inside a single section.
+                    if sp > 64 && (sample & 63) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
+                        exhausted = true;
+                        break;
+                    }
                     let lx = r.rand_int(16) as i32;
                     let ly = chunk::MIN_Y + sec * 16 + (r.rand_int(16) as i32);
                     let lz = r.rand_int(16) as i32;
                     let wx = cx * 16 + lx;
                     let wz = cz * 16 + lz;
                     if dim == world::DIM_OVERWORLD {
-                        tick_block_collect_drops(w, r, wx, ly, wz, out_drops);
+                        let id = chunk::get_block(w.chunks[ci], lx, ly, lz);
+                        tick_block_state_collect_drops(w, r, wx, ly, wz, id, out_drops);
                     } else {
                         let _ = try_decay_leaf_dim(w, dim, r, wx, ly, wz, out_drops);
                     }
                 }
+                if exhausted { break; }
             }
         }
         ci++;
@@ -352,8 +368,8 @@ fn tick_world_near_players_collect_drops(
 fn tick_world_collect_drops(w: world::World&, r: rng&, speed: i32, out_drops: LeafDrop[>..]&) {
     let t_start = clock_ns();
     let nchunks = w.chunks.len;
-    if nchunks == 0 { return; }
-    let sp = if speed > 0 { speed } else { DEFAULT_RANDOM_TICK_SPEED };
+    if nchunks == 0 || speed <= 0 { return; }
+    let sp = speed;
     if g_rt_cursor >= nchunks { g_rt_cursor = 0; }
     var scanned: i64 = 0;
     var ci = g_rt_cursor;
@@ -364,21 +380,28 @@ fn tick_world_collect_drops(w: world::World&, r: rng&, speed: i32, out_drops: Le
         let dim = w.chunks[ci].dim;
         let cx = w.chunks[ci].cx;
         let cz = w.chunks[ci].cz;
+        var exhausted = false;
         for sec in chunk::SECTIONS {
             let unif, ublk = chunk::is_section_uniform_block(w.chunks[ci], sec);
             if unif && blocks::is_air_like(ublk) { continue; }
-            for _ in sp {
+            for sample in sp {
+                if sp > 64 && (sample & 63) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
+                    exhausted = true;
+                    break;
+                }
                 let lx = r.rand_int(16) as i32;
                 let ly = chunk::MIN_Y + sec * 16 + (r.rand_int(16) as i32);
                 let lz = r.rand_int(16) as i32;
                 let wx = cx * 16 + lx;
                 let wz = cz * 16 + lz;
                 if dim == world::DIM_OVERWORLD {
-                    tick_block_collect_drops(w, r, wx, ly, wz, out_drops);
+                    let id = chunk::get_block(w.chunks[ci], lx, ly, lz);
+                    tick_block_state_collect_drops(w, r, wx, ly, wz, id, out_drops);
                 } else {
                     let _ = try_decay_leaf_dim(w, dim, r, wx, ly, wz, out_drops);
                 }
             }
+            if exhausted { break; }
         }
         ci++;
         if ci >= nchunks { ci = 0; }

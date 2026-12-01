@@ -140,6 +140,19 @@ fn eval_block_loot_with_tool(
         return 0;
     }
 
+    // Bee Nest drops nothing without Silk Touch (vanilla 1:1); with Silk Touch drops 1 bee_nest.
+    var bee_bname: u8[>..] = [];
+    blocks::append_name(block_id, bee_bname);
+    if bee_bname == "minecraft:bee_nest" {
+        if silk_touch {
+            let bn_item = item::id_by_name("minecraft:bee_nest");
+            if bn_item != item::ITEM_AIR {
+                out_drops.push(item::ItemStack { item_id: bn_item, count: 1 });
+            }
+        }
+        return 0;
+    }
+
     let xf = c_block_xp_flags(block_id);
     let min_xp = (xf & 0x0F) as i32;
     let max_xp = ((xf >> 4) & 0x0F) as i32;

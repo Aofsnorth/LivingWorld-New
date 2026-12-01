@@ -57,6 +57,18 @@ fn test_level_chunk_client_biome_update_flag() {
 }
 
 fn test_add_actor_passenger_block_data() {
+    var scale_adult: u8[>..] = [];
+    codec::write_u32(scale_adult, bedrock_packets::ENTITY_DATA_SCALE);
+    codec::write_u32(scale_adult, 3);
+    scale_adult.push(3);
+    binary::write_f32le(scale_adult, 1.0);
+
+    var scale_baby: u8[>..] = [];
+    codec::write_u32(scale_baby, bedrock_packets::ENTITY_DATA_SCALE);
+    codec::write_u32(scale_baby, 3);
+    scale_baby.push(3);
+    binary::write_f32le(scale_baby, 0.5);
+
     var mob_batch: u8[>..] = [];
     bedrock_packets::encode_add_actor_mob(mob_batch, 10, "minecraft:zombie", 1.0, 64.0, 2.0, 0.0, 0.0, 0.0, false, 1, false, false);
     var mob_body: u8[>..] = [];
@@ -64,6 +76,29 @@ fn test_add_actor_passenger_block_data() {
     // Trailing bytes: ActorLinks count (0) + PassengerBlockData optional absent (0).
     assert(mob_body.len >= 2);
     assert(mob_body[mob_body.len - 2] == 0 && mob_body[mob_body.len - 1] == 0);
+    assert(has_bytes(mob_body, scale_adult));
+    assert(!has_bytes(mob_body, scale_baby));
+
+    var baby_batch: u8[>..] = [];
+    bedrock_packets::encode_add_actor_mob(baby_batch, 12, "minecraft:zombie", 1.0, 64.0, 2.0, 0.0, 0.0, 0.0, true, 1, false, false);
+    var baby_body: u8[>..] = [];
+    unwrap_body(baby_batch, bedrock_packets::PK_ADD_ACTOR, baby_body);
+    assert(has_bytes(baby_body, scale_baby));
+    assert(!has_bytes(baby_body, scale_adult));
+
+    var data_adult_batch: u8[>..] = [];
+    bedrock_packets::encode_set_actor_data_mob(data_adult_batch, 10, "minecraft:zombie", false, 1, false, false, 1);
+    var data_adult_body: u8[>..] = [];
+    unwrap_body(data_adult_batch, bedrock_packets::PK_SET_ACTOR_DATA, data_adult_body);
+    assert(has_bytes(data_adult_body, scale_adult));
+    assert(!has_bytes(data_adult_body, scale_baby));
+
+    var data_baby_batch: u8[>..] = [];
+    bedrock_packets::encode_set_actor_data_mob(data_baby_batch, 12, "minecraft:zombie", true, 1, false, false, 1);
+    var data_baby_body: u8[>..] = [];
+    unwrap_body(data_baby_batch, bedrock_packets::PK_SET_ACTOR_DATA, data_baby_body);
+    assert(has_bytes(data_baby_body, scale_baby));
+    assert(!has_bytes(data_baby_body, scale_adult));
 
     var fb_batch: u8[>..] = [];
     bedrock_packets::encode_add_actor_falling_block(fb_batch, 11, 1, 1.0, 64.5, 2.0);
@@ -119,8 +154,19 @@ fn test_animate_hand_field() {
     bedrock_packets::encode_animate(batch, 1, 42, "attack");
     var body: u8[>..] = [];
     unwrap_body(batch, bedrock_packets::PK_ANIMATE, body);
-    // Bedrock 26.66 (Protocol 2225) appends #4 Hand (u8 = 0) at end of AnimatePacket.
-    assert(body[body.len - 1] == 0);
+    // Protocol 2225 AnimatePacketPayload:
+    //   [0]=Action(1), [1]=RuntimeID(42), [2..6]=Data(0.0f), [6]=HasSwingSource(1), [7]=SwingSource(4=Attack), [8]=HasHand(1), [9]=Hand(0=Mainhand)
+    assert(body.len == 10);
+    assert(body[0] == 1 && body[1] == 42);
+    assert(body[6] == 1 && body[7] == 4);
+    assert(body[8] == 1 && body[9] == 0);
+
+    var crit_batch: u8[>..] = [];
+    bedrock_packets::encode_animate(crit_batch, 4, 42, "");
+    var crit_body: u8[>..] = [];
+    unwrap_body(crit_batch, bedrock_packets::PK_ANIMATE, crit_body);
+    assert(crit_body.len == 9);
+    assert(crit_body[0] == 4 && crit_body[6] == 0 && crit_body[7] == 1 && crit_body[8] == 0);
 }
 
 fn test_inventory_transaction_hand_fields() {
@@ -728,6 +774,116 @@ fn test_nethernet_status_and_bedrock_crafting() {
     assert(pmgr.players[pidx].inventory[9].item_id == out_id && pmgr.players[pidx].inventory[9].count == 4);
 }
 
+fn dtls_test_build_stun_request(
+    local_ufrag:   const u8[:],
+    remote_ufrag:  const u8[:],
+    use_candidate: bool,
+    out:           u8[>..]&,
+) {
+    var uname: u8[>..] = [];
+    uname.append(local_ufrag);
+    uname.push(':');
+    uname.append(remote_ufrag);
+    let uname_pad = ((uname.len + 3) / 4) * 4;
+    let body_len = (4 + uname_pad + (if use_candidate { 4 } else { 0 })) as u16;
+
+    out.push(0x00);
+    out.push(0x01); // Binding Request
+    binary::write_u16be(out, body_len);
+    binary::write_u32be(out, 0x2112A442);
+    for i in 12 { out.push((i + 1) as u8); }
+
+    // USERNAME (0x0006)
+    binary::write_u16be(out, 0x0006);
+    binary::write_u16be(out, uname.len as u16);
+    out.append(uname);
+    for _ in uname.len..uname_pad { out.push(0); }
+
+    if use_candidate {
+        // USE-CANDIDATE (0x0025), length 0
+        binary::write_u16be(out, 0x0025);
+        binary::write_u16be(out, 0);
+    }
+}
+
+fn test_nethernet_stun_rebind_and_dtls_epoch_guard() {
+    // 1. Parse STUN Binding Request with and without USE-CANDIDATE (0x0025).
+    var req_plain: u8[>..] = [];
+    dtls_test_build_stun_request("lwgo", "clientufrag", false, req_plain);
+    let parsed_plain, ok_plain = bedrock_proto::nn_parse_stun_binding_request(req_plain);
+    assert(ok_plain && parsed_plain.has_username && parsed_plain.remote_ufrag == "clientufrag" && !parsed_plain.use_candidate);
+
+    var req_use: u8[>..] = [];
+    dtls_test_build_stun_request("lwgo", "clientufrag", true, req_use);
+    let parsed_use, ok_use = bedrock_proto::nn_parse_stun_binding_request(req_use);
+    assert(ok_use && parsed_use.has_username && parsed_use.remote_ufrag == "clientufrag" && parsed_use.use_candidate);
+
+    // 2. Non-nominated STUN from an alternate candidate must NOT overwrite an established DTLS peer's address.
+    bedrock_proto::nn_reset_peers();
+    let slot = bedrock_proto::nn_find_or_alloc_peer("net-rebind-test");
+    assert(slot >= 0);
+    assert(bedrock_proto::dtls_ensure_slot(slot));
+    bedrock_proto::dtls_reset_slot(slot);
+    bedrock_proto::nn_copy_u8_32(bedrock_proto::g_nn.peers[slot].remote_ufrag, "clientufrag");
+    bedrock_proto::nn_copy_u8_64(bedrock_proto::g_nn.peers[slot].host, "192.168.1.10");
+    bedrock_proto::g_nn.peers[slot].port = 50000;
+    bedrock_proto::g_nn.peers[slot].dtls_state = bedrock_proto::DTLS_STATE_ESTABLISHED;
+    bedrock_proto::g_dtls[slot].state = bedrock_proto::DTLS_STATE_ESTABLISHED;
+
+    var srv = bedrock_proto::Server {};
+    var bpeer = bedrock_proto::BedrockPeer {
+        host:         "192.168.1.10",
+        port:         50000,
+        active:       true,
+        is_nethernet: true,
+        nn_slot:      slot,
+    };
+    srv.peers.push(bpeer);
+    bedrock_proto::g_nn.peers[slot].peer_idx = 0;
+
+    var game_out: u8[>..] = [];
+    let h1, p1 = bedrock_proto::nethernet_try_handle_udp(srv, "10.0.0.2", 60000, req_plain, game_out);
+    assert(h1 && p1 == -1);
+    assert(bedrock_proto::g_nn.peers[slot].host == "192.168.1.10" && bedrock_proto::g_nn.peers[slot].port == 50000);
+    assert(srv.peers[0].host == "192.168.1.10" && srv.peers[0].port == 50000);
+
+    // 3. Nominated STUN (USE-CANDIDATE) migrates both NetherNet peer and linked BedrockPeer.
+    let h2, p2 = bedrock_proto::nethernet_try_handle_udp(srv, "10.0.0.2", 60000, req_use, game_out);
+    assert(h2 && p2 == -1);
+    assert(bedrock_proto::g_nn.peers[slot].host == "10.0.0.2" && bedrock_proto::g_nn.peers[slot].port == 60000);
+    assert(srv.peers[0].host == "10.0.0.2" && srv.peers[0].port == 60000);
+
+    // 4. Unknown-address DTLS epoch > 0 packet is dropped without allocating a zombie slot.
+    var stray_frag: u8[28]  = [0; 28];
+    var stray_dtls: u8[>..] = [];
+    dtls_test_append_record(bedrock_proto::DTLS_CT_APP_DATA, 1, 14, stray_frag, stray_dtls);
+    let h3, p3 = bedrock_proto::nethernet_try_handle_udp(srv, "192.168.99.99", 54321, stray_dtls, game_out);
+    assert(h3 && p3 == -1);
+    assert(bedrock_proto::nn_find_peer_by_addr("192.168.99.99", 54321) == -1);
+
+    // 5. dtls_handle_datagram skips epoch > 0 decryption when sess.state < DTLS_STATE_CCS_RX.
+    var init_sess = bedrock_proto::DtlsSession {};
+    var rep_init: u8[>..] = [];
+    var app_init: u8[>..] = [];
+    let _ = bedrock_proto::dtls_handle_datagram(init_sess, stray_dtls, rep_init, app_init);
+    assert(rep_init.len == 0 && app_init.len == 0 && init_sess.rx_seq == 0);
+
+    init_sess.state = bedrock_proto::DTLS_STATE_HELLO_SENT;
+    let _ = bedrock_proto::dtls_handle_datagram(init_sess, stray_dtls, rep_init, app_init);
+    assert(rep_init.len == 0 && app_init.len == 0 && init_sess.rx_seq == 0);
+
+    // 6. While DTLS is still in DTLS_STATE_INIT, a plain STUN Binding Request CAN rebind the candidate.
+    bedrock_proto::dtls_reset_slot(slot);
+    bedrock_proto::g_nn.peers[slot].dtls_state = bedrock_proto::DTLS_STATE_INIT;
+    let h4, p4 = bedrock_proto::nethernet_try_handle_udp(srv, "10.0.0.3", 60001, req_plain, game_out);
+    assert(h4 && p4 == -1);
+    assert(bedrock_proto::g_nn.peers[slot].host == "10.0.0.3" && bedrock_proto::g_nn.peers[slot].port == 60001);
+    assert(srv.peers[0].host == "10.0.0.3" && srv.peers[0].port == 60001);
+
+    bedrock_proto::dtls_reset_slot(slot);
+    bedrock_proto::nn_reset_peers();
+}
+
 fn run_all() {
     test_start_game_2666_layout();
     test_level_chunk_client_biome_update_flag();
@@ -741,6 +897,7 @@ fn run_all() {
     test_nethernet_real_client_hardening();
     test_nethernet_batch_framing();
     test_nethernet_status_and_bedrock_crafting();
+    test_nethernet_stun_rebind_and_dtls_epoch_guard();
     print("[PASS] test_area02_bedrock_protocol");
 }
 
