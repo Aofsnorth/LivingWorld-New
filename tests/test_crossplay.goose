@@ -1710,6 +1710,16 @@ fn test_bedrock_sound_swim_and_drop_sync() {
     assert((flags & (one << bedrock_packets::ENTITY_FLAG_SPIN_ATTACK)) == 0);
     assert((flags & (one << bedrock_packets::ENTITY_FLAG_CAN_CLIMB)) != 0);
     assert((flags & (one << bedrock_packets::ENTITY_FLAG_SPRINTING)) != 0);
+
+    // Vine placement must never resolve to all-false 10123 (which maps to invisible Bedrock RID 4046)
+    let v_n = blocks::resolve_placement_state("minecraft:vine", 0.0, 0.0, 2, 0.5, 0.5, 0.5);
+    let v_s = blocks::resolve_placement_state("minecraft:vine", 0.0, 0.0, 3, 0.5, 0.5, 0.5);
+    let v_w = blocks::resolve_placement_state("minecraft:vine", 0.0, 0.0, 4, 0.5, 0.5, 0.5);
+    let v_e = blocks::resolve_placement_state("minecraft:vine", 0.0, 0.0, 5, 0.5, 0.5, 0.5);
+    assert(v_n == 10119 && blockconv::canonical_to_bedrock(v_n) == 4047);
+    assert(v_s == 10115 && blockconv::canonical_to_bedrock(v_s) == 4050);
+    assert(v_w == 10107 && blockconv::canonical_to_bedrock(v_w) == 4054);
+    assert(v_e == 10122 && blockconv::canonical_to_bedrock(v_e) == 4048);
     assert((flags & (one << bedrock_packets::ENTITY_FLAG_BREATHING)) != 0);
     assert((flags & (one << bedrock_packets::ENTITY_FLAG_HAS_COLLISION)) != 0);
     assert((flags & (one << bedrock_packets::ENTITY_FLAG_HAS_GRAVITY)) != 0);
@@ -1755,6 +1765,7 @@ fn test_bedrock_sound_swim_and_drop_sync() {
     var tries = 0;
     while dgram1.len == 0 && tries < 200 {
         let _ = net::udp_recvfrom(cli, peer_s, dgram1);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(dgram1.len > 10 && dgram1[0] >= 0x80 && dgram1[0] <= 0x8F);
@@ -1790,6 +1801,7 @@ fn test_bedrock_sound_swim_and_drop_sync() {
     tries = 0;
     while dgram2.len == 0 && tries < 200 {
         let _ = net::udp_recvfrom(cli, peer_s, dgram2);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(dgram2.len > 10);
@@ -1925,6 +1937,7 @@ fn test_block_placement_hitbox_and_falling_blocks() {
     var tries = 0;
     while fg1.len == 0 && tries < 200 {
         let _ = net::udp_recvfrom(cli, peer_s, fg1);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(fg1.len > 10);
@@ -1948,6 +1961,7 @@ fn test_block_placement_hitbox_and_falling_blocks() {
     tries = 0;
     while fg2.len == 0 && tries < 200 {
         let _ = net::udp_recvfrom(cli, peer_s, fg2);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(fg2.len > 10);

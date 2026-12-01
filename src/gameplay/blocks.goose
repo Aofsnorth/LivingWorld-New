@@ -400,6 +400,21 @@ fn resolve_placement_state(
     click_y:    f32,
     click_z:    f32,
 ) -> u16 {
+    if block_name == "minecraft:vine" || block_name == "vine" {
+        // Java minecraft:vine states 10092..10123 encode (east, north, south, up, west)
+        // as inverted bits (16, 8, 4, 2, 1), where 10123 is all-false (invisible on Bedrock).
+        if face == 0 { return 10121; } // up=true
+        if face == 2 { return 10119; } // clicked north face -> solid block is south
+        if face == 3 { return 10115; } // clicked south face -> solid block is north
+        if face == 4 { return 10107; } // clicked west face -> solid block is east
+        if face == 5 { return 10122; } // clicked east face -> solid block is west
+        var ynorm = yaw % 360.0;
+        if ynorm < 0.0 { ynorm += 360.0; }
+        if ynorm >= 45.0 && ynorm < 135.0 { return 10122; }   // facing west -> west=true
+        if ynorm >= 135.0 && ynorm < 225.0 { return 10115; }  // facing north -> north=true
+        if ynorm >= 225.0 && ynorm < 315.0 { return 10107; }  // facing east -> east=true
+        return 10119;                                         // facing south -> south=true
+    }
     return c_resolve_placement_state(block_name, yaw, pitch, face, click_x, click_y, click_z);
 }
 
