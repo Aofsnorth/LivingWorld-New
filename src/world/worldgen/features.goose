@@ -1,0 +1,175 @@
+// WG4+WG5: Exact Java 26.3 GenerationStep.Decoration Order, Ores, Leaf Distance BFS,
+// and Aquatic Flora Placement Rules.
+namespace worldgen;
+
+import std;
+import gameplay.blocks;
+import world.chunk;
+
+// Exact Java 26.3 GenerationStep.Decoration order (11 steps, 0..10).
+const STEP_RAW_GENERATION:         i32 = 0;
+const STEP_LAKES:                  i32 = 1;
+const STEP_LOCAL_MODIFICATIONS:    i32 = 2;
+const STEP_UNDERGROUND_STRUCTURES: i32 = 3;
+const STEP_SURFACE_STRUCTURES:     i32 = 4;
+const STEP_STRONGHOLDS:            i32 = 5;
+const STEP_UNDERGROUND_ORES:       i32 = 6;
+const STEP_UNDERGROUND_DECORATION: i32 = 7;
+const STEP_FLUID_SPRINGS:          i32 = 8;
+const STEP_VEGETAL_DECORATION:     i32 = 9;
+const STEP_TOP_LAYER_MODIFICATION: i32 = 10;
+const DECORATION_STEP_COUNT:       i32 = 11;
+
+// Exact Java 26.3 UniformHeight & TrapezoidHeight (triangular) ore Y sampling.
+fn sample_uniform_height(r: LegacyRandom&, min_y: i32, max_y: i32) -> i32 {
+    if min_y >= max_y { return min_y; }
+    return min_y + legacy_next_int_bound(r, max_y - min_y + 1);
+}
+
+fn sample_triangle_height(r: LegacyRandom&, min_y: i32, max_y: i32) -> i32 {
+    if min_y >= max_y { return min_y; }
+    let range = max_y - min_y;
+    let half_a = range / 2;
+    let half_b = range - half_a;
+    return min_y + legacy_next_int_bound(r, half_a + 1) + legacy_next_int_bound(r, half_b + 1);
+}
+
+// Exact Java 26.3 OreFeature.shouldSkipAirCheck(random, discardChanceOnAirExposure).
+fn ore_should_discard_on_air(r: LegacyRandom&, discard_chance: f32, adjacent_to_air: bool) -> bool {
+    if !adjacent_to_air { return false; }
+    if discard_chance <= 0.0 { return false; }
+    if discard_chance >= 1.0 { return true; }
+    return legacy_next_float(r) < discard_chance;
+}
+
+fn is_log_state(state: u16) -> bool {
+    let d = blocks::default_state_id(state);
+    return d == blocks::OAK_LOG
+        || d == blocks::id_by_name("minecraft:spruce_log")
+        || d == blocks::id_by_name("minecraft:birch_log")
+        || d == blocks::id_by_name("minecraft:jungle_log")
+        || d == blocks::id_by_name("minecraft:acacia_log")
+        || d == blocks::id_by_name("minecraft:dark_oak_log")
+        || d == blocks::id_by_name("minecraft:mangrove_log")
+        || d == blocks::id_by_name("minecraft:cherry_log")
+        || d == blocks::id_by_name("minecraft:pale_oak_log")
+        || d == blocks::id_by_name("minecraft:poplar_log");
+}
+
+// Java 26.3 leaves state layout: 28 states = 7 distances (1..7) * 2 persistent * 2 waterlogged.
+// Default state is distance=7, persistent=false, waterlogged=false (index 27).
+fn leaf_base_state(state: u16) -> i32 {
+    let d: i32 = blocks::default_state_id(state);
+    if d >= 27 {
+        return d - 27;
+    }
+    return d;
+}
+
+// Exact Java 26.3 LeavesBlock.getDistanceAt(neighbor):
+// - Any log block -> distance 0 (so adjacent leaf gets distance 1)
+// - Any leaves block -> its current distance (1..7)
+// - Anything else -> 7 (clamped)
+fn leaf_neighbor_distance(state: u16) -> i32 {
+    if is_log_state(state) {
+        return 0;
+    }
+    if blocks::is_leaves(state) {
+        let base = leaf_base_state(state);
+        let rel = state - base;
+        if rel >= 0 && rel < 28 {
+            return (rel / 4) + 1;
+        }
+        return 7;
+    }
+    return 7;
+}
+
+fn leaf_with_distance(state: u16, dist: i32) -> u16 {
+    if !blocks::is_leaves(state) { return state; }
+    var d = dist;
+    if d < 1 { d = 1; }
+    if d > 7 { d = 7; }
+    let base = leaf_base_state(state);
+    let rel = state - base;
+    if rel < 0 || rel >= 28 { return state; }
+    let tail = rel % 4;
+    return (base + (d - 1) * 4 + tail) as u16;
+}
+
+fn leaf_is_persistent(state: u16) -> bool {
+    if !blocks::is_leaves(state) { return false; }
+    let base = leaf_base_state(state);
+    let rel = state - base;
+    if rel < 0 || rel >= 28 { return false; }
+    // persistent=true occupies tail 0,1; persistent=false occupies tail 2,3
+    return (rel % 4) < 2;
+}
+
+// Recomputes exact Java 26.3 Manhattan leaf distances (1..7) inside a chunk's foliage band
+// (fixes residual distance=2/3 leaf mismatches vs vanilla oracle).
+fn recompute_chunk_leaf_distances(c: chunk::Chunk&, min_y: i32, max_y: i32) -> i32 {
+    var updated: i32 = 0;
+    var lo_y = min_y;
+    var hi_y = max_y;
+    if lo_y < chunk::MIN_Y { lo_y = chunk::MIN_Y; }
+    if hi_y > chunk::MAX_Y { hi_y = chunk::MAX_Y; }
+
+    // 7 relaxation passes guarantee exact Manhattan distance 1..7 convergence.
+    for _pass in 7 {
+        var changed = false;
+        var y = lo_y;
+        while y <= hi_y {
+            for z in 16 {
+                for x in 16 {
+                    let st = chunk::get_block(c, x as i32, y, z as i32);
+                    if !blocks::is_leaves(st) { continue; }
+                    var best: i32 = 7;
+                    let ix = x as i32;
+                    let iz = z as i32;
+                    if ix > 0 {
+                        let d = leaf_neighbor_distance(chunk::get_block(c, ix - 1, y, iz)) + 1;
+                        if d < best { best = d; }
+                    }
+                    if ix < 15 {
+                        let d = leaf_neighbor_distance(chunk::get_block(c, ix + 1, y, iz)) + 1;
+                        if d < best { best = d; }
+                    }
+                    if iz > 0 {
+                        let d = leaf_neighbor_distance(chunk::get_block(c, ix, y, iz - 1)) + 1;
+                        if d < best { best = d; }
+                    }
+                    if iz < 15 {
+                        let d = leaf_neighbor_distance(chunk::get_block(c, ix, y, iz + 1)) + 1;
+                        if d < best { best = d; }
+                    }
+                    if y > chunk::MIN_Y {
+                        let d = leaf_neighbor_distance(chunk::get_block(c, ix, y - 1, iz)) + 1;
+                        if d < best { best = d; }
+                    }
+                    if y < chunk::MAX_Y {
+                        let d = leaf_neighbor_distance(chunk::get_block(c, ix, y + 1, iz)) + 1;
+                        if d < best { best = d; }
+                    }
+                    let next_st = leaf_with_distance(st, best);
+                    if next_st != st {
+                        chunk::set_block(c, ix, y, iz, next_st);
+                        updated++;
+                        changed = true;
+                    }
+                }
+            }
+            y++;
+        }
+        if !changed { break; }
+    }
+    return updated;
+}
+
+// Aquatic flora placement predicate (kelp / seagrass require water at target & solid floor below).
+fn is_valid_aquatic_flora_spot(c: chunk::Chunk&, x: i32, y: i32, z: i32) -> bool {
+    if y <= chunk::MIN_Y || y > chunk::MAX_Y { return false; }
+    let here = chunk::get_block(c, x, y, z);
+    let below = chunk::get_block(c, x, y - 1, z);
+    return blocks::is_water(here) && blocks::is_solid(below);
+}

@@ -1,0 +1,207 @@
+// WG6 + WG7+WG8: Exact Java 26.3 Structure Placement (RandomSpread & ConcentricRings).
+// Parameters verified verbatim from official Java 26.3 server-26.3.jar
+// (`data/minecraft/worldgen/structure_set/*.json`, Data Pack 121.0).
+namespace worldgen;
+
+import std;
+import math;
+
+const SPREAD_LINEAR:     i32 = 0;
+const SPREAD_TRIANGULAR: i32 = 1;
+
+const FREQ_DEFAULT:       i32 = 0;
+const FREQ_LEGACY_TYPE_1: i32 = 1;
+const FREQ_LEGACY_TYPE_2: i32 = 2;
+const FREQ_LEGACY_TYPE_3: i32 = 3;
+
+struct RandomSpreadSpec {
+    spacing:     i32 = 32,
+    separation:  i32 = 8,
+    spread_type: i32 = SPREAD_LINEAR,
+    salt:        i32 = 0,
+    frequency:   f32 = 1.0,
+    freq_method: i32 = FREQ_DEFAULT,
+}
+
+struct ChunkCoord {
+    cx: i32 = 0,
+    cz: i32 = 0,
+}
+
+// WG6 — Structures A (Official Java 26.3 structure_set JSONs)
+fn spec_villages() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 34, separation: 8, spread_type: SPREAD_LINEAR, salt: 10387312 };
+}
+
+fn spec_abandoned_camp() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 37, separation: 8, spread_type: SPREAD_LINEAR, salt: 91231127 };
+}
+
+fn spec_pillager_outposts() -> RandomSpreadSpec {
+    return RandomSpreadSpec {
+        spacing:     32,
+        separation:  8,
+        spread_type: SPREAD_LINEAR,
+        salt:        165745296,
+        frequency:   0.2,
+        freq_method: FREQ_LEGACY_TYPE_1,
+    };
+}
+
+fn spec_desert_pyramids() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 32, separation: 8, spread_type: SPREAD_LINEAR, salt: 14357617 };
+}
+
+fn spec_igloos() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 32, separation: 8, spread_type: SPREAD_LINEAR, salt: 14357618 };
+}
+
+fn spec_jungle_temples() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 32, separation: 8, spread_type: SPREAD_LINEAR, salt: 14357619 };
+}
+
+fn spec_swamp_huts() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 32, separation: 8, spread_type: SPREAD_LINEAR, salt: 14357620 };
+}
+
+fn spec_trail_ruins() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 34, separation: 8, spread_type: SPREAD_LINEAR, salt: 83469867 };
+}
+
+// WG7+WG8 — Structures B (Official Java 26.3 structure_set JSONs)
+fn spec_ancient_cities() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 24, separation: 8, spread_type: SPREAD_LINEAR, salt: 20083232 };
+}
+
+fn spec_trial_chambers() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 34, separation: 12, spread_type: SPREAD_LINEAR, salt: 94251327 };
+}
+
+fn spec_nether_complexes() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 27, separation: 4, spread_type: SPREAD_LINEAR, salt: 30084232 };
+}
+
+fn spec_ocean_monuments() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 32, separation: 5, spread_type: SPREAD_TRIANGULAR, salt: 10387313 };
+}
+
+fn spec_woodland_mansions() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 80, separation: 20, spread_type: SPREAD_TRIANGULAR, salt: 10387319 };
+}
+
+fn spec_end_cities() -> RandomSpreadSpec {
+    return RandomSpreadSpec { spacing: 20, separation: 11, spread_type: SPREAD_TRIANGULAR, salt: 10387313 };
+}
+
+fn floor_div_i32(a: i32, b: i32) -> i32 {
+    var q = a / b;
+    let r = a - q * b;
+    if r < 0 {
+        q = q - 1;
+    }
+    return q;
+}
+
+// Exact Java RandomSpreadStructurePlacement.getPotentialStructureChunk(seed, cx, cz)
+fn random_spread_potential_chunk(world_seed: i64, cx: i32, cz: i32, spec: RandomSpreadSpec) -> ChunkCoord {
+    let rx = floor_div_i32(cx, spec.spacing);
+    let rz = floor_div_i32(cz, spec.spacing);
+    var r = legacy_from_seed(0);
+    wg_set_large_feature_with_salt(r, world_seed, rx, rz, spec.salt);
+    let bound = spec.spacing - spec.separation;
+    var ox: i32 = 0;
+    var oz: i32 = 0;
+    if spec.spread_type == SPREAD_TRIANGULAR {
+        ox = (legacy_next_int_bound(r, bound) + legacy_next_int_bound(r, bound)) / 2;
+        oz = (legacy_next_int_bound(r, bound) + legacy_next_int_bound(r, bound)) / 2;
+    } else {
+        ox = legacy_next_int_bound(r, bound);
+        oz = legacy_next_int_bound(r, bound);
+    }
+    return ChunkCoord { cx: rx * spec.spacing + ox, cz: rz * spec.spacing + oz };
+}
+
+// Exact Java legacy_type_1 frequency check (used by pillager_outposts, frequency=0.2)
+fn frequency_passes_legacy_type_1(world_seed: i64, cx: i32, cz: i32, frequency: f32) -> bool {
+    let rx = cx >> 4;
+    let rz = cz >> 4;
+    let s = ((rx ^ (rz << 4)) as! u64) ^ (world_seed as! u64);
+    var r = legacy_from_seed(s as! i64);
+    let _ = legacy_next_int(r);
+    let bound = (1.0 / frequency) as i32;
+    return legacy_next_int_bound(r, bound) == 0;
+}
+
+// Exact Java ExclusionZone check (e.g., pillager_outpost excludes within 10 chunks of any village).
+fn has_structure_in_chunk_radius(world_seed: i64, cx: i32, cz: i32, radius: i32, other: RandomSpreadSpec) -> bool {
+    var dz = -radius;
+    while dz <= radius {
+        var dx = -radius;
+        while dx <= radius {
+            let tx = cx + dx;
+            let tz = cz + dz;
+            let cand = random_spread_potential_chunk(world_seed, tx, tz, other);
+            if cand.cx == tx && cand.cz == tz {
+                return true;
+            }
+            dx++;
+        }
+        dz++;
+    }
+    return false;
+}
+
+// Exact Java nether_complexes split: fortress weight=2, bastion_remnant weight=3 (total 5).
+// Returns 0 = nether_fortress, 1 = bastion_remnant.
+fn select_nether_complex_kind(world_seed: i64, cx: i32, cz: i32) -> i32 {
+    var r = legacy_from_seed(0);
+    wg_set_large_feature_seed(r, world_seed, cx, cz);
+    let pick = legacy_next_int_bound(r, 5);
+    if pick < 2 { return 0; }
+    return 1;
+}
+
+// End City outer-island ring check (> 1000 blocks from origin -> chunk radius >= 63).
+fn is_valid_end_city_chunk(cx: i32, cz: i32) -> bool {
+    let bx = (cx as i64) * 16 + 8;
+    let bz = (cz as i64) * 16 + 8;
+    return (bx * bx + bz * bz) > 1000000;
+}
+
+// WG7+WG8: Java 26.3 ConcentricRingsStructurePlacement for 128 Strongholds across 8 rings.
+// distance=32, spread=3, count=128 (data/minecraft/worldgen/structure_set/strongholds.json).
+const STRONGHOLD_COUNT:    i32 = 128;
+const STRONGHOLD_DISTANCE: i32 = 32;
+const STRONGHOLD_SPREAD:   i32 = 3;
+
+fn compute_stronghold_rings(world_seed: i64) -> ChunkCoord[128] {
+    var out: ChunkCoord[128] = [ChunkCoord {}; 128];
+    var r = legacy_from_seed(world_seed);
+    var angle = legacy_next_double(r) * 6.283185307179586;
+    var ring:      i32 = 0;
+    var ring_pos:  i32 = 0;
+    var ring_size: i32 = STRONGHOLD_SPREAD;
+
+    for i in STRONGHOLD_COUNT {
+        let dist_chunks = (4.0 * STRONGHOLD_DISTANCE)
+            + (4.0 * STRONGHOLD_DISTANCE * ring)
+            + ((legacy_next_double(r) - 0.5) * STRONGHOLD_DISTANCE * 2.5);
+        let cx = floor(cos(angle) * dist_chunks) as i32;
+        let cz = floor(sin(angle) * dist_chunks) as i32;
+        out[i] = ChunkCoord { cx: cx, cz: cz };
+
+        angle = angle + (6.283185307179586 / ring_size);
+        ring_pos++;
+        if ring_pos == ring_size {
+            ring++;
+            ring_pos = 0;
+            ring_size = ring_size + (2 * ring_size) / (ring + 1);
+            let rem = STRONGHOLD_COUNT - i - 1;
+            if ring_size > rem && rem > 0 {
+                ring_size = rem;
+            }
+            angle = angle + legacy_next_double(r) * 6.283185307179586;
+        }
+    }
+    return out;
+}

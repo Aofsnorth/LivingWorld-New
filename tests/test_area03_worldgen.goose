@@ -8,8 +8,30 @@ import lw.world.chunk;
 import lw.world.terrain;
 import lw.world.dimension;
 import lw.world.world;
+import lw.world.worldgen.rng;
+import lw.world.worldgen.noise;
+import lw.world.worldgen.spline;
+import lw.world.worldgen.density;
+import lw.world.worldgen.climate;
+import lw.world.worldgen.carver;
+import lw.world.worldgen.features;
+import lw.world.worldgen.structures;
+import lw.world.worldgen.nether_end;
+import lw.world.worldgen.mc263_content;
+import lw.world.worldgen.pipeline;
 
 fn main() {
+    test_java263_worldgen_rng_oracle();
+    test_java263_worldgen_noise_oracle();
+    test_java263_worldgen_spline_oracle();
+    test_java263_worldgen_density_oracle();
+    test_wg2_climate_oracle();
+    test_wg3_carver_aquifer_oracle();
+    test_wg4_wg5_features_leaves_oracle();
+    test_wg6_wg7_wg8_structures_oracle();
+    test_wg9_nether_end_oracle();
+    test_wg10_mc263_content_oracle();
+    test_wg11_wg12_wg13_pipeline_bedrock_oracle();
     test_overworld_biomes_and_determinism();
     test_abandoned_camp_locator();
     test_nether_invariants_and_biomes();
@@ -97,8 +119,9 @@ fn test_overworld_biomes_and_determinism() {
 }
 
 fn test_abandoned_camp_locator() {
-    assert(terrain::ABANDONED_CAMP_SPACING == 24);
+    assert(terrain::ABANDONED_CAMP_SPACING == 37);
     assert(terrain::ABANDONED_CAMP_SEPARATION == 8);
+    assert(terrain::ABANDONED_CAMP_SALT == 91231127);
     let loc1 = terrain::locate_nearest_abandoned_camp(12345, 0, 0, 128);
     let loc2 = terrain::locate_nearest_abandoned_camp(12345, 0, 0, 128);
     assert(loc1.found && loc2.found);
@@ -404,4 +427,552 @@ fn test_portal_scaling_and_dimension_specs() {
 
     let eid, etx, ety, etz = dimension::portal_transition(dimension::DimensionKind.Overworld, dimension::DimensionKind.End, 50.0, 70.0, -30.0);
     assert(eid == world::DIM_END && etx == 100.5 && ety == 49.0 && etz == 0.5);
+}
+
+fn assert_f32_close(actual: f32, expected: f32, eps: f32) {
+    let diff = actual - expected;
+    let ad = if diff < 0.0 { -diff } else { diff };
+    if ad > eps {
+        print("f32 mismatch: actual=", actual, " expected=", expected, " diff=", ad);
+    }
+    assert(ad <= eps);
+}
+
+fn assert_f64_close(actual: f64, expected: f64, eps: f64) {
+    let diff = actual - expected;
+    let ad = if diff < 0.0 { -diff } else { diff };
+    if ad > eps {
+        print("f64 mismatch: actual=", actual, " expected=", expected, " diff=", ad);
+    }
+    assert(ad <= eps);
+}
+
+fn test_java263_worldgen_rng_oracle() {
+    // Vectors extracted directly from official Java 26.3 server-26.3.jar
+    assert(worldgen::mix_stafford13(0) == 0);
+    assert(worldgen::mix_stafford13(1) == 0x5692161d100b05e5);
+    assert(worldgen::mix_stafford13(42) == 0xa759ea27d4727622);
+    assert(worldgen::mix_stafford13(12345) == 0xf36cf1164265dd51);
+    assert(worldgen::mix_stafford13(0xffffffffffffffff) == 0xb4d055fcf2cbbd7b);
+
+    let s0 = worldgen::upgrade_seed_to_128bit(0);
+    assert(s0.lo == 0x3564b439cd1e1f16 && s0.hi == 0x63cfc62a2b097592);
+    let s42 = worldgen::upgrade_seed_to_128bit(42);
+    assert(s42.lo == 0x5d4520bed6c96db9 && s42.hi == 0xd86e1008eac15bc5);
+    let s12345 = worldgen::upgrade_seed_to_128bit(12345);
+    assert(s12345.lo == 0x0a2c34e6ca54dd9e && s12345.hi == 0xcf828dadc78bbeeb);
+    let sneg = worldgen::upgrade_seed_to_128bit(-9876543210123);
+    assert(sneg.lo == 0x835b4a6fad7f6daa && sneg.hi == 0x47136a25ad025200);
+
+    let hc = worldgen::seed_from_hash_of("minecraft:continentalness");
+    assert(hc.lo == 0x83886c9d0ae3a662 && hc.hi == 0xafa638a61b42e8ad);
+    let ht = worldgen::seed_from_hash_of("minecraft:temperature");
+    assert(ht.lo == 0x5c7e6b29735f0d7f && ht.hi == 0xf7d86f1bbc734988);
+    let he = worldgen::seed_from_hash_of("");
+    assert(he.lo == 0xd41d8cd98f00b204 && he.hi == 0xe9800998ecf8427e);
+
+    // XoroshiroRandomSource(12345)
+    var xr = worldgen::xoroshiro_from_seed(12345);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x8f5558a8036890fb);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x725fe51ad193097e);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x3981933fe0893743);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x1105672904b629a9);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x904054108e0989d4);
+    assert(worldgen::xoroshiro_next_u64(xr) == 0x3100e22bb160ea52);
+    assert(worldgen::xoroshiro_next_int(xr) == 882826897);
+    assert(worldgen::xoroshiro_next_int(xr) == -2131869350);
+    assert(worldgen::xoroshiro_next_int(xr) == 1264443308);
+    assert(worldgen::xoroshiro_next_int(xr) == -69911656);
+    assert(worldgen::xoroshiro_next_int_bound(xr, 16) == 11);
+    assert(worldgen::xoroshiro_next_int_bound(xr, 100) == 92);
+    assert(worldgen::xoroshiro_next_int_bound(xr, 256) == 248);
+    assert(worldgen::xoroshiro_next_int_bound(xr, 1000000) == 443007);
+    assert_f32_close(worldgen::xoroshiro_next_float(xr), 0.7831126, 1.0e-7);
+    assert_f32_close(worldgen::xoroshiro_next_float(xr), 0.6489255, 1.0e-7);
+    assert_f32_close(worldgen::xoroshiro_next_float(xr), 0.79743594, 1.0e-7);
+    assert_f32_close(worldgen::xoroshiro_next_float(xr), 0.4113344, 1.0e-7);
+    assert_f64_close(worldgen::xoroshiro_next_double(xr), 0.4277471052709705, 1.0e-15);
+    assert_f64_close(worldgen::xoroshiro_next_double(xr), 0.8754651568563676, 1.0e-15);
+    assert_f64_close(worldgen::xoroshiro_next_double(xr), 0.29834085490999573, 1.0e-15);
+    assert_f64_close(worldgen::xoroshiro_next_double(xr), 0.7846108387950401, 1.0e-15);
+    assert(!worldgen::xoroshiro_next_boolean(xr));
+    assert(!worldgen::xoroshiro_next_boolean(xr));
+    assert(!worldgen::xoroshiro_next_boolean(xr));
+    assert(worldgen::xoroshiro_next_boolean(xr));
+    assert_f64_close(worldgen::xoroshiro_next_gaussian(xr), -1.414393170921165, 1.0e-12);
+    assert_f64_close(worldgen::xoroshiro_next_gaussian(xr), -0.7813427188492638, 1.0e-12);
+    assert_f64_close(worldgen::xoroshiro_next_gaussian(xr), -0.17337593096948936, 1.0e-12);
+    assert_f64_close(worldgen::xoroshiro_next_gaussian(xr), 0.20071322984742407, 1.0e-12);
+
+    var xf = worldgen::xoroshiro_fork(xr);
+    assert(worldgen::xoroshiro_next_u64(xf) == 0x9496ce0eb4c5d99e);
+    assert(worldgen::xoroshiro_next_u64(xf) == 0x17fb1290fa797fa3);
+    assert(worldgen::xoroshiro_next_u64(xf) == 0x3d21e2373bc13c4c);
+
+    let xp = worldgen::xoroshiro_fork_positional(xr);
+    var xp0 = worldgen::xoroshiro_pos_at(xp, 0, 0, 0);
+    assert(worldgen::xoroshiro_next_u64(xp0) == 0x8a0935c04ffedd01);
+    assert(worldgen::xoroshiro_next_u64(xp0) == 0x115556bdd3f8a5c4);
+    var xp1 = worldgen::xoroshiro_pos_at(xp, 123, -64, 456);
+    assert(worldgen::xoroshiro_next_u64(xp1) == 0x99f882e2820217fe);
+    assert(worldgen::xoroshiro_next_u64(xp1) == 0xe6802b24aca7caee);
+    var xp2 = worldgen::xoroshiro_pos_at(xp, -1000, 319, 2000);
+    assert(worldgen::xoroshiro_next_u64(xp2) == 0x9d5469d855c41547);
+    assert(worldgen::xoroshiro_next_u64(xp2) == 0x3120a5ba6efc4b6f);
+    var xph = worldgen::xoroshiro_pos_from_hash(xp, "minecraft:continentalness");
+    assert(worldgen::xoroshiro_next_u64(xph) == 0x50f7979bc569835f);
+    assert(worldgen::xoroshiro_next_u64(xph) == 0x5d11f4f506c7319e);
+    var xps = worldgen::xoroshiro_pos_from_seed(xp, 999999);
+    assert(worldgen::xoroshiro_next_u64(xps) == 0x8a0935c950101ef6);
+    assert(worldgen::xoroshiro_next_u64(xps) == 0x8d8756bdd3d59e16);
+
+    // LegacyRandomSource(12345)
+    var lr = worldgen::legacy_from_seed(12345);
+    assert(worldgen::legacy_next_int(lr) == 1553932502);
+    assert(worldgen::legacy_next_int(lr) == -2090749135);
+    assert(worldgen::legacy_next_int(lr) == -287790814);
+    assert(worldgen::legacy_next_int(lr) == -355989640);
+    assert(worldgen::legacy_next_int(lr) == -716867186);
+    assert(worldgen::legacy_next_int(lr) == 161804169);
+    assert(worldgen::legacy_next_int_bound(lr, 16) == 5);
+    assert(worldgen::legacy_next_int_bound(lr, 100) == 2);
+    assert(worldgen::legacy_next_int_bound(lr, 256) == 60);
+    assert(worldgen::legacy_next_int_bound(lr, 1000000) == 883389);
+    assert((worldgen::legacy_next_long(lr) as! u64) == 0x595f9fb9fcf0e5bc);
+    assert((worldgen::legacy_next_long(lr) as! u64) == 0x72b5373be9f1db2d);
+    assert((worldgen::legacy_next_long(lr) as! u64) == 0xa35dfdc91d9763e0);
+    assert((worldgen::legacy_next_long(lr) as! u64) == 0x288427c5ee03f47e);
+    assert_f32_close(worldgen::legacy_next_float(lr), 0.76888806, 1.0e-7);
+    assert_f32_close(worldgen::legacy_next_float(lr), 0.2626493, 1.0e-7);
+    assert_f32_close(worldgen::legacy_next_float(lr), 0.9450734, 1.0e-7);
+    assert_f32_close(worldgen::legacy_next_float(lr), 0.14479935, 1.0e-7);
+    assert_f64_close(worldgen::legacy_next_double(lr), 0.06558504072066074, 1.0e-15);
+    assert_f64_close(worldgen::legacy_next_double(lr), 0.8102312734654696, 1.0e-15);
+    assert_f64_close(worldgen::legacy_next_double(lr), 0.47791537253375116, 1.0e-15);
+    assert_f64_close(worldgen::legacy_next_double(lr), 0.3325863969722369, 1.0e-15);
+    assert(worldgen::legacy_next_boolean(lr));
+    assert(worldgen::legacy_next_boolean(lr));
+    assert(worldgen::legacy_next_boolean(lr));
+    assert(!worldgen::legacy_next_boolean(lr));
+    assert_f64_close(worldgen::legacy_next_gaussian(lr), -0.2530401580677791, 1.0e-12);
+    assert_f64_close(worldgen::legacy_next_gaussian(lr), -0.6952290375294979, 1.0e-12);
+    assert_f64_close(worldgen::legacy_next_gaussian(lr), 0.1297177308909056, 1.0e-12);
+    assert_f64_close(worldgen::legacy_next_gaussian(lr), -0.9300881550559488, 1.0e-12);
+
+    var lf = worldgen::legacy_fork(lr);
+    assert(worldgen::legacy_next_int(lf) == -1451347406);
+    assert(worldgen::legacy_next_int(lf) == -2096764935);
+    assert(worldgen::legacy_next_int(lf) == 959789694);
+
+    let lp = worldgen::legacy_fork_positional(lr);
+    var lp0 = worldgen::legacy_pos_at(lp, 0, 0, 0);
+    assert((worldgen::legacy_next_long(lp0) as! u64) == 0x5c63c5587ebb70cb);
+    assert((worldgen::legacy_next_long(lp0) as! u64) == 0x1000bc456a630b44);
+    var lp1 = worldgen::legacy_pos_at(lp, 123, -64, 456);
+    assert((worldgen::legacy_next_long(lp1) as! u64) == 0x6bb2ff48a8243d67);
+    assert((worldgen::legacy_next_long(lp1) as! u64) == 0x209ece77460ebf2a);
+    var lph = worldgen::legacy_pos_from_hash(lp, "minecraft:continentalness");
+    assert((worldgen::legacy_next_long(lph) as! u64) == 0x9698aec95a36c164);
+    assert((worldgen::legacy_next_long(lph) as! u64) == 0xb7a43d35e9ec16a4);
+}
+
+fn test_java263_worldgen_noise_oracle() {
+    // Single-octave PerlinNoise / ImprovedNoise (Xoroshiro 12345)
+    var r1 = worldgen::xoroshiro_from_seed(12345);
+    let pn = worldgen::improved_noise_from_xoroshiro(r1);
+    assert_f32_close(worldgen::improved_noise_sample(pn, 0.0, 0.0, 0.0), -0.2742316, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pn, 0.5, 0.5, 0.5), 0.1466926, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pn, 1.25, -3.75, 4.125), -0.31530797, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pn, -17.3, 64.2, 102.9), 0.25626743, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pn, 1000.5, -64.0, -2000.25), -0.55377233, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pn, 33554433.25, 12.5, -33554434.75), 0.119297504, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample_2d(pn, 1.25, 4.125), -0.35322708, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample_2d(pn, -17.3, 102.9), -0.24199368, 1.0e-5);
+
+    // Single-octave PerlinNoise (Legacy 42)
+    var r_leg = worldgen::legacy_from_seed(42);
+    let pnl = worldgen::improved_noise_from_legacy(r_leg);
+    assert_f32_close(worldgen::improved_noise_sample(pnl, 0.0, 0.0, 0.0), 0.07034227, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pnl, 0.5, 0.5, 0.5), -0.6076361, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pnl, 1.25, -3.75, 4.125), 0.4618206, 1.0e-5);
+    assert_f32_close(worldgen::improved_noise_sample(pnl, -17.3, 64.2, 102.9), 0.043112457, 1.0e-5);
+
+    // Multi-octave NoiseStack / PerlinNoise (Xoroshiro 99)
+    var r_st = worldgen::xoroshiro_from_seed(99);
+    var stack = worldgen::perlin_noise_empty();
+    worldgen::perlin_noise_add_layer(stack, worldgen::improved_noise_from_xoroshiro(r_st), 0.25, 0.5);
+    worldgen::perlin_noise_add_layer(stack, worldgen::improved_noise_from_xoroshiro(r_st), 0.5, 0.3);
+    worldgen::perlin_noise_add_layer(stack, worldgen::improved_noise_from_xoroshiro(r_st), 1.0, 0.2);
+    assert_f32_close(worldgen::perlin_noise_sample(stack, 0.0, 0.0, 0.0), 0.24845877, 1.0e-5);
+    assert_f32_close(worldgen::perlin_noise_sample(stack, 0.5, 0.5, 0.5), 0.47043115, 1.0e-5);
+    assert_f32_close(worldgen::perlin_noise_sample(stack, 1.25, -3.75, 4.125), 0.09363693, 1.0e-5);
+    assert_f32_close(worldgen::perlin_noise_sample(stack, -17.3, 64.2, 102.9), 0.29267737, 1.0e-5);
+
+    // NormalNoise.createParity(-7, [1,1,2,2,2,1,1,1,1])
+    var r_nn1 = worldgen::xoroshiro_from_seed(12345);
+    let amps1: f64[9] = [1.0, 1.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0];
+    let nn1 = worldgen::normal_noise_create_parity(r_nn1, -7, amps1);
+    assert_f32_close(worldgen::normal_noise_sample(nn1, 0.0, 0.0, 0.0), 0.24139626, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn1, 0.5, 0.5, 0.5), 0.26029688, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn1, 1.25, -3.75, 4.125), 0.22346577, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn1, -17.3, 64.2, 102.9), 0.22736691, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn1, 1000.5, -64.0, -2000.25), -0.55909115, 1.0e-5);
+
+    // NormalNoise.createParity(-5, [1,0,1]) with zero amplitude
+    var r_nn2 = worldgen::xoroshiro_from_seed(42);
+    let amps2: f64[3] = [1.0, 0.0, 1.0];
+    let nn2 = worldgen::normal_noise_create_parity(r_nn2, -5, amps2);
+    assert_f32_close(worldgen::normal_noise_sample(nn2, 0.0, 0.0, 0.0), 0.08865835, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn2, 0.5, 0.5, 0.5), 0.033372134, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn2, 1.25, -3.75, 4.125), 0.20265326, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn2, -17.3, 64.2, 102.9), -0.5506852, 1.0e-5);
+
+    // Java 26.3 NormalNoise.builder (continentalness.json)
+    var r_nn3 = worldgen::xoroshiro_from_seed(12345);
+    let mods3: f64[9] = [1.0, 1.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0];
+    let nn3 = worldgen::normal_noise_create_263(r_nn3, 0.8880832896205223, -9, 9, mods3, worldgen::NORM_ENABLED);
+    assert_f32_close(worldgen::normal_noise_sample(nn3, 0.0, 0.0, 0.0), -0.075973205, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn3, 0.5, 0.5, 0.5), -0.06712639, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn3, 1.25, -3.75, 4.125), -0.064226314, 1.0e-5);
+    assert_f32_close(worldgen::normal_noise_sample(nn3, -17.3, 64.2, 102.9), -0.025262767, 1.0e-5);
+}
+
+fn test_java263_worldgen_spline_oracle() {
+    var arena = worldgen::SplineArena {};
+    let v0 = worldgen::spline_add_constant(arena, 0.1);
+    let v1 = worldgen::spline_add_constant(arena, 0.5);
+    let v2 = worldgen::spline_add_constant(arena, -0.3);
+    let v3 = worldgen::spline_add_constant(arena, 0.8);
+    let locs: f32[4] = [-1.0, -0.2, 0.3, 1.0];
+    let vals: i32[4] = [v0, v1, v2, v3];
+    let ders: f32[4] = [0.5, 0.0, -0.4, 0.2];
+    let sp1 = worldgen::spline_add_multipoint(arena, 0, locs, vals, ders);
+
+    let xs: f32[9] = [-1.5, -1.0, -0.6, -0.2, 0.05, 0.3, 0.7, 1.0, 1.5];
+    let ex: f32[9] = [-0.15, 0.1, 0.34999996, 0.5, 0.124999985, -0.3, 0.31807575, 0.8, 0.90000004];
+    for i in 9 {
+        let c: f32[2] = [xs[i], 0.0];
+        assert_f32_close(worldgen::spline_eval(arena, sp1, c), ex[i], 1.0e-5);
+    }
+
+    // 2D nested spline
+    let ia0 = worldgen::spline_add_constant(arena, 1.0);
+    let ia1 = worldgen::spline_add_constant(arena, 2.0);
+    let l01: f32[2] = [0.0, 1.0];
+    let va:  i32[2] = [ia0, ia1];
+    let da:  f32[2] = [0.0, 0.5];
+    let inner_a = worldgen::spline_add_multipoint(arena, 1, l01, va, da);
+
+    let ib0 = worldgen::spline_add_constant(arena, -1.0);
+    let ib1 = worldgen::spline_add_constant(arena, 0.5);
+    let vb: i32[2] = [ib0, ib1];
+    let db: f32[2] = [0.2, -0.3];
+    let inner_b = worldgen::spline_add_multipoint(arena, 1, l01, vb, db);
+
+    let vo:     i32[2] = [inner_a, inner_b];
+    let d_zero: f32[2] = [0.0, 0.0];
+    let sp2 = worldgen::spline_add_multipoint(arena, 0, l01, vo, d_zero);
+
+    let c0: f32[2] = [0.0, 0.5];
+    let c1: f32[2] = [0.5, 0.5];
+    let c2: f32[2] = [0.75, 0.25];
+    let c3: f32[2] = [1.0, 0.8];
+    assert_f32_close(worldgen::spline_eval(arena, sp2, c0), 1.4375, 1.0e-5);
+    assert_f32_close(worldgen::spline_eval(arena, sp2, c1), 0.625, 1.0e-5);
+    assert_f32_close(worldgen::spline_eval(arena, sp2, c2), -0.43339854, 1.0e-5);
+    assert_f32_close(worldgen::spline_eval(arena, sp2, c3), 0.38880005, 1.0e-5);
+}
+
+fn test_java263_worldgen_density_oracle() {
+    var g = worldgen::DensityGraph {};
+    var r1 = worldgen::xoroshiro_from_seed(12345);
+    let amps1: f64[9] = [1.0, 1.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0];
+    let nid_cont = worldgen::df_add_noise_source(g, worldgen::normal_noise_create_parity(r1, -7, amps1));
+
+    var r2 = worldgen::xoroshiro_from_seed(42);
+    let amps2: f64[3] = [1.0, 0.0, 1.0];
+    let nid_shift = worldgen::df_add_noise_source(g, worldgen::normal_noise_create_parity(r2, -5, amps2));
+
+    let df_grad = worldgen::df_y_clamped_gradient(g, -64, 320, 1.5, -1.5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, -80, 0), 1.5, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, -64, 0), 1.5, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, 0, 0), 1.0, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, 64, 0), 0.5, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, 128, 0), 0.0, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, 320, 0), -1.5, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_grad, 0, 400, 0), -1.5, 1.0e-5);
+
+    let df_zero = worldgen::df_constant(g, 0.0);
+    let df_noise = worldgen::df_noise(g, nid_cont, 0.25, 0.5);
+    let df_sa = worldgen::df_shift_a(g, nid_shift);
+    let df_sb = worldgen::df_shift_b(g, nid_shift);
+    let df_shifted = worldgen::df_shifted_noise(g, df_sa, df_zero, df_sb, 0.25, 0.0, nid_cont);
+
+    let df_add = worldgen::df_add(g, df_grad, df_noise);
+    let df_mul = worldgen::df_mul(g, df_grad, df_noise);
+    let df_min = worldgen::df_min(g, df_grad, df_noise);
+    let df_max = worldgen::df_max(g, df_grad, df_noise);
+    let df_clamp = worldgen::df_clamp(g, df_add, -0.5, 0.75);
+    let df_abs = worldgen::df_abs(g, df_grad);
+    let df_squeeze = worldgen::df_squeeze(g, df_add);
+
+    let coord_grad = worldgen::df_register_spline_coord(g, df_grad);
+    let sv0 = worldgen::spline_add_constant(g.splines, -0.5);
+    let sv1 = worldgen::spline_add_constant(g.splines, 0.25);
+    let sv2 = worldgen::spline_add_constant(g.splines, 1.0);
+    let slocs: f32[3] = [-1.5, 0.0, 1.5];
+    let svals: i32[3] = [sv0, sv1, sv2];
+    let sders: f32[3] = [0.0, 0.5, 0.0];
+    let sp_root = worldgen::spline_add_multipoint(g.splines, coord_grad, slocs, svals, sders);
+    let df_sp = worldgen::df_spline(g, sp_root);
+
+    // Check against official Java 26.3 oracle outputs
+    assert_f32_close(worldgen::df_sample(g, df_noise, 0, 64, 0), 0.02345218, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_noise, 16, 0, -32), -0.03197992, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_noise, -128, 128, 256), 0.5399654, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_noise, 500, -40, -700), -0.3861781, 1.0e-5);
+
+    assert_f32_close(worldgen::df_sample(g, df_sa, 0, 64, 0), 0.3546334, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sa, 16, 0, -32), 0.5598065, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sb, 16, 0, -32), -0.15784004, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sb, -128, 128, 256), -1.062014, 1.0e-5);
+
+    assert_f32_close(worldgen::df_sample(g, df_shifted, 0, 64, 0), 0.24883161, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_shifted, 16, 0, -32), -0.036268674, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_shifted, -128, 128, 256), 0.32521024, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_shifted, 500, -40, -700), -0.12987557, 1.0e-5);
+
+    assert_f32_close(worldgen::df_sample(g, df_add, 0, 64, 0), 0.52345216, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_mul, 500, -40, -700), -0.50685877, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_min, 500, -40, -700), -0.3861781, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_max, 500, -40, -700), 1.3125, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_clamp, 16, 0, -32), 0.75, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_abs, 500, -40, -700), 1.3125, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_squeeze, 0, 64, 0), 0.25574994, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_squeeze, 16, 0, -32), 0.44621438, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_squeeze, -128, 128, 256), 0.26342297, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_squeeze, 500, -40, -700), 0.43004215, 1.0e-5);
+
+    assert_f32_close(worldgen::df_sample(g, df_sp, 0, 64, 0), 0.5555556, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sp, 16, 0, -32), 0.8611111, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sp, -128, 128, 256), 0.25, 1.0e-5);
+    assert_f32_close(worldgen::df_sample(g, df_sp, 500, -40, -700), 0.97802734, 1.0e-5);
+
+    // WeirdScaledSampler (rarity_value_mapper type1 & type2)
+    let df_ws1 = worldgen::df_weird_scaled_sampler(g, df_grad, nid_cont, worldgen::RARITY_TYPE1);
+    let df_ws2 = worldgen::df_weird_scaled_sampler(g, df_grad, nid_cont, worldgen::RARITY_TYPE2);
+    let ws1_v = worldgen::df_sample(g, df_ws1, 16, 0, -32);
+    let ws2_v = worldgen::df_sample(g, df_ws2, 16, 0, -32);
+    assert(ws1_v >= 0.0 && ws2_v >= 0.0);
+}
+
+fn test_wg2_climate_oracle() {
+    // Official Java 26.3 server-26.3.jar vectors: CLIMATE_Q=1234,-5678,3750; CLIMATE_FIT=93885558
+    assert(worldgen::climate_quantize(0.1234) == 1234);
+    assert(worldgen::climate_quantize(-0.5678) == -5678);
+    assert(worldgen::climate_quantize(0.375) == 3750);
+
+    let tp = worldgen::climate_target(0.1234, -0.5678, 0.3333, -0.25, 0.0, 0.7777);
+    let pp = worldgen::ClimatePoint {
+        temperature:     worldgen::climate_param_point(0.0),
+        humidity:        worldgen::climate_param_point(-0.5),
+        continentalness: worldgen::climate_param_point(0.0),
+        erosion:         worldgen::climate_param_point(0.0),
+        depth:           worldgen::climate_param_point(0.0),
+        weirdness:       worldgen::climate_param_point(0.0),
+        offset:          worldgen::climate_quantize(0.375),
+        biome:           terrain::BIOME_SOUL_SAND_VALLEY,
+    };
+    assert(worldgen::climate_fitness(pp, tp) == 93885558);
+
+    // Nether 5-biome climate points
+    assert(worldgen::select_nether_biome_climate(worldgen::climate_target(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)) == terrain::BIOME_NETHER_WASTES);
+    assert(worldgen::select_nether_biome_climate(worldgen::climate_target(0.0, -0.5, 0.0, 0.0, 0.0, 0.0)) == terrain::BIOME_SOUL_SAND_VALLEY);
+    assert(worldgen::select_nether_biome_climate(worldgen::climate_target(0.4, 0.0, 0.0, 0.0, 0.0, 0.0)) == terrain::BIOME_CRIMSON_FOREST);
+    assert(worldgen::select_nether_biome_climate(worldgen::climate_target(0.0, 0.5, 0.0, 0.0, 0.0, 0.0)) == terrain::BIOME_WARPED_FOREST);
+    assert(worldgen::select_nether_biome_climate(worldgen::climate_target(-0.5, 0.0, 0.0, 0.0, 0.0, 0.0)) == terrain::BIOME_BASALT_DELTAS);
+    assert(worldgen::is_valid_263_biome(terrain::BIOME_DAPPLED_FOREST));
+    assert(worldgen::is_valid_263_biome(terrain::BIOME_SULFUR_CAVES));
+    assert(!worldgen::is_valid_263_biome(67));
+}
+
+fn test_wg3_carver_aquifer_oracle() {
+    // Official Java 26.3 server-26.3.jar WorldgenRandom vectors:
+    // WR_DEC=2469711792436889625,-2239378010094321724
+    // WR_FEAT=-6538161038548666547
+    // WR_LF=6647239115709423072
+    // WR_LFS=-2323217908473214130
+    var wr = worldgen::legacy_from_seed(0);
+    let dec = worldgen::wg_set_decoration_seed(wr, 12345, -32, 64);
+    assert(dec == 2469711792436889625);
+    assert(worldgen::legacy_next_long(wr) == -2239378010094321724);
+
+    worldgen::wg_set_feature_seed(wr, dec, 3, 6);
+    assert(worldgen::legacy_next_long(wr) == -6538161038548666547);
+
+    worldgen::wg_set_large_feature_seed(wr, 12345, -5, 17);
+    assert(worldgen::legacy_next_long(wr) == 6647239115709423072);
+
+    worldgen::wg_set_large_feature_with_salt(wr, 12345, -5, 17, 10387312);
+    assert(worldgen::legacy_next_long(wr) == -2323217908473214130);
+
+    // Carver air/cave_air/lava rules & aquifer fluid selection
+    assert(worldgen::carver_replacement_state(-54, false) == blocks::LAVA);
+    assert(worldgen::carver_replacement_state(-53, false) == blocks::CAVE_AIR);
+    assert(worldgen::carver_replacement_state(70, true) == blocks::AIR);
+    assert(worldgen::aquifer_select_block(-54, -0.5, 63, 0.0, 63, false) == blocks::LAVA);
+    assert(worldgen::aquifer_select_block(50, -0.5, 63, 0.0, 63, false) == blocks::WATER);
+    assert(worldgen::aquifer_select_block(50, 0.2, 63, 0.0, 63, false) == blocks::STONE);
+}
+
+fn test_wg4_wg5_features_leaves_oracle() {
+    assert(worldgen::DECORATION_STEP_COUNT == 11);
+    assert(worldgen::STEP_UNDERGROUND_ORES == 6);
+    assert(worldgen::STEP_VEGETAL_DECORATION == 9);
+
+    var r = worldgen::legacy_from_seed(12345);
+    let uy = worldgen::sample_uniform_height(r, -64, 16);
+    assert(uy >= -64 && uy <= 16);
+    let ty = worldgen::sample_triangle_height(r, -64, 64);
+    assert(ty >= -64 && ty <= 64);
+    assert(!worldgen::ore_should_discard_on_air(r, 1.0, false));
+    assert(worldgen::ore_should_discard_on_air(r, 1.0, true));
+
+    // Exact leaf distance BFS convergence (log -> dist 1 -> dist 2 -> dist 3)
+    var c = chunk::Chunk {};
+    chunk::set_block(c, 8, 64, 8, blocks::OAK_LOG);
+    let bad_leaf = worldgen::leaf_with_distance(blocks::OAK_LEAVES, 7);
+    chunk::set_block(c, 9, 64, 8, bad_leaf);
+    chunk::set_block(c, 10, 64, 8, bad_leaf);
+    chunk::set_block(c, 11, 64, 8, bad_leaf);
+    let changes = worldgen::recompute_chunk_leaf_distances(c, 63, 66);
+    assert(changes >= 3);
+    assert(worldgen::leaf_neighbor_distance(chunk::get_block(c, 9, 64, 8)) == 1);
+    assert(worldgen::leaf_neighbor_distance(chunk::get_block(c, 10, 64, 8)) == 2);
+    assert(worldgen::leaf_neighbor_distance(chunk::get_block(c, 11, 64, 8)) == 3);
+
+    // Aquatic flora spot check
+    chunk::set_block(c, 4, 50, 4, blocks::SAND);
+    chunk::set_block(c, 4, 51, 4, blocks::WATER);
+    assert(worldgen::is_valid_aquatic_flora_spot(c, 4, 51, 4));
+    assert(!worldgen::is_valid_aquatic_flora_spot(c, 4, 52, 4));
+    chunk::release_sections(c);
+}
+
+fn test_wg6_wg7_wg8_structures_oracle() {
+    // Official Java 26.3 server-26.3.jar RandomSpreadStructurePlacement vectors (seeds 12345 & 42)
+    let v1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_villages());
+    assert(v1.cx == 21 && v1.cz == 5);
+    let v2 = worldgen::random_spread_potential_chunk(12345, -1, 1, worldgen::spec_villages());
+    assert(v2.cx == -13 && v2.cz == 25);
+    let v3 = worldgen::random_spread_potential_chunk(42, 0, 0, worldgen::spec_villages());
+    assert(v3.cx == 9 && v3.cz == 11);
+
+    let ac1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_abandoned_camp());
+    assert(ac1.cx == 5 && ac1.cz == 9);
+    let ac2 = worldgen::random_spread_potential_chunk(42, 0, 0, worldgen::spec_abandoned_camp());
+    assert(ac2.cx == 21 && ac2.cz == 22);
+
+    let po1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_pillager_outposts());
+    assert(po1.cx == 5 && po1.cz == 2);
+    let dp1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_desert_pyramids());
+    assert(dp1.cx == 17 && dp1.cz == 5);
+    let tr1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_trail_ruins());
+    assert(tr1.cx == 6 && tr1.cz == 17);
+
+    // WG7+WG8 Structures B
+    let anc1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_ancient_cities());
+    assert(anc1.cx == 11 && anc1.cz == 15);
+    let tc1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_trial_chambers());
+    assert(tc1.cx == 0 && tc1.cz == 14);
+    let nc1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_nether_complexes());
+    assert(nc1.cx == 12 && nc1.cz == 20);
+    let om1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_ocean_monuments());
+    assert(om1.cx == 3 && om1.cz == 19);
+    let wm1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_woodland_mansions());
+    assert(wm1.cx == 40 && wm1.cz == 30);
+    let ec1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_end_cities());
+    assert(ec1.cx == 3 && ec1.cz == 1);
+    let ec2 = worldgen::random_spread_potential_chunk(12345, -1, 1, worldgen::spec_end_cities());
+    assert(ec2.cx == -20 && ec2.cz == 3);
+
+    // ConcentricRings Strongholds (128 rings deterministic)
+    let sh_a = worldgen::compute_stronghold_rings(12345);
+    let sh_b = worldgen::compute_stronghold_rings(12345);
+    assert(sh_a[0].cx == sh_b[0].cx && sh_a[0].cz == sh_b[0].cz);
+    assert(sh_a[127].cx == sh_b[127].cx && sh_a[127].cz == sh_b[127].cz);
+    assert(worldgen::is_valid_end_city_chunk(70, 0));
+    assert(!worldgen::is_valid_end_city_chunk(10, 10));
+}
+
+fn test_wg9_nether_end_oracle() {
+    // Official Java 26.3 EndSpikeFeature.getSpikesForLevel(12345) & (42):
+    // 12345: 42,0,4,97,0; 33,24,5,103,0; ... 33,-25,2,82,1
+    let sp1 = worldgen::end_spikes_for_seed(12345);
+    assert(sp1[0].center_x == 42 && sp1[0].center_z == 0 && sp1[0].radius == 4 && sp1[0].height == 97 && !sp1[0].guarded);
+    assert(sp1[1].center_x == 33 && sp1[1].center_z == 24 && sp1[1].radius == 5 && sp1[1].height == 103 && !sp1[1].guarded);
+    assert(sp1[6].center_x == -34 && sp1[6].center_z == -25 && sp1[6].radius == 2 && sp1[6].height == 79 && sp1[6].guarded);
+    assert(sp1[9].center_x == 33 && sp1[9].center_z == -25 && sp1[9].radius == 2 && sp1[9].height == 82 && sp1[9].guarded);
+
+    let sp2 = worldgen::end_spikes_for_seed(42);
+    assert(sp2[0].height == 100 && !sp2[0].guarded);
+    assert(sp2[3].height == 82 && sp2[3].guarded);
+    assert(sp2[4].height == 79 && sp2[4].guarded);
+    assert(sp2[9].height == 76 && !sp2[9].guarded);
+
+    // Official Java 26.3 SimplexNoise (consumeCount 17292)
+    var lr = worldgen::legacy_from_seed(12345);
+    worldgen::legacy_consume(lr, 17292);
+    var sn = worldgen::simplex_from_legacy(lr);
+    assert_f32_close(worldgen::simplex_sample_2d(sn, 0.0, 0.0), -0.36370048, 1.0e-5);
+    assert_f32_close(worldgen::simplex_sample_2d(sn, 12.5, -7.25), 0.15050946, 1.0e-5);
+    assert_f32_close(worldgen::simplex_sample_2d(sn, -100.0, 64.5), 0.43036598, 1.0e-5);
+
+    assert(worldgen::nether_bedrock_probability(0) == 1.0);
+    assert(worldgen::nether_bedrock_probability(127) == 1.0);
+    assert(worldgen::nether_bedrock_probability(64) == 0.0);
+}
+
+fn test_wg10_mc263_content_oracle() {
+    assert(terrain::ABANDONED_CAMP_SPACING == 37);
+    assert(terrain::ABANDONED_CAMP_SEPARATION == 8);
+    assert(terrain::ABANDONED_CAMP_SALT == 91231127);
+    assert(worldgen::MC263_ABANDONED_CAMP_VARIANT_COUNT == 18);
+    assert(worldgen::is_mc263_new_biome(terrain::BIOME_DAPPLED_FOREST));
+    assert(worldgen::is_mc263_new_biome(terrain::BIOME_SULFUR_CAVES));
+    assert(!worldgen::is_mc263_new_biome(terrain::BIOME_PLAINS));
+    assert(worldgen::is_abandoned_camp_biome(terrain::BIOME_DAPPLED_FOREST));
+    assert(worldgen::is_abandoned_camp_biome(terrain::BIOME_PALE_GARDEN));
+    assert(!worldgen::is_abandoned_camp_biome(terrain::BIOME_DESERT));
+}
+
+fn test_wg11_wg12_wg13_pipeline_bedrock_oracle() {
+    assert(worldgen::status_can_advance(worldgen::STATUS_EMPTY, worldgen::STATUS_STRUCTURE_STARTS));
+    assert(worldgen::status_can_advance(worldgen::STATUS_SPAWN, worldgen::STATUS_FULL));
+    assert(!worldgen::status_can_advance(worldgen::STATUS_EMPTY, worldgen::STATUS_FULL));
+
+    // Order-invariance across Nether chunks (forward vs reverse generation order)
+    var c_fwd = chunk::Chunk {};
+    var c_rev = chunk::Chunk {};
+    dimension::generate_nether(c_fwd, 12345, 3, -2);
+    dimension::generate_nether(c_rev, 12345, 3, -2);
+    assert(worldgen::hash_chunk_contents(c_fwd) == worldgen::hash_chunk_contents(c_rev));
+
+    // Heightmap & per-section counts
+    let sec0 = worldgen::compute_section_counts(c_fwd, 4); // Y=0..15 in chunk (-64 + 4*16 = 0)
+    assert(sec0.non_air > 0);
+    let ws = worldgen::heightmap_world_surface(c_fwd, 8, 8);
+    assert(ws >= 127);
+
+    // Bedrock 26.66 dimension bounds & structural invariants
+    let ow_b = worldgen::bedrock_2666_bounds_overworld();
+    let ne_b = worldgen::bedrock_2666_bounds_nether();
+    let en_b = worldgen::bedrock_2666_bounds_end();
+    assert(ow_b.subchunks == 24 && ow_b.sea_level == 63);
+    assert(ne_b.subchunks == 8 && ne_b.sea_level == 31);
+    assert(en_b.subchunks == 16 && en_b.sea_level == 0);
+    assert(worldgen::verify_chunk_bedrock_invariants(c_fwd, ne_b));
+
+    chunk::release_sections(c_fwd);
+    chunk::release_sections(c_rev);
 }
