@@ -118,11 +118,205 @@ fn composter_chance_percent(item_id: u16) -> i32 {
 
 const CAMPFIRE_COOK_TICKS: i32 = 600; // 30 seconds at 20 Hz
 
-struct CampfireData {
-    items:      item::ItemStack[4] = [item::ItemStack {}; 4],
-    cook_ticks: i32[4]             = [0; 4],
-    lit:        bool               = true,
-    signal:     bool               = false, // true when hay_block underneath
+// CampfireData and misc block entity structs live in gameplay.container.types so container::Store owns them.
+
+fn find_campfire(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    for i in s.campfires.len {
+        if s.campfires[i].active && s.campfires[i].x == x && s.campfires[i].y == y && s.campfires[i].z == z {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn ensure_campfire(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    let idx = find_campfire(s, x, y, z);
+    if idx >= 0 { return idx; }
+    for i in s.campfires.len {
+        if !s.campfires[i].active {
+            s.campfires[i] = CampfireData { x: x, y: y, z: z };
+            s.dirty = true;
+            return i;
+        }
+    }
+    let nidx = s.campfires.len;
+    s.campfires.push(CampfireData { x: x, y: y, z: z });
+    s.dirty = true;
+    return nidx;
+}
+
+fn remove_campfire(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_campfire(s, x, y, z);
+    if idx < 0 { return false; }
+    s.campfires[idx].active = false;
+    s.dirty = true;
+    return true;
+}
+
+fn find_jukebox(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    for i in s.jukeboxes.len {
+        if s.jukeboxes[i].active && s.jukeboxes[i].x == x && s.jukeboxes[i].y == y && s.jukeboxes[i].z == z {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn ensure_jukebox(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    let idx = find_jukebox(s, x, y, z);
+    if idx >= 0 { return idx; }
+    for i in s.jukeboxes.len {
+        if !s.jukeboxes[i].active {
+            s.jukeboxes[i] = JukeboxData { x: x, y: y, z: z };
+            s.dirty = true;
+            return i;
+        }
+    }
+    let nidx = s.jukeboxes.len;
+    s.jukeboxes.push(JukeboxData { x: x, y: y, z: z });
+    s.dirty = true;
+    return nidx;
+}
+
+fn remove_jukebox(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_jukebox(s, x, y, z);
+    if idx < 0 { return false; }
+    s.jukeboxes[idx].active = false;
+    s.dirty = true;
+    return true;
+}
+
+fn find_lectern(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    for i in s.lecterns.len {
+        if s.lecterns[i].active && s.lecterns[i].x == x && s.lecterns[i].y == y && s.lecterns[i].z == z {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn ensure_lectern(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    let idx = find_lectern(s, x, y, z);
+    if idx >= 0 { return idx; }
+    for i in s.lecterns.len {
+        if !s.lecterns[i].active {
+            s.lecterns[i] = LecternData { x: x, y: y, z: z };
+            s.dirty = true;
+            return i;
+        }
+    }
+    let nidx = s.lecterns.len;
+    s.lecterns.push(LecternData { x: x, y: y, z: z });
+    s.dirty = true;
+    return nidx;
+}
+
+fn remove_lectern(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_lectern(s, x, y, z);
+    if idx < 0 { return false; }
+    s.lecterns[idx].active = false;
+    s.dirty = true;
+    return true;
+}
+
+fn find_bookshelf(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    for i in s.bookshelves.len {
+        if s.bookshelves[i].active && s.bookshelves[i].x == x && s.bookshelves[i].y == y && s.bookshelves[i].z == z {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn ensure_bookshelf(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    let idx = find_bookshelf(s, x, y, z);
+    if idx >= 0 { return idx; }
+    for i in s.bookshelves.len {
+        if !s.bookshelves[i].active {
+            s.bookshelves[i] = ChiseledBookshelfData { x: x, y: y, z: z };
+            s.dirty = true;
+            return i;
+        }
+    }
+    let nidx = s.bookshelves.len;
+    s.bookshelves.push(ChiseledBookshelfData { x: x, y: y, z: z });
+    s.dirty = true;
+    return nidx;
+}
+
+fn remove_bookshelf(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_bookshelf(s, x, y, z);
+    if idx < 0 { return false; }
+    s.bookshelves[idx].active = false;
+    s.dirty = true;
+    return true;
+}
+
+fn find_decorated_pot(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    for i in s.pots.len {
+        if s.pots[i].active && s.pots[i].x == x && s.pots[i].y == y && s.pots[i].z == z {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn ensure_decorated_pot(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    let idx = find_decorated_pot(s, x, y, z);
+    if idx >= 0 { return idx; }
+    for i in s.pots.len {
+        if !s.pots[i].active {
+            s.pots[i] = DecoratedPotData { x: x, y: y, z: z };
+            s.dirty = true;
+            return i;
+        }
+    }
+    let nidx = s.pots.len;
+    s.pots.push(DecoratedPotData { x: x, y: y, z: z });
+    s.dirty = true;
+    return nidx;
+}
+
+fn remove_decorated_pot(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_decorated_pot(s, x, y, z);
+    if idx < 0 { return false; }
+    s.pots[idx].active = false;
+    s.dirty = true;
+    return true;
+}
+
+fn find_shulker_box(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    for i in s.shulker_boxes.len {
+        if s.shulker_boxes[i].active && s.shulker_boxes[i].x == x && s.shulker_boxes[i].y == y
+            && s.shulker_boxes[i].z == z {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn ensure_shulker_box(s: Store&, x: i32, y: i32, z: i32, color: u8) -> i64 {
+    let idx = find_shulker_box(s, x, y, z);
+    if idx >= 0 { return idx; }
+    for i in s.shulker_boxes.len {
+        if !s.shulker_boxes[i].active {
+            s.shulker_boxes[i] = ShulkerBoxData { x: x, y: y, z: z, color: color };
+            s.dirty = true;
+            return i;
+        }
+    }
+    let nidx = s.shulker_boxes.len;
+    s.shulker_boxes.push(ShulkerBoxData { x: x, y: y, z: z, color: color });
+    s.dirty = true;
+    return nidx;
+}
+
+fn remove_shulker_box(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_shulker_box(s, x, y, z);
+    if idx < 0 { return false; }
+    s.shulker_boxes[idx].active = false;
+    s.dirty = true;
+    return true;
 }
 
 // Chiseled Bookshelf comparator output: 1..6 for last interacted slot (0..5), or 0 if none.

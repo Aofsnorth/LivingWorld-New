@@ -113,6 +113,29 @@ fn pickup_xp(s: State, orb_xp: i32, mending_damage: i32) -> State, i32 {
     return add_points(s, orb_xp), 0;
 }
 
+// Restore persisted XP state across player reconnects without clobbering exact Java 26.3
+// f32 (level, progress) pairs when total_xp alone would round across a level boundary
+// (e.g. total_xp=550 -> level=19, progress=0.99999988f from add_points).
+fn restore_state(total_xp: i32, level: i32, progress: f32) -> State {
+    var clamped_total = if total_xp < 0 { 0 } else { total_xp };
+    var clamped_level = if level < 0 { 0 } else if level > 100000 { 100000 } else { level };
+    var clamped_prog = progress;
+    if clamped_prog < 0.0 { clamped_prog = 0.0; }
+    if clamped_prog >= 1.0 { clamped_prog = 0.9999999; }
+    if clamped_level > 0 || clamped_prog > 0.0 {
+        if clamped_total == 0 {
+            let base = total_xp_for_level(clamped_level);
+            let extra = round((clamped_prog as f64) * xp_to_next_level(clamped_level)) as i32;
+            clamped_total = base + extra;
+        }
+        return State { total_xp: clamped_total, level: clamped_level, progress: clamped_prog };
+    }
+    if clamped_total > 0 {
+        return state_from_total_xp(clamped_total);
+    }
+    return State {};
+}
+
 // Vanilla player death XP drop: min(level * 7, 100).
 fn death_xp_drop(level: i32) -> i32 {
     if level <= 0 { return 0; }

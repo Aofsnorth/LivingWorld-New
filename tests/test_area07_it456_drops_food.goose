@@ -12,6 +12,14 @@ fn main() {
     assert(xp550.total_xp == 550);
     assert(xp550.level == 19);
 
+    // Reconnect XP persistence preserves exact f32 (level=19, progress, total=550) without rounding to 20
+    let restored550 = experience::restore_state(xp550.total_xp, xp550.level, xp550.progress);
+    assert(restored550.total_xp == 550);
+    assert(restored550.level == 19);
+    assert(restored550.progress == xp550.progress);
+    let restored_total_only = experience::restore_state(1395, 0, 0.0);
+    assert(restored_total_only.level == 30 && restored_total_only.total_xp == 1395);
+
     var ds = drops::Store {};
     let _ = drops::spawn_xp(ds, 5, 1.0, 64.0, 1.0);
     let _ = drops::spawn_xp(ds, 7, 1.1, 64.0, 1.0);

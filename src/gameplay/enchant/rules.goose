@@ -61,6 +61,16 @@ fn remove_enchant(es: EnchantSet&, ench_id: u8) -> bool {
     return false;
 }
 
+fn is_skull_item(name: const u8[:]) -> bool {
+    return name == "minecraft:player_head"
+        || name == "minecraft:creeper_head"
+        || name == "minecraft:zombie_head"
+        || name == "minecraft:skeleton_skull"
+        || name == "minecraft:wither_skeleton_skull"
+        || name == "minecraft:dragon_head"
+        || name == "minecraft:piglin_head";
+}
+
 // Reports whether an enchantment can legitimately apply to item_id (Java 26.3 tags).
 fn is_applicable_to_item(ench_id: u8, item_id: u16) -> bool {
     if max_level(ench_id) == 0 || item_id == item::ITEM_AIR { return false; }
@@ -77,7 +87,7 @@ fn is_applicable_to_item(ench_id: u8, item_id: u16) -> bool {
         Shovel => true,
         _ => is_hoe,
     };
-    let is_armor = pr.armor_points > 0.0 || name == "minecraft:turtle_helmet";
+    let is_armor = item::armor_slot(item_id) > 0;
     let is_head = item::has_suffix(name, "_helmet") || name == "minecraft:turtle_helmet";
     let is_legs = item::has_suffix(name, "_leggings");
     let is_boots = item::has_suffix(name, "_boots");
@@ -87,22 +97,26 @@ fn is_applicable_to_item(ench_id: u8, item_id: u16) -> bool {
     let is_mace = name == "minecraft:mace";
     let is_fishing_rod = name == "minecraft:fishing_rod";
     let is_spear = item::has_suffix(name, "_spear");
-    let is_damageable = item::is_damageable(item_id);
+    let is_skull = is_skull_item(name);
+    let is_durability_enchantable = item::is_damageable(item_id) && name != "minecraft:wolf_armor";
 
     if ench_id == ENCH_UNBREAKING || ench_id == ENCH_MENDING {
-        return is_damageable || is_sword || is_tool || is_armor || is_bow;
+        return is_durability_enchantable;
     }
     if ench_id == ENCH_VANISHING_CURSE {
-        return is_damageable || is_armor || name == "minecraft:compass" || name == "minecraft:carved_pumpkin";
+        return is_durability_enchantable
+            || name == "minecraft:compass"
+            || name == "minecraft:carved_pumpkin"
+            || is_skull;
     }
     if ench_id == ENCH_BINDING_CURSE {
-        return is_armor || name == "minecraft:elytra" || name == "minecraft:carved_pumpkin";
+        return is_armor || name == "minecraft:elytra" || name == "minecraft:carved_pumpkin" || is_skull;
     }
     if ench_id == ENCH_SHARPNESS {
-        return is_sword || is_axe;
+        return is_sword || is_spear || is_axe;
     }
     if ench_id == ENCH_SMITE || ench_id == ENCH_BANE_OF_ARTHROPODS {
-        return is_sword || is_axe || is_mace;
+        return is_sword || is_spear || is_axe || is_mace;
     }
     if ench_id == ENCH_KNOCKBACK || ench_id == ENCH_LOOTING {
         return is_sword || is_spear;
@@ -255,6 +269,18 @@ fn impaling_bonus(lvl: i32) -> f64 {
     return 2.5 * lvl;
 }
 
+// Vanilla 26.3 Spear Lunge forward impulse magnitude: 0.458 * level.
+fn lunge_impulse(lvl: i32) -> f64 {
+    if lvl <= 0 { return 0.0; }
+    return 0.458 * lvl;
+}
+
+// Vanilla 26.3 Spear Lunge food exhaustion cost: 4.0 * level.
+fn lunge_exhaustion(lvl: i32) -> f64 {
+    if lvl <= 0 { return 0.0; }
+    return 4.0 * lvl;
+}
+
 // Vanilla Fortune ore_drops multiplier:
 // Level L gives uniform roll in [-1, L]; negative maps to 0; multiplier = roll + 1 (in [1, L+1]).
 fn fortune_ore_multiplier(lvl: i32, r: rng&) -> i32 {
@@ -356,7 +382,7 @@ struct JavaRandom {
 }
 
 fn java_random_from_seed(seed: i64) -> JavaRandom {
-    let s = ((seed as u64) ^ JAVA_LCG_MULT) & JAVA_LCG_MASK;
+    let s = ((seed as! u64) ^ JAVA_LCG_MULT) & JAVA_LCG_MASK;
     return JavaRandom { state: s };
 }
 
@@ -401,12 +427,19 @@ fn item_enchantability(item_id: u16) -> i32 {
         if item::has_prefix(name, "minecraft:leather_") { return 15; }
         if item::has_prefix(name, "minecraft:chainmail_") { return 12; }
         if item::has_prefix(name, "minecraft:iron_") { return 9; }
-        if item::has_prefix(name, "minecraft:copper_") { return 13; }
+        if item::has_prefix(name, "minecraft:copper_") { return 8; }
         if item::has_prefix(name, "minecraft:golden_") { return 25; }
         if item::has_prefix(name, "minecraft:diamond_") { return 10; }
         if item::has_prefix(name, "minecraft:netherite_") { return 15; }
         return 0;
     }
+    let is_tiered_gear = item::has_suffix(name, "_sword")
+        || item::has_suffix(name, "_pickaxe")
+        || item::has_suffix(name, "_axe")
+        || item::has_suffix(name, "_shovel")
+        || item::has_suffix(name, "_hoe")
+        || item::has_suffix(name, "_spear");
+    if !is_tiered_gear { return 0; }
     if item::has_prefix(name, "minecraft:wooden_") { return 15; }
     if item::has_prefix(name, "minecraft:stone_") { return 5; }
     if item::has_prefix(name, "minecraft:copper_") { return 13; }

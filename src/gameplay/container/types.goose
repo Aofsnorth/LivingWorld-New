@@ -68,10 +68,92 @@ struct FurnaceData {
     lit_changed: bool            = false,
 }
 
+struct HopperData {
+    x:              i32                = 0,
+    y:              i32                = 0,
+    z:              i32                = 0,
+    active:         bool               = true,
+    locked:         bool               = false, // true when redstone-powered
+    cooldown_ticks: i32                = 0,
+    slots:          item::ItemStack[5] = [item::ItemStack {}; 5],
+}
+
+struct DispenserData {
+    x:          i32                = 0,
+    y:          i32                = 0,
+    z:          i32                = 0,
+    active:     bool               = true,
+    is_dropper: bool               = false,
+    slots:      item::ItemStack[9] = [item::ItemStack {}; 9],
+}
+
+struct CampfireData {
+    x:          i32                = 0,
+    y:          i32                = 0,
+    z:          i32                = 0,
+    active:     bool               = true,
+    items:      item::ItemStack[4] = [item::ItemStack {}; 4],
+    cook_ticks: i32[4]             = [0; 4],
+    lit:        bool               = true,
+    signal:     bool               = false, // true when hay_block underneath
+}
+
+struct JukeboxData {
+    x:            i32  = 0,
+    y:            i32  = 0,
+    z:            i32  = 0,
+    active:       bool = true,
+    disc_item_id: u16  = 0,
+}
+
+struct LecternData {
+    x:           i32  = 0,
+    y:           i32  = 0,
+    z:           i32  = 0,
+    active:      bool = true,
+    has_book:    bool = false,
+    page:        i32  = 0,
+    total_pages: i32  = 0,
+}
+
+struct ChiseledBookshelfData {
+    x:                    i32                = 0,
+    y:                    i32                = 0,
+    z:                    i32                = 0,
+    active:               bool               = true,
+    slots:                item::ItemStack[6] = [item::ItemStack {}; 6],
+    last_interacted_slot: i32                = -1,
+}
+
+struct DecoratedPotData {
+    x:      i32             = 0,
+    y:      i32             = 0,
+    z:      i32             = 0,
+    active: bool            = true,
+    item:   item::ItemStack = item::ItemStack {},
+}
+
+struct ShulkerBoxData {
+    x:      i32                 = 0,
+    y:      i32                 = 0,
+    z:      i32                 = 0,
+    active: bool                = true,
+    color:  u8                  = 0,
+    slots:  item::ItemStack[27] = [item::ItemStack {}; 27],
+}
+
 root struct Store {
-    chests:   ChestData[>..]   = [],
-    furnaces: FurnaceData[>..] = [],
-    dirty:    bool             = false,
+    chests:        ChestData[>..]             = [],
+    furnaces:      FurnaceData[>..]           = [],
+    hoppers:       HopperData[>..]            = [],
+    dispensers:    DispenserData[>..]         = [],
+    campfires:     CampfireData[>..]          = [],
+    jukeboxes:     JukeboxData[>..]           = [],
+    lecterns:      LecternData[>..]           = [],
+    bookshelves:   ChiseledBookshelfData[>..] = [],
+    pots:          DecoratedPotData[>..]      = [],
+    shulker_boxes: ShulkerBoxData[>..]        = [],
+    dirty:         bool                       = false,
 }
 
 fn is_named(id: u16, name: const u8[:]) -> bool {

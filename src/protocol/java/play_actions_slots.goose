@@ -15,6 +15,89 @@ import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
 
+// Java 26.3 (Protocol 777) minecraft:menu registry IDs used by container slot handlers.
+const MENU_TYPE_GENERIC_9X3:   i32 = 2;
+const MENU_TYPE_BLAST_FURNACE: i32 = 10;
+const MENU_TYPE_CRAFTING:      i32 = 12;
+const MENU_TYPE_ENCHANTMENT:   i32 = 13;
+const MENU_TYPE_FURNACE:       i32 = 14;
+const MENU_TYPE_SHULKER_BOX:   i32 = 20;
+const MENU_TYPE_SMOKER:        i32 = 22;
+
+// Java 26.3 EnchantmentMenu ContainerSetData (Protocol 777 CB ID 19) property IDs.
+// 0..2: slot XP level costs; 3: enchantment seed (low 16 bits);
+// 4..6: enchantment clue IDs (-1 = none); 7..9: enchantment clue levels (-1 = none).
+const ENCHANT_PROP_COST_BASE:     i16 = 0;
+const ENCHANT_PROP_SEED:          i16 = 3;
+const ENCHANT_PROP_CLUE_ID_BASE:  i16 = 4;
+const ENCHANT_PROP_CLUE_LVL_BASE: i16 = 7;
+const ENCHANT_CLUE_NONE:          i16 = -1;
+
+// Per-player enchantment_seed table (keyed by player entity_id; persists across slot edits,
+// re-rolls on successful enchant matching vanilla Player.onEnchantmentPerformed).
+const MAX_ENCHANT_SEEDS: i64 = 256;
+
+struct PlayerEnchantSeed {
+    entity_id: i32  = 0,
+    seed:      i32  = 0,
+    active:    bool = false,
+}
+
+var g_player_enchant_seeds: PlayerEnchantSeed[256] = [PlayerEnchantSeed {}; 256];
+var g_enchant_seed_cursor:  i64                    = 0;
+
+fn next_positive_enchant_seed(w: world::World&) -> i32 {
+    return (w.rng_state.rand_int(2147483646) as i32) + 1;
+}
+
+fn clear_player_enchantment_seeds() {
+    for i in MAX_ENCHANT_SEEDS {
+        g_player_enchant_seeds[i] = PlayerEnchantSeed {};
+    }
+    g_enchant_seed_cursor = 0;
+}
+
+fn set_player_enchantment_seed(entity_id: i32, seed: i32) {
+    let masked = seed & 0x7FFFFFFF;
+    let normalized = if masked == 0 { 1 } else { masked };
+    for &entry in g_player_enchant_seeds {
+        if entry.active && entry.entity_id == entity_id {
+            entry.seed = normalized;
+            return;
+        }
+    }
+    for &entry in g_player_enchant_seeds {
+        if !entry.active {
+            entry = PlayerEnchantSeed { entity_id: entity_id, seed: normalized, active: true };
+            return;
+        }
+    }
+    let idx = g_enchant_seed_cursor % MAX_ENCHANT_SEEDS;
+    g_enchant_seed_cursor++;
+    g_player_enchant_seeds[idx] = PlayerEnchantSeed { entity_id: entity_id, seed: normalized, active: true };
+}
+
+fn get_or_init_enchantment_seed(entity_id: i32, w: world::World&) -> i32 {
+    for entry in g_player_enchant_seeds {
+        if entry.active && entry.entity_id == entity_id {
+            return entry.seed;
+        }
+    }
+    let fresh = next_positive_enchant_seed(w);
+    set_player_enchantment_seed(entity_id, fresh);
+    return fresh;
+}
+
+fn reroll_player_enchantment_seed(entity_id: i32, w: world::World&) -> i32 {
+    let prev = get_or_init_enchantment_seed(entity_id, w);
+    var fresh = next_positive_enchant_seed(w);
+    if fresh == prev {
+        fresh = if prev < 2147483647 { prev + 1 } else { 1 };
+    }
+    set_player_enchantment_seed(entity_id, fresh);
+    return fresh;
+}
+
 // Broadcast mainhand, offhand, and armor equipment updates immediately to all other Java players.
 fn broadcast_player_equipment(s: Server&, c: JavaConn&, p: player::Player&) {
     let slot = if p.selected_slot < 9 { p.selected_slot as i64 } else { 0 };
@@ -157,9 +240,9 @@ fn handle_quick_craft_drag(
         return;
     }
     let has_open_win = c.open_window_id > 0 && win_id == c.open_window_id;
-    let is_table = has_open_win && c.open_window_type == 12;
-    let is_chest = has_open_win && (c.open_window_type == 2 || c.open_window_type == 20);
-    let is_furnace = has_open_win && (c.open_window_type == 14 || c.open_window_type == 10 || c.open_window_type == 22);
+    let is_table = has_open_win && c.open_window_type == MENU_TYPE_CRAFTING;
+    let is_chest = has_open_win && (c.open_window_type == MENU_TYPE_GENERIC_9X3 || c.open_window_type == MENU_TYPE_SHULKER_BOX);
+    let is_furnace = has_open_win && (c.open_window_type == MENU_TYPE_FURNACE || c.open_window_type == MENU_TYPE_BLAST_FURNACE || c.open_window_type == MENU_TYPE_SMOKER);
     let is_player_win = win_id == 0;
     let nslots = c.drag_slots.len as i32;
     let per_slot: i32 = if c.drag_mode == 1 {
@@ -257,33 +340,64 @@ fn handle_quick_craft_drag(
     c.drag_slots.clear();
 }
 
-// Recompute and send Enchanting Table tier costs & previews when slot 0 changes.
-fn refresh_enchant_offers(c: JavaConn&, w: world::World&) {
+// Recompute Enchanting Table tier costs, enchantment seed, and clues, writing ContainerSetData packets into `pkt`.
+fn encode_refresh_enchant_offers(c: JavaConn&, w: world::World&, pkt: u8[>..]&) {
     let wid = c.open_window_id;
     if wid <= 0 { return; }
-    var pkt: u8[>..] = [];
+    let seed = get_or_init_enchantment_seed(c.entity_id, w);
+    let wire_seed = (seed & 0xFFFF) as! i16;
     if item::is_empty(c.enchant_slots[0]) {
         for t in 3 {
             c.enchant_costs[t] = 0;
             c.enchant_ids[t] = 0;
             c.enchant_lvls[t] = 0;
-            java_packets::encode_set_container_data(pkt, wid, t as i16, 0);
-            java_packets::encode_set_container_data(pkt, wid, (4 + t) as i16, -1);
-            java_packets::encode_set_container_data(pkt, wid, (7 + t) as i16, -1);
+            java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_COST_BASE + (t as i16), 0);
         }
-        send_conn(c, pkt);
+        java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_SEED, wire_seed);
+        for t in 3 {
+            java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_CLUE_ID_BASE + (t as i16), ENCHANT_CLUE_NONE);
+            java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_CLUE_LVL_BASE + (t as i16), ENCHANT_CLUE_NONE);
+        }
         return;
     }
-    let costs = enchant::enchant_table_costs(c.enchant_bookshelves, w.rng_state);
+    let costs = enchant::enchant_table_costs_java(seed, c.enchant_bookshelves, c.enchant_slots[0].item_id);
     for t in 3 {
-        let eid, elvl = enchant::roll_enchant(c.enchant_slots[0].item_id, t as i32, w.rng_state);
         c.enchant_costs[t] = costs[t];
-        c.enchant_ids[t] = eid;
-        c.enchant_lvls[t] = elvl;
-        java_packets::encode_set_container_data(pkt, wid, t as i16, costs[t] as i16);
-        java_packets::encode_set_container_data(pkt, wid, (4 + t) as i16, if eid > 0 { eid as i16 } else { -1 });
-        java_packets::encode_set_container_data(pkt, wid, (7 + t) as i16, if elvl > 0 { elvl as i16 } else { -1 });
+        java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_COST_BASE + (t as i16), costs[t] as i16);
     }
+    java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_SEED, wire_seed);
+    for t in 3 {
+        if costs[t] <= 0 {
+            c.enchant_ids[t] = 0;
+            c.enchant_lvls[t] = 0;
+            java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_CLUE_ID_BASE + (t as i16), ENCHANT_CLUE_NONE);
+            java_packets::encode_set_container_data(pkt, wid, ENCHANT_PROP_CLUE_LVL_BASE + (t as i16), ENCHANT_CLUE_NONE);
+        } else {
+            var slot_rng = rng { (seed as u64) + ((t as u64) + 1) * 31 };
+            let eid, elvl = enchant::roll_enchant(c.enchant_slots[0].item_id, t as i32, slot_rng);
+            c.enchant_ids[t] = eid;
+            c.enchant_lvls[t] = elvl;
+            java_packets::encode_set_container_data(
+                pkt,
+                wid,
+                ENCHANT_PROP_CLUE_ID_BASE + (t as i16),
+                if eid > 0 { eid as i16 } else { ENCHANT_CLUE_NONE },
+            );
+            java_packets::encode_set_container_data(
+                pkt,
+                wid,
+                ENCHANT_PROP_CLUE_LVL_BASE + (t as i16),
+                if elvl > 0 { elvl as i16 } else { ENCHANT_CLUE_NONE },
+            );
+        }
+    }
+}
+
+// Recompute and send Enchanting Table tier costs, enchantment seed, and clues when slot 0 changes.
+fn refresh_enchant_offers(c: JavaConn&, w: world::World&) {
+    if c.open_window_id <= 0 { return; }
+    var pkt: u8[>..] = [];
+    encode_refresh_enchant_offers(c, w, pkt);
     send_conn(c, pkt);
 }
 
@@ -347,13 +461,17 @@ fn handle_container_btn_click(
 ) {
     let win_id, n1, ok1 = codec::read_i32(payload, 0);
     let btn_id, _, ok2 = codec::read_i32(payload, n1);
-    if ok1 && ok2 && c.open_window_id > 0 && win_id == c.open_window_id && c.open_window_type == 13 && btn_id >= 0 && btn_id < 3 {
+    if ok1 && ok2 && c.open_window_id > 0 && win_id == c.open_window_id && c.open_window_type == MENU_TYPE_ENCHANTMENT && btn_id >= 0 && btn_id < 3 {
         let cost_lvl = c.enchant_costs[btn_id];
         let lapis_need = (btn_id + 1) as u8;
+        let lapis_id = item::id_by_name("minecraft:lapis_lazuli");
         let is_creative = pmgr.players[c.player_idx].gamemode == 1;
         let has_item = !item::is_empty(c.enchant_slots[0]);
         let has_xp = is_creative || pmgr.players[c.player_idx].xp_state.level >= cost_lvl;
-        let has_lapis = is_creative || (!item::is_empty(c.enchant_slots[1]) && c.enchant_slots[1].count >= lapis_need);
+        let has_lapis = is_creative
+            || (!item::is_empty(c.enchant_slots[1])
+                && c.enchant_slots[1].item_id == lapis_id
+                && c.enchant_slots[1].count >= lapis_need);
         if has_item && cost_lvl > 0 && has_xp && has_lapis {
             if !is_creative {
                 pmgr.players[c.player_idx].xp_state = experience::add_levels(pmgr.players[c.player_idx].xp_state, -(btn_id + 1));
@@ -363,6 +481,7 @@ fn handle_container_btn_click(
                     c.enchant_slots[1].count -= lapis_need;
                 }
             }
+            let _ = reroll_player_enchantment_seed(c.entity_id, w);
             c.state_id++;
             var epkt: u8[>..] = [];
             let xs = pmgr.players[c.player_idx].xp_state;

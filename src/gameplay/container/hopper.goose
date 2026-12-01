@@ -8,14 +8,72 @@ import gameplay.container.furnace;
 
 const HOPPER_TRANSFER_COOLDOWN: i32 = 8; // 8 game ticks = 2.5 items/sec
 
-struct HopperData {
-    x:              i32                = 0,
-    y:              i32                = 0,
-    z:              i32                = 0,
-    active:         bool               = true,
-    locked:         bool               = false, // true when redstone-powered
-    cooldown_ticks: i32                = 0,
-    slots:          item::ItemStack[5] = [item::ItemStack {}; 5],
+// HopperData is defined in gameplay.container.types so container::Store owns persistent hoppers.
+
+fn find_hopper(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    for i in s.hoppers.len {
+        if s.hoppers[i].active && s.hoppers[i].x == x && s.hoppers[i].y == y && s.hoppers[i].z == z {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn ensure_hopper(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    let idx = find_hopper(s, x, y, z);
+    if idx >= 0 { return idx; }
+    for i in s.hoppers.len {
+        if !s.hoppers[i].active {
+            s.hoppers[i] = HopperData { x: x, y: y, z: z };
+            s.dirty = true;
+            return i;
+        }
+    }
+    let nidx = s.hoppers.len;
+    s.hoppers.push(HopperData { x: x, y: y, z: z });
+    s.dirty = true;
+    return nidx;
+}
+
+fn remove_hopper(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_hopper(s, x, y, z);
+    if idx < 0 { return false; }
+    s.hoppers[idx].active = false;
+    s.dirty = true;
+    return true;
+}
+
+fn find_dispenser(s: Store&, x: i32, y: i32, z: i32) -> i64 {
+    for i in s.dispensers.len {
+        if s.dispensers[i].active && s.dispensers[i].x == x && s.dispensers[i].y == y && s.dispensers[i].z == z {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn ensure_dispenser(s: Store&, x: i32, y: i32, z: i32, is_dropper: bool) -> i64 {
+    let idx = find_dispenser(s, x, y, z);
+    if idx >= 0 { return idx; }
+    for i in s.dispensers.len {
+        if !s.dispensers[i].active {
+            s.dispensers[i] = DispenserData { x: x, y: y, z: z, is_dropper: is_dropper };
+            s.dirty = true;
+            return i;
+        }
+    }
+    let nidx = s.dispensers.len;
+    s.dispensers.push(DispenserData { x: x, y: y, z: z, is_dropper: is_dropper });
+    s.dirty = true;
+    return nidx;
+}
+
+fn remove_dispenser(s: Store&, x: i32, y: i32, z: i32) -> bool {
+    let idx = find_dispenser(s, x, y, z);
+    if idx < 0 { return false; }
+    s.dispensers[idx].active = false;
+    s.dirty = true;
+    return true;
 }
 
 // Insert a single item into a hopper (merges existing stack first, then first empty slot).

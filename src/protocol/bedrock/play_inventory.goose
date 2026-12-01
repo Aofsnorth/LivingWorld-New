@@ -315,6 +315,30 @@ fn record_touched_slot(touched_cid: u8[..32]&, touched_slot: u8[..32]&, cid: u8,
     }
 }
 
+fn bedrock_armor_slot_for_item(item_id: u16) -> i64 {
+    if item_id == item::ITEM_AIR { return -1; }
+    let nm = item::props(item_id).name;
+    if name_ends_with(nm, "_helmet") || nm == "minecraft:turtle_helmet" || nm == "minecraft:carved_pumpkin" {
+        return player::SLOT_HELMET;
+    }
+    if name_ends_with(nm, "_chestplate") || nm == "minecraft:elytra" {
+        return player::SLOT_CHESTPLATE;
+    }
+    if name_ends_with(nm, "_leggings") {
+        return player::SLOT_LEGGINGS;
+    }
+    if name_ends_with(nm, "_boots") {
+        return player::SLOT_BOOTS;
+    }
+    return -1;
+}
+
+fn bedrock_can_place_in_armor_slot(inv_idx: i64, item_id: u16) -> bool {
+    if inv_idx < player::SLOT_BOOTS || inv_idx > player::SLOT_HELMET { return true; }
+    if item_id == item::ITEM_AIR { return true; }
+    return bedrock_armor_slot_for_item(item_id) == inv_idx;
+}
+
 fn move_bedrock_stacks_ext(
     s:          Server&,
     peer_idx:   i64,
@@ -330,6 +354,7 @@ fn move_bedrock_stacks_ext(
     if dst_slot == 82 || dst_slot == 70 { return false; }
     var src = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_slot, containers);
     if item::is_empty(src) { return false; }
+    if !bedrock_can_place_in_armor_slot(dst_slot, src.item_id) { return false; }
     let cnt = if req_cnt > src.count { src.count } else { req_cnt };
     var dst = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, dst_slot, containers);
     if item::is_empty(dst) {
@@ -344,7 +369,7 @@ fn move_bedrock_stacks_ext(
         }
         return true;
     }
-    if dst.item_id == src.item_id {
+    if dst.item_id == src.item_id && dst.durability == src.durability {
         let max_st = item::props(src.item_id).max_stack;
         if dst.count < max_st {
             let space = max_st - dst.count;
@@ -362,6 +387,7 @@ fn move_bedrock_stacks_ext(
         return false;
     }
     if cnt == src.count && src_slot != 82 && src_slot != 70 {
+        if !bedrock_can_place_in_armor_slot(src_slot, dst.item_id) { return false; }
         set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_slot, dst, containers);
         set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, dst_slot, src, containers);
         return true;
@@ -475,6 +501,11 @@ fn apply_item_stack_request_in_world(
                     break;
                 }
             } else {
+                if !bedrock_can_place_in_armor_slot(dst_i, s_st.item_id)
+                    || !bedrock_can_place_in_armor_slot(src_i, d_st.item_id) {
+                    req_failed = true;
+                    break;
+                }
                 set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, src_i, d_st, containers);
                 set_bedrock_slot_ext(s, peer_idx, pmgr, pidx, dst_i, s_st, containers);
             }
