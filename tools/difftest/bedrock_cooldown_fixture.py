@@ -25,7 +25,7 @@ PACK_NAME = 'livingworld_bedrock_cooldown.mcpack'
 PACK_UUID = '7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47'
 BOSS_PACK_NAME = 'livingworld_bedrock_boss_cooldown.mcpack'
 BOSS_PACK_UUID = '8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51'
-BOSS_PACK_VERSION = '2.2.0'
+BOSS_PACK_VERSION = '2.3.0'
 
 
 class CaptureBot(Bedrock2666Bot):

@@ -302,6 +302,7 @@ fn handle_container_click(
     let is_chest = has_open_win && (c.open_window_type == MENU_TYPE_GENERIC_9X3 || c.open_window_type == MENU_TYPE_SHULKER_BOX);
     let is_furnace = has_open_win && (c.open_window_type == MENU_TYPE_FURNACE || c.open_window_type == MENU_TYPE_BLAST_FURNACE || c.open_window_type == MENU_TYPE_SMOKER);
     let is_enchant = has_open_win && c.open_window_type == MENU_TYPE_ENCHANTMENT;
+    let is_brewing = has_open_win && c.open_window_type == MENU_TYPE_BREWING_STAND;
     let is_player_win = win_id == 0;
     if is_chest {
         handle_chest_container_click(c, win_id, slot, button, mode, pmgr, drop_store, containers);
@@ -309,6 +310,8 @@ fn handle_container_click(
         handle_furnace_container_click(c, win_id, slot, button, mode, w, pmgr, drop_store, containers);
     } else if is_enchant {
         handle_enchant_container_click(c, win_id, slot, button, mode, w, pmgr);
+    } else if is_brewing {
+        handle_brewing_stand_container_click(s, c, win_id, slot, button, mode, w, pmgr, drop_store);
     } else if is_player_win || is_table {
         handle_player_or_crafting_click(s, c, win_id, slot, button, mode, is_player_win, is_table, pmgr, drop_store);
     }

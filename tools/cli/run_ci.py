@@ -27,10 +27,10 @@ PY_TEST_DIRS: tuple[str, ...] = (
 )
 # Verified passing standalone tests/test_*.goose suites (not imported by tests/run_tests.goose).
 # Executed sequentially to prevent any port or scratch-dir collisions.
-# Excluded (failing on main @ c0cff80; tracked as ICRs in docs/work/W6-TESTS-01.md):
-#   - tests/test_area02_bedrock_protocol.goose (assert failed at line 1102)
+# Excluded (failing on main @ c0cff80; tracked as ICR in docs/work/W6-TESTS-01.md):
 #   - tests/test_area06_containers.goose (assert failed at line 292)
 STANDALONE_GOOSE_TESTS: tuple[str, ...] = (
+    "tests/test_area02_bedrock_protocol.goose",
     "tests/test_area03_worldgen.goose",
     "tests/test_area04_block_physics.goose",
     "tests/test_area05_redstone.goose",

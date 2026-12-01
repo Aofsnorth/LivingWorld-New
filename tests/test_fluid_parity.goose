@@ -203,7 +203,7 @@ fn test_water_flow_delay_and_infinite_source() {
     assert(world::get_block(w, 35, 30, 10) == blocks::WATER);
 
     // 4. Lava does NOT form infinite source
-    build_stone_floor(w, world::DIM_OVERWORLD, 42, 48, 29, 8, 12);
+    build_stone_floor(w, world::DIM_OVERWORLD, 40, 50, 29, 6, 14);
     world::set_block(w, 44, 30, 10, blocks::LAVA);
     world::set_block(w, 46, 30, 10, blocks::LAVA);
     advance_fluid_ticks(w, 70);
@@ -225,9 +225,9 @@ fn test_slope_finding_bfs() {
     assert(world::get_block(w, 10, 40, 9) == blocks::AIR);
     assert(world::get_block(w, 10, 40, 11) == blocks::AIR);
 
-    // 2. Drop-off at distance 5 is outside 4-block BFS range -> spreads in all 4 directions
+    // 2. Drop-off at distance 6 is outside Vanilla 26.3 getSlopeFindDistance()=4 (5 blocks from origin) -> spreads in all 4 directions
     build_stone_floor(w, world::DIM_OVERWORLD, 22, 38, 39, 2, 18);
-    world::set_block(w, 35, 39, 10, blocks::AIR);
+    world::set_block(w, 36, 39, 10, blocks::AIR);
     world::set_block(w, 30, 40, 10, blocks::WATER);
     advance_fluid_ticks(w, 10);
     assert(world::get_block(w, 31, 40, 10) == blocks::WATER + 1);

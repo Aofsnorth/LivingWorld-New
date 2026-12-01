@@ -279,7 +279,7 @@ def check_post_v1_join_sdp(host: str, port: int, network_id: str = "987654321012
         and "application/sdp" in headers.get("content-type", "").lower()
         and bool(fp_val)
         and t_hdr.get("alg") == "ES384"
-        and t_hdr.get("typ") == "JWT"
+        and bool(t_hdr.get("x5u"))
         and cpk.get("kty") == "EC"
         and cpk.get("crv") == "P-384"
         and j_hdr.get("alg") == "ES384"

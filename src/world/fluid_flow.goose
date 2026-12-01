@@ -90,21 +90,21 @@ fn slope_distance_bfs(
     max_depth: i32,
 ) -> i32 {
     if max_depth <= 0 { return SLOPE_NONE; }
-    var qx:      i32[64]  = [0; 64];
-    var qz:      i32[64]  = [0; 64];
-    var qdist:   i32[64]  = [0; 64];
-    var visited: bool[81] = [false; 81];
+    var qx:      i32[128]  = [0; 128];
+    var qz:      i32[128]  = [0; 128];
+    var qdist:   i32[128]  = [0; 128];
+    var visited: bool[121] = [false; 121];
 
     // Mark origin (ox, oz) visited so BFS never backtracks through the source cell.
-    visited[4 * 9 + 4] = true;
-    let srx = start_x - ox + 4;
-    let srz = start_z - oz + 4;
-    if srx < 0 || srx > 8 || srz < 0 || srz > 8 { return SLOPE_NONE; }
-    visited[srx * 9 + srz] = true;
+    visited[5 * 11 + 5] = true;
+    let srx = start_x - ox + 5;
+    let srz = start_z - oz + 5;
+    if srx < 0 || srx > 10 || srz < 0 || srz > 10 { return SLOPE_NONE; }
+    visited[srx * 11 + srz] = true;
 
     qx[0] = start_x;
     qz[0] = start_z;
-    qdist[0] = 1;
+    qdist[0] = 0;
     var head: i32 = 0;
     var tail: i32 = 1;
 
@@ -128,15 +128,15 @@ fn slope_distance_bfs(
         for d in 4 {
             let nx = cx + dx4[d];
             let nz = cz + dz4[d];
-            let rx = nx - ox + 4;
-            let rz = nz - oz + 4;
-            if rx < 0 || rx > 8 || rz < 0 || rz > 8 { continue; }
-            let vidx = rx * 9 + rz;
+            let rx = nx - ox + 5;
+            let rz = nz - oz + 5;
+            if rx < 0 || rx > 10 || rz < 0 || rz > 10 { continue; }
+            let vidx = rx * 11 + rz;
             if visited[vidx] { continue; }
             let nb, nok = world::get_block_if_loaded_dim(w, dim, nx, y, nz);
             if !nok || !can_flow_into(nb, is_lava) || is_source_of_same(nb, is_lava) { continue; }
             visited[vidx] = true;
-            if tail < 64 {
+            if tail < 128 {
                 qx[tail] = nx;
                 qz[tail] = nz;
                 qdist[tail] = dist + 1;

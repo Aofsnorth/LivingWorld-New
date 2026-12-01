@@ -368,6 +368,11 @@ fn propagate_collect(
                     let after = world::get_block(w, tx, ty, tz);
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
                 }
+            } else if is_crafter(blk) {
+                if update_crafter_redstone(w, tx, ty, tz) {
+                    let after = world::get_block(w, tx, ty, tz);
+                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
+                }
             } else if is_any_piston(blk) {
                 update_piston(w, tx, ty, tz, changed);
             }
