@@ -110,11 +110,19 @@ const DESPAWN_IDLE_TICKS:       i32 = 600;
 const MAX_QUEUE_LEN:            i64 = 1024;
 const RAD_TO_DEG:               f64 = 57.29577951308232;
 const DEG_TO_RAD:               f64 = 0.017453292519943295;
+const AIR_GRAVITY:              f64 = 0.08;
+const AIR_DRAG_Y:               f64 = 0.98;
 const WATER_GRAVITY:            f64 = 0.02;
 const WATER_DRAG:               f64 = 0.8;
 const WATER_SWIM_IMPULSE:       f64 = 0.04;
 const WATER_SWIM_MAX_VY:        f64 = 0.16;
 const WATER_DAMAGE_TICKS:       i32 = 10;
+const LAVA_GRAVITY:             f64 = 0.02;
+const LAVA_DRAG:                f64 = 0.5;
+const LAVA_DAMAGE:              f32 = 4.0;
+const LAVA_FIRE_TICKS:          i32 = 300;
+const MOB_STEP_HEIGHT:          f64 = 0.6;
+const MOUNT_STEP_HEIGHT:        f64 = 1.0;
 const DEATH_ANIM_TICKS:         i32 = 20;
 
 // Legacy 18-variant MobKind preserved verbatim so protocol/java_packets.goose compiles unchanged.
@@ -193,6 +201,10 @@ enum GoalKind {
     LeapAtTarget,
     Breed,
     Tempt,
+    FollowOwner,
+    SeekShade,
+    FollowParent,
+    EatGrass,
     RandomStroll,
     LookAtPlayer,
     RandomLookAround,

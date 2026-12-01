@@ -25,15 +25,21 @@ fn is_spider_bright_daylight(m: MobEntity&, def: MobDef, w: world::World&, is_da
     return is_sky_exposed(w, m.x, m.y, m.z);
 }
 
-// Enderman gaze sensor: returns player index if a survival/adventure player is staring at the Enderman's head.
+// Enderman gaze sensor: returns player index if a survival/adventure player (without carved pumpkin)
+// is staring at the Enderman's head using vanilla's distance-dependent cone (dot > 1.0 - 0.025 / dist).
 fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) -> i64 {
     var best_idx: i64 = -1;
     var best_dist_sq = GAZE_MAX_DIST * GAZE_MAX_DIST;
+    let pumpkin_id = item::id_by_name("minecraft:carved_pumpkin");
     let hx = m.x;
     let hy = m.y + 1.5;
     let hz = m.z;
     for i in pmgr.players.len {
         if !is_valid_combat_target(pmgr.players[i]) { continue; }
+        let helm = pmgr.players[i].inventory[player::SLOT_HELMET];
+        if !item::is_empty(helm) && pumpkin_id != 0 && helm.item_id == pumpkin_id {
+            continue;
+        }
         let ex = pmgr.players[i].x;
         let ey = pmgr.players[i].y + 1.6;
         let ez = pmgr.players[i].z;
@@ -49,7 +55,7 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
         let ly = -sin(pitch_r);
         let lz = cos(yaw_r) * cos(pitch_r);
         let dot = (dx * lx + dy * ly + dz * lz) / dist;
-        if dot < GAZE_CONE_COS { continue; }
+        if dot <= (1.0 - 0.025 / dist) { continue; }
         if !has_line_of_sight(w, ex, ey, ez, hx, hy, hz) { continue; }
         best_idx = i;
         best_dist_sq = dist_sq;
@@ -233,14 +239,10 @@ fn player_holds_food(p: player::Player&, food_name: const u8[:]) -> bool {
     if food_name.len == 0 { return false; }
     let held = player::held_item(p);
     if item::is_empty(held) { return false; }
+    let target_id = item::id_by_name(food_name);
+    if target_id != 0 && held.item_id == target_id { return true; }
     let nm = item::props(held.item_id).name;
-    if nm == food_name { return true; }
-    if nm != "minecraft:air" { return false; }
-    // Fallback to canonical Java 26.3 item IDs only when item.goose has not registered the ID.
-    if food_name == "minecraft:wheat" && held.item_id == item::ITEM_WHEAT { return true; }
-    if food_name == "minecraft:carrot" && held.item_id == 1378 { return true; }
-    if food_name == "minecraft:wheat_seeds" && held.item_id == 1065 { return true; }
-    return false;
+    return nm == food_name;
 }
 
 fn find_tempting_player(m: MobEntity&, def: MobDef, pmgr: player::Manager&) -> i64 {

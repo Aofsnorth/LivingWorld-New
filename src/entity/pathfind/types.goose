@@ -12,7 +12,7 @@ import world.world;
 
 const MAX_EXPAND:    i32 = 1024;
 const MAX_STEP_UP:   i32 = 1;
-const MAX_STEP_DOWN: i32 = 4;
+const MAX_STEP_DOWN: i32 = 3;
 const MALUS_BLOCKED: f32 = 1000000.0;
 
 struct Waypoint {
@@ -63,20 +63,22 @@ enum NavType {
 }
 
 struct NavProfile {
-    nav_type:          NavType = NavType.Walk,
-    avoid_water:       bool    = false,
-    can_open_doors:    bool    = false,
-    can_swim:          bool    = false,
-    can_climb:         bool    = false,
-    can_fly:           bool    = false,
-    water_malus:       f32     = 8.0,
-    lava_malus:        f32     = MALUS_BLOCKED,
-    fire_malus:        f32     = 16.0,
-    cactus_malus:      f32     = MALUS_BLOCKED,
-    door_closed_malus: f32     = 2.0,
-    climb_malus:       f32     = 1.0,
-    max_step_up:       i32     = MAX_STEP_UP,
-    max_step_down:     i32     = MAX_STEP_DOWN,
+    nav_type:           NavType = NavType.Walk,
+    avoid_water:        bool    = false,
+    can_open_doors:     bool    = false,
+    can_swim:           bool    = false,
+    can_climb:          bool    = false,
+    can_fly:            bool    = false,
+    water_malus:        f32     = 8.0,
+    lava_malus:         f32     = MALUS_BLOCKED,
+    fire_malus:         f32     = 16.0,
+    danger_fire_malus:  f32     = 8.0,
+    cactus_malus:       f32     = MALUS_BLOCKED,
+    danger_other_malus: f32     = 8.0,
+    door_closed_malus:  f32     = 2.0,
+    climb_malus:        f32     = 1.0,
+    max_step_up:        i32     = MAX_STEP_UP,
+    max_step_down:      i32     = MAX_STEP_DOWN,
 }
 
 struct PathResult {
@@ -99,10 +101,13 @@ struct AStarNode {
 }
 
 root struct AStarScratch {
-    nodes: AStarNode[>..<] = [],
-    open:  i32[>..<]       = [],
-    rev:   Waypoint[>..<]  = [],
-    raw:   Waypoint[>..<]  = [],
+    nodes:    AStarNode[>..<]         = [],
+    open:     i32[>..<]               = [],
+    rev:      Waypoint[>..<]          = [],
+    raw:      Waypoint[>..<]          = [],
+    los:      Waypoint[>..<]          = [],
+    smoothed: Waypoint[>..<]          = [],
+    index:    dictionary<PosKey, i32> = dictionary<PosKey, i32> {},
 }
 
 fn default_land_profile() -> NavProfile {
@@ -170,13 +175,15 @@ fn profile_for_nav(nt: NavType) -> NavProfile {
             cactus_malus: MALUS_BLOCKED,
         },
         Fly => NavProfile {
-            nav_type:     NavType.Fly,
-            can_fly:      true,
-            avoid_water:  true,
-            water_malus:  MALUS_BLOCKED,
-            lava_malus:   8.0,
-            fire_malus:   0.0,
-            cactus_malus: 0.0,
+            nav_type:           NavType.Fly,
+            can_fly:            true,
+            avoid_water:        true,
+            water_malus:        MALUS_BLOCKED,
+            lava_malus:         8.0,
+            fire_malus:         0.0,
+            danger_fire_malus:  0.0,
+            cactus_malus:       0.0,
+            danger_other_malus: 0.0,
         },
     };
 }
@@ -208,6 +215,7 @@ fn nav_profile_for_species(mob_type: const u8[:]) -> NavProfile {
         var p = profile_for_nav(NavType.Hop);
         p.lava_malus = 8.0;
         p.fire_malus = 0.0;
+        p.danger_fire_malus = 0.0;
         p.water_malus = 8.0;
         return p;
     }
@@ -215,6 +223,7 @@ fn nav_profile_for_species(mob_type: const u8[:]) -> NavProfile {
         var p = default_land_profile();
         p.lava_malus = 8.0;
         p.fire_malus = 0.0;
+        p.danger_fire_malus = 0.0;
         p.water_malus = 8.0;
         return p;
     }

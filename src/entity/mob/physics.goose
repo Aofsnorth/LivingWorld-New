@@ -186,13 +186,22 @@ fn is_block_wet(blk: u16) -> bool {
     return blocks::is_water(blk) || blocks::is_waterlogged(blk);
 }
 
+// Vanilla LivingEntity.maxUpStep: 1.0 for horses & iron golems, 0.6 for standard land mobs.
+fn mob_step_height(def: MobDef) -> f64 {
+    if def.species_id == MOB_HORSE || def.species_id == MOB_IRON_GOLEM {
+        return MOUNT_STEP_HEIGHT;
+    }
+    return MOB_STEP_HEIGHT;
+}
+
 fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
     let fx = floor(s.mobs[idx].x) as i32;
     let fy = floor(s.mobs[idx].y) as i32;
     let fz = floor(s.mobs[idx].z) as i32;
     let feet_blk = world::get_block(w, fx, fy, fz);
-    let in_water = is_block_wet(feet_blk)
-        || is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz));
+    let mid_blk = world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz);
+    let in_water = is_block_wet(feet_blk) || is_block_wet(mid_blk);
+    let in_lava = !in_water && (blocks::is_lava(feet_blk) || blocks::is_lava(mid_blk));
 
     if def.movement_mode == MOVE_FLY {
         if in_water {
@@ -260,7 +269,6 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
             if s.mobs[idx].vy > WATER_SWIM_MAX_VY { s.mobs[idx].vy = WATER_SWIM_MAX_VY; }
         }
         // Soul Sand (upward) & Magma Block (downward) bubble column forces
-        let mid_blk = world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz);
         if blocks::is_bubble_up(feet_blk) || blocks::is_bubble_up(mid_blk) {
             let above_air = !is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + def.height) as i32, fz));
             let max_up: f64 = if above_air { 0.72 } else { 0.55 };
@@ -280,6 +288,36 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
             }
         }
         // Prevent swimming upward into solid ceilings.
+        if s.mobs[idx].vy > 0.0 {
+            let head_y = floor(next_y + def.height - 0.1) as i32;
+            if head_y > fy && solid_at_footprint(w, s.mobs[idx].x, head_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
+                s.mobs[idx].vy = 0.0;
+                next_y = s.mobs[idx].y;
+            }
+        }
+        if s.mobs[idx].vy <= 0.0 {
+            let check_y = floor(next_y) as i32;
+            if solid_at_footprint(w, s.mobs[idx].x, check_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
+                s.mobs[idx].y = check_y + 1;
+                s.mobs[idx].vy = 0.0;
+                s.mobs[idx].on_ground = true;
+                return false;
+            }
+        }
+        s.mobs[idx].y = next_y;
+        s.mobs[idx].on_ground = false;
+        return false;
+    }
+
+    if in_lava {
+        // Vanilla LivingEntity.travelInLava: lava halves fall_distance each tick, applies 0.5 drag & -0.02 gravity.
+        s.mobs[idx].fall_distance *= 0.5;
+        s.mobs[idx].vx *= LAVA_DRAG;
+        s.mobs[idx].vz *= LAVA_DRAG;
+        s.mobs[idx].vy = s.mobs[idx].vy * LAVA_DRAG - LAVA_GRAVITY;
+        if s.mobs[idx].vy < -0.16 { s.mobs[idx].vy = -0.16; }
+        if s.mobs[idx].vy > 0.16 { s.mobs[idx].vy = 0.16; }
+        var next_y = s.mobs[idx].y + s.mobs[idx].vy;
         if s.mobs[idx].vy > 0.0 {
             let head_y = floor(next_y + def.height - 0.1) as i32;
             if head_y > fy && solid_at_footprint(w, s.mobs[idx].x, head_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
@@ -324,7 +362,8 @@ fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
         s.mobs[idx].vy = -0.12;
     }
     s.mobs[idx].y += s.mobs[idx].vy;
-    s.mobs[idx].vy -= 0.08;
+    // Vanilla LivingEntity.travelInAir: gravity -0.08 followed by 0.98 vertical air drag (terminal vy = -3.92).
+    s.mobs[idx].vy = (s.mobs[idx].vy - AIR_GRAVITY) * AIR_DRAG_Y;
 
     let new_head_y = (floor(s.mobs[idx].y) as i32) + 1;
     if s.mobs[idx].vy > 0.0 && new_head_y > fy + 1 && solid_at_footprint(w, s.mobs[idx].x, new_head_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
@@ -398,19 +437,43 @@ fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bo
     if !is_sky_exposed(w, s.mobs[idx].x, s.mobs[idx].y, s.mobs[idx].z) { return false; }
 
     if s.mobs[idx].fire_ticks < 60 { s.mobs[idx].fire_ticks = 60; }
-    s.mobs[idx].burn_tick++;
-    if s.mobs[idx].burn_tick >= 20 {
-        s.mobs[idx].burn_tick = 0;
-        s.mobs[idx].health -= 1.0;
-        s.mobs[idx].hurt_ticks = 10;
-        if s.mobs[idx].health <= 0.0 {
-            s.mobs[idx].health = 0.0;
-            s.mobs[idx].alive = false;
-            s.mobs[idx].despawn = true;
-            push_sound(s, s.mobs[idx], def, sound::SoundKind.Death, 1.0, 1.0);
-            return true;
+    return false;
+}
+
+// Vanilla lava contact (4.0 HP every 10t via invuln_ticks + 300t fire) and general fire burn (1.0 HP every 20t).
+fn lava_and_fire_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
+    if def.fire_immune { return false; }
+    let fx = floor(s.mobs[idx].x) as i32;
+    let fy = floor(s.mobs[idx].y) as i32;
+    let fz = floor(s.mobs[idx].z) as i32;
+    let in_lava = blocks::is_lava(world::get_block(w, fx, fy, fz))
+        || blocks::is_lava(world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz));
+    if in_lava {
+        if s.mobs[idx].fire_ticks < LAVA_FIRE_TICKS {
+            s.mobs[idx].fire_ticks = LAVA_FIRE_TICKS;
         }
-        push_sound(s, s.mobs[idx], def, sound::SoundKind.Hurt, 1.0, 1.0);
+        if s.mobs[idx].invuln_ticks == 0 {
+            let _ = damage_mob(s, idx, LAVA_DAMAGE);
+            if !s.mobs[idx].alive { return true; }
+        }
+    }
+    if s.mobs[idx].fire_ticks > 0 {
+        s.mobs[idx].burn_tick++;
+        if s.mobs[idx].burn_tick >= 20 {
+            s.mobs[idx].burn_tick = 0;
+            s.mobs[idx].health -= 1.0;
+            s.mobs[idx].hurt_ticks = 10;
+            if s.mobs[idx].health <= 0.0 {
+                s.mobs[idx].health = 0.0;
+                s.mobs[idx].alive = false;
+                s.mobs[idx].despawn = true;
+                push_sound(s, s.mobs[idx], def, sound::SoundKind.Death, 1.0, 1.0);
+                return true;
+            }
+            push_sound(s, s.mobs[idx], def, sound::SoundKind.Hurt, 1.0, 1.0);
+        }
+    } else {
+        s.mobs[idx].burn_tick = 0;
     }
     return false;
 }

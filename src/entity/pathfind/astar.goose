@@ -9,7 +9,9 @@ import world.world;
 import entity.pathfind.types;
 import entity.pathfind.grid;
 
-fn find_path_with_scratch(
+// Zero-allocation 3D A* pathfinder: writes final smoothed waypoints directly into sc.smoothed.
+// Returns (found, expansions, budget_hit).
+fn find_path_into_scratch(
     w:         world::World&,
     sx:        i32,
     sy:        i32,
@@ -20,21 +22,24 @@ fn find_path_with_scratch(
     max_nodes: i32,
     prof:      NavProfile,
     sc:        AStarScratch&,
-) -> PathResult {
-    var res = PathResult {};
-    if sx == gx && sy == gy && sz == gz {
-        res.found = true;
-        res.nodes.push(Waypoint { x: sx, y: sy, z: sz });
-        return res;
-    }
-
-    let budget = if max_nodes > 0 { max_nodes } else { MAX_EXPAND };
+) -> bool, i32, bool {
     sc.nodes.clear();
     sc.open.clear();
     sc.rev.clear();
     sc.raw.clear();
-    var index = dictionary<PosKey, i32> {};
-    index.reserve(if budget < 256 { budget as i64 } else { 256 });
+    sc.los.clear();
+    sc.smoothed.clear();
+    sc.index.clear();
+
+    if sx == gx && sy == gy && sz == gz {
+        sc.smoothed.push(Waypoint { x: sx, y: sy, z: sz });
+        return true, 0, false;
+    }
+
+    let budget = if max_nodes > 0 { max_nodes } else { MAX_EXPAND };
+    if sc.index.slots.len == 0 {
+        sc.index.reserve(if budget < 256 { budget as i64 } else { 256 });
+    }
 
     let start_h = heuristic(sx, sy, sz, gx, gy, gz);
     sc.nodes.push(AStarNode {
@@ -48,22 +53,25 @@ fn find_path_with_scratch(
         closed:   false,
         heap_idx: -1,
     });
-    let _ = index.insert(PosKey { x: sx, y: sy, z: sz }, 0);
+    let _ = sc.index.insert(PosKey { x: sx, y: sy, z: sz }, 0);
     heap_push(sc.open, sc.nodes, 0);
 
     let dx4: i32[4] = [1, -1, 0, 0];
     let dz4: i32[4] = [0, 0, 1, -1];
 
+    var found = false;
+    var expansions: i32 = 0;
+    var budget_hit = false;
     var goal_idx: i32 = -1;
     var best_idx: i32 = 0;
     var best_h = start_h;
 
-    while sc.open.len > 0 && res.expansions < budget {
+    while sc.open.len > 0 && expansions < budget {
         let cur_idx = heap_pop(sc.open, sc.nodes);
         sc.nodes[cur_idx].open = false;
         sc.nodes[cur_idx].closed = true;
         let cur = sc.nodes[cur_idx];
-        res.expansions++;
+        expansions++;
 
         let h = heuristic(cur.x, cur.y, cur.z, gx, gy, gz);
         if h < best_h {
@@ -72,7 +80,7 @@ fn find_path_with_scratch(
         }
         if cur.x == gx && cur.y == gy && cur.z == gz {
             goal_idx = cur_idx;
-            res.found = true;
+            found = true;
             break;
         }
 
@@ -94,10 +102,8 @@ fn find_path_with_scratch(
             // 2) Step up up to prof.max_step_up (require headroom above current cell so mob doesn't clip ceilings)
             if !found_y {
                 var up: i32 = 1;
-                var headroom_ok = true;
                 while up <= prof.max_step_up {
                     if !prof.can_fly && !is_passable_for_profile(world::get_block(w, cur.x, cur.y + 1 + up, cur.z), prof) {
-                        headroom_ok = false;
                         break;
                     }
                     let cy = cur.y + up;
@@ -110,7 +116,6 @@ fn find_path_with_scratch(
                     }
                     up++;
                 }
-                let _ = headroom_ok;
             }
 
             // 3) Step down up to prof.max_step_down (require passable entry column at cur.y/cur.y+1 so mob never phases through walls)
@@ -140,9 +145,14 @@ fn find_path_with_scratch(
 
             let ng = cur.g_cost + step_cost;
             let key = PosKey { x: nx, y: ny, z: nz };
-            let existing_ref = index.get(key);
+            var has_existing = false;
+            var eidx: i32 = -1;
+            let existing_ref = sc.index.get(key);
             if existing_ref {
-                let eidx = existing_ref;
+                has_existing = true;
+                eidx = existing_ref;
+            }
+            if has_existing {
                 if sc.nodes[eidx].closed || ng >= sc.nodes[eidx].g_cost { continue; }
                 sc.nodes[eidx].g_cost = ng;
                 sc.nodes[eidx].f_cost = ng + heuristic(nx, ny, nz, gx, gy, gz);
@@ -166,7 +176,7 @@ fn find_path_with_scratch(
                     closed:   false,
                     heap_idx: -1,
                 });
-                let _ = index.insert(key, nidx);
+                let _ = sc.index.insert(key, nidx);
                 heap_push(sc.open, sc.nodes, nidx);
             }
         }
@@ -183,9 +193,14 @@ fn find_path_with_scratch(
                 if !okv { continue; }
                 let ng = cur.g_cost + cv + 0.25;
                 let key = PosKey { x: cur.x, y: ny, z: cur.z };
-                let existing_ref = index.get(key);
+                var has_existing = false;
+                var eidx: i32 = -1;
+                let existing_ref = sc.index.get(key);
                 if existing_ref {
-                    let eidx = existing_ref;
+                    has_existing = true;
+                    eidx = existing_ref;
+                }
+                if has_existing {
                     if sc.nodes[eidx].closed || ng >= sc.nodes[eidx].g_cost { continue; }
                     sc.nodes[eidx].g_cost = ng;
                     sc.nodes[eidx].f_cost = ng + heuristic(cur.x, ny, cur.z, gx, gy, gz);
@@ -209,15 +224,15 @@ fn find_path_with_scratch(
                         closed:   false,
                         heap_idx: -1,
                     });
-                    let _ = index.insert(key, nidx);
+                    let _ = sc.index.insert(key, nidx);
                     heap_push(sc.open, sc.nodes, nidx);
                 }
             }
         }
     }
 
-    if !res.found && res.expansions >= budget {
-        res.budget_hit = true;
+    if !found && expansions >= budget {
+        budget_hit = true;
     }
 
     var trace = if goal_idx >= 0 { goal_idx } else { best_idx };
@@ -231,7 +246,27 @@ fn find_path_with_scratch(
         i--;
         sc.raw.push(sc.rev[i]);
     }
-    res.nodes = smooth_path_los(w, sc.raw, prof);
+    smooth_path_los_into(w, sc.raw, prof, sc.los, sc.smoothed);
+    return found, expansions, budget_hit;
+}
+
+fn find_path_with_scratch(
+    w:         world::World&,
+    sx:        i32,
+    sy:        i32,
+    sz:        i32,
+    gx:        i32,
+    gy:        i32,
+    gz:        i32,
+    max_nodes: i32,
+    prof:      NavProfile,
+    sc:        AStarScratch&,
+) -> PathResult {
+    let found, expansions, budget_hit = find_path_into_scratch(w, sx, sy, sz, gx, gy, gz, max_nodes, prof, sc);
+    var res = PathResult { found: found, expansions: expansions, budget_hit: budget_hit };
+    for wp in sc.smoothed {
+        res.nodes.push(wp);
+    }
     return res;
 }
 
