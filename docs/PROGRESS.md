@@ -3,6 +3,19 @@
 > **Program Targets (re-verified 2026-12-01)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
 > **Rules**: `AGENTS.md` + `docs/SUBAGENT_RULES.md`. Every WP has its brief + final report in `docs/work/<WP>.md`.
 
+## 2026-12-01 — Orchestrator Integration Checkpoint (`main` @ `6e9c117`, `livingworld.exe` SHA-256 `159a5d3f3478e99d208c02b955477aac65fad62c664e4ac6c697fd21b0841384`)
+
+- [x] **Squad 3 Pending WPs (7/7 completed & merged)**: `wp/s3-bp2` (`1c7fedc`, fluids/waterlogging/bubble columns), `wp/s3-bp3` (`80fc871`, fire spread/burnout/RNG), `wp/s3-bp4` (`5bd72fd`, crops/plants/copper), `wp/s3-bp6` (`6511625`, tick priority & block support), `wp/s3-bp8` (`d95cff9`, redstone components/diodes), `wp/s3-bp9` (`ee1aeed`, redstone devices & container I/O), `wp/s3-bp10` (`e398f6b`, interactive blocks & break speed). All 7 passed 5/5 Goose gates + standalone tests.
+- [x] **Worktree Salvage & Cleanup**: Salvaged `tools/bench/profile_bce.py` onto `wp/s10-perf-prof` (`a93c901`); verified and removed all 4 stale worktrees (`s10_perf_prof`, `s1_f5_javaoracle`, `s2_wg6`, `s6_pl6`).
+- [x] **Dependency-Ordered Merge Queue (Batches A→B→C→D)**: Committed pre-orchestrator baseline (`c97088b`) and merged all 65+ WP branches across Squads 1–10 into `main`. Zero DAG violations (`check_deps.py`: `256` `.goose` files, `1,368` edges, `0` cycles), `gen_indexes.py --check` PASS (`307` files), `goose format/check/run/build` PASS (`=== ALL TESTS PASSED ===`, including serial `test_server.goose:206`), `tools/cli` `6/6` PASS, `tools/difftest` `40/40` PASS.
+- [x] **ICRs & Regressions Resolved (`f2d2bf3`, `be3be7f`, `6e9c117`)**:
+  - `handshake_login.goose:107` `"1.26.40"` → `"1.26.66"` (**0 old-version grep hits**).
+  - `nethernet.goose:190` SCTP `INIT` re-init guard → `tools/difftest/bedrock_stats.py` improved from `1,085/1,100` to **`1,100 / 1,100 (100.00%)`** in `16.78s` (Suite 4 DTLS+SCTP `180/180`).
+  - `src/protocol/java/poll.goose` bounded TCP RX (`RX_BUF_CAP=131072`, `MAX_PACKETS_PER_TICK=256`, no silent stream truncation) + `tools/difftest/fuzzer.py --lw-port` isolated `--config` launch → live 200-action burst fuzz (`seed=1025837456`, 10 scenarios × 5,000 ticks = 2,000 actions) **10/10 PASS (0 disconnects)**.
+  - `constants.goose` (`CONTAINER_BARREL=58`, `CONTAINER_SHULKER_BOX=30`, `PK_CHANGE_DIMENSION=0x3D`), `functional.goose` (Cartography `25->30`), `resourcepack.goose` (`min_engine_version [1, 26, 66]` + legacy module UUID quarantine), `play_actions.goose` (`PlayerInfoUpdate 0x04` on target `/gamemode`).
+- [x] **Coverage & Exclusive Idle Benchmark**: Static registry scenario references `46,955 / 46,955` (`100.00%`, `coverage_report.py --require-scenarios` exit `0`). Exclusive-slot idle benchmark (`bench_mspt.py`, 200 ticks): startup `35.84 ms`, MSPT mean `0.0568 ms`, p50 `0.0546 ms`, p95 `0.0822 ms`, p99 `0.1358 ms`, max `0.2975 ms`, `0` ticks >50 ms, `19.9991` TPS, RSS mean `9.02 MiB` / peak `9.21 MiB`.
+- [ ] **Remaining Open Items**: Full 1-hour soak (`python tools/bench/bench_soak.py --duration-sec 3600`), multi-bot A/B/B/A vs Java 26.3 oracle comparison, expanded live paired runtime oracle coverage (`runtime_coverage.py`), upstream `steel_bridge.dll` Overworld-only FFI, official BDS `1.26.66.1` authenticated NetherNet Login, and retail Bedrock `1.26.65`/`1.26.66` live connect (`Rabbit / InitialConnection-58` triage).
+
 ## Master Work Package Table
 
 | WP | Wave | Owner | Branch | Status | Open Diffs | Blockers |
