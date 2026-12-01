@@ -156,12 +156,12 @@ fn finalize_player_death(p: Player&) {
     p.alive = false;
     p.death_ticks = 0;
     p.on_fire = false;
-    p.fire_ticks = if p.edition == version::Edition.Java { -20 } else { 0 };
+    p.fire_ticks = cleared_fire_ticks_for(p);
     p.input_flags = 0;
     let drag_f32: f32 = 0.98;
     let drag:     f64 = drag_f32;
     p.motion_x = 0.0;
-    p.motion_y = if p.edition == version::Edition.Java { -0.08 * drag } else { 0.0 };
+    p.motion_y = if uses_java_player_mechanics(p) { -0.08 * drag } else { 0.0 };
     p.motion_z = 0.0;
     p.lava_tick_cooldown = 0;
     p.void_tick_cooldown = 0;

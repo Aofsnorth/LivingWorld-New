@@ -282,3 +282,19 @@ fn copy_death_msg(dst: u8[..128]&, src: const u8[:]) {
     let n = if src.len < 128 { src.len } else { 128 };
     for i in n { dst.push(src[i]); }
 }
+
+// Centralized player mechanics profile helpers (isolates edition-specific simulation quirks from domain logic).
+const CLEARED_FIRE_TICKS_JAVA:    i32 = -20;
+const CLEARED_FIRE_TICKS_BEDROCK: i32 = 0;
+
+fn uses_java_player_mechanics(p: Player&) -> bool {
+    return p.edition == version::Edition.Java;
+}
+
+fn cleared_fire_ticks_for(p: Player&) -> i32 {
+    return if uses_java_player_mechanics(p) { CLEARED_FIRE_TICKS_JAVA } else { CLEARED_FIRE_TICKS_BEDROCK };
+}
+
+fn initial_fire_ticks_for_edition(ed: version::Edition) -> i32 {
+    return if ed == version::Edition.Java { CLEARED_FIRE_TICKS_JAVA } else { CLEARED_FIRE_TICKS_BEDROCK };
+}
