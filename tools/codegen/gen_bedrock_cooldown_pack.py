@@ -28,7 +28,7 @@ BOSS_PACK_NAME = "livingworld_bedrock_boss_cooldown.mcpack"
 BOSS_OUTPUT = ROOT / ".cache/bedrock-cooldown-boss" / BOSS_PACK_NAME
 BOSS_PACK_UUID = "8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51"
 BOSS_MODULE_UUID = "4a7e9b2c-1f3d-48b6-a5e0-7d9c2b1e8f64"
-BOSS_PACK_VERSION = [2, 2, 0]
+BOSS_PACK_VERSION = [2, 3, 0]
 JAVA_SPRITES = "assets/minecraft/textures/gui/sprites/hud/crosshair_attack_indicator_"
 JAVA_HOTBAR_SPRITES = "assets/minecraft/textures/gui/sprites/hud/hotbar_attack_indicator_"
 TEXTURE_ROOT = "textures/ui/livingworld_cooldown"
@@ -176,8 +176,8 @@ def boss_manifest():
     }
 
 
-def boss_sprite(texture, width, height, condition, layer, offset=None, anchor="top_left"):
-    return {
+def boss_sprite(texture, width, height, condition, layer, offset=None, anchor="top_middle", alpha=1.0):
+    ctrl = {
         "type": "image",
         "texture": f"{TEXTURE_ROOT}/{texture}",
         "size": [width, height],
@@ -190,6 +190,9 @@ def boss_sprite(texture, width, height, condition, layer, offset=None, anchor="t
         "visible": False,
         "bindings": boss_visibility(condition),
     }
+    if alpha < 1.0:
+        ctrl["alpha"] = alpha
+    return ctrl
 
 
 def boss_hud(hotbar=False):
@@ -198,11 +201,11 @@ def boss_hud(hotbar=False):
     if hotbar:
         # Java 26.3 Hud.extractItemHotbar: 18x18 right of hotbar (guiWidth/2 + 91 + 6, guiHeight - 20)
         controls.append(
-            {"lw_background": boss_sprite("hotbar_background", HOTBAR_SIZE, HOTBAR_SIZE, recharging, 30)}
+            {"lw_background": boss_sprite("hotbar_background", HOTBAR_SIZE, HOTBAR_SIZE, recharging, 30, anchor="top_left")}
         )
         for step in range(1, WIDTH + 1):
             progress = boss_sprite(
-                f"hotbar_progress_{step:02}", HOTBAR_SIZE, HOTBAR_SIZE, boss_matches(step), 31
+                f"hotbar_progress_{step:02}", HOTBAR_SIZE, HOTBAR_SIZE, boss_matches(step), 31, anchor="top_left"
             )
             controls.append({f"lw_progress_{step:02}": progress})
         grid_anchor_from = "bottom_middle"
@@ -211,18 +214,17 @@ def boss_hud(hotbar=False):
         grid_offset = [106, -2]
     else:
         controls.append(
-            {"lw_background": boss_sprite("background", WIDTH, BAR_HEIGHT, recharging, 30)}
+            {"lw_background": boss_sprite("background", WIDTH, BAR_HEIGHT, recharging, 30, alpha=0.45)}
         )
         for step in range(1, WIDTH + 1):
-            progress = boss_sprite(f"progress_{step:02}", WIDTH, BAR_HEIGHT, boss_matches(step), 31)
+            progress = boss_sprite(f"progress_{step:02}", WIDTH, BAR_HEIGHT, boss_matches(step), 31, alpha=0.90)
             controls.append({f"lw_progress_{step:02}": progress})
-        controls.append({"lw_ready": boss_sprite("full", WIDTH, WIDTH, boss_matches(READY), 31)})
-        # Java 26.3 Gui.renderCrosshair: top-left at (guiWidth/2 - 8, guiHeight/2 - 7 + 16) = center + [-8, +9].
-        # Anchor grid top_middle to parent center with offset [0, 9] so top edge is locked to center_y + 9.
+        controls.append({"lw_ready": boss_sprite("full", WIDTH, WIDTH, boss_matches(READY), 31, alpha=0.90)})
+        # Java 26.3 Gui.renderCrosshair: centered 16x4 sword 2px below the + crosshair.
         grid_anchor_from = "center"
         grid_anchor_to = "top_middle"
         grid_size = [WIDTH, WIDTH]
-        grid_offset = [0, TOP_OFFSET]
+        grid_offset = [0, TOP_OFFSET + 1]
     is_normal_boss = "((#bossName - 'LWCD:') = #bossName)"
     return {
         "namespace": "hud",
@@ -503,6 +505,25 @@ def pack_icon_png():
     )
 
 
+def _style_java_crosshair_rgba(rgba, is_bg=False):
+    """Approximate Java's inverse-blend crosshair sword palette for Bedrock alpha-blended JSON UI."""
+    out = bytearray(len(rgba))
+    for i in range(0, len(rgba), 4):
+        r, g, b, a = rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]
+        if a == 0:
+            continue
+        if is_bg:
+            # Soft translucent silhouette matching Java's unfilled crosshair sword
+            out[i : i + 4] = bytes((124, 130, 142, 110))
+        elif r > 180 and g > 180 and b > 180:
+            # Blade pixels: crisp light silver-grey instead of glaring opaque white
+            out[i : i + 4] = bytes((196, 202, 212, 230))
+        else:
+            # Handle / crossguard pixels: warm Java sword brown-grey
+            out[i : i + 4] = bytes((min(255, r + 18), min(255, g + 14), max(0, b - 4), 235))
+    return bytes(out)
+
+
 def archive_bytes(client, boss=False):
     pack_manifest = boss_manifest() if boss else manifest()
     pack_hud = boss_hud(hotbar=False) if boss else hud()
@@ -527,12 +548,23 @@ def archive_bytes(client, boss=False):
             image = jar.read(f"{JAVA_SPRITES}{name}.png")
             if png_size(image) != dimensions:
                 raise ValueError(f"Unexpected Java sprite dimensions: {name}")
-            if boss and name == "progress":
+            if boss and name == "background":
+                bw, bh, brgba = _decode_png_rgba(image)
+                files[f"{TEXTURE_ROOT}/{name}.png"] = _encode_png_rgba(
+                    bw, bh, _style_java_crosshair_rgba(brgba, is_bg=True)
+                )
+            elif boss and name == "progress":
                 pw, ph, prgba = _decode_png_rgba(image)
+                styled = _style_java_crosshair_rgba(prgba, is_bg=False)
                 for step in range(1, WIDTH + 1):
                     files[f"{TEXTURE_ROOT}/progress_{step:02}.png"] = _crop_horizontal_rgba(
-                        pw, ph, prgba, step
+                        pw, ph, styled, step
                     )
+            elif boss and name == "full":
+                fw, fh, frgba = _decode_png_rgba(image)
+                files[f"{TEXTURE_ROOT}/{name}.png"] = _encode_png_rgba(
+                    fw, fh, _style_java_crosshair_rgba(frgba, is_bg=False)
+                )
             else:
                 files[f"{TEXTURE_ROOT}/{name}.png"] = image
         if boss:

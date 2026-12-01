@@ -802,6 +802,46 @@ def score_state_match(jprops: dict, bstates: dict, jname: str = "") -> int:
             score += 15
         if bstates.get("big_dripleaf_tilt") == "none":
             score += 8
+    # Huge mushroom blocks & stem (Java 6-face booleans -> Bedrock huge_mushroom_bits 0..15)
+    if "huge_mushroom_bits" in bstates and jname in (
+        "minecraft:red_mushroom_block",
+        "minecraft:brown_mushroom_block",
+        "minecraft:mushroom_stem",
+    ):
+        u = str(jprops.get("up", "true")).lower() == "true"
+        d = str(jprops.get("down", "true")).lower() == "true"
+        n = str(jprops.get("north", "true")).lower() == "true"
+        s = str(jprops.get("south", "true")).lower() == "true"
+        e = str(jprops.get("east", "true")).lower() == "true"
+        w = str(jprops.get("west", "true")).lower() == "true"
+        if not (u or d or n or s or e or w):
+            want_bits = 0
+        elif jname == "minecraft:mushroom_stem":
+            want_bits = 15 if (u or d) else 10
+        elif d or (u and n and s and e and w):
+            want_bits = 14
+        elif n and w and not s and not e:
+            want_bits = 1
+        elif n and not s and not e and not w:
+            want_bits = 2
+        elif n and e and not s and not w:
+            want_bits = 3
+        elif w and not n and not s and not e:
+            want_bits = 4
+        elif u and not n and not s and not e and not w:
+            want_bits = 5
+        elif e and not n and not s and not w:
+            want_bits = 6
+        elif s and w and not n and not e:
+            want_bits = 7
+        elif s and not n and not e and not w:
+            want_bits = 8
+        elif s and e and not n and not w:
+            want_bits = 9
+        else:
+            want_bits = 14
+        if int(bstates["huge_mushroom_bits"]) == want_bits:
+            score += 30
     # Attached pumpkin/melon stems -> growth=7
     if jname in ("minecraft:attached_pumpkin_stem", "minecraft:attached_melon_stem"):
         if bstates.get("growth") == 7:
