@@ -1,4 +1,4 @@
-// Bedrock Edition Protocol 2225 SubChunk v8/v9, 3D biomes, LevelChunk, and UpdateBlock codecs.
+// Bedrock Edition Protocol 2225 SubChunk v8/v9, 3D biomes, and LevelChunk codecs.
 namespace bedrock_packets;
 
 import std;
@@ -8,6 +8,7 @@ import protocol.codec;
 import protocol.blockconv;
 import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
+import protocol.bedrock_packets.chunks_block_actors;
 
 var g_bc_body:    u8[>..]  = [];
 var g_bc_payload: u8[>..]  = [];
@@ -16,136 +17,9 @@ var g_bc_indices: u8[4096] = [0; 4096];
 var g_bc_hm:      i16[256] = [0; 256];
 var g_bc_sub_map: i8[256]  = [0; 256];
 
-// Map canonical 26.3 block state ID to Bedrock BlockActor NBT "id", or "" if none.
-fn bedrock_block_actor_id(raw: u16) -> const u8[:] {
-    if raw < 665 { return ""; }
-    if (raw >= 5543 && raw <= 5566) || (raw >= 12974 && raw <= 12997) || (raw >= 32925 && raw <= 33116) { return "Chest"; }
-    if raw >= 11317 && raw <= 11324 { return "EnderChest"; }
-    if raw >= 6883 && raw <= 6890 { return "Furnace"; }
-    if raw >= 24119 && raw <= 24126 { return "BlastFurnace"; }
-    if raw >= 24111 && raw <= 24118 { return "Smoker"; }
-    if raw >= 24099 && raw <= 24110 { return "Barrel"; }
-    if raw >= 665 && raw <= 676 { return "Dispenser"; }
-    if raw >= 13199 && raw <= 13210 { return "Dropper"; }
-    if raw >= 13080 && raw <= 13089 { return "Hopper"; }
-    if raw == 5444 { return "MobSpawner"; }
-    if raw >= 2030 && raw <= 2301 { return "Bed"; }
-    if raw >= 14774 && raw <= 15093 { return "Banner"; }
-    if (raw >= 6891 && raw <= 7242) || (raw >= 7415 && raw <= 7502) || (raw >= 24999 && raw <= 25078) { return "Sign"; }
-    if raw >= 7503 && raw <= 8438 { return "HangingSign"; }
-    if raw >= 24234 && raw <= 24297 { return "Campfire"; }
-    if raw >= 16845 && raw <= 16946 { return "ShulkerBox"; }
-    if raw >= 12682 && raw <= 12961 { return "Skull"; }
-    if raw >= 35443 && raw <= 35458 { return "DecoratedPot"; }
-    if raw >= 11186 && raw <= 11193 { return "BrewingStand"; }
-    if raw == 11185 { return "EnchantTable"; }
-    if raw == 11722 { return "Beacon"; }
-    if raw >= 24141 && raw <= 24156 { return "Lectern"; }
-    if raw >= 24162 && raw <= 24193 { return "Bell"; }
-    if raw >= 25125 && raw <= 25172 { return "Beehive"; }
-    if raw == 18633 || raw == 18634 { return "Conduit"; }
-    if raw == 11202 { return "EndPortal"; }
-    if raw == 16797 { return "EndGateway"; }
-    if raw >= 35507 && raw <= 35518 { return "TrialSpawner"; }
-    if raw >= 35519 && raw <= 35550 { return "Vault"; }
-    return "";
-}
-
-// Return Bedrock dye color (0..15) for canonical 26.3 bed states (2030..2301), or -1 if not a bed.
-fn bedrock_bed_color(raw: u16) -> i32 {
-    if raw < 2030 || raw > 2301 { return -1; }
-    let idx = ((raw - 2030) / 16) as i32;
-    if idx >= 16 { return 4; } // straw_bed -> yellow
-    return idx;
-}
-
-// Write one Bedrock NetworkLittleEndian NBT BlockActor root compound (id, x, y, z, isMovable[, color]).
-fn write_bedrock_block_actor_nbt(out: u8[>..]&, actor_id: const u8[:], wx: i32, wy: i32, wz: i32, bed_color: i32) {
-    out.push(10); // TAG_Compound
-    out.push(0);  // empty root name (VarUInt32 = 0)
-    out.push(8);  // TAG_String "id"
-    codec::write_string(out, "id");
-    codec::write_string(out, actor_id);
-    out.push(3);  // TAG_Int "x" (ZigZag32)
-    codec::write_string(out, "x");
-    codec::write_zigzag32(out, wx);
-    out.push(3);  // TAG_Int "y" (ZigZag32)
-    codec::write_string(out, "y");
-    codec::write_zigzag32(out, wy);
-    out.push(3);  // TAG_Int "z" (ZigZag32)
-    codec::write_string(out, "z");
-    codec::write_zigzag32(out, wz);
-    out.push(1);  // TAG_Byte "isMovable"
-    codec::write_string(out, "isMovable");
-    out.push(1);
-    if bed_color >= 0 {
-        out.push(1); // TAG_Byte "color"
-        codec::write_string(out, "color");
-        out.push(bed_color as u8);
-    }
-    out.push(0); // TAG_End
-}
-
-// Encode Bedrock BlockActorData (0x38) for dynamic block-entity placement/updates.
-fn encode_block_actor_data(out: u8[>..]&, x: i32, y: i32, z: i32, actor_id: const u8[:], bed_color: i32) {
-    g_bc_body.clear();
-    codec::write_zigzag32(g_bc_body, x);
-    codec::write_zigzag32(g_bc_body, y);
-    codec::write_zigzag32(g_bc_body, z);
-    write_bedrock_block_actor_nbt(g_bc_body, actor_id, x, y, z, bed_color);
-    wrap_game_batch(out, PK_BLOCK_ACTOR_DATA, g_bc_body);
-}
-
-// Encode Bedrock BlockActorData (0x38) for a ringing Bell (Ringing=1, Ticks=0, Direction=dir).
-fn encode_bell_block_actor_data(out: u8[>..]&, x: i32, y: i32, z: i32, direction: i32) {
-    g_bc_body.clear();
-    codec::write_zigzag32(g_bc_body, x);
-    codec::write_zigzag32(g_bc_body, y);
-    codec::write_zigzag32(g_bc_body, z);
-    g_bc_body.push(10); // TAG_Compound
-    g_bc_body.push(0);  // empty root name
-    g_bc_body.push(8);  // TAG_String "id"
-    codec::write_string(g_bc_body, "id");
-    codec::write_string(g_bc_body, "Bell");
-    g_bc_body.push(3);  // TAG_Int "x"
-    codec::write_string(g_bc_body, "x");
-    codec::write_zigzag32(g_bc_body, x);
-    g_bc_body.push(3);  // TAG_Int "y"
-    codec::write_string(g_bc_body, "y");
-    codec::write_zigzag32(g_bc_body, y);
-    g_bc_body.push(3);  // TAG_Int "z"
-    codec::write_string(g_bc_body, "z");
-    codec::write_zigzag32(g_bc_body, z);
-    g_bc_body.push(1);  // TAG_Byte "isMovable"
-    codec::write_string(g_bc_body, "isMovable");
-    g_bc_body.push(1);
-    g_bc_body.push(1);  // TAG_Byte "Ringing"
-    codec::write_string(g_bc_body, "Ringing");
-    g_bc_body.push(1);
-    g_bc_body.push(3);  // TAG_Int "Ticks"
-    codec::write_string(g_bc_body, "Ticks");
-    codec::write_zigzag32(g_bc_body, 0);
-    g_bc_body.push(3);  // TAG_Int "Direction"
-    codec::write_string(g_bc_body, "Direction");
-    codec::write_zigzag32(g_bc_body, direction);
-    g_bc_body.push(0);  // TAG_End
-    wrap_game_batch(out, PK_BLOCK_ACTOR_DATA, g_bc_body);
-}
-
-fn encode_update_block(out: u8[>..]&, x: i32, y: i32, z: i32, canonical_state: u16) {
-    g_bc_body.clear();
-    codec::write_zigzag32(g_bc_body, x);
-    codec::write_zigzag32(g_bc_body, y);
-    codec::write_zigzag32(g_bc_body, z);
-    codec::write_u32(g_bc_body, blockconv::canonical_to_bedrock(canonical_state));
-    codec::write_u32(g_bc_body, 3);
-    codec::write_u32(g_bc_body, 0);
-    wrap_game_batch(out, PK_UPDATE_BLOCK, g_bc_body);
-}
-
 fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     let base_y = chunk::MIN_Y + section_idx * 16;
-    out.push(8);
+    out.push(SUBCHUNK_STORAGE_V8);
     out.push(1);
 
     let is_uni, uni_blk = chunk::is_section_uniform_block(c, section_idx);
@@ -216,7 +90,7 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     if is_uni {
         let first = blockconv::canonical_to_bedrock(uni_blk);
         let has_waterlogged = blockconv::bedrock_is_waterlogged(uni_blk);
-        out.push(9); // SubChunk storage version 9
+        out.push(SUBCHUNK_STORAGE_V9);
         out.push(if has_waterlogged { 2 } else { 1 });
         out.push(y_idx as! u8);
         out.push(1); // 0-bit single-value runtime palette
@@ -254,7 +128,7 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
                 if !has_waterlogged && blockconv::bedrock_is_waterlogged(raw) {
                     has_waterlogged = true;
                 }
-                if !has_block_actors && raw >= 665 && bedrock_block_actor_id(raw).len > 0 {
+                if !has_block_actors && raw >= BLOCK_ACTOR_MIN_STATE && bedrock_block_actor_id(raw).len > 0 {
                     has_block_actors = true;
                 }
                 let rid = blockconv::canonical_to_bedrock(raw);
@@ -278,7 +152,7 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
         }
     }
 
-    out.push(9); // SubChunk storage version 9
+    out.push(SUBCHUNK_STORAGE_V9);
     out.push(if has_waterlogged { 2 } else { 1 });
     out.push(y_idx as! u8);
 
@@ -337,7 +211,7 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
             for lz in 16 {
                 for dy in 16 {
                     let raw = chunk::get_block_idx(c, chunk::block_index(lx as i32, base_y + dy as i32, lz as i32));
-                    if raw >= 665 {
+                    if raw >= BLOCK_ACTOR_MIN_STATE {
                         let actor_id = bedrock_block_actor_id(raw);
                         if actor_id.len > 0 {
                             write_bedrock_block_actor_nbt(out, actor_id, base_x + (lx as i32), base_y + (dy as i32), base_z + (lz as i32), bedrock_bed_color(raw));
@@ -389,7 +263,7 @@ fn encode_level_chunk_subchunk_mode(out: u8[>..]&, c: chunk::Chunk&) {
     g_bc_payload.push(0); // border blocks count = 0
     codec::write_u32(g_bc_body, g_bc_payload.len as u32);
     g_bc_body.append(g_bc_payload);
-    g_bc_body.push(0);                   // IsClientBiomeUpdate = false (Protocol 2225)
+    g_bc_body.push(0); // IsClientBiomeUpdate = false (Protocol 2225)
     wrap_game_batch(out, PK_LEVEL_CHUNK, g_bc_body);
 }
 
@@ -492,29 +366,27 @@ fn encode_subchunk_entry_with_heightmap(
         }
     }
 
-    var hm_type: u8 = 1; // HeightMapDataHasData
+    var hm_type: u8 = HEIGHTMAP_HAS_DATA;
     if higher {
-        hm_type = 2; // HeightMapDataTooHigh
+        hm_type = HEIGHTMAP_TOO_HIGH;
     } else if lower {
-        hm_type = 3; // HeightMapDataTooLow
+        hm_type = HEIGHTMAP_TOO_LOW;
     }
 
     body.push(hm_type);
-    if hm_type == 1 {
+    if hm_type == HEIGHTMAP_HAS_DATA {
         write_optional_heightmap(body, g_bc_sub_map);
     } else {
         body.push(0);
     }
     body.push(hm_type); // RenderHeightMapType
-    if hm_type == 1 {
+    if hm_type == HEIGHTMAP_HAS_DATA {
         write_optional_heightmap(body, g_bc_sub_map);
     } else {
         body.push(0);
     }
     body.push(0); // Optional BlobHash = absent
 }
-
-// Encode Bedrock UpdateAttributes (0x1D) for health, movement speed, hunger, and saturation.
 
 fn decode_subchunk_request_header(body: const u8[:], out_dx: i8[>..]&, out_dy: i8[>..]&, out_dz: i8[>..]&) -> i32, i32, i32, i32, bool {
     let dim, n1, ok1 = codec::read_zigzag32(body, 0);
@@ -549,16 +421,14 @@ fn encode_subchunk_entry_into(body: u8[>..]&, dx: i8, dy: i8, dz: i8, result: u8
     } else {
         body.push(0); // Optional RawPayload absent
     }
-    body.push(0); // HeightMapType = 0 (NoData)
-    body.push(0); // Optional HeightMapData = absent
-    body.push(0); // RenderHeightMapType = 0
-    body.push(0); // Optional RenderHeightMapData = absent
-    body.push(0); // Optional BlobHash = absent
+    body.push(HEIGHTMAP_NO_DATA); // HeightMapType = 0 (NoData)
+    body.push(0);                 // Optional HeightMapData = absent
+    body.push(HEIGHTMAP_NO_DATA); // RenderHeightMapType = 0
+    body.push(0);                 // Optional RenderHeightMapData = absent
+    body.push(0);                 // Optional BlobHash = absent
 }
 
 // Keep encode_level_chunk_column as an alias to subchunk mode for callers.
 fn encode_level_chunk_column(out: u8[>..]&, c: chunk::Chunk&) {
     encode_level_chunk_subchunk_mode(out, c);
 }
-
-// Encode Bedrock MoveActorAbsolute (0x12) for smooth mob position updates.
