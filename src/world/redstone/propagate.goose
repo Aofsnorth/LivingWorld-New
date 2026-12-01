@@ -17,7 +17,7 @@ fn push_unique_pos(list: BlockPos[>..]&, x: i32, y: i32, z: i32) {
     list.push(BlockPos { x: x, y: y, z: z });
 }
 
-fn find_wire_idx(wires: WirePos[>..]&, x: i32, y: i32, z: i32) -> i64 {
+checkfree fn find_wire_idx(wires: const WirePos[:], x: i32, y: i32, z: i32) -> i64 {
     for i in wires.len {
         if wires[i].x == x && wires[i].y == y && wires[i].z == z { return i; }
     }
@@ -151,55 +151,56 @@ fn propagate_collect(
             }
         }
         if broken_wires.len > 0 {
-            for i in wires.len {
-                let cn, ce, cs, cw = compute_wire_connections(w, wires[i].x, wires[i].y, wires[i].z);
-                wires[i].n = cn;
-                wires[i].e = ce;
-                wires[i].s = cs;
-                wires[i].w = cw;
+            for &wp in wires {
+                let cn, ce, cs, cw = compute_wire_connections(w, wp.x, wp.y, wp.z);
+                wp.n = cn;
+                wp.e = ce;
+                wp.s = cs;
+                wp.w = cw;
             }
         }
 
         // Phase 2: Multi-source relaxation across wire component (0..15)
-        for i in wires.len {
-            wires[i].power = get_wire_external_power(w, wires[i].x, wires[i].y, wires[i].z);
+        for &wp in wires {
+            wp.power = get_wire_external_power(w, wp.x, wp.y, wp.z);
         }
 
-        let hdirs: u8[4] = [DIR_NORTH, DIR_EAST, DIR_SOUTH, DIR_WEST];
+        let wslice: WirePos[:] = wires;
+        let hdirs:  u8[4]      = [DIR_NORTH, DIR_EAST, DIR_SOUTH, DIR_WEST];
         var relaxed = true;
         var iter: i32 = 0;
         while relaxed && iter < 32 {
             relaxed = false;
             iter++;
-            for i in wires.len {
-                let p = wires[i].power;
+            for i in wslice.len {
+                let p = wslice[i].power;
                 if p <= 1 { continue; }
                 let next_p: u8 = p - 1;
-                let cx = wires[i].x;
-                let cy = wires[i].y;
-                let cz = wires[i].z;
+                let cx = wslice[i].x;
+                let cy = wslice[i].y;
+                let cz = wslice[i].z;
                 let above_opaque = is_opaque_conductor(world::get_block(w, cx, cy + 1, cz));
 
                 for d in hdirs {
                     let nx = cx + dir_dx(d);
                     let nz = cz + dir_dz(d);
 
-                    let idx0 = find_wire_idx(wires, nx, cy, nz);
-                    if idx0 >= 0 && wires[idx0].power < next_p {
-                        wires[idx0].power = next_p;
+                    let idx0 = find_wire_idx(wslice, nx, cy, nz);
+                    if idx0 >= 0 && idx0 < wslice.len && wslice[idx0].power < next_p {
+                        wslice[idx0].power = next_p;
                         relaxed = true;
                     }
                     if !above_opaque {
-                        let idx_u = find_wire_idx(wires, nx, cy + 1, nz);
-                        if idx_u >= 0 && wires[idx_u].power < next_p {
-                            wires[idx_u].power = next_p;
+                        let idx_u = find_wire_idx(wslice, nx, cy + 1, nz);
+                        if idx_u >= 0 && idx_u < wslice.len && wslice[idx_u].power < next_p {
+                            wslice[idx_u].power = next_p;
                             relaxed = true;
                         }
                     }
                     if wire_can_propagate_down(w, cx, cy, cz, d) {
-                        let idx_d = find_wire_idx(wires, nx, cy - 1, nz);
-                        if idx_d >= 0 && wires[idx_d].power < next_p {
-                            wires[idx_d].power = next_p;
+                        let idx_d = find_wire_idx(wslice, nx, cy - 1, nz);
+                        if idx_d >= 0 && idx_d < wslice.len && wslice[idx_d].power < next_p {
+                            wslice[idx_d].power = next_p;
                             relaxed = true;
                         }
                     }

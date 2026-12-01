@@ -49,19 +49,19 @@ struct Chunk {
     biomes:          u8[1536] = [41; 1536], // 24 sections * 4x4x4 (sec*64 + by*16 + bz*4 + bx)
 }
 
-fn encode_uniform_block(state: u16) -> i32 {
+checkfree fn encode_uniform_block(state: u16) -> i32 {
     return -(state as i32) - 1;
 }
 
-fn decode_uniform_block(tag: i32) -> u16 {
+checkfree fn decode_uniform_block(tag: i32) -> u16 {
     return (-tag - 1) as u16;
 }
 
-fn encode_uniform_light(v: u8) -> i32 {
+checkfree fn encode_uniform_light(v: u8) -> i32 {
     return -(((v ^ 0xF0) as i32) + 1);
 }
 
-fn decode_uniform_light(tag: i32) -> u8 {
+checkfree fn decode_uniform_light(tag: i32) -> u8 {
     return (((-tag - 1) as u8) ^ 0xF0);
 }
 
@@ -77,19 +77,20 @@ fn alloc_block_sec_raw() -> i32 {
 fn alloc_block_sec(fill: u16) -> i32 {
     if g_block_free.len > 0 {
         let slot = g_block_free.pop();
+        assert(slot >= 0 && slot < g_block_secs.len);
         for i in 4096 {
             g_block_secs[slot].data[i] = fill;
         }
         return slot;
     }
-    let slot = g_block_secs.len as i32;
+    let slot = g_block_secs.len;
     g_block_secs.push(BlockSection {});
     if fill != 0 {
         for i in 4096 {
             g_block_secs[slot].data[i] = fill;
         }
     }
-    return slot;
+    return slot as i32;
 }
 
 fn free_block_sec(slot: i32) {
@@ -101,19 +102,20 @@ fn free_block_sec(slot: i32) {
 fn alloc_light_sec(fill: u8) -> i32 {
     if g_light_free.len > 0 {
         let slot = g_light_free.pop();
+        assert(slot >= 0 && slot < g_light_secs.len);
         for i in 4096 {
             g_light_secs[slot].data[i] = fill;
         }
         return slot;
     }
-    let slot = g_light_secs.len as i32;
+    let slot = g_light_secs.len;
     g_light_secs.push(LightSection {});
     if fill != 0xF0 {
         for i in 4096 {
             g_light_secs[slot].data[i] = fill;
         }
     }
-    return slot;
+    return slot as i32;
 }
 
 fn free_light_sec(slot: i32) {
@@ -155,7 +157,7 @@ fn release_sections(c: Chunk&) {
 fn compact_block_sections(c: Chunk&) {
     for s in SECTIONS {
         let slot = c.block_secs[s];
-        if slot < 0 { continue; }
+        if slot < 0 || slot >= g_block_secs.len { continue; }
         let first = g_block_secs[slot].data[0];
         var uniform = true;
         for i in 1..4096 {
@@ -174,7 +176,7 @@ fn compact_block_sections(c: Chunk&) {
 fn compact_light_sections(c: Chunk&) {
     for s in SECTIONS {
         let slot = c.light_secs[s];
-        if slot < 0 { continue; }
+        if slot < 0 || slot >= g_light_secs.len { continue; }
         let first = g_light_secs[slot].data[0];
         var uniform = true;
         for i in 1..4096 {
@@ -190,14 +192,14 @@ fn compact_light_sections(c: Chunk&) {
     }
 }
 
-fn is_section_uniform_block(c: Chunk&, sec: i32) -> bool, u16 {
+checkfree fn is_section_uniform_block(c: Chunk&, sec: i32) -> bool, u16 {
     if sec < 0 || sec >= SECTIONS { return true, blocks::AIR; }
     let tag = c.block_secs[sec];
     if tag < 0 { return true, decode_uniform_block(tag); }
     return false, 0;
 }
 
-fn is_section_uniform_light(c: Chunk&, sec: i32) -> bool, u8 {
+checkfree fn is_section_uniform_light(c: Chunk&, sec: i32) -> bool, u8 {
     if sec < 0 || sec >= SECTIONS { return true, 0xF0; }
     let tag = c.light_secs[sec];
     if tag < 0 { return true, decode_uniform_light(tag); }
@@ -222,6 +224,7 @@ fn load_from_flat_blocks(c: Chunk&, flat: const u16[:]) {
             c.block_secs[s] = encode_uniform_block(first);
         } else {
             let slot = alloc_block_sec_raw();
+            assert(slot >= 0 && slot < g_block_secs.len);
             for j in 4096 {
                 g_block_secs[slot].data[j] = flat[base + j];
             }
@@ -230,23 +233,28 @@ fn load_from_flat_blocks(c: Chunk&, flat: const u16[:]) {
     }
 }
 
-fn get_block_sec_at(slot: i32, off: i64) -> u16 {
+checkfree fn get_block_sec_at(slot: i32, off: i64) -> u16 {
+    assert(slot >= 0 && slot < g_block_secs.len && off >= 0 && off < 4096);
     return g_block_secs[slot].data[off];
 }
 
-fn get_light_sec_at(slot: i32, off: i64) -> u8 {
+checkfree fn get_light_sec_at(slot: i32, off: i64) -> u8 {
+    assert(slot >= 0 && slot < g_light_secs.len && off >= 0 && off < 4096);
     return g_light_secs[slot].data[off];
 }
 
-fn get_block_idx(c: Chunk&, idx: i64) -> u16 {
+checkfree fn get_block_idx(c: Chunk&, idx: i64) -> u16 {
     let sec = (idx >> 12) as i32;
+    assert(sec >= 0 && sec < SECTIONS);
     let tag = c.block_secs[sec];
     if tag < 0 { return decode_uniform_block(tag); }
+    assert(tag < g_block_secs.len);
     return g_block_secs[tag].data[idx & 4095];
 }
 
 fn set_block_idx(c: Chunk&, idx: i64, state: u16) {
     let sec = (idx >> 12) as i32;
+    assert(sec >= 0 && sec < SECTIONS);
     var tag = c.block_secs[sec];
     if tag < 0 {
         let cur = decode_uniform_block(tag);
@@ -254,35 +262,42 @@ fn set_block_idx(c: Chunk&, idx: i64, state: u16) {
         tag = alloc_block_sec(cur);
         c.block_secs[sec] = tag;
     }
+    assert(tag >= 0 && tag < g_block_secs.len);
     g_block_secs[tag].data[idx & 4095] = state;
 }
 
 fn try_set_block_idx(c: Chunk&, idx: i64, state: u16) -> bool {
     let sec = (idx >> 12) as i32;
+    assert(sec >= 0 && sec < SECTIONS);
     var tag = c.block_secs[sec];
     if tag < 0 {
         let cur = decode_uniform_block(tag);
         if cur == state { return false; }
         tag = alloc_block_sec(cur);
         c.block_secs[sec] = tag;
+        assert(tag >= 0 && tag < g_block_secs.len);
         g_block_secs[tag].data[idx & 4095] = state;
         return true;
     }
+    assert(tag < g_block_secs.len);
     let off = idx & 4095;
     if g_block_secs[tag].data[off] == state { return false; }
     g_block_secs[tag].data[off] = state;
     return true;
 }
 
-fn get_light_idx(c: Chunk&, idx: i64) -> u8 {
+checkfree fn get_light_idx(c: Chunk&, idx: i64) -> u8 {
     let sec = (idx >> 12) as i32;
+    assert(sec >= 0 && sec < SECTIONS);
     let tag = c.light_secs[sec];
     if tag < 0 { return decode_uniform_light(tag); }
+    assert(tag < g_light_secs.len);
     return g_light_secs[tag].data[idx & 4095];
 }
 
 fn set_light_idx(c: Chunk&, idx: i64, v: u8) {
     let sec = (idx >> 12) as i32;
+    assert(sec >= 0 && sec < SECTIONS);
     var tag = c.light_secs[sec];
     if tag < 0 {
         let cur = decode_uniform_light(tag);
@@ -290,15 +305,17 @@ fn set_light_idx(c: Chunk&, idx: i64, v: u8) {
         tag = alloc_light_sec(cur);
         c.light_secs[sec] = tag;
     }
+    assert(tag >= 0 && tag < g_light_secs.len);
     g_light_secs[tag].data[idx & 4095] = v;
 }
 
-fn get_sky_light_idx(c: Chunk&, idx: i64) -> u8 {
+checkfree fn get_sky_light_idx(c: Chunk&, idx: i64) -> u8 {
     return (get_light_idx(c, idx) >> 4) & 0x0F;
 }
 
 fn set_sky_light_idx(c: Chunk&, idx: i64, lvl: u8) {
     let sec = (idx >> 12) as i32;
+    assert(sec >= 0 && sec < SECTIONS);
     let hi = (lvl & 0x0F) << 4;
     var tag = c.light_secs[sec];
     if tag < 0 {
@@ -307,9 +324,11 @@ fn set_sky_light_idx(c: Chunk&, idx: i64, lvl: u8) {
         if nxt == cur { return; }
         tag = alloc_light_sec(cur);
         c.light_secs[sec] = tag;
+        assert(tag >= 0 && tag < g_light_secs.len);
         g_light_secs[tag].data[idx & 4095] = nxt;
         return;
     }
+    assert(tag < g_light_secs.len);
     let off = idx & 4095;
     let cur = g_light_secs[tag].data[off];
     g_light_secs[tag].data[off] = (cur & 0x0F) | hi;
@@ -317,15 +336,18 @@ fn set_sky_light_idx(c: Chunk&, idx: i64, lvl: u8) {
 
 fn try_raise_sky_light_idx(c: Chunk&, idx: i64, lvl: u8) -> bool {
     let sec = (idx >> 12) as i32;
+    assert(sec >= 0 && sec < SECTIONS);
     var tag = c.light_secs[sec];
     if tag < 0 {
         let cur = decode_uniform_light(tag);
         if ((cur >> 4) & 0x0F) >= lvl { return false; }
         tag = alloc_light_sec(cur);
         c.light_secs[sec] = tag;
+        assert(tag >= 0 && tag < g_light_secs.len);
         g_light_secs[tag].data[idx & 4095] = (cur & 0x0F) | ((lvl & 0x0F) << 4);
         return true;
     }
+    assert(tag < g_light_secs.len);
     let off = idx & 4095;
     let cur = g_light_secs[tag].data[off];
     if ((cur >> 4) & 0x0F) >= lvl { return false; }
@@ -333,12 +355,13 @@ fn try_raise_sky_light_idx(c: Chunk&, idx: i64, lvl: u8) -> bool {
     return true;
 }
 
-fn get_block_light_idx(c: Chunk&, idx: i64) -> u8 {
+checkfree fn get_block_light_idx(c: Chunk&, idx: i64) -> u8 {
     return get_light_idx(c, idx) & 0x0F;
 }
 
 fn set_block_light_idx(c: Chunk&, idx: i64, lvl: u8) {
     let sec = (idx >> 12) as i32;
+    assert(sec >= 0 && sec < SECTIONS);
     let lo = lvl & 0x0F;
     var tag = c.light_secs[sec];
     if tag < 0 {
@@ -347,9 +370,11 @@ fn set_block_light_idx(c: Chunk&, idx: i64, lvl: u8) {
         if nxt == cur { return; }
         tag = alloc_light_sec(cur);
         c.light_secs[sec] = tag;
+        assert(tag >= 0 && tag < g_light_secs.len);
         g_light_secs[tag].data[idx & 4095] = nxt;
         return;
     }
+    assert(tag < g_light_secs.len);
     let off = idx & 4095;
     let cur = g_light_secs[tag].data[off];
     g_light_secs[tag].data[off] = (cur & 0xF0) | lo;
@@ -357,15 +382,18 @@ fn set_block_light_idx(c: Chunk&, idx: i64, lvl: u8) {
 
 fn try_raise_block_light_idx(c: Chunk&, idx: i64, lvl: u8) -> bool {
     let sec = (idx >> 12) as i32;
+    assert(sec >= 0 && sec < SECTIONS);
     var tag = c.light_secs[sec];
     if tag < 0 {
         let cur = decode_uniform_light(tag);
         if (cur & 0x0F) >= lvl { return false; }
         tag = alloc_light_sec(cur);
         c.light_secs[sec] = tag;
+        assert(tag >= 0 && tag < g_light_secs.len);
         g_light_secs[tag].data[idx & 4095] = (cur & 0xF0) | (lvl & 0x0F);
         return true;
     }
+    assert(tag < g_light_secs.len);
     let off = idx & 4095;
     let cur = g_light_secs[tag].data[off];
     if (cur & 0x0F) >= lvl { return false; }
@@ -373,32 +401,35 @@ fn try_raise_block_light_idx(c: Chunk&, idx: i64, lvl: u8) -> bool {
     return true;
 }
 
-fn set_section_sky_light(c: Chunk&, sec: i32, lvl: u8) {
+checkfree fn set_section_sky_light(c: Chunk&, sec: i32, lvl: u8) {
+    assert(sec >= 0 && sec < SECTIONS);
     let hi = (lvl & 0x0F) << 4;
     let tag = c.light_secs[sec];
     if tag < 0 {
         let v = (decode_uniform_light(tag) & 0x0F) | hi;
         c.light_secs[sec] = encode_uniform_light(v);
     } else {
+        assert(tag < g_light_secs.len);
         for j in 4096 {
             g_light_secs[tag].data[j] = (g_light_secs[tag].data[j] & 0x0F) | hi;
         }
     }
 }
 
-fn clear_sky_light(c: Chunk&) {
+checkfree fn clear_sky_light(c: Chunk&) {
     for s in SECTIONS {
         set_section_sky_light(c, s, 0);
     }
 }
 
-fn clear_block_light(c: Chunk&) {
+checkfree fn clear_block_light(c: Chunk&) {
     for s in SECTIONS {
         let tag = c.light_secs[s];
         if tag < 0 {
             let v = decode_uniform_light(tag) & 0xF0;
             c.light_secs[s] = encode_uniform_light(v);
         } else {
+            assert(tag < g_light_secs.len);
             for j in 4096 {
                 g_light_secs[tag].data[j] = g_light_secs[tag].data[j] & 0xF0;
             }
@@ -406,30 +437,29 @@ fn clear_block_light(c: Chunk&) {
     }
 }
 
-fn block_index(lx: i32, y: i32, lz: i32) -> i64 {
+checkfree fn block_index(lx: i32, y: i32, lz: i32) -> i64 {
     return ((y - MIN_Y) << 8) + (lz << 4) + lx;
 }
 
-fn biome_index_cell(sec: i32, by: i32, bz: i32, bx: i32) -> i64 {
-    return (sec << 6) | (by << 4) | (bz << 2) | bx;
+checkfree inline fn biome_index_cell(sec: i32, by: i32, bz: i32, bx: i32) -> i64 {
+    return (sec as i64) * 64 + (by as i64) * 16 + (bz as i64) * 4 + bx;
 }
 
-fn biome_index(lx: i32, y: i32, lz: i32) -> i64 {
+checkfree inline fn biome_index(lx: i32, y: i32, lz: i32) -> i64 {
     var clx = lx;
     if clx < 0 { clx = 0; } else if clx > 15 { clx = 15; }
     var clz = lz;
     if clz < 0 { clz = 0; } else if clz > 15 { clz = 15; }
     var ry = y - MIN_Y;
     if ry < 0 { ry = 0; } else if ry >= HEIGHT { ry = HEIGHT - 1; }
-    return ((ry >> 2) << 4) | ((clz >> 2) << 2) | (clx >> 2);
+    return ((ry / 4) as i64) * 16 + ((clz / 4) as i64) * 4 + (clx / 4);
 }
 
-fn in_bounds(lx: i32, y: i32, lz: i32) -> bool {
-    let xz = lx | lz;
-    return xz >= 0 && xz < 16 && y >= MIN_Y && y <= MAX_Y;
+checkfree fn in_bounds(lx: i32, y: i32, lz: i32) -> bool {
+    return lx >= 0 && lx < 16 && lz >= 0 && lz < 16 && y >= MIN_Y && y <= MAX_Y;
 }
 
-fn get_block(c: Chunk&, lx: i32, y: i32, lz: i32) -> u16 {
+checkfree fn get_block(c: Chunk&, lx: i32, y: i32, lz: i32) -> u16 {
     if !in_bounds(lx, y, lz) { return blocks::AIR; }
     return get_block_idx(c, block_index(lx, y, lz));
 }
@@ -439,13 +469,13 @@ fn is_motion_blocking(state: u16) -> bool {
 }
 
 fn set_block(c: Chunk&, lx: i32, y: i32, lz: i32, state: u16) {
-    if !in_bounds(lx, y, lz) { return; }
+    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || y < MIN_Y || y > MAX_Y { return; }
     let idx = block_index(lx, y, lz);
     if !try_set_block_idx(c, idx, state) { return; }
     c.dirty = true;
     c.light_dirty = true;
 
-    let hidx = ((lz << 4) | lx) as i64;
+    let hidx = (lz * 16 + lx) as i64;
     // Update WORLD_SURFACE heightmap
     let non_air = !blocks::is_air_like(state);
     if non_air && y > c.heightmap[hidx] {
@@ -510,52 +540,50 @@ fn recompute_heightmap(c: Chunk&) {
                 y--;
                 idx -= 256;
             }
-            let hidx = (lz << 4) | lx;
+            let hidx = lz * 16 + lx;
             c.heightmap[hidx] = top_ws as i16;
             c.motion_blocking[hidx] = top_mb as i16;
         }
     }
 }
 
-fn surface_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
-    let xz = lx | lz;
-    if xz < 0 || xz >= 16 { return 64; }
-    return c.heightmap[((lz << 4) | lx) as i64];
+checkfree fn surface_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
+    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return 64; }
+    return c.heightmap[(lz * 16 + lx) as i64];
 }
 
-fn motion_blocking_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
-    let xz = lx | lz;
-    if xz < 0 || xz >= 16 { return 64; }
-    return c.motion_blocking[((lz << 4) | lx) as i64];
+checkfree fn motion_blocking_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
+    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return 64; }
+    return c.motion_blocking[(lz * 16 + lx) as i64];
 }
 
-fn get_biome_3d(c: Chunk&, lx: i32, y: i32, lz: i32) -> u8 {
+checkfree fn get_biome_3d(c: Chunk&, lx: i32, y: i32, lz: i32) -> u8 {
     return c.biomes[biome_index(lx, y, lz)];
 }
 
-fn set_biome_3d(c: Chunk&, lx: i32, y: i32, lz: i32, biome_id: u8) {
+checkfree fn set_biome_3d(c: Chunk&, lx: i32, y: i32, lz: i32, biome_id: u8) {
     c.biomes[biome_index(lx, y, lz)] = biome_id;
 }
 
 // Compatibility 2D biome accessor: samples the 3D biome at surface height (or Y=64).
-fn get_biome(c: Chunk&, lx: i32, lz: i32) -> u8 {
+checkfree fn get_biome(c: Chunk&, lx: i32, lz: i32) -> u8 {
     if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return BIOME_PLAINS; }
     let sy = c.heightmap[(lz * 16 + lx) as i64] as i32;
     let y = if sy > MIN_Y { sy } else { 64 };
     return get_biome_3d(c, lx, y, lz);
 }
 
-fn get_biome_2d(c: Chunk&, lx: i32, lz: i32) -> u8 {
+checkfree fn get_biome_2d(c: Chunk&, lx: i32, lz: i32) -> u8 {
     return get_biome(c, lx, lz);
 }
 
-fn fill_biomes(c: Chunk&, biome_id: u8) {
+checkfree fn fill_biomes(c: Chunk&, biome_id: u8) {
     for i in BIOME_COUNT {
         c.biomes[i] = biome_id;
     }
 }
 
-fn fill_biome_column_cell(c: Chunk&, bx: i32, bz: i32, biome_id: u8) {
+checkfree fn fill_biome_column_cell(c: Chunk&, bx: i32, bz: i32, biome_id: u8) {
     if bx < 0 || bx >= 4 || bz < 0 || bz >= 4 { return; }
     for sec in SECTIONS {
         for by in 4 {

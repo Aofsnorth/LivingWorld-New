@@ -53,9 +53,11 @@ fn str_has_prefix(s: const u8[:], p: const u8[:]) -> bool {
     return s[..p.len] == p;
 }
 
-fn str_has_suffix(s: const u8[:], suf: const u8[:]) -> bool {
+checkfree fn str_has_suffix(s: const u8[:], suf: const u8[:]) -> bool {
     if s.len < suf.len { return false; }
-    return s[s.len - suf.len..] == suf;
+    let start = s.len - suf.len;
+    if start < 0 || start > s.len { return false; }
+    return s[start..] == suf;
 }
 
 fn is_dispenser(id: u16) -> bool {
