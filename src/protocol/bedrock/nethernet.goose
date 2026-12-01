@@ -7,6 +7,8 @@ import binary;
 import core.net;
 import core.auth;
 import core.logging;
+import protocol.codec;
+import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.nethernet.types;
 import protocol.bedrock.nethernet.stun;
@@ -220,4 +222,243 @@ fn nethernet_try_handle_udp(
     }
 
     return false, -1;
+}
+
+// --- Bedrock 26.66 (Protocol 2225) ChangeDimension (0x3D) & LoadingScreen (312) Codec + Handler ---
+// Verified against official Mojang v1.26.66 JSON schemas:
+//   ChangeDimensionPacket.json (id=61), ChangeDimensionPacketPayload.json,
+//   ServerboundLoadingScreenPacket.json (id=312), PlayerActionType.json (ChangeDimensionAck=14).
+
+const PK_CHANGE_DIMENSION_WIRE:           i32 = 0x3D; // 61
+const PK_SERVERBOUND_LOADING_SCREEN_WIRE: i32 = 312;
+const PLAYER_ACTION_CHANGE_DIMENSION_ACK: i32 = 14;
+const LOADING_SCREEN_TYPE_UNKNOWN:        i32 = 0;
+const LOADING_SCREEN_TYPE_START:          i32 = 1;
+const LOADING_SCREEN_TYPE_END:            i32 = 2;
+const BEDROCK_DIM_OVERWORLD:              i32 = 0;
+const BEDROCK_DIM_NETHER:                 i32 = 1;
+const BEDROCK_DIM_END:                    i32 = 2;
+
+struct ChangeDimensionPayload {
+    dimension_id:          i32  = 0,
+    x:                     f32  = 0.0,
+    y:                     f32  = 0.0,
+    z:                     f32  = 0.0,
+    respawn:               bool = false,
+    has_loading_screen_id: bool = false,
+    loading_screen_id:     u32  = 0,
+}
+
+struct LoadingScreenPayload {
+    packet_type:           i32  = 0,
+    has_loading_screen_id: bool = false,
+    loading_screen_id:     u32  = 0,
+}
+
+struct ChangeDimensionState {
+    in_progress:       bool = false,
+    target_dim:        i32  = 0,
+    target_x:          f32  = 0.0,
+    target_y:          f32  = 0.0,
+    target_z:          f32  = 0.0,
+    loading_started:   bool = false,
+    loading_ended:     bool = false,
+    ack_received:      bool = false,
+    has_expected_lsid: bool = false,
+    expected_lsid:     u32  = 0,
+    next_lsid:         u32  = 1,
+}
+
+fn encode_change_dimension(
+    out:                   u8[>..]&,
+    dimension_id:          i32,
+    x:                     f32,
+    y:                     f32,
+    z:                     f32,
+    respawn:               bool,
+    has_loading_screen_id: bool,
+    loading_screen_id:     u32,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag32(body, dimension_id);
+    binary::write_f32le(body, x);
+    binary::write_f32le(body, y);
+    binary::write_f32le(body, z);
+    body.push(if respawn { 1 } else { 0 });
+    if has_loading_screen_id {
+        body.push(1);
+        binary::write_u32le(body, loading_screen_id);
+    } else {
+        body.push(0);
+    }
+    bedrock_packets::wrap_game_batch(out, PK_CHANGE_DIMENSION_WIRE, body);
+}
+
+fn decode_change_dimension(body: const u8[:]) -> ChangeDimensionPayload, bool {
+    var res = ChangeDimensionPayload {};
+    var off: i64 = 0;
+    let dim, n_dim, ok_dim = codec::read_zigzag32(body, off);
+    if !ok_dim { return res, false; }
+    off += n_dim;
+    let x, ok_x = binary::read_f32le(body, off);
+    let y, ok_y = binary::read_f32le(body, off + 4);
+    let z, ok_z = binary::read_f32le(body, off + 8);
+    if !ok_x || !ok_y || !ok_z { return res, false; }
+    off += 12;
+    if off + 2 > body.len { return res, false; }
+    let respawn = body[off] != 0;
+    let has_lsid = body[off + 1] != 0;
+    off += 2;
+    var lsid: u32 = 0;
+    if has_lsid {
+        let v, ok_ls = binary::read_u32le(body, off);
+        if !ok_ls { return res, false; }
+        lsid = v;
+        off += 4;
+    }
+    if off != body.len { return res, false; }
+    res.dimension_id = dim;
+    res.x = x;
+    res.y = y;
+    res.z = z;
+    res.respawn = respawn;
+    res.has_loading_screen_id = has_lsid;
+    res.loading_screen_id = lsid;
+    return res, true;
+}
+
+fn encode_serverbound_loading_screen(
+    out:                   u8[>..]&,
+    packet_type:           i32,
+    has_loading_screen_id: bool,
+    loading_screen_id:     u32,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag32(body, packet_type);
+    if has_loading_screen_id {
+        body.push(1);
+        binary::write_u32le(body, loading_screen_id);
+    } else {
+        body.push(0);
+    }
+    bedrock_packets::wrap_game_batch(out, PK_SERVERBOUND_LOADING_SCREEN_WIRE, body);
+}
+
+fn decode_serverbound_loading_screen(body: const u8[:]) -> LoadingScreenPayload, bool {
+    var res = LoadingScreenPayload {};
+    var off: i64 = 0;
+    let ptype, n_pt, ok_pt = codec::read_zigzag32(body, off);
+    if !ok_pt { return res, false; }
+    off += n_pt;
+    if off + 1 > body.len { return res, false; }
+    let has_lsid = body[off] != 0;
+    off++;
+    var lsid: u32 = 0;
+    if has_lsid {
+        let v, ok_ls = binary::read_u32le(body, off);
+        if !ok_ls { return res, false; }
+        lsid = v;
+        off += 4;
+    }
+    if off != body.len { return res, false; }
+    res.packet_type = ptype;
+    res.has_loading_screen_id = has_lsid;
+    res.loading_screen_id = lsid;
+    return res, true;
+}
+
+// Encodes S->C PlayerAction(ChangeDimensionAck = 14) per Mojang v1.26.66 PlayerActionType.json.
+fn encode_change_dimension_ack(out: u8[>..]&, runtime_id: u64) {
+    var body: u8[>..] = [];
+    codec::write_i64(body, runtime_id as! i64);
+    codec::write_zigzag32(body, PLAYER_ACTION_CHANGE_DIMENSION_ACK);
+    // Block Position (0, 0, 0) + Result Pos (0, 0, 0) + Face (0)
+    codec::write_zigzag32(body, 0);
+    codec::write_u32(body, 0);
+    codec::write_zigzag32(body, 0);
+    codec::write_zigzag32(body, 0);
+    codec::write_u32(body, 0);
+    codec::write_zigzag32(body, 0);
+    codec::write_zigzag32(body, 0);
+    bedrock_packets::wrap_game_batch(out, bedrock_packets::PK_PLAYER_ACTION, body);
+}
+
+// Initiates a Bedrock 26.66 dimension transition: validates target dimension (0..2),
+// allocates a unique non-zero loading_screen_id when alive (!respawn), updates state,
+// and encodes the ChangeDimension (0x3D) packet into `pkt_out`.
+fn begin_bedrock_change_dimension(
+    st:         ChangeDimensionState&,
+    target_dim: i32,
+    x:          f32,
+    y:          f32,
+    z:          f32,
+    respawn:    bool,
+    pkt_out:    u8[>..]&,
+) -> bool {
+    pkt_out.clear();
+    if target_dim < BEDROCK_DIM_OVERWORLD || target_dim > BEDROCK_DIM_END {
+        return false;
+    }
+    st.in_progress = true;
+    st.target_dim = target_dim;
+    st.target_x = x;
+    st.target_y = y;
+    st.target_z = z;
+    st.loading_started = false;
+    st.loading_ended = false;
+    st.ack_received = false;
+
+    var has_lsid = false;
+    var lsid: u32 = 0;
+    if !respawn {
+        if st.next_lsid == 0 { st.next_lsid = 1; }
+        lsid = st.next_lsid;
+        st.next_lsid = if st.next_lsid == 0xFFFFFFFF { 1 } else { st.next_lsid + 1 };
+        has_lsid = true;
+    }
+    st.has_expected_lsid = has_lsid;
+    st.expected_lsid = lsid;
+
+    encode_change_dimension(pkt_out, target_dim, x, y, z, respawn, has_lsid, lsid);
+    return true;
+}
+
+// Processes C->S ServerboundLoadingScreen (312). Returns false if the client sent an
+// unexpected loading screen ID (per Mojang ServerboundLoadingScreenPacket.json contract).
+fn handle_bedrock_loading_screen(st: ChangeDimensionState&, body: const u8[:]) -> bool {
+    let ls, ok = decode_serverbound_loading_screen(body);
+    if !ok { return false; }
+    if ls.packet_type != LOADING_SCREEN_TYPE_START && ls.packet_type != LOADING_SCREEN_TYPE_END {
+        return false;
+    }
+    if ls.has_loading_screen_id {
+        if !st.in_progress || !st.has_expected_lsid || ls.loading_screen_id != st.expected_lsid {
+            return false;
+        }
+    }
+    if ls.packet_type == LOADING_SCREEN_TYPE_START {
+        if !st.in_progress && ls.has_loading_screen_id { return false; }
+        st.loading_started = true;
+    } else if ls.packet_type == LOADING_SCREEN_TYPE_END {
+        st.loading_ended = true;
+    }
+    return true;
+}
+
+// Processes C->S PlayerAction(ChangeDimensionAck = 14) and encodes the S->C response packets:
+// PlayStatus(PLAYER_SPAWN) and S->C PlayerAction(ChangeDimensionAck).
+fn handle_bedrock_change_dimension_ack(
+    st:          ChangeDimensionState&,
+    runtime_id:  u64,
+    play_st_out: u8[>..]&,
+    ack_pkt_out: u8[>..]&,
+) -> bool {
+    play_st_out.clear();
+    ack_pkt_out.clear();
+    if !st.in_progress { return false; }
+    st.ack_received = true;
+    st.in_progress = false;
+    bedrock_packets::encode_play_status(play_st_out, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
+    encode_change_dimension_ack(ack_pkt_out, runtime_id);
+    return true;
 }

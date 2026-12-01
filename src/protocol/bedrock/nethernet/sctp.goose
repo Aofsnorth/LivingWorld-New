@@ -18,9 +18,11 @@ fn sctp_handle_dcep(
 ) {
     if payload.len < 12 || payload[0] != DCEP_MSG_OPEN { return; }
     let label_len_u16, ok_ll = binary::read_u16be(payload, 8);
-    if !ok_ll { return; }
+    let proto_len_u16, ok_pl = binary::read_u16be(payload, 10);
+    if !ok_ll || !ok_pl { return; }
     let label_len = label_len_u16 as i64;
-    if 12 + label_len > payload.len { return; }
+    let proto_len = proto_len_u16 as i64;
+    if 12 + label_len + proto_len > payload.len { return; }
 
     let label = payload[12..12 + label_len];
     var ack_ssn: u16 = 0;
@@ -31,6 +33,7 @@ fn sctp_handle_dcep(
         assoc.reliable_ssn = sctp_inc_u16(assoc.reliable_ssn);
     } else if sctp_bytes_eq(label, "UnreliableDataChannel") {
         assoc.unreliable_stream = stream_id;
+        assoc.unreliable_open = true;
         ack_ssn = assoc.unreliable_ssn;
         assoc.unreliable_ssn = sctp_inc_u16(assoc.unreliable_ssn);
     }
@@ -54,32 +57,74 @@ fn sctp_handle_dcep(
 
 fn sctp_handle_binary_payload(
     assoc:       SctpAssoc&,
+    stream_id:   u16,
     flags:       u8,
     payload:     const u8[:],
     app_msg_out: u8[>..]&,
 ) {
     let is_b = (flags & SCTP_DATA_FLAG_B) != 0;
     let is_e = (flags & SCTP_DATA_FLAG_E) != 0;
+
+    // Mojang NetherNetOnboardingGuide.md s6.1:
+    // UnreliableDataChannel does NOT support fragmentation; header byte MUST be 0,
+    // and delivery MUST NOT interfere with ReliableDataChannel reassembly state.
+    if stream_id == assoc.unreliable_stream && stream_id != assoc.reliable_stream {
+        if !is_b || !is_e || payload.len < 1 || payload[0] != 0 { return; }
+        app_msg_out.clear();
+        for i in 1..payload.len {
+            app_msg_out.push(payload[i]);
+        }
+        return;
+    }
+
+    if is_b && is_e && !assoc.frag_active && payload.len >= 1 && payload[0] == 0 {
+        app_msg_out.clear();
+        for i in 1..payload.len {
+            app_msg_out.push(payload[i]);
+        }
+        return;
+    }
+
     var frag = payload;
     if is_b {
         if payload.len < 1 { return; }
-        assoc.sctp_seg_rem = payload[0];
+        let hdr = payload[0];
         frag = payload[1..];
+        if !assoc.frag_active {
+            assoc.frag_buf.clear();
+            assoc.frag_active = true;
+            assoc.sctp_seg_rem = hdr;
+        } else {
+            // Descending countdown MUST decrement by exactly 1 on each new Mojang fragment.
+            if assoc.sctp_seg_rem == 0 || hdr != assoc.sctp_seg_rem - 1 {
+                assoc.frag_buf.clear();
+                assoc.frag_active = false;
+                assoc.sctp_seg_rem = 0;
+                return;
+            }
+            assoc.sctp_seg_rem = hdr;
+        }
+    } else if !assoc.frag_active {
+        // Drop orphan SCTP continuation chunk with no active reassembly.
+        return;
     }
+
     if assoc.frag_buf.len + frag.len > SCTP_FRAG_BUF_CAP {
         assoc.frag_buf.clear();
+        assoc.frag_active = false;
         assoc.sctp_seg_rem = 0;
         return;
     }
     for i in frag.len {
         assoc.frag_buf.push(frag[i]);
     }
-    if is_e && assoc.sctp_seg_rem == 0 {
+    if is_e && assoc.frag_active && assoc.sctp_seg_rem == 0 {
         app_msg_out.clear();
         for i in assoc.frag_buf.len {
             app_msg_out.push(assoc.frag_buf[i]);
         }
         assoc.frag_buf.clear();
+        assoc.frag_active = false;
     }
 }
 
@@ -95,8 +140,19 @@ fn sctp_handle_packet(
     app_msg_out.clear();
 
     if pkt.len < SCTP_HEADER_LEN { return false; }
+    let pkt_vtag, ok_vt = binary::read_u32be(pkt, 4);
     let expected_crc, ok_crc = binary::read_u32le(pkt, 8);
-    if !ok_crc || sctp_crc32c_packet(pkt) != expected_crc { return false; }
+    if !ok_vt || !ok_crc || sctp_crc32c_packet(pkt) != expected_crc { return false; }
+
+    // RFC 4960 s8.5: Validate Verification Tag against association state.
+    if pkt.len >= SCTP_HEADER_LEN + 4 {
+        let first_type = pkt[SCTP_HEADER_LEN];
+        if first_type == SCTP_CHUNK_INIT {
+            if pkt_vtag != 0 { return false; }
+        } else if first_type != SCTP_CHUNK_ABORT && assoc.local_tag != 0 && pkt_vtag != assoc.local_tag {
+            return false;
+        }
+    }
 
     var need_sack = false;
     var off: i64 = SCTP_HEADER_LEN;
@@ -119,8 +175,10 @@ fn sctp_handle_packet(
             assoc.has_remote_tsn = false;
             assoc.established = false;
             assoc.reliable_open = false;
+            assoc.unreliable_open = false;
             assoc.reliable_ssn = 0;
             assoc.unreliable_ssn = 0;
+            assoc.frag_active = false;
             assoc.sctp_seg_rem = 0;
             assoc.frag_buf.clear();
             if assoc.local_tag == 0 {
@@ -144,6 +202,8 @@ fn sctp_handle_packet(
         } else if chunk_type == SCTP_CHUNK_SHUTDOWN {
             assoc.established = false;
             assoc.reliable_open = false;
+            assoc.unreliable_open = false;
+            assoc.frag_active = false;
             assoc.sctp_seg_rem = 0;
             assoc.frag_buf.clear();
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
@@ -151,6 +211,8 @@ fn sctp_handle_packet(
         } else if chunk_type == SCTP_CHUNK_SHUTDOWN_ACK {
             assoc.established = false;
             assoc.reliable_open = false;
+            assoc.unreliable_open = false;
+            assoc.frag_active = false;
             assoc.sctp_seg_rem = 0;
             assoc.frag_buf.clear();
             sctp_ensure_header(sctp_reply_out, src_port, dst_port, assoc.remote_tag);
@@ -158,6 +220,8 @@ fn sctp_handle_packet(
         } else if chunk_type == SCTP_CHUNK_ABORT {
             assoc.established = false;
             assoc.reliable_open = false;
+            assoc.unreliable_open = false;
+            assoc.frag_active = false;
             assoc.sctp_seg_rem = 0;
             assoc.frag_buf.clear();
         } else if chunk_type == SCTP_CHUNK_SACK {
@@ -193,7 +257,7 @@ fn sctp_handle_packet(
                 if ppid == SCTP_PPID_DCEP {
                     sctp_handle_dcep(assoc, src_port, dst_port, stream_id, payload, sctp_reply_out);
                 } else if ppid == SCTP_PPID_BINARY {
-                    sctp_handle_binary_payload(assoc, chunk_flags, payload, app_msg_out);
+                    sctp_handle_binary_payload(assoc, stream_id, chunk_flags, payload, app_msg_out);
                 }
             }
         }
@@ -275,6 +339,9 @@ fn sctp_build_app_packet(
 
     let total_segs = (app_msg.len + SCTP_MAX_SEG_SIZE - 1) / SCTP_MAX_SEG_SIZE;
     if total_segs > 256 { return false; }
+    // Mojang NetherNetOnboardingGuide.md s6.1: UnreliableDataChannel does NOT support fragmentation;
+    // messages exceeding the single-segment limit MUST be dropped rather than fragmented.
+    if !reliable && total_segs > 1 { return false; }
 
     sctp_ensure_header(out, src_port, dst_port, assoc.remote_tag);
     var seg_idx: i64 = 0;

@@ -1098,6 +1098,220 @@ fn test_disconnect_and_start_game_cereal_2225_schema() {
         7, '1', '.', '2', '6', '.', '6', '6', // BaseGameVersion
     ];
     assert(has_bytes(sbody, marker));
+fn test_nethernet_countdown_and_dual_channel_isolation() {
+    // Mojang NetherNetOnboardingGuide.md s6.1:
+    // - ReliableDataChannel supports 1-byte descending countdown fragmentation (N..0).
+    // - UnreliableDataChannel does NOT support fragmentation (header MUST be 0) and MUST NOT
+    //   corrupt an in-progress ReliableDataChannel reassembly when interleaved.
+    var assoc = bedrock_proto::SctpAssoc {
+        established:       true,
+        local_tag:         0x11111111,
+        remote_tag:        0x22222222,
+        local_tsn:         10,
+        reliable_stream:   0,
+        unreliable_stream: 1,
+        reliable_open:     true,
+    };
+
+    // 1. Reliable fragment 1/3 (countdown = 2)
+    var pkt1: u8[>..] = [];
+    bedrock_proto::sctp_ensure_header(pkt1, 5000, 5000, assoc.local_tag);
+    let f1: u8[4] = [0x02, 0x10, 0x20, 0x30];
+    bedrock_proto::sctp_append_data_chunk(pkt1, bedrock_proto::SCTP_DATA_FLAG_BE, 1, 0, 0, bedrock_proto::SCTP_PPID_BINARY, f1);
+    bedrock_proto::sctp_finalize_packet(pkt1);
+    var rep: u8[>..] = [];
+    var msg: u8[>..] = [];
+    assert(bedrock_proto::sctp_handle_packet(assoc, 5000, 5000, pkt1, rep, msg));
+    assert(msg.len == 0);
+
+    // 2. Interleaved UnreliableDataChannel message (stream 1, header = 0x00) MUST deliver immediately
+    //    without corrupting the in-progress ReliableDataChannel reassembly buffer!
+    var pkt_u: u8[>..] = [];
+    bedrock_proto::sctp_ensure_header(pkt_u, 5000, 5000, assoc.local_tag);
+    let fu: u8[3] = [0x00, 0xDE, 0xAD];
+    bedrock_proto::sctp_append_data_chunk(pkt_u, bedrock_proto::SCTP_DATA_FLAG_UBE, 2, 1, 0, bedrock_proto::SCTP_PPID_BINARY, fu);
+    bedrock_proto::sctp_finalize_packet(pkt_u);
+    assert(bedrock_proto::sctp_handle_packet(assoc, 5000, 5000, pkt_u, rep, msg));
+    assert(msg.len == 2 && msg[0] == 0xDE && msg[1] == 0xAD);
+
+    // 3. Interleaved invalid UnreliableDataChannel message with non-zero countdown (0x01) MUST be dropped.
+    var pkt_u_bad: u8[>..] = [];
+    bedrock_proto::sctp_ensure_header(pkt_u_bad, 5000, 5000, assoc.local_tag);
+    let fu_bad: u8[3] = [0x01, 0xBA, 0xAD];
+    bedrock_proto::sctp_append_data_chunk(pkt_u_bad, bedrock_proto::SCTP_DATA_FLAG_UBE, 3, 1, 0, bedrock_proto::SCTP_PPID_BINARY, fu_bad);
+    bedrock_proto::sctp_finalize_packet(pkt_u_bad);
+    assert(bedrock_proto::sctp_handle_packet(assoc, 5000, 5000, pkt_u_bad, rep, msg));
+    assert(msg.len == 0);
+
+    // 4. Reliable fragment 2/3 (countdown = 1) and 3/3 (countdown = 0) complete original message intact.
+    var pkt2: u8[>..] = [];
+    bedrock_proto::sctp_ensure_header(pkt2, 5000, 5000, assoc.local_tag);
+    let f2: u8[3] = [0x01, 0x40, 0x50];
+    bedrock_proto::sctp_append_data_chunk(pkt2, bedrock_proto::SCTP_DATA_FLAG_BE, 4, 0, 1, bedrock_proto::SCTP_PPID_BINARY, f2);
+    bedrock_proto::sctp_finalize_packet(pkt2);
+    assert(bedrock_proto::sctp_handle_packet(assoc, 5000, 5000, pkt2, rep, msg));
+    assert(msg.len == 0);
+
+    var pkt3: u8[>..] = [];
+    bedrock_proto::sctp_ensure_header(pkt3, 5000, 5000, assoc.local_tag);
+    let f3: u8[3] = [0x00, 0x60, 0x70];
+    bedrock_proto::sctp_append_data_chunk(pkt3, bedrock_proto::SCTP_DATA_FLAG_BE, 5, 0, 2, bedrock_proto::SCTP_PPID_BINARY, f3);
+    bedrock_proto::sctp_finalize_packet(pkt3);
+    assert(bedrock_proto::sctp_handle_packet(assoc, 5000, 5000, pkt3, rep, msg));
+    assert(msg.len == 7 && msg[0] == 0x10 && msg[1] == 0x20 && msg[2] == 0x30 && msg[3] == 0x40 && msg[4] == 0x50 && msg[5] == 0x60 && msg[6] == 0x70);
+
+    // 5. Malformed countdown skip on ReliableDataChannel (0x02 -> 0x00 skipping 0x01) MUST NOT emit corrupted data.
+    var pkt_skip1: u8[>..] = [];
+    bedrock_proto::sctp_ensure_header(pkt_skip1, 5000, 5000, assoc.local_tag);
+    let fs1: u8[2] = [0x02, 0xAA];
+    bedrock_proto::sctp_append_data_chunk(pkt_skip1, bedrock_proto::SCTP_DATA_FLAG_BE, 6, 0, 3, bedrock_proto::SCTP_PPID_BINARY, fs1);
+    bedrock_proto::sctp_finalize_packet(pkt_skip1);
+    assert(bedrock_proto::sctp_handle_packet(assoc, 5000, 5000, pkt_skip1, rep, msg));
+    assert(msg.len == 0);
+
+    var pkt_skip2: u8[>..] = [];
+    bedrock_proto::sctp_ensure_header(pkt_skip2, 5000, 5000, assoc.local_tag);
+    let fs2: u8[2] = [0x00, 0xBB];
+    bedrock_proto::sctp_append_data_chunk(pkt_skip2, bedrock_proto::SCTP_DATA_FLAG_BE, 7, 0, 4, bedrock_proto::SCTP_PPID_BINARY, fs2);
+    bedrock_proto::sctp_finalize_packet(pkt_skip2);
+    assert(bedrock_proto::sctp_handle_packet(assoc, 5000, 5000, pkt_skip2, rep, msg));
+    assert(msg.len == 0);
+
+    // 6. Outbound UnreliableDataChannel MUST drop messages larger than SCTP_MAX_SEG_SIZE (Mojang s6.1).
+    var big_unrel: u8[>..] = [];
+    for _ in 10500 { big_unrel.push(0x55); }
+    var out_u: u8[>..] = [];
+    assert(!bedrock_proto::sctp_build_app_packet(assoc, 5000, 5000, false, big_unrel, out_u));
+    // ReliableDataChannel MUST fragment it with descending countdown headers.
+    var out_r: u8[>..] = [];
+    assert(bedrock_proto::sctp_build_app_packet(assoc, 5000, 5000, true, big_unrel, out_r));
+    assert(out_r.len > 10500);
+}
+
+fn test_nethernet_sctp_vtag_and_dtls_stun_hardening() {
+    // 1. RFC 4960 s8.5: Post-INIT SCTP packet with wrong Verification Tag MUST be rejected.
+    var assoc = bedrock_proto::SctpAssoc {
+        established: true,
+        local_tag:   0xCAFEBABE,
+        remote_tag:  0x12345678,
+        local_tsn:   1,
+    };
+    var bad_vtag_pkt: u8[>..] = [];
+    bedrock_proto::sctp_ensure_header(bad_vtag_pkt, 5000, 5000, 0xDEADBEEF);
+    let hb: u8[4] = [1, 2, 3, 4];
+    bedrock_proto::sctp_append_heartbeat_ack(bad_vtag_pkt, hb);
+    bedrock_proto::sctp_finalize_packet(bad_vtag_pkt);
+    var rep: u8[>..] = [];
+    var msg: u8[>..] = [];
+    assert(!bedrock_proto::sctp_handle_packet(assoc, 5000, 5000, bad_vtag_pkt, rep, msg));
+
+    // 2. DTLS 1.2: CCS before ClientKeyExchange MUST NOT transition to DTLS_STATE_CCS_RX.
+    var sess = bedrock_proto::DtlsSession { state: bedrock_proto::DTLS_STATE_HELLO_SENT };
+    var ccs_dgram: u8[>..] = [];
+    let ccs_b: u8[1] = [1];
+    dtls_test_append_record(bedrock_proto::DTLS_CT_CCS, 0, 1, ccs_b, ccs_dgram);
+    var dr: u8[>..] = [];
+    var da: u8[>..] = [];
+    let _ = bedrock_proto::dtls_handle_datagram(sess, ccs_dgram, dr, da);
+    assert(sess.state == bedrock_proto::DTLS_STATE_HELLO_SENT);
+
+    // 3. STUN: build_stun_binding_response & build_stun_binding_request MUST clear pre-existing `out` buffer.
+    let tx_id: u8[12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    var dirty: u8[>..] = [];
+    dirty.push(0xAA);
+    dirty.push(0xBB);
+    assert(bedrock_proto::build_stun_binding_response(tx_id, "127.0.0.1", 19132, "testpwd123456789012345", dirty));
+    assert(dirty.len == 64 && dirty[0] == 0x01 && dirty[1] == 0x01);
+
+    dirty.push(0xCC);
+    assert(bedrock_proto::build_stun_binding_request(tx_id, "rufrag", "lufrag", "testpwd123456789012345", dirty));
+    assert(dirty[0] == 0x00 && dirty[1] == 0x01);
+    // 4. Retransmitted ClientFinished after DTLS_STATE_ESTABLISHED re-emits cached CCS+Finished flight.
+    // (Verified via full handshake in test_nethernet_dtls12_handshake_and_sctp_roundtrip + here via cached flight.)
+    var sess_est = bedrock_proto::DtlsSession { state: bedrock_proto::DTLS_STATE_ESTABLISHED, keys_derived: true };
+    sess_est.server_fin_flight.push(0x14);
+    sess_est.server_fin_flight.push(0xFE);
+    sess_est.server_fin_flight.push(0xFD);
+    var fin_reply: u8[>..] = [];
+    let dummy_vd: u8[12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    assert(bedrock_proto::dtls_handle_client_finished(sess_est, 3, dummy_vd, fin_reply));
+    assert(fin_reply.len == 3 && fin_reply[0] == 0x14 && fin_reply[1] == 0xFE && fin_reply[2] == 0xFD);
+
+    // 5. DCEP DATA_CHANNEL_OPEN with truncated protocol_length MUST be rejected cleanly.
+    var assoc_dcep = bedrock_proto::SctpAssoc { established: true, local_tag: 0x33333333, remote_tag: 0x44444444, local_tsn: 5 };
+    var dcep_bad: u8[>..] = [];
+    dcep_bad.push(bedrock_proto::DCEP_MSG_OPEN);
+    dcep_bad.push(0); // channel_type
+    binary::write_u16be(dcep_bad, 0); // priority
+    binary::write_u32be(dcep_bad, 0); // reliability
+    binary::write_u16be(dcep_bad, 19); // label_len ("ReliableDataChannel")
+    binary::write_u16be(dcep_bad, 10); // protocol_len = 10 (truncated, missing!)
+    dcep_bad.append("ReliableDataChannel");
+    var dcep_rep: u8[>..] = [];
+    bedrock_proto::sctp_handle_dcep(assoc_dcep, 5000, 5000, 0, dcep_bad, dcep_rep);
+    assert(!assoc_dcep.reliable_open && dcep_rep.len == 0);
+}
+
+fn test_bedrock_change_dimension_2666_wire_and_handler() {
+    // 1. Official Mojang v1.26.66 ChangeDimensionPacketPayload.json (Packet ID 61 = 0x3D):
+    //    Field 0: Dimension ID (ZigZag32: 1 -> 0x02 Nether)
+    //    Field 1: Position (Vec3: 3x f32le)
+    //    Field 2: Respawn (bool u8)
+    //    Field 3: Loading Screen Id (optional u32le: u8 presence + u32le if 1)
+    var st = bedrock_proto::ChangeDimensionState {};
+    var cd_batch: u8[>..] = [];
+    assert(bedrock_proto::begin_bedrock_change_dimension(st, bedrock_proto::BEDROCK_DIM_NETHER, 10.5, 64.0, -20.25, false, cd_batch));
+    assert(st.in_progress && st.has_expected_lsid && st.expected_lsid == 1 && st.next_lsid == 2);
+
+    var cd_body: u8[>..] = [];
+    unwrap_body(cd_batch, bedrock_proto::PK_CHANGE_DIMENSION_WIRE, cd_body);
+    // Exact wire size: ZigZag32(1)=1B + Vec3=12B + Respawn=1B + has_lsid=1B + u32le=4B = 19 bytes
+    assert(cd_body.len == 19);
+    assert(cd_body[0] == 0x02); // ZigZag32(1) = 2
+    assert(cd_body[13] == 0x00); // Respawn = false
+    assert(cd_body[14] == 0x01); // Loading Screen Id present
+    let wire_lsid, ok_ls = binary::read_u32le(cd_body, 15);
+    assert(ok_ls && wire_lsid == 1);
+
+    let dec, ok_dec = bedrock_proto::decode_change_dimension(cd_body);
+    assert(ok_dec && dec.dimension_id == 1 && dec.x == 10.5 && dec.y == 64.0 && dec.z == -20.25);
+    assert(!dec.respawn && dec.has_loading_screen_id && dec.loading_screen_id == 1);
+
+    // 2. ServerboundLoadingScreenPacket (312): StartLoadingScreen (1) & EndLoadingScreen (2)
+    var ls_start_batch: u8[>..] = [];
+    bedrock_proto::encode_serverbound_loading_screen(ls_start_batch, bedrock_proto::LOADING_SCREEN_TYPE_START, true, 1);
+    var ls_start_body: u8[>..] = [];
+    unwrap_body(ls_start_batch, bedrock_proto::PK_SERVERBOUND_LOADING_SCREEN_WIRE, ls_start_body);
+    assert(ls_start_body.len == 6 && ls_start_body[0] == 0x02 && ls_start_body[1] == 0x01);
+    assert(bedrock_proto::handle_bedrock_loading_screen(st, ls_start_body));
+    assert(st.loading_started && !st.loading_ended);
+
+    // Mismatched loading screen ID MUST be rejected per ServerboundLoadingScreenPacket.json.
+    var ls_wrong_batch: u8[>..] = [];
+    bedrock_proto::encode_serverbound_loading_screen(ls_wrong_batch, bedrock_proto::LOADING_SCREEN_TYPE_START, true, 999);
+    var ls_wrong_body: u8[>..] = [];
+    unwrap_body(ls_wrong_batch, bedrock_proto::PK_SERVERBOUND_LOADING_SCREEN_WIRE, ls_wrong_body);
+    assert(!bedrock_proto::handle_bedrock_loading_screen(st, ls_wrong_body));
+
+    // 3. PlayerAction(ChangeDimensionAck = 14) completes transition and emits PlayStatus(PLAYER_SPAWN) + S->C Ack.
+    var ps_out:  u8[>..] = [];
+    var ack_out: u8[>..] = [];
+    assert(bedrock_proto::handle_bedrock_change_dimension_ack(st, 77, ps_out, ack_out));
+    assert(!st.in_progress && st.ack_received);
+    var ps_body: u8[>..] = [];
+    unwrap_body(ps_out, bedrock_packets::PK_PLAY_STATUS, ps_body);
+    var ack_body: u8[>..] = [];
+    unwrap_body(ack_out, bedrock_packets::PK_PLAYER_ACTION, ack_body);
+    let ack_act, _, _, _, ok_pa = bedrock_packets::decode_player_action(ack_body);
+    assert(ok_pa && ack_act == bedrock_proto::PLAYER_ACTION_CHANGE_DIMENSION_ACK);
+
+    // 4. Respawn dimension change omits Loading Screen Id (15 bytes total) and rejects invalid dim ID (3).
+    var cd_respawn: u8[>..] = [];
+    assert(bedrock_proto::begin_bedrock_change_dimension(st, bedrock_proto::BEDROCK_DIM_OVERWORLD, 0.0, 64.0, 0.0, true, cd_respawn));
+    var cd_rbody: u8[>..] = [];
+    unwrap_body(cd_respawn, bedrock_proto::PK_CHANGE_DIMENSION_WIRE, cd_rbody);
+    assert(cd_rbody.len == 15 && cd_rbody[13] == 0x01 && cd_rbody[14] == 0x00);
+    assert(!bedrock_proto::begin_bedrock_change_dimension(st, 3, 0.0, 64.0, 0.0, false, cd_respawn));
 }
 
 fn run_all() {
@@ -1118,6 +1332,9 @@ fn run_all() {
     test_login_protocol_2225_strict_rejection();
     test_resource_pack_cereal_2225_strict_and_negative_vectors();
     test_disconnect_and_start_game_cereal_2225_schema();
+    test_nethernet_countdown_and_dual_channel_isolation();
+    test_nethernet_sctp_vtag_and_dtls_stun_hardening();
+    test_bedrock_change_dimension_2666_wire_and_handler();
     print("[PASS] test_area02_bedrock_protocol");
 }
 
