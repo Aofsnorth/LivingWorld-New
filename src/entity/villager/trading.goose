@@ -197,3 +197,52 @@ fn try_restock(v: Villager&, world_tick: i64) -> bool {
     v.last_restock_tick = world_tick;
     return true;
 }
+
+fn execute_wandering_trade(wt: WanderingTrader&, offer_idx: i32) -> TradeResult {
+    var res = TradeResult {};
+    if !wt.alive || offer_idx < 0 || offer_idx >= (wt.offers.len as i32) {
+        return res;
+    }
+    let off = wt.offers[offer_idx];
+    if off.uses >= off.max_uses {
+        return res;
+    }
+    wt.offers[offer_idx].uses++;
+    res.ok = true;
+    res.cost_a = off.buy_a_count;
+    res.buy_a_item = off.buy_a_item;
+    res.buy_b_item = off.buy_b_item;
+    res.buy_b_count = off.buy_b_count;
+    res.sell_item = off.sell_item;
+    res.sell_count = off.sell_count;
+    return res;
+}
+
+fn tick_wandering_trader(wt: WanderingTrader&) {
+    if !wt.alive { return; }
+    if wt.despawn_delay > 0 {
+        wt.despawn_delay--;
+    }
+    if wt.despawn_delay <= 0 {
+        wt.alive = false;
+    }
+}
+
+// Vanilla WanderingTraderSpawner: checks every 24000 ticks, chance ramps 25 -> 50 -> 75 (out of 1000).
+fn tick_wandering_trader_spawner(sp: WanderingTraderSpawner&, r: rng&) -> bool {
+    sp.spawn_delay--;
+    if sp.spawn_delay > 0 {
+        return false;
+    }
+    sp.spawn_delay = WANDERING_TRADER_SPAWN_INTERVAL;
+    let chance = sp.spawn_chance;
+    sp.spawn_chance += WANDERING_TRADER_CHANCE_STEP;
+    if sp.spawn_chance > WANDERING_TRADER_CHANCE_MAX {
+        sp.spawn_chance = WANDERING_TRADER_CHANCE_MAX;
+    }
+    if (r.rand_int(1000) as i32) >= chance {
+        return false;
+    }
+    sp.spawn_chance = WANDERING_TRADER_CHANCE_STEP;
+    return true;
+}

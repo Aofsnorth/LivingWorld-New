@@ -15,6 +15,7 @@ import entity.mob.lifecycle;
 import entity.mob.physics;
 import entity.mob.movement;
 import entity.mob.targeting;
+import entity.mob.golem;
 
 // --- GoalSelector Priority & Mutex Framework + Brain Memory Expiration ---
 
@@ -466,7 +467,9 @@ fn tick_single_mob_with_scratch(
                 player::record_damage_cause(pmgr.players[target_idx], "mob", def.name);
                 // Vanilla difficulty scaling for mob melee damage: Easy = min(d/2+1, d), Normal = d, Hard = d*1.5
                 var eff_dmg = def.attack_dmg;
-                if w.difficulty == 1 {
+                if def.species_id == MOB_IRON_GOLEM {
+                    eff_dmg = iron_golem_roll_attack_damage(w.difficulty as u8, r);
+                } else if w.difficulty == 1 {
                     let easy_d = eff_dmg * 0.5 + 1.0;
                     if easy_d < eff_dmg { eff_dmg = easy_d; }
                 } else if w.difficulty >= 3 {
@@ -479,14 +482,21 @@ fn tick_single_mob_with_scratch(
                     pmgr.players[target_idx].pending_hurt_yaw = 0.0;
                     pmgr.players[target_idx].pending_kb = true;
                     pmgr.players[target_idx].pending_kb_x = if klen > 0.001 { (dx / klen) * 0.4 } else { 0.0 };
-                    pmgr.players[target_idx].pending_kb_y = if def.throw_damage > 0.0 { 0.65 } else { 0.36 };
+                    pmgr.players[target_idx].pending_kb_y = if def.species_id == MOB_IRON_GOLEM {
+                        IRON_GOLEM_FLING_VY
+                    } else if def.throw_damage > 0.0 {
+                        0.65
+                    } else {
+                        0.36
+                    };
                     pmgr.players[target_idx].pending_kb_z = if klen > 0.001 { (dz / klen) * 0.4 } else { 0.0 };
                 }
                 push_sound(s, s.mobs[idx], def, sound::SoundKind.Attack, 1.0, 1.0);
                 if !blocked && def.throw_damage > 0.0 {
-                    pmgr.players[target_idx].push_vy += 0.65;
+                    let fling_vy = if def.species_id == MOB_IRON_GOLEM { IRON_GOLEM_FLING_VY } else { 0.65 };
+                    pmgr.players[target_idx].push_vy += fling_vy;
                     if s.pending_throws.len >= MAX_QUEUE_LEN { s.pending_throws.clear(); }
-                    s.pending_throws.push(QueuedThrow { mob_id: s.mobs[idx].entity_id, target_id: pmgr.players[target_idx].entity_id, damage: def.throw_damage, vy: 0.65 });
+                    s.pending_throws.push(QueuedThrow { mob_id: s.mobs[idx].entity_id, target_id: pmgr.players[target_idx].entity_id, damage: hit_dmg as f32, vy: fling_vy });
                 }
                 if !blocked && def.on_hit_effect != player::EFFECT_NONE {
                     let _ = player::apply_effect(pmgr.players[target_idx], def.on_hit_effect, def.on_hit_effect_amp, def.on_hit_effect_ticks);

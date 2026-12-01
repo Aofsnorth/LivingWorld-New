@@ -1,8 +1,204 @@
-// Vanilla 26.3 deterministic 5-tier trade offer tables for all 13 villager professions.
+// Vanilla 26.3 deterministic 5-tier trade offer tables for all 13 villager professions,
+// official 26.3 trade_set amounts, trade_rebalance biome books, and Wandering Trader
+// buying/common/uncommon trade pools.
 namespace villager;
 
 import std;
 import entity.villager.types;
+
+const WANDERING_TRADER_DESPAWN_TICKS:  i32 = 48000; // 40 minutes
+const WANDERING_TRADER_SPAWN_INTERVAL: i32 = 24000; // 1 in-game day
+const WANDERING_TRADER_CHANCE_STEP:    i32 = 25;    // +2.5% per day
+const WANDERING_TRADER_CHANCE_MAX:     i32 = 75;    // 7.5% cap
+
+enum VillagerBiome {
+    Desert,
+    Jungle,
+    Plains,
+    Savanna,
+    Snow,
+    Swamp,
+    Taiga,
+}
+
+struct WanderingTrader {
+    id:             i64              = 0,
+    x:              f64              = 0.0,
+    y:              f64              = 64.0,
+    z:              f64              = 0.0,
+    alive:          bool             = true,
+    despawn_delay:  i32              = WANDERING_TRADER_DESPAWN_TICKS,
+    buying_count:   u8               = 0,
+    common_count:   u8               = 0,
+    uncommon_count: u8               = 0,
+    offers:         TradeOffer[..12] = [],
+}
+
+struct WanderingTraderSpawner {
+    spawn_delay:  i32 = WANDERING_TRADER_SPAWN_INTERVAL,
+    spawn_chance: i32 = WANDERING_TRADER_CHANCE_STEP,
+}
+
+// Official Java 26.3 data/minecraft/trade_set/<prof>/level_<1..5>.json amounts:
+// Librarian level 5 selects 3 offers; all other 64 profession/tier sets select 2.
+fn trade_set_amount_26_3(p: Profession, tier: u8) -> u8 {
+    if !is_job_profession(p) || tier < 1 || tier > MAX_TIER {
+        return 0;
+    }
+    if p == Profession.Librarian && tier == 5 {
+        return 3;
+    }
+    return 2;
+}
+
+// Official Java 26.3 datapacks/trade_rebalance Master Librarian biome-specific books.
+fn trade_rebalance_librarian_book(biome: VillagerBiome) -> const u8[:] {
+    return match biome {
+        Desert => "minecraft:efficiency",
+        Jungle => "minecraft:unbreaking",
+        Plains => "minecraft:protection",
+        Savanna => "minecraft:sharpness",
+        Snow => "minecraft:silk_touch",
+        Swamp => "minecraft:mending",
+        Taiga => "minecraft:fortune",
+    };
+}
+
+fn push_wt_offer(
+    wt:          WanderingTrader&,
+    buy_a_name:  const u8[:],
+    buy_a_count: u8,
+    sell_name:   const u8[:],
+    sell_count:  u8,
+    max_uses:    u16,
+    mult:        f32,
+) {
+    if wt.offers.len >= MAX_OFFERS { return; }
+    wt.offers.push(TradeOffer {
+        tier:             1,
+        buy_a_item:       resolve_item(buy_a_name),
+        buy_a_count:      buy_a_count,
+        buy_b_item:       0,
+        buy_b_count:      0,
+        sell_item:        resolve_item(sell_name),
+        sell_count:       sell_count,
+        uses:             0,
+        max_uses:         max_uses,
+        villager_xp:      1,
+        price_multiplier: mult,
+        demand:           0,
+        map_target:       ExplorerMapTarget.None,
+    });
+}
+
+fn add_wt_buying_entry(wt: WanderingTrader&, idx: i32) {
+    if idx == 0 { push_wt_offer(wt, "potion", 1, "emerald", 1, 2, 0.05); return; }
+    if idx == 1 { push_wt_offer(wt, "water_bucket", 1, "emerald", 2, 2, 0.05); return; }
+    if idx == 2 { push_wt_offer(wt, "milk_bucket", 1, "emerald", 2, 2, 0.05); return; }
+    if idx == 3 { push_wt_offer(wt, "fermented_spider_eye", 1, "emerald", 3, 2, 0.05); return; }
+    if idx == 4 { push_wt_offer(wt, "baked_potato", 4, "emerald", 1, 2, 0.05); return; }
+    push_wt_offer(wt, "hay_block", 1, "emerald", 1, 2, 0.05);
+}
+
+fn add_wt_common_entry(wt: WanderingTrader&, idx: i32) {
+    if idx == 0 { push_wt_offer(wt, "emerald", 1, "white_dye", 3, 12, 0.05); return; }
+    if idx == 1 { push_wt_offer(wt, "emerald", 1, "dandelion", 1, 12, 0.05); return; }
+    if idx == 2 { push_wt_offer(wt, "emerald", 1, "poppy", 1, 12, 0.05); return; }
+    if idx == 3 { push_wt_offer(wt, "emerald", 1, "blue_orchid", 1, 8, 0.05); return; }
+    if idx == 4 { push_wt_offer(wt, "emerald", 1, "allium", 1, 12, 0.05); return; }
+    if idx == 5 { push_wt_offer(wt, "emerald", 1, "cornflower", 1, 12, 0.05); return; }
+    if idx == 6 { push_wt_offer(wt, "emerald", 5, "oak_sapling", 1, 8, 0.05); return; }
+    if idx == 7 { push_wt_offer(wt, "emerald", 5, "spruce_sapling", 1, 8, 0.05); return; }
+    if idx == 8 { push_wt_offer(wt, "emerald", 5, "birch_sapling", 1, 8, 0.05); return; }
+    if idx == 9 { push_wt_offer(wt, "emerald", 5, "jungle_sapling", 1, 8, 0.05); return; }
+    if idx == 10 { push_wt_offer(wt, "emerald", 5, "acacia_sapling", 1, 8, 0.05); return; }
+    if idx == 11 { push_wt_offer(wt, "emerald", 5, "dark_oak_sapling", 1, 8, 0.05); return; }
+    if idx == 12 { push_wt_offer(wt, "emerald", 5, "cherry_sapling", 1, 8, 0.05); return; }
+    if idx == 13 { push_wt_offer(wt, "emerald", 5, "pale_oak_sapling", 1, 8, 0.05); return; }
+    if idx == 14 { push_wt_offer(wt, "emerald", 3, "cactus", 1, 8, 0.05); return; }
+    if idx == 15 { push_wt_offer(wt, "emerald", 3, "brain_coral_block", 1, 8, 0.05); return; }
+    if idx == 16 { push_wt_offer(wt, "emerald", 3, "bubble_coral_block", 1, 8, 0.05); return; }
+    if idx == 17 { push_wt_offer(wt, "emerald", 1, "brown_mushroom", 3, 12, 0.05); return; }
+    if idx == 18 { push_wt_offer(wt, "emerald", 1, "beetroot_seeds", 1, 12, 0.05); return; }
+    push_wt_offer(wt, "emerald", 1, "moss_block", 2, 5, 0.05);
+}
+
+fn add_wt_uncommon_entry(wt: WanderingTrader&, idx: i32) {
+    if idx == 0 { push_wt_offer(wt, "emerald", 1, "packed_ice", 1, 6, 0.05); return; }
+    if idx == 1 { push_wt_offer(wt, "emerald", 6, "blue_ice", 1, 6, 0.05); return; }
+    if idx == 2 { push_wt_offer(wt, "emerald", 1, "gunpowder", 4, 2, 0.05); return; }
+    if idx == 3 { push_wt_offer(wt, "emerald", 3, "podzol", 3, 6, 0.05); return; }
+    if idx == 4 { push_wt_offer(wt, "emerald", 1, "acacia_log", 8, 4, 0.05); return; }
+    if idx == 5 { push_wt_offer(wt, "emerald", 1, "birch_log", 8, 4, 0.05); return; }
+    if idx == 6 { push_wt_offer(wt, "emerald", 1, "dark_oak_log", 8, 4, 0.05); return; }
+    if idx == 7 { push_wt_offer(wt, "emerald", 1, "jungle_log", 8, 4, 0.05); return; }
+    if idx == 8 { push_wt_offer(wt, "emerald", 1, "oak_log", 8, 4, 0.05); return; }
+    if idx == 9 { push_wt_offer(wt, "emerald", 1, "spruce_log", 8, 4, 0.05); return; }
+    if idx == 10 { push_wt_offer(wt, "emerald", 1, "cherry_log", 8, 4, 0.05); return; }
+    if idx == 11 { push_wt_offer(wt, "emerald", 1, "mangrove_log", 8, 4, 0.05); return; }
+    if idx == 12 { push_wt_offer(wt, "emerald", 1, "pale_oak_log", 8, 4, 0.05); return; }
+    if idx == 13 { push_wt_offer(wt, "emerald", 1, "poplar_log", 8, 4, 0.05); return; }
+    if idx == 14 { push_wt_offer(wt, "emerald", 1, "iron_pickaxe", 1, 1, 0.2); return; }
+    push_wt_offer(wt, "emerald", 5, "potion", 1, 1, 0.05);
+}
+
+// Spawns a Java 26.3 Wandering Trader with 2 buying + 5 common + 2 uncommon = 9 unique offers.
+fn spawn_wandering_trader(id: i64, x: f64, y: f64, z: f64, r: rng&) -> WanderingTrader {
+    var wt = WanderingTrader {
+        id:            id,
+        x:             x,
+        y:             y,
+        z:             z,
+        alive:         true,
+        despawn_delay: WANDERING_TRADER_DESPAWN_TICKS,
+    };
+
+    // Sample 2 unique buying trades from 6 official 26.3 buying trades.
+    var buy_used:   bool[6] = [false, false, false, false, false, false];
+    var buy_picked: u8      = 0;
+    while buy_picked < 2 {
+        let pick = r.rand_int(6) as i32;
+        if !buy_used[pick] {
+            buy_used[pick] = true;
+            add_wt_buying_entry(wt, pick);
+            buy_picked++;
+        }
+    }
+    wt.buying_count = buy_picked;
+
+    // Sample 5 unique common trades from 20 representative 26.3 common trades.
+    var com_used: bool[20] = [
+        false, false, false, false, false, false, false, false, false, false,
+        false, false, false, false, false, false, false, false, false, false,
+    ];
+    var com_picked: u8 = 0;
+    while com_picked < 5 {
+        let pick = r.rand_int(20) as i32;
+        if !com_used[pick] {
+            com_used[pick] = true;
+            add_wt_common_entry(wt, pick);
+            com_picked++;
+        }
+    }
+    wt.common_count = com_picked;
+
+    // Sample 2 unique uncommon trades from all 16 official 26.3 uncommon trades.
+    var unc_used: bool[16] = [
+        false, false, false, false, false, false, false, false,
+        false, false, false, false, false, false, false, false,
+    ];
+    var unc_picked: u8 = 0;
+    while unc_picked < 2 {
+        let pick = r.rand_int(16) as i32;
+        if !unc_used[pick] {
+            unc_used[pick] = true;
+            add_wt_uncommon_entry(wt, pick);
+            unc_picked++;
+        }
+    }
+    wt.uncommon_count = unc_picked;
+    return wt;
+}
 
 // Populates deterministic vanilla 26.3 offers for a given profession and tier (1..5).
 fn unlock_tier_offers(v: Villager&, tier: u8) {
