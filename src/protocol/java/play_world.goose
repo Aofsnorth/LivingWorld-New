@@ -452,6 +452,7 @@ fn handle_play_use_item_on_inner(
             c.enchant_bookshelves = if shelves > 15 { 15 } else { shelves };
             var open_pkt: u8[>..] = [];
             java_packets::encode_open_screen(open_pkt, wid, 13, "Enchant");
+            encode_refresh_enchant_offers(c, w, open_pkt);
             send_conn(c, open_pkt);
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;

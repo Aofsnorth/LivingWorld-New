@@ -19,6 +19,7 @@ import world.terrain;
 import world.redstone;
 import world.interact;
 import world.fluid;
+import world.fire;
 import world.randomticks;
 import entity.mobspawn;
 import world.crack;
@@ -43,6 +44,11 @@ var g_falling = falling::Store {};
 var g_rt_drops:        randomticks::LeafDrop[>..]       = [];
 var g_rt_centers:      randomticks::PlayerChunk[>..<]   = [];
 var g_detonated:       mob::QueuedExplosion[>..]        = [];
+var g_due_fire:        world::ScheduledTick[>..]        = [];
+var g_fire_players:    fire::PlayerPos[>..]             = [];
+var g_ignited_tnt:     fire::IgnitedTnt[>..]            = [];
+var g_anvil_impacts:   falling::AnvilImpact[>..]        = [];
+var g_fire_rng:        fire::JavaRng                    = fire::java_rng_from_seed(1337);
 var g_tnt_expls:       combat_sim::ExplosionResult[>..] = [];
 var g_dripleaf_events: interact::DripleafEvent[>..]     = [];
 var g_prev_hp:         f32[>..<]                        = [];
@@ -282,6 +288,29 @@ fn tick_once(
         if w.due_fluids.len > 0 {
             let _ = fluid::tick_scheduled(w);
         }
+        g_due_fire.clear();
+        world::drain_due_fire(w, g_due_fire);
+        if g_due_fire.len > 0 {
+            g_fire_players.clear();
+            for &fp in players.players {
+                if fp.online {
+                    g_fire_players.push(fire::PlayerPos {
+                        dim: 0,
+                        x:   floor(fp.x) as i32,
+                        y:   floor(fp.y) as i32,
+                        z:   floor(fp.z) as i32,
+                    });
+                }
+            }
+            g_ignited_tnt.clear();
+            let frules = fire::FireRules {};
+            for &ft in g_due_fire {
+                let fres = fire::tick_fire_block(w, ft.dim, ft.x, ft.y, ft.z, g_fire_rng, frules, g_fire_players, g_ignited_tnt);
+                if !fres.extinguished && fres.next_delay_ticks > 0 {
+                    world::schedule_tick(w, ft.dim, ft.x, ft.y, ft.z, fres.next_delay_ticks, world::TICK_KIND_FIRE, world::TICK_PRIORITY_NORMAL);
+                }
+            }
+        }
         if interact::dripleaf_active_count() > 0 {
             g_dripleaf_events.clear();
             let _ = interact::tick_big_dripleaf(w, g_dripleaf_events);
@@ -349,6 +378,27 @@ fn tick_once(
         if falling::active_count(g_falling) > 0 {
             crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
             falling::tick_world(g_falling, w, drop_store);
+            g_anvil_impacts.clear();
+            falling::drain_anvil_impacts(g_falling, g_anvil_impacts);
+            for &imp in g_anvil_impacts {
+                if imp.damage <= 0.0 || imp.dim != 0 { continue; }
+                for pi in players.players.len {
+                    let p = players.players[pi];
+                    if !p.online || !p.alive { continue; }
+                    if p.x >= imp.x - 0.3 && p.x <= imp.x + 1.3 && p.z >= imp.z - 0.3 && p.z <= imp.z + 1.3 && p.y >= imp.y - 1.8 && p.y <= imp.y + 1.1 {
+                        let died = player::apply_env_damage(players.players[pi], imp.damage as f32, "falling_anvil", false);
+                        if players.players[pi].edition == version::Edition.Java {
+                            if died {
+                                java_proto::sync_player_env_fatal_damage(java_srv, players, pi, "falling_anvil");
+                            } else {
+                                java_proto::sync_player_contact_damage(java_srv, players, pi, "falling_anvil");
+                            }
+                        } else {
+                            players.players[pi].pending_hurt = true;
+                        }
+                    }
+                }
+            }
             if w.block_changes.len > 0 {
                 crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
                 w.block_changes.clear();
