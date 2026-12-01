@@ -43,7 +43,8 @@ fn can_place_in_armor_slot(inv_idx: i64, item_id: u16) -> bool {
 }
 
 fn merge_into_slot(dst: item::ItemStack&, src: item::ItemStack&) -> bool {
-    if item::is_empty(src) || item::is_empty(dst) || dst.item_id != src.item_id { return false; }
+    if item::is_empty(src) || item::is_empty(dst) || dst.item_id != src.item_id
+        || dst.durability != src.durability { return false; }
     let max_st = item::props(src.item_id).max_stack as i32;
     let space = max_st - dst.count;
     if space <= 0 { return false; }

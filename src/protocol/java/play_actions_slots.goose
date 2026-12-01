@@ -50,7 +50,7 @@ fn apply_slot_click(slot_st: item::ItemStack&, cursor: item::ItemStack&, button:
             } else {
                 cursor.count--;
             }
-        } else if slot_st.item_id == cursor.item_id {
+        } else if slot_st.item_id == cursor.item_id && slot_st.durability == cursor.durability {
             let max_st = item::props(slot_st.item_id).max_stack;
             if slot_st.count < max_st {
                 slot_st.count++;
@@ -67,8 +67,9 @@ fn apply_slot_click(slot_st: item::ItemStack&, cursor: item::ItemStack&, button:
         }
         return;
     }
-    // Left-click: merge same item stack up to max_stack, otherwise swap
-    if !item::is_empty(cursor) && !item::is_empty(slot_st) && slot_st.item_id == cursor.item_id {
+    // Left-click: merge same item stack (matching durability) up to max_stack, otherwise swap
+    if !item::is_empty(cursor) && !item::is_empty(slot_st)
+        && slot_st.item_id == cursor.item_id && slot_st.durability == cursor.durability {
         let max_st = item::props(slot_st.item_id).max_stack as i32;
         let space = max_st - slot_st.count;
         if space > 0 {
@@ -102,7 +103,7 @@ fn apply_drag_add(dst: item::ItemStack&, cursor: item::ItemStack&, add_cnt: i32)
         }
         return true;
     }
-    if dst.item_id == cursor.item_id {
+    if dst.item_id == cursor.item_id && dst.durability == cursor.durability {
         let space = max_st - dst.count;
         let take = min(add_cnt, min(cursor.count as i32, space));
         if take <= 0 { return false; }
@@ -185,9 +186,12 @@ fn handle_quick_craft_drag(
                     var inv_idx: i64 = -1;
                     if sl >= 54 && sl <= 62 { inv_idx = sl - 54; }
                     else if sl >= 27 && sl <= 53 { inv_idx = sl - 18; }
-                    if inv_idx >= 0 && inv_idx < 41 && apply_drag_add(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, per_slot) {
-                        let st = pmgr.players[c.player_idx].inventory[inv_idx];
-                        java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                    if inv_idx >= 0 && inv_idx < 41 {
+                        let armor_ok = inv_idx < 36 || inv_idx > 39 || can_place_in_armor_slot(inv_idx, c.cursor.item_id);
+                        if armor_ok && apply_drag_add(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, per_slot) {
+                            let st = pmgr.players[c.player_idx].inventory[inv_idx];
+                            java_packets::encode_set_container_slot(spkt, win_id, c.state_id, sl, st.item_id, st.count);
+                        }
                     }
                 }
             } else if is_furnace {
