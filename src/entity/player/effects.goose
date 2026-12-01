@@ -208,12 +208,17 @@ fn remove_effect(p: Player&, effect_id: u8) -> bool {
         p.absorption = 0.0;
         p.max_absorption = 0.0;
     }
+    if found && effect_id == EFFECT_HEALTH_BOOST {
+        p.max_health = 20.0;
+        if p.health > p.max_health { p.health = p.max_health; }
+    }
     return found;
 }
 
 fn compact_expired_effects(p: Player&) {
     var write_idx: i64 = 0;
     var absorption_expired = false;
+    var health_boost_expired = false;
     for i in p.effects.len {
         if p.effects[i].duration_ticks > 0 && p.effects[i].effect_id != EFFECT_NONE {
             if write_idx != i {
@@ -222,6 +227,8 @@ fn compact_expired_effects(p: Player&) {
             write_idx++;
         } else if p.effects[i].effect_id == EFFECT_ABSORPTION {
             absorption_expired = true;
+        } else if p.effects[i].effect_id == EFFECT_HEALTH_BOOST {
+            health_boost_expired = true;
         }
     }
     while p.effects.len > write_idx {
@@ -236,6 +243,12 @@ fn compact_expired_effects(p: Player&) {
 // Deducts damage from absorption shield HP before normal HP.
 // Returns the amount of damage applied to normal HP (0.0 if fully absorbed).
 // Automatically removes EFFECT_ABSORPTION when the shield is depleted to 0.0.
+    if health_boost_expired {
+        p.max_health = 20.0;
+        if p.health > p.max_health { p.health = p.max_health; }
+    }
+}
+
 fn apply_absorbed_health_loss(p: Player&, amount: f32) -> f32 {
     if amount <= 0.0 {
         p.last_damage_absorbed_only = false;
@@ -480,6 +493,9 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
         p.max_absorption = bonus;
         p.absorption = bonus;
     }
+    if applied && effect_id == EFFECT_HEALTH_BOOST {
+        p.max_health = 20.0 + 4 * ((amplifier as i32) + 1);
+    }
     return applied;
 }
 
@@ -487,5 +503,7 @@ fn clear_effects(p: Player&) {
     p.effects.clear();
     p.absorption = 0.0;
     p.max_absorption = 0.0;
+    p.max_health = 20.0;
+    if p.health > p.max_health { p.health = p.max_health; }
     cancel_command_instant_health(p);
 }

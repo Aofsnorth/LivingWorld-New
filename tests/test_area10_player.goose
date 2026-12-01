@@ -930,6 +930,57 @@ fn test_pl3_combat_armor_shield_crit_sweep_kb_cooldown() {
     assert(kb_sprint.z > kb_ground.z + 0.45);
     let kb_immune = combat::pvp_knockback(combat::Vec3 { x: 0.0, y: 0.0, z: 0.0 }, 0.0, true, 2, 1.0, true);
     assert(abs(kb_immune.x) < 1e-9 && abs(kb_immune.z) < 1e-9);
+fn test_pl5_hunger_regen_and_status_effects() {
+    var pmgr = player::Manager {};
+    // Adventure mode (2) MUST tick hunger, exhaustion, natural regen, and status effects
+    let idx = player::spawn_player(pmgr, "PL5Bot", version::Edition.Java, 0.5, 4.0, 0.5, 2);
+    let p .= pmgr.players[idx];
+    p.sprinting = true;
+    player::exhaust_player_move(p, 10.0); // 1.0 exhaustion
+    player::exhaust_player_jump(p);       // +0.2 exhaustion
+    player::exhaust_player_attack(p);     // +0.1 exhaustion
+    player::exhaust_player_break_block(p); // +0.005 exhaustion
+    assert(abs(p.hunger_state.exhaustion - 1.305) < 0.001);
+
+    // Health Boost (+4 HP per level) and restoration on expiration
+    assert(player::apply_effect(p, player::EFFECT_HEALTH_BOOST, 1, 2)); // +8 max HP -> 28.0
+    assert(abs(p.max_health - 28.0) < 0.001);
+    p.health = 26.0;
+    player::tick_all_with_rules(pmgr, 2, false);
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(abs(p.max_health - 20.0) < 0.001 && abs(p.health - 20.0) < 0.001);
+
+    // Poison non-lethal floor at 1.0 HP, skipped in Creative
+    p.health = 2.0;
+    assert(player::apply_effect(p, player::EFFECT_POISON, 0, 50));
+    for _ in 50 { player::tick_all_with_rules(pmgr, 2, false); }
+    assert(p.alive && abs(p.health - 1.0) < 0.001);
+
+    // Command instant_health 1-tick deferred lifecycle: queued at T, heals at T+1, publishes health at T+2
+    p.health = 14.0;
+    assert(player::queue_command_instant_health(p, 0, 1));
+    let ph0 = player::prepare_command_instant_health_tick(p, true);
+    assert(ph0.add && !ph0.apply && abs(p.health - 14.0) < 0.001);
+    let ph1 = player::prepare_command_instant_health_tick(p, true);
+    assert(ph1.apply && ph1.start_particles);
+    let out1 = player::tick_command_instant_health(p);
+    assert(out1.health_changed && out1.expired && abs(p.health - 18.0) < 0.001);
+    let ph2 = player::prepare_command_instant_health_tick(p, true);
+    assert(ph2.publish_health && ph2.clear_particles);
+
+    // Natural regen gamerule off blocks regen; on heals in Adventure mode
+    p.health = 18.0;
+    p.hunger_state = hunger::HungerState { food: 20, saturation: 5.0, exhaustion: 0.0 };
+    for _ in 15 { player::tick_all_with_rules(pmgr, 2, false); }
+    assert(abs(p.health - 18.0) < 0.001);
+    for _ in 10 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 19.0) < 0.001);
+
+    // Wither lethal at interval 40
+    p.health = 1.0;
+    assert(player::apply_effect(p, player::EFFECT_WITHER, 0, 40));
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(!p.alive && p.health == 0.0);
 }
 
 fn run_all() {
@@ -945,6 +996,7 @@ fn run_all() {
     test_pl1_movement_physics_and_motion_sync();
     test_pl2_collision_stepup_suffocation_and_push();
     test_pl3_combat_armor_shield_crit_sweep_kb_cooldown();
+    test_pl5_hunger_regen_and_status_effects();
     print("[PASS] test_area10_player");
 }
 
