@@ -3,6 +3,7 @@ namespace java_proto;
 
 import binary;
 import gameplay.blocks;
+import gameplay.item;
 import entity.drops;
 import gameplay.container;
 import command.advancement;
@@ -17,6 +18,7 @@ import protocol.java.chunks;
 import protocol.java.play_world_break;
 import protocol.java.play_world_move;
 import protocol.java.play_world_interact;
+import protocol.java.play_world_place;
 import protocol.java.play_actions_quickmove;
 
 fn handle_play_world(
@@ -236,7 +238,37 @@ fn handle_play_world(
             }
         }
     } else if pid == java_packets::SB_PLAY_USE_ITEM_ON {
-        handle_play_use_item_on(s, c, payload, w, pmgr, drop_store, mobs, containers);
+        let hand, bx, by, bz, face, cy, seq, ok = java_packets::decode_use_item_on_full(payload);
+        if ok {
+            let slot = pmgr.players[c.player_idx].selected_slot as i64;
+            let empty_hand = slot < 0
+                || slot >= player::HOTBAR_SIZE
+                || item::is_empty(pmgr.players[c.player_idx].inventory[slot]);
+            let in_reach = hand == 0 && within_block_interact_reach(pmgr.players[c.player_idx], bx, by, bz);
+            let prev_next_wid = c.next_window_id;
+            let prev_swing = pmgr.players[c.player_idx].pending_swing;
+            let target_blk = if in_reach { world::get_block(w, bx, by, bz) } else { blocks::AIR };
+            if in_reach && empty_hand {
+                pmgr.players[c.player_idx].pending_swing = false;
+            }
+            handle_play_use_item_on_inner(s, c, hand, bx, by, bz, face, cy, w, pmgr, drop_store, mobs, containers);
+            if in_reach && empty_hand {
+                let interacted = c.next_window_id != prev_next_wid
+                    || pmgr.players[c.player_idx].pending_swing
+                    || player::is_bed_block(target_blk);
+                if prev_swing {
+                    pmgr.players[c.player_idx].pending_swing = true;
+                }
+                if !interacted {
+                    send_use_item_on_resync(c, w, bx, by, bz, face);
+                }
+            }
+            // Send BlockChangedAck AFTER all BlockUpdate / container / inventory sync packets so
+            // the Java 1.19+ BlockStatePredictionHandler confirms placed blocks instead of rolling them back.
+            g_pw_pkt.clear();
+            java_packets::encode_block_changed_ack(g_pw_pkt, seq);
+            send_conn(c, g_pw_pkt);
+        }
     } else {
         return false;
     }
