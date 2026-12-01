@@ -205,8 +205,23 @@ fn tick_observer(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     return false;
 }
 
+fn tick_daylight_detector(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_daylight_detector(cur) { return false; }
+    let changed = update_daylight_detector(w, dim, x, y, z);
+    schedule_daylight_detector_tick(w, dim, x, y, z);
+    if changed {
+        let _ = notify_observers_dim(w, dim, x, y, z);
+        if dim == world::DIM_OVERWORLD {
+            let _ = propagate_from(w, x, y, z);
+        }
+        return true;
+    }
+    return false;
+}
+
 // Processes due TICK_KIND_REDSTONE events popped by world::tick (buttons, pressure plates,
-// torches, repeaters, comparators, observers).
+// torches, repeaters, comparators, observers, daylight detectors, target blocks).
 fn tick_scheduled(w: world::World&) -> i32 {
     if w.due_redstone.len == 0 { return 0; }
     var due: world::ScheduledTick[>..] = [];
@@ -281,6 +296,10 @@ fn tick_scheduled(w: world::World&) -> i32 {
                 if st.dim == world::DIM_OVERWORLD {
                     let _ = propagate_from(w, st.x, st.y, st.z);
                 }
+                processed++;
+            }
+        } else if is_daylight_detector(cur) {
+            if tick_daylight_detector(w, st.dim, st.x, st.y, st.z) {
                 processed++;
             }
         } else if cur == blocks::REDSTONE_LAMP_LIT {

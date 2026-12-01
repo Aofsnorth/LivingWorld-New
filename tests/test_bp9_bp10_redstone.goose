@@ -318,6 +318,30 @@ fn test_daylight_detector() {
     assert(redstone::get_prop_int(world::get_block(w, 2, 5, 80), "power", 0) == 0);
     assert(redstone::update_daylight_detector(w, world::DIM_OVERWORLD, 2, 5, 82));
     assert(redstone::get_prop_int(world::get_block(w, 2, 5, 82), "power", 0) == 11);
+
+    // Live scheduled tick parity (reproduces Java 26.3 oracle scenario bp9_bp10_redstone):
+    // Placing detectors and propagating schedules periodic updates so /time set automatically
+    // updates both normal and inverted detectors + adjacent wire without touching the blocks.
+    world::set_daytime(w, 6000);
+    world::set_block(w, 2, 5, 80, dd_norm);
+    world::set_block(w, 3, 5, 80, blocks::REDSTONE_WIRE);
+    world::set_block(w, 2, 5, 82, dd_inv);
+    let _ = redstone::propagate_from(w, 2, 5, 80);
+    let _ = redstone::propagate_from(w, 2, 5, 82);
+    assert(redstone::get_prop_int(world::get_block(w, 2, 5, 80), "power", 0) == 15);
+    assert(redstone::wire_power_of(world::get_block(w, 3, 5, 80)) == 15);
+    assert(redstone::get_prop_int(world::get_block(w, 2, 5, 82), "power", 0) == 0);
+
+    world::set_daytime(w, 18000);
+    advance_ticks(w, 12);
+    assert(redstone::get_prop_int(world::get_block(w, 2, 5, 80), "power", 0) == 0);
+    assert(redstone::wire_power_of(world::get_block(w, 3, 5, 80)) == 0);
+    assert(redstone::get_prop_int(world::get_block(w, 2, 5, 82), "power", 0) == 11);
+
+    // Removing a detector stops its scheduled polling cleanly.
+    world::set_block(w, 2, 5, 82, blocks::AIR);
+    advance_ticks(w, 12);
+    assert(world::get_block(w, 2, 5, 82) == blocks::AIR);
 }
 
 // 7. Target block hit power, pulse duration (arrow 20t vs non-arrow 8t), weak power & dust redirect.

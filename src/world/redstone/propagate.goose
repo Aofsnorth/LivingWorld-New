@@ -110,6 +110,17 @@ fn propagate_collect(
         let cur_sz = seeds[seed_idx].z;
         seed_idx++;
 
+        // Pre-update a daylight detector at the seed position before Phase 2 wire relaxation
+        // so adjacent wires immediately observe its computed power on placement/update.
+        let seed_blk = world::get_block(w, cur_sx, cur_sy, cur_sz);
+        if is_daylight_detector(seed_blk) {
+            if update_daylight_detector(w, world::DIM_OVERWORLD, cur_sx, cur_sy, cur_sz) {
+                let after = world::get_block(w, cur_sx, cur_sy, cur_sz);
+                changed.push(ChangedBlock { x: cur_sx, y: cur_sy, z: cur_sz, state: after });
+            }
+            schedule_daylight_detector_tick(w, world::DIM_OVERWORLD, cur_sx, cur_sy, cur_sz);
+        }
+
         // Phase 1: Discover all connected wire components touching (cur_sx, cur_sy, cur_sz) or its conducted blocks
         var raw_wires: WirePos[>..] = [];
         collect_wire_component(w, cur_sx, cur_sy, cur_sz, raw_wires);
@@ -326,6 +337,13 @@ fn propagate_collect(
                 } else {
                     schedule_comparator_check(w, tx, ty, tz);
                 }
+            } else if is_daylight_detector(blk) {
+                if update_daylight_detector(w, world::DIM_OVERWORLD, tx, ty, tz) {
+                    let after = world::get_block(w, tx, ty, tz);
+                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
+                    push_unique_pos(seeds, tx, ty, tz);
+                }
+                schedule_daylight_detector_tick(w, world::DIM_OVERWORLD, tx, ty, tz);
             } else if is_dispenser_or_dropper(blk) {
                 let _ = update_dispenser_or_dropper(w, tx, ty, tz);
                 let after = world::get_block(w, tx, ty, tz);

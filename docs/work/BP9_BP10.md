@@ -1,11 +1,11 @@
 # Work Package BP9+BP10 — Java 26.3 Redstone Component Parity
 
-- **Branch**: `wp/s3-bp8` (base `836d04f`)
+- **Branch**: `wp/s3-bp9-bp10` (base `main@b72317f`; prior work `wp/s3-bp8`)
 - **Owned paths**:
-  - `src/world/redstone/power.goose`
-  - `src/world/redstone/components.goose`
+  - `src/world/redstone/{power,components,propagate,ticks,types}.goose`
+  - `src/world/redstone.goose`
   - `tests/test_bp9_bp10_redstone.goose`
-  - `tools/difftest/scenarios/bp9_bp10_redstone.json`
+  - `tests/test_area05_redstone.goose`
   - `docs/work/BP9_BP10.md`
 
 ## Audit & Parity Changes
@@ -24,17 +24,20 @@
 - **Target block**: Added `target_hit_power` (bullseye 15 to edge 1), `target_pulse_duration` (20t arrow / 8t non-arrow), `trigger_target_block`, and `reset_target_block`.
 - **Buttons, pressure plates, observers**: Added `button_pulse_ticks` (30t wood / 20t stone & blackstone), `pressure_plate_signal` (wood/stone/light/heavy weighted), `pressure_plate_release_delay` (10t weighted / 20t wood & stone), and `notify_observers_dim`.
 
+## Live Java 26.3 Oracle Fix (`wp/s3-bp9-bp10`)
+
+- **Reproduced baseline diff**: `bp9_bp10_redstone` `2/3 PASS` (`1` diff in `redstone_daylight_detector_target_and_observer`: `block[1,64,20]` vanilla `13057` `daylight_detector[inverted=true,power=11]` vs candidate `13046` `daylight_detector[inverted=true,power=0]`).
+- **Root cause**: `update_daylight_detector` existed in `components.goose` and was called on right-click inversion (`interact.goose`), but newly placed/updated daylight detectors were neither evaluated in `propagate_collect` nor periodically polled via scheduled redstone ticks after `/time set`.
+- **Changes (owned paths only)**:
+  - `src/world/redstone/components.goose`: Added `DAYLIGHT_DETECTOR_TICK_INTERVAL` (`10` ticks) and `schedule_daylight_detector_tick` (Overworld-only, deduplicated via `world::schedule_tick`).
+  - `src/world/redstone/propagate.goose`: Pre-update any seed `daylight_detector` before Phase 2 wire relaxation (so adjacent wires immediately observe its computed power on placement/update), and update + schedule periodic polling for `daylight_detector` targets in Phase 4.
+  - `src/world/redstone/ticks.goose`: Added `tick_daylight_detector` and wired `is_daylight_detector(cur)` into `tick_scheduled` (re-schedules while present, emits `notify_observers_dim` + `propagate_from` on state change, stops automatically when broken).
+  - `tests/test_bp9_bp10_redstone.goose`: Added live scheduled-tick regression coverage in `test_daylight_detector()` for placement propagation at noon (`6000`), automatic midnight update (`18000`) to `normal=0`/`wire=0`/`inverted=11`, and clean polling stop after removal.
+- **Verified live Java 26.3 oracle result**: `bp9_bp10_redstone` **3/3 PASS, 0 diffs** (`block[1,64,20] = 13057` matching vanilla Java 26.3).
+
 ## Interface Change Requests (ICRs) for Unowned Shared Hooks
 
-1. **`src/world/redstone/propagate.goose` (owned by BP7/BP8)**:
-   - In `propagate_collect` Phase 2 downward relaxation (around line 193), gate step-down propagation with `wire_can_propagate_down(w, cx, cy, cz, d)` instead of only `!is_opaque_conductor(world::get_block(w, nx, cy, nz))` so live `propagate_from` enforces transparent-block upward-only diode behavior.
-   - In `propagate_collect` Phase 4, break unsupported comparators via `can_survive(w, tx, ty, tz, blk)` mirroring `update_repeater_state`.
-2. **`src/world/redstone/ticks.goose` (owned by BP7/BP8)**:
-   - In `tick_scheduled`, handle `is_target_block(cur)` by calling `reset_target_block(w, st.dim, st.x, st.y, st.z)` followed by `notify_observers_dim` and `propagate_from`.
-   - In `tick_repeater`, pass `diode_tick_priority(w, x, y, z, cur)` when rescheduling OFF after a short pulse.
-   - In `tick_torch`, call `torch_burnout_remaining_dim(w, dim, x, y, z)` for multi-dimension parity.
-3. **`src/world/redstone/interact.goose` (unowned)**:
-   - On `daylight_detector` right-click inversion toggle, call `update_daylight_detector(w, world::DIM_OVERWORLD, x, y, z)` and `propagate_from(w, x, y, z)`.
-4. **World tick / projectile hit hooks (unowned)**:
-   - Call `update_daylight_detector` every 20 ticks for loaded daylight detectors (matching vanilla `DaylightDetectorBlockEntity` tick cadence).
-   - On projectile impact with `minecraft:target`, call `trigger_target_block(w, dim, x, y, z, target_hit_power(u, v), is_arrow)` + `propagate_from`.
+1. **Chunk-load / `/fill` daylight detector bootstrap (unowned)**:
+   - Placed/updated daylight detectors now self-schedule via `propagate_collect` and `tick_scheduled`. If pre-existing daylight detectors are loaded from persisted chunks or created via `/fill` without calling `propagate_collect`, chunk-load or `/fill` should call `redstone::schedule_daylight_detector_tick(w, dim, x, y, z)`.
+2. **Projectile impact hook for `minecraft:target` (unowned)**:
+   - On projectile impact with `minecraft:target`, call `redstone::trigger_target_block(w, dim, x, y, z, redstone::target_hit_power(u, v), is_arrow)` followed by `redstone::propagate_from(w, x, y, z)`.

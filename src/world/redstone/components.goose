@@ -483,8 +483,9 @@ fn pressure_plate_release_delay(id: u16) -> i64 {
 
 // --- Daylight Detector (Normal & Inverted, Vanilla Java 26.3) ----------------------
 
-const PI_F64:     f64 = 3.141592653589793;
-const TWO_PI_F64: f64 = 6.283185307179586;
+const PI_F64:                          f64 = 3.141592653589793;
+const TWO_PI_F64:                      f64 = 6.283185307179586;
+const DAYLIGHT_DETECTOR_TICK_INTERVAL: i64 = 10;
 
 // Vanilla Java 26.3 DaylightDetectorBlock.updateSignalStrength formula:
 // - raw = sky_light - sky_darken
@@ -532,6 +533,14 @@ fn update_daylight_detector(w: world::World&, dim: i32, x: i32, y: i32, z: i32) 
         return true;
     }
     return false;
+}
+
+// Schedules the next periodic skylight/daytime poll for an Overworld daylight detector.
+fn schedule_daylight_detector_tick(w: world::World&, dim: i32, x: i32, y: i32, z: i32) {
+    if dim != world::DIM_OVERWORLD { return; }
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_daylight_detector(cur) { return; }
+    world::schedule_tick(w, dim, x, y, z, DAYLIGHT_DETECTOR_TICK_INTERVAL, world::TICK_KIND_REDSTONE, TICK_PRIORITY_NORMAL);
 }
 
 // --- Target Block (Vanilla Java 26.3) ----------------------------------------------
