@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "5fbbe30d21617e553a5822dfebd824400e1c7a05c44aaa49e607d71e8d4e0ecd",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -185,6 +185,11 @@
       "src/protocol/java/poll.goose",
       "src/protocol/java/respawn.goose",
       "src/protocol/java/transport.goose",
+      "src/protocol/java/transport_damage.goose",
+      "src/protocol/java/transport_io.goose",
+      "src/protocol/java/transport_melee.goose",
+      "src/protocol/java/transport_queue.goose",
+      "src/protocol/java/transport_vitals.goose",
       "src/protocol/java/types.goose",
       "src/protocol/java/waypoints.goose",
       "src/protocol/java_packets.goose",
@@ -329,5 +334,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 313
 }
