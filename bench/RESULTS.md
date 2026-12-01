@@ -1,5 +1,19 @@
 # Benchmark results
 
+## 2026-12-01 — Wave 6 Exclusive-Slot Benchmark (`main` @ `e008fcc`, 18/18 W6 WPs Merged)
+
+Measured in exclusive host slot (`--execution-slot exclusive`, `livingworld.exe` SHA-256 `30bbb2182f78434215addfce2423f88dd38ffac675f508fe96d3e390ce49f520`, Windows 11 AMD64 16 cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/bench_w6_e008fcc/{idle,bots20,bots100,world_io}.json`.
+
+| Scenario | Ticks | Startup (ms) | Mean MSPT (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | TPS | Ticks >50 ms | RSS Mean / Peak (MiB) | Extra Metrics |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `idle` | 250 | 74.50 | 0.0540 | 0.0534 | 0.0756 | 0.0864 | 0.1077 | 20.0008 | 0 | 10.00 / 10.19 | 0 bots; p95 -9.2% vs `9236469` |
+| `bots20` | 250 | 22.37 | 0.7277 | 0.6532 | 0.9937 | 1.0565 | 1.0930 | 19.9983 | 0 | 16.62 / 16.84 | **4.19× faster mean / 5.07× faster p95** vs `9236469` (`3.0492 / 5.0348 ms`); join p50 `318.8 ms` / p95 `320.0 ms`; dispatch max lag `1.69 ms` |
+| `bots100` | 200 | 23.96 | 12.0001 | 11.6395 | 14.5311 | 15.3564 | 15.7620 | 19.9968 | 0 | 32.63 / 33.07 | 100 live moving bots; `2,244,224` RX pkts; join p50 `745.6 ms` / p95 `1,142.7 ms`; dispatch max lag `8.27 ms` |
+| `world_io` | 200 | 27.73 | 0.0505 | 0.0474 | 0.0693 | 0.0833 | 0.2964 | 19.9985 | 0 | 9.06 / 9.25 | World load `20.35 ms`, save `5.97 ms`, reload `20.35 ms` |
+
+- **Wave 6 Deterministic Memory Proxy (`W6-MEM-01`, `3776ef4`)**: `lw_net.c` thread-local deflate scratch reduced per-call heap allocations **`3 → 0` mallocs/call** (`393,216 B → 0 B`); `PlayerSkinData` pool added in `player::Manager` (post-ICR target `1,301 B` vs `28,021 B`, `-95.4%`).
+- **Remaining Open Perf Items**: Full 1-hour (`--duration-sec 3600`) multi-bot soak (`bench_soak.py`, only 60s smoke completed) and direct side-by-side exclusive-slot MSPT comparison against official Java `26.3` `server.jar`.
+
 ## 2026-12-01 — Wave 5 Tab #3 Deterministic Proxies & Shared-Load Harness Smokes (`W5-PERF-01..05`, `996c66f`)
 
 > **Measurement Policy (`docs/SUBAGENT_RULES.md` §3)**: The results below are **deterministic proxies** (compiler BCE counts, local scratch allocations, packed struct footprints) and **shared-load harness smoke runs** executed concurrently on isolated worktree ports. They are **not** exclusive-slot MSPT or RSS baselines. Exclusive-slot `bench_mspt.py` and 1-hour (`--duration-sec 3600`) `bench_soak.py` runs remain **pending** on `main @ 49d7972`.

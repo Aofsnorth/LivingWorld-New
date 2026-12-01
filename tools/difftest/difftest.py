@@ -282,7 +282,8 @@ class Java263Bot:
         except Exception:
             pass
         try:
-            sock.shutdown(socket.SHUT_WR)
+            if hasattr(sock, "shutdown"):
+                sock.shutdown(socket.SHUT_WR)
         except OSError:
             pass
         try:

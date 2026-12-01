@@ -1,5 +1,15 @@
 # Performance change log
 
+## 2026-12-01 — Wave 6 Exclusive-Slot Benchmark & `lw_net.c` Zero-Malloc Deflate (`main` @ `e008fcc`)
+
+- **`W6-MEM-01` (`3776ef4`) — Deflate & player memory**: Replaced per-call `malloc`/`free` inside `src/c/lw_net.c` zlib deflate with thread-local scratch (`3 → 0` mallocs/call, `393,216 B → 0 B`); added pooled `PlayerSkinData` storage in `player::Manager` (5-file protocol callsite migration tracked as follow-up ICR).
+- **Exclusive-Slot `bench_mspt.py` Suite (`main` @ `e008fcc`, `livingworld.exe` SHA-256 `30bbb2182f78434215addfce2423f88dd38ffac675f508fe96d3e390ce49f520`)**:
+  - **`idle`**: mean `0.0540 ms`, p95 `0.0756 ms` (-9.2% vs `9236469`), `0` ticks `>50 ms`, `20.0008` TPS, RSS `10.00 / 10.19 MiB`.
+  - **`bots20`**: mean **`0.7277 ms`** (down from `3.0492 ms` on `9236469`, **4.19× faster**), p95 **`0.9937 ms`** (down from `5.0348 ms`, **5.07× faster**), max `1.0930 ms`, `0` ticks `>50 ms`, `19.9983` TPS, RSS `16.62 / 16.84 MiB`.
+  - **`bots100`**: mean **`12.0001 ms`**, p95 **`14.5311 ms`**, max `15.7620 ms` (<32% of 50 ms budget), `0` ticks `>50 ms`, `19.9968` TPS, `2,244,224` RX packets, dispatch max lag `8.27 ms`, RSS `32.63 / 33.07 MiB`.
+  - **`world_io`**: mean `0.0505 ms`, p95 `0.0693 ms`, world load `20.35 ms`, save `5.97 ms`, reload `20.35 ms`, RSS `9.06 / 9.25 MiB`.
+- **Remaining Open**: Full 1-hour (`--duration-sec 3600`) soak (`bench_soak.py`) and exclusive-slot side-by-side comparison vs official Java `26.3` `server.jar`. See `bench/RESULTS.md`.
+
 ## 2026-12-01 — Wave 5 Tab #3 deterministic perf wins & shared-load harness smokes (`W5-PERF-01..05`, `996c66f`)
 
 - **Measurement Policy (`docs/SUBAGENT_RULES.md` §3)**: All figures below are **deterministic proxies** (BCE counts, local scratch allocations, struct sizes) or **shared-load harness smoke runs** — **not** exclusive-slot MSPT/RSS baselines. Full exclusive-slot `bench_mspt.py` and 3600s `bench_soak.py` runs remain **pending** on `main @ 49d7972`.

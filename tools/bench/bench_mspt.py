@@ -1441,6 +1441,7 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
 
         reader = threading.Thread(target=read_output, daemon=True)
         reader.start()
+        bot_pool: BotSelectorPool | None = None
         previous = None
         preceding = None
         samples: list[TickSample] = []
