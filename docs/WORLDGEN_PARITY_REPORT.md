@@ -107,3 +107,17 @@ Zero 3D biome differences across all compared chunks.
   1. **Overworld-only:** No dimension parameter exists on `steel_context_new` or `steel_generate_chunk` (`has_native_nether_end() == false`).
   2. **Residual Overworld Delta (`0.2771%`):** Live wire chunks from the prebuilt Rust DLL still differ in `cave_air` vs `air`, `dark_oak_leaves` distance/persistent edge cases, and lush-cave/aquatic flora placement (`99.6938%`–`99.7229%` block match, `100.0000%` 3D biome match). Closing live Overworld chunk SHA-256 to `100%` requires either an upstream SteelMC Rust update or full pure-Goose Overworld NoiseRouter + Jigsaw template cutover.
 
+---
+
+## 2026-12-01 — Independent Clean-Checkout Verification (`W5-WG-VERIFY` @ `5cfecc3`)
+
+- **Full Report:** `docs/work/W5-WG-VERIFY.md` (branch `wp/W5-WG-VERIFY`, baseline `5cfecc37ae9772e79d2affe782a7b65e03e1c25a`).
+- **Live Wire-Protocol Overworld Diff Re-Run (`5` seeds × `25` chunks = `125` chunks, `worldgen_diff.py`):**
+  - Compared chunks: `125 / 125` (`0 / 0` decode errors), **`100.0000%`** 3D biome agreement (`192,000 / 192,000`), **`99.6833%`** exact block agreement (`12,249,081 / 12,288,000`, `99.7266%` `cave_air`-normalized, `15 / 125` exact SHA-256 chunk matches, `WORLD_SURFACE` `94.8219%` MAE `0.2345`, `MOTION_BLOCKING` `95.0437%` MAE `0.2375`). Confirms the Nov 29 baseline within expected SteelMC streaming (`det=0`) variance.
+- **Full-Chunk 100 Seeds × 100 Chunks Sweep (Pure-Goose):** `30,000` chunks (`10,000` Overworld fallback + `10,000` Nether + `10,000` End), `0` crashes, `30,000 / 30,000` valid biome/bedrock invariants, `600 / 600` determinism re-checks bit-exact.
+- **Chunk-Order Invariance (Forward vs Reversed vs Shuffled):**
+  - Pure-Goose Overworld/Nether/End: **`240 / 240` (`100%`)** bit-exact.
+  - SteelMC FFI: **`4 / 4` (`100%`)** bit-exact with `LW_WORLDGEN_DETERMINISTIC=1` (`det=1`), but **`0 / 18` rev / `1 / 18` shuf** in default streaming mode (`det=0`).
+- **26.3 Wilderness Bound Features:** `dappled_forest` (`341 / 10,000` chunks, `488,736` cells) and poplars (`13,419` `poplar_log`, `38,424` red / `35,413` orange / `38,421` yellow poplar leaves, `5,004` `red_shrub`) actively generate in pure-Goose Overworld; `abandoned_camp` locator/spec/18-biome allowlist verified `100 / 100` seeds (physical Jigsaw block placement is not implemented in `generate_overworld_fallback`).
+
+
