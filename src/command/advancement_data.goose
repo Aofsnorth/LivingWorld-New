@@ -1,10 +1,11 @@
 // Vanilla Java 26.3 full 5-tab Advancement Registry (story, nether, end, adventure, husbandry).
-// 122 advancements (<= 128) with parent DAG, display metadata, canonical item icons, and XP rewards.
+// 126 advancements (<= 128) synced 1:1 with official Java 26.3 server-26.3.jar (excluding recipes/),
+// with exact parent DAG, display metadata, canonical item icons, and XP rewards.
 namespace command;
 
 import gameplay.item;
 
-const ADV_COUNT: i64 = 122;
+const ADV_COUNT: i64 = 126;
 
 const ADV_FRAME_TASK:      i32 = 0;
 const ADV_FRAME_CHALLENGE: i32 = 1;
@@ -47,7 +48,7 @@ fn adv_spec_story(idx: i64) -> AdvancementSpec {
             tree:             "story",
             title:            "Minecraft",
             description:      "The heart and story of the game",
-            icon_item_id:     item::ITEM_GRASS_BLOCK,
+            icon_item_id:     adv_icon("minecraft:grass_block"),
             frame_type:       ADV_FRAME_TASK,
             background:       ADV_BG_STORY,
             x:                0.0,
@@ -61,7 +62,7 @@ fn adv_spec_story(idx: i64) -> AdvancementSpec {
             tree:         "story",
             title:        "Stone Age",
             description:  "Mine Stone with your new Pickaxe",
-            icon_item_id: item::ITEM_WOODEN_PICKAXE,
+            icon_item_id: adv_icon("minecraft:wooden_pickaxe"),
             x:            1.0,
             y:            0.0,
         },
@@ -71,7 +72,7 @@ fn adv_spec_story(idx: i64) -> AdvancementSpec {
             tree:         "story",
             title:        "Getting an Upgrade",
             description:  "Construct a better Pickaxe",
-            icon_item_id: item::ITEM_STONE_PICKAXE,
+            icon_item_id: adv_icon("minecraft:stone_pickaxe"),
             x:            2.0,
             y:            0.0,
         },
@@ -81,7 +82,7 @@ fn adv_spec_story(idx: i64) -> AdvancementSpec {
             tree:         "story",
             title:        "Acquire Hardware",
             description:  "Smelt an Iron Ingot",
-            icon_item_id: item::ITEM_IRON_INGOT,
+            icon_item_id: adv_icon("minecraft:iron_ingot"),
             x:            3.0,
             y:            0.0,
         },
@@ -109,9 +110,9 @@ fn adv_spec_story(idx: i64) -> AdvancementSpec {
             id:           "minecraft:story/iron_tools",
             parent_id:    3,
             tree:         "story",
-            title:        "Isn't It Iron Pick",
+            title:        "Isn't It Iron Pick?",
             description:  "Upgrade your Pickaxe",
-            icon_item_id: item::ITEM_IRON_PICKAXE,
+            icon_item_id: adv_icon("minecraft:iron_pickaxe"),
             x:            4.0,
             y:            1.0,
         },
@@ -141,7 +142,7 @@ fn adv_spec_story(idx: i64) -> AdvancementSpec {
             tree:         "story",
             title:        "Diamonds!",
             description:  "Acquire diamonds",
-            icon_item_id: item::ITEM_DIAMOND,
+            icon_item_id: adv_icon("minecraft:diamond"),
             x:            5.0,
             y:            1.0,
         },
@@ -150,7 +151,7 @@ fn adv_spec_story(idx: i64) -> AdvancementSpec {
             parent_id:    8,
             tree:         "story",
             title:        "We Need to Go Deeper",
-            description:  "Build, light and enter a Nether Portal",
+            description:  "Build, light, and enter a Nether Portal",
             icon_item_id: adv_icon("minecraft:flint_and_steel"),
             x:            6.0,
             y:            0.0,
@@ -161,7 +162,7 @@ fn adv_spec_story(idx: i64) -> AdvancementSpec {
             tree:         "story",
             title:        "Cover Me with Diamonds",
             description:  "Diamond armor saves lives",
-            icon_item_id: item::ITEM_DIAMOND_CHESTPLATE,
+            icon_item_id: adv_icon("minecraft:diamond_chestplate"),
             x:            6.0,
             y:            1.0,
         },
@@ -191,7 +192,7 @@ fn adv_spec_story(idx: i64) -> AdvancementSpec {
             parent_id:    10,
             tree:         "story",
             title:        "Eye Spy",
-            description:  "Follow an Ender Eye",
+            description:  "Follow an Eye of Ender",
             icon_item_id: adv_icon("minecraft:ender_eye"),
             x:            7.0,
             y:            0.5,
@@ -210,7 +211,7 @@ fn adv_spec_story(idx: i64) -> AdvancementSpec {
     };
 }
 
-// Nether tab (16..39, 24 advancements).
+// Nether tab (16..38, 23 advancements).
 fn adv_spec_nether(idx: i64) -> AdvancementSpec {
     return match idx {
         16 => AdvancementSpec {
@@ -297,7 +298,7 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             tree:         "nether",
             title:        "Oh Shiny",
             description:  "Distract Piglins with gold",
-            icon_item_id: item::ITEM_GOLD_INGOT,
+            icon_item_id: adv_icon("minecraft:gold_ingot"),
             x:            1.0,
             y:            2.5,
         },
@@ -316,7 +317,7 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             parent_id:    17,
             tree:         "nether",
             title:        "Uneasy Alliance",
-            description:  "Rescue a Ghast from the Nether, bring it home to the Overworld, and kill it",
+            description:  "Rescue a Ghast from the Nether, bring it safely home to the Overworld... and then kill it",
             icon_item_id: adv_icon("minecraft:ghast_tear"),
             frame_type:   ADV_FRAME_CHALLENGE,
             x:            2.0,
@@ -329,7 +330,7 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             tree:         "nether",
             title:        "War Pigs",
             description:  "Loot a Chest in a Bastion Remnant",
-            icon_item_id: item::ITEM_CHEST,
+            icon_item_id: adv_icon("minecraft:chest"),
             x:            2.0,
             y:            -2.5,
         },
@@ -346,16 +347,6 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             xp_reward:    100,
         },
         28 => AdvancementSpec {
-            id:           "minecraft:nether/use_lodestone",
-            parent_id:    19,
-            tree:         "nether",
-            title:        "Country Lode, Take Me Home",
-            description:  "Use a Compass on a Lodestone",
-            icon_item_id: adv_icon("minecraft:lodestone"),
-            x:            2.0,
-            y:            -0.5,
-        },
-        29 => AdvancementSpec {
             id:           "minecraft:nether/get_wither_skull",
             parent_id:    21,
             tree:         "nether",
@@ -365,7 +356,7 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            0.5,
         },
-        30 => AdvancementSpec {
+        29 => AdvancementSpec {
             id:           "minecraft:nether/obtain_blaze_rod",
             parent_id:    21,
             tree:         "nether",
@@ -375,27 +366,27 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            1.5,
         },
-        31 => AdvancementSpec {
+        30 => AdvancementSpec {
             id:           "minecraft:nether/charge_respawn_anchor",
             parent_id:    22,
             tree:         "nether",
-            title:        "Not Quite Nine Lives",
+            title:        "Not Quite \"Nine\" Lives",
             description:  "Charge a Respawn Anchor to the maximum",
             icon_item_id: adv_icon("minecraft:respawn_anchor"),
             x:            2.0,
             y:            2.5,
         },
-        32 => AdvancementSpec {
+        31 => AdvancementSpec {
             id:           "minecraft:nether/ride_strider_in_overworld_lava",
             parent_id:    24,
             tree:         "nether",
             title:        "Feels Like Home",
-            description:  "Take a Strider for a long ride on a lava lake in the Overworld",
+            description:  "Take a Strider for a loooong ride on a lava lake in the Overworld",
             icon_item_id: adv_icon("minecraft:warped_fungus_on_a_stick"),
             x:            2.0,
             y:            3.5,
         },
-        33 => AdvancementSpec {
+        32 => AdvancementSpec {
             id:           "minecraft:nether/explore_nether",
             parent_id:    24,
             tree:         "nether",
@@ -407,9 +398,9 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             y:            4.5,
             xp_reward:    500,
         },
-        34 => AdvancementSpec {
+        33 => AdvancementSpec {
             id:           "minecraft:nether/summon_wither",
-            parent_id:    29,
+            parent_id:    28,
             tree:         "nether",
             title:        "Withering Heights",
             description:  "Summon the Wither",
@@ -417,9 +408,9 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             x:            3.0,
             y:            0.5,
         },
-        35 => AdvancementSpec {
+        34 => AdvancementSpec {
             id:           "minecraft:nether/brew_potion",
-            parent_id:    30,
+            parent_id:    29,
             tree:         "nether",
             title:        "Local Brewery",
             description:  "Brew a Potion",
@@ -427,9 +418,9 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             x:            3.0,
             y:            1.5,
         },
-        36 => AdvancementSpec {
+        35 => AdvancementSpec {
             id:           "minecraft:nether/create_beacon",
-            parent_id:    34,
+            parent_id:    33,
             tree:         "nether",
             title:        "Bring Home the Beacon",
             description:  "Construct and place a Beacon",
@@ -437,9 +428,9 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             x:            4.0,
             y:            0.5,
         },
-        37 => AdvancementSpec {
+        36 => AdvancementSpec {
             id:           "minecraft:nether/all_potions",
-            parent_id:    35,
+            parent_id:    34,
             tree:         "nether",
             title:        "A Furious Cocktail",
             description:  "Have every potion effect applied at the same time",
@@ -449,9 +440,9 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             y:            1.5,
             xp_reward:    100,
         },
-        38 => AdvancementSpec {
+        37 => AdvancementSpec {
             id:           "minecraft:nether/create_full_beacon",
-            parent_id:    36,
+            parent_id:    35,
             tree:         "nether",
             title:        "Beaconator",
             description:  "Bring a Beacon to full power",
@@ -460,9 +451,9 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
             x:            5.0,
             y:            0.5,
         },
-        39 => AdvancementSpec {
+        38 => AdvancementSpec {
             id:           "minecraft:nether/all_effects",
-            parent_id:    37,
+            parent_id:    36,
             tree:         "nether",
             title:        "How Did We Get Here?",
             description:  "Have every effect applied at the same time",
@@ -477,10 +468,10 @@ fn adv_spec_nether(idx: i64) -> AdvancementSpec {
     };
 }
 
-// End tab (40..48, 9 advancements).
+// End tab (39..47, 9 advancements).
 fn adv_spec_end(idx: i64) -> AdvancementSpec {
     return match idx {
-        40 => AdvancementSpec {
+        39 => AdvancementSpec {
             id:               "minecraft:end/root",
             parent_id:        -1,
             tree:             "end",
@@ -494,9 +485,9 @@ fn adv_spec_end(idx: i64) -> AdvancementSpec {
             show_toast:       false,
             announce_to_chat: false,
         },
-        41 => AdvancementSpec {
+        40 => AdvancementSpec {
             id:           "minecraft:end/kill_dragon",
-            parent_id:    40,
+            parent_id:    39,
             tree:         "end",
             title:        "Free the End",
             description:  "Good luck",
@@ -504,9 +495,9 @@ fn adv_spec_end(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            0.0,
         },
-        42 => AdvancementSpec {
+        41 => AdvancementSpec {
             id:           "minecraft:end/dragon_egg",
-            parent_id:    41,
+            parent_id:    40,
             tree:         "end",
             title:        "The Next Generation",
             description:  "Hold the Dragon Egg",
@@ -515,9 +506,9 @@ fn adv_spec_end(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            -1.5,
         },
-        43 => AdvancementSpec {
+        42 => AdvancementSpec {
             id:           "minecraft:end/enter_end_gateway",
-            parent_id:    41,
+            parent_id:    40,
             tree:         "end",
             title:        "Remote Getaway",
             description:  "Escape the island",
@@ -525,9 +516,9 @@ fn adv_spec_end(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            -0.5,
         },
-        44 => AdvancementSpec {
+        43 => AdvancementSpec {
             id:           "minecraft:end/respawn_dragon",
-            parent_id:    41,
+            parent_id:    40,
             tree:         "end",
             title:        "The End... Again...",
             description:  "Respawn the Ender Dragon",
@@ -536,20 +527,20 @@ fn adv_spec_end(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            0.5,
         },
-        45 => AdvancementSpec {
+        44 => AdvancementSpec {
             id:           "minecraft:end/dragon_breath",
-            parent_id:    41,
+            parent_id:    40,
             tree:         "end",
             title:        "You Need a Mint",
-            description:  "Collect dragon's breath in a Glass Bottle",
+            description:  "Collect Dragon's Breath in a Glass Bottle",
             icon_item_id: adv_icon("minecraft:dragon_breath"),
             frame_type:   ADV_FRAME_GOAL,
             x:            2.0,
             y:            1.5,
         },
-        46 => AdvancementSpec {
+        45 => AdvancementSpec {
             id:           "minecraft:end/find_end_city",
-            parent_id:    43,
+            parent_id:    42,
             tree:         "end",
             title:        "The City at the End of the Game",
             description:  "Go on in, what could happen?",
@@ -557,20 +548,20 @@ fn adv_spec_end(idx: i64) -> AdvancementSpec {
             x:            3.0,
             y:            -0.5,
         },
-        47 => AdvancementSpec {
+        46 => AdvancementSpec {
             id:           "minecraft:end/elytra",
-            parent_id:    46,
+            parent_id:    45,
             tree:         "end",
             title:        "Sky's the Limit",
-            description:  "Find elytra",
+            description:  "Find Elytra",
             icon_item_id: adv_icon("minecraft:elytra"),
             frame_type:   ADV_FRAME_GOAL,
             x:            4.0,
             y:            -1.0,
         },
-        48 => AdvancementSpec {
+        47 => AdvancementSpec {
             id:           "minecraft:end/levitate",
-            parent_id:    46,
+            parent_id:    45,
             tree:         "end",
             title:        "Great View From Up Here",
             description:  "Levitate up 50 blocks from the attacks of a Shulker",
@@ -584,10 +575,10 @@ fn adv_spec_end(idx: i64) -> AdvancementSpec {
     };
 }
 
-// Adventure tab part 1 (49..70, root + tier 1 + early tier 2).
+// Adventure tab part 1 (48..71, 24 advancements).
 fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
     return match idx {
-        49 => AdvancementSpec {
+        48 => AdvancementSpec {
             id:               "minecraft:adventure/root",
             parent_id:        -1,
             tree:             "adventure",
@@ -601,20 +592,20 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             show_toast:       false,
             announce_to_chat: false,
         },
-        50 => AdvancementSpec {
+        49 => AdvancementSpec {
             id:           "minecraft:adventure/voluntary_exile",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Voluntary Exile",
-            description:  "Kill a raid captain. Maybe consider staying away from villages...",
+            description:  "Kill a raid captain.\nMaybe consider staying away from villages for the time being...",
             icon_item_id: adv_icon("minecraft:white_banner"),
             x:            1.0,
             y:            -6.0,
             hidden:       true,
         },
-        51 => AdvancementSpec {
+        50 => AdvancementSpec {
             id:           "minecraft:adventure/spyglass_at_parrot",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Is It a Bird?",
             description:  "Look at a Parrot through a Spyglass",
@@ -622,19 +613,19 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            -5.0,
         },
-        52 => AdvancementSpec {
+        51 => AdvancementSpec {
             id:           "minecraft:adventure/kill_a_mob",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Monster Hunter",
             description:  "Kill any hostile monster",
-            icon_item_id: item::ITEM_IRON_SWORD,
+            icon_item_id: adv_icon("minecraft:iron_sword"),
             x:            1.0,
             y:            -4.0,
         },
-        53 => AdvancementSpec {
+        52 => AdvancementSpec {
             id:           "minecraft:adventure/read_power_of_chiseled_bookshelf",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "The Power of Books",
             description:  "Read the power signal of a Chiseled Bookshelf using a Comparator",
@@ -642,9 +633,9 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            -3.0,
         },
-        54 => AdvancementSpec {
+        53 => AdvancementSpec {
             id:           "minecraft:adventure/trade",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "What a Deal!",
             description:  "Successfully trade with a Villager",
@@ -652,19 +643,19 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            -2.0,
         },
-        55 => AdvancementSpec {
+        54 => AdvancementSpec {
             id:           "minecraft:adventure/trim_with_any_armor_pattern",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Crafting a New Look",
-            description:  "Craft a trimmed armor at a Smithing Table",
+            description:  "Craft trimmed armor at a Smithing Table",
             icon_item_id: adv_icon("minecraft:dune_armor_trim_smithing_template"),
             x:            1.0,
             y:            -1.0,
         },
-        56 => AdvancementSpec {
+        55 => AdvancementSpec {
             id:           "minecraft:adventure/honey_block_slide",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Sticky Situation",
             description:  "Jump into a Honey Block to break your fall",
@@ -672,9 +663,9 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            0.0,
         },
-        57 => AdvancementSpec {
+        56 => AdvancementSpec {
             id:           "minecraft:adventure/ol_betsy",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Ol' Betsy",
             description:  "Shoot a Crossbow",
@@ -682,9 +673,9 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            1.0,
         },
-        58 => AdvancementSpec {
+        57 => AdvancementSpec {
             id:           "minecraft:adventure/lightning_rod_with_villager_no_fire",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Surge Protector",
             description:  "Protect a Villager from an undesired shock without starting a fire",
@@ -692,19 +683,19 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            2.0,
         },
-        59 => AdvancementSpec {
+        58 => AdvancementSpec {
             id:           "minecraft:adventure/fall_from_world_height",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Caves & Cliffs",
-            description:  "Free fall from the top of the world to the bottom and survive",
+            description:  "Free fall from the top of the world (build limit) to the bottom of the world and survive",
             icon_item_id: adv_icon("minecraft:water_bucket"),
             x:            1.0,
             y:            3.0,
         },
-        60 => AdvancementSpec {
+        59 => AdvancementSpec {
             id:           "minecraft:adventure/salvage_sherd",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Respecting the Remnants",
             description:  "Brush a Suspicious block to obtain a Pottery Sherd",
@@ -712,19 +703,19 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            4.0,
         },
-        61 => AdvancementSpec {
+        60 => AdvancementSpec {
             id:           "minecraft:adventure/avoid_vibration",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Sneak 100",
-            description:  "Sneak near a Sculk Sensor or Warden to prevent detection",
+            description:  "Sneak near a Sculk Sensor or Warden to prevent it from detecting you",
             icon_item_id: adv_icon("minecraft:sculk_sensor"),
             x:            1.0,
             y:            5.0,
         },
-        62 => AdvancementSpec {
+        61 => AdvancementSpec {
             id:           "minecraft:adventure/sleep_in_bed",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Sweet Dreams",
             description:  "Sleep in a Bed to change your respawn point",
@@ -732,9 +723,9 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            6.0,
         },
-        63 => AdvancementSpec {
+        62 => AdvancementSpec {
             id:           "minecraft:adventure/minecraft_trials_edition",
-            parent_id:    49,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Minecraft: Trial(s) Edition",
             description:  "Step foot in a Trial Chamber",
@@ -742,22 +733,22 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            7.0,
         },
-        64 => AdvancementSpec {
+        63 => AdvancementSpec {
             id:           "minecraft:adventure/hero_of_the_village",
-            parent_id:    50,
+            parent_id:    49,
             tree:         "adventure",
             title:        "Hero of the Village",
             description:  "Successfully defend a village from a raid",
-            icon_item_id: adv_icon("minecraft:emerald"),
+            icon_item_id: adv_icon("minecraft:white_banner"),
             frame_type:   ADV_FRAME_CHALLENGE,
             x:            2.0,
             y:            -11.0,
             xp_reward:    100,
             hidden:       true,
         },
-        65 => AdvancementSpec {
+        64 => AdvancementSpec {
             id:           "minecraft:adventure/spyglass_at_ghast",
-            parent_id:    51,
+            parent_id:    50,
             tree:         "adventure",
             title:        "Is It a Balloon?",
             description:  "Look at a Ghast through a Spyglass",
@@ -765,31 +756,30 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            -10.0,
         },
-        66 => AdvancementSpec {
+        65 => AdvancementSpec {
             id:           "minecraft:adventure/throw_trident",
-            parent_id:    52,
+            parent_id:    51,
             tree:         "adventure",
             title:        "A Throwaway Joke",
-            description:  "Throw a Trident at something",
+            description:  "Throw a Trident at something.\nNote: Throwing away your only weapon is not a good idea.",
             icon_item_id: adv_icon("minecraft:trident"),
             x:            2.0,
             y:            -9.0,
         },
-        67 => AdvancementSpec {
+        66 => AdvancementSpec {
             id:           "minecraft:adventure/kill_mob_near_sculk_catalyst",
-            parent_id:    52,
+            parent_id:    51,
             tree:         "adventure",
             title:        "It Spreads",
-            description:  "Kill a mob next to a Sculk Catalyst",
+            description:  "Kill a mob near a Sculk Catalyst",
             icon_item_id: adv_icon("minecraft:sculk_catalyst"),
             frame_type:   ADV_FRAME_CHALLENGE,
             x:            2.0,
             y:            -8.0,
-            xp_reward:    50,
         },
-        68 => AdvancementSpec {
+        67 => AdvancementSpec {
             id:           "minecraft:adventure/shoot_arrow",
-            parent_id:    52,
+            parent_id:    51,
             tree:         "adventure",
             title:        "Take Aim",
             description:  "Shoot something with an Arrow",
@@ -797,21 +787,21 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            -7.0,
         },
-        69 => AdvancementSpec {
+        68 => AdvancementSpec {
             id:           "minecraft:adventure/kill_all_mobs",
-            parent_id:    52,
+            parent_id:    51,
             tree:         "adventure",
             title:        "Monsters Hunted",
             description:  "Kill one of every hostile monster",
-            icon_item_id: item::ITEM_DIAMOND_SWORD,
+            icon_item_id: adv_icon("minecraft:diamond_sword"),
             frame_type:   ADV_FRAME_CHALLENGE,
             x:            2.0,
             y:            -6.0,
             xp_reward:    100,
         },
-        70 => AdvancementSpec {
+        69 => AdvancementSpec {
             id:           "minecraft:adventure/totem_of_undying",
-            parent_id:    52,
+            parent_id:    51,
             tree:         "adventure",
             title:        "Postmortal",
             description:  "Use a Totem of Undying to cheat death",
@@ -820,16 +810,9 @@ fn adv_spec_adventure_a(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            -5.0,
         },
-        _ => AdvancementSpec {},
-    };
-}
-
-// Adventure tab part 2 (71..91, remaining tier 2 & tier 3).
-fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
-    return match idx {
-        71 => AdvancementSpec {
+        70 => AdvancementSpec {
             id:           "minecraft:adventure/summon_iron_golem",
-            parent_id:    54,
+            parent_id:    53,
             tree:         "adventure",
             title:        "Hired Help",
             description:  "Summon an Iron Golem to help defend a village",
@@ -838,9 +821,9 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            -4.0,
         },
-        72 => AdvancementSpec {
+        71 => AdvancementSpec {
             id:           "minecraft:adventure/trade_at_world_height",
-            parent_id:    54,
+            parent_id:    53,
             tree:         "adventure",
             title:        "Star Trader",
             description:  "Trade with a Villager at the build height limit",
@@ -848,21 +831,28 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            -3.0,
         },
-        73 => AdvancementSpec {
+        _ => AdvancementSpec {},
+    };
+}
+
+// Adventure tab part 2 (72..94, 23 advancements).
+fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
+    return match idx {
+        72 => AdvancementSpec {
             id:           "minecraft:adventure/trim_with_all_exclusive_armor_patterns",
-            parent_id:    55,
+            parent_id:    54,
             tree:         "adventure",
             title:        "Smithing with Style",
-            description:  "Apply all exclusive smithing templates at least once",
+            description:  "Apply these smithing templates at least once: Spire, Snout, Rib, Ward, Silence, Vex, Tide, Wayfinder",
             icon_item_id: adv_icon("minecraft:silence_armor_trim_smithing_template"),
             frame_type:   ADV_FRAME_CHALLENGE,
             x:            2.0,
             y:            -2.0,
             xp_reward:    150,
         },
-        74 => AdvancementSpec {
+        73 => AdvancementSpec {
             id:           "minecraft:adventure/two_birds_one_arrow",
-            parent_id:    57,
+            parent_id:    56,
             tree:         "adventure",
             title:        "Two Birds, One Arrow",
             description:  "Kill two Phantoms with a piercing Arrow",
@@ -872,9 +862,9 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             y:            -1.0,
             xp_reward:    65,
         },
-        75 => AdvancementSpec {
+        74 => AdvancementSpec {
             id:           "minecraft:adventure/whos_the_pillager_now",
-            parent_id:    57,
+            parent_id:    56,
             tree:         "adventure",
             title:        "Who's the Pillager Now?",
             description:  "Give a Pillager a taste of their own medicine",
@@ -882,9 +872,9 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            0.0,
         },
-        76 => AdvancementSpec {
+        75 => AdvancementSpec {
             id:           "minecraft:adventure/arbalistic",
-            parent_id:    57,
+            parent_id:    56,
             tree:         "adventure",
             title:        "Arbalistic",
             description:  "Kill five unique mobs with one crossbow shot",
@@ -895,9 +885,9 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             xp_reward:    85,
             hidden:       true,
         },
-        77 => AdvancementSpec {
+        76 => AdvancementSpec {
             id:           "minecraft:adventure/craft_decorated_pot_using_only_sherds",
-            parent_id:    60,
+            parent_id:    59,
             tree:         "adventure",
             title:        "Careful Restoration",
             description:  "Make a Decorated Pot out of 4 Pottery Sherds",
@@ -905,21 +895,21 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            2.0,
         },
-        78 => AdvancementSpec {
+        77 => AdvancementSpec {
             id:           "minecraft:adventure/adventuring_time",
-            parent_id:    62,
+            parent_id:    61,
             tree:         "adventure",
             title:        "Adventuring Time",
             description:  "Discover every biome",
-            icon_item_id: item::ITEM_DIAMOND_BOOTS,
+            icon_item_id: adv_icon("minecraft:diamond_boots"),
             frame_type:   ADV_FRAME_CHALLENGE,
             x:            2.0,
             y:            3.0,
             xp_reward:    500,
         },
-        79 => AdvancementSpec {
+        78 => AdvancementSpec {
             id:           "minecraft:adventure/play_jukebox_in_meadows",
-            parent_id:    62,
+            parent_id:    61,
             tree:         "adventure",
             title:        "Sound of Music",
             description:  "Make the Meadows come alive with the sound of music from a Jukebox",
@@ -927,19 +917,19 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            4.0,
         },
-        80 => AdvancementSpec {
+        79 => AdvancementSpec {
             id:           "minecraft:adventure/walk_on_powder_snow_with_leather_boots",
-            parent_id:    62,
+            parent_id:    61,
             tree:         "adventure",
             title:        "Light as a Rabbit",
-            description:  "Walk on Powder Snow without sinking in it",
+            description:  "Walk on Powder Snow... without sinking in it",
             icon_item_id: adv_icon("minecraft:leather_boots"),
             x:            2.0,
             y:            5.0,
         },
-        81 => AdvancementSpec {
+        80 => AdvancementSpec {
             id:           "minecraft:adventure/crafters_crafting_crafters",
-            parent_id:    63,
+            parent_id:    48,
             tree:         "adventure",
             title:        "Crafters Crafting Crafters",
             description:  "Be near a Crafter when it crafts a Crafter",
@@ -947,9 +937,9 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            6.0,
         },
-        82 => AdvancementSpec {
+        81 => AdvancementSpec {
             id:           "minecraft:adventure/lighten_up",
-            parent_id:    63,
+            parent_id:    62,
             tree:         "adventure",
             title:        "Lighten Up",
             description:  "Scrape a Copper Bulb with an Axe to make it brighter",
@@ -957,19 +947,19 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            7.0,
         },
-        83 => AdvancementSpec {
+        82 => AdvancementSpec {
             id:           "minecraft:adventure/who_needs_rockets",
-            parent_id:    63,
+            parent_id:    62,
             tree:         "adventure",
             title:        "Who Needs Rockets?",
-            description:  "Use a Wind Charge to launch yourself at least 8 blocks upward",
+            description:  "Use a Wind Charge to launch yourself upward 8 blocks",
             icon_item_id: adv_icon("minecraft:wind_charge"),
             x:            2.0,
             y:            8.0,
         },
-        84 => AdvancementSpec {
+        83 => AdvancementSpec {
             id:           "minecraft:adventure/under_lock_and_key",
-            parent_id:    63,
+            parent_id:    62,
             tree:         "adventure",
             title:        "Under Lock and Key",
             description:  "Unlock a Vault with a Trial Key",
@@ -977,9 +967,9 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            9.0,
         },
-        85 => AdvancementSpec {
+        84 => AdvancementSpec {
             id:           "minecraft:adventure/blowback",
-            parent_id:    63,
+            parent_id:    62,
             tree:         "adventure",
             title:        "Blowback",
             description:  "Kill a Breeze with a deflected Breeze-shot Wind Charge",
@@ -989,19 +979,19 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             y:            10.0,
             xp_reward:    40,
         },
-        86 => AdvancementSpec {
+        85 => AdvancementSpec {
             id:           "minecraft:adventure/very_very_frightening",
-            parent_id:    66,
+            parent_id:    65,
             tree:         "adventure",
             title:        "Very Very Frightening",
-            description:  "Strike a Villager with Lightning",
+            description:  "Strike a Villager with lightning",
             icon_item_id: adv_icon("minecraft:trident"),
             x:            3.0,
             y:            -9.0,
         },
-        87 => AdvancementSpec {
+        86 => AdvancementSpec {
             id:           "minecraft:adventure/sniper_duel",
-            parent_id:    68,
+            parent_id:    67,
             tree:         "adventure",
             title:        "Sniper Duel",
             description:  "Kill a Skeleton from at least 50 meters away",
@@ -1011,9 +1001,9 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             y:            -7.5,
             xp_reward:    50,
         },
-        88 => AdvancementSpec {
+        87 => AdvancementSpec {
             id:           "minecraft:adventure/bullseye",
-            parent_id:    68,
+            parent_id:    67,
             tree:         "adventure",
             title:        "Bullseye",
             description:  "Hit the bullseye of a Target block from at least 30 meters away",
@@ -1023,9 +1013,9 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             y:            -6.5,
             xp_reward:    50,
         },
-        89 => AdvancementSpec {
+        88 => AdvancementSpec {
             id:           "minecraft:adventure/spyglass_at_dragon",
-            parent_id:    65,
+            parent_id:    64,
             tree:         "adventure",
             title:        "Is It a Plane?",
             description:  "Look at the Ender Dragon through a Spyglass",
@@ -1033,9 +1023,9 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             x:            3.0,
             y:            -10.0,
         },
-        90 => AdvancementSpec {
+        89 => AdvancementSpec {
             id:           "minecraft:adventure/revaulting",
-            parent_id:    84,
+            parent_id:    83,
             tree:         "adventure",
             title:        "Revaulting",
             description:  "Unlock an Ominous Vault with an Ominous Trial Key",
@@ -1044,9 +1034,9 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             x:            3.0,
             y:            9.0,
         },
-        91 => AdvancementSpec {
+        90 => AdvancementSpec {
             id:           "minecraft:adventure/overoverkill",
-            parent_id:    63,
+            parent_id:    62,
             tree:         "adventure",
             title:        "Over-Overkill",
             description:  "Deal 50 hearts of damage in a single hit using the Mace",
@@ -1056,14 +1046,55 @@ fn adv_spec_adventure_b(idx: i64) -> AdvancementSpec {
             y:            11.0,
             xp_reward:    50,
         },
+        91 => AdvancementSpec {
+            id:           "minecraft:adventure/brush_armadillo",
+            parent_id:    48,
+            tree:         "adventure",
+            title:        "Isn't It Scute?",
+            description:  "Get Armadillo Scutes from an Armadillo using a Brush",
+            icon_item_id: adv_icon("minecraft:armadillo_scute"),
+            x:            1.0,
+            y:            8.0,
+        },
+        92 => AdvancementSpec {
+            id:           "minecraft:adventure/heart_transplanter",
+            parent_id:    48,
+            tree:         "adventure",
+            title:        "Heart Transplanter",
+            description:  "Place a Creaking Heart with the correct alignment between two Pale Oak Log blocks",
+            icon_item_id: adv_icon("minecraft:creaking_heart"),
+            x:            1.0,
+            y:            9.0,
+        },
+        93 => AdvancementSpec {
+            id:           "minecraft:adventure/spear_many_mobs",
+            parent_id:    51,
+            tree:         "adventure",
+            title:        "Mob Kabob",
+            description:  "Hit five mobs in the same Charge attack using the Spear",
+            icon_item_id: adv_icon("minecraft:iron_spear"),
+            frame_type:   ADV_FRAME_GOAL,
+            x:            2.0,
+            y:            -4.5,
+        },
+        94 => AdvancementSpec {
+            id:           "minecraft:adventure/use_lodestone",
+            parent_id:    48,
+            tree:         "adventure",
+            title:        "Country Lode, Take Me Home",
+            description:  "Use a Compass on a Lodestone",
+            icon_item_id: adv_icon("minecraft:lodestone"),
+            x:            1.0,
+            y:            10.0,
+        },
         _ => AdvancementSpec {},
     };
 }
 
-// Husbandry tab (92..121, 30 advancements).
+// Husbandry tab (95..125, 31 advancements).
 fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
     return match idx {
-        92 => AdvancementSpec {
+        95 => AdvancementSpec {
             id:               "minecraft:husbandry/root",
             parent_id:        -1,
             tree:             "husbandry",
@@ -1077,39 +1108,40 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             show_toast:       false,
             announce_to_chat: false,
         },
-        93 => AdvancementSpec {
+        96 => AdvancementSpec {
             id:           "minecraft:husbandry/safely_harvest_honey",
-            parent_id:    92,
+            parent_id:    95,
             tree:         "husbandry",
             title:        "Bee Our Guest",
-            description:  "Use a Campfire to collect Honey from a Beehive without aggravating Bees",
+            description:  "Use a Campfire to collect Honey from a Beehive using a Glass Bottle without aggravating the Bees",
             icon_item_id: adv_icon("minecraft:honey_bottle"),
             x:            1.0,
             y:            -5.5,
         },
-        94 => AdvancementSpec {
+        97 => AdvancementSpec {
             id:           "minecraft:husbandry/breed_an_animal",
-            parent_id:    92,
+            parent_id:    95,
             tree:         "husbandry",
             title:        "The Parrots and the Bats",
             description:  "Breed two animals together",
-            icon_item_id: item::ITEM_WHEAT,
+            icon_item_id: adv_icon("minecraft:wheat"),
             x:            1.0,
             y:            -4.5,
         },
-        95 => AdvancementSpec {
+        98 => AdvancementSpec {
             id:           "minecraft:husbandry/allay_deliver_item_to_player",
-            parent_id:    92,
+            parent_id:    95,
             tree:         "husbandry",
             title:        "You've Got a Friend in Me",
             description:  "Have an Allay deliver items to you",
             icon_item_id: adv_icon("minecraft:cookie"),
             x:            1.0,
             y:            -3.5,
+            hidden:       true,
         },
-        96 => AdvancementSpec {
+        99 => AdvancementSpec {
             id:           "minecraft:husbandry/ride_a_boat_with_a_goat",
-            parent_id:    92,
+            parent_id:    95,
             tree:         "husbandry",
             title:        "Whatever Floats Your Goat!",
             description:  "Get in a Boat and float with a Goat",
@@ -1117,9 +1149,9 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            -2.5,
         },
-        97 => AdvancementSpec {
+        100 => AdvancementSpec {
             id:           "minecraft:husbandry/tame_an_animal",
-            parent_id:    92,
+            parent_id:    95,
             tree:         "husbandry",
             title:        "Best Friends Forever",
             description:  "Tame an animal",
@@ -1127,9 +1159,9 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            -1.5,
         },
-        98 => AdvancementSpec {
+        101 => AdvancementSpec {
             id:           "minecraft:husbandry/make_a_sign_glow",
-            parent_id:    92,
+            parent_id:    95,
             tree:         "husbandry",
             title:        "Glow and Behold!",
             description:  "Make the text of any kind of sign glow",
@@ -1137,9 +1169,9 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            -0.5,
         },
-        99 => AdvancementSpec {
+        102 => AdvancementSpec {
             id:           "minecraft:husbandry/fishy_business",
-            parent_id:    92,
+            parent_id:    95,
             tree:         "husbandry",
             title:        "Fishy Business",
             description:  "Catch a fish",
@@ -1147,19 +1179,19 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            0.5,
         },
-        100 => AdvancementSpec {
+        103 => AdvancementSpec {
             id:           "minecraft:husbandry/silk_touch_nest",
-            parent_id:    92,
+            parent_id:    95,
             tree:         "husbandry",
             title:        "Total Beelocation",
-            description:  "Move a Bee Nest, with 3 Bees inside, using Silk Touch",
+            description:  "Move a Bee Nest or Beehive, with 3 Bees inside, using Silk Touch",
             icon_item_id: adv_icon("minecraft:bee_nest"),
             x:            1.0,
             y:            1.5,
         },
-        101 => AdvancementSpec {
+        104 => AdvancementSpec {
             id:           "minecraft:husbandry/tadpole_in_a_bucket",
-            parent_id:    92,
+            parent_id:    95,
             tree:         "husbandry",
             title:        "Bukkit Bukkit",
             description:  "Catch a Tadpole in a Bucket",
@@ -1167,29 +1199,30 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             x:            1.0,
             y:            2.5,
         },
-        102 => AdvancementSpec {
+        105 => AdvancementSpec {
             id:           "minecraft:husbandry/obtain_sniffer_egg",
-            parent_id:    92,
+            parent_id:    95,
             tree:         "husbandry",
             title:        "Smells Interesting",
             description:  "Obtain a Sniffer Egg",
             icon_item_id: adv_icon("minecraft:sniffer_egg"),
             x:            1.0,
             y:            3.5,
+            hidden:       true,
         },
-        103 => AdvancementSpec {
+        106 => AdvancementSpec {
             id:           "minecraft:husbandry/plant_seed",
-            parent_id:    92,
+            parent_id:    95,
             tree:         "husbandry",
             title:        "A Seedy Place",
             description:  "Plant a seed and watch it grow",
-            icon_item_id: adv_icon("minecraft:wheat_seeds"),
+            icon_item_id: adv_icon("minecraft:wheat"),
             x:            1.0,
             y:            4.5,
         },
-        104 => AdvancementSpec {
+        107 => AdvancementSpec {
             id:           "minecraft:husbandry/wax_on",
-            parent_id:    93,
+            parent_id:    96,
             tree:         "husbandry",
             title:        "Wax On",
             description:  "Apply Honeycomb to a Copper block!",
@@ -1197,9 +1230,9 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            -5.0,
         },
-        105 => AdvancementSpec {
+        108 => AdvancementSpec {
             id:           "minecraft:husbandry/bred_all_animals",
-            parent_id:    94,
+            parent_id:    97,
             tree:         "husbandry",
             title:        "Two by Two",
             description:  "Breed all the animals!",
@@ -1209,31 +1242,32 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             y:            -4.0,
             xp_reward:    100,
         },
-        106 => AdvancementSpec {
+        109 => AdvancementSpec {
             id:           "minecraft:husbandry/allay_deliver_cake_to_note_block",
-            parent_id:    95,
+            parent_id:    98,
             tree:         "husbandry",
             title:        "Birthday Song",
             description:  "Have an Allay drop a Cake at a Note Block",
             icon_item_id: adv_icon("minecraft:note_block"),
             x:            2.0,
             y:            -3.0,
+            hidden:       true,
         },
-        107 => AdvancementSpec {
+        110 => AdvancementSpec {
             id:           "minecraft:husbandry/complete_catalogue",
-            parent_id:    97,
+            parent_id:    100,
             tree:         "husbandry",
             title:        "A Complete Catalogue",
-            description:  "Tame all cat variants!",
+            description:  "Tame all Cat variants!",
             icon_item_id: adv_icon("minecraft:cod"),
             frame_type:   ADV_FRAME_CHALLENGE,
             x:            2.0,
             y:            -2.0,
             xp_reward:    50,
         },
-        108 => AdvancementSpec {
+        111 => AdvancementSpec {
             id:           "minecraft:husbandry/whole_pack",
-            parent_id:    97,
+            parent_id:    100,
             tree:         "husbandry",
             title:        "The Whole Pack",
             description:  "Tame one of each Wolf variant",
@@ -1243,29 +1277,29 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             y:            -1.0,
             xp_reward:    50,
         },
-        109 => AdvancementSpec {
+        112 => AdvancementSpec {
             id:           "minecraft:husbandry/repair_wolf_armor",
-            parent_id:    97,
+            parent_id:    100,
             tree:         "husbandry",
             title:        "Good as New",
-            description:  "Repair a damaged Wolf Armor using Armadillo Scutes",
+            description:  "Fully repair damaged Wolf Armor using Armadillo Scutes",
             icon_item_id: adv_icon("minecraft:wolf_armor"),
             x:            2.0,
             y:            0.0,
         },
-        110 => AdvancementSpec {
+        113 => AdvancementSpec {
             id:           "minecraft:husbandry/tactical_fishing",
-            parent_id:    99,
+            parent_id:    102,
             tree:         "husbandry",
             title:        "Tactical Fishing",
-            description:  "Catch a Fish without a Fishing Rod!",
+            description:  "Catch a Fish... without a Fishing Rod!",
             icon_item_id: adv_icon("minecraft:pufferfish_bucket"),
             x:            2.0,
             y:            1.0,
         },
-        111 => AdvancementSpec {
+        114 => AdvancementSpec {
             id:           "minecraft:husbandry/leash_all_frog_variants",
-            parent_id:    101,
+            parent_id:    104,
             tree:         "husbandry",
             title:        "When the Squad Hops into Town",
             description:  "Get each Frog variant on a Lead",
@@ -1273,53 +1307,54 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             x:            2.0,
             y:            2.0,
         },
-        112 => AdvancementSpec {
+        115 => AdvancementSpec {
             id:           "minecraft:husbandry/feed_snifflet",
-            parent_id:    102,
+            parent_id:    105,
             tree:         "husbandry",
             title:        "Little Sniffs",
             description:  "Feed a Snifflet",
             icon_item_id: adv_icon("minecraft:torchflower_seeds"),
             x:            2.0,
             y:            3.0,
+            hidden:       true,
         },
-        113 => AdvancementSpec {
+        116 => AdvancementSpec {
             id:           "minecraft:husbandry/balanced_diet",
-            parent_id:    103,
+            parent_id:    106,
             tree:         "husbandry",
             title:        "A Balanced Diet",
             description:  "Eat everything that is edible, even if it's not good for you",
-            icon_item_id: item::ITEM_APPLE,
+            icon_item_id: adv_icon("minecraft:apple"),
             frame_type:   ADV_FRAME_CHALLENGE,
             x:            2.0,
             y:            4.0,
             xp_reward:    100,
         },
-        114 => AdvancementSpec {
+        117 => AdvancementSpec {
             id:           "minecraft:husbandry/obtain_netherite_hoe",
-            parent_id:    103,
+            parent_id:    106,
             tree:         "husbandry",
             title:        "Serious Dedication",
-            description:  "Use a Netherite Ingot to upgrade a Hoe, and reevaluate your life choices",
+            description:  "Use a Netherite Ingot to upgrade a Hoe, and then reevaluate your life choices",
             icon_item_id: adv_icon("minecraft:netherite_hoe"),
             frame_type:   ADV_FRAME_CHALLENGE,
             x:            2.0,
             y:            5.0,
             xp_reward:    100,
         },
-        115 => AdvancementSpec {
+        118 => AdvancementSpec {
             id:           "minecraft:husbandry/wax_off",
-            parent_id:    104,
+            parent_id:    107,
             tree:         "husbandry",
             title:        "Wax Off",
-            description:  "Scrape Wax off a Copper block!",
-            icon_item_id: item::ITEM_STONE_AXE,
+            description:  "Scrape Wax off of a Copper block!",
+            icon_item_id: adv_icon("minecraft:stone_axe"),
             x:            3.0,
             y:            -5.0,
         },
-        116 => AdvancementSpec {
+        119 => AdvancementSpec {
             id:           "minecraft:husbandry/remove_wolf_armor",
-            parent_id:    109,
+            parent_id:    100,
             tree:         "husbandry",
             title:        "Shear Brilliance",
             description:  "Remove Wolf Armor from a Wolf using Shears",
@@ -1327,9 +1362,9 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             x:            3.0,
             y:            0.0,
         },
-        117 => AdvancementSpec {
+        120 => AdvancementSpec {
             id:           "minecraft:husbandry/axolotl_in_a_bucket",
-            parent_id:    110,
+            parent_id:    113,
             tree:         "husbandry",
             title:        "The Cutest Predator",
             description:  "Catch an Axolotl in a Bucket",
@@ -1337,9 +1372,9 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             x:            3.0,
             y:            1.0,
         },
-        118 => AdvancementSpec {
+        121 => AdvancementSpec {
             id:           "minecraft:husbandry/froglights",
-            parent_id:    111,
+            parent_id:    114,
             tree:         "husbandry",
             title:        "With Our Powers Combined!",
             description:  "Have all Froglights in your inventory",
@@ -1347,37 +1382,47 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
             frame_type:   ADV_FRAME_CHALLENGE,
             x:            3.0,
             y:            2.0,
-            xp_reward:    100,
         },
-        119 => AdvancementSpec {
+        122 => AdvancementSpec {
             id:           "minecraft:husbandry/plant_any_sniffer_seed",
-            parent_id:    112,
+            parent_id:    115,
             tree:         "husbandry",
             title:        "Planting the Past",
             description:  "Plant any Sniffer seed",
             icon_item_id: adv_icon("minecraft:pitcher_pod"),
             x:            3.0,
             y:            3.0,
+            hidden:       true,
         },
-        120 => AdvancementSpec {
+        123 => AdvancementSpec {
             id:           "minecraft:husbandry/kill_axolotl_target",
-            parent_id:    117,
+            parent_id:    120,
             tree:         "husbandry",
             title:        "The Healing Power of Friendship!",
-            description:  "Team up with an axolotl and win a fight",
+            description:  "Team up with an Axolotl and win a fight",
             icon_item_id: adv_icon("minecraft:tropical_fish_bucket"),
             x:            4.0,
             y:            1.0,
         },
-        121 => AdvancementSpec {
-            id:           "minecraft:husbandry/brush_armadillo",
-            parent_id:    92,
+        124 => AdvancementSpec {
+            id:           "minecraft:husbandry/place_dried_ghast_in_water",
+            parent_id:    95,
             tree:         "husbandry",
-            title:        "Isn't It Scute?",
-            description:  "Get Armadillo Scutes from an Armadillo using a Brush",
-            icon_item_id: adv_icon("minecraft:armadillo_scute"),
+            title:        "Stay Hydrated!",
+            description:  "Place a Dried Ghast block into water",
+            icon_item_id: adv_icon("minecraft:dried_ghast"),
             x:            1.0,
             y:            5.5,
+        },
+        125 => AdvancementSpec {
+            id:           "minecraft:husbandry/uh_oh",
+            parent_id:    95,
+            tree:         "husbandry",
+            title:        "Uh Oh",
+            description:  "Have a Sulfur Cube absorb a TNT block",
+            icon_item_id: adv_icon("minecraft:tnt"),
+            x:            1.0,
+            y:            6.5,
         },
         _ => AdvancementSpec {},
     };
@@ -1385,10 +1430,10 @@ fn adv_spec_husbandry(idx: i64) -> AdvancementSpec {
 
 fn advancement_spec_at(idx: i64) -> AdvancementSpec {
     if idx >= 0 && idx < 16 { return adv_spec_story(idx); }
-    if idx >= 16 && idx < 40 { return adv_spec_nether(idx); }
-    if idx >= 40 && idx < 49 { return adv_spec_end(idx); }
-    if idx >= 49 && idx < 71 { return adv_spec_adventure_a(idx); }
-    if idx >= 71 && idx < 92 { return adv_spec_adventure_b(idx); }
-    if idx >= 92 && idx < ADV_COUNT { return adv_spec_husbandry(idx); }
+    if idx >= 16 && idx < 39 { return adv_spec_nether(idx); }
+    if idx >= 39 && idx < 48 { return adv_spec_end(idx); }
+    if idx >= 48 && idx < 72 { return adv_spec_adventure_a(idx); }
+    if idx >= 72 && idx < 95 { return adv_spec_adventure_b(idx); }
+    if idx >= 95 && idx < ADV_COUNT { return adv_spec_husbandry(idx); }
     return AdvancementSpec {};
 }
