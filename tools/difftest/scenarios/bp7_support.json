@@ -1,0 +1,94 @@
+[
+  {
+    "name": "torch_and_wall_torch_support_break",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 4 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 4 65 4 minecraft:torch"},
+      {"action": "command", "cmd": "setblock 5 64 4 minecraft:wall_torch[facing=east]"},
+      {"action": "wait", "seconds": 0.2},
+      {"action": "command", "cmd": "setblock 4 64 4 minecraft:air"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "rail_carpet_sign_banner_support",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 10 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 10 65 4 minecraft:rail[shape=north_south]"},
+      {"action": "command", "cmd": "setblock 12 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 12 65 4 minecraft:red_carpet"},
+      {"action": "command", "cmd": "setblock 14 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 14 65 4 minecraft:oak_sign[rotation=0]"},
+      {"action": "command", "cmd": "setblock 16 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 16 65 4 minecraft:white_banner[rotation=0]"},
+      {"action": "wait", "seconds": 0.2},
+      {"action": "command", "cmd": "setblock 10 64 4 minecraft:air"},
+      {"action": "command", "cmd": "setblock 12 64 4 minecraft:air"},
+      {"action": "command", "cmd": "setblock 14 64 4 minecraft:air"},
+      {"action": "command", "cmd": "setblock 16 64 4 minecraft:air"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "redstone_button_lever_ladder_support",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 20 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 20 65 4 minecraft:redstone_wire"},
+      {"action": "command", "cmd": "setblock 21 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 21 65 4 minecraft:repeater[facing=north,delay=1]"},
+      {"action": "command", "cmd": "setblock 22 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 22 65 4 minecraft:comparator[facing=north,mode=compare]"},
+      {"action": "command", "cmd": "setblock 23 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 24 64 4 minecraft:ladder[facing=east]"},
+      {"action": "command", "cmd": "setblock 23 65 4 minecraft:lever[face=floor,facing=north]"},
+      {"action": "command", "cmd": "setblock 23 64 5 minecraft:stone_button[face=wall,facing=south]"},
+      {"action": "wait", "seconds": 0.2},
+      {"action": "command", "cmd": "setblock 20 64 4 minecraft:air"},
+      {"action": "command", "cmd": "setblock 21 64 4 minecraft:air"},
+      {"action": "command", "cmd": "setblock 22 64 4 minecraft:air"},
+      {"action": "command", "cmd": "setblock 23 64 4 minecraft:air"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "observer_two_tick_pulse_and_neighbor_order",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 30 64 4 minecraft:observer[facing=west,powered=false]"},
+      {"action": "command", "cmd": "setblock 31 64 4 minecraft:redstone_lamp[lit=false]"},
+      {"action": "wait", "seconds": 0.2},
+      {"action": "command", "cmd": "setblock 29 64 4 minecraft:stone"},
+      {"action": "wait", "seconds": 0.5}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "plants_cactus_sugarcane_snow_support",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 36 63 4 minecraft:sand"},
+      {"action": "command", "cmd": "setblock 36 64 4 minecraft:cactus"},
+      {"action": "command", "cmd": "setblock 37 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 40 63 4 minecraft:sand"},
+      {"action": "command", "cmd": "setblock 41 63 4 minecraft:water"},
+      {"action": "command", "cmd": "setblock 40 64 4 minecraft:sugar_cane"},
+      {"action": "command", "cmd": "setblock 41 63 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 44 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 44 65 4 minecraft:snow[layers=2]"},
+      {"action": "command", "cmd": "setblock 44 64 4 minecraft:ice"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  }
+]
