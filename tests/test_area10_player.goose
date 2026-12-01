@@ -351,6 +351,36 @@ fn test_java_accept_teleportation_and_move_no_snapback() {
     assert(abs(pmgr.players[pidx].z - 1.5) < 0.0001);
 }
 
+fn test_pl6_gamemodes_and_respawn_lifecycle() {
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "PL6Bot", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+
+    // Survival abilities
+    let ab_s = player::abilities_for_gamemode(0, false);
+    assert(!ab_s.invulnerable && !ab_s.may_fly && !ab_s.instabuild && ab_s.may_build && ab_s.flags_byte == 0x00);
+    // Creative abilities
+    let ab_c = player::abilities_for_gamemode(1, true);
+    assert(ab_c.invulnerable && ab_c.flying && ab_c.may_fly && ab_c.instabuild && ab_c.may_build && ab_c.flags_byte == 0x0F);
+    // Adventure abilities
+    let ab_a = player::abilities_for_gamemode(2, false);
+    assert(!ab_a.invulnerable && !ab_a.may_build && ab_a.flags_byte == 0x00);
+    // Spectator abilities
+    let ab_sp = player::abilities_for_gamemode(3, false);
+    assert(ab_sp.invulnerable && ab_sp.flying && ab_sp.may_fly && !ab_sp.instabuild && !ab_sp.may_build && ab_sp.flags_byte == 0x07);
+
+    // Gamemode transitions track previous_gamemode & clear fire/air in Creative/Spectator
+    p.on_fire = true;
+    p.fire_ticks = 80;
+    assert(player::set_player_gamemode(p, 1));
+    assert(p.previous_gamemode == 0 && p.gamemode == 1 && !p.on_fire && p.fire_ticks == 0 && p.meta_dirty);
+    assert(player::set_player_gamemode(p, 3));
+    assert(p.previous_gamemode == 1 && p.gamemode == 3 && p.flying);
+    assert(player::set_player_gamemode(p, 2));
+    assert(p.previous_gamemode == 3 && p.gamemode == 2 && !p.flying);
+    assert(!player::set_player_gamemode(p, 9));
+}
+
 fn run_all() {
     test_attack_cooldown_and_combat_formulas();
     test_hunger_and_starvation_parity();
@@ -358,6 +388,7 @@ fn run_all() {
     test_vitals_drowning_fall_straw_bed_and_iframes();
     test_projectiles_and_explosions();
     test_java_accept_teleportation_and_move_no_snapback();
+    test_pl6_gamemodes_and_respawn_lifecycle();
     print("[PASS] test_area10_player");
 }
 

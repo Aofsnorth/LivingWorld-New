@@ -109,8 +109,17 @@ fn test_gamerules_vanilla_26_3() {
     permission::init_defaults(perms);
     permission::set_op_level(perms, "GM", permission::OP_LEVEL_GAMEMASTER);
 
-    // Verify all 17 vanilla 26.3 gamerules and defaults
-    assert(command::GAMERULE_COUNT == 17);
+    // Verify all 42 vanilla 26.3 gamerules and defaults
+    assert(command::GAMERULE_COUNT == 42);
+    assert(command::g_gamerules.immediate_respawn == false);
+    assert(command::g_gamerules.freeze_damage == true);
+    assert(command::g_gamerules.locator_bar == true);
+    assert(command::g_gamerules.max_command_chain_length == 65536);
+    assert(command::find_gamerule_index("minecraft:show_advancement_messages") == 17);
+    assert(command::find_gamerule_index("minecraft:immediate_respawn") == 18);
+    assert(command::find_gamerule_index("minecraft:respawn_radius") == 14);
+    assert(command::find_gamerule_index("minecraft:advance_time") == 0);
+    assert(command::find_gamerule_index("minecraft:locator_bar") == 36);
     assert(command::g_gamerules.do_daylight_cycle == true);
     assert(command::g_gamerules.do_weather_cycle == true);
     assert(command::g_gamerules.keep_inventory == false);

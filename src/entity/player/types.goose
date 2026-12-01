@@ -150,9 +150,13 @@ struct Player {
     lava_tick_cooldown:        i32                 = 0,
     void_tick_cooldown:        i32                 = 0,
     gamemode:                  i32                 = 0, // 0=survival, 1=creative, 2=adventure, 3=spectator
+    previous_gamemode:         i32                 = -1,
     health:                    f32                 = 20.0,
     max_health:                f32                 = 20.0,
     alive:                     bool                = true,
+    death_ticks:               i32                 = 0,
+    has_last_death:            bool                = false,
+    last_death_pos:            i32[3]              = [0; 3],
     online:                    bool                = true,
     java_spawned:              bool                = false,
     bedrock_spawned:           bool                = false,
