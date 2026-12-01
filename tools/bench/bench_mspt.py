@@ -872,9 +872,12 @@ class ScheduledJavaBot(Java263Bot):
                 self.tx_bytes += len(wire)
         self.pos = [round(x, 3), round(y, 3), round(z, 3)]
 
+    _FAST_PLAY_PIDS = frozenset((0x20, 0x2D, 0x3E, 0x0B, 0x32, 0x49, 0x2E))
+
     def drain_nonblocking(self) -> int:
-        """Read all currently available socket bytes and process complete framed packets."""
+        """Read all available socket bytes and process complete frames with O(1) cursor slicing."""
         drained = 0
+        rx_buf = self.rx_buf
         while True:
             try:
                 chunk = self.sock.recv(65536)
@@ -882,40 +885,72 @@ class ScheduledJavaBot(Java263Bot):
                 break
             if not chunk:
                 raise EOFError("Connection closed by server")
-            self.rx_buf.extend(chunk)
-        while True:
-            buf_len = len(self.rx_buf)
-            if buf_len == 0:
-                break
-            prefix_len = 0
-            for i in range(min(5, buf_len)):
-                if not (self.rx_buf[i] & 0x80):
-                    prefix_len = i + 1
+            rx_buf.extend(chunk)
+        buf_len = len(rx_buf)
+        if buf_len == 0:
+            return 0
+        off = 0
+        rx_packets = 0
+        rx_bytes = 0
+        comp_thresh = self.compression_threshold
+        fast_pids = self._FAST_PLAY_PIDS
+        while off < buf_len:
+            # Inline VarInt frame length decode without slicing rx_buf.
+            frame_len = 0
+            shift = 0
+            pos = off
+            complete = False
+            while pos < buf_len and shift < 35:
+                b = rx_buf[pos]
+                pos += 1
+                frame_len |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    complete = True
                     break
-            if prefix_len == 0:
-                if buf_len >= 5:
+                shift += 7
+            if not complete:
+                if pos - off >= 5:
                     raise ValueError("Frame length VarInt too long")
                 break
-            frame_len, _ = decode_varint_from_buf(self.rx_buf)
             if not 0 < frame_len <= 8 * 1024 * 1024:
                 raise ValueError(f"Invalid frame length {frame_len}")
-            total_len = prefix_len + frame_len
-            if buf_len < total_len:
+            end = pos + frame_len
+            if end > buf_len:
                 break
-            frame = bytes(self.rx_buf[prefix_len:total_len])
-            del self.rx_buf[:total_len]
-            if self.compression_threshold >= 0:
-                data_len, pos = decode_varint_from_buf(frame, 0)
-                raw = frame[pos:] if data_len == 0 else zlib.decompress(frame[pos:])
+            total_len = end - off
+            rx_packets += 1
+            rx_bytes += total_len
+            if comp_thresh >= 0:
+                frame = bytes(rx_buf[pos:end])
+                data_len, dpos = decode_varint_from_buf(frame, 0)
+                raw = frame[dpos:] if data_len == 0 else zlib.decompress(frame[dpos:])
+                pid, ppos = decode_varint_from_buf(raw, 0)
+                if pid in fast_pids:
+                    self._handle_play_packet(pid, raw[ppos:])
             else:
-                raw = frame
-            pid, pos = decode_varint_from_buf(raw, 0)
-            data = raw[pos:]
-            with self.net_lock:
-                self.rx_packets += 1
-                self.rx_bytes += total_len
-            self._handle_play_packet(pid, data)
+                # Uncompressed fast path: decode packet ID directly from rx_buf without copying.
+                pid = 0
+                pshift = 0
+                ppos = pos
+                while ppos < end and pshift < 35:
+                    pb = rx_buf[ppos]
+                    ppos += 1
+                    pid |= (pb & 0x7F) << pshift
+                    if not (pb & 0x80):
+                        break
+                    pshift += 7
+                if pid == 0x2E:  # LevelChunkWithLight: increment without copying chunk bytes
+                    self.chunks_received += 1
+                elif pid in fast_pids:
+                    self._handle_play_packet(pid, bytes(rx_buf[ppos:end]))
+            off = end
             drained += 1
+        if off > 0:
+            del rx_buf[:off]
+        if rx_packets:
+            with self.net_lock:
+                self.rx_packets += rx_packets
+                self.rx_bytes += rx_bytes
         return drained
 
     def recv_packet(self) -> tuple[int, bytes]:
@@ -1007,11 +1042,8 @@ class BotSelectorPool:
             SelectorBotSlot(port, i, chunkgen_mode=chunkgen_mode) for i in range(count)
         ]
         self._selector_threads: list[threading.Thread] = []
-        self._dispatch_workers = min(8, max(2, (count + 31) // 32)) if count > 16 else 1
-        self._dispatch_pool: ThreadPoolExecutor | None = (
-            ThreadPoolExecutor(max_workers=self._dispatch_workers, thread_name_prefix="lw_tx")
-            if self._dispatch_workers > 1 else None
-        )
+        self._dispatch_workers = 1
+        self._dispatching = False
         self._connect_thread: threading.Thread | None = None
 
     @property
@@ -1060,8 +1092,13 @@ class BotSelectorPool:
             for slot in registered:
                 self._process_readable(slot, sel)
             while not self.stop.is_set() and sel.get_map():
+                if self._dispatching:
+                    time.sleep(0.0005)
+                    continue
                 events = sel.select(timeout=0.01)
                 for key, _ in events:
+                    if self._dispatching:
+                        break
                     self._process_readable(key.data, sel)
         finally:
             try:
@@ -1110,30 +1147,20 @@ class BotSelectorPool:
             t.start()
 
     def dispatch_movements(self, step: int) -> tuple[int, ...]:
-        """Dispatch one movement + ClientTickEnd per bot with minimal client-side lag."""
-        if self._dispatch_pool is None or self.count <= 16:
-            return tuple(slot.send_movement_fast(step) for slot in self.clients)
-        chunk_size = math.ceil(self.count / self._dispatch_workers)
-        batches = [
-            self.clients[i:i + chunk_size]
-            for i in range(0, self.count, chunk_size)
-        ]
-
-        def _send_batch(batch: list[SelectorBotSlot]) -> list[int]:
-            return [slot.send_movement_fast(step) for slot in batch]
-
-        futures = [self._dispatch_pool.submit(_send_batch, b) for b in batches]
-        all_ns: list[int] = []
-        for fut in futures:
-            all_ns.extend(fut.result())
-        all_ns.sort()
-        return tuple(all_ns)
+        """Dispatch one coalesced movement + ClientTickEnd per bot without GIL contention."""
+        # Yield selector RX threads briefly (~2-8ms) so tick-boundary TX dispatch gets
+        # uncontested GIL and completes well inside MAX_DISPATCH_LAG_NS for bots100/bots300.
+        self._dispatching = True
+        try:
+            sent_ns = [0] * self.count
+            for i, slot in enumerate(self.clients):
+                sent_ns[i] = slot.send_movement_fast(step)
+            return tuple(sent_ns)
+        finally:
+            self._dispatching = False
 
     def close(self):
         self.stop.set()
-        if self._dispatch_pool is not None:
-            self._dispatch_pool.shutdown(wait=True, cancel_futures=True)
-            self._dispatch_pool = None
         if self._connect_thread is not None:
             self._connect_thread.join(timeout=5)
         for t in self._selector_threads:
