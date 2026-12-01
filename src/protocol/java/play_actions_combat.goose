@@ -1,0 +1,328 @@
+// Java Edition Play-state melee combat, critical hit, punch, and food/item-use handlers.
+namespace java_proto;
+
+import math;
+import gameplay.item;
+import gameplay.combat;
+import gameplay.loot;
+import gameplay.experience;
+import gameplay.anticheat;
+import entity.drops;
+import entity.player;
+import entity.mob;
+import entity.boat;
+import entity.vehicle.minecart;
+import plugin.plugin;
+import world.world;
+import world.hunger;
+import protocol.codec;
+import protocol.java_packets;
+import protocol.java.types;
+import protocol.java.transport;
+import protocol.java.play_actions_quickmove;
+import protocol.java.play_world_items;
+
+fn can_java_crit_hit(p: player::Player&, w: world::World&, cd_strength: f64) -> bool {
+    if !combat::is_bedrock_mechanics() && cd_strength <= combat::ATTACK_COOLDOWN_CRIT_THRESHOLD {
+        return false;
+    }
+    if p.riding_entity_id > 0 || p.flying || p.swimming { return false; }
+    if player::has_effect(p, player::EFFECT_BLINDNESS) || player::has_effect(p, player::EFFECT_SLOW_FALLING) {
+        return false;
+    }
+    let in_water = player::is_player_in_water(w, p.x, p.y, p.z);
+    let feet_blk = world::get_block(w, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32);
+    if player::is_crit_blocking_block(feet_blk) { return false; }
+    return combat::is_critical_hit(p.fall_distance > 0.0, p.on_ground, p.sprinting, in_water);
+}
+
+fn handle_java_attack(
+    s:          Server&,
+    c:          JavaConn&,
+    payload:    const u8[:],
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+    mobs:       mob::Store&,
+) {
+    let target_id, _, ok = codec::read_i32(payload, 0);
+    if !ok { return; }
+    let p_atk = pmgr.players[c.player_idx];
+    if p_atk.health <= 0.0 || p_atk.gamemode == GM_SPECTATOR { return; }
+    let atk_slot = p_atk.selected_slot as i64;
+    let held = p_atk.inventory[atk_slot];
+    let held_id = if !item::is_empty(held) { held.item_id } else { item::ITEM_AIR };
+    let base_dmg = combat::weapon_damage(held_id);
+    let cd_strength = player::attack_cooldown_strength(pmgr.players[c.player_idx]);
+    // Query strength first. Vanilla ignores nonexistent targets before
+    // entering Player.attack; an ignored packet cannot spend cooldown.
+    let cd_mult = player::attack_cooldown_multiplier(pmgr.players[c.player_idx]);
+    let scaled_dmg = base_dmg * cd_mult;
+    let is_crit = can_java_crit_hit(pmgr.players[c.player_idx], w, cd_strength);
+    let final_dmg = if is_crit { combat::critical(scaled_dmg) } else { scaled_dmg };
+    let kb = combat::knockback_vector(p_atk.yaw, p_atk.sprinting, 0);
+    let atk_exempt = p_atk.gamemode == GM_CREATIVE || p_atk.ac_profile.exempt;
+
+    let mc_hit, mc_broken = minecart::attack_minecart(
+        minecart::g_minecarts,
+        target_id,
+        final_dmg as f32,
+        p_atk.gamemode == GM_CREATIVE,
+        drop_store,
+        pmgr,
+    );
+    if mc_hit {
+        pmgr.players[c.player_idx].attack_ticks = 0;
+        if !mc_broken {
+            var hurt: u8[>..] = [];
+            java_packets::encode_hurt_animation(hurt, target_id, 0.0);
+            broadcast_play(s, hurt);
+        }
+        return;
+    }
+
+    let bidx = boat::find_by_entity_id(target_id);
+    if bidx >= 0 {
+        let bt = boat::g_boats[bidx];
+        let bdx = bt.x - p_atk.x;
+        let bdy = bt.y - p_atk.y;
+        let bdz = bt.z - p_atk.z;
+        if !atk_exempt && (bdx * bdx + bdy * bdy + bdz * bdz) > 42.25 {
+            return;
+        }
+        pmgr.players[c.player_idx].attack_ticks = 0;
+        let broken, old_rider, drop_item, bx, by, bz = boat::damage_boat(
+            bidx,
+            final_dmg as f32,
+            p_atk.gamemode == GM_CREATIVE,
+            boat::ORIGIN_JAVA,
+        );
+        var bpkt: u8[>..] = [];
+        if broken {
+            if old_rider > 0 {
+                for ri in pmgr.players.len {
+                    if pmgr.players[ri].entity_id == old_rider && pmgr.players[ri].riding_entity_id == target_id {
+                        pmgr.players[ri].riding_entity_id = -1;
+                        break;
+                    }
+                }
+                java_packets::encode_set_passengers(bpkt, target_id, 0);
+            }
+            java_packets::encode_remove_entity(bpkt, target_id);
+            java_packets::encode_sound(bpkt, "minecraft:block.wood.break", SOUND_CAT_PLAYERS, bx, by, bz, 0.8, 1.0, 0);
+            broadcast_play(s, bpkt);
+            if p_atk.gamemode != GM_CREATIVE && drop_item != item::ITEM_AIR {
+                let _ = drops::spawn(drop_store, bx, by + 0.3, bz, item::ItemStack { item_id: drop_item, count: 1 });
+            }
+        } else {
+            java_packets::encode_hurt_animation(bpkt, target_id, 0.0);
+            java_packets::encode_sound(bpkt, "minecraft:block.wood.hit", SOUND_CAT_PLAYERS, bx, by, bz, 0.8, 1.0, 0);
+            broadcast_play(s, bpkt);
+        }
+        return;
+    }
+
+    let midx = mob::find_by_entity_id(mobs, target_id);
+    if midx >= 0 {
+        let m = mobs.mobs[midx];
+        if !anticheat::check_player_attack(p_atk.username, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, m.x, m.y + 0.9, m.z, atk_exempt) {
+            return;
+        }
+        if !plugin::emit_attack(p_atk.username, "mob", final_dmg as f32) {
+            return;
+        }
+        pmgr.players[c.player_idx].attack_ticks = 0;
+        if pmgr.players[c.player_idx].gamemode != GM_CREATIVE {
+            hunger::exhaust_attack(pmgr.players[c.player_idx].hunger_state);
+        }
+        if pmgr.players[c.player_idx].sprinting {
+            pmgr.players[c.player_idx].sprinting = false;
+            pmgr.players[c.player_idx].meta_dirty = true;
+        }
+        let _, dealt, killed = mob::damage_mob_by_attacker(mobs, midx, p_atk.entity_id, final_dmg as f32, kb.x, kb.z);
+        let is_knockback = p_atk.sprinting && cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD;
+        let is_sweep = dealt && combat::is_sweep_attack(held_id, cd_strength, p_atk.on_ground, is_crit, p_atk.sprinting);
+        broadcast_player_attack_sound(s, pmgr, c.player_idx, dealt, is_crit, is_knockback, is_sweep, cd_strength);
+        if dealt {
+            var hurt: u8[>..] = [];
+            java_packets::encode_hurt_animation(hurt, target_id, 0.0);
+            if is_crit {
+                java_packets::encode_animate_effect(hurt, target_id, ANIM_CRIT_EFFECT);
+            }
+            broadcast_play(s, hurt);
+            if killed {
+                var mdrops: item::ItemStack[>..] = [];
+                let xp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[midx].kind), w.rng_state, mdrops);
+                for ds in mdrops {
+                    if !item::is_empty(ds) {
+                        let _ = drops::spawn(drop_store, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z, ds);
+                    }
+                }
+                if xp > 0 {
+                    pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, xp);
+                    let xs = pmgr.players[c.player_idx].xp_state;
+                    var xpkt: u8[>..] = [];
+                    java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
+                    send_conn(c, xpkt);
+                }
+            }
+            if is_sweep {
+                let sw_dmg = combat::vanilla_sweep_damage(base_dmg, 0);
+                if sw_dmg > 0.0 {
+                    let cx = m.x;
+                    let cy = m.y;
+                    let cz = m.z;
+                    for si in mobs.mobs.len {
+                        if si == midx || !mobs.mobs[si].alive { continue; }
+                        let dy = mobs.mobs[si].y - cy;
+                        if dy > 1.0 || dy < -1.0 { continue; }
+                        let sdx = mobs.mobs[si].x - cx;
+                        let sdz = mobs.mobs[si].z - cz;
+                        if sdx * sdx + sdz * sdz > 1.0 { continue; }
+                        let _, sdealt, skilled = mob::damage_mob_by_attacker(mobs, si, p_atk.entity_id, sw_dmg as f32, 0.0, 0.0);
+                        if sdealt {
+                            var shurt: u8[>..] = [];
+                            java_packets::encode_hurt_animation(shurt, mobs.mobs[si].entity_id, 0.0);
+                            broadcast_play(s, shurt);
+                            if skilled {
+                                var sdrops: item::ItemStack[>..] = [];
+                                let sxp = loot::eval_mob_loot_all(mob::kind_to_id(mobs.mobs[si].kind), w.rng_state, sdrops);
+                                for ds in sdrops {
+                                    if !item::is_empty(ds) {
+                                        let _ = drops::spawn(drop_store, mobs.mobs[si].x, mobs.mobs[si].y + 0.5, mobs.mobs[si].z, ds);
+                                    }
+                                }
+                                if sxp > 0 {
+                                    pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, sxp);
+                                    let xs = pmgr.players[c.player_idx].xp_state;
+                                    var xpkt: u8[>..] = [];
+                                    java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
+                                    send_conn(c, xpkt);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        // PvP against another online player (Java or Bedrock) with vanilla knockback
+        for ti in pmgr.players.len {
+            if ti != c.player_idx && pmgr.players[ti].online && pmgr.players[ti].entity_id == target_id {
+                let vt = pmgr.players[ti];
+                if !anticheat::check_player_attack(p_atk.username, p_atk.x, p_atk.y, p_atk.z, p_atk.yaw, p_atk.pitch, vt.x, vt.y + 1.0, vt.z, atk_exempt) {
+                    break;
+                }
+                if !plugin::emit_attack(p_atk.username, vt.username, final_dmg as f32) {
+                    break;
+                }
+                pmgr.players[c.player_idx].attack_ticks = 0;
+                if pmgr.players[c.player_idx].gamemode != GM_CREATIVE {
+                    hunger::exhaust_attack(pmgr.players[c.player_idx].hunger_state);
+                }
+                if pmgr.players[c.player_idx].sprinting {
+                    pmgr.players[c.player_idx].sprinting = false;
+                    pmgr.players[c.player_idx].meta_dirty = true;
+                }
+                player::record_damage_cause(pmgr.players[ti], "player", p_atk.username);
+                let dealt, _ = player::apply_melee_damage(pmgr.players[ti], scaled_dmg, is_crit, held_id);
+                let is_knockback = p_atk.sprinting && cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD;
+                if dealt > 0.0 {
+                    let is_sweep = combat::is_sweep_attack(held_id, cd_strength, p_atk.on_ground, is_crit, p_atk.sprinting);
+                    if pmgr.players[ti].edition == version::Edition.Java {
+                        // Grounded non-sprint knockback uses the direction between the
+                        // players, independently of the attacker's sweep-particle yaw.
+                        let dx = p_atk.x - vt.x;
+                        let dz = p_atk.z - vt.z;
+                        let grounded_hit = vt.on_ground && !p_atk.sprinting && (dx != 0.0 || dz != 0.0);
+                        const HIT_KNOCKBACK: f32 = 0.4;
+                        let hit_motion = if grounded_hit {
+                            let motion = combat::Vec3 { x: vt.motion_x, y: vt.motion_y, z: vt.motion_z };
+                            combat::knockback(motion, HIT_KNOCKBACK, dx, dz, 0.0, true)
+                        } else { kb };
+                        sync_player_melee_hit(
+                            s,
+                            pmgr,
+                            c.player_idx,
+                            ti,
+                            dealt,
+                            cd_strength,
+                            is_crit,
+                            is_knockback,
+                            is_sweep,
+                            hit_motion.x,
+                            hit_motion.y,
+                            hit_motion.z,
+                        );
+                        if is_crit {
+                            var jcrit: u8[>..] = [];
+                            java_packets::encode_animate_effect(jcrit, target_id, ANIM_CRIT_EFFECT);
+                            broadcast_play(s, jcrit);
+                        }
+                    } else {
+                        broadcast_player_attack_sound(s, pmgr, c.player_idx, true, is_crit, is_knockback, is_sweep, cd_strength);
+                        pmgr.players[ti].pending_kb = true;
+                        pmgr.players[ti].pending_kb_x = kb.x;
+                        pmgr.players[ti].pending_kb_y = kb.y;
+                        pmgr.players[ti].pending_kb_z = kb.z;
+                        pmgr.players[ti].pending_hurt = true;
+                        pmgr.players[ti].pending_hurt_yaw = pmgr.players[c.player_idx].yaw;
+                        if is_crit { pmgr.players[ti].pending_crit = true; }
+                    }
+                } else {
+                    broadcast_player_attack_sound(s, pmgr, c.player_idx, false, false, false, false, cd_strength);
+                }
+                break;
+            }
+        }
+    }
+}
+
+fn handle_java_use_item(
+    s:          Server&,
+    c:          JavaConn&,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+) {
+    let slot = pmgr.players[c.player_idx].selected_slot as i64;
+    if try_use_java_bucket(s, c, slot, false, 0, 0, 0, 1, w, pmgr, drop_store) {
+        return;
+    }
+    let held = pmgr.players[c.player_idx].inventory[slot];
+    if !item::is_empty(held) {
+        let pr = item::props(held.item_id);
+        let always = item::always_edible(held.item_id);
+        if pr.food_points > 0 && (pmgr.players[c.player_idx].hunger_state.food < 20 || always || pmgr.players[c.player_idx].gamemode == GM_CREATIVE) {
+            hunger::eat(pmgr.players[c.player_idx].hunger_state, pr.food_points, pr.food_saturation);
+            if held.item_id == item::id_by_name("golden_apple") || held.item_id == item::id_by_name("enchanted_golden_apple") {
+                let _ = player::apply_effect(pmgr.players[c.player_idx], player::EFFECT_REGENERATION, 1, 100);
+            }
+            if pmgr.players[c.player_idx].gamemode != GM_CREATIVE {
+                if pmgr.players[c.player_idx].inventory[slot].count <= 1 {
+                    pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
+                    pmgr.players[c.player_idx].attack_ticks = 0;
+                } else {
+                    pmgr.players[c.player_idx].inventory[slot].count--;
+                }
+                sync_hotbar(c, pmgr.players[c.player_idx]);
+            }
+            var hpkt: u8[>..] = [];
+            let p = pmgr.players[c.player_idx];
+            java_packets::encode_set_health(hpkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+            send_conn(c, hpkt);
+        }
+    }
+}
+
+fn handle_java_punch(s: Server&, c: JavaConn&, payload: const u8[:], pmgr: player::Manager&) {
+    // Java 26.3 punch is the empty-payload attack reset, not merely an
+    // observer animation. Oracle punch immediately before attack yields
+    // the zero-tick strength (0.21 HP bare hand, 1.21 HP iron sword).
+    if payload.len != 0 { return; }
+    pmgr.players[c.player_idx].attack_ticks = 0;
+    pmgr.players[c.player_idx].pending_swing = true;
+    var anim: u8[>..] = [];
+    java_packets::encode_entity_animation(anim, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
+    broadcast_play_except(s, c.fd, anim);
+}
