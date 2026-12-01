@@ -1,5 +1,33 @@
 # LivingWorld-New Known Blockers & Upstream Limitations
 
+> **Reconciled: 2026-12-01 against `main @ 5cfecc3`** (Java Edition `26.3` / Protocol `777` / Data Version `5023`, Bedrock Edition `26.66` / `1.26.66` / Protocol `2225`).
+
+## Active Blockers & Open Gaps on `5cfecc3` (Authoritative Summary)
+
+1. **Official BDS `1.26.66.1` Authenticated NetherNet Login (`packetId: 1`) [OPEN — External Auth]**: Official BDS `1.26.66.1` logs `NetherNet is the only supported transport type` and rejects all unauthenticated/synthetic offline `Login` payloads (`readNoHeader failed! packetId: 1`, 6 saved attempts). Unblocking live BDS gameplay oracle captures requires a licensed, service-authenticated Xbox Live / PlayFab `GameServerToken` (`docs/BEDROCK_LOGIN_EVIDENCE.md`).
+2. **Upstream `steel_bridge.dll` Overworld-Only FFI & `0.2771%` Residual Block-State Delta [OPEN — Upstream]**: Prebuilt `src/native/steel_bridge.dll` (`SteelMC 0.16.0+mc26.3`, 4 C ABI exports, no dimension parameter) yields `99.7229%` Overworld block-state agreement (`8/500` exact chunk SHA-256 matches) against Java `26.3`. Pure-Goose WG1–WG13 modules (`6bdec74`) match `100×100` multi-dimension RNG/structures/Nether biomes/End pillars at `0` diffs, but `100%` live Overworld chunk SHA-256 requires upstream SteelMC updates or full pure-Goose NoiseRouter + Jigsaw cutover.
+3. **Full 1-Hour Soak & Exclusive-Slot A/B/B/A Performance Certification [OPEN — Verification]**: `ba2f291` reduced `bots100` burst tick `261` from `129.11 ms → 12.72 ms` (`-90.1%`) and `b25633a` passed a `60s` flat-RSS soak (`8.516 → 8.414 MiB`, `0` ticks `>50 ms`), but the full 1-hour (`--duration-sec 3600`) soak and exclusive-slot `5cfecc3` A/B/B/A vs Java `26.3` oracle remain **PENDING**.
+4. **Runtime Paired Oracle Coverage & Strict Raw Parity [OPEN — Verification]**: Static scenario references are `46,955 / 46,955` (`100.00%`), but `5cfecc3`-bound `runtime_coverage.py` has not yet been re-captured (prior `ae2416e` observed `152 / 46,955`, `0` strict-certified). Strict raw packet/tick parity (runtime EIDs, vanilla sound RNG/pitch seeds, post-ignition level RNG, broader player motion sync) remains open.
+5. **Manual Retail Client GUI Smoke Test [OPEN — Manual User Verification]**: Live retail Java `26.3` + Bedrock `26.65/26.66` Windows GDK connect (including `BossEvent 0x4A` `v2.0.1` opt-in cooldown HUD visual check and cross-edition play) awaits manual user testing (`docs/MANUAL_SMOKE_TEST.md`; desktop GUI automation prohibited).
+6. **Open Cross-Layer Interface Change Requests (ICRs) on `5cfecc3` [OPEN — Engineering]**:
+   - `ICR-S3-BP8-01`: `minecraft:moving_piston` (`3801..3812`) in `lw_block_table_26_3.c` has `opacity = 15` / `FLAG_REDSTONE_SOLID` instead of `0` (causes grass decay beneath moving pistons under random ticks).
+   - `ICR-BP11-04/05`: Persistent `HopperData`/`DispenserData` in `container::Store`, `is_tnt(blk)` in `propagate.goose`.
+   - `ICR-S9-02`: Remote `/setblock` out-of-view `BlockUpdate` broadcast difference (`regression_fuzz_setblock_broadcast.json`).
+   - `S5` cross-layer ICRs: Full 161-entity `/summon` dispatch, mob `UpdateAttributes` + delta movement packets, boss/raid/patrol server-loop wiring.
+   - `F13` ICR-3..5: Non-owned stale comments (`gophertunnel v1.62.0`, `Protocol 880+`, `1.20+`/`1.21.5+` comments; `old_version_grep` in `run_ci.py` is `0` hits).
+   - Pre-existing standalone `tests/test_area02_bedrock_protocol.goose:1102` `StartGame` marker assertion (tracked in `docs/work/F2.md`).
+
+### Resolved Since 2026-11-30 (Archived Below for Provenance)
+- **RESOLVED (`f2d2bf3`)**: `handshake_login.goose:107` old `"1.26.40"` string removed (`old_version_grep` `0` hits); `PK_CHANGE_DIMENSION=0x3D` fixed.
+- **RESOLVED (`e6bd9d2` / `00d3151`)**: Standalone `tests/test_area11_commands.goose` advancement descendant-count failure fixed (126 Java `26.3` advancements synced with `server.jar`).
+- **RESOLVED (`a2c5ef7` / `00d3151`)**: `/damage` command implemented across all 51 Java `26.3` damage types; `validate_java_move` Vanilla survival snap-back (`>100` block²/tick) implemented (`player_spawn_inventory` 4/4 PASS 0 diffs).
+- **RESOLVED (`2782b62` / `5cfecc3`)**: Fire tick loop wired (`drain_due_fire`), `daylight_detector` (`bp9_bp10_redstone` 3/3 0 diffs), note-block below-block instrument (`bp11_devices` 8/8 0 diffs), concrete-powder solid-floor water check + mud shatter (`bp1_falling_blocks` 0 diffs).
+- **RESOLVED (`ec4d3f3`)**: Static registry reference coverage closed from `3,664 / 46,955` to `46,955 / 46,955` (`100.00%`).
+
+---
+
+## Historical Blocker Log (2026-11-28 → 2026-12-01, Archived for Provenance)
+
 ## Current blockers (supersede historical HUD notes below)
 
 - Resistant physical fire now matches focused state and semantic feedback, but two strict raw feedback groups remain (runtime EIDs, actual sound pitch and seed). Separate official captures with the same contact schedule have different post-ignition timers; official Level seeds random and sound streams independently of world seed. Need controlled stream initialization, exact algorithms and consumption order, not normalization of random fields. Lava resistance, mixed/fatal damage and contact bounds still open.

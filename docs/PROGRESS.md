@@ -3,7 +3,17 @@
 > **Program Targets (re-verified 2026-12-01)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
 > **Rules**: `AGENTS.md` + `docs/SUBAGENT_RULES.md`. Every WP has its brief + final report in `docs/work/<WP>.md`.
 
-## 2026-12-01 — 100-Subagent Orchestrator Integration Checkpoint (`main` @ `49f3f91+`, 9/10 Squads Merged)
+## 2026-12-01 — Wave 5 Docs Reconciliation Checkpoint (`main` @ `5cfecc3`, All 10 Squads Integrated)
+
+- [x] **Post-`b72317f` Squad Closures Merged onto `main` (`610a962` → `5cfecc3`)**:
+  - **Squad 1 (`610a962`, `wp/s1-oracle-bedrock-closure` @ `2682c43`, `235bd72`)**: Closed Wave 1 `F1–F13`, hardened NetherNet (`signaling`, `signaling_http`, `stun`, `dtls`, `dtls_handshake`, `sctp`), hardened `tools/cli/run_ci.py` & `merge_queue.py` with isolated tests (`tools/cli` `21/21` PASS).
+  - **Squad 5 (`86c0023`, `wp/s5-mobs-ai-vehicles` @ `8063877`, `b355ced`)**: Closed `MB1–MB13` Java `26.3` oracle diffs & zero-alloc hot paths (`A*` pathfinding, Piglin bartering `469/19/dried_ghast`).
+  - **Squad 6 (`00d3151`, `wp/s6-player-combat-commands` @ `31dd4cf`, `7a6e189`, `e6bd9d2`)**: Closed `PL1–PL10`, implemented Vanilla survival move snap-back (`validate_java_move`, `player_spawn_inventory` **4/4 PASS, 0 diffs**), synced all **126** Java `26.3` advancements & DAG with `server.jar` (fixing standalone `test_area11_commands.goose`), aligned gamerules, `/damage`, `/execute`, and admin/perms (`PL10`).
+  - **Squad 3 (`5cfecc3`, `wp/s3-block-physics-redstone` @ `3941970`, `abb87db`, `3bd22e0`, `d7263ff`, `5f85473`)**: Closed `daylight_detector` (`bp9_bp10_redstone` **3/3 PASS, 0 diffs**), hardened `bp8_pistons` (**7/7 deterministic PASS, 0 diffs**; logged `ICR-S3-BP8-01` `moving_piston` opacity `15->0`), synced note-block below-block instrument (`bp11_devices` **8/8 PASS, 0 diffs**), and fixed concrete-powder solid-floor water check + mud shatter (`bp1_falling_blocks` **0 diffs**).
+- [x] **Verified `5cfecc3` Baseline Checks**: `check_deps.py` (`257` `.goose` files, `1,394` internal edges, `0` violations, `0` cycles), `gen_indexes.py --check` (`308` `.goose` files, `sha256=95989e27ca15`), `old_version_grep` (**`0` hits** in `src/` & `livingworld.goose`), `tools/cli` `21/21` PASS, `tools/difftest` `42/42` PASS, `tools/codegen` `7/7` PASS, `gen_parity_doc.py` static coverage `46,955 / 46,955` (`100.00%` across `42` scenario files & `51` Goose test files).
+- [ ] **Remaining Open Items on `5cfecc3` (Honest Audit)**: (1) Full 1-hour soak (`bench_soak.py --duration-sec 3600`; short `60s` soak passed on `ba2f291`) and `5cfecc3` exclusive-slot A/B/B/A vs Java `26.3` oracle; (2) Upstream `steel_bridge.dll` Overworld-only FFI & `0.2771%` residual block-state delta (`docs/BLOCKERS.md`); (3) Official BDS `1.26.66.1` authenticated Xbox Live/PlayFab NetherNet Login (`docs/BLOCKERS.md`); (4) `5cfecc3`-bound `runtime_coverage.py` paired runtime oracle re-capture & expansion (prior `ae2416e` build observed `152 / 46,955`, `0` strict-certified); (5) Manual retail Java `26.3` + Bedrock `26.65/26.66` GUI smoke test (`docs/MANUAL_SMOKE_TEST.md`); (6) Open cross-layer ICRs (`ICR-S3-BP8-01` `moving_piston` opacity, `ICR-BP11-04/05`, `ICR-S9-02` remote `/setblock` broadcast, `F13` ICR-3..5 non-owned comments).
+
+## 2026-12-01 — 100-Subagent Orchestrator Integration Checkpoint (`main` @ `49f3f91` → `b72317f`, Historical Pre-`5cfecc3`)
 
 - [x] **Squad 1 (`wp/s1-bedrock-retail` @ `0f29b39`)**: Retail Bedrock `Rabbit`/`InitialConnection-58` NetherNet fixes (SDP `x5u`, media-level fingerprint, `Expect: 100-continue`/chunked HTTP, STUN/ICE multi-interface `seen_hosts`/`seen_ports`/`nominated` + IPv6 `XOR-MAPPED-ADDRESS`, DTLS 1.2 reassembly & Flight 4/6 re-emit). `bedrock_stats.py` `1,100/1,100` (100%).
 - [x] **Squad 2 (`wp/s2-worldgen-closure` @ `6bdec74`)**: Wired WG1–WG13 pure-Goose modules (`21/21` Java `26.3` `structure_set` specs, `abandoned_camp`, `poplar_variant`, `carver_replacement_state`, 7-pass leaf distances, `nether_complexes`, `end_cities`, `select_nether_biome_climate`, 10-pillar `end_spikes_for_seed`). `100×100` multi-dimension Java `26.3` oracle (8 FNV-1a hashes, 0 diffs) + chunk-order invariance + `test_area03_worldgen` PASS.
@@ -30,40 +40,40 @@
 - [x] **Coverage & Exclusive Idle Benchmark**: Static registry scenario references `46,955 / 46,955` (`100.00%`, `coverage_report.py --require-scenarios` exit `0`). Exclusive-slot idle benchmark (`bench_mspt.py`, 200 ticks): startup `35.84 ms`, MSPT mean `0.0568 ms`, p50 `0.0546 ms`, p95 `0.0822 ms`, p99 `0.1358 ms`, max `0.2975 ms`, `0` ticks >50 ms, `19.9991` TPS, RSS mean `9.02 MiB` / peak `9.21 MiB`.
 - [ ] **Remaining Open Items**: Full 1-hour soak (`python tools/bench/bench_soak.py --duration-sec 3600`), multi-bot A/B/B/A vs Java 26.3 oracle comparison, expanded live paired runtime oracle coverage (`runtime_coverage.py`), upstream `steel_bridge.dll` Overworld-only FFI, official BDS `1.26.66.1` authenticated NetherNet Login, and retail Bedrock `1.26.65`/`1.26.66` live connect (`Rabbit / InitialConnection-58` triage).
 
-## Master Work Package Table
+## Master Work Package Table (Reconciled against `main @ 5cfecc3`)
 
-| WP | Wave | Owner | Branch | Status | Open Diffs | Blockers |
+| WP | Wave | Owner | Branch / Merge SHA | Status | Evidence / Open Diffs | Blockers |
 |---|---|---|---|---|---|---|
 | W0-RECON | 0 | Orchestrator + 6 web-researchers | `main` | `done` | 0 (`docs/changes/*.md` x6 verified) | None |
-| W0-INFRA | 0 | Orchestrator | `main` | `done` | 0 (`run_ci.py`, `merge_queue.py`, `SUBAGENT_RULES.md`) | `handshake_login.goose:107` old `"1.26.40"` -> F13 |
-| F1 | 1 | Wave 1A | `wp/f1` | `in_progress` | Java 26.3/777 packet & KnownPacks audit | None |
-| F2 | 1 | Wave 1A | `wp/f2` | `in_progress` | Bedrock 26.66/2225 packet & Cereal audit | BDS NetherNet Login (`BLOCKERS.md`) |
-| F3 | 1 | Wave 1A | `wp/f3` | `in_progress` | Java registry/state/data generator (`575` default-state check) | None |
-| F4 | 1 | Wave 1A | `wp/f4` | `in_progress` | Bedrock 1.26.66 palette/runtime-ID generator | None |
-| F5 | 1 | Wave 1B | `wp/f5` | `in_progress` | Java 26.3 oracle pool service (`tools/oracle/record`) + trace cache | Partial draft in `.cache/worktrees/s1_f5_javaoracle` |
-| F6 | 1 | Wave 1B | `wp/f6` | `in_progress` | BDS 1.26.66 oracle pool service (`tools/oracle/record`) | BDS NetherNet auth control (`BLOCKERS.md`) |
-| F7 | 1 | Wave 1B | `wp/f7` | `in_progress` | Difftest core (state capture, normalizer, differ, minimizer) | Strict raw window/motion diffs |
-| F8 | 1 | Wave 1B | `wp/f8` | `in_progress` | Scenario DSL + headless Java 26.3 bot client | None |
-| F9 | 1 | Wave 1B | `wp/f9` | `in_progress` | Headless Bedrock 26.66 bot client | BDS NetherNet auth control |
-| F10 | 1 | Wave 1B | `wp/f10` | `in_progress` | Bench harness + current server & oracle baselines | 5% A/B/B/A tail variance |
-| F11 | 1 | Wave 1B | `wp/f11` | `in_progress` | Coverage-report generator + `docs/PARITY.md` tool | `24/46,955` runtime paired obs |
-| F12 | 1 | Wave 1A | `wp/f12` | `in_progress` | Generated-index tool (no hotspot files) + DAG/CI scripts | `check_deps.py` passes; index gen TODO |
-| F13 | 1 | Wave 1A | `wp/f13` | `in_progress` | Old-version sweep (`handshake_login.goose:107`, comments, docs/tests) | None |
-| R1-R6 | 2 | Research subagents | `wp/r1-r6` | `pending` | `docs/research/<cluster>.md` (6 clusters, >=10 opened sources) | Waiting Gate 1 |
-| ARCH | 2 | Architect subagent | `wp/arch` | `pending` | Freeze `docs/ARCHITECTURE.md` + verify restructure & `AGENTS.md` | Waiting R1-R6 |
-| WG1-WG13 | 3 | Squad 2 (Worldgen) | `wp/wg*` | `pending` | Overworld 492/500 chunks differ (`99.7229%`); Nether/End synthetic | SteelMC FFI Overworld-only (`BLOCKERS.md`) |
-| BP1-BP14 | 3 | Squad 3 (Block Physics & Redstone) | `wp/bp*` | `pending` | Fluids, fire RNG, random ticks, pistons, redstone, placement/drops | Waiting Gate 2 |
-| CG1-CG10 | 3 | Squad 4 (Containers & GUIs) | `wp/cg*` | `pending` | Furnaces, enchanting, anvil/smithing, brewing, crafter, BEs, clicks | Waiting Gate 2 |
-| IT1-IT8 | 3 | Squad 4 (Items) | `wp/it*` | `pending` | Enchantments, durability/armor, drops/XP, consumables, projectiles | Waiting Gate 2 |
-| MB1-MB13 | 3 | Squad 5 (Mobs & AI) | `wp/mb*` | `pending` | AI/pathfinding, hostile/passive/Nether/End, villagers/raids, spawns | Waiting Gate 2 |
-| PL1-PL9 | 3 | Squad 6 (Player & Commands) | `wp/pl*` | `pending` | Motion/physics, combat, vitals, death/respawn, commands, ops | Waiting Gate 2 |
-| WS1-WS7 | 3 | Squad 7 (World Systems) | `wp/ws*` | `pending` | Time/weather, portals, light, Java/Bedrock persistence, HUD/border | Waiting Gate 2 |
-| FX1-FX3 | 3 | Squad 7 (FX) | `wp/fx*` | `pending` | Sounds, particles, animations/metadata/poses | Waiting Gate 2 |
-| XT1-XT4 | 3 | Squad 8 (Cross-Edition) | `wp/xt*` | `pending` | Blocks/items, entities, inventory/UI, commands/chat/skins | Waiting Gate 2 |
-| VER-FUZZ | 4 | Squad 9 | `wp/ver-fuzz` | `pending` | >=1000 random scenarios x >=5000 ticks, 0 unexplained diffs | Waiting Gate 3 |
-| VER-COV | 4 | Squad 9 | `wp/ver-cov` | `pending` | 100% registry coverage (46,955 entries) -> `docs/PARITY.md` | Waiting Gate 3 |
-| PERF-OPT | 4 | Squad 10 | `wp/perf` | `pending` | Exclusive bench slot profiling, `--bce-lines`, `checkfree fn`, 1h soak | Waiting Gate 3 |
-| REL-FINAL | 5 | Orchestrator | `main` | `pending` | Final integration, full verification, final report & smoke checklist | Waiting Wave 4 |
+| W0-INFRA | 0 | Orchestrator | `main` (`f2d2bf3`, `235bd72`) | `done` | `run_ci.py`, `merge_queue.py`, `SUBAGENT_RULES.md`; `old_version_grep` 0 hits | None |
+| F1 | 1 | Squad 1 | `wp/s1-oracle-bedrock-closure` (`610a962`) | `done` | Java 26.3/777 Handshake/Config 11/11 oracle PASS + Play/explode ID 29 (`docs/work/F1.md`) | None |
+| F2 | 1 | Squad 1 | `wp/s1-oracle-bedrock-closure` (`610a962`) | `done` | Bedrock 26.66/2225 Cereal + NetherNet hardened; `bedrock_stats.py` 1,100/1,100 (`docs/work/F2.md`) | BDS NetherNet Login auth (`BLOCKERS.md`) |
+| F3 | 1 | Wave 1A | `main` (`610a962`) | `done` | Java 26.3 registry/state/data generator (`1,286` blocks, `35,723` states, `0` default-state mismatches) | None |
+| F4 | 1 | Wave 1A | `main` (`610a962`) | `done` | Bedrock 1.26.66 palette/runtime-ID generator (`23,960` states, `1,658` items) | None |
+| F5 | 1 | Squad 1 | `wp/s1-oracle-bedrock-closure` (`610a962`) | `done` | Java 26.3 oracle pool service (`tools/oracle/`) + trace cache (`docs/work/F5.md`) | None |
+| F6 | 1 | Squad 1 | `wp/s1-oracle-bedrock-closure` (`610a962`) | `done` | BDS 1.26.66 oracle pool service (`tools/oracle/`, `docs/work/F6.md`) | BDS NetherNet Login auth (`BLOCKERS.md`) |
+| F7 | 1 | Squad 1 | `wp/s1-oracle-bedrock-closure` (`610a962`) | `done` | Difftest core (state capture, normalizer, differ, minimizer; `docs/work/F7.md`) | Strict raw window/motion diffs remain open |
+| F8 | 1 | Squad 1 | `wp/s1-oracle-bedrock-closure` (`610a962`) | `done` | Scenario DSL + headless Java 26.3 bot client (`docs/work/F8.md`) | None |
+| F9 | 1 | Squad 1 | `wp/s1-oracle-bedrock-closure` (`610a962`) | `done` | Headless Bedrock 26.66 bot client + `bedrock_stats.py` 1,100/1,100 (`docs/work/F9.md`) | BDS NetherNet Login auth (`BLOCKERS.md`) |
+| F10 | 1 | Squad 10 / 1 | `wp/s10-f10` (`c174a94`, `610a962`) | `done` | `bench_mspt.py` + `bench_soak.py` harnesses (`docs/work/F10.md`) | Exclusive `5cfecc3` A/B/B/A & 1h soak pending |
+| F11 | 1 | Squad 1 / 9 | `main` (`ec4d3f3`, `610a962`) | `done` | `coverage_report.py`, `runtime_coverage.py`, `gen_parity_doc.py` (`docs/work/F11.md`) | `5cfecc3` runtime re-capture pending |
+| F12 | 1 | Squad 1 | `wp/s1-oracle-bedrock-closure` (`610a962`, `235bd72`) | `done` | `gen_indexes.py --check` (`308` files), `check_deps.py` (`0` cycles), `run_ci.py` (`docs/work/F12.md`) | None |
+| F13 | 1 | Squad 1 | `main` (`f2d2bf3`, `610a962`) | `done` | `old_version_grep` 0 hits in `src/` & `livingworld.goose` (`docs/work/F13.md`) | Non-owned comment cleanup (`F13` ICR-3..5) |
+| R1-R6 | 2 | Research subagents | `main` (`docs/work/R1_R6.md`) | `done` | `docs/research/r1..r6.md` (6 research clusters committed) | None |
+| ARCH | 2 | Architect subagent | `main` (`docs/work/ARCH.md`) | `done` | `docs/ARCHITECTURE.md` frozen; `check_deps.py` 0 cycles / 0 violations | None |
+| WG1-WG13 | 3 | Squad 2 (Worldgen) | `wp/s2-worldgen-closure` (`a655742`, `6bdec74`) | `done` *(upstream FFI delta open)* | Pure-Goose WG1–WG13 wired; `100×100` multi-dim Java 26.3 oracle 0 diffs (`docs/WORLDGEN_PARITY_REPORT.md`) | `steel_bridge.dll` Overworld-only & `0.2771%` delta (`BLOCKERS.md`) |
+| BP1-BP14 | 3 | Squad 3 (Block Physics & Redstone) | `wp/s3-block-physics-redstone` (`70c616a`, `5cfecc3`) | `done` *(ICRs open)* | `bp1` 0 diffs, `bp8` 7/7 det. 0 diffs, `bp9_bp10` 3/3 0 diffs, `bp11` 8/8 0 diffs (`docs/work/BP*.md`) | `ICR-S3-BP8-01` (`moving_piston` opacity), `ICR-BP11-04/05` |
+| CG1-CG10 | 3 | Squad 4 (Containers & GUIs) | `wp/s4-containers-items-wiring` (`cdeb087`, `51b2760`) | `done` | `containers_crafting` 3/3 0 diffs, `enchant_anvil_brewing` 3/3 0 diffs (`docs/work/S4_containers_items_wiring.md`) | None |
+| IT1-IT8 | 3 | Squad 4 (Items) | `wp/s4-containers-items-wiring` (`cdeb087`, `1398e98`) | `done` | `lunge` max_level=3 (`ICR-S4W8-01`), IT1–IT8 wired (`docs/work/IT*.md`) | None |
+| MB1-MB13 | 3 | Squad 5 (Mobs & AI) | `wp/s5-mobs-ai-vehicles` (`0cd6bf0`, `86c0023`) | `done` *(ICRs open)* | `MB1–MB13` oracle fixes, Piglin `469/19/dried_ghast`, zero-alloc A* (`docs/work/S5_MOBS_AI_VEHICLES.md`) | Cross-layer `/summon` & mob delta-move ICRs |
+| PL1-PL10 | 3 | Squad 6 (Player & Commands) | `wp/s6-player-combat-commands` (`102bf60`, `00d3151`) | `done` | Move snap-back (`player_spawn_inventory` 4/4 0 diffs), 126 advancements, 42 gamerules, 60 commands (`docs/work/PL*.md`) | Strict raw motion/sound RNG parity open |
+| WS1-WS7 | 3 | Squad 7 (World Systems) | `wp/s7-world-systems-fx` (`8b3ff2b`, `98291a5`) | `done` | 12/12 Area 12/13 suites PASS; live Java 26.3 oracle PASS (`docs/work/S7_WORLD_SYSTEMS_FX.md`) | None |
+| FX1-FX3 | 3 | Squad 7 (FX) | `wp/s7-world-systems-fx` (`8b3ff2b`, `98291a5`) | `done` | `sound_event=1991`, `particle_type=128`, `SOUND_CATEGORY_COUNT=11` (`docs/work/FX*.md`) | Exact vanilla sound RNG unverified |
+| XT1-XT4 | 3 | Squad 8 (Cross-Edition) | `wp/s8-protocol-crossplay-icrs` (`d6f8577`, `e69d7ea`) | `done` | `ICR-NET-01/03/04`, `Pl9DomainStore` bridges, shared containers (`XT3`), mob meta (`XT2`) (`docs/work/XT*.md`) | Manual retail Java + Bedrock GUI smoke open |
+| VER-FUZZ | 4 | Squad 9 | `wp/s9-coverage-fuzz-closure` (`ec4d3f3`, `ee4a932`) | `in_progress` | `1,000/1,000` stability fuzz + `10/10` burst PASS; `ICR-S9-01` fixed (`1398e98`) | `ICR-S9-02` remote `/setblock` broadcast; `5cfecc3` re-run |
+| VER-COV | 4 | Squad 9 | `wp/s9-coverage-fuzz-closure` (`ec4d3f3`, `ee4a932`) | `in_progress` | Static `46,955/46,955` (`100%`); prior `ae2416e` paired runtime `152/46,955` (`0` strict-certified) | `5cfecc3` paired runtime re-capture & expansion |
+| PERF-OPT | 4 | Squad 10 / Orch | `main` (`c174a94..76a45d0`, `38ec819`, `ba2f291`, `b25633a`) | `in_progress` | `bots100` `129.11 -> 12.72 ms` (-90.1%), `60s` flat-RSS soak PASS (`docs/PERF_LOG.md`) | Full 1-hour soak (`3600s`) & `5cfecc3` A/B/B/A vs oracle |
+| REL-FINAL | 5 | Orchestrator + Wave 5 | `main` / `wp/W5-VER-DOCS` | `in_progress` | Docs reconciled against `5cfecc3` (`docs/work/W5-VER-DOCS.md`, `REL-GATE.md`) | Open release gates (BDS auth, 1h soak, runtime cov, retail smoke) |
 
 ---
 
