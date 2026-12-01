@@ -208,6 +208,7 @@ struct Player {
     pending_hurt_yaw:          f32                 = 0.0,
     pending_crit:              bool                = false,
     pending_shield_block:      bool                = false,
+    shield_disable_ticks:      i32                 = 0,
     invuln_ticks:              i32                 = 0,
     hurt_time:                 i32                 = 0,
     attack_ticks:              i32                 = 20,
