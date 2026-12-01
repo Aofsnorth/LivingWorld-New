@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "5311f039c6fa599ac9a8a0aa644707f2998d6e673a65575997631a33661082b3",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -166,10 +166,20 @@
       "src/protocol/codec.goose",
       "src/protocol/crossplay.goose",
       "src/protocol/crossplay/blocks.goose",
+      "src/protocol/crossplay/chat_bossbar.goose",
       "src/protocol/crossplay/chat_commands.goose",
+      "src/protocol/crossplay/chat_pl9.goose",
+      "src/protocol/crossplay/chat_ui.goose",
+      "src/protocol/crossplay/common.goose",
       "src/protocol/crossplay/entities.goose",
+      "src/protocol/crossplay/entities_drops.goose",
+      "src/protocol/crossplay/entities_effects.goose",
       "src/protocol/crossplay/players.goose",
+      "src/protocol/crossplay/players_combat.goose",
       "src/protocol/crossplay/sync.goose",
+      "src/protocol/crossplay/sync_containers.goose",
+      "src/protocol/crossplay/sync_player_state.goose",
+      "src/protocol/crossplay/sync_world.goose",
       "src/protocol/java.goose",
       "src/protocol/java/chunks.goose",
       "src/protocol/java/damage_trace.goose",
@@ -204,7 +214,10 @@
       "src/protocol/resourcepack_auto.goose",
       "src/protocol/resourcepack_cooldown.goose",
       "src/protocol/resourcepack_http.goose",
-      "src/protocol/skinbridge.goose"
+      "src/protocol/skinbridge.goose",
+      "src/protocol/skinbridge/cache.goose",
+      "src/protocol/skinbridge/mineskin.goose",
+      "src/protocol/skinbridge/rgba.goose"
     ],
     "src/server": [
       "src/server/server.goose",
@@ -329,5 +342,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 321
 }
