@@ -1,0 +1,40 @@
+[
+  {
+    "name": "fuzz_sc0006_seed2882968761_regression",
+    "area": "fuzz_regression",
+    "seed": 2882968761,
+    "username": "Fuzz106",
+    "original_step_count": 200,
+    "minimized_step_count": 3,
+    "shrink_evaluations": 19,
+    "divergence": [
+      {
+        "field": "block[-62,-61,-22]",
+        "reference": 9,
+        "candidate": null
+      }
+    ],
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "time set noon",
+        "ticks": 25
+      },
+      {
+        "action": "jump",
+        "x": 0.5,
+        "y": 64.0,
+        "z": 0.5,
+        "ticks": 25
+      },
+      {
+        "action": "sneak",
+        "active": true,
+        "ticks": 25
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  }
+]

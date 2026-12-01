@@ -1,0 +1,59 @@
+[
+  {
+    "name": "fuzz_sc0007_seed2861300225_regression",
+    "area": "fuzz_regression",
+    "seed": 2861300225,
+    "username": "Fuzz107",
+    "original_step_count": 200,
+    "minimized_step_count": 6,
+    "shrink_evaluations": 30,
+    "divergence": [
+      {
+        "field": "block[1,65,3]",
+        "reference": null,
+        "candidate": 0
+      }
+    ],
+    "steps": [
+      {
+        "action": "use_item",
+        "hand": 0,
+        "ticks": 25
+      },
+      {
+        "action": "command",
+        "cmd": "summon zombie 3 64 2",
+        "ticks": 25
+      },
+      {
+        "action": "attack",
+        "entity_id": 0,
+        "ticks": 25
+      },
+      {
+        "action": "move",
+        "x": 0.0,
+        "y": 64.0,
+        "z": 1.0,
+        "on_ground": true,
+        "ticks": 25
+      },
+      {
+        "action": "sprint",
+        "active": true,
+        "ticks": 25
+      },
+      {
+        "action": "dig",
+        "x": 1,
+        "y": 65,
+        "z": 3,
+        "face": 0,
+        "ticks": 25
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  }
+]
