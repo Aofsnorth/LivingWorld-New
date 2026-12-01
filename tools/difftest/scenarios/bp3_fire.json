@@ -1,0 +1,55 @@
+[
+  {
+    "name": "bp3_fire_spread_oak_planks",
+    "area": "4_block_physics",
+    "seed": 26301,
+    "steps": [
+      {"action": "command", "cmd": "gamerule doFireTick true"},
+      {"action": "command", "cmd": "setblock 4 64 4 minecraft:oak_planks"},
+      {"action": "command", "cmd": "setblock 5 64 4 minecraft:oak_planks"},
+      {"action": "command", "cmd": "setblock 4 65 4 minecraft:fire[age=0]"},
+      {"action": "wait", "seconds": 3.0}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "bp3_fire_burnout_and_infiniburn_netherrack",
+    "area": "4_block_physics",
+    "seed": 26302,
+    "steps": [
+      {"action": "command", "cmd": "setblock 8 64 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 8 65 4 minecraft:fire[age=15]"},
+      {"action": "command", "cmd": "setblock 10 64 4 minecraft:netherrack"},
+      {"action": "command", "cmd": "setblock 10 65 4 minecraft:fire[age=15]"},
+      {"action": "command", "cmd": "setblock 12 64 4 minecraft:magma_block"},
+      {"action": "command", "cmd": "setblock 12 65 4 minecraft:fire[age=15]"},
+      {"action": "wait", "seconds": 2.5}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "bp3_fire_rain_extinguish",
+    "area": "4_block_physics",
+    "seed": 26303,
+    "steps": [
+      {"action": "command", "cmd": "weather rain 600"},
+      {"action": "command", "cmd": "setblock 16 64 4 minecraft:oak_planks"},
+      {"action": "command", "cmd": "setblock 16 65 4 minecraft:fire[age=10]"},
+      {"action": "wait", "seconds": 3.0}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "bp3_soul_fire_on_soul_sand_and_soil",
+    "area": "4_block_physics",
+    "seed": 26304,
+    "steps": [
+      {"action": "command", "cmd": "setblock 20 64 4 minecraft:soul_sand"},
+      {"action": "command", "cmd": "setblock 20 65 4 minecraft:soul_fire"},
+      {"action": "command", "cmd": "setblock 22 64 4 minecraft:soul_soil"},
+      {"action": "command", "cmd": "setblock 22 65 4 minecraft:soul_fire"},
+      {"action": "wait", "seconds": 2.0}
+    ],
+    "expect": {"logged_in": true}
+  }
+]
