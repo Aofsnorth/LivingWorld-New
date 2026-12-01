@@ -24,9 +24,10 @@ fn can_milk_species(species_id: u8, is_baby: bool) -> bool {
 }
 
 // --- Wolf (Java 1.20.5+ / 26.3: 40 HP when tamed, 64-durability wolf armor) ---
-const WOLF_WILD_HP:       f32 = 8.0;
-const WOLF_TAMED_HP:      f32 = 40.0;
-const WOLF_ARMOR_MAX_DUR: i32 = 64;
+const WOLF_WILD_HP:          f32 = 8.0;
+const WOLF_TAMED_HP:         f32 = 40.0;
+const WOLF_ARMOR_MAX_DUR:    i32 = 64;
+const WOLF_ARMOR_REPAIR_AMT: i32 = 8; // Armadillo scute restores 8 durability (12.5%)
 
 struct TamedWolf {
     tamed:            bool = false,
@@ -66,6 +67,21 @@ fn damage_tamed_wolf(w: TamedWolf&, amount: f32, bypasses_armor: bool) -> f32 {
     let applied = if amount > w.health { w.health } else { amount };
     w.health -= applied;
     return applied;
+}
+
+// Vanilla 26.3 Wolf Armor repair with Armadillo Scute (+8 durability up to 64).
+fn repair_wolf_armor(w: TamedWolf&, item_name: const u8[:]) -> bool {
+    if !w.tamed || w.armor_durability <= 0 || w.armor_durability >= WOLF_ARMOR_MAX_DUR {
+        return false;
+    }
+    if item_name != "minecraft:armadillo_scute" && item_name != "armadillo_scute" {
+        return false;
+    }
+    w.armor_durability += WOLF_ARMOR_REPAIR_AMT;
+    if w.armor_durability > WOLF_ARMOR_MAX_DUR {
+        w.armor_durability = WOLF_ARMOR_MAX_DUR;
+    }
+    return true;
 }
 
 // --- Horse / Donkey / Mule Temper & Taming ---

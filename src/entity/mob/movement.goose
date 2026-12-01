@@ -33,16 +33,20 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
     let fx = floor(s.mobs[idx].x) as i32;
     let fy = floor(s.mobs[idx].y) as i32;
     let fz = floor(s.mobs[idx].z) as i32;
-    let in_water = is_block_wet(world::get_block(w, fx, fy, fz))
-        || is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz));
+    let feet_blk = world::get_block(w, fx, fy, fz);
+    let mid_blk = world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz);
+    let in_water = is_block_wet(feet_blk) || is_block_wet(mid_blk);
+    let in_lava = !in_water && (blocks::is_lava(feet_blk) || blocks::is_lava(mid_blk));
     if in_water && def.movement_mode != MOVE_SWIM {
         if !def.can_float || def.species_id == MOB_IRON_GOLEM {
             step *= 0.65;
         } else {
             step *= 0.55;
         }
+    } else if in_lava {
+        step *= LAVA_DRAG;
     }
-    if !s.mobs[idx].on_ground && !in_water && s.mobs[idx].fall_distance > 1.5 {
+    if !s.mobs[idx].on_ground && !in_water && !in_lava && s.mobs[idx].fall_distance > 1.5 {
         return;
     }
 
@@ -120,11 +124,19 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
         slid = true;
     }
 
-    // 1-block step-up jump (and shoreline exit hop for floating mobs in water)
+    // 1-block step-up (direct step for >=1.0 step-height mobs like Horse/Iron Golem; jump for 0.6-step land mobs)
     if blocked_feet {
         let can_step_up = !solid_at_footprint(w, nx, base_y + 1, nz, MOB_HALF_WIDTH)
             && !solid_at_footprint(w, nx, base_y + 2, nz, MOB_HALF_WIDTH)
             && !solid_at_footprint(w, s.mobs[idx].x, base_y + 2, s.mobs[idx].z, MOB_HALF_WIDTH);
+        if can_step_up && s.mobs[idx].on_ground && mob_step_height(def) >= 1.0 {
+            s.mobs[idx].x = nx;
+            s.mobs[idx].z = nz;
+            s.mobs[idx].y = base_y + 1;
+            s.mobs[idx].vy = 0.0;
+            s.mobs[idx].stuck_ticks = 0;
+            return;
+        }
         if can_step_up && s.mobs[idx].jump_cooldown == 0 {
             if s.mobs[idx].on_ground {
                 jump_mob(s.mobs[idx]);
@@ -167,13 +179,13 @@ fn replan_path_with_scratch(m: MobEntity&, def: MobDef, w: world::World&, gx: i3
     let sy = floor(m.y) as i32;
     let sz = floor(m.z) as i32;
     let prof = pathfind::nav_profile_for_species(def.name);
-    let res = pathfind::find_path_with_scratch(w, sx, sy, sz, gx, gy, gz, 256, prof, sc);
+    let found, _, _ = pathfind::find_path_into_scratch(w, sx, sy, sz, gx, gy, gz, 256, prof, sc);
     m.path.clear();
     m.path_idx = 0;
-    if res.found && res.nodes.len > 0 {
-        let cap = if res.nodes.len < 48 { res.nodes.len } else { 48 };
+    if found && sc.smoothed.len > 0 {
+        let cap = if sc.smoothed.len < 48 { sc.smoothed.len } else { 48 };
         for i in cap {
-            m.path.push(res.nodes[i]);
+            m.path.push(sc.smoothed[i]);
         }
         // Advance past starting cell so mob heads immediately toward waypoint 1.
         if m.path.len > 1 { m.path_idx = 1; }

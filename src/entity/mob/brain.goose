@@ -29,6 +29,10 @@ fn goal_spec(kind: GoalKind) -> GoalSpec {
         LeapAtTarget => GoalSpec { kind: GoalKind.LeapAtTarget, priority: 3, flags: FLAG_JUMP },
         Breed => GoalSpec { kind: GoalKind.Breed, priority: 4, flags: FLAG_MOVE | FLAG_LOOK },
         Tempt => GoalSpec { kind: GoalKind.Tempt, priority: 5, flags: FLAG_MOVE | FLAG_LOOK },
+        FollowOwner => GoalSpec { kind: GoalKind.FollowOwner, priority: 5, flags: FLAG_MOVE | FLAG_LOOK },
+        SeekShade => GoalSpec { kind: GoalKind.SeekShade, priority: 6, flags: FLAG_MOVE | FLAG_LOOK },
+        FollowParent => GoalSpec { kind: GoalKind.FollowParent, priority: 6, flags: FLAG_MOVE | FLAG_LOOK },
+        EatGrass => GoalSpec { kind: GoalKind.EatGrass, priority: 6, flags: FLAG_MOVE },
         RandomStroll => GoalSpec { kind: GoalKind.RandomStroll, priority: 7, flags: FLAG_MOVE },
         LookAtPlayer => GoalSpec { kind: GoalKind.LookAtPlayer, priority: 8, flags: FLAG_LOOK },
         RandomLookAround => GoalSpec { kind: GoalKind.RandomLookAround, priority: 8, flags: FLAG_LOOK },
@@ -232,10 +236,11 @@ fn tick_single_mob_with_scratch(
         }
     }
 
-    // 2. Always-on systems (Knockback, Gravity/Water/Fly/Hover, Sunburn, WaterDamage, Despawn)
+    // 2. Always-on systems (Knockback, Gravity/Water/Lava/Fly/Hover, Sunburn, Lava/Fire, WaterDamage, Despawn)
     knockback_system(s.mobs[idx], w);
     if apply_gravity(s, idx, def, w) { return; }
     if sunburn_system(s, idx, def, w, is_day) { return; }
+    if lava_and_fire_damage_system(s, idx, def, w) { return; }
     if water_damage_system(s, idx, def, w, r) { return; }
     if cactus_damage_system(s, idx, def, w) { return; }
     if despawn_system(s.mobs[idx], def, pmgr, r) { return; }
@@ -586,9 +591,10 @@ fn tick_single_mob_with_scratch(
     }
 
     // Goal Priority 5b: Tamed Wolf Sitting & FollowOwnerGoal (1:1 vanilla)
-    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && def.species_id == MOB_WOLF && s.mobs[idx].tamed {
+    if can_acquire_flags(s.mobs[idx].active_flags, FLAG_MOVE) && def.species_id == MOB_WOLF && s.mobs[idx].tamed {
         if s.mobs[idx].sitting {
             s.mobs[idx].active_flags |= FLAG_MOVE;
+            s.mobs[idx].active_move_goal = GoalKind.FollowOwner;
             s.mobs[idx].ai_state = AIState.Idle;
         } else if s.mobs[idx].owner_entity_id >= 0 {
             let oidx = player::find_by_entity_id(pmgr, s.mobs[idx].owner_entity_id);
@@ -610,18 +616,18 @@ fn tick_single_mob_with_scratch(
                     s.mobs[idx].path.clear();
                     s.mobs[idx].path_idx = 0;
                     s.mobs[idx].active_flags |= FLAG_MOVE;
-                } else if od_sq > 16.0 {
-                    s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+                    s.mobs[idx].active_move_goal = GoalKind.FollowOwner;
+                } else if od_sq > 16.0 && try_acquire_goal(s.mobs[idx], GoalKind.FollowOwner) {
                     s.mobs[idx].ai_state = AIState.Follow;
                     look_at(s.mobs[idx], def, ox, oy + PLAYER_EYE_HEIGHT, oz, false);
-                    navigate_to(s, idx, def, w, ox, oy, oz, def.chase_speed);
+                    navigate_to_with_scratch(s, idx, def, w, ox, oy, oz, def.chase_speed, astar_sc);
                 }
             }
         }
     }
 
     // Goal Priority 6a: Undead SeekShadeGoal in daylight when burning
-    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && def.burns_in_daylight && is_day && s.mobs[idx].fire_ticks > 0 {
+    if can_acquire_flags(s.mobs[idx].active_flags, FLAG_MOVE | FLAG_LOOK) && def.burns_in_daylight && is_day && s.mobs[idx].fire_ticks > 0 {
         let bx = floor(s.mobs[idx].x) as i32;
         let by = floor(s.mobs[idx].y) as i32;
         let bz = floor(s.mobs[idx].z) as i32;
@@ -640,15 +646,14 @@ fn tick_single_mob_with_scratch(
                 break;
             }
         }
-        if shade_found {
-            s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+        if shade_found && try_acquire_goal(s.mobs[idx], GoalKind.SeekShade) {
             s.mobs[idx].ai_state = AIState.Flee;
-            navigate_to(s, idx, def, w, sx, s.mobs[idx].y, sz, def.chase_speed);
+            navigate_to_with_scratch(s, idx, def, w, sx, s.mobs[idx].y, sz, def.chase_speed, astar_sc);
         }
     }
 
     // Goal Priority 6b: Baby Animal FollowParentGoal (1:1 vanilla)
-    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && s.mobs[idx].baby && !def.hostile && ((idx + s.mobs[idx].ai_tick) & 3) == 0 {
+    if can_acquire_flags(s.mobs[idx].active_flags, FLAG_MOVE | FLAG_LOOK) && s.mobs[idx].baby && !def.hostile && ((idx + s.mobs[idx].ai_tick) & 3) == 0 {
         var par_idx: i64 = -1;
         var par_sq:  f64 = 64.0; // 8-block search radius
         let sp = s.mobs[idx].species;
@@ -662,30 +667,28 @@ fn tick_single_mob_with_scratch(
                 par_idx = pi;
             }
         }
-        if par_idx >= 0 && par_sq > 9.0 {
-            s.mobs[idx].active_flags |= FLAG_MOVE | FLAG_LOOK;
+        if par_idx >= 0 && par_sq > 9.0 && try_acquire_goal(s.mobs[idx], GoalKind.FollowParent) {
             s.mobs[idx].ai_state = AIState.Follow;
             look_at(s.mobs[idx], def, s.mobs[par_idx].x, s.mobs[par_idx].y + def.eye_height, s.mobs[par_idx].z, false);
-            navigate_to(s, idx, def, w, s.mobs[par_idx].x, s.mobs[par_idx].y, s.mobs[par_idx].z, def.wander_speed * 1.1);
+            navigate_to_with_scratch(s, idx, def, w, s.mobs[par_idx].x, s.mobs[par_idx].y, s.mobs[par_idx].z, def.wander_speed * 1.1, astar_sc);
         }
     }
 
     // Goal Priority 6c: Sheep EatGrassGoal (turns grass_block -> dirt, regrows wool, accelerates baby growth)
-    if (s.mobs[idx].active_flags & FLAG_MOVE) == 0 && def.species_id == MOB_SHEEP
+    if can_acquire_flags(s.mobs[idx].active_flags, FLAG_MOVE) && def.species_id == MOB_SHEEP
         && s.mobs[idx].on_ground && s.mobs[idx].eat_grass_cd == 0 {
         let chance: f64 = if s.mobs[idx].baby { 0.02 } else { 0.001 };
         if r.rand_flt() < chance {
             let gx = floor(s.mobs[idx].x) as i32;
             let gy = (floor(s.mobs[idx].y) as i32) - 1;
             let gz = floor(s.mobs[idx].z) as i32;
-            if world::get_block(w, gx, gy, gz) == blocks::GRASS_BLOCK {
+            if world::get_block(w, gx, gy, gz) == blocks::GRASS_BLOCK && try_acquire_goal(s.mobs[idx], GoalKind.EatGrass) {
                 world::set_block(w, gx, gy, gz, blocks::DIRT);
                 s.mobs[idx].sheared = false;
                 s.mobs[idx].eat_grass_cd = 40;
                 if s.mobs[idx].baby {
                     s.mobs[idx].age_ticks += 1200;
                 }
-                s.mobs[idx].active_flags |= FLAG_MOVE;
             }
         }
     }
@@ -728,9 +731,10 @@ fn tick_single_mob_with_scratch(
     }
 }
 
+var g_tick_astar_sc = pathfind::AStarScratch {};
+
 fn tick_single_mob(s: Store&, idx: i64, w: world::World&, pmgr: player::Manager&, r: rng&, is_day: bool) {
-    var astar_sc = pathfind::AStarScratch {};
-    tick_single_mob_with_scratch(s, idx, w, pmgr, r, is_day, astar_sc);
+    tick_single_mob_with_scratch(s, idx, w, pmgr, r, is_day, g_tick_astar_sc);
 }
 
 fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
@@ -749,7 +753,6 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
     let tod = w.daytime % 24000;
     let is_day = tod >= 0 && tod < 12000;
 
-    var astar_sc = pathfind::AStarScratch {};
     let count = s.mobs.len;
     for i in count {
         if !s.mobs[i].alive {
@@ -761,7 +764,7 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
             }
             continue;
         }
-        tick_single_mob_with_scratch(s, i, w, pmgr, r, is_day, astar_sc);
+        tick_single_mob_with_scratch(s, i, w, pmgr, r, is_day, g_tick_astar_sc);
     }
 
     var has_online = false;

@@ -578,6 +578,14 @@ fn test_raid_boss_bar_hero_gifts_and_pillager_patrols() {
     assert(g_arm.item_id != item::ITEM_AIR);
     let g_cleric = raid::roll_hero_gift("cleric", false, gr);
     assert((g_cleric.item_name == "redstone" || g_cleric.item_name == "lapis_lazuli") && g_cleric.item_id != item::ITEM_AIR);
+    // Fletcher gift table (server-26.3.jar fletcher_gift.json): 26 arrow vs 13 tipped_arrow (2:1 ratio).
+    var fl_arrow:  i32 = 0;
+    var fl_tipped: i32 = 0;
+    for _ in 390 {
+        let gf = raid::roll_hero_gift("fletcher", false, gr);
+        if gf.item_name == "arrow" { fl_arrow++; } else if gf.item_name == "tipped_arrow" { fl_tipped++; }
+    }
+    assert(fl_arrow > fl_tipped && fl_arrow > 200 && fl_tipped > 80);
 
     // Pillager Patrols: 5-day cooldown (120000 ticks), captain with Ominous Banner, Ominous Bottle drop.
     assert(raid::PATROL_INITIAL_DELAY_TICKS == 120000);
@@ -731,8 +739,13 @@ fn test_mb7_nether_mobs_brute_zombify_and_repellents() {
 }
 
 fn test_mb8_end_mobs_elder_guardian_shulker_endermite() {
-    let wb = boss::spawn_wither_edition(0.0, 70.0, 0.0, true);
+    var wb = boss::spawn_wither_edition(0.0, 70.0, 0.0, true);
     assert(wb.max_health == 600.0);
+    wb.invuln_ticks = 0;
+    wb.health = 290.0;
+    assert(boss::is_wither_armored(wb));
+    wb.health = 310.0;
+    assert(!boss::is_wither_armored(wb));
     assert(boss::wither_skull_effect_ticks(1) == 0 && boss::wither_skull_effect_ticks(2) == 200 && boss::wither_skull_effect_ticks(3) == 800);
 
     var eg = boss::ElderGuardian { x: 0.0, y: 48.0, z: 0.0 };

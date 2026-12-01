@@ -29,7 +29,7 @@ fn count_by_category(s: mob::Store&) -> i32, i32, i32, i32 {
     var creature: i32 = 0;
     var ambient:  i32 = 0;
     var water:    i32 = 0;
-    for m in s.mobs {
+    for &m in s.mobs {
         if !m.alive { continue; }
         let cat = mob::mob_entity_def(m).spawn_cat;
         if cat == mob::SPAWN_CAT_HOSTILE {
@@ -52,7 +52,7 @@ fn count_by_hostility(s: mob::Store&) -> i32, i32 {
 
 fn too_close_to_any_player(pmgr: player::Manager&, x: f64, y: f64, z: f64) -> bool {
     let min_sq = SPAWN_MIN_RADIUS * SPAWN_MIN_RADIUS;
-    for p in pmgr.players {
+    for &p in pmgr.players {
         if !p.online { continue; }
         let dx = p.x - x;
         let dy = p.y - y;
@@ -67,7 +67,7 @@ fn within_spawn_sphere(pmgr: player::Manager&, x: f64, y: f64, z: f64) -> bool {
     let min_sq = SPAWN_MIN_RADIUS * SPAWN_MIN_RADIUS;
     let max_sq = SPAWN_MAX_RADIUS * SPAWN_MAX_RADIUS;
     var in_range = false;
-    for p in pmgr.players {
+    for &p in pmgr.players {
         if !p.online { continue; }
         let dx = p.x - x;
         let dy = p.y - y;
@@ -215,7 +215,7 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
 
             let bl = world::get_block_light_if_loaded(w, sx, sy, sz);
             let sl = world::get_sky_light_if_loaded(w, sx, sy, sz);
-            let dark_enough = can_hostile_spawn_at(w, sx, sy, sz, is_night);
+            let dark_enough = bl == 0 && (is_night || sl == 0);
 
             if !is_peaceful && dark_enough && (use_bedrock || hostile_cnt + spawned < eff_hostile_cap) {
                 let sp = pick_hostile_species(r, biome, ground);

@@ -7,6 +7,9 @@ import gameplay.blocks;
 import world.world;
 import entity.pathfind.types;
 
+var g_pf_name_buf:  u8[>..] = [];
+var g_pf_state_buf: u8[>..] = [];
+
 fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || needle.len > hay.len { return false; }
     for i in hay.len - needle.len + 1 {
@@ -15,22 +18,43 @@ fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     return false;
 }
 
+// Fast-path for the most common non-special terrain blocks so A* avoids C string lookups on >95% of world cells.
+fn is_plain_terrain_block(id: u16) -> bool {
+    return id == blocks::AIR
+        || id == blocks::STONE
+        || id == blocks::GRASS_BLOCK
+        || id == blocks::DIRT
+        || id == blocks::COBBLESTONE
+        || id == blocks::BEDROCK
+        || id == blocks::DEEPSLATE
+        || id == blocks::SAND
+        || id == blocks::GRAVEL;
+}
+
 fn is_state_open(id: u16) -> bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(id, st);
-    return str_has_sub(st, "open=true");
+    g_pf_state_buf.clear();
+    blocks::append_canonical_state(id, g_pf_state_buf);
+    return str_has_sub(g_pf_state_buf, "open=true");
+}
+
+fn is_state_lit(id: u16) -> bool {
+    g_pf_state_buf.clear();
+    blocks::append_canonical_state(id, g_pf_state_buf);
+    return str_has_sub(g_pf_state_buf, "lit=true");
 }
 
 fn is_any_door_block(id: u16) -> bool {
-    if id == blocks::AIR { return false; }
-    let nm = blocks::props(id).name;
-    return ends_with(nm, "_door") && !ends_with(nm, "_trapdoor");
+    if is_plain_terrain_block(id) { return false; }
+    g_pf_name_buf.clear();
+    blocks::append_name(id, g_pf_name_buf);
+    return ends_with(g_pf_name_buf, "_door") && !ends_with(g_pf_name_buf, "_trapdoor");
 }
 
 fn is_iron_door_block(id: u16) -> bool {
-    if id == blocks::AIR { return false; }
-    let nm = blocks::props(id).name;
-    return nm == "minecraft:iron_door" || nm == "iron_door";
+    if is_plain_terrain_block(id) { return false; }
+    g_pf_name_buf.clear();
+    blocks::append_name(id, g_pf_name_buf);
+    return g_pf_name_buf == "minecraft:iron_door" || g_pf_name_buf == "iron_door";
 }
 
 fn is_door_block(id: u16) -> bool {
@@ -38,33 +62,43 @@ fn is_door_block(id: u16) -> bool {
 }
 
 fn is_fence_gate_block(id: u16) -> bool {
-    if id == blocks::AIR { return false; }
-    return ends_with(blocks::props(id).name, "_fence_gate");
+    if is_plain_terrain_block(id) { return false; }
+    g_pf_name_buf.clear();
+    blocks::append_name(id, g_pf_name_buf);
+    return ends_with(g_pf_name_buf, "_fence_gate");
 }
 
 fn is_fence_or_wall_block(id: u16) -> bool {
-    if id == blocks::AIR { return false; }
-    let nm = blocks::props(id).name;
-    if ends_with(nm, "_fence") || ends_with(nm, "_wall") { return true; }
-    if ends_with(nm, "_fence_gate") { return !is_state_open(id); }
+    if is_plain_terrain_block(id) { return false; }
+    g_pf_name_buf.clear();
+    blocks::append_name(id, g_pf_name_buf);
+    if ends_with(g_pf_name_buf, "_fence") || ends_with(g_pf_name_buf, "_wall") { return true; }
+    if ends_with(g_pf_name_buf, "_fence_gate") { return !is_state_open(id); }
     return false;
 }
 
 fn is_fire_hazard_block(id: u16) -> bool {
-    if id == blocks::AIR { return false; }
+    if is_plain_terrain_block(id) { return false; }
     if id == blocks::MAGMA_BLOCK { return true; }
-    let nm = blocks::props(id).name;
-    return nm == "minecraft:fire"
-        || nm == "minecraft:soul_fire"
-        || nm == "minecraft:campfire"
-        || nm == "minecraft:soul_campfire";
+    g_pf_name_buf.clear();
+    blocks::append_name(id, g_pf_name_buf);
+    if g_pf_name_buf == "minecraft:fire" || g_pf_name_buf == "minecraft:soul_fire" {
+        return true;
+    }
+    if g_pf_name_buf == "minecraft:campfire" || g_pf_name_buf == "minecraft:soul_campfire" {
+        return is_state_lit(id);
+    }
+    return false;
 }
 
 fn is_damage_other_block(id: u16) -> bool {
-    if id == blocks::AIR { return false; }
-    if id == blocks::CACTUS { return true; }
-    let nm = blocks::props(id).name;
-    return nm == "minecraft:sweet_berry_bush" || nm == "minecraft:wither_rose";
+    if is_plain_terrain_block(id) { return false; }
+    if id >= blocks::CACTUS && id < blocks::CACTUS + 16 { return true; }
+    g_pf_name_buf.clear();
+    blocks::append_name(id, g_pf_name_buf);
+    return g_pf_name_buf == "minecraft:cactus"
+        || g_pf_name_buf == "minecraft:sweet_berry_bush"
+        || g_pf_name_buf == "minecraft:wither_rose";
 }
 
 fn classify_block(id: u16) -> PathNodeType {
@@ -119,6 +153,25 @@ fn has_adjacent_solid_wall(w: world::World&, x: i32, y: i32, z: i32) -> bool {
         || blocks::is_solid(world::get_block(w, x, y, z - 1));
 }
 
+fn adjacent_danger_malus(w: world::World&, x: i32, y: i32, z: i32, prof: NavProfile) -> f32 {
+    if prof.danger_fire_malus <= 0.0 && prof.danger_other_malus <= 0.0 {
+        return 0.0;
+    }
+    let dx4: i32[4] = [1, -1, 0, 0];
+    let dz4: i32[4] = [0, 0, 1, -1];
+    var best: f32 = 0.0;
+    for d in 4 {
+        let nb = world::get_block(w, x + dx4[d], y, z + dz4[d]);
+        if nb == blocks::AIR || is_plain_terrain_block(nb) { continue; }
+        if blocks::is_lava(nb) || is_fire_hazard_block(nb) {
+            if prof.danger_fire_malus > best { best = prof.danger_fire_malus; }
+        } else if is_damage_other_block(nb) {
+            if prof.danger_other_malus > best { best = prof.danger_other_malus; }
+        }
+    }
+    return best;
+}
+
 fn cell_cost_and_walkable(w: world::World&, x: i32, y: i32, z: i32, prof: NavProfile, is_goal: bool) -> f32, bool {
     let feet = world::get_block(w, x, y, z);
     let head = world::get_block(w, x, y + 1, z);
@@ -145,14 +198,17 @@ fn cell_cost_and_walkable(w: world::World&, x: i32, y: i32, z: i32, prof: NavPro
         }
     }
 
+    let mf = block_malus(feet, prof);
+    let mh = block_malus(head, prof);
+    let mb = block_malus(below, prof);
+    var m = if mf > mb { mf } else { mb };
+    if mh > m { m = mh; }
+    if m >= MALUS_BLOCKED { return 0.0, false; }
+
     var malus: f32 = 0.0;
     if !is_goal {
-        let mf = block_malus(feet, prof);
-        let mh = block_malus(head, prof);
-        let mb = block_malus(below, prof);
-        var m = if mf > mb { mf } else { mb };
-        if mh > m { m = mh; }
-        if m >= MALUS_BLOCKED { return 0.0, false; }
+        let adj = adjacent_danger_malus(w, x, y, z, prof);
+        if adj > m { m = adj; }
         malus = m;
     }
     return 1.0 + malus, true;
@@ -226,6 +282,32 @@ fn heap_pop(heap: i32[>..<]&, nodes: AStarNode[>..<]&) -> i32 {
     return top;
 }
 
+// Allocation-free collinear waypoint pruning into caller-provided scratch buffer.
+fn smooth_path_collinear_into(in_path: const Waypoint[:], out: Waypoint[>..<]&) {
+    out.clear();
+    if in_path.len <= 2 {
+        for p in in_path { out.push(p); }
+        return;
+    }
+    out.push(in_path[0]);
+    for i in 1..in_path.len - 1 {
+        let a = in_path[i - 1];
+        let b = in_path[i];
+        let c = in_path[i + 1];
+        let dx1 = b.x - a.x;
+        let dy1 = b.y - a.y;
+        let dz1 = b.z - a.z;
+        let dx2 = c.x - b.x;
+        let dy2 = c.y - b.y;
+        let dz2 = c.z - b.z;
+        if dx1 * dy2 - dy1 * dx2 == 0 && dx1 * dz2 - dz1 * dx2 == 0 && dy1 * dz2 - dz1 * dy2 == 0 {
+            continue;
+        }
+        out.push(b);
+    }
+    out.push(in_path[in_path.len - 1]);
+}
+
 // Collinear waypoint pruning (1:1 with Go smoothPath).
 fn smooth_path_collinear(in_path: const Waypoint[:]) -> Waypoint[>..] {
     var out: Waypoint[>..] = [];
@@ -294,6 +376,38 @@ fn has_walkable_los(w: world::World&, a: Waypoint, b: Waypoint, prof: NavProfile
         }
     }
     return true;
+}
+
+// Allocation-free line-of-sight string-pulling path smoothing into caller-provided scratch buffers.
+fn smooth_path_los_into(
+    w:       world::World&,
+    in_path: const Waypoint[:],
+    prof:    NavProfile,
+    los_buf: Waypoint[>..<]&,
+    out:     Waypoint[>..<]&,
+) {
+    out.clear();
+    if in_path.len <= 2 {
+        for p in in_path { out.push(p); }
+        return;
+    }
+    los_buf.clear();
+    var anchor: i64 = 0;
+    los_buf.push(in_path[0]);
+    while anchor < in_path.len - 1 {
+        var furthest = anchor + 1;
+        var probe = in_path.len - 1;
+        while probe > anchor + 1 {
+            if has_walkable_los(w, in_path[anchor], in_path[probe], prof) {
+                furthest = probe;
+                break;
+            }
+            probe--;
+        }
+        los_buf.push(in_path[furthest]);
+        anchor = furthest;
+    }
+    smooth_path_collinear_into(los_buf, out);
 }
 
 // Line-of-sight string-pulling path smoothing over a raw or collinear-pruned A* path.

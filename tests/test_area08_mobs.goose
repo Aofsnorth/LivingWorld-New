@@ -39,6 +39,8 @@ fn run_all() {
     test_ai_goal_priority_and_mutex_flags();
     test_brain_sensors_and_memory_expiration();
     test_astar_3d_node_costs_doors_fences_climbs_and_malus();
+    test_mb1_air_drag_lava_physics_step_height_and_pumpkin_gaze();
+    test_mb2_danger_malus_unlit_campfire_step_down_and_zero_alloc_scratch();
     test_mb3_hostile_overworld_a();
     test_mb4_hostile_overworld_b();
     test_mb5_mb6_passive_shearing_milking_taming();
@@ -909,9 +911,169 @@ fn test_astar_3d_node_costs_doors_fences_climbs_and_malus() {
     }
 }
 
+fn test_mb1_air_drag_lava_physics_step_height_and_pumpkin_gaze() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 904);
+    w.daytime = 18000;
+    var empty_pmgr = player::Manager {};
+    var r = rng { 61 };
+
+    // 1. Vanilla air gravity (-0.08) + vertical drag (* 0.98) -> exact terminal velocity -3.92 blocks/tick
+    var grav_store = mob::Store {};
+    let _ = mob::spawn_by_id(grav_store, mob::MOB_ZOMBIE, 0.5, 250.0, 0.5);
+    grav_store.mobs[0].on_ground = false;
+    let _ = mob::apply_gravity(grav_store, 0, mob::def_by_id(mob::MOB_ZOMBIE), w);
+    assert(abs(grav_store.mobs[0].vy - (-0.08 * 0.98)) < 0.000001);
+    for _ in 400 {
+        grav_store.mobs[0].y = 250.0; // keep in open air to measure terminal velocity
+        let _ = mob::apply_gravity(grav_store, 0, mob::def_by_id(mob::MOB_ZOMBIE), w);
+    }
+    assert(abs(grav_store.mobs[0].vy - (-3.92)) < 0.005);
+
+    // 2. Vanilla lava physics (fall_distance *= 0.5, 0.5 drag, -0.02 gravity) & lava/fire damage
+    world::set_block(w, 10, -60, 0, blocks::LAVA);
+    world::set_block(w, 12, -60, 0, blocks::LAVA);
+    var lava_store = mob::Store {};
+    let _ = mob::spawn_by_id(lava_store, mob::MOB_ZOMBIE, 10.5, -59.8, 0.5);
+    let _ = mob::spawn_by_id(lava_store, mob::MOB_WITHER_SKELETON, 12.5, -59.8, 0.5);
+    lava_store.mobs[0].fall_distance = 10.0;
+    mob::tick_all(lava_store, w, empty_pmgr, r);
+    assert(lava_store.mobs[0].fall_distance == 5.0);
+    assert(lava_store.mobs[0].health == 16.0); // 4.0 HP lava contact damage
+    assert(lava_store.mobs[0].fire_ticks == mob::LAVA_FIRE_TICKS);
+    assert(lava_store.mobs[1].health == 20.0); // fire-immune Wither Skeleton takes 0 lava damage
+
+    // Move Zombie out of lava onto dry stone: fire_ticks continues burning 1.0 HP after 20 ticks
+    lava_store.mobs[0].x = 15.5;
+    lava_store.mobs[0].y = -60.0;
+    lava_store.mobs[0].z = 0.5;
+    lava_store.mobs[0].vy = 0.0;
+    lava_store.mobs[0].on_ground = true;
+    lava_store.mobs[0].fall_distance = 0.0;
+    let hp_after_lava = lava_store.mobs[0].health;
+    for _ in 20 {
+        lava_store.mobs[0].x = 15.5;
+        lava_store.mobs[0].z = 0.5;
+        mob::tick_all(lava_store, w, empty_pmgr, r);
+    }
+    assert(lava_store.mobs[0].health == hp_after_lava - 1.0);
+
+    // 3. Vanilla step-height: Horse & Iron Golem = 1.0 (direct step onto 1b ledge), Zombie = 0.6 (jumps)
+    assert(mob::mob_step_height(mob::def_by_id(mob::MOB_HORSE)) == 1.0);
+    assert(mob::mob_step_height(mob::def_by_id(mob::MOB_IRON_GOLEM)) == 1.0);
+    assert(mob::mob_step_height(mob::def_by_id(mob::MOB_ZOMBIE)) == 0.6);
+    world::set_block(w, 22, -60, 0, blocks::STONE);
+    var step_store = mob::Store {};
+    let _ = mob::spawn_by_id(step_store, mob::MOB_HORSE, 21.65, -60.0, 0.5);
+    let _ = mob::spawn_by_id(step_store, mob::MOB_ZOMBIE, 21.65, -60.0, 0.5);
+    mob::step_horizontal(step_store, 0, mob::def_by_id(mob::MOB_HORSE), w, 1.0, 0.0, 0.35, true);
+    mob::step_horizontal(step_store, 1, mob::def_by_id(mob::MOB_ZOMBIE), w, 1.0, 0.0, 0.35, true);
+    assert(step_store.mobs[0].y == -59.0 && step_store.mobs[0].on_ground);
+    assert(!step_store.mobs[1].on_ground && step_store.mobs[1].vy > 0.3);
+
+    // 4. Enderman carved pumpkin gaze immunity
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "PumpkinWatcher", version::Edition.Java, 30.5, -60.0, 30.5, 0);
+    pmgr.players[pidx].yaw = -90.0; // looking +X at Enderman at x=38.5
+    pmgr.players[pidx].pitch = 0.0;
+    let pumpkin_id = item::id_by_name("minecraft:carved_pumpkin");
+    assert(pumpkin_id != 0);
+    pmgr.players[pidx].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: pumpkin_id, count: 1 };
+    var end_store = mob::Store {};
+    let _ = mob::spawn_by_id(end_store, mob::MOB_ENDERMAN, 38.5, -60.0, 30.5);
+    mob::tick_all(end_store, w, pmgr, r);
+    assert(end_store.mobs[0].target_entity_id == -1 && !mob::has_memory_anger(end_store.mobs[0]));
+
+    // Remove carved pumpkin -> Enderman immediately aggravates
+    pmgr.players[pidx].inventory[player::SLOT_HELMET] = item::ItemStack {};
+    mob::tick_all(end_store, w, pmgr, r);
+    assert(end_store.mobs[0].target_entity_id == pmgr.players[pidx].entity_id && mob::has_memory_anger(end_store.mobs[0]));
+
+    // 5. GoalSelector completeness: SeekShadeGoal acquires GoalKind.SeekShade cleanly in daylight
+    assert(mob::goal_spec(mob::GoalKind.FollowOwner).priority == 5);
+    assert(mob::goal_spec(mob::GoalKind.SeekShade).priority == 6);
+    assert(mob::goal_spec(mob::GoalKind.FollowParent).priority == 6);
+    assert(mob::goal_spec(mob::GoalKind.EatGrass).priority == 6);
+    w.daytime = 6000;
+    world::set_block(w, 54, -56, 50, blocks::STONE); // shade roof 4 blocks east of (50, -60, 50)
+    var shade_store = mob::Store {};
+    let _ = mob::spawn_by_id(shade_store, mob::MOB_ZOMBIE, 50.5, -60.0, 50.5);
+    mob::tick_all(shade_store, w, empty_pmgr, r);
+    assert(shade_store.mobs[0].active_move_goal == mob::GoalKind.SeekShade);
+    assert(shade_store.mobs[0].active_look_goal == mob::GoalKind.SeekShade);
+}
+
+fn test_mb2_danger_malus_unlit_campfire_step_down_and_zero_alloc_scratch() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 905);
+    var sc = pathfind::AStarScratch {};
+    let walk = pathfind::default_land_profile();
+    let fire_immune = pathfind::nav_profile_for_species("minecraft:wither_skeleton");
+
+    // 1. All 16 cactus age states classified as DamageOther & adjacent cells incur DANGER_OTHER (8.0)
+    let aged_cactus: u16 = blocks::CACTUS + 7;
+    assert(pathfind::classify_block(aged_cactus) == pathfind::PathNodeType.DamageOther);
+    world::set_block(w, 10, -60, 0, aged_cactus);
+    let _, cac_ok = pathfind::cell_cost_and_walkable(w, 10, -60, 0, walk, false);
+    assert(!cac_ok);
+    let adj_cac_cost, adj_cac_ok = pathfind::cell_cost_and_walkable(w, 11, -60, 0, walk, false);
+    assert(adj_cac_ok && adj_cac_cost == 9.0); // 1.0 + DANGER_OTHER (8.0)
+
+    // 2. Lit campfire = DamageFire (17.0) + adjacent DANGER_FIRE (9.0); unlit campfire = safe (1.0)
+    let cf_lit = blocks::id_by_state_str("minecraft:campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]") as u16;
+    let cf_unlit = blocks::id_by_state_str("minecraft:campfire[facing=north,lit=false,signal_fire=false,waterlogged=false]") as u16;
+    world::set_block(w, 20, -60, 0, cf_lit);
+    world::set_block(w, 26, -60, 0, cf_unlit);
+    assert(pathfind::classify_block(cf_lit) == pathfind::PathNodeType.DamageFire);
+    assert(pathfind::classify_block(cf_unlit) != pathfind::PathNodeType.DamageFire);
+    let adj_fire_walk, adj_fire_ok = pathfind::cell_cost_and_walkable(w, 21, -60, 0, walk, false);
+    let adj_fire_fi, adj_fire_fi_ok = pathfind::cell_cost_and_walkable(w, 21, -60, 0, fire_immune, false);
+    assert(adj_fire_ok && adj_fire_walk == 9.0);
+    assert(adj_fire_fi_ok && adj_fire_fi == 1.0);
+
+    // 3. Goal cell inside lethal lava is still blocked for non-fire-immune land mobs
+    world::set_block(w, 30, -60, 0, blocks::LAVA);
+    let _, lava_goal_ok = pathfind::cell_cost_and_walkable(w, 30, -60, 0, walk, true);
+    assert(!lava_goal_ok);
+
+    // 4. Vanilla MAX_STEP_DOWN == 3: 3-block drop allowed, 4-block cliff rejected
+    assert(pathfind::MAX_STEP_DOWN == 3);
+    // Platform at (40, -56, 0) standing on (40, -57, 0); drop to (41, -59, 0) = 3 blocks (allowed)
+    world::set_block(w, 40, -57, 0, blocks::STONE);
+    world::set_block(w, 41, -60, 0, blocks::STONE); // floor at y=-60 -> stand at y=-59 (dy = -3)
+    let drop3 = pathfind::find_path_with_scratch(w, 40, -56, 0, 41, -59, 0, 64, walk, sc);
+    assert(drop3.found);
+    // Remove (41, -60, 0) so drop is now to superflat y=-60 (dy = -4) and surround other 3 sides so only (41) is open
+    world::set_block(w, 41, -60, 0, blocks::AIR);
+    world::set_block(w, 39, -56, 0, blocks::STONE);
+    world::set_block(w, 39, -55, 0, blocks::STONE);
+    world::set_block(w, 40, -56, -1, blocks::STONE);
+    world::set_block(w, 40, -55, -1, blocks::STONE);
+    world::set_block(w, 40, -56, 1, blocks::STONE);
+    world::set_block(w, 40, -55, 1, blocks::STONE);
+    let drop4 = pathfind::find_path_with_scratch(w, 40, -56, 0, 41, -60, 0, 64, walk, sc);
+    assert(!drop4.found);
+
+    // 5. Allocation-free find_path_into_scratch reuse over 50 consecutive calls: bounded scratch capacity
+    var prev_slots: i64 = 0;
+    for iter in 50 {
+        let found, exp, _ = pathfind::find_path_into_scratch(w, 50, -60, 0, 58, -60, 4, 256, walk, sc);
+        assert(found && exp > 0 && sc.smoothed.len >= 2);
+        assert(sc.smoothed[0].x == 50 && sc.smoothed[sc.smoothed.len - 1].x == 58);
+        if iter == 0 {
+            prev_slots = sc.index.slots.len;
+        } else {
+            assert(sc.index.slots.len == prev_slots);
+        }
+    }
+}
+
 fn test_mb3_hostile_overworld_a() {
-    // Husk deals 3.0 damage on Normal; Slime HP is exact size*size (1/4/16).
+    // Husk deals 3.0 damage on Normal; Bogged bow cooldown 70t; Magma Cube dmg 4.0; Ghast XP 5; Slime HP exact size*size.
     assert(mob::def_by_id(mob::MOB_HUSK).attack_dmg == 3.0);
+    assert(mob::def_by_id(mob::MOB_BOGGED).attack_cooldown == 70);
+    assert(mob::def_by_id(mob::MOB_MAGMA_CUBE).attack_dmg == 4.0);
+    assert(mob::def_by_id(mob::MOB_GHAST).xp_drop == 5);
     var s = mob::Store {};
     let _ = mob::spawn_with_options(s, mob::MOB_SLIME, 0.0, 64.0, 0.0, 1, false);
     let _ = mob::spawn_with_options(s, mob::MOB_SLIME, 2.0, 64.0, 0.0, 2, false);
@@ -969,6 +1131,9 @@ fn test_mb4_hostile_overworld_b() {
     assert(wa.anger == 135 && mob::warden_is_agitated(wa));
     assert(mob::warden_can_sonic_boom(wa, 10.0, 5.0, 10.0));
     assert(!mob::warden_can_sonic_boom(wa, 16.0, 0.0, 0.0));
+    wa.sonic_cooldown = 2;
+    for _ in 20 { mob::tick_warden_anger(wa); }
+    assert(wa.anger == 134 && wa.sonic_cooldown == 0);
 
     let gnorm, gmag = mob::guardian_laser_damage(2);
     assert(gnorm == 6.0 && gmag == 2.0);
@@ -998,6 +1163,8 @@ fn test_mb5_mb6_passive_shearing_milking_taming() {
     assert(tamed && w.max_health == 40.0 && w.health == 40.0 && w.sitting);
     w.armor_durability = mob::WOLF_ARMOR_MAX_DUR;
     assert(mob::damage_tamed_wolf(w, 10.0, false) == 0.0 && w.armor_durability == 54 && w.health == 40.0);
+    assert(mob::repair_wolf_armor(w, "minecraft:armadillo_scute") && w.armor_durability == 62);
+    assert(!mob::repair_wolf_armor(w, "minecraft:iron_ingot"));
     assert(mob::damage_tamed_wolf(w, 5.0, true) == 5.0 && w.health == 35.0);
 
     // Frog biome variants & Armadillo scute brushing.
@@ -1051,18 +1218,23 @@ fn test_mb12_mb13_loot_predicates_boats_and_mounts() {
     assert(xp0 == 0 && drops.len == 0);
     let cooked_beef = loot::smelt_food_item(item::id_by_name("minecraft:beef"));
     assert(cooked_beef == item::id_by_name("minecraft:cooked_beef"));
+    let baked_pot = loot::smelt_food_item(item::id_by_name("minecraft:potato"));
+    assert(baked_pot == item::id_by_name("minecraft:baked_potato"));
     assert(loot::should_drop_equipment(true, 0, r));
     let xp_nonplayer = loot::eval_mob_loot_full(0, 0, false, false, true, 2, r, drops);
     assert(xp_nonplayer == 0);
 
-    // MB13: 2-passenger boat, chest boat 1-passenger limit, ice friction, 60t bubble column sink.
+    // MB13: 2-passenger boat (including second passenger lookup/dismount), chest boat 1-passenger limit, ice friction, 60t bubble column sink.
     boat::reset();
     let eid = boat::spawn(item::id_by_name("minecraft:oak_boat"), false, 0, 0.0, 64.0, 0.0, 0.0, boat::ORIGIN_JAVA);
     let bidx = boat::find_by_entity_id(eid);
     assert(boat::mount_passenger(bidx, 101, boat::ORIGIN_JAVA));
     assert(boat::mount_passenger(bidx, 102, boat::ORIGIN_JAVA));
+    assert(boat::find_by_passenger(102) == bidx);
     assert(!boat::mount_passenger(bidx, 103, boat::ORIGIN_JAVA));
     assert(boat::passenger_count(bidx) == 2);
+    assert(boat::dismount(bidx, 102, boat::ORIGIN_JAVA) && boat::passenger_count(bidx) == 1);
+    assert(boat::mount_passenger(bidx, 102, boat::ORIGIN_JAVA) && boat::passenger_count(bidx) == 2);
     assert(boat::boat_surface_friction("minecraft:blue_ice") == 0.989);
     assert(boat::boat_surface_friction("minecraft:ice") == 0.98);
     var sank = false;

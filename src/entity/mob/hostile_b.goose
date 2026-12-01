@@ -98,16 +98,20 @@ fn breeze_deflects_projectile(is_arrow_or_trident_or_fireball: bool) -> bool {
 }
 
 // --- Warden ---
-const WARDEN_MAX_HP:          f32 = 500.0;
-const WARDEN_ANGER_MAX:       i32 = 150;
-const WARDEN_ANGER_AGITATED:  i32 = 80;
-const WARDEN_ANGER_VIBRATION: i32 = 35;
-const WARDEN_ANGER_HURT:      i32 = 100;
-const WARDEN_SONIC_RANGE_H:   f64 = 15.0;
-const WARDEN_SONIC_RANGE_V:   f64 = 20.0;
-const WARDEN_SONIC_CHARGE:    i32 = 34;
-const WARDEN_SONIC_COOLDOWN:  i32 = 40;
-const WARDEN_SONIC_DAMAGE:    f32 = 10.0; // Normal difficulty; bypasses armor & shields
+const WARDEN_MAX_HP:            f32 = 500.0;
+const WARDEN_ANGER_MAX:         i32 = 150;
+const WARDEN_ANGER_AGITATED:    i32 = 80;
+const WARDEN_ANGER_VIBRATION:   i32 = 35;
+const WARDEN_ANGER_HURT:        i32 = 100;
+const WARDEN_SONIC_RANGE_H:     f64 = 15.0;
+const WARDEN_SONIC_RANGE_V:     f64 = 20.0;
+const WARDEN_SONIC_CHARGE:      i32 = 34;
+const WARDEN_SONIC_COOLDOWN:    i32 = 40;
+const WARDEN_SONIC_DAMAGE:      f32 = 10.0; // Normal difficulty; bypasses armor & shields
+const WARDEN_ANGER_DECAY_TICKS: i32 = 20;   // -1 anger per second
+const WARDEN_DARKNESS_INTERVAL: i32 = 120;  // 6 seconds
+const WARDEN_DARKNESS_DURATION: i32 = 260;  // 13 seconds
+const WARDEN_DARKNESS_RANGE_SQ: f64 = 400.0; // 20 blocks
 
 struct WardenAnger {
     anger:          i32 = 0,
@@ -120,6 +124,21 @@ fn warden_add_anger(w: WardenAnger&, delta: i32) {
     w.anger += delta;
     if w.anger > WARDEN_ANGER_MAX { w.anger = WARDEN_ANGER_MAX; }
     if w.anger < 0 { w.anger = 0; }
+}
+
+fn tick_warden_anger(w: WardenAnger&) {
+    if w.sonic_cooldown > 0 {
+        w.sonic_cooldown--;
+    }
+    if w.anger > 0 {
+        w.decay_timer++;
+        if w.decay_timer >= WARDEN_ANGER_DECAY_TICKS {
+            w.decay_timer = 0;
+            w.anger--;
+        }
+    } else {
+        w.decay_timer = 0;
+    }
 }
 
 fn warden_is_agitated(w: WardenAnger&) -> bool {
