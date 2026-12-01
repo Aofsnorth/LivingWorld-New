@@ -492,7 +492,8 @@ fn roll_hero_gift(profession: const u8[:], is_baby: bool, r: rng&) -> HeroGift {
         return make_hero_gift("salmon");
     }
     if profession == "fletcher" {
-        if (r.rand_int(14) as i32) == 0 { return make_hero_gift("arrow"); }
+        // Official Java 26.3 fletcher_gift.json: arrow weight 26 vs 13 tipped_arrow entries weight 1 each (total 39).
+        if (r.rand_int(39) as i32) < 26 { return make_hero_gift("arrow"); }
         return make_hero_gift("tipped_arrow");
     }
     if profession == "leatherworker" { return make_hero_gift("leather"); }

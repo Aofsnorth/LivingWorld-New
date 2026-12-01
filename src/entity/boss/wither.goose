@@ -29,10 +29,10 @@ fn is_wither_invulnerable(w: Wither&) -> bool {
     return w.alive && w.invuln_ticks > 0;
 }
 
-// Vanilla Wither Armor activates at <= half HP (150.0) once spawn invuln ends:
+// Vanilla Wither Armor activates at <= half HP (150 Java / 300 Bedrock) once spawn invuln ends:
 // deflects arrows/projectiles, forcing melee combat.
 fn is_wither_armored(w: Wither&) -> bool {
-    return w.alive && w.invuln_ticks == 0 && w.health <= WITHER_ARMOR_HP;
+    return w.alive && w.invuln_ticks == 0 && w.health <= (w.max_health * 0.5);
 }
 
 fn damage_wither(w: Wither&, amount: f32, is_projectile: bool) -> f32 {
@@ -92,11 +92,12 @@ fn tick_wither(
         return WitherSkull {}, false, false;
     }
 
-    // 220-tick spawn invulnerability charging health from 100 -> 300, ending in power 7 explosion.
+    // 220-tick spawn invulnerability charging health (100->300 Java, 200->600 Bedrock), ending in power 7 explosion.
     if w.invuln_ticks > 0 {
         w.invuln_ticks--;
         if (w.invuln_ticks % 10) == 0 && w.health < w.max_health {
-            w.health += 10.0;
+            let heal_step: f32 = if w.max_health > 400.0 { 20.0 } else { 10.0 };
+            w.health += heal_step;
             if w.health > w.max_health { w.health = w.max_health; }
         }
         if w.invuln_ticks == 0 {

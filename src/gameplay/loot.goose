@@ -345,28 +345,31 @@ fn eval_mob_loot(kind_id: u8, r: rng&) -> LootDrop {
 const EQUIP_BASE_DROP_BPS:    i32 = 850; // 8.5%
 const EQUIP_LOOTING_STEP_BPS: i32 = 100; // +1% per Looting level
 
+var g_loot_name_buf: u8[>..] = [];
+
 fn smelt_food_item(item_id: u16) -> u16 {
     if item_id == item::ITEM_AIR { return item_id; }
-    var name: u8[>..] = [];
-    item::append_name(item_id, name);
-    if name == "minecraft:beef" { return item::id_by_name("minecraft:cooked_beef"); }
-    if name == "minecraft:porkchop" { return item::id_by_name("minecraft:cooked_porkchop"); }
-    if name == "minecraft:mutton" { return item::id_by_name("minecraft:cooked_mutton"); }
-    if name == "minecraft:chicken" { return item::id_by_name("minecraft:cooked_chicken"); }
-    if name == "minecraft:rabbit" { return item::id_by_name("minecraft:cooked_rabbit"); }
-    if name == "minecraft:cod" { return item::id_by_name("minecraft:cooked_cod"); }
-    if name == "minecraft:salmon" { return item::id_by_name("minecraft:cooked_salmon"); }
+    g_loot_name_buf.clear();
+    item::append_name(item_id, g_loot_name_buf);
+    if g_loot_name_buf == "minecraft:beef" { return item::id_by_name("minecraft:cooked_beef"); }
+    if g_loot_name_buf == "minecraft:porkchop" { return item::id_by_name("minecraft:cooked_porkchop"); }
+    if g_loot_name_buf == "minecraft:mutton" { return item::id_by_name("minecraft:cooked_mutton"); }
+    if g_loot_name_buf == "minecraft:chicken" { return item::id_by_name("minecraft:cooked_chicken"); }
+    if g_loot_name_buf == "minecraft:rabbit" { return item::id_by_name("minecraft:cooked_rabbit"); }
+    if g_loot_name_buf == "minecraft:cod" { return item::id_by_name("minecraft:cooked_cod"); }
+    if g_loot_name_buf == "minecraft:salmon" { return item::id_by_name("minecraft:cooked_salmon"); }
+    if g_loot_name_buf == "minecraft:potato" { return item::id_by_name("minecraft:baked_potato"); }
     return item_id;
 }
 
 fn is_player_kill_only_item(item_id: u16) -> bool {
     if item_id == item::ITEM_AIR { return false; }
-    var name: u8[>..] = [];
-    item::append_name(item_id, name);
-    return name == "minecraft:blaze_rod"
-        || name == "minecraft:spider_eye"
-        || name == "minecraft:rabbit_foot"
-        || name == "minecraft:wither_skeleton_skull";
+    g_loot_name_buf.clear();
+    item::append_name(item_id, g_loot_name_buf);
+    return g_loot_name_buf == "minecraft:blaze_rod"
+        || g_loot_name_buf == "minecraft:spider_eye"
+        || g_loot_name_buf == "minecraft:rabbit_foot"
+        || g_loot_name_buf == "minecraft:wither_skeleton_skull";
 }
 
 // Vanilla 26.3 equipment drop roll: 100% if picked up from ground, else 8.5% + 1% per Looting level.

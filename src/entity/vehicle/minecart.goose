@@ -77,6 +77,8 @@ root struct Store {
 }
 
 var g_minecarts = Store {};
+var g_mc_name_buf:  u8[>..] = [];
+var g_mc_state_buf: u8[>..] = [];
 
 fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || hay.len < needle.len { return false; }
@@ -103,9 +105,9 @@ fn is_minecart_item(item_name: const u8[:]) -> bool {
 
 fn is_minecart_item_id(item_id: u16) -> bool {
     if item_id == item::ITEM_AIR { return false; }
-    var name: u8[>..] = [];
-    item::append_name(item_id, name);
-    return is_minecart_item(name);
+    g_mc_name_buf.clear();
+    item::append_name(item_id, g_mc_name_buf);
+    return is_minecart_item(g_mc_name_buf);
 }
 
 fn kind_from_item_name(item_name: const u8[:]) -> MinecartKind {
@@ -152,37 +154,37 @@ fn is_rail_block(block_name: const u8[:]) -> bool {
 
 fn is_rail_state(block_state: u16) -> bool {
     if blocks::is_air_like(block_state) { return false; }
-    var bname: u8[>..] = [];
-    blocks::append_name(block_state, bname);
-    return is_rail_block(bname);
+    g_mc_name_buf.clear();
+    blocks::append_name(block_state, g_mc_name_buf);
+    return is_rail_block(g_mc_name_buf);
 }
 
 fn is_powered_rail_state(block_state: u16) -> bool {
     if blocks::is_air_like(block_state) { return false; }
-    var bname: u8[>..] = [];
-    blocks::append_name(block_state, bname);
-    return bname == "minecraft:powered_rail";
+    g_mc_name_buf.clear();
+    blocks::append_name(block_state, g_mc_name_buf);
+    return g_mc_name_buf == "minecraft:powered_rail";
 }
 
 fn is_powered_rail_powered(block_state: u16) -> bool {
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(block_state, st);
-    return str_has_sub(st, "powered=true");
+    g_mc_state_buf.clear();
+    blocks::append_canonical_state(block_state, g_mc_state_buf);
+    return str_has_sub(g_mc_state_buf, "powered=true");
 }
 
 fn rail_shape_from_state(block_state: u16) -> RailShape {
     if !is_rail_state(block_state) { return RailShape.None; }
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(block_state, st);
-    if str_has_sub(st, "shape=ascending_east") { return RailShape.AscendingEast; }
-    if str_has_sub(st, "shape=ascending_west") { return RailShape.AscendingWest; }
-    if str_has_sub(st, "shape=ascending_north") { return RailShape.AscendingNorth; }
-    if str_has_sub(st, "shape=ascending_south") { return RailShape.AscendingSouth; }
-    if str_has_sub(st, "shape=south_east") { return RailShape.SouthEast; }
-    if str_has_sub(st, "shape=south_west") { return RailShape.SouthWest; }
-    if str_has_sub(st, "shape=north_west") { return RailShape.NorthWest; }
-    if str_has_sub(st, "shape=north_east") { return RailShape.NorthEast; }
-    if str_has_sub(st, "shape=east_west") { return RailShape.EastWest; }
+    g_mc_state_buf.clear();
+    blocks::append_canonical_state(block_state, g_mc_state_buf);
+    if str_has_sub(g_mc_state_buf, "shape=ascending_east") { return RailShape.AscendingEast; }
+    if str_has_sub(g_mc_state_buf, "shape=ascending_west") { return RailShape.AscendingWest; }
+    if str_has_sub(g_mc_state_buf, "shape=ascending_north") { return RailShape.AscendingNorth; }
+    if str_has_sub(g_mc_state_buf, "shape=ascending_south") { return RailShape.AscendingSouth; }
+    if str_has_sub(g_mc_state_buf, "shape=south_east") { return RailShape.SouthEast; }
+    if str_has_sub(g_mc_state_buf, "shape=south_west") { return RailShape.SouthWest; }
+    if str_has_sub(g_mc_state_buf, "shape=north_west") { return RailShape.NorthWest; }
+    if str_has_sub(g_mc_state_buf, "shape=north_east") { return RailShape.NorthEast; }
+    if str_has_sub(g_mc_state_buf, "shape=east_west") { return RailShape.EastWest; }
     return RailShape.NorthSouth;
 }
 

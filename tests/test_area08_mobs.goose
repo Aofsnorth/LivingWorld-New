@@ -1069,8 +1069,11 @@ fn test_mb2_danger_malus_unlit_campfire_step_down_and_zero_alloc_scratch() {
 }
 
 fn test_mb3_hostile_overworld_a() {
-    // Husk deals 3.0 damage on Normal; Slime HP is exact size*size (1/4/16).
+    // Husk deals 3.0 damage on Normal; Bogged bow cooldown 70t; Magma Cube dmg 4.0; Ghast XP 5; Slime HP exact size*size.
     assert(mob::def_by_id(mob::MOB_HUSK).attack_dmg == 3.0);
+    assert(mob::def_by_id(mob::MOB_BOGGED).attack_cooldown == 70);
+    assert(mob::def_by_id(mob::MOB_MAGMA_CUBE).attack_dmg == 4.0);
+    assert(mob::def_by_id(mob::MOB_GHAST).xp_drop == 5);
     var s = mob::Store {};
     let _ = mob::spawn_with_options(s, mob::MOB_SLIME, 0.0, 64.0, 0.0, 1, false);
     let _ = mob::spawn_with_options(s, mob::MOB_SLIME, 2.0, 64.0, 0.0, 2, false);
@@ -1128,6 +1131,9 @@ fn test_mb4_hostile_overworld_b() {
     assert(wa.anger == 135 && mob::warden_is_agitated(wa));
     assert(mob::warden_can_sonic_boom(wa, 10.0, 5.0, 10.0));
     assert(!mob::warden_can_sonic_boom(wa, 16.0, 0.0, 0.0));
+    wa.sonic_cooldown = 2;
+    for _ in 20 { mob::tick_warden_anger(wa); }
+    assert(wa.anger == 134 && wa.sonic_cooldown == 0);
 
     let gnorm, gmag = mob::guardian_laser_damage(2);
     assert(gnorm == 6.0 && gmag == 2.0);
@@ -1157,6 +1163,8 @@ fn test_mb5_mb6_passive_shearing_milking_taming() {
     assert(tamed && w.max_health == 40.0 && w.health == 40.0 && w.sitting);
     w.armor_durability = mob::WOLF_ARMOR_MAX_DUR;
     assert(mob::damage_tamed_wolf(w, 10.0, false) == 0.0 && w.armor_durability == 54 && w.health == 40.0);
+    assert(mob::repair_wolf_armor(w, "minecraft:armadillo_scute") && w.armor_durability == 62);
+    assert(!mob::repair_wolf_armor(w, "minecraft:iron_ingot"));
     assert(mob::damage_tamed_wolf(w, 5.0, true) == 5.0 && w.health == 35.0);
 
     // Frog biome variants & Armadillo scute brushing.
@@ -1210,18 +1218,23 @@ fn test_mb12_mb13_loot_predicates_boats_and_mounts() {
     assert(xp0 == 0 && drops.len == 0);
     let cooked_beef = loot::smelt_food_item(item::id_by_name("minecraft:beef"));
     assert(cooked_beef == item::id_by_name("minecraft:cooked_beef"));
+    let baked_pot = loot::smelt_food_item(item::id_by_name("minecraft:potato"));
+    assert(baked_pot == item::id_by_name("minecraft:baked_potato"));
     assert(loot::should_drop_equipment(true, 0, r));
     let xp_nonplayer = loot::eval_mob_loot_full(0, 0, false, false, true, 2, r, drops);
     assert(xp_nonplayer == 0);
 
-    // MB13: 2-passenger boat, chest boat 1-passenger limit, ice friction, 60t bubble column sink.
+    // MB13: 2-passenger boat (including second passenger lookup/dismount), chest boat 1-passenger limit, ice friction, 60t bubble column sink.
     boat::reset();
     let eid = boat::spawn(item::id_by_name("minecraft:oak_boat"), false, 0, 0.0, 64.0, 0.0, 0.0, boat::ORIGIN_JAVA);
     let bidx = boat::find_by_entity_id(eid);
     assert(boat::mount_passenger(bidx, 101, boat::ORIGIN_JAVA));
     assert(boat::mount_passenger(bidx, 102, boat::ORIGIN_JAVA));
+    assert(boat::find_by_passenger(102) == bidx);
     assert(!boat::mount_passenger(bidx, 103, boat::ORIGIN_JAVA));
     assert(boat::passenger_count(bidx) == 2);
+    assert(boat::dismount(bidx, 102, boat::ORIGIN_JAVA) && boat::passenger_count(bidx) == 1);
+    assert(boat::mount_passenger(bidx, 102, boat::ORIGIN_JAVA) && boat::passenger_count(bidx) == 2);
     assert(boat::boat_surface_friction("minecraft:blue_ice") == 0.989);
     assert(boat::boat_surface_friction("minecraft:ice") == 0.98);
     var sank = false;

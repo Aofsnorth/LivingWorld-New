@@ -87,7 +87,7 @@ fn find_by_entity_id(eid: i32) -> i64 {
 fn find_by_passenger(player_eid: i32) -> i64 {
     if player_eid <= 0 { return -1; }
     for i in g_boats.len {
-        if g_boats[i].alive && g_boats[i].passenger_id == player_eid {
+        if g_boats[i].alive && (g_boats[i].passenger_id == player_eid || g_boats[i].second_passenger_id == player_eid) {
             return i;
         }
     }
@@ -164,6 +164,20 @@ fn mount(bidx: i64, player_eid: i32, origin: u8) -> bool {
 
 fn dismount(bidx: i64, player_eid: i32, origin: u8) -> bool {
     if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return false; }
+    if player_eid > 0 && g_boats[bidx].second_passenger_id == player_eid {
+        g_boats[bidx].second_passenger_id = -1;
+        push_event(SyncEvent {
+            kind:         EV_DISMOUNT,
+            origin:       origin,
+            entity_id:    g_boats[bidx].entity_id,
+            passenger_id: player_eid,
+            x:            g_boats[bidx].x,
+            y:            g_boats[bidx].y,
+            z:            g_boats[bidx].z,
+            yaw:          g_boats[bidx].yaw,
+        });
+        return true;
+    }
     let old_p = if g_boats[bidx].passenger_id > 0 { g_boats[bidx].passenger_id } else { player_eid };
     if g_boats[bidx].passenger_id != player_eid && player_eid > 0 { return false; }
     g_boats[bidx].passenger_id = -1;
@@ -231,6 +245,7 @@ fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool,
     let old_rider = g_boats[bidx].passenger_id;
     let drop_item = g_boats[bidx].item_id;
     g_boats[bidx].passenger_id = -1;
+    g_boats[bidx].second_passenger_id = -1;
     g_boats[bidx].alive = false;
     push_event(SyncEvent {
         kind:         EV_REMOVE,
