@@ -31,6 +31,9 @@ fn dispatch_world(
             format(buf, "Current daytime: ", w.daytime);
             res.arg_i64 = w.daytime;
             set_out(res, buf);
+            var p0: u8[>..] = [];
+            format(p0, w.daytime);
+            set_i18n1(res, "commands.time.query.daytime", p0);
             return true;
         }
         let sub = lower_copy32(args.tokens[1]);
@@ -38,16 +41,23 @@ fn dispatch_world(
             var qmode: u8[..32] = "daytime";
             if nargs >= 2 { qmode = lower_copy32(args.tokens[2]); }
             var buf: u8[>..] = [];
+            var p0:  u8[>..] = [];
             if qmode == "gametime" {
                 res.arg_i64 = w.age;
                 format(buf, "Current gametime: ", w.age);
+                format(p0, w.age);
+                set_i18n1(res, "commands.time.query.gametime", p0);
             } else if qmode == "day" {
                 let day_num = w.age / 24000;
                 res.arg_i64 = day_num;
                 format(buf, "Current day: ", day_num);
+                format(p0, day_num);
+                set_i18n1(res, "commands.time.query.day", p0);
             } else {
                 res.arg_i64 = w.daytime;
                 format(buf, "Current daytime: ", w.daytime);
+                format(p0, w.daytime);
+                set_i18n1(res, "commands.time.query.daytime", p0);
             }
             set_out(res, buf);
             return true;
@@ -72,6 +82,9 @@ fn dispatch_world(
             var buf: u8[>..] = [];
             format(buf, "Time is now ", w.daytime);
             set_out(res, buf);
+            var p0: u8[>..] = [];
+            format(p0, delta);
+            set_i18n1(res, "commands.time.added", p0);
             return true;
         }
         // Accept both "/time set <val>" and shorthand "/time <val>".
@@ -96,6 +109,9 @@ fn dispatch_world(
         var buf: u8[>..] = [];
         format(buf, "Set time to ", w.daytime);
         set_out(res, buf);
+        var p0: u8[>..] = [];
+        format(p0, w.daytime);
+        set_i18n1(res, "commands.time.set", p0);
         return true;
     }
 
@@ -124,18 +140,21 @@ fn dispatch_world(
             res.action = CommandActionKind.SetWeather;
             res.arg_i32 = 0;
             set_out(res, "Weather set to clear");
+            set_i18n0(res, "commands.weather.clear");
         } else if mode == "rain" || mode == "rainy" {
             let dur = if custom_ticks > 0 { custom_ticks } else { 6000 };
             weather::set_phase(w.weather_state, weather::Phase.Rain, dur);
             res.action = CommandActionKind.SetWeather;
             res.arg_i32 = 1;
             set_out(res, "Weather set to rain");
+            set_i18n0(res, "commands.weather.rain");
         } else if mode == "thunder" || mode == "storm" || mode == "thunderstorm" {
             let dur = if custom_ticks > 0 { custom_ticks } else { 4000 };
             weather::set_phase(w.weather_state, weather::Phase.Thunder, dur);
             res.action = CommandActionKind.SetWeather;
             res.arg_i32 = 2;
             set_out(res, "Weather set to thunder");
+            set_i18n0(res, "commands.weather.thunder");
         } else {
             res.ok = false;
             set_out(res, "Usage: /weather <clear|rain|thunder> [seconds]");
@@ -206,6 +225,7 @@ fn dispatch_world(
         var buf: u8[>..] = [];
         format(buf, "Gamerule ", canon_name, " is now set to: ", val_s);
         set_out(res, buf);
+        set_i18n2(res, "commands.gamerule.success", canon_name, val_s);
         return true;
     }
 
@@ -216,6 +236,9 @@ fn dispatch_world(
         var buf: u8[>..] = [];
         format(buf, "Seed: [", w.seed, "]");
         set_out(res, buf);
+        var p0: u8[>..] = [];
+        format(p0, w.seed);
+        set_i18n1(res, "commands.seed.success", p0);
         return true;
     }
 
@@ -241,6 +264,7 @@ fn dispatch_world(
         var buf: u8[>..] = [];
         format(buf, "The difficulty has been set to ", difficulty_name(d));
         set_out(res, buf);
+        set_i18n1(res, "commands.difficulty.success", difficulty_name(d));
         return true;
     }
 
@@ -298,6 +322,7 @@ fn dispatch_world(
         var buf: u8[>..] = [];
         format(buf, "Summoned ", short_name);
         set_out(res, buf);
+        set_i18n0(res, "commands.summon.success");
         return true;
     }
 

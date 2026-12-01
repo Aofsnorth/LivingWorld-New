@@ -130,10 +130,12 @@ fn dispatch_admin(
             res.action = CommandActionKind.OpChange;
             set_target(res, target_name);
             set_extra(res, "You are now a server operator");
+            set_extra_i18n(res, "commands.op.message");
             res.arg_i32 = level;
             var buf: u8[>..] = [];
             format(buf, "Opped ", target_name, " (level ", level, ")");
             set_out(res, buf);
+            set_i18n1(res, "commands.op.success", target_name);
             return true;
         }
         permission::set_op(perms, target_name, false);
@@ -141,10 +143,12 @@ fn dispatch_admin(
         res.action = CommandActionKind.OpChange;
         set_target(res, target_name);
         set_extra(res, "You are no longer a server operator");
+        set_extra_i18n(res, "commands.deop.message");
         res.arg_i32 = 0;
         var buf: u8[>..] = [];
         format(buf, "De-opped ", target_name);
         set_out(res, buf);
+        set_i18n1(res, "commands.deop.success", target_name);
         return true;
     }
 
@@ -375,6 +379,7 @@ fn dispatch_admin(
             set_target(res, target_name);
             res.arg_i32 = lvl64 as i32;
             set_extra(res, if lvl64 > 0 { "You are now a server operator" } else { "You are no longer a server operator" });
+            set_extra_i18n(res, if lvl64 > 0 { "commands.op.message" } else { "commands.deop.message" });
             var buf: u8[>..] = [];
             format(buf, "Set op level of ", target_name, " to ", lvl64);
             set_out(res, buf);

@@ -52,7 +52,11 @@ fn handle_bedrock_command_request(
     if !ok_c || cmd_str.len == 0 { return; }
     if !plugin::emit_message(plugin::EventKind.PlayerCommand, pmgr.players[pidx].username, cmd_str) { return; }
     let res = command::dispatch(pmgr.players[pidx].username, false, cmd_str, w, pmgr, perms);
-    if res.output.len > 0 {
+    if res.i18n_key.len > 0 {
+        var txt: u8[>..] = [];
+        bedrock_packets::encode_text_translation(txt, res.i18n_key, res.i18n_params);
+        send_reliable(s, peer_idx, txt);
+    } else if res.output.len > 0 {
         var txt: u8[>..] = [];
         bedrock_packets::encode_text(txt, bedrock_packets::TEXT_TIP, "", res.output);
         send_reliable(s, peer_idx, txt);
@@ -176,7 +180,14 @@ fn handle_bedrock_command_request(
                             var cmds: u8[>..] = [];
                             bedrock_packets::encode_available_commands_for_level(cmds, op_lvl);
                             var ntf: u8[>..] = [];
-                            bedrock_packets::encode_text(ntf, bedrock_packets::TEXT_TIP, "", notify);
+                            let ntf_key: const u8[:] = if res.extra_i18n_key.len > 0 {
+                                res.extra_i18n_key
+                            } else if is_op {
+                                "commands.op.message"
+                            } else {
+                                "commands.deop.message"
+                            };
+                            bedrock_packets::encode_text_translation_key(ntf, ntf_key);
                             for i in s.peers.len {
                                 if s.peers[i].active && s.peers[i].player_idx == tidx {
                                     send_reliable(s, i, ce);

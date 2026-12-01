@@ -21,20 +21,74 @@ var g_tui_frame_buf: u8[>..] = [];
 var g_tui_line_buf:  u8[>..] = [];
 
 struct State {
-    active:         bool      = false,
-    start_ns:       i64       = 0,
-    width:          i32       = 100,
-    height:         i32       = 28,
-    scroll_offset:  i64       = 0, // 0 = pinned to bottom (auto-follow newest logs)
-    dirty:          bool      = true,
-    last_render:    i64       = 0,
-    last_ticks:     i64       = 0,
-    last_sample_ns: i64       = 0,
-    mspt_x10:       i64       = 500, // tenths of ms per tick (500 = 50.0ms)
-    tps_x10:        i64       = 200, // tenths of TPS (200 = 20.0 TPS)
-    work_mspt_x10:  i64       = 0,   // work-only MSPT in tenths of ms (excludes sleep)
-    has_work_mspt:  bool      = false,
-    input:          u8[..160] = "",
+    active:         bool            = false,
+    start_ns:       i64             = 0,
+    width:          i32             = 100,
+    height:         i32             = 28,
+    scroll_offset:  i64             = 0, // 0 = pinned to bottom (auto-follow newest logs)
+    dirty:          bool            = true,
+    last_render:    i64             = 0,
+    last_ticks:     i64             = 0,
+    last_sample_ns: i64             = 0,
+    mspt_x10:       i64             = 500, // tenths of ms per tick (500 = 50.0ms)
+    tps_x10:        i64             = 200, // tenths of TPS (200 = 20.0 TPS)
+    work_mspt_x10:  i64             = 0,  // work-only MSPT in tenths of ms (excludes sleep)
+    has_work_mspt:  bool            = false,
+    input:          u8[..160]       = "",
+    history:        u8[..160][..64] = [],
+    history_idx:    i64             = -1,
+    draft_input:    u8[..160]       = "",
+}
+
+fn copy_input160(dst: u8[..160]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 160 { src.len } else { 160 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn push_history(st: State&, cmd: const u8[:]) {
+    if cmd.len == 0 { return; }
+    if st.history.len > 0 && st.history[st.history.len - 1] == cmd {
+        st.history_idx = -1;
+        st.draft_input.clear();
+        return;
+    }
+    var entry: u8[..160] = "";
+    copy_input160(entry, cmd);
+    if st.history.len >= 64 {
+        var i: i64 = 1;
+        while i < st.history.len {
+            st.history[i - 1] = st.history[i];
+            i++;
+        }
+        st.history[st.history.len - 1] = entry;
+    } else {
+        st.history.push(entry);
+    }
+    st.history_idx = -1;
+    st.draft_input.clear();
+}
+
+fn history_up(st: State&) {
+    if st.history.len == 0 { return; }
+    if st.history_idx < 0 {
+        copy_input160(st.draft_input, st.input);
+        st.history_idx = st.history.len - 1;
+    } else if st.history_idx > 0 {
+        st.history_idx--;
+    }
+    copy_input160(st.input, st.history[st.history_idx]);
+}
+
+fn history_down(st: State&) {
+    if st.history_idx < 0 { return; }
+    if st.history_idx + 1 < st.history.len {
+        st.history_idx++;
+        copy_input160(st.input, st.history[st.history_idx]);
+    } else {
+        st.history_idx = -1;
+        copy_input160(st.input, st.draft_input);
+    }
 }
 
 fn set_work_mspt(st: State&, work_mspt_x10: i64) {
@@ -64,6 +118,9 @@ fn start(st: State&) -> bool {
     st.work_mspt_x10 = 0;
     st.has_work_mspt = false;
     st.input.clear();
+    st.history.clear();
+    st.history_idx = -1;
+    st.draft_input.clear();
     logging::tui_active = true;
     return true;
 }
@@ -204,19 +261,20 @@ fn poll_input(
             return false;
         }
         if key == 8 {
+            st.history_idx = -1;
             if st.input.len > 0 {
                 let _ = st.input.pop();
             }
             continue;
         }
         if key == 1001 {
-            // Up arrow
-            st.scroll_offset++;
+            // Up arrow -> previous command in history
+            history_up(st);
             continue;
         }
         if key == 1002 {
-            // Down arrow
-            if st.scroll_offset > 0 { st.scroll_offset--; }
+            // Down arrow -> next command in history (or restore draft)
+            history_down(st);
             continue;
         }
         if key == 1003 {
@@ -234,6 +292,7 @@ fn poll_input(
             // Enter -> submit command
             let trimmed = config::trim_ws(st.input);
             if trimmed.len > 0 {
+                push_history(st, trimmed);
                 var echo: u8[>..] = [];
                 format(echo, "❯ ", trimmed);
                 logging::raw(echo);
@@ -255,10 +314,13 @@ fn poll_input(
                 }
                 return true;
             }
+            st.history_idx = -1;
+            st.draft_input.clear();
             st.input.clear();
             continue;
         }
         if key >= 32 && key <= 126 && st.input.len < 158 {
+            st.history_idx = -1;
             st.input.push(key as u8);
         }
     }

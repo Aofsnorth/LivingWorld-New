@@ -1708,6 +1708,7 @@ fn test_bedrock_sound_swim_and_drop_sync() {
     assert(ok_fl);
     assert((flags & (one << bedrock_packets::ENTITY_FLAG_SWIMMING)) != 0);
     assert((flags & (one << bedrock_packets::ENTITY_FLAG_SPIN_ATTACK)) == 0);
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_CAN_CLIMB)) != 0);
     assert((flags & (one << bedrock_packets::ENTITY_FLAG_SPRINTING)) != 0);
     assert((flags & (one << bedrock_packets::ENTITY_FLAG_BREATHING)) != 0);
     assert((flags & (one << bedrock_packets::ENTITY_FLAG_HAS_COLLISION)) != 0);

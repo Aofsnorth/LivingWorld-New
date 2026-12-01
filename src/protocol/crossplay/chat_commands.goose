@@ -212,7 +212,8 @@ fn sync_player_op_change(
             var cmds: u8[>..] = [];
             bedrock_packets::encode_available_commands_for_level(cmds, clamped);
             var txt: u8[>..] = [];
-            bedrock_packets::encode_text(txt, bedrock_packets::TEXT_TIP, "", msg);
+            let op_i18n: const u8[:] = if is_op { "commands.op.message" } else { "commands.deop.message" };
+            bedrock_packets::encode_text_translation_key(txt, op_i18n);
             for i in bsrv.peers.len {
                 if bsrv.peers[i].active && bsrv.peers[i].player_idx == pidx {
                     bedrock_proto::send_reliable(bsrv, i, ce);

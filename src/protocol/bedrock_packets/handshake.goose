@@ -273,7 +273,7 @@ fn encode_set_actor_data_player(
     codec::write_u32(body, ENTITY_DATA_TYPE_INT64);
     body.push(ENTITY_DATA_TYPE_INT64 as u8);
     let one: i64 = 1;
-    var flags: i64 = (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_HAS_GRAVITY);
+    var flags: i64 = (one << ENTITY_FLAG_CAN_CLIMB) | (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_HAS_GRAVITY);
     if on_fire { flags = flags | (one << ENTITY_FLAG_ON_FIRE); }
     if sneaking { flags = flags | (one << ENTITY_FLAG_SNEAKING); }
     if sprinting { flags = flags | (one << ENTITY_FLAG_SPRINTING); }

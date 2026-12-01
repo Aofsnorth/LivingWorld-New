@@ -244,6 +244,46 @@ fn test_tui_banner_and_perf_stats() {
     perf.clear();
     tui::format_perf_stats(st.mspt_x10, st.tps_x10, perf);
     assert(perf == "TPS 10.0 | MSPT 100.0ms");
+
+    // Command history navigation (Up/Down arrow + draft preservation + consecutive dedupe)
+    tui::push_history(st, "time set day");
+    tui::push_history(st, "time set day"); // consecutive duplicate ignored
+    tui::push_history(st, "weather clear");
+    assert(st.history.len == 2);
+    st.input.clear();
+    st.input.append("op Al");
+    tui::history_up(st);
+    assert(st.input == "weather clear");
+    tui::history_up(st);
+    assert(st.input == "time set day");
+    tui::history_up(st);
+    assert(st.input == "time set day"); // clamped at oldest
+    tui::history_down(st);
+    assert(st.input == "weather clear");
+    tui::history_down(st);
+    assert(st.input == "op Al"); // restores draft input
+    assert(st.history_idx == -1);
+
+    // Bedrock Protocol 2225 i18n TextPacket translation encoding
+    var i18n_params: u8[..64][..4] = [];
+    var p0:          u8[..64]      = "1000";
+    i18n_params.push(p0);
+    var tr_batch: u8[>..] = [];
+    bedrock_packets::encode_text_translation(tr_batch, "commands.time.set", i18n_params);
+    var tr_raw: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(tr_batch, tr_raw));
+    let tr_id, tr_off, tr_len, _, ok_tr = bedrock_packets::unwrap_game_batch_at(tr_raw, 0);
+    assert(ok_tr && tr_id == bedrock_packets::PK_TEXT);
+    let tr_body = tr_raw[tr_off..tr_off + tr_len];
+    assert(tr_body[0] == 1); // NeedsTranslation = true
+    assert(tr_body[1] == bedrock_packets::TEXT_CAT_PARAM);
+    assert(tr_body[2] == bedrock_packets::TEXT_TYPE_TRANSLATION);
+    let tr_key, n_tk, ok_tk = codec::read_string(tr_body, 3, 128);
+    assert(ok_tk && tr_key == "commands.time.set");
+    let tr_cnt, n_tc, ok_tc = codec::read_i32(tr_body, 3 + n_tk);
+    assert(ok_tc && tr_cnt == 1);
+    let tr_p0, _, ok_p0 = codec::read_string(tr_body, 3 + n_tk + n_tc, 128);
+    assert(ok_p0 && tr_p0 == "1000");
 }
 
 fn assert_invalid_pack_response(body: const u8[:]) {

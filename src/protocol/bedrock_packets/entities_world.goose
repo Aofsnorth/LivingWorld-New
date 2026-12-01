@@ -38,6 +38,28 @@ fn encode_text_wire(out: u8[>..]&, tt: u8, source: const u8[:], message: const u
     wrap_game_batch(out, PK_TEXT, body);
 }
 
+// Protocol 2225 localized Text (0x09) using Category=2 (MessageAndParams) + MessageType=2 (translate).
+fn encode_text_translation(out: u8[>..]&, key: const u8[:], params: const u8[..64][:]) {
+    var body: u8[>..] = [];
+    body.push(1); // NeedsTranslation = true
+    body.push(TEXT_CAT_PARAM);
+    body.push(TEXT_TYPE_TRANSLATION);
+    codec::write_string(body, if key.len > 0 { key } else { " " });
+    codec::write_u32(body, params.len as u32);
+    for i in params.len {
+        codec::write_string(body, params[i]);
+    }
+    codec::write_string(body, ""); // XUID
+    codec::write_string(body, ""); // PlatformChatID
+    body.push(0); // FilteredMessage Optional = absent
+    wrap_game_batch(out, PK_TEXT, body);
+}
+
+fn encode_text_translation_key(out: u8[>..]&, key: const u8[:]) {
+    var empty: u8[..64][..4] = [];
+    encode_text_translation(out, key, empty);
+}
+
 // Decode Protocol 2225 incoming Text (0x09) message.
 fn decode_text(payload: const u8[:]) -> const u8[:], bool {
     if payload.len < 4 { return "", false; }

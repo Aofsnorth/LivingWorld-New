@@ -115,7 +115,7 @@ fn encode_add_player(
     codec::write_u32(body, ENTITY_DATA_TYPE_INT64);
     body.push(ENTITY_DATA_TYPE_INT64 as u8);
     let one:   i64 = 1;
-    let flags: i64 = (one << ENTITY_FLAG_BREATHING) | (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_HAS_GRAVITY);
+    let flags: i64 = (one << ENTITY_FLAG_CAN_CLIMB) | (one << ENTITY_FLAG_BREATHING) | (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_HAS_GRAVITY);
     codec::write_zigzag64(body, flags);
     // Key 4: Name (type 4 = String)
     codec::write_u32(body, ENTITY_DATA_NAME);

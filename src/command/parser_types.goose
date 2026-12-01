@@ -64,24 +64,27 @@ struct ExecOverride {
 var g_exec_override = ExecOverride {};
 
 struct CommandResult {
-    ok:           bool              = true,
-    request_stop: bool              = false,
-    output:       u8[..512]         = "",
-    action:       CommandActionKind = CommandActionKind.None,
-    target_name:  u8[..32]          = "",
-    extra_text:   u8[..160]         = "",
-    arg_i32:      i32               = 0,
-    arg_i64:      i64               = 0,
-    block_id:     u16               = 0,
-    x1:           i32               = 0,
-    y1:           i32               = 0,
-    z1:           i32               = 0,
-    x2:           i32               = 0,
-    y2:           i32               = 0,
-    z2:           i32               = 0,
-    fx:           f64               = 0.0,
-    fy:           f64               = 0.0,
-    fz:           f64               = 0.0,
+    ok:             bool              = true,
+    request_stop:   bool              = false,
+    output:         u8[..512]         = "",
+    i18n_key:       u8[..64]          = "",
+    i18n_params:    u8[..64][..4]     = [],
+    extra_i18n_key: u8[..64]          = "",
+    action:         CommandActionKind = CommandActionKind.None,
+    target_name:    u8[..32]          = "",
+    extra_text:     u8[..160]         = "",
+    arg_i32:        i32               = 0,
+    arg_i64:        i64               = 0,
+    block_id:       u16               = 0,
+    x1:             i32               = 0,
+    y1:             i32               = 0,
+    z1:             i32               = 0,
+    x2:             i32               = 0,
+    y2:             i32               = 0,
+    z2:             i32               = 0,
+    fx:             f64               = 0.0,
+    fy:             f64               = 0.0,
+    fz:             f64               = 0.0,
 }
 
 struct ArgList {
@@ -92,6 +95,35 @@ fn set_out(res: CommandResult&, text: const u8[:]) {
     res.output.clear();
     let n = if text.len < 512 { text.len } else { 512 };
     for i in n { res.output.push(text[i]); }
+}
+
+fn copy_i18n64(src: const u8[:]) -> u8[..64] {
+    var out: u8[..64] = "";
+    let n = if src.len < 64 { src.len } else { 64 };
+    for i in n { out.push(src[i]); }
+    return out;
+}
+
+fn set_i18n0(res: CommandResult&, key: const u8[:]) {
+    res.i18n_key = copy_i18n64(key);
+    res.i18n_params.clear();
+}
+
+fn set_i18n1(res: CommandResult&, key: const u8[:], p0: const u8[:]) {
+    res.i18n_key = copy_i18n64(key);
+    res.i18n_params.clear();
+    res.i18n_params.push(copy_i18n64(p0));
+}
+
+fn set_i18n2(res: CommandResult&, key: const u8[:], p0: const u8[:], p1: const u8[:]) {
+    res.i18n_key = copy_i18n64(key);
+    res.i18n_params.clear();
+    res.i18n_params.push(copy_i18n64(p0));
+    res.i18n_params.push(copy_i18n64(p1));
+}
+
+fn set_extra_i18n(res: CommandResult&, key: const u8[:]) {
+    res.extra_i18n_key = copy_i18n64(key);
 }
 
 fn set_extra(res: CommandResult&, text: const u8[:]) {
@@ -268,6 +300,7 @@ fn deny(res: CommandResult&, cmd_name: const u8[:]) -> CommandResult {
     var buf: u8[>..] = [];
     format(buf, "Permission denied: livingworld.command.", cmd_name);
     set_out(res, buf);
+    set_i18n1(res, "commands.generic.error.permissions", cmd_name);
     return res;
 }
 

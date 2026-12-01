@@ -146,7 +146,9 @@ const TITLE_SET_DURATIONS: i32 = 5;
 // Mojang 2225 Text categories and variants (tip is distinct from systemMessage)
 const TEXT_MESSAGE_ONLY:      u8 = 0;
 const TEXT_CAT_AUTHORED:      u8 = 1;
+const TEXT_CAT_PARAM:         u8 = 2;
 const TEXT_TYPE_CHAT:         u8 = 1;
+const TEXT_TYPE_TRANSLATION:  u8 = 2;
 const TEXT_TIP:               u8 = 5;
 const TEXT_TYPE_SYSTEM:       u8 = 6;
 const TEXT_TYPE_WHISPER:      u8 = 7;
@@ -237,6 +239,7 @@ const ENTITY_FLAG_SNEAKING:      i64 = 1;
 const ENTITY_FLAG_SPRINTING:     i64 = 3;
 const ENTITY_FLAG_IGNITED:       i64 = 10;
 const ENTITY_FLAG_BABY:          i64 = 11;
+const ENTITY_FLAG_CAN_CLIMB:     i64 = 19;
 const ENTITY_FLAG_ANGRY:         i64 = 25;
 const ENTITY_FLAG_BREATHING:     i64 = 35;
 const ENTITY_FLAG_HAS_COLLISION: i64 = 48;
