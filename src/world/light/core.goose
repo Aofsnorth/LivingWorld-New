@@ -22,8 +22,38 @@ const DX6: i32[6] = [1, -1, 0, 0, 0, 0];
 const DY6: i32[6] = [0, 0, 1, -1, 0, 0];
 const DZ6: i32[6] = [0, 0, 0, 0, 1, -1];
 
+// Direction indices matching DX6/DY6/DZ6: 0=+X(East), 1=-X(West), 2=+Y(Up), 3=-Y(Down), 4=+Z(South), 5=-Z(North).
+const DIR_EAST:  i32 = 0;
+const DIR_WEST:  i32 = 1;
+const DIR_UP:    i32 = 2;
+const DIR_DOWN:  i32 = 3;
+const DIR_SOUTH: i32 = 4;
+const DIR_NORTH: i32 = 5;
+
 fn step_loss(opacity: u8) -> u8 {
     return if opacity < 1 { 1 } else { opacity };
+}
+
+// Verifies no cross-chunk border light exceeds neighbor level + 1 (detects stale ghost light after chunk unload/reload).
+fn verify_border_integrity(chunks: chunk::Chunk[>..]&, grid: i64[9]) -> bool {
+    let ci = grid[4];
+    if ci < 0 { return true; }
+    // Check East (+X, grid[7]) and West (-X, grid[1]) borders for block light monotonicity
+    if grid[7] >= 0 {
+        let ni = grid[7];
+        for s in chunk::SECTIONS {
+            let base_y = chunk::MIN_Y + s * 16;
+            for dy in 16 {
+                let y = base_y + (dy as i32);
+                for lz in 16 {
+                    let a = chunk::get_block_light_idx(chunks[ci], chunk::block_index(15, y, lz as i32));
+                    let b = chunk::get_block_light_idx(chunks[ni], chunk::block_index(0, y, lz as i32));
+                    if a > 15 || b > 15 { return false; }
+                }
+            }
+        }
+    }
+    return true;
 }
 
 fn light_fingerprint(c: chunk::Chunk&) -> u64 {

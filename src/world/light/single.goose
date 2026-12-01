@@ -38,9 +38,6 @@ fn compute_skylight(c: chunk::Chunk&) {
         }
     }
 
-    let dx6: i32[6] = [1, -1, 0, 0, 0, 0];
-    let dy6: i32[6] = [0, 0, 1, -1, 0, 0];
-    let dz6: i32[6] = [0, 0, 0, 0, 1, -1];
     var head: i64 = 0;
     while head < g_sky_q.len {
         let cur = g_sky_q[head];
@@ -51,9 +48,9 @@ fn compute_skylight(c: chunk::Chunk&) {
         let cz_i = cur.z as i32;
         if chunk::get_sky_light_idx(c, chunk::block_index(cx_i, cy_i, cz_i)) > cur.level { continue; }
         for d in 6 {
-            let nx = cx_i + dx6[d];
-            let ny = cy_i + dy6[d];
-            let nz = cz_i + dz6[d];
+            let nx = cx_i + DX6[d];
+            let ny = cy_i + DY6[d];
+            let nz = cz_i + DZ6[d];
             if !chunk::in_bounds(nx, ny, nz) { continue; }
             let nidx = chunk::block_index(nx, ny, nz);
             let op = blocks::light_opacity(chunk::get_block_idx(c, nidx));
@@ -91,9 +88,6 @@ fn compute_blocklight(c: chunk::Chunk&) {
         }
     }
 
-    let dx6: i32[6] = [1, -1, 0, 0, 0, 0];
-    let dy6: i32[6] = [0, 0, 1, -1, 0, 0];
-    let dz6: i32[6] = [0, 0, 0, 0, 1, -1];
     var head: i64 = 0;
     while head < g_blk_q.len {
         let cur = g_blk_q[head];
@@ -104,9 +98,9 @@ fn compute_blocklight(c: chunk::Chunk&) {
         let cz_i = cur.z as i32;
         if chunk::get_block_light_idx(c, chunk::block_index(cx_i, cy_i, cz_i)) > cur.level { continue; }
         for d in 6 {
-            let nx = cx_i + dx6[d];
-            let ny = cy_i + dy6[d];
-            let nz = cz_i + dz6[d];
+            let nx = cx_i + DX6[d];
+            let ny = cy_i + DY6[d];
+            let nz = cz_i + DZ6[d];
             if !chunk::in_bounds(nx, ny, nz) { continue; }
             let nidx = chunk::block_index(nx, ny, nz);
             let op = blocks::light_opacity(chunk::get_block_idx(c, nidx));
