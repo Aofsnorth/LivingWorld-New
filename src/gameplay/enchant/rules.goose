@@ -3,7 +3,6 @@
 namespace enchant;
 
 import std;
-import gameplay.blocks;
 import gameplay.item;
 import gameplay.enchant.types;
 

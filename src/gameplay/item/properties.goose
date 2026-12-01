@@ -4,6 +4,15 @@ namespace item;
 import std;
 import gameplay.item.registry;
 
+const FOOD_EAT_TICKS_FAST:       i32 = 16;
+const FOOD_EAT_TICKS_NORMAL:     i32 = 32;
+const FOOD_EAT_TICKS_HONEY:      i32 = 40;
+const BUNDLE_MAX_WEIGHT:         i32 = 64;
+const BUNDLE_NESTED_WEIGHT:      i32 = 4;
+const MAP_BASE_WIDTH_BLOCKS:     i32 = 128;
+const MAP_MAX_SCALE:             i32 = 4;
+const WRITTEN_BOOK_MAX_COPY_GEN: i32 = 2;
+
 // Returns true if the item ID is any wood boat, chest boat, bamboo raft, or bamboo chest raft.
 fn is_boat_item(id: u16) -> bool {
     if id == ITEM_AIR || id >= c_item_count() { return false; }
@@ -148,12 +157,12 @@ fn food_eat_ticks(id: u16) -> i32 {
     if id == ITEM_AIR || id >= c_item_count() { return 0; }
     var name: u8[>..] = [];
     c_item_append_name(id, name);
-    if name == "minecraft:dried_kelp" { return 16; }
-    if name == "minecraft:honey_bottle" { return 40; }
+    if name == "minecraft:dried_kelp" { return FOOD_EAT_TICKS_FAST; }
+    if name == "minecraft:honey_bottle" { return FOOD_EAT_TICKS_HONEY; }
     if name == "minecraft:milk_bucket" || name == "minecraft:potion" || name == "minecraft:ominous_bottle" {
-        return 32;
+        return FOOD_EAT_TICKS_NORMAL;
     }
-    if is_food(id) { return 32; }
+    if is_food(id) { return FOOD_EAT_TICKS_NORMAL; }
     return 0;
 }
 
@@ -176,19 +185,19 @@ fn bundle_item_weight(id: u16) -> i32 {
     if id == ITEM_AIR || id >= c_item_count() { return 0; }
     var name: u8[>..] = [];
     c_item_append_name(id, name);
-    if name == "minecraft:bundle" || has_suffix(name, "_bundle") { return 4; }
+    if name == "minecraft:bundle" || has_suffix(name, "_bundle") { return BUNDLE_NESTED_WEIGHT; }
     let ms = c_item_max_stack(id) as i32;
-    if ms <= 0 { return 64; }
-    return 64 / ms;
+    if ms <= 0 { return BUNDLE_MAX_WEIGHT; }
+    return BUNDLE_MAX_WEIGHT / ms;
 }
 
 // Vanilla Java 26.3 Filled Map width in blocks for scale 0..4 (128, 256, 512, 1024, 2048).
 fn map_scale_blocks(scale: i32) -> i32 {
-    let s = if scale < 0 { 0 } else if scale > 4 { 4 } else { scale };
-    return 128 << s;
+    let s = if scale < 0 { 0 } else if scale > MAP_MAX_SCALE { MAP_MAX_SCALE } else { scale };
+    return MAP_BASE_WIDTH_BLOCKS << s;
 }
 
 // Vanilla Java 26.3 Written Book copyability: generation 0 (Original) & 1 (Copy) can be copied; >=2 cannot.
 fn written_book_can_copy(generation: i32) -> bool {
-    return generation >= 0 && generation < 2;
+    return generation >= 0 && generation < WRITTEN_BOOK_MAX_COPY_GEN;
 }

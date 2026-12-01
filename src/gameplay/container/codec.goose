@@ -9,13 +9,16 @@ import gameplay.item;
 import gameplay.container.types;
 import gameplay.container.codec_v3;
 
+const LWC_V1_V2_HEADER_LEN: i64 = 16;
+const LWC_STACK_V1_BYTES:   i64 = 3;
+
 fn write_stack(out: u8[>..]&, st: item::ItemStack) {
     binary::write_u16le(out, st.item_id);
     out.push(st.count);
 }
 
 fn read_stack(data: const u8[:], at: i64) -> item::ItemStack, bool {
-    if at + 3 > data.len { return item::empty_stack(), false; }
+    if at + LWC_STACK_V1_BYTES > data.len { return item::empty_stack(), false; }
     let iid, ok = binary::read_u16le(data, at);
     if !ok { return item::empty_stack(), false; }
     return item::ItemStack { item_id: iid, count: data[at + 2] }, true;
@@ -31,7 +34,7 @@ fn encode_lwc1(s: Store&, out: u8[>..]&) {
         binary::write_i32le(payload, c.x);
         binary::write_i32le(payload, c.y);
         binary::write_i32le(payload, c.z);
-        for i in 27 { write_stack(payload, c.slots[i]); }
+        for i in CHEST_SLOTS { write_stack(payload, c.slots[i]); }
     }
     var f_cnt: u32 = 0;
     for f in s.furnaces {
@@ -65,7 +68,7 @@ fn encode_lwc2(s: Store&, out: u8[>..]&) {
         binary::write_i32le(payload, c.x);
         binary::write_i32le(payload, c.y);
         binary::write_i32le(payload, c.z);
-        for i in 27 { write_stack(payload, c.slots[i]); }
+        for i in CHEST_SLOTS { write_stack(payload, c.slots[i]); }
     }
     var f_cnt: u32 = 0;
     for f in s.furnaces {
@@ -94,7 +97,7 @@ fn decode_lwc(data: const u8[:], s: Store&) -> bool {
     if data.len >= 4 && data[0..4] == "LWC3" {
         return decode_lwc3(data, s);
     }
-    if data.len < 16 { return false; }
+    if data.len < LWC_V1_V2_HEADER_LEN { return false; }
     let is_v1 = data[0..4] == "LWC1";
     let is_v2 = data[0..4] == "LWC2";
     if !is_v1 && !is_v2 { return false; }
@@ -103,7 +106,7 @@ fn decode_lwc(data: const u8[:], s: Store&) -> bool {
     let f_cnt, ok2 = binary::read_u32le(data, 8);
     let expected_crc, ok3 = binary::read_u32le(data, 12);
     if !ok1 || !ok2 || !ok3 { return false; }
-    let payload = data[16..];
+    let payload = data[LWC_V1_V2_HEADER_LEN..];
     if net::crc32(payload) != expected_crc { return false; }
 
     var parsed = Store {};
@@ -115,11 +118,11 @@ fn decode_lwc(data: const u8[:], s: Store&) -> bool {
         if !ox || !oy || !oz { return false; }
         off += 12;
         var ch = ChestData { x: x, y: y, z: z };
-        for i in 27 {
+        for i in CHEST_SLOTS {
             let st, ok = read_stack(payload, off);
             if !ok { return false; }
             ch.slots[i] = st;
-            off += 3;
+            off += LWC_STACK_V1_BYTES;
         }
         parsed.chests.push(ch);
     }

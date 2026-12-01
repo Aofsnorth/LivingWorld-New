@@ -5,7 +5,6 @@ namespace permission;
 
 import std;
 import os;
-import json;
 
 const DOCUMENT_VERSION:  i32 = 1;
 const MAX_GROUP_PARENTS: i64 = 16;

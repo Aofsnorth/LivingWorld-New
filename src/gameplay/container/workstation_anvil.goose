@@ -7,7 +7,9 @@ import gameplay.item;
 import gameplay.enchant;
 import gameplay.container.types;
 
-const ANVIL_TOO_EXPENSIVE: i32 = 40;
+const ANVIL_TOO_EXPENSIVE:     i32 = 40;
+const ANVIL_MAX_PRIOR_WORK:    i32 = 15;
+const ANVIL_MAX_PRIOR_PENALTY: i32 = 32767;
 
 struct AnvilResult {
     ok:                bool                = false,
@@ -23,7 +25,7 @@ struct AnvilResult {
 // Vanilla prior work penalty: 2^n - 1 (0 -> 0, 1 -> 1, 2 -> 3, 3 -> 7, 4 -> 15, 5 -> 31, 6 -> 63).
 fn anvil_prior_work_penalty(prior_work: i32) -> i32 {
     if prior_work <= 0 { return 0; }
-    if prior_work >= 15 { return 32767; }
+    if prior_work >= ANVIL_MAX_PRIOR_WORK { return ANVIL_MAX_PRIOR_PENALTY; }
     return (1 << prior_work) - 1;
 }
 

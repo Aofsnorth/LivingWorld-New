@@ -2,7 +2,6 @@
 namespace combat;
 
 import math;
-import gameplay.blocks;
 import gameplay.item;
 import gameplay.combat.types;
 
@@ -87,7 +86,7 @@ fn sword_damage(item_id: u16) -> f64 {
 
 // Effective melee base damage for any held item (Java 26.3 by default, or exact Bedrock Edition when g_bedrock_mechanics).
 fn weapon_damage(item_id: u16) -> f64 {
-    if item_id == item::ITEM_AIR { return 1.0; }
+    if item_id == item::ITEM_AIR { return BASE_FIST_DAMAGE; }
     if g_bedrock_mechanics {
         return bedrock_weapon_damage(item::props(item_id).name);
     }
@@ -126,7 +125,7 @@ fn apply_shield_block(damage: f64, has_shield: bool, blocking: bool) -> f64, boo
 
 // Vanilla 1.9+ / 26.3 weapon attack speed (attacks per second).
 fn attack_speed(item_id: u16) -> f64 {
-    if item_id == item::ITEM_AIR { return 4.0; }
+    if item_id == item::ITEM_AIR { return BASE_ATTACK_SPEED; }
     if is_sword_item(item_id) { return 1.6; }
     let pr = item::props(item_id);
     if pr.name == "minecraft:trident" { return 1.1; }
@@ -154,15 +153,15 @@ fn attack_speed(item_id: u16) -> f64 {
         },
         Pickaxe => 1.2,
         Shovel => 1.0,
-        _ => 4.0,
+        _ => BASE_ATTACK_SPEED,
     };
 }
 
 // Vanilla 1.9+ attack cooldown period in ticks: T = 20 / attack_speed.
 fn attack_cooldown_period(item_id: u16) -> f64 {
     let spd = attack_speed(item_id);
-    if spd <= 0.0 { return 20.0; }
-    return 20.0 / spd;
+    if spd <= 0.0 { return TICKS_PER_SECOND; }
+    return TICKS_PER_SECOND / spd;
 }
 
 // Vanilla 1.9+ normalized attack cooldown progress: clamp((t + 0.5) / T, 0.0, 1.0).

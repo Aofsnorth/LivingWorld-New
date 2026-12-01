@@ -12,28 +12,28 @@ fn after_armor(damage: f64, armor_points: f64, armor_toughness: f64) -> f64 {
     let b = armor_points - (4.0 * damage) / (armor_toughness + 8.0);
     var m = if a > b { a } else { b };
     if m < 0.0 { m = 0.0; }
-    let reduction = if m < 20.0 { m } else { 20.0 };
-    return damage * (1.0 - reduction / 25.0);
+    let reduction = if m < ARMOR_REDUCTION_CAP { m } else { ARMOR_REDUCTION_CAP };
+    return damage * (1.0 - reduction / PROTECTION_EPF_DIVISOR);
 }
 
 // Vanilla Protection EPF damage reduction: capped at EPF 20 (80% max reduction).
 fn after_protection(damage: f64, epf: i32) -> f64 {
     if damage <= 0.0 || epf <= 0 { return if damage < 0.0 { 0.0 } else { damage }; }
     let capped = if epf > PROTECTION_EPF_CAP { PROTECTION_EPF_CAP } else { epf };
-    return damage * (1.0 - capped / 25.0);
+    return damage * (1.0 - capped / PROTECTION_EPF_DIVISOR);
 }
 
 // Vanilla Resistance effect: each level cuts damage by 20%; level >= 5 = immune.
 fn after_resistance(damage: f64, level: i32) -> f64 {
     if level <= 0 { return damage; }
-    let factor = 1.0 - 0.2 * (level as f64);
+    let factor = 1.0 - RESISTANCE_REDUCTION_PER_LEVEL * level;
     if factor > 0.0 { return damage * factor; }
     return 0.0;
 }
 
 // Vanilla critical hit multiplier (1.5x).
 fn critical(damage: f64) -> f64 {
-    return damage * 1.5;
+    return damage * CRIT_DAMAGE_MULTIPLIER;
 }
 
 fn is_critical_hit(falling: bool, on_ground: bool, sprinting: bool, in_water: bool) -> bool {
@@ -43,7 +43,7 @@ fn is_critical_hit(falling: bool, on_ground: bool, sprinting: bool, in_water: bo
 // Base sweep damage (50% of sword base damage).
 fn sweep_damage(base: f64) -> f64 {
     if base <= 0.0 { return 0.0; }
-    return base * 0.5;
+    return base * SWEEP_BASE_DAMAGE_RATIO;
 }
 
 // Enchantment-aware sweep damage: 50% base at level 0, vanilla 1 + base * lvl/(lvl+1) for Sweeping Edge >= 1.
@@ -84,9 +84,7 @@ fn fall_damage(fall_distance: f64, feather_falling_level: i32) -> f64 {
     if fall_distance <= FALL_SAFE_BLOCKS { return 0.0; }
     let raw = ceil(fall_distance - FALL_SAFE_BLOCKS);
     if feather_falling_level <= 0 { return raw; }
-    let epf = feather_falling_level * 3;
-    let capped = if epf > 20 { 20 } else { epf };
-    return raw * (1.0 - capped / 25.0);
+    return after_protection(raw, feather_falling_level * FEATHER_FALLING_EPF_PER_LEVEL);
 }
 
 // Vanilla fall damage: max(0, ceil(fall_distance - 3.0)) reduced by Feather Falling EPF (cap 20, 80% max).
@@ -94,7 +92,7 @@ fn vanilla_fall_damage(fall_distance: f64, feather_falling_level: i32) -> f64 {
     if fall_distance <= VANILLA_FALL_SAFE_BLOCKS { return 0.0; }
     let raw = ceil(fall_distance - VANILLA_FALL_SAFE_BLOCKS);
     if feather_falling_level <= 0 { return raw; }
-    return after_protection(raw, feather_falling_level * 3);
+    return after_protection(raw, feather_falling_level * FEATHER_FALLING_EPF_PER_LEVEL);
 }
 
 // Full damage pipeline combining crit, armor, and resistance.
@@ -139,7 +137,7 @@ fn knockback(
     var ny = vel.y;
     if on_ground {
         let up = vel.y / 2.0 + eff;
-        ny = if up < 0.4 { up } else { 0.4 };
+        ny = if up < KNOCKBACK_UPWARD_CAP { up } else { KNOCKBACK_UPWARD_CAP };
     }
     return Vec3 {
         x: vel.x / 2.0 - px,
@@ -150,10 +148,9 @@ fn knockback(
 
 // Compute knockback impulse from attacker yaw (degrees) and optional sprint/Knockback bonus.
 fn knockback_vector(attacker_yaw_deg: f64, sprinting: bool, knockback_level: i32) -> Vec3 {
-    let rad = attacker_yaw_deg * 3.141592653589793 / 180.0;
-    let base_strength = 0.4;
+    let rad = attacker_yaw_deg * DEG_TO_RAD_F64;
     let bonus = (if sprinting { 1.0 } else { 0.0 }) + (knockback_level as f64);
-    let horiz = base_strength + bonus * 0.5;
+    let horiz = BASE_KNOCKBACK_STRENGTH + bonus * EXTRA_KNOCKBACK_PER_LEVEL;
     let vx = -sin(rad) * horiz;
     let vz = cos(rad) * horiz;
     let vy = if sprinting { 0.42 } else { 0.3608 };
@@ -162,14 +159,14 @@ fn knockback_vector(attacker_yaw_deg: f64, sprinting: bool, knockback_level: i32
 
 // Java Mth.sin / Mth.cos 65536-entry float32 sine grid approximation for exact sweep/KB direction.
 fn java_sin_f32(rad: f32) -> f32 {
-    let idx = ((rad * 10430.378) as i32) & 65535;
-    let q = (idx as f64) * 6.283185307179586 / 65536.0;
+    let idx = ((rad * JAVA_SIN_RAD_TO_IDX) as i32) & JAVA_SIN_TABLE_MASK;
+    let q = idx * TAU_F64 / JAVA_SIN_TABLE_SIZE;
     return sin(q) as f32;
 }
 
 fn java_cos_f32(rad: f32) -> f32 {
-    let idx = (((rad * 10430.378) + 16384.0) as i32) & 65535;
-    let q = (idx as f64) * 6.283185307179586 / 65536.0;
+    let idx = (((rad * JAVA_SIN_RAD_TO_IDX) + JAVA_COS_IDX_OFFSET) as i32) & JAVA_SIN_TABLE_MASK;
+    let q = idx * TAU_F64 / JAVA_SIN_TABLE_SIZE;
     return sin(q) as f32;
 }
 
@@ -183,17 +180,17 @@ fn pvp_knockback(
     kb_resistance:    f64,
     victim_on_ground: bool,
 ) -> Vec3 {
-    let rad = attacker_yaw_deg * 0.017453292;
+    let rad = attacker_yaw_deg * DEG_TO_RAD_F32;
     let sx: f64 = java_sin_f32(rad);
     let cz: f64 = java_cos_f32(rad);
     // Base hit knockback (strength 0.4, dir from victim to attacker = (sin, -cos))
-    var out = knockback(vel, 0.4, sx, -cz, kb_resistance, victim_on_ground);
+    var out = knockback(vel, BASE_KNOCKBACK_STRENGTH, sx, -cz, kb_resistance, victim_on_ground);
     let extra = (if sprinting { 1 } else { 0 }) + (if knockback_level > 0 { knockback_level } else { 0 });
     if extra > 0 {
         var resist = kb_resistance;
         if resist < 0.0 { resist = 0.0; }
         if resist > 1.0 { resist = 1.0; }
-        let push = extra * 0.5 * (1.0 - resist);
+        let push = extra * EXTRA_KNOCKBACK_PER_LEVEL * (1.0 - resist);
         out.x += -sx * push;
         out.z += cz * push;
     }

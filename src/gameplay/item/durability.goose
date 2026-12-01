@@ -4,6 +4,9 @@ namespace item;
 import std;
 import gameplay.item.registry;
 
+const ARMOR_UNBREAKING_BASE_DAMAGE_PCT: i32 = 60;
+const MENDING_DURABILITY_PER_XP:        i32 = 2;
+
 // Vanilla Java 26.3 max durability for tools, weapons, armor, and utility items (0 = non-damageable).
 fn max_durability(id: u16) -> i32 {
     if id == ITEM_AIR || id >= c_item_count() { return 0; }
@@ -111,7 +114,7 @@ fn damage_stack(stack: ItemStack&, amount: i32, unbreaking_level: i32, r: rng&) 
         var prevented = false;
         if unbreaking_level > 0 {
             if is_arm {
-                if r.rand_int(100) >= 60 && r.rand_int(unbreaking_level + 1) > 0 {
+                if r.rand_int(100) >= ARMOR_UNBREAKING_BASE_DAMAGE_PCT && r.rand_int(unbreaking_level + 1) > 0 {
                     prevented = true;
                 }
             } else {
@@ -156,10 +159,10 @@ fn repair_with_mending(stack: ItemStack&, xp_points: i32) -> i32 {
         return xp_points;
     }
     let cur_dmg = stack.durability as i32;
-    let max_repair = xp_points * 2;
+    let max_repair = xp_points * MENDING_DURABILITY_PER_XP;
     let repaired = if max_repair < cur_dmg { max_repair } else { cur_dmg };
     stack.durability = (cur_dmg - repaired) as i16;
-    let xp_used = (repaired + 1) / 2;
+    let xp_used = (repaired + MENDING_DURABILITY_PER_XP - 1) / MENDING_DURABILITY_PER_XP;
     let leftover = xp_points - xp_used;
     return if leftover > 0 { leftover } else { 0 };
 }

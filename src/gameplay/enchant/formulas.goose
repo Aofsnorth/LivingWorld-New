@@ -4,6 +4,19 @@ namespace enchant;
 import std;
 import gameplay.enchant.types;
 
+const MAX_ENCHANT_LEVEL_CLAMP:              i32 = 255;
+const BPS_SCALE:                            i32 = 10000;
+const LOOTING_RARE_STEP_BPS:                i32 = 100;
+const EPF_CAP:                              i32 = 20;
+const EPF_DIVISOR:                          f64 = 25.0;
+const PROTECTION_EPF_PER_PIECE_CAP:         i32 = 4;
+const FEATHER_FALLING_EPF_PER_LEVEL:        i32 = 3;
+const SPECIALIZED_PROTECTION_EPF_PER_LEVEL: i32 = 2;
+const ARMOR_UNBREAKING_BASE_DAMAGE_PCT:     i32 = 60;
+const FIRE_ASPECT_TICKS_PER_LEVEL:          i32 = 80;
+const QUICK_CHARGE_BASE_TICKS:              i32 = 25;
+const QUICK_CHARGE_REDUCTION_PER_LEVEL:     i32 = 5;
+
 // Vanilla Sharpness bonus damage: 0.5 * level + 0.5 for level >= 1.
 fn sharpness_bonus(lvl: i32) -> f64 {
     if lvl <= 0 { return 0.0; }
@@ -44,7 +57,7 @@ fn sweeping_edge_ratio(lvl: i32) -> f64 {
 // Vanilla 26.3 Fire Aspect burn duration: 80 ticks (4 seconds) per level.
 fn fire_aspect_burn_ticks(lvl: i32) -> i32 {
     if lvl <= 0 { return 0; }
-    return lvl * 80;
+    return lvl * FIRE_ASPECT_TICKS_PER_LEVEL;
 }
 
 // Vanilla 26.3 Power arrow damage multiplier bonus: 0.25 * (level + 1).
@@ -55,7 +68,7 @@ fn power_arrow_bonus(lvl: i32) -> f64 {
 
 // Vanilla 26.3 Crossbow Quick Charge draw time in ticks: max(0, 25 - 5 * level).
 fn quick_charge_ticks(lvl: i32) -> i32 {
-    let t = 25 - lvl * 5;
+    let t = QUICK_CHARGE_BASE_TICKS - lvl * QUICK_CHARGE_REDUCTION_PER_LEVEL;
     return if t > 0 { t } else { 0 };
 }
 
@@ -95,7 +108,7 @@ fn lunge_exhaustion(lvl: i32) -> f64 {
 // Level L gives uniform roll in [-1, L]; negative maps to 0; multiplier = roll + 1 (in [1, L+1]).
 fn fortune_ore_multiplier(lvl: i32, r: rng&) -> i32 {
     if lvl <= 0 { return 1; }
-    let clamped = if lvl > 255 { 255 } else { lvl };
+    let clamped = if lvl > MAX_ENCHANT_LEVEL_CLAMP { MAX_ENCHANT_LEVEL_CLAMP } else { lvl };
     let roll = (r.rand_int(clamped + 2) as i32) - 1;
     if roll <= 0 { return 1; }
     return roll + 1;
@@ -104,37 +117,37 @@ fn fortune_ore_multiplier(lvl: i32, r: rng&) -> i32 {
 // Vanilla Fortune uniform bonus count (redstone, glowstone, crops): uniform [0, level].
 fn fortune_uniform_bonus(lvl: i32, r: rng&) -> i32 {
     if lvl <= 0 { return 0; }
-    let clamped = if lvl > 255 { 255 } else { lvl };
+    let clamped = if lvl > MAX_ENCHANT_LEVEL_CLAMP { MAX_ENCHANT_LEVEL_CLAMP } else { lvl };
     return r.rand_int(clamped + 1) as i32;
 }
 
 // Vanilla Looting common-drop quantity bonus: uniform [0, level].
 fn looting_bonus_count(lvl: i32, r: rng&) -> i32 {
     if lvl <= 0 { return 0; }
-    let clamped = if lvl > 255 { 255 } else { lvl };
+    let clamped = if lvl > MAX_ENCHANT_LEVEL_CLAMP { MAX_ENCHANT_LEVEL_CLAMP } else { lvl };
     return r.rand_int(clamped + 1) as i32;
 }
 
 // Vanilla Looting rare-drop chance bonus: +1% (+100 bps) per level, capped at 10000 bps (100%).
 fn looting_rare_chance_bps(base_bps: i32, lvl: i32) -> i32 {
     if lvl <= 0 { return base_bps; }
-    let clamped = if lvl > 255 { 255 } else { lvl };
-    let boosted = base_bps + clamped * 100;
-    return if boosted > 10000 { 10000 } else { boosted };
+    let clamped = if lvl > MAX_ENCHANT_LEVEL_CLAMP { MAX_ENCHANT_LEVEL_CLAMP } else { lvl };
+    let boosted = base_bps + clamped * LOOTING_RARE_STEP_BPS;
+    return if boosted > BPS_SCALE { BPS_SCALE } else { boosted };
 }
 
 // Vanilla Protection EPF contribution per armor piece (capped at 4).
 fn protection_epf(lvl: i32) -> i32 {
     if lvl <= 0 { return 0; }
-    if lvl > 4 { return 4; }
+    if lvl > PROTECTION_EPF_PER_PIECE_CAP { return PROTECTION_EPF_PER_PIECE_CAP; }
     return lvl;
 }
 
 // Vanilla Feather Falling EPF contribution (3 per level, capped at 12).
 fn feather_falling_epf(lvl: i32) -> i32 {
     if lvl <= 0 { return 0; }
-    let capped = if lvl > 4 { 4 } else { lvl };
-    return capped * 3;
+    let capped = if lvl > PROTECTION_EPF_PER_PIECE_CAP { PROTECTION_EPF_PER_PIECE_CAP } else { lvl };
+    return capped * FEATHER_FALLING_EPF_PER_LEVEL;
 }
 
 // Compute total capped EPF (0..20) across an armor set for a damage type.
@@ -154,21 +167,21 @@ fn total_protection_epf(
             } else if is_fall && e.id == ENCH_FEATHER_FALLING {
                 epf += feather_falling_epf(lvl);
             } else if is_fire && e.id == ENCH_FIRE_PROTECTION {
-                epf += lvl * 2;
+                epf += lvl * SPECIALIZED_PROTECTION_EPF_PER_LEVEL;
             } else if is_blast && e.id == ENCH_BLAST_PROTECTION {
-                epf += lvl * 2;
+                epf += lvl * SPECIALIZED_PROTECTION_EPF_PER_LEVEL;
             } else if is_proj && e.id == ENCH_PROJECTILE_PROTECTION {
-                epf += lvl * 2;
+                epf += lvl * SPECIALIZED_PROTECTION_EPF_PER_LEVEL;
             }
         }
     }
-    return if epf > 20 { 20 } else { epf };
+    return if epf > EPF_CAP { EPF_CAP } else { epf };
 }
 
 fn apply_epf_reduction(damage: f64, epf: i32) -> f64 {
     if damage <= 0.0 || epf <= 0 { return damage; }
-    let capped = if epf > 20 { 20 } else { epf };
-    return damage * (1.0 - capped / 25.0);
+    let capped = if epf > EPF_CAP { EPF_CAP } else { epf };
+    return damage * (1.0 - capped / EPF_DIVISOR);
 }
 
 // Returns true if Unbreaking prevents 1 point of durability loss.
@@ -176,7 +189,7 @@ fn unbreaking_prevents_damage(lvl: i32, is_armor: bool, r: rng&) -> bool {
     if lvl <= 0 { return false; }
     if is_armor {
         // Armor has 60% base chance to take damage; remaining 40% is divided by (lvl + 1).
-        if r.rand_int(100) < 60 { return false; }
+        if r.rand_int(100) < ARMOR_UNBREAKING_BASE_DAMAGE_PCT { return false; }
         return r.rand_int(lvl + 1) > 0;
     }
     return r.rand_int(lvl + 1) > 0;

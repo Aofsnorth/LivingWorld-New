@@ -7,9 +7,12 @@ import gameplay.item;
 import gameplay.enchant.types;
 
 // Exact Java 26.3 48-bit LCG (java.util.Random / LegacyRandomSource) for enchanting determinism.
-const JAVA_LCG_MULT: u64 = 25214903917; // 0x5DEECE66D
-const JAVA_LCG_ADD:  u64 = 11;          // 0xB
-const JAVA_LCG_MASK: u64 = 281474976710655; // (1 << 48) - 1
+const JAVA_LCG_MULT:             u64 = 25214903917; // 0x5DEECE66D
+const JAVA_LCG_ADD:              u64 = 11;          // 0xB
+const JAVA_LCG_MASK:             u64 = 281474976710655; // (1 << 48) - 1
+const JAVA_RANDOM_FLOAT_DIVISOR: f64 = 16777216.0;
+const MAX_ENCHANT_BOOKSHELVES:   i32 = 15;
+const ENCHANT_TABLE_SLOTS:       i32 = 3;
 
 struct JavaRandom {
     state: u64 = 0,
@@ -42,7 +45,7 @@ fn java_random_next_int(jr: JavaRandom&, bound: i32) -> i32 {
 }
 
 fn java_random_next_float(jr: JavaRandom&) -> f32 {
-    return (java_random_next(jr, 24) / 16777216.0) as f32;
+    return (java_random_next(jr, 24) / JAVA_RANDOM_FLOAT_DIVISOR) as f32;
 }
 
 // Official Java 26.3 item enchantability table (0 = non-enchantable).
@@ -89,10 +92,10 @@ fn enchant_table_costs_java(enchantment_seed: i64, bookshelves: i32, item_id: u1
     if item_enchantability(item_id) <= 0 { return [0, 0, 0]; }
     var bs = bookshelves;
     if bs < 0 { bs = 0; }
-    if bs > 15 { bs = 15; }
+    if bs > MAX_ENCHANT_BOOKSHELVES { bs = MAX_ENCHANT_BOOKSHELVES; }
     var jr = java_random_from_seed(enchantment_seed);
     var costs: i32[3] = [0; 3];
-    for slot in 3 {
+    for slot in ENCHANT_TABLE_SLOTS {
         let base = java_random_next_int(jr, 8) + 1 + (bs / 2) + java_random_next_int(jr, bs + 1);
         if slot == 0 {
             let v = base / 3;
@@ -110,7 +113,7 @@ fn enchant_table_costs_java(enchantment_seed: i64, bookshelves: i32, item_id: u1
 fn enchant_table_costs(bookshelves: i32, r: rng&) -> i32[3] {
     var bs = bookshelves;
     if bs < 0 { bs = 0; }
-    if bs > 15 { bs = 15; }
+    if bs > MAX_ENCHANT_BOOKSHELVES { bs = MAX_ENCHANT_BOOKSHELVES; }
     let base = (r.rand_int(8) as i32) + 1 + (bs / 2) + (r.rand_int(bs + 1) as i32);
     let top_raw = base / 3;
     let top = if top_raw > 1 { top_raw } else { 1 };
