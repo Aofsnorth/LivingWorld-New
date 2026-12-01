@@ -109,17 +109,33 @@ fn test_gamerules_vanilla_26_3() {
     permission::init_defaults(perms);
     permission::set_op_level(perms, "GM", permission::OP_LEVEL_GAMEMASTER);
 
-    // Verify all 42 vanilla 26.3 gamerules and defaults
+    // Verify all 42 vanilla 26.3 gamerules resolve by both legacy camelCase and canonical snake_case
     assert(command::GAMERULE_COUNT == 42);
+    for i in command::GAMERULE_COUNT {
+        let legacy = command::gamerule_name_at(i);
+        let j26 = command::gamerule_java_26_3_name_at(i);
+        assert(legacy.len > 0 && j26.len > 0);
+        assert(command::find_gamerule_index(legacy) == i);
+        assert(command::find_gamerule_index(j26) == i);
+        var prefixed: u8[>..] = [];
+        prefixed.append("minecraft:");
+        prefixed.append(j26);
+        assert(command::find_gamerule_index(prefixed) == i);
+    }
     assert(command::g_gamerules.immediate_respawn == false);
     assert(command::g_gamerules.freeze_damage == true);
     assert(command::g_gamerules.locator_bar == true);
     assert(command::g_gamerules.max_command_chain_length == 65536);
+    assert(command::g_gamerules.command_modification_block_limit == 32768);
+    assert(command::g_gamerules.players_nether_portal_default_delay == 80);
+    assert(command::g_gamerules.snow_accumulation_height == 1);
+    assert(command::g_gamerules.minecart_max_speed == 8);
     assert(command::find_gamerule_index("minecraft:show_advancement_messages") == 17);
     assert(command::find_gamerule_index("minecraft:immediate_respawn") == 18);
     assert(command::find_gamerule_index("minecraft:respawn_radius") == 14);
     assert(command::find_gamerule_index("minecraft:advance_time") == 0);
     assert(command::find_gamerule_index("minecraft:locator_bar") == 36);
+    assert(command::find_gamerule_index("minecraft:max_minecart_speed") == 41);
     assert(command::g_gamerules.do_daylight_cycle == true);
     assert(command::g_gamerules.do_weather_cycle == true);
     assert(command::g_gamerules.keep_inventory == false);
@@ -233,6 +249,39 @@ fn test_advancements_and_recipe_book() {
     let a4 = command::dispatch("Steve", false, "/advancement revoke Alex everything", w, pmgr, perms);
     assert(a4.ok && command::adv_completed_count(command::g_advancements, "Alex") == 0);
 
+    // Verify all 122 vanilla 26.3 advancements resolve cleanly across lo (0..63) and hi (64..121) words
+    assert(command::ADV_COUNT == 122);
+    for i in command::ADV_COUNT {
+        let sp = command::advancement_spec_at(i);
+        assert(sp.id.len > 0 && sp.title.len > 0 && sp.parent_id < command::ADV_COUNT);
+        assert(command::find_advancement_index(sp.id) == i);
+    }
+
+    // Explicit hi-word (index >= 64) advancement grant/revoke, DAG traversal, pending toast, and triggers
+    assert(command::find_advancement_index("minecraft:adventure/shoot_arrow") == 68);
+    assert(command::find_advancement_index("minecraft:adventure/totem_of_undying") == 70);
+    assert(command::find_advancement_index("minecraft:husbandry/root") == 92);
+    assert(command::find_advancement_index("minecraft:husbandry/brush_armadillo") == 121);
+    let _ = command::dispatch("Steve", false, "/advancement revoke Alex everything", w, pmgr, perms);
+    let _, _ = command::adv_take_pending(command::g_advancements, "Alex");
+    let a_hi_only = command::dispatch("Steve", false, "/advancement grant Alex only minecraft:husbandry/brush_armadillo", w, pmgr, perms);
+    assert(a_hi_only.ok && a_hi_only.arg_i32 == 1);
+    assert(command::adv_has(command::g_advancements, "Alex", "minecraft:husbandry/brush_armadillo"));
+    assert(command::adv_completed_count(command::g_advancements, "Alex") == 1);
+    let hi_lo, hi_hi = command::adv_get_masks(command::g_advancements, "Alex");
+    assert(hi_lo == 0 && hi_hi != 0);
+    let pend_lo, pend_hi = command::adv_take_pending(command::g_advancements, "Alex");
+    assert(pend_lo == 0 && pend_hi != 0);
+    let a_hi_rev = command::dispatch("Steve", false, "/advancement revoke Alex only minecraft:husbandry/brush_armadillo", w, pmgr, perms);
+    assert(a_hi_rev.ok && a_hi_rev.arg_i32 == 1 && command::adv_completed_count(command::g_advancements, "Alex") == 0);
+    assert(command::trigger_totem_used(command::g_advancements, "Alex") == 2);
+    assert(command::adv_has(command::g_advancements, "Alex", "adventure/totem_of_undying"));
+    assert(command::trigger_tame_animal(command::g_advancements, "Alex") == 2);
+    assert(command::adv_has(command::g_advancements, "Alex", "husbandry/tame_an_animal"));
+    assert(command::trigger_inventory_changed(command::g_advancements, "Alex", "armadillo_scute") == 1);
+    assert(command::adv_has(command::g_advancements, "Alex", "husbandry/brush_armadillo"));
+    let _ = command::dispatch("Steve", false, "/advancement revoke Alex everything", w, pmgr, perms);
+
     let a5 = command::dispatch("Steve", false, "/advancement grant @a only story/root", w, pmgr, perms);
     assert(a5.ok && command::adv_has(command::g_advancements, "Alex", "story/root"));
 
@@ -248,9 +297,18 @@ fn test_advancements_and_recipe_book() {
     assert(command::stat_get(command::g_stats, "Steve", "custom", "play_time") == 2400);
     assert(command::stat_get(command::g_stats, "Alex", "mined", "stone") == 0);
 
+    // Verify all 43 canonical recipes (including Java 26.3 copper recipes 32..42)
+    assert(command::RECIPE_BOOK_COUNT == 43);
+    for i in command::RECIPE_BOOK_COUNT {
+        let rid = command::recipe_id_at(i);
+        assert(rid.len > 0 && command::find_recipe_index(rid) == i);
+    }
+
     // /recipe give|take (single + wildcard across @a)
     let r1 = command::dispatch("Steve", false, "/recipe give Alex minecraft:straw_bed", w, pmgr, perms);
     assert(r1.ok && r1.arg_i32 == 1 && command::recipe_has(command::g_recipe_book, "Alex", "straw_bed"));
+    let r1_cu = command::dispatch("Steve", false, "/recipe give Alex minecraft:copper_pickaxe", w, pmgr, perms);
+    assert(r1_cu.ok && r1_cu.arg_i32 == 1 && command::recipe_has(command::g_recipe_book, "Alex", "copper_pickaxe"));
 
     let r2 = command::dispatch("Steve", false, "/recipe give @a *", w, pmgr, perms);
     assert(r2.ok && command::recipe_unlocked_count(command::g_recipe_book, "Steve") == command::RECIPE_BOOK_COUNT as i32);
@@ -406,19 +464,15 @@ fn test_core_vanilla_commands_dispatch() {
     assert(p1.ok && !command::is_banned("Alex"));
     assert(!command::dispatch("Steve", false, "/pardon Alex", w, pmgr, perms).ok);
 
-    // Registry backward compatibility + extended count
+    // Registry backward compatibility + full 52-command registry integrity
     assert(command::spec_count() == 23);
     assert(command::total_spec_count() == 52);
-    let _, ok_gr = command::find_spec("gamerule");
-    assert(ok_gr);
-    let _, ok_adv = command::find_spec("advancement");
-    assert(ok_adv);
-    let _, ok_rec = command::find_spec("recipe");
-    assert(ok_rec);
-    let _, ok_dmg = command::find_spec("damage");
-    assert(ok_dmg);
-    let _, ok_exe = command::find_spec("execute");
-    assert(ok_exe);
+    for i in command::total_spec_count() {
+        let sp = command::spec_at(i);
+        assert(sp.name.len > 0 && sp.usage.len > 0 && sp.description.len > 0 && sp.op_level <= 4);
+        let found, ok_sp = command::find_spec(sp.name);
+        assert(ok_sp && found.name == sp.name);
+    }
 }
 
 fn test_summon_zombie_id_and_centering() {

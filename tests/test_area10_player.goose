@@ -564,9 +564,9 @@ fn test_java_26_3_fatal_env_death_parity() {
     assert(java_proto::damage_type_for_cause("in_fire") == java_packets::DAMAGE_TYPE_IN_FIRE);
     assert(java_proto::damage_type_for_cause("on_fire") == java_packets::DAMAGE_TYPE_ON_FIRE);
     assert(java_proto::damage_type_for_cause("drown") == java_packets::DAMAGE_TYPE_DROWN);
-    assert(java_proto::damage_type_for_cause("void") == java_proto::DAMAGE_TYPE_OUT_OF_WORLD);
-    assert(java_proto::damage_type_for_cause("starve") == java_proto::DAMAGE_TYPE_STARVE);
-    assert(java_proto::damage_type_for_cause("unknown") == java_proto::DAMAGE_TYPE_GENERIC);
+    assert(java_proto::damage_type_for_cause("void") == java_packets::DAMAGE_TYPE_OUT_OF_WORLD);
+    assert(java_proto::damage_type_for_cause("starve") == java_packets::DAMAGE_TYPE_STARVE);
+    assert(java_proto::damage_type_for_cause("unknown") == java_packets::DAMAGE_TYPE_GENERIC);
 
     // 2. Real loopback wire-order verification with an observer + victim in Play state
     var pmgr = player::Manager {};
@@ -936,6 +936,136 @@ fn test_pl3_combat_armor_shield_crit_sweep_kb_cooldown() {
     assert(abs(kb_immune.x) < 1e-9 && abs(kb_immune.z) < 1e-9);
 }
 
+fn test_pl4_env_damage_fire_lava_cactus_magma_void_absorption() {
+    var w = world::World { seed: 42 };
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "PL4Bot", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+    p.on_ground = true;
+
+    // 1. Fire contact: -20..-1 timer, dry reset to -20, 160-tick ignition at 0, in_fire vs on_fire, water extinguish
+    let fire_id = blocks::id_by_name("minecraft:fire");
+    assert(fire_id != blocks::AIR);
+    world::set_block(w, 0, 64, 0, fire_id);
+    p.fire_ticks = -20;
+    p.on_fire = false;
+    p.health = 20.0;
+    p.invuln_ticks = 0;
+    let f1 = player::tick_player_environment(p, w);
+    assert(p.fire_ticks == -19 && !p.on_fire);
+    assert(abs((f1.damage as f64) - 1.0) < 0.001 && f1.damage_cause == "in_fire");
+    // Leaving fire before reaching 0 resets contact timer to -20
+    world::set_block(w, 0, 64, 0, blocks::AIR);
+    let _ = player::tick_player_environment(p, w);
+    assert(p.fire_ticks == -20 && !p.on_fire);
+    // 20 consecutive ticks in fire ignites at 160 ticks
+    world::set_block(w, 0, 64, 0, fire_id);
+    for _ in 20 {
+        p.health = 20.0;
+        p.invuln_ticks = 0;
+        let _ = player::tick_player_environment(p, w);
+    }
+    assert(p.on_fire && p.fire_ticks == 160);
+    // Residual burn in air deals 1.0 on_fire damage on 20-tick boundary
+    world::set_block(w, 0, 64, 0, blocks::AIR);
+    p.health = 20.0;
+    p.invuln_ticks = 0;
+    let f_res = player::tick_player_environment(p, w);
+    assert(abs((f_res.damage as f64) - 1.0) < 0.001 && f_res.damage_cause == "on_fire");
+    assert(p.fire_ticks == 159 && p.on_fire);
+    // Water extinguishes immediately to -20 with fire_extinguished = true
+    world::set_block(w, 0, 64, 0, blocks::WATER);
+    let f_ext = player::tick_player_environment(p, w);
+    assert(f_ext.fire_extinguished && !p.on_fire && p.fire_ticks == -20);
+    // Fire Resistance still ignites visually in fire while blocking fire damage
+    world::set_block(w, 0, 64, 0, fire_id);
+    assert(player::apply_effect(p, player::EFFECT_FIRE_RESISTANCE, 0, 200));
+    p.health = 20.0;
+    p.invuln_ticks = 0;
+    for _ in 20 {
+        let fr = player::tick_player_environment(p, w);
+        assert(fr.damage == 0.0);
+    }
+    assert(p.on_fire && p.fire_ticks == 160 && abs((p.health as f64) - 20.0) < 0.001);
+    player::clear_effects(p);
+    world::set_block(w, 0, 64, 0, blocks::AIR);
+    p.on_fire = false;
+    p.fire_ticks = -20;
+
+    // 2. Lava contact: 4.0 HP every 10 ticks + 300-tick burn; Fire Resistance blocks damage
+    world::set_block(w, 0, 64, 0, blocks::LAVA);
+    p.health = 20.0;
+    p.invuln_ticks = 0;
+    p.lava_tick_cooldown = 0;
+    let lv1 = player::tick_player_environment(p, w);
+    assert(abs((lv1.damage as f64) - 4.0) < 0.001 && lv1.damage_cause == "lava");
+    assert(p.on_fire && p.fire_ticks == 300 && p.lava_tick_cooldown == 10);
+    assert(player::apply_effect(p, player::EFFECT_FIRE_RESISTANCE, 0, 100));
+    p.lava_tick_cooldown = 0;
+    let lv_fr = player::tick_player_environment(p, w);
+    assert(lv_fr.damage == 0.0);
+    player::clear_effects(p);
+    world::set_block(w, 0, 64, 0, blocks::AIR);
+    p.on_fire = false;
+    p.fire_ticks = -20;
+    p.lava_tick_cooldown = 0;
+
+    // 3. Cactus contact: 1.0 HP, invuln_ticks = 10, cause = "cactus"
+    world::set_block(w, 0, 64, 0, blocks::CACTUS);
+    p.health = 20.0;
+    p.invuln_ticks = 0;
+    let cac = player::tick_player_environment(p, w);
+    assert(abs((cac.damage as f64) - 1.0) < 0.001 && cac.damage_cause == "cactus" && p.invuln_ticks == 10);
+    world::set_block(w, 0, 64, 0, blocks::AIR);
+
+    // 4. Magma block floor: 1.0 HP hotFloor, blocked by sneaking and Fire Resistance
+    world::set_block(w, 0, 63, 0, blocks::MAGMA_BLOCK);
+    p.health = 20.0;
+    p.invuln_ticks = 0;
+    p.sneaking = false;
+    let mag1 = player::tick_player_environment(p, w);
+    assert(abs((mag1.damage as f64) - 1.0) < 0.001 && mag1.damage_cause == "hotFloor");
+    p.invuln_ticks = 0;
+    p.sneaking = true;
+    assert(player::tick_player_environment(p, w).damage == 0.0);
+    p.sneaking = false;
+    assert(player::apply_effect(p, player::EFFECT_FIRE_RESISTANCE, 0, 100));
+    assert(player::tick_player_environment(p, w).damage == 0.0);
+    player::clear_effects(p);
+    world::set_block(w, 0, 63, 0, blocks::STONE);
+
+    // 5. Void damage below y = -64: 4.0 HP in Survival & Creative, skipped in Spectator
+    p.y = -65.0;
+    p.health = 20.0;
+    p.void_tick_cooldown = 0;
+    p.gamemode = 0;
+    let vd_s = player::tick_player_environment(p, w);
+    assert(abs((vd_s.damage as f64) - 4.0) < 0.001 && p.void_tick_cooldown == 10);
+    p.gamemode = 1;
+    p.void_tick_cooldown = 0;
+    let vd_c = player::tick_player_environment(p, w);
+    assert(abs((vd_c.damage as f64) - 4.0) < 0.001);
+    p.gamemode = 3;
+    p.void_tick_cooldown = 0;
+    assert(player::tick_player_environment(p, w).damage == 0.0);
+    p.gamemode = 0;
+    p.y = 64.0;
+
+    // 6. Runtime absorption shield: absorbs before HP, suppresses SetHealth flag, auto-removes on depletion
+    p.health = 20.0;
+    assert(player::apply_effect(p, player::EFFECT_ABSORPTION, 0, 200));
+    assert(abs((p.absorption as f64) - 4.0) < 0.001 && abs((p.max_absorption as f64) - 4.0) < 0.001);
+    let rem1 = player::apply_absorbed_health_loss(p, 2.0);
+    assert(rem1 == 0.0 && p.last_damage_absorbed_only);
+    assert(abs((p.absorption as f64) - 2.0) < 0.001 && abs((p.health as f64) - 20.0) < 0.001);
+    assert(player::has_effect(p, player::EFFECT_ABSORPTION));
+    let rem2 = player::apply_absorbed_health_loss(p, 5.0);
+    assert(abs((rem2 as f64) - 3.0) < 0.001 && !p.last_damage_absorbed_only);
+    assert(p.absorption == 0.0 && p.max_absorption == 0.0 && abs((p.health as f64) - 17.0) < 0.001);
+    assert(!player::has_effect(p, player::EFFECT_ABSORPTION));
+}
+
 fn test_pl5_hunger_regen_and_status_effects() {
     var pmgr = player::Manager {};
     // Adventure mode (2) MUST tick hunger, exhaustion, natural regen, and status effects
@@ -1017,6 +1147,26 @@ fn test_pl6_gamemodes_and_respawn_lifecycle() {
     assert(player::set_player_gamemode(p, 2));
     assert(p.previous_gamemode == 3 && p.gamemode == 2 && !p.flying);
     assert(!player::set_player_gamemode(p, 9));
+
+    // Death finalization & respawn lifecycle
+    assert(player::set_player_gamemode(p, 0));
+    assert(player::apply_effect(p, player::EFFECT_SPEED, 0, 200));
+    p.x = 12.25;
+    p.y = 65.0;
+    p.z = -7.75;
+    player::record_damage_cause(p, "fall", "");
+    player::finalize_player_death(p);
+    assert(!p.alive && p.health == 0.0 && p.has_last_death);
+    assert(p.last_death_pos[0] == 12 && p.last_death_pos[1] == 65 && p.last_death_pos[2] == -8);
+    assert(abs(p.motion_y - player::java_ground_motion_y()) < 1e-12);
+    assert(!player::has_effect(p, player::EFFECT_SPEED));
+    assert(p.pending_death_msg == "PL6Bot hit the ground too hard");
+
+    player::respawn(p, 1.5, 64.0, 2.5);
+    assert(p.alive && abs((p.health as f64) - 20.0) < 0.001);
+    assert(p.air_supply == player::MAX_AIR_SUPPLY && p.fire_ticks == -20 && p.invuln_ticks == 20);
+    assert(abs(p.motion_y - player::java_ground_motion_y()) < 1e-12);
+    assert(p.tp_pending && abs(p.x - 1.5) < 0.001 && abs(p.z - 2.5) < 0.001);
 }
 
 fn run_all() {
@@ -1032,6 +1182,7 @@ fn run_all() {
     test_pl1_movement_physics_and_motion_sync();
     test_pl2_collision_stepup_suffocation_and_push();
     test_pl3_combat_armor_shield_crit_sweep_kb_cooldown();
+    test_pl4_env_damage_fire_lava_cactus_magma_void_absorption();
     test_pl5_hunger_regen_and_status_effects();
     test_pl6_gamemodes_and_respawn_lifecycle();
     print("[PASS] test_area10_player");

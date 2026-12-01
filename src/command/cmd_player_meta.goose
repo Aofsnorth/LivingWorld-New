@@ -128,6 +128,18 @@ fn reset_pl9_stores() {
     g_pl9_store.particle_events.clear();
 }
 
+fn pl9_clear_title_events() {
+    g_pl9_store.title_events.clear();
+}
+
+fn pl9_clear_sound_events() {
+    g_pl9_store.sound_events.clear();
+}
+
+fn pl9_clear_particle_events() {
+    g_pl9_store.particle_events.clear();
+}
+
 fn copy_m16(dst: u8[..16]&, src: const u8[:]) {
     dst.clear();
     let n = if src.len < 16 { src.len } else { 16 };
@@ -563,6 +575,7 @@ fn dispatch_player_meta(
                     copy_m32(rec.entity, uname);
                     copy_m32(rec.tag, tname);
                     g_pl9_store.tags.push(rec);
+                    add_entity_tag(uname, tname);
                     added++;
                 }
             }
@@ -580,6 +593,7 @@ fn dispatch_player_meta(
                     if eq_ci(e.entity, uname) && eq_ci(e.tag, tname) {
                         e.entity.clear();
                         e.tag.clear();
+                        remove_entity_tag(uname, tname);
                         removed++;
                     }
                 }
@@ -675,11 +689,22 @@ fn dispatch_player_meta(
                 return true;
             }
             if sub == "remove" && nargs >= 3 {
-                let oi = pl9_find_objective(args.tokens[3]);
+                let oname = args.tokens[3];
+                let oi = pl9_find_objective(oname);
                 if oi < 0 { return fail_cmd(res, "Unknown objective"); }
                 let last = g_pl9_store.objectives.len - 1;
                 if oi != last { g_pl9_store.objectives[oi] = g_pl9_store.objectives[last]; }
                 let _ = g_pl9_store.objectives.pop();
+                if eq_ci(g_pl9_store.display_sidebar, oname) { g_pl9_store.display_sidebar.clear(); }
+                if eq_ci(g_pl9_store.display_list, oname) { g_pl9_store.display_list.clear(); }
+                if eq_ci(g_pl9_store.display_belowname, oname) { g_pl9_store.display_belowname.clear(); }
+                for &s in g_pl9_store.scores {
+                    if eq_ci(s.objective, oname) {
+                        s.holder.clear();
+                        s.objective.clear();
+                        s.value = 0;
+                    }
+                }
                 set_out(res, "Removed objective");
                 return true;
             }
@@ -746,7 +771,11 @@ fn dispatch_player_meta(
                 return true;
             }
             if sub == "list" {
-                res.arg_i32 = g_pl9_store.scores.len as i32;
+                var active: i32 = 0;
+                for s in g_pl9_store.scores {
+                    if s.holder.len > 0 { active++; }
+                }
+                res.arg_i32 = active;
                 set_out(res, "Listed tracked players");
                 return true;
             }
@@ -775,11 +804,19 @@ fn dispatch_player_meta(
             return true;
         }
         if sub == "remove" && nargs >= 2 {
-            let ti = pl9_find_team(args.tokens[2]);
+            let tname = args.tokens[2];
+            let ti = pl9_find_team(tname);
             if ti < 0 { return fail_cmd(res, "Unknown team"); }
             let last = g_pl9_store.teams.len - 1;
             if ti != last { g_pl9_store.teams[ti] = g_pl9_store.teams[last]; }
             let _ = g_pl9_store.teams.pop();
+            for &m in g_pl9_store.team_members {
+                if eq_ci(m.team, tname) {
+                    set_entity_team(m.member, "");
+                    m.member.clear();
+                    m.team.clear();
+                }
+            }
             set_out(res, "Removed team");
             return true;
         }
@@ -800,6 +837,7 @@ fn dispatch_player_meta(
                 copy_m32(rec.team, args.tokens[2]);
                 g_pl9_store.team_members.push(rec);
             }
+            set_entity_team(member, args.tokens[2]);
             res.arg_i32 = 1;
             set_out(res, "Added member to team");
             return true;
@@ -814,6 +852,7 @@ fn dispatch_player_meta(
                     removed++;
                 }
             }
+            set_entity_team(member, "");
             res.arg_i32 = removed;
             set_out(res, "Removed member from team");
             return true;
@@ -824,6 +863,7 @@ fn dispatch_player_meta(
             var removed: i32 = 0;
             for &m in g_pl9_store.team_members {
                 if eq_ci(m.team, tname) {
+                    set_entity_team(m.member, "");
                     m.member.clear();
                     m.team.clear();
                     removed++;
