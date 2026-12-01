@@ -240,7 +240,7 @@ fn propagate_collect(
                     changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: world::get_block(w, tx, ty, tz) });
                     lamps_updated++;
                 }
-            } else if blk == blocks::TNT {
+            } else if is_tnt(blk) {
                 var ignited = get_power_into_component(w, tx, ty, tz, DIR_NONE) > 0;
                 if !ignited {
                     // Also allow adjacent powered wire to ignite TNT
@@ -262,7 +262,7 @@ fn propagate_collect(
                         }
                     }
                     if !already {
-                        tnt_hits.push(ChangedBlock { x: tx, y: ty, z: tz, state: blocks::TNT });
+                        tnt_hits.push(ChangedBlock { x: tx, y: ty, z: tz, state: blk });
                     }
                 }
             } else if is_door(blk) {
