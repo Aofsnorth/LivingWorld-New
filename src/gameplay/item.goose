@@ -435,3 +435,25 @@ fn is_cure_poison_consumable(id: u16) -> bool {
     c_item_append_name(id, name);
     return name == "minecraft:honey_bottle";
 }
+
+// Vanilla Java 26.3 Bundle item weight: 64 / max_stack (max capacity 64; nested bundle adds 4).
+fn bundle_item_weight(id: u16) -> i32 {
+    if id == ITEM_AIR || id >= c_item_count() { return 0; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    if name == "minecraft:bundle" || has_suffix(name, "_bundle") { return 4; }
+    let ms = c_item_max_stack(id) as i32;
+    if ms <= 0 { return 64; }
+    return 64 / ms;
+}
+
+// Vanilla Java 26.3 Filled Map width in blocks for scale 0..4 (128, 256, 512, 1024, 2048).
+fn map_scale_blocks(scale: i32) -> i32 {
+    let s = if scale < 0 { 0 } else if scale > 4 { 4 } else { scale };
+    return 128 << s;
+}
+
+// Vanilla Java 26.3 Written Book copyability: generation 0 (Original) & 1 (Copy) can be copied; >=2 cannot.
+fn written_book_can_copy(generation: i32) -> bool {
+    return generation >= 0 && generation < 2;
+}
