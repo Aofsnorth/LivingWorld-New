@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "2b619018d20102c1952d042847431602d70af669934244e31728bd887882d9d0",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -213,6 +213,8 @@
     ],
     "src/world": [
       "src/world/chunk.goose",
+      "src/world/chunk_access.goose",
+      "src/world/chunk_sections.goose",
       "src/world/convert.goose",
       "src/world/convert_bedrock.goose",
       "src/world/crack.goose",
@@ -249,6 +251,8 @@
       "src/world/terrain.goose",
       "src/world/terrain/biomes.goose",
       "src/world/terrain/dimensions.goose",
+      "src/world/terrain/dimensions_end.goose",
+      "src/world/terrain/dimensions_nether.goose",
       "src/world/terrain/noise.goose",
       "src/world/terrain/overworld.goose",
       "src/world/weather.goose",
@@ -260,6 +264,8 @@
       "src/world/world/lighting.goose",
       "src/world/world/scheduler.goose",
       "src/world/world/support.goose",
+      "src/world/world/support_place.goose",
+      "src/world/world/support_predicates.goose",
       "src/world/world/tick.goose",
       "src/world/world/types.goose",
       "src/world/worldgen/carver.goose",
@@ -329,5 +335,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 314
 }
