@@ -29,3 +29,10 @@
 
 ## Interface Change Requests (ICRs)
 - **ICR-PL1-01 (`src/server/server_loop.goose` & `src/protocol/java/transport.goose`)**: Call `player::tick_player_motion(p, w)` each server tick and flush `SetEntityMotion` at T+1 when `p.motion_dirty` is set (observer then owner).
+
+## 2026-12-01 Live Java 26.3 Oracle Verification (`wp/s6-player-combat-commands`)
+- **Fixed `validate_java_move` (`src/protocol/java/play_world.goose`)**: Implemented Vanilla Java 26.3 `ServerGamePacketListenerImpl.handleMovePlayer` survival/adventure snap-back (`distSq > 100.0` block²/tick, `> 300.0` when `elytra_flying`, non-flying `gamemode == 0 || gamemode == 2`), emitting `encode_sync_player_pos` and rejecting the move.
+- **Live Java 26.3 Oracle (`tools/difftest/difftest.py --scenario tools/difftest/scenarios/player_spawn_inventory.json --use-oracle --mode both`)**:
+  - **Before fix**: `3/4` scenarios passed (`container_click_ender_chest_and_barrel` failed with 5 diffs because LivingWorld accepted the illegal `(0.5,-60,0.5) -> (2.5,64,2.5)` Survival move and opened 3 containers while Vanilla snapped back).
+  - **After fix**: **4/4 PASS (0 diffs, exit 0)** (`--oracle-seed 777`, `livingworld_sha256: 7c30fb20e2eb8cca1d491926ed634089deac3c5c1759eb53b6d8dfd2cc03ba9c`): `player_spawnpoint_and_worldspawn` **0 diffs**, `inventory_hotbar_armor_and_clear` **0 diffs**, `container_click_ender_chest_and_barrel` **0 diffs**, `player_attributes_and_status_effects` **0 diffs**.
+

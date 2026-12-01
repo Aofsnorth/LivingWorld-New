@@ -57,6 +57,22 @@ fn validate_java_move(
         }
     }
     let p0 = pmgr.players[c.player_idx];
+    // Vanilla Java 26.3 ServerGamePacketListenerImpl.handleMovePlayer "moved too quickly!"
+    // snap-back: reject single-packet survival/adventure moves > 100 block^2/tick (> 300 when elytra flying).
+    if !just_acked_tp && !p0.ac_profile.exempt && (p0.gamemode == 0 || p0.gamemode == 2) && !p0.flying {
+        let mdx = nx - p0.x;
+        let mdy = ny - p0.y;
+        let mdz = nz - p0.z;
+        let dist_sq = mdx * mdx + mdy * mdy + mdz * mdz;
+        let max_dist_sq: f64 = if p0.elytra_flying { 300.0 } else { 100.0 };
+        if !(dist_sq <= max_dist_sq) {
+            player::mark_server_teleport(pmgr.players[c.player_idx], p0.x, p0.y, p0.z, 600000000);
+            var sb: u8[>..] = [];
+            java_packets::encode_sync_player_pos(sb, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, 999);
+            send_conn(c, sb);
+            return false;
+        }
+    }
     var move_dt: f64 = 0.05;
     if p0.last_move_ns > 0 && now_ns > p0.last_move_ns {
         let real_dt = ((now_ns - p0.last_move_ns) as f64) / 1000000000.0;
