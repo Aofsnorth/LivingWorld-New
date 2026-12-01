@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "447822f573f85f1cd80bc31a891b58ea55077d4a66dd8bd5a0d3f165a846eaea",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -239,10 +239,14 @@
       "src/world/randomticks/tick.goose",
       "src/world/redstone.goose",
       "src/world/redstone/components.goose",
+      "src/world/redstone/components_diodes.goose",
       "src/world/redstone/devices.goose",
+      "src/world/redstone/devices_io.goose",
       "src/world/redstone/interact.goose",
       "src/world/redstone/pistons.goose",
+      "src/world/redstone/pistons_resolve.goose",
       "src/world/redstone/power.goose",
+      "src/world/redstone/power_wire.goose",
       "src/world/redstone/propagate.goose",
       "src/world/redstone/ticks.goose",
       "src/world/redstone/types.goose",
@@ -329,5 +333,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 312
 }
