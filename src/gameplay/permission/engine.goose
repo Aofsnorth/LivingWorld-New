@@ -96,7 +96,7 @@ fn ensure_user(eng: Engine&, username: const u8[:]) -> i64 {
     if key.len == 0 { return -1; }
     let idx = find_user_index(eng, key);
     if idx >= 0 { return idx; }
-    var u = UserRecord { username: key, is_op: false, op_level: OP_LEVEL_NONE, groups: [], permissions: [] };
+    var u = UserRecord { username: key, is_op: false, op_level: OP_LEVEL_NONE, bypasses_player_limit: false, groups: [], permissions: [] };
     eng.users.push(u);
     return eng.users.len - 1;
 }
@@ -136,6 +136,27 @@ fn is_op(eng: Engine&, username: const u8[:]) -> bool {
 fn meets_op_level(eng: Engine&, username: const u8[:], required_level: u8, is_console: bool) -> bool {
     if is_console || required_level == OP_LEVEL_NONE { return true; }
     return op_level_of(eng, username) >= clamp_op_level(required_level);
+}
+
+fn can_bypass_spawn_protection(eng: Engine&, username: const u8[:]) -> bool {
+    return op_level_of(eng, username) >= OP_LEVEL_BYPASS;
+}
+
+fn set_bypasses_player_limit(eng: Engine&, username: const u8[:], bypass: bool) {
+    let idx = ensure_user(eng, username);
+    if idx < 0 { return; }
+    eng.users[idx].bypasses_player_limit = bypass;
+}
+
+fn bypasses_player_limit(eng: Engine&, username: const u8[:]) -> bool {
+    let idx = find_user_index(eng, username);
+    if idx < 0 { return false; }
+    return eng.users[idx].bypasses_player_limit;
+}
+
+fn can_join_when_full(eng: Engine&, username: const u8[:], online_players: i32, max_players: i32) -> bool {
+    if online_players < max_players { return true; }
+    return bypasses_player_limit(eng, username);
 }
 
 fn add_user_group(eng: Engine&, username: const u8[:], group_name: const u8[:]) {

@@ -44,6 +44,8 @@ fn encode_json(eng: Engine&, out: u8[>..]&) {
         json::format_bool(out, eng.users[ui].is_op);
         out.append(",\n      \"op_level\": ");
         json::format_int(out, op_level_of(eng, eng.users[ui].username));
+        out.append(",\n      \"bypasses_player_limit\": ");
+        json::format_bool(out, eng.users[ui].bypasses_player_limit);
         out.append(",\n      \"groups\": [");
         for gi in eng.users[ui].groups.len {
             if gi > 0 { out.append(", "); }
@@ -108,7 +110,7 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
         } else if top_key == "users" {
             json::each_member(r) { uname =>
                 let ukey = make_name32(uname);
-                var u = UserRecord { username: ukey, is_op: false, op_level: OP_LEVEL_NONE, groups: [], permissions: [] };
+                var u = UserRecord { username: ukey, is_op: false, op_level: OP_LEVEL_NONE, bypasses_player_limit: false, groups: [], permissions: [] };
                 var has_op_level = false;
                 json::each_member(r) { field =>
                     if field == "is_op" {
@@ -118,6 +120,8 @@ fn decode_json(raw: const u8[:], eng: Engine&) -> bool {
                         let cl = if lvl < 0 { 0 } else if lvl > 4 { 4 } else { lvl };
                         u.op_level = cl as u8;
                         has_op_level = true;
+                    } else if field == "bypasses_player_limit" {
+                        u.bypasses_player_limit = json::read_bool(r);
                     } else if field == "groups" {
                         json::each_element(r) {
                             let gs = json::read_string(r, scratch);

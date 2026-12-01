@@ -64,6 +64,87 @@ fn pardon_player(bans: BanList&, username: const u8[:]) -> bool {
     return true;
 }
 
+struct IpBanEntry {
+    ip:     u8[..64]  = "",
+    reason: u8[..128] = "",
+}
+
+root struct IpBanList {
+    entries: IpBanEntry[>..] = [],
+}
+
+var g_ip_bans = IpBanList {};
+var g_autosave_enabled:    bool = true;
+var g_admin_save_requests: i32  = 0;
+var g_reload_count:        i32  = 0;
+var g_perf_running:        bool = false;
+
+fn reset_ip_bans() {
+    g_ip_bans.entries.clear();
+}
+
+fn reset_admin_state() {
+    g_autosave_enabled = true;
+    g_admin_save_requests = 0;
+    g_reload_count = 0;
+    g_perf_running = false;
+}
+
+fn find_ip_ban_index(bans: IpBanList&, ip: const u8[:]) -> i64 {
+    for i in bans.entries.len {
+        if eq_ci(bans.entries[i].ip, ip) { return i; }
+    }
+    return -1;
+}
+
+fn is_ip_banned(ip: const u8[:]) -> bool {
+    return find_ip_ban_index(g_ip_bans, ip) >= 0;
+}
+
+fn ban_ip(bans: IpBanList&, ip: const u8[:], reason: const u8[:]) -> bool {
+    if ip.len == 0 { return false; }
+    let idx = find_ip_ban_index(bans, ip);
+    var rec = IpBanEntry {};
+    let n = if ip.len < 64 { ip.len } else { 64 };
+    for i in n { rec.ip.push(ip[i]); }
+    let rn = if reason.len < 128 { reason.len } else { 128 };
+    for i in rn { rec.reason.push(reason[i]); }
+    if idx >= 0 {
+        bans.entries[idx] = rec;
+        return false;
+    }
+    bans.entries.push(rec);
+    return true;
+}
+
+fn pardon_ip(bans: IpBanList&, ip: const u8[:]) -> bool {
+    let idx = find_ip_ban_index(bans, ip);
+    if idx < 0 { return false; }
+    let last = bans.entries.len - 1;
+    if idx != last {
+        bans.entries[idx] = bans.entries[last];
+    }
+    let _ = bans.entries.pop();
+    return true;
+}
+
+fn is_valid_ipv4_or_v6(ip: const u8[:]) -> bool {
+    if ip.len < 3 || ip.len > 64 { return false; }
+    var dots:   i32 = 0;
+    var colons: i32 = 0;
+    for i in ip.len {
+        let c = ip[i];
+        if c == '.' {
+            dots++;
+        } else if c == ':' {
+            colons++;
+        } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+            return false;
+        }
+    }
+    return dots == 3 || colons >= 2;
+}
+
 fn dispatch_admin(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -114,10 +195,12 @@ fn dispatch_admin(
         return true;
     }
 
-    // --- /list ----------------------------------------------------------------------
+    // --- /list [uuids] --------------------------------------------------------------
     if cmd == "list" {
         if !check_perm_level(sender, is_console, perms, "list", permission::OP_LEVEL_NONE, true) { res = deny(res, "list"); return true; }
+        let show_uuids = nargs >= 1 && lower_copy32(args.tokens[1]) == "uuids";
         let cnt = player::online_count(pmgr);
+        res.arg_i32 = cnt;
         var buf: u8[>..] = [];
         format(buf, cnt, " player(s) online: ");
         var first = true;
@@ -125,6 +208,9 @@ fn dispatch_admin(
             if !p.online { continue; }
             if !first { buf.append(", "); }
             buf.append(p.username);
+            if show_uuids {
+                format(buf, " (eid=", p.entity_id, ")");
+            }
             first = false;
         }
         if first { buf.append("none"); }
@@ -425,6 +511,18 @@ fn dispatch_admin(
             set_out(res, buf);
             return true;
         }
+        if sub == "bypass" {
+            let btok = lower_copy32(val);
+            if btok != "true" && btok != "false" {
+                return fail_cmd(res, "Expected true or false for /perm bypass");
+            }
+            let allow_bypass = btok == "true";
+            permission::set_bypasses_player_limit(perms, target, allow_bypass);
+            var buf: u8[>..] = [];
+            format(buf, "Set bypasses_player_limit=", if allow_bypass { "true" } else { "false" }, " for ", target);
+            set_out(res, buf);
+            return true;
+        }
         if sub == "set" {
             var allow = true;
             if nargs >= 4 {
@@ -489,6 +587,13 @@ fn dispatch_admin(
             set_out(res, buf);
             return true;
         }
+        if sub == "reload" {
+            if access::g_whitelist.path.len > 0 {
+                let _ = access::load_whitelist_file(access::g_whitelist, access::g_whitelist.path);
+            }
+            set_out(res, "Reloaded the whitelist");
+            return true;
+        }
         if sub == "remove" && nargs >= 2 {
             let removed = access::remove_entry(access::g_whitelist, args.tokens[2]);
             var buf: u8[>..] = [];
@@ -499,6 +604,157 @@ fn dispatch_admin(
         res.ok = false;
         set_out(res, "Usage: /whitelist <on|off|add|remove|list> [player]");
         return true;
+    }
+
+    // --- /ban-ip <ip> [reason] ------------------------------------------------------
+    if cmd == "ban-ip" {
+        if !check_perm_level(sender, is_console, perms, "ban-ip", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "ban-ip"); return true; }
+        if nargs < 1 {
+            return fail_cmd(res, "Usage: /ban-ip <ip> [reason]");
+        }
+        let ip_tok = args.tokens[1];
+        if !is_valid_ipv4_or_v6(ip_tok) {
+            return fail_cmd(res, "Invalid IP address");
+        }
+        var reason: u8[>..] = [];
+        if nargs >= 2 {
+            join_args(args, 2, reason);
+        } else {
+            reason.append("Banned by an operator");
+        }
+        let added = ban_ip(g_ip_bans, ip_tok, reason);
+        if !added {
+            return fail_cmd(res, "That IP address is already banned");
+        }
+        res.action = CommandActionKind.BanPlayer;
+        set_target(res, ip_tok);
+        set_extra(res, reason);
+        var buf: u8[>..] = [];
+        format(buf, "Banned IP ", ip_tok, ": ", reason);
+        set_out(res, buf);
+        return true;
+    }
+
+    // --- /pardon-ip <ip> ------------------------------------------------------------
+    if cmd == "pardon-ip" {
+        if !check_perm_level(sender, is_console, perms, "pardon-ip", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "pardon-ip"); return true; }
+        if nargs < 1 {
+            return fail_cmd(res, "Usage: /pardon-ip <ip>");
+        }
+        let removed = pardon_ip(g_ip_bans, args.tokens[1]);
+        if !removed {
+            return fail_cmd(res, "That IP address is not banned");
+        }
+        set_target(res, args.tokens[1]);
+        var buf: u8[>..] = [];
+        format(buf, "Unbanned IP ", args.tokens[1]);
+        set_out(res, buf);
+        return true;
+    }
+
+    // --- /banlist [players|ips] -----------------------------------------------------
+    if cmd == "banlist" {
+        if !check_perm_level(sender, is_console, perms, "banlist", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "banlist"); return true; }
+        var mode: u8[..32] = "players";
+        if nargs >= 1 {
+            mode = lower_copy32(args.tokens[1]);
+            if mode != "players" && mode != "ips" {
+                return fail_cmd(res, "Usage: /banlist [players|ips]");
+            }
+        }
+        var buf: u8[>..] = [];
+        if mode == "ips" {
+            let cnt = g_ip_bans.entries.len as i32;
+            res.arg_i32 = cnt;
+            format(buf, "There are ", cnt, " IP ban(s)");
+            for i in g_ip_bans.entries.len {
+                if i == 0 { buf.append(": "); } else { buf.append(", "); }
+                buf.append(g_ip_bans.entries[i].ip);
+            }
+        } else {
+            let cnt = g_bans.entries.len as i32;
+            res.arg_i32 = cnt;
+            format(buf, "There are ", cnt, " player ban(s)");
+            for i in g_bans.entries.len {
+                if i == 0 { buf.append(": "); } else { buf.append(", "); }
+                buf.append(g_bans.entries[i].username);
+            }
+        }
+        set_out(res, buf);
+        return true;
+    }
+
+    // --- /save-all [flush], /save-on, /save-off -------------------------------------
+    if cmd == "save-all" {
+        if !check_perm_level(sender, is_console, perms, "save-all", permission::OP_LEVEL_OWNER, false) { res = deny(res, "save-all"); return true; }
+        let is_flush = nargs >= 1 && lower_copy32(args.tokens[1]) == "flush";
+        if nargs >= 1 && !is_flush {
+            return fail_cmd(res, "Usage: /save-all [flush]");
+        }
+        let _ = w.seed;
+        g_admin_save_requests++;
+        res.arg_i32 = if is_flush { 2 } else { 1 };
+        set_out(res, "Saved the game");
+        return true;
+    }
+
+    if cmd == "save-on" {
+        if !check_perm_level(sender, is_console, perms, "save-on", permission::OP_LEVEL_OWNER, false) { res = deny(res, "save-on"); return true; }
+        if g_autosave_enabled {
+            return fail_cmd(res, "Saving is already turned on");
+        }
+        g_autosave_enabled = true;
+        res.arg_i32 = 1;
+        set_out(res, "Automatic saving is now enabled");
+        return true;
+    }
+
+    if cmd == "save-off" {
+        if !check_perm_level(sender, is_console, perms, "save-off", permission::OP_LEVEL_OWNER, false) { res = deny(res, "save-off"); return true; }
+        if !g_autosave_enabled {
+            return fail_cmd(res, "Saving is already turned off");
+        }
+        g_autosave_enabled = false;
+        res.arg_i32 = 0;
+        set_out(res, "Automatic saving is now disabled");
+        return true;
+    }
+
+    // --- /reload --------------------------------------------------------------------
+    if cmd == "reload" {
+        if !check_perm_level(sender, is_console, perms, "reload", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "reload"); return true; }
+        g_reload_count++;
+        res.arg_i32 = g_reload_count;
+        set_out(res, "Reloading!");
+        return true;
+    }
+
+    // --- /perf <start|stop> ---------------------------------------------------------
+    if cmd == "perf" {
+        if !check_perm_level(sender, is_console, perms, "perf", permission::OP_LEVEL_OWNER, false) { res = deny(res, "perf"); return true; }
+        if nargs < 1 {
+            return fail_cmd(res, "Usage: /perf <start|stop>");
+        }
+        let sub = lower_copy32(args.tokens[1]);
+        if sub == "start" {
+            if g_perf_running {
+                return fail_cmd(res, "Profiling is already running");
+            }
+            g_perf_running = true;
+            res.arg_i32 = 1;
+            set_out(res, "Started 10 second metrics recording");
+            return true;
+        }
+        if sub == "stop" {
+            if !g_perf_running {
+                return fail_cmd(res, "Profiling is not running");
+            }
+            g_perf_running = false;
+            res.arg_i32 = 0;
+            set_out(res, "Stopped metrics recording");
+            return true;
+        }
+        return fail_cmd(res, "Usage: /perf <start|stop>");
     }
 
     // --- /say -----------------------------------------------------------------------
