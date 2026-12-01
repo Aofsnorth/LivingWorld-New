@@ -57,6 +57,24 @@ class TestOracleRecordCli(unittest.TestCase):
         self.assertEqual(r3["status"], "recorded_dry_run")
         self.assertNotEqual(r1["cache_key"], r3["cache_key"])
 
+        # Corrupt cached trace.json -> TraceCache detects SHA-256 mismatch and auto-rebuilds
+        entry_dir = cache_dir / r1["cache_key"][:2] / r1["cache_key"]
+        (entry_dir / "trace.json").write_text("{corrupt", encoding="utf-8")
+        r4 = record.record_java_scenario(
+            str(scenario_file),
+            seed="12345",
+            cache_dir=str(cache_dir),
+            dry_run=True,
+        )
+        self.assertEqual(r4["status"], "recorded_dry_run")
+        self.assertEqual(r4["cache_key"], r1["cache_key"])
+
+    def test_parse_port_range_validation(self) -> None:
+        self.assertEqual(record.parse_port_range("20100-20199"), (20100, 20199))
+        for bad in ("20199-20100", "0-100", "20000-70000", "invalid"):
+            with self.assertRaises(ValueError):
+                record.parse_port_range(bad)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1145,14 +1145,31 @@ _GOOSE_TO_MOJANG_PKT = {
 }
 
 
+def _resolve_cache_subdir(*parts: str) -> str:
+    """Resolve a `.cache/...` directory across both main checkouts and isolated git worktrees."""
+    direct = os.path.join(REPO_ROOT, ".cache", *parts)
+    if os.path.exists(direct):
+        return direct
+    cur = os.path.abspath(REPO_ROOT)
+    while True:
+        cand = os.path.join(cur, ".cache", *parts)
+        if os.path.exists(cand):
+            return cand
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return direct
+
+
 def run_suite_schema_registry_parity(target_trials: int = 400) -> dict:
     lats = []
     passed = 0
     total = 0
     failures = []
 
-    docs_json_dir = os.path.join(REPO_ROOT, ".cache", "bedrock-protocol-docs-1.26.66", "json")
-    nbt_dir = os.path.join(REPO_ROOT, ".cache", "bedrock-2225-data")
+    docs_json_dir = _resolve_cache_subdir("bedrock-protocol-docs-1.26.66", "json")
+    nbt_dir = _resolve_cache_subdir("bedrock-2225-data")
     const_path = os.path.join(REPO_ROOT, "src", "protocol", "bedrock_packets", "constants.goose")
     cdata_path = os.path.join(REPO_ROOT, "src", "native", "data", "lw_bedrock_26_66_data.c")
 

@@ -1,4 +1,4 @@
-// Pure-Goose Bedrock 26.60+ NetherNet Operator Identity (P-384 ES384 JWT + RFC 8827),
+// Pure-Goose Bedrock 26.66 (Protocol 2225) NetherNet Operator Identity (P-384 ES384 JWT + RFC 8827),
 // SDP Answer Generation, Join Metadata, and Signaling Server Lifecycle.
 namespace bedrock_proto;
 
@@ -232,7 +232,7 @@ fn nn_ensure_nonce() {
     g_nn.nonce_created = now_ns;
 }
 
-// Builds exact BDS 1.26.60+ NetherNetServerLocator::ServerData JSON for GET /v1/join.
+// Builds exact BDS 1.26.66 NetherNetServerLocator::ServerData JSON for GET /v1/join.
 fn build_nethernet_join_json(s: Server&, online: i32, out: u8[>..]&) {
     let cur = version::current();
     let proto = if cur.bedrock_protocol >= bedrock_packets::BEDROCK_PROTOCOL_VERSION {
@@ -316,6 +316,31 @@ fn nn_parse_sdp_attr(sdp: const u8[:], prefix: const u8[:], out: u8[>..]&) -> bo
     return false;
 }
 
+fn nn_is_safe_sdp_mid(s: const u8[:]) -> bool {
+    if s.len == 0 || s.len > 32 { return false; }
+    for i in s.len {
+        let c = s[i];
+        let ok = (c >= '0' && c <= '9')
+            || (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || c == '-'
+            || c == '_';
+        if !ok { return false; }
+    }
+    return true;
+}
+
+fn nn_is_valid_sdp_port(s: const u8[:]) -> bool {
+    if s.len == 0 || s.len > 5 { return false; }
+    var v: i32 = 0;
+    for i in s.len {
+        let c = s[i];
+        if c < '0' || c > '9' { return false; }
+        v = v * 10 + (c - '0');
+    }
+    return v >= 1 && v <= 65535;
+}
+
 // Builds a full-ICE SDP answer with RFC 8827 a=identity for POST /v1/join/{networkId},
 // echoing the offer's a=mid and a=sctp-port when present.
 fn build_nethernet_sdp_answer_for_offer(
@@ -333,11 +358,13 @@ fn build_nethernet_sdp_answer_for_offer(
         nn_resolve_candidate_ip("", cand);
     }
     var mid: u8[>..] = [];
-    if offer_sdp.len == 0 || !nn_parse_sdp_attr(offer_sdp, "a=mid:", mid) {
+    if offer_sdp.len == 0 || !nn_parse_sdp_attr(offer_sdp, "a=mid:", mid) || !nn_is_safe_sdp_mid(mid) {
+        mid.clear();
         mid.append("0");
     }
     var sctp_port: u8[>..] = [];
-    if offer_sdp.len == 0 || !nn_parse_sdp_attr(offer_sdp, "a=sctp-port:", sctp_port) {
+    if offer_sdp.len == 0 || !nn_parse_sdp_attr(offer_sdp, "a=sctp-port:", sctp_port) || !nn_is_valid_sdp_port(sctp_port) {
+        sctp_port.clear();
         sctp_port.append("5000");
     }
     var lan_ip: u8[>..] = [];

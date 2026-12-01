@@ -528,7 +528,7 @@ fn dtls_handle_datagram(
 
                     if frag_off != 0 || frag_len != body_len {
                         // Reassemble fragmented DTLS handshake messages (e.g. ClientHello or Client Certificate).
-                        if body_len <= 0 || body_len > DTLS_REASM_CAP || frag_off + frag_len > body_len {
+                        if body_len <= 0 || body_len > DTLS_REASM_CAP || frag_off < 0 || frag_len <= 0 || frag_off + frag_len > body_len {
                             continue;
                         }
                         if !sess.reasm_active || sess.reasm_type != msg_type || sess.reasm_seq != msg_seq || sess.reasm_total != body_len {

@@ -145,7 +145,8 @@ fn nn_parse_stun_binding_request(data: const u8[:]) -> StunBindingRequest, bool 
     let msg_len_u16, ok_ml = binary::read_u16be(data, 2);
     if !ok_ml || (msg_len_u16 % 4) != 0 { return res, false; }
     let end = 20 + (msg_len_u16 as i64);
-    let lim = if end <= data.len { end } else { data.len };
+    if end > data.len { return res, false; }
+    let lim = end;
     var off: i64 = 20;
     while off + 4 <= lim {
         let atype, ok_at = binary::read_u16be(data, off);
@@ -174,8 +175,10 @@ fn nn_parse_stun_binding_request(data: const u8[:]) -> StunBindingRequest, bool 
             res.ice_controlled = true;
         }
         let padded = ((alen + 3) / 4) * 4;
+        if off + padded > lim { return res, false; }
         off += padded;
     }
+    if res.ice_controlling && res.ice_controlled { return res, false; }
     return res, true;
 }
 
@@ -183,9 +186,10 @@ fn nn_parse_stun_binding_request(data: const u8[:]) -> StunBindingRequest, bool 
 fn nn_parse_stun_username_remote(data: const u8[:], out: u8[>..]&) -> bool {
     if !nn_is_stun_packet(data) { return false; }
     let msg_len_u16, ok_ml = binary::read_u16be(data, 2);
-    if !ok_ml { return false; }
+    if !ok_ml || (msg_len_u16 % 4) != 0 { return false; }
     let end = 20 + (msg_len_u16 as i64);
-    let lim = if end <= data.len { end } else { data.len };
+    if end > data.len { return false; }
+    let lim = end;
     var off: i64 = 20;
     while off + 4 <= lim {
         let atype, ok_at = binary::read_u16be(data, off);
@@ -400,6 +404,9 @@ fn build_stun_binding_request(
 ) -> bool {
     out.clear();
     if tx_id.len != 12 || remote_ufrag.len == 0 || local_ufrag.len == 0 || remote_pwd.len == 0 {
+        return false;
+    }
+    if remote_ufrag.len + 1 + local_ufrag.len > 512 {
         return false;
     }
 

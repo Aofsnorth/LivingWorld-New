@@ -147,6 +147,7 @@ fn dtls_append_transcript(sess: DtlsSession&, msg_type: u8, msg_seq: u16, body: 
 }
 
 fn dtls_append_plain_record(sess: DtlsSession&, ct: u8, payload: const u8[:], out: u8[>..]&) {
+    if payload.len > 16384 { return; }
     out.push(ct);
     out.push(DTLS_VER_MAJOR);
     out.push(DTLS_VER_MINOR);
@@ -184,6 +185,7 @@ fn dtls_append_handshake_msg(
 
 // RFC 5288 + RFC 6347 s4.1.2.1 AES-128-GCM record encryption.
 fn dtls_encrypt_record(sess: DtlsSession&, ct: u8, plain: const u8[:], out: u8[>..]&) -> bool {
+    if plain.len > 16384 { return false; }
     var explicit_nonce: u8[>..] = [];
     binary::write_u16be(explicit_nonce, sess.epoch);
     dtls_write_u48be(explicit_nonce, sess.tx_seq);
