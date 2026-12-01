@@ -42,7 +42,7 @@ fn str_has_sub(s: const u8[:], sub: const u8[:]) -> bool {
 }
 
 fn test_sound_categories_and_events() {
-    assert(sound::SOUND_CATEGORY_COUNT == 10);
+    assert(sound::SOUND_CATEGORY_COUNT == 11);
     assert(sound::sound_category_id(sound::SoundCategory.Master) == 0);
     assert(sound::sound_category_id(sound::SoundCategory.Music) == 1);
     assert(sound::sound_category_id(sound::SoundCategory.Record) == 2);
@@ -53,13 +53,16 @@ fn test_sound_categories_and_events() {
     assert(sound::sound_category_id(sound::SoundCategory.Player) == 7);
     assert(sound::sound_category_id(sound::SoundCategory.Ambient) == 8);
     assert(sound::sound_category_id(sound::SoundCategory.Voice) == 9);
+    assert(sound::sound_category_id(sound::SoundCategory.Ui) == 10);
 
     assert(sound::sound_category_name(sound::SoundCategory.Master) == "master");
     assert(sound::sound_category_name(sound::SoundCategory.Block) == "block");
     assert(sound::sound_category_name(sound::SoundCategory.Voice) == "voice");
+    assert(sound::sound_category_name(sound::SoundCategory.Ui) == "ui");
     assert(sound::sound_category_id(sound::sound_category_from_name("hostile")) == 5);
     assert(sound::sound_category_id(sound::sound_category_from_name("ambient")) == 8);
     assert(sound::sound_category_id(sound::sound_category_from_name("voice")) == 9);
+    assert(sound::sound_category_id(sound::sound_category_from_name("ui")) == 10);
 
     assert(sound::SOUND_GENERIC_EXPLODE == "minecraft:entity.generic.explode");
     assert(sound::SOUND_DECORATED_POT_SHATTER == "minecraft:block.decorated_pot.shatter");
@@ -703,19 +706,26 @@ fn test_bedrock_attack_cooldown_hud_and_pack() {
     config::copy_limited128(auto_entry.path, resourcepack::COOLDOWN_PACK_PATH);
     resourcepack::prepare_local_pack(local_reg, auto_entry, "http://127.0.0.1:25567");
     assert(local_reg.packs.len == 0);
-    let candidate = ".cache/bedrock-cooldown-v2/livingworld_bedrock_cooldown.mcpack";
-    config::copy_limited128(auto_entry.path, candidate);
+    let candidate_primary = ".cache/bedrock-cooldown-v2/livingworld_bedrock_cooldown.mcpack";
+    let candidate_wt = "../../bedrock-cooldown-v2/livingworld_bedrock_cooldown.mcpack";
+    var chunk0:        u8[>..] = [];
+    var candidate_buf: u8[>..] = [];
+    if read_file(candidate_primary, chunk0) {
+        candidate_buf.append(candidate_primary);
+    } else {
+        assert(read_file(candidate_wt, chunk0));
+        candidate_buf.append(candidate_wt);
+    }
+    config::copy_limited128(auto_entry.path, candidate_buf);
     resourcepack::prepare_local_pack(local_reg, auto_entry, "http://127.0.0.1:25567");
     assert(local_reg.packs.len == 0);
     // Inspect the historical archive without registering it. All public
     // pack loaders and direct registration must reject its identity.
-    var chunk0: u8[>..] = [];
-    assert(read_file(candidate, chunk0));
     assert(resourcepack::is_reserved_cooldown_archive(chunk0));
     var digest: u8[>..] = [];
     net::sha256_hex(chunk0, digest);
     assert(digest == resourcepack::COOLDOWN_PACK_SHA256);
-    assert(!resourcepack::load_bedrock_pack_zip(local_reg, candidate, false));
+    assert(!resourcepack::load_bedrock_pack_zip(local_reg, candidate_buf, false));
     assert(!resourcepack::register_native_bedrock_zip(local_reg, chunk0, "", false));
     resourcepack::register_bytes(local_reg, resourcepack::COOLDOWN_PACK_UUID, "1.0.5", chunk0, false);
     resourcepack::register_bytes(local_reg, "7C2F4B8E-91D4-4E6A-B5C3-2A8F0D1E9B47", "1.0.1", chunk0, false);

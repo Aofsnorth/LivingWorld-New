@@ -543,8 +543,10 @@ fn test_tablist_player_info_and_hud_sync() {
     let pid, off, blen, ok_f = unwrap_java_frame(pi_pkt);
     assert(ok_f && pid == 71);
     let b = pi_pkt[off..off + blen];
-    // Bitmask 0x9D = ADD_PLAYER(0x01) | UPDATE_GAME_MODE(0x04) | UPDATE_LISTED(0x08) | UPDATE_LATENCY(0x10) | UPDATE_HAT(0x80)
-    assert(b[0] == 0x9D);
+    // Bitmask 0xFF = Vanilla 26.3 full join actions:
+    // ADD_PLAYER(0x01) | INIT_CHAT(0x02) | UPDATE_GAME_MODE(0x04) | UPDATE_LISTED(0x08) |
+    // UPDATE_LATENCY(0x10) | UPDATE_DISPLAY_NAME(0x20) | UPDATE_LIST_ORDER(0x40) | UPDATE_HAT(0x80)
+    assert(b[0] == 0xFF);
     let pcnt, n1, ok1 = codec::read_i32(b, 1);
     assert(ok1 && pcnt == 1);
     var cur = 1 + n1;
@@ -556,15 +558,34 @@ fn test_tablist_player_info_and_hud_sync() {
     let props, n3, ok3 = codec::read_i32(b, cur);
     assert(ok3 && props == 0);
     cur += n3;
+    assert(b[cur] == 0); // 0x02 InitChat: has_signature = false
+    cur++;
     let gm, n4, ok4 = codec::read_i32(b, cur);
     assert(ok4 && gm == 1);
     cur += n4;
-    assert(b[cur] == 1); // listed = true
+    assert(b[cur] == 1); // 0x08 UpdateListed: listed = true
     cur++;
     let lat, n5, ok5 = codec::read_i32(b, cur);
-    assert(ok5 && lat == 20); // NOTE: hardcoded 20ms (documented oracle diff in docs/work/WS7.md)
+    assert(ok5 && lat == 20); // 0x10 UpdateLatency (NOTE: hardcoded 20ms; tracked ICR)
     cur += n5;
-    assert(b[cur] == 1 && cur + 1 == blen); // show_hat = true
+    assert(b[cur] == 0); // 0x20 UpdateDisplayName: has_display_name = false
+    cur++;
+    let order, n6, ok6 = codec::read_i32(b, cur);
+    assert(ok6 && order == 0); // 0x40 UpdateListOrder: list_order = 0
+    cur += n6;
+    assert(b[cur] == 1 && cur + 1 == blen); // 0x80 UpdateHat: show_hat = true
+
+    // Verify partial UpdateGameMode (0x04) broadcast encoder added in 6e9c117
+    var gm_pkt: u8[>..] = [];
+    java_packets::encode_player_info_gamemode(gm_pkt, pmgr.players[pidx].uuid, 3);
+    let gpid, goff, glen, gok = unwrap_java_frame(gm_pkt);
+    assert(gok && gpid == 71);
+    let gb = gm_pkt[goff..goff + glen];
+    assert(gb[0] == 0x04);
+    let gcnt, gn1, gok1 = codec::read_i32(gb, 1);
+    assert(gok1 && gcnt == 1);
+    let ngm, gn2, gok2 = codec::read_i32(gb, 1 + gn1 + 16);
+    assert(gok2 && ngm == 3 && 1 + gn1 + 16 + gn2 == glen);
 
     var prem_pkt: u8[>..] = [];
     java_packets::encode_player_info_remove(prem_pkt, pmgr.players[pidx].uuid);
