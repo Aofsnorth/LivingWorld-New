@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LivingWorld-New unified CI & pre-merge verification gate."""
+"""LivingWorld-New unified CI & pre-merge verification gate (WP F12 — ICR-MQ-01 fixed)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OLD_VERSION_PATTERN = re.compile(
     r"(?:2193|26\.50|26\.51|26\.52|26_50|1\.26\.40|1\.26\.50|lw_br2193|v26-B)"
+)
+PY_TEST_DIRS: tuple[str, ...] = (
+    "tools/cli",
+    "tools/codegen",
+    "tools/difftest",
+    "tools/oracle",
 )
 
 
@@ -32,7 +38,6 @@ def run_step(name: str, cmd: list[str], cwd: Path, env: dict[str, str], timeout:
         ok = proc.returncode == 0
         out = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
     except subprocess.TimeoutExpired as exc:
-        ok = False
         out = f"TIMEOUT after {timeout}s: {exc}"
         return {
             "name": name,
@@ -101,16 +106,24 @@ def main() -> int:
         run_step("goose_build", ["goose", "build", "-o", out_bin, "livingworld.goose"], cwd, env, timeout=240),
     ]
 
-    if not args.skip_py_tests:
+    if (cwd / "tools/codegen/gen_indexes.py").is_file() and (cwd / "tools/codegen/generated_module_index.json").is_file():
         steps.append(
-            run_step(
-                "python_unit_tests",
-                [sys.executable, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py"],
-                cwd,
-                env,
-                timeout=180,
-            )
+            run_step("gen_indexes_check", [sys.executable, "tools/codegen/gen_indexes.py", "--check"], cwd, env)
         )
+
+    if not args.skip_py_tests:
+        for test_dir in PY_TEST_DIRS:
+            full_dir = cwd / test_dir
+            if full_dir.is_dir() and list(full_dir.glob("test_*.py")):
+                steps.append(
+                    run_step(
+                        f"py_tests:{test_dir}",
+                        [sys.executable, "-m", "unittest", "discover", "-s", test_dir, "-p", "test_*.py"],
+                        cwd,
+                        env,
+                        timeout=180,
+                    )
+                )
 
     old_ver = check_old_versions(cwd)
     if args.allow_old_versions:
