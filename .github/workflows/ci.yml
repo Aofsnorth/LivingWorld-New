@@ -165,17 +165,51 @@ jobs:
               for e in errors:
                   print(f"::error::{e}")
               sys.exit(1)
+          over_500 = sum(
+              1 for p in src_files
+              if len(p.read_text(encoding="utf-8").splitlines()) > 500
+          )
           print(
-              f"Architecture guardrails passed: {len(src_files)} src/*.goose files <= 500 lines, "
-              f"clean tools/ layout, {len(py_files)} Python scripts compiled cleanly."
+              f"Architecture guardrails passed: {len(src_files)} src/*.goose files <= 2000 lines "
+              f"({over_500} > 500 lines advisory), clean tools/ layout, "
+              f"{len(py_files)} Python scripts compiled cleanly."
           )
           PY
 
-      - name: Enforce layered DAG & edition isolation
+      - name: Enforce layered DAG, edition isolation & module index
         shell: bash
         run: |
           python3 tools/cli/check_deps.py
           python3 -m unittest tools/cli/test_check_deps.py
+          python3 tools/codegen/gen_indexes.py --check
+          python3 -m unittest tools/codegen/test_gen_indexes.py
+
+      - name: Enforce old-version & stale protocol guardrail
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          stale_re = re.compile(
+              r"(?:2193|26\.50|26\.51|26\.52|26_50|1\.26\.40|1\.26\.50|lw_br2193|v26-B)"
+              r"|\b(?:26\.2|1\.26\.20|775|776|944|924)\b"
+          )
+          hits = []
+          for rel in ("src", "livingworld.goose"):
+              target = pathlib.Path(rel)
+              files = [target] if target.is_file() else sorted(target.rglob("*.goose"))
+              for path in files:
+                  for lineno, line in enumerate(
+                      path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1
+                  ):
+                      if stale_re.search(line):
+                          hits.append(f"{path.as_posix()}:{lineno}: {line.strip()}")
+          if hits:
+              for h in hits[:30]:
+                  print(f"::error::Stale version/protocol reference: {h}")
+              sys.exit(1)
+          print("Old-version & stale protocol guardrail passed (0 hits in src/ and livingworld.goose).")
+          PY
 
   static-typecheck:
     name: Static typecheck (server, tests & CLI tools)
