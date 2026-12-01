@@ -5,6 +5,7 @@ import std;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.container;
+import gameplay.crafting;
 import world.world;
 import world.redstone.types;
 import world.redstone.power;
@@ -234,6 +235,95 @@ fn update_copper_bulb(w: world::World&, x: i32, y: i32, z: i32) -> bool {
     if nb != cur {
         world::set_block(w, x, y, z, nb);
         let _ = notify_observers(w, x, y, z);
+        return true;
+    }
+    return false;
+}
+
+// 10. Crafter: redstone neighbor update (`triggered` state, 4-tick craft delay, no QC)
+//     and automated crafting pulse via `crafting::crafter_pulse`.
+
+const CRAFTER_TRIGGER_DELAY:        i64 = 4; // 4 game ticks (2 redstone ticks) craft delay
+const CRAFTER_CRAFTING_RESET_DELAY: i64 = 6; // 6 game ticks to clear `crafting=true`
+
+fn is_crafter(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return name == "minecraft:crafter";
+}
+
+// Updates a crafter block's `triggered` property on redstone neighbor change (direct/conducted
+// signal only — vanilla CrafterBlock does not use quasi-connectivity).
+// On rising edge (`triggered`: false -> true), schedules a 4-tick TICK_KIND_REDSTONE craft tick.
+// Returns true if the blockstate changed.
+fn update_crafter_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block(w, x, y, z);
+    if !is_crafter(cur) { return false; }
+
+    let powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    let was_triggered = get_prop_bool(cur, "triggered");
+    if powered == was_triggered { return false; }
+
+    let next, ok = set_bool_prop(cur, "triggered", powered);
+    if ok && next != cur {
+        world::set_block(w, x, y, z, next);
+        let _ = notify_observers(w, x, y, z);
+    }
+    if powered && !was_triggered {
+        world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, CRAFTER_TRIGGER_DELAY, world::TICK_KIND_REDSTONE, 0);
+    }
+    return ok && next != cur;
+}
+
+// Updates a crafter block's `triggered`/`crafting` properties and invokes `crafting::crafter_pulse`
+// on the rising edge of redstone power. Returns the crafted stack and whether crafting succeeded.
+fn pulse_crafter_redstone(
+    w: world::World&,
+    x: i32,
+    y: i32,
+    z: i32,
+    c: crafting::CrafterData&,
+) -> item::ItemStack, bool {
+    let cur = world::get_block(w, x, y, z);
+    if !is_crafter(cur) { return item::empty_stack(), false; }
+
+    let powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    let was_triggered = get_prop_bool(cur, "triggered");
+    let out, crafted = crafting::crafter_pulse(c, powered);
+
+    var nb = cur;
+    if powered != was_triggered {
+        let s1, ok1 = set_bool_prop(nb, "triggered", powered);
+        if ok1 { nb = s1; }
+    }
+    if crafted {
+        let s2, ok2 = set_bool_prop(nb, "crafting", true);
+        if ok2 { nb = s2; }
+        world::schedule_tick(
+            w, world::DIM_OVERWORLD, x, y, z, CRAFTER_CRAFTING_RESET_DELAY, world::TICK_KIND_REDSTONE, 0);
+    } else if !powered && get_prop_bool(nb, "crafting") {
+        let s3, ok3 = set_bool_prop(nb, "crafting", false);
+        if ok3 { nb = s3; }
+    }
+    if nb != cur {
+        world::set_block(w, x, y, z, nb);
+        let _ = notify_observers(w, x, y, z);
+    }
+    return out, crafted;
+}
+
+// Clears `crafting=true` back to `crafting=false` when the 6-tick post-craft scheduled tick fires.
+fn tick_crafter_reset_crafting(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_crafter(cur) || !get_prop_bool(cur, "crafting") { return false; }
+
+    let next, ok = set_bool_prop(cur, "crafting", false);
+    if ok && next != cur {
+        world::set_block_dim(w, dim, x, y, z, next);
+        if dim == world::DIM_OVERWORLD {
+            let _ = notify_observers(w, x, y, z);
+        }
         return true;
     }
     return false;
