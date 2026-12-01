@@ -402,7 +402,7 @@ fn dispatch_world_blocks(
         let sx_len = (x2 as i64) - x1 + 1;
         let sy_len = (y2 as i64) - y1 + 1;
         let sz_len = (z2 as i64) - z1 + 1;
-        if sx_len * sy_len * sz_len > MAX_FILL_VOLUME {
+        if sx_len > MAX_FILL_VOLUME || sy_len > MAX_FILL_VOLUME || sz_len > MAX_FILL_VOLUME || sx_len * sy_len > MAX_FILL_VOLUME || sx_len * sy_len * sz_len > MAX_FILL_VOLUME {
             return fail_cmd(res, "Too many blocks to clone");
         }
         var snap: u16[>..] = [];

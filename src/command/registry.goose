@@ -15,8 +15,9 @@ struct CommandSpec {
     description:     const u8[:] = "",
 }
 
-const BUILTIN_SPEC_COUNT: i64 = 23;
-const TOTAL_SPEC_COUNT:   i64 = 52;
+const BUILTIN_SPEC_COUNT:  i64 = 23;
+const TOTAL_SPEC_COUNT:    i64 = 52;
+const EXTENDED_SPEC_COUNT: i64 = 60;
 
 fn spec_count() -> i64 {
     return BUILTIN_SPEC_COUNT;
@@ -24,6 +25,10 @@ fn spec_count() -> i64 {
 
 fn total_spec_count() -> i64 {
     return TOTAL_SPEC_COUNT;
+}
+
+fn all_spec_count() -> i64 {
+    return EXTENDED_SPEC_COUNT;
 }
 
 fn spec_allowed_for_op_level(sp: CommandSpec, op_level: u8) -> bool {
@@ -34,6 +39,16 @@ fn spec_allowed_for_op_level(sp: CommandSpec, op_level: u8) -> bool {
 fn count_for_op_level(op_level: u8) -> i64 {
     var n: i64 = 0;
     for i in TOTAL_SPEC_COUNT {
+        if spec_allowed_for_op_level(spec_at(i), op_level) {
+            n++;
+        }
+    }
+    return n;
+}
+
+fn count_all_for_op_level(op_level: u8) -> i64 {
+    var n: i64 = 0;
+    for i in EXTENDED_SPEC_COUNT {
         if spec_allowed_for_op_level(spec_at(i), op_level) {
             n++;
         }
@@ -158,12 +173,20 @@ fn spec_at(idx: i64) -> CommandSpec {
     if idx == 49 { return CommandSpec { name: "worldborder", perm_node: "worldborder", op_level: 2, default_allowed: false, usage: "/worldborder <get|set|add|center|damage|warning> ...", description: "Manage the world border" }; }
     if idx == 50 { return CommandSpec { name: "setworldspawn", perm_node: "setworldspawn", op_level: 2, default_allowed: false, optional_args: true, usage: "/setworldspawn [x y z] [angle]", description: "Set the world spawn point" }; }
     if idx == 51 { return CommandSpec { name: "data", perm_node: "data", op_level: 2, default_allowed: false, usage: "/data <get|merge|remove> storage <id> [path] [value]", description: "Read or modify command data storage" }; }
+    if idx == 52 { return CommandSpec { name: "ban-ip", perm_node: "ban-ip", op_level: 3, default_allowed: false, usage: "/ban-ip <ip> [reason]", description: "Ban an IP address from the server" }; }
+    if idx == 53 { return CommandSpec { name: "pardon-ip", perm_node: "pardon-ip", op_level: 3, default_allowed: false, usage: "/pardon-ip <ip>", description: "Unban an IP address from the server" }; }
+    if idx == 54 { return CommandSpec { name: "banlist", perm_node: "banlist", op_level: 3, default_allowed: false, optional_args: true, usage: "/banlist [players|ips]", description: "List banned players or IP addresses" }; }
+    if idx == 55 { return CommandSpec { name: "save-all", perm_node: "save-all", op_level: 4, default_allowed: false, optional_args: true, usage: "/save-all [flush]", description: "Save the server world to disk" }; }
+    if idx == 56 { return CommandSpec { name: "save-on", perm_node: "save-on", op_level: 4, default_allowed: false, optional_args: true, usage: "/save-on", description: "Enable automatic world saving" }; }
+    if idx == 57 { return CommandSpec { name: "save-off", perm_node: "save-off", op_level: 4, default_allowed: false, optional_args: true, usage: "/save-off", description: "Disable automatic world saving" }; }
+    if idx == 58 { return CommandSpec { name: "reload", perm_node: "reload", op_level: 2, default_allowed: false, optional_args: true, usage: "/reload", description: "Reload server data and configurations" }; }
+    if idx == 59 { return CommandSpec { name: "perf", perm_node: "perf", op_level: 4, default_allowed: false, usage: "/perf <start|stop>", description: "Start or stop 10-second server profiling" }; }
     return CommandSpec {};
 }
 
 fn find_spec(raw_name: const u8[:]) -> CommandSpec, bool {
     let canon = canonical_command(raw_name);
-    for i in TOTAL_SPEC_COUNT {
+    for i in EXTENDED_SPEC_COUNT {
         let sp = spec_at(i);
         if sp.name == canon { return sp, true; }
     }
@@ -179,7 +202,7 @@ fn format_help_list(
 ) {
     out.clear();
     out.append("Commands:");
-    for i in TOTAL_SPEC_COUNT {
+    for i in EXTENDED_SPEC_COUNT {
         let sp = spec_at(i);
         if check_perm_level(sender, is_console, perms, sp.perm_node, sp.op_level, sp.default_allowed) {
             out.append(" /");

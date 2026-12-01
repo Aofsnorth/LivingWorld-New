@@ -244,40 +244,21 @@ fn java_ground_motion_y() -> f64 {
 }
 
 fn apply_player_motion_from_column(p: Player&, feet_id: u16, body_id: u16, eye_id: u16) {
+    let prev_y = p.motion_y;
     if blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id) {
         p.motion_y = -0.02;
-        return;
-    }
-    if blocks::is_water(feet_id) || blocks::is_water(body_id) || blocks::is_water(eye_id) {
+    } else if blocks::is_water(feet_id) || blocks::is_water(body_id) || blocks::is_water(eye_id) {
         // Measured for the fire-extinguish fixture's 0.8888889 fluid height.
         // Other fluid heights/flowing-water vectors remain a separate oracle scope.
         p.motion_y = -0.005;
-        return;
-    }
-    let gravity:  f64 = 0.08;
-    let drag_f32: f32 = 0.98;
-    let drag:     f64 = drag_f32;
-    if p.on_ground { p.motion_y = -gravity * drag; }
-    else { p.motion_y = (p.motion_y - gravity) * drag; }
-}
-
-fn tick_player_motion(p: Player&, w: world::World&) {
-    if p.edition != version::Edition.Java || !p.online || !p.alive { return; }
-    let bx = floor(p.x) as i32;
-    let by = floor(p.y) as i32;
-    let bz = floor(p.z) as i32;
-    let feet_id = world::get_block(w, bx, by, bz);
-    let body_y = floor(p.y + 0.9) as i32;
-    let body_id = if body_y == by { feet_id } else { world::get_block(w, bx, body_y, bz) };
-    let eye_y = floor(p.y + 1.62) as i32;
-    let eye_id = if eye_y == body_y {
-        body_id
-    } else if eye_y == by {
-        feet_id
     } else {
-        world::get_block(w, bx, eye_y, bz)
-    };
-    apply_player_motion_from_column(p, feet_id, body_id, eye_id);
+        let gravity:  f64 = 0.08;
+        let drag_f32: f32 = 0.98;
+        let drag:     f64 = drag_f32;
+        if p.on_ground { p.motion_y = -gravity * drag; }
+        else { p.motion_y = (p.motion_y - gravity) * drag; }
+    }
+    if p.motion_y != prev_y { p.motion_dirty = true; }
 }
 
 fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
