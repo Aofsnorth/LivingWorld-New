@@ -339,6 +339,7 @@ fn tick_single_mob_with_scratch(
                         s.pending_explosions.push(QueuedExplosion { mob_id: s.mobs[idx].entity_id, x: s.mobs[idx].x, y: s.mobs[idx].y + 1.0, z: s.mobs[idx].z, power: def.explosion_power });
                         s.mobs[idx].alive = false;
                         s.mobs[idx].despawn = true;
+                        release_mob_path(s, idx);
                         return;
                     }
                 }
@@ -397,7 +398,7 @@ fn tick_single_mob_with_scratch(
                 }
             }
             if s.mobs[idx].draw_ticks == 0 && s.mobs[idx].attack_cooldown == 0 {
-                s.mobs[idx].draw_ticks = if def.ranged_warmup_ticks > 0 { def.ranged_warmup_ticks } else { 20 };
+                s.mobs[idx].draw_ticks = if def.ranged_warmup_ticks > 0 { def.ranged_warmup_ticks as i16 } else { 20 };
             }
             if s.mobs[idx].draw_ticks > 0 {
                 s.mobs[idx].draw_ticks--;
@@ -462,7 +463,7 @@ fn tick_single_mob_with_scratch(
             }
             // Enderman combat teleport when chasing a distant target (>16 blocks away)
             if def.species_id == MOB_ENDERMAN && dist_sq > 256.0 && s.mobs[idx].teleport_cd == 0 {
-                if teleport_enderman_random(s.mobs[idx], w, r) {
+                if teleport_enderman_random(s, idx, w, r) {
                     s.mobs[idx].teleport_cd = 60;
                 }
             }
@@ -517,7 +518,7 @@ fn tick_single_mob_with_scratch(
                         s.pending_hit_effects.push(QueuedHitEffect { mob_id: s.mobs[idx].entity_id, target_id: pmgr.players[target_idx].entity_id, effect_id: player::EFFECT_POISON, amplifier: 0, ticks: poison_ticks });
                     }
                     s.mobs[idx].has_stung = true;
-                    s.mobs[idx].sting_death_ticks = 1000 + (r.rand_int(200) as i32);
+                    s.mobs[idx].sting_death_ticks = 1000 + (r.rand_int(200) as i16);
                     s.mobs[idx].provoked = false;
                     s.mobs[idx].anger_target_id = -1;
                     s.mobs[idx].target_entity_id = -1;
@@ -613,8 +614,7 @@ fn tick_single_mob_with_scratch(
                     s.mobs[idx].x = ox;
                     s.mobs[idx].y = sy;
                     s.mobs[idx].z = oz;
-                    s.mobs[idx].path.clear();
-                    s.mobs[idx].path_idx = 0;
+                    release_mob_path(s, idx);
                     s.mobs[idx].active_flags |= FLAG_MOVE;
                     s.mobs[idx].active_move_goal = GoalKind.FollowOwner;
                 } else if od_sq > 16.0 && try_acquire_goal(s.mobs[idx], GoalKind.FollowOwner) {

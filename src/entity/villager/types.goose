@@ -75,11 +75,11 @@ struct TradeOffer {
 
 struct GossipEntry {
     player_id:      i64 = 0,
-    major_positive: i32 = 0,
-    minor_positive: i32 = 0,
-    trading:        i32 = 0,
-    minor_negative: i32 = 0,
-    major_negative: i32 = 0,
+    major_positive: u8  = 0,
+    minor_positive: u8  = 0,
+    trading:        u8  = 0,
+    minor_negative: u8  = 0,
+    major_negative: u8  = 0,
 }
 
 struct Villager {

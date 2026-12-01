@@ -313,6 +313,10 @@ struct QueuedThrow {
     vy:        f64,
 }
 
+struct MobPath {
+    nodes: pathfind::Waypoint[..48] = [],
+}
+
 struct MobEntity {
     entity_id:            i32     = 0,
     kind:                 MobKind = MobKind.Cow,
@@ -342,8 +346,8 @@ struct MobEntity {
     love_ticks:           i32     = 0,
     breed_cooldown:       i32     = 0,
     age_ticks:            i32     = 0,
-    strafe_dir:           i32     = 1,
-    strafe_ticks:         i32     = 0,
+    strafe_dir:           i8      = 1,
+    strafe_ticks:         i16     = 0,
     spawned_net:          bool    = false,
     despawn_notified:     bool    = false,
     last_on_fire_net:     bool    = false,
@@ -357,23 +361,23 @@ struct MobEntity {
     panic_ticks:          i32     = 0,
     fuse_progress:        i32     = 0,
     burn_tick:            i32     = 0,
-    water_dmg_tick:       i32     = 0,
+    water_dmg_tick:       i16     = 0,
     fire_ticks:           i32     = 0,
-    hurt_ticks:           i32     = 0,
+    hurt_ticks:           i16     = 0,
     attack_cooldown:      i32     = 0,
     jump_cooldown:        i32     = 0,
-    hop_cd:               i32     = 0,
-    draw_ticks:           i32     = 0,
-    wander_timer:         i32     = 0,
+    hop_cd:               i16     = 0,
+    draw_ticks:           i16     = 0,
+    wander_timer:         i16     = 0,
     wander_dx:            f64     = 0.0,
     wander_dz:            f64     = 0.0,
     walk_ticks:           i32     = 0,
     look_ticks:           i32     = 0,
     look_yaw_target:      f64     = 0.0,
-    head_still_ticks:     i32     = 0,
-    stuck_ticks:          i32     = 0,
+    head_still_ticks:     i16     = 0,
+    stuck_ticks:          i16     = 0,
     no_player_ticks:      i32     = 0,
-    step_sound_cd:        i32     = 0,
+    step_sound_cd:        i16     = 0,
     ai_state:             AIState = AIState.Idle,
     ai_tick:              i64     = 0,
     // Inline Brain memories (zero heap allocations)
@@ -387,32 +391,34 @@ struct MobEntity {
     last_seen_y:           f64 = 0.0,
     last_seen_z:           f64 = 0.0,
     last_seen_expire_tick: i64 = 0,
-    // Active GoalSelector flag locks, per-channel owners & A* waypoint cache
-    active_flags:        u8                       = 0,
-    active_move_goal:    GoalKind                 = GoalKind.None,
-    active_look_goal:    GoalKind                 = GoalKind.None,
-    active_jump_goal:    GoalKind                 = GoalKind.None,
-    path:                pathfind::Waypoint[..48] = [],
-    path_idx:            i32                      = 0,
-    path_tick:           i32                      = 0,
-    rider_entity_id:     i32                      = -1,
-    tamed:               bool                     = false,
-    saddled:             bool                     = false,
-    temper:              i32                      = 0,
-    horse_armor_item_id: u16                      = 0,
-    jump_charge:         f32                      = 0.0,
-    has_stung:           bool                     = false,
-    sting_death_ticks:   i32                      = 0,
-    sitting:             bool                     = false,
-    owner_entity_id:     i32                      = -1,
-    sheared:             bool                     = false,
-    eat_grass_cd:        i32                      = 0,
-    teleport_cd:         i32                      = 0,
+    // Active GoalSelector flag locks, per-channel owners & pooled A* waypoint cache
+    active_flags:        u8       = 0,
+    active_move_goal:    GoalKind = GoalKind.None,
+    active_look_goal:    GoalKind = GoalKind.None,
+    active_jump_goal:    GoalKind = GoalKind.None,
+    path_slot:           i32      = -1,
+    path_idx:            u8       = 0,
+    path_tick:           i16      = 0,
+    rider_entity_id:     i32      = -1,
+    tamed:               bool     = false,
+    saddled:             bool     = false,
+    temper:              i32      = 0,
+    horse_armor_item_id: u16      = 0,
+    jump_charge:         f32      = 0.0,
+    has_stung:           bool     = false,
+    sting_death_ticks:   i16      = 0,
+    sitting:             bool     = false,
+    owner_entity_id:     i32      = -1,
+    sheared:             bool     = false,
+    eat_grass_cd:        i16      = 0,
+    teleport_cd:         i16      = 0,
 }
 
 root struct Store {
     next_id:             i32                    = 10000,
     mobs:                MobEntity[>..]         = [],
+    paths:               MobPath[>..]           = [],
+    path_free:           i32[>..<]              = [],
     pending_projectiles: QueuedProjectile[>..<] = [],
     pending_explosions:  QueuedExplosion[>..<]  = [],
     pending_sounds:      sound::SoundEmit[>..<] = [],
@@ -421,4 +427,26 @@ root struct Store {
     pending_throws:      QueuedThrow[>..<]      = [],
     push_bodies:         spatial::Body[>..<]    = [],
     push_next:           i32[>..<]              = [],
+}
+
+fn alloc_mob_path(s: Store&) -> i32 {
+    if s.path_free.len > 0 {
+        let slot = s.path_free.pop();
+        s.paths[slot].nodes.clear();
+        return slot;
+    }
+    let slot = s.paths.len as i32;
+    s.paths.push(MobPath {});
+    return slot;
+}
+
+fn release_mob_path(s: Store&, idx: i64) {
+    if idx < 0 || idx >= s.mobs.len { return; }
+    let slot = s.mobs[idx].path_slot;
+    if slot >= 0 && slot < s.paths.len {
+        s.paths[slot].nodes.clear();
+        s.path_free.push(slot);
+    }
+    s.mobs[idx].path_slot = -1;
+    s.mobs[idx].path_idx = 0;
 }

@@ -60,6 +60,7 @@ fn spawn_with_options(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u
     // Recycle settled dead/despawned slots (>= 2 ticks after death & net removal) to bound stack growth.
     for i in s.mobs.len {
         if !s.mobs[i].alive && (!s.mobs[i].spawned_net || s.mobs[i].despawn_notified) && s.mobs[i].dead_ticks >= 2 {
+            release_mob_path(s, i);
             s.mobs[i] = fresh;
             return id;
         }
@@ -113,6 +114,7 @@ fn despawn_hostile_in_peaceful(s: Store&, w: world::World&) -> i32 {
     var removed: i32 = 0;
     for i in s.mobs.len {
         if despawn_mob_if_peaceful(s.mobs[i], w.difficulty) {
+            release_mob_path(s, i);
             removed++;
         }
     }
@@ -401,8 +403,7 @@ fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
         // Mirror Go PanicGoal.Start(): clear existing wander timer & path so flee_from picks a fresh heading immediately.
         s.mobs[mob_idx].walk_ticks = 0;
         s.mobs[mob_idx].stuck_ticks = 0;
-        s.mobs[mob_idx].path.clear();
-        s.mobs[mob_idx].path_idx = 0;
+        release_mob_path(s, mob_idx);
     } else if def.neutral || def.aggressive_at_night || def.aggressive_unless_gold || def.aggravated_by_gaze {
         s.mobs[mob_idx].provoked = true;
         if s.mobs[mob_idx].hurt_by_entity_id >= 0 {
@@ -413,6 +414,7 @@ fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
         s.mobs[mob_idx].health = 0.0;
         s.mobs[mob_idx].alive = false;
         s.mobs[mob_idx].despawn = true;
+        release_mob_path(s, mob_idx);
         s.mobs[mob_idx].death_anim_ticks = DEATH_ANIM_TICKS;
         s.mobs[mob_idx].death_notified = false;
         s.mobs[mob_idx].provoked = false;

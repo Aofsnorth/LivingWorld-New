@@ -168,36 +168,46 @@ fn step_horizontal(s: Store&, idx: i64, def: MobDef, w: world::World&, dx: f64, 
     }
 }
 
-fn path_goal_stale(m: MobEntity&, gx: i32, gz: i32) -> bool {
-    if m.path.len == 0 || m.path_idx >= (m.path.len as i32) { return true; }
-    let last = m.path[m.path.len - 1];
+fn path_goal_stale(s: Store&, idx: i64, gx: i32, gz: i32) -> bool {
+    let slot = s.mobs[idx].path_slot;
+    if slot < 0 || slot >= s.paths.len { return true; }
+    let plen = s.paths[slot].nodes.len;
+    if plen == 0 || s.mobs[idx].path_idx >= plen { return true; }
+    let last = s.paths[slot].nodes[plen - 1];
     return abs(last.x - gx) > 2 || abs(last.z - gz) > 2;
 }
 
-fn replan_path_with_scratch(m: MobEntity&, def: MobDef, w: world::World&, gx: i32, gy: i32, gz: i32, sc: pathfind::AStarScratch&) {
-    let sx = floor(m.x) as i32;
-    let sy = floor(m.y) as i32;
-    let sz = floor(m.z) as i32;
+fn replan_path_with_scratch(s: Store&, idx: i64, def: MobDef, w: world::World&, gx: i32, gy: i32, gz: i32, sc: pathfind::AStarScratch&) {
+    let sx = floor(s.mobs[idx].x) as i32;
+    let sy = floor(s.mobs[idx].y) as i32;
+    let sz = floor(s.mobs[idx].z) as i32;
     let prof = pathfind::nav_profile_for_species(def.name);
     let found, _, _ = pathfind::find_path_into_scratch(w, sx, sy, sz, gx, gy, gz, 256, prof, sc);
-    m.path.clear();
-    m.path_idx = 0;
+    s.mobs[idx].path_idx = 0;
     if found && sc.smoothed.len > 0 {
+        var slot = s.mobs[idx].path_slot;
+        if slot < 0 || slot >= s.paths.len {
+            slot = alloc_mob_path(s);
+            s.mobs[idx].path_slot = slot;
+        } else {
+            s.paths[slot].nodes.clear();
+        }
         let cap = if sc.smoothed.len < 48 { sc.smoothed.len } else { 48 };
         for i in cap {
-            m.path.push(sc.smoothed[i]);
+            s.paths[slot].nodes.push(sc.smoothed[i]);
         }
         // Advance past starting cell so mob heads immediately toward waypoint 1.
-        if m.path.len > 1 { m.path_idx = 1; }
-        m.path_tick = 20;
+        if s.paths[slot].nodes.len > 1 { s.mobs[idx].path_idx = 1; }
+        s.mobs[idx].path_tick = 20;
     } else {
-        m.path_tick = 10;
+        release_mob_path(s, idx);
+        s.mobs[idx].path_tick = 10;
     }
 }
 
-fn replan_path(m: MobEntity&, def: MobDef, w: world::World&, gx: i32, gy: i32, gz: i32) {
+fn replan_path(s: Store&, idx: i64, def: MobDef, w: world::World&, gx: i32, gy: i32, gz: i32) {
     var sc = pathfind::AStarScratch {};
-    replan_path_with_scratch(m, def, w, gx, gy, gz, sc);
+    replan_path_with_scratch(s, idx, def, w, gx, gy, gz, sc);
 }
 
 fn navigate_to_with_scratch(
@@ -242,22 +252,23 @@ fn navigate_to_with_scratch(
     let gx = floor(tx) as i32;
     let gy = floor(ty) as i32;
     let gz = floor(tz) as i32;
-    if path_goal_stale(s.mobs[idx], gx, gz) || s.mobs[idx].path_tick <= 0 {
-        replan_path_with_scratch(s.mobs[idx], def, w, gx, gy, gz, sc);
+    if path_goal_stale(s, idx, gx, gz) || s.mobs[idx].path_tick <= 0 {
+        replan_path_with_scratch(s, idx, def, w, gx, gy, gz, sc);
     }
 
     var dx = tx - s.mobs[idx].x;
     var dz = tz - s.mobs[idx].z;
-    if s.mobs[idx].path_idx < (s.mobs[idx].path.len as i32) {
-        let wp = s.mobs[idx].path[s.mobs[idx].path_idx];
+    let slot = s.mobs[idx].path_slot;
+    if slot >= 0 && slot < s.paths.len && s.mobs[idx].path_idx < s.paths[slot].nodes.len {
+        let wp = s.paths[slot].nodes[s.mobs[idx].path_idx];
         let wx = wp.x + 0.5;
         let wz = wp.z + 0.5;
         let wdx = wx - s.mobs[idx].x;
         let wdz = wz - s.mobs[idx].z;
         if wdx * wdx + wdz * wdz < 0.35 {
             s.mobs[idx].path_idx++;
-            if s.mobs[idx].path_idx < (s.mobs[idx].path.len as i32) {
-                let nwp = s.mobs[idx].path[s.mobs[idx].path_idx];
+            if s.mobs[idx].path_idx < s.paths[slot].nodes.len {
+                let nwp = s.paths[slot].nodes[s.mobs[idx].path_idx];
                 dx = (nwp.x + 0.5) - s.mobs[idx].x;
                 dz = (nwp.z + 0.5) - s.mobs[idx].z;
                 if nwp.y > (floor(s.mobs[idx].y) as i32) { jump_mob(s.mobs[idx]); }
@@ -331,7 +342,7 @@ fn wander_step(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) {
 
     // Slime / Magma Cube hop rhythm
     if def.movement_mode == MOVE_HOP && s.mobs[idx].on_ground && s.mobs[idx].jump_cooldown == 0 {
-        let jump_every: i32 = if s.mobs[idx].size >= 4 { 20 } else if s.mobs[idx].size == 3 { 14 } else if s.mobs[idx].size == 2 { 10 } else { 6 };
+        let jump_every: i16 = if s.mobs[idx].size >= 4 { 20 } else if s.mobs[idx].size == 3 { 14 } else if s.mobs[idx].size == 2 { 10 } else { 6 };
         if s.mobs[idx].hop_cd <= 0 {
             s.mobs[idx].hop_cd = jump_every;
             jump_mob(s.mobs[idx]);
@@ -377,14 +388,14 @@ fn wander_step(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) {
             if (!in_water_cur && ahead_water) || (!in_water_cur && !has_ground) {
                 set_body_yaw(s.mobs[idx], (s.mobs[idx].yaw as f64) + 120.0 + r.rand_flt() * 120.0);
                 s.mobs[idx].walk_ticks = 0;
-                s.mobs[idx].wander_timer = 15 + (r.rand_int(35) as i32);
+                s.mobs[idx].wander_timer = 15 + (r.rand_int(35) as i16);
                 return;
             }
         }
         s.mobs[idx].walk_ticks--;
         if s.mobs[idx].walk_ticks == 0 && def.movement_mode != MOVE_SWIM {
             // Brief natural idle pause between strolls so mobs look around instead of walking non-stop.
-            s.mobs[idx].wander_timer = 20 + (r.rand_int(60) as i32);
+            s.mobs[idx].wander_timer = 20 + (r.rand_int(60) as i16);
         }
         s.mobs[idx].wander_dx = dx * def.wander_speed * SPEED_TO_BLOCKS_PER_TICK;
         s.mobs[idx].wander_dz = dz * def.wander_speed * SPEED_TO_BLOCKS_PER_TICK;
