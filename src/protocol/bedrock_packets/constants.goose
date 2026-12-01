@@ -1,16 +1,7 @@
-// Bedrock Edition 26.66 (Protocol 2225) RakNet Reliability Layer & GamePacket Codecs.
+// Bedrock Edition 26.66 (Protocol 2225) RakNet Reliability Layer & GamePacket Constants.
 // Covers RakNet Connected Ping/Pong, ConnectionRequest/Accepted, FrameSet (0x80..0x8F),
-// ACK/NACK (0xC0/0xA0), GamePacket batching (0xFE), RequestNetworkSettings, NetworkSettings,
-// Login, ResourcePacksInfo/Stack, StartGame, LevelChunk/SubChunk v8, UpdateBlock, Text,
-// MovePlayer, SetTime, Respawn 3-way handshake, and PlayerAuthInput.
+// ACK/NACK (0xC0/0xA0), GamePacket batching (0xFE), and Protocol 2225 packet IDs & wire enums.
 namespace bedrock_packets;
-
-import std;
-import binary;
-import core.net;
-import protocol.codec;
-import protocol.blockconv;
-import world.chunk;
 
 // RakNet connected packet IDs
 const RAK_CONNECTED_PING:        u8 = 0x00;
@@ -31,7 +22,8 @@ const REL_RELIABLE:         u8 = 2;
 const REL_RELIABLE_ORDERED: u8 = 3;
 
 // Bedrock Game Packet IDs (Bedrock 26.66 / Protocol 2225)
-const BEDROCK_PROTOCOL_VERSION:       i32 = 2225;
+const BEDROCK_PROTOCOL_VERSION: i32 = 2225;
+const BEDROCK_WIRE_GAME_VERSION = "1.26.66";
 const PK_LOGIN:                       i32 = 0x01;
 const PK_PLAY_STATUS:                 i32 = 0x02;
 const PK_SERVER_TO_CLIENT_HANDSHAKE:  i32 = 0x03;
@@ -78,6 +70,7 @@ const PK_CRAFTING_DATA:               i32 = 0x34;
 const PK_BLOCK_ACTOR_DATA:            i32 = 0x38;
 const PK_LEVEL_CHUNK:                 i32 = 0x3A;
 const PK_SET_COMMANDS_ENABLED:        i32 = 0x3B;
+const PK_CHANGE_DIMENSION:            i32 = 0x3D;
 const PK_SET_PLAYER_GAME_TYPE:        i32 = 0x3E;
 const PK_PLAYER_LIST:                 i32 = 0x3F;
 const PK_REQUEST_CHUNK_RADIUS:        i32 = 0x45;
@@ -99,6 +92,7 @@ const PK_PLAYER_SKIN:                 i32 = 0x5D;
 const PK_SET_DEFAULT_GAME_TYPE:       i32 = 0x69;
 const PK_MOVE_ACTOR_DELTA:            i32 = 0x6F;
 const PK_SET_LOCAL_PLAYER_INIT:       i32 = 0x71;
+const PK_SPAWN_PARTICLE_EFFECT:       i32 = 0x76;
 const PK_NET_CHUNK_PUBLISHER_UPDATE:  i32 = 0x79;
 const PK_LEVEL_SOUND_EVENT:           i32 = 0x7B;
 const PK_CLIENT_CACHE_STATUS:         i32 = 0x81;
@@ -109,6 +103,7 @@ const PK_ITEM_STACK_REQUEST:          i32 = 0x93;
 const PK_ITEM_STACK_RESPONSE:         i32 = 0x94;
 const PK_PACKET_VIOLATION_WARNING:    i32 = 0x9C;
 const PK_ITEM_REGISTRY:               i32 = 0xA2;
+const PK_SYNC_ACTOR_PROPERTY:         i32 = 0xA5;
 const PK_SUB_CHUNK:                   i32 = 0xAE;
 const PK_SUB_CHUNK_REQUEST:           i32 = 0xAF;
 const PK_REQUEST_ABILITY:             i32 = 0xB8;
@@ -140,7 +135,7 @@ const RESPAWN_CLIENT_READY: u8 = 2;
 const INTERACT_OPEN_INVENTORY: u8 = 6;
 const ANIMATE_SWING_ARM:       u8 = 1;
 
-// SetTitle (0x58) action types (gophertunnel v1.62.0 protocol/packet/set_title.go)
+// SetTitle (0x58) action types (Protocol 2225 / v1.26.66)
 const TITLE_CLEAR:         i32 = 0;
 const TITLE_RESET:         i32 = 1;
 const TITLE_SET_TITLE:     i32 = 2;
@@ -148,11 +143,16 @@ const TITLE_SET_SUBTITLE:  i32 = 3;
 const TITLE_ACTIONBAR:     i32 = 4;
 const TITLE_SET_DURATIONS: i32 = 5;
 
-// Mojang 2225 MessageOnly variant: tip is distinct from systemMessage (6).
-const TEXT_MESSAGE_ONLY: u8 = 0;
-const TEXT_TIP:          u8 = 5;
+// Mojang 2225 Text categories and variants (tip is distinct from systemMessage)
+const TEXT_MESSAGE_ONLY:      u8 = 0;
+const TEXT_CAT_AUTHORED:      u8 = 1;
+const TEXT_TYPE_CHAT:         u8 = 1;
+const TEXT_TIP:               u8 = 5;
+const TEXT_TYPE_SYSTEM:       u8 = 6;
+const TEXT_TYPE_WHISPER:      u8 = 7;
+const TEXT_TYPE_ANNOUNCEMENT: u8 = 8;
 
-// PlayerAction action type constants (gophertunnel v1.62.0 protocol/player.go)
+// PlayerAction action type constants (Protocol 2225 / v1.26.66)
 const PLAYER_ACTION_START_BREAK:      i32 = 0;
 const PLAYER_ACTION_ABORT_BREAK:      i32 = 1;
 const PLAYER_ACTION_STOP_BREAK:       i32 = 2;
@@ -185,43 +185,53 @@ const LEVEL_EVENT_START_CRACK:         i32 = 3600;
 const LEVEL_EVENT_STOP_CRACK:          i32 = 3601;
 const LEVEL_EVENT_UPDATE_CRACK:        i32 = 3602;
 
-// Protocol 2225 Container IDs for ItemStackRequest/Response (gophertunnel v1.62.0 container.go)
-const CONTAINER_ARMOR:                    u8  = 6;
-const CONTAINER_LEVEL_ENTITY:             u8  = 7;
-const CONTAINER_COMBINED:                 u8  = 12;
-const CONTAINER_CRAFTING_INPUT:           u8  = 13;
-const CONTAINER_FURNACE_FUEL:             u8  = 24;
-const CONTAINER_FURNACE_INGREDIENT:       u8  = 25;
-const CONTAINER_FURNACE_RESULT:           u8  = 26;
-const CONTAINER_HOTBAR_AND_INVENTORY:     u8  = 27;
-const CONTAINER_HOTBAR:                   u8  = 28;
-const CONTAINER_INVENTORY:                u8  = 29;
-const CONTAINER_OFFHAND:                  u8  = 34;
-const CONTAINER_BLAST_FURNACE_INGREDIENT: u8  = 45;
-const CONTAINER_SMOKER_INGREDIENT:        u8  = 46;
-const CONTAINER_BARREL:                   u8  = 58;
-const CONTAINER_SHULKER_BOX:              u8  = 30;
-const PK_CHANGE_DIMENSION:                i32 = 0x3D;
-const CONTAINER_CURSOR:                   u8  = 59;
-const CONTAINER_CREATED_OUTPUT:           u8  = 60;
+// Protocol 2225 Container IDs for ItemStackRequest/Response (v1.26.66)
+const CONTAINER_ARMOR:                    u8 = 6;
+const CONTAINER_LEVEL_ENTITY:             u8 = 7;
+const CONTAINER_COMBINED:                 u8 = 12;
+const CONTAINER_CRAFTING_INPUT:           u8 = 13;
+const CONTAINER_FURNACE_FUEL:             u8 = 24;
+const CONTAINER_FURNACE_INGREDIENT:       u8 = 25;
+const CONTAINER_FURNACE_RESULT:           u8 = 26;
+const CONTAINER_HOTBAR_AND_INVENTORY:     u8 = 27;
+const CONTAINER_HOTBAR:                   u8 = 28;
+const CONTAINER_INVENTORY:                u8 = 29;
+const CONTAINER_SHULKER_BOX:              u8 = 30;
+const CONTAINER_OFFHAND:                  u8 = 34;
+const CONTAINER_BLAST_FURNACE_INGREDIENT: u8 = 45;
+const CONTAINER_SMOKER_INGREDIENT:        u8 = 46;
+const CONTAINER_BARREL:                   u8 = 58;
+const CONTAINER_CURSOR:                   u8 = 59;
+const CONTAINER_CREATED_OUTPUT:           u8 = 60;
 
-// StackRequestAction IDs
-const STACK_ACT_TAKE:                     u8 = 0;
-const STACK_ACT_PLACE:                    u8 = 1;
-const STACK_ACT_SWAP:                     u8 = 2;
-const STACK_ACT_DROP:                     u8 = 3;
-const STACK_ACT_DESTROY:                  u8 = 4;
-const STACK_ACT_CONSUME:                  u8 = 5;
-const STACK_ACT_CREATE:                   u8 = 6;
-const STACK_ACT_CRAFT_RECIPE:             u8 = 12;
-const STACK_ACT_CRAFT_RECIPE_AUTO:        u8 = 13;
-const STACK_ACT_CRAFT_RESULTS_DEPRECATED: u8 = 20;
+// StackRequestAction IDs and Response statuses
+const STACK_ACT_TAKE:                         u8 = 0;
+const STACK_ACT_PLACE:                        u8 = 1;
+const STACK_ACT_SWAP:                         u8 = 2;
+const STACK_ACT_DROP:                         u8 = 3;
+const STACK_ACT_DESTROY:                      u8 = 4;
+const STACK_ACT_CONSUME:                      u8 = 5;
+const STACK_ACT_CREATE:                       u8 = 6;
+const STACK_ACT_CRAFT_RECIPE:                 u8 = 12;
+const STACK_ACT_CRAFT_RECIPE_AUTO:            u8 = 13;
+const STACK_ACT_CRAFT_CREATIVE:               u8 = 14;
+const STACK_ACT_CRAFT_RESULTS_DEPRECATED_ALT: u8 = 19;
+const STACK_ACT_CRAFT_RESULTS_DEPRECATED:     u8 = 20;
+const STACK_RESP_STATUS_OK:                   u8 = 0;
+const STACK_RESP_STATUS_ERROR:                u8 = 1;
+
+// InventoryTransaction types
+const INV_TX_NORMAL:            i32 = 0;
+const INV_TX_MISMATCH:          i32 = 1;
+const INV_TX_USE_ITEM:          i32 = 2;
+const INV_TX_USE_ITEM_ON_ACTOR: i32 = 3;
+const INV_TX_RELEASE_ITEM:      i32 = 4;
 
 // Protocol 2225 ActorEvent (0x1B) event type constants
 const ACTOR_EVENT_HURT:  u8 = 2;
 const ACTOR_EVENT_DEATH: u8 = 3;
 
-// Protocol 2225 EntityMetadata flag bit indices (gophertunnel v1.62.0 entity_metadata.go)
+// Protocol 2225 EntityMetadata flag bit indices (v1.26.66)
 const ENTITY_FLAG_ON_FIRE:       i64 = 0;
 const ENTITY_FLAG_SNEAKING:      i64 = 1;
 const ENTITY_FLAG_SPRINTING:     i64 = 3;
@@ -234,7 +244,46 @@ const ENTITY_FLAG_HAS_GRAVITY:   i64 = 49;
 const ENTITY_FLAG_SPIN_ATTACK:   i64 = 56; // EntityDataFlagDamageNearbyMobs (Riptide spin)
 const ENTITY_FLAG_SWIMMING:      i64 = 57; // EntityDataFlagSwimming
 
-// Protocol 2225 EntityMetadata data keys
-const ENTITY_DATA_SCALE:     u32 = 38;
-const ENTITY_DATA_BB_WIDTH:  u32 = 53;
-const ENTITY_DATA_BB_HEIGHT: u32 = 54;
+// Protocol 2225 EntityMetadata data keys and wire types
+const ENTITY_DATA_FLAGS:            u32 = 0;
+const ENTITY_DATA_VARIANT:          u32 = 2;
+const ENTITY_DATA_NAME:             u32 = 4;
+const ENTITY_DATA_AIR_SUPPLY:       u32 = 7;
+const ENTITY_DATA_SCALE:            u32 = 38;
+const ENTITY_DATA_AIR_SUPPLY_MAX:   u32 = 42;
+const ENTITY_DATA_BB_WIDTH:         u32 = 53;
+const ENTITY_DATA_BB_HEIGHT:        u32 = 54;
+const ENTITY_DATA_FUSE_TIME:        u32 = 55;
+const ENTITY_DATA_ALWAYS_SHOW_NAME: u32 = 81;
+
+const ENTITY_DATA_TYPE_BYTE:   u32 = 0;
+const ENTITY_DATA_TYPE_INT16:  u32 = 1;
+const ENTITY_DATA_TYPE_INT32:  u32 = 2;
+const ENTITY_DATA_TYPE_FLOAT:  u32 = 3;
+const ENTITY_DATA_TYPE_STRING: u32 = 4;
+const ENTITY_DATA_TYPE_INT64:  u32 = 7;
+
+// NBT wire tag IDs (NetworkLittleEndian & LittleEndian)
+const NBT_TAG_END:      u8 = 0;
+const NBT_TAG_BYTE:     u8 = 1;
+const NBT_TAG_INT:      u8 = 3;
+const NBT_TAG_STRING:   u8 = 8;
+const NBT_TAG_LIST:     u8 = 9;
+const NBT_TAG_COMPOUND: u8 = 10;
+
+// SubChunk storage & heightmap wire constants
+const SUBCHUNK_STORAGE_V8:              u8  = 8;
+const SUBCHUNK_STORAGE_V9:              u8  = 9;
+const HEIGHTMAP_NO_DATA:                u8  = 0;
+const HEIGHTMAP_HAS_DATA:               u8  = 1;
+const HEIGHTMAP_TOO_HIGH:               u8  = 2;
+const HEIGHTMAP_TOO_LOW:                u8  = 3;
+const UPDATE_BLOCK_FLAGS_NEIGHBORS_NET: u32 = 3;
+
+// Ability layer & permission constants
+const PLAYER_PERM_MEMBER:   u8  = 1;
+const PLAYER_PERM_OPERATOR: u8  = 2;
+const CMD_PERM_NORMAL:      u8  = 0;
+const CMD_PERM_OPERATOR:    u8  = 1;
+const ABILITY_LAYER_BASE:   u16 = 1;
+const ABILITY_ALL_MASK:     u32 = 0xFFFFF;

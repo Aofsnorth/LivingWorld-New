@@ -11,8 +11,31 @@ import protocol.bedrock.nethernet.types;
 import protocol.bedrock.nethernet.sctp_chunks;
 import protocol.bedrock.nethernet.sctp;
 
-const DTLS_VER_MAJOR: u8 = 0xFE;
-const DTLS_VER_MINOR: u8 = 0xFD;
+const DTLS_VER_MAJOR:   u8 = 0xFE;
+const DTLS_VER_MINOR:   u8 = 0xFD;
+const DTLS_VER10_MINOR: u8 = 0xFF;
+
+const DTLS_RECORD_HDR_LEN:     i64 = 13;
+const DTLS_HS_HDR_LEN:         i64 = 12;
+const DTLS_COOKIE_LEN:         i64 = 16;
+const DTLS_VERIFY_DATA_LEN:    i64 = 12;
+const DTLS_CCS_VALUE:          u8  = 0x01;
+const DTLS_ALERT_CLOSE_NOTIFY: u8  = 0;
+const DTLS_ALERT_LEVEL_FATAL:  u8  = 2;
+
+const TLS_CS_ECDHE_ECDSA_AES128_GCM_SHA256: u16 = 0xC02B;
+const TLS_CS_EMPTY_RENEG_INFO_SCSV:         u16 = 0x00FF;
+const TLS_EXT_SUPPORTED_GROUPS:             u16 = 0x000A;
+const TLS_EXT_EC_POINT_FORMATS:             u16 = 0x000B;
+const TLS_EXT_SIGNATURE_ALGORITHMS:         u16 = 0x000D;
+const TLS_EXT_EXTENDED_MASTER_SECRET:       u16 = 0x0017;
+const TLS_EXT_RENEGOTIATION_INFO:           u16 = 0xFF01;
+const TLS_GROUP_SECP384R1:                  u16 = 0x0018;
+const TLS_SIGALG_ECDSA_SECP384R1_SHA384:    u16 = 0x0503;
+const TLS_EC_CURVE_NAMED:                   u8  = 3;
+const TLS_EC_POINT_UNCOMPRESSED:            u8  = 0x04;
+const TLS_CERT_TYPE_ECDSA_SIGN:             u8  = 64;
+const RAK_GAME_BATCH_PREFIX:                u8  = 0xFE;
 
 const DTLS_CT_CCS:       u8 = 20;
 const DTLS_CT_ALERT:     u8 = 21;
@@ -300,7 +323,7 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
     let src_port = g_dtls[nn_slot].sctp_src_port;
     let dst_port = g_dtls[nn_slot].sctp_dst_port;
     // NetherNet drops the RakNet 0xFE GamePacket batch prefix; strip it when callers pass 0xFE-wrapped batches.
-    let wire = if payload.len > 1 && payload[0] == 0xFE { payload[1..] } else { payload };
+    let wire = if payload.len > 1 && payload[0] == RAK_GAME_BATCH_PREFIX { payload[1..] } else { payload };
     if wire.len == 0 {
         var sctp_pkt: u8[>..] = [];
         if sctp_build_data_packet(g_dtls[nn_slot].sctp, src_port, dst_port, true, 0, wire, sctp_pkt) {

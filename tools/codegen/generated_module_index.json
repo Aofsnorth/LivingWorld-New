@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "a3f1df58d75e22c6d463e6a585d3938a2864c7f331b347784d32cc445a6382cf",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -131,7 +131,9 @@
       "src/protocol/bedrock/cooldown_hud.goose",
       "src/protocol/bedrock/handshake.goose",
       "src/protocol/bedrock/nethernet.goose",
+      "src/protocol/bedrock/nethernet/change_dimension.goose",
       "src/protocol/bedrock/nethernet/dtls.goose",
+      "src/protocol/bedrock/nethernet/dtls_dispatch.goose",
       "src/protocol/bedrock/nethernet/dtls_handshake.goose",
       "src/protocol/bedrock/nethernet/sctp.goose",
       "src/protocol/bedrock/nethernet/sctp_chunks.goose",
@@ -151,15 +153,22 @@
       "src/protocol/bedrock/types.goose",
       "src/protocol/bedrock_packets.goose",
       "src/protocol/bedrock_packets/chunks.goose",
+      "src/protocol/bedrock_packets/chunks_block_actors.goose",
       "src/protocol/bedrock_packets/constants.goose",
       "src/protocol/bedrock_packets/crafting.goose",
       "src/protocol/bedrock_packets/creative.goose",
       "src/protocol/bedrock_packets/entities.goose",
+      "src/protocol/bedrock_packets/entities_attributes.goose",
       "src/protocol/bedrock_packets/entities_items.goose",
       "src/protocol/bedrock_packets/entities_motion.goose",
+      "src/protocol/bedrock_packets/entities_skins.goose",
       "src/protocol/bedrock_packets/entities_spawn.goose",
+      "src/protocol/bedrock_packets/entities_stack_req.goose",
+      "src/protocol/bedrock_packets/entities_transactions.goose",
       "src/protocol/bedrock_packets/entities_world.goose",
       "src/protocol/bedrock_packets/handshake.goose",
+      "src/protocol/bedrock_packets/handshake_cmd_specs.goose",
+      "src/protocol/bedrock_packets/handshake_commands.goose",
       "src/protocol/bedrock_packets/handshake_login.goose",
       "src/protocol/bedrock_packets/raknet.goose",
       "src/protocol/blockconv.goose",
@@ -329,5 +338,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 317
 }
