@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "e6e683753368ce3c3ced210f8d089f800517a629590393c678219180c3a4cb18",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -25,6 +25,7 @@
       "src/core/auth/bedrock.goose",
       "src/core/auth/crypto.goose",
       "src/core/auth/dtls_crypto.goose",
+      "src/core/auth/skin_fetch.goose",
       "src/core/auth/types.goose",
       "src/core/config.goose",
       "src/core/config/env.goose",
@@ -329,5 +330,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 309
 }
