@@ -1,5 +1,13 @@
 # Performance change log
 
+## 2026-12-01 — `mobspawn::spawn_tick` & `nbt.goose` hot-path optimization (`4323cdd`, `38ec819`)
+
+- **`src/protocol/nbt.goose` (`4323cdd`, `ICR-NET-02`)**: Replaced per-call local `u8[>..]` scratch buffers (`cerr`, `snbt_buf`) with module-level reusable buffers (`g_nbt_cerr`, `g_nbt_snbt_buf`). `tools/bench/bench_net_codec.py` deterministic proxy improved from `local_u8=2, reuse=0.0` to **`local_u8=0, reuse=1.0`** (`test_area12_ws6_nbt_persistence` PASS).
+- **`src/entity/mobspawn.goose` (`38ec819`)**: Added early-out when both hostile and passive caps are full, switched `for p in pmgr.players` value-copy to zero-copy `for &p in pmgr.players`, and deduplicated player chunks via reusable `g_spawn_seen_cx`/`g_spawn_seen_cz` buffers.
+- **Measured `bots100` Impact (`livingworld.exe`, 100 live Java `26.3` bots, ticks `223–262`)**:
+  - Periodic 5-tick `mobspawn` spike (`ticks 227, 232, 237, 242, 247, 252, 257, 262`): **`38.2–46.1 ms` → `8.2–10.0 ms`** (**-78%**, ~4.5× faster; eliminated completely).
+  - First movement-burst tick (`tick 261`): **`129.1 ms` → `54.7 ms`** (**-57.6%**, 2.36× faster; steady ticks `6.9–11.5 ms`). Note: tick `261` still exceeded the 50 ms single-tick lead bound (`-33.14 ms`), so `bots100` full movement completion remains open for further O(N²) broadcast/position-sync optimization.
+
 ## 2026-11-30 — Measured tick-phase optimization
 
 Added opt-in phase telemetry for input, scheduled, random, player, entity and tail work, validated by the harness as an exact partition of every measured tick. Baseline input+random accounted for about 70.5% of mean tick work. Replace repeated loaded-chunk lookup for the sampled block with a direct state read, skip three inert canonical states before name allocation, and bulk-append bounded Java transmission bytes. Matched diagnostic runs show random mean -15.94% and input mean -4.24%; no per-function attribution. Unprofiled A/B/B/A final: mean -4.15%/-0.91%, p50 -0.51%/-1.18%, p95 -3.96%/+0.39%, p99 -8.66%/+2.77%, max -57.30%/+6.31%, no deadline misses. Client dispatch max lag +17.31%/-6.62%. Full gate remains failed; raw data, all metrics and limitations in bench/RESULTS.md. Retain real wire/oracle regressions, do not remove packet work to improve timing.
