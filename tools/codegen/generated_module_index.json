@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "7199cf7156cebf2d7d62c150e99cfe0080fcdcdd4f8e4d2775b0fe039dde308c",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -199,7 +199,17 @@
       "src/protocol/java_packets/play_state.goose",
       "src/protocol/java_registries.goose",
       "src/protocol/nbt.goose",
+      "src/protocol/nbt/decode.goose",
+      "src/protocol/nbt/dom.goose",
+      "src/protocol/nbt/encode.goose",
+      "src/protocol/nbt/schema.goose",
+      "src/protocol/nbt/snbt_encode.goose",
+      "src/protocol/nbt/snbt_parse.goose",
       "src/protocol/resourcepack.goose",
+      "src/protocol/resourcepack/convert.goose",
+      "src/protocol/resourcepack/loader.goose",
+      "src/protocol/resourcepack/registry.goose",
+      "src/protocol/resourcepack/zip.goose",
       "src/protocol/resourcepack_archive.goose",
       "src/protocol/resourcepack_auto.goose",
       "src/protocol/resourcepack_cooldown.goose",
@@ -329,5 +339,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 318
 }

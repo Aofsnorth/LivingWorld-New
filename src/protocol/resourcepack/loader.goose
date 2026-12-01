@@ -1,0 +1,179 @@
+// Bedrock manifest parsing and filesystem/archive resource pack loaders.
+namespace resourcepack;
+
+import std;
+import os;
+import core.logging;
+import protocol.resourcepack.registry;
+import protocol.resourcepack.zip;
+
+// Extracts the first `"uuid": "<value>"` string value from a Bedrock manifest.json buffer.
+fn extract_manifest_uuid(json: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    let key = "\"uuid\"";
+    if json.len < key.len + 4 { return false; }
+    var i: i64 = 0;
+    while i + key.len < json.len {
+        if json[i..i + key.len] == key {
+            var j = i + key.len;
+            while j < json.len && (json[j] == ' ' || json[j] == '\t' || json[j] == '\r' || json[j] == '\n' || json[j] == ':') {
+                j++;
+            }
+            if j < json.len && json[j] == '"' {
+                j++;
+                let start = j;
+                while j < json.len && json[j] != '"' { j++; }
+                if j > start && (j - start) <= PACK_UUID_CAP {
+                    out.append(json[start..j]);
+                    return true;
+                }
+            }
+        }
+        i++;
+    }
+    return false;
+}
+
+// Extracts the first `"version": [maj, min, pat]` array as `"maj.min.pat"` from manifest.json.
+fn extract_manifest_version(json: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    let key = "\"version\"";
+    if json.len < key.len + 5 { return false; }
+    var i: i64 = 0;
+    while i + key.len < json.len {
+        if json[i..i + key.len] == key {
+            var j = i + key.len;
+            while j < json.len && json[j] != '[' && json[j] != '\n' { j++; }
+            if j < json.len && json[j] == '[' {
+                j++;
+                var nums: i32[3] = [1, 0, 0];
+                var nidx: i64    = 0;
+                while j < json.len && json[j] != ']' && nidx < 3 {
+                    if json[j] >= '0' && json[j] <= '9' {
+                        var v: i32 = 0;
+                        while j < json.len && json[j] >= '0' && json[j] <= '9' {
+                            v = v * 10 + (json[j] - '0');
+                            j++;
+                        }
+                        nums[nidx] = v;
+                        nidx++;
+                    } else {
+                        j++;
+                    }
+                }
+                if nidx == 3 {
+                    format(out, nums[0], ".", nums[1], ".", nums[2]);
+                    return true;
+                }
+            }
+        }
+        i++;
+    }
+    return false;
+}
+
+// Loads a Bedrock resource pack directory (containing `manifest.json`), packages it into an
+// in-memory ZIP archive, and registers it in `reg` (with empty URL so only Bedrock serves it).
+// Returns false safely when the directory or manifest is absent.
+fn load_bedrock_pack_dir(reg: Registry&, dir_path: const u8[:], mandatory: bool, subpack: const u8[:] = "") -> bool {
+    var mpath: u8[>..] = [];
+    format(mpath, dir_path, "/manifest.json");
+    if !file_exists(mpath) { return false; }
+    var mjson: u8[>..] = [];
+    if !read_file(mpath, mjson) || mjson.len == 0 { return false; }
+    var uuid: u8[>..] = [];
+    if !extract_manifest_uuid(mjson, uuid) { return false; }
+    if is_reserved_cooldown_uuid(uuid) { return false; }
+    let _, valid_uuid = parse_uuid_bytes(uuid);
+    if !valid_uuid { return false; }
+    if find_by_uuid(reg, uuid) >= 0 { return true; }
+    var ver: u8[>..] = [];
+    if !extract_manifest_version(mjson, ver) {
+        ver.append("1.0.0");
+    }
+    var zip_bytes: u8[>..] = [];
+    if !pack_dir_to_zip(dir_path, zip_bytes) || zip_bytes.len == 0 { return false; }
+    register_bytes(reg, uuid, ver, zip_bytes, mandatory, subpack);
+    return true;
+}
+
+fn ends_with_ci(s: const u8[:], suffix_lower: const u8[:]) -> bool {
+    if s.len < suffix_lower.len { return false; }
+    let off = s.len - suffix_lower.len;
+    for i in suffix_lower.len {
+        var c = s[off + i];
+        if c >= 'A' && c <= 'Z' {
+            c = c - 'A' + 'a';
+        }
+        if c != suffix_lower[i] { return false; }
+    }
+    return true;
+}
+
+// Loads a pre-packaged Bedrock `.zip` or `.mcpack` resource pack archive, extracts its
+// UUID and version from `manifest.json`, and registers its raw ZIP bytes for chunked
+// Bedrock serving. Returns false safely if missing or invalid.
+fn load_bedrock_pack_zip(reg: Registry&, file_path: const u8[:], mandatory: bool, subpack: const u8[:] = "") -> bool {
+    if !file_exists(file_path) { return false; }
+    var zip_bytes: u8[>..] = [];
+    if !read_file(file_path, zip_bytes) || zip_bytes.len < ZIP_EOCD_MIN_LEN { return false; }
+    if zip_bytes.len > MAX_PACK_ARCHIVE_BYTES {
+        var msg: u8[>..] = [];
+        format(
+            msg, "Rejecting oversized Bedrock pack archive ", file_path,
+            " (", zip_bytes.len, " > ", MAX_PACK_ARCHIVE_BYTES, " bytes)",
+        );
+        logging::warn("resourcepack", msg);
+        return false;
+    }
+    var mjson: u8[>..] = [];
+    if !extract_zip_manifest(zip_bytes, mjson) { return false; }
+    if manifest_has_quarantined_uuid(mjson) { return false; }
+    var uuid: u8[>..] = [];
+    if !extract_manifest_uuid(mjson, uuid) { return false; }
+    if is_reserved_cooldown_uuid(uuid) { return false; }
+    let _, valid_uuid = parse_uuid_bytes(uuid);
+    if !valid_uuid { return false; }
+    if find_by_uuid(reg, uuid) >= 0 { return true; }
+    var ver: u8[>..] = [];
+    if !extract_manifest_version(mjson, ver) {
+        ver.append("1.0.0");
+    }
+    register_bytes(reg, uuid, ver, zip_bytes, mandatory, subpack);
+    return true;
+}
+
+// Unified Bedrock pack loader: accepts either an unpacked pack directory (containing
+// `manifest.json`) or a pre-packaged `.zip` / `.mcpack` archive.
+fn load_bedrock_pack(reg: Registry&, path: const u8[:], mandatory: bool, subpack: const u8[:] = "") -> bool {
+    if is_dir(path) {
+        return load_bedrock_pack_dir(reg, path, mandatory, subpack);
+    }
+    if ends_with_ci(path, ".zip") || ends_with_ci(path, ".mcpack") {
+        return load_bedrock_pack_zip(reg, path, mandatory, subpack);
+    }
+    return false;
+}
+
+// Scans a root directory (e.g. `packs/`) and loads every valid Bedrock folder pack,
+// `.zip`, or `.mcpack` archive found at the top level. Returns the number of packs loaded.
+fn load_bedrock_packs_root(reg: Registry&, packs_dir: const u8[:], mandatory: bool) -> i64 {
+    if !is_dir(packs_dir) { return 0; }
+    var listing: u8[>..] = [];
+    if !list_dir(packs_dir, listing) { return 0; }
+    var loaded: i64 = 0;
+    var start:  i64 = 0;
+    for i in listing.len {
+        if listing[i] == '\n' {
+            let name = listing[start..i];
+            start = i + 1;
+            if name.len == 0 { continue; }
+            var full: u8[>..] = [];
+            format(full, packs_dir, "/", name);
+            if load_bedrock_pack(reg, full, mandatory) {
+                loaded++;
+            }
+        }
+    }
+    return loaded;
+}
