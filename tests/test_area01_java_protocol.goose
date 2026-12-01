@@ -1328,8 +1328,9 @@ fn test_java_26_3_chunk_batching_and_received_ack() {
         let got = net::tcp_recv(cli, rx, 16384);
         if got > 0 {
             rx_idle = 0;
-        } else if rx.len > 0 {
-            rx_idle++;
+        } else {
+            if rx.len > 0 { rx_idle++; }
+            sleep_ms(1);
         }
         rx_tries++;
     }
