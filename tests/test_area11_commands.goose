@@ -216,8 +216,8 @@ fn test_advancements_and_recipe_book() {
     assert(r1.ok && r1.arg_i32 == 1 && command::recipe_has(command::g_recipe_book, "Alex", "straw_bed"));
 
     let r2 = command::dispatch("Steve", false, "/recipe give @a *", w, pmgr, perms);
-    assert(r2.ok && command::recipe_unlocked_count(command::g_recipe_book, "Steve") == 32);
-    assert(command::recipe_unlocked_count(command::g_recipe_book, "Alex") == 32);
+    assert(r2.ok && command::recipe_unlocked_count(command::g_recipe_book, "Steve") == command::RECIPE_BOOK_COUNT as i32);
+    assert(command::recipe_unlocked_count(command::g_recipe_book, "Alex") == command::RECIPE_BOOK_COUNT as i32);
 
     let r3 = command::dispatch("Steve", false, "/recipe take Alex decorated_pot", w, pmgr, perms);
     assert(r3.ok && r3.arg_i32 == 1 && !command::recipe_has(command::g_recipe_book, "Alex", "minecraft:decorated_pot"));
@@ -371,7 +371,7 @@ fn test_core_vanilla_commands_dispatch() {
 
     // Registry backward compatibility + extended count
     assert(command::spec_count() == 23);
-    assert(command::total_spec_count() == 32);
+    assert(command::total_spec_count() == 50);
     let _, ok_gr = command::find_spec("gamerule");
     assert(ok_gr);
     let _, ok_adv = command::find_spec("advancement");
@@ -541,6 +541,110 @@ fn test_tick_freeze_step_rate_and_packets() {
     assert(wire_step[0] == 3 && wire_step[1] == 0x83 && wire_step[2] == 0x01 && wire_step[3] == 5);
 }
 
+fn test_pl9_remaining_26_3_commands() {
+    command::reset_pl9_stores();
+    command::reset_world_cmd_state();
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26309);
+    var pmgr = player::Manager {};
+    let s_idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let a_idx = player::spawn_player(pmgr, "Alex", version::Edition.Java, 5.0, 64.0, 0.0, 0);
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_GAMEMASTER);
+
+    // /item replace + /enchant + /clear
+    let r_item = command::dispatch("Steve", false, "/item replace entity Steve weapon.mainhand with diamond_sword 1", w, pmgr, perms);
+    assert(r_item.ok && pmgr.players[s_idx].inventory[0].item_id == item::id_by_name("diamond_sword"));
+    let r_enc = command::dispatch("Steve", false, "/enchant Steve protection 4", w, pmgr, perms);
+    assert(r_enc.ok && pmgr.players[s_idx].protection_epf == 4);
+    assert(!command::dispatch("Steve", false, "/enchant Steve protection 5", w, pmgr, perms).ok);
+    let r_clr_q = command::dispatch("Steve", false, "/clear Steve diamond_sword 0", w, pmgr, perms);
+    assert(r_clr_q.ok && r_clr_q.arg_i32 == 1 && pmgr.players[s_idx].inventory[0].count == 1);
+    let r_clr = command::dispatch("Steve", false, "/clear Steve diamond_sword", w, pmgr, perms);
+    assert(r_clr.ok && r_clr.arg_i32 == 1 && pmgr.players[s_idx].inventory[0].item_id == item::ITEM_AIR);
+
+    // /spawnpoint & /ride
+    let r_sp = command::dispatch("Steve", false, "/spawnpoint Alex 100 72 -50", w, pmgr, perms);
+    assert(r_sp.ok && pmgr.players[a_idx].has_respawn_point && abs(pmgr.players[a_idx].respawn_x - 100.0) < 0.01);
+    let r_mnt = command::dispatch("Steve", false, "/ride Alex mount Steve", w, pmgr, perms);
+    assert(r_mnt.ok && pmgr.players[a_idx].riding_entity_id == pmgr.players[s_idx].entity_id);
+    let r_dsm = command::dispatch("Steve", false, "/ride Alex dismount", w, pmgr, perms);
+    assert(r_dsm.ok && pmgr.players[a_idx].riding_entity_id == -1);
+
+    // /attribute
+    let r_aset = command::dispatch("Steve", false, "/attribute Steve minecraft:max_health base set 30", w, pmgr, perms);
+    assert(r_aset.ok && abs((pmgr.players[s_idx].max_health as f64) - 30.0) < 0.01);
+    let r_aget = command::dispatch("Steve", false, "/attribute Steve minecraft:max_health get", w, pmgr, perms);
+    assert(r_aget.ok && r_aget.arg_i32 == 30);
+
+    // /tag
+    assert(command::dispatch("Steve", false, "/tag Alex add runner", w, pmgr, perms).ok);
+    let r_tlist = command::dispatch("Steve", false, "/tag Alex list", w, pmgr, perms);
+    assert(r_tlist.ok && r_tlist.arg_i32 == 1 && contains_substr(r_tlist.output, "runner"));
+    assert(command::dispatch("Steve", false, "/tag Alex remove runner", w, pmgr, perms).ok);
+
+    // /title
+    assert(command::dispatch("Steve", false, "/title @a times 5 40 10", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/title Steve title \"Welcome\"", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.title_events.len == 3);
+
+    // /scoreboard (objectives + players + setdisplay)
+    assert(command::dispatch("Steve", false, "/scoreboard objectives add kills dummy", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/scoreboard objectives setdisplay sidebar kills", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.display_sidebar == "kills");
+    assert(command::dispatch("Steve", false, "/scoreboard players set Steve kills 10", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/scoreboard players add Steve kills 5", w, pmgr, perms).ok);
+    let r_sg = command::dispatch("Steve", false, "/scoreboard players get Steve kills", w, pmgr, perms);
+    assert(r_sg.ok && r_sg.arg_i32 == 15);
+
+    // /team
+    assert(command::dispatch("Steve", false, "/team add red", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/team modify red color red", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/team modify red friendlyFire false", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/team join red Steve", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/team leave Steve", w, pmgr, perms).ok);
+
+    // /bossbar
+    assert(command::dispatch("Steve", false, "/bossbar add minecraft:raid \"Raid\"", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/bossbar set minecraft:raid max 200", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/bossbar set minecraft:raid value 75", w, pmgr, perms).ok);
+    let r_bg = command::dispatch("Steve", false, "/bossbar get minecraft:raid value", w, pmgr, perms);
+    assert(r_bg.ok && r_bg.arg_i32 == 75);
+    assert(command::dispatch("Steve", false, "/bossbar remove minecraft:raid", w, pmgr, perms).ok);
+
+    // /playsound, /stopsound, /particle
+    assert(command::dispatch("Steve", false, "/playsound minecraft:entity.experience_orb.pickup master @a 0 64 0 1.0 1.2", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/stopsound @a master", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.sound_events.len == 4);
+    assert(command::dispatch("Steve", false, "/particle minecraft:flame 0 65 0 0.5 0.5 0.5 0.1 10", w, pmgr, perms).ok);
+    assert(command::g_pl9_store.particle_events.len == 1 && command::g_pl9_store.particle_events[0].count == 10);
+
+    // /clone (move mode)
+    assert(command::dispatch("Steve", false, "/setblock 30 70 30 stone", w, pmgr, perms).ok);
+    let r_cl = command::dispatch("Steve", false, "/clone 30 70 30 30 70 30 35 70 35 replace move", w, pmgr, perms);
+    assert(r_cl.ok && r_cl.arg_i32 == 1);
+    assert(world::get_block(w, 35, 70, 35) == blocks::STONE && world::get_block(w, 30, 70, 30) == blocks::AIR);
+
+    // /worldborder
+    assert(command::dispatch("Steve", false, "/worldborder center 10 -20", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/worldborder set 500", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/worldborder add 50", w, pmgr, perms).ok);
+    let r_wb = command::dispatch("Steve", false, "/worldborder get", w, pmgr, perms);
+    assert(r_wb.ok && r_wb.arg_i32 == 550);
+
+    // /setworldspawn
+    let r_ws = command::dispatch("Steve", false, "/setworldspawn 12 80 -8", w, pmgr, perms);
+    assert(r_ws.ok && w.spawn_x == 12 && abs(w.spawn_y - 80.0) < 0.01 && w.spawn_z == -8);
+
+    // /data storage
+    assert(command::dispatch("Steve", false, "/data merge storage lw:state counter 42", w, pmgr, perms).ok);
+    let r_dg = command::dispatch("Steve", false, "/data get storage lw:state counter", w, pmgr, perms);
+    assert(r_dg.ok && r_dg.extra_text == "42");
+    assert(command::dispatch("Steve", false, "/data remove storage lw:state counter", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/data get storage lw:state counter", w, pmgr, perms).ok);
+}
+
 fn run_all() {
     test_parser_coords_and_target_selectors();
     test_gamerules_vanilla_26_3();
@@ -549,6 +653,7 @@ fn run_all() {
     test_core_vanilla_commands_dispatch();
     test_summon_zombie_id_and_centering();
     test_tick_freeze_step_rate_and_packets();
+    test_pl9_remaining_26_3_commands();
     print("[PASS] test_area11_commands");
 }
 

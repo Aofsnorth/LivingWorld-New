@@ -378,5 +378,264 @@ fn dispatch_player(
         return true;
     }
 
+    // --- /clear [targets] [item] [maxCount] -----------------------------------------
+    if cmd == "clear" {
+        if !check_perm_level(sender, is_console, perms, "clear", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "clear"); return true; }
+        let target_tok: const u8[:] = if nargs >= 1 { args.tokens[1] } else { sender };
+        let targets, ok_sel = resolve_targets(pmgr, sender, target_tok);
+        if !ok_sel || targets.indices.len == 0 {
+            return fail_cmd(res, "Player not found");
+        }
+        var filter_item = false;
+        var filter_iid: u16 = item::ITEM_AIR;
+        if nargs >= 2 {
+            let iid = item::id_by_name(lower_copy96(args.tokens[2]));
+            if iid == item::ITEM_AIR {
+                return fail_cmd(res, "Unknown item name");
+            }
+            filter_item = true;
+            filter_iid = iid;
+        }
+        var max_cnt: i32 = -1;
+        if nargs >= 3 {
+            let parsed, ok_m = parse_strict_i64(args.tokens[3]);
+            if !ok_m || parsed < 0 || parsed > 1000000 {
+                return fail_cmd(res, "Invalid maxCount");
+            }
+            max_cnt = parsed as i32;
+        }
+        var total_removed: i32 = 0;
+        for pidx in targets.indices {
+            var remaining = max_cnt;
+            for si in player::INVENTORY_SIZE {
+                let st = pmgr.players[pidx].inventory[si];
+                if st.item_id == item::ITEM_AIR || st.count == 0 { continue; }
+                if filter_item && st.item_id != filter_iid { continue; }
+                let have: i32 = st.count;
+                if max_cnt == 0 {
+                    total_removed += have;
+                } else if remaining < 0 || remaining >= have {
+                    pmgr.players[pidx].inventory[si] = item::ItemStack {};
+                    total_removed += have;
+                    if remaining > 0 { remaining -= have; }
+                } else if remaining > 0 {
+                    pmgr.players[pidx].inventory[si].count = (have - remaining) as u8;
+                    total_removed += remaining;
+                    remaining = 0;
+                }
+            }
+        }
+        res.arg_i32 = total_removed;
+        var buf: u8[>..] = [];
+        format(buf, "Cleared ", total_removed, " item(s)");
+        set_out(res, buf);
+        return true;
+    }
+
+    // --- /item replace entity <targets> <slot> with <item> [count] ------------------
+    if cmd == "item" {
+        if !check_perm_level(sender, is_console, perms, "item", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "item"); return true; }
+        if nargs < 6 || lower_copy32(args.tokens[1]) != "replace" || lower_copy32(args.tokens[2]) != "entity" || lower_copy32(args.tokens[5]) != "with" {
+            return fail_cmd(res, "Usage: /item replace entity <targets> <slot> with <item> [count]");
+        }
+        let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[3]);
+        if !ok_sel || targets.indices.len == 0 {
+            return fail_cmd(res, "Player not found");
+        }
+        let slot_idx, ok_slot = resolve_item_slot_name(args.tokens[4]);
+        if !ok_slot {
+            return fail_cmd(res, "Unknown inventory slot");
+        }
+        let iid = item::id_by_name(lower_copy96(args.tokens[6]));
+        if iid == item::ITEM_AIR {
+            return fail_cmd(res, "Unknown item name");
+        }
+        var cnt: i64 = 1;
+        if nargs >= 7 {
+            let parsed, ok_c = parse_strict_i64(args.tokens[7]);
+            if !ok_c || parsed < 1 || parsed > 64 {
+                return fail_cmd(res, "Invalid item count (1..64)");
+            }
+            cnt = parsed;
+        }
+        for pidx in targets.indices {
+            let idx_slot = if slot_idx < 0 { pmgr.players[pidx].selected_slot as i64 } else { slot_idx };
+            pmgr.players[pidx].inventory[idx_slot] = item::ItemStack { item_id: iid, count: cnt as u8 };
+        }
+        res.arg_i32 = targets.indices.len as i32;
+        var buf: u8[>..] = [];
+        format(buf, "Replaced slot ", args.tokens[4], " on ", targets.indices.len, " player(s)");
+        set_out(res, buf);
+        return true;
+    }
+
+    // --- /enchant <targets> <enchantment> [level] -----------------------------------
+    if cmd == "enchant" {
+        if !check_perm_level(sender, is_console, perms, "enchant", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "enchant"); return true; }
+        if nargs < 2 {
+            return fail_cmd(res, "Usage: /enchant <targets> <enchantment> [level]");
+        }
+        let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[1]);
+        if !ok_sel || targets.indices.len == 0 {
+            return fail_cmd(res, "No entity was found");
+        }
+        let ench_lc = lower_copy96(args.tokens[2]);
+        let ench = strip_minecraft_prefix(ench_lc);
+        let max_lvl = enchant_max_level(ench);
+        if max_lvl <= 0 {
+            return fail_cmd(res, "Unknown enchantment");
+        }
+        var lvl: i64 = 1;
+        if nargs >= 3 {
+            let parsed, ok_l = parse_strict_i64(args.tokens[3]);
+            if !ok_l || parsed < 1 || parsed > max_lvl {
+                return fail_cmd(res, "Invalid enchantment level");
+            }
+            lvl = parsed;
+        }
+        var applied: i32 = 0;
+        for pidx in targets.indices {
+            let hslot = pmgr.players[pidx].selected_slot as i64;
+            if pmgr.players[pidx].inventory[hslot].item_id == item::ITEM_AIR { continue; }
+            if ench == "protection" {
+                pmgr.players[pidx].protection_epf += (lvl as i32);
+            } else if ench == "blast_protection" {
+                pmgr.players[pidx].blast_protection_epf += (lvl as i32) * 2;
+            } else if ench == "projectile_protection" {
+                pmgr.players[pidx].projectile_protection_epf += (lvl as i32) * 2;
+            } else if ench == "feather_falling" {
+                pmgr.players[pidx].feather_falling_level = lvl as i32;
+            }
+            applied++;
+        }
+        if applied == 0 {
+            return fail_cmd(res, "Target is not holding an item");
+        }
+        res.arg_i32 = applied;
+        var buf: u8[>..] = [];
+        format(buf, "Applied enchantment ", ench, " ", lvl, " to ", applied, " entity(ies)");
+        set_out(res, buf);
+        return true;
+    }
+
+    // --- /spawnpoint [targets] [x y z] [angle] --------------------------------------
+    if cmd == "spawnpoint" {
+        if !check_perm_level(sender, is_console, perms, "spawnpoint", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "spawnpoint"); return true; }
+        let target_tok: const u8[:] = if nargs >= 1 { args.tokens[1] } else { sender };
+        let targets, ok_sel = resolve_targets(pmgr, sender, target_tok);
+        if !ok_sel || targets.indices.len == 0 {
+            return fail_cmd(res, "Player not found");
+        }
+        var sx, sy, sz = sender_pos(pmgr, sender);
+        if nargs >= 4 {
+            let nx, ox = parse_coord_f64(args.tokens[2], sx);
+            let ny, oy = parse_coord_f64(args.tokens[3], sy);
+            let nz, oz = parse_coord_f64(args.tokens[4], sz);
+            if !ox || !oy || !oz {
+                return fail_cmd(res, "Invalid coordinates for /spawnpoint");
+            }
+            sx = nx;
+            sy = ny;
+            sz = nz;
+        }
+        for pidx in targets.indices {
+            pmgr.players[pidx].has_respawn_point = true;
+            pmgr.players[pidx].respawn_x = sx;
+            pmgr.players[pidx].respawn_y = sy;
+            pmgr.players[pidx].respawn_z = sz;
+        }
+        res.arg_i32 = targets.indices.len as i32;
+        res.fx = sx;
+        res.fy = sy;
+        res.fz = sz;
+        var buf: u8[>..] = [];
+        format(buf, "Set spawn point to ", sx, " ", sy, " ", sz, " for ", targets.indices.len, " player(s)");
+        set_out(res, buf);
+        return true;
+    }
+
+    // --- /ride <target> <mount <vehicle>|dismount> ----------------------------------
+    if cmd == "ride" {
+        if !check_perm_level(sender, is_console, perms, "ride", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "ride"); return true; }
+        if nargs < 2 {
+            return fail_cmd(res, "Usage: /ride <target> <mount <vehicle>|dismount>");
+        }
+        let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[1]);
+        if !ok_sel || targets.indices.len != 1 {
+            return fail_cmd(res, "Exactly one rider entity is required");
+        }
+        let r_idx = targets.indices[0];
+        let sub = lower_copy32(args.tokens[2]);
+        if sub == "dismount" {
+            if pmgr.players[r_idx].riding_entity_id < 0 {
+                return fail_cmd(res, "Target is not riding any vehicle");
+            }
+            pmgr.players[r_idx].riding_entity_id = -1;
+            res.arg_i32 = 0;
+            var buf: u8[>..] = [];
+            format(buf, pmgr.players[r_idx].username, " dismounted");
+            set_out(res, buf);
+            return true;
+        }
+        if sub == "mount" {
+            if nargs < 3 {
+                return fail_cmd(res, "Usage: /ride <target> mount <vehicle>");
+            }
+            let vehs, ok_v = resolve_targets(pmgr, sender, args.tokens[3]);
+            if !ok_v || vehs.indices.len != 1 {
+                return fail_cmd(res, "Exactly one vehicle entity is required");
+            }
+            let v_idx = vehs.indices[0];
+            if v_idx == r_idx {
+                return fail_cmd(res, "Entity cannot mount itself");
+            }
+            pmgr.players[r_idx].riding_entity_id = pmgr.players[v_idx].entity_id;
+            res.arg_i32 = pmgr.players[v_idx].entity_id;
+            var buf: u8[>..] = [];
+            format(buf, pmgr.players[r_idx].username, " started riding ", pmgr.players[v_idx].username);
+            set_out(res, buf);
+            return true;
+        }
+        return fail_cmd(res, "Usage: /ride <target> <mount <vehicle>|dismount>");
+    }
+
     return dispatch_player_meta(cmd, args, nargs, sender, is_console, w, pmgr, perms, res);
+}
+
+fn resolve_item_slot_name(raw: const u8[:]) -> i64, bool {
+    let s = lower_copy32(raw);
+    if s == "weapon.mainhand" || s == "weapon" { return -1, true; }
+    if s == "weapon.offhand" { return player::SLOT_OFFHAND, true; }
+    if s == "armor.feet" { return player::SLOT_BOOTS, true; }
+    if s == "armor.legs" { return player::SLOT_LEGGINGS, true; }
+    if s == "armor.chest" { return player::SLOT_CHESTPLATE, true; }
+    if s == "armor.head" { return player::SLOT_HELMET, true; }
+    if s.len > 7 && s[..7] == "hotbar." {
+        let n, ok = parse_strict_i64(s[7..]);
+        if ok && n >= 0 && n <= 8 { return n, true; }
+    }
+    if s.len > 10 && s[..10] == "inventory." {
+        let n, ok = parse_strict_i64(s[10..]);
+        if ok && n >= 0 && n <= 26 { return 9 + n, true; }
+    }
+    return 0, false;
+}
+
+fn enchant_max_level(ench: const u8[:]) -> i64 {
+    if ench == "sharpness" || ench == "smite" || ench == "bane_of_arthropods" || ench == "efficiency" || ench == "power" || ench == "impaling" || ench == "density" {
+        return 5;
+    }
+    if ench == "protection" || ench == "fire_protection" || ench == "blast_protection" || ench == "projectile_protection" || ench == "feather_falling" || ench == "piercing" || ench == "breach" {
+        return 4;
+    }
+    if ench == "unbreaking" || ench == "fortune" || ench == "looting" || ench == "respiration" || ench == "depth_strider" || ench == "thorns" || ench == "sweeping_edge" || ench == "quick_charge" || ench == "loyalty" || ench == "riptide" || ench == "luck_of_the_sea" || ench == "lure" || ench == "soul_speed" || ench == "swift_sneak" || ench == "wind_burst" {
+        return 3;
+    }
+    if ench == "knockback" || ench == "fire_aspect" || ench == "punch" || ench == "frost_walker" {
+        return 2;
+    }
+    if ench == "silk_touch" || ench == "mending" || ench == "infinity" || ench == "flame" || ench == "aqua_affinity" || ench == "channeling" || ench == "multishot" || ench == "binding_curse" || ench == "vanishing_curse" {
+        return 1;
+    }
+    return 0;
 }
