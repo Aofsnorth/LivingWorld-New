@@ -32,7 +32,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 TICK_METRIC_RE = re.compile(
-    r"BENCH_TICK\s+tick=(\d+)\s+work_us=(\d+)(?:\s+end_ns=(\d+))?"
+    r"(?:LW_BENCH|BENCH_TICK)\s+tick=(\d+)\s+work_(ns|us)=(\d+)"
 )
 
 
@@ -293,7 +293,8 @@ world:
         log_text = log_path.read_text(encoding="utf-8", errors="ignore")
         work_ms: list[float] = []
         for m in TICK_METRIC_RE.finditer(log_text):
-            work_ms.append(int(m.group(2)) / 1000.0)
+            val = int(m.group(3))
+            work_ms.append(val / 1_000_000.0 if m.group(2) == "ns" else val / 1_000.0)
 
         flatness = evaluate_flatness(
             samples,
@@ -302,7 +303,7 @@ world:
             max_drift_mib=max_drift_mib,
         )
         ticks = summarize_ticks(work_ms)
-        ok = (not crashed) and flatness["ok"] and ticks["ticks_over_50ms"] == 0
+        ok = (not crashed) and flatness["ok"] and ticks["count"] > 0 and ticks["ticks_over_50ms"] == 0
         return {
             "ok": ok,
             "binary": str(binary),

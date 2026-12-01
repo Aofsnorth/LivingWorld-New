@@ -1,5 +1,16 @@
 # Benchmark results
 
+## 2026-12-01 — Post-Optimization `bots100` & Bounded Soak Check (`main` @ `ba2f291+`)
+
+- **`bots100` (100 live Java `26.3` bots, ticks `223–262`, exclusive slot)**:
+  - Tick `261` movement burst: **`129.11 ms` (`fa5a9e9`) → `54.73 ms` (`38ec819`, `mobspawn` early-out/dedup) → `12.72 ms` (`ba2f291`, coalesced Java TX broadcasts)** (**-90.1% total / 10.15× speedup**).
+  - Steady + burst ticks `223–262`: **`7.56–12.72 ms`** (**0 ticks > 13 ms**, <26% of the 50 ms 20-TPS budget).
+  - Limitation: `bench_mspt.py`'s Python client dispatch loop lagged `41.7 ms` across 100 sockets (`next-tick lead -34.885 ms`) even while server `work_ns` stayed `≤ 12.72 ms`.
+- **Bounded Soak Check (`tools/bench/bench_soak.py`, `livingworld.exe` @ `ba2f291`)**:
+  - `60s` idle soak (`warmup=10s`, `.cache/soak-60s.json`): **`ok=true`**, `crashed=false`, RSS `8.516 → 8.414 MiB` (`rss_drift -0.102 MiB`, `private_drift -0.078 MiB`, constant `8,822,784 B` from `t=32s..60s`).
+  - `20s` post-fix tick-parsed check (`LW_BENCH work_ns`, `.cache/soak-20s.json`): `400/400` ticks parsed, **mean `0.0442 ms`**, p50 `0.0451 ms`, p95 `0.0640 ms`, p99 `0.0724 ms`, max `0.1110 ms`, **`0` ticks > 50 ms** (one-time `+1 MiB` private_bytes warm-up at `t=10s`, flat thereafter).
+  - **Open**: Full 1-hour (`--duration-sec 3600`) soak has NOT yet been run.
+
 ## 2026-12-01 — Post-Integration Exclusive-Slot Benchmark (`main` @ `9236469`, 8/10 Squads Merged)
 
 Measured in exclusive host slot (`--execution-slot exclusive`, `livingworld.exe` SHA-256 `42999a9ac8964657286968359d3807298f1727581a60b3e0d3613103322b0c8a`, Windows 11 AMD64 16 cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/bench_final/{idle,bots20,world_io}.json`.
