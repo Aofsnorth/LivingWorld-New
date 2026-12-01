@@ -25,7 +25,7 @@ import protocol.java.play_world_place;
 import protocol.java.play_world_items;
 import protocol.java.play_world_move;
 
-const EFFECT_RELAY_BELL_RING:   u8 = 4;
+// EFFECT_RELAY_BELL_RING is defined in protocol.java.transport_vitals.
 const EFFECT_RELAY_DOOR_TOGGLE: u8 = 5;
 
 fn handle_play_use_item_on_inner(
