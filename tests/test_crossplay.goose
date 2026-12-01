@@ -626,7 +626,7 @@ fn test_bedrock_resource_subpack_and_cooldown() {
     assert(stack_ok && stack_id == bedrock_packets::PK_RESOURCE_PACK_STACK);
     let stack = raw[stack_off..stack_off + stack_len];
     let stack_count, stack_count_len, stack_count_ok = codec::read_i32(stack, 1);
-    assert(stack_count_ok && stack_count == 2 && stack[0] == 0);
+    assert(stack_count_ok && stack_count == 1 && stack[0] == 0);
     let pack_id, id_len, id_ok = codec::read_string(stack, 1 + stack_count_len, 64);
     assert(id_ok && pack_id == uuid);
     let stack_version, stack_version_len, stack_version_ok = codec::read_string(stack, 1 + stack_count_len + id_len, 16);

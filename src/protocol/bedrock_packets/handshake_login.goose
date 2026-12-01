@@ -94,8 +94,8 @@ fn encode_resource_pack_stack(out: u8[>..]&) {
     var body: u8[>..] = [];
     let pack_count, any_mandatory = resourcepack::bedrock_stack_info(resourcepack::g_packs);
     body.push(if any_mandatory { 1 } else { 0 }); // TexturePackRequired
-    // Custom packs from g_packs + 5 vanilla exempted resource packs
-    codec::write_u32(body, (pack_count + 1) as u32);
+    // Send only active Bedrock packs registered in g_packs (no synthetic/mismatched built-in pack IDs).
+    codec::write_u32(body, pack_count as u32);
     for pi in resourcepack::g_packs.packs.len {
         let pk = resourcepack::g_packs.packs[pi];
         if pk.java_only { continue; }
@@ -103,15 +103,10 @@ fn encode_resource_pack_stack(out: u8[>..]&) {
         codec::write_string(body, pk.version);
         codec::write_string(body, pk.subpack);
     }
-    codec::write_string(body, "d34cfa4b-2ad1-453d-a0db-668b429a3ea0");
-    codec::write_string(body, "1.26.66");
-    codec::write_string(body, "");
-    codec::write_string(body, "1.26.66"); // BaseGameVersion (3-part wire SemVersion for Protocol 2225 / 26.66)
-    binary::write_u32le(body, 1); // Experiments count = 1 ("cameras": true)
-    codec::write_string(body, "cameras");
-    body.push(1);
-    body.push(1); // ExperimentsPreviouslyToggled = true
-    body.push(0); // IncludeEditorPacks = false
+    codec::write_string(body, "*"); // BaseGameVersion wildcard (matches BDS & accepts 1.26.65/1.26.66 Protocol 2225)
+    binary::write_u32le(body, 0);   // Experiments count = 0 (matches StartGame)
+    body.push(0);                   // ExperimentsEverToggled = false
+    body.push(0);                   // IncludeEditorPacks = false
     wrap_game_batch(out, PK_RESOURCE_PACK_STACK, body);
 }
 
