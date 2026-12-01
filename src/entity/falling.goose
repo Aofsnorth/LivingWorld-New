@@ -176,6 +176,7 @@ fn is_partial_break_support(state: u16) -> bool {
         return true;
     }
     return name == "minecraft:soul_sand"
+        || name == "minecraft:mud"
         || name == "minecraft:farmland"
         || name == "minecraft:dirt_path"
         || name == "minecraft:chest"
@@ -327,18 +328,20 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
         var sy = start_cell_y;
         var resolved = false;
         while sy >= end_cell_y {
-            if is_powder && sy >= chunk::MIN_Y && touches_water(w, fb.dim, bx, sy, bz) {
-                let cur_cell = world::get_block_dim(w, fb.dim, bx, sy, bz);
-                let place_y = if can_place_landed(cur_cell) { sy } else { sy + 1 };
-                world::set_block_dim(w, fb.dim, bx, place_y, bz, concrete_id);
-                fb.y = place_y;
-                fb.vy = 0.0;
-                fb.alive = false;
-                resolved = true;
-                break;
-            }
-
             let hit = world::get_block_dim(w, fb.dim, bx, sy, bz);
+            if !blocks::is_solid(hit) {
+                if is_powder && sy >= chunk::MIN_Y && touches_water(w, fb.dim, bx, sy, bz) {
+                    let place_y = if can_place_landed(hit) { sy } else { sy + 1 };
+                    world::set_block_dim(w, fb.dim, bx, place_y, bz, concrete_id);
+                    fb.y = place_y;
+                    fb.vy = 0.0;
+                    fb.alive = false;
+                    resolved = true;
+                    break;
+                }
+                sy--;
+                continue;
+            }
             if blocks::is_solid(hit) {
                 let land_y = sy + 1;
                 let fall_dist = fb.start_y - land_y;
