@@ -287,6 +287,10 @@ fn test_raid_omen_waves_composition_victory_and_defeat() {
 }
 
 fn test_piglin_barter_gold_armor_and_aggro() {
+    // Official Java 26.3 piglin_bartering.json parity: 19 entries, total weight 469 (incl. dried_ghast w=10).
+    assert(piglin::BARTER_TOTAL_WEIGHT == 469);
+    assert(piglin::BARTER_ENTRY_COUNT == 19);
+
     // Deterministic bartering distribution check across 1000 rolls.
     var r1 = rng { 12345 };
     var r2 = rng { 12345 };
@@ -297,6 +301,7 @@ fn test_piglin_barter_gold_armor_and_aggro() {
     var seen_quartz = false;
     var seen_gravel = false;
     var seen_soul_sand = false;
+    var seen_dried_ghast = false;
 
     for _ in 1000 {
         let a = piglin::roll_barter_loot(r1);
@@ -310,8 +315,12 @@ fn test_piglin_barter_gold_armor_and_aggro() {
         if a.item_name == "quartz" { seen_quartz = true; }
         if a.item_name == "gravel" { seen_gravel = true; }
         if a.item_name == "soul_sand" { seen_soul_sand = true; }
+        if a.item_name == "dried_ghast" {
+            assert(a.count == 1);
+            seen_dried_ghast = true;
+        }
     }
-    assert(seen_pearl && seen_obsidian && seen_crying && seen_fire_res && seen_quartz && seen_gravel && seen_soul_sand);
+    assert(seen_pearl && seen_obsidian && seen_crying && seen_fire_res && seen_quartz && seen_gravel && seen_soul_sand && seen_dried_ghast);
 
     // Gold armor neutrality checks.
     let g_boots = piglin::resolve_item("golden_boots");
