@@ -24,8 +24,8 @@ var g_tx_zbuf:       u8[>..]                     = [];
 var g_tx_hdr:        u8[>..]                     = [];
 var g_bcast_framed:  u8[>..]                     = [];
 var g_transport_pkt: u8[>..]                     = [];
+var g_transport_str: u8[>..]                     = [];
 var g_contact_near:  u8[>..]                     = [];
-var g_contact_far:   u8[>..]                     = [];
 var g_contact_burn:  u8[>..]                     = [];
 var g_rs_changed:    redstone::ChangedBlock[>..] = [];
 var g_rs_tnt:        redstone::ChangedBlock[>..] = [];
@@ -46,9 +46,7 @@ fn compact_tx_buf(c: JavaConn&) {
     for i in keep {
         c.tx_buf[i] = c.tx_buf[head + i];
     }
-    while c.tx_buf.len > keep {
-        let _ = c.tx_buf.pop();
-    }
+    c.tx_buf.resize(keep);
     c.tx_head = 0;
 }
 
@@ -404,19 +402,165 @@ fn send_command_health_metadata(s: Server&, p: player::Player&, health: bool, pa
 // Use the existing global Java player tracking model, with recipient order
 // preserved for each individual packet rather than batching per recipient.
 fn send_observers_then_owner(s: Server&, entity_id: i32, pkt: const u8[:]) {
-    var owner_fd: i64 = -1;
-    for &c in s.conns {
-        if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == entity_id {
-            owner_fd = c.fd;
-            break;
+    if pkt.len == 0 { return; }
+    var owner_idx:     i64 = -1;
+    var obs_cnt:       i32 = 0;
+    var shared_thresh: i32 = -1;
+    for i in s.conns.len {
+        if s.conns[i].fd >= 0 && s.conns[i].state == ConnState.Play {
+            if s.conns[i].entity_id == entity_id {
+                owner_idx = i;
+            } else {
+                if obs_cnt == 0 {
+                    shared_thresh = s.conns[i].compression_threshold;
+                }
+                obs_cnt++;
+            }
         }
     }
-    broadcast_play_except(s, owner_fd, pkt);
-    for &c in s.conns {
-        if c.fd >= 0 && c.fd == owner_fd && c.state == ConnState.Play {
-            send_conn(c, pkt);
-            break;
+    if obs_cnt >= 2 && shared_thresh >= 0 {
+        frame_compressed_into(g_bcast_framed, pkt, shared_thresh);
+        for i in s.conns.len {
+            if i == owner_idx { continue; }
+            let c .= s.conns[i];
+            if c.fd >= 0 && c.state == ConnState.Play {
+                if c.compression_threshold == shared_thresh {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
+                    tx_append(c, g_bcast_framed);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
         }
+        if owner_idx >= 0 && owner_idx < s.conns.len {
+            let oc .= s.conns[owner_idx];
+            if oc.compression_threshold == shared_thresh {
+                if g_damage_trace_enabled { damage_trace_frames(oc, pkt); }
+                tx_append(oc, g_bcast_framed);
+            } else {
+                send_conn(oc, pkt);
+            }
+        }
+        return;
+    }
+    if obs_cnt >= 2 && shared_thresh < 0 {
+        for i in s.conns.len {
+            if i == owner_idx { continue; }
+            let c .= s.conns[i];
+            if c.fd >= 0 && c.state == ConnState.Play {
+                if c.compression_threshold < 0 {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
+                    tx_append(c, pkt);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
+        }
+        if owner_idx >= 0 && owner_idx < s.conns.len {
+            let oc .= s.conns[owner_idx];
+            if oc.compression_threshold < 0 {
+                if g_damage_trace_enabled { damage_trace_frames(oc, pkt); }
+                tx_append(oc, pkt);
+            } else {
+                send_conn(oc, pkt);
+            }
+        }
+        return;
+    }
+    if obs_cnt > 0 {
+        for i in s.conns.len {
+            if i == owner_idx { continue; }
+            let c .= s.conns[i];
+            if c.fd >= 0 && c.state == ConnState.Play {
+                send_conn(c, pkt);
+            }
+        }
+    }
+    if owner_idx >= 0 && owner_idx < s.conns.len {
+        send_conn(s.conns[owner_idx], pkt);
+    }
+}
+
+// Broadcast a pre-encoded packet to all Play players within radius_sq of (x, y, z),
+// optionally excluding exclude_entity_id (< 0 to include all). Pre-frames once when
+// >= 2 nearby recipients share a compression threshold to avoid O(N) re-encoding.
+fn broadcast_play_nearby(
+    s:                 Server&,
+    pmgr:              player::Manager&,
+    exclude_entity_id: i32,
+    x:                 f64,
+    y:                 f64,
+    z:                 f64,
+    radius_sq:         f64,
+    pkt:               const u8[:],
+) {
+    if pkt.len == 0 { return; }
+    var near_cnt:      i32 = 0;
+    var shared_thresh: i32 = -1;
+    for &c in s.conns {
+        if c.fd < 0 || c.state != ConnState.Play
+            || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
+            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
+        let viewer .= pmgr.players[c.player_idx];
+        let dx = viewer.x - x;
+        let dy = viewer.y - y;
+        let dz = viewer.z - z;
+        if dx * dx + dy * dy + dz * dz < radius_sq {
+            if near_cnt == 0 { shared_thresh = c.compression_threshold; }
+            near_cnt++;
+        }
+    }
+    if near_cnt == 0 { return; }
+    if near_cnt >= 2 && shared_thresh >= 0 {
+        frame_compressed_into(g_bcast_framed, pkt, shared_thresh);
+        for &c in s.conns {
+            if c.fd < 0 || c.state != ConnState.Play
+                || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
+                || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
+            let viewer .= pmgr.players[c.player_idx];
+            let dx = viewer.x - x;
+            let dy = viewer.y - y;
+            let dz = viewer.z - z;
+            if dx * dx + dy * dy + dz * dz < radius_sq {
+                if c.compression_threshold == shared_thresh {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
+                    tx_append(c, g_bcast_framed);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
+        }
+        return;
+    }
+    if near_cnt >= 2 && shared_thresh < 0 {
+        for &c in s.conns {
+            if c.fd < 0 || c.state != ConnState.Play
+                || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
+                || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
+            let viewer .= pmgr.players[c.player_idx];
+            let dx = viewer.x - x;
+            let dy = viewer.y - y;
+            let dz = viewer.z - z;
+            if dx * dx + dy * dy + dz * dz < radius_sq {
+                if c.compression_threshold < 0 {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
+                    tx_append(c, pkt);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
+        }
+        return;
+    }
+    for &c in s.conns {
+        if c.fd < 0 || c.state != ConnState.Play
+            || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
+            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
+        let viewer .= pmgr.players[c.player_idx];
+        let dx = viewer.x - x;
+        let dy = viewer.y - y;
+        let dz = viewer.z - z;
+        if dx * dx + dy * dy + dz * dz < radius_sq { send_conn(c, pkt); }
     }
 }
 
@@ -607,14 +751,7 @@ fn sync_player_drowning(s: Server&, pmgr: player::Manager&, idx: i64) {
     g_transport_pkt.clear();
     java_packets::encode_registered_player_sound(g_transport_pkt, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
     const SOUND_RADIUS_SQ: f64 = 16.0 * 16.0;
-    for &c in s.conns {
-        if c.fd < 0 || c.state != ConnState.Play || c.entity_id == p.entity_id || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-        let viewer .= pmgr.players[c.player_idx];
-        let dx = viewer.x - p.x;
-        let dy = viewer.y - p.y;
-        let dz = viewer.z - p.z;
-        if dx * dx + dy * dy + dz * dz < SOUND_RADIUS_SQ { send_conn(c, g_transport_pkt); }
-    }
+    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_transport_pkt);
     if !p.alive {
         emit_fatal_player_death(s, p, "drown");
         return;
@@ -650,29 +787,13 @@ fn sync_player_contact_damage(s: Server&, pmgr: player::Manager&, idx: i64, caus
     // Sound variation is independent of the authoritative simulation RNG.
     java_packets::encode_registered_player_sound(g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
     const SOUND_RADIUS_SQ: f64 = 16.0 * 16.0;
-    for &c in s.conns {
-        if c.fd < 0 || c.state != ConnState.Play || c.entity_id == p.entity_id
-            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-        let viewer .= pmgr.players[c.player_idx];
-        let dx = viewer.x - p.x;
-        let dy = viewer.y - p.y;
-        let dz = viewer.z - p.z;
-        if dx * dx + dy * dy + dz * dz < SOUND_RADIUS_SQ { send_conn(c, g_contact_near); }
-    }
+    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
     if lava {
         // Entity.lavaHurt emits generic burn after accepted damage, to nearby viewers and owner.
         g_contact_burn.clear();
         let pitch: f32 = 2.0 + ((random_seed() & 0xFFFFFF) / 16777216.0) * 0.4;
         java_packets::encode_registered_player_sound(g_contact_burn, java_packets::SOUND_EVENT_GENERIC_BURN, p.x, p.y, p.z, 0.4, pitch, random_seed() as! i64);
-        for &c in s.conns {
-            if c.fd < 0 || c.state != ConnState.Play || c.entity_id == p.entity_id
-                || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-            let viewer .= pmgr.players[c.player_idx];
-            let dx = viewer.x - p.x;
-            let dy = viewer.y - p.y;
-            let dz = viewer.z - p.z;
-            if dx * dx + dy * dy + dz * dz < SOUND_RADIUS_SQ { send_conn(c, g_contact_burn); }
-        }
+        broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
         send_owner(s, p.entity_id, g_contact_burn);
     }
     if !p.alive {
@@ -715,29 +836,13 @@ fn sync_player_env_fatal_damage(s: Server&, pmgr: player::Manager&, idx: i64, ca
     java_packets::encode_registered_player_sound(
         g_contact_near, java_packets::SOUND_EVENT_PLAYER_DEATH, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
     const SOUND_RADIUS_SQ: f64 = 16.0 * 16.0;
-    for &c in s.conns {
-        if c.fd < 0 || c.state != ConnState.Play || c.entity_id == p.entity_id
-            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-        let viewer .= pmgr.players[c.player_idx];
-        let dx = viewer.x - p.x;
-        let dy = viewer.y - p.y;
-        let dz = viewer.z - p.z;
-        if dx * dx + dy * dy + dz * dz < SOUND_RADIUS_SQ { send_conn(c, g_contact_near); }
-    }
+    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
     if cause == "lava" {
         g_contact_burn.clear();
         let pitch: f32 = 2.0 + ((random_seed() & 0xFFFFFF) / 16777216.0) * 0.4;
         java_packets::encode_registered_player_sound(
             g_contact_burn, java_packets::SOUND_EVENT_GENERIC_BURN, p.x, p.y, p.z, 0.4, pitch, random_seed() as! i64);
-        for &c in s.conns {
-            if c.fd < 0 || c.state != ConnState.Play || c.entity_id == p.entity_id
-                || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-            let viewer .= pmgr.players[c.player_idx];
-            let dx = viewer.x - p.x;
-            let dy = viewer.y - p.y;
-            let dz = viewer.z - p.z;
-            if dx * dx + dy * dy + dz * dz < SOUND_RADIUS_SQ { send_conn(c, g_contact_burn); }
-        }
+        broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_burn);
         send_owner(s, p.entity_id, g_contact_burn);
     }
     emit_fatal_player_death(s, p, cause);
@@ -747,18 +852,18 @@ fn registered_block_fall_sound(block_state: u16) -> i32 {
     if block_state == blocks::AIR {
         return java_packets::SOUND_EVENT_BLOCK_STONE_FALL;
     }
-    var bname: u8[>..] = [];
-    blocks::append_name(block_state, bname);
-    if bname == "minecraft:dirt"
-        || bname == "minecraft:coarse_dirt"
-        || bname == "minecraft:rooted_dirt"
-        || bname == "minecraft:podzol"
-        || bname == "minecraft:mycelium"
-        || bname == "minecraft:dirt_path"
-        || bname == "minecraft:farmland" {
+    g_transport_str.clear();
+    blocks::append_name(block_state, g_transport_str);
+    if g_transport_str == "minecraft:dirt"
+        || g_transport_str == "minecraft:coarse_dirt"
+        || g_transport_str == "minecraft:rooted_dirt"
+        || g_transport_str == "minecraft:podzol"
+        || g_transport_str == "minecraft:mycelium"
+        || g_transport_str == "minecraft:dirt_path"
+        || g_transport_str == "minecraft:farmland" {
         return java_packets::SOUND_EVENT_BLOCK_GRASS_FALL;
     }
-    return match sound::block_sound_group(bname) {
+    return match sound::block_sound_group(g_transport_str) {
         Grass => java_packets::SOUND_EVENT_BLOCK_GRASS_FALL,
         Straw => java_packets::SOUND_EVENT_BLOCK_GRASS_FALL,
         Wood => java_packets::SOUND_EVENT_BLOCK_WOOD_FALL,
@@ -787,15 +892,7 @@ fn sync_player_fall_damage(s: Server&, pmgr: player::Manager&, idx: i64, fdmg: f
     java_packets::encode_registered_player_sound(g_contact_near, fall_snd, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
     java_packets::encode_registered_player_sound(
         g_contact_near, block_fall_snd, p.x, p.y, p.z, 0.5, 0.75, random_seed() as! i64);
-    for &c in s.conns {
-        if c.fd < 0 || c.state != ConnState.Play || c.entity_id == p.entity_id
-            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-        let viewer .= pmgr.players[c.player_idx];
-        let dx = viewer.x - p.x;
-        let dy = viewer.y - p.y;
-        let dz = viewer.z - p.z;
-        if dx * dx + dy * dy + dz * dz < SOUND_RADIUS_SQ { send_conn(c, g_contact_near); }
-    }
+    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
 
     g_transport_pkt.clear();
     java_packets::encode_contact_damage_event(g_transport_pkt, p.entity_id, java_packets::DAMAGE_TYPE_FALL);
@@ -809,15 +906,7 @@ fn sync_player_fall_damage(s: Server&, pmgr: player::Manager&, idx: i64, fdmg: f
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, hurt_snd, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
-    for &c in s.conns {
-        if c.fd < 0 || c.state != ConnState.Play || c.entity_id == p.entity_id
-            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-        let viewer .= pmgr.players[c.player_idx];
-        let dx = viewer.x - p.x;
-        let dy = viewer.y - p.y;
-        let dz = viewer.z - p.z;
-        if dx * dx + dy * dy + dz * dz < SOUND_RADIUS_SQ { send_conn(c, g_contact_near); }
-    }
+    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
 
     if !p.alive {
         // Observed Java 26.3 fatal fall death tick order:
@@ -920,15 +1009,7 @@ fn broadcast_player_attack_sound(
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, atk_snd, atk.x, atk.y, atk.z, 1.0, 1.0, random_seed() as! i64);
-    for &c in s.conns {
-        if c.fd < 0 || c.state != ConnState.Play
-            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-        let viewer .= pmgr.players[c.player_idx];
-        let dx = viewer.x - atk.x;
-        let dy = viewer.y - atk.y;
-        let dz = viewer.z - atk.z;
-        if dx * dx + dy * dy + dz * dz < SOUND_RADIUS_SQ { send_conn(c, g_contact_near); }
-    }
+    broadcast_play_nearby(s, pmgr, -1, atk.x, atk.y, atk.z, SOUND_RADIUS_SQ, g_contact_near);
 }
 
 // Observed Java 26.3 PvP melee hit feedback order:
@@ -987,15 +1068,7 @@ fn sync_player_melee_hit(
     g_contact_near.clear();
     java_packets::encode_registered_player_sound(
         g_contact_near, hurt_snd, vt.x, vt.y, vt.z, 1.0, voice_pitch_random(1.0), random_seed() as! i64);
-    for &c in s.conns {
-        if c.fd < 0 || c.state != ConnState.Play || c.entity_id == vt.entity_id
-            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-        let viewer .= pmgr.players[c.player_idx];
-        let dx = viewer.x - vt.x;
-        let dy = viewer.y - vt.y;
-        let dz = viewer.z - vt.z;
-        if dx * dx + dy * dy + dz * dz < SOUND_RADIUS_SQ { send_conn(c, g_contact_near); }
-    }
+    broadcast_play_nearby(s, pmgr, vt.entity_id, vt.x, vt.y, vt.z, SOUND_RADIUS_SQ, g_contact_near);
 
     // 4. attack sound at attacker position to all nearby players (including victim & attacker)
     broadcast_player_attack_sound(s, pmgr, attacker_idx, dealt > 0.0, is_crit, is_knockback, is_sweep, cd_strength);
@@ -1083,15 +1156,7 @@ fn sync_player_fire_extinguished(s: Server&, pmgr: player::Manager&, idx: i64) {
     java_packets::encode_registered_player_sound(g_transport_pkt, java_packets::SOUND_EVENT_PLAYER_SPLASH,
         p.x, p.y, p.z, 0.01568, splash_pitch, random_seed() as! i64);
     const SPLASH_RADIUS_SQ: f64 = 16.0 * 16.0;
-    for &c in s.conns {
-        if c.fd < 0 || c.state != ConnState.Play || c.entity_id == p.entity_id
-            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-        let viewer .= pmgr.players[c.player_idx];
-        let dx = viewer.x - p.x;
-        let dy = viewer.y - p.y;
-        let dz = viewer.z - p.z;
-        if dx * dx + dy * dy + dz * dz < SPLASH_RADIUS_SQ { send_conn(c, g_transport_pkt); }
-    }
+    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SPLASH_RADIUS_SQ, g_transport_pkt);
 
     let extinguish_roll = (random_seed() & 0xFFFFFF) / 16777216.0;
     let extinguish_pitch: f32 = 1.5 + extinguish_roll * 0.5;
@@ -1242,11 +1307,11 @@ fn send_mob_effect_flags(s: Server&, entity_id: i32, effect_id: i32, amplifier: 
 fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason: const u8[:]) -> bool {
     for &c in s.conns {
         if c.fd >= 0 && config::eq_ignore_case(c.username, username) {
-            var notice: u8[>..] = [];
-            format(notice, "Kicked: ", reason);
-            var cpkt: u8[>..] = [];
-            java_packets::encode_system_chat_colored(cpkt, notice, "red", false);
-            send_conn(c, cpkt);
+            g_transport_str.clear();
+            format(g_transport_str, "Kicked: ", reason);
+            g_transport_pkt.clear();
+            java_packets::encode_system_chat_colored(g_transport_pkt, g_transport_str, "red", false);
+            send_conn(c, g_transport_pkt);
             if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
                 pmgr.players[c.player_idx].online = false;
             }

@@ -195,7 +195,7 @@ fn broadcast_game_packet_except(s: Server&, exclude_idx: i64, batch_payload: con
 }
 
 fn has_magic(data: const u8[:], at: i64) -> bool {
-    if at + 16 > data.len { return false; }
+    if at < 0 || at + 16 > data.len { return false; }
     for i in 16 {
         if data[at + i] != RAKNET_MAGIC[i] { return false; }
     }

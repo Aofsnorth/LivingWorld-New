@@ -27,6 +27,11 @@ import protocol.java.play_world_break;
 import protocol.java.play_world_place;
 import protocol.java.play_actions_slots;
 
+// Module-level reusable scratch buffers for 20 Hz Java movement/interaction hot paths.
+var g_pw_pkt:          u8[>..]                      = [];
+var g_pw_str:          u8[>..]                      = [];
+var g_pw_dripleaf_evs: interact::DripleafEvent[>..] = [];
+
 fn validate_java_move(
     c:         JavaConn&,
     nx:        f64,
@@ -67,9 +72,9 @@ fn validate_java_move(
         let max_dist_sq: f64 = if p0.elytra_flying { 300.0 } else { 100.0 };
         if !(dist_sq <= max_dist_sq) {
             player::mark_server_teleport(pmgr.players[c.player_idx], p0.x, p0.y, p0.z, 600000000);
-            var sb: u8[>..] = [];
-            java_packets::encode_sync_player_pos(sb, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, 999);
-            send_conn(c, sb);
+            g_pw_pkt.clear();
+            java_packets::encode_sync_player_pos(g_pw_pkt, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, 999);
+            send_conn(c, g_pw_pkt);
             return false;
         }
     }
@@ -82,9 +87,9 @@ fn validate_java_move(
     let ac_mult = player::movement_anticheat_mult(pmgr.players[c.player_idx], w);
     if !just_acked_tp && !anticheat::check_player_move_dt(p0.username, p0.x, p0.y, p0.z, nx, ny, nz, yaw, pitch, p0.sprinting, p0.on_ground && on_ground, ac_exempt, move_dt, ac_mult) {
         player::mark_server_teleport(pmgr.players[c.player_idx], p0.x, p0.y, p0.z, 600000000);
-        var sb: u8[>..] = [];
-        java_packets::encode_sync_player_pos(sb, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, 999);
-        send_conn(c, sb);
+        g_pw_pkt.clear();
+        java_packets::encode_sync_player_pos(g_pw_pkt, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, 999);
+        send_conn(c, g_pw_pkt);
         return false;
     }
     pmgr.players[c.player_idx].last_move_ns = now_ns;
@@ -106,12 +111,12 @@ fn count_java_players_on_plate(pmgr: player::Manager&, bx: i32, by: i32, bz: i32
 }
 
 fn java_plate_sound(blk: u16, on: bool) -> const u8[:] {
-    var bname: u8[>..] = [];
-    blocks::append_name(blk, bname);
-    if bname == "minecraft:light_weighted_pressure_plate" || bname == "minecraft:heavy_weighted_pressure_plate" {
+    g_pw_str.clear();
+    blocks::append_name(blk, g_pw_str);
+    if g_pw_str == "minecraft:light_weighted_pressure_plate" || g_pw_str == "minecraft:heavy_weighted_pressure_plate" {
         return if on { "minecraft:block.metal_pressure_plate.click_on" } else { "minecraft:block.metal_pressure_plate.click_off" };
     }
-    if bname == "minecraft:stone_pressure_plate" || bname == "minecraft:polished_blackstone_pressure_plate" {
+    if g_pw_str == "minecraft:stone_pressure_plate" || g_pw_str == "minecraft:polished_blackstone_pressure_plate" {
         return if on { "minecraft:block.stone_pressure_plate.click_on" } else { "minecraft:block.stone_pressure_plate.click_off" };
     }
     return if on { "minecraft:block.wooden_pressure_plate.click_on" } else { "minecraft:block.wooden_pressure_plate.click_off" };
@@ -162,10 +167,10 @@ fn check_java_pressure_plate(
     if redstone::press_pressure_plate(w, px, py, pz, eff_cnt, true) {
         let new_st = world::get_block(w, px, py, pz);
         broadcast_block_update(s, px, py, pz, new_st);
-        var psnd: u8[>..] = [];
+        g_pw_pkt.clear();
         let sname = java_plate_sound(new_st, true);
-        java_packets::encode_sound(psnd, sname, 4, px + 0.5, py + 0.5, pz + 0.5, 0.3, 1.0, 0);
-        broadcast_play(s, psnd);
+        java_packets::encode_sound(g_pw_pkt, sname, 4, px + 0.5, py + 0.5, pz + 0.5, 0.3, 1.0, 0);
+        broadcast_play(s, g_pw_pkt);
         trigger_redstone_and_tnt(s, w, pmgr, px, py, pz);
     }
 }
@@ -204,11 +209,11 @@ fn check_java_big_dripleaf(
     let py = floor(ny - 0.1) as i32;
     let pz = floor(nz) as i32;
 
-    var evs: interact::DripleafEvent[>..] = [];
+    g_pw_dripleaf_evs.clear();
     // Step-off check on previous cell (and exact feet cell)
     if ox != px || oy != py || oz != pz {
         if interact::is_big_dripleaf(world::get_block(w, ox, oy, oz)) && count_java_players_on_dripleaf(pmgr, ox, oy, oz) == 0 {
-            let _ = interact::step_big_dripleaf(w, ox, oy, oz, false, evs);
+            let _ = interact::step_big_dripleaf(w, ox, oy, oz, false, g_pw_dripleaf_evs);
         }
     }
 
@@ -216,21 +221,21 @@ fn check_java_big_dripleaf(
     let p_cur = pmgr.players[c.player_idx];
     if p_cur.gamemode != 3 && p_cur.alive && p_cur.health > 0.0 {
         if interact::is_big_dripleaf(world::get_block(w, px, py, pz)) {
-            let _ = interact::step_big_dripleaf(w, px, py, pz, true, evs);
+            let _ = interact::step_big_dripleaf(w, px, py, pz, true, g_pw_dripleaf_evs);
         } else {
             let py2 = floor(ny + 0.05) as i32;
             if py2 != py && interact::is_big_dripleaf(world::get_block(w, px, py2, pz)) {
-                let _ = interact::step_big_dripleaf(w, px, py2, pz, true, evs);
+                let _ = interact::step_big_dripleaf(w, px, py2, pz, true, g_pw_dripleaf_evs);
             }
         }
     }
 
-    for &ev in evs {
+    for &ev in g_pw_dripleaf_evs {
         broadcast_block_update(s, ev.x, ev.y, ev.z, ev.new_state);
         if ev.has_sound && ev.java_sound.len > 0 {
-            var dsnd: u8[>..] = [];
-            java_packets::encode_sound(dsnd, ev.java_sound, 4, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch, 0);
-            broadcast_play(s, dsnd);
+            g_pw_pkt.clear();
+            java_packets::encode_sound(g_pw_pkt, ev.java_sound, 4, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch, 0);
+            broadcast_play(s, g_pw_pkt);
         }
     }
 }
@@ -265,12 +270,12 @@ fn finish_java_move(
     if player::advance_step_distance(pmgr.players[c.player_idx], old_x, old_z, nx, nz, on_ground) {
         let step_blk = player::step_block_under_feet(w, nx, ny, nz);
         if step_blk != blocks::AIR {
-            var sbname: u8[>..] = [];
-            blocks::append_name(step_blk, sbname);
-            let step_snd = sound::block_step_sound(sbname);
-            var spkt: u8[>..] = [];
-            java_packets::encode_sound(spkt, step_snd, 7, nx, ny, nz, 0.15, 1.0, 0);
-            broadcast_play_except(s, c.fd, spkt);
+            g_pw_str.clear();
+            blocks::append_name(step_blk, g_pw_str);
+            let step_snd = sound::block_step_sound(g_pw_str);
+            g_pw_pkt.clear();
+            java_packets::encode_sound(g_pw_pkt, step_snd, 7, nx, ny, nz, 0.15, 1.0, 0);
+            broadcast_play_except(s, c.fd, g_pw_pkt);
             if s.pending_effects.len < 32 {
                 s.pending_effects.push(JavaEffectRelay {
                     kind:      3,
@@ -296,13 +301,13 @@ fn finish_java_move(
         pump_chunk_queue(c, w, 4);
     }
     if nx == old_x && ny == old_y && nz == old_z && on_ground == was_on_ground && !with_head { return; }
-    var mv: u8[>..] = [];
+    g_pw_pkt.clear();
     let p_end = pmgr.players[c.player_idx];
-    java_packets::encode_entity_position_sync(mv, p_end.entity_id, nx, ny, nz, p_end.yaw, p_end.pitch, on_ground);
+    java_packets::encode_entity_position_sync(g_pw_pkt, p_end.entity_id, nx, ny, nz, p_end.yaw, p_end.pitch, on_ground);
     if with_head {
-        java_packets::encode_rotate_head(mv, p_end.entity_id, p_end.yaw);
+        java_packets::encode_rotate_head(g_pw_pkt, p_end.entity_id, p_end.yaw);
     }
-    broadcast_play_except(s, c.fd, mv);
+    broadcast_play_except(s, c.fd, g_pw_pkt);
 }
 
 fn handle_play_use_item_on_inner(
@@ -733,9 +738,9 @@ fn handle_play_use_item_on(
     handle_play_use_item_on_inner(s, c, hand, bx, by, bz, face, cy, w, pmgr, drop_store, mobs, containers);
     // Send BlockChangedAck AFTER all BlockUpdate / container / inventory sync packets so
     // the Java 1.19+ BlockStatePredictionHandler confirms placed blocks instead of rolling them back.
-    var ack: u8[>..] = [];
-    java_packets::encode_block_changed_ack(ack, seq);
-    send_conn(c, ack);
+    g_pw_pkt.clear();
+    java_packets::encode_block_changed_ack(g_pw_pkt, seq);
+    send_conn(c, g_pw_pkt);
 }
 
 fn handle_play_world(
@@ -815,10 +820,10 @@ fn handle_play_world(
             } else {
                 pmgr.players[c.player_idx].on_ground = on_ground;
             }
-            var rot: u8[>..] = [];
-            java_packets::encode_move_entity_rot(rot, pmgr.players[c.player_idx].entity_id, yaw, pitch, on_ground);
-            java_packets::encode_rotate_head(rot, pmgr.players[c.player_idx].entity_id, yaw);
-            broadcast_play_except(s, c.fd, rot);
+            g_pw_pkt.clear();
+            java_packets::encode_move_entity_rot(g_pw_pkt, pmgr.players[c.player_idx].entity_id, yaw, pitch, on_ground);
+            java_packets::encode_rotate_head(g_pw_pkt, pmgr.players[c.player_idx].entity_id, yaw);
+            broadcast_play_except(s, c.fd, g_pw_pkt);
         }
     } else if pid == java_packets::SB_PLAY_MOVE_STATUS {
         let og, ok = java_packets::decode_move_status(payload);
@@ -860,9 +865,9 @@ fn handle_play_world(
             }
             if changed {
                 pmgr.players[c.player_idx].meta_dirty = true;
-                var mp: u8[>..] = [];
-                java_packets::encode_player_metadata(mp, pmgr.players[c.player_idx]);
-                broadcast_play_except(s, c.fd, mp);
+                g_pw_pkt.clear();
+                java_packets::encode_player_metadata(g_pw_pkt, pmgr.players[c.player_idx]);
+                broadcast_play_except(s, c.fd, g_pw_pkt);
             }
         }
     } else if pid == java_packets::SB_PLAY_PLAYER_INPUT {
@@ -887,9 +892,9 @@ fn handle_play_world(
             }
             if changed {
                 pmgr.players[c.player_idx].meta_dirty = true;
-                var mp: u8[>..] = [];
-                java_packets::encode_player_metadata(mp, pmgr.players[c.player_idx]);
-                broadcast_play_except(s, c.fd, mp);
+                g_pw_pkt.clear();
+                java_packets::encode_player_metadata(g_pw_pkt, pmgr.players[c.player_idx]);
+                broadcast_play_except(s, c.fd, g_pw_pkt);
             }
             // Fall through to handle_play_actions for vehicle dismount / steering input
             if pmgr.players[c.player_idx].riding_entity_id > 0 {

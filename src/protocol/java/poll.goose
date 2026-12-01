@@ -115,32 +115,32 @@ fn disconnect_java_conn(
             }
         }
         if w.persistence_on {
-            var pdata_dir: u8[>..] = [];
-            format(pdata_dir, w.save_dir, "/playerdata");
-            let _ = player_persistence::save_player_by_uuid(pdata_dir, pmgr.players[c.player_idx]);
+            g_poll_pkt.clear();
+            format(g_poll_pkt, w.save_dir, "/playerdata");
+            let _ = player_persistence::save_player_by_uuid(g_poll_pkt, pmgr.players[c.player_idx]);
         }
         pmgr.players[c.player_idx].online = false;
         let dc_boat = boat::dismount_player(pmgr.players[c.player_idx].entity_id, boat::ORIGIN_JAVA);
         if dc_boat > 0 {
             pmgr.players[c.player_idx].riding_entity_id = -1;
-            var dsp: u8[>..] = [];
-            java_packets::encode_set_passengers(dsp, dc_boat, 0);
-            broadcast_play(s, dsp);
+            g_poll_pkt.clear();
+            java_packets::encode_set_passengers(g_poll_pkt, dc_boat, 0);
+            broadcast_play(s, g_poll_pkt);
         }
-        var dmsg: u8[>..] = [];
+        g_poll_pkt.clear();
         if reason.len > 0 {
-            format(dmsg, "Player ", c.username, " disconnected (Java: ", reason, ")");
+            format(g_poll_pkt, "Player ", c.username, " disconnected (Java: ", reason, ")");
         } else {
-            format(dmsg, "Player ", c.username, " disconnected (Java)");
+            format(g_poll_pkt, "Player ", c.username, " disconnected (Java)");
         }
-        logging::info("java", dmsg);
-        var rem: u8[>..] = [];
-        java_packets::encode_player_info_remove(rem, pmgr.players[c.player_idx].uuid);
-        java_packets::encode_remove_entity(rem, pmgr.players[c.player_idx].entity_id);
-        broadcast_play(s, rem);
-        var leave_msg: u8[>..] = [];
-        format(leave_msg, c.username, " left the game");
-        broadcast_system_chat_colored(s, leave_msg, "yellow");
+        logging::info("java", g_poll_pkt);
+        g_poll_pkt.clear();
+        java_packets::encode_player_info_remove(g_poll_pkt, pmgr.players[c.player_idx].uuid);
+        java_packets::encode_remove_entity(g_poll_pkt, pmgr.players[c.player_idx].entity_id);
+        broadcast_play(s, g_poll_pkt);
+        g_poll_pkt.clear();
+        format(g_poll_pkt, c.username, " left the game");
+        broadcast_system_chat_colored(s, g_poll_pkt, "yellow");
         let _ = plugin::emit_actor(plugin::EventKind.PlayerLeave, c.username);
         anticheat::forget(anticheat::g_engine, c.username);
     }
@@ -158,9 +158,7 @@ fn compact_rx_buf(c: JavaConn&) {
     for i in keep {
         c.rx_buf[i] = c.rx_buf[head + i];
     }
-    while c.rx_buf.len > keep {
-        let _ = c.rx_buf.pop();
-    }
+    c.rx_buf.resize(keep);
     c.rx_head = 0;
 }
 
@@ -206,9 +204,35 @@ fn poll(
     }
 
     let send_ka = (s.tick_count % 200) == 0;
+    var ka_preframed = false;
+    var ka_raw_direct = false;
     if send_ka {
-        g_ka_pkt.clear();
-        java_packets::encode_keep_alive(g_ka_pkt, s.tick_count);
+        var ka_shared_thresh: i32 = -1;
+        var ka_has_play = false;
+        var ka_all_same = true;
+        for &c in s.conns {
+            if c.fd >= 0 && c.state == ConnState.Play {
+                if !ka_has_play {
+                    ka_shared_thresh = c.compression_threshold;
+                    ka_has_play = true;
+                } else if c.compression_threshold != ka_shared_thresh {
+                    ka_all_same = false;
+                    break;
+                }
+            }
+        }
+        if ka_has_play && ka_all_same && ka_shared_thresh >= 0 {
+            g_poll_pkt.clear();
+            java_packets::encode_keep_alive(g_poll_pkt, s.tick_count);
+            frame_compressed_into(g_ka_pkt, g_poll_pkt, ka_shared_thresh);
+            ka_preframed = true;
+        } else {
+            g_ka_pkt.clear();
+            java_packets::encode_keep_alive(g_ka_pkt, s.tick_count);
+            if ka_has_play && ka_all_same && ka_shared_thresh < 0 {
+                ka_raw_direct = true;
+            }
+        }
     }
 
     for &c in s.conns {
@@ -253,7 +277,13 @@ fn poll(
                         send_observers_then_owner(s, pmgr.players[pidx].entity_id, g_poll_pkt);
                     }
                 }
-                if send_ka { send_conn(c, g_ka_pkt); }
+                if send_ka {
+                    if ka_preframed || ka_raw_direct {
+                        tx_append(c, g_ka_pkt);
+                    } else {
+                        send_conn(c, g_ka_pkt);
+                    }
+                }
             },
             _ => {},
         }
