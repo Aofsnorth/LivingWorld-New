@@ -2,8 +2,9 @@
 // random_tick_speed (0/3/64 + LCG), leaf decay & distance recomputation,
 // grass/mycelium spread & death, ice/snow melting, copper oxidation & waxed immunity,
 // vines/weeping/twisting/cave vines, budding amethyst, and sculk random-tick no-op.
+namespace test_bp6_randomticks;
+
 import std;
-import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.world.chunk;
@@ -239,8 +240,4 @@ fn run_all() {
     test_copper_oxidation_and_waxed_immunity();
     test_vines_amethyst_and_sculk();
     print("[PASS] test_bp6_randomticks");
-}
-
-fn main() {
-    run_all();
 }

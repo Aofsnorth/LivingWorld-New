@@ -1,12 +1,13 @@
 // IT4+IT5+IT6 Item Entities, XP Orbs & Consumables vanilla Java 26.3 parity unit tests.
 
+namespace test_area07_it456_drops_food;
+
 import std;
-import lw from "../src";
 import lw.gameplay.item;
 import lw.gameplay.experience;
 import lw.entity.drops;
 
-fn main() {
+fn run_all() {
     // Exact Vanilla Java 26.3 float32 XP accumulation (550 points -> level 19)
     let xp550 = experience::add_points(experience::State {}, 550);
     assert(xp550.total_xp == 550);

@@ -1,6 +1,7 @@
 // WS5: Bedrock 26.66 LevelDB Keys, level.dat Header & Cross-Edition Save Compatibility Tests
+namespace test_area12_ws5_bedrock_save;
+
 import std;
-import lw from "../src";
 import lw.gameplay.blocks;
 import lw.world.chunk;
 import lw.world.convert;
@@ -67,7 +68,7 @@ fn test_subchunk_v9_roundtrip() {
     assert(chunk::get_block(c2, 2, 0, 3) == blocks::OBSIDIAN);
 }
 
-fn main() {
+fn run_all() {
     test_leveldb_key_encoding();
     test_leveldat_header_and_cross_edition_meta();
     test_subchunk_v9_roundtrip();

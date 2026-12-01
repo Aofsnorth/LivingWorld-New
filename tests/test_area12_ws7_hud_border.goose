@@ -6,9 +6,10 @@
 //   4. Titles (title, subtitle, actionbar, times i32be vs ZigZag32, clear/reset)
 //   5. Tab list (header/footer, PlayerInfoUpdate/Remove, PlayerList 0x3F, SetHud 0x134) & HUD sync.
 
+namespace test_area12_ws7_hud_border;
+
 import std;
 import binary;
-import lw from "../src";
 import lw.core.version;
 import lw.entity.player;
 import lw.entity.boss;
@@ -654,8 +655,4 @@ fn run_all() {
     test_titles_existing_bedrock_and_oracle_java();
     test_tablist_player_info_and_hud_sync();
     print("[PASS] test_area12_ws7_hud_border");
-}
-
-fn main() {
-    run_all();
 }

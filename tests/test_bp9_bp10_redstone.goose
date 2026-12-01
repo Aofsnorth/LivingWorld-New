@@ -5,8 +5,9 @@
 // (8 toggles / 60t), lever, wood/stone buttons (30t/20t), pressure plates (wood/stone/light/heavy),
 // daylight detector (normal/inverted), target block, and observer 2-tick pulse.
 
+namespace test_bp9_bp10_redstone;
+
 import std;
-import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
@@ -404,7 +405,7 @@ fn test_observer_pulse() {
     assert(redstone::wire_power_of(world::get_block(w, 3, 5, 100)) == 0);
 }
 
-fn main() {
+fn run_all() {
     print("=== BP9+BP10 Redstone Component Parity Tests ===");
     test_power_and_transparent_diode();
     test_repeater_delays_locking_and_priority();

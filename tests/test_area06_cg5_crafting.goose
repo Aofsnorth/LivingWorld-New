@@ -1,11 +1,12 @@
 // CG5 Crafting & Crafter block vanilla Java 26.3 parity unit tests.
 
+namespace test_area06_cg5_crafting;
+
 import std;
-import lw from "../src";
 import lw.gameplay.item;
 import lw.gameplay.crafting;
 
-fn main() {
+fn run_all() {
     assert(crafting::crafter_remaining_item(item::id_by_name("minecraft:milk_bucket")) == item::id_by_name("minecraft:bucket"));
     assert(crafting::crafter_remaining_item(item::id_by_name("minecraft:honey_bottle")) == item::id_by_name("minecraft:glass_bottle"));
 

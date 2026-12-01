@@ -1,6 +1,7 @@
 // WS2: Dimensions, Nether/End Portals & End Gateway Parity Tests (Java 26.3 / Bedrock 26.66)
+namespace test_area12_ws2_portals;
+
 import std;
-import lw from "../src";
 import lw.core.config;
 import lw.world.world;
 import lw.world.dimension;
@@ -116,7 +117,7 @@ fn test_nether_portal_frame_validation() {
     assert(!dimension::is_valid_nether_portal(w, 4, 70, 4));
 }
 
-fn main() {
+fn run_all() {
     test_dimension_specs();
     test_nether_8_to_1_scaling_and_clamping();
     test_portal_transitions_and_end_platform();

@@ -1,6 +1,7 @@
 // FX3: Animations, Entity Metadata Indices & Poses Parity Tests (Java 26.3 / Bedrock 26.66)
+namespace test_area13_fx3_anim_meta;
+
 import std;
-import lw from "../src";
 import lw.entity.sound;
 import lw.protocol.java_packets;
 
@@ -74,7 +75,7 @@ fn test_java_26_3_synched_data_indices() {
     assert(sound::SHARED_FLAG_FALL_FLYING == 0x80);
 }
 
-fn main() {
+fn run_all() {
     test_entity_animations_mapping();
     test_poses_and_player_hitboxes();
     test_java_26_3_synched_data_indices();

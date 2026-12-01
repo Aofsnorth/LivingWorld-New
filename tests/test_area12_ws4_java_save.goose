@@ -1,6 +1,7 @@
 // WS4: Java 26.3 Chunk Ticket Levels & Anvil/LWR2 Persistence Tests (DataVersion 5023)
+namespace test_area12_ws4_java_save;
+
 import std;
-import lw from "../src";
 import lw.gameplay.blocks;
 import lw.world.chunk;
 import lw.world.persistence;
@@ -68,7 +69,7 @@ fn test_anvil_5023_and_lwr2_v6_roundtrip() {
     assert(err.len > 0);
 }
 
-fn main() {
+fn run_all() {
     test_ticket_levels_and_propagation();
     test_anvil_5023_and_lwr2_v6_roundtrip();
     print("[PASS] test_area12_ws4_java_save (2 suites)\n");

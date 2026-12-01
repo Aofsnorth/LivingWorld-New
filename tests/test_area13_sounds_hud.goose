@@ -2,10 +2,11 @@
 // Wilderness Bound 26.3 block sound groups, particle IDs, entity animations, 128x128 maps,
 // explorer map markers (abandoned_camp), and TUI protocol/MSPT/TPS banner formatting.
 
+namespace test_area13_sounds_hud;
+
 import std;
 import binary;
 import os;
-import lw from "../src";
 import lw.core.config;
 import lw.core.net;
 import lw.entity.mob;
@@ -843,8 +844,4 @@ fn run_all() {
     test_bedrock_attack_cooldown_hud_and_pack();
     test_boss_cooldown_event_and_pack();
     print("[PASS] test_area13_sounds_hud");
-}
-
-fn main() {
-    run_all();
 }
