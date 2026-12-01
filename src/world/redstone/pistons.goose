@@ -302,10 +302,13 @@ fn add_block_line(
     let dz = dir_dz(push_dir);
 
     // 1. Walk backwards along -push_dir while blocks adhere via slime/honey
+    // Vanilla PistonStructureResolver.addBlockLine loops `while (isSticky(blockState))`
+    // so a non-sticky block (e.g. stone) stops the backward pull chain and never pulls
+    // another slime/honey block behind it, and stops if a block is already in `to_push`.
     var back_count: i32 = 1;
     var cur_blk = start_blk;
     if is_sticky_block(cur_blk) {
-        while true {
+        while is_sticky_block(cur_blk) {
             let bx = ox - dx * back_count;
             let by = oy - dy * back_count;
             let bz = oz - dz * back_count;
@@ -314,7 +317,8 @@ fn add_block_line(
             if blocks::is_air_like(cur_blk) ||
                !can_stick_to_each_other(prev_blk, cur_blk) ||
                !can_push_block_at(w, bx, by, bz, false, false) ||
-               (bx == px && by == py && bz == pz) {
+               (bx == px && by == py && bz == pz) ||
+               find_pos_in_list(to_push, bx, by, bz) >= 0 {
                 break;
             }
             back_count++;
@@ -411,30 +415,43 @@ fn resolve_piston_structure(
         return false;
     }
 
-    // BFS expand lateral sticky branches from every slime/honey block in `to_push`
+    // BFS expand lateral sticky branches from every slime/honey block in `to_push`.
+    // Track expanded coordinates because `reorder_push_at_collision` may move newly
+    // added blocks to indices earlier than `idx`.
     let opp_push = dir_opposite(push_dir);
-    var idx: i64 = 0;
-    while idx < to_push.len {
-        let bp = to_push[idx];
-        idx++;
-        let blk = world::get_block(w, bp.x, bp.y, bp.z);
-        if !is_sticky_block(blk) { continue; }
+    var expanded: BlockPos[>..] = [];
+    var made_progress = true;
+    while made_progress {
+        made_progress = false;
+        var idx: i64 = 0;
+        while idx < to_push.len {
+            let bp = to_push[idx];
+            idx++;
+            if find_pos_in_list(expanded, bp.x, bp.y, bp.z) >= 0 { continue; }
+            expanded.push(bp);
+            let blk = world::get_block(w, bp.x, bp.y, bp.z);
+            if !is_sticky_block(blk) { continue; }
 
-        for d in 6 {
-            let dir = d as u8;
-            if dir == push_dir || dir == opp_push { continue; }
-            let nx = bp.x + dir_dx(dir);
-            let ny = bp.y + dir_dy(dir);
-            let nz = bp.z + dir_dz(dir);
-            if nx == px && ny == py && nz == pz { continue; }
-            if ny < -64 || ny > 319 { continue; }
-            let nblk = world::get_block(w, nx, ny, nz);
-            if blocks::is_air_like(nblk) { continue; }
-            if !can_stick_to_each_other(blk, nblk) { continue; }
-            if is_destroyable_by_piston(nblk) { continue; }
-            if is_immovable_by_piston(nblk) { return false; }
-            if !add_block_line(w, px, py, pz, push_dir, nx, ny, nz, to_push, to_destroy) {
-                return false;
+            let prev_len = to_push.len;
+            for d in 6 {
+                let dir = d as u8;
+                if dir == push_dir || dir == opp_push { continue; }
+                let nx = bp.x + dir_dx(dir);
+                let ny = bp.y + dir_dy(dir);
+                let nz = bp.z + dir_dz(dir);
+                if nx == px && ny == py && nz == pz { continue; }
+                if ny < -64 || ny > 319 { continue; }
+                let nblk = world::get_block(w, nx, ny, nz);
+                if blocks::is_air_like(nblk) { continue; }
+                if !can_stick_to_each_other(blk, nblk) { continue; }
+                if is_destroyable_by_piston(nblk) { continue; }
+                if is_immovable_by_piston(nblk) { return false; }
+                if !add_block_line(w, px, py, pz, push_dir, nx, ny, nz, to_push, to_destroy) {
+                    return false;
+                }
+            }
+            if to_push.len != prev_len {
+                made_progress = true;
             }
         }
     }
@@ -657,6 +674,7 @@ fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chang
     for bp in to_push {
         world::set_block(w, bp.x, bp.y, bp.z, blocks::AIR);
         changed.push(ChangedBlock { x: bp.x, y: bp.y, z: bp.z, state: blocks::AIR });
+        let _ = notify_observers(w, bp.x, bp.y, bp.z);
     }
 
     // 3. Place B36 (`moving_piston`) at each destination and schedule 2-tick completion
