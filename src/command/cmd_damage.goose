@@ -143,13 +143,17 @@ fn mob_matches_filter(m: mob::MobEntity&, f: SelectorFilter&, ox: f64, oy: f64, 
     return true;
 }
 
-// Resolve an @e[...] or @n[...] target selector against living mobs in mob::Store.
-fn resolve_mob_targets(
+// Resolve an @e[...] or @n[...] target selector against living mobs in mob::Store at an explicit origin.
+fn resolve_mob_targets_at(
     mobs:   mob::Store&,
     pmgr:   player::Manager&,
     sender: const u8[:],
     token:  const u8[:],
+    base_x: f64,
+    base_y: f64,
+    base_z: f64,
 ) -> TargetList, bool {
+    let _ = pmgr.players.len;
     var out = TargetList {};
     if token.len == 0 { return out, false; }
     if token[0] != '@' { return out, true; }
@@ -158,7 +162,9 @@ fn resolve_mob_targets(
     if !ok { return out, false; }
     if f.kind != 'e' && f.kind != 'n' { return out, true; }
 
-    var ox, oy, oz = sender_pos(pmgr, sender);
+    var ox = base_x;
+    var oy = base_y;
+    var oz = base_z;
     if f.has_x { ox = f.ox; }
     if f.has_y { oy = f.oy; }
     if f.has_z { oz = f.oz; }
@@ -224,6 +230,17 @@ fn resolve_mob_targets(
         out.indices.push(cand_idx[i]);
     }
     return out, true;
+}
+
+// Resolve an @e[...] or @n[...] target selector against living mobs in mob::Store from sender_pos.
+fn resolve_mob_targets(
+    mobs:   mob::Store&,
+    pmgr:   player::Manager&,
+    sender: const u8[:],
+    token:  const u8[:],
+) -> TargetList, bool {
+    let sx, sy, sz = sender_pos(pmgr, sender);
+    return resolve_mob_targets_at(mobs, pmgr, sender, token, sx, sy, sz);
 }
 
 struct ParsedDamageCmd {
@@ -416,7 +433,7 @@ fn apply_damage_to_player(
     attacker_name: const u8[:],
     res:           CommandResult&,
 ) -> bool {
-    if !p.alive || p.gamemode == 3 {
+    if !p.alive || parsed.amount <= 0.0 {
         return fail_cmd(res, "Unable to apply damage");
     }
 
@@ -424,7 +441,7 @@ fn apply_damage_to_player(
     let bypass_armor = damage_type_bypasses_armor(parsed.dtype);
 
     if !bypass_invuln {
-        if p.gamemode == 1 || p.invuln_ticks > 0 {
+        if p.gamemode == 1 || p.gamemode == 3 || p.invuln_ticks > 0 {
             return fail_cmd(res, "Unable to apply damage");
         }
         if damage_type_is_fire(parsed.dtype) && player::has_effect(p, player::EFFECT_FIRE_RESISTANCE) {
@@ -432,27 +449,30 @@ fn apply_damage_to_player(
         }
     }
 
-    var dealt: f64 = 0.0;
-    if parsed.amount > 0.0 {
-        if bypass_invuln {
+    if bypass_invuln {
+        if p.gamemode == 3 {
+            // #minecraft:bypasses_invulnerability (out_of_world, generic_kill) damages spectators in Java 26.3.
+            p.gamemode = 1;
             let _ = player::apply_env_damage(p, parsed.amount as f32, parsed.dtype, true);
-            if attacker_name.len > 0 {
-                player::record_damage_cause(p, parsed.dtype, attacker_name);
-            }
-            dealt = parsed.amount;
+            p.gamemode = 3;
         } else {
+            let _ = player::apply_env_damage(p, parsed.amount as f32, parsed.dtype, true);
+        }
+        if attacker_name.len > 0 {
             player::record_damage_cause(p, parsed.dtype, attacker_name);
-            dealt = player::apply_damage_with_epf(p, parsed.amount, false, bypass_armor, 0);
-            if dealt <= 0.0 {
-                return fail_cmd(res, "Unable to apply damage");
-            }
+        }
+    } else {
+        player::record_damage_cause(p, parsed.dtype, attacker_name);
+        let dealt = player::apply_damage_with_epf(p, parsed.amount, false, bypass_armor, 0);
+        if dealt <= 0.0 {
+            return fail_cmd(res, "Unable to apply damage");
         }
     }
 
     res.action = CommandActionKind.DamageTarget;
     set_target(res, p.username);
     set_extra(res, parsed.dtype);
-    res.arg_i32 = dealt as i32;
+    res.arg_i32 = 1;
     if parsed.has_at {
         res.fx = parsed.at_x;
         res.fy = parsed.at_y;
@@ -478,7 +498,7 @@ fn apply_damage_to_mob(
     src_z:        f64,
     res:          CommandResult&,
 ) -> bool {
-    if midx < 0 || midx >= mobs.mobs.len || !mobs.mobs[midx].alive {
+    if midx < 0 || midx >= mobs.mobs.len || !mobs.mobs[midx].alive || parsed.amount <= 0.0 {
         return fail_cmd(res, "Unable to apply damage");
     }
     let bypass_invuln = damage_type_bypasses_invulnerability(parsed.dtype);
@@ -502,17 +522,15 @@ fn apply_damage_to_mob(
     let mx = mobs.mobs[midx].x;
     let my = mobs.mobs[midx].y;
     let mz = mobs.mobs[midx].z;
-    if parsed.amount > 0.0 {
-        let _, _, _ = mob::damage_mob_by_attacker(mobs, midx, attacker_eid, parsed.amount as f32, kb_x, kb_z);
-        if !bypass_invuln && mobs.mobs[midx].alive {
-            mobs.mobs[midx].invuln_ticks = combat::INVULN_TICKS;
-        }
+    let _, _, _ = mob::damage_mob_by_attacker(mobs, midx, attacker_eid, parsed.amount as f32, kb_x, kb_z);
+    if !bypass_invuln && mobs.mobs[midx].alive {
+        mobs.mobs[midx].invuln_ticks = combat::INVULN_TICKS;
     }
 
     res.action = CommandActionKind.DamageTarget;
     set_target(res, mob_name);
     set_extra(res, parsed.dtype);
-    res.arg_i32 = parsed.amount as i32;
+    res.arg_i32 = 1;
     if parsed.has_at {
         res.fx = parsed.at_x;
         res.fy = parsed.at_y;
