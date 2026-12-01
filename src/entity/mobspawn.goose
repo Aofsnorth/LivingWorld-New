@@ -147,6 +147,9 @@ fn pick_passive_species(r: rng&) -> u8 {
     return pick_passive_species_for_biome(r, terrain::BIOME_PLAINS);
 }
 
+var g_spawn_seen_cx: i32[>..] = [];
+var g_spawn_seen_cz: i32[>..] = [];
+
 // Runs one spawning cycle (~4 Hz). Returns number of mobs spawned.
 fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: rng&, bedrock_cap_mode: bool) -> i32 {
     if player::online_count(pmgr) == 0 { return 0; }
@@ -169,9 +172,26 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
     var spawned: i32 = 0;
     let is_night = w.daytime >= 13000 && w.daytime <= 23000;
     let is_peaceful = w.difficulty <= 0;
+    if !use_bedrock && (is_peaceful || hostile_cnt >= eff_hostile_cap) && (is_night || passive_cnt >= eff_passive_cap) {
+        return 0;
+    }
 
-    for p in pmgr.players {
+    g_spawn_seen_cx.clear();
+    g_spawn_seen_cz.clear();
+    for &p in pmgr.players {
         if !p.online { continue; }
+        let pcx = world::floor_div16(floor(p.x) as i32);
+        let pcz = world::floor_div16(floor(p.z) as i32);
+        var dup = false;
+        for si in g_spawn_seen_cx.len {
+            if g_spawn_seen_cx[si] == pcx && g_spawn_seen_cz[si] == pcz {
+                dup = true;
+                break;
+            }
+        }
+        if dup { continue; }
+        g_spawn_seen_cx.push(pcx);
+        g_spawn_seen_cz.push(pcz);
         for _ in 4 {
             let dist = SPAWN_MIN_RADIUS + (r.rand_int(1040) / 10.0);
             let theta = (r.rand_int(360) as f64) * 3.141592653589793 / 180.0;
