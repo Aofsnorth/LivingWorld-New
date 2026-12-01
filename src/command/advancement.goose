@@ -260,6 +260,109 @@ fn trigger_grant_id(store: AdvancementStore&, username: const u8[:], adv_id: con
     return adv_commit_trigger(store, username, lo, hi);
 }
 
+// =============================================================================
+// Backward-Compatible 64-bit Bridge for cmd_player_meta (carries full 128-bit mask)
+// =============================================================================
+
+var g_last_mode_lo:    u64  = 0;
+var g_last_mode_hi:    u64  = 0;
+var g_last_mode_valid: bool = false;
+
+fn adv_mode_mask(mode: const u8[:], adv_idx: i64) -> u64, bool {
+    let lo, hi, ok = adv_mode_masks(mode, adv_idx);
+    if !ok {
+        g_last_mode_valid = false;
+        return 0, false;
+    }
+    g_last_mode_lo = lo;
+    g_last_mode_hi = hi;
+    g_last_mode_valid = true;
+    return lo, true;
+}
+
+fn adv_apply_mask(store: AdvancementStore&, username: const u8[:], mask: u64, granting: bool) -> i32 {
+    let hi: u64 = if g_last_mode_valid && mask == g_last_mode_lo { g_last_mode_hi } else { 0 };
+    return adv_apply_masks(store, username, mask, hi, granting);
+}
+
+// =============================================================================
+// Vanilla Java 26.3 Per-Player Statistics Tracking (zero-heap-alloc)
+// =============================================================================
+
+struct StatEntry {
+    username: u8[..32] = "",
+    category: u8[..24] = "",
+    stat_id:  u8[..64] = "",
+    value:    i64      = 0,
+}
+
+root struct StatStore {
+    entries: StatEntry[>..] = [],
+}
+
+var g_stats = StatStore {};
+
+fn reset_stats() {
+    g_stats.entries.clear();
+}
+
+fn copy_stat_24(dst: u8[..24]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 24 { src.len } else { 24 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn copy_stat_64(dst: u8[..64]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 64 { src.len } else { 64 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn stat_find(store: StatStore&, username: const u8[:], raw_cat: const u8[:], raw_id: const u8[:]) -> i64 {
+    let cat_lc = lower_copy96(raw_cat);
+    let cat = strip_minecraft_prefix(cat_lc);
+    let id_lc = lower_copy96(raw_id);
+    let sid = strip_minecraft_prefix(id_lc);
+    for i in store.entries.len {
+        if eq_ci(store.entries[i].username, username)
+            && store.entries[i].category == cat
+            && store.entries[i].stat_id == sid
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn stat_get(store: StatStore&, username: const u8[:], raw_cat: const u8[:], raw_id: const u8[:]) -> i64 {
+    let idx = stat_find(store, username, raw_cat, raw_id);
+    if idx < 0 { return 0; }
+    return store.entries[idx].value;
+}
+
+fn stat_set(store: StatStore&, username: const u8[:], raw_cat: const u8[:], raw_id: const u8[:], val: i64) {
+    let idx = stat_find(store, username, raw_cat, raw_id);
+    if idx >= 0 {
+        store.entries[idx].value = val;
+        return;
+    }
+    let cat_lc = lower_copy96(raw_cat);
+    let cat = strip_minecraft_prefix(cat_lc);
+    let id_lc = lower_copy96(raw_id);
+    let sid = strip_minecraft_prefix(id_lc);
+    var rec = StatEntry {};
+    rec.username = lower_copy32(username);
+    copy_stat_24(rec.category, cat);
+    copy_stat_64(rec.stat_id, sid);
+    rec.value = val;
+    store.entries.push(rec);
+}
+
+fn stat_add(store: StatStore&, username: const u8[:], raw_cat: const u8[:], raw_id: const u8[:], delta: i64) {
+    let cur = stat_get(store, username, raw_cat, raw_id);
+    stat_set(store, username, raw_cat, raw_id, cur + delta);
+}
+
 // Comprehensive gameplay triggers (deterministic, zero-heap).
 fn trigger_inventory_changed(store: AdvancementStore&, username: const u8[:], raw_item: const u8[:]) -> i32 {
     let lc = lower_copy96(raw_item);

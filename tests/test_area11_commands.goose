@@ -208,8 +208,27 @@ fn test_advancements_and_recipe_book() {
     assert(command::adv_has(command::g_advancements, "Alex", "story/smelt_iron"));
 
     let a3 = command::dispatch("Steve", false, "/advancement grant Alex from end/kill_dragon", w, pmgr, perms);
-    assert(a3.ok && a3.arg_i32 == 5);
+    assert(a3.ok && a3.arg_i32 == 8);
     assert(command::adv_has(command::g_advancements, "Alex", "end/elytra"));
+    assert(command::adv_has(command::g_advancements, "Alex", "end/levitate"));
+    assert(command::adv_has(command::g_advancements, "Alex", "end/respawn_dragon"));
+    assert(command::adv_has(command::g_advancements, "Alex", "end/dragon_breath"));
+
+    // Verify through (ancestors + descendants) and everything (all 122)
+    let a_rev0 = command::dispatch("Steve", false, "/advancement revoke Alex everything", w, pmgr, perms);
+    assert(a_rev0.ok && command::adv_completed_count(command::g_advancements, "Alex") == 0);
+    let a_thr = command::dispatch("Steve", false, "/advancement grant Alex through end/find_end_city", w, pmgr, perms);
+    assert(a_thr.ok && a_thr.arg_i32 == 6);
+    assert(command::adv_has(command::g_advancements, "Alex", "end/root"));
+    assert(command::adv_has(command::g_advancements, "Alex", "end/kill_dragon"));
+    assert(command::adv_has(command::g_advancements, "Alex", "end/enter_end_gateway"));
+    assert(command::adv_has(command::g_advancements, "Alex", "end/find_end_city"));
+    assert(command::adv_has(command::g_advancements, "Alex", "end/elytra"));
+    assert(command::adv_has(command::g_advancements, "Alex", "end/levitate"));
+
+    let a_all = command::dispatch("Steve", false, "/advancement grant Alex everything", w, pmgr, perms);
+    assert(a_all.ok && command::adv_completed_count(command::g_advancements, "Alex") == command::ADV_COUNT as i32);
+    assert(command::adv_has(command::g_advancements, "Alex", "husbandry/tame_an_animal"));
 
     let a4 = command::dispatch("Steve", false, "/advancement revoke Alex everything", w, pmgr, perms);
     assert(a4.ok && command::adv_completed_count(command::g_advancements, "Alex") == 0);
@@ -220,13 +239,22 @@ fn test_advancements_and_recipe_book() {
     let a_bad = command::dispatch("Steve", false, "/advancement grant Alex only minecraft:fake/adv", w, pmgr, perms);
     assert(!a_bad.ok);
 
+    // Statistics tracking (PL7)
+    command::reset_stats();
+    command::stat_add(command::g_stats, "Steve", "minecraft:mined", "minecraft:stone", 12);
+    command::stat_add(command::g_stats, "Steve", "mined", "stone", 5);
+    assert(command::stat_get(command::g_stats, "Steve", "minecraft:mined", "minecraft:stone") == 17);
+    command::stat_set(command::g_stats, "Steve", "minecraft:custom", "minecraft:play_time", 2400);
+    assert(command::stat_get(command::g_stats, "Steve", "custom", "play_time") == 2400);
+    assert(command::stat_get(command::g_stats, "Alex", "mined", "stone") == 0);
+
     // /recipe give|take (single + wildcard across @a)
     let r1 = command::dispatch("Steve", false, "/recipe give Alex minecraft:straw_bed", w, pmgr, perms);
     assert(r1.ok && r1.arg_i32 == 1 && command::recipe_has(command::g_recipe_book, "Alex", "straw_bed"));
 
     let r2 = command::dispatch("Steve", false, "/recipe give @a *", w, pmgr, perms);
-    assert(r2.ok && command::recipe_unlocked_count(command::g_recipe_book, "Steve") == 32);
-    assert(command::recipe_unlocked_count(command::g_recipe_book, "Alex") == 32);
+    assert(r2.ok && command::recipe_unlocked_count(command::g_recipe_book, "Steve") == command::RECIPE_BOOK_COUNT as i32);
+    assert(command::recipe_unlocked_count(command::g_recipe_book, "Alex") == command::RECIPE_BOOK_COUNT as i32);
 
     let r3 = command::dispatch("Steve", false, "/recipe take Alex decorated_pot", w, pmgr, perms);
     assert(r3.ok && r3.arg_i32 == 1 && !command::recipe_has(command::g_recipe_book, "Alex", "minecraft:decorated_pot"));
