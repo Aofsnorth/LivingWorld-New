@@ -195,7 +195,8 @@ fn broadcast_play_except(s: Server&, exclude_fd: i64, pkt: const u8[:]) {
         }
     }
     if play_cnt == 0 { return; }
-    // Compress/frame once when broadcasting to multiple compressed Play connections.
+    // Coalesce multi-recipient broadcasts in each connection's tx_buf; poll() and tick_once()
+    // call flush_all_tx() at the end of the tick, avoiding O(N^2) Winsock send() syscalls.
     if play_cnt >= 2 && shared_thresh >= 0 {
         frame_compressed_into(g_bcast_framed, pkt, shared_thresh);
         for &c in s.conns {
@@ -203,7 +204,19 @@ fn broadcast_play_except(s: Server&, exclude_fd: i64, pkt: const u8[:]) {
                 if c.compression_threshold == shared_thresh {
                     if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
                     tx_append(c, g_bcast_framed);
-                    flush_tx(c);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
+        }
+        return;
+    }
+    if play_cnt >= 2 && shared_thresh < 0 {
+        for &c in s.conns {
+            if c.fd >= 0 && c.fd != exclude_fd && c.state == ConnState.Play {
+                if c.compression_threshold < 0 {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
+                    tx_append(c, pkt);
                 } else {
                     send_conn(c, pkt);
                 }

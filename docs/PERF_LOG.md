@@ -1,5 +1,14 @@
 # Performance change log
 
+## 2026-12-01 — Coalesced multi-recipient Java TX broadcast (`transport.goose`)
+
+- **`src/protocol/java/transport.goose`**: Removed redundant per-recipient `flush_tx(c)` inside `broadcast_play_except` when `play_cnt >= 2` (both compressed and uncompressed paths); packets coalesce in each connection's `tx_buf` and flush once per connection at the end of `poll()` / `tick_once()` (`flush_all_tx`), cutting `O(N^2)` Winsock `send()` syscalls (`~9,900/tick` at 100 players) down to `O(N)` (`100/tick`) with identical wire bytes and sending tick.
+- **Measured `bots100` Impact (`livingworld.exe`, 100 live Java `26.3` bots, ticks `223–262`, exclusive slot)**:
+  - Tick `261` (100-bot movement burst): **`129.11 ms` (baseline `fa5a9e9`) → `54.73 ms` (`38ec819`) → `12.72 ms`** (**-90.1% total, 10.15× faster**; **-76.8% / 4.30×** from TX coalescing alone).
+  - Steady ticks `223–262` with `100` online players: **`7.56–12.72 ms`** (**0 ticks > 13 ms**, <26% of the 50 ms 20-TPS budget).
+  - Note: `bench_mspt.py`'s Python client-side dispatch loop lagged `41.7 ms` sending across 100 sockets (`next-tick lead -34.885 ms`) even though server `work_ns` stayed at `12.72 ms`.
+- **Verification**: `goose format`, `goose check livingworld.goose`, `goose check tests/run_tests.goose`, `check_deps.py` (`257` files, `1,394` edges, `0` cycles), `goose run tests/run_tests.goose` (`=== ALL TESTS PASSED ===`), `goose build` PASS.
+
 ## 2026-12-01 — `mobspawn::spawn_tick` & `nbt.goose` hot-path optimization (`4323cdd`, `38ec819`)
 
 - **`src/protocol/nbt.goose` (`4323cdd`, `ICR-NET-02`)**: Replaced per-call local `u8[>..]` scratch buffers (`cerr`, `snbt_buf`) with module-level reusable buffers (`g_nbt_cerr`, `g_nbt_snbt_buf`). `tools/bench/bench_net_codec.py` deterministic proxy improved from `local_u8=2, reuse=0.0` to **`local_u8=0, reuse=1.0`** (`test_area12_ws6_nbt_persistence` PASS).
