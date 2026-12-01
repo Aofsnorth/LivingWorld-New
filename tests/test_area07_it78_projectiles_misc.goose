@@ -1,12 +1,11 @@
 // IT7+IT8 Projectiles, Ranged Weapons, Maps, Books & Misc Items unit tests.
 
-namespace test_area07_it78_projectiles_misc;
-
 import std;
+import lw from "../src";
 import lw.gameplay.item;
 import lw.entity.combat_sim;
 
-fn run_all() {
+fn main() {
     assert(combat_sim::bow_power_for_ticks(0) == 0.0);
     assert(combat_sim::bow_power_for_ticks(20) == 1.0);
     assert(combat_sim::bow_power_for_ticks(10) > 0.4 && combat_sim::bow_power_for_ticks(10) < 0.45);

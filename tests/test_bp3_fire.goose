@@ -1,8 +1,7 @@
 // Standalone deterministic tests for BP3: Java 26.3 fire spread, flammability tables,
 // age progression (0..15), burnout, rain extinguish, soul fire, infiniburn, gamerules & Java LCG RNG.
-namespace test_bp3_fire;
-
 import std;
+import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.world.weather;
@@ -266,7 +265,7 @@ fn test_spread_tnt_and_gamerules() {
     assert(tnt_out[0].x == 9 && tnt_out[0].y == 64 && tnt_out[0].z == 10);
 }
 
-fn run_all() {
+fn main() {
     test_java_lcg_rng();
     test_flammability_table();
     test_age_progression_burnout_and_infiniburn();

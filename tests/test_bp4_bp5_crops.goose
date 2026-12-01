@@ -1,7 +1,6 @@
 // Deterministic Java 26.3 parity tests for BP4+BP5 (Random Ticks: Crops, Plants, Farmland, Saplings & Copper).
-namespace test_bp4_bp5_crops;
-
 import std;
+import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.world.world;
@@ -426,7 +425,7 @@ fn test_copper_oxidation_stages_and_neighborhood() {
     assert(world::get_block(w, 36, 8, 30) == waxed);
 }
 
-fn run_all() {
+fn main() {
     print("=== BP4+BP5 Crop & Plant Random-Tick Parity Tests ===");
     test_crop_growth_speed_formula();
     test_light_gate_and_crop_variants();

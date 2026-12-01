@@ -5,9 +5,8 @@
 // limit & immovable blocks, buttons (20t/30t), levers, pressure plates, doors/trapdoors/gates,
 // redstone lamps, and TNT ignition.
 
-namespace test_area05_redstone;
-
 import std;
+import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
@@ -811,7 +810,7 @@ fn test_bp8_pistons_slime_honey_destroy_qc_spit_b36() {
     assert(world::get_block(w, 5, 6, 190) == slime);
 }
 
-fn run_all() {
+fn main() {
     print("=== Area 05 Redstone & Pistons Tests ===");
     test_wire_power_connections_strong_weak_and_redirection();
     test_torch_inversion_and_burnout();

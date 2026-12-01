@@ -1,11 +1,10 @@
 // Area 11 deterministic unit tests: Vanilla 26.3 commands, target selectors (@p/@a/@r/@s/@e),
 // relative coordinates (~), all 17 gamerules, advancements & recipe book, and RBAC op-levels 0..4.
 
-namespace test_area11_commands;
-
 import std;
 import math;
 import os;
+import lw from "../src";
 import lw.core.version;
 import lw.core.config;
 import lw.core.access;
@@ -1178,4 +1177,8 @@ fn run_all() {
     test_pl9_remaining_26_3_commands();
     test_pl10_admin_and_permissions();
     print("[PASS] test_area11_commands");
+}
+
+fn main() {
+    run_all();
 }

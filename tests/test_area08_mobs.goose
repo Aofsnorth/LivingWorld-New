@@ -6,10 +6,9 @@
 // sphere & biome-aware spawning (incl. dappled_forest index 8), and 3D A* pathfinding
 // (headroom jump-up, wall-safe drop-down, doors, fluid avoidance, scratch reuse).
 
-namespace test_area08_mobs;
-
 import std;
 import math;
+import lw from "../src";
 import lw.core.version;
 import lw.core.config;
 import lw.gameplay.blocks;
@@ -48,6 +47,10 @@ fn run_all() {
     test_mb11_caps_despawn_slime_chunks_and_spawners();
     test_mb12_mb13_loot_predicates_boats_and_mounts();
     print("[PASS] test_area08_mobs");
+}
+
+fn main() {
+    run_all();
 }
 
 fn test_mob_registry_tags_and_attributes() {

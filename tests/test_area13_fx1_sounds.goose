@@ -1,7 +1,6 @@
 // FX1: Java 26.3 SoundSource Categories, Attenuation, Fixed-Point Quantization, Seed Ordering & Block/Mob Sounds
-namespace test_area13_fx1_sounds;
-
 import std;
+import lw from "../src";
 import lw.entity.sound;
 
 fn test_sound_categories_26_3() {
@@ -42,7 +41,7 @@ fn test_block_and_mob_sound_groups() {
     assert(sound::death_sound_for("minecraft:creeper") == "minecraft:entity.creeper.death");
 }
 
-fn run_all() {
+fn main() {
     test_sound_categories_26_3();
     test_attenuation_quantization_and_seed_order();
     test_block_and_mob_sound_groups();

@@ -8,10 +8,9 @@
 // - Entity & BlockEntity persistence schema fidelity (UUID int-array [I;...], Pos/Motion/Rotation,
 //   Health, Air, Fire, BlockEntity id/x/y/z/keepPacked/components).
 // - One-way old-save upgrade policy & fail-closed refusal for unsupported old (<1451) and future (>5023) DataVersions.
-namespace test_area12_ws6_nbt_persistence;
-
 import std;
 import binary;
+import lw from "../src";
 import lw.protocol.nbt;
 import lw.world.persistence_upgrade;
 
@@ -512,4 +511,8 @@ fn run_all() {
     test_data_version_5023_upgrade_and_fail_closed_refusal();
     test_deterministic_fuzz_malformed_inputs();
     print("[PASS] test_area12_ws6_nbt_persistence");
+}
+
+fn main() {
+    run_all();
 }

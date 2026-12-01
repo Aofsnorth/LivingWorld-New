@@ -1,12 +1,11 @@
 // CG4 Brewing Stand vanilla Java 26.3 parity unit tests.
 
-namespace test_area06_cg4_brewing;
-
 import std;
+import lw from "../src";
 import lw.gameplay.item;
 import lw.gameplay.container;
 
-fn run_all() {
+fn main() {
     let strong_swift = container::PotionSlot { kind: container::PotionKind.Swiftness, amplified: true };
     let next, ok = container::brew_potion_slot(strong_swift, item::id_by_name("minecraft:fermented_spider_eye"));
     assert(ok && next.kind == container::PotionKind.Slowness && !next.amplified);

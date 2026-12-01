@@ -1,9 +1,8 @@
 // CG2 Enchanting Table Java 26.3 LCG, enchantability, and Java protocol slot/seed wiring tests.
 
-namespace test_area06_cg2_enchant;
-
 import std;
 import binary;
+import lw from "../src";
 import lw.gameplay.item;
 import lw.gameplay.enchant;
 import lw.gameplay.experience;
@@ -243,7 +242,7 @@ fn test_enchant_button_click_lapis_xp_and_reroll() {
     assert(java_proto::get_or_init_enchantment_seed(201, w) != seed_before_creative);
 }
 
-fn run_all() {
+fn main() {
     test_lcg_and_enchantability();
     test_protocol_enchant_offers_and_seed();
     test_enchant_button_click_lapis_xp_and_reroll();

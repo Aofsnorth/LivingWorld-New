@@ -6,9 +6,8 @@
 //   2. Break speed, tool tiers & harvest gating (crack.goose): exact vanilla destroyProgress formula,
 //      tool tier speeds (1/2/4/6/8/9/12), Efficiency (lvl^2+1), Haste (1+0.2*lvl), Mining Fatigue (0.3^min(lvl,4)),
 //      underwater/Aqua Affinity (*0.2), airborne (*0.2), instant-break (h==0), unbreakable (h<0), harvest gating.
-namespace test_bp12_14_interact;
-
 import std;
+import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
@@ -410,7 +409,7 @@ fn test_break_speed_tool_tiers_and_harvest_gating() {
     assert(crack::break_ticks_exact(blocks::OBSIDIAN, crack::MineContext { held_item: dia_pick }) == 188);
 }
 
-fn run_all() {
+fn main() {
     test_doors_hinge_trapdoors_fence_gates();
     test_bed_overworld_and_nether_end_explosion();
     test_big_dripleaf_stages_and_redstone_lock();

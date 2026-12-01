@@ -4,9 +4,8 @@
 // Piglins (bartering loot table, gold armor neutrality, gold/chest aggro),
 // Bosses (Ender Dragon & Wither full lifecycle).
 
-namespace test_area09_villagers_bosses;
-
 import std;
+import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
@@ -33,6 +32,10 @@ fn run_all() {
     test_mb8_end_mobs_elder_guardian_shulker_endermite();
     test_mb9_villager_schedule_gossip_decay_breeding_and_curing();
     print("[PASS] test_area09_villagers_bosses");
+}
+
+fn main() {
+    run_all();
 }
 
 fn test_villager_professions_and_workstations() {

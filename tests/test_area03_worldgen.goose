@@ -1,9 +1,8 @@
 // Area 03 deterministic tests: Overworld 26.3 biomes (dappled_forest, poplars),
 // abandoned_camp locator, Nether (Y=0..127, 5 biomes, ores, glowstone),
 // End (Y=0..255, 10 obsidian pillars, exit portal, outer islands & chorus), and 8:1 portal scaling.
-namespace test_area03_worldgen;
-
 import std;
+import lw from "../src";
 import lw.gameplay.blocks;
 import lw.world.chunk;
 import lw.world.terrain;
@@ -21,7 +20,7 @@ import lw.world.worldgen.nether_end;
 import lw.world.worldgen.mc263_content;
 import lw.world.worldgen.pipeline;
 
-fn run_all() {
+fn main() {
     test_java263_worldgen_rng_oracle();
     test_java263_worldgen_noise_oracle();
     test_java263_worldgen_spline_oracle();

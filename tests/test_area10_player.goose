@@ -1,12 +1,11 @@
 // Area 10 deterministic unit tests: Java 26.3 combat, hunger, vitals,
 // all 40 mob_effect registry entries, straw_bed sleep/respawn, projectiles & explosions.
 
-namespace test_area10_player;
-
 import std;
 import os;
 import math;
 import binary;
+import lw from "../src";
 import lw.core.version;
 import lw.core.config;
 import lw.core.net;
@@ -1187,4 +1186,8 @@ fn run_all() {
     test_pl5_hunger_regen_and_status_effects();
     test_pl6_gamemodes_and_respawn_lifecycle();
     print("[PASS] test_area10_player");
+}
+
+fn main() {
+    run_all();
 }

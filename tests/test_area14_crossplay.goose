@@ -1,10 +1,9 @@
 // Standalone Area 14 crossplay & version migration tests:
 // Verifies Java 26.3 (777) + Bedrock 26.66 (2225) version matrix, Bedrock 2225 FFI LUTs,
 // core runtime ID constants, wire asset payloads, and skinbridge normalization.
-namespace test_area14_crossplay;
-
 import std;
 import binary;
+import lw from "../src";
 import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
@@ -532,7 +531,7 @@ fn test_s8_pl9_and_mob_metadata() {
     crossplay::reset_pl9_protocol_sync();
 }
 
-fn run_all() {
+fn main() {
     test_version_matrix_26_3_and_26_66();
     test_blockconv_2225_rids_and_assets();
     test_skinbridge_normalization();

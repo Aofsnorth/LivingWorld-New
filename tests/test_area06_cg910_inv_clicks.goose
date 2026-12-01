@@ -1,15 +1,14 @@
 // CG9+CG10 Inventory Click & Transaction Semantics vanilla Java 26.3 parity unit tests.
 
-namespace test_area06_cg910_inv_clicks;
-
 import std;
+import lw from "../src";
 import lw.gameplay.item;
 import lw.gameplay.container;
 import lw.entity.player;
 import lw.protocol.java;
 import lw.protocol.bedrock;
 
-fn run_all() {
+fn main() {
     var dst = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 8, durability: 0 };
     var src_same = item::ItemStack { item_id: item::ITEM_COBBLESTONE, count: 4, durability: 0 };
     assert(java_proto::merge_into_slot(dst, src_same));

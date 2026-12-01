@@ -1,7 +1,6 @@
 // FX2: Java 26.3 Particle Registry IDs, Payloads & Range Culling Tests
-namespace test_area13_fx2_particles;
-
 import std;
+import lw from "../src";
 import lw.entity.sound;
 
 fn test_particle_26_3_ids() {
@@ -56,7 +55,7 @@ fn test_particle_range_culling() {
     assert(!sound::particle_in_range(0.0, 64.0, 0.0, 512.1, 64.0, 0.0, true));
 }
 
-fn run_all() {
+fn main() {
     test_particle_26_3_ids();
     test_particle_payload_descriptors();
     test_particle_range_culling();

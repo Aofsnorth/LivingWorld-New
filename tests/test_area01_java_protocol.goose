@@ -287,7 +287,7 @@ fn test_config_known_packs_handshake_and_keep_alive() {
     cfg.world.world_type = "superflat";
     cfg.world.persistence = false;
     cfg.java.bind = "127.0.0.1";
-    cfg.java.port = 39257;
+    cfg.java.port = 39255;
 
     var w = world::World {};
     world::init(w, cfg.world, 42);
@@ -300,14 +300,14 @@ fn test_config_known_packs_handshake_and_keep_alive() {
     assert(java_proto::start(jsrv, cfg));
     jsrv.enable_compression = false;
 
-    let cli = net::tcp_connect("127.0.0.1", 39257);
+    let cli = net::tcp_connect("127.0.0.1", 39255);
     assert(cli >= 0);
 
     // Handshake (proto 777, next_state = 2 Login) + Login Start ("Aofsnorth")
     var hs: u8[>..] = [];
     codec::write_i32(hs, 777);
     codec::write_string(hs, "127.0.0.1");
-    binary::write_u16be(hs, 39257);
+    binary::write_u16be(hs, 39255);
     codec::write_i32(hs, 2);
     var ls: u8[>..] = [];
     codec::write_string(ls, "Aofsnorth");

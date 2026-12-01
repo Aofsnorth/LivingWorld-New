@@ -1,7 +1,6 @@
 // WS3: Light Engine Parity Tests (Cross-chunk Sky/Block BFS, Darkness Removal, Border Integrity)
-namespace test_area12_ws3_light;
-
 import std;
+import lw from "../src";
 import lw.gameplay.blocks;
 import lw.world.chunk;
 import lw.world.light;
@@ -84,7 +83,7 @@ fn test_single_chunk_recompute_zero_alloc_reuse() {
     assert(!c.light_dirty);
 }
 
-fn run_all() {
+fn main() {
     test_cross_chunk_block_light_and_darkness();
     test_skylight_roof_and_semi_transparent_restore();
     test_single_chunk_recompute_zero_alloc_reuse();

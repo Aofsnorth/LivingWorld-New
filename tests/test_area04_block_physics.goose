@@ -1,8 +1,7 @@
 // Deterministic parity tests for Area 04:
 // Falling blocks, fluids, fire, random ticks, support cascade, and Wilderness Bound 26.3 blocks.
-namespace test_area04_block_physics;
-
 import std;
+import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
@@ -557,4 +556,8 @@ fn run_all() {
     test_fire_and_random_ticks();
     test_wilderness_bound_26_3_blocks_and_support();
     print("[PASS] test_area04_block_physics");
+}
+
+fn main() {
+    run_all();
 }

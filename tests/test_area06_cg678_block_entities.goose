@@ -1,12 +1,11 @@
 // CG6+CG7+CG8 Misc Block Entities vanilla Java 26.3 parity unit tests.
 
-namespace test_area06_cg678_block_entities;
-
 import std;
+import lw from "../src";
 import lw.gameplay.item;
 import lw.gameplay.container;
 
-fn run_all() {
+fn main() {
     assert(!container::shulker_can_insert(item::id_by_name("minecraft:shulker_box")));
     assert(!container::shulker_can_insert(item::id_by_name("minecraft:red_shulker_box")));
     assert(container::shulker_can_insert(item::ITEM_DIAMOND));

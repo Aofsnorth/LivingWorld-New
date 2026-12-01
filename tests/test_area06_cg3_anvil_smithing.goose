@@ -1,13 +1,12 @@
 // CG3 Anvil, Grindstone & Smithing Table vanilla Java 26.3 parity unit tests.
 
-namespace test_area06_cg3_anvil_smithing;
-
 import std;
+import lw from "../src";
 import lw.gameplay.item;
 import lw.gameplay.enchant;
 import lw.gameplay.container;
 
-fn run_all() {
+fn main() {
     let sword = item::ItemStack { item_id: item::ITEM_DIAMOND_SWORD, count: 1 };
     let empty_e = enchant::EnchantSet {};
 

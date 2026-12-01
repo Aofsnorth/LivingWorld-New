@@ -2,10 +2,9 @@
 // future-version & unknown chunk format refusal, Anvil 5023 NBT roundtrip, cross-chunk BFS
 // skylight/blocklight & darkness-BFS relight, day/night/sleep cycle, weather/darkening/lightning,
 // and chunk lifecycle (dirty tracking, unload/save flush, pooled section reuse).
-namespace test_area12_world_systems;
-
 import std;
 import os;
+import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.world.chunk;
@@ -496,4 +495,8 @@ fn run_all() {
     test_weather_cycle_darkening_and_lightning();
     test_chunk_lifecycle_dirty_unload_and_pool_reuse();
     print("[PASS] test_area12_world_systems");
+}
+
+fn main() {
+    run_all();
 }

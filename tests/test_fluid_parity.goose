@@ -1,9 +1,8 @@
 // Deterministic parity tests for Vanilla 26.3 fluid flow, lava/water/basalt mixing,
 // slope-finding BFS, waterlogging rules, and bubble columns
 // (FlowingFluid.spread + LiquidBlock.shouldSpreadLiquid + LavaFluid.spreadTo + BubbleColumnBlock).
-namespace test_fluid_parity;
-
 import std;
+import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.world.world;
@@ -410,5 +409,9 @@ fn run_all() {
     test_lava_dimensions_timing_and_distance();
     test_waterlogging_rules();
     test_bubble_columns();
-    print("[PASS] test_fluid_parity");
+}
+
+fn main() {
+    run_all();
+    print("[PASS] test_fluid_parity\n");
 }

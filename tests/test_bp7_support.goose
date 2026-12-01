@@ -4,9 +4,8 @@
 // - Observer 2-Tick Pulse Trigger Helper
 // - Block Support Rules (`can_survive`) for all 10 required block families
 // Zero hardcoded raw block IDs: all block states resolved via `blocks::*`.
-namespace test_bp7_support;
-
 import std;
+import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.world.world;
@@ -535,7 +534,7 @@ fn test_set_block_observer_and_support_cascade() {
     assert(world::get_block(w, 44, 65, 4) == blocks::AIR);
 }
 
-fn run_all() {
+fn main() {
     test_tick_priority_and_pq_fifo_dedup();
     test_world_scheduler_fifo_and_priority();
     test_neighbor_update_order();

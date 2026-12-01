@@ -1,12 +1,11 @@
 // CG1 Furnace, Blast Furnace & Smoker vanilla Java 26.3 parity unit tests.
 
-namespace test_area06_cg1_furnace;
-
 import std;
+import lw from "../src";
 import lw.gameplay.item;
 import lw.gameplay.container;
 
-fn run_all() {
+fn main() {
     var st = container::Store {};
     let fidx = container::ensure_furnace_kind(st, 2, -60, 0, container::FurnaceKind.Regular);
     st.furnaces[fidx].input = item::ItemStack { item_id: item::ITEM_RAW_IRON, count: 2 };
