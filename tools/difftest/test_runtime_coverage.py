@@ -208,6 +208,65 @@ class RuntimeCoverageTest(unittest.TestCase):
         self.assertFalse(result['executions'])
         self.assertTrue(result['rejected'])
 
+    def test_scripted_raw_capture_decoders_and_rejection(self):
+        regs = json.loads((self.root / 'registries.json').read_text(encoding='utf-8'))
+        regs['minecraft:entity_type'] = {'entries': {'minecraft:pig': {'protocol_id': 5}}}
+        regs['minecraft:particle_type'] = {'entries': {'minecraft:flame': {'protocol_id': 3}}}
+        (self.root / 'registries.json').write_text(json.dumps(regs), encoding='utf-8')
+        blocks = {
+            'minecraft:stone': {'states': [{'id': 1, 'default': True}]},
+            'minecraft:oak_stairs': {'states': [{'id': 12, 'properties': {'facing': 'north'}}]},
+        }
+        (self.root / 'blocks.json').write_text(json.dumps(blocks), encoding='utf-8')
+        for reg, items in (
+            ('entity_type', ['minecraft:pig']),
+            ('particle', ['minecraft:flame']),
+            ('block', ['minecraft:stone', 'minecraft:oak_stairs']),
+            ('block_state', ['minecraft:stone#1', 'minecraft:oak_stairs#12']),
+            ('packet', sorted(PACKETS | {
+                'play/clientbound/minecraft:add_entity',
+                'play/clientbound/minecraft:block_update',
+                'play/clientbound/minecraft:section_blocks_update',
+                'play/clientbound/minecraft:level_particles',
+            })),
+        ):
+            self.inventory['details'][reg] = {'covered': [], 'uncovered': items}
+
+        add_ent = packet('minecraft:add_entity', (bytes([7]) + b'\x00' * 16 + bytes([5]) + b'\x00' * 24).hex())
+        blk_upd = packet('minecraft:block_update', (b'\x00' * 8 + bytes([1])).hex())
+        # section_blocks_update: 8B section pos + count=1 + VarLong((12 << 12) | 0 = 49152 -> 0x80 0x80 0x03)
+        sec_upd = packet('minecraft:section_blocks_update', (b'\x00' * 8 + bytes([1, 0x80, 0x80, 0x03])).hex())
+        part = packet('minecraft:level_particles', (b'\x00' * 46 + bytes([3])).hex())
+        pkts = [add_ent, blk_upd, sec_upd, part]
+
+        def scripted_side(eid, raw_pkts, complete=True):
+            return {'ok': True, 'snapshot': {
+                'protocol': 777, 'logged_in': True, 'complete': complete,
+                'player_eid': eid, 'raw_packets': copy.deepcopy(raw_pkts),
+            }}
+
+        sc_entry = entry('scripted_raw', scripted_side(1, pkts), scripted_side(99, pkts), driver='scripted')
+        sc_entry['diffs'] = []
+        # Coarse scripted entry without raw_packets must be silently skipped (not rejected, not credited)
+        coarse = entry('coarse', {'ok': True, 'snapshot': {'logged_in': True}},
+                       {'ok': True, 'snapshot': {'logged_in': True}}, driver='scripted')
+        result = self.run_report([self.save('scripted_ok', report(A, [sc_entry, coarse]))])
+        self.assertFalse(result['rejected'])
+        self.assertEqual(len(result['executions']), 1)
+        self.assertEqual(set(result['details']['entity_type']['observed_on_both']), {'minecraft:pig'})
+        self.assertEqual(set(result['details']['particle']['observed_on_both']), {'minecraft:flame'})
+        self.assertEqual(set(result['details']['block']['observed_on_both']),
+                         {'minecraft:stone', 'minecraft:oak_stairs'})
+        self.assertEqual(set(result['details']['block_state']['observed_on_both']),
+                         {'minecraft:stone#1', 'minecraft:oak_stairs#12'})
+        self.assertEqual(result['summary']['packet']['observed_on_both'], 4)
+
+        bad_entry = entry('scripted_bad', scripted_side(1, pkts, complete=False),
+                          scripted_side(99, pkts), driver='scripted')
+        bad_res = self.run_report([self.save('scripted_bad', report(A, [bad_entry]))])
+        self.assertTrue(bad_res['rejected'])
+        self.assertFalse(bad_res['executions'])
+
     def test_registered_sound_payload(self):
         raw = '0107' + '00' * 28
         c = capture(1, [packet(SOUND, raw)])

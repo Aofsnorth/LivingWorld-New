@@ -36,6 +36,7 @@ import math
 import os
 import random
 import select
+import shutil
 import socket
 import struct
 import subprocess
@@ -55,6 +56,7 @@ from difftest import (  # noqa: E402
     JAVA_PROTOCOL,
     JAVA_VERSION,
     Java263Bot,
+    _prepare_lw_workdir,
     _wait_for_tcp_port,
     check_expectations,
     diff_snapshots,
@@ -142,6 +144,13 @@ class FuzzJava263Bot(Java263Bot):
         self.sprinting = False
         self.sneaking = False
         self.socket_closed_unexpectedly = False
+
+    def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        super().close()
 
     def _handle_play_packet(self, pid: int, data: bytes):
         # Capture CB Disconnect in Play state (0x1D / 0x20 depending on minor build; also check Login/Config)
@@ -414,9 +423,9 @@ def run_fuzz_scenario_on_bot(
     initial_pump: bool = True,
 ) -> dict:
     """Execute a fuzz scenario on an already-logged-in FuzzJava263Bot."""
-    def _advance(default_sec: float, explicit_ticks: int | None = None):
-        if oracle is not None and (oracle_step_ticks > 0 or (explicit_ticks is not None and explicit_ticks > 0)):
-            ticks = explicit_ticks if explicit_ticks is not None else max(1, oracle_step_ticks)
+    def _advance(default_sec: float, explicit_ticks: int | None = None, force_step: bool = False):
+        if oracle is not None and (oracle_step_ticks > 0 or (force_step and explicit_ticks is not None and explicit_ticks > 0)):
+            ticks = explicit_ticks if (force_step and explicit_ticks is not None) else max(1, oracle_step_ticks)
             if ticks > 0:
                 oracle.tick_step(ticks)
             bot.pump(min(0.10, max(0.02, default_sec)))
@@ -434,7 +443,7 @@ def run_fuzz_scenario_on_bot(
                 bot.pump(float(step.get("seconds", step_delay)))
             elif act == "tick_step":
                 ticks = step_ticks if step_ticks is not None else max(1, oracle_step_ticks or 1)
-                _advance(min(0.25, ticks * 0.01), explicit_ticks=ticks)
+                _advance(min(0.25, ticks * 0.01), explicit_ticks=ticks, force_step=True)
             elif act == "move":
                 bot.move_to(float(step["x"]), float(step["y"]), float(step["z"]), bool(step.get("on_ground", True)))
                 _advance(step_delay, explicit_ticks=step_ticks)
@@ -565,6 +574,7 @@ def run_fuzz_scenario_on_port(
         return {"ok": False, "error": f"Protocol/socket error: {exc}", "snapshot": bot.snapshot()}
     finally:
         bot.close()
+        time.sleep(0.05 if oracle is not None else 0.02)
 
 
 def check_livingworld_invariants(scenario: dict, lw_result: dict, lw_proc: subprocess.Popen | None = None) -> list[dict]:
@@ -764,6 +774,12 @@ def main() -> None:
     ap.add_argument("--lw-bin", default="./livingworld.exe", help="Path to LivingWorld server binary")
     ap.add_argument("--host", default="127.0.0.1", help="Target host (default: 127.0.0.1)")
     ap.add_argument("--lw-port", type=int, default=25565, help="LivingWorld Java port (default: 25565)")
+    ap.add_argument(
+        "--bedrock-port",
+        type=int,
+        default=None,
+        help="LivingWorld Bedrock UDP port (default: 19132, or lw_port+1 when --lw-port != 25565)",
+    )
     ap.add_argument("--vanilla-port", type=int, default=25566, help="Vanilla Java 26.3 oracle port (default: 25566)")
     ap.add_argument("--use-oracle", action="store_true", help="Launch Vanilla Java 26.3 oracle and diff snapshots")
     ap.add_argument("--oracle-jar", default=DEFAULT_ORACLE_JAR, help="Path to Vanilla 26.3 server.jar")
@@ -808,6 +824,7 @@ def main() -> None:
 
     oracle: JavaOracleServer | None = None
     lw_proc: subprocess.Popen | None = None
+    lw_work_dir: str | None = None
     reused_existing_lw = False
     passed = 0
     failures: list[dict] = []
@@ -857,20 +874,25 @@ def main() -> None:
             elif args.lw_bin:
                 if not os.path.isfile(args.lw_bin):
                     raise FileNotFoundError(f"LivingWorld binary not found: {args.lw_bin}")
-                lw_cmd = [args.lw_bin, "--no-tui"]
-                if args.lw_port != 25565:
-                    import tempfile
-                    lw_cfg = os.path.join(tempfile.gettempdir(), f"lw_fuzz_{args.lw_port}.yml")
-                    with open(lw_cfg, "w", encoding="utf-8") as cf:
-                        cf.write(
-                            f"server:\n  motd: LivingWorld Fuzz\n"
-                            f"world:\n  type: superflat\n  persistence: false\n"
-                            f"java:\n  enabled: true\n  host: \"{args.host}\"\n  port: {args.lw_port}\n"
-                            f"bedrock:\n  enabled: true\n  host: \"{args.host}\"\n  port: {args.lw_port + 1}\n"
-                        )
-                    lw_cmd.extend(["--config", lw_cfg])
+                bedrock_port = (
+                    args.bedrock_port
+                    if args.bedrock_port is not None
+                    else (args.lw_port + 1 if args.lw_port != 25565 else 19132)
+                )
+                extra_ops = [str(sc.get("username", "FuzzBot")) for sc in scenarios]
+                lw_work_dir = _prepare_lw_workdir(
+                    seed=str(args.seed),
+                    host=args.host,
+                    lw_port=args.lw_port,
+                    bedrock_port=bedrock_port,
+                    level_type="minecraft:flat",
+                    gamemode="creative",
+                    extra_ops=extra_ops,
+                )
+                lw_cmd = [os.path.abspath(args.lw_bin), "--no-tui"]
                 lw_proc = subprocess.Popen(
                     lw_cmd,
+                    cwd=lw_work_dir,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -963,12 +985,21 @@ def main() -> None:
                         "regression_file": None,
                     }
                     if args.shrink:
+                        min_issues_holder: list[list[dict]] = [issues]
+
+                        def _shrink_reproduces(cand: list[dict]) -> bool:
+                            cand_issues, _lw_r, _van_r = _evaluate(sc, cand, allow_reuse=False)
+                            if cand_issues:
+                                min_issues_holder[0] = cand_issues
+                                return True
+                            return False
+
                         min_steps, evals = minimize_steps(
                             sc["steps"],
-                            lambda cand: len(_evaluate(sc, cand, allow_reuse=False)[0]) > 0,
+                            _shrink_reproduces,
                             max_evals=args.max_shrink_steps,
                         )
-                        reg_path = save_regression_scenario(args.out_dir, sc, min_steps, issues, evals)
+                        reg_path = save_regression_scenario(args.out_dir, sc, min_steps, min_issues_holder[0], evals)
                         regressions.append(reg_path)
                         entry["minimized_steps"] = len(min_steps)
                         entry["shrink_evals"] = evals
@@ -986,6 +1017,8 @@ def main() -> None:
                 lw_proc.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
                 lw_proc.kill()
+        if lw_work_dir is not None:
+            shutil.rmtree(lw_work_dir, ignore_errors=True)
 
     elapsed = round(time.monotonic() - t0, 3)
     summary = {

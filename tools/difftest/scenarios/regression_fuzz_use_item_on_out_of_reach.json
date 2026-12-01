@@ -1,0 +1,37 @@
+[
+  {
+    "name": "fuzz_use_item_on_out_of_reach_regression",
+    "area": "fuzz_regression",
+    "seed": 936617196,
+    "username": "Fuzz100",
+    "original_step_count": 16,
+    "minimized_step_count": 1,
+    "shrink_evaluations": 6,
+    "divergence": [
+      {
+        "field": "block[1,64,0]",
+        "reference": null,
+        "candidate": 0
+      },
+      {
+        "field": "block[1,64,1]",
+        "reference": null,
+        "candidate": 0
+      }
+    ],
+    "steps": [
+      {
+        "action": "place",
+        "x": 1,
+        "y": 64,
+        "z": 1,
+        "face": 2,
+        "slot": 2,
+        "ticks": 2
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  }
+]
