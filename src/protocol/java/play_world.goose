@@ -310,9 +310,8 @@ fn handle_play_use_item_on_inner(
         return;
     }
     if !within_block_interact_reach(pmgr.players[c.player_idx], bx, by, bz) {
-        send_use_item_on_resync(c, w, bx, by, bz, face);
-        c.state_id++;
-        sync_hotbar(c, pmgr.players[c.player_idx]);
+        // Vanilla Java 26.3 ServerGamePacketListenerImpl.handleUseItemOn returns immediately
+        // when out of interact reach without emitting BlockUpdate resync packets (ICR-S9-01).
         return;
     }
     let target_blk = world::get_block(w, bx, by, bz);

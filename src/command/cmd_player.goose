@@ -632,7 +632,7 @@ fn enchant_max_level(ench: const u8[:]) -> i64 {
     if ench == "protection" || ench == "fire_protection" || ench == "blast_protection" || ench == "projectile_protection" || ench == "feather_falling" || ench == "piercing" || ench == "breach" {
         return 4;
     }
-    if ench == "unbreaking" || ench == "fortune" || ench == "looting" || ench == "respiration" || ench == "depth_strider" || ench == "thorns" || ench == "sweeping_edge" || ench == "quick_charge" || ench == "loyalty" || ench == "riptide" || ench == "luck_of_the_sea" || ench == "lure" || ench == "soul_speed" || ench == "swift_sneak" || ench == "wind_burst" {
+    if ench == "unbreaking" || ench == "fortune" || ench == "looting" || ench == "respiration" || ench == "depth_strider" || ench == "thorns" || ench == "sweeping_edge" || ench == "quick_charge" || ench == "loyalty" || ench == "riptide" || ench == "luck_of_the_sea" || ench == "lure" || ench == "soul_speed" || ench == "swift_sneak" || ench == "wind_burst" || ench == "lunge" {
         return 3;
     }
     if ench == "knockback" || ench == "fire_aspect" || ench == "punch" || ench == "frost_walker" {
