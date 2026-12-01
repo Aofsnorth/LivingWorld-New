@@ -56,10 +56,13 @@ fn is_torch_burned_out(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 // Records a torch toggle at `now_tick` and returns true if the torch just burned out (>= 8 toggles in 60 ticks).
 fn record_torch_toggle(dim: i32, x: i32, y: i32, z: i32, now_tick: i64) -> bool {
     let idx = find_or_add_burnout(dim, x, y, z);
+    if idx < 0 || idx >= g_torch_burnout.len { return false; }
     // Prune timestamps older than 60 ticks
     var kept: i64[8] = [0; 8];
     var kc:   u8     = 0;
-    for i in g_torch_burnout[idx].count as i64 {
+    let raw_cnt = g_torch_burnout[idx].count as i64;
+    let cnt = if raw_cnt > 8 { 8 } else { raw_cnt };
+    for i in cnt {
         let t = g_torch_burnout[idx].ticks[i];
         if now_tick - t <= TORCH_BURNOUT_WINDOW {
             if kc < 8 {
@@ -241,7 +244,6 @@ fn comparator_blockstate_signal(id: u16) -> u8 {
     if idx < g_comp_sig_cache.len && (g_comp_sig_cache[idx] & COMP_SIG_CACHED) != 0 {
         return g_comp_sig_cache[idx] & 0x0F;
     }
-    while g_comp_sig_cache.len <= idx { g_comp_sig_cache.push(0); }
     var sig:  u8      = 0;
     var name: u8[>..] = [];
     blocks::append_name(id, name);
@@ -274,7 +276,10 @@ fn comparator_blockstate_signal(id: u16) -> u8 {
     } else if has_sub(name, "copper_bulb") {
         sig = if get_prop_bool(id, "lit") { 15 } else { 0 };
     }
-    g_comp_sig_cache[idx] = COMP_SIG_CACHED | (sig & 0x0F);
+    while g_comp_sig_cache.len <= idx { g_comp_sig_cache.push(0); }
+    if idx < g_comp_sig_cache.len {
+        g_comp_sig_cache[idx] = COMP_SIG_CACHED | (sig & 0x0F);
+    }
     return sig;
 }
 

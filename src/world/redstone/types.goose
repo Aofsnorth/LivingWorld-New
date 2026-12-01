@@ -158,12 +158,13 @@ fn wire_conn_name(c: u8) -> const u8[:] {
 
 // --- String & blockstate helpers ---------------------------------------------------
 
-fn has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
-    if needle.len == 0 || hay.len < needle.len { return false; }
-    var i: i64 = 0;
-    while i + needle.len <= hay.len {
-        if hay[i..i + needle.len] == needle { return true; }
-        i++;
+checkfree fn has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
+    let nlen = needle.len;
+    if nlen == 0 || hay.len < nlen { return false; }
+    let limit = hay.len - nlen + 1;
+    for i in limit {
+        let end = i + nlen;
+        if end <= hay.len && hay[i..end] == needle { return true; }
     }
     return false;
 }
@@ -177,20 +178,31 @@ fn get_prop_value(st: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
     var needle: u8[>..] = [];
     needle.append(key);
     needle.push('=');
-    if st.len < needle.len { return false; }
-    var i: i64 = 0;
-    while i + needle.len <= st.len {
-        if st[i..i + needle.len] == needle {
-            if i == 0 || st[i - 1] == '[' || st[i - 1] == ',' {
-                var end = i + needle.len;
-                while end < st.len && st[end] != ',' && st[end] != ']' {
-                    out.push(st[end]);
+    let nlen = needle.len;
+    if nlen == 0 || st.len < nlen { return false; }
+    let limit = st.len - nlen + 1;
+    for i in limit {
+        let end0 = i + nlen;
+        if i <= end0 && end0 <= st.len && st[i..end0] == needle {
+            let boundary_ok = if i == 0 {
+                true
+            } else if i - 1 < st.len {
+                let prev = st[i - 1];
+                prev == '[' || prev == ','
+            } else {
+                false
+            };
+            if boundary_ok {
+                var end = end0;
+                while end < st.len {
+                    let ch = st[end];
+                    if ch == ',' || ch == ']' { break; }
+                    out.push(ch);
                     end++;
                 }
                 return true;
             }
         }
-        i++;
     }
     return false;
 }
@@ -234,26 +246,41 @@ fn get_facing(id: u16) -> u8 {
 fn swap_state_prop(id: u16, old_prop: const u8[:], new_prop: const u8[:]) -> u16, bool {
     var st: u8[>..] = [];
     blocks::append_canonical_state(id, st);
-    if st.len < old_prop.len { return id, false; }
+    let olen = old_prop.len;
+    if olen == 0 || st.len < olen { return id, false; }
     var pos: i64 = -1;
-    var i:   i64 = 0;
-    while i + old_prop.len <= st.len {
-        if st[i..i + old_prop.len] == old_prop {
-            if i == 0 || st[i - 1] == '[' || st[i - 1] == ',' {
-                let end = i + old_prop.len;
-                if end == st.len || st[end] == ',' || st[end] == ']' {
+    let limit = st.len - olen + 1;
+    for i in limit {
+        let end = i + olen;
+        if i <= end && end <= st.len && st[i..end] == old_prop {
+            let left_ok = if i == 0 {
+                true
+            } else if i - 1 < st.len {
+                let prev = st[i - 1];
+                prev == '[' || prev == ','
+            } else {
+                false
+            };
+            if left_ok {
+                let right_ok = if end == st.len {
+                    true
+                } else {
+                    let nxt = st[end];
+                    nxt == ',' || nxt == ']'
+                };
+                if right_ok {
                     pos = i;
                     break;
                 }
             }
         }
-        i++;
     }
-    if pos < 0 { return id, false; }
+    let end_pos = pos + olen;
+    if pos < 0 || pos > st.len || end_pos < pos || end_pos > st.len { return id, false; }
     var next: u8[>..] = [];
     next.append(st[..pos]);
     next.append(new_prop);
-    next.append(st[pos + old_prop.len..]);
+    next.append(st[end_pos..]);
     let nid = blocks::id_by_state_str(next);
     if nid >= 0 { return nid as u16, true; }
     return id, false;
@@ -317,17 +344,15 @@ const RSK_PISTON_HEAD:   u8 = 10;
 const RSK_BELL:          u8 = 11;
 const RSK_OPAQUE_COND:   u8 = 0x10;
 
-var g_rs_flag_cache: u8[>..] = [];
-var g_rs_kind_cache: u8[>..] = [];
+var g_rs_cache: u16[>..] = []; // high byte = flags, low byte = kind
 
-fn rs_ensure_cached(id: u16) -> i64 {
+fn rs_ensure_cached(id: u16) -> u16 {
     let idx = id as i64;
-    if idx < g_rs_flag_cache.len && (g_rs_flag_cache[idx] & RS_CACHED) != 0 {
-        return idx;
-    }
-    while g_rs_flag_cache.len <= idx {
-        g_rs_flag_cache.push(0);
-        g_rs_kind_cache.push(0);
+    if idx < g_rs_cache.len {
+        let cached = g_rs_cache[idx];
+        if (((cached >> 8) as u8) & RS_CACHED) != 0 {
+            return cached;
+        }
     }
     var flags: u8      = RS_CACHED;
     var kind:  u8      = RSK_NONE;
@@ -368,19 +393,22 @@ fn rs_ensure_cached(id: u16) -> i64 {
         kind |= RSK_OPAQUE_COND;
     }
 
-    g_rs_flag_cache[idx] = flags;
-    g_rs_kind_cache[idx] = kind;
-    return idx;
+    let packed: u16 = ((flags as u16) << 8) | kind;
+    while g_rs_cache.len <= idx {
+        g_rs_cache.push(0);
+    }
+    if idx < g_rs_cache.len {
+        g_rs_cache[idx] = packed;
+    }
+    return packed;
 }
 
 fn rs_flags(id: u16) -> u8 {
-    let idx = rs_ensure_cached(id);
-    return g_rs_flag_cache[idx];
+    return (rs_ensure_cached(id) >> 8) as u8;
 }
 
 fn rs_kind(id: u16) -> u8 {
-    let idx = rs_ensure_cached(id);
-    return g_rs_kind_cache[idx];
+    return (rs_ensure_cached(id) & 0xFF) as u8;
 }
 
 fn is_redstone_wire(id: u16) -> bool { return (rs_kind(id) & 0x0F) == RSK_WIRE; }

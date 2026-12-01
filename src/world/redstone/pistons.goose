@@ -252,24 +252,20 @@ fn can_push_block_at(w: world::World&, x: i32, y: i32, z: i32, allow_destroy: bo
 // Reorders `to_push` when a newly traced line collides with an earlier entry (matches vanilla reorderListAtCollision).
 fn reorder_push_at_collision(to_push: BlockPos[>..]&, added_count: i64, collision_idx: i64) {
     let total = to_push.len;
-    if added_count <= 0 || collision_idx < 0 || collision_idx >= total - added_count { return; }
+    if added_count <= 0 || added_count > total || collision_idx < 0 || collision_idx >= total - added_count { return; }
+    let split = total - added_count;
+    if split < 0 || split > total || collision_idx > split { return; }
     var head: BlockPos[>..] = [];
     var mid:  BlockPos[>..] = [];
     var tail: BlockPos[>..] = [];
-    var i:    i64           = 0;
-    while i < collision_idx {
-        head.push(to_push[i]);
-        i++;
+    for p in to_push[..collision_idx] {
+        head.push(p);
     }
-    i = total - added_count;
-    while i < total {
-        mid.push(to_push[i]);
-        i++;
+    for p in to_push[split..total] {
+        mid.push(p);
     }
-    i = collision_idx;
-    while i < total - added_count {
-        tail.push(to_push[i]);
-        i++;
+    for p in to_push[collision_idx..split] {
+        tail.push(p);
     }
     to_push.clear();
     for p in head { to_push.push(p); }
@@ -555,6 +551,7 @@ fn finalize_piston_b36(
 ) -> bool {
     var any = false;
     for i in g_moving_pistons.len {
+        if i >= g_moving_pistons.len { break; }
         if g_moving_pistons[i].active &&
            g_moving_pistons[i].dim == dim &&
            g_moving_pistons[i].piston_x == px &&
@@ -593,7 +590,7 @@ fn tick_moving_piston(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
             break;
         }
     }
-    if idx < 0 {
+    if idx < 0 || idx >= g_moving_pistons.len {
         world::set_block_dim(w, dim, x, y, z, blocks::AIR);
         return true;
     }
@@ -655,9 +652,13 @@ fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chang
     }
 
     // Snapshot original states of all pushed blocks before mutating world
+    let pslice: const BlockPos[:] = to_push;
+    if pslice.len > 12 { return false; }
     var orig_states: u16[12] = [blocks::AIR; 12];
-    for i in to_push.len {
-        orig_states[i] = world::get_block(w, to_push[i].x, to_push[i].y, to_push[i].z);
+    for i in pslice.len {
+        if i < 12 {
+            orig_states[i] = world::get_block(w, pslice[i].x, pslice[i].y, pslice[i].z);
+        }
     }
 
     // 1. Break all destroyable blocks (torches, flowers, wire, levers, buttons, etc.) to air
@@ -671,18 +672,19 @@ fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chang
     let finish_tick = w.age + PISTON_B36_TICKS;
 
     // 2. Clear source positions to air first (so vacated cells become air)
-    for bp in to_push {
+    for bp in pslice {
         world::set_block(w, bp.x, bp.y, bp.z, blocks::AIR);
         changed.push(ChangedBlock { x: bp.x, y: bp.y, z: bp.z, state: blocks::AIR });
         let _ = notify_observers(w, bp.x, bp.y, bp.z);
     }
 
     // 3. Place B36 (`moving_piston`) at each destination and schedule 2-tick completion
-    var i: i64 = to_push.len - 1;
-    while i >= 0 {
-        let dest_x = to_push[i].x + dx;
-        let dest_y = to_push[i].y + dy;
-        let dest_z = to_push[i].z + dz;
+    for rev in pslice.len {
+        let i = pslice.len - 1 - rev;
+        if i < 0 || i >= pslice.len || i >= 12 { continue; }
+        let dest_x = pslice[i].x + dx;
+        let dest_y = pslice[i].y + dy;
+        let dest_z = pslice[i].z + dz;
         let moved = orig_states[i];
         if b36_ok {
             world::set_block(w, dest_x, dest_y, dest_z, b36_state);
@@ -693,7 +695,6 @@ fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chang
             world::set_block(w, dest_x, dest_y, dest_z, moved);
             changed.push(ChangedBlock { x: dest_x, y: dest_y, z: dest_z, state: moved });
         }
-        i--;
     }
 
     // 4. Place B36 for piston_head at `(px + dx, py + dy, pz + dz)`
@@ -766,10 +767,13 @@ fn try_retract_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chan
     if sticky {
         var to_pull:    BlockPos[>..] = [];
         var to_destroy: BlockPos[>..] = [];
-        if resolve_piston_structure(w, px, py, pz, f, false, to_pull, to_destroy) && to_pull.len > 0 {
+        if resolve_piston_structure(w, px, py, pz, f, false, to_pull, to_destroy) && to_pull.len > 0 && to_pull.len <= 12 {
+            let pslice: const BlockPos[:] = to_pull;
             var orig_states: u16[12] = [blocks::AIR; 12];
-            for i in to_pull.len {
-                orig_states[i] = world::get_block(w, to_pull[i].x, to_pull[i].y, to_pull[i].z);
+            for i in pslice.len {
+                if i < 12 {
+                    orig_states[i] = world::get_block(w, pslice[i].x, pslice[i].y, pslice[i].z);
+                }
             }
 
             // Destroy any destroyable blocks crushed by pulled slime/honey wings
@@ -780,7 +784,7 @@ fn try_retract_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chan
             }
 
             // Clear old positions to air
-            for bp in to_pull {
+            for bp in pslice {
                 world::set_block(w, bp.x, bp.y, bp.z, blocks::AIR);
                 changed.push(ChangedBlock { x: bp.x, y: bp.y, z: bp.z, state: blocks::AIR });
                 let _ = notify_observers(w, bp.x, bp.y, bp.z);
@@ -790,11 +794,12 @@ fn try_retract_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chan
             let b36_state, b36_ok = build_moving_piston_state(pull_dir, sticky);
             let finish_tick = w.age + PISTON_B36_TICKS;
 
-            var i: i64 = to_pull.len - 1;
-            while i >= 0 {
-                let dest_x = to_pull[i].x - dx;
-                let dest_y = to_pull[i].y - dy;
-                let dest_z = to_pull[i].z - dz;
+            for rev in pslice.len {
+                let i = pslice.len - 1 - rev;
+                if i < 0 || i >= pslice.len || i >= 12 { continue; }
+                let dest_x = pslice[i].x - dx;
+                let dest_y = pslice[i].y - dy;
+                let dest_z = pslice[i].z - dz;
                 let moved = orig_states[i];
                 if b36_ok {
                     world::set_block(w, dest_x, dest_y, dest_z, b36_state);
@@ -805,7 +810,6 @@ fn try_retract_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chan
                     world::set_block(w, dest_x, dest_y, dest_z, moved);
                     changed.push(ChangedBlock { x: dest_x, y: dest_y, z: dest_z, state: moved });
                 }
-                i--;
             }
         }
     }
