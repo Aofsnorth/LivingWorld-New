@@ -71,9 +71,10 @@ fn test_midair_water_and_lava_obsidian() {
     assert(world::get_block(w, 9, 63, 3) == blocks::AIR);
     assert(world::get_block(w, 6, 64, 4) == blocks::AIR);
 
-    // Removing the mid-air source drains the cross and columns completely.
+    // Removing the mid-air source drains the cross and columns completely
+    // (under vanilla WEST/EAST/DOWN/UP/NORTH/SOUTH neighbor update order, center column takes <=50t).
     world::set_block(w, 8, 64, 4, blocks::AIR);
-    advance_fluid_ticks(w, 40);
+    advance_fluid_ticks(w, 50);
     assert(world::get_block(w, 9, 64, 4) == blocks::AIR);
     assert(world::get_block(w, 7, 64, 4) == blocks::AIR);
     assert(world::get_block(w, 8, 63, 4) == blocks::AIR);

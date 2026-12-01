@@ -513,6 +513,65 @@ fn compute_door_hinge(
     return "right";
 }
 
+fn door_toggle_sounds(bname: const u8[:], is_open: bool) -> const u8[:], const u8[:] {
+    if redstone::has_sub(bname, "copper") {
+        return if is_open { "minecraft:block.copper_door.open" } else { "minecraft:block.copper_door.close" },
+               if is_open { "open.copper_door" } else { "close.copper_door" };
+    }
+    if redstone::has_sub(bname, "bamboo") {
+        return if is_open { "minecraft:block.bamboo_wood_door.open" } else { "minecraft:block.bamboo_wood_door.close" },
+               if is_open { "open.bamboo_wood_door" } else { "close.bamboo_wood_door" };
+    }
+    if redstone::has_sub(bname, "cherry") {
+        return if is_open { "minecraft:block.cherry_wood_door.open" } else { "minecraft:block.cherry_wood_door.close" },
+               if is_open { "open.cherry_wood_door" } else { "close.cherry_wood_door" };
+    }
+    if redstone::has_sub(bname, "crimson") || redstone::has_sub(bname, "warped") {
+        return if is_open { "minecraft:block.nether_wood_door.open" } else { "minecraft:block.nether_wood_door.close" },
+               if is_open { "open.nether_wood_door" } else { "close.nether_wood_door" };
+    }
+    return if is_open { "minecraft:block.wooden_door.open" } else { "minecraft:block.wooden_door.close" },
+           if is_open { "random.door_open" } else { "random.door_close" };
+}
+
+fn trapdoor_toggle_sounds(bname: const u8[:], is_open: bool) -> const u8[:], const u8[:] {
+    if redstone::has_sub(bname, "copper") {
+        return if is_open { "minecraft:block.copper_trapdoor.open" } else { "minecraft:block.copper_trapdoor.close" },
+               if is_open { "open.copper_trapdoor" } else { "close.copper_trapdoor" };
+    }
+    if redstone::has_sub(bname, "bamboo") {
+        return if is_open { "minecraft:block.bamboo_wood_trapdoor.open" } else { "minecraft:block.bamboo_wood_trapdoor.close" },
+               if is_open { "open.bamboo_wood_trapdoor" } else { "close.bamboo_wood_trapdoor" };
+    }
+    if redstone::has_sub(bname, "cherry") {
+        return if is_open { "minecraft:block.cherry_wood_trapdoor.open" } else { "minecraft:block.cherry_wood_trapdoor.close" },
+               if is_open { "open.cherry_wood_trapdoor" } else { "close.cherry_wood_trapdoor" };
+    }
+    if redstone::has_sub(bname, "crimson") || redstone::has_sub(bname, "warped") {
+        return if is_open { "minecraft:block.nether_wood_trapdoor.open" } else { "minecraft:block.nether_wood_trapdoor.close" },
+               if is_open { "open.nether_wood_trapdoor" } else { "close.nether_wood_trapdoor" };
+    }
+    return if is_open { "minecraft:block.wooden_trapdoor.open" } else { "minecraft:block.wooden_trapdoor.close" },
+           if is_open { "open.wooden_trapdoor" } else { "close.wooden_trapdoor" };
+}
+
+fn fence_gate_toggle_sounds(bname: const u8[:], is_open: bool) -> const u8[:], const u8[:] {
+    if redstone::has_sub(bname, "bamboo") {
+        return if is_open { "minecraft:block.bamboo_wood_fence_gate.open" } else { "minecraft:block.bamboo_wood_fence_gate.close" },
+               if is_open { "open.bamboo_wood_fence_gate" } else { "close.bamboo_wood_fence_gate" };
+    }
+    if redstone::has_sub(bname, "cherry") {
+        return if is_open { "minecraft:block.cherry_wood_fence_gate.open" } else { "minecraft:block.cherry_wood_fence_gate.close" },
+               if is_open { "open.cherry_wood_fence_gate" } else { "close.cherry_wood_fence_gate" };
+    }
+    if redstone::has_sub(bname, "crimson") || redstone::has_sub(bname, "warped") {
+        return if is_open { "minecraft:block.nether_wood_fence_gate.open" } else { "minecraft:block.nether_wood_fence_gate.close" },
+               if is_open { "open.nether_wood_fence_gate" } else { "close.nether_wood_fence_gate" };
+    }
+    return if is_open { "minecraft:block.fence_gate.open" } else { "minecraft:block.fence_gate.close" },
+           if is_open { "open.fence_gate" } else { "close.fence_gate" };
+}
+
 // Hand-toggle a door (rejects iron_door; syncs lower & upper halves preserving facing/hinge/powered).
 fn interact_door(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult {
     var res = InteractResult {};
@@ -544,11 +603,10 @@ fn interact_door(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult {
             }
         }
     }
-    if now_open {
-        set_result_sound(res, "minecraft:block.wooden_door.open", "random.door_open", 1.0, 1.0);
-    } else {
-        set_result_sound(res, "minecraft:block.wooden_door.close", "random.door_close", 1.0, 1.0);
-    }
+    var bname: u8[>..] = [];
+    blocks::append_name(cur, bname);
+    let jsnd, bsnd = door_toggle_sounds(bname, now_open);
+    set_result_sound(res, jsnd, bsnd, 1.0, 1.0);
     return res;
 }
 
@@ -565,11 +623,10 @@ fn interact_trapdoor(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult
     res.block_changed = true;
     res.new_state = next;
     res.trigger_redstone = true;
-    if now_open {
-        set_result_sound(res, "minecraft:block.wooden_trapdoor.open", "open.wooden_trapdoor", 1.0, 1.0);
-    } else {
-        set_result_sound(res, "minecraft:block.wooden_trapdoor.close", "close.wooden_trapdoor", 1.0, 1.0);
-    }
+    var bname: u8[>..] = [];
+    blocks::append_name(cur, bname);
+    let jsnd, bsnd = trapdoor_toggle_sounds(bname, now_open);
+    set_result_sound(res, jsnd, bsnd, 1.0, 1.0);
     return res;
 }
 
@@ -606,11 +663,10 @@ fn interact_fence_gate(w: world::World&, x: i32, y: i32, z: i32, player_facing: 
     res.block_changed = true;
     res.new_state = next;
     res.trigger_redstone = true;
-    if !was_open {
-        set_result_sound(res, "minecraft:block.fence_gate.open", "open.fence_gate", 1.0, 1.0);
-    } else {
-        set_result_sound(res, "minecraft:block.fence_gate.close", "close.fence_gate", 1.0, 1.0);
-    }
+    var bname: u8[>..] = [];
+    blocks::append_name(cur, bname);
+    let jsnd, bsnd = fence_gate_toggle_sounds(bname, !was_open);
+    set_result_sound(res, jsnd, bsnd, 1.0, 1.0);
     return res;
 }
 
@@ -683,7 +739,17 @@ fn interact_bed(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> InteractR
         return res;
     }
 
-    if redstone::get_prop_bool(cur, "occupied") {
+    var is_occ = redstone::get_prop_bool(cur, "occupied");
+    if !is_occ {
+        let ox, oy, oz, has_other = find_bed_other_half(cur, x, y, z);
+        if has_other {
+            let other = world::get_block_dim(w, dim, ox, oy, oz);
+            if is_bed_block(other) && redstone::get_prop_bool(other, "occupied") {
+                is_occ = true;
+            }
+        }
+    }
+    if is_occ {
         res.handled = true;
         res.is_bed_occupied = true;
         res.chat_message = copy_str64("This bed is occupied");

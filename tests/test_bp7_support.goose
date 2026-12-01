@@ -462,6 +462,78 @@ fn test_cascading_survival_break_vanilla_order() {
     assert(world::get_block(w, 20, 67, 20) == blocks::AIR);
 }
 
+fn test_fire_tick_scheduling_and_drain() {
+    var w = world::World {};
+    init_test_world(w, 1007);
+
+    // Clear any leftover module-level due fire ticks from earlier tests
+    var drain_init: world::ScheduledTick[>..] = [];
+    world::drain_due_fire(w, drain_init);
+
+    let fire_id = must_block("minecraft:fire");
+    world::set_block(w, 6, 64, 6, blocks::NETHERRACK);
+    world::set_block(w, 6, 65, 6, fire_id);
+
+    // Placing normal fire must schedule TICK_KIND_FIRE with delay in 30..39
+    assert(world::has_scheduled_tick(w, world::DIM_OVERWORLD, 6, 65, 6, world::TICK_KIND_FIRE));
+
+    // Advance 29 ticks -> must not be due yet
+    for _ in 29 {
+        world::tick(w);
+    }
+    var due: world::ScheduledTick[>..] = [];
+    world::drain_due_fire(w, due);
+    assert(due.len == 0);
+
+    // Advance up to 11 more ticks (total 40) -> must fire exactly once in 30..39
+    var fired_at: i64 = -1;
+    for _ in 11 {
+        world::tick(w);
+        due.clear();
+        world::drain_due_fire(w, due);
+        if due.len > 0 {
+            assert(due.len == 1);
+            assert(due[0].dim == world::DIM_OVERWORLD && due[0].x == 6 && due[0].y == 65 && due[0].z == 6);
+            assert(due[0].kind == world::TICK_KIND_FIRE);
+            fired_at = w.age;
+            break;
+        }
+    }
+    assert(fired_at >= 30 && fired_at <= 39);
+}
+
+fn test_set_block_observer_and_support_cascade() {
+    var w = world::World {};
+    init_test_world(w, 1008);
+
+    // 1. set_block automatically triggers adjacent watching observer
+    let obs_west = must_state("minecraft:observer[facing=west,powered=false]");
+    world::set_block(w, 30, 64, 4, obs_west);
+    assert(!world::has_scheduled_tick(w, world::DIM_OVERWORLD, 30, 64, 4, world::TICK_KIND_REDSTONE));
+    world::set_block(w, 29, 64, 4, blocks::STONE);
+    assert(world::has_scheduled_tick(w, world::DIM_OVERWORLD, 30, 64, 4, world::TICK_KIND_REDSTONE));
+
+    // 2. set_block + tick automatically cascades support breaks (torch, cactus-next-to-stone, snow-on-ice)
+    world::set_block(w, 4, 64, 4, blocks::STONE);
+    world::set_block(w, 4, 65, 4, blocks::TORCH);
+    world::set_block(w, 4, 64, 4, blocks::AIR);
+    world::tick(w);
+    assert(world::get_block(w, 4, 65, 4) == blocks::AIR);
+
+    world::set_block(w, 36, 63, 4, blocks::SAND);
+    world::set_block(w, 36, 64, 4, blocks::CACTUS);
+    world::set_block(w, 37, 64, 4, blocks::STONE);
+    world::tick(w);
+    assert(world::get_block(w, 36, 64, 4) == blocks::AIR);
+
+    let snow_2 = must_state("minecraft:snow[layers=2]");
+    world::set_block(w, 44, 64, 4, blocks::STONE);
+    world::set_block(w, 44, 65, 4, snow_2);
+    world::set_block(w, 44, 64, 4, blocks::ICE);
+    world::tick(w);
+    assert(world::get_block(w, 44, 65, 4) == blocks::AIR);
+}
+
 fn main() {
     test_tick_priority_and_pq_fifo_dedup();
     test_world_scheduler_fifo_and_priority();
@@ -470,5 +542,7 @@ fn main() {
     test_can_survive_torches_rails_carpets_signs_banners();
     test_can_survive_redstone_buttons_levers_ladders_plants_snow();
     test_cascading_survival_break_vanilla_order();
+    test_fire_tick_scheduling_and_drain();
+    test_set_block_observer_and_support_cascade();
     print("[PASS] test_bp7_support\n");
 }

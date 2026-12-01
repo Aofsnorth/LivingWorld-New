@@ -103,6 +103,24 @@ fn test_doors_hinge_trapdoors_fence_gates() {
     world::set_block(w, 20, 5, 10, fg_north_closed);
     let r_fg = interact::interact_fence_gate(w, 20, 5, 10, "south");
     assert(r_fg.handled && world::get_block(w, 20, 5, 10) == fg_south_open);
+
+    // Material-specific door/trapdoor/fence_gate toggle sounds (copper, bamboo, nether wood)
+    let cop_lo = state_id("minecraft:copper_door[facing=north,half=lower,hinge=left,open=false,powered=false]");
+    let cop_hi = state_id("minecraft:copper_door[facing=north,half=upper,hinge=left,open=false,powered=false]");
+    world::set_block(w, 22, 5, 10, cop_lo);
+    world::set_block(w, 22, 6, 10, cop_hi);
+    let r_cop = interact::interact_door(w, 22, 5, 10);
+    assert(r_cop.handled && r_cop.java_sound == "minecraft:block.copper_door.open" && r_cop.bedrock_sound == "open.copper_door");
+
+    let bam_td = state_id("minecraft:bamboo_trapdoor[facing=north,half=bottom,open=false,powered=false,waterlogged=false]");
+    world::set_block(w, 23, 5, 10, bam_td);
+    let r_btd = interact::interact_trapdoor(w, 23, 5, 10);
+    assert(r_btd.handled && r_btd.java_sound == "minecraft:block.bamboo_wood_trapdoor.open");
+
+    let warp_fg = state_id("minecraft:warped_fence_gate[facing=north,in_wall=false,open=false,powered=false]");
+    world::set_block(w, 24, 5, 10, warp_fg);
+    let r_wfg = interact::interact_fence_gate(w, 24, 5, 10, "north");
+    assert(r_wfg.handled && r_wfg.java_sound == "minecraft:block.nether_wood_fence_gate.open");
 }
 
 fn test_bed_overworld_and_nether_end_explosion() {
@@ -141,10 +159,12 @@ fn test_bed_overworld_and_nether_end_explosion() {
     let r_storm = interact::interact_bed(w, world::DIM_OVERWORLD, 10, 5, 10);
     assert(r_storm.handled && r_storm.set_respawn && r_storm.start_sleep);
 
-    // Occupied bed rejected
+    // Occupied bed rejected (whether clicking head or paired foot half)
     world::set_block(w, 10, 5, 9, bed_occ);
     let r_occ = interact::interact_bed(w, world::DIM_OVERWORLD, 10, 5, 9);
     assert(r_occ.handled && r_occ.is_bed_occupied && !r_occ.start_sleep);
+    let r_occ_foot = interact::interact_bed(w, world::DIM_OVERWORLD, 10, 5, 10);
+    assert(r_occ_foot.handled && r_occ_foot.is_bed_occupied && !r_occ_foot.start_sleep);
 
     // Nether explosion: destroys both halves and triggers power-5.0 explosion
     let _ = world::ensure_chunk_dim(w, world::DIM_NETHER, 0, 0);
@@ -338,13 +358,30 @@ fn test_break_speed_tool_tiers_and_harvest_gating() {
     assert(approx_eq(crack::effective_mine_speed(blocks::STONE, ctx_eff_haste), (8.0 + 26.0) * 1.4, 0.0001));
     assert(crack::break_ticks_exact(blocks::STONE, ctx_eff_haste) == 1);
 
-    // Mining Fatigue: 0.3^min(lvl, 4) -> lvl 4 and lvl 5 produce identical speed
+    // Mining Fatigue: exact vanilla Java 26.3 switch (1=0.3, 2=0.09, 3=0.0027, 4+=0.00081)
     let ctx_mf1 = crack::MineContext { held_item: iron_pick, mining_fatigue: 1 };
+    let ctx_mf2 = crack::MineContext { held_item: iron_pick, mining_fatigue: 2 };
+    let ctx_mf3 = crack::MineContext { held_item: iron_pick, mining_fatigue: 3 };
     let ctx_mf4 = crack::MineContext { held_item: iron_pick, mining_fatigue: 4 };
     let ctx_mf5 = crack::MineContext { held_item: iron_pick, mining_fatigue: 5 };
-    assert(approx_eq(crack::effective_mine_speed(blocks::STONE, ctx_mf1), 6.0 * 0.3, 0.0001));
-    assert(approx_eq(crack::effective_mine_speed(blocks::STONE, ctx_mf4), 6.0 * 0.0081, 0.0001));
-    assert(approx_eq(crack::effective_mine_speed(blocks::STONE, ctx_mf5), 6.0 * 0.0081, 0.0001));
+    assert(approx_eq(crack::effective_mine_speed(blocks::STONE, ctx_mf1), 6.0 * 0.3, 0.00001));
+    assert(approx_eq(crack::effective_mine_speed(blocks::STONE, ctx_mf2), 6.0 * 0.09, 0.00001));
+    assert(approx_eq(crack::effective_mine_speed(blocks::STONE, ctx_mf3), 6.0 * 0.0027, 0.00001));
+    assert(approx_eq(crack::effective_mine_speed(blocks::STONE, ctx_mf4), 6.0 * 0.00081, 0.00001));
+    assert(approx_eq(crack::effective_mine_speed(blocks::STONE, ctx_mf5), 6.0 * 0.00081, 0.00001));
+
+    // Sword on bamboo (instant 1 tick, speed 30.0) & cobweb (15.0); Shears on vine/glow_lichen (2.0) & wool (5.0)
+    let dia_sword = item::id_by_name("minecraft:diamond_sword");
+    let shears = item::id_by_name("minecraft:shears");
+    let bamboo_blk = blocks::id_by_name("minecraft:bamboo");
+    let cobweb_blk = blocks::id_by_name("minecraft:cobweb");
+    let vine_blk = blocks::id_by_name("minecraft:vine");
+    let wool_blk = blocks::id_by_name("minecraft:white_wool");
+    assert(approx_eq(crack::effective_mine_speed(bamboo_blk, crack::MineContext { held_item: dia_sword }), 30.0, 0.0001));
+    assert(crack::break_ticks_exact(bamboo_blk, crack::MineContext { held_item: dia_sword }) == 1);
+    assert(approx_eq(crack::effective_mine_speed(cobweb_blk, crack::MineContext { held_item: dia_sword }), 15.0, 0.0001));
+    assert(approx_eq(crack::effective_mine_speed(vine_blk, crack::MineContext { held_item: shears }), 2.0, 0.0001));
+    assert(approx_eq(crack::effective_mine_speed(wool_blk, crack::MineContext { held_item: shears }), 5.0, 0.0001));
 
     // Underwater without Aqua Affinity (*0.2), with Aqua Affinity (*1.0), airborne (*0.2)
     let ctx_uw = crack::MineContext { held_item: iron_pick, underwater: true, aqua_affinity: false };

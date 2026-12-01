@@ -8,6 +8,7 @@ import world.redstone.types;
 import world.redstone.power;
 import world.redstone.components;
 import world.redstone.pistons;
+import world.redstone.devices;
 
 fn push_unique_pos(list: BlockPos[>..]&, x: i32, y: i32, z: i32) {
     for p in list {
@@ -184,7 +185,7 @@ fn propagate_collect(
                             relaxed = true;
                         }
                     }
-                    if !is_opaque_conductor(world::get_block(w, nx, cy, nz)) {
+                    if wire_can_propagate_down(w, cx, cy, cz, d) {
                         let idx_d = find_wire_idx(wires, nx, cy - 1, nz);
                         if idx_d >= 0 && wires[idx_d].power < next_p {
                             wires[idx_d].power = next_p;
@@ -222,16 +223,9 @@ fn propagate_collect(
             let blk = world::get_block(w, tx, ty, tz);
             if blocks::is_air_like(blk) || is_redstone_wire(blk) { continue; }
 
-            if blk == blocks::REDSTONE_LAMP {
-                if get_power_into_component(w, tx, ty, tz, DIR_NONE) > 0 {
-                    world::set_block(w, tx, ty, tz, blocks::REDSTONE_LAMP_LIT);
-                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: blocks::REDSTONE_LAMP_LIT });
-                    lamps_updated++;
-                }
-            } else if blk == blocks::REDSTONE_LAMP_LIT {
-                if get_power_into_component(w, tx, ty, tz, DIR_NONE) == 0 {
-                    world::set_block(w, tx, ty, tz, blocks::REDSTONE_LAMP);
-                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: blocks::REDSTONE_LAMP });
+            if is_redstone_lamp(blk) {
+                if update_redstone_lamp(w, tx, ty, tz) {
+                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: world::get_block(w, tx, ty, tz) });
                     lamps_updated++;
                 }
             } else if blk == blocks::TNT {
@@ -324,7 +318,37 @@ fn propagate_collect(
                     push_unique_pos(seeds, tx, ty, tz);
                 }
             } else if is_comparator(blk) {
-                schedule_comparator_check(w, tx, ty, tz);
+                if !can_survive(w, tx, ty, tz, blk) {
+                    world::set_block(w, tx, ty, tz, blocks::AIR);
+                    set_comparator_output(world::DIM_OVERWORLD, tx, ty, tz, 0);
+                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: blocks::AIR });
+                    push_unique_pos(seeds, tx, ty, tz);
+                } else {
+                    schedule_comparator_check(w, tx, ty, tz);
+                }
+            } else if is_dispenser_or_dropper(blk) {
+                let _ = update_dispenser_or_dropper(w, tx, ty, tz);
+                let after = world::get_block(w, tx, ty, tz);
+                if after != blk {
+                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
+                }
+            } else if is_copper_bulb(blk) {
+                if update_copper_bulb(w, tx, ty, tz) {
+                    let after = world::get_block(w, tx, ty, tz);
+                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
+                    push_unique_pos(seeds, tx, ty, tz);
+                }
+            } else if is_note_block(blk) {
+                let _ = update_note_block_redstone(w, tx, ty, tz);
+                let after = world::get_block(w, tx, ty, tz);
+                if after != blk {
+                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
+                }
+            } else if is_hopper(blk) {
+                if update_hopper_blockstate_lock(w, tx, ty, tz) {
+                    let after = world::get_block(w, tx, ty, tz);
+                    changed.push(ChangedBlock { x: tx, y: ty, z: tz, state: after });
+                }
             } else if is_any_piston(blk) {
                 update_piston(w, tx, ty, tz, changed);
             }

@@ -8,6 +8,7 @@ import lw.gameplay.item;
 import lw.world.chunk;
 import lw.world.weather;
 import lw.world.world;
+import lw.world.fire;
 import lw.world.fluid;
 import lw.world.randomticks;
 import lw.world.crack;
@@ -249,17 +250,20 @@ fn test_fire_and_random_ticks() {
     let fire_id = blocks::id_by_name("minecraft:fire");
     assert(fire_id != blocks::AIR);
 
-    // Fire spreads onto adjacent oak_planks
+    // Fire spreads onto adjacent oak_planks under vanilla Java 26.3 FireBlock odds
     world::set_block(w, 4, 3, 4, blocks::OAK_PLANKS);
     world::set_block(w, 5, 3, 4, blocks::OAK_PLANKS);
     world::set_block(w, 4, 4, 4, fire_id);
     var spread_ok = false;
-    for _ in 80 {
+    for _ in 200 {
+        if world::get_block(w, 4, 3, 4) == blocks::AIR {
+            world::set_block(w, 4, 3, 4, blocks::OAK_PLANKS);
+        }
         if world::get_block(w, 4, 4, 4) == blocks::AIR {
             world::set_block(w, 4, 4, 4, fire_id);
         }
         randomticks::tick_block(w, r, 4, 4, 4);
-        if world::get_block(w, 5, 4, 4) == fire_id {
+        if fire::is_normal_fire(world::get_block(w, 5, 4, 4)) || world::get_block(w, 5, 3, 4) != blocks::OAK_PLANKS {
             spread_ok = true;
             break;
         }
@@ -273,12 +277,15 @@ fn test_fire_and_random_ticks() {
     for _ in 40 {
         randomticks::tick_block(w, r, 8, 4, 4);
     }
-    assert(world::get_block(w, 8, 4, 4) == fire_id);
+    assert(fire::is_normal_fire(world::get_block(w, 8, 4, 4)));
 
-    // Sky-exposed fire on stone IS extinguished immediately by rain
+    // Sky-exposed fire on stone IS extinguished by rain (vanilla 0.2 + age*0.03 per tick)
     world::set_block(w, 10, 3, 4, blocks::STONE);
     world::set_block(w, 10, 4, 4, fire_id);
-    randomticks::tick_block(w, r, 10, 4, 4);
+    for _ in 40 {
+        if world::get_block(w, 10, 4, 4) == blocks::AIR { break; }
+        randomticks::tick_block(w, r, 10, 4, 4);
+    }
     assert(world::get_block(w, 10, 4, 4) == blocks::AIR);
 
     // Reset weather to Clear
@@ -375,6 +382,11 @@ fn test_fire_and_random_ticks() {
     }
     // After 1 second (20 ticks) at randomTickSpeed=3, expected decay is ~1.5% (<1 of 16 leaves); most must remain
     assert(remaining_leaves >= 12);
+    for lx in 4 {
+        for lz in 4 {
+            world::set_block(w, 20 + (lx as i32), 14, 20 + (lz as i32), blocks::AIR);
+        }
+    }
 
     // 5. Grass & Mycelium spread and death under opaque block
     world::set_block(w, 4, 3, 24, blocks::MYCELIUM);
@@ -411,8 +423,8 @@ fn test_fire_and_random_ticks() {
         randomticks::tick_block(w, r, 26, 5, 4);
         randomticks::tick_block(w, r, 26, 6, 4);
     }
-    assert(world::get_block(w, 26, 5, 4) == blocks::SUGAR_CANE);
-    assert(world::get_block(w, 26, 6, 4) == blocks::SUGAR_CANE);
+    assert(randomticks::is_sugar_cane_state(world::get_block(w, 26, 5, 4)));
+    assert(randomticks::is_sugar_cane_state(world::get_block(w, 26, 6, 4)));
     assert(world::get_block(w, 26, 7, 4) == blocks::AIR);
 
     // Cactus crowded at Y=5 must NOT grow into Y=5

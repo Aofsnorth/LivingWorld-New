@@ -47,6 +47,8 @@ fn is_redstone_block(id: u16) -> bool {
            has_sub(name, "comparator") || has_sub(name, "daylight_detector") || has_sub(name, "note_block") ||
            has_sub(name, "redstone_block") || has_sub(name, "redstone_wall_torch") ||
            has_sub(name, "redstone_torch") || has_sub(name, "pressure_plate") ||
+           has_sub(name, "copper_bulb") || name == "minecraft:dispenser" ||
+           name == "minecraft:dropper" || name == "minecraft:hopper" ||
            name == "minecraft:observer" || name == "minecraft:piston" ||
            name == "minecraft:sticky_piston" || name == "minecraft:target";
 }

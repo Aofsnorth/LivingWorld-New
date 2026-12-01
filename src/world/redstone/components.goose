@@ -271,6 +271,8 @@ fn comparator_blockstate_signal(id: u16) -> u8 {
         sig = if get_prop_bool(id, "eye") { 15 } else { 0 };
     } else if name == "minecraft:jukebox" {
         sig = if get_prop_bool(id, "has_record") { 15 } else { 0 };
+    } else if has_sub(name, "copper_bulb") {
+        sig = if get_prop_bool(id, "lit") { 15 } else { 0 };
     }
     g_comp_sig_cache[idx] = COMP_SIG_CACHED | (sig & 0x0F);
     return sig;
