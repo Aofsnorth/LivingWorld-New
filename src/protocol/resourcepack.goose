@@ -44,6 +44,7 @@ const PACK_CHUNK_SIZE: u32 = 131072; // 128 KiB standard Bedrock pack transfer c
 // All historical LivingWorld cooldown packs share this identity. The
 // renderer is quarantined until an independent native HUD transport exists.
 const COOLDOWN_PACK_UUID = "7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47";
+const COOLDOWN_MODULE_UUID = "3e9a1c5d-64b8-4f20-9a7e-8c1d4b6f2a93";
 const BOSS_COOLDOWN_PACK_UUID = "8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51";
 
 struct PackEntry {
@@ -115,12 +116,37 @@ fn clear_packs(reg: Registry&) {
     reg.blob.clear();
 }
 
+fn manifest_has_quarantined_uuid(mjson: const u8[:]) -> bool {
+    let needles: const u8[:][2] = [COOLDOWN_PACK_UUID, COOLDOWN_MODULE_UUID];
+    for needle in needles {
+        if mjson.len < needle.len { continue; }
+        for i in mjson.len - needle.len + 1 {
+            var ok = true;
+            for j in needle.len {
+                var a = mjson[i + j];
+                var b = needle[j];
+                if a >= 'A' && a <= 'Z' { a += 32; }
+                if b >= 'A' && b <= 'Z' { b += 32; }
+                if a != b { ok = false; break; }
+            }
+            if ok { return true; }
+        }
+    }
+    return false;
+}
+
 fn is_reserved_cooldown_uuid(uuid: const u8[:]) -> bool {
     let actual, valid = parse_uuid_bytes(uuid);
     if !valid { return false; }
-    let expected, _ = parse_uuid_bytes(COOLDOWN_PACK_UUID);
+    let exp_hdr, _ = parse_uuid_bytes(COOLDOWN_PACK_UUID);
+    var match_hdr = true;
     for i in 16 {
-        if actual[i] != expected[i] { return false; }
+        if actual[i] != exp_hdr[i] { match_hdr = false; break; }
+    }
+    if match_hdr { return true; }
+    let exp_mod, _ = parse_uuid_bytes(COOLDOWN_MODULE_UUID);
+    for i in 16 {
+        if actual[i] != exp_mod[i] { return false; }
     }
     return true;
 }
@@ -970,6 +996,7 @@ fn load_bedrock_pack_zip(reg: Registry&, file_path: const u8[:], mandatory: bool
     }
     var mjson: u8[>..] = [];
     if !extract_zip_manifest(zip_bytes, mjson) { return false; }
+    if manifest_has_quarantined_uuid(mjson) { return false; }
     var uuid: u8[>..] = [];
     if !extract_manifest_uuid(mjson, uuid) { return false; }
     if is_reserved_cooldown_uuid(uuid) { return false; }

@@ -2529,7 +2529,9 @@ fn test_unified_resourcepack_wire_and_quarantine() {
     assert(qreg.packs.len == 0 && qreg.blob.len == 0);
     assert(!resourcepack::register_java_pack(qreg, "7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47", "1.0.5", java_url, java_sha1_lo, "", false));
     assert(!resourcepack::load_bedrock_pack_dir(qreg, "packs/livingworld_java_cooldown", false));
-    assert(resourcepack::load_bedrock_packs_root(qreg, "packs", false) == 0);
+    let empty_packs_dir = ".cache/tmp/S8_F2_RESPACK/empty_packs";
+    resourcepack::make_dir_all(empty_packs_dir);
+    assert(resourcepack::load_bedrock_packs_root(qreg, empty_packs_dir, false) == 0);
     assert(qreg.packs.len == 0);
 
     // Repackaged archive embedding quarantined module UUID with a fresh header UUID must also be rejected

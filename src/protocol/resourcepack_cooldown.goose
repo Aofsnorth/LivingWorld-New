@@ -11,9 +11,27 @@ const COOLDOWN_PACK_VERSION = "1.0.5";
 // Java client. Reject a stale/modified UI before sending its reserved markers.
 const COOLDOWN_PACK_SHA256 = "6e22f134c469cb77246b723d2eaf607c5f20225ccb55578235f4a8a15c2c41fa";
 
+fn manifest_contains_ascii_ci(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false; }
+    for i in hay.len - needle.len + 1 {
+        var ok = true;
+        for j in needle.len {
+            var a = hay[i + j];
+            var b = needle[j];
+            if a >= 'A' && a <= 'Z' { a += 32; }
+            if b >= 'A' && b <= 'Z' { b += 32; }
+            if a != b { ok = false; break; }
+        }
+        if ok { return true; }
+    }
+    return false;
+}
+
 fn is_reserved_cooldown_archive(archive: const u8[:]) -> bool {
     var manifest: u8[>..] = [];
     var uuid:     u8[>..] = [];
-    if !extract_zip_manifest(archive, manifest) || !extract_manifest_uuid(manifest, uuid) { return false; }
-    return is_reserved_cooldown_uuid(uuid);
+    if !extract_zip_manifest(archive, manifest) { return false; }
+    if extract_manifest_uuid(manifest, uuid) && is_reserved_cooldown_uuid(uuid) { return true; }
+    return manifest_contains_ascii_ci(manifest, COOLDOWN_PACK_UUID)
+        || manifest_contains_ascii_ci(manifest, COOLDOWN_MODULE_UUID);
 }
