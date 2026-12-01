@@ -1,0 +1,324 @@
+// Java Edition 26.3 (Protocol 777) player info, bundle, and entity/vehicle spawn encoders.
+namespace java_packets;
+
+import binary;
+import gameplay.item;
+import entity.player;
+import entity.mob;
+import entity.vehicle.minecart;
+import protocol.codec;
+import protocol.java_packets.constants;
+import protocol.java_packets.entity_meta;
+
+// Deterministic v4-variant pseudo-UUID from entity_id and per-kind byte stride.
+fn write_pseudo_uuid(body: u8[>..]&, entity_id: i32, stride: i32) {
+    for i in 16 {
+        let b = ((entity_id + i as i32 * stride) & 0xFF) as u8;
+        body.push(if i == 6 { (b & 0x0F) | 0x40 } else if i == 8 { (b & 0x3F) | 0x80 } else { b });
+    }
+}
+
+// Java 26.3 (Protocol 777) ClientboundPlayerInfoUpdatePacket (ID 71 / 0x47).
+// Matches Vanilla 26.3 full join action bitmask 0xFF:
+// 0x01 AddPlayer | 0x02 InitChat | 0x04 UpdateGameMode | 0x08 UpdateListed |
+// 0x10 UpdateLatency | 0x20 UpdateDisplayName | 0x40 UpdateListOrder | 0x80 UpdateHat.
+fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
+    var body: u8[>..] = [];
+    body.push(PLAYER_INFO_ACTION_ALL);
+    codec::write_i32(body, 1); // 1 player entry
+    for i in 16 { body.push(p.uuid[i]); }
+    let name_len = if p.username.len > 16 { 16 } else { p.username.len };
+    codec::write_string(body, p.username[0..name_len]);
+    if p.skin_tex_val.len > 0 {
+        codec::write_i32(body, 1); // 1 property ("textures")
+        codec::write_string(body, "textures");
+        codec::write_string(body, p.skin_tex_val);
+        if p.skin_tex_sig.len > 0 {
+            body.push(1); // isSigned = true
+            codec::write_string(body, p.skin_tex_sig);
+        } else {
+            body.push(0); // isSigned = false
+        }
+    } else {
+        codec::write_i32(body, 0); // properties count
+    }
+    body.push(0);               // 0x02 InitChat: has_signature = false
+    codec::write_i32(body, p.gamemode); // 0x04 UpdateGameMode
+    body.push(1);               // 0x08 UpdateListed: listed = true
+    codec::write_i32(body, 20); // 0x10 UpdateLatency: latency ms
+    body.push(0);               // 0x20 UpdateDisplayName: has_display_name = false
+    codec::write_i32(body, 0);  // 0x40 UpdateListOrder: list_order = 0
+    body.push(1);               // 0x80 UpdateHat: show_hat = true
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+}
+
+fn encode_player_info_gamemode(out: u8[>..]&, uuid: const u8[16], gamemode: i32) {
+    var body: u8[>..] = [];
+    body.push(PLAYER_INFO_ACTION_GAMEMODE);
+    codec::write_i32(body, 1);
+    for i in 16 { body.push(uuid[i]); }
+    codec::write_i32(body, gamemode);
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+}
+
+fn encode_player_info_listed(out: u8[>..]&, uuid: const u8[16], listed: bool) {
+    var body: u8[>..] = [];
+    body.push(PLAYER_INFO_ACTION_LISTED);
+    codec::write_i32(body, 1);
+    for i in 16 { body.push(uuid[i]); }
+    body.push(if listed { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+}
+
+fn encode_player_info_latency(out: u8[>..]&, uuid: const u8[16], latency_ms: i32) {
+    var body: u8[>..] = [];
+    body.push(PLAYER_INFO_ACTION_LATENCY);
+    codec::write_i32(body, 1);
+    for i in 16 { body.push(uuid[i]); }
+    codec::write_i32(body, latency_ms);
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+}
+
+fn encode_player_info_remove(out: u8[>..]&, uuid: const u8[16]) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, 1);
+    for i in 16 { body.push(uuid[i]); }
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_REM, body);
+}
+
+fn encode_bundle_delimiter(out: u8[>..]&) {
+    codec::frame_java_packet(out, CB_PLAY_BUNDLE_DELIMITER, "");
+}
+
+// Spawn a remote player entity (type ID 159 = minecraft:player in Java 26.3 / Protocol 777)
+fn encode_spawn_player_entity(out: u8[>..]&, p: player::Player&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, p.entity_id);
+    for i in 16 { body.push(p.uuid[i]); }
+    codec::write_i32(body, ENTITY_TYPE_PLAYER);
+    binary::write_f64be(body, p.x);
+    binary::write_f64be(body, p.y);
+    binary::write_f64be(body, p.z);
+    body.push(0); // lpVec3 zero velocity byte in 26.3
+    body.push(deg_to_angle(p.pitch));
+    body.push(deg_to_angle(p.yaw));
+    body.push(deg_to_angle(p.yaw)); // head yaw
+    codec::write_i32(body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}
+
+// Map edition-agnostic MobKind to exact Java 26.3 (Protocol 777) entity type ID.
+fn mob_kind_to_java_type(k: mob::MobKind) -> i32 {
+    return match k {
+        Cow => 30,
+        Pig => 101,
+        Sheep => 114,
+        Chicken => 26,
+        Horse => 67,
+        Villager => 143,
+        Wolf => 152,
+        Bee => 11,
+        IronGolem => 71,
+        Zombie => 154,
+        Skeleton => 118,
+        Creeper => 32,
+        Spider => 127,
+        Enderman => 42,
+        Slime => 120,
+        Blaze => 14,
+        Ghast => 58,
+        Piglin => 102,
+    };
+}
+
+// Spawn a non-player mob entity (exact Java 26.3 AddEntity wire layout).
+fn encode_spawn_mob(out: u8[>..]&, m: mob::MobEntity&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, m.entity_id);
+    write_pseudo_uuid(body, m.entity_id, 31);
+    codec::write_i32(body, mob_kind_to_java_type(m.kind));
+    binary::write_f64be(body, m.x);
+    binary::write_f64be(body, m.y);
+    binary::write_f64be(body, m.z);
+    body.push(0); // lpVec3 zero velocity byte in 26.3
+    body.push(0); // pitch
+    body.push(deg_to_angle(m.yaw));
+    body.push(deg_to_angle(m.yaw)); // head yaw
+    codec::write_i32(body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}
+
+// Atomic bundled remote player spawn (Vanilla 26.3: BundleDelimiter + AddEntity + SetEntityData + BundleDelimiter).
+fn encode_spawn_player_bundle(out: u8[>..]&, p: player::Player&) {
+    encode_bundle_delimiter(out);
+    encode_spawn_player_entity(out, p);
+    encode_player_metadata(out, p);
+    encode_bundle_delimiter(out);
+}
+
+// Atomic bundled remote player spawn with main-hand equipment.
+fn encode_spawn_player_equip_bundle(out: u8[>..]&, p: player::Player&, main_hand: item::ItemStack) {
+    encode_bundle_delimiter(out);
+    encode_spawn_player_entity(out, p);
+    encode_player_metadata(out, p);
+    encode_set_equipment(out, p.entity_id, EQUIP_SLOT_MAIN_HAND, main_hand);
+    encode_bundle_delimiter(out);
+}
+
+// Spawn a dropped item entity (type 72 = minecraft:item in 26.3) + ItemStack metadata in a bundle.
+fn encode_spawn_item_entity(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, stack: item::ItemStack) {
+    encode_bundle_delimiter(out);
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    write_pseudo_uuid(body, entity_id, 17);
+    codec::write_i32(body, ENTITY_TYPE_ITEM);
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    body.push(0); // lpVec3 zero velocity
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    codec::write_i32(body, 0);
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+
+    // Follow up immediately with Entity Metadata (index 8 = ItemStack, type 7)
+    var meta: u8[>..] = [];
+    codec::write_i32(meta, entity_id);
+    meta.push(META_INDEX_ITEM_ENTITY);
+    codec::write_i32(meta, META_TYPE_ITEM_STACK);
+    codec::write_i32(meta, stack.count);
+    codec::write_i32(meta, stack.item_id);
+    codec::write_i32(meta, 0); // components_to_add = 0
+    codec::write_i32(meta, 0); // components_to_remove = 0
+    meta.push(META_TERMINATOR);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, meta);
+    encode_bundle_delimiter(out);
+}
+
+// Spawn a falling block entity (type 52 = minecraft:falling_block in Java 26.3, data = Java block state ID).
+fn encode_spawn_falling_block(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, java_block_state: i32) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    write_pseudo_uuid(body, entity_id, 23);
+    codec::write_i32(body, ENTITY_TYPE_FALLING_BLOCK);
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    body.push(0); // lpVec3 zero velocity
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    codec::write_i32(body, java_block_state);
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}
+
+// Update Primed TNT fuse metadata (Java 26.3 PrimedTnt DATA_FUSE_ID = index 8, VarInt).
+fn encode_tnt_fuse_meta(out: u8[>..]&, entity_id: i32, fuse_ticks: i32) {
+    var meta: u8[>..] = [];
+    codec::write_i32(meta, entity_id);
+    meta.push(META_INDEX_TNT_FUSE);
+    codec::write_i32(meta, META_TYPE_VARINT);
+    codec::write_i32(meta, fuse_ticks);
+    meta.push(META_TERMINATOR);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, meta);
+}
+
+// Spawn a Primed TNT entity (type 136 = minecraft:tnt in Java 26.3) + fuse metadata in a bundle.
+fn encode_spawn_tnt(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, fuse_ticks: i32) {
+    encode_bundle_delimiter(out);
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    write_pseudo_uuid(body, entity_id, 29);
+    codec::write_i32(body, ENTITY_TYPE_TNT);
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    body.push(0); // lpVec3 zero velocity (followed by SetEntityMotion)
+    body.push(0); // pitch
+    body.push(0); // yaw
+    body.push(0); // head yaw
+    codec::write_i32(body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+    encode_tnt_fuse_meta(out, entity_id, fuse_ticks);
+    encode_bundle_delimiter(out);
+}
+
+// Exact Java 26.3 (Protocol 777) minecraft:entity_type IDs for all boats and rafts.
+fn java_boat_entity_type(item_name: const u8[:]) -> i32 {
+    if item_name == "minecraft:acacia_boat" { return 0; }
+    if item_name == "minecraft:acacia_chest_boat" { return 1; }
+    if item_name == "minecraft:bamboo_chest_raft" { return 8; }
+    if item_name == "minecraft:bamboo_raft" { return 9; }
+    if item_name == "minecraft:birch_boat" { return 12; }
+    if item_name == "minecraft:birch_chest_boat" { return 13; }
+    if item_name == "minecraft:cherry_boat" { return 23; }
+    if item_name == "minecraft:cherry_chest_boat" { return 24; }
+    if item_name == "minecraft:dark_oak_boat" { return 34; }
+    if item_name == "minecraft:dark_oak_chest_boat" { return 35; }
+    if item_name == "minecraft:jungle_boat" { return 75; }
+    if item_name == "minecraft:jungle_chest_boat" { return 76; }
+    if item_name == "minecraft:mangrove_boat" { return 82; }
+    if item_name == "minecraft:mangrove_chest_boat" { return 83; }
+    if item_name == "minecraft:oak_boat" { return 90; }
+    if item_name == "minecraft:oak_chest_boat" { return 91; }
+    if item_name == "minecraft:pale_oak_boat" { return 95; }
+    if item_name == "minecraft:pale_oak_chest_boat" { return 96; }
+    if item_name == "minecraft:poplar_boat" { return 106; }
+    if item_name == "minecraft:poplar_chest_boat" { return 107; }
+    if item_name == "minecraft:spruce_boat" { return 128; }
+    if item_name == "minecraft:spruce_chest_boat" { return 129; }
+    return 90;
+}
+
+fn encode_spawn_java_boat(
+    out:         u8[>..]&,
+    entity_id:   i32,
+    entity_type: i32,
+    x:           f64,
+    y:           f64,
+    z:           f64,
+    yaw:         f32,
+) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    write_pseudo_uuid(body, entity_id, 29);
+    codec::write_i32(body, entity_type);
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    body.push(0); // lpVec3 zero velocity byte in 26.3
+    body.push(0); // pitch
+    body.push(deg_to_angle(yaw));
+    body.push(deg_to_angle(yaw));
+    codec::write_i32(body, 0);
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}
+
+// Exact Java 26.3 (Protocol 777) minecraft:entity_type IDs for all minecart variants.
+fn java_minecart_entity_type(kind: minecart::MinecartKind) -> i32 {
+    return match kind {
+        Regular => 86,
+        Chest => 25,
+        Furnace => 57,
+        Tnt => 137,
+        Hopper => 66,
+    };
+}
+
+// Spawn a minecart entity (Java 26.3 AddEntity wire layout).
+fn encode_spawn_minecart(out: u8[>..]&, m: minecart::Minecart&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, m.id);
+    write_pseudo_uuid(body, m.id, 37);
+    codec::write_i32(body, java_minecart_entity_type(m.kind));
+    binary::write_f64be(body, m.x);
+    binary::write_f64be(body, m.y);
+    binary::write_f64be(body, m.z);
+    body.push(0); // lpVec3 zero velocity byte in 26.3
+    body.push(deg_to_angle(m.pitch));
+    body.push(deg_to_angle(m.yaw));
+    body.push(deg_to_angle(m.yaw)); // head yaw
+    codec::write_i32(body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+}

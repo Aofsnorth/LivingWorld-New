@@ -11,10 +11,6 @@ import protocol.codec;
 import protocol.nbt;
 import protocol.java_packets.constants;
 
-const ADV_FLAG_HAS_BACKGROUND: i32 = 0x01;
-const ADV_FLAG_SHOW_TOAST:     i32 = 0x02;
-const ADV_FLAG_HIDDEN:         i32 = 0x04;
-
 fn adv_mask_has(mask_lo: u64, mask_hi: u64, idx: i64) -> bool {
     if idx < 0 || idx >= 128 { return false; }
     if idx < 64 {

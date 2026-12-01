@@ -5,6 +5,7 @@ import std;
 import binary;
 import protocol.codec;
 import protocol.java_packets.constants;
+import protocol.java_packets.entity_meta;
 import protocol.java_packets.generated_damage_feedback;
 import entity.sound;
 import entity.player;
@@ -92,7 +93,7 @@ fn encode_living_health_metadata(out: u8[>..]&, entity_id: i32, health: f32) {
     body.push(META_INDEX_HEALTH);
     codec::write_i32(body, META_TYPE_FLOAT);
     binary::write_f32be(body, health);
-    body.push(0xFF);
+    body.push(META_TERMINATOR);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
 
@@ -111,14 +112,9 @@ fn encode_living_contact_metadata(out: u8[>..]&, entity_id: i32, flags: u8, heal
         codec::write_i32(body, META_TYPE_FLOAT);
         binary::write_f32be(body, health);
     }
-    body.push(0xFF);
+    body.push(META_TERMINATOR);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
-
-// Observed Java 26.3 entity event statuses for death and drowning feedback.
-const ENTITY_EVENT_DEATH:            u8 = 3;
-const ENTITY_EVENT_DEATH_POOF:       u8 = 60;
-const ENTITY_EVENT_DROWNING_BUBBLES: u8 = 67;
 
 fn encode_living_air_metadata(out: u8[>..]&, entity_id: i32, air: i16, health: f32, include_health: bool) {
     var body: u8[>..] = [];
@@ -131,18 +127,9 @@ fn encode_living_air_metadata(out: u8[>..]&, entity_id: i32, air: i16, health: f
         codec::write_i32(body, META_TYPE_FLOAT);
         binary::write_f32be(body, health);
     }
-    body.push(0xFF);
+    body.push(META_TERMINATOR);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
-
-// Java 26.3 oracle: field 10 is a list of particle options (serializer 17).
-// Instant health uses entity_effect with the observed opaque ARGB color.
-const META_INDEX_EFFECT_PARTICLES:   u8  = 10;
-const META_TYPE_PARTICLE_LIST:       i32 = 17;
-const INSTANT_HEALTH_PARTICLE_COLOR: u32 = 0xFFF82423;
-const ABSORPTION_PARTICLE_COLOR:     u32 = 0xFF2552A5;
-const COMMAND_EFFECT_FLAGS:          u8  = 0x0E;
-const ATTRIBUTE_MOD_OP_ADD_VALUE:    u8  = 0;
 
 fn encode_absorption_metadata(out: u8[>..]&, entity_id: i32, absorption: f32) {
     var body: u8[>..] = [];
@@ -150,7 +137,7 @@ fn encode_absorption_metadata(out: u8[>..]&, entity_id: i32, absorption: f32) {
     body.push(META_INDEX_ABSORPTION);
     codec::write_i32(body, META_TYPE_FLOAT);
     binary::write_f32be(body, absorption);
-    body.push(0xFF);
+    body.push(META_TERMINATOR);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
 
@@ -175,7 +162,7 @@ fn encode_health_and_absorption_metadata(
         codec::write_i32(body, META_TYPE_FLOAT);
         binary::write_f32be(body, absorption);
     }
-    body.push(0xFF);
+    body.push(META_TERMINATOR);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
 
@@ -204,7 +191,7 @@ fn encode_absorption_effect_metadata(
         codec::write_i32(body, META_TYPE_FLOAT);
         binary::write_f32be(body, absorption);
     }
-    body.push(0xFF);
+    body.push(META_TERMINATOR);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
 
@@ -246,7 +233,7 @@ fn encode_command_health_metadata(out: u8[>..]&, entity_id: i32, health: f32, in
             binary::write_u32be(body, INSTANT_HEALTH_PARTICLE_COLOR);
         }
     }
-    body.push(0xFF);
+    body.push(META_TERMINATOR);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
 
@@ -256,6 +243,6 @@ fn encode_player_flags_metadata(out: u8[>..]&, p: player::Player&) {
     body.push(META_INDEX_FLAGS);
     codec::write_i32(body, META_TYPE_BYTE);
     body.push(player_metadata_flags(p));
-    body.push(0xFF);
+    body.push(META_TERMINATOR);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
