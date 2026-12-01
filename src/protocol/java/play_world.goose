@@ -879,6 +879,16 @@ fn handle_play_world(
                 return false;
             }
         }
+    } else if pid == 11 {
+        // SB 11 (0x0B): minecraft:chunk_batch_received (f32be chunksPerTick)
+        if payload.len >= 4 {
+            let cpt, ok = binary::read_f32be(payload, 0);
+            if ok && cpt == cpt && cpt >= 0.0 && cpt <= 1024.0 {
+                record_chunk_batch_received(c.fd, cpt);
+            }
+        }
+    } else if pid == 13 || pid == 44 {
+        // SB 13 (0x0D): minecraft:client_tick_end, SB 44 (0x2C): minecraft:player_loaded
     } else if pid == java_packets::SB_PLAY_CLIENT_INFO {
         let _, n1, ok1 = codec::read_string(payload, 0, 32);
         if ok1 && n1 < payload.len {

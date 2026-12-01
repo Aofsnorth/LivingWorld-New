@@ -12,9 +12,22 @@ import protocol.codec;
 import protocol.nbt;
 import protocol.java_packets.constants;
 
+const CB_PLAY_BUNDLE_DELIMITER_ID: i32 = 0;
+
+// Java 26.3 (Protocol 777) ClientboundBundleDelimiterPacket (ID 0, empty body).
+// Wraps atomic multi-packet entity spawns (AddEntity + SetEntityData [+ SetEquipment]).
+fn encode_bundle_delimiter(out: u8[>..]&) {
+    var empty: u8[>..] = [];
+    codec::frame_java_packet(out, CB_PLAY_BUNDLE_DELIMITER_ID, empty);
+}
+
+// Java 26.3 (Protocol 777) ClientboundPlayerInfoUpdatePacket (ID 71 / 0x47).
+// Matches Vanilla 26.3 full join action bitmask 0xFF:
+// 0x01 AddPlayer | 0x02 InitChat | 0x04 UpdateGameMode | 0x08 UpdateListed |
+// 0x10 UpdateLatency | 0x20 UpdateDisplayName | 0x40 UpdateListOrder | 0x80 UpdateHat.
 fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
     var body: u8[>..] = [];
-    body.push(0x9D); // bits: 0x01 AddPlayer | 0x04 UpdateGameMode | 0x08 UpdateListed | 0x10 UpdateLatency | 0x80 UpdateHat
+    body.push(0xFF);
     codec::write_i32(body, 1); // 1 player entry
     for i in 16 { body.push(p.uuid[i]); }
     let name_len = if p.username.len > 16 { 16 } else { p.username.len };
@@ -32,10 +45,40 @@ fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
     } else {
         codec::write_i32(body, 0); // properties count
     }
-    codec::write_i32(body, p.gamemode);
-    body.push(1); // listed = true
-    codec::write_i32(body, 20); // latency ms
-    body.push(1); // show_hat = true (0x80 UpdateHat)
+    body.push(0);               // 0x02 InitChat: has_signature = false
+    codec::write_i32(body, p.gamemode); // 0x04 UpdateGameMode
+    body.push(1);               // 0x08 UpdateListed: listed = true
+    codec::write_i32(body, 20); // 0x10 UpdateLatency: latency ms
+    body.push(0);               // 0x20 UpdateDisplayName: has_display_name = false
+    codec::write_i32(body, 0);  // 0x40 UpdateListOrder: list_order = 0
+    body.push(1);               // 0x80 UpdateHat: show_hat = true
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+}
+
+fn encode_player_info_gamemode(out: u8[>..]&, uuid: const u8[16], gamemode: i32) {
+    var body: u8[>..] = [];
+    body.push(0x04); // UpdateGameMode
+    codec::write_i32(body, 1);
+    for i in 16 { body.push(uuid[i]); }
+    codec::write_i32(body, gamemode);
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+}
+
+fn encode_player_info_listed(out: u8[>..]&, uuid: const u8[16], listed: bool) {
+    var body: u8[>..] = [];
+    body.push(0x08); // UpdateListed
+    codec::write_i32(body, 1);
+    for i in 16 { body.push(uuid[i]); }
+    body.push(if listed { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+}
+
+fn encode_player_info_latency(out: u8[>..]&, uuid: const u8[16], latency_ms: i32) {
+    var body: u8[>..] = [];
+    body.push(0x10); // UpdateLatency
+    codec::write_i32(body, 1);
+    for i in 16 { body.push(uuid[i]); }
+    codec::write_i32(body, latency_ms);
     codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
 }
 
@@ -112,8 +155,26 @@ fn encode_spawn_mob(out: u8[>..]&, m: mob::MobEntity&) {
     codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
 }
 
-// Spawn a dropped item entity (type 72 = minecraft:item in 26.3) + ItemStack metadata.
+// Atomic bundled remote player spawn (Vanilla 26.3: BundleDelimiter + AddEntity + SetEntityData + BundleDelimiter).
+fn encode_spawn_player_bundle(out: u8[>..]&, p: player::Player&) {
+    encode_bundle_delimiter(out);
+    encode_spawn_player_entity(out, p);
+    encode_player_metadata(out, p);
+    encode_bundle_delimiter(out);
+}
+
+// Atomic bundled remote player spawn with main-hand equipment.
+fn encode_spawn_player_equip_bundle(out: u8[>..]&, p: player::Player&, main_hand: item::ItemStack) {
+    encode_bundle_delimiter(out);
+    encode_spawn_player_entity(out, p);
+    encode_player_metadata(out, p);
+    encode_set_equipment(out, p.entity_id, 0, main_hand);
+    encode_bundle_delimiter(out);
+}
+
+// Spawn a dropped item entity (type 72 = minecraft:item in 26.3) + ItemStack metadata in a bundle.
 fn encode_spawn_item_entity(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, stack: item::ItemStack) {
+    encode_bundle_delimiter(out);
     var body: u8[>..] = [];
     codec::write_i32(body, entity_id);
     for i in 16 {
@@ -142,6 +203,7 @@ fn encode_spawn_item_entity(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f6
     codec::write_i32(meta, 0); // components_to_remove = 0
     meta.push(0xFF);
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, meta);
+    encode_bundle_delimiter(out);
 }
 
 // Spawn a falling block entity (type 52 = minecraft:falling_block in Java 26.3, data = Java block state ID).
@@ -175,8 +237,9 @@ fn encode_tnt_fuse_meta(out: u8[>..]&, entity_id: i32, fuse_ticks: i32) {
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, meta);
 }
 
-// Spawn a Primed TNT entity (type 136 = minecraft:tnt in Java 26.3) + fuse metadata.
+// Spawn a Primed TNT entity (type 136 = minecraft:tnt in Java 26.3) + fuse metadata in a bundle.
 fn encode_spawn_tnt(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, fuse_ticks: i32) {
+    encode_bundle_delimiter(out);
     var body: u8[>..] = [];
     codec::write_i32(body, entity_id);
     for i in 16 {
@@ -194,6 +257,7 @@ fn encode_spawn_tnt(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, fuse_
     codec::write_i32(body, 0); // data
     codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
     encode_tnt_fuse_meta(out, entity_id, fuse_ticks);
+    encode_bundle_delimiter(out);
 }
 
 fn encode_hurt_animation(out: u8[>..]&, entity_id: i32, yaw: f32) {

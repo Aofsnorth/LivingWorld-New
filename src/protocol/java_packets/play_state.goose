@@ -192,16 +192,31 @@ fn encode_set_experience(out: u8[>..]&, progress: f32, level: i32, total_xp: i32
     codec::frame_java_packet(out, CB_PLAY_SET_EXPERIENCE, body);
 }
 
-// MC 26.1+ SetTime (WorldClock format):
-// Long gameTime + VarInt(1) + VarInt(0 clockId=overworld) + VarLong(totalTicks) + Float(0) + Float(rate)
-fn encode_update_time(out: u8[>..]&, world_age: i64, daytime: i64, advance: bool) {
+// MC 26.3 SetTime (WorldClock map format, CB 115 / 0x73):
+// Long gameTime + VarInt(clockCount) + [VarInt(clockId) + VarLong(totalTicks) + Float(partialTick) + Float(rate)]*
+// Java 26.3 defines 2 vanilla world clocks: 0 = minecraft:overworld, 1 = minecraft:the_end.
+const WORLD_CLOCK_OVERWORLD: i32 = 0;
+const WORLD_CLOCK_THE_END:   i32 = 1;
+
+fn encode_update_time_clocks(
+    out:       u8[>..]&,
+    world_age: i64,
+    ow_ticks:  i64,
+    ow_rate:   f32,
+    end_ticks: i64,
+    end_rate:  f32,
+) {
     var body: u8[>..] = [];
     binary::write_i64be(body, world_age);
-    codec::write_i32(body, 1);
-    codec::write_i32(body, 0);
-    codec::write_i64(body, daytime);
+    codec::write_i32(body, 2);
+    codec::write_i32(body, WORLD_CLOCK_OVERWORLD);
+    codec::write_i64(body, ow_ticks);
     binary::write_f32be(body, 0.0);
-    binary::write_f32be(body, if advance { 1.0 } else { 0.0 });
+    binary::write_f32be(body, ow_rate);
+    codec::write_i32(body, WORLD_CLOCK_THE_END);
+    codec::write_i64(body, end_ticks);
+    binary::write_f32be(body, 0.0);
+    binary::write_f32be(body, end_rate);
     codec::frame_java_packet(out, CB_PLAY_UPDATE_TIME, body);
 }
 
@@ -238,6 +253,18 @@ fn encode_default_border(out: u8[>..]&) {
 fn encode_empty_post_effects(out: u8[>..]&) {
     let body: u8[1] = [0];
     codec::frame_java_packet(out, CB_PLAY_POST_EFFECTS, body);
+}
+
+fn encode_update_time_game_only(out: u8[>..]&, world_age: i64) {
+    var body: u8[>..] = [];
+    binary::write_i64be(body, world_age);
+    codec::write_i32(body, 0);
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_TIME, body);
+}
+
+fn encode_update_time(out: u8[>..]&, world_age: i64, daytime: i64, advance: bool) {
+    let rate: f32 = if advance { 1.0 } else { 0.0 };
+    encode_update_time_clocks(out, world_age, daytime, rate, world_age, rate);
 }
 
 // MC 26.3 ClientboundTickingStatePacket (ID 130 / 0x82): Float tickRate + Boolean isFrozen

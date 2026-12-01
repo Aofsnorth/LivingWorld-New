@@ -12,11 +12,45 @@ const CHUNK_PUMP_BUDGET_NS:    i64 = 6000000; // 6ms max per tick across all Jav
 const MAX_NEW_CHUNKS_PER_TICK: i32 = 1;       // cap brand-new terrain generation to 1 chunk/tick during exploration
 const MAX_NEW_CHUNKS_INITIAL:  i32 = 2;       // allow 2 new chunks on initial spawn batch (loaded_chunks == 0)
 
-var g_chunk_tick_ns:  i64     = 0;
-var g_chunk_tick_gen: i32     = 0;
-var g_chunk_hdr:      u8[>..] = [];
-var g_chunk_batch:    u8[>..] = [];
-var g_chunk_pkt:      u8[>..] = [];
+struct ChunkBatchPace {
+    fd:                i64 = -1,
+    desired_per_batch: i32 = 9,
+}
+
+var g_chunk_tick_ns:  i64                  = 0;
+var g_chunk_tick_gen: i32                  = 0;
+var g_chunk_hdr:      u8[>..]              = [];
+var g_chunk_batch:    u8[>..]              = [];
+var g_chunk_pkt:      u8[>..]              = [];
+var g_chunk_paces:    ChunkBatchPace[..64] = [];
+
+fn record_chunk_batch_received(fd: i64, chunks_per_tick: f32) {
+    if fd < 0 { return; }
+    // Reject NaN/negative/excessive values; clamp to vanilla Java 26.3 safe range [1..64].
+    if chunks_per_tick != chunks_per_tick { return; }
+    var desired: i32 = chunks_per_tick as i32;
+    if desired < 1 { desired = 1; }
+    if desired > 64 { desired = 64; }
+    for &p in g_chunk_paces {
+        if p.fd == fd {
+            p.desired_per_batch = desired;
+            return;
+        }
+    }
+    if g_chunk_paces.len < 64 {
+        g_chunk_paces.push(ChunkBatchPace { fd: fd, desired_per_batch: desired });
+    } else {
+        g_chunk_paces[0] = ChunkBatchPace { fd: fd, desired_per_batch: desired };
+    }
+}
+
+fn desired_chunks_for_fd(fd: i64, fallback: i32) -> i32 {
+    if fd < 0 { return fallback; }
+    for &p in g_chunk_paces {
+        if p.fd == fd { return p.desired_per_batch; }
+    }
+    return fallback;
+}
 
 fn begin_chunk_tick() {
     g_chunk_tick_ns = 0;
@@ -115,12 +149,20 @@ fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
     // Global per-tick time budget guard across all Java chunk pumping (prevents 150-500ms walk/fly stalls).
     if !is_initial && g_chunk_tick_ns >= CHUNK_PUMP_BUDGET_NS { return; }
     let max_new: i32 = if is_initial { MAX_NEW_CHUNKS_INITIAL } else { MAX_NEW_CHUNKS_PER_TICK };
+    let paced_max = desired_chunks_for_fd(c.fd, max_per_batch);
+    let eff_batch_limit: i32 = if is_initial {
+        max_per_batch
+    } else if paced_max > max_per_batch {
+        if paced_max > 16 { 16 } else { paced_max }
+    } else {
+        paced_max
+    };
     let t_start = clock_ns();
     var count: i32 = 0;
     g_chunk_batch.clear();
     java_packets::encode_chunk_batch_start(g_chunk_batch);
     var idx: i64 = 0;
-    while idx < c.chunk_queue.len && count < max_per_batch {
+    while idx < c.chunk_queue.len && count < eff_batch_limit {
         let elapsed = clock_ns() - t_start;
         if (count > 0 || !is_initial) && (g_chunk_tick_ns + elapsed) >= CHUNK_PUMP_BUDGET_NS { break; }
         let key = c.chunk_queue[idx];
@@ -166,7 +208,9 @@ fn broadcast_chunk_update(s: Server&, w: world::World&, cx: i32, cz: i32) {
     let cidx = world::find_chunk(w, cx, cz);
     if cidx < 0 { return; }
     g_chunk_pkt.clear();
+    java_packets::encode_chunk_batch_start(g_chunk_pkt);
     java_packets::encode_chunk_data_with_light(g_chunk_pkt, w.chunks[cidx]);
+    java_packets::encode_chunk_batch_finished(g_chunk_pkt, 1);
     for &c in s.conns {
         if c.fd >= 0 && c.state == ConnState.Play && has_loaded_chunk(c, key) {
             send_conn(c, g_chunk_pkt);

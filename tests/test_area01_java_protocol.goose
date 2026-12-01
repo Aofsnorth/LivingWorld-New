@@ -39,6 +39,11 @@ fn run_all() {
     test_inventory_drag_and_close_cursor_clear();
     test_java_shift_click_quick_move_and_double_click();
     test_use_item_on_resync_and_window_id_increment();
+    test_java_26_3_bundle_delimiters_and_entity_spawns();
+    test_java_26_3_player_info_update_masks();
+    test_java_26_3_world_clocks_set_time();
+    test_java_26_3_chunk_batching_and_received_ack();
+    test_java_26_3_gamemode_player_info_and_respawn_bundles();
     print("[PASS] test_area01_java_protocol");
 }
 
@@ -1101,4 +1106,326 @@ fn test_contact_delta_movement_and_t1_motion_sync() {
     assert(lbody.len == 6);
     for i in 6 { assert(lbody[i] == want_lava_body[i] && owner_rx[lvn + lpn + len + i] == want_lava_body[i]); }
     net::close(owner_cli); net::close(obs_cli); net::close(owner_srv); net::close(obs_srv); net::close(lfd);
+fn collect_packet_ids(wire: const u8[:], ids: i32[>..]&) {
+    var pos: i64 = 0;
+    while pos < wire.len {
+        let plen, vn, ok_len = codec::read_i32(wire, pos);
+        assert(ok_len && plen > 0 && pos + vn + plen <= wire.len);
+        let body = wire[(pos + vn)..(pos + vn + plen)];
+        let pid, _, ok_pid = codec::read_i32(body, 0);
+        assert(ok_pid);
+        ids.push(pid);
+        pos += vn + plen;
+    }
+}
+
+fn test_java_26_3_bundle_delimiters_and_entity_spawns() {
+    // 1. Standalone bundle_delimiter is ID 0 with empty body (length=1, pid=0)
+    var bd: u8[>..] = [];
+    java_packets::encode_bundle_delimiter(bd);
+    assert(bd.len == 2 && bd[0] == 1 && bd[1] == 0);
+
+    // 2. Dropped item spawn is wrapped in bundle_delimiter + add_entity + set_entity_data + bundle_delimiter
+    var item_wire: u8[>..] = [];
+    java_packets::encode_spawn_item_entity(item_wire, 501, 1.5, 64.0, 2.5, item::ItemStack { item_id: item::ITEM_DIAMOND, count: 3 });
+    var item_ids: i32[>..] = [];
+    collect_packet_ids(item_wire, item_ids);
+    assert(item_ids.len == 4);
+    assert(item_ids[0] == 0 && item_ids[1] == java_packets::CB_PLAY_SPAWN_ENTITY && item_ids[2] == java_packets::CB_PLAY_ENTITY_META && item_ids[3] == 0);
+
+    // 3. Primed TNT spawn is wrapped in bundle_delimiter + add_entity + set_entity_data + bundle_delimiter
+    var tnt_wire: u8[>..] = [];
+    java_packets::encode_spawn_tnt(tnt_wire, 502, 4.5, 64.0, 4.5, 80);
+    var tnt_ids: i32[>..] = [];
+    collect_packet_ids(tnt_wire, tnt_ids);
+    assert(tnt_ids.len == 4);
+    assert(tnt_ids[0] == 0 && tnt_ids[1] == java_packets::CB_PLAY_SPAWN_ENTITY && tnt_ids[2] == java_packets::CB_PLAY_ENTITY_META && tnt_ids[3] == 0);
+
+    // 4. Remote player spawn bundle + equip bundle
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "BundleBot", version::Edition.Java, 1.5, 64.0, 1.5, 1);
+    assert(pidx >= 0);
+    var p_wire: u8[>..] = [];
+    java_packets::encode_spawn_player_bundle(p_wire, pmgr.players[pidx]);
+    var p_ids: i32[>..] = [];
+    collect_packet_ids(p_wire, p_ids);
+    assert(p_ids.len == 4);
+    assert(p_ids[0] == 0 && p_ids[1] == java_packets::CB_PLAY_SPAWN_ENTITY && p_ids[2] == java_packets::CB_PLAY_ENTITY_META && p_ids[3] == 0);
+
+    var pe_wire: u8[>..] = [];
+    java_packets::encode_spawn_player_equip_bundle(pe_wire, pmgr.players[pidx], item::ItemStack { item_id: item::ITEM_DIAMOND, count: 1 });
+    var pe_ids: i32[>..] = [];
+    collect_packet_ids(pe_wire, pe_ids);
+    assert(pe_ids.len == 5);
+    assert(pe_ids[0] == 0 && pe_ids[1] == java_packets::CB_PLAY_SPAWN_ENTITY && pe_ids[2] == java_packets::CB_PLAY_ENTITY_META && pe_ids[3] == java_packets::CB_PLAY_SET_EQUIPMENT && pe_ids[4] == 0);
+}
+
+fn test_java_26_3_player_info_update_masks() {
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "InfoBot", version::Edition.Java, 0.0, 64.0, 0.0, 1);
+    assert(pidx >= 0);
+
+    // 1. encode_player_info_add emits Vanilla 26.3 full 0xFF bitmask with exact field layout and 0 trailing bytes
+    var pkt: u8[>..] = [];
+    java_packets::encode_player_info_add(pkt, pmgr.players[pidx]);
+    let plen, n0, ok0 = codec::read_i32(pkt, 0);
+    assert(ok0 && n0 + plen == pkt.len);
+    let body = pkt[n0..(n0 + plen)];
+    let pid, n1, ok1 = codec::read_i32(body, 0);
+    assert(ok1 && pid == java_packets::CB_PLAY_PLAYER_INFO_ADD);
+    var off: i64 = n1;
+    assert(body[off] == 0xFF);
+    off += 1;
+    let cnt, nc, okc = codec::read_i32(body, off);
+    assert(okc && cnt == 1);
+    off += nc + 16; // skip UUID
+    let uname, nu, oku = codec::read_string(body, off, 16);
+    assert(oku && uname == "InfoBot");
+    off += nu;
+    let props, np, okp = codec::read_i32(body, off);
+    assert(okp && props == 0);
+    off += np;
+    assert(body[off] == 0); // 0x02 InitChat = false
+    off += 1;
+    let gm, ngm, okgm = codec::read_i32(body, off);
+    assert(okgm && gm == 1); // 0x04 UpdateGameMode = 1
+    off += ngm;
+    assert(body[off] == 1); // 0x08 UpdateListed = true
+    off += 1;
+    let lat, nlat, oklat = codec::read_i32(body, off);
+    assert(oklat && lat == 20); // 0x10 UpdateLatency = 20
+    off += nlat;
+    assert(body[off] == 0); // 0x20 UpdateDisplayName = false
+    off += 1;
+    let ord, nord, okord = codec::read_i32(body, off);
+    assert(okord && ord == 0); // 0x40 UpdateListOrder = 0
+    off += nord;
+    assert(body[off] == 1 && off + 1 == body.len); // 0x80 UpdateHat = true, 0 trailing bytes
+
+    // 2. Single-action UpdateGameMode (0x04), UpdateListed (0x08), UpdateLatency (0x10)
+    var gmp: u8[>..] = [];
+    java_packets::encode_player_info_gamemode(gmp, pmgr.players[pidx].uuid, 0);
+    let gl, gn0, gok0 = codec::read_i32(gmp, 0);
+    assert(gok0 && gn0 + gl == gmp.len);
+    let gb = gmp[gn0..(gn0 + gl)];
+    let gpid, gn1, gok1 = codec::read_i32(gb, 0);
+    assert(gok1 && gpid == java_packets::CB_PLAY_PLAYER_INFO_ADD && gb[gn1] == 0x04);
+
+    var lp: u8[>..] = [];
+    java_packets::encode_player_info_listed(lp, pmgr.players[pidx].uuid, false);
+    let ll, ln0, lok0 = codec::read_i32(lp, 0);
+    assert(lok0 && ln0 + ll == lp.len);
+    let lb = lp[ln0..(ln0 + ll)];
+    let lpid, ln1, lok1 = codec::read_i32(lb, 0);
+    assert(lok1 && lpid == java_packets::CB_PLAY_PLAYER_INFO_ADD && lb[ln1] == 0x08);
+
+    var latp: u8[>..] = [];
+    java_packets::encode_player_info_latency(latp, pmgr.players[pidx].uuid, 42);
+    let pl2, pn0, pok0 = codec::read_i32(latp, 0);
+    assert(pok0 && pn0 + pl2 == latp.len);
+    let pb2 = latp[pn0..(pn0 + pl2)];
+    let ppid, pn1, pok1 = codec::read_i32(pb2, 0);
+    assert(pok1 && ppid == java_packets::CB_PLAY_PLAYER_INFO_ADD && pb2[pn1] == 0x10);
+}
+
+fn test_java_26_3_world_clocks_set_time() {
+    // 1. Exact wire match against Vanilla 26.3 login SetTime capture:
+    // gameTime=3, 2 clocks: (0=overworld, totalTicks=3, partial=0.0, rate=1.0), (1=the_end, totalTicks=3, partial=0.0, rate=1.0)
+    var pkt: u8[>..] = [];
+    java_packets::encode_update_time(pkt, 3, 3, true);
+    let plen, n0, ok0 = codec::read_i32(pkt, 0);
+    assert(ok0 && n0 + plen == pkt.len);
+    let body = pkt[n0..(n0 + plen)];
+    let pid, n1, ok1 = codec::read_i32(body, 0);
+    assert(ok1 && pid == java_packets::CB_PLAY_UPDATE_TIME);
+    let expected: u8[29] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, // gameTime = 3
+        0x02,                                           // clock_count = 2
+        0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x3F, 0x80, 0x00, 0x00, // overworld (0)
+        0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x3F, 0x80, 0x00, 0x00, // the_end (1)
+    ];
+    assert(body[n1..] == expected);
+
+    // 2. Frozen clock emits rate = 0.0 for both clocks
+    var fpkt: u8[>..] = [];
+    java_packets::encode_update_time(fpkt, 10, 6000, false);
+    let flen, fn0, fok0 = codec::read_i32(fpkt, 0);
+    assert(fok0 && fn0 + flen == fpkt.len);
+    let fbody = fpkt[fn0..(fn0 + flen)];
+    let fpid, fn1, fok1 = codec::read_i32(fbody, 0);
+    assert(fok1 && fpid == java_packets::CB_PLAY_UPDATE_TIME);
+    let fcnt, fn2, fok2 = codec::read_i32(fbody, fn1 + 8);
+    assert(fok2 && fcnt == 2);
+    let _ = fn2;
+
+    // 3. Game-time-only update emits clock_count = 0 (exact Vanilla 26.3 periodic tick format)
+    var gpkt: u8[>..] = [];
+    java_packets::encode_update_time_game_only(gpkt, 9);
+    let glen, gn0, gok0 = codec::read_i32(gpkt, 0);
+    assert(gok0 && gn0 + glen == gpkt.len);
+    let gbody = gpkt[gn0..(gn0 + glen)];
+    let gpid, gn1, gok1 = codec::read_i32(gbody, 0);
+    assert(gok1 && gpid == java_packets::CB_PLAY_UPDATE_TIME);
+    let gexp: u8[9] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0x00];
+    assert(gbody[gn1..] == gexp);
+}
+
+fn test_java_26_3_chunk_batching_and_received_ack() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat" }, 42);
+    let _ = world::ensure_chunk(w, 0, 0);
+    var pmgr = player::Manager {};
+    var drop_store = drops::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server {};
+    let pidx = player::spawn_player(pmgr, "ChunkBot", version::Edition.Java, 0.5, 4.0, 0.5, 1);
+    assert(pidx >= 0);
+
+    // Loopback TCP pair on S8-2 port range (27150)
+    let lfd = net::tcp_listen("127.0.0.1", 27150);
+    assert(lfd >= 0);
+    let cli = net::tcp_connect("127.0.0.1", 27150);
+    assert(cli >= 0);
+    var srv_fd: i64 = -1;
+    var tries:  i32 = 0;
+    while srv_fd < 0 && tries < 200 {
+        srv_fd = net::tcp_accept(lfd);
+        tries++;
+    }
+    assert(srv_fd >= 0);
+
+    var c = java_proto::JavaConn {
+        fd:                    srv_fd,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            pidx,
+        entity_id:             pmgr.players[pidx].entity_id,
+        compression_threshold: -1,
+    };
+    c.loaded_chunks.push(java_proto::pack_chunk_key(0, 0));
+
+    // 1. SB_PLAY_CHUNK_BATCH_RECEIVED (ID 11) with 25.0f -> recorded & clamped
+    var ack_payload: u8[>..] = [];
+    binary::write_f32be(ack_payload, 25.0);
+    assert(java_proto::handle_play_world(jsrv, c, 11, ack_payload, w, pmgr, drop_store, containers));
+    assert(java_proto::desired_chunks_for_fd(srv_fd, 4) == 25);
+
+    // 2. Out-of-range / excessive value clamped to 64
+    var big_payload: u8[>..] = [];
+    binary::write_f32be(big_payload, 500.0);
+    assert(java_proto::handle_play_world(jsrv, c, 11, big_payload, w, pmgr, drop_store, containers));
+    assert(java_proto::desired_chunks_for_fd(srv_fd, 4) == 64);
+
+    // 3. broadcast_chunk_update MUST wrap level_chunk_with_light in chunk_batch_start (12) .. chunk_batch_finished (11)
+    jsrv.conns.push(c);
+    java_proto::broadcast_chunk_update(jsrv, w, 0, 0);
+
+    var rx: u8[>..] = [];
+    var rx_tries = 0;
+    var rx_idle = 0;
+    while rx_tries < 500 && rx_idle < 30 {
+        let got = net::tcp_recv(cli, rx, 16384);
+        if got > 0 {
+            rx_idle = 0;
+        } else if rx.len > 0 {
+            rx_idle++;
+        }
+        rx_tries++;
+    }
+    var ids: i32[>..] = [];
+    collect_packet_ids(rx, ids);
+    assert(ids.len == 3);
+    assert(ids[0] == java_packets::CB_PLAY_CHUNK_BATCH_START);
+    assert(ids[1] == java_packets::CB_PLAY_CHUNK_DATA);
+    assert(ids[2] == java_packets::CB_PLAY_CHUNK_BATCH_FIN);
+
+    net::close(cli);
+    net::close(srv_fd);
+    net::close(lfd);
+}
+
+fn test_java_26_3_gamemode_player_info_and_respawn_bundles() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat" }, 42);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server {};
+
+    let p1 = player::spawn_player(pmgr, "OpPlayer", version::Edition.Java, 0.5, 4.0, 0.5, 1);
+    let p2 = player::spawn_player(pmgr, "TargetBot", version::Edition.Java, 2.5, 4.0, 2.5, 1);
+    assert(p1 >= 0 && p2 >= 0);
+    permission::set_op_level(perms, "OpPlayer", 4);
+
+    // Loopback TCP pair on port 27151 for TargetBot observer
+    let lfd = net::tcp_listen("127.0.0.1", 27151);
+    assert(lfd >= 0);
+    let cli = net::tcp_connect("127.0.0.1", 27151);
+    assert(cli >= 0);
+    var srv_fd: i64 = -1;
+    var tries:  i32 = 0;
+    while srv_fd < 0 && tries < 200 {
+        srv_fd = net::tcp_accept(lfd);
+        tries++;
+    }
+    assert(srv_fd >= 0);
+
+    var c1 = java_proto::JavaConn {
+        fd:                    -1,
+        state:                 java_proto::ConnState.Play,
+        username:              "OpPlayer",
+        player_idx:            p1,
+        entity_id:             pmgr.players[p1].entity_id,
+        compression_threshold: -1,
+    };
+    var c2 = java_proto::JavaConn {
+        fd:                    srv_fd,
+        state:                 java_proto::ConnState.Play,
+        username:              "TargetBot",
+        player_idx:            p2,
+        entity_id:             pmgr.players[p2].entity_id,
+        compression_threshold: -1,
+    };
+    jsrv.conns.push(c2);
+
+    // 1. /gamemode survival TargetBot -> TargetBot receives game_event(3), player_abilities, AND player_info_update(0x04)
+    var cmd_body: u8[>..] = [];
+    codec::write_string(cmd_body, "gamemode survival TargetBot");
+    java_proto::handle_play_actions(jsrv, c1, java_packets::SB_PLAY_CHAT_CMD, cmd_body, w, pmgr, perms, drop_store, mobs, containers);
+    assert(pmgr.players[p2].gamemode == 0);
+
+    // 2. Kill OpPlayer & trigger respawn -> TargetBot receives remove_entities + bundled spawn (0, 1, 101, 104, 0)
+    pmgr.players[p1].alive = false;
+    pmgr.players[p1].health = 0.0;
+    var resp_body: u8[>..] = [];
+    codec::write_i32(resp_body, 0);
+    java_proto::handle_play_actions(jsrv, c1, java_packets::SB_PLAY_CLIENT_CMD, resp_body, w, pmgr, perms, drop_store, mobs, containers);
+
+    var rx: u8[>..] = [];
+    var rx_tries = 0;
+    var rx_idle = 0;
+    while rx_tries < 500 && rx_idle < 30 {
+        let got = net::tcp_recv(cli, rx, 16384);
+        if got > 0 {
+            rx_idle = 0;
+        } else if rx.len > 0 {
+            rx_idle++;
+        }
+        rx_tries++;
+    }
+    var ids: i32[>..] = [];
+    collect_packet_ids(rx, ids);
+    var saw_pinfo = false;
+    var bundle_count: i32 = 0;
+    for id in ids {
+        if id == java_packets::CB_PLAY_PLAYER_INFO_ADD { saw_pinfo = true; }
+        if id == 0 { bundle_count++; }
+    }
+    assert(saw_pinfo);
+    assert(bundle_count == 2); // opening + closing bundle_delimiter around respawn re-tracking
+
+    net::close(cli);
+    net::close(srv_fd);
+    net::close(lfd);
 }
