@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "efdf562dabeef67a66b26a58ebfe6048b1dcb1d9b87010eb9617df854b7f65dd",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -69,12 +69,16 @@
       "src/entity/piglin.goose",
       "src/entity/player.goose",
       "src/entity/player/effects.goose",
+      "src/entity/player/effects_registry.goose",
       "src/entity/player/inventory.goose",
       "src/entity/player/persistence.goose",
       "src/entity/player/types.goose",
       "src/entity/player/uuid.goose",
       "src/entity/player/vitals.goose",
+      "src/entity/player/vitals_combat.goose",
       "src/entity/player/vitals_damage.goose",
+      "src/entity/player/vitals_env.goose",
+      "src/entity/player/vitals_spawn.goose",
       "src/entity/raid.goose",
       "src/entity/sound.goose",
       "src/entity/sound/blocks.goose",
@@ -329,5 +333,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 312
 }
