@@ -382,7 +382,7 @@ struct JavaRandom {
 }
 
 fn java_random_from_seed(seed: i64) -> JavaRandom {
-    let s = ((seed as u64) ^ JAVA_LCG_MULT) & JAVA_LCG_MASK;
+    let s = ((seed as! u64) ^ JAVA_LCG_MULT) & JAVA_LCG_MASK;
     return JavaRandom { state: s };
 }
 

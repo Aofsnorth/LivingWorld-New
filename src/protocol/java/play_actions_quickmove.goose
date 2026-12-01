@@ -142,7 +142,7 @@ fn can_fit_all_in_player_inv(p: player::Player&, stack: item::ItemStack) -> bool
         let cur = p.inventory[i];
         if item::is_empty(cur) {
             need -= max_st;
-        } else if cur.item_id == stack.item_id && cur.count < max_st {
+        } else if cur.item_id == stack.item_id && cur.durability == stack.durability && cur.count < max_st {
             need -= max_st - cur.count;
         }
         if need <= 0 { return true; }
