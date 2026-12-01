@@ -2,12 +2,21 @@
 // Verifies Java 26.3 (777) + Bedrock 26.66 (2225) version matrix, Bedrock 2225 FFI LUTs,
 // core runtime ID constants, wire asset payloads, and skinbridge normalization.
 import std;
+import binary;
 import lw from "../src";
 import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.entity.player;
+import lw.entity.vehicle.minecart;
+import lw.protocol.codec;
 import lw.protocol.blockconv;
 import lw.protocol.skinbridge;
+import lw.protocol.java;
+import lw.protocol.java_packets;
+import lw.protocol.bedrock;
+import lw.protocol.bedrock_packets;
+import lw.protocol.crossplay;
 
 fn test_version_matrix_26_3_and_26_66() {
     version::reset_versions();
@@ -209,6 +218,161 @@ fn test_xt1_exhaustive_block_and_item_lut_parity() {
         }
     }
     assert(unmapped_items <= 2);
+fn xt2_unwrap_bedrock_body(batch: const u8[:], expected_pk: i32, out_body: u8[>..]&) {
+    out_body.clear();
+    var inner: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(batch, inner));
+    let pk_id, off, blen, _, ok = bedrock_packets::unwrap_game_batch_at(inner, 0);
+    assert(ok && pk_id == expected_pk && blen > 0);
+    out_body.append(inner[off..off + blen]);
+}
+
+fn xt2_read_java_packet_id(wire: const u8[:], at: i64) -> i32, i64, i64, bool {
+    let plen, n1, ok1 = codec::read_i32(wire, at);
+    if !ok1 || plen <= 0 || at + n1 + plen > wire.len { return 0, 0, at, false; }
+    let pid, n2, ok2 = codec::read_i32(wire, at + n1);
+    if !ok2 { return 0, 0, at, false; }
+    return pid, at + n1 + n2, at + n1 + plen, true;
+}
+
+fn test_xt2_player_metadata_and_poses() {
+    assert(crossplay::translate_player_pose_java(false, false) == java_packets::POSE_STANDING);
+    assert(crossplay::translate_player_pose_java(true, false) == java_packets::POSE_CROUCHING);
+    assert(crossplay::translate_player_pose_java(false, true) == java_packets::POSE_SWIMMING);
+    assert(crossplay::translate_player_pose_java(true, true) == java_packets::POSE_SWIMMING);
+
+    assert(crossplay::translate_player_height_bedrock(false, false) == 1.8);
+    assert(crossplay::translate_player_height_bedrock(true, false) == 1.5);
+    assert(crossplay::translate_player_height_bedrock(false, true) == 0.6);
+
+    var p = player::Player {
+        entity_id:  42,
+        health:     16.5,
+        air_supply: 240,
+        breathing:  true,
+        sneaking:   true,
+        sprinting:  false,
+        swimming:   false,
+        on_fire:    true,
+    };
+    var jwire: u8[>..] = [];
+    var bwire: u8[>..] = [];
+    crossplay::encode_player_metadata_crossplay(jwire, bwire, p, 100);
+
+    // Verify Java SetEntityData packet ID and entity ID
+    let jpid, jbody, jnext, jok = xt2_read_java_packet_id(jwire, 0);
+    assert(jok && jpid == java_packets::CB_PLAY_ENTITY_META && jnext == jwire.len);
+    let jeid, _, ok_je = codec::read_i32(jwire, jbody);
+    assert(ok_je && jeid == 42);
+
+    // Verify Bedrock SetActorData (0x27) runtime ID and flags bitmask (OnFire=0, Sneaking=1, Breathing=35, HasCollision=48, HasGravity=49)
+    var bbody: u8[>..] = [];
+    xt2_unwrap_bedrock_body(bwire, bedrock_packets::PK_SET_ACTOR_DATA, bbody);
+    let brid, n0, ok_br = codec::read_i64(bbody, 0);
+    assert(ok_br && brid == 42);
+    let cnt, n1, ok_cnt = codec::read_i32(bbody, n0);
+    assert(ok_cnt && cnt == 6);
+    var boff = n0 + n1;
+    let k0, nk0, okk0 = codec::read_i32(bbody, boff);
+    boff += nk0;
+    let t0, nt0, okt0 = codec::read_i32(bbody, boff);
+    boff += nt0 + 1; // cereal type + legacyType byte
+    let flags, _, okf = codec::read_zigzag64(bbody, boff);
+    assert(okk0 && okt0 && okf && k0 == 0 && t0 == 7);
+    let one: i64 = 1;
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_ON_FIRE)) != 0);
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_SNEAKING)) != 0);
+    assert((flags & (one << bedrock_packets::ENTITY_FLAG_SWIMMING)) == 0);
+}
+
+fn test_xt2_mob_effects_and_attributes() {
+    // Java 0-based -> Bedrock 1-based mapping (including Java-only gaps & shifted high IDs)
+    assert(crossplay::java_effect_to_bedrock(0) == 1);   // speed -> 1
+    assert(crossplay::java_effect_to_bedrock(9) == 10);  // regeneration -> 10
+    assert(crossplay::java_effect_to_bedrock(18) == 19); // poison -> 19
+    assert(crossplay::java_effect_to_bedrock(22) == 23); // saturation -> 23
+    assert(crossplay::java_effect_to_bedrock(23) == 0);  // glowing -> unsupported on Bedrock
+    assert(crossplay::java_effect_to_bedrock(24) == 24); // levitation -> 24
+    assert(crossplay::java_effect_to_bedrock(25) == 0);  // luck -> unsupported
+    assert(crossplay::java_effect_to_bedrock(26) == 0);  // unluck -> unsupported
+    assert(crossplay::java_effect_to_bedrock(27) == 27); // slow_falling -> 27
+    assert(crossplay::java_effect_to_bedrock(28) == 26); // conduit_power -> 26
+    assert(crossplay::java_effect_to_bedrock(29) == 0);  // dolphins_grace -> unsupported
+    assert(crossplay::java_effect_to_bedrock(30) == 28); // bad_omen -> 28
+    assert(crossplay::java_effect_to_bedrock(31) == 29); // hero_of_the_village -> 29
+    assert(crossplay::java_effect_to_bedrock(32) == 30); // darkness -> 30
+
+    // Wire-level MobEffect crossplay encoding (Add + Remove)
+    var jadd: u8[>..] = [];
+    var badd: u8[>..] = [];
+    crossplay::encode_mob_effect_crossplay(jadd, badd, 55, 9, 1, 200, 0x02, 77);
+    let jpid, _, jend, jok = xt2_read_java_packet_id(jadd, 0);
+    assert(jok && jpid == java_packets::CB_PLAY_UPDATE_MOB_EFFECT && jend == jadd.len);
+    var bbody: u8[>..] = [];
+    xt2_unwrap_bedrock_body(badd, bedrock_packets::PK_MOB_EFFECT, bbody);
+    let brid, n0, ok0 = codec::read_i64(bbody, 0);
+    assert(ok0 && brid == 55 && bbody[n0] == 1); // Operation = 1 (Add)
+    let beff, n1, ok1 = codec::read_zigzag32(bbody, n0 + 1);
+    let bamp, _, ok2 = codec::read_zigzag32(bbody, n0 + 1 + n1);
+    assert(ok1 && ok2 && beff == 10 && bamp == 1);
+
+    var jrem: u8[>..] = [];
+    var brem: u8[>..] = [];
+    crossplay::encode_remove_mob_effect_crossplay(jrem, brem, 55, 9, 78);
+    let jrpid, _, jrend, jrok = xt2_read_java_packet_id(jrem, 0);
+    assert(jrok && jrpid == java_packets::CB_PLAY_REMOVE_MOB_EFFECT && jrend == jrem.len);
+    var rbbody: u8[>..] = [];
+    xt2_unwrap_bedrock_body(brem, bedrock_packets::PK_MOB_EFFECT, rbbody);
+    let rrid, rn0, rok0 = codec::read_i64(rbbody, 0);
+    assert(rok0 && rrid == 55 && rbbody[rn0] == 3); // Operation = 3 (Remove)
+}
+
+fn test_xt2_motion_combat_and_vehicles() {
+    // 1. Symmetric entity motion (Java SetEntityMotion + Bedrock SetActorMotion)
+    var jmot: u8[>..] = [];
+    var bmot: u8[>..] = [];
+    crossplay::encode_entity_motion_crossplay(jmot, bmot, 77, 0.25, 0.5, -0.25, 90);
+    let jmpid, _, jmend, jmok = xt2_read_java_packet_id(jmot, 0);
+    assert(jmok && jmpid == java_packets::CB_PLAY_SET_ENTITY_MOTION && jmend == jmot.len);
+    var bmot_body: u8[>..] = [];
+    xt2_unwrap_bedrock_body(bmot, bedrock_packets::PK_SET_ACTOR_MOTION, bmot_body);
+    let mrid, mn0, mok0 = codec::read_i64(bmot_body, 0);
+    let mvx, okx = binary::read_f32le(bmot_body, mn0);
+    let mvy, oky = binary::read_f32le(bmot_body, mn0 + 4);
+    let mvz, okz = binary::read_f32le(bmot_body, mn0 + 8);
+    let mtk, mn1, okt = codec::read_i64(bmot_body, mn0 + 12);
+    assert(mok0 && okx && oky && okz && okt && mrid == 77 && mvx == 0.25 && mvy == 0.5 && mvz == -0.25 && mtk == 90 && mn0 + 12 + mn1 == bmot_body.len);
+
+    // 2. Symmetric combat feedback (Hurt + Crit + Death)
+    var jcmb: u8[>..] = [];
+    var bcmb: u8[>..] = [];
+    crossplay::encode_combat_feedback_crossplay(jcmb, bcmb, 88, 90.0, true, true);
+    let p1, _, n1, ok1 = xt2_read_java_packet_id(jcmb, 0);
+    let p2, _, n2, ok2 = xt2_read_java_packet_id(jcmb, n1);
+    let p3, _, n3, ok3 = xt2_read_java_packet_id(jcmb, n2);
+    assert(ok1 && ok2 && ok3 && p1 == java_packets::CB_PLAY_HURT_ANIM && p2 == java_packets::CB_PLAY_ENTITY_EVENT && p3 == java_packets::CB_PLAY_ANIMATE && n3 == jcmb.len);
+    assert(bcmb.len > 0);
+
+    // 3. Symmetric vehicle mount & dismount (Java SetPassengers + Bedrock SetActorLink)
+    var jmnt: u8[>..] = [];
+    var bmnt: u8[>..] = [];
+    crossplay::encode_vehicle_link_crossplay(jmnt, bmnt, 500, 42, true);
+    let vpid, _, vend, vok = xt2_read_java_packet_id(jmnt, 0);
+    assert(vok && vpid == java_packets::CB_PLAY_SET_PASSENGERS && vend == jmnt.len);
+    var bmnt_body: u8[>..] = [];
+    xt2_unwrap_bedrock_body(bmnt, bedrock_packets::PK_SET_ACTOR_LINK, bmnt_body);
+    let vid, vn0, vok0 = codec::read_zigzag64(bmnt_body, 0);
+    let rid, vn1, vok1 = codec::read_zigzag64(bmnt_body, vn0);
+    assert(vok0 && vok1 && vid == 500 && rid == 42 && bmnt_body[vn0 + vn1] == 1); // link_type=1 (Rider)
+
+    var jdis: u8[>..] = [];
+    var bdis: u8[>..] = [];
+    crossplay::encode_vehicle_link_crossplay(jdis, bdis, 500, 42, false);
+    var bdis_body: u8[>..] = [];
+    xt2_unwrap_bedrock_body(bdis, bedrock_packets::PK_SET_ACTOR_LINK, bdis_body);
+    let dvid, dn0, dok0 = codec::read_zigzag64(bdis_body, 0);
+    let drid, dn1, dok1 = codec::read_zigzag64(bdis_body, dn0);
+    assert(dok0 && dok1 && dvid == 500 && drid == 42 && bdis_body[dn0 + dn1] == 0); // link_type=0 (Remove)
 }
 
 fn main() {
@@ -216,5 +380,8 @@ fn main() {
     test_blockconv_2225_rids_and_assets();
     test_skinbridge_normalization();
     test_xt1_exhaustive_block_and_item_lut_parity();
+    test_xt2_player_metadata_and_poses();
+    test_xt2_mob_effects_and_attributes();
+    test_xt2_motion_combat_and_vehicles();
     print("[PASS] test_area14_crossplay");
 }
