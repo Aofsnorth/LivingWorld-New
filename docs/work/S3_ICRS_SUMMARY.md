@@ -373,13 +373,23 @@
 - **Root Cause**: `oracle.tick_freeze()` executes at L837 before any bot joins. On Scenario 1, `oracle.send_command(f"op {bot.username}")` (L506) runs while Vanilla is frozen; a single `oracle.tick_step(max(2, oracle_step_ticks))` (L512) does not always propagate op permission / command-tree sync before Scenario 1's first `/setblock` commands fire, causing Vanilla to silently drop Scenario 1 `/setblock` calls until Scenario 2 reconnects.
 - **Proposed Fix**: Pre-populate `ops.json` (or run `op <username>` + warm-up `tick_step` before `tick_freeze()`, or send `op` + `tick_step(2)` + wait for `Server opped` / reconnect before Scenario 1 steps execute).
 
+### `tests/test_world.goose`
+
+#### ICR-S1-03 — Update Stale Pre-Parity Assertions for Vanilla 26.3 Crop & 4-Tick Lamp Timing (`BP4/BP11`)
+- **Location**: `tests/test_world.goose:223` and `tests/test_world.goose:268`
+- **Root Cause**:
+  1. `L220-223`: Places `minecraft:wheat[age=0]` over isolated dry `FARMLAND` (`moisture=0`) and ticks 20 times with `rng { 3 }`. Under exact vanilla Java 26.3 `CropBlock.getGrowthSpeed` (`f = 2.0`, `bound = floor(25/2) + 1 = 13`), `rng { 3 }` does not roll `0 mod 13` within 20 draws (whereas the old non-vanilla `tick.goose` used `1/6`). Update to hydrated farmland (`blocks::FARMLAND + 7`, `bound = 7`) or increase loop to `60` ticks.
+  2. `L266-268`: Asserts `world::get_block(w, 9, -60, 10) == blocks::REDSTONE_LAMP` immediately on the tick a stone button releases. Under exact vanilla Java 26.3 `RedstoneLampBlock`, lamps turn OFF after a 4-tick scheduled delay (`LAMP_TURNOFF_DELAY = 4`). Advance 4 ticks (`world::tick(w); let _ = redstone::tick_scheduled(w);`) before asserting `REDSTONE_LAMP`.
+
 ---
 
-## Appendix: Remaining Squad-3-Internal Cross-WP ICRs (Owned by Squad 3)
+## Appendix: Squad-3-Internal Cross-WP ICRs (CLOSED on `wp/s3-bp-wiring`)
 
-Verified still un-wired on `main @ ae2416e` (can be resolved within Squad 3 without cross-squad handoff):
-1. `src/world/randomticks/tick.goose`: Wire `tick_growth_block` (`BP4-01`) and remove/replace legacy fire branch at L528 (`BP3 ICR-2`).
-2. `src/world/redstone/propagate.goose`: Wire `wire_can_propagate_down`, comparator `can_survive` (`BP9/10 ICR-1`), and `update_redstone_lamp`/`update_dispenser_or_dropper`/`update_copper_bulb`/`update_note_block_redstone` (`BP11 ICR-BP11-01`).
-3. `src/world/redstone/ticks.goose`: Wire `reset_target_block`, `diode_tick_priority`, `torch_burnout_remaining_dim` (`BP9/10 ICR-2`), and `tick_redstone_lamp`/`execute_dispenser_or_dropper_tick` (`BP11 ICR-BP11-02`).
-4. `src/world/redstone/components.goose` & `power.goose`: Wire `copper_bulb_comparator_signal` and add `dispenser`/`dropper`/`hopper`/`copper_bulb` to `is_redstone_block` (`BP11 ICR-BP11-03`).
-5. `src/world/redstone/interact.goose:488-492`: Call `update_daylight_detector` + `propagate_from` on daylight detector inversion toggle (`BP9/10 ICR-3`).
+All 5 Squad-3-internal cross-WP ICRs from `main @ ae2416e` have been wired and verified on `wp/s3-bp-wiring`:
+1. [x] `src/world/randomticks/tick.goose`: Wired `tick_growth_block` (`BP4-01`) and replaced legacy fire branch with `fire::tick_fire_block` (`BP3 ICR-2`).
+2. [x] `src/world/redstone/propagate.goose`: Wired `wire_can_propagate_down`, comparator `can_survive` (`BP9/10 ICR-1`), and `update_redstone_lamp`/`update_dispenser_or_dropper`/`update_copper_bulb`/`update_note_block_redstone`/`update_hopper_blockstate_lock` (`BP11 ICR-BP11-01`) via acyclic `src/world/redstone/devices.goose`.
+3. [x] `src/world/redstone/ticks.goose`: Wired `reset_target_block`, `diode_tick_priority`, `torch_burnout_remaining_dim` (`BP9/10 ICR-2`), and `tick_redstone_lamp`/dispenser-dropper due ticks (`BP11 ICR-BP11-02`).
+4. [x] `src/world/redstone/components.goose` & `power.goose`: Wired `copper_bulb_comparator_signal` and added `dispenser`/`dropper`/`hopper`/`copper_bulb` to `is_redstone_block` (`BP11 ICR-BP11-03`).
+5. [x] `src/world/redstone/interact.goose`: Wired `update_daylight_detector` + `propagate_from` on daylight detector inversion toggle (`BP9/10 ICR-3`).
+6. [x] `src/world/world/{scheduler,support,blocks,tick}.goose`: Wired `TICK_KIND_FIRE` (`= 4`) + `g_due_fire`/`drain_due_fire`, `neighbor_update_order()`, `trigger_adjacent_observers_dim`, and deferred `break_unsupported_neighbors_dim` (`BP3 ICR-1`, `BP7 ICR-2`).
+7. [x] `src/world/crack.goose` & `src/world/interact/functional.goose`: Fixed Mining Fatigue exact switch multipliers, bamboo/vine tool speeds, material-specific door/trapdoor/gate sounds, and paired-half bed occupancy (`BP12-14`).

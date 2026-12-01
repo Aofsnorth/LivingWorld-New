@@ -9,6 +9,7 @@ import gameplay.loot;
 import world.chunk;
 import world.weather;
 import world.world;
+import world.fire;
 import world.randomticks.helpers;
 import world.randomticks.growth;
 
@@ -454,108 +455,17 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
         if bl > 11 {
             world::set_block(w, x, y, z, blocks::AIR);
         }
-    } else if id >= blocks::FARMLAND && id <= blocks::FARMLAND + 7 {
-        let moisture = (id - blocks::FARMLAND) as i32;
-        let raining_here = w.weather_state.phase != weather::Phase.Clear && is_exposed_to_sky(w, x, y + 1, z);
-        if has_nearby_water(w, x, y, z) || raining_here {
-            if moisture < 7 {
-                world::set_block(w, x, y, z, blocks::FARMLAND + 7);
-            }
-        } else if moisture > 0 {
-            world::set_block(w, x, y, z, blocks::FARMLAND + ((moisture - 1) as u16));
-        } else {
-            let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
-            if aok {
-                var aname: u8[>..] = [];
-                blocks::append_name(above, aname);
-                if !is_crop_name(aname) {
-                    world::set_block(w, x, y, z, blocks::DIRT);
-                }
-            }
-        }
-    } else if is_sugar_cane_state(id) || is_cactus_state(id) {
-        let is_cane = is_sugar_cane_state(id);
-        let base_id = if is_cane { blocks::SUGAR_CANE } else { blocks::CACTUS };
-        let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
-        if aok && blocks::is_air_like(above) {
-            var h: i32 = 1;
-            while h < 3 {
-                let below, bok = world::get_block_if_loaded(w, x, y - h, z);
-                let same = if is_cane { is_sugar_cane_state(below) } else { is_cactus_state(below) };
-                if !bok || !same { break; }
-                h++;
-            }
-            if h < 3 && (is_cane || !is_cactus_crowded_at(w, x, y + 1, z)) && r.rand_int(4) == 0 {
-                world::set_block(w, x, y + 1, z, base_id);
-            }
-        }
+    } else if tick_growth_block(w, r, x, y, z) {
+        return;
     } else {
         var bname: u8[>..] = [];
         blocks::append_name(id, bname);
-        if is_crop_name(bname) {
-            let l0 = effective_light(w, x, y, z);
-            let l1 = effective_light(w, x, y + 1, z);
-            let light = if l0 > l1 { l0 } else { l1 };
-            if light < 9 { return; }
-            let below, bok = world::get_block_if_loaded(w, x, y - 1, z);
-            if !bok || below < blocks::FARMLAND || below > blocks::FARMLAND + 7 { return; }
-            let moisture = (below - blocks::FARMLAND) as i32;
-            let chance: i64 = if moisture > 0 { 2 } else { 6 };
-            if r.rand_int(chance) != 0 { return; }
-            let max_age: i32 = if bname == "minecraft:beetroots" { 3 } else { 7 };
-            let next_crop, ok_crop = advance_crop_age(id, max_age);
-            if ok_crop && next_crop != id {
-                world::set_block(w, x, y, z, next_crop);
-            }
-        } else if is_growable_sapling(bname) {
-            let l0 = effective_light(w, x, y, z);
-            let l1 = effective_light(w, x, y + 1, z);
-            let light = if l0 > l1 { l0 } else { l1 };
-            if light < 9 { return; }
-            if r.rand_int(7) != 0 { return; }
-            var st: u8[>..] = [];
-            blocks::append_canonical_state(id, st);
-            if has_sub(st, "stage=0") {
-                var next_st: u8[>..] = [];
-                format(next_st, bname, "[stage=1]");
-                let nid = blocks::id_by_state_str(next_st);
-                if nid >= 0 {
-                    world::set_block(w, x, y, z, nid as u16);
-                }
-            } else {
-                let _ = try_grow_sapling_tree(w, r, x, y, z, bname);
-            }
-        } else if bname == "minecraft:fire" || bname == "minecraft:soul_fire" {
-            let is_soul = bname == "minecraft:soul_fire";
-            let below_fire, bf_ok = world::get_block_if_loaded(w, x, y - 1, z);
-            let infiniburn = bf_ok && (if is_soul { is_soul_fire_base(below_fire) } else { is_infiniburn_block(below_fire) });
-            // Rain extinguishes non-infiniburn fire exposed to the sky.
-            if !is_soul && !infiniburn && w.weather_state.phase != weather::Phase.Clear && is_exposed_to_sky(w, x, y, z) {
-                world::set_block(w, x, y, z, blocks::AIR);
-                return;
-            }
-            if !is_soul {
-                let fire_id = blocks::id_by_name("minecraft:fire");
-                if fire_id != blocks::AIR {
-                    for _ in 4 {
-                        let nx = x + (r.rand_int(3) as i32) - 1;
-                        let ny = y + (r.rand_int(3) as i32) - 1;
-                        let nz = z + (r.rand_int(3) as i32) - 1;
-                        let nb, nb_ok = world::get_block_if_loaded(w, nx, ny, nz);
-                        if !nb_ok || !blocks::is_air_like(nb) { continue; }
-                        let below, bok = world::get_block_if_loaded(w, nx, ny - 1, nz);
-                        if !bok { continue; }
-                        var below_name: u8[>..] = [];
-                        blocks::append_name(below, below_name);
-                        if is_flammable(below_name) && r.rand_int(20) < 3 {
-                            world::set_block(w, nx, ny, nz, fire_id);
-                        }
-                    }
-                }
-            }
-            if !infiniburn && r.rand_int(5) == 0 {
-                world::set_block(w, x, y, z, blocks::AIR);
-            }
+        if bname == "minecraft:fire" || bname == "minecraft:soul_fire" {
+            var jrng = fire::java_rng_from_seed(r.rand_int(2147483647) ^ w.age);
+            let rules = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
+            let empty_players: fire::PlayerPos[>..] = [];
+            var ignited_tnt: fire::IgnitedTnt[>..] = [];
+            let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, x, y, z, jrng, rules, empty_players, ignited_tnt);
         } else if bname == "minecraft:brown_mushroom" || bname == "minecraft:red_mushroom" {
             if effective_light(w, x, y + 1, z) >= 13 { return; }
             if r.rand_int(25) != 0 { return; }

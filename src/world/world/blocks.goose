@@ -182,9 +182,12 @@ fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
     // Queue vanilla BlockBehaviour.canSurvive cascade for the next world tick so immediate
     // drop-collecting callers (play_world_break / cascade_support_break_collect) still run first.
     if !blocks::is_air_like(old_state) {
-        let same_full_solid = blocks::default_state_id(old_state) == blocks::default_state_id(state)
-            && is_full_solid_block(state);
-        if !same_full_solid {
+        let support_capable = blocks::is_solid(old_state)
+            || is_sugar_cane_block(old_state)
+            || is_cactus_block(old_state)
+            || blocks::is_water(old_state);
+        let same_block = blocks::default_state_id(old_state) == blocks::default_state_id(state);
+        if support_capable && !same_block {
             queue_support_check_dim(dim, x, y, z, false);
         }
     } else if blocks::is_solid(state) || is_lava_state(state) || is_cactus_block(state) {
