@@ -59,6 +59,68 @@ fn wake_up(p: Player&) {
     p.sleeping_in_straw_bed = false;
 }
 
+// --- PL6: Java 26.3 Gamemode Abilities & State Transitions ---
+
+struct PlayerAbilities {
+    invulnerable: bool = false,
+    flying:       bool = false,
+    may_fly:      bool = false,
+    instabuild:   bool = false,
+    may_build:    bool = true,
+    fly_speed:    f32  = 0.05,
+    walk_speed:   f32  = 0.1,
+    flags_byte:   u8   = 0,
+}
+
+fn abilities_for_gamemode(gamemode: i32, currently_flying: bool) -> PlayerAbilities {
+    var ab = PlayerAbilities {};
+    if gamemode == 1 {
+        ab.invulnerable = true;
+        ab.may_fly = true;
+        ab.flying = currently_flying;
+        ab.instabuild = true;
+        ab.may_build = true;
+    } else if gamemode == 2 {
+        ab.may_build = false;
+    } else if gamemode == 3 {
+        ab.invulnerable = true;
+        ab.may_fly = true;
+        ab.flying = true;
+        ab.instabuild = false;
+        ab.may_build = false;
+    }
+    var flags: u8 = 0;
+    if ab.invulnerable { flags = flags | 0x01; }
+    if ab.flying { flags = flags | 0x02; }
+    if ab.may_fly { flags = flags | 0x04; }
+    if ab.instabuild { flags = flags | 0x08; }
+    ab.flags_byte = flags;
+    return ab;
+}
+
+fn set_player_gamemode(p: Player&, new_gm: i32) -> bool {
+    if new_gm < 0 || new_gm > 3 { return false; }
+    if p.gamemode == new_gm { return false; }
+    p.previous_gamemode = p.gamemode;
+    p.gamemode = new_gm;
+    if new_gm == 3 {
+        p.flying = true;
+        p.on_fire = false;
+        p.fire_ticks = 0;
+        p.air_supply = MAX_AIR_SUPPLY;
+        p.fall_distance = 0.0;
+    } else if new_gm == 1 {
+        p.on_fire = false;
+        p.fire_ticks = 0;
+        p.air_supply = MAX_AIR_SUPPLY;
+        p.fall_distance = 0.0;
+    } else {
+        p.flying = false;
+    }
+    p.meta_dirty = true;
+    return true;
+}
+
 fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     clear_effects(p);
     p.x = sx;
