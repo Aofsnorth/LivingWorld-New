@@ -1,5 +1,35 @@
 # Benchmark results
 
+## 2026-12-01 — Wave 5 Tab #3 Deterministic Proxies & Shared-Load Harness Smokes (`W5-PERF-01..05`, `996c66f`)
+
+> **Measurement Policy (`docs/SUBAGENT_RULES.md` §3)**: The results below are **deterministic proxies** (compiler BCE counts, local scratch allocations, packed struct footprints) and **shared-load harness smoke runs** executed concurrently on isolated worktree ports. They are **not** exclusive-slot MSPT or RSS baselines. Exclusive-slot `bench_mspt.py` and 1-hour (`--duration-sec 3600`) `bench_soak.py` runs remain **pending** on `main @ 49d7972`.
+
+### Deterministic Proxies (Not Exclusive-Slot MSPT)
+
+| WP / Commit | Scope | Metric / Tool | Before | After | Delta |
+|---|---|---|---:|---:|---:|
+| `W5-PERF-01` (`7bab60f`) | 12 owned `world`/`light`/`redstone` files | Kept BCE (`profile_bce.py --entry livingworld.goose`) | 367 | 0 | **-367 (-100.0%)** |
+| `W5-PERF-01` (`7bab60f`) | `src/world` subsystem | Kept BCE | 513 | 146 | **-367 (-71.5%)** |
+| `W5-PERF-01` (`7bab60f`) | Whole program (`livingworld.goose`) | Kept BCE (index / slice) | 4,750 (4,450 / 300) | 4,383 (4,093 / 290) | **-367 (-7.7%)** |
+| `W5-PERF-01` (`7bab60f`) | Whole program (`livingworld.goose`) | Global data stacks | 147 | 146 | **-1** |
+| `W5-PERF-02` (`7097439`) | `java/transport`, `java/poll`, `bedrock/poll` | Local `u8[>..]` scratch allocs (`bench_net_codec.py`) | 13 (3 / 5 / 5) | 0 (0 / 0 / 0) | **-13 (-100.0%)** |
+| `W5-PERF-02` (`7097439`) | `java/transport`, `java/poll`, `java/chunks` | O(N) `shift_pop` loops → `.resize(keep)` + coalesced TX | 3 sites | 0 sites | **-3** (plus `broadcast_play_nearby`, shared `frame_compressed_into`, pre-framed `KeepAlive`) |
+| `W5-PERF-03` (`8416a7e`) | `MobEntity` (`src/entity/mob/*`) | Packed struct size (pooled `MobPath` + narrowed counters) | 941 B | 336 B | **-605 B (-64.3%, 2.80×)** |
+| `W5-PERF-03` (`8416a7e`) | `Villager` (`src/entity/villager/*`) | Packed struct size (`GossipEntry` `i32 → u8`) | 818 B | 578 B | **-240 B (-29.3%, 1.42×)** |
+| `996c66f` | `src/protocol/crossplay/players.goose` | `SkinBridge` synchronous join stall | 4.36s–4.53s | Eliminated | **Join stall removed** |
+
+*(Note: `W5-PERF-03` `bench_chunk_mem.py` audit on unedited `chunk.goose` records chunk header `2,767 B`, Overworld Typical `102.73 KiB` / `105,199 B`, projected RSS `16.0 / 106.3 / 1,009.3 MiB` at `100 / 1k / 10k` chunks; follow-up chunk/player pooling ICRs are tracked in `docs/work/W5_TAB3_PERF_SOAK.md`.)*
+
+### Shared-Load Harness Smoke Runs (Not Exclusive-Slot Baselines)
+
+- **`W5-PERF-04` (`b7432c5` / `844f3da`) — `tools/bench/bench_mspt.py` `bots100` client dispatch smoke** (sharded `DefaultSelector` pool + coalesced 29-byte TX + O(1) cursor-based RX drain; ports `23300/23301`, 200 measured + 150 warmup ticks):
+  - `--self-test`: **PASS** (`selector_dispatch_self_test`: `bots100: 0.961 ms` across 2 selector threads; `bots300: 1.806 ms` across 5 selector threads).
+  - Live `bots100` shared-load smoke: **`ok: true`**, `240/240` scheduled dispatches validated, **`movement_dispatch_max_lag_ms`: `41.7 ms` → `10.918 ms`** (**3.82× reduction**), **`0` late dispatches**, **`2,249,598` RX packets drained cleanly**.
+- **`W5-PERF-05` (`050d460`) — `tools/bench/bench_soak.py` 60s `--bots 4` shared-load smoke** (Java `26.3` protocol `777`, port `23400`, `warmup=10s`, `interval=2s`; full details in `docs/work/PERF-SOAK.md`):
+  - `--self-test`: **PASS** (`self_rss_mib: 24.11`, `flat_slope_kib_per_min: 0.176`, `leak_slope_kib_per_min: 2048.0`, `work_ns_parsed_count: 5`, `bots_flag_supported: true`).
+  - Live 60s `--bots 4` smoke: **`ok: true`**, **`crashed: false`**, **`4/4` bots ready**, **`0` disconnects**, `472` moves sent, `1,201` `LW_BENCH work_ns` ticks parsed (**`ticks_over_50ms: 0`**), flat memory across 26 post-warmup samples (`rss_drift_mib: +0.012 MiB`, `rss_slope: -37.116 KiB/min`, `private_drift_mib: -0.051 MiB`, `private_slope: -87.970 KiB/min`).
+- **Pending Exclusive-Slot Runs (`main @ 49d7972`)**: Full exclusive-slot `bench_mspt.py` suite (`idle`, `bots20`, `bots100`, `bots300`, `chunkgen`, `world_io`) and 3600s multi-bot soak (`python tools/bench/bench_soak.py --binary livingworld.exe --port 29600 --bots 20 --move-interval-sec 0.5 --duration-sec 3600 --warmup-sec 120 --sample-interval-sec 5 --out .cache/soak-1h-main.json`) remain pending on `main @ 49d7972`.
+
 ## 2026-12-01 — Post-Optimization `bots100` & Bounded Soak Check (`main` @ `ba2f291+`)
 
 - **`bots100` (100 live Java `26.3` bots, ticks `223–262`, exclusive slot)**:
