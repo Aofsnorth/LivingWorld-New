@@ -68,19 +68,19 @@ fn add_gossip(v: Villager&, player_id: i64, kind: GossipKind, delta: i32) {
     if idx < 0 { return; }
     match kind {
         MajorPositive => {
-            v.gossip[idx].major_positive = clamp_i32(v.gossip[idx].major_positive + delta, 0, 100);
+            v.gossip[idx].major_positive = clamp_i32((v.gossip[idx].major_positive as i32) + delta, 0, 100) as u8;
         },
         MinorPositive => {
-            v.gossip[idx].minor_positive = clamp_i32(v.gossip[idx].minor_positive + delta, 0, 200);
+            v.gossip[idx].minor_positive = clamp_i32((v.gossip[idx].minor_positive as i32) + delta, 0, 200) as u8;
         },
         Trading => {
-            v.gossip[idx].trading = clamp_i32(v.gossip[idx].trading + delta, 0, 25);
+            v.gossip[idx].trading = clamp_i32((v.gossip[idx].trading as i32) + delta, 0, 25) as u8;
         },
         MinorNegative => {
-            v.gossip[idx].minor_negative = clamp_i32(v.gossip[idx].minor_negative + delta, 0, 200);
+            v.gossip[idx].minor_negative = clamp_i32((v.gossip[idx].minor_negative as i32) + delta, 0, 200) as u8;
         },
         MajorNegative => {
-            v.gossip[idx].major_negative = clamp_i32(v.gossip[idx].major_negative + delta, 0, 100);
+            v.gossip[idx].major_negative = clamp_i32((v.gossip[idx].major_negative as i32) + delta, 0, 100) as u8;
         },
     }
 }
@@ -88,7 +88,11 @@ fn add_gossip(v: Villager&, player_id: i64, kind: GossipKind, delta: i32) {
 fn reputation_for(v: Villager&, player_id: i64) -> i32 {
     for g in v.gossip {
         if g.player_id == player_id {
-            return g.major_positive * 5 + g.minor_positive + g.trading - g.minor_negative - g.major_negative * 5;
+            return (g.major_positive as i32) * 5
+                + (g.minor_positive as i32)
+                + (g.trading as i32)
+                - (g.minor_negative as i32)
+                - (g.major_negative as i32) * 5;
         }
     }
     return 0;

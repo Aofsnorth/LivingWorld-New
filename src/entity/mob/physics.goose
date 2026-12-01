@@ -467,6 +467,7 @@ fn lava_and_fire_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World
                 s.mobs[idx].health = 0.0;
                 s.mobs[idx].alive = false;
                 s.mobs[idx].despawn = true;
+                release_mob_path(s, idx);
                 push_sound(s, s.mobs[idx], def, sound::SoundKind.Death, 1.0, 1.0);
                 return true;
             }
@@ -479,9 +480,9 @@ fn lava_and_fire_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World
 }
 
 // Enderman random safe teleport (up to 32 attempts within +/-16..32 blocks XZ, requiring 3 blocks of dry clearance).
-fn teleport_enderman_random(m: MobEntity&, w: world::World&, r: rng&) -> bool {
-    let ox = floor(m.x) as i32;
-    let oz = floor(m.z) as i32;
+fn teleport_enderman_random(s: Store&, idx: i64, w: world::World&, r: rng&) -> bool {
+    let ox = floor(s.mobs[idx].x) as i32;
+    let oz = floor(s.mobs[idx].z) as i32;
     for attempt in 32 {
         let radius: i32 = if attempt < 16 { 32 } else { 16 };
         let span = radius * 2 + 1;
@@ -497,16 +498,15 @@ fn teleport_enderman_random(m: MobEntity&, w: world::World&, r: rng&) -> bool {
         if blocks::is_solid(b0) || blocks::is_solid(b1) || blocks::is_solid(b2) { continue; }
         if blocks::is_fluid(b0) || blocks::is_fluid(b1) || blocks::is_fluid(b2) { continue; }
         if is_block_wet(b0) || is_block_wet(b1) || is_block_wet(b2) { continue; }
-        m.x = tx + 0.5;
-        m.y = sy + 1;
-        m.z = tz + 0.5;
-        m.vx = 0.0;
-        m.vy = 0.0;
-        m.vz = 0.0;
-        m.on_ground = true;
-        m.fall_distance = 0.0;
-        m.path.clear();
-        m.path_idx = 0;
+        s.mobs[idx].x = tx + 0.5;
+        s.mobs[idx].y = sy + 1;
+        s.mobs[idx].z = tz + 0.5;
+        s.mobs[idx].vx = 0.0;
+        s.mobs[idx].vy = 0.0;
+        s.mobs[idx].vz = 0.0;
+        s.mobs[idx].on_ground = true;
+        s.mobs[idx].fall_distance = 0.0;
+        release_mob_path(s, idx);
         return true;
     }
     return false;
@@ -516,7 +516,7 @@ fn teleport_enderman_random(m: MobEntity&, w: world::World&, r: rng&) -> bool {
 fn try_enderman_dodge_projectile(s: Store&, mob_idx: i64, w: world::World&, r: rng&) -> bool {
     if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return false; }
     if s.mobs[mob_idx].species != MOB_ENDERMAN { return false; }
-    return teleport_enderman_random(s.mobs[mob_idx], w, r);
+    return teleport_enderman_random(s, mob_idx, w, r);
 }
 
 // Vanilla water-sensitive mobs (Blaze, Enderman, Snow Golem) take 1.0 HP every 10 ticks (0.5s) in water or rain.
@@ -546,12 +546,13 @@ fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rn
             s.mobs[idx].health = 0.0;
             s.mobs[idx].alive = false;
             s.mobs[idx].despawn = true;
+            release_mob_path(s, idx);
             push_sound(s, s.mobs[idx], def, sound::SoundKind.Death, 1.0, 1.0);
             return true;
         }
         push_sound(s, s.mobs[idx], def, sound::SoundKind.Hurt, 1.0, 1.0);
         if s.mobs[idx].species == MOB_ENDERMAN {
-            let _ = teleport_enderman_random(s.mobs[idx], w, r);
+            let _ = teleport_enderman_random(s, idx, w, r);
         }
     }
     return false;

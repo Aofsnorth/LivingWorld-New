@@ -37,10 +37,10 @@ fn activity_for_time(time_of_day: i64, is_nitwit: bool) -> VillagerActivity {
 // major_positive: 0, minor_positive: -1, trading: -2, minor_negative: -20, major_negative: -10.
 fn decay_gossip(v: Villager&) {
     for &g in v.gossip {
-        if g.minor_positive > 0 { g.minor_positive = clamp_i32(g.minor_positive - 1, 0, 200); }
-        if g.trading > 0 { g.trading = clamp_i32(g.trading - 2, 0, 25); }
-        if g.minor_negative > 0 { g.minor_negative = clamp_i32(g.minor_negative - 20, 0, 200); }
-        if g.major_negative > 0 { g.major_negative = clamp_i32(g.major_negative - 10, 0, 100); }
+        if g.minor_positive > 0 { g.minor_positive = clamp_i32((g.minor_positive as i32) - 1, 0, 200) as u8; }
+        if g.trading > 0 { g.trading = clamp_i32((g.trading as i32) - 2, 0, 25) as u8; }
+        if g.minor_negative > 0 { g.minor_negative = clamp_i32((g.minor_negative as i32) - 20, 0, 200) as u8; }
+        if g.major_negative > 0 { g.major_negative = clamp_i32((g.major_negative as i32) - 10, 0, 100) as u8; }
     }
 }
 
