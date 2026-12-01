@@ -3,7 +3,6 @@ namespace player;
 
 import std;
 import math;
-import core.version;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.combat;
