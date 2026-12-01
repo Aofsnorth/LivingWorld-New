@@ -1,0 +1,80 @@
+[
+  {
+    "name": "bp2_water_flow_and_infinite_source",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "fill 4 63 4 20 63 12 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 6 64 6 minecraft:water"},
+      {"action": "command", "cmd": "setblock 16 64 10 minecraft:water"},
+      {"action": "command", "cmd": "setblock 18 64 10 minecraft:water"},
+      {"action": "wait", "seconds": 2.5}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "bp2_water_slope_bfs_4block",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "fill 22 63 4 32 63 10 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 29 63 7 minecraft:air"},
+      {"action": "command", "cmd": "setblock 25 64 7 minecraft:water"},
+      {"action": "wait", "seconds": 1.5}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "bp2_lava_overworld_and_water_mix",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "fill 4 63 20 20 63 28 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 6 64 22 minecraft:lava"},
+      {"action": "command", "cmd": "setblock 12 64 22 minecraft:lava"},
+      {"action": "command", "cmd": "setblock 12 65 22 minecraft:water"},
+      {"action": "command", "cmd": "setblock 16 64 22 minecraft:water"},
+      {"action": "command", "cmd": "setblock 16 65 22 minecraft:lava"},
+      {"action": "wait", "seconds": 5.0}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "bp2_basalt_generator",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 8 63 32 minecraft:soul_soil"},
+      {"action": "command", "cmd": "setblock 9 64 32 minecraft:blue_ice"},
+      {"action": "command", "cmd": "setblock 8 64 32 minecraft:lava"},
+      {"action": "wait", "seconds": 1.0}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "bp2_waterlogging_outflow",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "fill 14 63 30 22 63 36 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 18 64 33 minecraft:oak_slab[type=bottom,waterlogged=true]"},
+      {"action": "wait", "seconds": 1.5}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "bp2_bubble_columns_soul_sand_and_magma",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 26 63 32 minecraft:soul_sand"},
+      {"action": "command", "cmd": "setblock 26 64 32 minecraft:water"},
+      {"action": "command", "cmd": "setblock 26 65 32 minecraft:water"},
+      {"action": "command", "cmd": "setblock 28 63 32 minecraft:magma_block"},
+      {"action": "command", "cmd": "setblock 28 64 32 minecraft:water"},
+      {"action": "command", "cmd": "setblock 28 65 32 minecraft:water"},
+      {"action": "wait", "seconds": 1.0}
+    ],
+    "expect": {"logged_in": true}
+  }
+]
