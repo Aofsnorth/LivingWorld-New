@@ -94,13 +94,13 @@ fn composter_chance_percent(item_id: u16) -> i32 {
     if name == "minecraft:cake" || name == "minecraft:pumpkin_pie" { return 100; }
     if name == "minecraft:baked_potato" || name == "minecraft:bread" || name == "minecraft:cookie"
         || name == "minecraft:hay_block" || name == "minecraft:nether_wart_block"
-        || name == "minecraft:warped_wart_block" || name == "minecraft:flower_pot" {
+        || name == "minecraft:warped_wart_block" || name == "minecraft:flowering_azalea" {
         return 85;
     }
     if name == "minecraft:apple" || name == "minecraft:carrot" || name == "minecraft:potato"
         || name == "minecraft:wheat" || name == "minecraft:pumpkin" || name == "minecraft:melon"
         || name == "minecraft:cocoa_beans" || name == "minecraft:red_mushroom"
-        || name == "minecraft:brown_mushroom" || name == "minecraft:sugar_cane" {
+        || name == "minecraft:brown_mushroom" {
         return 65;
     }
     if name == "minecraft:dried_kelp_block" || name == "minecraft:melon_slice"
