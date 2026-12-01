@@ -1,12 +1,12 @@
-// Vanilla 26.3 Piglin mechanics: weighted gold-ingot bartering loot table (total weight 459),
+// Vanilla 26.3 Piglin mechanics: weighted gold-ingot bartering loot table (total weight 469, 19 entries incl. dried_ghast),
 // gold armor neutrality checks, and aggro on breaking gold blocks or opening containers.
 namespace piglin;
 
 import std;
 import gameplay.item;
 
-const BARTER_TOTAL_WEIGHT: i32 = 459;
-const BARTER_ENTRY_COUNT:  i32 = 18;
+const BARTER_TOTAL_WEIGHT: i32 = 469;
+const BARTER_ENTRY_COUNT:  i32 = 19;
 const ADMIRE_TICKS:        i32 = 120; // 6 seconds
 const AGGRO_TICKS:         i32 = 600; // 30 seconds
 const GUARD_RADIUS_SQ:     f64 = 256.0; // 16 blocks
@@ -172,26 +172,28 @@ fn make_barter(name: const u8[:], count: u8, fire_res: bool, soul_speed: bool) -
     return res;
 }
 
-// Deterministic vanilla 26.3 Piglin bartering table (total weight = 459).
+// Deterministic vanilla 26.3 Piglin bartering table (total weight = 469, 19 entries).
+// Verified against official Java 26.3 server-26.3.jar data/minecraft/loot_table/gameplay/piglin_bartering.json.
 fn roll_barter_loot(r: rng&) -> BarterResult {
     let w = r.rand_int(BARTER_TOTAL_WEIGHT) as i32;
     if w < 5 { return make_barter("enchanted_book", 1, false, true); }
     if w < 13 { return make_barter("iron_boots", 1, false, true); }
-    if w < 21 { return make_barter("splash_potion", 1, true, false); }
-    if w < 29 { return make_barter("potion", 1, true, false); }
+    if w < 21 { return make_barter("potion", 1, true, false); }
+    if w < 29 { return make_barter("splash_potion", 1, true, false); }
     if w < 39 { return make_barter("potion", 1, false, false); }
     if w < 49 { return make_barter("iron_nugget", roll_range(r, 10, 36), false, false); }
     if w < 59 { return make_barter("ender_pearl", roll_range(r, 2, 4), false, false); }
-    if w < 79 { return make_barter("string", roll_range(r, 3, 9), false, false); }
-    if w < 99 { return make_barter("quartz", roll_range(r, 5, 12), false, false); }
-    if w < 139 { return make_barter("obsidian", 1, false, false); }
-    if w < 179 { return make_barter("crying_obsidian", roll_range(r, 1, 3), false, false); }
-    if w < 219 { return make_barter("fire_charge", 1, false, false); }
-    if w < 259 { return make_barter("leather", roll_range(r, 2, 4), false, false); }
-    if w < 299 { return make_barter("soul_sand", roll_range(r, 2, 8), false, false); }
-    if w < 339 { return make_barter("nether_brick", roll_range(r, 2, 8), false, false); }
-    if w < 379 { return make_barter("spectral_arrow", roll_range(r, 6, 12), false, false); }
-    if w < 419 { return make_barter("gravel", roll_range(r, 8, 16), false, false); }
+    if w < 69 { return make_barter("dried_ghast", 1, false, false); }
+    if w < 89 { return make_barter("string", roll_range(r, 3, 9), false, false); }
+    if w < 109 { return make_barter("quartz", roll_range(r, 5, 12), false, false); }
+    if w < 149 { return make_barter("obsidian", 1, false, false); }
+    if w < 189 { return make_barter("crying_obsidian", roll_range(r, 1, 3), false, false); }
+    if w < 229 { return make_barter("fire_charge", 1, false, false); }
+    if w < 269 { return make_barter("leather", roll_range(r, 2, 4), false, false); }
+    if w < 309 { return make_barter("soul_sand", roll_range(r, 2, 8), false, false); }
+    if w < 349 { return make_barter("nether_brick", roll_range(r, 2, 8), false, false); }
+    if w < 389 { return make_barter("spectral_arrow", roll_range(r, 6, 12), false, false); }
+    if w < 429 { return make_barter("gravel", roll_range(r, 8, 16), false, false); }
     return make_barter("blackstone", roll_range(r, 8, 16), false, false);
 }
 
