@@ -1,5 +1,17 @@
 # Benchmark results
 
+## 2026-12-01 — Post-Integration Exclusive-Slot Benchmark (`main` @ `9236469`, 8/10 Squads Merged)
+
+Measured in exclusive host slot (`--execution-slot exclusive`, `livingworld.exe` SHA-256 `42999a9ac8964657286968359d3807298f1727581a60b3e0d3613103322b0c8a`, Windows 11 AMD64 16 cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/bench_final/{idle,bots20,world_io}.json`.
+
+| Scenario | Ticks | Startup (ms) | Mean MSPT (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | TPS | Ticks >50 ms | RSS Mean / Peak (MiB) | Extra Metrics |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `idle` | 250 | 30.17 | 0.0541 | 0.0525 | 0.0832 | 0.1019 | 0.1140 | 20.0004 | 0 | 9.12 / 9.31 | 0 bots |
+| `bots20` | 250 | 30.28 | 3.0492 | 2.8025 | 5.0348 | 5.9009 | 6.8974 | 19.9952 | 0 | 15.93 / 15.95 | Join p50 229.9 ms / p95 275.3 ms; 10.3 KiB/chunk proxy |
+| `world_io` | 200 | 35.43 | 0.0530 | 0.0536 | 0.0759 | 0.0879 | 0.0935 | 20.0020 | 0 | 8.30 / 8.49 | World load 24.22 ms, save 2.95 ms, reload 24.22 ms |
+
+Note: `chunkgen` (overworld, 2 moving bots) hit `work_ns` spikes up to `153.8 ms` during synchronous SteelMC chunk generation, causing a late movement dispatch (`next-tick lead -0.418 ms` at tick 60); `bots100`/`bots300` capacity and the full 1-hour `bench_soak.py --duration-sec 3600` run remain open pending Squad 10 completion / Wave 5 soak.
+
 ## 2026-11-30 — Bedrock BossEvent (0x4A) v2.0.1 cooldown HUD vs no-pack (A/B/B/A)
 
 Sequential A/B/B/A (`tools/bench/bench_bedrock_cooldown.py`), one protocol-2225 headless Bedrock player, fixed superflat seed 12345, 200 measured work ticks each, `PK_ANIMATE` (`SwingArm`) every 10 ticks (`--boss` observed 20 starts, 20 clears, 100 `BossEvent` packets per run; `--no-pack` observed 0). Raw `.cache/abba-{boss-1,nopack-1,nopack-2,boss-2}/summary.json`.
