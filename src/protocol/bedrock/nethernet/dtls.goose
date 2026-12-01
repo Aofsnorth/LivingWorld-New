@@ -24,7 +24,9 @@ const DTLS_HS_SERVER_HELLO:        u8 = 2;
 const DTLS_HS_HELLO_VERIFY_REQ:    u8 = 3;
 const DTLS_HS_CERTIFICATE:         u8 = 11;
 const DTLS_HS_SERVER_KEY_EXCHANGE: u8 = 12;
+const DTLS_HS_CERTIFICATE_REQUEST: u8 = 13;
 const DTLS_HS_SERVER_HELLO_DONE:   u8 = 14;
+const DTLS_HS_CERTIFICATE_VERIFY:  u8 = 15;
 const DTLS_HS_CLIENT_KEY_EXCHANGE: u8 = 16;
 const DTLS_HS_FINISHED:            u8 = 20;
 
@@ -33,34 +35,48 @@ const DTLS_STATE_HELLO_SENT:  u8 = 1;
 const DTLS_STATE_CCS_RX:      u8 = 2;
 const DTLS_STATE_ESTABLISHED: u8 = 3;
 
-const DTLS_TRANSCRIPT_CAP: i64 = 8192;
+const DTLS_TRANSCRIPT_CAP: i64 = 12288;
+const DTLS_FLIGHT4_CAP:    i64 = 4096;
+const DTLS_REASM_CAP:      i64 = 4096;
 const DTLS_SCTP_SEG_MAX:   i64 = 1100;
 
 struct DtlsSession {
-    epoch:                u16        = 0,
-    tx_seq:               u64        = 0,
-    rx_seq:               u64        = 0,
-    state:                u8         = 0, // 0=init, 1=hello_sent, 2=ccs_rx, 3=established
-    use_ems:              bool       = false,
-    keys_derived:         bool       = false,
-    cookie_set:           bool       = false,
-    cookie:               u8[16]     = [0; 16],
-    client_random:        u8[32]     = [0; 32],
-    server_random:        u8[32]     = [0; 32],
-    ecdhe_priv:           u8[48]     = [0; 48],
-    ecdhe_pub:            u8[96]     = [0; 96],
-    master_secret:        u8[48]     = [0; 48],
-    client_write_key:     u8[16]     = [0; 16],
-    server_write_key:     u8[16]     = [0; 16],
-    client_write_iv:      u8[4]      = [0; 4],
-    server_write_iv:      u8[4]      = [0; 4],
-    handshake_transcript: u8[..8192] = [],
-    server_fin_flight:    u8[..128]  = [],
-    msg_seq_tx:           u16        = 0,
-    sctp_src_port:        u16        = 5000,
-    sctp_dst_port:        u16        = 5000,
-    close_requested:      bool       = false,
-    sctp:                 SctpAssoc  = SctpAssoc {},
+    epoch:                u16         = 0,
+    tx_seq:               u64         = 0,
+    epoch0_tx_seq:        u64         = 0,
+    rx_seq:               u64         = 0,
+    state:                u8          = 0, // 0=init, 1=hello_sent, 2=ccs_rx, 3=established
+    use_ems:              bool        = false,
+    keys_derived:         bool        = false,
+    cookie_set:           bool        = false,
+    cookie:               u8[16]      = [0; 16],
+    client_random:        u8[32]      = [0; 32],
+    server_random:        u8[32]      = [0; 32],
+    ecdhe_priv:           u8[48]      = [0; 48],
+    ecdhe_pub:            u8[96]      = [0; 96],
+    master_secret:        u8[48]      = [0; 48],
+    client_write_key:     u8[16]      = [0; 16],
+    server_write_key:     u8[16]      = [0; 16],
+    client_write_iv:      u8[4]       = [0; 4],
+    server_write_iv:      u8[4]       = [0; 4],
+    handshake_transcript: u8[..12288] = [],
+    flight4_hs:           u8[..4096]  = [],
+    server_fin_flight:    u8[..128]   = [],
+    server_fin_vd_set:    bool        = false,
+    server_fin_vd:        u8[12]      = [0; 12],
+    server_fin_msg_seq:   u16         = 0,
+    rx_msg_seq_mask:      u64         = 0,
+    reasm_active:         bool        = false,
+    reasm_type:           u8          = 0,
+    reasm_seq:            u16         = 0,
+    reasm_total:          i64         = 0,
+    reasm_got:            i64         = 0,
+    reasm_buf:            u8[..4096]  = [],
+    msg_seq_tx:           u16         = 0,
+    sctp_src_port:        u16         = 5000,
+    sctp_dst_port:        u16         = 5000,
+    close_requested:      bool        = false,
+    sctp:                 SctpAssoc   = SctpAssoc {},
 }
 
 // Lazily grown per active NetherNet peer slot so idle servers allocate 0 bytes.
@@ -160,6 +176,9 @@ fn dtls_append_handshake_msg(
     dtls_write_u24be(hs, 0);
     dtls_write_u24be(hs, body.len);
     hs.append(body);
+    if record_in_transcript && sess.flight4_hs.len + hs.len <= DTLS_FLIGHT4_CAP {
+        for b in hs { sess.flight4_hs.push(b); }
+    }
     dtls_append_plain_record(sess, DTLS_CT_HANDSHAKE, hs, out);
 }
 

@@ -18,19 +18,26 @@ struct NetherNetHttpConn {
 }
 
 struct NetherNetPeer {
-    active:             bool     = false,
-    host:               u8[..64] = "",
-    port:               i32      = 0,
-    network_id:         u8[..64] = "",
-    remote_ufrag:       u8[..32] = "",
-    remote_pwd:         u8[..64] = "",
-    local_ufrag:        u8[..16] = "",
-    local_pwd:          u8[..32] = "",
-    dtls_state:         u8       = 0,
-    sctp_ready:         bool     = false,
-    peer_idx:           i64      = -1,
-    dtls_reset_pending: bool     = false,
-    stun_logged:        bool     = false,
+    active:              bool        = false,
+    host:                u8[..64]    = "",
+    port:                i32         = 0,
+    nominated:           bool        = false,
+    last_active_ns:      i64         = 0,
+    seen_hosts:          u8[..64][4] = ["", "", "", ""],
+    seen_ports:          i32[4]      = [0, 0, 0, 0],
+    seen_count:          i64         = 0,
+    network_id:          u8[..64]    = "",
+    remote_ufrag:        u8[..32]    = "",
+    remote_pwd:          u8[..64]    = "",
+    local_ufrag:         u8[..16]    = "",
+    local_pwd:           u8[..32]    = "",
+    ice_srv_check_acked: bool        = false,
+    ice_srv_tx_id:       u8[12]      = [0; 12],
+    dtls_state:          u8          = 0,
+    sctp_ready:          bool        = false,
+    peer_idx:            i64         = -1,
+    dtls_reset_pending:  bool        = false,
+    stun_logged:         bool        = false,
 }
 
 struct NetherNetState {
@@ -94,6 +101,39 @@ fn nn_reset_peers() {
     }
 }
 
+fn nn_record_seen_addr(slot: i64, host: const u8[:], port: i32) {
+    if slot < 0 || slot >= NN_MAX_PEERS || port <= 0 { return; }
+    for k in g_nn.peers[slot].seen_count {
+        if g_nn.peers[slot].seen_ports[k] == port && g_nn.peers[slot].seen_hosts[k] == host {
+            return;
+        }
+    }
+    let idx = if g_nn.peers[slot].seen_count < 4 {
+        let cur = g_nn.peers[slot].seen_count;
+        g_nn.peers[slot].seen_count++;
+        cur
+    } else {
+        3
+    };
+    nn_copy_u8_64(g_nn.peers[slot].seen_hosts[idx], host);
+    g_nn.peers[slot].seen_ports[idx] = port;
+}
+
+fn nn_find_peer_by_seen_addr(host: const u8[:], port: i32) -> i64 {
+    for i in NN_MAX_PEERS {
+        if !g_nn.peers[i].active { continue; }
+        if g_nn.peers[i].port == port && g_nn.peers[i].host == host {
+            return i;
+        }
+        for k in g_nn.peers[i].seen_count {
+            if g_nn.peers[i].seen_ports[k] == port && g_nn.peers[i].seen_hosts[k] == host {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
 fn nn_find_or_alloc_peer(net_id: const u8[:]) -> i64 {
     for i in NN_MAX_PEERS {
         if g_nn.peers[i].active && g_nn.peers[i].network_id == net_id {
@@ -106,6 +146,22 @@ fn nn_find_or_alloc_peer(net_id: const u8[:]) -> i64 {
             nn_copy_u8_64(g_nn.peers[i].network_id, net_id);
             return i;
         }
+    }
+    // Evict oldest unlinked (pre-SCTP) slot so repeated failed joins cannot permanently exhaust NN_MAX_PEERS.
+    var evict:     i64 = -1;
+    var oldest_ns: i64 = 0;
+    for i in NN_MAX_PEERS {
+        if g_nn.peers[i].peer_idx < 0 {
+            if evict < 0 || g_nn.peers[i].last_active_ns < oldest_ns {
+                evict = i;
+                oldest_ns = g_nn.peers[i].last_active_ns;
+            }
+        }
+    }
+    if evict >= 0 {
+        g_nn.peers[evict] = NetherNetPeer { active: true, dtls_reset_pending: true };
+        nn_copy_u8_64(g_nn.peers[evict].network_id, net_id);
+        return evict;
     }
     return -1;
 }

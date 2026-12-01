@@ -34,13 +34,15 @@ fn nn_store_identity_keys(priv: const u8[:], pub: const u8[:]) {
     // Certificate matches SDP a=fingerprint:sha-256 and RFC 8827 a=identity 100%.
     g_nn.cert_der.clear();
     var cert_tmp: u8[>..] = [];
-    if auth::p384_self_signed_cert_der(g_nn.op_priv, g_nn.op_pub, cert_tmp) {
-        let clim = if cert_tmp.len < 1024 { cert_tmp.len } else { 1024 };
-        for i in clim { g_nn.cert_der.push(cert_tmp[i]); }
+    if !auth::p384_self_signed_cert_der(g_nn.op_priv, g_nn.op_pub, cert_tmp) || cert_tmp.len == 0 {
+        g_nn.initialized = false;
+        return;
     }
+    let clim = if cert_tmp.len < 1024 { cert_tmp.len } else { 1024 };
+    for i in clim { g_nn.cert_der.push(cert_tmp[i]); }
 
     var fp: u8[>..] = [];
-    auth::sha256_raw(if g_nn.cert_der.len > 0 { g_nn.cert_der } else { pub }, fp);
+    auth::sha256_raw(g_nn.cert_der, fp);
     g_nn.dtls_fp_hex.clear();
     for i in fp.len {
         if i > 0 { g_nn.dtls_fp_hex.push(':'); }
@@ -83,9 +85,20 @@ fn nn_build_identity_attr(out: u8[>..]&) -> bool {
     let now_s = time_ns() / 1000000000;
     let exp_s = now_s + 86400 * 30;
 
-    // 1. Self-signed ES384 Server Identity JWT with cpk JWK
+    // 1. Self-signed ES384 Server Identity JWT with x5u (SPKI DER base64, matching BDS 1.26.66.1) + cpk JWK
+    var spki_der: u8[>..] = [];
+    var x5u_b64:  u8[>..] = [];
+    if auth::p384_pub_to_spki(g_nn.op_pub, spki_der) && spki_der.len > 0 {
+        auth::base64_std_encode(spki_der, true, x5u_b64);
+    }
+    var jwt_hdr_json: u8[>..] = [];
+    if x5u_b64.len > 0 {
+        format(jwt_hdr_json, "{\"alg\":\"ES384\",\"typ\":\"JWT\",\"x5u\":\"", x5u_b64, "\"}");
+    } else {
+        jwt_hdr_json.append("{\"alg\":\"ES384\",\"typ\":\"JWT\"}");
+    }
     var jwt_hdr_b64: u8[>..] = [];
-    auth::base64url_encode("{\"alg\":\"ES384\",\"typ\":\"JWT\"}", jwt_hdr_b64);
+    auth::base64url_encode(jwt_hdr_json, jwt_hdr_b64);
     var jwt_pay: u8[>..] = [];
     format(
         jwt_pay,
@@ -344,13 +357,13 @@ fn build_nethernet_sdp_answer_for_offer(
         "a=group:BUNDLE ", mid, "\r\n",
         "a=extmap-allow-mixed\r\n",
         "a=msid-semantic: WMS\r\n",
-        "a=fingerprint:sha-256 ", g_nn.dtls_fp_hex, "\r\n",
         "a=identity:", ident, "\r\n",
-        "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n",
-        "c=IN IP4 0.0.0.0\r\n",
+        "m=application ", s.port, " UDP/DTLS/SCTP webrtc-datachannel\r\n",
+        "c=IN IP4 ", primary_ip, "\r\n",
         "a=ice-ufrag:", g_nn.ice_ufrag, "\r\n",
         "a=ice-pwd:", g_nn.ice_pwd, "\r\n",
         "a=ice-options:trickle\r\n",
+        "a=fingerprint:sha-256 ", g_nn.dtls_fp_hex, "\r\n",
         "a=setup:passive\r\n",
         "a=mid:", mid, "\r\n",
         "a=sctp-port:", sctp_port, "\r\n",

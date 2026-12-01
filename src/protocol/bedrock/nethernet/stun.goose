@@ -124,19 +124,26 @@ fn nn_is_stun_binding_request(data: const u8[:]) -> bool {
     return data[0] == 0x00 && data[1] == 0x01;
 }
 
-struct StunBindingRequest {
-    has_username:  bool     = false,
-    remote_ufrag:  u8[..32] = "",
-    use_candidate: bool     = false,
+fn nn_is_stun_binding_response(data: const u8[:]) -> bool {
+    if !nn_is_stun_packet(data) { return false; }
+    return data[0] == 0x01 && data[1] == 0x01;
 }
 
-// Parses a STUN Binding Request, extracting <remote_ufrag> from USERNAME (0x0006)
-// and whether USE-CANDIDATE (0x0025) is present.
+struct StunBindingRequest {
+    has_username:    bool     = false,
+    remote_ufrag:    u8[..32] = "",
+    use_candidate:   bool     = false,
+    ice_controlling: bool     = false,
+    ice_controlled:  bool     = false,
+}
+
+// Parses a STUN Binding Request, extracting <remote_ufrag> from USERNAME (0x0006),
+// USE-CANDIDATE (0x0025), and ICE role attributes (0x802A / 0x8029).
 fn nn_parse_stun_binding_request(data: const u8[:]) -> StunBindingRequest, bool {
     var res = StunBindingRequest {};
     if !nn_is_stun_binding_request(data) { return res, false; }
     let msg_len_u16, ok_ml = binary::read_u16be(data, 2);
-    if !ok_ml { return res, false; }
+    if !ok_ml || (msg_len_u16 % 4) != 0 { return res, false; }
     let end = 20 + (msg_len_u16 as i64);
     let lim = if end <= data.len { end } else { data.len };
     var off: i64 = 20;
@@ -161,6 +168,10 @@ fn nn_parse_stun_binding_request(data: const u8[:]) -> StunBindingRequest, bool 
             }
         } else if atype == 0x0025 {
             res.use_candidate = true;
+        } else if atype == 0x802A && alen == 8 {
+            res.ice_controlling = true;
+        } else if atype == 0x8029 && alen == 8 {
+            res.ice_controlled = true;
         }
         let padded = ((alen + 3) / 4) * 4;
         off += padded;
@@ -224,6 +235,7 @@ fn nn_parse_ipv4_octets(host: const u8[:], oct: u8[4]&) -> bool {
             digits = 0;
         } else if c >= '0' && c <= '9' {
             val = val * 10 + (c - '0');
+            if val > 255 { return false; }
             digits++;
         } else {
             return false;
@@ -234,7 +246,83 @@ fn nn_parse_ipv4_octets(host: const u8[:], oct: u8[4]&) -> bool {
     return true;
 }
 
-// Encodes an RFC 5389 STUN Binding Success Response (0x0101) with XOR-MAPPED-ADDRESS,
+// Parses an IPv6 literal (supporting "::" compression and optional "%scope") into 16 big-endian bytes.
+fn nn_parse_ipv6_bytes(host: const u8[:], out: u8[16]&) -> bool {
+    var src = host;
+    for i in src.len {
+        if src[i] == '%' {
+            src = src[..i];
+            break;
+        }
+    }
+    if src.len < 2 { return false; }
+    var has_colon = false;
+    for i in src.len { if src[i] == ':' { has_colon = true; break; } }
+    if !has_colon { return false; }
+
+    var groups:   u16[8] = [0; 8];
+    var head:     i64    = 0;
+    var tail:     u16[8] = [0; 8];
+    var tail_len: i64    = 0;
+    var seen_dc = false;
+    var pos: i64 = 0;
+
+    while pos < src.len {
+        if pos + 1 < src.len && src[pos] == ':' && src[pos + 1] == ':' {
+            if seen_dc { return false; }
+            seen_dc = true;
+            pos += 2;
+            if pos >= src.len { break; }
+            continue;
+        }
+        if src[pos] == ':' {
+            if pos == 0 { return false; }
+            pos++;
+            if pos >= src.len { return false; }
+        }
+        var val: u32 = 0;
+        var digits = 0;
+        while pos < src.len && src[pos] != ':' {
+            let c = src[pos];
+            var nib: u32 = 0;
+            if c >= '0' && c <= '9' { nib = c - '0'; }
+            else if c >= 'a' && c <= 'f' { nib = 10 + (c - 'a'); }
+            else if c >= 'A' && c <= 'F' { nib = 10 + (c - 'A'); }
+            else { return false; }
+            val = (val << 4) | nib;
+            digits++;
+            if digits > 4 { return false; }
+            pos++;
+        }
+        if digits == 0 { return false; }
+        if !seen_dc {
+            if head >= 8 { return false; }
+            groups[head] = val as u16;
+            head++;
+        } else {
+            if tail_len >= 8 { return false; }
+            tail[tail_len] = val as u16;
+            tail_len++;
+        }
+    }
+
+    if !seen_dc {
+        if head != 8 { return false; }
+    } else {
+        if head + tail_len > 7 { return false; }
+        let gap = 8 - head - tail_len;
+        for k in tail_len {
+            groups[head + gap + k] = tail[k];
+        }
+    }
+    for i in 8 {
+        out[i * 2] = ((groups[i] >> 8) & 0xFF) as u8;
+        out[i * 2 + 1] = (groups[i] & 0xFF) as u8;
+    }
+    return true;
+}
+
+// Encodes an RFC 5389 STUN Binding Success Response (0x0101) with XOR-MAPPED-ADDRESS (IPv4 or IPv6),
 // MESSAGE-INTEGRITY (HMAC-SHA1 with ice_pwd), and FINGERPRINT (CRC-32 ^ 0x5354554E).
 fn build_stun_binding_response(
     tx_id:   const u8[:],
@@ -244,28 +332,42 @@ fn build_stun_binding_response(
     out:     u8[>..]&,
 ) -> bool {
     out.clear();
-    if tx_id.len != 12 { return false; }
-    var oct: u8[4] = [0, 0, 0, 0];
-    let _ = nn_parse_ipv4_octets(host, oct);
+    if tx_id.len != 12 || port < 1 || port > 65535 { return false; }
+    var oct: u8[4]  = [0, 0, 0, 0];
+    var v6:  u8[16] = [0; 16];
+    let is_v4 = nn_parse_ipv4_octets(host, oct);
+    let is_v6 = !is_v4 && nn_parse_ipv6_bytes(host, v6);
 
-    // Header (20B) + XOR-MAPPED-ADDRESS (12B) + MESSAGE-INTEGRITY (24B) + FINGERPRINT (8B) = 64B
-    // Length for MESSAGE-INTEGRITY calculation includes XOR-MAPPED-ADDRESS (12) + MESSAGE-INTEGRITY (24) = 36
+    let len_for_mi:  u16 = if is_v6 { 48 } else { 36 };
+    let len_with_fp: u16 = len_for_mi + 8;
+
     out.push(0x01); out.push(0x01); // Binding Success Response
-    binary::write_u16be(out, 36);
+    binary::write_u16be(out, len_for_mi);
     binary::write_u32be(out, STUN_MAGIC_COOKIE);
     for i in 12 { out.push(tx_id[i]); }
 
-    // Attr 0x0020: XOR-MAPPED-ADDRESS (IPv4)
-    binary::write_u16be(out, 0x0020);
-    binary::write_u16be(out, 8);
-    out.push(0x00);
-    out.push(0x01); // Family = IPv4
+    // Attr 0x0020: XOR-MAPPED-ADDRESS (IPv4 or IPv6)
     let xport = ((port as u16) ^ 0x2112);
-    binary::write_u16be(out, xport);
-    out.push(oct[0] ^ 0x21);
-    out.push(oct[1] ^ 0x12);
-    out.push(oct[2] ^ 0xA4);
-    out.push(oct[3] ^ 0x42);
+    if is_v6 {
+        binary::write_u16be(out, 0x0020);
+        binary::write_u16be(out, 20);
+        out.push(0x00);
+        out.push(0x02); // Family = IPv6
+        binary::write_u16be(out, xport);
+        let mc: u8[4] = [0x21, 0x12, 0xA4, 0x42];
+        for i in 4 { out.push(v6[i] ^ mc[i]); }
+        for i in 12 { out.push(v6[4 + i] ^ tx_id[i]); }
+    } else {
+        binary::write_u16be(out, 0x0020);
+        binary::write_u16be(out, 8);
+        out.push(0x00);
+        out.push(0x01); // Family = IPv4
+        binary::write_u16be(out, xport);
+        out.push(oct[0] ^ 0x21);
+        out.push(oct[1] ^ 0x12);
+        out.push(oct[2] ^ 0xA4);
+        out.push(oct[3] ^ 0x42);
+    }
 
     // Attr 0x0008: MESSAGE-INTEGRITY (HMAC-SHA1 over header + attributes up to here)
     var mac: u8[20] = [0; 20];
@@ -274,9 +376,9 @@ fn build_stun_binding_response(
     binary::write_u16be(out, 20);
     for i in 20 { out.push(mac[i]); }
 
-    // Update header length to include FINGERPRINT (+8 = 44)
-    out[2] = 0x00;
-    out[3] = 44;
+    // Update header length to include FINGERPRINT (+8)
+    out[2] = ((len_with_fp >> 8) & 0xFF) as u8;
+    out[3] = (len_with_fp & 0xFF) as u8;
 
     // Attr 0x8028: FINGERPRINT = CRC32(packet so far) ^ 0x5354554E
     let fp = net::crc32(out) ^ STUN_FINGERPRINT_XOR;

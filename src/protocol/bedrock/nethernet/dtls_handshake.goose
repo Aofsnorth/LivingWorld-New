@@ -23,6 +23,24 @@ fn dtls_send_hello_verify_request(sess: DtlsSession&, out: u8[>..]&) {
     sess.msg_seq_tx = 1;
 }
 
+fn dtls_reemit_flight4(sess: DtlsSession&, out: u8[>..]&) {
+    var off: i64 = 0;
+    while off + 12 <= sess.flight4_hs.len {
+        let blen, ok_bl = dtls_read_u24be(sess.flight4_hs, off + 1);
+        if !ok_bl || off + 12 + blen > sess.flight4_hs.len { break; }
+        dtls_append_plain_record(sess, DTLS_CT_HANDSHAKE, sess.flight4_hs[off..off + 12 + blen], out);
+        off += 12 + blen;
+    }
+}
+
+fn dtls_same_client_random(sess: DtlsSession&, crand: const u8[:]) -> bool {
+    if crand.len != 32 { return false; }
+    for i in 32 {
+        if sess.client_random[i] != crand[i] { return false; }
+    }
+    return true;
+}
+
 fn dtls_handle_client_hello(
     sess:      DtlsSession&,
     msg_seq:   u16,
@@ -74,6 +92,8 @@ fn dtls_handle_client_hello(
     var client_ec_pt_fmt = false;
     var client_groups_seen = false;
     var client_has_p384 = false;
+    var client_sigalgs_seen = false;
+    var client_has_ecdsa_sha384 = false;
     if off + 2 <= body.len {
         let exts_len_u16, ok_ex = binary::read_u16be(body, off);
         if ok_ex {
@@ -99,6 +119,18 @@ fn dtls_handle_client_hello(
                                 let grp, ok_g = binary::read_u16be(body, gpos);
                                 if ok_g && grp == 0x0018 { client_has_p384 = true; }
                                 gpos += 2;
+                            }
+                        }
+                    } else if etype == 0x000D && elen >= 2 {
+                        client_sigalgs_seen = true;
+                        let slen, ok_sl = binary::read_u16be(body, off);
+                        if ok_sl && 2 + (slen as i64) <= elen {
+                            var spos = off + 2;
+                            let send = spos + slen;
+                            while spos + 2 <= send {
+                                let sa, ok_sa = binary::read_u16be(body, spos);
+                                if ok_sa && sa == 0x0503 { client_has_ecdsa_sha384 = true; }
+                                spos += 2;
                             }
                         }
                     }
@@ -137,16 +169,35 @@ fn dtls_handle_client_hello(
         return true;
     }
 
+    // RFC 6347 s4.2.4: Retransmitted ClientHello(cookie) with the SAME client_random must NOT
+    // regenerate server_random/ecdhe_priv or wipe an active session; re-emit cached Flight 4 instead.
+    if dtls_same_client_random(sess, crand) {
+        if sess.state == DTLS_STATE_HELLO_SENT && sess.flight4_hs.len > 0 {
+            dtls_reemit_flight4(sess, reply_out);
+            return true;
+        }
+        if sess.state >= DTLS_STATE_CCS_RX {
+            return true;
+        }
+    }
+
     if !client_has_c02b {
         logging::warn("bedrock", "NetherNet DTLS ClientHello did not offer cipher 0xC02B (ECDHE-ECDSA-AES128-GCM-SHA256)");
     }
     if client_groups_seen && !client_has_p384 {
         logging::warn("bedrock", "NetherNet DTLS ClientHello supported_groups did not include secp384r1 (0x0018)");
     }
+    if client_sigalgs_seen && !client_has_ecdsa_sha384 {
+        logging::warn("bedrock", "NetherNet DTLS ClientHello signature_algorithms did not include ecdsa_secp384r1_sha384 (0x0503)");
+    }
 
     // Verified ClientHello: start transcript fresh with this ClientHello (excluding HVR).
     sess.handshake_transcript.clear();
+    sess.flight4_hs.clear();
     sess.server_fin_flight.clear();
+    sess.server_fin_vd_set = false;
+    sess.rx_msg_seq_mask = 0;
+    sess.reasm_active = false;
     sess.keys_derived = false;
     sess.epoch = 0;
     sess.msg_seq_tx = if sess.cookie_set { 1 } else { 0 };
@@ -238,7 +289,18 @@ fn dtls_handle_client_hello(
     ske.append(der_sig);
     dtls_append_handshake_msg(sess, DTLS_HS_SERVER_KEY_EXCHANGE, ske, true, reply_out);
 
-    // 4. ServerHelloDone
+    // 4. CertificateRequest (RFC 5246 s7.4.4 / WebRTC mutual DTLS against SDP a=fingerprint)
+    var creq: u8[>..] = [];
+    creq.push(1);    // certificate_types_len = 1
+    creq.push(64);   // ecdsa_sign
+    binary::write_u16be(creq, 6); // supported_signature_algorithms_len = 6 (3 pairs)
+    creq.push(0x05); creq.push(0x03); // ecdsa_secp384r1_sha384
+    creq.push(0x04); creq.push(0x03); // ecdsa_secp256r1_sha256
+    creq.push(0x04); creq.push(0x01); // rsa_pkcs1_sha256
+    binary::write_u16be(creq, 0); // certificate_authorities_len = 0
+    dtls_append_handshake_msg(sess, DTLS_HS_CERTIFICATE_REQUEST, creq, true, reply_out);
+
+    // 5. ServerHelloDone
     var empty_body: u8[>..] = [];
     dtls_append_handshake_msg(sess, DTLS_HS_SERVER_HELLO_DONE, empty_body, true, reply_out);
 
@@ -280,12 +342,36 @@ fn dtls_handle_client_finished(
     reply_out: u8[>..]&,
 ) -> bool {
     // RFC 6347 s4.2.4: If our Server CCS+Finished flight was lost over UDP and the client
-    // retransmits ClientFinished after we reached ESTABLISHED, re-emit the cached flight.
-    if sess.state == DTLS_STATE_ESTABLISHED && sess.server_fin_flight.len > 0 && body.len == 12 {
-        for b in sess.server_fin_flight {
-            reply_out.push(b);
+    // retransmits ClientFinished after we reached ESTABLISHED, re-emit with fresh monotonically
+    // increasing record sequence numbers (falling back to legacy cached bytes if vd was not saved).
+    if sess.state == DTLS_STATE_ESTABLISHED && body.len == 12 {
+        if sess.server_fin_vd_set {
+            // Re-emit CCS on epoch 0 with fresh epoch0_tx_seq
+            let saved_epoch = sess.epoch;
+            let saved_tx = sess.tx_seq;
+            sess.epoch = 0;
+            sess.tx_seq = sess.epoch0_tx_seq;
+            let ccs: u8[1] = [0x01];
+            dtls_append_plain_record(sess, DTLS_CT_CCS, ccs, reply_out);
+            sess.epoch0_tx_seq = sess.tx_seq;
+            // Re-emit Finished on epoch 1 with fresh tx_seq
+            sess.epoch = saved_epoch;
+            sess.tx_seq = saved_tx;
+            var fin_hs: u8[>..] = [];
+            fin_hs.push(DTLS_HS_FINISHED);
+            dtls_write_u24be(fin_hs, 12);
+            binary::write_u16be(fin_hs, sess.server_fin_msg_seq);
+            dtls_write_u24be(fin_hs, 0);
+            dtls_write_u24be(fin_hs, 12);
+            for i in 12 { fin_hs.push(sess.server_fin_vd[i]); }
+            return dtls_encrypt_record(sess, DTLS_CT_HANDSHAKE, fin_hs, reply_out);
         }
-        return true;
+        if sess.server_fin_flight.len > 0 {
+            for b in sess.server_fin_flight {
+                reply_out.push(b);
+            }
+            return true;
+        }
     }
     if sess.state != DTLS_STATE_CCS_RX || !sess.keys_derived || body.len != 12 {
         logging::warn("bedrock", "NetherNet DTLS ClientFinished invalid state or length");
@@ -317,6 +403,7 @@ fn dtls_handle_client_finished(
     // 1. ChangeCipherSpec (epoch 0)
     let ccs: u8[1] = [0x01];
     dtls_append_plain_record(sess, DTLS_CT_CCS, ccs, flight);
+    sess.epoch0_tx_seq = sess.tx_seq;
 
     // 2. Advance to epoch 1, tx_seq 0, and send AES-128-GCM encrypted Finished
     sess.epoch = 1;
@@ -324,6 +411,10 @@ fn dtls_handle_client_finished(
 
     let mseq = sess.msg_seq_tx;
     sess.msg_seq_tx++;
+    sess.server_fin_msg_seq = mseq;
+    for i in 12 { sess.server_fin_vd[i] = server_vd[i]; }
+    sess.server_fin_vd_set = true;
+
     var fin_hs: u8[>..] = [];
     fin_hs.push(DTLS_HS_FINISHED);
     dtls_write_u24be(fin_hs, 12);
@@ -344,6 +435,33 @@ fn dtls_handle_client_finished(
 
     sess.state = DTLS_STATE_ESTABLISHED;
     return true;
+}
+
+fn dtls_dispatch_handshake_msg(
+    sess:      DtlsSession&,
+    msg_type:  u8,
+    msg_seq:   u16,
+    hbody:     const u8[:],
+    reply_out: u8[>..]&,
+) {
+    if msg_type == DTLS_HS_CLIENT_HELLO {
+        let _ = dtls_handle_client_hello(sess, msg_seq, hbody, reply_out);
+        return;
+    }
+    // Deduplicate Flight 5 handshake messages (Certificate, ClientKeyExchange, CertificateVerify)
+    // by msg_seq so retransmits never double-append to handshake_transcript.
+    if msg_seq < 64 {
+        let bit: u64 = (1 as u64) << msg_seq;
+        if (sess.rx_msg_seq_mask & bit) != 0 {
+            return;
+        }
+        sess.rx_msg_seq_mask |= bit;
+    }
+    if msg_type == DTLS_HS_CLIENT_KEY_EXCHANGE {
+        let _ = dtls_handle_client_key_exchange(sess, msg_seq, hbody);
+    } else if msg_type == DTLS_HS_CERTIFICATE || msg_type == DTLS_HS_CERTIFICATE_VERIFY {
+        dtls_append_transcript(sess, msg_type, msg_seq, hbody);
+    }
 }
 
 // --- Public DTLS 1.2 Datagram Processing ---
@@ -409,18 +527,37 @@ fn dtls_handle_datagram(
                     hoff += 12 + frag_len;
 
                     if frag_off != 0 || frag_len != body_len {
-                        var flog: u8[>..] = [];
-                        format(flog, "NetherNet DTLS fragmented handshake skipped: type=", msg_type as i32, ", off=", frag_off, ", flen=", frag_len, ", blen=", body_len);
-                        logging::warn("bedrock", flog);
+                        // Reassemble fragmented DTLS handshake messages (e.g. ClientHello or Client Certificate).
+                        if body_len <= 0 || body_len > DTLS_REASM_CAP || frag_off + frag_len > body_len {
+                            continue;
+                        }
+                        if !sess.reasm_active || sess.reasm_type != msg_type || sess.reasm_seq != msg_seq || sess.reasm_total != body_len {
+                            sess.reasm_active = true;
+                            sess.reasm_type = msg_type;
+                            sess.reasm_seq = msg_seq;
+                            sess.reasm_total = body_len;
+                            sess.reasm_got = 0;
+                            sess.reasm_buf.clear();
+                            for _ in body_len { sess.reasm_buf.push(0); }
+                        }
+                        if frag_off == sess.reasm_got {
+                            for fi in frag_len {
+                                sess.reasm_buf[frag_off + fi] = hbody[fi];
+                            }
+                            sess.reasm_got = frag_off + frag_len;
+                        }
+                        if sess.reasm_got >= sess.reasm_total {
+                            var full_hs: u8[>..] = [];
+                            for fi in sess.reasm_total { full_hs.push(sess.reasm_buf[fi]); }
+                            let rtype = sess.reasm_type;
+                            let rseq = sess.reasm_seq;
+                            sess.reasm_active = false;
+                            sess.reasm_buf.clear();
+                            dtls_dispatch_handshake_msg(sess, rtype, rseq, full_hs, reply_out);
+                        }
                         continue;
                     }
-                    if msg_type == DTLS_HS_CLIENT_HELLO {
-                        let _ = dtls_handle_client_hello(sess, msg_seq, hbody, reply_out);
-                    } else if msg_type == DTLS_HS_CLIENT_KEY_EXCHANGE {
-                        let _ = dtls_handle_client_key_exchange(sess, msg_seq, hbody);
-                    } else if msg_type == DTLS_HS_CERTIFICATE || msg_type == 15 {
-                        dtls_append_transcript(sess, msg_type, msg_seq, hbody);
-                    }
+                    dtls_dispatch_handshake_msg(sess, msg_type, msg_seq, hbody, reply_out);
                 }
             }
         } else {

@@ -2,6 +2,7 @@
 namespace bedrock_proto;
 
 import std;
+import os;
 import core.net;
 import core.logging;
 import entity.player;
@@ -42,6 +43,7 @@ fn nn_parse_content_length(hdr: const u8[:]) -> i64 {
             var val: i64 = 0;
             while j < line.len && line[j] >= '0' && line[j] <= '9' {
                 val = val * 10 + (line[j] - '0');
+                if val > NN_HTTP_RX_CAP { return NN_HTTP_RX_CAP + 1; }
                 j++;
             }
             return val;
@@ -50,6 +52,86 @@ fn nn_parse_content_length(hdr: const u8[:]) -> i64 {
         if pos < hdr.len && hdr[pos] == '\n' { pos++; }
     }
     return 0;
+}
+
+fn nn_contains_ci(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false; }
+    let lim = hay.len - needle.len + 1;
+    for i in lim {
+        var ok = true;
+        for k in needle.len {
+            var c = hay[i + k];
+            if c >= 'A' && c <= 'Z' { c += 32; }
+            if c != needle[k] {
+                ok = false;
+                break;
+            }
+        }
+        if ok { return true; }
+    }
+    return false;
+}
+
+fn nn_has_header_token_ci(hdr: const u8[:], prefix: const u8[:], token: const u8[:]) -> bool {
+    var pos: i64 = 0;
+    while pos < hdr.len {
+        var eol = pos;
+        while eol < hdr.len && hdr[eol] != '\r' && hdr[eol] != '\n' { eol++; }
+        let line = hdr[pos..eol];
+        if nn_header_starts_with_ci(line, prefix) && nn_contains_ci(line[prefix.len..], token) {
+            return true;
+        }
+        pos = eol + 1;
+        if pos < hdr.len && hdr[pos] == '\n' { pos++; }
+    }
+    return false;
+}
+
+// Decodes RFC 9112 Transfer-Encoding: chunked body. Returns (complete, ok).
+fn nn_decode_chunked_body(raw: const u8[:], out: u8[>..]&) -> bool, bool {
+    out.clear();
+    var pos: i64 = 0;
+    while true {
+        var crlf: i64 = -1;
+        var i = pos;
+        while i + 1 < raw.len {
+            if raw[i] == '\r' && raw[i + 1] == '\n' {
+                crlf = i;
+                break;
+            }
+            i++;
+        }
+        if crlf < 0 { return false, true; }
+        var sz: i64 = 0;
+        var digits = 0;
+        var p = pos;
+        while p < crlf && raw[p] != ';' && raw[p] != ' ' && raw[p] != '\t' {
+            let c = raw[p];
+            var nib: i64 = -1;
+            if c >= '0' && c <= '9' { nib = c - '0'; }
+            else if c >= 'a' && c <= 'f' { nib = 10 + (c - 'a'); }
+            else if c >= 'A' && c <= 'F' { nib = 10 + (c - 'A'); }
+            if nib < 0 { return false, false; }
+            sz = (sz << 4) | nib;
+            if sz > 14000 { return false, false; }
+            digits++;
+            p++;
+        }
+        if digits == 0 { return false, false; }
+        pos = crlf + 2;
+        if sz == 0 {
+            if pos + 2 <= raw.len && raw[pos] == '\r' && raw[pos + 1] == '\n' {
+                return true, true;
+            }
+            return false, true;
+        }
+        if pos + sz + 2 > raw.len { return false, true; }
+        if out.len + sz > 14000 { return false, false; }
+        out.append(raw[pos..pos + sz]);
+        if raw[pos + sz] != '\r' || raw[pos + sz + 1] != '\n' { return false, false; }
+        pos += sz + 2;
+    }
+    return false, false;
 }
 
 // Extracts the HTTP Host header value with any trailing :port stripped.
@@ -125,12 +207,32 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
     if hdr_end < 0 { return; }
     let hdr = conn.rx_buf[..hdr_end];
     let body_off = hdr_end + 4;
-    let clen = nn_parse_content_length(hdr);
-    if clen < 0 || clen > 14000 {
-        nn_queue_http_response(conn, "413 Payload Too Large", "text/plain", "payload too large");
-        return;
+    let is_chunked = nn_has_header_token_ci(hdr, "transfer-encoding:", "chunked");
+
+    // WinHTTP / Windows GDK may send Expect: 100-continue on >1KB SDP POSTs.
+    if nn_has_header_token_ci(hdr, "expect:", "100-continue") && conn.rx_buf.len == body_off && conn.tx_buf.len == 0 {
+        let cont = "HTTP/1.1 100 Continue\r\n\r\n";
+        let _ = net::tcp_send(conn.fd, cont);
     }
-    if conn.rx_buf.len < body_off + clen { return; }
+
+    var chunked_body: u8[>..] = [];
+    var clen:         i64     = 0;
+    if is_chunked {
+        let complete, ok_ch = nn_decode_chunked_body(conn.rx_buf[body_off..], chunked_body);
+        if !ok_ch {
+            nn_queue_http_response(conn, "400 Bad Request", "text/plain", "invalid chunked body");
+            return;
+        }
+        if !complete { return; }
+        clen = chunked_body.len;
+    } else {
+        clen = nn_parse_content_length(hdr);
+        if clen < 0 || clen > 14000 || body_off + clen > NN_HTTP_RX_CAP {
+            nn_queue_http_response(conn, "413 Payload Too Large", "text/plain", "payload too large");
+            return;
+        }
+        if conn.rx_buf.len < body_off + clen { return; }
+    }
 
     // Parse request line: METHOD SP PATH SP HTTP/...
     var sp1:      i64 = -1;
@@ -181,8 +283,11 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
         return;
     }
     if method == "POST" && path.len > 9 && path[..9] == "/v1/join/" {
-        let net_id = path[9..];
-        let body = conn.rx_buf[body_off..body_off + clen];
+        var net_id = path[9..];
+        if net_id.len > 0 && net_id[net_id.len - 1] == '/' {
+            net_id = net_id[..net_id.len - 1];
+        }
+        let body: const u8[:] = if is_chunked { chunked_body } else { conn.rx_buf[body_off..body_off + clen] };
 
         var remote_ufrag: u8[>..] = [];
         var remote_pwd:   u8[>..] = [];
@@ -197,6 +302,10 @@ fn nn_handle_http_request(s: Server&, conn: NetherNetHttpConn&, online: i32) {
         if slot >= 0 {
             g_nn.peers[slot].host.clear();
             g_nn.peers[slot].port = 0;
+            g_nn.peers[slot].nominated = false;
+            g_nn.peers[slot].last_active_ns = time_ns();
+            g_nn.peers[slot].seen_count = 0;
+            g_nn.peers[slot].ice_srv_check_acked = false;
             g_nn.peers[slot].dtls_state = 0;
             g_nn.peers[slot].sctp_ready = false;
             g_nn.peers[slot].peer_idx = -1;
@@ -271,20 +380,30 @@ fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
         g_nn.conns[i].idle_ticks++;
 
         if !g_nn.conns[i].closing {
-            var tmp: u8[>..] = [];
-            let n = net::tcp_recv(fd, tmp, 4096);
-            if n < 0 {
-                net::close(fd);
-                g_nn.conns[i].fd = -1;
-                continue;
-            }
-            if n > 0 {
+            var reads = 0;
+            var got_any = false;
+            var closed_fd = false;
+            while reads < 4 && g_nn.conns[i].rx_buf.len < NN_HTTP_RX_CAP {
+                var tmp: u8[>..] = [];
+                let n = net::tcp_recv(fd, tmp, 4096);
+                if n < 0 {
+                    net::close(fd);
+                    g_nn.conns[i].fd = -1;
+                    closed_fd = true;
+                    break;
+                }
+                if n == 0 { break; }
+                got_any = true;
                 g_nn.conns[i].idle_ticks = 0;
                 for b in tmp {
                     if g_nn.conns[i].rx_buf.len < NN_HTTP_RX_CAP {
                         g_nn.conns[i].rx_buf.push(b);
                     }
                 }
+                reads++;
+            }
+            if closed_fd { continue; }
+            if got_any {
                 // Immediately reject TLS ClientHello (0x16) when running plain HTTP signaling
                 // so Bedrock 26.60+ clients fall back from HTTPS -> HTTP in <5ms instead of hanging.
                 if g_nn.conns[i].rx_buf.len > 0 && g_nn.conns[i].rx_buf[0] == 0x16 {

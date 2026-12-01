@@ -36,6 +36,28 @@ fn nethernet_try_handle_udp(
     game_msg_out.clear();
 
     if nn_is_stun_packet(data) {
+        if nn_is_stun_binding_response(data) {
+            // Server-initiated STUN check acknowledged (0x0101): refresh idle timer and stop redundant checks.
+            let resp_slot = nn_find_peer_by_seen_addr(host, rport);
+            if resp_slot >= 0 {
+                g_nn.peers[resp_slot].last_active_ns = time_ns();
+                var tx_match = true;
+                for i in 12 {
+                    if data[8 + i] != g_nn.peers[resp_slot].ice_srv_tx_id[i] {
+                        tx_match = false;
+                        break;
+                    }
+                }
+                if tx_match {
+                    g_nn.peers[resp_slot].ice_srv_check_acked = true;
+                }
+                let st_pidx = g_nn.peers[resp_slot].peer_idx;
+                if st_pidx >= 0 && st_pidx < s.peers.len && s.peers[st_pidx].active {
+                    s.peers[st_pidx].last_recv_ns = time_ns();
+                }
+            }
+            return true, -1;
+        }
         if nn_is_stun_binding_request(data) {
             let stun, ok_stun = nn_parse_stun_binding_request(data);
             var nn_slot: i64 = -1;
@@ -48,8 +70,13 @@ fn nethernet_try_handle_udp(
                 g_nn.peers[nn_slot].dtls_reset_pending = false;
             }
             if nn_slot >= 0 {
+                g_nn.peers[nn_slot].last_active_ns = time_ns();
+                nn_record_seen_addr(nn_slot, host, rport);
                 let dtls_in_init = g_nn.peers[nn_slot].dtls_state == DTLS_STATE_INIT
                     && (nn_slot >= g_dtls.len || g_dtls[nn_slot].state == DTLS_STATE_INIT);
+                if stun.use_candidate {
+                    g_nn.peers[nn_slot].nominated = true;
+                }
                 if g_nn.peers[nn_slot].port == 0 || dtls_in_init || stun.use_candidate {
                     nn_copy_u8_64(g_nn.peers[nn_slot].host, host);
                     g_nn.peers[nn_slot].port = rport;
@@ -61,6 +88,10 @@ fn nethernet_try_handle_udp(
                 }
             } else {
                 nn_slot = nn_find_or_alloc_peer_by_addr(host, rport);
+                if nn_slot >= 0 {
+                    g_nn.peers[nn_slot].last_active_ns = time_ns();
+                    nn_record_seen_addr(nn_slot, host, rport);
+                }
                 if nn_slot >= 0 && g_nn.peers[nn_slot].dtls_reset_pending {
                     dtls_reset_slot(nn_slot);
                     g_nn.peers[nn_slot].dtls_state = DTLS_STATE_INIT;
@@ -74,9 +105,10 @@ fn nethernet_try_handle_udp(
             }
 
             // Full-ICE triggered check: send a server-initiated STUN Binding Request back to the client
-            // when we have the peer's remote ICE credentials from POST /v1/join/{networkId}.
+            // when we have the peer's remote ICE credentials and our check has not yet been ACKed.
             var sent_srv_check = false;
-            if nn_slot >= 0 && g_nn.peers[nn_slot].remote_ufrag.len > 0 && g_nn.peers[nn_slot].remote_pwd.len > 0 {
+            if nn_slot >= 0 && !g_nn.peers[nn_slot].ice_srv_check_acked
+                && g_nn.peers[nn_slot].remote_ufrag.len > 0 && g_nn.peers[nn_slot].remote_pwd.len > 0 {
                 var tx_id: u8[>..] = [];
                 auth::random_bytes(12, tx_id);
                 if tx_id.len == 12 {
@@ -88,6 +120,7 @@ fn nethernet_try_handle_udp(
                         g_nn.peers[nn_slot].remote_pwd,
                         req,
                     ) {
+                        for i in 12 { g_nn.peers[nn_slot].ice_srv_tx_id[i] = tx_id[i]; }
                         let _ = net::udp_sendto(s.udp_fd, host, rport, req);
                         sent_srv_check = true;
                     }
@@ -118,6 +151,18 @@ fn nethernet_try_handle_udp(
     if data.len >= 13 && data[0] >= 20 && data[0] <= 23 && data[1] == 0xFE && (data[2] == 0xFD || data[2] == 0xFF) {
         var nn_slot = nn_find_peer_by_addr(host, rport);
         if nn_slot < 0 {
+            nn_slot = nn_find_peer_by_seen_addr(host, rport);
+            if nn_slot >= 0 {
+                nn_copy_u8_64(g_nn.peers[nn_slot].host, host);
+                g_nn.peers[nn_slot].port = rport;
+                let bpidx = g_nn.peers[nn_slot].peer_idx;
+                if bpidx >= 0 && bpidx < s.peers.len && s.peers[bpidx].active {
+                    nn_copy_u8_64(s.peers[bpidx].host, host);
+                    s.peers[bpidx].port = rport;
+                }
+            }
+        }
+        if nn_slot < 0 {
             let rec_epoch, ok_ep = binary::read_u16be(data, 3);
             if !ok_ep || rec_epoch > 0 {
                 return true, -1;
@@ -127,6 +172,7 @@ fn nethernet_try_handle_udp(
         if nn_slot < 0 || !dtls_ensure_slot(nn_slot) {
             return true, -1;
         }
+        g_nn.peers[nn_slot].last_active_ns = time_ns();
         if g_nn.peers[nn_slot].dtls_reset_pending {
             dtls_reset_slot(nn_slot);
             g_nn.peers[nn_slot].dtls_state = DTLS_STATE_INIT;
