@@ -128,21 +128,55 @@ fn pardon_ip(bans: IpBanList&, ip: const u8[:]) -> bool {
     return true;
 }
 
-fn is_valid_ipv4_or_v6(ip: const u8[:]) -> bool {
-    if ip.len < 3 || ip.len > 64 { return false; }
-    var dots:   i32 = 0;
-    var colons: i32 = 0;
+fn is_valid_ipv4(ip: const u8[:]) -> bool {
+    if ip.len < 7 || ip.len > 15 { return false; }
+    var octets: i32 = 0;
+    var digits: i32 = 0;
+    var val:    i32 = 0;
     for i in ip.len {
         let c = ip[i];
         if c == '.' {
-            dots++;
-        } else if c == ':' {
-            colons++;
-        } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+            if digits == 0 || val > 255 { return false; }
+            octets++;
+            digits = 0;
+            val = 0;
+        } else if c >= '0' && c <= '9' {
+            if digits >= 3 { return false; }
+            val = val * 10 + (c - '0');
+            digits++;
+        } else {
             return false;
         }
     }
-    return dots == 3 || colons >= 2;
+    return octets == 3 && digits > 0 && val <= 255;
+}
+
+fn is_valid_ipv4_or_v6(ip: const u8[:]) -> bool {
+    if ip.len < 2 || ip.len > 64 { return false; }
+    if is_valid_ipv4(ip) { return true; }
+    var colons:      i32 = 0;
+    var double_col:  i32 = 0;
+    var group_chars: i32 = 0;
+    var prev_colon = false;
+    for i in ip.len {
+        let c = ip[i];
+        if c == ':' {
+            colons++;
+            if prev_colon {
+                double_col++;
+                if double_col > 1 || (i >= 2 && ip[i - 2] == ':') { return false; }
+            }
+            group_chars = 0;
+            prev_colon = true;
+        } else if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') {
+            group_chars++;
+            if group_chars > 4 { return false; }
+            prev_colon = false;
+        } else {
+            return false;
+        }
+    }
+    return colons >= 2 && colons <= 7;
 }
 
 fn dispatch_admin(
@@ -443,7 +477,7 @@ fn dispatch_admin(
         if !check_perm_level(sender, is_console, perms, "perm", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "perm"); return true; }
         if nargs < 3 {
             res.ok = false;
-            set_out(res, "Usage: /perm <check|group|set|grant|revoke|unset|oplevel> <player> <node|group|level> [true|false]");
+            set_out(res, "Usage: /perm <check|group|set|grant|revoke|unset|oplevel|bypass> <player> <node|group|level|bool> [true|false]");
             return true;
         }
         let sub = lower_copy32(args.tokens[1]);
@@ -544,16 +578,16 @@ fn dispatch_admin(
             return true;
         }
         res.ok = false;
-        set_out(res, "Usage: /perm <check|group|set|grant|revoke|unset|oplevel> <player> <node|group|level> [true|false]");
+        set_out(res, "Usage: /perm <check|group|set|grant|revoke|unset|oplevel|bypass> <player> <node|group|level|bool> [true|false]");
         return true;
     }
 
-    // --- /whitelist <on|off|add|remove|list> ----------------------------------------
+    // --- /whitelist <on|off|add|remove|list|reload> ---------------------------------
     if cmd == "whitelist" {
         if !check_perm_level(sender, is_console, perms, "whitelist", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "whitelist"); return true; }
         if nargs < 1 {
             res.ok = false;
-            set_out(res, "Usage: /whitelist <on|off|add|remove|list> [player]");
+            set_out(res, "Usage: /whitelist <on|off|add|remove|list|reload> [player]");
             return true;
         }
         let sub = lower_copy32(args.tokens[1]);
@@ -602,7 +636,7 @@ fn dispatch_admin(
             return true;
         }
         res.ok = false;
-        set_out(res, "Usage: /whitelist <on|off|add|remove|list> [player]");
+        set_out(res, "Usage: /whitelist <on|off|add|remove|list|reload> [player]");
         return true;
     }
 
@@ -641,6 +675,9 @@ fn dispatch_admin(
         if nargs < 1 {
             return fail_cmd(res, "Usage: /pardon-ip <ip>");
         }
+        if !is_valid_ipv4_or_v6(args.tokens[1]) {
+            return fail_cmd(res, "Invalid IP address");
+        }
         let removed = pardon_ip(g_ip_bans, args.tokens[1]);
         if !removed {
             return fail_cmd(res, "That IP address is not banned");
@@ -655,7 +692,7 @@ fn dispatch_admin(
     // --- /banlist [players|ips] -----------------------------------------------------
     if cmd == "banlist" {
         if !check_perm_level(sender, is_console, perms, "banlist", permission::OP_LEVEL_ADMIN, false) { res = deny(res, "banlist"); return true; }
-        var mode: u8[..32] = "players";
+        var mode: u8[..32] = "all";
         if nargs >= 1 {
             mode = lower_copy32(args.tokens[1]);
             if mode != "players" && mode != "ips" {
@@ -671,13 +708,28 @@ fn dispatch_admin(
                 if i == 0 { buf.append(": "); } else { buf.append(", "); }
                 buf.append(g_ip_bans.entries[i].ip);
             }
-        } else {
+        } else if mode == "players" {
             let cnt = g_bans.entries.len as i32;
             res.arg_i32 = cnt;
             format(buf, "There are ", cnt, " player ban(s)");
             for i in g_bans.entries.len {
                 if i == 0 { buf.append(": "); } else { buf.append(", "); }
                 buf.append(g_bans.entries[i].username);
+            }
+        } else {
+            let cnt = (g_bans.entries.len + g_ip_bans.entries.len) as i32;
+            res.arg_i32 = cnt;
+            format(buf, "There are ", cnt, " ban(s)");
+            var idx_out: i64 = 0;
+            for i in g_bans.entries.len {
+                if idx_out == 0 { buf.append(": "); } else { buf.append(", "); }
+                buf.append(g_bans.entries[i].username);
+                idx_out++;
+            }
+            for i in g_ip_bans.entries.len {
+                if idx_out == 0 { buf.append(": "); } else { buf.append(", "); }
+                buf.append(g_ip_bans.entries[i].ip);
+                idx_out++;
             }
         }
         set_out(res, buf);

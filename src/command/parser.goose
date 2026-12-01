@@ -48,14 +48,17 @@ enum CommandActionKind {
 }
 
 struct ExecOverride {
-    active:      bool = false,
-    x:           f64  = 0.0,
-    y:           f64  = 64.0,
-    z:           f64  = 0.0,
-    yaw:         f32  = 0.0,
-    pitch:       f32  = 0.0,
-    dim:         i32  = world::DIM_OVERWORLD,
-    anchor_eyes: bool = false,
+    active:          bool     = false,
+    x:               f64      = 0.0,
+    y:               f64      = 64.0,
+    z:               f64      = 0.0,
+    yaw:             f32      = 0.0,
+    pitch:           f32      = 0.0,
+    dim:             i32      = world::DIM_OVERWORLD,
+    anchor_eyes:     bool     = false,
+    has_perm_sender: bool     = false,
+    perm_sender:     u8[..32] = "",
+    perm_is_console: bool     = false,
 }
 
 var g_exec_override = ExecOverride {};
@@ -233,10 +236,20 @@ fn check_perm_level(
     required_level:  u8,
     default_allowed: bool,
 ) -> bool {
-    if is_console { return true; }
+    let eff_console = if g_exec_override.active && g_exec_override.has_perm_sender {
+        g_exec_override.perm_is_console
+    } else {
+        is_console
+    };
+    if eff_console { return true; }
+    let eff_sender: const u8[:] = if g_exec_override.active && g_exec_override.has_perm_sender {
+        g_exec_override.perm_sender
+    } else {
+        sender
+    };
     var node: u8[>..] = [];
     format(node, "livingworld.command.", cmd_name);
-    return permission::allowed_with_level(perms, sender, node, required_level, false, default_allowed);
+    return permission::allowed_with_level(perms, eff_sender, node, required_level, false, default_allowed);
 }
 
 fn check_perm(
