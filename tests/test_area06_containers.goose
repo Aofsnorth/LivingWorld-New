@@ -287,11 +287,15 @@ fn test_anvil_mechanics() {
     let ren = container::anvil_process(sword, left_e, 2, item::empty_stack(), empty_es, 0, true, false);
     assert(ren.ok && ren.level_cost == 4 && ren.result_prior_work == 2);
 
-    // Too Expensive cap at 40 (prior work 6 -> penalty 63 >= 40)
-    let too_exp = container::anvil_process(sword, left_e, 6, item::empty_stack(), empty_es, 0, true, false);
-    assert(!too_exp.ok && too_exp.too_expensive && too_exp.level_cost == 64);
-    let creative_ok = container::anvil_process(sword, left_e, 6, item::empty_stack(), empty_es, 0, true, true);
-    assert(creative_ok.ok && !creative_ok.too_expensive);
+    // Pure rename with prior_work=6 (penalty 63 + 1 >= 40) caps at 39 in vanilla Java 26.3 and succeeds
+    let ren_cap = container::anvil_process(sword, left_e, 6, item::empty_stack(), empty_es, 0, true, false);
+    assert(ren_cap.ok && !ren_cap.too_expensive && ren_cap.level_cost == 39 && ren_cap.result_prior_work == 6);
+
+    // Too Expensive cap at 40 applies to repair/combine operations (prior work 6 -> penalty 63 + work 8 = 71 >= 40)
+    let too_exp = container::anvil_process(sword, left_e, 6, book, right_e, 0, false, false);
+    assert(!too_exp.ok && too_exp.too_expensive && too_exp.level_cost == 71);
+    let creative_ok = container::anvil_process(sword, left_e, 6, book, right_e, 0, false, true);
+    assert(creative_ok.ok && !creative_ok.too_expensive && creative_ok.level_cost == 71);
 }
 
 fn test_grindstone_and_smithing() {
