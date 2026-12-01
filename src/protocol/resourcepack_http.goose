@@ -5,17 +5,21 @@ import std;
 import core.net;
 import protocol.resourcepack;
 
-const PACK_HTTP_CONNECTIONS: i64  = 16;
-const PACK_HTTP_REQUEST_CAP: i64  = 4096;
-const PACK_HTTP_SEND_CAP:    i64  = 32768;
-const PACK_HTTP_TIMEOUT_NS:  i64  = 5000000000;
-const PACK_HTTP_PATH_PREFIX: u8[] = "/resourcepacks/";
+const PACK_HTTP_CONNECTIONS:  i64  = 16;
+const PACK_HTTP_REQUEST_CAP:  i64  = 4096;
+const PACK_HTTP_HEADER_CAP:   i64  = 256;
+const PACK_HTTP_SEND_CAP:     i64  = 32768;
+const PACK_HTTP_TIMEOUT_NS:   i64  = 5000000000;
+const PACK_HTTP_UUID_LEN:     i64  = 36;
+const PACK_HTTP_EXT_LEN:      i64  = 4;
+const PACK_HTTP_ACCEPT_BURST: i64  = 4;
+const PACK_HTTP_PATH_PREFIX:  u8[] = "/resourcepacks/";
 
 struct PackHttpClient {
     fd:          i64                         = -1,
     last_io:     i64                         = 0,
     request:     u8[..PACK_HTTP_REQUEST_CAP] = "",
-    header:      u8[..256]                   = "",
+    header:      u8[..PACK_HTTP_HEADER_CAP]  = "",
     header_sent: i64                         = 0,
     pack_index:  i64                         = -1,
     pack_sent:   i64                         = 0,
@@ -64,11 +68,14 @@ fn queue_http_pack_response(client: PackHttpClient&, request: const u8[:]) {
     if path_end < 0 { close_http_pack_response(client, 0, "400 Bad Request"); return; }
     let path = request[method_end + 1..path_end];
     let prefix = PACK_HTTP_PATH_PREFIX.len;
-    if path.len != prefix + 36 + 4 || path[..prefix] != PACK_HTTP_PATH_PREFIX || path[prefix + 36..] != ".zip" {
+    if path.len != prefix + PACK_HTTP_UUID_LEN + PACK_HTTP_EXT_LEN
+        || path[..prefix] != PACK_HTTP_PATH_PREFIX
+        || path[prefix + PACK_HTTP_UUID_LEN..] != ".zip"
+    {
         close_http_pack_response(client, 0, "404 Not Found");
         return;
     }
-    let index = find_by_uuid(g_packs, path[prefix..prefix + 36]);
+    let index = find_by_uuid(g_packs, path[prefix..prefix + PACK_HTTP_UUID_LEN]);
     if index < 0 || !g_packs.packs[index].java_only || g_packs.packs[index].data_len == 0 {
         close_http_pack_response(client, 0, "404 Not Found");
         return;
@@ -85,7 +92,7 @@ fn find_http_char(text: const u8[:], byte: u8, start: i64) -> i64 {
 }
 
 fn accept_pack_http(now: i64) {
-    for _ in 4 {
+    for _ in PACK_HTTP_ACCEPT_BURST {
         let fd = net::tcp_accept(g_pack_http_fd);
         if fd < 0 { return; }
         var assigned = false;
