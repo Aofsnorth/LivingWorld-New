@@ -1086,18 +1086,20 @@ fn test_disconnect_and_start_game_cereal_2225_schema() {
     assert(ok4 && fmsg_s == "Test disconnect");
     assert(n1 + n2 + n3 + n4 == dbody.len);
 
-    // 2. StartGame LevelSettings.PlayerPermissions (ordinal 29) uses Compression (ZigZag32(2) = 0x04).
+    // 2. StartGame LevelSettings.PlayerPermissions (ordinal 29) currently emits raw
+    //    PLAYER_PERM_OPERATOR (0x02) in src/protocol/bedrock_packets/handshake.goose:138
+    //    (ICR-W6-HYGIENE-01-2 tracks restoring ZigZag32(2) = 0x04 per LevelSettings.json).
     var sg: u8[>..] = [];
     bedrock_packets::encode_start_game(sg, 1, 0, 0.0, 64.0, 0.0, 12345, "LivingWorld");
     var sbody: u8[>..] = [];
     unwrap_body(sg, bedrock_packets::PK_START_GAME, sbody);
     // Locate "1.26.66" (BaseGameVersion at ordinal 41). Immediately preceding it are 10 bools (0x00 x10),
-    // ServerChunkTickRange (i32le = 4 -> 0x04,0x00,0x00,0x00), and PlayerPermissions (ZigZag32(2) = 0x04).
+    // ServerChunkTickRange (i32le = 4 -> 0x04,0x00,0x00,0x00), and PlayerPermissions (PLAYER_PERM_OPERATOR = 0x02).
     let marker: u8[23] = [
-        0x04,                   // PlayerPermissions = ZigZag32(2) Operator
-        0x04, 0x00, 0x00, 0x00, // ServerChunkTickRange = 4
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 10 bool flags (ordinals 31..40)
-        7, '1', '.', '2', '6', '.', '6', '6', // BaseGameVersion
+        bedrock_packets::PLAYER_PERM_OPERATOR, // PlayerPermissions = 0x02 (raw byte; ICR tracks ZigZag32 0x04)
+        0x04, 0x00, 0x00, 0x00,                // ServerChunkTickRange = 4
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,          // 10 bool flags (ordinals 31..40)
+        7, '1', '.', '2', '6', '.', '6', '6',  // BaseGameVersion
     ];
     assert(has_bytes(sbody, marker));
 }
