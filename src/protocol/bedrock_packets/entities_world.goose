@@ -63,7 +63,7 @@ fn encode_set_time(out: u8[>..]&, daytime: i32) {
     wrap_game_batch(out, PK_SET_TIME, body);
 }
 
-// Protocol 2225 SetTitle (0x58, gophertunnel v1.62.0):
+// Protocol 2225 SetTitle (0x58, v1.26.66 SetTitlePacketPayload):
 //   ActionType(ZigZag32) + Text(string) + FadeIn(ZigZag32) + Stay(ZigZag32) + FadeOut(ZigZag32)
 //   + XUID(string) + PlatformOnlineID(string) + FilteredMessage(string).
 fn encode_set_title(
@@ -116,7 +116,7 @@ fn encode_block_event(out: u8[>..]&, x: i32, y: i32, z: i32, event_type: i32, ev
     wrap_game_batch(out, PK_BLOCK_EVENT, body);
 }
 
-// Protocol 2225 LevelSoundEvent (0x7B, gophertunnel v1.62.0):
+// Protocol 2225 LevelSoundEvent (0x7B, v1.26.66 LevelSoundEventPacketPayload):
 //   SoundType(string), Position(3x f32le), ExtraData(ZigZag32), EntityType(string),
 //   BabyMob(bool), DisableRelativeVolume(bool), EntityUniqueID(i64le),
 //   FireAtPosition(Optional[Vec3]).
@@ -144,7 +144,7 @@ fn encode_level_sound_event(
     wrap_game_batch(out, PK_LEVEL_SOUND_EVENT, body);
 }
 
-// Protocol 2225 PlaySound (0x56, gophertunnel v1.62.0):
+// Protocol 2225 PlaySound (0x56, v1.26.66 PlaySoundPacketPayload):
 //   SoundName(string), SoundPos(3x ZigZag32 scaled by 8), Volume(f32le), Pitch(f32le),
 //   LoopCount(ZigZag32), BypassListenerRangeCheck(bool), Handle(Optional[u64]),
 //   PlaybackPositionSeconds(Optional[f32]).
@@ -163,7 +163,7 @@ fn encode_play_sound(out: u8[>..]&, sound_name: const u8[:], x: f32, y: f32, z: 
     wrap_game_batch(out, PK_PLAY_SOUND, body);
 }
 
-// Protocol 2225 SpawnParticleEffect (0x76, gophertunnel v1.62.0):
+// Protocol 2225 SpawnParticleEffect (0x76, v1.26.66 SpawnParticleEffectPacketPayload):
 //   Dimension(u8), EntityUniqueID(ZigZag64), Position(3x f32le),
 //   ParticleName(string), MoLangVariables(Optional[string]).
 const PK_SPAWN_PARTICLE_EFFECT: i32 = 0x76;
@@ -237,7 +237,7 @@ fn place_sound_for_block(name: const u8[:]) -> const u8[:] {
     return "step.stone";
 }
 
-// Protocol 2225 ContainerOpen (0x2E, gophertunnel v1.62.0):
+// Protocol 2225 ContainerOpen (0x2E, v1.26.66 ContainerOpenPacketPayload):
 //   WindowID(u8), ContainerType(u8), ContainerPosition(3x ZigZag32), ContainerEntityUniqueID(ZigZag64).
 fn encode_container_open(
     out:            u8[>..]&,
@@ -258,7 +258,7 @@ fn encode_container_open(
     wrap_game_batch(out, PK_CONTAINER_OPEN, body);
 }
 
-// Protocol 2225 ContainerClose (0x2F, gophertunnel v1.62.0):
+// Protocol 2225 ContainerClose (0x2F, v1.26.66 ContainerClosePacketPayload):
 //   WindowID(u8), ContainerType(u8), ServerSide(bool).
 fn encode_container_close(out: u8[>..]&, window_id: u8, container_type: u8, server_side: bool) {
     var body: u8[>..] = [];
@@ -268,7 +268,7 @@ fn encode_container_close(out: u8[>..]&, window_id: u8, container_type: u8, serv
     wrap_game_batch(out, PK_CONTAINER_CLOSE, body);
 }
 
-// Protocol 2225 ContainerSetData (0x33, gophertunnel v1.62.0):
+// Protocol 2225 ContainerSetData (0x33, v1.26.66 ContainerSetDataPacketPayload):
 //   WindowID(u8), Key(ZigZag32), Value(ZigZag32).
 fn encode_container_set_data(out: u8[>..]&, window_id: u8, key: i32, value: i32) {
     var body: u8[>..] = [];
@@ -306,20 +306,23 @@ struct InvAction {
 }
 
 struct InvTx {
-    legacy_id:      i32             = 0,
-    tx_type:        i32             = 0, // 0=Normal, 1=Mismatch, 2=UseItem, 3=UseItemOnEntity, 4=ReleaseItem
-    action_type:    i32             = 0, // UseItem: 0=ClickBlock/Place, 1=ClickAir, 2=BreakBlock; UseItemOnEntity: 0=Interact, 1=Attack
-    bx:             i32             = 0,
-    by:             i32             = 0,
-    bz:             i32             = 0,
-    face:           i32             = 0,
-    hotbar_slot:    i32             = 0,
-    hand:           u8              = 0, // Protocol 2225 Hand (0=Mainhand, 1=Offhand)
-    target_runtime: u64             = 0,
-    actions:        InvAction[..16] = [],
+    legacy_id:             i32             = 0,
+    tx_type:               i32             = 0, // 0=Normal, 1=Mismatch, 2=UseItem, 3=UseItemOnEntity, 4=ReleaseItem
+    action_type:           i32             = 0, // UseItem: 0=Place, 1=Use, 2=Destroy, 3=UseAsAttack; UseItemOnEntity: 0=Interact, 1=Attack, 2=ItemInteract
+    bx:                    i32             = 0,
+    by:                    i32             = 0,
+    bz:                    i32             = 0,
+    face:                  i32             = 0,
+    hotbar_slot:           i32             = 0,
+    hand:                  u8              = 0, // Protocol 2225 HandSlot (0=Mainhand, 1=Offhand)
+    target_block_id:       u32             = 0,
+    client_prediction:     u8              = 0,
+    client_cooldown_state: u8              = 0,
+    target_runtime:        u64             = 0,
+    actions:               InvAction[..16] = [],
 }
 
-// Decode Protocol 2225 Bedrock InventoryTransaction (0x1E, gophertunnel v1.62.0) for
+// Decode Protocol 2225 Bedrock InventoryTransaction (0x1E, v1.26.66 InventoryTransactionPacketPayload) for
 // Normal/Mismatch (drops & container transfers), UseItem, UseItemOnEntity, and ReleaseItem.
 fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
     var tx = InvTx {};
@@ -398,8 +401,10 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
         return tx, true;
     }
     if tx_type == 2 {
-        // Protocol 2225 UseItemTransactionData:
-        // ActionType(zz32), TriggerType(u8), BlockPos(3*zz32), BlockFace(u8), HotBarSlot(zz32), ...
+        // Protocol 2225 ItemUseInventoryTransaction (v1.26.66):
+        // #1 ActionType(zz32), #2 TriggerType(u8), #3 Position(3*zz32), #4 Face(u8), #5 Slot(zz32),
+        // #6 Hand(u8), #7 Item(NetworkItemStackDescriptor), #8 FromPos(Vec3), #9 ClickPos(Vec3),
+        // #10 TargetBlockId(u32), #11 ClientInteractPrediction(u8), #12 ClientCooldownState(u8).
         let action, m1, o1 = codec::read_zigzag32(payload, off);
         if !o1 { return tx, false; }
         off += m1;
@@ -417,14 +422,36 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
         if off >= payload.len { return tx, false; }
         let face = payload[off] as i32;
         off++;
-        let hslot, _, o6 = codec::read_zigzag32(payload, off);
+        let hslot, m6, o6 = codec::read_zigzag32(payload, off);
         if !o6 { return tx, false; }
+        off += m6;
         tx.action_type = action;
         tx.bx = bx;
         tx.by = by;
         tx.bz = bz;
         tx.face = face;
         tx.hotbar_slot = hslot;
+        if off < payload.len {
+            tx.hand = payload[off];
+            off++;
+            let _, _, off_it, ok_it = read_item_instance(payload, off);
+            if ok_it && off_it + 24 <= payload.len {
+                off = off_it + 24; // FromPosition(12B) + ClickPosition(12B)
+                let tbid, ntbid, oktb = codec::read_i32(payload, off);
+                if oktb {
+                    tx.target_block_id = tbid as! u32;
+                    off += ntbid;
+                    if off < payload.len {
+                        tx.client_prediction = payload[off];
+                        off++;
+                    }
+                    if off < payload.len {
+                        tx.client_cooldown_state = payload[off];
+                        off++;
+                    }
+                }
+            }
+        }
         return tx, true;
     }
     if tx_type == 3 {
@@ -475,7 +502,55 @@ fn decode_inventory_transaction(payload: const u8[:]) -> InvTx, bool {
     return tx, false;
 }
 
-// Encode Protocol 2225 BossEventPacket (0x4A) — Cereal layout always carries all 7 fields for every EventType.
+// BossBarColor (v1.26.66 BossBarColor.json)
+const BOSS_COLOR_PINK:           u8 = 0;
+const BOSS_COLOR_BLUE:           u8 = 1;
+const BOSS_COLOR_RED:            u8 = 2;
+const BOSS_COLOR_GREEN:          u8 = 3;
+const BOSS_COLOR_YELLOW:         u8 = 4;
+const BOSS_COLOR_PURPLE:         u8 = 5;
+const BOSS_COLOR_REBECCA_PURPLE: u8 = 6;
+const BOSS_COLOR_WHITE:          u8 = 7;
+
+// BossBarOverlay (v1.26.66 BossBarOverlay.json)
+const BOSS_OVERLAY_PROGRESS:   u8 = 0;
+const BOSS_OVERLAY_NOTCHED_6:  u8 = 1;
+const BOSS_OVERLAY_NOTCHED_10: u8 = 2;
+const BOSS_OVERLAY_NOTCHED_12: u8 = 3;
+const BOSS_OVERLAY_NOTCHED_20: u8 = 4;
+
+struct BossEventData {
+    target_actor_id: i64 = 0,
+    event_type:      u8  = 0,
+    health_percent:  f32 = 0.0,
+    color:           u8  = 0,
+    overlay:         u8  = 0,
+}
+
+// Protocol 2225 BossEvent (0x4A / ID 74, v1.26.66 BossEventPacketPayload):
+//   #0 TargetActorID(ZigZag64), #1 EventType(u8), #2 Name(string), #3 FilteredName(string),
+//   #4 HealthPercent(f32le), #5 Color(u8), #6 Overlay(u8).
+fn encode_boss_event(
+    out:             u8[>..]&,
+    target_actor_id: i64,
+    event_type:      u8,
+    name:            const u8[:],
+    filtered_name:   const u8[:],
+    health_percent:  f32,
+    color:           u8,
+    overlay:         u8,
+) {
+    var body: u8[>..] = [];
+    codec::write_zigzag64(body, target_actor_id);
+    body.push(event_type);
+    codec::write_string(body, name);
+    codec::write_string(body, filtered_name);
+    binary::write_f32le(body, health_percent);
+    body.push(color);
+    body.push(overlay);
+    wrap_game_batch(out, PK_BOSS_EVENT, body);
+}
+
 fn encode_boss_event_wire(
     out:        u8[>..]&,
     boss_uid:   i64,
@@ -485,15 +560,7 @@ fn encode_boss_event_wire(
     color:      u8,
     overlay:    u8,
 ) {
-    var body: u8[>..] = [];
-    codec::write_zigzag64(body, boss_uid);
-    body.push(event_type);
-    codec::write_string(body, title);
-    codec::write_string(body, ""); // FilteredName
-    binary::write_f32le(body, health_pct);
-    body.push(color);
-    body.push(overlay);
-    wrap_game_batch(out, PK_BOSS_EVENT, body);
+    encode_boss_event(out, boss_uid, event_type, title, "", health_pct, color, overlay);
 }
 
 fn encode_boss_event_add(
@@ -513,4 +580,28 @@ fn encode_boss_event_update_name(out: u8[>..]&, boss_uid: i64, title: const u8[:
 
 fn encode_boss_event_remove(out: u8[>..]&, boss_uid: i64) {
     encode_boss_event_wire(out, boss_uid, BOSS_EVENT_REMOVE, "", 0.0, 0, 0);
+}
+
+fn decode_boss_event(payload: const u8[:]) -> BossEventData, bool {
+    var ev = BossEventData {};
+    let tid, n0, ok0 = codec::read_zigzag64(payload, 0);
+    if !ok0 { return ev, false; }
+    var off = n0;
+    if off >= payload.len { return ev, false; }
+    ev.target_actor_id = tid;
+    ev.event_type = payload[off];
+    off++;
+    let _, n1, ok1 = codec::read_string(payload, off, 256);
+    if !ok1 { return ev, false; }
+    off += n1;
+    let _, n2, ok2 = codec::read_string(payload, off, 256);
+    if !ok2 { return ev, false; }
+    off += n2;
+    if off + 6 != payload.len { return ev, false; }
+    let hp, okhp = binary::read_f32le(payload, off);
+    if !okhp { return ev, false; }
+    ev.health_percent = hp;
+    ev.color = payload[off + 4];
+    ev.overlay = payload[off + 5];
+    return ev, true;
 }

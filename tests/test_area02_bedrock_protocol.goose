@@ -1312,11 +1312,425 @@ fn test_bedrock_change_dimension_2666_wire_and_handler() {
     unwrap_body(cd_respawn, bedrock_proto::PK_CHANGE_DIMENSION_WIRE, cd_rbody);
     assert(cd_rbody.len == 15 && cd_rbody[13] == 0x01 && cd_rbody[14] == 0x00);
     assert(!bedrock_proto::begin_bedrock_change_dimension(st, 3, 0.0, 64.0, 0.0, false, cd_respawn));
+fn test_start_game_2225_schema_difftest() {
+    var batch: u8[>..] = [];
+    bedrock_packets::encode_start_game_with_weather(batch, 7, 1, 10.5, 65.62, -4.25, 987654321, "SchemaWorld", 0.25, 0.5);
+    var body: u8[>..] = [];
+    unwrap_body(batch, bedrock_packets::PK_START_GAME, body);
+
+    var off: i64 = 0;
+    // #0 Entity ID (ZigZag64), #1 Runtime ID (VarUInt64), #2 Game Type (ZigZag32)
+    let eid, n0, ok0 = codec::read_zigzag64(body, off);
+    assert(ok0 && eid == 7);
+    off += n0;
+    let rid, n1, ok1 = codec::read_i64(body, off);
+    assert(ok1 && rid == 7);
+    off += n1;
+    let gm, n2, ok2 = codec::read_zigzag32(body, off);
+    assert(ok2 && gm == 1);
+    off += n2;
+    // #3 Position (Vec3 = 12B), #4 Rotation (Vec2 = 8B)
+    let px, okpx = binary::read_f32le(body, off);
+    let py, okpy = binary::read_f32le(body, off + 4);
+    let pz, okpz = binary::read_f32le(body, off + 8);
+    assert(okpx && okpy && okpz && px == 10.5 && pz == -4.25 && py > 65.0);
+    off += 20;
+    // #5 LevelSettings: #0 Seed (i64le), #1 SpawnSettings (i16le + string + zz32)
+    let seed, oks = binary::read_i64le(body, off);
+    assert(oks && seed == 987654321);
+    off += 8;
+    off += 2; // SpawnBiomeType
+    let biome, nbi, okbi = codec::read_string(body, off, 64);
+    assert(okbi && biome == "plains");
+    off += nbi;
+    let dim, ndim, okdim = codec::read_zigzag32(body, off);
+    assert(okdim && dim == 0);
+    off += ndim;
+    // #2 Generator, #3 WorldGameMode, #4 Hardcore, #5 Difficulty
+    let gen, ngen, okgen = codec::read_zigzag32(body, off);
+    assert(okgen && gen == 1);
+    off += ngen;
+    let wgm, nwgm, okwgm = codec::read_zigzag32(body, off);
+    assert(okwgm && wgm == 1);
+    off += nwgm;
+    assert(body[off] == 0); // Is Hardcore = false
+    off++;
+    let diff, ndiff, okdiff = codec::read_zigzag32(body, off);
+    assert(okdiff && diff == 2);
+    off += ndiff;
+    // #6 Default Spawn BlockPos (3x zz32)
+    let sx, nsx, oksx = codec::read_zigzag32(body, off);
+    off += nsx;
+    let sy, nsy, oksy = codec::read_zigzag32(body, off);
+    off += nsy;
+    let sz, nsz, oksz = codec::read_zigzag32(body, off);
+    off += nsz;
+    assert(oksx && oksy && oksz && sx == 10 && sy == 65 && sz == -4);
+    // #7 AchievementsDisabled(1) + #8 EditorWorldType(zz32) + #9 CreatedInEditor(1) + #10 ExportedFromEditor(1) + #11 EditorLevelMigrationVersion(1)
+    assert(body[off] == 1);
+    off++;
+    let ewt, newt, okewt = codec::read_zigzag32(body, off);
+    assert(okewt && ewt == 0);
+    off += newt;
+    assert(body[off] == 0 && body[off + 1] == 0 && body[off + 2] == 0);
+    off += 3;
+    // #12 DayCycleStopTime (-1), #13 EduOffer (u32=0), #14 EduFeatures (1), #15 EduProductID ("")
+    let dcst, ndcst, okdcst = codec::read_zigzag32(body, off);
+    assert(okdcst && dcst == -1);
+    off += ndcst;
+    let edu_off, nedo, okedo = codec::read_i32(body, off);
+    assert(okedo && edu_off == 0);
+    off += nedo;
+    assert(body[off] == 1);
+    off++;
+    let _, nedp, okedp = codec::read_string(body, off, 64);
+    assert(okedp);
+    off += nedp;
+    // #16 RainLevel, #17 LightningLevel
+    let rl, okrl = binary::read_f32le(body, off);
+    let ll, okll = binary::read_f32le(body, off + 4);
+    assert(okrl && okll && rl == 0.25 && ll == 0.5);
+    off += 8;
+    // Verify wire version strings & tail telemetry
+    assert(has_bytes(body[off..], "1.26.66"));
+    assert(has_bytes(body[off..], "SchemaWorld"));
+    // Tail: ServerJoinInfo(0) + 4 empty telemetry strings (4x 0x00)
+    assert(body.len >= 5);
+    let n = body.len;
+    assert(body[n - 5] == 0 && body[n - 4] == 0 && body[n - 3] == 0 && body[n - 2] == 0 && body[n - 1] == 0);
+}
+
+fn test_level_chunk_and_subchunk_2225_schema_difftest() {
+    var c = chunk::Chunk {};
+    terrain::generate_superflat(c, 3, -5);
+    var batch: u8[>..] = [];
+    bedrock_packets::encode_level_chunk_subchunk_mode(batch, c);
+    var body: u8[>..] = [];
+    unwrap_body(batch, bedrock_packets::PK_LEVEL_CHUNK, body);
+
+    // LevelChunkPacketPayload: #0 ChunkPos(2x zz32), #1 Dim(zz32), #2 SubChunkCount(u32=0),
+    // #3 SubChunkLimit(opt=1 + zz32), #4 CacheEnabled(0), #5 CacheMeta(u32=0), #6 Payload(str), #7 IsClientBiomeUpdate(0)
+    var off: i64 = 0;
+    let cx, n0, ok0 = codec::read_zigzag32(body, off);
+    off += n0;
+    let cz, n1, ok1 = codec::read_zigzag32(body, off);
+    off += n1;
+    let dim, n2, ok2 = codec::read_zigzag32(body, off);
+    off += n2;
+    let scc, n3, ok3 = codec::read_i32(body, off);
+    off += n3;
+    assert(ok0 && ok1 && ok2 && ok3 && cx == 3 && cz == -5 && dim == 0 && scc == 0);
+    assert(body[off] == 1); // SubChunkLimit present
+    off++;
+    let scl, n4, ok4 = codec::read_zigzag32(body, off);
+    off += n4;
+    assert(ok4 && scl >= 1 && scl <= 24);
+    assert(body[off] == 0); // CacheEnabled = false
+    off++;
+    let cmc, n5, ok5 = codec::read_i32(body, off);
+    off += n5;
+    assert(ok5 && cmc == 0);
+    let plen, n6, ok6 = codec::read_i32(body, off);
+    off += n6;
+    assert(ok6 && plen > 0 && off + plen + 1 == body.len);
+    assert(body[off + plen] == 0); // #7 IsClientBiomeUpdate = false, exact EOF
+
+    // SubChunkRequestPacketPayload: #0 Dim(zz32), #1 Offsets(cnt + 3x i8), #2 CenterPos(3x i32le)
+    var req: u8[>..] = [];
+    codec::write_zigzag32(req, 0);
+    codec::write_u32(req, 2);
+    req.push(0); req.push(0xFE); req.push(1);  // (0, -2, 1)
+    req.push(0xFF); req.push(3); req.push(0);  // (-1, 3, 0)
+    binary::write_i32le(req, 3);
+    binary::write_i32le(req, 4);
+    binary::write_i32le(req, -5);
+    var dxs: i8[>..] = [];
+    var dys: i8[>..] = [];
+    var dzs: i8[>..] = [];
+    let rdim, rpx, rpy, rpz, ok_r = bedrock_packets::decode_subchunk_request_header(req, dxs, dys, dzs);
+    assert(ok_r && rdim == 0 && rpx == 3 && rpy == 4 && rpz == -5);
+    assert(dxs.len == 2 && dxs[0] == 0 && dys[0] == -2 && dzs[0] == 1);
+    assert(dxs[1] == -1 && dys[1] == 3 && dzs[1] == 0);
+
+    // SubChunkPacketData with HeightMapData: verify exact EOF
+    var raw_sc: u8[>..] = [];
+    bedrock_packets::encode_subchunk_v9(raw_sc, c, 0);
+    var entry: u8[>..] = [];
+    bedrock_packets::encode_subchunk_entry_with_heightmap(entry, 0, -4, 0, c, 0, 1, raw_sc);
+    assert(entry[0] == 0 && (entry[1] as! i8) == -4 && entry[2] == 0);
+    assert(entry[3] == 1); // Result = Success
+    assert(entry[4] == 1); // Serialized SubChunk Optional present
+    let rlen, nrlen, okrl = codec::read_i32(entry, 5);
+    assert(okrl && rlen == (raw_sc.len as i32));
+    var eo = 5 + nrlen + rlen;
+    // HeightMapType (u8) + opt HM + RenderHeightMapType (u8) + opt RHM + BlobId opt(0)
+    let hmt = entry[eo];
+    eo++;
+    assert(hmt >= 1 && hmt <= 3);
+    if hmt == 1 {
+        assert(entry[eo] == 1);
+        eo++;
+        for _ in 16 {
+            let rowl, nrowl, okrow = codec::read_i32(entry, eo);
+            assert(okrow && rowl == 16);
+            eo += nrowl + 16;
+        }
+    } else {
+        assert(entry[eo] == 0);
+        eo++;
+    }
+    let rhmt = entry[eo];
+    eo++;
+    assert(rhmt == hmt);
+    if rhmt == 1 {
+        assert(entry[eo] == 1);
+        eo++;
+        for _ in 16 {
+            let rowl, nrowl, okrow = codec::read_i32(entry, eo);
+            assert(okrow && rowl == 16);
+            eo += nrowl + 16;
+        }
+    } else {
+        assert(entry[eo] == 0);
+        eo++;
+    }
+    assert(eo + 1 == entry.len && entry[eo] == 0); // BlobId absent, exact EOF
+}
+
+fn test_move_player_2225_schema_difftest() {
+    // 1. Normal mode: Teleport Data absent (#7 = 0), Tick = 42
+    var b1: u8[>..] = [];
+    bedrock_packets::encode_move_player_tick(b1, 15, 1.5, 65.62, -2.5, 12.0, 180.0, true, 42);
+    var body1: u8[>..] = [];
+    unwrap_body(b1, bedrock_packets::PK_MOVE_PLAYER, body1);
+    var off: i64 = 0;
+    let rid1, n0, ok0 = codec::read_i64(body1, off);
+    off += n0;
+    assert(ok0 && rid1 == 15);
+    let x1, okx1 = binary::read_f32le(body1, off);
+    let y1, oky1 = binary::read_f32le(body1, off + 4);
+    let z1, okz1 = binary::read_f32le(body1, off + 8);
+    let p1, okp1 = binary::read_f32le(body1, off + 12);
+    let yw1, okyw1 = binary::read_f32le(body1, off + 16);
+    let hyw1, okhyw1 = binary::read_f32le(body1, off + 20);
+    assert(okx1 && oky1 && okz1 && okp1 && okyw1 && okhyw1);
+    assert(x1 == 1.5 && z1 == -2.5 && p1 == 12.0 && yw1 == 180.0 && hyw1 == 180.0 && y1 > 65.0);
+    off += 24;
+    assert(body1[off] == 0 && body1[off + 1] == 1); // Mode=Normal(0), OnGround=true(1)
+    off += 2;
+    let ride1, nr1, okr1 = codec::read_i64(body1, off);
+    off += nr1;
+    assert(okr1 && ride1 == 0);
+    assert(body1[off] == 0); // Optional TeleportData absent
+    off++;
+    let tk1, nt1, okt1 = codec::read_i64(body1, off);
+    off += nt1;
+    assert(okt1 && tk1 == 42 && off == body1.len);
+
+    // 2. Teleport mode: Teleport Data present (#7 = 1, Cause=3, SourceActorType=0)
+    var b2: u8[>..] = [];
+    bedrock_packets::encode_move_player_teleport(b2, 15, 20.0, 70.62, 30.0, 0.0, 90.0);
+    var body2: u8[>..] = [];
+    unwrap_body(b2, bedrock_packets::PK_MOVE_PLAYER, body2);
+    off = 0;
+    let rid2, m0, om0 = codec::read_i64(body2, off);
+    off += m0;
+    assert(om0 && rid2 == 15);
+    off += 24;
+    assert(body2[off] == 2 && body2[off + 1] == 1); // Mode=Teleport(2), OnGround=true(1)
+    off += 2;
+    let ride2, mr1, omr1 = codec::read_i64(body2, off);
+    off += mr1;
+    assert(omr1 && ride2 == 0);
+    assert(body2[off] == 1); // Optional TeleportData present
+    off++;
+    let cause, okc = binary::read_i32le(body2, off);
+    let src_actor, oksa = binary::read_i32le(body2, off + 4);
+    assert(okc && oksa && cause == 3 && src_actor == 0);
+    off += 8;
+    let tk2, mt2, omt2 = codec::read_i64(body2, off);
+    off += mt2;
+    assert(omt2 && tk2 == 0 && off == body2.len);
+}
+
+fn test_player_auth_input_2225_schema_difftest() {
+    // Full official v1.26.66 PlayerAuthInputPacketPayload (#0..#18):
+    var pai: u8[>..] = [];
+    // #0 Rotation(pitch, yaw), #1 Position(x, y, z), #2 MoveVec(mx, mz), #3 HeadYaw
+    binary::write_f32le(pai, -15.0);
+    binary::write_f32le(pai, 135.0);
+    binary::write_f32le(pai, 12.5);
+    binary::write_f32le(pai, 65.62);
+    binary::write_f32le(pai, -8.25);
+    binary::write_f32le(pai, 0.5);
+    binary::write_f32le(pai, 1.0);
+    binary::write_f32le(pai, 140.0); // #3 Player Head Rotation
+    // #4 InputData (2 flags: Sprinting=19, PerformItemInteraction=33)
+    codec::write_u32(pai, 2);
+    codec::write_zigzag32(pai, 19);
+    codec::write_zigzag32(pai, 33);
+    // #5 InputMode(Mouse=1), #6 PlayMode(Normal=0), #7 NewInteractionModel(Crosshair=1)
+    codec::write_u32(pai, 1);
+    codec::write_u32(pai, 0);
+    codec::write_zigzag32(pai, 1);
+    // #8 InteractRotation (Vec2), #9 ClientTick (u64), #10 PosDelta (Vec3)
+    binary::write_f32le(pai, 0.0);
+    binary::write_f32le(pai, 0.0);
+    codec::write_i64(pai, 500);
+    binary::write_f32le(pai, 0.1);
+    binary::write_f32le(pai, 0.0);
+    binary::write_f32le(pai, 0.2);
+    // #11 ItemUseTransaction present = 1
+    pai.push(1);
+    codec::write_zigzag32(pai, 0); // LegacyRequestID
+    pai.push(0);                   // LegacySetItemSlots absent
+    codec::write_u32(pai, 0);      // Actions count = 0
+    codec::write_zigzag32(pai, 0); // ActionType = Place(0)
+    pai.push(1);                   // TriggerType = PlayerInput(1)
+    codec::write_zigzag32(pai, 12);
+    codec::write_zigzag32(pai, 64);
+    codec::write_zigzag32(pai, -8);
+    pai.push(1);                   // Face = 1 (Top)
+    codec::write_zigzag32(pai, 4); // Slot = 4
+    pai.push(1);                   // Hand = 1 (Offhand)
+    // Empty NetworkItemStackDescriptor
+    binary::write_i16le(pai, 0);
+    binary::write_u16le(pai, 0);
+    codec::write_u32(pai, 0);
+    pai.push(0);
+    codec::write_u32(pai, 0);
+    codec::write_u32(pai, 0);
+    // FromPosition(12B) + ClickPosition(12B) + TargetBlockId(u32) + Pred(u8) + Cooldown(u8)
+    for _ in 6 { binary::write_f32le(pai, 0.0); }
+    codec::write_u32(pai, 77);
+    pai.push(1);
+    pai.push(0);
+    // #12 ItemStackRequest absent = 0
+    pai.push(0);
+    // #13 PlayerBlockActions present = 1 (1 action: StartDestroyBlock=0 at (12,63,-8) face 1)
+    pai.push(1);
+    codec::write_u32(pai, 1);
+    codec::write_zigzag32(pai, 0);
+    codec::write_zigzag32(pai, 12);
+    codec::write_zigzag32(pai, 63);
+    codec::write_zigzag32(pai, -8);
+    codec::write_zigzag32(pai, 1);
+    // #14 VehicleRotation absent(0), #15 ClientPredictedVehicle absent(0)
+    pai.push(0);
+    pai.push(0);
+    // #16 AnalogMoveVector (Vec2), #17 CameraOrientation (Vec3), #18 RawMoveVector (Vec2)
+    binary::write_f32le(pai, 0.25);
+    binary::write_f32le(pai, 0.75);
+    binary::write_f32le(pai, 0.0);
+    binary::write_f32le(pai, 1.0);
+    binary::write_f32le(pai, 0.0);
+    binary::write_f32le(pai, 0.5);
+    binary::write_f32le(pai, 1.0);
+
+    let ai, ok = bedrock_packets::decode_player_auth_input(pai);
+    assert(ok);
+    assert(ai.pitch == -15.0 && ai.yaw == 135.0 && ai.head_yaw == 140.0);
+    assert(ai.tick == 500 && ai.has_item_tx && ai.item_hotbar_slot == 4 && ai.item_hand == 1);
+    assert(ai.block_actions.len == 1 && ai.block_actions[0].y == 63);
+    assert(ai.has_tail_vectors && ai.analog_move_x == 0.25 && ai.analog_move_z == 0.75);
+    assert(ai.camera_y == 1.0 && ai.raw_move_x == 0.5 && ai.raw_move_z == 1.0);
+}
+
+fn test_inventory_transaction_and_slot_2225_schema_difftest() {
+    // 1. ItemUseInventoryTransaction (tx_type = 2): must parse Hand (u8) + TargetBlockId + Pred + Cooldown
+    var tx2: u8[>..] = [];
+    codec::write_zigzag32(tx2, 0); // LegacyRequestID
+    tx2.push(0);                   // LegacySetItemSlots absent
+    codec::write_u32(tx2, 2);      // TransactionType = ItemUse(2)
+    codec::write_u32(tx2, 0);      // Actions count = 0
+    codec::write_zigzag32(tx2, 0); // ActionType = Place(0)
+    tx2.push(1);                   // TriggerType = PlayerInput(1)
+    codec::write_zigzag32(tx2, 10);
+    codec::write_zigzag32(tx2, 64);
+    codec::write_zigzag32(tx2, -5);
+    tx2.push(2);                   // Face = 2
+    codec::write_zigzag32(tx2, 5); // Slot = 5
+    tx2.push(1);                   // Hand = 1 (Offhand)
+    // Empty NetworkItemStackDescriptor
+    binary::write_i16le(tx2, 0);
+    binary::write_u16le(tx2, 0);
+    codec::write_u32(tx2, 0);
+    tx2.push(0);
+    codec::write_u32(tx2, 0);
+    codec::write_u32(tx2, 0);
+    // FromPosition(12B) + ClickPosition(12B) + TargetBlockId(u32=42) + Pred(1) + Cooldown(1)
+    for _ in 6 { binary::write_f32le(tx2, 0.0); }
+    codec::write_u32(tx2, 42);
+    tx2.push(1);
+    tx2.push(1);
+    let parsed2, ok2 = bedrock_packets::decode_inventory_transaction(tx2);
+    assert(ok2 && parsed2.tx_type == 2 && parsed2.bx == 10 && parsed2.by == 64 && parsed2.bz == -5);
+    assert(parsed2.face == 2 && parsed2.hotbar_slot == 5 && parsed2.hand == 1);
+    assert(parsed2.target_block_id == 42 && parsed2.client_prediction == 1 && parsed2.client_cooldown_state == 1);
+
+    // 2. InventorySlot (0x32): #0 ContainerId is uint8 (1 byte even when >= 128)
+    var slot_batch: u8[>..] = [];
+    bedrock_packets::encode_inventory_slot(slot_batch, 128, 3, 0, 0);
+    var slot_body: u8[>..] = [];
+    unwrap_body(slot_batch, bedrock_packets::PK_INVENTORY_SLOT, slot_body);
+    assert(slot_body[0] == 128);
+    let slot_idx, nsl, oksl = codec::read_i32(slot_body, 1);
+    assert(oksl && slot_idx == 3);
+    assert(slot_body[1 + nsl] == 0 && slot_body[2 + nsl] == 0); // FullContainerName + StorageItem absent
+}
+
+fn test_boss_event_2225_schema_difftest() {
+    // Official v1.26.66 BossEventPacketPayload (0x4A / ID 74):
+    // #0 TargetActorID(zz64), #1 EventType(u8), #2 Name(str), #3 FilteredName(str),
+    // #4 HealthPercent(f32le), #5 Color(u8), #6 Overlay(u8)
+    var batch: u8[>..] = [];
+    bedrock_packets::encode_boss_event(
+        batch,
+        9001,
+        bedrock_packets::BOSS_EVENT_ADD,
+        "Ender Dragon",
+        "Ender Dragon",
+        0.75,
+        bedrock_packets::BOSS_COLOR_PINK,
+        bedrock_packets::BOSS_OVERLAY_PROGRESS,
+    );
+    var body: u8[>..] = [];
+    unwrap_body(batch, bedrock_packets::PK_BOSS_EVENT, body);
+
+    var off: i64 = 0;
+    let tid, n0, ok0 = codec::read_zigzag64(body, off);
+    off += n0;
+    assert(ok0 && tid == 9001);
+    assert(body[off] == bedrock_packets::BOSS_EVENT_ADD);
+    off++;
+    let nm, n1, ok1 = codec::read_string(body, off, 256);
+    off += n1;
+    assert(ok1 && nm == "Ender Dragon");
+    let fnm, n2, ok2 = codec::read_string(body, off, 256);
+    off += n2;
+    assert(ok2 && fnm == "Ender Dragon");
+    let hp, okhp = binary::read_f32le(body, off);
+    off += 4;
+    assert(okhp && hp == 0.75);
+    assert(body[off] == bedrock_packets::BOSS_COLOR_PINK);
+    assert(body[off + 1] == bedrock_packets::BOSS_OVERLAY_PROGRESS);
+    assert(off + 2 == body.len); // exact EOF
+
+    // Roundtrip decode check
+    let ev, ok_dec = bedrock_packets::decode_boss_event(body);
+    assert(ok_dec && ev.target_actor_id == 9001 && ev.event_type == bedrock_packets::BOSS_EVENT_ADD);
+    assert(ev.health_percent == 0.75 && ev.color == bedrock_packets::BOSS_COLOR_PINK && ev.overlay == bedrock_packets::BOSS_OVERLAY_PROGRESS);
 }
 
 fn run_all() {
     test_start_game_2666_layout();
+    test_start_game_2225_schema_difftest();
     test_level_chunk_client_biome_update_flag();
+    test_level_chunk_and_subchunk_2225_schema_difftest();
+    test_move_player_2225_schema_difftest();
+    test_player_auth_input_2225_schema_difftest();
+    test_inventory_transaction_and_slot_2225_schema_difftest();
+    test_boss_event_2225_schema_difftest();
     test_add_actor_passenger_block_data();
     test_add_player_passenger_block_data();
     test_player_list_and_skin_2666();
