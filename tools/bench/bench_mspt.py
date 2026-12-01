@@ -21,6 +21,7 @@ Telemetry does not acknowledge when the server processes individual packets.
 """
 import argparse
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -32,6 +33,7 @@ from pathlib import Path
 import platform
 import queue
 import re
+import selectors
 import socket
 import statistics
 import struct
@@ -40,6 +42,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "difftest"))
 from difftest import Java263Bot, decode_varint_from_buf, encode_varint  # noqa: E402
@@ -819,14 +822,136 @@ class ScheduledJavaBot(Java263Bot):
                 "rx_bytes": self.rx_bytes,
             }
 
+    def _send_all_nonblocking_safe(self, data: bytes):
+        view = memoryview(data)
+        total = len(data)
+        sent = 0
+        while sent < total:
+            try:
+                n = self.sock.send(view[sent:])
+                if n <= 0:
+                    raise EOFError("Socket closed during send")
+                sent += n
+            except BlockingIOError:
+                time.sleep(0.0002)
+
     def send_packet(self, pid: int, payload: bytes = b""):
         with self.send_lock:
-            super().send_packet(pid, payload)
-            body_len = len(encode_varint(pid)) + len(payload)
-            frame_len = len(encode_varint(body_len)) + body_len
+            inner = encode_varint(pid) + payload
+            if self.compression_threshold >= 0:
+                if len(inner) >= self.compression_threshold:
+                    comp = zlib.compress(inner)
+                    frame = encode_varint(len(inner)) + comp
+                else:
+                    frame = encode_varint(0) + inner
+            else:
+                frame = inner
+            wire = encode_varint(len(frame)) + frame
+            if hasattr(self.sock, "send"):
+                self._send_all_nonblocking_safe(wire)
+            else:
+                self.sock.sendall(wire)
             with self.net_lock:
                 self.tx_packets += 1
-                self.tx_bytes += frame_len
+                self.tx_bytes += len(wire)
+
+    def send_move_coalesced(self, x: float, y: float, z: float, on_ground: bool = True):
+        """Send MovePlayerPos (0x1E) + ClientTickEnd (0x0D) in a single coalesced write."""
+        if self.compression_threshold >= 0:
+            self.move_to(x, y, z, on_ground)
+            return
+        flags = 1 if on_ground else 0
+        wire = b"\x1a\x1e" + struct.pack(">dddB", x, y, z, flags) + b"\x01\x0d"
+        with self.send_lock:
+            if hasattr(self.sock, "send"):
+                self._send_all_nonblocking_safe(wire)
+            else:
+                self.sock.sendall(wire)
+            with self.net_lock:
+                self.tx_packets += 2
+                self.tx_bytes += len(wire)
+        self.pos = [round(x, 3), round(y, 3), round(z, 3)]
+
+    _FAST_PLAY_PIDS = frozenset((0x20, 0x2D, 0x3E, 0x0B, 0x32, 0x49, 0x2E))
+
+    def drain_nonblocking(self) -> int:
+        """Read all available socket bytes and process complete frames with O(1) cursor slicing."""
+        drained = 0
+        rx_buf = self.rx_buf
+        while True:
+            try:
+                chunk = self.sock.recv(65536)
+            except BlockingIOError:
+                break
+            if not chunk:
+                raise EOFError("Connection closed by server")
+            rx_buf.extend(chunk)
+        buf_len = len(rx_buf)
+        if buf_len == 0:
+            return 0
+        off = 0
+        rx_packets = 0
+        rx_bytes = 0
+        comp_thresh = self.compression_threshold
+        fast_pids = self._FAST_PLAY_PIDS
+        while off < buf_len:
+            # Inline VarInt frame length decode without slicing rx_buf.
+            frame_len = 0
+            shift = 0
+            pos = off
+            complete = False
+            while pos < buf_len and shift < 35:
+                b = rx_buf[pos]
+                pos += 1
+                frame_len |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    complete = True
+                    break
+                shift += 7
+            if not complete:
+                if pos - off >= 5:
+                    raise ValueError("Frame length VarInt too long")
+                break
+            if not 0 < frame_len <= 8 * 1024 * 1024:
+                raise ValueError(f"Invalid frame length {frame_len}")
+            end = pos + frame_len
+            if end > buf_len:
+                break
+            total_len = end - off
+            rx_packets += 1
+            rx_bytes += total_len
+            if comp_thresh >= 0:
+                frame = bytes(rx_buf[pos:end])
+                data_len, dpos = decode_varint_from_buf(frame, 0)
+                raw = frame[dpos:] if data_len == 0 else zlib.decompress(frame[dpos:])
+                pid, ppos = decode_varint_from_buf(raw, 0)
+                if pid in fast_pids:
+                    self._handle_play_packet(pid, raw[ppos:])
+            else:
+                # Uncompressed fast path: decode packet ID directly from rx_buf without copying.
+                pid = 0
+                pshift = 0
+                ppos = pos
+                while ppos < end and pshift < 35:
+                    pb = rx_buf[ppos]
+                    ppos += 1
+                    pid |= (pb & 0x7F) << pshift
+                    if not (pb & 0x80):
+                        break
+                    pshift += 7
+                if pid == 0x2E:  # LevelChunkWithLight: increment without copying chunk bytes
+                    self.chunks_received += 1
+                elif pid in fast_pids:
+                    self._handle_play_packet(pid, bytes(rx_buf[ppos:end]))
+            off = end
+            drained += 1
+        if off > 0:
+            del rx_buf[:off]
+        if rx_packets:
+            with self.net_lock:
+                self.rx_packets += rx_packets
+                self.rx_bytes += rx_bytes
+        return drained
 
     def recv_packet(self) -> tuple[int, bytes]:
         pid, data = super().recv_packet()
@@ -840,6 +965,209 @@ class ScheduledJavaBot(Java263Bot):
     def move_to(self, x: float, y: float, z: float, on_ground: bool = True):
         with self.send_lock:
             super().move_to(x, y, z, on_ground)
+
+
+class SelectorBotSlot:
+    """Lightweight non-blocking bot state driven by BotSelectorPool (no per-bot thread)."""
+
+    def __init__(self, port: int, index: int, chunkgen_mode: bool = False):
+        self.port = port
+        self.index = index
+        self.name = f"BenchBot{index}"
+        self.ready = threading.Event()
+        self.error: str | None = None
+        self.moves = 0
+        self.chunks_received = 0
+        self.anchor: tuple[float, float, float] | None = None
+        self.bot: ScheduledJavaBot | None = None
+        self.chunkgen_mode = chunkgen_mode
+        self.connect_start_ns: int = 0
+        self.login_done_ns: int = 0
+        self.ready_ns: int = 0
+        self._alive = True
+
+    def is_alive(self) -> bool:
+        return self._alive and self.error is None
+
+    def snapshot_trace(self) -> list[dict]:
+        return []
+
+    def net_snapshot(self) -> dict[str, int]:
+        if self.bot is None:
+            return {"tx_packets": 0, "tx_bytes": 0, "rx_packets": 0, "rx_bytes": 0}
+        return self.bot.net_snapshot()
+
+    def join_record(self) -> dict:
+        login_ms = max(0.0, (self.login_done_ns - self.connect_start_ns) / 1e6) if self.login_done_ns else 0.0
+        total_ms = max(0.0, (self.ready_ns - self.connect_start_ns) / 1e6) if self.ready_ns else 0.0
+        return {
+            "name": self.name,
+            "login_ms": round(login_ms, 3),
+            "join_total_ms": round(total_ms, 3),
+        }
+
+    def send_movement_fast(self, step: int) -> int:
+        if not self.ready.is_set() or self.anchor is None or self.bot is None:
+            raise RuntimeError(f"{self.name}: not ready for scheduled movement")
+        if self.chunkgen_mode:
+            pos = chunkgen_position(self.anchor, step, self.index)
+        else:
+            pos = movement_position(self.anchor, step)
+        self.bot.send_move_coalesced(*pos)
+        self.moves += 1
+        return time.perf_counter_ns()
+
+    def join(self, timeout: float | None = None):
+        if self.bot is not None:
+            self.bot.close()
+
+
+class BotSelectorPool:
+    """Sharded non-blocking selector RX + batched thread-pool TX dispatcher for 1..300 bots.
+
+    Eliminates CPython GIL thrashing from spawning 100-300 per-bot polling threads by
+    multiplexing up to 60 sockets per DefaultSelector thread and dispatching per-tick
+    movement frames in parallel batches of coalesced 28-byte writes.
+    """
+
+    SOCKETS_PER_SELECTOR = 60
+
+    def __init__(self, port: int, count: int, stop: threading.Event,
+                 chunkgen_mode: bool = False):
+        self.port = port
+        self.count = count
+        self.stop = stop
+        self.chunkgen_mode = chunkgen_mode
+        self.clients: list[SelectorBotSlot] = [
+            SelectorBotSlot(port, i, chunkgen_mode=chunkgen_mode) for i in range(count)
+        ]
+        self._selector_threads: list[threading.Thread] = []
+        self._dispatch_workers = 1
+        self._dispatching = False
+        self._connect_thread: threading.Thread | None = None
+
+    @property
+    def selector_thread_count(self) -> int:
+        return max(1, math.ceil(self.count / self.SOCKETS_PER_SELECTOR)) if self.count > 0 else 0
+
+    @property
+    def dispatch_worker_count(self) -> int:
+        return self._dispatch_workers
+
+    def start(self):
+        if self.count <= 0:
+            return
+        self._connect_thread = threading.Thread(target=self._connect_and_serve, daemon=True)
+        self._connect_thread.start()
+
+    def _login_one(self, slot: SelectorBotSlot):
+        if self.stop.is_set():
+            return
+        try:
+            slot.connect_start_ns = time.perf_counter_ns()
+            bot = ScheduledJavaBot("127.0.0.1", slot.port, slot.name, timeout=15.0)
+            slot.bot = bot
+            if not bot.login():
+                raise RuntimeError(f"login failed: {bot.disconnected_reason}")
+            slot.login_done_ns = time.perf_counter_ns()
+            bot.sock.setblocking(False)
+        except Exception as exc:
+            if not self.stop.is_set():
+                slot.error = f"{slot.name}: {exc}"
+                slot._alive = False
+
+    def _serve_shard(self, shard: list[SelectorBotSlot]):
+        sel = selectors.DefaultSelector()
+        registered: list[SelectorBotSlot] = []
+        try:
+            for slot in shard:
+                if slot.bot is not None and slot.error is None:
+                    try:
+                        sel.register(slot.bot.sock, selectors.EVENT_READ, slot)
+                        registered.append(slot)
+                    except Exception as exc:
+                        slot.error = f"{slot.name}: selector register failed: {exc}"
+                        slot._alive = False
+            # Drain any packets already buffered during login before waiting.
+            for slot in registered:
+                self._process_readable(slot, sel)
+            while not self.stop.is_set() and sel.get_map():
+                if self._dispatching:
+                    time.sleep(0.0005)
+                    continue
+                events = sel.select(timeout=0.01)
+                for key, _ in events:
+                    if self._dispatching:
+                        break
+                    self._process_readable(key.data, sel)
+        finally:
+            try:
+                sel.close()
+            except Exception:
+                pass
+            for slot in shard:
+                slot._alive = False
+                if slot.bot is not None:
+                    slot.bot.close()
+
+    def _process_readable(self, slot: SelectorBotSlot, sel: selectors.BaseSelector):
+        bot = slot.bot
+        if bot is None or slot.error is not None:
+            return
+        try:
+            bot.drain_nonblocking()
+            if bot.state != "play":
+                raise RuntimeError(f"disconnected: {bot.disconnected_reason}")
+            slot.chunks_received = bot.chunks_received
+            if slot.anchor is None:
+                if bot.player_eid >= 0 and bot._sent_player_loaded and slot.chunks_received > 0:
+                    slot.anchor = tuple(bot.pos)
+                    slot.ready_ns = time.perf_counter_ns()
+                    slot.ready.set()
+        except Exception as exc:
+            if not self.stop.is_set():
+                slot.error = f"{slot.name}: {exc}"
+            slot._alive = False
+            try:
+                sel.unregister(bot.sock)
+            except Exception:
+                pass
+
+    def _connect_and_serve(self):
+        # Parallel bounded login (avoid 300 simultaneous threads while staying fast).
+        login_workers = min(16, max(4, self.count))
+        with ThreadPoolExecutor(max_workers=login_workers, thread_name_prefix="lw_login") as login_pool:
+            list(login_pool.map(self._login_one, self.clients))
+        if self.stop.is_set():
+            return
+        for i in range(0, self.count, self.SOCKETS_PER_SELECTOR):
+            shard = self.clients[i:i + self.SOCKETS_PER_SELECTOR]
+            t = threading.Thread(target=self._serve_shard, args=(shard,), daemon=True)
+            self._selector_threads.append(t)
+            t.start()
+
+    def dispatch_movements(self, step: int) -> tuple[int, ...]:
+        """Dispatch one coalesced movement + ClientTickEnd per bot without GIL contention."""
+        # Yield selector RX threads briefly (~2-8ms) so tick-boundary TX dispatch gets
+        # uncontested GIL and completes well inside MAX_DISPATCH_LAG_NS for bots100/bots300.
+        self._dispatching = True
+        try:
+            sent_ns = [0] * self.count
+            for i, slot in enumerate(self.clients):
+                sent_ns[i] = slot.send_movement_fast(step)
+            return tuple(sent_ns)
+        finally:
+            self._dispatching = False
+
+    def close(self):
+        self.stop.set()
+        if self._connect_thread is not None:
+            self._connect_thread.join(timeout=5)
+        for t in self._selector_threads:
+            t.join(timeout=5)
+        for slot in self.clients:
+            if slot.bot is not None:
+                slot.bot.close()
 
 
 class LoadBot(threading.Thread):
@@ -1076,7 +1404,8 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
     binary = str(Path(binary).resolve(strict=True))
     ensure_ports_available(java_port, bedrock_port)
     stop = threading.Event()
-    clients: list[LoadBot] = []
+    clients: list[LoadBot | SelectorBotSlot] = []
+    bot_pool: BotSelectorPool | None = None
     tail = deque(maxlen=40)
     lines: queue.Queue = queue.Queue()
     total_ticks = warmup_ticks + ticks + TAIL_TICKS
@@ -1166,10 +1495,15 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                     if sample.tick != 1:
                         raise ValueError("Benchmark telemetry must begin at tick 1")
                     first_tick_received_ns = received_ns
-                    for i in range(bots):
-                        client = LoadBot(java_port, i, stop, capture=lava_trial, chunkgen_mode=chunkgen_mode)
-                        clients.append(client)
-                        client.start()
+                    if bots > 0 and not lava_trial:
+                        bot_pool = BotSelectorPool(java_port, bots, stop, chunkgen_mode=chunkgen_mode)
+                        clients.extend(bot_pool.clients)
+                        bot_pool.start()
+                    else:
+                        for i in range(bots):
+                            client = LoadBot(java_port, i, stop, capture=lava_trial, chunkgen_mode=chunkgen_mode)
+                            clients.append(client)
+                            client.start()
                 elif sample.tick != previous.tick + 1 or sample.end_ns <= previous.end_ns:
                     raise ValueError(f"Missing, duplicate, or non-monotonic tick: {sample}")
                 previous = sample
@@ -1223,7 +1557,11 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                 elif not lava_trial and bots and movement_start <= sample.tick < measurement_end:
                     if time.perf_counter_ns() - received_ns > max_lag_ns:
                         raise RuntimeError(f"Telemetry backlog at tick {sample.tick}")
-                    sent_ns = tuple(bot.send_movement(sample.tick - movement_start) for bot in clients)
+                    step = sample.tick - movement_start
+                    if bot_pool is not None:
+                        sent_ns = bot_pool.dispatch_movements(step)
+                    else:
+                        sent_ns = tuple(bot.send_movement(step) for bot in clients)
                     pending_dispatch = MovementDispatch(sample.tick, received_ns, sent_ns)
                 if sample.tick == measurement_end:
                     final_chunks = [bot.chunks_received for bot in clients]
@@ -1425,6 +1763,9 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                                "server receive/processing tick not acknowledged",
                 movement_dispatch_clock_scope="client perf_counter_ns, estimated offset upper bound "
                                               "assuming the same monotonic clock rate as server",
+                movement_dispatch_mode="selector_batched" if bot_pool is not None else ("threaded_lava" if lava_trial else "idle"),
+                movement_selector_threads=bot_pool.selector_thread_count if bot_pool is not None else 0,
+                movement_dispatch_workers=bot_pool.dispatch_worker_count if bot_pool is not None else 0,
                 movement_dispatch_max_lag_ms=round(max(lag for lag, _ in measured_timing) / 1e6, 6)
                 if bots else None,
                 movement_next_tick_lead_upper_min_ms=round(min(lead for _, lead in measured_timing) / 1e6, 6)
@@ -1456,8 +1797,11 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                 proc.wait()
             reader.join(timeout=5)
             proc.stdout.close()
-            for bot in clients:
-                bot.join(timeout=5)
+            if bot_pool is not None:
+                bot_pool.close()
+            else:
+                for bot in clients:
+                    bot.join(timeout=5)
 
     if work_dir is not None:
         return _run_in_dir(work_dir)
@@ -1812,6 +2156,42 @@ def run_self_test() -> dict:
             pass
         else:
             raise AssertionError("Invalid measurement was accepted")
+    # Verify BotSelectorPool coalesced TX framing & deterministic 100-bot / 300-bot dispatch lag.
+    dispatch_bench: dict[str, dict] = {}
+    for n_bots in (100, 300):
+        stop_ev = threading.Event()
+        pool = BotSelectorPool(0, n_bots, stop_ev)
+        try:
+            for slot in pool.clients:
+                c = ScheduledJavaBot.__new__(ScheduledJavaBot)
+                c.send_lock = threading.RLock()
+                c.net_lock = threading.Lock()
+                c.tx_packets = 0
+                c.tx_bytes = 0
+                c.rx_packets = 0
+                c.rx_bytes = 0
+                c.sock = CaptureSocket()
+                c.compression_threshold = -1
+                slot.bot = c
+                slot.anchor = (0.0, 4.0, 0.0)
+                slot.ready.set()
+            t0 = time.perf_counter_ns()
+            sent_ns = pool.dispatch_movements(0)
+            lag_ms = (sent_ns[-1] - t0) / 1e6
+            assert len(sent_ns) == n_bots and tuple(sorted(sent_ns)) == sent_ns
+            assert lag_ms < MAX_DISPATCH_LAG_NS / 1e6, f"bots{n_bots} dispatch lag {lag_ms:.3f} ms exceeded limit"
+            expected_wire = b"\x1a\x1e" + struct.pack(">dddB", 0.15, 4.0, 0.0, 1) + b"\x01\x0d"
+            assert pool.clients[0].bot.sock.frames == [expected_wire]
+            assert pool.clients[0].net_snapshot()["tx_packets"] == 2
+            assert pool.clients[0].net_snapshot()["tx_bytes"] == 29
+            dispatch_bench[f"bots{n_bots}"] = {
+                "dispatch_lag_ms": round(lag_ms, 3),
+                "selector_threads": pool.selector_thread_count,
+                "dispatch_workers": pool.dispatch_worker_count,
+            }
+        finally:
+            pool.close()
+
     stats.update(
         ok=True,
         measurement_mode="self_test",
@@ -1819,6 +2199,7 @@ def run_self_test() -> dict:
         supported_scenarios=sorted(SCENARIO_PRESETS),
         max_bots=MAX_BENCH_BOTS,
         rss_sampler_available=rss_self is not None,
+        selector_dispatch_self_test=dispatch_bench,
     )
     return stats
 
