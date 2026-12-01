@@ -57,6 +57,13 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
     return best_idx;
 }
 
+fn record_target_seen(m: MobEntity&, p: player::Player&) {
+    m.last_seen_x = p.x;
+    m.last_seen_y = p.y;
+    m.last_seen_z = p.z;
+    m.last_seen_expire_tick = m.ai_tick + TARGET_UNSEEN_TICKS;
+}
+
 // TargetSelector pass: HurtByTargetGoal (prio 1), EndermanGazeGoal (prio 2), NearestAttackableTargetGoal (prio 2).
 fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: player::Manager&, is_day: bool) -> i64 {
     let can_combat = def.attack_dmg > 0.0 || def.throw_damage > 0.0 || def.has_ranged || def.has_explosion;
@@ -79,6 +86,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         let pidx = player::find_by_entity_id(pmgr, m.hurt_by_entity_id);
         if pidx >= 0 && is_valid_combat_target(pmgr.players[pidx]) {
             m.target_entity_id = m.hurt_by_entity_id;
+            record_target_seen(m, pmgr.players[pidx]);
             return pidx;
         }
     }
@@ -93,6 +101,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
                         m.anger_expire_tick = m.ai_tick + GAZE_ANGER_TICKS;
                     }
                     m.target_entity_id = m.anger_target_id;
+                    record_target_seen(m, pmgr.players[pidx]);
                     return pidx;
                 }
             }
@@ -108,6 +117,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
                 m.anger_target_id = eid;
                 m.anger_expire_tick = m.ai_tick + GAZE_ANGER_TICKS;
                 m.target_entity_id = eid;
+                record_target_seen(m, pmgr.players[stare_idx]);
                 return stare_idx;
             }
         }
@@ -124,6 +134,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
                 let pidx = player::find_by_entity_id(pmgr, m.anger_target_id);
                 if pidx >= 0 && is_valid_combat_target(pmgr.players[pidx]) {
                     m.target_entity_id = m.anger_target_id;
+                    record_target_seen(m, pmgr.players[pidx]);
                     return pidx;
                 }
             }
@@ -145,7 +156,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
             return -1;
         }
 
-        // Keep existing valid target if still within follow_range + 4
+        // Keep existing valid target if within follow_range + 4 and either visible or within unseen memory TTL (60t)
         if m.target_entity_id >= 0 {
             let cur_idx = player::find_by_entity_id(pmgr, m.target_entity_id);
             if cur_idx >= 0 && is_valid_combat_target(pmgr.players[cur_idx]) {
@@ -154,9 +165,25 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
                 let dz = pmgr.players[cur_idx].z - m.z;
                 let max_r = def.follow_range + 4.0;
                 if keep_gold_ok && (dx * dx + dz * dz) <= max_r * max_r {
-                    return cur_idx;
+                    let cur_los = has_line_of_sight(
+                        w,
+                        m.x,
+                        m.y + 1.0,
+                        m.z,
+                        pmgr.players[cur_idx].x,
+                        pmgr.players[cur_idx].y + 1.0,
+                        pmgr.players[cur_idx].z,
+                    );
+                    if cur_los {
+                        record_target_seen(m, pmgr.players[cur_idx]);
+                        return cur_idx;
+                    }
+                    if m.ai_tick < m.last_seen_expire_tick {
+                        return cur_idx;
+                    }
                 }
             }
+            m.target_entity_id = -1;
         }
 
         // Stagger expensive new-target player & LOS scan across ticks
@@ -192,6 +219,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         }
         if best_idx >= 0 {
             m.target_entity_id = pmgr.players[best_idx].entity_id;
+            record_target_seen(m, pmgr.players[best_idx]);
             return best_idx;
         }
     }
