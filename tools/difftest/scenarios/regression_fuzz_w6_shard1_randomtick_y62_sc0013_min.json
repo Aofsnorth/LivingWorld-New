@@ -1,0 +1,29 @@
+[
+  {
+    "name": "fuzz_sc0013_seed3351874153_regression",
+    "area": "fuzz_regression",
+    "seed": 3351874153,
+    "base_y": -60,
+    "username": "Fuzz113",
+    "original_step_count": 200,
+    "minimized_step_count": 1,
+    "shrink_evaluations": 10,
+    "divergence": [
+      {
+        "field": "block[-4,-62,-1]",
+        "reference": null,
+        "candidate": 9
+      }
+    ],
+    "steps": [
+      {
+        "action": "sneak",
+        "active": true,
+        "ticks": 25
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  }
+]

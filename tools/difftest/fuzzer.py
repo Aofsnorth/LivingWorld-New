@@ -113,6 +113,8 @@ ACTION_TO_CATEGORY = {
     "interact_entity": "entity_interaction",
 }
 
+DEFAULT_BASE_Y = 64
+
 SAFE_COMMANDS = (
     "time set day",
     "time set noon",
@@ -121,12 +123,54 @@ SAFE_COMMANDS = (
     "give @s oak_planks 4",
     "give @s apple 2",
     "xp add @s 5",
-    "setblock 3 64 3 minecraft:chest",
-    "setblock 4 64 3 minecraft:furnace",
-    "setblock 5 64 3 minecraft:stone",
-    "summon zombie 3 64 2",
-    "summon cow 4 64 2",
+    "setblock 3 {y} 3 minecraft:chest",
+    "setblock 4 {y} 3 minecraft:furnace",
+    "setblock 5 {y} 3 minecraft:stone",
+    "summon zombie 3 {y} 2",
+    "summon cow 4 {y} 2",
 )
+
+
+def _rebase_command_y(cmd: str, dy: int) -> str:
+    """Shift integer Y coordinates in generated setblock/summon commands by dy."""
+    if dy == 0:
+        return cmd
+    parts = cmd.split()
+    if len(parts) >= 5 and parts[0] == "setblock":
+        try:
+            parts[2] = str(int(parts[2]) + dy)
+            return " ".join(parts)
+        except ValueError:
+            return cmd
+    if len(parts) >= 5 and parts[0] == "summon":
+        try:
+            parts[3] = str(int(parts[3]) + dy)
+            return " ".join(parts)
+        except ValueError:
+            return cmd
+    return cmd
+
+
+def _rebase_step_y(step: dict, base_y: int, target_y: float) -> dict:
+    """Rebase a scenario step's Y coordinates from base_y to post-spawn target_y."""
+    dy_f = float(target_y) - float(base_y)
+    dy_i = int(round(target_y)) - int(base_y)
+    st = dict(step)
+    if dy_i == 0 and abs(dy_f) < 1e-6:
+        return st
+    act = st.get("action")
+    if act in ("move", "jump") and "y" in st:
+        st["y"] = round(float(st["y"]) + dy_f, 3)
+    elif act in ("dig", "place", "interact", "container_open") and "y" in st:
+        st["y"] = int(st["y"]) + dy_i
+    elif act == "command" and "cmd" in st:
+        st["cmd"] = _rebase_command_y(str(st["cmd"]), dy_i)
+    return st
+
+
+def _rebase_steps_y(steps: list[dict], base_y: int, target_y: float) -> list[dict]:
+    """Rebase all steps in a scenario to align with the post-spawn player Y."""
+    return [_rebase_step_y(st, base_y, target_y) for st in steps]
 
 CHAT_MESSAGES = (
     "fuzz hello",
@@ -144,6 +188,7 @@ class FuzzJava263Bot(Java263Bot):
         self.sprinting = False
         self.sneaking = False
         self.socket_closed_unexpectedly = False
+        self.spawn_y: float | None = None
 
     def close(self):
         try:
@@ -155,6 +200,8 @@ class FuzzJava263Bot(Java263Bot):
     def _handle_play_packet(self, pid: int, data: bytes):
         # Capture CB Disconnect in Play state (0x1D / 0x20 depending on minor build; also check Login/Config)
         super()._handle_play_packet(pid, data)
+        if pid == 0x49 and self.spawn_y is None:  # PlayerPosition (73): capture post-spawn Y
+            self.spawn_y = float(self.pos[1])
         if pid == 0x20 and self.disconnected_reason is None:  # CB Play Disconnect (Protocol 777)
             self.disconnected_reason = data[:120].decode("utf-8", "ignore")
 
@@ -259,6 +306,7 @@ def generate_fuzz_scenario(
     seed: int,
     target_ticks: int,
     actions_per_scenario: int = 0,
+    base_y: int = DEFAULT_BASE_Y,
 ) -> dict:
     """Deterministically generate a fuzz scenario covering all action categories."""
     rng = random.Random(seed)
@@ -268,7 +316,7 @@ def generate_fuzz_scenario(
         # Scale action count reasonably with tick budget while ensuring all 9 categories appear
         num_actions = max(12, min(200, target_ticks // 3 if target_ticks >= 36 else 12))
 
-    x, y, z = 0.5, 64.0, 0.5
+    x, y, z = 0.5, float(base_y), 0.5
     sprinting = False
     sneaking = False
     container_open = False
@@ -323,12 +371,12 @@ def generate_fuzz_scenario(
             steps.append({"action": "jump", "x": x, "y": y, "z": z})
         elif op == "dig":
             bx = int(round(x)) + rng.randint(-2, 2)
-            by = rng.choice([63, 64, 65])
+            by = base_y + rng.choice([-1, 0, 1])
             bz = int(round(z)) + rng.randint(-2, 2)
             steps.append({"action": "dig", "x": bx, "y": by, "z": bz, "face": rng.randint(0, 5)})
         elif op == "place":
             bx = int(round(x)) + rng.randint(-2, 2)
-            by = rng.choice([63, 64])
+            by = base_y + rng.choice([-1, 0])
             bz = int(round(z)) + rng.randint(-2, 2)
             steps.append({
                 "action": "place",
@@ -343,7 +391,7 @@ def generate_fuzz_scenario(
         elif op == "slot":
             steps.append({"action": "slot", "slot": rng.randint(0, 8)})
         elif op == "container_cycle":
-            cx, cy, cz = 3, 64, 3
+            cx, cy, cz = 3, base_y, 3
             block = rng.choice(["minecraft:chest", "minecraft:furnace"])
             steps.append({"action": "command", "cmd": f"setblock {cx} {cy} {cz} {block}"})
             steps.append({"action": "container_open", "x": cx, "y": cy, "z": cz, "face": 1})
@@ -357,7 +405,7 @@ def generate_fuzz_scenario(
             steps.append({"action": "container_close", "window_id": window_id})
             container_open = False
         elif op == "container_open":
-            cx, cy, cz = rng.choice([(3, 64, 3), (4, 64, 3)])
+            cx, cy, cz = rng.choice([(3, base_y, 3), (4, base_y, 3)])
             steps.append({"action": "container_open", "x": cx, "y": cy, "z": cz, "face": 1})
             container_open = True
         elif op == "container_click":
@@ -374,9 +422,9 @@ def generate_fuzz_scenario(
         elif op == "chat":
             steps.append({"action": "chat", "message": rng.choice(CHAT_MESSAGES)})
         elif op == "command":
-            steps.append({"action": "command", "cmd": rng.choice(SAFE_COMMANDS)})
+            steps.append({"action": "command", "cmd": rng.choice(SAFE_COMMANDS).format(y=base_y)})
         elif op == "entity_op":
-            steps.append({"action": "command", "cmd": "summon zombie 3 64 2"})
+            steps.append({"action": "command", "cmd": f"summon zombie 3 {base_y} 2"})
             if rng.random() < 0.5:
                 steps.append({"action": "attack", "entity_id": 0})
             else:
@@ -407,6 +455,7 @@ def generate_fuzz_scenario(
         "name": f"fuzz_sc{scenario_index:04d}_seed{seed}",
         "area": "fuzz_differential",
         "seed": seed,
+        "base_y": base_y,
         "target_ticks": target_ticks,
         "username": f"Fuzz{(scenario_index % 900) + 100}",
         "steps": steps,
@@ -435,8 +484,22 @@ def run_fuzz_scenario_on_bot(
     try:
         if initial_pump:
             bot.pump(max(0.25, step_delay * 5))
+            if bot.spawn_y is None and bot.state == "play" and not bot.socket_closed_unexpectedly:
+                deadline = time.monotonic() + 1.0
+                while (
+                    bot.spawn_y is None
+                    and time.monotonic() < deadline
+                    and bot.state == "play"
+                    and not bot.socket_closed_unexpectedly
+                ):
+                    bot.pump(0.05)
+            if bot.spawn_y is None:
+                bot.spawn_y = float(bot.pos[1])
+        spawn_y = float(bot.spawn_y) if bot.spawn_y is not None else float(bot.pos[1])
+        base_y = int(scenario.get("base_y", DEFAULT_BASE_Y))
+        steps_to_run = _rebase_steps_y(scenario.get("steps", []), base_y, spawn_y)
         seq = 1
-        for step in scenario.get("steps", []):
+        for step in steps_to_run:
             act = step["action"]
             step_ticks = int(step["ticks"]) if "ticks" in step else None
             if act == "wait":
@@ -526,7 +589,7 @@ def run_fuzz_scenario_on_bot(
             err = f"Disconnected: {bot.disconnected_reason}"
         elif bot.socket_closed_unexpectedly:
             err = "Server closed socket unexpectedly"
-        return {"ok": ok, "error": err, "snapshot": snap}
+        return {"ok": ok, "error": err, "snapshot": snap, "spawn_y": spawn_y}
     except (OSError, EOFError, ValueError, struct.error) as exc:
         return {"ok": False, "error": f"Protocol/socket error: {exc}", "snapshot": bot.snapshot()}
 
@@ -678,21 +741,30 @@ def save_regression_scenario(
     minimal_steps: list[dict],
     issues: list[dict],
     shrink_evals: int,
+    resolved_y: float | None = None,
 ) -> str:
     os.makedirs(out_dir, exist_ok=True)
     fname = f"{scenario['name']}_min.json"
     out_path = os.path.join(out_dir, fname)
+    base_y = int(scenario.get("base_y", DEFAULT_BASE_Y))
+    if resolved_y is not None:
+        saved_steps = _rebase_steps_y(minimal_steps, base_y, resolved_y)
+        saved_base_y = int(round(resolved_y))
+    else:
+        saved_steps = minimal_steps
+        saved_base_y = base_y
     payload = [
         {
             "name": f"{scenario['name']}_regression",
             "area": "fuzz_regression",
             "seed": scenario["seed"],
+            "base_y": saved_base_y,
             "username": scenario.get("username", "FuzzBot"),
             "original_step_count": len(scenario.get("steps", [])),
-            "minimized_step_count": len(minimal_steps),
+            "minimized_step_count": len(saved_steps),
             "shrink_evaluations": shrink_evals,
             "divergence": issues,
-            "steps": minimal_steps,
+            "steps": saved_steps,
             "expect": scenario.get("expect", {"logged_in": True}),
         }
     ]
@@ -999,7 +1071,17 @@ def main() -> None:
                             _shrink_reproduces,
                             max_evals=args.max_shrink_steps,
                         )
-                        reg_path = save_regression_scenario(args.out_dir, sc, min_steps, min_issues_holder[0], evals)
+                        resolved_y = lw_res.get("spawn_y")
+                        if resolved_y is None and _van_res is not None:
+                            resolved_y = _van_res.get("spawn_y")
+                        reg_path = save_regression_scenario(
+                            args.out_dir,
+                            sc,
+                            min_steps,
+                            min_issues_holder[0],
+                            evals,
+                            resolved_y=resolved_y,
+                        )
                         regressions.append(reg_path)
                         entry["minimized_steps"] = len(min_steps)
                         entry["shrink_evals"] = evals
