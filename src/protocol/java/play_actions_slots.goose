@@ -14,6 +14,7 @@ import protocol.codec;
 import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
+import protocol.java.play_actions_quickmove;
 
 // Java 26.3 (Protocol 777) minecraft:menu registry IDs used by container slot handlers.
 const MENU_TYPE_GENERIC_9X3:   i32 = 2;

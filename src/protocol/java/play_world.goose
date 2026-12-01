@@ -25,6 +25,7 @@ import protocol.java.transport;
 import protocol.java.chunks;
 import protocol.java.play_world_break;
 import protocol.java.play_world_place;
+import protocol.java.play_actions_slots;
 
 fn validate_java_move(
     c:         JavaConn&,
