@@ -6,6 +6,8 @@ import std;
 import gameplay.item;
 import gameplay.container.types;
 
+const MAX_COMPARATOR_SIGNAL: i32 = 15;
+
 // --- CG6: Shulker Box, Double Chest & Generic Comparator Output ---
 
 fn is_shulker_box_item(item_id: u16) -> bool {
@@ -38,7 +40,7 @@ fn container_comparator_signal(slots: const item::ItemStack[:]) -> i32 {
     if non_empty == 0 { return 0; }
     let avg = total_fill / slots.len;
     let sig = (1.0 + avg * 14.0) as i32;
-    return if sig > 15 { 15 } else { sig };
+    return if sig > MAX_COMPARATOR_SIGNAL { MAX_COMPARATOR_SIGNAL } else { sig };
 }
 
 // --- CG7: Jukebox & Lectern ---

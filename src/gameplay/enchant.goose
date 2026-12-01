@@ -4,3 +4,5 @@ namespace enchant;
 
 import gameplay.enchant.types;
 import gameplay.enchant.rules;
+import gameplay.enchant.formulas;
+import gameplay.enchant.table;

@@ -5,13 +5,19 @@ namespace container;
 import std;
 import os;
 import binary;
-import core.net;
 import gameplay.blocks;
 import gameplay.item;
 
 const FURNACE_COOK_TIME: i32 = 200; // 10 seconds at 20 Hz
 const BLAST_COOK_TIME:   i32 = 100; // 5 seconds (2x speed for ores/metals)
 const SMOKER_COOK_TIME:  i32 = 100; // 5 seconds (2x speed for foods)
+
+const CHEST_SLOTS:     i64 = 27;
+const HOPPER_SLOTS:    i64 = 5;
+const DISPENSER_SLOTS: i64 = 9;
+const CAMPFIRE_SLOTS:  i64 = 4;
+const BOOKSHELF_SLOTS: i64 = 6;
+const SHULKER_SLOTS:   i64 = 27;
 
 enum FurnaceKind {
     Regular,
@@ -297,15 +303,6 @@ const STRUCT_CHEST_JUNGLE_TEMPLE:  i32 = 2;
 const STRUCT_CHEST_DUNGEON:        i32 = 3;
 const STRUCT_CHEST_VILLAGE:        i32 = 4;
 
-fn loot_str_ends_with(s: const u8[:], suf: const u8[:]) -> bool {
-    if s.len < suf.len { return false; }
-    let off = s.len - suf.len;
-    for i in suf.len {
-        if s[off + i] != suf[i] { return false; }
-    }
-    return true;
-}
-
 // Classify a world-generated structure chest from surrounding block state IDs and Y coordinate.
 fn classify_structure_chest_kind(nearby_blocks: const u16[:], y: i32) -> i32 {
     var has_pyramid_marker = false;
@@ -356,8 +353,8 @@ fn classify_structure_chest_kind(nearby_blocks: const u16[:], y: i32) -> i32 {
             || bname == "minecraft:crafting_table"
             || bname == "minecraft:furnace"
             || bname == "minecraft:dirt_path"
-            || loot_str_ends_with(bname, "_bed")
-            || loot_str_ends_with(bname, "_door") {
+            || item::has_suffix(bname, "_bed")
+            || item::has_suffix(bname, "_door") {
             has_village_marker = true;
         }
     }

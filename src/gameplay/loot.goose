@@ -24,10 +24,12 @@ extern fn c_mob_entry_count(kind_id: u8) -> i32 = "lw_loot_mob_entry_count";
 extern fn c_mob_entry_packed(kind_id: u8, idx: i32) -> u64 = "lw_loot_mob_entry_packed";
 extern fn c_mob_xp(kind_id: u8) -> i32 = "lw_loot_mob_xp";
 
-const LOOT_FLAG_EXCLUSIVE:  u8 = 1 << 0;
-const LOOT_FLAG_FORTUNE:    u8 = 1 << 1;
-const LOOT_FLAG_SILK_TOUCH: u8 = 1 << 2;
-const LOOT_FLAG_CLUSTER1:   u8 = 1 << 3;
+const LOOT_FLAG_EXCLUSIVE:   u8  = 1 << 0;
+const LOOT_FLAG_FORTUNE:     u8  = 1 << 1;
+const LOOT_FLAG_SILK_TOUCH:  u8  = 1 << 2;
+const LOOT_FLAG_CLUSTER1:    u8  = 1 << 3;
+const LOOT_BPS_SCALE:        i32 = 10000;
+const GRAVEL_FLINT_BASE_BPS: i32 = 1000;
 
 fn block_table_count() -> i32 { return c_block_table_count(); }
 fn mob_table_count() -> i32 { return c_mob_table_count(); }
@@ -65,10 +67,10 @@ fn leaf_fortune_chance_bps(base_bps: i32, fortune_level: i32) -> i32 {
 
 // Vanilla Java gravel flint drop probability under Fortune 0 / I / II / III+ (basis points, 10000 = 100%).
 fn gravel_flint_chance_bps(fortune_level: i32) -> i32 {
-    if fortune_level <= 0 { return 1000; }
+    if fortune_level <= 0 { return GRAVEL_FLINT_BASE_BPS; }
     if fortune_level == 1 { return 1429; }
     if fortune_level == 2 { return 2500; }
-    return 10000;
+    return LOOT_BPS_SCALE;
 }
 
 // Returns vanilla Fortune mode for blocks that do not use the standard ore_drops multiplier:
@@ -185,7 +187,7 @@ fn eval_block_loot_with_tool(
         if item_id == item::ITEM_AIR { continue; }
         let chance_bps = if leaf_fortune && base_chance_bps < 10000 {
             leaf_fortune_chance_bps(base_chance_bps, clamped_fortune)
-        } else if gravel_fortune && base_chance_bps == 1000 {
+        } else if gravel_fortune && base_chance_bps == GRAVEL_FLINT_BASE_BPS {
             gravel_flint_chance_bps(clamped_fortune)
         } else {
             base_chance_bps
