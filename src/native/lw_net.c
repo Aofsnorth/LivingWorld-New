@@ -1402,6 +1402,24 @@ static inline uint32_t lw_lz_hash3(const uint8_t *p) {
     return (((uint32_t)p[0] << 10) ^ ((uint32_t)p[1] << 5) ^ (uint32_t)p[2]) & LW_FLATE_HASH_MASK;
 }
 
+#if defined(_MSC_VER)
+#define LW_THREAD_LOCAL __declspec(thread)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__)
+#define LW_THREAD_LOCAL _Thread_local
+#elif defined(__GNUC__) || defined(__clang__)
+#define LW_THREAD_LOCAL __thread
+#else
+#define LW_THREAD_LOCAL
+#endif
+
+typedef struct {
+    int32_t   head[LW_FLATE_HASH_SIZE];
+    int32_t   prev[LW_FLATE_WIN_SIZE];
+    lw_lz_tok toks[LW_TOK_CAP];
+} lw_deflate_scratch;
+
+static LW_THREAD_LOCAL lw_deflate_scratch g_lw_deflate_scratch;
+
 static bool lw_deflate_raw_buf(const uint8_t *src, int64_t src_len, int32_t level, lw_outbuf *ob) {
     if (src_len < 0 || (src_len > 0 && !src)) return false;
     int64_t max_out = src_len + (src_len / 16) + 1024;
@@ -1436,15 +1454,12 @@ static bool lw_deflate_raw_buf(const uint8_t *src, int64_t src_len, int32_t leve
     else max_chain = 128;
     bool use_lazy = (level >= 4);
 
-    int32_t *head = (int32_t *)malloc(sizeof(int32_t) * LW_FLATE_HASH_SIZE);
-    int32_t *prev = (int32_t *)malloc(sizeof(int32_t) * LW_FLATE_WIN_SIZE);
-    lw_lz_tok *toks = (lw_lz_tok *)malloc(sizeof(lw_lz_tok) * LW_TOK_CAP);
-    if (!head || !prev || !toks) {
-        free(head); free(prev); free(toks);
-        return false;
-    }
-    for (int i = 0; i < LW_FLATE_HASH_SIZE; i++) head[i] = -1;
-    for (int i = 0; i < LW_FLATE_WIN_SIZE; i++) prev[i] = -1;
+    lw_deflate_scratch *scratch = &g_lw_deflate_scratch;
+    int32_t *head = scratch->head;
+    int32_t *prev = scratch->prev;
+    lw_lz_tok *toks = scratch->toks;
+    memset(head, 0xFF, sizeof(scratch->head));
+    memset(prev, 0xFF, sizeof(scratch->prev));
 
     int ntoks = 0;
     int64_t blk_start = 0;
@@ -1545,9 +1560,6 @@ static bool lw_deflate_raw_buf(const uint8_t *src, int64_t src_len, int32_t leve
     }
 
     lw_bw_flush(&bw);
-    free(head);
-    free(prev);
-    free(toks);
     return !bw.err;
 }
 

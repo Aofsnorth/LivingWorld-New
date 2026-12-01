@@ -130,60 +130,81 @@ struct EnvTickOutcome {
     damage_cause:      u8[..24] = "",
 }
 
+// Pooled per-player skin and cape payload storage (W5-PERF-03 ICR-02 / W6-MEM-01).
+// Owned by player::Manager.skins and referenced via Player.skin_slot (-1 = none allocated).
+struct PlayerSkinData {
+    skin_tex_val:        u8[..1024]  = "",
+    skin_tex_sig:        u8[..1024]  = "",
+    skin_rgba:           u8[..16384] = [],
+    skin_width:          u32         = 0,
+    skin_height:         u32         = 0,
+    skin_slim:           bool        = false,
+    skin_java_pending:   bool        = false,
+    skin_java_retries:   u8          = 0,
+    skin_java_next_tick: u64         = 0,
+    cape_rgba:           u8[..8192]  = [],
+    cape_width:          u32         = 0,
+    cape_height:         u32         = 0,
+    cape_id:             u8[..64]    = "",
+}
+
 struct Player {
-    entity_id:                 i32                 = 0,
-    uuid:                      u8[16]              = [0; 16],
-    username:                  u8[..32]            = "",
-    edition:                   version::Edition    = version::Edition.Java,
-    x:                         f64                 = 0.0,
-    y:                         f64                 = 64.0,
-    z:                         f64                 = 0.0,
-    yaw:                       f32                 = 0.0,
-    pitch:                     f32                 = 0.0,
-    on_ground:                 bool                = true,
-    sneaking:                  bool                = false,
-    sprinting:                 bool                = false,
-    input_flags:               u8                  = 0,
-    motion_x:                  f64                 = 0.0,
-    motion_y:                  f64                 = 0.0,
-    motion_z:                  f64                 = 0.0,
-    swimming:                  bool                = false,
-    flying:                    bool                = false,
-    on_fire:                   bool                = false,
-    breathing:                 bool                = true,
-    air_supply:                i16                 = MAX_AIR_SUPPLY,
-    fire_ticks:                i32                 = 0,
-    lava_tick_cooldown:        i32                 = 0,
-    void_tick_cooldown:        i32                 = 0,
-    gamemode:                  i32                 = 0, // 0=survival, 1=creative, 2=adventure, 3=spectator
-    previous_gamemode:         i32                 = -1,
-    health:                    f32                 = 20.0,
-    max_health:                f32                 = 20.0,
-    absorption:                f32                 = 0.0,
-    max_absorption:            f32                 = 0.0,
-    synced_absorption:         f32                 = 0.0,
-    synced_max_absorption:     f32                 = 0.0,
-    last_damage_absorbed_only: bool                = false,
-    alive:                     bool                = true,
-    death_ticks:               i32                 = 0,
-    has_last_death:            bool                = false,
-    last_death_pos:            i32[3]              = [0; 3],
-    online:                    bool                = true,
-    java_spawned:              bool                = false,
-    bedrock_spawned:           bool                = false,
-    meta_dirty:                bool                = false,
-    last_sync_x:               f64                 = 0.0,
-    last_sync_y:               f64                 = 0.0,
-    last_sync_z:               f64                 = 0.0,
-    last_sync_yaw:             f32                 = 0.0,
-    last_sync_pitch:           f32                 = 0.0,
-    last_sync_ground:          bool                = true,
-    last_sync_held_id:         u16                 = 0,
-    last_sync_held_cnt:        u8                  = 0,
-    last_sync_off_id:          u16                 = 0,
-    last_sync_off_cnt:         u8                  = 0,
-    last_sync_armor_sig:       u64                 = 0,
-    pending_swing:             bool                = false,
+    entity_id:                 i32              = 0,
+    uuid:                      u8[16]           = [0; 16],
+    username:                  u8[..32]         = "",
+    edition:                   version::Edition = version::Edition.Java,
+    x:                         f64              = 0.0,
+    y:                         f64              = 64.0,
+    z:                         f64              = 0.0,
+    yaw:                       f32              = 0.0,
+    pitch:                     f32              = 0.0,
+    on_ground:                 bool             = true,
+    sneaking:                  bool             = false,
+    sprinting:                 bool             = false,
+    input_flags:               u8               = 0,
+    motion_x:                  f64              = 0.0,
+    motion_y:                  f64              = 0.0,
+    motion_z:                  f64              = 0.0,
+    swimming:                  bool             = false,
+    flying:                    bool             = false,
+    on_fire:                   bool             = false,
+    breathing:                 bool             = true,
+    air_supply:                i16              = MAX_AIR_SUPPLY,
+    fire_ticks:                i32              = 0,
+    lava_tick_cooldown:        i32              = 0,
+    void_tick_cooldown:        i32              = 0,
+    gamemode:                  i32              = 0, // 0=survival, 1=creative, 2=adventure, 3=spectator
+    previous_gamemode:         i32              = -1,
+    health:                    f32              = 20.0,
+    max_health:                f32              = 20.0,
+    absorption:                f32              = 0.0,
+    max_absorption:            f32              = 0.0,
+    synced_absorption:         f32              = 0.0,
+    synced_max_absorption:     f32              = 0.0,
+    last_damage_absorbed_only: bool             = false,
+    alive:                     bool             = true,
+    death_ticks:               i32              = 0,
+    has_last_death:            bool             = false,
+    last_death_pos:            i32[3]           = [0; 3],
+    online:                    bool             = true,
+    java_spawned:              bool             = false,
+    bedrock_spawned:           bool             = false,
+    meta_dirty:                bool             = false,
+    last_sync_x:               f64              = 0.0,
+    last_sync_y:               f64              = 0.0,
+    last_sync_z:               f64              = 0.0,
+    last_sync_yaw:             f32              = 0.0,
+    last_sync_pitch:           f32              = 0.0,
+    last_sync_ground:          bool             = true,
+    last_sync_held_id:         u16              = 0,
+    last_sync_held_cnt:        u8               = 0,
+    last_sync_off_id:          u16              = 0,
+    last_sync_off_cnt:         u8               = 0,
+    last_sync_armor_sig:       u64              = 0,
+    pending_swing:             bool             = false,
+    skin_slot:                 i32              = -1, // Index into Manager.skins (-1 = unallocated; W6-MEM-01 / ICR-02)
+    // Legacy inline skin/cape fields retained temporarily for unowned protocol callsites
+    // (see docs/work/W6-MEM-01.md for exact ICR-02 migration callsites).
     skin_tex_val:              u8[..1024]          = "",
     skin_tex_sig:              u8[..1024]          = "",
     skin_rgba:                 u8[..16384]         = [],
@@ -261,8 +282,113 @@ struct Player {
 }
 
 root struct Manager {
-    next_entity_id: i32         = 100,
-    players:        Player[>..] = [],
+    next_entity_id: i32                 = 100,
+    players:        Player[>..]         = [],
+    skins:          PlayerSkinData[>..] = [],
+    skin_free:      i32[>..<]           = [],
+}
+
+// --- Pooled Player Skin/Cape Storage API (W5-PERF-03 ICR-02 / W6-MEM-01) ---
+
+fn reset_skin_data(sd: PlayerSkinData&) {
+    sd.skin_tex_val.clear();
+    sd.skin_tex_sig.clear();
+    sd.skin_rgba.clear();
+    sd.skin_width = 0;
+    sd.skin_height = 0;
+    sd.skin_slim = false;
+    sd.skin_java_pending = false;
+    sd.skin_java_retries = 0;
+    sd.skin_java_next_tick = 0;
+    sd.cape_rgba.clear();
+    sd.cape_width = 0;
+    sd.cape_height = 0;
+    sd.cape_id.clear();
+}
+
+fn alloc_skin_slot(mgr: Manager&) -> i32 {
+    if mgr.skin_free.len > 0 {
+        let slot = mgr.skin_free.pop();
+        if slot >= 0 && slot < mgr.skins.len {
+            reset_skin_data(mgr.skins[slot]);
+            return slot;
+        }
+    }
+    let slot = mgr.skins.len as i32;
+    mgr.skins.push(PlayerSkinData {});
+    return slot;
+}
+
+fn has_skin_slot(mgr: Manager&, pidx: i64) -> bool {
+    if pidx < 0 || pidx >= mgr.players.len { return false; }
+    let slot = mgr.players[pidx].skin_slot;
+    return slot >= 0 && slot < mgr.skins.len;
+}
+
+fn ensure_skin_slot(mgr: Manager&, pidx: i64) -> i32 {
+    if pidx < 0 || pidx >= mgr.players.len { return -1; }
+    let cur = mgr.players[pidx].skin_slot;
+    if cur >= 0 && cur < mgr.skins.len {
+        return cur;
+    }
+    let slot = alloc_skin_slot(mgr);
+    mgr.players[pidx].skin_slot = slot;
+    return slot;
+}
+
+fn release_skin_slot(mgr: Manager&, pidx: i64) {
+    if pidx < 0 || pidx >= mgr.players.len { return; }
+    let slot = mgr.players[pidx].skin_slot;
+    if slot >= 0 && slot < mgr.skins.len {
+        reset_skin_data(mgr.skins[slot]);
+        mgr.skin_free.push(slot);
+    }
+    mgr.players[pidx].skin_slot = -1;
+}
+
+fn set_skin_textures(mgr: Manager&, pidx: i64, tex_val: const u8[:], tex_sig: const u8[:]) -> i32 {
+    let slot = ensure_skin_slot(mgr, pidx);
+    if slot < 0 { return -1; }
+    mgr.skins[slot].skin_tex_val.clear();
+    let nv = if tex_val.len < 1024 { tex_val.len } else { 1024 };
+    for i in nv { mgr.skins[slot].skin_tex_val.push(tex_val[i]); }
+    mgr.skins[slot].skin_tex_sig.clear();
+    let ns = if tex_sig.len < 1024 { tex_sig.len } else { 1024 };
+    for i in ns { mgr.skins[slot].skin_tex_sig.push(tex_sig[i]); }
+    return slot;
+}
+
+fn set_skin_rgba(mgr: Manager&, pidx: i64, rgba: const u8[:], width: u32, height: u32, slim: bool) -> i32 {
+    let slot = ensure_skin_slot(mgr, pidx);
+    if slot < 0 { return -1; }
+    mgr.skins[slot].skin_rgba.clear();
+    let n = if rgba.len < 16384 { rgba.len } else { 16384 };
+    for i in n { mgr.skins[slot].skin_rgba.push(rgba[i]); }
+    mgr.skins[slot].skin_width = width;
+    mgr.skins[slot].skin_height = height;
+    mgr.skins[slot].skin_slim = slim;
+    return slot;
+}
+
+fn set_cape_rgba(
+    mgr:     Manager&,
+    pidx:    i64,
+    rgba:    const u8[:],
+    width:   u32,
+    height:  u32,
+    cape_id: const u8[:],
+) -> i32 {
+    let slot = ensure_skin_slot(mgr, pidx);
+    if slot < 0 { return -1; }
+    mgr.skins[slot].cape_rgba.clear();
+    let n = if rgba.len < 8192 { rgba.len } else { 8192 };
+    for i in n { mgr.skins[slot].cape_rgba.push(rgba[i]); }
+    mgr.skins[slot].cape_width = width;
+    mgr.skins[slot].cape_height = height;
+    mgr.skins[slot].cape_id.clear();
+    let nc = if cape_id.len < 64 { cape_id.len } else { 64 };
+    for i in nc { mgr.skins[slot].cape_id.push(cape_id[i]); }
+    return slot;
 }
 
 fn copy_name(dst: u8[..32]&, src: const u8[:]) {
