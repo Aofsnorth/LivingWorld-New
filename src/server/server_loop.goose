@@ -471,21 +471,14 @@ fn tick_once(
                 }
             }
             crossplay::sync_player_effects(java_srv, rt.bedrock_srv, players, w.age as! u64);
-<<<<<<< HEAD
-            crossplay::tick_player_push(java_srv, rt.bedrock_srv, players, w.age as! u64);
+            if online_cnt >= 2 {
+                crossplay::tick_player_push(java_srv, rt.bedrock_srv, players, w.age as! u64);
+            }
         }
         if rt.bench_profile {
             let now = clock_ns();
             rt.profile_ns[3] = now - phase_start;
             phase_start = now;
-=======
-            if online_cnt >= 2 {
-                crossplay::tick_player_push(java_srv, rt.bedrock_srv, players, w.age as! u64);
-            }
-            if rt.bedrock_srv.peers.len > 0 {
-                bedrock_proto::sync_attack_cooldown_hud(rt.bedrock_srv, players);
-            }
->>>>>>> wp/s10-perf-tick
         }
         if mobs.mobs.len > 0 {
             mob::tick_all(mobs, w, players, w.rng_state);

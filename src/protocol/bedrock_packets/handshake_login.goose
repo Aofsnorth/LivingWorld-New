@@ -104,7 +104,7 @@ fn encode_resource_pack_stack(out: u8[>..]&) {
         codec::write_string(body, pk.subpack);
     }
     codec::write_string(body, "d34cfa4b-2ad1-453d-a0db-668b429a3ea0");
-    codec::write_string(body, "1.26.40");
+    codec::write_string(body, "1.26.66");
     codec::write_string(body, "");
     codec::write_string(body, "1.26.66"); // BaseGameVersion (3-part wire SemVersion for Protocol 2225 / 26.66)
     binary::write_u32le(body, 1); // Experiments count = 1 ("cameras": true)

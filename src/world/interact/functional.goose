@@ -105,7 +105,7 @@ fn workstation_menu_info(block_name: const u8[:]) -> i32, u8, const u8[:], bool 
     if block_name == "minecraft:smithing_table" { return 21, 33, "Upgrade Gear", true; }
     if block_name == "minecraft:stonecutter" { return 24, 29, "Stonecutter", true; }
     if block_name == "minecraft:loom" { return 18, 24, "Loom", true; }
-    if block_name == "minecraft:cartography_table" { return 23, 25, "Cartography Table", true; }
+    if block_name == "minecraft:cartography_table" { return 23, 30, "Cartography Table", true; }
     if block_name == "minecraft:brewing_stand" { return 11, 4, "Brewing Stand", true; }
     if block_name == "minecraft:beacon" { return 9, 13, "Beacon", true; }
     if block_name == "minecraft:hopper" { return 16, 8, "Item Hopper", true; }

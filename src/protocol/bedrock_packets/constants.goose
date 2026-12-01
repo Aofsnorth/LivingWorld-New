@@ -185,23 +185,24 @@ const LEVEL_EVENT_STOP_CRACK:          i32 = 3601;
 const LEVEL_EVENT_UPDATE_CRACK:        i32 = 3602;
 
 // Protocol 2225 Container IDs for ItemStackRequest/Response (gophertunnel v1.62.0 container.go)
-const CONTAINER_ARMOR:                    u8 = 6;
-const CONTAINER_LEVEL_ENTITY:             u8 = 7;
-const CONTAINER_COMBINED:                 u8 = 12;
-const CONTAINER_CRAFTING_INPUT:           u8 = 13;
-const CONTAINER_FURNACE_FUEL:             u8 = 24;
-const CONTAINER_FURNACE_INGREDIENT:       u8 = 25;
-const CONTAINER_FURNACE_RESULT:           u8 = 26;
-const CONTAINER_HOTBAR_AND_INVENTORY:     u8 = 27;
-const CONTAINER_HOTBAR:                   u8 = 28;
-const CONTAINER_INVENTORY:                u8 = 29;
-const CONTAINER_OFFHAND:                  u8 = 34;
-const CONTAINER_BLAST_FURNACE_INGREDIENT: u8 = 45;
-const CONTAINER_SMOKER_INGREDIENT:        u8 = 46;
-const CONTAINER_BARREL:                   u8 = 53;
-const CONTAINER_SHULKER_BOX:              u8 = 54;
-const CONTAINER_CURSOR:                   u8 = 59;
-const CONTAINER_CREATED_OUTPUT:           u8 = 60;
+const CONTAINER_ARMOR:                    u8  = 6;
+const CONTAINER_LEVEL_ENTITY:             u8  = 7;
+const CONTAINER_COMBINED:                 u8  = 12;
+const CONTAINER_CRAFTING_INPUT:           u8  = 13;
+const CONTAINER_FURNACE_FUEL:             u8  = 24;
+const CONTAINER_FURNACE_INGREDIENT:       u8  = 25;
+const CONTAINER_FURNACE_RESULT:           u8  = 26;
+const CONTAINER_HOTBAR_AND_INVENTORY:     u8  = 27;
+const CONTAINER_HOTBAR:                   u8  = 28;
+const CONTAINER_INVENTORY:                u8  = 29;
+const CONTAINER_OFFHAND:                  u8  = 34;
+const CONTAINER_BLAST_FURNACE_INGREDIENT: u8  = 45;
+const CONTAINER_SMOKER_INGREDIENT:        u8  = 46;
+const CONTAINER_BARREL:                   u8  = 58;
+const CONTAINER_SHULKER_BOX:              u8  = 30;
+const PK_CHANGE_DIMENSION:                i32 = 0x3D;
+const CONTAINER_CURSOR:                   u8  = 59;
+const CONTAINER_CREATED_OUTPUT:           u8  = 60;
 
 // StackRequestAction IDs
 const STACK_ACT_TAKE:                     u8 = 0;

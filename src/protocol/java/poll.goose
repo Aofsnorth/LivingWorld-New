@@ -24,7 +24,8 @@ import protocol.java.handlers;
 import protocol.java.respawn;
 
 // Cap packets drained per connection per 50ms tick so a client burst cannot stall the server loop.
-const MAX_PACKETS_PER_TICK: i32 = 64;
+const MAX_PACKETS_PER_TICK: i32 = 256;
+const RX_BUF_CAP:           i64 = 131072;
 
 // Module-level scratch buffers reused across ticks/connections to avoid per-tick allocations.
 var g_poll_pkt:  u8[>..] = [];
@@ -231,17 +232,17 @@ fn poll(
             disconnect_java_conn(s, c, w, pmgr, drop_store, if c.tx_error { "connection reset" } else { "timed out" });
             continue;
         }
-        g_rx_tmp.clear();
-        let n = net::tcp_recv(c.fd, g_rx_tmp, 16384);
-        if n < 0 {
-            disconnect_java_conn(s, c, w, pmgr, drop_store, "");
-            continue;
-        }
-        if n > 0 {
-            let avail = 32768 - c.rx_buf.len;
-            let take = if g_rx_tmp.len < avail { g_rx_tmp.len } else { avail };
-            for i in take {
-                c.rx_buf.push(g_rx_tmp[i]);
+        let avail = RX_BUF_CAP - c.rx_buf.len;
+        if avail > 0 {
+            g_rx_tmp.clear();
+            let req = if avail < 16384 { avail } else { 16384 };
+            let n = net::tcp_recv(c.fd, g_rx_tmp, req);
+            if n < 0 {
+                disconnect_java_conn(s, c, w, pmgr, drop_store, "");
+                continue;
+            }
+            if n > 0 {
+                c.rx_buf.append(g_rx_tmp);
             }
         }
         var consumed:     i64 = 0;

@@ -189,7 +189,8 @@ fn nethernet_try_handle_udp(
                             let _ = net::udp_sendto(s.udp_fd, host, rport, dtls_out);
                         }
                     }
-                    if was_ready && !g_dtls[nn_slot].sctp.established {
+                    let is_sctp_reinit = app_data.len > SCTP_HEADER_LEN && app_data[SCTP_HEADER_LEN] == SCTP_CHUNK_INIT;
+                    if was_ready && !g_dtls[nn_slot].sctp.established && !is_sctp_reinit {
                         let spidx = g_nn.peers[nn_slot].peer_idx;
                         if spidx >= 0 && spidx < s.peers.len && s.peers[spidx].active {
                             s.peers[spidx].pending_disconnect = true;

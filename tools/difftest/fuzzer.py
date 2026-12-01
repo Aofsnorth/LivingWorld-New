@@ -857,8 +857,20 @@ def main() -> None:
             elif args.lw_bin:
                 if not os.path.isfile(args.lw_bin):
                     raise FileNotFoundError(f"LivingWorld binary not found: {args.lw_bin}")
+                lw_cmd = [args.lw_bin, "--no-tui"]
+                if args.lw_port != 25565:
+                    import tempfile
+                    lw_cfg = os.path.join(tempfile.gettempdir(), f"lw_fuzz_{args.lw_port}.yml")
+                    with open(lw_cfg, "w", encoding="utf-8") as cf:
+                        cf.write(
+                            f"server:\n  motd: LivingWorld Fuzz\n"
+                            f"world:\n  type: superflat\n  persistence: false\n"
+                            f"java:\n  enabled: true\n  host: \"{args.host}\"\n  port: {args.lw_port}\n"
+                            f"bedrock:\n  enabled: true\n  host: \"{args.host}\"\n  port: {args.lw_port + 1}\n"
+                        )
+                    lw_cmd.extend(["--config", lw_cfg])
                 lw_proc = subprocess.Popen(
-                    [args.lw_bin],
+                    lw_cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
