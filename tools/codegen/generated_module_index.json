@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "88128787b1cce697911ecd2cf7cfb07a7cfd2c67679eea110c984e8145c92aa8",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -98,9 +98,13 @@
       "src/gameplay/anticheat/types.goose",
       "src/gameplay/blocks.goose",
       "src/gameplay/combat.goose",
+      "src/gameplay/combat/damage.goose",
+      "src/gameplay/combat/types.goose",
+      "src/gameplay/combat/weapons.goose",
       "src/gameplay/container.goose",
       "src/gameplay/container/block_entities.goose",
       "src/gameplay/container/codec.goose",
+      "src/gameplay/container/codec_v3.goose",
       "src/gameplay/container/furnace.goose",
       "src/gameplay/container/hopper.goose",
       "src/gameplay/container/types.goose",
@@ -113,10 +117,15 @@
       "src/gameplay/crafting/matcher.goose",
       "src/gameplay/crafting/matcher_shapeless.goose",
       "src/gameplay/enchant.goose",
+      "src/gameplay/enchant/formulas.goose",
       "src/gameplay/enchant/rules.goose",
+      "src/gameplay/enchant/table.goose",
       "src/gameplay/enchant/types.goose",
       "src/gameplay/experience.goose",
       "src/gameplay/item.goose",
+      "src/gameplay/item/durability.goose",
+      "src/gameplay/item/properties.goose",
+      "src/gameplay/item/registry.goose",
       "src/gameplay/loot.goose",
       "src/gameplay/permission.goose",
       "src/gameplay/permission/engine.goose",
@@ -329,5 +338,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 317
 }
