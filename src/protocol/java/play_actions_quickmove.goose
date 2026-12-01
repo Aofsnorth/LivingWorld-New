@@ -1,6 +1,7 @@
 // Java Edition vanilla shift-click (QUICK_MOVE), double-click (PICKUP_ALL), and shared play constants.
 namespace java_proto;
 
+import gameplay.blocks;
 import gameplay.item;
 import gameplay.crafting;
 import gameplay.container;
@@ -28,6 +29,7 @@ const ENTITY_EVENT_OP_LEVEL_BASE: u8 = 24;
 // Java 26.3 (Protocol 777) minecraft:menu registry IDs used by container handlers.
 const MENU_TYPE_GENERIC_9X3:   i32 = 2;
 const MENU_TYPE_BLAST_FURNACE: i32 = 10;
+const MENU_TYPE_BREWING_STAND: i32 = 11;
 const MENU_TYPE_CRAFTING:      i32 = 12;
 const MENU_TYPE_ENCHANTMENT:   i32 = 13;
 const MENU_TYPE_FURNACE:       i32 = 14;
@@ -35,15 +37,18 @@ const MENU_TYPE_SHULKER_BOX:   i32 = 20;
 const MENU_TYPE_SMOKER:        i32 = 22;
 
 // Java 26.3 ContainerClick modes, special slots, and button indices.
-const CLICK_MODE_PICKUP:      i32 = 0;
-const CLICK_MODE_QUICK_MOVE:  i32 = 1;
-const CLICK_MODE_SWAP:        i32 = 2;
-const CLICK_MODE_THROW:       i32 = 4;
-const CLICK_MODE_QUICK_CRAFT: i32 = 5;
-const CLICK_MODE_PICKUP_ALL:  i32 = 6;
-const CONTAINER_SLOT_OUTSIDE: i16 = -999;
-const SWAP_BUTTON_OFFHAND:    i8  = 40;
-const CHEST_SLOT_COUNT:       i64 = 27;
+const CLICK_MODE_PICKUP:       i32 = 0;
+const CLICK_MODE_QUICK_MOVE:   i32 = 1;
+const CLICK_MODE_SWAP:         i32 = 2;
+const CLICK_MODE_THROW:        i32 = 4;
+const CLICK_MODE_QUICK_CRAFT:  i32 = 5;
+const CLICK_MODE_PICKUP_ALL:   i32 = 6;
+const CONTAINER_SLOT_OUTSIDE:  i16 = -999;
+const SWAP_BUTTON_OFFHAND:     i8  = 40;
+const CHEST_SLOT_COUNT:        i64 = 27;
+const BREWING_BOTTLE_COUNT:    i64 = 3;
+const BREWING_SLOT_INGREDIENT: i16 = 3;
+const BREWING_SLOT_FUEL:       i16 = 4;
 
 // Java 26.3 Serverbound Play packet IDs not declared in java_packets::constants.
 const SB_PLAY_CHUNK_BATCH_RECEIVED: i32 = 11; // 0x0B minecraft:chunk_batch_received
@@ -262,4 +267,80 @@ fn apply_double_click_player_inv(c: JavaConn&, p: player::Player&) {
             let _ = merge_into_slot(c.cursor, p.inventory[i]);
         }
     }
+}
+
+// Vanilla Java 26.3 BrewingStandMenu.PotionSlot.mayPlaceItem predicate.
+fn is_brewing_bottle_item(item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    let nm = item::props(item_id).name;
+    return nm == "minecraft:potion"
+        || nm == "minecraft:splash_potion"
+        || nm == "minecraft:lingering_potion"
+        || nm == "minecraft:glass_bottle";
+}
+
+// Vanilla Java 26.3 BrewingStandMenu.FuelSlot.mayPlaceItem predicate.
+fn is_brewing_fuel_item(item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    return item::props(item_id).name == "minecraft:blaze_powder";
+}
+
+// Vanilla Java 26.3 BrewingStandMenu.IngredientsSlot predicate.
+fn is_brewing_ingredient_item(item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    let nm = item::props(item_id).name;
+    return nm == "minecraft:nether_wart"
+        || nm == "minecraft:redstone"
+        || nm == "minecraft:glowstone_dust"
+        || nm == "minecraft:fermented_spider_eye"
+        || nm == "minecraft:gunpowder"
+        || nm == "minecraft:dragon_breath"
+        || nm == "minecraft:sugar"
+        || nm == "minecraft:blaze_powder"
+        || nm == "minecraft:glistering_melon_slice"
+        || nm == "minecraft:ghast_tear"
+        || nm == "minecraft:magma_cream"
+        || nm == "minecraft:golden_carrot"
+        || nm == "minecraft:pufferfish"
+        || nm == "minecraft:spider_eye"
+        || nm == "minecraft:rabbit_foot"
+        || nm == "minecraft:phantom_membrane"
+        || nm == "minecraft:turtle_helmet"
+        || nm == "minecraft:stone"
+        || nm == "minecraft:slime_block"
+        || nm == "minecraft:cobweb"
+        || nm == "minecraft:breeze_rod";
+}
+
+// Map an occupied bottle ItemStack into a container::PotionSlot for brewing_bottle_mask().
+fn potion_slot_from_item(stack: item::ItemStack) -> container::PotionSlot {
+    if item::is_empty(stack) { return container::PotionSlot {}; }
+    let nm = item::props(stack.item_id).name;
+    return container::PotionSlot {
+        kind:         container::PotionKind.Water,
+        is_splash:    nm == "minecraft:splash_potion",
+        is_lingering: nm == "minecraft:lingering_potion",
+    };
+}
+
+// Resolve canonical Java 26.3 minecraft:brewing_stand[has_bottle_0=...,has_bottle_1=...,has_bottle_2=...]
+// block state ID from container::brewing_bottle_mask() bitmask (bit 0..2), or -1 if unavailable.
+fn brewing_stand_state_for_mask(mask: u8) -> i32 {
+    let b0 = (mask & 1) != 0;
+    let b1 = (mask & 2) != 0;
+    let b2 = (mask & 4) != 0;
+    if b0 {
+        if b1 {
+            if b2 { return blocks::id_by_state_str("minecraft:brewing_stand[has_bottle_0=true,has_bottle_1=true,has_bottle_2=true]"); }
+            return blocks::id_by_state_str("minecraft:brewing_stand[has_bottle_0=true,has_bottle_1=true,has_bottle_2=false]");
+        }
+        if b2 { return blocks::id_by_state_str("minecraft:brewing_stand[has_bottle_0=true,has_bottle_1=false,has_bottle_2=true]"); }
+        return blocks::id_by_state_str("minecraft:brewing_stand[has_bottle_0=true,has_bottle_1=false,has_bottle_2=false]");
+    }
+    if b1 {
+        if b2 { return blocks::id_by_state_str("minecraft:brewing_stand[has_bottle_0=false,has_bottle_1=true,has_bottle_2=true]"); }
+        return blocks::id_by_state_str("minecraft:brewing_stand[has_bottle_0=false,has_bottle_1=true,has_bottle_2=false]");
+    }
+    if b2 { return blocks::id_by_state_str("minecraft:brewing_stand[has_bottle_0=false,has_bottle_1=false,has_bottle_2=true]"); }
+    return blocks::id_by_state_str("minecraft:brewing_stand[has_bottle_0=false,has_bottle_1=false,has_bottle_2=false]");
 }
