@@ -2232,6 +2232,23 @@ fn test_bedrock_terracotta_and_door_blockconv() {
     let warp_r_rid = blockconv::canonical_to_bedrock(warp_r);
     assert(warp_r_rid == blockconv::canonical_to_bedrock(warp_l) + 16);
     assert(blockconv::canonical_to_bedrock(blockconv::bedrock_to_canonical(warp_r_rid)) == warp_r_rid);
+
+    // 3. Crossplay furnace lit/unlit sync preserves non-default horizontal facing (south = 6886 <-> 6885).
+    var fw = world::World {};
+    world::init(fw, config::WorldConfig { world_type: "superflat", persistence: false }, 42);
+    var fcontainers = container::Store {};
+    var fjsrv = java_proto::Server {};
+    var fbsrv = bedrock_proto::Server {};
+    let furn_south_unlit = blocks::id_by_state_str("minecraft:furnace[facing=south,lit=false]") as u16;
+    let furn_south_lit = blocks::id_by_state_str("minecraft:furnace[facing=south,lit=true]") as u16;
+    world::set_block(fw, 2, 4, 2, furn_south_unlit);
+    let fidx = container::ensure_furnace(fcontainers, 2, 4, 2);
+    fcontainers.furnaces[fidx].burn_ticks = 20;
+    assert(crossplay::sync_furnace_block_states(fcontainers, fw, fjsrv, fbsrv) == 1);
+    assert(world::get_block(fw, 2, 4, 2) == furn_south_lit);
+    fcontainers.furnaces[fidx].burn_ticks = 0;
+    assert(crossplay::sync_furnace_block_states(fcontainers, fw, fjsrv, fbsrv) == 1);
+    assert(world::get_block(fw, 2, 4, 2) == furn_south_unlit);
 }
 
 fn test_bedrock_leave_broadcast_to_java() {
