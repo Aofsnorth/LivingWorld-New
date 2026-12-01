@@ -408,13 +408,17 @@ fn test_core_vanilla_commands_dispatch() {
 
     // Registry backward compatibility + extended count
     assert(command::spec_count() == 23);
-    assert(command::total_spec_count() == 32);
+    assert(command::total_spec_count() == 34);
     let _, ok_gr = command::find_spec("gamerule");
     assert(ok_gr);
     let _, ok_adv = command::find_spec("advancement");
     assert(ok_adv);
     let _, ok_rec = command::find_spec("recipe");
     assert(ok_rec);
+    let _, ok_dmg = command::find_spec("damage");
+    assert(ok_dmg);
+    let _, ok_exe = command::find_spec("execute");
+    assert(ok_exe);
 }
 
 fn test_summon_zombie_id_and_centering() {
@@ -578,6 +582,337 @@ fn test_tick_freeze_step_rate_and_packets() {
     assert(wire_step[0] == 3 && wire_step[1] == 0x83 && wire_step[2] == 0x01 && wire_step[3] == 5);
 }
 
+fn test_pl8_brigadier_parser() {
+    // Boolean parser (strict Brigadier true/false)
+    let b1, ok_b1 = command::parse_bool("true");
+    assert(ok_b1 && b1);
+    let b2, ok_b2 = command::parse_bool("false");
+    assert(ok_b2 && !b2);
+    let _, ok_b3 = command::parse_bool("True");
+    assert(!ok_b3);
+    let _, ok_b4 = command::parse_bool("1");
+    assert(!ok_b4);
+
+    // Bounded int/float/double range parsers
+    let iv, ok_iv = command::parse_i32_bounded("42", 0, 100);
+    assert(ok_iv && iv == 42);
+    let _, ok_iv_lo = command::parse_i32_bounded("-1", 0, 100);
+    assert(!ok_iv_lo);
+    let _, ok_iv_hi = command::parse_i32_bounded("101", 0, 100);
+    assert(!ok_iv_hi);
+
+    let fv, ok_fv = command::parse_f32_bounded("1.5", 0.0, 2.0);
+    assert(ok_fv && abs((fv as f64) - 1.5) < 0.001);
+    let _, ok_fv_hi = command::parse_f32_bounded("2.5", 0.0, 2.0);
+    assert(!ok_fv_hi);
+
+    let dv, ok_dv = command::parse_f64_bounded("-12.25", -20.0, 20.0);
+    assert(ok_dv && abs(dv - -12.25) < 0.0001);
+    let _, ok_dv_bad = command::parse_f64_bounded("abc", -20.0, 20.0);
+    assert(!ok_dv_bad);
+
+    // Resource locations
+    let rl1, ok_rl1 = command::parse_resource_location("stone");
+    assert(ok_rl1 && rl1.ns == "minecraft" && rl1.path == "stone");
+    let rl2, ok_rl2 = command::parse_resource_location("custom_ns:blocks/oak_log.v2-1");
+    assert(ok_rl2 && rl2.ns == "custom_ns" && rl2.path == "blocks/oak_log.v2-1");
+    let _, ok_rl_bad1 = command::parse_resource_location("Minecraft:Stone");
+    assert(!ok_rl_bad1);
+    let _, ok_rl_bad2 = command::parse_resource_location("a:b:c");
+    assert(!ok_rl_bad2);
+    let _, ok_rl_bad3 = command::parse_resource_location("minecraft:");
+    assert(!ok_rl_bad3);
+
+    // Local ^ coordinates & mixed-coordinate rejection
+    // Yaw=0 (facing +Z South), Pitch=0: ^1=East(+X), ^0=Up(+Y), ^5=Forward(+Z)
+    let lx1, ly1, lz1, ok_l1 = command::parse_vec3_coords("^1", "^2", "^5", 10.0, 64.0, 20.0, 0.0, 0.0, false);
+    assert(ok_l1 && abs(lx1 - 11.0) < 0.001 && abs(ly1 - 66.0) < 0.001 && abs(lz1 - 25.0) < 0.001);
+    // Yaw=90 (facing -X West), Pitch=0: ^2=Left(+Z South), ^0=Up, ^4=Forward(-X West)
+    let lx2, ly2, lz2, ok_l2 = command::parse_vec3_coords("^2", "^", "^4", 10.0, 64.0, 20.0, 90.0, 0.0, false);
+    assert(ok_l2 && abs(lx2 - 6.0) < 0.001 && abs(ly2 - 64.0) < 0.001 && abs(lz2 - 22.0) < 0.001);
+    // Mixing ^ and ~ or absolute MUST fail
+    let _, _, _, ok_mix = command::parse_vec3_coords("^1", "~", "0", 0.0, 64.0, 0.0, 0.0, 0.0, false);
+    assert(!ok_mix);
+
+    // Quoted strings with escapes
+    let qs1, ok_qs1 = command::parse_quoted_string("\"hello \\\"world\\\"\"");
+    assert(ok_qs1 && qs1 == "hello \"world\"");
+    let qs2, ok_qs2 = command::parse_quoted_string("'single \\'quoted\\''");
+    assert(ok_qs2 && qs2 == "single 'quoted'");
+    let _, ok_qs_bad = command::parse_quoted_string("\"unterminated");
+    assert(!ok_qs_bad);
+
+    // Block predicates
+    let bp1, ok_bp1 = command::parse_block_predicate("minecraft:stone");
+    assert(ok_bp1 && !bp1.is_tag && bp1.block_id == blocks::STONE);
+    let bp2, ok_bp2 = command::parse_block_predicate("oak_planks[facing=north,half=top]{Custom:1b}");
+    assert(ok_bp2 && bp2.has_props && bp2.prop_count == 2 && bp2.has_nbt);
+    let bp3, ok_bp3 = command::parse_block_predicate("#minecraft:logs");
+    assert(ok_bp3 && bp3.is_tag && bp3.id.path == "logs");
+    let _, ok_bp_bad = command::parse_block_predicate("minecraft:nonexistent_block_xyz");
+    assert(!ok_bp_bad);
+
+    // Item predicates
+    let ip1, ok_ip1 = command::parse_item_predicate("minecraft:diamond_sword[damage=5]");
+    assert(ok_ip1 && !ip1.is_tag && ip1.item_id != item::ITEM_AIR && ip1.has_components);
+    let ip2, ok_ip2 = command::parse_item_predicate("#minecraft:planks");
+    assert(ok_ip2 && ip2.is_tag && ip2.id.path == "planks");
+    let _, ok_ip_bad = command::parse_item_predicate("minecraft:nonexistent_item_xyz");
+    assert(!ok_ip_bad);
+
+    // SNBT validation
+    let sk1, ok_sk1 = command::parse_snbt("{Health:20.0f,Invulnerable:1b,Tags:[\"boss\",\"arena\"],Pos:[I;1,2,3]}");
+    let is_cmp = match sk1 { Compound => true, _ => false };
+    assert(ok_sk1 && is_cmp);
+    let sk2, ok_sk2 = command::parse_snbt("[B;1b,0b,1b]");
+    let is_ba = match sk2 { ByteArray => true, _ => false };
+    assert(ok_sk2 && is_ba);
+    let _, ok_sk_bad = command::parse_snbt("{unclosed:[1,2}");
+    assert(!ok_sk_bad);
+
+    // Tokenizer keeps bracketed selectors & SNBT with spaces intact
+    let toks = command::tokenize_args("execute if entity @e[type=zombie, limit=1] run say \"hi there\"");
+    assert(toks.tokens.len == 7);
+    assert(toks.tokens[3] == "@e[type=zombie, limit=1]");
+    assert(toks.tokens[6] == "hi there");
+}
+
+fn test_pl8_selectors_26_3() {
+    command::reset_selector_meta();
+    var pmgr = player::Manager {};
+    let s_idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let a_idx = player::spawn_player(pmgr, "Alex", version::Edition.Java, 8.0, 64.0, 0.0, 1);
+    let b_idx = player::spawn_player(pmgr, "Bob", version::Edition.Java, 25.0, 64.0, 0.0, 0);
+    pmgr.players[s_idx].yaw = 0.0;
+    pmgr.players[s_idx].pitch = 0.0;
+    pmgr.players[a_idx].yaw = 170.0;
+    pmgr.players[a_idx].pitch = -30.0;
+    pmgr.players[b_idx].yaw = -170.0;
+    pmgr.players[b_idx].pitch = 45.0;
+
+    // Tags & Teams
+    command::add_entity_tag("Alex", "vip");
+    command::add_entity_tag("Bob", "runner");
+    command::set_entity_team("Alex", "red");
+    command::set_entity_team("Bob", "blue");
+
+    // Java 26.3 @n (nearest single entity)
+    let tn, ok_tn = command::resolve_targets(pmgr, "Steve", "@n");
+    assert(ok_tn && tn.indices.len == 1 && tn.indices[0] == s_idx);
+    let tn_not, ok_tn2 = command::resolve_targets(pmgr, "Steve", "@n[name=!Steve]");
+    assert(ok_tn2 && tn_not.indices.len == 1 && tn_not.indices[0] == a_idx);
+
+    // Volume box x/y/z + dx/dy/dz
+    let t_box, ok_box = command::resolve_targets(pmgr, "Steve", "@a[x=5,y=63,z=-2,dx=5,dy=3,dz=4]");
+    assert(ok_box && t_box.indices.len == 1 && t_box.indices[0] == a_idx);
+    let t_neg_box, ok_nbox = command::resolve_targets(pmgr, "Steve", "@a[x=10,y=64,z=0,dx=-5,dy=0,dz=0]");
+    assert(ok_nbox && t_neg_box.indices.len == 1 && t_neg_box.indices[0] == a_idx);
+
+    // tag / !tag / empty tag= / tag=!
+    let t_vip, ok_vip = command::resolve_targets(pmgr, "Steve", "@a[tag=vip]");
+    assert(ok_vip && t_vip.indices.len == 1 && t_vip.indices[0] == a_idx);
+    let t_nvip, ok_nvip = command::resolve_targets(pmgr, "Steve", "@a[tag=!vip]");
+    assert(ok_nvip && t_nvip.indices.len == 2);
+    let t_notag, ok_nt = command::resolve_targets(pmgr, "Steve", "@a[tag=]");
+    assert(ok_nt && t_notag.indices.len == 1 && t_notag.indices[0] == s_idx);
+    let t_anytag, ok_at = command::resolve_targets(pmgr, "Steve", "@a[tag=!]");
+    assert(ok_at && t_anytag.indices.len == 2);
+
+    // team / !team / empty team= / team=!
+    let t_red, ok_red = command::resolve_targets(pmgr, "Steve", "@a[team=red]");
+    assert(ok_red && t_red.indices.len == 1 && t_red.indices[0] == a_idx);
+    let t_nred, ok_nred = command::resolve_targets(pmgr, "Steve", "@a[team=!red]");
+    assert(ok_nred && t_nred.indices.len == 2);
+    let t_noteam, ok_ntm = command::resolve_targets(pmgr, "Steve", "@a[team=]");
+    assert(ok_ntm && t_noteam.indices.len == 1 && t_noteam.indices[0] == s_idx);
+    let t_anyteam, ok_atm = command::resolve_targets(pmgr, "Steve", "@a[team=!]");
+    assert(ok_atm && t_anyteam.indices.len == 2);
+
+    // x_rotation (pitch) & y_rotation (yaw, including wrap-around 135..-135)
+    let t_xr, ok_xr = command::resolve_targets(pmgr, "Steve", "@a[x_rotation=-40..-10]");
+    assert(ok_xr && t_xr.indices.len == 1 && t_xr.indices[0] == a_idx);
+    let t_yr_wrap, ok_yrw = command::resolve_targets(pmgr, "Steve", "@a[y_rotation=135..-135]");
+    assert(ok_yrw && t_yr_wrap.indices.len == 2);
+    let t_yr_0, ok_yr0 = command::resolve_targets(pmgr, "Steve", "@a[y_rotation=-10..10]");
+    assert(ok_yr0 && t_yr_0.indices.len == 1 && t_yr_0.indices[0] == s_idx);
+
+    // Negated gamemode & negated type
+    let t_ngm, ok_ngm = command::resolve_targets(pmgr, "Steve", "@a[gamemode=!creative]");
+    assert(ok_ngm && t_ngm.indices.len == 2);
+    let t_ntype, ok_ntype = command::resolve_targets(pmgr, "Steve", "@e[type=!player]");
+    assert(ok_ntype && t_ntype.indices.len == 0);
+}
+
+fn test_pl8_execute_subcommands() {
+    command::reset_scores();
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26377);
+    var pmgr = player::Manager {};
+    let s_idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let a_idx = player::spawn_player(pmgr, "Alex", version::Edition.Java, 12.0, 64.0, 4.0, 0);
+    pmgr.players[a_idx].xp_state.level = 9;
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_GAMEMASTER);
+    permission::set_op_level(perms, "Alex", permission::OP_LEVEL_GAMEMASTER);
+
+    // execute as <target> run ...
+    let e_as = command::dispatch("Steve", false, "/execute as Alex run gamemode creative @s", w, pmgr, perms);
+    assert(e_as.ok && pmgr.players[a_idx].gamemode == 1 && pmgr.players[s_idx].gamemode == 0);
+
+    // execute at <target> run setblock ~ ~1 ~ stone (does NOT move Steve)
+    let e_at = command::dispatch("Steve", false, "/execute at Alex run setblock ~ ~1 ~ stone", w, pmgr, perms);
+    assert(e_at.ok && world::get_block(w, 12, 65, 4) == blocks::STONE);
+    assert(abs(pmgr.players[s_idx].x - 0.0) < 0.001);
+
+    // execute positioned + rotated + local ^ coords
+    let e_pos = command::dispatch(
+        "Steve",
+        false,
+        "/execute positioned 20 70 20 rotated 0 0 run setblock ^ ^ ^3 gold_block",
+        w,
+        pmgr,
+        perms,
+    );
+    let gold_id = blocks::id_by_name("gold_block");
+    let iron_id = blocks::id_by_name("iron_block");
+    let em_id = blocks::id_by_name("emerald_block");
+    assert(e_pos.ok && world::get_block(w, 20, 70, 23) == gold_id);
+
+    // execute facing + anchored eyes + align xyz
+    let e_face = command::dispatch(
+        "Steve",
+        false,
+        "/execute positioned 10 70 10 facing 10 70 20 run setblock ^ ^ ^2 iron_block",
+        w,
+        pmgr,
+        perms,
+    );
+    assert(e_face.ok && world::get_block(w, 10, 70, 12) == iron_id);
+
+    let e_align = command::dispatch(
+        "Steve",
+        false,
+        "/execute positioned 10.8 70.9 10.3 align xyz anchored eyes run setblock ~ ~ ~ emerald_block",
+        w,
+        pmgr,
+        perms,
+    );
+    assert(e_align.ok && world::get_block(w, 10, 70, 10) == em_id);
+
+    // execute in <dimension> + if/unless dimension
+    let e_dim1 = command::dispatch("Steve", false, "/execute in minecraft:the_nether if dimension minecraft:the_nether", w, pmgr, perms);
+    assert(e_dim1.ok && e_dim1.arg_i32 == 1);
+    let e_dim2 = command::dispatch("Steve", false, "/execute in minecraft:the_nether unless dimension minecraft:overworld", w, pmgr, perms);
+    assert(e_dim2.ok && e_dim2.arg_i32 == 1);
+    let e_dim3 = command::dispatch("Steve", false, "/execute in minecraft:the_nether if dimension minecraft:overworld", w, pmgr, perms);
+    assert(!e_dim3.ok && e_dim3.arg_i32 == 0);
+
+    // execute if/unless block & blocks
+    let e_blk1 = command::dispatch("Steve", false, "/execute if block 20 70 23 gold_block", w, pmgr, perms);
+    assert(e_blk1.ok && e_blk1.arg_i32 == 1);
+    let e_blk2 = command::dispatch("Steve", false, "/execute unless block 20 70 23 stone", w, pmgr, perms);
+    assert(e_blk2.ok && e_blk2.arg_i32 == 1);
+    let e_blks1 = command::dispatch("Steve", false, "/execute if blocks 20 70 23 20 70 23 20 70 23 all", w, pmgr, perms);
+    assert(e_blks1.ok && e_blks1.arg_i32 == 1);
+    let e_blks2 = command::dispatch("Steve", false, "/execute if blocks 20 70 23 20 70 23 10 70 12 all", w, pmgr, perms);
+    assert(!e_blks2.ok && e_blks2.arg_i32 == 0);
+
+    // execute if entity
+    let e_ent = command::dispatch("Steve", false, "/execute if entity @a[gamemode=creative]", w, pmgr, perms);
+    assert(e_ent.ok && e_ent.arg_i32 == 1);
+
+    // execute if score (matches & comparison) + store result/success score
+    command::set_score("Steve", "pts", 15);
+    command::set_score("Alex", "pts", 10);
+    let e_sc1 = command::dispatch("Steve", false, "/execute if score Steve pts matches 10..20", w, pmgr, perms);
+    assert(e_sc1.ok && e_sc1.arg_i32 == 1);
+    let e_sc2 = command::dispatch("Steve", false, "/execute if score Steve pts > Alex pts", w, pmgr, perms);
+    assert(e_sc2.ok && e_sc2.arg_i32 == 1);
+    let e_sc3 = command::dispatch("Steve", false, "/execute if score Steve pts < Alex pts", w, pmgr, perms);
+    assert(!e_sc3.ok && e_sc3.arg_i32 == 0);
+
+    let e_store_res = command::dispatch("Steve", false, "/execute store result score Steve out run xp query Alex levels", w, pmgr, perms);
+    assert(e_store_res.ok);
+    let sv, ok_sv = command::get_score("Steve", "out");
+    assert(ok_sv && sv == 9);
+
+    let e_store_ok = command::dispatch("Steve", false, "/execute store success score Steve flag if block 20 70 23 gold_block", w, pmgr, perms);
+    assert(e_store_ok.ok);
+    let fv, ok_fv = command::get_score("Steve", "flag");
+    assert(ok_fv && fv == 1);
+}
+
+fn test_pl8_damage_command() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26388);
+    var pmgr = player::Manager {};
+    let s_idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let a_idx = player::spawn_player(pmgr, "Alex", version::Edition.Java, 5.0, 64.0, 0.0, 0);
+    let c_idx = player::spawn_player(pmgr, "Crea", version::Edition.Java, 20.0, 64.0, 0.0, 1);
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_GAMEMASTER);
+    permission::set_op_level(perms, "Alex", 1);
+
+    // OP level 1 denied, OP level 2 allowed
+    assert(!command::dispatch("Alex", false, "/damage Steve 2", w, pmgr, perms).ok);
+
+    // Basic /damage <target> <amount> (defaults to generic)
+    let d1 = command::dispatch("Steve", false, "/damage Alex 4", w, pmgr, perms);
+    let is_dt = match d1.action { DamageTarget => true, _ => false };
+    assert(d1.ok && is_dt && abs((pmgr.players[a_idx].health as f64) - 16.0) < 0.01);
+    assert(d1.extra_text == "generic");
+
+    // Invulnerability window blocks second non-bypass hit, cleared allows next
+    let d_invuln = command::dispatch("Steve", false, "/damage Alex 4 minecraft:cactus", w, pmgr, perms);
+    assert(!d_invuln.ok);
+    pmgr.players[a_idx].invuln_ticks = 0;
+
+    // Creative player blocked by normal damage, hit by out_of_world
+    assert(!command::dispatch("Steve", false, "/damage Crea 5 generic", w, pmgr, perms).ok);
+    let d_void = command::dispatch("Steve", false, "/damage Crea 5 minecraft:out_of_world", w, pmgr, perms);
+    assert(d_void.ok && abs((pmgr.players[c_idx].health as f64) - 15.0) < 0.01);
+
+    // Fire resistance blocks #minecraft:is_fire
+    assert(command::dispatch("Steve", false, "/effect give Alex fire_resistance 10 0", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/damage Alex 4 in_fire", w, pmgr, perms).ok);
+
+    // /damage ... at <x> <y> <z> (including relative coords)
+    let d_at = command::dispatch("Steve", false, "/damage Alex 2 magic at ~3 ~ ~-1", w, pmgr, perms);
+    assert(d_at.ok && abs(d_at.fx - 3.0) < 0.001 && abs(d_at.fy - 64.0) < 0.001 && abs(d_at.fz - -1.0) < 0.001);
+    pmgr.players[a_idx].invuln_ticks = 0;
+
+    // /damage ... by <entity> [from <cause>]
+    let d_by = command::dispatch("Steve", false, "/damage Alex 2 player_attack by Steve", w, pmgr, perms);
+    assert(d_by.ok && pmgr.players[a_idx].last_attacker == "Steve");
+    pmgr.players[a_idx].invuln_ticks = 0;
+
+    let d_from = command::dispatch("Steve", false, "/damage Alex 2 arrow by Steve from Crea", w, pmgr, perms);
+    assert(d_from.ok && pmgr.players[a_idx].last_attacker == "Crea");
+
+    // Validation errors: unknown type, negative amount, multi-target selector
+    assert(!command::dispatch("Steve", false, "/damage Alex 4 fake_damage_type", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/damage Alex -1 generic", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/damage @a 2 generic", w, pmgr, perms).ok);
+
+    // Mob targeting + @n across players and mobs via dispatch_with_mobs
+    var mobs = mob::Store {};
+    let z_eid = mob::spawn_by_name(mobs, "zombie", 2.0, 64.0, 0.0);
+    let z_idx = mob::find_by_entity_id(mobs, z_eid);
+    assert(z_idx >= 0);
+    let z_hp0 = mobs.mobs[z_idx].health;
+    let dm1 = command::dispatch_with_mobs("Steve", false, "/damage @e[type=zombie,limit=1] 5 player_attack by Steve", w, pmgr, mobs, perms);
+    assert(dm1.ok && mobs.mobs[z_idx].health < z_hp0);
+    mobs.mobs[z_idx].invuln_ticks = 0;
+
+    // @n[type=!player] targets nearest mob; @n targets nearest single entity (Steve at dist 0)
+    let dm_n_mob = command::dispatch_with_mobs("Steve", false, "/damage @n[type=!player] 3 generic", w, pmgr, mobs, perms);
+    assert(dm_n_mob.ok);
+    let dm_n_any = command::dispatch_with_mobs("Steve", false, "/damage @n 2 generic", w, pmgr, mobs, perms);
+    assert(dm_n_any.ok && abs((pmgr.players[s_idx].health as f64) - 18.0) < 0.01);
+}
+
 fn run_all() {
     test_parser_coords_and_target_selectors();
     test_gamerules_vanilla_26_3();
@@ -586,6 +921,10 @@ fn run_all() {
     test_core_vanilla_commands_dispatch();
     test_summon_zombie_id_and_centering();
     test_tick_freeze_step_rate_and_packets();
+    test_pl8_brigadier_parser();
+    test_pl8_selectors_26_3();
+    test_pl8_execute_subcommands();
+    test_pl8_damage_command();
     print("[PASS] test_area11_commands");
 }
 

@@ -129,6 +129,8 @@ fn mob_matches_filter(m: mob::MobEntity&, f: SelectorFilter&, ox: f64, oy: f64, 
             if !matched { return false; }
         }
     }
+    if !pos_in_selector_box(m.x, m.y, m.z, ox, oy, oz, f) { return false; }
+    if !rot_matches_filter(m.yaw, m.head_pitch, f) { return false; }
     if f.has_dist_min || f.has_dist_max {
         let dx = m.x - ox;
         let dy = m.y - oy;
@@ -140,7 +142,7 @@ fn mob_matches_filter(m: mob::MobEntity&, f: SelectorFilter&, ox: f64, oy: f64, 
     return true;
 }
 
-// Resolve an @e[...] target selector against living mobs in mob::Store.
+// Resolve an @e[...] or @n[...] target selector against living mobs in mob::Store.
 fn resolve_mob_targets(
     mobs:   mob::Store&,
     pmgr:   player::Manager&,
@@ -153,7 +155,7 @@ fn resolve_mob_targets(
 
     let f, ok = parse_selector(token);
     if !ok { return out, false; }
-    if f.kind != 'e' { return out, true; }
+    if f.kind != 'e' && f.kind != 'n' { return out, true; }
 
     var ox, oy, oz = sender_pos(pmgr, sender);
     if f.has_x { ox = f.ox; }
@@ -175,7 +177,11 @@ fn resolve_mob_targets(
 
     var sort_m = f.sort_mode;
     if sort_m == SELECTOR_SORT_DEFAULT {
-        sort_m = SELECTOR_SORT_ARBITRARY;
+        if f.kind == 'n' {
+            sort_m = SELECTOR_SORT_NEAREST;
+        } else {
+            sort_m = SELECTOR_SORT_ARBITRARY;
+        }
     }
     if sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST {
         var i: i64 = 1;
@@ -208,8 +214,10 @@ fn resolve_mob_targets(
     }
 
     var max_out = cand_idx.len;
-    if f.has_limit && f.limit < max_out {
-        max_out = f.limit;
+    if f.has_limit {
+        if f.limit < max_out { max_out = f.limit; }
+    } else if f.kind == 'n' {
+        if max_out > 1 { max_out = 1; }
     }
     for i in max_out {
         out.indices.push(cand_idx[i]);
@@ -270,10 +278,19 @@ fn parse_damage_args(
                 return parsed, false;
             }
             let sx, sy, sz = sender_pos(pmgr, sender);
-            let ax, ox = parse_coord_f64(args.tokens[5], sx);
-            let ay, oy = parse_coord_f64(args.tokens[6], sy);
-            let az, oz = parse_coord_f64(args.tokens[7], sz);
-            if !ox || !oy || !oz {
+            let syaw, spitch = sender_rot(pmgr, sender);
+            let ax, ay, az, ok_pos = parse_vec3_coords(
+                args.tokens[5],
+                args.tokens[6],
+                args.tokens[7],
+                sx,
+                sy,
+                sz,
+                syaw,
+                spitch,
+                false,
+            );
+            if !ok_pos {
                 let _ = fail_cmd(res, "Invalid location coordinates for /damage ... at <x> <y> <z>");
                 return parsed, false;
             }
@@ -328,6 +345,56 @@ fn resolve_single_player_source(
     return targets.indices[0], true;
 }
 
+// Resolve a single entity (player OR mob), handling @n by picking the single nearest entity across both.
+// Returns (is_player, idx, ok).
+fn resolve_single_entity_with_mobs(
+    pmgr:   player::Manager&,
+    mobs:   mob::Store&,
+    sender: const u8[:],
+    token:  const u8[:],
+    res:    CommandResult&,
+) -> bool, i64, bool {
+    let p_targets, ok_pt = resolve_targets(pmgr, sender, token);
+    let m_targets, ok_mt = resolve_mob_targets(mobs, pmgr, sender, token);
+    if !ok_pt || !ok_mt {
+        let _ = fail_cmd(res, "Invalid entity selector");
+        return false, -1, false;
+    }
+    // For @n, pick the single nearest entity across both players and mobs.
+    if token.len >= 2 && token[0] == '@' && ascii_lower(token[1]) == 'n' {
+        if p_targets.indices.len == 1 && m_targets.indices.len == 1 {
+            let sx, sy, sz = sender_pos(pmgr, sender);
+            let pi = p_targets.indices[0];
+            let mi = m_targets.indices[0];
+            let pdx = pmgr.players[pi].x - sx;
+            let pdy = pmgr.players[pi].y - sy;
+            let pdz = pmgr.players[pi].z - sz;
+            let mdx = mobs.mobs[mi].x - sx;
+            let mdy = mobs.mobs[mi].y - sy;
+            let mdz = mobs.mobs[mi].z - sz;
+            let pd2 = pdx * pdx + pdy * pdy + pdz * pdz;
+            let md2 = mdx * mdx + mdy * mdy + mdz * mdz;
+            if pd2 <= md2 {
+                return true, pi, true;
+            }
+            return false, mi, true;
+        }
+    }
+    let total = p_targets.indices.len + m_targets.indices.len;
+    if total == 0 {
+        let _ = fail_cmd(res, "No entity was found");
+        return false, -1, false;
+    }
+    if total > 1 {
+        let _ = fail_cmd(res, "Only one entity is allowed, but the provided selector allows more than one");
+        return false, -1, false;
+    }
+    if p_targets.indices.len == 1 {
+        return true, p_targets.indices[0], true;
+    }
+    return false, m_targets.indices[0], true;
+}
+
 fn apply_damage_to_player(
     p:             player::Player&,
     parsed:        ParsedDamageCmd&,
@@ -359,12 +426,10 @@ fn apply_damage_to_player(
             }
             dealt = parsed.amount;
         } else {
-            dealt = player::apply_damage_with_epf_cause(p, parsed.amount, false, bypass_armor, 0, parsed.dtype);
+            player::record_damage_cause(p, parsed.dtype, attacker_name);
+            dealt = player::apply_damage_with_epf(p, parsed.amount, false, bypass_armor, 0);
             if dealt <= 0.0 {
                 return fail_cmd(res, "Unable to apply damage");
-            }
-            if attacker_name.len > 0 {
-                player::record_damage_cause(p, parsed.dtype, attacker_name);
             }
         }
     }
@@ -511,18 +576,8 @@ fn dispatch_damage_with_mobs(
     let parsed, ok_parse = parse_damage_args(args, nargs, pmgr, sender, res);
     if !ok_parse { return true; }
 
-    let p_targets, ok_pt = resolve_targets(pmgr, sender, args.tokens[1]);
-    let m_targets, ok_mt = resolve_mob_targets(mobs, pmgr, sender, args.tokens[1]);
-    if !ok_pt || !ok_mt {
-        return fail_cmd(res, "Invalid entity selector");
-    }
-    let total_targets = p_targets.indices.len + m_targets.indices.len;
-    if total_targets == 0 {
-        return fail_cmd(res, "No entity was found");
-    }
-    if total_targets > 1 {
-        return fail_cmd(res, "Only one entity is allowed, but the provided selector allows more than one");
-    }
+    let tgt_is_player, tgt_idx, ok_tgt = resolve_single_entity_with_mobs(pmgr, mobs, sender, args.tokens[1], res);
+    if !ok_tgt { return true; }
 
     var attacker_name: u8[..32] = "";
     var attacker_eid:  i32      = -1;
@@ -531,23 +586,15 @@ fn dispatch_damage_with_mobs(
     var src_z = parsed.at_z;
 
     if parsed.has_by {
-        let bp, ok_bp = resolve_targets(pmgr, sender, parsed.by_tok);
-        let bm, ok_bm = resolve_mob_targets(mobs, pmgr, sender, parsed.by_tok);
-        if !ok_bp || !ok_bm { return fail_cmd(res, "Invalid entity selector"); }
-        let b_total = bp.indices.len + bm.indices.len;
-        if b_total == 0 { return fail_cmd(res, "No entity was found"); }
-        if b_total > 1 {
-            return fail_cmd(res, "Only one entity is allowed, but the provided selector allows more than one");
-        }
-        if bp.indices.len == 1 {
-            let bi = bp.indices[0];
+        let by_is_player, bi, ok_by = resolve_single_entity_with_mobs(pmgr, mobs, sender, parsed.by_tok, res);
+        if !ok_by { return true; }
+        if by_is_player {
             attacker_name = pmgr.players[bi].username;
             attacker_eid = pmgr.players[bi].entity_id;
             has_src_pos = true;
             src_x = pmgr.players[bi].x;
             src_z = pmgr.players[bi].z;
         } else {
-            let bi = bm.indices[0];
             attacker_name = lower_copy32(mob::canonical_short_name(mobs.mobs[bi].species));
             attacker_eid = mobs.mobs[bi].entity_id;
             has_src_pos = true;
@@ -555,28 +602,20 @@ fn dispatch_damage_with_mobs(
             src_z = mobs.mobs[bi].z;
         }
         if parsed.has_from {
-            let fp, ok_fp = resolve_targets(pmgr, sender, parsed.from_tok);
-            let fm, ok_fm = resolve_mob_targets(mobs, pmgr, sender, parsed.from_tok);
-            if !ok_fp || !ok_fm { return fail_cmd(res, "Invalid entity selector"); }
-            let f_total = fp.indices.len + fm.indices.len;
-            if f_total == 0 { return fail_cmd(res, "No entity was found"); }
-            if f_total > 1 {
-                return fail_cmd(res, "Only one entity is allowed, but the provided selector allows more than one");
-            }
-            if fp.indices.len == 1 {
-                let fi = fp.indices[0];
+            let fr_is_player, fi, ok_fr = resolve_single_entity_with_mobs(pmgr, mobs, sender, parsed.from_tok, res);
+            if !ok_fr { return true; }
+            if fr_is_player {
                 attacker_name = pmgr.players[fi].username;
                 attacker_eid = pmgr.players[fi].entity_id;
             } else {
-                let fi = fm.indices[0];
                 attacker_name = lower_copy32(mob::canonical_short_name(mobs.mobs[fi].species));
                 attacker_eid = mobs.mobs[fi].entity_id;
             }
         }
     }
 
-    if p_targets.indices.len == 1 {
-        return apply_damage_to_player(pmgr.players[p_targets.indices[0]], parsed, attacker_name, res);
+    if tgt_is_player {
+        return apply_damage_to_player(pmgr.players[tgt_idx], parsed, attacker_name, res);
     }
-    return apply_damage_to_mob(mobs, m_targets.indices[0], parsed, attacker_eid, has_src_pos, src_x, src_z, res);
+    return apply_damage_to_mob(mobs, tgt_idx, parsed, attacker_eid, has_src_pos, src_x, src_z, res);
 }

@@ -1,7 +1,7 @@
 // Vanilla Minecraft 26.3 target selector parser & player resolver
-// Supports @p, @a, @r, @s, @e with bracketed filter arguments:
-//   name, gamemode, type, distance (exact / min.. / ..max / min..max),
-//   x, y, z, limit, sort (nearest|furthest|arbitrary|random), level (exact / range).
+// Supports @p, @a, @r, @s, @e, and Java 26.3 @n (nearest single entity) with bracketed filter arguments:
+//   name, gamemode, type, distance, x, y, z, dx, dy, dz, limit,
+//   sort (nearest|furthest|arbitrary|random), level, tag, team, x_rotation, y_rotation.
 namespace command;
 
 import std;
@@ -19,8 +19,102 @@ struct TargetList {
     indices: i64[..64] = [],
 }
 
+// =============================================================================
+// Lightweight Command-Layer Entity Tag & Team Store (zero-heap-alloc)
+// =============================================================================
+
+struct EntityTagEntry {
+    entity: u8[..32] = "",
+    tag:    u8[..32] = "",
+}
+
+struct EntityTeamEntry {
+    entity: u8[..32] = "",
+    team:   u8[..32] = "",
+}
+
+root struct SelectorMetaStore {
+    tags:  EntityTagEntry[>..]  = [],
+    teams: EntityTeamEntry[>..] = [],
+}
+
+var g_selector_meta = SelectorMetaStore {};
+
+fn reset_selector_meta() {
+    g_selector_meta.tags.clear();
+    g_selector_meta.teams.clear();
+}
+
+fn add_entity_tag(entity: const u8[:], tag: const u8[:]) {
+    if entity.len == 0 || tag.len == 0 { return; }
+    for e in g_selector_meta.tags {
+        if eq_ci(e.entity, entity) && eq_ci(e.tag, tag) { return; }
+    }
+    var rec = EntityTagEntry {};
+    copy_u8_32(rec.entity, entity);
+    copy_u8_32(rec.tag, tag);
+    g_selector_meta.tags.push(rec);
+}
+
+fn remove_entity_tag(entity: const u8[:], tag: const u8[:]) {
+    for &e in g_selector_meta.tags {
+        if eq_ci(e.entity, entity) && eq_ci(e.tag, tag) {
+            e.entity.clear();
+            e.tag.clear();
+        }
+    }
+}
+
+fn has_entity_tag(entity: const u8[:], tag: const u8[:]) -> bool {
+    for e in g_selector_meta.tags {
+        if e.entity.len > 0 && eq_ci(e.entity, entity) && eq_ci(e.tag, tag) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn entity_tag_count(entity: const u8[:]) -> i32 {
+    var cnt: i32 = 0;
+    for e in g_selector_meta.tags {
+        if e.entity.len > 0 && eq_ci(e.entity, entity) {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+fn set_entity_team(entity: const u8[:], team: const u8[:]) {
+    if entity.len == 0 { return; }
+    for &e in g_selector_meta.teams {
+        if eq_ci(e.entity, entity) {
+            copy_u8_32(e.team, team);
+            return;
+        }
+    }
+    var rec = EntityTeamEntry {};
+    copy_u8_32(rec.entity, entity);
+    copy_u8_32(rec.team, team);
+    g_selector_meta.teams.push(rec);
+}
+
+fn get_entity_team(entity: const u8[:]) -> u8[..32] {
+    var out: u8[..32] = "";
+    for e in g_selector_meta.teams {
+        if e.entity.len > 0 && eq_ci(e.entity, entity) {
+            out = e.team;
+            return out;
+        }
+    }
+    return out;
+}
+
+// =============================================================================
+// Selector Filter & Range Parsers
+// =============================================================================
+
 struct SelectorFilter {
-    kind:          u8       = 0, // 'p', 'a', 'r', 's', 'e'
+    kind:          u8       = 0, // 'p', 'a', 'r', 's', 'e', 'n'
     has_name:      bool     = false,
     name_neg:      bool     = false,
     name:          u8[..32] = "",
@@ -40,6 +134,12 @@ struct SelectorFilter {
     oy:            f64      = 0.0,
     has_z:         bool     = false,
     oz:            f64      = 0.0,
+    has_dx:        bool     = false,
+    dx:            f64      = 0.0,
+    has_dy:        bool     = false,
+    dy:            f64      = 0.0,
+    has_dz:        bool     = false,
+    dz:            f64      = 0.0,
     has_limit:     bool     = false,
     limit:         i32      = 0,
     sort_mode:     u8       = SELECTOR_SORT_DEFAULT,
@@ -47,6 +147,22 @@ struct SelectorFilter {
     level_min:     i32      = 0,
     has_level_max: bool     = false,
     level_max:     i32      = 0,
+    has_tag:       bool     = false,
+    tag_neg:       bool     = false,
+    tag_empty:     bool     = false,
+    tag:           u8[..32] = "",
+    has_team:      bool     = false,
+    team_neg:      bool     = false,
+    team_empty:    bool     = false,
+    team:          u8[..32] = "",
+    has_xrot_min:  bool     = false,
+    xrot_min:      f64      = 0.0,
+    has_xrot_max:  bool     = false,
+    xrot_max:      f64      = 0.0,
+    has_yrot_min:  bool     = false,
+    yrot_min:      f64      = 0.0,
+    has_yrot_max:  bool     = false,
+    yrot_max:      f64      = 0.0,
 }
 
 fn find_dotdot(s: const u8[:]) -> i64 {
@@ -82,6 +198,35 @@ fn parse_f64_range(val: const u8[:]) -> bool, f64, bool, f64, bool {
     }
     if !has_lo && !has_hi { return false, 0.0, false, 0.0, false; }
     if has_lo && has_hi && lo > hi { return false, 0.0, false, 0.0, false; }
+    return has_lo, lo, has_hi, hi, true;
+}
+
+// Signed f64 range parser for x_rotation / y_rotation (allows negative bounds and yaw wrap-around).
+fn parse_signed_f64_range(val: const u8[:], allow_wrap: bool) -> bool, f64, bool, f64, bool {
+    let dd = find_dotdot(val);
+    if dd < 0 {
+        let exact, ok = parse_f64(val);
+        if !ok { return false, 0.0, false, 0.0, false; }
+        return true, exact, true, exact, true;
+    }
+    var has_lo = false;
+    var lo: f64 = 0.0;
+    var has_hi = false;
+    var hi: f64 = 0.0;
+    if dd > 0 {
+        let parsed, ok = parse_f64(val[..dd]);
+        if !ok { return false, 0.0, false, 0.0, false; }
+        has_lo = true;
+        lo = parsed;
+    }
+    if dd + 2 < val.len {
+        let parsed, ok = parse_f64(val[dd + 2..]);
+        if !ok { return false, 0.0, false, 0.0, false; }
+        has_hi = true;
+        hi = parsed;
+    }
+    if !has_lo && !has_hi { return false, 0.0, false, 0.0, false; }
+    if !allow_wrap && has_lo && has_hi && lo > hi { return false, 0.0, false, 0.0, false; }
     return has_lo, lo, has_hi, hi, true;
 }
 
@@ -121,10 +266,115 @@ fn trim_slice(s: const u8[:]) -> const u8[:] {
     return s[a..b];
 }
 
+fn wrap_degrees_180(deg: f64) -> f64 {
+    var d = deg;
+    while d >= 180.0 { d -= 360.0; }
+    while d < -180.0 { d += 360.0; }
+    return d;
+}
+
+fn pos_in_selector_box(px: f64, py: f64, pz: f64, ox: f64, oy: f64, oz: f64, f: SelectorFilter&) -> bool {
+    if !f.has_dx && !f.has_dy && !f.has_dz { return true; }
+    let dx = if f.has_dx { f.dx } else { 0.0 };
+    let dy = if f.has_dy { f.dy } else { 0.0 };
+    let dz = if f.has_dz { f.dz } else { 0.0 };
+    let min_x = if dx < 0.0 { ox + dx } else { ox };
+    let max_x = (if dx < 0.0 { ox } else { ox + dx }) + 1.0;
+    let min_y = if dy < 0.0 { oy + dy } else { oy };
+    let max_y = (if dy < 0.0 { oy } else { oy + dy }) + 1.0;
+    let min_z = if dz < 0.0 { oz + dz } else { oz };
+    let max_z = (if dz < 0.0 { oz } else { oz + dz }) + 1.0;
+    return px >= min_x && px <= max_x && py >= min_y && py <= max_y && pz >= min_z && pz <= max_z;
+}
+
+fn rot_matches_filter(yaw: f32, pitch: f32, f: SelectorFilter&) -> bool {
+    if f.has_xrot_min || f.has_xrot_max {
+        let p = wrap_degrees_180(pitch);
+        let lo = if f.has_xrot_min { wrap_degrees_180(f.xrot_min) } else { -180.0 };
+        let hi = if f.has_xrot_max { wrap_degrees_180(f.xrot_max) } else { 180.0 };
+        if f.has_xrot_min && p < lo { return false; }
+        if f.has_xrot_max && p > hi { return false; }
+    }
+    if f.has_yrot_min || f.has_yrot_max {
+        let y = wrap_degrees_180(yaw);
+        if f.has_yrot_min && f.has_yrot_max {
+            let lo = wrap_degrees_180(f.yrot_min);
+            let hi = wrap_degrees_180(f.yrot_max);
+            if lo <= hi {
+                if y < lo || y > hi { return false; }
+            } else {
+                // Wrap-around across +/-180 degrees (e.g. 135..-135)
+                if y < lo && y > hi { return false; }
+            }
+        } else if f.has_yrot_min {
+            if y < wrap_degrees_180(f.yrot_min) { return false; }
+        } else if f.has_yrot_max {
+            if y > wrap_degrees_180(f.yrot_max) { return false; }
+        }
+    }
+    return true;
+}
+
 fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8[:]) -> bool {
     let key = lower_copy32(trim_slice(key_raw));
     let val = trim_slice(val_raw);
-    if key.len == 0 || val.len == 0 { return false; }
+    if key.len == 0 { return false; }
+
+    if key == "tag" {
+        f.has_tag = true;
+        if val.len == 0 {
+            f.tag_neg = false;
+            f.tag_empty = true;
+            f.tag.clear();
+            return true;
+        }
+        if val == "!" {
+            f.tag_neg = true;
+            f.tag_empty = true;
+            f.tag.clear();
+            return true;
+        }
+        var v = val;
+        if v[0] == '!' {
+            f.tag_neg = true;
+            v = v[1..];
+        } else {
+            f.tag_neg = false;
+        }
+        if v.len == 0 { return false; }
+        f.tag_empty = false;
+        copy_u8_32(f.tag, v);
+        return true;
+    }
+
+    if key == "team" {
+        f.has_team = true;
+        if val.len == 0 {
+            f.team_neg = false;
+            f.team_empty = true;
+            f.team.clear();
+            return true;
+        }
+        if val == "!" {
+            f.team_neg = true;
+            f.team_empty = true;
+            f.team.clear();
+            return true;
+        }
+        var v = val;
+        if v[0] == '!' {
+            f.team_neg = true;
+            v = v[1..];
+        } else {
+            f.team_neg = false;
+        }
+        if v.len == 0 { return false; }
+        f.team_empty = false;
+        copy_u8_32(f.team, v);
+        return true;
+    }
+
+    if val.len == 0 { return false; }
 
     if key == "name" {
         var v = val;
@@ -135,6 +385,13 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
             f.name_neg = false;
         }
         if v.len == 0 { return false; }
+        if v[0] == '"' || v[0] == '\'' {
+            let unq, ok_q = parse_quoted_string(v);
+            if !ok_q || unq.len == 0 { return false; }
+            f.has_name = true;
+            f.name = lower_copy32(unq);
+            return true;
+        }
         f.has_name = true;
         f.name = lower_copy32(v);
         return true;
@@ -202,6 +459,27 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
         f.oz = v;
         return true;
     }
+    if key == "dx" {
+        let v, ok = parse_f64(val);
+        if !ok { return false; }
+        f.has_dx = true;
+        f.dx = v;
+        return true;
+    }
+    if key == "dy" {
+        let v, ok = parse_f64(val);
+        if !ok { return false; }
+        f.has_dy = true;
+        f.dy = v;
+        return true;
+    }
+    if key == "dz" {
+        let v, ok = parse_f64(val);
+        if !ok { return false; }
+        f.has_dz = true;
+        f.dz = v;
+        return true;
+    }
 
     if key == "limit" || key == "c" {
         let n, ok = parse_strict_i64(val);
@@ -230,15 +508,35 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
         return true;
     }
 
+    if key == "x_rotation" {
+        let hlo, lo, hhi, hi, ok = parse_signed_f64_range(val, false);
+        if !ok { return false; }
+        f.has_xrot_min = hlo;
+        f.xrot_min = lo;
+        f.has_xrot_max = hhi;
+        f.xrot_max = hi;
+        return true;
+    }
+
+    if key == "y_rotation" {
+        let hlo, lo, hhi, hi, ok = parse_signed_f64_range(val, true);
+        if !ok { return false; }
+        f.has_yrot_min = hlo;
+        f.yrot_min = lo;
+        f.has_yrot_max = hhi;
+        f.yrot_max = hi;
+        return true;
+    }
+
     return false;
 }
 
-// Parse a vanilla target selector token (@p, @a, @r, @s, @e with optional [k=v,...]).
+// Parse a vanilla target selector token (@p, @a, @r, @s, @e, @n with optional [k=v,...]).
 fn parse_selector(token: const u8[:]) -> SelectorFilter, bool {
     var f = SelectorFilter {};
     if token.len < 2 || token[0] != '@' { return f, false; }
     let k = ascii_lower(token[1]);
-    if k != 'p' && k != 'a' && k != 'r' && k != 's' && k != 'e' {
+    if k != 'p' && k != 'a' && k != 'r' && k != 's' && k != 'e' && k != 'n' {
         return f, false;
     }
     f.kind = k;
@@ -252,7 +550,24 @@ fn parse_selector(token: const u8[:]) -> SelectorFilter, bool {
     var pos: i64 = 0;
     while pos < inner.len {
         var end = pos;
-        while end < inner.len && inner[end] != ',' { end++; }
+        var in_q: u8 = 0;
+        while end < inner.len {
+            let ch = inner[end];
+            if in_q != 0 {
+                if ch == '\\' && end + 1 < inner.len {
+                    end += 2;
+                    continue;
+                }
+                if ch == in_q { in_q = 0; }
+            } else {
+                if ch == '"' || ch == '\'' {
+                    in_q = ch;
+                } else if ch == ',' {
+                    break;
+                }
+            }
+            end++;
+        }
         let part = trim_slice(inner[pos..end]);
         if part.len > 0 {
             var eq_idx: i64 = -1;
@@ -262,8 +577,9 @@ fn parse_selector(token: const u8[:]) -> SelectorFilter, bool {
                     break;
                 }
             }
-            if eq_idx <= 0 || eq_idx >= part.len - 1 { return f, false; }
-            if !apply_selector_kv(f, part[..eq_idx], part[eq_idx + 1..]) {
+            if eq_idx <= 0 { return f, false; }
+            let val_part: const u8[:] = if eq_idx + 1 < part.len { part[eq_idx + 1..] } else { "" };
+            if !apply_selector_kv(f, part[..eq_idx], val_part) {
                 return f, false;
             }
         }
@@ -298,8 +614,45 @@ fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f6
             if !matched { return false; }
         }
     }
+    if f.has_tag {
+        if f.tag_empty {
+            let has_any = entity_tag_count(p.username) > 0;
+            if f.tag_neg {
+                if !has_any { return false; }
+            } else {
+                if has_any { return false; }
+            }
+        } else {
+            let matched = has_entity_tag(p.username, f.tag);
+            if f.tag_neg {
+                if matched { return false; }
+            } else {
+                if !matched { return false; }
+            }
+        }
+    }
+    if f.has_team {
+        let cur_team = get_entity_team(p.username);
+        if f.team_empty {
+            let on_team = cur_team.len > 0;
+            if f.team_neg {
+                if !on_team { return false; }
+            } else {
+                if on_team { return false; }
+            }
+        } else {
+            let matched = cur_team.len > 0 && eq_ci(cur_team, f.team);
+            if f.team_neg {
+                if matched { return false; }
+            } else {
+                if !matched { return false; }
+            }
+        }
+    }
     if f.has_level_min && p.xp_state.level < f.level_min { return false; }
     if f.has_level_max && p.xp_state.level > f.level_max { return false; }
+    if !pos_in_selector_box(p.x, p.y, p.z, ox, oy, oz, f) { return false; }
+    if !rot_matches_filter(p.yaw, p.pitch, f) { return false; }
     if f.has_dist_min || f.has_dist_max {
         let dx = p.x - ox;
         let dy = p.y - oy;
@@ -320,9 +673,15 @@ fn deterministic_pick_index(sender: const u8[:], count: i64) -> i64 {
     return (h % (count as u64)) as i64;
 }
 
-// Resolve a selector (@p, @a, @r, @s, @e with optional args) or username into 0..N player indices.
-// Returns (TargetList, selector_valid). selector_valid is false only on malformed @selector syntax.
-fn resolve_targets(pmgr: player::Manager&, sender: const u8[:], token: const u8[:]) -> TargetList, bool {
+// Resolve a selector (@p, @a, @r, @s, @e, @n with optional args) or username using explicit origin.
+fn resolve_targets_at(
+    pmgr:   player::Manager&,
+    sender: const u8[:],
+    token:  const u8[:],
+    base_x: f64,
+    base_y: f64,
+    base_z: f64,
+) -> TargetList, bool {
     var out = TargetList {};
     if token.len == 0 { return out, false; }
 
@@ -335,7 +694,9 @@ fn resolve_targets(pmgr: player::Manager&, sender: const u8[:], token: const u8[
     let f, ok = parse_selector(token);
     if !ok { return out, false; }
 
-    var ox, oy, oz = sender_pos(pmgr, sender);
+    var ox = base_x;
+    var oy = base_y;
+    var oz = base_z;
     if f.has_x { ox = f.ox; }
     if f.has_y { oy = f.oy; }
     if f.has_z { oz = f.oz; }
@@ -366,7 +727,7 @@ fn resolve_targets(pmgr: player::Manager&, sender: const u8[:], token: const u8[
     // Determine effective sort mode & limit.
     var sort_m = f.sort_mode;
     if sort_m == SELECTOR_SORT_DEFAULT {
-        if f.kind == 'p' {
+        if f.kind == 'p' || f.kind == 'n' {
             sort_m = SELECTOR_SORT_NEAREST;
         } else if f.kind == 'r' {
             sort_m = SELECTOR_SORT_RANDOM;
@@ -376,7 +737,6 @@ fn resolve_targets(pmgr: player::Manager&, sender: const u8[:], token: const u8[
     }
 
     if sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST {
-        // Stable insertion sort by distance.
         var i: i64 = 1;
         while i < cand_idx.len {
             let ki = cand_idx[i];
@@ -409,7 +769,7 @@ fn resolve_targets(pmgr: player::Manager&, sender: const u8[:], token: const u8[
     var max_out = cand_idx.len;
     if f.has_limit {
         if f.limit < max_out { max_out = f.limit; }
-    } else if f.kind == 'p' || f.kind == 'r' {
+    } else if f.kind == 'p' || f.kind == 'r' || f.kind == 'n' {
         if max_out > 1 { max_out = 1; }
     }
 
@@ -417,4 +777,11 @@ fn resolve_targets(pmgr: player::Manager&, sender: const u8[:], token: const u8[
         out.indices.push(cand_idx[i]);
     }
     return out, true;
+}
+
+// Resolve a selector (@p, @a, @r, @s, @e, @n with optional args) or username into 0..N player indices.
+// Returns (TargetList, selector_valid). selector_valid is false only on malformed @selector syntax.
+fn resolve_targets(pmgr: player::Manager&, sender: const u8[:], token: const u8[:]) -> TargetList, bool {
+    let sx, sy, sz = sender_pos(pmgr, sender);
+    return resolve_targets_at(pmgr, sender, token, sx, sy, sz);
 }
