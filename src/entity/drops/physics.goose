@@ -357,6 +357,35 @@ fn tick_world(s: Store&, w: world::World&) {
     compact_dead(s);
 }
 
+// Vanilla Java 26.3 XP orb merging: orbs within 0.5 blocks combine XP (up to 32767) and keep younger age.
+fn merge_nearby_orbs(s: Store&) {
+    let n = s.orbs.len;
+    if n < 2 { return; }
+    for i in n {
+        if !s.orbs[i].alive { continue; }
+        var j = i + 1;
+        while j < n {
+            if s.orbs[j].alive {
+                let dx = s.orbs[i].x - s.orbs[j].x;
+                let dy = s.orbs[i].y - s.orbs[j].y;
+                let dz = s.orbs[i].z - s.orbs[j].z;
+                if dx * dx + dy * dy + dz * dz <= 0.25 {
+                    let sum = s.orbs[i].experience + s.orbs[j].experience;
+                    if sum <= 32767 {
+                        s.orbs[i].experience = sum;
+                        if s.orbs[j].age_ticks < s.orbs[i].age_ticks {
+                            s.orbs[i].age_ticks = s.orbs[j].age_ticks;
+                        }
+                        s.orbs[j].alive = false;
+                        s.orbs[j].despawn_notified = false;
+                    }
+                }
+            }
+            j++;
+        }
+    }
+}
+
 // Backwards-compatible world-less physics step.
 fn tick(s: Store&) {
     tick_physics(s, no_solid);

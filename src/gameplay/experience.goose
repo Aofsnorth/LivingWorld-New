@@ -66,9 +66,26 @@ fn state_from_total_xp(total: i32) -> State {
 }
 
 fn add_points(s: State, delta: i32) -> State {
-    let next = s.total_xp + delta;
-    if next < 0 { return State {}; }
-    return state_from_total_xp(next);
+    if delta == 0 { return s; }
+    var total = s.total_xp + delta;
+    if total < 0 { total = 0; }
+    var lvl = s.level;
+    var prog: f32 = s.progress + (delta as f32) / xp_to_next_level(lvl);
+    while prog < 0.0 {
+        let rem = prog * xp_to_next_level(lvl);
+        if lvl <= 0 {
+            prog = 0.0;
+            break;
+        }
+        lvl--;
+        prog = 1.0 + rem / xp_to_next_level(lvl);
+    }
+    while prog >= 1.0 {
+        let rem = (prog - 1.0) * xp_to_next_level(lvl);
+        lvl++;
+        prog = rem / xp_to_next_level(lvl);
+    }
+    return State { total_xp: total, level: lvl, progress: prog };
 }
 
 fn add_levels(s: State, delta_levels: i32) -> State {
