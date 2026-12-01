@@ -6,6 +6,7 @@ import std;
 import world.world.types;
 
 // Java 26.3 net.minecraft.world.ticks.TickPriority values (-3..3, lower runs first).
+const TICK_KIND_FIRE:               u8 = 4;
 const TICK_PRIORITY_EXTREMELY_HIGH: i8 = -3;
 const TICK_PRIORITY_VERY_HIGH:      i8 = -2;
 const TICK_PRIORITY_HIGH:           i8 = -1;
@@ -88,6 +89,18 @@ fn drain_due_redstone(w: World&, out: ScheduledTick[>..]&) {
 fn drain_due_fluids(w: World&, out: ScheduledTick[>..]&) {
     for st in w.due_fluids { out.push(st); }
     w.due_fluids.clear();
+}
+
+var g_due_fire: ScheduledTick[>..<] = [];
+
+fn push_due_fire(st: ScheduledTick) {
+    g_due_fire.push(st);
+}
+
+fn drain_due_fire(w: World&, out: ScheduledTick[>..]&) {
+    let _ = w.age;
+    for st in g_due_fire { out.push(st); }
+    g_due_fire.clear();
 }
 
 // ============================================================================

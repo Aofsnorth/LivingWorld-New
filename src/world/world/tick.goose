@@ -107,6 +107,9 @@ fn tick_budgeted(w: World&, max_scheduled: i32, max_light_chunks: i32) {
         w.weather_changed = true;
     }
 
+    // Process pending neighbor support cascades queued by set_block_dim.
+    let _ = process_pending_support_checks(w);
+
     // Process due scheduled ticks from min-heap (O(1) skip when empty or none due)
     var budget: i32 = if max_scheduled > 0 { max_scheduled } else { 0 };
     while w.scheduled.len > 0 && w.scheduled[0].due_tick <= w.age && budget > 0 {
@@ -130,6 +133,8 @@ fn tick_budgeted(w: World&, max_scheduled: i32, max_light_chunks: i32) {
             w.due_redstone.push(st);
         } else if st.kind == TICK_KIND_FLUID {
             w.due_fluids.push(st);
+        } else if st.kind == TICK_KIND_FIRE {
+            push_due_fire(st);
         }
     }
 
