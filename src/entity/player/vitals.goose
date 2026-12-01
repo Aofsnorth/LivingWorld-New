@@ -324,6 +324,28 @@ fn tick_all(mgr: Manager&, difficulty: i32) {
     tick_all_with_rules(mgr, difficulty, true);
 }
 
+// --- PL5: Player Action Exhaustion Helpers (Survival & Adventure) ---
+
+fn exhaust_player_move(p: Player&, dist: f32) {
+    if p.gamemode != 0 && p.gamemode != 2 { return; }
+    hunger::exhaust_move(p.hunger_state, dist, p.sprinting, p.swimming);
+}
+
+fn exhaust_player_jump(p: Player&) {
+    if p.gamemode != 0 && p.gamemode != 2 { return; }
+    hunger::exhaust_jump(p.hunger_state, p.sprinting);
+}
+
+fn exhaust_player_attack(p: Player&) {
+    if p.gamemode != 0 && p.gamemode != 2 { return; }
+    hunger::exhaust_attack(p.hunger_state);
+}
+
+fn exhaust_player_break_block(p: Player&) {
+    if p.gamemode != 0 && p.gamemode != 2 { return; }
+    hunger::exhaust_break_block(p.hunger_state);
+}
+
 fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: bool) {
     for &p in mgr.players {
         if !p.online || !p.alive { continue; }
@@ -332,6 +354,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
         if p.attack_ticks < 1000 { p.attack_ticks++; }
         if p.sleeping { p.sleep_ticks++; }
 
+        let can_hunger = p.gamemode == 0 || p.gamemode == 2;
         var any_expired = false;
         for &eff in p.effects {
             if eff.duration_ticks <= 0 {
@@ -349,9 +372,20 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             } else if eff.effect_id == EFFECT_POISON {
                 var iv = 25 >> shift;
                 if iv < 1 { iv = 1; }
-                if eff.duration_ticks % iv == 0 && p.health > 1.0 {
-                    p.health -= 1.0;
-                    if p.health < 1.0 { p.health = 1.0; }
+                if eff.duration_ticks % iv == 0 && p.health > 1.0 && p.gamemode != 1 && p.gamemode != 3 {
+                    if p.absorption > 0.0 {
+                        let _ = apply_absorbed_health_loss(p, 1.0);
+                        if p.health < 1.0 { p.health = 1.0; }
+                    } else {
+                        p.health -= 1.0;
+                        if p.health < 1.0 { p.health = 1.0; }
+                    }
+                }
+            } else if eff.effect_id == EFFECT_ABSORPTION {
+                if p.absorption <= 0.0 {
+                    eff.duration_ticks = 0;
+                    any_expired = true;
+                    continue;
                 }
             } else if eff.effect_id == EFFECT_WITHER {
                 var iv = 40 >> shift;
@@ -360,12 +394,12 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                     let _ = apply_env_damage(p, 1.0, "wither", false);
                 }
             } else if eff.effect_id == EFFECT_HUNGER {
-                if p.gamemode == 0 {
+                if can_hunger {
                     let lvl = (eff.amplifier as i32) + 1;
                     hunger::add_exhaustion(p.hunger_state, 0.005 * lvl);
                 }
             } else if eff.effect_id == EFFECT_SATURATION {
-                if p.gamemode == 0 {
+                if can_hunger {
                     let lvl = (eff.amplifier as i32) + 1;
                     hunger::eat(p.hunger_state, lvl, 2.0 * lvl);
                 }
@@ -378,7 +412,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             compact_expired_effects(p);
         }
 
-        if p.alive && p.gamemode == 0 {
+        if p.alive && can_hunger {
             if p.sprinting && p.hunger_state.food <= 6 {
                 p.sprinting = false;
                 p.swimming = false;
@@ -387,9 +421,11 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             if hres.health_delta != 0.0 {
                 if hres.health_delta < 0.0 {
                     record_damage_cause(p, "starve", "");
+                    let _ = apply_absorbed_health_loss(p, -hres.health_delta);
+                } else {
+                    p.health += hres.health_delta;
+                    if p.health > p.max_health { p.health = p.max_health; }
                 }
-                p.health += hres.health_delta;
-                if p.health > p.max_health { p.health = p.max_health; }
                 if p.health <= 0.0 {
                     finalize_player_death(p);
                 }

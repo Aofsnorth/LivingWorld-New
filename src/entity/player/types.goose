@@ -152,6 +152,9 @@ struct Player {
     gamemode:                  i32                 = 0, // 0=survival, 1=creative, 2=adventure, 3=spectator
     health:                    f32                 = 20.0,
     max_health:                f32                 = 20.0,
+    absorption:                f32                 = 0.0,
+    max_absorption:            f32                 = 0.0,
+    last_damage_absorbed_only: bool                = false,
     alive:                     bool                = true,
     online:                    bool                = true,
     java_spawned:              bool                = false,

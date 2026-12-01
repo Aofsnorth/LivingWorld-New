@@ -188,22 +188,73 @@ fn remove_effect(p: Player&, effect_id: u8) -> bool {
     while p.effects.len > write_idx {
         let _ = p.effects.pop();
     }
+    if found && effect_id == EFFECT_ABSORPTION {
+        p.absorption = 0.0;
+        p.max_absorption = 0.0;
+    }
+    if found && effect_id == EFFECT_HEALTH_BOOST {
+        p.max_health = 20.0;
+        if p.health > p.max_health { p.health = p.max_health; }
+    }
     return found;
 }
 
 fn compact_expired_effects(p: Player&) {
     var write_idx: i64 = 0;
+    var absorption_expired = false;
+    var health_boost_expired = false;
     for i in p.effects.len {
         if p.effects[i].duration_ticks > 0 && p.effects[i].effect_id != EFFECT_NONE {
             if write_idx != i {
                 p.effects[write_idx] = p.effects[i];
             }
             write_idx++;
+        } else if p.effects[i].effect_id == EFFECT_ABSORPTION {
+            absorption_expired = true;
+        } else if p.effects[i].effect_id == EFFECT_HEALTH_BOOST {
+            health_boost_expired = true;
         }
     }
     while p.effects.len > write_idx {
         let _ = p.effects.pop();
     }
+    if absorption_expired {
+        p.absorption = 0.0;
+        p.max_absorption = 0.0;
+    }
+    if health_boost_expired {
+        p.max_health = 20.0;
+        if p.health > p.max_health { p.health = p.max_health; }
+    }
+}
+
+fn apply_absorbed_health_loss(p: Player&, amount: f32) -> f32 {
+    if amount <= 0.0 {
+        p.last_damage_absorbed_only = false;
+        return 0.0;
+    }
+    var rem = amount;
+    if p.absorption > 0.0 {
+        if p.absorption >= rem {
+            p.absorption -= rem;
+            rem = 0.0;
+        } else {
+            rem -= p.absorption;
+            p.absorption = 0.0;
+        }
+        if p.absorption <= 0.0 {
+            p.absorption = 0.0;
+            p.max_absorption = 0.0;
+            let _ = remove_effect(p, EFFECT_ABSORPTION);
+        }
+    }
+    if rem > 0.0 {
+        p.health -= rem;
+        p.last_damage_absorbed_only = false;
+    } else {
+        p.last_damage_absorbed_only = true;
+    }
+    return rem;
 }
 
 fn record_damage_cause(p: Player&, cause: const u8[:], attacker: const u8[:]) {
@@ -373,33 +424,50 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
     }
 
     if duration_ticks <= 0 { return false; }
+    var applied = false;
     for &eff in p.effects {
         if eff.effect_id == effect_id {
             eff.amplifier = amplifier;
             eff.duration_ticks = duration_ticks;
-            return true;
+            applied = true;
+            break;
         }
     }
-    for &eff in p.effects {
-        if eff.duration_ticks <= 0 {
-            eff.effect_id = effect_id;
-            eff.amplifier = amplifier;
-            eff.duration_ticks = duration_ticks;
-            return true;
+    if !applied {
+        for &eff in p.effects {
+            if eff.duration_ticks <= 0 {
+                eff.effect_id = effect_id;
+                eff.amplifier = amplifier;
+                eff.duration_ticks = duration_ticks;
+                applied = true;
+                break;
+            }
         }
     }
-    if p.effects.len < MAX_ACTIVE_EFFECTS {
+    if !applied && p.effects.len < MAX_ACTIVE_EFFECTS {
         p.effects.push(StatusEffect {
             effect_id:      effect_id,
             amplifier:      amplifier,
             duration_ticks: duration_ticks,
         });
-        return true;
+        applied = true;
     }
-    return false;
+    if applied && effect_id == EFFECT_ABSORPTION {
+        let bonus = (4 * ((amplifier as i32) + 1)) as f32;
+        p.max_absorption = bonus;
+        p.absorption = bonus;
+    }
+    if applied && effect_id == EFFECT_HEALTH_BOOST {
+        p.max_health = 20.0 + 4 * ((amplifier as i32) + 1);
+    }
+    return applied;
 }
 
 fn clear_effects(p: Player&) {
     p.effects.clear();
+    p.absorption = 0.0;
+    p.max_absorption = 0.0;
+    p.max_health = 20.0;
+    if p.health > p.max_health { p.health = p.max_health; }
     cancel_command_instant_health(p);
 }
