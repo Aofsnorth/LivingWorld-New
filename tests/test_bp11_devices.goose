@@ -396,6 +396,108 @@ fn test_copper_bulb_toggle_and_comparator() {
     assert(redstone::update_comparator_with_containers(w, cstore, 11, 64, 26) == 0);
 }
 
+// 10. Integration: propagate_from + tick_scheduled + interact_block wiring for BP9/BP10/BP11 ICRs.
+fn test_propagate_ticks_and_interact_wiring() {
+    var w = world::World {};
+    make_flat_world(w);
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+
+    // 10a. Lamp 4-tick turn-off via propagate_from + tick_scheduled
+    world::set_block(w, 10, 64, 40, blocks::REDSTONE_LAMP);
+    world::set_block(w, 11, 64, 40, rb);
+    let _ = redstone::propagate_from(w, 11, 64, 40);
+    assert(world::get_block(w, 10, 64, 40) == blocks::REDSTONE_LAMP_LIT);
+    world::set_block(w, 11, 64, 40, blocks::AIR);
+    let _ = redstone::propagate_from(w, 11, 64, 40);
+    for _ in 3 {
+        world::tick(w);
+        let _ = redstone::tick_scheduled(w);
+        assert(world::get_block(w, 10, 64, 40) == blocks::REDSTONE_LAMP_LIT);
+    }
+    world::tick(w);
+    let _ = redstone::tick_scheduled(w);
+    assert(world::get_block(w, 10, 64, 40) == blocks::REDSTONE_LAMP);
+
+    // 10b. Dispenser, copper bulb, hopper lock, note block via propagate_from + tick_scheduled
+    let disp = state_id("minecraft:dispenser[facing=east,triggered=false]");
+    let bulb = state_id("minecraft:copper_bulb[lit=false,powered=false]");
+    let hopper = state_id("minecraft:hopper[enabled=true,facing=down]");
+    let nb = state_id("minecraft:note_block[instrument=harp,note=0,powered=false]");
+
+    world::set_block(w, 10, 64, 44, disp);
+    world::set_block(w, 11, 64, 44, rb);
+    let _ = redstone::propagate_from(w, 11, 64, 44);
+    assert(redstone::get_prop_bool(world::get_block(w, 10, 64, 44), "triggered"));
+    for _ in 4 {
+        world::tick(w);
+        let _ = redstone::tick_scheduled(w);
+    }
+    world::set_block(w, 11, 64, 44, blocks::AIR);
+    let _ = redstone::propagate_from(w, 11, 64, 44);
+    assert(!redstone::get_prop_bool(world::get_block(w, 10, 64, 44), "triggered"));
+
+    world::set_block(w, 10, 64, 48, bulb);
+    world::set_block(w, 11, 64, 48, rb);
+    let _ = redstone::propagate_from(w, 11, 64, 48);
+    assert(redstone::get_prop_bool(world::get_block(w, 10, 64, 48), "lit"));
+    assert(redstone::get_prop_bool(world::get_block(w, 10, 64, 48), "powered"));
+    world::set_block(w, 11, 64, 48, blocks::AIR);
+    let _ = redstone::propagate_from(w, 11, 64, 48);
+    assert(redstone::get_prop_bool(world::get_block(w, 10, 64, 48), "lit"));
+    assert(!redstone::get_prop_bool(world::get_block(w, 10, 64, 48), "powered"));
+
+    world::set_block(w, 10, 64, 52, hopper);
+    world::set_block(w, 11, 64, 52, rb);
+    let _ = redstone::propagate_from(w, 11, 64, 52);
+    assert(!redstone::get_prop_bool(world::get_block(w, 10, 64, 52), "enabled"));
+    world::set_block(w, 11, 64, 52, blocks::AIR);
+    let _ = redstone::propagate_from(w, 11, 64, 52);
+    assert(redstone::get_prop_bool(world::get_block(w, 10, 64, 52), "enabled"));
+
+    world::set_block(w, 10, 64, 56, nb);
+    world::set_block(w, 11, 64, 56, rb);
+    let _ = redstone::propagate_from(w, 11, 64, 56);
+    assert(redstone::get_prop_bool(world::get_block(w, 10, 64, 56), "powered"));
+    var nbst: u8[>..] = [];
+    blocks::append_canonical_state(world::get_block(w, 10, 64, 56), nbst);
+    assert(redstone::has_sub(nbst, "instrument=harp"));
+
+    // 10c. BP9/BP10 ICRs: transparent diode blocks downward wire propagation, unsupported comparator breaks,
+    //      target block resets via tick_scheduled, daylight detector toggles & propagates via interact_block
+    world::set_block(w, 20, 63, 40, blocks::STONE);
+    world::set_block(w, 21, 63, 40, blocks::GLASS);
+    world::set_block(w, 22, 62, 40, blocks::STONE);
+    world::set_block(w, 20, 64, 40, rb);
+    world::set_block(w, 21, 64, 40, blocks::REDSTONE_WIRE);
+    world::set_block(w, 22, 63, 40, blocks::REDSTONE_WIRE);
+    let _ = redstone::propagate_from(w, 20, 64, 40);
+    assert(redstone::wire_power_of(world::get_block(w, 21, 64, 40)) == 15);
+    assert(redstone::wire_power_of(world::get_block(w, 22, 63, 40)) == 0);
+
+    let comp = state_id("minecraft:comparator[facing=west,mode=compare,powered=false]");
+    world::set_block(w, 20, 64, 44, comp);
+    world::set_block(w, 21, 64, 44, rb);
+    let _ = redstone::propagate_from(w, 21, 64, 44);
+    assert(world::get_block(w, 20, 64, 44) == blocks::AIR);
+
+    let target = state_id("minecraft:target[power=0]");
+    world::set_block(w, 20, 64, 48, target);
+    world::set_block(w, 21, 64, 48, blocks::REDSTONE_LAMP);
+    assert(redstone::trigger_target_block(w, world::DIM_OVERWORLD, 20, 64, 48, 15, false));
+    let _ = redstone::propagate_from(w, 20, 64, 48);
+    assert(world::get_block(w, 21, 64, 48) == blocks::REDSTONE_LAMP_LIT);
+    for _ in 8 {
+        world::tick(w);
+        let _ = redstone::tick_scheduled(w);
+    }
+    assert(redstone::get_prop_int(world::get_block(w, 20, 64, 48), "power", -1) == 0);
+
+    let dd = state_id("minecraft:daylight_detector[inverted=false,power=0]");
+    world::set_block(w, 20, 64, 52, dd);
+    assert(redstone::interact_block(w, 20, 64, 52));
+    assert(redstone::get_prop_bool(world::get_block(w, 20, 64, 52), "inverted"));
+}
+
 fn main() {
     print("=== BP11 Redstone Devices & Container I/O Tests ===");
     test_dispenser_dropper_qc_and_slots();
@@ -405,5 +507,6 @@ fn main() {
     test_note_block_instrument_and_pitch();
     test_doors_trapdoors_gates_and_bell();
     test_copper_bulb_toggle_and_comparator();
+    test_propagate_ticks_and_interact_wiring();
     print("=== BP11 TESTS PASSED ===");
 }

@@ -8,6 +8,7 @@ import world.redstone.types;
 import world.redstone.power;
 import world.redstone.components;
 import world.redstone.pistons;
+import world.redstone.devices;
 import world.redstone.propagate;
 
 struct ActivePlate {
@@ -81,7 +82,7 @@ fn tick_torch(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
             return true;
         }
     } else if !cur_lit && !want_unlit {
-        let rem = torch_burnout_remaining(w, x, y, z);
+        let rem = torch_burnout_remaining_dim(w, dim, x, y, z);
         if rem > 0 {
             world::schedule_tick(w, dim, x, y, z, rem, world::TICK_KIND_REDSTONE, 0);
             return false;
@@ -136,7 +137,7 @@ fn tick_repeater(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
             if !want_powered {
-                world::schedule_tick(w, dim, x, y, z, delay_ticks, world::TICK_KIND_REDSTONE, 0);
+                world::schedule_tick(w, dim, x, y, z, delay_ticks, world::TICK_KIND_REDSTONE, diode_tick_priority(w, x, y, z, cur));
             }
             if dim == world::DIM_OVERWORLD {
                 let out_dir = dir_opposite(f);
@@ -274,6 +275,20 @@ fn tick_scheduled(w: world::World&) -> i32 {
             if tick_observer(w, st.dim, st.x, st.y, st.z) {
                 processed++;
             }
+        } else if is_target_block(cur) {
+            if reset_target_block(w, st.dim, st.x, st.y, st.z) {
+                let _ = notify_observers_dim(w, st.dim, st.x, st.y, st.z);
+                if st.dim == world::DIM_OVERWORLD {
+                    let _ = propagate_from(w, st.x, st.y, st.z);
+                }
+                processed++;
+            }
+        } else if cur == blocks::REDSTONE_LAMP_LIT {
+            if tick_redstone_lamp(w, st.dim, st.x, st.y, st.z) {
+                processed++;
+            }
+        } else if is_dispenser_or_dropper(cur) {
+            processed++;
         } else if is_moving_piston(cur) {
             if tick_moving_piston(w, st.dim, st.x, st.y, st.z) {
                 if st.dim == world::DIM_OVERWORLD {

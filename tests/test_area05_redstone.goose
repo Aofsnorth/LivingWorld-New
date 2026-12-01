@@ -162,9 +162,11 @@ fn test_torch_inversion_and_burnout() {
     // Tick 1: torch still lit
     advance_ticks(w, 1);
     assert(redstone::get_prop_bool(world::get_block(w, 1, 4, 35), "lit"));
-    // Tick 2: torch turns unlit and lamp turns off
+    // Tick 2: torch turns unlit and schedules 4-tick lamp turn-off
     advance_ticks(w, 1);
     assert(!redstone::get_prop_bool(world::get_block(w, 1, 4, 35), "lit"));
+    assert(world::get_block(w, 2, 4, 35) == blocks::REDSTONE_LAMP_LIT);
+    advance_ticks(w, 4);
     assert(world::get_block(w, 2, 4, 35) == blocks::REDSTONE_LAMP);
 
     // Flip lever OFF -> torch turns back ON after 2 ticks
@@ -251,12 +253,13 @@ fn test_repeater_delays_and_locking() {
     assert(redstone::get_prop_bool(world::get_block(w, 1, 5, 60), "powered"));
     assert(world::get_block(w, 2, 5, 60) == blocks::REDSTONE_LAMP_LIT);
 
-    // Unlock side repeater -> main repeater unlocks and turns OFF after 2 ticks
+    // Unlock side repeater -> main repeater unlocks and turns OFF after 2 ticks, lamp after 4 more ticks
     assert(redstone::interact_block(w, 1, 5, 62));
     advance_ticks(w, 2);
     assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, 60), "locked"));
     advance_ticks(w, 2);
     assert(!redstone::get_prop_bool(world::get_block(w, 1, 5, 60), "powered"));
+    advance_ticks(w, 4);
     assert(world::get_block(w, 2, 5, 60) == blocks::REDSTONE_LAMP);
 }
 
@@ -379,9 +382,10 @@ fn test_observer_two_tick_pulse() {
     assert(world::get_block(w, 7, 5, 80) == blocks::REDSTONE_LAMP_LIT);
     advance_ticks(w, 1); // tick +3: still ON
     assert(redstone::get_prop_bool(world::get_block(w, 5, 5, 80), "powered"));
-    advance_ticks(w, 1); // tick +4: pulse ends
+    advance_ticks(w, 1); // tick +4: pulse ends, lamp schedules 4-tick turn-off
     assert(!redstone::get_prop_bool(world::get_block(w, 5, 5, 80), "powered"));
     assert(redstone::wire_power_of(world::get_block(w, 6, 5, 80)) == 0);
+    advance_ticks(w, 4);
     assert(world::get_block(w, 7, 5, 80) == blocks::REDSTONE_LAMP);
 }
 
@@ -477,16 +481,23 @@ fn test_buttons_plates_doors_lamps_and_tnt() {
     assert(world::get_block(w, 6, 5, 120) == blocks::REDSTONE_LAMP_LIT);
 
     advance_ticks(w, 20);
-    // Stone button released at tick 20, wood button still active until tick 30
+    // Stone button released at tick 20 (lamp turns off 4 ticks later); wood button still active until tick 30
     assert(!redstone::get_prop_bool(world::get_block(w, 5, 5, 120), "powered"));
+    assert(world::get_block(w, 6, 5, 120) == blocks::REDSTONE_LAMP_LIT);
+    assert(redstone::get_prop_bool(world::get_block(w, 0, 5, 120), "powered"));
+    assert(world::get_block(w, 1, 5, 120) == blocks::REDSTONE_LAMP_LIT);
+
+    advance_ticks(w, 4); // tick 24: stone button's lamp finishes 4-tick turn-off
     assert(world::get_block(w, 6, 5, 120) == blocks::REDSTONE_LAMP);
     assert(redstone::get_prop_bool(world::get_block(w, 0, 5, 120), "powered"));
     assert(world::get_block(w, 1, 5, 120) == blocks::REDSTONE_LAMP_LIT);
 
-    advance_ticks(w, 9);
+    advance_ticks(w, 5); // tick 29
     assert(redstone::get_prop_bool(world::get_block(w, 0, 5, 120), "powered"));
     advance_ticks(w, 1); // tick 30
     assert(!redstone::get_prop_bool(world::get_block(w, 0, 5, 120), "powered"));
+    assert(world::get_block(w, 1, 5, 120) == blocks::REDSTONE_LAMP_LIT);
+    advance_ticks(w, 4); // tick 34: wood button's lamp finishes 4-tick turn-off
     assert(world::get_block(w, 1, 5, 120) == blocks::REDSTONE_LAMP);
 
     // 7b. Pressure plates: stone (mob/player only), wood (any entity), gold (light), iron (heavy)
@@ -641,6 +652,7 @@ fn test_unsupported_wire_and_repeater_cansurvive() {
     world::set_block(w, 12, 63, 12, blocks::AIR);
     let _ = redstone::propagate_from(w, 12, 63, 12);
     assert(world::get_block(w, 12, 64, 12) == blocks::AIR);
+    advance_ticks(w, 4);
     assert(world::get_block(w, 13, 64, 12) == blocks::REDSTONE_LAMP);
 }
 
