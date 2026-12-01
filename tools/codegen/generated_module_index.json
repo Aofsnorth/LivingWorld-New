@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "c303392283aa4aee0b272930fb4742464a454a3bfe2b769063154ada217d21bd",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -130,6 +130,7 @@
       "src/protocol/bedrock.goose",
       "src/protocol/bedrock/cooldown_hud.goose",
       "src/protocol/bedrock/handshake.goose",
+      "src/protocol/bedrock/handshake_packs.goose",
       "src/protocol/bedrock/nethernet.goose",
       "src/protocol/bedrock/nethernet/dtls.goose",
       "src/protocol/bedrock/nethernet/dtls_handshake.goose",
@@ -141,13 +142,22 @@
       "src/protocol/bedrock/nethernet/types.goose",
       "src/protocol/bedrock/play.goose",
       "src/protocol/bedrock/play_blocks.goose",
+      "src/protocol/bedrock/play_blocks_interact.goose",
+      "src/protocol/bedrock/play_blocks_items.goose",
+      "src/protocol/bedrock/play_blocks_rules.goose",
       "src/protocol/bedrock/play_break.goose",
       "src/protocol/bedrock/play_combat.goose",
+      "src/protocol/bedrock/play_combat_melee.goose",
+      "src/protocol/bedrock/play_commands.goose",
       "src/protocol/bedrock/play_inventory.goose",
+      "src/protocol/bedrock/play_inventory_requests.goose",
       "src/protocol/bedrock/play_movement.goose",
+      "src/protocol/bedrock/play_movement_riding.goose",
+      "src/protocol/bedrock/play_movement_world.goose",
       "src/protocol/bedrock/poll.goose",
       "src/protocol/bedrock/raknet.goose",
       "src/protocol/bedrock/session.goose",
+      "src/protocol/bedrock/session_spawn.goose",
       "src/protocol/bedrock/types.goose",
       "src/protocol/bedrock_packets.goose",
       "src/protocol/bedrock_packets/chunks.goose",
@@ -329,5 +339,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 318
 }
