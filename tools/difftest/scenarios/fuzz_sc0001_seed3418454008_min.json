@@ -1,0 +1,37 @@
+[
+  {
+    "name": "fuzz_sc0001_seed3418454008_regression",
+    "area": "fuzz_regression",
+    "seed": 3418454008,
+    "username": "Fuzz101",
+    "original_step_count": 200,
+    "minimized_step_count": 1,
+    "shrink_evaluations": 11,
+    "divergence": [
+      {
+        "field": "block[-2,63,0]",
+        "reference": null,
+        "candidate": 0
+      },
+      {
+        "field": "block[-2,64,0]",
+        "reference": null,
+        "candidate": 0
+      }
+    ],
+    "steps": [
+      {
+        "action": "place",
+        "x": -2,
+        "y": 63,
+        "z": 0,
+        "face": 1,
+        "slot": 3,
+        "ticks": 25
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  }
+]
