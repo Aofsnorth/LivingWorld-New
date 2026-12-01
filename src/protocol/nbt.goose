@@ -1520,6 +1520,10 @@ recursive fn clone_subtree_into(src: NbtDoc&, sidx: i64, dst: NbtDoc&, depth: i3
     return -1;
 }
 
+// Reusable scratch buffers for block-entity SNBT component encode/decode (ICR-NET-02).
+var g_nbt_cerr:     u8[>..] = [];
+var g_nbt_snbt_buf: u8[>..] = [];
+
 fn encode_block_entity_nbt(be: persistence_upgrade::BlockEntityPersistData&, fmt: u8, out: u8[>..]&) -> bool {
     var doc = NbtDoc {};
     let root = new_compound(doc);
@@ -1532,8 +1536,8 @@ fn encode_block_entity_nbt(be: persistence_upgrade::BlockEntityPersistData&, fmt
 
     if be.has_components && be.components_snbt.len > 0 {
         var cdoc = NbtDoc {};
-        var cerr: u8[>..] = [];
-        let croot, cok = parse_snbt(be.components_snbt, cdoc, cerr);
+        g_nbt_cerr.clear();
+        let croot, cok = parse_snbt(be.components_snbt, cdoc, g_nbt_cerr);
         if !cok || cdoc.nodes[croot].tag != TAG_COMPOUND { return false; }
         let cloned = clone_subtree_into(cdoc, croot, doc, 1);
         if cloned < 0 { return false; }
@@ -1586,13 +1590,13 @@ fn decode_block_entity_nbt(
 
     let comp_idx = find_child(doc, root, "components");
     if comp_idx >= 0 && doc.nodes[comp_idx].tag == TAG_COMPOUND {
-        var snbt_buf: u8[>..] = [];
-        if !to_snbt(doc, comp_idx, snbt_buf) {
+        g_nbt_snbt_buf.clear();
+        if !to_snbt(doc, comp_idx, g_nbt_snbt_buf) {
             err_out.append("failed to serialize block entity components to SNBT");
             return false;
         }
         out_be.has_components = true;
-        persistence_upgrade::copy_to_512(out_be.components_snbt, snbt_buf);
+        persistence_upgrade::copy_to_512(out_be.components_snbt, g_nbt_snbt_buf);
     }
 
     let dv_idx = find_child(doc, root, "DataVersion");
