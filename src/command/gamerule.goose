@@ -311,6 +311,10 @@ fn sync_gamerule_to_world(gr: GameRules&, w: world::World&, idx: i64) {
         w.weather_state.cycle_enabled = gr.do_weather_cycle;
     } else if idx == 7 {
         w.natural_health_regeneration = gr.natural_regeneration;
+    } else if idx == 8 {
+        w.fall_damage = gr.fall_damage;
+    } else if idx == 11 {
+        w.random_tick_speed = gr.random_tick_speed;
     }
 }
 

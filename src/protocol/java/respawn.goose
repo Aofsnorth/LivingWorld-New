@@ -141,7 +141,7 @@ fn sync_player_respawn(s: Server&, c: JavaConn&, pmgr: player::Manager&, mobs: m
                 }
             }
         }
-        for d in drop_store.items {
+        for &d in drop_store.items {
             if d.alive { java_packets::encode_spawn_item_entity(pkt, d.id as i32, d.x, d.y, d.z, d.stack); }
         }
     }
