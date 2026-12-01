@@ -257,6 +257,7 @@ fn test_headless_cross_edition_smoke() {
     tries = 0;
     while (pmgr.players[jidx].x != 6.5 || pmgr.players[jidx].z != 6.5) && tries < 1000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(pmgr.players[jidx].x == 6.5 && pmgr.players[jidx].z == 6.5);
