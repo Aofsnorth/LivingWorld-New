@@ -1,0 +1,410 @@
+// Java Edition TCP framing, zlib compression, non-blocking tx/rx, and recipient routing.
+namespace java_proto;
+
+import std;
+import core.net;
+import entity.player;
+import protocol.codec;
+import protocol.java.types;
+import protocol.java.damage_trace;
+
+const TX_FLUSH_MAX_RETRIES: i32 = 16;
+const TX_COMPACT_THRESHOLD: i64 = 65536;
+const TX_BUF_MAX_BYTES:     i64 = 131072;
+const SOUND_RADIUS_SQ:      f64 = 16.0 * 16.0;
+
+// Module-level reusable scratch buffers to keep Java packet framing/broadcasting allocation-free.
+var g_tx_zbuf:       u8[>..] = [];
+var g_tx_hdr:        u8[>..] = [];
+var g_bcast_framed:  u8[>..] = [];
+var g_transport_pkt: u8[>..] = [];
+var g_transport_str: u8[>..] = [];
+
+fn tx_pending_len(c: const JavaConn&) -> i64 {
+    return if c.tx_buf.len > c.tx_head { c.tx_buf.len - c.tx_head } else { 0 };
+}
+
+fn compact_tx_buf(c: JavaConn&) {
+    if c.tx_head <= 0 { return; }
+    if c.tx_head >= c.tx_buf.len {
+        c.tx_buf.clear();
+        c.tx_head = 0;
+        return;
+    }
+    let keep = c.tx_buf.len - c.tx_head;
+    let head = c.tx_head;
+    for i in keep {
+        c.tx_buf[i] = c.tx_buf[head + i];
+    }
+    c.tx_buf.resize(keep);
+    c.tx_head = 0;
+}
+
+fn frame_compressed_into(out: u8[>..]&, raw_frames: const u8[:], threshold: i32) {
+    out.clear();
+    var pos: i64 = 0;
+    while pos < raw_frames.len {
+        let plen, vn, ok = codec::read_i32(raw_frames, pos);
+        if !ok || plen <= 0 || pos + vn + plen > raw_frames.len { break; }
+        let body = raw_frames[pos + vn..pos + vn + plen];
+        if plen >= threshold {
+            g_tx_zbuf.clear();
+            if net::zlib_compress(body, g_tx_zbuf) && g_tx_zbuf.len > 0 {
+                let dlen = codec::varint_len_u32(plen as! u32);
+                codec::write_i32(out, (dlen + g_tx_zbuf.len) as i32);
+                codec::write_i32(out, plen);
+                out.append(g_tx_zbuf);
+            } else {
+                codec::write_i32(out, (1 + body.len) as i32);
+                out.push(0);
+                out.append(body);
+            }
+        } else {
+            codec::write_i32(out, (1 + body.len) as i32);
+            out.push(0);
+            out.append(body);
+        }
+        pos += vn + plen;
+    }
+}
+
+fn flush_tx(c: JavaConn&) {
+    if c.fd < 0 { return; }
+    if c.tx_head >= c.tx_buf.len {
+        if c.tx_buf.len > 0 { c.tx_buf.clear(); }
+        c.tx_head = 0;
+        return;
+    }
+    var tries = 0;
+    while c.tx_head < c.tx_buf.len && tries < TX_FLUSH_MAX_RETRIES {
+        let n = net::tcp_send(c.fd, c.tx_buf[c.tx_head..]);
+        if n < 0 {
+            c.tx_error = true;
+            c.tx_buf.clear();
+            c.tx_head = 0;
+            return;
+        }
+        if n == 0 {
+            tries++;
+            continue;
+        }
+        c.tx_head += n;
+    }
+    if c.tx_head >= c.tx_buf.len {
+        c.tx_buf.clear();
+        c.tx_head = 0;
+    } else if c.tx_head >= TX_COMPACT_THRESHOLD {
+        compact_tx_buf(c);
+    }
+}
+
+fn tx_append(c: JavaConn&, data: const u8[:]) {
+    var pos: i64 = 0;
+    while pos < data.len {
+        if c.tx_buf.len >= TX_BUF_MAX_BYTES {
+            if c.tx_head > 0 {
+                compact_tx_buf(c);
+            }
+            if c.tx_buf.len >= TX_BUF_MAX_BYTES {
+                flush_tx(c);
+                if c.tx_head > 0 && c.tx_buf.len >= TX_BUF_MAX_BYTES {
+                    compact_tx_buf(c);
+                }
+                if c.tx_buf.len >= TX_BUF_MAX_BYTES {
+                    let n = net::tcp_send(c.fd, c.tx_buf[c.tx_head..]);
+                    if n > 0 {
+                        c.tx_head += n;
+                        compact_tx_buf(c);
+                    } else {
+                        return;
+                    }
+                }
+            }
+        }
+        let avail = TX_BUF_MAX_BYTES - c.tx_buf.len;
+        let rem_len = data.len - pos;
+        let take = if rem_len < avail { rem_len } else { avail };
+        c.tx_buf.append(data[pos..pos + take]);
+        pos += take;
+    }
+}
+
+fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
+    if c.fd < 0 || raw_frames.len == 0 { return; }
+    if g_damage_trace_enabled { damage_trace_frames(c, raw_frames); }
+    if c.compression_threshold < 0 {
+        tx_append(c, raw_frames);
+        flush_tx(c);
+        return;
+    }
+    // Re-frame each uncompressed [VarInt(len)][body] packet directly into tx_buf without g_tx_inner double-copy:
+    // [VarInt(pkt_len)][VarInt(data_len)][payload]
+    var pos: i64 = 0;
+    while pos < raw_frames.len {
+        let plen, vn, ok = codec::read_i32(raw_frames, pos);
+        if !ok || plen <= 0 || pos + vn + plen > raw_frames.len { break; }
+        let body = raw_frames[pos + vn..pos + vn + plen];
+        g_tx_hdr.clear();
+        if plen >= c.compression_threshold {
+            g_tx_zbuf.clear();
+            if net::zlib_compress(body, g_tx_zbuf) && g_tx_zbuf.len > 0 {
+                let dlen = codec::varint_len_u32(plen as! u32);
+                codec::write_i32(g_tx_hdr, (dlen + g_tx_zbuf.len) as i32);
+                codec::write_i32(g_tx_hdr, plen);
+                tx_append(c, g_tx_hdr);
+                tx_append(c, g_tx_zbuf);
+            } else {
+                codec::write_i32(g_tx_hdr, (1 + body.len) as i32);
+                g_tx_hdr.push(0);
+                tx_append(c, g_tx_hdr);
+                tx_append(c, body);
+            }
+        } else {
+            codec::write_i32(g_tx_hdr, (1 + body.len) as i32);
+            g_tx_hdr.push(0);
+            tx_append(c, g_tx_hdr);
+            tx_append(c, body);
+        }
+        pos += vn + plen;
+    }
+    flush_tx(c);
+}
+
+fn broadcast_play_except(s: Server&, exclude_fd: i64, pkt: const u8[:]) {
+    if pkt.len == 0 { return; }
+    var play_cnt:      i32 = 0;
+    var shared_thresh: i32 = -1;
+    for i in s.conns.len {
+        if s.conns[i].fd >= 0 && s.conns[i].fd != exclude_fd && s.conns[i].state == ConnState.Play {
+            if play_cnt == 0 {
+                shared_thresh = s.conns[i].compression_threshold;
+            }
+            play_cnt++;
+        }
+    }
+    if play_cnt == 0 { return; }
+    // Coalesce multi-recipient broadcasts in each connection's tx_buf; poll() and tick_once()
+    // call flush_all_tx() at the end of the tick, avoiding O(N^2) Winsock send() syscalls.
+    if play_cnt >= 2 && shared_thresh >= 0 {
+        frame_compressed_into(g_bcast_framed, pkt, shared_thresh);
+        for &c in s.conns {
+            if c.fd >= 0 && c.fd != exclude_fd && c.state == ConnState.Play {
+                if c.compression_threshold == shared_thresh {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
+                    tx_append(c, g_bcast_framed);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
+        }
+        return;
+    }
+    if play_cnt >= 2 && shared_thresh < 0 {
+        for &c in s.conns {
+            if c.fd >= 0 && c.fd != exclude_fd && c.state == ConnState.Play {
+                if c.compression_threshold < 0 {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
+                    tx_append(c, pkt);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
+        }
+        return;
+    }
+    for &c in s.conns {
+        if c.fd >= 0 && c.fd != exclude_fd && c.state == ConnState.Play {
+            send_conn(c, pkt);
+        }
+    }
+}
+
+fn broadcast_play(s: Server&, pkt: const u8[:]) {
+    broadcast_play_except(s, -1, pkt);
+}
+
+// Use the existing global Java player tracking model, with recipient order
+// preserved for each individual packet rather than batching per recipient.
+fn send_observers_then_owner(s: Server&, entity_id: i32, pkt: const u8[:]) {
+    if pkt.len == 0 { return; }
+    var owner_idx:     i64 = -1;
+    var obs_cnt:       i32 = 0;
+    var shared_thresh: i32 = -1;
+    for i in s.conns.len {
+        if s.conns[i].fd >= 0 && s.conns[i].state == ConnState.Play {
+            if s.conns[i].entity_id == entity_id {
+                owner_idx = i;
+            } else {
+                if obs_cnt == 0 {
+                    shared_thresh = s.conns[i].compression_threshold;
+                }
+                obs_cnt++;
+            }
+        }
+    }
+    if obs_cnt >= 2 && shared_thresh >= 0 {
+        frame_compressed_into(g_bcast_framed, pkt, shared_thresh);
+        for i in s.conns.len {
+            if i == owner_idx { continue; }
+            let c .= s.conns[i];
+            if c.fd >= 0 && c.state == ConnState.Play {
+                if c.compression_threshold == shared_thresh {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
+                    tx_append(c, g_bcast_framed);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
+        }
+        if owner_idx >= 0 && owner_idx < s.conns.len {
+            let oc .= s.conns[owner_idx];
+            if oc.compression_threshold == shared_thresh {
+                if g_damage_trace_enabled { damage_trace_frames(oc, pkt); }
+                tx_append(oc, g_bcast_framed);
+            } else {
+                send_conn(oc, pkt);
+            }
+        }
+        return;
+    }
+    if obs_cnt >= 2 && shared_thresh < 0 {
+        for i in s.conns.len {
+            if i == owner_idx { continue; }
+            let c .= s.conns[i];
+            if c.fd >= 0 && c.state == ConnState.Play {
+                if c.compression_threshold < 0 {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
+                    tx_append(c, pkt);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
+        }
+        if owner_idx >= 0 && owner_idx < s.conns.len {
+            let oc .= s.conns[owner_idx];
+            if oc.compression_threshold < 0 {
+                if g_damage_trace_enabled { damage_trace_frames(oc, pkt); }
+                tx_append(oc, pkt);
+            } else {
+                send_conn(oc, pkt);
+            }
+        }
+        return;
+    }
+    if obs_cnt > 0 {
+        for i in s.conns.len {
+            if i == owner_idx { continue; }
+            let c .= s.conns[i];
+            if c.fd >= 0 && c.state == ConnState.Play {
+                send_conn(c, pkt);
+            }
+        }
+    }
+    if owner_idx >= 0 && owner_idx < s.conns.len {
+        send_conn(s.conns[owner_idx], pkt);
+    }
+}
+
+// Broadcast a pre-encoded packet to all Play players within radius_sq of (x, y, z),
+// optionally excluding exclude_entity_id (< 0 to include all). Pre-frames once when
+// >= 2 nearby recipients share a compression threshold to avoid O(N) re-encoding.
+fn broadcast_play_nearby(
+    s:                 Server&,
+    pmgr:              player::Manager&,
+    exclude_entity_id: i32,
+    x:                 f64,
+    y:                 f64,
+    z:                 f64,
+    radius_sq:         f64,
+    pkt:               const u8[:],
+) {
+    if pkt.len == 0 { return; }
+    var near_cnt:      i32 = 0;
+    var shared_thresh: i32 = -1;
+    for &c in s.conns {
+        if c.fd < 0 || c.state != ConnState.Play
+            || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
+            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
+        let viewer .= pmgr.players[c.player_idx];
+        let dx = viewer.x - x;
+        let dy = viewer.y - y;
+        let dz = viewer.z - z;
+        if dx * dx + dy * dy + dz * dz < radius_sq {
+            if near_cnt == 0 { shared_thresh = c.compression_threshold; }
+            near_cnt++;
+        }
+    }
+    if near_cnt == 0 { return; }
+    if near_cnt >= 2 && shared_thresh >= 0 {
+        frame_compressed_into(g_bcast_framed, pkt, shared_thresh);
+        for &c in s.conns {
+            if c.fd < 0 || c.state != ConnState.Play
+                || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
+                || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
+            let viewer .= pmgr.players[c.player_idx];
+            let dx = viewer.x - x;
+            let dy = viewer.y - y;
+            let dz = viewer.z - z;
+            if dx * dx + dy * dy + dz * dz < radius_sq {
+                if c.compression_threshold == shared_thresh {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
+                    tx_append(c, g_bcast_framed);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
+        }
+        return;
+    }
+    if near_cnt >= 2 && shared_thresh < 0 {
+        for &c in s.conns {
+            if c.fd < 0 || c.state != ConnState.Play
+                || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
+                || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
+            let viewer .= pmgr.players[c.player_idx];
+            let dx = viewer.x - x;
+            let dy = viewer.y - y;
+            let dz = viewer.z - z;
+            if dx * dx + dy * dy + dz * dz < radius_sq {
+                if c.compression_threshold < 0 {
+                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
+                    tx_append(c, pkt);
+                } else {
+                    send_conn(c, pkt);
+                }
+            }
+        }
+        return;
+    }
+    for &c in s.conns {
+        if c.fd < 0 || c.state != ConnState.Play
+            || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
+            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
+        let viewer .= pmgr.players[c.player_idx];
+        let dx = viewer.x - x;
+        let dy = viewer.y - y;
+        let dz = viewer.z - z;
+        if dx * dx + dy * dy + dz * dz < radius_sq { send_conn(c, pkt); }
+    }
+}
+
+fn send_owner(s: Server&, entity_id: i32, pkt: const u8[:]) {
+    for &c in s.conns {
+        if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == entity_id {
+            send_conn(c, pkt);
+            return;
+        }
+    }
+}
+
+fn send_observers_only(s: Server&, entity_id: i32, pkt: const u8[:]) {
+    var owner_fd: i64 = -1;
+    for &c in s.conns {
+        if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == entity_id {
+            owner_fd = c.fd;
+            break;
+        }
+    }
+    if owner_fd >= 0 { broadcast_play_except(s, owner_fd, pkt); }
+    else { broadcast_play(s, pkt); }
+}
