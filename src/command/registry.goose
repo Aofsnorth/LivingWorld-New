@@ -16,7 +16,11 @@ struct CommandSpec {
 }
 
 const BUILTIN_SPEC_COUNT: i64 = 23;
+<<<<<<< HEAD
 const TOTAL_SPEC_COUNT:   i64 = 34;
+=======
+const TOTAL_SPEC_COUNT:   i64 = 50;
+>>>>>>> wp/s6-pl9
 
 fn spec_count() -> i64 {
     return BUILTIN_SPEC_COUNT;
@@ -138,12 +142,26 @@ fn spec_at(idx: i64) -> CommandSpec {
     if idx == 31 {
         return CommandSpec { name: "tick", perm_node: "tick", op_level: 3, default_allowed: false, usage: "/tick <query|freeze|unfreeze|step|rate|sprint> [args]", description: "Control server tick rate, freezing, stepping, and sprinting" };
     }
-    if idx == 32 {
-        return CommandSpec { name: "damage", perm_node: "damage", op_level: 2, default_allowed: false, usage: "/damage <target> <amount> [<damageType>] [at <location> | by <entity> [from <cause>]]", description: "Apply typed damage to a target entity" };
-    }
-    if idx == 33 {
-        return CommandSpec { name: "execute", perm_node: "execute", op_level: 2, default_allowed: false, usage: "/execute <as|at|positioned|rotated|facing|align|anchored|in|if|unless|store|run> ...", description: "Execute a command with modified context and conditions" };
-    }
+    if idx == 32 { return CommandSpec { name: "damage", perm_node: "damage", op_level: 2, default_allowed: false, usage: "/damage <target> <amount> [<damageType>] [at <location> | by <entity> [from <cause>]]", description: "Apply typed damage to a target entity" }; }
+    if idx == 33 { return CommandSpec { name: "execute", perm_node: "execute", op_level: 2, default_allowed: false, usage: "/execute <as|at|positioned|rotated|facing|align|anchored|in|if|unless|store|run> ...", description: "Execute a command with modified context and conditions" }; }
+    if idx == 34 { return CommandSpec { name: "clear", perm_node: "clear", op_level: 2, default_allowed: false, optional_args: true, usage: "/clear [targets] [item] [maxCount]", description: "Clear items from player inventory" }; }
+    if idx == 35 { return CommandSpec { name: "item", perm_node: "item", op_level: 2, default_allowed: false, usage: "/item replace entity <targets> <slot> with <item> [count]", description: "Modify items in inventory slots" }; }
+    if idx == 36 { return CommandSpec { name: "enchant", perm_node: "enchant", op_level: 2, default_allowed: false, usage: "/enchant <targets> <enchantment> [level]", description: "Enchant a player's held item" }; }
+    if idx == 37 { return CommandSpec { name: "spawnpoint", perm_node: "spawnpoint", op_level: 2, default_allowed: false, optional_args: true, usage: "/spawnpoint [targets] [x y z] [angle]", description: "Set a player's respawn point" }; }
+    if idx == 38 { return CommandSpec { name: "ride", perm_node: "ride", op_level: 2, default_allowed: false, usage: "/ride <target> <mount <vehicle>|dismount>", description: "Mount or dismount entities" }; }
+    if idx == 39 { return CommandSpec { name: "attribute", perm_node: "attribute", op_level: 2, default_allowed: false, usage: "/attribute <target> <attribute> <get|base get|base set <value>>", description: "Query or modify entity attributes" }; }
+    if idx == 40 { return CommandSpec { name: "tag", perm_node: "tag", op_level: 2, default_allowed: false, usage: "/tag <targets> <add|remove|list> [name]", description: "Manage entity scoreboard tags" }; }
+    if idx == 41 { return CommandSpec { name: "title", perm_node: "title", op_level: 2, default_allowed: false, usage: "/title <targets> <clear|reset|title|subtitle|actionbar|times> ...", description: "Display screen titles and actionbar text" }; }
+    if idx == 42 { return CommandSpec { name: "scoreboard", perm_node: "scoreboard", op_level: 2, default_allowed: false, usage: "/scoreboard <objectives|players> ...", description: "Manage scoreboard objectives and player scores" }; }
+    if idx == 43 { return CommandSpec { name: "team", perm_node: "team", op_level: 2, default_allowed: false, usage: "/team <list|add|remove|empty|join|leave|modify> ...", description: "Manage scoreboard teams" }; }
+    if idx == 44 { return CommandSpec { name: "bossbar", perm_node: "bossbar", op_level: 2, default_allowed: false, usage: "/bossbar <list|add|remove|get|set> ...", description: "Manage custom bossbars" }; }
+    if idx == 45 { return CommandSpec { name: "playsound", perm_node: "playsound", op_level: 2, default_allowed: false, usage: "/playsound <sound> <source> <targets> [x y z] [vol] [pitch]", description: "Play a sound to target players" }; }
+    if idx == 46 { return CommandSpec { name: "stopsound", perm_node: "stopsound", op_level: 2, default_allowed: false, usage: "/stopsound <targets> [source] [sound]", description: "Stop playing sounds for target players" }; }
+    if idx == 47 { return CommandSpec { name: "particle", perm_node: "particle", op_level: 2, default_allowed: false, usage: "/particle <name> [x y z] [dx dy dz] [speed] [count]", description: "Spawn particle effects" }; }
+    if idx == 48 { return CommandSpec { name: "clone", perm_node: "clone", op_level: 2, default_allowed: false, usage: "/clone <x1> <y1> <z1> <x2> <y2> <z2> <dx> <dy> <dz> [replace|masked] [normal|force|move]", description: "Clone a region of blocks" }; }
+    if idx == 49 { return CommandSpec { name: "worldborder", perm_node: "worldborder", op_level: 2, default_allowed: false, usage: "/worldborder <get|set|add|center|damage|warning> ...", description: "Manage the world border" }; }
+    if idx == 50 { return CommandSpec { name: "setworldspawn", perm_node: "setworldspawn", op_level: 2, default_allowed: false, optional_args: true, usage: "/setworldspawn [x y z] [angle]", description: "Set the world spawn point" }; }
+    if idx == 51 { return CommandSpec { name: "data", perm_node: "data", op_level: 2, default_allowed: false, usage: "/data <get|merge|remove> storage <id> [path] [value]", description: "Read or modify command data storage" }; }
     return CommandSpec {};
 }
 
