@@ -1,0 +1,352 @@
+// Bedrock Edition Protocol 2225 boat, minecart, spawn egg, and bucket usage handlers.
+namespace bedrock_proto;
+
+import gameplay.blocks;
+import gameplay.item;
+import entity.drops;
+import entity.mob;
+import entity.boat;
+import entity.vehicle.minecart;
+import gameplay.anticheat;
+import plugin.plugin;
+import world.world;
+import world.fluid;
+import entity.player;
+import protocol.bedrock_packets;
+import protocol.bedrock.types;
+import protocol.bedrock.raknet;
+import protocol.bedrock.session;
+import protocol.bedrock.play_inventory;
+import protocol.bedrock.play_blocks_rules;
+
+fn try_place_bedrock_boat(
+    s:         Server&,
+    peer_idx:  i64,
+    pidx:      i64,
+    hslot:     i64,
+    has_block: bool,
+    bx:        i32,
+    by:        i32,
+    bz:        i32,
+    face:      i32,
+    w:         world::World&,
+    pmgr:      player::Manager&,
+) -> bool {
+    if hslot < 0 || hslot >= 9 { return false; }
+    let held = pmgr.players[pidx].inventory[hslot];
+    if item::is_empty(held) || !item::is_boat_item(held.item_id) { return false; }
+
+    let p = pmgr.players[pidx];
+    let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    var sx:  f64 = 0.0;
+    var sy:  f64 = 0.0;
+    var sz:  f64 = 0.0;
+    var rbx: i32 = bx;
+    var rby: i32 = by;
+    var rbz: i32 = bz;
+    var placed = false;
+
+    let fx, fy, fz, fblk, found = fluid::raycast_source(w, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
+    if found && fblk == blocks::WATER {
+        sx = fx + 0.5;
+        sy = fy + 0.9;
+        sz = fz + 0.5;
+        rbx = fx;
+        rby = fy;
+        rbz = fz;
+        placed = true;
+    } else if has_block {
+        let target_blk = world::get_block(w, bx, by, bz);
+        if target_blk == blocks::WATER {
+            sx = bx + 0.5;
+            sy = by + 0.9;
+            sz = bz + 0.5;
+            placed = true;
+        } else {
+            let ox, oy, oz = offset_block_by_face(bx, by, bz, face);
+            let adj = world::get_block(w, ox, oy, oz);
+            if adj == blocks::WATER {
+                sx = ox + 0.5;
+                sy = oy + 0.9;
+                sz = oz + 0.5;
+                rbx = ox;
+                rby = oy;
+                rbz = oz;
+                placed = true;
+            } else if blocks::is_replaceable(adj) || blocks::is_air_like(adj) {
+                sx = ox + 0.5;
+                sy = oy;
+                sz = oz + 0.5;
+                rbx = ox;
+                rby = oy;
+                rbz = oz;
+                placed = true;
+            }
+        }
+    }
+    if !placed { return false; }
+
+    let reach_ok = anticheat::check_player_block_reach(
+        p.x, p.y, p.z, rbx, rby, rbz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    );
+    if !reach_ok {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
+
+    let is_chest = item::is_chest_boat_item(held.item_id);
+    let variant = item::boat_wood_variant(held.item_id);
+    let eid = boat::spawn(held.item_id, is_chest, variant, sx, sy, sz, p.yaw, boat::ORIGIN_BEDROCK);
+
+    var pkt: u8[>..] = [];
+    bedrock_packets::encode_add_actor_boat(pkt, eid, is_chest, variant, sx as f32, sy as f32, sz as f32, p.yaw);
+    broadcast_game_packet(s, pkt);
+
+    broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
+
+    if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
+        pmgr.players[pidx].inventory[hslot].count--;
+        if pmgr.players[pidx].inventory[hslot].count == 0 {
+            pmgr.players[pidx].inventory[hslot] = item::empty_stack();
+        }
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+    }
+    return true;
+}
+
+fn try_place_bedrock_minecart(
+    s:        Server&,
+    peer_idx: i64,
+    pidx:     i64,
+    hslot:    i64,
+    bx:       i32,
+    by:       i32,
+    bz:       i32,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+) -> bool {
+    if hslot < 0 || hslot >= 9 { return false; }
+    let held = pmgr.players[pidx].inventory[hslot];
+    if item::is_empty(held) { return false; }
+    var iname: u8[>..] = [];
+    item::append_name(held.item_id, iname);
+    if !minecart::is_minecart_item(iname) { return false; }
+
+    let target_blk = world::get_block(w, bx, by, bz);
+    if !minecart::is_rail_state(target_blk) {
+        return true;
+    }
+
+    let p = pmgr.players[pidx];
+    let reach_ok = anticheat::check_player_block_reach(
+        p.x, p.y, p.z, bx, by, bz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    );
+    if !reach_ok {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
+
+    let eid = minecart::place_on_rail(minecart::g_minecarts, w, bx, by, bz, iname);
+    if eid < 0 { return true; }
+
+    broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
+
+    if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
+        pmgr.players[pidx].inventory[hslot].count--;
+        if pmgr.players[pidx].inventory[hslot].count == 0 {
+            pmgr.players[pidx].inventory[hslot] = item::empty_stack();
+        }
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+    }
+    return true;
+}
+
+fn try_use_bedrock_spawn_egg(
+    s:        Server&,
+    peer_idx: i64,
+    pidx:     i64,
+    hslot:    i64,
+    bx:       i32,
+    by:       i32,
+    bz:       i32,
+    face:     i32,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+    mobs:     mob::Store&,
+) -> bool {
+    if hslot < 0 || hslot >= 9 { return false; }
+    let held = pmgr.players[pidx].inventory[hslot];
+    if item::is_empty(held) { return false; }
+
+    var mob_name: u8[>..] = [];
+    if !item::spawn_egg_mob_name(held.item_id, mob_name) { return false; }
+
+    let sp = mob::species_from_name(mob_name);
+    let def = mob::def_by_id(sp);
+    if def.name != mob_name {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
+
+    // Peaceful difficulty (0): do not spawn hostile mobs and do not consume the egg.
+    if w.difficulty == 0 && def.hostile {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
+
+    let target_blk = world::get_block(w, bx, by, bz);
+    var px = bx;
+    var py = by;
+    var pz = bz;
+    if !blocks::is_replaceable(target_blk) {
+        let ox, oy, oz = offset_block_by_face(bx, by, bz, face);
+        px = ox;
+        py = oy;
+        pz = oz;
+    }
+
+    let p = pmgr.players[pidx];
+    let reach_ok = anticheat::check_player_block_reach(
+        p.x, p.y, p.z, px, py, pz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    );
+    if !reach_ok {
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        return true;
+    }
+
+    let _ = mob::spawn_by_id(mobs, sp, px + 0.5, py, pz + 0.5);
+
+    broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
+
+    if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
+        pmgr.players[pidx].inventory[hslot].count--;
+        if pmgr.players[pidx].inventory[hslot].count == 0 {
+            pmgr.players[pidx].inventory[hslot] = item::empty_stack();
+        }
+        resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+    }
+    return true;
+}
+
+fn try_use_bedrock_bucket(
+    s:          Server&,
+    peer_idx:   i64,
+    pidx:       i64,
+    hslot:      i64,
+    has_block:  bool,
+    bx:         i32,
+    by:         i32,
+    bz:         i32,
+    face:       i32,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+) -> bool {
+    if try_place_bedrock_boat(s, peer_idx, pidx, hslot, has_block, bx, by, bz, face, w, pmgr) {
+        return true;
+    }
+    if hslot < 0 || hslot >= 9 { return false; }
+    let held = pmgr.players[pidx].inventory[hslot];
+    if item::is_empty(held) { return false; }
+    var iname: u8[>..] = [];
+    item::append_name(held.item_id, iname);
+
+    let is_water_b = iname == "minecraft:water_bucket";
+    let is_lava_b = iname == "minecraft:lava_bucket";
+    let is_empty_b = iname == "minecraft:bucket";
+    if !is_water_b && !is_lava_b && !is_empty_b { return false; }
+
+    if is_water_b || is_lava_b {
+        if !has_block { return false; }
+        let target_blk = world::get_block(w, bx, by, bz);
+        var px = bx;
+        var py = by;
+        var pz = bz;
+        if !blocks::is_replaceable(target_blk) {
+            let ox, oy, oz = offset_block_by_face(bx, by, bz, face);
+            px = ox;
+            py = oy;
+            pz = oz;
+        }
+        let existing = world::get_block(w, px, py, pz);
+        if !blocks::is_replaceable(existing) && !blocks::is_air_like(existing) {
+            emit_block_change(s, px, py, pz, existing);
+            return true;
+        }
+        let place_blk = if is_lava_b { blocks::LAVA } else { blocks::WATER };
+        let reach_ok = anticheat::check_player_block_reach(
+            pmgr.players[pidx].x,
+            pmgr.players[pidx].y,
+            pmgr.players[pidx].z,
+            px,
+            py,
+            pz,
+            pmgr.players[pidx].gamemode == 1,
+            pmgr.players[pidx].ac_profile,
+        );
+        if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[pidx].username, px, py, pz, place_blk) {
+            emit_block_change(s, px, py, pz, existing);
+            return true;
+        }
+        world::set_block(w, px, py, pz, place_blk);
+        emit_block_change(s, px, py, pz, place_blk);
+        var psnd: u8[>..] = [];
+        let sname: const u8[:] = if is_lava_b { "bucket.empty_lava" } else { "bucket.empty_water" };
+        bedrock_packets::encode_play_sound(psnd, sname, px + 0.5, py + 0.5, pz + 0.5, 1.0, 1.0);
+        send_reliable(s, peer_idx, psnd);
+        broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
+        if pmgr.players[pidx].gamemode != 1 {
+            let empty_id = item::id_by_name("minecraft:bucket");
+            pmgr.players[pidx].inventory[hslot] = item::ItemStack { item_id: empty_id, count: 1 };
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        }
+        return true;
+    }
+
+    // Empty bucket: scoop water or lava source via eye raycast or clicked cell.
+    let p = pmgr.players[pidx];
+    let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    var fx, fy, fz, fblk, found = fluid::raycast_source(w, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
+    if !found && has_block {
+        let cb = world::get_block(w, bx, by, bz);
+        if cb == blocks::WATER || cb == blocks::LAVA {
+            fx = bx; fy = by; fz = bz; fblk = cb; found = true;
+        } else {
+            let ox, oy, oz = offset_block_by_face(bx, by, bz, face);
+            let ab = world::get_block(w, ox, oy, oz);
+            if ab == blocks::WATER || ab == blocks::LAVA {
+                fx = ox; fy = oy; fz = oz; fblk = ab; found = true;
+            }
+        }
+    }
+    if !found { return false; }
+    let reach_ok = anticheat::check_player_block_reach(
+        p.x, p.y, p.z, fx, fy, fz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
+    );
+    if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, fx, fy, fz, fblk) {
+        emit_block_change(s, fx, fy, fz, fblk);
+        return true;
+    }
+    world::set_block(w, fx, fy, fz, blocks::AIR);
+    emit_block_change(s, fx, fy, fz, blocks::AIR);
+    var fsnd: u8[>..] = [];
+    let fsname: const u8[:] = if fblk == blocks::LAVA { "bucket.fill_lava" } else { "bucket.fill_water" };
+    bedrock_packets::encode_play_sound(fsnd, fsname, fx + 0.5, fy + 0.5, fz + 0.5, 1.0, 1.0);
+    send_reliable(s, peer_idx, fsnd);
+    broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
+    if pmgr.players[pidx].gamemode != 1 {
+        let filled_id = item::id_by_name(if fblk == blocks::LAVA { "minecraft:lava_bucket" } else { "minecraft:water_bucket" });
+        if pmgr.players[pidx].inventory[hslot].count <= 1 {
+            pmgr.players[pidx].inventory[hslot] = item::ItemStack { item_id: filled_id, count: 1 };
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+        } else {
+            pmgr.players[pidx].inventory[hslot].count--;
+            let filled_st = item::ItemStack { item_id: filled_id, count: 1 };
+            if !player::give_item(pmgr.players[pidx], filled_st) {
+                let _ = drops::spawn(drop_store, p.x, p.y + 0.5, p.z, filled_st);
+            }
+            sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
+        }
+    }
+    return true;
+}
