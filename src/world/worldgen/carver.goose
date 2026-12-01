@@ -4,7 +4,7 @@ namespace worldgen;
 
 import std;
 import gameplay.blocks;
-import world.terrain;
+import world.terrain.biomes;
 
 const CARVER_LAVA_LEVEL:      i32 = -54;
 const CARVER_NEIGHBOR_RADIUS: i32 = 8;

@@ -4,6 +4,8 @@ namespace terrain;
 import std;
 import math;
 import world.terrain.biomes;
+import world.worldgen.structures;
+import world.worldgen.mc263_content;
 
 fn hash2d(seed: i64, x: i64, z: i64) -> u64 {
     var h = (seed as! u64) ^ ((x as! u64) * 0x9E3779B97F4A7C15) ^ ((z as! u64) * 0xBF58476D1CE4E5B9);
@@ -131,18 +133,20 @@ fn fbm_height(seed: i64, wx: i32, wz: i32) -> i32 {
     return h;
 }
 
-// Deterministic Java 26.3 `abandoned_camp` region placement (spacing=24, separation=8).
+// Exact Java 26.3 `abandoned_camp` region placement (spacing=37, separation=8, salt=91231127).
 fn abandoned_camp_in_region(seed: i64, reg_x: i32, reg_z: i32) -> StructureLocation {
-    let range = (ABANDONED_CAMP_SPACING - ABANDONED_CAMP_SEPARATION) as u64;
-    let h = hash2d(seed ^ (ABANDONED_CAMP_SALT as! i64), reg_x, reg_z);
-    let ox = (h % range) as i32;
-    let oz = ((h >> 16) % range) as i32;
-    let cx = reg_x * ABANDONED_CAMP_SPACING + ox;
-    let cz = reg_z * ABANDONED_CAMP_SPACING + oz;
+    let cand = worldgen::random_spread_potential_chunk(
+        seed,
+        reg_x * ABANDONED_CAMP_SPACING,
+        reg_z * ABANDONED_CAMP_SPACING,
+        worldgen::spec_abandoned_camp(),
+    );
+    let cx = cand.cx;
+    let cz = cand.cz;
     let bx = cx * 16 + 8;
     let bz = cz * 16 + 8;
     let _, biome = column_height_and_biome(seed, bx, bz);
-    let valid_biome = biome == BIOME_DAPPLED_FOREST || biome == BIOME_FOREST || biome == BIOME_PLAINS || biome == BIOME_TAIGA;
+    let valid_biome = worldgen::is_abandoned_camp_biome(biome);
     return StructureLocation { found: valid_biome, chunk_x: cx, chunk_z: cz, block_x: bx, block_z: bz, biome: biome };
 }
 
