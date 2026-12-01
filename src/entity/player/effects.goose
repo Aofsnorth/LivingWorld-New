@@ -2,6 +2,8 @@
 namespace player;
 
 import std;
+import math;
+import core.version;
 import entity.player.types;
 
 // --- All 40 Vanilla Java 26.3 Status Effects ---
@@ -188,22 +190,64 @@ fn remove_effect(p: Player&, effect_id: u8) -> bool {
     while p.effects.len > write_idx {
         let _ = p.effects.pop();
     }
+    if found && effect_id == EFFECT_ABSORPTION {
+        p.absorption = 0.0;
+        p.max_absorption = 0.0;
+    }
     return found;
 }
 
 fn compact_expired_effects(p: Player&) {
     var write_idx: i64 = 0;
+    var absorption_expired = false;
     for i in p.effects.len {
         if p.effects[i].duration_ticks > 0 && p.effects[i].effect_id != EFFECT_NONE {
             if write_idx != i {
                 p.effects[write_idx] = p.effects[i];
             }
             write_idx++;
+        } else if p.effects[i].effect_id == EFFECT_ABSORPTION {
+            absorption_expired = true;
         }
     }
     while p.effects.len > write_idx {
         let _ = p.effects.pop();
     }
+    if absorption_expired {
+        p.absorption = 0.0;
+        p.max_absorption = 0.0;
+    }
+}
+
+// Deducts damage from absorption shield HP before normal HP.
+// Automatically removes EFFECT_ABSORPTION when shield depletes to 0.0.
+fn apply_absorbed_health_loss(p: Player&, amount: f32) -> f32 {
+    if amount <= 0.0 {
+        p.last_damage_absorbed_only = false;
+        return 0.0;
+    }
+    var rem = amount;
+    if p.absorption > 0.0 {
+        if p.absorption >= rem {
+            p.absorption -= rem;
+            rem = 0.0;
+        } else {
+            rem -= p.absorption;
+            p.absorption = 0.0;
+        }
+        if p.absorption <= 0.0 {
+            p.absorption = 0.0;
+            p.max_absorption = 0.0;
+            let _ = remove_effect(p, EFFECT_ABSORPTION);
+        }
+    }
+    if rem > 0.0 {
+        p.health -= rem;
+        p.last_damage_absorbed_only = false;
+    } else {
+        p.last_damage_absorbed_only = true;
+    }
+    return rem;
 }
 
 fn record_damage_cause(p: Player&, cause: const u8[:], attacker: const u8[:]) {
@@ -234,7 +278,7 @@ fn format_death_message(username: const u8[:], cause: const u8[:], attacker: con
     if cause == "fall" { format(out, uname, " hit the ground too hard"); return; }
     if cause == "drown" { format(out, uname, " drowned"); return; }
     if cause == "lava" { format(out, uname, " tried to swim in lava"); return; }
-    if cause == "fire" { format(out, uname, " burned to death"); return; }
+    if cause == "fire" || cause == "in_fire" || cause == "on_fire" { format(out, uname, " burned to death"); return; }
     if cause == "starve" { format(out, uname, " starved to death"); return; }
     if cause == "wither" { format(out, uname, " withered away"); return; }
     if cause == "magic" {
@@ -251,10 +295,16 @@ fn format_death_message(username: const u8[:], cause: const u8[:], attacker: con
 }
 
 fn finalize_player_death(p: Player&) {
+    p.has_last_death = true;
+    p.last_death_pos = [floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32];
     p.health = 0.0;
+    p.absorption = 0.0;
+    p.max_absorption = 0.0;
+    p.last_damage_absorbed_only = false;
     p.alive = false;
+    p.death_ticks = 0;
     p.on_fire = false;
-    p.fire_ticks = 0;
+    p.fire_ticks = if p.edition == version::Edition.Java { -20 } else { 0 };
     p.lava_tick_cooldown = 0;
     p.void_tick_cooldown = 0;
     p.sprinting = false;
@@ -366,40 +416,52 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
         dmg = combat::after_resistance(dmg, resistance_level(p));
         if dmg > 0.0 {
             record_damage_cause(p, "magic", "");
-            p.health -= dmg as f32;
+            let _ = apply_absorbed_health_loss(p, dmg as f32);
             if p.health <= 0.0 { finalize_player_death(p); }
         }
         return true;
     }
 
     if duration_ticks <= 0 { return false; }
+    var applied = false;
     for &eff in p.effects {
         if eff.effect_id == effect_id {
             eff.amplifier = amplifier;
             eff.duration_ticks = duration_ticks;
-            return true;
+            applied = true;
+            break;
         }
     }
-    for &eff in p.effects {
-        if eff.duration_ticks <= 0 {
-            eff.effect_id = effect_id;
-            eff.amplifier = amplifier;
-            eff.duration_ticks = duration_ticks;
-            return true;
+    if !applied {
+        for &eff in p.effects {
+            if eff.duration_ticks <= 0 {
+                eff.effect_id = effect_id;
+                eff.amplifier = amplifier;
+                eff.duration_ticks = duration_ticks;
+                applied = true;
+                break;
+            }
         }
     }
-    if p.effects.len < MAX_ACTIVE_EFFECTS {
+    if !applied && p.effects.len < MAX_ACTIVE_EFFECTS {
         p.effects.push(StatusEffect {
             effect_id:      effect_id,
             amplifier:      amplifier,
             duration_ticks: duration_ticks,
         });
-        return true;
+        applied = true;
     }
-    return false;
+    if applied && effect_id == EFFECT_ABSORPTION {
+        let bonus = (4 * ((amplifier as i32) + 1)) as f32;
+        p.max_absorption = bonus;
+        p.absorption = bonus;
+    }
+    return applied;
 }
 
 fn clear_effects(p: Player&) {
     p.effects.clear();
+    p.absorption = 0.0;
+    p.max_absorption = 0.0;
     cancel_command_instant_health(p);
 }

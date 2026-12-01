@@ -122,10 +122,12 @@ struct CommandInstantHealthOutcome {
 }
 
 struct EnvTickOutcome {
-    meta_changed: bool     = false,
-    damage:       f32      = 0.0,
-    died:         bool     = false,
-    damage_cause: u8[..24] = "",
+    meta_changed:      bool     = false,
+    damage:            f32      = 0.0,
+    died:              bool     = false,
+    damage_cause:      u8[..24] = "",
+    fire_extinguished: bool     = false,
+    drowning_only:     bool     = false,
 }
 
 struct Player {
@@ -152,7 +154,13 @@ struct Player {
     gamemode:                  i32                 = 0, // 0=survival, 1=creative, 2=adventure, 3=spectator
     health:                    f32                 = 20.0,
     max_health:                f32                 = 20.0,
+    absorption:                f32                 = 0.0,
+    max_absorption:            f32                 = 0.0,
+    last_damage_absorbed_only: bool                = false,
     alive:                     bool                = true,
+    death_ticks:               i32                 = 0,
+    has_last_death:            bool                = false,
+    last_death_pos:            i32[3]              = [0; 3],
     online:                    bool                = true,
     java_spawned:              bool                = false,
     bedrock_spawned:           bool                = false,

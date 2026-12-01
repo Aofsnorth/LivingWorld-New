@@ -351,6 +351,73 @@ fn test_java_accept_teleportation_and_move_no_snapback() {
     assert(abs(pmgr.players[pidx].z - 1.5) < 0.0001);
 }
 
+fn test_pl4_env_damage_fire_drowning_fall_absorption() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 12345);
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "PL4Bot", version::Edition.Java, 2.5, 4.0, 2.5, 0);
+    let p .= pmgr.players[idx];
+    p.fire_ticks = -20;
+
+    // 1. Absorption shield-first deduction & auto-removal on depletion
+    assert(player::apply_effect(p, player::EFFECT_ABSORPTION, 0, 600));
+    assert(abs(p.absorption - 4.0) < 0.001 && abs(p.max_absorption - 4.0) < 0.001);
+    let d1 = player::apply_damage(p, 2.0, false, true);
+    assert(abs(d1 - 2.0) < 0.001 && abs(p.absorption - 2.0) < 0.001 && abs(p.health - 20.0) < 0.001);
+    assert(p.last_damage_absorbed_only);
+    p.invuln_ticks = 0;
+    let d2 = player::apply_damage(p, 4.0, false, true);
+    assert(abs(d2 - 4.0) < 0.001 && abs(p.absorption) < 0.001 && abs(p.health - 18.0) < 0.001);
+    assert(!p.last_damage_absorbed_only && !player::has_effect(p, player::EFFECT_ABSORPTION));
+
+    // 2. Java 26.3 Fire Resistance still ignites & tracks fireTicks while blocking fire damage
+    p.health = 20.0;
+    p.invuln_ticks = 0;
+    let fire = blocks::id_by_name("minecraft:fire");
+    if fire != 0 {
+        world::set_block(w, 2, 4, 2, fire);
+        let _ = player::apply_effect(p, player::EFFECT_FIRE_RESISTANCE, 0, 600);
+        p.fire_ticks = -20;
+        for _ in 20 {
+            let res = player::tick_player_environment(p, w);
+            assert(res.damage == 0.0);
+        }
+        assert(p.on_fire && p.fire_ticks == 160 && abs(p.health - 20.0) < 0.001);
+        // Water extinguishes with fire_extinguished=true; next dry tick resets fire_ticks to -20
+        world::set_block(w, 2, 4, 2, blocks::WATER);
+        let ext = player::tick_player_environment(p, w);
+        assert(ext.fire_extinguished && !p.on_fire && p.fire_ticks == 0);
+        world::set_block(w, 2, 4, 2, blocks::AIR);
+        let _ = player::tick_player_environment(p, w);
+        assert(p.fire_ticks == -20);
+        let _ = player::remove_effect(p, player::EFFECT_FIRE_RESISTANCE);
+    }
+
+    // 3. Java drowning recovery does NOT erroneously snap 0 -> 300
+    p.air_supply = -4;
+    p.breathing = true;
+    let _ = player::tick_player_environment(p, w);
+    assert(p.air_supply == 0);
+    let _ = player::tick_player_environment(p, w);
+    assert(p.air_supply == 4);
+
+    // 4. Fall damage: 3.0m safe, 5.0m = 2.0 HP, gamerule fall_damage=false disables, Adventure takes fall dmg
+    p.health = 20.0;
+    p.invuln_ticks = 0;
+    p.gamemode = 2; // Adventure
+    p.on_ground = false;
+    p.y = 10.0;
+    let _ = player::update_movement_at_ns_rules(p, 2.5, 5.0, 2.5, false, 1000, true);
+    let fd = player::update_movement_at_ns_rules(p, 2.5, 5.0, 2.5, true, 2000, true);
+    assert(abs(fd - 2.0) < 0.001 && abs(p.health - 18.0) < 0.001);
+    p.invuln_ticks = 0;
+    p.on_ground = false;
+    p.y = 10.0;
+    let _ = player::update_movement_at_ns_rules(p, 2.5, 5.0, 2.5, false, 3000, false);
+    let fd_off = player::update_movement_at_ns_rules(p, 2.5, 5.0, 2.5, true, 4000, false);
+    assert(fd_off == 0.0 && abs(p.health - 18.0) < 0.001);
+}
+
 fn run_all() {
     test_attack_cooldown_and_combat_formulas();
     test_hunger_and_starvation_parity();
@@ -358,6 +425,7 @@ fn run_all() {
     test_vitals_drowning_fall_straw_bed_and_iframes();
     test_projectiles_and_explosions();
     test_java_accept_teleportation_and_move_no_snapback();
+    test_pl4_env_damage_fire_drowning_fall_absorption();
     print("[PASS] test_area10_player");
 }
 
