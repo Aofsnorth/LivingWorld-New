@@ -85,8 +85,11 @@ struct JavaConn {
     enchant_bookshelves:   i32                = 0,
     loaded_chunks:         i64[..1024]        = [],
     chunk_queue:           i64[..1024]        = [],
+    chunk_q_head:          i64                = 0,
     rx_buf:                u8[..32768]        = [],
+    rx_head:               i64                = 0,
     tx_buf:                u8[..131072]       = [],
+    tx_head:               i64                = 0,
 }
 
 struct JavaBlockRelay {
@@ -95,6 +98,16 @@ struct JavaBlockRelay {
     z:     i32 = 0,
     state: u16 = 0,
 }
+
+struct JavaContainerSlotRelay {
+    bx:    i32             = 0,
+    by:    i32             = 0,
+    bz:    i32             = 0,
+    slot:  i32             = 0,
+    stack: item::ItemStack = item::ItemStack {},
+}
+
+var g_java_pending_chest_slots: JavaContainerSlotRelay[..32] = [];
 
 struct JavaChatRelay {
     target_entity_id: i32       = 0,

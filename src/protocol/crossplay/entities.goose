@@ -213,6 +213,9 @@ fn sync_mobs(
                 let ignited = m.fuse_progress > 0;
                 let angry = mob::is_mob_angry(m);
                 if on_fire != m.last_on_fire_net || ignited != m.last_ignited_net || angry != m.last_angry_net {
+                    if on_fire != m.last_on_fire_net || ignited != m.last_ignited_net {
+                        java_packets::encode_mob_metadata(jmob_wire, m);
+                    }
                     if m.species == mob::MOB_WOLF && angry != m.last_angry_net {
                         java_packets::encode_wolf_anger_metadata(jmob_wire, m.entity_id, angry);
                     }

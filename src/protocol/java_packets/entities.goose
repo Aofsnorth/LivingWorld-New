@@ -557,6 +557,26 @@ fn encode_mob_health_metadata(out: u8[>..]&, entity_id: i32, health: f32) {
     codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
 }
 
+// Java 26.3 mob metadata update for on_fire (entity flags index 0) and Creeper ignited (index 18).
+fn encode_mob_metadata(out: u8[>..]&, m: mob::MobEntity&) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, m.entity_id);
+    var flags: u8 = 0;
+    if m.fire_ticks > 0 { flags = flags | ENTITY_FLAG_ON_FIRE; }
+    body.push(META_INDEX_FLAGS);
+    codec::write_i32(body, META_TYPE_BYTE);
+    body.push(flags);
+    if m.species == mob::MOB_CREEPER {
+        const META_INDEX_CREEPER_IGNITED: u8  = 18;
+        const META_TYPE_BOOL:             i32 = 8;
+        body.push(META_INDEX_CREEPER_IGNITED);
+        codec::write_i32(body, META_TYPE_BOOL);
+        body.push(if m.fuse_progress > 0 { 1 } else { 0 });
+    }
+    body.push(0xFF);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, body);
+}
+
 // Encode Java 26.3 AbstractHorse Entity Metadata (DATA_ID_FLAGS index 17: 0x02=TAME, 0x04=SADDLE)
 // plus EquipmentSlot.SADDLE (slot 7) when saddled so the client renders and steers the horse.
 fn encode_horse_metadata(out: u8[>..]&, m: mob::MobEntity&) {

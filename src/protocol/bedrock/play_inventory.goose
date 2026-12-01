@@ -250,6 +250,15 @@ fn set_bedrock_slot_ext(
         let clean = if st.item_id == 0 || st.count == 0 { item::empty_stack() } else { st };
         containers.chests[cidx].slots[islot - 100] = clean;
         containers.dirty = true;
+        if s.pending_container_slots.len < 32 {
+            s.pending_container_slots.push(BedrockContainerSlotRelay {
+                bx:    s.peers[peer_idx].open_bx,
+                by:    s.peers[peer_idx].open_by,
+                bz:    s.peers[peer_idx].open_bz,
+                slot:  (islot - 100) as i32,
+                stack: clean,
+            });
+        }
         return;
     }
     if islot >= 80 && islot <= 82 {

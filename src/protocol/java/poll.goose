@@ -25,7 +25,7 @@ import protocol.java.respawn;
 
 // Cap packets drained per connection per 50ms tick so a client burst cannot stall the server loop.
 const MAX_PACKETS_PER_TICK: i32 = 256;
-const RX_BUF_CAP:           i64 = 131072;
+const RX_BUF_CAP:           i64 = 32768;
 
 // Module-level scratch buffers reused across ticks/connections to avoid per-tick allocations.
 var g_poll_pkt:  u8[>..] = [];
@@ -73,7 +73,11 @@ fn disconnect_java_conn(
     c.state = ConnState.Closed;
     c.tx_error = false;
     c.tx_buf.clear();
+    c.tx_head = 0;
     c.rx_buf.clear();
+    c.rx_head = 0;
+    c.chunk_queue.clear();
+    c.chunk_q_head = 0;
     if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
         // Return any held cursor/crafting/enchanting items before persisting playerdata.
         let pidx = c.player_idx;
@@ -142,9 +146,27 @@ fn disconnect_java_conn(
     }
 }
 
+fn compact_rx_buf(c: JavaConn&) {
+    if c.rx_head <= 0 { return; }
+    if c.rx_head >= c.rx_buf.len {
+        c.rx_buf.clear();
+        c.rx_head = 0;
+        return;
+    }
+    let keep = c.rx_buf.len - c.rx_head;
+    let head = c.rx_head;
+    for i in keep {
+        c.rx_buf[i] = c.rx_buf[head + i];
+    }
+    while c.rx_buf.len > keep {
+        let _ = c.rx_buf.pop();
+    }
+    c.rx_head = 0;
+}
+
 fn flush_all_tx(s: Server&) {
     for &c in s.conns {
-        if c.fd >= 0 && c.tx_buf.len > 0 {
+        if c.fd >= 0 && tx_pending_len(c) > 0 {
             flush_tx(c);
         }
     }
@@ -167,7 +189,19 @@ fn poll(
     while accepted < 16 {
         let cfd = net::tcp_accept(s.listen_fd);
         if cfd < 0 { break; }
-        s.conns.push(JavaConn { fd: cfd, keep_alive_tick: s.tick_count });
+        var reused = false;
+        if s.conns.len >= 32 {
+            for &slot in s.conns {
+                if slot.fd < 0 && slot.state == ConnState.Closed {
+                    slot = JavaConn { fd: cfd, keep_alive_tick: s.tick_count };
+                    reused = true;
+                    break;
+                }
+            }
+        }
+        if !reused {
+            s.conns.push(JavaConn { fd: cfd, keep_alive_tick: s.tick_count });
+        }
         accepted++;
     }
 
@@ -232,6 +266,9 @@ fn poll(
             disconnect_java_conn(s, c, w, pmgr, drop_store, if c.tx_error { "connection reset" } else { "timed out" });
             continue;
         }
+        if c.rx_head > 0 && c.rx_buf.len >= RX_BUF_CAP {
+            compact_rx_buf(c);
+        }
         let avail = RX_BUF_CAP - c.rx_buf.len;
         if avail > 0 {
             g_rx_tmp.clear();
@@ -245,7 +282,7 @@ fn poll(
                 c.rx_buf.append(g_rx_tmp);
             }
         }
-        var consumed:     i64 = 0;
+        var consumed:     i64 = c.rx_head;
         var pkts_handled: i32 = 0;
         while consumed < c.rx_buf.len && pkts_handled < MAX_PACKETS_PER_TICK {
             let plen, vn, ok = codec::read_i32(c.rx_buf, consumed);
@@ -295,21 +332,15 @@ fn poll(
             consumed += vn + plen;
             pkts_handled++;
         }
-        if consumed > 0 {
-            if consumed >= c.rx_buf.len {
-                c.rx_buf.clear();
-            } else {
-                let keep = c.rx_buf.len - consumed;
-                for i in keep {
-                    c.rx_buf[i] = c.rx_buf[consumed + i];
-                }
-                while c.rx_buf.len > keep {
-                    let _ = c.rx_buf.pop();
-                }
-            }
+        c.rx_head = consumed;
+        if c.rx_head >= c.rx_buf.len {
+            c.rx_buf.clear();
+            c.rx_head = 0;
+        } else if c.rx_head >= 16384 {
+            compact_rx_buf(c);
         }
         flush_tx(c);
-        if c.fd >= 0 && c.state == ConnState.Play && c.chunk_queue.len > 0 && c.tx_buf.len < 65536 {
+        if c.fd >= 0 && c.state == ConnState.Play && c.chunk_q_head < c.chunk_queue.len && tx_pending_len(c) < 65536 {
             pump_chunk_queue(c, w, 4);
             flush_tx(c);
         }

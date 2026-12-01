@@ -275,6 +275,21 @@ fn handle_pre_play(
                     send_login_disconnect_and_close(c, "{\"translate\":\"multiplayer.disconnect.not_whitelisted\"}");
                     return;
                 }
+                // Evict any stale connection holding the same username (rapid-reconnect safety)
+                let cur_fd = c.fd;
+                for &other in s.conns {
+                    if other.fd >= 0 && other.fd != cur_fd && config::eq_ignore_case(other.username, uname) {
+                        net::close(other.fd);
+                        other.fd = -1;
+                        other.state = ConnState.Closed;
+                        other.tx_buf.clear();
+                        other.tx_head = 0;
+                        other.rx_buf.clear();
+                        other.rx_head = 0;
+                        other.chunk_queue.clear();
+                        other.chunk_q_head = 0;
+                    }
+                }
                 c.username.clear();
                 for i in uname.len {
                     if i < 32 { c.username.push(uname[i]); }
@@ -289,8 +304,9 @@ fn handle_pre_play(
                 c.player_idx = pidx;
                 c.entity_id = pmgr.players[pidx].entity_id;
 
-                // Fetch real Mojang/Ely.by skin & cape (signed textures for Java + normalized 64x64 RGBA for Bedrock cross-play)
-                if s.port != 39255 && s.port != 39355 {
+                // Fetch real Mojang/Ely.by skin & cape (skip blocking HTTPS on offline ephemeral/test ports)
+                let skip_external_skin = !s.online_mode && s.skin_source == "auto" && s.port != 25565;
+                if !skip_external_skin && s.port != 39255 && s.port != 39355 {
                     var tval:  u8[>..] = [];
                     var tsig:  u8[>..] = [];
                     var srgba: u8[>..] = [];

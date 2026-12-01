@@ -148,26 +148,35 @@ struct BedrockBlockRelay {
     state: u16 = 0,
 }
 
+struct BedrockContainerSlotRelay {
+    bx:    i32             = 0,
+    by:    i32             = 0,
+    bz:    i32             = 0,
+    slot:  i32             = 0,
+    stack: item::ItemStack = item::ItemStack {},
+}
+
 struct BedrockChatRelay {
     target_entity_id: i32       = 0,
     text:             u8[..160] = "",
 }
 
 struct Server {
-    udp_fd:           i64                      = -1,
-    port:             i32                      = 19132,
-    server_guid:      u64                      = 0x4C57474F4F534501,
-    motd:             u8[..128]                = "LivingWorld Server (Goose)",
-    world_name:       u8[..64]                 = "LivingWorld",
-    max_p:            i32                      = 20,
-    view_dist:        i32                      = 8,
-    default_gamemode: i32                      = 0,
-    auth_disabled:    bool                     = true,
-    skin_source:      u8[..16]                 = "auto",
-    peers:            BedrockPeer[..32]        = [],
-    pending_blocks:   BedrockBlockRelay[..32]  = [],
-    pending_chats:    BedrockChatRelay[..16]   = [],
-    pending_effects:  BedrockEffectRelay[..32] = [],
+    udp_fd:                  i64                             = -1,
+    port:                    i32                             = 19132,
+    server_guid:             u64                             = 0x4C57474F4F534501,
+    motd:                    u8[..128]                       = "LivingWorld Server (Goose)",
+    world_name:              u8[..64]                        = "LivingWorld",
+    max_p:                   i32                             = 20,
+    view_dist:               i32                             = 8,
+    default_gamemode:        i32                             = 0,
+    auth_disabled:           bool                            = true,
+    skin_source:             u8[..16]                        = "auto",
+    peers:                   BedrockPeer[..32]               = [],
+    pending_blocks:          BedrockBlockRelay[..32]         = [],
+    pending_chats:           BedrockChatRelay[..16]          = [],
+    pending_effects:         BedrockEffectRelay[..32]        = [],
+    pending_container_slots: BedrockContainerSlotRelay[..32] = [],
 }
 
 struct BedrockEffectRelay {

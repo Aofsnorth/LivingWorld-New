@@ -203,38 +203,44 @@ fn encode_ack_single(out: u8[>..]&, is_nack: bool, seq: u32) {
     write_u24le(out, seq);
 }
 
+var g_bed_batch_framed: u8[>..] = [];
+var g_bed_batch_zbuf:   u8[>..] = [];
+
 // Wrap one Bedrock game packet inside a pre-NetworkSettings raw 0xFE batch (NO compression byte).
 fn wrap_game_batch_raw(out: u8[>..]&, pk_id: i32, body: const u8[:]) {
-    var inner: u8[>..] = [];
-    codec::write_u32(inner, pk_id as! u32);
-    inner.append(body);
+    let id_u32 = pk_id as! u32;
+    let id_len = codec::varint_len_u32(id_u32);
     out.push(RAK_GAME_BATCH);
-    codec::write_u32(out, inner.len as u32);
-    out.append(inner);
+    codec::write_u32(out, (id_len + body.len) as u32);
+    codec::write_u32(out, id_u32);
+    out.append(body);
 }
 
-// Wrap one Bedrock game packet inside a post-NetworkSettings 0xFE batch.
-// Uses Flate (0x00) when >= 256 bytes, or none (0xFF) when smaller.
-fn wrap_game_batch(out: u8[>..]&, pk_id: i32, body: const u8[:]) {
-    var inner: u8[>..] = [];
-    codec::write_u32(inner, pk_id as! u32);
-    inner.append(body);
-
-    var framed: u8[>..] = [];
-    codec::write_u32(framed, inner.len as u32);
-    framed.append(inner);
-
+// Wrap a pre-framed multi-packet Bedrock game batch payload inside a post-NetworkSettings 0xFE batch.
+fn wrap_game_batch_framed(out: u8[>..]&, framed: const u8[:]) {
     out.push(RAK_GAME_BATCH);
     if framed.len >= 256 {
-        var zbuf: u8[>..] = [];
-        if net::flate_compress(framed, zbuf) && zbuf.len > 0 {
+        g_bed_batch_zbuf.clear();
+        if net::flate_compress(framed, g_bed_batch_zbuf) && g_bed_batch_zbuf.len > 0 {
             out.push(0x00); // Flate
-            out.append(zbuf);
+            out.append(g_bed_batch_zbuf);
             return;
         }
     }
     out.push(0xFF); // compression = none
     out.append(framed);
+}
+
+// Wrap one Bedrock game packet inside a post-NetworkSettings 0xFE batch.
+// Uses Flate (0x00) when >= 256 bytes, or none (0xFF) when smaller.
+fn wrap_game_batch(out: u8[>..]&, pk_id: i32, body: const u8[:]) {
+    let id_u32 = pk_id as! u32;
+    let id_len = codec::varint_len_u32(id_u32);
+    g_bed_batch_framed.clear();
+    codec::write_u32(g_bed_batch_framed, (id_len + body.len) as u32);
+    codec::write_u32(g_bed_batch_framed, id_u32);
+    g_bed_batch_framed.append(body);
+    wrap_game_batch_framed(out, g_bed_batch_framed);
 }
 
 // Decompress a 0xFE batch payload into `out_inner` (handling 0x00 Flate, 0xFF none, and raw pre-settings).
