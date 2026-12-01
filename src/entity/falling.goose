@@ -77,6 +77,21 @@ fn anvil_fall_damage(block_state: u16, fall_distance: f64) -> f64 {
     return if raw > ANVIL_MAX_DAMAGE { ANVIL_MAX_DAMAGE } else { raw };
 }
 
+// Vanilla anvil degradation probability percentage: 5% + ceil(fall_distance - 1.0) * 5% for falls > 1 block.
+fn anvil_degrade_chance_pct(block_state: u16, fall_distance: f64) -> i32 {
+    if !is_anvil(block_state) || fall_distance <= 1.0 { return 0; }
+    let steps = ceil(fall_distance - 1.0) as i32;
+    let pct = 5 + steps * 5;
+    return if pct > 100 { 100 } else { pct };
+}
+
+fn is_suspicious_block(block_state: u16) -> bool {
+    if blocks::is_air_like(block_state) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(block_state, name);
+    return name == "minecraft:suspicious_sand" || name == "minecraft:suspicious_gravel";
+}
+
 // Degrades anvil by one vanilla damage tier preserving facing: anvil -> chipped -> damaged -> destroyed (AIR).
 fn degrade_anvil_state(state: u16) -> u16, bool {
     var name: u8[>..] = [];
@@ -117,12 +132,15 @@ fn concrete_powder_to_concrete(state: u16) -> u16, bool {
     return cid, true;
 }
 
+// Vanilla ConcretePowderBlock.touchesLiquid: checks current cell and the 5 non-DOWN neighbors
+// (UP, +X, -X, +Z, -Z). Intentionally excludes DOWN (dy = -1) so concrete powder above water
+// falls into the water before solidifying at the water's Y level.
 fn touches_water(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    let dx7: i32[7] = [0, 1, -1, 0, 0, 0, 0];
-    let dy7: i32[7] = [0, 0, 0, 0, 0, 1, -1];
-    let dz7: i32[7] = [0, 0, 0, 1, -1, 0, 0];
-    for d in 7 {
-        let nb, ok = world::get_block_if_loaded_dim(w, dim, x + dx7[d], y + dy7[d], z + dz7[d]);
+    let dx6: i32[6] = [0, 1, -1, 0, 0, 0];
+    let dy6: i32[6] = [0, 0, 0, 0, 0, 1];
+    let dz6: i32[6] = [0, 0, 0, 1, -1, 0];
+    for d in 6 {
+        let nb, ok = world::get_block_if_loaded_dim(w, dim, x + dx6[d], y + dy6[d], z + dz6[d]);
         if ok && (blocks::is_water(nb) || blocks::is_waterlogged(nb)) {
             return true;
         }
@@ -130,7 +148,9 @@ fn touches_water(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     return false;
 }
 
-// Returns true when a solid block has a non-full top face (e.g. bottom slab) that shatters falling blocks into drops.
+// Returns true when a solid block has a non-full top face (height < 1.0, e.g. bottom slab,
+// soul sand, farmland, chests, enchanting table, partial snow, beds, carpets) that causes
+// a falling block whose blockPosition lands inside that cell to shatter into an item drop.
 fn is_partial_break_support(state: u16) -> bool {
     if !blocks::is_solid(state) { return false; }
     var name: u8[>..] = [];
@@ -140,7 +160,43 @@ fn is_partial_break_support(state: u16) -> bool {
         blocks::append_canonical_state(state, st);
         return str_has_sub(st, "type=bottom");
     }
-    return false;
+    if str_ends_with(name, "_trapdoor") {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(state, st);
+        return str_has_sub(st, "half=bottom") && str_has_sub(st, "open=false");
+    }
+    if name == "minecraft:snow" {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(state, st);
+        return !str_has_sub(st, "layers=8");
+    }
+    if str_ends_with(name, "_bed") || str_ends_with(name, "_carpet")
+        || str_ends_with(name, "_pressure_plate") || str_ends_with(name, "_head")
+        || str_ends_with(name, "_skull") || str_ends_with(name, "_amethyst_bud") {
+        return true;
+    }
+    return name == "minecraft:soul_sand"
+        || name == "minecraft:farmland"
+        || name == "minecraft:dirt_path"
+        || name == "minecraft:chest"
+        || name == "minecraft:trapped_chest"
+        || name == "minecraft:ender_chest"
+        || name == "minecraft:enchanting_table"
+        || name == "minecraft:end_portal_frame"
+        || name == "minecraft:daylight_detector"
+        || name == "minecraft:cake"
+        || name == "minecraft:stonecutter"
+        || name == "minecraft:campfire"
+        || name == "minecraft:soul_campfire"
+        || name == "minecraft:sculk_sensor"
+        || name == "minecraft:calibrated_sculk_sensor"
+        || name == "minecraft:amethyst_cluster"
+        || name == "minecraft:conduit"
+        || name == "minecraft:lantern"
+        || name == "minecraft:soul_lantern"
+        || name == "minecraft:flower_pot"
+        || name == "minecraft:brewing_stand"
+        || name == "minecraft:lily_pad";
 }
 
 fn drain_anvil_impacts(s: Store&, out: AnvilImpact[>..]&) {
@@ -226,14 +282,25 @@ fn spawn_due_from_world(s: Store&, w: world::World&) -> i32 {
     return spawned;
 }
 
-fn drop_broken_falling_block(w: world::World&, drop_store: drops::Store&, bx: i32, by: i32, bz: i32, block_state: u16) {
+// Vanilla FallingBlockEntity drops blockState.getBlock().asItem() directly (e.g. gravel always
+// drops gravel, never flint; suspicious_sand/gravel shatter with no drop).
+fn drop_broken_falling_block(w: world::World&, drop_store: drops::Store&, bx: i32, drop_y: f64, bz: i32, block_state: u16) {
+    if is_suspicious_block(block_state) { return; }
+    var name: u8[>..] = [];
+    blocks::append_name(block_state, name);
+    let direct_id = item::id_by_name(name);
+    if direct_id != 0 {
+        let _ = drops::spawn(drop_store, bx + 0.5, drop_y, bz + 0.5, item::ItemStack { item_id: direct_id, count: 1 });
+        return;
+    }
     let res = loot::eval_block_loot(block_state, false, 0, w.rng_state);
     if !item::is_empty(res.stack) {
-        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, res.stack);
+        let _ = drops::spawn(drop_store, bx + 0.5, drop_y, bz + 0.5, res.stack);
     }
 }
 
 // Step all active FallingBlock entities by one 20Hz physics tick.
+// Sweeps every crossed Y cell to prevent high-velocity tunneling through 1-block-thick floors or water.
 // Landed blocks solidify back into world blocks (or drop as items if hitting a non-replaceable obstacle like a torch or bottom slab).
 fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
     for &fb in s.blocks {
@@ -249,64 +316,77 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
             continue;
         }
         if fb.age_ticks > MAX_FALLING_TICKS {
-            drop_broken_falling_block(w, drop_store, bx, floor(fb.y) as i32, bz, fb.block_state);
+            drop_broken_falling_block(w, drop_store, bx, fb.y, bz, fb.block_state);
             fb.alive = false;
             continue;
         }
 
-        let check_y = floor(next_y) as i32;
+        let start_cell_y = floor(fb.y) as i32;
+        let end_cell_y = floor(next_y) as i32;
         let concrete_id, is_powder = concrete_powder_to_concrete(fb.block_state);
-        if is_powder && check_y >= chunk::MIN_Y && touches_water(w, fb.dim, bx, check_y, bz) {
-            let cur_cell = world::get_block_dim(w, fb.dim, bx, check_y, bz);
-            let place_y = if can_place_landed(cur_cell) { check_y } else { check_y + 1 };
-            world::set_block_dim(w, fb.dim, bx, place_y, bz, concrete_id);
-            fb.y = place_y;
-            fb.vy = 0.0;
-            fb.alive = false;
-            continue;
-        }
+        var sy = start_cell_y;
+        var resolved = false;
+        while sy >= end_cell_y {
+            if is_powder && sy >= chunk::MIN_Y && touches_water(w, fb.dim, bx, sy, bz) {
+                let cur_cell = world::get_block_dim(w, fb.dim, bx, sy, bz);
+                let place_y = if can_place_landed(cur_cell) { sy } else { sy + 1 };
+                world::set_block_dim(w, fb.dim, bx, place_y, bz, concrete_id);
+                fb.y = place_y;
+                fb.vy = 0.0;
+                fb.alive = false;
+                resolved = true;
+                break;
+            }
 
-        let hit = world::get_block_dim(w, fb.dim, bx, check_y, bz);
-        if blocks::is_solid(hit) {
-            let land_y = check_y + 1;
-            let fall_dist = fb.start_y - land_y;
-            var placed_state = fb.block_state;
-            var anvil_destroyed = false;
+            let hit = world::get_block_dim(w, fb.dim, bx, sy, bz);
+            if blocks::is_solid(hit) {
+                let land_y = sy + 1;
+                let fall_dist = fb.start_y - land_y;
+                var placed_state = fb.block_state;
+                var anvil_destroyed = false;
 
-            if is_anvil(fb.block_state) && fall_dist > 1.0 {
-                let dmg = anvil_fall_damage(fb.block_state, fall_dist);
-                fb.impact_damage = dmg;
-                s.last_impacts.push(AnvilImpact {
-                    dim:           fb.dim,
-                    x:             bx,
-                    y:             land_y,
-                    z:             bz,
-                    fall_distance: fall_dist,
-                    damage:        dmg,
-                });
-                let degrade_pct = 5 + (ceil(fall_dist) as i32) * 5;
-                if (w.rng_state.rand_int(100) as i32) < degrade_pct {
-                    let next_anvil, survived = degrade_anvil_state(fb.block_state);
-                    placed_state = next_anvil;
-                    anvil_destroyed = !survived;
+                if is_anvil(fb.block_state) && fall_dist > 1.0 {
+                    let dmg = anvil_fall_damage(fb.block_state, fall_dist);
+                    fb.impact_damage = dmg;
+                    s.last_impacts.push(AnvilImpact {
+                        dim:           fb.dim,
+                        x:             bx,
+                        y:             land_y,
+                        z:             bz,
+                        fall_distance: fall_dist,
+                        damage:        dmg,
+                    });
+                    let degrade_pct = anvil_degrade_chance_pct(fb.block_state, fall_dist);
+                    if (w.rng_state.rand_int(100) as i32) < degrade_pct {
+                        let next_anvil, survived = degrade_anvil_state(fb.block_state);
+                        placed_state = next_anvil;
+                        anvil_destroyed = !survived;
+                    }
+                } else if is_powder && touches_water(w, fb.dim, bx, land_y, bz) {
+                    placed_state = concrete_id;
                 }
-            } else if is_powder && touches_water(w, fb.dim, bx, land_y, bz) {
-                placed_state = concrete_id;
-            }
 
-            let dest = world::get_block_dim(w, fb.dim, bx, land_y, bz);
-            if anvil_destroyed {
-                // Damaged anvil shattered completely on impact (no block placed, no item drop).
-            } else if is_partial_break_support(hit) || !can_place_landed(dest) {
-                // Landed onto a non-replaceable obstacle (e.g. torch, flower, button) or bottom slab: break into an item drop.
-                drop_broken_falling_block(w, drop_store, bx, land_y, bz, placed_state);
-            } else {
-                world::set_block_dim(w, fb.dim, bx, land_y, bz, placed_state);
+                let dest = world::get_block_dim(w, fb.dim, bx, land_y, bz);
+                if anvil_destroyed {
+                    // Damaged anvil shattered completely on impact (no block placed, no item drop).
+                } else if is_partial_break_support(hit) {
+                    // Landed on a non-full-top solid block (e.g. bottom slab): break at partial top height.
+                    drop_broken_falling_block(w, drop_store, bx, sy + 0.5, bz, placed_state);
+                } else if !can_place_landed(dest) {
+                    // Landed onto a non-replaceable obstacle (e.g. torch, flower, button): break into an item drop.
+                    drop_broken_falling_block(w, drop_store, bx, land_y, bz, placed_state);
+                } else {
+                    world::set_block_dim(w, fb.dim, bx, land_y, bz, placed_state);
+                }
+                fb.y = land_y;
+                fb.vy = 0.0;
+                fb.alive = false;
+                resolved = true;
+                break;
             }
-            fb.y = land_y;
-            fb.vy = 0.0;
-            fb.alive = false;
-        } else {
+            sy--;
+        }
+        if !resolved {
             fb.y = next_y;
             fb.vy *= FALLING_AIR_DRAG;
         }

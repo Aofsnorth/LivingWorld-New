@@ -1,0 +1,103 @@
+[
+  {
+    "name": "bp1_sand_gravel_red_sand_solid_landing",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "wait", "seconds": 0.3, "ticks": 6},
+      {"action": "command", "cmd": "setblock 2 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 4 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 6 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 2 -57 4 minecraft:sand"},
+      {"action": "command", "cmd": "setblock 4 -56 4 minecraft:gravel"},
+      {"action": "command", "cmd": "setblock 6 -55 4 minecraft:red_sand"},
+      {"action": "wait", "seconds": 1.5, "ticks": 30}
+    ],
+    "expect": {"logged_in": true, "min_block_updates": 6}
+  },
+  {
+    "name": "bp1_falling_on_torch_and_slabs",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 8 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 10 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 12 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 8 -60 4 minecraft:torch"},
+      {"action": "command", "cmd": "setblock 8 -57 4 minecraft:sand"},
+      {"action": "command", "cmd": "setblock 10 -60 4 minecraft:stone_slab[type=bottom,waterlogged=false]"},
+      {"action": "command", "cmd": "setblock 10 -57 4 minecraft:gravel"},
+      {"action": "command", "cmd": "setblock 12 -60 4 minecraft:stone_slab[type=top,waterlogged=false]"},
+      {"action": "command", "cmd": "setblock 12 -57 4 minecraft:sand"},
+      {"action": "wait", "seconds": 1.5, "ticks": 30}
+    ],
+    "expect": {"logged_in": true, "min_block_updates": 6}
+  },
+  {
+    "name": "bp1_concrete_powder_water_hardening",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 13 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 14 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 15 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 14 -61 3 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 14 -61 5 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 13 -60 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 15 -60 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 14 -60 3 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 14 -60 5 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 14 -60 4 minecraft:water"},
+      {"action": "command", "cmd": "setblock 14 -57 4 minecraft:white_concrete_powder"},
+      {"action": "command", "cmd": "setblock 17 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 18 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 19 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 20 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 18 -61 3 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 18 -61 5 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 19 -61 3 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 19 -61 5 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 17 -60 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 20 -60 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 18 -60 3 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 18 -60 5 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 19 -60 3 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 19 -60 5 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 19 -60 4 minecraft:water"},
+      {"action": "command", "cmd": "setblock 18 -60 4 minecraft:red_concrete_powder"},
+      {"action": "wait", "seconds": 1.5, "ticks": 30}
+    ],
+    "expect": {"logged_in": true, "min_block_updates": 10}
+  },
+  {
+    "name": "bp1_anvil_and_dragon_egg_falling",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 22 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 24 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 26 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 22 -59 4 minecraft:anvil[facing=north]"},
+      {"action": "command", "cmd": "setblock 24 -57 4 minecraft:dragon_egg"},
+      {"action": "command", "cmd": "setblock 26 -60 4 minecraft:torch"},
+      {"action": "command", "cmd": "setblock 26 -57 4 minecraft:dragon_egg"},
+      {"action": "wait", "seconds": 1.5, "ticks": 30}
+    ],
+    "expect": {"logged_in": true, "min_block_updates": 5}
+  },
+  {
+    "name": "bp1_anvil_fall_damage_on_player",
+    "area": "4_block_physics",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 30 -61 4 minecraft:stone"},
+      {"action": "command", "cmd": "gamemode survival DiffBot"},
+      {"action": "command", "cmd": "tp DiffBot 30.5 -60.0 4.5"},
+      {"action": "wait", "seconds": 0.3, "ticks": 6},
+      {"action": "command", "cmd": "setblock 30 -55 4 minecraft:anvil[facing=north]"},
+      {"action": "wait", "seconds": 1.5, "ticks": 30},
+      {"action": "command", "cmd": "gamemode creative DiffBot"}
+    ],
+    "expect": {"logged_in": true, "min_block_updates": 1}
+  }
+]

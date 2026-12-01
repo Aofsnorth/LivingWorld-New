@@ -93,7 +93,7 @@ fn test_falling_blocks_parity() {
     assert(world::get_block(w, 8, -59, 4) == blocks::AIR);
     assert(dstore.items.len > drops_before_slab);
 
-    // 4. Concrete powder solidifies to concrete on water contact (while falling into water)
+    // 4. Concrete powder solidifies to concrete AT the water's Y level (not 1 block above)
     world::set_block(w, 10, -60, 4, blocks::WATER);
     world::set_block(w, 10, -56, 4, white_powder);
     for _ in 40 {
@@ -102,8 +102,49 @@ fn test_falling_blocks_parity() {
         falling::tick_world(fstore, w, dstore);
     }
     assert(falling::active_count(fstore) == 0);
-    let solidified = world::get_block(w, 10, -60, 4) == white_concrete || world::get_block(w, 10, -59, 4) == white_concrete;
-    assert(solidified);
+    assert(world::get_block(w, 10, -60, 4) == white_concrete);
+    assert(world::get_block(w, 10, -59, 4) == blocks::AIR);
+
+    // 4b. Concrete powder placed directly above water falls INTO water instead of hardening in mid-air
+    world::set_block(w, 11, -60, 4, blocks::WATER);
+    world::set_block(w, 11, -59, 4, white_powder);
+    for _ in 15 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(world::get_block(w, 11, -60, 4) == white_concrete);
+    assert(world::get_block(w, 11, -59, 4) == blocks::AIR);
+
+    // 4c. Gravel falling onto a torch ALWAYS drops gravel (never flint)
+    let gravel_item = item::id_by_name("minecraft:gravel");
+    assert(gravel_item != 0);
+    let drops_before_gravel_torch = dstore.items.len;
+    world::set_block(w, 14, -60, 4, blocks::TORCH);
+    for _ in 20 {
+        world::set_block(w, 14, -58, 4, blocks::GRAVEL);
+        for _ in 25 {
+            world::tick(w);
+            let _ = falling::spawn_due_from_world(fstore, w);
+            falling::tick_world(fstore, w, dstore);
+        }
+    }
+    assert(dstore.items.len > drops_before_gravel_torch);
+    for di in drops_before_gravel_torch..dstore.items.len {
+        assert(dstore.items[di].stack.item_id == gravel_item);
+    }
+
+    // 4d. High-velocity falling block (40-block drop) does NOT tunnel through a 1-block-thick floor
+    world::set_block(w, 16, -20, 4, blocks::STONE);
+    world::set_block(w, 16, 20, 4, blocks::SAND);
+    for _ in 80 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(falling::active_count(fstore) == 0);
+    assert(world::get_block(w, 16, -19, 4) == blocks::SAND);
+    assert(world::get_block(w, 16, -20, 4) == blocks::STONE);
 
     // 5. Anvil fall damage formula & degradation state machine
     assert(falling::anvil_fall_damage(blocks::SAND, 10.0) == 0.0);
@@ -111,6 +152,10 @@ fn test_falling_blocks_parity() {
     assert(falling::anvil_fall_damage(anvil_n, 2.0) == 2.0);
     assert(falling::anvil_fall_damage(anvil_n, 6.0) == 10.0);
     assert(falling::anvil_fall_damage(anvil_n, 30.0) == 40.0);
+    assert(falling::anvil_degrade_chance_pct(blocks::SAND, 10.0) == 0);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 1.0) == 0);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 2.0) == 10);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 6.0) == 30);
 
     let chipped_e, ok1 = falling::degrade_anvil_state(anvil_e);
     assert(ok1 && chipped_e == (blocks::id_by_state_str("minecraft:chipped_anvil[facing=east]") as u16));
