@@ -366,3 +366,44 @@ fn spawn_egg_mob_name(id: u16, out: u8[>..]&) -> bool {
     out.append(name[0..trim_len]);
     return true;
 }
+
+// Official Java 26.3 armor knockback resistance (0.1 per Netherite armor piece).
+fn armor_knockback_resistance(id: u16) -> f64 {
+    if id == ITEM_AIR || id >= c_item_count() { return 0.0; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    if has_prefix(name, "minecraft:netherite_") && armor_slot(id) > 0 {
+        return 0.1;
+    }
+    return 0.0;
+}
+
+// Official Java 26.3 weapon/tool base attack speed (attacks per second).
+fn weapon_attack_speed(id: u16) -> f64 {
+    if id == ITEM_AIR || id >= c_item_count() { return 4.0; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    if has_suffix(name, "_sword") { return 1.6; }
+    if has_suffix(name, "_pickaxe") { return 1.2; }
+    if has_suffix(name, "_shovel") { return 1.0; }
+    if has_suffix(name, "_axe") {
+        if has_prefix(name, "minecraft:wooden_") || has_prefix(name, "minecraft:stone_") { return 0.8; }
+        if has_prefix(name, "minecraft:iron_") || has_prefix(name, "minecraft:copper_") { return 0.9; }
+        return 1.0; // golden, diamond, netherite
+    }
+    if has_suffix(name, "_hoe") {
+        if has_prefix(name, "minecraft:wooden_") || has_prefix(name, "minecraft:golden_") { return 1.0; }
+        if has_prefix(name, "minecraft:stone_") || has_prefix(name, "minecraft:copper_") { return 2.0; }
+        if has_prefix(name, "minecraft:iron_") { return 3.0; }
+        return 4.0; // diamond, netherite
+    }
+    if name == "minecraft:trident" { return 1.1; }
+    if name == "minecraft:mace" { return 0.6; }
+    return 4.0;
+}
+
+// Vanilla Java 26.3 attribute modifier stacking:
+// (base + sum_add_value) * (1.0 + sum_add_multiplied_base) * prod_add_multiplied_total.
+fn compute_attribute_value(base: f64, add_val: f64, add_mult_base: f64, prod_mult_total: f64) -> f64 {
+    return (base + add_val) * (1.0 + add_mult_base) * prod_mult_total;
+}

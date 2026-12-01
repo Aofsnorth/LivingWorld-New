@@ -198,6 +198,63 @@ fn efficiency_bonus(lvl: i32) -> f32 {
     return (lvl * lvl) + 1;
 }
 
+// Vanilla 26.3 Mace Density bonus damage: 0.5 * level * fall_distance.
+fn density_bonus(lvl: i32, fall_distance: f64) -> f64 {
+    if lvl <= 0 || fall_distance <= 0.0 { return 0.0; }
+    return 0.5 * lvl * fall_distance;
+}
+
+// Vanilla 26.3 Mace Breach armor effectiveness reduction: 0.15 * level (capped at 1.0).
+fn breach_armor_reduction(lvl: i32) -> f64 {
+    if lvl <= 0 { return 0.0; }
+    let r = 0.15 * lvl;
+    return if r > 1.0 { 1.0 } else { r };
+}
+
+// Vanilla 26.3 Sweeping Edge ratio: level / (level + 1).
+fn sweeping_edge_ratio(lvl: i32) -> f64 {
+    if lvl <= 0 { return 0.0; }
+    return (lvl as f64) / (lvl + 1);
+}
+
+// Vanilla 26.3 Fire Aspect burn duration: 80 ticks (4 seconds) per level.
+fn fire_aspect_burn_ticks(lvl: i32) -> i32 {
+    if lvl <= 0 { return 0; }
+    return lvl * 80;
+}
+
+// Vanilla 26.3 Power arrow damage multiplier bonus: 0.25 * (level + 1).
+fn power_arrow_bonus(lvl: i32) -> f64 {
+    if lvl <= 0 { return 0.0; }
+    return 0.25 * (lvl + 1);
+}
+
+// Vanilla 26.3 Crossbow Quick Charge draw time in ticks: max(0, 25 - 5 * level).
+fn quick_charge_ticks(lvl: i32) -> i32 {
+    let t = 25 - lvl * 5;
+    return if t > 0 { t } else { 0 };
+}
+
+// Vanilla 26.3 Swift Sneak sneak speed factor: min(1.0, 0.3 + 0.15 * level).
+fn swift_sneak_factor(lvl: i32) -> f64 {
+    if lvl <= 0 { return 0.3; }
+    let f = 0.3 + 0.15 * lvl;
+    return if f > 1.0 { 1.0 } else { f };
+}
+
+// Vanilla 26.3 Thorns proc chance: 0.15 * level.
+fn thorns_proc_chance(lvl: i32) -> f64 {
+    if lvl <= 0 { return 0.0; }
+    let c = 0.15 * lvl;
+    return if c > 1.0 { 1.0 } else { c };
+}
+
+// Vanilla 26.3 Impaling bonus damage against aquatic mobs: 2.5 * level.
+fn impaling_bonus(lvl: i32) -> f64 {
+    if lvl <= 0 { return 0.0; }
+    return 2.5 * lvl;
+}
+
 // Vanilla Fortune ore_drops multiplier:
 // Level L gives uniform roll in [-1, L]; negative maps to 0; multiplier = roll + 1 (in [1, L+1]).
 fn fortune_ore_multiplier(lvl: i32, r: rng&) -> i32 {
