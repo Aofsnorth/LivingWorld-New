@@ -49,7 +49,151 @@ def list_value(value, label):
     return value
 
 
-def observations(capture, packet_keys, damage_types, sounds, effects, driver=None):
+def vlong(raw, off=0):
+    """Bounded unsigned 64-bit Java VarLong; reject truncation and overflow."""
+    value = 0
+    for i in range(10):
+        if off >= len(raw):
+            raise ValueError('truncated VarLong')
+        byte = raw[off]
+        off += 1
+        if i == 9 and byte > 1:
+            raise ValueError('overflowing VarLong')
+        value |= (byte & 127) << (7 * i)
+        if not byte & 128:
+            return value, off
+    raise ValueError('overflowing VarLong')
+
+
+def _load_block_state_map(reports_dir):
+    blocks_path = Path(reports_dir) / 'blocks.json'
+    if not blocks_path.is_file():
+        return {}
+    blocks_json = json.loads(blocks_path.read_text(encoding='utf-8'))
+    state_map = {}
+    for block_name, info in blocks_json.items():
+        for st in info.get('states', ()):
+            sid = st.get('id')
+            if type(sid) is int:
+                state_map[sid] = (block_name, f'{block_name}#{sid}')
+    return state_map
+
+
+def _decode_packet_observations(name, raw, target, packet_keys, damage_types, sounds, effects,
+                                entity_types=None, particles=None, block_states=None):
+    found = set()
+    key = 'play/clientbound/' + name
+    if key not in packet_keys:
+        return found
+    found.add(('packet', key))
+    if not raw:
+        return found
+    if name == 'minecraft:damage_event':
+        eid, off = vi(raw)
+        damage, off = vi(raw, off)
+        _, off = vi(raw, off)
+        _, off = vi(raw, off)
+        if not (raw[off:] == b'\x00' or (len(raw) - off == 25 and raw[off] == 1)):
+            raise ValueError('malformed damage_event payload')
+        if eid == target and 0 <= damage < len(damage_types):
+            found.add(('damage_type', damage_types[damage]))
+    elif name == 'minecraft:sound':
+        holder, off = vi(raw)
+        # Direct sound holders (0) have a different layout and
+        # are intentionally not credited as registry observations.
+        if holder > 0 and holder - 1 in sounds:
+            _, off = vi(raw, off)
+            if len(raw) - off != struct.calcsize('>iiiffq'):
+                raise ValueError('malformed registered sound payload')
+            found.add(('sound', sounds[holder - 1]))
+    elif name in ('minecraft:update_mob_effect', 'minecraft:remove_mob_effect'):
+        eid, off = vi(raw)
+        effect, off = vi(raw, off)
+        if name == 'minecraft:update_mob_effect':
+            _, off = vi(raw, off)
+            _, off = vi(raw, off)
+            off += 1  # flags
+        if off != len(raw):
+            raise ValueError(f'malformed {name} payload')
+        if eid == target and effect in effects:
+            found.add(('mob_effect', effects[effect]))
+    elif name == 'minecraft:add_entity' and entity_types:
+        _, off = vi(raw)
+        if off + 16 > len(raw):
+            raise ValueError('malformed add_entity payload')
+        off += 16  # uuid
+        etype, off = vi(raw, off)
+        if off + 24 > len(raw):  # x, y, z doubles
+            raise ValueError('malformed add_entity coordinates')
+        if etype in entity_types:
+            found.add(('entity_type', entity_types[etype]))
+    elif name == 'minecraft:block_update' and block_states:
+        if len(raw) < 9:
+            raise ValueError('malformed block_update payload')
+        sid, off = vi(raw, 8)
+        if off != len(raw):
+            raise ValueError('trailing bytes in block_update payload')
+        if sid in block_states:
+            bname, bskey = block_states[sid]
+            found.add(('block', bname))
+            found.add(('block_state', bskey))
+    elif name == 'minecraft:section_blocks_update' and block_states:
+        if len(raw) < 9:
+            raise ValueError('malformed section_blocks_update payload')
+        count, off = vi(raw, 8)
+        if count < 0 or count > 4096:
+            raise ValueError('invalid section_blocks_update count')
+        for _ in range(count):
+            entry, off = vlong(raw, off)
+            sid = entry >> 12
+            if sid in block_states:
+                bname, bskey = block_states[sid]
+                found.add(('block', bname))
+                found.add(('block_state', bskey))
+        if off != len(raw):
+            raise ValueError('trailing bytes in section_blocks_update payload')
+    elif name == 'minecraft:level_particles' and particles:
+        # override_limiter(1) + always_show(1) + x,y,z(24) + ox,oy,oz,speed(16) + count(4) = 46 bytes
+        if len(raw) < 47:
+            raise ValueError('malformed level_particles payload')
+        ptype, _ = vi(raw, 46)
+        if ptype in particles:
+            found.add(('particle', particles[ptype]))
+    return found
+
+
+def scripted_observations(capture, packet_keys, damage_types, sounds, effects,
+                          entity_types=None, particles=None, block_states=None):
+    seen = set()
+    mapping(capture, 'scripted capture')
+    snap = mapping(capture.get('snapshot'), 'scripted snapshot')
+    if snap.get('complete') is not True or snap.get('logged_in') is not True:
+        raise ValueError('incomplete scripted capture')
+    if type(snap.get('protocol')) is not int or snap['protocol'] != 777:
+        raise ValueError('scripted capture protocol is not 777')
+    target = snap.get('player_eid')
+    if not valid_eid(target):
+        raise ValueError('missing or invalid scripted player_eid')
+    raw_packets = list_value(snap.get('raw_packets'), 'raw_packets')
+    if not raw_packets:
+        raise ValueError('empty raw_packets in scripted capture')
+    for packet in raw_packets:
+        mapping(packet, 'raw packet')
+        name, payload = packet.get('packet'), packet.get('payload')
+        if not isinstance(name, str) or not name:
+            raise ValueError('invalid raw packet name')
+        if not isinstance(payload, str) or HEX.fullmatch(payload) is None:
+            raise ValueError('invalid raw packet payload hex')
+        raw = bytes.fromhex(payload)
+        seen.update(_decode_packet_observations(
+            name, raw, target, packet_keys, damage_types, sounds, effects,
+            entity_types=entity_types, particles=particles, block_states=block_states,
+        ))
+    return seen
+
+
+def observations(capture, packet_keys, damage_types, sounds, effects, driver=None,
+                 entity_types=None, particles=None, block_states=None):
     seen = set()
     mapping(capture, 'capture')
     windows = list_value(capture.get('windows'), 'windows')
@@ -82,39 +226,10 @@ def observations(capture, packet_keys, damage_types, sounds, effects, driver=Non
                 if not isinstance(payload, str) or HEX.fullmatch(payload) is None:
                     raise ValueError('invalid raw packet payload hex')
                 raw = bytes.fromhex(payload)
-                key = 'play/clientbound/' + name
-                if key not in packet_keys:
-                    continue
-                seen.add(('packet', key))
-                if name == 'minecraft:damage_event':
-                    eid, off = vi(raw)
-                    damage, off = vi(raw, off)
-                    _, off = vi(raw, off)
-                    _, off = vi(raw, off)
-                    if not (raw[off:] == b'\x00' or (len(raw)-off == 25 and raw[off] == 1)):
-                        raise ValueError('malformed damage_event payload')
-                    if eid == target and 0 <= damage < len(damage_types):
-                        seen.add(('damage_type', damage_types[damage]))
-                elif name == 'minecraft:sound':
-                    holder, off = vi(raw)
-                    # Direct sound holders (0) have a different layout and
-                    # are intentionally not credited as registry observations.
-                    if holder > 0 and holder - 1 in sounds:
-                        _, off = vi(raw, off)
-                        if len(raw) - off != struct.calcsize('>iiiffq'):
-                            raise ValueError('malformed registered sound payload')
-                        seen.add(('sound', sounds[holder - 1]))
-                elif name in ('minecraft:update_mob_effect', 'minecraft:remove_mob_effect'):
-                    eid, off = vi(raw)
-                    effect, off = vi(raw, off)
-                    if name == 'minecraft:update_mob_effect':
-                        _, off = vi(raw, off)
-                        _, off = vi(raw, off)
-                        off += 1  # flags
-                    if off != len(raw):
-                        raise ValueError(f'malformed {name} payload')
-                    if eid == target and effect in effects:
-                        seen.add(('mob_effect', effects[effect]))
+                seen.update(_decode_packet_observations(
+                    name, raw, target, packet_keys, damage_types, sounds, effects,
+                    entity_types=entity_types, particles=particles, block_states=block_states,
+                ))
     if not all(packet_counts.values()):
         raise ValueError('empty raw capture for a recipient')
     return seen
@@ -133,11 +248,16 @@ def runtime_report(paths, inventory, reports_dir, data_dir, candidate_sha256=Non
         raise ValueError('candidate_sha256 must be a lowercase 64-digit SHA256')
     regs = json.loads((Path(reports_dir) / 'registries.json').read_text(encoding='utf-8'))
     def ids(registry):
-        return {v['protocol_id']: k for k,v in regs[registry]['entries'].items()}
+        if registry not in regs:
+            return {}
+        return {v['protocol_id']: k for k, v in regs[registry]['entries'].items()}
     damage = sorted(p.relative_to(Path(data_dir) / 'damage_type').with_suffix('').as_posix()
                     for p in (Path(data_dir) / 'damage_type').rglob('*.json'))
     damage = ['minecraft:' + name for name in damage]
     sounds, effects = ids('minecraft:sound_event'), ids('minecraft:mob_effect')
+    entity_types = ids('minecraft:entity_type')
+    particles = ids('minecraft:particle_type')
+    block_states = _load_block_state_map(reports_dir)
     universe = {reg: set(d['covered']) | set(d['uncovered']) for reg,d in inventory['details'].items()}
     def empty_seen():
         return {reg: {} for reg in universe}
@@ -178,8 +298,14 @@ def runtime_report(paths, inventory, reports_dir, data_dir, candidate_sha256=Non
             if not isinstance(driver, str):
                 rejected.append({**label, 'reason': 'missing or invalid result driver'})
                 continue
-            if driver not in DRIVERS:
+            if driver not in DRIVERS and driver != 'scripted':
                 continue
+            if driver == 'scripted':
+                v_snap = entry.get('vanilla', {}).get('snapshot') if isinstance(entry.get('vanilla'), dict) else None
+                l_snap = entry.get('livingworld', {}).get('snapshot') if isinstance(entry.get('livingworld'), dict) else None
+                if not (isinstance(v_snap, dict) and 'raw_packets' in v_snap
+                        and isinstance(l_snap, dict) and 'raw_packets' in l_snap):
+                    continue
             try:
                 if not isinstance(entry.get('name'), str) or not entry['name']:
                     raise ValueError('missing scenario name')
@@ -188,16 +314,27 @@ def runtime_report(paths, inventory, reports_dir, data_dir, candidate_sha256=Non
                     raise ValueError('skipped or failed capture')
                 diffs = list_value(entry.get('diffs'), 'strict differences')
                 captures = []
-                for side, expected_impl, hash_key, expected_hash in (
-                    ('vanilla', 'official_java_26.3', 'jar_sha1', JAVA_ORACLE_SHA1),
-                    ('livingworld', 'candidate', 'binary_sha256', sha),
-                ):
-                    capture = mapping(entry.get(side), side)
-                    if 'implementation' in capture and capture['implementation'] != expected_impl:
-                        raise ValueError(f'{side}: wrong implementation')
-                    if hash_key in capture and capture[hash_key] != expected_hash:
-                        raise ValueError(f'{side}: capture hash conflicts with report provenance')
-                    captures.append(observations(capture, universe['packet'], damage, sounds, effects, driver))
+                if driver == 'scripted':
+                    for side in ('vanilla', 'livingworld'):
+                        capture = mapping(entry.get(side), side)
+                        captures.append(scripted_observations(
+                            capture, universe['packet'], damage, sounds, effects,
+                            entity_types=entity_types, particles=particles, block_states=block_states,
+                        ))
+                else:
+                    for side, expected_impl, hash_key, expected_hash in (
+                        ('vanilla', 'official_java_26.3', 'jar_sha1', JAVA_ORACLE_SHA1),
+                        ('livingworld', 'candidate', 'binary_sha256', sha),
+                    ):
+                        capture = mapping(entry.get(side), side)
+                        if 'implementation' in capture and capture['implementation'] != expected_impl:
+                            raise ValueError(f'{side}: wrong implementation')
+                        if hash_key in capture and capture[hash_key] != expected_hash:
+                            raise ValueError(f'{side}: capture hash conflicts with report provenance')
+                        captures.append(observations(
+                            capture, universe['packet'], damage, sounds, effects, driver,
+                            entity_types=entity_types, particles=particles, block_states=block_states,
+                        ))
                 a, b = captures
             except (KeyError, TypeError, ValueError, EOFError, IndexError, struct.error) as exc:
                 rejected.append({**label, 'reason': str(exc)})

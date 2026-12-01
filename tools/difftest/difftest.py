@@ -140,13 +140,47 @@ def unpack_section_pos(v: int) -> tuple[int, int, int]:
     return sx, sy, sz
 
 
+_PLAY_CB_PACKET_NAMES_CACHE: dict[int, str] | None = None
+
+
+def _get_play_cb_packet_names() -> dict[int, str]:
+    global _PLAY_CB_PACKET_NAMES_CACHE
+    if _PLAY_CB_PACKET_NAMES_CACHE is None:
+        candidates = [
+            os.path.join(os.getcwd(), ".cache", "mc-26.3", "generated", "reports", "packets.json"),
+            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".cache", "mc-26.3", "generated", "reports", "packets.json")),
+            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", ".cache", "mc-26.3", "generated", "reports", "packets.json")),
+        ]
+        pkt_path = next((p for p in candidates if os.path.isfile(p)), "")
+        if pkt_path:
+            with open(pkt_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            _PLAY_CB_PACKET_NAMES_CACHE = {
+                int(meta["protocol_id"]): name
+                for name, meta in data.get("play", {}).get("clientbound", {}).items()
+            }
+        else:
+            _PLAY_CB_PACKET_NAMES_CACHE = {}
+    return _PLAY_CB_PACKET_NAMES_CACHE
+
+
 class Java263Bot:
     """Headless Java 26.3 (Protocol 777) client for differential testing."""
 
-    def __init__(self, host: str, port: int, username: str = "DiffBot", timeout: float = 10.0):
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        username: str = "DiffBot",
+        timeout: float = 10.0,
+        capture_raw: bool = False,
+    ):
         self.host = host
         self.port = port
         self.username = username
+        self.capture_raw = capture_raw
+        self.raw_packets: list[dict[str, str]] = []
+        self._play_cb_names = _get_play_cb_packet_names() if capture_raw else {}
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.sock.settimeout(timeout)
         self.compression_threshold = -1
@@ -301,6 +335,12 @@ class Java263Bot:
 
     def _handle_play_packet(self, pid: int, data: bytes):
         self.packet_counts[str(pid)] = self.packet_counts.get(str(pid), 0) + 1
+        if self.capture_raw:
+            pkt_name = self._play_cb_names.get(pid)
+            if pkt_name:
+                # Omit bulk chunk payload hex to keep reports compact while preserving exact packet identity.
+                raw_hex = "" if pkt_name == "minecraft:level_chunk_with_light" else data.hex()
+                self.raw_packets.append({"packet": pkt_name, "payload": raw_hex})
         # Protocol 777 Play CB packet IDs (verified against reports/packets.json)
         if pid == 0x20:  # Disconnect (32)
             self.disconnected_reason = data.decode("utf-8", "ignore")
@@ -450,7 +490,7 @@ class Java263Bot:
         self.send_packet(0x07, encode_string(cmd.lstrip("/")))
 
     def snapshot(self) -> dict:
-        return {
+        snap = {
             "edition": "java",
             "protocol": JAVA_PROTOCOL,
             "version": JAVA_VERSION,
@@ -467,6 +507,11 @@ class Java263Bot:
             "open_windows": self.open_windows,
             "containers": self.containers,
         }
+        if self.capture_raw:
+            snap["complete"] = self.state == "play"
+            snap["player_eid"] = self.player_eid
+            snap["raw_packets"] = self.raw_packets
+        return snap
 
 
 def _wait_for_tcp_port(host: str, port: int, timeout: float = 30.0) -> bool:
@@ -486,8 +531,9 @@ def run_scenario_on_port(
     host: str = "127.0.0.1",
     oracle: JavaOracleServer | None = None,
     oracle_step_ticks: int = 0,
+    capture_raw: bool = False,
 ) -> dict:
-    bot = Java263Bot(host, port, username=scenario.get("username", "DiffBot"))
+    bot = Java263Bot(host, port, username=scenario.get("username", "DiffBot"), capture_raw=capture_raw)
 
     def _advance(seconds: float = 0.25, explicit_ticks: int | None = None):
         if oracle is not None and (oracle_step_ticks > 0 or explicit_ticks is not None):
@@ -770,6 +816,11 @@ def main():
     ap.add_argument("--oracle-echo-logs", action="store_true", help="Stream vanilla oracle logs to stderr")
     ap.add_argument("--damage-trace-dir", default="", help="Capture real enqueue/state ticks for the two-client damage scenarios (requires owned Java oracle and candidate)")
     ap.add_argument("--damage-trace-agent", default="", help="Reuse an existing passive agent JAR and its sibling tick-sink.jar")
+    ap.add_argument(
+        "--capture-raw",
+        action="store_true",
+        help="Record raw clientbound Java 26.3 play packets on scripted runs for runtime_coverage.py provenance",
+    )
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
@@ -982,9 +1033,15 @@ def main():
                         host=args.host,
                         oracle=oracle,
                         oracle_step_ticks=args.oracle_step,
+                        capture_raw=args.capture_raw,
                     )
                 if args.mode in ("both", "livingworld-only"):
-                    entry["livingworld"] = run_scenario_on_port(args.lw_port, sc, host=args.host)
+                    entry["livingworld"] = run_scenario_on_port(
+                        args.lw_port,
+                        sc,
+                        host=args.host,
+                        capture_raw=args.capture_raw,
+                    )
                     entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
                     total_diffs += len(entry["expect_failures"])
                 if args.mode == "both":
