@@ -119,7 +119,7 @@ fn slope_distance_bfs(
 
         if y > chunk::MIN_Y {
             let below, bok = world::get_block_if_loaded_dim(w, dim, cx, y - 1, cz);
-            if bok && is_water_hole(below, is_lava) {
+            if bok && (is_water_hole(below, is_lava) || (is_lava && is_water_liquid(below))) {
                 return dist;
             }
         }
