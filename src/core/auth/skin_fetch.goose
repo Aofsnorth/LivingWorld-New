@@ -7,8 +7,23 @@ import core.net;
 import core.auth.crypto;
 
 // ==================== In-Memory Username Skin & Cape Fetch Cache ====================
+// Public invariants:
+// - FIFO ring eviction capped at SKIN_FETCH_CACHE_MAX (64) entries; case-insensitive ASCII username lookup.
+// - Entries exceeding inline buffer caps (tex 1024 B, skin RGBA 16384 B, cape RGBA 8192 B) are skipped.
+// - All external HTTP fetches use SKIN_HTTP_TIMEOUT_MS (5000 ms) so offline/local joins never stall.
 
 const SKIN_FETCH_CACHE_MAX: i64 = 64;
+const MAX_SKIN_SOURCE_LEN:  i64 = 16;
+const MAX_MC_USERNAME_LEN:  i64 = 16;
+const MAX_TEX_PROP_LEN:     i64 = 1024;
+const MAX_SKIN_RGBA_LEN:    i64 = 16384;
+const MAX_CAPE_RGBA_LEN:    i64 = 8192;
+const SKIN_HTTP_TIMEOUT_MS: i32 = 5000;
+const MIN_PNG_HEADER_BYTES: i64 = 33;
+const MOJANG_UUID_HEX_LEN:  i64 = 32;
+const MIN_JSON_OBJ_LEN:     i64 = 8;
+const MIN_PROFILE_JSON_LEN: i64 = 16;
+const ASCII_CASE_DELTA:     u8  = 32;
 
 struct SkinFetchEntry {
     source:      u8[..16]    = "",
@@ -36,8 +51,8 @@ fn ascii_eq_ignore_case(a: const u8[:], b: const u8[:]) -> bool {
     for i in a.len {
         var ca = a[i];
         var cb = b[i];
-        if ca >= 'A' && ca <= 'Z' { ca += 32; }
-        if cb >= 'A' && cb <= 'Z' { cb += 32; }
+        if ca >= 'A' && ca <= 'Z' { ca += ASCII_CASE_DELTA; }
+        if cb >= 'A' && cb <= 'Z' { cb += ASCII_CASE_DELTA; }
         if ca != cb { return false; }
     }
     return true;
@@ -66,8 +81,8 @@ fn skin_fetch_cache_store(
     cape_width:  u32,
     cape_height: u32,
 ) {
-    if source.len > 16 || username.len == 0 || username.len > 16 { return; }
-    if tex_val.len > 1024 || tex_sig.len > 1024 || skin_rgba.len > 16384 || cape_rgba.len > 8192 {
+    if source.len > MAX_SKIN_SOURCE_LEN || username.len == 0 || username.len > MAX_MC_USERNAME_LEN { return; }
+    if tex_val.len > MAX_TEX_PROP_LEN || tex_sig.len > MAX_TEX_PROP_LEN || skin_rgba.len > MAX_SKIN_RGBA_LEN || cape_rgba.len > MAX_CAPE_RGBA_LEN {
         return;
     }
     var idx = skin_fetch_cache_lookup(c, source, username);
@@ -100,7 +115,7 @@ fn skin_fetch_cache_store(
 }
 
 fn is_valid_mc_username(username: const u8[:]) -> bool {
-    if username.len == 0 || username.len > 16 { return false; }
+    if username.len == 0 || username.len > MAX_MC_USERNAME_LEN { return false; }
     for i in username.len {
         let c = username[i];
         let ok_ch = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
@@ -124,7 +139,7 @@ fn fetch_mojang_skin_and_cape_by_username(
     var id_url: u8[>..] = [];
     format(id_url, "https://api.mojang.com/users/profiles/minecraft/", username);
     var id_resp: u8[>..] = [];
-    if net::http_get(id_url, "", 5000, id_resp) != 200 || id_resp.len < 8 {
+    if net::http_get(id_url, "", SKIN_HTTP_TIMEOUT_MS, id_resp) != HTTP_STATUS_OK || id_resp.len < MIN_JSON_OBJ_LEN {
         return 0, 0, false, 0, 0, false;
     }
     var id_doc: json::Node[>..] = [];
@@ -132,13 +147,13 @@ fn fetch_mojang_skin_and_cape_by_username(
     let id_root, _ = json::parse(id_resp, id_doc, id_dec);
     guard id_root else { return 0, 0, false, 0, 0, false; }
     let mojang_id, ok_mid = json::as_string(json::member(id_root, "id"));
-    if !ok_mid || mojang_id.len < 32 { return 0, 0, false, 0, 0, false; }
+    if !ok_mid || mojang_id.len < MOJANG_UUID_HEX_LEN { return 0, 0, false, 0, 0, false; }
 
     // 2. Fetch signed profile properties from sessionserver
     var prof_url: u8[>..] = [];
     format(prof_url, "https://sessionserver.mojang.com/session/minecraft/profile/", mojang_id, "?unsigned=false");
     var prof_resp: u8[>..] = [];
-    if net::http_get(prof_url, "", 5000, prof_resp) != 200 || prof_resp.len < 16 {
+    if net::http_get(prof_url, "", SKIN_HTTP_TIMEOUT_MS, prof_resp) != HTTP_STATUS_OK || prof_resp.len < MIN_PROFILE_JSON_LEN {
         return 0, 0, false, 0, 0, false;
     }
     var tmp_id:   u8[>..] = [];
@@ -149,7 +164,7 @@ fn fetch_mojang_skin_and_cape_by_username(
 
     // 3. Base64-decode textures JSON to extract skin + cape PNG URLs and slim/wide model
     var tex_json: u8[>..] = [];
-    if !base64url_decode(out_tex_val, tex_json) || tex_json.len < 8 {
+    if !base64url_decode(out_tex_val, tex_json) || tex_json.len < MIN_JSON_OBJ_LEN {
         return 0, 0, false, 0, 0, true;
     }
     var tdoc: json::Node[>..] = [];
@@ -172,7 +187,7 @@ fn fetch_mojang_skin_and_cape_by_username(
         }
         if ok_surl && skin_url.len > 0 {
             var png_resp: u8[>..] = [];
-            if net::http_get(skin_url, "", 5000, png_resp) == 200 && png_resp.len > 33 {
+            if net::http_get(skin_url, "", SKIN_HTTP_TIMEOUT_MS, png_resp) == HTTP_STATUS_OK && png_resp.len > MIN_PNG_HEADER_BYTES {
                 let dims = net::png_decode_rgba(png_resp, out_skin_rgba);
                 if dims > 0 {
                     sw = ((dims >> 32) & 0xFFFFFFFF) as u32;
@@ -190,7 +205,7 @@ fn fetch_mojang_skin_and_cape_by_username(
         let cape_url, ok_curl = json::as_string(json::member(cape_obj, "url"));
         if ok_curl && cape_url.len > 0 {
             var cape_png: u8[>..] = [];
-            if net::http_get(cape_url, "", 5000, cape_png) == 200 && cape_png.len > 33 {
+            if net::http_get(cape_url, "", SKIN_HTTP_TIMEOUT_MS, cape_png) == HTTP_STATUS_OK && cape_png.len > MIN_PNG_HEADER_BYTES {
                 let cdims = net::png_decode_rgba(cape_png, out_cape_rgba);
                 if cdims > 0 {
                     cw = ((cdims >> 32) & 0xFFFFFFFF) as u32;
@@ -228,7 +243,7 @@ fn fetch_elyby_skin_and_cape_by_username(
     var url: u8[>..] = [];
     format(url, "http://skinsystem.ely.by/textures/", username);
     var resp: u8[>..] = [];
-    if net::http_get(url, "", 5000, resp) != 200 || resp.len < 8 {
+    if net::http_get(url, "", SKIN_HTTP_TIMEOUT_MS, resp) != HTTP_STATUS_OK || resp.len < MIN_JSON_OBJ_LEN {
         return 0, 0, false, 0, 0, false;
     }
     var doc: json::Node[>..] = [];
@@ -269,7 +284,7 @@ fn fetch_elyby_skin_and_cape_by_username(
     var sw:       u32     = 0;
     var sh:       u32     = 0;
     var png_resp: u8[>..] = [];
-    if net::http_get(skin_url, "", 5000, png_resp) == 200 && png_resp.len > 33 {
+    if net::http_get(skin_url, "", SKIN_HTTP_TIMEOUT_MS, png_resp) == HTTP_STATUS_OK && png_resp.len > MIN_PNG_HEADER_BYTES {
         let dims = net::png_decode_rgba(png_resp, out_skin_rgba);
         if dims > 0 {
             sw = ((dims >> 32) & 0xFFFFFFFF) as u32;
@@ -281,7 +296,7 @@ fn fetch_elyby_skin_and_cape_by_username(
     var ch: u32 = 0;
     if cape_url_buf.len > 0 {
         var cape_png: u8[>..] = [];
-        if net::http_get(cape_url_buf, "", 5000, cape_png) == 200 && cape_png.len > 33 {
+        if net::http_get(cape_url_buf, "", SKIN_HTTP_TIMEOUT_MS, cape_png) == HTTP_STATUS_OK && cape_png.len > MIN_PNG_HEADER_BYTES {
             let cdims = net::png_decode_rgba(cape_png, out_cape_rgba);
             if cdims > 0 {
                 cw = ((cdims >> 32) & 0xFFFFFFFF) as u32;

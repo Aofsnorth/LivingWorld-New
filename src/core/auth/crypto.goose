@@ -31,6 +31,25 @@ extern fn rsa1024_keygen(priv_out: u8[>..]&, pub_der_out: u8[>..]&) -> bool = "l
 extern fn rsa1024_pkcs1_encrypt(pub: const u8[:], plain: const u8[:], cipher_out: u8[>..]&) -> bool = "lw_rsa1024_pkcs1_encrypt";
 extern fn rsa1024_pkcs1_decrypt(priv448: const u8[:], cipher128: const u8[:], plain_out: u8[>..]&) -> bool = "lw_rsa1024_pkcs1_decrypt";
 
+// ==================== Crypto & Protocol Constants ====================
+// Public invariants:
+// - UUID v3 bytes are always 16 bytes with RFC 4122 version=3 (0x30) and variant=10xx (0x80).
+// - Bedrock AES-256-CTR uses a 32-byte SHA-256 key and 16-byte IV: key[:12] || 0x00,0x00,0x00,0x02.
+// - P-384 handshake JWTs require 48-byte private keys, 96-byte uncompressed public keys, and non-empty salt.
+
+const UUID_BYTE_LEN:          i64 = 16;
+const UUID_V3_VERSION_MASK:   u8  = 0x0F;
+const UUID_V3_VERSION_BITS:   u8  = 0x30;
+const UUID_RFC4122_VAR_MASK:  u8  = 0x3F;
+const UUID_RFC4122_VAR_BITS:  u8  = 0x80;
+const MOJANG_HTTP_TIMEOUT_MS: i32 = 10000;
+const HTTP_STATUS_OK:         i32 = 200;
+const BEDROCK_AES256_KEY_LEN: i64 = 32;
+const BEDROCK_IV_PREFIX_LEN:  i64 = 12;
+const BEDROCK_IV_COUNTER_LO:  u8  = 2;
+const P384_PRIV_KEY_LEN:      i64 = 48;
+const P384_PUB_KEY_LEN:       i64 = 96;
+
 // ==================== UUID Generation (RFC 4122 v3 MD5) ====================
 
 fn push_hex_byte(out: u8[>..]&, b: u8) {
@@ -40,8 +59,8 @@ fn push_hex_byte(out: u8[>..]&, b: u8) {
 }
 
 fn format_uuid_dashed(bytes16: const u8[:], out: u8[>..]&) -> bool {
-    if bytes16.len != 16 { return false; }
-    for i in 16 {
+    if bytes16.len != UUID_BYTE_LEN { return false; }
+    for i in UUID_BYTE_LEN {
         if i == 4 || i == 6 || i == 8 || i == 10 { out.push('-'); }
         push_hex_byte(out, bytes16[i]);
     }
@@ -54,9 +73,9 @@ fn generate_offline_uuid_bytes(username: const u8[:], out: u8[>..]&) {
     format(data, "OfflinePlayer:", username);
     var hash: u8[>..] = [];
     md5(data, hash);
-    if hash.len == 16 {
-        hash[6] = (hash[6] & 0x0F) | 0x30;
-        hash[8] = (hash[8] & 0x3F) | 0x80;
+    if hash.len == UUID_BYTE_LEN {
+        hash[6] = (hash[6] & UUID_V3_VERSION_MASK) | UUID_V3_VERSION_BITS;
+        hash[8] = (hash[8] & UUID_RFC4122_VAR_MASK) | UUID_RFC4122_VAR_BITS;
         out.append(hash);
     }
 }
@@ -74,9 +93,9 @@ fn bedrock_identity_from_xuid(xuid: const u8[:], out: u8[>..]&) {
     format(data, "pocket-auth-1-xuid:", xuid);
     var hash: u8[>..] = [];
     md5(data, hash);
-    if hash.len == 16 {
-        hash[6] = (hash[6] & 0x0F) | 0x30;
-        hash[8] = (hash[8] & 0x3F) | 0x80;
+    if hash.len == UUID_BYTE_LEN {
+        hash[6] = (hash[6] & UUID_V3_VERSION_MASK) | UUID_V3_VERSION_BITS;
+        hash[8] = (hash[8] & UUID_RFC4122_VAR_MASK) | UUID_RFC4122_VAR_BITS;
         let _ = format_uuid_dashed(hash, out);
     }
 }
@@ -155,8 +174,8 @@ fn verify_mojang_has_joined(
     var url: u8[>..] = [];
     mojang_has_joined_url(username, server_hash, url);
     var resp: u8[>..] = [];
-    let status = net::http_get(url, "", 10000, resp);
-    if status != 200 { return false; }
+    let status = net::http_get(url, "", MOJANG_HTTP_TIMEOUT_MS, resp);
+    if status != HTTP_STATUS_OK { return false; }
     return parse_mojang_has_joined_json(resp, out_id, out_name, out_tex_val, out_tex_sig);
 }
 
@@ -174,12 +193,12 @@ fn bedrock_derive_key(salt: const u8[:], shared_secret: const u8[:], out_key32: 
 
 // Derive 16-byte Bedrock AES-256-CTR initial IV: key[:12] || 0x00, 0x00, 0x00, 0x02.
 fn bedrock_make_iv(key32: const u8[:], out_iv16: u8[>..]&) -> bool {
-    if key32.len != 32 { return false; }
-    out_iv16.append(key32[..12]);
+    if key32.len != BEDROCK_AES256_KEY_LEN { return false; }
+    out_iv16.append(key32[..BEDROCK_IV_PREFIX_LEN]);
     out_iv16.push(0);
     out_iv16.push(0);
     out_iv16.push(0);
-    out_iv16.push(2);
+    out_iv16.push(BEDROCK_IV_COUNTER_LO);
     return true;
 }
 
@@ -190,7 +209,7 @@ fn build_bedrock_handshake_jwt(
     salt16:        const u8[:],
     out_jwt:       u8[>..]&,
 ) -> bool {
-    if server_priv48.len != 48 || server_pub96.len != 96 || salt16.len == 0 { return false; }
+    if server_priv48.len != P384_PRIV_KEY_LEN || server_pub96.len != P384_PUB_KEY_LEN || salt16.len == 0 { return false; }
     var spki: u8[>..] = [];
     if !p384_pub_to_spki(server_pub96, spki) { return false; }
     var x5u: u8[>..] = [];
