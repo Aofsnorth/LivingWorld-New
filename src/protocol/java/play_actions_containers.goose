@@ -149,6 +149,15 @@ fn handle_container_click(
                 java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, slot, containers.chests[cidx].slots[slot]);
                 java_packets::encode_set_cursor_item(spkt, c.cursor);
                 send_conn(c, spkt);
+                if g_java_pending_chest_slots.len < 32 {
+                    g_java_pending_chest_slots.push(JavaContainerSlotRelay {
+                        bx:    c.open_bx,
+                        by:    c.open_by,
+                        bz:    c.open_bz,
+                        slot:  slot,
+                        stack: containers.chests[cidx].slots[slot],
+                    });
+                }
             }
         } else if slot >= 27 && slot <= 62 {
             let inv_idx: i64 = if slot >= 54 { slot - 54 } else { slot - 18 };

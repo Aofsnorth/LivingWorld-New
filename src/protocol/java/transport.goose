@@ -20,7 +20,6 @@ import protocol.java.types;
 import protocol.java.damage_trace;
 
 // Module-level reusable scratch buffers to keep Java packet framing/broadcasting allocation-free.
-var g_tx_inner:      u8[>..]                     = [];
 var g_tx_zbuf:       u8[>..]                     = [];
 var g_tx_hdr:        u8[>..]                     = [];
 var g_bcast_framed:  u8[>..]                     = [];
@@ -31,6 +30,28 @@ var g_contact_burn:  u8[>..]                     = [];
 var g_rs_changed:    redstone::ChangedBlock[>..] = [];
 var g_rs_tnt:        redstone::ChangedBlock[>..] = [];
 
+fn tx_pending_len(c: const JavaConn&) -> i64 {
+    return if c.tx_buf.len > c.tx_head { c.tx_buf.len - c.tx_head } else { 0 };
+}
+
+fn compact_tx_buf(c: JavaConn&) {
+    if c.tx_head <= 0 { return; }
+    if c.tx_head >= c.tx_buf.len {
+        c.tx_buf.clear();
+        c.tx_head = 0;
+        return;
+    }
+    let keep = c.tx_buf.len - c.tx_head;
+    let head = c.tx_head;
+    for i in keep {
+        c.tx_buf[i] = c.tx_buf[head + i];
+    }
+    while c.tx_buf.len > keep {
+        let _ = c.tx_buf.pop();
+    }
+    c.tx_head = 0;
+}
+
 fn frame_compressed_into(out: u8[>..]&, raw_frames: const u8[:], threshold: i32) {
     out.clear();
     var pos: i64 = 0;
@@ -38,55 +59,54 @@ fn frame_compressed_into(out: u8[>..]&, raw_frames: const u8[:], threshold: i32)
         let plen, vn, ok = codec::read_i32(raw_frames, pos);
         if !ok || plen <= 0 || pos + vn + plen > raw_frames.len { break; }
         let body = raw_frames[pos + vn..pos + vn + plen];
-        g_tx_inner.clear();
         if plen >= threshold {
             g_tx_zbuf.clear();
             if net::zlib_compress(body, g_tx_zbuf) && g_tx_zbuf.len > 0 {
-                codec::write_i32(g_tx_inner, plen);
-                g_tx_inner.append(g_tx_zbuf);
+                let dlen = codec::varint_len_u32(plen as! u32);
+                codec::write_i32(out, (dlen + g_tx_zbuf.len) as i32);
+                codec::write_i32(out, plen);
+                out.append(g_tx_zbuf);
             } else {
-                codec::write_i32(g_tx_inner, 0);
-                g_tx_inner.append(body);
+                codec::write_i32(out, (1 + body.len) as i32);
+                out.push(0);
+                out.append(body);
             }
         } else {
-            codec::write_i32(g_tx_inner, 0);
-            g_tx_inner.append(body);
+            codec::write_i32(out, (1 + body.len) as i32);
+            out.push(0);
+            out.append(body);
         }
-        g_tx_hdr.clear();
-        codec::write_i32(g_tx_hdr, g_tx_inner.len as i32);
-        out.append(g_tx_hdr);
-        out.append(g_tx_inner);
         pos += vn + plen;
     }
 }
 
 fn flush_tx(c: JavaConn&) {
-    if c.fd < 0 || c.tx_buf.len == 0 { return; }
-    var off: i64 = 0;
+    if c.fd < 0 { return; }
+    if c.tx_head >= c.tx_buf.len {
+        if c.tx_buf.len > 0 { c.tx_buf.clear(); }
+        c.tx_head = 0;
+        return;
+    }
     var tries = 0;
-    while off < c.tx_buf.len && tries < 16 {
-        let n = net::tcp_send(c.fd, c.tx_buf[off..]);
+    while c.tx_head < c.tx_buf.len && tries < 16 {
+        let n = net::tcp_send(c.fd, c.tx_buf[c.tx_head..]);
         if n < 0 {
             c.tx_error = true;
             c.tx_buf.clear();
+            c.tx_head = 0;
             return;
         }
         if n == 0 {
             tries++;
             continue;
         }
-        off += n;
+        c.tx_head += n;
     }
-    if off >= c.tx_buf.len {
+    if c.tx_head >= c.tx_buf.len {
         c.tx_buf.clear();
-    } else if off > 0 {
-        let keep = c.tx_buf.len - off;
-        for i in keep {
-            c.tx_buf[i] = c.tx_buf[off + i];
-        }
-        while c.tx_buf.len > keep {
-            let _ = c.tx_buf.pop();
-        }
+        c.tx_head = 0;
+    } else if c.tx_head >= 65536 {
+        compact_tx_buf(c);
     }
 }
 
@@ -94,20 +114,22 @@ fn tx_append(c: JavaConn&, data: const u8[:]) {
     var pos: i64 = 0;
     while pos < data.len {
         if c.tx_buf.len >= 131072 {
-            flush_tx(c);
+            if c.tx_head > 0 {
+                compact_tx_buf(c);
+            }
             if c.tx_buf.len >= 131072 {
-                // Force-drain if socket buffer is temporarily full
-                let n = net::tcp_send(c.fd, c.tx_buf);
-                if n > 0 {
-                    let keep = c.tx_buf.len - n;
-                    for i in keep {
-                        c.tx_buf[i] = c.tx_buf[n + i];
+                flush_tx(c);
+                if c.tx_head > 0 && c.tx_buf.len >= 131072 {
+                    compact_tx_buf(c);
+                }
+                if c.tx_buf.len >= 131072 {
+                    let n = net::tcp_send(c.fd, c.tx_buf[c.tx_head..]);
+                    if n > 0 {
+                        c.tx_head += n;
+                        compact_tx_buf(c);
+                    } else {
+                        return;
                     }
-                    while c.tx_buf.len > keep {
-                        let _ = c.tx_buf.pop();
-                    }
-                } else {
-                    return;
                 }
             }
         }
@@ -127,31 +149,34 @@ fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
         flush_tx(c);
         return;
     }
-    // Re-frame each uncompressed [VarInt(len)][body] packet into compressed format using scratch buffers:
+    // Re-frame each uncompressed [VarInt(len)][body] packet directly into tx_buf without g_tx_inner double-copy:
     // [VarInt(pkt_len)][VarInt(data_len)][payload]
     var pos: i64 = 0;
     while pos < raw_frames.len {
         let plen, vn, ok = codec::read_i32(raw_frames, pos);
         if !ok || plen <= 0 || pos + vn + plen > raw_frames.len { break; }
         let body = raw_frames[pos + vn..pos + vn + plen];
-        g_tx_inner.clear();
+        g_tx_hdr.clear();
         if plen >= c.compression_threshold {
             g_tx_zbuf.clear();
             if net::zlib_compress(body, g_tx_zbuf) && g_tx_zbuf.len > 0 {
-                codec::write_i32(g_tx_inner, plen);
-                g_tx_inner.append(g_tx_zbuf);
+                let dlen = codec::varint_len_u32(plen as! u32);
+                codec::write_i32(g_tx_hdr, (dlen + g_tx_zbuf.len) as i32);
+                codec::write_i32(g_tx_hdr, plen);
+                tx_append(c, g_tx_hdr);
+                tx_append(c, g_tx_zbuf);
             } else {
-                codec::write_i32(g_tx_inner, 0);
-                g_tx_inner.append(body);
+                codec::write_i32(g_tx_hdr, (1 + body.len) as i32);
+                g_tx_hdr.push(0);
+                tx_append(c, g_tx_hdr);
+                tx_append(c, body);
             }
         } else {
-            codec::write_i32(g_tx_inner, 0);
-            g_tx_inner.append(body);
+            codec::write_i32(g_tx_hdr, (1 + body.len) as i32);
+            g_tx_hdr.push(0);
+            tx_append(c, g_tx_hdr);
+            tx_append(c, body);
         }
-        g_tx_hdr.clear();
-        codec::write_i32(g_tx_hdr, g_tx_inner.len as i32);
-        tx_append(c, g_tx_hdr);
-        tx_append(c, g_tx_inner);
         pos += vn + plen;
     }
     flush_tx(c);

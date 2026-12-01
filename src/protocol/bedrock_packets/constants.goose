@@ -93,6 +93,7 @@ const PK_RESOURCE_PACK_DATA_INFO:     i32 = 0x52;
 const PK_RESOURCE_PACK_CHUNK_DATA:    i32 = 0x53;
 const PK_RESOURCE_PACK_CHUNK_REQUEST: i32 = 0x54;
 const PK_PLAY_SOUND:                  i32 = 0x56;
+const PK_STOP_SOUND:                  i32 = 0x57;
 const PK_SET_TITLE:                   i32 = 0x58;
 const PK_PLAYER_SKIN:                 i32 = 0x5D;
 const PK_SET_DEFAULT_GAME_TYPE:       i32 = 0x69;

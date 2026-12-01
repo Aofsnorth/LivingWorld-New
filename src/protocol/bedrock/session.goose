@@ -24,8 +24,10 @@ import protocol.bedrock.raknet;
 const BEDROCK_CHUNK_PUMP_BUDGET_NS:     i64 = 8000000; // 8ms max per batch so 20 Hz tick never starves
 const BEDROCK_MAX_NEW_CHUNKS_PER_BATCH: i32 = 2;       // cap brand-new terrain chunk generations per tick batch
 
-var g_sess_lc:  u8[>..] = [];
-var g_sess_pkt: u8[>..] = [];
+var g_sess_lc:        u8[>..]                     = [];
+var g_sess_pkt:       u8[>..]                     = [];
+var g_bed_rs_changed: redstone::ChangedBlock[>..] = [];
+var g_bed_rs_tnt:     redstone::ChangedBlock[>..] = [];
 
 // Phase 1 of Bedrock 26.66 (Protocol 2225) startGame sequence (v1.26.66):
 // sends JigsawStructureData -> VoxelShapes -> StartGame -> ItemRegistry, then waits for
@@ -40,23 +42,23 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     s.peers[peer_idx].last_cz = scz;
     let eye_y: f32 = (p.y + 1.62) as f32;
 
-    var jig: u8[>..] = [];
-    bedrock_packets::encode_jigsaw_structure_data(jig);
-    send_reliable(s, peer_idx, jig);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_jigsaw_structure_data(g_sess_pkt);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var vox: u8[>..] = [];
-    bedrock_packets::encode_voxel_shapes(vox);
-    send_reliable(s, peer_idx, vox);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_voxel_shapes(g_sess_pkt);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
     let sg_rain:    f32 = w.weather_state.rain_level;
     let sg_thunder: f32 = w.weather_state.thunder_level;
-    var sg: u8[>..] = [];
-    bedrock_packets::encode_start_game_with_weather(sg, p.entity_id, p.gamemode, p.x as f32, eye_y, p.z as f32, w.seed, s.world_name, sg_rain, sg_thunder);
-    send_reliable(s, peer_idx, sg);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_start_game_with_weather(g_sess_pkt, p.entity_id, p.gamemode, p.x as f32, eye_y, p.z as f32, w.seed, s.world_name, sg_rain, sg_thunder);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var ireg: u8[>..] = [];
-    bedrock_packets::encode_item_registry(ireg);
-    send_reliable(s, peer_idx, ireg);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_item_registry(g_sess_pkt);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
     logging::info("bedrock", "Sent JigsawStructureData + VoxelShapes + StartGame + ItemRegistry");
 }
@@ -69,47 +71,47 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     let p = pmgr.players[pidx];
     let eye_y: f32 = (p.y + 1.62) as f32;
 
-    var cc: u8[>..] = [];
-    bedrock_packets::encode_creative_content(cc);
-    send_reliable(s, peer_idx, cc);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_creative_content(g_sess_pkt);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var cd: u8[>..] = [];
-    bedrock_packets::encode_crafting_data(cd);
-    send_reliable(s, peer_idx, cd);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_crafting_data(g_sess_pkt);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var ur: u8[>..] = [];
-    bedrock_packets::encode_unlocked_recipes(ur);
-    send_reliable(s, peer_idx, ur);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_unlocked_recipes(g_sess_pkt);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var ps: u8[>..] = [];
-    bedrock_packets::encode_play_status(ps, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
-    send_reliable(s, peer_idx, ps);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_play_status(g_sess_pkt, bedrock_packets::PLAY_STATUS_PLAYER_SPAWN);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
     // Register Bedrock 26.66 actor property schemas (climate_variant + sound_variant) before any AddActor.
-    var sp_pig: u8[>..] = [];
-    bedrock_packets::encode_sync_actor_property_pig(sp_pig);
-    send_reliable(s, peer_idx, sp_pig);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_sync_actor_property_pig(g_sess_pkt);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var sp_chicken: u8[>..] = [];
-    bedrock_packets::encode_sync_actor_property_chicken(sp_chicken);
-    send_reliable(s, peer_idx, sp_chicken);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_sync_actor_property_chicken(g_sess_pkt);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var sp_cow: u8[>..] = [];
-    bedrock_packets::encode_sync_actor_property_cow(sp_cow);
-    send_reliable(s, peer_idx, sp_cow);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_sync_actor_property_cow(g_sess_pkt);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var ce: u8[>..] = [];
-    bedrock_packets::encode_set_commands_enabled(ce, true);
-    send_reliable(s, peer_idx, ce);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_set_commands_enabled(g_sess_pkt, true);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var ab_pre: u8[>..] = [];
-    bedrock_packets::encode_update_abilities(ab_pre, p.entity_id, p.gamemode, is_op);
-    send_reliable(s, peer_idx, ab_pre);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_update_abilities(g_sess_pkt, p.entity_id, p.gamemode, is_op);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var cmds: u8[>..] = [];
+    g_sess_pkt.clear();
     let cmd_op_lvl: u8 = if is_op { 4 } else { 0 };
-    bedrock_packets::encode_available_commands_for_level(cmds, cmd_op_lvl);
-    send_reliable(s, peer_idx, cmds);
+    bedrock_packets::encode_available_commands_for_level(g_sess_pkt, cmd_op_lvl);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
     // Mark spawned before pumping initial queued chunks so pump_peer_chunks delivers them immediately.
     s.peers[peer_idx].spawned = true;
@@ -119,21 +121,21 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     s.peers[peer_idx].has_auth_tick = false;
     s.peers[peer_idx].last_auth_tick = 0;
     player::mark_server_teleport(pmgr.players[pidx], p.x, p.y, p.z, 1000000000);
-    var tp: u8[>..] = [];
-    bedrock_packets::encode_move_player_teleport(tp, p.entity_id as! u64, p.x as f32, eye_y, p.z as f32, p.pitch, p.yaw);
-    send_reliable(s, peer_idx, tp);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_move_player_teleport(g_sess_pkt, p.entity_id as! u64, p.x as f32, eye_y, p.z as f32, p.pitch, p.yaw);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var gm: u8[>..] = [];
-    bedrock_packets::encode_set_player_game_type(gm, p.gamemode);
-    send_reliable(s, peer_idx, gm);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_set_player_game_type(g_sess_pkt, p.gamemode);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var ab: u8[>..] = [];
-    bedrock_packets::encode_update_abilities(ab, p.entity_id, p.gamemode, is_op);
-    send_reliable(s, peer_idx, ab);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_update_abilities(g_sess_pkt, p.entity_id, p.gamemode, is_op);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var attrs: u8[>..] = [];
+    g_sess_pkt.clear();
     bedrock_packets::encode_update_attributes(
-        attrs,
+        g_sess_pkt,
         p.entity_id as! u64,
         p.health,
         p.max_health,
@@ -141,55 +143,55 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
         p.hunger_state.saturation,
         w.age as! u64,
     );
-    send_reliable(s, peer_idx, attrs);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var xp_attrs: u8[>..] = [];
+    g_sess_pkt.clear();
     bedrock_packets::encode_update_xp_attributes(
-        xp_attrs,
+        g_sess_pkt,
         p.entity_id as! u64,
         p.xp_state.level,
         p.xp_state.progress,
         w.age as! u64,
     );
-    send_reliable(s, peer_idx, xp_attrs);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var ad: u8[>..] = [];
-    bedrock_packets::encode_set_actor_data_local(ad, p.entity_id as! u64, w.age as! u64);
-    send_reliable(s, peer_idx, ad);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_set_actor_data_local(g_sess_pkt, p.entity_id as! u64, w.age as! u64);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
     // Sync persisted/initial inventory (main 36 + armor 4 + offhand 1 + initial MobEquipment) + empty UI window
     sync_player_inventory(s, p.entity_id, pmgr.players[pidx]);
     sync_player_held_equipment(s, p.entity_id, pmgr.players[pidx]);
-    var inv_ui: u8[>..] = [];
-    bedrock_packets::encode_inventory_content_empty(inv_ui, 124, 54);
-    send_reliable(s, peer_idx, inv_ui);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_inventory_content_empty(g_sess_pkt, 124, 54);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
-    var st: u8[>..] = [];
-    bedrock_packets::encode_set_time(st, w.daytime as i32);
-    send_reliable(s, peer_idx, st);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_set_time(g_sess_pkt, w.daytime as i32);
+    send_reliable(s, peer_idx, g_sess_pkt);
 
     // Sync active rain/thunder weather state on join (matches Java handshake.goose & Go weather.go)
     if w.weather_state.phase != weather::Phase.Clear {
         let scaled_rain = (w.weather_state.rain_level * 65535.0) as i32;
         let rain_data = if scaled_rain > 0 { scaled_rain } else { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA };
-        var rain_ev: u8[>..] = [];
-        bedrock_packets::encode_level_event(rain_ev, bedrock_packets::LEVEL_EVENT_START_RAIN, 0.0, 0.0, 0.0, rain_data);
-        send_reliable(s, peer_idx, rain_ev);
+        g_sess_pkt.clear();
+        bedrock_packets::encode_level_event(g_sess_pkt, bedrock_packets::LEVEL_EVENT_START_RAIN, 0.0, 0.0, 0.0, rain_data);
+        send_reliable(s, peer_idx, g_sess_pkt);
         if w.weather_state.phase == weather::Phase.Thunder {
             let scaled_th = (w.weather_state.thunder_level * 65535.0) as i32;
             let th_data = if scaled_th > 0 { scaled_th } else { bedrock_packets::LEVEL_EVENT_WEATHER_SMOOTH_DATA };
-            var th_ev: u8[>..] = [];
-            bedrock_packets::encode_level_event(th_ev, bedrock_packets::LEVEL_EVENT_START_THUNDER, 0.0, 0.0, 0.0, th_data);
-            send_reliable(s, peer_idx, th_ev);
+            g_sess_pkt.clear();
+            bedrock_packets::encode_level_event(g_sess_pkt, bedrock_packets::LEVEL_EVENT_START_THUNDER, 0.0, 0.0, 0.0, th_data);
+            send_reliable(s, peer_idx, g_sess_pkt);
         }
     }
 
     // Register the local Bedrock player in their own PlayerList so their skin renders in-hand & third-person,
     // and broadcast them to any other already-spawned Bedrock peers.
     let self_uuid = if s.peers[peer_idx].has_client_uuid { s.peers[peer_idx].client_uuid } else { p.uuid };
-    var self_pl: u8[>..] = [];
+    g_sess_pkt.clear();
     bedrock_packets::encode_player_list_add_skin(
-        self_pl,
+        g_sess_pkt,
         self_uuid,
         p.entity_id,
         p.username,
@@ -198,11 +200,11 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
         p.skin_height,
         p.skin_slim,
     );
-    send_reliable(s, peer_idx, self_pl);
-    broadcast_game_packet_except(s, peer_idx, self_pl);
-    var self_ap: u8[>..] = [];
-    bedrock_packets::encode_add_player(self_ap, self_uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.gamemode);
-    broadcast_game_packet_except(s, peer_idx, self_ap);
+    send_reliable(s, peer_idx, g_sess_pkt);
+    broadcast_game_packet_except(s, peer_idx, g_sess_pkt);
+    g_sess_pkt.clear();
+    bedrock_packets::encode_add_player(g_sess_pkt, self_uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.gamemode);
+    broadcast_game_packet_except(s, peer_idx, g_sess_pkt);
 
     // Introduce all already-online remote players (Java & Bedrock) to this newly spawned Bedrock peer
     for oi in pmgr.players.len {
@@ -215,9 +217,9 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
                     break;
                 }
             }
-            var pl: u8[>..] = [];
+            g_sess_pkt.clear();
             bedrock_packets::encode_player_list_add_skin(
-                pl,
+                g_sess_pkt,
                 op_uuid,
                 op.entity_id,
                 op.username,
@@ -226,21 +228,21 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
                 op.skin_height,
                 op.skin_slim,
             );
-            send_reliable(s, peer_idx, pl);
-            var ap: u8[>..] = [];
-            bedrock_packets::encode_add_player(ap, op_uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, op.gamemode);
-            send_reliable(s, peer_idx, ap);
+            send_reliable(s, peer_idx, g_sess_pkt);
+            g_sess_pkt.clear();
+            bedrock_packets::encode_add_player(g_sess_pkt, op_uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, op.gamemode);
+            send_reliable(s, peer_idx, g_sess_pkt);
             let ohs = if op.selected_slot < 9 { op.selected_slot } else { 0 };
             let ohst = op.inventory[ohs];
             if ohst.item_id != 0 && ohst.count > 0 {
-                var oeq: u8[>..] = [];
-                bedrock_packets::encode_mob_equipment(oeq, op.entity_id as! u64, ohst.item_id, ohst.count, ohs, ohs, 0);
-                send_reliable(s, peer_idx, oeq);
+                g_sess_pkt.clear();
+                bedrock_packets::encode_mob_equipment(g_sess_pkt, op.entity_id as! u64, ohst.item_id, ohst.count, ohs, ohs, 0);
+                send_reliable(s, peer_idx, g_sess_pkt);
             }
             if op.sneaking || op.sprinting || op.swimming || op.on_fire {
-                var oad: u8[>..] = [];
+                g_sess_pkt.clear();
                 bedrock_packets::encode_set_actor_data_player(
-                    oad,
+                    g_sess_pkt,
                     op.entity_id as! u64,
                     op.air_supply,
                     op.breathing,
@@ -250,13 +252,13 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
                     op.on_fire,
                     w.age as! u64,
                 );
-                send_reliable(s, peer_idx, oad);
+                send_reliable(s, peer_idx, g_sess_pkt);
             }
             if op.skin_rgba.len >= 16384 && op.skin_width > 0 && op.skin_height > 0 {
-                var oskin: u8[>..] = [];
-                bedrock_packets::encode_player_skin(oskin, op_uuid, op.entity_id, op.skin_rgba, op.skin_width, op.skin_height, op.skin_slim);
-                if oskin.len > 0 {
-                    send_reliable(s, peer_idx, oskin);
+                g_sess_pkt.clear();
+                bedrock_packets::encode_player_skin(g_sess_pkt, op_uuid, op.entity_id, op.skin_rgba, op.skin_width, op.skin_height, op.skin_slim);
+                if g_sess_pkt.len > 0 {
+                    send_reliable(s, peer_idx, g_sess_pkt);
                 }
             }
             pmgr.players[oi].bedrock_spawned = true;
@@ -611,27 +613,27 @@ fn emit_block_change(s: Server&, x: i32, y: i32, z: i32, state: u16) {
 }
 
 fn trigger_redstone_and_tnt(s: Server&, w: world::World&, pmgr: player::Manager&, x: i32, y: i32, z: i32) {
-    var changed:  redstone::ChangedBlock[>..] = [];
-    var tnt_hits: redstone::ChangedBlock[>..] = [];
-    let _ = redstone::propagate_collect(w, x, y, z, changed, tnt_hits);
-    for ch in changed {
+    g_bed_rs_changed.clear();
+    g_bed_rs_tnt.clear();
+    let _ = redstone::propagate_collect(w, x, y, z, g_bed_rs_changed, g_bed_rs_tnt);
+    for ch in g_bed_rs_changed {
         emit_block_change(s, ch.x, ch.y, ch.z, ch.state);
         if redstone::is_bell(ch.state) && redstone::get_prop_bool(ch.state, "powered") {
-            var bbell: u8[>..] = [];
-            bedrock_packets::encode_block_event(bbell, ch.x, ch.y, ch.z, bedrock_packets::BLOCK_EVENT_BELL_RING, 2);
-            broadcast_game_packet(s, bbell);
-            var bba: u8[>..] = [];
-            bedrock_packets::encode_bell_block_actor_data(bba, ch.x, ch.y, ch.z, 2);
-            broadcast_game_packet(s, bba);
-            var bsnd: u8[>..] = [];
-            bedrock_packets::encode_play_sound(bsnd, "block.bell.hit", ch.x + 0.5, ch.y + 0.5, ch.z + 0.5, 2.0, 1.0);
-            broadcast_game_packet(s, bsnd);
+            g_sess_pkt.clear();
+            bedrock_packets::encode_block_event(g_sess_pkt, ch.x, ch.y, ch.z, bedrock_packets::BLOCK_EVENT_BELL_RING, 2);
+            broadcast_game_packet(s, g_sess_pkt);
+            g_sess_pkt.clear();
+            bedrock_packets::encode_bell_block_actor_data(g_sess_pkt, ch.x, ch.y, ch.z, 2);
+            broadcast_game_packet(s, g_sess_pkt);
+            g_sess_pkt.clear();
+            bedrock_packets::encode_play_sound(g_sess_pkt, "block.bell.hit", ch.x + 0.5, ch.y + 0.5, ch.z + 0.5, 2.0, 1.0);
+            broadcast_game_packet(s, g_sess_pkt);
             if s.pending_effects.len < 32 {
                 s.pending_effects.push(BedrockEffectRelay { kind: 4, entity_id: 0, x: ch.x, y: ch.y, z: ch.z, data: 2 });
             }
         }
     }
-    for tnt in tnt_hits {
+    for tnt in g_bed_rs_tnt {
         let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, tnt.x, tnt.y, tnt.z);
         emit_block_change(s, tnt.x, tnt.y, tnt.z, blocks::AIR);
     }

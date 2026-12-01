@@ -163,6 +163,16 @@ fn encode_play_sound(out: u8[>..]&, sound_name: const u8[:], x: f32, y: f32, z: 
     wrap_game_batch(out, PK_PLAY_SOUND, body);
 }
 
+// Protocol 2225 StopSound (0x57, v1.26.66 StopSoundPacketPayload):
+//   SoundName(string), StopAllSounds(bool), StopMusicLegacy(bool).
+fn encode_stop_sound(out: u8[>..]&, sound_name: const u8[:], stop_all: bool) {
+    var body: u8[>..] = [];
+    codec::write_string(body, sound_name);
+    body.push(if stop_all { 1 } else { 0 });
+    body.push(0); // Stop Music (Legacy) = false
+    wrap_game_batch(out, PK_STOP_SOUND, body);
+}
+
 // Protocol 2225 SpawnParticleEffect (0x76, v1.26.66 SpawnParticleEffectPacketPayload):
 //   Dimension(u8), EntityUniqueID(ZigZag64), Position(3x f32le),
 //   ParticleName(string), MoLangVariables(Optional[string]).

@@ -8,7 +8,10 @@ import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.entity.player;
+import lw.entity.mob;
 import lw.entity.vehicle.minecart;
+import lw.command.cmd_player_meta;
+import lw.command.cmd_world_blocks;
 import lw.protocol.codec;
 import lw.protocol.blockconv;
 import lw.protocol.skinbridge;
@@ -249,13 +252,13 @@ fn test_xt2_player_metadata_and_poses() {
 
     var p = player::Player {
         entity_id:  42,
-        health:     16.5,
-        air_supply: 240,
-        breathing:  true,
         sneaking:   true,
         sprinting:  false,
         swimming:   false,
         on_fire:    true,
+        breathing:  true,
+        air_supply: 240,
+        health:     16.5,
     };
     var jwire: u8[>..] = [];
     var bwire: u8[>..] = [];
@@ -467,6 +470,67 @@ fn test_xt3_inventory_ui_translation() {
     assert(jsok0 && jsc0 == 13);
 }
 
+fn test_s8_pl9_and_mob_metadata() {
+    // 1. Java 26.3 & Bedrock 26.66 PL9 encoders
+    var jbuf: u8[>..] = [];
+    java_packets::encode_initialize_border(jbuf, 10.0, -20.0, 500.0, 8, 12);
+    assert(jbuf.len > 30);
+    var plen, vn, ok = codec::read_i32(jbuf, 0);
+    assert(ok && plen > 0);
+    let jid, _, ok2 = codec::read_i32(jbuf, vn);
+    assert(ok2 && jid == java_packets::CB_PLAY_INITIALIZE_BORDER);
+
+    jbuf.clear();
+    java_packets::encode_clear_titles(jbuf, true);
+    let _, vn2, ok3 = codec::read_i32(jbuf, 0);
+    assert(ok3);
+    let jid2, _, ok4 = codec::read_i32(jbuf, vn2);
+    assert(ok4 && jid2 == java_packets::CB_PLAY_CLEAR_TITLES);
+
+    jbuf.clear();
+    java_packets::encode_stop_sound(jbuf, 0, "minecraft:music.game");
+    let _, vn3, ok5 = codec::read_i32(jbuf, 0);
+    assert(ok5);
+    let jid3, _, ok6 = codec::read_i32(jbuf, vn3);
+    assert(ok6 && jid3 == java_packets::CB_PLAY_STOP_SOUND);
+
+    var bbuf: u8[>..] = [];
+    bedrock_packets::encode_stop_sound(bbuf, "music.game", false);
+    let bpk, _, _, bok = bedrock_packets::unwrap_game_batch(bbuf);
+    assert(bok && bpk == bedrock_packets::PK_STOP_SOUND);
+
+    // 2. XT2 ICR-1: Java mob metadata (on_fire + Creeper ignited)
+    var m = mob::MobEntity { entity_id: 77, species: mob::MOB_CREEPER, fire_ticks: 40, fuse_progress: 5 };
+    jbuf.clear();
+    java_packets::encode_mob_metadata(jbuf, m);
+    let _, vn4, ok7 = codec::read_i32(jbuf, 0);
+    assert(ok7);
+    let jid4, _, ok8 = codec::read_i32(jbuf, vn4);
+    assert(ok8 && jid4 == java_packets::CB_PLAY_ENTITY_META);
+
+    // 3. PL9 domain store sync (all 6 domains: title, sound, particle, scoreboard, bossbar, worldborder)
+    command::reset_pl9_stores();
+    command::reset_world_cmd_state();
+    crossplay::reset_pl9_protocol_sync();
+    command::g_pl9_store.title_events.push(command::TitleEvent { kind: "title", text: "Hello" });
+    command::g_pl9_store.sound_events.push(command::SoundCmdEvent { sound: "minecraft:entity.experience_orb.pickup", source: "master", x: 1.0, y: 64.0, z: 1.0 });
+    command::g_pl9_store.particle_events.push(command::ParticleCmdEvent { name: "minecraft:flame", x: 1.0, y: 65.0, z: 1.0, count: 3 });
+    command::g_pl9_store.objectives.push(command::ScoreObjective { name: "kills", display_name: "Kills" });
+    command::g_pl9_store.scores.push(command::ScoreValue { holder: "Steve", objective: "kills", value: 7 });
+    command::g_pl9_store.bossbars.push(command::BossbarRecord { id: "raid:1", name: "Raid", color: "white", value: 50, max_val: 100, visible: true });
+    command::g_worldborder.diameter = 256.0;
+    var jsrv = java_proto::Server {};
+    var bsrv = bedrock_proto::Server {};
+    let emitted = crossplay::sync_pl9_domain_store(jsrv, bsrv);
+    assert(emitted == 7);
+    assert(command::g_pl9_store.title_events.len == 0);
+    assert(command::g_pl9_store.sound_events.len == 0);
+    assert(command::g_pl9_store.particle_events.len == 0);
+    command::reset_pl9_stores();
+    command::reset_world_cmd_state();
+    crossplay::reset_pl9_protocol_sync();
+}
+
 fn main() {
     test_version_matrix_26_3_and_26_66();
     test_blockconv_2225_rids_and_assets();
@@ -476,5 +540,6 @@ fn main() {
     test_xt2_mob_effects_and_attributes();
     test_xt2_motion_combat_and_vehicles();
     test_xt3_inventory_ui_translation();
+    test_s8_pl9_and_mob_metadata();
     print("[PASS] test_area14_crossplay");
 }

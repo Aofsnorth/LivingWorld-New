@@ -238,16 +238,48 @@ fn encode_default_border(out: u8[>..]&) {
     const BORDER_MAX_COORD: i32 = 29999984;
     const WARNING_BLOCKS:   i32 = 5;
     const WARNING_TICKS:    i32 = 300;
+    encode_initialize_border(out, 0.0, 0.0, 2.0 * BORDER_MAX_COORD, WARNING_BLOCKS, WARNING_TICKS);
+}
+
+fn encode_initialize_border(
+    out:            u8[>..]&,
+    center_x:       f64,
+    center_z:       f64,
+    diameter:       f64,
+    warning_blocks: i32,
+    warning_time:   i32,
+) {
+    const BORDER_MAX_COORD: i32 = 29999984;
     var body: u8[>..] = [];
-    binary::write_f64be(body, 0.0);
-    binary::write_f64be(body, 0.0);
-    binary::write_f64be(body, 2.0 * BORDER_MAX_COORD);
-    binary::write_f64be(body, 2.0 * BORDER_MAX_COORD);
+    binary::write_f64be(body, center_x);
+    binary::write_f64be(body, center_z);
+    binary::write_f64be(body, diameter);
+    binary::write_f64be(body, diameter);
     codec::write_i64(body, 0); // no active resize
     codec::write_i32(body, BORDER_MAX_COORD);
-    codec::write_i32(body, WARNING_BLOCKS);
-    codec::write_i32(body, WARNING_TICKS);
+    codec::write_i32(body, warning_blocks);
+    codec::write_i32(body, warning_time);
     codec::frame_java_packet(out, CB_PLAY_INITIALIZE_BORDER, body);
+}
+
+fn encode_clear_titles(out: u8[>..]&, reset: bool) {
+    let body: u8[1] = [if reset { 1 } else { 0 }];
+    codec::frame_java_packet(out, CB_PLAY_CLEAR_TITLES, body);
+}
+
+fn encode_stop_sound(out: u8[>..]&, source_id: i32, sound_name: const u8[:]) {
+    var body:  u8[>..] = [];
+    var flags: u8      = 0;
+    if source_id >= 0 { flags = flags | 0x01; }
+    if sound_name.len > 0 { flags = flags | 0x02; }
+    body.push(flags);
+    if source_id >= 0 {
+        codec::write_i32(body, source_id);
+    }
+    if sound_name.len > 0 {
+        codec::write_string(body, sound_name);
+    }
+    codec::frame_java_packet(out, CB_PLAY_STOP_SOUND, body);
 }
 
 fn encode_empty_post_effects(out: u8[>..]&) {

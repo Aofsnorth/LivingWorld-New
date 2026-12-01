@@ -477,6 +477,21 @@ fn flush_cross_edition_events(
         }
         boat::g_sync_events.clear();
     }
+    // Drain shared cross-edition container slot updates (XT3 ICR-3)
+    if java_proto::g_java_pending_chest_slots.len > 0 {
+        for cs in java_proto::g_java_pending_chest_slots {
+            relayed += broadcast_shared_chest_slot(jsrv, bsrv, cs.bx, cs.by, cs.bz, cs.slot, cs.stack);
+        }
+        java_proto::g_java_pending_chest_slots.clear();
+    }
+    if bsrv.pending_container_slots.len > 0 {
+        for cs in bsrv.pending_container_slots {
+            relayed += broadcast_shared_chest_slot(jsrv, bsrv, cs.bx, cs.by, cs.bz, cs.slot, cs.stack);
+        }
+        bsrv.pending_container_slots.clear();
+    }
+    // Sync PL9 domain store (/title, /playsound, /stopsound, /particle, /scoreboard, /bossbar, /worldborder)
+    relayed += sync_pl9_domain_store(jsrv, bsrv);
     return relayed;
 }
 
