@@ -228,6 +228,14 @@ fn test_tnt_redstone_ignition() {
     assert(ig.fuse_ticks == 80);
     assert(ig.x == 10 && ig.y == 64 && ig.z == 14);
     assert(world::get_block(w, 10, 64, 14) == blocks::AIR);
+
+    // Also supports tnt[unstable=true]
+    let tnt_unstable = state_id("minecraft:tnt[unstable=true]");
+    world::set_block(w, 14, 64, 14, tnt_unstable);
+    world::set_block(w, 15, 64, 14, rb);
+    let ig2 = redstone::check_tnt_redstone_ignition(w, 14, 64, 14);
+    assert(ig2.ignited && ig2.fuse_ticks == 80);
+    assert(world::get_block(w, 14, 64, 14) == blocks::AIR);
 }
 
 // 5. Note Block: instrument lookup from block below + 25-pitch cycle (0..24) + redstone edge.
@@ -461,6 +469,14 @@ fn test_propagate_ticks_and_interact_wiring() {
     var nbst: u8[>..] = [];
     blocks::append_canonical_state(world::get_block(w, 10, 64, 56), nbst);
     assert(redstone::has_sub(nbst, "instrument=harp"));
+
+    // Changing the block directly below an existing note block updates its instrument without clicking
+    let gold = blocks::id_by_name("minecraft:gold_block");
+    world::set_block(w, 10, 63, 56, gold);
+    let _ = redstone::propagate_from(w, 10, 63, 56);
+    var nbst2: u8[>..] = [];
+    blocks::append_canonical_state(world::get_block(w, 10, 64, 56), nbst2);
+    assert(redstone::has_sub(nbst2, "instrument=bell"));
 
     // 10c. BP9/BP10 ICRs: transparent diode blocks downward wire propagation, unsupported comparator breaks,
     //      target block resets via tick_scheduled, daylight detector toggles & propagates via interact_block
