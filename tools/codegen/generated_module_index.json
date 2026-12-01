@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "8901608ab71412a02bb9dee352828b0e56f71c74b50734a4b481969f58439fe9",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -223,6 +223,11 @@
       "src/world/interact.goose",
       "src/world/interact/dripleaf.goose",
       "src/world/interact/functional.goose",
+      "src/world/interact/functional_blocks.goose",
+      "src/world/interact/functional_doors.goose",
+      "src/world/interact/functional_tools.goose",
+      "src/world/interact/functional_types.goose",
+      "src/world/interact/functional_world.goose",
       "src/world/light.goose",
       "src/world/light/core.goose",
       "src/world/light/incremental.goose",
@@ -329,5 +334,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 313
 }
