@@ -29,7 +29,7 @@ struct MineContext {
     held_item:      u16  = item::ITEM_AIR,
     efficiency:     i32  = 0,    // Efficiency enchantment level (0..5)
     haste:          i32  = 0,    // Haste / Conduit Power level (1 = Haste I -> 1.2x)
-    mining_fatigue: i32  = 0,    // Mining Fatigue level (clamped to 4 -> 0.3^min(lvl,4))
+    mining_fatigue: i32  = 0,    // Mining Fatigue level (1=0.3, 2=0.09, 3=0.0027, 4+=0.00081)
     underwater:     bool = false,
     aqua_affinity:  bool = false,
     on_ground:      bool = true,
@@ -112,7 +112,7 @@ fn can_harvest_with_item(block_id: u16, held_item: u16) -> bool {
 }
 
 // Vanilla Player.getDestroySpeed(): tool speed, Efficiency (lvl^2+1), Haste (1+0.2*lvl),
-// Mining Fatigue (0.3^min(lvl,4)), underwater without Aqua Affinity (*0.2), airborne (*0.2).
+// Mining Fatigue (1:0.3, 2:0.09, 3:0.0027, 4+:0.00081), underwater without Aqua Affinity (*0.2), airborne (*0.2).
 fn effective_mine_speed(block_id: u16, ctx: MineContext) -> f64 {
     let kind, _, base_speed = classify_tool_item(ctx.held_item);
     let pref = blocks::preferred_tool(block_id);
@@ -126,12 +126,16 @@ fn effective_mine_speed(block_id: u16, ctx: MineContext) -> f64 {
             speed = 15.0;
         } else if ends_with(bname, "_wool") {
             speed = 5.0;
+        } else if bname == "minecraft:vine" || bname == "minecraft:glow_lichen" {
+            speed = 2.0;
         }
     } else if match kind { Sword => true, _ => false } {
         var bname: u8[>..] = [];
         blocks::append_name(block_id, bname);
         if bname == "minecraft:cobweb" {
             speed = 15.0;
+        } else if bname == "minecraft:bamboo" || bname == "minecraft:bamboo_sapling" {
+            speed = 30.0;
         }
     }
     if speed > 1.0 && ctx.efficiency > 0 {
@@ -142,9 +146,14 @@ fn effective_mine_speed(block_id: u16, ctx: MineContext) -> f64 {
         speed *= 1.0 + 0.2 * ctx.haste;
     }
     if ctx.mining_fatigue > 0 {
-        let lvl = if ctx.mining_fatigue > 4 { 4 } else { ctx.mining_fatigue };
-        for _ in lvl {
+        if ctx.mining_fatigue == 1 {
             speed *= 0.3;
+        } else if ctx.mining_fatigue == 2 {
+            speed *= 0.09;
+        } else if ctx.mining_fatigue == 3 {
+            speed *= 0.0027;
+        } else {
+            speed *= 0.00081;
         }
     }
     if ctx.underwater && !ctx.aqua_affinity {
