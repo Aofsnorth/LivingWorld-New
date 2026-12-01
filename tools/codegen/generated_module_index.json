@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "2c7f2388de76d022c868714684612127228606e176b9c5d63f493bf01587d663",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -176,11 +176,19 @@
       "src/protocol/java/handlers.goose",
       "src/protocol/java/handshake.goose",
       "src/protocol/java/play_actions.goose",
+      "src/protocol/java/play_actions_chat.goose",
+      "src/protocol/java/play_actions_combat.goose",
+      "src/protocol/java/play_actions_container_workstations.goose",
       "src/protocol/java/play_actions_containers.goose",
+      "src/protocol/java/play_actions_enchant.goose",
       "src/protocol/java/play_actions_quickmove.goose",
       "src/protocol/java/play_actions_slots.goose",
+      "src/protocol/java/play_actions_vehicles.goose",
       "src/protocol/java/play_world.goose",
       "src/protocol/java/play_world_break.goose",
+      "src/protocol/java/play_world_interact.goose",
+      "src/protocol/java/play_world_items.goose",
+      "src/protocol/java/play_world_move.goose",
       "src/protocol/java/play_world_place.goose",
       "src/protocol/java/poll.goose",
       "src/protocol/java/respawn.goose",
@@ -329,5 +337,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 316
 }

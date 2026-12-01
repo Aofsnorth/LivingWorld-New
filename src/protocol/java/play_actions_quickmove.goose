@@ -1,4 +1,4 @@
-// Java Edition vanilla shift-click (QUICK_MOVE) and double-click (PICKUP_ALL) inventory helpers.
+// Java Edition vanilla shift-click (QUICK_MOVE), double-click (PICKUP_ALL), and shared play constants.
 namespace java_proto;
 
 import gameplay.item;
@@ -8,6 +8,59 @@ import entity.player;
 import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
+
+// Vanilla gamemode ordinals.
+const GM_SURVIVAL:  i32 = 0;
+const GM_CREATIVE:  i32 = 1;
+const GM_ADVENTURE: i32 = 2;
+const GM_SPECTATOR: i32 = 3;
+
+// Vanilla Java 26.3 sound source categories.
+const SOUND_CAT_BLOCKS:  i32 = 4;
+const SOUND_CAT_PLAYERS: i32 = 7;
+
+// Vanilla Java 26.3 entity animation & game/entity event IDs.
+const ANIM_SWING_MAIN_HAND:       u8 = 0;
+const ANIM_CRIT_EFFECT:           u8 = 4;
+const GAME_EVENT_CHANGE_GAMEMODE: u8 = 3;
+const ENTITY_EVENT_OP_LEVEL_BASE: u8 = 24;
+
+// Java 26.3 (Protocol 777) minecraft:menu registry IDs used by container handlers.
+const MENU_TYPE_GENERIC_9X3:   i32 = 2;
+const MENU_TYPE_BLAST_FURNACE: i32 = 10;
+const MENU_TYPE_CRAFTING:      i32 = 12;
+const MENU_TYPE_ENCHANTMENT:   i32 = 13;
+const MENU_TYPE_FURNACE:       i32 = 14;
+const MENU_TYPE_SHULKER_BOX:   i32 = 20;
+const MENU_TYPE_SMOKER:        i32 = 22;
+
+// Java 26.3 ContainerClick modes, special slots, and button indices.
+const CLICK_MODE_PICKUP:      i32 = 0;
+const CLICK_MODE_QUICK_MOVE:  i32 = 1;
+const CLICK_MODE_SWAP:        i32 = 2;
+const CLICK_MODE_THROW:       i32 = 4;
+const CLICK_MODE_QUICK_CRAFT: i32 = 5;
+const CLICK_MODE_PICKUP_ALL:  i32 = 6;
+const CONTAINER_SLOT_OUTSIDE: i16 = -999;
+const SWAP_BUTTON_OFFHAND:    i8  = 40;
+const CHEST_SLOT_COUNT:       i64 = 27;
+
+// Java 26.3 Serverbound Play packet IDs not declared in java_packets::constants.
+const SB_PLAY_CHUNK_BATCH_RECEIVED: i32 = 11; // 0x0B minecraft:chunk_batch_received
+const SB_PLAY_CLIENT_TICK_END:      i32 = 13; // 0x0D minecraft:client_tick_end
+const SB_PLAY_PLAYER_LOADED:        i32 = 44; // 0x2C minecraft:player_loaded
+
+// Java 26.3 Serverbound PlayerInput / PlayerAbilities / PlayerCommand / PlayerAction bitfields & ordinals.
+const INPUT_FLAG_FORWARD:           u8  = 0x01;
+const INPUT_FLAG_BACKWARD:          u8  = 0x02;
+const INPUT_FLAG_SNEAK:             u8  = 0x20;
+const INPUT_FLAG_SPRINT:            u8  = 0x40;
+const ABILITY_FLAG_FLYING:          u8  = 0x02;
+const PLAYER_CMD_START_SPRINTING:   i32 = 1;
+const PLAYER_CMD_STOP_SPRINTING:    i32 = 2;
+const PLAYER_CMD_START_RIDING_JUMP: i32 = 3;
+const PLAYER_ACTION_START_DESTROY:  i32 = 0;
+const PLAYER_ACTION_STOP_DESTROY:   i32 = 3;
 
 fn qm_ends_with(hay: const u8[:], suffix: const u8[:]) -> bool {
     if suffix.len == 0 || hay.len < suffix.len { return false; }
@@ -20,7 +73,7 @@ fn qm_ends_with(hay: const u8[:], suffix: const u8[:]) -> bool {
 
 // Returns internal player.inventory armor slot (36..39) for an armor item, or -1 if not equippable armor.
 fn armor_slot_for_item(item_id: u16) -> i64 {
-    if item_id == 0 { return -1; }
+    if item_id == item::ITEM_AIR { return -1; }
     let nm = item::props(item_id).name;
     if qm_ends_with(nm, "_helmet") || nm == "minecraft:turtle_helmet" || nm == "minecraft:carved_pumpkin" {
         return player::SLOT_HELMET;
@@ -38,7 +91,7 @@ fn armor_slot_for_item(item_id: u16) -> i64 {
 }
 
 fn can_place_in_armor_slot(inv_idx: i64, item_id: u16) -> bool {
-    if item_id == 0 { return true; }
+    if item_id == item::ITEM_AIR { return true; }
     return armor_slot_for_item(item_id) == inv_idx;
 }
 
@@ -117,20 +170,20 @@ fn quick_move_into_inv_range(p: player::Player&, src: item::ItemStack&, lo: i64,
 // Vanilla order for armor, offhand, crafting grid, furnace input/fuel, and enchanting slots:
 // main inventory (inv[9..35]) forward, then hotbar (inv[0..8]) forward (stacking first, then empty).
 fn quick_move_to_player_inv_main_first(p: player::Player&, src: item::ItemStack&) -> bool {
-    let m1 = quick_move_stack_pass(p, src, 9, 36, false);
-    let m2 = quick_move_stack_pass(p, src, 0, 9, false);
-    let m3 = quick_move_empty_pass(p, src, 9, 36, false);
-    let m4 = quick_move_empty_pass(p, src, 0, 9, false);
+    let m1 = quick_move_stack_pass(p, src, player::HOTBAR_SIZE, player::MAIN_INVENTORY_SIZE, false);
+    let m2 = quick_move_stack_pass(p, src, 0, player::HOTBAR_SIZE, false);
+    let m3 = quick_move_empty_pass(p, src, player::HOTBAR_SIZE, player::MAIN_INVENTORY_SIZE, false);
+    let m4 = quick_move_empty_pass(p, src, 0, player::HOTBAR_SIZE, false);
     return m1 || m2 || m3 || m4;
 }
 
 // Vanilla order for crafting output, chest, and furnace output:
 // hotbar reversed (inv[8..0]), then main inventory reversed (inv[35..9]) (stacking first, then empty).
 fn quick_move_to_player_inv_hotbar_rev(p: player::Player&, src: item::ItemStack&) -> bool {
-    let m1 = quick_move_stack_pass(p, src, 0, 9, true);
-    let m2 = quick_move_stack_pass(p, src, 9, 36, true);
-    let m3 = quick_move_empty_pass(p, src, 0, 9, true);
-    let m4 = quick_move_empty_pass(p, src, 9, 36, true);
+    let m1 = quick_move_stack_pass(p, src, 0, player::HOTBAR_SIZE, true);
+    let m2 = quick_move_stack_pass(p, src, player::HOTBAR_SIZE, player::MAIN_INVENTORY_SIZE, true);
+    let m3 = quick_move_empty_pass(p, src, 0, player::HOTBAR_SIZE, true);
+    let m4 = quick_move_empty_pass(p, src, player::HOTBAR_SIZE, player::MAIN_INVENTORY_SIZE, true);
     return m1 || m2 || m3 || m4;
 }
 
@@ -152,11 +205,11 @@ fn can_fit_all_in_player_inv(p: player::Player&, stack: item::ItemStack) -> bool
 
 fn quick_move_to_chest(chest: container::ChestData&, src: item::ItemStack&) -> bool {
     var moved = false;
-    for ci in 27 {
+    for ci in CHEST_SLOT_COUNT {
         if item::is_empty(src) { break; }
         if merge_into_slot(chest.slots[ci], src) { moved = true; }
     }
-    for ci in 27 {
+    for ci in CHEST_SLOT_COUNT {
         if item::is_empty(src) { break; }
         if place_into_empty_slot(chest.slots[ci], src) { moved = true; }
     }
@@ -183,10 +236,10 @@ fn sync_open_window_player_inv(
     p:            player::Player&,
 ) {
     var wpkt: u8[>..] = [];
-    for i in 27 {
-        java_packets::encode_set_container_slot_stack(wpkt, win_id, c.state_id, main_start + (i as i16), p.inventory[9 + i]);
+    for i in CHEST_SLOT_COUNT {
+        java_packets::encode_set_container_slot_stack(wpkt, win_id, c.state_id, main_start + (i as i16), p.inventory[player::HOTBAR_SIZE + i]);
     }
-    for i in 9 {
+    for i in player::HOTBAR_SIZE {
         java_packets::encode_set_container_slot_stack(wpkt, win_id, c.state_id, hotbar_start + (i as i16), p.inventory[i]);
     }
     java_packets::encode_set_cursor_item(wpkt, c.cursor);
