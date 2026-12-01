@@ -774,6 +774,40 @@ fn test_bp8_pistons_slime_honey_destroy_qc_spit_b36() {
     assert(!redstone::get_prop_bool(world::get_block(w, 3, 5, 178), "extended"));
     assert(world::get_block(w, 4, 5, 178) == blocks::AIR);
     assert(world::get_block(w, 5, 5, 178) == gold);
+
+    // 10g. Backward sticky pull chain stops at non-sticky stone (slime -> stone -> slime must NOT pull trailing slime)
+    // Piston at (4, 5, 184) facing east pushes slime at (5, 5, 184) -> lateral slime at (5, 6, 184) pulls stone at (4, 6, 184),
+    // but must NOT pull slime at (3, 6, 184) through the non-sticky stone at (4, 6, 184).
+    world::set_block(w, 4, 5, 184, piston_e);
+    world::set_block(w, 5, 5, 184, slime);
+    world::set_block(w, 5, 6, 184, slime);
+    world::set_block(w, 4, 6, 184, blocks::STONE);
+    world::set_block(w, 3, 6, 184, slime);
+    world::set_block(w, 3, 5, 184, rb);
+    let _ = redstone::propagate_from(w, 3, 5, 184);
+    advance_ticks(w, 2);
+    assert(world::get_block(w, 6, 5, 184) == slime);
+    assert(world::get_block(w, 6, 6, 184) == slime);
+    assert(world::get_block(w, 5, 6, 184) == blocks::STONE);
+    // Trailing slime behind stone stayed put at (3, 6, 184)!
+    assert(world::get_block(w, 3, 6, 184) == slime);
+    assert(world::get_block(w, 4, 6, 184) == blocks::AIR);
+
+    // 10h. Cyclic 2x2 slime assembly does not duplicate entries in to_push and pushes cleanly
+    world::set_block(w, 2, 5, 190, piston_e);
+    world::set_block(w, 3, 5, 190, slime);
+    world::set_block(w, 4, 5, 190, slime);
+    world::set_block(w, 3, 6, 190, slime);
+    world::set_block(w, 4, 6, 190, slime);
+    world::set_block(w, 1, 5, 190, rb);
+    let _ = redstone::propagate_from(w, 1, 5, 190);
+    advance_ticks(w, 2);
+    assert(redstone::is_piston_head(world::get_block(w, 3, 5, 190)));
+    assert(world::get_block(w, 4, 5, 190) == slime);
+    assert(world::get_block(w, 5, 5, 190) == slime);
+    assert(world::get_block(w, 3, 6, 190) == blocks::AIR);
+    assert(world::get_block(w, 4, 6, 190) == slime);
+    assert(world::get_block(w, 5, 6, 190) == slime);
 }
 
 fn main() {
