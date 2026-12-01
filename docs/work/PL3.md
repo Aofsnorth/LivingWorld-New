@@ -18,3 +18,10 @@
 
 ## Interface Change Requests (ICRs)
 - **ICR-PL3-01 (`src/protocol/java/play_actions.goose`)**: Wire `combat::pvp_knockback` for sprint/airborne melee hits and `player::reset_attack_cooldown` for empty-payload Java `punch` packets (leaving missing-target attacks unconsumed).
+
+## 2026-12-01 Live Java 26.3 Oracle Verification (`wp/s6-player-combat-commands`)
+- `python -m unittest discover -s tools/difftest -p "test_melee_combat_fixture.py"`: **1/1 PASS**.
+- `tools/difftest/difftest.py --scenario tools/difftest/scenarios/combat_mobs.json --use-oracle --mode both`: **1/1 PASS (0 diffs)** (`zombie_vs_player_melee`).
+- `tools/difftest/melee_combat_fixture.py` (rebuilt `livingworld.exe` vs `.cache/melee-oracle-recheck`): **3/3 PASS (0 diffs)** (`unarmed_full` `20.0->19.0`, `iron_sword_full` `20.0->14.0`, `iron_sword_weak` `20.0->18.61`; exact knockback `[0.399988, 0.360801, 0.0]`, observer T+1 gravity `[0.0, -0.078374, 0.0]`, sweep + damage_indicator particles, and attack/hurt sounds).
+- `tools/difftest/melee_combat_fixture.py --missing-target-before-attack` (vs `.cache/melee-missing-oracle`): **3/3 PASS (0 diffs)**.
+

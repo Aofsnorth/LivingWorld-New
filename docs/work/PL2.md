@@ -20,3 +20,9 @@
 
 ## Interface Change Requests (ICRs)
 - **ICR-PL2-01 (`src/server/server_loop.goose`)**: Invoke `player::tick_player_suffocation` and `player::tick_player_powder_snow_freeze(p, w, gr.freeze_damage)` during the player tick phase.
+- **ICR-PL2-02 (`src/server/server_loop.goose` & `src/protocol/java/transport.goose`)**: Wire `player::tick_player_motion` T+1 `SetEntityMotion` emission (observer then owner) for dry/magma/lava contact ticks to close the remaining `contact_motion_matched.py` strict failures (`dry=1`, `magma=10`, `lava=10` missing T+1 motion packets and comparable `deltaMovement` state).
+
+## 2026-12-01 Live Java 26.3 Oracle Verification (`wp/s6-player-combat-commands`)
+- `python -m unittest discover -s tools/difftest -p "test_contact_motion_matched.py"`: **5/5 PASS**.
+- `tools/difftest/contact_motion_matched.py` (`.cache/contact-motion-fresh` vs `.cache/contact-motion-candidate`): `dry` (`offered=True, strict=False, failures=1`), `magma` (`offered=True, strict=False, failures=10`), `lava` (`offered=True, strict=False, failures=10`). Confirmed `src/entity/player/vitals.goose` (`tick_player_motion`, `java_ground_motion_y = -0.0784000015258789`, lava `motion_y = -0.02`) matches the measured Vanilla 26.3 constants; wire-level T+1 emission awaits `ICR-PL1-01`/`ICR-PL2-02`.
+

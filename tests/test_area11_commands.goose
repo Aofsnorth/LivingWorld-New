@@ -230,7 +230,7 @@ fn test_advancements_and_recipe_book() {
     assert(command::adv_has(command::g_advancements, "Alex", "end/respawn_dragon"));
     assert(command::adv_has(command::g_advancements, "Alex", "end/dragon_breath"));
 
-    // Verify through (ancestors + descendants) and everything (all 122)
+    // Verify through (ancestors + descendants) and everything (all 126)
     let a_rev0 = command::dispatch("Steve", false, "/advancement revoke Alex everything", w, pmgr, perms);
     assert(a_rev0.ok && command::adv_completed_count(command::g_advancements, "Alex") == 0);
     let a_thr = command::dispatch("Steve", false, "/advancement grant Alex through end/find_end_city", w, pmgr, perms);
@@ -242,6 +242,11 @@ fn test_advancements_and_recipe_book() {
     assert(command::adv_has(command::g_advancements, "Alex", "end/elytra"));
     assert(command::adv_has(command::g_advancements, "Alex", "end/levitate"));
 
+    // Verify story/smelt_iron descendants (13 in official Java 26.3 server-26.3.jar)
+    let _ = command::dispatch("Steve", false, "/advancement revoke Alex everything", w, pmgr, perms);
+    let a_smelt_from = command::dispatch("Steve", false, "/advancement grant Alex from story/smelt_iron", w, pmgr, perms);
+    assert(a_smelt_from.ok && a_smelt_from.arg_i32 == 13);
+
     let a_all = command::dispatch("Steve", false, "/advancement grant Alex everything", w, pmgr, perms);
     assert(a_all.ok && command::adv_completed_count(command::g_advancements, "Alex") == command::ADV_COUNT as i32);
     assert(command::adv_has(command::g_advancements, "Alex", "husbandry/tame_an_animal"));
@@ -249,8 +254,8 @@ fn test_advancements_and_recipe_book() {
     let a4 = command::dispatch("Steve", false, "/advancement revoke Alex everything", w, pmgr, perms);
     assert(a4.ok && command::adv_completed_count(command::g_advancements, "Alex") == 0);
 
-    // Verify all 122 vanilla 26.3 advancements resolve cleanly across lo (0..63) and hi (64..121) words
-    assert(command::ADV_COUNT == 122);
+    // Verify all 126 vanilla 26.3 advancements resolve cleanly across lo (0..63) and hi (64..125) words
+    assert(command::ADV_COUNT == 126);
     for i in command::ADV_COUNT {
         let sp = command::advancement_spec_at(i);
         assert(sp.id.len > 0 && sp.title.len > 0 && sp.parent_id < command::ADV_COUNT);
@@ -258,28 +263,35 @@ fn test_advancements_and_recipe_book() {
     }
 
     // Explicit hi-word (index >= 64) advancement grant/revoke, DAG traversal, pending toast, and triggers
-    assert(command::find_advancement_index("minecraft:adventure/shoot_arrow") == 68);
-    assert(command::find_advancement_index("minecraft:adventure/totem_of_undying") == 70);
-    assert(command::find_advancement_index("minecraft:husbandry/root") == 92);
-    assert(command::find_advancement_index("minecraft:husbandry/brush_armadillo") == 121);
+    assert(command::find_advancement_index("minecraft:adventure/shoot_arrow") == 67);
+    assert(command::find_advancement_index("minecraft:adventure/totem_of_undying") == 69);
+    assert(command::find_advancement_index("minecraft:adventure/brush_armadillo") == 91);
+    assert(command::find_advancement_index("minecraft:adventure/heart_transplanter") == 92);
+    assert(command::find_advancement_index("minecraft:adventure/spear_many_mobs") == 93);
+    assert(command::find_advancement_index("minecraft:adventure/use_lodestone") == 94);
+    assert(command::find_advancement_index("minecraft:husbandry/root") == 95);
+    assert(command::find_advancement_index("minecraft:husbandry/place_dried_ghast_in_water") == 124);
+    assert(command::find_advancement_index("minecraft:husbandry/uh_oh") == 125);
+    assert(command::find_advancement_index("minecraft:husbandry/brush_armadillo") == -1);
+    assert(command::find_advancement_index("minecraft:nether/use_lodestone") == -1);
     let _ = command::dispatch("Steve", false, "/advancement revoke Alex everything", w, pmgr, perms);
     let _, _ = command::adv_take_pending(command::g_advancements, "Alex");
-    let a_hi_only = command::dispatch("Steve", false, "/advancement grant Alex only minecraft:husbandry/brush_armadillo", w, pmgr, perms);
+    let a_hi_only = command::dispatch("Steve", false, "/advancement grant Alex only minecraft:husbandry/uh_oh", w, pmgr, perms);
     assert(a_hi_only.ok && a_hi_only.arg_i32 == 1);
-    assert(command::adv_has(command::g_advancements, "Alex", "minecraft:husbandry/brush_armadillo"));
+    assert(command::adv_has(command::g_advancements, "Alex", "minecraft:husbandry/uh_oh"));
     assert(command::adv_completed_count(command::g_advancements, "Alex") == 1);
     let hi_lo, hi_hi = command::adv_get_masks(command::g_advancements, "Alex");
     assert(hi_lo == 0 && hi_hi != 0);
     let pend_lo, pend_hi = command::adv_take_pending(command::g_advancements, "Alex");
     assert(pend_lo == 0 && pend_hi != 0);
-    let a_hi_rev = command::dispatch("Steve", false, "/advancement revoke Alex only minecraft:husbandry/brush_armadillo", w, pmgr, perms);
+    let a_hi_rev = command::dispatch("Steve", false, "/advancement revoke Alex only minecraft:husbandry/uh_oh", w, pmgr, perms);
     assert(a_hi_rev.ok && a_hi_rev.arg_i32 == 1 && command::adv_completed_count(command::g_advancements, "Alex") == 0);
     assert(command::trigger_totem_used(command::g_advancements, "Alex") == 2);
     assert(command::adv_has(command::g_advancements, "Alex", "adventure/totem_of_undying"));
     assert(command::trigger_tame_animal(command::g_advancements, "Alex") == 2);
     assert(command::adv_has(command::g_advancements, "Alex", "husbandry/tame_an_animal"));
     assert(command::trigger_inventory_changed(command::g_advancements, "Alex", "armadillo_scute") == 1);
-    assert(command::adv_has(command::g_advancements, "Alex", "husbandry/brush_armadillo"));
+    assert(command::adv_has(command::g_advancements, "Alex", "adventure/brush_armadillo"));
     let _ = command::dispatch("Steve", false, "/advancement revoke Alex everything", w, pmgr, perms);
 
     let a5 = command::dispatch("Steve", false, "/advancement grant @a only story/root", w, pmgr, perms);

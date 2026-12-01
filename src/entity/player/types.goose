@@ -1,4 +1,4 @@
-// Edition-agnostic authoritative Player state, 46-slot inventory, armor, 20 vanilla status effects,
+// Edition-agnostic authoritative Player state, 46-slot inventory, armor, 40 vanilla status effects,
 // RFC 1321 MD5 v3 offline UUIDs, crit detection, environment ticking (swim/air/fire/lava/void),
 // death message formatting, and Manager.
 // Mirrors LivingWorld internal/player/* (types, player, state, effects, armor, inventory, manager).

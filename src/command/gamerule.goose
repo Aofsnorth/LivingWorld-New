@@ -146,10 +146,10 @@ fn gamerule_java_26_3_name_at(idx: i64) -> const u8[:] {
         34 => "lava_source_conversion",
         35 => "tnt_explodes",
         36 => "locator_bar",
-        37 => "max_command_chain_length",
-        38 => "max_command_modification_block_limit",
+        37 => "max_command_sequence_length",
+        38 => "max_block_modifications",
         39 => "players_nether_portal_default_delay",
-        40 => "snow_accumulation_height",
+        40 => "max_snow_accumulation_height",
         41 => "max_minecart_speed",
         _ => "",
     };
@@ -181,7 +181,10 @@ fn find_gamerule_index(name: const u8[:]) -> i64 {
     if eq_ci(clean, "do_trader_spawning") { return 24; }
     if eq_ci(clean, "do_warden_spawning") { return 25; }
     if eq_ci(clean, "disable_raids") { return 30; }
+    if eq_ci(clean, "max_command_chain_length") { return 37; }
     if eq_ci(clean, "command_modification_block_limit") { return 38; }
+    if eq_ci(clean, "max_command_modification_block_limit") { return 38; }
+    if eq_ci(clean, "snow_accumulation_height") { return 40; }
     if eq_ci(clean, "minecart_max_speed") { return 41; }
     for i in GAMERULE_COUNT {
         if eq_ci(gamerule_name_at(i), clean) || eq_ci(gamerule_java_26_3_name_at(i), clean) {
@@ -289,10 +292,22 @@ fn gamerule_set_int(gr: GameRules&, idx: i64, val: i32) -> bool {
     if idx == 15 { gr.players_sleeping_percentage = val; return true; }
     if idx == 16 { gr.max_entity_cramming = val; return true; }
     if idx == 37 { gr.max_command_chain_length = val; return true; }
-    if idx == 38 { gr.command_modification_block_limit = val; return true; }
+    if idx == 38 {
+        if val < 1 { return false; }
+        gr.command_modification_block_limit = val;
+        return true;
+    }
     if idx == 39 { gr.players_nether_portal_default_delay = val; return true; }
-    if idx == 40 { gr.snow_accumulation_height = val; return true; }
-    if idx == 41 { gr.minecart_max_speed = val; return true; }
+    if idx == 40 {
+        if val > 8 { return false; }
+        gr.snow_accumulation_height = val;
+        return true;
+    }
+    if idx == 41 {
+        if val < 1 || val > 1000 { return false; }
+        gr.minecart_max_speed = val;
+        return true;
+    }
     return false;
 }
 

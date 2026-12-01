@@ -1,4 +1,4 @@
-// Vanilla 20 status effects, death messages, and death finalization.
+// All 40 vanilla Java 26.3 status effects, death messages, and death finalization.
 namespace player;
 
 import std;
@@ -327,6 +327,7 @@ fn finalize_player_death(p: Player&) {
     p.has_last_death = true;
     p.last_death_pos = [floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32];
     p.health = 0.0;
+    p.max_health = 20.0;
     p.absorption = 0.0;
     p.max_absorption = 0.0;
     p.last_damage_absorbed_only = false;
@@ -494,6 +495,7 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
     }
     if applied && effect_id == EFFECT_HEALTH_BOOST {
         p.max_health = 20.0 + 4 * ((amplifier as i32) + 1);
+        if p.health > p.max_health { p.health = p.max_health; }
     }
     return applied;
 }

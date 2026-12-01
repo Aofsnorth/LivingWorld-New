@@ -423,56 +423,58 @@ fn trigger_inventory_changed(store: AdvancementStore&, username: const u8[:], ra
         adv_or_bit(lo, hi, 27); // nether/netherite_armor
     }
     if item_name == "wither_skeleton_skull" {
-        adv_or_bit(lo, hi, 29); // nether/get_wither_skull
+        adv_or_bit(lo, hi, 28); // nether/get_wither_skull
     }
     if item_name == "blaze_rod" {
-        adv_or_bit(lo, hi, 30); // nether/obtain_blaze_rod
+        adv_or_bit(lo, hi, 29); // nether/obtain_blaze_rod
     }
     if item_name == "potion" || item_name == "splash_potion" || item_name == "lingering_potion" {
-        adv_or_bit(lo, hi, 35); // nether/brew_potion
+        adv_or_bit(lo, hi, 34); // nether/brew_potion
     }
 
     // End tab triggers
     if item_name == "dragon_egg" {
-        adv_or_bit(lo, hi, 42); // end/dragon_egg
+        adv_or_bit(lo, hi, 41); // end/dragon_egg
     }
     if item_name == "dragon_breath" {
-        adv_or_bit(lo, hi, 45); // end/dragon_breath
+        adv_or_bit(lo, hi, 44); // end/dragon_breath
     }
     if item_name == "elytra" {
-        adv_or_bit(lo, hi, 47); // end/elytra
+        adv_or_bit(lo, hi, 46); // end/elytra
+    }
+
+    // Adventure tab triggers
+    if item_name == "armadillo_scute" {
+        adv_or_bit(lo, hi, 48); // adventure/root
+        adv_or_bit(lo, hi, 91); // adventure/brush_armadillo
     }
 
     // Husbandry tab triggers
     if item_name == "honey_bottle" {
-        adv_or_bit(lo, hi, 92); // husbandry/root
-        adv_or_bit(lo, hi, 93); // husbandry/safely_harvest_honey
+        adv_or_bit(lo, hi, 95); // husbandry/root
+        adv_or_bit(lo, hi, 96); // husbandry/safely_harvest_honey
     }
     if item_name == "tadpole_bucket" {
-        adv_or_bit(lo, hi, 92);  // husbandry/root
-        adv_or_bit(lo, hi, 101); // husbandry/tadpole_in_a_bucket
+        adv_or_bit(lo, hi, 95);  // husbandry/root
+        adv_or_bit(lo, hi, 104); // husbandry/tadpole_in_a_bucket
     }
     if item_name == "sniffer_egg" {
-        adv_or_bit(lo, hi, 92);  // husbandry/root
-        adv_or_bit(lo, hi, 102); // husbandry/obtain_sniffer_egg
+        adv_or_bit(lo, hi, 95);  // husbandry/root
+        adv_or_bit(lo, hi, 105); // husbandry/obtain_sniffer_egg
     }
     if item_name == "cod_bucket" || item_name == "salmon_bucket"
         || item_name == "pufferfish_bucket" || item_name == "tropical_fish_bucket"
     {
-        adv_or_bit(lo, hi, 92);  // husbandry/root
-        adv_or_bit(lo, hi, 110); // husbandry/tactical_fishing
+        adv_or_bit(lo, hi, 95);  // husbandry/root
+        adv_or_bit(lo, hi, 113); // husbandry/tactical_fishing
     }
     if item_name == "netherite_hoe" {
-        adv_or_bit(lo, hi, 92);  // husbandry/root
-        adv_or_bit(lo, hi, 114); // husbandry/obtain_netherite_hoe
+        adv_or_bit(lo, hi, 95);  // husbandry/root
+        adv_or_bit(lo, hi, 117); // husbandry/obtain_netherite_hoe
     }
     if item_name == "axolotl_bucket" {
-        adv_or_bit(lo, hi, 92);  // husbandry/root
-        adv_or_bit(lo, hi, 117); // husbandry/axolotl_in_a_bucket
-    }
-    if item_name == "armadillo_scute" {
-        adv_or_bit(lo, hi, 92);  // husbandry/root
-        adv_or_bit(lo, hi, 121); // husbandry/brush_armadillo
+        adv_or_bit(lo, hi, 95);  // husbandry/root
+        adv_or_bit(lo, hi, 120); // husbandry/axolotl_in_a_bucket
     }
 
     return adv_commit_trigger(store, username, lo, hi);
@@ -486,7 +488,7 @@ fn trigger_dimension_changed(store: AdvancementStore&, username: const u8[:], di
         adv_or_bit(lo, hi, 16); // nether/root
     } else if dim == world::DIM_END {
         adv_or_bit(lo, hi, 15); // story/enter_the_end
-        adv_or_bit(lo, hi, 40); // end/root
+        adv_or_bit(lo, hi, 39); // end/root
     }
     return adv_commit_trigger(store, username, lo, hi);
 }
@@ -511,16 +513,16 @@ fn trigger_entity_killed(store: AdvancementStore&, username: const u8[:], raw_mo
     var lo: u64 = 0;
     var hi: u64 = 0;
     if mob_name == "ender_dragon" {
-        adv_or_bit(lo, hi, 41); // end/kill_dragon
+        adv_or_bit(lo, hi, 40); // end/kill_dragon
     } else if mob_name == "ghast" {
         adv_or_bit(lo, hi, 17); // nether/return_to_sender
     } else if mob_name == "breeze" {
-        adv_or_bit(lo, hi, 49); // adventure/root
-        adv_or_bit(lo, hi, 52); // adventure/kill_a_mob
-        adv_or_bit(lo, hi, 85); // adventure/blowback
+        adv_or_bit(lo, hi, 48); // adventure/root
+        adv_or_bit(lo, hi, 51); // adventure/kill_a_mob
+        adv_or_bit(lo, hi, 84); // adventure/blowback
     } else if is_hostile_mob_name(mob_name) {
-        adv_or_bit(lo, hi, 49); // adventure/root
-        adv_or_bit(lo, hi, 52); // adventure/kill_a_mob
+        adv_or_bit(lo, hi, 48); // adventure/root
+        adv_or_bit(lo, hi, 51); // adventure/kill_a_mob
     }
     return adv_commit_trigger(store, username, lo, hi);
 }
@@ -536,21 +538,21 @@ fn trigger_deflect_arrow(store: AdvancementStore&, username: const u8[:]) -> i32
 }
 
 fn trigger_brew_potion(store: AdvancementStore&, username: const u8[:]) -> i32 {
-    let lo, hi = adv_bit_at(35); // nether/brew_potion
+    let lo, hi = adv_bit_at(34); // nether/brew_potion
     return adv_commit_trigger(store, username, lo, hi);
 }
 
 fn trigger_summon_wither(store: AdvancementStore&, username: const u8[:]) -> i32 {
-    let lo, hi = adv_bit_at(34); // nether/summon_wither
+    let lo, hi = adv_bit_at(33); // nether/summon_wither
     return adv_commit_trigger(store, username, lo, hi);
 }
 
 fn trigger_create_beacon(store: AdvancementStore&, username: const u8[:], full_power: bool) -> i32 {
     var lo: u64 = 0;
     var hi: u64 = 0;
-    adv_or_bit(lo, hi, 36); // nether/create_beacon
+    adv_or_bit(lo, hi, 35); // nether/create_beacon
     if full_power {
-        adv_or_bit(lo, hi, 38); // nether/create_full_beacon
+        adv_or_bit(lo, hi, 37); // nether/create_full_beacon
     }
     return adv_commit_trigger(store, username, lo, hi);
 }
@@ -558,27 +560,27 @@ fn trigger_create_beacon(store: AdvancementStore&, username: const u8[:], full_p
 fn trigger_sleep_in_bed(store: AdvancementStore&, username: const u8[:]) -> i32 {
     var lo: u64 = 0;
     var hi: u64 = 0;
-    adv_or_bit(lo, hi, 49); // adventure/root
-    adv_or_bit(lo, hi, 62); // adventure/sleep_in_bed
+    adv_or_bit(lo, hi, 48); // adventure/root
+    adv_or_bit(lo, hi, 61); // adventure/sleep_in_bed
     return adv_commit_trigger(store, username, lo, hi);
 }
 
 fn trigger_villager_trade(store: AdvancementStore&, username: const u8[:]) -> i32 {
     var lo: u64 = 0;
     var hi: u64 = 0;
-    adv_or_bit(lo, hi, 49); // adventure/root
-    adv_or_bit(lo, hi, 54); // adventure/trade
+    adv_or_bit(lo, hi, 48); // adventure/root
+    adv_or_bit(lo, hi, 53); // adventure/trade
     return adv_commit_trigger(store, username, lo, hi);
 }
 
 fn trigger_shoot_projectile(store: AdvancementStore&, username: const u8[:], is_crossbow: bool) -> i32 {
     var lo: u64 = 0;
     var hi: u64 = 0;
-    adv_or_bit(lo, hi, 49); // adventure/root
+    adv_or_bit(lo, hi, 48); // adventure/root
     if is_crossbow {
-        adv_or_bit(lo, hi, 57); // adventure/ol_betsy
+        adv_or_bit(lo, hi, 56); // adventure/ol_betsy
     } else {
-        adv_or_bit(lo, hi, 68); // adventure/shoot_arrow
+        adv_or_bit(lo, hi, 67); // adventure/shoot_arrow
     }
     return adv_commit_trigger(store, username, lo, hi);
 }
@@ -586,45 +588,45 @@ fn trigger_shoot_projectile(store: AdvancementStore&, username: const u8[:], is_
 fn trigger_totem_used(store: AdvancementStore&, username: const u8[:]) -> i32 {
     var lo: u64 = 0;
     var hi: u64 = 0;
-    adv_or_bit(lo, hi, 49); // adventure/root
-    adv_or_bit(lo, hi, 70); // adventure/totem_of_undying
+    adv_or_bit(lo, hi, 48); // adventure/root
+    adv_or_bit(lo, hi, 69); // adventure/totem_of_undying
     return adv_commit_trigger(store, username, lo, hi);
 }
 
 fn trigger_tame_animal(store: AdvancementStore&, username: const u8[:]) -> i32 {
     var lo: u64 = 0;
     var hi: u64 = 0;
-    adv_or_bit(lo, hi, 92); // husbandry/root
-    adv_or_bit(lo, hi, 97); // husbandry/tame_an_animal
+    adv_or_bit(lo, hi, 95);  // husbandry/root
+    adv_or_bit(lo, hi, 100); // husbandry/tame_an_animal
     return adv_commit_trigger(store, username, lo, hi);
 }
 
 fn trigger_breed_animal(store: AdvancementStore&, username: const u8[:]) -> i32 {
     var lo: u64 = 0;
     var hi: u64 = 0;
-    adv_or_bit(lo, hi, 92); // husbandry/root
-    adv_or_bit(lo, hi, 94); // husbandry/breed_an_animal
+    adv_or_bit(lo, hi, 95); // husbandry/root
+    adv_or_bit(lo, hi, 97); // husbandry/breed_an_animal
     return adv_commit_trigger(store, username, lo, hi);
 }
 
 fn trigger_plant_seed(store: AdvancementStore&, username: const u8[:]) -> i32 {
     var lo: u64 = 0;
     var hi: u64 = 0;
-    adv_or_bit(lo, hi, 92);  // husbandry/root
-    adv_or_bit(lo, hi, 103); // husbandry/plant_seed
+    adv_or_bit(lo, hi, 95);  // husbandry/root
+    adv_or_bit(lo, hi, 106); // husbandry/plant_seed
     return adv_commit_trigger(store, username, lo, hi);
 }
 
 fn trigger_fish_caught(store: AdvancementStore&, username: const u8[:]) -> i32 {
     var lo: u64 = 0;
     var hi: u64 = 0;
-    adv_or_bit(lo, hi, 92); // husbandry/root
-    adv_or_bit(lo, hi, 99); // husbandry/fishy_business
+    adv_or_bit(lo, hi, 95);  // husbandry/root
+    adv_or_bit(lo, hi, 102); // husbandry/fishy_business
     return adv_commit_trigger(store, username, lo, hi);
 }
 
 fn trigger_consume_food(store: AdvancementStore&, username: const u8[:]) -> i32 {
-    let lo, hi = adv_bit_at(92); // husbandry/root
+    let lo, hi = adv_bit_at(95); // husbandry/root
     return adv_commit_trigger(store, username, lo, hi);
 }
 
@@ -640,10 +642,10 @@ fn trigger_structure_entered(store: AdvancementStore&, username: const u8[:], ra
     } else if name == "fortress" || name == "nether_fortress" {
         adv_or_bit(lo, hi, 21); // nether/find_fortress
     } else if name == "end_city" {
-        adv_or_bit(lo, hi, 46); // end/find_end_city
+        adv_or_bit(lo, hi, 45); // end/find_end_city
     } else if name == "trial_chambers" || name == "trial_chamber" {
-        adv_or_bit(lo, hi, 49); // adventure/root
-        adv_or_bit(lo, hi, 63); // adventure/minecraft_trials_edition
+        adv_or_bit(lo, hi, 48); // adventure/root
+        adv_or_bit(lo, hi, 62); // adventure/minecraft_trials_edition
     }
     return adv_commit_trigger(store, username, lo, hi);
 }

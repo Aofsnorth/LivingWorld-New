@@ -40,12 +40,21 @@ fn reset_scores() {
 
 fn set_score(holder: const u8[:], objective: const u8[:], value: i32) {
     if holder.len == 0 || objective.len == 0 { return; }
-    // Sync into PL9 /scoreboard store when the entry already exists so /scoreboard & /execute agree.
+    // Sync into PL9 /scoreboard store (update or insert) so /scoreboard & /execute always agree.
+    var synced_pl9 = false;
     for &ps in g_pl9_store.scores {
         if eq_ci(ps.holder, holder) && eq_ci(ps.objective, objective) {
             ps.value = value;
+            synced_pl9 = true;
             break;
         }
+    }
+    if !synced_pl9 {
+        var prec = ScoreValue {};
+        copy_u8_32(prec.holder, holder);
+        copy_u8_32(prec.objective, objective);
+        prec.value = value;
+        g_pl9_store.scores.push(prec);
     }
     for &e in g_scores.entries {
         if eq_ci(e.holder, holder) && eq_ci(e.objective, objective) {
@@ -647,8 +656,13 @@ fn dispatch_execute_impl(
                 for c in ctxs {
                     let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
                     if !ok { return fail_cmd(res, "Invalid entity selector in /execute if entity"); }
-                    let matched = tgts.indices.len > 0;
-                    let pass = if negate { !matched } else { matched };
+                    var found_any = tgts.indices.len > 0;
+                    if !found_any && has_mobs {
+                        let m_tgts, ok_m = resolve_mob_targets_at(mobs, pmgr, c.sender, tok, c.x, c.y, c.z);
+                        if !ok_m { return fail_cmd(res, "Invalid entity selector in /execute if entity"); }
+                        if m_tgts.indices.len > 0 { found_any = true; }
+                    }
+                    let pass = if negate { !found_any } else { found_any };
                     if pass {
                         next.push(c);
                     } else if c.store_mode != EXEC_STORE_NONE {
@@ -804,6 +818,14 @@ fn dispatch_execute_impl(
         g_exec_override.pitch = c.pitch;
         g_exec_override.dim = c.dim;
         g_exec_override.anchor_eyes = c.anchor_eyes;
+        g_exec_override.has_perm_sender = true;
+        if prev_override.active && prev_override.has_perm_sender {
+            g_exec_override.perm_sender = prev_override.perm_sender;
+            g_exec_override.perm_is_console = prev_override.perm_is_console;
+        } else {
+            copy_u8_32(g_exec_override.perm_sender, sender);
+            g_exec_override.perm_is_console = is_console;
+        }
 
         var sub_res = CommandResult {};
         let sub_cmd = canonical_command(sub_args.tokens[0]);
