@@ -6,6 +6,18 @@ import gameplay.blocks;
 import world.world;
 import world.redstone.types;
 
+fn is_daylight_detector(id: u16) -> bool {
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return name == "minecraft:daylight_detector";
+}
+
+fn is_target_block(id: u16) -> bool {
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return name == "minecraft:target";
+}
+
 fn is_power_source(id: u16) -> bool {
     if is_redstone_torch(id) { return get_prop_bool(id, "lit"); }
     if is_redstone_block_solid(id) { return true; }
@@ -17,9 +29,7 @@ fn is_power_source(id: u16) -> bool {
     if is_repeater(id) || is_comparator(id) || is_observer(id) {
         return get_prop_bool(id, "powered");
     }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if name == "minecraft:daylight_detector" {
+    if is_daylight_detector(id) || is_target_block(id) {
         return get_prop_int(id, "power", 0) > 0;
     }
     return false;
@@ -94,20 +104,55 @@ fn mounted_attach_dir(id: u16) -> u8 {
 
 // --- Support-block (canSurvive) checks (Vanilla Java 26.3) -------------------------
 
+// Returns true if block `id` exposes a full sturdy top surface capable of supporting
+// redstone wire, repeaters, and comparators (full blocks, glass, glowstone, top/double
+// slabs, upside-down stairs; rejects air, fluids, bottom slabs, and bottom stairs).
+fn has_sturdy_top_face(id: u16) -> bool {
+    if blocks::is_air_like(id) || blocks::is_fluid(id) { return false; }
+    if !blocks::is_solid(id) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    if has_sub(name, "slab") {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(id, st);
+        var tval: u8[>..] = [];
+        if get_prop_value(st, "type", tval) {
+            return tval == "top" || tval == "double";
+        }
+        return false;
+    }
+    if has_sub(name, "stairs") {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(id, st);
+        var hval: u8[>..] = [];
+        if get_prop_value(st, "half", hval) {
+            return hval == "top";
+        }
+        return false;
+    }
+    return true;
+}
+
+// Returns true if `id` is a transparent diode block (glass, glowstone, top slab,
+// upside-down stairs, ice): supports redstone dust on top, allows signal UP onto it,
+// but blocks signal DOWN off it (Vanilla Java 26.3 RedStoneWireBlock).
+fn is_transparent_diode_block(id: u16) -> bool {
+    return !is_opaque_conductor(id) && has_sturdy_top_face(id);
+}
+
 // Returns true if the block at (x, y - 1, z) provides a solid supporting surface.
 fn has_solid_support_below_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let below = world::get_block_dim(w, dim, x, y - 1, z);
-    if blocks::is_air_like(below) || blocks::is_fluid(below) { return false; }
-    return blocks::is_solid(below);
+    return has_sturdy_top_face(below);
 }
 
 fn has_solid_support_below(w: world::World&, x: i32, y: i32, z: i32) -> bool {
     return has_solid_support_below_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
-// Vanilla Java 26.3 canSurvive() support check for redstone wire and repeaters.
+// Vanilla Java 26.3 canSurvive() support check for redstone wire, repeaters, and comparators.
 fn can_survive_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, id: u16) -> bool {
-    if is_redstone_wire(id) || is_repeater(id) {
+    if is_redstone_wire(id) || is_repeater(id) || is_comparator(id) {
         return has_solid_support_below_dim(w, dim, x, y, z);
     }
     return true;
@@ -189,7 +234,7 @@ fn compute_wire_connections(w: world::World&, x: i32, y: i32, z: i32) -> u8, u8,
         let nb_up = world::get_block(w, nx, y + 1, nz);
         let nb_down = world::get_block(w, nx, y - 1, nz);
 
-        if !above_opaque && is_redstone_wire(nb_up) && blocks::is_solid(nb) {
+        if !above_opaque && is_redstone_wire(nb_up) && has_sturdy_top_face(nb) {
             conns[i] = WIRE_UP;
         } else if wire_connects_to_neighbor(nb, d) {
             conns[i] = WIRE_SIDE;
@@ -324,15 +369,88 @@ fn emitted_power_in_dir(
         return if to_dir == out_dir { 15 } else { 0 };
     }
 
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    if name == "minecraft:daylight_detector" {
+    if is_daylight_detector(id) || is_target_block(id) {
         if strong_only { return 0; }
         let pv = get_prop_int(id, "power", 0);
         if pv <= 0 { return 0; }
         return if pv > 15 { 15 } else { pv as u8 };
     }
     return 0;
+}
+
+// --- Transparent-Block Diode Helpers & Wire Target Strength (Vanilla Java 26.3) ----
+
+// Returns true if redstone wire at (cx, cy, cz) can transmit signal UP in horizontal direction `dir`
+// to a wire at (cx + dx, cy + 1, cz + dz). Transparent diode blocks (glass, top slab, glowstone)
+// under the upper wire ALLOW upward transmission as long as (cx, cy + 1, cz) is not an opaque conductor.
+fn wire_can_propagate_up(w: world::World&, cx: i32, cy: i32, cz: i32, dir: u8) -> bool {
+    let above = world::get_block(w, cx, cy + 1, cz);
+    if is_opaque_conductor(above) { return false; }
+    let nx = cx + dir_dx(dir);
+    let nz = cz + dir_dz(dir);
+    let nb = world::get_block(w, nx, cy, nz);
+    if !has_sturdy_top_face(nb) { return false; }
+    return is_redstone_wire(world::get_block(w, nx, cy + 1, nz));
+}
+
+// Returns true if redstone wire at (cx, cy, cz) can transmit signal DOWN in horizontal direction `dir`
+// to a wire at (cx + dx, cy - 1, cz + dz). Vanilla Java 26.3 diode rule: downward transmission is
+// BLOCKED when the block directly under (cx, cy, cz) is transparent (glass, top slab, glowstone).
+fn wire_can_propagate_down(w: world::World&, cx: i32, cy: i32, cz: i32, dir: u8) -> bool {
+    let below_self = world::get_block(w, cx, cy - 1, cz);
+    if !is_opaque_conductor(below_self) { return false; }
+    let nx = cx + dir_dx(dir);
+    let nz = cz + dir_dz(dir);
+    if is_opaque_conductor(world::get_block(w, nx, cy, nz)) { return false; }
+    return is_redstone_wire(world::get_block(w, nx, cy - 1, nz));
+}
+
+// Vanilla Java 26.3 RedStoneWireBlock.calculateTargetStrength(level, pos):
+// Computes target dust power (0..15) at (x, y, z) from external non-wire sources and adjacent wires,
+// enforcing 15->0 attenuation and transparent-block upward-only diode behavior (glass/top slab/glowstone).
+fn calculate_wire_target_strength(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
+    var best = get_wire_external_power(w, x, y, z);
+    if best == 15 { return 15; }
+
+    let above_opaque = is_opaque_conductor(world::get_block(w, x, y + 1, z));
+    let hdirs: u8[4] = [DIR_NORTH, DIR_EAST, DIR_SOUTH, DIR_WEST];
+    var max_wire: u8 = 0;
+
+    for d in hdirs {
+        let nx = x + dir_dx(d);
+        let nz = z + dir_dz(d);
+        let nb = world::get_block(w, nx, y, nz);
+
+        if is_redstone_wire(nb) {
+            let p = wire_power_of(nb);
+            if p > max_wire { max_wire = p; }
+        }
+
+        if is_opaque_conductor(nb) {
+            // Pull DOWN from upper wire sitting on an opaque conductor (if nothing opaque is above us).
+            if !above_opaque {
+                let nb_up = world::get_block(w, nx, y + 1, nz);
+                if is_redstone_wire(nb_up) {
+                    let p = wire_power_of(nb_up);
+                    if p > max_wire { max_wire = p; }
+                }
+            }
+        } else {
+            // Non-opaque neighbor (air, glass, top slab, glowstone):
+            // NEVER pull down from (nx, y + 1, nz), only pull UP from (nx, y - 1, nz).
+            let nb_dn = world::get_block(w, nx, y - 1, nz);
+            if is_redstone_wire(nb_dn) {
+                let p = wire_power_of(nb_dn);
+                if p > max_wire { max_wire = p; }
+            }
+        }
+    }
+
+    if max_wire > 0 {
+        let attenuated: u8 = max_wire - 1;
+        if attenuated > best { best = attenuated; }
+    }
+    return best;
 }
 
 // Strong power entering block (x, y, z) from its 6 neighbors (excludes redstone wire).
