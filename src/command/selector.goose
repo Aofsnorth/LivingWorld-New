@@ -114,55 +114,59 @@ fn get_entity_team(entity: const u8[:]) -> u8[..32] {
 // =============================================================================
 
 struct SelectorFilter {
-    kind:          u8       = 0, // 'p', 'a', 'r', 's', 'e', 'n'
-    has_name:      bool     = false,
-    name_neg:      bool     = false,
-    name:          u8[..32] = "",
-    has_gamemode:  bool     = false,
-    gamemode_neg:  bool     = false,
-    gamemode:      i32      = 0,
-    has_type:      bool     = false,
-    type_neg:      bool     = false,
-    entity_type:   u8[..32] = "",
-    has_dist_min:  bool     = false,
-    dist_min:      f64      = 0.0,
-    has_dist_max:  bool     = false,
-    dist_max:      f64      = 0.0,
-    has_x:         bool     = false,
-    ox:            f64      = 0.0,
-    has_y:         bool     = false,
-    oy:            f64      = 0.0,
-    has_z:         bool     = false,
-    oz:            f64      = 0.0,
-    has_dx:        bool     = false,
-    dx:            f64      = 0.0,
-    has_dy:        bool     = false,
-    dy:            f64      = 0.0,
-    has_dz:        bool     = false,
-    dz:            f64      = 0.0,
-    has_limit:     bool     = false,
-    limit:         i32      = 0,
-    sort_mode:     u8       = SELECTOR_SORT_DEFAULT,
-    has_level_min: bool     = false,
-    level_min:     i32      = 0,
-    has_level_max: bool     = false,
-    level_max:     i32      = 0,
-    has_tag:       bool     = false,
-    tag_neg:       bool     = false,
-    tag_empty:     bool     = false,
-    tag:           u8[..32] = "",
-    has_team:      bool     = false,
-    team_neg:      bool     = false,
-    team_empty:    bool     = false,
-    team:          u8[..32] = "",
-    has_xrot_min:  bool     = false,
-    xrot_min:      f64      = 0.0,
-    has_xrot_max:  bool     = false,
-    xrot_max:      f64      = 0.0,
-    has_yrot_min:  bool     = false,
-    yrot_min:      f64      = 0.0,
-    has_yrot_max:  bool     = false,
-    yrot_max:      f64      = 0.0,
+    kind:              u8          = 0, // 'p', 'a', 'r', 's', 'e', 'n'
+    has_name:          bool        = false,
+    name_neg:          bool        = false,
+    name:              u8[..32]    = "",
+    has_gamemode:      bool        = false,
+    gamemode_neg:      bool        = false,
+    gamemode:          i32         = 0,
+    has_type:          bool        = false,
+    type_neg:          bool        = false,
+    entity_type:       u8[..32]    = "",
+    has_dist_min:      bool        = false,
+    dist_min:          f64         = 0.0,
+    has_dist_max:      bool        = false,
+    dist_max:          f64         = 0.0,
+    has_x:             bool        = false,
+    ox:                f64         = 0.0,
+    has_y:             bool        = false,
+    oy:                f64         = 0.0,
+    has_z:             bool        = false,
+    oz:                f64         = 0.0,
+    has_dx:            bool        = false,
+    dx:                f64         = 0.0,
+    has_dy:            bool        = false,
+    dy:                f64         = 0.0,
+    has_dz:            bool        = false,
+    dz:                f64         = 0.0,
+    has_limit:         bool        = false,
+    limit:             i32         = 0,
+    sort_mode:         u8          = SELECTOR_SORT_DEFAULT,
+    has_level_min:     bool        = false,
+    level_min:         i32         = 0,
+    has_level_max:     bool        = false,
+    level_max:         i32         = 0,
+    has_tag:           bool        = false,
+    tag_neg:           bool        = false,
+    tag_empty:         bool        = false,
+    tag:               u8[..32]    = "",
+    extra_tag_count:   i32         = 0,
+    extra_tag_negs:    bool[4]     = [false, false, false, false],
+    extra_tag_empties: bool[4]     = [false, false, false, false],
+    extra_tags:        u8[..32][4] = ["", "", "", ""],
+    has_team:          bool        = false,
+    team_neg:          bool        = false,
+    team_empty:        bool        = false,
+    team:              u8[..32]    = "",
+    has_xrot_min:      bool        = false,
+    xrot_min:          f64         = 0.0,
+    has_xrot_max:      bool        = false,
+    xrot_max:          f64         = 0.0,
+    has_yrot_min:      bool        = false,
+    yrot_min:          f64         = 0.0,
+    has_yrot_max:      bool        = false,
+    yrot_max:          f64         = 0.0,
 }
 
 fn find_dotdot(s: const u8[:]) -> i64 {
@@ -321,29 +325,35 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
     if key.len == 0 { return false; }
 
     if key == "tag" {
-        f.has_tag = true;
+        var is_neg = false;
+        var is_empty = false;
+        var tag_val: u8[..32] = "";
         if val.len == 0 {
-            f.tag_neg = false;
-            f.tag_empty = true;
-            f.tag.clear();
-            return true;
-        }
-        if val == "!" {
-            f.tag_neg = true;
-            f.tag_empty = true;
-            f.tag.clear();
-            return true;
-        }
-        var v = val;
-        if v[0] == '!' {
-            f.tag_neg = true;
-            v = v[1..];
+            is_empty = true;
+        } else if val == "!" {
+            is_neg = true;
+            is_empty = true;
         } else {
-            f.tag_neg = false;
+            var v = val;
+            if v[0] == '!' {
+                is_neg = true;
+                v = v[1..];
+            }
+            if v.len == 0 { return false; }
+            copy_u8_32(tag_val, v);
         }
-        if v.len == 0 { return false; }
-        f.tag_empty = false;
-        copy_u8_32(f.tag, v);
+        if !f.has_tag {
+            f.has_tag = true;
+            f.tag_neg = is_neg;
+            f.tag_empty = is_empty;
+            f.tag = tag_val;
+        } else if f.extra_tag_count < 4 {
+            let slot = f.extra_tag_count;
+            f.extra_tag_negs[slot] = is_neg;
+            f.extra_tag_empties[slot] = is_empty;
+            f.extra_tags[slot] = tag_val;
+            f.extra_tag_count++;
+        }
         return true;
     }
 
@@ -483,9 +493,9 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
 
     if key == "limit" || key == "c" {
         let n, ok = parse_strict_i64(val);
-        if !ok || n < 1 || n > 64 { return false; }
+        if !ok || n < 1 { return false; }
         f.has_limit = true;
-        f.limit = n as i32;
+        f.limit = if n > 64 { 64 } else { n as i32 };
         return true;
     }
 
@@ -500,7 +510,7 @@ fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8
 
     if key == "level" {
         let hlo, lo, hhi, hi, ok = parse_i32_range(val);
-        if !ok { return false; }
+        if !ok || (hlo && lo < 0) || (hhi && hi < 0) { return false; }
         f.has_level_min = hlo;
         f.level_min = lo;
         f.has_level_max = hhi;
@@ -588,6 +598,47 @@ fn parse_selector(token: const u8[:]) -> SelectorFilter, bool {
     return f, true;
 }
 
+fn single_tag_matches(entity: const u8[:], is_neg: bool, is_empty: bool, tag: const u8[:]) -> bool {
+    if is_empty {
+        let has_any = entity_tag_count(entity) > 0;
+        if is_neg { return has_any; }
+        return !has_any;
+    }
+    let matched = has_entity_tag(entity, tag);
+    if is_neg { return !matched; }
+    return matched;
+}
+
+fn entity_matches_tags_and_team(entity: const u8[:], f: SelectorFilter&) -> bool {
+    if f.has_tag {
+        if !single_tag_matches(entity, f.tag_neg, f.tag_empty, f.tag) { return false; }
+        for i in f.extra_tag_count {
+            if !single_tag_matches(entity, f.extra_tag_negs[i], f.extra_tag_empties[i], f.extra_tags[i]) {
+                return false;
+            }
+        }
+    }
+    if f.has_team {
+        let cur_team = get_entity_team(entity);
+        if f.team_empty {
+            let on_team = cur_team.len > 0;
+            if f.team_neg {
+                if !on_team { return false; }
+            } else {
+                if on_team { return false; }
+            }
+        } else {
+            let matched = cur_team.len > 0 && eq_ci(cur_team, f.team);
+            if f.team_neg {
+                if matched { return false; }
+            } else {
+                if !matched { return false; }
+            }
+        }
+    }
+    return true;
+}
+
 fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f64, oz: f64) -> bool {
     if !p.online { return false; }
     if f.has_type {
@@ -614,41 +665,7 @@ fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f6
             if !matched { return false; }
         }
     }
-    if f.has_tag {
-        if f.tag_empty {
-            let has_any = entity_tag_count(p.username) > 0;
-            if f.tag_neg {
-                if !has_any { return false; }
-            } else {
-                if has_any { return false; }
-            }
-        } else {
-            let matched = has_entity_tag(p.username, f.tag);
-            if f.tag_neg {
-                if matched { return false; }
-            } else {
-                if !matched { return false; }
-            }
-        }
-    }
-    if f.has_team {
-        let cur_team = get_entity_team(p.username);
-        if f.team_empty {
-            let on_team = cur_team.len > 0;
-            if f.team_neg {
-                if !on_team { return false; }
-            } else {
-                if on_team { return false; }
-            }
-        } else {
-            let matched = cur_team.len > 0 && eq_ci(cur_team, f.team);
-            if f.team_neg {
-                if matched { return false; }
-            } else {
-                if !matched { return false; }
-            }
-        }
-    }
+    if !entity_matches_tags_and_team(p.username, f) { return false; }
     if f.has_level_min && p.xp_state.level < f.level_min { return false; }
     if f.has_level_max && p.xp_state.level > f.level_max { return false; }
     if !pos_in_selector_box(p.x, p.y, p.z, ox, oy, oz, f) { return false; }

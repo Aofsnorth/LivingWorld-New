@@ -138,12 +138,14 @@ fn tokenize_args(line: const u8[:]) -> ArgList {
     var bracket_depth: i32      = 0;
     var brace_depth:   i32      = 0;
     var escaped = false;
+    var has_token = false;
 
     for i in line.len {
         let c = line[i];
         if escaped {
             if cur.len < 96 { cur.push(c); }
             escaped = false;
+            has_token = true;
             continue;
         }
         if quote_ch != 0 {
@@ -164,31 +166,38 @@ fn tokenize_args(line: const u8[:]) -> ArgList {
         }
         if c == '"' || c == '\'' {
             quote_ch = c;
+            has_token = true;
             if bracket_depth > 0 || brace_depth > 0 {
                 if cur.len < 96 { cur.push(c); }
             }
         } else if c == '[' {
             bracket_depth++;
+            has_token = true;
             if cur.len < 96 { cur.push(c); }
         } else if c == ']' {
             if bracket_depth > 0 { bracket_depth--; }
+            has_token = true;
             if cur.len < 96 { cur.push(c); }
         } else if c == '{' {
             brace_depth++;
+            has_token = true;
             if cur.len < 96 { cur.push(c); }
         } else if c == '}' {
             if brace_depth > 0 { brace_depth--; }
+            has_token = true;
             if cur.len < 96 { cur.push(c); }
         } else if (c == ' ' || c == '\t') && bracket_depth == 0 && brace_depth == 0 {
-            if cur.len > 0 {
+            if cur.len > 0 || has_token {
                 if out.tokens.len < 32 { out.tokens.push(cur); }
                 cur.clear();
+                has_token = false;
             }
         } else {
+            has_token = true;
             if cur.len < 96 { cur.push(c); }
         }
     }
-    if cur.len > 0 && out.tokens.len < 32 {
+    if (cur.len > 0 || has_token) && out.tokens.len < 32 {
         out.tokens.push(cur);
     }
     return out;
@@ -808,11 +817,11 @@ fn classify_snbt_scalar(tok: const u8[:]) -> SnbtKind {
         body = tok[..tok.len - 1];
     }
     if suffix == 'b' {
-        let _, ok = parse_strict_i64(body);
-        if ok { return SnbtKind.Byte; }
+        let v, ok = parse_strict_i64(body);
+        if ok && v >= -128 && v <= 127 { return SnbtKind.Byte; }
     } else if suffix == 's' {
-        let _, ok = parse_strict_i64(body);
-        if ok { return SnbtKind.Short; }
+        let v, ok = parse_strict_i64(body);
+        if ok && v >= -32768 && v <= 32767 { return SnbtKind.Short; }
     } else if suffix == 'l' {
         let _, ok = parse_strict_i64(body);
         if ok { return SnbtKind.Long; }
@@ -823,12 +832,31 @@ fn classify_snbt_scalar(tok: const u8[:]) -> SnbtKind {
         let _, ok = parse_f64(body);
         if ok { return SnbtKind.Double; }
     } else {
-        let _, ok_i = parse_strict_i64(tok);
-        if ok_i { return SnbtKind.Int; }
+        let v, ok_i = parse_strict_i64(tok);
+        if ok_i && v >= -2147483648 && v <= 2147483647 { return SnbtKind.Int; }
         let _, ok_f = parse_f64(tok);
         if ok_f { return SnbtKind.Double; }
     }
     return SnbtKind.String;
+}
+
+fn snbt_array_element_valid(arr_kind: SnbtKind, elem_kind: SnbtKind) -> bool {
+    return match arr_kind {
+        ByteArray => match elem_kind {
+            Byte => true,
+            Bool => true,
+            _ => false,
+        },
+        IntArray => match elem_kind {
+            Int => true,
+            _ => false,
+        },
+        LongArray => match elem_kind {
+            Long => true,
+            _ => false,
+        },
+        _ => true,
+    };
 }
 
 recursive fn parse_snbt_value(s: const u8[:], pos: i64&, depth: i32) -> SnbtKind, bool {
@@ -901,8 +929,8 @@ recursive fn parse_snbt_value(s: const u8[:], pos: i64&, depth: i32) -> SnbtKind
             return kind, true;
         }
         loop {
-            let _, ok_el = parse_snbt_value(s, pos, depth + 1);
-            if !ok_el { return SnbtKind.Invalid, false; }
+            let el_kind, ok_el = parse_snbt_value(s, pos, depth + 1);
+            if !ok_el || !snbt_array_element_valid(kind, el_kind) { return SnbtKind.Invalid, false; }
             skip_snbt_ws(s, pos);
             if pos >= s.len { return SnbtKind.Invalid, false; }
             if s[pos] == ',' {
@@ -1045,7 +1073,38 @@ fn parse_item_predicate(tok: const u8[:]) -> ItemPredicate, bool {
         out.item_id = iid;
     }
     if pos < tok.len && tok[pos] == '[' {
-        if tok[tok.len - 1] != ']' { return out, false; }
+        var bdepth: i32 = 0;
+        var cdepth: i32 = 0;
+        var qch:    u8  = 0;
+        var esc = false;
+        var i = pos;
+        while i < tok.len {
+            let ch = tok[i];
+            if esc {
+                esc = false;
+            } else if qch != 0 {
+                if ch == '\\' { esc = true; }
+                else if ch == qch { qch = 0; }
+            } else if ch == '"' || ch == '\'' {
+                qch = ch;
+            } else if ch == '[' {
+                bdepth++;
+            } else if ch == ']' {
+                bdepth--;
+                if bdepth < 0 { return out, false; }
+                if bdepth == 0 && cdepth == 0 {
+                    i++;
+                    break;
+                }
+            } else if ch == '{' {
+                cdepth++;
+            } else if ch == '}' {
+                cdepth--;
+                if cdepth < 0 { return out, false; }
+            }
+            i++;
+        }
+        if bdepth != 0 || cdepth != 0 || qch != 0 || i != tok.len { return out, false; }
         out.has_components = true;
         copy_u8_96(out.components_raw, tok[pos..]);
         pos = tok.len;

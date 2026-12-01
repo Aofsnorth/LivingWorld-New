@@ -15,6 +15,7 @@ import command.selector;
 import command.cmd_admin;
 import command.cmd_world;
 import command.cmd_player;
+import command.cmd_player_meta;
 import command.cmd_damage;
 
 // =============================================================================
@@ -39,6 +40,13 @@ fn reset_scores() {
 
 fn set_score(holder: const u8[:], objective: const u8[:], value: i32) {
     if holder.len == 0 || objective.len == 0 { return; }
+    // Sync into PL9 /scoreboard store when the entry already exists so /scoreboard & /execute agree.
+    for &ps in g_pl9_store.scores {
+        if eq_ci(ps.holder, holder) && eq_ci(ps.objective, objective) {
+            ps.value = value;
+            break;
+        }
+    }
     for &e in g_scores.entries {
         if eq_ci(e.holder, holder) && eq_ci(e.objective, objective) {
             e.value = value;
@@ -56,6 +64,11 @@ fn get_score(holder: const u8[:], objective: const u8[:]) -> i32, bool {
     for e in g_scores.entries {
         if eq_ci(e.holder, holder) && eq_ci(e.objective, objective) {
             return e.value, true;
+        }
+    }
+    for ps in g_pl9_store.scores {
+        if eq_ci(ps.holder, holder) && eq_ci(ps.objective, objective) {
+            return ps.value, true;
         }
     }
     return 0, false;
@@ -195,13 +208,38 @@ fn dispatch_inner(
     return false;
 }
 
+fn parse_block_pos_ctx(
+    tx:  const u8[:],
+    ty:  const u8[:],
+    tz:  const u8[:],
+    ctx: ExecuteContext&,
+) -> i32, i32, i32, bool {
+    if tx.len == 0 || ty.len == 0 || tz.len == 0 { return 0, 0, 0, false; }
+    let c0 = tx[0] == '^';
+    let c1 = ty[0] == '^';
+    let c2 = tz[0] == '^';
+    if c0 || c1 || c2 {
+        if !(c0 && c1 && c2) { return 0, 0, 0, false; }
+        let by = ctx.y + (if ctx.anchor_eyes { 1.62 } else { 0.0 });
+        let lx, ly, lz, ok = parse_local_vec3(tx, ty, tz, ctx.x, by, ctx.z, ctx.yaw, ctx.pitch);
+        if !ok { return 0, 0, 0, false; }
+        return floor(lx) as i32, floor(ly) as i32, floor(lz) as i32, true;
+    }
+    let bx, okx = parse_coord_int(tx, ctx.x);
+    let by, oky = parse_coord_int(ty, ctx.y);
+    let bz, okz = parse_coord_int(tz, ctx.z);
+    if !okx || !oky || !okz { return 0, 0, 0, false; }
+    return bx, by, bz, true;
+}
+
 // Build a sub-command ArgList from args[run_idx..], resolving any local (^ ^ ^) triplets
-// against the active ExecuteContext so sub-commands like setblock/fill/tp/summon work seamlessly.
+// against the active ExecuteContext so sub-commands like setblock/fill/clone/tp/summon work seamlessly.
 fn build_run_args(args: ArgList&, run_idx: i64, ctx: ExecuteContext&) -> ArgList, bool {
     var out = ArgList {};
     if run_idx >= args.tokens.len { return out, false; }
     let sub_cmd = canonical_command(args.tokens[run_idx]);
-    let int_coords = sub_cmd == "setblock" || sub_cmd == "fill";
+    let int_coords = sub_cmd == "setblock" || sub_cmd == "fill" || sub_cmd == "clone"
+        || sub_cmd == "spawnpoint" || sub_cmd == "setworldspawn";
     let base_y = ctx.y + (if ctx.anchor_eyes { 1.62 } else { 0.0 });
 
     var i = run_idx;
@@ -244,7 +282,7 @@ fn build_run_args(args: ArgList&, run_idx: i64, ctx: ExecuteContext&) -> ArgList
     return out, true;
 }
 
-fn dispatch_execute(
+fn dispatch_execute_impl(
     cmd:        const u8[:],
     args:       ArgList&,
     nargs:      i64,
@@ -252,6 +290,8 @@ fn dispatch_execute(
     is_console: bool,
     w:          world::World&,
     pmgr:       player::Manager&,
+    has_mobs:   bool,
+    mobs:       mob::Store&,
     perms:      permission::Engine&,
     res:        CommandResult&,
 ) -> bool {
@@ -285,11 +325,18 @@ fn dispatch_execute(
         let sub = lower_copy32(args.tokens[idx]);
 
         if sub == "run" {
-            has_run = true;
             idx++;
             if idx >= args.tokens.len {
                 return fail_cmd(res, "Expected command after 'run'");
             }
+            if canonical_command(args.tokens[idx]) == "execute" {
+                idx++;
+                if idx >= args.tokens.len {
+                    return fail_cmd(res, "Usage: /execute <as|at|positioned|rotated|facing|align|anchored|in|if|unless|store|run> ...");
+                }
+                continue;
+            }
+            has_run = true;
             break;
         }
 
@@ -300,6 +347,9 @@ fn dispatch_execute(
             for c in ctxs {
                 let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
                 if !ok { return fail_cmd(res, "Invalid entity selector in /execute as"); }
+                if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
+                    set_score(c.store_tgt, c.store_obj, 0);
+                }
                 for ti in tgts.indices {
                     if next.len >= 64 { break; }
                     var nc = c;
@@ -320,6 +370,9 @@ fn dispatch_execute(
             for c in ctxs {
                 let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
                 if !ok { return fail_cmd(res, "Invalid entity selector in /execute at"); }
+                if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
+                    set_score(c.store_tgt, c.store_obj, 0);
+                }
                 for ti in tgts.indices {
                     if next.len >= 64 { break; }
                     var nc = c;
@@ -345,6 +398,9 @@ fn dispatch_execute(
                 for c in ctxs {
                     let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
                     if !ok { return fail_cmd(res, "Invalid entity selector in /execute positioned as"); }
+                    if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
+                        set_score(c.store_tgt, c.store_obj, 0);
+                    }
                     for ti in tgts.indices {
                         if next.len >= 64 { break; }
                         var nc = c;
@@ -390,6 +446,9 @@ fn dispatch_execute(
                 for c in ctxs {
                     let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
                     if !ok { return fail_cmd(res, "Invalid entity selector in /execute rotated as"); }
+                    if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
+                        set_score(c.store_tgt, c.store_obj, 0);
+                    }
                     for ti in tgts.indices {
                         if next.len >= 64 { break; }
                         var nc = c;
@@ -426,6 +485,9 @@ fn dispatch_execute(
                 for c in ctxs {
                     let tgts, ok = resolve_targets_at(pmgr, c.sender, tok, c.x, c.y, c.z);
                     if !ok { return fail_cmd(res, "Invalid entity selector in /execute facing entity"); }
+                    if tgts.indices.len == 0 && c.store_mode != EXEC_STORE_NONE {
+                        set_score(c.store_tgt, c.store_obj, 0);
+                    }
                     let oy = c.y + (if c.anchor_eyes { 1.62 } else { 0.0 });
                     for ti in tgts.indices {
                         if next.len >= 64 { break; }
@@ -536,10 +598,8 @@ fn dispatch_execute(
                 if !ok_bp { return fail_cmd(res, "Invalid block predicate in /execute if block"); }
                 var next: ExecuteContext[..64] = [];
                 for c in ctxs {
-                    let bx, okx = parse_coord_int(args.tokens[idx + 2], c.x);
-                    let by, oky = parse_coord_int(args.tokens[idx + 3], c.y);
-                    let bz, okz = parse_coord_int(args.tokens[idx + 4], c.z);
-                    if !okx || !oky || !okz { return fail_cmd(res, "Invalid coordinates in /execute if block"); }
+                    let bx, by, bz, ok_pos = parse_block_pos_ctx(args.tokens[idx + 2], args.tokens[idx + 3], args.tokens[idx + 4], c);
+                    if !ok_pos { return fail_cmd(res, "Invalid coordinates in /execute if block"); }
                     let actual = world::get_block_dim(w, c.dim, bx, by, bz);
                     let matched = !bp.is_tag && actual == bp.block_id;
                     let pass = if negate { !matched } else { matched };
@@ -561,16 +621,10 @@ fn dispatch_execute(
                 let is_masked = mode == "masked";
                 var next: ExecuteContext[..64] = [];
                 for c in ctxs {
-                    let x1, ox1 = parse_coord_int(args.tokens[idx + 2], c.x);
-                    let y1, oy1 = parse_coord_int(args.tokens[idx + 3], c.y);
-                    let z1, oz1 = parse_coord_int(args.tokens[idx + 4], c.z);
-                    let x2, ox2 = parse_coord_int(args.tokens[idx + 5], c.x);
-                    let y2, oy2 = parse_coord_int(args.tokens[idx + 6], c.y);
-                    let z2, oz2 = parse_coord_int(args.tokens[idx + 7], c.z);
-                    let dx, odx = parse_coord_int(args.tokens[idx + 8], c.x);
-                    let dy, ody = parse_coord_int(args.tokens[idx + 9], c.y);
-                    let dz, odz = parse_coord_int(args.tokens[idx + 10], c.z);
-                    if !ox1 || !oy1 || !oz1 || !ox2 || !oy2 || !oz2 || !odx || !ody || !odz {
+                    let x1, y1, z1, ok1 = parse_block_pos_ctx(args.tokens[idx + 2], args.tokens[idx + 3], args.tokens[idx + 4], c);
+                    let x2, y2, z2, ok2 = parse_block_pos_ctx(args.tokens[idx + 5], args.tokens[idx + 6], args.tokens[idx + 7], c);
+                    let dx, dy, dz, ok3 = parse_block_pos_ctx(args.tokens[idx + 8], args.tokens[idx + 9], args.tokens[idx + 10], c);
+                    if !ok1 || !ok2 || !ok3 {
                         return fail_cmd(res, "Invalid coordinates in /execute if blocks");
                     }
                     let matched = eval_blocks_match(w, c.dim, x1, y1, z1, x2, y2, z2, dx, dy, dz, is_masked);
@@ -754,7 +808,12 @@ fn dispatch_execute(
         var sub_res = CommandResult {};
         let sub_cmd = canonical_command(sub_args.tokens[0]);
         let sub_nargs = sub_args.tokens.len - 1;
-        let handled = dispatch_inner(sub_cmd, sub_args, sub_nargs, c.sender, c.is_console, w, pmgr, perms, sub_res);
+        var handled = false;
+        if has_mobs && sub_cmd == "damage" {
+            handled = dispatch_damage_with_mobs(sub_cmd, sub_args, sub_nargs, c.sender, c.is_console, w, pmgr, mobs, perms, sub_res);
+        } else {
+            handled = dispatch_inner(sub_cmd, sub_args, sub_nargs, c.sender, c.is_console, w, pmgr, perms, sub_res);
+        }
         if !handled {
             sub_res.ok = false;
             var err_buf: u8[>..] = [];
@@ -762,7 +821,16 @@ fn dispatch_execute(
             set_out(sub_res, err_buf);
         }
         if c.store_mode == EXEC_STORE_RESULT {
-            let rval = if sub_res.ok { sub_res.arg_i32 } else { 0 };
+            var rval: i32 = 0;
+            if sub_res.ok {
+                rval = if sub_res.arg_i32 != 0 {
+                    sub_res.arg_i32
+                } else if sub_res.arg_i64 != 0 {
+                    sub_res.arg_i64 as! i32
+                } else {
+                    0
+                };
+            }
             set_score(c.store_tgt, c.store_obj, rval);
         } else if c.store_mode == EXEC_STORE_SUCCESS {
             set_score(c.store_tgt, c.store_obj, if sub_res.ok { 1 } else { 0 });
@@ -774,6 +842,21 @@ fn dispatch_execute(
     res = last_res;
     if !any_ok { res.ok = false; }
     return true;
+}
+
+fn dispatch_execute(
+    cmd:        const u8[:],
+    args:       ArgList&,
+    nargs:      i64,
+    sender:     const u8[:],
+    is_console: bool,
+    w:          world::World&,
+    pmgr:       player::Manager&,
+    perms:      permission::Engine&,
+    res:        CommandResult&,
+) -> bool {
+    var empty_mobs = mob::Store {};
+    return dispatch_execute_impl(cmd, args, nargs, sender, is_console, w, pmgr, false, empty_mobs, perms, res);
 }
 
 fn dispatch(
@@ -826,6 +909,9 @@ fn dispatch_with_mobs(
     let cmd = canonical_command(args.tokens[0]);
     let nargs = args.tokens.len - 1;
 
+    if dispatch_execute_impl(cmd, args, nargs, sender, is_console, w, pmgr, true, mobs, perms, res) {
+        return res;
+    }
     if dispatch_damage_with_mobs(cmd, args, nargs, sender, is_console, w, pmgr, mobs, perms, res) {
         return res;
     }

@@ -129,6 +129,7 @@ fn mob_matches_filter(m: mob::MobEntity&, f: SelectorFilter&, ox: f64, oy: f64, 
             if !matched { return false; }
         }
     }
+    if !entity_matches_tags_and_team(short_name, f) { return false; }
     if !pos_in_selector_box(m.x, m.y, m.z, ox, oy, oz, f) { return false; }
     if !rot_matches_filter(m.yaw, m.head_pitch, f) { return false; }
     if f.has_dist_min || f.has_dist_max {
@@ -279,12 +280,13 @@ fn parse_damage_args(
             }
             let sx, sy, sz = sender_pos(pmgr, sender);
             let syaw, spitch = sender_rot(pmgr, sender);
+            let eff_y = sy + (if g_exec_override.active && g_exec_override.anchor_eyes && args.tokens[5].len > 0 && args.tokens[5][0] == '^' { 1.62 } else { 0.0 });
             let ax, ay, az, ok_pos = parse_vec3_coords(
                 args.tokens[5],
                 args.tokens[6],
                 args.tokens[7],
                 sx,
-                sy,
+                eff_y,
                 sz,
                 syaw,
                 spitch,
@@ -360,24 +362,37 @@ fn resolve_single_entity_with_mobs(
         let _ = fail_cmd(res, "Invalid entity selector");
         return false, -1, false;
     }
-    // For @n, pick the single nearest entity across both players and mobs.
-    if token.len >= 2 && token[0] == '@' && ascii_lower(token[1]) == 'n' {
-        if p_targets.indices.len == 1 && m_targets.indices.len == 1 {
-            let sx, sy, sz = sender_pos(pmgr, sender);
+    // For @n or any single-entity selector (limit=1), pick the single winning entity across players and mobs.
+    if token.len >= 2 && token[0] == '@' && p_targets.indices.len == 1 && m_targets.indices.len == 1 {
+        let f, ok_f = parse_selector(token);
+        if ok_f && (f.kind == 'n' || (f.has_limit && f.limit == 1)) {
+            var ox, oy, oz = sender_pos(pmgr, sender);
+            if f.has_x { ox = f.ox; }
+            if f.has_y { oy = f.oy; }
+            if f.has_z { oz = f.oz; }
             let pi = p_targets.indices[0];
             let mi = m_targets.indices[0];
-            let pdx = pmgr.players[pi].x - sx;
-            let pdy = pmgr.players[pi].y - sy;
-            let pdz = pmgr.players[pi].z - sz;
-            let mdx = mobs.mobs[mi].x - sx;
-            let mdy = mobs.mobs[mi].y - sy;
-            let mdz = mobs.mobs[mi].z - sz;
+            let pdx = pmgr.players[pi].x - ox;
+            let pdy = pmgr.players[pi].y - oy;
+            let pdz = pmgr.players[pi].z - oz;
+            let mdx = mobs.mobs[mi].x - ox;
+            let mdy = mobs.mobs[mi].y - oy;
+            let mdz = mobs.mobs[mi].z - oz;
             let pd2 = pdx * pdx + pdy * pdy + pdz * pdz;
             let md2 = mdx * mdx + mdy * mdy + mdz * mdz;
-            if pd2 <= md2 {
-                return true, pi, true;
+            var sort_m = f.sort_mode;
+            if sort_m == SELECTOR_SORT_DEFAULT && f.kind == 'n' {
+                sort_m = SELECTOR_SORT_NEAREST;
             }
-            return false, mi, true;
+            if sort_m == SELECTOR_SORT_FURTHEST {
+                if pd2 >= md2 { return true, pi, true; }
+                return false, mi, true;
+            }
+            if sort_m == SELECTOR_SORT_NEAREST {
+                if pd2 <= md2 { return true, pi, true; }
+                return false, mi, true;
+            }
+            return true, pi, true;
         }
     }
     let total = p_targets.indices.len + m_targets.indices.len;
