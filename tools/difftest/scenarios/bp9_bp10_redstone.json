@@ -1,0 +1,64 @@
+[
+  {
+    "name": "redstone_dust_attenuation_and_glass_diode",
+    "area": "5_redstone",
+    "seed": 91001,
+    "steps": [
+      {"action": "command", "cmd": "fill 0 63 0 18 63 4 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 0 64 0 minecraft:redstone_block"},
+      {"action": "command", "cmd": "fill 1 64 0 16 64 0 minecraft:redstone_wire"},
+      {"action": "command", "cmd": "setblock 2 64 2 minecraft:glass"},
+      {"action": "command", "cmd": "setblock 1 64 2 minecraft:redstone_wire"},
+      {"action": "command", "cmd": "setblock 2 65 2 minecraft:redstone_wire"},
+      {"action": "command", "cmd": "setblock 0 64 2 minecraft:redstone_block"},
+      {"action": "wait", "seconds": 0.2},
+      {"action": "command", "cmd": "setblock 0 64 2 minecraft:air"},
+      {"action": "command", "cmd": "setblock 3 65 2 minecraft:redstone_block"},
+      {"action": "wait", "seconds": 0.2}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "redstone_repeater_locking_and_comparator_subtract",
+    "area": "5_redstone",
+    "seed": 91002,
+    "steps": [
+      {"action": "command", "cmd": "fill 0 63 8 8 63 14 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 1 64 8 minecraft:lever[face=floor,facing=north,powered=true]"},
+      {"action": "command", "cmd": "setblock 2 64 8 minecraft:repeater[facing=west,delay=2,locked=false,powered=false]"},
+      {"action": "command", "cmd": "setblock 3 64 8 minecraft:redstone_lamp"},
+      {"action": "command", "cmd": "setblock 2 64 9 minecraft:repeater[facing=south,delay=1,locked=false,powered=false]"},
+      {"action": "command", "cmd": "setblock 2 64 10 minecraft:redstone_block"},
+      {"action": "wait", "seconds": 0.4},
+      {"action": "command", "cmd": "setblock 1 64 8 minecraft:lever[face=floor,facing=north,powered=false]"},
+      {"action": "wait", "seconds": 0.4},
+      {"action": "command", "cmd": "setblock 5 64 12 minecraft:composter[level=8]"},
+      {"action": "command", "cmd": "setblock 6 64 12 minecraft:comparator[facing=west,mode=subtract,powered=false]"},
+      {"action": "command", "cmd": "setblock 6 64 13 minecraft:redstone_wire"},
+      {"action": "command", "cmd": "setblock 7 64 12 minecraft:redstone_wire"},
+      {"action": "wait", "seconds": 0.3}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "redstone_daylight_detector_target_and_observer",
+    "area": "5_redstone",
+    "seed": 91003,
+    "steps": [
+      {"action": "command", "cmd": "fill 0 63 18 10 63 22 minecraft:stone"},
+      {"action": "command", "cmd": "time set 6000"},
+      {"action": "command", "cmd": "setblock 1 64 18 minecraft:daylight_detector[inverted=false,power=0]"},
+      {"action": "command", "cmd": "setblock 2 64 18 minecraft:redstone_wire"},
+      {"action": "command", "cmd": "setblock 1 64 20 minecraft:daylight_detector[inverted=true,power=0]"},
+      {"action": "command", "cmd": "setblock 5 64 18 minecraft:target[power=0]"},
+      {"action": "command", "cmd": "setblock 6 64 18 minecraft:redstone_wire"},
+      {"action": "command", "cmd": "setblock 8 64 18 minecraft:observer[facing=west,powered=false]"},
+      {"action": "command", "cmd": "setblock 9 64 18 minecraft:redstone_lamp"},
+      {"action": "command", "cmd": "setblock 7 64 18 minecraft:stone"},
+      {"action": "wait", "seconds": 0.4},
+      {"action": "command", "cmd": "time set 18000"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  }
+]
