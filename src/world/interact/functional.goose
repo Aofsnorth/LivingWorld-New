@@ -10,31 +10,36 @@ import math;
 import gameplay.blocks;
 import gameplay.item;
 import world.world;
+import world.weather;
 import world.redstone;
 
 struct InteractResult {
-    handled:          bool     = false,
-    block_changed:    bool     = false,
-    new_state:        u16      = 0,
-    has_second_block: bool     = false,
-    second_x:         i32      = 0,
-    second_y:         i32      = 0,
-    second_z:         i32      = 0,
-    second_state:     u16      = 0,
-    has_sound:        bool     = false,
-    java_sound:       u8[..64] = "",
-    bedrock_sound:    u8[..64] = "",
-    sound_volume:     f32      = 1.0,
-    sound_pitch:      f32      = 1.0,
-    consume_held:     bool     = false,
-    replace_held_id:  u16      = 0,
-    give_item_id:     u16      = 0,
-    give_item_count:  u8       = 0,
-    add_food:         i32      = 0,
-    add_saturation:   f32      = 0.0,
-    set_respawn:      bool     = false,
-    chat_message:     u8[..64] = "",
-    trigger_redstone: bool     = false,
+    handled:           bool     = false,
+    block_changed:     bool     = false,
+    new_state:         u16      = 0,
+    has_second_block:  bool     = false,
+    second_x:          i32      = 0,
+    second_y:          i32      = 0,
+    second_z:          i32      = 0,
+    second_state:      u16      = 0,
+    has_sound:         bool     = false,
+    java_sound:        u8[..64] = "",
+    bedrock_sound:     u8[..64] = "",
+    sound_volume:      f32      = 1.0,
+    sound_pitch:       f32      = 1.0,
+    consume_held:      bool     = false,
+    replace_held_id:   u16      = 0,
+    give_item_id:      u16      = 0,
+    give_item_count:   u8       = 0,
+    add_food:          i32      = 0,
+    add_saturation:    f32      = 0.0,
+    set_respawn:       bool     = false,
+    chat_message:      u8[..64] = "",
+    trigger_redstone:  bool     = false,
+    trigger_explosion: bool     = false,
+    explosion_power:   f32      = 0.0,
+    start_sleep:       bool     = false,
+    is_bed_occupied:   bool     = false,
 }
 
 struct JukeboxEntry {
@@ -44,10 +49,19 @@ struct JukeboxEntry {
     disc_id: u16 = 0,
 }
 
+struct LecternEntry {
+    x:       i32 = 0,
+    y:       i32 = 0,
+    z:       i32 = 0,
+    book_id: u16 = 0,
+}
+
 var g_jukebox_discs: JukeboxEntry[..64] = [];
+var g_lectern_books: LecternEntry[..64] = [];
 
 fn reset_functional_state() {
     g_jukebox_discs.clear();
+    g_lectern_books.clear();
 }
 
 fn copy_str64(src: const u8[:]) -> u8[..64] {
@@ -185,51 +199,39 @@ fn note_block_pitch(note: i32) -> f32 {
     return pow(2.0, (note - 12) / 12.0) as f32;
 }
 
-// --- Composter item classifier --------------------------------------------------------------
+// --- Composter item classifier & vanilla Java 26.3 probabilities ----------------------------
 
-fn is_compostable_item(iname: const u8[:]) -> bool {
-    if iname.len == 0 { return false; }
-    if str_has_suffix(iname, "_seeds")
-        || str_has_suffix(iname, "_leaves")
-        || str_has_suffix(iname, "_sapling")
-        || str_has_suffix(iname, "_tulip")
-        || str_has_suffix(iname, "_flower")
-        || str_has_suffix(iname, "_petals")
-        || str_has_suffix(iname, "_roots") {
-        return true;
-    }
-    return iname == "minecraft:wheat"
-        || iname == "minecraft:carrot"
-        || iname == "minecraft:potato"
-        || iname == "minecraft:baked_potato"
-        || iname == "minecraft:beetroot"
+fn composter_chance(iname: const u8[:]) -> f32 {
+    if iname.len == 0 { return 0.0; }
+    // 100% tier
+    if iname == "minecraft:cake" || iname == "minecraft:pumpkin_pie" { return 1.0; }
+    // 85% tier
+    if iname == "minecraft:baked_potato"
         || iname == "minecraft:bread"
         || iname == "minecraft:cookie"
-        || iname == "minecraft:cake"
-        || iname == "minecraft:pumpkin_pie"
-        || iname == "minecraft:apple"
-        || iname == "minecraft:melon_slice"
-        || iname == "minecraft:melon"
-        || iname == "minecraft:pumpkin"
-        || iname == "minecraft:carved_pumpkin"
         || iname == "minecraft:hay_block"
-        || iname == "minecraft:sugar_cane"
-        || iname == "minecraft:kelp"
-        || iname == "minecraft:dried_kelp"
-        || iname == "minecraft:dried_kelp_block"
-        || iname == "minecraft:seagrass"
-        || iname == "minecraft:short_grass"
-        || iname == "minecraft:tall_grass"
+        || iname == "minecraft:flowering_azalea"
+        || iname == "minecraft:nether_wart_block"
+        || iname == "minecraft:warped_wart_block" {
+        return 0.85;
+    }
+    // 65% tier
+    if iname == "minecraft:apple"
+        || iname == "minecraft:beetroot"
+        || iname == "minecraft:carrot"
+        || iname == "minecraft:cocoa_beans"
         || iname == "minecraft:fern"
         || iname == "minecraft:large_fern"
-        || iname == "minecraft:moss_block"
-        || iname == "minecraft:moss_carpet"
-        || iname == "minecraft:vine"
         || iname == "minecraft:lily_pad"
-        || iname == "minecraft:sweet_berries"
-        || iname == "minecraft:glow_berries"
+        || iname == "minecraft:melon"
+        || iname == "minecraft:moss_block"
         || iname == "minecraft:brown_mushroom"
         || iname == "minecraft:red_mushroom"
+        || iname == "minecraft:potato"
+        || iname == "minecraft:pumpkin"
+        || iname == "minecraft:carved_pumpkin"
+        || iname == "minecraft:wheat"
+        || iname == "minecraft:big_dripleaf"
         || iname == "minecraft:dandelion"
         || iname == "minecraft:poppy"
         || iname == "minecraft:blue_orchid"
@@ -242,9 +244,460 @@ fn is_compostable_item(iname: const u8[:]) -> bool {
         || iname == "minecraft:lilac"
         || iname == "minecraft:rose_bush"
         || iname == "minecraft:peony"
-        || iname == "minecraft:cactus"
-        || iname == "minecraft:big_dripleaf"
-        || iname == "minecraft:small_dripleaf";
+        || str_has_suffix(iname, "_tulip")
+        || str_has_suffix(iname, "_flower")
+        || str_has_suffix(iname, "_roots") {
+        return 0.65;
+    }
+    // 50% tier
+    if iname == "minecraft:cactus"
+        || iname == "minecraft:dried_kelp_block"
+        || iname == "minecraft:melon_slice"
+        || iname == "minecraft:sugar_cane"
+        || iname == "minecraft:tall_grass"
+        || iname == "minecraft:vine" {
+        return 0.5;
+    }
+    // 30% tier
+    if str_has_suffix(iname, "_seeds")
+        || str_has_suffix(iname, "_leaves")
+        || str_has_suffix(iname, "_sapling")
+        || str_has_suffix(iname, "_petals")
+        || iname == "minecraft:dried_kelp"
+        || iname == "minecraft:kelp"
+        || iname == "minecraft:seagrass"
+        || iname == "minecraft:short_grass"
+        || iname == "minecraft:moss_carpet"
+        || iname == "minecraft:sweet_berries"
+        || iname == "minecraft:glow_berries"
+        || iname == "minecraft:small_dripleaf" {
+        return 0.3;
+    }
+    return 0.0;
+}
+
+fn is_compostable_item(iname: const u8[:]) -> bool {
+    return composter_chance(iname) > 0.0;
+}
+
+// Advances a composter at level=7 to ready level=8 (called after vanilla 20-tick delay).
+fn composter_ready_tick(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block(w, x, y, z);
+    var bname: u8[>..] = [];
+    blocks::append_name(cur, bname);
+    if bname != "minecraft:composter" { return false; }
+    if redstone::get_prop_int(cur, "level", 0) != 7 { return false; }
+    let next, ok = redstone::set_prop_int(cur, "level", 8);
+    if !ok { return false; }
+    world::set_block(w, x, y, z, next);
+    return true;
+}
+
+// Probabilistic vanilla Java 26.3 composter fill using `composter_chance(iname)`.
+fn composter_try_fill_rng(w: world::World&, x: i32, y: i32, z: i32, held_item: u16, r: rng&) -> InteractResult {
+    var res = InteractResult {};
+    let cur = world::get_block(w, x, y, z);
+    var bname: u8[>..] = [];
+    blocks::append_name(cur, bname);
+    if bname != "minecraft:composter" { return res; }
+    let lvl = redstone::get_prop_int(cur, "level", 0);
+    if lvl >= 7 { return res; }
+    var iname: u8[>..] = [];
+    if held_item != item::ITEM_AIR { item::append_name(held_item, iname); }
+    let chance = composter_chance(iname);
+    if chance <= 0.0 { return res; }
+    res.handled = true;
+    res.consume_held = true;
+    let roll = (r.rand_int(10000) as f32) / 10000.0;
+    if lvl == 0 || roll < chance {
+        let next_lvl = lvl + 1;
+        let next, ok = redstone::set_prop_int(cur, "level", next_lvl);
+        if ok {
+            world::set_block(w, x, y, z, next);
+            res.block_changed = true;
+            res.new_state = next;
+            res.trigger_redstone = true;
+            set_result_sound(res, "minecraft:block.composter.fill_success", "block.composter.fill_success", 1.0, 1.0);
+        }
+    } else {
+        set_result_sound(res, "minecraft:block.composter.fill", "block.composter.fill", 1.0, 1.0);
+    }
+    return res;
+}
+
+// --- Jukebox & Lectern tracking + Comparator signal helpers ---------------------------------
+
+fn store_lectern_book(x: i32, y: i32, z: i32, book_id: u16) {
+    for i in g_lectern_books.len {
+        if g_lectern_books[i].x == x && g_lectern_books[i].y == y && g_lectern_books[i].z == z {
+            g_lectern_books[i].book_id = book_id;
+            return;
+        }
+    }
+    let entry = LecternEntry { x: x, y: y, z: z, book_id: book_id };
+    if g_lectern_books.len < 64 {
+        g_lectern_books.push(entry);
+    } else {
+        g_lectern_books[0] = entry;
+    }
+}
+
+fn take_lectern_book(x: i32, y: i32, z: i32) -> u16 {
+    for i in g_lectern_books.len {
+        if g_lectern_books[i].x == x && g_lectern_books[i].y == y && g_lectern_books[i].z == z {
+            let bid = g_lectern_books[i].book_id;
+            let last = g_lectern_books.len - 1;
+            if i != last { g_lectern_books[i] = g_lectern_books[last]; }
+            let _ = g_lectern_books.pop();
+            return bid;
+        }
+    }
+    return item::id_by_name("minecraft:writable_book");
+}
+
+fn jukebox_comparator_signal(disc_id: u16) -> i32 {
+    if disc_id == item::ITEM_AIR { return 0; }
+    var iname: u8[>..] = [];
+    item::append_name(disc_id, iname);
+    if iname == "minecraft:music_disc_13" { return 1; }
+    if iname == "minecraft:music_disc_cat" { return 2; }
+    if iname == "minecraft:music_disc_blocks" { return 3; }
+    if iname == "minecraft:music_disc_chirp" { return 4; }
+    if iname == "minecraft:music_disc_far" { return 5; }
+    if iname == "minecraft:music_disc_mall" { return 6; }
+    if iname == "minecraft:music_disc_mellohi" { return 7; }
+    if iname == "minecraft:music_disc_stal" { return 8; }
+    if iname == "minecraft:music_disc_strad" || iname == "minecraft:music_disc_lava_chicken" { return 9; }
+    if iname == "minecraft:music_disc_ward" || iname == "minecraft:music_disc_tears" { return 10; }
+    if iname == "minecraft:music_disc_11" || iname == "minecraft:music_disc_creator_music_box" { return 11; }
+    if iname == "minecraft:music_disc_wait" || iname == "minecraft:music_disc_creator" { return 12; }
+    if iname == "minecraft:music_disc_pigstep" || iname == "minecraft:music_disc_precipice" { return 13; }
+    if iname == "minecraft:music_disc_otherside" || iname == "minecraft:music_disc_relic" { return 14; }
+    if iname == "minecraft:music_disc_5" { return 15; }
+    if str_has_prefix(iname, "minecraft:music_disc_") { return 1; }
+    return 0;
+}
+
+fn cauldron_comparator_level(id: u16) -> i32 {
+    if blocks::is_air_like(id) { return 0; }
+    var bname: u8[>..] = [];
+    blocks::append_name(id, bname);
+    if bname == "minecraft:cauldron" { return 0; }
+    if bname == "minecraft:lava_cauldron" { return 3; }
+    if bname == "minecraft:water_cauldron" || bname == "minecraft:powder_snow_cauldron" {
+        return redstone::get_prop_int(id, "level", 1);
+    }
+    return 0;
+}
+
+fn cake_comparator_level(id: u16) -> i32 {
+    if blocks::is_air_like(id) { return 0; }
+    var bname: u8[>..] = [];
+    blocks::append_name(id, bname);
+    if bname == "minecraft:cake" {
+        let bites = redstone::get_prop_int(id, "bites", 0);
+        let rem = 7 - bites;
+        return if rem > 0 { rem * 2 } else { 0 };
+    }
+    if str_has_suffix(bname, "candle_cake") { return 14; }
+    return 0;
+}
+
+// --- Doors, Trapdoors, Fence Gates & Beds (Java 26.3 parity) --------------------------------
+
+fn is_door_block(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    var bname: u8[>..] = [];
+    blocks::append_name(id, bname);
+    return str_has_suffix(bname, "_door") && !str_has_suffix(bname, "_trapdoor");
+}
+
+fn is_iron_door(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    var bname: u8[>..] = [];
+    blocks::append_name(id, bname);
+    return bname == "minecraft:iron_door";
+}
+
+fn is_trapdoor_block(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    var bname: u8[>..] = [];
+    blocks::append_name(id, bname);
+    return str_has_suffix(bname, "_trapdoor");
+}
+
+fn is_iron_trapdoor(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    var bname: u8[>..] = [];
+    blocks::append_name(id, bname);
+    return bname == "minecraft:iron_trapdoor";
+}
+
+fn is_fence_gate_block(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    var bname: u8[>..] = [];
+    blocks::append_name(id, bname);
+    return str_has_suffix(bname, "_fence_gate");
+}
+
+// Vanilla DoorBlock.getHinge() placement hinge resolver ("left" or "right").
+fn compute_door_hinge(
+    w:       world::World&,
+    x:       i32,
+    y:       i32,
+    z:       i32,
+    facing:  const u8[:],
+    click_x: f32,
+    click_z: f32,
+) -> const u8[:] {
+    var step_x: i32 = 0;
+    var step_z: i32 = 0;
+    var lx:     i32 = 0;
+    var lz:     i32 = 0;
+    var rx:     i32 = 0;
+    var rz:     i32 = 0;
+    if facing == "north" {
+        step_z = -1;
+        lx = -1;
+        rx = 1;
+    } else if facing == "south" {
+        step_z = 1;
+        lx = 1;
+        rx = -1;
+    } else if facing == "east" {
+        step_x = 1;
+        lz = -1;
+        rz = 1;
+    } else {
+        step_x = -1;
+        lz = 1;
+        rz = -1;
+    }
+
+    let lb_lo = world::get_block(w, x + lx, y, z + lz);
+    let lb_hi = world::get_block(w, x + lx, y + 1, z + lz);
+    let rb_lo = world::get_block(w, x + rx, y, z + rz);
+    let rb_hi = world::get_block(w, x + rx, y + 1, z + rz);
+
+    var score: i32 = 0;
+    if blocks::is_solid(lb_lo) && !is_door_block(lb_lo) { score--; }
+    if blocks::is_solid(lb_hi) && !is_door_block(lb_hi) { score--; }
+    if blocks::is_solid(rb_lo) && !is_door_block(rb_lo) { score++; }
+    if blocks::is_solid(rb_hi) && !is_door_block(rb_hi) { score++; }
+
+    var has_left_door = false;
+    if is_door_block(lb_lo) {
+        var lst: u8[>..] = [];
+        blocks::append_canonical_state(lb_lo, lst);
+        if redstone::has_sub(lst, "half=lower") { has_left_door = true; }
+    }
+    var has_right_door = false;
+    if is_door_block(rb_lo) {
+        var rst: u8[>..] = [];
+        blocks::append_canonical_state(rb_lo, rst);
+        if redstone::has_sub(rst, "half=lower") { has_right_door = true; }
+    }
+
+    if (!has_left_door || has_right_door) && score <= 0 {
+        if (!has_right_door || has_left_door) && score >= 0 {
+            let right_side = (step_x < 0 && click_z < 0.5)
+                || (step_x > 0 && click_z > 0.5)
+                || (step_z < 0 && click_x > 0.5)
+                || (step_z > 0 && click_x < 0.5);
+            return if right_side { "right" } else { "left" };
+        }
+        return "left";
+    }
+    return "right";
+}
+
+// Hand-toggle a door (rejects iron_door; syncs lower & upper halves preserving facing/hinge/powered).
+fn interact_door(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult {
+    var res = InteractResult {};
+    let cur = world::get_block(w, x, y, z);
+    if !is_door_block(cur) || is_iron_door(cur) { return res; }
+    let next, ok = redstone::toggle_bool_prop(cur, "open");
+    if !ok { return res; }
+    world::set_block(w, x, y, z, next);
+    let now_open = redstone::get_prop_bool(next, "open");
+    res.handled = true;
+    res.block_changed = true;
+    res.new_state = next;
+    res.trigger_redstone = true;
+
+    var st: u8[>..] = [];
+    blocks::append_canonical_state(cur, st);
+    let other_y = if redstone::has_sub(st, "half=lower") { y + 1 } else { y - 1 };
+    if other_y >= -64 && other_y <= 319 {
+        let other = world::get_block(w, x, other_y, z);
+        if is_door_block(other) {
+            let onext, ook = redstone::set_bool_prop(other, "open", now_open);
+            if ook {
+                world::set_block(w, x, other_y, z, onext);
+                res.has_second_block = true;
+                res.second_x = x;
+                res.second_y = other_y;
+                res.second_z = z;
+                res.second_state = onext;
+            }
+        }
+    }
+    if now_open {
+        set_result_sound(res, "minecraft:block.wooden_door.open", "random.door_open", 1.0, 1.0);
+    } else {
+        set_result_sound(res, "minecraft:block.wooden_door.close", "random.door_close", 1.0, 1.0);
+    }
+    return res;
+}
+
+// Hand-toggle a trapdoor (rejects iron_trapdoor).
+fn interact_trapdoor(w: world::World&, x: i32, y: i32, z: i32) -> InteractResult {
+    var res = InteractResult {};
+    let cur = world::get_block(w, x, y, z);
+    if !is_trapdoor_block(cur) || is_iron_trapdoor(cur) { return res; }
+    let next, ok = redstone::toggle_bool_prop(cur, "open");
+    if !ok { return res; }
+    world::set_block(w, x, y, z, next);
+    let now_open = redstone::get_prop_bool(next, "open");
+    res.handled = true;
+    res.block_changed = true;
+    res.new_state = next;
+    res.trigger_redstone = true;
+    if now_open {
+        set_result_sound(res, "minecraft:block.wooden_trapdoor.open", "open.wooden_trapdoor", 1.0, 1.0);
+    } else {
+        set_result_sound(res, "minecraft:block.wooden_trapdoor.close", "close.wooden_trapdoor", 1.0, 1.0);
+    }
+    return res;
+}
+
+fn opposite_cardinal(dir: const u8[:]) -> const u8[:] {
+    if dir == "north" { return "south"; }
+    if dir == "south" { return "north"; }
+    if dir == "east" { return "west"; }
+    if dir == "west" { return "east"; }
+    return "";
+}
+
+// Hand-toggle a fence gate (vanilla: opening flips facing to open away from player if opposite).
+fn interact_fence_gate(w: world::World&, x: i32, y: i32, z: i32, player_facing: const u8[:]) -> InteractResult {
+    var res = InteractResult {};
+    let cur = world::get_block(w, x, y, z);
+    if !is_fence_gate_block(cur) { return res; }
+    let was_open = redstone::get_prop_bool(cur, "open");
+    var updated = cur;
+    if !was_open && player_facing.len > 0 {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(cur, st);
+        var cur_facing: u8[>..] = [];
+        if redstone::get_prop_value(st, "facing", cur_facing) {
+            if cur_facing == opposite_cardinal(player_facing) {
+                let fnext, fok = redstone::set_prop_str(updated, "facing", player_facing);
+                if fok { updated = fnext; }
+            }
+        }
+    }
+    let next, ok = redstone::set_bool_prop(updated, "open", !was_open);
+    if !ok { return res; }
+    world::set_block(w, x, y, z, next);
+    res.handled = true;
+    res.block_changed = true;
+    res.new_state = next;
+    res.trigger_redstone = true;
+    if !was_open {
+        set_result_sound(res, "minecraft:block.fence_gate.open", "open.fence_gate", 1.0, 1.0);
+    } else {
+        set_result_sound(res, "minecraft:block.fence_gate.close", "close.fence_gate", 1.0, 1.0);
+    }
+    return res;
+}
+
+fn is_bed_block(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    var bname: u8[>..] = [];
+    blocks::append_name(id, bname);
+    return str_has_suffix(bname, "_bed");
+}
+
+// Exact vanilla Java 26.3 Overworld sleep eligibility window:
+//   - Thunder: anytime
+//   - Rain:    12010..23991
+//   - Clear:   12542..23459
+fn can_sleep_in_overworld(daytime: i64, phase: weather::Phase) -> bool {
+    if phase == weather::Phase.Thunder { return true; }
+    let tod = daytime % world::DAY_LENGTH_TICKS;
+    if phase == weather::Phase.Rain {
+        return tod >= 12010 && tod <= 23991;
+    }
+    return tod >= 12542 && tod <= 23459;
+}
+
+fn find_bed_other_half(cur: u16, x: i32, y: i32, z: i32) -> i32, i32, i32, bool {
+    var st: u8[>..] = [];
+    blocks::append_canonical_state(cur, st);
+    var dx: i32 = 0;
+    var dz: i32 = 0;
+    if redstone::has_sub(st, "facing=north") { dz = -1; }
+    else if redstone::has_sub(st, "facing=south") { dz = 1; }
+    else if redstone::has_sub(st, "facing=west") { dx = -1; }
+    else if redstone::has_sub(st, "facing=east") { dx = 1; }
+    else { return x, y, z, false; }
+
+    if redstone::has_sub(st, "part=foot") {
+        return x + dx, y, z + dz, true;
+    }
+    if redstone::has_sub(st, "part=head") {
+        return x - dx, y, z - dz, true;
+    }
+    return x, y, z, false;
+}
+
+// Vanilla Java 26.3 Bed interaction:
+//   - Nether / End: destroys both halves and triggers power-5.0 fiery explosion
+//   - Overworld: sets respawn point; starts sleep only at night or during thunderstorm; rejects if occupied
+fn interact_bed(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> InteractResult {
+    var res = InteractResult {};
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_bed_block(cur) { return res; }
+
+    // Nether & End: intentional game design explosion (power 5.0)
+    if dim != world::DIM_OVERWORLD {
+        world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+        res.handled = true;
+        res.block_changed = true;
+        res.new_state = blocks::AIR;
+        res.trigger_explosion = true;
+        res.explosion_power = 5.0;
+        let ox, oy, oz, has_other = find_bed_other_half(cur, x, y, z);
+        if has_other && is_bed_block(world::get_block_dim(w, dim, ox, oy, oz)) {
+            world::set_block_dim(w, dim, ox, oy, oz, blocks::AIR);
+            res.has_second_block = true;
+            res.second_x = ox;
+            res.second_y = oy;
+            res.second_z = oz;
+            res.second_state = blocks::AIR;
+        }
+        set_result_sound(res, "minecraft:entity.generic.explode", "random.explode", 4.0, 1.0);
+        return res;
+    }
+
+    if redstone::get_prop_bool(cur, "occupied") {
+        res.handled = true;
+        res.is_bed_occupied = true;
+        res.chat_message = copy_str64("This bed is occupied");
+        return res;
+    }
+
+    res.handled = true;
+    res.set_respawn = true;
+    if can_sleep_in_overworld(w.daytime, w.weather_state.phase) {
+        res.start_sleep = true;
+        res.chat_message = copy_str64("Respawn point set");
+    } else {
+        res.start_sleep = false;
+        res.chat_message = copy_str64("You can sleep only at night or during thunderstorms");
+    }
+    return res;
 }
 
 // --- Jukebox disc tracking ------------------------------------------------------------------
@@ -400,6 +853,7 @@ fn interact_functional_block(
             res.new_state = next_st;
             res.add_food = 2;
             res.add_saturation = 0.4;
+            res.trigger_redstone = true;
             set_result_sound(res, "minecraft:entity.generic.eat", "random.eat", 1.0, 1.0);
             return res;
         }
@@ -452,7 +906,7 @@ fn interact_functional_block(
         return res;
     }
 
-    // 3. Composter
+    // 3. Composter (levels 0..8, bonemeal pop at 8)
     if bname == "minecraft:composter" {
         let lvl = redstone::get_prop_int(cur, "level", 0);
         if lvl == 8 {
@@ -464,7 +918,19 @@ fn interact_functional_block(
                 res.new_state = next;
                 res.give_item_id = item::id_by_name("minecraft:bone_meal");
                 res.give_item_count = 1;
+                res.trigger_redstone = true;
                 set_result_sound(res, "minecraft:block.composter.empty", "block.composter.empty", 1.0, 1.0);
+                return res;
+            }
+        } else if lvl == 7 {
+            let next, ok = redstone::set_prop_int(cur, "level", 8);
+            if ok {
+                world::set_block(w, x, y, z, next);
+                res.handled = true;
+                res.block_changed = true;
+                res.new_state = next;
+                res.trigger_redstone = true;
+                set_result_sound(res, "minecraft:block.composter.ready", "block.composter.ready", 1.0, 1.0);
                 return res;
             }
         } else if lvl < 7 && is_compostable_item(iname) {
@@ -476,6 +942,7 @@ fn interact_functional_block(
                 res.block_changed = true;
                 res.new_state = next;
                 res.consume_held = true;
+                res.trigger_redstone = true;
                 if next_lvl == 8 {
                     set_result_sound(res, "minecraft:block.composter.ready", "block.composter.ready", 1.0, 1.0);
                 } else {
@@ -487,8 +954,12 @@ fn interact_functional_block(
         return res;
     }
 
-    // 4. Cauldrons (empty, water, lava, powder snow)
-    if bname == "minecraft:cauldron" {
+    // 4. Cauldrons (empty, water, lava, powder snow; levels 0..3)
+    if bname == "minecraft:cauldron"
+        || bname == "minecraft:water_cauldron"
+        || bname == "minecraft:lava_cauldron"
+        || bname == "minecraft:powder_snow_cauldron" {
+        // Bucket fill/replace works on any cauldron variant in vanilla Java 26.3
         if iname == "minecraft:water_bucket" {
             let ns = blocks::id_by_state_str("minecraft:water_cauldron[level=3]");
             if ns >= 0 {
@@ -497,6 +968,7 @@ fn interact_functional_block(
                 res.block_changed = true;
                 res.new_state = ns as u16;
                 res.replace_held_id = item::id_by_name("minecraft:bucket");
+                res.trigger_redstone = true;
                 set_result_sound(res, "minecraft:item.bucket.empty", "bucket.empty_water", 1.0, 1.0);
                 return res;
             }
@@ -508,6 +980,7 @@ fn interact_functional_block(
                 res.block_changed = true;
                 res.new_state = ns;
                 res.replace_held_id = item::id_by_name("minecraft:bucket");
+                res.trigger_redstone = true;
                 set_result_sound(res, "minecraft:item.bucket.empty_lava", "bucket.empty_lava", 1.0, 1.0);
                 return res;
             }
@@ -519,10 +992,14 @@ fn interact_functional_block(
                 res.block_changed = true;
                 res.new_state = ns as u16;
                 res.replace_held_id = item::id_by_name("minecraft:bucket");
+                res.trigger_redstone = true;
                 set_result_sound(res, "minecraft:item.bucket.empty_powder_snow", "bucket.empty_powder_snow", 1.0, 1.0);
                 return res;
             }
-        } else if iname == "minecraft:potion" {
+        }
+    }
+    if bname == "minecraft:cauldron" {
+        if iname == "minecraft:potion" {
             let ns = blocks::id_by_state_str("minecraft:water_cauldron[level=1]");
             if ns >= 0 {
                 world::set_block(w, x, y, z, ns as u16);
@@ -530,6 +1007,7 @@ fn interact_functional_block(
                 res.block_changed = true;
                 res.new_state = ns as u16;
                 res.replace_held_id = item::id_by_name("minecraft:glass_bottle");
+                res.trigger_redstone = true;
                 set_result_sound(res, "minecraft:item.bottle.empty", "bucket.empty_water", 1.0, 1.0);
                 return res;
             }
@@ -545,6 +1023,7 @@ fn interact_functional_block(
             res.block_changed = true;
             res.new_state = empty_c;
             res.replace_held_id = item::id_by_name("minecraft:water_bucket");
+            res.trigger_redstone = true;
             set_result_sound(res, "minecraft:item.bucket.fill", "bucket.fill_water", 1.0, 1.0);
             return res;
         } else if iname == "minecraft:glass_bottle" && lvl >= 1 {
@@ -558,6 +1037,7 @@ fn interact_functional_block(
             res.block_changed = true;
             res.new_state = next_st;
             res.replace_held_id = item::id_by_name("minecraft:potion");
+            res.trigger_redstone = true;
             set_result_sound(res, "minecraft:item.bottle.fill", "bucket.fill_water", 1.0, 1.0);
             return res;
         } else if iname == "minecraft:potion" && lvl < 3 {
@@ -568,6 +1048,7 @@ fn interact_functional_block(
                 res.block_changed = true;
                 res.new_state = ns;
                 res.replace_held_id = item::id_by_name("minecraft:glass_bottle");
+                res.trigger_redstone = true;
                 set_result_sound(res, "minecraft:item.bottle.empty", "bucket.empty_water", 1.0, 1.0);
                 return res;
             }
@@ -582,6 +1063,7 @@ fn interact_functional_block(
             res.block_changed = true;
             res.new_state = empty_c;
             res.replace_held_id = item::id_by_name("minecraft:lava_bucket");
+            res.trigger_redstone = true;
             set_result_sound(res, "minecraft:item.bucket.fill_lava", "bucket.fill_lava", 1.0, 1.0);
             return res;
         }
@@ -596,6 +1078,7 @@ fn interact_functional_block(
             res.block_changed = true;
             res.new_state = empty_c;
             res.replace_held_id = item::id_by_name("minecraft:powder_snow_bucket");
+            res.trigger_redstone = true;
             set_result_sound(res, "minecraft:item.bucket.fill_powder_snow", "bucket.fill_powder_snow", 1.0, 1.0);
             return res;
         }
@@ -888,17 +1371,19 @@ fn interact_functional_block(
         }
     }
 
-    // 16. Lectern (place / take book)
+    // 16. Lectern (place / take exact book item)
     if bname == "minecraft:lectern" {
         let has_book = redstone::get_prop_bool(cur, "has_book");
         if !has_book && (iname == "minecraft:writable_book" || iname == "minecraft:written_book") {
             let next, ok = redstone::set_bool_prop(cur, "has_book", true);
             if ok {
                 world::set_block(w, x, y, z, next);
+                store_lectern_book(x, y, z, held_item);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
                 res.consume_held = true;
+                res.trigger_redstone = true;
                 set_result_sound(res, "minecraft:item.book.put", "item.book.put", 1.0, 1.0);
                 return res;
             }
@@ -906,16 +1391,23 @@ fn interact_functional_block(
             let next, ok = redstone::set_bool_prop(cur, "has_book", false);
             if ok {
                 world::set_block(w, x, y, z, next);
+                let book_id = take_lectern_book(x, y, z);
                 res.handled = true;
                 res.block_changed = true;
                 res.new_state = next;
-                res.give_item_id = item::id_by_name("minecraft:writable_book");
+                res.give_item_id = book_id;
                 res.give_item_count = 1;
+                res.trigger_redstone = true;
                 set_result_sound(res, "minecraft:item.book.page_turn", "item.book.page_turn", 1.0, 1.0);
                 return res;
             }
         }
         return res;
+    }
+
+    // 16b. Beds (Overworld default; callers in Nether/End should call interact_bed with dim)
+    if str_has_suffix(bname, "_bed") {
+        return interact_bed(w, world::DIM_OVERWORLD, x, y, z);
     }
 
     // 17. Chiseled Bookshelf (insert / pickup books in slots 0..5)

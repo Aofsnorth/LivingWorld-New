@@ -1,0 +1,51 @@
+[
+  {
+    "name": "bp12_14_doors_trapdoors_gates_redstone",
+    "area": "12_interact",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 10 64 4 minecraft:oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]"},
+      {"action": "command", "cmd": "setblock 10 65 4 minecraft:oak_door[facing=north,half=upper,hinge=left,open=false,powered=false]"},
+      {"action": "command", "cmd": "setblock 12 64 4 minecraft:iron_door[facing=north,half=lower,hinge=left,open=false,powered=false]"},
+      {"action": "command", "cmd": "setblock 12 65 4 minecraft:iron_door[facing=north,half=upper,hinge=left,open=false,powered=false]"},
+      {"action": "command", "cmd": "setblock 14 64 4 minecraft:oak_trapdoor[facing=north,half=bottom,open=false,powered=false,waterlogged=false]"},
+      {"action": "command", "cmd": "setblock 16 64 4 minecraft:oak_fence_gate[facing=north,in_wall=false,open=false,powered=false]"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "bp12_14_functional_blocks_and_dripleaf",
+    "area": "12_interact",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 10 64 8 minecraft:big_dripleaf[facing=north,tilt=none,waterlogged=false]"},
+      {"action": "command", "cmd": "setblock 12 64 8 minecraft:water_cauldron[level=3]"},
+      {"action": "command", "cmd": "setblock 13 64 8 minecraft:lava_cauldron"},
+      {"action": "command", "cmd": "setblock 14 64 8 minecraft:powder_snow_cauldron[level=3]"},
+      {"action": "command", "cmd": "setblock 15 64 8 minecraft:composter[level=8]"},
+      {"action": "command", "cmd": "setblock 16 64 8 minecraft:lectern[facing=north,has_book=false,powered=false]"},
+      {"action": "command", "cmd": "setblock 17 64 8 minecraft:jukebox[has_record=false]"},
+      {"action": "command", "cmd": "setblock 18 64 8 minecraft:flower_pot"},
+      {"action": "command", "cmd": "setblock 19 64 8 minecraft:cake[bites=0]"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "bp12_14_bed_and_mining_tiers",
+    "area": "12_interact",
+    "seed": 12345,
+    "steps": [
+      {"action": "command", "cmd": "setblock 10 64 12 minecraft:red_bed[facing=north,occupied=false,part=foot]"},
+      {"action": "command", "cmd": "setblock 10 64 11 minecraft:red_bed[facing=north,occupied=false,part=head]"},
+      {"action": "command", "cmd": "setblock 12 64 12 minecraft:stone"},
+      {"action": "command", "cmd": "setblock 13 64 12 minecraft:diamond_ore"},
+      {"action": "command", "cmd": "setblock 14 64 12 minecraft:obsidian"},
+      {"action": "command", "cmd": "setblock 15 64 12 minecraft:bedrock"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_pickaxe 1"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  }
+]

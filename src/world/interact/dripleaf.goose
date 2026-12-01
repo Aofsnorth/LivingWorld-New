@@ -76,6 +76,11 @@ fn is_big_dripleaf_full_tilt(id: u16) -> bool {
     return get_dripleaf_tilt_stage(id) == DRIPLEAF_FULL;
 }
 
+fn big_dripleaf_has_collision(id: u16) -> bool {
+    if !is_big_dripleaf(id) { return false; }
+    return get_dripleaf_tilt_stage(id) != DRIPLEAF_FULL;
+}
+
 fn is_dripleaf_powered(w: world::World&, x: i32, y: i32, z: i32) -> bool {
     return redstone::get_power_into_component(w, x, y, z, redstone::DIR_NONE) > 0;
 }
@@ -130,18 +135,50 @@ fn push_dripleaf_event(
     });
 }
 
-// Updates Big Dripleaf state when a player steps onto (`standing == true`) or off (`standing == false`) `(x, y, z)`.
-// Appends any block-state change + sound to `out_events` and returns true if the block changed.
-fn step_big_dripleaf(
+// Updates Big Dripleaf state when redstone neighbor power changes at `(x, y, z)`.
+// If powered while tilted, immediately resets to tilt=none and emits a tilt_up event.
+fn on_dripleaf_redstone_change(
     w:          world::World&,
+    dim:        i32,
+    x:          i32,
+    y:          i32,
+    z:          i32,
+    out_events: DripleafEvent[>..]&,
+) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    let idx = find_dripleaf_entry(dim, x, y, z);
+    if !is_big_dripleaf(cur) {
+        if idx >= 0 { remove_dripleaf_entry(idx); }
+        return false;
+    }
+    if !is_dripleaf_powered(w, x, y, z) {
+        return false;
+    }
+    if idx >= 0 { remove_dripleaf_entry(idx); }
+    if get_dripleaf_tilt_stage(cur) != DRIPLEAF_NONE {
+        let next, ok = redstone::set_prop_str(cur, "tilt", "none");
+        if ok {
+            world::set_block_dim(w, dim, x, y, z, next);
+            push_dripleaf_event(out_events, x, y, z, next, false);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Dimension-aware Big Dripleaf step handler (`standing == true` on, `false` off).
+// Appends any block-state change + sound to `out_events` and returns true if the block changed.
+fn step_big_dripleaf_dim(
+    w:          world::World&,
+    dim:        i32,
     x:          i32,
     y:          i32,
     z:          i32,
     standing:   bool,
     out_events: DripleafEvent[>..]&,
 ) -> bool {
-    let cur = world::get_block(w, x, y, z);
-    let idx = find_dripleaf_entry(world::DIM_OVERWORLD, x, y, z);
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    let idx = find_dripleaf_entry(dim, x, y, z);
     if !is_big_dripleaf(cur) {
         if idx >= 0 { remove_dripleaf_entry(idx); }
         return false;
@@ -155,7 +192,7 @@ fn step_big_dripleaf(
         if cur_stage != DRIPLEAF_NONE {
             let next, ok = redstone::set_prop_str(cur, "tilt", "none");
             if ok {
-                world::set_block(w, x, y, z, next);
+                world::set_block_dim(w, dim, x, y, z, next);
                 push_dripleaf_event(out_events, x, y, z, next, false);
                 return true;
             }
@@ -167,9 +204,9 @@ fn step_big_dripleaf(
         if cur_stage == DRIPLEAF_NONE {
             let next, ok = redstone::set_prop_str(cur, "tilt", "unstable");
             if !ok { return false; }
-            world::set_block(w, x, y, z, next);
+            world::set_block_dim(w, dim, x, y, z, next);
             let entry = DripleafEntry {
-                dim:       world::DIM_OVERWORLD,
+                dim:       dim,
                 x:         x,
                 y:         y,
                 z:         z,
@@ -189,6 +226,18 @@ fn step_big_dripleaf(
         }
         if idx >= 0 {
             g_dripleafs[idx].occupied = true;
+        } else if cur_stage == DRIPLEAF_UNSTABLE || cur_stage == DRIPLEAF_PARTIAL {
+            let delay = if cur_stage == DRIPLEAF_UNSTABLE { DRIPLEAF_UNSTABLE_TICKS } else { DRIPLEAF_PARTIAL_TICKS };
+            let entry = DripleafEntry {
+                dim:       dim,
+                x:         x,
+                y:         y,
+                z:         z,
+                stage:     cur_stage,
+                next_tick: w.age + delay,
+                occupied:  true,
+            };
+            if g_dripleafs.len < 128 { g_dripleafs.push(entry); } else { g_dripleafs[0] = entry; }
         }
         return false;
     }
@@ -196,17 +245,41 @@ fn step_big_dripleaf(
     // Player stepped off: reset immediately if unstable or partial; full tilt stays until 100-tick timer.
     if idx >= 0 {
         g_dripleafs[idx].occupied = false;
+    } else if cur_stage == DRIPLEAF_FULL {
+        let entry = DripleafEntry {
+            dim:       dim,
+            x:         x,
+            y:         y,
+            z:         z,
+            stage:     DRIPLEAF_FULL,
+            next_tick: w.age + DRIPLEAF_FULL_TICKS,
+            occupied:  false,
+        };
+        if g_dripleafs.len < 128 { g_dripleafs.push(entry); } else { g_dripleafs[0] = entry; }
     }
     if cur_stage == DRIPLEAF_UNSTABLE || cur_stage == DRIPLEAF_PARTIAL {
         if idx >= 0 { remove_dripleaf_entry(idx); }
         let next, ok = redstone::set_prop_str(cur, "tilt", "none");
         if ok {
-            world::set_block(w, x, y, z, next);
+            world::set_block_dim(w, dim, x, y, z, next);
             push_dripleaf_event(out_events, x, y, z, next, false);
             return true;
         }
     }
     return false;
+}
+
+// Updates Big Dripleaf state when a player steps onto (`standing == true`) or off (`standing == false`) `(x, y, z)`.
+// Appends any block-state change + sound to `out_events` and returns true if the block changed.
+fn step_big_dripleaf(
+    w:          world::World&,
+    x:          i32,
+    y:          i32,
+    z:          i32,
+    standing:   bool,
+    out_events: DripleafEvent[>..]&,
+) -> bool {
+    return step_big_dripleaf_dim(w, world::DIM_OVERWORLD, x, y, z, standing, out_events);
 }
 
 // Advances all active Big Dripleaf tilt timers on each world tick.
@@ -224,11 +297,13 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
             continue;
         }
         if is_dripleaf_powered(w, e.x, e.y, e.z) {
-            let next, ok = redstone::set_prop_str(cur, "tilt", "none");
-            if ok {
-                world::set_block_dim(w, e.dim, e.x, e.y, e.z, next);
-                push_dripleaf_event(out_events, e.x, e.y, e.z, next, false);
-                count++;
+            if get_dripleaf_tilt_stage(cur) != DRIPLEAF_NONE {
+                let next, ok = redstone::set_prop_str(cur, "tilt", "none");
+                if ok {
+                    world::set_block_dim(w, e.dim, e.x, e.y, e.z, next);
+                    push_dripleaf_event(out_events, e.x, e.y, e.z, next, false);
+                    count++;
+                }
             }
             remove_dripleaf_entry(i);
             i--;
