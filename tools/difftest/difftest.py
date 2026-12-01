@@ -44,6 +44,24 @@ JAVA_PROTOCOL = 777
 JAVA_VERSION = "26.3"
 JAVA_ORACLE_SHA1 = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c"
 
+DEFAULT_CONNECT_RETRIES = 5
+DEFAULT_CONNECT_BACKOFF_SEC = 0.25
+DEFAULT_COMMAND_DELAY_SEC = 0.02
+DEFAULT_BURST_SIZE = 16
+DEFAULT_BURST_COOLDOWN_SEC = 0.15
+DEFAULT_SCENARIO_DELAY_SEC = 0.10
+_TRANSIENT_SOCKET_ERRNOS = frozenset({10048, 10053, 10054, 10060, 10061, 104, 111})
+
+
+def _is_transient_socket_error(exc: BaseException) -> bool:
+    if isinstance(exc, (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError, socket.timeout)):
+        return True
+    if isinstance(exc, OSError):
+        err = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
+        if err in _TRANSIENT_SOCKET_ERRNOS:
+            return True
+    return False
+
 
 # ---------------------------------------------------------------------------
 # VarInt & Packet Framing Helpers (Java 26.3 / Protocol 777)
@@ -150,6 +168,7 @@ def _get_play_cb_packet_names() -> dict[int, str]:
             os.path.join(os.getcwd(), ".cache", "mc-26.3", "generated", "reports", "packets.json"),
             os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".cache", "mc-26.3", "generated", "reports", "packets.json")),
             os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", ".cache", "mc-26.3", "generated", "reports", "packets.json")),
+            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "..", ".cache", "mc-26.3", "generated", "reports", "packets.json")),
         ]
         pkt_path = next((p for p in candidates if os.path.isfile(p)), "")
         if pkt_path:
@@ -174,6 +193,8 @@ class Java263Bot:
         username: str = "DiffBot",
         timeout: float = 10.0,
         capture_raw: bool = False,
+        connect_retries: int = DEFAULT_CONNECT_RETRIES,
+        connect_backoff: float = DEFAULT_CONNECT_BACKOFF_SEC,
     ):
         self.host = host
         self.port = port
@@ -181,7 +202,13 @@ class Java263Bot:
         self.capture_raw = capture_raw
         self.raw_packets: list[dict[str, str]] = []
         self._play_cb_names = _get_play_cb_packet_names() if capture_raw else {}
-        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock = self._connect_with_retry(
+            host,
+            port,
+            timeout=timeout,
+            retries=connect_retries,
+            backoff=connect_backoff,
+        )
         self.sock.settimeout(timeout)
         self.compression_threshold = -1
         self.state = "handshake"
@@ -206,9 +233,60 @@ class Java263Bot:
         self.disconnected_reason: str | None = None
         self._sent_player_loaded = False
 
+    @staticmethod
+    def _connect_with_retry(
+        host: str,
+        port: int,
+        timeout: float = 10.0,
+        retries: int = DEFAULT_CONNECT_RETRIES,
+        backoff: float = DEFAULT_CONNECT_BACKOFF_SEC,
+    ) -> socket.socket:
+        attempts = max(1, int(retries))
+        last_exc: BaseException | None = None
+        for attempt in range(attempts):
+            try:
+                sock = socket.create_connection((host, port), timeout=timeout)
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+                for opt in (socket.SO_RCVBUF, socket.SO_SNDBUF):
+                    try:
+                        sock.setsockopt(socket.SOL_SOCKET, opt, 262144)
+                    except OSError:
+                        pass
+                return sock
+            except BaseException as exc:
+                last_exc = exc
+                if not _is_transient_socket_error(exc) or attempt + 1 >= attempts:
+                    raise
+                time.sleep(min(1.5, max(0.05, float(backoff)) * (attempt + 1)))
+        assert last_exc is not None
+        raise last_exc
+
     def close(self):
+        sock = getattr(self, "sock", None)
+        if sock is None:
+            return
         try:
-            self.sock.close()
+            sock.settimeout(0.01)
+            drained = 0
+            while drained < 262144:
+                try:
+                    chunk = sock.recv(16384)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                drained += len(chunk)
+        except Exception:
+            pass
+        try:
+            sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        try:
+            sock.close()
         except Exception:
             pass
 
@@ -220,6 +298,8 @@ class Java263Bot:
             self.rx_buf.extend(chunk)
 
     def send_packet(self, pid: int, payload: bytes = b""):
+        if self.state == "disconnected":
+            raise ConnectionResetError(self.disconnected_reason or "Socket already disconnected")
         inner = encode_varint(pid) + payload
         if self.compression_threshold >= 0:
             if len(inner) >= self.compression_threshold:
@@ -229,7 +309,14 @@ class Java263Bot:
                 frame = encode_varint(0) + inner
         else:
             frame = inner
-        self.sock.sendall(encode_varint(len(frame)) + frame)
+        try:
+            self.sock.sendall(encode_varint(len(frame)) + frame)
+        except OSError as exc:
+            if _is_transient_socket_error(exc):
+                if self.disconnected_reason is None:
+                    self.disconnected_reason = f"Socket send error: {exc}"
+                self.state = "disconnected"
+            raise
 
     def recv_packet(self) -> tuple[int, bytes]:
         # Do not consume the prefix or body until a complete frame is buffered.
@@ -315,14 +402,14 @@ class Java263Bot:
         return self.state == "play"
 
     def pump(self, duration_sec: float = 0.5):
-        end = time.time() + duration_sec
+        end = time.monotonic() + max(0.0, duration_sec)
         self.sock.settimeout(0.05)
-        while time.time() < end and self.state == "play":
+        while time.monotonic() < end and self.state == "play":
             try:
                 pid, data = self.recv_packet()
             except socket.timeout:
                 continue
-            except (EOFError, ConnectionResetError, ConnectionAbortedError) as exc:
+            except (EOFError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError) as exc:
                 if self.disconnected_reason is None:
                     self.disconnected_reason = f"Socket closed: {exc}"
                 self.state = "disconnected"
@@ -332,6 +419,32 @@ class Java263Bot:
             self.sock.settimeout(10.0)
         except OSError:
             pass
+
+    def drain(self, max_packets: int = 256) -> int:
+        """Drain immediately available play packets without blocking long."""
+        if self.state != "play":
+            return 0
+        drained = 0
+        self.sock.settimeout(0.005)
+        try:
+            while drained < max_packets and self.state == "play":
+                try:
+                    pid, data = self.recv_packet()
+                except socket.timeout:
+                    break
+                except (EOFError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError) as exc:
+                    if self.disconnected_reason is None:
+                        self.disconnected_reason = f"Socket closed: {exc}"
+                    self.state = "disconnected"
+                    break
+                self._handle_play_packet(pid, data)
+                drained += 1
+        finally:
+            try:
+                self.sock.settimeout(10.0)
+            except OSError:
+                pass
+        return drained
 
     def _handle_play_packet(self, pid: int, data: bytes):
         self.packet_counts[str(pid)] = self.packet_counts.get(str(pid), 0) + 1
@@ -532,10 +645,47 @@ def run_scenario_on_port(
     oracle: JavaOracleServer | None = None,
     oracle_step_ticks: int = 0,
     capture_raw: bool = False,
+    command_delay: float = DEFAULT_COMMAND_DELAY_SEC,
+    burst_size: int = DEFAULT_BURST_SIZE,
+    burst_cooldown: float = DEFAULT_BURST_COOLDOWN_SEC,
+    connect_retries: int = DEFAULT_CONNECT_RETRIES,
 ) -> dict:
-    bot = Java263Bot(host, port, username=scenario.get("username", "DiffBot"), capture_raw=capture_raw)
+    username = scenario.get("username", "DiffBot")
+    attempts = max(1, int(connect_retries))
+    bot: Java263Bot | None = None
+    last_login_err: str | None = None
+    for attempt in range(attempts):
+        candidate_bot: Java263Bot | None = None
+        try:
+            candidate_bot = Java263Bot(
+                host,
+                port,
+                username=username,
+                capture_raw=capture_raw,
+                connect_retries=connect_retries,
+            )
+            if candidate_bot.login():
+                bot = candidate_bot
+                break
+            last_login_err = candidate_bot.disconnected_reason or "login returned False"
+            candidate_bot.close()
+            if attempt + 1 >= attempts:
+                return {"ok": False, "error": f"Login failed: {last_login_err}", "snapshot": candidate_bot.snapshot()}
+        except (EOFError, OSError) as exc:
+            if candidate_bot is not None:
+                candidate_bot.close()
+            last_login_err = str(exc)
+            if not _is_transient_socket_error(exc) and not isinstance(exc, EOFError):
+                raise
+            if attempt + 1 >= attempts:
+                return {"ok": False, "error": f"Connect/login failed after {attempts} attempts: {last_login_err}", "snapshot": {"logged_in": False, "disconnected_reason": last_login_err}}
+        time.sleep(min(1.5, DEFAULT_CONNECT_BACKOFF_SEC * (attempt + 1)))
+
+    assert bot is not None
 
     def _advance(seconds: float = 0.25, explicit_ticks: int | None = None):
+        if bot.state != "play":
+            return
         if oracle is not None and (oracle_step_ticks > 0 or explicit_ticks is not None):
             ticks = explicit_ticks if explicit_ticks is not None else max(1, oracle_step_ticks)
             if ticks > 0:
@@ -545,8 +695,6 @@ def run_scenario_on_port(
             bot.pump(seconds)
 
     try:
-        if not bot.login():
-            return {"ok": False, "error": f"Login failed: {bot.disconnected_reason}", "snapshot": bot.snapshot()}
         if oracle is not None:
             try:
                 oracle.send_command(f"op {bot.username}")
@@ -558,61 +706,93 @@ def run_scenario_on_port(
                 oracle.tick_step(max(2, oracle_step_ticks))
         bot.pump(0.8)
         seq = 1
+        cmd_burst_count = 0
         for step in scenario.get("steps", []):
+            if bot.state != "play":
+                break
             act = step["action"]
             step_ticks = int(step["ticks"]) if "ticks" in step else None
-            if act == "wait":
-                wait_sec = float(step.get("seconds", 0.25))
-                if oracle is not None and oracle_step_ticks > 0:
-                    ticks = step_ticks if step_ticks is not None else max(oracle_step_ticks, round(wait_sec * 20))
-                    _advance(wait_sec, explicit_ticks=ticks)
-                else:
-                    bot.pump(wait_sec)
-            elif act == "tick_step":
-                ticks = step_ticks if step_ticks is not None else max(1, oracle_step_ticks or 1)
-                if oracle is not None:
-                    oracle.tick_step(ticks)
-                    bot.pump(0.15)
-                else:
-                    bot.pump(ticks * 0.05)
-            elif act == "move":
-                bot.move_to(step["x"], step["y"], step["z"], step.get("on_ground", True))
-                _advance(0.15, explicit_ticks=step_ticks)
-            elif act == "slot":
-                bot.select_hotbar_slot(int(step.get("slot", 0)))
-                _advance(0.05, explicit_ticks=step_ticks)
-            elif act == "dig":
-                bot.dig_block(step["x"], step["y"], step["z"], status=0, face=step.get("face", 1), seq=seq)
-                seq += 1
-                bot.dig_block(step["x"], step["y"], step["z"], status=2, face=step.get("face", 1), seq=seq)
-                seq += 1
-                _advance(0.25, explicit_ticks=step_ticks)
-            elif act in ("interact", "place"):
-                if "slot" in step:
-                    bot.select_hotbar_slot(int(step["slot"]))
-                bot.place_or_interact(step["x"], step["y"], step["z"], face=step.get("face", 1), seq=seq)
-                seq += 1
-                _advance(0.25, explicit_ticks=step_ticks)
-            elif act == "attack":
-                eid = int(step.get("entity_id", 0))
-                if eid == 0 and bot.entities:
-                    eid = int(next(iter(bot.entities.keys())))
-                if eid > 0:
-                    bot.attack_entity(eid)
-                _advance(0.25, explicit_ticks=step_ticks)
-            elif act == "container_click":
-                bot.container_click(
-                    int(step.get("window_id", 1)),
-                    int(step.get("slot", 0)),
-                    button=int(step.get("button", 0)),
-                    mode=int(step.get("mode", 0)),
-                )
-                _advance(0.2, explicit_ticks=step_ticks)
-            elif act == "command":
-                bot.send_command(step["cmd"])
-                _advance(0.25, explicit_ticks=step_ticks)
-        _advance(0.3)
-        return {"ok": True, "snapshot": bot.snapshot()}
+            try:
+                if act == "wait":
+                    cmd_burst_count = 0
+                    wait_sec = float(step.get("seconds", 0.25))
+                    if oracle is not None and oracle_step_ticks > 0:
+                        ticks = step_ticks if step_ticks is not None else max(oracle_step_ticks, round(wait_sec * 20))
+                        _advance(wait_sec, explicit_ticks=ticks)
+                    else:
+                        bot.pump(wait_sec)
+                elif act == "tick_step":
+                    cmd_burst_count = 0
+                    ticks = step_ticks if step_ticks is not None else max(1, oracle_step_ticks or 1)
+                    if oracle is not None:
+                        oracle.tick_step(ticks)
+                        bot.pump(0.15)
+                    else:
+                        bot.pump(ticks * 0.05)
+                elif act == "move":
+                    cmd_burst_count = 0
+                    bot.move_to(step["x"], step["y"], step["z"], step.get("on_ground", True))
+                    _advance(0.15, explicit_ticks=step_ticks)
+                elif act == "slot":
+                    bot.select_hotbar_slot(int(step.get("slot", 0)))
+                    _advance(0.05, explicit_ticks=step_ticks)
+                elif act == "dig":
+                    cmd_burst_count = 0
+                    bot.dig_block(step["x"], step["y"], step["z"], status=0, face=step.get("face", 1), seq=seq)
+                    seq += 1
+                    bot.dig_block(step["x"], step["y"], step["z"], status=2, face=step.get("face", 1), seq=seq)
+                    seq += 1
+                    _advance(0.25, explicit_ticks=step_ticks)
+                elif act in ("interact", "place"):
+                    cmd_burst_count = 0
+                    if "slot" in step:
+                        bot.select_hotbar_slot(int(step["slot"]))
+                    bot.place_or_interact(step["x"], step["y"], step["z"], face=step.get("face", 1), seq=seq)
+                    seq += 1
+                    _advance(0.25, explicit_ticks=step_ticks)
+                elif act == "attack":
+                    cmd_burst_count = 0
+                    eid = int(step.get("entity_id", 0))
+                    if eid == 0 and bot.entities:
+                        eid = int(next(iter(bot.entities.keys())))
+                    if eid > 0:
+                        bot.attack_entity(eid)
+                    _advance(0.25, explicit_ticks=step_ticks)
+                elif act == "container_click":
+                    cmd_burst_count = 0
+                    bot.container_click(
+                        int(step.get("window_id", 1)),
+                        int(step.get("slot", 0)),
+                        button=int(step.get("button", 0)),
+                        mode=int(step.get("mode", 0)),
+                    )
+                    _advance(0.2, explicit_ticks=step_ticks)
+                elif act == "command":
+                    if cmd_burst_count > 0:
+                        bot.drain()
+                        if command_delay > 0:
+                            time.sleep(command_delay)
+                    bot.send_command(step["cmd"])
+                    cmd_burst_count += 1
+                    _advance(0.25, explicit_ticks=step_ticks)
+                    if burst_size > 0 and cmd_burst_count % burst_size == 0 and bot.state == "play":
+                        if burst_cooldown > 0:
+                            bot.pump(burst_cooldown)
+                        else:
+                            bot.drain()
+            except (EOFError, OSError) as exc:
+                if _is_transient_socket_error(exc) or isinstance(exc, EOFError):
+                    if bot.disconnected_reason is None:
+                        bot.disconnected_reason = f"Socket error during {act}: {exc}"
+                    bot.state = "disconnected"
+                    break
+                raise
+        if bot.state == "play":
+            _advance(0.3)
+        res = {"ok": bot.state == "play", "snapshot": bot.snapshot()}
+        if bot.state != "play":
+            res["error"] = bot.disconnected_reason or "Disconnected during scenario"
+        return res
     finally:
         bot.close()
 
@@ -821,6 +1001,36 @@ def main():
         action="store_true",
         help="Record raw clientbound Java 26.3 play packets on scripted runs for runtime_coverage.py provenance",
     )
+    ap.add_argument(
+        "--command-delay",
+        type=float,
+        default=DEFAULT_COMMAND_DELAY_SEC,
+        help="Inter-command pacing delay in seconds for bursty scenarios (default: 0.02)",
+    )
+    ap.add_argument(
+        "--burst-size",
+        type=int,
+        default=DEFAULT_BURST_SIZE,
+        help="Pause and drain socket after this many consecutive commands (default: 16; 0 disables)",
+    )
+    ap.add_argument(
+        "--burst-cooldown",
+        type=float,
+        default=DEFAULT_BURST_COOLDOWN_SEC,
+        help="Socket pump cooldown in seconds after each command burst (default: 0.15)",
+    )
+    ap.add_argument(
+        "--scenario-delay",
+        type=float,
+        default=DEFAULT_SCENARIO_DELAY_SEC,
+        help="Cooldown delay in seconds between scenarios in a suite (default: 0.10)",
+    )
+    ap.add_argument(
+        "--connect-retries",
+        type=int,
+        default=DEFAULT_CONNECT_RETRIES,
+        help="Retries on transient TCP connect/reset errors like WinError 10054/10061 (default: 5)",
+    )
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
@@ -922,7 +1132,9 @@ def main():
             if not _wait_for_tcp_port(args.host, args.lw_port, timeout=30.0):
                 raise RuntimeError(f"LivingWorld server ({args.lw_bin}) did not listen on {args.host}:{args.lw_port}")
 
-        for sc in scenarios:
+        for sc_idx, sc in enumerate(scenarios):
+            if sc_idx > 0 and args.scenario_delay > 0:
+                time.sleep(args.scenario_delay)
             entry = {"name": sc["name"], "area": sc.get("area", "general"), "source": sc.get("_source", "")}
             entry["driver"] = sc.get("driver", "scripted")
             if sc.get("driver") == "java_drowning_feedback":
@@ -1034,6 +1246,10 @@ def main():
                         oracle=oracle,
                         oracle_step_ticks=args.oracle_step,
                         capture_raw=args.capture_raw,
+                        command_delay=args.command_delay,
+                        burst_size=args.burst_size,
+                        burst_cooldown=args.burst_cooldown,
+                        connect_retries=args.connect_retries,
                     )
                 if args.mode in ("both", "livingworld-only"):
                     entry["livingworld"] = run_scenario_on_port(
@@ -1041,6 +1257,10 @@ def main():
                         sc,
                         host=args.host,
                         capture_raw=args.capture_raw,
+                        command_delay=args.command_delay,
+                        burst_size=args.burst_size,
+                        burst_cooldown=args.burst_cooldown,
+                        connect_retries=args.connect_retries,
                     )
                     entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
                     total_diffs += len(entry["expect_failures"])
