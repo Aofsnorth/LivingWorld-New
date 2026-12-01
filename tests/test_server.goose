@@ -279,6 +279,7 @@ fn test_headless_cross_edition_smoke() {
     tries = 0;
     while world::get_block(w, 7, 4, 6) != blocks::AIR && tries < 1000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(world::get_block(w, 7, 4, 6) == blocks::AIR);
@@ -299,6 +300,7 @@ fn test_headless_cross_edition_smoke() {
     tries = 0;
     while world::get_block(w, 7, 4, 6) == blocks::AIR && tries < 1000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(world::get_block(w, 7, 4, 6) == blocks::COBBLESTONE);
@@ -319,6 +321,7 @@ fn test_headless_cross_edition_smoke() {
     tries = 0;
     while containers.chests.len == 0 && tries < 1000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(containers.chests.len >= 1);
@@ -338,6 +341,7 @@ fn test_headless_cross_edition_smoke() {
     tries = 0;
     while containers.furnaces.len == 0 && tries < 1000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(containers.furnaces.len >= 1);

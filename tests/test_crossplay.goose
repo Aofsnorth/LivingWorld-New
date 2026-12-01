@@ -319,6 +319,7 @@ fn test_java_tcp_slp_and_login() {
     tries = 0;
     while (pmgr.players[0].x != 14.5 || pmgr.players[0].z != -7.25) && tries < 2000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(pmgr.players[0].x == 14.5 && pmgr.players[0].z == -7.25);
@@ -351,6 +352,7 @@ fn test_java_tcp_slp_and_login() {
     tries = 0;
     while world::get_block(w, 15, 4, -7) != blocks::AIR && tries < 2000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(world::get_block(w, 15, 4, -7) == blocks::AIR);
@@ -377,6 +379,7 @@ fn test_java_tcp_slp_and_login() {
     tries = 0;
     while world::get_block(w, 15, 4, -7) == blocks::AIR && tries < 2000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(world::get_block(w, 15, 4, -7) == blocks::COBBLESTONE);
@@ -402,6 +405,7 @@ fn test_java_tcp_slp_and_login() {
     tries = 0;
     while containers.chests.len == 0 && tries < 2000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(containers.chests.len >= 1);
@@ -426,6 +430,7 @@ fn test_java_tcp_slp_and_login() {
     tries = 0;
     while containers.furnaces.len == 0 && tries < 2000 {
         java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        if (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(containers.furnaces.len >= 1);
