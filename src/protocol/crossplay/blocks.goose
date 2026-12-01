@@ -13,6 +13,9 @@ import world.world;
 
 // Bedrock falling blocks use center_y = feet_y + 0.49 on both AddActor and MoveActorDelta.
 const BEDROCK_FALLING_Y_OFFSET: f64 = 0.49;
+const CRACK_STAGE_CLEAR:        u8  = 10;
+const BEDROCK_CRACK_STAGE_STEP: i32 = 6553;
+const FURNACE_STATE_SPAN:       u16 = 7;
 
 fn broadcast_block_change(
     jsrv:            java_proto::Server&,
@@ -52,12 +55,12 @@ fn broadcast_block_crack(
     java_proto::broadcast_play(jsrv, jpkt);
 
     var bpkt: u8[>..] = [];
-    let ev_id: i32 = if stage >= 10 {
+    let ev_id: i32 = if stage >= CRACK_STAGE_CLEAR {
         bedrock_packets::LEVEL_EVENT_STOP_CRACK
     } else {
         bedrock_packets::LEVEL_EVENT_START_CRACK
     };
-    let data: i32 = if stage >= 10 { 0 } else { (stage as i32 + 1) * 6553 };
+    let data: i32 = if stage >= CRACK_STAGE_CLEAR { 0 } else { (stage as i32 + 1) * BEDROCK_CRACK_STAGE_STEP };
     bedrock_packets::encode_level_event(bpkt, ev_id, x, y, z, data);
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
 }
@@ -152,7 +155,7 @@ fn sync_furnace_block_states(
 ) -> i32 {
     var transitions: i32 = 0;
     let furn_lit_base = blocks::FURNACE_LIT;
-    let furn_max = furn_lit_base + 7;
+    let furn_max = furn_lit_base + FURNACE_STATE_SPAN;
     for f in containers.furnaces {
         if !f.active { continue; }
         let cur = world::get_block(w, f.x, f.y, f.z);
