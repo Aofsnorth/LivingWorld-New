@@ -85,7 +85,8 @@ fn nn_build_identity_attr(out: u8[>..]&) -> bool {
     let now_s = time_ns() / 1000000000;
     let exp_s = now_s + 86400 * 30;
 
-    // 1. Self-signed ES384 Server Identity JWT with x5u (SPKI DER base64, matching BDS 1.26.66.1) + cpk JWK
+    // 1. Self-signed ES384 Server Identity JWT matching real BDS 1.26.66.1 byte-for-byte
+    //    (header: {"alg":"ES384","x5u":"..."}, payload: {"cpk":{...},"exp":...,"iat":...})
     var spki_der: u8[>..] = [];
     var x5u_b64:  u8[>..] = [];
     if auth::p384_pub_to_spki(g_nn.op_pub, spki_der) && spki_der.len > 0 {
@@ -93,9 +94,9 @@ fn nn_build_identity_attr(out: u8[>..]&) -> bool {
     }
     var jwt_hdr_json: u8[>..] = [];
     if x5u_b64.len > 0 {
-        format(jwt_hdr_json, "{\"alg\":\"ES384\",\"typ\":\"JWT\",\"x5u\":\"", x5u_b64, "\"}");
+        format(jwt_hdr_json, "{\"alg\":\"ES384\",\"x5u\":\"", x5u_b64, "\"}");
     } else {
-        jwt_hdr_json.append("{\"alg\":\"ES384\",\"typ\":\"JWT\"}");
+        jwt_hdr_json.append("{\"alg\":\"ES384\"}");
     }
     var jwt_hdr_b64: u8[>..] = [];
     auth::base64url_encode(jwt_hdr_json, jwt_hdr_b64);
@@ -110,7 +111,7 @@ fn nn_build_identity_attr(out: u8[>..]&) -> bool {
         exp_s,
         ",\"iat\":",
         now_s,
-        ",\"iss\":\"livingworld\"}",
+        "}",
     );
     var jwt_pay_b64: u8[>..] = [];
     auth::base64url_encode(jwt_pay, jwt_pay_b64);
@@ -143,14 +144,14 @@ fn nn_build_identity_attr(out: u8[>..]&) -> bool {
     var fp_jws: u8[>..] = [];
     format(fp_jws, jws_hdr_b64, "..", jws_sig_b64);
 
-    // 3. Outer RFC 8827 envelope: base64({"idp":{"domain":"livingworld","protocol":"default"},"assertion":"{...}"})
+    // 3. Outer RFC 8827 envelope matching real BDS 1.26.66.1: base64({"idp":{"domain":"self","protocol":"default"},"assertion":"{...}"})
     var assertion_raw: u8[>..] = [];
-    format(assertion_raw, "{\"token\":\"", token, "\",\"fingerprints\":\"", fp_jws, "\"}");
+    format(assertion_raw, "{\"fingerprints\":\"", fp_jws, "\",\"token\":\"", token, "\"}");
 
     var envelope: u8[>..] = [];
-    envelope.append("{\"idp\":{\"domain\":\"livingworld\",\"protocol\":\"default\"},\"assertion\":");
+    envelope.append("{\"assertion\":");
     json::format_string(envelope, assertion_raw);
-    envelope.push('}');
+    envelope.append(",\"idp\":{\"domain\":\"self\",\"protocol\":\"default\"}}");
 
     auth::base64_std_encode(envelope, true, out);
     return true;
