@@ -1,11 +1,13 @@
 // Java Edition Play-state container click dispatcher and player/crafting-table click handler.
 namespace java_proto;
 
+import gameplay.blocks;
 import gameplay.item;
 import entity.drops;
 import gameplay.crafting;
 import gameplay.container;
 import world.world;
+import world.redstone;
 import entity.player;
 import protocol.java_packets;
 import protocol.java.types;
@@ -13,6 +15,55 @@ import protocol.java.transport;
 import protocol.java.play_actions_quickmove;
 import protocol.java.play_actions_slots;
 import protocol.java.play_actions_container_workstations;
+
+// Toggle a minecraft:barrel block's `open` blockstate property (preserving facing) and
+// broadcast the block update + barrel open/close sound when the state transitions.
+fn set_barrel_open_state(
+    s:    Server&,
+    w:    world::World&,
+    bx:   i32,
+    by:   i32,
+    bz:   i32,
+    open: bool,
+) -> bool {
+    let cur = world::get_block(w, bx, by, bz);
+    var bname: u8[>..] = [];
+    blocks::append_name(cur, bname);
+    if bname != "minecraft:barrel" { return false; }
+    let target_val: const u8[:] = if open { "true" } else { "false" };
+    let next_sid, changed = redstone::set_prop_str(cur, "open", target_val);
+    if !changed { return false; }
+    world::set_block(w, bx, by, bz, next_sid);
+    broadcast_block_update(s, bx, by, bz, next_sid);
+    var snd_pkt: u8[>..] = [];
+    let snd_name: const u8[:] = if open { "minecraft:block.barrel.open" } else { "minecraft:block.barrel.close" };
+    java_packets::encode_sound(snd_pkt, snd_name, SOUND_CAT_BLOCKS, bx + 0.5, by + 0.5, bz + 0.5, 0.5, 0.95, 0);
+    broadcast_play(s, snd_pkt);
+    return true;
+}
+
+// Close a previously opened minecraft:barrel for `c` (setting open=false) if no other
+// active Java connection currently has that same barrel open.
+fn close_open_barrel_for_conn(
+    s: Server&,
+    c: JavaConn&,
+    w: world::World&,
+) {
+    if c.open_window_id <= 0 { return; }
+    if c.open_window_type != MENU_TYPE_GENERIC_9X3 { return; }
+    let bx = c.open_bx;
+    let by = c.open_by;
+    let bz = c.open_bz;
+    for i in s.conns.len {
+        if s.conns[i].fd >= 0 && s.conns[i].fd != c.fd && s.conns[i].state == ConnState.Play
+            && s.conns[i].open_window_id > 0 && s.conns[i].open_window_type == MENU_TYPE_GENERIC_9X3
+            && s.conns[i].open_bx == bx && s.conns[i].open_by == by && s.conns[i].open_bz == bz
+        {
+            return;
+        }
+    }
+    let _ = set_barrel_open_state(s, w, bx, by, bz, false);
+}
 
 fn handle_player_or_crafting_click(
     s:             Server&,
