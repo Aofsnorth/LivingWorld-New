@@ -61,6 +61,7 @@ struct JavaConn {
     respawn_tick:          i64                = -1,
     receives_waypoints:    bool               = false,
     tracked_motion:        f64[3]             = [0.0; 3],
+    login_finished_sent:   bool               = false,
     cfg_known_packs_ack:   bool               = false,
     cfg_registries_sent:   bool               = false,
     cfg_wait_polls:        i32                = 0,

@@ -42,24 +42,48 @@ const POSE_STANDING:  i32 = 0;
 const POSE_SWIMMING:  i32 = 3;
 const POSE_CROUCHING: i32 = 5;
 
+// Handshake, Status & Login Packet IDs and Intents (exact 26.3 / Protocol 777)
+const SB_HS_INTENTION:    i32 = 0;
+const HS_INTENT_STATUS:   i32 = 1;
+const HS_INTENT_LOGIN:    i32 = 2;
+const HS_INTENT_TRANSFER: i32 = 3;
+
+const SB_STATUS_REQUEST:  i32 = 0;
+const SB_STATUS_PING:     i32 = 1;
+const CB_STATUS_RESPONSE: i32 = 0;
+const CB_STATUS_PONG:     i32 = 1;
+
+const CB_LOGIN_DISCONNECT:  i32 = 0;
+const CB_LOGIN_HELLO:       i32 = 1;
+const CB_LOGIN_FINISHED:    i32 = 2;
+const CB_LOGIN_COMPRESSION: i32 = 3;
+
+const SB_LOGIN_HELLO: i32 = 0;
+const SB_LOGIN_KEY:   i32 = 1;
+const SB_LOGIN_ACK:   i32 = 3;
+
 // Clientbound Configuration Packet IDs (exact 26.3 / Protocol 777)
-const CB_CFG_DISCONNECT:         i32 = 2;
-const CB_CFG_FINISH:             i32 = 3;
-const CB_CFG_KEEP_ALIVE:         i32 = 4;
-const CB_CFG_PING:               i32 = 5;
-const CB_CFG_REGISTRY_DATA:      i32 = 7;
-const CB_CFG_RESOURCE_PACK_POP:  i32 = 8;
-const CB_CFG_RESOURCE_PACK_PUSH: i32 = 9;
-const CB_CFG_UPDATE_TAGS:        i32 = 14;
-const CB_CFG_KNOWN_PACKS:        i32 = 15;
+const CB_CFG_COOKIE_REQUEST:          i32 = 0;
+const CB_CFG_CUSTOM_PAYLOAD:          i32 = 1;
+const CB_CFG_DISCONNECT:              i32 = 2;
+const CB_CFG_FINISH:                  i32 = 3;
+const CB_CFG_KEEP_ALIVE:              i32 = 4;
+const CB_CFG_PING:                    i32 = 5;
+const CB_CFG_REGISTRY_DATA:           i32 = 7;
+const CB_CFG_RESOURCE_PACK_POP:       i32 = 8;
+const CB_CFG_RESOURCE_PACK_PUSH:      i32 = 9;
+const CB_CFG_UPDATE_ENABLED_FEATURES: i32 = 13;
+const CB_CFG_UPDATE_TAGS:             i32 = 14;
+const CB_CFG_KNOWN_PACKS:             i32 = 15;
 
 // Serverbound Configuration Packet IDs (exact 26.3 / Protocol 777)
-const SB_CFG_CLIENT_INFO:   i32 = 0;
-const SB_CFG_FINISH:        i32 = 3;
-const SB_CFG_KEEP_ALIVE:    i32 = 4;
-const SB_CFG_PONG:          i32 = 5;
-const SB_CFG_RESOURCE_PACK: i32 = 6;
-const SB_CFG_KNOWN_PACKS:   i32 = 7;
+const SB_CFG_CLIENT_INFO:    i32 = 0;
+const SB_CFG_CUSTOM_PAYLOAD: i32 = 2;
+const SB_CFG_FINISH:         i32 = 3;
+const SB_CFG_KEEP_ALIVE:     i32 = 4;
+const SB_CFG_PONG:           i32 = 5;
+const SB_CFG_RESOURCE_PACK:  i32 = 6;
+const SB_CFG_KNOWN_PACKS:    i32 = 7;
 
 // Java 26.3 Serverbound ResourcePackResponse status codes
 const RP_STATUS_SUCCESSFULLY_LOADED: i32 = 0;
