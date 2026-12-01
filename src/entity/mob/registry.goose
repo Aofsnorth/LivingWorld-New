@@ -48,7 +48,7 @@ fn def_by_id(species_id: u8) -> MobDef {
             species_id:        MOB_HUSK, name: "minecraft:husk", max_health: 20.0,
             width:             0.6, height: 1.95, eye_height: 1.74,
             hostile:           true, neutral: false, move_speed: 0.35, wander_speed: 0.23, chase_speed: 0.35,
-            attack_dmg:        2.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 35.0,
+            attack_dmg:        3.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 35.0,
             burns_in_daylight: false, breaks_doors: true, baby_chance: 0.05,
             on_hit_effect:     player::EFFECT_HUNGER, on_hit_effect_amp: 0, on_hit_effect_ticks: 280,
             xp_drop:           5, is_undead: true, spawn_cat: SPAWN_CAT_HOSTILE,

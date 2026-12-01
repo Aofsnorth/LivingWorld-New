@@ -18,17 +18,19 @@ const ORIGIN_JAVA:    u8 = 1;
 const ORIGIN_BEDROCK: u8 = 2;
 
 struct Boat {
-    entity_id:     i32  = 0,
-    item_id:       u16  = 0,
-    is_chest_boat: bool = false,
-    wood_variant:  i32  = 0,
-    x:             f64  = 0.0,
-    y:             f64  = 0.0,
-    z:             f64  = 0.0,
-    yaw:           f32  = 0.0,
-    passenger_id:  i32  = -1,
-    damage:        f32  = 0.0,
-    alive:         bool = false,
+    entity_id:           i32  = 0,
+    item_id:             u16  = 0,
+    is_chest_boat:       bool = false,
+    wood_variant:        i32  = 0,
+    x:                   f64  = 0.0,
+    y:                   f64  = 0.0,
+    z:                   f64  = 0.0,
+    yaw:                 f32  = 0.0,
+    passenger_id:        i32  = -1,
+    second_passenger_id: i32  = -1,
+    bubble_ticks:        i32  = 0,
+    damage:              f32  = 0.0,
+    alive:               bool = false,
 }
 
 struct SyncEvent {
@@ -241,4 +243,60 @@ fn damage_boat(bidx: i64, amount: f32, instant_break: bool, origin: u8) -> bool,
         z:            bz,
     });
     return true, old_rider, drop_item, bx, by, bz;
+}
+
+// --- MB13: 2-Passenger Boats, Surface Friction (Ice/Blue Ice/Water/Land) & Bubble Column Sink ---
+
+const BOAT_FRICTION_LAND:     f64 = 0.45;
+const BOAT_FRICTION_WATER:    f64 = 0.90;
+const BOAT_FRICTION_ICE:      f64 = 0.98;
+const BOAT_FRICTION_BLUE_ICE: f64 = 0.989;
+const BOAT_BUBBLE_SINK_TICKS: i32 = 60;
+
+fn boat_surface_friction(block_name: const u8[:]) -> f64 {
+    if block_name == "minecraft:blue_ice" || block_name == "blue_ice" { return BOAT_FRICTION_BLUE_ICE; }
+    if block_name == "minecraft:ice" || block_name == "ice"
+        || block_name == "minecraft:packed_ice" || block_name == "packed_ice"
+        || block_name == "minecraft:frosted_ice" || block_name == "frosted_ice" {
+        return BOAT_FRICTION_ICE;
+    }
+    if block_name == "minecraft:water" || block_name == "water" { return BOAT_FRICTION_WATER; }
+    return BOAT_FRICTION_LAND;
+}
+
+fn passenger_count(bidx: i64) -> i32 {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return 0; }
+    var cnt: i32 = 0;
+    if g_boats[bidx].passenger_id > 0 { cnt++; }
+    if g_boats[bidx].second_passenger_id > 0 { cnt++; }
+    return cnt;
+}
+
+// Mounts a second passenger in a regular boat (chest boats only allow 1 passenger in vanilla).
+fn mount_passenger(bidx: i64, entity_eid: i32, origin: u8) -> bool {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive || entity_eid <= 0 { return false; }
+    if g_boats[bidx].passenger_id <= 0 {
+        return mount(bidx, entity_eid, origin);
+    }
+    if g_boats[bidx].is_chest_boat || g_boats[bidx].second_passenger_id > 0 { return false; }
+    if g_boats[bidx].passenger_id == entity_eid { return false; }
+    g_boats[bidx].second_passenger_id = entity_eid;
+    return true;
+}
+
+// Vanilla bubble column sink: after 60 ticks in a bubble column, boat ejects all passengers and sinks.
+fn tick_bubble_column(bidx: i64, in_bubble_column: bool) -> bool {
+    if bidx < 0 || bidx >= g_boats.len || !g_boats[bidx].alive { return false; }
+    if !in_bubble_column {
+        g_boats[bidx].bubble_ticks = 0;
+        return false;
+    }
+    g_boats[bidx].bubble_ticks++;
+    if g_boats[bidx].bubble_ticks >= BOAT_BUBBLE_SINK_TICKS {
+        g_boats[bidx].passenger_id = -1;
+        g_boats[bidx].second_passenger_id = -1;
+        g_boats[bidx].bubble_ticks = 0;
+        return true;
+    }
+    return false;
 }

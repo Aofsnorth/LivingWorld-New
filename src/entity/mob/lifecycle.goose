@@ -42,8 +42,7 @@ fn spawn_with_options(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u
     let eff_size = if size > 0 { size } else if def.default_size > 0 { def.default_size } else { 1 };
     var hp = def.max_health;
     if (species_id == MOB_SLIME || species_id == MOB_MAGMA_CUBE) && eff_size > 0 {
-        hp = (eff_size as f32) * eff_size * 4.0;
-        if hp > 16.0 { hp = 16.0; }
+        hp = (eff_size as f32) * eff_size;
     }
     let fresh = MobEntity {
         entity_id:  id,

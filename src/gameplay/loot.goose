@@ -339,3 +339,81 @@ fn eval_mob_loot_with_looting(kind_id: u8, looting_level: i32, r: rng&) -> LootD
 fn eval_mob_loot(kind_id: u8, r: rng&) -> LootDrop {
     return eval_mob_loot_with_looting(kind_id, 0, r);
 }
+
+// --- MB12: Official 26.3 Mob Loot Predicates (killed_by_player, on_fire smelting, equipment drops, doMobLoot) ---
+
+const EQUIP_BASE_DROP_BPS:    i32 = 850; // 8.5%
+const EQUIP_LOOTING_STEP_BPS: i32 = 100; // +1% per Looting level
+
+fn smelt_food_item(item_id: u16) -> u16 {
+    if item_id == item::ITEM_AIR { return item_id; }
+    var name: u8[>..] = [];
+    item::append_name(item_id, name);
+    if name == "minecraft:beef" { return item::id_by_name("minecraft:cooked_beef"); }
+    if name == "minecraft:porkchop" { return item::id_by_name("minecraft:cooked_porkchop"); }
+    if name == "minecraft:mutton" { return item::id_by_name("minecraft:cooked_mutton"); }
+    if name == "minecraft:chicken" { return item::id_by_name("minecraft:cooked_chicken"); }
+    if name == "minecraft:rabbit" { return item::id_by_name("minecraft:cooked_rabbit"); }
+    if name == "minecraft:cod" { return item::id_by_name("minecraft:cooked_cod"); }
+    if name == "minecraft:salmon" { return item::id_by_name("minecraft:cooked_salmon"); }
+    return item_id;
+}
+
+fn is_player_kill_only_item(item_id: u16) -> bool {
+    if item_id == item::ITEM_AIR { return false; }
+    var name: u8[>..] = [];
+    item::append_name(item_id, name);
+    return name == "minecraft:blaze_rod"
+        || name == "minecraft:spider_eye"
+        || name == "minecraft:rabbit_foot"
+        || name == "minecraft:wither_skeleton_skull";
+}
+
+// Vanilla 26.3 equipment drop roll: 100% if picked up from ground, else 8.5% + 1% per Looting level.
+fn should_drop_equipment(picked_up_loot: bool, looting_level: i32, r: rng&) -> bool {
+    if picked_up_loot { return true; }
+    let lvl = if looting_level < 0 { 0 } else { looting_level };
+    let bps = EQUIP_BASE_DROP_BPS + lvl * EQUIP_LOOTING_STEP_BPS;
+    if bps >= 10000 { return true; }
+    return (r.rand_int(10000) as i32) < bps;
+}
+
+// Full vanilla 26.3 mob loot evaluator enforcing doMobLoot, killed_by_player, on_fire smelting,
+// Looting enchantment, and naturally spawned equipment XP (+1..3 per piece).
+fn eval_mob_loot_full(
+    kind_id:             u8,
+    looting_level:       i32,
+    killed_by_player:    bool,
+    on_fire:             bool,
+    do_mob_loot:         bool,
+    natural_equip_count: i32,
+    r:                   rng&,
+    out_drops:           item::ItemStack[>..]&,
+) -> i32 {
+    if !do_mob_loot {
+        return 0;
+    }
+    var raw: item::ItemStack[>..] = [];
+    let base_xp = eval_mob_loot_all_with_looting(kind_id, looting_level, r, raw);
+    for d in raw {
+        if !killed_by_player && is_player_kill_only_item(d.item_id) {
+            continue;
+        }
+        var out_id = d.item_id;
+        if on_fire {
+            let cooked = smelt_food_item(out_id);
+            if cooked != item::ITEM_AIR {
+                out_id = cooked;
+            }
+        }
+        out_drops.push(item::ItemStack { item_id: out_id, count: d.count });
+    }
+    if !killed_by_player {
+        return 0;
+    }
+    var xp = base_xp;
+    for _ in natural_equip_count {
+        xp += 1 + (r.rand_int(3) as i32);
+    }
+    return xp;
+}

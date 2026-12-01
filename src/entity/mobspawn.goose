@@ -230,3 +230,120 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
     }
     return spawned;
 }
+
+// --- MB11: Official 26.3 7-Category Caps, Despawn Spheres (32/128), Slime Chunks, Spawners & Trial Spawners ---
+
+const CAP_MONSTER:               i32 = 70;
+const CAP_AXOLOTLS:              i32 = 5;
+const CAP_UNDERGROUND_WATER:     i32 = 5;
+const CAP_WATER_CREATURE:        i32 = 5;
+const CAP_WATER_AMBIENT:         i32 = 20;
+const DESPAWN_SOFT_RADIUS_SQ:    f64 = 1024.0;   // 32^2
+const DESPAWN_INSTANT_RADIUS_SQ: f64 = 16384.0;  // 128^2
+const DESPAWN_NO_ACTION_TICKS:   i32 = 600;
+const DESPAWN_RANDOM_DENOM:      i32 = 800;
+const SPAWNER_ACTIVATION_SQ:     f64 = 256.0;    // 16^2
+const SPAWNER_MIN_DELAY:         i32 = 200;
+const SPAWNER_MAX_DELAY:         i32 = 799;
+const SPAWNER_MAX_NEARBY:        i32 = 6;
+const TRIAL_SPAWNER_RANGE_SQ:    f64 = 196.0;    // 14^2
+const TRIAL_SPAWNER_COOLDOWN:    i32 = 36000;    // 30 minutes
+
+// Exact Java 26.3 chunk-scaled mob cap: (category_cap * spawnable_chunks) / 289.
+fn java_category_cap(base_cap: i32, spawnable_chunks: i32) -> i32 {
+    if spawnable_chunks <= 0 { return 0; }
+    return (base_cap * spawnable_chunks) / 289;
+}
+
+// Vanilla 26.3 despawn sphere check:
+// - Persistent mobs (named, tamed, riding, picked-up gear) never despawn.
+// - >128 blocks from nearest player: instant despawn.
+// - >32 blocks & no_action_ticks >= 600: 1/800 chance per tick.
+fn should_despawn_mob(nearest_dist_sq: f64, no_action_ticks: i32, persistent: bool, r: rng&) -> bool {
+    if persistent { return false; }
+    if nearest_dist_sq > DESPAWN_INSTANT_RADIUS_SQ { return true; }
+    if nearest_dist_sq > DESPAWN_SOFT_RADIUS_SQ && no_action_ticks >= DESPAWN_NO_ACTION_TICKS {
+        return r.rand_int(DESPAWN_RANDOM_DENOM) == 0;
+    }
+    return false;
+}
+
+// Official Java 26.3 Slime Chunk formula (java.util.Random seeded with chunk hash).
+fn is_slime_chunk(world_seed: i64, cx: i32, cz: i32) -> bool {
+    let x = cx as i64;
+    let z = cz as i64;
+    let h = world_seed
+        + (x * x * 4987142)
+        + (x * 5947611)
+        + (z * z * 4392871)
+        + (z * 389711);
+    let seed_val = (h ^ 987234911) ^ 25214903917;
+    let state = (seed_val & 281474976710655) as u64;
+    // One java.util.Random.nextInt(10) step (next(31) % 10)
+    let next_state = (state * 25214903917 + 11) & 281474976710655;
+    let bits = (next_state >> 17) as i32;
+    return (bits % 10) == 0;
+}
+
+struct MonsterSpawner {
+    delay:       i32 = 20,
+    min_delay:   i32 = SPAWNER_MIN_DELAY,
+    max_delay:   i32 = SPAWNER_MAX_DELAY,
+    spawn_count: i32 = 4,
+    max_nearby:  i32 = SPAWNER_MAX_NEARBY,
+}
+
+// Returns number of spawn attempts to execute on this tick (0 if inactive/capped/waiting).
+fn tick_monster_spawner(sp: MonsterSpawner&, nearest_player_dist_sq: f64, nearby_same: i32, r: rng&) -> i32 {
+    if nearest_player_dist_sq > SPAWNER_ACTIVATION_SQ { return 0; }
+    if sp.delay > 0 {
+        sp.delay--;
+        return 0;
+    }
+    let span = sp.max_delay - sp.min_delay;
+    sp.delay = sp.min_delay + (if span > 0 { r.rand_int(span + 1) as i32 } else { 0 });
+    if nearby_same >= sp.max_nearby { return 0; }
+    return sp.spawn_count;
+}
+
+struct TrialSpawner {
+    ominous:           bool = false,
+    base_total_mobs:   i32  = 6,
+    extra_per_player:  i32  = 2,
+    base_simultaneous: i32  = 2,
+    sim_per_player:    i32  = 1,
+    spawned_total:     i32  = 0,
+    killed_total:      i32  = 0,
+    cooldown_ticks:    i32  = 0,
+    loot_ejected:      bool = false,
+}
+
+fn trial_spawner_target_mobs(ts: TrialSpawner&, active_players: i32) -> i32 {
+    let p = if active_players < 1 { 1 } else { active_players };
+    return ts.base_total_mobs + ts.extra_per_player * (p - 1);
+}
+
+fn trial_spawner_max_simultaneous(ts: TrialSpawner&, active_players: i32) -> i32 {
+    let p = if active_players < 1 { 1 } else { active_players };
+    return ts.base_simultaneous + ts.sim_per_player * (p - 1);
+}
+
+// Advances Trial Spawner completion/cooldown; returns true on the tick it ejects reward loot.
+fn tick_trial_spawner_completion(ts: TrialSpawner&, active_players: i32) -> bool {
+    if ts.cooldown_ticks > 0 {
+        ts.cooldown_ticks--;
+        if ts.cooldown_ticks == 0 {
+            ts.spawned_total = 0;
+            ts.killed_total = 0;
+            ts.loot_ejected = false;
+        }
+        return false;
+    }
+    let target = trial_spawner_target_mobs(ts, active_players);
+    if !ts.loot_ejected && ts.spawned_total >= target && ts.killed_total >= target {
+        ts.loot_ejected = true;
+        ts.cooldown_ticks = TRIAL_SPAWNER_COOLDOWN;
+        return true;
+    }
+    return false;
+}

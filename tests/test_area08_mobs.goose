@@ -13,6 +13,7 @@ import lw.core.version;
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.gameplay.loot;
 import lw.world.chunk;
 import lw.world.terrain;
 import lw.world.world;
@@ -22,6 +23,8 @@ import lw.entity.mob;
 import lw.entity.mobspawn;
 import lw.entity.pathfind;
 import lw.entity.spatial;
+import lw.entity.boat;
+import lw.entity.vehicle.minecart;
 
 fn run_all() {
     test_mob_registry_tags_and_attributes();
@@ -36,6 +39,11 @@ fn run_all() {
     test_ai_goal_priority_and_mutex_flags();
     test_brain_sensors_and_memory_expiration();
     test_astar_3d_node_costs_doors_fences_climbs_and_malus();
+    test_mb3_hostile_overworld_a();
+    test_mb4_hostile_overworld_b();
+    test_mb5_mb6_passive_shearing_milking_taming();
+    test_mb11_caps_despawn_slime_chunks_and_spawners();
+    test_mb12_mb13_loot_predicates_boats_and_mounts();
     print("[PASS] test_area08_mobs");
 }
 
@@ -899,4 +907,177 @@ fn test_astar_3d_node_costs_doors_fences_climbs_and_malus() {
     for wp in puddle_res.nodes {
         assert(!(wp.x == 40 && wp.z >= 19 && wp.z <= 21));
     }
+}
+
+fn test_mb3_hostile_overworld_a() {
+    // Husk deals 3.0 damage on Normal; Slime HP is exact size*size (1/4/16).
+    assert(mob::def_by_id(mob::MOB_HUSK).attack_dmg == 3.0);
+    var s = mob::Store {};
+    let _ = mob::spawn_with_options(s, mob::MOB_SLIME, 0.0, 64.0, 0.0, 1, false);
+    let _ = mob::spawn_with_options(s, mob::MOB_SLIME, 2.0, 64.0, 0.0, 2, false);
+    let _ = mob::spawn_with_options(s, mob::MOB_SLIME, 4.0, 64.0, 0.0, 4, false);
+    assert(s.mobs[0].max_health == 1.0 && mob::slime_attack_damage(mob::MOB_SLIME, 1) == 0.0);
+    assert(s.mobs[1].max_health == 4.0 && mob::slime_attack_damage(mob::MOB_SLIME, 2) == 2.0);
+    assert(s.mobs[2].max_health == 16.0 && mob::slime_attack_damage(mob::MOB_SLIME, 4) == 4.0);
+    assert(mob::slime_attack_damage(mob::MOB_MAGMA_CUBE, 4) == 6.0);
+
+    // Zombie -> Drowned & Husk -> Zombie underwater conversion (600 + 300 ticks).
+    var dc = mob::DrownConvertState { species: mob::MOB_HUSK };
+    var converted = false;
+    var next_sp: u8 = mob::MOB_HUSK;
+    for _ in 900 {
+        let c, sp = mob::tick_underwater_conversion(dc, true);
+        if c { converted = true; next_sp = sp; }
+    }
+    assert(converted && next_sp == mob::MOB_ZOMBIE);
+    for _ in 900 {
+        let c, sp = mob::tick_underwater_conversion(dc, true);
+        if c { next_sp = sp; }
+    }
+    assert(next_sp == mob::MOB_DROWNED);
+
+    // Skeleton / Bogged intervals, Creeper charged explosion, Spider daytime neutral, Cave Spider poison.
+    assert(mob::skeleton_attack_interval(mob::MOB_SKELETON, 2) == 40);
+    assert(mob::skeleton_attack_interval(mob::MOB_SKELETON, 3) == 20);
+    assert(mob::skeleton_attack_interval(mob::MOB_BOGGED, 2) == 70);
+    var fuse:    i32 = 0;
+    var exp_pwr: f32 = 0.0;
+    for _ in 30 {
+        let ok, p = mob::tick_creeper_fuse(fuse, 4.0, true, true);
+        if ok { exp_pwr = p; }
+    }
+    assert(exp_pwr == 6.0);
+    assert(!mob::is_spider_hostile(12, false) && mob::is_spider_hostile(12, true));
+    assert(mob::cave_spider_poison_ticks(1) == 0 && mob::cave_spider_poison_ticks(2) == 140 && mob::cave_spider_poison_ticks(3) == 300);
+}
+
+fn test_mb4_hostile_overworld_b() {
+    assert(!mob::enderman_is_stared_at(true, 1.0, 10.0, true));
+    assert(mob::enderman_is_stared_at(false, 0.999, 10.0, true));
+    var r = rng { 1234 };
+    assert(mob::witch_choose_attack_potion(100.0, 20.0, false, false, false, r) == mob::WitchPotionKind.Slowness);
+    assert(mob::witch_choose_attack_potion(16.0, 10.0, true, false, false, r) == mob::WitchPotionKind.Poison);
+    assert(mob::phantom_can_spawn_for_player(72000, true, true));
+    assert(!mob::phantom_can_spawn_for_player(71999, true, true));
+    assert(mob::silverfish_in_call_range(10, 5, -10) && !mob::silverfish_in_call_range(11, 0, 0));
+    assert(mob::breeze_deflects_projectile(true));
+
+    var wa = mob::WardenAnger {};
+    mob::warden_add_anger(wa, mob::WARDEN_ANGER_VIBRATION);
+    assert(!mob::warden_is_agitated(wa));
+    mob::warden_add_anger(wa, mob::WARDEN_ANGER_HURT);
+    assert(wa.anger == 135 && mob::warden_is_agitated(wa));
+    assert(mob::warden_can_sonic_boom(wa, 10.0, 5.0, 10.0));
+    assert(!mob::warden_can_sonic_boom(wa, 16.0, 0.0, 0.0));
+
+    let gnorm, gmag = mob::guardian_laser_damage(2);
+    assert(gnorm == 6.0 && gmag == 2.0);
+    var rav = mob::RavagerState { stun_ticks: 40, roar_ticks: 20 };
+    var roared = false;
+    for _ in 60 {
+        if mob::tick_ravager_stun(rav) { roared = true; }
+    }
+    assert(roared);
+}
+
+fn test_mb5_mb6_passive_shearing_milking_taming() {
+    var r = rng { 77 };
+    var sheared = false;
+    let wool = mob::shear_sheep(sheared, r);
+    assert(sheared && wool >= 1 && wool <= 3);
+    assert(mob::shear_sheep(sheared, r) == 0);
+    assert(mob::regrow_sheep_wool(sheared) && !sheared);
+    assert(mob::can_milk_species(mob::MOB_COW, false) && !mob::can_milk_species(mob::MOB_COW, true));
+
+    // Wolf taming -> 40 HP, Wolf armor 64 durability absorbs non-bypassing damage.
+    var w = mob::TamedWolf {};
+    var tamed = false;
+    for _ in 30 {
+        if mob::try_tame_wolf(w, 42, r) { tamed = true; break; }
+    }
+    assert(tamed && w.max_health == 40.0 && w.health == 40.0 && w.sitting);
+    w.armor_durability = mob::WOLF_ARMOR_MAX_DUR;
+    assert(mob::damage_tamed_wolf(w, 10.0, false) == 0.0 && w.armor_durability == 54 && w.health == 40.0);
+    assert(mob::damage_tamed_wolf(w, 5.0, true) == 5.0 && w.health == 35.0);
+
+    // Frog biome variants & Armadillo scute brushing.
+    assert(mob::frog_variant_for_temp(1.0) == mob::FrogVariant.Warm);
+    assert(mob::frog_variant_for_temp(0.1) == mob::FrogVariant.Cold);
+    assert(mob::frog_variant_for_temp(0.5) == mob::FrogVariant.Temperate);
+    var arma = mob::ArmadilloState {};
+    assert(mob::brush_armadillo(arma));
+}
+
+fn test_mb11_caps_despawn_slime_chunks_and_spawners() {
+    assert(mobspawn::java_category_cap(mobspawn::CAP_MONSTER, 289) == 70);
+    assert(mobspawn::java_category_cap(mobspawn::CAP_WATER_AMBIENT, 289) == 20);
+    var r = rng { 99 };
+    assert(mobspawn::should_despawn_mob(130.0 * 130.0, 0, false, r));
+    assert(!mobspawn::should_despawn_mob(130.0 * 130.0, 0, true, r));
+    assert(!mobspawn::should_despawn_mob(20.0 * 20.0, 1000, false, r));
+
+    // Slime chunk LCG is deterministic and ~10% density.
+    var slime_cnt: i32 = 0;
+    for cx in 20 {
+        for cz in 20 {
+            if mobspawn::is_slime_chunk(123456789, cx as i32, cz as i32) { slime_cnt++; }
+        }
+    }
+    assert(slime_cnt > 15 && slime_cnt < 75);
+
+    // MonsterSpawner 16b range & max 6 nearby cap.
+    var sp = mobspawn::MonsterSpawner { delay: 1 };
+    assert(mobspawn::tick_monster_spawner(sp, 300.0, 0, r) == 0); // out of 16b range
+    assert(mobspawn::tick_monster_spawner(sp, 100.0, 0, r) == 0); // delay 1 -> 0
+    assert(mobspawn::tick_monster_spawner(sp, 100.0, 6, r) == 0); // capped at 6
+    sp.delay = 0;
+    assert(mobspawn::tick_monster_spawner(sp, 100.0, 2, r) == 4);
+
+    // TrialSpawner player scaling & loot ejection + 36000t cooldown.
+    var ts = mobspawn::TrialSpawner {};
+    assert(mobspawn::trial_spawner_target_mobs(ts, 3) == 10);
+    assert(mobspawn::trial_spawner_max_simultaneous(ts, 3) == 4);
+    ts.spawned_total = 10;
+    ts.killed_total = 10;
+    assert(mobspawn::tick_trial_spawner_completion(ts, 3));
+    assert(ts.loot_ejected && ts.cooldown_ticks == 36000);
+}
+
+fn test_mb12_mb13_loot_predicates_boats_and_mounts() {
+    var r = rng { 55 };
+    // MB12: doMobLoot=false drops nothing; on_fire smelts beef->cooked_beef; equipment drop rules.
+    var drops: item::ItemStack[>..] = [];
+    let xp0 = loot::eval_mob_loot_full(0, 0, true, true, false, 0, r, drops);
+    assert(xp0 == 0 && drops.len == 0);
+    let cooked_beef = loot::smelt_food_item(item::id_by_name("minecraft:beef"));
+    assert(cooked_beef == item::id_by_name("minecraft:cooked_beef"));
+    assert(loot::should_drop_equipment(true, 0, r));
+    let xp_nonplayer = loot::eval_mob_loot_full(0, 0, false, false, true, 2, r, drops);
+    assert(xp_nonplayer == 0);
+
+    // MB13: 2-passenger boat, chest boat 1-passenger limit, ice friction, 60t bubble column sink.
+    boat::reset();
+    let eid = boat::spawn(item::id_by_name("minecraft:oak_boat"), false, 0, 0.0, 64.0, 0.0, 0.0, boat::ORIGIN_JAVA);
+    let bidx = boat::find_by_entity_id(eid);
+    assert(boat::mount_passenger(bidx, 101, boat::ORIGIN_JAVA));
+    assert(boat::mount_passenger(bidx, 102, boat::ORIGIN_JAVA));
+    assert(!boat::mount_passenger(bidx, 103, boat::ORIGIN_JAVA));
+    assert(boat::passenger_count(bidx) == 2);
+    assert(boat::boat_surface_friction("minecraft:blue_ice") == 0.989);
+    assert(boat::boat_surface_friction("minecraft:ice") == 0.98);
+    var sank = false;
+    for _ in 60 {
+        if boat::tick_bubble_column(bidx, true) { sank = true; }
+    }
+    assert(sank && boat::passenger_count(bidx) == 0);
+
+    // MB13: Horse jump bar, Pig/Strider boost, Camel dash.
+    assert(minecart::horse_jump_scale(100) == 1.0);
+    assert(abs(minecart::horse_jump_scale(45) - 0.6) < 0.0001);
+    var mt = minecart::BoostableMount { max_riders: 2 };
+    assert(minecart::trigger_stick_boost(mt, r));
+    assert(minecart::tick_stick_boost(mt) == 1.15);
+    assert(minecart::strider_move_speed(true, false) > minecart::strider_move_speed(false, false));
+    assert(minecart::trigger_camel_dash(mt, true) && mt.dash_cooldown == 55);
+    assert(!minecart::trigger_camel_dash(mt, true));
 }

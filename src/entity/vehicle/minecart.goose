@@ -9,6 +9,7 @@ import gameplay.item;
 import world.world;
 import entity.drops;
 import entity.player;
+import entity.vehicle.mount;
 
 const MINECART_GRAVITY:         f64 = 0.04;
 const MINECART_MAX_SPEED:       f64 = 0.4;
