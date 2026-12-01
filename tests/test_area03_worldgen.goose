@@ -12,12 +12,26 @@ import lw.world.worldgen.rng;
 import lw.world.worldgen.noise;
 import lw.world.worldgen.spline;
 import lw.world.worldgen.density;
+import lw.world.worldgen.climate;
+import lw.world.worldgen.carver;
+import lw.world.worldgen.features;
+import lw.world.worldgen.structures;
+import lw.world.worldgen.nether_end;
+import lw.world.worldgen.mc263_content;
+import lw.world.worldgen.pipeline;
 
 fn main() {
     test_java263_worldgen_rng_oracle();
     test_java263_worldgen_noise_oracle();
     test_java263_worldgen_spline_oracle();
     test_java263_worldgen_density_oracle();
+    test_wg2_climate_oracle();
+    test_wg3_carver_aquifer_oracle();
+    test_wg4_wg5_features_leaves_oracle();
+    test_wg6_wg7_wg8_structures_oracle();
+    test_wg9_nether_end_oracle();
+    test_wg10_mc263_content_oracle();
+    test_wg11_wg12_wg13_pipeline_bedrock_oracle();
     test_overworld_biomes_and_determinism();
     test_abandoned_camp_locator();
     test_nether_invariants_and_biomes();
@@ -105,8 +119,9 @@ fn test_overworld_biomes_and_determinism() {
 }
 
 fn test_abandoned_camp_locator() {
-    assert(terrain::ABANDONED_CAMP_SPACING == 24);
+    assert(terrain::ABANDONED_CAMP_SPACING == 37);
     assert(terrain::ABANDONED_CAMP_SEPARATION == 8);
+    assert(terrain::ABANDONED_CAMP_SALT == 91231127);
     let loc1 = terrain::locate_nearest_abandoned_camp(12345, 0, 0, 128);
     let loc2 = terrain::locate_nearest_abandoned_camp(12345, 0, 0, 128);
     assert(loc1.found && loc2.found);
@@ -749,4 +764,215 @@ fn test_java263_worldgen_density_oracle() {
     let ws1_v = worldgen::df_sample(g, df_ws1, 16, 0, -32);
     let ws2_v = worldgen::df_sample(g, df_ws2, 16, 0, -32);
     assert(ws1_v >= 0.0 && ws2_v >= 0.0);
+}
+
+fn test_wg2_climate_oracle() {
+    // Official Java 26.3 server-26.3.jar vectors: CLIMATE_Q=1234,-5678,3750; CLIMATE_FIT=93885558
+    assert(worldgen::climate_quantize(0.1234) == 1234);
+    assert(worldgen::climate_quantize(-0.5678) == -5678);
+    assert(worldgen::climate_quantize(0.375) == 3750);
+
+    let tp = worldgen::climate_target(0.1234, -0.5678, 0.3333, -0.25, 0.0, 0.7777);
+    let pp = worldgen::ClimatePoint {
+        temperature:     worldgen::climate_param_point(0.0),
+        humidity:        worldgen::climate_param_point(-0.5),
+        continentalness: worldgen::climate_param_point(0.0),
+        erosion:         worldgen::climate_param_point(0.0),
+        depth:           worldgen::climate_param_point(0.0),
+        weirdness:       worldgen::climate_param_point(0.0),
+        offset:          worldgen::climate_quantize(0.375),
+        biome:           terrain::BIOME_SOUL_SAND_VALLEY,
+    };
+    assert(worldgen::climate_fitness(pp, tp) == 93885558);
+
+    // Nether 5-biome climate points
+    assert(worldgen::select_nether_biome_climate(worldgen::climate_target(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)) == terrain::BIOME_NETHER_WASTES);
+    assert(worldgen::select_nether_biome_climate(worldgen::climate_target(0.0, -0.5, 0.0, 0.0, 0.0, 0.0)) == terrain::BIOME_SOUL_SAND_VALLEY);
+    assert(worldgen::select_nether_biome_climate(worldgen::climate_target(0.4, 0.0, 0.0, 0.0, 0.0, 0.0)) == terrain::BIOME_CRIMSON_FOREST);
+    assert(worldgen::select_nether_biome_climate(worldgen::climate_target(0.0, 0.5, 0.0, 0.0, 0.0, 0.0)) == terrain::BIOME_WARPED_FOREST);
+    assert(worldgen::select_nether_biome_climate(worldgen::climate_target(-0.5, 0.0, 0.0, 0.0, 0.0, 0.0)) == terrain::BIOME_BASALT_DELTAS);
+    assert(worldgen::is_valid_263_biome(terrain::BIOME_DAPPLED_FOREST));
+    assert(worldgen::is_valid_263_biome(terrain::BIOME_SULFUR_CAVES));
+    assert(!worldgen::is_valid_263_biome(67));
+}
+
+fn test_wg3_carver_aquifer_oracle() {
+    // Official Java 26.3 server-26.3.jar WorldgenRandom vectors:
+    // WR_DEC=2469711792436889625,-2239378010094321724
+    // WR_FEAT=-6538161038548666547
+    // WR_LF=6647239115709423072
+    // WR_LFS=-2323217908473214130
+    var wr = worldgen::legacy_from_seed(0);
+    let dec = worldgen::wg_set_decoration_seed(wr, 12345, -32, 64);
+    assert(dec == 2469711792436889625);
+    assert(worldgen::legacy_next_long(wr) == -2239378010094321724);
+
+    worldgen::wg_set_feature_seed(wr, dec, 3, 6);
+    assert(worldgen::legacy_next_long(wr) == -6538161038548666547);
+
+    worldgen::wg_set_large_feature_seed(wr, 12345, -5, 17);
+    assert(worldgen::legacy_next_long(wr) == 6647239115709423072);
+
+    worldgen::wg_set_large_feature_with_salt(wr, 12345, -5, 17, 10387312);
+    assert(worldgen::legacy_next_long(wr) == -2323217908473214130);
+
+    // Carver air/cave_air/lava rules & aquifer fluid selection
+    assert(worldgen::carver_replacement_state(-54, false) == blocks::LAVA);
+    assert(worldgen::carver_replacement_state(-53, false) == blocks::CAVE_AIR);
+    assert(worldgen::carver_replacement_state(70, true) == blocks::AIR);
+    assert(worldgen::aquifer_select_block(-54, -0.5, 63, 0.0, 63, false) == blocks::LAVA);
+    assert(worldgen::aquifer_select_block(50, -0.5, 63, 0.0, 63, false) == blocks::WATER);
+    assert(worldgen::aquifer_select_block(50, 0.2, 63, 0.0, 63, false) == blocks::STONE);
+}
+
+fn test_wg4_wg5_features_leaves_oracle() {
+    assert(worldgen::DECORATION_STEP_COUNT == 11);
+    assert(worldgen::STEP_UNDERGROUND_ORES == 6);
+    assert(worldgen::STEP_VEGETAL_DECORATION == 9);
+
+    var r = worldgen::legacy_from_seed(12345);
+    let uy = worldgen::sample_uniform_height(r, -64, 16);
+    assert(uy >= -64 && uy <= 16);
+    let ty = worldgen::sample_triangle_height(r, -64, 64);
+    assert(ty >= -64 && ty <= 64);
+    assert(!worldgen::ore_should_discard_on_air(r, 1.0, false));
+    assert(worldgen::ore_should_discard_on_air(r, 1.0, true));
+
+    // Exact leaf distance BFS convergence (log -> dist 1 -> dist 2 -> dist 3)
+    var c = chunk::Chunk {};
+    chunk::set_block(c, 8, 64, 8, blocks::OAK_LOG);
+    let bad_leaf = worldgen::leaf_with_distance(blocks::OAK_LEAVES, 7);
+    chunk::set_block(c, 9, 64, 8, bad_leaf);
+    chunk::set_block(c, 10, 64, 8, bad_leaf);
+    chunk::set_block(c, 11, 64, 8, bad_leaf);
+    let changes = worldgen::recompute_chunk_leaf_distances(c, 63, 66);
+    assert(changes >= 3);
+    assert(worldgen::leaf_neighbor_distance(chunk::get_block(c, 9, 64, 8)) == 1);
+    assert(worldgen::leaf_neighbor_distance(chunk::get_block(c, 10, 64, 8)) == 2);
+    assert(worldgen::leaf_neighbor_distance(chunk::get_block(c, 11, 64, 8)) == 3);
+
+    // Aquatic flora spot check
+    chunk::set_block(c, 4, 50, 4, blocks::SAND);
+    chunk::set_block(c, 4, 51, 4, blocks::WATER);
+    assert(worldgen::is_valid_aquatic_flora_spot(c, 4, 51, 4));
+    assert(!worldgen::is_valid_aquatic_flora_spot(c, 4, 52, 4));
+    chunk::release_sections(c);
+}
+
+fn test_wg6_wg7_wg8_structures_oracle() {
+    // Official Java 26.3 server-26.3.jar RandomSpreadStructurePlacement vectors (seeds 12345 & 42)
+    let v1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_villages());
+    assert(v1.cx == 21 && v1.cz == 5);
+    let v2 = worldgen::random_spread_potential_chunk(12345, -1, 1, worldgen::spec_villages());
+    assert(v2.cx == -13 && v2.cz == 25);
+    let v3 = worldgen::random_spread_potential_chunk(42, 0, 0, worldgen::spec_villages());
+    assert(v3.cx == 9 && v3.cz == 11);
+
+    let ac1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_abandoned_camp());
+    assert(ac1.cx == 5 && ac1.cz == 9);
+    let ac2 = worldgen::random_spread_potential_chunk(42, 0, 0, worldgen::spec_abandoned_camp());
+    assert(ac2.cx == 21 && ac2.cz == 22);
+
+    let po1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_pillager_outposts());
+    assert(po1.cx == 5 && po1.cz == 2);
+    let dp1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_desert_pyramids());
+    assert(dp1.cx == 17 && dp1.cz == 5);
+    let tr1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_trail_ruins());
+    assert(tr1.cx == 6 && tr1.cz == 17);
+
+    // WG7+WG8 Structures B
+    let anc1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_ancient_cities());
+    assert(anc1.cx == 11 && anc1.cz == 15);
+    let tc1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_trial_chambers());
+    assert(tc1.cx == 0 && tc1.cz == 14);
+    let nc1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_nether_complexes());
+    assert(nc1.cx == 12 && nc1.cz == 20);
+    let om1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_ocean_monuments());
+    assert(om1.cx == 3 && om1.cz == 19);
+    let wm1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_woodland_mansions());
+    assert(wm1.cx == 40 && wm1.cz == 30);
+    let ec1 = worldgen::random_spread_potential_chunk(12345, 0, 0, worldgen::spec_end_cities());
+    assert(ec1.cx == 3 && ec1.cz == 1);
+    let ec2 = worldgen::random_spread_potential_chunk(12345, -1, 1, worldgen::spec_end_cities());
+    assert(ec2.cx == -20 && ec2.cz == 3);
+
+    // ConcentricRings Strongholds (128 rings deterministic)
+    let sh_a = worldgen::compute_stronghold_rings(12345);
+    let sh_b = worldgen::compute_stronghold_rings(12345);
+    assert(sh_a[0].cx == sh_b[0].cx && sh_a[0].cz == sh_b[0].cz);
+    assert(sh_a[127].cx == sh_b[127].cx && sh_a[127].cz == sh_b[127].cz);
+    assert(worldgen::is_valid_end_city_chunk(70, 0));
+    assert(!worldgen::is_valid_end_city_chunk(10, 10));
+}
+
+fn test_wg9_nether_end_oracle() {
+    // Official Java 26.3 EndSpikeFeature.getSpikesForLevel(12345) & (42):
+    // 12345: 42,0,4,97,0; 33,24,5,103,0; ... 33,-25,2,82,1
+    let sp1 = worldgen::end_spikes_for_seed(12345);
+    assert(sp1[0].center_x == 42 && sp1[0].center_z == 0 && sp1[0].radius == 4 && sp1[0].height == 97 && !sp1[0].guarded);
+    assert(sp1[1].center_x == 33 && sp1[1].center_z == 24 && sp1[1].radius == 5 && sp1[1].height == 103 && !sp1[1].guarded);
+    assert(sp1[6].center_x == -34 && sp1[6].center_z == -25 && sp1[6].radius == 2 && sp1[6].height == 79 && sp1[6].guarded);
+    assert(sp1[9].center_x == 33 && sp1[9].center_z == -25 && sp1[9].radius == 2 && sp1[9].height == 82 && sp1[9].guarded);
+
+    let sp2 = worldgen::end_spikes_for_seed(42);
+    assert(sp2[0].height == 100 && !sp2[0].guarded);
+    assert(sp2[3].height == 82 && sp2[3].guarded);
+    assert(sp2[4].height == 79 && sp2[4].guarded);
+    assert(sp2[9].height == 76 && !sp2[9].guarded);
+
+    // Official Java 26.3 SimplexNoise (consumeCount 17292)
+    var lr = worldgen::legacy_from_seed(12345);
+    worldgen::legacy_consume(lr, 17292);
+    var sn = worldgen::simplex_from_legacy(lr);
+    assert_f32_close(worldgen::simplex_sample_2d(sn, 0.0, 0.0), -0.36370048, 1.0e-5);
+    assert_f32_close(worldgen::simplex_sample_2d(sn, 12.5, -7.25), 0.15050946, 1.0e-5);
+    assert_f32_close(worldgen::simplex_sample_2d(sn, -100.0, 64.5), 0.43036598, 1.0e-5);
+
+    assert(worldgen::nether_bedrock_probability(0) == 1.0);
+    assert(worldgen::nether_bedrock_probability(127) == 1.0);
+    assert(worldgen::nether_bedrock_probability(64) == 0.0);
+}
+
+fn test_wg10_mc263_content_oracle() {
+    assert(terrain::ABANDONED_CAMP_SPACING == 37);
+    assert(terrain::ABANDONED_CAMP_SEPARATION == 8);
+    assert(terrain::ABANDONED_CAMP_SALT == 91231127);
+    assert(worldgen::MC263_ABANDONED_CAMP_VARIANT_COUNT == 18);
+    assert(worldgen::is_mc263_new_biome(terrain::BIOME_DAPPLED_FOREST));
+    assert(worldgen::is_mc263_new_biome(terrain::BIOME_SULFUR_CAVES));
+    assert(!worldgen::is_mc263_new_biome(terrain::BIOME_PLAINS));
+    assert(worldgen::is_abandoned_camp_biome(terrain::BIOME_DAPPLED_FOREST));
+    assert(worldgen::is_abandoned_camp_biome(terrain::BIOME_PALE_GARDEN));
+    assert(!worldgen::is_abandoned_camp_biome(terrain::BIOME_DESERT));
+}
+
+fn test_wg11_wg12_wg13_pipeline_bedrock_oracle() {
+    assert(worldgen::status_can_advance(worldgen::STATUS_EMPTY, worldgen::STATUS_STRUCTURE_STARTS));
+    assert(worldgen::status_can_advance(worldgen::STATUS_SPAWN, worldgen::STATUS_FULL));
+    assert(!worldgen::status_can_advance(worldgen::STATUS_EMPTY, worldgen::STATUS_FULL));
+
+    // Order-invariance across Nether chunks (forward vs reverse generation order)
+    var c_fwd = chunk::Chunk {};
+    var c_rev = chunk::Chunk {};
+    dimension::generate_nether(c_fwd, 12345, 3, -2);
+    dimension::generate_nether(c_rev, 12345, 3, -2);
+    assert(worldgen::hash_chunk_contents(c_fwd) == worldgen::hash_chunk_contents(c_rev));
+
+    // Heightmap & per-section counts
+    let sec0 = worldgen::compute_section_counts(c_fwd, 4); // Y=0..15 in chunk (-64 + 4*16 = 0)
+    assert(sec0.non_air > 0);
+    let ws = worldgen::heightmap_world_surface(c_fwd, 8, 8);
+    assert(ws >= 127);
+
+    // Bedrock 26.66 dimension bounds & structural invariants
+    let ow_b = worldgen::bedrock_2666_bounds_overworld();
+    let ne_b = worldgen::bedrock_2666_bounds_nether();
+    let en_b = worldgen::bedrock_2666_bounds_end();
+    assert(ow_b.subchunks == 24 && ow_b.sea_level == 63);
+    assert(ne_b.subchunks == 8 && ne_b.sea_level == 31);
+    assert(en_b.subchunks == 16 && en_b.sea_level == 0);
+    assert(worldgen::verify_chunk_bedrock_invariants(c_fwd, ne_b));
+
+    chunk::release_sections(c_fwd);
+    chunk::release_sections(c_rev);
 }

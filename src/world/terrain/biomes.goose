@@ -76,10 +76,10 @@ const BIOME_WINDSWEPT_HILLS:          u8  = 64;
 const BIOME_WINDSWEPT_SAVANNA:        u8  = 65;
 const BIOME_WOODED_BADLANDS:          u8  = 66;
 
-// Java 26.3 "Wilderness Bound" structure locator metadata (abandoned_camp)
-const ABANDONED_CAMP_SPACING:    i32 = 24;
+// Java 26.3 "Wilderness Bound" structure locator metadata (abandoned_camp, data/minecraft/worldgen/structure_set/abandoned_camp.json)
+const ABANDONED_CAMP_SPACING:    i32 = 37;
 const ABANDONED_CAMP_SEPARATION: i32 = 8;
-const ABANDONED_CAMP_SALT:       u64 = 0x263A8C1D;
+const ABANDONED_CAMP_SALT:       u64 = 91231127;
 
 struct StructureLocation {
     found:   bool = false,
