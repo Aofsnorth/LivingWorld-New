@@ -1,5 +1,5 @@
 {
-  "index_sha256": "95989e27ca15f36b1c7721d84c2af7f714358589c46c2fea583b2c75685dfa96",
+  "index_sha256": "998f342c7c6feba4edcc1ed6b742d4fb34ebda8e40b64cf38ac32dd895b51b6d",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -42,6 +42,7 @@
       "src/entity/boss/wither.goose",
       "src/entity/combat_sim.goose",
       "src/entity/combat_sim/explosions.goose",
+      "src/entity/combat_sim/explosions_core.goose",
       "src/entity/combat_sim/projectiles.goose",
       "src/entity/combat_sim/projectiles_spawn.goose",
       "src/entity/combat_sim/types.goose",
@@ -51,6 +52,7 @@
       "src/entity/falling.goose",
       "src/entity/mob.goose",
       "src/entity/mob/brain.goose",
+      "src/entity/mob/brain_goals.goose",
       "src/entity/mob/golem.goose",
       "src/entity/mob/hostile_a.goose",
       "src/entity/mob/hostile_b.goose",
@@ -58,7 +60,9 @@
       "src/entity/mob/movement.goose",
       "src/entity/mob/passive_taming.goose",
       "src/entity/mob/physics.goose",
+      "src/entity/mob/physics_motion.goose",
       "src/entity/mob/registry.goose",
+      "src/entity/mob/registry_defs.goose",
       "src/entity/mob/targeting.goose",
       "src/entity/mob/types.goose",
       "src/entity/mobspawn.goose",
@@ -76,6 +80,8 @@
       "src/entity/player/vitals.goose",
       "src/entity/player/vitals_damage.goose",
       "src/entity/raid.goose",
+      "src/entity/raid_core.goose",
+      "src/entity/raid_rewards.goose",
       "src/entity/sound.goose",
       "src/entity/sound/blocks.goose",
       "src/entity/sound/effects_map.goose",
@@ -83,7 +89,10 @@
       "src/entity/sound/particles.goose",
       "src/entity/sound/poses.goose",
       "src/entity/spatial.goose",
+      "src/entity/spatial_grid.goose",
+      "src/entity/spatial_push.goose",
       "src/entity/vehicle/minecart.goose",
+      "src/entity/vehicle/minecart_rails.goose",
       "src/entity/vehicle/mount.goose",
       "src/entity/villager.goose",
       "src/entity/villager/lifecycle.goose",
@@ -329,5 +338,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 308
+  "total_goose_files": 317
 }
