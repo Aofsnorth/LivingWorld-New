@@ -382,7 +382,7 @@ fn build_bedrock_manifest_json(
         "{\n  \"format_version\": 2,\n  \"header\": {\n    \"name\": \"", name,
         "\",\n    \"description\": \"", description,
         "\",\n    \"uuid\": \"", header_uuid,
-        "\",\n    \"version\": [1, 0, 0],\n    \"min_engine_version\": [1, 26, 0]\n  },\n  \"modules\": [\n    {\n      \"type\": \"resources\",\n      \"uuid\": \"",
+        "\",\n    \"version\": [1, 0, 0],\n    \"min_engine_version\": [1, 26, 66]\n  },\n  \"modules\": [\n    {\n      \"type\": \"resources\",\n      \"uuid\": \"",
         module_uuid,
         "\",\n      \"version\": [1, 0, 0]\n    }\n  ]\n}\n",
     );
