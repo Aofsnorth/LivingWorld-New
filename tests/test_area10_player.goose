@@ -802,6 +802,74 @@ fn test_pl1_movement_physics_and_motion_sync() {
         player::tick_player_motion(p, w);
         assert(p.elytra_flying && p.motion_z > 0.4 && p.fall_distance == 0.0);
     }
+fn test_pl2_collision_stepup_suffocation_and_push() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 12345);
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "PL2Bot", version::Edition.Java, 4.5, 4.0, 4.5, 0);
+    let p .= pmgr.players[idx];
+    p.on_ground = true;
+
+    // 1. Collision heights: full block 1.0, fence 1.5, soul_sand 0.875, slab bottom 0.5
+    assert(abs(player::block_collision_height(blocks::STONE, 4.0, 4, false, false) - 1.0) < 0.001);
+    let fence = blocks::id_by_name("minecraft:oak_fence");
+    if fence != 0 {
+        assert(abs(player::block_collision_height(fence, 4.0, 4, false, false) - 1.5) < 0.001);
+    }
+    let soul_sand = blocks::id_by_name("minecraft:soul_sand");
+    if soul_sand != 0 {
+        assert(abs(player::block_collision_height(soul_sand, 4.0, 4, false, false) - 0.875) < 0.001);
+    }
+    let slab = blocks::id_by_name("minecraft:stone_slab");
+    if slab != 0 {
+        assert(abs(player::block_collision_height(slab, 4.0, 4, false, false) - 0.5) < 0.001);
+        // Step-up: 0.5m slab <= 0.6m auto-step succeeds
+        world::set_block(w, 5, 4, 4, slab);
+        world::set_block(w, 5, 5, 4, blocks::AIR);
+        world::set_block(w, 5, 6, 4, blocks::AIR);
+        let ok_step, new_y = player::resolve_step_up(w, p, 5.5, 4.5);
+        assert(ok_step && abs(new_y - 4.5) < 0.001);
+    }
+    // Full 1.0m block > 0.6m auto-step fails
+    world::set_block(w, 6, 4, 4, blocks::STONE);
+    let ok_full, _ = player::resolve_step_up(w, p, 6.5, 4.5);
+    assert(!ok_full);
+
+    // 2. Scaffolding & powder snow conditional collision
+    let scaff = blocks::id_by_name("minecraft:scaffolding");
+    if scaff != 0 {
+        assert(abs(player::block_collision_height(scaff, 5.0, 4, false, false) - 1.0) < 0.001);
+        assert(abs(player::block_collision_height(scaff, 5.0, 4, true, false)) < 0.001);
+    }
+    let psnow = blocks::id_by_name("minecraft:powder_snow");
+    if psnow != 0 {
+        assert(abs(player::block_collision_height(psnow, 5.0, 4, false, true) - 1.0) < 0.001);
+        assert(abs(player::block_collision_height(psnow, 5.0, 4, false, false)) < 0.001);
+        // Freeze damage after 140 ticks without leather armor
+        world::set_block(w, 4, 4, 4, psnow);
+        p.frozen_ticks = 139;
+        p.invuln_ticks = 0;
+        let fdmg = player::tick_player_powder_snow_freeze(p, w, true);
+        assert(fdmg > 0.0 && p.frozen_ticks == 140);
+        world::set_block(w, 4, 4, 4, blocks::AIR);
+    }
+
+    // 3. Suffocation: solid full block at eye level deals 1.0 HP; glass does not
+    p.health = 20.0;
+    p.invuln_ticks = 0;
+    world::set_block(w, 4, 5, 4, blocks::STONE);
+    let sdmg = player::tick_player_suffocation(p, w);
+    assert(abs(sdmg - 1.0) < 0.001 && abs(p.health - 19.0) < 0.001);
+    let glass = blocks::id_by_name("minecraft:glass");
+    if glass != 0 {
+        assert(!player::is_suffocating_block(glass));
+    }
+
+    // 4. Entity push vector
+    let px, pz = player::compute_entity_push(0.0, 0.0, 0.25, 0.0, 0.0);
+    assert(px > 0.0 && abs(pz) < 1e-9);
+    let zpx, zpz = player::compute_entity_push(0.0, 0.0, 0.001, 0.001, 0.0);
+    assert(abs(zpx) < 1e-9 && abs(zpz) < 1e-9);
 }
 
 fn run_all() {
@@ -815,6 +883,7 @@ fn run_all() {
     test_fall_damage_gamerule_and_block_sounds();
     test_java_26_3_fatal_env_death_parity();
     test_pl1_movement_physics_and_motion_sync();
+    test_pl2_collision_stepup_suffocation_and_push();
     print("[PASS] test_area10_player");
 }
 

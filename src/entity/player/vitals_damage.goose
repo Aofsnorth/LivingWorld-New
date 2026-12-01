@@ -427,7 +427,7 @@ fn block_intersects_any_player(
     let bmax_y = by + max_y_off - eps;
     let bmin_z = bz + eps;
     let bmax_z = bz + 1.0 - eps;
-    for p in mgr.players {
+    for &p in mgr.players {
         if !p.online || !p.alive || p.gamemode == 3 { continue; }
         let ph: f64 = if p.swimming { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
         if (p.x + 0.3) > bmin_x && (p.x - 0.3) < bmax_x
@@ -463,6 +463,206 @@ fn is_ice_block(id: u16) -> bool {
     var name: u8[>..] = [];
     blocks::append_name(id, name);
     return name == "minecraft:packed_ice" || name == "minecraft:blue_ice" || name == "minecraft:frosted_ice";
+}
+
+// --- PL2: Java 26.3 Collision Shapes, Step-Up (0.6m), Suffocation & Entity Push ---
+
+const STEP_UP_HEIGHT:     f64 = 0.6;
+const MAX_FROZEN_TICKS:   i32 = 140;
+const FREEZE_DAMAGE_TICK: i32 = 40;
+
+fn wearing_leather_boots(p: Player&) -> bool {
+    let boots = p.inventory[SLOT_BOOTS];
+    if item::is_empty(boots) { return false; }
+    return item::props(boots.item_id).name == "minecraft:leather_boots";
+}
+
+fn wearing_any_leather_armor(p: Player&) -> bool {
+    for slot in SLOT_BOOTS..SLOT_HELMET + 1 {
+        let st = p.inventory[slot];
+        if !item::is_empty(st) && starts_with(item::props(st.item_id).name, "minecraft:leather_") {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Returns the top collision height [0.0..1.5] of block `id` at cell `by` relative to `by`,
+// or 0.0 if passable for the player's current state (scaffolding/powder_snow depend on
+// player_y, sneaking, and leather boots per Java 26.3).
+fn block_collision_height(
+    id:                u16,
+    player_y:          f64,
+    by:                i32,
+    sneaking:          bool,
+    has_leather_boots: bool,
+) -> f64 {
+    if blocks::is_air_like(id) || blocks::is_fluid(id) { return 0.0; }
+    let name = blocks::props(id).name;
+    if name == "minecraft:powder_snow" {
+        if has_leather_boots && !sneaking && player_y >= by + 1.0 - 0.001 {
+            return 1.0;
+        }
+        return 0.0;
+    }
+    if name == "minecraft:scaffolding" {
+        if !sneaking && player_y >= by + 1.0 - 0.001 {
+            return 1.0;
+        }
+        return 0.0;
+    }
+    if name == "minecraft:cobweb" || name == "minecraft:sweet_berry_bush" || name == "minecraft:ladder"
+        || name == "minecraft:vine" {
+        return 0.0;
+    }
+    if ends_with(name, "_slab") {
+        var state_str: u8[>..] = [];
+        blocks::append_canonical_state(id, state_str);
+        if str_contains_bytes(state_str, "type=top") || str_contains_bytes(state_str, "type=double") {
+            return 1.0;
+        }
+        return 0.5;
+    }
+    if !blocks::is_solid(id) { return 0.0; }
+    if ends_with(name, "_fence") || ends_with(name, "_wall") || ends_with(name, "_fence_gate") {
+        return 1.5;
+    }
+    if name == "minecraft:soul_sand" || name == "minecraft:mud" { return 0.875; }
+    if name == "minecraft:farmland" || name == "minecraft:dirt_path" || name == "minecraft:honey_block" {
+        return 0.9375;
+    }
+    if ends_with(name, "_carpet") { return 0.0625; }
+    if ends_with(name, "_stairs") { return 1.0; }
+    return 1.0;
+}
+
+// Vanilla Java 26.3 0.6m auto-step-up check for a player moving onto (target_x, target_z).
+// Returns (can_step, new_y).
+fn resolve_step_up(w: world::World&, p: Player&, target_x: f64, target_z: f64) -> bool, f64 {
+    if !p.on_ground || p.gamemode == 3 { return false, p.y; }
+    let bx = floor(target_x) as i32;
+    let by = floor(p.y) as i32;
+    let bz = floor(target_z) as i32;
+    let blk = world::get_block(w, bx, by, bz);
+    let h = block_collision_height(blk, p.y, by, p.sneaking, wearing_leather_boots(p));
+    if h <= 0.0 { return true, p.y; }
+    let top_y = by + h;
+    let rise = top_y - p.y;
+    if rise <= 0.0 { return true, p.y; }
+    if rise > STEP_UP_HEIGHT + 0.0001 { return false, p.y; }
+    // Verify headroom (2 blocks above top_y for standing, 1.5 for sneaking).
+    let ph: f64 = if p.swimming { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
+    let head_by = floor(top_y + ph - 0.001) as i32;
+    var cy = floor(top_y + 0.001) as i32;
+    while cy <= head_by {
+        let cb = world::get_block(w, bx, cy, bz);
+        let cbh = block_collision_height(cb, top_y, cy, p.sneaking, wearing_leather_boots(p));
+        if cbh > 0.0 && cy + cbh > top_y + 0.001 {
+            return false, p.y;
+        }
+        cy++;
+    }
+    return true, top_y;
+}
+
+// Vanilla Java 26.3 full-cube suffocation predicate (excludes transparent/partial blocks).
+fn is_suffocating_block(id: u16) -> bool {
+    if !blocks::is_solid(id) || blocks::is_air_like(id) || blocks::is_fluid(id) { return false; }
+    let name = blocks::props(id).name;
+    if name == "minecraft:glass" || ends_with(name, "_glass") || ends_with(name, "_glass_pane")
+        || ends_with(name, "_leaves") || ends_with(name, "_slab") || ends_with(name, "_stairs")
+        || ends_with(name, "_fence") || ends_with(name, "_wall") || ends_with(name, "_carpet")
+        || name == "minecraft:scaffolding" || name == "minecraft:powder_snow"
+        || name == "minecraft:ice" || name == "minecraft:slime_block" || name == "minecraft:honey_block"
+        || name == "minecraft:soul_sand" || name == "minecraft:farmland" || name == "minecraft:dirt_path" {
+        return false;
+    }
+    return true;
+}
+
+// Tick player eye-level suffocation (1.0 HP inWall every 10 ticks in Survival/Adventure).
+fn tick_player_suffocation(p: Player&, w: world::World&) -> f64 {
+    if !p.online || !p.alive || p.gamemode == 1 || p.gamemode == 3 {
+        p.suffocation_ticks = 0;
+        return 0.0;
+    }
+    let eye_offset = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
+    let eye_y = p.y + eye_offset;
+    let half_w: f64 = 0.04; // 0.1 * 0.8 / 2
+    let min_x = floor(p.x - half_w) as i32;
+    let max_x = floor(p.x + half_w) as i32;
+    let by = floor(eye_y) as i32;
+    let min_z = floor(p.z - half_w) as i32;
+    let max_z = floor(p.z + half_w) as i32;
+    var occluded = false;
+    var bx = min_x;
+    while bx <= max_x && !occluded {
+        var bz = min_z;
+        while bz <= max_z {
+            if is_suffocating_block(world::get_block(w, bx, by, bz)) {
+                occluded = true;
+                break;
+            }
+            bz++;
+        }
+        bx++;
+    }
+    if !occluded {
+        p.suffocation_ticks = 0;
+        return 0.0;
+    }
+    p.suffocation_ticks++;
+    if p.invuln_ticks > 0 { return 0.0; }
+    record_damage_cause(p, "inWall", "");
+    return apply_damage(p, 1.0, false, true);
+}
+
+// Tick powder snow freezing (Java 26.3: +1/tick up to 140, 1 HP every 40 ticks above 140 unless leather armor).
+fn tick_player_powder_snow_freeze(p: Player&, w: world::World&, freeze_damage_enabled: bool) -> f64 {
+    if !p.online || !p.alive || p.gamemode == 1 || p.gamemode == 3 {
+        p.frozen_ticks = 0;
+        p.in_powder_snow = false;
+        return 0.0;
+    }
+    let bx = floor(p.x) as i32;
+    let by = floor(p.y) as i32;
+    let bz = floor(p.z) as i32;
+    let feet = world::get_block(w, bx, by, bz);
+    let body = world::get_block(w, bx, floor(p.y + 0.9) as i32, bz);
+    let in_ps = (!blocks::is_air_like(feet) && blocks::props(feet).name == "minecraft:powder_snow")
+        || (!blocks::is_air_like(body) && blocks::props(body).name == "minecraft:powder_snow");
+    p.in_powder_snow = in_ps;
+    if in_ps && !wearing_any_leather_armor(p) {
+        if p.frozen_ticks < MAX_FROZEN_TICKS + FREEZE_DAMAGE_TICK {
+            p.frozen_ticks++;
+        }
+        if freeze_damage_enabled && p.frozen_ticks >= MAX_FROZEN_TICKS
+            && ((p.frozen_ticks - MAX_FROZEN_TICKS) % FREEZE_DAMAGE_TICK) == 0 {
+            record_damage_cause(p, "freeze", "");
+            return apply_damage(p, 1.0, false, true);
+        }
+    } else if p.frozen_ticks > 0 {
+        p.frozen_ticks -= 2;
+        if p.frozen_ticks < 0 { p.frozen_ticks = 0; }
+    }
+    return 0.0;
+}
+
+// Vanilla Java 26.3 Entity.push impulse between two entities at (ax, az) and (bx, bz).
+fn compute_entity_push(ax: f64, az: f64, bx: f64, bz: f64, push_reduction: f64) -> f64, f64 {
+    var dx = bx - ax;
+    var dz = bz - az;
+    let adx = abs(dx);
+    let adz = abs(dz);
+    var dmax = if adx > adz { adx } else { adz };
+    if dmax < 0.01 { return 0.0, 0.0; }
+    dmax = sqrt(dmax);
+    dx /= dmax;
+    dz /= dmax;
+    var inv = 1.0 / dmax;
+    if inv > 1.0 { inv = 1.0; }
+    let scale = 0.05 * (1.0 - push_reduction) * inv;
+    return dx * scale, dz * scale;
 }
 
 // Effective speed tolerance multiplier for movement anticheat (Speed effect, ice, recent knockback).
