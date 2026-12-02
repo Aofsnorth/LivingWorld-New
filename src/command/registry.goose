@@ -1,4 +1,10 @@
 // Single-source-of-truth command metadata registry for /help, permission checks, and usage docs.
+//
+// Invariants:
+// - `TOTAL_SPEC_COUNT == EXTENDED_SPEC_COUNT == 64` (23 built-in + 41 extended); `spec_at(idx)`
+//   covers every valid index in `[0, TOTAL_SPEC_COUNT)` and returns an empty `CommandSpec` otherwise.
+// - `spec_allowed_for_op_level` grants access iff `default_allowed || op_level == 0 || caller >= op_level`,
+//   keeping Java Brigadier command trees and runtime RBAC checks synchronized.
 namespace command;
 
 import std;

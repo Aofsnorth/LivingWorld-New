@@ -1,4 +1,10 @@
 // Vanilla Java 26.3 per-player Recipe Book tracking (unlock/lock, /recipe give|take).
+//
+// Invariants:
+// - `RECIPE_BOOK_COUNT == 43` (< 64), so all tracked recipes fit in a single `u64` bitmask
+//   (`unlocked_mask`) masked by `recipe_all_mask()`.
+// - Lookups match case-insensitively with or without the `minecraft:` namespace prefix and return
+//   -1 / `false` for unknown recipe IDs or players.
 namespace command;
 
 import std;

@@ -1,5 +1,12 @@
 // Built-in server command dispatcher router (delegates to cmd_admin, cmd_world, cmd_player,
 // cmd_damage, and Java 26.3 /execute engine with lightweight scoreboard support).
+//
+// Invariants:
+// - Trims leading/trailing whitespace and strips a single optional leading `'/'` before tokenizing.
+// - Every command handler enforces RBAC permission / op-level checks before mutating world,
+//   player, or mob state; console senders (`is_console == true`) bypass player op restrictions.
+// - `dispatch_with_mobs` routes `/execute` and `/damage` against live `mob::Store` before falling
+//   back to `dispatch`.
 namespace command;
 
 import std;

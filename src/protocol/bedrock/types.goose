@@ -2,6 +2,12 @@
 // Handles RakNet Unconnected Ping/Pong MOTD, OpenConnection 1/2, FrameSet ACK,
 // ConnectedPing/Pong, ConnectionRequest/Accepted, NewIncomingConnection, and full
 // GamePacket (0xFE) Login -> ResourcePacks -> StartGame -> LevelChunk -> Play loop.
+//
+// Invariants:
+// - Retransmission ring is fixed at `RETX_SLOTS` (512, mask 511) x 1500 B per peer; split
+//   reassembly is capped at `REASM_SLOTS` (2) x `MAX_SPLIT_PARTS` (128) x `SPLIT_PART_CAP` (1500 B).
+// - Peer lifecycle flags advance monotonically (`connected -> logged_in -> rp_stack_sent ->
+//   start_game_sent -> spawned`); `PackDownload.mask` (16 x u64 = 1024 bits) bounds pack chunks.
 namespace bedrock_proto;
 
 import std;

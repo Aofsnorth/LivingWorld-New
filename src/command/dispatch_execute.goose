@@ -1,5 +1,12 @@
 // Built-in server command dispatcher router (delegates to cmd_admin, cmd_world, cmd_player,
 // cmd_damage, and Java 26.3 /execute engine with lightweight scoreboard support).
+//
+// Invariants:
+// - `/execute` requires `OP_LEVEL_GAMEMASTER` (2) or console authority before evaluating any
+//   subcommand (`as`, `at`, `positioned`, `if`/`unless`, `store`, `run`).
+// - Forked execution contexts are strictly bounded to 64 (`ExecuteContext[..64]`) per step to
+//   prevent combinatorial explosion from nested `@e`/`@a` selectors.
+// - Chained `run execute ...` flattens iteratively in the loop without stack recursion.
 namespace command;
 
 import std;

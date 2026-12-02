@@ -1,5 +1,10 @@
 // Pure-Goose DTLS 1.2 Record Layer, AES-128-GCM Crypto, Key Derivation, and Reliable Transport
 // Cipher suite: TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 (0xC02B) on secp384r1 (P-384).
+//
+// Invariants:
+// - `g_dtls` grows lazily up to `NN_MAX_PEERS` via `dtls_ensure_slot`; idle servers allocate 0 sessions.
+// - Handshake state advances `INIT (0) -> HELLO_SENT (1) -> CCS_RX (2) -> ESTABLISHED (3)` with
+//   bounded buffers (`DTLS_TRANSCRIPT_CAP = 12288`, `DTLS_FLIGHT4_CAP = 4096`, `DTLS_REASM_CAP = 4096`).
 namespace bedrock_proto;
 
 import std;

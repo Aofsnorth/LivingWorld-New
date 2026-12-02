@@ -1,5 +1,11 @@
 // Edition-agnostic FallingBlock entity store & vanilla 20Hz gravity physics
 // (sand, red sand, gravel, concrete powder, anvil, dragon egg, etc.).
+//
+// Invariants:
+// - Entity IDs start at `Store.next_id = 70000`; entities expire after `MAX_FALLING_TICKS` (600)
+//   or below `VOID_Y` (-64.0).
+// - Anvil impact damage is clamped to `ANVIL_MAX_DAMAGE` (40.0) and degradation probability to
+//   [0, 100]%; `degrade_anvil_state` preserves block facing across anvil -> chipped -> damaged -> AIR.
 namespace falling;
 
 import std;

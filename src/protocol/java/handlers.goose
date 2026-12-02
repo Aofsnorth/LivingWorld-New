@@ -1,4 +1,10 @@
 // Java Edition Packet Dispatch Router (delegates to handshake, play_world, play_actions).
+//
+// Invariants:
+// - Dispatches Play packets strictly when `c.state == ConnState.Play` and `c.player_idx` is in
+//   bounds for `pmgr.players`; `Closed` connections ignore all payloads.
+// - Non-Play, non-Closed states (`Handshake`, `Status`, `Login`, `Configuration`) route exclusively
+//   to `handle_pre_play`, preventing Play handlers from running before Login/Configuration completes.
 namespace java_proto;
 
 import entity.drops;

@@ -2,6 +2,12 @@
 // Supports @p, @a, @r, @s, @e, and Java 26.3 @n (nearest single entity) with bracketed filter arguments:
 //   name, gamemode, type, distance, x, y, z, dx, dy, dz, limit,
 //   sort (nearest|furthest|arbitrary|random), level, tag, team, x_rotation, y_rotation.
+//
+// Invariants:
+// - `resolve_targets_at` returns `(TargetList, true)` with at most 64 indices (`i64[..64]`), only
+//   matching players with `online == true`, and returns `(empty, false)` on malformed syntax.
+// - Filter evaluation is pure with respect to world/player state; `@r` uses deterministic hashing
+//   (`deterministic_pick_index`) when no external RNG is supplied.
 namespace command;
 
 import std;

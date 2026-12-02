@@ -1,4 +1,10 @@
 // Vanilla 3D AABB ray-exposure & blast-resistance explosions.
+//
+// Invariants:
+// - `compute_explosion_damage` returns 0.0 for `distance >= power * 2.0`; `explode_internal` is
+//   a no-op when `power <= 0.0`.
+// - `calc_aabb_exposure` returns a deterministic visibility ratio in [0.0, 1.0] (0.0 for
+//   degenerate AABBs) and uses a coordinate-seeded PRNG for deterministic block-ray destruction.
 namespace combat_sim;
 
 import std;

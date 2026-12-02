@@ -2,6 +2,11 @@
 // per-kind gravity/drag curves, shooter attribution, and hit results) and Ray-Exposure Explosions
 // (vanilla 3D AABB ray exposure, blast resistance block rays, and knockback).
 // Mirrors LivingWorld internal/mobs/projectile.go and internal/mobs/explosion.go.
+//
+// Invariants:
+// - Projectile IDs start at `ProjectileStore.next_id = 50000`; projectiles expire at
+//   `PROJ_MAX_AGE` (200 ticks) and integrate motion across `PROJ_SUBSTEPS` (4) swept substeps.
+// - `ProjectileStore.hits` records per-tick impacts and must be drained by the server tick loop.
 namespace combat_sim;
 
 import std;

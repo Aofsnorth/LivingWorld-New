@@ -1,4 +1,10 @@
 // Java Edition Protocol 777 Handshake, Status, Login, Configuration, and Play handlers.
+//
+// Invariants:
+// - Strictly enforces Java 26.3 (Protocol 777) during Handshake/Login and sends the full 32-registry
+//   Configuration sequence before transitioning to `ConnState.Play`.
+// - `send_initial_play` requires `c.player_idx` in `[0, pmgr.players.len)`, emits the initial Play
+//   bootstrap sequence before streaming the 3x3 spawn chunk batch, and synchronizes existing players.
 namespace java_proto;
 
 import std;

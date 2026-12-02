@@ -1,4 +1,9 @@
 // Java Edition Protocol 777 serverbound decoders and handshake/login/config helpers.
+//
+// Invariants:
+// - Every `decode_*` function returns a trailing `bool` (`ok`) and checks payload length and
+//   VarInt/binary read results before indexing, so truncated or fuzzed packets never panic.
+// - On failure (`ok == false`), callers must discard the returned tuple values without mutating state.
 namespace java_packets;
 
 import std;

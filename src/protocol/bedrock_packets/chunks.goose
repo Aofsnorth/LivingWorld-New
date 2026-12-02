@@ -1,4 +1,10 @@
 // Bedrock Edition Protocol 2225 SubChunk v8/v9, 3D biomes, and LevelChunk codecs.
+//
+// Invariants:
+// - `encode_subchunk_v8` and `encode_subchunk_v9` map canonical Java 26.3 block states to Bedrock
+//   26.66 runtime IDs via `blockconv`, emitting layer-1 waterlogging in v9 when present.
+// - Module-level scratch buffers (`g_bc_body`, `g_bc_palette`, `g_bc_indices`) are cleared on use
+//   so chunk serialization stays allocation-free on the hot path.
 namespace bedrock_packets;
 
 import std;

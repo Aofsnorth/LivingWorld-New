@@ -1,4 +1,10 @@
 // Bedrock Edition Protocol 2225 resource pack negotiation and chunk transfer handlers.
+//
+// Invariants:
+// - Rejects out-of-order `RP_RESP_SEND_PACKS` after `rp_stack_sent`, unknown pack IDs, invalid
+//   chunk counts (`0` or `> 1024`), and > 32 concurrent pack downloads before mutating peer state.
+// - `mark_pack_chunk_sent` deduplicates chunk indices via a 1024-bit bitmap so `download.sent`
+//   never exceeds `download.count`.
 namespace bedrock_proto;
 
 import std;
