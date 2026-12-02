@@ -3,6 +3,7 @@ namespace java_proto;
 
 import std;
 import math;
+import binary;
 import core.net;
 import core.logging;
 import gameplay.blocks;
@@ -19,8 +20,147 @@ import protocol.java.transport;
 import protocol.java.chunks;
 import protocol.java.play_actions_quickmove;
 
-const TP_GRACE_NS_COMMAND: i64 = 1000000000;
-const TP_ID_COMMAND:       i32 = 2;
+const TP_GRACE_NS_COMMAND:   i64 = 1000000000;
+const TP_ID_COMMAND:         i32 = 2;
+const CB_PLAY_CHUNKS_BIOMES: i32 = 13; // MC 26.3 play/clientbound/minecraft:chunks_biomes
+
+// Encode one 4x4x4 (64-cell) biome PalettedContainer matching Java 26.3 & chunks.goose:240-314.
+fn append_chunk_biomes_section(sec_data: u8[>..]&, biomes: const u8[:], bbase: i64) {
+    var bpal: u8[>..] = [];
+    for bi in 64 {
+        let b = biomes[bbase + bi];
+        var seen = false;
+        for pi in bpal.len {
+            if bpal[pi] == b {
+                seen = true;
+                break;
+            }
+        }
+        if !seen { bpal.push(b); }
+    }
+    if bpal.len <= 1 {
+        sec_data.push(0);
+        codec::write_i32(sec_data, if bpal.len == 1 { bpal[0] } else { 41 });
+    } else if bpal.len > 8 {
+        let bbits: u8 = 7;
+        sec_data.push(bbits);
+        let b_per_long: i32 = 64 / (bbits as i32);
+        let bmask:      u64 = ((1 as u64) << bbits) - 1;
+        var bcur: u64 = 0;
+        var bpos: u64 = 0;
+        var bcnt: i32 = 0;
+        for bi in 64 {
+            let b = biomes[bbase + bi] as u64;
+            bcur = bcur | ((b & bmask) << bpos);
+            bpos += bbits;
+            bcnt++;
+            if bcnt == b_per_long {
+                binary::write_u64be(sec_data, bcur);
+                bcur = 0;
+                bpos = 0;
+                bcnt = 0;
+            }
+        }
+        if bcnt > 0 { binary::write_u64be(sec_data, bcur); }
+    } else {
+        var bbits: u8 = 1;
+        if bpal.len > 4 {
+            bbits = 3;
+        } else if bpal.len > 2 {
+            bbits = 2;
+        }
+        sec_data.push(bbits);
+        codec::write_i32(sec_data, bpal.len as i32);
+        for pi in bpal.len { codec::write_i32(sec_data, bpal[pi]); }
+        let b_per_long: i32 = 64 / (bbits as i32);
+        let bmask:      u64 = ((1 as u64) << bbits) - 1;
+        var bcur: u64 = 0;
+        var bpos: u64 = 0;
+        var bcnt: i32 = 0;
+        for bi in 64 {
+            let b = biomes[bbase + bi];
+            var pidx: u64 = 0;
+            for pi in bpal.len {
+                if bpal[pi] == b {
+                    pidx = pi as u64;
+                    break;
+                }
+            }
+            bcur = bcur | ((pidx & bmask) << bpos);
+            bpos += bbits;
+            bcnt++;
+            if bcnt == b_per_long {
+                binary::write_u64be(sec_data, bcur);
+                bcur = 0;
+                bpos = 0;
+                bcnt = 0;
+            }
+        }
+        if bcnt > 0 { binary::write_u64be(sec_data, bcur); }
+    }
+}
+
+// Broadcast ClientboundChunksBiomesPacket (CB 13) for chunks mutated by /fillbiome.
+fn broadcast_fillbiome_chunks(
+    s:       Server&,
+    c:       JavaConn&,
+    w:       world::World&,
+    pmgr:    player::Manager&,
+    cmd_str: const u8[:],
+) {
+    let args = command::tokenize_args(cmd_str);
+    if args.tokens.len < 8 { return; }
+    let sx = pmgr.players[c.player_idx].x;
+    let sz = pmgr.players[c.player_idx].z;
+    let x1, ox1 = command::parse_coord_int(args.tokens[1], sx);
+    let z1, oz1 = command::parse_coord_int(args.tokens[3], sz);
+    let x2, ox2 = command::parse_coord_int(args.tokens[4], sx);
+    let z2, oz2 = command::parse_coord_int(args.tokens[6], sz);
+    if !ox1 || !oz1 || !ox2 || !oz2 { return; }
+    let min_cx = world::floor_div16(min(x1, x2));
+    let max_cx = world::floor_div16(max(x1, x2));
+    let min_cz = world::floor_div16(min(z1, z2));
+    let max_cz = world::floor_div16(max(z1, z2));
+
+    var cxs:   i32[..64] = [];
+    var czs:   i32[..64] = [];
+    var cidxs: i64[..64] = [];
+    var cz = min_cz;
+    while cz <= max_cz && cidxs.len < 64 {
+        var cx = min_cx;
+        while cx <= max_cx && cidxs.len < 64 {
+            let cidx = world::find_chunk(w, cx, cz);
+            if cidx >= 0 {
+                cxs.push(cx);
+                czs.push(cz);
+                cidxs.push(cidx);
+            }
+            cx++;
+        }
+        cz++;
+    }
+    if cidxs.len == 0 { return; }
+
+    var body: u8[>..] = [];
+    codec::write_i32(body, cidxs.len as i32);
+    for i in cidxs.len {
+        let cx = cxs[i];
+        let cz = czs[i];
+        let cidx = cidxs[i];
+        let packed_pos: u64 = (((cz as! u32) as u64) << 32) | (cx as! u32);
+        binary::write_u64be(body, packed_pos);
+        var sec_data: u8[>..] = [];
+        let num_sec = w.chunks[cidx].biomes.len / 64;
+        for sec in num_sec {
+            append_chunk_biomes_section(sec_data, w.chunks[cidx].biomes, sec * 64);
+        }
+        codec::write_i32(body, sec_data.len as i32);
+        body.append(sec_data);
+    }
+    var pkt: u8[>..] = [];
+    codec::frame_java_packet(pkt, CB_PLAY_CHUNKS_BIOMES, body);
+    broadcast_play(s, pkt);
+}
 
 struct PendingFallingSummon {
     x:           i32,
@@ -271,6 +411,9 @@ fn handle_java_chat_cmd(
                 sync_player_command_damage(s, pmgr, res.target_name, res.extra_text, res.x1, res.y1);
             },
             _ => {},
+        }
+        if res.arg_i32 > 0 && cmd_str.len >= 10 && cmd_str[..10] == "fillbiome " {
+            broadcast_fillbiome_chunks(s, c, w, pmgr, cmd_str);
         }
     }
     if command::g_pl9_store.sound_events.len > 0 {
