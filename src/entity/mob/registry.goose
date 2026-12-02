@@ -1,4 +1,10 @@
 // 28-Species Mob Registry, lookup helpers, eye height, and hitbox sizing.
+//
+// Invariants:
+// - `species_to_id` and `species_from_id` form a total bijection over all `MobSpecies` variants;
+//   unknown numeric IDs fall back deterministically to `MobSpecies.Cow` (`MOB_COW`).
+// - `normalize_mob_name` strips ASCII whitespace, lowercases, normalizes `-`/` ` to `_`, and
+//   strips an optional `minecraft:` namespace prefix within a 64-byte inline cap.
 namespace mob;
 
 import std;

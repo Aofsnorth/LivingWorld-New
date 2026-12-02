@@ -1,5 +1,10 @@
 // Vanilla weather state machine: Clear -> Rain -> Thunder with smooth transitions,
 // exact Java 26.3 dual-timer cycle, multiplicative thunder levels, and lightning conditions.
+//
+// Public invariants:
+// - `rain_level` and `thunder_level` transition smoothly in `[0.0, 1.0]` by `WEATHER_LEVEL_STEP (0.01)` per 20 Hz tick,
+//   snapping at `0.0001`/`0.9999`; active thresholds are `rain >= 0.2` and `thunder >= 0.9`.
+// - Dual-timer RNG bounds match Java 26.3 `ServerLevel` UniformInt constants; sky darkening caps at `SKY_DARKENING_MAX = 11`.
 namespace weather;
 
 import std;

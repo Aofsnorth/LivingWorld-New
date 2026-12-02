@@ -5,6 +5,10 @@
 //   - Stepping off while unstable or partial resets immediately to tilt=none.
 //   - While tilt=full, the leaf has no top collision (player falls through) and resets after 100 ticks (5s).
 //   - Any redstone power locks the leaf at tilt=none (and immediately resets a tilted leaf).
+//
+// Public invariants:
+// - Active tilted leaves are tracked in a bounded inline table `g_dripleafs: DripleafEntry[..128]` (zero heap growth).
+// - `reset_dripleaf_state()` clears all active entries for deterministic world/test resets.
 namespace interact;
 
 import std;

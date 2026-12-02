@@ -1,4 +1,9 @@
 // Low-level big-endian NBT writers and format-aware binary NBT encoder.
+//
+// Invariants:
+// - `begin_network_compound` emits the Java 26.3 (Protocol 777) nameless root compound byte
+//   (`TAG_COMPOUND` without name length); callers must pair every `begin_*compound` with `end_compound`.
+// - `read_string_payload` validates `at >= 0` and `at + 2 + slen <= data.len` before returning a slice.
 namespace nbt;
 
 import std;

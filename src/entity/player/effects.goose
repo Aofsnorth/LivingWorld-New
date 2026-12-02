@@ -172,11 +172,7 @@ fn finalize_player_death(p: Player&) {
     p.last_fall_distance = 0.0;
     p.last_airborne_ns = 0;
     cancel_command_instant_health(p);
-    for &eff in p.effects {
-        eff.effect_id = EFFECT_NONE;
-        eff.amplifier = 0;
-        eff.duration_ticks = 0;
-    }
+    p.effects.clear();
     var msg: u8[>..] = [];
     format_death_message(p.username, p.last_damage_cause, p.last_attacker, msg);
     copy_death_msg(p.pending_death_msg, msg);
@@ -261,7 +257,7 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
     // Instant Health / Instant Damage resolve immediately and do not enter the effect bag.
     if effect_id == EFFECT_INSTANT_HEALTH {
         if !p.alive || p.health <= 0.0 { return false; }
-        let shift = if amplifier > 4 { 4 } else { amplifier as i32 };
+        let shift = if amplifier > 20 { 20 } else { amplifier as i32 };
         let heal = (4 << shift) as f32;
         p.health += heal;
         if p.health > p.max_health { p.health = p.max_health; }
@@ -270,7 +266,7 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
     }
     if effect_id == EFFECT_INSTANT_DAMAGE {
         if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return false; }
-        let shift = if amplifier > 4 { 4 } else { amplifier as i32 };
+        let shift = if amplifier > 20 { 20 } else { amplifier as i32 };
         var dmg = (6 << shift) as f64;
         dmg = combat::after_resistance(dmg, resistance_level(p));
         if dmg > 0.0 {
@@ -284,10 +280,18 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
     if duration_ticks <= 0 { return false; }
     var applied = false;
     for &eff in p.effects {
-        if eff.effect_id == effect_id {
-            eff.amplifier = amplifier;
-            eff.duration_ticks = duration_ticks;
-            applied = true;
+        if eff.effect_id == effect_id && eff.duration_ticks > 0 {
+            if amplifier > eff.amplifier {
+                eff.amplifier = amplifier;
+                eff.duration_ticks = duration_ticks;
+                applied = true;
+            } else if amplifier == eff.amplifier && duration_ticks > eff.duration_ticks {
+                eff.duration_ticks = duration_ticks;
+                applied = true;
+            } else {
+                // Vanilla 26.3 MobEffectInstance.update: never downgrade an active stronger/longer effect.
+                return false;
+            }
             break;
         }
     }
@@ -312,8 +316,8 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
     }
     if applied && effect_id == EFFECT_ABSORPTION {
         let bonus = (4 * ((amplifier as i32) + 1)) as f32;
-        p.max_absorption = bonus;
-        p.absorption = bonus;
+        if bonus > p.max_absorption { p.max_absorption = bonus; }
+        if bonus > p.absorption { p.absorption = bonus; }
     }
     if applied && effect_id == EFFECT_HEALTH_BOOST {
         p.max_health = 20.0 + 4 * ((amplifier as i32) + 1);

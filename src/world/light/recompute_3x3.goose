@@ -1,4 +1,8 @@
 // Starlight-style 3x3 cross-chunk full skylight and blocklight recomputation.
+//
+// Public invariants:
+// - Bounds-checks `grid[4]` and all 8 neighbor slots against `chunks.len`; clears reusable BFS queues before each pass.
+// - Pure-air sections above `col_start_sec` are filled to uniform `sky=15` in O(1); returns true iff `light_fingerprint` changed.
 namespace light;
 
 import std;
@@ -201,11 +205,11 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
 
     // Seed emitters in center chunk (skip uniform non-emitting sections; direct section scan for dense)
     for s in chunk::SECTIONS {
-        let tag = cs[center_idx].block_secs[s];
+        let uni, ublk = chunk::is_section_uniform_block(cs[center_idx], s);
         let base_y = chunk::MIN_Y + s * 16;
         let sec_base = (s as i64) * 4096;
-        if tag < 0 {
-            let em = blocks::light_emission(chunk::decode_uniform_block(tag));
+        if uni {
+            let em = blocks::light_emission(ublk);
             if em == 0 { continue; }
             for j in 4096 {
                 chunk::set_block_light_idx(cs[center_idx], sec_base + j, em);
@@ -216,7 +220,7 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
             }
         } else {
             for j in 4096 {
-                let em = blocks::light_emission(chunk::get_block_sec_at(tag, j));
+                let em = blocks::light_emission(chunk::get_section_block_at(cs[center_idx], s, j));
                 if em > 0 {
                     chunk::set_block_light_idx(cs[center_idx], sec_base + j, em);
                     let dy = ((j >> 8) & 15) as i32;

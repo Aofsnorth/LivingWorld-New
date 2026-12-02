@@ -5,7 +5,6 @@
  * pure-Goose NetherNet DTLS 1.2 (TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, 0xC02B)
  * and RFC 4960 SCTP:
  *   - OS CSPRNG random bytes (lw_random_bytes)
- *   - Castagnoli CRC-32C, poly 0x82F63B78 (lw_crc32c)
  *   - RFC 2104 HMAC-SHA256 (lw_hmac_sha256)
  *   - RFC 5246 s5 TLS 1.2 PRF P_SHA256 (lw_tls12_prf_sha256)
  *   - NIST SP 800-38D AES-128-GCM encrypt/decrypt (lw_aes128_gcm_encrypt/decrypt)
@@ -82,33 +81,6 @@ void lw_random_bytes(int64_t n, gs_rref out) {
     uint8_t buf[4096];
     if (!dtls_csprng_fill(buf, (size_t)n)) return;
     gs_bld_append(out, buf, (size_t)n);
-}
-
-/* ==================== Castagnoli CRC-32C (RFC 4960 SCTP) ==================== */
-
-static uint32_t g_crc32c_table[256];
-static int g_crc32c_ready = 0;
-
-static void dtls_crc32c_init_table(void) {
-    if (g_crc32c_ready) return;
-    for (uint32_t i = 0; i < 256u; i++) {
-        uint32_t c = i;
-        for (int b = 0; b < 8; b++) {
-            c = (c >> 1) ^ (0x82F63B78u & (0u - (c & 1u)));
-        }
-        g_crc32c_table[i] = c;
-    }
-    g_crc32c_ready = 1;
-}
-
-uint32_t lw_crc32c(lw_csl_u8 data) {
-    if (data.len <= 0 || !data.data) return 0u;
-    dtls_crc32c_init_table();
-    uint32_t crc = 0xFFFFFFFFu;
-    for (int64_t i = 0; i < data.len; i++) {
-        crc = g_crc32c_table[(crc ^ data.data[i]) & 0xFFu] ^ (crc >> 8);
-    }
-    return ~crc;
 }
 
 /* ==================== FIPS 180-4 SHA-256 (Streaming) ==================== */

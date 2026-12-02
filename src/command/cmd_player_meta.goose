@@ -124,6 +124,41 @@ fn dispatch_player_meta(
                 set_out(res, "Player not found");
                 return true;
             }
+            if nargs >= 3 {
+                let clr_eff_tok = lower_copy32(args.tokens[3]);
+                let clr_eid = player::effect_id_by_name(clr_eff_tok);
+                if clr_eid == player::EFFECT_NONE {
+                    res.ok = false;
+                    set_out(res, "Unknown status effect");
+                    return true;
+                }
+                var removed: i64 = 0;
+                for pidx in targets.indices {
+                    var did_rem = player::remove_effect(pmgr.players[pidx], clr_eid);
+                    if clr_eid == player::EFFECT_INSTANT_HEALTH && (pmgr.players[pidx].command_instant_health.active || pmgr.players[pidx].command_instant_health.pending_add) {
+                        player::cancel_command_instant_health(pmgr.players[pidx]);
+                        did_rem = true;
+                    }
+                    if did_rem { removed++; }
+                }
+                if removed == 0 {
+                    res.ok = false;
+                    set_out(res, "Target doesn't have the requested effect");
+                    return true;
+                }
+                let first_p = targets.indices[0];
+                res.action = CommandActionKind.EffectChange;
+                set_target(res, pmgr.players[first_p].username);
+                res.arg_i32 = clr_eid;
+                var buf: u8[>..] = [];
+                if targets.indices.len == 1 {
+                    format(buf, "Removed effect ", clr_eff_tok, " from ", pmgr.players[first_p].username);
+                } else {
+                    format(buf, "Removed effect ", clr_eff_tok, " from ", removed, " player(s)");
+                }
+                set_out(res, buf);
+                return true;
+            }
             for pidx in targets.indices {
                 player::clear_effects(pmgr.players[pidx]);
             }
@@ -192,31 +227,49 @@ fn dispatch_player_meta(
             set_out(res, "Unknown status effect");
             return true;
         }
-        var secs: i64 = 30;
+        let is_instant = eid == player::EFFECT_INSTANT_HEALTH || eid == player::EFFECT_INSTANT_DAMAGE;
+        var secs: i64 = if is_instant && !combat::is_bedrock_mechanics() { 1 } else { 30 };
         if nargs >= sec_idx_arg {
             let stok = lower_copy32(args.tokens[sec_idx_arg]);
             if stok == "infinite" {
                 secs = 1000000;
             } else {
                 let s, ok = parse_strict_i64(args.tokens[sec_idx_arg]);
-                if ok { secs = s; }
+                if !ok || s < 1 || s > 1000000 {
+                    res.ok = false;
+                    set_out(res, "Invalid effect duration (expected 1..1000000 or infinite)");
+                    return true;
+                }
+                secs = s;
             }
         }
-        if secs < 1 { secs = 1; }
-        if secs > 1000000 { secs = 1000000; }
         var amp: i64 = 0;
         if nargs >= amp_idx_arg {
             let a, ok = parse_strict_i64(args.tokens[amp_idx_arg]);
-            if ok { amp = a; }
+            if !ok || a < 0 || a > 255 {
+                res.ok = false;
+                set_out(res, "Invalid effect amplifier (expected 0..255)");
+                return true;
+            }
+            amp = a;
         }
-        if amp < 0 { amp = 0; }
-        if amp > 255 { amp = 255; }
+        if nargs >= amp_idx_arg + 1 {
+            let hide_tok = lower_copy32(args.tokens[amp_idx_arg + 1]);
+            if hide_tok != "true" && hide_tok != "false" {
+                res.ok = false;
+                set_out(res, "Expected true or false for hideParticles");
+                return true;
+            }
+        }
         for pidx in targets.indices {
             let p .= pmgr.players[pidx];
             if first_lc == "give" && eid == player::EFFECT_INSTANT_HEALTH && !combat::is_bedrock_mechanics() {
                 // Java instantaneous command duration is ticks (default one), not seconds.
                 let duration = if nargs >= sec_idx_arg { secs as i32 } else { 1 };
                 let _ = player::queue_command_instant_health(p, amp as u8, duration);
+            } else if is_instant && !combat::is_bedrock_mechanics() {
+                let duration = if nargs >= sec_idx_arg { secs as i32 } else { 1 };
+                let _ = player::apply_effect(p, eid, amp as u8, duration);
             } else {
                 let _ = player::apply_effect(p, eid, amp as u8, (secs * 20) as i32);
             }
@@ -246,8 +299,8 @@ fn dispatch_player_meta(
             return true;
         }
         for pidx in targets.indices {
-            pmgr.players[pidx].health = 0.0;
-            pmgr.players[pidx].alive = false;
+            player::record_damage_cause(pmgr.players[pidx], "void", "");
+            player::finalize_player_death(pmgr.players[pidx]);
         }
         let first_p = targets.indices[0];
         res.action = CommandActionKind.KillTarget;

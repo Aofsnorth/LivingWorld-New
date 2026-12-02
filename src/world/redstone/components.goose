@@ -1,5 +1,9 @@
 // Redstone component evaluation & scheduling: torches, repeaters, comparators, observers,
 // daylight detectors, target blocks, buttons, and pressure plates.
+//
+// Public invariants:
+// - `comparator_blockstate_signal` lazily caches results per `u16` state ID in `g_comp_sig_cache` (`0..15`).
+// - `comparator_fullness_signal` returns `0` when empty or `total_slots <= 0`, otherwise clamped `[1..15]`.
 namespace redstone;
 
 import std;

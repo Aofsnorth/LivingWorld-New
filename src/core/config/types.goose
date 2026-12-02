@@ -1,4 +1,9 @@
 // Server configuration model, YAML-subset parser, ops.txt merge, and LIVINGWORLD_*/LW_* env overrides.
+//
+// Public invariants:
+// - All config structs use fixed-capacity inline storage (`MAX_CONFIG_OPS = 64`, max 32 resource pack entries).
+// - `copy_limited*` helpers clear `dst` before copying and silently truncate to destination capacity.
+// - `add_op` / `is_op` match ASCII case-insensitively after trimming; `is_op` falls back to `default_op` only when `ops` is empty.
 namespace config;
 
 import std;

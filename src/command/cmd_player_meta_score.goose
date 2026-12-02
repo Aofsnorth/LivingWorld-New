@@ -16,6 +16,7 @@ import command.recipe_book;
 // =============================================================================
 
 import command.cmd_player_meta_store;
+import command.cmd_parity_store;
 
 fn dispatch_player_meta_score(
     cmd:        const u8[:],
@@ -302,6 +303,22 @@ fn dispatch_player_meta_score(
                     }
                 }
                 set_out(res, "Reset score");
+                return true;
+            }
+            if sub == "enable" && nargs >= 4 {
+                let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[3]);
+                if !ok_sel || targets.indices.len == 0 { return fail_cmd(res, "No player was found"); }
+                let obj = args.tokens[4];
+                let oi = pl9_find_objective(obj);
+                if oi < 0 { return fail_cmd(res, "Unknown objective"); }
+                if !eq_ci(g_pl9_store.objectives[oi].criteria, "trigger") {
+                    return fail_cmd(res, "You can only enable trigger objectives");
+                }
+                for tidx in targets.indices {
+                    parity_enable_trigger(pmgr.players[tidx].username, obj);
+                }
+                res.arg_i32 = targets.indices.len as i32;
+                set_out(res, "Enabled trigger");
                 return true;
             }
             if sub == "list" {

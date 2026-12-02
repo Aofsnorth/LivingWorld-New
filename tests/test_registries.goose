@@ -6,10 +6,14 @@ import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.loot;
 import lw.protocol.blockconv;
+import lw.protocol.codec;
+import lw.protocol.java_packets;
+import lw.protocol.java_registries;
 
 fn run_all() {
     test_block_registry_35723();
     test_item_registry_1658();
+    test_java_26_3_synced_registries_and_tags();
     test_loot_tables_and_mobs();
     test_bedrock_2225_assets_and_luts();
     test_steelmc_native_bridge();
@@ -46,6 +50,29 @@ fn test_block_registry_35723() {
     let ladder = blocks::id_by_name("ladder");
     assert(ladder > 0 && blocks::is_climbable(ladder) && blocks::is_fall_reset(ladder) && !blocks::is_solid(ladder));
     assert(blocks::is_leaves(blocks::OAK_LEAVES) && blocks::light_opacity(blocks::OAK_LEAVES) == 1);
+
+    // ICR-S3-BP8-01: moving_piston (12 states: 3801..3812) and piston_head (24 states: 2385..2408)
+    // must be light-transparent (opacity == 0) and non-redstone-conducting.
+    let moving_piston = blocks::id_by_name("minecraft:moving_piston");
+    let piston_head = blocks::id_by_name("minecraft:piston_head");
+    assert(moving_piston >= 3801 && moving_piston <= 3812 && blocks::light_opacity(moving_piston) == 0 && !blocks::is_redstone_solid(moving_piston));
+    assert(piston_head >= 2385 && piston_head <= 2408 && blocks::light_opacity(piston_head) == 0 && !blocks::is_redstone_solid(piston_head));
+    var mp_name: u8[>..] = [];
+    for sid in 3801..3813 {
+        mp_name.clear();
+        blocks::append_name(sid as u16, mp_name);
+        assert(mp_name == "minecraft:moving_piston");
+        assert(blocks::light_opacity(sid as u16) == 0);
+        assert(!blocks::is_redstone_solid(sid as u16));
+    }
+    var ph_name: u8[>..] = [];
+    for sid in 2385..2409 {
+        ph_name.clear();
+        blocks::append_name(sid as u16, ph_name);
+        assert(ph_name == "minecraft:piston_head");
+        assert(blocks::light_opacity(sid as u16) == 0);
+        assert(!blocks::is_redstone_solid(sid as u16));
+    }
 
     // Fixed swapped FURNACE / FURNACE_LIT & default REDSTONE_WIRE
     assert(blocks::FURNACE == 6884 && blocks::FURNACE_LIT == 6883);
@@ -112,7 +139,18 @@ fn test_block_registry_35723() {
         assert(st_name.len > 10);
     }
 
-    // Biomes (all 67, including 26.3 dappled_forest at index 8)
+    // Java 26.3 ("Wilderness Bound") block additions
+    assert(blocks::id_by_name("minecraft:poplar_log") > 0);
+    assert(blocks::id_by_name("minecraft:cinnabar") > 0);
+    assert(blocks::id_by_name("minecraft:sulfur") > 0);
+    assert(blocks::id_by_name("minecraft:sulfur_spike") > 0);
+    assert(blocks::id_by_name("minecraft:straw_bed") > 0);
+    assert(blocks::id_by_name("minecraft:golden_dandelion") > 0);
+    assert(blocks::id_by_name("minecraft:orange_poplar_leaves") > 0);
+    assert(blocks::id_by_name("minecraft:red_poplar_leaves") > 0);
+    assert(blocks::id_by_name("minecraft:yellow_poplar_leaves") > 0);
+
+    // Biomes (all 67, including 26.3 dappled_forest at index 8 and sulfur_caves at index 54)
     for bid in 67 {
         var bn: u8[>..] = [];
         blocks::append_biome_name(bid as u8, bn);
@@ -122,6 +160,7 @@ fn test_block_registry_35723() {
     assert(blocks::biome_id_by_name("minecraft:badlands") == 0);
     assert(blocks::biome_id_by_name("minecraft:dappled_forest") == 8);
     assert(blocks::biome_id_by_name("minecraft:plains") == 41);
+    assert(blocks::biome_id_by_name("minecraft:sulfur_caves") == 54);
     assert(blocks::biome_id_by_name("wooded_badlands") == 66);
     var bname: u8[>..] = [];
     blocks::append_biome_name(41, bname);
@@ -162,11 +201,181 @@ fn test_item_registry_1658() {
     let cf = item::id_by_name("chorus_fruit");
     assert(item::is_food(cf) && item::always_edible(cf));
 
+    // Java 26.3 ("Wilderness Bound") item additions
+    assert(item::id_by_name("minecraft:abandoned_camp_map") > 0);
+    assert(item::id_by_name("minecraft:poplar_boat") > 0);
+    assert(item::id_by_name("minecraft:poplar_log") > 0);
+    assert(item::id_by_name("minecraft:cinnabar") > 0);
+    assert(item::id_by_name("minecraft:sulfur") > 0);
+    assert(item::id_by_name("minecraft:straw_bed") > 0);
+    assert(item::id_by_name("minecraft:golden_dandelion") > 0);
+
     // Block placement linkage
     assert(item::places_block(item::ITEM_STONE) == blocks::STONE);
     assert(item::places_block(item::ITEM_FURNACE) == blocks::FURNACE);
     assert(item::places_block(item::ITEM_REDSTONE) == blocks::REDSTONE_WIRE);
     assert(item::places_block(item::ITEM_DIAMOND_SWORD) == blocks::AIR);
+}
+
+fn assert_expected_registry_slot(idx: i32, rname: const u8[:], ecnt: i32) {
+    if idx == 0 { assert(rname == "minecraft:worldgen/biome" && ecnt == 67); }
+    else if idx == 1 { assert(rname == "minecraft:chat_type" && ecnt == 7); }
+    else if idx == 2 { assert(rname == "minecraft:trim_pattern" && ecnt == 18); }
+    else if idx == 3 { assert(rname == "minecraft:trim_material" && ecnt == 11); }
+    else if idx == 4 { assert(rname == "minecraft:wolf_variant" && ecnt == 9); }
+    else if idx == 5 { assert(rname == "minecraft:wolf_sound_variant" && ecnt == 7); }
+    else if idx == 6 { assert(rname == "minecraft:pig_variant" && ecnt == 3); }
+    else if idx == 7 { assert(rname == "minecraft:pig_sound_variant" && ecnt == 3); }
+    else if idx == 8 { assert(rname == "minecraft:frog_variant" && ecnt == 3); }
+    else if idx == 9 { assert(rname == "minecraft:cat_variant" && ecnt == 11); }
+    else if idx == 10 { assert(rname == "minecraft:cat_sound_variant" && ecnt == 2); }
+    else if idx == 11 { assert(rname == "minecraft:cow_sound_variant" && ecnt == 2); }
+    else if idx == 12 { assert(rname == "minecraft:cow_variant" && ecnt == 3); }
+    else if idx == 13 { assert(rname == "minecraft:chicken_sound_variant" && ecnt == 2); }
+    else if idx == 14 { assert(rname == "minecraft:chicken_variant" && ecnt == 3); }
+    else if idx == 15 { assert(rname == "minecraft:zombie_nautilus_variant" && ecnt == 2); }
+    else if idx == 16 { assert(rname == "minecraft:painting_variant" && ecnt == 51); }
+    else if idx == 17 { assert(rname == "minecraft:sulfur_cube_archetype" && ecnt == 12); }
+    else if idx == 18 { assert(rname == "minecraft:dimension_type" && ecnt == 4); }
+    else if idx == 19 { assert(rname == "minecraft:damage_type" && ecnt == 51); }
+    else if idx == 20 { assert(rname == "minecraft:banner_pattern" && ecnt == 43); }
+    else if idx == 21 { assert(rname == "minecraft:enchantment" && ecnt == 43); }
+    else if idx == 22 { assert(rname == "minecraft:jukebox_song" && ecnt == 22); }
+    else if idx == 23 { assert(rname == "minecraft:instrument" && ecnt == 8); }
+    else if idx == 24 { assert(rname == "minecraft:test_environment" && ecnt == 1); }
+    else if idx == 25 { assert(rname == "minecraft:test_instance" && ecnt == 1); }
+    else if idx == 26 { assert(rname == "minecraft:dialog" && ecnt == 3); }
+    else if idx == 27 { assert(rname == "minecraft:world_clock" && ecnt == 2); }
+    else if idx == 28 { assert(rname == "minecraft:timeline" && ecnt == 4); }
+    else if idx == 29 { assert(rname == "minecraft:decorated_pot_pattern" && ecnt == 23); }
+    else if idx == 30 { assert(rname == "minecraft:block_transformer" && ecnt == 3); }
+    else if idx == 31 { assert(rname == "minecraft:worldgen/block_state_provider" && ecnt == 8); }
+    else { assert(false); }
+}
+
+fn assert_expected_tag_section(idx: i32, rname: const u8[:], tcnt: i32) {
+    if idx == 0 { assert(rname == "minecraft:banner_pattern" && tcnt == 11); }
+    else if idx == 1 { assert(rname == "minecraft:block" && tcnt == 300); }
+    else if idx == 2 { assert(rname == "minecraft:damage_type" && tcnt == 36); }
+    else if idx == 3 { assert(rname == "minecraft:dialog" && tcnt == 2); }
+    else if idx == 4 { assert(rname == "minecraft:enchantment" && tcnt == 22); }
+    else if idx == 5 { assert(rname == "minecraft:entity_type" && tcnt == 49); }
+    else if idx == 6 { assert(rname == "minecraft:fluid" && tcnt == 10); }
+    else if idx == 7 { assert(rname == "minecraft:game_event" && tcnt == 5); }
+    else if idx == 8 { assert(rname == "minecraft:instrument" && tcnt == 3); }
+    else if idx == 9 { assert(rname == "minecraft:item" && tcnt == 236); }
+    else if idx == 10 { assert(rname == "minecraft:painting_variant" && tcnt == 1); }
+    else if idx == 11 { assert(rname == "minecraft:point_of_interest_type" && tcnt == 3); }
+    else if idx == 12 { assert(rname == "minecraft:potion" && tcnt == 5); }
+    else if idx == 13 { assert(rname == "minecraft:timeline" && tcnt == 4); }
+    else if idx == 14 { assert(rname == "minecraft:worldgen/biome" && tcnt == 86); }
+    else { assert(false); }
+}
+
+fn test_java_26_3_synced_registries_and_tags() {
+    assert(java_registries::REGISTRY_COUNT == 32);
+    assert(java_registries::TAG_SECTION_COUNT == 15);
+
+    // Decode all 32 RegistryData (0x07) frames from pre-encoded Java 26.3 wire blob
+    var reg_wire: u8[>..] = [];
+    java_registries::encode_all_registries(reg_wire);
+    assert(reg_wire.len == 10023);
+
+    var pos:           i64 = 0;
+    var reg_count:     i32 = 0;
+    var total_entries: i32 = 0;
+    while pos < reg_wire.len {
+        let flen, fn0, fok0 = codec::read_i32(reg_wire, pos);
+        assert(fok0 && flen > 0 && pos + fn0 + flen <= reg_wire.len);
+        let body = reg_wire[(pos + fn0)..(pos + fn0 + flen)];
+        pos += fn0 + flen;
+
+        let pid, fn1, fok1 = codec::read_i32(body, 0);
+        assert(fok1 && pid == java_packets::CB_CFG_REGISTRY_DATA);
+
+        let rname, rn, rok = codec::read_string(body, fn1, 32767);
+        assert(rok);
+        let ecnt, en, eok = codec::read_i32(body, fn1 + rn);
+        assert(eok && ecnt > 0);
+        assert_expected_registry_slot(reg_count, rname, ecnt);
+
+        var epos = fn1 + rn + en;
+        for ei in ecnt {
+            let ename, elen, esok = codec::read_string(body, epos, 32767);
+            assert(esok && ename.len > 10);
+            epos += elen;
+            assert(epos < body.len && body[epos] == 0);
+            epos += 1;
+
+            // Spot-check key Java 26.3 registry entries
+            if reg_count == 0 {
+                if ei == 0 { assert(ename == "minecraft:badlands"); }
+                else if ei == 8 { assert(ename == "minecraft:dappled_forest"); }
+                else if ei == 41 { assert(ename == "minecraft:plains"); }
+                else if ei == 54 { assert(ename == "minecraft:sulfur_caves"); }
+                else if ei == 66 { assert(ename == "minecraft:wooded_badlands"); }
+            } else if reg_count == 17 {
+                if ei == 0 { assert(ename == "minecraft:bouncy"); }
+                else if ei == 11 { assert(ename == "minecraft:sticky"); }
+            } else if reg_count == 18 {
+                if ei == 0 { assert(ename == "minecraft:overworld"); }
+                else if ei == 3 { assert(ename == "minecraft:the_nether"); }
+            }
+        }
+        assert(epos == body.len);
+        total_entries += ecnt;
+        reg_count++;
+    }
+    assert(pos == reg_wire.len);
+    assert(reg_count == java_registries::REGISTRY_COUNT);
+    assert(total_entries == 432);
+
+    // Decode UpdateTags (0x0e) packet from pre-encoded Java 26.3 wire blob
+    var tag_wire: u8[>..] = [];
+    java_registries::encode_update_tags(tag_wire);
+    assert(tag_wire.len == 58758);
+
+    let tlen, tn0, tok0 = codec::read_i32(tag_wire, 0);
+    assert(tok0 && tn0 + tlen == tag_wire.len);
+    let tbody = tag_wire[tn0..(tn0 + tlen)];
+
+    let tpid, tn1, tok1 = codec::read_i32(tbody, 0);
+    assert(tok1 && tpid == java_packets::CB_CFG_UPDATE_TAGS);
+
+    let scnt, sn0, sok0 = codec::read_i32(tbody, tn1);
+    assert(sok0 && scnt == java_registries::TAG_SECTION_COUNT);
+
+    var tpos = tn1 + sn0;
+    var total_tags: i32 = 0;
+    for si in scnt {
+        let sname, slen, ssok = codec::read_string(tbody, tpos, 32767);
+        assert(ssok);
+        tpos += slen;
+
+        let tcnt, tcn, tcok = codec::read_i32(tbody, tpos);
+        assert(tcok && tcnt > 0);
+        tpos += tcn;
+        assert_expected_tag_section(si, sname, tcnt);
+
+        for _ in tcnt {
+            let tag_name, tag_nlen, tag_ok = codec::read_string(tbody, tpos, 32767);
+            assert(tag_ok && tag_name.len > 10);
+            tpos += tag_nlen;
+
+            let id_cnt, id_cn, id_cok = codec::read_i32(tbody, tpos);
+            assert(id_cok && id_cnt >= 0);
+            tpos += id_cn;
+
+            for _ in id_cnt {
+                let tid, tid_n, tid_ok = codec::read_i32(tbody, tpos);
+                assert(tid_ok && tid >= 0);
+                tpos += tid_n;
+            }
+        }
+        total_tags += tcnt;
+    }
+    assert(tpos == tbody.len);
+    assert(total_tags == 773);
 }
 
 fn test_loot_tables_and_mobs() {

@@ -45,6 +45,9 @@
 | `src/command/cmd_player_meta_score.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/cmd_player_meta_store.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/cmd_world.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/cmd_parity_player.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
+| `src/command/cmd_parity_store.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
+| `src/command/cmd_parity_world.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
 | `src/command/cmd_world_blocks.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/cmd_world_border.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/command.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
@@ -71,6 +74,7 @@
 | `src/core/config/env.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/config/parser.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/config/types.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
+| `src/core/java_rng.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/logging.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/net.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/version.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
@@ -202,12 +206,17 @@
 | `src/protocol/bedrock/nethernet/dtls_dispatch.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/dtls_handshake.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/sctp.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
+| `src/protocol/bedrock/nethernet/sctp_cc.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BS02` |
+| `src/protocol/bedrock/nethernet/sctp_sack.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BS03` |
 | `src/protocol/bedrock/nethernet/sctp_chunks.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/signaling.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/signaling_http.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/stun.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/types.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/play.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
+| `src/protocol/bedrock/chunk_queue.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BL04` |
+| `src/protocol/bedrock_packets/subchunk_enc.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BL03` |
+| `src/protocol/bedrock/play_dimension.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BS08` |
 | `src/protocol/bedrock/play_blocks.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/play_blocks_interact.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/play_blocks_items.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
@@ -370,6 +379,7 @@
 | `src/world/persistence/tickets.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
 | `src/world/persistence_upgrade.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
 | `src/world/randomticks.goose` | Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` |
+| `src/world/randomticks/grass.goose` | Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` |
 | `src/world/randomticks/growth.goose` | Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` |
 | `src/world/randomticks/growth_crops.goose` | Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` |
 | `src/world/randomticks/helpers.goose` | Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` |
@@ -395,6 +405,7 @@
 | `src/world/terrain/dimensions_nether.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/terrain/noise.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/terrain/overworld.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
+| `src/world/terrain/async_gen.goose` | Area 03: Worldgen | Squad 2: Worldgen Parity | `W13-BS06` |
 | `src/world/terrain/structures_overworld.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/weather.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
 | `src/world/weather_sleep.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |

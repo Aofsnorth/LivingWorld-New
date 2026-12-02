@@ -1,4 +1,8 @@
 // Vanilla Java 26.3 redstone device & container I/O helpers (acyclic leaf below propagate/ticks/interact).
+//
+// Public invariants:
+// - Acyclic leaf module below `propagate`, `ticks`, and `interact`; `note_block_instrument_from_below` defaults
+//   air/unrecognized blocks to `"harp"`.
 namespace redstone;
 
 import std;

@@ -122,61 +122,62 @@ fn handle_java_pick_block(
     let item_id = block_name_to_pick_item_id(bname);
     if item_id == item::ITEM_AIR { return; }
 
+    let pidx = c.player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let p .= pmgr.players[pidx];
     // 1. If already in hotbar (0..8), select that slot and notify client + equipment observers.
     for i in player::HOTBAR_SIZE {
-        if !item::is_empty(pmgr.players[c.player_idx].inventory[i])
-            && pmgr.players[c.player_idx].inventory[i].item_id == item_id {
-            if pmgr.players[c.player_idx].selected_slot != (i as u8) {
-                pmgr.players[c.player_idx].attack_ticks = 0;
+        if !item::is_empty(p.inventory[i]) && p.inventory[i].item_id == item_id {
+            if p.selected_slot != (i as u8) {
+                p.attack_ticks = 0;
             }
-            pmgr.players[c.player_idx].selected_slot = i as u8;
+            p.selected_slot = i as u8;
             var hp: u8[>..] = [];
             java_packets::encode_set_held_slot(hp, i as i32);
             send_conn(c, hp);
             var eq: u8[>..] = [];
-            java_packets::encode_set_equipment(eq, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[i]);
+            java_packets::encode_set_equipment(eq, p.entity_id, 0, p.inventory[i]);
             broadcast_play_except(s, c.fd, eq);
             return;
         }
     }
 
     // 2. Creative mode: place 1 of that item in an empty hotbar slot or current selected_slot.
-    if pmgr.players[c.player_idx].gamemode == GM_CREATIVE {
-        var hslot: i64 = if pmgr.players[c.player_idx].selected_slot < player::HOTBAR_SIZE { pmgr.players[c.player_idx].selected_slot } else { 0 };
+    if p.gamemode == GM_CREATIVE {
+        var hslot: i64 = if p.selected_slot < player::HOTBAR_SIZE { p.selected_slot } else { 0 };
         for i in player::HOTBAR_SIZE {
-            if item::is_empty(pmgr.players[c.player_idx].inventory[i]) {
+            if item::is_empty(p.inventory[i]) {
                 hslot = i;
                 break;
             }
         }
-        pmgr.players[c.player_idx].inventory[hslot] = item::ItemStack { item_id: item_id, count: 1 };
-        pmgr.players[c.player_idx].selected_slot = hslot as u8;
-        pmgr.players[c.player_idx].attack_ticks = 0;
+        p.inventory[hslot] = item::ItemStack { item_id: item_id, count: 1 };
+        p.selected_slot = hslot as u8;
+        p.attack_ticks = 0;
         var pkt: u8[>..] = [];
-        java_packets::encode_set_container_slot_stack(pkt, 0, 1, (36 + hslot) as i16, pmgr.players[c.player_idx].inventory[hslot]);
+        java_packets::encode_set_container_slot_stack(pkt, 0, 1, (36 + hslot) as i16, p.inventory[hslot]);
         java_packets::encode_set_held_slot(pkt, hslot as i32);
         send_conn(c, pkt);
         var eq: u8[>..] = [];
-        java_packets::encode_set_equipment(eq, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[hslot]);
+        java_packets::encode_set_equipment(eq, p.entity_id, 0, p.inventory[hslot]);
         broadcast_play_except(s, c.fd, eq);
         return;
     }
 
     // 3. Survival/Adventure mode: if item is in main inventory (9..35), swap with selected hotbar slot.
-    let hslot: i64 = if pmgr.players[c.player_idx].selected_slot < player::HOTBAR_SIZE { pmgr.players[c.player_idx].selected_slot } else { 0 };
+    let hslot: i64 = if p.selected_slot < player::HOTBAR_SIZE { p.selected_slot } else { 0 };
     for i in player::HOTBAR_SIZE..player::MAIN_INVENTORY_SIZE {
-        if !item::is_empty(pmgr.players[c.player_idx].inventory[i])
-            && pmgr.players[c.player_idx].inventory[i].item_id == item_id {
-            let tmp = pmgr.players[c.player_idx].inventory[hslot];
-            pmgr.players[c.player_idx].inventory[hslot] = pmgr.players[c.player_idx].inventory[i];
-            pmgr.players[c.player_idx].inventory[i] = tmp;
-            pmgr.players[c.player_idx].attack_ticks = 0;
+        if !item::is_empty(p.inventory[i]) && p.inventory[i].item_id == item_id {
+            let tmp = p.inventory[hslot];
+            p.inventory[hslot] = p.inventory[i];
+            p.inventory[i] = tmp;
+            p.attack_ticks = 0;
             var pkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(pkt, 0, 1, (36 + hslot) as i16, pmgr.players[c.player_idx].inventory[hslot]);
-            java_packets::encode_set_container_slot_stack(pkt, 0, 1, i as i16, pmgr.players[c.player_idx].inventory[i]);
+            java_packets::encode_set_container_slot_stack(pkt, 0, 1, (36 + hslot) as i16, p.inventory[hslot]);
+            java_packets::encode_set_container_slot_stack(pkt, 0, 1, i as i16, p.inventory[i]);
             send_conn(c, pkt);
             var eq: u8[>..] = [];
-            java_packets::encode_set_equipment(eq, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[hslot]);
+            java_packets::encode_set_equipment(eq, p.entity_id, 0, p.inventory[hslot]);
             broadcast_play_except(s, c.fd, eq);
             return;
         }

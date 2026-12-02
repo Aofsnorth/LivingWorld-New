@@ -2384,8 +2384,10 @@ fn test_wolf_peaceful_death_anim_and_bedrock_stack_resp() {
     crossplay::sync_mobs(jsrv, bsrv, mobs);
     assert(mobs.mobs[widx].despawn_notified);
 
-    // 3. Bedrock CONTAINER_HOTBAR_AND_INVENTORY (27) mapping + grouped ItemStackResponse OK & Error
-    assert(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY == 27);
+    // 3. Bedrock CONTAINER_HOTBAR_AND_INVENTORY (12 = CONTAINER_COMBINED) & CONTAINER_HORSE_EQUIP (27) + grouped ItemStackResponse OK & Error
+    assert(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY == bedrock_packets::CONTAINER_COMBINED);
+    assert(bedrock_packets::CONTAINER_HORSE_EQUIP == 27);
+    assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HORSE_EQUIP, 0) == -1);
     assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY, 0) == 0);
     assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY, 8) == 8);
     assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY, 35) == 35);
@@ -2441,8 +2443,9 @@ fn test_wolf_peaceful_death_anim_and_bedrock_stack_resp() {
     let erc, en1, eb1 = codec::read_i32(err_body, 0);
     assert(eb1 && erc == 1);
     assert(err_body[en1] == 1); // Status = Error (1)
-    let ereq_id, _, eb2 = codec::read_zigzag32(err_body, en1 + 1);
+    let ereq_id, en2, eb2 = codec::read_zigzag32(err_body, en1 + 1);
     assert(eb2 && ereq_id == 77);
+    assert(en1 + 1 + en2 + 1 == err_body.len && err_body[en1 + 1 + en2] == 0); // Optional[Containers] = absent (0x00) + exact EOF
 }
 
 fn rp_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {

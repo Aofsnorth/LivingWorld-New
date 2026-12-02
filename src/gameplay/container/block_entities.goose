@@ -1,5 +1,10 @@
 // Vanilla Java 26.3 misc block entities: Shulker Box, Double Chest, Ender Chest,
 // Jukebox, Lectern, Composter, Cauldron, Campfire, Decorated Pot, Chiseled Bookshelf, Signs & Banners.
+//
+// Public invariants:
+// - Pure edition-agnostic block-entity rules: `shulker_can_insert` rejects `ITEM_AIR` and nested `*_shulker_box` items.
+// - All comparator signal evaluators (`container_comparator_signal`, `jukebox_disc_comparator_signal`,
+//   `lectern_comparator_signal`) return bounded redstone levels in `[0..15]`.
 namespace container;
 
 import std;

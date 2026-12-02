@@ -2,11 +2,16 @@
 // Supports @p, @a, @r, @s, @e, and Java 26.3 @n (nearest single entity) with bracketed filter arguments:
 //   name, gamemode, type, distance, x, y, z, dx, dy, dz, limit,
 //   sort (nearest|furthest|arbitrary|random), level, tag, team, x_rotation, y_rotation.
+//
+// Invariants:
+// - `apply_selector_kv` rejects empty keys, malformed quoted names, invalid gamemodes, or
+//   unrecognized keys by returning `false` without panicking.
+// - Supports up to 5 concurrent `tag=` predicates per selector (1 primary + 4 `extra_tags`) and
+//   truncates tag/team/name values safely to 32 bytes.
 namespace command;
 
 import std;
 import math;
-import entity.player;
 import command.parser;
 
 import command.selector_meta;

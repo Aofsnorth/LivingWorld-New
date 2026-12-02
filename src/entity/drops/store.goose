@@ -1,6 +1,13 @@
 // Edition-agnostic item drop and XP orb entity store:
 // solid-block collision physics, air drag, ground friction, stack merging,
 // player throw arcs, pickup delay, XP orb magnetic pull, and 6000-tick despawn.
+//
+// Invariants:
+// - Entity IDs start at `Store.next_id = 50000` and are strictly monotonic.
+// - A slot is reclaimable (`is_reclaimable_drop`/`is_reclaimable_orb`) only when
+//   `!alive && (!spawned_net || despawn_notified)`, preventing premature reuse before net despawn.
+// - `compact_dead` swap-removes reclaimable slots to bound array growth; callers must not cache
+//   raw array indices across ticks.
 namespace drops;
 
 import std;

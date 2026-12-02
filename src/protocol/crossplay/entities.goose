@@ -8,8 +8,6 @@ import protocol.bedrock;
 import protocol.bedrock_packets;
 import protocol.crossplay.entities_effects;
 import protocol.crossplay.entities_drops;
-import entity.drops;
-import entity.player;
 import entity.mob;
 import entity.sound;
 import entity.combat_sim;
@@ -133,18 +131,6 @@ fn sync_mobs(
     if jmob_wire.len > 0 {
         java_proto::broadcast_play(jsrv, jmob_wire);
     }
-}
-
-// Synchronize live mobs, item drops, and XP orbs across editions.
-fn sync_mobs_and_drops(
-    jsrv:       java_proto::Server&,
-    bsrv:       bedrock_proto::Server&,
-    mobs:       mob::Store&,
-    drop_store: drops::Store&,
-    pmgr:       player::Manager&,
-) {
-    sync_mobs(jsrv, bsrv, mobs);
-    sync_drops(jsrv, bsrv, drop_store, pmgr);
 }
 
 // Drain mobs.pending_sounds each tick and broadcast spatial mob sounds to both Java and Bedrock.

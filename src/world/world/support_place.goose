@@ -1,6 +1,10 @@
 // Vanilla Java 26.3 neighbor-update order, observer 2-tick pulse trigger helper,
 // and block support/survival rules (`can_survive`).
 // Zero hardcoded raw block IDs: all block identification uses `blocks::*`.
+//
+// Public invariants:
+// - `can_place_block_support_dim` rejects out-of-bounds Y (`< MIN_Y || > MAX_Y`), always allows air-like states,
+//   and validates soil/farmland/water/supporting-face rules without hardcoded raw block state IDs.
 namespace world;
 
 import std;

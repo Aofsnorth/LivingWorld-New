@@ -1,5 +1,11 @@
 // Edition-agnostic canonical Minecraft 26.3 block registry (all 35,723 states),
 // hardness, light opacity/emission, flags, harvest rules, and placement state resolver.
+//
+// Public invariants:
+// - Canonical block state IDs (`u16`) match the Java 26.3 global state palette (`AIR = 0`); wire palette
+//   conversions belong exclusively in `src/protocol/`.
+// - Registry metadata (`flags`, hardness, opacity, emission, harvest) is backed by generated tables in
+//   `src/native/data/lw_block_table_26_3.c`; out-of-range state IDs fail safely to default/air properties.
 namespace blocks;
 
 import std;
@@ -156,6 +162,9 @@ extern fn c_steel_available() -> bool = "lw_steel_available";
 extern fn c_steel_init(seed: i64, workers: u32, cache_chunks: u32, deterministic: bool) -> bool = "lw_steel_init";
 extern fn c_steel_generate_chunk(cx: i32, cz: i32, out_blocks: u16[:], out_biomes: u8[:]) -> bool = "lw_steel_generate_chunk";
 extern fn c_steel_shutdown() = "lw_steel_shutdown";
+extern fn c_steel_ctx_create(seed: i64, workers: u32, cache_chunks: u32, deterministic: bool) -> u64 = "lw_steel_ctx_create";
+extern fn c_steel_ctx_generate_chunk(handle: u64, cx: i32, cz: i32, out_blocks: u16[:], out_biomes: u8[:]) -> bool = "lw_steel_ctx_generate_chunk";
+extern fn c_steel_ctx_destroy(handle: u64) = "lw_steel_ctx_destroy";
 
 fn tool_kind_from_u8(v: u8) -> ToolKind {
     return match v {
@@ -434,6 +443,13 @@ fn steel_generate_chunk(cx: i32, cz: i32, out_blocks: u16[:], out_biomes: u8[:])
     return c_steel_generate_chunk(cx, cz, out_blocks, out_biomes);
 }
 fn steel_shutdown() { c_steel_shutdown(); }
+fn steel_ctx_create(seed: i64, workers: u32, cache_chunks: u32, deterministic: bool) -> u64 {
+    return c_steel_ctx_create(seed, workers, cache_chunks, deterministic);
+}
+fn steel_ctx_generate_chunk(handle: u64, cx: i32, cz: i32, out_blocks: u16[:], out_biomes: u8[:]) -> bool {
+    return c_steel_ctx_generate_chunk(handle, cx, cz, out_blocks, out_biomes);
+}
+fn steel_ctx_destroy(handle: u64) { c_steel_ctx_destroy(handle); }
 
 fn can_harvest(id: u16, tool: ToolKind, tier: u8) -> bool {
     let h = hardness(id);

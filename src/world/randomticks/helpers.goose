@@ -1,4 +1,8 @@
 // Random tick constants, drop/BFS types, block/biome predicates, and neighborhood queries.
+//
+// Public invariants:
+// - `DEFAULT_RANDOM_TICK_SPEED = 3`, `VANILLA_LCG_ADDEND = 1013904223`, copper oxidation base chance `64 / 1125`.
+// - Leaf sapling lookup uses symbolic `item::id_by_name` and returns `ITEM_AIR` for unrecognized leaf states.
 namespace randomticks;
 
 import std;
@@ -408,49 +412,6 @@ fn block_light_with_fallback_dim(w: world::World&, dim: i32, x: i32, y: i32, z: 
         }
     }
     return best;
-}
-
-// Vanilla FluidState.getAmount() == 8: water/lava source (level 0), falling full fluid (level >= 8),
-// waterlogged blocks, or bubble columns. Shallow flowing water/lava (level 1..7) has amount < 8.
-fn is_full_fluid(id: u16) -> bool {
-    if blocks::is_waterlogged(id) || blocks::is_bubble_column(id) { return true; }
-    if id >= blocks::WATER && id <= blocks::WATER + 15 {
-        let lvl = (id - blocks::WATER) as i32;
-        return lvl == 0 || lvl >= 8;
-    }
-    if id >= blocks::LAVA && id <= blocks::LAVA + 15 {
-        let lvl = (id - blocks::LAVA) as i32;
-        return lvl == 0 || lvl >= 8;
-    }
-    return false;
-}
-
-// Vanilla SpreadingSnowyDirtBlock.canBeGrass (Java 26.3):
-// - Air-like blocks above always allow survival.
-// - 1-layer snow survives; snow layers 2..8 kill grass/mycelium.
-// - Full fluid (amount == 8: source/falling water or lava, waterlogged, bubble column) kills grass/mycelium;
-//   shallow flowing water/lava (level 1..7) does NOT kill existing grass/mycelium.
-// - Light-blocking blocks above (light_opacity >= 15) kill grass/mycelium.
-// - Darkness alone (light < 4 with non-occluding block/air above) does NOT kill grass/mycelium in Vanilla Java 26.3.
-fn can_be_grass_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
-    if !aok { return true; }
-    if blocks::is_air_like(above) { return true; }
-    if is_snow_layer(above) {
-        return snow_layers(above) == 1;
-    }
-    if is_full_fluid(above) { return false; }
-    if blocks::light_opacity(above) >= 15 { return false; }
-    return true;
-}
-
-// Vanilla SpreadingSnowyDirtBlock.canPropagate (Java 26.3):
-// Target dirt must satisfy canBeGrass AND must not have any water (FluidTags.WATER) directly above.
-fn can_propagate_grass_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    if !can_be_grass_at(w, x, y, z) { return false; }
-    let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
-    if !aok { return false; }
-    return !blocks::is_water(above) && !blocks::is_waterlogged(above) && !blocks::is_bubble_column(above);
 }
 
 // Vanilla WeatheringCopper oxidation stage:

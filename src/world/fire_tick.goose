@@ -1,9 +1,14 @@
 // Minecraft Java 26.3 fire spread, flammability/encouragement tables, burnout (age 0..15),
 // rain extinguish probability, soul fire vs normal fire, infiniburn (netherrack/magma/end bedrock),
 // gamerule controls (doFireTick & fire_spread_radius_around_player), and deterministic Java LCG RNG.
+//
+// Public invariants:
+// - Fire age is clamped to `[0..FIRE_MAX_AGE (15)]`; `fire_age` returns `-1` for any non-normal-fire state.
+// - Infiniburn holds for netherrack/magma in all dimensions and bedrock in `DIM_END`; soul fire requires `#soul_fire_base_blocks`.
 namespace fire;
 
 import std;
+import core.java_rng;
 import gameplay.blocks;
 import world.chunk;
 import world.weather;
@@ -115,13 +120,19 @@ fn fire_state_for_pos(w: world::World&, dim: i32, x: i32, y: i32, z: i32, age: i
     return fire_state_id(age, east, north, south, up, west);
 }
 
-// Resolve normal fire vs soul fire when igniting at (x, y, z) based on block below.
-fn resolve_ignition_state(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u16 {
+// Vanilla FireBlock.getStateWithAge: returns soul_fire if below is a soul fire base,
+// otherwise returns normal fire with the requested age and directional attachments.
+fn fire_state_with_age(w: world::World&, dim: i32, x: i32, y: i32, z: i32, age: i32) -> u16 {
     let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
     if bok && is_soul_fire_base(below) {
         return soul_fire_state_id();
     }
-    return fire_state_for_pos(w, dim, x, y, z, 0);
+    return fire_state_for_pos(w, dim, x, y, z, age);
+}
+
+// Resolve normal fire vs soul fire when igniting at (x, y, z) based on block below.
+fn resolve_ignition_state(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u16 {
+    return fire_state_with_age(w, dim, x, y, z, 0);
 }
 
 // Check if any of the 6 adjacent blocks is flammable.
@@ -178,13 +189,27 @@ fn is_dry_biome_name(bname: const u8[:]) -> bool {
         || str_has_sub(bname, "crimson_forest")
         || str_has_sub(bname, "warped_forest")
         || str_has_sub(bname, "basalt_deltas")
-        || str_has_sub(bname, "end");
+        || str_has_sub(bname, "end")
+        || str_has_sub(bname, "the_void");
 }
 
+// Vanilla #minecraft:increased_fire_burnout biome tag.
 fn is_humid_biome_name(bname: const u8[:]) -> bool {
     return str_has_sub(bname, "jungle")
         || str_has_sub(bname, "swamp")
-        || str_has_sub(bname, "mushroom_fields");
+        || str_has_sub(bname, "mushroom_fields")
+        || str_has_sub(bname, "snowy_slopes")
+        || str_has_sub(bname, "frozen_peaks")
+        || str_has_sub(bname, "jagged_peaks");
+}
+
+// Snowy/frozen biomes have Precipitation.SNOW (never RAIN), so weather does not extinguish fire.
+fn is_snowy_biome_name(bname: const u8[:]) -> bool {
+    return str_has_sub(bname, "snowy_")
+        || str_has_sub(bname, "ice_spikes")
+        || str_has_sub(bname, "frozen_")
+        || str_has_sub(bname, "jagged_peaks")
+        || bname == "minecraft:grove";
 }
 
 fn is_humid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
@@ -192,7 +217,7 @@ fn is_humid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cz = world::floor_div16(z);
     let cidx = world::find_chunk_dim(w, dim, cx, cz);
     if cidx < 0 { return false; }
-    let biome = w.chunks[cidx].biomes[chunk::biome_index(x - cx * 16, y, z - cz * 16)];
+    let biome = chunk::get_biome_3d(w.chunks[cidx], x - cx * 16, y, z - cz * 16);
     var bname: u8[>..] = [];
     blocks::append_biome_name(biome, bname);
     return is_humid_biome_name(bname);
@@ -209,10 +234,10 @@ fn is_raining_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let lz = z - cz * 16;
     let mb = chunk::motion_blocking_y(w.chunks[cidx], lx, lz);
     if y <= mb { return false; }
-    let biome = w.chunks[cidx].biomes[chunk::biome_index(lx, y, lz)];
+    let biome = chunk::get_biome_3d(w.chunks[cidx], lx, y, lz);
     var bname: u8[>..] = [];
     blocks::append_biome_name(biome, bname);
-    return !is_dry_biome_name(bname);
+    return !is_dry_biome_name(bname) && !is_snowy_biome_name(bname);
 }
 
 // Vanilla FireBlock.isNearRain: center or any of the 4 horizontal neighbors is exposed to rain.
@@ -256,7 +281,7 @@ fn is_fire_tick_allowed(rules: FireRules, dim: i32, x: i32, y: i32, z: i32, play
 fn try_burn_neighbor(
     w:       world::World&,
     dim:     i32,
-    r:       JavaRng&,
+    r:       java_rng::JavaRng&,
     nx:      i32,
     ny:      i32,
     nz:      i32,
@@ -270,20 +295,18 @@ fn try_burn_neighbor(
     let burn = burn_odds_of(nb);
     if burn <= 0 || chance <= 0 { return; }
     if java_rng_next_int(r, chance) < burn {
-        if nb == blocks::TNT {
-            world::set_block_dim(w, dim, nx, ny, nz, blocks::AIR);
-            out_tnt.push(IgnitedTnt { dim: dim, x: nx, y: ny, z: nz });
-            res.tnt_ignited++;
-            res.blocks_burned++;
-            return;
-        }
+        let tnt = is_tnt_block(nb);
         if java_rng_next_int(r, age + 10) < 5 && !is_raining_at(w, dim, nx, ny, nz) {
             let spread_age = clamp_age(age + java_rng_next_int(r, 5) / 4);
-            let fstate = fire_state_for_pos(w, dim, nx, ny, nz, spread_age);
+            let fstate = fire_state_with_age(w, dim, nx, ny, nz, spread_age);
             world::set_block_dim(w, dim, nx, ny, nz, fstate);
             res.fires_spread++;
         } else {
             world::set_block_dim(w, dim, nx, ny, nz, blocks::AIR);
+        }
+        if tnt {
+            out_tnt.push(IgnitedTnt { dim: dim, x: nx, y: ny, z: nz });
+            res.tnt_ignited++;
         }
         res.blocks_burned++;
     }
@@ -296,7 +319,7 @@ fn tick_fire_block(
     x:       i32,
     y:       i32,
     z:       i32,
-    r:       JavaRng&,
+    r:       java_rng::JavaRng&,
     rules:   FireRules,
     players: const PlayerPos[:],
     out_tnt: IgnitedTnt[>..]&,
@@ -401,12 +424,12 @@ fn tick_fire_block(
                         let enc = max_neighbor_encouragement(w, dim, nx, ny, nz);
                         if enc > 0 {
                             var spread_chance = (enc + 40 + w.difficulty * 7) / (age + 30);
-                            if is_humid_at(w, dim, nx, ny, nz) { spread_chance /= 2; }
+                            if humid { spread_chance /= 2; }
                             if spread_chance > 0
                                 && java_rng_next_int(r, threshold) <= spread_chance
                                 && (!is_raining_world || !is_near_rain(w, dim, nx, ny, nz)) {
                                 let new_age = clamp_age(age + java_rng_next_int(r, 5) / 4);
-                                let fstate = fire_state_for_pos(w, dim, nx, ny, nz, new_age);
+                                let fstate = fire_state_with_age(w, dim, nx, ny, nz, new_age);
                                 world::set_block_dim(w, dim, nx, ny, nz, fstate);
                                 res.fires_spread++;
                             }

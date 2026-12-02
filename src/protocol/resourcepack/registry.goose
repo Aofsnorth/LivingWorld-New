@@ -1,4 +1,10 @@
 // Resource pack types, UUID/digest validation, quarantine guards, and chunked registry.
+//
+// Invariants:
+// - Archives are bounded to `MAX_PACK_ARCHIVE_BYTES` (128 MiB) and served in `PACK_CHUNK_SIZE`
+//   (128 KiB) chunks; `parse_uuid_bytes` requires exactly 32 hex nibbles (16 bytes).
+// - Quarantined legacy cooldown HUD UUIDs (`COOLDOWN_PACK_UUID`, `COOLDOWN_MODULE_UUID`) are
+//   rejected by `manifest_has_quarantined_uuid` before registration.
 namespace resourcepack;
 
 import std;

@@ -1,4 +1,8 @@
 // Bedrock Identity & Client Data structs and fixed-buffer copy helpers.
+//
+// Public invariants:
+// - All string fields use fixed-capacity inline arrays (`u8[..16]`..`u8[..192]`) with zero heap/data-stack growth.
+// - `copy_s*` helpers always clear `dst` before copying and truncate silently at capacity without panicking.
 namespace auth;
 
 import std;

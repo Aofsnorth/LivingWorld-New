@@ -2,19 +2,25 @@
 // RFC 1321 MD5 v3 offline UUIDs, crit detection, environment ticking (swim/air/fire/lava/void),
 // death message formatting, and Manager.
 // Mirrors LivingWorld internal/player/* (types, player, state, effects, armor, inventory, manager).
+//
+// Invariants:
+// - `Manager.players` is append-only during a session so player indices (`pidx`) remain stable;
+//   disconnected players set `online = false` rather than swap-removing slots.
+// - Skin buffers live in `Manager.skins` with free-list recycling (`skin_free`); `Player.skin_slot`
+//   is either -1 or a valid index in `[0, skins.len)` exclusively owned by that player.
+// - Inventory is fixed 46 slots: [0..9) hotbar, [0..36) main, [36..40) armor, 45 offhand.
+// - Status effect IDs are 1..40 (`EFFECT_MAX = 40`, protocol ID = `effect_id - 1`).
 namespace player;
 
 import std;
 import math;
 import os;
 import core.version;
-import gameplay.blocks;
 import gameplay.item;
 import gameplay.combat;
 import gameplay.experience;
 import gameplay.anticheat;
 import world.hunger;
-import world.world;
 
 // Vanilla Java 26.3 status effect IDs (1..40, protocol_id = id - 1 = 0..39).
 const EFFECT_NONE:                   u8  = 0;

@@ -9,6 +9,13 @@ fn main() {
     assert(combat_sim::bow_power_for_ticks(0) == 0.0);
     assert(combat_sim::bow_power_for_ticks(20) == 1.0);
     assert(combat_sim::bow_power_for_ticks(10) > 0.4 && combat_sim::bow_power_for_ticks(10) < 0.45);
+    assert(combat_sim::bow_launch_speed(2) == 0.0);
+    assert(combat_sim::bow_launch_speed(20) == 3.0);
+    assert(combat_sim::arrow_base_damage(0) == 2.0 && combat_sim::arrow_base_damage(5) == 5.0);
+    let clo, chi = combat_sim::arrow_crit_damage_bounds(2.0, 3.0);
+    assert(clo == 6 && chi == 10);
+    assert(combat_sim::compute_explosion_damage(4.0, 0.0) == 57.0);
+    assert(combat_sim::TNT_CHAIN_MIN_FUSE == 10 && combat_sim::TNT_CHAIN_MAX_FUSE == 29);
     let lo0, hi0 = combat_sim::fishing_wait_bounds(0);
     assert(lo0 == 100 && hi0 == 600);
     let lo3, hi3 = combat_sim::fishing_wait_bounds(3);

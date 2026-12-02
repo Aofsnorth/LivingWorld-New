@@ -1,9 +1,14 @@
 // Vanilla Java 26.3 neighbor-update order, observer 2-tick pulse trigger helper,
 // and block support/survival rules (`can_survive`).
 // Zero hardcoded raw block IDs: all block identification uses `blocks::*`.
+//
+// Public invariants:
+// - `neighbor_update_order()` is fixed to `[WEST, EAST, DOWN, UP, NORTH, SOUTH]` (`0..5`), matching Java 26.3 `NeighborUpdater.UPDATE_ORDER`.
+// - `neighbor_dir_opposite` is an involution over `0..5`.
 namespace world;
 
 import std;
+import core.java_rng;
 import gameplay.blocks;
 import world.chunk;
 import world.world.types;
@@ -173,9 +178,9 @@ fn set_block_dim_raw(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) ->
         }
     }
 
-    // Schedule vanilla FireBlock tick delay (30 + rand(10)) when normal fire is placed.
+    // Schedule vanilla FireBlock tick delay (30 + nextInt(10)) using World's 48-bit LegacyRandomSource.
     if is_normal_fire_state(state) {
-        let fire_delay: i64 = 30 + w.rng_state.rand_int(10);
+        let fire_delay: i64 = 30 + (java_rng::next_int(w.java_rng, 10) as i64);
         schedule_tick_priority(w, dim, x, y, z, fire_delay, TICK_KIND_FIRE, TickPriority.Normal);
     }
 

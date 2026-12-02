@@ -1,4 +1,8 @@
 // Edition-agnostic weapon damage tables, shield blocking, and attack cooldown math.
+//
+// Public invariants:
+// - Pure deterministic lookups: `ITEM_AIR` and unknown items always yield `BASE_FIST_DAMAGE` (`1.0`).
+// - Dispatches between Java 26.3 and Bedrock Edition weapon damage tables strictly via `g_bedrock_mechanics`.
 namespace combat;
 
 import math;

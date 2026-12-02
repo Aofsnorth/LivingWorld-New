@@ -1,4 +1,8 @@
 // Edition-agnostic Chest, Furnace, Workstation & Hopper Container Store Facade.
+//
+// Public invariants:
+// - Gameplay-layer facade: zero imports from `src/protocol/*`; re-exports container store, codecs,
+//   furnaces, hoppers, workstations, and misc block-entity helpers.
 namespace container;
 
 import gameplay.container.types;

@@ -5,9 +5,7 @@ import std;
 import os;
 import math;
 import gameplay.blocks;
-import gameplay.combat;
 import world.world;
-import world.hunger;
 import entity.player.types;
 import entity.player.inventory;
 import entity.player.effects;
@@ -134,8 +132,7 @@ fn can_place_block_at(mgr: Manager&, bx: i32, by: i32, bz: i32, place_state: u16
 fn is_ice_block(id: u16) -> bool {
     if id == blocks::ICE { return true; }
     if blocks::is_air_like(id) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
+    let name = blocks::props(id).name;
     return name == "minecraft:packed_ice" || name == "minecraft:blue_ice" || name == "minecraft:frosted_ice";
 }
 

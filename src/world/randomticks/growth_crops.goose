@@ -1,4 +1,9 @@
 // Java 26.3 crop, plant, farmland, sapling, and copper oxidation random-tick parity.
+//
+// Public invariants:
+// - Pure crop/farmland helpers: `farmland_moisture` spans `[0..7]` (`0` for non-farmland); `parse_int_prop` returns
+//   `fallback` on missing or non-numeric properties.
+// - Dry farmland never reverts beneath `#maintains_farmland`; fence gates and `moving_piston` do not trample farmland.
 namespace randomticks;
 
 import std;

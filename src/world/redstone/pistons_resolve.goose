@@ -1,4 +1,8 @@
 // Vanilla Java 26.3 Pistons, Sticky Pistons, Slime/Honey Structure Resolver, QC & B36 Moving Blocks.
+//
+// Public invariants:
+// - B36 moving-piston transitions last `PISTON_B36_TICKS = 2` ticks and live in fixed-capacity `g_moving_pistons[..256]`.
+// - Adhesion rules: glazed terracotta (`PUSH_ONLY`) never sticks; slime and honey stick to regular blocks but not each other.
 namespace redstone;
 
 import std;

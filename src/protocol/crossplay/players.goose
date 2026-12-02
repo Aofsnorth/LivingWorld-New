@@ -1,4 +1,9 @@
 // Cross-edition player visibility, 20Hz positions, skins, and equipment relay.
+//
+// Invariants:
+// - Relays Bedrock players to Java clients (`p.java_spawned`) and Java players to Bedrock clients,
+//   bounding MineSkin uploads to `SKIN_UPLOAD_MAX_RETRIES` (3) and `SKIN_TEX_MAX_BYTES`.
+// - `encode_java_player_equipment` clamps `selected_slot` to `[0, HOTBAR_SLOTS)` before indexing.
 namespace crossplay;
 
 import std;

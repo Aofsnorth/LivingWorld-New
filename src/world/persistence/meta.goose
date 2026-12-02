@@ -1,13 +1,16 @@
 // Atomic level.json metadata persistence and 32x32 LWR2 zlib region storage
 // (100% binary & JSON compatible with LivingWorld internal/world/region_loader.go,
 // chunk_encoding.go v5, and weather.go level.json).
+//
+// Public invariants:
+// - Region coordinates use Euclidean `floor_div32`/`floor_mod32` mapping `(cx, cz)` to `REGION_SLOTS = 1024` (`0..1023`).
+// - `save_level_meta` persists DataVersion `5023` (`"26.3"`) atomically via `write_file_atomic`.
 namespace persistence;
 
 import std;
 import os;
 import binary;
 import core.net;
-import world.chunk;
 
 const REGION_MAGIC:             const u8[:] = "LWR2";
 const CHUNK_FORMAT_VER_V5:      u8          = 5;
