@@ -71,12 +71,14 @@ fn tick_world_phase(
         }
         g_ignited_tnt.clear();
         let frules = fire::FireRules {};
+        var fire_jrng = w.java_rng;
         for &ft in g_due_fire {
-            let fres = fire::tick_fire_block(w, ft.dim, ft.x, ft.y, ft.z, g_fire_rng, frules, g_fire_players, g_ignited_tnt);
+            let fres = fire::tick_fire_block(w, ft.dim, ft.x, ft.y, ft.z, fire_jrng, frules, g_fire_players, g_ignited_tnt);
             if !fres.extinguished && fres.next_delay_ticks > 0 {
                 world::schedule_tick(w, ft.dim, ft.x, ft.y, ft.z, fres.next_delay_ticks, world::TICK_KIND_FIRE, world::TICK_PRIORITY_NORMAL);
             }
         }
+        w.java_rng = fire_jrng;
     }
     if interact::dripleaf_active_count() > 0 {
         g_dripleaf_events.clear();

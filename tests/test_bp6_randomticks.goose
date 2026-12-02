@@ -5,6 +5,7 @@
 import std;
 import lw from "../src";
 import lw.core.config;
+import lw.core.java_rng;
 import lw.gameplay.blocks;
 import lw.world.chunk;
 import lw.world.fire;
@@ -395,11 +396,187 @@ fn test_grass_spread_rng_and_light_parity() {
     assert(world::get_block_dim(w, world::DIM_NETHER, 6, 60, 6) == blocks::DIRT);
 }
 
+fn test_world_java_rng_and_live_light_wiring() {
+    var w = world::World {};
+    init_flat(w, 1007);
+
+    // 1. world::init deterministically seeds w.java_rng from w.seed.
+    let expected_init = java_rng::from_seed(1007);
+    assert(w.java_rng.state == expected_init.state);
+
+    // 2. Live randomticks::tick_block on grass_block consumes w.java_rng (12 draws) and leaves r: rng untouched.
+    world::set_daytime(w, 6000);
+    var dy: i32 = -3;
+    while dy <= 1 {
+        var dz: i32 = -1;
+        while dz <= 1 {
+            var dx: i32 = -1;
+            while dx <= 1 {
+                if !(dx == 0 && dy == 0 && dz == 0) {
+                    world::set_block(w, 8 + dx, -56 + dy, 8 + dz, blocks::DIRT);
+                }
+                dx++;
+            }
+            dz++;
+        }
+        dy++;
+    }
+    var cdz: i32 = -1;
+    while cdz <= 1 {
+        var cdx: i32 = -1;
+        while cdx <= 1 {
+            world::set_block(w, 8 + cdx, -54, 8 + cdz, blocks::AIR);
+            cdx++;
+        }
+        cdz++;
+    }
+    world::set_block(w, 8, -56, 8, blocks::GRASS_BLOCK);
+    world::set_block(w, 8, -55, 8, blocks::AIR);
+    let _ = world::process_dirty_light(w, 8);
+    assert(randomticks::max_local_raw_brightness(w, 8, -55, 8) >= 9);
+
+    world::set_java_rng_seed(w, 777777);
+    var jr_ref = java_rng::from_seed(777777);
+    var r_live = rng { 555 };
+    var r_ref = rng { 555 };
+    randomticks::tick_block(w, r_live, 8, -56, 8);
+    for _ in 4 {
+        let _ = java_rng::next_int(jr_ref, 3);
+        let _ = java_rng::next_int(jr_ref, 5);
+        let _ = java_rng::next_int(jr_ref, 3);
+    }
+    assert(w.java_rng.state == jr_ref.state);
+    assert(r_live.rand_int(65536) == r_ref.rand_int(65536));
+
+    // 3. Two worlds with the same seed produce bit-identical grass spread and w.java_rng state.
+    var wa = world::World {};
+    var wb = world::World {};
+    init_flat(wa, 26305);
+    init_flat(wb, 26305);
+    world::set_daytime(wa, 6000);
+    world::set_daytime(wb, 6000);
+    var sz: i32 = -1;
+    while sz <= 1 {
+        var sx: i32 = -1;
+        while sx <= 1 {
+            let blk = if sx == 0 && sz == 0 { blocks::GRASS_BLOCK } else { blocks::DIRT };
+            world::set_block(wa, 8 + sx, -60, 8 + sz, blk);
+            world::set_block(wb, 8 + sx, -60, 8 + sz, blk);
+            world::set_block(wa, 8 + sx, -59, 8 + sz, blocks::AIR);
+            world::set_block(wb, 8 + sx, -59, 8 + sz, blocks::AIR);
+            sx++;
+        }
+        sz++;
+    }
+    let _ = world::process_dirty_light(wa, 8);
+    let _ = world::process_dirty_light(wb, 8);
+    var ra = rng { 11 };
+    var rb = rng { 99 };
+    for _ in 6 {
+        randomticks::tick_block(wa, ra, 8, -60, 8);
+        randomticks::tick_block(wb, rb, 8, -60, 8);
+    }
+    assert(wa.java_rng.state == wb.java_rng.state);
+    var vz: i32 = -1;
+    while vz <= 1 {
+        var vx: i32 = -1;
+        while vx <= 1 {
+            assert(world::get_block(wa, 8 + vx, -60, 8 + vz) == world::get_block(wb, 8 + vx, -60, 8 + vz));
+            vx++;
+        }
+        vz++;
+    }
+
+    // 4. Live process_dirty_light gating: enclosed dark chamber blocks spread (0 draws);
+    //    placing a torch and running process_dirty_light enables spread (12 draws).
+    var ez: i32 = 5;
+    while ez <= 11 {
+        var ex: i32 = 19;
+        while ex <= 25 {
+            var ey: i32 = -57;
+            while ey <= -53 {
+                let is_shell = ex == 19 || ex == 25 || ez == 5 || ez == 11 || ey == -57 || ey == -53;
+                world::set_block(w, ex, ey, ez, if is_shell { blocks::STONE } else { blocks::AIR });
+                ey++;
+            }
+            ex++;
+        }
+        ez++;
+    }
+    world::set_block(w, 22, -56, 8, blocks::GRASS_BLOCK);
+    world::set_block(w, 23, -56, 8, blocks::DIRT);
+    while w.pending_light_edits.len > 0 || w.dirty_light.len > 0 {
+        let _ = world::process_dirty_light(w, 16);
+    }
+    let _ = world::relight_chunk_3x3(w, world::DIM_OVERWORLD, 1, 0);
+    assert(randomticks::max_local_raw_brightness(w, 22, -55, 8) < 9);
+    let st_dark = w.java_rng.state;
+    randomticks::tick_block(w, r_live, 22, -56, 8);
+    assert(w.java_rng.state == st_dark);
+    assert(world::get_block(w, 23, -56, 8) == blocks::DIRT);
+
+    world::set_block(w, 22, -55, 7, blocks::TORCH);
+    let _ = world::process_dirty_light(w, 8);
+    assert(randomticks::max_local_raw_brightness(w, 22, -55, 8) >= 9);
+    randomticks::tick_block(w, r_live, 22, -56, 8);
+    assert(w.java_rng.state != st_dark);
+
+    // 5. DIM_NETHER mycelium spread gated by live block_light via w.java_rng.
+    let _ = world::ensure_chunk_dim(w, world::DIM_NETHER, 0, 0);
+    var nz: i32 = 7;
+    while nz <= 9 {
+        var nx: i32 = 7;
+        while nx <= 9 {
+            let nb = if nx == 8 && nz == 8 { blocks::MYCELIUM } else { blocks::DIRT };
+            world::set_block_dim(w, world::DIM_NETHER, nx, 60, nz, nb);
+            world::set_block_dim(w, world::DIM_NETHER, nx, 61, nz, blocks::AIR);
+            nx++;
+        }
+        nz++;
+    }
+    let _ = world::process_dirty_light(w, 8);
+    assert(randomticks::max_local_raw_brightness_dim(w, world::DIM_NETHER, 8, 61, 8) == 0);
+    let st_nether_dark = w.java_rng.state;
+    var ndrops: randomticks::LeafDrop[>..] = [];
+    randomticks::tick_block_dim_collect_drops(w, world::DIM_NETHER, r_live, 8, 60, 8, ndrops);
+    assert(w.java_rng.state == st_nether_dark);
+
+    world::set_block_dim(w, world::DIM_NETHER, 8, 62, 8, blocks::GLOWSTONE);
+    let _ = world::process_dirty_light(w, 8);
+    assert(randomticks::max_local_raw_brightness_dim(w, world::DIM_NETHER, 8, 61, 8) >= 9);
+    for _ in 20 {
+        randomticks::tick_block_dim_collect_drops(w, world::DIM_NETHER, r_live, 8, 60, 8, ndrops);
+    }
+    var mycel_spread: i32 = 0;
+    var mz:           i32 = 7;
+    while mz <= 9 {
+        var mx: i32 = 7;
+        while mx <= 9 {
+            if !(mx == 8 && mz == 8) && world::get_block_dim(w, world::DIM_NETHER, mx, 60, mz) == blocks::MYCELIUM {
+                mycel_spread++;
+            }
+            mx++;
+        }
+        mz++;
+    }
+    assert(mycel_spread > 0);
+
+    // 6. Placing normal fire advances w.java_rng by 1 next_int(10) draw for Vanilla 30 + nextInt(10) delay.
+    let fire_id = blocks::id_by_name("minecraft:fire");
+    assert(fire_id != blocks::AIR);
+    world::set_java_rng_seed(w, 4242);
+    var fire_ref = java_rng::from_seed(4242);
+    let _ = java_rng::next_int(fire_ref, 10);
+    world::set_block(w, 2, -60, 2, fire_id);
+    assert(w.java_rng.state == fire_ref.state);
+}
+
 fn run_all() {
     test_lcg_and_random_tick_speed();
     test_leaf_decay_and_distance_recompute();
     test_grass_mycelium_and_snow_ice();
     test_grass_spread_rng_and_light_parity();
+    test_world_java_rng_and_live_light_wiring();
     test_copper_oxidation_and_waxed_immunity();
     test_vines_amethyst_and_sculk();
     print("[PASS] test_bp6_randomticks");

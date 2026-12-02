@@ -1,5 +1,5 @@
 {
-  "index_sha256": "ec9613226317b4957ff27d78bd681abb19635ea7363f361f50ca4da2b65c2676",
+  "index_sha256": "fc536fa48089106ae517784716d0a4534f9d92ed916c8d14a24b1b07caca6b7d",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -51,6 +51,7 @@
       "src/core/config/env.goose",
       "src/core/config/parser.goose",
       "src/core/config/types.goose",
+      "src/core/java_rng.goose",
       "src/core/logging.goose",
       "src/core/net.goose",
       "src/core/version.goose"
@@ -355,6 +356,7 @@
       "src/world/persistence/tickets.goose",
       "src/world/persistence_upgrade.goose",
       "src/world/randomticks.goose",
+      "src/world/randomticks/grass.goose",
       "src/world/randomticks/growth.goose",
       "src/world/randomticks/growth_crops.goose",
       "src/world/randomticks/helpers.goose",
@@ -471,5 +473,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 450
+  "total_goose_files": 452
 }

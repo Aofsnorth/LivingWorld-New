@@ -12,99 +12,10 @@ import world.chunk;
 import world.world;
 import world.fire;
 import world.randomticks.helpers;
+import world.randomticks.grass;
 import world.randomticks.growth;
 
 import world.randomticks.tick_helpers;
-
-const GRASS_SPREAD_ATTEMPTS:  i32 = 4;
-const GRASS_SPREAD_MIN_LIGHT: u8  = 9;
-
-fn is_spreading_snowy_dirt(id: u16) -> bool {
-    return id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1 ||
-           id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;
-}
-
-fn try_spread_grass_target_dim(w: world::World&, dim: i32, spread_base: u16, nx: i32, ny: i32, nz: i32) -> bool {
-    let nb, nb_ok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
-    if !(nb_ok && nb == blocks::DIRT && can_propagate_grass_at_dim(w, dim, nx, ny, nz)) {
-        return false;
-    }
-    var snowy = false;
-    if ny < chunk::MAX_Y {
-        let nabove, na_ok = world::get_block_if_loaded_dim(w, dim, nx, ny + 1, nz);
-        if !na_ok { return false; }
-        snowy = is_snowy_top(nabove);
-    }
-    let placed = if snowy { spread_base - 1 } else { spread_base };
-    world::set_block_dim(w, dim, nx, ny, nz, placed);
-    return true;
-}
-
-// Vanilla Java 26.3 SpreadingSnowyDirtBlock.randomTick:
-// 1. If !canBeGrass -> decay to DIRT and return (-1) without consuming RNG.
-// 2. If getMaxLocalRawBrightness(pos.above()) < 9 -> return (0) without consuming RNG.
-// 3. Otherwise perform exactly 4 spread attempts consuming (dx, dy, dz) =
-//    (nextInt(3) - 1, nextInt(5) - 3, nextInt(3) - 1) in order without short-circuiting.
-fn tick_spreading_snowy_dirt_dim(
-    w:   world::World&,
-    dim: i32,
-    r:   rng&,
-    x:   i32,
-    y:   i32,
-    z:   i32,
-    id:  u16,
-) -> i32 {
-    if !can_be_grass_at_dim(w, dim, x, y, z) {
-        world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
-        return -1;
-    }
-    if max_local_raw_brightness_dim(w, dim, x, y + 1, z) < GRASS_SPREAD_MIN_LIGHT {
-        return 0;
-    }
-    let is_mycel = id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;
-    let spread_base = if is_mycel { blocks::MYCELIUM } else { blocks::GRASS_BLOCK };
-    var spread_count: i32 = 0;
-    for _ in GRASS_SPREAD_ATTEMPTS {
-        let nx = x + (r.rand_int(3) as i32) - 1;
-        let ny = y + (r.rand_int(5) as i32) - 3;
-        let nz = z + (r.rand_int(3) as i32) - 1;
-        if try_spread_grass_target_dim(w, dim, spread_base, nx, ny, nz) {
-            spread_count++;
-        }
-    }
-    return spread_count;
-}
-
-// Bit-exact Vanilla Java 26.3 LegacyRandomSource (48-bit LCG) variant of SpreadingSnowyDirtBlock.randomTick.
-fn tick_spreading_snowy_dirt_java_rng_dim(
-    w:   world::World&,
-    dim: i32,
-    jr:  fire::JavaRng&,
-    x:   i32,
-    y:   i32,
-    z:   i32,
-    id:  u16,
-) -> i32 {
-    if !can_be_grass_at_dim(w, dim, x, y, z) {
-        world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
-        return -1;
-    }
-    if max_local_raw_brightness_dim(w, dim, x, y + 1, z) < GRASS_SPREAD_MIN_LIGHT {
-        return 0;
-    }
-    let is_mycel = id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;
-    let spread_base = if is_mycel { blocks::MYCELIUM } else { blocks::GRASS_BLOCK };
-    var spread_count: i32 = 0;
-    for _ in GRASS_SPREAD_ATTEMPTS {
-        let nx = x + fire::java_rng_next_int(jr, 3) - 1;
-        let ny = y + fire::java_rng_next_int(jr, 5) - 3;
-        let nz = z + fire::java_rng_next_int(jr, 3) - 1;
-        if try_spread_grass_target_dim(w, dim, spread_base, nx, ny, nz) {
-            spread_count++;
-        }
-    }
-    return spread_count;
-}
 
 fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, out_drops: LeafDrop[>..]&) {
     let id, ok = world::get_block_if_loaded(w, x, y, z);
@@ -118,7 +29,7 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
     if id == blocks::STONE || id == blocks::DIRT || id == blocks::BEDROCK || blocks::is_air_like(id) { return; }
 
     if is_spreading_snowy_dirt(id) {
-        let _ = tick_spreading_snowy_dirt_dim(w, world::DIM_OVERWORLD, r, x, y, z, id);
+        let _ = tick_spreading_snowy_dirt_world_dim(w, world::DIM_OVERWORLD, x, y, z, id);
     } else if blocks::is_leaves(id) {
         // Decay unsupported non-persistent leaves (distance == 7 && !persistent) and emit vanilla loot drops.
         let _ = try_decay_leaf_dim(w, world::DIM_OVERWORLD, r, x, y, z, out_drops);
@@ -168,11 +79,12 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
         var bname: u8[>..] = [];
         blocks::append_name(id, bname);
         if bname == "minecraft:fire" || bname == "minecraft:soul_fire" {
-            var jrng = fire::java_rng_from_seed(r.rand_int(2147483647) ^ w.age);
+            var jrng = w.java_rng;
             let rules = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
             let empty_players: fire::PlayerPos[>..] = [];
             var ignited_tnt: fire::IgnitedTnt[>..] = [];
             let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, x, y, z, jrng, rules, empty_players, ignited_tnt);
+            w.java_rng = jrng;
         } else if bname == "minecraft:brown_mushroom" || bname == "minecraft:red_mushroom" {
             if effective_light(w, x, y + 1, z) >= 13 { return; }
             if r.rand_int(25) != 0 { return; }
@@ -217,7 +129,7 @@ fn tick_block_dim_collect_drops(
     let id, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
     if !ok || blocks::is_air_like(id) { return; }
     if is_spreading_snowy_dirt(id) {
-        let _ = tick_spreading_snowy_dirt_dim(w, dim, r, x, y, z, id);
+        let _ = tick_spreading_snowy_dirt_world_dim(w, dim, x, y, z, id);
     } else if blocks::is_leaves(id) {
         let _ = try_decay_leaf_dim(w, dim, r, x, y, z, out_drops);
     } else if id == blocks::ICE {

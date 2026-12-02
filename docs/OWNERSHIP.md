@@ -71,6 +71,7 @@
 | `src/core/config/env.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/config/parser.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/config/types.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
+| `src/core/java_rng.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/logging.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/net.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/version.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
@@ -373,6 +374,7 @@
 | `src/world/persistence/tickets.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
 | `src/world/persistence_upgrade.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
 | `src/world/randomticks.goose` | Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` |
+| `src/world/randomticks/grass.goose` | Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` |
 | `src/world/randomticks/growth.goose` | Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` |
 | `src/world/randomticks/growth_crops.goose` | Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` |
 | `src/world/randomticks/helpers.goose` | Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` |
