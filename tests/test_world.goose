@@ -7,6 +7,7 @@ namespace test_world;
 import std;
 import os;
 import lw.core.config;
+import lw.core.java_rng;
 import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
@@ -35,12 +36,47 @@ fn run_all() {
     test_weather_and_hunger();
     test_randomticks_redstone_and_support();
     test_disabled_random_ticks();
+    test_grass_mycelium_java_rng_and_light();
     test_mobspawn_director();
     test_lwr2_region_and_anvil_roundtrip();
     test_world_ticks_events_and_eviction();
     test_fluid_flow_mechanics();
     test_dripleaf_and_functional_blocks();
     print("[PASS] test_world");
+}
+
+fn test_grass_mycelium_java_rng_and_light() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26305);
+    assert(w.java_rng.state == java_rng::from_seed(26305).state);
+
+    let _ = world::ensure_chunk(w, 0, 0);
+    world::set_daytime(w, 18000); // midnight -> sky_darkness == 11
+    world::set_block(w, 6, -60, 6, blocks::GRASS_BLOCK);
+    world::set_block(w, 6, -59, 6, blocks::AIR);
+    world::set_block(w, 7, -60, 6, blocks::DIRT);
+    world::set_block(w, 7, -59, 6, blocks::AIR);
+    let _ = world::process_dirty_light(w, 8);
+    assert(randomticks::max_local_raw_brightness(w, 6, -59, 6) == 4);
+
+    // Night-time without block light: 0 w.java_rng draws, no spread.
+    let st_night = w.java_rng.state;
+    var r = rng { 42 };
+    randomticks::tick_block(w, r, 6, -60, 6);
+    assert(w.java_rng.state == st_night);
+
+    // Add torch -> live process_dirty_light lifts brightness >= 9 -> consumes exact 12 w.java_rng draws.
+    world::set_block(w, 6, -59, 5, blocks::TORCH);
+    let _ = world::process_dirty_light(w, 8);
+    assert(randomticks::max_local_raw_brightness(w, 6, -59, 6) >= 9);
+    var jr_ref = w.java_rng;
+    for _ in 4 {
+        let _ = java_rng::next_int(jr_ref, 3);
+        let _ = java_rng::next_int(jr_ref, 5);
+        let _ = java_rng::next_int(jr_ref, 3);
+    }
+    randomticks::tick_block(w, r, 6, -60, 6);
+    assert(w.java_rng.state == jr_ref.state);
 }
 
 fn test_disabled_random_ticks() {

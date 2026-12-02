@@ -229,26 +229,6 @@ fn effective_light(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
     return if sl > bl { sl } else { bl };
 }
 
-// Vanilla Level.getMaxLocalRawBrightness(pos):
-// Overworld: max(max(0, sky_light - sky_darkness), block_light).
-// Nether/End: block_light only (no sky light).
-// Used by SpreadingSnowyDirtBlock (grass/mycelium spread), which stops spreading at night
-// unless block light >= 9 (unlike crops which use raw brightness with skyDarken = 0).
-fn max_local_raw_brightness_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
-    let bl = world::get_block_light_if_loaded_dim(w, dim, x, y, z) as i32;
-    if dim != world::DIM_OVERWORLD {
-        return bl as u8;
-    }
-    let sl_raw = world::get_sky_light_if_loaded(w, x, y, z) as i32;
-    let darken = world::sky_darkness(w);
-    let sl = if sl_raw > darken { sl_raw - darken } else { 0 };
-    return (if sl > bl { sl } else { bl }) as u8;
-}
-
-fn max_local_raw_brightness(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
-    return max_local_raw_brightness_dim(w, world::DIM_OVERWORLD, x, y, z);
-}
-
 fn starts_with(hay: const u8[:], pre: const u8[:]) -> bool {
     if pre.len == 0 || hay.len < pre.len { return false; }
     return hay[0..pre.len] == pre;
@@ -432,60 +412,6 @@ fn block_light_with_fallback_dim(w: world::World&, dim: i32, x: i32, y: i32, z: 
         }
     }
     return best;
-}
-
-// Vanilla FluidState.getAmount() == 8: water/lava source (level 0), falling full fluid (level >= 8),
-// waterlogged blocks, or bubble columns. Shallow flowing water/lava (level 1..7) has amount < 8.
-fn is_full_fluid(id: u16) -> bool {
-    if blocks::is_waterlogged(id) || blocks::is_bubble_column(id) { return true; }
-    if id >= blocks::WATER && id <= blocks::WATER + 15 {
-        let lvl = (id - blocks::WATER) as i32;
-        return lvl == 0 || lvl >= 8;
-    }
-    if id >= blocks::LAVA && id <= blocks::LAVA + 15 {
-        let lvl = (id - blocks::LAVA) as i32;
-        return lvl == 0 || lvl >= 8;
-    }
-    return false;
-}
-
-// Vanilla SpreadingSnowyDirtBlock.canBeGrass (Java 26.3):
-// - Above world build ceiling (y >= MAX_Y) is void air -> always survives.
-// - Air-like blocks above always allow survival.
-// - 1-layer snow survives; snow layers 2..8 kill grass/mycelium.
-// - Full fluid (amount == 8: source/falling water or lava, waterlogged, bubble column) kills grass/mycelium;
-//   shallow flowing water/lava (level 1..7) does NOT kill existing grass/mycelium.
-// - Light-blocking blocks above (light_opacity >= 15) kill grass/mycelium.
-// - Darkness alone (light < 4 with non-occluding block/air above) does NOT kill grass/mycelium in Vanilla Java 26.3.
-fn can_be_grass_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    if y >= chunk::MAX_Y { return true; }
-    let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
-    if !aok { return true; }
-    if blocks::is_air_like(above) { return true; }
-    if is_snow_layer(above) {
-        return snow_layers(above) == 1;
-    }
-    if is_full_fluid(above) { return false; }
-    if blocks::light_opacity(above) >= 15 { return false; }
-    return true;
-}
-
-fn can_be_grass_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    return can_be_grass_at_dim(w, world::DIM_OVERWORLD, x, y, z);
-}
-
-// Vanilla SpreadingSnowyDirtBlock.canPropagate (Java 26.3):
-// Target dirt must satisfy canBeGrass AND must not have any water (FluidTags.WATER) directly above.
-fn can_propagate_grass_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    if !can_be_grass_at_dim(w, dim, x, y, z) { return false; }
-    if y >= chunk::MAX_Y { return true; }
-    let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
-    if !aok { return false; }
-    return !blocks::is_water(above) && !blocks::is_waterlogged(above) && !blocks::is_bubble_column(above);
-}
-
-fn can_propagate_grass_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    return can_propagate_grass_at_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // Vanilla WeatheringCopper oxidation stage:
