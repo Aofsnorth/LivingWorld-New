@@ -354,9 +354,178 @@ fn can_survive_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) -> b
         return is_sturdy_top_support(below);
     }
 
+    // 15. Fire & Soul Fire -> sturdy top support below (soul_fire requires soul_sand/soul_soil)
+    if name == "minecraft:soul_fire" {
+        if y <= chunk::MIN_Y { return false; }
+        if below == blocks::SOUL_SAND { return true; }
+        var bname: u8[>..] = [];
+        blocks::append_name(below, bname);
+        return bname == "minecraft:soul_soil";
+    }
+    if name == "minecraft:fire" {
+        return y > chunk::MIN_Y && is_sturdy_top_support(below);
+    }
+
+    // 16. Nether Portal -> requires obsidian or nether_portal on both vertical and axis-aligned horizontal neighbors
+    if name == "minecraft:nether_portal" {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(state, st);
+        let axis_z = sup_str_has_sub(st, "axis=z");
+        let n1 = if axis_z { get_block_dim(w, dim, x, y, z - 1) } else { get_block_dim(w, dim, x - 1, y, z) };
+        let n2 = if axis_z { get_block_dim(w, dim, x, y, z + 1) } else { get_block_dim(w, dim, x + 1, y, z) };
+        return sup_is_portal_frame_or_portal(below)
+            && sup_is_portal_frame_or_portal(above)
+            && sup_is_portal_frame_or_portal(n1)
+            && sup_is_portal_frame_or_portal(n2);
+    }
+
+    // 17. Frogspawn -> water source below and air above
+    if name == "minecraft:frogspawn" {
+        return y > chunk::MIN_Y && below == blocks::WATER && (y >= chunk::MAX_Y || blocks::is_air_like(above));
+    }
+
+    // 18. Multiface blocks (glow_lichen, sculk_vein) -> at least one active face backed by a full sturdy block
+    if name == "minecraft:glow_lichen" || name == "minecraft:sculk_vein" {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(state, st);
+        if sup_str_has_sub(st, "down=true") && y > chunk::MIN_Y && is_sturdy_top_support(below) { return true; }
+        if sup_str_has_sub(st, "up=true") && y < chunk::MAX_Y && is_sturdy_bottom_support(above) { return true; }
+        if sup_str_has_sub(st, "north=true") && is_full_side_support(get_block_dim(w, dim, x, y, z - 1)) { return true; }
+        if sup_str_has_sub(st, "south=true") && is_full_side_support(get_block_dim(w, dim, x, y, z + 1)) { return true; }
+        if sup_str_has_sub(st, "west=true") && is_full_side_support(get_block_dim(w, dim, x - 1, y, z)) { return true; }
+        if sup_str_has_sub(st, "east=true") && is_full_side_support(get_block_dim(w, dim, x + 1, y, z)) { return true; }
+        return false;
+    }
+
+    // 19. Amethyst buds & clusters -> 6-way facing attachment face must be sturdy
+    if sup_is_amethyst_bud_name(name) {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(state, st);
+        let facing, ok_f = neighbor_dir_from_state(st);
+        if !ok_f { return false; }
+        if facing == NEIGHBOR_DIR_UP { return y > chunk::MIN_Y && is_sturdy_top_support(below); }
+        if facing == NEIGHBOR_DIR_DOWN { return y < chunk::MAX_Y && is_sturdy_bottom_support(above); }
+        let att = neighbor_dir_opposite(facing);
+        let order = neighbor_update_order();
+        for d in 6 {
+            if order[d].dir == att {
+                let sup = get_block_dim(w, dim, x + order[d].dx, y + order[d].dy, z + order[d].dz);
+                return is_full_side_support(sup);
+            }
+        }
+        return false;
+    }
+
     // Fallback to shared placement validation for remaining support-dependent blocks
     // (lanterns, pressure plates, doors, vines, mushrooms, lily pads, nether wart, bamboo).
     return can_place_block_support_dim(w, dim, x, y, z, state, -1);
+}
+
+fn sup_is_portal_frame_or_portal(id: u16) -> bool {
+    if id == blocks::OBSIDIAN { return true; }
+    if blocks::is_air_like(id) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return name == "minecraft:nether_portal";
+}
+
+fn sup_is_amethyst_bud_name(name: const u8[:]) -> bool {
+    return name == "minecraft:small_amethyst_bud"
+        || name == "minecraft:medium_amethyst_bud"
+        || name == "minecraft:large_amethyst_bud"
+        || name == "minecraft:amethyst_cluster";
+}
+
+// Vanilla BlockBehaviour.updateShape directional filter: returns true only when a neighbor
+// changing in `changed_dir` (relative to the block at `(nx, ny, nz)`) can affect this
+// block's support/survival, preventing unrelated neighbor edits from popping attached blocks.
+fn sup_depends_on_changed_dir(state: u16, changed_dir: u8) -> bool {
+    if blocks::is_air_like(state) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(state, name);
+
+    // Wall-mounted single-face blocks (attachment is opposite of facing)
+    if sup_is_wall_torch_name(name)
+        || sup_str_ends_with(name, "_wall_banner")
+        || sup_str_ends_with(name, "_wall_sign")
+        || name == "minecraft:ladder"
+        || sup_is_amethyst_bud_name(name) {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(state, st);
+        let facing, ok_f = neighbor_dir_from_state(st);
+        if !ok_f { return true; }
+        return changed_dir == neighbor_dir_opposite(facing);
+    }
+
+    // Wall hanging signs attach to either perpendicular horizontal axis
+    if sup_str_ends_with(name, "_wall_hanging_sign") {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(state, st);
+        let facing, ok_f = neighbor_dir_from_state(st);
+        if !ok_f { return true; }
+        if facing == NEIGHBOR_DIR_NORTH || facing == NEIGHBOR_DIR_SOUTH {
+            return changed_dir == NEIGHBOR_DIR_WEST || changed_dir == NEIGHBOR_DIR_EAST;
+        }
+        return changed_dir == NEIGHBOR_DIR_NORTH || changed_dir == NEIGHBOR_DIR_SOUTH;
+    }
+
+    // Ceiling hanging signs
+    if sup_str_ends_with(name, "_hanging_sign") {
+        return changed_dir == NEIGHBOR_DIR_UP;
+    }
+
+    // Lanterns (hanging=true -> UP, hanging=false -> DOWN)
+    if name == "minecraft:lantern" || name == "minecraft:soul_lantern" || sup_str_ends_with(name, "_lantern") {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(state, st);
+        return if sup_str_has_sub(st, "hanging=true") { changed_dir == NEIGHBOR_DIR_UP } else { changed_dir == NEIGHBOR_DIR_DOWN };
+    }
+
+    // Buttons & levers (face=floor / ceiling / wall)
+    if name == "minecraft:lever" || sup_str_ends_with(name, "_button") {
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(state, st);
+        if sup_str_has_sub(st, "face=floor") { return changed_dir == NEIGHBOR_DIR_DOWN; }
+        if sup_str_has_sub(st, "face=ceiling") { return changed_dir == NEIGHBOR_DIR_UP; }
+        let facing, ok_f = neighbor_dir_from_state(st);
+        if !ok_f { return true; }
+        return changed_dir == neighbor_dir_opposite(facing);
+    }
+
+    // Rails (DOWN + ascending slope side)
+    if sup_is_rail_name(name) {
+        if changed_dir == NEIGHBOR_DIR_DOWN { return true; }
+        var st: u8[>..] = [];
+        blocks::append_canonical_state(state, st);
+        if sup_str_has_sub(st, "shape=ascending_east") { return changed_dir == NEIGHBOR_DIR_EAST; }
+        if sup_str_has_sub(st, "shape=ascending_west") { return changed_dir == NEIGHBOR_DIR_WEST; }
+        if sup_str_has_sub(st, "shape=ascending_north") { return changed_dir == NEIGHBOR_DIR_NORTH; }
+        if sup_str_has_sub(st, "shape=ascending_south") { return changed_dir == NEIGHBOR_DIR_SOUTH; }
+        return false;
+    }
+
+    // Floor-attached blocks (only DOWN neighbor changes trigger survival pop)
+    if sup_is_torch_name(name)
+        || sup_str_ends_with(name, "_banner")
+        || sup_str_ends_with(name, "_sign")
+        || sup_str_ends_with(name, "_pressure_plate")
+        || sup_str_ends_with(name, "_carpet")
+        || name == "minecraft:redstone_wire"
+        || name == "minecraft:repeater"
+        || name == "minecraft:comparator"
+        || name == "minecraft:snow"
+        || name == "minecraft:frogspawn"
+        || is_crop_block_name(name)
+        || is_sapling_or_azalea_name(name) {
+        return changed_dir == NEIGHBOR_DIR_DOWN;
+    }
+
+    // Cactus depends on DOWN and horizontal neighbors (not UP)
+    if name == "minecraft:cactus" {
+        return changed_dir != NEIGHBOR_DIR_UP;
+    }
+
+    return true;
 }
 
 fn can_survive(w: World&, x: i32, y: i32, z: i32, state: u16) -> bool {
@@ -382,6 +551,8 @@ fn find_unsupported_neighbors_dim(
         let nz = z + off.dz;
         let nb, ok = get_block_if_loaded_dim(w, dim, nx, ny, nz);
         if !ok || blocks::is_air_like(nb) { continue; }
+        let changed_from_nb = neighbor_dir_opposite(off.dir);
+        if !sup_depends_on_changed_dir(nb, changed_from_nb) { continue; }
         if !can_survive_dim(w, dim, nx, ny, nz, nb) {
             out_unsupported.push(NeighborPos { dim: dim, x: nx, y: ny, z: nz, dir: off.dir });
             count++;
@@ -412,6 +583,8 @@ fn break_unsupported_neighbors_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, 
             let nz = src.z + off.dz;
             let nb, ok = get_block_if_loaded_dim(w, dim, nx, ny, nz);
             if !ok || blocks::is_air_like(nb) { continue; }
+            let changed_from_nb = neighbor_dir_opposite(off.dir);
+            if !sup_depends_on_changed_dir(nb, changed_from_nb) { continue; }
             if !can_survive_dim(w, dim, nx, ny, nz, nb) {
                 let _ = set_block_dim_raw(w, dim, nx, ny, nz, blocks::AIR);
                 let _ = trigger_adjacent_observers_dim(w, dim, nx, ny, nz);
