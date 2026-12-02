@@ -14,7 +14,7 @@ Java Edition `26.3` (Protocol `777`, Data Version `5023`, Data Pack `121.0`) · 
 [![Bedrock Edition](https://img.shields.io/badge/Bedrock%20Edition-26.66%20(2225)-38bdf8?style=flat-square)](#-protocol-compatibility)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](./LICENSE)
 
-[AI Disclosure](#-ai-development-disclosure) · [Status & Known Issues](#-project-status--known-issues) · [Wave 0–5 Highlights](#-wave-05-verified-highlights) · [RAM & Footprint](#-memory--footprint-ram-usage) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [CI & Verification](#-verification-gate--ci)
+[AI Disclosure](#-ai-development-disclosure) · [Status & Known Issues](#-project-status--known-issues) · [Wave 0–12 Highlights](#-wave-012-verified-highlights) · [RAM & Footprint](#-memory--footprint-ram-usage) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [CI & Verification](#-verification-gate--ci)
 
 </div>
 
@@ -30,51 +30,52 @@ Java Edition `26.3` (Protocol `777`, Data Version `5023`, Data Pack `121.0`) · 
 
 ## 🚧 Project Status & Known Issues
 
-Strict vanilla parity remains a work in progress (baseline `main @ 49d7972`, GitHub Actions **7/7 GREEN**). See [oracle evidence and phase checklist](docs/PROGRESS.md), [parity matrix](docs/PARITY.md), [open blockers](docs/BLOCKERS.md), and [benchmark results](bench/RESULTS.md). Registry references, passing unit tests, and paired runtime observations are not proof of full per-tick vanilla equivalence.
+Strict vanilla parity remains a work in progress (reconciled against `staging/w8-batch1 @ e95f1fc`; `main` GitHub Actions **7/7 GREEN**). See [oracle evidence and phase checklist](docs/PROGRESS.md), [parity matrix](docs/PARITY.md), [open blockers](docs/BLOCKERS.md), and [benchmark results](bench/RESULTS.md). Registry references, passing unit tests, and paired runtime observations are not proof of full per-tick vanilla equivalence.
 
 **Exclusive protocol targets (zero legacy compatibility):** Java Edition **`26.3`** (protocol `777`, data version `5023`, data pack `121.0`) and Bedrock Edition **`26.66`** (`1.26.66`, protocol `2225`).
 
-| Subsystem | Current Status | Verified Notes (`main @ 49d7972`) |
+| Subsystem | Current Status | Verified Notes (`staging/w8-batch1 @ e95f1fc`) |
 | :--- | :--- | :--- |
-| **Core Architecture & CI** | 🟢 Working | Strictly acyclic 7-layer DAG (`check_deps.py`: 257 `.goose` files, 1,394 edges, 0 cycles), 7/7 GitHub Actions jobs GREEN (Ubuntu / Windows / macOS), ~5.6 MiB (`5.84 MB`) native C99 FFI binary |
-| **Java Edition (`26.3`, `777`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End), movement, Java 1.9+ tool attack cooldown & combat (5/5 melee/fall/fatal-fall/absorption/respawn oracle fixtures PASS), containers & quick-move, redstone/pistons/devices, boats & minecarts, smooth weather, Locator Bar (`Waypoint`), chat, commands, clean disconnect, and block/crack sync |
-| **Bedrock Edition (`26.66`, `2225`)** | 🟢 Playable *(BDS auth open)* | NetherNet + RakNet v11; retail Bedrock `1.26.65` connects & spawns in-game after fixing Rabbit `InitialConnection-58` (`ResourcePackStack` wildcard `"*"` `BaseGameVersion` & removing synthetic `d34cfa4b` pack in `69be6f9`) and matching BDS `1.26.66.1` `a=identity idp.domain=self` SDP (`fca6cb4`); `huge_mushroom_bits` mapped (`49d7972`); 1,100/1,100 stats trials PASS |
-| **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, 5/5 simultaneous Java + Bedrock E2E steps PASS (login, visibility, bidirectional block edits, chest/furnace sync, `/stop` persistence reload), `SkinBridge` 4.5s main-thread join stall eliminated (`996c66f`), Ely.by + Mojang + HD RGBA downscaler |
-| **Performance & Memory** | 🟢 Working | `367 → 0` kept bounds checks in owned `src/world/{chunk,light/*,redstone/*}` kernels, `MobEntity` `941 → 336 B`, `Villager` `818 → 578 B`, zero-alloc transport/poll scratch buffers, work-only MSPT tracking, budgeted 20 Hz tick loop |
+| **Core Architecture & CI** | 🟢 Working | Strictly acyclic 7-layer DAG (`check_deps.py`: `383` `.goose` files, `2,191` edges, `0` cycles/violations), `gen_indexes.py --check` (`434` `.goose` files), `6/6` hand-written C99 shims `< 1,400` LOC (max `1,339`), `54`-step local CI (`run_ci.py` incl. `42` standalone Goose suites), 7/7 GitHub Actions jobs on `main`, ~6.26 MiB (`6,562,816 B`) native C99 FFI binary |
+| **Java Edition (`26.3`, `777`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End), movement, Java 1.9+ tool attack cooldown & combat, containers & quick-move, redstone/pistons/devices (`5_redstone` `18/18` PASS), fluids (`bp2_fluids` `6/6`), boats & minecarts, smooth weather, Locator Bar (`Waypoint`), `64`-command `CB_PLAY_COMMANDS` tree (`6da0716`), `128/128` paired particles (`d6a55ed`), **`46/60` (`76.7%`)** live Java `26.3` gameplay suite 0-diff PASS (`f8af5ec`) |
+| **Bedrock Edition (`26.66`, `2225`)** | 🟢 Playable *(BDS auth open)* | NetherNet + RakNet v11; retail Bedrock `1.26.65` connects & spawns in-game (`fca6cb4`, `69be6f9`); `huge_mushroom_bits` mapped (`49d7972`); post-Wave-11 live verification (`4220a86`): `bedrock_stats.py` **`1,100/1,100` (`100.000%`)**, `nethernet_smoke.py` `4/4`, `bedrock_version_fixture.py` `5/5`, `bedrock_pack_lifecycle.py` `5/5`, `bedrock_hud_quarantine.py` `2/2` |
+| **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, **`5/5`** simultaneous Java + Bedrock E2E steps PASS (`4220a86`: login, visibility, bidirectional block edits, chest/furnace sync, `/stop` persistence reload), `SkinBridge` 4.5s main-thread join stall eliminated (`996c66f`), Ely.by + Mojang + HD RGBA downscaler |
+| **Performance & Memory** | 🟢 Working | Exclusive-slot vs Java `26.3` (`f8af5ec`, `bench/RESULTS.md`): `idle` **`0.0523 ms`** / **`9.04 MiB`** RSS (**7.65× faster, 114× lower RAM**), `bots20` **`0.7230 ms`** / **`1.075 ms` p99** / **`16.64 MiB`** RSS (**faster p99, 61× lower RAM**), `bots100` **`11.32 ms`** / **`33.62 MiB`** RSS (`0` ticks `>50 ms`); `367 → 0` kept BCE in owned `src/world/` kernels; `MobEntity` `336 B`, `Villager` `578 B` |
 | **Resource Packs & Cooldown HUD** | 🟢 Working *(Opt-in HUD)* | Unified Java (HTTP + SHA-1) and Bedrock (pure-Goose STORED ZIP / `.mcpack` + Protocol `2225` handshake) serving; opt-in BossEvent cooldown HUD **v2.3.0** (`gen_bedrock_cooldown_pack.py --boss --download`, distinct UUID, Java-styled crosshair alpha) verified independently from quarantined `v1.0.4`/`v1.0.5` |
 
 ### Honest Limitations & Open Gaps
 
-- **Worldgen (`steel_bridge.dll`)**: The native SteelMC FFI bridge is **Overworld-only** and retains a **~0.28%** (`0.2771%` `cave_air`/`void_air`-normalized; `0.3167%` raw) block-state delta vs vanilla Java `26.3` across 125 live chunks (`100.0000%` 3D biome match). Nether and End run pure-Goose generators, and `abandoned_camp` has 100/100 seed locator parity without physical jigsaw placement in `generate_overworld_fallback`.
+- **Worldgen (`steel_bridge.dll`)**: The native SteelMC FFI bridge is **Overworld-only** and retains a **~0.28%** (`0.2771%` `cave_air`/`void_air`-normalized; `0.3167%` raw) block-state delta vs vanilla Java `26.3` across 125 live chunks (`100.0000%` 3D biome match). Nether and End run pure-Goose generators (`100×100` multi-dim RNG/structures/Nether biomes/End pillars at `0` diffs), and `abandoned_camp` has 100/100 seed locator parity without physical jigsaw placement in `generate_overworld_fallback`.
 - **Bedrock Oracle (BDS `1.26.66.1`)**: Official BDS `1.26.66.1` is NetherNet-only and rejects unauthenticated connections at **Xbox Live / PlayFab Login** (`docs/BEDROCK_LOGIN_EVIDENCE.md`, `docs/BLOCKERS.md`). LivingWorld's RakNet/NetherNet tests and retail `1.26.65` spawn do not prove authenticated BDS `1.26.66.1` gameplay parity.
-- **1-Hour Soak & Exclusive MSPT Baselines**: Wave 5 performance figures are deterministic proxies (BCE, struct sizes, codec allocs) and shared-load harness smokes (`bots100` dispatch smoke + 60s `--bots 4` soak). The full 1-hour (`3600s`) `bench_soak.py` run and exclusive-slot `bench_mspt.py` baseline are pending an exclusive bench slot on `main`.
-- **Fuzzer & Random-Tick / RNG Diffs**: Live vanilla `26.3` oracle differential fuzzing and world-physics suites (`bp2_fluids`, `bp3_fire`, `bp4_bp5_crops`, `bp6_env_randomticks`) still exhibit superflat spawn-height (`y=-60` vs `y=64`), ambient `y=-61` grass/dirt, and RNG/timing diffs; large registry bursts can still hit socket closes (`WinError 10054/10061`). Paired runtime observations (`1,008 / 46,955`) are wire-level observations, not strict parity certifications.
-- **Open Hygiene & Container ICRs**: `42` standalone `tests/test_*.goose` suites are not yet wired into `tests/run_tests.goose`, `13` domain sites still branch on `version::Edition.Java` instead of `mechanics.mode`, and 3 container/redstone block-state ICRs (`brewing_stand` bottle bits, `crafter` pulse, `barrel` open state) remain open.
+- **1-Hour Soak & `bots20` Mean MSPT**: Wave 11 exclusive-slot `bench_mspt.py` completed side-by-side vs Vanilla Java `26.3` (`bench/RESULTS.md`: `idle` 7.65× faster, `bots20` faster p99 `1.075` vs `1.2 ms` but mean `0.723` vs `0.5 ms` remains open). Only `60s` `--bots 4` soaks have run; the full **1-hour (`3600s`)** `bench_soak.py` run remains pending.
+- **Remaining Gameplay Diffs & Runtime Coverage**: Live Java `26.3` 60-scenario suite stands at **`46/60` (`76.7%`)** 0-diff PASS with **`311`** remaining diffs across `14` scenarios: `304/311` (`97.7%`) are stochastic `grass_block ↔ dirt` RNG variance in `bp4`/`bp5`/`bp6` exposed dirt pits, `4` are `bp3_*` fire RNG diffs, and `3` are anvil/vitals timing diffs. Paired runtime coverage closed `particle` (`128/128`), `potion` (`46/46`), `biome` (`67/67`), `damage_type` (`51/51`), and `structure` (`52/52`), while `enchantment` (`8/43`), `mob_effect` (`39/40`), `command` (`61/94` wire-advertised), consolidated `e95f1fc` re-capture, and strict raw packet/tick parity remain open.
+- **Open ICRs & Manual Retail Smoke**: Open cross-layer ICRs (`ICR-W12-BEDROCK-COOLDOWN-VER`, `ICR-W9-VITALS-01-02`, `ICR-S3-BP8-01`, `ICR-BP11-04/05`, `S5` mob `UpdateAttributes`/boss/raid server-loop wiring, `W5-PERF-03` `ICR-01`) and manual retail Java `26.3` + Bedrock `26.66` visual walkthrough (`docs/MANUAL_SMOKE_TEST.md`) remain open.
 
 ---
 
-## 📈 Wave 0–5 Verified Highlights
+## 📈 Wave 0–12 Verified Highlights
 
-Grounded in `main @ 49d7972` and the consolidated Wave 5 reports ([Tab 1: Oracle](docs/work/W5_TAB1_ORACLE.md), [Tab 2: Fuzz & Verify](docs/work/W5_TAB2_FUZZ_VERIFY.md), [Tab 3: Perf & Soak](docs/work/W5_TAB3_PERF_SOAK.md)):
+Grounded in `staging/w8-batch1 @ e95f1fc`, Wave 11–12 reports ([W11 Reverify & Bench](docs/work/W11-REVERIFY-AND-BENCH-01.md), [W12 Bedrock Verify](docs/work/W12-BEDROCK-VERIFY-01.md), [W12 Cmd Tree](docs/work/W12-CMD-TREE-01.md), [W12 Crypto Split](docs/work/W12-LWCRYPTO-SPLIT-01.md)), and consolidated Wave 5–6 reports ([W5 Tab 1](docs/work/W5_TAB1_ORACLE.md), [W5 Tab 2](docs/work/W5_TAB2_FUZZ_VERIFY.md), [W5 Tab 3](docs/work/W5_TAB3_PERF_SOAK.md)):
 
-- **Live Paired Java `26.3` Runtime Coverage (`W5_TAB1_ORACLE.md`)**: Expanded paired runtime registry observations from **`152 → 1,008 / 46,955`** (`+856`, **6.63×**) across 28 provenance-bound captures (`46,955 / 46,955` static scenario coverage). **5/5** live combat, fall damage, fatal fall, absorption, and respawn fixtures **PASS** with `0` divergences, alongside `bp11_devices` (8/8), `bp1_falling_blocks` (5/5), `bp7_support` (5/5), `bp12_14_interact` (3/3), `containers_crafting` (3/3), `enchant_anvil_brewing` (3/3), `items_enchants_effects` (2/2), `particles` (4/4), and S5/S7 mob & world FX oracles.
-- **Hot-Kernel BCE Elimination (`W5_TAB3_PERF_SOAK.md`)**: Reduced kept bounds checks from **`367 → 0`** (**-100%**, `884` elided) across owned `src/world/{chunk,light/*,redstone/*}` kernels (`livingworld.goose` whole-program kept checks `4,750 → 4,383`, global data stacks `147 → 146`).
-- **Entity Memory & Net Codec Wins (`W5_TAB3_PERF_SOAK.md`)**: Shrunk packed **`MobEntity` `941 B → 336 B`** (-64.3%, 2.80× via pooled `MobPath` in `mob::Store`) and **`Villager` `818 B → 578 B`** (-29.3%, 1.42×); eliminated local `u8[>..]` transport/poll scratch buffers (`0` remaining), replaced `O(N)` `pop()` loops with `.resize()`, and coalesced multi-player TX.
-- **Cross-Play & Retail Bedrock Fixes (`996c66f`, `69be6f9`, `fca6cb4`, `49d7972`)**: Eliminated the **`4.36s–4.53s`** synchronous `SkinBridge` main-thread join stall; fixed `UseItemOn` air echo, `/setblock` broadcast idempotency, and `0x00` packet literal; removed the synthetic `d34cfa4b` pack from `ResourcePackStack` and switched `BaseGameVersion` to `"*"` (fixing retail Bedrock `1.26.65` Rabbit `InitialConnection-58` so clients connect & spawn in-game); mapped `huge_mushroom_bits` for mushroom blocks & stems in `lw_bedrock_26_66_data.c`; restyled the opt-in BossEvent cooldown HUD pack to **v2.3.0**.
-- **Bedrock Equivalence & Cross-Edition Live E2E (`W5_TAB2_FUZZ_VERIFY.md`)**: **`1,100 / 1,100`** (`100.000%`, Wilson 95% CI `[99.652%, 100.000%]`) Bedrock stats trials PASS across MOTD, RakNet Play, NetherNet HTTP/SDP, STUN/DTLS/SCTP, and Schema/Registry (6/6 Bedrock scripts PASS); **5/5** simultaneous Java `26.3` + Bedrock `1.26.66` cross-edition E2E steps PASS (`tools/difftest/crossplay_e2e_fixture.py`).
-- **Worldgen & Stability Sweeps (`W5_TAB2_FUZZ_VERIFY.md`, `W5_TAB3_PERF_SOAK.md`)**: **`30,000`-chunk** multi-dimension worldgen sweep (100 seeds × 100 chunks × 3 dims: `0` crashes, `100%` bedrock/biome invariants, `100%` FNV-1a determinism; Java `26.3` `dappled_forest` & poplar trees verified); **`1,000 / 1,000`** LivingWorld stability fuzz scenarios (`5,000,000` ticks, `0` crashes); `bench_mspt.py` `bots100` client dispatch lag cut **`41.7 ms → 10.918 ms`** (3.82×); 60s `--bots 4` `bench_soak.py` smoke PASS (`0` ticks > 50 ms, `+0.012 MiB` RSS drift).
+- **Live Java `26.3` 60-Scenario Gameplay Suite (`W11-REVERIFY-AND-BENCH-01`, `f8af5ec`)**: Reduced total diffs from **`2,417` (W7) → `407` (W10) → `311` (W11, `-87.1%` vs W7)** and raised 0-diff PASS from **`12/60` → `17/60` → `46/60` (`76.7%`)** (`47/60` 0-block-diff; `food` `39→0`, `health` `40→2`). Suites at **100% 0-diff PASS**: `5_redstone` (`18/18`), `bp2_fluids` (`6/6`), `bp7_support` (`5/5`), `biomes_weather_world` (`3/3`), `bp12_14_interact` (`3/3`), `s5_mobs_ai_vehicles_paired` (`1/1`), `combat_mobs` (`1/1`).
+- **Paired Runtime Coverage & `CB_PLAY_COMMANDS` (`W11-PARTICLE-SCEN-01`, `W11-COV-VERIFY-01`, `W12-CMD-TREE-01`)**: Closed paired live Java `26.3` coverage to **100%** for `particle` (**`128/128`**, `d6a55ed`), `potion` (**`46/46`**), `biome` (**`67/67`**), `damage_type` (**`51/51`**), and `structure` (**`52/52`**) (`46,955 / 46,955` static scenario coverage). Expanded `CB_PLAY_COMMANDS` & Bedrock `AvailableCommands` from `52 → 64` specs (`6da0716`, `61/94` canonical Java commands).
+- **Exclusive-Slot Side-by-Side Benchmark vs. Java `26.3` (`f8af5ec`, `bench/RESULTS.md`)**: `idle` **`0.0523 ms`** mean / **`9.04 MiB`** RSS vs Java `0.4 ms` / `1,031.46 MiB` (**7.65× faster, 114× lower RAM**); `bots20` **`0.7230 ms`** mean / **`1.0754 ms` p99** / **`16.64 MiB`** RSS vs Java `0.5 ms` / `1.2 ms` p99 / `1,018.58 MiB` (**faster p99, 61× lower RAM**); `bots100` **`11.32 ms`** mean / **`13.25 ms` p95** / **`33.62 MiB`** RSS (`0` ticks `>50 ms`).
+- **Native C99 Hygiene, BCE & Entity Memory (`4c0d050`, `9e59594`, `W5_TAB3_PERF_SOAK.md`)**: Split `lw_net.c` (`2,296 → 1,339` LOC) + `lw_net_transport.c` (`979` LOC) and `lw_crypto.c` (`1,640 → 626` LOC) + `lw_crypto_asym.c` (`1,038` LOC) so all `6/6` hand-written C99 shims are `< 1,400` LOC; `367 → 0` kept BCE across owned `src/world/` kernels; `MobEntity` `941 → 336 B` (-64.3%) and `Villager` `818 → 578 B` (-29.3%); `0` stale version/protocol comments (`1e75cdc`); `393/393` ownership mapped.
+- **Bedrock `26.66` & Cross-Edition Live Verification (`4220a86`, `996c66f`, `69be6f9`, `fca6cb4`)**: Re-verified post-Wave-11 with `0` server regressions: **`1,100 / 1,100`** (`100.000%`, Wilson 95% CI `[99.652%, 100.000%]`) `bedrock_stats.py` trials PASS, **`4/4`** `nethernet_smoke.py`, **`5/5`** `crossplay_e2e_fixture.py`, **`5/5`** `bedrock_version_fixture.py`, **`5/5`** `bedrock_pack_lifecycle.py`, **`2/2`** `bedrock_hud_quarantine.py`; retail Bedrock `1.26.65` connects & spawns in-game.
+- **Worldgen & Stability Sweeps (`W5_TAB2_FUZZ_VERIFY.md`, `W6_TAB2_ORACLE_FUZZ_VERIFY.md`)**: **`30,000`-chunk** multi-dimension worldgen sweep (`100` seeds × `100` chunks × `3` dims: `0` crashes, `100%` bedrock/biome invariants, `100%` FNV-1a determinism); **`1,000 / 1,000`** LivingWorld stability fuzz scenarios (`5,000,000` ticks, `0` crashes); `60s` `--bots 4` `bench_soak.py` smoke PASS (`0` ticks > 50 ms, `+0.012 MiB` RSS drift).
 
 ---
 
 ## 📊 Memory & Footprint (RAM Usage)
 
-Measured on Windows x64 (`livingworld.exe` built with `goose build -o livingworld.exe livingworld.goose`, `--no-tui`):
+Measured on Windows x64 (`livingworld.exe` built with `goose build -o livingworld.exe livingworld.goose`, `--no-tui`, Wave 11 exclusive-slot benchmark `f8af5ec`):
 
 | Metric | Measured Value | Notes |
 | :--- | :--- | :--- |
-| **Native Binary Size** | **~5.57 MiB** (`5.84 MB` / `5,843,456 B`) | Single standalone Windows x64 executable (`livingworld.exe`) including baked Java `26.3` + Bedrock `2225` LUTs, NetherNet DTLS/SCTP, and pure-Goose worldgen (zero JVM) |
-| **Idle Superflat Working Set (RSS)** | **~8.3–9.1 MiB** *(Peak: 9.31 MiB)* | Measured in exclusive slot (`bench_mspt.py` 250 ticks & `bench_soak.py` 60s flat-RSS soak, 0 players, `--no-tui`) |
-| **Active Load RSS (`20` Java Bots)** | **~15.93 MiB** *(Peak: 15.95 MiB)* | Exclusive-slot `bench_mspt.py` (`bots20`, superflat, `view_distance=4`, mean MSPT `3.05 ms`, 0 ticks > 50 ms) |
+| **Native Binary Size** | **~6.26 MiB** (`6,562,816 B`) | Single standalone Windows x64 executable (`livingworld.exe`, MSVC `19.44`) including baked Java `26.3` + Bedrock `2225` LUTs, NetherNet DTLS/SCTP, and pure-Goose worldgen (zero JVM) |
+| **Idle Superflat Working Set (RSS)** | **9.04 MiB** *(Peak: 9.23 MiB)* | Exclusive-slot `bench_mspt.py` (`idle`, mean MSPT `0.0523 ms`, vs Vanilla Java `26.3` `1,031.46 MiB` — **114× lower RAM**) |
+| **Active Load RSS (`20` Java Bots)** | **16.64 MiB** *(Peak: 16.91 MiB)* | Exclusive-slot `bench_mspt.py` (`bots20`, superflat, `view_distance=4`, mean MSPT `0.7230 ms` / p99 `1.0754 ms`, `0` ticks `>50 ms`, vs Java `1,018.58 MiB` — **61× lower RAM**) |
+| **Active Load RSS (`100` Java Bots)** | **33.62 MiB** *(Peak: 33.79 MiB)* | Exclusive-slot `bench_mspt.py` (`bots100`, superflat, `view_distance=4`, mean MSPT `11.32 ms` / p95 `13.25 ms`, `0` ticks `>50 ms`) |
 | **Overworld Live RSS (`steel_bridge.dll`)** | **~100–160 MiB** | Live Overworld with native `steel_bridge.dll` (`40.6 MB`) + `viewDistance=10` loaded chunks (`terrain::release_steel_if_idle` unloads bridge after 3s idle) |
 | **Per Loaded Chunk (`bench_chunk_mem.py`)** | **~102.7 KiB** *(Overworld typical)* | `2,767 B` chunk header + inline 24-section storage (`16×16×384`); projected RSS `16.0 / 106.3 / 1009.3 MiB` at `100 / 1k / 10k` chunks |
 | **Packed Entity Layouts** | **`MobEntity` 336 B · `Villager` 578 B** | Reduced from `941 B` / `818 B` in Wave 5 (`+577 B` pooled `MobPath` only while actively pathing) |
@@ -122,7 +123,7 @@ LivingWorld uses a unified `LWVersion` capability matrix (`--version` / `/lwvers
 The codebase is organized around four foundational software engineering principles and the official [Goose package specification](https://github.com/aardappel/goose/blob/master/docs/packages.md):
 
 1. **Information Hiding (Parnas, 1972)** — Each module encapsulates a single design decision likely to change (wire formats, chunk storage, C99 FFI shims, baked protocol LUTs, mob AI).
-2. **Acyclic Dependencies Principle (Martin, Clean Architecture)** — Top-level packages under `src/` form a **strictly acyclic directed graph (DAG)** enforced by `tools/cli/check_deps.py` (`257` `.goose` files, `1,394` edges, `0` cycles or upward violations).
+2. **Acyclic Dependencies Principle (Martin, Clean Architecture)** — Top-level packages under `src/` form a **strictly acyclic directed graph (DAG)** enforced by `tools/cli/check_deps.py` (`383` `.goose` files, `2,191` edges, `0` cycles or upward violations).
 3. **Hexagonal Architecture / Ports & Adapters (Cockburn, 2005)** — Core domain layers (`core`, `plugin`, `gameplay`, `world`, `entity`, `command`) never import `src/protocol/*`; `protocol/java` and `protocol/bedrock` act strictly as replaceable outer adapters.
 4. **Self-Contained Goose Package Layout** — `src/` is a self-contained Goose package (`src/lw.goose`, `src/lw.build`, `src/native/`) with zero parent-directory (`../`) escapes, separating hand-written C99 runtime shims (`src/native/`) from baked/generated protocol data tables (`src/native/data/`).
 
@@ -168,11 +169,13 @@ LivingWorld-New/
 ├── src/                           # Self-contained Goose package (`lw`)
 │   ├── lw.goose                   # Package root entry & version metadata
 │   ├── lw.build                   # Package native C99 build manifest
-│   ├── native/                    # Hand-written C99 FFI shims
-│   │   ├── lw_net.c               # Cross-platform TCP/UDP, signals, TUI, CRC-32, SHA-256
-│   │   ├── lw_crypto.c            # Online-mode AES-128-CFB8, SHA-1, RSA, P-384 primitives
-│   │   ├── lw_dtls_crypto.c       # DTLS / WebRTC crypto primitives for Bedrock NetherNet
-│   │   ├── lw_steel_bridge.c      # SteelMC dynamic worldgen loader & SWG1 decoder
+│   ├── native/                    # Hand-written C99 FFI shims (all 6 < 1,400 LOC)
+│   │   ├── lw_net.c               # DEFLATE/zlib compression & RGBA8888 PNG codecs (1,339 LOC)
+│   │   ├── lw_net_transport.c     # Cross-platform TCP/UDP, signals, CRC-32, SHA-256, WinHTTP, TUI (979 LOC)
+│   │   ├── lw_crypto.c            # Symmetric hashes (MD5/SHA-1/256/384), AES-128-CFB8/256-CTR, Base64 (626 LOC)
+│   │   ├── lw_crypto_asym.c       # CSPRNG, BigInt/Montgomery, NIST P-384 ES384/ECDH, RSA-1024 (1,038 LOC)
+│   │   ├── lw_dtls_crypto.c       # DTLS 1.2 / WebRTC crypto primitives for Bedrock NetherNet (1,158 LOC)
+│   │   ├── lw_steel_bridge.c      # SteelMC dynamic worldgen loader & SWG1 decoder (342 LOC)
 │   │   └── data/                  # Baked/generated static protocol & registry LUTs
 │   │       ├── lw_block_table_26_3.c    # 35,723 canonical Java 26.3 block states & items
 │   │       ├── lw_bedrock_26_66_data.c  # Bedrock 2225 runtime IDs (incl. huge_mushroom_bits) & registries
@@ -359,15 +362,16 @@ Run the full pre-merge verification gate in one command (builds into a temporary
 python -X utf8 tools/cli/run_ci.py
 ```
 
-`run_ci.py` executes:
+`run_ci.py` executes (`54` total checks):
 1. `goose format --check src tests tools livingworld.goose`
 2. `goose check livingworld.goose` & `goose check tests/run_tests.goose`
 3. `python tools/cli/check_deps.py` (7-layer DAG & protocol isolation enforcement)
-4. `goose run tests/run_tests.goose`
+4. `goose run tests/run_tests.goose` (9 master suites)
 5. `goose build -o <temp>/livingworld livingworld.goose`
-6. `python tools/codegen/gen_indexes.py --check`
-7. Python `unittest` suites across `tools/{cli,codegen,difftest,oracle}`
-8. `old_version_grep` (ensures zero legacy protocol/version strings in `src/` and `livingworld.goose`)
+6. `42` standalone `tests/test_*.goose` area & parity suites
+7. `python tools/codegen/gen_indexes.py --check`
+8. Python `unittest` suites across `tools/{cli,codegen,difftest,oracle}`
+9. `old_version_grep` (ensures zero legacy protocol/version strings in `src/` and `livingworld.goose`)
 
 ### GitHub Actions Workflow (7/7 GREEN on `main @ 49d7972`)
 
