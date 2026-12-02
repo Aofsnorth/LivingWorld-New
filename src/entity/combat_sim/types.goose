@@ -34,10 +34,27 @@ const PLAYER_HEIGHT:     f64 = 1.8;
 const SPLASH_RADIUS:     f64 = 4.0;
 const DEG_TO_RAD:        f64 = 0.017453292519943295;
 
+// Vanilla Java 26.3 projectile launch speed & damage constants.
+const ARROW_BASE_DAMAGE:    f64 = 2.0;   // AbstractArrow.BASE_ARROW_DAMAGE
+const BOW_MAX_SPEED:        f64 = 3.0;   // BowItem full charge (20 ticks)
+const BOW_MIN_POWER:        f64 = 0.1;   // Minimum bow power to release an arrow
+const CROSSBOW_ARROW_SPEED: f64 = 3.15;  // CrossbowItem arrow velocity
+const TRIDENT_THROW_SPEED:  f64 = 2.5;   // TridentItem player throw velocity
+const ARROW_WATER_DRAG:     f64 = 0.6;   // AbstractArrow.getWaterInertia()
+const TRIDENT_WATER_DRAG:   f64 = 0.99;  // ThrownTrident.getWaterInertia()
+const THROWABLE_WATER_DRAG: f64 = 0.8;   // ThrowableProjectile / Fireball water drag
+const PROJ_AIR_DRAG:        f64 = 0.99;  // Vanilla air drag for arrows & throwables
+const PUNCH_KB_PER_LEVEL:   f64 = 0.6;   // AbstractArrow.doKnockback Punch horizontal bonus
+const PUNCH_KB_UPWARD:      f64 = 0.1;   // AbstractArrow.doKnockback Punch vertical push
+const BASE_PROJ_KB_HORIZ:   f64 = 0.4;   // LivingEntity.knockback base strength
+const FLAME_BURN_TICKS:     i32 = 100;   // 5.0s vanilla Flame / Fireball ignition
+const PLAYER_EYE_HEIGHT:    f64 = 1.62;
+const PLAYER_SNEAK_EYE_Y:   f64 = 1.27;
+
 // Vanilla Primed TNT physics & fuse constants (20Hz tick rate).
 const TNT_DEFAULT_FUSE:    i32 = 80;    // 4.0s default fuse
-const TNT_CHAIN_MIN_FUSE:  i32 = 10;    // 0.5s min chain-ignition fuse
-const TNT_CHAIN_MAX_FUSE:  i32 = 30;    // 1.5s max chain-ignition fuse
+const TNT_CHAIN_MIN_FUSE:  i32 = 10;    // 0.5s min chain-ignition fuse (80/8)
+const TNT_CHAIN_MAX_FUSE:  i32 = 29;    // 1.45s max chain-ignition fuse (nextInt(80/4) + 80/8)
 const TNT_POWER:           f32 = 4.0;   // Vanilla TNT explosion power
 const TNT_GRAVITY:         f64 = 0.04;
 const TNT_AIR_DRAG:        f64 = 0.98;
@@ -57,23 +74,30 @@ enum HitTargetKind {
 struct Projectile {
     id:             i32,
     shooter:        i32,
-    shooter_is_mob: bool = false,
-    kind:           u8   = PROJ_ARROW,
-    x:              f64  = 0.0,
-    y:              f64  = 0.0,
-    z:              f64  = 0.0,
-    vx:             f64  = 0.0,
-    vy:             f64  = 0.0,
-    vz:             f64  = 0.0,
-    yaw:            f32  = 0.0,
-    pitch:          f32  = 0.0,
-    damage:         f64  = 4.0,
-    blast_power:    f32  = 0.0, // >0 for fireballs
-    effect_id:      u8   = player::EFFECT_NONE,
-    effect_amp:     u8   = 0,
-    effect_ticks:   i32  = 0,
-    age_ticks:      i32  = 0,
-    alive:          bool = true,
+    shooter_is_mob: bool     = false,
+    kind:           u8       = PROJ_ARROW,
+    x:              f64      = 0.0,
+    y:              f64      = 0.0,
+    z:              f64      = 0.0,
+    vx:             f64      = 0.0,
+    vy:             f64      = 0.0,
+    vz:             f64      = 0.0,
+    yaw:            f32      = 0.0,
+    pitch:          f32      = 0.0,
+    damage:         f64      = 4.0,
+    blast_power:    f32      = 0.0, // >0 for fireballs
+    effect_id:      u8       = player::EFFECT_NONE,
+    effect_amp:     u8       = 0,
+    effect_ticks:   i32      = 0,
+    is_crit:        bool     = false,
+    crit_bonus:     f64      = 0.0,
+    pierce_level:   u8       = 0,
+    pierced_count:  u8       = 0,
+    pierced_ids:    i32[..8] = [],
+    punch_level:    u8       = 0,
+    flame:          bool     = false,
+    age_ticks:      i32      = 0,
+    alive:          bool     = true,
 }
 
 struct ProjectileHit {
