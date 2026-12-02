@@ -387,3 +387,92 @@ fn propagate_from(w: world::World&, sx: i32, sy: i32, sz: i32) -> i32 {
     var tnt_hits: ChangedBlock[>..] = [];
     return propagate_collect(w, sx, sy, sz, changed, tnt_hits);
 }
+
+fn push_changed_dedup(changed: ChangedBlock[>..]&, x: i32, y: i32, z: i32, state: u16) {
+    for i in changed.len {
+        if changed[i].x == x && changed[i].y == y && changed[i].z == z {
+            changed[i].state = state;
+            return;
+        }
+    }
+    changed.push(ChangedBlock { x: x, y: y, z: z, state: state });
+}
+
+fn has_adjacent_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    for d in 6 {
+        let dir = d as u8;
+        let nb = world::get_block(w, x + dir_dx(dir), y + dir_dy(dir), z + dir_dz(dir));
+        if is_redstone_block(nb) { return true; }
+    }
+    return false;
+}
+
+// Propagates redstone wire shapes, signal levels, and mechanism states across all blocks in
+// an axis-aligned region [x1..x2, y1..y2, z1..z2] (e.g. after `/fill`), ensuring even
+// disconnected wire segments compute cardinal connections and emit deduplicated updates.
+fn propagate_region_collect(
+    w:        world::World&,
+    x1:       i32,
+    y1:       i32,
+    z1:       i32,
+    x2:       i32,
+    y2:       i32,
+    z2:       i32,
+    changed:  ChangedBlock[>..]&,
+    tnt_hits: ChangedBlock[>..]&,
+) -> i32 {
+    let min_x = if x1 <= x2 { x1 } else { x2 };
+    let max_x = if x1 <= x2 { x2 } else { x1 };
+    let min_y = if y1 <= y2 { y1 } else { y2 };
+    let max_y = if y1 <= y2 { y2 } else { y1 };
+    let min_z = if z1 <= z2 { z1 } else { z2 };
+    let max_z = if z1 <= z2 { z2 } else { z1 };
+
+    let dx = (max_x - min_x + 1) as i64;
+    let dy = (max_y - min_y + 1) as i64;
+    let dz = (max_z - min_z + 1) as i64;
+    if dx <= 0 || dy <= 0 || dz <= 0 || dx * dy * dz > 4096 { return 0; }
+
+    var seen_wires:    WirePos[>..]      = [];
+    var local_changed: ChangedBlock[>..] = [];
+    var total_lamps:   i32               = 0;
+    var runs:          i32               = 0;
+
+    var x = min_x;
+    while x <= max_x && runs < 64 {
+        var y = min_y;
+        while y <= max_y && runs < 64 {
+            var z = min_z;
+            while z <= max_z && runs < 64 {
+                let blk = world::get_block(w, x, y, z);
+                var should_run = false;
+                if is_redstone_wire(blk) {
+                    if find_wire_idx(seen_wires, x, y, z) < 0 {
+                        collect_wire_component(w, x, y, z, seen_wires);
+                        should_run = true;
+                    }
+                } else if is_redstone_block(blk) || has_adjacent_redstone(w, x, y, z) {
+                    should_run = true;
+                }
+                if should_run {
+                    local_changed.clear();
+                    total_lamps += propagate_collect(w, x, y, z, local_changed, tnt_hits);
+                    for ch in local_changed {
+                        push_changed_dedup(changed, ch.x, ch.y, ch.z, ch.state);
+                    }
+                    runs++;
+                }
+                z++;
+            }
+            y++;
+        }
+        x++;
+    }
+    return total_lamps;
+}
+
+fn propagate_region(w: world::World&, x1: i32, y1: i32, z1: i32, x2: i32, y2: i32, z2: i32) -> i32 {
+    var changed:  ChangedBlock[>..] = [];
+    var tnt_hits: ChangedBlock[>..] = [];
+    return propagate_region_collect(w, x1, y1, z1, x2, y2, z2, changed, tnt_hits);
+}

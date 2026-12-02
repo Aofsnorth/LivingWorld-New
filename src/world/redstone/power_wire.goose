@@ -183,16 +183,20 @@ fn wire_side_prop(id: u16, d: u8) -> u8 {
     return WIRE_NONE;
 }
 
+// Returns true if redstone wire `id` is currently a dot (all 4 horizontal sides == none).
+fn is_wire_dot(id: u16) -> bool {
+    return wire_side_prop(id, DIR_NORTH) == WIRE_NONE &&
+           wire_side_prop(id, DIR_EAST) == WIRE_NONE &&
+           wire_side_prop(id, DIR_SOUTH) == WIRE_NONE &&
+           wire_side_prop(id, DIR_WEST) == WIRE_NONE;
+}
+
 // Returns true if redstone wire `id` directs power horizontally in direction `d`.
 // A dot (all 4 horizontal sides == none) powers all 4 horizontal directions.
 fn wire_points_to(id: u16, d: u8) -> bool {
     if d == DIR_DOWN { return true; }
     if d == DIR_UP || d == DIR_NONE { return false; }
-    let cn = wire_side_prop(id, DIR_NORTH);
-    let ce = wire_side_prop(id, DIR_EAST);
-    let cs = wire_side_prop(id, DIR_SOUTH);
-    let cw = wire_side_prop(id, DIR_WEST);
-    if cn == WIRE_NONE && ce == WIRE_NONE && cs == WIRE_NONE && cw == WIRE_NONE {
+    if is_wire_dot(id) {
         return true;
     }
     return wire_side_prop(id, d) != WIRE_NONE;
@@ -245,16 +249,23 @@ fn compute_wire_connections(w: world::World&, x: i32, y: i32, z: i32) -> u8, u8,
         }
     }
 
-    // Vanilla straight-line extension: if exactly one side connects, extend the opposite side.
-    var connected_count: i32 = 0;
-    for i in 4 {
-        if conns[i] != WIRE_NONE { connected_count++; }
-    }
-    if connected_count == 1 {
-        if conns[0] != WIRE_NONE { conns[2] = WIRE_SIDE; }
-        else if conns[2] != WIRE_NONE { conns[0] = WIRE_SIDE; }
-        else if conns[1] != WIRE_NONE { conns[3] = WIRE_SIDE; }
-        else if conns[3] != WIRE_NONE { conns[1] = WIRE_SIDE; }
+    // Vanilla Java 26.3 RedStoneWireBlock.getConnectionState():
+    // - Preserve an already-isolated dot (was_dot && 0 connections).
+    // - Otherwise extend any axis with no connections on the perpendicular axis:
+    //   1 connection -> straight line; 0 connections on a formerly connected wire -> 4-way cross.
+    let cur_blk = world::get_block(w, x, y, z);
+    let was_dot = is_redstone_wire(cur_blk) && is_wire_dot(cur_blk);
+    let has_n = conns[0] != WIRE_NONE;
+    let has_e = conns[1] != WIRE_NONE;
+    let has_s = conns[2] != WIRE_NONE;
+    let has_w = conns[3] != WIRE_NONE;
+    if !(was_dot && !has_n && !has_e && !has_s && !has_w) {
+        let not_ew = !has_e && !has_w;
+        let not_ns = !has_n && !has_s;
+        if !has_w && not_ns { conns[3] = WIRE_SIDE; }
+        if !has_e && not_ns { conns[1] = WIRE_SIDE; }
+        if !has_n && not_ew { conns[0] = WIRE_SIDE; }
+        if !has_s && not_ew { conns[2] = WIRE_SIDE; }
     }
     return conns[0], conns[1], conns[2], conns[3];
 }
