@@ -270,6 +270,7 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     decorate_abandoned_camp(c, seed, cx, cz);
     let _ = worldgen::recompute_chunk_leaf_distances(c, SEA_LEVEL, 150);
     chunk::compact_block_sections(c);
+    chunk::compact_biome_sections(c);
     chunk::recompute_heightmap(c);
     c.generated = true;
     c.dirty = false;
@@ -282,8 +283,10 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     // Primary vanilla path: SteelMC Rust generator (35,723 states + 3D 4x4x4 biomes)
     if ensure_steel_ready(seed) {
         var tmp_blocks: u16[98304] = [0; 98304];
-        if blocks::steel_generate_chunk(cx, cz, tmp_blocks, c.biomes) {
+        var tmp_biomes: u8[1536]   = [41; 1536];
+        if blocks::steel_generate_chunk(cx, cz, tmp_blocks, tmp_biomes) {
             chunk::load_from_flat_blocks(c, tmp_blocks);
+            chunk::load_from_flat_biomes(c, tmp_biomes);
             chunk::recompute_heightmap(c);
             c.generated = true;
             c.dirty = false;

@@ -25,10 +25,16 @@ const TP_ID_COMMAND:         i32 = 2;
 const CB_PLAY_CHUNKS_BIOMES: i32 = 13; // MC 26.3 play/clientbound/minecraft:chunks_biomes
 
 // Encode one 4x4x4 (64-cell) biome PalettedContainer matching Java 26.3 & chunks.goose:240-314.
-fn append_chunk_biomes_section(sec_data: u8[>..]&, biomes: const u8[:], bbase: i64) {
+fn append_chunk_biomes_section(sec_data: u8[>..]&, c: chunk::Chunk&, sec: i32) {
+    let b_uni, b_uval = chunk::is_section_uniform_biome(c, sec);
+    if b_uni {
+        sec_data.push(0);
+        codec::write_i32(sec_data, b_uval);
+        return;
+    }
     var bpal: u8[>..] = [];
     for bi in 64 {
-        let b = biomes[bbase + bi];
+        let b = chunk::get_biome_sec_cell(c, sec, bi);
         var seen = false;
         for pi in bpal.len {
             if bpal[pi] == b {
@@ -50,7 +56,7 @@ fn append_chunk_biomes_section(sec_data: u8[>..]&, biomes: const u8[:], bbase: i
         var bpos: u64 = 0;
         var bcnt: i32 = 0;
         for bi in 64 {
-            let b = biomes[bbase + bi] as u64;
+            let b = chunk::get_biome_sec_cell(c, sec, bi) as u64;
             bcur = bcur | ((b & bmask) << bpos);
             bpos += bbits;
             bcnt++;
@@ -78,7 +84,7 @@ fn append_chunk_biomes_section(sec_data: u8[>..]&, biomes: const u8[:], bbase: i
         var bpos: u64 = 0;
         var bcnt: i32 = 0;
         for bi in 64 {
-            let b = biomes[bbase + bi];
+            let b = chunk::get_biome_sec_cell(c, sec, bi);
             var pidx: u64 = 0;
             for pi in bpal.len {
                 if bpal[pi] == b {
@@ -150,9 +156,8 @@ fn broadcast_fillbiome_chunks(
         let packed_pos: u64 = (((cz as! u32) as u64) << 32) | (cx as! u32);
         binary::write_u64be(body, packed_pos);
         var sec_data: u8[>..] = [];
-        let num_sec = w.chunks[cidx].biomes.len / 64;
-        for sec in num_sec {
-            append_chunk_biomes_section(sec_data, w.chunks[cidx].biomes, sec * 64);
+        for sec in chunk::SECTIONS {
+            append_chunk_biomes_section(sec_data, w.chunks[cidx], sec);
         }
         codec::write_i32(body, sec_data.len as i32);
         body.append(sec_data);
