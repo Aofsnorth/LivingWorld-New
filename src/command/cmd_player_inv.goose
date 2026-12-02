@@ -82,9 +82,14 @@ fn dispatch_player_inv(
             cnt = parsed;
         }
         if cnt < 1 { cnt = 1; }
-        if cnt > 64 { cnt = 64; }
+        if cnt > 2304 { cnt = 2304; }
         for pidx in targets.indices {
-            let _ = player::give_item(pmgr.players[pidx], item::ItemStack { item_id: iid, count: cnt as u8 });
+            var rem = cnt;
+            while rem > 0 {
+                let stack_cnt = if rem > 64 { 64 } else { rem };
+                let _ = player::give_item(pmgr.players[pidx], item::ItemStack { item_id: iid, count: stack_cnt as u8 });
+                rem -= stack_cnt;
+            }
         }
         let first_p = targets.indices[0];
         res.action = CommandActionKind.GiveItem;
@@ -212,7 +217,7 @@ fn dispatch_player_inv(
         var filter_item = false;
         var filter_iid: u16 = item::ITEM_AIR;
         if nargs >= 2 {
-            let iid = item::id_by_name(lower_copy96(args.tokens[2]));
+            let iid = item::id_by_name(lower_copy96(strip_item_components(args.tokens[2])));
             if iid == item::ITEM_AIR {
                 return fail_cmd(res, "Unknown item name");
             }
@@ -248,6 +253,10 @@ fn dispatch_player_inv(
                 }
             }
         }
+        if max_cnt != 0 && total_removed > 0 {
+            res.action = CommandActionKind.GiveItem;
+            set_target(res, pmgr.players[targets.indices[0]].username);
+        }
         res.arg_i32 = total_removed;
         var buf: u8[>..] = [];
         format(buf, "Cleared ", total_removed, " item(s)");
@@ -269,7 +278,7 @@ fn dispatch_player_inv(
         if !ok_slot {
             return fail_cmd(res, "Unknown inventory slot");
         }
-        let iid = item::id_by_name(lower_copy96(args.tokens[6]));
+        let iid = item::id_by_name(lower_copy96(strip_item_components(args.tokens[6])));
         if iid == item::ITEM_AIR {
             return fail_cmd(res, "Unknown item name");
         }
@@ -285,6 +294,9 @@ fn dispatch_player_inv(
             let idx_slot = if slot_idx < 0 { pmgr.players[pidx].selected_slot as i64 } else { slot_idx };
             pmgr.players[pidx].inventory[idx_slot] = item::ItemStack { item_id: iid, count: cnt as u8 };
         }
+        res.action = CommandActionKind.GiveItem;
+        set_target(res, pmgr.players[targets.indices[0]].username);
+        res.block_id = iid;
         res.arg_i32 = targets.indices.len as i32;
         var buf: u8[>..] = [];
         format(buf, "Replaced slot ", args.tokens[4], " on ", targets.indices.len, " player(s)");
@@ -440,6 +452,10 @@ fn resolve_item_slot_name(raw: const u8[:]) -> i64, bool {
     if s.len > 10 && s[..10] == "inventory." {
         let n, ok = parse_strict_i64(s[10..]);
         if ok && n >= 0 && n <= 26 { return 9 + n, true; }
+    }
+    if s.len > 10 && s[..10] == "container." {
+        let n, ok = parse_strict_i64(s[10..]);
+        if ok && n >= 0 && n <= 35 { return n, true; }
     }
     return 0, false;
 }

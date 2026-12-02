@@ -11,6 +11,152 @@ import command.parser;
 
 import command.cmd_world_border;
 
+// Resolve a Vanilla block argument supporting optional `[k=v,...]` state properties
+// (full, partial, or out-of-order) and optional `{...}` block-entity NBT suffix.
+fn resolve_block_state(raw: const u8[:]) -> u16, bool {
+    var end = raw.len;
+    for i in raw.len {
+        if raw[i] == '{' {
+            end = i;
+            break;
+        }
+    }
+    let spec = raw[..end];
+    if spec.len == 0 { return blocks::AIR, false; }
+
+    var lb: i64 = -1;
+    for i in spec.len {
+        if spec[i] == '[' {
+            lb = i;
+            break;
+        }
+    }
+    if lb < 0 {
+        return resolve_block_name(spec);
+    }
+    if spec[spec.len - 1] != ']' || lb == 0 {
+        return blocks::AIR, false;
+    }
+
+    let base_raw = spec[..lb];
+    let props_raw = spec[lb + 1..spec.len - 1];
+    let base_bid, ok_base = resolve_block_name(base_raw);
+    if !ok_base { return blocks::AIR, false; }
+    if props_raw.len == 0 { return base_bid, true; }
+
+    // Lowercase and normalize with minecraft: prefix for direct canonical lookup.
+    var full: u8[>..] = [];
+    var has_colon = false;
+    for i in base_raw.len {
+        if base_raw[i] == ':' {
+            has_colon = true;
+            break;
+        }
+    }
+    if !has_colon {
+        let pfx: const u8[:] = "minecraft:";
+        for i in pfx.len { full.push(pfx[i]); }
+    }
+    for i in spec.len {
+        let c = spec[i];
+        full.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c });
+    }
+    let direct = blocks::id_by_state_str(full);
+    if direct >= 0 {
+        return direct as u16, true;
+    }
+
+    // Partial or out-of-order properties: merge into the block's canonical state string.
+    var canon: u8[>..] = [];
+    blocks::append_canonical_state(base_bid, canon);
+    var clb: i64 = -1;
+    for i in canon.len {
+        if canon[i] == '[' {
+            clb = i;
+            break;
+        }
+    }
+    if clb < 0 || canon[canon.len - 1] != ']' {
+        return blocks::AIR, false;
+    }
+
+    var props_lc: u8[>..] = [];
+    for i in props_raw.len {
+        let c = props_raw[i];
+        if c == ' ' || c == '\t' { continue; }
+        props_lc.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c });
+    }
+
+    // Validate every requested key exists in canon and build merged canonical string.
+    var req_keys_start: i64[>..]  = [];
+    var req_keys_end:   i64[>..]  = [];
+    var req_vals_start: i64[>..]  = [];
+    var req_vals_end:   i64[>..]  = [];
+    var req_matched:    bool[>..] = [];
+    var p:              i64       = 0;
+    while p < props_lc.len {
+        var comma = p;
+        while comma < props_lc.len && props_lc[comma] != ',' { comma++; }
+        var eq = p;
+        while eq < comma && props_lc[eq] != '=' { eq++; }
+        if eq <= p || eq + 1 >= comma { return blocks::AIR, false; }
+        req_keys_start.push(p);
+        req_keys_end.push(eq);
+        req_vals_start.push(eq + 1);
+        req_vals_end.push(comma);
+        req_matched.push(false);
+        p = comma + 1;
+    }
+
+    var merged: u8[>..] = [];
+    for i in clb + 1 { merged.push(canon[i]); }
+    var cp: i64 = clb + 1;
+    let cend = canon.len - 1;
+    var first = true;
+    while cp < cend {
+        var ccomma = cp;
+        while ccomma < cend && canon[ccomma] != ',' { ccomma++; }
+        var ceq = cp;
+        while ceq < ccomma && canon[ceq] != '=' { ceq++; }
+        if !first { merged.push(','); }
+        first = false;
+        let ckey = canon[cp..ceq];
+        var override_idx: i64 = -1;
+        for r in req_keys_start.len {
+            let rkey = props_lc[req_keys_start[r]..req_keys_end[r]];
+            if rkey == ckey {
+                override_idx = r;
+                req_matched[r] = true;
+            }
+        }
+        for i in ckey.len { merged.push(ckey[i]); }
+        merged.push('=');
+        if override_idx >= 0 {
+            let rval = props_lc[req_vals_start[override_idx]..req_vals_end[override_idx]];
+            for i in rval.len { merged.push(rval[i]); }
+        } else {
+            for i in ceq + 1..ccomma { merged.push(canon[i]); }
+        }
+        cp = ccomma + 1;
+    }
+    merged.push(']');
+
+    for r in req_matched.len {
+        if !req_matched[r] { return blocks::AIR, false; }
+    }
+    let sid = blocks::id_by_state_str(merged);
+    if sid < 0 { return blocks::AIR, false; }
+    return sid as u16, true;
+}
+
+fn token_has_block_state(raw: const u8[:]) -> bool {
+    for i in raw.len {
+        if raw[i] == '{' { return false; }
+        if raw[i] == '[' { return true; }
+    }
+    return false;
+}
+
 fn dispatch_world_blocks(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -27,7 +173,7 @@ fn dispatch_world_blocks(
         if !check_perm_level(sender, is_console, perms, "setblock", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "setblock"); return true; }
         if nargs < 4 {
             res.ok = false;
-            set_out(res, "Usage: /setblock <x> <y> <z> <block> [replace|keep|destroy]");
+            set_out(res, "Usage: /setblock <x> <y> <z> <block> [replace|keep|destroy|strict]");
             return true;
         }
         let bx, by, bz = sender_pos(pmgr, sender);
@@ -39,7 +185,7 @@ fn dispatch_world_blocks(
             set_out(res, "Coordinates must be numbers or ~");
             return true;
         }
-        let bid, ok_b = resolve_block_name(args.tokens[4]);
+        let bid, ok_b = resolve_block_state(args.tokens[4]);
         if !ok_b {
             res.ok = false;
             set_out(res, "Unknown block name");
@@ -48,9 +194,9 @@ fn dispatch_world_blocks(
         var mode: u8[..32] = "replace";
         if nargs >= 5 {
             mode = lower_copy32(args.tokens[5]);
-            if mode != "replace" && mode != "keep" && mode != "destroy" {
+            if mode != "replace" && mode != "keep" && mode != "destroy" && mode != "strict" {
                 res.ok = false;
-                set_out(res, "Usage: /setblock <x> <y> <z> <block> [replace|keep|destroy]");
+                set_out(res, "Usage: /setblock <x> <y> <z> <block> [replace|keep|destroy|strict]");
                 return true;
             }
         }
@@ -60,12 +206,16 @@ fn dispatch_world_blocks(
             set_out(res, "Block already occupied (keep mode)");
             return true;
         }
-        if mode == "replace" && old_bid == bid {
+        if (mode == "replace" || mode == "strict") && old_bid == bid {
             res.ok = false;
             set_out(res, "Could not set the block");
             return true;
         }
-        world::set_block(w, x, y, z, bid);
+        if mode == "strict" {
+            let _ = world::set_block_dim_raw(w, world::DIM_OVERWORLD, x, y, z, bid);
+        } else {
+            world::set_block(w, x, y, z, bid);
+        }
         res.action = CommandActionKind.SetBlock;
         res.x1 = x;
         res.y1 = y;
@@ -82,7 +232,7 @@ fn dispatch_world_blocks(
         if !check_perm_level(sender, is_console, perms, "fill", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "fill"); return true; }
         if nargs < 7 {
             res.ok = false;
-            set_out(res, "Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block> [replace|keep|destroy|hollow|outline]");
+            set_out(res, "Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block> [replace [filter]|keep|destroy|hollow|outline]");
             return true;
         }
         let bx, by, bz = sender_pos(pmgr, sender);
@@ -97,19 +247,33 @@ fn dispatch_world_blocks(
             set_out(res, "Coordinates must be numbers or ~");
             return true;
         }
-        let bid, ok_b = resolve_block_name(args.tokens[7]);
+        let bid, ok_b = resolve_block_state(args.tokens[7]);
         if !ok_b {
             res.ok = false;
             set_out(res, "Unknown block name");
             return true;
         }
         var mode: u8[..32] = "replace";
+        var has_filter = false;
+        var filter_exact = false;
+        var filter_bid: u16 = blocks::AIR;
         if nargs >= 8 {
             mode = lower_copy32(args.tokens[8]);
             if mode != "replace" && mode != "keep" && mode != "destroy" && mode != "hollow" && mode != "outline" {
                 res.ok = false;
-                set_out(res, "Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block> [replace|keep|destroy|hollow|outline]");
+                set_out(res, "Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block> [replace [filter]|keep|destroy|hollow|outline]");
                 return true;
+            }
+            if mode == "replace" && nargs >= 9 {
+                let fbid, ok_f = resolve_block_state(args.tokens[9]);
+                if !ok_f {
+                    res.ok = false;
+                    set_out(res, "Unknown filter block name");
+                    return true;
+                }
+                has_filter = true;
+                filter_exact = token_has_block_state(args.tokens[9]);
+                filter_bid = fbid;
             }
         }
         let x1 = if ax < cx { ax } else { cx };
@@ -128,6 +292,7 @@ fn dispatch_world_blocks(
             set_out(res, buf);
             return true;
         }
+        let filter_def = if has_filter { blocks::default_state_id(filter_bid) } else { blocks::AIR };
         var placed: i64 = 0;
         var x = x1;
         while x <= x2 {
@@ -146,6 +311,13 @@ fn dispatch_world_blocks(
                         placed++;
                     } else if mode == "outline" {
                         if is_shell {
+                            world::set_block(w, x, y, z, bid);
+                            placed++;
+                        }
+                    } else if has_filter {
+                        let cur = world::get_block(w, x, y, z);
+                        let matched = if filter_exact { cur == filter_bid } else { blocks::default_state_id(cur) == filter_def };
+                        if matched && cur != bid {
                             world::set_block(w, x, y, z, bid);
                             placed++;
                         }
