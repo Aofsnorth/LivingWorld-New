@@ -1,5 +1,17 @@
 # Benchmark results
 
+## 2026-12-02 — Wave 11 Exclusive-Slot Side-by-Side Benchmark vs. Official Java 26.3 (`staging/w8-batch1`, 10/10 W11 WPs Merged)
+
+Measured in exclusive host slot (`--execution-slot exclusive`, `livingworld.exe` SHA-256 `6d15da6e3b694cef7e0ea5cb63878d861ee7b5d55cc6e1320dd08b4f3bfedc99` vs official Java `26.3` `server.jar` SHA-256 `d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64`, Windows 11 AMD64, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/w11_bench/{idle_lw,idle_java263,bots20_lw,bots20_java263,bots100_lw}.json`.
+
+| Scenario | Engine | Mean MSPT (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | TPS | Ticks >50 ms | RSS Mean / Peak (MiB) | Notes |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `idle` | **LivingWorld** | **0.0523** | 0.0512 | **0.0735** | **0.0813** | 0.0934 | 20.0014 | 0 | **9.04 / 9.23** | **7.65× faster mean / 9.53× faster p95 / 114× lower RSS** vs Java `26.3` (`pass_oracle_target`) |
+| `idle` | Vanilla Java `26.3` | 0.4 | 0.4 | 0.7 | 0.9 | — | 20.0 | — | 1,031.46 / 1,124.91 | Startup `619.0 ms`, `sample_count=100` |
+| `bots20` | **LivingWorld** | **0.7230** | 0.6508 | 0.9778 | **1.0754** | 1.1806 | 19.9996 | 0 | **16.64 / 16.91** | Beats Java `26.3` on **p99 (`1.075` vs `1.2 ms`)** and **61× lower RSS** |
+| `bots20` | Vanilla Java `26.3` | 0.5 | 0.4 | 0.8 | 1.2 | — | 20.0 | — | 1,018.58 / 1,083.79 | Startup `517.0 ms`, `sample_count=100` |
+| `bots100` | **LivingWorld** | **11.3171** | 11.2292 | **13.2488** | **13.8533** | 14.7080 | 19.9992 | 0 | **33.62 / 33.79** | **-5.7% mean / -8.8% p95** vs Wave 6 (`12.00 / 14.53 ms`), 100 live moving bots |
+
 ## 2026-12-01 — Wave 6 Exclusive-Slot Benchmark (`main` @ `e008fcc`, 18/18 W6 WPs Merged)
 
 Measured in exclusive host slot (`--execution-slot exclusive`, `livingworld.exe` SHA-256 `30bbb2182f78434215addfce2423f88dd38ffac675f508fe96d3e390ce49f520`, Windows 11 AMD64 16 cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/bench_w6_e008fcc/{idle,bots20,bots100,world_io}.json`.

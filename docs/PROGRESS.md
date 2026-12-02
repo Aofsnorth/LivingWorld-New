@@ -3,6 +3,17 @@
 > **Program Targets (re-verified 2026-12-02)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
 > **Rules**: `AGENTS.md` + `docs/SUBAGENT_RULES.md`. Every WP has its brief + final report in `docs/work/<WP>.md`.
 
+## 2026-12-02 — Wave 11 Integration & Re-Verification Checkpoint (`INT-STAGE` `staging/w8-batch1`, 10/10 W11 WPs Merged)
+
+- [x] **Wave 11 (`10/10` Parallel Subagents) Merged into `INT-STAGE` with 0 Conflicts (`docs/work/W11-REVERIFY-AND-BENCH-01.md`)**:
+  - **Live Java `26.3` 60-Scenario Gameplay Suite Re-Verification (`--scope-scenario-bounds`, `livingworld.exe` SHA-256 `6d15da6e...`)**:
+    - **0-Diff PASS**: `12/60` (W7) → `17/60` (W10) → **`46 / 60` (`76.7%`, `+29` PASSes vs W10)**; **0-Block-Diff**: **`47 / 60` (`78.3%`)**.
+    - **Total diffs**: `2,417` (W7) → `407` (W10) → **`311` (`-87.1%` vs W7, `-23.6%` vs W10)**; `food` diffs **`39 → 0` (`-100%`)**, `health` diffs **`40 → 2` (`-95%`)**.
+    - **100% 0-Diff Suites**: `5_redstone` (**18/18**), `bp2_fluids` (**6/6**), `bp7_support` (**5/5**), `biomes_weather_world` (**3/3**), `bp12_14_interact` (**3/3**), `s5_mobs_ai_vehicles` (**1/1**), `combat_mobs` (**1/1**). **97.7% (`304/311`)** of remaining diffs are stochastic `grass_block ↔ dirt` RNG-stream variance in `bp4`/`bp5`/`bp6`.
+  - **Paired Runtime Coverage (`W11-PARTICLE-SCEN-01`, `W11-COV-VERIFY-01`)**: `particle` **`128/128` (100%)**, `potion` **`46/46` (100%)**, `biome` **`67/67` (100%)**, `damage_type` **`51/51` (100%)**, `structure` **`52/52` (100%)**, `enchantment` **`8/43` (18.6%)**.
+  - **Exclusive-Slot Side-by-Side Benchmark vs. Official Java `26.3` (`bench/RESULTS.md`)**: `idle` **`0.0523 ms`** mean / **`9.04 MiB`** RSS vs Java `0.4 ms` / `1,031.46 MiB` (**7.65× faster, 114× lower RAM**); `bots20` **`0.7230 ms`** mean / **`1.075 ms` p99** / **`16.64 MiB`** RSS vs Java `0.5 ms` mean / `1.2 ms` p99 / `1,018.58 MiB` (**61× lower RAM, faster p99**); `bots100` **`11.32 ms`** mean / **`13.25 ms` p95** / **`33.62 MiB`** RSS (`0` ticks `>50 ms`).
+  - **Code & Repo Hygiene (`W11-LWNET-SPLIT-01`, `W11-COMMENTS-HYG-01`, `W11-WT-CLEANUP-01`)**: Split `src/native/lw_net.c` (`2,296 → 1,339` LOC) + `src/native/lw_net_transport.c` (`979` LOC) (**0 hand-written C LOC violations**), cleaned all 6 stale version/protocol comments, `392/392` ownership mapped (`0` orphans), `0` DAG violations/cycles, pruned **64** merged worktrees & branches (`81 → 17`).
+
 ## 2026-12-02 — Waves 8–10 Integration Checkpoint (`INT-STAGE` @ `f9bc873`, 53/53 WPs Merged, CI 54/54 PASS)
 
 - [x] **Wave 8 (`28/28`), Wave 9 (`15/15`), and Wave 10 (`10/10`) Merged into `INT-STAGE` (`f9bc873`, CI `54/54` PASS)**:

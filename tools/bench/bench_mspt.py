@@ -144,7 +144,7 @@ SHUTDOWN_SAVED_RE = re.compile(r"Shutdown complete \(saved (\d+) dirty chunks\)"
 JAVA_DONE_RE = re.compile(r'Done \(([0-9.]+)s\)! For help, type "help"')
 JAVA_TICK_AVG_RE = re.compile(r"Average time per tick:\s*([0-9.]+)ms")
 JAVA_TICK_PCT_RE = re.compile(
-    r"Percentiles:\s*P50:\s*([0-9.]+)ms\s+P95:\s*([0-9.]+)ms\s+P99:\s*([0-9.]+)ms,\s*sample:\s*(\d+)"
+    r"Percentiles:\s*P50:\s*([0-9.]+)ms\s+P95:\s*([0-9.]+)ms\s+P99:\s*([0-9.]+)ms[.,]\s*[Ss]ample:\s*(\d+)"
 )
 BDS_STARTED_RE = re.compile(r"Server started\.")
 
