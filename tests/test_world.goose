@@ -42,6 +42,7 @@ fn run_all() {
     test_mobspawn_director();
     test_lwr2_region_and_anvil_roundtrip();
     test_world_ticks_events_and_eviction();
+    test_safe_spawn_y_resolution();
     test_fluid_flow_mechanics();
     test_dripleaf_and_functional_blocks();
     test_paletted_section_compaction();
@@ -1161,4 +1162,156 @@ fn test_paletted_section_compaction() {
     assert(chunk::pool_active_block_sections() == b4_0 + b8_0 + b16_0);
     assert(chunk::pool_active_light_sections() == sky_0 + blk_0);
     assert(chunk::pool_active_biome_sections() == bio_0);
+}
+
+fn clear_column(w: world::World&, x: i32, z: i32) {
+    var y = chunk::MIN_Y;
+    while y <= chunk::MAX_Y {
+        world::set_block(w, x, y, z, blocks::AIR);
+        y++;
+    }
+}
+
+fn fill_column(w: world::World&, x: i32, z: i32, y_lo: i32, y_hi: i32, state: u16) {
+    var y = y_lo;
+    while y <= y_hi {
+        world::set_block(w, x, y, z, state);
+        y++;
+    }
+}
+
+fn test_safe_spawn_y_resolution() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 4242);
+    let _ = world::ensure_chunk(w, 0, 0);
+
+    // 1. Void column: all AIR from -64..319 must never return a safe spawn Y;
+    //    safe_respawn_y must clamp out-of-bounds fallbacks into [-63.0, 318.0].
+    clear_column(w, 1, 1);
+    let _, ok_void = world::resolve_safe_spawn_y(w, 1, 1);
+    assert(!ok_void);
+    assert(world::safe_respawn_y(w, 1, 1, -100.0) == -63.0);
+    assert(world::safe_respawn_y(w, 1, 1, 400.0) == 318.0);
+    assert(world::safe_respawn_y(w, 1, 1, 64.0) == 64.0);
+
+    // 2. Solid pillar from -64..319: must reject (never spawn at Y=320 out of bounds or suffocate).
+    fill_column(w, 2, 1, chunk::MIN_Y, chunk::MAX_Y, blocks::STONE);
+    let _, ok_pillar = world::resolve_safe_spawn_y(w, 2, 1);
+    assert(!ok_pillar);
+
+    // 3. Heightmap bounds:
+    //    (a) Lower bound: solid bedrock at Y=-64 with 2 air blocks (-63, -62) -> Y=-63.0.
+    clear_column(w, 3, 1);
+    world::set_block(w, 3, chunk::MIN_Y, 1, blocks::BEDROCK);
+    let y_lo, ok_lo = world::resolve_safe_spawn_y(w, 3, 1);
+    assert(ok_lo && y_lo == -63.0);
+
+    //    (b) Upper bound valid: solid stone up to Y=317, air at 318..319 -> Y=318.0.
+    fill_column(w, 4, 1, chunk::MIN_Y, chunk::MAX_Y - 2, blocks::STONE);
+    world::set_block(w, 4, chunk::MAX_Y - 1, 1, blocks::AIR);
+    world::set_block(w, 4, chunk::MAX_Y, 1, blocks::AIR);
+    let y_hi, ok_hi = world::resolve_safe_spawn_y(w, 4, 1);
+    assert(ok_hi && y_hi == 318.0);
+    // Bedrock eye height at upper bound stays within world head block Y=319.
+    let eye_hi = world::spawn_feet_to_eye_y(y_hi);
+    assert(floor(eye_hi) as i32 == chunk::MAX_Y);
+
+    //    (c) Upper bound overflow: solid stone up to Y=318, air only at 319 -> rejected.
+    fill_column(w, 5, 1, chunk::MIN_Y, chunk::MAX_Y - 1, blocks::STONE);
+    world::set_block(w, 5, chunk::MAX_Y, 1, blocks::AIR);
+    let _, ok_over = world::resolve_safe_spawn_y(w, 5, 1);
+    assert(!ok_over);
+
+    // 4. Water, lava, and hazardous surfaces/clearance (isolated columns so water/lava never react):
+    //    (a) Open water column -> rejected.
+    clear_column(w, 1, 5);
+    fill_column(w, 1, 5, chunk::MIN_Y, 50, blocks::STONE);
+    fill_column(w, 1, 5, 51, 62, blocks::WATER);
+    let _, ok_water = world::resolve_safe_spawn_y(w, 1, 5);
+    assert(!ok_water);
+
+    //    (b) Lava pool on solid ground -> rejected.
+    clear_column(w, 4, 5);
+    fill_column(w, 4, 5, chunk::MIN_Y, 60, blocks::STONE);
+    world::set_block(w, 4, 61, 5, blocks::LAVA);
+    let _, ok_lava = world::resolve_safe_spawn_y(w, 4, 5);
+    assert(!ok_lava);
+
+    //    (c) Lava at head height (ground=60, feet=61 AIR, head=62 LAVA) -> rejected.
+    clear_column(w, 7, 5);
+    fill_column(w, 7, 5, chunk::MIN_Y, 60, blocks::STONE);
+    world::set_block(w, 7, 62, 5, blocks::LAVA);
+    let _, ok_head_lava = world::resolve_safe_spawn_y(w, 7, 5);
+    assert(!ok_head_lava);
+
+    //    (d) Magma block, ice, cactus surfaces -> rejected.
+    clear_column(w, 10, 5);
+    fill_column(w, 10, 5, chunk::MIN_Y, 59, blocks::STONE);
+    world::set_block(w, 10, 60, 5, blocks::MAGMA_BLOCK);
+    let _, ok_magma = world::resolve_safe_spawn_y(w, 10, 5);
+    assert(!ok_magma);
+    world::set_block(w, 10, 60, 5, blocks::ICE);
+    let _, ok_ice = world::resolve_safe_spawn_y(w, 10, 5);
+    assert(!ok_ice);
+    world::set_block(w, 10, 60, 5, blocks::CACTUS);
+    let _, ok_cactus = world::resolve_safe_spawn_y(w, 10, 5);
+    assert(!ok_cactus);
+
+    //    (e) Fire at feet height -> rejected.
+    clear_column(w, 13, 5);
+    fill_column(w, 13, 5, chunk::MIN_Y, 60, blocks::STONE);
+    let fire_id = blocks::id_by_name("minecraft:fire");
+    world::set_block(w, 13, 61, 5, fire_id);
+    let _, ok_fire = world::resolve_safe_spawn_y(w, 13, 5);
+    assert(!ok_fire);
+
+    //    (f) Passable non-solid foliage (short grass) at feet height on grass block -> accepted.
+    clear_column(w, 1, 9);
+    world::set_block(w, 1, 60, 9, blocks::GRASS_BLOCK);
+    world::set_block(w, 1, 61, 9, blocks::SHORT_GRASS);
+    let y_grass, ok_grass = world::resolve_safe_spawn_y(w, 1, 9);
+    assert(ok_grass && y_grass == 61.0);
+
+    // 5. Roofed cavern (suffocation prevention):
+    //    Solid column up to MAX_Y=319 with a 1-block pocket at Y=100 (must skip)
+    //    and a 2-block-tall cavern at Y=65..66 above stone floor Y=64 -> resolves to Y=65.0.
+    fill_column(w, 4, 9, chunk::MIN_Y, chunk::MAX_Y, blocks::STONE);
+    world::set_block(w, 4, 100, 9, blocks::AIR);
+    world::set_block(w, 4, 65, 9, blocks::AIR);
+    world::set_block(w, 4, 66, 9, blocks::AIR);
+    let y_cav, ok_cav = world::resolve_safe_spawn_y(w, 4, 9);
+    assert(ok_cav && y_cav == 65.0);
+    assert(world::safe_respawn_y(w, 4, 9, 120.0) == 65.0);
+
+    //    Roofed cavern with lava sitting on top of the roof (Y=91) -> skips lava roof, lands at Y=51.0.
+    clear_column(w, 7, 9);
+    fill_column(w, 7, 9, chunk::MIN_Y, 50, blocks::STONE);
+    fill_column(w, 7, 9, 53, 90, blocks::STONE);
+    world::set_block(w, 7, 91, 9, blocks::LAVA);
+    let y_lcav, ok_lcav = world::resolve_safe_spawn_y(w, 7, 9);
+    assert(ok_lcav && y_lcav == 51.0);
+
+    // 6. Bedrock eye-height / Java feet-offset roundtrip consistency.
+    let samples: f64[4] = [-63.0, -60.0, 64.0, 318.0];
+    for i in 4 {
+        let fy = samples[i];
+        let ey = world::spawn_feet_to_eye_y(fy);
+        let back = world::spawn_eye_to_feet_y(ey);
+        let diff = if back >= fy { back - fy } else { fy - back };
+        assert(diff < 0.000001);
+        assert((floor(ey) as i32) == (floor(fy) as i32) + 1);
+    }
+
+    // 7. Determinism & safety invariants on Overworld find_safe_spawn.
+    var ow1 = world::World {};
+    var ow2 = world::World {};
+    let ow_cfg = config::WorldConfig { world_type: "normal", persistence: false };
+    world::init(ow1, ow_cfg, 777777);
+    world::init(ow2, ow_cfg, 777777);
+    let sx1, sy1, sz1 = world::find_safe_spawn(ow1);
+    let sx2, sy2, sz2 = world::find_safe_spawn(ow2);
+    assert(sx1 == sx2 && sy1 == sy2 && sz1 == sz2);
+    assert(sy1 >= world::SPAWN_MIN_FEET_Y && sy1 <= world::SPAWN_MAX_FEET_Y);
+    let gy = (floor(sy1) as i32) - 1;
+    assert(world::is_safe_spawn_standing_spot_dim(ow1, world::DIM_OVERWORLD, sx1, gy, sz1));
 }
