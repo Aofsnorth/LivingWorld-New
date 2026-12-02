@@ -11,7 +11,9 @@ import lw.core.version;
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.gameplay.combat;
 import lw.world.world;
+import lw.world.hunger;
 import lw.entity.player;
 import lw.entity.player.persistence;
 import lw.entity.pathfind;
@@ -26,6 +28,7 @@ fn run_all() {
     test_player_lifecycle_and_md5_uuid();
     test_all_20_status_effects();
     test_absorption_lifecycle_and_damage();
+    test_vitals_regen_starvation_and_effects_edge_cases();
     test_player_crit_environment_and_death_messages();
     test_java_drowning_recovery();
     test_java_interrupted_fire_contact();
@@ -38,6 +41,75 @@ fn run_all() {
     test_projectiles_7_kinds_and_explosions();
     test_minecart_rail_placement_physics_mount_and_break();
     print("[PASS] test_entity");
+}
+
+fn test_vitals_regen_starvation_and_effects_edge_cases() {
+    let prev_bedrock = combat::is_bedrock_mechanics();
+    combat::set_bedrock_mechanics(false);
+
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "VitalsCoreBot", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+
+    // Java fast regen vs Bedrock 80-tick regen + naturalRegeneration gamerule
+    p.health = 16.0;
+    p.hunger_state = hunger::HungerState { food: 20, saturation: 8.0, exhaustion: 0.0 };
+    for _ in 10 { player::tick_all_with_rules(pmgr, 2, false); }
+    assert(abs(p.health - 16.0) < 0.001);
+    for _ in 10 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 17.0) < 0.001 && abs(p.hunger_state.exhaustion - 6.0) < 0.001);
+
+    combat::set_bedrock_mechanics(true);
+    p.health = 16.0;
+    p.hunger_state = hunger::HungerState { food: 20, saturation: 8.0, exhaustion: 0.0 };
+    for _ in 10 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 16.0) < 0.001);
+    for _ in 70 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 17.0) < 0.001);
+    combat::set_bedrock_mechanics(false);
+
+    // Starvation respects Resistance, Absorption, and sets hurt/invuln/meta_dirty
+    p.health = 10.0;
+    p.invuln_ticks = 0;
+    p.pending_hurt = false;
+    p.meta_dirty = false;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 200));
+    p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
+    for _ in 80 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 9.4) < 0.001 && p.meta_dirty && p.pending_hurt && p.invuln_ticks == combat::INVULN_TICKS);
+    player::clear_effects(p);
+
+    // Poison & Wither respect Resistance and I-frames
+    p.health = 10.0;
+    p.invuln_ticks = 0;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 200));
+    assert(player::apply_effect(p, player::EFFECT_POISON, 0, 25));
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(abs(p.health - 9.4) < 0.001 && p.invuln_ticks == combat::INVULN_TICKS);
+    player::clear_effects(p);
+
+    p.health = 10.0;
+    p.invuln_ticks = 0;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 200));
+    assert(player::apply_effect(p, player::EFFECT_WITHER, 0, 40));
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(abs(p.health - 9.4) < 0.001 && p.invuln_ticks == combat::INVULN_TICKS);
+    player::clear_effects(p);
+
+    // Exhaustion guards (flying/offline) and Blindness/low-food sprint cancel
+    p.hunger_state = hunger::HungerState { food: 20, saturation: 5.0, exhaustion: 0.0 };
+    p.sprinting = true;
+    p.flying = true;
+    player::exhaust_player_move(p, 10.0);
+    player::exhaust_player_jump(p);
+    assert(abs(p.hunger_state.exhaustion) < 0.001);
+    p.flying = false;
+    p.meta_dirty = false;
+    p.hunger_state.food = 6;
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(!p.sprinting && p.meta_dirty);
+
+    combat::set_bedrock_mechanics(prev_bedrock);
 }
 
 fn test_java_drowning_recovery() {

@@ -1220,6 +1220,161 @@ fn test_pl6_gamemodes_and_respawn_lifecycle() {
     assert(p.tp_pending && abs(p.x - 1.5) < 0.001 && abs(p.z - 2.5) < 0.001);
 }
 
+fn test_w13_p03_vitals_regen_edge_cases() {
+    let prev_bedrock = combat::is_bedrock_mechanics();
+    combat::set_bedrock_mechanics(false);
+
+    // 1. Java 26.3 saturation-boosted fast regen cap at min(saturation, 6.0) / 6.0 & +6.0 exhaustion
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "VitalsEdgeBot", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+    p.health = 15.0;
+    p.hunger_state = hunger::HungerState { food: 20, saturation: 10.0, exhaustion: 0.0 };
+    for _ in 10 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 16.0) < 0.001);
+    assert(abs(p.hunger_state.exhaustion - 6.0) < 0.001);
+
+    // 2. Bedrock 26.66 mode disables 10-tick fast regen; heals 1.0 HP at 80 ticks
+    combat::set_bedrock_mechanics(true);
+    p.health = 15.0;
+    p.hunger_state = hunger::HungerState { food: 20, saturation: 10.0, exhaustion: 0.0 };
+    for _ in 10 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 15.0) < 0.001);
+    for _ in 70 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 16.0) < 0.001);
+    combat::set_bedrock_mechanics(false);
+
+    // 3. Peaceful mode: restores food to 20, heals +1 HP every 20 ticks when naturalRegeneration=true,
+    //    blocks heal when naturalRegeneration=false, and never deals starvation damage
+    p.health = 14.0;
+    p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
+    for _ in 20 { player::tick_all_with_rules(pmgr, 0, false); }
+    assert(p.hunger_state.food == 20 && abs(p.health - 14.0) < 0.001);
+    for _ in 20 { player::tick_all_with_rules(pmgr, 0, true); }
+    assert(abs(p.health - 15.0) < 0.001);
+
+    // 4. Starvation: Easy cap 10 HP, Normal cap 1 HP, Hard lethal + death msg, hurt/invuln frames,
+    //    Resistance reduction & Absorption shielding, Creative/Spectator immunity
+    p.health = 11.0;
+    p.invuln_ticks = 0;
+    p.hurt_time = 0;
+    p.pending_hurt = false;
+    p.meta_dirty = false;
+    p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
+    for _ in 80 { player::tick_all_with_rules(pmgr, 1, true); }
+    assert(abs(p.health - 10.0) < 0.001 && p.meta_dirty && p.pending_hurt);
+    assert(p.invuln_ticks == combat::INVULN_TICKS && p.hurt_time == combat::HURT_TIME_TICKS);
+    for _ in 80 { player::tick_all_with_rules(pmgr, 1, true); }
+    assert(abs(p.health - 10.0) < 0.001); // capped at 10 HP on Easy
+
+    // Normal cap at 1 HP + Resistance II (40% reduction -> 0.6 HP damage)
+    p.health = 2.0;
+    p.invuln_ticks = 0;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 200));
+    p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
+    for _ in 80 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 1.4) < 0.001);
+    // Resistance V (100% reduction) blocks starvation completely with no hurt frames
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 4, 200));
+    p.invuln_ticks = 0;
+    p.pending_hurt = false;
+    p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
+    for _ in 80 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 1.4) < 0.001 && !p.pending_hurt && p.invuln_ticks == 0);
+    player::clear_effects(p);
+
+    // Absorption absorbs starvation damage before HP
+    p.health = 5.0;
+    p.invuln_ticks = 0;
+    assert(player::apply_effect(p, player::EFFECT_ABSORPTION, 0, 200));
+    p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
+    for _ in 80 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 5.0) < 0.001 && abs(p.absorption - 3.0) < 0.001);
+    player::clear_effects(p);
+
+    // Creative & Spectator never take starvation damage
+    assert(player::set_player_gamemode(p, 1));
+    p.health = 10.0;
+    p.invuln_ticks = 0;
+    p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
+    for _ in 80 { player::tick_all_with_rules(pmgr, 3, true); }
+    assert(abs(p.health - 10.0) < 0.001 && p.alive);
+    assert(player::set_player_gamemode(p, 3));
+    for _ in 80 { player::tick_all_with_rules(pmgr, 3, true); }
+    assert(abs(p.health - 10.0) < 0.001 && p.alive);
+    assert(player::set_player_gamemode(p, 0));
+
+    // 5. Poison & Wither respect Resistance & hurt/invuln frames
+    p.health = 10.0;
+    p.invuln_ticks = 0;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 200)); // 40% reduction
+    assert(player::apply_effect(p, player::EFFECT_POISON, 0, 25));      // fires on tick 1 (duration 25 % 25 == 0)
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(abs(p.health - 9.4) < 0.001 && p.invuln_ticks == combat::INVULN_TICKS && p.pending_hurt);
+    player::clear_effects(p);
+
+    p.health = 10.0;
+    p.invuln_ticks = 0;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 200)); // 40% reduction
+    assert(player::apply_effect(p, player::EFFECT_WITHER, 0, 40));      // fires on tick 1 (duration 40 % 40 == 0)
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(abs(p.health - 9.4) < 0.001 && p.invuln_ticks == combat::INVULN_TICKS);
+    player::clear_effects(p);
+
+    // 6. Exhaustion helpers skip flying, offline, dead, Creative, and Spectator players
+    p.hunger_state = hunger::HungerState { food: 20, saturation: 5.0, exhaustion: 0.0 };
+    p.sprinting = true;
+    p.flying = true;
+    player::exhaust_player_move(p, 10.0);
+    player::exhaust_player_jump(p);
+    assert(abs(p.hunger_state.exhaustion) < 0.001);
+    p.flying = false;
+    p.online = false;
+    player::exhaust_player_move(p, 10.0);
+    player::exhaust_player_jump(p);
+    player::exhaust_player_attack(p);
+    player::exhaust_player_break_block(p);
+    assert(abs(p.hunger_state.exhaustion) < 0.001);
+    p.online = true;
+
+    // 7. Low-hunger (food <= 6) and Blindness cancel sprint/swim and set meta_dirty
+    p.sprinting = true;
+    p.swimming = true;
+    p.meta_dirty = false;
+    p.hunger_state.food = 6;
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(!p.sprinting && !p.swimming && p.meta_dirty);
+
+    p.hunger_state.food = 20;
+    p.sprinting = true;
+    p.swimming = true;
+    p.meta_dirty = false;
+    assert(player::apply_effect(p, player::EFFECT_BLINDNESS, 0, 40));
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(!p.sprinting && !p.swimming && p.meta_dirty);
+    player::clear_effects(p);
+
+    // 8. Hard-mode starvation kills and records canonical death message
+    p.health = 1.0;
+    p.invuln_ticks = 0;
+    p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
+    for _ in 80 {
+        if !p.alive { break; }
+        player::tick_all_with_rules(pmgr, 3, false);
+    }
+    assert(!p.alive && p.health == 0.0 && p.pending_death_msg == "VitalsEdgeBot starved to death");
+
+    // Exhaustion helpers are no-ops when dead
+    p.hunger_state.exhaustion = 0.0;
+    player::exhaust_player_move(p, 10.0);
+    player::exhaust_player_jump(p);
+    player::exhaust_player_attack(p);
+    player::exhaust_player_break_block(p);
+    assert(abs(p.hunger_state.exhaustion) < 0.001);
+
+    combat::set_bedrock_mechanics(prev_bedrock);
+}
+
 fn run_all() {
     test_attack_cooldown_and_combat_formulas();
     test_hunger_and_starvation_parity();
@@ -1236,6 +1391,7 @@ fn run_all() {
     test_pl4_env_damage_fire_lava_cactus_magma_void_absorption();
     test_pl5_hunger_regen_and_status_effects();
     test_pl6_gamemodes_and_respawn_lifecycle();
+    test_w13_p03_vitals_regen_edge_cases();
     print("[PASS] test_area10_player");
 }
 
