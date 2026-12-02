@@ -6,6 +6,7 @@ import core.config;
 import core.version;
 import gameplay.item;
 import gameplay.container;
+import command.command;
 import world.world;
 import world.redstone;
 import world.interact;
@@ -16,6 +17,7 @@ import world.crack;
 import entity.drops;
 import entity.falling;
 import entity.mob;
+import entity.mob.golem;
 import entity.mobspawn;
 import entity.combat_sim;
 import entity.vehicle.minecart;
@@ -184,6 +186,14 @@ fn tick_entities_phase(
 ) {
     if mobs.mobs.len > 0 {
         mob::tick_all(mobs, w, players, w.rng_state);
+        if command::g_gamerules.mob_griefing {
+            for &m in mobs.mobs {
+                if m.alive && mob::canonical_short_name(m.species) == "snow_golem" {
+                    var sg = mob::make_snow_golem(m.entity_id, m.x, m.y, m.z);
+                    let _ = mob::tick_snow_golem_trail(sg, w, 0.5, true);
+                }
+            }
+        }
         if mobs.pending_sounds.len > 0 {
             let _ = crossplay::publish_mob_sounds(java_srv, rt.bedrock_srv, mobs);
         }
