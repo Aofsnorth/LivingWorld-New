@@ -1,4 +1,9 @@
 // Anti-cheat movement and combat check inspectors (speed, reach, timer, autoclicker, killaura).
+//
+// Public invariants:
+// - Pure stateless inspectors: non-positive `dt`/`real_dt`/`interval` or zero target distance return zero-violation `CheckResult {}`.
+// - `inspect_speed_scaled` clamps `speed_mult >= 1.0`; `inspect_killaura` clamps dot product to `[-1.0, 1.0]` before `acos`.
+// - Reason strings are truncated safely into fixed 64-byte inline buffers (`copy64`).
 namespace anticheat;
 
 import std;

@@ -1,4 +1,9 @@
 // RBAC Permission evaluation engine, group inheritance, and user management.
+//
+// Public invariants:
+// - Deterministic evaluation: all group/user keys are trimmed and ASCII-lowercased (`make_name32`, capped at 32 B).
+// - Enforces fixed inline caps (`MAX_GROUP_PARENTS = 16`, `MAX_GROUP_PERMS = 64`, `MAX_USER_GROUPS = 16`, `MAX_USER_PERMS = 64`)
+//   and cycle-safe multi-parent DAG traversal with weight-first precedence.
 namespace permission;
 
 import std;

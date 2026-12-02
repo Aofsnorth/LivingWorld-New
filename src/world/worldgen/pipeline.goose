@@ -1,5 +1,10 @@
 // WG11 + WG12+WG13: Java 26.3 ChunkStatus Pipeline, Exact Heightmaps, Per-Section Counters,
 // Chunk Order-Invariance, and Bedrock 26.66 Structural/Statistical Worldgen Parity Helpers.
+//
+// Public invariants:
+// - `ChunkStatus` advances strictly one stage at a time (`0..11`, `STATUS_EMPTY`..`STATUS_FULL`).
+// - `compute_section_counts` returns zeroed counts for out-of-range `sec` (`< 0 || >= 24`); heightmap helpers
+//   return `y + 1` of the highest matching block or `chunk::MIN_Y` (`-64`) when empty.
 namespace worldgen;
 
 import std;
@@ -120,7 +125,7 @@ fn hash_chunk_contents(c: chunk::Chunk&) -> u64 {
         y++;
     }
     for i in chunk::BIOME_COUNT {
-        h = (h ^ c.biomes[i]) * 1099511628211;
+        h = (h ^ chunk::get_biome_cell(c, i)) * 1099511628211;
     }
     return h;
 }
@@ -149,7 +154,7 @@ fn bedrock_2666_bounds_end() -> DimensionParityBounds {
 fn verify_chunk_bedrock_invariants(c: chunk::Chunk&, bounds: DimensionParityBounds) -> bool {
     // 1. All 1,536 biome IDs must be valid Java 26.3 / Bedrock 26.66 canonical IDs (< 67).
     for i in chunk::BIOME_COUNT {
-        if c.biomes[i] >= terrain::BIOME_COUNT {
+        if chunk::get_biome_cell(c, i) >= terrain::BIOME_COUNT {
             return false;
         }
     }

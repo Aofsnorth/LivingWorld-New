@@ -1,10 +1,12 @@
 // Java 26.3 crop, plant, farmland, sapling, and copper oxidation random-tick parity.
+//
+// Public invariants:
+// - All neighbor reads use `get_block_if_loaded` so growth ticks never trigger unloaded chunk generation.
+// - Sugar cane and cactus cap natural vertical growth at height `3` (`age` 0..15); bamboo sapling requires light `>= 9`.
 namespace randomticks;
 
 import std;
 import gameplay.blocks;
-import world.chunk;
-import world.weather;
 import world.world;
 import world.randomticks.helpers;
 

@@ -1,4 +1,10 @@
 // NetherNet Facade & UDP Demux (STUN / DTLS 1.2 / SCTP DataChannel) for Bedrock 26.66 (Protocol 2225).
+//
+// Invariants:
+// - Demultiplexes inbound UDP datagrams strictly by RFC 7983 first-byte ranges: STUN (0x00..0x03
+//   with magic cookie 0x2112A442), DTLS 1.2 (20..63), falling through to RakNet otherwise.
+// - `nethernet_release_slot` resets both DTLS state (`dtls_reset_slot`) and `g_nn.peers[nn_slot]`
+//   for any valid `nn_slot` in `[0, NN_MAX_PEERS)`.
 namespace bedrock_proto;
 
 import std;
@@ -230,6 +236,13 @@ fn nethernet_try_handle_udp(
                 g_dtls[nn_slot].sctp_dst_port = c_src;
                 var sctp_reply: u8[>..] = [];
                 if sctp_handle_packet(g_dtls[nn_slot].sctp, c_dst, c_src, app_data, sctp_reply, game_msg_out) {
+                    let now_sack = time_ns();
+                    if nn_slot < g_sctp_retx.len {
+                        let fast_n = sctp_process_packet_sacks(g_dtls[nn_slot].sctp, g_sctp_retx[nn_slot], app_data, now_sack);
+                        if fast_n > 0 {
+                            dtls_flush_sctp_fast_retx(s, nn_slot, host, rport, now_sack);
+                        }
+                    }
                     let was_ready = g_nn.peers[nn_slot].sctp_ready;
                     g_nn.peers[nn_slot].sctp_ready = g_dtls[nn_slot].sctp.established;
                     if sctp_reply.len > 0 {

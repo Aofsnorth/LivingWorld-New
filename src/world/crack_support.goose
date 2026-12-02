@@ -1,10 +1,13 @@
 // Block mining crack-stage manager (0..9), vanilla Java 26.3 break speed / tool tiers / harvest gating,
 // and BFS block support cascade rules.
+//
+// Public invariants:
+// - Support bitmasks are lazily memoized per canonical `u16` block state ID in `g_crack_flag_cache` (`CF_CACHED`).
+// - `same_block_name` treats distinct air-like states as non-matching unless their state IDs are equal.
 namespace crack;
 
 import std;
 import gameplay.blocks;
-import gameplay.item;
 import world.world;
 
 // Exact vanilla Java 26.3 base tool tier mining speeds.

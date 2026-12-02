@@ -1,6 +1,10 @@
 // Hierarchical weighted RBAC permission engine with multi-parent DAG inheritance,
 // cycle protection, case-insensitive keys, exact/prefix/global wildcard matching,
 // weight-first precedence with user-level short-circuit, chat prefixes, and JSON persistence.
+//
+// Public invariants:
+// - All group/user records use fixed-capacity inline arrays (`u8[..32]`, `u8[..64]`, caps `16`/`64`); `copy_norm*` trims and lowercases.
+// - Operator levels follow Java 26.3 `0..4` (`OP_LEVEL_NONE`..`OP_LEVEL_OWNER`).
 namespace permission;
 
 import std;

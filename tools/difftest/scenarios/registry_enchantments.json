@@ -1,0 +1,182 @@
+[
+  {
+    "name": "registry_enchantments_swords_and_spear",
+    "area": "7_items_enchants_xp",
+    "seed": 24101,
+    "coverage_references": {
+      "enchantment": [
+        "minecraft:bane_of_arthropods",
+        "minecraft:fire_aspect",
+        "minecraft:knockback",
+        "minecraft:looting",
+        "minecraft:lunge",
+        "minecraft:mending",
+        "minecraft:sharpness",
+        "minecraft:smite",
+        "minecraft:sweeping_edge",
+        "minecraft:unbreaking",
+        "minecraft:vanishing_curse"
+      ]
+    },
+    "steps": [
+      {"action": "command", "cmd": "clear @s"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_sword 1"},
+      {"action": "slot", "slot": 0},
+      {"action": "command", "cmd": "enchant @s minecraft:sharpness 5"},
+      {"action": "command", "cmd": "enchant @s minecraft:fire_aspect 2"},
+      {"action": "command", "cmd": "enchant @s minecraft:knockback 2"},
+      {"action": "command", "cmd": "enchant @s minecraft:looting 3"},
+      {"action": "command", "cmd": "enchant @s minecraft:sweeping_edge 3"},
+      {"action": "command", "cmd": "enchant @s minecraft:unbreaking 3"},
+      {"action": "command", "cmd": "enchant @s minecraft:mending 1"},
+      {"action": "command", "cmd": "enchant @s minecraft:vanishing_curse 1"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_sword 1"},
+      {"action": "slot", "slot": 1},
+      {"action": "command", "cmd": "enchant @s minecraft:smite 5"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_sword 1"},
+      {"action": "slot", "slot": 2},
+      {"action": "command", "cmd": "enchant @s minecraft:bane_of_arthropods 5"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_spear 1"},
+      {"action": "slot", "slot": 3},
+      {"action": "command", "cmd": "enchant @s minecraft:lunge 3"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "registry_enchantments_tools_and_fishing",
+    "area": "7_items_enchants_xp",
+    "seed": 24102,
+    "coverage_references": {
+      "enchantment": [
+        "minecraft:efficiency",
+        "minecraft:fortune",
+        "minecraft:luck_of_the_sea",
+        "minecraft:lure",
+        "minecraft:silk_touch"
+      ]
+    },
+    "steps": [
+      {"action": "command", "cmd": "clear @s"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_pickaxe 1"},
+      {"action": "slot", "slot": 0},
+      {"action": "command", "cmd": "enchant @s minecraft:efficiency 5"},
+      {"action": "command", "cmd": "enchant @s minecraft:fortune 3"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_pickaxe 1"},
+      {"action": "slot", "slot": 1},
+      {"action": "command", "cmd": "enchant @s minecraft:silk_touch 1"},
+      {"action": "command", "cmd": "give @s minecraft:fishing_rod 1"},
+      {"action": "slot", "slot": 2},
+      {"action": "command", "cmd": "enchant @s minecraft:luck_of_the_sea 3"},
+      {"action": "command", "cmd": "enchant @s minecraft:lure 3"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "registry_enchantments_armor",
+    "area": "7_items_enchants_xp",
+    "seed": 24103,
+    "coverage_references": {
+      "enchantment": [
+        "minecraft:aqua_affinity",
+        "minecraft:binding_curse",
+        "minecraft:blast_protection",
+        "minecraft:depth_strider",
+        "minecraft:feather_falling",
+        "minecraft:fire_protection",
+        "minecraft:frost_walker",
+        "minecraft:projectile_protection",
+        "minecraft:protection",
+        "minecraft:respiration",
+        "minecraft:soul_speed",
+        "minecraft:swift_sneak",
+        "minecraft:thorns"
+      ]
+    },
+    "steps": [
+      {"action": "command", "cmd": "clear @s"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_helmet 1"},
+      {"action": "slot", "slot": 0},
+      {"action": "command", "cmd": "enchant @s minecraft:protection 4"},
+      {"action": "command", "cmd": "enchant @s minecraft:aqua_affinity 1"},
+      {"action": "command", "cmd": "enchant @s minecraft:respiration 3"},
+      {"action": "command", "cmd": "enchant @s minecraft:thorns 3"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_chestplate 1"},
+      {"action": "slot", "slot": 1},
+      {"action": "command", "cmd": "enchant @s minecraft:fire_protection 4"},
+      {"action": "command", "cmd": "enchant @s minecraft:binding_curse 1"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_leggings 1"},
+      {"action": "slot", "slot": 2},
+      {"action": "command", "cmd": "enchant @s minecraft:blast_protection 4"},
+      {"action": "command", "cmd": "enchant @s minecraft:swift_sneak 3"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_boots 1"},
+      {"action": "slot", "slot": 3},
+      {"action": "command", "cmd": "enchant @s minecraft:projectile_protection 4"},
+      {"action": "command", "cmd": "enchant @s minecraft:feather_falling 4"},
+      {"action": "command", "cmd": "enchant @s minecraft:depth_strider 3"},
+      {"action": "command", "cmd": "enchant @s minecraft:soul_speed 3"},
+      {"action": "command", "cmd": "give @s minecraft:diamond_boots 1"},
+      {"action": "slot", "slot": 4},
+      {"action": "command", "cmd": "enchant @s minecraft:frost_walker 2"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  },
+  {
+    "name": "registry_enchantments_ranged_trident_mace",
+    "area": "7_items_enchants_xp",
+    "seed": 24104,
+    "coverage_references": {
+      "enchantment": [
+        "minecraft:breach",
+        "minecraft:channeling",
+        "minecraft:density",
+        "minecraft:flame",
+        "minecraft:impaling",
+        "minecraft:infinity",
+        "minecraft:loyalty",
+        "minecraft:multishot",
+        "minecraft:piercing",
+        "minecraft:power",
+        "minecraft:punch",
+        "minecraft:quick_charge",
+        "minecraft:riptide",
+        "minecraft:wind_burst"
+      ]
+    },
+    "steps": [
+      {"action": "command", "cmd": "clear @s"},
+      {"action": "command", "cmd": "give @s minecraft:bow 1"},
+      {"action": "slot", "slot": 0},
+      {"action": "command", "cmd": "enchant @s minecraft:power 5"},
+      {"action": "command", "cmd": "enchant @s minecraft:punch 2"},
+      {"action": "command", "cmd": "enchant @s minecraft:flame 1"},
+      {"action": "command", "cmd": "enchant @s minecraft:infinity 1"},
+      {"action": "command", "cmd": "give @s minecraft:crossbow 1"},
+      {"action": "slot", "slot": 1},
+      {"action": "command", "cmd": "enchant @s minecraft:quick_charge 3"},
+      {"action": "command", "cmd": "enchant @s minecraft:multishot 1"},
+      {"action": "command", "cmd": "give @s minecraft:crossbow 1"},
+      {"action": "slot", "slot": 2},
+      {"action": "command", "cmd": "enchant @s minecraft:piercing 4"},
+      {"action": "command", "cmd": "give @s minecraft:trident 1"},
+      {"action": "slot", "slot": 3},
+      {"action": "command", "cmd": "enchant @s minecraft:impaling 5"},
+      {"action": "command", "cmd": "enchant @s minecraft:loyalty 3"},
+      {"action": "command", "cmd": "enchant @s minecraft:channeling 1"},
+      {"action": "command", "cmd": "give @s minecraft:trident 1"},
+      {"action": "slot", "slot": 4},
+      {"action": "command", "cmd": "enchant @s minecraft:riptide 3"},
+      {"action": "command", "cmd": "give @s minecraft:mace 1"},
+      {"action": "slot", "slot": 5},
+      {"action": "command", "cmd": "enchant @s minecraft:density 5"},
+      {"action": "command", "cmd": "enchant @s minecraft:wind_burst 3"},
+      {"action": "command", "cmd": "give @s minecraft:mace 1"},
+      {"action": "slot", "slot": 6},
+      {"action": "command", "cmd": "enchant @s minecraft:breach 4"},
+      {"action": "wait", "seconds": 0.4}
+    ],
+    "expect": {"logged_in": true}
+  }
+]

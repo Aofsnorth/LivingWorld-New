@@ -1,4 +1,8 @@
 // Nether (Y=0..127) and End (Y=0..255) dimension chunk generators.
+//
+// Public invariants:
+// - Deterministic given `(seed, cx, cz)`: `generate_nether` resets chunk blocks, sets `dim = -1`, enforces solid
+//   bedrock at `y == 0` and `y == 127`, and populates 4x4x4 biome columns across all 24 sections.
 namespace terrain;
 
 import std;
@@ -7,9 +11,6 @@ import gameplay.blocks;
 import world.chunk;
 import world.terrain.biomes;
 import world.terrain.noise;
-import world.worldgen.climate;
-import world.worldgen.structures;
-import world.worldgen.nether_end;
 
 // Official Java 26.3 nether_complexes & end_cities structure_set parameters.
 import world.terrain.dimensions_nether;

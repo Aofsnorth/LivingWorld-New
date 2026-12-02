@@ -4,6 +4,10 @@
 // step-by-step draining when sources are removed, waterlogging rules, bubble columns
 // (soul sand upward / magma downward), and water+lava/basalt mixing.
 // Strict loaded-chunk-only guard: never triggers new chunk generation.
+//
+// Public invariants:
+// - `fluid_state` clamps levels to `[0..FLUID_LEVEL_MAX (15)]`; `fluid_level` returns `-1` for non-matching blocks.
+// - Tick delays are fixed by fluid/dimension: water = `5`t, Overworld lava = `30`t, Nether lava = `10`t.
 namespace fluid;
 
 import std;

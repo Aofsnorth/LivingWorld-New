@@ -25,6 +25,7 @@ fn run_all() {
     test_p384_ecdh_es384_and_rsa1024();
     test_bedrock_login_and_mojang_json();
     test_loopback_tcp_udp();
+    test_socket_batching_and_bounds();
     print("[PASS] test_core");
 }
 
@@ -690,4 +691,145 @@ fn test_loopback_tcp_udp() {
     assert(got == 9 && dgram == "raknet-ok" && peer.len > 0);
     net::close(u1);
     net::close(u2);
+}
+
+fn test_socket_batching_and_bounds() {
+    assert(net::init() == 0);
+
+    // 1. Strict bounds & malformed input validation (must fail cleanly without touching sockets)
+    var scratch: u8[>..] = [];
+    assert(net::tcp_listen("127.0.0.1", -1) == -1);
+    assert(net::tcp_listen("127.0.0.1", 70000) == -1);
+    assert(net::tcp_connect("", 22710) == -1);
+    assert(net::tcp_connect("127.0.0.1", 0) == -1);
+    assert(net::tcp_recv(-1, scratch, 64) == -1);
+    assert(net::tcp_recv_batch(-1, scratch, 64, 4) == -1);
+    assert(net::tcp_send(-1, "abc") == -1);
+    assert(net::tcp_send_pair(-1, "a", "b") == -1);
+    assert(net::tcp_send_batch(-1, "") == -1);
+    assert(!net::tcp_batch_push(scratch, ""));
+    assert(net::udp_bind("127.0.0.1", -1) == -1);
+    assert(net::udp_bind("127.0.0.1", 65536) == -1);
+    assert(net::udp_sendto(-1, "127.0.0.1", 22711, "x") == -1);
+    assert(net::udp_recv_batch(-1, scratch, 8) == -1);
+    assert(!net::udp_send_batch_push(scratch, "", 22711, "x"));
+    assert(!net::udp_send_batch_push(scratch, "127.0.0.1", 0, "x"));
+    assert(!net::udp_send_batch_push(scratch, "127.0.0.1", 22711, ""));
+    assert(!net::sock_set_buffers(-1, 65536, 65536));
+    assert(!net::sock_set_nodelay(-1, true));
+
+    // Malformed UDP recv batch decode must return ok=false
+    var bad_udp_rx: u8[4] = [1, 0, 10, 0];
+    assert(!net::udp_recv_batch_next(bad_udp_rx, 0).ok);
+    var trunc_udp_rx: u8[8] = [5, 0, 4, 0, 0, 0, 'a', 'b'];
+    assert(!net::udp_recv_batch_next(trunc_udp_rx, 0).ok);
+
+    // 2. TCP vectored send_pair, batched send_batch, large-chunk recv_batch (>4 KiB), and tuning
+    let srv = net::tcp_listen("127.0.0.1", 22710);
+    assert(srv >= 0);
+    let cli = net::tcp_connect("127.0.0.1", 22710);
+    assert(cli >= 0);
+
+    var acc: i64 = -1;
+    var tries = 0;
+    while acc < 0 && tries < 200 {
+        acc = net::tcp_accept(srv);
+        tries++;
+    }
+    assert(acc >= 0);
+
+    // Buffer & nodelay tuning bounds
+    assert(net::sock_set_nodelay(cli, true));
+    assert(net::sock_set_buffers(cli, 262144, 262144));
+    assert(!net::sock_set_buffers(cli, 128, 262144));
+    assert(!net::sock_set_buffers(cli, 262144, 33554432));
+
+    // Malformed TCP send batch rejected before sending
+    var bad_tcp_batch: u8[5] = [10, 0, 0, 0, 'x'];
+    assert(net::tcp_send_batch(cli, bad_tcp_batch) == -1);
+
+    // Zero-copy vectored tcp_send_pair
+    assert(net::tcp_send_pair(cli, "HDR:", "PAYLOAD-OK") == 14);
+    var pair_rx: u8[>..] = [];
+    var ptries = 0;
+    while pair_rx.len < 14 && ptries < 200 {
+        let _ = net::tcp_recv(acc, pair_rx, 64);
+        ptries++;
+    }
+    assert(pair_rx == "HDR:PAYLOAD-OK");
+
+    // Batched vectored tcp_send_batch (12 frames totaling 24 KiB -> drained in single tcp_recv_batch)
+    var tcp_batch:    u8[>..] = [];
+    var expected_tcp: u8[>..] = [];
+    for i in 12 {
+        var chunk: u8[>..] = [];
+        for j in 2048 {
+            chunk.push(((i * 31 + j) & 0xFF) as u8);
+        }
+        assert(net::tcp_batch_push(tcp_batch, chunk));
+        expected_tcp.append(chunk);
+    }
+    let batch_sent = net::tcp_send_batch(cli, tcp_batch);
+    assert(batch_sent == expected_tcp.len);
+
+    var tcp_rx: u8[>..] = [];
+    var btries = 0;
+    while tcp_rx.len < expected_tcp.len && btries < 200 {
+        let n = net::tcp_recv_batch(acc, tcp_rx, 65536, 8);
+        assert(n >= 0);
+        btries++;
+    }
+    assert(tcp_rx == expected_tcp);
+
+    net::close(acc);
+    net::close(cli);
+    net::close(srv);
+
+    // 3. UDP send_batch + recv_batch + zero-copy udp_recv_batch_next + peer/fd cache reuse
+    let u_rx = net::udp_bind("127.0.0.1", 22711);
+    let u_tx = net::udp_bind("127.0.0.1", 22712);
+    assert(u_rx >= 0 && u_tx >= 0);
+
+    // Malformed UDP send batch rejected
+    var bad_udp_tx: u8[9] = [9, 0, 1, 0, 4, 0, 0, 0, 'x'];
+    assert(net::udp_send_batch(u_tx, bad_udp_tx) == -1);
+
+    // Build and send a 16-datagram batch in one FFI call
+    var ubatch: u8[>..] = [];
+    for i in 16 {
+        var msg: u8[>..] = [];
+        format(msg, "dgram-", i);
+        assert(net::udp_send_batch_push(ubatch, "127.0.0.1", 22711, msg));
+    }
+    let u_sent = net::udp_send_batch(u_tx, ubatch);
+    assert(u_sent == 16);
+
+    // Drain all 16 datagrams via udp_recv_batch and decode with zero-copy spans
+    var decoded: i64     = 0;
+    var urx_buf: u8[>..] = [];
+    var utries = 0;
+    while decoded < 16 && utries < 200 {
+        urx_buf.clear();
+        let n = net::udp_recv_batch(u_rx, urx_buf, 32);
+        assert(n >= 0);
+        var cur:  i64 = 0;
+        var seen: i64 = 0;
+        while true {
+            let item = net::udp_recv_batch_next(urx_buf, cur);
+            if !item.ok { break; }
+            let peer_s = urx_buf[item.peer_start..item.peer_end];
+            let data_s = urx_buf[item.data_start..item.data_end];
+            assert(peer_s.len > 0);
+            assert(data_s.len >= 7 && data_s[0] == 'd' && data_s[5] == '-');
+            cur = item.next_cursor;
+            seen++;
+        }
+        assert(seen == n && cur == urx_buf.len);
+        decoded += seen;
+        utries++;
+    }
+    assert(decoded == 16);
+
+    net::close(u_rx);
+    net::close(u_tx);
 }

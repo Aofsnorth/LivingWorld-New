@@ -1,4 +1,10 @@
 // Mob spawning, queue management, sound emission, damage, knockback, and death splitting.
+//
+// Invariants:
+// - `spawn_with_options` assigns strictly increasing `entity_id` starting from `Store.next_id`
+//   (10000) and releases any prior `path_slot` before recycling a settled dead slot.
+// - `spawn_with_difficulty` returns -1 for hostile species in Peaceful difficulty (`difficulty <= 0`);
+//   `despawn_hostile_in_peaceful` immediately marks active hostile mobs dead and releases paths.
 namespace mob;
 
 import std;

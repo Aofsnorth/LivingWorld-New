@@ -1,4 +1,10 @@
 // Player bed/sleep interactions, respawn, environment ticks, and per-tick vitals update.
+//
+// Invariants:
+// - Per-tick vitals and motion updates (`tick_player_motion`, `tick_elytra_motion`) are no-ops
+//   for offline or dead players and drive mechanics from server `mechanics.mode`, never edition.
+// - Elytra glide requires alive, airborne, non-swimming, non-spectator, non-levitating state
+//   with chestplate durability < 431 (1 durability remaining out of 432).
 namespace player;
 
 import std;
@@ -216,21 +222,25 @@ fn tick_all(mgr: Manager&, difficulty: i32) {
 // --- PL5: Player Action Exhaustion Helpers (Survival & Adventure) ---
 
 fn exhaust_player_move(p: Player&, dist: f32) {
+    if !p.online || !p.alive || p.flying { return; }
     if p.gamemode != 0 && p.gamemode != 2 { return; }
     hunger::exhaust_move(p.hunger_state, dist, p.sprinting, p.swimming);
 }
 
 fn exhaust_player_jump(p: Player&) {
+    if !p.online || !p.alive || p.flying { return; }
     if p.gamemode != 0 && p.gamemode != 2 { return; }
     hunger::exhaust_jump(p.hunger_state, p.sprinting);
 }
 
 fn exhaust_player_attack(p: Player&) {
+    if !p.online || !p.alive { return; }
     if p.gamemode != 0 && p.gamemode != 2 { return; }
     hunger::exhaust_attack(p.hunger_state);
 }
 
 fn exhaust_player_break_block(p: Player&) {
+    if !p.online || !p.alive { return; }
     if p.gamemode != 0 && p.gamemode != 2 { return; }
     hunger::exhaust_break_block(p.hunger_state);
 }
@@ -255,7 +265,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             if eff.effect_id == EFFECT_REGEN {
                 var iv = 50 >> shift;
                 if iv < 1 { iv = 1; }
-                if eff.duration_ticks % iv == 0 && p.health < p.max_health {
+                if eff.duration_ticks % iv == 0 && p.health > 0.0 && p.health < p.max_health {
                     p.health += 1.0;
                     if p.health > p.max_health { p.health = p.max_health; }
                     p.last_damage_absorbed_only = false;
@@ -263,14 +273,22 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             } else if eff.effect_id == EFFECT_POISON {
                 var iv = 25 >> shift;
                 if iv < 1 { iv = 1; }
-                if eff.duration_ticks % iv == 0 && p.health > 1.0 && p.gamemode != 1 && p.gamemode != 3 {
-                    if p.absorption > 0.0 {
-                        let _ = apply_absorbed_health_loss(p, 1.0);
-                        if p.health < 1.0 { p.health = 1.0; }
-                    } else {
-                        p.health -= 1.0;
-                        if p.health < 1.0 { p.health = 1.0; }
-                        p.last_damage_absorbed_only = false;
+                if eff.duration_ticks % iv == 0 && p.health > 1.0 && p.gamemode != 1 && p.gamemode != 3
+                    && p.invuln_ticks <= 0 {
+                    let pdmg = combat::after_resistance(1.0, resistance_level(p)) as f32;
+                    if pdmg > 0.0 {
+                        if p.absorption > 0.0 {
+                            let _ = apply_absorbed_health_loss(p, pdmg);
+                            if p.health < 1.0 { p.health = 1.0; }
+                        } else {
+                            p.health -= pdmg;
+                            if p.health < 1.0 { p.health = 1.0; }
+                            p.last_damage_absorbed_only = false;
+                        }
+                        p.meta_dirty = true;
+                        p.invuln_ticks = combat::INVULN_TICKS;
+                        p.hurt_time = combat::HURT_TIME_TICKS;
+                        p.pending_hurt = true;
                     }
                 }
             } else if eff.effect_id == EFFECT_ABSORPTION {
@@ -282,8 +300,16 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             } else if eff.effect_id == EFFECT_WITHER {
                 var iv = 40 >> shift;
                 if iv < 1 { iv = 1; }
-                if eff.duration_ticks % iv == 0 && p.gamemode != 1 && p.gamemode != 3 {
-                    let _ = apply_env_damage(p, 1.0, "wither", false);
+                if eff.duration_ticks % iv == 0 && p.gamemode != 1 && p.gamemode != 3 && p.invuln_ticks <= 0 {
+                    let wdmg = combat::after_resistance(1.0, resistance_level(p)) as f32;
+                    if wdmg > 0.0 {
+                        let died = apply_env_damage(p, wdmg, "wither", false);
+                        if !died {
+                            p.invuln_ticks = combat::INVULN_TICKS;
+                            p.hurt_time = combat::HURT_TIME_TICKS;
+                            p.pending_hurt = true;
+                        }
+                    }
                 }
             } else if eff.effect_id == EFFECT_HUNGER {
                 if can_hunger {
@@ -305,18 +331,33 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
         }
 
         if p.alive && p.gamemode != 3 {
-            if can_hunger && p.sprinting && p.hunger_state.food <= 6 {
+            if p.sprinting && ((can_hunger && !hunger::can_sprint(p.hunger_state)) || has_effect(p, EFFECT_BLINDNESS)) {
                 p.sprinting = false;
                 p.swimming = false;
+                p.meta_dirty = true;
             }
-            let hres = hunger::tick_with_rules(p.hunger_state, p.health, p.max_health, difficulty, combat::is_bedrock_mechanics(), natural_regeneration);
+            let hres = hunger::tick_with_rules(
+                p.hunger_state,
+                p.health,
+                p.max_health,
+                difficulty,
+                combat::is_bedrock_mechanics(),
+                natural_regeneration,
+            );
             if hres.health_delta != 0.0 {
                 if hres.health_delta < 0.0 {
-                    if can_hunger {
-                        record_damage_cause(p, "starve", "");
-                        let _ = apply_absorbed_health_loss(p, -hres.health_delta);
+                    if can_hunger && p.invuln_ticks <= 0 {
+                        let sdmg = combat::after_resistance(-hres.health_delta, resistance_level(p)) as f32;
+                        if sdmg > 0.0 {
+                            record_damage_cause(p, "starve", "");
+                            let _ = apply_absorbed_health_loss(p, sdmg);
+                            p.meta_dirty = true;
+                            p.invuln_ticks = combat::INVULN_TICKS;
+                            p.hurt_time = combat::HURT_TIME_TICKS;
+                            p.pending_hurt = true;
+                        }
                     }
-                } else {
+                } else if p.health > 0.0 && p.health < p.max_health {
                     p.health += hres.health_delta;
                     if p.health > p.max_health { p.health = p.max_health; }
                     p.last_damage_absorbed_only = false;

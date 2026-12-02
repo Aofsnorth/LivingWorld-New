@@ -901,6 +901,63 @@ fn test_containers_and_furnace() {
     let reused_f = container::ensure_furnace_kind(store, 26, 64, -5, container::FurnaceKind.Smoker);
     assert(reused_f >= 0 && store.furnaces.len == furn_len_before);
 
+    // Persistent HopperData & DispenserData CRUD, slot/stack helpers, hopper<->dispenser I/O & LWC3 (ICR-BP11-04)
+    let hidx = container::ensure_hopper(store, 30, 64, -5);
+    let didx = container::ensure_dispenser(store, 31, 64, -5, false);
+    let drop_idx = container::ensure_dispenser(store, 32, 64, -5, true);
+    assert(container::find_hopper(store, 30, 64, -5) == hidx);
+    assert(container::find_dispenser(store, 31, 64, -5) == didx);
+    assert(container::find_dispenser(store, 32, 64, -5) == drop_idx);
+    assert(!store.dispensers[didx].is_dropper && store.dispensers[drop_idx].is_dropper);
+
+    assert(container::hopper_set_slot(store, hidx, 0, item::ItemStack { item_id: item::ITEM_IRON_INGOT, count: 60, durability: 0 }));
+    assert(container::hopper_insert_stack(store, hidx, item::ItemStack { item_id: item::ITEM_IRON_INGOT, count: 10, durability: 0 }) == 0);
+    assert(container::hopper_get_slot(store, hidx, 0).count == 64);
+    assert(container::hopper_get_slot(store, hidx, 1).count == 6);
+    assert(container::hopper_occupied_slots(store, hidx) == 2);
+    assert(item::is_empty(container::hopper_get_slot(store, hidx, 99)));
+
+    assert(container::dispenser_set_slot(store, didx, 0, item::ItemStack { item_id: item::ITEM_DIAMOND_PICKAXE, count: 1, durability: 37 }));
+    assert(container::dispenser_insert_stack(store, didx, item::ItemStack { item_id: item::ITEM_TORCH, count: 12, durability: 0 }) == 0);
+    assert(container::dispenser_occupied_slots(store, didx) == 2);
+    assert(container::dispenser_get_slot(store, didx, 0).durability == 37);
+    assert(container::dispenser_get_slot(store, didx, 1).count == 12);
+
+    // Hopper <-> Dispenser transfer via persistent Store
+    var hcopy = store.hoppers[hidx];
+    assert(container::hopper_push_to_dispenser(store, hcopy, drop_idx));
+    assert(container::dispenser_get_slot(store, drop_idx, 0).item_id == item::ITEM_IRON_INGOT);
+    assert(container::dispenser_get_slot(store, drop_idx, 0).count == 1);
+    assert(container::hopper_pull_from_dispenser(store, hcopy, didx));
+    store.hoppers[hidx] = hcopy;
+
+    // LWC3 round-trip preserves hopper locked/cooldown/slots & dispenser is_dropper/durability
+    store.hoppers[hidx].locked = true;
+    store.hoppers[hidx].cooldown_ticks = 7;
+    var encoded3: u8[>..] = [];
+    container::encode_lwc3(store, encoded3);
+    assert(encoded3.len >= 48 && encoded3[0..4] == "LWC3");
+    var store_v3 = container::Store {};
+    assert(container::decode_lwc(encoded3, store_v3));
+    let h3 = container::find_hopper(store_v3, 30, 64, -5);
+    assert(h3 >= 0 && store_v3.hoppers[h3].locked && store_v3.hoppers[h3].cooldown_ticks == 7);
+    assert(container::hopper_get_slot(store_v3, h3, 2).item_id == item::ITEM_DIAMOND_PICKAXE);
+    assert(container::hopper_get_slot(store_v3, h3, 2).durability == 37);
+    let d3 = container::find_dispenser(store_v3, 32, 64, -5);
+    assert(d3 >= 0 && store_v3.dispensers[d3].is_dropper);
+    assert(container::dispenser_get_slot(store_v3, d3, 0).item_id == item::ITEM_IRON_INGOT);
+
+    // Inactive hopper/dispenser slot reuse & inactive transfer rejection
+    let hop_len_before = store.hoppers.len;
+    assert(container::remove_hopper(store, 30, 64, -5));
+    assert(container::find_hopper(store, 30, 64, -5) < 0);
+    assert(container::ensure_hopper(store, 35, 64, -5) == hidx && store.hoppers.len == hop_len_before);
+    let disp_len_before = store.dispensers.len;
+    assert(container::remove_dispenser(store, 31, 64, -5));
+    assert(!container::hopper_push_to_dispenser(store, hcopy, didx));
+    assert(!container::hopper_pull_from_dispenser(store, hcopy, didx));
+    assert(container::ensure_dispenser(store, 36, 64, -5, true) == didx && store.dispensers.len == disp_len_before);
+
     // Atomic decode_lwc: corrupt/truncated buffer leaves target Store untouched
     var truncated: u8[>..] = [];
     for i in (encoded2.len - 5) { truncated.push(encoded2[i]); }

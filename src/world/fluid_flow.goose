@@ -4,6 +4,11 @@
 // step-by-step draining when sources are removed, waterlogging rules, bubble columns
 // (soul sand upward / magma downward), and water+lava/basalt mixing.
 // Strict loaded-chunk-only guard: never triggers new chunk generation.
+//
+// Public invariants:
+// - All neighbor reads use `get_block_if_loaded_dim` so fluid ticks never load or generate unloaded chunks.
+// - Fluid mixing is deterministic: water onto lava yields obsidian (source) or cobblestone (flowing);
+//   falling lava onto pure water yields stone; lava over soul_soil adjacent to blue_ice yields basalt.
 namespace fluid;
 
 import std;

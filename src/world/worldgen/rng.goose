@@ -2,6 +2,10 @@
 // - RandomSupport (Stafford13, 128-bit seed upgrade, RFC 1321 MD5 seedFromHashOf)
 // - Xoroshiro128++ / XoroshiroRandomSource + MD5-based XoroshiroPositionalRandomFactory
 // - LegacyRandomSource (48-bit Java LCG) + LegacyPositionalRandomFactory
+//
+// Public invariants:
+// - Bit-exact pure-Goose Java 26.3 RNGs (zero external FFI, zero global mutable state); identical seeds and
+//   call sequences always yield identical outputs across platforms.
 namespace worldgen;
 
 import std;

@@ -1676,15 +1676,25 @@ fn test_inventory_transaction_and_slot_2225_schema_difftest() {
     assert(parsed2.face == 2 && parsed2.hotbar_slot == 5 && parsed2.hand == 1);
     assert(parsed2.target_block_id == 42 && parsed2.client_prediction == 1 && parsed2.client_cooldown_state == 1);
 
-    // 2. InventorySlot (0x32): #0 ContainerId is uint8 (1 byte even when >= 128)
+    // 2. InventorySlot (0x32): #0 ContainerId is uint8 + Compression (VarUInt32: 1 byte for 0..127, 2 bytes for 128..255)
     var slot_batch: u8[>..] = [];
     bedrock_packets::encode_inventory_slot(slot_batch, 128, 3, 0, 0);
     var slot_body: u8[>..] = [];
     unwrap_body(slot_batch, bedrock_packets::PK_INVENTORY_SLOT, slot_body);
-    assert(slot_body[0] == 128);
-    let slot_idx, nsl, oksl = codec::read_i32(slot_body, 1);
+    assert(slot_body[0] == 0x80 && slot_body[1] == 0x01);
+    let win_id, nwin, okwin = codec::read_i32(slot_body, 0);
+    assert(okwin && win_id == 128 && nwin == 2);
+    let slot_idx, nsl, oksl = codec::read_i32(slot_body, nwin);
     assert(oksl && slot_idx == 3);
-    assert(slot_body[1 + nsl] == 0 && slot_body[2 + nsl] == 0); // FullContainerName + StorageItem absent
+    assert(slot_body[nwin + nsl] == 0 && slot_body[nwin + nsl + 1] == 0); // FullContainerName + StorageItem absent
+
+    // Also verify < 128 fast path (1-byte VarUInt32)
+    var slot_batch_lo: u8[>..] = [];
+    bedrock_packets::encode_inventory_slot(slot_batch_lo, 119, 0, 0, 0);
+    var slot_body_lo: u8[>..] = [];
+    unwrap_body(slot_batch_lo, bedrock_packets::PK_INVENTORY_SLOT, slot_body_lo);
+    let win_lo, nwin_lo, okwin_lo = codec::read_i32(slot_body_lo, 0);
+    assert(okwin_lo && win_lo == 119 && nwin_lo == 1);
 }
 
 fn test_boss_event_2225_schema_difftest() {
@@ -1730,6 +1740,541 @@ fn test_boss_event_2225_schema_difftest() {
     assert(ev.health_percent == 0.75 && ev.color == bedrock_packets::BOSS_COLOR_PINK && ev.overlay == bedrock_packets::BOSS_OVERLAY_PROGRESS);
 }
 
+fn test_w13_bs07_world_audio_particle_2225_schemas() {
+    // 1. UpdateBlock (0x15): BlockPos(3x zz32) + RuntimeID(u32) + Flags(u32=3) + Layer(u32=0)
+    var ub_b: u8[>..] = [];
+    bedrock_packets::encode_update_block(ub_b, -5, 64, 12, 1);
+    var ub: u8[>..] = [];
+    unwrap_body(ub_b, bedrock_packets::PK_UPDATE_BLOCK, ub);
+    var off: i64 = 0;
+    let ux, n0, ok0 = codec::read_zigzag32(ub, off);
+    off += n0;
+    let uy, n1, ok1 = codec::read_zigzag32(ub, off);
+    off += n1;
+    let uz, n2, ok2 = codec::read_zigzag32(ub, off);
+    off += n2;
+    let _, n3, ok3 = codec::read_i32(ub, off);
+    off += n3;
+    let ufl, n4, ok4 = codec::read_i32(ub, off);
+    off += n4;
+    let uly, n5, ok5 = codec::read_i32(ub, off);
+    off += n5;
+    assert(ok0 && ok1 && ok2 && ok3 && ok4 && ok5 && ux == -5 && uy == 64 && uz == 12);
+    assert(ufl == (bedrock_packets::UPDATE_BLOCK_FLAGS_NEIGHBORS_NET as i32) && uly == 0 && off == ub.len);
+
+    // 2. LevelEvent (0x19): EventId(zz32) + Vec3(12B) + Data(zz32)
+    var le_b: u8[>..] = [];
+    bedrock_packets::encode_level_event(le_b, bedrock_packets::LEVEL_EVENT_START_RAIN, 1.0, 2.0, 3.0, 10000);
+    var le: u8[>..] = [];
+    unwrap_body(le_b, bedrock_packets::PK_LEVEL_EVENT, le);
+    let le_id, nl0, okl0 = codec::read_zigzag32(le, 0);
+    let lex, oklx = binary::read_f32le(le, nl0);
+    let lez, oklz = binary::read_f32le(le, nl0 + 8);
+    let le_dat, nl1, okl1 = codec::read_zigzag32(le, nl0 + 12);
+    assert(okl0 && oklx && oklz && okl1 && le_id == bedrock_packets::LEVEL_EVENT_START_RAIN && lex == 1.0 && lez == 3.0 && le_dat == 10000 && nl0 + 12 + nl1 == le.len);
+
+    // 3. BlockEvent (0x1A): BlockPos(3x zz32) + EventType(zz32) + EventValue(zz32)
+    var be_b: u8[>..] = [];
+    bedrock_packets::encode_block_event(be_b, 4, 65, -3, bedrock_packets::BLOCK_EVENT_BELL_RING, 2);
+    var be: u8[>..] = [];
+    unwrap_body(be_b, bedrock_packets::PK_BLOCK_EVENT, be);
+    off = 0;
+    let bx, nb0, ob0 = codec::read_zigzag32(be, off);
+    off += nb0;
+    let by, nb1, ob1 = codec::read_zigzag32(be, off);
+    off += nb1;
+    let bz, nb2, ob2 = codec::read_zigzag32(be, off);
+    off += nb2;
+    let bet, nb3, ob3 = codec::read_zigzag32(be, off);
+    off += nb3;
+    let bev, nb4, ob4 = codec::read_zigzag32(be, off);
+    off += nb4;
+    assert(ob0 && ob1 && ob2 && ob3 && ob4 && bx == 4 && by == 65 && bz == -3 && bet == 1 && bev == 2 && off == be.len);
+
+    // 4. PlaySound (0x56): Name + BlockPos(*8) + Vol + Pitch + LoopCount(zz32) + Bypass(bool) + OptHandle(0) + OptPos(0)
+    var ps_b: u8[>..] = [];
+    bedrock_packets::encode_play_sound(ps_b, "step.stone", 2.0, 64.0, -1.0, 1.0, 1.25);
+    var ps: u8[>..] = [];
+    unwrap_body(ps_b, bedrock_packets::PK_PLAY_SOUND, ps);
+    off = 0;
+    let ps_nm, np0, op0 = codec::read_string(ps, off, 64);
+    off += np0;
+    let psx, np1, op1 = codec::read_zigzag32(ps, off);
+    off += np1;
+    let psy, np2, op2 = codec::read_zigzag32(ps, off);
+    off += np2;
+    let psz, np3, op3 = codec::read_zigzag32(ps, off);
+    off += np3;
+    let psv, opv = binary::read_f32le(ps, off);
+    let psp, opp = binary::read_f32le(ps, off + 4);
+    off += 8;
+    let pslc, np4, op4 = codec::read_zigzag32(ps, off);
+    off += np4;
+    assert(op0 && op1 && op2 && op3 && opv && opp && op4 && ps_nm == "step.stone");
+    assert(psx == 16 && psy == 512 && psz == -8 && psv == 1.0 && psp == 1.25 && pslc == 0);
+    assert(off + 3 == ps.len && ps[off] == 0 && ps[off + 1] == 0 && ps[off + 2] == 0);
+
+    // 5. StopSound (0x57): SoundName + StopAll(bool) + StopMusicLegacy(bool)
+    var ss_b: u8[>..] = [];
+    bedrock_packets::encode_stop_sound(ss_b, "music.game", true);
+    var ss: u8[>..] = [];
+    unwrap_body(ss_b, bedrock_packets::PK_STOP_SOUND, ss);
+    let ss_nm, nss, oss = codec::read_string(ss, 0, 64);
+    assert(oss && ss_nm == "music.game" && nss + 2 == ss.len && ss[nss] == 1 && ss[nss + 1] == 0);
+
+    // 6. SpawnParticleEffect (0x76): Dim(u8) + ActorId(zz64) + Vec3(12B) + Name(str) + OptMolang(0)
+    var sp_b: u8[>..] = [];
+    bedrock_packets::encode_spawn_particle_effect(sp_b, 0, -1, 3.5, 66.0, -2.5, "minecraft:heart_particle");
+    var sp: u8[>..] = [];
+    unwrap_body(sp_b, bedrock_packets::PK_SPAWN_PARTICLE_EFFECT, sp);
+    assert(sp[0] == 0);
+    let sp_uid, nsp0, osp0 = codec::read_zigzag64(sp, 1);
+    let sp_nm, nsp1, osp1 = codec::read_string(sp, 1 + nsp0 + 12, 64);
+    assert(osp0 && osp1 && sp_uid == -1 && sp_nm == "minecraft:heart_particle");
+    assert(1 + nsp0 + 12 + nsp1 + 1 == sp.len && sp[sp.len - 1] == 0);
+
+    // 7. LevelSoundEvent (0x7B): Sound(str) + Vec3 + Data(zz32) + ActorId(str) + IsBaby + IsGlobal + UniqueId(i64le) + OptFire(0)
+    var lse_b: u8[>..] = [];
+    bedrock_packets::encode_level_sound_event(lse_b, "attack.strong", 1.0, 64.0, 2.0, -1, "minecraft:player", 77);
+    var lse: u8[>..] = [];
+    unwrap_body(lse_b, bedrock_packets::PK_LEVEL_SOUND_EVENT, lse);
+    off = 0;
+    let lse_s, nlse0, olse0 = codec::read_string(lse, off, 64);
+    off += nlse0 + 12;
+    let lse_d, nlse1, olse1 = codec::read_zigzag32(lse, off);
+    off += nlse1;
+    let lse_a, nlse2, olse2 = codec::read_string(lse, off, 64);
+    off += nlse2;
+    assert(olse0 && olse1 && olse2 && lse_s == "attack.strong" && lse_d == -1 && lse_a == "minecraft:player");
+    assert(lse[off] == 0 && lse[off + 1] == 0);
+    let lse_uid, olse_u = binary::read_i64le(lse, off + 2);
+    assert(olse_u && lse_uid == 77 && off + 11 == lse.len && lse[off + 10] == 0);
+
+    // 8. SetTitle (0x58), ToastRequest (0xBA), SetTime (0x0A), Text (0x09)
+    var st_b: u8[>..] = [];
+    bedrock_packets::encode_set_title(st_b, bedrock_packets::TITLE_SET_TITLE, "Hello", 10, 70, 20);
+    var st: u8[>..] = [];
+    unwrap_body(st_b, bedrock_packets::PK_SET_TITLE, st);
+    off = 0;
+    let st_t, nst0, ost0 = codec::read_zigzag32(st, off);
+    off += nst0;
+    let st_tx, nst1, ost1 = codec::read_string(st, off, 64);
+    off += nst1;
+    let st_fi, nst2, ost2 = codec::read_zigzag32(st, off);
+    off += nst2;
+    let st_st, nst3, ost3 = codec::read_zigzag32(st, off);
+    off += nst3;
+    let st_fo, nst4, ost4 = codec::read_zigzag32(st, off);
+    off += nst4;
+    assert(ost0 && ost1 && ost2 && ost3 && ost4 && st_t == bedrock_packets::TITLE_SET_TITLE && st_tx == "Hello");
+    assert(st_fi == 10 && st_st == 70 && st_fo == 20 && off + 3 == st.len);
+
+    var tr_b: u8[>..] = [];
+    bedrock_packets::encode_toast_request(tr_b, "Advancement", "Stone Age");
+    var tr: u8[>..] = [];
+    unwrap_body(tr_b, bedrock_packets::PK_TOAST_REQUEST, tr);
+    let tr_t, ntr0, otr0 = codec::read_string(tr, 0, 64);
+    let tr_c, ntr1, otr1 = codec::read_string(tr, ntr0, 64);
+    assert(otr0 && otr1 && tr_t == "Advancement" && tr_c == "Stone Age" && ntr0 + ntr1 == tr.len);
+
+    var tm_b: u8[>..] = [];
+    bedrock_packets::encode_set_time(tm_b, 6000);
+    var tm: u8[>..] = [];
+    unwrap_body(tm_b, bedrock_packets::PK_SET_TIME, tm);
+    let tm_v, ntm, otm = codec::read_zigzag32(tm, 0);
+    assert(otm && tm_v == 6000 && ntm == tm.len);
+
+    // Text (0x09): Chat (AuthorAndMessage), Tip (MessageOnly), Translation (MessageAndParams)
+    var tx_b: u8[>..] = [];
+    bedrock_packets::encode_text(tx_b, bedrock_packets::TEXT_TYPE_CHAT, "Alice", "Hi Bedrock");
+    var tx: u8[>..] = [];
+    unwrap_body(tx_b, bedrock_packets::PK_TEXT, tx);
+    assert(tx[0] == 0 && tx[1] == bedrock_packets::TEXT_CAT_AUTHORED && tx[2] == bedrock_packets::TEXT_TYPE_CHAT);
+    let dec_msg, ok_dm = bedrock_packets::decode_text(tx);
+    assert(ok_dm && dec_msg == "Hi Bedrock");
+
+    var tip_b: u8[>..] = [];
+    bedrock_packets::encode_text_tip(tip_b, "TipLine");
+    var tip: u8[>..] = [];
+    unwrap_body(tip_b, bedrock_packets::PK_TEXT, tip);
+    assert(tip[0] == 0 && tip[1] == bedrock_packets::TEXT_MESSAGE_ONLY && tip[2] == bedrock_packets::TEXT_TIP);
+    let dec_tip, ok_dt = bedrock_packets::decode_text(tip);
+    assert(ok_dt && dec_tip == "TipLine");
+
+    var trk_b: u8[>..] = [];
+    bedrock_packets::encode_text_translation_key(trk_b, "multiplayer.player.joined");
+    var trk: u8[>..] = [];
+    unwrap_body(trk_b, bedrock_packets::PK_TEXT, trk);
+    assert(trk[0] == 1 && trk[1] == bedrock_packets::TEXT_CAT_PARAM && trk[2] == bedrock_packets::TEXT_TYPE_TRANSLATION);
+}
+
+fn test_w13_bs07_entity_motion_attrs_2225_schemas() {
+    // 1. RemoveActor (0x0E) & TakeItemActor (0x11) & SetLocalPlayerAsInitialized (0x71)
+    var ra_b: u8[>..] = [];
+    bedrock_packets::encode_remove_actor(ra_b, 404);
+    var ra: u8[>..] = [];
+    unwrap_body(ra_b, bedrock_packets::PK_REMOVE_ACTOR, ra);
+    let ra_id, nra, ora = codec::read_zigzag64(ra, 0);
+    assert(ora && ra_id == 404 && nra == ra.len);
+
+    var ti_b: u8[>..] = [];
+    bedrock_packets::encode_take_item_actor(ti_b, 501, 7);
+    var ti: u8[>..] = [];
+    unwrap_body(ti_b, bedrock_packets::PK_TAKE_ITEM_ACTOR, ti);
+    let ti_a, nti0, oti0 = codec::read_i64(ti, 0);
+    let ti_b2, nti1, oti1 = codec::read_i64(ti, nti0);
+    assert(oti0 && oti1 && ti_a == 501 && ti_b2 == 7 && nti0 + nti1 == ti.len);
+
+    var slp_b: u8[>..] = [];
+    bedrock_packets::encode_set_local_player_init(slp_b, 77);
+    var slp: u8[>..] = [];
+    unwrap_body(slp_b, bedrock_packets::PK_SET_LOCAL_PLAYER_INIT, slp);
+    let slp_id, nslp, oslp = codec::read_i64(slp, 0);
+    assert(oslp && slp_id == 77 && nslp == slp.len);
+
+    // 2. MoveActorAbsolute (0x12): RuntimeID + Header(u8) + Vec3(12B) + 3x u8 rot
+    var ma_b: u8[>..] = [];
+    bedrock_packets::encode_move_actor_absolute_rot(ma_b, 22, 1.0, 64.0, -2.0, 90.0, 180.0, 90.0, true);
+    var ma: u8[>..] = [];
+    unwrap_body(ma_b, bedrock_packets::PK_MOVE_ACTOR_ABS, ma);
+    let ma_id, nma, oma = codec::read_i64(ma, 0);
+    assert(oma && ma_id == 22 && nma + 16 == ma.len && ma[nma] == 1);
+    assert(ma[nma + 13] == 64 && ma[nma + 14] == 128 && ma[nma + 15] == 64);
+
+    // 3. MoveActorDelta (0x6F): Protocol 2225 adds #11 Ticks (VarUInt64)
+    var md_b: u8[>..] = [];
+    bedrock_packets::encode_move_actor_delta_pos(md_b, 23, 5.0, 65.0, -6.0, true, false, 3);
+    var md: u8[>..] = [];
+    unwrap_body(md_b, bedrock_packets::PK_MOVE_ACTOR_DELTA, md);
+    let md_id, nmd, omd = codec::read_i64(md, 0);
+    assert(omd && md_id == 23);
+    var off = nmd;
+    assert(md[off] == 1 && md[off + 5] == 1 && md[off + 10] == 1); // Pos X/Y/Z present
+    off += 15;
+    assert(md[off] == 0 && md[off + 1] == 0 && md[off + 2] == 0); // Rot X/Y/YHead absent
+    off += 3;
+    assert(md[off] == 1 && md[off + 1] == 0 && md[off + 2] == 0 && md[off + 3] == 0); // 4 flags
+    off += 4;
+    let md_tk, ntmd, otmd = codec::read_i64(md, off);
+    assert(otmd && md_tk == 3 && off + ntmd == md.len);
+
+    // 4. ActorEvent (0x1B): RuntimeID + EventID(u8) + Data(zz32) + OptFireAtPosition(0)
+    var ae_b: u8[>..] = [];
+    bedrock_packets::encode_actor_event(ae_b, 30, bedrock_packets::ACTOR_EVENT_HURT, 0);
+    var ae: u8[>..] = [];
+    unwrap_body(ae_b, bedrock_packets::PK_ACTOR_EVENT, ae);
+    let ae_id, nae0, oae0 = codec::read_i64(ae, 0);
+    assert(oae0 && ae_id == 30 && ae[nae0] == bedrock_packets::ACTOR_EVENT_HURT);
+    let ae_d, nae1, oae1 = codec::read_zigzag32(ae, nae0 + 1);
+    assert(oae1 && ae_d == 0 && nae0 + 1 + nae1 + 1 == ae.len && ae[ae.len - 1] == 0);
+
+    // 5. MobEffect (0x1C): RuntimeID + Event(u8) + EffectId(zz32) + Amp(zz32) + Particles + Dur(zz32) + Tick(u64) + Ambient(bool)
+    var me_b: u8[>..] = [];
+    bedrock_packets::encode_mob_effect(me_b, 31, 1, 1, 2, true, 600, 99);
+    var me: u8[>..] = [];
+    unwrap_body(me_b, bedrock_packets::PK_MOB_EFFECT, me);
+    off = 0;
+    let me_id, nme0, ome0 = codec::read_i64(me, off);
+    off += nme0;
+    assert(ome0 && me_id == 31 && me[off] == 1);
+    off++;
+    let me_ef, nme1, ome1 = codec::read_zigzag32(me, off);
+    off += nme1;
+    let me_am, nme2, ome2 = codec::read_zigzag32(me, off);
+    off += nme2;
+    assert(ome1 && ome2 && me_ef == 1 && me_am == 2 && me[off] == 1);
+    off++;
+    let me_du, nme3, ome3 = codec::read_zigzag32(me, off);
+    off += nme3;
+    let me_tk, nme4, ome4 = codec::read_i64(me, off);
+    off += nme4;
+    assert(ome3 && ome4 && me_du == 600 && me_tk == 99 && off + 1 == me.len && me[off] == 0);
+
+    // 6. UpdateAttributes (0x1D), SetActorMotion (0x28), SetActorLink (0x29), Respawn (0x2D)
+    var ua_b: u8[>..] = [];
+    bedrock_packets::encode_update_attributes(ua_b, 32, 18.0, 20.0, 16, 4.0, 120);
+    var ua: u8[>..] = [];
+    unwrap_body(ua_b, bedrock_packets::PK_UPDATE_ATTRIBUTES, ua);
+    let ua_id, nua0, oua0 = codec::read_i64(ua, 0);
+    let ua_cnt, nua1, oua1 = codec::read_i32(ua, nua0);
+    assert(oua0 && oua1 && ua_id == 32 && ua_cnt == 4 && has_bytes(ua, "minecraft:health"));
+
+    var sm_b: u8[>..] = [];
+    bedrock_packets::encode_set_actor_motion(sm_b, 33, 0.5, 0.4, -0.5, 121);
+    var sm: u8[>..] = [];
+    unwrap_body(sm_b, bedrock_packets::PK_SET_ACTOR_MOTION, sm);
+    let sm_id, nsm0, osm0 = codec::read_i64(sm, 0);
+    let sm_tk, nsm1, osm1 = codec::read_i64(sm, nsm0 + 12);
+    assert(osm0 && osm1 && sm_id == 33 && sm_tk == 121 && nsm0 + 12 + nsm1 == sm.len);
+
+    var sl_b: u8[>..] = [];
+    bedrock_packets::encode_set_actor_link(sl_b, 100, 101, 1);
+    var sl: u8[>..] = [];
+    unwrap_body(sl_b, bedrock_packets::PK_SET_ACTOR_LINK, sl);
+    let sla, nsl0, osl0 = codec::read_zigzag64(sl, 0);
+    let slb, nsl1, osl1 = codec::read_zigzag64(sl, nsl0);
+    assert(osl0 && osl1 && sla == 100 && slb == 101 && nsl0 + nsl1 + 7 == sl.len);
+    assert(sl[nsl0 + nsl1] == 1 && sl[nsl0 + nsl1 + 1] == 1 && sl[nsl0 + nsl1 + 2] == 1);
+
+    var rsp_b: u8[>..] = [];
+    bedrock_packets::encode_respawn(rsp_b, 0.5, 65.62, 0.5, bedrock_packets::RESPAWN_READY, 34);
+    var rsp: u8[>..] = [];
+    unwrap_body(rsp_b, bedrock_packets::PK_RESPAWN, rsp);
+    assert(rsp[12] == bedrock_packets::RESPAWN_READY);
+    let rsp_id, nrsp, orsp = codec::read_i64(rsp, 13);
+    assert(orsp && rsp_id == 34 && 13 + nrsp == rsp.len);
+}
+
+fn test_w13_bs07_containers_abilities_misc_2225_schemas() {
+    // 1. ContainerOpen (0x2E), ContainerClose (0x2F), ContainerSetData (0x33)
+    var co_b: u8[>..] = [];
+    bedrock_packets::encode_container_open(co_b, 2, 0, 10, 64, -5, -1);
+    var co: u8[>..] = [];
+    unwrap_body(co_b, bedrock_packets::PK_CONTAINER_OPEN, co);
+    assert(co[0] == 2 && co[1] == 0);
+    var off: i64 = 2;
+    let cox, nc0, oc0 = codec::read_zigzag32(co, off);
+    off += nc0;
+    let coy, nc1, oc1 = codec::read_zigzag32(co, off);
+    off += nc1;
+    let coz, nc2, oc2 = codec::read_zigzag32(co, off);
+    off += nc2;
+    let cou, nc3, oc3 = codec::read_zigzag64(co, off);
+    off += nc3;
+    assert(oc0 && oc1 && oc2 && oc3 && cox == 10 && coy == 64 && coz == -5 && cou == -1 && off == co.len);
+
+    var cc_b: u8[>..] = [];
+    bedrock_packets::encode_container_close(cc_b, 2, 0, true);
+    var cc: u8[>..] = [];
+    unwrap_body(cc_b, bedrock_packets::PK_CONTAINER_CLOSE, cc);
+    assert(cc.len == 3 && cc[0] == 2 && cc[1] == 0 && cc[2] == 1);
+    let cc_w, cc_t, ok_cc = bedrock_packets::decode_container_close(cc);
+    assert(ok_cc && cc_w == 2 && cc_t == 0);
+
+    var csd_b: u8[>..] = [];
+    bedrock_packets::encode_container_set_data(csd_b, 2, 1, 200);
+    var csd: u8[>..] = [];
+    unwrap_body(csd_b, bedrock_packets::PK_CONTAINER_SET_DATA, csd);
+    assert(csd[0] == 2);
+    let csd_k, ncsd0, ocsd0 = codec::read_zigzag32(csd, 1);
+    let csd_v, ncsd1, ocsd1 = codec::read_zigzag32(csd, 1 + ncsd0);
+    assert(ocsd0 && ocsd1 && csd_k == 1 && csd_v == 200 && 1 + ncsd0 + ncsd1 == csd.len);
+
+    // 2. MobEquipment (0x1F) roundtrip, MobArmorEquipment (0x20), BlockPickRequest (0x22)
+    var meq_b: u8[>..] = [];
+    bedrock_packets::encode_mob_equipment(meq_b, 40, 0, 0, 3, 3, 0);
+    var meq: u8[>..] = [];
+    unwrap_body(meq_b, bedrock_packets::PK_MOB_EQUIPMENT, meq);
+    let meq_slot, meq_win, ok_meq = bedrock_packets::decode_mob_equipment_slot(meq);
+    assert(ok_meq && meq_slot == 3 && meq_win == 0);
+
+    var mae_b: u8[>..] = [];
+    bedrock_packets::encode_mob_armour_equipment(mae_b, 41, 0, 0, 0, 0);
+    var mae: u8[>..] = [];
+    unwrap_body(mae_b, bedrock_packets::PK_MOB_ARMOUR_EQUIPMENT, mae);
+    let mae_id, nmae, omae = codec::read_i64(mae, 0);
+    // 5 empty NetworkItemStackDescriptors (8 bytes each = 40 bytes)
+    assert(omae && mae_id == 41 && nmae + 40 == mae.len);
+
+    var bpr: u8[>..] = [];
+    codec::write_zigzag32(bpr, 7);
+    codec::write_zigzag32(bpr, 64);
+    codec::write_zigzag32(bpr, -9);
+    bpr.push(1);
+    bpr.push(9);
+    let bpx, bpy, bpz, bp_nbt, bp_max, ok_bp = bedrock_packets::decode_block_pick_request(bpr);
+    assert(ok_bp && bpx == 7 && bpy == 64 && bpz == -9 && bp_nbt && bp_max == 9);
+
+    // 3. SetCommandsEnabled (0x3B), SetPlayerGameType (0x3E), ChunkRadiusUpdated (0x46), NetChunkPublisher (0x79)
+    var sce_b: u8[>..] = [];
+    bedrock_packets::encode_set_commands_enabled(sce_b, true);
+    var sce: u8[>..] = [];
+    unwrap_body(sce_b, bedrock_packets::PK_SET_COMMANDS_ENABLED, sce);
+    assert(sce.len == 1 && sce[0] == 1);
+
+    var spg_b: u8[>..] = [];
+    bedrock_packets::encode_set_player_game_type(spg_b, 1);
+    var spg: u8[>..] = [];
+    unwrap_body(spg_b, bedrock_packets::PK_SET_PLAYER_GAME_TYPE, spg);
+    let spg_v, nspg, ospg = codec::read_zigzag32(spg, 0);
+    assert(ospg && spg_v == 1 && nspg == spg.len);
+
+    var cru_b: u8[>..] = [];
+    bedrock_packets::encode_chunk_radius_updated(cru_b, 8);
+    var cru: u8[>..] = [];
+    unwrap_body(cru_b, bedrock_packets::PK_CHUNK_RADIUS_UPDATED, cru);
+    let cru_v, ncru, ocru = codec::read_zigzag32(cru, 0);
+    assert(ocru && cru_v == 8 && ncru == cru.len);
+
+    var ncp_b: u8[>..] = [];
+    bedrock_packets::encode_network_chunk_publisher_update(ncp_b, 8, 64, 8, 128);
+    var ncp: u8[>..] = [];
+    unwrap_body(ncp_b, bedrock_packets::PK_NET_CHUNK_PUBLISHER_UPDATE, ncp);
+    off = 0;
+    let _, nnc0, onc0 = codec::read_zigzag32(ncp, off);
+    off += nnc0;
+    let _, nnc1, onc1 = codec::read_zigzag32(ncp, off);
+    off += nnc1;
+    let _, nnc2, onc2 = codec::read_zigzag32(ncp, off);
+    off += nnc2;
+    let ncp_r, nnc3, onc3 = codec::read_i32(ncp, off);
+    off += nnc3;
+    let ncp_sc, onc4 = binary::read_u32le(ncp, off);
+    assert(onc0 && onc1 && onc2 && onc3 && onc4 && ncp_r == 128 && ncp_sc == 0 && off + 4 == ncp.len);
+
+    // 4. UpdateAbilities (0xBB), UnlockedRecipes (0xC7), VoxelShapes (337), JigsawStructureData (313)
+    var ua2_b: u8[>..] = [];
+    bedrock_packets::encode_update_abilities(ua2_b, 99, 1, true);
+    var ua2: u8[>..] = [];
+    unwrap_body(ua2_b, bedrock_packets::PK_UPDATE_ABILITIES, ua2);
+    let ua2_uid, oua2 = binary::read_i64le(ua2, 0);
+    // 8B uid + 1B pperm + 1B cperm + 1B layer_cnt(1) + 22B layer = 33B exact
+    assert(oua2 && ua2_uid == 99 && ua2[8] == bedrock_packets::PLAYER_PERM_OPERATOR && ua2[9] == bedrock_packets::CMD_PERM_OPERATOR && ua2.len == 33);
+
+    var ur_b: u8[>..] = [];
+    bedrock_packets::encode_unlocked_recipes(ur_b);
+    var ur: u8[>..] = [];
+    unwrap_body(ur_b, bedrock_packets::PK_UNLOCKED_RECIPES, ur);
+    let ur_type, ourt = binary::read_u32le(ur, 0);
+    let ur_cnt, _, ourc = codec::read_i32(ur, 4);
+    assert(ourt && ourc && ur_type == 1 && ur_cnt > 0);
+
+    var vs_b: u8[>..] = [];
+    bedrock_packets::encode_voxel_shapes(vs_b);
+    var vs: u8[>..] = [];
+    unwrap_body(vs_b, bedrock_packets::PK_VOXEL_SHAPES, vs);
+    assert(has_bytes(vs, "minecraft:empty"));
+
+    var js_b: u8[>..] = [];
+    bedrock_packets::encode_jigsaw_structure_data(js_b);
+    var js: u8[>..] = [];
+    unwrap_body(js_b, bedrock_packets::PK_JIGSAW_STRUCTURE_DATA, js);
+    assert(js[0] == bedrock_packets::NBT_TAG_COMPOUND && js[js.len - 1] == bedrock_packets::NBT_TAG_END);
+    assert(has_bytes(js, "processors") && has_bytes(js, "structure_sets"));
+
+    // 5. ItemStackResponse (0x94) OK path exact-EOF check
+    var resp_slots: bedrock_packets::StackRespSlot[>..] = [];
+    resp_slots.push(bedrock_packets::StackRespSlot {
+        container_id: bedrock_packets::CONTAINER_HOTBAR,
+        slot:         0,
+        count:        4,
+        stack_net_id: 10,
+    });
+    var isr_b: u8[>..] = [];
+    bedrock_packets::encode_item_stack_response_ok(isr_b, 7, resp_slots);
+    var isr: u8[>..] = [];
+    unwrap_body(isr_b, bedrock_packets::PK_ITEM_STACK_RESPONSE, isr);
+    assert(isr[0] == 1 && isr[1] == bedrock_packets::STACK_RESP_STATUS_OK);
+    let isr_rid, nisr0, oisr0 = codec::read_zigzag32(isr, 2);
+    assert(oisr0 && isr_rid == 7 && isr[2 + nisr0] == 1); // Optional[Containers] present
+}
+
+fn test_w13b_02_bs07_wire_drift_fixes() {
+    // 1. ICR-BS07-01: ItemStackResponse (0x94) Error writes mandatory 0x00 Optional[Containers] byte + exact EOF
+    var err_b: u8[>..] = [];
+    bedrock_packets::encode_item_stack_response_err(err_b, -5);
+    var err_body: u8[>..] = [];
+    unwrap_body(err_b, bedrock_packets::PK_ITEM_STACK_RESPONSE, err_body);
+    let erc, en0, oer0 = codec::read_i32(err_body, 0);
+    assert(oer0 && erc == 1);
+    assert(err_body[en0] == bedrock_packets::STACK_RESP_STATUS_ERROR);
+    let erid, en1, oer1 = codec::read_zigzag32(err_body, en0 + 1);
+    assert(oer1 && erid == -5);
+    let eopt = en0 + 1 + en1;
+    assert(eopt + 1 == err_body.len && err_body[eopt] == 0);
+
+    // ICR-BS07-01: ItemStackResponse (0x94) OK guards ItemStackNetId presence on count > 0 && stack_net_id > 0
+    var ok_slots: bedrock_packets::StackRespSlot[>..] = [];
+    ok_slots.push(bedrock_packets::StackRespSlot {
+        container_id: bedrock_packets::CONTAINER_COMBINED,
+        slot:         0,
+        count:        0,
+        stack_net_id: 99, // must NOT emit ItemStackNetId when count == 0
+    });
+    ok_slots.push(bedrock_packets::StackRespSlot {
+        container_id: bedrock_packets::CONTAINER_COMBINED,
+        slot:         1,
+        count:        4,
+        stack_net_id: 10,
+    });
+    var ok_b: u8[>..] = [];
+    bedrock_packets::encode_item_stack_response_ok(ok_b, 12, ok_slots);
+    var ok_body: u8[>..] = [];
+    unwrap_body(ok_b, bedrock_packets::PK_ITEM_STACK_RESPONSE, ok_body);
+    var p: i64 = 0;
+    let orc, on0, ook0 = codec::read_i32(ok_body, p);
+    p += on0;
+    assert(ook0 && orc == 1 && ok_body[p] == bedrock_packets::STACK_RESP_STATUS_OK);
+    p++;
+    let orid, on1, ook1 = codec::read_zigzag32(ok_body, p);
+    p += on1;
+    assert(ook1 && orid == 12 && ok_body[p] == 1); // Optional[Containers] = present
+    p++;
+    let cc, on2, ook2 = codec::read_i32(ok_body, p);
+    p += on2;
+    assert(ook2 && cc == 1);
+    assert(ok_body[p] == bedrock_packets::CONTAINER_COMBINED && ok_body[p + 1] == 0);
+    p += 2;
+    let sc, on3, ook3 = codec::read_i32(ok_body, p);
+    p += on3;
+    assert(ook3 && sc == 2);
+    // Slot 0: count == 0 -> ItemStackNetId presence byte MUST be 0 even though stack_net_id == 99
+    assert(ok_body[p] == 0 && ok_body[p + 1] == 0 && ok_body[p + 2] == 0 && ok_body[p + 3] == 0);
+    p += 4;
+    let _, on_cn0, ook_cn0 = codec::read_string(ok_body, p, 64);
+    p += on_cn0;
+    assert(ook_cn0 && ok_body[p] == 0); // FilteredCustomName absent
+    p++;
+    let dur0, on_d0, ook_d0 = codec::read_zigzag32(ok_body, p);
+    p += on_d0;
+    assert(ook_d0 && dur0 == 0);
+    // Slot 1: count == 4, stack_net_id == 10 -> ItemStackNetId presence byte MUST be 1 + ZigZag32(10)
+    assert(ok_body[p] == 1 && ok_body[p + 1] == 1 && ok_body[p + 2] == 4 && ok_body[p + 3] == 1);
+    p += 4;
+    let snid1, on_sn1, ook_sn1 = codec::read_zigzag32(ok_body, p);
+    p += on_sn1;
+    assert(ook_sn1 && snid1 == 10);
+    let _, on_cn1, ook_cn1 = codec::read_string(ok_body, p, 64);
+    p += on_cn1;
+    assert(ook_cn1 && ok_body[p] == 0);
+    p++;
+    let dur1, on_d1, ook_d1 = codec::read_zigzag32(ok_body, p);
+    p += on_d1;
+    assert(ook_d1 && dur1 == 0 && p == ok_body.len);
+
+    // 2. ICR-BS07-02: ContainerEnumName collision resolved (Combined = 12, HorseEquip = 27)
+    assert(bedrock_packets::CONTAINER_COMBINED == 12);
+    assert(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY == bedrock_packets::CONTAINER_COMBINED);
+    assert(bedrock_packets::CONTAINER_HORSE_EQUIP == 27);
+
+    // 3. ICR-BS07-03 & ICR-BS07-04: VarUInt32 compression on MobEquipment (0x1F) >= 128 + full decode
+    var meq_hi_b: u8[>..] = [];
+    bedrock_packets::encode_mob_equipment_damaged(meq_hi_b, 99, 1, 1, 5, 130, 128, 255);
+    var meq_hi: u8[>..] = [];
+    unwrap_body(meq_hi_b, bedrock_packets::PK_MOB_EQUIPMENT, meq_hi);
+    // Trailing bytes for (130, 128, 255) in VarUInt32: [0x82, 0x01, 0x80, 0x01, 0xFF, 0x01]
+    assert(meq_hi.len >= 6);
+    assert(meq_hi[meq_hi.len - 6] == 0x82 && meq_hi[meq_hi.len - 5] == 0x01);
+    assert(meq_hi[meq_hi.len - 4] == 0x80 && meq_hi[meq_hi.len - 3] == 0x01);
+    assert(meq_hi[meq_hi.len - 2] == 0xFF && meq_hi[meq_hi.len - 1] == 0x01);
+    let dhslot, dwin, dok = bedrock_packets::decode_mob_equipment_slot(meq_hi);
+    assert(dok && dhslot == 128 && dwin == 255);
+
+    // Negative vectors for decode_mob_equipment_slot: trailing byte, truncated, and > 255 VarUInt32
+    var meq_extra: u8[>..] = [];
+    meq_extra.append(meq_hi);
+    meq_extra.push(0x00);
+    let _, _, ok_extra = bedrock_packets::decode_mob_equipment_slot(meq_extra);
+    assert(!ok_extra);
+    let _, _, ok_trunc = bedrock_packets::decode_mob_equipment_slot(meq_hi[..meq_hi.len - 1]);
+    assert(!ok_trunc);
+    var meq_oob: u8[>..] = [];
+    meq_oob.append(meq_hi[..meq_hi.len - 2]);
+    codec::write_u32(meq_oob, 256); // > uint8 max
+    let _, _, ok_oob = bedrock_packets::decode_mob_equipment_slot(meq_oob);
+    assert(!ok_oob);
+}
+
 fn run_all() {
     test_start_game_2666_layout();
     test_start_game_2225_schema_difftest();
@@ -1757,6 +2302,10 @@ fn run_all() {
     test_nethernet_countdown_and_dual_channel_isolation();
     test_nethernet_sctp_vtag_and_dtls_stun_hardening();
     test_bedrock_change_dimension_2666_wire_and_handler();
+    test_w13_bs07_world_audio_particle_2225_schemas();
+    test_w13_bs07_entity_motion_attrs_2225_schemas();
+    test_w13_bs07_containers_abilities_misc_2225_schemas();
+    test_w13b_02_bs07_wire_drift_fixes();
     print("[PASS] test_area02_bedrock_protocol");
 }
 

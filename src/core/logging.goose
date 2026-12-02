@@ -1,5 +1,10 @@
 // Structured timestamped console logger with lazy 2000-line TUI ring-buffer capture
 // and ANSI tag colorization (1:1 parity with LivingWorld internal/infrastructure/logging).
+//
+// Public invariants:
+// - Ring buffer is bounded to `RING_CAP = 2000` lines and `LINE_MAX = 320` bytes/line, allocated lazily (0 static BSS).
+// - `get_line(0)` returns the oldest retained line and `get_line(line_count() - 1)` the newest; out-of-range indices are no-ops.
+// - `take_dirty()` atomically reads and clears `ring_dirty`; stdout printing is suppressed while `tui_active == true`.
 namespace logging;
 
 import std;

@@ -696,6 +696,26 @@ static uint32_t lw_steel_default_workers(void) {
     return cores;
 }
 
+static uint32_t lw_steel_normalize_workers(uint32_t workers) {
+    if (workers == 0u) {
+        return lw_steel_default_workers();
+    }
+    if (workers > 8u) {
+        return 8u;
+    }
+    return workers;
+}
+
+static uint32_t lw_steel_normalize_cache(uint32_t cache_chunks) {
+    if (cache_chunks == 0u) {
+        return 256u;
+    }
+    if (cache_chunks < 64u) {
+        return 64u;
+    }
+    return cache_chunks;
+}
+
 bool lw_steel_init(int64_t seed, uint32_t workers, uint32_t cache_chunks, bool deterministic) {
     lw_steel_lock();
     if (!lw_steel_ensure_loaded_locked() || !g_fn_ctx_new || !g_fn_gen_chunk || !g_fn_ctx_free || !g_fn_buf_free) {
@@ -711,16 +731,8 @@ bool lw_steel_init(int64_t seed, uint32_t workers, uint32_t cache_chunks, bool d
         lw_steel_unlock();
         return true;
     }
-    if (workers == 0u) {
-        workers = lw_steel_default_workers();
-    } else if (workers > 8u) {
-        workers = 8u;
-    }
-    if (cache_chunks == 0u) {
-        cache_chunks = 256u;
-    } else if (cache_chunks < 64u) {
-        cache_chunks = 64u;
-    }
+    workers = lw_steel_normalize_workers(workers);
+    cache_chunks = lw_steel_normalize_cache(cache_chunks);
 
     bool init_ok = false;
     SteelBuffer dummy_buf;
@@ -741,6 +753,59 @@ bool lw_steel_init(int64_t seed, uint32_t workers, uint32_t cache_chunks, bool d
     lw_steel_record_success_locked();
     lw_steel_unlock();
     return true;
+}
+
+/* Thread-safe opaque per-worker context handle API (ICR-BS06-01), hardened with
+ * circuit-breaker gating and err_buf.failed leak protection (W13-BL08).
+ */
+uint64_t lw_steel_ctx_create(int64_t seed, uint32_t workers, uint32_t cache_chunks, bool deterministic) {
+    lw_steel_lock();
+    bool loaded = lw_steel_ensure_loaded_locked();
+    uint64_t now_ms = lw_steel_now_ms();
+    bool circuit_open = lw_steel_circuit_open_locked(now_ms);
+    lw_steel_ctx_new_fn f_new = g_fn_ctx_new;
+    lw_steel_ctx_free_fn f_cfree = g_fn_ctx_free;
+    lw_steel_buf_free_fn f_bfree = g_fn_buf_free;
+    lw_steel_unlock();
+    if (!loaded || circuit_open || !f_new || !f_cfree || !f_bfree) return 0u;
+
+    workers = lw_steel_normalize_workers(workers);
+    cache_chunks = lw_steel_normalize_cache(cache_chunks);
+    uint64_t t0 = lw_steel_now_ms();
+    SteelBuffer err_buf;
+    err_buf.data = NULL;
+    err_buf.len = 0u;
+    err_buf.failed = 0u;
+    SteelContext *ctx = f_new(seed, workers, cache_chunks, deterministic ? 1u : 0u, &err_buf);
+    uint64_t t1 = lw_steel_now_ms();
+    uint8_t init_failed = err_buf.failed;
+    if (err_buf.data != NULL) {
+        f_bfree(err_buf);
+    }
+    if (!ctx || init_failed != 0u) {
+        if (ctx != NULL) {
+            f_cfree(ctx);
+        }
+        bool timed_out = (t1 >= t0) && ((t1 - t0) >= (uint64_t)lw_steel_timeout_ms());
+        lw_steel_lock();
+        lw_steel_record_failure_locked(t1, timed_out);
+        lw_steel_unlock();
+        return 0u;
+    }
+    lw_steel_lock();
+    lw_steel_record_success_locked();
+    lw_steel_unlock();
+    return (uint64_t)(uintptr_t)ctx;
+}
+
+void lw_steel_ctx_destroy(uint64_t handle) {
+    if (handle == 0u) return;
+    lw_steel_lock();
+    lw_steel_ctx_free_fn f_cfree = g_fn_ctx_free;
+    lw_steel_unlock();
+    if (f_cfree) {
+        f_cfree((SteelContext *)(uintptr_t)handle);
+    }
 }
 
 static bool swg1_u16le(const uint8_t *buf, size_t len, size_t *pos, uint16_t *out) {
@@ -922,6 +987,63 @@ bool lw_steel_generate_chunk(int32_t cx, int32_t cz, lw_sb_sl_u16 out_blocks, lw
         return false;
     }
 
+    lw_steel_record_success_locked();
+    lw_steel_unlock();
+    return true;
+}
+
+bool lw_steel_ctx_generate_chunk(
+    uint64_t handle,
+    int32_t cx,
+    int32_t cz,
+    lw_sb_sl_u16 out_blocks,
+    lw_sb_sl_u8 out_biomes
+) {
+    if (handle == 0u) {
+        lw_steel_zero_outputs(out_blocks, out_biomes);
+        return false;
+    }
+    if (!out_blocks.data || out_blocks.len < (int64_t)LW_STEEL_BLOCK_COUNT) {
+        lw_steel_zero_outputs(out_blocks, out_biomes);
+        return false;
+    }
+    if (!out_biomes.data || out_biomes.len < (int64_t)LW_STEEL_BIOME_COUNT) {
+        lw_steel_zero_outputs(out_blocks, out_biomes);
+        return false;
+    }
+
+    lw_steel_lock();
+    bool circuit_open = lw_steel_circuit_open_locked(lw_steel_now_ms());
+    lw_steel_gen_chunk_fn f_gen = g_fn_gen_chunk;
+    lw_steel_buf_free_fn f_bfree = g_fn_buf_free;
+    lw_steel_unlock();
+    if (circuit_open || !f_gen || !f_bfree) {
+        lw_steel_zero_outputs(out_blocks, out_biomes);
+        return false;
+    }
+
+    uint64_t t0 = lw_steel_now_ms();
+    const SteelContext *ctx = (const SteelContext *)(uintptr_t)handle;
+    SteelBuffer buf = f_gen(ctx, cx, cz);
+    uint64_t t1 = lw_steel_now_ms();
+    bool timed_out = (t1 >= t0) && ((t1 - t0) >= (uint64_t)lw_steel_timeout_ms());
+
+    bool ok = false;
+    if (!buf.failed && buf.data != NULL && buf.len >= 8u && buf.len <= LW_STEEL_MAX_SWG1_BYTES) {
+        ok = lw_steel_decode_swg1(buf.data, buf.len, out_blocks.data, out_biomes.data);
+    }
+    if (buf.data != NULL) {
+        f_bfree(buf);
+    }
+    if (!ok) {
+        lw_steel_zero_outputs(out_blocks, out_biomes);
+        lw_steel_lock();
+        lw_steel_record_failure_locked(t1, timed_out);
+        lw_steel_unlock();
+        return false;
+    }
+
+    lw_steel_lock();
     lw_steel_record_success_locked();
     lw_steel_unlock();
     return true;

@@ -1,6 +1,10 @@
 // WG2: Exact Java 26.3 6D Multi-Noise Climate Sampling & Biome Parameter Selection.
 // Matches net.minecraft.world.level.biome.Climate (quantizeCoord, fitness, RTree/nearest search)
 // and canonical Minecraft 26.3 biome IDs (67 biomes, 0..66).
+//
+// Public invariants:
+// - Pure deterministic 6D fixed-point climate math (`CLIMATE_QUANTIZATION_FACTOR = 10000.0`); `climate_param_distance`
+//   and `climate_fitness` are always non-negative (`>= 0`).
 namespace worldgen;
 
 import std;

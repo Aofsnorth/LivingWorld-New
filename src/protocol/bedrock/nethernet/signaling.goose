@@ -1,5 +1,10 @@
 // Pure-Goose Bedrock 26.66 (Protocol 2225) NetherNet Operator Identity (P-384 ES384 JWT + RFC 8827),
 // SDP Answer Generation, Join Metadata, and Signaling Server Lifecycle.
+//
+// Invariants:
+// - Operator P-384 keypair (48 B priv + 96 B pub = 144 B) is persisted atomically at
+//   `config/nethernet_key.bin`; the cached self-signed X.509 DER cert (`<= 1024` B) binds DTLS
+//   `Certificate`, SDP `a=fingerprint:sha-256`, and BDS `1.26.66.1`-format `a=identity idp.domain=self`.
 namespace bedrock_proto;
 
 import std;
@@ -188,10 +193,6 @@ fn nethernet_start_with_advertise(bind_host: const u8[:], port: i32, advertise_i
         format(wmsg, "NetherNet HTTP signaling failed to bind TCP ", bind_host, ":", port);
         logging::warn("bedrock", wmsg);
     }
-}
-
-fn nethernet_start(bind_host: const u8[:], port: i32) {
-    nethernet_start_with_advertise(bind_host, port, "");
 }
 
 fn nethernet_stop() {

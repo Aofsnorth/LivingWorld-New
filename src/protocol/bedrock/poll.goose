@@ -57,6 +57,10 @@ fn disconnect_bedrock_peer(
     s.peers[peer_idx].cooldown_hud_step = -1;
     s.peers[peer_idx].pending_disconnect = false;
     s.peers[peer_idx].death_sent = false;
+    s.peers[peer_idx].current_dim = world::DIM_OVERWORLD;
+    s.peers[peer_idx].dim_change = ChangeDimensionState {};
+    s.peers[peer_idx].portal_ticks = 0;
+    s.peers[peer_idx].portal_cooldown = 0;
     s.peers[peer_idx].player_idx = -1;
     reset_peer_reasm(peer_idx);
     reset_peer_retx(peer_idx);
@@ -362,6 +366,7 @@ fn poll(
     // disconnect closed/timed-out peers (DTLS close_notify/fatal, SCTP shutdown/abort, or 20s idle),
     // initiate Bedrock death -> Respawn handshake on player death, and pace queued chunk delivery.
     tick_retx(s);
+    dtls_tick_sctp_retx(s);
     let now_ns = time_ns();
     for pi in s.peers.len {
         if !s.peers[pi].active { continue; }

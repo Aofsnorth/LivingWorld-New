@@ -3,8 +3,6 @@
 // with exact parent DAG, display metadata, canonical item icons, and XP rewards.
 namespace command;
 
-import gameplay.item;
-
 import command.advancement_data_story_nether;
 
 fn adv_spec_end(idx: i64) -> AdvancementSpec {

@@ -1,4 +1,8 @@
 // Canonical Minecraft 26.3 biome IDs, sea/lava constants, and structure locator metadata.
+//
+// Public invariants:
+// - Canonical Java 26.3 biome IDs form a dense `0..BIOME_COUNT - 1` (`0..66`, `67` biomes) registry order.
+// - Global height constants: `SEA_LEVEL = 63`, `LAVA_LEVEL = -54`, `SUPERFLAT_GROUND_Y = -61`, `SUPERFLAT_SPAWN_Y = -60`.
 namespace terrain;
 
 const SEA_LEVEL:          i32 = 63;

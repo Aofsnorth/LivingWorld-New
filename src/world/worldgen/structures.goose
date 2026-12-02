@@ -1,6 +1,10 @@
 // WG6 + WG7+WG8: Exact Java 26.3 Structure Placement (RandomSpread & ConcentricRings).
 // Parameters verified verbatim from official Java 26.3 server-26.3.jar
 // (`data/minecraft/worldgen/structure_set/*.json`, Data Pack 121.0).
+//
+// Public invariants:
+// - Pure deterministic placement math matching Java 26.3 `structure_set` JSONs (`spacing > separation >= 0`).
+// - Identical `(world_seed, rx, rz, spec)` always resolves to the exact same candidate `ChunkCoord`.
 namespace worldgen;
 
 import std;

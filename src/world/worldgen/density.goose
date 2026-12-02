@@ -2,6 +2,10 @@
 // Core nodes: constant, add, sub, mul, div, min, max, clamp, abs, square, cube,
 // half_negative, quarter_negative, squeeze, y_clamped_gradient, noise,
 // shift_a, shift_b, shifted_noise, spline, weird_scaled_sampler.
+//
+// Public invariants:
+// - Fixed-capacity inline DAG arena (`nodes[..128]`, `noises[..16]`, `spline_coord_nodes[..32]`) with zero heap allocation.
+// - Node references (`a`, `b`, `c`) must form an acyclic graph referencing valid previously pushed node indices.
 namespace worldgen;
 
 import std;

@@ -1,4 +1,8 @@
 // Edition-agnostic vanilla Minecraft 26.3 item registry (all 1,658 items) and flat ItemStack value type.
+//
+// Public invariants:
+// - Canonical item IDs (`u16`) span `0..1657` (`ITEM_AIR = 0`) backed by generated C table `lw_block_table_26_3.c`.
+// - `ItemStack` is a flat value type (`item_id`, `count`, `durability`) with zero heap/data-stack allocation.
 namespace item;
 
 import std;

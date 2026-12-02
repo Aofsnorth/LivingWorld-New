@@ -1,4 +1,8 @@
 // Nether (Y=0..127) and End (Y=0..255) dimension chunk generators.
+//
+// Public invariants:
+// - `dim_set` / `dim_set_if_air` silently ignore out-of-bounds `(lx, y, lz)` writes outside `[0..15] x [y_min..y_max]`.
+// - Spawn hub `[-32..31] x [-32..31]` always resolves to `BIOME_NETHER_WASTES`; fortress regions match `spec_nether_complexes()`.
 namespace terrain;
 
 import std;

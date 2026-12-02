@@ -95,12 +95,19 @@ fn tick_once(
             crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
             w.block_changes.clear();
         }
-        tick_falling_blocks_phase(rt, w, players, drop_store, java_srv);
+        tick_falling_blocks_phase(rt, w, players, mobs, drop_store, java_srv);
         if g_cracks.entries.len > 0 {
             crack::tick(g_cracks);
         }
         if has_online {
             tick_players_phase(rt, w, players, java_srv, online_cnt);
+            if rt.bedrock_srv.peers.len > 0 {
+                for pi in rt.bedrock_srv.peers.len {
+                    if rt.bedrock_srv.peers[pi].active && rt.bedrock_srv.peers[pi].spawned {
+                        let _ = bedrock_proto::tick_bedrock_portal_transition(rt.bedrock_srv, pi, w, players);
+                    }
+                }
+            }
         }
         if rt.bench_profile {
             let now = clock_ns();
@@ -157,6 +164,9 @@ fn tick_once(
         if rt.cfg.world.locator_bar && players.players.len >= 2 && java_srv.conns.len > 0 {
             let _ = crossplay::sync_locator_bar(java_srv, players, true);
         }
+    }
+    if world::async_chunk_gen_has_work() && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
+        let _ = world::tick_async_chunk_gen_default(w);
     }
     tick_maintenance_phase(rt, w, players, mobs, containers, perms, java_srv, has_online, tick_start_ns);
     if java_srv.conns.len > 0 {

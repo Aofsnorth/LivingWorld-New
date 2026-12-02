@@ -5,8 +5,6 @@ import std;
 import math;
 import gameplay.blocks;
 import world.world;
-import world.chunk;
-import entity.player;
 import entity.pathfind;
 import entity.sound;
 import entity.mob.types;

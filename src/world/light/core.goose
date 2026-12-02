@@ -1,4 +1,9 @@
 // Starlight-style lighting core types, reusable BFS scratch queues, fingerprinting, and 3x3 resolution.
+//
+// Public invariants:
+// - Global BFS scratch queues (`g_sky_q`, `g_blk_q`, `g_rem_q`, `g_emit_q`) are reused via `clear()` on every pass
+//   for allocation-free hot-path relighting (single-threaded simulation invariant).
+// - Light levels are bounded to `[0..15]`; `step_loss` always returns `>= 1`; `DX6`/`DY6`/`DZ6` follow `DIR_EAST..DIR_NORTH`.
 namespace light;
 
 import std;
@@ -60,14 +65,14 @@ fn light_fingerprint(c: chunk::Chunk&) -> u64 {
     var h: u64 = 14695981039346656037;
     let prime: u64 = 1099511628211;
     for s in chunk::SECTIONS {
-        let tag = c.light_secs[s];
-        if tag < 0 {
-            let uv = chunk::decode_uniform_light(tag) as u64;
+        let uni, uv = chunk::is_section_uniform_light(c, s);
+        if uni {
             h = (h ^ uv ^ ((s as u64) << 8)) * prime;
         } else {
+            let base = (s as i64) * 4096;
             var j: i64 = 0;
             while j < 4096 {
-                let v: u64 = chunk::get_light_sec_at(tag, j);
+                let v: u64 = chunk::get_light_idx(c, base + j);
                 h = (h ^ v) * prime;
                 j += 4;
             }

@@ -3,14 +3,16 @@
 // Campfire & Soul Campfire, Candles, Respawn Anchor, Bell, Jukebox, Dragon Egg, Sweet Berry Bush, Cave Vines,
 // Beehive & Bee Nest, End Portal Frame, Flower Pot & Potted Plants, Lectern, Chiseled Bookshelf, Redstone Ore,
 // Hoe tilling, Shovel pathing, Axe log stripping & copper de-waxing, Honeycomb copper waxing, and Workstation menus.
+//
+// Public invariants:
+// - `InteractResult` uses fixed inline 64-byte strings (`copy_str64` truncates silently); jukebox and lectern tables
+//   are bounded to 64 entries each and cleared via `reset_functional_state()`.
 namespace interact;
 
 import std;
 import math;
 import gameplay.blocks;
 import gameplay.item;
-import world.world;
-import world.weather;
 import world.redstone;
 
 struct InteractResult {

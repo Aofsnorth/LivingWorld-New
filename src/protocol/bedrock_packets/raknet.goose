@@ -1,4 +1,10 @@
 // RakNet FrameSet encoders/parsers, ACK/NACK, and Flate game batch framing.
+//
+// Invariants:
+// - `read_u24le` and `parse_frameset_frame` bounds-check `at` against `data.len` and return
+//   `ok == false` on truncated headers, invalid reliability bit lengths, or out-of-range slices.
+// - `write_raknet_ipv4_host` falls back cleanly to `127.0.0.1` on malformed IPv4 strings and
+//   bitwise-inverts all 4 octets per RakNet v11 wire format.
 namespace bedrock_packets;
 
 import std;

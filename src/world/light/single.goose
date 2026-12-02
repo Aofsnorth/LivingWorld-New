@@ -1,4 +1,8 @@
 // Standalone single-chunk 3D skylight and blocklight propagation.
+//
+// Public invariants:
+// - Operates strictly within `[0..15]` X/Z and `[MIN_Y..MAX_Y]` Y; clears reusable `g_sky_q`/`g_blk_q` before each pass.
+// - Downward sky=15 propagation through opacity-0 blocks incurs 0 attenuation; all other steps incur `>= 1`.
 namespace light;
 
 import std;

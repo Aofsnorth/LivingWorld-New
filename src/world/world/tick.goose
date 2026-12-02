@@ -1,4 +1,8 @@
 // World Manager time/day-night cycle, weather/sleep helpers, and main world tick loop.
+//
+// Public invariants:
+// - `set_daytime` normalizes `daytime` into `[0..DAY_LENGTH_TICKS - 1]`; `sky_darkness` returns bounded `[0..11]`.
+// - `is_simulation_paused` holds iff `tick_frozen && tick_step_remaining <= 0`; `skip_night_sleep` is a no-op outside valid sleep windows.
 namespace world;
 
 import std;
