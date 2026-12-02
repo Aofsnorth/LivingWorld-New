@@ -186,6 +186,7 @@
 | `src/native/data/lw_block_table_26_3.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/native/data/lw_java_26_3_sync.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/native/lw_crypto.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
+| `src/native/lw_crypto_asym.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/native/lw_dtls_crypto.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/native/lw_net.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/native/lw_net_transport.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |

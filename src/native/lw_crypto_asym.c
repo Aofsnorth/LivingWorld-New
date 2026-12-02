@@ -1,0 +1,1038 @@
+/*
+ * LivingWorld Native Online-Mode Crypto Shim - Asymmetric Public-Key (lw_crypto_asym.c)
+ *
+ * Self-contained portable C99 implementations (zero external dependencies):
+ *   - OS CSPRNG (Windows RtlGenRandom/BCryptGenRandom, POSIX /dev/urandom)
+ *   - Portable 32-bit limb BigInt & Montgomery modular arithmetic engine
+ *   - NIST P-384 (secp384r1) ECDH, ECDSA ES384 sign/verify, X.509 SPKI DER
+ *   - RSA-1024 keygen, X.509 SPKI DER, PKCS#1 v1.5 encrypt/decrypt (Java online-mode)
+ *
+ * Hashing (MD5/SHA-1/SHA-256/SHA-384), AES, and Base64 live in lw_crypto.c.
+ */
+
+#include "goose.h"
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+typedef struct {
+    const uint8_t *data;
+    int64_t len;
+} lw_csl_u8;
+
+/* Defined in lw_crypto.c (used by ECDSA ES384 sign/verify). */
+extern void lw_sha384_bytes(const uint8_t *data, int64_t len, uint8_t out[48]);
+
+/* ==================== OS CSPRNG ==================== */
+
+static bool lw_csprng_fill(uint8_t *buf, size_t len) {
+    if (len == 0) return true;
+#ifdef _WIN32
+    typedef BOOLEAN (WINAPI *pfn_RtlGenRandom)(PVOID, ULONG);
+    static pfn_RtlGenRandom fnRtl = NULL;
+    static int inited = 0;
+    if (!inited) {
+        inited = 1;
+        HMODULE adv = LoadLibraryA("advapi32.dll");
+        if (adv) fnRtl = (pfn_RtlGenRandom)GetProcAddress(adv, "SystemFunction036");
+    }
+    if (fnRtl && fnRtl(buf, (ULONG)len)) return true;
+
+    typedef LONG (WINAPI *pfn_BCryptGenRandom)(PVOID, PUCHAR, ULONG, ULONG);
+    static pfn_BCryptGenRandom fnBcr = NULL;
+    static int bcr_inited = 0;
+    if (!bcr_inited) {
+        bcr_inited = 1;
+        HMODULE bcr = LoadLibraryA("bcrypt.dll");
+        if (bcr) fnBcr = (pfn_BCryptGenRandom)GetProcAddress(bcr, "BCryptGenRandom");
+    }
+    if (fnBcr && fnBcr(NULL, buf, (ULONG)len, 2u /* BCRYPT_USE_SYSTEM_PREFERRED_RNG */) == 0) {
+        return true;
+    }
+    return false;
+#else
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return false;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, buf + got, len - got);
+        if (n <= 0) { close(fd); return false; }
+        got += (size_t)n;
+    }
+    close(fd);
+    return true;
+#endif
+}
+
+/* ==================== Portable 32-bit Limb BigInt & Montgomery Engine ==================== */
+/* Supports up to 32 limbs (1024 bits), zero __int128 dependency (MSVC/TCC/GCC/Clang clean). */
+
+#define BN_MAX_LIMBS 32
+
+static void bn_zero(uint32_t *a, int n) {
+    memset(a, 0, (size_t)n * sizeof(uint32_t));
+}
+
+static void bn_copy(uint32_t *dst, const uint32_t *src, int n) {
+    memcpy(dst, src, (size_t)n * sizeof(uint32_t));
+}
+
+static bool bn_is_zero(const uint32_t *a, int n) {
+    uint32_t acc = 0;
+    for (int i = 0; i < n; i++) acc |= a[i];
+    return acc == 0;
+}
+
+static int bn_cmp(const uint32_t *a, const uint32_t *b, int n) {
+    for (int i = n - 1; i >= 0; i--) {
+        if (a[i] < b[i]) return -1;
+        if (a[i] > b[i]) return 1;
+    }
+    return 0;
+}
+
+static uint32_t bn_add(uint32_t *r, const uint32_t *a, const uint32_t *b, int n) {
+    uint64_t carry = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t s = (uint64_t)a[i] + (uint64_t)b[i] + carry;
+        r[i] = (uint32_t)s;
+        carry = s >> 32;
+    }
+    return (uint32_t)carry;
+}
+
+static uint32_t bn_sub(uint32_t *r, const uint32_t *a, const uint32_t *b, int n) {
+    uint64_t borrow = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t diff = (uint64_t)a[i] - (uint64_t)b[i] - borrow;
+        r[i] = (uint32_t)diff;
+        borrow = (diff >> 63) & 1u;
+    }
+    return (uint32_t)borrow;
+}
+
+static void bn_from_be(uint32_t *dst, int n, const uint8_t *src, size_t len) {
+    bn_zero(dst, n);
+    size_t max_bytes = (size_t)n * 4;
+    if (len > max_bytes) {
+        src += (len - max_bytes);
+        len = max_bytes;
+    }
+    for (size_t i = 0; i < len; i++) {
+        size_t rev = len - 1 - i;
+        dst[rev / 4] |= ((uint32_t)src[i]) << ((rev % 4) * 8);
+    }
+}
+
+static void bn_to_be(uint8_t *dst, size_t len, const uint32_t *src, int n) {
+    memset(dst, 0, len);
+    for (size_t i = 0; i < len; i++) {
+        size_t rev = len - 1 - i;
+        size_t limb = rev / 4;
+        if ((int)limb < n) {
+            dst[i] = (uint8_t)((src[limb] >> ((rev % 4) * 8)) & 0xFFu);
+        }
+    }
+}
+
+static void bn_mod_add(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *m, int n) {
+    uint32_t c = bn_add(r, a, b, n);
+    if (c || bn_cmp(r, m, n) >= 0) {
+        bn_sub(r, r, m, n);
+    }
+}
+
+static void bn_mod_sub(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *m, int n) {
+    if (bn_sub(r, a, b, n)) {
+        bn_add(r, r, m, n);
+    }
+}
+
+/* Compute -m[0]^(-1) mod 2^32 for odd modulus m. */
+static uint32_t bn_mont_inv32(uint32_t m0) {
+    uint32_t x = 1;
+    for (int i = 0; i < 5; i++) {
+        x = x * (2u - m0 * x);
+    }
+    return 0u - x;
+}
+
+/* Compute R^2 mod m where R = 2^(32*n). */
+static void bn_mont_r2(uint32_t *r2, const uint32_t *m, int n) {
+    bn_zero(r2, n);
+    r2[0] = 1;
+    for (int i = 0; i < n * 64; i++) {
+        bn_mod_add(r2, r2, r2, m, n);
+    }
+}
+
+/* CIOS Montgomery multiplication: r = a * b * R^(-1) mod m. */
+static void bn_mont_mul(uint32_t *r, const uint32_t *a, const uint32_t *b,
+                        const uint32_t *m, uint32_t m_inv, int n) {
+    uint32_t t[BN_MAX_LIMBS + 2];
+    memset(t, 0, (size_t)(n + 2) * sizeof(uint32_t));
+    for (int i = 0; i < n; i++) {
+        uint64_t carry = 0;
+        uint64_t ai = a[i];
+        for (int j = 0; j < n; j++) {
+            uint64_t prod = (uint64_t)t[j] + ai * (uint64_t)b[j] + carry;
+            t[j] = (uint32_t)prod;
+            carry = prod >> 32;
+        }
+        uint64_t s1 = (uint64_t)t[n] + carry;
+        t[n] = (uint32_t)s1;
+        t[n + 1] = (uint32_t)(s1 >> 32);
+
+        uint32_t u = t[0] * m_inv;
+        uint64_t prod0 = (uint64_t)t[0] + (uint64_t)u * (uint64_t)m[0];
+        carry = prod0 >> 32;
+        for (int j = 1; j < n; j++) {
+            uint64_t prod = (uint64_t)t[j] + (uint64_t)u * (uint64_t)m[j] + carry;
+            t[j - 1] = (uint32_t)prod;
+            carry = prod >> 32;
+        }
+        uint64_t s2 = (uint64_t)t[n] + carry;
+        t[n - 1] = (uint32_t)s2;
+        t[n] = t[n + 1] + (uint32_t)(s2 >> 32);
+        t[n + 1] = 0;
+    }
+    if (t[n] || bn_cmp(t, m, n) >= 0) {
+        bn_sub(r, t, m, n);
+    } else {
+        bn_copy(r, t, n);
+    }
+}
+
+/* r = base^exp mod m (odd m). base, exp, m, r all n limbs. */
+static void bn_mod_exp(uint32_t *r, const uint32_t *base, const uint32_t *exp, int exp_limbs,
+                       const uint32_t *m, int n) {
+    uint32_t m_inv = bn_mont_inv32(m[0]);
+    uint32_t r2[BN_MAX_LIMBS], one[BN_MAX_LIMBS];
+    uint32_t acc[BN_MAX_LIMBS], bmont[BN_MAX_LIMBS], b_red[BN_MAX_LIMBS];
+    bn_mont_r2(r2, m, n);
+    bn_zero(one, n);
+    one[0] = 1;
+
+    /* Reduce base modulo m if base >= m (single subtraction suffices for base < 2m; loop for general). */
+    bn_copy(b_red, base, n);
+    while (bn_cmp(b_red, m, n) >= 0) bn_sub(b_red, b_red, m, n);
+
+    bn_mont_mul(acc, one, r2, m, m_inv, n);
+    bn_mont_mul(bmont, b_red, r2, m, m_inv, n);
+
+    int top_limb = exp_limbs - 1;
+    while (top_limb > 0 && exp[top_limb] == 0) top_limb--;
+    int top_bit = 31;
+    while (top_bit > 0 && ((exp[top_limb] >> top_bit) & 1u) == 0) top_bit--;
+
+    for (int i = top_limb; i >= 0; i--) {
+        int start_b = (i == top_limb) ? top_bit : 31;
+        for (int b = start_b; b >= 0; b--) {
+            bn_mont_mul(acc, acc, acc, m, m_inv, n);
+            if ((exp[i] >> b) & 1u) {
+                bn_mont_mul(acc, acc, bmont, m, m_inv, n);
+            }
+        }
+    }
+    bn_mont_mul(r, acc, one, m, m_inv, n);
+}
+
+/* ==================== NIST P-384 (secp384r1) ECDH & ECDSA ES384 ==================== */
+
+#define P384_LIMBS 12
+
+/* p = 2^384 - 2^128 - 2^96 + 2^32 - 1 (little-endian 32-bit limbs) */
+static const uint32_t k_p384_p[12] = {
+    0xffffffffu, 0x00000000u, 0x00000000u, 0xffffffffu,
+    0xfffffffeu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+    0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu
+};
+static const uint32_t k_p384_p_minus2[12] = {
+    0xfffffffdu, 0x00000000u, 0x00000000u, 0xffffffffu,
+    0xfffffffeu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+    0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu
+};
+/* n = group order */
+static const uint32_t k_p384_n[12] = {
+    0xccc52973u, 0xecec196au, 0x48b0a77au, 0x581a0db2u,
+    0xf4372ddfu, 0xc7634d81u, 0xffffffffu, 0xffffffffu,
+    0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu
+};
+static const uint32_t k_p384_n_minus2[12] = {
+    0xccc52971u, 0xecec196au, 0x48b0a77au, 0x581a0db2u,
+    0xf4372ddfu, 0xc7634d81u, 0xffffffffu, 0xffffffffu,
+    0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu
+};
+/* b = 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef */
+static const uint32_t k_p384_b[12] = {
+    0xd3ec2aefu, 0x2a85c8edu, 0x8a2ed19du, 0xc656398du,
+    0x5013875au, 0x0314088fu, 0xfe814112u, 0x181d9c6eu,
+    0xe3f82d19u, 0x988e056bu, 0xe23ee7e4u, 0xb3312fa7u
+};
+/* Gx = 0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7 */
+static const uint32_t k_p384_gx[12] = {
+    0x72760ab7u, 0x3a545e38u, 0xbf55296cu, 0x5502f25du,
+    0x82542a38u, 0x59f741e0u, 0x8ba79b98u, 0x6e1d3b62u,
+    0xf320ad74u, 0x8eb1c71eu, 0xbe8b0537u, 0xaa87ca22u
+};
+/* Gy = 0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f */
+static const uint32_t k_p384_gy[12] = {
+    0x90ea0e5fu, 0x7a431d7cu, 0x1d7e819du, 0x0a60b1ceu,
+    0xb5f0b8c0u, 0xe9da3113u, 0x289a147cu, 0xf8f41dbdu,
+    0x9292dc29u, 0x5d9e98bfu, 0x96262c6fu, 0x3617de4au
+};
+
+static int g_p384_mont_ready = 0;
+static uint32_t g_p384_pinv = 0;
+static uint32_t g_p384_pr2[12];
+static uint32_t g_p384_pone[12]; /* 1 in Montgomery form mod p */
+static uint32_t g_p384_ninv = 0;
+static uint32_t g_p384_nr2[12];
+
+static void p384_init_mont(void) {
+    if (g_p384_mont_ready) return;
+    g_p384_pinv = bn_mont_inv32(k_p384_p[0]);
+    bn_mont_r2(g_p384_pr2, k_p384_p, P384_LIMBS);
+    uint32_t one[12];
+    bn_zero(one, P384_LIMBS);
+    one[0] = 1;
+    bn_mont_mul(g_p384_pone, one, g_p384_pr2, k_p384_p, g_p384_pinv, P384_LIMBS);
+    g_p384_ninv = bn_mont_inv32(k_p384_n[0]);
+    bn_mont_r2(g_p384_nr2, k_p384_n, P384_LIMBS);
+    g_p384_mont_ready = 1;
+}
+
+static inline void fe_add(uint32_t r[12], const uint32_t a[12], const uint32_t b[12]) {
+    bn_mod_add(r, a, b, k_p384_p, P384_LIMBS);
+}
+static inline void fe_sub(uint32_t r[12], const uint32_t a[12], const uint32_t b[12]) {
+    bn_mod_sub(r, a, b, k_p384_p, P384_LIMBS);
+}
+static inline void fe_mul(uint32_t r[12], const uint32_t a[12], const uint32_t b[12]) {
+    bn_mont_mul(r, a, b, k_p384_p, g_p384_pinv, P384_LIMBS);
+}
+static inline void fe_sqr(uint32_t r[12], const uint32_t a[12]) {
+    bn_mont_mul(r, a, a, k_p384_p, g_p384_pinv, P384_LIMBS);
+}
+static void fe_to_mont(uint32_t r[12], const uint32_t a[12]) {
+    fe_mul(r, a, g_p384_pr2);
+}
+static void fe_from_mont(uint32_t r[12], const uint32_t a[12]) {
+    uint32_t one[12];
+    bn_zero(one, P384_LIMBS);
+    one[0] = 1;
+    fe_mul(r, a, one);
+}
+static void fe_inv_mont(uint32_t r[12], const uint32_t a_mont[12]) {
+    uint32_t acc[12];
+    bn_copy(acc, g_p384_pone, P384_LIMBS);
+    for (int i = 11; i >= 0; i--) {
+        for (int b = 31; b >= 0; b--) {
+            fe_sqr(acc, acc);
+            if ((k_p384_p_minus2[i] >> b) & 1u) {
+                fe_mul(acc, acc, a_mont);
+            }
+        }
+    }
+    bn_copy(r, acc, P384_LIMBS);
+}
+
+typedef struct {
+    uint32_t x[12];
+    uint32_t y[12];
+    uint32_t z[12];
+    bool inf;
+} p384_jac;
+
+/* Jacobian point doubling for a = -3 (EFD dbl-2001-b, in Montgomery domain). */
+static void p384_jac_dbl(p384_jac *r, const p384_jac *p) {
+    if (p->inf || bn_is_zero(p->y, 12)) { r->inf = true; return; }
+    uint32_t delta[12], gamma[12], beta[12], alpha[12];
+    uint32_t t1[12], t2[12], x3[12], y3[12], z3[12];
+
+    fe_sqr(delta, p->z);              /* delta = Z^2 */
+    fe_sqr(gamma, p->y);              /* gamma = Y^2 */
+    fe_mul(beta, p->x, gamma);        /* beta = X * gamma */
+
+    fe_sub(t1, p->x, delta);          /* X - delta */
+    fe_add(t2, p->x, delta);          /* X + delta */
+    fe_mul(alpha, t1, t2);            /* (X - delta)(X + delta) */
+    fe_add(t1, alpha, alpha);
+    fe_add(alpha, t1, alpha);         /* alpha = 3 * (X - delta) * (X + delta) */
+
+    fe_sqr(x3, alpha);
+    fe_add(t1, beta, beta);           /* 2*beta */
+    fe_add(t1, t1, t1);               /* 4*beta */
+    fe_add(t2, t1, t1);               /* 8*beta */
+    fe_sub(x3, x3, t2);               /* X3 = alpha^2 - 8*beta */
+
+    fe_add(z3, p->y, p->z);
+    fe_sqr(z3, z3);
+    fe_sub(z3, z3, gamma);
+    fe_sub(z3, z3, delta);            /* Z3 = (Y + Z)^2 - gamma - delta */
+
+    fe_sub(t1, t1, x3);               /* 4*beta - X3 */
+    fe_mul(y3, alpha, t1);            /* alpha*(4*beta - X3) */
+    fe_sqr(t2, gamma);                /* gamma^2 */
+    fe_add(t2, t2, t2);               /* 2*gamma^2 */
+    fe_add(t2, t2, t2);               /* 4*gamma^2 */
+    fe_add(t2, t2, t2);               /* 8*gamma^2 */
+    fe_sub(y3, y3, t2);               /* Y3 = alpha*(4*beta - X3) - 8*gamma^2 */
+
+    bn_copy(r->x, x3, 12);
+    bn_copy(r->y, y3, 12);
+    bn_copy(r->z, z3, 12);
+    r->inf = false;
+}
+
+/* Jacobian point addition (EFD add-2007-bl, in Montgomery domain). */
+static void p384_jac_add(p384_jac *r, const p384_jac *p, const p384_jac *q) {
+    if (p->inf) { *r = *q; return; }
+    if (q->inf) { *r = *p; return; }
+    uint32_t z1z1[12], z2z2[12], u1[12], u2[12], s1[12], s2[12];
+    uint32_t h[12], i[12], j[12], rr[12], v[12], t1[12], t2[12];
+    uint32_t x3[12], y3[12], z3[12];
+
+    fe_sqr(z1z1, p->z);
+    fe_sqr(z2z2, q->z);
+    fe_mul(u1, p->x, z2z2);
+    fe_mul(u2, q->x, z1z1);
+    fe_mul(t1, q->z, z2z2);
+    fe_mul(s1, p->y, t1);
+    fe_mul(t2, p->z, z1z1);
+    fe_mul(s2, q->y, t2);
+
+    fe_sub(h, u2, u1);
+    fe_sub(t1, s2, s1);
+    if (bn_is_zero(h, 12)) {
+        if (bn_is_zero(t1, 12)) {
+            p384_jac_dbl(r, p);
+        } else {
+            r->inf = true;
+        }
+        return;
+    }
+
+    fe_add(i, h, h);
+    fe_sqr(i, i);                     /* I = (2*H)^2 */
+    fe_mul(j, h, i);                  /* J = H*I */
+    fe_add(rr, t1, t1);               /* r = 2*(S2 - S1) */
+    fe_mul(v, u1, i);                 /* V = U1*I */
+
+    fe_sqr(x3, rr);
+    fe_sub(x3, x3, j);
+    fe_add(t2, v, v);
+    fe_sub(x3, x3, t2);               /* X3 = r^2 - J - 2*V */
+
+    fe_sub(t2, v, x3);
+    fe_mul(y3, rr, t2);
+    fe_mul(t1, s1, j);
+    fe_add(t1, t1, t1);
+    fe_sub(y3, y3, t1);               /* Y3 = r*(V - X3) - 2*S1*J */
+
+    fe_add(z3, p->z, q->z);
+    fe_sqr(z3, z3);
+    fe_sub(z3, z3, z1z1);
+    fe_sub(z3, z3, z2z2);
+    fe_mul(z3, z3, h);                /* Z3 = ((Z1 + Z2)^2 - Z1Z1 - Z2Z2)*H */
+
+    bn_copy(r->x, x3, 12);
+    bn_copy(r->y, y3, 12);
+    bn_copy(r->z, z3, 12);
+    r->inf = false;
+}
+
+static bool p384_jac_to_affine(uint32_t out_x[12], uint32_t out_y[12], const p384_jac *p) {
+    if (p->inf || bn_is_zero(p->z, 12)) return false;
+    uint32_t zinv[12], zinv2[12], zinv3[12], xm[12], ym[12];
+    fe_inv_mont(zinv, p->z);
+    fe_sqr(zinv2, zinv);
+    fe_mul(zinv3, zinv2, zinv);
+    fe_mul(xm, p->x, zinv2);
+    fe_mul(ym, p->y, zinv3);
+    fe_from_mont(out_x, xm);
+    fe_from_mont(out_y, ym);
+    return true;
+}
+
+static bool p384_on_curve(const uint32_t x[12], const uint32_t y[12]) {
+    if (bn_cmp(x, k_p384_p, 12) >= 0 || bn_cmp(y, k_p384_p, 12) >= 0) return false;
+    p384_init_mont();
+    uint32_t xm[12], ym[12], bm[12], lhs[12], rhs[12], x3[12], tx[12];
+    fe_to_mont(xm, x);
+    fe_to_mont(ym, y);
+    fe_to_mont(bm, k_p384_b);
+    fe_sqr(lhs, ym);          /* y^2 */
+    fe_sqr(rhs, xm);
+    fe_mul(x3, rhs, xm);      /* x^3 */
+    fe_add(tx, xm, xm);
+    fe_add(tx, tx, xm);       /* 3x */
+    fe_sub(rhs, x3, tx);      /* x^3 - 3x */
+    fe_add(rhs, rhs, bm);     /* x^3 - 3x + b */
+    return bn_cmp(lhs, rhs, 12) == 0;
+}
+
+static bool p384_scalar_mul(uint32_t out_x[12], uint32_t out_y[12],
+                            const uint32_t k[12], const uint32_t px[12], const uint32_t py[12]) {
+    p384_init_mont();
+    p384_jac base, acc;
+    fe_to_mont(base.x, px);
+    fe_to_mont(base.y, py);
+    bn_copy(base.z, g_p384_pone, 12);
+    base.inf = false;
+    acc.inf = true;
+
+    for (int i = 11; i >= 0; i--) {
+        for (int b = 31; b >= 0; b--) {
+            p384_jac_dbl(&acc, &acc);
+            if ((k[i] >> b) & 1u) {
+                p384_jac_add(&acc, &acc, &base);
+            }
+        }
+    }
+    return p384_jac_to_affine(out_x, out_y, &acc);
+}
+
+static bool p384_random_scalar(uint32_t k[12]) {
+    uint8_t raw[48];
+    for (int tries = 0; tries < 64; tries++) {
+        if (!lw_csprng_fill(raw, 48)) return false;
+        bn_from_be(k, 12, raw, 48);
+        if (!bn_is_zero(k, 12) && bn_cmp(k, k_p384_n, 12) < 0) return true;
+    }
+    return false;
+}
+
+/* Generates NIST P-384 keypair: appends 48-byte private scalar to priv_out and 96-byte (X||Y) to pub_out. */
+bool lw_p384_keygen(gs_rref priv_out, gs_rref pub_out) {
+    uint32_t d[12], qx[12], qy[12];
+    if (!p384_random_scalar(d)) return false;
+    if (!p384_scalar_mul(qx, qy, d, k_p384_gx, k_p384_gy)) return false;
+    uint8_t d_be[48], pub_be[96];
+    bn_to_be(d_be, 48, d, 12);
+    bn_to_be(pub_be, 48, qx, 12);
+    bn_to_be(pub_be + 48, 48, qy, 12);
+    gs_bld_append(priv_out, d_be, 48);
+    gs_bld_append(pub_out, pub_be, 96);
+    return true;
+}
+
+/* Exact 24-byte X.509 SubjectPublicKeyInfo prefix for uncompressed NIST P-384 (secp384r1) point. */
+static const uint8_t k_p384_spki_prefix[24] = {
+    0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86,
+    0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b,
+    0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00, 0x04
+};
+
+bool lw_p384_pub_to_spki(lw_csl_u8 pub96, gs_rref der_out) {
+    if (pub96.len != 96) return false;
+    uint8_t der[120];
+    memcpy(der, k_p384_spki_prefix, 24);
+    memcpy(der + 24, pub96.data, 96);
+    gs_bld_append(der_out, der, 120);
+    return true;
+}
+
+bool lw_p384_spki_to_pub(lw_csl_u8 der120, gs_rref pub_out) {
+    if (der120.len != 120) return false;
+    if (memcmp(der120.data, k_p384_spki_prefix, 24) != 0) return false;
+    uint32_t qx[12], qy[12];
+    bn_from_be(qx, 12, der120.data + 24, 48);
+    bn_from_be(qy, 12, der120.data + 72, 48);
+    if (!p384_on_curve(qx, qy)) return false;
+    gs_bld_append(pub_out, der120.data + 24, 96);
+    return true;
+}
+
+/* Computes 48-byte ECDH shared secret (X coordinate of priv * peer_pub). peer_pub may be 96B raw (X||Y) or 120B SPKI DER. */
+bool lw_p384_shared_secret(lw_csl_u8 priv48, lw_csl_u8 peer_pub, gs_rref secret_out) {
+    if (priv48.len != 48) return false;
+    const uint8_t *xy = NULL;
+    if (peer_pub.len == 96) {
+        xy = peer_pub.data;
+    } else if (peer_pub.len == 120 && memcmp(peer_pub.data, k_p384_spki_prefix, 24) == 0) {
+        xy = peer_pub.data + 24;
+    } else if (peer_pub.len == 97 && peer_pub.data[0] == 0x04) {
+        xy = peer_pub.data + 1;
+    } else {
+        return false;
+    }
+
+    uint32_t d[12], qx[12], qy[12], sx[12], sy[12];
+    bn_from_be(d, 12, priv48.data, 48);
+    if (bn_is_zero(d, 12) || bn_cmp(d, k_p384_n, 12) >= 0) return false;
+    bn_from_be(qx, 12, xy, 48);
+    bn_from_be(qy, 12, xy + 48, 48);
+    if (!p384_on_curve(qx, qy)) return false;
+    if (!p384_scalar_mul(sx, sy, d, qx, qy)) return false;
+
+    uint8_t sec[48];
+    bn_to_be(sec, 48, sx, 12);
+    gs_bld_append(secret_out, sec, 48);
+    return true;
+}
+
+static void sc_mul(uint32_t r[12], const uint32_t a[12], const uint32_t b[12]) {
+    uint32_t am[12], bm[12], rm[12], one[12];
+    bn_zero(one, 12);
+    one[0] = 1;
+    bn_mont_mul(am, a, g_p384_nr2, k_p384_n, g_p384_ninv, 12);
+    bn_mont_mul(bm, b, g_p384_nr2, k_p384_n, g_p384_ninv, 12);
+    bn_mont_mul(rm, am, bm, k_p384_n, g_p384_ninv, 12);
+    bn_mont_mul(r, rm, one, k_p384_n, g_p384_ninv, 12);
+}
+
+static void sc_inv(uint32_t r[12], const uint32_t a[12]) {
+    bn_mod_exp(r, a, k_p384_n_minus2, 12, k_p384_n, 12);
+}
+
+/* Signs message using ECDSA P-384 + SHA-384, appending 96-byte JWS ES384 (R || S) raw signature. */
+bool lw_p384_sign_es384(lw_csl_u8 priv48, lw_csl_u8 msg, gs_rref sig_out) {
+    if (priv48.len != 48 || msg.len < 0) return false;
+    p384_init_mont();
+    uint32_t d[12];
+    bn_from_be(d, 12, priv48.data, 48);
+    if (bn_is_zero(d, 12) || bn_cmp(d, k_p384_n, 12) >= 0) return false;
+
+    uint8_t hash[48];
+    lw_sha384_bytes(msg.data, msg.len, hash);
+    uint32_t z[12];
+    bn_from_be(z, 12, hash, 48);
+    while (bn_cmp(z, k_p384_n, 12) >= 0) bn_sub(z, z, k_p384_n, 12);
+
+    for (int attempt = 0; attempt < 16; attempt++) {
+        uint32_t k[12], rx[12], ry[12], r[12], s[12], kinv[12], rd[12], sum[12];
+        if (!p384_random_scalar(k)) return false;
+        if (!p384_scalar_mul(rx, ry, k, k_p384_gx, k_p384_gy)) continue;
+        bn_copy(r, rx, 12);
+        while (bn_cmp(r, k_p384_n, 12) >= 0) bn_sub(r, r, k_p384_n, 12);
+        if (bn_is_zero(r, 12)) continue;
+
+        sc_mul(rd, r, d);
+        bn_mod_add(sum, z, rd, k_p384_n, 12);
+        sc_inv(kinv, k);
+        sc_mul(s, kinv, sum);
+        if (bn_is_zero(s, 12)) continue;
+
+        uint8_t sig[96];
+        bn_to_be(sig, 48, r, 12);
+        bn_to_be(sig + 48, 48, s, 12);
+        gs_bld_append(sig_out, sig, 96);
+        return true;
+    }
+    return false;
+}
+
+/* Verifies 96-byte raw JWS ES384 (R || S) signature against 96B raw pubkey or 120B SPKI DER. */
+bool lw_p384_verify_es384(lw_csl_u8 pub, lw_csl_u8 msg, lw_csl_u8 sig96) {
+    if (sig96.len != 96 || msg.len < 0) return false;
+    const uint8_t *xy = NULL;
+    if (pub.len == 96) xy = pub.data;
+    else if (pub.len == 120 && memcmp(pub.data, k_p384_spki_prefix, 24) == 0) xy = pub.data + 24;
+    else return false;
+
+    p384_init_mont();
+    uint32_t qx[12], qy[12], r[12], s[12];
+    bn_from_be(qx, 12, xy, 48);
+    bn_from_be(qy, 12, xy + 48, 48);
+    if (!p384_on_curve(qx, qy)) return false;
+
+    bn_from_be(r, 12, sig96.data, 48);
+    bn_from_be(s, 12, sig96.data + 48, 48);
+    if (bn_is_zero(r, 12) || bn_cmp(r, k_p384_n, 12) >= 0) return false;
+    if (bn_is_zero(s, 12) || bn_cmp(s, k_p384_n, 12) >= 0) return false;
+
+    uint8_t hash[48];
+    lw_sha384_bytes(msg.data, msg.len, hash);
+    uint32_t z[12], w[12], u1[12], u2[12];
+    bn_from_be(z, 12, hash, 48);
+    while (bn_cmp(z, k_p384_n, 12) >= 0) bn_sub(z, z, k_p384_n, 12);
+
+    sc_inv(w, s);
+    sc_mul(u1, z, w);
+    sc_mul(u2, r, w);
+
+    uint32_t p1x[12], p1y[12], p2x[12], p2y[12];
+    bool ok1 = p384_scalar_mul(p1x, p1y, u1, k_p384_gx, k_p384_gy);
+    bool ok2 = p384_scalar_mul(p2x, p2y, u2, qx, qy);
+    p384_jac j1, j2, jsum;
+    j1.inf = !ok1;
+    if (ok1) { fe_to_mont(j1.x, p1x); fe_to_mont(j1.y, p1y); bn_copy(j1.z, g_p384_pone, 12); }
+    j2.inf = !ok2;
+    if (ok2) { fe_to_mont(j2.x, p2x); fe_to_mont(j2.y, p2y); bn_copy(j2.z, g_p384_pone, 12); }
+    p384_jac_add(&jsum, &j1, &j2);
+
+    uint32_t rx[12], ry[12];
+    if (!p384_jac_to_affine(rx, ry, &jsum)) return false;
+    while (bn_cmp(rx, k_p384_n, 12) >= 0) bn_sub(rx, rx, k_p384_n, 12);
+    return bn_cmp(rx, r, 12) == 0;
+}
+
+/* ==================== RSA-1024 Keygen, SPKI DER & PKCS#1 v1.5 ==================== */
+/*
+ * Serialized RSA-1024 private key blob (448 bytes, big-endian):
+ *   N (128B) || p (64B) || q (64B) || dp (64B) || dq (64B) || qinv (64B)
+ * Serialized RSA-1024 X.509 SubjectPublicKeyInfo DER (162 bytes, e = 65537):
+ *   exact match with Go x509.MarshalPKIXPublicKey on a 1024-bit RSA key.
+ */
+
+#define RSA_HALF_LIMBS 16
+#define RSA_FULL_LIMBS 32
+
+static const uint16_t k_small_primes[128] = {
+    3,5,7,11,13,17,19,23,29,31,37,41,43,47,53,59,
+    61,67,71,73,79,83,89,97,101,103,107,109,113,127,131,137,
+    139,149,151,157,163,167,173,179,181,191,193,197,199,211,223,227,
+    229,233,239,241,251,257,263,269,271,277,281,283,293,307,311,313,
+    317,331,337,347,349,353,359,367,373,379,383,389,397,401,409,419,
+    421,431,433,439,443,449,457,461,463,467,479,487,491,499,503,509,
+    521,523,541,547,557,563,569,571,577,587,593,599,601,607,613,617,
+    619,631,641,643,647,653,659,661,673,677,683,691,701,709,719,727
+};
+
+static uint32_t bn_mod_u32(const uint32_t *a, int n, uint32_t d) {
+    uint64_t rem = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        rem = ((rem << 32) | (uint64_t)a[i]) % (uint64_t)d;
+    }
+    return (uint32_t)rem;
+}
+
+static void bn_add_u32(uint32_t *a, int n, uint32_t v) {
+    uint64_t carry = v;
+    for (int i = 0; i < n && carry > 0; i++) {
+        uint64_t s = (uint64_t)a[i] + carry;
+        a[i] = (uint32_t)s;
+        carry = s >> 32;
+    }
+}
+
+static void bn_shr1(uint32_t *a, int n) {
+    uint32_t carry = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        uint32_t next = a[i] & 1u;
+        a[i] = (a[i] >> 1) | (carry << 31);
+        carry = next;
+    }
+}
+
+/* Compute exact schoolbook product c[2*n] = a[n] * b[n]. */
+static void bn_mul_full(uint32_t *c, const uint32_t *a, const uint32_t *b, int n) {
+    bn_zero(c, n * 2);
+    for (int i = 0; i < n; i++) {
+        uint64_t carry = 0;
+        uint64_t ai = a[i];
+        for (int j = 0; j < n; j++) {
+            uint64_t prod = (uint64_t)c[i + j] + ai * (uint64_t)b[j] + carry;
+            c[i + j] = (uint32_t)prod;
+            carry = prod >> 32;
+        }
+        c[i + n] = (uint32_t)carry;
+    }
+}
+
+/* Reduce a[2*n] modulo m[n] -> r[n] using shift-and-subtract (only used for CRT setup/decrypt). */
+static void bn_mod_2n(uint32_t *r, const uint32_t *a, const uint32_t *m, int n) {
+    bn_zero(r, n);
+    for (int i = 2 * n - 1; i >= 0; i--) {
+        for (int b = 31; b >= 0; b--) {
+            /* r = (r << 1) | bit */
+            uint32_t top = (r[n - 1] >> 31) & 1u;
+            for (int k = n - 1; k > 0; k--) {
+                r[k] = (r[k] << 1) | (r[k - 1] >> 31);
+            }
+            r[0] = (r[0] << 1) | ((a[i] >> b) & 1u);
+            if (top || bn_cmp(r, m, n) >= 0) {
+                bn_sub(r, r, m, n);
+            }
+        }
+    }
+}
+
+/* Compute e^(-1) mod phi for e = 65537 using extended binary GCD (phi is even, e is odd). */
+static bool bn_inv_e65537(uint32_t *d_out, const uint32_t *phi, int n) {
+    /* Since e = 65537 is prime, if phi % 65537 == 0 then no inverse exists. */
+    uint32_t r0 = bn_mod_u32(phi, n, 65537u);
+    if (r0 == 0) return false;
+    /* Find k in 1..65536 such that (1 + k * phi) is divisible by 65537:
+     * 1 + k * r0 == 0 (mod 65537) => k == -r0^(-1) mod 65537. */
+    uint32_t inv_r0 = 1;
+    uint32_t base = r0, exp = 65535u; /* 65537 is prime -> r0^(65535) = r0^(-1) mod 65537 */
+    while (exp > 0) {
+        if (exp & 1u) inv_r0 = (uint32_t)(((uint64_t)inv_r0 * base) % 65537ULL);
+        base = (uint32_t)(((uint64_t)base * base) % 65537ULL);
+        exp >>= 1;
+    }
+    uint32_t k = (65537u - inv_r0) % 65537u;
+    if (k == 0) return false;
+
+    /* Compute (k * phi + 1) / 65537 exactly! */
+    uint32_t tmp[BN_MAX_LIMBS + 1];
+    uint64_t carry = 1;
+    for (int i = 0; i < n; i++) {
+        uint64_t prod = (uint64_t)phi[i] * (uint64_t)k + carry;
+        tmp[i] = (uint32_t)prod;
+        carry = prod >> 32;
+    }
+    tmp[n] = (uint32_t)carry;
+
+    uint64_t rem = 0;
+    for (int i = n; i >= 0; i--) {
+        uint64_t cur = (rem << 32) | (uint64_t)tmp[i];
+        uint64_t q = cur / 65537ULL;
+        rem = cur % 65537ULL;
+        if (i < n) d_out[i] = (uint32_t)q;
+    }
+    return rem == 0;
+}
+
+static bool bn_is_probable_prime(const uint32_t *cand, int n) {
+    static const uint32_t bases[8] = { 2, 3, 5, 7, 11, 13, 17, 19 };
+    uint32_t one[BN_MAX_LIMBS], n_minus1[BN_MAX_LIMBS], d[BN_MAX_LIMBS];
+    bn_zero(one, n); one[0] = 1;
+    bn_sub(n_minus1, cand, one, n);
+    bn_copy(d, n_minus1, n);
+    int s = 0;
+    while ((d[0] & 1u) == 0) {
+        bn_shr1(d, n);
+        s++;
+    }
+
+    uint32_t m_inv = bn_mont_inv32(cand[0]);
+    uint32_t r2[BN_MAX_LIMBS], one_m[BN_MAX_LIMBS], nm1_m[BN_MAX_LIMBS];
+    bn_mont_r2(r2, cand, n);
+    bn_mont_mul(one_m, one, r2, cand, m_inv, n);
+    bn_mont_mul(nm1_m, n_minus1, r2, cand, m_inv, n);
+
+    int top_limb = n - 1;
+    while (top_limb > 0 && d[top_limb] == 0) top_limb--;
+    int top_bit = 31;
+    while (top_bit > 0 && ((d[top_limb] >> top_bit) & 1u) == 0) top_bit--;
+
+    for (int bi = 0; bi < 8; bi++) {
+        uint32_t a[BN_MAX_LIMBS], am[BN_MAX_LIMBS], x[BN_MAX_LIMBS];
+        bn_zero(a, n);
+        a[0] = bases[bi];
+        bn_mont_mul(am, a, r2, cand, m_inv, n);
+        bn_copy(x, one_m, n);
+        for (int i = top_limb; i >= 0; i--) {
+            int sb = (i == top_limb) ? top_bit : 31;
+            for (int b = sb; b >= 0; b--) {
+                bn_mont_mul(x, x, x, cand, m_inv, n);
+                if ((d[i] >> b) & 1u) {
+                    bn_mont_mul(x, x, am, cand, m_inv, n);
+                }
+            }
+        }
+        if (bn_cmp(x, one_m, n) == 0 || bn_cmp(x, nm1_m, n) == 0) continue;
+        bool composite = true;
+        for (int r = 1; r < s; r++) {
+            bn_mont_mul(x, x, x, cand, m_inv, n);
+            if (bn_cmp(x, nm1_m, n) == 0) { composite = false; break; }
+        }
+        if (composite) return false;
+    }
+    return true;
+}
+
+static bool rsa_gen_prime512(uint32_t p[RSA_HALF_LIMBS]) {
+    uint8_t raw[64];
+    for (int outer = 0; outer < 64; outer++) {
+        if (!lw_csprng_fill(raw, 64)) return false;
+        raw[0] |= 0xC0u;  /* Ensure top two bits set so p*q is strictly 1024 bits */
+        raw[63] |= 0x01u; /* Odd */
+        bn_from_be(p, RSA_HALF_LIMBS, raw, 64);
+
+        uint16_t rems[128];
+        for (int i = 0; i < 128; i++) rems[i] = (uint16_t)bn_mod_u32(p, RSA_HALF_LIMBS, k_small_primes[i]);
+
+        for (uint32_t step = 0; step < 4096; step++) {
+            bool div = false;
+            for (int i = 0; i < 128; i++) {
+                if (rems[i] == 0) { div = true; break; }
+            }
+            if (!div) {
+                /* Ensure (p - 1) is coprime to e = 65537 */
+                if (bn_mod_u32(p, RSA_HALF_LIMBS, 65537u) != 1u) {
+                    if (bn_is_probable_prime(p, RSA_HALF_LIMBS)) {
+                        return true;
+                    }
+                }
+            }
+            bn_add_u32(p, RSA_HALF_LIMBS, 2u);
+            for (int i = 0; i < 128; i++) {
+                uint32_t v = (uint32_t)rems[i] + 2u;
+                if (v >= k_small_primes[i]) v -= k_small_primes[i];
+                rems[i] = (uint16_t)v;
+            }
+        }
+    }
+    return false;
+}
+
+static const uint8_t k_rsa1024_spki_hdr[29] = {
+    0x30, 0x81, 0x9f, 0x30, 0x0d, 0x06, 0x09, 0x2a,
+    0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01,
+    0x05, 0x00, 0x03, 0x81, 0x8d, 0x00, 0x30, 0x81,
+    0x89, 0x02, 0x81, 0x81, 0x00
+};
+static const uint8_t k_rsa1024_spki_trl[5] = {
+    0x02, 0x03, 0x01, 0x00, 0x01
+};
+
+/* Generates an RSA-1024 keypair: appends 448B private CRT blob to priv_out and 162B SPKI DER to pub_der_out. */
+bool lw_rsa1024_keygen(gs_rref priv_out, gs_rref pub_der_out) {
+    uint32_t p[RSA_HALF_LIMBS], q[RSA_HALF_LIMBS], n[RSA_FULL_LIMBS];
+    uint32_t pm1[RSA_HALF_LIMBS], qm1[RSA_HALF_LIMBS];
+    uint32_t dp[RSA_HALF_LIMBS], dq[RSA_HALF_LIMBS], qinv[RSA_HALF_LIMBS];
+    uint32_t one[RSA_HALF_LIMBS], two[RSA_HALF_LIMBS], pm2[RSA_HALF_LIMBS];
+    bn_zero(one, RSA_HALF_LIMBS); one[0] = 1;
+    bn_zero(two, RSA_HALF_LIMBS); two[0] = 2;
+
+    for (int tries = 0; tries < 8; tries++) {
+        if (!rsa_gen_prime512(p)) return false;
+        if (!rsa_gen_prime512(q)) return false;
+        if (bn_cmp(p, q, RSA_HALF_LIMBS) == 0) continue;
+        if (bn_cmp(p, q, RSA_HALF_LIMBS) < 0) {
+            uint32_t tmp[RSA_HALF_LIMBS];
+            bn_copy(tmp, p, RSA_HALF_LIMBS);
+            bn_copy(p, q, RSA_HALF_LIMBS);
+            bn_copy(q, tmp, RSA_HALF_LIMBS);
+        }
+        bn_mul_full(n, p, q, RSA_HALF_LIMBS);
+        if ((n[RSA_FULL_LIMBS - 1] & 0x80000000u) == 0) continue;
+
+        bn_sub(pm1, p, one, RSA_HALF_LIMBS);
+        bn_sub(qm1, q, one, RSA_HALF_LIMBS);
+        if (!bn_inv_e65537(dp, pm1, RSA_HALF_LIMBS)) continue;
+        if (!bn_inv_e65537(dq, qm1, RSA_HALF_LIMBS)) continue;
+
+        /* qinv = q^(-1) mod p = q^(p - 2) mod p (Fermat's Little Theorem since p is prime!) */
+        bn_sub(pm2, p, two, RSA_HALF_LIMBS);
+        bn_mod_exp(qinv, q, pm2, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
+
+        uint8_t priv[448];
+        bn_to_be(priv + 0,   128, n,    RSA_FULL_LIMBS);
+        bn_to_be(priv + 128, 64,  p,    RSA_HALF_LIMBS);
+        bn_to_be(priv + 192, 64,  q,    RSA_HALF_LIMBS);
+        bn_to_be(priv + 256, 64,  dp,   RSA_HALF_LIMBS);
+        bn_to_be(priv + 320, 64,  dq,   RSA_HALF_LIMBS);
+        bn_to_be(priv + 384, 64,  qinv, RSA_HALF_LIMBS);
+
+        uint8_t der[162];
+        memcpy(der, k_rsa1024_spki_hdr, 29);
+        memcpy(der + 29, priv, 128);
+        memcpy(der + 157, k_rsa1024_spki_trl, 5);
+
+        gs_bld_append(priv_out, priv, 448);
+        gs_bld_append(pub_der_out, der, 162);
+        return true;
+    }
+    return false;
+}
+
+/* Encrypts plain (<= 117 bytes) using RSA-1024 PKCS#1 v1.5 and 162B SPKI DER (or 128B raw N). */
+bool lw_rsa1024_pkcs1_encrypt(lw_csl_u8 pub, lw_csl_u8 plain, gs_rref cipher_out) {
+    if (plain.len < 0 || plain.len > 117) return false;
+    const uint8_t *n_bytes = NULL;
+    if (pub.len == 162 && memcmp(pub.data, k_rsa1024_spki_hdr, 29) == 0 &&
+        memcmp(pub.data + 157, k_rsa1024_spki_trl, 5) == 0) {
+        n_bytes = pub.data + 29;
+    } else if (pub.len == 128) {
+        n_bytes = pub.data;
+    } else {
+        return false;
+    }
+
+    uint8_t em[128];
+    em[0] = 0x00;
+    em[1] = 0x02;
+    size_t ps_len = (size_t)(128 - 3 - plain.len);
+    for (size_t i = 0; i < ps_len; i++) {
+        uint8_t b = 0;
+        while (b == 0) {
+            if (!lw_csprng_fill(&b, 1)) return false;
+        }
+        em[2 + i] = b;
+    }
+    em[2 + ps_len] = 0x00;
+    if (plain.len > 0) memcpy(em + 3 + ps_len, plain.data, (size_t)plain.len);
+
+    uint32_t m[RSA_FULL_LIMBS], n[RSA_FULL_LIMBS], c[RSA_FULL_LIMBS], e_val[1];
+    bn_from_be(m, RSA_FULL_LIMBS, em, 128);
+    bn_from_be(n, RSA_FULL_LIMBS, n_bytes, 128);
+    if ((n[0] & 1u) == 0 || (n[RSA_FULL_LIMBS - 1] & 0x80000000u) == 0) return false;
+    if (bn_cmp(m, n, RSA_FULL_LIMBS) >= 0) return false;
+    e_val[0] = 65537u;
+    bn_mod_exp(c, m, e_val, 1, n, RSA_FULL_LIMBS);
+
+    uint8_t out_c[128];
+    bn_to_be(out_c, 128, c, RSA_FULL_LIMBS);
+    gs_bld_append(cipher_out, out_c, 128);
+    return true;
+}
+
+/* Decrypts 128-byte RSA-1024 PKCS#1 v1.5 ciphertext using 448B CRT private key blob. */
+bool lw_rsa1024_pkcs1_decrypt(lw_csl_u8 priv448, lw_csl_u8 cipher128, gs_rref plain_out) {
+    if (priv448.len != 448 || cipher128.len != 128 || !priv448.data || !cipher128.data) return false;
+    uint32_t n[RSA_FULL_LIMBS], c[RSA_FULL_LIMBS];
+    uint32_t p[RSA_HALF_LIMBS], q[RSA_HALF_LIMBS];
+    uint32_t dp[RSA_HALF_LIMBS], dq[RSA_HALF_LIMBS], qinv[RSA_HALF_LIMBS];
+
+    bn_from_be(n,    RSA_FULL_LIMBS, priv448.data + 0,   128);
+    bn_from_be(p,    RSA_HALF_LIMBS, priv448.data + 128, 64);
+    bn_from_be(q,    RSA_HALF_LIMBS, priv448.data + 192, 64);
+    bn_from_be(dp,   RSA_HALF_LIMBS, priv448.data + 256, 64);
+    bn_from_be(dq,   RSA_HALF_LIMBS, priv448.data + 320, 64);
+    bn_from_be(qinv, RSA_HALF_LIMBS, priv448.data + 384, 64);
+    bn_from_be(c,    RSA_FULL_LIMBS, cipher128.data,     128);
+
+    if ((n[0] & 1u) == 0 || (p[0] & 1u) == 0 || (q[0] & 1u) == 0) return false;
+    if (bn_is_zero(p, RSA_HALF_LIMBS) || bn_is_zero(q, RSA_HALF_LIMBS)) return false;
+    if (bn_cmp(c, n, RSA_FULL_LIMBS) >= 0) return false;
+
+    /* CRT: cp = c mod p, cq = c mod q; m1 = cp^dp mod p, m2 = cq^dq mod q */
+    uint32_t cp[RSA_HALF_LIMBS], cq[RSA_HALF_LIMBS];
+    uint32_t m1[RSA_HALF_LIMBS], m2[RSA_HALF_LIMBS];
+    bn_mod_2n(cp, c, p, RSA_HALF_LIMBS);
+    bn_mod_2n(cq, c, q, RSA_HALF_LIMBS);
+    bn_mod_exp(m1, cp, dp, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
+    bn_mod_exp(m2, cq, dq, RSA_HALF_LIMBS, q, RSA_HALF_LIMBS);
+
+    /* h = qinv * (m1 - m2 mod p) mod p */
+    uint32_t m2_mod_p[RSA_HALF_LIMBS], diff[RSA_HALF_LIMBS];
+    bn_copy(m2_mod_p, m2, RSA_HALF_LIMBS);
+    while (bn_cmp(m2_mod_p, p, RSA_HALF_LIMBS) >= 0) bn_sub(m2_mod_p, m2_mod_p, p, RSA_HALF_LIMBS);
+    bn_mod_sub(diff, m1, m2_mod_p, p, RSA_HALF_LIMBS);
+
+    uint32_t prod_hq[RSA_FULL_LIMBS], h[RSA_HALF_LIMBS];
+    bn_mul_full(prod_hq, qinv, diff, RSA_HALF_LIMBS);
+    bn_mod_2n(h, prod_hq, p, RSA_HALF_LIMBS);
+
+    /* m = m2 + h * q */
+    uint32_t hq[RSA_FULL_LIMBS], m2_full[RSA_FULL_LIMBS], m[RSA_FULL_LIMBS];
+    bn_mul_full(hq, h, q, RSA_HALF_LIMBS);
+    bn_zero(m2_full, RSA_FULL_LIMBS);
+    bn_copy(m2_full, m2, RSA_HALF_LIMBS);
+    bn_add(m, hq, m2_full, RSA_FULL_LIMBS);
+
+    uint8_t em[128];
+    bn_to_be(em, 128, m, RSA_FULL_LIMBS);
+    if (em[0] != 0x00u || em[1] != 0x02u) return false;
+    int sep = -1;
+    for (int i = 2; i < 128; i++) {
+        if (em[i] == 0x00u) { sep = i; break; }
+    }
+    if (sep < 10) return false; /* Require >= 8 non-zero padding bytes */
+    int plen = 128 - (sep + 1);
+    if (plen > 0) gs_bld_append(plain_out, em + sep + 1, (size_t)plen);
+    return true;
+}
