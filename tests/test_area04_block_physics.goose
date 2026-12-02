@@ -273,22 +273,35 @@ fn test_fire_and_random_ticks() {
     var r = rng { 4242 };
 
     // 1. Fire spread, burnout, infiniburn on netherrack, and rain extinguish
+    // Vanilla Java 26.3: fire ticks exclusively via scheduled TICK_KIND_FIRE (not random ticks).
     let fire_id = blocks::id_by_name("minecraft:fire");
     assert(fire_id != blocks::AIR);
 
-    // Fire spreads onto adjacent oak_planks under vanilla Java 26.3 FireBlock odds
+    // Random ticks must NOT tick or spread fire (ICR-W13-P04-03)
     world::set_block(w, 4, 3, 4, blocks::OAK_PLANKS);
     world::set_block(w, 5, 3, 4, blocks::OAK_PLANKS);
     world::set_block(w, 4, 4, 4, fire_id);
+    for _ in 20 {
+        randomticks::tick_block(w, r, 4, 4, 4);
+    }
+    assert(world::get_block(w, 4, 4, 4) == fire_id);
+    assert(world::get_block(w, 5, 4, 4) == blocks::AIR);
+    assert(world::get_block(w, 5, 3, 4) == blocks::OAK_PLANKS);
+
+    // Fire spreads onto adjacent oak_planks under vanilla Java 26.3 FireBlock scheduled-tick odds
+    var jrng = fire::java_rng_from_seed(4242);
+    let frules = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
+    let empty_players: fire::PlayerPos[>..] = [];
+    var ignited_tnt: fire::IgnitedTnt[>..] = [];
     var spread_ok = false;
     for _ in 200 {
-        if world::get_block(w, 4, 3, 4) == blocks::AIR {
+        if world::get_block(w, 4, 3, 4) != blocks::OAK_PLANKS {
             world::set_block(w, 4, 3, 4, blocks::OAK_PLANKS);
         }
         if world::get_block(w, 4, 4, 4) == blocks::AIR {
             world::set_block(w, 4, 4, 4, fire_id);
         }
-        randomticks::tick_block(w, r, 4, 4, 4);
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 4, 4, 4, jrng, frules, empty_players, ignited_tnt);
         if fire::is_normal_fire(world::get_block(w, 5, 4, 4)) || world::get_block(w, 5, 3, 4) != blocks::OAK_PLANKS {
             spread_ok = true;
             break;
@@ -301,7 +314,7 @@ fn test_fire_and_random_ticks() {
     world::set_block(w, 8, 4, 4, fire_id);
     weather::set_phase(w.weather_state, weather::Phase.Rain, 6000);
     for _ in 40 {
-        randomticks::tick_block(w, r, 8, 4, 4);
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 8, 4, 4, jrng, frules, empty_players, ignited_tnt);
     }
     assert(fire::is_normal_fire(world::get_block(w, 8, 4, 4)));
 
@@ -310,7 +323,7 @@ fn test_fire_and_random_ticks() {
     world::set_block(w, 10, 4, 4, fire_id);
     for _ in 40 {
         if world::get_block(w, 10, 4, 4) == blocks::AIR { break; }
-        randomticks::tick_block(w, r, 10, 4, 4);
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 10, 4, 4, jrng, frules, empty_players, ignited_tnt);
     }
     assert(world::get_block(w, 10, 4, 4) == blocks::AIR);
 

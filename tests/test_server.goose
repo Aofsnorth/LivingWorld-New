@@ -16,6 +16,8 @@ import lw.entity.drops;
 import lw.entity.falling;
 import lw.gameplay.container;
 import lw.world.world;
+import lw.world.fire;
+import lw.command.command;
 import lw.entity.player;
 import lw.entity.player.persistence;
 import lw.entity.combat_sim;
@@ -35,6 +37,7 @@ fn run_all() {
     test_projectiles_and_explosions();
     test_player_persistence_access_and_packs();
     test_server_lifecycle_and_commands();
+    test_fire_tick_wiring_icrs();
     test_anvil_impact_helmet_mobs_dims_and_level_event();
     test_headless_cross_edition_smoke();
     print("[PASS] test_server");
@@ -443,6 +446,81 @@ fn test_headless_cross_edition_smoke() {
     net::close(jcli);
     bedrock_proto::stop(bsrv);
     java_proto::stop(jsrv);
+}
+
+fn test_fire_tick_wiring_icrs() {
+    command::reset_gamerules();
+    combat_sim::g_primed_tnt.items.clear();
+
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26701);
+    var drain0: world::ScheduledTick[>..] = [];
+    world::drain_due_fire(w, drain0);
+
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "FireWatcher", version::Edition.Java, 10.5, 65.0, 10.5, 0);
+    pmgr.players[pidx].dim = world::DIM_OVERWORLD;
+
+    let fire_id = blocks::id_by_name("minecraft:fire");
+    assert(fire_id != blocks::AIR);
+
+    // 1. Live gamerule fire_spread_radius_around_player=0 skips fire ticking while rescheduling.
+    assert(command::gamerule_set_int(command::g_gamerules, 5, 0));
+    world::set_block(w, 6, 64, 6, blocks::STONE);
+    world::set_block(w, 6, 65, 6, fire_id);
+    for _ in 45 {
+        world::tick(w);
+        server::tick_due_fire(w, pmgr);
+    }
+    assert(world::get_block(w, 6, 65, 6) == fire_id);
+    assert(world::has_scheduled_tick(w, world::DIM_OVERWORLD, 6, 65, 6, world::TICK_KIND_FIRE));
+
+    // 2. Player dimension (fp.dim) gates Nether fire when fire_spread_radius_around_player > 0.
+    assert(command::gamerule_set_int(command::g_gamerules, 5, 64));
+    world::set_block_dim(w, world::DIM_NETHER, 10, 64, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 10, 65, 10, fire_id);
+    for _ in 120 {
+        world::tick(w);
+        server::tick_due_fire(w, pmgr);
+    }
+    // Player is still in Overworld -> Nether fire remained skipped at age 0.
+    assert(world::get_block_dim(w, world::DIM_NETHER, 10, 65, 10) == fire_id);
+
+    // Move player into Nether -> Nether fire now ticks and ages/burns out.
+    pmgr.players[pidx].dim = world::DIM_NETHER;
+    var nether_changed = false;
+    for _ in 600 {
+        world::tick(w);
+        server::tick_due_fire(w, pmgr);
+        if world::get_block_dim(w, world::DIM_NETHER, 10, 65, 10) != fire_id {
+            nether_changed = true;
+            break;
+        }
+    }
+    assert(nether_changed);
+
+    // 3. Fire burning TNT spawns primed TNT entities into combat_sim::g_primed_tnt.
+    assert(command::gamerule_set_int(command::g_gamerules, 5, -1));
+    world::set_block(w, 20, 64, 20, blocks::NETHERRACK);
+    world::set_block(w, 20, 65, 20, fire_id);
+    world::set_block(w, 21, 65, 20, blocks::TNT);
+    world::set_block(w, 19, 65, 20, blocks::TNT);
+    world::set_block(w, 20, 65, 21, blocks::TNT);
+    world::set_block(w, 20, 65, 19, blocks::TNT);
+    world::set_block(w, 20, 66, 20, blocks::TNT);
+    var tnt_spawned = false;
+    for _ in 1200 {
+        world::tick(w);
+        server::tick_due_fire(w, pmgr);
+        if combat_sim::g_primed_tnt.items.len > 0 {
+            tnt_spawned = true;
+            break;
+        }
+    }
+    assert(tnt_spawned);
+
+    combat_sim::g_primed_tnt.items.clear();
+    command::reset_gamerules();
 }
 
 fn test_anvil_impact_helmet_mobs_dims_and_level_event() {

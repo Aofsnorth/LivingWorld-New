@@ -159,6 +159,7 @@ struct Player {
     uuid:                      u8[16]           = [0; 16],
     username:                  u8[..32]         = "",
     edition:                   version::Edition = version::Edition.Java,
+    dim:                       i32              = 0,
     x:                         f64              = 0.0,
     y:                         f64              = 64.0,
     z:                         f64              = 0.0,

@@ -25,6 +25,41 @@ import protocol.java;
 import protocol.crossplay;
 import server.tick_state;
 
+fn tick_due_fire(w: world::World&, players: player::Manager&) {
+    g_due_fire.clear();
+    world::drain_due_fire(w, g_due_fire);
+    if g_due_fire.len == 0 { return; }
+    g_fire_players.clear();
+    for &fp in players.players {
+        if fp.online {
+            g_fire_players.push(fire::PlayerPos {
+                dim: fp.dim,
+                x:   floor(fp.x) as i32,
+                y:   floor(fp.y) as i32,
+                z:   floor(fp.z) as i32,
+            });
+        }
+    }
+    g_ignited_tnt.clear();
+    let frules = fire::FireRules {
+        do_fire_tick:                     command::g_gamerules.do_fire_tick,
+        fire_spread_radius_around_player: command::g_gamerules.fire_spread_radius_around_player,
+    };
+    var fire_jrng = w.java_rng;
+    for &ft in g_due_fire {
+        let fres = fire::tick_fire_block(w, ft.dim, ft.x, ft.y, ft.z, fire_jrng, frules, g_fire_players, g_ignited_tnt);
+        if !fres.extinguished && fres.next_delay_ticks > 0 {
+            world::schedule_tick(w, ft.dim, ft.x, ft.y, ft.z, fres.next_delay_ticks, world::TICK_KIND_FIRE, world::TICK_PRIORITY_NORMAL);
+        }
+    }
+    w.java_rng = fire_jrng;
+    if command::g_gamerules.tnt_explodes {
+        for &tnt in g_ignited_tnt {
+            let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, tnt.x, tnt.y, tnt.z);
+        }
+    }
+}
+
 fn tick_world_phase(
     rt:            Runtime&,
     w:             world::World&,
@@ -55,31 +90,7 @@ fn tick_world_phase(
     if w.due_fluids.len > 0 {
         let _ = fluid::tick_scheduled(w);
     }
-    g_due_fire.clear();
-    world::drain_due_fire(w, g_due_fire);
-    if g_due_fire.len > 0 {
-        g_fire_players.clear();
-        for &fp in players.players {
-            if fp.online {
-                g_fire_players.push(fire::PlayerPos {
-                    dim: 0,
-                    x:   floor(fp.x) as i32,
-                    y:   floor(fp.y) as i32,
-                    z:   floor(fp.z) as i32,
-                });
-            }
-        }
-        g_ignited_tnt.clear();
-        let frules = fire::FireRules {};
-        var fire_jrng = w.java_rng;
-        for &ft in g_due_fire {
-            let fres = fire::tick_fire_block(w, ft.dim, ft.x, ft.y, ft.z, fire_jrng, frules, g_fire_players, g_ignited_tnt);
-            if !fres.extinguished && fres.next_delay_ticks > 0 {
-                world::schedule_tick(w, ft.dim, ft.x, ft.y, ft.z, fres.next_delay_ticks, world::TICK_KIND_FIRE, world::TICK_PRIORITY_NORMAL);
-            }
-        }
-        w.java_rng = fire_jrng;
-    }
+    tick_due_fire(w, players);
     if interact::dripleaf_active_count() > 0 {
         g_dripleaf_events.clear();
         let _ = interact::tick_big_dripleaf(w, g_dripleaf_events);

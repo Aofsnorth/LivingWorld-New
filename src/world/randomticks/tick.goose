@@ -79,12 +79,8 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
         var bname: u8[>..] = [];
         blocks::append_name(id, bname);
         if bname == "minecraft:fire" || bname == "minecraft:soul_fire" {
-            var jrng = w.java_rng;
-            let rules = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
-            let empty_players: fire::PlayerPos[>..] = [];
-            var ignited_tnt: fire::IgnitedTnt[>..] = [];
-            let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, x, y, z, jrng, rules, empty_players, ignited_tnt);
-            w.java_rng = jrng;
+            // Vanilla Java 26.3: fire ticks exclusively via scheduled TICK_KIND_FIRE ticks (30 + nextInt(10)).
+            return;
         } else if bname == "minecraft:brown_mushroom" || bname == "minecraft:red_mushroom" {
             if effective_light(w, x, y + 1, z) >= 13 { return; }
             if r.rand_int(25) != 0 { return; }
