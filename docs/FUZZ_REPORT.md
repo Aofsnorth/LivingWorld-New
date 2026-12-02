@@ -1,29 +1,29 @@
 # LivingWorld-New Differential Fuzzing Report
 
-- **Generated (UTC):** `2026-12-01T17:29:44Z`
-- **Candidate Binary (`c0cff80`):** `livingworld.exe` (`c0cff8088a8de8d2cf29adeeb64f754bc8a4d894`, `5,924,864` B, SHA-256 `9e33f0df8f564aa63b04477585f392e8de4abbd0534687f735750110a701f5fa`)
-- **Stability Fleet Ports Used (`W6-FUZZ-03`):** `25200–25231` (isolated per shard within `25200–25239`)
-- **Historical Oracle Reference (`ae2416e`):** `.cache/mc-26.3/server.jar` (Java `26.3` / Protocol `777`, SHA-1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c`; not re-launched in `W6-FUZZ-03` LivingWorld-only sweep)
+- **Generated (UTC):** `2026-12-02T21:36:23Z` (`2026-12-03T04:36:23+07:00` WIB)
+- **Candidate Binary (`6620bbf` — `staging/w8-batch1`):** `D:\LivingWorld-New\.cache\wt_w13\INT-STAGE\livingworld.exe` (`6620bbf19d90b4e769fb0fcfa1d6c10670e819d2`, `6,963,712` B, SHA-256 `7ea59c1988ae0cbc16f22ad08bb834459212a2f9d3a88468c2ebe87a8684364e`)
+- **Stability Fleet Ports Used (`W14-V04`):** `29400–29431` (strictly isolated per shard within `29400–29460`)
+- **Historical Oracle Reference (`ae2416e`):** `.cache/mc-26.3/server.jar` (Java `26.3` / Protocol `777`, SHA-1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c`; not re-launched in `W14-V04` LivingWorld-only stability sweep)
 
-## 1. Latest Stability Fleet Summary (`c0cff80` — `1,000` Scenarios, `5,000,000` Ticks, `200,000` Actions)
+## 1. Latest Stability Fleet Summary (`W14-V04` / `6620bbf` — `1,000` Scenarios, `5,000,000` Ticks, `200,000` Actions)
 
-| Track | Commit | Mode | Shards | Seeds | Scenarios | Passed | Crashes / Failed | Ticks | Actions | Action Categories | Elapsed |
+| Track | Commit | Mode | Shards | Seeds | Scenarios | Passed | Crashes / Hangs / Mismatches | Ticks | Actions | Action Categories | Elapsed |
 | --- | :---: | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
-| **Stability Fleet (`W6-FUZZ-03`)** | `c0cff80` | `livingworld-only` (`--shrink --reuse-session --step-delay 0`) | 4 | `91001, 92001, 93001, 94001` | `1,000` | **`1,000`** | **`0`** | `5,000,000` | `200,000` | `9 / 9` | `6.813s` wall (`26.342s` CPU) |
+| **Stability Fleet (`W14-V04`)** | `6620bbf` | `livingworld-only` (`--shrink --reuse-session --step-delay 0`) | 4 | `91001, 92001, 93001, 94001` | `1,000` | **`1,000`** | **`0`** | `5,000,000` | `200,000` | `9 / 9` | `7.953s` wall (`30.171s` CPU) |
 
-### Per-Shard Breakdown & SHA-256 Provenance (`c0cff80`)
+### Per-Shard Breakdown & SHA-256 Provenance (`6620bbf`)
 
-All raw shard summaries and Markdown reports were written to the isolated scratch directory (`.cache/tmp/lw/W6-FUZZ-03/`, uncommitted) and hashed for provenance:
+All raw shard summaries and Markdown reports were written to the isolated scratch directory (`.cache/tmp/lw/W14-V04/`, uncommitted) and hashed for provenance:
 
 | Shard | Seed | Ports (Java/Bedrock) | Scenarios | Passed | Failed | Ticks | Actions | Elapsed | Summary JSON SHA-256 | Shard Report MD SHA-256 |
 | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| 1 | `91001` | `25200 / 25201` | `250` | **`250`** | `0` | `1,250,000` | `50,000` | `6.593s` | `d564c082b5157c2fa3cf5e63e300b7c177919a75731577018117ec4543038b69` | `8c83329e37c36a698840d1d81aae5074442418016983e0a42c63e33627bff323` |
-| 2 | `92001` | `25210 / 25211` | `250` | **`250`** | `0` | `1,250,000` | `50,000` | `6.562s` | `28689d3d2e9f935acae7ebc11e106d58fb7dc5d6f1613307578fd57d55f1f726` | `5d9cea72911e18aa0be08fa6c59c8b5288ce256707f7e1fac7aaa5ce20dbfc71` |
-| 3 | `93001` | `25220 / 25221` | `250` | **`250`** | `0` | `1,250,000` | `50,000` | `6.609s` | `a7b4ee42b4ccfa31210cfc2e8b4ba2461efa158efe7b2cee237d500c5711673d` | `cd251439ca4687200be38ab3538fecaf631f3ec264a8426496aa7213deca64b6` |
-| 4 | `94001` | `25230 / 25231` | `250` | **`250`** | `0` | `1,250,000` | `50,000` | `6.578s` | `5c9a8e7a1699a811ecee95a3cc497ae4751189be5846824c5bc7d4736cf37d3f` | `4bea97271e93e71166dacdb2e56f90eedd9aae15de14b24ba4bae34e2caa8e2d` |
-| **TOTAL** | — | **`25200–25231`** | **`1,000`** | **`1,000`** | **`0`** | **`5,000,000`** | **`200,000`** | **`6.813s` wall** | **Aggregated `fleet_summary_c0cff80.json`:** `00d08d60b074057f843790ef927b061fe8bcb550f25090aeec2ca2e25f152bcb` | — |
+| 1 | `91001` | `29400 / 29401` | `250` | **`250`** | `0` | `1,250,000` | `50,000` | `7.515s` | `d423b91af7c3c21492b5e773ee2eddd92625cb88426269647d17dc679cd79a38` | `3dae0bd565bd1b7e34e7f162fbed86193d793548062efa22ef93215de46a7774` |
+| 2 | `92001` | `29410 / 29411` | `250` | **`250`** | `0` | `1,250,000` | `50,000` | `7.562s` | `7dedec96799de9450231de10fe744a6228e9790251d5499bc600f5eb64af645b` | `ffadd9a6761ca634d44170d827cb1bb43fbccf545dabd07247ab903d80e2f8e2` |
+| 3 | `93001` | `29420 / 29421` | `250` | **`250`** | `0` | `1,250,000` | `50,000` | `7.438s` | `0d31e7bac9b1039baa80ab6841e4c4eec3ff6f6e712d51893496a6cb3f29da39` | `e3f51b54cbec0c4c78299a36f657226a0504f7ac9fbd3b486717ec75ee3e4b8a` |
+| 4 | `94001` | `29430 / 29431` | `250` | **`250`** | `0` | `1,250,000` | `50,000` | `7.656s` | `91d96ba0b2e62704000b6167d718c44830ce482751d7f8f9a84d94b260b9e302` | `3dc558d3894e6595b33c30151c55ddf2cf8c559808672ad5c37d3f241c20ceb2` |
+| **TOTAL** | — | **`29400–29431`** | **`1,000`** | **`1,000`** | **`0`** | **`5,000,000`** | **`200,000`** | **`7.953s` wall** | **Aggregated `fleet_summary_6620bbf.json`:** `58310547c7e2a9bb52616e97227586e54c5571bec7da17c489d77856276e1c43` | — |
 
-## 2. Stability Fleet Action Coverage (`c0cff80` — `1,000` Scenarios, `200,000` Actions)
+## 2. Stability Fleet Action Coverage (`6620bbf` — `1,000` Scenarios, `200,000` Actions)
 
 | Category | Shard 1 (`91001`) | Shard 2 (`92001`) | Shard 3 (`93001`) | Shard 4 (`94001`) | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -38,7 +38,15 @@ All raw shard summaries and Markdown reports were written to the isolated scratc
 | `item_use` | 2,960 | 2,947 | 2,961 | 2,911 | **11,779** |
 | **TOTAL** | **50,000** | **50,000** | **50,000** | **50,000** | **200,000** |
 
-## 3. Historical Baseline Runs (`ae2416e` — `2026-12-01T01:58:00Z`)
+## 3. Historical Stability Fleet (`W6-FUZZ-03` / `c0cff80` — `2026-12-01T17:29:44Z`)
+
+Preserved for continuity (Candidate `c0cff8088a8de8d2cf29adeeb64f754bc8a4d894`, `5,924,864` B, SHA-256 `9e33f0df8f564aa63b04477585f392e8de4abbd0534687f735750110a701f5fa`, ports `25200–25231`):
+
+| Track | Commit | Mode | Shards | Seeds | Scenarios | Passed | Crashes / Failed | Ticks | Actions | Action Categories | Elapsed |
+| --- | :---: | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
+| **Stability Fleet (`W6-FUZZ-03`)** | `c0cff80` | `livingworld-only` (`--shrink --reuse-session --step-delay 0`) | 4 | `91001, 92001, 93001, 94001` | `1,000` | **`1,000`** | **`0`** | `5,000,000` | `200,000` | `9 / 9` | `6.813s` wall (`26.342s` CPU) |
+
+## 4. Historical Baseline Runs (`ae2416e` — `2026-12-01T01:58:00Z`)
 
 Preserved for continuity (Candidate `ae2416e`, `5,400,576` B, SHA-256 `159a5d3f3478e99d208c02b955477aac65fad62c664e4ac6c697fd21b0841384`, ports `28300–28799`):
 
@@ -48,14 +56,14 @@ Preserved for continuity (Candidate `ae2416e`, `5,400,576` B, SHA-256 `159a5d3f3
 | **Live Oracle Diff Fleet** | `oracle-diff` (`--use-oracle --shrink`) | 4 | `91501, 92501, 93501, 94501` | `20` | `0` | `20` *(all minimized)* | `100,000` | `320` | `9 / 9` | `198.22s` wall (`392.89s` CPU) |
 | **High-Rate Burst Stress** | `livingworld-only` (`200` act/sc, `1ms` delay) | 1 | `1025837456` | `10` | **`10`** | **`0`** | `50,000` | `2,000` | `9 / 9` | `33.32s` |
 
-## 4. Prior Fuzz Regressions — Live Oracle Re-Verification (`ae2416e`)
+## 5. Prior Fuzz Regressions — Live Oracle Re-Verification (`ae2416e`)
 
 | Regression Scenario | Prior Status (`c520eb68...`) | Status (`159a5d3f...`) | Evidence |
 | --- | --- | --- | --- |
 | `tools/difftest/scenarios/regression_fuzz_sc0000_seed832703729_min.json` | FAIL (rapid reconnect login timeout) | **FIXED (`0` diffs)** | `difftest.py --mode both --use-oracle` + `50/50` rapid-reconnect stress PASS |
 | `tools/difftest/scenarios/regression_fuzz_burst_socket_close.json` | FAIL (TCP socket close under burst) | **FIXED (`0` diffs)** | `difftest.py --mode both --use-oracle` + `10/10` 200-action burst PASS |
 
-## 5. Historical Live Oracle Divergences & Filed WPs/ICRs (`ae2416e`)
+## 6. Historical Live Oracle Divergences & Filed WPs/ICRs (`ae2416e`)
 
 All 20 historical `--use-oracle --shrink` divergences minimized cleanly from `16 -> 1` or `16 -> 2` steps (4–11 evals) and collapsed into **2 reproducible root causes**:
 
