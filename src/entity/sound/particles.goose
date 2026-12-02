@@ -11,6 +11,10 @@ const PARTICLE_BLOCK:                 i32 = 1;
 const PARTICLE_BLOCK_MARKER:          i32 = 2;
 const PARTICLE_BUBBLE:                i32 = 3;
 const PARTICLE_SULFUR_BUBBLES:        i32 = 4;
+const PARTICLE_GEYSER:                i32 = 7;
+const PARTICLE_GEYSER_BASE:           i32 = 8;
+const PARTICLE_GEYSER_POOF:           i32 = 9;
+const PARTICLE_GEYSER_PLUME:          i32 = 10;
 const PARTICLE_COPPER_FIRE_FLAME:     i32 = 12;
 const PARTICLE_DUST:                  i32 = 21;
 const PARTICLE_DUST_COLOR_TRANSITION: i32 = 22;
@@ -49,6 +53,8 @@ enum ParticlePayloadKind {
     Shriek,
     Vibration,
     Trail,
+    Geyser,
+    GeyserBase,
 }
 
 fn particle_payload_kind(id: i32) -> ParticlePayloadKind {
@@ -64,6 +70,12 @@ fn particle_payload_kind(id: i32) -> ParticlePayloadKind {
     if id == PARTICLE_SHRIEK { return ParticlePayloadKind.Shriek; }
     if id == PARTICLE_VIBRATION { return ParticlePayloadKind.Vibration; }
     if id == PARTICLE_TRAIL { return ParticlePayloadKind.Trail; }
+    if id == PARTICLE_GEYSER || id == PARTICLE_GEYSER_PLUME {
+        return ParticlePayloadKind.Geyser;
+    }
+    if id == PARTICLE_GEYSER_BASE || id == PARTICLE_GEYSER_POOF {
+        return ParticlePayloadKind.GeyserBase;
+    }
     return ParticlePayloadKind.None;
 }
 

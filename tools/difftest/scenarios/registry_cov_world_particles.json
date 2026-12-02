@@ -279,19 +279,19 @@
       },
       {
         "action": "command",
-        "cmd": "particle minecraft:geyser ~ ~2 ~ 0 0 0 0 1 force @s"
+        "cmd": "particle minecraft:geyser{water_blocks:1} ~ ~2 ~ 0 0 0 0 1 force @s"
       },
       {
         "action": "command",
-        "cmd": "particle minecraft:geyser_base ~ ~2 ~ 0 0 0 0 1 force @s"
+        "cmd": "particle minecraft:geyser_base{water_blocks:1,burst_impulse_base:1.0} ~ ~2 ~ 0 0 0 0 1 force @s"
       },
       {
         "action": "command",
-        "cmd": "particle minecraft:geyser_plume ~ ~2 ~ 0 0 0 0 1 force @s"
+        "cmd": "particle minecraft:geyser_plume{water_blocks:1} ~ ~2 ~ 0 0 0 0 1 force @s"
       },
       {
         "action": "command",
-        "cmd": "particle minecraft:geyser_poof ~ ~2 ~ 0 0 0 0 1 force @s"
+        "cmd": "particle minecraft:geyser_poof{water_blocks:1,burst_impulse_base:1.0} ~ ~2 ~ 0 0 0 0 1 force @s"
       },
       {
         "action": "command",
