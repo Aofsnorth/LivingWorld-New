@@ -1,5 +1,5 @@
 {
-  "index_sha256": "a99d6519c3a501c822b0abd3f44a7d856dbd2c959c0831af87cad191d2685335",
+  "index_sha256": "e08400771f1429fb2778f7e47a0df19911ea4de5bedda464158783a6518dc7b6",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -374,6 +374,7 @@
       "src/world/terrain/dimensions_nether.goose",
       "src/world/terrain/noise.goose",
       "src/world/terrain/overworld.goose",
+      "src/world/terrain/structures_overworld.goose",
       "src/world/weather.goose",
       "src/world/weather_sleep.goose",
       "src/world/weather_time.goose",
@@ -454,5 +455,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 433
+  "total_goose_files": 434
 }

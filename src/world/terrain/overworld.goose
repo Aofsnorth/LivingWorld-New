@@ -8,6 +8,7 @@ import gameplay.blocks;
 import world.chunk;
 import world.terrain.biomes;
 import world.terrain.noise;
+import world.terrain.structures_overworld;
 import world.worldgen.rng;
 import world.worldgen.carver;
 import world.worldgen.features;
@@ -261,6 +262,7 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             }
         }
     }
+    decorate_abandoned_camp(c, seed, cx, cz);
     let _ = worldgen::recompute_chunk_leaf_distances(c, SEA_LEVEL, 150);
     chunk::compact_block_sections(c);
     chunk::recompute_heightmap(c);

@@ -11,6 +11,13 @@ import command.parser;
 import command.selector;
 import command.cmd_player_meta;
 
+fn strip_item_components(tok: const u8[:]) -> const u8[:] {
+    for i in tok.len {
+        if tok[i] == '[' { return tok[..i]; }
+    }
+    return tok;
+}
+
 fn dispatch_player_inv(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -44,7 +51,7 @@ fn dispatch_player_inv(
                 item_tok = args.tokens[2];
                 if nargs >= 3 { cnt_tok = args.tokens[3]; }
             } else {
-                let direct_item = item::id_by_name(lower_copy96(args.tokens[1]));
+                let direct_item = item::id_by_name(lower_copy96(strip_item_components(args.tokens[1])));
                 if direct_item != item::ITEM_AIR {
                     let sidx = find_player_ci(pmgr, sender);
                     if sidx >= 0 { targets.indices.push(sidx); }
@@ -58,7 +65,7 @@ fn dispatch_player_inv(
             set_out(res, "Player not found");
             return true;
         }
-        let iid = item::id_by_name(lower_copy96(item_tok));
+        let iid = item::id_by_name(lower_copy96(strip_item_components(item_tok)));
         if iid == item::ITEM_AIR {
             res.ok = false;
             set_out(res, "Unknown item name");
