@@ -5,6 +5,7 @@
  * pure-Goose NetherNet DTLS 1.2 (TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, 0xC02B)
  * and RFC 4960 SCTP:
  *   - OS CSPRNG random bytes (lw_random_bytes)
+ *   - Castagnoli CRC-32C, poly 0x82F63B78 (lw_crc32c, lw_crc32c_sctp_packet)
  *   - RFC 2104 HMAC-SHA256 (lw_hmac_sha256)
  *   - RFC 5246 s5 TLS 1.2 PRF P_SHA256 (lw_tls12_prf_sha256)
  *   - NIST SP 800-38D AES-128-GCM encrypt/decrypt (lw_aes128_gcm_encrypt/decrypt)
@@ -81,6 +82,91 @@ void lw_random_bytes(int64_t n, gs_rref out) {
     uint8_t buf[4096];
     if (!dtls_csprng_fill(buf, (size_t)n)) return;
     gs_bld_append(out, buf, (size_t)n);
+}
+
+/* ==================== Castagnoli CRC-32C (RFC 4960 SCTP, Slicing-by-8) ==================== */
+
+static uint32_t g_crc32c_slice8[8][256];
+static int g_crc32c_ready = 0;
+
+static inline uint32_t dtls_load_le32(const uint8_t *p) {
+    return (uint32_t)p[0]
+         | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16)
+         | ((uint32_t)p[3] << 24);
+}
+
+static inline uint32_t dtls_load_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24)
+         | ((uint32_t)p[1] << 16)
+         | ((uint32_t)p[2] << 8)
+         | (uint32_t)p[3];
+}
+
+static inline void dtls_store_be32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static void dtls_crc32c_init_table(void) {
+    if (g_crc32c_ready) return;
+    for (uint32_t i = 0; i < 256u; i++) {
+        uint32_t c = i;
+        for (int b = 0; b < 8; b++) {
+            c = (c >> 1) ^ (0x82F63B78u & (0u - (c & 1u)));
+        }
+        g_crc32c_slice8[0][i] = c;
+    }
+    for (int k = 1; k < 8; k++) {
+        for (uint32_t i = 0; i < 256u; i++) {
+            uint32_t prev = g_crc32c_slice8[k - 1][i];
+            g_crc32c_slice8[k][i] = (prev >> 8) ^ g_crc32c_slice8[0][prev & 0xFFu];
+        }
+    }
+    g_crc32c_ready = 1;
+}
+
+static uint32_t dtls_crc32c_update(uint32_t crc, const uint8_t *p, int64_t n) {
+    while (n >= 8) {
+        uint32_t lo = dtls_load_le32(p) ^ crc;
+        uint32_t hi = dtls_load_le32(p + 4);
+        crc = g_crc32c_slice8[7][lo & 0xFFu]
+            ^ g_crc32c_slice8[6][(lo >> 8) & 0xFFu]
+            ^ g_crc32c_slice8[5][(lo >> 16) & 0xFFu]
+            ^ g_crc32c_slice8[4][lo >> 24]
+            ^ g_crc32c_slice8[3][hi & 0xFFu]
+            ^ g_crc32c_slice8[2][(hi >> 8) & 0xFFu]
+            ^ g_crc32c_slice8[1][(hi >> 16) & 0xFFu]
+            ^ g_crc32c_slice8[0][hi >> 24];
+        p += 8;
+        n -= 8;
+    }
+    while (n > 0) {
+        crc = g_crc32c_slice8[0][(crc ^ *p++) & 0xFFu] ^ (crc >> 8);
+        n--;
+    }
+    return crc;
+}
+
+uint32_t lw_crc32c(lw_csl_u8 data) {
+    if (data.len <= 0 || !data.data) return 0u;
+    dtls_crc32c_init_table();
+    return ~dtls_crc32c_update(0xFFFFFFFFu, data.data, data.len);
+}
+
+uint32_t lw_crc32c_sctp_packet(lw_csl_u8 pkt) {
+    if (pkt.len <= 0 || !pkt.data) return 0u;
+    dtls_crc32c_init_table();
+    if (pkt.len < 12) {
+        return ~dtls_crc32c_update(0xFFFFFFFFu, pkt.data, pkt.len);
+    }
+    static const uint8_t zero4[4] = { 0, 0, 0, 0 };
+    uint32_t crc = dtls_crc32c_update(0xFFFFFFFFu, pkt.data, 8);
+    crc = dtls_crc32c_update(crc, zero4, 4);
+    crc = dtls_crc32c_update(crc, pkt.data + 12, pkt.len - 12);
+    return ~crc;
 }
 
 /* ==================== FIPS 180-4 SHA-256 (Streaming) ==================== */
@@ -318,46 +404,102 @@ static inline uint8_t dtls_xtime(uint8_t x) {
     return (uint8_t)((x << 1) ^ (((x >> 7) & 1u) * 0x1bu));
 }
 
-static void dtls_aes128_expand(const uint8_t key[16], uint8_t rk[176]) {
+static uint32_t g_aes_te0[256];
+static uint32_t g_aes_te1[256];
+static uint32_t g_aes_te2[256];
+static uint32_t g_aes_te3[256];
+static int g_aes_te_ready = 0;
+
+static void dtls_aes_init_tables(void) {
+    if (g_aes_te_ready) return;
+    for (int i = 0; i < 256; i++) {
+        uint8_t s1 = k_dtls_aes_sbox[i];
+        uint8_t s2 = dtls_xtime(s1);
+        uint8_t s3 = (uint8_t)(s2 ^ s1);
+        uint32_t t0 = ((uint32_t)s2 << 24)
+                    | ((uint32_t)s1 << 16)
+                    | ((uint32_t)s1 << 8)
+                    |  (uint32_t)s3;
+        g_aes_te0[i] = t0;
+        g_aes_te1[i] = dtls_rotr32(t0, 8u);
+        g_aes_te2[i] = dtls_rotr32(t0, 16u);
+        g_aes_te3[i] = dtls_rotr32(t0, 24u);
+    }
+    g_aes_te_ready = 1;
+}
+
+static void dtls_aes128_expand(const uint8_t key[16], uint32_t rk[44]) {
     static const uint8_t rcon[10] = { 0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36 };
-    memcpy(rk, key, 16);
+    dtls_aes_init_tables();
+    rk[0] = dtls_load_be32(key);
+    rk[1] = dtls_load_be32(key + 4);
+    rk[2] = dtls_load_be32(key + 8);
+    rk[3] = dtls_load_be32(key + 12);
     for (int i = 4; i < 44; i++) {
-        uint8_t t[4];
-        memcpy(t, rk + (i - 1) * 4, 4);
+        uint32_t temp = rk[i - 1];
         if ((i & 3) == 0) {
-            uint8_t tmp = t[0];
-            t[0] = k_dtls_aes_sbox[t[1]] ^ rcon[i / 4 - 1];
-            t[1] = k_dtls_aes_sbox[t[2]];
-            t[2] = k_dtls_aes_sbox[t[3]];
-            t[3] = k_dtls_aes_sbox[tmp];
+            temp = ((uint32_t)k_dtls_aes_sbox[(temp >> 16) & 0xFFu] << 24)
+                 | ((uint32_t)k_dtls_aes_sbox[(temp >> 8)  & 0xFFu] << 16)
+                 | ((uint32_t)k_dtls_aes_sbox[ temp        & 0xFFu] << 8)
+                 |  (uint32_t)k_dtls_aes_sbox[(temp >> 24)        ];
+            temp ^= ((uint32_t)rcon[(i >> 2) - 1] << 24);
         }
-        for (int j = 0; j < 4; j++) rk[i * 4 + j] = rk[(i - 4) * 4 + j] ^ t[j];
+        rk[i] = rk[i - 4] ^ temp;
     }
 }
 
-static void dtls_aes128_encrypt_block(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16]) {
-    uint8_t s[16];
-    for (int i = 0; i < 16; i++) s[i] = in[i] ^ rk[i];
-    for (int r = 1; r <= 10; r++) {
-        uint8_t t[16];
-        for (int i = 0; i < 16; i++) t[i] = k_dtls_aes_sbox[s[i]];
-        s[0]=t[0];  s[4]=t[4];  s[8]=t[8];   s[12]=t[12];
-        s[1]=t[5];  s[5]=t[9];  s[9]=t[13];  s[13]=t[1];
-        s[2]=t[10]; s[6]=t[14]; s[10]=t[2];  s[14]=t[6];
-        s[3]=t[15]; s[7]=t[3];  s[11]=t[7];  s[15]=t[11];
-        if (r < 10) {
-            for (int c = 0; c < 4; c++) {
-                uint8_t a0 = s[c * 4], a1 = s[c * 4 + 1], a2 = s[c * 4 + 2], a3 = s[c * 4 + 3];
-                uint8_t u = a0 ^ a1 ^ a2 ^ a3;
-                s[c * 4]     = a0 ^ u ^ dtls_xtime(a0 ^ a1);
-                s[c * 4 + 1] = a1 ^ u ^ dtls_xtime(a1 ^ a2);
-                s[c * 4 + 2] = a2 ^ u ^ dtls_xtime(a2 ^ a3);
-                s[c * 4 + 3] = a3 ^ u ^ dtls_xtime(a3 ^ a0);
-            }
-        }
-        for (int i = 0; i < 16; i++) s[i] ^= rk[r * 16 + i];
+static void dtls_aes128_encrypt_block(const uint32_t rk[44], const uint8_t in[16], uint8_t out[16]) {
+    uint32_t s0 = dtls_load_be32(in)      ^ rk[0];
+    uint32_t s1 = dtls_load_be32(in + 4)  ^ rk[1];
+    uint32_t s2 = dtls_load_be32(in + 8)  ^ rk[2];
+    uint32_t s3 = dtls_load_be32(in + 12) ^ rk[3];
+
+    for (int r = 1; r < 10; r++) {
+        const uint32_t *k = rk + (r * 4);
+        uint32_t t0 = g_aes_te0[(s0 >> 24)]
+                    ^ g_aes_te1[(s1 >> 16) & 0xFFu]
+                    ^ g_aes_te2[(s2 >> 8)  & 0xFFu]
+                    ^ g_aes_te3[ s3        & 0xFFu]
+                    ^ k[0];
+        uint32_t t1 = g_aes_te0[(s1 >> 24)]
+                    ^ g_aes_te1[(s2 >> 16) & 0xFFu]
+                    ^ g_aes_te2[(s3 >> 8)  & 0xFFu]
+                    ^ g_aes_te3[ s0        & 0xFFu]
+                    ^ k[1];
+        uint32_t t2 = g_aes_te0[(s2 >> 24)]
+                    ^ g_aes_te1[(s3 >> 16) & 0xFFu]
+                    ^ g_aes_te2[(s0 >> 8)  & 0xFFu]
+                    ^ g_aes_te3[ s1        & 0xFFu]
+                    ^ k[2];
+        uint32_t t3 = g_aes_te0[(s3 >> 24)]
+                    ^ g_aes_te1[(s0 >> 16) & 0xFFu]
+                    ^ g_aes_te2[(s1 >> 8)  & 0xFFu]
+                    ^ g_aes_te3[ s2        & 0xFFu]
+                    ^ k[3];
+        s0 = t0; s1 = t1; s2 = t2; s3 = t3;
     }
-    memcpy(out, s, 16);
+
+    uint32_t o0 = (((uint32_t)k_dtls_aes_sbox[(s0 >> 24)]        << 24)
+                 | ((uint32_t)k_dtls_aes_sbox[(s1 >> 16) & 0xFFu] << 16)
+                 | ((uint32_t)k_dtls_aes_sbox[(s2 >> 8)  & 0xFFu] << 8)
+                 |  (uint32_t)k_dtls_aes_sbox[ s3        & 0xFFu]) ^ rk[40];
+    uint32_t o1 = (((uint32_t)k_dtls_aes_sbox[(s1 >> 24)]        << 24)
+                 | ((uint32_t)k_dtls_aes_sbox[(s2 >> 16) & 0xFFu] << 16)
+                 | ((uint32_t)k_dtls_aes_sbox[(s3 >> 8)  & 0xFFu] << 8)
+                 |  (uint32_t)k_dtls_aes_sbox[ s0        & 0xFFu]) ^ rk[41];
+    uint32_t o2 = (((uint32_t)k_dtls_aes_sbox[(s2 >> 24)]        << 24)
+                 | ((uint32_t)k_dtls_aes_sbox[(s3 >> 16) & 0xFFu] << 16)
+                 | ((uint32_t)k_dtls_aes_sbox[(s0 >> 8)  & 0xFFu] << 8)
+                 |  (uint32_t)k_dtls_aes_sbox[ s1        & 0xFFu]) ^ rk[42];
+    uint32_t o3 = (((uint32_t)k_dtls_aes_sbox[(s3 >> 24)]        << 24)
+                 | ((uint32_t)k_dtls_aes_sbox[(s0 >> 16) & 0xFFu] << 16)
+                 | ((uint32_t)k_dtls_aes_sbox[(s1 >> 8)  & 0xFFu] << 8)
+                 |  (uint32_t)k_dtls_aes_sbox[ s2        & 0xFFu]) ^ rk[43];
+
+    dtls_store_be32(out,      o0);
+    dtls_store_be32(out + 4,  o1);
+    dtls_store_be32(out + 8,  o2);
+    dtls_store_be32(out + 12, o3);
 }
 
 static inline uint64_t dtls_load_be64(const uint8_t p[8]) {
@@ -374,46 +516,247 @@ static inline void dtls_store_be64(uint8_t p[8], uint64_t v) {
     p[6] = (uint8_t)(v >> 8);  p[7] = (uint8_t)v;
 }
 
-/* Constant-time GF(2^128) multiplication per NIST SP 800-38D Algorithm 1. */
-static void dtls_gf128_mul(const uint8_t x[16], const uint8_t y[16], uint8_t out[16]) {
-    uint64_t zh = 0, zl = 0;
-    uint64_t vh = dtls_load_be64(y);
-    uint64_t vl = dtls_load_be64(y + 8);
-    for (int i = 0; i < 128; i++) {
-        uint64_t bit = (uint64_t)((x[i >> 3] >> (7 - (i & 7))) & 1u);
-        uint64_t mask = 0ULL - bit;
-        zh ^= (vh & mask);
-        zl ^= (vl & mask);
-        uint64_t lsb = vl & 1ULL;
-        vl = (vl >> 1) | (vh << 63);
-        vh = (vh >> 1) ^ ((0ULL - lsb) & 0xE100000000000000ULL);
+/* Shoup 4-bit table GF(2^128) GHASH per NIST SP 800-38D (32 nibble steps/block). */
+static const uint16_t k_dtls_ghash_rem[16] = {
+    0x0000u, 0x1c20u, 0x3840u, 0x2460u,
+    0x7080u, 0x6ca0u, 0x48c0u, 0x54e0u,
+    0xe100u, 0xfd20u, 0xd940u, 0xc560u,
+    0x9180u, 0x8da0u, 0xa9c0u, 0xb5e0u
+};
+
+typedef struct {
+    uint64_t hh[16];
+    uint64_t hl[16];
+} dtls_ghash_ctx;
+
+static void dtls_ghash_init(dtls_ghash_ctx *g, const uint8_t h[16]) {
+    g->hh[0] = 0ULL;
+    g->hl[0] = 0ULL;
+    g->hh[8] = dtls_load_be64(h);
+    g->hl[8] = dtls_load_be64(h + 8);
+    for (int i = 4; i > 0; i >>= 1) {
+        uint64_t lsb = g->hl[i << 1] & 1ULL;
+        g->hl[i] = (g->hl[i << 1] >> 1) | (g->hh[i << 1] << 63);
+        g->hh[i] = (g->hh[i << 1] >> 1) ^ ((0ULL - lsb) & 0xE100000000000000ULL);
     }
-    dtls_store_be64(out, zh);
-    dtls_store_be64(out + 8, zl);
+    for (int i = 2; i < 16; i <<= 1) {
+        for (int j = 1; j < i; j++) {
+            g->hh[i + j] = g->hh[i] ^ g->hh[j];
+            g->hl[i + j] = g->hl[i] ^ g->hl[j];
+        }
+    }
 }
 
-static void dtls_ghash_update(uint8_t y[16], const uint8_t h[16], const uint8_t *data, int64_t len) {
+static void dtls_ghash_mul(const dtls_ghash_ctx *g, uint64_t *yh, uint64_t *yl) {
+    uint64_t ylo = *yl;
+    uint64_t yhi = *yh;
+    unsigned int nib = (unsigned int)(ylo & 0x0Fu);
+    uint64_t zh = g->hh[nib];
+    uint64_t zl = g->hl[nib];
+    ylo >>= 4;
+    for (int i = 1; i < 16; i++) {
+        unsigned int rem = (unsigned int)(zl & 0x0Fu);
+        zl = (zl >> 4) | (zh << 60);
+        zh = (zh >> 4) ^ ((uint64_t)k_dtls_ghash_rem[rem] << 48);
+        nib = (unsigned int)(ylo & 0x0Fu);
+        zh ^= g->hh[nib];
+        zl ^= g->hl[nib];
+        ylo >>= 4;
+    }
+    for (int i = 0; i < 16; i++) {
+        unsigned int rem = (unsigned int)(zl & 0x0Fu);
+        zl = (zl >> 4) | (zh << 60);
+        zh = (zh >> 4) ^ ((uint64_t)k_dtls_ghash_rem[rem] << 48);
+        nib = (unsigned int)(yhi & 0x0Fu);
+        zh ^= g->hh[nib];
+        zl ^= g->hl[nib];
+        yhi >>= 4;
+    }
+    *yh = zh;
+    *yl = zl;
+}
+
+static void dtls_ghash_update(const dtls_ghash_ctx *g, uint64_t *yh, uint64_t *yl,
+                              const uint8_t *data, int64_t len) {
     int64_t pos = 0;
     while (pos + 16 <= len) {
-        for (int i = 0; i < 16; i++) y[i] ^= data[pos + i];
-        dtls_gf128_mul(y, h, y);
+        *yh ^= dtls_load_be64(data + pos);
+        *yl ^= dtls_load_be64(data + pos + 8);
+        dtls_ghash_mul(g, yh, yl);
         pos += 16;
     }
     if (pos < len) {
-        int64_t rem = len - pos;
-        for (int i = 0; i < rem; i++) y[i] ^= data[pos + i];
-        dtls_gf128_mul(y, h, y);
+        uint8_t tail[16];
+        memset(tail, 0, sizeof(tail));
+        memcpy(tail, data + pos, (size_t)(len - pos));
+        *yh ^= dtls_load_be64(tail);
+        *yl ^= dtls_load_be64(tail + 8);
+        dtls_ghash_mul(g, yh, yl);
     }
 }
 
-static void dtls_inc32(uint8_t ctr[16]) {
-    uint32_t c = ((uint32_t)ctr[12] << 24) | ((uint32_t)ctr[13] << 16) |
-                 ((uint32_t)ctr[14] << 8)  | (uint32_t)ctr[15];
-    c += 1u;
-    ctr[12] = (uint8_t)(c >> 24);
-    ctr[13] = (uint8_t)(c >> 16);
-    ctr[14] = (uint8_t)(c >> 8);
-    ctr[15] = (uint8_t)c;
+#define DTLS_GCM_OUT_CHUNK 1536
+
+static void dtls_aes128_gcm_encrypt_core(const uint8_t key16[16], const uint8_t nonce12[12],
+                                         const uint8_t *aad, int64_t aad_len,
+                                         const uint8_t *plain, int64_t plain_len,
+                                         const uint8_t *prefix, size_t prefix_len,
+                                         gs_rref out) {
+    uint32_t rk[44];
+    dtls_aes128_expand(key16, rk);
+
+    uint8_t zero[16];
+    memset(zero, 0, sizeof(zero));
+    uint8_t h[16];
+    dtls_aes128_encrypt_block(rk, zero, h);
+
+    dtls_ghash_ctx gctx;
+    dtls_ghash_init(&gctx, h);
+
+    uint8_t ctr[16];
+    memcpy(ctr, nonce12, 12);
+    ctr[12] = 0; ctr[13] = 0; ctr[14] = 0; ctr[15] = 1;
+
+    uint8_t ej0[16];
+    dtls_aes128_encrypt_block(rk, ctr, ej0);
+
+    uint64_t yh = 0ULL, yl = 0ULL;
+    if (aad_len > 0) dtls_ghash_update(&gctx, &yh, &yl, aad, aad_len);
+
+    uint8_t out_buf[DTLS_GCM_OUT_CHUNK];
+    size_t out_used = 0;
+    if (prefix_len > 0) {
+        memcpy(out_buf, prefix, prefix_len);
+        out_used = prefix_len;
+    }
+
+    uint32_t ctr32 = 1u;
+    int64_t pos = 0;
+    while (pos + 16 <= plain_len) {
+        if (out_used + 16 > DTLS_GCM_OUT_CHUNK) {
+            gs_bld_append(out, out_buf, out_used);
+            out_used = 0;
+        }
+        ctr32 += 1u;
+        dtls_store_be32(ctr + 12, ctr32);
+        uint8_t ks[16];
+        dtls_aes128_encrypt_block(rk, ctr, ks);
+        uint64_t c0 = dtls_load_be64(plain + pos)     ^ dtls_load_be64(ks);
+        uint64_t c1 = dtls_load_be64(plain + pos + 8) ^ dtls_load_be64(ks + 8);
+        dtls_store_be64(out_buf + out_used,     c0);
+        dtls_store_be64(out_buf + out_used + 8, c1);
+        out_used += 16;
+        yh ^= c0;
+        yl ^= c1;
+        dtls_ghash_mul(&gctx, &yh, &yl);
+        pos += 16;
+    }
+    if (pos < plain_len) {
+        size_t take = (size_t)(plain_len - pos);
+        if (out_used + take > DTLS_GCM_OUT_CHUNK) {
+            gs_bld_append(out, out_buf, out_used);
+            out_used = 0;
+        }
+        ctr32 += 1u;
+        dtls_store_be32(ctr + 12, ctr32);
+        uint8_t ks[16], tail[16];
+        dtls_aes128_encrypt_block(rk, ctr, ks);
+        memset(tail, 0, sizeof(tail));
+        for (size_t i = 0; i < take; i++) {
+            uint8_t c = (uint8_t)(plain[pos + (int64_t)i] ^ ks[i]);
+            tail[i] = c;
+            out_buf[out_used + i] = c;
+        }
+        out_used += take;
+        yh ^= dtls_load_be64(tail);
+        yl ^= dtls_load_be64(tail + 8);
+        dtls_ghash_mul(&gctx, &yh, &yl);
+    }
+
+    yh ^= (uint64_t)aad_len * 8ULL;
+    yl ^= (uint64_t)plain_len * 8ULL;
+    dtls_ghash_mul(&gctx, &yh, &yl);
+
+    if (out_used + 16 > DTLS_GCM_OUT_CHUNK) {
+        gs_bld_append(out, out_buf, out_used);
+        out_used = 0;
+    }
+    dtls_store_be64(out_buf + out_used,     yh ^ dtls_load_be64(ej0));
+    dtls_store_be64(out_buf + out_used + 8, yl ^ dtls_load_be64(ej0 + 8));
+    out_used += 16;
+    gs_bld_append(out, out_buf, out_used);
+}
+
+static bool dtls_aes128_gcm_decrypt_core(const uint8_t key16[16], const uint8_t nonce12[12],
+                                         const uint8_t *aad, int64_t aad_len,
+                                         const uint8_t *cipher, int64_t cipher_len,
+                                         const uint8_t tag_in[16], gs_rref out) {
+    uint32_t rk[44];
+    dtls_aes128_expand(key16, rk);
+
+    uint8_t zero[16];
+    memset(zero, 0, sizeof(zero));
+    uint8_t h[16];
+    dtls_aes128_encrypt_block(rk, zero, h);
+
+    dtls_ghash_ctx gctx;
+    dtls_ghash_init(&gctx, h);
+
+    uint8_t ctr[16];
+    memcpy(ctr, nonce12, 12);
+    ctr[12] = 0; ctr[13] = 0; ctr[14] = 0; ctr[15] = 1;
+
+    uint8_t ej0[16];
+    dtls_aes128_encrypt_block(rk, ctr, ej0);
+
+    uint64_t yh = 0ULL, yl = 0ULL;
+    if (aad_len > 0) dtls_ghash_update(&gctx, &yh, &yl, aad, aad_len);
+    if (cipher_len > 0) dtls_ghash_update(&gctx, &yh, &yl, cipher, cipher_len);
+
+    yh ^= (uint64_t)aad_len * 8ULL;
+    yl ^= (uint64_t)cipher_len * 8ULL;
+    dtls_ghash_mul(&gctx, &yh, &yl);
+
+    uint64_t exp_h = yh ^ dtls_load_be64(ej0);
+    uint64_t exp_l = yl ^ dtls_load_be64(ej0 + 8);
+    uint64_t diff = (exp_h ^ dtls_load_be64(tag_in)) | (exp_l ^ dtls_load_be64(tag_in + 8));
+    if (diff != 0ULL) return false;
+
+    uint8_t out_buf[DTLS_GCM_OUT_CHUNK];
+    size_t out_used = 0;
+    uint32_t ctr32 = 1u;
+    int64_t pos = 0;
+    while (pos + 16 <= cipher_len) {
+        if (out_used + 16 > DTLS_GCM_OUT_CHUNK) {
+            gs_bld_append(out, out_buf, out_used);
+            out_used = 0;
+        }
+        ctr32 += 1u;
+        dtls_store_be32(ctr + 12, ctr32);
+        uint8_t ks[16];
+        dtls_aes128_encrypt_block(rk, ctr, ks);
+        dtls_store_be64(out_buf + out_used,     dtls_load_be64(cipher + pos)     ^ dtls_load_be64(ks));
+        dtls_store_be64(out_buf + out_used + 8, dtls_load_be64(cipher + pos + 8) ^ dtls_load_be64(ks + 8));
+        out_used += 16;
+        pos += 16;
+    }
+    if (pos < cipher_len) {
+        size_t take = (size_t)(cipher_len - pos);
+        if (out_used + take > DTLS_GCM_OUT_CHUNK) {
+            gs_bld_append(out, out_buf, out_used);
+            out_used = 0;
+        }
+        ctr32 += 1u;
+        dtls_store_be32(ctr + 12, ctr32);
+        uint8_t ks[16];
+        dtls_aes128_encrypt_block(rk, ctr, ks);
+        for (size_t i = 0; i < take; i++) {
+            out_buf[out_used + i] = (uint8_t)(cipher[pos + (int64_t)i] ^ ks[i]);
+        }
+        out_used += take;
+    }
+    if (out_used > 0) gs_bld_append(out, out_buf, out_used);
+    return true;
 }
 
 bool lw_aes128_gcm_encrypt(lw_csl_u8 key16, lw_csl_u8 nonce12, lw_csl_u8 aad, lw_csl_u8 plain, gs_rref out) {
@@ -421,53 +764,8 @@ bool lw_aes128_gcm_encrypt(lw_csl_u8 key16, lw_csl_u8 nonce12, lw_csl_u8 aad, lw
     if (nonce12.len != 12 || !nonce12.data) return false;
     if (aad.len < 0 || plain.len < 0) return false;
     if ((aad.len > 0 && !aad.data) || (plain.len > 0 && !plain.data)) return false;
-
-    uint8_t rk[176];
-    dtls_aes128_expand(key16.data, rk);
-
-    uint8_t zero[16];
-    memset(zero, 0, sizeof(zero));
-    uint8_t h[16];
-    dtls_aes128_encrypt_block(rk, zero, h);
-
-    uint8_t j0[16];
-    memcpy(j0, nonce12.data, 12);
-    j0[12] = 0; j0[13] = 0; j0[14] = 0; j0[15] = 1;
-
-    uint8_t ej0[16];
-    dtls_aes128_encrypt_block(rk, j0, ej0);
-
-    uint8_t y[16];
-    memset(y, 0, sizeof(y));
-    if (aad.len > 0) dtls_ghash_update(y, h, aad.data, aad.len);
-
-    uint8_t ctr[16];
-    memcpy(ctr, j0, 16);
-    int64_t pos = 0;
-    while (pos < plain.len) {
-        dtls_inc32(ctr);
-        uint8_t ks[16], ct[16];
-        dtls_aes128_encrypt_block(rk, ctr, ks);
-        int64_t take = plain.len - pos;
-        if (take > 16) take = 16;
-        for (int64_t i = 0; i < take; i++) {
-            ct[i] = (uint8_t)(plain.data[pos + i] ^ ks[i]);
-            y[i] ^= ct[i];
-        }
-        dtls_gf128_mul(y, h, y);
-        gs_bld_append(out, ct, (size_t)take);
-        pos += take;
-    }
-
-    uint8_t len_blk[16];
-    dtls_store_be64(len_blk, (uint64_t)aad.len * 8ULL);
-    dtls_store_be64(len_blk + 8, (uint64_t)plain.len * 8ULL);
-    for (int i = 0; i < 16; i++) y[i] ^= len_blk[i];
-    dtls_gf128_mul(y, h, y);
-
-    uint8_t tag[16];
-    for (int i = 0; i < 16; i++) tag[i] = (uint8_t)(y[i] ^ ej0[i]);
-    gs_bld_append(out, tag, 16);
+    dtls_aes128_gcm_encrypt_core(key16.data, nonce12.data, aad.data, aad.len,
+                                 plain.data, plain.len, NULL, 0, out);
     return true;
 }
 
@@ -478,59 +776,85 @@ bool lw_aes128_gcm_decrypt(lw_csl_u8 key16, lw_csl_u8 nonce12, lw_csl_u8 aad, lw
     if ((aad.len > 0 && !aad.data) || !cipher_and_tag.data) return false;
 
     int64_t cipher_len = cipher_and_tag.len - 16;
-    const uint8_t *cipher = cipher_and_tag.data;
-    const uint8_t *tag_in = cipher_and_tag.data + cipher_len;
+    return dtls_aes128_gcm_decrypt_core(key16.data, nonce12.data, aad.data, aad.len,
+                                        cipher_and_tag.data, cipher_len,
+                                        cipher_and_tag.data + cipher_len, out);
+}
 
-    uint8_t rk[176];
-    dtls_aes128_expand(key16.data, rk);
+/* Fused RFC 5288 + RFC 6347 s4.1.2.1 DTLS 1.2 AES-128-GCM record framing (zero intermediate buffers). */
+bool lw_dtls12_record_encrypt(lw_csl_u8 key16, lw_csl_u8 iv4, uint8_t ct, uint16_t epoch, uint64_t seq,
+                              lw_csl_u8 plain, gs_rref out) {
+    if (key16.len != 16 || !key16.data) return false;
+    if (iv4.len != 4 || !iv4.data) return false;
+    if (plain.len < 0 || plain.len > 16384) return false;
+    if (plain.len > 0 && !plain.data) return false;
 
-    uint8_t zero[16];
-    memset(zero, 0, sizeof(zero));
-    uint8_t h[16];
-    dtls_aes128_encrypt_block(rk, zero, h);
+    uint8_t explicit_nonce[8];
+    explicit_nonce[0] = (uint8_t)(epoch >> 8);
+    explicit_nonce[1] = (uint8_t)(epoch & 0xFFu);
+    explicit_nonce[2] = (uint8_t)((seq >> 40) & 0xFFu);
+    explicit_nonce[3] = (uint8_t)((seq >> 32) & 0xFFu);
+    explicit_nonce[4] = (uint8_t)((seq >> 24) & 0xFFu);
+    explicit_nonce[5] = (uint8_t)((seq >> 16) & 0xFFu);
+    explicit_nonce[6] = (uint8_t)((seq >> 8)  & 0xFFu);
+    explicit_nonce[7] = (uint8_t)(seq & 0xFFu);
 
-    uint8_t j0[16];
-    memcpy(j0, nonce12.data, 12);
-    j0[12] = 0; j0[13] = 0; j0[14] = 0; j0[15] = 1;
+    uint8_t nonce[12];
+    memcpy(nonce, iv4.data, 4);
+    memcpy(nonce + 4, explicit_nonce, 8);
 
-    uint8_t ej0[16];
-    dtls_aes128_encrypt_block(rk, j0, ej0);
+    uint8_t aad[13];
+    memcpy(aad, explicit_nonce, 8);
+    aad[8]  = ct;
+    aad[9]  = 0xFEu;
+    aad[10] = 0xFDu;
+    aad[11] = (uint8_t)((plain.len >> 8) & 0xFF);
+    aad[12] = (uint8_t)(plain.len & 0xFF);
 
-    uint8_t y[16];
-    memset(y, 0, sizeof(y));
-    if (aad.len > 0) dtls_ghash_update(y, h, aad.data, aad.len);
-    if (cipher_len > 0) dtls_ghash_update(y, h, cipher, cipher_len);
+    uint16_t frag_len = (uint16_t)(8 + plain.len + 16);
+    uint8_t prefix[21];
+    prefix[0]  = ct;
+    prefix[1]  = 0xFEu;
+    prefix[2]  = 0xFDu;
+    memcpy(prefix + 3, explicit_nonce, 8);
+    prefix[11] = (uint8_t)(frag_len >> 8);
+    prefix[12] = (uint8_t)(frag_len & 0xFFu);
+    memcpy(prefix + 13, explicit_nonce, 8);
 
-    uint8_t len_blk[16];
-    dtls_store_be64(len_blk, (uint64_t)aad.len * 8ULL);
-    dtls_store_be64(len_blk + 8, (uint64_t)cipher_len * 8ULL);
-    for (int i = 0; i < 16; i++) y[i] ^= len_blk[i];
-    dtls_gf128_mul(y, h, y);
-
-    uint8_t expected_tag[16];
-    uint8_t diff = 0;
-    for (int i = 0; i < 16; i++) {
-        expected_tag[i] = (uint8_t)(y[i] ^ ej0[i]);
-        diff |= (uint8_t)(expected_tag[i] ^ tag_in[i]);
-    }
-    if (diff != 0) return false;
-
-    uint8_t ctr[16];
-    memcpy(ctr, j0, 16);
-    int64_t pos = 0;
-    while (pos < cipher_len) {
-        dtls_inc32(ctr);
-        uint8_t ks[16], pt[16];
-        dtls_aes128_encrypt_block(rk, ctr, ks);
-        int64_t take = cipher_len - pos;
-        if (take > 16) take = 16;
-        for (int64_t i = 0; i < take; i++) {
-            pt[i] = (uint8_t)(cipher[pos + i] ^ ks[i]);
-        }
-        gs_bld_append(out, pt, (size_t)take);
-        pos += take;
-    }
+    dtls_aes128_gcm_encrypt_core(key16.data, nonce, aad, 13,
+                                 plain.data, plain.len, prefix, sizeof(prefix), out);
     return true;
+}
+
+bool lw_dtls12_record_decrypt(lw_csl_u8 key16, lw_csl_u8 iv4, uint8_t ct, uint8_t ver_maj, uint8_t ver_min,
+                              uint16_t epoch, uint64_t seq, lw_csl_u8 frag, gs_rref plain_out) {
+    if (key16.len != 16 || !key16.data) return false;
+    if (iv4.len != 4 || !iv4.data) return false;
+    if (frag.len < 24 || frag.len > 16384 + 24 || !frag.data) return false;
+
+    int64_t plain_len = frag.len - 24;
+    uint8_t nonce[12];
+    memcpy(nonce, iv4.data, 4);
+    memcpy(nonce + 4, frag.data, 8);
+
+    uint8_t aad[13];
+    aad[0]  = (uint8_t)(epoch >> 8);
+    aad[1]  = (uint8_t)(epoch & 0xFFu);
+    aad[2]  = (uint8_t)((seq >> 40) & 0xFFu);
+    aad[3]  = (uint8_t)((seq >> 32) & 0xFFu);
+    aad[4]  = (uint8_t)((seq >> 24) & 0xFFu);
+    aad[5]  = (uint8_t)((seq >> 16) & 0xFFu);
+    aad[6]  = (uint8_t)((seq >> 8)  & 0xFFu);
+    aad[7]  = (uint8_t)(seq & 0xFFu);
+    aad[8]  = ct;
+    aad[9]  = ver_maj;
+    aad[10] = ver_min;
+    aad[11] = (uint8_t)((plain_len >> 8) & 0xFF);
+    aad[12] = (uint8_t)(plain_len & 0xFF);
+
+    return dtls_aes128_gcm_decrypt_core(key16.data, nonce, aad, 13,
+                                        frag.data + 8, plain_len,
+                                        frag.data + 8 + plain_len, plain_out);
 }
 
 /* ==================== ASN.1 DER ECDSA P-384 Signature ==================== */

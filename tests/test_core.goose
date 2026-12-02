@@ -18,6 +18,7 @@ fn run_all() {
     test_access_ops_and_whitelist();
     test_logging_ring_and_timestamps();
     test_crypto_and_crc();
+    test_crc32c_and_dtls_gcm();
     test_flate_and_zlib();
     test_md5_and_offline_uuid();
     test_online_crypto_and_auth();
@@ -640,6 +641,171 @@ fn test_crypto_and_crc() {
     var hash: u8[>..] = [];
     net::sha256_hex("abc", hash);
     assert(hash == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+fn ref_crc32c_bit(data: const u8[:]) -> u32 {
+    if data.len == 0 { return 0; }
+    var crc: u32 = 0xFFFFFFFF;
+    for b in data {
+        crc ^= b;
+        for _ in 8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0x82F63B78;
+            } else {
+                crc = crc >> 1;
+            }
+        }
+    }
+    return ~crc;
+}
+
+fn test_crc32c_and_dtls_gcm() {
+    // 1. Castagnoli CRC-32C RFC 3720 / RFC 4960 official vectors
+    assert(auth::crc32c("") == 0x00000000);
+    assert(auth::crc32c("123456789") == 0xE3069283);
+
+    var z32: u8[32] = [0; 32];
+    assert(auth::crc32c(z32) == 0x8A9136AA);
+
+    var ff32: u8[32] = [0xFF; 32];
+    assert(auth::crc32c(ff32) == 0x62A8AB43);
+
+    var inc32: u8[32] = [0; 32];
+    var dec32: u8[32] = [0; 32];
+    for i in 32 {
+        inc32[i] = i as u8;
+        dec32[i] = (31 - i) as u8;
+    }
+    assert(auth::crc32c(inc32) == 0x46DD794E);
+    assert(auth::crc32c(dec32) == 0x113FDB5C);
+
+    // Slicing-by-8 tail & alignment sweep (0..65 bytes + 1200B MTU) vs bit-by-bit reference
+    var pattern: u8[>..] = [];
+    for i in 1200 {
+        pattern.push(((i * 73 + 19) & 0xFF) as u8);
+    }
+    for n in 66 {
+        assert(auth::crc32c(pattern[..n]) == ref_crc32c_bit(pattern[..n]));
+    }
+    assert(auth::crc32c(pattern) == ref_crc32c_bit(pattern));
+
+    // Zero-copy SCTP packet CRC-32C (bytes 8..12 treated as zero)
+    var sctp_zeroed: u8[>..] = [];
+    sctp_zeroed.append(pattern);
+    sctp_zeroed[8] = 0;
+    sctp_zeroed[9] = 0;
+    sctp_zeroed[10] = 0;
+    sctp_zeroed[11] = 0;
+    assert(auth::crc32c_sctp_packet(pattern) == auth::crc32c(sctp_zeroed));
+    assert(auth::crc32c_sctp_packet(pattern[..12]) == auth::crc32c(sctp_zeroed[..12]));
+    assert(auth::crc32c_sctp_packet(pattern[..7]) == auth::crc32c(pattern[..7]));
+
+    // 2. NIST SP 800-38D AES-128-GCM Test Case 1 (empty PT, empty AAD)
+    var zkey:     u8[16]  = [0; 16];
+    var ziv:      u8[12]  = [0; 12];
+    var tc1_out:  u8[>..] = [];
+    var tc1_want: u8[>..] = [];
+    decode_hex("58e2fccefa7e3061367f1d57a4e7455a", tc1_want);
+    assert(auth::aes128_gcm_encrypt(zkey, ziv, "", "", tc1_out));
+    assert(tc1_out == tc1_want);
+    var tc1_dec: u8[>..] = [];
+    assert(auth::aes128_gcm_decrypt(zkey, ziv, "", tc1_out, tc1_dec) && tc1_dec.len == 0);
+
+    // 3. NIST SP 800-38D AES-128-GCM Test Case 2 (16B zero PT, empty AAD)
+    var tc2_pt:   u8[16]  = [0; 16];
+    var tc2_out:  u8[>..] = [];
+    var tc2_want: u8[>..] = [];
+    decode_hex("0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf", tc2_want);
+    assert(auth::aes128_gcm_encrypt(zkey, ziv, "", tc2_pt, tc2_out));
+    assert(tc2_out == tc2_want);
+    var tc2_dec: u8[>..] = [];
+    assert(auth::aes128_gcm_decrypt(zkey, ziv, "", tc2_out, tc2_dec) && tc2_dec == tc2_pt);
+
+    // 4. NIST SP 800-38D AES-128-GCM Test Case 4 (60B PT, 20B AAD - non-block-aligned)
+    var tc4_key:  u8[>..] = [];
+    var tc4_iv:   u8[>..] = [];
+    var tc4_pt:   u8[>..] = [];
+    var tc4_aad:  u8[>..] = [];
+    var tc4_want: u8[>..] = [];
+    decode_hex("feffe9928665731c6d6a8f9467308308", tc4_key);
+    decode_hex("cafebabefacedbaddecaf888", tc4_iv);
+    decode_hex(
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39",
+        tc4_pt,
+    );
+    decode_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2", tc4_aad);
+    decode_hex(
+        "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47",
+        tc4_want,
+    );
+    var tc4_out: u8[>..] = [];
+    assert(auth::aes128_gcm_encrypt(tc4_key, tc4_iv, tc4_aad, tc4_pt, tc4_out));
+    assert(tc4_out == tc4_want);
+    var tc4_dec: u8[>..] = [];
+    assert(auth::aes128_gcm_decrypt(tc4_key, tc4_iv, tc4_aad, tc4_out, tc4_dec) && tc4_dec == tc4_pt);
+
+    // Tamper detection (ciphertext bit flip, tag bit flip, AAD bit flip) must fail and leave out empty
+    var bad_ct: u8[>..] = [];
+    bad_ct.append(tc4_out);
+    bad_ct[5] ^= 0x01;
+    var bad_dec: u8[>..] = [];
+    assert(!auth::aes128_gcm_decrypt(tc4_key, tc4_iv, tc4_aad, bad_ct, bad_dec) && bad_dec.len == 0);
+    bad_ct[5] ^= 0x01;
+    bad_ct[bad_ct.len - 1] ^= 0x80;
+    assert(!auth::aes128_gcm_decrypt(tc4_key, tc4_iv, tc4_aad, bad_ct, bad_dec) && bad_dec.len == 0);
+    var bad_aad: u8[>..] = [];
+    bad_aad.append(tc4_aad);
+    bad_aad[0] ^= 0x01;
+    assert(!auth::aes128_gcm_decrypt(tc4_key, tc4_iv, bad_aad, tc4_out, bad_dec) && bad_dec.len == 0);
+
+    // 5. Fused DTLS 1.2 record encrypt/decrypt across chunk boundaries (0B, 17B, 1200B, 2048B)
+    var iv4:       u8[4]   = [0xCA, 0xFE, 0xBA, 0xBE];
+    var big_plain: u8[>..] = [];
+    for i in 2048 {
+        big_plain.push(((i * 31 + 7) & 0xFF) as u8);
+    }
+    var lens: i64[4] = [0, 17, 1200, 2048];
+    for idx in 4 {
+        let plen = lens[idx];
+        let epoch: u16 = 1;
+        let seq:   u64 = (idx + 42) as u64;
+        var rec: u8[>..] = [];
+        assert(auth::dtls12_record_encrypt(tc4_key, iv4, 23, epoch, seq, big_plain[..plen], rec));
+        assert(rec.len == 13 + 8 + plen + 16);
+        assert(rec[0] == 23 && rec[1] == 0xFE && rec[2] == 0xFD);
+
+        // Cross-check against standalone aes128_gcm_encrypt
+        var nonce12: u8[>..] = [];
+        nonce12.append(iv4);
+        nonce12.append(rec[13..21]);
+        var aad13: u8[>..] = [];
+        aad13.append(rec[3..11]);
+        aad13.push(23);
+        aad13.push(0xFE);
+        aad13.push(0xFD);
+        aad13.push(((plen >> 8) & 0xFF) as u8);
+        aad13.push((plen & 0xFF) as u8);
+        var ref_ct: u8[>..] = [];
+        assert(auth::aes128_gcm_encrypt(tc4_key, nonce12, aad13, big_plain[..plen], ref_ct));
+        assert(rec[21..] == ref_ct);
+
+        // Fused record decrypt roundtrip
+        var pt_out: u8[>..] = [];
+        assert(auth::dtls12_record_decrypt(tc4_key, iv4, 23, 0xFE, 0xFD, epoch, seq, rec[13..], pt_out));
+        assert(pt_out == big_plain[..plen]);
+
+        // Wrong sequence number must fail AAD authentication
+        var bad_pt: u8[>..] = [];
+        assert(!auth::dtls12_record_decrypt(tc4_key, iv4, 23, 0xFE, 0xFD, epoch, seq + 1, rec[13..], bad_pt));
+        assert(bad_pt.len == 0);
+    }
+
+    // Bounds checks on fused record helpers
+    var err_out: u8[>..] = [];
+    assert(!auth::dtls12_record_encrypt(tc4_key[..15], iv4, 23, 1, 0, "abc", err_out));
+    assert(!auth::dtls12_record_encrypt(tc4_key, iv4[..3], 23, 1, 0, "abc", err_out));
+    assert(!auth::dtls12_record_decrypt(tc4_key, iv4, 23, 0xFE, 0xFD, 1, 0, "short", err_out));
+    assert(err_out.len == 0);
 }
 
 fn test_loopback_tcp_udp() {
