@@ -291,7 +291,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                     hunger::add_exhaustion(p.hunger_state, 0.005 * lvl);
                 }
             } else if eff.effect_id == EFFECT_SATURATION {
-                if can_hunger {
+                if p.gamemode != 3 {
                     let lvl = (eff.amplifier as i32) + 1;
                     hunger::eat(p.hunger_state, lvl, 2.0 * lvl);
                 }
