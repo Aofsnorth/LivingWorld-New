@@ -3,7 +3,6 @@ namespace spatial;
 
 import std;
 import math;
-import entity.player;
 
 import entity.spatial_push;
 

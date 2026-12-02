@@ -2,7 +2,6 @@
 namespace command;
 
 import std;
-import core.version;
 import gameplay.permission;
 import world.world;
 import entity.player;

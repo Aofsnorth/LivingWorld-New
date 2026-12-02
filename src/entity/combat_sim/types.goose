@@ -7,10 +7,7 @@ namespace combat_sim;
 import std;
 import math;
 import gameplay.blocks;
-import world.world;
-import world.chunk;
 import entity.player;
-import entity.mob;
 
 // All 7 canonical projectile kinds.
 const PROJ_ARROW:          u8 = 0;

@@ -190,10 +190,6 @@ fn nethernet_start_with_advertise(bind_host: const u8[:], port: i32, advertise_i
     }
 }
 
-fn nethernet_start(bind_host: const u8[:], port: i32) {
-    nethernet_start_with_advertise(bind_host, port, "");
-}
-
 fn nethernet_stop() {
     for i in NN_MAX_HTTP_CONNS {
         if g_nn.conns[i].fd >= 0 {

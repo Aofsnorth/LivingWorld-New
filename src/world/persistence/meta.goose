@@ -7,7 +7,6 @@ import std;
 import os;
 import binary;
 import core.net;
-import world.chunk;
 
 const REGION_MAGIC:             const u8[:] = "LWR2";
 const CHUNK_FORMAT_VER_V5:      u8          = 5;

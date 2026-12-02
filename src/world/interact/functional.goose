@@ -10,8 +10,6 @@ import math;
 import gameplay.blocks;
 import gameplay.item;
 import world.world;
-import world.weather;
-import world.redstone;
 
 import world.interact.functional_types;
 import world.interact.functional_doors;

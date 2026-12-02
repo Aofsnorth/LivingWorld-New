@@ -6,7 +6,6 @@ namespace boss;
 
 import std;
 import math;
-import gameplay.item;
 
 // --- Ender Dragon Constants ---
 import entity.boss.dragon;

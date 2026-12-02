@@ -8,7 +8,6 @@ import os;
 import core.config;
 import core.logging;
 import core.net;
-import core.version;
 import core.access;
 import gameplay.permission;
 import gameplay.combat;

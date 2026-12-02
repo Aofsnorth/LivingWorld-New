@@ -68,17 +68,6 @@ fn has_loaded_chunk(c: JavaConn&, key: i64) -> bool {
     return false;
 }
 
-fn remove_loaded_chunk(c: JavaConn&, key: i64) {
-    for i in c.loaded_chunks.len {
-        if c.loaded_chunks[i] == key {
-            let last = c.loaded_chunks.len - 1;
-            c.loaded_chunks[i] = c.loaded_chunks[last];
-            c.loaded_chunks.pop();
-            return;
-        }
-    }
-}
-
 fn effective_view_dist(s: Server&, c: JavaConn&) -> i32 {
     var r = s.view_dist;
     if c.client_view_dist > 0 && c.client_view_dist < r {

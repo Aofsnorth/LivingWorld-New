@@ -8,13 +8,11 @@ import std;
 import math;
 import os;
 import core.version;
-import gameplay.blocks;
 import gameplay.item;
 import gameplay.combat;
 import gameplay.experience;
 import gameplay.anticheat;
 import world.hunger;
-import world.world;
 
 // Vanilla Java 26.3 status effect IDs (1..40, protocol_id = id - 1 = 0..39).
 const EFFECT_NONE:                   u8  = 0;

@@ -3,8 +3,6 @@ namespace randomticks;
 
 import std;
 import gameplay.blocks;
-import world.chunk;
-import world.weather;
 import world.world;
 import world.randomticks.helpers;
 

@@ -7,9 +7,7 @@ import gameplay.blocks;
 import gameplay.item;
 import gameplay.loot;
 import world.chunk;
-import world.weather;
 import world.world;
-import world.fire;
 import world.randomticks.helpers;
 import world.randomticks.growth;
 

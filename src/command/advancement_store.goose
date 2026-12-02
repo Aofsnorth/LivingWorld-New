@@ -3,7 +3,6 @@
 namespace command;
 
 import std;
-import world.world;
 import command.parser;
 import command.advancement_data;
 

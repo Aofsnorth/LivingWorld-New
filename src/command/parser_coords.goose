@@ -4,15 +4,7 @@ namespace command;
 
 import std;
 import math;
-import core.version;
-import core.config;
-import gameplay.permission;
-import gameplay.experience;
-import gameplay.item;
 import gameplay.blocks;
-import world.world;
-import world.weather;
-import entity.player;
 
 import command.parser_types;
 

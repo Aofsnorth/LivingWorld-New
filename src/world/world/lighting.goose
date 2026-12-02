@@ -2,7 +2,6 @@
 namespace world;
 
 import std;
-import world.chunk;
 import world.light;
 import world.world.types;
 import world.world.scheduler;

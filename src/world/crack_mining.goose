@@ -5,7 +5,6 @@ namespace crack;
 import std;
 import gameplay.blocks;
 import gameplay.item;
-import world.world;
 
 // Exact vanilla Java 26.3 base tool tier mining speeds.
 const SPEED_HAND:      f64 = 1.0;

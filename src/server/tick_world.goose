@@ -13,7 +13,6 @@ import world.interact;
 import world.fluid;
 import world.fire;
 import world.randomticks;
-import world.crack;
 import entity.drops;
 import entity.falling;
 import entity.mob;
