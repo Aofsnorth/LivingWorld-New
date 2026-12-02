@@ -95,13 +95,12 @@ fn soul_fire_state_id() -> u16 {
     return blocks::id_by_name("minecraft:soul_fire");
 }
 
-// Vanilla FireBlock.getStateWithAge: floor fire clears side faces; otherwise attaches to flammable faces.
+// Vanilla FireBlock.getStateForPlacement: floor fire clears side faces when block below is
+// flammable or has a sturdy top face; otherwise attaches to adjacent flammable faces.
 fn fire_state_for_pos(w: world::World&, dim: i32, x: i32, y: i32, z: i32, age: i32) -> u16 {
     let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
-    if bok && (blocks::is_solid(below) || is_flammable(below)) {
-        if blocks::is_solid(below) {
-            return fire_state_id(age, false, false, false, false, false);
-        }
+    if bok && (is_flammable(below) || world::is_sturdy_top_support(below)) {
+        return fire_state_id(age, false, false, false, false, false);
     }
     let e_blk, e_ok = world::get_block_if_loaded_dim(w, dim, x + 1, y, z);
     let n_blk, n_ok = world::get_block_if_loaded_dim(w, dim, x, y, z - 1);
@@ -158,7 +157,7 @@ fn max_neighbor_encouragement(w: world::World&, dim: i32, x: i32, y: i32, z: i32
 // Vanilla FireBlock.canSurvive / SoulFireBlock.canSurvive.
 fn can_survive_normal_fire(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
-    if bok && blocks::is_solid(below) {
+    if bok && world::is_sturdy_top_support(below) {
         return true;
     }
     return has_flammable_neighbor(w, dim, x, y, z);
@@ -193,7 +192,7 @@ fn is_humid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cz = world::floor_div16(z);
     let cidx = world::find_chunk_dim(w, dim, cx, cz);
     if cidx < 0 { return false; }
-    let biome = chunk::get_biome_3d(w.chunks[cidx], x - cx * 16, y, z - cz * 16);
+    let biome = w.chunks[cidx].biomes[chunk::biome_index(x - cx * 16, y, z - cz * 16)];
     var bname: u8[>..] = [];
     blocks::append_biome_name(biome, bname);
     return is_humid_biome_name(bname);
@@ -210,7 +209,7 @@ fn is_raining_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let lz = z - cz * 16;
     let mb = chunk::motion_blocking_y(w.chunks[cidx], lx, lz);
     if y <= mb { return false; }
-    let biome = chunk::get_biome_3d(w.chunks[cidx], lx, y, lz);
+    let biome = w.chunks[cidx].biomes[chunk::biome_index(lx, y, lz)];
     var bname: u8[>..] = [];
     blocks::append_biome_name(biome, bname);
     return !is_dry_biome_name(bname);
@@ -346,11 +345,11 @@ fn tick_fire_block(
         return res;
     }
 
-    // 5. Age progression: min(15, age + nextInt(3) / 2).
+    // 5. Age progression: min(15, age + nextInt(3) / 2), flag 4 (silent state update).
     let next_age = clamp_age(age + java_rng_next_int(r, 3) / 2);
     if next_age != age {
         let updated = fire_state_for_pos(w, dim, x, y, z, next_age);
-        world::set_block_dim(w, dim, x, y, z, updated);
+        let _ = world::set_block_dim_raw(w, dim, x, y, z, updated);
         res.age_changed = true;
         res.new_age = next_age;
     }
@@ -358,7 +357,7 @@ fn tick_fire_block(
     // 6. Burnout check (non-infiniburn fire).
     if !infiniburn {
         if !has_flammable_neighbor(w, dim, x, y, z) {
-            if !(bok && blocks::is_solid(below)) || age > 3 {
+            if !(bok && world::is_sturdy_top_support(below)) || age > 3 {
                 world::set_block_dim(w, dim, x, y, z, blocks::AIR);
                 res.extinguished = true;
             }
@@ -402,7 +401,7 @@ fn tick_fire_block(
                         let enc = max_neighbor_encouragement(w, dim, nx, ny, nz);
                         if enc > 0 {
                             var spread_chance = (enc + 40 + w.difficulty * 7) / (age + 30);
-                            if humid { spread_chance /= 2; }
+                            if is_humid_at(w, dim, nx, ny, nz) { spread_chance /= 2; }
                             if spread_chance > 0
                                 && java_rng_next_int(r, threshold) <= spread_chance
                                 && (!is_raining_world || !is_near_rain(w, dim, nx, ny, nz)) {
