@@ -942,6 +942,95 @@ def _prepare_lw_workdir(
     return work_dir
 
 
+_RANDOM_TICK_OPT_IN_TOKENS = ("crop", "randomtick", "random_tick", "bp4_", "bp5_", "bp6_")
+_MOB_SPAWN_OPT_IN_TOKENS = ("mobspawn", "mob_spawn")
+
+
+def _scenario_uses_random_ticks(scenario: dict) -> bool:
+    """Return True if a scenario explicitly opts in to Vanilla random ticks."""
+    if scenario.get("allow_random_ticks"):
+        return True
+    name_and_src = f"{scenario.get('name', '')} {scenario.get('_source', '')}".lower()
+    if any(tok in name_and_src for tok in _RANDOM_TICK_OPT_IN_TOKENS):
+        return True
+    for step in scenario.get("steps", []):
+        cmd = str(step.get("cmd", "")).lower()
+        if "random_tick_speed" in cmd or "randomtickspeed" in cmd:
+            return True
+    return False
+
+
+def _scenario_uses_mob_spawning(scenario: dict) -> bool:
+    """Return True if a scenario explicitly opts in to ambient mob spawning."""
+    if scenario.get("allow_mob_spawning"):
+        return True
+    name_and_src = f"{scenario.get('name', '')} {scenario.get('_source', '')}".lower()
+    if any(tok in name_and_src for tok in _MOB_SPAWN_OPT_IN_TOKENS):
+        return True
+    for step in scenario.get("steps", []):
+        cmd = " ".join(str(step.get("cmd", "")).lower().split())
+        if "gamerule spawn_mobs true" in cmd or "gamerule domobspawning true" in cmd:
+            return True
+    return False
+
+
+def _configure_oracle_isolation(oracle: JavaOracleServer, scenarios: list[dict]) -> dict[str, bool]:
+    """Apply deterministic Vanilla oracle gamerules and initial entity cleanup (ICR-W8-ADV-01)."""
+    allow_mobs = any(_scenario_uses_mob_spawning(sc) for sc in scenarios)
+    allow_random_ticks = any(_scenario_uses_random_ticks(sc) for sc in scenarios)
+    if not allow_mobs:
+        oracle.send_command("gamerule spawn_mobs false")
+    if not allow_random_ticks:
+        oracle.send_command("gamerule random_tick_speed 0")
+    if not allow_mobs:
+        oracle.send_command("kill @e[type=!minecraft:player]")
+    return {
+        "spawn_mobs_disabled": not allow_mobs,
+        "random_tick_speed_zero": not allow_random_ticks,
+        "entities_cleared": not allow_mobs,
+    }
+
+
+def _cleanup_lw_non_player_entities(
+    host: str,
+    port: int,
+    connect_retries: int = DEFAULT_CONNECT_RETRIES,
+) -> bool:
+    """Best-effort inter-scenario cleanup of non-player entities on LivingWorld."""
+    bot = Java263Bot(host, port, username="DiffBot", connect_retries=connect_retries)
+    try:
+        if not bot.login():
+            return False
+        bot.send_command("kill @e[type=!minecraft:player]")
+        bot.pump(0.1)
+        return True
+    except (EOFError, OSError):
+        return False
+    finally:
+        bot.close()
+
+
+def _cleanup_between_scripted_scenarios(
+    *,
+    mode: str,
+    host: str,
+    lw_port: int,
+    oracle: JavaOracleServer | None,
+    connect_retries: int = DEFAULT_CONNECT_RETRIES,
+) -> None:
+    """Clear summoned/leaked non-player entities between sequential scripted Java scenarios."""
+    if mode in ("both", "vanilla-only") and oracle is not None:
+        try:
+            oracle.send_command("kill @e[type=!minecraft:player]")
+        except Exception:
+            pass
+    if mode in ("both", "livingworld-only"):
+        try:
+            _cleanup_lw_non_player_entities(host, lw_port, connect_retries=connect_retries)
+        except Exception:
+            pass
+
+
 def _pick_free_udp_port(host: str, preferred: int | None = None) -> int:
     """Return preferred UDP port if bindable, otherwise an OS-assigned free UDP port."""
     if preferred is not None and 1024 <= preferred <= 65535:
@@ -1095,6 +1184,7 @@ def main():
                 jvm_args=jvm_args,
             )
             boot_sec = oracle.start()
+            oracle_isolation = _configure_oracle_isolation(oracle, scenarios)
             if args.oracle_step > 0:
                 oracle.tick_freeze()
             oracle_meta = {
@@ -1106,6 +1196,7 @@ def main():
                 "boot_seconds": boot_sec,
                 "frozen": oracle.frozen,
                 "step_ticks": args.oracle_step,
+                "isolation": oracle_isolation,
             }
 
         if args.lw_bin and args.mode in ("both", "livingworld-only"):
@@ -1239,6 +1330,14 @@ def main():
                 results.append(entry)
                 continue
             if args.edition == "java":
+                if sc_idx > 0:
+                    _cleanup_between_scripted_scenarios(
+                        mode=args.mode,
+                        host=args.host,
+                        lw_port=args.lw_port,
+                        oracle=oracle,
+                        connect_retries=args.connect_retries,
+                    )
                 if args.mode in ("both", "vanilla-only"):
                     entry["vanilla"] = run_scenario_on_port(
                         args.vanilla_port,
