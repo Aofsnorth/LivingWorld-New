@@ -3,7 +3,6 @@ namespace player;
 
 import std;
 import math;
-import core.version;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.combat;
@@ -16,7 +15,7 @@ import entity.player.vitals_damage;
 import entity.player.vitals_spawn;
 
 fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
-    if uses_java_player_mechanics(p) && p.online && p.alive {
+    if !combat::is_bedrock_mechanics() && p.online && p.alive {
         let bx = floor(p.x) as i32;
         let by = floor(p.y) as i32;
         let bz = floor(p.z) as i32;
@@ -74,7 +73,11 @@ fn tick_player_environment_cached(
 
     // Creative / Spectator do not drown or burn.
     if p.gamemode == 1 || p.gamemode == 3 {
-        let cleared_fire_ticks: i32 = cleared_fire_ticks_for(p);
+        let cleared_fire_ticks: i32 = if combat::is_bedrock_mechanics() {
+            CLEARED_FIRE_TICKS_BEDROCK
+        } else {
+            CLEARED_FIRE_TICKS_JAVA
+        };
         if p.air_supply != MAX_AIR_SUPPLY || !p.breathing || p.on_fire || p.fire_ticks != cleared_fire_ticks {
             p.air_supply = MAX_AIR_SUPPLY;
             p.breathing = true;
@@ -93,7 +96,7 @@ fn tick_player_environment_cached(
 
     // Java zero is a valid intermediate recovery value, not an uninitialized
     // supply. Preserve the existing Bedrock path until its oracle is available.
-    if !uses_java_player_mechanics(p) && p.air_supply == 0 && p.breathing {
+    if combat::is_bedrock_mechanics() && p.air_supply == 0 && p.breathing {
         p.air_supply = MAX_AIR_SUPPLY;
     }
 
@@ -186,7 +189,11 @@ fn tick_player_environment_cached(
 
     // 3. Water extinguishes fire immediately
     if in_water || eye_in_water {
-        let cleared_fire_ticks: i32 = cleared_fire_ticks_for(p);
+        let cleared_fire_ticks: i32 = if combat::is_bedrock_mechanics() {
+            CLEARED_FIRE_TICKS_BEDROCK
+        } else {
+            CLEARED_FIRE_TICKS_JAVA
+        };
         if p.fire_ticks != cleared_fire_ticks || p.on_fire {
             if p.on_fire {
                 out.fire_extinguished = true;
@@ -224,9 +231,9 @@ fn tick_player_environment_cached(
     // Fire Resistance rejects fire damage, not the physical ignition effect.
     // The 26.3 resistant-contact oracle still reaches 160 ticks at ignition
     // and burns visually until water extinguishes it.
-    let in_fire = uses_java_player_mechanics(p) && !in_lava && !in_water && !eye_in_water
+    let in_fire = !combat::is_bedrock_mechanics() && !in_lava && !in_water && !eye_in_water
         && is_player_touching_fire(w, p.x, p.y, p.z);
-    if uses_java_player_mechanics(p) {
+    if !combat::is_bedrock_mechanics() {
         if p.fire_ticks > 0 && (!in_lava || has_fire_res) {
             if !has_fire_res && dmg == 0.0 && p.on_fire && (p.fire_ticks % 20) == 0 {
                 let dealt = apply_damage_with_epf_cause(p, 1.0, false, true, 0, "on_fire");
