@@ -524,6 +524,8 @@ fn test_fire_tick_wiring_icrs() {
 
     combat_sim::g_primed_tnt.items.clear();
     command::reset_gamerules();
+}
+
 fn test_w13b_09_mob_attrs_boss_raid_and_wire() {
     // 1. Java UpdateAttributes (134) on mob spawn & delta movement packets (54 / 55)
     var mstore = mob::Store {};
