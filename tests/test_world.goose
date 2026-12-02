@@ -45,6 +45,7 @@ fn run_all() {
     test_fluid_flow_mechanics();
     test_dripleaf_and_functional_blocks();
     test_paletted_section_compaction();
+    test_steelmc_ffi_hardening_and_fallback();
     print("[PASS] test_world");
 }
 
@@ -910,6 +911,114 @@ fn test_dripleaf_and_functional_blocks() {
 
     let w_jt, w_bt, _, w_ok = interact::workstation_menu_info("minecraft:anvil");
     assert(w_ok && w_jt == 8 && w_bt == 5);
+}
+
+fn test_steelmc_ffi_hardening_and_fallback() {
+    terrain::steel_reset_health_state();
+
+    // 1. Timeout bounds check
+    let t_ns = terrain::steel_timeout_ns();
+    assert(t_ns >= terrain::STEEL_MIN_TIMEOUT_NS && t_ns <= terrain::STEEL_MAX_TIMEOUT_NS);
+
+    // 2. Circuit breaker transitions: closed -> 2 failures (still closed) -> 3rd failure (open 30s)
+    let base_ns: i64 = 1000000000000;
+    assert(!terrain::steel_circuit_is_open_at(base_ns));
+    terrain::steel_record_failure_at(base_ns, false);
+    assert(!terrain::steel_circuit_is_open_at(base_ns + 1));
+    assert(terrain::steel_circuit_trip_count() == 0);
+    terrain::steel_record_failure_at(base_ns + 10, false);
+    assert(!terrain::steel_circuit_is_open_at(base_ns + 11));
+    assert(terrain::steel_circuit_trip_count() == 0);
+    terrain::steel_record_failure_at(base_ns + 20, false);
+    assert(terrain::steel_circuit_trip_count() == 1);
+    assert(terrain::steel_failure_count() == 3);
+    assert(terrain::steel_timeout_count() == 0);
+    assert(terrain::steel_circuit_is_open_at(base_ns + 20 + terrain::STEEL_COOLDOWN_NS - 1));
+    assert(!terrain::steel_circuit_is_open_at(base_ns + 20 + terrain::STEEL_COOLDOWN_NS));
+
+    // 3. Hard timeout immediately trips circuit with exponential backoff (60s -> 120s -> 240s -> 300s)
+    let t_half = base_ns + 20 + terrain::STEEL_COOLDOWN_NS;
+    terrain::steel_record_failure_at(t_half, true);
+    assert(terrain::steel_circuit_trip_count() == 2);
+    assert(terrain::steel_timeout_count() == 1);
+    assert(terrain::steel_circuit_is_open_at(t_half + terrain::STEEL_COOLDOWN_NS * 2 - 1));
+    assert(!terrain::steel_circuit_is_open_at(t_half + terrain::STEEL_COOLDOWN_NS * 2));
+    assert(terrain::steel_cooldown_for_trip(1) == terrain::STEEL_COOLDOWN_NS);
+    assert(terrain::steel_cooldown_for_trip(2) == terrain::STEEL_COOLDOWN_NS * 2);
+    assert(terrain::steel_cooldown_for_trip(3) == terrain::STEEL_COOLDOWN_NS * 4);
+    assert(terrain::steel_cooldown_for_trip(4) == terrain::STEEL_COOLDOWN_NS * 8);
+    assert(terrain::steel_cooldown_for_trip(5) == terrain::STEEL_MAX_COOLDOWN_NS);
+
+    // 4. Success resets failure streak, trip count, and open deadline
+    terrain::steel_record_success();
+    assert(!terrain::steel_circuit_is_open_at(t_half + 1));
+    assert(terrain::steel_circuit_trip_count() == 0);
+
+    // 5. Decoded buffer validator: rejects partial/short, all-air floor, invalid biome, invalid block state
+    var short_blks: u16[16] = [blocks::BEDROCK; 16];
+    var short_bio:  u8[16]  = [terrain::BIOME_PLAINS; 16];
+    assert(!terrain::steel_validate_decoded_chunk(short_blks, short_bio));
+
+    var val_blks: u16[98304] = [0; 98304];
+    var val_bio:  u8[1536]   = [terrain::BIOME_PLAINS; 1536];
+    assert(!terrain::steel_validate_decoded_chunk(val_blks, val_bio));
+    val_blks[0] = blocks::BEDROCK;
+    assert(terrain::steel_validate_decoded_chunk(val_blks, val_bio));
+    val_bio[500] = 67;
+    assert(!terrain::steel_validate_decoded_chunk(val_blks, val_bio));
+    val_bio[500] = terrain::BIOME_PLAINS;
+    val_blks[1000] = terrain::STEEL_BLOCK_STATE_LIMIT;
+    assert(!terrain::steel_validate_decoded_chunk(val_blks, val_bio));
+    val_blks[1000] = blocks::STONE;
+    assert(terrain::steel_validate_decoded_chunk(val_blks, val_bio));
+
+    // 6. C FFI undersized-slice & null-handle guards: return false and zero buffers without crashing
+    assert(!blocks::steel_generate_chunk(0, 0, short_blks, short_bio));
+    assert(short_blks[0] == 0 && short_bio[0] == 0);
+    short_blks[0] = blocks::BEDROCK;
+    short_bio[0] = terrain::BIOME_PLAINS;
+    assert(!blocks::steel_ctx_generate_chunk(0, 0, 0, short_blks, short_bio));
+    assert(short_blks[0] == 0 && short_bio[0] == 0);
+
+    // 7. Open circuit forces deterministic pure-Goose fallback identical to generate_overworld_fallback
+    //    for both global `generate_overworld` and per-worker `generate_overworld_with_ctx`.
+    let b_before = chunk::pool_active_block_sections();
+    let bio_before = chunk::pool_active_biome_sections();
+    terrain::steel_reset_health_state();
+    terrain::steel_record_failure_at(clock_ns(), true);
+    assert(terrain::steel_circuit_is_open());
+    assert(terrain::worldgen_backend_name() == "pure-goose-fallback");
+
+    var c_open = chunk::Chunk {};
+    var c_ctx = chunk::Chunk {};
+    var c_ref = chunk::Chunk {};
+    terrain::generate_overworld(c_open, 123456, 3, -2);
+    assert(!terrain::generate_overworld_with_ctx(c_ctx, 1, 123456, 3, -2));
+    terrain::generate_overworld_fallback(c_ref, 123456, 3, -2);
+    assert(c_open.generated && c_ctx.generated && c_ref.generated);
+    assert(terrain::steel_fallback_count() >= 2);
+    for i in 256 {
+        assert(c_open.heightmap[i] == c_ref.heightmap[i]);
+        assert(c_open.motion_blocking[i] == c_ref.motion_blocking[i]);
+        assert(c_ctx.heightmap[i] == c_ref.heightmap[i]);
+        assert(c_ctx.motion_blocking[i] == c_ref.motion_blocking[i]);
+    }
+    for i in chunk::BIOME_COUNT {
+        assert(chunk::get_biome_cell(c_open, i) == chunk::get_biome_cell(c_ref, i));
+        assert(chunk::get_biome_cell(c_ctx, i) == chunk::get_biome_cell(c_ref, i));
+    }
+    for ly in 16 {
+        assert(chunk::get_block(c_open, 5, -64 + (ly as i32), 9) == chunk::get_block(c_ref, 5, -64 + (ly as i32), 9));
+        assert(chunk::get_block(c_ctx, 5, -64 + (ly as i32), 9) == chunk::get_block(c_ref, 5, -64 + (ly as i32), 9));
+    }
+    chunk::release_sections(c_open);
+    chunk::release_sections(c_ctx);
+    chunk::release_sections(c_ref);
+    assert(chunk::pool_active_block_sections() == b_before);
+    assert(chunk::pool_active_biome_sections() == bio_before);
+
+    // Restore clean health state for subsequent tests
+    terrain::steel_reset_health_state();
 }
 
 fn test_paletted_section_compaction() {

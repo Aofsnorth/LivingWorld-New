@@ -19,11 +19,153 @@ import world.worldgen.carver;
 import world.worldgen.features;
 import world.worldgen.mc263_content;
 
-var g_steel_inited:             bool = false;
-var g_steel_seed:               i64  = 0;
-var g_steel_ok:                 bool = false;
-var g_steel_chunks_since_reset: i32  = 0;
-var g_steel_last_use_ns:        i64  = 0;
+const STEEL_DEFAULT_TIMEOUT_NS:   i64 = 30000000000;
+const STEEL_MIN_TIMEOUT_NS:       i64 = 50000000;
+const STEEL_MAX_TIMEOUT_NS:       i64 = 120000000000;
+const STEEL_FAILURE_THRESHOLD:    i32 = 3;
+const STEEL_COOLDOWN_NS:          i64 = 30000000000;
+const STEEL_MAX_COOLDOWN_NS:      i64 = 300000000000;
+const STEEL_EPOCH_RECYCLE_CHUNKS: i32 = 512;
+const STEEL_BLOCK_STATE_LIMIT:    u16 = 35723;
+
+var g_steel_inited:               bool = false;
+var g_steel_seed:                 i64  = 0;
+var g_steel_ok:                   bool = false;
+var g_steel_chunks_since_reset:   i32  = 0;
+var g_steel_last_use_ns:          i64  = 0;
+var g_steel_consecutive_failures: i32  = 0;
+var g_steel_total_failures:       i64  = 0;
+var g_steel_total_timeouts:       i64  = 0;
+var g_steel_total_fallbacks:      i64  = 0;
+var g_steel_circuit_open_until:   i64  = 0;
+var g_steel_circuit_trips:        i32  = 0;
+
+// Parse LW_STEEL_TIMEOUT_MS (clamped to [50ms, 120000ms], default 30000ms).
+fn steel_timeout_ns() -> i64 {
+    var buf: u8[>..] = [];
+    if !env("LW_STEEL_TIMEOUT_MS", buf) || buf.len == 0 {
+        return STEEL_DEFAULT_TIMEOUT_NS;
+    }
+    var i: i64 = 0;
+    while i < buf.len && (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r' || buf[i] == '\n') {
+        i++;
+    }
+    var ms:  i64  = 0;
+    var any: bool = false;
+    while i < buf.len && buf[i] >= '0' && buf[i] <= '9' {
+        any = true;
+        ms = ms * 10 + (buf[i] - '0');
+        if ms > 120000 {
+            ms = 120000;
+        }
+        i++;
+    }
+    while i < buf.len && (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r' || buf[i] == '\n') {
+        i++;
+    }
+    if !any || i < buf.len || ms <= 0 {
+        return STEEL_DEFAULT_TIMEOUT_NS;
+    }
+    let ns = ms * 1000000;
+    if ns < STEEL_MIN_TIMEOUT_NS { return STEEL_MIN_TIMEOUT_NS; }
+    if ns > STEEL_MAX_TIMEOUT_NS { return STEEL_MAX_TIMEOUT_NS; }
+    return ns;
+}
+
+fn steel_cooldown_for_trip(trips: i32) -> i64 {
+    if trips <= 1 { return STEEL_COOLDOWN_NS; }
+    var mult: i64 = 1;
+    let shifts = min(trips - 1, 4);
+    for _ in shifts {
+        mult = mult * 2;
+    }
+    let cd = STEEL_COOLDOWN_NS * mult;
+    if cd > STEEL_MAX_COOLDOWN_NS { return STEEL_MAX_COOLDOWN_NS; }
+    return cd;
+}
+
+fn steel_circuit_is_open_at(now_ns: i64) -> bool {
+    return g_steel_circuit_open_until > 0 && now_ns < g_steel_circuit_open_until;
+}
+
+fn steel_circuit_is_open() -> bool {
+    return steel_circuit_is_open_at(clock_ns());
+}
+
+fn steel_record_success() {
+    g_steel_consecutive_failures = 0;
+    g_steel_circuit_open_until = 0;
+    g_steel_circuit_trips = 0;
+}
+
+fn steel_record_failure_at(now_ns: i64, timed_out: bool) {
+    g_steel_consecutive_failures++;
+    g_steel_total_failures++;
+    if timed_out {
+        g_steel_total_timeouts++;
+    }
+    if timed_out || g_steel_consecutive_failures >= STEEL_FAILURE_THRESHOLD {
+        g_steel_circuit_trips++;
+        g_steel_circuit_open_until = now_ns + steel_cooldown_for_trip(g_steel_circuit_trips);
+        if g_steel_inited {
+            blocks::steel_shutdown();
+        }
+        g_steel_inited = false;
+        g_steel_ok = false;
+        g_steel_chunks_since_reset = 0;
+    }
+}
+
+fn steel_reset_health_state() {
+    if g_steel_inited {
+        blocks::steel_shutdown();
+    }
+    g_steel_inited = false;
+    g_steel_ok = false;
+    g_steel_chunks_since_reset = 0;
+    g_steel_last_use_ns = 0;
+    g_steel_consecutive_failures = 0;
+    g_steel_total_failures = 0;
+    g_steel_total_timeouts = 0;
+    g_steel_total_fallbacks = 0;
+    g_steel_circuit_open_until = 0;
+    g_steel_circuit_trips = 0;
+}
+
+fn steel_failure_count() -> i64 { return g_steel_total_failures; }
+fn steel_timeout_count() -> i64 { return g_steel_total_timeouts; }
+fn steel_fallback_count() -> i64 { return g_steel_total_fallbacks; }
+fn steel_circuit_trip_count() -> i32 { return g_steel_circuit_trips; }
+
+// Validate decoded SteelMC chunk buffers before committing into a Chunk:
+// ensures valid biome IDs (< 67), valid block state IDs (< 35723), and a non-empty floor.
+fn steel_validate_decoded_chunk(tmp_blocks: const u16[:], tmp_biomes: const u8[:]) -> bool {
+    if tmp_blocks.len < 98304 || tmp_biomes.len < 1536 {
+        return false;
+    }
+    let max_biome = BIOME_COUNT as u8;
+    for i in 1536 {
+        if tmp_biomes[i] >= max_biome {
+            return false;
+        }
+    }
+    var has_floor_block = false;
+    for i in 256 {
+        if tmp_blocks[i] != blocks::AIR {
+            has_floor_block = true;
+            break;
+        }
+    }
+    if !has_floor_block {
+        return false;
+    }
+    for i in 98304 {
+        if tmp_blocks[i] >= STEEL_BLOCK_STATE_LIMIT {
+            return false;
+        }
+    }
+    return true;
+}
 
 // Periodically release SteelMC's internal Rust world/halo cache (~60-120 MB) once
 // chunk generation has been idle for `idle_ns` nanoseconds.
@@ -32,6 +174,7 @@ fn release_steel_if_idle(idle_ns: i64) {
     if idle_ns <= 0 || (g_steel_last_use_ns > 0 && (clock_ns() - g_steel_last_use_ns) >= idle_ns) {
         blocks::steel_shutdown();
         g_steel_inited = false;
+        g_steel_ok = false;
         g_steel_chunks_since_reset = 0;
         g_steel_last_use_ns = 0;
     }
@@ -41,6 +184,9 @@ fn worldgen_backend_name() -> const u8[:] {
     var wg_mode: u8[>..] = [];
     if env("LW_WORLDGEN", wg_mode) && (wg_mode == "fast" || wg_mode == "pure") {
         return "pure-goose";
+    }
+    if steel_circuit_is_open() {
+        return "pure-goose-fallback";
     }
     if blocks::steel_available() {
         return "steelmc-native";
@@ -53,10 +199,16 @@ fn ensure_steel_ready(seed: i64) -> bool {
     if env("LW_WORLDGEN", wg_mode) && (wg_mode == "fast" || wg_mode == "pure") {
         return false;
     }
+    let now_ns = clock_ns();
+    if steel_circuit_is_open_at(now_ns) {
+        return false;
+    }
     if !blocks::steel_available() { return false; }
-    if g_steel_inited && g_steel_seed == seed { return g_steel_ok; }
+    if g_steel_inited && g_steel_seed == seed && g_steel_ok { return true; }
     if g_steel_inited {
         blocks::steel_shutdown();
+        g_steel_inited = false;
+        g_steel_ok = false;
     }
     g_steel_seed = seed;
     // Use streaming mode (deterministic=false) with 1 worker & 8-chunk cache by default
@@ -69,9 +221,18 @@ fn ensure_steel_ready(seed: i64) -> bool {
     if env("LW_WORLDGEN_WORKERS", w_buf) && w_buf.len > 0 && w_buf[0] >= '1' && w_buf[0] <= '8' {
         workers = w_buf[0] - '0';
     }
-    g_steel_ok = blocks::steel_init(seed, workers, 4, det);
+    let t0 = clock_ns();
+    let ok = blocks::steel_init(seed, workers, 4, det);
+    let t1 = clock_ns();
+    if !ok {
+        let timed_out = (t1 - t0) >= steel_timeout_ns();
+        steel_record_failure_at(t1, timed_out);
+        return false;
+    }
+    g_steel_ok = true;
     g_steel_inited = true;
-    return g_steel_ok;
+    g_steel_last_use_ns = t1;
+    return true;
 }
 
 // Vanilla 1.18+/26.3 Superflat (Classic Flat): Bedrock at Y=-64, Dirt at Y=-63..-62,
@@ -281,52 +442,70 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     c.cx = cx;
     c.cz = cz;
     // Primary vanilla path: SteelMC Rust generator (35,723 states + 3D 4x4x4 biomes)
+    // Decode into temporary buffers so a failed/timed-out FFI call never leaves partial state in `c`.
     if ensure_steel_ready(seed) {
         var tmp_blocks: u16[98304] = [0; 98304];
-        var tmp_biomes: u8[1536]   = [41; 1536];
-        if blocks::steel_generate_chunk(cx, cz, tmp_blocks, tmp_biomes) {
+        var tmp_biomes: u8[1536]   = [BIOME_PLAINS; 1536];
+        let t0 = clock_ns();
+        let ffi_ok = blocks::steel_generate_chunk(cx, cz, tmp_blocks, tmp_biomes);
+        let t1 = clock_ns();
+        if ffi_ok && steel_validate_decoded_chunk(tmp_blocks, tmp_biomes) {
             chunk::load_from_flat_blocks(c, tmp_blocks);
             chunk::load_from_flat_biomes(c, tmp_biomes);
             chunk::recompute_heightmap(c);
             c.generated = true;
             c.dirty = false;
             c.light_dirty = true;
+            steel_record_success();
             g_steel_chunks_since_reset++;
-            g_steel_last_use_ns = clock_ns();
+            g_steel_last_use_ns = t1;
             // Recycle SteelMC's streaming Epoch every 512 chunks (far below SteelMC's
             // default 16,384-chunk / 1.3 GB limit) without stalling mid-join, while
             // `release_steel_if_idle` drops the entire Rust cache 3s after streaming ends.
-            if g_steel_chunks_since_reset >= 512 {
+            if g_steel_chunks_since_reset >= STEEL_EPOCH_RECYCLE_CHUNKS {
                 blocks::steel_shutdown();
                 g_steel_inited = false;
+                g_steel_ok = false;
                 g_steel_chunks_since_reset = 0;
             }
             return;
         }
+        let timed_out = (t1 - t0) >= steel_timeout_ns();
+        steel_record_failure_at(t1, timed_out);
     }
+    g_steel_total_fallbacks++;
     generate_overworld_fallback(c, seed, cx, cz);
 }
 
 // Per-worker-handle Overworld generation for thread-safe async SteelMC workers (ICR-BS06-01).
-// Uses an opaque context handle created via `blocks::steel_ctx_create`; falls back cleanly to
-// `generate_overworld_fallback` when `handle == 0` or native generation fails. Returns true
-// when generated via SteelMC native, false when fallback was used.
+// Uses an opaque context handle created via `blocks::steel_ctx_create`; validates decoded buffers,
+// honors circuit-breaker & FFI timeout accounting, and falls back cleanly to
+// `generate_overworld_fallback` when `handle == 0`, the circuit is open, or native generation fails.
+// Returns true when generated via SteelMC native, false when fallback was used.
 fn generate_overworld_with_ctx(c: chunk::Chunk&, handle: u64, seed: i64, cx: i32, cz: i32) -> bool {
     c.cx = cx;
     c.cz = cz;
-    if handle != 0 {
+    let now_ns = clock_ns();
+    if handle != 0 && !steel_circuit_is_open_at(now_ns) {
         var tmp_blocks: u16[98304] = [0; 98304];
-        var tmp_biomes: u8[1536]   = [41; 1536];
-        if blocks::steel_ctx_generate_chunk(handle, cx, cz, tmp_blocks, tmp_biomes) {
+        var tmp_biomes: u8[1536]   = [BIOME_PLAINS; 1536];
+        let t0 = clock_ns();
+        let ffi_ok = blocks::steel_ctx_generate_chunk(handle, cx, cz, tmp_blocks, tmp_biomes);
+        let t1 = clock_ns();
+        if ffi_ok && steel_validate_decoded_chunk(tmp_blocks, tmp_biomes) {
             chunk::load_from_flat_blocks(c, tmp_blocks);
             chunk::load_from_flat_biomes(c, tmp_biomes);
             chunk::recompute_heightmap(c);
             c.generated = true;
             c.dirty = false;
             c.light_dirty = true;
+            steel_record_success();
             return true;
         }
+        let timed_out = (t1 - t0) >= steel_timeout_ns();
+        steel_record_failure_at(t1, timed_out);
     }
+    g_steel_total_fallbacks++;
     generate_overworld_fallback(c, seed, cx, cz);
     return false;
 }
