@@ -362,6 +362,23 @@ fn test_advancements_and_recipe_book() {
     assert(!command::adv_format_feedback(fb, false, "everything", -1, "", 0, 2, "Steve"));
     assert(fb == "Couldn't revoke 126 advancements from 2 players as they don't have them");
 
+    // ICR-W13-P09-01: /advancement command wiring for optional <criterion> & vanilla feedback/error status
+    command::reset_advancements();
+    let ac1 = command::dispatch("Steve", false, "/advancement grant Alex only minecraft:story/obtain_armor iron_helmet", w, pmgr, perms);
+    assert(ac1.ok && ac1.arg_i32 == 1 && ac1.output == "Granted criterion 'iron_helmet' of advancement [Suit Up] to Alex");
+    assert(command::adv_has(command::g_advancements, "Alex", "story/obtain_armor"));
+    let ac2 = command::dispatch("Steve", false, "/advancement grant Alex only minecraft:story/obtain_armor iron_helmet", w, pmgr, perms);
+    assert(!ac2.ok && ac2.output == "Couldn't grant criterion 'iron_helmet' of advancement [Suit Up] to Alex as they already have it");
+    let ac3 = command::dispatch("Steve", false, "/advancement revoke Alex only minecraft:story/obtain_armor iron_helmet", w, pmgr, perms);
+    assert(ac3.ok && ac3.arg_i32 == 1 && ac3.output == "Revoked criterion 'iron_helmet' of advancement [Suit Up] from Alex");
+    assert(!command::adv_has(command::g_advancements, "Alex", "story/obtain_armor"));
+    let ac_bad = command::dispatch("Steve", false, "/advancement grant Alex only minecraft:story/obtain_armor bogus_crit", w, pmgr, perms);
+    assert(!ac_bad.ok);
+    let ac_whole1 = command::dispatch("Steve", false, "/advancement grant Alex only minecraft:story/mine_diamond", w, pmgr, perms);
+    assert(ac_whole1.ok && ac_whole1.output == "Granted the advancement [Diamonds!] to Alex");
+    let ac_whole2 = command::dispatch("Steve", false, "/advancement grant Alex only minecraft:story/mine_diamond", w, pmgr, perms);
+    assert(!ac_whole2.ok && ac_whole2.output == "Couldn't grant advancement [Diamonds!] to Alex as they already have it");
+
     // Statistics tracking (PL7)
     command::reset_stats();
     command::stat_add(command::g_stats, "Steve", "minecraft:mined", "minecraft:stone", 12);
@@ -1126,10 +1143,16 @@ fn test_pl9_remaining_26_3_commands() {
     assert(r_bg.ok && r_bg.arg_i32 == 75);
     assert(command::dispatch("Steve", false, "/bossbar remove minecraft:raid", w, pmgr, perms).ok);
 
-    // /playsound, /stopsound, /particle
+    // /playsound, /stopsound, /particle (incl. ICR-W13-P09-02 minVolume & strict sound source validation)
     assert(command::dispatch("Steve", false, "/playsound minecraft:entity.experience_orb.pickup master @a 0 64 0 1.0 1.2", w, pmgr, perms).ok);
     assert(command::dispatch("Steve", false, "/stopsound @a master", w, pmgr, perms).ok);
     assert(command::g_pl9_store.sound_events.len == 4);
+    assert(!command::dispatch("Steve", false, "/playsound minecraft:entity.experience_orb.pickup invalid_src @a", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/stopsound @a invalid_src", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/playsound minecraft:entity.experience_orb.pickup blocks @a 0 64 0 1.0 1.0 1.5", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/playsound minecraft:entity.experience_orb.pickup records Steve 100 64 0 1.0 1.0 0.25", w, pmgr, perms).ok);
+    let last_ev = command::g_pl9_store.sound_events[command::g_pl9_store.sound_events.len - 1];
+    assert(last_ev.source_id == 2 && abs(last_ev.min_volume - 0.25) < 0.001);
     assert(command::dispatch("Steve", false, "/particle minecraft:flame 0 65 0 0.5 0.5 0.5 0.1 10", w, pmgr, perms).ok);
     assert(command::g_pl9_store.particle_events.len == 1 && command::g_pl9_store.particle_events[0].count == 10);
 
