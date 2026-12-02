@@ -108,13 +108,13 @@ fn test_hunger_and_starvation_parity() {
     let r2 = hunger::tick(hs, 20.0, 20.0, 2);
     assert(r2.changed && hs.food == 19);
 
-    // Fast regen when food == 20 && saturation > 0 (every 10 ticks)
+    // Fast regen when food == 20 && saturation > 0 (every 10 ticks, heals min(sat, 6.0)/6.0)
     var fast_hs = hunger::HungerState { food: 20, saturation: 5.0 };
     var fast_healed: f32 = 0.0;
     for _ in 10 {
         fast_healed += hunger::tick(fast_hs, 16.0, 20.0, 2).health_delta;
     }
-    assert(abs(fast_healed - 1.0) < 0.001);
+    assert(abs(fast_healed - (5.0 / 6.0)) < 0.001);
 
     // Normal regen when food == 18 && saturation == 0 (every 80 ticks)
     var slow_hs = hunger::HungerState { food: 18, saturation: 0.0 };
@@ -1110,7 +1110,7 @@ fn test_pl5_hunger_regen_and_status_effects() {
     for _ in 15 { player::tick_all_with_rules(pmgr, 2, false); }
     assert(abs(p.health - 18.0) < 0.001);
     for _ in 10 { player::tick_all_with_rules(pmgr, 2, true); }
-    assert(abs(p.health - 19.0) < 0.001);
+    assert(abs(p.health - (18.0 + 5.0 / 6.0)) < 0.001);
 
     // Wither lethal at interval 40
     p.health = 1.0;
