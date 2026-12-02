@@ -42,9 +42,9 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
                 let ny = y + (r.rand_int(5) as i32) - 3;
                 let nz = z + (r.rand_int(3) as i32) - 1;
                 let nb, nb_ok = world::get_block_if_loaded(w, nx, ny, nz);
-                if nb_ok && nb == blocks::DIRT && can_be_grass_at(w, nx, ny, nz) {
+                if nb_ok && nb == blocks::DIRT && can_propagate_grass_at(w, nx, ny, nz) {
                     let nabove, na_ok = world::get_block_if_loaded(w, nx, ny + 1, nz);
-                    if na_ok && !blocks::is_fluid(nabove) {
+                    if na_ok {
                         let placed = if is_snowy_top(nabove) { spread_base - 1 } else { spread_base };
                         world::set_block(w, nx, ny, nz, placed);
                     }
