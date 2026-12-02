@@ -103,7 +103,7 @@ fn encode_resource_pack_stack(out: u8[>..]&) {
         codec::write_string(body, pk.version);
         codec::write_string(body, pk.subpack);
     }
-    codec::write_string(body, "*"); // BaseGameVersion wildcard (matches BDS & accepts 1.26.65/1.26.66 Protocol 2225)
+    codec::write_string(body, "*"); // BaseGameVersion wildcard (matches BDS 1.26.66 / Protocol 2225)
     binary::write_u32le(body, 0);   // Experiments count = 0 (matches StartGame)
     body.push(0);                   // ExperimentsEverToggled = false
     body.push(0);                   // IncludeEditorPacks = false
