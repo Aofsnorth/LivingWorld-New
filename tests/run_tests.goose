@@ -12,6 +12,7 @@ import test_area01_java_protocol;
 import test_vanilla_parity;
 import test_sctp_retx;
 import test_sctp_cc;
+import test_sctp_sack;
 
 fn main() {
     print("=== LivingWorld (Goose) Test Suite ===");
@@ -26,5 +27,6 @@ fn main() {
     test_vanilla_parity::run_all();
     test_sctp_retx::run_all();
     test_sctp_cc::run_all();
+    test_sctp_sack::run_all();
     print("=== ALL TESTS PASSED ===");
 }
