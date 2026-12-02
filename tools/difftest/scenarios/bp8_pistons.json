@@ -3,6 +3,7 @@
     "name": "bp8_oracle_warmup",
     "area": "5_redstone",
     "seed": 12345,
+    "bounds": [8, 63, 18, 24, 67, 92],
     "steps": [
       {"action": "wait", "seconds": 0.2}
     ],
