@@ -120,6 +120,48 @@ fn test_grass_mycelium_and_snow_ice() {
     randomticks::tick_block(w, r, 6, -60, 4);
     assert(world::get_block(w, 6, -60, 4) == blocks::DIRT);
 
+    // Vanilla Java 26.3 SpreadingSnowyDirtBlock.canBeGrass:
+    // Darkness alone (light == 0 with air above) does NOT kill grass_block.
+    world::set_block(w, 2, -60, 8, blocks::GRASS_BLOCK);
+    world::set_block(w, 2, -59, 8, blocks::AIR);
+    let cidx_dark = world::find_chunk(w, 0, 0);
+    assert(cidx_dark >= 0);
+    let dark_idx = chunk::block_index(2, -59, 8);
+    chunk::set_sky_light_idx(w.chunks[cidx_dark], dark_idx, 0);
+    chunk::set_block_light_idx(w.chunks[cidx_dark], dark_idx, 0);
+    randomticks::tick_block(w, r, 2, -60, 8);
+    assert(world::get_block(w, 2, -60, 8) == blocks::GRASS_BLOCK);
+
+    // Vanilla fluid amount == 8 (source/falling water) kills grass, while shallow flowing water (level 1..7)
+    // does NOT kill existing grass, yet still blocks grass propagation (canPropagate).
+    world::set_block(w, 4, -60, 8, blocks::GRASS_BLOCK);
+    world::set_block(w, 4, -59, 8, blocks::WATER + 3); // flowing level=3 (amount=5 < 8)
+    randomticks::tick_block(w, r, 4, -60, 8);
+    assert(world::get_block(w, 4, -60, 8) == blocks::GRASS_BLOCK);
+    assert(!randomticks::can_propagate_grass_at(w, 4, -60, 8));
+
+    world::set_block(w, 6, -60, 8, blocks::GRASS_BLOCK);
+    world::set_block(w, 6, -59, 8, blocks::WATER); // source level=0 (amount=8)
+    randomticks::tick_block(w, r, 6, -60, 8);
+    assert(world::get_block(w, 6, -60, 8) == blocks::DIRT);
+
+    world::set_block(w, 8, -60, 8, blocks::GRASS_BLOCK);
+    world::set_block(w, 8, -59, 8, blocks::WATER + 8); // falling level=8 (amount=8)
+    randomticks::tick_block(w, r, 8, -60, 8);
+    assert(world::get_block(w, 8, -60, 8) == blocks::DIRT);
+
+    // Non-opaque ice above grass_block does NOT kill grass.
+    world::set_block(w, 12, -60, 8, blocks::GRASS_BLOCK);
+    world::set_block(w, 12, -59, 8, blocks::ICE);
+    randomticks::tick_block(w, r, 12, -60, 8);
+    assert(world::get_block(w, 12, -60, 8) == blocks::GRASS_BLOCK);
+
+    // Opaque stone above grass_block kills grass to dirt.
+    world::set_block(w, 14, -60, 8, blocks::GRASS_BLOCK);
+    world::set_block(w, 14, -59, 8, blocks::STONE);
+    randomticks::tick_block(w, r, 14, -60, 8);
+    assert(world::get_block(w, 14, -60, 8) == blocks::DIRT);
+
     // Snow layers 1..8 all melt when block light > 11 (adjacent glowstone = light 14)
     world::set_block(w, 10, -60, 4, blocks::GLOWSTONE);
     world::set_block(w, 11, -60, 4, blocks::SNOW + 3); // layers=4
