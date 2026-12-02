@@ -2,8 +2,10 @@
 namespace bedrock_proto;
 
 import std;
+import math;
 import core.net;
 import core.logging;
+import gameplay.blocks;
 import gameplay.permission;
 import plugin.plugin;
 import command.command;
@@ -15,6 +17,26 @@ import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
 import protocol.bedrock.session;
+
+struct PendingFallingSummon {
+    x:           i32,
+    y:           i32,
+    z:           i32,
+    block_state: u16,
+}
+
+var g_pending_falling_summons: PendingFallingSummon[>..] = [];
+
+fn has_pending_falling_summons() -> bool {
+    return g_pending_falling_summons.len > 0;
+}
+
+fn drain_pending_falling_summons(out: PendingFallingSummon[>..]&) {
+    for item in g_pending_falling_summons {
+        out.push(item);
+    }
+    g_pending_falling_summons.clear();
+}
 
 fn handle_bedrock_text_packet(s: Server&, peer_idx: i64, body: const u8[:], pmgr: player::Manager&) {
     let pidx = s.peers[peer_idx].player_idx;
@@ -116,7 +138,19 @@ fn handle_bedrock_command_request(
                 sync_player_inventory(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
             },
             SummonMob => {
-                let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                if res.target_name == "falling_block" {
+                    let bstate = if res.block_id != blocks::AIR { res.block_id } else { blocks::SAND };
+                    if g_pending_falling_summons.len < 64 {
+                        g_pending_falling_summons.push(PendingFallingSummon {
+                            x:           floor(res.fx) as i32,
+                            y:           floor(res.fy) as i32,
+                            z:           floor(res.fz) as i32,
+                            block_state: bstate,
+                        });
+                    }
+                } else {
+                    let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                }
             },
             BroadcastChat => {
                 var bc: u8[>..] = [];
