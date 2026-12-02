@@ -14,6 +14,7 @@ import test_vanilla_parity;
 import test_sctp_retx;
 import test_sctp_cc;
 import test_sctp_sack;
+import test_mirror_coverage;
 
 fn main() {
     print("=== LivingWorld (Goose) Test Suite ===");
@@ -30,5 +31,6 @@ fn main() {
     test_sctp_retx::run_all();
     test_sctp_cc::run_all();
     test_sctp_sack::run_all();
+    test_mirror_coverage::run_all();
     print("=== ALL TESTS PASSED ===");
 }

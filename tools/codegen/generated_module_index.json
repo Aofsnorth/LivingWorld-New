@@ -1,5 +1,5 @@
 {
-  "index_sha256": "f060a95de8a18a734589fcc7202cfafd4dce56f925aeb54443cec249660f7ecb",
+  "index_sha256": "85a3b58147e8c1a20ff76c11a877ecf4267032b8f31c173788cf69d8a7fae347",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -453,6 +453,7 @@
       "tests/test_entity.goose",
       "tests/test_fluid_parity.goose",
       "tests/test_gameplay.goose",
+      "tests/test_mirror_coverage.goose",
       "tests/test_registries.goose",
       "tests/test_sctp_cc.goose",
       "tests/test_sctp_retx.goose",
@@ -463,5 +464,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 442
+  "total_goose_files": 443
 }
