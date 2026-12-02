@@ -227,6 +227,19 @@ fn can_crit(p: Player&, w: world::World&) -> bool {
     return can_crit_at_ns(p, w, clock_ns());
 }
 
+// Check if the player is actively falling or within the 150ms landing grace window for a melee crit.
+fn is_falling_for_crit(p: Player&) -> bool {
+    if !p.on_ground && p.fall_distance > 0.0 {
+        return true;
+    }
+    let now_ns = clock_ns();
+    return p.on_ground
+        && p.last_airborne_ns > 0
+        && now_ns >= p.last_airborne_ns
+        && (now_ns - p.last_airborne_ns) <= CRIT_GRACE_NS
+        && p.last_fall_distance > 0.0;
+}
+
 fn consume_crit_at_ns(p: Player&, w: world::World&, now_ns: i64) -> bool {
     if !can_crit_at_ns(p, w, now_ns) { return false; }
     p.fall_distance = 0.0;
@@ -256,7 +269,7 @@ fn update_movement_at_ns_rules(
     p.z = nz;
     var fall_dmg: f64 = 0.0;
 
-    if p.swimming || p.flying || p.gamemode == 1 || p.gamemode == 3 {
+    if p.swimming || p.flying || p.gamemode == 3 {
         p.fall_distance = 0.0;
         p.last_fall_distance = 0.0;
         p.last_airborne_ns = 0;

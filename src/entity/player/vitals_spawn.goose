@@ -244,7 +244,13 @@ fn java_ground_motion_y() -> f64 {
 
 fn apply_player_motion_from_column(p: Player&, feet_id: u16, body_id: u16, eye_id: u16) {
     let prev_y = p.motion_y;
-    if blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id) {
+    if feet_id == blocks::BUBBLE_COLUMN_DRAG || body_id == blocks::BUBBLE_COLUMN_DRAG || eye_id == blocks::BUBBLE_COLUMN_DRAG {
+        let next_vy = p.motion_y - 0.03;
+        p.motion_y = if next_vy < -0.3 { -0.3 } else { next_vy };
+    } else if feet_id == blocks::BUBBLE_COLUMN_UP || body_id == blocks::BUBBLE_COLUMN_UP || eye_id == blocks::BUBBLE_COLUMN_UP {
+        let next_vy = p.motion_y + 0.06;
+        p.motion_y = if next_vy > 0.7 { 0.7 } else { next_vy };
+    } else if blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id) {
         p.motion_y = -0.02;
     } else if blocks::is_water(feet_id) || blocks::is_water(body_id) || blocks::is_water(eye_id) {
         // Measured for the fire-extinguish fixture's 0.8888889 fluid height.

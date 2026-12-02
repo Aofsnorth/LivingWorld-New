@@ -70,6 +70,13 @@ fn tick_once(
         phase_start = now;
     }
 
+    // Flush any Phase-0 block reactions (bubble columns from Magma Block / Soul Sand, lava/water reactions)
+    // before tick_world_phase clears the scratch buffer.
+    if w.block_changes.len > 0 {
+        crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+        w.block_changes.clear();
+    }
+
     // Phases 1-4: Authoritative simulation (skipped when tick-frozen).
     if !sim_paused {
         tick_world_phase(rt, w, players, containers, java_srv, tick_start_ns);

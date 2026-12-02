@@ -36,7 +36,8 @@ fn can_bedrock_crit_hit(p: player::Player&, w: world::World&, cd_strength: f64) 
     let in_water = player::is_player_in_water(w, p.x, p.y, p.z);
     let feet_blk = world::get_block(w, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32);
     if player::is_crit_blocking_block(feet_blk) { return false; }
-    return combat::is_critical_hit(p.fall_distance > 0.0, p.on_ground, p.sprinting, in_water);
+    let falling = player::is_falling_for_crit(p);
+    return combat::is_critical_hit(falling, false, p.sprinting, in_water);
 }
 
 fn apply_bedrock_sweep_mobs(
