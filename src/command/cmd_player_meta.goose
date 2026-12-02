@@ -141,7 +141,7 @@ fn dispatch_player_meta(
             return true;
         }
 
-        // Java 26.3: "/effect give <targets> <effect> [sec] [amp]" | Bedrock 26.10: "/effect <targets> <effect|clear> [sec] [amp]".
+        // Java 26.3: "/effect give <targets> <effect> [sec] [amp]" | Bedrock 26.66: "/effect <targets> <effect|clear> [sec] [amp]".
         var target_idx_arg: i64 = 1;
         var eff_idx_arg:    i64 = 2;
         var sec_idx_arg:    i64 = 3;

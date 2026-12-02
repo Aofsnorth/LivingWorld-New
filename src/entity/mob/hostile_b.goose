@@ -87,7 +87,7 @@ fn silverfish_in_call_range(dx: i32, dy: i32, dz: i32) -> bool {
     return ax <= SILVERFISH_CALL_HORIZ && ay <= SILVERFISH_CALL_VERT && az <= SILVERFISH_CALL_HORIZ;
 }
 
-// --- Breeze (1.21+ / 26.3) ---
+// --- Breeze (Java 26.3) ---
 const BREEZE_MAX_HP:          f32 = 30.0;
 const BREEZE_WIND_CHARGE_DMG: f32 = 1.0;
 const BREEZE_LEAP_COOLDOWN:   i32 = 40;

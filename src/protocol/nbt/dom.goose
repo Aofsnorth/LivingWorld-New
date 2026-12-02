@@ -181,7 +181,7 @@ fn compound_put(doc: NbtDoc&, comp_idx: i64, key: const u8[:], child_idx: i64) {
     compound_put_named_slice(doc, comp_idx, off, len, child_idx);
 }
 
-// Java 1.21.5+/26.3 heterogeneous list wrapper predicate: compound with single empty key "".
+// Java 26.3 heterogeneous list wrapper predicate: compound with single empty key "".
 fn is_hetero_wrapper(doc: NbtDoc&, idx: i64) -> bool {
     if doc.nodes[idx].tag != TAG_COMPOUND || doc.nodes[idx].child_count != 1 { return false; }
     let c = doc.nodes[idx].first_child;

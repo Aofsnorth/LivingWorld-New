@@ -95,7 +95,7 @@ def _decode_paletted_container(
     max_indirect_bits: int,
     direct_bits_fallback: int,
 ) -> tuple[list[int], int]:
-    """Decode a Minecraft 1.21.5+ / 26.3 PalettedContainer (no data-array length prefix)."""
+    """Decode a Java 26.3 PalettedContainer (no data-array length prefix)."""
     if pos >= len(buf):
         raise EOFError("Truncated PalettedContainer bpe")
     bpe = buf[pos]
@@ -169,7 +169,7 @@ def decode_level_chunk_with_light(data: bytes) -> dict[str, Any]:
     cx, cz = struct.unpack_from(">ii", data, 0)
     pos = 8
 
-    # Protocol 774+ heightmaps array: VarInt count, then (VarInt type, VarInt num_longs, long[])
+    # Protocol 777 heightmaps array: VarInt count, then (VarInt type, VarInt num_longs, long[])
     hm_count, pos = decode_varint_from_buf(data, pos)
     heightmaps: dict[int, list[int]] = {}
     for _ in range(hm_count):
