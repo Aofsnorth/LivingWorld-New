@@ -234,8 +234,82 @@ fn handle_java_chat_cmd(
                     }
                 }
             },
+            DamageTarget => {
+                sync_player_command_damage(s, pmgr, res.target_name, res.extra_text, res.x1, res.y1);
+            },
             _ => {},
         }
+    }
+    if command::g_pl9_store.sound_events.len > 0 {
+        for ev in command::g_pl9_store.sound_events {
+            var spkt: u8[>..] = [];
+            if ev.stop {
+                let src_id: i32 = if ev.source.len > 0 && ev.source != "*" { ev.source_id } else { -1 };
+                java_packets::encode_stop_sound(spkt, src_id, ev.sound);
+            } else {
+                java_packets::encode_direct_sound(spkt, ev.sound, ev.source_id, ev.x, ev.y, ev.z, ev.volume, ev.pitch, 0);
+            }
+            if ev.target.len > 0 {
+                let tidx = player::find_by_name(pmgr, ev.target);
+                if tidx >= 0 && pmgr.players[tidx].online {
+                    for &tc in s.conns {
+                        if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
+                            send_conn(tc, spkt);
+                            break;
+                        }
+                    }
+                }
+            } else {
+                broadcast_play(s, spkt);
+            }
+        }
+        command::pl9_clear_sound_events();
+    }
+    if command::g_pl9_store.particle_events.len > 0 {
+        for ev in command::g_pl9_store.particle_events {
+            let pid = if ev.particle_id >= 0 { ev.particle_id } else { command::particle_type_protocol_id(ev.name) };
+            if pid >= 0 {
+                var ppkt: u8[>..] = [];
+                java_packets::encode_level_particles_with_override(
+                    ppkt,
+                    pid,
+                    ev.force,
+                    false,
+                    ev.x,
+                    ev.y,
+                    ev.z,
+                    ev.dx as f32,
+                    ev.dy as f32,
+                    ev.dz as f32,
+                    ev.speed as f32,
+                    0.0,
+                    0.0,
+                    ev.count,
+                );
+                if ev.viewers.len > 0 {
+                    if ev.viewers == "@s" {
+                        send_conn(c, ppkt);
+                    } else if ev.viewers == "@a" {
+                        broadcast_play(s, ppkt);
+                    } else {
+                        let tidx = player::find_by_name(pmgr, ev.viewers);
+                        if tidx >= 0 && pmgr.players[tidx].online {
+                            for &tc in s.conns {
+                                if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
+                                    send_conn(tc, ppkt);
+                                    break;
+                                }
+                            }
+                        } else {
+                            broadcast_play(s, ppkt);
+                        }
+                    }
+                } else {
+                    broadcast_play(s, ppkt);
+                }
+            }
+        }
+        command::pl9_clear_particle_events();
     }
     if res.request_stop {
         net::request_stop();

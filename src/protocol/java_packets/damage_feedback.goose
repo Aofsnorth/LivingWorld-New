@@ -38,6 +38,84 @@ fn encode_damage_event(
     codec::frame_java_packet(out, CB_PLAY_DAMAGE_EVENT, body);
 }
 
+// Java 26.3 ClientboundLevelParticlesPacket (CB 48) with override_limiter / always_show
+// and default option payloads for parameterized particle types.
+fn encode_level_particles_with_override(
+    out:              u8[>..]&,
+    particle_type:    i32,
+    override_limiter: bool,
+    always_show:      bool,
+    x:                f64,
+    y:                f64,
+    z:                f64,
+    ox:               f32,
+    oy:               f32,
+    oz:               f32,
+    sx:               f32,
+    sy:               f32,
+    sz:               f32,
+    count:            i32,
+) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, particle_type);
+    match sound::particle_payload_kind(particle_type) {
+        BlockState => {
+            codec::write_i32(body, 1);
+        },
+        Dust => {
+            binary::write_i32be(body, 16711680);
+            binary::write_f32be(body, 1.0);
+        },
+        DustColorTransition => {
+            binary::write_i32be(body, 16711680);
+            binary::write_i32be(body, 255);
+            binary::write_f32be(body, 1.0);
+        },
+        EntityEffect => {
+            binary::write_u32be(body, 0xFFFFFFFF);
+        },
+        ItemStack => {
+            codec::write_i32(body, 1);
+            codec::write_i32(body, 1);
+            codec::write_i32(body, 0);
+            codec::write_i32(body, 0);
+        },
+        SculkCharge => {
+            binary::write_f32be(body, 0.0);
+        },
+        Shriek => {
+            codec::write_i32(body, 0);
+        },
+        Vibration => {
+            codec::write_i32(body, 0);
+            binary::write_u64be(body, codec::pack_pos(x as i32, y as i32, z as i32));
+            codec::write_i32(body, 1);
+        },
+        Trail => {
+            binary::write_f64be(body, x);
+            binary::write_f64be(body, y);
+            binary::write_f64be(body, z);
+            binary::write_i32be(body, 16777215);
+            codec::write_i32(body, 1);
+        },
+        None => {},
+    }
+    body.push(if override_limiter { 1 } else { 0 });
+    body.push(if always_show { 1 } else { 0 });
+    binary::write_f64be(body, x);
+    binary::write_f64be(body, y);
+    binary::write_f64be(body, z);
+    binary::write_f32be(body, ox);
+    binary::write_f32be(body, oy);
+    binary::write_f32be(body, oz);
+    binary::write_f32be(body, sx);
+    binary::write_f32be(body, sy);
+    binary::write_f32be(body, sz);
+    codec::write_i32(body, count);
+    body.push(0); // randomization_type = 0
+    codec::frame_java_packet(out, CB_PLAY_LEVEL_PARTICLES, body);
+}
+
 // Java 26.3 ClientboundLevelParticlesPacket (CB 48) for parameterless particle types
 // (e.g. minecraft:sweep_attack, minecraft:damage_indicator).
 fn encode_level_particles_simple(
@@ -54,22 +132,34 @@ fn encode_level_particles_simple(
     sz:            f32,
     count:         i32,
 ) {
+    encode_level_particles_with_override(out, particle_type, false, false, x, y, z, ox, oy, oz, sx, sy, sz, count);
+}
+
+// Java 26.3 ClientboundSoundPacket with a direct SoundEvent holder (holder == 0),
+// matching Vanilla /playsound wire layout.
+fn encode_direct_sound(
+    out:        u8[>..]&,
+    sound_name: const u8[:],
+    category:   i32,
+    x:          f64,
+    y:          f64,
+    z:          f64,
+    volume:     f32,
+    pitch:      f32,
+    seed:       i64,
+) {
     var body: u8[>..] = [];
-    codec::write_i32(body, particle_type);
-    body.push(0); // override_limiter = false
-    body.push(0); // always_show = false
-    binary::write_f64be(body, x);
-    binary::write_f64be(body, y);
-    binary::write_f64be(body, z);
-    binary::write_f32be(body, ox);
-    binary::write_f32be(body, oy);
-    binary::write_f32be(body, oz);
-    binary::write_f32be(body, sx);
-    binary::write_f32be(body, sy);
-    binary::write_f32be(body, sz);
-    codec::write_i32(body, count);
-    body.push(0); // randomization_type = 0
-    codec::frame_java_packet(out, CB_PLAY_LEVEL_PARTICLES, body);
+    codec::write_i32(body, 0); // direct holder
+    codec::write_string(body, sound_name);
+    body.push(0); // has_fixed_range = false
+    codec::write_i32(body, category);
+    binary::write_i32be(body, (x * 8.0) as i32);
+    binary::write_i32be(body, (y * 8.0) as i32);
+    binary::write_i32be(body, (z * 8.0) as i32);
+    binary::write_f32be(body, volume);
+    binary::write_f32be(body, pitch);
+    binary::write_i64be(body, seed);
+    codec::frame_java_packet(out, CB_PLAY_SOUND, body);
 }
 
 // A positional hurt sound is sent to observers; the damaged Java client
