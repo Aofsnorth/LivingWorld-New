@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parents[2]
 OLD_VERSION_PATTERN = re.compile(
     r"(?:2193|26\.50|26\.51|26\.52|26_50|1\.26\.40|1\.26\.50|lw_br2193|v26-B)"
 )
+LINE_CAP_MAX: int = 2000
+LINE_CAP_EXTENSIONS: tuple[str, ...] = (".goose", ".c", ".h")
+# Generated static C LUTs from tools/codegen/gen_registries.py (never hand-edited).
+LINE_CAP_EXEMPT_PREFIXES: tuple[str, ...] = ("src/native/data/",)
 PY_TEST_DIRS: tuple[str, ...] = (
     "tools/cli",
     "tools/codegen",
@@ -139,6 +143,7 @@ def assemble_ci_steps(
     python_exe: str | None = None,
     skip_py_tests: bool = False,
     skip_standalone_tests: bool = False,
+    skip_ownership_check: bool = False,
 ) -> list[StepSpec]:
     """Assemble the ordered list of CI verification commands for a repo or worktree."""
     py = python_exe or sys.executable
@@ -178,6 +183,15 @@ def assemble_ci_steps(
     if gen_indexes_script.is_file() and gen_indexes_json.is_file():
         steps.append(
             StepSpec("gen_indexes_check", [py, str(gen_indexes_script), "--check"])
+        )
+
+    wp_status_script = cwd / "tools" / "cli" / "wp_status.py"
+    if not skip_ownership_check and wp_status_script.is_file():
+        steps.append(
+            StepSpec(
+                "ownership_check",
+                [py, str(wp_status_script), "--check-ownership"],
+            )
         )
 
     if not skip_py_tests:
@@ -262,6 +276,62 @@ def check_old_versions(cwd: Path) -> dict:
     }
 
 
+def check_line_caps(
+    cwd: Path,
+    max_lines: int = LINE_CAP_MAX,
+    extensions: tuple[str, ...] = LINE_CAP_EXTENSIONS,
+    exempt_prefixes: tuple[str, ...] = LINE_CAP_EXEMPT_PREFIXES,
+) -> dict:
+    """Enforce the per-file line cap on hand-written .goose/.c/.h files under src/.
+
+    Generated static C LUTs under ``src/native/data/`` are exempt by default.
+    """
+    t0 = time.perf_counter()
+    src_dir = cwd / "src"
+    hits: list[str] = []
+    checked_files = 0
+    exempt_files = 0
+    max_seen_lines = 0
+    max_seen_file = ""
+
+    if src_dir.is_dir():
+        ext_set = {e.lower() for e in extensions}
+        for path in sorted(src_dir.rglob("*")):
+            if not path.is_file() or path.suffix.lower() not in ext_set:
+                continue
+            rel_posix = path.relative_to(cwd).as_posix()
+            if any(rel_posix.startswith(prefix) for prefix in exempt_prefixes):
+                exempt_files += 1
+                continue
+            try:
+                line_count = len(
+                    path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                )
+            except OSError:
+                continue
+            checked_files += 1
+            if line_count > max_seen_lines:
+                max_seen_lines = line_count
+                max_seen_file = rel_posix
+            if line_count > max_lines:
+                hits.append(
+                    f"{rel_posix}: {line_count} lines (exceeds {max_lines}-line cap)"
+                )
+
+    return {
+        "name": "line_cap_check",
+        "ok": len(hits) == 0,
+        "returncode": 0 if not hits else 1,
+        "duration_s": round(time.perf_counter() - t0, 3),
+        "max_lines": max_lines,
+        "checked_files": checked_files,
+        "exempt_files": exempt_files,
+        "max_seen_lines": max_seen_lines,
+        "max_seen_file": max_seen_file,
+        "hits": hits,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run LivingWorld-New CI verification gate.")
     parser.add_argument("--cwd", default=str(ROOT), help="Repo or worktree directory")
@@ -276,6 +346,22 @@ def main(argv: list[str] | None = None) -> int:
         "--skip-standalone-tests",
         action="store_true",
         help="Skip standalone tests/test_*.goose suites",
+    )
+    parser.add_argument(
+        "--skip-ownership-check",
+        action="store_true",
+        help="Skip wp_status.py --check-ownership",
+    )
+    parser.add_argument(
+        "--max-lines",
+        type=int,
+        default=LINE_CAP_MAX,
+        help="Maximum line count for hand-written .goose/.c/.h files under src/",
+    )
+    parser.add_argument(
+        "--allow-line-cap",
+        action="store_true",
+        help="Do not fail on line cap check",
     )
     parser.add_argument(
         "--allow-old-versions",
@@ -308,11 +394,17 @@ def main(argv: list[str] | None = None) -> int:
             python_exe=sys.executable,
             skip_py_tests=args.skip_py_tests,
             skip_standalone_tests=args.skip_standalone_tests,
+            skip_ownership_check=args.skip_ownership_check,
         )
         steps = [
             run_step(spec.name, spec.cmd, cwd, env, timeout=spec.timeout)
             for spec in step_specs
         ]
+
+        line_cap = check_line_caps(cwd, max_lines=args.max_lines)
+        if args.allow_line_cap:
+            line_cap["advisory_only"] = True
+        steps.append(line_cap)
 
         old_ver = check_old_versions(cwd)
         if args.allow_old_versions:
