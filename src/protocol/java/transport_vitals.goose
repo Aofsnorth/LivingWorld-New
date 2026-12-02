@@ -303,6 +303,7 @@ fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason
             send_conn(c, g_transport_pkt);
             if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
                 pmgr.players[c.player_idx].online = false;
+                player::release_skin_slot(pmgr, c.player_idx);
             }
             net::close(c.fd);
             c.fd = -1;

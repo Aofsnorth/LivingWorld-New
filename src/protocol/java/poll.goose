@@ -21,6 +21,7 @@ import protocol.java.transport;
 import protocol.java.chunks;
 import protocol.java.handshake;
 import protocol.java.handlers;
+import protocol.java.play_actions_containers;
 import protocol.java.respawn;
 
 // Cap packets drained per connection per 50ms tick so a client burst cannot stall the server loop.
@@ -71,6 +72,8 @@ fn disconnect_java_conn(
     }
     c.fd = -1;
     c.state = ConnState.Closed;
+    close_open_barrel_for_conn(s, c, w);
+    c.open_window_id = 0;
     c.tx_error = false;
     c.tx_buf.clear();
     c.tx_head = 0;
@@ -120,6 +123,7 @@ fn disconnect_java_conn(
             let _ = player_persistence::save_player_by_uuid(g_poll_pkt, pmgr.players[c.player_idx]);
         }
         pmgr.players[c.player_idx].online = false;
+        player::release_skin_slot(pmgr, pidx);
         let dc_boat = boat::dismount_player(pmgr.players[c.player_idx].entity_id, boat::ORIGIN_JAVA);
         if dc_boat > 0 {
             pmgr.players[c.player_idx].riding_entity_id = -1;
