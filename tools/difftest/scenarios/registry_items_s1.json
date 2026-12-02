@@ -1,0 +1,4585 @@
+[
+  {
+    "name": "registry_items_s1_batch_01",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:abandoned_camp_map",
+        "minecraft:acacia_boat",
+        "minecraft:acacia_button",
+        "minecraft:acacia_chest_boat",
+        "minecraft:acacia_door",
+        "minecraft:acacia_fence",
+        "minecraft:acacia_fence_gate",
+        "minecraft:acacia_hanging_sign",
+        "minecraft:acacia_leaves",
+        "minecraft:acacia_log",
+        "minecraft:acacia_planks",
+        "minecraft:acacia_pressure_plate",
+        "minecraft:acacia_sapling",
+        "minecraft:acacia_shelf",
+        "minecraft:acacia_sign",
+        "minecraft:acacia_slab",
+        "minecraft:acacia_stairs",
+        "minecraft:acacia_trapdoor",
+        "minecraft:acacia_wood",
+        "minecraft:activator_rail",
+        "minecraft:air",
+        "minecraft:allay_spawn_egg",
+        "minecraft:allium",
+        "minecraft:amethyst_block",
+        "minecraft:amethyst_cluster",
+        "minecraft:amethyst_shard",
+        "minecraft:ancient_debris",
+        "minecraft:andesite",
+        "minecraft:andesite_slab",
+        "minecraft:andesite_stairs",
+        "minecraft:andesite_wall",
+        "minecraft:angler_pottery_sherd",
+        "minecraft:anvil",
+        "minecraft:apple",
+        "minecraft:archer_pottery_sherd",
+        "minecraft:armadillo_scute",
+        "minecraft:armadillo_spawn_egg",
+        "minecraft:armor_stand",
+        "minecraft:arms_up_pottery_sherd",
+        "minecraft:arrow",
+        "minecraft:axolotl_bucket",
+        "minecraft:axolotl_spawn_egg",
+        "minecraft:azalea",
+        "minecraft:azalea_leaves",
+        "minecraft:azure_bluet",
+        "minecraft:baked_potato",
+        "minecraft:bamboo",
+        "minecraft:bamboo_block",
+        "minecraft:bamboo_button",
+        "minecraft:bamboo_chest_raft",
+        "minecraft:bamboo_door",
+        "minecraft:bamboo_fence",
+        "minecraft:bamboo_fence_gate",
+        "minecraft:bamboo_hanging_sign",
+        "minecraft:bamboo_mosaic",
+        "minecraft:bamboo_mosaic_slab",
+        "minecraft:bamboo_mosaic_stairs",
+        "minecraft:bamboo_planks",
+        "minecraft:bamboo_pressure_plate",
+        "minecraft:bamboo_raft",
+        "minecraft:bamboo_shelf",
+        "minecraft:bamboo_sign",
+        "minecraft:bamboo_slab",
+        "minecraft:bamboo_stairs"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:abandoned_camp_map 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_boat 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_button 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_chest_boat 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_door 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_fence 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_fence_gate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_hanging_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_leaves 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_log 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_planks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_pressure_plate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_sapling 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_shelf 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_trapdoor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:acacia_wood 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:activator_rail 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:allay_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:allium 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:amethyst_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:amethyst_cluster 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:amethyst_shard 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:ancient_debris 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:andesite 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:andesite_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:andesite_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:andesite_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:angler_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:anvil 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:apple 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:archer_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:armadillo_scute 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:armadillo_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:armor_stand 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:arms_up_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:arrow 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:axolotl_bucket 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:axolotl_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:azalea 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:azalea_leaves 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:azure_bluet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:baked_potato 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_button 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_chest_raft 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_door 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_fence 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_fence_gate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_hanging_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_mosaic 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_mosaic_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_mosaic_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_planks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_pressure_plate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_raft 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_shelf 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_02",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:bamboo_trapdoor",
+        "minecraft:barrel",
+        "minecraft:barrier",
+        "minecraft:basalt",
+        "minecraft:bat_spawn_egg",
+        "minecraft:beacon",
+        "minecraft:bedrock",
+        "minecraft:bee_nest",
+        "minecraft:bee_spawn_egg",
+        "minecraft:beef",
+        "minecraft:beehive",
+        "minecraft:beetroot",
+        "minecraft:beetroot_seeds",
+        "minecraft:beetroot_soup",
+        "minecraft:bell",
+        "minecraft:big_dripleaf",
+        "minecraft:birch_boat",
+        "minecraft:birch_button",
+        "minecraft:birch_chest_boat",
+        "minecraft:birch_door",
+        "minecraft:birch_fence",
+        "minecraft:birch_fence_gate",
+        "minecraft:birch_hanging_sign",
+        "minecraft:birch_leaves",
+        "minecraft:birch_log",
+        "minecraft:birch_planks",
+        "minecraft:birch_pressure_plate",
+        "minecraft:birch_sapling",
+        "minecraft:birch_shelf",
+        "minecraft:birch_sign",
+        "minecraft:birch_slab",
+        "minecraft:birch_stairs",
+        "minecraft:birch_trapdoor",
+        "minecraft:birch_wood",
+        "minecraft:black_banner",
+        "minecraft:black_bed",
+        "minecraft:black_bundle",
+        "minecraft:black_candle",
+        "minecraft:black_carpet",
+        "minecraft:black_concrete",
+        "minecraft:black_concrete_powder",
+        "minecraft:black_concrete_slab",
+        "minecraft:black_concrete_stairs",
+        "minecraft:black_cushion",
+        "minecraft:black_dye",
+        "minecraft:black_glazed_terracotta",
+        "minecraft:black_harness",
+        "minecraft:black_shulker_box",
+        "minecraft:black_stained_glass",
+        "minecraft:black_stained_glass_pane",
+        "minecraft:black_terracotta",
+        "minecraft:black_wool",
+        "minecraft:black_wool_slab",
+        "minecraft:black_wool_stairs",
+        "minecraft:blackstone",
+        "minecraft:blackstone_slab",
+        "minecraft:blackstone_stairs",
+        "minecraft:blackstone_wall",
+        "minecraft:blade_pottery_sherd",
+        "minecraft:blast_furnace",
+        "minecraft:blaze_powder",
+        "minecraft:blaze_rod",
+        "minecraft:blaze_spawn_egg",
+        "minecraft:blue_banner"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bamboo_trapdoor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:barrel 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:barrier 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:basalt 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bat_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:beacon 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bedrock 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bee_nest 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bee_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:beef 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:beehive 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:beetroot 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:beetroot_seeds 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:beetroot_soup 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bell 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:big_dripleaf 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_boat 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_button 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_chest_boat 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_door 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_fence 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_fence_gate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_hanging_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_leaves 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_log 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_planks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_pressure_plate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_sapling 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_shelf 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_trapdoor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:birch_wood 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_banner 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_bed 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_bundle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_candle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_carpet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_concrete 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_concrete_powder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_concrete_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_concrete_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_cushion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_dye 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_glazed_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_harness 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_shulker_box 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_stained_glass 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_stained_glass_pane 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_wool 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_wool_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:black_wool_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blackstone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blackstone_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blackstone_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blackstone_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blade_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blast_furnace 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blaze_powder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blaze_rod 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blaze_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_banner 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_03",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:blue_bed",
+        "minecraft:blue_bundle",
+        "minecraft:blue_candle",
+        "minecraft:blue_carpet",
+        "minecraft:blue_concrete",
+        "minecraft:blue_concrete_powder",
+        "minecraft:blue_concrete_slab",
+        "minecraft:blue_concrete_stairs",
+        "minecraft:blue_cushion",
+        "minecraft:blue_dye",
+        "minecraft:blue_egg",
+        "minecraft:blue_glazed_terracotta",
+        "minecraft:blue_harness",
+        "minecraft:blue_ice",
+        "minecraft:blue_orchid",
+        "minecraft:blue_shulker_box",
+        "minecraft:blue_stained_glass",
+        "minecraft:blue_stained_glass_pane",
+        "minecraft:blue_terracotta",
+        "minecraft:blue_wool",
+        "minecraft:blue_wool_slab",
+        "minecraft:blue_wool_stairs",
+        "minecraft:bogged_spawn_egg",
+        "minecraft:bolt_armor_trim_smithing_template",
+        "minecraft:bone",
+        "minecraft:bone_block",
+        "minecraft:bone_meal",
+        "minecraft:book",
+        "minecraft:bookshelf",
+        "minecraft:bordure_indented_banner_pattern",
+        "minecraft:bow",
+        "minecraft:bowl",
+        "minecraft:brain_coral",
+        "minecraft:brain_coral_block",
+        "minecraft:brain_coral_fan",
+        "minecraft:bread",
+        "minecraft:breeze_rod",
+        "minecraft:breeze_spawn_egg",
+        "minecraft:brewer_pottery_sherd",
+        "minecraft:brewing_stand",
+        "minecraft:brick",
+        "minecraft:brick_slab",
+        "minecraft:brick_stairs",
+        "minecraft:brick_wall",
+        "minecraft:bricks",
+        "minecraft:brown_banner",
+        "minecraft:brown_bed",
+        "minecraft:brown_bundle",
+        "minecraft:brown_candle",
+        "minecraft:brown_carpet",
+        "minecraft:brown_concrete",
+        "minecraft:brown_concrete_powder",
+        "minecraft:brown_concrete_slab",
+        "minecraft:brown_concrete_stairs",
+        "minecraft:brown_cushion",
+        "minecraft:brown_dye",
+        "minecraft:brown_egg",
+        "minecraft:brown_glazed_terracotta",
+        "minecraft:brown_harness",
+        "minecraft:brown_mushroom",
+        "minecraft:brown_mushroom_block",
+        "minecraft:brown_shulker_box",
+        "minecraft:brown_stained_glass",
+        "minecraft:brown_stained_glass_pane"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_bed 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_bundle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_candle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_carpet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_concrete 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_concrete_powder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_concrete_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_concrete_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_cushion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_dye 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_glazed_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_harness 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_ice 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_orchid 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_shulker_box 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_stained_glass 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_stained_glass_pane 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_wool 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_wool_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:blue_wool_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bogged_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bolt_armor_trim_smithing_template 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bone_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bone_meal 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:book 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bookshelf 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bordure_indented_banner_pattern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bow 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bowl 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brain_coral 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brain_coral_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brain_coral_fan 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bread 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:breeze_rod 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:breeze_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brewer_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brewing_stand 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brick 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brick_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brick_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brick_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_banner 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_bed 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_bundle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_candle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_carpet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_concrete 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_concrete_powder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_concrete_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_concrete_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_cushion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_dye 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_glazed_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_harness 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_mushroom 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_mushroom_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_shulker_box 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_stained_glass 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_stained_glass_pane 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_04",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:brown_terracotta",
+        "minecraft:brown_wool",
+        "minecraft:brown_wool_slab",
+        "minecraft:brown_wool_stairs",
+        "minecraft:brush",
+        "minecraft:bubble_coral",
+        "minecraft:bubble_coral_block",
+        "minecraft:bubble_coral_fan",
+        "minecraft:bucket",
+        "minecraft:budding_amethyst",
+        "minecraft:bundle",
+        "minecraft:buried_ancient_city_map",
+        "minecraft:buried_mineshaft_map",
+        "minecraft:buried_treasure_map",
+        "minecraft:buried_trial_chambers_map",
+        "minecraft:burn_pottery_sherd",
+        "minecraft:bush",
+        "minecraft:cactus",
+        "minecraft:cactus_flower",
+        "minecraft:cake",
+        "minecraft:calcite",
+        "minecraft:calibrated_sculk_sensor",
+        "minecraft:camel_husk_spawn_egg",
+        "minecraft:camel_spawn_egg",
+        "minecraft:campfire",
+        "minecraft:candle",
+        "minecraft:carrot",
+        "minecraft:carrot_on_a_stick",
+        "minecraft:cartography_table",
+        "minecraft:carved_pumpkin",
+        "minecraft:cat_spawn_egg",
+        "minecraft:cauldron",
+        "minecraft:cave_spider_spawn_egg",
+        "minecraft:chain_command_block",
+        "minecraft:chainmail_boots",
+        "minecraft:chainmail_chestplate",
+        "minecraft:chainmail_helmet",
+        "minecraft:chainmail_leggings",
+        "minecraft:charcoal",
+        "minecraft:cherry_boat",
+        "minecraft:cherry_button",
+        "minecraft:cherry_chest_boat",
+        "minecraft:cherry_door",
+        "minecraft:cherry_fence",
+        "minecraft:cherry_fence_gate",
+        "minecraft:cherry_hanging_sign",
+        "minecraft:cherry_leaves",
+        "minecraft:cherry_log",
+        "minecraft:cherry_planks",
+        "minecraft:cherry_pressure_plate",
+        "minecraft:cherry_sapling",
+        "minecraft:cherry_shelf",
+        "minecraft:cherry_sign",
+        "minecraft:cherry_slab",
+        "minecraft:cherry_stairs",
+        "minecraft:cherry_trapdoor",
+        "minecraft:cherry_wood",
+        "minecraft:chest",
+        "minecraft:chest_minecart",
+        "minecraft:chicken",
+        "minecraft:chicken_spawn_egg",
+        "minecraft:chipped_anvil",
+        "minecraft:chiseled_bookshelf",
+        "minecraft:chiseled_cinnabar"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_wool 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_wool_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brown_wool_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:brush 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bubble_coral 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bubble_coral_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bubble_coral_fan 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bucket 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:budding_amethyst 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bundle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:buried_ancient_city_map 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:buried_mineshaft_map 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:buried_treasure_map 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:buried_trial_chambers_map 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:burn_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:bush 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cactus 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cactus_flower 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cake 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:calcite 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:calibrated_sculk_sensor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:camel_husk_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:camel_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:campfire 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:candle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:carrot 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:carrot_on_a_stick 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cartography_table 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:carved_pumpkin 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cat_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cauldron 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cave_spider_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chain_command_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chainmail_boots 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chainmail_chestplate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chainmail_helmet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chainmail_leggings 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:charcoal 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_boat 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_button 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_chest_boat 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_door 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_fence 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_fence_gate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_hanging_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_leaves 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_log 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_planks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_pressure_plate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_sapling 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_shelf 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_trapdoor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cherry_wood 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chest 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chest_minecart 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chicken 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chicken_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chipped_anvil 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_bookshelf 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_cinnabar 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_05",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:chiseled_copper",
+        "minecraft:chiseled_deepslate",
+        "minecraft:chiseled_nether_bricks",
+        "minecraft:chiseled_polished_blackstone",
+        "minecraft:chiseled_quartz_block",
+        "minecraft:chiseled_red_sandstone",
+        "minecraft:chiseled_resin_bricks",
+        "minecraft:chiseled_sandstone",
+        "minecraft:chiseled_stone_bricks",
+        "minecraft:chiseled_sulfur",
+        "minecraft:chiseled_tuff",
+        "minecraft:chiseled_tuff_bricks",
+        "minecraft:chorus_flower",
+        "minecraft:chorus_fruit",
+        "minecraft:chorus_plant",
+        "minecraft:cinnabar",
+        "minecraft:cinnabar_brick_slab",
+        "minecraft:cinnabar_brick_stairs",
+        "minecraft:cinnabar_brick_wall",
+        "minecraft:cinnabar_bricks",
+        "minecraft:cinnabar_slab",
+        "minecraft:cinnabar_stairs",
+        "minecraft:cinnabar_wall",
+        "minecraft:clay",
+        "minecraft:clay_ball",
+        "minecraft:clock",
+        "minecraft:closed_eyeblossom",
+        "minecraft:coal",
+        "minecraft:coal_block",
+        "minecraft:coal_ore",
+        "minecraft:coarse_dirt",
+        "minecraft:coast_armor_trim_smithing_template",
+        "minecraft:cobbled_deepslate",
+        "minecraft:cobbled_deepslate_slab",
+        "minecraft:cobbled_deepslate_stairs",
+        "minecraft:cobbled_deepslate_wall",
+        "minecraft:cobblestone",
+        "minecraft:cobblestone_slab",
+        "minecraft:cobblestone_stairs",
+        "minecraft:cobblestone_wall",
+        "minecraft:cobweb",
+        "minecraft:cocoa_beans",
+        "minecraft:cod",
+        "minecraft:cod_bucket",
+        "minecraft:cod_spawn_egg",
+        "minecraft:command_block",
+        "minecraft:command_block_minecart",
+        "minecraft:comparator",
+        "minecraft:compass",
+        "minecraft:composter",
+        "minecraft:conduit",
+        "minecraft:cooked_beef",
+        "minecraft:cooked_chicken",
+        "minecraft:cooked_cod",
+        "minecraft:cooked_mutton",
+        "minecraft:cooked_porkchop",
+        "minecraft:cooked_rabbit",
+        "minecraft:cooked_salmon",
+        "minecraft:cookie",
+        "minecraft:copper_axe",
+        "minecraft:copper_bars",
+        "minecraft:copper_block",
+        "minecraft:copper_boots",
+        "minecraft:copper_bulb"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_copper 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_deepslate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_nether_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_polished_blackstone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_quartz_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_red_sandstone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_resin_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_sandstone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_stone_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_sulfur 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_tuff 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chiseled_tuff_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chorus_flower 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chorus_fruit 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:chorus_plant 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cinnabar 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cinnabar_brick_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cinnabar_brick_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cinnabar_brick_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cinnabar_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cinnabar_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cinnabar_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cinnabar_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:clay 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:clay_ball 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:clock 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:closed_eyeblossom 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:coal 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:coal_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:coal_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:coarse_dirt 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:coast_armor_trim_smithing_template 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cobbled_deepslate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cobbled_deepslate_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cobbled_deepslate_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cobbled_deepslate_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cobblestone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cobblestone_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cobblestone_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cobblestone_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cobweb 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cocoa_beans 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cod 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cod_bucket 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cod_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:command_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:command_block_minecart 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:comparator 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:compass 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:composter 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:conduit 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cooked_beef 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cooked_chicken 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cooked_cod 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cooked_mutton 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cooked_porkchop 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cooked_rabbit 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cooked_salmon 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cookie 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_axe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_bars 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_boots 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_bulb 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_06",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:copper_chain",
+        "minecraft:copper_chest",
+        "minecraft:copper_chestplate",
+        "minecraft:copper_door",
+        "minecraft:copper_golem_spawn_egg",
+        "minecraft:copper_golem_statue",
+        "minecraft:copper_grate",
+        "minecraft:copper_helmet",
+        "minecraft:copper_hoe",
+        "minecraft:copper_horse_armor",
+        "minecraft:copper_ingot",
+        "minecraft:copper_lantern",
+        "minecraft:copper_leggings",
+        "minecraft:copper_nautilus_armor",
+        "minecraft:copper_nugget",
+        "minecraft:copper_ore",
+        "minecraft:copper_pickaxe",
+        "minecraft:copper_shovel",
+        "minecraft:copper_spear",
+        "minecraft:copper_sword",
+        "minecraft:copper_torch",
+        "minecraft:copper_trapdoor",
+        "minecraft:cornflower",
+        "minecraft:cow_spawn_egg",
+        "minecraft:cracked_deepslate_bricks",
+        "minecraft:cracked_deepslate_tiles",
+        "minecraft:cracked_nether_bricks",
+        "minecraft:cracked_polished_blackstone_bricks",
+        "minecraft:cracked_stone_bricks",
+        "minecraft:crafter",
+        "minecraft:crafting_table",
+        "minecraft:creaking_heart",
+        "minecraft:creaking_spawn_egg",
+        "minecraft:creeper_banner_pattern",
+        "minecraft:creeper_head",
+        "minecraft:creeper_spawn_egg",
+        "minecraft:crimson_button",
+        "minecraft:crimson_door",
+        "minecraft:crimson_fence",
+        "minecraft:crimson_fence_gate",
+        "minecraft:crimson_fungus",
+        "minecraft:crimson_hanging_sign",
+        "minecraft:crimson_hyphae",
+        "minecraft:crimson_nylium",
+        "minecraft:crimson_planks",
+        "minecraft:crimson_pressure_plate",
+        "minecraft:crimson_roots",
+        "minecraft:crimson_shelf",
+        "minecraft:crimson_sign",
+        "minecraft:crimson_slab",
+        "minecraft:crimson_stairs",
+        "minecraft:crimson_stem",
+        "minecraft:crimson_trapdoor",
+        "minecraft:crossbow",
+        "minecraft:crying_obsidian",
+        "minecraft:cut_copper",
+        "minecraft:cut_copper_slab",
+        "minecraft:cut_copper_stairs",
+        "minecraft:cut_red_sandstone",
+        "minecraft:cut_red_sandstone_slab",
+        "minecraft:cut_sandstone",
+        "minecraft:cut_sandstone_slab",
+        "minecraft:cyan_banner",
+        "minecraft:cyan_bed"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_chain 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_chest 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_chestplate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_door 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_golem_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_golem_statue 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_grate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_helmet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_hoe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_horse_armor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_ingot 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_lantern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_leggings 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_nautilus_armor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_nugget 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_pickaxe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_shovel 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_spear 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_sword 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_torch 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:copper_trapdoor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cornflower 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cow_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cracked_deepslate_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cracked_deepslate_tiles 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cracked_nether_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cracked_polished_blackstone_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cracked_stone_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crafter 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crafting_table 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:creaking_heart 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:creaking_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:creeper_banner_pattern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:creeper_head 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:creeper_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_button 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_door 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_fence 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_fence_gate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_fungus 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_hanging_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_hyphae 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_nylium 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_planks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_pressure_plate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_roots 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_shelf 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_stem 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crimson_trapdoor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crossbow 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:crying_obsidian 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cut_copper 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cut_copper_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cut_copper_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cut_red_sandstone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cut_red_sandstone_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cut_sandstone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cut_sandstone_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_banner 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_bed 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_07",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:cyan_bundle",
+        "minecraft:cyan_candle",
+        "minecraft:cyan_carpet",
+        "minecraft:cyan_concrete",
+        "minecraft:cyan_concrete_powder",
+        "minecraft:cyan_concrete_slab",
+        "minecraft:cyan_concrete_stairs",
+        "minecraft:cyan_cushion",
+        "minecraft:cyan_dye",
+        "minecraft:cyan_glazed_terracotta",
+        "minecraft:cyan_harness",
+        "minecraft:cyan_shulker_box",
+        "minecraft:cyan_stained_glass",
+        "minecraft:cyan_stained_glass_pane",
+        "minecraft:cyan_terracotta",
+        "minecraft:cyan_wool",
+        "minecraft:cyan_wool_slab",
+        "minecraft:cyan_wool_stairs",
+        "minecraft:damaged_anvil",
+        "minecraft:dandelion",
+        "minecraft:danger_pottery_sherd",
+        "minecraft:dark_oak_boat",
+        "minecraft:dark_oak_button",
+        "minecraft:dark_oak_chest_boat",
+        "minecraft:dark_oak_door",
+        "minecraft:dark_oak_fence",
+        "minecraft:dark_oak_fence_gate",
+        "minecraft:dark_oak_hanging_sign",
+        "minecraft:dark_oak_leaves",
+        "minecraft:dark_oak_log",
+        "minecraft:dark_oak_planks",
+        "minecraft:dark_oak_pressure_plate",
+        "minecraft:dark_oak_sapling",
+        "minecraft:dark_oak_shelf",
+        "minecraft:dark_oak_sign",
+        "minecraft:dark_oak_slab",
+        "minecraft:dark_oak_stairs",
+        "minecraft:dark_oak_trapdoor",
+        "minecraft:dark_oak_wood",
+        "minecraft:dark_prismarine",
+        "minecraft:dark_prismarine_slab",
+        "minecraft:dark_prismarine_stairs",
+        "minecraft:daylight_detector",
+        "minecraft:dead_brain_coral",
+        "minecraft:dead_brain_coral_block",
+        "minecraft:dead_brain_coral_fan",
+        "minecraft:dead_bubble_coral",
+        "minecraft:dead_bubble_coral_block",
+        "minecraft:dead_bubble_coral_fan",
+        "minecraft:dead_bush",
+        "minecraft:dead_fire_coral",
+        "minecraft:dead_fire_coral_block",
+        "minecraft:dead_fire_coral_fan",
+        "minecraft:dead_horn_coral",
+        "minecraft:dead_horn_coral_block",
+        "minecraft:dead_horn_coral_fan",
+        "minecraft:dead_tube_coral",
+        "minecraft:dead_tube_coral_block",
+        "minecraft:dead_tube_coral_fan",
+        "minecraft:debug_stick",
+        "minecraft:decorated_pot",
+        "minecraft:deepslate",
+        "minecraft:deepslate_brick_slab",
+        "minecraft:deepslate_brick_stairs"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_bundle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_candle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_carpet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_concrete 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_concrete_powder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_concrete_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_concrete_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_cushion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_dye 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_glazed_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_harness 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_shulker_box 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_stained_glass 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_stained_glass_pane 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_wool 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_wool_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:cyan_wool_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:damaged_anvil 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dandelion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:danger_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_boat 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_button 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_chest_boat 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_door 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_fence 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_fence_gate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_hanging_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_leaves 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_log 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_planks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_pressure_plate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_sapling 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_shelf 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_trapdoor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_oak_wood 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_prismarine 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_prismarine_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dark_prismarine_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:daylight_detector 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_brain_coral 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_brain_coral_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_brain_coral_fan 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_bubble_coral 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_bubble_coral_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_bubble_coral_fan 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_bush 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_fire_coral 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_fire_coral_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_fire_coral_fan 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_horn_coral 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_horn_coral_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_horn_coral_fan 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_tube_coral 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_tube_coral_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dead_tube_coral_fan 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:debug_stick 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:decorated_pot 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_brick_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_brick_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_08",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:deepslate_brick_wall",
+        "minecraft:deepslate_bricks",
+        "minecraft:deepslate_coal_ore",
+        "minecraft:deepslate_copper_ore",
+        "minecraft:deepslate_diamond_ore",
+        "minecraft:deepslate_emerald_ore",
+        "minecraft:deepslate_gold_ore",
+        "minecraft:deepslate_iron_ore",
+        "minecraft:deepslate_lapis_ore",
+        "minecraft:deepslate_redstone_ore",
+        "minecraft:deepslate_tile_slab",
+        "minecraft:deepslate_tile_stairs",
+        "minecraft:deepslate_tile_wall",
+        "minecraft:deepslate_tiles",
+        "minecraft:desert_pyramid_map",
+        "minecraft:desert_village_map",
+        "minecraft:detector_rail",
+        "minecraft:diamond",
+        "minecraft:diamond_axe",
+        "minecraft:diamond_block",
+        "minecraft:diamond_boots",
+        "minecraft:diamond_chestplate",
+        "minecraft:diamond_helmet",
+        "minecraft:diamond_hoe",
+        "minecraft:diamond_horse_armor",
+        "minecraft:diamond_leggings",
+        "minecraft:diamond_nautilus_armor",
+        "minecraft:diamond_ore",
+        "minecraft:diamond_pickaxe",
+        "minecraft:diamond_shovel",
+        "minecraft:diamond_spear",
+        "minecraft:diamond_sword",
+        "minecraft:diorite",
+        "minecraft:diorite_slab",
+        "minecraft:diorite_stairs",
+        "minecraft:diorite_wall",
+        "minecraft:dirt",
+        "minecraft:dirt_path",
+        "minecraft:disc_fragment_5",
+        "minecraft:dispenser",
+        "minecraft:dolphin_spawn_egg",
+        "minecraft:donkey_spawn_egg",
+        "minecraft:dragon_breath",
+        "minecraft:dragon_egg",
+        "minecraft:dragon_head",
+        "minecraft:dried_ghast",
+        "minecraft:dried_kelp",
+        "minecraft:dried_kelp_block",
+        "minecraft:dripstone_block",
+        "minecraft:dropper",
+        "minecraft:drowned_spawn_egg",
+        "minecraft:dune_armor_trim_smithing_template",
+        "minecraft:echo_shard",
+        "minecraft:egg",
+        "minecraft:elder_guardian_spawn_egg",
+        "minecraft:elytra",
+        "minecraft:emerald",
+        "minecraft:emerald_block",
+        "minecraft:emerald_ore",
+        "minecraft:enchanted_book",
+        "minecraft:enchanted_golden_apple",
+        "minecraft:enchanting_table",
+        "minecraft:end_crystal",
+        "minecraft:end_portal_frame"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_brick_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_coal_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_copper_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_diamond_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_emerald_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_gold_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_iron_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_lapis_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_redstone_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_tile_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_tile_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_tile_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:deepslate_tiles 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:desert_pyramid_map 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:desert_village_map 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:detector_rail 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_axe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_boots 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_chestplate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_helmet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_hoe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_horse_armor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_leggings 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_nautilus_armor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_pickaxe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_shovel 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_spear 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diamond_sword 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diorite 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diorite_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diorite_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:diorite_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dirt 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dirt_path 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:disc_fragment_5 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dispenser 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dolphin_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:donkey_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dragon_breath 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dragon_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dragon_head 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dried_ghast 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dried_kelp 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dried_kelp_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dripstone_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dropper 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:drowned_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:dune_armor_trim_smithing_template 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:echo_shard 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:elder_guardian_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:elytra 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:emerald 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:emerald_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:emerald_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:enchanted_book 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:enchanted_golden_apple 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:enchanting_table 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:end_crystal 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:end_portal_frame 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_09",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:end_rod",
+        "minecraft:end_stone",
+        "minecraft:end_stone_brick_slab",
+        "minecraft:end_stone_brick_stairs",
+        "minecraft:end_stone_brick_wall",
+        "minecraft:end_stone_bricks",
+        "minecraft:ender_chest",
+        "minecraft:ender_dragon_spawn_egg",
+        "minecraft:ender_eye",
+        "minecraft:ender_pearl",
+        "minecraft:enderman_spawn_egg",
+        "minecraft:endermite_spawn_egg",
+        "minecraft:evoker_spawn_egg",
+        "minecraft:experience_bottle",
+        "minecraft:explorer_pottery_sherd",
+        "minecraft:exposed_chiseled_copper",
+        "minecraft:exposed_copper",
+        "minecraft:exposed_copper_bars",
+        "minecraft:exposed_copper_bulb",
+        "minecraft:exposed_copper_chain",
+        "minecraft:exposed_copper_chest",
+        "minecraft:exposed_copper_door",
+        "minecraft:exposed_copper_golem_statue",
+        "minecraft:exposed_copper_grate",
+        "minecraft:exposed_copper_lantern",
+        "minecraft:exposed_copper_trapdoor",
+        "minecraft:exposed_cut_copper",
+        "minecraft:exposed_cut_copper_slab",
+        "minecraft:exposed_cut_copper_stairs",
+        "minecraft:exposed_lightning_rod",
+        "minecraft:eye_armor_trim_smithing_template",
+        "minecraft:farmland",
+        "minecraft:feather",
+        "minecraft:fermented_spider_eye",
+        "minecraft:fern",
+        "minecraft:field_masoned_banner_pattern",
+        "minecraft:filled_map",
+        "minecraft:fire_charge",
+        "minecraft:fire_coral",
+        "minecraft:fire_coral_block",
+        "minecraft:fire_coral_fan",
+        "minecraft:firefly_bush",
+        "minecraft:firework_rocket",
+        "minecraft:firework_star",
+        "minecraft:fishing_rod",
+        "minecraft:fletching_table",
+        "minecraft:flint",
+        "minecraft:flint_and_steel",
+        "minecraft:flow_armor_trim_smithing_template",
+        "minecraft:flow_banner_pattern",
+        "minecraft:flow_pottery_sherd",
+        "minecraft:flower_banner_pattern",
+        "minecraft:flower_pot",
+        "minecraft:flowering_azalea",
+        "minecraft:flowering_azalea_leaves",
+        "minecraft:fox_spawn_egg",
+        "minecraft:friend_pottery_sherd",
+        "minecraft:frog_spawn_egg",
+        "minecraft:frogspawn",
+        "minecraft:furnace",
+        "minecraft:furnace_minecart",
+        "minecraft:ghast_spawn_egg",
+        "minecraft:ghast_tear",
+        "minecraft:gilded_blackstone"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:end_rod 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:end_stone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:end_stone_brick_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:end_stone_brick_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:end_stone_brick_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:end_stone_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:ender_chest 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:ender_dragon_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:ender_eye 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:ender_pearl 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:enderman_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:endermite_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:evoker_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:experience_bottle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:explorer_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_chiseled_copper 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_copper 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_copper_bars 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_copper_bulb 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_copper_chain 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_copper_chest 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_copper_door 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_copper_golem_statue 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_copper_grate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_copper_lantern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_copper_trapdoor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_cut_copper 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_cut_copper_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_cut_copper_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:exposed_lightning_rod 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:eye_armor_trim_smithing_template 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:farmland 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:feather 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:fermented_spider_eye 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:fern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:field_masoned_banner_pattern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:filled_map 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:fire_charge 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:fire_coral 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:fire_coral_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:fire_coral_fan 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:firefly_bush 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:firework_rocket 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:firework_star 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:fishing_rod 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:fletching_table 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:flint 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:flint_and_steel 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:flow_armor_trim_smithing_template 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:flow_banner_pattern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:flow_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:flower_banner_pattern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:flower_pot 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:flowering_azalea 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:flowering_azalea_leaves 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:fox_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:friend_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:frog_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:frogspawn 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:furnace 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:furnace_minecart 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:ghast_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:ghast_tear 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gilded_blackstone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_10",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:glass",
+        "minecraft:glass_bottle",
+        "minecraft:glass_pane",
+        "minecraft:glistering_melon_slice",
+        "minecraft:globe_banner_pattern",
+        "minecraft:glow_berries",
+        "minecraft:glow_ink_sac",
+        "minecraft:glow_item_frame",
+        "minecraft:glow_lichen",
+        "minecraft:glow_squid_spawn_egg",
+        "minecraft:glowstone",
+        "minecraft:glowstone_dust",
+        "minecraft:goat_horn",
+        "minecraft:goat_spawn_egg",
+        "minecraft:gold_block",
+        "minecraft:gold_ingot",
+        "minecraft:gold_nugget",
+        "minecraft:gold_ore",
+        "minecraft:golden_apple",
+        "minecraft:golden_axe",
+        "minecraft:golden_boots",
+        "minecraft:golden_carrot",
+        "minecraft:golden_chestplate",
+        "minecraft:golden_dandelion",
+        "minecraft:golden_helmet",
+        "minecraft:golden_hoe",
+        "minecraft:golden_horse_armor",
+        "minecraft:golden_leggings",
+        "minecraft:golden_nautilus_armor",
+        "minecraft:golden_pickaxe",
+        "minecraft:golden_shovel",
+        "minecraft:golden_spear",
+        "minecraft:golden_sword",
+        "minecraft:granite",
+        "minecraft:granite_slab",
+        "minecraft:granite_stairs",
+        "minecraft:granite_wall",
+        "minecraft:grass_block",
+        "minecraft:gravel",
+        "minecraft:gray_banner",
+        "minecraft:gray_bed",
+        "minecraft:gray_bundle",
+        "minecraft:gray_candle",
+        "minecraft:gray_carpet",
+        "minecraft:gray_concrete",
+        "minecraft:gray_concrete_powder",
+        "minecraft:gray_concrete_slab",
+        "minecraft:gray_concrete_stairs",
+        "minecraft:gray_cushion",
+        "minecraft:gray_dye",
+        "minecraft:gray_glazed_terracotta",
+        "minecraft:gray_harness",
+        "minecraft:gray_shulker_box",
+        "minecraft:gray_stained_glass",
+        "minecraft:gray_stained_glass_pane",
+        "minecraft:gray_terracotta",
+        "minecraft:gray_wool",
+        "minecraft:gray_wool_slab",
+        "minecraft:gray_wool_stairs",
+        "minecraft:green_banner",
+        "minecraft:green_bed",
+        "minecraft:green_bundle",
+        "minecraft:green_candle",
+        "minecraft:green_carpet"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:glass 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:glass_bottle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:glass_pane 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:glistering_melon_slice 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:globe_banner_pattern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:glow_berries 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:glow_ink_sac 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:glow_item_frame 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:glow_lichen 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:glow_squid_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:glowstone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:glowstone_dust 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:goat_horn 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:goat_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gold_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gold_ingot 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gold_nugget 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gold_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_apple 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_axe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_boots 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_carrot 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_chestplate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_dandelion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_helmet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_hoe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_horse_armor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_leggings 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_nautilus_armor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_pickaxe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_shovel 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_spear 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:golden_sword 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:granite 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:granite_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:granite_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:granite_wall 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:grass_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gravel 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_banner 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_bed 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_bundle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_candle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_carpet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_concrete 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_concrete_powder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_concrete_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_concrete_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_cushion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_dye 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_glazed_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_harness 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_shulker_box 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_stained_glass 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_stained_glass_pane 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_wool 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_wool_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gray_wool_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_banner 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_bed 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_bundle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_candle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_carpet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_11",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:green_concrete",
+        "minecraft:green_concrete_powder",
+        "minecraft:green_concrete_slab",
+        "minecraft:green_concrete_stairs",
+        "minecraft:green_cushion",
+        "minecraft:green_dye",
+        "minecraft:green_glazed_terracotta",
+        "minecraft:green_harness",
+        "minecraft:green_shulker_box",
+        "minecraft:green_stained_glass",
+        "minecraft:green_stained_glass_pane",
+        "minecraft:green_terracotta",
+        "minecraft:green_wool",
+        "minecraft:green_wool_slab",
+        "minecraft:green_wool_stairs",
+        "minecraft:grindstone",
+        "minecraft:guardian_spawn_egg",
+        "minecraft:gunpowder",
+        "minecraft:guster_banner_pattern",
+        "minecraft:guster_pottery_sherd",
+        "minecraft:hanging_roots",
+        "minecraft:happy_ghast_spawn_egg",
+        "minecraft:hay_block",
+        "minecraft:heart_of_the_sea",
+        "minecraft:heart_pottery_sherd",
+        "minecraft:heartbreak_pottery_sherd",
+        "minecraft:heavy_core",
+        "minecraft:heavy_weighted_pressure_plate",
+        "minecraft:hoglin_spawn_egg",
+        "minecraft:honey_block",
+        "minecraft:honey_bottle",
+        "minecraft:honeycomb",
+        "minecraft:honeycomb_block",
+        "minecraft:hopper",
+        "minecraft:hopper_minecart",
+        "minecraft:horn_coral",
+        "minecraft:horn_coral_block",
+        "minecraft:horn_coral_fan",
+        "minecraft:horse_spawn_egg",
+        "minecraft:host_armor_trim_smithing_template",
+        "minecraft:howl_pottery_sherd",
+        "minecraft:husk_spawn_egg",
+        "minecraft:ice",
+        "minecraft:infested_chiseled_stone_bricks",
+        "minecraft:infested_cobblestone",
+        "minecraft:infested_cracked_stone_bricks",
+        "minecraft:infested_deepslate",
+        "minecraft:infested_mossy_stone_bricks",
+        "minecraft:infested_stone",
+        "minecraft:infested_stone_bricks",
+        "minecraft:ink_sac",
+        "minecraft:iron_axe",
+        "minecraft:iron_bars",
+        "minecraft:iron_block",
+        "minecraft:iron_boots",
+        "minecraft:iron_chain",
+        "minecraft:iron_chestplate",
+        "minecraft:iron_door",
+        "minecraft:iron_golem_spawn_egg",
+        "minecraft:iron_helmet",
+        "minecraft:iron_hoe",
+        "minecraft:iron_horse_armor",
+        "minecraft:iron_ingot",
+        "minecraft:iron_leggings"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_concrete 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_concrete_powder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_concrete_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_concrete_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_cushion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_dye 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_glazed_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_harness 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_shulker_box 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_stained_glass 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_stained_glass_pane 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_wool 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_wool_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:green_wool_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:grindstone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:guardian_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:gunpowder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:guster_banner_pattern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:guster_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:hanging_roots 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:happy_ghast_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:hay_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:heart_of_the_sea 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:heart_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:heartbreak_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:heavy_core 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:heavy_weighted_pressure_plate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:hoglin_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:honey_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:honey_bottle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:honeycomb 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:honeycomb_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:hopper 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:hopper_minecart 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:horn_coral 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:horn_coral_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:horn_coral_fan 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:horse_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:host_armor_trim_smithing_template 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:howl_pottery_sherd 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:husk_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:ice 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:infested_chiseled_stone_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:infested_cobblestone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:infested_cracked_stone_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:infested_deepslate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:infested_mossy_stone_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:infested_stone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:infested_stone_bricks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:ink_sac 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_axe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_bars 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_boots 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_chain 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_chestplate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_door 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_golem_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_helmet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_hoe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_horse_armor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_ingot 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_leggings 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_12",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:iron_nautilus_armor",
+        "minecraft:iron_nugget",
+        "minecraft:iron_ore",
+        "minecraft:iron_pickaxe",
+        "minecraft:iron_shovel",
+        "minecraft:iron_spear",
+        "minecraft:iron_sword",
+        "minecraft:iron_trapdoor",
+        "minecraft:item_frame",
+        "minecraft:jack_o_lantern",
+        "minecraft:jigsaw",
+        "minecraft:jukebox",
+        "minecraft:jungle_boat",
+        "minecraft:jungle_button",
+        "minecraft:jungle_chest_boat",
+        "minecraft:jungle_door",
+        "minecraft:jungle_fence",
+        "minecraft:jungle_fence_gate",
+        "minecraft:jungle_hanging_sign",
+        "minecraft:jungle_leaves",
+        "minecraft:jungle_log",
+        "minecraft:jungle_planks",
+        "minecraft:jungle_pressure_plate",
+        "minecraft:jungle_pyramid_map",
+        "minecraft:jungle_sapling",
+        "minecraft:jungle_shelf",
+        "minecraft:jungle_sign",
+        "minecraft:jungle_slab",
+        "minecraft:jungle_stairs",
+        "minecraft:jungle_trapdoor",
+        "minecraft:jungle_wood",
+        "minecraft:kelp",
+        "minecraft:knowledge_book",
+        "minecraft:ladder",
+        "minecraft:lantern",
+        "minecraft:lapis_block",
+        "minecraft:lapis_lazuli",
+        "minecraft:lapis_ore",
+        "minecraft:large_amethyst_bud",
+        "minecraft:large_fern",
+        "minecraft:lava_bucket",
+        "minecraft:lead",
+        "minecraft:leaf_litter",
+        "minecraft:leather",
+        "minecraft:leather_boots",
+        "minecraft:leather_chestplate",
+        "minecraft:leather_helmet",
+        "minecraft:leather_horse_armor",
+        "minecraft:leather_leggings",
+        "minecraft:lectern",
+        "minecraft:lever",
+        "minecraft:light",
+        "minecraft:light_blue_banner",
+        "minecraft:light_blue_bed",
+        "minecraft:light_blue_bundle",
+        "minecraft:light_blue_candle",
+        "minecraft:light_blue_carpet",
+        "minecraft:light_blue_concrete",
+        "minecraft:light_blue_concrete_powder",
+        "minecraft:light_blue_concrete_slab",
+        "minecraft:light_blue_concrete_stairs",
+        "minecraft:light_blue_cushion",
+        "minecraft:light_blue_dye",
+        "minecraft:light_blue_glazed_terracotta"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_nautilus_armor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_nugget 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_pickaxe 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_shovel 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_spear 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_sword 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:iron_trapdoor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:item_frame 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jack_o_lantern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jigsaw 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jukebox 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_boat 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_button 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_chest_boat 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_door 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_fence 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_fence_gate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_hanging_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_leaves 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_log 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_planks 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_pressure_plate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_pyramid_map 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_sapling 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_shelf 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_sign 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_trapdoor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:jungle_wood 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:kelp 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:knowledge_book 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:ladder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lantern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lapis_block 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lapis_lazuli 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lapis_ore 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:large_amethyst_bud 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:large_fern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lava_bucket 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lead 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:leaf_litter 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:leather 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:leather_boots 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:leather_chestplate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:leather_helmet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:leather_horse_armor 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:leather_leggings 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lectern 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lever 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_banner 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_bed 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_bundle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_candle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_carpet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_concrete 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_concrete_powder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_concrete_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_concrete_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_cushion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_dye 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_glazed_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "registry_items_s1_batch_13",
+    "area": "15_registries_items",
+    "seed": 12345,
+    "coverage_references": {
+      "item": [
+        "minecraft:light_blue_harness",
+        "minecraft:light_blue_shulker_box",
+        "minecraft:light_blue_stained_glass",
+        "minecraft:light_blue_stained_glass_pane",
+        "minecraft:light_blue_terracotta",
+        "minecraft:light_blue_wool",
+        "minecraft:light_blue_wool_slab",
+        "minecraft:light_blue_wool_stairs",
+        "minecraft:light_gray_banner",
+        "minecraft:light_gray_bed",
+        "minecraft:light_gray_bundle",
+        "minecraft:light_gray_candle",
+        "minecraft:light_gray_carpet",
+        "minecraft:light_gray_concrete",
+        "minecraft:light_gray_concrete_powder",
+        "minecraft:light_gray_concrete_slab",
+        "minecraft:light_gray_concrete_stairs",
+        "minecraft:light_gray_cushion",
+        "minecraft:light_gray_dye",
+        "minecraft:light_gray_glazed_terracotta",
+        "minecraft:light_gray_harness",
+        "minecraft:light_gray_shulker_box",
+        "minecraft:light_gray_stained_glass",
+        "minecraft:light_gray_stained_glass_pane",
+        "minecraft:light_gray_terracotta",
+        "minecraft:light_gray_wool",
+        "minecraft:light_gray_wool_slab",
+        "minecraft:light_gray_wool_stairs",
+        "minecraft:light_weighted_pressure_plate",
+        "minecraft:lightning_rod",
+        "minecraft:lilac",
+        "minecraft:lily_of_the_valley",
+        "minecraft:lily_pad",
+        "minecraft:lime_banner",
+        "minecraft:lime_bed",
+        "minecraft:lime_bundle",
+        "minecraft:lime_candle",
+        "minecraft:lime_carpet",
+        "minecraft:lime_concrete",
+        "minecraft:lime_concrete_powder",
+        "minecraft:lime_concrete_slab",
+        "minecraft:lime_concrete_stairs",
+        "minecraft:lime_cushion",
+        "minecraft:lime_dye",
+        "minecraft:lime_glazed_terracotta",
+        "minecraft:lime_harness",
+        "minecraft:lime_shulker_box",
+        "minecraft:lime_stained_glass",
+        "minecraft:lime_stained_glass_pane",
+        "minecraft:lime_terracotta",
+        "minecraft:lime_wool",
+        "minecraft:lime_wool_slab",
+        "minecraft:lime_wool_stairs",
+        "minecraft:lingering_potion",
+        "minecraft:llama_spawn_egg",
+        "minecraft:lodestone",
+        "minecraft:loom",
+        "minecraft:mace",
+        "minecraft:magenta_banner",
+        "minecraft:magenta_bed",
+        "minecraft:magenta_bundle"
+      ]
+    },
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_harness 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_shulker_box 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_stained_glass 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_stained_glass_pane 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_wool 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_wool_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_blue_wool_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_banner 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_bed 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_bundle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_candle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_carpet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_concrete 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_concrete_powder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_concrete_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_concrete_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_cushion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_dye 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_glazed_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_harness 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_shulker_box 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_stained_glass 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_stained_glass_pane 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_wool 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_wool_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_gray_wool_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:light_weighted_pressure_plate 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lightning_rod 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lilac 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lily_of_the_valley 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lily_pad 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_banner 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_bed 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_bundle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_candle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_carpet 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_concrete 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_concrete_powder 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_concrete_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_concrete_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_cushion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_dye 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_glazed_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_harness 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_shulker_box 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_stained_glass 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_stained_glass_pane 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_terracotta 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_wool 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_wool_slab 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lime_wool_stairs 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lingering_potion 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:llama_spawn_egg 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:lodestone 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:loom 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:mace 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:magenta_banner 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:magenta_bed 1"
+      },
+      {
+        "action": "command",
+        "cmd": "give @s minecraft:magenta_bundle 1"
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s"
+      },
+      {
+        "action": "wait",
+        "seconds": 0.1
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  }
+]

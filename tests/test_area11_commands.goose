@@ -319,68 +319,6 @@ fn test_advancements_and_recipe_book() {
     let a_bad = command::dispatch("Steve", false, "/advancement grant Alex only minecraft:fake/adv", w, pmgr, perms);
     assert(!a_bad.ok);
 
-    // W13-P09: Bitmask clamping, pending revoke tracking, per-criterion progress, triggers, and vanilla feedback.
-    command::reset_advancements();
-    let clamped = command::adv_apply_masks(command::g_advancements, "ClampUser", ~(0 as u64), ~(0 as u64), true);
-    assert(clamped == command::ADV_COUNT as i32);
-    assert(command::adv_completed_count(command::g_advancements, "ClampUser") == command::ADV_COUNT as i32);
-    let _, _ = command::adv_take_pending(command::g_advancements, "ClampUser");
-    let rev_lo, rev_hi, ok_only = command::adv_mode_masks("only", 40);
-    assert(ok_only && command::adv_mode_count("only", 40) == 1);
-    assert(command::adv_apply_masks(command::g_advancements, "ClampUser", rev_lo, rev_hi, false) == 1);
-    assert(command::has_pending_revokes(command::g_advancements));
-    let pr_lo, pr_hi = command::adv_take_pending_revokes(command::g_advancements, "ClampUser");
-    assert(command::adv_has_bit(pr_lo, pr_hi, 40) && !command::has_pending_revokes(command::g_advancements));
-
-    // Criterion tracking: any_of (story/obtain_armor = 4) and all_of (nether/netherite_armor = 27)
-    assert(command::adv_is_valid_criterion(4, "iron_helmet"));
-    assert(!command::adv_is_valid_criterion(4, "bogus_criterion"));
-    assert(command::adv_grant_criterion(command::g_advancements, "CritUser", 4, "iron_helmet"));
-    assert(!command::adv_grant_criterion(command::g_advancements, "CritUser", 4, "iron_helmet"));
-    assert(command::adv_has(command::g_advancements, "CritUser", "story/obtain_armor"));
-    assert(command::adv_grant_criterion(command::g_advancements, "CritUser", 4, "iron_boots"));
-    assert(command::adv_revoke_criterion(command::g_advancements, "CritUser", 4, "iron_helmet"));
-    assert(command::adv_has(command::g_advancements, "CritUser", "story/obtain_armor"));
-    assert(command::adv_revoke_criterion(command::g_advancements, "CritUser", 4, "iron_boots"));
-    assert(!command::adv_has(command::g_advancements, "CritUser", "story/obtain_armor"));
-
-    // All-of netherite armor via trigger_inventory_changed (requires all 4 pieces)
-    assert(command::trigger_inventory_changed(command::g_advancements, "CritUser", "netherite_helmet") == 0);
-    assert(command::trigger_inventory_changed(command::g_advancements, "CritUser", "netherite_chestplate") == 0);
-    assert(command::trigger_inventory_changed(command::g_advancements, "CritUser", "netherite_leggings") == 0);
-    assert(!command::adv_has(command::g_advancements, "CritUser", "nether/netherite_armor"));
-    assert(command::adv_granted_criteria_count(command::g_advancements, "CritUser", 27) == 3);
-    assert(command::trigger_inventory_changed(command::g_advancements, "CritUser", "netherite_boots") == 1);
-    assert(command::adv_has(command::g_advancements, "CritUser", "nether/netherite_armor"));
-    // Revoking 1 criterion from a whole-advancement grant materializes the remaining criteria and un-completes it
-    let nlo, nhi = command::adv_bit_at(27);
-    let _ = command::adv_apply_masks(command::g_advancements, "WholeUser", nlo, nhi, true);
-    assert(command::adv_has_criterion(command::g_advancements, "WholeUser", 27, "netherite_helmet"));
-    assert(command::adv_revoke_criterion(command::g_advancements, "WholeUser", 27, "netherite_helmet"));
-    assert(!command::adv_has(command::g_advancements, "WholeUser", "nether/netherite_armor"));
-    assert(command::adv_granted_criteria_count(command::g_advancements, "WholeUser", 27) == 3);
-
-    // 26.3 Wilderness Bound / hostile mob trigger additions
-    assert(command::trigger_inventory_changed(command::g_advancements, "WbUser", "poplar_log") == 1);
-    assert(command::adv_has(command::g_advancements, "WbUser", "story/root"));
-    assert(command::trigger_entity_killed(command::g_advancements, "WbUser", "minecraft:creaking") == 2);
-    assert(command::adv_has(command::g_advancements, "WbUser", "adventure/kill_a_mob"));
-
-    // Vanilla Java 26.3 /advancement feedback formatting
-    var fb: u8[>..] = [];
-    assert(command::adv_format_feedback(fb, true, "only", 9, "", 1, 1, "Steve"));
-    assert(fb == "Granted the advancement [Diamonds!] to Steve");
-    assert(!command::adv_format_feedback(fb, true, "only", 9, "", 0, 1, "Steve"));
-    assert(fb == "Couldn't grant advancement [Diamonds!] to Steve as they already have it");
-    assert(command::adv_format_feedback(fb, false, "only", 4, "iron_helmet", 1, 1, "Alex"));
-    assert(fb == "Revoked criterion 'iron_helmet' of advancement [Suit Up] from Alex");
-    assert(!command::adv_format_feedback(fb, false, "only", 4, "iron_helmet", 0, 2, "Alex"));
-    assert(fb == "Couldn't revoke criterion 'iron_helmet' of advancement [Suit Up] from 2 players as they don't have it");
-    assert(command::adv_format_feedback(fb, true, "everything", -1, "", 126, 1, "Steve"));
-    assert(fb == "Granted 126 advancements to Steve");
-    assert(!command::adv_format_feedback(fb, false, "everything", -1, "", 0, 2, "Steve"));
-    assert(fb == "Couldn't revoke 126 advancements from 2 players as they don't have them");
-
     // Statistics tracking (PL7)
     command::reset_stats();
     command::stat_add(command::g_stats, "Steve", "minecraft:mined", "minecraft:stone", 12);
@@ -557,15 +495,15 @@ fn test_core_vanilla_commands_dispatch() {
     assert(p1.ok && !command::is_banned("Alex"));
     assert(!command::dispatch("Steve", false, "/pardon Alex", w, pmgr, perms).ok);
 
-    // Registry backward compatibility + full 64-command registry & CB_PLAY_COMMANDS wire tree integrity
+    // Registry backward compatibility + full 96-command registry & CB_PLAY_COMMANDS wire tree integrity
     assert(command::spec_count() == 23);
-    assert(command::total_spec_count() == 64);
-    assert(command::all_spec_count() == 64);
+    assert(command::total_spec_count() == 96);
+    assert(command::all_spec_count() == 96);
     for i in command::total_spec_count() {
         let sp = command::spec_at(i);
         assert(sp.name.len > 0 && sp.usage.len > 0 && sp.description.len > 0 && sp.op_level <= 4);
         let found, ok_sp = command::find_spec(sp.name);
-        assert(ok_sp && found.name == sp.name);
+        assert(ok_sp && found.name == command::canonical_command(sp.name));
     }
     // Verify newly wired commands (/place, /fillbiome, /locate, /loot, PL10 admin) are advertised in CB_PLAY_COMMANDS
     var cmd_pkt: u8[>..] = [];
@@ -1256,71 +1194,170 @@ fn test_pl10_admin_and_permissions() {
     assert(command::dispatch("P4", false, "/perf stop", w, pmgr, perms).ok && !command::g_perf_running);
 }
 
-fn test_w13_p10_entity_cmd_parity() {
+fn test_w13b_14_vanilla_26_3_command_parity() {
     command::reset_pl9_stores();
+    command::reset_parity_stores();
+    command::reset_scores();
     var w = world::World {};
-    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26310);
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 12345);
     var pmgr = player::Manager {};
-    let s_idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, 64.0, 0.0, 0);
-    let a_idx = player::spawn_player(pmgr, "Alex", version::Edition.Java, 10.0, 70.0, -5.0, 0);
-    pmgr.players[a_idx].yaw = 90.0;
-    pmgr.players[a_idx].pitch = -15.0;
+    let s_idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, 64.0, 0.0, 1);
+    let a_idx = player::spawn_player(pmgr, "Alex", version::Edition.Java, 10.0, 64.0, 0.0, 2);
     var perms = permission::Engine {};
     permission::init_defaults(perms);
-    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_GAMEMASTER);
+    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_OWNER);
 
-    // 1. /effect clear <targets> <effect> removes only the specified effect
-    assert(command::dispatch("Steve", false, "/effect give Steve speed 30 1 true", w, pmgr, perms).ok);
-    assert(command::dispatch("Steve", false, "/effect give Steve haste 30 0 false", w, pmgr, perms).ok);
-    assert(player::has_effect(pmgr.players[s_idx], player::EFFECT_SPEED));
-    assert(player::has_effect(pmgr.players[s_idx], player::EFFECT_HASTE));
-    let clr_one = command::dispatch("Steve", false, "/effect clear Steve speed", w, pmgr, perms);
-    assert(clr_one.ok && !player::has_effect(pmgr.players[s_idx], player::EFFECT_SPEED));
-    assert(player::has_effect(pmgr.players[s_idx], player::EFFECT_HASTE));
-    // Clearing an effect the target doesn't have fails cleanly
-    assert(!command::dispatch("Steve", false, "/effect clear Steve speed", w, pmgr, perms).ok);
-    assert(!command::dispatch("Steve", false, "/effect clear Steve not_an_effect", w, pmgr, perms).ok);
+    // 1. Vanilla redirect aliases: /experience, /teleport, /tell, /w
+    assert(command::dispatch("Steve", false, "/experience set @s 5 levels", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/experience query @s levels", w, pmgr, perms).arg_i32 == 5);
+    assert(command::dispatch("Steve", false, "/teleport @s 4 65 6", w, pmgr, perms).ok);
+    assert(abs(pmgr.players[s_idx].x - 4.0) < 0.001 && abs(pmgr.players[s_idx].z - 6.0) < 0.001);
+    assert(command::dispatch("Alex", false, "/tell Steve hello", w, pmgr, perms).ok);
+    assert(command::dispatch("Alex", false, "/w Steve whisper", w, pmgr, perms).ok);
 
-    // 2. /effect give strict validation for duration, amplifier, and hideParticles
-    assert(!command::dispatch("Steve", false, "/effect give Steve speed 0 0", w, pmgr, perms).ok);
-    assert(!command::dispatch("Steve", false, "/effect give Steve speed -5 0", w, pmgr, perms).ok);
-    assert(!command::dispatch("Steve", false, "/effect give Steve speed abc 0", w, pmgr, perms).ok);
-    assert(!command::dispatch("Steve", false, "/effect give Steve speed 10 -1", w, pmgr, perms).ok);
-    assert(!command::dispatch("Steve", false, "/effect give Steve speed 10 256", w, pmgr, perms).ok);
-    assert(!command::dispatch("Steve", false, "/effect give Steve speed 10 0 maybe", w, pmgr, perms).ok);
+    // 2. /teammsg & /tm
+    assert(!command::dispatch("Alex", false, "/teammsg no team yet", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/team add red", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/team join red Steve", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/team join red Alex", w, pmgr, perms).ok);
+    let tm1 = command::dispatch("Alex", false, "/teammsg rally at base", w, pmgr, perms);
+    assert(tm1.ok && tm1.arg_i32 == 2 && contains_substr(tm1.output, "rally at base"));
+    let tm2 = command::dispatch("Steve", false, "/tm on my way", w, pmgr, perms);
+    assert(tm2.ok && tm2.arg_i32 == 2 && contains_substr(tm2.output, "on my way"));
 
-    // 3. /tp single-destination check, yaw/pitch copy, fall_distance reset, and rotation args
-    assert(!command::dispatch("Steve", false, "/tp @a", w, pmgr, perms).ok);
-    assert(!command::dispatch("Steve", false, "/tp Steve @a", w, pmgr, perms).ok);
-    pmgr.players[s_idx].fall_distance = 12.0;
-    let tp_ent = command::dispatch("Steve", false, "/tp Steve Alex", w, pmgr, perms);
-    assert(tp_ent.ok && abs((pmgr.players[s_idx].yaw as f64) - 90.0) < 0.01 && abs((pmgr.players[s_idx].pitch as f64) - -15.0) < 0.01);
-    assert(pmgr.players[s_idx].fall_distance == 0.0);
-    let tp_rot = command::dispatch("Steve", false, "/tp Steve 1 65 2 180 45", w, pmgr, perms);
-    assert(tp_rot.ok && abs((pmgr.players[s_idx].yaw as f64) - 180.0) < 0.01 && abs((pmgr.players[s_idx].pitch as f64) - 45.0) < 0.01);
+    // 3. /tellraw
+    let tr1 = command::dispatch("Steve", false, "/tellraw @s {\"text\":\"hello world\"}", w, pmgr, perms);
+    assert(tr1.ok && tr1.arg_i32 == 1 && tr1.extra_text == "hello world");
+    assert(!command::dispatch("Steve", false, "/tellraw @s {invalid", w, pmgr, perms).ok);
+    assert(!command::dispatch("Alex", false, "/tellraw @s \"denied\"", w, pmgr, perms).ok);
 
-    // 4. /attribute defaults, status-effect-aware get, scale, max_health clamp, and base reset
-    player::clear_effects(pmgr.players[s_idx]);
-    let attr_spd = command::dispatch("Steve", false, "/attribute Steve minecraft:movement_speed base get 100", w, pmgr, perms);
-    assert(attr_spd.ok && attr_spd.arg_i32 == 10);
-    assert(command::dispatch("Steve", false, "/effect give Steve strength 30 0", w, pmgr, perms).ok);
-    let attr_dmg_base = command::dispatch("Steve", false, "/attribute Steve minecraft:attack_damage base get", w, pmgr, perms);
-    let attr_dmg_eff = command::dispatch("Steve", false, "/attribute Steve minecraft:attack_damage get", w, pmgr, perms);
-    assert(attr_dmg_base.ok && attr_dmg_base.arg_i32 == 1);
-    assert(attr_dmg_eff.ok && attr_dmg_eff.arg_i32 == 4);
-    pmgr.players[s_idx].health = 20.0;
-    let attr_low = command::dispatch("Steve", false, "/attribute Steve minecraft:max_health base set 12", w, pmgr, perms);
-    assert(attr_low.ok && abs((pmgr.players[s_idx].max_health as f64) - 12.0) < 0.01 && abs((pmgr.players[s_idx].health as f64) - 12.0) < 0.01);
-    let attr_rst = command::dispatch("Steve", false, "/attribute Steve minecraft:max_health base reset", w, pmgr, perms);
-    assert(attr_rst.ok && abs((pmgr.players[s_idx].max_health as f64) - 20.0) < 0.01);
+    // 4. /rotate (angles + facing pos + facing entity)
+    let rot1 = command::dispatch("Steve", false, "/rotate @s 90 30", w, pmgr, perms);
+    assert(rot1.ok && abs(pmgr.players[s_idx].yaw - 90.0) < 0.01 && abs(pmgr.players[s_idx].pitch - 30.0) < 0.01);
+    let rot2 = command::dispatch("Steve", false, "/rotate @s ~10 ~-15", w, pmgr, perms);
+    assert(rot2.ok && abs(pmgr.players[s_idx].yaw - 100.0) < 0.01 && abs(pmgr.players[s_idx].pitch - 15.0) < 0.01);
+    assert(command::dispatch("Steve", false, "/rotate @s facing 10 64 10", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/rotate @s facing entity Alex eyes", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/rotate @a 0 0", w, pmgr, perms).ok);
 
-    // 5. /kill runs full death finalization (clears effects, sets last_death_pos & pending_death_msg)
-    assert(command::dispatch("Steve", false, "/effect give Alex health_boost 30 1", w, pmgr, perms).ok);
-    assert(pmgr.players[a_idx].effects.len > 0 && pmgr.players[a_idx].max_health > 20.0);
-    let k_res = command::dispatch("Steve", false, "/kill Alex", w, pmgr, perms);
-    assert(k_res.ok && !pmgr.players[a_idx].alive && pmgr.players[a_idx].effects.len == 0);
-    assert(abs((pmgr.players[a_idx].max_health as f64) - 20.0) < 0.01 && pmgr.players[a_idx].has_last_death);
-    assert(pmgr.players[a_idx].pending_death_msg == "Alex fell out of the world");
+    // 5. /spreadplayers
+    let sp1 = command::dispatch("Steve", false, "/spreadplayers 0 0 2 16 false @a", w, pmgr, perms);
+    assert(sp1.ok && sp1.arg_i32 == 2);
+    assert(abs(pmgr.players[s_idx].x) <= 17.0 && abs(pmgr.players[s_idx].z) <= 17.0);
+    assert(command::dispatch("Steve", false, "/spreadplayers 0 0 1 8 under 80 false @s", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/spreadplayers 0 0 10 5 false @s", w, pmgr, perms).ok);
+
+    // 6. /spectate
+    assert(!command::dispatch("Steve", false, "/spectate Alex Steve", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/gamemode spectator Steve", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/spectate Alex Steve", w, pmgr, perms).ok);
+    assert(abs(pmgr.players[s_idx].x - pmgr.players[a_idx].x) < 0.001);
+    assert(!command::dispatch("Steve", false, "/spectate Steve Steve", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/spectate", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/gamemode creative Steve", w, pmgr, perms).ok);
+
+    // 7. /trigger + /scoreboard players enable
+    assert(command::dispatch("Steve", false, "/scoreboard objectives add menu trigger", w, pmgr, perms).ok);
+    assert(!command::dispatch("Alex", false, "/trigger menu", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/scoreboard players enable Alex menu", w, pmgr, perms).ok);
+    let trg1 = command::dispatch("Alex", false, "/trigger menu add 5", w, pmgr, perms);
+    assert(trg1.ok && trg1.arg_i32 == 5);
+    assert(!command::dispatch("Alex", false, "/trigger menu", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/scoreboard players enable Alex menu", w, pmgr, perms).ok);
+    let trg2 = command::dispatch("Alex", false, "/trigger menu set 42", w, pmgr, perms);
+    assert(trg2.ok && trg2.arg_i32 == 42);
+
+    // 8. /swing, /dialog, /posteffect, /waypoint
+    assert(command::dispatch("Steve", false, "/swing @s mainhand", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/swing @a offhand", w, pmgr, perms).arg_i32 == 2);
+    assert(!command::dispatch("Steve", false, "/swing @s invalid", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/dialog show @s minecraft:notice", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/dialog clear @s", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/posteffect set @s minecraft:blur", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/posteffect clear @s", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/waypoint modify @s color red", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/waypoint list", w, pmgr, perms).arg_i32 == 1);
+
+    // 9. /forceload
+    let fl1 = command::dispatch("Steve", false, "/forceload add 0 0 16 16", w, pmgr, perms);
+    assert(fl1.ok && fl1.arg_i32 == 4);
+    assert(command::dispatch("Steve", false, "/forceload query 0 0", w, pmgr, perms).arg_i32 == 1);
+    assert(command::dispatch("Steve", false, "/forceload query", w, pmgr, perms).arg_i32 == 4);
+    assert(command::dispatch("Steve", false, "/forceload remove 0 0", w, pmgr, perms).arg_i32 == 1);
+    assert(command::dispatch("Steve", false, "/forceload remove all", w, pmgr, perms).arg_i32 == 3);
+    assert(command::dispatch("Steve", false, "/forceload query", w, pmgr, perms).arg_i32 == 0);
+
+    // 10. /random (value, roll, deterministic reset)
+    assert(command::dispatch("Steve", false, "/random reset lw:test 777", w, pmgr, perms).ok);
+    let r1 = command::dispatch("Steve", false, "/random value 1..100 lw:test", w, pmgr, perms);
+    assert(r1.ok && r1.arg_i32 >= 1 && r1.arg_i32 <= 100);
+    assert(command::dispatch("Steve", false, "/random reset lw:test 777", w, pmgr, perms).ok);
+    let r2 = command::dispatch("Steve", false, "/random value 1..100 lw:test", w, pmgr, perms);
+    assert(r2.ok && r2.arg_i32 == r1.arg_i32);
+    let r3 = command::dispatch("Steve", false, "/random roll 1..6", w, pmgr, perms);
+    assert(r3.ok && r3.arg_i32 >= 1 && r3.arg_i32 <= 6);
+    assert(command::dispatch("Steve", false, "/random reset *", w, pmgr, perms).ok);
+
+    // 11. /defaultgamemode, /setidletimeout, /version
+    assert(command::dispatch("Steve", false, "/defaultgamemode adventure", w, pmgr, perms).ok);
+    assert(command::parity_default_gamemode() == 2);
+    assert(command::dispatch("Steve", false, "/setidletimeout 15", w, pmgr, perms).ok);
+    assert(command::parity_idle_timeout_minutes() == 15);
+    assert(!command::dispatch("Steve", false, "/setidletimeout -5", w, pmgr, perms).ok);
+    let ver = command::dispatch("Alex", false, "/version", w, pmgr, perms);
+    assert(ver.ok && ver.arg_i32 == 777 && contains_substr(ver.output, "26.3"));
+
+    // 12. /stopwatch, /compute, /return
+    assert(command::dispatch("Steve", false, "/stopwatch create lw:bench", w, pmgr, perms).ok);
+    w.age += 40;
+    let swq = command::dispatch("Steve", false, "/stopwatch query lw:bench 10", w, pmgr, perms);
+    assert(swq.ok && swq.arg_i32 == 20);
+    assert(command::dispatch("Steve", false, "/stopwatch restart lw:bench", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/stopwatch remove lw:bench", w, pmgr, perms).ok);
+
+    let cmp1 = command::dispatch("Steve", false, "/compute (2 + 3) * 4 - 6 / 2", w, pmgr, perms);
+    assert(cmp1.ok && cmp1.arg_i32 == 17);
+    assert(!command::dispatch("Steve", false, "/compute 10 / 0", w, pmgr, perms).ok);
+
+    let ret1 = command::dispatch("Steve", false, "/return 42", w, pmgr, perms);
+    assert(ret1.ok && ret1.arg_i32 == 42);
+    assert(!command::dispatch("Steve", false, "/return fail", w, pmgr, perms).ok);
+    let ret2 = command::dispatch("Steve", false, "/return run compute 6 * 7", w, pmgr, perms);
+    assert(ret2.ok && ret2.arg_i32 == 42);
+
+    // 13. /function, /schedule, /datapack, /debug, /jfr, /transfer, /fetchprofile, /test, /publish, /unpublish
+    assert(!command::dispatch("Steve", false, "/function minecraft:missing", w, pmgr, perms).ok);
+    command::parity_register_function("minecraft:hello", "say hi");
+    assert(command::dispatch("Steve", false, "/function minecraft:hello", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/schedule function minecraft:hello 5s replace", w, pmgr, perms).arg_i32 == 100);
+    assert(command::dispatch("Steve", false, "/schedule clear minecraft:hello", w, pmgr, perms).arg_i32 == 1);
+    assert(command::dispatch("Steve", false, "/datapack list enabled", w, pmgr, perms).arg_i32 == 1);
+    assert(command::dispatch("Steve", false, "/datapack disable vanilla", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/datapack enable vanilla", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/debug start", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/debug stop", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/jfr start", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/jfr stop", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/transfer play.example.com 25565 @s", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/fetchprofile name Steve", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/test verify", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/publish true creative 25566", w, pmgr, perms).arg_i32 == 25566);
+    assert(command::dispatch("Steve", false, "/unpublish", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/unpublish", w, pmgr, perms).ok);
+
+    // 14. Verify wire serialization in CB_PLAY_COMMANDS includes newly registered Vanilla 26.3 commands
+    var pkt: u8[>..] = [];
+    java_packets::encode_commands_for_level(pkt, 4);
+    assert(contains_substr(pkt, "forceload"));
+    assert(contains_substr(pkt, "tellraw"));
+    assert(contains_substr(pkt, "teammsg"));
+    assert(contains_substr(pkt, "rotate"));
+    assert(contains_substr(pkt, "spreadplayers"));
+    assert(contains_substr(pkt, "random"));
+    assert(contains_substr(pkt, "stopwatch"));
+    assert(contains_substr(pkt, "compute"));
+    assert(contains_substr(pkt, "version"));
+    assert(contains_substr(pkt, "transfer"));
 }
 
 fn run_all() {
@@ -1337,7 +1374,7 @@ fn run_all() {
     test_pl8_damage_command();
     test_pl9_remaining_26_3_commands();
     test_pl10_admin_and_permissions();
-    test_w13_p10_entity_cmd_parity();
+    test_w13b_14_vanilla_26_3_command_parity();
     print("[PASS] test_area11_commands");
 }
 

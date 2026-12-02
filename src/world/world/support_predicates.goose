@@ -8,6 +8,7 @@
 namespace world;
 
 import std;
+import core.java_rng;
 import gameplay.blocks;
 import world.chunk;
 import world.world.types;
@@ -177,10 +178,10 @@ fn set_block_dim_raw(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) ->
         }
     }
 
-    // Schedule vanilla FireBlock tick delay (30 + rand(10)) when normal fire is newly placed
-    // (skip silent age increments where old_state is already normal fire; tick_world re-schedules).
+    // Schedule vanilla FireBlock tick delay (30 + nextInt(10)) using World's 48-bit LegacyRandomSource
+    // when normal fire is newly placed (skip silent age increments where old_state is already normal fire; tick_world re-schedules).
     if is_normal_fire_state(state) && !is_normal_fire_state(old_state) {
-        let fire_delay: i64 = 30 + w.rng_state.rand_int(10);
+        let fire_delay: i64 = 30 + (java_rng::next_int(w.java_rng, 10) as i64);
         schedule_tick_priority(w, dim, x, y, z, fire_delay, TICK_KIND_FIRE, TickPriority.Normal);
     }
 

@@ -1,10 +1,4 @@
 // Single-source-of-truth command metadata registry for /help, permission checks, and usage docs.
-//
-// Invariants:
-// - `TOTAL_SPEC_COUNT == EXTENDED_SPEC_COUNT == 64` (23 built-in + 41 extended); `spec_at(idx)`
-//   covers every valid index in `[0, TOTAL_SPEC_COUNT)` and returns an empty `CommandSpec` otherwise.
-// - `spec_allowed_for_op_level` grants access iff `default_allowed || op_level == 0 || caller >= op_level`,
-//   keeping Java Brigadier command trees and runtime RBAC checks synchronized.
 namespace command;
 
 import std;
@@ -22,8 +16,8 @@ struct CommandSpec {
 }
 
 const BUILTIN_SPEC_COUNT:  i64 = 23;
-const TOTAL_SPEC_COUNT:    i64 = 64;
-const EXTENDED_SPEC_COUNT: i64 = 64;
+const TOTAL_SPEC_COUNT:    i64 = 96;
+const EXTENDED_SPEC_COUNT: i64 = 96;
 
 fn spec_count() -> i64 {
     return BUILTIN_SPEC_COUNT;
@@ -191,6 +185,38 @@ fn spec_at(idx: i64) -> CommandSpec {
     if idx == 61 { return CommandSpec { name: "fillbiome", perm_node: "fillbiome", op_level: 2, default_allowed: false, usage: "/fillbiome <from> <to> <biome> [replace <filter>]", description: "Fill a region with a biome" }; }
     if idx == 62 { return CommandSpec { name: "locate", perm_node: "locate", op_level: 2, default_allowed: false, usage: "/locate <structure|biome|poi> <id>", description: "Locate the nearest structure, biome, or POI" }; }
     if idx == 63 { return CommandSpec { name: "loot", perm_node: "loot", op_level: 2, default_allowed: false, usage: "/loot <give|spawn|insert|replace> ... loot <loot_table>", description: "Drop or give items from a loot table" }; }
+    if idx == 64 { return CommandSpec { name: "experience", perm_node: "xp", op_level: 2, default_allowed: false, usage: "/experience <add|set|query> <targets> [amount]", description: "Manage player XP (redirect to /xp)" }; }
+    if idx == 65 { return CommandSpec { name: "teleport", perm_node: "tp", op_level: 2, default_allowed: false, usage: "/teleport [targets] <target|x y z>", description: "Teleport entities (redirect to /tp)" }; }
+    if idx == 66 { return CommandSpec { name: "tell", perm_node: "msg", op_level: 0, default_allowed: true, usage: "/tell <targets> <message>", description: "Send a private message (redirect to /msg)" }; }
+    if idx == 67 { return CommandSpec { name: "w", perm_node: "msg", op_level: 0, default_allowed: true, usage: "/w <targets> <message>", description: "Send a private whisper (redirect to /msg)" }; }
+    if idx == 68 { return CommandSpec { name: "teammsg", perm_node: "teammsg", op_level: 0, default_allowed: true, usage: "/teammsg <message>", description: "Send a message to all players on your team" }; }
+    if idx == 69 { return CommandSpec { name: "tm", perm_node: "teammsg", op_level: 0, default_allowed: true, usage: "/tm <message>", description: "Send a team message (redirect to /teammsg)" }; }
+    if idx == 70 { return CommandSpec { name: "tellraw", perm_node: "tellraw", op_level: 2, default_allowed: false, usage: "/tellraw <targets> <message>", description: "Display a JSON text component message to players" }; }
+    if idx == 71 { return CommandSpec { name: "rotate", perm_node: "rotate", op_level: 2, default_allowed: false, usage: "/rotate <target> (<yaw> <pitch> | facing <pos|entity>)", description: "Rotate an entity to specific angles or target" }; }
+    if idx == 72 { return CommandSpec { name: "spreadplayers", perm_node: "spreadplayers", op_level: 2, default_allowed: false, usage: "/spreadplayers <x> <z> <dist> <maxRange> [under <y>] <respectTeams> <targets>", description: "Spread entities randomly across an area" }; }
+    if idx == 73 { return CommandSpec { name: "spectate", perm_node: "spectate", op_level: 2, default_allowed: false, optional_args: true, usage: "/spectate [<target> [<player>]]", description: "Make a spectator follow a target entity" }; }
+    if idx == 74 { return CommandSpec { name: "trigger", perm_node: "trigger", op_level: 0, default_allowed: true, usage: "/trigger <objective> [add <val> | set <val>]", description: "Modify a trigger-type scoreboard objective" }; }
+    if idx == 75 { return CommandSpec { name: "swing", perm_node: "swing", op_level: 2, default_allowed: false, usage: "/swing <targets> <mainhand|offhand>", description: "Trigger arm swing animation for entities" }; }
+    if idx == 76 { return CommandSpec { name: "dialog", perm_node: "dialog", op_level: 2, default_allowed: false, usage: "/dialog <show <targets> <dialog> | clear <targets>>", description: "Show or clear a client dialog screen" }; }
+    if idx == 77 { return CommandSpec { name: "posteffect", perm_node: "posteffect", op_level: 2, default_allowed: false, usage: "/posteffect <set <targets> <effect> | clear <targets>>", description: "Apply or clear a post-processing shader effect" }; }
+    if idx == 78 { return CommandSpec { name: "waypoint", perm_node: "waypoint", op_level: 2, default_allowed: false, usage: "/waypoint <list | modify <target> <color|style> ...>", description: "List or modify entity locator waypoints" }; }
+    if idx == 79 { return CommandSpec { name: "forceload", perm_node: "forceload", op_level: 2, default_allowed: false, usage: "/forceload <add|remove|query> [args]", description: "Force chunks to remain loaded" }; }
+    if idx == 80 { return CommandSpec { name: "random", perm_node: "random", op_level: 2, default_allowed: false, usage: "/random <value|roll|reset> <range|sequence> [args]", description: "Generate or reset deterministic random numbers" }; }
+    if idx == 81 { return CommandSpec { name: "defaultgamemode", perm_node: "defaultgamemode", op_level: 2, default_allowed: false, usage: "/defaultgamemode <survival|creative|adventure|spectator>", description: "Set the default gamemode for new players" }; }
+    if idx == 82 { return CommandSpec { name: "setidletimeout", perm_node: "setidletimeout", op_level: 3, default_allowed: false, usage: "/setidletimeout <minutes>", description: "Set idle kick timeout in minutes" }; }
+    if idx == 83 { return CommandSpec { name: "version", perm_node: "version", op_level: 0, default_allowed: true, optional_args: true, usage: "/version", description: "Display Minecraft Java 26.3 server version metadata" }; }
+    if idx == 84 { return CommandSpec { name: "stopwatch", perm_node: "stopwatch", op_level: 2, default_allowed: false, usage: "/stopwatch <create|query|restart|remove> <id> [scale]", description: "Create, query, restart, or remove named stopwatches" }; }
+    if idx == 85 { return CommandSpec { name: "compute", perm_node: "compute", op_level: 2, default_allowed: false, usage: "/compute <expression>", description: "Evaluate an arithmetic expression" }; }
+    if idx == 86 { return CommandSpec { name: "return", perm_node: "return", op_level: 2, default_allowed: false, usage: "/return (<value> | fail | run <command>)", description: "Control command execution return value" }; }
+    if idx == 87 { return CommandSpec { name: "function", perm_node: "function", op_level: 2, default_allowed: false, usage: "/function <name> [with ...]", description: "Run a registered datapack function" }; }
+    if idx == 88 { return CommandSpec { name: "schedule", perm_node: "schedule", op_level: 2, default_allowed: false, usage: "/schedule <function <id> <time> [append|replace] | clear <id>>", description: "Delay or cancel execution of a function" }; }
+    if idx == 89 { return CommandSpec { name: "datapack", perm_node: "datapack", op_level: 2, default_allowed: false, usage: "/datapack <list|enable|disable> [args]", description: "List, enable, or disable server data packs" }; }
+    if idx == 90 { return CommandSpec { name: "debug", perm_node: "debug", op_level: 3, default_allowed: false, usage: "/debug <start|stop|function <name>>", description: "Start or stop debug profiling" }; }
+    if idx == 91 { return CommandSpec { name: "jfr", perm_node: "jfr", op_level: 4, default_allowed: false, usage: "/jfr <start|stop>", description: "Start or stop JFR profiling" }; }
+    if idx == 92 { return CommandSpec { name: "transfer", perm_node: "transfer", op_level: 3, default_allowed: false, usage: "/transfer <hostname> [port] [players]", description: "Transfer players to another server" }; }
+    if idx == 93 { return CommandSpec { name: "fetchprofile", perm_node: "fetchprofile", op_level: 2, default_allowed: false, usage: "/fetchprofile <name <username> | id <uuid>>", description: "Look up a player profile by name or UUID" }; }
+    if idx == 94 { return CommandSpec { name: "test", perm_node: "test", op_level: 2, default_allowed: false, usage: "/test <verify|run|runall|clearall|pos|stop>", description: "Run or manage GameTest suites" }; }
+    if idx == 95 { return CommandSpec { name: "publish", perm_node: "publish", op_level: 4, default_allowed: false, optional_args: true, usage: "/publish [allowCommands] [gamemode] [port]", description: "Open local game to LAN" }; }
     return CommandSpec {};
 }
 

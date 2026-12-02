@@ -191,7 +191,9 @@ const LOADING_SCREEN_TYPE_UNKNOWN: i32 = 0;
 const LOADING_SCREEN_TYPE_START:   i32 = 1;
 const LOADING_SCREEN_TYPE_END:     i32 = 2;
 
-// LevelEvent IDs for block breaking, weather, and cracking
+// LevelEvent IDs for block breaking, anvil impacts, weather, and cracking
+const LEVEL_EVENT_SOUND_ANVIL_BROKEN:  i32 = 1020;
+const LEVEL_EVENT_SOUND_ANVIL_LAND:    i32 = 1022;
 const LEVEL_EVENT_DESTROY_BLOCK:       i32 = 2001;
 const LEVEL_EVENT_START_RAIN:          i32 = 3001;
 const LEVEL_EVENT_START_THUNDER:       i32 = 3002;
@@ -211,7 +213,8 @@ const CONTAINER_CRAFTING_INPUT:           u8 = 13;
 const CONTAINER_FURNACE_FUEL:             u8 = 24;
 const CONTAINER_FURNACE_INGREDIENT:       u8 = 25;
 const CONTAINER_FURNACE_RESULT:           u8 = 26;
-const CONTAINER_HOTBAR_AND_INVENTORY:     u8 = 27;
+const CONTAINER_HORSE_EQUIP:              u8 = 27;
+const CONTAINER_HOTBAR_AND_INVENTORY:     u8 = CONTAINER_COMBINED; // CombinedHotbarAndInventoryContainer = 12 (27 is HorseEquipContainer)
 const CONTAINER_HOTBAR:                   u8 = 28;
 const CONTAINER_INVENTORY:                u8 = 29;
 const CONTAINER_SHULKER_BOX:              u8 = 30;

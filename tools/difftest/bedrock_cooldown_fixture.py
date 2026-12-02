@@ -1,6 +1,8 @@
 """Live protocol-2225 cooldown transfer and lifecycle check (not a renderer)."""
 import argparse
+import ast
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -9,6 +11,7 @@ import subprocess
 import tempfile
 import time
 from uuid import UUID
+from zipfile import ZipFile
 
 from bedrock_bot import (
     BEDROCK_PROTOCOL, PK_BOSS_EVENT, PK_LOGIN, PK_NETWORK_SETTINGS,
@@ -25,7 +28,88 @@ PACK_NAME = 'livingworld_bedrock_cooldown.mcpack'
 PACK_UUID = '7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47'
 BOSS_PACK_NAME = 'livingworld_bedrock_boss_cooldown.mcpack'
 BOSS_PACK_UUID = '8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51'
-BOSS_PACK_VERSION = '2.3.0'
+GENERATOR_PATH = Path(__file__).resolve().parents[1] / 'codegen' / 'gen_bedrock_cooldown_pack.py'
+
+
+def _format_manifest_version(version):
+    if isinstance(version, str) and version.strip():
+        return version.strip()
+    if (
+        isinstance(version, (list, tuple))
+        and version
+        and all(isinstance(part, int) and not isinstance(part, bool) for part in version)
+    ):
+        return '.'.join(str(part) for part in version)
+    raise ValueError(f'Unsupported manifest header.version: {version!r}')
+
+
+def _find_manifest_member(zf):
+    names = zf.namelist()
+    if 'manifest.json' in names:
+        return 'manifest.json'
+    for name in names:
+        if name.endswith('/manifest.json') and not name.startswith('__MACOSX/'):
+            return name
+    raise ValueError('manifest.json not found in resource pack archive')
+
+
+def read_manifest_version(source):
+    """Read header.version from a .mcpack archive (bytes/Path) or manifest.json."""
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        with ZipFile(io.BytesIO(source)) as zf:
+            data = json.loads(zf.read(_find_manifest_member(zf)).decode('utf-8'))
+    else:
+        path = Path(source)
+        if path.name == 'manifest.json' and path.is_file():
+            data = json.loads(path.read_text(encoding='utf-8'))
+        else:
+            with ZipFile(path) as zf:
+                data = json.loads(zf.read(_find_manifest_member(zf)).decode('utf-8'))
+    header = data.get('header')
+    if not isinstance(header, dict) or 'version' not in header:
+        raise ValueError('manifest.json missing header.version')
+    return _format_manifest_version(header['version'])
+
+
+def _read_generator_version(attr_name, generator_path=GENERATOR_PATH):
+    tree = ast.parse(Path(generator_path).read_text(encoding='utf-8'), filename=str(generator_path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == attr_name:
+                    return _format_manifest_version(ast.literal_eval(node.value))
+    raise ValueError(f'{attr_name} not found in {generator_path}')
+
+
+def resolve_pack_version(pack_source=None, *, boss=True, search_roots=None):
+    """Resolve expected pack version from archive/manifest, local pack, or generator."""
+    if isinstance(pack_source, (bytes, bytearray, memoryview)):
+        if pack_source:
+            return read_manifest_version(pack_source)
+    elif pack_source is not None:
+        path = Path(pack_source)
+        if path.is_file():
+            return read_manifest_version(path)
+    roots = list(search_roots) if search_roots is not None else [Path.cwd(), Path(__file__).resolve().parents[2]]
+    rel_candidates = (
+        (Path('.cache/bedrock-cooldown-boss') / BOSS_PACK_NAME, Path('packs') / BOSS_PACK_NAME)
+        if boss
+        else (Path('.cache/bedrock-cooldown-v2') / PACK_NAME,)
+    )
+    seen = set()
+    for root in roots:
+        for rel in rel_candidates:
+            candidate = (Path(root) / rel).resolve()
+            if candidate in seen:
+                continue
+            seen.add(candidate)
+            if candidate.is_file():
+                return read_manifest_version(candidate)
+    return _read_generator_version('BOSS_PACK_VERSION' if boss else 'PACK_VERSION')
+
+
+PACK_VERSION = _read_generator_version('PACK_VERSION')
+BOSS_PACK_VERSION = resolve_pack_version(boss=True)
 
 
 class CaptureBot(Bedrock2666Bot):
@@ -67,7 +151,7 @@ def absent(bot, pid):
     assert not bot.capture.get(pid), (hex(pid), bot.packet_counts)
 
 
-def offer(bot, archive, expected_version='1.0.5', expected_uuid=PACK_UUID):
+def offer(bot, archive, expected_version=None, expected_uuid=PACK_UUID):
     assert bot.raknet_connect()
     bot.send_game_packet(PK_REQUEST_NETWORK_SETTINGS, struct.pack('>i', BEDROCK_PROTOCOL))
     await_packet(bot, PK_NETWORK_SETTINGS)
@@ -78,6 +162,8 @@ def offer(bot, archive, expected_version='1.0.5', expected_uuid=PACK_UUID):
     assert count == (1 if archive else 0), count
     if not archive:
         return None
+    if expected_version is None:
+        expected_version = read_manifest_version(archive)
     uuid = str(UUID(bytes=info[pos:pos+8][::-1] + info[pos+8:pos+16][::-1]))
     version, pos = decode_string(info, pos + 16)
     size = struct.unpack_from('<Q', info, pos)[0]
@@ -106,11 +192,13 @@ def download(bot, pack_id, archive, pack_uuid=PACK_UUID):
     return digest.hex()
 
 
-def spawn(bot, has_pack, expected_version='1.0.5', expected_uuid=PACK_UUID):
+def spawn(bot, has_pack, expected_version=None, expected_uuid=PACK_UUID):
     respond(bot, 2, 'downloadingfinished')
     stack = await_packet(bot, PK_RESOURCE_PACK_STACK)
     count, pos = decode_varuint32(stack, 1)
     if has_pack:
+        if expected_version is None:
+            expected_version = PACK_VERSION
         uuid, pos = decode_string(stack, pos)
         version, pos = decode_string(stack, pos)
         subpack, _ = decode_string(stack, pos)
@@ -177,10 +265,10 @@ def main():
             else Path('.cache/bedrock-cooldown-v2') / PACK_NAME
         )
     expected_uuid = BOSS_PACK_UUID if args.boss else PACK_UUID
-    expected_version = BOSS_PACK_VERSION if args.boss else '1.0.5'
     args.out.mkdir(parents=True, exist_ok=True)
     archive = b'' if args.no_pack else args.pack.read_bytes()
-    result = {'pack_bytes': len(archive), 'boss': args.boss}
+    expected_version = read_manifest_version(archive) if archive else resolve_pack_version(boss=args.boss)
+    result = {'pack_bytes': len(archive), 'boss': args.boss, 'version': expected_version}
     with tempfile.TemporaryDirectory(dir=args.out, prefix='server-') as temp:
         work = Path(temp)
         (work / 'config').mkdir()

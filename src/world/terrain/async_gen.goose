@@ -124,6 +124,10 @@ fn async_gen_completed_count(q: AsyncChunkGenQueue&) -> i32 {
     return q.completed.len as i32;
 }
 
+fn async_gen_has_work(q: AsyncChunkGenQueue&) -> bool {
+    return q.pending.len > 0 || q.completed.len > 0;
+}
+
 fn async_gen_stats(q: AsyncChunkGenQueue&) -> AsyncGenStats {
     return AsyncGenStats {
         pending:             q.pending.len as i32,
@@ -316,6 +320,32 @@ fn async_gen_poll(q: AsyncChunkGenQueue&, out_chunk: chunk::Chunk&, out_meta: As
     return true;
 }
 
+// Extracts a specific already-completed `(seed, cx, cz)` chunk if present in `q.completed`,
+// transferring sparse section pool ownership to `out_chunk` so callers (e.g. `ensure_chunk_dim`)
+// reuse completed async terrain without regenerating it.
+fn async_gen_take_completed(
+    q:         AsyncChunkGenQueue&,
+    seed:      i64,
+    cx:        i32,
+    cz:        i32,
+    out_chunk: chunk::Chunk&,
+    out_meta:  AsyncGenMeta&,
+) -> bool {
+    let idx = async_gen_find_completed(q, seed, cx, cz);
+    if idx < 0 { return false; }
+    chunk::release_sections(out_chunk);
+    out_chunk = q.completed[idx].chunk_data;
+    out_meta = q.completed[idx].meta;
+    var i = idx;
+    while i + 1 < q.completed.len {
+        q.completed[i] = q.completed[i + 1];
+        i++;
+    }
+    let _ = q.completed.pop();
+    q.total_drained++;
+    return true;
+}
+
 // Drains up to `max_drain` completed chunks in deterministic order into caller-owned arrays.
 fn async_gen_drain_into(
     q:          AsyncChunkGenQueue&,
@@ -348,7 +378,7 @@ fn chunks_exact_equal(a: chunk::Chunk&, b: chunk::Chunk&) -> bool {
         if a.motion_blocking[i] != b.motion_blocking[i] { return false; }
     }
     for i in chunk::BIOME_COUNT {
-        if a.biomes[i] != b.biomes[i] { return false; }
+        if chunk::get_biome_cell(a, i) != chunk::get_biome_cell(b, i) { return false; }
     }
     for idx in chunk::CHUNK_VOLUME {
         if chunk::get_block_idx(a, idx) != chunk::get_block_idx(b, idx) {
@@ -368,7 +398,7 @@ fn chunk_content_hash(c: chunk::Chunk&) -> u64 {
         h = (h ^ ((st >> 8) & 0xFF)) * prime;
     }
     for i in chunk::BIOME_COUNT {
-        h = (h ^ c.biomes[i]) * prime;
+        h = (h ^ chunk::get_biome_cell(c, i)) * prime;
     }
     for i in 256 {
         let ws = (c.heightmap[i] as! u16) as u64;

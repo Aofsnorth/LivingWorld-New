@@ -237,6 +237,7 @@ fn stop_server(
     bedrock_proto::nethernet_stop();
     resourcepack::stop_pack_http();
     bedrock_proto::stop(rt.bedrock_srv);
+    world::shutdown_async_chunk_gen();
 
     if rt.cfg.world.persistence {
         var dim_dir: u8[>..] = [];

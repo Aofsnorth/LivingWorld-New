@@ -355,6 +355,8 @@ fn sync_gamerule_to_world(gr: GameRules&, w: world::World&, idx: i64) {
         w.natural_health_regeneration = gr.natural_regeneration;
     } else if idx == 8 {
         w.fall_damage = gr.fall_damage;
+    } else if idx == 10 {
+        w.drowning_damage = gr.drowning_damage;
     } else if idx == 11 {
         w.random_tick_speed = gr.random_tick_speed;
     }

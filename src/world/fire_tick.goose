@@ -8,6 +8,7 @@
 namespace fire;
 
 import std;
+import core.java_rng;
 import gameplay.blocks;
 import world.chunk;
 import world.weather;
@@ -280,7 +281,7 @@ fn is_fire_tick_allowed(rules: FireRules, dim: i32, x: i32, y: i32, z: i32, play
 fn try_burn_neighbor(
     w:       world::World&,
     dim:     i32,
-    r:       JavaRng&,
+    r:       java_rng::JavaRng&,
     nx:      i32,
     ny:      i32,
     nz:      i32,
@@ -318,7 +319,7 @@ fn tick_fire_block(
     x:       i32,
     y:       i32,
     z:       i32,
-    r:       JavaRng&,
+    r:       java_rng::JavaRng&,
     rules:   FireRules,
     players: const PlayerPos[:],
     out_tnt: IgnitedTnt[>..]&,

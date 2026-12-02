@@ -154,8 +154,8 @@ fn encode_inventory_slot_damaged(
     damage:       i32,
 ) {
     var body: u8[>..] = [];
-    // Protocol 2225 InventorySlotPacketPayload #0 Container Id is uint8 (1 byte).
-    body.push(window_id as u8);
+    // Protocol 2225 InventorySlotPacketPayload #0 Container Id is uint8 + Compression (VarUInt32).
+    codec::write_u32(body, window_id & 0xFF);
     codec::write_u32(body, slot);
     body.push(0); // Optional FullContainerName = absent
     body.push(0); // Optional StorageItem = absent
@@ -182,14 +182,17 @@ fn encode_mob_equipment_damaged(
     var body: u8[>..] = [];
     codec::write_i64(body, runtime_id as! i64);
     write_item_instance_damaged(body, java_item_id, count, 0, damage);
-    body.push(inv_slot);
-    body.push(hotbar_slot);
-    body.push(window_id);
+    // Protocol 2225 MobEquipmentPacketPayload #2 Slot, #3 Selected Slot, #4 Container ID
+    // are uint8 + Compression (VarUInt32).
+    codec::write_u32(body, inv_slot);
+    codec::write_u32(body, hotbar_slot);
+    codec::write_u32(body, window_id);
     wrap_game_batch(out, PK_MOB_EQUIPMENT, body);
 }
 
 // Protocol 2225 MobEquipment (0x1F, v1.26.66 MobEquipmentPacketPayload):
-//   EntityRuntimeID(VarUInt64), NewItem(ItemInstance), InventorySlot(u8), HotBarSlot(u8), WindowID(u8).
+//   TargetRuntimeID(VarUInt64), Item(NetworkItemStackDescriptor),
+//   Slot(VarUInt32 u8), SelectedSlot(VarUInt32 u8), ContainerID(VarUInt32 u8).
 fn encode_mob_equipment(
     out:          u8[>..]&,
     runtime_id:   u64,
@@ -202,12 +205,23 @@ fn encode_mob_equipment(
     encode_mob_equipment_damaged(out, runtime_id, java_item_id, count, 0, inv_slot, hotbar_slot, window_id);
 }
 
-// Decode Bedrock MobEquipment (0x1F) trailing (hotbar_slot, window_id, ok).
+// Decode Bedrock MobEquipment (0x1F, v1.26.66 MobEquipmentPacketPayload) -> (hotbar_slot, window_id, ok).
+// Parses #0 TargetRuntimeID(VarUInt64), #1 Item(NetworkItemStackDescriptor),
+// #2 Slot(VarUInt32 u8), #3 SelectedSlot(VarUInt32 u8), #4 ContainerID(VarUInt32 u8), and exact EOF.
 fn decode_mob_equipment_slot(payload: const u8[:]) -> u8, u8, bool {
-    if payload.len < 4 { return 0, 0, false; }
-    let hotbar_slot = payload[payload.len - 2];
-    let window_id = payload[payload.len - 1];
-    return hotbar_slot, window_id, true;
+    let _, n0, ok0 = codec::read_i64(payload, 0);
+    if !ok0 { return 0, 0, false; }
+    let _, _, off1, ok1 = read_item_instance(payload, n0);
+    if !ok1 { return 0, 0, false; }
+    let inv_slot, n2, ok2 = codec::read_i32(payload, off1);
+    if !ok2 || inv_slot < 0 || inv_slot > 255 { return 0, 0, false; }
+    let off2 = off1 + n2;
+    let hotbar_slot, n3, ok3 = codec::read_i32(payload, off2);
+    if !ok3 || hotbar_slot < 0 || hotbar_slot > 255 { return 0, 0, false; }
+    let off3 = off2 + n3;
+    let window_id, n4, ok4 = codec::read_i32(payload, off3);
+    if !ok4 || window_id < 0 || window_id > 255 || off3 + n4 != payload.len { return 0, 0, false; }
+    return hotbar_slot as u8, window_id as u8, true;
 }
 
 // Protocol 2225 MobArmourEquipment (0x20, v1.26.66 MobArmorEquipmentPacketPayload):

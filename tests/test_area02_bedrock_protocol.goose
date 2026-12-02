@@ -1676,15 +1676,25 @@ fn test_inventory_transaction_and_slot_2225_schema_difftest() {
     assert(parsed2.face == 2 && parsed2.hotbar_slot == 5 && parsed2.hand == 1);
     assert(parsed2.target_block_id == 42 && parsed2.client_prediction == 1 && parsed2.client_cooldown_state == 1);
 
-    // 2. InventorySlot (0x32): #0 ContainerId is uint8 (1 byte even when >= 128)
+    // 2. InventorySlot (0x32): #0 ContainerId is uint8 + Compression (VarUInt32: 1 byte for 0..127, 2 bytes for 128..255)
     var slot_batch: u8[>..] = [];
     bedrock_packets::encode_inventory_slot(slot_batch, 128, 3, 0, 0);
     var slot_body: u8[>..] = [];
     unwrap_body(slot_batch, bedrock_packets::PK_INVENTORY_SLOT, slot_body);
-    assert(slot_body[0] == 128);
-    let slot_idx, nsl, oksl = codec::read_i32(slot_body, 1);
+    assert(slot_body[0] == 0x80 && slot_body[1] == 0x01);
+    let win_id, nwin, okwin = codec::read_i32(slot_body, 0);
+    assert(okwin && win_id == 128 && nwin == 2);
+    let slot_idx, nsl, oksl = codec::read_i32(slot_body, nwin);
     assert(oksl && slot_idx == 3);
-    assert(slot_body[1 + nsl] == 0 && slot_body[2 + nsl] == 0); // FullContainerName + StorageItem absent
+    assert(slot_body[nwin + nsl] == 0 && slot_body[nwin + nsl + 1] == 0); // FullContainerName + StorageItem absent
+
+    // Also verify < 128 fast path (1-byte VarUInt32)
+    var slot_batch_lo: u8[>..] = [];
+    bedrock_packets::encode_inventory_slot(slot_batch_lo, 119, 0, 0, 0);
+    var slot_body_lo: u8[>..] = [];
+    unwrap_body(slot_batch_lo, bedrock_packets::PK_INVENTORY_SLOT, slot_body_lo);
+    let win_lo, nwin_lo, okwin_lo = codec::read_i32(slot_body_lo, 0);
+    assert(okwin_lo && win_lo == 119 && nwin_lo == 1);
 }
 
 fn test_boss_event_2225_schema_difftest() {
@@ -2159,6 +2169,112 @@ fn test_w13_bs07_containers_abilities_misc_2225_schemas() {
     assert(oisr0 && isr_rid == 7 && isr[2 + nisr0] == 1); // Optional[Containers] present
 }
 
+fn test_w13b_02_bs07_wire_drift_fixes() {
+    // 1. ICR-BS07-01: ItemStackResponse (0x94) Error writes mandatory 0x00 Optional[Containers] byte + exact EOF
+    var err_b: u8[>..] = [];
+    bedrock_packets::encode_item_stack_response_err(err_b, -5);
+    var err_body: u8[>..] = [];
+    unwrap_body(err_b, bedrock_packets::PK_ITEM_STACK_RESPONSE, err_body);
+    let erc, en0, oer0 = codec::read_i32(err_body, 0);
+    assert(oer0 && erc == 1);
+    assert(err_body[en0] == bedrock_packets::STACK_RESP_STATUS_ERROR);
+    let erid, en1, oer1 = codec::read_zigzag32(err_body, en0 + 1);
+    assert(oer1 && erid == -5);
+    let eopt = en0 + 1 + en1;
+    assert(eopt + 1 == err_body.len && err_body[eopt] == 0);
+
+    // ICR-BS07-01: ItemStackResponse (0x94) OK guards ItemStackNetId presence on count > 0 && stack_net_id > 0
+    var ok_slots: bedrock_packets::StackRespSlot[>..] = [];
+    ok_slots.push(bedrock_packets::StackRespSlot {
+        container_id: bedrock_packets::CONTAINER_COMBINED,
+        slot:         0,
+        count:        0,
+        stack_net_id: 99, // must NOT emit ItemStackNetId when count == 0
+    });
+    ok_slots.push(bedrock_packets::StackRespSlot {
+        container_id: bedrock_packets::CONTAINER_COMBINED,
+        slot:         1,
+        count:        4,
+        stack_net_id: 10,
+    });
+    var ok_b: u8[>..] = [];
+    bedrock_packets::encode_item_stack_response_ok(ok_b, 12, ok_slots);
+    var ok_body: u8[>..] = [];
+    unwrap_body(ok_b, bedrock_packets::PK_ITEM_STACK_RESPONSE, ok_body);
+    var p: i64 = 0;
+    let orc, on0, ook0 = codec::read_i32(ok_body, p);
+    p += on0;
+    assert(ook0 && orc == 1 && ok_body[p] == bedrock_packets::STACK_RESP_STATUS_OK);
+    p++;
+    let orid, on1, ook1 = codec::read_zigzag32(ok_body, p);
+    p += on1;
+    assert(ook1 && orid == 12 && ok_body[p] == 1); // Optional[Containers] = present
+    p++;
+    let cc, on2, ook2 = codec::read_i32(ok_body, p);
+    p += on2;
+    assert(ook2 && cc == 1);
+    assert(ok_body[p] == bedrock_packets::CONTAINER_COMBINED && ok_body[p + 1] == 0);
+    p += 2;
+    let sc, on3, ook3 = codec::read_i32(ok_body, p);
+    p += on3;
+    assert(ook3 && sc == 2);
+    // Slot 0: count == 0 -> ItemStackNetId presence byte MUST be 0 even though stack_net_id == 99
+    assert(ok_body[p] == 0 && ok_body[p + 1] == 0 && ok_body[p + 2] == 0 && ok_body[p + 3] == 0);
+    p += 4;
+    let _, on_cn0, ook_cn0 = codec::read_string(ok_body, p, 64);
+    p += on_cn0;
+    assert(ook_cn0 && ok_body[p] == 0); // FilteredCustomName absent
+    p++;
+    let dur0, on_d0, ook_d0 = codec::read_zigzag32(ok_body, p);
+    p += on_d0;
+    assert(ook_d0 && dur0 == 0);
+    // Slot 1: count == 4, stack_net_id == 10 -> ItemStackNetId presence byte MUST be 1 + ZigZag32(10)
+    assert(ok_body[p] == 1 && ok_body[p + 1] == 1 && ok_body[p + 2] == 4 && ok_body[p + 3] == 1);
+    p += 4;
+    let snid1, on_sn1, ook_sn1 = codec::read_zigzag32(ok_body, p);
+    p += on_sn1;
+    assert(ook_sn1 && snid1 == 10);
+    let _, on_cn1, ook_cn1 = codec::read_string(ok_body, p, 64);
+    p += on_cn1;
+    assert(ook_cn1 && ok_body[p] == 0);
+    p++;
+    let dur1, on_d1, ook_d1 = codec::read_zigzag32(ok_body, p);
+    p += on_d1;
+    assert(ook_d1 && dur1 == 0 && p == ok_body.len);
+
+    // 2. ICR-BS07-02: ContainerEnumName collision resolved (Combined = 12, HorseEquip = 27)
+    assert(bedrock_packets::CONTAINER_COMBINED == 12);
+    assert(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY == bedrock_packets::CONTAINER_COMBINED);
+    assert(bedrock_packets::CONTAINER_HORSE_EQUIP == 27);
+
+    // 3. ICR-BS07-03 & ICR-BS07-04: VarUInt32 compression on MobEquipment (0x1F) >= 128 + full decode
+    var meq_hi_b: u8[>..] = [];
+    bedrock_packets::encode_mob_equipment_damaged(meq_hi_b, 99, 1, 1, 5, 130, 128, 255);
+    var meq_hi: u8[>..] = [];
+    unwrap_body(meq_hi_b, bedrock_packets::PK_MOB_EQUIPMENT, meq_hi);
+    // Trailing bytes for (130, 128, 255) in VarUInt32: [0x82, 0x01, 0x80, 0x01, 0xFF, 0x01]
+    assert(meq_hi.len >= 6);
+    assert(meq_hi[meq_hi.len - 6] == 0x82 && meq_hi[meq_hi.len - 5] == 0x01);
+    assert(meq_hi[meq_hi.len - 4] == 0x80 && meq_hi[meq_hi.len - 3] == 0x01);
+    assert(meq_hi[meq_hi.len - 2] == 0xFF && meq_hi[meq_hi.len - 1] == 0x01);
+    let dhslot, dwin, dok = bedrock_packets::decode_mob_equipment_slot(meq_hi);
+    assert(dok && dhslot == 128 && dwin == 255);
+
+    // Negative vectors for decode_mob_equipment_slot: trailing byte, truncated, and > 255 VarUInt32
+    var meq_extra: u8[>..] = [];
+    meq_extra.append(meq_hi);
+    meq_extra.push(0x00);
+    let _, _, ok_extra = bedrock_packets::decode_mob_equipment_slot(meq_extra);
+    assert(!ok_extra);
+    let _, _, ok_trunc = bedrock_packets::decode_mob_equipment_slot(meq_hi[..meq_hi.len - 1]);
+    assert(!ok_trunc);
+    var meq_oob: u8[>..] = [];
+    meq_oob.append(meq_hi[..meq_hi.len - 2]);
+    codec::write_u32(meq_oob, 256); // > uint8 max
+    let _, _, ok_oob = bedrock_packets::decode_mob_equipment_slot(meq_oob);
+    assert(!ok_oob);
+}
+
 fn run_all() {
     test_start_game_2666_layout();
     test_start_game_2225_schema_difftest();
@@ -2189,6 +2305,7 @@ fn run_all() {
     test_w13_bs07_world_audio_particle_2225_schemas();
     test_w13_bs07_entity_motion_attrs_2225_schemas();
     test_w13_bs07_containers_abilities_misc_2225_schemas();
+    test_w13b_02_bs07_wire_drift_fixes();
     print("[PASS] test_area02_bedrock_protocol");
 }
 
