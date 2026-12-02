@@ -16,55 +16,306 @@ import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 import protocol.bedrock_packets.chunks_block_actors;
 
-var g_bc_body:    u8[>..]  = [];
-var g_bc_payload: u8[>..]  = [];
-var g_bc_palette: u32[>..] = [];
-var g_bc_indices: u8[4096] = [0; 4096];
-var g_bc_hm:      i16[256] = [0; 256];
-var g_bc_sub_map: i8[256]  = [0; 256];
+var g_bc_body:    u8[>..]   = [];
+var g_bc_payload: u8[>..]   = [];
+var g_bc_palette: u32[>..]  = [];
+var g_bc_indices: u16[4096] = [0; 4096];
+var g_bc_hm:      i16[256]  = [0; 256];
+var g_bc_sub_map: i8[256]   = [0; 256];
+
+// Zero-allocation scratch tables for O(1) subchunk palette lookup & single-pass v9 encoding.
+const BC_RAW_CACHE_SIZE: i64 = 512;
+const BC_RAW_CACHE_MASK: i64 = 511;
+const BC_RID_CACHE_SIZE: i64 = 1024;
+const BC_RID_CACHE_MASK: i64 = 1023;
+const BC_FLAG_WATERLOG:  u8  = 1;
+const BC_FLAG_ACTOR:     u8  = 2;
+
+var g_bc_gen:       u32       = 0;
+var g_bc_raw_gen:   u32[512]  = [0; 512];
+var g_bc_raw_key:   u16[512]  = [0; 512];
+var g_bc_raw_pidx:  u16[512]  = [0; 512];
+var g_bc_raw_flags: u8[512]   = [0; 512];
+var g_bc_rid_gen:   u32[1024] = [0; 1024];
+var g_bc_rid_key:   u32[1024] = [0; 1024];
+var g_bc_rid_pidx:  u16[1024] = [0; 1024];
+var g_bc_wl_words:  u32[128]  = [0; 128];
+var g_bc_ba_wi:     u16[4096] = [0; 4096];
+var g_bc_ba_raw:    u16[4096] = [0; 4096];
+
+fn bc_begin_palette_scan() {
+    g_bc_palette.clear();
+    g_bc_gen += 1;
+    if g_bc_gen == 0 {
+        g_bc_gen = 1;
+        for i in BC_RAW_CACHE_SIZE { g_bc_raw_gen[i] = 0; }
+        for i in BC_RID_CACHE_SIZE { g_bc_rid_gen[i] = 0; }
+    }
+}
+
+fn bc_intern_rid(rid: u32) -> u16 {
+    if g_bc_palette.len < 768 {
+        var slot: i64 = ((rid * 2654435761) >> 22) & BC_RID_CACHE_MASK;
+        while true {
+            if g_bc_rid_gen[slot] != g_bc_gen {
+                let pidx = g_bc_palette.len as u16;
+                g_bc_palette.push(rid);
+                g_bc_rid_gen[slot] = g_bc_gen;
+                g_bc_rid_key[slot] = rid;
+                g_bc_rid_pidx[slot] = pidx;
+                return pidx;
+            }
+            if g_bc_rid_key[slot] == rid {
+                return g_bc_rid_pidx[slot];
+            }
+            slot = (slot + 1) & BC_RID_CACHE_MASK;
+        }
+    }
+    for pi in g_bc_palette.len {
+        if g_bc_palette[pi] == rid {
+            return pi as u16;
+        }
+    }
+    let pidx = g_bc_palette.len as u16;
+    g_bc_palette.push(rid);
+    return pidx;
+}
+
+// Look up or insert canonical `raw` state in the generation-stamped cache.
+// Returns (palette_index, flags) where flags encodes BC_FLAG_WATERLOG and BC_FLAG_ACTOR.
+fn bc_lookup_raw(raw: u16, check_v9_flags: bool) -> u16, u8 {
+    let base = (((raw as u32) * 40503) >> 7) as i64;
+    var slot = base & BC_RAW_CACHE_MASK;
+    for _ in 8 {
+        if g_bc_raw_gen[slot] != g_bc_gen {
+            let rid = blockconv::canonical_to_bedrock(raw);
+            let pidx = bc_intern_rid(rid);
+            var flags: u8 = 0;
+            if check_v9_flags {
+                if blockconv::bedrock_is_waterlogged(raw) {
+                    flags = flags | BC_FLAG_WATERLOG;
+                }
+                if raw >= BLOCK_ACTOR_MIN_STATE && bedrock_block_actor_id(raw).len > 0 {
+                    flags = flags | BC_FLAG_ACTOR;
+                }
+            }
+            g_bc_raw_gen[slot] = g_bc_gen;
+            g_bc_raw_key[slot] = raw;
+            g_bc_raw_pidx[slot] = pidx;
+            g_bc_raw_flags[slot] = flags;
+            return pidx, flags;
+        }
+        if g_bc_raw_key[slot] == raw {
+            return g_bc_raw_pidx[slot], g_bc_raw_flags[slot];
+        }
+        slot = (slot + 1) & BC_RAW_CACHE_MASK;
+    }
+    // Probe limit fallback (guaranteed exact via RID table)
+    let rid = blockconv::canonical_to_bedrock(raw);
+    let pidx = bc_intern_rid(rid);
+    var flags: u8 = 0;
+    if check_v9_flags {
+        if blockconv::bedrock_is_waterlogged(raw) {
+            flags = flags | BC_FLAG_WATERLOG;
+        }
+        if raw >= BLOCK_ACTOR_MIN_STATE && bedrock_block_actor_id(raw).len > 0 {
+            flags = flags | BC_FLAG_ACTOR;
+        }
+    }
+    return pidx, flags;
+}
+
+// Choose the minimal Bedrock 26.66 (Protocol 2225) PalettedStorage bits-per-block for `palette_len`.
+fn subchunk_bpb_for_palette(palette_len: i64) -> u8 {
+    if palette_len <= 1 { return 0; }
+    if palette_len <= 2 { return 1; }
+    if palette_len <= 4 { return 2; }
+    if palette_len <= 8 { return 3; }
+    if palette_len <= 16 { return 4; }
+    if palette_len <= 32 { return 5; }
+    if palette_len <= 64 { return 6; }
+    if palette_len <= 256 { return 8; }
+    return 16;
+}
+
+// Write Bedrock 26.66 (Protocol 2225) PalettedStorage (header + padded u32le word array + runtime palette).
+fn write_paletted_storage(out: u8[>..]&, indices: const u16[:], palette: const u32[:]) {
+    let plen = palette.len;
+    if plen <= 1 {
+        out.push(1); // 0-bit single-value runtime palette
+        let rid: u32 = if plen == 1 { palette[0] } else { blockconv::BR_AIR };
+        codec::write_zigzag32(out, rid as! i32);
+        return;
+    }
+
+    let bpb = subchunk_bpb_for_palette(plen);
+    out.push((bpb << 1) | 1);
+
+    if bpb == 1 {
+        // 32 blocks per u32 word -> 128 words (512 bytes)
+        var i: i64 = 0;
+        while i < 4096 {
+            var w: u32 = 0;
+            for k in 32 {
+                w = w | ((indices[i + k] as u32) << (k as u32));
+            }
+            binary::write_u32le(out, w);
+            i += 32;
+        }
+    } else if bpb == 2 {
+        // 16 blocks per u32 word -> 256 words (1,024 bytes)
+        var i: i64 = 0;
+        while i < 4096 {
+            let w0 = indices[i]
+                | ((indices[i + 1] as u32) << 2)
+                | ((indices[i + 2] as u32) << 4)
+                | ((indices[i + 3] as u32) << 6);
+            let w1 = ((indices[i + 4] as u32) << 8)
+                | ((indices[i + 5] as u32) << 10)
+                | ((indices[i + 6] as u32) << 12)
+                | ((indices[i + 7] as u32) << 14);
+            let w2 = ((indices[i + 8] as u32) << 16)
+                | ((indices[i + 9] as u32) << 18)
+                | ((indices[i + 10] as u32) << 20)
+                | ((indices[i + 11] as u32) << 22);
+            let w3 = ((indices[i + 12] as u32) << 24)
+                | ((indices[i + 13] as u32) << 26)
+                | ((indices[i + 14] as u32) << 28)
+                | ((indices[i + 15] as u32) << 30);
+            binary::write_u32le(out, w0 | w1 | w2 | w3);
+            i += 16;
+        }
+    } else if bpb == 3 {
+        // 10 blocks per u32 word (2 MSB pad bits) -> 409 full + 1 tail (6 blocks) = 410 words (1,640 bytes)
+        var i: i64 = 0;
+        while i < 4090 {
+            let w = indices[i]
+                | ((indices[i + 1] as u32) << 3)
+                | ((indices[i + 2] as u32) << 6)
+                | ((indices[i + 3] as u32) << 9)
+                | ((indices[i + 4] as u32) << 12)
+                | ((indices[i + 5] as u32) << 15)
+                | ((indices[i + 6] as u32) << 18)
+                | ((indices[i + 7] as u32) << 21)
+                | ((indices[i + 8] as u32) << 24)
+                | ((indices[i + 9] as u32) << 27);
+            binary::write_u32le(out, w);
+            i += 10;
+        }
+        let tail = indices[4090]
+            | ((indices[4091] as u32) << 3)
+            | ((indices[4092] as u32) << 6)
+            | ((indices[4093] as u32) << 9)
+            | ((indices[4094] as u32) << 12)
+            | ((indices[4095] as u32) << 15);
+        binary::write_u32le(out, tail);
+    } else if bpb == 4 {
+        // 8 blocks per u32 word -> 512 words (2,048 bytes)
+        var i: i64 = 0;
+        while i < 4096 {
+            let w = indices[i]
+                | ((indices[i + 1] as u32) << 4)
+                | ((indices[i + 2] as u32) << 8)
+                | ((indices[i + 3] as u32) << 12)
+                | ((indices[i + 4] as u32) << 16)
+                | ((indices[i + 5] as u32) << 20)
+                | ((indices[i + 6] as u32) << 24)
+                | ((indices[i + 7] as u32) << 28);
+            binary::write_u32le(out, w);
+            i += 8;
+        }
+    } else if bpb == 5 {
+        // 6 blocks per u32 word (2 MSB pad bits) -> 682 full + 1 tail (4 blocks) = 683 words (2,732 bytes)
+        var i: i64 = 0;
+        while i < 4092 {
+            let w = indices[i]
+                | ((indices[i + 1] as u32) << 5)
+                | ((indices[i + 2] as u32) << 10)
+                | ((indices[i + 3] as u32) << 15)
+                | ((indices[i + 4] as u32) << 20)
+                | ((indices[i + 5] as u32) << 25);
+            binary::write_u32le(out, w);
+            i += 6;
+        }
+        let tail = indices[4092]
+            | ((indices[4093] as u32) << 5)
+            | ((indices[4094] as u32) << 10)
+            | ((indices[4095] as u32) << 15);
+        binary::write_u32le(out, tail);
+    } else if bpb == 6 {
+        // 5 blocks per u32 word (2 MSB pad bits) -> 819 full + 1 tail (1 block) = 820 words (3,280 bytes)
+        var i: i64 = 0;
+        while i < 4095 {
+            let w = indices[i]
+                | ((indices[i + 1] as u32) << 6)
+                | ((indices[i + 2] as u32) << 12)
+                | ((indices[i + 3] as u32) << 18)
+                | ((indices[i + 4] as u32) << 24);
+            binary::write_u32le(out, w);
+            i += 5;
+        }
+        binary::write_u32le(out, indices[4095]);
+    } else if bpb == 8 {
+        // 4 blocks per u32 word -> 1,024 words (4,096 bytes)
+        var i: i64 = 0;
+        while i < 4096 {
+            let w = indices[i]
+                | ((indices[i + 1] as u32) << 8)
+                | ((indices[i + 2] as u32) << 16)
+                | ((indices[i + 3] as u32) << 24);
+            binary::write_u32le(out, w);
+            i += 4;
+        }
+    } else {
+        // 16 bpb: 2 blocks per u32 word -> 2,048 words (8,192 bytes)
+        var i: i64 = 0;
+        while i < 4096 {
+            let w = indices[i] | ((indices[i + 1] as u32) << 16);
+            binary::write_u32le(out, w);
+            i += 2;
+        }
+    }
+
+    codec::write_zigzag32(out, plen as i32);
+    for rid in palette {
+        codec::write_zigzag32(out, rid as! i32);
+    }
+}
 
 fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
-    let base_y = chunk::MIN_Y + section_idx * 16;
     out.push(SUBCHUNK_STORAGE_V8);
     out.push(1);
 
     let is_uni, uni_blk = chunk::is_section_uniform_block(c, section_idx);
     if is_uni {
         out.push(1);
-        codec::write_zigzag32(out, blockconv::canonical_to_bedrock(uni_blk) as! i32);
+        let rid = if uni_blk == 0 { blockconv::BR_AIR } else { blockconv::canonical_to_bedrock(uni_blk) };
+        codec::write_zigzag32(out, rid as! i32);
         return;
     }
 
-    g_bc_palette.clear();
+    let sec_slot = c.block_secs[section_idx];
+    bc_begin_palette_scan();
     var has_last = false;
     var last_raw:  u16 = 0;
-    var last_pidx: u8  = 0;
+    var last_pidx: u16 = 0;
     var wi:        i64 = 0;
     for lx in 16 {
         for lz in 16 {
-            for dy in 16 {
-                let raw = chunk::get_block_idx(c, chunk::block_index(lx as i32, base_y + dy as i32, lz as i32));
+            var off: i64 = (lz << 4) | lx;
+            for _ in 16 {
+                let raw = chunk::get_block_sec_at(sec_slot, off);
+                off += 256;
                 if has_last && raw == last_raw {
                     g_bc_indices[wi] = last_pidx;
                     wi++;
                     continue;
                 }
-                let rid = blockconv::canonical_to_bedrock(raw);
-                var pidx: i64 = -1;
-                for pi in g_bc_palette.len {
-                    if g_bc_palette[pi] == rid {
-                        pidx = pi;
-                        break;
-                    }
-                }
-                if pidx < 0 {
-                    pidx = g_bc_palette.len;
-                    g_bc_palette.push(rid);
-                }
+                let pidx, _ = bc_lookup_raw(raw, false);
                 last_raw = raw;
-                last_pidx = pidx as u8;
+                last_pidx = pidx;
                 has_last = true;
-                g_bc_indices[wi] = last_pidx;
+                g_bc_indices[wi] = pidx;
                 wi++;
             }
         }
@@ -77,7 +328,10 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
         out.push((8 << 1) | 1);
         var i: i64 = 0;
         while i < 4096 {
-            let word = g_bc_indices[i] | ((g_bc_indices[i + 1] as u32) << 8) | ((g_bc_indices[i + 2] as u32) << 16) | ((g_bc_indices[i + 3] as u32) << 24);
+            let word = g_bc_indices[i]
+                | ((g_bc_indices[i + 1] as u32) << 8)
+                | ((g_bc_indices[i + 2] as u32) << 16)
+                | ((g_bc_indices[i + 3] as u32) << 24);
             binary::write_u32le(out, word);
             i += 4;
         }
@@ -88,12 +342,20 @@ fn encode_subchunk_v8(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     }
 }
 
-// Encode a Bedrock SubChunk v9 ([9, num_layers, int8(y_idx)]) with layer-1 waterlogging support.
+// Encode a Bedrock SubChunk v9 ([9, num_layers, int8(y_idx)]) with adaptive bpb & layer-1 waterlogging support.
 fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     let base_y = chunk::MIN_Y + section_idx * 16;
     let y_idx: i8 = ((base_y >> 4) as i8);
     let is_uni, uni_blk = chunk::is_section_uniform_block(c, section_idx);
     if is_uni {
+        if uni_blk == 0 {
+            out.push(SUBCHUNK_STORAGE_V9);
+            out.push(1);
+            out.push(y_idx as! u8);
+            out.push(1); // 0-bit single-value runtime palette
+            codec::write_zigzag32(out, blockconv::BR_AIR as! i32);
+            return;
+        }
         let first = blockconv::canonical_to_bedrock(uni_blk);
         let has_waterlogged = blockconv::bedrock_is_waterlogged(uni_blk);
         out.push(SUBCHUNK_STORAGE_V9);
@@ -102,57 +364,58 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
         out.push(1); // 0-bit single-value runtime palette
         codec::write_zigzag32(out, first as! i32);
         if has_waterlogged {
-            let air_rid = blockconv::air_rid();
             let water_rid = blockconv::still_water_rid();
-            out.push((1 << 1) | 1); // 1-bit palette (32 blocks/word = 128 u32 words)
-            for _ in 128 {
-                binary::write_u32le(out, 0xFFFFFFFF);
-            }
-            codec::write_zigzag32(out, 2);
-            codec::write_zigzag32(out, air_rid as! i32);
+            out.push(1); // 0-bit single-value runtime palette (uniform waterlogged layer)
             codec::write_zigzag32(out, water_rid as! i32);
         }
         return;
     }
 
-    g_bc_palette.clear();
+    let sec_slot = c.block_secs[section_idx];
+    bc_begin_palette_scan();
     var has_waterlogged = false;
-    var has_block_actors = false;
+    var ba_count: i64 = 0;
     var has_last = false;
-    var last_raw:  u16 = 0;
-    var last_pidx: u8  = 0;
-    var wi:        i64 = 0;
+    var last_raw:   u16 = 0;
+    var last_pidx:  u16 = 0;
+    var last_flags: u8  = 0;
+    var wi:         i64 = 0;
+
+    // Single pass: build palette & block indices, waterlogging bitset, and BlockActor coordinate list.
     for lx in 16 {
         for lz in 16 {
-            for dy in 16 {
-                let raw = chunk::get_block_idx(c, chunk::block_index(lx as i32, base_y + dy as i32, lz as i32));
+            var off: i64 = (lz << 4) | lx;
+            for _ in 16 {
+                let raw = chunk::get_block_sec_at(sec_slot, off);
+                off += 256;
+                var pidx:  u16 = 0;
+                var flags: u8  = 0;
                 if has_last && raw == last_raw {
-                    g_bc_indices[wi] = last_pidx;
-                    wi++;
-                    continue;
+                    pidx = last_pidx;
+                    flags = last_flags;
+                } else {
+                    let p, f = bc_lookup_raw(raw, true);
+                    pidx = p;
+                    flags = f;
+                    last_raw = raw;
+                    last_pidx = p;
+                    last_flags = f;
+                    has_last = true;
                 }
-                if !has_waterlogged && blockconv::bedrock_is_waterlogged(raw) {
-                    has_waterlogged = true;
-                }
-                if !has_block_actors && raw >= BLOCK_ACTOR_MIN_STATE && bedrock_block_actor_id(raw).len > 0 {
-                    has_block_actors = true;
-                }
-                let rid = blockconv::canonical_to_bedrock(raw);
-                var pidx: i64 = -1;
-                for pi in g_bc_palette.len {
-                    if g_bc_palette[pi] == rid {
-                        pidx = pi;
-                        break;
+                g_bc_indices[wi] = pidx;
+                if (flags & BC_FLAG_WATERLOG) != 0 {
+                    if !has_waterlogged {
+                        for w in 128 { g_bc_wl_words[w] = 0; }
+                        has_waterlogged = true;
                     }
+                    let widx = wi >> 5;
+                    g_bc_wl_words[widx] = g_bc_wl_words[widx] | ((1 as u32) << ((wi & 31) as u32));
                 }
-                if pidx < 0 {
-                    pidx = g_bc_palette.len;
-                    g_bc_palette.push(rid);
+                if (flags & BC_FLAG_ACTOR) != 0 {
+                    g_bc_ba_wi[ba_count] = wi as u16;
+                    g_bc_ba_raw[ba_count] = raw;
+                    ba_count++;
                 }
-                last_raw = raw;
-                last_pidx = pidx as u8;
-                has_last = true;
-                g_bc_indices[wi] = last_pidx;
                 wi++;
             }
         }
@@ -162,69 +425,34 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     out.push(if has_waterlogged { 2 } else { 1 });
     out.push(y_idx as! u8);
 
-    // Layer 0: main blocks
-    if g_bc_palette.len == 1 {
-        out.push(1); // 0-bit single-value runtime palette
-        codec::write_zigzag32(out, g_bc_palette[0] as! i32);
-    } else {
-        out.push((8 << 1) | 1);
-        var i: i64 = 0;
-        while i < 4096 {
-            let word = g_bc_indices[i] | ((g_bc_indices[i + 1] as u32) << 8) | ((g_bc_indices[i + 2] as u32) << 16) | ((g_bc_indices[i + 3] as u32) << 24);
-            binary::write_u32le(out, word);
-            i += 4;
-        }
-        codec::write_zigzag32(out, g_bc_palette.len as i32);
-        for rid in g_bc_palette {
-            codec::write_zigzag32(out, rid as! i32);
-        }
-    }
+    // Layer 0: main blocks with adaptive bits-per-block (0/1/2/3/4/5/6/8/16 bpb).
+    write_paletted_storage(out, g_bc_indices, g_bc_palette);
 
-    // Layer 1: waterlogging layer (only when section contains waterlogged blocks)
+    // Layer 1: waterlogging layer (emitted directly from pre-built 1-bit words; zero second scan).
     if has_waterlogged {
         let air_rid = blockconv::air_rid();
         let water_rid = blockconv::still_water_rid();
         out.push((1 << 1) | 1); // 1-bit palette (32 blocks/word = 128 u32 words)
-        var word: u32 = 0;
-        var bit:  u32 = 0;
-        for lx in 16 {
-            for lz in 16 {
-                for dy in 16 {
-                    let raw = chunk::get_block_idx(c, chunk::block_index(lx as i32, base_y + dy as i32, lz as i32));
-                    if blockconv::bedrock_is_waterlogged(raw) {
-                        word = word | ((1 as u32) << bit);
-                    }
-                    bit++;
-                    if bit == 32 {
-                        binary::write_u32le(out, word);
-                        word = 0;
-                        bit = 0;
-                    }
-                }
-            }
+        for w in 128 {
+            binary::write_u32le(out, g_bc_wl_words[w]);
         }
         codec::write_zigzag32(out, 2);
         codec::write_zigzag32(out, air_rid as! i32);
         codec::write_zigzag32(out, water_rid as! i32);
     }
 
-    // Append Bedrock SubChunk BlockActor NetworkLittleEndian NBT stream (for chests, spawners, beds, signs, etc.).
-    // Per SubChunk Request System spec, BlockActors for skeleton LevelChunks live inside each SubChunk payload.
-    if has_block_actors {
+    // Append Bedrock SubChunk BlockActor NetworkLittleEndian NBT stream from single-pass list.
+    if ba_count > 0 {
         let base_x = c.cx * 16;
         let base_z = c.cz * 16;
-        for lx in 16 {
-            for lz in 16 {
-                for dy in 16 {
-                    let raw = chunk::get_block_idx(c, chunk::block_index(lx as i32, base_y + dy as i32, lz as i32));
-                    if raw >= BLOCK_ACTOR_MIN_STATE {
-                        let actor_id = bedrock_block_actor_id(raw);
-                        if actor_id.len > 0 {
-                            write_bedrock_block_actor_nbt(out, actor_id, base_x + (lx as i32), base_y + (dy as i32), base_z + (lz as i32), bedrock_bed_color(raw));
-                        }
-                    }
-                }
-            }
+        for bi in ba_count {
+            let bwi = g_bc_ba_wi[bi] as i32;
+            let lx = (bwi >> 8) & 15;
+            let lz = (bwi >> 4) & 15;
+            let dy = bwi & 15;
+            let raw = g_bc_ba_raw[bi];
+            let actor_id = bedrock_block_actor_id(raw);
+            write_bedrock_block_actor_nbt(out, actor_id, base_x + lx, base_y + dy, base_z + lz, bedrock_bed_color(raw));
         }
     }
 }
