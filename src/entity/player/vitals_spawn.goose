@@ -3,7 +3,6 @@ namespace player;
 
 import std;
 import math;
-import core.version;
 import gameplay.blocks;
 import gameplay.item;
 import gameplay.combat;
@@ -140,10 +139,10 @@ fn respawn(p: Player&, sx: f64, sy: f64, sz: f64) {
     p.on_fire = false;
     p.breathing = true;
     p.air_supply = MAX_AIR_SUPPLY;
-    p.fire_ticks = cleared_fire_ticks_for(p);
+    p.fire_ticks = cleared_fire_ticks_for();
     p.input_flags = 0;
     p.motion_x = 0.0;
-    p.motion_y = if uses_java_player_mechanics(p) { java_ground_motion_y() } else { 0.0 };
+    p.motion_y = if uses_java_player_mechanics() { java_ground_motion_y() } else { 0.0 };
     p.motion_z = 0.0;
     p.lava_tick_cooldown = 0;
     p.void_tick_cooldown = 0;
