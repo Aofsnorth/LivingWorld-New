@@ -18,6 +18,120 @@ fn strip_item_components(tok: const u8[:]) -> const u8[:] {
     return tok;
 }
 
+fn copy_tok192(src: const u8[:]) -> u8[..192] {
+    var out: u8[..192] = "";
+    let n = if src.len < 192 { src.len } else { 192 };
+    for i in n { out.push(src[i]); }
+    return out;
+}
+
+fn lower_copy192(src: const u8[:]) -> u8[..192] {
+    var out: u8[..192] = "";
+    let n = if src.len < 192 { src.len } else { 192 };
+    for i in n {
+        let c = src[i];
+        if c >= 'A' && c <= 'Z' {
+            out.push(c + 32);
+        } else {
+            out.push(c);
+        }
+    }
+    return out;
+}
+
+fn canonical_minecraft_id(id: const u8[:]) -> u8[..96] {
+    let bare = strip_minecraft_prefix(id);
+    var out: u8[..96] = "minecraft:";
+    for i in bare.len {
+        if out.len < 96 { out.push(bare[i]); }
+    }
+    return out;
+}
+
+fn match_at(hay: const u8[:], pos: i64, needle: const u8[:]) -> bool {
+    if pos < 0 || pos + needle.len > hay.len { return false; }
+    for j in needle.len {
+        if hay[pos + j] != needle[j] { return false; }
+    }
+    return true;
+}
+
+// Extracts the potion ID from item component specs such as:
+//   potion[potion_contents={potion:"minecraft:long_turtle_master"}]
+//   splash_potion[minecraft:potion_contents={potion:'swiftness'}]
+//   lingering_potion[potion_contents="minecraft:healing"]
+fn extract_potion_contents_id(tok: const u8[:]) -> u8[..96], bool {
+    let lc = lower_copy192(tok);
+    var lb: i64 = -1;
+    for i in lc.len {
+        if lc[i] == '[' {
+            lb = i;
+            break;
+        }
+    }
+    if lb < 0 { return "", false; }
+
+    let key = "potion_contents";
+    var pos: i64 = -1;
+    var i:   i64 = lb + 1;
+    while i + key.len <= lc.len {
+        if match_at(lc, i, key) {
+            pos = i + key.len;
+            break;
+        }
+        i++;
+    }
+    if pos < 0 { return "", false; }
+
+    while pos < lc.len && (lc[pos] == ' ' || lc[pos] == '\t') { pos++; }
+    if pos >= lc.len || lc[pos] != '=' { return "", false; }
+    pos++;
+    while pos < lc.len && (lc[pos] == ' ' || lc[pos] == '\t') { pos++; }
+    if pos >= lc.len { return "", false; }
+
+    if lc[pos] == '{' {
+        pos++;
+        let pkey = "potion";
+        var found: i64 = -1;
+        while pos < lc.len && lc[pos] != '}' {
+            let prev = lc[pos - 1];
+            let boundary = prev == '{' || prev == ',' || prev == ' ' || prev == '\t';
+            if boundary && match_at(lc, pos, pkey) {
+                var after = pos + pkey.len;
+                while after < lc.len && (lc[after] == ' ' || lc[after] == '\t') { after++; }
+                if after < lc.len && lc[after] == ':' {
+                    found = after + 1;
+                    break;
+                }
+            }
+            pos++;
+        }
+        if found < 0 { return "", false; }
+        pos = found;
+        while pos < lc.len && (lc[pos] == ' ' || lc[pos] == '\t') { pos++; }
+        if pos >= lc.len { return "", false; }
+    }
+
+    var quote: u8 = 0;
+    if lc[pos] == '"' || lc[pos] == '\'' {
+        quote = lc[pos];
+        pos++;
+    }
+    var out: u8[..96] = "";
+    while pos < lc.len {
+        let c = lc[pos];
+        if quote != 0 {
+            if c == quote { break; }
+        } else {
+            if c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' { break; }
+        }
+        if out.len < 96 { out.push(c); }
+        pos++;
+    }
+    if out.len == 0 { return "", false; }
+    return out, true;
+}
+
 fn dispatch_player_inv(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -38,24 +152,24 @@ fn dispatch_player_inv(
             return true;
         }
         var targets = TargetList {};
-        var item_tok: u8[..96] = "";
-        var cnt_tok:  u8[..96] = "";
+        var item_tok: u8[..192] = "";
+        var cnt_tok:  u8[..96]  = "";
         if nargs == 1 {
             let sidx = find_player_ci(pmgr, sender);
             if sidx >= 0 { targets.indices.push(sidx); }
-            item_tok = args.tokens[1];
+            item_tok = copy_tok192(args.tokens[1]);
         } else {
             let t_try, ok_try = resolve_targets(pmgr, sender, args.tokens[1]);
             if ok_try && t_try.indices.len > 0 {
                 targets = t_try;
-                item_tok = args.tokens[2];
+                item_tok = copy_tok192(args.tokens[2]);
                 if nargs >= 3 { cnt_tok = args.tokens[3]; }
             } else {
                 let direct_item = item::id_by_name(lower_copy96(strip_item_components(args.tokens[1])));
                 if direct_item != item::ITEM_AIR {
                     let sidx = find_player_ci(pmgr, sender);
                     if sidx >= 0 { targets.indices.push(sidx); }
-                    item_tok = args.tokens[1];
+                    item_tok = copy_tok192(args.tokens[1]);
                     cnt_tok = args.tokens[2];
                 }
             }
@@ -70,6 +184,16 @@ fn dispatch_player_inv(
             res.ok = false;
             set_out(res, "Unknown item name");
             return true;
+        }
+        let pot_id, has_pot = extract_potion_contents_id(item_tok);
+        var pot_canon: u8[..96] = "";
+        if has_pot {
+            if !item::is_valid_potion_type(pot_id) {
+                res.ok = false;
+                set_out(res, "Unknown potion type");
+                return true;
+            }
+            pot_canon = canonical_minecraft_id(pot_id);
         }
         var cnt: i64 = 1;
         if cnt_tok.len > 0 {
@@ -98,9 +222,17 @@ fn dispatch_player_inv(
         res.arg_i32 = cnt as i32;
         var buf: u8[>..] = [];
         if targets.indices.len == 1 {
-            format(buf, "Gave ", cnt, "x ", item_tok, " to ", pmgr.players[first_p].username);
+            if has_pot {
+                format(buf, "Gave ", cnt, "x ", item_tok, " (", pot_canon, ") to ", pmgr.players[first_p].username);
+            } else {
+                format(buf, "Gave ", cnt, "x ", item_tok, " to ", pmgr.players[first_p].username);
+            }
         } else {
-            format(buf, "Gave ", cnt, "x ", item_tok, " to ", targets.indices.len, " player(s)");
+            if has_pot {
+                format(buf, "Gave ", cnt, "x ", item_tok, " (", pot_canon, ") to ", targets.indices.len, " player(s)");
+            } else {
+                format(buf, "Gave ", cnt, "x ", item_tok, " to ", targets.indices.len, " player(s)");
+            }
         }
         set_out(res, buf);
         return true;
@@ -348,7 +480,7 @@ fn dispatch_player_inv(
         }
         res.arg_i32 = applied;
         var buf: u8[>..] = [];
-        format(buf, "Applied enchantment ", ench, " ", lvl, " to ", applied, " entity(ies)");
+        format(buf, "Applied enchantment minecraft:", ench, " ", lvl, " to ", applied, " entity(ies)");
         set_out(res, buf);
         return true;
     }
