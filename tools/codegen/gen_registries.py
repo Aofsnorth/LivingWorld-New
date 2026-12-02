@@ -332,46 +332,50 @@ def patch_java_block_table(reports_dir: str, block_table_path: str, check: bool 
         modified = True
         print(f"[Java 26.3] Patched {mismatches} k_bname_default_state mismatches in {block_table_path}")
 
-    # ICR-S3-BP8-01: minecraft:moving_piston (B36) has light_opacity=0 and is not a redstone conductor
-    # (clear low-nibble opacity and FLAG_REDSTONE_SOLID = 1 << 11 = 0x0800).
+    # ICR-S3-BP8-01: minecraft:moving_piston (B36, 12 states) and minecraft:piston_head (24 states)
+    # have light_opacity=0 and are not redstone conductors (clear low-nibble opacity and
+    # FLAG_REDSTONE_SOLID = 1 << 11 = 0x0800).
     moving_piston_sids = [sid for sid, (bname, _) in java_states.items() if bname == "minecraft:moving_piston"]
+    piston_head_sids = [sid for sid, (bname, _) in java_states.items() if bname == "minecraft:piston_head"]
     assert len(moving_piston_sids) == 12, f"Expected 12 moving_piston states, got {len(moving_piston_sids)}"
+    assert len(piston_head_sids) == 24, f"Expected 24 piston_head states, got {len(piston_head_sids)}"
+    transparent_piston_sids = moving_piston_sids + piston_head_sids
 
     m_light = re.search(r"(static const uint8_t k_bstate_light\[35723\] = \{\n)(.*?)(\n\};)", src, re.S)
     assert m_light, "Could not locate k_bstate_light[35723] in lw_block_table_26_3.c"
     light_vals = [int(x) for x in re.findall(r"\d+", m_light.group(2))]
     assert len(light_vals) == total_states
     light_mismatches = 0
-    for sid in moving_piston_sids:
+    for sid in transparent_piston_sids:
         if (light_vals[sid] & 0x0F) != 0:
             light_vals[sid] &= 0xF0
             light_mismatches += 1
     if light_mismatches > 0:
         if check:
             raise ValueError(
-                f"k_bstate_light has {light_mismatches} moving_piston opacity mismatches in {block_table_path}"
+                f"k_bstate_light has {light_mismatches} moving_piston/piston_head opacity mismatches in {block_table_path}"
             )
         src = src[:m_light.start(2)] + fmt_c_array(light_vals, per_line=24) + src[m_light.end(2):]
         modified = True
-        print(f"[Java 26.3] Patched {light_mismatches} moving_piston opacity entries (15->0) in {block_table_path}")
+        print(f"[Java 26.3] Patched {light_mismatches} moving_piston/piston_head opacity entries (15->0) in {block_table_path}")
 
     m_flags = re.search(r"(static const uint16_t k_bstate_flags\[35723\] = \{\n)(.*?)(\n\};)", src, re.S)
     assert m_flags, "Could not locate k_bstate_flags[35723] in lw_block_table_26_3.c"
     flag_vals = [int(x) for x in re.findall(r"\d+", m_flags.group(2))]
     assert len(flag_vals) == total_states
     flag_mismatches = 0
-    for sid in moving_piston_sids:
+    for sid in transparent_piston_sids:
         if (flag_vals[sid] & 0x0800) != 0:
             flag_vals[sid] &= ~0x0800
             flag_mismatches += 1
     if flag_mismatches > 0:
         if check:
             raise ValueError(
-                f"k_bstate_flags has {flag_mismatches} moving_piston FLAG_REDSTONE_SOLID mismatches in {block_table_path}"
+                f"k_bstate_flags has {flag_mismatches} moving_piston/piston_head FLAG_REDSTONE_SOLID mismatches in {block_table_path}"
             )
         src = src[:m_flags.start(2)] + fmt_c_array(flag_vals, per_line=16) + src[m_flags.end(2):]
         modified = True
-        print(f"[Java 26.3] Patched {flag_mismatches} moving_piston FLAG_REDSTONE_SOLID entries in {block_table_path}")
+        print(f"[Java 26.3] Patched {flag_mismatches} moving_piston/piston_head FLAG_REDSTONE_SOLID entries in {block_table_path}")
 
     if modified:
         with open(block_table_path, "w", encoding="utf-8", newline="\n") as f:

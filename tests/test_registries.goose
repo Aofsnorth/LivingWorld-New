@@ -47,6 +47,29 @@ fn test_block_registry_35723() {
     assert(ladder > 0 && blocks::is_climbable(ladder) && blocks::is_fall_reset(ladder) && !blocks::is_solid(ladder));
     assert(blocks::is_leaves(blocks::OAK_LEAVES) && blocks::light_opacity(blocks::OAK_LEAVES) == 1);
 
+    // ICR-S3-BP8-01: moving_piston (12 states: 3801..3812) and piston_head (24 states: 2385..2408)
+    // must be light-transparent (opacity == 0) and non-redstone-conducting.
+    let moving_piston = blocks::id_by_name("minecraft:moving_piston");
+    let piston_head = blocks::id_by_name("minecraft:piston_head");
+    assert(moving_piston >= 3801 && moving_piston <= 3812 && blocks::light_opacity(moving_piston) == 0 && !blocks::is_redstone_solid(moving_piston));
+    assert(piston_head >= 2385 && piston_head <= 2408 && blocks::light_opacity(piston_head) == 0 && !blocks::is_redstone_solid(piston_head));
+    var mp_name: u8[>..] = [];
+    for sid in 3801..3813 {
+        mp_name.clear();
+        blocks::append_name(sid as u16, mp_name);
+        assert(mp_name == "minecraft:moving_piston");
+        assert(blocks::light_opacity(sid as u16) == 0);
+        assert(!blocks::is_redstone_solid(sid as u16));
+    }
+    var ph_name: u8[>..] = [];
+    for sid in 2385..2409 {
+        ph_name.clear();
+        blocks::append_name(sid as u16, ph_name);
+        assert(ph_name == "minecraft:piston_head");
+        assert(blocks::light_opacity(sid as u16) == 0);
+        assert(!blocks::is_redstone_solid(sid as u16));
+    }
+
     // Fixed swapped FURNACE / FURNACE_LIT & default REDSTONE_WIRE
     assert(blocks::FURNACE == 6884 && blocks::FURNACE_LIT == 6883);
     assert(blocks::id_by_name("minecraft:furnace") == blocks::FURNACE);
