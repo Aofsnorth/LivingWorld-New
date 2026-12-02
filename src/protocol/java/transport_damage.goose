@@ -60,27 +60,116 @@ fn sync_post_damage_vitals(s: Server&, p: player::Player&) {
 fn death_translate_key_for_cause(cause: const u8[:]) -> const u8[:] {
     if cause == "fall" { return "death.fell.accident.generic"; }
     if cause == "cactus" { return "death.attack.cactus"; }
-    if cause == "hotFloor" { return "death.attack.hotFloor"; }
+    if cause == "hotFloor" || cause == "hot_floor" { return "death.attack.hotFloor"; }
     if cause == "lava" { return "death.attack.lava"; }
     if cause == "in_fire" { return "death.attack.inFire"; }
     if cause == "on_fire" || cause == "fire" { return "death.attack.onFire"; }
     if cause == "drown" { return "death.attack.drown"; }
-    if cause == "void" { return "death.attack.outOfWorld"; }
+    if cause == "void" || cause == "out_of_world" { return "death.attack.outOfWorld"; }
     if cause == "starve" { return "death.attack.starve"; }
     return "death.attack.generic";
 }
 
+// Map all 51 canonical vanilla Java 26.3 damage types (0..50) plus internal cause aliases.
 fn damage_type_for_cause(cause: const u8[:]) -> i32 {
-    if cause == "fall" { return java_packets::DAMAGE_TYPE_FALL; }
+    if cause == "arrow" { return 0; }
+    if cause == "bad_respawn_point" { return 1; }
     if cause == "cactus" { return java_packets::DAMAGE_TYPE_CACTUS; }
-    if cause == "hotFloor" { return java_packets::DAMAGE_TYPE_HOT_FLOOR; }
-    if cause == "lava" { return java_packets::DAMAGE_TYPE_LAVA; }
-    if cause == "in_fire" { return java_packets::DAMAGE_TYPE_IN_FIRE; }
-    if cause == "on_fire" || cause == "fire" { return java_packets::DAMAGE_TYPE_ON_FIRE; }
+    if cause == "campfire" { return 3; }
+    if cause == "cramming" { return 4; }
+    if cause == "dragon_breath" { return 5; }
     if cause == "drown" { return java_packets::DAMAGE_TYPE_DROWN; }
-    if cause == "void" { return java_packets::DAMAGE_TYPE_OUT_OF_WORLD; }
+    if cause == "dry_out" { return 7; }
+    if cause == "ender_pearl" { return 8; }
+    if cause == "explosion" { return 9; }
+    if cause == "fall" { return java_packets::DAMAGE_TYPE_FALL; }
+    if cause == "falling_anvil" { return 11; }
+    if cause == "falling_block" { return 12; }
+    if cause == "falling_stalactite" { return 13; }
+    if cause == "fireball" { return 14; }
+    if cause == "fireworks" { return 15; }
+    if cause == "fly_into_wall" { return 16; }
+    if cause == "freeze" { return 17; }
+    if cause == "generic" { return java_packets::DAMAGE_TYPE_GENERIC; }
+    if cause == "generic_kill" { return 19; }
+    if cause == "hotFloor" || cause == "hot_floor" { return java_packets::DAMAGE_TYPE_HOT_FLOOR; }
+    if cause == "in_fire" { return java_packets::DAMAGE_TYPE_IN_FIRE; }
+    if cause == "in_wall" { return 22; }
+    if cause == "indirect_magic" { return 23; }
+    if cause == "lava" { return java_packets::DAMAGE_TYPE_LAVA; }
+    if cause == "lightning_bolt" { return 25; }
+    if cause == "mace_smash" { return 26; }
+    if cause == "magic" { return 27; }
+    if cause == "mob_attack" { return 28; }
+    if cause == "mob_attack_no_aggro" { return 29; }
+    if cause == "mob_projectile" { return 30; }
+    if cause == "on_fire" || cause == "fire" { return java_packets::DAMAGE_TYPE_ON_FIRE; }
+    if cause == "void" || cause == "out_of_world" { return java_packets::DAMAGE_TYPE_OUT_OF_WORLD; }
+    if cause == "outside_border" { return 33; }
+    if cause == "player_attack" { return java_packets::DAMAGE_TYPE_PLAYER_ATTACK; }
+    if cause == "player_explosion" { return 35; }
+    if cause == "sonic_boom" { return 36; }
+    if cause == "spear" { return 37; }
+    if cause == "spit" { return 38; }
+    if cause == "stalagmite" { return 39; }
     if cause == "starve" { return java_packets::DAMAGE_TYPE_STARVE; }
+    if cause == "sting" { return 41; }
+    if cause == "sulfur_cube_hot" { return 42; }
+    if cause == "sweet_berry_bush" { return 43; }
+    if cause == "thorns" { return 44; }
+    if cause == "thrown" { return 45; }
+    if cause == "trident" { return 46; }
+    if cause == "unattributed_fireball" { return 47; }
+    if cause == "wind_charge" { return 48; }
+    if cause == "wither" { return 49; }
+    if cause == "wither_skull" { return 50; }
     return java_packets::DAMAGE_TYPE_GENERIC;
+}
+
+// Command-driven /damage feedback (Java 26.3 ClientboundDamageEvent + observer sound + vitals/death).
+fn sync_player_command_damage(
+    s:           Server&,
+    pmgr:        player::Manager&,
+    target_name: const u8[:],
+    dtype:       const u8[:],
+    cause_eid:   i32,
+    direct_eid:  i32,
+) {
+    if s.conns.len == 0 { return; }
+    let idx = player::find_by_name(pmgr, target_name);
+    if idx < 0 || idx >= pmgr.players.len { return; }
+    let p .= pmgr.players[idx];
+    let damage_id = damage_type_for_cause(dtype);
+    g_transport_pkt.clear();
+    java_packets::encode_damage_event(g_transport_pkt, p.entity_id, damage_id, cause_eid, direct_eid);
+    send_observers_then_owner(s, p.entity_id, g_transport_pkt);
+
+    let sound_id = if !p.alive {
+        java_packets::SOUND_EVENT_PLAYER_DEATH
+    } else if dtype == "in_fire"
+        || dtype == "on_fire"
+        || dtype == "fire"
+        || dtype == "lava"
+        || dtype == "hot_floor"
+        || dtype == "hotFloor"
+        || dtype == "campfire"
+        || dtype == "sulfur_cube_hot" {
+        java_packets::SOUND_EVENT_HURT_ON_FIRE
+    } else if dtype == "drown" {
+        java_packets::SOUND_EVENT_PLAYER_DROWN
+    } else {
+        java_packets::SOUND_EVENT_PLAYER_HURT
+    };
+    g_contact_near.clear();
+    java_packets::encode_registered_player_sound(
+        g_contact_near, sound_id, p.x, p.y, p.z, 1.0, 1.0, random_seed() as! i64);
+    broadcast_play_nearby(s, pmgr, p.entity_id, p.x, p.y, p.z, SOUND_RADIUS_SQ, g_contact_near);
+
+    if !p.alive {
+        emit_fatal_player_death(s, p, dtype);
+        return;
+    }
+    sync_post_damage_vitals(s, p);
 }
 
 // Verified Java 26.3 fatal death tail sequence:

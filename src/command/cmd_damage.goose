@@ -103,6 +103,8 @@ fn apply_damage_to_player(
     p:             player::Player&,
     parsed:        ParsedDamageCmd&,
     attacker_name: const u8[:],
+    cause_eid:     i32,
+    direct_eid:    i32,
     res:           CommandResult&,
 ) -> bool {
     if !p.alive || parsed.amount <= 0.0 {
@@ -145,6 +147,10 @@ fn apply_damage_to_player(
     set_target(res, p.username);
     set_extra(res, parsed.dtype);
     res.arg_i32 = 1;
+    res.arg_i64 = damage_type_protocol_id(parsed.dtype);
+    res.x1 = cause_eid;
+    res.y1 = direct_eid;
+    res.z1 = if parsed.has_at { 1 } else { 0 };
     if parsed.has_at {
         res.fx = parsed.at_x;
         res.fy = parsed.at_y;
@@ -165,6 +171,8 @@ fn apply_damage_to_mob(
     midx:         i64,
     parsed:       ParsedDamageCmd&,
     attacker_eid: i32,
+    cause_eid:    i32,
+    direct_eid:   i32,
     has_src_pos:  bool,
     src_x:        f64,
     src_z:        f64,
@@ -203,6 +211,10 @@ fn apply_damage_to_mob(
     set_target(res, mob_name);
     set_extra(res, parsed.dtype);
     res.arg_i32 = 1;
+    res.arg_i64 = damage_type_protocol_id(parsed.dtype);
+    res.x1 = cause_eid;
+    res.y1 = direct_eid;
+    res.z1 = if parsed.has_at { 1 } else { 0 };
     if parsed.has_at {
         res.fx = parsed.at_x;
         res.fy = parsed.at_y;
@@ -244,18 +256,23 @@ fn dispatch_damage(
     if !ok_tgt { return true; }
 
     var attacker_name: u8[..32] = "";
+    var cause_eid:     i32      = 0;
+    var direct_eid:    i32      = 0;
     if parsed.has_by {
         let bidx, ok_by = resolve_single_player_source(pmgr, sender, parsed.by_tok, res);
         if !ok_by { return true; }
         attacker_name = pmgr.players[bidx].username;
+        direct_eid = pmgr.players[bidx].entity_id;
+        cause_eid = direct_eid;
         if parsed.has_from {
             let fidx, ok_from = resolve_single_player_source(pmgr, sender, parsed.from_tok, res);
             if !ok_from { return true; }
             attacker_name = pmgr.players[fidx].username;
+            cause_eid = pmgr.players[fidx].entity_id;
         }
     }
 
-    return apply_damage_to_player(pmgr.players[pidx], parsed, attacker_name, res);
+    return apply_damage_to_player(pmgr.players[pidx], parsed, attacker_name, cause_eid, direct_eid, res);
 }
 
 // Full /damage dispatcher supporting both players and living mobs in mob::Store.
@@ -286,6 +303,8 @@ fn dispatch_damage_with_mobs(
 
     var attacker_name: u8[..32] = "";
     var attacker_eid:  i32      = -1;
+    var cause_eid:     i32      = 0;
+    var direct_eid:    i32      = 0;
     var has_src_pos = parsed.has_at;
     var src_x = parsed.at_x;
     var src_z = parsed.at_z;
@@ -296,12 +315,16 @@ fn dispatch_damage_with_mobs(
         if by_is_player {
             attacker_name = pmgr.players[bi].username;
             attacker_eid = pmgr.players[bi].entity_id;
+            direct_eid = pmgr.players[bi].entity_id;
+            cause_eid = direct_eid;
             has_src_pos = true;
             src_x = pmgr.players[bi].x;
             src_z = pmgr.players[bi].z;
         } else {
             attacker_name = lower_copy32(mob::canonical_short_name(mobs.mobs[bi].species));
             attacker_eid = mobs.mobs[bi].entity_id;
+            direct_eid = mobs.mobs[bi].entity_id;
+            cause_eid = direct_eid;
             has_src_pos = true;
             src_x = mobs.mobs[bi].x;
             src_z = mobs.mobs[bi].z;
@@ -312,15 +335,17 @@ fn dispatch_damage_with_mobs(
             if fr_is_player {
                 attacker_name = pmgr.players[fi].username;
                 attacker_eid = pmgr.players[fi].entity_id;
+                cause_eid = pmgr.players[fi].entity_id;
             } else {
                 attacker_name = lower_copy32(mob::canonical_short_name(mobs.mobs[fi].species));
                 attacker_eid = mobs.mobs[fi].entity_id;
+                cause_eid = mobs.mobs[fi].entity_id;
             }
         }
     }
 
     if tgt_is_player {
-        return apply_damage_to_player(pmgr.players[tgt_idx], parsed, attacker_name, res);
+        return apply_damage_to_player(pmgr.players[tgt_idx], parsed, attacker_name, cause_eid, direct_eid, res);
     }
-    return apply_damage_to_mob(mobs, tgt_idx, parsed, attacker_eid, has_src_pos, src_x, src_z, res);
+    return apply_damage_to_mob(mobs, tgt_idx, parsed, attacker_eid, cause_eid, direct_eid, has_src_pos, src_x, src_z, res);
 }
