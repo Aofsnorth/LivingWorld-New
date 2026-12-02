@@ -254,7 +254,7 @@ fn tick_maintenance_phase(
     has_online:    bool,
     tick_start_ns: i64,
 ) {
-    if (rt.ticks_executed % TIME_SYNC_PERIOD_TICKS) == IDLE_WORLDGEN_PHASE {
+    if !has_online && (rt.ticks_executed % TIME_SYNC_PERIOD_TICKS) == IDLE_WORLDGEN_PHASE {
         terrain::release_steel_if_idle(IDLE_WORLDGEN_RELEASE_NS);
     }
     if plugin::g_bus.host_actions.len > 0 {
@@ -301,13 +301,23 @@ fn tick_maintenance_phase(
                     }
                 }
             }
+            var evict_more = false;
             if online_cnt == 0 {
-                let _ = world::evict_far_chunks(w, world::floor_div16(w.spawn_x), world::floor_div16(w.spawn_z), 1);
+                let _, more = world::evict_far_chunks_budgeted(
+                    w,
+                    world::floor_div16(w.spawn_x),
+                    world::floor_div16(w.spawn_z),
+                    1,
+                    EVICT_MAX_CHUNKS_TICK,
+                    EVICT_BUDGET_NS,
+                );
+                evict_more = more;
             } else if online_cnt == 1 {
                 let keep_r = (if rt.cfg.java.view_distance > rt.cfg.bedrock.view_distance { rt.cfg.java.view_distance } else { rt.cfg.bedrock.view_distance }) + CHUNK_EVICT_KEEP_MARGIN;
-                let _ = world::evict_far_chunks(w, pcx, pcz, keep_r);
+                let _, more = world::evict_far_chunks_budgeted(w, pcx, pcz, keep_r, EVICT_MAX_CHUNKS_TICK, EVICT_BUDGET_NS);
+                evict_more = more;
             }
-            rt.evict_pending = false;
+            rt.evict_pending = evict_more;
             did_evict = true;
         }
     }
@@ -327,21 +337,25 @@ fn tick_maintenance_phase(
             rt.autosave_pending = true;
         }
         if rt.autosave_pending && !did_evict && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
-            let saved = world::save_dirty_chunks(w);
-            if has_online {
-                save_all_players(rt, players);
+            let saved, more = world::save_dirty_chunks_budgeted(w, AUTOSAVE_MAX_CHUNKS_TICK, AUTOSAVE_BUDGET_NS);
+            rt.autosave_saved_acc += saved;
+            if !more {
+                if has_online {
+                    save_all_players(rt, players);
+                }
+                if containers.dirty {
+                    g_save_dir.clear();
+                    format(g_save_dir, rt.cfg.world.directory, "/dimensions");
+                    let _ = container::save_file(g_save_dir, containers);
+                }
+                if rt.autosave_saved_acc > 0 {
+                    g_save_msg.clear();
+                    format(g_save_msg, "Autosaved ", rt.autosave_saved_acc, " dirty chunks");
+                    logging::info("Server", g_save_msg);
+                    rt.autosave_saved_acc = 0;
+                }
+                rt.autosave_pending = false;
             }
-            if containers.dirty {
-                g_save_dir.clear();
-                format(g_save_dir, rt.cfg.world.directory, "/dimensions");
-                let _ = container::save_file(g_save_dir, containers);
-            }
-            if saved > 0 {
-                g_save_msg.clear();
-                format(g_save_msg, "Autosaved ", saved, " dirty chunks");
-                logging::info("Server", g_save_msg);
-            }
-            rt.autosave_pending = false;
         }
     }
 }

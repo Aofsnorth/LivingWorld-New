@@ -106,6 +106,31 @@ fn save_dirty_chunks(w: World&) -> i64 {
     return saved;
 }
 
+// Incremental dirty-chunk saver: persists up to `max_chunks` within `budget_ns` to prevent
+// multi-second main-thread autosave stalls. Returns (saved_this_call, more_dirty_remaining).
+fn save_dirty_chunks_budgeted(w: World&, max_chunks: i64, budget_ns: i64) -> i64, bool {
+    if !w.persistence_on { return 0, false; }
+    let _ = make_dir(w.save_dir);
+    let start_ns = clock_ns();
+    var saved:   i64     = 0;
+    var more:    bool    = false;
+    var dim_dir: u8[>..] = [];
+    for &c in w.chunks {
+        if c.dirty {
+            if saved >= max_chunks || (saved > 0 && (clock_ns() - start_ns) >= budget_ns) {
+                more = true;
+                break;
+            }
+            dim_dir.clear();
+            dimension_dir(w, c.dim, dim_dir);
+            if persistence::save_chunk_file(dim_dir, c) {
+                saved++;
+            }
+        }
+    }
+    return saved, more;
+}
+
 // Saves (if dirty & persistence_on), releases pooled sections, and unloads a specific chunk.
 fn unload_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
     let idx = find_chunk_dim(w, dim, cx, cz);
@@ -132,13 +157,32 @@ fn unload_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
 
 // Saves & evicts chunks farther than `max_dist` from (center_cx, center_cz).
 fn evict_far_chunks(w: World&, center_cx: i32, center_cz: i32, max_dist: i32) -> i64 {
+    let evicted, _ = evict_far_chunks_budgeted(w, center_cx, center_cz, max_dist, 1000000, 1000000000000);
+    return evicted;
+}
+
+// Budgeted chunk eviction: saves & unloads up to `max_chunks` within `budget_ns`.
+fn evict_far_chunks_budgeted(
+    w:          World&,
+    center_cx:  i32,
+    center_cz:  i32,
+    max_dist:   i32,
+    max_chunks: i64,
+    budget_ns:  i64,
+) -> i64, bool {
+    let start_ns = clock_ns();
     var evicted: i64     = 0;
+    var more:    bool    = false;
     var dim_dir: u8[>..] = [];
     var i:       i64     = 0;
     while i < w.chunks.len {
         let dx = abs_i32(w.chunks[i].cx - center_cx);
         let dz = abs_i32(w.chunks[i].cz - center_cz);
         if dx > max_dist || dz > max_dist {
+            if evicted >= max_chunks || (evicted > 0 && (clock_ns() - start_ns) >= budget_ns) {
+                more = true;
+                break;
+            }
             if w.persistence_on && w.chunks[i].dirty {
                 let _ = make_dir(w.save_dir);
                 dim_dir.clear();
@@ -161,5 +205,5 @@ fn evict_far_chunks(w: World&, center_cx: i32, center_cz: i32, max_dist: i32) ->
             i++;
         }
     }
-    return evicted;
+    return evicted, more;
 }

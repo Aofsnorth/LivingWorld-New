@@ -54,6 +54,43 @@ fn handle_single_game_packet(
         handle_request_chunk_radius(s, peer_idx, body, w, pmgr, perms, drop_store, mobs);
     } else if pk_id == bedrock_packets::PK_SET_LOCAL_PLAYER_INIT {
         logging::info("bedrock", "Bedrock client finished spawn initialization");
+        let pidx = s.peers[peer_idx].player_idx;
+        if pidx >= 0 && pidx < pmgr.players.len {
+            var sk_pkt: u8[>..] = [];
+            for oi in pmgr.players.len {
+                if oi == pidx || !pmgr.players[oi].online { continue; }
+                if !player::has_skin_slot(pmgr, oi) { continue; }
+                let oslot = pmgr.players[oi].skin_slot;
+                if pmgr.skins[oslot].skin_rgba.len < 16384 || pmgr.skins[oslot].skin_width == 0 || pmgr.skins[oslot].skin_height == 0 {
+                    continue;
+                }
+                let op = pmgr.players[oi];
+                var op_uuid = op.uuid;
+                for pi_o in s.peers.len {
+                    if s.peers[pi_o].active && s.peers[pi_o].player_idx == oi && s.peers[pi_o].has_client_uuid {
+                        op_uuid = s.peers[pi_o].client_uuid;
+                        break;
+                    }
+                }
+                sk_pkt.clear();
+                bedrock_packets::encode_player_skin_full(
+                    sk_pkt,
+                    op_uuid,
+                    op.entity_id,
+                    pmgr.skins[oslot].skin_rgba,
+                    pmgr.skins[oslot].skin_width,
+                    pmgr.skins[oslot].skin_height,
+                    pmgr.skins[oslot].skin_slim,
+                    pmgr.skins[oslot].cape_rgba,
+                    pmgr.skins[oslot].cape_width,
+                    pmgr.skins[oslot].cape_height,
+                    pmgr.skins[oslot].cape_id,
+                );
+                if sk_pkt.len > 0 {
+                    send_reliable(s, peer_idx, sk_pkt);
+                }
+            }
+        }
     } else if pk_id == bedrock_packets::PK_PLAYER_AUTH_INPUT {
         handle_player_auth_input(s, peer_idx, body, w, pmgr, perms, drop_store, mobs, containers);
     } else if pk_id == bedrock_packets::PK_TEXT {

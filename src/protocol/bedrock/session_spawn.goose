@@ -223,15 +223,21 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
             g_spawn_pkt.clear();
             if player::has_skin_slot(pmgr, oi) {
                 let oslot = pmgr.players[oi].skin_slot;
-                bedrock_packets::encode_player_list_add_skin(
+                bedrock_packets::encode_player_list_add_full(
                     g_spawn_pkt,
                     op_uuid,
                     op.entity_id,
                     op.username,
+                    op.xuid,
+                    op.playfab_id,
                     pmgr.skins[oslot].skin_rgba,
                     pmgr.skins[oslot].skin_width,
                     pmgr.skins[oslot].skin_height,
                     pmgr.skins[oslot].skin_slim,
+                    pmgr.skins[oslot].cape_rgba,
+                    pmgr.skins[oslot].cape_width,
+                    pmgr.skins[oslot].cape_height,
+                    pmgr.skins[oslot].cape_id,
                 );
             } else {
                 bedrock_packets::encode_player_list_add_skin(
@@ -275,7 +281,7 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
                 let oslot = pmgr.players[oi].skin_slot;
                 if pmgr.skins[oslot].skin_rgba.len >= 16384 && pmgr.skins[oslot].skin_width > 0 && pmgr.skins[oslot].skin_height > 0 {
                     g_spawn_pkt.clear();
-                    bedrock_packets::encode_player_skin(
+                    bedrock_packets::encode_player_skin_full(
                         g_spawn_pkt,
                         op_uuid,
                         op.entity_id,
@@ -283,6 +289,10 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
                         pmgr.skins[oslot].skin_width,
                         pmgr.skins[oslot].skin_height,
                         pmgr.skins[oslot].skin_slim,
+                        pmgr.skins[oslot].cape_rgba,
+                        pmgr.skins[oslot].cape_width,
+                        pmgr.skins[oslot].cape_height,
+                        pmgr.skins[oslot].cape_id,
                     );
                     if g_spawn_pkt.len > 0 {
                         send_reliable(s, peer_idx, g_spawn_pkt);

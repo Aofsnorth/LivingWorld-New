@@ -130,32 +130,28 @@ fn encode_mob_effect(
     wrap_game_batch(out, PK_MOB_EFFECT, body);
 }
 
-// Map swing source name to Protocol 2225 ActorSwingSource enum uint8 (ActorSwingSource.json).
-fn swing_source_to_enum(swing_source: const u8[:]) -> u8, bool {
-    if swing_source.len == 0 { return 0, false; }
-    if swing_source == "build" { return 1, true; }
-    if swing_source == "mine" { return 2, true; }
-    if swing_source == "interact" { return 3, true; }
-    if swing_source == "attack" { return 4, true; }
-    if swing_source == "use_item" { return 5, true; }
-    if swing_source == "throw_item" { return 6, true; }
-    if swing_source == "drop_item" { return 7, true; }
-    if swing_source == "event" { return 8, true; }
-    return 0, true;
+// Validate Protocol 2225 ActorSwingSource string (AnimatePacketPayload.json — Cereal string enum).
+fn normalize_swing_source(swing_source: const u8[:]) -> const u8[:] {
+    if swing_source == "build" || swing_source == "mine" || swing_source == "interact"
+        || swing_source == "attack" || swing_source == "use_item"
+        || swing_source == "throw_item" || swing_source == "drop_item"
+        || swing_source == "event" || swing_source == "none" {
+        return swing_source;
+    }
+    return "none";
 }
 
 // Protocol 2225 Animate (0x2C, AnimatePacketPayload.json):
 //   ActionType(u8), EntityRuntimeID(VarUInt64), Data(f32le),
-//   Optional[SwingSource(ActorSwingSource u8)], Optional[Hand(HandSlot u8)].
+//   Optional[SwingSource(ActorSwingSource string)], Optional[Hand(HandSlot u8)].
 fn encode_animate(out: u8[>..]&, action_type: u8, runtime_id: u64, swing_source: const u8[:]) {
     var body: u8[>..] = [];
     body.push(action_type);
     codec::write_i64(body, runtime_id as! i64);
     binary::write_f32le(body, 0.0);
-    let src_enum, has_src = swing_source_to_enum(swing_source);
-    if has_src {
+    if swing_source.len > 0 {
         body.push(1);
-        body.push(src_enum);
+        codec::write_string(body, normalize_swing_source(swing_source));
     } else {
         body.push(0);
     }

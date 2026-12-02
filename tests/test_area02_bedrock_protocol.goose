@@ -155,11 +155,12 @@ fn test_animate_hand_field() {
     var body: u8[>..] = [];
     unwrap_body(batch, bedrock_packets::PK_ANIMATE, body);
     // Protocol 2225 AnimatePacketPayload:
-    //   [0]=Action(1), [1]=RuntimeID(42), [2..6]=Data(0.0f), [6]=HasSwingSource(1), [7]=SwingSource(4=Attack), [8]=HasHand(1), [9]=Hand(0=Mainhand)
-    assert(body.len == 10);
+    //   [0]=Action(1), [1]=RuntimeID(42), [2..6]=Data(0.0f), [6]=HasSwingSource(1),
+    //   [7]=len(6), [8..14]="attack", [14]=HasHand(1), [15]=Hand(0=Mainhand)
+    assert(body.len == 16);
     assert(body[0] == 1 && body[1] == 42);
-    assert(body[6] == 1 && body[7] == 4);
-    assert(body[8] == 1 && body[9] == 0);
+    assert(body[6] == 1 && body[7] == 6 && body[8..14] == "attack");
+    assert(body[14] == 1 && body[15] == 0);
 
     var crit_batch: u8[>..] = [];
     bedrock_packets::encode_animate(crit_batch, 4, 42, "");

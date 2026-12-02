@@ -40,6 +40,10 @@ const IDLE_WORLDGEN_RELEASE_NS: i64 = 3000000000; // 3 s idle threshold for Stee
 const CHUNK_EVICT_PERIOD_TICKS: i64 = 200;
 const CHUNK_EVICT_PHASE:        i64 = 107;
 const CHUNK_EVICT_KEEP_MARGIN:  i32 = 2;
+const AUTOSAVE_MAX_CHUNKS_TICK: i64 = 4;
+const AUTOSAVE_BUDGET_NS:       i64 = 4000000; // 4 ms per tick incremental autosave budget
+const EVICT_MAX_CHUNKS_TICK:    i64 = 4;
+const EVICT_BUDGET_NS:          i64 = 4000000; // 4 ms per tick incremental eviction budget
 const FIRE_RNG_SEED:            i64 = 1337;
 
 var g_projectiles = combat_sim::ProjectileStore {};
@@ -79,6 +83,7 @@ struct Runtime {
     peak_tick_work_ns:  i64                   = 0,
     evict_pending:      bool                  = false,
     autosave_pending:   bool                  = false,
+    autosave_saved_acc: i64                   = 0,
 }
 
 fn record_tick_work(rt: Runtime&, work_ns: i64) {
