@@ -397,6 +397,7 @@
 | `src/world/terrain/dimensions_nether.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/terrain/noise.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/terrain/overworld.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
+| `src/world/terrain/async_gen.goose` | Area 03: Worldgen | Squad 2: Worldgen Parity | `W13-BS06` |
 | `src/world/terrain/structures_overworld.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/weather.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
 | `src/world/weather_sleep.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
