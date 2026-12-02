@@ -102,16 +102,25 @@ fn tick_with_rules(h: HungerState&, health: f32, max_health: f32, difficulty: i3
     }
 
     // Natural regeneration when food >= 18
-    // Java 1.9+: fast regen (10 ticks, 1.5 exhaustion) when food==20 && saturation>0; else 80 ticks, 6.0 exhaustion.
-    // Bedrock Edition: no 10-tick saturation burst; always 80 ticks (4s), 6.0 exhaustion when food >= 18.
-    if natural_regeneration && h.food >= 18 && health < max_health && health > 0.0 {
+    // Vanilla Java 26.3 FoodData.tick:
+    // - Fast regen (food >= 20 && saturation > 0, !bedrock_mode): every 10 ticks,
+    //   f = min(saturation, 6.0), heal(f / 6.0), addExhaustion(f).
+    // - Normal regen (food >= 18, or Bedrock mode): every 80 ticks, heal(1.0), addExhaustion(6.0).
+    if natural_regeneration && !bedrock_mode && h.food >= 20 && h.saturation > 0.0 && health < max_health && health > 0.0 {
         h.tick_timer++;
-        let fast = !bedrock_mode && h.food == 20 && h.saturation > 0.0;
-        let interval = if fast { 10 } else { 80 };
-        if h.tick_timer >= interval {
+        if h.tick_timer >= 10 {
+            h.tick_timer = 0;
+            let f: f32 = if h.saturation > 6.0 { 6.0 } else { h.saturation };
+            res.health_delta = f / 6.0;
+            add_exhaustion(h, f);
+            res.changed = true;
+        }
+    } else if natural_regeneration && h.food >= 18 && health < max_health && health > 0.0 {
+        h.tick_timer++;
+        if h.tick_timer >= 80 {
             h.tick_timer = 0;
             res.health_delta = 1.0;
-            add_exhaustion(h, if fast { 1.5 } else { 6.0 });
+            add_exhaustion(h, 6.0);
             res.changed = true;
         }
     } else if h.food <= 0 {
