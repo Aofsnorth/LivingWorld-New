@@ -181,9 +181,13 @@ fn tick_snow_golem_trail(sg: SnowGolem&, w: world::World&, biome_temp: f32, mob_
     for i in 4 {
         let bx = floor(sg.x + offsets_x[i]) as i32;
         let bz = floor(sg.z + offsets_z[i]) as i32;
-        if world::get_block(w, bx, by, bz) == blocks::AIR
-            && blocks::is_solid(world::get_block(w, bx, by - 1, bz)) {
+        let below = world::get_block(w, bx, by - 1, bz);
+        if world::get_block(w, bx, by, bz) == blocks::AIR && blocks::is_solid(below) {
             world::set_block(w, bx, by, bz, snow_state);
+            if below == blocks::GRASS_BLOCK {
+                // Vanilla MC 26.3: grass_block[snowy=true] is state ID 8 (GRASS_BLOCK - 1).
+                world::set_block(w, bx, by - 1, bz, blocks::GRASS_BLOCK - 1);
+            }
             placed++;
         }
     }

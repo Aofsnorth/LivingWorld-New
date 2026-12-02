@@ -238,6 +238,12 @@ fn def_by_id(species_id: u8) -> MobDef {
             attack_dmg:    2.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0,
             movement_mode: MOVE_FLY, xp_drop: 1, is_arthropod: true, spawn_cat: SPAWN_CAT_CREATURE,
         },
+        MOB_SNOW_GOLEM => MobDef {
+            species_id: MOB_SNOW_GOLEM, name: "minecraft:snow_golem", max_health: 4.0,
+            width:      0.7, height: 1.9, eye_height: 1.7,
+            hostile:    false, neutral: false, move_speed: 0.20, wander_speed: 0.20, chase_speed: 0.20,
+            attack_dmg: 0.0, attack_range_sq: 100.0, attack_cooldown: 20, follow_range: 16.0, xp_drop: 0,
+        },
         _ => MobDef {
             species_id: MOB_COW, name: "minecraft:cow", max_health: 10.0,
             width:      0.9, height: 1.4, eye_height: 1.05,

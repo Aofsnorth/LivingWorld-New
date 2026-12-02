@@ -48,6 +48,7 @@ const MOB_MAGMA_CUBE:       u8 = 25;
 const MOB_WITCH:            u8 = 26;
 const MOB_PHANTOM:          u8 = 27;
 const MOB_ZOMBIFIED_PIGLIN: u8 = 28;
+const MOB_SNOW_GOLEM:       u8 = 29;
 
 const MOB_SPECIES_COUNT: i32 = 29;
 
@@ -178,6 +179,7 @@ enum MobSpecies {
     Witch,
     Phantom,
     ZombifiedPiglin,
+    SnowGolem,
 }
 
 enum AIState {
