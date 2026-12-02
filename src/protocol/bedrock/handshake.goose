@@ -172,30 +172,29 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
         }
     }
     if captured_skin.len > 0 && captured_skin.len <= 16384 {
-        for i in captured_skin.len { pmgr.players[pidx].skin_rgba.push(captured_skin[i]); }
-        pmgr.players[pidx].skin_width = captured_sw;
-        pmgr.players[pidx].skin_height = captured_sh;
-        pmgr.players[pidx].skin_slim = captured_slim;
-        pmgr.players[pidx].skin_java_pending = true;
+        let sslot = player::set_skin_rgba(pmgr, pidx, captured_skin, captured_sw, captured_sh, captured_slim);
+        if sslot >= 0 {
+            pmgr.skins[sslot].skin_java_pending = true;
+        }
     } else if captured_skin.len > 16384 && captured_sw > 0 && captured_sh > 0 {
         // Normalize HD Bedrock skins (128x128 / 256x256) to 64x64 RGBA via SkinBridge box filter
         var norm64: u8[>..] = [];
         if skinbridge::compress_bedrock_skin_rgba(captured_skin, captured_sw as i32, captured_sh as i32, norm64) && norm64.len == 16384 {
-            for i in norm64.len { pmgr.players[pidx].skin_rgba.push(norm64[i]); }
-            pmgr.players[pidx].skin_width = 64;
-            pmgr.players[pidx].skin_height = 64;
-            pmgr.players[pidx].skin_slim = captured_slim;
-            pmgr.players[pidx].skin_java_pending = true;
+            let sslot = player::set_skin_rgba(pmgr, pidx, norm64, 64, 64, captured_slim);
+            if sslot >= 0 {
+                pmgr.skins[sslot].skin_java_pending = true;
+            }
         }
     }
     if captured_cape.len > 0 && captured_cape.len <= 8192 {
-        pmgr.players[pidx].cape_rgba.clear();
-        for i in captured_cape.len { pmgr.players[pidx].cape_rgba.push(captured_cape[i]); }
-        pmgr.players[pidx].cape_width = captured_cw;
-        pmgr.players[pidx].cape_height = captured_ch;
+        let _ = player::set_cape_rgba(pmgr, pidx, captured_cape, captured_cw, captured_ch, captured_cape_id);
+    } else if captured_cape_id.len > 0 {
+        let sslot = player::ensure_skin_slot(pmgr, pidx);
+        if sslot >= 0 {
+            pmgr.skins[sslot].cape_id.clear();
+            for i in captured_cape_id.len { pmgr.skins[sslot].cape_id.push(captured_cape_id[i]); }
+        }
     }
-    pmgr.players[pidx].cape_id.clear();
-    for i in captured_cape_id.len { pmgr.players[pidx].cape_id.push(captured_cape_id[i]); }
     pmgr.players[pidx].xuid.clear();
     for i in captured_xuid.len { pmgr.players[pidx].xuid.push(captured_xuid[i]); }
     pmgr.players[pidx].playfab_id.clear();
@@ -211,8 +210,15 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     s.peers[peer_idx].player_idx = pidx;
     s.peers[peer_idx].entity_id = pmgr.players[pidx].entity_id;
     s.peers[peer_idx].logged_in = true;
+    var log_sw: u32 = 0;
+    var log_sh: u32 = 0;
+    if player::has_skin_slot(pmgr, pidx) {
+        let sslot = pmgr.players[pidx].skin_slot;
+        log_sw = pmgr.skins[sslot].skin_width;
+        log_sh = pmgr.skins[sslot].skin_height;
+    }
     var jlog: u8[>..] = [];
-    format(jlog, "Player ", uname, " joined (Bedrock from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, ", skin=", pmgr.players[pidx].skin_width, "x", pmgr.players[pidx].skin_height, ")");
+    format(jlog, "Player ", uname, " joined (Bedrock from ", s.peers[peer_idx].host, ":", s.peers[peer_idx].port, ", skin=", log_sw, "x", log_sh, ")");
     logging::info("bedrock", jlog);
     let _ = plugin::emit_actor(plugin::EventKind.PlayerJoin, uname);
 

@@ -37,53 +37,56 @@ fn sync_player_positions(
         match p.edition {
             Bedrock => {
                 if p.online {
-                    let skip_mineskin = jsrv.skin_source == "none"
-                        || (!jsrv.online_mode && jsrv.skin_source == "auto" && jsrv.port != JAVA_DEFAULT_PORT);
-                    if p.skin_java_pending && skip_mineskin {
-                        p.skin_java_pending = false;
-                    }
-                    if p.skin_java_pending && tick >= p.skin_java_next_tick && p.skin_rgba.len > 0 && p.skin_width > 0 && p.skin_height > 0 && java_present {
-                        var tval: u8[>..] = [];
-                        var tsig: u8[>..] = [];
-                        if skinbridge::upload_mineskin_png(
-                            skinbridge::g_cache,
-                            p.skin_rgba,
-                            p.skin_width as i32,
-                            p.skin_height as i32,
-                            p.skin_slim,
-                            jsrv.mineskin_api_key,
-                            tval,
-                            tsig,
-                        ) && tval.len > 0 && tval.len <= SKIN_TEX_MAX_BYTES && tsig.len <= SKIN_TEX_MAX_BYTES {
-                            p.skin_java_pending = false;
-                            p.skin_java_retries = 0;
-                            p.skin_tex_val.clear();
-                            for i in tval.len { p.skin_tex_val.push(tval[i]); }
-                            p.skin_tex_sig.clear();
-                            for i in tsig.len { p.skin_tex_sig.push(tsig[i]); }
-                            var sklog: u8[>..] = [];
-                            format(sklog, "SkinBridge uploaded Bedrock skin for ", p.username, " -> Java (val=", tval.len, ", sig=", tsig.len, ")");
-                            logging::info("crossplay", sklog);
-                            if p.java_spawned {
-                                var jref: u8[>..] = [];
-                                java_packets::encode_remove_entity(jref, p.entity_id);
-                                java_packets::encode_player_info_remove(jref, p.uuid);
-                                java_packets::encode_player_info_add(jref, p);
-                                java_packets::encode_spawn_player_entity(jref, p);
-                                java_packets::encode_player_metadata(jref, p);
-                                java_packets::encode_rotate_head(jref, p.entity_id, p.yaw);
-                                encode_java_player_equipment(jref, p);
-                                java_proto::broadcast_play(jsrv, jref);
-                            }
-                        } else {
-                            p.skin_java_retries++;
-                            if p.skin_java_retries >= SKIN_UPLOAD_MAX_RETRIES {
-                                p.skin_java_pending = false;
-                                var skerr: u8[>..] = [];
-                                format(skerr, "SkinBridge MineSkin upload failed for ", p.username, " after 3 attempts");
-                                logging::warn("crossplay", skerr);
+                    let sslot = p.skin_slot;
+                    if sslot >= 0 && sslot < pmgr.skins.len {
+                        let skip_mineskin = jsrv.skin_source == "none"
+                            || (!jsrv.online_mode && jsrv.skin_source == "auto" && jsrv.port != JAVA_DEFAULT_PORT);
+                        if pmgr.skins[sslot].skin_java_pending && skip_mineskin {
+                            pmgr.skins[sslot].skin_java_pending = false;
+                        }
+                        if pmgr.skins[sslot].skin_java_pending && tick >= pmgr.skins[sslot].skin_java_next_tick && pmgr.skins[sslot].skin_rgba.len > 0 && pmgr.skins[sslot].skin_width > 0 && pmgr.skins[sslot].skin_height > 0 && java_present {
+                            var tval: u8[>..] = [];
+                            var tsig: u8[>..] = [];
+                            if skinbridge::upload_mineskin_png(
+                                skinbridge::g_cache,
+                                pmgr.skins[sslot].skin_rgba,
+                                pmgr.skins[sslot].skin_width as i32,
+                                pmgr.skins[sslot].skin_height as i32,
+                                pmgr.skins[sslot].skin_slim,
+                                jsrv.mineskin_api_key,
+                                tval,
+                                tsig,
+                            ) && tval.len > 0 && tval.len <= SKIN_TEX_MAX_BYTES && tsig.len <= SKIN_TEX_MAX_BYTES {
+                                pmgr.skins[sslot].skin_java_pending = false;
+                                pmgr.skins[sslot].skin_java_retries = 0;
+                                pmgr.skins[sslot].skin_tex_val.clear();
+                                for i in tval.len { pmgr.skins[sslot].skin_tex_val.push(tval[i]); }
+                                pmgr.skins[sslot].skin_tex_sig.clear();
+                                for i in tsig.len { pmgr.skins[sslot].skin_tex_sig.push(tsig[i]); }
+                                var sklog: u8[>..] = [];
+                                format(sklog, "SkinBridge uploaded Bedrock skin for ", p.username, " -> Java (val=", tval.len, ", sig=", tsig.len, ")");
+                                logging::info("crossplay", sklog);
+                                if p.java_spawned {
+                                    var jref: u8[>..] = [];
+                                    java_packets::encode_remove_entity(jref, p.entity_id);
+                                    java_packets::encode_player_info_remove(jref, p.uuid);
+                                    java_packets::encode_player_info_add(jref, p);
+                                    java_packets::encode_spawn_player_entity(jref, p);
+                                    java_packets::encode_player_metadata(jref, p);
+                                    java_packets::encode_rotate_head(jref, p.entity_id, p.yaw);
+                                    encode_java_player_equipment(jref, p);
+                                    java_proto::broadcast_play(jsrv, jref);
+                                }
                             } else {
-                                p.skin_java_next_tick = tick + SKIN_UPLOAD_RETRY_TICKS;
+                                pmgr.skins[sslot].skin_java_retries++;
+                                if pmgr.skins[sslot].skin_java_retries >= SKIN_UPLOAD_MAX_RETRIES {
+                                    pmgr.skins[sslot].skin_java_pending = false;
+                                    var skerr: u8[>..] = [];
+                                    format(skerr, "SkinBridge MineSkin upload failed for ", p.username, " after 3 attempts");
+                                    logging::warn("crossplay", skerr);
+                                } else {
+                                    pmgr.skins[sslot].skin_java_next_tick = tick + SKIN_UPLOAD_RETRY_TICKS;
+                                }
                             }
                         }
                     }
@@ -189,45 +192,21 @@ fn sync_player_positions(
             Java => {
                 if p.online {
                     if !p.bedrock_spawned {
+                        let sslot = p.skin_slot;
                         var bpl: u8[>..] = [];
-                        bedrock_packets::encode_player_list_add_full(
-                            bpl,
-                            p.uuid,
-                            p.entity_id,
-                            p.username,
-                            p.xuid,
-                            p.playfab_id,
-                            p.skin_rgba,
-                            p.skin_width,
-                            p.skin_height,
-                            p.skin_slim,
-                            p.cape_rgba,
-                            p.cape_width,
-                            p.cape_height,
-                            p.cape_id,
-                        );
+                        if sslot >= 0 && sslot < pmgr.skins.len {
+                            bedrock_packets::encode_player_list_add_full(bpl, p.uuid, p.entity_id, p.username, p.xuid, p.playfab_id, pmgr.skins[sslot].skin_rgba, pmgr.skins[sslot].skin_width, pmgr.skins[sslot].skin_height, pmgr.skins[sslot].skin_slim, pmgr.skins[sslot].cape_rgba, pmgr.skins[sslot].cape_width, pmgr.skins[sslot].cape_height, pmgr.skins[sslot].cape_id);
+                        } else {
+                            bedrock_packets::encode_player_list_add_full(bpl, p.uuid, p.entity_id, p.username, p.xuid, p.playfab_id, "", 0, 0, false, "", 0, 0, "");
+                        }
                         bedrock_proto::broadcast_game_packet(bsrv, bpl);
                         var bap: u8[>..] = [];
                         bedrock_packets::encode_add_player(bap, p.uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.gamemode);
                         bedrock_proto::broadcast_game_packet(bsrv, bap);
-                        if p.skin_rgba.len > 0 && p.skin_width > 0 && p.skin_height > 0 {
+                        if sslot >= 0 && sslot < pmgr.skins.len && pmgr.skins[sslot].skin_rgba.len > 0 && pmgr.skins[sslot].skin_width > 0 && pmgr.skins[sslot].skin_height > 0 {
                             var bsk: u8[>..] = [];
-                            bedrock_packets::encode_player_skin_full(
-                                bsk,
-                                p.uuid,
-                                p.entity_id,
-                                p.skin_rgba,
-                                p.skin_width,
-                                p.skin_height,
-                                p.skin_slim,
-                                p.cape_rgba,
-                                p.cape_width,
-                                p.cape_height,
-                                p.cape_id,
-                            );
-                            if bsk.len > 0 {
-                                bedrock_proto::broadcast_game_packet(bsrv, bsk);
-                            }
+                            bedrock_packets::encode_player_skin_full(bsk, p.uuid, p.entity_id, pmgr.skins[sslot].skin_rgba, pmgr.skins[sslot].skin_width, pmgr.skins[sslot].skin_height, pmgr.skins[sslot].skin_slim, pmgr.skins[sslot].cape_rgba, pmgr.skins[sslot].cape_width, pmgr.skins[sslot].cape_height, pmgr.skins[sslot].cape_id);
+                            if bsk.len > 0 { bedrock_proto::broadcast_game_packet(bsrv, bsk); }
                         }
                         var bad: u8[>..] = [];
                         bedrock_packets::encode_set_actor_data_player(

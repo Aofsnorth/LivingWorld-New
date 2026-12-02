@@ -224,46 +224,48 @@ fn handle_bedrock_player_skin(s: Server&, peer_idx: i64, body: const u8[:], pmgr
     var cape_rgba: u8[>..] = [];
     let sw, sh, slim, cw, ch, ok_sk = bedrock_packets::decode_player_skin_with_cape(body, rgba, cape_rgba);
     if ok_sk && sw > 0 && sh > 0 && rgba.len > 0 {
-        pmgr.players[pidx].skin_rgba.clear();
+        let sslot = player::ensure_skin_slot(pmgr, pidx);
+        if sslot < 0 { return; }
+        pmgr.skins[sslot].skin_rgba.clear();
         var final_w = sw;
         var final_h = sh;
         if rgba.len <= 16384 {
-            for b in rgba { pmgr.players[pidx].skin_rgba.push(b); }
+            let _ = player::set_skin_rgba(pmgr, pidx, rgba, sw, sh, slim);
         } else {
             var norm64: u8[>..] = [];
             if skinbridge::compress_bedrock_skin_rgba(rgba, sw as i32, sh as i32, norm64) && norm64.len == 16384 {
-                for b in norm64 { pmgr.players[pidx].skin_rgba.push(b); }
+                let _ = player::set_skin_rgba(pmgr, pidx, norm64, 64, 64, slim);
                 final_w = 64;
                 final_h = 64;
             }
         }
         if cw > 0 && ch > 0 && cape_rgba.len > 0 && cape_rgba.len <= 8192 {
-            pmgr.players[pidx].cape_rgba.clear();
-            for b in cape_rgba { pmgr.players[pidx].cape_rgba.push(b); }
-            pmgr.players[pidx].cape_width = cw;
-            pmgr.players[pidx].cape_height = ch;
+            pmgr.skins[sslot].cape_rgba.clear();
+            for b in cape_rgba { pmgr.skins[sslot].cape_rgba.push(b); }
+            pmgr.skins[sslot].cape_width = cw;
+            pmgr.skins[sslot].cape_height = ch;
         }
-        if pmgr.players[pidx].skin_rgba.len > 0 {
-            pmgr.players[pidx].skin_width = final_w;
-            pmgr.players[pidx].skin_height = final_h;
-            pmgr.players[pidx].skin_slim = slim;
-            pmgr.players[pidx].skin_java_pending = true;
-            pmgr.players[pidx].skin_java_retries = 0;
-            pmgr.players[pidx].skin_java_next_tick = 0;
+        if pmgr.skins[sslot].skin_rgba.len > 0 {
+            pmgr.skins[sslot].skin_width = final_w;
+            pmgr.skins[sslot].skin_height = final_h;
+            pmgr.skins[sslot].skin_slim = slim;
+            pmgr.skins[sslot].skin_java_pending = true;
+            pmgr.skins[sslot].skin_java_retries = 0;
+            pmgr.skins[sslot].skin_java_next_tick = 0;
             let sk_uuid = if s.peers[peer_idx].has_client_uuid { s.peers[peer_idx].client_uuid } else { pmgr.players[pidx].uuid };
             var spkt: u8[>..] = [];
             bedrock_packets::encode_player_skin_full(
                 spkt,
                 sk_uuid,
                 pmgr.players[pidx].entity_id,
-                pmgr.players[pidx].skin_rgba,
+                pmgr.skins[sslot].skin_rgba,
                 final_w,
                 final_h,
                 slim,
-                pmgr.players[pidx].cape_rgba,
-                pmgr.players[pidx].cape_width,
-                pmgr.players[pidx].cape_height,
-                pmgr.players[pidx].cape_id,
+                pmgr.skins[sslot].cape_rgba,
+                pmgr.skins[sslot].cape_width,
+                pmgr.skins[sslot].cape_height,
+                pmgr.skins[sslot].cape_id,
             );
             broadcast_game_packet_except(s, peer_idx, spkt);
         }
