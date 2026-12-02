@@ -13,6 +13,7 @@ import lw.gameplay.permission;
 import lw.gameplay.container;
 import lw.core.auth;
 import lw.protocol.codec;
+import lw.protocol.blockconv;
 import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
 
@@ -2275,11 +2276,217 @@ fn test_w13b_02_bs07_wire_drift_fixes() {
     assert(!ok_oob);
 }
 
+fn decode_paletted_storage_layer(
+    buf:     const u8[:],
+    off_in:  i64,
+    out_rid: u32[4096]&,
+) -> i64, u8, i32 {
+    assert(off_in < buf.len);
+    let hdr = buf[off_in];
+    assert((hdr & 1) == 1); // runtime/network palette flag
+    let bpb: u8 = hdr >> 1;
+    var off = off_in + 1;
+    if bpb == 0 {
+        let rid_i, nr, okr = codec::read_zigzag32(buf, off);
+        assert(okr);
+        off += nr;
+        let rid = rid_i as! u32;
+        for i in 4096 { out_rid[i] = rid; }
+        return off, 0, 1;
+    }
+
+    let bpb_i = bpb as i64;
+    assert(bpb == 1 || bpb == 2 || bpb == 3 || bpb == 4 || bpb == 5 || bpb == 6 || bpb == 8 || bpb == 16);
+    let per_word: i64 = 32 / bpb_i;
+    let word_cnt: i64 = (4096 + per_word - 1) / per_word;
+    let words_off = off;
+    off += word_cnt * 4;
+    assert(off <= buf.len);
+
+    let plen, np, okp = codec::read_zigzag32(buf, off);
+    assert(okp && plen > 0);
+    off += np;
+    var pal: u32[>..] = [];
+    for _ in plen {
+        let r_i, nri, okri = codec::read_zigzag32(buf, off);
+        assert(okri);
+        off += nri;
+        pal.push(r_i as! u32);
+    }
+
+    let mask: u32 = ((1 as u32) << bpb) - 1;
+    var bi: i64 = 0;
+    for wi in word_cnt {
+        let word, okw = binary::read_u32le(buf, words_off + wi * 4);
+        assert(okw);
+        var bit: u32 = 0;
+        var k:   i64 = 0;
+        while k < per_word && bi < 4096 {
+            let pidx = ((word >> bit) & mask) as i64;
+            assert(pidx >= 0 && pidx < pal.len);
+            out_rid[bi] = pal[pidx];
+            bi++;
+            bit += bpb;
+            k++;
+        }
+        // Verify all unused MSB padding bits in each 32-bit word are strictly 0.
+        if bit < 32 {
+            assert((word >> bit) == 0);
+        }
+    }
+    assert(bi == 4096);
+    return off, bpb, plen;
+}
+
+fn verify_subchunk_v9_exact(
+    c:            chunk::Chunk&,
+    section_idx:  i32,
+    expected_bpb: u8,
+) {
+    var raw: u8[>..] = [];
+    bedrock_packets::encode_subchunk_v9(raw, c, section_idx);
+    let base_y = chunk::MIN_Y + section_idx * 16;
+    assert(raw.len >= 5);
+    assert(raw[0] == bedrock_packets::SUBCHUNK_STORAGE_V9);
+    let num_layers = raw[1];
+    assert(num_layers == 1 || num_layers == 2);
+    assert((raw[2] as! i8) == ((base_y >> 4) as i8));
+
+    var dec_l0: u32[4096] = [0; 4096];
+    let off1, bpb0, _ = decode_paletted_storage_layer(raw, 3, dec_l0);
+    if expected_bpb != 255 {
+        assert(bpb0 == expected_bpb);
+    }
+
+    var dec_l1: u32[4096] = [0; 4096];
+    var off_end = off1;
+    if num_layers == 2 {
+        let off2, _, _ = decode_paletted_storage_layer(raw, off1, dec_l1);
+        off_end = off2;
+    }
+
+    let water_rid = blockconv::still_water_rid();
+    let air_rid = blockconv::air_rid();
+    var any_wl = false;
+    var expected_ba: i64 = 0;
+    var wi:          i64 = 0;
+    for lx in 16 {
+        for lz in 16 {
+            for dy in 16 {
+                let st = chunk::get_block(c, lx as i32, base_y + (dy as i32), lz as i32);
+                let exp_rid = blockconv::canonical_to_bedrock(st);
+                assert(dec_l0[wi] == exp_rid);
+                let is_wl = blockconv::bedrock_is_waterlogged(st);
+                if is_wl { any_wl = true; }
+                if num_layers == 2 {
+                    assert(dec_l1[wi] == (if is_wl { water_rid } else { air_rid }));
+                } else {
+                    assert(!is_wl);
+                }
+                if st >= bedrock_packets::BLOCK_ACTOR_MIN_STATE && bedrock_packets::bedrock_block_actor_id(st).len > 0 {
+                    expected_ba++;
+                }
+                wi++;
+            }
+        }
+    }
+    assert(any_wl == (num_layers == 2));
+    if expected_ba == 0 {
+        assert(off_end == raw.len);
+    } else {
+        assert(off_end < raw.len);
+    }
+}
+
+fn test_subchunk_v9_adaptive_bpb_wire_roundtrip() {
+    // 1. Uniform all-air fast path (0 bpb, exact 7-byte payload).
+    var c_uni = chunk::Chunk {};
+    var air_raw: u8[>..] = [];
+    bedrock_packets::encode_subchunk_v9(air_raw, c_uni, 8);
+    assert(air_raw.len == 7 && air_raw[0] == 9 && air_raw[1] == 1 && air_raw[2] == 4 && air_raw[3] == 1);
+    verify_subchunk_v9_exact(c_uni, 8, 0);
+
+    // 2. Verify every Bedrock 26.66 adaptive bpb tier: 1, 2, 3, 4, 5, 6, 8, and 16 bpb.
+    //    Pick canonical states whose Bedrock RIDs are distinct and non-waterlogged / non-actor.
+    var distinct_states: u16[>..] = [];
+    var seen_rids:       u32[>..] = [];
+    var cand:            u16      = 0;
+    while distinct_states.len < 300 && cand < 20000 {
+        if !blockconv::bedrock_is_waterlogged(cand)
+            && (cand < bedrock_packets::BLOCK_ACTOR_MIN_STATE || bedrock_packets::bedrock_block_actor_id(cand).len == 0)
+        {
+            let rid = blockconv::canonical_to_bedrock(cand);
+            var dup = false;
+            for r in seen_rids {
+                if r == rid {
+                    dup = true;
+                    break;
+                }
+            }
+            if !dup {
+                seen_rids.push(rid);
+                distinct_states.push(cand);
+            }
+        }
+        cand++;
+    }
+    assert(distinct_states.len == 300);
+
+    let counts:   i64[8] = [2, 4, 8, 16, 32, 64, 256, 300];
+    let exp_bpbs: u8[8]  = [1, 2, 3, 4, 5, 6, 8, 16];
+    for ti in 8 {
+        var ct = chunk::Chunk {};
+        let cnt = counts[ti];
+        let base_y = chunk::MIN_Y;
+        var wi: i64 = 0;
+        for lx in 16 {
+            for lz in 16 {
+                for dy in 16 {
+                    let st = distinct_states[(wi * 17 + ti) % cnt];
+                    chunk::set_block(ct, lx as i32, base_y + (dy as i32), lz as i32, st);
+                    wi++;
+                }
+            }
+        }
+        verify_subchunk_v9_exact(ct, 0, exp_bpbs[ti]);
+    }
+
+    // 3. Combined non-uniform section with waterlogged block (Layer 1) + BlockActor NBT (Chest + Bed).
+    var wl_state: u16 = 0;
+    var sc:       u16 = 1;
+    while sc < 20000 {
+        if blockconv::bedrock_is_waterlogged(sc) {
+            wl_state = sc;
+            break;
+        }
+        sc++;
+    }
+    assert(wl_state != 0);
+    var c_mix = chunk::Chunk { cx: 2, cz: -3 };
+    chunk::set_block(c_mix, 0, 0, 0, distinct_states[1]);
+    chunk::set_block(c_mix, 3, 5, 7, wl_state);
+    chunk::set_block(c_mix, 15, 15, 15, wl_state);
+    chunk::set_block(c_mix, 4, 2, 6, 5543); // Chest (BlockActor)
+    chunk::set_block(c_mix, 9, 10, 11, 2030); // White Bed (BlockActor with color)
+    verify_subchunk_v9_exact(c_mix, 4, 3);
+    var mix_raw: u8[>..] = [];
+    bedrock_packets::encode_subchunk_v9(mix_raw, c_mix, 4);
+    assert(has_bytes(mix_raw, "Chest") && has_bytes(mix_raw, "Bed"));
+
+    // 4. Full Overworld chunk (5, 7) 24-section roundtrip verification (98,304 blocks).
+    var ow = chunk::Chunk {};
+    terrain::generate_overworld(ow, 12345, 5, 7);
+    for sec in chunk::SECTIONS {
+        verify_subchunk_v9_exact(ow, sec, 255);
+    }
+}
+
 fn run_all() {
     test_start_game_2666_layout();
     test_start_game_2225_schema_difftest();
     test_level_chunk_client_biome_update_flag();
     test_level_chunk_and_subchunk_2225_schema_difftest();
+    test_subchunk_v9_adaptive_bpb_wire_roundtrip();
     test_move_player_2225_schema_difftest();
     test_player_auth_input_2225_schema_difftest();
     test_inventory_transaction_and_slot_2225_schema_difftest();
