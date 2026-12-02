@@ -85,7 +85,7 @@ fn tick_world_phase(
         let _ = falling::spawn_due_from_world(g_falling, w);
     }
     if w.due_redstone.len > 0 {
-        let _ = redstone::tick_scheduled(w);
+        let _ = redstone::tick_scheduled_with_containers(w, containers);
     }
     if w.due_fluids.len > 0 {
         let _ = fluid::tick_scheduled(w);
@@ -106,6 +106,9 @@ fn tick_world_phase(
     }
     if containers.furnaces.len > 0 {
         let _ = container::tick_furnaces(containers);
+    }
+    if containers.hoppers.len > 0 {
+        let _ = redstone::tick_all_hoppers_with_redstone(w, containers);
     }
 }
 
