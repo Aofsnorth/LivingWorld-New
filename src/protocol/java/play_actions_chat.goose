@@ -5,6 +5,7 @@ import std;
 import math;
 import core.net;
 import core.logging;
+import gameplay.blocks;
 import gameplay.permission;
 import command.command;
 import plugin.plugin;
@@ -20,6 +21,26 @@ import protocol.java.play_actions_quickmove;
 
 const TP_GRACE_NS_COMMAND: i64 = 1000000000;
 const TP_ID_COMMAND:       i32 = 2;
+
+struct PendingFallingSummon {
+    x:           i32,
+    y:           i32,
+    z:           i32,
+    block_state: u16,
+}
+
+var g_pending_falling_summons: PendingFallingSummon[>..] = [];
+
+fn has_pending_falling_summons() -> bool {
+    return g_pending_falling_summons.len > 0;
+}
+
+fn drain_pending_falling_summons(out: PendingFallingSummon[>..]&) {
+    for item in g_pending_falling_summons {
+        out.push(item);
+    }
+    g_pending_falling_summons.clear();
+}
 
 fn handle_java_chat_msg(s: Server&, c: JavaConn&, payload: const u8[:]) {
     let msg, _, ok = codec::read_string(payload, 0, 256);
@@ -122,7 +143,19 @@ fn handle_java_chat_cmd(
     if res.ok {
         match res.action {
             SummonMob => {
-                let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                if res.target_name == "falling_block" {
+                    let bstate = if res.block_id != blocks::AIR { res.block_id } else { blocks::SAND };
+                    if g_pending_falling_summons.len < 64 {
+                        g_pending_falling_summons.push(PendingFallingSummon {
+                            x:           floor(res.fx) as i32,
+                            y:           floor(res.fy) as i32,
+                            z:           floor(res.fz) as i32,
+                            block_state: bstate,
+                        });
+                    }
+                } else {
+                    let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                }
             },
             SetBlock => {
                 if w.block_changes.len > 0 {

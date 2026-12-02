@@ -2,15 +2,18 @@
 namespace server;
 
 import std;
+import math;
 import core.version;
 import core.logging;
 import core.net;
+import gameplay.blocks;
 import gameplay.permission;
 import gameplay.container;
 import gameplay.anticheat;
 import command.command;
 import world.world;
 import world.terrain;
+import entity.falling;
 import entity.player;
 import entity.mob;
 import protocol.java;
@@ -75,7 +78,13 @@ fn apply_console_command_result(
                 w.block_changes.clear();
             },
             SummonMob => {
-                let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                if res.target_name == "falling_block" {
+                    let bstate = if res.block_id != blocks::AIR { res.block_id } else { blocks::SAND };
+                    let _ = falling::spawn(g_falling, floor(res.fx) as i32, floor(res.fy) as i32, floor(res.fz) as i32, bstate);
+                    crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
+                } else {
+                    let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                }
             },
             OpChange => {
                 crossplay::sync_player_op_change(java_srv, rt.bedrock_srv, players, res.target_name, res.arg_i32 as u8, res.extra_text);
@@ -91,6 +100,13 @@ fn apply_console_command_result(
 // Authoritative command-effect phase after polling and before ordinary vitals
 // snapshots. The Java adapter only publishes the accepted domain transitions.
 fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::Manager&, simulate: bool) {
+    if java_proto::has_pending_falling_summons() {
+        var pending: java_proto::PendingFallingSummon[>..] = [];
+        java_proto::drain_pending_falling_summons(pending);
+        for pf in pending {
+            let _ = falling::spawn(g_falling, pf.x, pf.y, pf.z, pf.block_state);
+        }
+    }
     if players.players.len == 0 { return; }
     for &p in players.players {
         let state .= p.command_instant_health;
