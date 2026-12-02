@@ -13,6 +13,7 @@ import entity.player;
 import gameplay.experience;
 import command.advancement;
 import command.advancement_data;
+import command.cmd_player_meta;
 import command.gamerule;
 
 const GAMEMODE_SPECTATOR:        u8  = 3;
@@ -25,6 +26,8 @@ const TICKS_PER_SECOND:          i32 = 20;
 const NS_PER_MS:                 i64 = 1000000;
 const BEDROCK_EFFECT_ACT_ADD:    u8  = 1;
 const BEDROCK_EFFECT_ACT_REMOVE: u8  = 3;
+
+var g_sync_recipe_advs: command::RecipeAdvEvent[>..] = [];
 
 // Server-authoritative cross-edition player-vs-player horizontal push
 // (20Hz, radius=0.9, vertical=1.8, strength=0.14, max=0.15, grounded players only).
@@ -199,10 +202,40 @@ fn flush_advancement_notifications(
     bsrv: bedrock_proto::Server&,
     pmgr: player::Manager&,
 ) {
-    if !command::has_pending_notifications(command::g_advancements) { return; }
+    let has_std = command::has_pending_notifications(command::g_advancements);
+    let has_recipe = command::has_pending_recipe_advancements();
+    if !has_std && !has_recipe { return; }
     let j_active = has_active_java(jsrv);
     let b_active = has_active_bedrock(bsrv);
     let now_ms = clock_ns() / NS_PER_MS;
+
+    if has_recipe {
+        for &p in pmgr.players {
+            if !p.online || p.username.len == 0 { continue; }
+            command::take_pending_recipe_advancements(p.username, g_sync_recipe_advs);
+            if g_sync_recipe_advs.len == 0 { continue; }
+            match p.edition {
+                Java => {
+                    for &c in jsrv.conns {
+                        if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.entity_id == p.entity_id {
+                            g_sync_jpkt.clear();
+                            for ev in g_sync_recipe_advs {
+                                java_packets::encode_update_advancements_recipe(g_sync_jpkt, ev.adv_id, ev.granted, now_ms);
+                            }
+                            if g_sync_jpkt.len > 0 {
+                                java_proto::send_conn(c, g_sync_jpkt);
+                            }
+                            break;
+                        }
+                    }
+                },
+                Bedrock => {},
+            }
+            g_sync_recipe_advs.clear();
+        }
+    }
+
+    if !has_std { return; }
 
     for &p in pmgr.players {
         if !p.online || p.username.len == 0 { continue; }
