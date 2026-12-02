@@ -8,16 +8,25 @@ import command.parser;
 import command.advancement_data;
 
 struct PlayerAdvancements {
-    username:      u8[..32] = "",
-    mask_lo:       u64      = 0,
-    mask_hi:       u64      = 0,
-    pending_lo:    u64      = 0,
-    pending_hi:    u64      = 0,
-    trigger_count: i32      = 0,
+    username:          u8[..32] = "",
+    mask_lo:           u64      = 0,
+    mask_hi:           u64      = 0,
+    pending_lo:        u64      = 0,
+    pending_hi:        u64      = 0,
+    pending_revoke_lo: u64      = 0,
+    pending_revoke_hi: u64      = 0,
+    trigger_count:     i32      = 0,
+}
+
+struct CriterionProgress {
+    username:  u8[..32] = "",
+    adv_idx:   i32      = -1,
+    criterion: u8[..48] = "",
 }
 
 root struct AdvancementStore {
     players:         PlayerAdvancements[>..] = [],
+    criteria:        CriterionProgress[>..]  = [],
     pending_players: i32                     = 0,
 }
 
@@ -25,11 +34,21 @@ var g_advancements = AdvancementStore {};
 
 fn reset_advancements() {
     g_advancements.players.clear();
+    g_advancements.criteria.clear();
     g_advancements.pending_players = 0;
 }
 
 fn has_pending_notifications(store: AdvancementStore&) -> bool {
     return store.pending_players > 0;
+}
+
+fn has_pending_revokes(store: AdvancementStore&) -> bool {
+    for i in store.players.len {
+        if store.players[i].pending_revoke_lo != 0 || store.players[i].pending_revoke_hi != 0 {
+            return true;
+        }
+    }
+    return false;
 }
 
 fn find_advancement_index(raw_id: const u8[:]) -> i64 {
@@ -126,6 +145,18 @@ fn adv_take_pending(store: AdvancementStore&, username: const u8[:]) -> u64, u64
     return plo, phi;
 }
 
+fn adv_take_pending_revokes(store: AdvancementStore&, username: const u8[:]) -> u64, u64 {
+    let pidx = find_adv_player_index(store, username);
+    if pidx < 0 { return 0, 0; }
+    let rlo = store.players[pidx].pending_revoke_lo;
+    let rhi = store.players[pidx].pending_revoke_hi;
+    if rlo != 0 || rhi != 0 {
+        store.players[pidx].pending_revoke_lo = 0;
+        store.players[pidx].pending_revoke_hi = 0;
+    }
+    return rlo, rhi;
+}
+
 fn adv_has(store: AdvancementStore&, username: const u8[:], adv_id: const u8[:]) -> bool {
     let aidx = find_advancement_index(adv_id);
     if aidx < 0 { return false; }
@@ -211,13 +242,47 @@ fn adv_mode_masks(mode: const u8[:], adv_idx: i64) -> u64, u64, bool {
     return 0, 0, false;
 }
 
-// Grant or revoke a 128-bit mask of advancements for one player; queues newly granted bits in pending.
+// Return number of advancements targeted by a vanilla /advancement mode.
+fn adv_mode_count(mode: const u8[:], adv_idx: i64) -> i32 {
+    let lo, hi, ok = adv_mode_masks(mode, adv_idx);
+    if !ok { return 0; }
+    return adv_popcount(lo, hi);
+}
+
+fn copy_crit_48(dst: u8[..48]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 48 { src.len } else { 48 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn adv_clear_criteria_for_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi: u64) {
+    if lo == 0 && hi == 0 { return; }
+    var i: i64 = 0;
+    while i < store.criteria.len {
+        let idx = store.criteria[i].adv_idx as i64;
+        if eq_ci(store.criteria[i].username, username) && adv_has_bit(lo, hi, idx) {
+            let last = store.criteria.len - 1;
+            if i != last {
+                store.criteria[i] = store.criteria[last];
+            }
+            let _ = store.criteria.pop();
+        } else {
+            i++;
+        }
+    }
+}
+
+// Grant or revoke a 128-bit mask of advancements for one player; queues newly granted bits in pending
+// and newly revoked bits in pending_revoke, clamping to valid 0..ADV_COUNT-1 bits.
 fn adv_apply_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi: u64, granting: bool) -> i32 {
     let pidx = ensure_adv_player(store, username);
+    let all_lo, all_hi = adv_all_masks();
+    let clo = lo & all_lo;
+    let chi = hi & all_hi;
     let prev_lo = store.players[pidx].mask_lo;
     let prev_hi = store.players[pidx].mask_hi;
-    let next_lo = if granting { prev_lo | lo } else { prev_lo & (~lo) };
-    let next_hi = if granting { prev_hi | hi } else { prev_hi & (~hi) };
+    let next_lo = if granting { prev_lo | clo } else { prev_lo & (~clo) };
+    let next_hi = if granting { prev_hi | chi } else { prev_hi & (~chi) };
     let diff_lo = prev_lo ^ next_lo;
     let diff_hi = prev_hi ^ next_hi;
     store.players[pidx].mask_lo = next_lo;
@@ -226,9 +291,15 @@ fn adv_apply_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi:
     if granting {
         store.players[pidx].pending_lo = store.players[pidx].pending_lo | diff_lo;
         store.players[pidx].pending_hi = store.players[pidx].pending_hi | diff_hi;
+        store.players[pidx].pending_revoke_lo = store.players[pidx].pending_revoke_lo & (~diff_lo);
+        store.players[pidx].pending_revoke_hi = store.players[pidx].pending_revoke_hi & (~diff_hi);
     } else {
         store.players[pidx].pending_lo = store.players[pidx].pending_lo & (~diff_lo);
         store.players[pidx].pending_hi = store.players[pidx].pending_hi & (~diff_hi);
+        store.players[pidx].pending_revoke_lo = store.players[pidx].pending_revoke_lo | diff_lo;
+        store.players[pidx].pending_revoke_hi = store.players[pidx].pending_revoke_hi | diff_hi;
+        // Also clear partial/stored criterion progress on all targeted revoked advancements.
+        adv_clear_criteria_for_masks(store, username, clo, chi);
     }
     let now_pending = store.players[pidx].pending_lo != 0 || store.players[pidx].pending_hi != 0;
     if !had_pending && now_pending {
@@ -237,6 +308,282 @@ fn adv_apply_masks(store: AdvancementStore&, username: const u8[:], lo: u64, hi:
         store.pending_players--;
     }
     return adv_popcount(diff_lo, diff_hi);
+}
+
+// =============================================================================
+// Per-Criterion Progress Tracking (Java 26.3 /advancement ... only <adv> <criterion>)
+// =============================================================================
+
+// Number of criteria defined for an advancement in Java 26.3.
+fn adv_criterion_count(adv_idx: i64) -> i32 {
+    if adv_idx < 0 || adv_idx >= ADV_COUNT { return 0; }
+    if adv_idx == 4 || adv_idx == 11 { return 4; } // story/obtain_armor, story/shiny_gear (any_of 4 pieces)
+    if adv_idx == 26 { return 5; }                 // nether/explore_nether (all_of 5 nether biomes)
+    if adv_idx == 27 { return 4; }                 // nether/netherite_armor (all_of 4 netherite pieces)
+    if adv_idx == 48 { return 2; }                 // adventure/root (any_of killed_something / killed_by_something)
+    return 1;
+}
+
+// Whether all criteria must be granted to complete the advancement (false = any_of).
+fn adv_requires_all_criteria(adv_idx: i64) -> bool {
+    if adv_idx == 4 || adv_idx == 11 || adv_idx == 48 { return false; }
+    return true;
+}
+
+// Canonical Java 26.3 criterion name for (adv_idx, crit_idx).
+fn adv_criterion_name(adv_idx: i64, crit_idx: i32) -> const u8[:] {
+    if adv_idx < 0 || adv_idx >= ADV_COUNT || crit_idx < 0 { return ""; }
+    if adv_idx == 0 && crit_idx == 0 { return "crafting_table"; }
+    if adv_idx == 1 && crit_idx == 0 { return "get_stone"; }
+    if adv_idx == 3 && crit_idx == 0 { return "iron"; }
+    if adv_idx == 4 {
+        if crit_idx == 0 { return "iron_helmet"; }
+        if crit_idx == 1 { return "iron_chestplate"; }
+        if crit_idx == 2 { return "iron_leggings"; }
+        if crit_idx == 3 { return "iron_boots"; }
+        return "";
+    }
+    if adv_idx == 9 && crit_idx == 0 { return "diamond"; }
+    if adv_idx == 11 {
+        if crit_idx == 0 { return "diamond_helmet"; }
+        if crit_idx == 1 { return "diamond_chestplate"; }
+        if crit_idx == 2 { return "diamond_leggings"; }
+        if crit_idx == 3 { return "diamond_boots"; }
+        return "";
+    }
+    if adv_idx == 26 {
+        if crit_idx == 0 { return "minecraft:nether_wastes"; }
+        if crit_idx == 1 { return "minecraft:soul_sand_valley"; }
+        if crit_idx == 2 { return "minecraft:crimson_forest"; }
+        if crit_idx == 3 { return "minecraft:warped_forest"; }
+        if crit_idx == 4 { return "minecraft:basalt_deltas"; }
+        return "";
+    }
+    if adv_idx == 27 {
+        if crit_idx == 0 { return "netherite_helmet"; }
+        if crit_idx == 1 { return "netherite_chestplate"; }
+        if crit_idx == 2 { return "netherite_leggings"; }
+        if crit_idx == 3 { return "netherite_boots"; }
+        return "";
+    }
+    if adv_idx == 40 && crit_idx == 0 { return "killed_dragon"; }
+    if adv_idx == 48 {
+        if crit_idx == 0 { return "killed_something"; }
+        if crit_idx == 1 { return "killed_by_something"; }
+        return "";
+    }
+    if crit_idx == 0 { return "completed"; }
+    return "";
+}
+
+fn adv_is_valid_criterion(adv_idx: i64, criterion: const u8[:]) -> bool {
+    let cnt = adv_criterion_count(adv_idx);
+    for i in cnt {
+        if adv_criterion_name(adv_idx, i) == criterion {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn adv_find_criterion_row(store: AdvancementStore&, username: const u8[:], adv_idx: i64, criterion: const u8[:]) -> i64 {
+    for i in store.criteria.len {
+        if store.criteria[i].adv_idx == adv_idx as i32
+            && eq_ci(store.criteria[i].username, username)
+            && store.criteria[i].criterion == criterion
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn adv_granted_criteria_count(store: AdvancementStore&, username: const u8[:], adv_idx: i64) -> i32 {
+    if adv_idx < 0 || adv_idx >= ADV_COUNT { return 0; }
+    let pidx = find_adv_player_index(store, username);
+    if pidx < 0 { return 0; }
+    var rows: i32 = 0;
+    for i in store.criteria.len {
+        if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, username) {
+            rows++;
+        }
+    }
+    if rows > 0 { return rows; }
+    if adv_has_bit(store.players[pidx].mask_lo, store.players[pidx].mask_hi, adv_idx) {
+        return adv_criterion_count(adv_idx);
+    }
+    return 0;
+}
+
+fn adv_has_criterion(store: AdvancementStore&, username: const u8[:], adv_idx: i64, criterion: const u8[:]) -> bool {
+    if !adv_is_valid_criterion(adv_idx, criterion) { return false; }
+    if adv_find_criterion_row(store, username, adv_idx, criterion) >= 0 { return true; }
+    let pidx = find_adv_player_index(store, username);
+    if pidx < 0 { return false; }
+    if !adv_has_bit(store.players[pidx].mask_lo, store.players[pidx].mask_hi, adv_idx) { return false; }
+    // Completed via whole-advancement grant without individual rows -> all criteria granted.
+    for i in store.criteria.len {
+        if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, username) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn adv_grant_criterion(store: AdvancementStore&, username: const u8[:], adv_idx: i64, criterion: const u8[:]) -> bool {
+    if !adv_is_valid_criterion(adv_idx, criterion) { return false; }
+    let _ = ensure_adv_player(store, username);
+    if adv_has_criterion(store, username, adv_idx, criterion) { return false; }
+    var row = CriterionProgress {};
+    row.username = lower_copy32(username);
+    row.adv_idx = adv_idx as i32;
+    copy_crit_48(row.criterion, criterion);
+    store.criteria.push(row);
+
+    let granted = adv_granted_criteria_count(store, username, adv_idx);
+    let need = if adv_requires_all_criteria(adv_idx) { adv_criterion_count(adv_idx) } else { 1 };
+    if granted >= need {
+        let blo, bhi = adv_bit_at(adv_idx);
+        let _ = adv_apply_masks(store, username, blo, bhi, true);
+    }
+    return true;
+}
+
+fn adv_revoke_criterion(store: AdvancementStore&, username: const u8[:], adv_idx: i64, criterion: const u8[:]) -> bool {
+    if !adv_is_valid_criterion(adv_idx, criterion) { return false; }
+    let pidx = find_adv_player_index(store, username);
+    if pidx < 0 { return false; }
+    var row_idx = adv_find_criterion_row(store, username, adv_idx, criterion);
+    if row_idx < 0 {
+        // If completed as a whole advancement with no explicit criterion rows, materialize remaining criteria.
+        if !adv_has_bit(store.players[pidx].mask_lo, store.players[pidx].mask_hi, adv_idx) {
+            return false;
+        }
+        var has_any_row = false;
+        for i in store.criteria.len {
+            if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, username) {
+                has_any_row = true;
+                break;
+            }
+        }
+        if has_any_row { return false; }
+        let cnt = adv_criterion_count(adv_idx);
+        for ci in cnt {
+            let cname = adv_criterion_name(adv_idx, ci);
+            if cname != criterion {
+                var row = CriterionProgress {};
+                row.username = lower_copy32(username);
+                row.adv_idx = adv_idx as i32;
+                copy_crit_48(row.criterion, cname);
+                store.criteria.push(row);
+            }
+        }
+    } else {
+        let last = store.criteria.len - 1;
+        if row_idx != last {
+            store.criteria[row_idx] = store.criteria[last];
+        }
+        let _ = store.criteria.pop();
+    }
+
+    // Re-evaluate completion bit without wiping remaining criterion rows.
+    var remaining: i32 = 0;
+    for i in store.criteria.len {
+        if store.criteria[i].adv_idx == adv_idx as i32 && eq_ci(store.criteria[i].username, username) {
+            remaining++;
+        }
+    }
+    let need = if adv_requires_all_criteria(adv_idx) { adv_criterion_count(adv_idx) } else { 1 };
+    if remaining < need && adv_has_bit(store.players[pidx].mask_lo, store.players[pidx].mask_hi, adv_idx) {
+        let blo, bhi = adv_bit_at(adv_idx);
+        store.players[pidx].mask_lo = store.players[pidx].mask_lo & (~blo);
+        store.players[pidx].mask_hi = store.players[pidx].mask_hi & (~bhi);
+        let had_pending = store.players[pidx].pending_lo != 0 || store.players[pidx].pending_hi != 0;
+        store.players[pidx].pending_lo = store.players[pidx].pending_lo & (~blo);
+        store.players[pidx].pending_hi = store.players[pidx].pending_hi & (~bhi);
+        store.players[pidx].pending_revoke_lo = store.players[pidx].pending_revoke_lo | blo;
+        store.players[pidx].pending_revoke_hi = store.players[pidx].pending_revoke_hi | bhi;
+        let now_pending = store.players[pidx].pending_lo != 0 || store.players[pidx].pending_hi != 0;
+        if had_pending && !now_pending && store.pending_players > 0 {
+            store.pending_players--;
+        }
+    }
+    return true;
+}
+
+// =============================================================================
+// Vanilla Java 26.3 /advancement Feedback Formatting (en_us.json parity)
+// =============================================================================
+
+// Formats vanilla Java 26.3 /advancement feedback into `out`.
+// Returns true on success (changed > 0), false when 0 changes occurred (vanilla command error).
+fn adv_format_feedback(
+    out:          u8[>..]&,
+    granting:     bool,
+    mode:         const u8[:],
+    adv_idx:      i64,
+    criterion:    const u8[:],
+    changed:      i32,
+    target_count: i32,
+    first_target: const u8[:],
+) -> bool {
+    out.clear();
+    let verb_ok:  const u8[:] = if granting { "Granted" } else { "Revoked" };
+    let verb_err: const u8[:] = if granting { "Couldn't grant" } else { "Couldn't revoke" };
+    let prep:     const u8[:] = if granting { "to" } else { "from" };
+    let reason:   const u8[:] = if granting { "as they already have" } else { "as they don't have" };
+    let title:    const u8[:] = if adv_idx >= 0 && adv_idx < ADV_COUNT { advancement_spec_at(adv_idx).title } else { "" };
+    let mode_cnt = adv_mode_count(mode, adv_idx);
+
+    if criterion.len > 0 {
+        if changed > 0 {
+            if target_count == 1 {
+                format(out, verb_ok, " criterion '", criterion, "' of advancement [", title, "] ", prep, " ", first_target);
+            } else {
+                format(out, verb_ok, " criterion '", criterion, "' of advancement [", title, "] ", prep, " ", target_count, " players");
+            }
+            return true;
+        }
+        if target_count == 1 {
+            format(out, verb_err, " criterion '", criterion, "' of advancement [", title, "] ", prep, " ", first_target, " ", reason, " it");
+        } else {
+            format(out, verb_err, " criterion '", criterion, "' of advancement [", title, "] ", prep, " ", target_count, " players ", reason, " it");
+        }
+        return false;
+    }
+
+    let is_single = mode == "only" || mode_cnt == 1;
+    if is_single {
+        if changed > 0 {
+            if target_count == 1 {
+                format(out, verb_ok, " the advancement [", title, "] ", prep, " ", first_target);
+            } else {
+                format(out, verb_ok, " the advancement [", title, "] ", prep, " ", target_count, " players");
+            }
+            return true;
+        }
+        if target_count == 1 {
+            format(out, verb_err, " advancement [", title, "] ", prep, " ", first_target, " ", reason, " it");
+        } else {
+            format(out, verb_err, " advancement [", title, "] ", prep, " ", target_count, " players ", reason, " it");
+        }
+        return false;
+    }
+
+    if changed > 0 {
+        if target_count == 1 {
+            format(out, verb_ok, " ", changed, " advancements ", prep, " ", first_target);
+        } else {
+            format(out, verb_ok, " ", mode_cnt, " advancements ", prep, " ", target_count, " players");
+        }
+        return true;
+    }
+    if target_count == 1 {
+        format(out, verb_err, " ", mode_cnt, " advancements ", prep, " ", first_target, " ", reason, " them");
+    } else {
+        format(out, verb_err, " ", mode_cnt, " advancements ", prep, " ", target_count, " players ", reason, " them");
+    }
+    return false;
 }
 
 fn adv_or_bit(lo: u64&, hi: u64&, idx: i64) {
