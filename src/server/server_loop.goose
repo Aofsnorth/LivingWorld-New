@@ -101,6 +101,13 @@ fn tick_once(
         }
         if has_online {
             tick_players_phase(rt, w, players, java_srv, online_cnt);
+            if rt.bedrock_srv.peers.len > 0 {
+                for pi in rt.bedrock_srv.peers.len {
+                    if rt.bedrock_srv.peers[pi].active && rt.bedrock_srv.peers[pi].spawned {
+                        let _ = bedrock_proto::tick_bedrock_portal_transition(rt.bedrock_srv, pi, w, players);
+                    }
+                }
+            }
         }
         if rt.bench_profile {
             let now = clock_ns();

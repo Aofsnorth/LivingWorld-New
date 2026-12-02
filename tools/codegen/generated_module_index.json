@@ -1,5 +1,5 @@
 {
-  "index_sha256": "69333ece27e8eac369afce4016fc647141e621c6d9a63505c486f9a9007d06f3",
+  "index_sha256": "4e9d986421e6ed715106af6b0531930f35db87265fd87ef84e2e9f57126fc157",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -442,6 +442,7 @@
       "tests/test_area14_crossplay.goose",
       "tests/test_async_terrain.goose",
       "tests/test_bedrock_dimension.goose",
+      "tests/test_bedrock_portal_loop.goose",
       "tests/test_bp11_devices.goose",
       "tests/test_bp12_14_interact.goose",
       "tests/test_bp3_fire.goose",
@@ -467,5 +468,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 446
+  "total_goose_files": 447
 }
