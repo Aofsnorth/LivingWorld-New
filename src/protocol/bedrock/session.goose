@@ -294,6 +294,7 @@ fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason
             bedrock_packets::encode_disconnect(g_sess_pkt, reason);
             send_reliable(s, i, g_sess_pkt);
             pmgr.players[pidx].online = false;
+            player::release_skin_slot(pmgr, pidx);
             s.peers[i].active = false;
             return true;
         }
