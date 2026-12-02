@@ -1031,7 +1031,7 @@ def _prepare_lw_workdir(
 
 _RANDOM_TICK_OPT_IN_TOKENS = ("crop", "randomtick", "random_tick", "bp4_", "bp5_", "bp6_")
 _MOB_SPAWN_OPT_IN_TOKENS = ("mobspawn", "mob_spawn")
-_WEATHER_OPT_IN_TOKENS = ("weather", "rain", "thunder", "storm", "snow")
+_WEATHER_OPT_IN_TOKENS = ("weather", "rain", "thunder", "storm")
 
 
 def _scenario_uses_random_ticks(scenario: dict) -> bool:
@@ -1062,12 +1062,25 @@ def _scenario_uses_mob_spawning(scenario: dict) -> bool:
     return False
 
 
+def _scenario_uses_weather_cycle(scenario: dict) -> bool:
+    """Return True only if a scenario explicitly opts in to natural weather cycling."""
+    if scenario.get("allow_weather_cycle"):
+        return True
+    for step in scenario.get("steps", []):
+        cmd = " ".join(str(step.get("cmd", "")).lower().split())
+        if "gamerule advance_weather true" in cmd or "gamerule doweathercycle true" in cmd:
+            return True
+    return False
+
+
 def _scenario_uses_weather(scenario: dict) -> bool:
     """Return True if a scenario explicitly tests weather/rain/thunder."""
-    if scenario.get("allow_weather"):
+    if scenario.get("allow_weather") or _scenario_uses_weather_cycle(scenario):
         return True
-    name_and_src = f"{scenario.get('name', '')} {scenario.get('_source', '')}".lower()
-    if any(tok in name_and_src for tok in _WEATHER_OPT_IN_TOKENS):
+    # Match only the scenario name (not _source filename like biomes_weather_world.json)
+    # so non-weather scenarios sharing a suite file (e.g. fillbiome_and_locate_biomes) stay isolated.
+    name = str(scenario.get("name", "")).lower()
+    if any(tok in name for tok in _WEATHER_OPT_IN_TOKENS):
         return True
     for step in scenario.get("steps", []):
         cmd = " ".join(str(step.get("cmd", "")).lower().split())
@@ -1082,15 +1095,18 @@ def _scenario_uses_weather(scenario: dict) -> bool:
 
 
 def _configure_oracle_isolation(oracle: JavaOracleServer, scenarios: list[dict]) -> dict[str, bool]:
-    """Apply deterministic Vanilla oracle gamerules and initial entity cleanup (ICR-W8-ADV-01, W9-ISO-01)."""
+    """Apply deterministic Vanilla oracle gamerules and initial entity cleanup (ICR-W8-ADV-01, W9-ISO-01, W11-ISO-WEATHER-01)."""
     allow_mobs = any(_scenario_uses_mob_spawning(sc) for sc in scenarios)
     allow_random_ticks = any(_scenario_uses_random_ticks(sc) for sc in scenarios)
-    allow_weather = any(_scenario_uses_weather(sc) for sc in scenarios)
+    # Explicit /weather rain|thunder commands still work when advance_weather is false;
+    # only disable weather cycle isolation if a scenario explicitly opts in to natural weather cycling.
+    allow_weather_cycle = any(_scenario_uses_weather_cycle(sc) for sc in scenarios)
+    first_uses_weather_cycle = bool(scenarios) and _scenario_uses_weather_cycle(scenarios[0])
     if not allow_mobs:
         oracle.send_command("gamerule spawn_mobs false")
     if not allow_random_ticks:
         oracle.send_command("gamerule random_tick_speed 0")
-    if not allow_weather:
+    if not allow_weather_cycle or not first_uses_weather_cycle:
         oracle.send_command("gamerule advance_weather false")
         oracle.send_command("weather clear")
     if not allow_mobs:
@@ -1098,9 +1114,74 @@ def _configure_oracle_isolation(oracle: JavaOracleServer, scenarios: list[dict])
     return {
         "spawn_mobs_disabled": not allow_mobs,
         "random_tick_speed_zero": not allow_random_ticks,
-        "weather_cycle_disabled": not allow_weather,
+        "weather_cycle_disabled": not allow_weather_cycle,
         "entities_cleared": not allow_mobs,
     }
+
+
+def _pump_until_vitals_restored(
+    bot: Java263Bot,
+    *,
+    oracle: JavaOracleServer | None = None,
+    min_wait: float = 0.15,
+    max_wait: float = 0.50,
+    step_sec: float = 0.05,
+) -> bool:
+    """Pump socket (and step frozen oracle) until player health>=20 and food>=20."""
+    if oracle is not None and getattr(oracle, "frozen", False):
+        oracle.tick_step(2)
+        bot.pump(min_wait)
+        if bot.health < 20.0 or bot.food < 20:
+            oracle.tick_step(2)
+            bot.pump(min_wait)
+        return bot.health >= 20.0 and bot.food >= 20
+
+    deadline = time.monotonic() + max(min_wait, max_wait)
+    min_deadline = time.monotonic() + min_wait
+    while True:
+        bot.pump(step_sec)
+        now = time.monotonic()
+        if now >= min_deadline and bot.health >= 20.0 and bot.food >= 20:
+            return True
+        if now >= deadline:
+            return bot.health >= 20.0 and bot.food >= 20
+
+
+def _cleanup_oracle_player_vitals(
+    host: str,
+    port: int,
+    oracle: JavaOracleServer,
+    *,
+    username: str = "DiffBot",
+    connect_retries: int = DEFAULT_CONNECT_RETRIES,
+    reset_vitals: bool = True,
+) -> bool:
+    """Connect the player bot to the Vanilla oracle so effect clear/heal/saturation apply to an online player."""
+    if not reset_vitals:
+        return True
+    bot = Java263Bot(
+        host,
+        port,
+        username=username,
+        connect_retries=min(2, max(1, int(connect_retries))),
+    )
+    try:
+        if not bot.login():
+            return False
+        bot.pump(0.10)
+        oracle.send_command(f"effect clear {username}")
+        oracle.send_command(f"effect give {username} minecraft:instant_health 1 10 true")
+        oracle.send_command(f"effect give {username} minecraft:saturation 1 20 true")
+        _pump_until_vitals_restored(bot, oracle=oracle)
+        oracle.send_command(f"effect clear {username}")
+        if getattr(oracle, "frozen", False):
+            oracle.tick_step(1)
+        bot.pump(0.10)
+        return True
+    except (EOFError, OSError):
+        return False
+    finally:
+        bot.close()
 
 
 def _cleanup_lw_non_player_entities(
@@ -1111,20 +1192,25 @@ def _cleanup_lw_non_player_entities(
     username: str = "DiffBot",
     reset_vitals: bool = True,
     clear_weather: bool = True,
+    disable_weather_cycle: bool = True,
 ) -> bool:
     """Best-effort inter-scenario cleanup of non-player entities, player vitals, and weather on LivingWorld."""
     bot = Java263Bot(host, port, username=username, connect_retries=connect_retries)
     try:
         if not bot.login():
             return False
+        bot.pump(0.10)
         bot.send_command("kill @e[type=!minecraft:player]")
         if reset_vitals:
             bot.send_command("effect clear @s")
             bot.send_command("effect give @s minecraft:instant_health 1 10 true")
             bot.send_command("effect give @s minecraft:saturation 1 20 true")
+            _pump_until_vitals_restored(bot)
+            bot.send_command("effect clear @s")
+        bot.send_command("gamerule advance_weather false" if disable_weather_cycle else "gamerule advance_weather true")
         if clear_weather:
             bot.send_command("weather clear")
-        bot.pump(0.15)
+        bot.pump(0.10)
         return True
     except (EOFError, OSError):
         return False
@@ -1138,24 +1224,56 @@ def _cleanup_between_scripted_scenarios(
     host: str,
     lw_port: int,
     oracle: JavaOracleServer | None,
+    vanilla_port: int | None = None,
     connect_retries: int = DEFAULT_CONNECT_RETRIES,
     username: str = "DiffBot",
     next_scenario: dict | None = None,
 ) -> None:
-    """Reset entities, player health/food/effects, and weather between sequential scripted Java scenarios."""
+    """Reset entities, player health/food/saturation/effects, and weather between sequential scripted Java scenarios."""
     clear_weather = next_scenario is None or not _scenario_uses_weather(next_scenario)
-    if mode in ("both", "vanilla-only") and oracle is not None:
-        try:
-            oracle.send_command("kill @e[type=!minecraft:player]")
-            oracle.send_command(f"effect clear {username}")
-            oracle.send_command(f"effect give {username} minecraft:instant_health 1 10 true")
-            oracle.send_command(f"effect give {username} minecraft:saturation 1 20 true")
-            if clear_weather:
-                oracle.send_command("weather clear")
-            if getattr(oracle, "frozen", False):
-                oracle.tick_step(2)
-        except Exception:
-            pass
+    disable_weather_cycle = next_scenario is None or not _scenario_uses_weather_cycle(next_scenario)
+    if mode in ("both", "vanilla-only"):
+        if oracle is not None:
+            try:
+                oracle.send_command("kill @e[type=!minecraft:player]")
+                oracle.send_command(
+                    "gamerule advance_weather false" if disable_weather_cycle else "gamerule advance_weather true"
+                )
+                if clear_weather:
+                    oracle.send_command("weather clear")
+                target_port = vanilla_port if vanilla_port is not None else getattr(oracle, "port", None)
+                cleaned_online = False
+                if isinstance(target_port, int) and target_port > 0:
+                    cleaned_online = _cleanup_oracle_player_vitals(
+                        host,
+                        target_port,
+                        oracle,
+                        username=username,
+                        connect_retries=connect_retries,
+                        reset_vitals=True,
+                    )
+                if not cleaned_online:
+                    oracle.send_command(f"effect clear {username}")
+                    oracle.send_command(f"effect give {username} minecraft:instant_health 1 10 true")
+                    oracle.send_command(f"effect give {username} minecraft:saturation 1 20 true")
+                    if getattr(oracle, "frozen", False):
+                        oracle.tick_step(2)
+                    oracle.send_command(f"effect clear {username}")
+            except Exception:
+                pass
+        elif isinstance(vanilla_port, int) and vanilla_port > 0:
+            try:
+                _cleanup_lw_non_player_entities(
+                    host,
+                    vanilla_port,
+                    connect_retries=connect_retries,
+                    username=username,
+                    reset_vitals=True,
+                    clear_weather=clear_weather,
+                    disable_weather_cycle=disable_weather_cycle,
+                )
+            except Exception:
+                pass
     if mode in ("both", "livingworld-only"):
         try:
             _cleanup_lw_non_player_entities(
@@ -1165,6 +1283,7 @@ def _cleanup_between_scripted_scenarios(
                 username=username,
                 reset_vitals=True,
                 clear_weather=clear_weather,
+                disable_weather_cycle=disable_weather_cycle,
             )
         except Exception:
             pass
@@ -1490,6 +1609,7 @@ def main():
                         mode=args.mode,
                         host=args.host,
                         lw_port=args.lw_port,
+                        vanilla_port=args.vanilla_port,
                         oracle=oracle,
                         connect_retries=args.connect_retries,
                         username=sc.get("username", "DiffBot"),
