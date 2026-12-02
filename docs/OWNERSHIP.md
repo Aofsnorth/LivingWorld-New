@@ -87,6 +87,7 @@
 | `src/entity/combat_sim/explosions.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/entity/combat_sim/explosions_core.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/entity/combat_sim/projectiles.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
+| `src/server/tick_boss_raid.goose` | Area 08: Mobs & Entities | Squad 5: Mobs & AI | `W13B-09` |
 | `src/entity/combat_sim/projectiles_spawn.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/entity/combat_sim/types.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/entity/drops.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |

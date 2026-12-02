@@ -1,5 +1,5 @@
 {
-  "index_sha256": "3f8500397a46e8851e4cd7447b4939d8557348b815adb8014eb56af161f25cd0",
+  "index_sha256": "9b28e126d6aebc2443b96c53ceae36ad4ddd750fbfe25e82a17941ea5ee10e96",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -317,6 +317,7 @@
     "src/server": [
       "src/server/server.goose",
       "src/server/server_loop.goose",
+      "src/server/tick_boss_raid.goose",
       "src/server/tick_players.goose",
       "src/server/tick_state.goose",
       "src/server/tick_world.goose",
@@ -479,5 +480,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 458
+  "total_goose_files": 459
 }

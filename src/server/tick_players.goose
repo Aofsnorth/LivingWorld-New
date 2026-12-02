@@ -20,6 +20,7 @@ import protocol.bedrock;
 import protocol.crossplay;
 import plugin.plugin;
 import server.tick_state;
+import server.tick_boss_raid;
 
 fn apply_console_command_result(
     res:      command::CommandResult,
@@ -81,6 +82,10 @@ fn apply_console_command_result(
                     let bstate = if res.block_id != blocks::AIR { res.block_id } else { blocks::SAND };
                     let _ = falling::spawn(g_falling, floor(res.fx) as i32, floor(res.fy) as i32, floor(res.fz) as i32, bstate);
                     crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
+                } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
+                    start_wither(g_boss_raid, res.fx, res.fy, res.fz);
+                } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
+                    start_ender_dragon(g_boss_raid, false);
                 } else {
                     let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
                 }

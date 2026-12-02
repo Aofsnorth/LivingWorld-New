@@ -24,6 +24,7 @@ import entity.player;
 import protocol.java;
 import protocol.crossplay;
 import server.tick_state;
+import server.tick_boss_raid;
 
 fn tick_due_fire(w: world::World&, players: player::Manager&) {
     g_due_fire.clear();
@@ -247,11 +248,11 @@ fn tick_entities_phase(
             let _ = crossplay::publish_mob_sounds(java_srv, rt.bedrock_srv, mobs);
         }
         if mobs.pending_projectiles.len > 0 {
-            let _ = combat_sim::drain_mob_projectiles(mobs, g_projectiles);
+            let _ = combat_sim::drain_mob_projectiles(mobs, combat_sim::g_projectiles);
         }
     }
-    if g_projectiles.items.len > 0 {
-        let _ = combat_sim::tick_projectiles_full(g_projectiles, w, players, mobs);
+    if combat_sim::g_projectiles.items.len > 0 {
+        let _ = combat_sim::tick_projectiles_full(combat_sim::g_projectiles, w, players, mobs);
     }
     if mobs.mobs.len > 0 && mobs.pending_explosions.len > 0 {
         g_detonated.clear();
@@ -292,6 +293,7 @@ fn tick_entities_phase(
         let bedrock_spawn = config::eq_ignore_case(rt.cfg.world.spawn_mode, "bedrock");
         let _ = mobspawn::spawn_tick(w, players, mobs, w.rng_state, bedrock_spawn);
     }
+    tick_boss_raid_and_spawners(g_boss_raid, rt, w, players, mobs, java_srv, has_online);
     if drop_store.items.len > 0 || drop_store.orbs.len > 0 {
         if has_online {
             crossplay::sync_new_drops(java_srv, rt.bedrock_srv, drop_store);

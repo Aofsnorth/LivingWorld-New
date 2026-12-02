@@ -7,6 +7,7 @@ import gameplay.container;
 import gameplay.experience;
 import gameplay.permission;
 import entity.drops;
+import entity.combat_sim;
 import world.world;
 import world.hunger;
 import entity.player;
@@ -422,6 +423,50 @@ fn try_eat_bedrock_food(
     if hslot < 0 || hslot >= 9 { return false; }
     let held = pmgr.players[pidx].inventory[hslot];
     if item::is_empty(held) { return false; }
+    let pot_item = item::id_by_name("minecraft:potion");
+    let splash_item = item::id_by_name("minecraft:splash_potion");
+    let linger_item = item::id_by_name("minecraft:lingering_potion");
+    if held.item_id == pot_item {
+        let _ = player::apply_potion_effects(pmgr.players[pidx], held.potion_id, false, false);
+        if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
+            let bottle_id = item::id_by_name("minecraft:glass_bottle");
+            if pmgr.players[pidx].inventory[hslot].count <= 1 {
+                pmgr.players[pidx].inventory[hslot] = item::ItemStack { item_id: bottle_id, count: 1 };
+            } else {
+                pmgr.players[pidx].inventory[hslot].count--;
+                let _ = player::give_item(pmgr.players[pidx], item::ItemStack { item_id: bottle_id, count: 1 });
+            }
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+            broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
+        }
+        return true;
+    }
+    if held.item_id == splash_item || held.item_id == linger_item {
+        let p = pmgr.players[pidx];
+        let _ = combat_sim::spawn_thrown_potion(
+            combat_sim::g_projectiles,
+            p.entity_id,
+            p.x,
+            p.y + combat_sim::PLAYER_EYE_HEIGHT,
+            p.z,
+            p.yaw,
+            p.pitch,
+            held.potion_id,
+            held.item_id == linger_item,
+        );
+        if pmgr.players[pidx].gamemode != 1 && pmgr.players[pidx].inventory[hslot].count > 0 {
+            pmgr.players[pidx].inventory[hslot].count--;
+            if pmgr.players[pidx].inventory[hslot].count == 0 {
+                pmgr.players[pidx].inventory[hslot] = item::empty_stack();
+                if hslot == pmgr.players[pidx].selected_slot {
+                    pmgr.players[pidx].attack_ticks = 0;
+                }
+            }
+            resync_hotbar_slot_to_peer(s, peer_idx, pmgr, pidx, hslot);
+            broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
+        }
+        return true;
+    }
     let pr = item::props(held.item_id);
     if pr.food_points <= 0 { return false; }
     let always = item::always_edible(held.item_id);

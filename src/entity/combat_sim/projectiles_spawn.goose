@@ -213,6 +213,76 @@ fn spawn_projectile_aimed(
     return id;
 }
 
+// Spawn a thrown splash or lingering potion carrying a structured Java 26.3 potion_id (0..45).
+fn spawn_thrown_potion(
+    s:            ProjectileStore&,
+    shooter:      i32,
+    x:            f64,
+    y:            f64,
+    z:            f64,
+    yaw_deg:      f64,
+    pitch_deg:    f64,
+    potion_id:    i16,
+    is_lingering: bool,
+) -> i32 {
+    let spd = default_speed_for_kind(PROJ_SPLASH_POTION, 0.0);
+    let yr = yaw_deg * DEG_TO_RAD;
+    let pr = pitch_deg * DEG_TO_RAD;
+    let vx = -sin(yr) * cos(pr) * spd;
+    let vy = -sin(pr) * spd;
+    let vz = cos(yr) * cos(pr) * spd;
+    let id = s.next_id;
+    s.next_id++;
+    let _ = store_projectile_slot(s, Projectile {
+        id:           id,
+        shooter:      shooter,
+        kind:         PROJ_SPLASH_POTION,
+        x:            x,
+        y:            y,
+        z:            z,
+        vx:           vx,
+        vy:           vy,
+        vz:           vz,
+        yaw:          yaw_deg as f32,
+        pitch:        pitch_deg as f32,
+        damage:       0.0,
+        potion_id:    potion_id,
+        is_lingering: is_lingering,
+    });
+    return id;
+}
+
+// Spawn a tipped arrow carrying a structured Java 26.3 potion_id (0..45, 1/8 duration scaling on hit).
+fn spawn_tipped_arrow(
+    s:         ProjectileStore&,
+    shooter:   i32,
+    x:         f64,
+    y:         f64,
+    z:         f64,
+    vx:        f64,
+    vy:        f64,
+    vz:        f64,
+    damage:    f64,
+    potion_id: i16,
+) -> i32 {
+    let id = s.next_id;
+    s.next_id++;
+    let _ = store_projectile_slot(s, Projectile {
+        id:        id,
+        shooter:   shooter,
+        kind:      PROJ_ARROW,
+        x:         x,
+        y:         y,
+        z:         z,
+        vx:        vx,
+        vy:        vy,
+        vz:        vz,
+        damage:    damage,
+        potion_id: potion_id,
+    });
+    return id;
+}
+
 // Drains ranged shots queued by mob AI into live combat_sim projectiles.
 fn drain_mob_projectiles(mstore: mob::Store&, pstore: ProjectileStore&) -> i32 {
     var spawned: i32 = 0;
