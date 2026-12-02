@@ -328,3 +328,102 @@ fn tick_crafter_reset_crafting(w: world::World&, dim: i32, x: i32, y: i32, z: i3
     }
     return false;
 }
+
+// 11. Persistent Store-Backed Hopper & Dispenser Drivers (ICR-BP11-04).
+
+// Synchronizes both hopper blockstate `enabled` and persistent `container::Store.hoppers`
+// `locked` state at (x, y, z). Falls back to blockstate-only update when no HopperData exists.
+fn sync_hopper_store_lock(w: world::World&, cstore: container::Store&, x: i32, y: i32, z: i32) -> bool {
+    let idx = container::find_hopper(cstore, x, y, z);
+    if idx < 0 {
+        return update_hopper_blockstate_lock(w, x, y, z);
+    }
+    var h = cstore.hoppers[idx];
+    let prev_locked = h.locked;
+    let changed = update_hopper_redstone_lock(w, x, y, z, h);
+    cstore.hoppers[idx] = h;
+    if h.locked != prev_locked {
+        cstore.dirty = true;
+    }
+    return changed;
+}
+
+// Advances all active persistent hoppers in `container::Store` by 1 tick with vanilla's
+// redstone lock and 8-tick transfer cooldown. Returns total item transfers performed.
+fn tick_all_hoppers_with_redstone(w: world::World&, cstore: container::Store&) -> i32 {
+    var total_moved: i32 = 0;
+    for i in cstore.hoppers.len {
+        if !cstore.hoppers[i].active { continue; }
+        let hx = cstore.hoppers[i].x;
+        let hy = cstore.hoppers[i].y;
+        let hz = cstore.hoppers[i].z;
+        if !is_hopper(world::get_block(w, hx, hy, hz)) { continue; }
+        var h = cstore.hoppers[i];
+        let prev_locked = h.locked;
+        let prev_cd = h.cooldown_ticks;
+        let moved = tick_hopper_with_redstone(w, cstore, hx, hy, hz, h);
+        cstore.hoppers[i] = h;
+        if moved > 0 || h.locked != prev_locked || h.cooldown_ticks != prev_cd {
+            cstore.dirty = true;
+        }
+        total_moved += moved;
+    }
+    return total_moved;
+}
+
+// Executes a 4-tick delayed dispense/drop tick directly against the persistent `DispenserData`
+// entry in `container::Store` at (x, y, z), persisting slot updates and marking `cstore.dirty`.
+fn execute_persistent_dispenser_or_dropper_tick(
+    w:         world::World&,
+    cstore:    container::Store&,
+    x:         i32,
+    y:         i32,
+    z:         i32,
+    rng_state: u64&,
+) -> DispenseResult {
+    let cur = world::get_block(w, x, y, z);
+    if !is_dispenser_or_dropper(cur) { return DispenseResult {}; }
+    let idx = container::find_dispenser(cstore, x, y, z);
+    if idx < 0 { return DispenseResult {}; }
+
+    var inv = DispenserInventory {};
+    for i in 9 {
+        inv.slots[i] = cstore.dispensers[idx].slots[i];
+    }
+    let res = execute_dispenser_or_dropper_tick(w, cstore, x, y, z, inv, rng_state);
+    if res.fired {
+        for i in 9 {
+            cstore.dispensers[idx].slots[i] = inv.slots[i];
+        }
+        cstore.dirty = true;
+    }
+    return res;
+}
+
+// Comparator analog output (0..15) for a persistent hopper in `container::Store` at (x, y, z).
+fn comparator_store_hopper_signal(cstore: container::Store&, x: i32, y: i32, z: i32) -> u8 {
+    let idx = container::find_hopper(cstore, x, y, z);
+    if idx < 0 { return 0; }
+    var h = cstore.hoppers[idx];
+    return comparator_hopper_signal(h);
+}
+
+// Comparator analog output (0..15) for a persistent dispenser/dropper in `container::Store`.
+fn comparator_store_dispenser_signal(cstore: container::Store&, x: i32, y: i32, z: i32) -> u8 {
+    let idx = container::find_dispenser(cstore, x, y, z);
+    if idx < 0 { return 0; }
+    var sum: f64 = 0.0;
+    var has_any = false;
+    for s in 9 {
+        let st = cstore.dispensers[idx].slots[s];
+        if !item::is_empty(st) {
+            has_any = true;
+            let max_s = item::props(st.item_id).max_stack;
+            let denom: f64 = if max_s > 0 { max_s } else { 64.0 };
+            sum += st.count / denom;
+        }
+    }
+    if !has_any { return 0; }
+    let sig = ((sum / 9.0) * 14.0) as i32 + 1;
+    return if sig > 15 { 15 } else { sig as u8 };
+}
