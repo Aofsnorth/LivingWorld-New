@@ -14,9 +14,16 @@ fn set_block_idx(c: Chunk&, idx: i64, state: u16) {
         if cur == state { return; }
         tag = alloc_block_sec(cur);
         c.block_secs[sec] = tag;
+        assert(tag >= 0 && tag < g_block_secs.len);
+        g_block_secs[tag].data[idx & 4095] = state;
+        mark_heightmap_col_dirty(c, idx & 255);
+        return;
     }
     assert(tag >= 0 && tag < g_block_secs.len);
-    g_block_secs[tag].data[idx & 4095] = state;
+    let off = idx & 4095;
+    if g_block_secs[tag].data[off] == state { return; }
+    g_block_secs[tag].data[off] = state;
+    mark_heightmap_col_dirty(c, idx & 255);
 }
 
 fn try_set_block_idx(c: Chunk&, idx: i64, state: u16) -> bool {
@@ -30,12 +37,14 @@ fn try_set_block_idx(c: Chunk&, idx: i64, state: u16) -> bool {
         c.block_secs[sec] = tag;
         assert(tag >= 0 && tag < g_block_secs.len);
         g_block_secs[tag].data[idx & 4095] = state;
+        mark_heightmap_col_dirty(c, idx & 255);
         return true;
     }
     assert(tag < g_block_secs.len);
     let off = idx & 4095;
     if g_block_secs[tag].data[off] == state { return false; }
     g_block_secs[tag].data[off] = state;
+    mark_heightmap_col_dirty(c, idx & 255);
     return true;
 }
 
@@ -221,83 +230,210 @@ fn is_motion_blocking(state: u16) -> bool {
     return blocks::is_solid(state) || blocks::is_fluid(state);
 }
 
+fn find_highest_non_air_section(c: Chunk&) -> i32 {
+    var s: i32 = SECTIONS - 1;
+    while s >= 0 {
+        let uni, ublk = is_section_uniform_block(c, s);
+        if !uni || !blocks::is_air_like(ublk) {
+            return s;
+        }
+        s--;
+    }
+    return -1;
+}
+
+fn scan_down_world_surface(c: Chunk&, lx: i32, lz: i32, start_y: i32) -> i32, i64 {
+    if start_y < MIN_Y { return MIN_Y - 1, 0; }
+    var reads: i64 = 0;
+    let col_off = ((lz << 4) + lx) as i64;
+    var sec = (start_y - MIN_Y) >> 4;
+    if sec >= SECTIONS { sec = SECTIONS - 1; }
+    var top_dy = (start_y - MIN_Y) & 15;
+    while sec >= 0 {
+        let tag = c.block_secs[sec];
+        if tag < 0 {
+            let ublk = decode_uniform_block(tag);
+            if !blocks::is_air_like(ublk) {
+                return MIN_Y + sec * 16 + top_dy, reads;
+            }
+        } else {
+            assert(tag < g_block_secs.len);
+            var dy = top_dy;
+            var off = ((dy as i64) << 8) + col_off;
+            while dy >= 0 {
+                reads++;
+                if !blocks::is_air_like(g_block_secs[tag].data[off]) {
+                    return MIN_Y + sec * 16 + dy, reads;
+                }
+                dy--;
+                off -= 256;
+            }
+        }
+        sec--;
+        top_dy = 15;
+    }
+    return MIN_Y - 1, reads;
+}
+
+fn scan_down_motion_blocking(c: Chunk&, lx: i32, lz: i32, start_y: i32) -> i32, i64 {
+    if start_y < MIN_Y { return MIN_Y - 1, 0; }
+    var reads: i64 = 0;
+    let col_off = ((lz << 4) + lx) as i64;
+    var sec = (start_y - MIN_Y) >> 4;
+    if sec >= SECTIONS { sec = SECTIONS - 1; }
+    var top_dy = (start_y - MIN_Y) & 15;
+    while sec >= 0 {
+        let tag = c.block_secs[sec];
+        if tag < 0 {
+            let ublk = decode_uniform_block(tag);
+            if is_motion_blocking(ublk) {
+                return MIN_Y + sec * 16 + top_dy, reads;
+            }
+        } else {
+            assert(tag < g_block_secs.len);
+            var dy = top_dy;
+            var off = ((dy as i64) << 8) + col_off;
+            while dy >= 0 {
+                reads++;
+                if is_motion_blocking(g_block_secs[tag].data[off]) {
+                    return MIN_Y + sec * 16 + dy, reads;
+                }
+                dy--;
+                off -= 256;
+            }
+        }
+        sec--;
+        top_dy = 15;
+    }
+    return MIN_Y - 1, reads;
+}
+
+fn recompute_column_from_sec(c: Chunk&, lx: i32, lz: i32, highest_sec: i32) -> i64 {
+    let hidx = (lz * 16 + lx) as i64;
+    if highest_sec < 0 {
+        c.heightmap[hidx] = MIN_Y as i16;
+        c.motion_blocking[hidx] = MIN_Y as i16;
+        return 0;
+    }
+    var top_ws: i32 = MIN_Y;
+    var top_mb: i32 = MIN_Y;
+    var found_ws = false;
+    var found_mb = false;
+    var reads: i64 = 0;
+    var sec = highest_sec;
+    while sec >= 0 {
+        let tag = c.block_secs[sec];
+        if tag < 0 {
+            let ublk = decode_uniform_block(tag);
+            if !found_ws && !blocks::is_air_like(ublk) {
+                top_ws = MIN_Y + sec * 16 + 15;
+                found_ws = true;
+            }
+            if !found_mb && is_motion_blocking(ublk) {
+                top_mb = MIN_Y + sec * 16 + 15;
+                found_mb = true;
+            }
+            if found_ws && found_mb { break; }
+        } else {
+            assert(tag < g_block_secs.len);
+            var dy: i32 = 15;
+            var off = (15 << 8) + hidx;
+            let base_y = MIN_Y + sec * 16;
+            while dy >= 0 {
+                reads++;
+                let st = g_block_secs[tag].data[off];
+                if !found_ws && !blocks::is_air_like(st) {
+                    top_ws = base_y + dy;
+                    found_ws = true;
+                }
+                if !found_mb && is_motion_blocking(st) {
+                    top_mb = base_y + dy;
+                    found_mb = true;
+                }
+                if found_ws && found_mb { break; }
+                dy--;
+                off -= 256;
+            }
+            if found_ws && found_mb { break; }
+        }
+        sec--;
+    }
+    c.heightmap[hidx] = top_ws as i16;
+    c.motion_blocking[hidx] = top_mb as i16;
+    return reads;
+}
+
 fn set_block(c: Chunk&, lx: i32, y: i32, lz: i32, state: u16) {
     if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || y < MIN_Y || y > MAX_Y { return; }
+    let hidx = (lz * 16 + lx) as i64;
+    let was_dirty = is_heightmap_col_dirty_idx(c, hidx);
     let idx = block_index(lx, y, lz);
     if !try_set_block_idx(c, idx, state) { return; }
     c.dirty = true;
     c.light_dirty = true;
 
-    let hidx = (lz * 16 + lx) as i64;
-    // Update WORLD_SURFACE heightmap
+    if was_dirty {
+        let highest_sec = find_highest_non_air_section(c);
+        let _ = recompute_column_from_sec(c, lx, lz, highest_sec);
+        clear_heightmap_col_dirty(c, hidx);
+        return;
+    }
+
+    // Incremental WORLD_SURFACE heightmap update (with O(1) uniform-section skipping)
     let non_air = !blocks::is_air_like(state);
     if non_air && y > c.heightmap[hidx] {
         c.heightmap[hidx] = y as i16;
     } else if !non_air && y == c.heightmap[hidx] {
-        var ny = y - 1;
-        var scan_idx = idx - 256;
-        while ny >= MIN_Y && blocks::is_air_like(get_block_idx(c, scan_idx)) {
-            ny--;
-            scan_idx -= 256;
-        }
+        let ny, _ = scan_down_world_surface(c, lx, lz, y - 1);
         c.heightmap[hidx] = ny as i16;
     }
-    // Update MOTION_BLOCKING heightmap
+    // Incremental MOTION_BLOCKING heightmap update (with O(1) uniform-section skipping)
     let mb = is_motion_blocking(state);
     if mb && y > c.motion_blocking[hidx] {
         c.motion_blocking[hidx] = y as i16;
     } else if !mb && y == c.motion_blocking[hidx] {
-        var ny = y - 1;
-        var scan_idx = idx - 256;
-        while ny >= MIN_Y && !is_motion_blocking(get_block_idx(c, scan_idx)) {
-            ny--;
-            scan_idx -= 256;
-        }
+        let ny, _ = scan_down_motion_blocking(c, lx, lz, y - 1);
         c.motion_blocking[hidx] = ny as i16;
     }
+    clear_heightmap_col_dirty(c, hidx);
+}
+
+// Recomputes only dirty columns in WORLD_SURFACE and MOTION_BLOCKING heightmaps.
+// Returns (columns_scanned, block_reads) for deterministic performance instrumentation.
+fn recompute_heightmap_counted(c: Chunk&) -> i64, i64 {
+    if !c.hm_dirty_any { return 0, 0; }
+    let highest_sec = find_highest_non_air_section(c);
+    var cols_scanned: i64 = 0;
+    var block_reads:  i64 = 0;
+    for w in 4 {
+        var mask = c.hm_dirty_cols[w];
+        if mask == 0 { continue; }
+        let base_col = (w as i32) * 64;
+        var b: i32 = 0;
+        while mask != 0 {
+            if (mask & 1) != 0 {
+                let hidx = base_col + b;
+                let lz = hidx >> 4;
+                let lx = hidx & 15;
+                block_reads += recompute_column_from_sec(c, lx, lz, highest_sec);
+                cols_scanned++;
+            }
+            mask = mask >> 1;
+            b++;
+        }
+        c.hm_dirty_cols[w] = 0;
+    }
+    c.hm_dirty_any = false;
+    return cols_scanned, block_reads;
 }
 
 fn recompute_heightmap(c: Chunk&) {
-    // Find highest non-air section to skip empty sky sections immediately
-    var highest_sec: i32 = -1;
-    var s:           i32 = SECTIONS - 1;
-    while s >= 0 {
-        let uni, ublk = is_section_uniform_block(c, s);
-        if !uni || !blocks::is_air_like(ublk) {
-            highest_sec = s;
-            break;
-        }
-        s--;
-    }
-    let start_y = if highest_sec >= 0 { MIN_Y + highest_sec * 16 + 15 } else { MIN_Y - 1 };
+    let _, _ = recompute_heightmap_counted(c);
+}
 
-    for lz in 16 {
-        for lx in 16 {
-            var top_ws: i32 = MIN_Y;
-            var top_mb: i32 = MIN_Y;
-            var found_ws = false;
-            var found_mb = false;
-            var y = start_y;
-            var idx = block_index(lx as i32, start_y, lz as i32);
-            while y >= MIN_Y {
-                let st = get_block_idx(c, idx);
-                if !found_ws && !blocks::is_air_like(st) {
-                    top_ws = y;
-                    found_ws = true;
-                }
-                if !found_mb && is_motion_blocking(st) {
-                    top_mb = y;
-                    found_mb = true;
-                }
-                if found_ws && found_mb { break; }
-                y--;
-                idx -= 256;
-            }
-            let hidx = lz * 16 + lx;
-            c.heightmap[hidx] = top_ws as i16;
-            c.motion_blocking[hidx] = top_mb as i16;
-        }
-    }
+fn force_recompute_heightmap(c: Chunk&) {
+    mark_all_heightmap_dirty(c);
+    let _, _ = recompute_heightmap_counted(c);
 }
 
 checkfree fn surface_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
