@@ -106,11 +106,14 @@ fn test_grass_mycelium_and_snow_ice() {
     init_flat(w, 1003);
     var r = rng { 99 };
 
-    // 1-layer snow lets grass survive; 2-layer snow kills grass to dirt
+    // 1-layer snow lets grass survive (as snowy=true per Vanilla SnowyDirtBlock.updateShape);
+    // 2-layer snow kills grass to dirt
+    let snowy_grass = blocks::id_by_state_str("minecraft:grass_block[snowy=true]") as u16;
     world::set_block(w, 4, -60, 4, blocks::GRASS_BLOCK);
     world::set_block(w, 4, -59, 4, blocks::SNOW); // layers=1
+    assert(world::get_block(w, 4, -60, 4) == snowy_grass);
     randomticks::tick_block(w, r, 4, -60, 4);
-    assert(world::get_block(w, 4, -60, 4) == blocks::GRASS_BLOCK);
+    assert(world::get_block(w, 4, -60, 4) == snowy_grass);
 
     world::set_block(w, 6, -60, 4, blocks::GRASS_BLOCK);
     world::set_block(w, 6, -59, 4, blocks::SNOW + 1); // layers=2
