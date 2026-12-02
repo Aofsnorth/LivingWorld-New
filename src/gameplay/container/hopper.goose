@@ -106,7 +106,7 @@ fn hopper_first_non_empty(h: HopperData&) -> i32 {
 
 // Pull 1 item from a chest into this hopper (ignores cooldown; caller enforces cooldown).
 fn hopper_pull_from_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
-    if chest_idx < 0 || chest_idx >= s.chests.len { return false; }
+    if chest_idx < 0 || chest_idx >= s.chests.len || !s.chests[chest_idx].active { return false; }
     for i in 27 {
         let st = s.chests[chest_idx].slots[i];
         if item::is_empty(st) { continue; }
@@ -125,7 +125,7 @@ fn hopper_pull_from_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
 
 // Push 1 item from this hopper into a chest.
 fn hopper_push_to_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
-    if chest_idx < 0 || chest_idx >= s.chests.len { return false; }
+    if chest_idx < 0 || chest_idx >= s.chests.len || !s.chests[chest_idx].active { return false; }
     for i in 5 {
         let st = h.slots[i];
         if item::is_empty(st) { continue; }
@@ -146,9 +146,51 @@ fn hopper_push_to_chest(s: Store&, h: HopperData&, chest_idx: i64) -> bool {
     return false;
 }
 
+// Pull 1 item from a persistent dispenser/dropper into this hopper.
+fn hopper_pull_from_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool {
+    if disp_idx < 0 || disp_idx >= s.dispensers.len || !s.dispensers[disp_idx].active { return false; }
+    for i in DISPENSER_SLOTS {
+        let st = s.dispensers[disp_idx].slots[i];
+        if item::is_empty(st) { continue; }
+        if hopper_insert_one(h, st.item_id, st.durability) {
+            if st.count <= 1 {
+                s.dispensers[disp_idx].slots[i] = item::empty_stack();
+            } else {
+                s.dispensers[disp_idx].slots[i].count--;
+            }
+            s.dirty = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Push 1 item from this hopper into a persistent dispenser/dropper.
+fn hopper_push_to_dispenser(s: Store&, h: HopperData&, disp_idx: i64) -> bool {
+    if disp_idx < 0 || disp_idx >= s.dispensers.len || !s.dispensers[disp_idx].active { return false; }
+    for i in HOPPER_SLOTS {
+        let st = h.slots[i];
+        if item::is_empty(st) { continue; }
+        let rem = dispenser_insert_stack(s, disp_idx, item::ItemStack {
+            item_id:    st.item_id,
+            count:      1,
+            durability: st.durability,
+        });
+        if rem == 0 {
+            if st.count <= 1 {
+                h.slots[i] = item::empty_stack();
+            } else {
+                h.slots[i].count--;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 // Push 1 item from hopper into a furnace (top -> input slot; side -> fuel slot).
 fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side: bool) -> bool {
-    if furnace_idx < 0 || furnace_idx >= s.furnaces.len { return false; }
+    if furnace_idx < 0 || furnace_idx >= s.furnaces.len || !s.furnaces[furnace_idx].active { return false; }
     for i in 5 {
         let st = h.slots[i];
         if item::is_empty(st) { continue; }
@@ -188,7 +230,7 @@ fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side
 
 // Pull 1 item from a furnace output slot (or an empty bucket left in the fuel slot) into this hopper.
 fn hopper_pull_from_furnace(s: Store&, h: HopperData&, furnace_idx: i64) -> bool {
-    if furnace_idx < 0 || furnace_idx >= s.furnaces.len { return false; }
+    if furnace_idx < 0 || furnace_idx >= s.furnaces.len || !s.furnaces[furnace_idx].active { return false; }
     let out = s.furnaces[furnace_idx].output;
     if !item::is_empty(out) && hopper_insert_one(h, out.item_id, out.durability) {
         if out.count <= 1 {
