@@ -9,25 +9,9 @@ import os;
 import binary;
 import math;
 import core.net;
-import core.auth;
-import core.version;
 import core.config;
 import core.logging;
-import gameplay.blocks;
 import gameplay.item;
-import gameplay.combat;
-import gameplay.loot;
-import entity.drops;
-import gameplay.permission;
-import command.command;
-import world.world;
-import world.redstone;
-import world.crack;
-import protocol.codec;
-import protocol.bedrock_packets;
-import entity.player;
-import entity.mob;
-import entity.combat_sim;
 
 const RAKNET_MAGIC: u8[16] = [
     0x00, 0xFF, 0xFF, 0x00, 0xFE, 0xFE, 0xFE, 0xFE,

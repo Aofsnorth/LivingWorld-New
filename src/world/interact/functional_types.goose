@@ -9,8 +9,6 @@ import std;
 import math;
 import gameplay.blocks;
 import gameplay.item;
-import world.world;
-import world.weather;
 import world.redstone;
 
 struct InteractResult {

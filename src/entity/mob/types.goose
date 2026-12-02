@@ -7,10 +7,6 @@ namespace mob;
 
 import std;
 import math;
-import gameplay.blocks;
-import gameplay.item;
-import world.world;
-import world.chunk;
 import entity.player;
 import entity.spatial;
 import entity.pathfind;

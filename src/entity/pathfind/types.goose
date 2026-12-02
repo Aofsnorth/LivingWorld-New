@@ -7,8 +7,6 @@ namespace pathfind;
 import std;
 import math;
 import dictionary;
-import gameplay.blocks;
-import world.world;
 
 const MAX_EXPAND:    i32 = 1024;
 const MAX_STEP_UP:   i32 = 1;

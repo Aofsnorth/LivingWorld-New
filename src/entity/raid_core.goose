@@ -6,7 +6,6 @@ namespace raid;
 
 import std;
 import math;
-import gameplay.item;
 
 const VILLAGE_RAID_RADIUS:        f64 = 64.0;
 const VILLAGE_RAID_RADIUS_SQ:     f64 = 4096.0;

@@ -76,19 +76,6 @@ fn decode_player_action(payload: const u8[:]) -> i32, i32, i32, i32, u8, i32, bo
 }
 
 // Serverbound UseItemOn (hand: VarInt, pos: u64, face: VarInt, cx/cy/cz: f32*3, inside: u8, worldBorderHit: u8, sequence: VarInt)
-fn decode_use_item_on(payload: const u8[:]) -> i32, i32, i32, i32, i32, i32, bool {
-    let hand, n1, ok1 = codec::read_i32(payload, 0);
-    if !ok1 { return 0, 0, 0, 0, 0, 0, false; }
-    let packed, ok2 = binary::read_u64be(payload, n1);
-    if !ok2 { return 0, 0, 0, 0, 0, 0, false; }
-    let face, n2, ok3 = codec::read_i32(payload, n1 + 8);
-    if !ok3 { return 0, 0, 0, 0, 0, 0, false; }
-    let off = n1 + 8 + n2 + 12 + 2; // 3 floats + inside + worldBorderHit
-    let seq, _, ok4 = codec::read_i32(payload, off);
-    let x, y, z = codec::unpack_pos(packed);
-    return hand, x, y, z, face, if ok4 { seq } else { 0 }, true;
-}
-
 fn decode_use_item_on_full(payload: const u8[:]) -> i32, i32, i32, i32, i32, f32, i32, bool {
     let hand, n1, ok1 = codec::read_i32(payload, 0);
     if !ok1 { return 0, 0, 0, 0, 0, 0.5, 0, false; }

@@ -475,23 +475,3 @@ fn handle_play_use_item_on_inner(
     // in-reach UseItemOn, including empty-hand non-interactive hits (ICR-W7-05-A).
     send_use_item_on_resync(c, w, bx, by, bz, face);
 }
-
-fn handle_play_use_item_on(
-    s:          Server&,
-    c:          JavaConn&,
-    payload:    const u8[:],
-    w:          world::World&,
-    pmgr:       player::Manager&,
-    drop_store: drops::Store&,
-    mobs:       mob::Store&,
-    containers: container::Store&,
-) {
-    let hand, bx, by, bz, face, cy, seq, ok = java_packets::decode_use_item_on_full(payload);
-    if !ok { return; }
-    handle_play_use_item_on_inner(s, c, hand, bx, by, bz, face, cy, w, pmgr, drop_store, mobs, containers);
-    // Send BlockChangedAck AFTER all BlockUpdate / container / inventory sync packets so
-    // the Java 1.19+ BlockStatePredictionHandler confirms placed blocks instead of rolling them back.
-    g_pw_pkt.clear();
-    java_packets::encode_block_changed_ack(g_pw_pkt, seq);
-    send_conn(c, g_pw_pkt);
-}

@@ -6,7 +6,6 @@ namespace command;
 
 import std;
 import math;
-import entity.player;
 import command.parser;
 
 import command.selector_meta;

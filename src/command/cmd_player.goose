@@ -2,9 +2,7 @@
 namespace command;
 
 import std;
-import gameplay.item;
 import gameplay.permission;
-import gameplay.experience;
 import world.world;
 import entity.player;
 import command.parser;

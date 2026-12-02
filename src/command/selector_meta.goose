@@ -6,7 +6,6 @@ namespace command;
 
 import std;
 import math;
-import entity.player;
 import command.parser;
 
 const SELECTOR_SORT_DEFAULT:   u8 = 0;

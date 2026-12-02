@@ -7,9 +7,6 @@ import gameplay.blocks;
 import world.chunk;
 import world.terrain.biomes;
 import world.terrain.noise;
-import world.worldgen.climate;
-import world.worldgen.structures;
-import world.worldgen.nether_end;
 
 // Official Java 26.3 nether_complexes & end_cities structure_set parameters.
 import world.terrain.dimensions_nether;

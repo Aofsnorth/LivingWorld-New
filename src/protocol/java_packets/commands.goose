@@ -468,7 +468,3 @@ fn encode_commands_for_level(out: u8[>..]&, op_level: u8) {
     codec::write_i32(body, 0); // root index = 0
     codec::frame_java_packet(out, CB_PLAY_COMMANDS, body);
 }
-
-fn encode_commands_basic(out: u8[>..]&) {
-    encode_commands_for_level(out, 4);
-}

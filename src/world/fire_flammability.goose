@@ -5,9 +5,6 @@ namespace fire;
 
 import std;
 import gameplay.blocks;
-import world.chunk;
-import world.weather;
-import world.world;
 
 // Vanilla Java FireBlock constants.
 const FIRE_MAX_AGE:               i32 = 15;

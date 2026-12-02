@@ -5,8 +5,6 @@ namespace redstone;
 import std;
 import math;
 import gameplay.blocks;
-import gameplay.item;
-import gameplay.container;
 import world.world;
 import world.redstone.types;
 import world.redstone.power;

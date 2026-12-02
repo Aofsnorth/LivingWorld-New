@@ -3,10 +3,6 @@ namespace combat_sim;
 
 import std;
 import math;
-import gameplay.blocks;
-import gameplay.combat;
-import world.world;
-import entity.player;
 import entity.mob;
 import entity.combat_sim.types;
 

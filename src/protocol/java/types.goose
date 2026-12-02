@@ -11,27 +11,8 @@ import core.net;
 import core.version;
 import core.config;
 import core.logging;
-import gameplay.blocks;
 import gameplay.item;
-import gameplay.crafting;
-import gameplay.container;
-import gameplay.combat;
-import gameplay.experience;
-import gameplay.loot;
-import entity.drops;
-import gameplay.permission;
-import command.command;
 import world.world;
-import world.weather;
-import world.hunger;
-import world.redstone;
-import world.crack;
-import protocol.codec;
-import protocol.java_packets;
-import protocol.java_registries;
-import entity.player;
-import entity.mob;
-import entity.combat_sim;
 
 enum ConnState {
     Handshake,

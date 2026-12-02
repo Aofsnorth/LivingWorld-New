@@ -4,7 +4,6 @@ namespace command;
 
 import std;
 import math;
-import core.config;
 import gameplay.blocks;
 import gameplay.permission;
 import world.world;
