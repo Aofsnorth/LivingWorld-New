@@ -304,16 +304,18 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             compact_expired_effects(p);
         }
 
-        if p.alive && can_hunger {
-            if p.sprinting && p.hunger_state.food <= 6 {
+        if p.alive && p.gamemode != 3 {
+            if can_hunger && p.sprinting && p.hunger_state.food <= 6 {
                 p.sprinting = false;
                 p.swimming = false;
             }
             let hres = hunger::tick_with_rules(p.hunger_state, p.health, p.max_health, difficulty, combat::is_bedrock_mechanics(), natural_regeneration);
             if hres.health_delta != 0.0 {
                 if hres.health_delta < 0.0 {
-                    record_damage_cause(p, "starve", "");
-                    let _ = apply_absorbed_health_loss(p, -hres.health_delta);
+                    if can_hunger {
+                        record_damage_cause(p, "starve", "");
+                        let _ = apply_absorbed_health_loss(p, -hres.health_delta);
+                    }
                 } else {
                     p.health += hres.health_delta;
                     if p.health > p.max_health { p.health = p.max_health; }
