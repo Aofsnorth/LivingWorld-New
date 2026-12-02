@@ -1,5 +1,5 @@
 {
-  "index_sha256": "e08400771f1429fb2778f7e47a0df19911ea4de5bedda464158783a6518dc7b6",
+  "index_sha256": "82760ec5a31d96f36ad98cd8c157ffc754611f8f0b308af8519a744ac5ce4871",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -168,6 +168,7 @@
     ],
     "src/protocol": [
       "src/protocol/bedrock.goose",
+      "src/protocol/bedrock/chunk_queue.goose",
       "src/protocol/bedrock/cooldown_hud.goose",
       "src/protocol/bedrock/handshake.goose",
       "src/protocol/bedrock/handshake_packs.goose",
@@ -436,6 +437,7 @@
       "tests/test_area13_fx3_anim_meta.goose",
       "tests/test_area13_sounds_hud.goose",
       "tests/test_area14_crossplay.goose",
+      "tests/test_bedrock_chunk_queue.goose",
       "tests/test_bp11_devices.goose",
       "tests/test_bp12_14_interact.goose",
       "tests/test_bp3_fire.goose",
@@ -455,5 +457,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 434
+  "total_goose_files": 436
 }
