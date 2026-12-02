@@ -348,7 +348,7 @@ fn chunks_exact_equal(a: chunk::Chunk&, b: chunk::Chunk&) -> bool {
         if a.motion_blocking[i] != b.motion_blocking[i] { return false; }
     }
     for i in chunk::BIOME_COUNT {
-        if a.biomes[i] != b.biomes[i] { return false; }
+        if chunk::get_biome_cell(a, i) != chunk::get_biome_cell(b, i) { return false; }
     }
     for idx in chunk::CHUNK_VOLUME {
         if chunk::get_block_idx(a, idx) != chunk::get_block_idx(b, idx) {
@@ -368,7 +368,7 @@ fn chunk_content_hash(c: chunk::Chunk&) -> u64 {
         h = (h ^ ((st >> 8) & 0xFF)) * prime;
     }
     for i in chunk::BIOME_COUNT {
-        h = (h ^ c.biomes[i]) * prime;
+        h = (h ^ chunk::get_biome_cell(c, i)) * prime;
     }
     for i in 256 {
         let ws = (c.heightmap[i] as! u16) as u64;

@@ -125,7 +125,7 @@ fn hash_chunk_contents(c: chunk::Chunk&) -> u64 {
         y++;
     }
     for i in chunk::BIOME_COUNT {
-        h = (h ^ c.biomes[i]) * 1099511628211;
+        h = (h ^ chunk::get_biome_cell(c, i)) * 1099511628211;
     }
     return h;
 }
@@ -154,7 +154,7 @@ fn bedrock_2666_bounds_end() -> DimensionParityBounds {
 fn verify_chunk_bedrock_invariants(c: chunk::Chunk&, bounds: DimensionParityBounds) -> bool {
     // 1. All 1,536 biome IDs must be valid Java 26.3 / Bedrock 26.66 canonical IDs (< 67).
     for i in chunk::BIOME_COUNT {
-        if c.biomes[i] >= terrain::BIOME_COUNT {
+        if chunk::get_biome_cell(c, i) >= terrain::BIOME_COUNT {
             return false;
         }
     }

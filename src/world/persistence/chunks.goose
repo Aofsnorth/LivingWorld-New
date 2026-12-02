@@ -62,9 +62,8 @@ fn encode_chunk_v5(c: chunk::Chunk&, out: u8[>..]&) {
     let biome_mask: u32 = 0x00FFFFFF; // all 24 sections
     binary::write_u32le(out, biome_mask);
     for s in chunk::SECTIONS {
-        let bbase = (s as i64) * 64;
         for j in 64 {
-            binary::write_u16le(out, c.biomes[bbase + j]);
+            binary::write_u16le(out, chunk::get_biome_sec_cell(c, s, j));
         }
     }
 }
@@ -112,13 +111,13 @@ fn decode_chunk_v5_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                 err_out.append("truncated chunk v5 biome section");
                 return false;
             }
-            let bbase = (s as i64) * 64;
             for j in 64 {
                 let bid, _ = binary::read_u16le(raw, pos);
                 pos += 2;
-                c.biomes[bbase + j] = (bid & 0xFF) as u8;
+                chunk::set_biome_sec_cell(c, s, j, (bid & 0xFF) as u8);
             }
         }
+        chunk::compact_biome_sections(c);
     }
 
     c.cx = cx;
@@ -166,7 +165,6 @@ fn encode_chunk_v6(c: chunk::Chunk&, out: u8[>..]&) {
             continue;
         }
 
-        let slot = c.block_secs[s];
         for h in 512 { ht_idx[h] = -1; }
         var pal_len:  i32  = 0;
         var direct:   bool = false;
@@ -174,7 +172,7 @@ fn encode_chunk_v6(c: chunk::Chunk&, out: u8[>..]&) {
         var last_idx: u8   = 0;
 
         for j in 4096 {
-            let blk = chunk::get_block_sec_at(slot, j);
+            let blk = chunk::get_section_block_at(c, s, j);
             if j > 0 && blk == last_blk {
                 idxs[j] = last_idx;
                 continue;
@@ -225,7 +223,7 @@ fn encode_chunk_v6(c: chunk::Chunk&, out: u8[>..]&) {
             sec_mask |= (1 as u32) << (s as u32);
             out.push(CHUNK_SEC_MODE_DIRECT);
             for j in 4096 {
-                binary::write_u16le(out, chunk::get_block_sec_at(slot, j));
+                binary::write_u16le(out, chunk::get_section_block_at(c, s, j));
             }
         }
     }
@@ -238,22 +236,27 @@ fn encode_chunk_v6(c: chunk::Chunk&, out: u8[>..]&) {
     let biome_mask: u32 = 0x00FFFFFF; // all 24 sections
     binary::write_u32le(out, biome_mask);
     for s in chunk::SECTIONS {
-        let bbase = (s as i64) * 64;
-        let first = c.biomes[bbase];
-        var b_uni = true;
-        for j in 1..64 {
-            if c.biomes[bbase + j] != first {
-                b_uni = false;
-                break;
-            }
-        }
+        let b_uni, b_uval = chunk::is_section_uniform_biome(c, s);
         if b_uni {
             out.push(CHUNK_BIOME_MODE_UNIFORM);
-            binary::write_u16le(out, first);
+            binary::write_u16le(out, b_uval);
         } else {
-            out.push(CHUNK_BIOME_MODE_MIXED);
-            for j in 64 {
-                binary::write_u16le(out, c.biomes[bbase + j]);
+            let first = chunk::get_biome_sec_cell(c, s, 0);
+            var all_eq = true;
+            for j in 1..64 {
+                if chunk::get_biome_sec_cell(c, s, j) != first {
+                    all_eq = false;
+                    break;
+                }
+            }
+            if all_eq {
+                out.push(CHUNK_BIOME_MODE_UNIFORM);
+                binary::write_u16le(out, first);
+            } else {
+                out.push(CHUNK_BIOME_MODE_MIXED);
+                for j in 64 {
+                    binary::write_u16le(out, chunk::get_biome_sec_cell(c, s, j));
+                }
             }
         }
     }
@@ -292,7 +295,7 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
             }
             let blk, _ = binary::read_u16le(raw, pos);
             pos += 2;
-            c.block_secs[s] = chunk::encode_uniform_block(blk);
+            chunk::set_section_uniform_block(c, s, blk);
         } else if mode == CHUNK_SEC_MODE_PALETTED {
             if pos >= raw.len {
                 err_out.append("truncated chunk v6 paletted header");
@@ -350,7 +353,6 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
             }
             let bmode = raw[pos];
             pos += 1;
-            let bbase = (s as i64) * 64;
             if bmode == CHUNK_BIOME_MODE_UNIFORM {
                 if pos + 2 > raw.len {
                     err_out.append("truncated chunk v6 uniform biome section");
@@ -359,9 +361,7 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                 let bid, _ = binary::read_u16le(raw, pos);
                 pos += 2;
                 let b8 = (bid & 0xFF) as u8;
-                for j in 64 {
-                    c.biomes[bbase + j] = b8;
-                }
+                chunk::set_section_uniform_biome(c, s, b8);
             } else if bmode == CHUNK_BIOME_MODE_MIXED {
                 if pos + 64 * 2 > raw.len {
                     err_out.append("truncated chunk v6 mixed biome section");
@@ -370,13 +370,14 @@ fn decode_chunk_v6_checked(raw: const u8[:], cx: i32, cz: i32, c: chunk::Chunk&,
                 for j in 64 {
                     let bid, _ = binary::read_u16le(raw, pos);
                     pos += 2;
-                    c.biomes[bbase + j] = (bid & 0xFF) as u8;
+                    chunk::set_biome_sec_cell(c, s, j, (bid & 0xFF) as u8);
                 }
             } else {
                 format(err_out, "unknown chunk v6 biome mode ", bmode);
                 return false;
             }
         }
+        chunk::compact_biome_sections(c);
     }
 
     c.cx = cx;

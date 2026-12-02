@@ -229,10 +229,10 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     }
 }
 
-// Encode Bedrock 24-section 3D biomes into `payload` using chunk.biomes[1536].
+// Encode Bedrock 24-section 3D biomes into `payload` using pooled chunk biome sections.
 fn encode_bedrock_biomes_24(payload: u8[>..]&, c: chunk::Chunk&) {
     for s in 24 {
-        let b0 = blockconv::java_biome_to_bedrock(c.biomes[s * 64]);
+        let b0 = blockconv::java_biome_to_bedrock(chunk::get_biome_sec_cell(c, s as i32, 0));
         payload.push(0x01); // 0-bit uniform section biome
         codec::write_zigzag32(payload, b0 as! i32);
     }
