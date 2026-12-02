@@ -4,15 +4,22 @@ namespace bedrock_proto;
 import std;
 import binary;
 
-const SCTP_HEADER_LEN:   i64 = 12;
-const SCTP_DATA_HDR_LEN: i64 = 16;
-const SCTP_INIT_MIN_LEN: i64 = 20;
-const SCTP_SACK_LEN:     i64 = 16;
-const SCTP_A_RWND:       u32 = 262144;
-const SCTP_NUM_STREAMS:  u16 = 1024;
-const SCTP_FRAG_BUF_CAP: i64 = 262144;
-const SCTP_MAX_SEG_SIZE: i64 = 10000;
-const SCTP_CRC32C_POLY:  u32 = 0x82F63B78;
+const SCTP_HEADER_LEN:       i64 = 12;
+const SCTP_DATA_HDR_LEN:     i64 = 16;
+const SCTP_INIT_MIN_LEN:     i64 = 20;
+const SCTP_SACK_LEN:         i64 = 16;
+const SCTP_A_RWND:           u32 = 262144;
+const SCTP_NUM_STREAMS:      u16 = 1024;
+const SCTP_FRAG_BUF_CAP:     i64 = 262144;
+const SCTP_MAX_SEG_SIZE:     i64 = 10000;
+const SCTP_CRC32C_POLY:      u32 = 0x82F63B78;
+const SCTP_RETX_SLOTS:       i64 = 128;
+const SCTP_RETX_MASK:        u32 = 127;
+const SCTP_RETX_PKT_CAP:     i64 = 1280;
+const SCTP_FAST_RETX_THRESH: u8  = 3;
+const SCTP_RTO_INIT_NS:      i64 = 250000000;
+const SCTP_RTO_MAX_NS:       i64 = 3000000000;
+const SCTP_MAX_RETRIES:      u8  = 12;
 
 // RFC 4960 Section 3.2 Chunk Types
 const SCTP_CHUNK_DATA:              u8 = 0;
@@ -51,6 +58,22 @@ const SCTP_PPID_BINARY_EMPTY: u32 = 57;
 const DCEP_MSG_ACK:  u8 = 0x02;
 const DCEP_MSG_OPEN: u8 = 0x03;
 
+struct SctpRetxEntry {
+    valid:     bool     = false,
+    acked:     bool     = false,
+    fast_retx: bool     = false,
+    tsn:       u32      = 0,
+    len:       u16      = 0,
+    miss_cnt:  u8       = 0,
+    retries:   u8       = 0,
+    sent_ns:   i64      = 0,
+    data:      u8[1280] = [0; 1280],
+}
+
+struct SctpRetxRing {
+    entries: SctpRetxEntry[128] = [SctpRetxEntry {}; 128],
+}
+
 struct SctpAssoc {
     established:       bool         = false,
     local_tag:         u32          = 0,
@@ -58,6 +81,13 @@ struct SctpAssoc {
     local_tsn:         u32          = 0,
     remote_tsn:        u32          = 0,
     has_remote_tsn:    bool         = false,
+    cum_tsn_acked:     u32          = 0,
+    has_cum_acked:     bool         = false,
+    rto_ns:            i64          = SCTP_RTO_INIT_NS,
+    unacked_count:     i32          = 0,
+    retx_sent:         u64          = 0,
+    fast_retx_cnt:     u64          = 0,
+    rto_retx_cnt:      u64          = 0,
     reliable_stream:   u16          = 0,
     unreliable_stream: u16          = 1,
     reliable_ssn:      u16          = 0,

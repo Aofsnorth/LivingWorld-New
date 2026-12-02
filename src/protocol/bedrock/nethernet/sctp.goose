@@ -281,6 +281,196 @@ fn sctp_handle_packet(
     return true;
 }
 
+// --- Outbound Retransmission Ring, SACK Processing, Fast Retransmit & T3-rtx ---
+
+fn sctp_retx_reset(ring: SctpRetxRing&, assoc: SctpAssoc&) {
+    for i in SCTP_RETX_SLOTS {
+        ring.entries[i].valid = false;
+        ring.entries[i].acked = false;
+        ring.entries[i].fast_retx = false;
+        ring.entries[i].miss_cnt = 0;
+        ring.entries[i].retries = 0;
+        ring.entries[i].len = 0;
+        ring.entries[i].sent_ns = 0;
+    }
+    assoc.unacked_count = 0;
+    assoc.has_cum_acked = false;
+    assoc.cum_tsn_acked = 0;
+    assoc.rto_ns = SCTP_RTO_INIT_NS;
+}
+
+fn sctp_retx_record(ring: SctpRetxRing&, assoc: SctpAssoc&, tsn: u32, sctp_pkt: const u8[:], now_ns: i64) -> bool {
+    if sctp_pkt.len <= 0 || sctp_pkt.len > SCTP_RETX_PKT_CAP { return false; }
+    let slot = (tsn & SCTP_RETX_MASK) as i64;
+    if !ring.entries[slot].valid {
+        assoc.unacked_count++;
+    }
+    ring.entries[slot].valid = true;
+    ring.entries[slot].acked = false;
+    ring.entries[slot].fast_retx = false;
+    ring.entries[slot].tsn = tsn;
+    ring.entries[slot].len = sctp_pkt.len as u16;
+    ring.entries[slot].miss_cnt = 0;
+    ring.entries[slot].retries = 0;
+    ring.entries[slot].sent_ns = now_ns;
+    for i in sctp_pkt.len {
+        ring.entries[slot].data[i] = sctp_pkt[i];
+    }
+    return true;
+}
+
+fn sctp_tsn_add(base: u32, delta: u32) -> u32 {
+    return (base + delta) & 0xFFFFFFFF;
+}
+
+fn sctp_process_sack(assoc: SctpAssoc&, ring: SctpRetxRing&, chunk: const u8[:], now_ns: i64) -> i32 {
+    if chunk.len < SCTP_SACK_LEN { return 0; }
+    let cum_tsn, ok_c = binary::read_u32be(chunk, 4);
+    let num_gaps_u16, ok_g = binary::read_u16be(chunk, 12);
+    if !ok_c || !ok_g { return 0; }
+
+    var cum_advanced = false;
+    if !assoc.has_cum_acked || sctp_tsn_after(cum_tsn, assoc.cum_tsn_acked) {
+        assoc.cum_tsn_acked = cum_tsn;
+        assoc.has_cum_acked = true;
+        cum_advanced = true;
+    }
+
+    // Retire all TSNs <= cum_tsn_acked (cumulative ACK).
+    for i in SCTP_RETX_SLOTS {
+        if !ring.entries[i].valid { continue; }
+        if !sctp_tsn_after(ring.entries[i].tsn, assoc.cum_tsn_acked) {
+            ring.entries[i].valid = false;
+            ring.entries[i].acked = false;
+            ring.entries[i].fast_retx = false;
+            if assoc.unacked_count > 0 { assoc.unacked_count--; }
+        }
+    }
+    if cum_advanced {
+        assoc.rto_ns = SCTP_RTO_INIT_NS;
+    }
+
+    // Parse RFC 4960 Gap ACK Blocks and mark gap-ACKed TSNs.
+    let num_gaps = num_gaps_u16 as i64;
+    var has_gap = false;
+    var highest_gap_tsn = cum_tsn;
+    var goff: i64 = 16;
+    for _ in num_gaps {
+        if goff + 4 > chunk.len { break; }
+        let start_off, ok_s = binary::read_u16be(chunk, goff);
+        let end_off, ok_e = binary::read_u16be(chunk, goff + 2);
+        goff += 4;
+        if !ok_s || !ok_e || start_off == 0 || end_off < start_off { continue; }
+        let gap_end = sctp_tsn_add(cum_tsn, end_off);
+        if !has_gap || sctp_tsn_after(gap_end, highest_gap_tsn) {
+            highest_gap_tsn = gap_end;
+            has_gap = true;
+        }
+        var d: u32 = start_off;
+        let end_u32: u32 = end_off;
+        var steps: i32 = 0;
+        while d <= end_u32 && steps < 128 {
+            let tsn = sctp_tsn_add(cum_tsn, d);
+            let slot = (tsn & SCTP_RETX_MASK) as i64;
+            if ring.entries[slot].valid && ring.entries[slot].tsn == tsn {
+                ring.entries[slot].acked = true;
+                ring.entries[slot].fast_retx = false;
+            }
+            d++;
+            steps++;
+        }
+    }
+
+    // RFC 4960 s7.2.4 Fast Retransmit: increment missing report count for un-ACKed TSNs < highest_gap_tsn.
+    var fast_ready: i32 = 0;
+    if has_gap {
+        for i in SCTP_RETX_SLOTS {
+            if !ring.entries[i].valid || ring.entries[i].acked { continue; }
+            if sctp_tsn_after(ring.entries[i].tsn, assoc.cum_tsn_acked)
+                && sctp_tsn_after(highest_gap_tsn, ring.entries[i].tsn) {
+                if ring.entries[i].miss_cnt < 255 {
+                    ring.entries[i].miss_cnt++;
+                }
+                if ring.entries[i].miss_cnt >= SCTP_FAST_RETX_THRESH {
+                    ring.entries[i].fast_retx = true;
+                    fast_ready++;
+                }
+            }
+        }
+    }
+    let _ = now_ns;
+    return fast_ready;
+}
+
+fn sctp_process_packet_sacks(assoc: SctpAssoc&, ring: SctpRetxRing&, pkt: const u8[:], now_ns: i64) -> i32 {
+    if pkt.len < SCTP_HEADER_LEN { return 0; }
+    var fast_ready: i32 = 0;
+    var off:        i64 = SCTP_HEADER_LEN;
+    while off + 4 <= pkt.len {
+        let chunk_type = pkt[off];
+        let clen_u16, ok_cl = binary::read_u16be(pkt, off + 2);
+        if !ok_cl { break; }
+        let chunk_len = clen_u16 as i64;
+        if chunk_len < 4 || off + chunk_len > pkt.len { break; }
+        if chunk_type == SCTP_CHUNK_SACK {
+            fast_ready += sctp_process_sack(assoc, ring, pkt[off..off + chunk_len], now_ns);
+        }
+        let padded_len = ((chunk_len + 3) / 4) * 4;
+        if off + padded_len > pkt.len { break; }
+        off += padded_len;
+    }
+    return fast_ready;
+}
+
+fn sctp_pop_fast_retx(ring: SctpRetxRing&, assoc: SctpAssoc&, now_ns: i64, out_pkt: u8[>..]&) -> bool {
+    out_pkt.clear();
+    for i in SCTP_RETX_SLOTS {
+        if ring.entries[i].valid && !ring.entries[i].acked && ring.entries[i].fast_retx {
+            ring.entries[i].fast_retx = false;
+            ring.entries[i].miss_cnt = 0;
+            ring.entries[i].sent_ns = now_ns;
+            if ring.entries[i].retries < 255 { ring.entries[i].retries++; }
+            let plen = ring.entries[i].len as i64;
+            for k in plen { out_pkt.push(ring.entries[i].data[k]); }
+            assoc.fast_retx_cnt++;
+            assoc.retx_sent++;
+            return true;
+        }
+    }
+    return false;
+}
+
+fn sctp_pop_rto_retx(ring: SctpRetxRing&, assoc: SctpAssoc&, now_ns: i64, out_pkt: u8[>..]&) -> bool {
+    out_pkt.clear();
+    var best_idx: i64 = -1;
+    var best_tsn: u32 = 0;
+    for i in SCTP_RETX_SLOTS {
+        if !ring.entries[i].valid || ring.entries[i].acked { continue; }
+        if now_ns - ring.entries[i].sent_ns < assoc.rto_ns { continue; }
+        if ring.entries[i].retries >= SCTP_MAX_RETRIES {
+            ring.entries[i].valid = false;
+            if assoc.unacked_count > 0 { assoc.unacked_count--; }
+            continue;
+        }
+        if best_idx < 0 || sctp_tsn_after(best_tsn, ring.entries[i].tsn) {
+            best_idx = i;
+            best_tsn = ring.entries[i].tsn;
+        }
+    }
+    if best_idx < 0 { return false; }
+    ring.entries[best_idx].sent_ns = now_ns;
+    ring.entries[best_idx].miss_cnt = 0;
+    ring.entries[best_idx].fast_retx = false;
+    ring.entries[best_idx].retries++;
+    let next_rto = assoc.rto_ns * 2;
+    assoc.rto_ns = if next_rto > SCTP_RTO_MAX_NS { SCTP_RTO_MAX_NS } else { next_rto };
+    let plen = ring.entries[best_idx].len as i64;
+    for k in plen { out_pkt.push(ring.entries[best_idx].data[k]); }
+    assoc.rto_retx_cnt++;
+    assoc.retx_sent++;
+    return true;
+}
+
 // --- Outbound DataChannel Encoders ---
 
 fn sctp_build_data_packet(

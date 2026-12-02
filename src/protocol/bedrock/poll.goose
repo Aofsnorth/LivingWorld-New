@@ -362,6 +362,7 @@ fn poll(
     // disconnect closed/timed-out peers (DTLS close_notify/fatal, SCTP shutdown/abort, or 20s idle),
     // initiate Bedrock death -> Respawn handshake on player death, and pace queued chunk delivery.
     tick_retx(s);
+    dtls_tick_sctp_retx(s);
     let now_ns = time_ns();
     for pi in s.peers.len {
         if !s.peers[pi].active { continue; }
