@@ -229,16 +229,27 @@ fn test_randomticks_redstone_and_support() {
     for _ in 40 { randomticks::tick_block(w, r, 2, 4, 10); }
     assert(world::get_block(w, 2, 4, 10) == blocks::AIR);
 
-    // Redstone: torch -> wire -> lamp lights lamp & powers adjacent TNT
+    // Redstone: torch -> wire -> lamp lights lamp & powers adjacent TNT (both unstable=false & unstable=true, ICR-BP11-05)
     world::set_block(w, 5, -60, 5, blocks::REDSTONE_TORCH);
     world::set_block(w, 6, -60, 5, blocks::REDSTONE_WIRE);
     world::set_block(w, 7, -60, 5, blocks::REDSTONE_LAMP);
     world::set_block(w, 6, -60, 6, blocks::TNT);
+    let tnt_u_i = blocks::id_by_state_str("minecraft:tnt[unstable=true]");
+    assert(tnt_u_i >= 0);
+    let tnt_unstable = tnt_u_i as u16;
+    world::set_block(w, 6, -60, 4, tnt_unstable);
     var r_chg: redstone::ChangedBlock[>..] = [];
     var r_tnt: redstone::ChangedBlock[>..] = [];
     let updated = redstone::propagate_collect(w, 5, -60, 5, r_chg, r_tnt);
     assert(updated == 1 && r_chg.len == 2 && world::get_block(w, 7, -60, 5) == blocks::REDSTONE_LAMP_LIT && world::get_block(w, 6, -60, 5) != blocks::REDSTONE_WIRE);
-    assert(r_tnt.len == 1 && r_tnt[0].x == 6 && r_tnt[0].z == 6);
+    assert(r_tnt.len == 2);
+    var saw_std_tnt = false;
+    var saw_uns_tnt = false;
+    for t in r_tnt {
+        if t.x == 6 && t.y == -60 && t.z == 6 && t.state == blocks::TNT { saw_std_tnt = true; }
+        if t.x == 6 && t.y == -60 && t.z == 4 && t.state == tnt_unstable { saw_uns_tnt = true; }
+    }
+    assert(saw_std_tnt && saw_uns_tnt);
 
     // Redstone interact: lever toggle
     let lever_off = blocks::id_by_name("minecraft:lever");
