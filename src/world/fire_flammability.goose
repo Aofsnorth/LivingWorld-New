@@ -149,8 +149,8 @@ fn flammability_by_name(name: const u8[:]) -> Flammability {
         return Flammability {};
     }
 
-    // Planks, wooden slabs, wooden stairs, wooden fences, wooden fence gates: (5, 20).
-    if str_ends_with(name, "_planks") {
+    // Planks, bamboo_mosaic, wooden slabs, wooden stairs, wooden fences, wooden fence gates: (5, 20).
+    if str_ends_with(name, "_planks") || name == "minecraft:bamboo_mosaic" {
         return Flammability { encouragement: 5, flammability: 20 };
     }
     if is_overworld_wood_prefix(name) {
@@ -265,6 +265,7 @@ fn flammability_by_name(name: const u8[:]) -> Flammability {
         || name == "minecraft:oxeye_daisy"
         || name == "minecraft:cornflower"
         || name == "minecraft:lily_of_the_valley"
+        || name == "minecraft:wither_rose"
         || name == "minecraft:closed_eyeblossom"
         || name == "minecraft:open_eyeblossom"
         || name == "minecraft:sunflower"
@@ -320,6 +321,15 @@ fn is_any_fire(block_id: u16) -> bool {
     var name: u8[>..] = [];
     blocks::append_name(block_id, name);
     return name == "minecraft:fire" || name == "minecraft:soul_fire";
+}
+
+// Match any TNT block state (unstable=false or unstable=true).
+fn is_tnt_block(block_id: u16) -> bool {
+    if block_id == blocks::TNT { return true; }
+    if blocks::is_air_like(block_id) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(block_id, name);
+    return name == "minecraft:tnt";
 }
 
 // Infiniburn tags per dimension: netherrack & magma_block everywhere, plus bedrock in The End.
