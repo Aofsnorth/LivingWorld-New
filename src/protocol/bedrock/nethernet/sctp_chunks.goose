@@ -74,31 +74,6 @@ struct SctpRetxRing {
     entries: SctpRetxEntry[128] = [SctpRetxEntry {}; 128],
 }
 
-struct SctpAssoc {
-    established:       bool         = false,
-    local_tag:         u32          = 0,
-    remote_tag:        u32          = 0,
-    local_tsn:         u32          = 0,
-    remote_tsn:        u32          = 0,
-    has_remote_tsn:    bool         = false,
-    cum_tsn_acked:     u32          = 0,
-    has_cum_acked:     bool         = false,
-    rto_ns:            i64          = SCTP_RTO_INIT_NS,
-    unacked_count:     i32          = 0,
-    retx_sent:         u64          = 0,
-    fast_retx_cnt:     u64          = 0,
-    rto_retx_cnt:      u64          = 0,
-    reliable_stream:   u16          = 0,
-    unreliable_stream: u16          = 1,
-    reliable_ssn:      u16          = 0,
-    unreliable_ssn:    u16          = 0,
-    reliable_open:     bool         = false,
-    unreliable_open:   bool         = false,
-    frag_active:       bool         = false,
-    sctp_seg_rem:      u8           = 0,
-    frag_buf:          u8[..262144] = [],
-}
-
 // --- Pure-Goose Castagnoli CRC-32C (RFC 4960 Section 6.8 / Appendix B) ---
 
 fn sctp_crc32c_step(crc: u32, b: u8) -> u32 {
@@ -185,28 +160,6 @@ fn sctp_pad_chunk(out: u8[>..]&, chunk_len: i64) {
 }
 
 // --- Chunk Encoders ---
-
-fn sctp_append_init_ack(out: u8[>..]&, assoc: SctpAssoc&) {
-    // 20-byte INIT-ACK fixed header + 8-byte State Cookie TLV + 4-byte Forward-TSN-Supported TLV
-    let chunk_len: u16 = 32;
-    out.push(SCTP_CHUNK_INIT_ACK);
-    out.push(0);
-    binary::write_u16be(out, chunk_len);
-    binary::write_u32be(out, assoc.local_tag);
-    binary::write_u32be(out, SCTP_A_RWND);
-    binary::write_u16be(out, SCTP_NUM_STREAMS);
-    binary::write_u16be(out, SCTP_NUM_STREAMS);
-    binary::write_u32be(out, assoc.local_tsn);
-
-    // Minimal State Cookie parameter (type 0x0007)
-    binary::write_u16be(out, SCTP_PARAM_STATE_COOKIE);
-    binary::write_u16be(out, 8);
-    binary::write_u32be(out, assoc.local_tag ^ assoc.remote_tag ^ 0x4C574E4E);
-
-    // RFC 3758 / RFC 8831 Forward-TSN-Supported parameter (type 0xC000, len 4)
-    binary::write_u16be(out, SCTP_PARAM_FORWARD_TSN_SUPPORT);
-    binary::write_u16be(out, 4);
-}
 
 fn sctp_append_simple_chunk(out: u8[>..]&, chunk_type: u8) {
     out.push(chunk_type);
