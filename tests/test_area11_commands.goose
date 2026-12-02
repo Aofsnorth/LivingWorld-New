@@ -476,15 +476,28 @@ fn test_core_vanilla_commands_dispatch() {
     assert(p1.ok && !command::is_banned("Alex"));
     assert(!command::dispatch("Steve", false, "/pardon Alex", w, pmgr, perms).ok);
 
-    // Registry backward compatibility + full 52-command registry integrity
+    // Registry backward compatibility + full 64-command registry & CB_PLAY_COMMANDS wire tree integrity
     assert(command::spec_count() == 23);
-    assert(command::total_spec_count() == 52);
+    assert(command::total_spec_count() == 64);
+    assert(command::all_spec_count() == 64);
     for i in command::total_spec_count() {
         let sp = command::spec_at(i);
         assert(sp.name.len > 0 && sp.usage.len > 0 && sp.description.len > 0 && sp.op_level <= 4);
         let found, ok_sp = command::find_spec(sp.name);
         assert(ok_sp && found.name == sp.name);
     }
+    // Verify newly wired commands (/place, /fillbiome, /locate, /loot, PL10 admin) are advertised in CB_PLAY_COMMANDS
+    var cmd_pkt: u8[>..] = [];
+    java_packets::encode_commands_for_level(cmd_pkt, 4);
+    assert(cmd_pkt.len > 100);
+    assert(contains_substr(cmd_pkt, "place"));
+    assert(contains_substr(cmd_pkt, "fillbiome"));
+    assert(contains_substr(cmd_pkt, "locate"));
+    assert(contains_substr(cmd_pkt, "loot"));
+    assert(contains_substr(cmd_pkt, "ban-ip"));
+    assert(contains_substr(cmd_pkt, "save-all"));
+    assert(contains_substr(cmd_pkt, "reload"));
+    assert(contains_substr(cmd_pkt, "perf"));
 }
 
 fn test_summon_zombie_id_and_centering() {

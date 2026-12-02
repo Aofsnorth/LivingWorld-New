@@ -3,6 +3,7 @@ c_sources = [
     "native/lw_net.c",
     "native/lw_net_transport.c",
     "native/lw_crypto.c",
+    "native/lw_crypto_asym.c",
     "native/lw_dtls_crypto.c",
     "native/lw_steel_bridge.c",
     "native/data/lw_java_26_3_sync.c",

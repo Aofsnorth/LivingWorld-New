@@ -9,7 +9,8 @@ import command.gamerule;
 
 fn jcmd_attach_spec_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, sp: command::CommandSpec) {
     let nm = sp.name;
-    if nm == "list" || nm == "lwversion" || nm == "ops" || nm == "seed" || nm == "stop" {
+    if nm == "list" || nm == "lwversion" || nm == "ops" || nm == "seed" || nm == "stop" ||
+       nm == "save-on" || nm == "save-off" || nm == "reload" {
         let _ = jcmd_add_lit(nodes, root_idx, nm, true);
         return;
     }
@@ -236,6 +237,61 @@ fn jcmd_attach_spec_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, sp: command::C
         let _ = jcmd_add_res_or_tag_key(nodes, bm, "biome", "minecraft:worldgen/biome", true);
         let po = jcmd_add_lit(nodes, c, "poi", false);
         let _ = jcmd_add_res_or_tag_key(nodes, po, "poi", "minecraft:point_of_interest_type", true);
+        return;
+    }
+    if nm == "fillbiome" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let from = jcmd_add_block_pos(nodes, c, "from", false);
+        let to = jcmd_add_block_pos(nodes, from, "to", false);
+        let bm = jcmd_add_resource(nodes, to, "biome", "minecraft:worldgen/biome", true);
+        let rep = jcmd_add_lit(nodes, bm, "replace", false);
+        let _ = jcmd_add_res_or_tag_key(nodes, rep, "filter", "minecraft:worldgen/biome", true);
+        return;
+    }
+    if nm == "place" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let ft = jcmd_add_lit(nodes, c, "feature", false);
+        let ft_id = jcmd_add_resource(nodes, ft, "feature", "minecraft:worldgen/configured_feature", true);
+        let _ = jcmd_add_block_pos(nodes, ft_id, "pos", true);
+        let jg = jcmd_add_lit(nodes, c, "jigsaw", false);
+        let jg_pool = jcmd_add_resource(nodes, jg, "pool", "minecraft:worldgen/template_pool", false);
+        let jg_tgt = jcmd_add_res_loc(nodes, jg_pool, "target", false);
+        let jg_dep = jcmd_add_int(nodes, jg_tgt, "max_depth", true);
+        let _ = jcmd_add_block_pos(nodes, jg_dep, "position", true);
+        let st = jcmd_add_lit(nodes, c, "structure", false);
+        let st_id = jcmd_add_resource(nodes, st, "structure", "minecraft:worldgen/structure", true);
+        let _ = jcmd_add_block_pos(nodes, st_id, "pos", true);
+        let tp = jcmd_add_lit(nodes, c, "template", false);
+        let tp_id = jcmd_add_res_loc(nodes, tp, "template", true);
+        let _ = jcmd_add_block_pos(nodes, tp_id, "pos", true);
+        return;
+    }
+    if nm == "ban-ip" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let t = jcmd_add_word(nodes, c, "target", true);
+        let _ = jcmd_add_message(nodes, t, "reason", true);
+        return;
+    }
+    if nm == "pardon-ip" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_word(nodes, c, "target", true);
+        return;
+    }
+    if nm == "banlist" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, true);
+        let _ = jcmd_add_lit(nodes, c, "ips", true);
+        let _ = jcmd_add_lit(nodes, c, "players", true);
+        return;
+    }
+    if nm == "save-all" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, true);
+        let _ = jcmd_add_lit(nodes, c, "flush", true);
+        return;
+    }
+    if nm == "perf" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_lit(nodes, c, "start", true);
+        let _ = jcmd_add_lit(nodes, c, "stop", true);
         return;
     }
     if nm == "spawnpoint" {
