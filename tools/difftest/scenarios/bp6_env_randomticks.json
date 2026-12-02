@@ -58,6 +58,7 @@
     "seed": 12345,
     "steps": [
       {"action": "command", "cmd": "gamerule random_tick_speed 64"},
+      {"action": "command", "cmd": "setblock 4 -61 20 minecraft:stone"},
       {"action": "command", "cmd": "setblock 4 -59 20 minecraft:stone"},
       {"action": "command", "cmd": "setblock 4 -60 19 minecraft:stone"},
       {"action": "command", "cmd": "setblock 4 -60 21 minecraft:stone"},
@@ -70,7 +71,9 @@
       {"action": "command", "cmd": "setblock 16 -60 20 minecraft:snow[layers=2]"},
       {"action": "wait", "seconds": 2.0, "ticks": 40},
       {"action": "command", "cmd": "gamerule random_tick_speed 3"},
-      {"action": "command", "cmd": "fill 3 -60 19 16 -59 21 minecraft:air"}
+      {"action": "command", "cmd": "setblock 4 -60 20 minecraft:air"},
+      {"action": "command", "cmd": "fill 3 -60 19 16 -59 21 minecraft:air"},
+      {"action": "command", "cmd": "setblock 4 -61 20 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
