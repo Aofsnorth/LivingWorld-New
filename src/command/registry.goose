@@ -16,8 +16,8 @@ struct CommandSpec {
 }
 
 const BUILTIN_SPEC_COUNT:  i64 = 23;
-const TOTAL_SPEC_COUNT:    i64 = 96;
-const EXTENDED_SPEC_COUNT: i64 = 96;
+const TOTAL_SPEC_COUNT:    i64 = 97;
+const EXTENDED_SPEC_COUNT: i64 = 97;
 
 fn spec_count() -> i64 {
     return BUILTIN_SPEC_COUNT;
@@ -217,6 +217,7 @@ fn spec_at(idx: i64) -> CommandSpec {
     if idx == 93 { return CommandSpec { name: "fetchprofile", perm_node: "fetchprofile", op_level: 2, default_allowed: false, usage: "/fetchprofile <name <username> | id <uuid>>", description: "Look up a player profile by name or UUID" }; }
     if idx == 94 { return CommandSpec { name: "test", perm_node: "test", op_level: 2, default_allowed: false, usage: "/test <verify|run|runall|clearall|pos|stop>", description: "Run or manage GameTest suites" }; }
     if idx == 95 { return CommandSpec { name: "publish", perm_node: "publish", op_level: 4, default_allowed: false, optional_args: true, usage: "/publish [allowCommands] [gamemode] [port]", description: "Open local game to LAN" }; }
+    if idx == 96 { return CommandSpec { name: "unpublish", perm_node: "unpublish", op_level: 4, default_allowed: false, optional_args: true, usage: "/unpublish", description: "Close local LAN game" }; }
     return CommandSpec {};
 }
 
