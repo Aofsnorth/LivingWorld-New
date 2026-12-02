@@ -1,5 +1,5 @@
 {
-  "index_sha256": "d47fa31577db2b82f62a355e7add5f89a00251a20fcc29bf73d53c236bc835ed",
+  "index_sha256": "ce0be36849b7627404b1ccab3b867b001b4a33d1e2a32f19139f690476ba867b",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -177,6 +177,7 @@
       "src/protocol/bedrock/nethernet/dtls_dispatch.goose",
       "src/protocol/bedrock/nethernet/dtls_handshake.goose",
       "src/protocol/bedrock/nethernet/sctp.goose",
+      "src/protocol/bedrock/nethernet/sctp_cc.goose",
       "src/protocol/bedrock/nethernet/sctp_chunks.goose",
       "src/protocol/bedrock/nethernet/signaling.goose",
       "src/protocol/bedrock/nethernet/signaling_http.goose",
@@ -450,11 +451,13 @@
       "tests/test_fluid_parity.goose",
       "tests/test_gameplay.goose",
       "tests/test_registries.goose",
+      "tests/test_sctp_cc.goose",
       "tests/test_sctp_retx.goose",
       "tests/test_server.goose",
       "tests/test_vanilla_parity.goose",
+      "tests/test_vitals_combat.goose",
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 435
+  "total_goose_files": 438
 }
