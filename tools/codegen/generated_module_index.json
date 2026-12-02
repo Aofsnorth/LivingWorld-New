@@ -1,5 +1,5 @@
 {
-  "index_sha256": "fc536fa48089106ae517784716d0a4534f9d92ed916c8d14a24b1b07caca6b7d",
+  "index_sha256": "3213353357a07b0b5aef6c8e590fd23e86fd62b024bb6673a06f9ced028e6ce3",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -172,6 +172,7 @@
     ],
     "src/protocol": [
       "src/protocol/bedrock.goose",
+      "src/protocol/bedrock/chunk_queue.goose",
       "src/protocol/bedrock/cooldown_hud.goose",
       "src/protocol/bedrock/handshake.goose",
       "src/protocol/bedrock/handshake_packs.goose",
@@ -228,6 +229,7 @@
       "src/protocol/bedrock_packets/handshake_commands.goose",
       "src/protocol/bedrock_packets/handshake_login.goose",
       "src/protocol/bedrock_packets/raknet.goose",
+      "src/protocol/bedrock_packets/subchunk_enc.goose",
       "src/protocol/blockconv.goose",
       "src/protocol/codec.goose",
       "src/protocol/crossplay.goose",
@@ -446,8 +448,10 @@
       "tests/test_area13_sounds_hud.goose",
       "tests/test_area14_crossplay.goose",
       "tests/test_async_terrain.goose",
+      "tests/test_bedrock_chunk_queue.goose",
       "tests/test_bedrock_dimension.goose",
       "tests/test_bedrock_portal_loop.goose",
+      "tests/test_bedrock_subchunk_enc.goose",
       "tests/test_bp11_devices.goose",
       "tests/test_bp12_14_interact.goose",
       "tests/test_bp3_fire.goose",
@@ -473,5 +477,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 452
+  "total_goose_files": 456
 }

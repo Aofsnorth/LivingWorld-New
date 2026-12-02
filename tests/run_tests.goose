@@ -18,6 +18,7 @@ import test_sctp_retx;
 import test_sctp_cc;
 import test_sctp_sack;
 import test_mirror_coverage;
+import test_bedrock_chunk_queue;
 
 fn main() {
     print("=== LivingWorld (Goose) Test Suite ===");
@@ -38,5 +39,6 @@ fn main() {
     test_sctp_cc::run_all();
     test_sctp_sack::run_all();
     test_mirror_coverage::run_all();
+    test_bedrock_chunk_queue::run_all();
     print("=== ALL TESTS PASSED ===");
 }
