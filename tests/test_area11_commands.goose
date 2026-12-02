@@ -1237,6 +1237,73 @@ fn test_pl10_admin_and_permissions() {
     assert(command::dispatch("P4", false, "/perf stop", w, pmgr, perms).ok && !command::g_perf_running);
 }
 
+fn test_w13_p10_entity_cmd_parity() {
+    command::reset_pl9_stores();
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26310);
+    var pmgr = player::Manager {};
+    let s_idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let a_idx = player::spawn_player(pmgr, "Alex", version::Edition.Java, 10.0, 70.0, -5.0, 0);
+    pmgr.players[a_idx].yaw = 90.0;
+    pmgr.players[a_idx].pitch = -15.0;
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_GAMEMASTER);
+
+    // 1. /effect clear <targets> <effect> removes only the specified effect
+    assert(command::dispatch("Steve", false, "/effect give Steve speed 30 1 true", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/effect give Steve haste 30 0 false", w, pmgr, perms).ok);
+    assert(player::has_effect(pmgr.players[s_idx], player::EFFECT_SPEED));
+    assert(player::has_effect(pmgr.players[s_idx], player::EFFECT_HASTE));
+    let clr_one = command::dispatch("Steve", false, "/effect clear Steve speed", w, pmgr, perms);
+    assert(clr_one.ok && !player::has_effect(pmgr.players[s_idx], player::EFFECT_SPEED));
+    assert(player::has_effect(pmgr.players[s_idx], player::EFFECT_HASTE));
+    // Clearing an effect the target doesn't have fails cleanly
+    assert(!command::dispatch("Steve", false, "/effect clear Steve speed", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/effect clear Steve not_an_effect", w, pmgr, perms).ok);
+
+    // 2. /effect give strict validation for duration, amplifier, and hideParticles
+    assert(!command::dispatch("Steve", false, "/effect give Steve speed 0 0", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/effect give Steve speed -5 0", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/effect give Steve speed abc 0", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/effect give Steve speed 10 -1", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/effect give Steve speed 10 256", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/effect give Steve speed 10 0 maybe", w, pmgr, perms).ok);
+
+    // 3. /tp single-destination check, yaw/pitch copy, fall_distance reset, and rotation args
+    assert(!command::dispatch("Steve", false, "/tp @a", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/tp Steve @a", w, pmgr, perms).ok);
+    pmgr.players[s_idx].fall_distance = 12.0;
+    let tp_ent = command::dispatch("Steve", false, "/tp Steve Alex", w, pmgr, perms);
+    assert(tp_ent.ok && abs((pmgr.players[s_idx].yaw as f64) - 90.0) < 0.01 && abs((pmgr.players[s_idx].pitch as f64) - -15.0) < 0.01);
+    assert(pmgr.players[s_idx].fall_distance == 0.0);
+    let tp_rot = command::dispatch("Steve", false, "/tp Steve 1 65 2 180 45", w, pmgr, perms);
+    assert(tp_rot.ok && abs((pmgr.players[s_idx].yaw as f64) - 180.0) < 0.01 && abs((pmgr.players[s_idx].pitch as f64) - 45.0) < 0.01);
+
+    // 4. /attribute defaults, status-effect-aware get, scale, max_health clamp, and base reset
+    player::clear_effects(pmgr.players[s_idx]);
+    let attr_spd = command::dispatch("Steve", false, "/attribute Steve minecraft:movement_speed base get 100", w, pmgr, perms);
+    assert(attr_spd.ok && attr_spd.arg_i32 == 10);
+    assert(command::dispatch("Steve", false, "/effect give Steve strength 30 0", w, pmgr, perms).ok);
+    let attr_dmg_base = command::dispatch("Steve", false, "/attribute Steve minecraft:attack_damage base get", w, pmgr, perms);
+    let attr_dmg_eff = command::dispatch("Steve", false, "/attribute Steve minecraft:attack_damage get", w, pmgr, perms);
+    assert(attr_dmg_base.ok && attr_dmg_base.arg_i32 == 1);
+    assert(attr_dmg_eff.ok && attr_dmg_eff.arg_i32 == 4);
+    pmgr.players[s_idx].health = 20.0;
+    let attr_low = command::dispatch("Steve", false, "/attribute Steve minecraft:max_health base set 12", w, pmgr, perms);
+    assert(attr_low.ok && abs((pmgr.players[s_idx].max_health as f64) - 12.0) < 0.01 && abs((pmgr.players[s_idx].health as f64) - 12.0) < 0.01);
+    let attr_rst = command::dispatch("Steve", false, "/attribute Steve minecraft:max_health base reset", w, pmgr, perms);
+    assert(attr_rst.ok && abs((pmgr.players[s_idx].max_health as f64) - 20.0) < 0.01);
+
+    // 5. /kill runs full death finalization (clears effects, sets last_death_pos & pending_death_msg)
+    assert(command::dispatch("Steve", false, "/effect give Alex health_boost 30 1", w, pmgr, perms).ok);
+    assert(pmgr.players[a_idx].effects.len > 0 && pmgr.players[a_idx].max_health > 20.0);
+    let k_res = command::dispatch("Steve", false, "/kill Alex", w, pmgr, perms);
+    assert(k_res.ok && !pmgr.players[a_idx].alive && pmgr.players[a_idx].effects.len == 0);
+    assert(abs((pmgr.players[a_idx].max_health as f64) - 20.0) < 0.01 && pmgr.players[a_idx].has_last_death);
+    assert(pmgr.players[a_idx].pending_death_msg == "Alex fell out of the world");
+}
+
 fn run_all() {
     test_parser_coords_and_target_selectors();
     test_gamerules_vanilla_26_3();
@@ -1251,6 +1318,7 @@ fn run_all() {
     test_pl8_damage_command();
     test_pl9_remaining_26_3_commands();
     test_pl10_admin_and_permissions();
+    test_w13_p10_entity_cmd_parity();
     print("[PASS] test_area11_commands");
 }
 

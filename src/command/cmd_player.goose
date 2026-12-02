@@ -76,6 +76,11 @@ fn dispatch_player(
                 set_out(res, "Player not found");
                 return true;
             }
+            if dst_targets.indices.len > 1 {
+                res.ok = false;
+                set_out(res, "Only one entity is allowed, but the provided selector allows more than one");
+                return true;
+            }
             let tidx = dst_targets.indices[0];
             let tx = pmgr.players[tidx].x;
             let ty = pmgr.players[tidx].y;
@@ -83,6 +88,9 @@ fn dispatch_player(
             pmgr.players[sidx].x = tx;
             pmgr.players[sidx].y = ty;
             pmgr.players[sidx].z = tz;
+            pmgr.players[sidx].yaw = pmgr.players[tidx].yaw;
+            pmgr.players[sidx].pitch = pmgr.players[tidx].pitch;
+            pmgr.players[sidx].fall_distance = 0.0;
             res.action = CommandActionKind.Teleport;
             set_target(res, pmgr.players[sidx].username);
             res.fx = tx;
@@ -102,14 +110,24 @@ fn dispatch_player(
                 set_out(res, "Player not found");
                 return true;
             }
+            if dst_targets.indices.len > 1 {
+                res.ok = false;
+                set_out(res, "Only one entity is allowed, but the provided selector allows more than one");
+                return true;
+            }
             let p2 = dst_targets.indices[0];
             let tx = pmgr.players[p2].x;
             let ty = pmgr.players[p2].y;
             let tz = pmgr.players[p2].z;
+            let tyaw = pmgr.players[p2].yaw;
+            let tpitch = pmgr.players[p2].pitch;
             for p1 in src_targets.indices {
                 pmgr.players[p1].x = tx;
                 pmgr.players[p1].y = ty;
                 pmgr.players[p1].z = tz;
+                pmgr.players[p1].yaw = tyaw;
+                pmgr.players[p1].pitch = tpitch;
+                pmgr.players[p1].fall_distance = 0.0;
             }
             let first_p = src_targets.indices[0];
             res.action = CommandActionKind.Teleport;
@@ -149,6 +167,7 @@ fn dispatch_player(
             pmgr.players[sidx].x = nx;
             pmgr.players[sidx].y = ny;
             pmgr.players[sidx].z = nz;
+            pmgr.players[sidx].fall_distance = 0.0;
             res.action = CommandActionKind.Teleport;
             set_target(res, pmgr.players[sidx].username);
             res.fx = nx;
@@ -185,10 +204,30 @@ fn dispatch_player(
                 set_out(res, "Coordinates must be numbers or ~");
                 return true;
             }
+            var has_rot = false;
+            var nyaw:   f64 = 0.0;
+            var npitch: f64 = 0.0;
+            if nargs >= 6 {
+                let yv, oyaw = parse_coord_f64(args.tokens[5], pmgr.players[first_p].yaw);
+                let pv, opitch = parse_coord_f64(args.tokens[6], pmgr.players[first_p].pitch);
+                if !oyaw || !opitch {
+                    res.ok = false;
+                    set_out(res, "Rotation values must be numbers or ~");
+                    return true;
+                }
+                nyaw = yv;
+                npitch = if pv < -90.0 { -90.0 } else if pv > 90.0 { 90.0 } else { pv };
+                has_rot = true;
+            }
             for pidx in targets.indices {
                 pmgr.players[pidx].x = nx;
                 pmgr.players[pidx].y = ny;
                 pmgr.players[pidx].z = nz;
+                if has_rot {
+                    pmgr.players[pidx].yaw = nyaw as f32;
+                    pmgr.players[pidx].pitch = npitch as f32;
+                }
+                pmgr.players[pidx].fall_distance = 0.0;
             }
             res.action = CommandActionKind.Teleport;
             set_target(res, pmgr.players[first_p].username);
