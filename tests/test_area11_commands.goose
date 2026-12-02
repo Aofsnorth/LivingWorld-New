@@ -142,6 +142,8 @@ fn test_gamerules_vanilla_26_3() {
     assert(command::g_gamerules.mob_griefing == true);
     assert(command::g_gamerules.do_mob_spawning == true);
     assert(command::g_gamerules.do_fire_tick == true);
+    assert(command::g_gamerules.fire_spread_radius_around_player == 128);
+    assert(command::gamerule_is_int(5));
     assert(command::g_gamerules.do_tile_drops == true);
     assert(command::g_gamerules.natural_regeneration == true);
     assert(command::g_gamerules.fall_damage == true);
@@ -187,6 +189,23 @@ fn test_gamerules_vanilla_26_3() {
     assert(!r_bad_bool.ok);
     let r_unknown = command::dispatch("GM", false, "/gamerule nonexistentRule true", w, pmgr, perms);
     assert(!r_unknown.ok);
+
+    // ICR-W13-P04-02: fire_spread_radius_around_player (index 5) is an integer (default=128, min=-1, 0=off, -1=global)
+    let r_fire_q = command::dispatch("GM", false, "/gamerule fire_spread_radius_around_player", w, pmgr, perms);
+    assert(r_fire_q.ok && r_fire_q.arg_i32 == 128 && contains_substr(r_fire_q.output, "128"));
+    let r_fire_0 = command::dispatch("GM", false, "/gamerule fire_spread_radius_around_player 0", w, pmgr, perms);
+    assert(r_fire_0.ok && r_fire_0.arg_i32 == 0 && command::g_gamerules.fire_spread_radius_around_player == 0 && !command::g_gamerules.do_fire_tick);
+    let r_fire_neg1 = command::dispatch("GM", false, "/gamerule minecraft:fire_spread_radius_around_player -1", w, pmgr, perms);
+    assert(r_fire_neg1.ok && r_fire_neg1.arg_i32 == -1 && command::g_gamerules.fire_spread_radius_around_player == -1 && command::g_gamerules.do_fire_tick);
+    let r_fire_64 = command::dispatch("GM", false, "/gamerule fire_spread_radius_around_player 64", w, pmgr, perms);
+    assert(r_fire_64.ok && r_fire_64.arg_i32 == 64 && command::g_gamerules.fire_spread_radius_around_player == 64);
+    assert(!command::dispatch("GM", false, "/gamerule fire_spread_radius_around_player -2", w, pmgr, perms).ok);
+    assert(!command::dispatch("GM", false, "/gamerule fire_spread_radius_around_player true", w, pmgr, perms).ok);
+    // Legacy/Bedrock doFireTick bool alias maps false->0 and true->128
+    let r_df_off = command::dispatch("GM", false, "/gamerule doFireTick false", w, pmgr, perms);
+    assert(r_df_off.ok && command::g_gamerules.fire_spread_radius_around_player == 0 && !command::g_gamerules.do_fire_tick);
+    let r_df_on = command::dispatch("GM", false, "/gamerule doFireTick true", w, pmgr, perms);
+    assert(r_df_on.ok && command::g_gamerules.fire_spread_radius_around_player == 128 && command::g_gamerules.do_fire_tick);
 }
 
 fn test_advancements_and_recipe_book() {

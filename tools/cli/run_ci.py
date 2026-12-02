@@ -74,6 +74,7 @@ STANDALONE_GOOSE_TESTS: tuple[str, ...] = (
     "tests/test_bp9_bp10_redstone.goose",
     "tests/test_door_parity.goose",
     "tests/test_fluid_parity.goose",
+    "tests/test_vitals_combat.goose",
 )
 
 

@@ -17,6 +17,7 @@ import lw.world.weather;
 import lw.world.hunger;
 import lw.world.persistence;
 import lw.world.world;
+import lw.world.fire;
 import lw.world.randomticks;
 import lw.world.redstone;
 import lw.world.interact;
@@ -222,11 +223,20 @@ fn test_randomticks_redstone_and_support() {
     for _ in 60 { randomticks::tick_block(w, r, 1, 4, 1); }
     assert(world::get_block(w, 1, 4, 1) != wheat0);
 
-    // Random tick: fire extinguishes over repeated random ticks
+    // Fire: vanilla Java 26.3 fire ignores random ticks and extinguishes via scheduled fire::tick_fire_block
     let fire_id = blocks::id_by_name("minecraft:fire");
     assert(fire_id != blocks::AIR);
     world::set_block(w, 2, 4, 10, fire_id);
     for _ in 40 { randomticks::tick_block(w, r, 2, 4, 10); }
+    assert(world::get_block(w, 2, 4, 10) == fire_id);
+    var frng = fire::java_rng_from_seed(3);
+    let frules = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
+    let empty_players: fire::PlayerPos[>..] = [];
+    var ignited_tnt: fire::IgnitedTnt[>..] = [];
+    for _ in 40 {
+        if world::get_block(w, 2, 4, 10) == blocks::AIR { break; }
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 2, 4, 10, frng, frules, empty_players, ignited_tnt);
+    }
     assert(world::get_block(w, 2, 4, 10) == blocks::AIR);
 
     // Redstone: torch -> wire -> lamp lights lamp & powers adjacent TNT (both unstable=false & unstable=true, ICR-BP11-05)

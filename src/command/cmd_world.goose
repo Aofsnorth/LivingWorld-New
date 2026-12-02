@@ -260,14 +260,45 @@ fn dispatch_world(
         }
         if gamerule_is_int(ridx) {
             let n, ok_n = parse_strict_i64(args.tokens[2]);
-            if !ok_n || n < 0 || n > 1000000 {
+            let min_val: i64 = if ridx == GAMERULE_IDX_FIRE_SPREAD_RADIUS { -1 } else { 0 };
+            if ok_n {
+                if n < min_val || n > 1000000 || !gamerule_set_int(g_gamerules, ridx, n as i32) {
+                    res.ok = false;
+                    set_out(
+                        res,
+                        if min_val < 0 {
+                            "Gamerule expects an integer value >= -1"
+                        } else {
+                            "Gamerule expects a non-negative integer value"
+                        },
+                    );
+                    return true;
+                }
+                sync_gamerule_to_world(g_gamerules, w, ridx);
+                res.arg_i32 = n as i32;
+            } else if ridx == GAMERULE_IDX_FIRE_SPREAD_RADIUS && is_legacy_do_fire_tick_alias(args.tokens[1]) {
+                let b, ok_b = parse_bool_strict(args.tokens[2]);
+                if !ok_b {
+                    res.ok = false;
+                    set_out(res, "Gamerule expects an integer value >= -1");
+                    return true;
+                }
+                let mapped: i32 = if b { FIRE_SPREAD_RADIUS_DEFAULT } else { 0 };
+                let _ = gamerule_set_int(g_gamerules, ridx, mapped);
+                sync_gamerule_to_world(g_gamerules, w, ridx);
+                res.arg_i32 = mapped;
+            } else {
                 res.ok = false;
-                set_out(res, "Gamerule expects a non-negative integer value");
+                set_out(
+                    res,
+                    if min_val < 0 {
+                        "Gamerule expects an integer value >= -1"
+                    } else {
+                        "Gamerule expects a non-negative integer value"
+                    },
+                );
                 return true;
             }
-            let _ = gamerule_set_int(g_gamerules, ridx, n as i32);
-            sync_gamerule_to_world(g_gamerules, w, ridx);
-            res.arg_i32 = n as i32;
         } else {
             let b, ok_b = parse_bool_strict(args.tokens[2]);
             if !ok_b {
