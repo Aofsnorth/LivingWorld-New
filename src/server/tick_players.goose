@@ -63,7 +63,12 @@ fn apply_console_command_result(
                 crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state);
             },
             SetBlock => {
-                crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
+                if w.block_changes.len > 0 {
+                    crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+                    w.block_changes.clear();
+                } else {
+                    crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
+                }
             },
             FillRegion => {
                 crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
