@@ -263,6 +263,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -533,6 +545,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -803,6 +827,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -1073,6 +1109,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -1191,6 +1239,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -1461,6 +1521,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -1511,6 +1583,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -1781,6 +1865,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -1871,6 +1967,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -2141,6 +2249,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -2243,6 +2363,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -2513,6 +2645,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -2783,6 +2927,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -3053,6 +3209,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -3323,6 +3491,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -3593,6 +3773,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -3655,6 +3847,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -3925,6 +4129,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -4195,6 +4411,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -4465,6 +4693,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -4735,6 +4975,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -5005,6 +5257,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -5275,6 +5539,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
@@ -5473,6 +5749,18 @@
       {
         "action": "wait",
         "seconds": 0.1
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 64 9 26 72 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 9 -59 9 26 63 11 minecraft:air"
+      },
+      {
+        "action": "command",
+        "cmd": "fill 2 -60 2 33 -60 18 minecraft:air"
       }
     ],
     "expect": {
