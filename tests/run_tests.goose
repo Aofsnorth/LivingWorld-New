@@ -5,6 +5,7 @@ import test_core;
 import test_gameplay;
 import test_registries;
 import test_world;
+import test_async_terrain;
 import test_entity;
 import test_crossplay;
 import test_server;
@@ -17,6 +18,7 @@ fn main() {
     test_gameplay::run_all();
     test_registries::run_all();
     test_world::run_all();
+    test_async_terrain::run_all();
     test_entity::run_all();
     test_crossplay::run_all();
     test_server::run_all();
