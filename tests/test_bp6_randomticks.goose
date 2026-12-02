@@ -7,6 +7,7 @@ import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.world.chunk;
+import lw.world.fire;
 import lw.world.world;
 import lw.world.randomticks;
 
@@ -277,10 +278,128 @@ fn test_vines_amethyst_and_sculk() {
     assert(world::get_block(w, 16, -59, 4) == sculk_vein);
 }
 
+fn test_grass_spread_rng_and_light_parity() {
+    var w = world::World {};
+    init_flat(w, 1006);
+
+    let cidx = world::find_chunk(w, 0, 0);
+    assert(cidx >= 0);
+
+    // 1. Night-time sky darkening: at midnight (daytime=18000, sky_darkness=11),
+    // open sky (sky=15, block=0) yields max_local_raw_brightness == 4 (< 9), so grass
+    // survives but MUST NOT spread and MUST consume 0 RNG draws.
+    world::set_daytime(w, 18000);
+    assert(world::sky_darkness(w) == 11);
+    world::set_block(w, 8, -56, 8, blocks::GRASS_BLOCK);
+    world::set_block(w, 8, -55, 8, blocks::AIR);
+    world::set_block(w, 9, -56, 8, blocks::DIRT);
+    world::set_block(w, 9, -55, 8, blocks::AIR);
+    chunk::set_sky_light_idx(w.chunks[cidx], chunk::block_index(8, -55, 8), 15);
+    chunk::set_block_light_idx(w.chunks[cidx], chunk::block_index(8, -55, 8), 0);
+    assert(randomticks::max_local_raw_brightness(w, 8, -55, 8) == 4);
+
+    var jr_night = fire::java_rng_from_seed(424242);
+    let night_state_before = jr_night.state;
+    let res_night = randomticks::tick_spreading_snowy_dirt_java_rng_dim(
+        w, world::DIM_OVERWORLD, jr_night, 8, -56, 8, blocks::GRASS_BLOCK,
+    );
+    assert(res_night == 0);
+    assert(jr_night.state == night_state_before); // 0 RNG draws when light < 9
+    assert(world::get_block(w, 8, -56, 8) == blocks::GRASS_BLOCK);
+    assert(world::get_block(w, 9, -56, 8) == blocks::DIRT);
+
+    // At midnight with block_light == 9 above grass, max_local_raw_brightness == 9 -> spread enabled.
+    chunk::set_block_light_idx(w.chunks[cidx], chunk::block_index(8, -55, 8), 9);
+    assert(randomticks::max_local_raw_brightness(w, 8, -55, 8) == 9);
+
+    // 2. Decay path MUST consume 0 RNG draws and return -1.
+    world::set_block(w, 4, -56, 4, blocks::GRASS_BLOCK);
+    world::set_block(w, 4, -55, 4, blocks::STONE);
+    var jr_decay = fire::java_rng_from_seed(13579);
+    let decay_state_before = jr_decay.state;
+    let res_decay = randomticks::tick_spreading_snowy_dirt_java_rng_dim(
+        w, world::DIM_OVERWORLD, jr_decay, 4, -56, 4, blocks::GRASS_BLOCK,
+    );
+    assert(res_decay == -1);
+    assert(jr_decay.state == decay_state_before);
+    assert(world::get_block(w, 4, -56, 4) == blocks::DIRT);
+
+    // 3. Bit-exact Vanilla 48-bit JavaRng 4-attempt spread loop & exact 12-draw consumption:
+    // Fill a 3x5x3 dirt box around (8, -56, 8) with air above each candidate (skipping center).
+    world::set_daytime(w, 6000); // midday clear -> sky_darkness == 0
+    assert(world::sky_darkness(w) == 0);
+    var dy: i32 = -3;
+    while dy <= 1 {
+        var dz: i32 = -1;
+        while dz <= 1 {
+            var dx: i32 = -1;
+            while dx <= 1 {
+                if !(dx == 0 && dy == 0 && dz == 0) {
+                    world::set_block(w, 8 + dx, -56 + dy, 8 + dz, blocks::DIRT);
+                }
+                dx++;
+            }
+            dz++;
+        }
+        dy++;
+    }
+    // Clear air above the top layer of the box so top targets can propagate.
+    var cdz: i32 = -1;
+    while cdz <= 1 {
+        var cdx: i32 = -1;
+        while cdx <= 1 {
+            world::set_block(w, 8 + cdx, -54, 8 + cdz, blocks::AIR);
+            cdx++;
+        }
+        cdz++;
+    }
+    world::set_block(w, 8, -56, 8, blocks::GRASS_BLOCK);
+    world::set_block(w, 8, -55, 8, blocks::AIR);
+    chunk::set_sky_light_idx(w.chunks[cidx], chunk::block_index(8, -55, 8), 15);
+
+    var jr_actual = fire::java_rng_from_seed(987654321);
+    var jr_ref = fire::java_rng_from_seed(987654321);
+    let _ = randomticks::tick_spreading_snowy_dirt_java_rng_dim(
+        w, world::DIM_OVERWORLD, jr_actual, 8, -56, 8, blocks::GRASS_BLOCK,
+    );
+    // Advance reference RNG by exact Vanilla 4 x (nextInt(3), nextInt(5), nextInt(3)) draws.
+    for _ in 4 {
+        let _ = fire::java_rng_next_int(jr_ref, 3);
+        let _ = fire::java_rng_next_int(jr_ref, 5);
+        let _ = fire::java_rng_next_int(jr_ref, 3);
+    }
+    assert(jr_actual.state == jr_ref.state);
+
+    // 4. Lava rules: lava source (amount=8) kills grass; shallow flowing lava (level=3, amount=5)
+    // does NOT kill grass and is not FluidTags.WATER so can_propagate_grass_at remains true.
+    world::set_block(w, 12, -56, 4, blocks::GRASS_BLOCK);
+    world::set_block(w, 12, -55, 4, blocks::LAVA);
+    assert(!randomticks::can_be_grass_at(w, 12, -56, 4));
+    world::set_block(w, 14, -56, 4, blocks::GRASS_BLOCK);
+    world::set_block(w, 14, -55, 4, blocks::LAVA + 3);
+    assert(randomticks::can_be_grass_at(w, 14, -56, 4));
+    assert(randomticks::can_propagate_grass_at(w, 14, -56, 4));
+
+    // 5. Build ceiling (y == MAX_Y): void air above allows both survival and propagation.
+    world::set_block(w, 2, chunk::MAX_Y, 2, blocks::DIRT);
+    assert(randomticks::can_be_grass_at(w, 2, chunk::MAX_Y, 2));
+    assert(randomticks::can_propagate_grass_at(w, 2, chunk::MAX_Y, 2));
+
+    // 6. Non-Overworld (DIM_NETHER): no sky light, decays under stone, spreads only with block_light >= 9.
+    let _ = world::ensure_chunk_dim(w, world::DIM_NETHER, 0, 0);
+    world::set_block_dim(w, world::DIM_NETHER, 6, 60, 6, blocks::GRASS_BLOCK);
+    world::set_block_dim(w, world::DIM_NETHER, 6, 61, 6, blocks::STONE);
+    var r_nether = rng { 314 };
+    var drops_nether: randomticks::LeafDrop[>..] = [];
+    randomticks::tick_block_dim_collect_drops(w, world::DIM_NETHER, r_nether, 6, 60, 6, drops_nether);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 6, 60, 6) == blocks::DIRT);
+}
+
 fn run_all() {
     test_lcg_and_random_tick_speed();
     test_leaf_decay_and_distance_recompute();
     test_grass_mycelium_and_snow_ice();
+    test_grass_spread_rng_and_light_parity();
     test_copper_oxidation_and_waxed_immunity();
     test_vines_amethyst_and_sculk();
     print("[PASS] test_bp6_randomticks");
