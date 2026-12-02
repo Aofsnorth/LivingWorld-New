@@ -173,7 +173,7 @@ def format_canonical_state(name: str, props: dict[str, str]) -> str:
 
 
 def format_java_state(entry: Any, defaults: dict[str, dict[str, str]] | None = None) -> str:
-    # Java 26.3 (1.21.5+ NBT) encodes default-property states as bare strings,
+    # Java 26.3 NBT encodes default-property states as bare strings,
     # or wrapped in {'': 'minecraft:...'} inside heterogeneous TAG_List compounds.
     if isinstance(entry, str):
         name = entry
