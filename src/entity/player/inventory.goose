@@ -78,8 +78,11 @@ fn online_count(mgr: Manager&) -> i32 {
 // --- Inventory & Armor Helpers ---
 
 fn held_item(p: Player&) -> item::ItemStack {
-    let slot = if p.selected_slot < 9 { p.selected_slot as i64 } else { 0 };
-    return p.inventory[slot];
+    let slot = p.selected_slot as i64;
+    if slot >= 0 && slot < 9 {
+        return p.inventory[slot];
+    }
+    return p.inventory[0];
 }
 
 fn offhand_item(p: Player&) -> item::ItemStack {

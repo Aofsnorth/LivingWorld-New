@@ -334,46 +334,50 @@ fn has_skin_slot(mgr: Manager&, pidx: i64) -> bool {
 
 fn ensure_skin_slot(mgr: Manager&, pidx: i64) -> i32 {
     if pidx < 0 || pidx >= mgr.players.len { return -1; }
-    let cur = mgr.players[pidx].skin_slot;
+    let p .= mgr.players[pidx];
+    let cur = p.skin_slot;
     if cur >= 0 && cur < mgr.skins.len {
         return cur;
     }
     let slot = alloc_skin_slot(mgr);
-    mgr.players[pidx].skin_slot = slot;
+    p.skin_slot = slot;
     return slot;
 }
 
 fn release_skin_slot(mgr: Manager&, pidx: i64) {
     if pidx < 0 || pidx >= mgr.players.len { return; }
-    let slot = mgr.players[pidx].skin_slot;
+    let p .= mgr.players[pidx];
+    let slot = p.skin_slot;
     if slot >= 0 && slot < mgr.skins.len {
         reset_skin_data(mgr.skins[slot]);
         mgr.skin_free.push(slot);
     }
-    mgr.players[pidx].skin_slot = -1;
+    p.skin_slot = -1;
 }
 
 fn set_skin_textures(mgr: Manager&, pidx: i64, tex_val: const u8[:], tex_sig: const u8[:]) -> i32 {
     let slot = ensure_skin_slot(mgr, pidx);
-    if slot < 0 { return -1; }
-    mgr.skins[slot].skin_tex_val.clear();
+    if slot < 0 || slot >= mgr.skins.len { return -1; }
+    let sd .= mgr.skins[slot];
+    sd.skin_tex_val.clear();
     let nv = if tex_val.len < 1024 { tex_val.len } else { 1024 };
-    for i in nv { mgr.skins[slot].skin_tex_val.push(tex_val[i]); }
-    mgr.skins[slot].skin_tex_sig.clear();
+    for i in nv { sd.skin_tex_val.push(tex_val[i]); }
+    sd.skin_tex_sig.clear();
     let ns = if tex_sig.len < 1024 { tex_sig.len } else { 1024 };
-    for i in ns { mgr.skins[slot].skin_tex_sig.push(tex_sig[i]); }
+    for i in ns { sd.skin_tex_sig.push(tex_sig[i]); }
     return slot;
 }
 
 fn set_skin_rgba(mgr: Manager&, pidx: i64, rgba: const u8[:], width: u32, height: u32, slim: bool) -> i32 {
     let slot = ensure_skin_slot(mgr, pidx);
-    if slot < 0 { return -1; }
-    mgr.skins[slot].skin_rgba.clear();
+    if slot < 0 || slot >= mgr.skins.len { return -1; }
+    let sd .= mgr.skins[slot];
+    sd.skin_rgba.clear();
     let n = if rgba.len < 16384 { rgba.len } else { 16384 };
-    for i in n { mgr.skins[slot].skin_rgba.push(rgba[i]); }
-    mgr.skins[slot].skin_width = width;
-    mgr.skins[slot].skin_height = height;
-    mgr.skins[slot].skin_slim = slim;
+    for i in n { sd.skin_rgba.push(rgba[i]); }
+    sd.skin_width = width;
+    sd.skin_height = height;
+    sd.skin_slim = slim;
     return slot;
 }
 
@@ -386,15 +390,16 @@ fn set_cape_rgba(
     cape_id: const u8[:],
 ) -> i32 {
     let slot = ensure_skin_slot(mgr, pidx);
-    if slot < 0 { return -1; }
-    mgr.skins[slot].cape_rgba.clear();
+    if slot < 0 || slot >= mgr.skins.len { return -1; }
+    let sd .= mgr.skins[slot];
+    sd.cape_rgba.clear();
     let n = if rgba.len < 8192 { rgba.len } else { 8192 };
-    for i in n { mgr.skins[slot].cape_rgba.push(rgba[i]); }
-    mgr.skins[slot].cape_width = width;
-    mgr.skins[slot].cape_height = height;
-    mgr.skins[slot].cape_id.clear();
+    for i in n { sd.cape_rgba.push(rgba[i]); }
+    sd.cape_width = width;
+    sd.cape_height = height;
+    sd.cape_id.clear();
     let nc = if cape_id.len < 64 { cape_id.len } else { 64 };
-    for i in nc { mgr.skins[slot].cape_id.push(cape_id[i]); }
+    for i in nc { sd.cape_id.push(cape_id[i]); }
     return slot;
 }
 

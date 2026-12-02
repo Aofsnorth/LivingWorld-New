@@ -266,16 +266,19 @@ fn tick_projectiles_internal(
             if check_mobs {
                 var stopped_on_mob = false;
                 for mi in mstore.mobs.len {
-                    if !mstore.mobs[mi].alive || mstore.mobs[mi].entity_id == pr.shooter { continue; }
-                    if projectile_already_pierced(pr, mstore.mobs[mi].entity_id) { continue; }
-                    let def = mob::def_by_id(mstore.mobs[mi].species);
-                    let mw, mh = mob::mob_hitbox_size(mstore.mobs[mi], def);
+                    if mi >= mstore.mobs.len { break; }
+                    let m .= mstore.mobs[mi];
+                    if !m.alive || m.entity_id == pr.shooter { continue; }
+                    if projectile_already_pierced(pr, m.entity_id) { continue; }
+                    let def = mob::def_by_id(m.species);
+                    let mw, mh = mob::mob_hitbox_size(m, def);
                     let hit = segment_hits_aabb(
                         pr.x, pr.y, pr.z, nx, ny, nz,
-                        mstore.mobs[mi].x, mstore.mobs[mi].y + mh * 0.5, mstore.mobs[mi].z,
+                        m.x, m.y + mh * 0.5, m.z,
                         mw * 0.5 + 0.3, mh * 0.5 + 0.3, mw * 0.5 + 0.3,
                     );
                     if hit {
+                        let mob_eid = m.entity_id;
                         var kb_x: f64 = 0.0;
                         var kb_z: f64 = 0.0;
                         let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
@@ -287,7 +290,7 @@ fn tick_projectiles_internal(
                         }
                         var dmg = pr.damage + (if pr.is_crit { pr.crit_bonus } else { 0.0 });
                         // Vanilla: snowballs deal 3.0 damage to Blazes!
-                        if pr.kind == PROJ_SNOWBALL && mstore.mobs[mi].species == mob::MOB_BLAZE {
+                        if pr.kind == PROJ_SNOWBALL && m.species == mob::MOB_BLAZE {
                             dmg = 3.0;
                         }
                         if pr.kind == PROJ_SPLASH_POTION {
@@ -303,14 +306,14 @@ fn tick_projectiles_internal(
                             proj_kind:   pr.kind,
                             shooter_id:  pr.shooter,
                             target_kind: HitTargetKind.Mob,
-                            target_id:   mstore.mobs[mi].entity_id,
+                            target_id:   mob_eid,
                             x:           nx,
                             y:           ny,
                             z:           nz,
                             damage:      dmg,
                         });
                         let keep_piercing = (pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW)
-                            && projectile_record_pierce(pr, mstore.mobs[mi].entity_id);
+                            && projectile_record_pierce(pr, mob_eid);
                         if !keep_piercing {
                             pr.x = nx;
                             pr.y = ny;

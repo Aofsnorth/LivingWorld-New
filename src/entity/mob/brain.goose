@@ -36,43 +36,46 @@ fn tick_single_mob_with_scratch(
     is_day:   bool,
     astar_sc: pathfind::AStarScratch&,
 ) {
-    let def = def_by_id(s.mobs[idx].species);
-    if s.mobs[idx].rider_entity_id > 0 {
-        let ridx = player::find_by_entity_id(pmgr, s.mobs[idx].rider_entity_id);
-        if ridx < 0 || !pmgr.players[ridx].online || !pmgr.players[ridx].alive
-            || pmgr.players[ridx].riding_entity_id != s.mobs[idx].entity_id {
-            s.mobs[idx].rider_entity_id = -1;
-            s.mobs[idx].jump_charge = 0.0;
+    if idx < 0 || idx >= s.mobs.len { return; }
+    let m .= s.mobs[idx];
+    let def = def_by_id(m.species);
+    if m.rider_entity_id > 0 {
+        let ridx = player::find_by_entity_id(pmgr, m.rider_entity_id);
+        if ridx < 0 || ridx >= pmgr.players.len || !pmgr.players[ridx].online || !pmgr.players[ridx].alive
+            || pmgr.players[ridx].riding_entity_id != m.entity_id {
+            m.rider_entity_id = -1;
+            m.jump_charge = 0.0;
         } else {
+            let rp .= pmgr.players[ridx];
             // Ridden mob (e.g. Horse): skip autonomous wander/panic/target AI,
             // advance timers + temper taming, and apply gravity so jumps land smoothly.
-            s.mobs[idx].ai_tick++;
-            if s.mobs[idx].invuln_ticks > 0 { s.mobs[idx].invuln_ticks--; }
-            if s.mobs[idx].hurt_ticks > 0 { s.mobs[idx].hurt_ticks--; }
-            if s.mobs[idx].jump_cooldown > 0 { s.mobs[idx].jump_cooldown--; }
-            if s.mobs[idx].fire_ticks > 0 { s.mobs[idx].fire_ticks--; }
-            if s.mobs[idx].species == MOB_HORSE && !s.mobs[idx].tamed {
-                if (s.mobs[idx].ai_tick % 10) == 0 {
-                    s.mobs[idx].temper += 15;
-                    if s.mobs[idx].temper >= 100 {
-                        s.mobs[idx].temper = 100;
-                        s.mobs[idx].tamed = true;
-                        push_sound(s, s.mobs[idx], def, sound::SoundKind.Ambient, 1.0, 1.15);
+            m.ai_tick++;
+            if m.invuln_ticks > 0 { m.invuln_ticks--; }
+            if m.hurt_ticks > 0 { m.hurt_ticks--; }
+            if m.jump_cooldown > 0 { m.jump_cooldown--; }
+            if m.fire_ticks > 0 { m.fire_ticks--; }
+            if m.species == MOB_HORSE && !m.tamed {
+                if (m.ai_tick % 10) == 0 {
+                    m.temper += 15;
+                    if m.temper >= 100 {
+                        m.temper = 100;
+                        m.tamed = true;
+                        push_sound(s, m, def, sound::SoundKind.Ambient, 1.0, 1.15);
                     }
                 }
             }
             if apply_gravity(s, idx, def, w) {
-                s.mobs[idx].rider_entity_id = -1;
-                pmgr.players[ridx].riding_entity_id = -1;
+                m.rider_entity_id = -1;
+                rp.riding_entity_id = -1;
                 return;
             }
-            if s.mobs[idx].on_ground && s.mobs[idx].jump_charge > 0.0 {
-                s.mobs[idx].jump_charge = 0.0;
+            if m.on_ground && m.jump_charge > 0.0 {
+                m.jump_charge = 0.0;
             }
-            pmgr.players[ridx].x = s.mobs[idx].x;
-            pmgr.players[ridx].y = s.mobs[idx].y + 0.85;
-            pmgr.players[ridx].z = s.mobs[idx].z;
-            pmgr.players[ridx].fall_distance = 0.0;
+            rp.x = m.x;
+            rp.y = m.y + 0.85;
+            rp.z = m.z;
+            rp.fall_distance = 0.0;
             return;
         }
     }
@@ -83,81 +86,82 @@ fn tick_single_mob_with_scratch(
     var has_online = false;
     var min_dist_sq: f64 = 1.0e18;
     var min_xz_sq:   f64 = 1.0e18;
-    let mx0 = s.mobs[idx].x;
-    let my0 = s.mobs[idx].y;
-    let mz0 = s.mobs[idx].z;
+    let mx0 = m.x;
+    let my0 = m.y;
+    let mz0 = m.z;
     for pi in pmgr.players.len {
-        if !pmgr.players[pi].online { continue; }
+        let p .= pmgr.players[pi];
+        if !p.online { continue; }
         has_online = true;
-        let dx = pmgr.players[pi].x - mx0;
-        let dy = pmgr.players[pi].y - my0;
-        let dz = pmgr.players[pi].z - mz0;
+        let dx = p.x - mx0;
+        let dy = p.y - my0;
+        let dz = p.z - mz0;
         let xz_sq = dx * dx + dz * dz;
         if xz_sq < min_xz_sq { min_xz_sq = xz_sq; }
         let sq = xz_sq + dy * dy;
         if sq < min_dist_sq { min_dist_sq = sq; }
-        if pmgr.players[pi].alive && pmgr.players[pi].gamemode != 3 && sq < nearest_sq {
+        if p.alive && p.gamemode != 3 && sq < nearest_sq {
             nearest_sq = sq;
             nearest_pidx = pi;
         }
     }
-    s.mobs[idx].nearest_player_id = if nearest_pidx >= 0 { pmgr.players[nearest_pidx].entity_id } else { -1 };
+    m.nearest_player_id = if nearest_pidx >= 0 && nearest_pidx < pmgr.players.len { pmgr.players[nearest_pidx].entity_id } else { -1 };
 
     if has_online && min_xz_sq > SIM_DIST_SQ {
-        s.mobs[idx].ai_tick++;
-        expire_brain_memories(s.mobs[idx], def, pmgr);
-        let _ = despawn_system(s.mobs[idx], def, pmgr, r);
+        m.ai_tick++;
+        expire_brain_memories(m, def, pmgr);
+        let _ = despawn_system(m, def, pmgr, r);
         return;
     }
 
     // 1. Advance per-mob timers & expire Brain memories
-    s.mobs[idx].ai_tick++;
-    expire_brain_memories(s.mobs[idx], def, pmgr);
-    if s.mobs[idx].attack_cooldown > 0 { s.mobs[idx].attack_cooldown--; }
-    if s.mobs[idx].panic_ticks > 0 { s.mobs[idx].panic_ticks--; }
-    if s.mobs[idx].invuln_ticks > 0 { s.mobs[idx].invuln_ticks--; }
-    if s.mobs[idx].hurt_ticks > 0 { s.mobs[idx].hurt_ticks--; }
-    if s.mobs[idx].jump_cooldown > 0 { s.mobs[idx].jump_cooldown--; }
-    if s.mobs[idx].hop_cd > 0 { s.mobs[idx].hop_cd--; }
-    if s.mobs[idx].path_tick > 0 { s.mobs[idx].path_tick--; }
-    if s.mobs[idx].fire_ticks > 0 { s.mobs[idx].fire_ticks--; }
-    if s.mobs[idx].step_sound_cd > 0 { s.mobs[idx].step_sound_cd--; }
-    if s.mobs[idx].love_ticks > 0 { s.mobs[idx].love_ticks--; }
-    if s.mobs[idx].breed_cooldown > 0 { s.mobs[idx].breed_cooldown--; }
-    if s.mobs[idx].strafe_ticks > 0 { s.mobs[idx].strafe_ticks--; }
-    if s.mobs[idx].eat_grass_cd > 0 { s.mobs[idx].eat_grass_cd--; }
-    if s.mobs[idx].teleport_cd > 0 { s.mobs[idx].teleport_cd--; }
+    m.ai_tick++;
+    expire_brain_memories(m, def, pmgr);
+    if m.attack_cooldown > 0 { m.attack_cooldown--; }
+    if m.panic_ticks > 0 { m.panic_ticks--; }
+    if m.invuln_ticks > 0 { m.invuln_ticks--; }
+    if m.hurt_ticks > 0 { m.hurt_ticks--; }
+    if m.jump_cooldown > 0 { m.jump_cooldown--; }
+    if m.hop_cd > 0 { m.hop_cd--; }
+    if m.path_tick > 0 { m.path_tick--; }
+    if m.fire_ticks > 0 { m.fire_ticks--; }
+    if m.step_sound_cd > 0 { m.step_sound_cd--; }
+    if m.love_ticks > 0 { m.love_ticks--; }
+    if m.breed_cooldown > 0 { m.breed_cooldown--; }
+    if m.strafe_ticks > 0 { m.strafe_ticks--; }
+    if m.eat_grass_cd > 0 { m.eat_grass_cd--; }
+    if m.teleport_cd > 0 { m.teleport_cd--; }
     // Vanilla Bee dies ~50-60s (1000-1200 ticks) after losing its stinger.
-    if s.mobs[idx].has_stung && s.mobs[idx].sting_death_ticks > 0 {
-        s.mobs[idx].sting_death_ticks--;
-        if s.mobs[idx].sting_death_ticks == 0 {
-            let _ = damage_mob(s, idx, s.mobs[idx].health + 10.0);
+    if m.has_stung && m.sting_death_ticks > 0 {
+        m.sting_death_ticks--;
+        if m.sting_death_ticks == 0 {
+            let _ = damage_mob(s, idx, m.health + 10.0);
             return;
         }
     }
-    if s.mobs[idx].baby {
-        s.mobs[idx].age_ticks++;
-        if s.mobs[idx].age_ticks >= 0 {
-            s.mobs[idx].age_ticks = 0;
-            s.mobs[idx].baby = false;
+    if m.baby {
+        m.age_ticks++;
+        if m.age_ticks >= 0 {
+            m.age_ticks = 0;
+            m.baby = false;
         }
     }
 
     // 2. Always-on systems (Knockback, Gravity/Water/Lava/Fly/Hover, Sunburn, Lava/Fire, WaterDamage, Despawn)
-    knockback_system(s.mobs[idx], w);
+    knockback_system(m, w);
     if apply_gravity(s, idx, def, w) { return; }
     if sunburn_system(s, idx, def, w, is_day) { return; }
     if lava_and_fire_damage_system(s, idx, def, w) { return; }
     if water_damage_system(s, idx, def, w, r) { return; }
     if cactus_damage_system(s, idx, def, w) { return; }
-    if despawn_system(s.mobs[idx], def, pmgr, r) { return; }
+    if despawn_system(m, def, pmgr, r) { return; }
 
     // 3. PaperMC-style Entity Activation Range (EAR) throttling
     if has_online && min_dist_sq > 1024.0 {
-        let damaged_or_burning = s.mobs[idx].hurt_ticks > 0 || s.mobs[idx].panic_ticks > 0 || s.mobs[idx].fire_ticks > 0;
-        let phase = idx + s.mobs[idx].ai_tick;
+        let damaged_or_burning = m.hurt_ticks > 0 || m.panic_ticks > 0 || m.fire_ticks > 0;
+        let phase = idx + m.ai_tick;
         if min_dist_sq <= 4096.0 {
-            let targeting = s.mobs[idx].target_entity_id >= 0 || s.mobs[idx].fuse_progress > 0;
+            let targeting = m.target_entity_id >= 0 || m.fuse_progress > 0;
             if !damaged_or_burning && !targeting && (phase & 3) != 0 { return; }
         } else if !damaged_or_burning && (phase % 20) != 0 {
             return;
@@ -165,13 +169,13 @@ fn tick_single_mob_with_scratch(
     }
 
     // 4. Target Selector & Goal Selector channel reset
-    s.mobs[idx].active_flags = 0;
-    s.mobs[idx].active_move_goal = GoalKind.None;
-    s.mobs[idx].active_look_goal = GoalKind.None;
-    s.mobs[idx].active_jump_goal = GoalKind.None;
-    let target_idx = run_target_selector(s.mobs[idx], def, w, pmgr, is_day);
+    m.active_flags = 0;
+    m.active_move_goal = GoalKind.None;
+    m.active_look_goal = GoalKind.None;
+    m.active_jump_goal = GoalKind.None;
+    let target_idx = run_target_selector(m, def, w, pmgr, is_day);
     if target_idx >= 0 {
-        s.mobs[idx].active_flags |= FLAG_TARGET;
+        m.active_flags |= FLAG_TARGET;
     }
 
     // 5. Goal Selector (priority order with mutually exclusive FLAG_MOVE / FLAG_LOOK / FLAG_JUMP)
@@ -179,29 +183,29 @@ fn tick_single_mob_with_scratch(
     // Goal Priority 0: FloatGoal (FLAG_JUMP, floating land mobs bob naturally at water surface; Iron Golems sink)
     if def.can_float && def.species_id != MOB_IRON_GOLEM
         && def.movement_mode != MOVE_SWIM && def.movement_mode != MOVE_FLY && def.movement_mode != MOVE_HOVER {
-        let sub_off = if mob_eye_height(s.mobs[idx], def) < 0.9 { 0.35 } else { 0.45 };
-        let fx = floor(s.mobs[idx].x) as i32;
-        let fz = floor(s.mobs[idx].z) as i32;
-        if is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + sub_off) as i32, fz))
-            && try_acquire_goal(s.mobs[idx], GoalKind.Float) {
-            if s.mobs[idx].vy < WATER_SWIM_MAX_VY {
-                s.mobs[idx].vy += WATER_SWIM_IMPULSE;
-                if s.mobs[idx].vy > WATER_SWIM_MAX_VY { s.mobs[idx].vy = WATER_SWIM_MAX_VY; }
+        let sub_off = if mob_eye_height(m, def) < 0.9 { 0.35 } else { 0.45 };
+        let fx = floor(m.x) as i32;
+        let fz = floor(m.z) as i32;
+        if is_block_wet(world::get_block(w, fx, floor(m.y + sub_off) as i32, fz))
+            && try_acquire_goal(m, GoalKind.Float) {
+            if m.vy < WATER_SWIM_MAX_VY {
+                m.vy += WATER_SWIM_IMPULSE;
+                if m.vy > WATER_SWIM_MAX_VY { m.vy = WATER_SWIM_MAX_VY; }
             }
-            s.mobs[idx].on_ground = false;
+            m.on_ground = false;
         }
     }
 
     // Goal Priority 1: PanicGoal (passives when hurt or burning; FLAG_MOVE | FLAG_LOOK)
     if !def.hostile && !def.neutral && def.throw_damage == 0.0 {
-        let panicking = s.mobs[idx].panic_ticks > 0 || s.mobs[idx].fire_ticks > 0;
-        if panicking && try_acquire_goal(s.mobs[idx], GoalKind.Panic) {
-            s.mobs[idx].ai_state = AIState.Flee;
-            var fx = s.mobs[idx].x - sin(s.mobs[idx].yaw * DEG_TO_RAD);
-            var fz = s.mobs[idx].z + cos(s.mobs[idx].yaw * DEG_TO_RAD);
-            if s.mobs[idx].hurt_by_entity_id >= 0 {
-                let aidx = player::find_by_entity_id(pmgr, s.mobs[idx].hurt_by_entity_id);
-                if aidx >= 0 {
+        let panicking = m.panic_ticks > 0 || m.fire_ticks > 0;
+        if panicking && try_acquire_goal(m, GoalKind.Panic) {
+            m.ai_state = AIState.Flee;
+            var fx = m.x - sin(m.yaw * DEG_TO_RAD);
+            var fz = m.z + cos(m.yaw * DEG_TO_RAD);
+            if m.hurt_by_entity_id >= 0 {
+                let aidx = player::find_by_entity_id(pmgr, m.hurt_by_entity_id);
+                if aidx >= 0 && aidx < pmgr.players.len {
                     fx = pmgr.players[aidx].x;
                     fz = pmgr.players[aidx].z;
                 }
@@ -213,39 +217,40 @@ fn tick_single_mob_with_scratch(
     // Goal Priority 2: SwellGoal (Creeper fuse & detonation trigger; FLAG_MOVE | FLAG_LOOK)
     if def.has_explosion {
         var swelling = false;
-        if can_acquire_flags(s.mobs[idx].active_flags, FLAG_MOVE | FLAG_LOOK) && target_idx >= 0 {
-            let tx = pmgr.players[target_idx].x;
-            let ty = pmgr.players[target_idx].y;
-            let tz = pmgr.players[target_idx].z;
-            let dx = tx - s.mobs[idx].x;
-            let dy = ty - s.mobs[idx].y;
-            let dz = tz - s.mobs[idx].z;
+        if can_acquire_flags(m.active_flags, FLAG_MOVE | FLAG_LOOK) && target_idx >= 0 && target_idx < pmgr.players.len {
+            let tp .= pmgr.players[target_idx];
+            let tx = tp.x;
+            let ty = tp.y;
+            let tz = tp.z;
+            let dx = tx - m.x;
+            let dy = ty - m.y;
+            let dz = tz - m.z;
             let d_xz_sq = dx * dx + dz * dz;
             let d3_sq = d_xz_sq + dy * dy;
-            let armed_now = s.mobs[idx].fuse_progress > 0;
+            let armed_now = m.fuse_progress > 0;
             let in_start_range = !armed_now && d_xz_sq <= 9.0 && abs(dy) <= 3.0;
             let keep_swell = armed_now && d3_sq <= 49.0;
             let los = if in_start_range || keep_swell {
-                has_line_of_sight(w, s.mobs[idx].x, s.mobs[idx].y + 1.0, s.mobs[idx].z, tx, ty + 1.0, tz)
+                has_line_of_sight(w, m.x, m.y + 1.0, m.z, tx, ty + 1.0, tz)
             } else {
                 false
             };
             let start_swell = in_start_range && los;
 
-            if (start_swell || keep_swell) && try_acquire_goal(s.mobs[idx], GoalKind.Swell) {
-                look_at(s.mobs[idx], def, tx, ty + PLAYER_EYE_HEIGHT, tz, true);
+            if (start_swell || keep_swell) && try_acquire_goal(m, GoalKind.Swell) {
+                look_at(m, def, tx, ty + PLAYER_EYE_HEIGHT, tz, true);
                 if !armed_now {
-                    push_sound(s, s.mobs[idx], def, sound::SoundKind.Fuse, 1.0, 1.0);
+                    push_sound(s, m, def, sound::SoundKind.Fuse, 1.0, 1.0);
                 }
                 if los && d3_sq <= 49.0 {
                     swelling = true;
-                    s.mobs[idx].ai_state = AIState.Fuse;
-                    s.mobs[idx].fuse_progress++;
-                    if s.mobs[idx].fuse_progress >= def.fuse_ticks {
+                    m.ai_state = AIState.Fuse;
+                    m.fuse_progress++;
+                    if m.fuse_progress >= def.fuse_ticks {
                         if s.pending_explosions.len >= MAX_QUEUE_LEN { s.pending_explosions.clear(); }
-                        s.pending_explosions.push(QueuedExplosion { mob_id: s.mobs[idx].entity_id, x: s.mobs[idx].x, y: s.mobs[idx].y + 1.0, z: s.mobs[idx].z, power: def.explosion_power });
-                        s.mobs[idx].alive = false;
-                        s.mobs[idx].despawn = true;
+                        s.pending_explosions.push(QueuedExplosion { mob_id: m.entity_id, x: m.x, y: m.y + 1.0, z: m.z, power: def.explosion_power });
+                        m.alive = false;
+                        m.despawn = true;
                         release_mob_path(s, idx);
                         return;
                     }
@@ -253,38 +258,39 @@ fn tick_single_mob_with_scratch(
             }
         }
         // Decay fuse cleanly whenever target is lost, out of range, or out of line-of-sight.
-        if !swelling && s.mobs[idx].fuse_progress > 0 {
-            s.mobs[idx].fuse_progress--;
-            if s.mobs[idx].fuse_progress <= 0 {
-                s.mobs[idx].fuse_progress = 0;
-                if s.mobs[idx].ai_state == AIState.Fuse { s.mobs[idx].ai_state = AIState.Idle; }
+        if !swelling && m.fuse_progress > 0 {
+            m.fuse_progress--;
+            if m.fuse_progress <= 0 {
+                m.fuse_progress = 0;
+                if m.ai_state == AIState.Fuse { m.ai_state = AIState.Idle; }
             }
         }
     }
 
     // Goal Priority 3a: RangedAttackGoal (Skeleton/Stray/Bogged/Drowned/Witch/Blaze/Ghast)
-    if def.has_ranged && target_idx >= 0 && try_acquire_goal(s.mobs[idx], GoalKind.RangedAttack) {
-        let tx = pmgr.players[target_idx].x;
-        let ty = pmgr.players[target_idx].y;
-        let tz = pmgr.players[target_idx].z;
-        let dx = tx - s.mobs[idx].x;
-        let dz = tz - s.mobs[idx].z;
+    if def.has_ranged && target_idx >= 0 && target_idx < pmgr.players.len && try_acquire_goal(m, GoalKind.RangedAttack) {
+        let tp .= pmgr.players[target_idx];
+        let tx = tp.x;
+        let ty = tp.y;
+        let tz = tp.z;
+        let dx = tx - m.x;
+        let dz = tz - m.z;
         let dist_sq = dx * dx + dz * dz;
         let min_range = if def.movement_mode == MOVE_FLY || def.movement_mode == MOVE_HOVER { 6.0 } else { 4.0 };
-        look_at(s.mobs[idx], def, tx, ty + PLAYER_EYE_HEIGHT, tz, false);
+        look_at(m, def, tx, ty + PLAYER_EYE_HEIGHT, tz, false);
         let in_range = dist_sq <= def.attack_range_sq;
         let los = if in_range {
-            has_line_of_sight(w, s.mobs[idx].x, s.mobs[idx].y + 1.6, s.mobs[idx].z, tx, ty + 1.0, tz)
+            has_line_of_sight(w, m.x, m.y + 1.6, m.z, tx, ty + 1.0, tz)
         } else {
             false
         };
 
         if !in_range || !los {
-            s.mobs[idx].ai_state = AIState.Pursue;
-            s.mobs[idx].draw_ticks = 0;
+            m.ai_state = AIState.Pursue;
+            m.draw_ticks = 0;
             navigate_to_with_scratch(s, idx, def, w, tx, ty, tz, def.chase_speed, astar_sc);
         } else {
-            s.mobs[idx].ai_state = AIState.Shoot;
+            m.ai_state = AIState.Shoot;
             if dist_sq < min_range * min_range {
                 // Back away from close target while continuing to draw and fire (vanilla Skeleton/Blaze behavior).
                 step_horizontal(s, idx, def, w, -dx, -dz, def.wander_speed * 0.65, false);
@@ -294,24 +300,24 @@ fn tick_single_mob_with_scratch(
                     || def.ranged_proj_kind == RANGED_ARROW_SLOWNESS
                     || def.ranged_proj_kind == RANGED_ARROW_POISON;
                 if is_bow_mob {
-                    if s.mobs[idx].strafe_ticks <= 0 {
-                        s.mobs[idx].strafe_ticks = 20;
+                    if m.strafe_ticks <= 0 {
+                        m.strafe_ticks = 20;
                         if r.rand_flt() < 0.3 {
-                            s.mobs[idx].strafe_dir = -s.mobs[idx].strafe_dir;
+                            m.strafe_dir = -m.strafe_dir;
                         }
                     }
-                    let sd = s.mobs[idx].strafe_dir as f64;
+                    let sd = m.strafe_dir as f64;
                     step_horizontal(s, idx, def, w, -dz * sd, dx * sd, def.wander_speed * 0.5, false);
                 }
             }
-            if s.mobs[idx].draw_ticks == 0 && s.mobs[idx].attack_cooldown == 0 {
-                s.mobs[idx].draw_ticks = if def.ranged_warmup_ticks > 0 { def.ranged_warmup_ticks as i16 } else { 20 };
+            if m.draw_ticks == 0 && m.attack_cooldown == 0 {
+                m.draw_ticks = if def.ranged_warmup_ticks > 0 { def.ranged_warmup_ticks as i16 } else { 20 };
             }
-            if s.mobs[idx].draw_ticks > 0 {
-                s.mobs[idx].draw_ticks--;
-                if s.mobs[idx].draw_ticks == 0 && s.mobs[idx].attack_cooldown == 0 {
-                    enqueue_ranged_shot(s, idx, def, pmgr.players[target_idx]);
-                    s.mobs[idx].attack_cooldown = def.attack_cooldown;
+            if m.draw_ticks > 0 {
+                m.draw_ticks--;
+                if m.draw_ticks == 0 && m.attack_cooldown == 0 {
+                    enqueue_ranged_shot(s, idx, def, tp);
+                    m.attack_cooldown = def.attack_cooldown;
                 }
             }
         }
@@ -320,12 +326,12 @@ fn tick_single_mob_with_scratch(
     tick_mob_melee_and_passive_goals(s, idx, def, w, pmgr, r, is_day, target_idx, nearest_pidx, nearest_sq, astar_sc);
 
     // 6. Body Rotation Control
-    body_rotation_system(s.mobs[idx]);
+    body_rotation_system(m);
 
     // 7. Ambient Sound Emission (vanilla ~0.0025 per-tick chance when not hurt)
-    if s.mobs[idx].hurt_ticks == 0 && r.rand_flt() < 0.0025 {
+    if m.hurt_ticks == 0 && r.rand_flt() < 0.0025 {
         let pitch = 0.95 + r.rand_f32() * 0.1;
-        push_sound(s, s.mobs[idx], def, sound::SoundKind.Ambient, 0.8, pitch);
+        push_sound(s, m, def, sound::SoundKind.Ambient, 0.8, pitch);
     }
 }
 
@@ -353,12 +359,14 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
 
     let count = s.mobs.len;
     for i in count {
-        if !s.mobs[i].alive {
-            if s.mobs[i].spawned_net && s.mobs[i].death_anim_ticks > 0 {
-                s.mobs[i].death_anim_ticks--;
+        if i >= s.mobs.len { break; }
+        let m .= s.mobs[i];
+        if !m.alive {
+            if m.spawned_net && m.death_anim_ticks > 0 {
+                m.death_anim_ticks--;
             }
-            if (!s.mobs[i].spawned_net || s.mobs[i].despawn_notified) && s.mobs[i].dead_ticks < 1000 {
-                s.mobs[i].dead_ticks++;
+            if (!m.spawned_net || m.despawn_notified) && m.dead_ticks < 1000 {
+                m.dead_ticks++;
             }
             continue;
         }
@@ -429,8 +437,12 @@ fn tick_all(s: Store&, w: world::World&, pmgr: player::Manager&, r: rng&) {
         var bi: i64 = 0;
         for &m in s.mobs {
             if m.alive && (!has_online || is_within_sim_dist(m.x, m.z, pmgr)) {
-                if s.push_bodies[bi].push_x != 0.0 || s.push_bodies[bi].push_z != 0.0 {
-                    try_nudge_xz(m, w, s.push_bodies[bi].push_x, s.push_bodies[bi].push_z);
+                if bi >= 0 && bi < s.push_bodies.len {
+                    let px = s.push_bodies[bi].push_x;
+                    let pz = s.push_bodies[bi].push_z;
+                    if px != 0.0 || pz != 0.0 {
+                        try_nudge_xz(m, w, px, pz);
+                    }
                 }
                 bi++;
             }

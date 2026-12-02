@@ -12,8 +12,17 @@ var g_pf_state_buf: u8[>..] = [];
 
 fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || needle.len > hay.len { return false; }
-    for i in hay.len - needle.len + 1 {
-        if hay[i..i + needle.len] == needle { return true; }
+    let limit = hay.len - needle.len + 1;
+    for i in limit {
+        var matched = true;
+        for j in needle.len {
+            let pos = i + j;
+            if pos >= hay.len || hay[pos] != needle[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return true; }
     }
     return false;
 }
@@ -234,14 +243,16 @@ fn node_less(a: AStarNode, b: AStarNode) -> bool {
 
 fn heap_sift_up(heap: i32[>..<]&, nodes: AStarNode[>..<]&, start_pos: i64) {
     var i = start_pos;
-    while i > 0 {
+    while i > 0 && i < heap.len {
         let p = (i - 1) / 2;
-        if node_less(nodes[heap[i]], nodes[heap[p]]) {
-            let tmp = heap[i];
-            heap[i] = heap[p];
-            heap[p] = tmp;
-            nodes[heap[i]].heap_idx = i as i32;
-            nodes[heap[p]].heap_idx = p as i32;
+        let hi = heap[i] as i64;
+        let hp = heap[p] as i64;
+        if hi < 0 || hi >= nodes.len || hp < 0 || hp >= nodes.len { break; }
+        if node_less(nodes[hi], nodes[hp]) {
+            heap[i] = hp as i32;
+            heap[p] = hi as i32;
+            nodes[hp].heap_idx = i as i32;
+            nodes[hi].heap_idx = p as i32;
             i = p;
         } else {
             break;
@@ -252,30 +263,53 @@ fn heap_sift_up(heap: i32[>..<]&, nodes: AStarNode[>..<]&, start_pos: i64) {
 fn heap_push(heap: i32[>..<]&, nodes: AStarNode[>..<]&, node_idx: i32) {
     let pos = heap.len;
     heap.push(node_idx);
-    nodes[node_idx].heap_idx = pos as i32;
+    let ni = node_idx as i64;
+    if ni >= 0 && ni < nodes.len {
+        nodes[ni].heap_idx = pos as i32;
+    }
     heap_sift_up(heap, nodes, pos);
 }
 
 fn heap_pop(heap: i32[>..<]&, nodes: AStarNode[>..<]&) -> i32 {
+    if heap.len == 0 { return -1; }
     let top = heap[0];
     let last = heap.pop();
-    nodes[top].heap_idx = -1;
+    let top_i = top as i64;
+    if top_i >= 0 && top_i < nodes.len {
+        nodes[top_i].heap_idx = -1;
+    }
     if heap.len > 0 {
         heap[0] = last;
-        nodes[last].heap_idx = 0;
+        let last_i = last as i64;
+        if last_i >= 0 && last_i < nodes.len {
+            nodes[last_i].heap_idx = 0;
+        }
         var i: i64 = 0;
-        while true {
+        while i < heap.len {
             let l = i * 2 + 1;
             let r = i * 2 + 2;
             var smallest = i;
-            if l < heap.len && node_less(nodes[heap[l]], nodes[heap[smallest]]) { smallest = l; }
-            if r < heap.len && node_less(nodes[heap[r]], nodes[heap[smallest]]) { smallest = r; }
-            if smallest == i { break; }
-            let tmp = heap[i];
-            heap[i] = heap[smallest];
-            heap[smallest] = tmp;
-            nodes[heap[i]].heap_idx = i as i32;
-            nodes[heap[smallest]].heap_idx = smallest as i32;
+            if l < heap.len {
+                let hl = heap[l] as i64;
+                let hs = heap[smallest] as i64;
+                if hl >= 0 && hl < nodes.len && hs >= 0 && hs < nodes.len && node_less(nodes[hl], nodes[hs]) {
+                    smallest = l;
+                }
+            }
+            if r < heap.len && smallest < heap.len {
+                let hr = heap[r] as i64;
+                let hs = heap[smallest] as i64;
+                if hr >= 0 && hr < nodes.len && hs >= 0 && hs < nodes.len && node_less(nodes[hr], nodes[hs]) {
+                    smallest = r;
+                }
+            }
+            if smallest == i || smallest >= heap.len { break; }
+            let hi = heap[i] as i64;
+            let hs = heap[smallest] as i64;
+            heap[i] = hs as i32;
+            heap[smallest] = hi as i32;
+            if hs >= 0 && hs < nodes.len { nodes[hs].heap_idx = i as i32; }
+            if hi >= 0 && hi < nodes.len { nodes[hi].heap_idx = smallest as i32; }
             i = smallest;
         }
     }
@@ -394,17 +428,19 @@ fn smooth_path_los_into(
     los_buf.clear();
     var anchor: i64 = 0;
     los_buf.push(in_path[0]);
-    while anchor < in_path.len - 1 {
+    while anchor >= 0 && anchor < in_path.len - 1 {
         var furthest = anchor + 1;
         var probe = in_path.len - 1;
-        while probe > anchor + 1 {
+        while probe > anchor + 1 && probe < in_path.len {
             if has_walkable_los(w, in_path[anchor], in_path[probe], prof) {
                 furthest = probe;
                 break;
             }
             probe--;
         }
-        los_buf.push(in_path[furthest]);
+        if furthest >= 0 && furthest < in_path.len {
+            los_buf.push(in_path[furthest]);
+        }
         anchor = furthest;
     }
     smooth_path_collinear_into(los_buf, out);
@@ -420,17 +456,19 @@ fn smooth_path_los(w: world::World&, in_path: const Waypoint[:], prof: NavProfil
     var los:    Waypoint[>..] = [];
     var anchor: i64           = 0;
     los.push(in_path[0]);
-    while anchor < in_path.len - 1 {
+    while anchor >= 0 && anchor < in_path.len - 1 {
         var furthest = anchor + 1;
         var probe = in_path.len - 1;
-        while probe > anchor + 1 {
+        while probe > anchor + 1 && probe < in_path.len {
             if has_walkable_los(w, in_path[anchor], in_path[probe], prof) {
                 furthest = probe;
                 break;
             }
             probe--;
         }
-        los.push(in_path[furthest]);
+        if furthest >= 0 && furthest < in_path.len {
+            los.push(in_path[furthest]);
+        }
         anchor = furthest;
     }
     out.append(smooth_path_collinear(los));

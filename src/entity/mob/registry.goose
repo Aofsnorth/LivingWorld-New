@@ -91,12 +91,12 @@ fn normalize_mob_name(raw: const u8[:]) -> u8[..64] {
     while start < end && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n') {
         start++;
     }
-    while end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t' || raw[end - 1] == '\r' || raw[end - 1] == '\n') {
+    while end > start && end <= raw.len && (raw[end - 1] == ' ' || raw[end - 1] == '\t' || raw[end - 1] == '\r' || raw[end - 1] == '\n') {
         end--;
     }
     var lowered: u8[..64] = "";
     var i = start;
-    while i < end && lowered.len < 64 {
+    while i < end && i < raw.len && lowered.len < 64 {
         var c = raw[i];
         if c >= 'A' && c <= 'Z' {
             c = c + 32;

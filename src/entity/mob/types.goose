@@ -437,8 +437,10 @@ root struct Store {
 fn alloc_mob_path(s: Store&) -> i32 {
     if s.path_free.len > 0 {
         let slot = s.path_free.pop();
-        s.paths[slot].nodes.clear();
-        return slot;
+        if slot >= 0 && slot < s.paths.len {
+            s.paths[slot].nodes.clear();
+            return slot;
+        }
     }
     let slot = s.paths.len as i32;
     s.paths.push(MobPath {});

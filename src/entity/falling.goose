@@ -69,17 +69,29 @@ root struct Store {
 
 fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || hay.len < needle.len { return false; }
-    var i: i64 = 0;
-    while i + needle.len <= hay.len {
-        if hay[i..i + needle.len] == needle { return true; }
-        i++;
+    let limit = hay.len - needle.len + 1;
+    for i in limit {
+        var matched = true;
+        for j in needle.len {
+            let pos = i + j;
+            if pos >= hay.len || hay[pos] != needle[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return true; }
     }
     return false;
 }
 
 fn str_ends_with(hay: const u8[:], suf: const u8[:]) -> bool {
     if suf.len == 0 || hay.len < suf.len { return false; }
-    return hay[hay.len - suf.len..hay.len] == suf;
+    let off = hay.len - suf.len;
+    for i in suf.len {
+        let pos = off + i;
+        if pos < 0 || pos >= hay.len || hay[pos] != suf[i] { return false; }
+    }
+    return true;
 }
 
 fn is_anvil(block_state: u16) -> bool {
@@ -168,9 +180,10 @@ fn concrete_powder_to_concrete(state: u16) -> u16, bool {
     if blocks::is_air_like(state) { return blocks::AIR, false; }
     var name: u8[>..] = [];
     blocks::append_name(state, name);
-    if !str_ends_with(name, "_concrete_powder") { return blocks::AIR, false; }
+    if !str_ends_with(name, "_concrete_powder") || name.len < 7 { return blocks::AIR, false; }
     var concrete_name: u8[>..] = [];
-    concrete_name.append(name[..name.len - 7]); // strip "_powder"
+    let keep_len = name.len - 7;
+    for i in keep_len { concrete_name.push(name[i]); } // strip "_powder"
     let cid = blocks::id_by_name(concrete_name);
     if cid == blocks::AIR { return blocks::AIR, false; }
     return cid, true;

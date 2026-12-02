@@ -34,22 +34,24 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
     let hy = m.y + 1.5;
     let hz = m.z;
     for i in pmgr.players.len {
-        if !is_valid_combat_target(pmgr.players[i]) { continue; }
-        let helm = pmgr.players[i].inventory[player::SLOT_HELMET];
+        if i >= pmgr.players.len { break; }
+        let p .= pmgr.players[i];
+        if !is_valid_combat_target(p) { continue; }
+        let helm = p.inventory[player::SLOT_HELMET];
         if !item::is_empty(helm) && pumpkin_id != 0 && helm.item_id == pumpkin_id {
             continue;
         }
-        let ex = pmgr.players[i].x;
-        let ey = pmgr.players[i].y + 1.6;
-        let ez = pmgr.players[i].z;
+        let ex = p.x;
+        let ey = p.y + 1.6;
+        let ez = p.z;
         let dx = hx - ex;
         let dy = hy - ey;
         let dz = hz - ez;
         let dist_sq = dx * dx + dy * dy + dz * dz;
         if dist_sq < 0.000001 || dist_sq > best_dist_sq { continue; }
         let dist = sqrt(dist_sq);
-        let yaw_r = pmgr.players[i].yaw * DEG_TO_RAD;
-        let pitch_r = pmgr.players[i].pitch * DEG_TO_RAD;
+        let yaw_r = p.yaw * DEG_TO_RAD;
+        let pitch_r = p.pitch * DEG_TO_RAD;
         let lx = -sin(yaw_r) * cos(pitch_r);
         let ly = -sin(pitch_r);
         let lz = cos(yaw_r) * cos(pitch_r);
@@ -89,10 +91,13 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
     // Priority 1: HurtByTargetGoal (retaliation within 100 ticks or neutral provocation)
     if m.hurt_by_entity_id >= 0 && (m.ai_tick - m.hurt_by_tick) <= HURT_BY_FORGET_TICKS {
         let pidx = player::find_by_entity_id(pmgr, m.hurt_by_entity_id);
-        if pidx >= 0 && is_valid_combat_target(pmgr.players[pidx]) {
-            m.target_entity_id = m.hurt_by_entity_id;
-            record_target_seen(m, pmgr.players[pidx]);
-            return pidx;
+        if pidx >= 0 && pidx < pmgr.players.len {
+            let p .= pmgr.players[pidx];
+            if is_valid_combat_target(p) {
+                m.target_entity_id = m.hurt_by_entity_id;
+                record_target_seen(m, p);
+                return pidx;
+            }
         }
     }
 
@@ -101,13 +106,16 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         if m.anger_target_id >= 0 {
             if m.ai_tick < m.anger_expire_tick {
                 let pidx = player::find_by_entity_id(pmgr, m.anger_target_id);
-                if pidx >= 0 && is_valid_combat_target(pmgr.players[pidx]) {
-                    if scan_due && find_staring_player(m, w, pmgr) == pidx {
-                        m.anger_expire_tick = m.ai_tick + GAZE_ANGER_TICKS;
+                if pidx >= 0 && pidx < pmgr.players.len {
+                    let p .= pmgr.players[pidx];
+                    if is_valid_combat_target(p) {
+                        if scan_due && find_staring_player(m, w, pmgr) == pidx {
+                            m.anger_expire_tick = m.ai_tick + GAZE_ANGER_TICKS;
+                        }
+                        m.target_entity_id = m.anger_target_id;
+                        record_target_seen(m, p);
+                        return pidx;
                     }
-                    m.target_entity_id = m.anger_target_id;
-                    record_target_seen(m, pmgr.players[pidx]);
-                    return pidx;
                 }
             }
             m.anger_target_id = -1;
@@ -117,12 +125,13 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         }
         if scan_due {
             let stare_idx = find_staring_player(m, w, pmgr);
-            if stare_idx >= 0 {
-                let eid = pmgr.players[stare_idx].entity_id;
+            if stare_idx >= 0 && stare_idx < pmgr.players.len {
+                let sp .= pmgr.players[stare_idx];
+                let eid = sp.entity_id;
                 m.anger_target_id = eid;
                 m.anger_expire_tick = m.ai_tick + GAZE_ANGER_TICKS;
                 m.target_entity_id = eid;
-                record_target_seen(m, pmgr.players[stare_idx]);
+                record_target_seen(m, sp);
                 return stare_idx;
             }
         }
@@ -137,10 +146,13 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         if m.anger_target_id >= 0 {
             if m.ai_tick < m.anger_expire_tick {
                 let pidx = player::find_by_entity_id(pmgr, m.anger_target_id);
-                if pidx >= 0 && is_valid_combat_target(pmgr.players[pidx]) {
-                    m.target_entity_id = m.anger_target_id;
-                    record_target_seen(m, pmgr.players[pidx]);
-                    return pidx;
+                if pidx >= 0 && pidx < pmgr.players.len {
+                    let p .= pmgr.players[pidx];
+                    if is_valid_combat_target(p) {
+                        m.target_entity_id = m.anger_target_id;
+                        record_target_seen(m, p);
+                        return pidx;
+                    }
                 }
             }
             m.anger_target_id = -1;
@@ -164,27 +176,30 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         // Keep existing valid target if within follow_range + 4 and either visible or within unseen memory TTL (60t)
         if m.target_entity_id >= 0 {
             let cur_idx = player::find_by_entity_id(pmgr, m.target_entity_id);
-            if cur_idx >= 0 && is_valid_combat_target(pmgr.players[cur_idx]) {
-                let keep_gold_ok = !def.aggressive_unless_gold || !player::wearing_gold(pmgr.players[cur_idx]) || m.provoked;
-                let dx = pmgr.players[cur_idx].x - m.x;
-                let dz = pmgr.players[cur_idx].z - m.z;
-                let max_r = def.follow_range + 4.0;
-                if keep_gold_ok && (dx * dx + dz * dz) <= max_r * max_r {
-                    let cur_los = has_line_of_sight(
-                        w,
-                        m.x,
-                        m.y + 1.0,
-                        m.z,
-                        pmgr.players[cur_idx].x,
-                        pmgr.players[cur_idx].y + 1.0,
-                        pmgr.players[cur_idx].z,
-                    );
-                    if cur_los {
-                        record_target_seen(m, pmgr.players[cur_idx]);
-                        return cur_idx;
-                    }
-                    if m.ai_tick < m.last_seen_expire_tick {
-                        return cur_idx;
+            if cur_idx >= 0 && cur_idx < pmgr.players.len {
+                let cp .= pmgr.players[cur_idx];
+                if is_valid_combat_target(cp) {
+                    let keep_gold_ok = !def.aggressive_unless_gold || !player::wearing_gold(cp) || m.provoked;
+                    let dx = cp.x - m.x;
+                    let dz = cp.z - m.z;
+                    let max_r = def.follow_range + 4.0;
+                    if keep_gold_ok && (dx * dx + dz * dz) <= max_r * max_r {
+                        let cur_los = has_line_of_sight(
+                            w,
+                            m.x,
+                            m.y + 1.0,
+                            m.z,
+                            cp.x,
+                            cp.y + 1.0,
+                            cp.z,
+                        );
+                        if cur_los {
+                            record_target_seen(m, cp);
+                            return cur_idx;
+                        }
+                        if m.ai_tick < m.last_seen_expire_tick {
+                            return cur_idx;
+                        }
                     }
                 }
             }
@@ -203,28 +218,31 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
         let my = m.y + 1.0;
         let mz = m.z;
         for i in pmgr.players.len {
-            if !is_valid_combat_target(pmgr.players[i]) { continue; }
-            if def.aggressive_unless_gold && player::wearing_gold(pmgr.players[i]) && !m.provoked {
+            if i >= pmgr.players.len { break; }
+            let p .= pmgr.players[i];
+            if !is_valid_combat_target(p) { continue; }
+            if def.aggressive_unless_gold && player::wearing_gold(p) && !m.provoked {
                 continue;
             }
             var mod: f64 = 1.0;
-            if pmgr.players[i].sneaking { mod *= 0.8; }
-            if player::has_effect(pmgr.players[i], player::EFFECT_INVISIBILITY) { mod *= 0.07; }
-            let dx = pmgr.players[i].x - mx;
-            let dy = pmgr.players[i].y - my;
-            let dz = pmgr.players[i].z - mz;
+            if p.sneaking { mod *= 0.8; }
+            if player::has_effect(p, player::EFFECT_INVISIBILITY) { mod *= 0.07; }
+            let dx = p.x - mx;
+            let dy = p.y - my;
+            let dz = p.z - mz;
             let dist_sq = dx * dx + dy * dy + dz * dz;
             let eff_r = def.follow_range * mod;
             if dist_sq > eff_r * eff_r || dist_sq >= best_dist_sq { continue; }
-            if !has_line_of_sight(w, mx, my, mz, pmgr.players[i].x, pmgr.players[i].y + 1.0, pmgr.players[i].z) {
+            if !has_line_of_sight(w, mx, my, mz, p.x, p.y + 1.0, p.z) {
                 continue;
             }
             best_dist_sq = dist_sq;
             best_idx = i;
         }
-        if best_idx >= 0 {
-            m.target_entity_id = pmgr.players[best_idx].entity_id;
-            record_target_seen(m, pmgr.players[best_idx]);
+        if best_idx >= 0 && best_idx < pmgr.players.len {
+            let bp .= pmgr.players[best_idx];
+            m.target_entity_id = bp.entity_id;
+            record_target_seen(m, bp);
             return best_idx;
         }
     }
@@ -263,10 +281,12 @@ fn find_tempting_player(m: MobEntity&, def: MobDef, pmgr: player::Manager&) -> i
 
 // Queues a ranged projectile instead of dealing instant hitscan damage.
 fn enqueue_ranged_shot(s: Store&, idx: i64, def: MobDef, target_p: player::Player&) {
+    if idx < 0 || idx >= s.mobs.len { return; }
+    let m .= s.mobs[idx];
     if s.pending_projectiles.len >= MAX_QUEUE_LEN { s.pending_projectiles.clear(); }
-    let sx = s.mobs[idx].x;
-    let sy = s.mobs[idx].y + mob_eye_height(s.mobs[idx], def);
-    let sz = s.mobs[idx].z;
+    let sx = m.x;
+    let sy = m.y + mob_eye_height(m, def);
+    let sz = m.z;
     let dx = target_p.x - sx;
     let dz = target_p.z - sz;
     let dist = sqrt(dx * dx + dz * dz);
@@ -292,7 +312,7 @@ fn enqueue_ranged_shot(s: Store&, idx: i64, def: MobDef, target_p: player::Playe
     }
 
     s.pending_projectiles.push(QueuedProjectile {
-        shooter_id:   s.mobs[idx].entity_id,
+        shooter_id:   m.entity_id,
         target_id:    target_p.entity_id,
         ranged_kind:  def.ranged_proj_kind,
         x:            sx,
@@ -306,8 +326,8 @@ fn enqueue_ranged_shot(s: Store&, idx: i64, def: MobDef, target_p: player::Playe
         effect_amp:   eff_amp,
         effect_ticks: eff_ticks,
     });
-    push_sound(s, s.mobs[idx], def, sound::SoundKind.Shoot, 1.0, 1.0);
-    set_body_yaw(s.mobs[idx], yaw);
+    push_sound(s, m, def, sound::SoundKind.Shoot, 1.0, 1.0);
+    set_body_yaw(m, yaw);
 }
 
 // BodyRotationSystem (mirrors vanilla BodyRotationControl / systems.go:392).

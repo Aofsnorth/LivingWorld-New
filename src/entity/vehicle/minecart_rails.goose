@@ -82,10 +82,17 @@ var g_mc_state_buf: u8[>..] = [];
 
 fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || hay.len < needle.len { return false; }
-    var i: i64 = 0;
-    while i + needle.len <= hay.len {
-        if hay[i..i + needle.len] == needle { return true; }
-        i++;
+    let limit = hay.len - needle.len + 1;
+    for i in limit {
+        var matched = true;
+        for j in needle.len {
+            let pos = i + j;
+            if pos >= hay.len || hay[pos] != needle[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return true; }
     }
     return false;
 }
@@ -271,20 +278,21 @@ fn place_on_rail(
 // Mount a player into a regular minecart. Returns true on success.
 fn mount_player(store: Store&, cart_id: i32, p: player::Player&) -> bool {
     let idx = find_by_id(store, cart_id);
-    if idx < 0 { return false; }
-    let is_regular = match store.items[idx].kind {
+    if idx < 0 || idx >= store.items.len { return false; }
+    let cart .= store.items[idx];
+    let is_regular = match cart.kind {
         Regular => true,
         _ => false,
     };
     if !is_regular { return false; }
-    if store.items[idx].rider_entity_id > 0 { return false; }
+    if cart.rider_entity_id > 0 { return false; }
 
-    store.items[idx].rider_entity_id = p.entity_id;
-    store.items[idx].rider_dirty = true;
+    cart.rider_entity_id = p.entity_id;
+    cart.rider_dirty = true;
     p.riding_entity_id = cart_id;
-    p.x = store.items[idx].x;
-    p.y = store.items[idx].y;
-    p.z = store.items[idx].z;
+    p.x = cart.x;
+    p.y = cart.y;
+    p.z = cart.z;
     p.fall_distance = 0.0;
     return true;
 }
@@ -294,13 +302,14 @@ fn dismount_player(store: Store&, p: player::Player&) -> i32 {
     let vid = p.riding_entity_id;
     if vid <= 0 { return -1; }
     let idx = find_by_id(store, vid);
-    if idx < 0 { return -1; }
-    if store.items[idx].rider_entity_id == p.entity_id {
-        store.items[idx].rider_entity_id = -1;
-        store.items[idx].rider_dirty = true;
+    if idx < 0 || idx >= store.items.len { return -1; }
+    let cart .= store.items[idx];
+    if cart.rider_entity_id == p.entity_id {
+        cart.rider_entity_id = -1;
+        cart.rider_dirty = true;
     }
     p.riding_entity_id = -1;
-    p.y = store.items[idx].y + 0.5;
+    p.y = cart.y + 0.5;
     p.fall_distance = 0.0;
     return vid;
 }
@@ -309,13 +318,14 @@ fn dismount_player(store: Store&, p: player::Player&) -> i32 {
 fn nudge_from_rider(store: Store&, cart_id: i32, yaw_deg: f32, forward: bool, backward: bool) {
     if !forward && !backward { return; }
     let idx = find_by_id(store, cart_id);
-    if idx < 0 { return; }
+    if idx < 0 || idx >= store.items.len { return; }
+    let cart .= store.items[idx];
     let rad = (yaw_deg as f64) * 0.017453292519943295;
     let dir: f64 = if forward { 1.0 } else { -1.0 };
     let ax = -sin(rad) * 0.015 * dir;
     let az = cos(rad) * 0.015 * dir;
-    store.items[idx].vx += ax;
-    store.items[idx].vz += az;
+    cart.vx += ax;
+    cart.vz += az;
 }
 
 // Attack a minecart (left-click). Returns (matched, broken).
@@ -329,38 +339,39 @@ fn attack_minecart(
     pmgr:       player::Manager&,
 ) -> bool, bool {
     let idx = find_by_id(store, cart_id);
-    if idx < 0 { return false, false; }
+    if idx < 0 || idx >= store.items.len { return false, false; }
+    let cart .= store.items[idx];
 
     let eff_dmg: f32 = if damage > 0.0 { damage * 10.0 } else { 10.0 };
-    store.items[idx].hurt_time = 10;
-    store.items[idx].hurt_damage += eff_dmg;
+    cart.hurt_time = 10;
+    cart.hurt_damage += eff_dmg;
 
-    if creative || store.items[idx].hurt_damage >= MINECART_BREAK_DAMAGE {
-        let rider_id = store.items[idx].rider_entity_id;
+    if creative || cart.hurt_damage >= MINECART_BREAK_DAMAGE {
+        let rider_id = cart.rider_entity_id;
         if rider_id > 0 {
             for &p in pmgr.players {
                 if p.entity_id == rider_id && p.riding_entity_id == cart_id {
                     p.riding_entity_id = -1;
-                    p.y = store.items[idx].y + 0.5;
+                    p.y = cart.y + 0.5;
                 }
             }
-            store.items[idx].rider_entity_id = -1;
-            store.items[idx].rider_dirty = true;
+            cart.rider_entity_id = -1;
+            cart.rider_dirty = true;
         }
         if !creative {
-            let iname = kind_to_item_name(store.items[idx].kind);
+            let iname = kind_to_item_name(cart.kind);
             let iid = item::id_by_name(iname);
             if iid != item::ITEM_AIR {
                 let _ = drops::spawn(
                     drop_store,
-                    store.items[idx].x,
-                    store.items[idx].y + 0.35,
-                    store.items[idx].z,
+                    cart.x,
+                    cart.y + 0.35,
+                    cart.z,
                     item::ItemStack { item_id: iid, count: 1 },
                 );
             }
         }
-        store.items[idx].alive = false;
+        cart.alive = false;
         return true, true;
     }
     return true, false;

@@ -233,10 +233,12 @@ fn explode_internal(
     // Evaluate 3D AABB ray-exposure against the pre-explosion world so destructible walls
     // still shield entities behind them, using feet distance and eye-height knockback direction.
     for pi in pmgr.players.len {
-        if !pmgr.players[pi].online || !pmgr.players[pi].alive || pmgr.players[pi].gamemode == 3 { continue; }
-        let px = pmgr.players[pi].x;
-        let py = pmgr.players[pi].y;
-        let pz = pmgr.players[pi].z;
+        if pi >= pmgr.players.len { break; }
+        let p .= pmgr.players[pi];
+        if !p.online || !p.alive || p.gamemode == 3 { continue; }
+        let px = p.x;
+        let py = p.y;
+        let pz = p.z;
 
         let fdx = px - cx;
         let fdy = py - cy;
@@ -249,7 +251,7 @@ fn explode_internal(
 
         let impact = (1.0 - (dist / radius)) * exposure;
         let raw_dmg: f64 = compute_explosion_damage_with_exposure(power, dist, exposure);
-        let eye_h = if pmgr.players[pi].sneaking { PLAYER_SNEAK_EYE_Y } else { PLAYER_EYE_HEIGHT };
+        let eye_h = if p.sneaking { PLAYER_SNEAK_EYE_Y } else { PLAYER_EYE_HEIGHT };
         let dir_x = px - cx;
         let dir_y = (py + eye_h) - cy;
         let dir_z = pz - cz;
@@ -257,32 +259,32 @@ fn explode_internal(
         let nx = if dlen > 0.0001 { dir_x / dlen } else { 0.0 };
         let ny = if dlen > 0.0001 { dir_y / dlen } else { 1.0 };
         let nz = if dlen > 0.0001 { dir_z / dlen } else { 0.0 };
-        let bp_epf = pmgr.players[pi].blast_protection_epf;
+        let bp_epf = p.blast_protection_epf;
         let kb_scale = explosion_knockback_scale(bp_epf);
         let kx = nx * impact * kb_scale;
         let ky = ny * impact * kb_scale;
         let kz = nz * impact * kb_scale;
 
-        player::record_damage_cause(pmgr.players[pi], "explosion", "");
-        let dealt = player::apply_damage_with_epf(pmgr.players[pi], raw_dmg, false, false, bp_epf);
-        if !(pmgr.players[pi].gamemode == 1 && pmgr.players[pi].flying) {
-            pmgr.players[pi].push_vx += kx;
-            pmgr.players[pi].push_vy += ky;
-            pmgr.players[pi].push_vz += kz;
+        player::record_damage_cause(p, "explosion", "");
+        let dealt = player::apply_damage_with_epf(p, raw_dmg, false, false, bp_epf);
+        if !(p.gamemode == 1 && p.flying) {
+            p.push_vx += kx;
+            p.push_vy += ky;
+            p.push_vz += kz;
         }
         if dealt > 0.0 {
-            pmgr.players[pi].pending_hurt = true;
-            pmgr.players[pi].pending_hurt_yaw = 0.0;
-            pmgr.players[pi].pending_kb = true;
-            pmgr.players[pi].pending_kb_x = kx;
-            pmgr.players[pi].pending_kb_y = ky;
-            pmgr.players[pi].pending_kb_z = kz;
+            p.pending_hurt = true;
+            p.pending_hurt_yaw = 0.0;
+            p.pending_kb = true;
+            p.pending_kb_x = kx;
+            p.pending_kb_y = ky;
+            p.pending_kb_z = kz;
         }
 
         if res.players.len < 32 {
             res.players.push(PlayerExplosionHit {
                 player_idx: pi,
-                entity_id:  pmgr.players[pi].entity_id,
+                entity_id:  p.entity_id,
                 distance:   dist,
                 exposure:   exposure,
                 damage:     dealt as f32,
@@ -297,7 +299,7 @@ fn explode_internal(
     if res.players.len > 1 {
         for i in 1..res.players.len {
             var j = i;
-            while j > 0 && res.players[j].distance < res.players[j - 1].distance {
+            while j > 0 && j < res.players.len && res.players[j].distance < res.players[j - 1].distance {
                 let tmp = res.players[j];
                 res.players[j] = res.players[j - 1];
                 res.players[j - 1] = tmp;
@@ -309,12 +311,15 @@ fn explode_internal(
     // Mob damage & knockback with AABB ray-exposure (feet distance, eye-height knockback vector)
     if hit_mobs {
         for mi in mstore.mobs.len {
-            if !mstore.mobs[mi].alive { continue; }
-            let def = mob::def_by_id(mstore.mobs[mi].species);
-            let mw, mh = mob::mob_hitbox_size(mstore.mobs[mi], def);
-            let mx = mstore.mobs[mi].x;
-            let my = mstore.mobs[mi].y;
-            let mz = mstore.mobs[mi].z;
+            if mi >= mstore.mobs.len { break; }
+            let m .= mstore.mobs[mi];
+            if !m.alive { continue; }
+            let def = mob::def_by_id(m.species);
+            let mw, mh = mob::mob_hitbox_size(m, def);
+            let mx = m.x;
+            let my = m.y;
+            let mz = m.z;
+            let mob_eid = m.entity_id;
             let fdx = mx - cx;
             let fdy = my - cy;
             let fdz = mz - cz;
@@ -342,7 +347,7 @@ fn explode_internal(
             if res.mobs.len < 64 {
                 res.mobs.push(MobExplosionHit {
                     mob_idx:   mi,
-                    entity_id: mstore.mobs[mi].entity_id,
+                    entity_id: mob_eid,
                     distance:  dist,
                     exposure:  exposure,
                     damage:    raw_dmg as f32,

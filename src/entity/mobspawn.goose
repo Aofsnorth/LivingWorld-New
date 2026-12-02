@@ -111,13 +111,13 @@ fn pick_hostile_species(r: rng&, biome: u8, ground: u16) -> u8 {
             mob::MOB_ZOMBIFIED_PIGLIN, mob::MOB_PIGLIN, mob::MOB_GHAST,
             mob::MOB_MAGMA_CUBE, mob::MOB_BLAZE, mob::MOB_WITHER_SKELETON,
         ];
-        return npool[r.rand_int(6)];
+        return npool[r.rand_int(6) % 6];
     }
     let pool: u8[7] = [
         mob::MOB_ZOMBIE, mob::MOB_SKELETON, mob::MOB_CREEPER, mob::MOB_SPIDER,
         mob::MOB_ENDERMAN, mob::MOB_WITCH, mob::MOB_ZOMBIE_VILLAGER,
     ];
-    let sp = pool[r.rand_int(7)];
+    let sp = pool[r.rand_int(7) % 7];
     if sp == mob::MOB_ZOMBIE && (biome == terrain::BIOME_DESERT || ground == blocks::SAND) {
         return mob::MOB_HUSK;
     }
@@ -133,20 +133,20 @@ fn pick_passive_species_for_biome(r: rng&, biome: u8) -> u8 {
             mob::MOB_WOLF, mob::MOB_SHEEP, mob::MOB_PIG,
             mob::MOB_CHICKEN, mob::MOB_COW, mob::MOB_BEE,
         ];
-        return df_pool[r.rand_int(6)];
+        return df_pool[r.rand_int(6) % 6];
     }
     if biome == terrain::BIOME_FOREST || biome == terrain::BIOME_TAIGA {
         let f_pool: u8[5] = [
             mob::MOB_WOLF, mob::MOB_SHEEP, mob::MOB_PIG,
             mob::MOB_CHICKEN, mob::MOB_COW,
         ];
-        return f_pool[r.rand_int(5)];
+        return f_pool[r.rand_int(5) % 5];
     }
     let pool: u8[5] = [
         mob::MOB_COW, mob::MOB_PIG, mob::MOB_SHEEP, mob::MOB_CHICKEN,
         mob::MOB_HORSE,
     ];
-    return pool[r.rand_int(5)];
+    return pool[r.rand_int(5) % 5];
 }
 
 fn pick_passive_species(r: rng&) -> u8 {
@@ -190,7 +190,7 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
         let pcz = world::floor_div16(floor(p.z) as i32);
         var dup = false;
         for si in g_spawn_seen_cx.len {
-            if g_spawn_seen_cx[si] == pcx && g_spawn_seen_cz[si] == pcz {
+            if si < g_spawn_seen_cz.len && g_spawn_seen_cx[si] == pcx && g_spawn_seen_cz[si] == pcz {
                 dup = true;
                 break;
             }
@@ -208,11 +208,12 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
             let cx = world::floor_div16(sx);
             let cz = world::floor_div16(sz);
             let cidx = world::find_chunk(w, cx, cz);
-            if cidx < 0 { continue; }
+            if cidx < 0 || cidx >= w.chunks.len { continue; }
 
             let lx = sx - cx * 16;
             let lz = sz - cz * 16;
-            let sy = (w.chunks[cidx].heightmap[(lz * 16 + lx) as i64] as i32) + 1;
+            let hidx = ((lz * 16 + lx) as i64) & 255;
+            let sy = (w.chunks[cidx].heightmap[hidx] as i32) + 1;
             if !within_spawn_sphere(pmgr, sx + 0.5, sy, sz + 0.5) { continue; }
 
             if !is_valid_spawn_col(w, sx, sy, sz) { continue; }

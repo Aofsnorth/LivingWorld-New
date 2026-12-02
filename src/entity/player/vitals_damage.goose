@@ -72,7 +72,8 @@ fn str_contains_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
     for i in limit {
         var matched = true;
         for j in needle.len {
-            if hay[i + j] != needle[j] {
+            let pos = i + j;
+            if pos >= hay.len || hay[pos] != needle[j] {
                 matched = false;
                 break;
             }
