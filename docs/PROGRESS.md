@@ -1,7 +1,29 @@
 # LivingWorld-New Program Progress & Work Package Table
 
-> **Program Targets (re-verified 2026-12-01)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
+> **Program Targets (re-verified 2026-12-02)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
 > **Rules**: `AGENTS.md` + `docs/SUBAGENT_RULES.md`. Every WP has its brief + final report in `docs/work/<WP>.md`.
+
+## 2026-12-02 — Waves 8–10 Integration Checkpoint (`INT-STAGE` @ `f9bc873`, 53/53 WPs Merged, CI 54/54 PASS)
+
+- [x] **Wave 8 (`28/28`), Wave 9 (`15/15`), and Wave 10 (`10/10`) Merged into `INT-STAGE` (`f9bc873`, CI `54/54` PASS)**:
+  - **Live Java `26.3` Gameplay Suite Re-Verification (`W10-GAMEPLAY-REVERIFY-01`, `14` files / `60` scenarios, `--scope-scenario-bounds`, `seed=12345`, `minecraft:flat`, `livingworld.exe` SHA-256 `990a891cbd790eeff53fe031f87824bea1f4645ac15e4bbc75cb4263a6fb3cd7`)**:
+    - **Total diffs**: `2,417 → 407` (**`-2,010` / `-83.2%`**); **`block[x,y,z]` diffs**: `2,337 → 328` (**`-2,009` / `-86.0%`**); `health` diffs `41 → 40` (`-1`, `bp1_anvil_fall_damage_on_player` fixed); `food` diffs `39 → 39`.
+    - **Scenario pass rates**: **`41 / 60` (`68.3%`, `+28` vs W7 `13/60`)** at **`0` block diffs** (`24` fail solely on `health`/`food`); **`17 / 60` (`28.3%`, `+5` vs W7 `12/60`)** at **`0` total diffs** (`6` newly fixed: `s5_mobs_ai_vehicles_paired` `174→0`, `bp11_dispenser_dropper_qc_trigger` `4→0`, `bp11_hopper_redstone_lock` `2→0`, `bp11_note_block_instrument_and_pitch` `1→0`, `bp11_doors_trapdoors_gates_bell` `1→0`, `bp12_14_bed_and_mining_tiers` `1→0`; `1` ambient lightning fire in `3_worldgen`).
+    - **Area burn-down**: `4_block_physics` `1,696 → 354` (`-79.1%`), `5_redstone` `399 → 36` (`-91.0%`), `08_09_mobs_ai_villagers_bosses_vehicles` `174 → 0` (`-100.0%`), `10_player` `90 → 7` (`-92.2%`), `10_combat_mobs` `27 → 2` (`-92.6%`), `6_containers` `23 → 2` (`-91.3%`), `8_mobs` `7 → 1` (`-85.7%`), `12_interact` `1 → 0` (`-100.0%`), `12_world_systems` `0 → 0`, `3_worldgen` `0 → 5` (ambient lightning).
+  - **Post-Wave-8 Paired Runtime Coverage Verification (`W9-B2-COV-RECAP-01`, `livingworld.exe` SHA-256 `41A132B2B8541853975EF3CE94C7B0F30502B2C4FEBF85A2AE284392FF18F488`)**:
+    - `damage_type`: `0/51 → 51/51` (**`100.00%`**, `3` regen pacing diffs, `0` expect failures); `structure`: `0/52 → 52/52` (**`100.00%`**, `0` diffs); `particle`: `0/128 → 124/128` (**`96.88%`**, `0` diffs; 4 geyser particles audited in `W10-PARTICLE-GEYSER-01` — all 128 IDs mapped 1:1, missing `ParticleOptions` `{...}` syntax/wire fields logged as `ICR-W10-PARTICLE-01/02`).
+  - **Wave 10 Protocol, Command & Hygiene Closures (`da7f811..f9bc873`)**:
+    - Wired recipe advancement draining (`W10-ADV-WIRE-01`), canonical `/enchant` & `/give` potion/enchantment IDs (`W10-ENCH-POTION-CMD-01`), `/clone` broadcasts & `/place feature` (`W10-PLACE-CLONE-01`), `CB_PLAY_CHUNKS_BIOMES` after `/fillbiome` (`W10-BIOME-SOUND-WIRE-01`), Bedrock `falling_block` summon queueing (`W10-BEDROCK-FALLING-01`), pooled potion scenario hygiene (`W10-POTION-SCEN-HYG-01`), and `W9-VITALS-01` fast-regen test alignment (`0192c89`).
+    - **Hygiene Audit (`W10-HYGIENE-AUDIT-01`)**: `AGENTS.md` **`11,793` bytes** (`< 13,500` B ceiling), **`0 / 383`** `.goose` files `> 2,000` LOC (`0 >= 1,400`, max `661` LOC), **`0` DAG violations / `0` cycles** (`check_deps.py`), `gen_indexes.py --check` **PASS** (`434` `.goose` files), ownership map **`391 / 391` mapped** (`0` orphans/duplicates/stale/missing). Hand-written C ceiling warning: **`src/native/lw_net.c` (`2,296` LOC)** queued for Wave 11 refactor (`ICR-HYG-1`).
+    - **Safe Branch & Worktree Prune (`W10-BRANCH-PRUNE-01`)**: Pruned **`19`** clean merged pre-Wave-8 worktrees (`90 → 71`) and **`252`** merged local branches (`323 → 71`) via `git branch -d` without `--force`.
+- [ ] **Remaining MECE Diff Buckets (`407` diffs across `43/60` scenarios) & Active Wave 11 Targets (`docs/BLOCKERS.md`)**:
+  - **R1 (`79` diffs, `19.4%`, `40` scenarios)**: Shared-player vitals leakage (`40` `health` + `39` `food` after `#18` `bp1_anvil_fall_damage_on_player`; unlocking `24` immediate 0-diff PASSes → `41/60` PASS) — **Wave 11 target**.
+  - **R2 (`245` diffs, `60.2%`, `9` scenarios)**: Grass/dirt random-tick RNG (`grass_block ↔ dirt` under high `randomTickSpeed`) — **Wave 11 target**.
+  - **R3 (`51` diffs, `12.5%`, `1` scenario)**: `bp6_copper_oxidation_and_waxed_immunity` `air → NONE` teardown/fill broadcast mismatch — **Wave 11 target**.
+  - **R4 (`16` diffs, `3.9%`, `1` scenario)**: `bp8_oracle_warmup` residual (`6` `air→NONE`, `5` `NONE→air`, `2` `NONE→water`, `2` `water→NONE`, `1` misc) — **Wave 11 target**.
+  - **R5 (`11` diffs, `2.7%`, `5` scenarios)**: Fire & lightning RNG (`6` `bp3_*` diffs, `-647` vs W7, + `5` ambient lightning diffs in `fillbiome_and_locate_biomes` via `doWeatherCycle`) — **Wave 11 target**.
+  - **R6 (`1` diff, `0.2%`, `1` scenario)** & **R7 (`4` diffs, `1.0%`, `2` scenarios)**: Probabilistic 10% anvil degrade (`chipped_anvil → anvil`) and misc single-block `air→NONE` diffs.
+  - **Hygiene & External Blockers**: `src/native/lw_net.c` (`2,296` LOC) split queued in Wave 11; external/upstream blockers unchanged (BDS `1.26.66.1` Xbox Live/PlayFab auth, upstream `steel_bridge.dll` Overworld-only FFI & `~0.28%` delta, 1-hour `3600s` soak, manual retail Java `26.3` + Bedrock `26.66` GUI smoke test).
 
 ## 2026-12-01 — Wave 6 Closing Loop Checkpoint (`main` @ `e008fcc+`, 18/18 W6 WPs Merged, CI 53/53 PASS, Exclusive Bench Complete)
 
