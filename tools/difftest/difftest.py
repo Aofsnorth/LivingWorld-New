@@ -798,7 +798,92 @@ def run_scenario_on_port(
         bot.close()
 
 
-def diff_snapshots(reference: dict, candidate: dict, cross_edition: bool = False) -> list[dict]:
+def _parse_abs_coord(tok: str) -> int | None:
+    """Parse an absolute numeric coordinate token (ignoring relative ~ / ^ coordinates)."""
+    if not tok or tok[0] in ("~", "^"):
+        return None
+    try:
+        return int(float(tok))
+    except ValueError:
+        return None
+
+
+def compute_scenario_bounds(
+    scenario: dict,
+    pad: int = 8,
+) -> tuple[int, int, int, int, int, int] | None:
+    """Compute an axis-aligned (min_x, min_y, min_z, max_x, max_y, max_z) box for a scenario.
+
+    Honors an explicit 6-element `scenario["bounds"]` list when present; otherwise derives
+    the padded bounding box from all absolute block/position coordinates referenced in
+    scenario steps and commands. Returns None if no coordinates are found.
+    """
+    explicit = scenario.get("bounds")
+    if isinstance(explicit, (list, tuple)) and len(explicit) == 6:
+        x0, y0, z0, x1, y1, z1 = (int(v) for v in explicit)
+        return (min(x0, x1), min(y0, y1), min(z0, z1), max(x0, x1), max(y0, y1), max(z0, z1))
+
+    xs: list[int] = []
+    ys: list[int] = []
+    zs: list[int] = []
+
+    def _add(x: int | None, y: int | None, z: int | None) -> None:
+        if x is not None and y is not None and z is not None:
+            xs.append(x)
+            ys.append(y)
+            zs.append(z)
+
+    for step in scenario.get("steps", []):
+        if "x" in step and "y" in step and "z" in step:
+            try:
+                _add(int(float(step["x"])), int(float(step["y"])), int(float(step["z"])))
+            except (TypeError, ValueError):
+                pass
+        cmd = str(step.get("cmd", "")).strip()
+        if not cmd:
+            continue
+        if cmd.startswith("/"):
+            cmd = cmd[1:].strip()
+        parts = cmd.split()
+        if not parts:
+            continue
+        head = parts[0].lower()
+        if head == "setblock" and len(parts) >= 4:
+            _add(_parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]))
+        elif head == "fill" and len(parts) >= 7:
+            _add(_parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]))
+            _add(_parse_abs_coord(parts[4]), _parse_abs_coord(parts[5]), _parse_abs_coord(parts[6]))
+        elif head == "clone" and len(parts) >= 10:
+            _add(_parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]))
+            _add(_parse_abs_coord(parts[4]), _parse_abs_coord(parts[5]), _parse_abs_coord(parts[6]))
+            _add(_parse_abs_coord(parts[7]), _parse_abs_coord(parts[8]), _parse_abs_coord(parts[9]))
+        elif head in ("summon", "tp", "teleport") and len(parts) >= 5:
+            _add(_parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]), _parse_abs_coord(parts[4]))
+
+    if not xs:
+        return None
+    p = max(0, int(pad))
+    return (min(xs) - p, min(ys) - p, min(zs) - p, max(xs) + p, max(ys) + p, max(zs) + p)
+
+
+def _pos_in_bounds(pos_k: str, bounds: tuple[int, int, int, int, int, int]) -> bool:
+    parts = pos_k.split(",")
+    if len(parts) != 3:
+        return True
+    try:
+        x, y, z = int(parts[0]), int(parts[1]), int(parts[2])
+    except ValueError:
+        return True
+    min_x, min_y, min_z, max_x, max_y, max_z = bounds
+    return min_x <= x <= max_x and min_y <= y <= max_y and min_z <= z <= max_z
+
+
+def diff_snapshots(
+    reference: dict,
+    candidate: dict,
+    cross_edition: bool = False,
+    scenario_bounds: tuple[int, int, int, int, int, int] | None = None,
+) -> list[dict]:
     diffs = []
     vs = reference.get("snapshot", {})
     ls = candidate.get("snapshot", {})
@@ -812,6 +897,8 @@ def diff_snapshots(reference: dict, candidate: dict, cross_edition: bool = False
     vb = vs.get("block_updates", {})
     lb = ls.get("block_updates", {})
     for pos_k in sorted(set(vb.keys()) | set(lb.keys())):
+        if scenario_bounds is not None and not _pos_in_bounds(pos_k, scenario_bounds):
+            continue
         if cross_edition:
             if (pos_k in vb) != (pos_k in lb):
                 diffs.append({"field": f"block[{pos_k}]", "reference": vb.get(pos_k), "candidate": lb.get(pos_k)})
@@ -944,6 +1031,7 @@ def _prepare_lw_workdir(
 
 _RANDOM_TICK_OPT_IN_TOKENS = ("crop", "randomtick", "random_tick", "bp4_", "bp5_", "bp6_")
 _MOB_SPAWN_OPT_IN_TOKENS = ("mobspawn", "mob_spawn")
+_WEATHER_OPT_IN_TOKENS = ("weather", "rain", "thunder", "storm", "snow")
 
 
 def _scenario_uses_random_ticks(scenario: dict) -> bool:
@@ -974,19 +1062,43 @@ def _scenario_uses_mob_spawning(scenario: dict) -> bool:
     return False
 
 
+def _scenario_uses_weather(scenario: dict) -> bool:
+    """Return True if a scenario explicitly tests weather/rain/thunder."""
+    if scenario.get("allow_weather"):
+        return True
+    name_and_src = f"{scenario.get('name', '')} {scenario.get('_source', '')}".lower()
+    if any(tok in name_and_src for tok in _WEATHER_OPT_IN_TOKENS):
+        return True
+    for step in scenario.get("steps", []):
+        cmd = " ".join(str(step.get("cmd", "")).lower().split())
+        if (
+            "weather rain" in cmd
+            or "weather thunder" in cmd
+            or "gamerule advance_weather true" in cmd
+            or "gamerule doweathercycle true" in cmd
+        ):
+            return True
+    return False
+
+
 def _configure_oracle_isolation(oracle: JavaOracleServer, scenarios: list[dict]) -> dict[str, bool]:
-    """Apply deterministic Vanilla oracle gamerules and initial entity cleanup (ICR-W8-ADV-01)."""
+    """Apply deterministic Vanilla oracle gamerules and initial entity cleanup (ICR-W8-ADV-01, W9-ISO-01)."""
     allow_mobs = any(_scenario_uses_mob_spawning(sc) for sc in scenarios)
     allow_random_ticks = any(_scenario_uses_random_ticks(sc) for sc in scenarios)
+    allow_weather = any(_scenario_uses_weather(sc) for sc in scenarios)
     if not allow_mobs:
         oracle.send_command("gamerule spawn_mobs false")
     if not allow_random_ticks:
         oracle.send_command("gamerule random_tick_speed 0")
+    if not allow_weather:
+        oracle.send_command("gamerule advance_weather false")
+        oracle.send_command("weather clear")
     if not allow_mobs:
         oracle.send_command("kill @e[type=!minecraft:player]")
     return {
         "spawn_mobs_disabled": not allow_mobs,
         "random_tick_speed_zero": not allow_random_ticks,
+        "weather_cycle_disabled": not allow_weather,
         "entities_cleared": not allow_mobs,
     }
 
@@ -995,14 +1107,24 @@ def _cleanup_lw_non_player_entities(
     host: str,
     port: int,
     connect_retries: int = DEFAULT_CONNECT_RETRIES,
+    *,
+    username: str = "DiffBot",
+    reset_vitals: bool = True,
+    clear_weather: bool = True,
 ) -> bool:
-    """Best-effort inter-scenario cleanup of non-player entities on LivingWorld."""
-    bot = Java263Bot(host, port, username="DiffBot", connect_retries=connect_retries)
+    """Best-effort inter-scenario cleanup of non-player entities, player vitals, and weather on LivingWorld."""
+    bot = Java263Bot(host, port, username=username, connect_retries=connect_retries)
     try:
         if not bot.login():
             return False
         bot.send_command("kill @e[type=!minecraft:player]")
-        bot.pump(0.1)
+        if reset_vitals:
+            bot.send_command("effect clear @s")
+            bot.send_command("effect give @s minecraft:instant_health 1 10 true")
+            bot.send_command("effect give @s minecraft:saturation 1 20 true")
+        if clear_weather:
+            bot.send_command("weather clear")
+        bot.pump(0.15)
         return True
     except (EOFError, OSError):
         return False
@@ -1017,16 +1139,33 @@ def _cleanup_between_scripted_scenarios(
     lw_port: int,
     oracle: JavaOracleServer | None,
     connect_retries: int = DEFAULT_CONNECT_RETRIES,
+    username: str = "DiffBot",
+    next_scenario: dict | None = None,
 ) -> None:
-    """Clear summoned/leaked non-player entities between sequential scripted Java scenarios."""
+    """Reset entities, player health/food/effects, and weather between sequential scripted Java scenarios."""
+    clear_weather = next_scenario is None or not _scenario_uses_weather(next_scenario)
     if mode in ("both", "vanilla-only") and oracle is not None:
         try:
             oracle.send_command("kill @e[type=!minecraft:player]")
+            oracle.send_command(f"effect clear {username}")
+            oracle.send_command(f"effect give {username} minecraft:instant_health 1 10 true")
+            oracle.send_command(f"effect give {username} minecraft:saturation 1 20 true")
+            if clear_weather:
+                oracle.send_command("weather clear")
+            if getattr(oracle, "frozen", False):
+                oracle.tick_step(2)
         except Exception:
             pass
     if mode in ("both", "livingworld-only"):
         try:
-            _cleanup_lw_non_player_entities(host, lw_port, connect_retries=connect_retries)
+            _cleanup_lw_non_player_entities(
+                host,
+                lw_port,
+                connect_retries=connect_retries,
+                username=username,
+                reset_vitals=True,
+                clear_weather=clear_weather,
+            )
         except Exception:
             pass
 
@@ -1120,6 +1259,17 @@ def main():
         type=int,
         default=DEFAULT_CONNECT_RETRIES,
         help="Retries on transient TCP connect/reset errors like WinError 10054/10061 (default: 5)",
+    )
+    ap.add_argument(
+        "--scope-scenario-bounds",
+        action="store_true",
+        help="Filter block[x,y,z] diffs to each scenario's padded coordinate bounding box (W9-ISO-01)",
+    )
+    ap.add_argument(
+        "--bounds-pad",
+        type=int,
+        default=8,
+        help="Block padding added around derived scenario bounding boxes when --scope-scenario-bounds is active (default: 8)",
     )
     ap.add_argument("--out", default="")
     args = ap.parse_args()
@@ -1329,6 +1479,11 @@ def main():
                     total_diffs += len(entry["diffs"])
                 results.append(entry)
                 continue
+            sc_bounds = (
+                compute_scenario_bounds(sc, pad=args.bounds_pad)
+                if (args.scope_scenario_bounds or sc.get("bounds"))
+                else None
+            )
             if args.edition == "java":
                 if sc_idx > 0:
                     _cleanup_between_scripted_scenarios(
@@ -1337,6 +1492,8 @@ def main():
                         lw_port=args.lw_port,
                         oracle=oracle,
                         connect_retries=args.connect_retries,
+                        username=sc.get("username", "DiffBot"),
+                        next_scenario=sc,
                     )
                 if args.mode in ("both", "vanilla-only"):
                     entry["vanilla"] = run_scenario_on_port(
@@ -1365,7 +1522,11 @@ def main():
                     entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
                     total_diffs += len(entry["expect_failures"])
                 if args.mode == "both":
-                    entry["diffs"] = diff_snapshots(entry["vanilla"], entry["livingworld"])
+                    entry["diffs"] = diff_snapshots(
+                        entry["vanilla"],
+                        entry["livingworld"],
+                        scenario_bounds=sc_bounds,
+                    )
                     total_diffs += len(entry["diffs"])
             elif args.edition == "bedrock":
                 if args.mode in ("both", "vanilla-only"):
@@ -1375,12 +1536,21 @@ def main():
                     entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
                     total_diffs += len(entry["expect_failures"])
                 if args.mode == "both":
-                    entry["diffs"] = diff_snapshots(entry["bds"], entry["livingworld"])
+                    entry["diffs"] = diff_snapshots(
+                        entry["bds"],
+                        entry["livingworld"],
+                        scenario_bounds=sc_bounds,
+                    )
                     total_diffs += len(entry["diffs"])
             else:  # crossplay: Java 26.3/777 vs Bedrock 26.66/2225 on LivingWorld
                 entry["java"] = run_scenario_on_port(args.lw_port, sc, host=args.host)
                 entry["bedrock"] = run_bedrock_scenario(args.host, args.bedrock_port, sc)
-                entry["diffs"] = diff_snapshots(entry["java"], entry["bedrock"], cross_edition=True)
+                entry["diffs"] = diff_snapshots(
+                    entry["java"],
+                    entry["bedrock"],
+                    cross_edition=True,
+                    scenario_bounds=sc_bounds,
+                )
                 total_diffs += len(entry["diffs"])
             results.append(entry)
     finally:
