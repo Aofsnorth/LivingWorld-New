@@ -469,8 +469,11 @@ fn handle_play_use_item_on_inner(
         {
             let _ = command::trigger_plant_seed(command::g_advancements, pmgr.players[c.player_idx].username);
         }
-        send_use_item_on_resync(c, w, bx, by, bz, face);
     }
+    // Vanilla Java 26.3 ServerGamePacketListenerImpl.handleUseItemOn always sends
+    // BlockUpdate resync packets for both target and face-adjacent blocks on any
+    // in-reach UseItemOn, including empty-hand non-interactive hits (ICR-W7-05-A).
+    send_use_item_on_resync(c, w, bx, by, bz, face);
 }
 
 fn handle_play_use_item_on(
