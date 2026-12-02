@@ -1,5 +1,5 @@
 {
-  "index_sha256": "69333ece27e8eac369afce4016fc647141e621c6d9a63505c486f9a9007d06f3",
+  "index_sha256": "92359fd91a717105af1b02392857dc90eede57e14b455e727f01ed67c79dc88e",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -14,6 +14,9 @@
       "src/command/cmd_admin_bans.goose",
       "src/command/cmd_damage.goose",
       "src/command/cmd_damage_types.goose",
+      "src/command/cmd_parity_player.goose",
+      "src/command/cmd_parity_store.goose",
+      "src/command/cmd_parity_world.goose",
       "src/command/cmd_player.goose",
       "src/command/cmd_player_inv.goose",
       "src/command/cmd_player_meta.goose",
@@ -467,5 +470,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 446
+  "total_goose_files": 449
 }

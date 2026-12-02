@@ -4,6 +4,7 @@ namespace command;
 
 import std;
 import math;
+import core.config;
 import gameplay.blocks;
 import gameplay.permission;
 import world.world;
@@ -16,6 +17,8 @@ import command.cmd_world;
 import command.cmd_player;
 import command.cmd_player_meta;
 import command.cmd_damage;
+import command.cmd_parity_player;
+import command.cmd_parity_world;
 
 // =============================================================================
 // Lightweight Command-Layer Scoreboard Store (for /execute if score & store)
@@ -213,6 +216,8 @@ fn dispatch_inner(
     if dispatch_world(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     if dispatch_player(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     if dispatch_damage(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
+    if dispatch_parity_player(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
+    if dispatch_parity_world(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     return false;
 }
 
