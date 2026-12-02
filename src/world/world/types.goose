@@ -1,4 +1,9 @@
 // World Manager core types, constants, initialization, and chunk index helpers.
+//
+// Public invariants:
+// - `World` is a `root struct` owning all reusable per-tick queues (`scheduled` min-heap, `due_*`, `block_changes`,
+//   `pending_light_edits`, `dirty_light`) cleared each tick to keep 20 Hz simulation allocation-free.
+// - Dimension IDs are fixed (`DIM_OVERWORLD = 0`, `DIM_NETHER = -1`, `DIM_END = 1`); `last_chunk_idx == -1` invalidates the 1-entry cache.
 namespace world;
 
 import std;

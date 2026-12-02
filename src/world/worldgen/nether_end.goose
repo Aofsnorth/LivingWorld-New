@@ -2,6 +2,10 @@
 // - EndSpikeFeature.getSpikesForLevel(seed): 10 obsidian pillars (exact center, radius, height, guarded).
 // - SimplexNoise (2D float32) for End Island DensityFunction.
 // - Nether vertical bedrock floor/roof gradient & 5-biome climate integration.
+//
+// Public invariants:
+// - `end_spikes_for_seed` is bit-exact with Java 26.3 `EndSpikeFeature`, returning 10 deterministic pillars
+//   arranged on radius `42` with `height = 76 + sz * 3` and `guarded == (sz == 1 || sz == 2)`.
 namespace worldgen;
 
 import std;

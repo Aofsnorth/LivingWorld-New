@@ -1,4 +1,8 @@
 // Edition-agnostic shapeless & shaped crafting recipe matcher (Java 26.3 Wilderness Bound).
+//
+// Public invariants:
+// - Pure deterministic matcher: normalizes arbitrary 2x2/3x3 grids to tight `NormGrid` bounding boxes before matching.
+// - Empty or unrecognized grids always return `item::empty_stack()`.
 namespace crafting;
 
 import std;

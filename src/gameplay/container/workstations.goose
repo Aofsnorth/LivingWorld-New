@@ -1,6 +1,11 @@
 // Edition-agnostic vanilla 26.3 workstation engines:
 // Enchanting Table, Grindstone, Smithing Table, and Beacon
 // (Anvil and Brewing Stand live in sibling workstation_anvil.goose and workstation_brewing.goose).
+//
+// Public invariants:
+// - Pure deterministic workstation evaluation: `enchant_table_prepare` clamps bookshelves to `[0..15]` and
+//   derives 3-slot offers solely from `(seed, bookshelves, item_id)`.
+// - `enchant_table_apply` rejects out-of-range slots (`< 0 || > 2`) and enforces level + lapis (`1/2/3`) unless `creative`.
 namespace container;
 
 import std;

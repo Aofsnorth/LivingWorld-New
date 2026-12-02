@@ -1,4 +1,8 @@
 // Container binary persistence codec (LWC3 durability-preserving format).
+//
+// Public invariants:
+// - Fixed 48-byte little-endian header + `CRC-32`-checked payload; every `ItemStack` encodes as 5 bytes (`item_id`, `count`, `durability`).
+// - Encoders skip inactive slots; decoders bounds-check all offsets (`LWC_STACK_V3_BYTES = 5`) before reading.
 namespace container;
 
 import std;

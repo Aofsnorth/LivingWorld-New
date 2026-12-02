@@ -1,5 +1,9 @@
 // World Manager Java 26.3 ScheduledTickSystem (TickPriority, deterministic sub-tick FIFO
 // ordering, deduplication) and dirty/event queue drains.
+//
+// Public invariants:
+// - `TickPriority` spans `[-3..3]` (clamped by `tick_priority_clamp`), where lower values execute earlier on the same tick.
+// - Dirty/relit chunk queues deduplicate by `(dim, cx, cz)`; `drain_*` helpers append into `out` and clear the source queue.
 namespace world;
 
 import std;

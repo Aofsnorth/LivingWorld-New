@@ -2,6 +2,10 @@
 // - ImprovedNoise / PerlinNoise (single-octave gradient Perlin with 2^25 wrap)
 // - PerlinNoise / NoiseStack (multi-octave Perlin stack)
 // - NormalNoise (double-Perlin parity & Java 26.3 builder normalization)
+//
+// Public invariants:
+// - Fixed-capacity inline octave stacks (`MAX_NOISE_OCTAVES = 32`, `NoiseLayer[..32]`) with zero dynamic allocation.
+// - Coordinates wrap modulo `WRAP_PERIOD = 2^25` (`33554432.0`) before lattice sampling for Java 26.3 float parity.
 namespace worldgen;
 
 import std;

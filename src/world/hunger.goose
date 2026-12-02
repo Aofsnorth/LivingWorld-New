@@ -1,5 +1,9 @@
 // Vanilla hunger, saturation, exhaustion, all 40 foods (from item.goose), sprint gating,
 // natural health regen, and Hard-mode 50-tick starvation engine.
+//
+// Public invariants:
+// - `food` is bounded to `[0..20]`, `saturation` to `[0.0..food]`, and `exhaustion` to `[0.0..40.0]` (drains 1 per `4.0`).
+// - `can_sprint` requires `food > 6`; `eat_item` rejects non-foods and full food (`>= 20`) unless `always_edible`.
 namespace hunger;
 
 import std;

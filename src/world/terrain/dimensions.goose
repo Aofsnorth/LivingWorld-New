@@ -1,4 +1,8 @@
 // Nether (Y=0..127) and End (Y=0..255) dimension chunk generators.
+//
+// Public invariants:
+// - Deterministic given `(seed, cx, cz)`: `generate_nether` resets chunk blocks, sets `dim = -1`, enforces solid
+//   bedrock at `y == 0` and `y == 127`, and populates 4x4x4 biome columns across all 24 sections.
 namespace terrain;
 
 import std;

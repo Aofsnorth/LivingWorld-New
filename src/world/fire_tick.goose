@@ -1,6 +1,10 @@
 // Minecraft Java 26.3 fire spread, flammability/encouragement tables, burnout (age 0..15),
 // rain extinguish probability, soul fire vs normal fire, infiniburn (netherrack/magma/end bedrock),
 // gamerule controls (doFireTick & fire_spread_radius_around_player), and deterministic Java LCG RNG.
+//
+// Public invariants:
+// - Fire age is clamped to `[0..FIRE_MAX_AGE (15)]`; `fire_age` returns `-1` for any non-normal-fire state.
+// - Infiniburn holds for netherrack/magma in all dimensions and bedrock in `DIM_END`; soul fire requires `#soul_fire_base_blocks`.
 namespace fire;
 
 import std;

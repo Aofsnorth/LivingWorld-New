@@ -1,4 +1,8 @@
 // Container binary persistence codec (LWC1 / LWC2 & file I/O dispatch).
+//
+// Public invariants:
+// - Fixed 16-byte little-endian header (`magic[4] | chest_count | furnace_count | payload_crc32`); `3`-byte stacks (no durability).
+// - Encoders serialize only `active` records; decoders bounds-check every slice read and verify payload `CRC-32`.
 namespace container;
 
 import std;

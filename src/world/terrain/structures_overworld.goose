@@ -1,4 +1,8 @@
 // Deterministic pure-Goose Overworld structure placement (Java 26.3 abandoned_camp fallback).
+//
+// Public invariants:
+// - Deterministic given `(seed, cx, cz)`; `camp_set_block` guards `[0..15]` local X/Z and `(MIN_Y..MAX_Y)` Y bounds.
+// - All biome wood/wool/cushion palettes resolve symbolically via `blocks::id_by_name` with safe oak/planks fallbacks.
 namespace terrain;
 
 import std;

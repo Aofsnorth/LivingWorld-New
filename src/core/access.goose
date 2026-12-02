@@ -1,5 +1,12 @@
 // Case-insensitive operator allowlist (config/ops.txt) and server whitelist management.
 // 1:1 parity with LivingWorld server/access.go.
+//
+// Public invariants:
+// - Usernames are whitespace-trimmed, matched ASCII case-insensitively, deduplicated on insert,
+//   and stored with original casing truncated to 32 bytes (`u8[..32]`); file paths cap at 128 bytes.
+// - `remove_entry` uses O(1) swap-remove (unordered); `list_sorted` and `save_file` always emit
+//   deterministic bytewise-ascending output via atomic file writes.
+// - `allowed` permits all usernames whenever `enabled == false`.
 namespace access;
 
 import std;

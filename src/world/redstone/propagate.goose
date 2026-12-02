@@ -1,4 +1,8 @@
 // Multi-source redstone wire propagation engine and mechanism updates.
+//
+// Public invariants:
+// - `collect_wire_component` bounds BFS discovery to `256` connected wires (including 1-block step-up/step-down
+//   unless blocked by an opaque conductor) and deduplicates coordinates.
 namespace redstone;
 
 import std;

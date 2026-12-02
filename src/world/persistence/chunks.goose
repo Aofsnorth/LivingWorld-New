@@ -1,6 +1,10 @@
 // Atomic level.json metadata persistence and 32x32 LWR2 zlib region storage
 // (100% binary & JSON compatible with LivingWorld internal/world/region_loader.go,
 // chunk_encoding.go v5, and weather.go level.json).
+//
+// Public invariants:
+// - Sections serialize in ascending order (`0..23`); decoders validate header version and byte lengths before mutating `c`
+//   and populate `err_out` on failure without panicking.
 namespace persistence;
 
 import std;

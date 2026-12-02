@@ -1,6 +1,10 @@
 // Minecraft Java 26.3 fire spread, flammability/encouragement tables, burnout (age 0..15),
 // rain extinguish probability, soul fire vs normal fire, infiniburn (netherrack/magma/end bedrock),
 // gamerule controls (doFireTick & fire_spread_radius_around_player), and deterministic Java LCG RNG.
+//
+// Public invariants:
+// - Bit-exact 48-bit Java LCG (`state = (state * 0x5DEECE66D + 11) & 0xFFFFFFFFFFFF`); `java_rng_next_int` returns `0` for `bound <= 0`.
+// - Fire tick delay is strictly `FIRE_TICK_BASE_DELAY (30) + [0..9]` ticks.
 namespace fire;
 
 import std;

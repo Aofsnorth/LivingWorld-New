@@ -1,6 +1,10 @@
 // Vanilla Java 26.3 neighbor-update order, observer 2-tick pulse trigger helper,
 // and block support/survival rules (`can_survive`).
 // Zero hardcoded raw block IDs: all block identification uses `blocks::*`.
+//
+// Public invariants:
+// - `neighbor_update_order()` is fixed to `[WEST, EAST, DOWN, UP, NORTH, SOUTH]` (`0..5`), matching Java 26.3 `NeighborUpdater.UPDATE_ORDER`.
+// - `neighbor_dir_opposite` is an involution over `0..5`.
 namespace world;
 
 import std;

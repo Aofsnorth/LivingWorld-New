@@ -1,4 +1,9 @@
 // Edition-agnostic combat constants, mechanics mode toggle, and core value types.
+//
+// Public invariants:
+// - `g_bedrock_mechanics` defaults to `false` (Java 26.3 rules) and switches combat/weapon math globally when enabled.
+// - Tick windows are in 20 Hz game ticks (`INVULN_TICKS = 10`, `HURT_TIME_TICKS = 20`, `SHIELD_DISABLE_TICKS = 100`).
+// - `damage_type_flags` deterministically classifies bypass rules (`void`/`out_of_world`/`generic_kill` bypass all).
 namespace combat;
 
 const INVULN_TICKS:                   i32 = 10;  // half-second hurt invulnerability window

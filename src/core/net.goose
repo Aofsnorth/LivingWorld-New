@@ -1,5 +1,11 @@
 // Cross-platform non-blocking TCP/UDP socket, signal, compression (DEFLATE/zlib),
 // HTTP/HTTPS, CRC-32, SHA-256, and TUI FFI.
+//
+// Public invariants:
+// - Hard native FFI boundary: validates lengths in Goose and never exposes raw C pointers to domain layers.
+// - All DEFLATE/zlib wrappers enforce `MAX_DECOMPRESS_BYTES` (16 MiB) and clamp compression levels to `[0..9]`;
+//   `zlib_decompress_limit` rejects inputs shorter than 6 bytes (header + Adler-32).
+// - `http_request` validates method (`1..16` B) and URL (`1..4096` B) and defaults non-positive timeouts to 10,000 ms.
 namespace net;
 
 import std;

@@ -1,5 +1,11 @@
 // Edition-agnostic canonical Minecraft 26.3 block registry (all 35,723 states),
 // hardness, light opacity/emission, flags, harvest rules, and placement state resolver.
+//
+// Public invariants:
+// - Canonical block state IDs (`u16`) match the Java 26.3 global state palette (`AIR = 0`); wire palette
+//   conversions belong exclusively in `src/protocol/`.
+// - Registry metadata (`flags`, hardness, opacity, emission, harvest) is backed by generated tables in
+//   `src/native/data/lw_block_table_26_3.c`; out-of-range state IDs fail safely to default/air properties.
 namespace blocks;
 
 import std;

@@ -1,4 +1,9 @@
 // World Manager 3x3 cross-chunk lighting dispatch and dirty light processing.
+//
+// Public invariants:
+// - Relight passes assemble a 3x3 neighbor index grid (`grid[4]` = center) and require `grid[4] >= 0`; skylight is
+//   enabled strictly for `DIM_OVERWORLD`.
+// - `process_dirty_light` drains incremental `pending_light_edits` in FIFO order bounded by `max_chunks * 32` per call.
 namespace world;
 
 import std;

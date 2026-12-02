@@ -1,4 +1,8 @@
 // Random tick constants, drop/BFS types, block/biome predicates, and neighborhood queries.
+//
+// Public invariants:
+// - `DEFAULT_RANDOM_TICK_SPEED = 3`, `VANILLA_LCG_ADDEND = 1013904223`, copper oxidation base chance `64 / 1125`.
+// - Leaf sapling lookup uses symbolic `item::id_by_name` and returns `ITEM_AIR` for unrecognized leaf states.
 namespace randomticks;
 
 import std;

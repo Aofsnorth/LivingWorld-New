@@ -1,4 +1,10 @@
 // Random tick per-block execution and Overworld loaded-chunk driver.
+//
+// Public invariants:
+// - Per-tick work is bounded by `RANDOM_TICK_WORK_BUDGET_NS` (4 ms) and `MAX_PENDING_LEAVES = 2048` across
+//   `DEFAULT_SIM_DISTANCE = 8` Chebyshev chunk radius.
+// - `seed_section_lcg` and `clear_pending_leaves` reset global random-tick state deterministically; leaves decay
+//   only when non-persistent and `distance == 7`.
 namespace randomticks;
 
 import std;

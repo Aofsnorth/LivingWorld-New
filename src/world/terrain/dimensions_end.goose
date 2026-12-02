@@ -1,4 +1,8 @@
 // Nether (Y=0..127) and End (Y=0..255) dimension chunk generators.
+//
+// Public invariants:
+// - Deterministic End generation (`Y = 0..255`): `end_city_in_region` delegates to `worldgen::spec_end_cities()`;
+//   chorus trees and End city towers guard vertical bounds (`< 255`) and chunk-local `[0..15]` writes via `dim_set_if_air`.
 namespace terrain;
 
 import std;

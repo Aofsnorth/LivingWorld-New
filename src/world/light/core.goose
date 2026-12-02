@@ -1,4 +1,9 @@
 // Starlight-style lighting core types, reusable BFS scratch queues, fingerprinting, and 3x3 resolution.
+//
+// Public invariants:
+// - Global BFS scratch queues (`g_sky_q`, `g_blk_q`, `g_rem_q`, `g_emit_q`) are reused via `clear()` on every pass
+//   for allocation-free hot-path relighting (single-threaded simulation invariant).
+// - Light levels are bounded to `[0..15]`; `step_loss` always returns `>= 1`; `DX6`/`DY6`/`DZ6` follow `DIR_EAST..DIR_NORTH`.
 namespace light;
 
 import std;

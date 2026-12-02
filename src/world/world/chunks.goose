@@ -1,4 +1,9 @@
 // World Manager chunk loading, generation, LWR2 persistence, unloading, and eviction.
+//
+// Public invariants:
+// - `w.chunk_index` maps `pack_chunk_key(dim, cx, cz)` -> index in `w.chunks`; `ensure_chunk_dim` loads persisted LWR2
+//   chunks before generating new terrain and relights loaded chunks in 3x3 mode.
+// - `schedule_initial_chunk_springs` caps queued fluid ticks at `64` per freshly generated chunk.
 namespace world;
 
 import std;
