@@ -6,6 +6,7 @@ import lw from "../src";
 import lw.gameplay.blocks;
 import lw.world.chunk;
 import lw.world.terrain;
+import lw.world.terrain.structures_overworld;
 import lw.world.dimension;
 import lw.world.world;
 import lw.world.worldgen.rng;
@@ -130,6 +131,89 @@ fn test_abandoned_camp_locator() {
     assert(loc1.chunk_x == loc2.chunk_x && loc1.chunk_z == loc2.chunk_z);
     assert(loc1.block_x == loc1.chunk_x * 16 + 8 && loc1.block_z == loc1.chunk_z * 16 + 8);
     assert(loc1.biome < 67);
+    assert(terrain::is_abandoned_camp_chunk(12345, loc1.chunk_x, loc1.chunk_z));
+    assert(!terrain::is_abandoned_camp_chunk(12345, loc1.chunk_x + 1, loc1.chunk_z));
+
+    // Biome palette coverage (dappled_forest, taiga, forest)
+    let pal_df = terrain::camp_palette_for_biome(terrain::BIOME_DAPPLED_FOREST);
+    let pal_taiga = terrain::camp_palette_for_biome(terrain::BIOME_TAIGA);
+    let pal_forest = terrain::camp_palette_for_biome(terrain::BIOME_FOREST);
+    assert(pal_df.log_blk != blocks::AIR && pal_df.wool_primary != blocks::AIR);
+    assert(pal_taiga.log_blk != blocks::AIR && pal_taiga.wool_primary != blocks::AIR);
+    assert(pal_forest.log_blk != blocks::AIR && pal_forest.wool_primary != blocks::AIR);
+    assert(pal_df.log_blk != pal_taiga.log_blk);
+
+    // Physical single-chunk placement verification
+    var c_camp = chunk::Chunk {};
+    terrain::generate_overworld_fallback(c_camp, 12345, loc1.chunk_x, loc1.chunk_z);
+    terrain::decorate_abandoned_camp(c_camp, 12345, loc1.chunk_x, loc1.chunk_z);
+    chunk::compact_block_sections(c_camp);
+    chunk::recompute_heightmap(c_camp);
+
+    var base_y = terrain::fbm_height(12345, loc1.block_x, loc1.block_z);
+    if base_y < terrain::SEA_LEVEL + 1 { base_y = terrain::SEA_LEVEL + 1; }
+    if base_y > chunk::MAX_Y - 12 { base_y = chunk::MAX_Y - 12; }
+
+    let blk_campfire = blocks::id_by_name("minecraft:campfire");
+    let blk_barrel = blocks::id_by_name("minecraft:barrel");
+    assert(blk_campfire != blocks::AIR && blk_barrel != blocks::AIR);
+    assert(chunk::get_block(c_camp, 8, base_y, 8) == blocks::COBBLESTONE);
+    assert(chunk::get_block(c_camp, 8, base_y + 1, 8) == blk_campfire);
+    assert(chunk::get_block(c_camp, 8, base_y - 1, 8) != blocks::AIR);
+
+    var saw_campfire = false;
+    var saw_chest = false;
+    var saw_barrel = false;
+    var saw_bed = false;
+    var saw_craft = false;
+    var lz: i32 = 3;
+    while lz <= 12 {
+        var lx: i32 = 3;
+        while lx <= 12 {
+            let b = chunk::get_block(c_camp, lx, base_y + 1, lz);
+            if b == blk_campfire { saw_campfire = true; }
+            if b == blocks::CHEST { saw_chest = true; }
+            if b == blk_barrel { saw_barrel = true; }
+            if b == blocks::STRAW_BED { saw_bed = true; }
+            if b == blocks::CRAFTING_TABLE { saw_craft = true; }
+            lx++;
+        }
+        lz++;
+    }
+    assert(saw_campfire && saw_chest && saw_barrel && saw_bed && saw_craft);
+    chunk::release_sections(c_camp);
+
+    // Non-camp chunk is untouched by decorate_abandoned_camp
+    var c_adj = chunk::Chunk {};
+    terrain::generate_overworld_fallback(c_adj, 12345, loc1.chunk_x + 1, loc1.chunk_z);
+    let h_before = worldgen::hash_chunk_contents(c_adj);
+    terrain::decorate_abandoned_camp(c_adj, 12345, loc1.chunk_x + 1, loc1.chunk_z);
+    assert(worldgen::hash_chunk_contents(c_adj) == h_before);
+    chunk::release_sections(c_adj);
+
+    // Forward vs reverse chunk-order invariance across camp + adjacent chunks
+    let xs: i32[3] = [loc1.chunk_x - 1, loc1.chunk_x, loc1.chunk_x + 1];
+    var fwd_hashes: u64[3] = [0; 3];
+    for i in 3 {
+        var c = chunk::Chunk {};
+        terrain::generate_overworld_fallback(c, 12345, xs[i], loc1.chunk_z);
+        terrain::decorate_abandoned_camp(c, 12345, xs[i], loc1.chunk_z);
+        chunk::compact_block_sections(c);
+        chunk::recompute_heightmap(c);
+        fwd_hashes[i] = worldgen::hash_chunk_contents(c);
+        chunk::release_sections(c);
+    }
+    var j: i32 = 2;
+    while j >= 0 {
+        var c = chunk::Chunk {};
+        terrain::generate_overworld_fallback(c, 12345, xs[j], loc1.chunk_z);
+        terrain::decorate_abandoned_camp(c, 12345, xs[j], loc1.chunk_z);
+        chunk::compact_block_sections(c);
+        chunk::recompute_heightmap(c);
+        assert(worldgen::hash_chunk_contents(c) == fwd_hashes[j]);
+        chunk::release_sections(c);
+        j--;
+    }
 }
 
 fn test_nether_invariants_and_biomes() {
