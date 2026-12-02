@@ -15,6 +15,7 @@ import lw.world.world;
 import lw.world.weather;
 import lw.entity.player;
 import lw.entity.mob;
+import lw.protocol.codec;
 import lw.protocol.java_packets;
 import lw.command.command;
 
@@ -476,10 +477,10 @@ fn test_core_vanilla_commands_dispatch() {
     assert(p1.ok && !command::is_banned("Alex"));
     assert(!command::dispatch("Steve", false, "/pardon Alex", w, pmgr, perms).ok);
 
-    // Registry backward compatibility + full 96-command registry & CB_PLAY_COMMANDS wire tree integrity
+    // Registry backward compatibility + full 97-command registry (94/94 Vanilla Java 26.3 + 3 LivingWorld specs) & CB_PLAY_COMMANDS wire tree integrity
     assert(command::spec_count() == 23);
-    assert(command::total_spec_count() == 96);
-    assert(command::all_spec_count() == 96);
+    assert(command::total_spec_count() == 97);
+    assert(command::all_spec_count() == 97);
     for i in command::total_spec_count() {
         let sp = command::spec_at(i);
         assert(sp.name.len > 0 && sp.usage.len > 0 && sp.description.len > 0 && sp.op_level <= 4);
@@ -1339,6 +1340,56 @@ fn test_w13b_14_vanilla_26_3_command_parity() {
     assert(contains_substr(pkt, "compute"));
     assert(contains_substr(pkt, "version"));
     assert(contains_substr(pkt, "transfer"));
+    assert(contains_substr(pkt, "unpublish"));
+}
+
+fn test_w14_cmd_cap_unpublish_and_root_children_128() {
+    // 1. /unpublish is registered in CommandSpec registry (OP 4, optional_args = true)
+    let sp, ok_sp = command::find_spec("unpublish");
+    assert(ok_sp && sp.name == "unpublish" && sp.op_level == 4 && sp.optional_args);
+    assert(command::total_spec_count() == 97);
+    assert(command::count_for_op_level(4) == 97);
+
+    // 2. Decode CB_PLAY_COMMANDS wire frame at OP 4 and verify root node has all 97 children
+    //    (94/94 Vanilla Java 26.3 + 3 LivingWorld specs) with zero truncation and /unpublish present.
+    var pkt: u8[>..] = [];
+    java_packets::encode_commands_for_level(pkt, 4);
+    assert(contains_substr(pkt, "unpublish"));
+
+    var pos: i64 = 0;
+    let frame_len, n0, ok0 = codec::read_i32(pkt, pos);
+    assert(ok0 && frame_len > 0);
+    pos += n0;
+    assert(pos + frame_len == pkt.len);
+
+    let pid, n1, ok1 = codec::read_i32(pkt, pos);
+    assert(ok1 && pid == java_packets::CB_PLAY_COMMANDS);
+    pos += n1;
+
+    let node_count, n2, ok2 = codec::read_i32(pkt, pos);
+    assert(ok2 && node_count > 97);
+    pos += n2;
+
+    // Node 0 is root (flags = 0x00), followed by VarInt child count and child indices.
+    assert(pos < pkt.len && pkt[pos] == 0x00);
+    pos += 1;
+    let root_child_count, n3, ok3 = codec::read_i32(pkt, pos);
+    assert(ok3 && root_child_count == 97 && root_child_count >= 94);
+    pos += n3;
+
+    for _ in root_child_count {
+        let child_idx, nc, okc = codec::read_i32(pkt, pos);
+        assert(okc && child_idx > 0 && child_idx < node_count);
+        pos += nc;
+    }
+
+    // 3. Direct JavaCmdNode.children capacity check: 128 children fit cleanly, 129th safely capped.
+    var nodes: java_packets::JavaCmdNode[>..] = [];
+    nodes.push(java_packets::JavaCmdNode { flags: 0x00, name: "", parser_id: -1, prop_i32: 0, prop_str: "" });
+    for _ in 129 {
+        let _ = java_packets::jcmd_add_lit(nodes, 0, "cmd", true);
+    }
+    assert(nodes[0].children.len == 128);
 }
 
 fn run_all() {
@@ -1356,6 +1407,7 @@ fn run_all() {
     test_pl9_remaining_26_3_commands();
     test_pl10_admin_and_permissions();
     test_w13b_14_vanilla_26_3_command_parity();
+    test_w14_cmd_cap_unpublish_and_root_children_128();
     print("[PASS] test_area11_commands");
 }
 

@@ -5,7 +5,7 @@ import protocol.java_packets.constants;
 
 struct JavaCmdNode {
     flags:     u8          = 0,
-    children:  i32[..96]   = [],
+    children:  i32[..128]  = [],
     name:      const u8[:] = "",
     parser_id: i32         = -1,
     prop_i32:  i32         = 0,
@@ -13,7 +13,7 @@ struct JavaCmdNode {
 }
 
 fn jcmd_add_child(nodes: JavaCmdNode[>..]&, parent: i32, child: i32) {
-    if parent >= 0 && parent < nodes.len && nodes[parent].children.len < 96 {
+    if parent >= 0 && parent < nodes.len && nodes[parent].children.len < 128 {
         nodes[parent].children.push(child);
     }
 }
