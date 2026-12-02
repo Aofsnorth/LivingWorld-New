@@ -115,7 +115,7 @@ fn encode_start_game_with_weather(
     codec::write_zigzag32(body, 0);               // EditorWorldType = 0
     body.push(0);                                 // CreatedInEditor = false
     body.push(0);                                 // ExportedFromEditor = false
-    body.push(0);                                 // EditorLevelMigrationVersion = 0 (Legacy, int8, Protocol 2225)
+    codec::write_zigzag32(body, 0);               // EditorLevelMigrationVersion = 0 (Legacy, int8 Compression, Protocol 2225)
     codec::write_zigzag32(body, -1);              // DayCycleLockTime = -1 (unlocked daylight cycle)
     codec::write_u32(body, 0);                    // EducationEditionOffer = 0
     body.push(1);                                 // EducationFeaturesEnabled = true
@@ -135,7 +135,7 @@ fn encode_start_game_with_weather(
     body.push(0);                                 // ExperimentsPreviouslyToggled
     body.push(0);                                 // BonusChestEnabled
     body.push(0);                                 // StartWithMapEnabled
-    body.push(PLAYER_PERM_OPERATOR);              // PlayerPermissions = Operator (2)
+    codec::write_zigzag32(body, PLAYER_PERM_OPERATOR); // PlayerPermissions = Operator (2 -> ZigZag32 0x04, int8 Compression per LevelSettings.json)
     binary::write_i32le(body, 4);                 // ServerChunkTickRadius
     body.push(0);                                 // HasLockedBehaviourPack
     body.push(0);                                 // HasLockedTexturePack

@@ -123,6 +123,7 @@ fn sync_player_respawn(s: Server&, c: JavaConn&, pmgr: player::Manager&, mobs: m
         java_packets::encode_set_experience(pkt, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
     } else if ticks_seen == 2 {
         java_packets::encode_respawn_position_sync(pkt, p);
+        java_packets::encode_rotate_head(pkt, p.entity_id, p.yaw);
         broadcast_play_except(s, c.fd, pkt);
         return;
     } else if ticks_seen >= 4 {
