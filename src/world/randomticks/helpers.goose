@@ -353,6 +353,45 @@ fn is_snowy_top(id: u16) -> bool {
     return name == "minecraft:powder_snow";
 }
 
+// Synchronizes grass_block/mycelium/podzol snowy property against the block directly above.
+fn sync_snowy_dirt_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if y < chunk::MIN_Y || y >= chunk::MAX_Y { return false; }
+    let id, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
+    if !ok { return false; }
+    let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
+    if !aok { return false; }
+    let want_snowy = is_snowy_top(above);
+
+    if id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1 {
+        let target = if want_snowy { blocks::GRASS_BLOCK - 1 } else { blocks::GRASS_BLOCK };
+        if target != id {
+            world::set_block_dim(w, dim, x, y, z, target);
+            return true;
+        }
+        return false;
+    }
+    if id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1 {
+        let target = if want_snowy { blocks::MYCELIUM - 1 } else { blocks::MYCELIUM };
+        if target != id {
+            world::set_block_dim(w, dim, x, y, z, target);
+            return true;
+        }
+        return false;
+    }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    if name == "minecraft:podzol" {
+        let target_id = blocks::id_by_state_str(
+            if want_snowy { "minecraft:podzol[snowy=true]" } else { "minecraft:podzol[snowy=false]" },
+        );
+        if target_id >= 0 && (target_id as u16) != id {
+            world::set_block_dim(w, dim, x, y, z, target_id as u16);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Returns block light at (x, y, z), falling back to adjacent light_emission - 1 when chunk light hasn't flushed yet.
 fn block_light_with_fallback_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> i32 {
     let bl = world::get_block_light_if_loaded_dim(w, dim, x, y, z) as i32;

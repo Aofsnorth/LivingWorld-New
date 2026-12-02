@@ -42,10 +42,19 @@ struct AnvilImpact {
     damage:        f64,
 }
 
+struct PendingPop {
+    dim:         i32,
+    x:           i32,
+    y:           i32,
+    z:           i32,
+    block_state: u16,
+}
+
 root struct Store {
     next_id:      i64                = 70000,
     blocks:       FallingBlock[>..<] = [],
     last_impacts: AnvilImpact[>..<]  = [],
+    pending_pops: PendingPop[>..<]   = [],
 }
 
 fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
@@ -259,6 +268,50 @@ fn spawn(s: Store&, bx: i32, by: i32, bz: i32, block_state: u16) -> i64 {
     return spawn_dim(s, world::DIM_OVERWORLD, bx, by, bz, block_state);
 }
 
+fn is_sugar_cane_state(state: u16) -> bool {
+    return state >= blocks::SUGAR_CANE && state < blocks::SUGAR_CANE + 16;
+}
+
+fn is_cactus_state(state: u16) -> bool {
+    return state >= blocks::CACTUS && state < blocks::CACTUS + 16;
+}
+
+// Pops any stacked sugar_cane or cactus column above a falling block when it detaches.
+fn pop_column_above_on_fall(s: Store&, w: world::World&, dim: i32, x: i32, start_y: i32, z: i32) {
+    var cy = start_y;
+    while cy <= chunk::MAX_Y {
+        let b, ok = world::get_block_if_loaded_dim(w, dim, x, cy, z);
+        if !ok || (!is_sugar_cane_state(b) && !is_cactus_state(b)) { break; }
+        world::set_block_dim(w, dim, x, cy, z, blocks::AIR);
+        s.pending_pops.push(PendingPop {
+            dim:         dim,
+            x:           x,
+            y:           cy,
+            z:           z,
+            block_state: b,
+        });
+        cy++;
+    }
+}
+
+// Pops any cactus column horizontally adjacent to a newly landed solid block.
+fn pop_adjacent_cactus_on_land(w: world::World&, drop_store: drops::Store&, dim: i32, bx: i32, by: i32, bz: i32) {
+    let dx4: i32[4] = [1, -1, 0, 0];
+    let dz4: i32[4] = [0, 0, 1, -1];
+    for d in 4 {
+        let nx = bx + dx4[d];
+        let nz = bz + dz4[d];
+        var cy = by;
+        while cy <= chunk::MAX_Y {
+            let nb, ok = world::get_block_if_loaded_dim(w, dim, nx, cy, nz);
+            if !ok || !is_cactus_state(nb) { break; }
+            world::set_block_dim(w, dim, nx, cy, nz, blocks::AIR);
+            drop_broken_falling_block(w, drop_store, nx, cy + 0.5, nz, nb);
+            cy++;
+        }
+    }
+}
+
 // Convert due scheduled gravity ticks into live FallingBlock entities.
 // Solidifies concrete powder immediately if touching water; otherwise sets source cell to AIR and spawns FallingBlock.
 fn spawn_due_from_world(s: Store&, w: world::World&) -> i32 {
@@ -277,6 +330,7 @@ fn spawn_due_from_world(s: Store&, w: world::World&) -> i32 {
         let below = world::get_block_dim(w, st.dim, st.x, st.y - 1, st.z);
         if !can_fall_into(below) { continue; }
         world::set_block_dim(w, st.dim, st.x, st.y, st.z, blocks::AIR);
+        pop_column_above_on_fall(s, w, st.dim, st.x, st.y + 1, st.z);
         let _ = spawn_dim(s, st.dim, st.x, st.y, st.z, cur);
         spawned++;
     }
@@ -304,6 +358,10 @@ fn drop_broken_falling_block(w: world::World&, drop_store: drops::Store&, bx: i3
 // Sweeps every crossed Y cell to prevent high-velocity tunneling through 1-block-thick floors or water.
 // Landed blocks solidify back into world blocks (or drop as items if hitting a non-replaceable obstacle like a torch or bottom slab).
 fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
+    for &pp in s.pending_pops {
+        drop_broken_falling_block(w, drop_store, pp.x, pp.y + 0.5, pp.z, pp.block_state);
+    }
+    s.pending_pops.clear();
     for &fb in s.blocks {
         if !fb.alive { continue; }
         fb.age_ticks++;
@@ -380,6 +438,9 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
                     drop_broken_falling_block(w, drop_store, bx, land_y, bz, placed_state);
                 } else {
                     world::set_block_dim(w, fb.dim, bx, land_y, bz, placed_state);
+                    if blocks::is_solid(placed_state) {
+                        pop_adjacent_cactus_on_land(w, drop_store, fb.dim, bx, land_y, bz);
+                    }
                 }
                 fb.y = land_y;
                 fb.vy = 0.0;

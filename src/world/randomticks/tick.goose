@@ -93,6 +93,7 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
         if bl > 11 {
             world::set_block(w, x, y, z, blocks::AIR);
         }
+        let _ = sync_snowy_dirt_dim(w, world::DIM_OVERWORLD, x, y - 1, z);
     } else if tick_growth_block(w, r, x, y, z) {
         return;
     } else {
@@ -163,6 +164,7 @@ fn tick_block_dim_collect_drops(
         if bl > 11 {
             world::set_block_dim(w, dim, x, y, z, blocks::AIR);
         }
+        let _ = sync_snowy_dirt_dim(w, dim, x, y - 1, z);
     } else {
         var bname: u8[>..] = [];
         blocks::append_name(id, bname);
