@@ -12,6 +12,7 @@ const BUNDLE_NESTED_WEIGHT:      i32 = 4;
 const MAP_BASE_WIDTH_BLOCKS:     i32 = 128;
 const MAP_MAX_SCALE:             i32 = 4;
 const WRITTEN_BOOK_MAX_COPY_GEN: i32 = 2;
+const POTION_TYPE_COUNT:         i32 = 46;
 
 // Returns true if the item ID is any wood boat, chest boat, bamboo raft, or bamboo chest raft.
 fn is_boat_item(id: u16) -> bool {
@@ -200,4 +201,69 @@ fn map_scale_blocks(scale: i32) -> i32 {
 // Vanilla Java 26.3 Written Book copyability: generation 0 (Original) & 1 (Copy) can be copied; >=2 cannot.
 fn written_book_can_copy(generation: i32) -> bool {
     return generation >= 0 && generation < WRITTEN_BOOK_MAX_COPY_GEN;
+}
+
+// Returns true for any bottle/splash/lingering potion item.
+fn is_potion_item(id: u16) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    return name == "minecraft:potion"
+        || name == "minecraft:splash_potion"
+        || name == "minecraft:lingering_potion";
+}
+
+// Returns true for drinkable bottle potions (regular potion & ominous bottle).
+fn is_drinkable_potion(id: u16) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    return name == "minecraft:potion" || name == "minecraft:ominous_bottle";
+}
+
+// Returns true for throwable potions (splash_potion & lingering_potion).
+fn is_throwable_potion(id: u16) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    return name == "minecraft:splash_potion" || name == "minecraft:lingering_potion";
+}
+
+// Returns true if the item is a tipped arrow (carries potion_contents component).
+fn is_tipped_arrow(id: u16) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    return name == "minecraft:tipped_arrow";
+}
+
+// Returns true for bottled consumables that leave an empty glass_bottle on use.
+fn returns_glass_bottle_on_consume(id: u16) -> bool {
+    if id == ITEM_AIR || id >= c_item_count() { return false; }
+    var name: u8[>..] = [];
+    c_item_append_name(id, name);
+    return name == "minecraft:potion"
+        || name == "minecraft:honey_bottle"
+        || name == "minecraft:dragon_breath";
+}
+
+// Validates all 46 official Minecraft Java 26.3 minecraft:potion registry IDs
+// (accepts both "minecraft:<id>" and bare "<id>").
+fn is_valid_potion_type(name: const u8[:]) -> bool {
+    let key: const u8[:] = if has_prefix(name, "minecraft:") { name[10..] } else { name };
+    if key == "awkward" || key == "fire_resistance" || key == "harming" || key == "healing" { return true; }
+    if key == "infested" || key == "invisibility" || key == "leaping" || key == "luck" { return true; }
+    if key == "mundane" || key == "night_vision" || key == "oozing" || key == "poison" { return true; }
+    if key == "regeneration" || key == "slow_falling" || key == "slowness" || key == "strength" { return true; }
+    if key == "swiftness" || key == "thick" || key == "turtle_master" || key == "water" { return true; }
+    if key == "water_breathing" || key == "weakness" || key == "weaving" || key == "wind_charged" { return true; }
+    if key == "long_fire_resistance" || key == "long_invisibility" || key == "long_leaping" { return true; }
+    if key == "long_night_vision" || key == "long_poison" || key == "long_regeneration" { return true; }
+    if key == "long_slow_falling" || key == "long_slowness" || key == "long_strength" { return true; }
+    if key == "long_swiftness" || key == "long_turtle_master" || key == "long_water_breathing" { return true; }
+    if key == "long_weakness" { return true; }
+    if key == "strong_harming" || key == "strong_healing" || key == "strong_leaping" { return true; }
+    if key == "strong_poison" || key == "strong_regeneration" || key == "strong_slowness" { return true; }
+    if key == "strong_strength" || key == "strong_swiftness" || key == "strong_turtle_master" { return true; }
+    return false;
 }
