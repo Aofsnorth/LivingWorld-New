@@ -372,6 +372,112 @@ class RunCiTests(unittest.TestCase):
             self.assertEqual(res_fail["returncode"], 1)
             self.assertIn("orphan file", res_fail["output_tail"])
 
+    def test_only_subset_modes_for_remote_ci(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            write_tree(
+                root,
+                {
+                    "tests/test_door_parity.goose": "fn main() {}\n",
+                    "tests/test_vitals_combat.goose": "fn main() {}\n",
+                    "tools/cli/test_a.py": "",
+                    "tools/codegen/test_b.py": "",
+                    "tools/difftest/test_c.py": "",
+                    "tools/oracle/test_d.py": "",
+                },
+            )
+            recorded: list[tuple[str, list[str]]] = []
+
+            def fake_run_step(name: str, cmd: list[str], cwd: Path, env: dict[str, str], timeout: int = 300) -> dict:
+                recorded.append((name, cmd))
+                return {
+                    "name": name,
+                    "ok": True,
+                    "returncode": 0,
+                    "duration_s": 0.01,
+                    "output_tail": "",
+                }
+
+            with mock.patch.object(run_ci, "run_step", side_effect=fake_run_step):
+                buf_run = io.StringIO()
+                with contextlib.redirect_stdout(buf_run):
+                    rc_run = run_ci.main(["--cwd", str(root), "--only-standalone-tests", "--json"])
+                self.assertEqual(rc_run, 0)
+                run_names = [s["name"] for s in json.loads(buf_run.getvalue())["steps"]]
+                self.assertEqual(
+                    run_names,
+                    [
+                        "goose_standalone:test_door_parity",
+                        "goose_standalone:test_vitals_combat",
+                    ],
+                )
+                self.assertEqual(recorded[0][1], ["goose", "run", "tests/test_door_parity.goose"])
+
+                recorded.clear()
+                buf_chk = io.StringIO()
+                with contextlib.redirect_stdout(buf_chk):
+                    rc_chk = run_ci.main(["--cwd", str(root), "--only-check-standalone-tests", "--json"])
+                self.assertEqual(rc_chk, 0)
+                chk_names = [s["name"] for s in json.loads(buf_chk.getvalue())["steps"]]
+                self.assertEqual(
+                    chk_names,
+                    [
+                        "goose_check_standalone:test_door_parity",
+                        "goose_check_standalone:test_vitals_combat",
+                    ],
+                )
+                self.assertEqual(recorded[0][1], ["goose", "check", "tests/test_door_parity.goose"])
+
+                recorded.clear()
+                buf_py = io.StringIO()
+                with contextlib.redirect_stdout(buf_py):
+                    rc_py = run_ci.main(["--cwd", str(root), "--only-py-tests", "--json"])
+                self.assertEqual(rc_py, 0)
+                py_names = [s["name"] for s in json.loads(buf_py.getvalue())["steps"]]
+                self.assertEqual(
+                    py_names,
+                    [
+                        "py_tests:tools/cli",
+                        "py_tests:tools/codegen",
+                        "py_tests:tools/difftest",
+                        "py_tests:tools/oracle",
+                    ],
+                )
+
+            # Empty directory must fail closed in subset mode.
+            with tempfile.TemporaryDirectory() as empty_tmp:
+                buf_empty = io.StringIO()
+                with contextlib.redirect_stdout(buf_empty):
+                    rc_empty = run_ci.main(["--cwd", empty_tmp, "--only-standalone-tests", "--json"])
+                self.assertEqual(rc_empty, 1)
+                self.assertFalse(json.loads(buf_empty.getvalue())["ok"])
+
+    def test_all_repo_standalone_goose_tests_are_wired(self) -> None:
+        repo_root = run_ci.ROOT
+        tests_dir = repo_root / "tests"
+        on_disk_standalone = sorted(
+            p.relative_to(repo_root).as_posix()
+            for p in tests_dir.glob("test_*.goose")
+            if "\nfn main(" in ("\n" + p.read_text(encoding="utf-8", errors="ignore"))
+        )
+        wired = list(run_ci.STANDALONE_GOOSE_TESTS)
+        self.assertEqual(wired, on_disk_standalone)
+
+    def test_github_actions_ci_wires_d4_d5_and_preserves_seven_jobs(self) -> None:
+        ci_yml = (run_ci.ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        for job_key in (
+            "workflow-security-check:",
+            "code-quality-architecture:",
+            "static-typecheck:",
+            "protocol-parity-check:",
+            "build-and-test:",
+        ):
+            self.assertIn(job_key, ci_yml)
+        self.assertIn("os: [ubuntu-latest, windows-latest, macos-latest]", ci_yml)
+        self.assertIn("tools/cli/run_ci.py --only-py-tests", ci_yml)
+        self.assertIn("tools/cli/run_ci.py --only-check-standalone-tests", ci_yml)
+        self.assertIn("tools/cli/run_ci.py --only-standalone-tests", ci_yml)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

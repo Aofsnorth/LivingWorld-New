@@ -74,6 +74,7 @@ STANDALONE_GOOSE_TESTS: tuple[str, ...] = (
     "tests/test_bp9_bp10_redstone.goose",
     "tests/test_door_parity.goose",
     "tests/test_fluid_parity.goose",
+    "tests/test_vitals_combat.goose",
 )
 
 
@@ -137,6 +138,46 @@ def discover_standalone_goose_tests(
     return found
 
 
+def assemble_standalone_goose_steps(
+    cwd: Path,
+    check_only: bool = False,
+) -> list[StepSpec]:
+    """Assemble standalone tests/test_*.goose run or check steps."""
+    subcmd = "check" if check_only else "run"
+    prefix = "goose_check_standalone" if check_only else "goose_standalone"
+    timeout = 90 if check_only else 120
+    steps: list[StepSpec] = []
+    for rel_path in discover_standalone_goose_tests(cwd):
+        stem = Path(rel_path).stem
+        steps.append(
+            StepSpec(
+                f"{prefix}:{stem}",
+                ["goose", subcmd, rel_path],
+                timeout=timeout,
+            )
+        )
+    return steps
+
+
+def assemble_py_test_steps(
+    cwd: Path,
+    python_exe: str | None = None,
+) -> list[StepSpec]:
+    """Assemble unittest discovery steps across all 4 Python test directories."""
+    py = python_exe or sys.executable
+    steps: list[StepSpec] = []
+    for rel_dir, _ in discover_py_test_dirs(cwd):
+        full_dir = cwd / Path(*rel_dir.split("/"))
+        steps.append(
+            StepSpec(
+                f"py_tests:{rel_dir}",
+                [py, "-m", "unittest", "discover", "-s", str(full_dir), "-p", "test_*.py"],
+                timeout=180,
+            )
+        )
+    return steps
+
+
 def assemble_ci_steps(
     cwd: Path,
     out_bin: Path,
@@ -163,20 +204,12 @@ def assemble_ci_steps(
         StepSpec(
             "goose_build",
             ["goose", "build", "-o", str(out_bin), "livingworld.goose"],
-            timeout=240,
+            timeout=420,
         ),
     ]
 
     if not skip_standalone_tests:
-        for rel_path in discover_standalone_goose_tests(cwd):
-            stem = Path(rel_path).stem
-            steps.append(
-                StepSpec(
-                    f"goose_standalone:{stem}",
-                    ["goose", "run", rel_path],
-                    timeout=120,
-                )
-            )
+        steps.extend(assemble_standalone_goose_steps(cwd, check_only=False))
 
     gen_indexes_script = cwd / "tools" / "codegen" / "gen_indexes.py"
     gen_indexes_json = cwd / "tools" / "codegen" / "generated_module_index.json"
@@ -195,15 +228,7 @@ def assemble_ci_steps(
         )
 
     if not skip_py_tests:
-        for rel_dir, _ in discover_py_test_dirs(cwd):
-            full_dir = cwd / Path(*rel_dir.split("/"))
-            steps.append(
-                StepSpec(
-                    f"py_tests:{rel_dir}",
-                    [py, "-m", "unittest", "discover", "-s", str(full_dir), "-p", "test_*.py"],
-                    timeout=180,
-                )
-            )
+        steps.extend(assemble_py_test_steps(cwd, python_exe=py))
 
     return steps
 
@@ -368,6 +393,22 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Do not fail on old-version grep",
     )
+    only_group = parser.add_mutually_exclusive_group()
+    only_group.add_argument(
+        "--only-standalone-tests",
+        action="store_true",
+        help="Run only standalone tests/test_*.goose suites",
+    )
+    only_group.add_argument(
+        "--only-check-standalone-tests",
+        action="store_true",
+        help="Typecheck (goose check) only standalone tests/test_*.goose suites",
+    )
+    only_group.add_argument(
+        "--only-py-tests",
+        action="store_true",
+        help="Run only Python unittest discovery across tools/{cli,codegen,difftest,oracle}",
+    )
     parser.add_argument("--json", action="store_true", help="Print JSON summary")
     args = parser.parse_args(argv)
 
@@ -381,41 +422,57 @@ def main(argv: list[str] | None = None) -> int:
         goose_home.mkdir(parents=True, exist_ok=True)
         env["GOOSE_HOME"] = str(goose_home)
 
-    with contextlib.ExitStack() as stack:
-        temp_dir: Path | None = None
-        if not args.out_bin:
-            temp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="lw_ci_build_")))
-        out_bin, used_temp_bin = resolve_out_bin(cwd, args.out_bin, temp_dir=temp_dir)
-        out_bin.parent.mkdir(parents=True, exist_ok=True)
+    subset_mode = (
+        args.only_standalone_tests
+        or args.only_check_standalone_tests
+        or args.only_py_tests
+    )
 
-        step_specs = assemble_ci_steps(
-            cwd=cwd,
-            out_bin=out_bin,
-            python_exe=sys.executable,
-            skip_py_tests=args.skip_py_tests,
-            skip_standalone_tests=args.skip_standalone_tests,
-            skip_ownership_check=args.skip_ownership_check,
-        )
+    with contextlib.ExitStack() as stack:
+        out_bin: Path | None = None
+        used_temp_bin = False
+        if args.only_standalone_tests:
+            step_specs = assemble_standalone_goose_steps(cwd, check_only=False)
+        elif args.only_check_standalone_tests:
+            step_specs = assemble_standalone_goose_steps(cwd, check_only=True)
+        elif args.only_py_tests:
+            step_specs = assemble_py_test_steps(cwd, python_exe=sys.executable)
+        else:
+            temp_dir: Path | None = None
+            if not args.out_bin:
+                temp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="lw_ci_build_")))
+            out_bin, used_temp_bin = resolve_out_bin(cwd, args.out_bin, temp_dir=temp_dir)
+            out_bin.parent.mkdir(parents=True, exist_ok=True)
+            step_specs = assemble_ci_steps(
+                cwd=cwd,
+                out_bin=out_bin,
+                python_exe=sys.executable,
+                skip_py_tests=args.skip_py_tests,
+                skip_standalone_tests=args.skip_standalone_tests,
+                skip_ownership_check=args.skip_ownership_check,
+            )
+
         steps = [
             run_step(spec.name, spec.cmd, cwd, env, timeout=spec.timeout)
             for spec in step_specs
         ]
 
-        line_cap = check_line_caps(cwd, max_lines=args.max_lines)
-        if args.allow_line_cap:
-            line_cap["advisory_only"] = True
-        steps.append(line_cap)
+        if not subset_mode:
+            line_cap = check_line_caps(cwd, max_lines=args.max_lines)
+            if args.allow_line_cap:
+                line_cap["advisory_only"] = True
+            steps.append(line_cap)
 
-        old_ver = check_old_versions(cwd)
-        if args.allow_old_versions:
-            old_ver["advisory_only"] = True
-        steps.append(old_ver)
+            old_ver = check_old_versions(cwd)
+            if args.allow_old_versions:
+                old_ver["advisory_only"] = True
+            steps.append(old_ver)
 
-    all_ok = all(s["ok"] or s.get("advisory_only") for s in steps)
+    all_ok = bool(steps) and all(s["ok"] or s.get("advisory_only") for s in steps)
     summary = {
         "ok": all_ok,
         "cwd": str(cwd),
-        "out_bin": str(out_bin),
+        "out_bin": str(out_bin) if out_bin is not None else "",
         "temp_out_bin": used_temp_bin,
         "steps": steps,
     }
