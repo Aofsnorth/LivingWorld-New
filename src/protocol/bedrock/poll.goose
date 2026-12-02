@@ -70,6 +70,7 @@ fn disconnect_bedrock_peer(
             let _ = player_persistence::save_player_by_uuid(g_poll_pkt, pmgr.players[pidx]);
         }
         pmgr.players[pidx].online = false;
+        player::release_skin_slot(pmgr, pidx);
         let dc_boat = boat::dismount_player(pmgr.players[pidx].entity_id, boat::ORIGIN_BEDROCK);
         if dc_boat > 0 {
             pmgr.players[pidx].riding_entity_id = -1;
