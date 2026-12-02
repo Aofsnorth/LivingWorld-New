@@ -316,18 +316,18 @@ fn dispatch_player_meta(
         return true;
     }
 
-    // --- /advancement <grant|revoke> <targets> <everything|only|from|through|until> [adv]
+    // --- /advancement <grant|revoke> <targets> <everything|only|from|through|until> [adv] [criterion]
     if cmd == "advancement" {
         if !check_perm_level(sender, is_console, perms, "advancement", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "advancement"); return true; }
         if nargs < 3 {
             res.ok = false;
-            set_out(res, "Usage: /advancement <grant|revoke> <targets> <everything|only|from|through|until> [advancement]");
+            set_out(res, "Usage: /advancement <grant|revoke> <targets> <everything|only|from|through|until> [advancement] [criterion]");
             return true;
         }
         let op = lower_copy32(args.tokens[1]);
         if op != "grant" && op != "revoke" {
             res.ok = false;
-            set_out(res, "Usage: /advancement <grant|revoke> <targets> <everything|only|from|through|until> [advancement]");
+            set_out(res, "Usage: /advancement <grant|revoke> <targets> <everything|only|from|through|until> [advancement] [criterion]");
             return true;
         }
         let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[2]);
@@ -379,30 +379,71 @@ fn dispatch_player_meta(
                 return true;
             }
         }
+        let granting = op == "grant";
+        let first_p = targets.indices[0];
+        if mode == "only" && nargs >= 5 {
+            let criterion = args.tokens[5];
+            if !adv_is_valid_criterion(adv_idx, criterion) {
+                res.ok = false;
+                set_out(res, "Unknown criterion");
+                return true;
+            }
+            var total_changed: i32 = 0;
+            for pidx in targets.indices {
+                let changed = if granting {
+                    adv_grant_criterion(g_advancements, pmgr.players[pidx].username, adv_idx, criterion)
+                } else {
+                    adv_revoke_criterion(g_advancements, pmgr.players[pidx].username, adv_idx, criterion)
+                };
+                if changed { total_changed++; }
+            }
+            var buf: u8[>..] = [];
+            let fb_ok = adv_format_feedback(
+                buf,
+                granting,
+                mode,
+                adv_idx,
+                criterion,
+                total_changed,
+                targets.indices.len as i32,
+                pmgr.players[first_p].username,
+            );
+            res.ok = fb_ok;
+            if fb_ok {
+                res.action = CommandActionKind.AdvancementChange;
+                set_target(res, pmgr.players[first_p].username);
+                res.arg_i32 = total_changed;
+            }
+            set_out(res, buf);
+            return true;
+        }
         let mask_lo, mask_hi, ok_mode = adv_mode_masks(mode, adv_idx);
         if !ok_mode {
             res.ok = false;
             set_out(res, "Invalid advancement mode (use everything|only|from|through|until)");
             return true;
         }
-        let granting = op == "grant";
         var total_changed: i32 = 0;
         for pidx in targets.indices {
             total_changed += adv_apply_masks(g_advancements, pmgr.players[pidx].username, mask_lo, mask_hi, granting);
         }
-        let first_p = targets.indices[0];
-        res.action = CommandActionKind.AdvancementChange;
-        set_target(res, pmgr.players[first_p].username);
-        res.arg_i32 = total_changed;
         var buf: u8[>..] = [];
-        format(
+        let fb_ok = adv_format_feedback(
             buf,
-            if granting { "Granted " } else { "Revoked " },
+            granting,
+            mode,
+            adv_idx,
+            "",
             total_changed,
-            " advancement(s) for ",
-            targets.indices.len,
-            " player(s)",
+            targets.indices.len as i32,
+            pmgr.players[first_p].username,
         );
+        res.ok = fb_ok;
+        if fb_ok {
+            res.action = CommandActionKind.AdvancementChange;
+            set_target(res, pmgr.players[first_p].username);
+            res.arg_i32 = total_changed;
+        }
         set_out(res, buf);
         return true;
     }

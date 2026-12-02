@@ -203,8 +203,9 @@ fn flush_advancement_notifications(
     pmgr: player::Manager&,
 ) {
     let has_std = command::has_pending_notifications(command::g_advancements);
+    let has_rev = command::has_pending_revokes(command::g_advancements);
     let has_recipe = command::has_pending_recipe_advancements();
-    if !has_std && !has_recipe { return; }
+    if !has_std && !has_rev && !has_recipe { return; }
     let j_active = has_active_java(jsrv);
     let b_active = has_active_bedrock(bsrv);
     let now_ms = clock_ns() / NS_PER_MS;
@@ -232,6 +233,32 @@ fn flush_advancement_notifications(
                 Bedrock => {},
             }
             g_sync_recipe_advs.clear();
+        }
+    }
+
+    if has_rev {
+        for &p in pmgr.players {
+            if !p.online || p.username.len == 0 { continue; }
+            let rev_lo, rev_hi = command::adv_take_pending_revokes(command::g_advancements, p.username);
+            if rev_lo == 0 && rev_hi == 0 { continue; }
+            let cur_lo, cur_hi = command::adv_get_masks(command::g_advancements, p.username);
+            p.adv_mask_lo = cur_lo;
+            p.adv_mask_hi = cur_hi;
+            match p.edition {
+                Java => {
+                    g_sync_jpkt.clear();
+                    java_packets::encode_update_advancements_revoke(g_sync_jpkt, rev_lo, rev_hi);
+                    if g_sync_jpkt.len > 0 {
+                        for &c in jsrv.conns {
+                            if c.fd >= 0 && c.state == java_proto::ConnState.Play && c.entity_id == p.entity_id {
+                                java_proto::send_conn(c, g_sync_jpkt);
+                                break;
+                            }
+                        }
+                    }
+                },
+                Bedrock => {},
+            }
         }
     }
 
