@@ -14,6 +14,42 @@ import entity.player.effects;
 
 // --- Damage, Fall, Crit & Movement ---
 
+// Vanilla Java 26.3 DamageType.exhaustion(): 0.1F for non-bypassing damage types,
+// 0.0F for #minecraft:bypasses_armor / #minecraft:bypasses_invulnerability / starve / void.
+fn damage_cause_exhaustion(cause: const u8[:], bypass_armor: bool) -> f32 {
+    if bypass_armor { return 0.0; }
+    var c = cause;
+    if starts_with(c, "minecraft:") {
+        c = c[10..];
+    }
+    if c.len == 0 { return 0.1; }
+    if c == "starve"
+        || c == "void"
+        || c == "out_of_world"
+        || c == "generic_kill"
+        || c == "generic"
+        || c == "fall"
+        || c == "drown"
+        || c == "wither"
+        || c == "on_fire"
+        || c == "fire"
+        || c == "inWall"
+        || c == "in_wall"
+        || c == "freeze"
+        || c == "cramming"
+        || c == "dragon_breath"
+        || c == "fly_into_wall"
+        || c == "ender_pearl"
+        || c == "stalagmite"
+        || c == "magic"
+        || c == "indirect_magic"
+        || c == "sonic_boom"
+        || c == "outside_border" {
+        return 0.0;
+    }
+    return 0.1;
+}
+
 fn apply_damage_with_epf_cause(
     p:            Player&,
     raw_damage:   f64,
@@ -45,7 +81,10 @@ fn apply_damage_with_epf_cause(
     p.invuln_ticks = combat::INVULN_TICKS;
     p.hurt_time = combat::HURT_TIME_TICKS;
     if p.gamemode == 0 || p.gamemode == 2 {
-        hunger::add_exhaustion(p.hunger_state, 0.1);
+        let exh = damage_cause_exhaustion(cause, bypass_armor);
+        if exh > 0.0 {
+            hunger::add_exhaustion(p.hunger_state, exh);
+        }
     }
     if p.health <= 0.0 {
         finalize_player_death(p);
@@ -131,7 +170,10 @@ fn apply_env_damage(p: Player&, amount: f32, cause: const u8[:], allow_creative:
     let _ = apply_absorbed_health_loss(p, amount);
     p.meta_dirty = true;
     if p.gamemode == 0 || p.gamemode == 2 {
-        hunger::add_exhaustion(p.hunger_state, 0.1);
+        let exh = damage_cause_exhaustion(cause, false);
+        if exh > 0.0 {
+            hunger::add_exhaustion(p.hunger_state, exh);
+        }
     }
     if p.health <= 0.0 {
         finalize_player_death(p);
