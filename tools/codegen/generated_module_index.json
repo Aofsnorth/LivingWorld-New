@@ -1,5 +1,5 @@
 {
-  "index_sha256": "138165e589708e9c7843d21d7bf9b9026c1bf65e3f0c91e5f4979835b2c57ab8",
+  "index_sha256": "f060a95de8a18a734589fcc7202cfafd4dce56f925aeb54443cec249660f7ecb",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -370,6 +370,7 @@
       "src/world/redstone/ticks.goose",
       "src/world/redstone/types.goose",
       "src/world/terrain.goose",
+      "src/world/terrain/async_gen.goose",
       "src/world/terrain/biomes.goose",
       "src/world/terrain/dimensions.goose",
       "src/world/terrain/dimensions_end.goose",
@@ -438,6 +439,7 @@
       "tests/test_area13_fx3_anim_meta.goose",
       "tests/test_area13_sounds_hud.goose",
       "tests/test_area14_crossplay.goose",
+      "tests/test_async_terrain.goose",
       "tests/test_bp11_devices.goose",
       "tests/test_bp12_14_interact.goose",
       "tests/test_bp3_fire.goose",
@@ -461,5 +463,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 440
+  "total_goose_files": 442
 }
