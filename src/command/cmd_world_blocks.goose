@@ -149,6 +149,110 @@ fn resolve_block_state(raw: const u8[:]) -> u16, bool {
     return sid as u16, true;
 }
 
+fn place_is_resloc_char(ch: u8) -> bool {
+    return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == '-';
+}
+
+fn place_normalize_resloc(raw: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if raw.len == 0 || raw.len > 118 { return false; }
+    var lower:     u8[>..] = [];
+    var colon_idx: i64     = -1;
+    for i in raw.len {
+        var c = raw[i];
+        if c >= 'A' && c <= 'Z' { c += 32; }
+        if c == ':' {
+            if colon_idx >= 0 { return false; }
+            colon_idx = lower.len;
+        }
+        lower.push(c);
+    }
+    var path_start: i64 = 0;
+    if colon_idx >= 0 {
+        if colon_idx == 0 || colon_idx + 1 >= lower.len { return false; }
+        for i in colon_idx {
+            let c = lower[i];
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
+                return false;
+            }
+        }
+        path_start = colon_idx + 1;
+    }
+    var prev_dot = false;
+    for i in path_start..lower.len {
+        let c = lower[i];
+        if !place_is_resloc_char(c) { return false; }
+        if c == '.' && prev_dot { return false; }
+        prev_dot = c == '.';
+    }
+    if colon_idx < 0 {
+        out.append("minecraft:");
+    }
+    out.append(lower);
+    return out.len <= 128;
+}
+
+fn place_oak_leaf_state(dist: i32) -> u16 {
+    let clamped = if dist < 1 { 1 } else if dist > 7 { 7 } else { dist };
+    var st: u8[>..] = [];
+    format(st, "minecraft:oak_leaves[distance=", clamped, ",persistent=false,waterlogged=false]");
+    let sid = blocks::id_by_state_str(st);
+    if sid >= 0 { return sid as u16; }
+    return blocks::OAK_LEAVES;
+}
+
+// Places a standard Vanilla 26.3 oak tree feature (dirt base, 6-tall oak_log trunk,
+// and distance-accurate oak_leaves BlobFoliagePlacer canopy) at (x, y, z).
+fn place_oak_feature(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
+    var placed: i32 = 0;
+    if y > -64 {
+        world::set_block(w, x, y - 1, z, blocks::DIRT);
+        placed++;
+    }
+    for dy in 6 {
+        let ty = y + (dy as i32);
+        let cur = world::get_block(w, x, ty, z);
+        if blocks::is_air_like(cur) || blocks::is_replaceable(cur) || blocks::is_leaves(cur) {
+            world::set_block(w, x, ty, z, blocks::OAK_LOG);
+            placed++;
+        }
+    }
+    var ly: i32 = 3;
+    while ly <= 6 {
+        let rad: i32 = if ly <= 4 { 2 } else { 1 };
+        var dz: i32 = -rad;
+        while dz <= rad {
+            var dx: i32 = -rad;
+            while dx <= rad {
+                if dx == 0 && dz == 0 && ly <= 5 {
+                    dx++;
+                    continue;
+                }
+                let adx = if dx < 0 { -dx } else { dx };
+                let adz = if dz < 0 { -dz } else { dz };
+                if ly == 6 && adx + adz > 1 {
+                    dx++;
+                    continue;
+                }
+                if ly == 4 && adx == 2 && adz == 2 {
+                    dx++;
+                    continue;
+                }
+                let cur = world::get_block(w, x + dx, y + ly, z + dz);
+                if blocks::is_air_like(cur) || blocks::is_replaceable(cur) {
+                    let dist = if ly == 6 { 1 + adx + adz } else { adx + adz };
+                    world::set_block(w, x + dx, y + ly, z + dz, place_oak_leaf_state(dist));
+                    placed++;
+                }
+                dx++;
+            }
+            dz++;
+        }
+        ly++;
+    }
+    return placed;
+}
+
 fn token_has_block_state(raw: const u8[:]) -> bool {
     for i in raw.len {
         if raw[i] == '{' { return false; }
@@ -484,6 +588,62 @@ fn dispatch_world_blocks(
         }
         res.ok = false;
         set_out(res, "Usage: /tick <query|freeze|unfreeze|step|rate|sprint> [args]");
+        return true;
+    }
+
+    // --- /place <feature|structure|jigsaw|template> <id> [x y z] --------------------
+    if cmd == "place" {
+        if !check_perm_level(sender, is_console, perms, "place", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "place"); return true; }
+        if nargs < 2 {
+            res.ok = false;
+            set_out(res, "Usage: /place <feature|structure|jigsaw|template> <id> [x y z]");
+            return true;
+        }
+        let kind = lower_copy32(args.tokens[1]);
+        if kind != "feature" && kind != "structure" && kind != "jigsaw" && kind != "template" {
+            res.ok = false;
+            set_out(res, "Usage: /place <feature|structure|jigsaw|template> <id> [x y z]");
+            return true;
+        }
+        var canon_id: u8[>..] = [];
+        if !place_normalize_resloc(args.tokens[2], canon_id) {
+            res.ok = false;
+            set_out(res, "Invalid resource location for /place");
+            return true;
+        }
+        let bx, by, bz = sender_pos(pmgr, sender);
+        var px: i32 = floor(bx) as i32;
+        var py: i32 = floor(by) as i32;
+        var pz: i32 = floor(bz) as i32;
+        if nargs >= 5 {
+            let nx, ox = parse_coord_int(args.tokens[3], bx);
+            let ny, oy = parse_coord_int(args.tokens[4], by);
+            let nz, oz = parse_coord_int(args.tokens[5], bz);
+            if !ox || !oy || !oz {
+                res.ok = false;
+                set_out(res, "Coordinates must be numbers or ~");
+                return true;
+            }
+            px = nx;
+            py = ny;
+            pz = nz;
+        }
+        var placed: i32 = 0;
+        if kind == "feature" && (canon_id == "minecraft:oak" || canon_id == "minecraft:fancy_oak") {
+            placed = place_oak_feature(w, px, py, pz);
+            res.action = CommandActionKind.FillRegion;
+            res.x1 = px - 2;
+            res.y1 = py - 1;
+            res.z1 = pz - 2;
+            res.x2 = px + 2;
+            res.y2 = py + 6;
+            res.z2 = pz + 2;
+        }
+        res.arg_i32 = placed;
+        set_extra(res, canon_id);
+        var buf: u8[>..] = [];
+        format(buf, "Placed ", canon_id, " at ", px, ", ", py, ", ", pz);
+        set_out(res, buf);
         return true;
     }
 

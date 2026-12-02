@@ -17,7 +17,7 @@ struct CommandSpec {
 
 const BUILTIN_SPEC_COUNT:  i64 = 23;
 const TOTAL_SPEC_COUNT:    i64 = 52;
-const EXTENDED_SPEC_COUNT: i64 = 60;
+const EXTENDED_SPEC_COUNT: i64 = 61;
 
 fn spec_count() -> i64 {
     return BUILTIN_SPEC_COUNT;
@@ -181,6 +181,7 @@ fn spec_at(idx: i64) -> CommandSpec {
     if idx == 57 { return CommandSpec { name: "save-off", perm_node: "save-off", op_level: 4, default_allowed: false, optional_args: true, usage: "/save-off", description: "Disable automatic world saving" }; }
     if idx == 58 { return CommandSpec { name: "reload", perm_node: "reload", op_level: 2, default_allowed: false, optional_args: true, usage: "/reload", description: "Reload server data and configurations" }; }
     if idx == 59 { return CommandSpec { name: "perf", perm_node: "perf", op_level: 4, default_allowed: false, usage: "/perf <start|stop>", description: "Start or stop 10-second server profiling" }; }
+    if idx == 60 { return CommandSpec { name: "place", perm_node: "place", op_level: 2, default_allowed: false, usage: "/place <feature|structure|jigsaw|template> <id> [x y z]", description: "Place a feature, structure, jigsaw, or template" }; }
     return CommandSpec {};
 }
 
