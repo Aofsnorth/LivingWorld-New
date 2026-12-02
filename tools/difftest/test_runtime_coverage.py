@@ -483,6 +483,64 @@ class RuntimeCoverageTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             observations(c, PACKETS, DAMAGE_TYPES, SOUNDS, EFFECTS)
 
+    def test_direct_sound_payload(self):
+        def _direct_sound(name, *, fixed_range=None, category=0, tail=b'\x00' * 28):
+            nb = name.encode('utf-8')
+            buf = bytearray([0, len(nb)]) + bytearray(nb)
+            if fixed_range is None:
+                buf.append(0)
+            else:
+                buf.append(1)
+                buf.extend(fixed_range)
+            buf.append(category)
+            buf.extend(tail)
+            return buf.hex()
+
+        # Valid holder==0 direct sound without fixed_range
+        raw_no_range = _direct_sound(SOUNDS[0])
+        c = capture(1, [packet(SOUND, raw_no_range)])
+        self.assertIn(('sound', SOUNDS[0]), observations(c, PACKETS, DAMAGE_TYPES, SOUNDS, EFFECTS))
+
+        # Paired runtime_report credits direct holder==0 sound
+        ent = entry('direct_sound', capture(1, [packet(SOUND, raw_no_range)]),
+                    capture(9, [packet(SOUND, raw_no_range)]))
+        res = self.run_report([self.save('direct_sound', report(A, [ent]))])
+        self.assertFalse(res['rejected'])
+        self.assertIn(SOUNDS[0], res['details']['sound']['observed_on_both'])
+
+        # Valid holder==0 direct sound with 4-byte fixed_range
+        raw_with_range = _direct_sound(SOUNDS[0], fixed_range=b'\x41\x80\x00\x00')
+        c_range = capture(1, [packet(SOUND, raw_with_range)])
+        self.assertIn(('sound', SOUNDS[0]), observations(c_range, PACKETS, DAMAGE_TYPES, SOUNDS, EFFECTS))
+
+        # Valid wire format for unregistered custom sound name must not credit sound registry
+        raw_unknown = _direct_sound('minecraft:unregistered_custom_sound')
+        c_unk = capture(1, [packet(SOUND, raw_unknown)])
+        obs_unk = observations(c_unk, PACKETS, DAMAGE_TYPES, SOUNDS, EFFECTS)
+        self.assertNotIn(('sound', 'minecraft:unregistered_custom_sound'), obs_unk)
+        self.assertIn(('packet', 'play/clientbound/' + SOUND), obs_unk)
+
+        # Fail-closed malformed direct sound payloads
+        nb = SOUNDS[0].encode('utf-8')
+        malformed_cases = [
+            # Missing fixed_range flag byte
+            (bytes([0, len(nb)]) + nb).hex(),
+            # Invalid fixed_range flag value (not 0 or 1)
+            (bytes([0, len(nb)]) + nb + b'\x02\x00' + b'\x00' * 28).hex(),
+            # Truncated fixed_range float (has_range=1, only 2 bytes remaining)
+            (bytes([0, len(nb)]) + nb + b'\x01\x00\x00').hex(),
+            # Truncated tail (< 28 bytes after category)
+            _direct_sound(SOUNDS[0], tail=b'\x00' * 27),
+            # Trailing extra byte (> 28 bytes after category)
+            _direct_sound(SOUNDS[0], tail=b'\x00' * 29),
+            # Truncated tail with fixed_range=1
+            _direct_sound(SOUNDS[0], fixed_range=b'\x41\x80\x00\x00', tail=b'\x00' * 27),
+        ]
+        for bad_hex in malformed_cases:
+            bad_c = capture(1, [packet(SOUND, bad_hex)])
+            with self.assertRaises(ValueError):
+                observations(bad_c, PACKETS, DAMAGE_TYPES, SOUNDS, EFFECTS)
+
 
 if __name__ == '__main__':
     unittest.main()
