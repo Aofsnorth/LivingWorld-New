@@ -20,6 +20,7 @@ const SECTION_VOLUME: i32 = 4096;
 const CHUNK_VOLUME:   i32 = 98304; // 16 * 16 * 384
 const BIOME_COUNT:    i32 = 1536;  // 24 sections * 4 * 4 * 4
 const BIOME_PLAINS:   u8  = 41;
+const HM_WORD_ALL:    u64 = 0xFFFFFFFFFFFFFFFF;
 
 const BLOCK_TIER_SHIFT: i32 = 29;
 const BLOCK_TIER_4:     i32 = 0; // <= 16 distinct states (BlockSec4, 2,081 B)
@@ -28,7 +29,7 @@ const BLOCK_TIER_16:    i32 = 2; // > 256 distinct states (BlockSec16, 8,192 B)
 const BLOCK_SLOT_MASK:  i32 = 0x1FFFFFFF;
 
 // Exact packed struct byte sizes (Goose structs have zero inter-field padding).
-const CHUNK_HEADER_BYTES: i64 = 1575;
+const CHUNK_HEADER_BYTES: i64 = 2125;
 const BLOCK_SEC4_BYTES:   i64 = 2081;
 const BLOCK_SEC8_BYTES:   i64 = 4609;
 const BLOCK_SEC16_BYTES:  i64 = 8192;
@@ -75,7 +76,7 @@ var g_blk_free: i32[>..<]           = [];
 var g_biome_secs: BiomeSec[>..] = [];
 var g_biome_free: i32[>..<]     = [];
 
-// Chunk header (1,575 B packed inline instead of 2,767 B):
+// Chunk header (2,125 B packed inline, incl. heightmap dirty mask & skylight cache):
 //   block_secs[s] <  0 : uniform section of block state (-tag - 1); -1 = all AIR (0)
 //   block_secs[s] >= 0 : bits [30:29] tier (0=4b, 1=8b, 2=16b), bits [28:0] pool slot
 //   sky_secs[s]   <  0 : uniform sky nibble ((-tag - 1) ^ 0x0F); -1 = all 15
@@ -85,23 +86,89 @@ var g_biome_free: i32[>..<]     = [];
 //   biome_secs[s] <  0 : uniform biome ((-tag - 1) ^ 41); -1 = all BIOME_PLAINS (41)
 //   biome_secs[s] >= 0 : slot in g_biome_secs (BiomeSec, 64 B)
 struct Chunk {
-    dim:             i32      = 0,
-    cx:              i32      = 0,
-    cz:              i32      = 0,
-    dirty:           bool     = false,
-    generated:       bool     = false,
-    light_dirty:     bool     = false,
-    block_secs:      i32[24]  = [-1; 24],
-    sky_secs:        i32[24]  = [-1; 24],
-    blk_secs:        i32[24]  = [-1; 24],
-    biome_secs:      i32[24]  = [-1; 24],
-    non_air_cnt:     u16[24]  = [0; 24],
-    fluid_cnt:       u16[24]  = [0; 24],
-    tickable_cnt:    u16[24]  = [0; 24],
-    non_empty_mask:  u32      = 0,
-    tickable_mask:   u32      = 0,
-    heightmap:       i16[256] = [-64; 256], // WORLD_SURFACE
-    motion_blocking: i16[256] = [-64; 256], // MOTION_BLOCKING
+    dim:               i32      = 0,
+    cx:                i32      = 0,
+    cz:                i32      = 0,
+    dirty:             bool     = false,
+    generated:         bool     = false,
+    light_dirty:       bool     = false,
+    block_secs:        i32[24]  = [-1; 24],
+    sky_secs:          i32[24]  = [-1; 24],
+    blk_secs:          i32[24]  = [-1; 24],
+    biome_secs:        i32[24]  = [-1; 24],
+    non_air_cnt:       u16[24]  = [0; 24],
+    fluid_cnt:         u16[24]  = [0; 24],
+    tickable_cnt:      u16[24]  = [0; 24],
+    non_empty_mask:    u32      = 0,
+    tickable_mask:     u32      = 0,
+    heightmap:         i16[256] = [-64; 256], // WORLD_SURFACE
+    motion_blocking:   i16[256] = [-64; 256], // MOTION_BLOCKING
+    skylight_hm:       i16[256] = [-64; 256], // Cached skylight heightmap (populated lazily by callers)
+    hm_dirty_cols:     u64[4]   = [0; 4],     // 256-bit per-column dirty mask for heightmap / motion_blocking
+    hm_dirty_any:      bool     = false,      // true when any column in hm_dirty_cols needs recomputation
+    skylight_hm_dirty: bool     = true,       // true until skylight_hm is refreshed after block edits
+    hm_version:        u32      = 0,          // monotonic mutation counter for external heightmap caches
+}
+
+checkfree fn mark_all_heightmap_dirty(c: Chunk&) {
+    c.hm_dirty_cols[0] = HM_WORD_ALL;
+    c.hm_dirty_cols[1] = HM_WORD_ALL;
+    c.hm_dirty_cols[2] = HM_WORD_ALL;
+    c.hm_dirty_cols[3] = HM_WORD_ALL;
+    c.hm_dirty_any = true;
+    c.skylight_hm_dirty = true;
+    c.hm_version += 1;
+}
+
+checkfree fn mark_heightmap_col_dirty(c: Chunk&, hidx: i64) {
+    if hidx < 0 || hidx >= 256 { return; }
+    let word = hidx >> 6;
+    if word < 0 || word >= 4 { return; }
+    let bit = (hidx & 63) as u64;
+    c.hm_dirty_cols[word] = c.hm_dirty_cols[word] | ((1 as u64) << bit);
+    c.hm_dirty_any = true;
+    c.skylight_hm_dirty = true;
+    c.hm_version += 1;
+}
+
+checkfree fn clear_heightmap_col_dirty(c: Chunk&, hidx: i64) {
+    if hidx < 0 || hidx >= 256 { return; }
+    let word = hidx >> 6;
+    if word < 0 || word >= 4 { return; }
+    let bit = (hidx & 63) as u64;
+    c.hm_dirty_cols[word] = c.hm_dirty_cols[word] & (HM_WORD_ALL ^ ((1 as u64) << bit));
+    if c.hm_dirty_cols[0] == 0 && c.hm_dirty_cols[1] == 0 && c.hm_dirty_cols[2] == 0 && c.hm_dirty_cols[3] == 0 {
+        c.hm_dirty_any = false;
+    }
+}
+
+checkfree fn is_heightmap_col_dirty_idx(c: Chunk&, hidx: i64) -> bool {
+    if hidx < 0 || hidx >= 256 { return false; }
+    let word = hidx >> 6;
+    if word < 0 || word >= 4 { return false; }
+    let bit = (hidx & 63) as u64;
+    return (c.hm_dirty_cols[word] & ((1 as u64) << bit)) != 0;
+}
+
+checkfree fn is_heightmap_dirty(c: Chunk&) -> bool {
+    return c.hm_dirty_any;
+}
+
+checkfree fn is_heightmap_col_dirty(c: Chunk&, lx: i32, lz: i32) -> bool {
+    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return false; }
+    return is_heightmap_col_dirty_idx(c, lz * 16 + lx);
+}
+
+checkfree fn is_skylight_hm_dirty(c: Chunk&) -> bool {
+    return c.skylight_hm_dirty;
+}
+
+checkfree fn mark_skylight_hm_clean(c: Chunk&) {
+    c.skylight_hm_dirty = false;
+}
+
+checkfree fn heightmap_version(c: Chunk&) -> u32 {
+    return c.hm_version;
 }
 
 checkfree inline fn encode_block_tag(tier: i32, slot: i32) -> i32 {
@@ -420,6 +487,7 @@ fn clear_blocks(c: Chunk&) {
     }
     c.non_empty_mask = 0;
     c.tickable_mask = 0;
+    mark_all_heightmap_dirty(c);
 }
 
 fn release_sections(c: Chunk&) {
@@ -446,6 +514,7 @@ fn release_sections(c: Chunk&) {
     }
     c.non_empty_mask = 0;
     c.tickable_mask = 0;
+    mark_all_heightmap_dirty(c);
 }
 
 fn set_section_uniform_block(c: Chunk&, sec: i32, state: u16) {
@@ -455,6 +524,7 @@ fn set_section_uniform_block(c: Chunk&, sec: i32, state: u16) {
     }
     c.block_secs[sec] = encode_uniform_block(state);
     set_section_counters_uniform(c, sec, state);
+    mark_all_heightmap_dirty(c);
 }
 
 fn set_section_uniform_biome(c: Chunk&, sec: i32, biome_id: u8) {
