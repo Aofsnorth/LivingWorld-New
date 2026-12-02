@@ -1,6 +1,7 @@
 // LivingWorld native C99 FFI sidecar (sockets, signals, CRC-32, SHA-256, 26.3/2225 registries, SteelMC)
 c_sources = [
     "native/lw_net.c",
+    "native/lw_net_transport.c",
     "native/lw_crypto.c",
     "native/lw_dtls_crypto.c",
     "native/lw_steel_bridge.c",

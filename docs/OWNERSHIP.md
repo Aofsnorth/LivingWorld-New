@@ -188,6 +188,7 @@
 | `src/native/lw_crypto.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/native/lw_dtls_crypto.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/native/lw_net.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
+| `src/native/lw_net_transport.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/native/lw_steel_bridge.c` | Squad 1: Foundation & Core (Area 00) | `F2 / Native` |
 | `src/plugin/plugin.goose` | Squad 1: Foundation & Core (Area 00) | `F3 / Plugin` |
 | `src/protocol/bedrock.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
