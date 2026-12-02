@@ -3,10 +3,6 @@ namespace combat_sim;
 
 import std;
 import math;
-import gameplay.blocks;
-import gameplay.combat;
-import world.world;
-import entity.player;
 import entity.mob;
 import entity.combat_sim.types;
 
@@ -52,7 +48,22 @@ fn gravity_for_kind(kind: u8) -> f64 {
 fn drag_for_kind(kind: u8) -> f64 {
     return match kind {
         PROJ_FIREBALL => 1.0,
-        _ => 0.99,
+        _ => PROJ_AIR_DRAG,
+    };
+}
+
+// Vanilla Java 26.3 underwater inertia per projectile kind:
+// Arrow/SpectralArrow = 0.6, Trident = 0.99, Snowball/Egg/SplashPotion/Fireball = 0.8.
+fn water_drag_for_kind(kind: u8) -> f64 {
+    return match kind {
+        PROJ_ARROW => ARROW_WATER_DRAG,
+        PROJ_SPECTRAL_ARROW => ARROW_WATER_DRAG,
+        PROJ_TRIDENT => TRIDENT_WATER_DRAG,
+        PROJ_SNOWBALL => THROWABLE_WATER_DRAG,
+        PROJ_EGG => THROWABLE_WATER_DRAG,
+        PROJ_SPLASH_POTION => THROWABLE_WATER_DRAG,
+        PROJ_FIREBALL => THROWABLE_WATER_DRAG,
+        _ => ARROW_WATER_DRAG,
     };
 }
 

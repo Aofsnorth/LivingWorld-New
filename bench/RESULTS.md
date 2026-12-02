@@ -1,5 +1,19 @@
 # Benchmark results
 
+## 2026-12-03 — Wave 13 Exclusive-Slot Benchmark (`staging/w8-batch1` @ `9dd04e4`, 52/61 W13 WPs Merged)
+
+Measured in exclusive host slot (`--execution-slot exclusive`, 0 competing workers, `livingworld.exe` SHA-256 `7ea59c1988ae0cbc16f22ad08bb834459212a2f9d3a88468c2ebe87a8684364e`, Windows 11 AMD64 Ryzen 7 7435HS 16 logical cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/bench_w13_9dd04e4/{idle,bots20,world_io,bots100}.json`.
+
+| Scenario | Ticks | Mean MSPT (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | TPS | Ticks >50 ms | Peak RSS (MiB) | Extra Metrics |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `idle` | 200 | 0.0583 | 0.0581 | 0.0860 | 0.1022 | 0.1117 | 20.0008 | 0 | 9.74 | Startup `37.30 ms`; >100x lower RSS than Java `26.3` (`1,031 MiB`) |
+| `bots20` | 200 | 0.7054 | 0.7059 | 0.9202 | 0.9935 | 1.2664 | 20.0004 | 0 | 16.12 | p95 `-5.9%` / p99 `-7.6%` vs W11 (`0.978 / 1.075 ms`); beats Java p99 (`1.2 ms`); 63x lower RSS |
+| `world_io` | 200 | 0.0555 | 0.0534 | 0.0882 | 0.1051 | 0.1199 | 20.0005 | 0 | 9.29 | World load `19.51 ms`, save `14.55 ms` |
+| `bots100` | 200 | 11.3593 | 11.4318 | 13.0051 | 13.8256 | 13.9203 | 19.9929 | 0 | 32.12 | p95 `-10.5%` vs W6 (`14.53 ms`); max `13.92 ms` (<28% of 50 ms budget); RSS `-1.50 MiB` vs W11 |
+
+- **Deterministic Memory Proxy (`W13B-12`, `59191dd`)**: 3-tier pooled `BlockSec4/8/16`, split `LightNibbleSec`, and pooled `BiomeSec` reduced Overworld Typical chunk footprint `102.73 -> 38.95 KiB` (**2.64x**), 10k-chunk projected RSS `1,009.3 -> 386.4 MiB`.
+- **Remaining Open Perf Gates**: Full 1-hour (`--duration-sec 3600`) soak (`bench_soak.py`), exclusive `bots300` & `chunkgen` runs, and bringing `bots20` mean (`0.705 ms`) below Vanilla Java `26.3` (`0.5 ms`).
+
 ## 2026-12-02 — Wave 11 Exclusive-Slot Side-by-Side Benchmark vs. Official Java 26.3 (`staging/w8-batch1`, 10/10 W11 WPs Merged)
 
 Measured in exclusive host slot (`--execution-slot exclusive`, `livingworld.exe` SHA-256 `6d15da6e3b694cef7e0ea5cb63878d861ee7b5d55cc6e1320dd08b4f3bfedc99` vs official Java `26.3` `server.jar` SHA-256 `d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64`, Windows 11 AMD64, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/w11_bench/{idle_lw,idle_java263,bots20_lw,bots20_java263,bots100_lw}.json`.

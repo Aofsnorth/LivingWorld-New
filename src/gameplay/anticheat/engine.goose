@@ -1,4 +1,9 @@
 // Anti-cheat engine state, violation scoring, decay, and legacy check adapters.
+//
+// Public invariants:
+// - Player profile slots are keyed by up to 40-byte IDs and recycled via the `active` flag on `forget`/`decay_all`.
+// - `decay_per_tick` outside `(0.0, 1.0]` defaults to `1.0` (no decay); out-of-range check IDs (`< 0 || >= NUM_CHECKS`) are safe no-ops.
+// - `decay_all` automatically frees cleared non-exempt slots so idle player tables stay bounded.
 namespace anticheat;
 
 import std;

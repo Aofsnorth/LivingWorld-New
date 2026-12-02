@@ -3,7 +3,6 @@ namespace mob;
 
 import std;
 import math;
-import gameplay.blocks;
 import gameplay.item;
 import world.world;
 import entity.player;

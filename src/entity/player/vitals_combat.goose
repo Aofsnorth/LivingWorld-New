@@ -14,6 +14,42 @@ import entity.player.effects;
 
 // --- Damage, Fall, Crit & Movement ---
 
+// Vanilla Java 26.3 DamageType.exhaustion(): 0.1F for non-bypassing damage types,
+// 0.0F for #minecraft:bypasses_armor / #minecraft:bypasses_invulnerability / starve / void.
+fn damage_cause_exhaustion(cause: const u8[:], bypass_armor: bool) -> f32 {
+    if bypass_armor { return 0.0; }
+    var c = cause;
+    if starts_with(c, "minecraft:") {
+        c = c[10..];
+    }
+    if c.len == 0 { return 0.1; }
+    if c == "starve"
+        || c == "void"
+        || c == "out_of_world"
+        || c == "generic_kill"
+        || c == "generic"
+        || c == "fall"
+        || c == "drown"
+        || c == "wither"
+        || c == "on_fire"
+        || c == "fire"
+        || c == "inWall"
+        || c == "in_wall"
+        || c == "freeze"
+        || c == "cramming"
+        || c == "dragon_breath"
+        || c == "fly_into_wall"
+        || c == "ender_pearl"
+        || c == "stalagmite"
+        || c == "magic"
+        || c == "indirect_magic"
+        || c == "sonic_boom"
+        || c == "outside_border" {
+        return 0.0;
+    }
+    return 0.1;
+}
+
 fn apply_damage_with_epf_cause(
     p:            Player&,
     raw_damage:   f64,
@@ -45,7 +81,10 @@ fn apply_damage_with_epf_cause(
     p.invuln_ticks = combat::INVULN_TICKS;
     p.hurt_time = combat::HURT_TIME_TICKS;
     if p.gamemode == 0 || p.gamemode == 2 {
-        hunger::add_exhaustion(p.hunger_state, 0.1);
+        let exh = damage_cause_exhaustion(cause, bypass_armor);
+        if exh > 0.0 {
+            hunger::add_exhaustion(p.hunger_state, exh);
+        }
     }
     if p.health <= 0.0 {
         finalize_player_death(p);
@@ -131,7 +170,10 @@ fn apply_env_damage(p: Player&, amount: f32, cause: const u8[:], allow_creative:
     let _ = apply_absorbed_health_loss(p, amount);
     p.meta_dirty = true;
     if p.gamemode == 0 || p.gamemode == 2 {
-        hunger::add_exhaustion(p.hunger_state, 0.1);
+        let exh = damage_cause_exhaustion(cause, false);
+        if exh > 0.0 {
+            hunger::add_exhaustion(p.hunger_state, exh);
+        }
     }
     if p.health <= 0.0 {
         finalize_player_death(p);
@@ -140,27 +182,47 @@ fn apply_env_damage(p: Player&, amount: f32, cause: const u8[:], allow_creative:
     return false;
 }
 
-// Water footprint helpers (1:1 with internal/player/state.go).
+// Water footprint helpers (1:1 with internal/player/state.go, deduplicated by unique block cell).
 fn is_water_at_offset(w: world::World&, x: f64, y: f64, z: f64, y_offset: f64) -> bool {
-    let ox: f64[5] = [0.0, -0.29, -0.29, 0.29, 0.29];
-    let oz: f64[5] = [0.0, -0.29, 0.29, -0.29, 0.29];
     let by = floor(y + y_offset) as i32;
-    for i in 5 {
-        let bx = floor(x + ox[i]) as i32;
-        let bz = floor(z + oz[i]) as i32;
-        if blocks::is_water(world::get_block(w, bx, by, bz)) {
-            return true;
+    let min_x = floor(x - 0.29) as i32;
+    let max_x = floor(x + 0.29) as i32;
+    let min_z = floor(z - 0.29) as i32;
+    let max_z = floor(z + 0.29) as i32;
+    var bx = min_x;
+    while bx <= max_x {
+        var bz = min_z;
+        while bz <= max_z {
+            if blocks::is_water(world::get_block(w, bx, by, bz)) {
+                return true;
+            }
+            bz++;
         }
+        bx++;
     }
     return false;
 }
 
 fn is_player_in_water(w: world::World&, x: f64, y: f64, z: f64) -> bool {
-    let yos: f64[4] = [0.0, 0.4, 1.2, 1.62];
-    for i in 4 {
-        if is_water_at_offset(w, x, y, z, yos[i]) {
-            return true;
+    let min_x = floor(x - 0.29) as i32;
+    let max_x = floor(x + 0.29) as i32;
+    let min_z = floor(z - 0.29) as i32;
+    let max_z = floor(z + 0.29) as i32;
+    let y0 = floor(y) as i32;
+    let y1 = floor(y + 0.4) as i32;
+    let y2 = floor(y + 1.2) as i32;
+    let y3 = floor(y + 1.62) as i32;
+    var bx = min_x;
+    while bx <= max_x {
+        var bz = min_z;
+        while bz <= max_z {
+            if blocks::is_water(world::get_block(w, bx, y0, bz)) { return true; }
+            if y1 != y0 && blocks::is_water(world::get_block(w, bx, y1, bz)) { return true; }
+            if y2 != y1 && y2 != y0 && blocks::is_water(world::get_block(w, bx, y2, bz)) { return true; }
+            if y3 != y2 && y3 != y1 && y3 != y0 && blocks::is_water(world::get_block(w, bx, y3, bz)) { return true; }
+            bz++;
         }
+        bx++;
     }
     return false;
 }
@@ -350,6 +412,15 @@ fn touches_fall_reset_along(w: world::World&, x: f64, prev_y: f64, ny: f64, z: f
 }
 
 fn update_movement_in_world(p: Player&, w: world::World&, nx: f64, ny: f64, nz: f64, on_ground: bool) -> f64 {
+    // Fast path for steady grounded movement with zero accumulated fall or crit-grace state:
+    // both fall-cushioned and normal branches leave fall state zeroed and return 0.0.
+    if p.on_ground && on_ground && p.fall_distance == 0.0 && p.last_fall_distance == 0.0 && p.last_airborne_ns == 0 {
+        p.x = nx;
+        p.y = ny;
+        p.z = nz;
+        p.on_ground = true;
+        return 0.0;
+    }
     if touches_fall_reset_along(w, nx, p.y, ny, nz) {
         p.fall_distance = 0.0;
         p.last_fall_distance = 0.0;

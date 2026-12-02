@@ -2,13 +2,17 @@
 // species navigation profiles (walk/avoid-water/can-open-doors/swim/climb/hop/fly),
 // and collinear + line-of-sight path smoothing.
 // Mirrors LivingWorld internal/mobs/path.go and internal/mobs/ai/navigation/navigation.go.
+//
+// Invariants:
+// - `AStarScratch` owns all reusable search buffers (`nodes`, `open`, `rev`, `raw`, `los`,
+//   `smoothed`, `index`) so repeated queries perform zero per-tick allocations.
+// - Expansion count is strictly bounded by `max_nodes` (default `MAX_EXPAND = 1024`); impassable
+//   terrain returns `MALUS_BLOCKED` (1e6).
 namespace pathfind;
 
 import std;
 import math;
 import dictionary;
-import gameplay.blocks;
-import world.world;
 
 const MAX_EXPAND:    i32 = 1024;
 const MAX_STEP_UP:   i32 = 1;

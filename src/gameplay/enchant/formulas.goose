@@ -1,4 +1,9 @@
 // Edition-agnostic vanilla enchantment combat, mining, fortune, looting, EPF, and durability formulas.
+//
+// Public invariants:
+// - Pure deterministic formulas: non-positive levels return `0` (or `0.3` baseline for `swift_sneak_factor`).
+// - EPF sums cap at `EPF_CAP = 20` (80% via `/ 25.0`), probability/reduction factors clamp to `[0.0, 1.0]`,
+//   and `quick_charge_ticks` clamps to `>= 0`.
 namespace enchant;
 
 import std;

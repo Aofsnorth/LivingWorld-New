@@ -1,4 +1,9 @@
-// Vanilla 1.20+ edition-agnostic Experience (XP) progression and orb splitting.
+// Vanilla edition-agnostic Experience (XP) progression and orb splitting.
+//
+// Public invariants:
+// - Pure deterministic XP curves: `split_into_orbs` greedily partitions any positive `total` using `ORB_THRESHOLDS`
+//   into vanilla orb sizes summing exactly to `total` (empty for `total <= 0`).
+// - `state_from_total_xp` and `add_points` clamp `total_xp >= 0`, `level >= 0`, and `progress` to `[0.0, 1.0)`.
 namespace experience;
 
 import std;

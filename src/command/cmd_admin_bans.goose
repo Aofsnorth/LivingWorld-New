@@ -3,7 +3,6 @@
 namespace command;
 
 import std;
-import core.version;
 import core.access;
 import gameplay.permission;
 import world.world;

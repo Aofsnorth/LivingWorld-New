@@ -1,4 +1,8 @@
 // Edition-agnostic item category predicates, armor/weapon attributes, consumables, bundles, maps, and books.
+//
+// Public invariants:
+// - Pure deterministic predicates: `ITEM_AIR` and out-of-range IDs (`>= c_item_count()`) safely return `false` / `0` / `0.0`.
+// - Fixed Java 26.3 bounds: `BUNDLE_MAX_WEIGHT = 64`, `MAP_MAX_SCALE = 4`, `WRITTEN_BOOK_MAX_COPY_GEN = 2`, `POTION_TYPE_COUNT = 46`.
 namespace item;
 
 import std;

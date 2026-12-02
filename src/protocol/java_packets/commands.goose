@@ -1,4 +1,10 @@
 // Java Edition 26.3 (Protocol 777) Brigadier Commands packet tree and serializer.
+//
+// Invariants:
+// - Builds an acyclic command node graph rooted at index 0 (`root_idx`) using only Java 26.3
+//   (Protocol 777) `JCMD_PARSER_*` argument parser IDs.
+// - Node child indices always reference valid entries in `nodes` (`0 <= idx < nodes.len`), and
+//   command visibility is filtered by caller op level via `command::registry`.
 namespace java_packets;
 
 import protocol.codec;
@@ -467,8 +473,4 @@ fn encode_commands_for_level(out: u8[>..]&, op_level: u8) {
     }
     codec::write_i32(body, 0); // root index = 0
     codec::frame_java_packet(out, CB_PLAY_COMMANDS, body);
-}
-
-fn encode_commands_basic(out: u8[>..]&) {
-    encode_commands_for_level(out, 4);
 }

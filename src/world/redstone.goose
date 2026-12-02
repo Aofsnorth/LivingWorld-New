@@ -4,6 +4,9 @@
 // (compare/subtract & container fullness 0..15), observers (2-tick pulse), pistons & sticky
 // pistons (12-block push limit & immovable blocks), pressure plates, buttons, levers, doors,
 // trapdoors, fence gates, redstone lamps, and TNT ignition.
+//
+// Public invariants:
+// - World-layer facade: zero imports from `src/protocol/*`; all signal levels are bounded to `[0..15]`.
 namespace redstone;
 
 import world.redstone.types;

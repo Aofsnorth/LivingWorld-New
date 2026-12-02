@@ -1,4 +1,10 @@
 // Flat-arena NBT DOM (zero-GC, recursion-safe) and shared NBT format constants.
+//
+// Invariants:
+// - All nodes and payloads live in flat growable arenas (`nodes`, `strings`, `bytes`, `ints`,
+//   `longs`) indexed by `i64`; `-1` denotes null/absent links (`root_idx`, `first_child`, `next_sibling`).
+// - Decoding bounds are enforced globally by `MAX_NESTING_DEPTH` (512), `MAX_STRING_LEN` (65535),
+//   `MAX_ARRAY_LEN` (4194304), and `MAX_NODES` (1048576).
 namespace nbt;
 
 import std;

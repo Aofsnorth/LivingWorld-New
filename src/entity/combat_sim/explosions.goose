@@ -163,7 +163,7 @@ fn tick_primed_tnt(
         t.fuse_ticks--;
         if t.fuse_ticks <= 0 {
             let ex = t.x;
-            let ey = t.y + 0.0625;
+            let ey = t.y + TNT_HEIGHT * 0.0625;
             let ez = t.z;
             t.alive = false;
             let res = explode_detailed(w, pmgr, mstore, ex, ey, ez, TNT_POWER, true);

@@ -4,8 +4,6 @@ namespace player;
 import std;
 import math;
 import gameplay.blocks;
-import gameplay.item;
-import gameplay.combat;
 import world.world;
 import world.hunger;
 import entity.player.types;

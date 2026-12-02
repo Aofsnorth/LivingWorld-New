@@ -32,6 +32,12 @@ enum BlockSoundGroup {
     Slime,
     Honey,
     Sculk,
+    CherryWood,
+    BambooWood,
+    NetherWood,
+    Stem,
+    SoulSoil,
+    MudBricks,
 }
 
 fn str_has_prefix(s: const u8[:], p: const u8[:]) -> bool {
@@ -87,6 +93,7 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
     if block_name_is(block_name, "straw_bed") || block_name_is(block_name, "hay_block") {
         return BlockSoundGroup.Straw;
     }
+    if block_name_is(block_name, "moss_carpet") { return BlockSoundGroup.Grass; }
     if str_has_suffix(block_name, "_cushion")
         || str_has_suffix(block_name, "_wool")
         || str_has_suffix(block_name, "_wool_stairs")
@@ -110,6 +117,43 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
         || block_name_is(block_name, "moss_block")
         || block_name_is(block_name, "fern") {
         return BlockSoundGroup.Grass;
+    }
+    // Metal, Copper, and Nether Brick doors/trapdoors/fences must resolve BEFORE generic wood suffixes.
+    if block_name_is(block_name, "iron_door")
+        || block_name_is(block_name, "iron_trapdoor")
+        || block_name_is(block_name, "iron_block")
+        || block_name_is(block_name, "gold_block")
+        || block_name_is(block_name, "diamond_block")
+        || block_name_is(block_name, "emerald_block")
+        || block_name_is(block_name, "netherite_block")
+        || block_name_is(block_name, "anvil")
+        || block_name_is(block_name, "chipped_anvil")
+        || block_name_is(block_name, "damaged_anvil")
+        || block_name_is(block_name, "iron_bars")
+        || block_name_is(block_name, "chain")
+        || block_name_is(block_name, "iron_chain")
+        || block_name_is(block_name, "heavy_weighted_pressure_plate")
+        || block_name_is(block_name, "light_weighted_pressure_plate") {
+        return BlockSoundGroup.Metal;
+    }
+    if str_contains(block_name, "copper") { return BlockSoundGroup.Copper; }
+    if str_contains(block_name, "nether_brick") { return BlockSoundGroup.NetherBricks; }
+    // Material-specific wood families (Java 26.3: cherry_wood, bamboo_wood, nether_wood, stem).
+    if str_has_suffix(block_name, "_stem") || str_has_suffix(block_name, "_hyphae") {
+        return BlockSoundGroup.Stem;
+    }
+    if str_contains(block_name, "cherry_") {
+        return BlockSoundGroup.CherryWood;
+    }
+    if str_contains(block_name, "bamboo_") {
+        return BlockSoundGroup.BambooWood;
+    }
+    if (str_contains(block_name, "crimson_") || str_contains(block_name, "warped_"))
+        && !str_contains(block_name, "wart_block")
+        && !str_contains(block_name, "nylium")
+        && !str_contains(block_name, "fungus")
+        && !str_contains(block_name, "roots") {
+        return BlockSoundGroup.NetherWood;
     }
     if str_contains(block_name, "poplar_")
         || str_has_suffix(block_name, "_planks")
@@ -136,11 +180,7 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
                 || str_contains(block_name, "birch_")
                 || str_contains(block_name, "jungle_")
                 || str_contains(block_name, "acacia_")
-                || str_contains(block_name, "mangrove_")
-                || str_contains(block_name, "cherry_")
-                || str_contains(block_name, "bamboo_")
-                || str_contains(block_name, "crimson_")
-                || str_contains(block_name, "warped_"))) {
+                || str_contains(block_name, "mangrove_"))) {
             return BlockSoundGroup.Wood;
         }
     if block_name_is(block_name, "scaffolding") { return BlockSoundGroup.Scaffolding; }
@@ -153,9 +193,8 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
     if str_contains(block_name, "sculk") { return BlockSoundGroup.Sculk; }
     if str_contains(block_name, "tuff") { return BlockSoundGroup.Tuff; }
     if str_contains(block_name, "basalt") { return BlockSoundGroup.Basalt; }
-    if block_name_is(block_name, "soul_sand") || block_name_is(block_name, "soul_soil") {
-        return BlockSoundGroup.SoulSand;
-    }
+    if block_name_is(block_name, "soul_sand") { return BlockSoundGroup.SoulSand; }
+    if block_name_is(block_name, "soul_soil") { return BlockSoundGroup.SoulSoil; }
     if str_contains(block_name, "glass")
         || block_name_is(block_name, "ice")
         || block_name_is(block_name, "packed_ice")
@@ -179,20 +218,10 @@ fn block_sound_group(block_name: const u8[:]) -> BlockSoundGroup {
     }
     if str_contains(block_name, "snow") { return BlockSoundGroup.Snow; }
     if str_contains(block_name, "deepslate") { return BlockSoundGroup.Deepslate; }
-    if str_contains(block_name, "copper") { return BlockSoundGroup.Copper; }
-    if str_contains(block_name, "nether_brick") { return BlockSoundGroup.NetherBricks; }
     if str_contains(block_name, "netherrack") { return BlockSoundGroup.Netherrack; }
+    if str_contains(block_name, "mud_brick") { return BlockSoundGroup.MudBricks; }
     if block_name_is(block_name, "mud") || block_name_is(block_name, "muddy_mangrove_roots") {
         return BlockSoundGroup.Mud;
-    }
-    if block_name_is(block_name, "iron_block")
-        || block_name_is(block_name, "gold_block")
-        || block_name_is(block_name, "diamond_block")
-        || block_name_is(block_name, "emerald_block")
-        || block_name_is(block_name, "netherite_block")
-        || block_name_is(block_name, "anvil")
-        || block_name_is(block_name, "iron_bars") {
-        return BlockSoundGroup.Metal;
     }
     return BlockSoundGroup.Stone;
 }
@@ -226,6 +255,12 @@ fn block_break_sound(block_name: const u8[:]) -> const u8[:] {
         Slime => "minecraft:block.slime_block.break",
         Honey => "minecraft:block.honey_block.break",
         Sculk => "minecraft:block.sculk.break",
+        CherryWood => "minecraft:block.cherry_wood.break",
+        BambooWood => "minecraft:block.bamboo_wood.break",
+        NetherWood => "minecraft:block.nether_wood.break",
+        Stem => "minecraft:block.stem.break",
+        SoulSoil => "minecraft:block.soul_soil.break",
+        MudBricks => "minecraft:block.mud_bricks.break",
     };
 }
 
@@ -258,6 +293,12 @@ fn block_place_sound(block_name: const u8[:]) -> const u8[:] {
         Slime => "minecraft:block.slime_block.place",
         Honey => "minecraft:block.honey_block.place",
         Sculk => "minecraft:block.sculk.place",
+        CherryWood => "minecraft:block.cherry_wood.place",
+        BambooWood => "minecraft:block.bamboo_wood.place",
+        NetherWood => "minecraft:block.nether_wood.place",
+        Stem => "minecraft:block.stem.place",
+        SoulSoil => "minecraft:block.soul_soil.place",
+        MudBricks => "minecraft:block.mud_bricks.place",
     };
 }
 
@@ -290,6 +331,12 @@ fn block_step_sound(block_name: const u8[:]) -> const u8[:] {
         Slime => "minecraft:block.slime_block.step",
         Honey => "minecraft:block.honey_block.step",
         Sculk => "minecraft:block.sculk.step",
+        CherryWood => "minecraft:block.cherry_wood.step",
+        BambooWood => "minecraft:block.bamboo_wood.step",
+        NetherWood => "minecraft:block.nether_wood.step",
+        Stem => "minecraft:block.stem.step",
+        SoulSoil => "minecraft:block.soul_soil.step",
+        MudBricks => "minecraft:block.mud_bricks.step",
     };
 }
 
@@ -322,6 +369,12 @@ fn bedrock_block_step_sound(block_name: const u8[:]) -> const u8[:] {
         Slime => "step.slime",
         Honey => "step.honey_block",
         Sculk => "step.sculk",
+        CherryWood => "step.cherry_wood",
+        BambooWood => "step.bamboo_wood",
+        NetherWood => "step.nether_wood",
+        Stem => "step.stem",
+        SoulSoil => "step.soul_soil",
+        MudBricks => "step.mud_bricks",
     };
 }
 
@@ -354,6 +407,12 @@ fn block_hit_sound(block_name: const u8[:]) -> const u8[:] {
         Slime => "minecraft:block.slime_block.hit",
         Honey => "minecraft:block.honey_block.hit",
         Sculk => "minecraft:block.sculk.hit",
+        CherryWood => "minecraft:block.cherry_wood.hit",
+        BambooWood => "minecraft:block.bamboo_wood.hit",
+        NetherWood => "minecraft:block.nether_wood.hit",
+        Stem => "minecraft:block.stem.hit",
+        SoulSoil => "minecraft:block.soul_soil.hit",
+        MudBricks => "minecraft:block.mud_bricks.hit",
     };
 }
 
@@ -386,6 +445,12 @@ fn block_fall_sound(block_name: const u8[:]) -> const u8[:] {
         Slime => "minecraft:block.slime_block.fall",
         Honey => "minecraft:block.honey_block.fall",
         Sculk => "minecraft:block.sculk.fall",
+        CherryWood => "minecraft:block.cherry_wood.fall",
+        BambooWood => "minecraft:block.bamboo_wood.fall",
+        NetherWood => "minecraft:block.nether_wood.fall",
+        Stem => "minecraft:block.stem.fall",
+        SoulSoil => "minecraft:block.soul_soil.fall",
+        MudBricks => "minecraft:block.mud_bricks.fall",
     };
 }
 

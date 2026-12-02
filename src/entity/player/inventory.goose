@@ -1,4 +1,10 @@
 // Player spawning, lookups, inventory management, and armor calculations.
+//
+// Invariants:
+// - `spawn_player` assigns monotonically increasing `entity_id` values and perturbs offline UUID
+//   bytes if an online player already holds the same UUID (preventing cross-edition collisions).
+// - `find_by_name` and `find_by_entity_id` only match players with `online == true` and return -1
+//   when absent; `held_item` clamps `selected_slot` to [0, 9).
 namespace player;
 
 import std;

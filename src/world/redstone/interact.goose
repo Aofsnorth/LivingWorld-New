@@ -1,4 +1,9 @@
 // Redstone player interaction, pressure plates, container comparator updates, and block change hooks.
+//
+// Public invariants:
+// - `update_comparator_with_containers` returns `0` for non-comparators, checks through at most 1 opaque conductor,
+//   and propagates power updates along the comparator output axis.
+// - `on_block_changed` notifies adjacent observers before running `propagate_from`; weighted plates clamp output to `[0..15]`.
 namespace redstone;
 
 import std;

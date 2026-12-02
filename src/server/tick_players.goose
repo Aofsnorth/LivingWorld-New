@@ -9,7 +9,6 @@ import core.net;
 import gameplay.blocks;
 import gameplay.permission;
 import gameplay.container;
-import gameplay.anticheat;
 import command.command;
 import world.world;
 import world.terrain;

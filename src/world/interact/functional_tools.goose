@@ -3,6 +3,10 @@
 // Campfire & Soul Campfire, Candles, Respawn Anchor, Bell, Jukebox, Dragon Egg, Sweet Berry Bush, Cave Vines,
 // Beehive & Bee Nest, End Portal Frame, Flower Pot & Potted Plants, Lectern, Chiseled Bookshelf, Redstone Ore,
 // Hoe tilling, Shovel pathing, Axe log stripping & copper de-waxing, Honeycomb copper waxing, and Workstation menus.
+//
+// Public invariants:
+// - Edition-agnostic part-3 harvest/tool handlers (berries, beehives with 5-block campfire check, hoe/shovel/axe/wax)
+//   using symbolic `blocks::*` and `item::*` lookups with zero hardcoded state IDs.
 namespace interact;
 
 import std;
@@ -10,7 +14,6 @@ import math;
 import gameplay.blocks;
 import gameplay.item;
 import world.world;
-import world.weather;
 import world.redstone;
 
 import world.interact.functional_types;

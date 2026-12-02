@@ -514,6 +514,122 @@ fn test_propagate_ticks_and_interact_wiring() {
     assert(redstone::get_prop_bool(world::get_block(w, 20, 64, 52), "inverted"));
 }
 
+// 11. Persistent Store-Backed HopperData & DispenserData drivers & LWC3 round-trip (ICR-BP11-04).
+fn test_persistent_hopper_and_dispenser_store() {
+    var w = world::World {};
+    make_flat_world(w);
+    var cstore = container::Store {};
+
+    let hopper_down = state_id("minecraft:hopper[enabled=true,facing=down]");
+    let disp_east = state_id("minecraft:dispenser[facing=east,triggered=false]");
+    let drop_east = state_id("minecraft:dropper[facing=east,triggered=false]");
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    let iron = item::id_by_name("minecraft:iron_ingot");
+    let arrow = item::id_by_name("minecraft:arrow");
+    assert(rb != blocks::AIR && iron != item::ITEM_AIR && arrow != item::ITEM_AIR);
+
+    // Persistent hopper between source chest (30,66,6) and dest chest (30,64,6)
+    world::set_block(w, 30, 66, 6, blocks::CHEST);
+    world::set_block(w, 30, 65, 6, hopper_down);
+    world::set_block(w, 30, 64, 6, blocks::CHEST);
+    let src_cid = container::ensure_chest(cstore, 30, 66, 6);
+    let dst_cid = container::ensure_chest(cstore, 30, 64, 6);
+    let hidx = container::ensure_hopper(cstore, 30, 65, 6);
+    cstore.chests[src_cid].slots[0] = item::ItemStack { item_id: iron, count: 4 };
+    cstore.dirty = false;
+
+    // Power hopper: sync_hopper_store_lock updates both blockstate and persistent HopperData.locked
+    world::set_block(w, 31, 65, 6, rb);
+    assert(redstone::sync_hopper_store_lock(w, cstore, 30, 65, 6));
+    assert(cstore.hoppers[hidx].locked && cstore.dirty);
+    assert(!redstone::get_prop_bool(world::get_block(w, 30, 65, 6), "enabled"));
+    assert(redstone::tick_all_hoppers_with_redstone(w, cstore) == 0);
+    assert(redstone::comparator_store_hopper_signal(cstore, 30, 65, 6) == 0);
+
+    // Unpower hopper: tick_all_hoppers_with_redstone pulls 1 item and updates comparator signal
+    world::set_block(w, 31, 65, 6, blocks::AIR);
+    assert(redstone::tick_all_hoppers_with_redstone(w, cstore) == 1);
+    assert(!cstore.hoppers[hidx].locked);
+    assert(cstore.hoppers[hidx].cooldown_ticks == container::HOPPER_TRANSFER_COOLDOWN);
+    assert(redstone::comparator_store_hopper_signal(cstore, 30, 65, 6) == 1);
+    for _ in 7 {
+        assert(redstone::tick_all_hoppers_with_redstone(w, cstore) == 0);
+    }
+    assert(redstone::tick_all_hoppers_with_redstone(w, cstore) == 2);
+    assert(cstore.chests[dst_cid].slots[0].count == 1);
+
+    // Persistent dispenser & dropper drivers
+    world::set_block(w, 34, 64, 6, disp_east);
+    let didx = container::ensure_dispenser(cstore, 34, 64, 6, false);
+    assert(container::dispenser_insert_stack(cstore, didx, item::ItemStack { item_id: arrow, count: 3 }) == 0);
+    assert(redstone::comparator_store_dispenser_signal(cstore, 34, 64, 6) == 1);
+    var rng: u64 = 987654321;
+    cstore.dirty = false;
+    let dres = redstone::execute_persistent_dispenser_or_dropper_tick(w, cstore, 34, 64, 6, rng);
+    assert(dres.fired && !dres.is_dropper && dres.item_id == arrow && cstore.dirty);
+    assert(container::dispenser_get_slot(cstore, didx, dres.slot).count == 2);
+
+    // Persistent dropper facing chest transfers item directly into chest & marks dirty
+    world::set_block(w, 38, 64, 6, drop_east);
+    world::set_block(w, 39, 64, 6, blocks::CHEST);
+    let drop_cid = container::ensure_chest(cstore, 39, 64, 6);
+    let drop_idx = container::ensure_dispenser(cstore, 38, 64, 6, true);
+    assert(container::dispenser_set_slot(cstore, drop_idx, 0, item::ItemStack { item_id: iron, count: 2 }));
+    cstore.dirty = false;
+    let dr = redstone::execute_persistent_dispenser_or_dropper_tick(w, cstore, 38, 64, 6, rng);
+    assert(dr.fired && dr.is_dropper && dr.transferred_to_container && cstore.dirty);
+    assert(container::dispenser_get_slot(cstore, drop_idx, 0).count == 1);
+    assert(cstore.chests[drop_cid].slots[0].item_id == iron && cstore.chests[drop_cid].slots[0].count == 1);
+
+    // LWC3 encode/decode preserves persistent hopper & dispenser state across reload
+    var buf: u8[>..] = [];
+    container::encode_lwc3(cstore, buf);
+    var reloaded = container::Store {};
+    assert(container::decode_lwc(buf, reloaded));
+    let rh = container::find_hopper(reloaded, 30, 65, 6);
+    let rd = container::find_dispenser(reloaded, 34, 64, 6);
+    assert(rh >= 0 && rd >= 0);
+    assert(reloaded.hoppers[rh].cooldown_ticks == container::HOPPER_TRANSFER_COOLDOWN);
+    assert(container::dispenser_get_slot(reloaded, rd, 0).count == 2);
+}
+
+// 12. Redstone propagation `is_tnt(blk)` ignition for both unstable=false & unstable=true (ICR-BP11-05).
+fn test_propagate_collect_is_tnt_variants() {
+    var w = world::World {};
+    make_flat_world(w);
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    let tnt_unstable = state_id("minecraft:tnt[unstable=true]");
+
+    // Solid support floor for wires
+    for x in 30..36 {
+        world::set_block(w, x as i32, 63, 60, blocks::STONE);
+    }
+    world::set_block(w, 30, 64, 60, rb);
+    world::set_block(w, 31, 64, 60, blocks::REDSTONE_WIRE);
+    world::set_block(w, 32, 64, 60, blocks::TNT);
+    world::set_block(w, 31, 64, 61, tnt_unstable);
+    // Unpowered TNT far away must NOT be collected
+    world::set_block(w, 35, 64, 60, tnt_unstable);
+
+    var chg:      redstone::ChangedBlock[>..] = [];
+    var tnt_hits: redstone::ChangedBlock[>..] = [];
+    let _ = redstone::propagate_collect(w, 30, 64, 60, chg, tnt_hits);
+    assert(tnt_hits.len == 2);
+    var hit_std = false;
+    var hit_uns = false;
+    for t in tnt_hits {
+        if t.x == 32 && t.y == 64 && t.z == 60 && t.state == blocks::TNT { hit_std = true; }
+        if t.x == 31 && t.y == 64 && t.z == 61 && t.state == tnt_unstable { hit_uns = true; }
+    }
+    assert(hit_std && hit_uns);
+
+    // Region propagation deduplicates TNT hits across overlapping seeds
+    var r_chg: redstone::ChangedBlock[>..] = [];
+    var r_tnt: redstone::ChangedBlock[>..] = [];
+    let _ = redstone::propagate_region_collect(w, 30, 64, 60, 35, 64, 61, r_chg, r_tnt);
+    assert(r_tnt.len == 2);
+}
+
 fn main() {
     print("=== BP11 Redstone Devices & Container I/O Tests ===");
     test_dispenser_dropper_qc_and_slots();
@@ -524,5 +640,7 @@ fn main() {
     test_doors_trapdoors_gates_and_bell();
     test_copper_bulb_toggle_and_comparator();
     test_propagate_ticks_and_interact_wiring();
+    test_persistent_hopper_and_dispenser_store();
+    test_propagate_collect_is_tnt_variants();
     print("=== BP11 TESTS PASSED ===");
 }

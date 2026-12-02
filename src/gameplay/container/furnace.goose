@@ -1,5 +1,9 @@
 // Furnace, blast furnace, and smoker smelting recipes, fuel burn times, XP extraction,
 // lit block-state transitions, and 20 Hz tick loop.
+//
+// Public invariants:
+// - Furnaces are uniquely keyed by `(x, y, z)` in `Store.furnaces`; `ensure_furnace*` recycles inactive slots and marks `s.dirty`.
+// - Smelting durations follow `FurnaceKind` (`200` ticks Regular, `100` ticks BlastFurnace/Smoker at 20 Hz).
 namespace container;
 
 import std;

@@ -4,6 +4,8 @@ import std;
 import lw from "../src";
 import lw.core.config;
 import lw.gameplay.blocks;
+import lw.world.chunk;
+import lw.world.terrain;
 import lw.world.weather;
 import lw.world.world;
 import lw.world.fire;
@@ -89,6 +91,22 @@ fn test_flammability_table() {
     // Grass & flowers: (60, 100)
     let f_grass = fire::flammability_of(blocks::SHORT_GRASS);
     assert(f_grass.encouragement == 60 && f_grass.flammability == 100);
+
+    // Bamboo mosaic (5, 20) & wither_rose (60, 100) & waterlogged flammable (0, 0) & TNT states
+    let f_mosaic = fire::flammability_of(blocks::id_by_name("minecraft:bamboo_mosaic"));
+    assert(f_mosaic.encouragement == 5 && f_mosaic.flammability == 20);
+    let f_wither = fire::flammability_of(blocks::id_by_name("minecraft:wither_rose"));
+    assert(f_wither.encouragement == 60 && f_wither.flammability == 100);
+    let wl_slab = blocks::id_by_state_str("minecraft:oak_slab[type=bottom,waterlogged=true]");
+    if wl_slab >= 0 {
+        let f_wl = fire::flammability_of(wl_slab as u16);
+        assert(f_wl.encouragement == 0 && f_wl.flammability == 0);
+    }
+    assert(fire::is_tnt_block(blocks::TNT));
+    let tnt_unstable = blocks::id_by_state_str("minecraft:tnt[unstable=true]");
+    if tnt_unstable >= 0 {
+        assert(fire::is_tnt_block(tnt_unstable as u16));
+    }
 
     // Nether woods & non-flammables: (0, 0)
     assert(!fire::is_flammable(blocks::STONE));
@@ -265,6 +283,182 @@ fn test_spread_tnt_and_gamerules() {
     assert(tnt_out[0].x == 9 && tnt_out[0].y == 64 && tnt_out[0].z == 10);
 }
 
+fn test_rain_snow_dry_shelter_and_humid_biomes() {
+    // 1. Humid biome tag (#minecraft:increased_fire_burnout) and snowy/dry biome checks.
+    assert(fire::is_humid_biome_name("minecraft:jungle"));
+    assert(fire::is_humid_biome_name("minecraft:bamboo_jungle"));
+    assert(fire::is_humid_biome_name("minecraft:swamp"));
+    assert(fire::is_humid_biome_name("minecraft:mangrove_swamp"));
+    assert(fire::is_humid_biome_name("minecraft:mushroom_fields"));
+    assert(fire::is_humid_biome_name("minecraft:snowy_slopes"));
+    assert(fire::is_humid_biome_name("minecraft:frozen_peaks"));
+    assert(fire::is_humid_biome_name("minecraft:jagged_peaks"));
+    assert(!fire::is_humid_biome_name("minecraft:plains"));
+    assert(!fire::is_humid_biome_name("minecraft:desert"));
+
+    assert(fire::is_snowy_biome_name("minecraft:snowy_plains"));
+    assert(fire::is_snowy_biome_name("minecraft:frozen_peaks"));
+    assert(fire::is_snowy_biome_name("minecraft:grove"));
+    assert(!fire::is_snowy_biome_name("minecraft:cherry_grove"));
+    assert(!fire::is_snowy_biome_name("minecraft:plains"));
+
+    // 2. Snowy & dry biomes do NOT extinguish fire during rain; cherry_grove and plains DO; roofs shelter.
+    var w = world::World {};
+    init_test_world(w, 26305);
+    weather::set_phase(w.weather_state, weather::Phase.Rain, 6000);
+
+    let c_snow = world::find_chunk_dim(w, world::DIM_OVERWORLD, 0, 0);
+    let c_dry = world::find_chunk_dim(w, world::DIM_OVERWORLD, 1, 0);
+    let c_cherry = world::find_chunk_dim(w, world::DIM_OVERWORLD, 2, 0);
+    assert(c_snow >= 0 && c_dry >= 0 && c_cherry >= 0);
+    chunk::fill_biomes(w.chunks[c_snow], terrain::BIOME_SNOWY_PLAINS);
+    chunk::fill_biomes(w.chunks[c_dry], terrain::BIOME_DESERT);
+    chunk::fill_biomes(w.chunks[c_cherry], terrain::BIOME_CHERRY_GROVE);
+
+    assert(!fire::is_raining_at(w, world::DIM_OVERWORLD, 8, 64, 8));
+    assert(!fire::is_raining_at(w, world::DIM_OVERWORLD, 24, 64, 8));
+    assert(fire::is_raining_at(w, world::DIM_OVERWORLD, 40, 64, 8));
+
+    // Sheltered fire under a stone roof in cherry_grove is not exposed to rain.
+    world::set_block(w, 40, 68, 8, blocks::STONE);
+    assert(!fire::is_raining_at(w, world::DIM_OVERWORLD, 40, 64, 8));
+
+    // Fire on oak planks in snowy_plains survives rain check (never rain-extinguished at age=0).
+    world::set_block(w, 8, 63, 8, blocks::OAK_PLANKS);
+    world::set_block(w, 8, 64, 8, fire::fire_state_id(0, false, false, false, false, false));
+    assert(!fire::is_near_rain(w, world::DIM_OVERWORLD, 8, 64, 8));
+}
+
+fn test_soul_fire_spread_conversion_and_unstable_tnt() {
+    var w = world::World {};
+    init_test_world(w, 26306);
+    w.difficulty = 3;
+
+    // 1. fire_state_with_age returns soul_fire when below is soul_sand or soul_soil.
+    let soul_soil = blocks::id_by_name("minecraft:soul_soil");
+    world::set_block(w, 8, 63, 8, blocks::SOUL_SAND);
+    world::set_block(w, 9, 63, 8, soul_soil);
+    world::set_block(w, 10, 63, 8, blocks::STONE);
+    assert(fire::is_soul_fire(fire::fire_state_with_age(w, world::DIM_OVERWORLD, 8, 64, 8, 7)));
+    assert(fire::is_soul_fire(fire::fire_state_with_age(w, world::DIM_OVERWORLD, 9, 64, 8, 7)));
+    let nf = fire::fire_state_with_age(w, world::DIM_OVERWORLD, 10, 64, 8, 7);
+    assert(fire::is_normal_fire(nf) && fire::fire_age(nf) == 7);
+
+    // 2. Normal fire spreading into an air cell above soul_sand creates soul_fire.
+    let hay = blocks::id_by_name("minecraft:hay_block");
+    world::set_block(w, 16, 63, 16, hay);
+    world::set_block(w, 17, 63, 16, blocks::SOUL_SAND);
+    world::set_block(w, 18, 63, 16, hay);
+    world::set_block(w, 18, 64, 16, hay);
+    world::set_block(w, 16, 64, 16, fire::fire_state_id(0, false, false, false, false, false));
+
+    let rules = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
+    var players: fire::PlayerPos[>..]  = [];
+    var tnt_out: fire::IgnitedTnt[>..] = [];
+    var r = fire::java_rng_from_seed(26306);
+    var saw_soul = false;
+    for _ in 80 {
+        world::set_block(w, 16, 63, 16, hay);
+        world::set_block(w, 16, 64, 16, fire::fire_state_id(0, false, false, false, false, false));
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 16, 64, 16, r, rules, players, tnt_out);
+        if fire::is_soul_fire(world::get_block(w, 17, 64, 16)) {
+            saw_soul = true;
+            break;
+        }
+    }
+    assert(saw_soul);
+
+    // 3. Unstable TNT state is also ignited by adjacent fire burnout.
+    let tnt_u = blocks::id_by_state_str("minecraft:tnt[unstable=true]");
+    if tnt_u >= 0 {
+        world::set_block(w, 24, 63, 16, blocks::NETHERRACK);
+        world::set_block(w, 25, 64, 16, tnt_u as u16);
+        world::set_block(w, 24, 64, 16, fire::fire_state_id(0, false, false, false, false, false));
+        tnt_out.clear();
+        for _ in 60 {
+            let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 24, 64, 16, r, rules, players, tnt_out);
+            if tnt_out.len > 0 { break; }
+        }
+        assert(tnt_out.len > 0);
+        assert(tnt_out[0].x == 25 && tnt_out[0].y == 64 && tnt_out[0].z == 16);
+    }
+}
+
+fn test_spread_box_bounds_difficulty_and_rule_reschedule() {
+    var w = world::World {};
+    init_test_world(w, 26307);
+
+    // 1. Rule-skipped fire still returns a valid reschedule delay (30..39) and does not extinguish.
+    world::set_block(w, 8, 63, 8, blocks::STONE);
+    world::set_block(w, 8, 64, 8, fire::fire_state_id(15, false, false, false, false, false));
+    var r = fire::java_rng_from_seed(31415);
+    var players: fire::PlayerPos[>..]  = [];
+    var tnt_out: fire::IgnitedTnt[>..] = [];
+    let rule_off = fire::FireRules { do_fire_tick: false, fire_spread_radius_around_player: 128 };
+    let r_skip = fire::tick_fire_block(w, world::DIM_OVERWORLD, 8, 64, 8, r, rule_off, players, tnt_out);
+    assert(r_skip.skipped_by_rule);
+    assert(!r_skip.extinguished);
+    assert(r_skip.next_delay_ticks >= 30 && r_skip.next_delay_ticks <= 39);
+    assert(fire::is_normal_fire(world::get_block(w, 8, 64, 8)));
+
+    // 2. Spread box bounds: dy=+4 is reachable, dy=+5 and dx=+2 are outside (-1..1 X/Z, -1..4 Y).
+    let hay = blocks::id_by_name("minecraft:hay_block");
+    world::set_block(w, 20, 63, 20, blocks::NETHERRACK);
+    world::set_block(w, 20, 64, 20, fire::fire_state_id(0, false, false, false, false, false));
+    // Place flammable fuel adjacent to (20, 68, 20) [dy=+4], (20, 69, 20) [dy=+5], and (22, 64, 20) [dx=+2].
+    world::set_block(w, 21, 68, 20, hay);
+    world::set_block(w, 21, 69, 20, hay);
+    world::set_block(w, 23, 64, 20, hay);
+
+    w.difficulty = 3;
+    let rules_all = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
+    var reached_dy4 = false;
+    for _ in 250 {
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 20, 64, 20, r, rules_all, players, tnt_out);
+        if fire::is_normal_fire(world::get_block(w, 20, 68, 20)) {
+            reached_dy4 = true;
+            world::set_block(w, 20, 68, 20, blocks::AIR);
+        }
+        // dy=+5 (20, 69, 20) and dx=+2 (22, 64, 20) must NEVER be directly ignited by (20, 64, 20).
+        assert(!fire::is_normal_fire(world::get_block(w, 20, 69, 20)));
+        assert(!fire::is_normal_fire(world::get_block(w, 22, 64, 20)));
+    }
+    assert(reached_dy4);
+
+    // 3. Difficulty & humidity modifiers: Hard in Plains spreads more than Peaceful in Jungle.
+    let c_plains = world::find_chunk_dim(w, world::DIM_OVERWORLD, 0, 1);
+    let c_jungle = world::find_chunk_dim(w, world::DIM_OVERWORLD, 1, 1);
+    assert(c_plains >= 0 && c_jungle >= 0);
+    chunk::fill_biomes(w.chunks[c_plains], terrain::BIOME_PLAINS);
+    chunk::fill_biomes(w.chunks[c_jungle], terrain::BIOME_JUNGLE);
+
+    world::set_block(w, 8, 63, 24, blocks::NETHERRACK);
+    world::set_block(w, 9, 63, 24, hay);
+    world::set_block(w, 24, 63, 24, blocks::NETHERRACK);
+    world::set_block(w, 25, 63, 24, hay);
+
+    var hard_plains_spread:  i32 = 0;
+    var peace_jungle_spread: i32 = 0;
+    var r_hp = fire::java_rng_from_seed(98765);
+    var r_pj = fire::java_rng_from_seed(98765);
+    for _ in 120 {
+        w.difficulty = 3;
+        world::set_block(w, 8, 64, 24, fire::fire_state_id(0, false, false, false, false, false));
+        world::set_block(w, 9, 64, 24, blocks::AIR);
+        world::set_block(w, 9, 63, 24, hay);
+        let rh = fire::tick_fire_block(w, world::DIM_OVERWORLD, 8, 64, 24, r_hp, rules_all, players, tnt_out);
+        hard_plains_spread += rh.fires_spread;
+
+        w.difficulty = 0;
+        world::set_block(w, 24, 64, 24, fire::fire_state_id(0, false, false, false, false, false));
+        world::set_block(w, 25, 64, 24, blocks::AIR);
+        world::set_block(w, 25, 63, 24, hay);
+        let rp = fire::tick_fire_block(w, world::DIM_OVERWORLD, 24, 64, 24, r_pj, rules_all, players, tnt_out);
+        peace_jungle_spread += rp.fires_spread;
+    }
+    assert(hard_plains_spread > peace_jungle_spread);
+}
+
 fn main() {
     test_java_lcg_rng();
     test_flammability_table();
@@ -272,5 +466,8 @@ fn main() {
     test_rain_extinguish();
     test_soul_fire();
     test_spread_tnt_and_gamerules();
+    test_rain_snow_dry_shelter_and_humid_biomes();
+    test_soul_fire_spread_conversion_and_unstable_tnt();
+    test_spread_box_bounds_difficulty_and_rule_reschedule();
     print("[PASS] test_bp3_fire\n");
 }

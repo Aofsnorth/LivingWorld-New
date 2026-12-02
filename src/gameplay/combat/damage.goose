@@ -1,4 +1,10 @@
 // Edition-agnostic damage reduction, critical/sweep/fall formulas, and PvP knockback math.
+//
+// Public invariants:
+// - Pure deterministic formulas: non-positive damage inputs return `0.0` and outputs never go negative.
+// - Armor reduction caps at `ARMOR_REDUCTION_CAP / 25` (80%), Protection EPF caps at `PROTECTION_EPF_CAP = 20` (80%),
+//   and Resistance level >= 5 yields `0.0` damage.
+// - `swing_final_damage` applies critical multiplier -> armor reduction (players only) -> resistance in fixed order.
 namespace combat;
 
 import math;

@@ -1,5 +1,11 @@
 // Bidirectional Canonical (Java 26.3) <-> Bedrock 26.66 (Protocol 2225)
 // block/biome/item converter and baked Protocol 2225 wire assets.
+//
+// Invariants:
+// - All canonical block state IDs come from Java 26.3 (DataVersion 5023) and all Bedrock runtime
+//   IDs match FNV-sorted Bedrock 26.66 (Protocol 2225) tables generated in `src/native/data/`.
+// - Bit-packed multi-state families (stairs, vines, glazed terracotta, hanging signs, 22 door
+//   types) preserve orientation, hinge, and waterlogging invariants across round-trips.
 namespace blockconv;
 
 import std;

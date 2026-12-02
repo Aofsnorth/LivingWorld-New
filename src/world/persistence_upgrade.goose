@@ -1,6 +1,11 @@
 // One-way DataVersion 5023 (Java 26.3) persistence upgrade policy, fail-closed version refusal,
 // and canonical Entity / BlockEntity persistence schema validation & UUID/metadata normalization.
 // Edition-agnostic world layer: zero imports from src/protocol/*.
+//
+// Public invariants:
+// - Fail-closed version gate: accepts `5023` (`Current`), upgrades `[1451..5022]` one-way (`UpgradeOneWay`),
+//   and refuses `< 1451` or `> 5023` without mutating world data.
+// - Persistence records use fixed inline string buffers (`64`/`512` B) and big-endian 16-byte -> `i32[4]` UUIDs.
 namespace persistence_upgrade;
 
 import std;

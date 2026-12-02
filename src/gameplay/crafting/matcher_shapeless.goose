@@ -1,4 +1,7 @@
 // Edition-agnostic shapeless & shaped crafting recipe matcher (Java 26.3 Wilderness Bound).
+//
+// Public invariants:
+// - Pure order-independent shapeless matcher over `grid[0..total]` (up to 9 slots); returns `item::empty_stack()` when unmatched.
 namespace crafting;
 
 import std;

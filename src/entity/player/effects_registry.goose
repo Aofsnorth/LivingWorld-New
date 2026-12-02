@@ -3,7 +3,6 @@ namespace player;
 
 import std;
 import math;
-import core.version;
 import entity.player.types;
 
 // --- All 40 Vanilla Java 26.3 Status Effects ---

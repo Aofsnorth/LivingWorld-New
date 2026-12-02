@@ -33,6 +33,7 @@ extern fn rsa1024_pkcs1_decrypt(priv448: const u8[:], cipher128: const u8[:], pl
 
 // ==================== Crypto & Protocol Constants ====================
 // Public invariants:
+// - Core-layer primitives (no `src/protocol/*` imports); output slices (`out*`) are appended to, not cleared.
 // - UUID v3 bytes are always 16 bytes with RFC 4122 version=3 (0x30) and variant=10xx (0x80).
 // - Bedrock AES-256-CTR uses a 32-byte SHA-256 key and 16-byte IV: key[:12] || 0x00,0x00,0x00,0x02.
 // - P-384 handshake JWTs require 48-byte private keys, 96-byte uncompressed public keys, and non-empty salt.

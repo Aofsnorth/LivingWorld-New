@@ -1,4 +1,9 @@
 // Scheduled redstone tick handlers for torches, repeaters, comparators, observers, buttons, and plates.
+//
+// Public invariants:
+// - `g_active_plates` caps at 256 entries (recycling unoccupied slots or slot 0 when full); `drain_released_plates`
+//   appends pending releases to `out` and clears the internal queue.
+// - `tick_torch` verifies the target is still a redstone torch before toggling or recording burnout.
 namespace redstone;
 
 import std;

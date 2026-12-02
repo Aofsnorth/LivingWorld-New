@@ -1,4 +1,8 @@
 // Historical Bedrock HUD archive quarantine; no production activation path.
+//
+// Invariants:
+// - `is_reserved_cooldown_archive` detects quarantined legacy HUD archives by manifest UUID or
+//   case-insensitive substring match; this module provides detection only and never activates a pack.
 namespace resourcepack;
 
 import std;

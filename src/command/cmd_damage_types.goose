@@ -4,9 +4,6 @@ namespace command;
 
 import std;
 import math;
-import gameplay.permission;
-import gameplay.combat;
-import world.world;
 import entity.player;
 import entity.mob;
 import command.parser;

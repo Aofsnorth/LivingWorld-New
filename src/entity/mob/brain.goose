@@ -1,9 +1,15 @@
 // Mob GoalSelector + Brain tick orchestration and spatial collision push resolution.
+//
+// Invariants:
+// - Mobs beyond `SIM_DIST_SQ` (96 blocks XZ) from all online players skip full AI/pathfinding and
+//   only advance timers, expire brain memories, and evaluate despawn rules.
+// - Ridden mobs validate their rider's `online && alive && riding_entity_id == entity_id` link
+//   before syncing rider position, clearing stale rider links if desynchronized.
+// - `astar_sc` is caller-owned reusable scratch so 20 Hz mob ticks stay allocation-free.
 namespace mob;
 
 import std;
 import math;
-import gameplay.blocks;
 import world.world;
 import entity.player;
 import entity.spatial;

@@ -1,5 +1,9 @@
 // Edition-agnostic persistent Chest (single + double-chest helpers) &
 // Furnace / Blast Furnace / Smoker smelting engine with LWC1/LWC2 binary persistence.
+//
+// Public invariants:
+// - Fixed inline slot capacities (`CHEST=27`, `HOPPER=5`, `DISPENSER=9`, `CAMPFIRE=4`, `BOOKSHELF=6`, `SHULKER=27`).
+// - `furnace_kind_from_u8` maps unknown discriminator bytes safely to `FurnaceKind.Regular`.
 namespace container;
 
 import std;
@@ -307,12 +311,57 @@ fn hopper_occupied_slots(s: Store&, hopper_idx: i64) -> i32 {
     return c;
 }
 
+fn hopper_get_slot(s: Store&, hopper_idx: i64, slot: i32) -> item::ItemStack {
+    if hopper_idx < 0 || hopper_idx >= s.hoppers.len || !s.hoppers[hopper_idx].active {
+        return item::empty_stack();
+    }
+    if slot < 0 || slot >= HOPPER_SLOTS { return item::empty_stack(); }
+    return s.hoppers[hopper_idx].slots[slot];
+}
+
 fn hopper_set_slot(s: Store&, hopper_idx: i64, slot: i32, stack: item::ItemStack) -> bool {
     if hopper_idx < 0 || hopper_idx >= s.hoppers.len || !s.hoppers[hopper_idx].active { return false; }
     if slot < 0 || slot >= HOPPER_SLOTS { return false; }
     s.hoppers[hopper_idx].slots[slot] = stack;
     s.dirty = true;
     return true;
+}
+
+// Insert an ItemStack into a persistent hopper, merging existing stacks first.
+// Returns leftover count (0 if fully inserted).
+fn hopper_insert_stack(s: Store&, hopper_idx: i64, stack: item::ItemStack) -> u8 {
+    if hopper_idx < 0 || hopper_idx >= s.hoppers.len
+        || !s.hoppers[hopper_idx].active || item::is_empty(stack) {
+        return stack.count;
+    }
+    let max_st = item::props(stack.item_id).max_stack as i32;
+    var rem = stack.count as i32;
+    for i in HOPPER_SLOTS {
+        if s.hoppers[hopper_idx].slots[i].item_id == stack.item_id
+            && s.hoppers[hopper_idx].slots[i].durability == stack.durability
+            && s.hoppers[hopper_idx].slots[i].count < max_st {
+            let space = max_st - s.hoppers[hopper_idx].slots[i].count;
+            let add = if rem < space { rem } else { space };
+            s.hoppers[hopper_idx].slots[i].count = (s.hoppers[hopper_idx].slots[i].count + add) as u8;
+            rem -= add;
+            s.dirty = true;
+            if rem <= 0 { return 0; }
+        }
+    }
+    for i in HOPPER_SLOTS {
+        if item::is_empty(s.hoppers[hopper_idx].slots[i]) {
+            let add = if rem < max_st { rem } else { max_st };
+            s.hoppers[hopper_idx].slots[i] = item::ItemStack {
+                item_id:    stack.item_id,
+                count:      add as u8,
+                durability: stack.durability,
+            };
+            rem -= add;
+            s.dirty = true;
+            if rem <= 0 { return 0; }
+        }
+    }
+    return rem as u8;
 }
 
 fn dispenser_occupied_slots(s: Store&, dispenser_idx: i64) -> i32 {
@@ -322,6 +371,14 @@ fn dispenser_occupied_slots(s: Store&, dispenser_idx: i64) -> i32 {
         if !item::is_empty(s.dispensers[dispenser_idx].slots[i]) { c++; }
     }
     return c;
+}
+
+fn dispenser_get_slot(s: Store&, dispenser_idx: i64, slot: i32) -> item::ItemStack {
+    if dispenser_idx < 0 || dispenser_idx >= s.dispensers.len || !s.dispensers[dispenser_idx].active {
+        return item::empty_stack();
+    }
+    if slot < 0 || slot >= DISPENSER_SLOTS { return item::empty_stack(); }
+    return s.dispensers[dispenser_idx].slots[slot];
 }
 
 fn dispenser_set_slot(s: Store&, dispenser_idx: i64, slot: i32, stack: item::ItemStack) -> bool {

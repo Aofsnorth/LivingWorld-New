@@ -1,4 +1,10 @@
 // Bedrock Edition Protocol 2225 handshake, login, sub-chunk, and chunk radius handlers.
+//
+// Invariants:
+// - `handle_request_network_settings` and `handle_login` strictly require Bedrock 26.66
+//   (`BEDROCK_PROTOCOL_VERSION == 2225`), disconnecting mismatched clients immediately.
+// - Pre-compression responses use `encode_disconnect_raw`; `compression_enabled` flips to `true`
+//   only after `NetworkSettings` (Flate, threshold 256) is transmitted.
 namespace bedrock_proto;
 
 import std;

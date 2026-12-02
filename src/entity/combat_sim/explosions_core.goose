@@ -1,4 +1,10 @@
 // Vanilla 3D AABB ray-exposure & blast-resistance explosions.
+//
+// Invariants:
+// - `compute_explosion_damage` returns 0.0 for `distance >= power * 2.0`; `explode_internal` is
+//   a no-op when `power <= 0.0`.
+// - `calc_aabb_exposure` returns a deterministic visibility ratio in [0.0, 1.0] (0.0 for
+//   degenerate AABBs) and uses a coordinate-seeded PRNG for deterministic block-ray destruction.
 namespace combat_sim;
 
 import std;
@@ -11,11 +17,41 @@ import entity.combat_sim.types;
 
 // --- Ray-Exposure & Blast-Resistance Explosions (mirrors explosion.go + vanilla ray exposure) ---
 
-fn compute_explosion_damage(power: f64, distance: f64) -> f32 {
+// Vanilla Java 26.3 explosion damage formula (ExplosionDamageCalculator.getEntityDamageAmount):
+// radius = power * 2.0
+// impact = (1.0 - distance / radius) * exposure
+// damage = floor((impact * impact + impact) * 0.5 * 7.0 * radius + 1.0)
+fn compute_explosion_damage_with_exposure(power: f64, distance: f64, exposure: f64) -> f32 {
+    if power <= 0.0 || exposure <= 0.0 { return 0.0; }
     let radius = power * 2.0;
     if distance >= radius { return 0.0; }
-    let falloff = 1.0 - (distance / radius);
-    return ceil(falloff * power * 4.0) as f32;
+    let d = if distance < 0.0 { 0.0 } else { distance };
+    let impact = (1.0 - (d / radius)) * exposure;
+    return floor((impact * impact + impact) * 0.5 * 7.0 * radius + 1.0) as f32;
+}
+
+fn compute_explosion_damage(power: f64, distance: f64) -> f32 {
+    return compute_explosion_damage_with_exposure(power, distance, 1.0);
+}
+
+// Vanilla Java 26.3 difficulty scaling for explosion damage to players:
+// Peaceful (0) = 0, Easy (1) = min(dmg/2 + 1, dmg), Normal (2) = dmg, Hard (3) = dmg * 1.5.
+fn scale_explosion_damage_for_difficulty(raw_dmg: f64, difficulty: i32) -> f64 {
+    if raw_dmg <= 0.0 { return 0.0; }
+    return match difficulty {
+        0 => 0.0,
+        1 => min(raw_dmg * 0.5 + 1.0, raw_dmg),
+        3 => raw_dmg * 1.5,
+        _ => raw_dmg,
+    };
+}
+
+// Vanilla Java 26.3 Blast Protection explosion knockback resistance:
+// Each level reduces explosion knockback by 15% (clamped to [0.0, 1.0]).
+fn explosion_knockback_scale(blast_protection_epf: i32) -> f64 {
+    let bp_lvl = if blast_protection_epf > 0 { blast_protection_epf / 2 } else { 0 };
+    let scale = 1.0 - (bp_lvl as f64) * 0.15;
+    return if scale < 0.0 { 0.0 } else { scale };
 }
 
 // Checks whether the ray from (x0,y0,z0) to (x1,y1,z1) is unobstructed by solid blocks.
@@ -85,6 +121,37 @@ fn calc_aabb_exposure(
     return (visible as f64) / total;
 }
 
+struct ExplSeen {
+    bits: u8[3724],
+}
+
+fn record_explosion_block_hit(
+    to_destroy: BlockHit[>..]&,
+    seen:       ExplSeen&,
+    bx0:        i32,
+    by0:        i32,
+    bz0:        i32,
+    tx:         i32,
+    ty:         i32,
+    tz:         i32,
+) {
+    let dx = tx - bx0;
+    let dy = ty - by0;
+    let dz = tz - bz0;
+    if dx >= -15 && dx <= 15 && dy >= -15 && dy <= 15 && dz >= -15 && dz <= 15 {
+        let bit_idx = ((dx + 15) * 31 + (dy + 15)) * 31 + (dz + 15);
+        let byte_idx = (bit_idx >> 3) as i64;
+        let mask = (1 << (bit_idx & 7)) as u8;
+        if (seen.bits[byte_idx] & mask) != 0 { return; }
+        seen.bits[byte_idx] = seen.bits[byte_idx] | mask;
+    } else {
+        for b in to_destroy {
+            if b.x == tx && b.y == ty && b.z == tz { return; }
+        }
+    }
+    to_destroy.push(BlockHit { x: tx, y: ty, z: tz });
+}
+
 fn explode_internal(
     w:            world::World&,
     pmgr:         player::Manager&,
@@ -106,27 +173,17 @@ fn explode_internal(
     };
     if power <= 0.0 { return res; }
 
-    // 1. Vanilla 16x16x16 surface ray blast-resistance block destruction
+    // Phase 1 (Vanilla ServerExplosion.calculateExplodedPositions):
+    // Cast all 1,352 rays on the 16x16x16 cube surface against the immutable pre-explosion world,
+    // collecting unique destructible block positions without mutating blocks yet.
+    var to_destroy: BlockHit[>..] = [];
     if break_blocks {
         let bx0 = floor(cx) as i32;
         let by0 = floor(cy) as i32;
         let bz0 = floor(cz) as i32;
         var ray_rng: u64 = ((bx0 as! u64) * 73856093) ^ ((by0 as! u64) * 19349663) ^ ((bz0 as! u64) * 83492791) ^ 0x9E3779B97F4A7C15;
-        // Destroy origin block if breakable and resistance allows
-        let orig_id = world::get_block(w, bx0, by0, bz0);
-        if !blocks::is_air_like(orig_id) {
-            let opr = blocks::props(orig_id);
-            if opr.hardness >= 0.0 && !opr.liquid && ((opr.resistance as f64) + 0.3) * 0.3 < power {
-                world::set_block(w, bx0, by0, bz0, blocks::AIR);
-                if orig_id == blocks::TNT && res.tnt_ignitions.len < 64 {
-                    res.tnt_ignitions.push(BlockHit { x: bx0, y: by0, z: bz0 });
-                }
-                if res.blocks.len < 512 { res.blocks.push(BlockHit { x: bx0, y: by0, z: bz0 }); }
-                res.destroyed++;
-            }
-        }
+        var seen = ExplSeen { .. };
 
-        // Cast rays along the 16x16x16 cube surface with step 0.3 blocks
         for gx in 16 {
             for gy in 16 {
                 for gz in 16 {
@@ -159,12 +216,7 @@ fn explode_internal(
                             }
                             intensity -= ((bpr.resistance as f64) + 0.3) * 0.3;
                             if intensity > 0.0 && !bpr.liquid {
-                                world::set_block(w, tx, ty, tz, blocks::AIR);
-                                if bid == blocks::TNT && res.tnt_ignitions.len < 64 {
-                                    res.tnt_ignitions.push(BlockHit { x: tx, y: ty, z: tz });
-                                }
-                                if res.blocks.len < 512 { res.blocks.push(BlockHit { x: tx, y: ty, z: tz }); }
-                                res.destroyed++;
+                                record_explosion_block_hit(to_destroy, seen, bx0, by0, bz0, tx, ty, tz);
                             }
                         }
                         intensity -= 0.225;
@@ -177,7 +229,9 @@ fn explode_internal(
         }
     }
 
-    // 2. Player damage & knockback with full 3D AABB ray-exposure
+    // Phase 2 (Vanilla ServerExplosion.hurtEntities):
+    // Evaluate 3D AABB ray-exposure against the pre-explosion world so destructible walls
+    // still shield entities behind them, using feet distance and eye-height knockback direction.
     for pi in pmgr.players.len {
         if pi >= pmgr.players.len { break; }
         let p .= pmgr.players[pi];
@@ -186,38 +240,38 @@ fn explode_internal(
         let py = p.y;
         let pz = p.z;
 
-        // Closest point on player's AABB (0.6 x 1.8)
-        let cdx = if abs(cx - px) > 0.3 { abs(cx - px) - 0.3 } else { 0.0 };
-        let cdz = if abs(cz - pz) > 0.3 { abs(cz - pz) - 0.3 } else { 0.0 };
-        let cdy = if cy < py { py - cy } else if cy > py + PLAYER_HEIGHT { cy - (py + PLAYER_HEIGHT) } else { 0.0 };
-        let dist = sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
+        let fdx = px - cx;
+        let fdy = py - cy;
+        let fdz = pz - cz;
+        let dist = sqrt(fdx * fdx + fdy * fdy + fdz * fdz);
         if dist >= radius { continue; }
 
         let exposure = calc_aabb_exposure(w, cx, cy, cz, px - 0.3, py, pz - 0.3, px + 0.3, py + PLAYER_HEIGHT, pz + 0.3);
         if exposure <= 0.0 { continue; }
 
         let impact = (1.0 - (dist / radius)) * exposure;
-        let raw_dmg = floor((impact * impact + impact) * 0.5 * 7.0 * radius + 1.0);
+        let raw_dmg: f64 = compute_explosion_damage_with_exposure(power, dist, exposure);
+        let eye_h = if p.sneaking { PLAYER_SNEAK_EYE_Y } else { PLAYER_EYE_HEIGHT };
         let dir_x = px - cx;
-        let dir_y = (py + 0.9) - cy;
+        let dir_y = (py + eye_h) - cy;
         let dir_z = pz - cz;
         let dlen = sqrt(dir_x * dir_x + dir_y * dir_y + dir_z * dir_z);
         let nx = if dlen > 0.0001 { dir_x / dlen } else { 0.0 };
         let ny = if dlen > 0.0001 { dir_y / dlen } else { 1.0 };
         let nz = if dlen > 0.0001 { dir_z / dlen } else { 0.0 };
         let bp_epf = p.blast_protection_epf;
-        let bp_lvl = if bp_epf > 0 { bp_epf / 2 } else { 0 };
-        var kb_scale = 1.0 - (bp_lvl as f64) * 0.15;
-        if kb_scale < 0.2 { kb_scale = 0.2; }
+        let kb_scale = explosion_knockback_scale(bp_epf);
         let kx = nx * impact * kb_scale;
-        let ky = (ny * impact + 0.3 * exposure) * kb_scale;
+        let ky = ny * impact * kb_scale;
         let kz = nz * impact * kb_scale;
 
         player::record_damage_cause(p, "explosion", "");
         let dealt = player::apply_damage_with_epf(p, raw_dmg, false, false, bp_epf);
-        p.push_vx += kx;
-        p.push_vy += ky;
-        p.push_vz += kz;
+        if !(p.gamemode == 1 && p.flying) {
+            p.push_vx += kx;
+            p.push_vy += ky;
+            p.push_vz += kz;
+        }
         if dealt > 0.0 {
             p.pending_hurt = true;
             p.pending_hurt_yaw = 0.0;
@@ -254,7 +308,7 @@ fn explode_internal(
         }
     }
 
-    // 3. Mob damage & knockback with AABB ray-exposure
+    // Mob damage & knockback with AABB ray-exposure (feet distance, eye-height knockback vector)
     if hit_mobs {
         for mi in mstore.mobs.len {
             if mi >= mstore.mobs.len { break; }
@@ -266,10 +320,10 @@ fn explode_internal(
             let my = m.y;
             let mz = m.z;
             let mob_eid = m.entity_id;
-            let dx = mx - cx;
-            let dy = (my + mh * 0.5) - cy;
-            let dz = mz - cz;
-            let dist = sqrt(dx * dx + dy * dy + dz * dz);
+            let fdx = mx - cx;
+            let fdy = my - cy;
+            let fdz = mz - cz;
+            let dist = sqrt(fdx * fdx + fdy * fdy + fdz * fdz);
             if dist >= radius { continue; }
 
             let hw = mw * 0.5;
@@ -277,12 +331,16 @@ fn explode_internal(
             if exposure <= 0.0 { continue; }
 
             let impact = (1.0 - (dist / radius)) * exposure;
-            let raw_dmg = floor((impact * impact + impact) * 0.5 * 7.0 * radius + 1.0);
-            let nx = if dist > 0.0001 { dx / dist } else { 0.0 };
-            let ny = if dist > 0.0001 { dy / dist } else { 1.0 };
-            let nz = if dist > 0.0001 { dz / dist } else { 0.0 };
+            let raw_dmg: f64 = compute_explosion_damage_with_exposure(power, dist, exposure);
+            let dir_x = mx - cx;
+            let dir_y = (my + mh * 0.85) - cy;
+            let dir_z = mz - cz;
+            let dlen = sqrt(dir_x * dir_x + dir_y * dir_y + dir_z * dir_z);
+            let nx = if dlen > 0.0001 { dir_x / dlen } else { 0.0 };
+            let ny = if dlen > 0.0001 { dir_y / dlen } else { 1.0 };
+            let nz = if dlen > 0.0001 { dir_z / dlen } else { 0.0 };
             let kx = nx * impact;
-            let ky = ny * impact + 0.3 * exposure;
+            let ky = ny * impact;
             let kz = nz * impact;
 
             let _, _, _ = mob::damage_mob_with_kb(mstore, mi, raw_dmg as f32, kx, kz);
@@ -299,6 +357,21 @@ fn explode_internal(
                 });
             }
         }
+    }
+
+    // Phase 3 (Vanilla ServerExplosion.interactWithBlocks):
+    // Apply collected block destructions and chain-ignite hit TNT blocks.
+    for b in to_destroy {
+        let bid = world::get_block(w, b.x, b.y, b.z);
+        if blocks::is_air_like(bid) { continue; }
+        world::set_block(w, b.x, b.y, b.z, blocks::AIR);
+        if bid == blocks::TNT && res.tnt_ignitions.len < 64 {
+            res.tnt_ignitions.push(b);
+        }
+        if res.blocks.len < 512 {
+            res.blocks.push(b);
+        }
+        res.destroyed++;
     }
 
     return res;

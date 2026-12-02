@@ -1,5 +1,11 @@
 // LivingWorld version identity, edition negotiation, dynamic registry, and capability bitset.
 // 1:1 parity with LivingWorld internal/version/version.go.
+//
+// Public invariants:
+// - Exclusive single-target defaults: Java `26.3` (Protocol `777`) and Bedrock `26.66` (Protocol `2225`).
+// - Runtime registry is lazily initialized on first query, capped at `MAX_REGISTERED_VERSIONS = 16`,
+//   and enforces unique `label` strings on `register_version`.
+// - `resolve` performs exact protocol matching per `Edition`; `sorted_builds` appends bytewise-sorted tokens to `out`.
 namespace version;
 
 import std;

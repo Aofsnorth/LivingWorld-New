@@ -3,12 +3,15 @@
 // Campfire & Soul Campfire, Candles, Respawn Anchor, Bell, Jukebox, Dragon Egg, Sweet Berry Bush, Cave Vines,
 // Beehive & Bee Nest, End Portal Frame, Flower Pot & Potted Plants, Lectern, Chiseled Bookshelf, Redstone Ore,
 // Hoe tilling, Shovel pathing, Axe log stripping & copper de-waxing, Honeycomb copper waxing, and Workstation menus.
+//
+// Public invariants:
+// - Edition-agnostic door/trapdoor/fence-gate predicates (`is_door_block` excludes trapdoors) and deterministic
+//   `compute_door_hinge` returning strictly `"left"` or `"right"`.
 namespace interact;
 
 import std;
 import math;
 import gameplay.blocks;
-import gameplay.item;
 import world.world;
 import world.weather;
 import world.redstone;

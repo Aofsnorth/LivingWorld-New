@@ -6,7 +6,6 @@ import math;
 import gameplay.blocks;
 import world.world;
 import entity.player;
-import entity.spatial;
 import entity.pathfind;
 import entity.sound;
 import entity.mob.types;
