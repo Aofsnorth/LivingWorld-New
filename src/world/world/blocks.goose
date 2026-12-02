@@ -183,6 +183,245 @@ fn sync_snowy_dirt_below_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, above:
     }
 }
 
+// ============================================================================
+// Vanilla Neighbor Connection updateShape (Panes/Bars, Fences, Walls, Scaffolding)
+// ============================================================================
+// Kind codes: 0=none, 1=pane/bars, 2=wood_fence, 3=nether_brick_fence, 4=wall, 5=scaffolding.
+fn connectable_block_kind(id: u16) -> u8 {
+    if blocks::is_air_like(id) || blocks::is_fluid(id) || blocks::is_leaves(id) { return 0; }
+    if id == blocks::STONE || id == blocks::DIRT || id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1
+        || id == blocks::BEDROCK || id == blocks::COBBLESTONE || id == blocks::OAK_PLANKS
+        || id == blocks::SAND || id == blocks::GRAVEL || id == blocks::DEEPSLATE
+        || id == blocks::NETHERRACK || id == blocks::END_STONE {
+        return 0;
+    }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    if sup_str_ends_with(name, "_pane") || sup_str_ends_with(name, "_bars") { return 1; }
+    if sup_str_ends_with(name, "_fence") {
+        return if name == "minecraft:nether_brick_fence" { 3 } else { 2 };
+    }
+    if sup_str_ends_with(name, "_wall") { return 4; }
+    if name == "minecraft:scaffolding" { return 5; }
+    return 0;
+}
+
+fn is_connection_exception_name(name: const u8[:]) -> bool {
+    return name == "minecraft:barrier"
+        || name == "minecraft:carved_pumpkin"
+        || name == "minecraft:jack_o_lantern"
+        || name == "minecraft:melon"
+        || name == "minecraft:pumpkin"
+        || sup_str_ends_with(name, "shulker_box");
+}
+
+fn is_sturdy_connect_face(id: u16) -> bool {
+    if blocks::is_air_like(id) || blocks::is_fluid(id) || blocks::is_leaves(id) { return false; }
+    if id == blocks::STONE || id == blocks::DIRT || id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1
+        || id == blocks::COBBLESTONE || id == blocks::OAK_PLANKS || id == blocks::BEDROCK
+        || id == blocks::SAND || id == blocks::RED_SAND || id == blocks::GRAVEL
+        || id == blocks::OAK_LOG || id == blocks::OBSIDIAN || id == blocks::NETHERRACK
+        || id == blocks::DEEPSLATE || id == blocks::SNOW_BLOCK || id == blocks::GLOWSTONE
+        || id == blocks::END_STONE || id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1 {
+        return true;
+    }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    if is_connection_exception_name(name) { return false; }
+    if is_full_solid_block(id) { return true; }
+    return name == "minecraft:glass"
+        || name == "minecraft:tinted_glass"
+        || sup_str_ends_with(name, "_stained_glass")
+        || name == "minecraft:ice"
+        || name == "minecraft:packed_ice"
+        || name == "minecraft:blue_ice"
+        || name == "minecraft:slime_block"
+        || name == "minecraft:honey_block";
+}
+
+fn fence_gate_connects_axis(nb: u16, along_x: bool) -> bool {
+    if blocks::is_air_like(nb) || blocks::is_fluid(nb) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(nb, name);
+    if !sup_str_ends_with(name, "_fence_gate") { return false; }
+    var st: u8[>..] = [];
+    blocks::append_canonical_state(nb, st);
+    if along_x {
+        return sup_str_has_sub(st, "facing=north") || sup_str_has_sub(st, "facing=south");
+    }
+    return sup_str_has_sub(st, "facing=east") || sup_str_has_sub(st, "facing=west");
+}
+
+fn pane_connects_to(nb: u16) -> bool {
+    if blocks::is_air_like(nb) || blocks::is_fluid(nb) || blocks::is_leaves(nb) { return false; }
+    let k = connectable_block_kind(nb);
+    if k == 1 || k == 4 { return true; }
+    return is_sturdy_connect_face(nb);
+}
+
+fn fence_connects_to(my_kind: u8, nb: u16, along_x: bool) -> bool {
+    if blocks::is_air_like(nb) || blocks::is_fluid(nb) || blocks::is_leaves(nb) { return false; }
+    let k = connectable_block_kind(nb);
+    if k == my_kind { return true; }
+    if fence_gate_connects_axis(nb, along_x) { return true; }
+    return is_sturdy_connect_face(nb);
+}
+
+fn wall_connects_to(nb: u16, along_x: bool) -> bool {
+    if blocks::is_air_like(nb) || blocks::is_fluid(nb) || blocks::is_leaves(nb) { return false; }
+    let k = connectable_block_kind(nb);
+    if k == 4 || k == 1 { return true; }
+    if fence_gate_connects_axis(nb, along_x) { return true; }
+    return is_sturdy_connect_face(nb);
+}
+
+fn wall_side_shape(connected: bool, above: u16, dir_none: const u8[:], dir_false: const u8[:]) -> const u8[:] {
+    if !connected { return "none"; }
+    if !blocks::is_air_like(above) && !blocks::is_fluid(above) {
+        if is_sturdy_connect_face(above) { return "tall"; }
+        let ak = connectable_block_kind(above);
+        if ak == 4 || ak == 1 {
+            var ast: u8[>..] = [];
+            blocks::append_canonical_state(above, ast);
+            if ak == 4 && !sup_str_has_sub(ast, dir_none) { return "tall"; }
+            if ak == 1 && !sup_str_has_sub(ast, dir_false) { return "tall"; }
+        }
+    }
+    return "low";
+}
+
+fn scaffolding_distance_of(id: u16) -> i32 {
+    if connectable_block_kind(id) != 5 { return -1; }
+    var st: u8[>..] = [];
+    blocks::append_canonical_state(id, st);
+    if sup_str_has_sub(st, "distance=0") { return 0; }
+    if sup_str_has_sub(st, "distance=1") { return 1; }
+    if sup_str_has_sub(st, "distance=2") { return 2; }
+    if sup_str_has_sub(st, "distance=3") { return 3; }
+    if sup_str_has_sub(st, "distance=4") { return 4; }
+    if sup_str_has_sub(st, "distance=5") { return 5; }
+    if sup_str_has_sub(st, "distance=6") { return 6; }
+    return 7;
+}
+
+fn update_connectable_at_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) {
+    let cur, ok = get_block_if_loaded_dim(w, dim, x, y, z);
+    if !ok { return; }
+    let kind = connectable_block_kind(cur);
+    if kind == 0 { return; }
+
+    var name: u8[>..] = [];
+    blocks::append_name(cur, name);
+    var cur_st: u8[>..] = [];
+    blocks::append_canonical_state(cur, cur_st);
+    let wl = if sup_str_has_sub(cur_st, "waterlogged=true") { "true" } else { "false" };
+
+    let nb_e, ok_e = get_block_if_loaded_dim(w, dim, x + 1, y, z);
+    let nb_w, ok_w = get_block_if_loaded_dim(w, dim, x - 1, y, z);
+    let nb_n, ok_n = get_block_if_loaded_dim(w, dim, x, y, z - 1);
+    let nb_s, ok_s = get_block_if_loaded_dim(w, dim, x, y, z + 1);
+    let e_id: u16 = if ok_e { nb_e } else { blocks::AIR };
+    let w_id: u16 = if ok_w { nb_w } else { blocks::AIR };
+    let n_id: u16 = if ok_n { nb_n } else { blocks::AIR };
+    let s_id: u16 = if ok_s { nb_s } else { blocks::AIR };
+
+    var target_st: u8[>..] = [];
+    if kind == 1 || kind == 2 || kind == 3 {
+        let ce = if kind == 1 { pane_connects_to(e_id) } else { fence_connects_to(kind, e_id, true) };
+        let cw = if kind == 1 { pane_connects_to(w_id) } else { fence_connects_to(kind, w_id, true) };
+        let cn = if kind == 1 { pane_connects_to(n_id) } else { fence_connects_to(kind, n_id, false) };
+        let cs = if kind == 1 { pane_connects_to(s_id) } else { fence_connects_to(kind, s_id, false) };
+        format(
+            target_st,
+            name,
+            "[east=", if ce { "true" } else { "false" },
+            ",north=", if cn { "true" } else { "false" },
+            ",south=", if cs { "true" } else { "false" },
+            ",waterlogged=", wl,
+            ",west=", if cw { "true" } else { "false" },
+            "]",
+        );
+    } else if kind == 4 {
+        let nb_u, ok_u = get_block_if_loaded_dim(w, dim, x, y + 1, z);
+        let u_id: u16 = if ok_u { nb_u } else { blocks::AIR };
+        let ce = wall_connects_to(e_id, true);
+        let cw = wall_connects_to(w_id, true);
+        let cn = wall_connects_to(n_id, false);
+        let cs = wall_connects_to(s_id, false);
+        let se = wall_side_shape(ce, u_id, "east=none", "east=false");
+        let sw = wall_side_shape(cw, u_id, "west=none", "west=false");
+        let sn = wall_side_shape(cn, u_id, "north=none", "north=false");
+        let ss = wall_side_shape(cs, u_id, "south=none", "south=false");
+        let straight = (cn && cs && !ce && !cw) || (ce && cw && !cn && !cs);
+        var raise_up = !straight;
+        if straight && !blocks::is_air_like(u_id) && !blocks::is_fluid(u_id) {
+            if connectable_block_kind(u_id) == 4 {
+                var ust: u8[>..] = [];
+                blocks::append_canonical_state(u_id, ust);
+                raise_up = sup_str_has_sub(ust, "up=true");
+            } else if !is_sturdy_connect_face(u_id) {
+                raise_up = true;
+            }
+        }
+        format(
+            target_st,
+            name,
+            "[east=", se,
+            ",north=", sn,
+            ",south=", ss,
+            ",up=", if raise_up { "true" } else { "false" },
+            ",waterlogged=", wl,
+            ",west=", sw,
+            "]",
+        );
+    } else if kind == 5 {
+        let nb_d, ok_d = get_block_if_loaded_dim(w, dim, x, y - 1, z);
+        let d_id: u16 = if ok_d { nb_d } else { blocks::AIR };
+        let d_scaff = scaffolding_distance_of(d_id);
+        let d_solid = is_full_solid_block(d_id);
+        var dist: i32 = 7;
+        if d_scaff >= 0 {
+            dist = d_scaff;
+        } else if d_solid {
+            dist = 0;
+        } else {
+            let h_ids: u16[4] = [e_id, w_id, n_id, s_id];
+            for hi in 4 {
+                let hd = scaffolding_distance_of(h_ids[hi]);
+                if hd >= 0 && hd + 1 < dist {
+                    dist = hd + 1;
+                }
+            }
+        }
+        let is_bottom = dist > 0 && d_scaff < 0 && !d_solid;
+        format(
+            target_st,
+            name,
+            "[bottom=", if is_bottom { "true" } else { "false" },
+            ",distance=", dist,
+            ",waterlogged=", wl,
+            "]",
+        );
+    }
+
+    if target_st.len > 0 {
+        let tid = blocks::id_by_state_str(target_st);
+        if tid >= 0 && (tid as u16) != cur {
+            let _ = set_block_dim_raw(w, dim, x, y, z, tid as u16);
+            let _ = trigger_adjacent_observers_dim(w, dim, x, y, z);
+        }
+    }
+}
+
+fn sync_connectable_neighbors_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) {
+    update_connectable_at_dim(w, dim, x, y, z);
+    let order = neighbor_update_order();
+    for d in 6 {
+        let off = order[d];
+        update_connectable_at_dim(w, dim, x + off.dx, y + off.dy, z + off.dz);
+    }
+}
+
 fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
     let old_state, _ = get_block_if_loaded_dim(w, dim, x, y, z);
     if !set_block_dim_raw(w, dim, x, y, z, state) { return; }
@@ -192,6 +431,9 @@ fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
 
     // Vanilla SnowyDirtBlock.updateShape on (x, y - 1, z) when block above changes.
     sync_snowy_dirt_below_dim(w, dim, x, y, z, state);
+
+    // Vanilla neighbor connection updateShape for panes/bars, fences, walls, and scaffolding.
+    sync_connectable_neighbors_dim(w, dim, x, y, z);
 
     // Update Soul Sand / Magma Block bubble columns above or at this cell.
     if state == blocks::SOUL_SAND || state == blocks::MAGMA_BLOCK || state == blocks::WATER || blocks::is_bubble_column(state) {
