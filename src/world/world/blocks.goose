@@ -134,12 +134,64 @@ fn update_bubble_column_at(w: World&, dim: i32, x: i32, y: i32, z: i32) {
     }
 }
 
+fn is_snowy_top_state(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    if (id >= blocks::SNOW && id <= blocks::SNOW + 7) || id == blocks::SNOW_BLOCK { return true; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return name == "minecraft:powder_snow";
+}
+
+// Vanilla SnowyDirtBlock.updateShape: sync snowy=true/false on grass_block, mycelium,
+// and podzol directly below (x, y, z) whenever the block above changes.
+fn sync_snowy_dirt_below_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, above: u16) {
+    if y <= chunk::MIN_Y { return; }
+    let below, ok = get_block_if_loaded_dim(w, dim, x, y - 1, z);
+    if !ok { return; }
+    let is_grass = below == blocks::GRASS_BLOCK || below == blocks::GRASS_BLOCK - 1;
+    let is_mycel = below == blocks::MYCELIUM || below == blocks::MYCELIUM - 1;
+    var is_podzol = false;
+    if !is_grass && !is_mycel {
+        if blocks::is_air_like(below) || below == blocks::STONE || below == blocks::DIRT || below == blocks::BEDROCK {
+            return;
+        }
+        var bname: u8[>..] = [];
+        blocks::append_name(below, bname);
+        if bname == "minecraft:podzol" {
+            is_podzol = true;
+        } else {
+            return;
+        }
+    }
+    let want_snowy = is_snowy_top_state(above);
+    var target: u16 = below;
+    if is_grass {
+        target = if want_snowy { blocks::GRASS_BLOCK - 1 } else { blocks::GRASS_BLOCK };
+    } else if is_mycel {
+        target = if want_snowy { blocks::MYCELIUM - 1 } else { blocks::MYCELIUM };
+    } else if is_podzol {
+        let tid = blocks::id_by_state_str(
+            if want_snowy { "minecraft:podzol[snowy=true]" } else { "minecraft:podzol[snowy=false]" },
+        );
+        if tid >= 0 {
+            target = tid as u16;
+        }
+    }
+    if target != below {
+        let _ = set_block_dim_raw(w, dim, x, y - 1, z, target);
+        let _ = trigger_adjacent_observers_dim(w, dim, x, y - 1, z);
+    }
+}
+
 fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
     let old_state, _ = get_block_if_loaded_dim(w, dim, x, y, z);
     if !set_block_dim_raw(w, dim, x, y, z, state) { return; }
 
     // Notify observers watching (x, y, z) in exact vanilla WEST, EAST, DOWN, UP, NORTH, SOUTH order.
     let _ = trigger_adjacent_observers_dim(w, dim, x, y, z);
+
+    // Vanilla SnowyDirtBlock.updateShape on (x, y - 1, z) when block above changes.
+    sync_snowy_dirt_below_dim(w, dim, x, y, z, state);
 
     // Update Soul Sand / Magma Block bubble columns above or at this cell.
     if state == blocks::SOUL_SAND || state == blocks::MAGMA_BLOCK || state == blocks::WATER || blocks::is_bubble_column(state) {
