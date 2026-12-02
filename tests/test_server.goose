@@ -27,12 +27,15 @@ import lw.protocol.bedrock_packets;
 import lw.protocol.resourcepack;
 import lw.plugin.plugin;
 import lw.server.server;
+import lw.server.tick_state;
+import lw.server.tick_boss_raid;
 
 fn run_all() {
     test_plugin_bus();
     test_projectiles_and_explosions();
     test_player_persistence_access_and_packs();
     test_server_lifecycle_and_commands();
+    test_w13b_09_mob_attrs_boss_raid_and_wire();
     test_headless_cross_edition_smoke();
     print("[PASS] test_server");
 }
@@ -440,4 +443,65 @@ fn test_headless_cross_edition_smoke() {
     net::close(jcli);
     bedrock_proto::stop(bsrv);
     java_proto::stop(jsrv);
+}
+
+fn test_w13b_09_mob_attrs_boss_raid_and_wire() {
+    // 1. Java UpdateAttributes (134) on mob spawn & delta movement packets (54 / 55)
+    var mstore = mob::Store {};
+    let zid = mob::spawn_by_id(mstore, mob::MOB_ZOMBIE, 10.0, 64.0, 10.0);
+    assert(zid > 0 && mstore.mobs.len == 1);
+    var attr_pkt: u8[>..] = [];
+    java_packets::encode_mob_attributes(attr_pkt, mstore.mobs[0]);
+    let alen, aoff, aok = codec::read_i32(attr_pkt, 0);
+    assert(aok && alen > 0);
+    let apid, _, apok = codec::read_i32(attr_pkt, aoff);
+    assert(apok && apid == java_packets::CB_PLAY_UPDATE_ATTRIBUTES);
+
+    var dpos: u8[>..] = [];
+    java_packets::encode_move_entity_pos(dpos, zid, 512, 0, -256, true);
+    let _, dpoff, dpok = codec::read_i32(dpos, 0);
+    let dppid, _, dppok = codec::read_i32(dpos, dpoff);
+    assert(dpok && dppok && dppid == java_packets::CB_PLAY_MOVE_ENTITY_POS);
+
+    var dposrot: u8[>..] = [];
+    java_packets::encode_move_entity_pos_rot(dposrot, zid, 512, 0, -256, 90.0, 15.0, true);
+    let _, droff, drok = codec::read_i32(dposrot, 0);
+    let drpid, _, drpok = codec::read_i32(dposrot, droff);
+    assert(drok && drpok && drpid == java_packets::CB_PLAY_MOVE_ENTITY_POS_ROT);
+
+    // 2. Java Slot potion_contents component (53) & infinite/hideParticles MobEffect wire
+    let pot_iid = item::id_by_name("minecraft:potion");
+    var slot_pkt: u8[>..] = [];
+    java_packets::encode_set_container_slot_stack(
+        slot_pkt, 0, 1, 36,
+        item::ItemStack { item_id: pot_iid, count: 1, potion_id: 19 },
+    );
+    assert(slot_pkt.len > 12);
+
+    var j_eff: u8[>..] = [];
+    java_packets::encode_update_mob_effect(j_eff, 101, 0, 1, -1, 0x04);
+    assert(j_eff.len > 8 && j_eff[j_eff.len - 1] == 0x04);
+    var b_eff: u8[>..] = [];
+    bedrock_packets::encode_mob_effect(b_eff, 101, 1, 1, 1, false, -1, 10);
+    assert(b_eff.len > 8);
+
+    // 3. Server-loop Boss (EnderDragon & Wither) + Raid BossBar + Spawners wiring
+    var st = server::BossRaidState {};
+    var rt = server::Runtime {};
+    rt.cfg = config::default_config();
+    var w = world::World {};
+    world::init(w, rt.cfg.world, 2603);
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "BossHero", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let _ = mob::spawn_by_id(mstore, mob::MOB_VILLAGER, 2.0, 64.0, 2.0);
+    var jsrv = java_proto::Server {};
+
+    server::start_ender_dragon(st, false);
+    server::start_wither(st, 5.0, 66.0, 5.0);
+    let ridx = server::start_village_raid(st, pmgr.players[pidx].entity_id, 0.0, 64.0, 0.0, 2, 1, 2);
+    assert(ridx >= 0);
+
+    server::tick_boss_raid_and_spawners(st, rt, w, pmgr, mstore, jsrv, true);
+    assert(st.dragon_bar_added && st.wither_bar_added && st.raid_bar_added);
+    assert(st.boss_bar_events >= 3);
 }

@@ -46,7 +46,6 @@ const EVICT_MAX_CHUNKS_TICK:    i64 = 4;
 const EVICT_BUDGET_NS:          i64 = 4000000; // 4 ms per tick incremental eviction budget
 const FIRE_RNG_SEED:            i64 = 1337;
 
-var g_projectiles = combat_sim::ProjectileStore {};
 var g_cracks = crack::Tracker {};
 var g_falling = falling::Store {};
 var g_rt_drops:        randomticks::LeafDrop[>..]       = [];

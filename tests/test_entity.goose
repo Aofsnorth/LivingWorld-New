@@ -12,6 +12,7 @@ import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.combat;
+import lw.gameplay.container;
 import lw.world.world;
 import lw.world.hunger;
 import lw.entity.player;
@@ -28,6 +29,7 @@ fn run_all() {
     test_player_lifecycle_and_md5_uuid();
     test_all_20_status_effects();
     test_w13_p10_status_effect_parity();
+    test_w13b_09_effect_opts_and_potions();
     test_absorption_lifecycle_and_damage();
     test_vitals_regen_starvation_and_effects_edge_cases();
     test_player_crit_environment_and_death_messages();
@@ -1496,4 +1498,59 @@ fn test_w13_p10_status_effect_parity() {
     // 5. finalize_player_death cleanly empties p.effects
     player::finalize_player_death(p);
     assert(!p.alive && p.effects.len == 0);
+}
+
+fn test_w13b_09_effect_opts_and_potions() {
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "PotionTester", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let p .= pmgr.players[idx];
+
+    // 1. Infinite status effect with hideParticles (show_particles = false, duration_ticks = -1)
+    assert(player::apply_effect_opts(p, player::EFFECT_SPEED, 1, player::EFFECT_DURATION_INFINITE, false, true));
+    assert(player::has_effect(p, player::EFFECT_SPEED));
+    assert(player::effect_amplifier(p, player::EFFECT_SPEED) == 1);
+    assert(p.effects.len == 1 && p.effects[0].infinite && !p.effects[0].show_particles && p.effects[0].duration_ticks == -1);
+
+    // Infinite regeneration ticks periodically without expiring
+    p.health = 10.0;
+    assert(player::apply_effect_opts(p, player::EFFECT_REGEN, 0, player::EFFECT_DURATION_INFINITE, true, true));
+    for _ in 60 { player::tick_all_with_rules(pmgr, 2, false); }
+    assert(player::has_effect(p, player::EFFECT_SPEED));
+    assert(player::has_effect(p, player::EFFECT_REGEN));
+    assert(p.health > 10.0);
+
+    // 2. Structured potion_id -> drinkable / lingering (1/4) / tipped-arrow (1/8) Turtle Master (dual-effect)
+    let tm_id = container::potion_id_by_name("minecraft:turtle_master");
+    assert(tm_id == 19);
+    player::clear_effects(p);
+    assert(player::apply_potion_effects(p, tm_id as i16, false, false));
+    assert(player::effect_amplifier(p, player::EFFECT_SLOWNESS) == 3);
+    assert(player::effect_amplifier(p, player::EFFECT_RESISTANCE) == 2);
+    assert(p.effects[0].duration_ticks == 400);
+
+    player::clear_effects(p);
+    assert(player::apply_potion_effects(p, tm_id as i16, true, false));
+    assert(p.effects[0].duration_ticks == 100); // 1/4 lingering scaling
+
+    player::clear_effects(p);
+    assert(player::apply_potion_effects(p, tm_id as i16, false, true));
+    assert(p.effects[0].duration_ticks == 50); // 1/8 tipped-arrow scaling
+
+    // 3. Thrown splash potion & tipped arrow carrying structured potion_id
+    var w = world::World {};
+    world::init(w, config::default_config().world, 1234);
+    let victim_idx = player::spawn_player(pmgr, "ArrowVictim", version::Edition.Java, 5.0, 64.0, 0.0, 0);
+    var pstore = combat_sim::ProjectileStore {};
+    let _ = combat_sim::spawn_tipped_arrow(pstore, p.entity_id, 4.5, 65.0, 0.0, 1.0, 0.0, 0.0, 2.0, tm_id as i16);
+    let hits = combat_sim::tick_projectiles(pstore, w, pmgr);
+    assert(hits >= 1);
+    assert(player::effect_amplifier(pmgr.players[victim_idx], player::EFFECT_SLOWNESS) == 3);
+    assert(player::effect_amplifier(pmgr.players[victim_idx], player::EFFECT_RESISTANCE) == 2);
+
+    player::clear_effects(pmgr.players[victim_idx]);
+    let spd_id = container::potion_id_by_name("minecraft:swiftness");
+    let _ = combat_sim::spawn_thrown_potion(pstore, p.entity_id, 5.0, 65.0, 0.0, 0.0, 0.0, spd_id as i16, true);
+    let sh = combat_sim::tick_projectiles(pstore, w, pmgr);
+    assert(sh >= 1);
+    assert(player::has_effect(pmgr.players[victim_idx], player::EFFECT_SPEED));
 }

@@ -89,6 +89,8 @@ struct Projectile {
     effect_id:      u8       = player::EFFECT_NONE,
     effect_amp:     u8       = 0,
     effect_ticks:   i32      = 0,
+    potion_id:      i16      = -1,
+    is_lingering:   bool     = false,
     is_crit:        bool     = false,
     crit_bonus:     f64      = 0.0,
     pierce_level:   u8       = 0,
@@ -117,6 +119,8 @@ root struct ProjectileStore {
     items:   Projectile[>..<]    = [],
     hits:    ProjectileHit[>..<] = [],
 }
+
+var g_projectiles = ProjectileStore {};
 
 struct PlayerExplosionHit {
     player_idx: i64,

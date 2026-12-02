@@ -246,6 +246,7 @@ fn exhaust_player_break_block(p: Player&) {
 }
 
 fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: bool) {
+    mgr.tick_count++;
     for &p in mgr.players {
         if !p.online || !p.alive { continue; }
         if p.invuln_ticks > 0 { p.invuln_ticks--; }
@@ -257,7 +258,7 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
         let can_hunger = p.gamemode == 0 || p.gamemode == 2;
         var any_expired = false;
         for &eff in p.effects {
-            if eff.duration_ticks <= 0 {
+            if !eff.infinite && eff.duration_ticks <= 0 {
                 any_expired = true;
                 continue;
             }
@@ -265,7 +266,8 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             if eff.effect_id == EFFECT_REGEN {
                 var iv = 50 >> shift;
                 if iv < 1 { iv = 1; }
-                if eff.duration_ticks % iv == 0 && p.health > 0.0 && p.health < p.max_health {
+                let due = if eff.infinite { (mgr.tick_count % (iv as u64)) == 0 } else { (eff.duration_ticks % iv) == 0 };
+                if due && p.health > 0.0 && p.health < p.max_health {
                     p.health += 1.0;
                     if p.health > p.max_health { p.health = p.max_health; }
                     p.last_damage_absorbed_only = false;
@@ -273,7 +275,8 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             } else if eff.effect_id == EFFECT_POISON {
                 var iv = 25 >> shift;
                 if iv < 1 { iv = 1; }
-                if eff.duration_ticks % iv == 0 && p.health > 1.0 && p.gamemode != 1 && p.gamemode != 3
+                let due = if eff.infinite { (mgr.tick_count % (iv as u64)) == 0 } else { (eff.duration_ticks % iv) == 0 };
+                if due && p.health > 1.0 && p.gamemode != 1 && p.gamemode != 3
                     && p.invuln_ticks <= 0 {
                     let pdmg = combat::after_resistance(1.0, resistance_level(p)) as f32;
                     if pdmg > 0.0 {
@@ -294,13 +297,15 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
             } else if eff.effect_id == EFFECT_ABSORPTION {
                 if p.absorption <= 0.0 {
                     eff.duration_ticks = 0;
+                    eff.infinite = false;
                     any_expired = true;
                     continue;
                 }
             } else if eff.effect_id == EFFECT_WITHER {
                 var iv = 40 >> shift;
                 if iv < 1 { iv = 1; }
-                if eff.duration_ticks % iv == 0 && p.gamemode != 1 && p.gamemode != 3 && p.invuln_ticks <= 0 {
+                let due = if eff.infinite { (mgr.tick_count % (iv as u64)) == 0 } else { (eff.duration_ticks % iv) == 0 };
+                if due && p.gamemode != 1 && p.gamemode != 3 && p.invuln_ticks <= 0 {
                     let wdmg = combat::after_resistance(1.0, resistance_level(p)) as f32;
                     if wdmg > 0.0 {
                         let died = apply_env_damage(p, wdmg, "wither", false);
@@ -322,8 +327,10 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                     hunger::eat(p.hunger_state, lvl, 2.0 * lvl);
                 }
             }
-            eff.duration_ticks--;
-            if eff.duration_ticks <= 0 { any_expired = true; }
+            if !eff.infinite {
+                eff.duration_ticks--;
+                if eff.duration_ticks <= 0 { any_expired = true; }
+            }
             if !p.alive { break; }
         }
         if any_expired {

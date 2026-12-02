@@ -112,26 +112,29 @@ fn sync_player_effects(
         }
         var cur_mask: u64 = 0;
         for eff in p.effects {
-            if eff.effect_id >= 1 && eff.effect_id <= player::EFFECT_MAX && eff.duration_ticks > 0 {
+            if eff.effect_id >= 1 && eff.effect_id <= player::EFFECT_MAX && (eff.infinite || eff.duration_ticks > 0) {
                 let bit: u64 = (1 as u64) << eff.effect_id;
                 cur_mask = cur_mask | bit;
                 if (p.synced_effect_mask & bit) == 0 {
+                    let wire_dur = if eff.infinite { player::EFFECT_DURATION_INFINITE } else { eff.duration_ticks };
+                    let java_flags: u8 = if eff.show_particles { 0x06 } else { 0x04 };
                     match p.edition {
                         Java => {
                             if eff.effect_id == player::EFFECT_ABSORPTION {
-                                java_proto::send_absorption_mob_effect(jsrv, p.entity_id, eff.amplifier, eff.duration_ticks, false);
+                                let abs_flags: u8 = if eff.show_particles { java_packets::COMMAND_EFFECT_FLAGS } else { java_packets::COMMAND_EFFECT_FLAGS & (~0x02 as u8) };
+                                java_proto::send_absorption_mob_effect_flags(jsrv, p.entity_id, eff.amplifier, wire_dur, false, abs_flags);
                                 java_proto::send_absorption_grant_sync(jsrv, p);
                             } else {
                                 let proto_id = player::effect_protocol_id(eff.effect_id);
                                 if proto_id >= 0 {
-                                    java_proto::send_mob_effect(jsrv, p.entity_id, proto_id, eff.amplifier, eff.duration_ticks, false);
+                                    java_proto::send_mob_effect_flags(jsrv, p.entity_id, proto_id, eff.amplifier, wire_dur, false, java_flags);
                                 }
                             }
                         },
                         Bedrock => {
-                            var dur_sec = eff.duration_ticks / TICKS_PER_SECOND;
-                            if dur_sec < 1 { dur_sec = 1; }
-                            bedrock_proto::send_mob_effect(bsrv, p.entity_id, BEDROCK_EFFECT_ACT_ADD, eff.effect_id, eff.amplifier, dur_sec, tick);
+                            var dur_sec = if eff.infinite { -1 } else { eff.duration_ticks / TICKS_PER_SECOND };
+                            if !eff.infinite && dur_sec < 1 { dur_sec = 1; }
+                            bedrock_proto::send_mob_effect_opts(bsrv, p.entity_id, BEDROCK_EFFECT_ACT_ADD, eff.effect_id, eff.amplifier, eff.show_particles, dur_sec, tick);
                         },
                     }
                 } else if eff.effect_id == player::EFFECT_ABSORPTION {

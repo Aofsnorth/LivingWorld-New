@@ -5,6 +5,7 @@ import std;
 import math;
 import gameplay.blocks;
 import gameplay.combat;
+import gameplay.container;
 import world.world;
 import entity.player;
 import entity.mob;
@@ -88,6 +89,50 @@ fn apply_splash_potion(
     }
 }
 
+fn apply_splash_potion_by_id(
+    pmgr:             player::Manager&,
+    cx:               f64,
+    cy:               f64,
+    cz:               f64,
+    potion_id:        i16,
+    is_lingering:     bool,
+    direct_target_id: i32,
+) {
+    if potion_id < 0 || potion_id >= container::POTION_REGISTRY_COUNT { return; }
+    let slot = container::potion_slot_from_protocol_id(potion_id);
+    let spec = container::potion_effect_spec(slot);
+    if spec.count <= 0 { return; }
+    let base_dur = container::potion_duration_scaled(spec.duration_ticks, spec.is_instant, is_lingering, false);
+    let eid1 = player::effect_id_by_name(spec.effect1);
+    let eid2 = if spec.count >= 2 { player::effect_id_by_name(spec.effect2) } else { player::EFFECT_NONE };
+    let r2 = SPLASH_RADIUS * SPLASH_RADIUS;
+    for &p in pmgr.players {
+        if !p.online || !p.alive || p.gamemode == 3 { continue; }
+        let dx = p.x - cx;
+        let dy = (p.y + 0.9) - cy;
+        let dz = p.z - cz;
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 > r2 { continue; }
+        let scale = if direct_target_id >= 0 && p.entity_id == direct_target_id {
+            1.0
+        } else {
+            1.0 - (sqrt(d2) / SPLASH_RADIUS)
+        };
+        if eid1 != player::EFFECT_NONE {
+            let scaled = if spec.is_instant { 1 } else { (base_dur * scale) as i32 };
+            if spec.is_instant || scaled >= 20 {
+                let _ = player::apply_effect(p, eid1, spec.amplifier1, if scaled > 0 { scaled } else { 1 });
+            }
+        }
+        if eid2 != player::EFFECT_NONE {
+            let scaled = if spec.is_instant { 1 } else { (base_dur * scale) as i32 };
+            if spec.is_instant || scaled >= 20 {
+                let _ = player::apply_effect(p, eid2, spec.amplifier2, if scaled > 0 { scaled } else { 1 });
+            }
+        }
+    }
+}
+
 fn projectile_already_pierced(pr: const Projectile&, entity_id: i32) -> bool {
     for pid in pr.pierced_ids {
         if pid == entity_id { return true; }
@@ -161,7 +206,11 @@ fn tick_projectiles_internal(
                 if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
                     let _ = explode_internal(w, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
                 } else if pr.kind == PROJ_SPLASH_POTION {
-                    apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, pr.damage, -1);
+                    if pr.potion_id >= 0 {
+                        apply_splash_potion_by_id(pmgr, nx, ny, nz, pr.potion_id, pr.is_lingering, -1);
+                    } else {
+                        apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, pr.damage, -1);
+                    }
                 }
                 break;
             }
@@ -179,7 +228,11 @@ fn tick_projectiles_internal(
                 if hit {
                     var eff_dmg = pr.damage + (if pr.is_crit { pr.crit_bonus } else { 0.0 });
                     if pr.kind == PROJ_SPLASH_POTION {
-                        apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, eff_dmg, p.entity_id);
+                        if pr.potion_id >= 0 {
+                            apply_splash_potion_by_id(pmgr, nx, ny, nz, pr.potion_id, pr.is_lingering, p.entity_id);
+                        } else {
+                            apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, eff_dmg, p.entity_id);
+                        }
                     } else if p.gamemode != 1 {
                         // Vanilla Java 26.3: Piercing (>0) bypasses shields; axe-disabled shields cannot block.
                         let blockable = (pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW || pr.kind == PROJ_TRIDENT)
@@ -215,6 +268,9 @@ fn tick_projectiles_internal(
                             }
                             if pr.effect_id != player::EFFECT_NONE {
                                 let _ = player::apply_effect(p, pr.effect_id, pr.effect_amp, pr.effect_ticks);
+                            }
+                            if pr.potion_id >= 0 {
+                                let _ = player::apply_potion_effects(p, pr.potion_id, false, true);
                             }
                             if pr.flame || pr.kind == PROJ_FIREBALL {
                                 if !player::has_effect(p, player::EFFECT_FIRE_RESISTANCE) {
@@ -291,7 +347,11 @@ fn tick_projectiles_internal(
                             dmg = 3.0;
                         }
                         if pr.kind == PROJ_SPLASH_POTION {
-                            apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, dmg, -1);
+                            if pr.potion_id >= 0 {
+                                apply_splash_potion_by_id(pmgr, nx, ny, nz, pr.potion_id, pr.is_lingering, -1);
+                            } else {
+                                apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, dmg, -1);
+                            }
                         }
                         let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg as f32, kb_x, kb_z);
                         if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {

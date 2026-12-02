@@ -71,6 +71,7 @@ const PLAYER_INFO_ACTION_ALL:      u8 = 0xFF;
 // Registry IDs from the official Java 26.3 attribute report & effect feedback colors
 const ATTRIBUTE_BLOCK_INTERACTION_RANGE:  i32 = 8;
 const ATTRIBUTE_ENTITY_INTERACTION_RANGE: i32 = 13;
+const ATTRIBUTE_MAX_HEALTH:               i32 = 23;
 const ATTRIBUTE_MOVEMENT_SPEED:           i32 = 26;
 const ATTRIBUTE_MOD_OP_ADD_VALUE:         u8  = 0;
 
@@ -101,7 +102,8 @@ const GAME_EVENT_RAIN_LEVEL:    u8 = 7;
 const GAME_EVENT_THUNDER_LEVEL: u8 = 8;
 
 // Containers, data components, recipe book, and advancement flags
-const DATA_COMP_DAMAGE_ID: i32 = 3;
+const DATA_COMP_DAMAGE_ID:          i32 = 3;
+const DATA_COMP_POTION_CONTENTS_ID: i32 = 53;
 
 const JAVA_RBC_BUILDING_BLOCKS: i32 = 0;
 const JAVA_RBC_REDSTONE:        i32 = 1;

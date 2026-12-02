@@ -3,6 +3,7 @@ namespace command;
 
 import std;
 import gameplay.item;
+import gameplay.container;
 import gameplay.permission;
 import gameplay.experience;
 import world.world;
@@ -187,6 +188,7 @@ fn dispatch_player_inv(
         }
         let pot_id, has_pot = extract_potion_contents_id(item_tok);
         var pot_canon: u8[..96] = "";
+        var pot_proto: i16      = -1;
         if has_pot {
             if !item::is_valid_potion_type(pot_id) {
                 res.ok = false;
@@ -194,6 +196,8 @@ fn dispatch_player_inv(
                 return true;
             }
             pot_canon = canonical_minecraft_id(pot_id);
+            let resolved_pid = container::potion_id_by_name(pot_canon);
+            if resolved_pid >= 0 { pot_proto = resolved_pid as i16; }
         }
         var cnt: i64 = 1;
         if cnt_tok.len > 0 {
@@ -211,7 +215,11 @@ fn dispatch_player_inv(
             var rem = cnt;
             while rem > 0 {
                 let stack_cnt = if rem > 64 { 64 } else { rem };
-                let _ = player::give_item(pmgr.players[pidx], item::ItemStack { item_id: iid, count: stack_cnt as u8 });
+                let _ = player::give_item(pmgr.players[pidx], item::ItemStack {
+                    item_id:   iid,
+                    count:     stack_cnt as u8,
+                    potion_id: pot_proto,
+                });
                 rem -= stack_cnt;
             }
         }

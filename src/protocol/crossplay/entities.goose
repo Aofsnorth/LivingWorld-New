@@ -2,6 +2,7 @@
 namespace crossplay;
 
 import std;
+import math;
 import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
@@ -30,6 +31,8 @@ fn sync_mobs(
         if m.alive {
             if !m.spawned_net {
                 java_packets::encode_spawn_mob(jmob_wire, m);
+                java_packets::encode_mob_attributes(jmob_wire, m);
+                java_packets::encode_rotate_head(jmob_wire, m.entity_id, m.head_yaw);
                 let on_fire = m.fire_ticks > 0;
                 let ignited = m.fuse_progress > 0;
                 let angry = mob::is_mob_angry(m);
@@ -59,23 +62,68 @@ fn sync_mobs(
                 m.last_on_fire_net = on_fire;
                 m.last_ignited_net = ignited;
                 m.last_angry_net = angry;
+                m.last_sync_x = m.x;
+                m.last_sync_y = m.y;
+                m.last_sync_z = m.z;
+                m.last_sync_yaw = m.yaw;
+                m.last_sync_head_yaw = m.head_yaw;
+                m.last_sync_pitch = m.head_pitch;
+                m.last_sync_ground = m.on_ground;
                 m.spawned_net = true;
             } else {
-                java_packets::encode_entity_position_sync(jmob_wire, m.entity_id, m.x, m.y, m.z, m.yaw, m.head_pitch, m.on_ground);
-                java_packets::encode_rotate_head(jmob_wire, m.entity_id, m.head_yaw);
-                var bmv: u8[>..] = [];
-                bedrock_packets::encode_move_actor_absolute_rot(
-                    bmv,
-                    m.entity_id as! u64,
-                    m.x as f32,
-                    m.y as f32,
-                    m.z as f32,
-                    m.head_pitch,
-                    m.yaw,
-                    m.head_yaw,
-                    m.on_ground,
-                );
-                bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                let dx = m.x - m.last_sync_x;
+                let dy = m.y - m.last_sync_y;
+                let dz = m.z - m.last_sync_z;
+                let pos_changed = abs(dx) > 0.0005 || abs(dy) > 0.0005 || abs(dz) > 0.0005 || m.on_ground != m.last_sync_ground;
+                let rot_changed = java_packets::deg_to_angle(m.yaw) != java_packets::deg_to_angle(m.last_sync_yaw)
+                    || java_packets::deg_to_angle(m.head_pitch) != java_packets::deg_to_angle(m.last_sync_pitch);
+                let head_changed = java_packets::deg_to_angle(m.head_yaw) != java_packets::deg_to_angle(m.last_sync_head_yaw);
+                if pos_changed {
+                    if abs(dx) < 7.9 && abs(dy) < 7.9 && abs(dz) < 7.9 {
+                        let dxi = floor(dx * 4096.0 + 0.5) as i16;
+                        let dyi = floor(dy * 4096.0 + 0.5) as i16;
+                        let dzi = floor(dz * 4096.0 + 0.5) as i16;
+                        if rot_changed {
+                            java_packets::encode_move_entity_pos_rot(jmob_wire, m.entity_id, dxi, dyi, dzi, m.yaw, m.head_pitch, m.on_ground);
+                            m.last_sync_yaw = m.yaw;
+                            m.last_sync_pitch = m.head_pitch;
+                        } else {
+                            java_packets::encode_move_entity_pos(jmob_wire, m.entity_id, dxi, dyi, dzi, m.on_ground);
+                        }
+                    } else {
+                        java_packets::encode_entity_position_sync(jmob_wire, m.entity_id, m.x, m.y, m.z, m.yaw, m.head_pitch, m.on_ground);
+                        m.last_sync_yaw = m.yaw;
+                        m.last_sync_pitch = m.head_pitch;
+                    }
+                    m.last_sync_x = m.x;
+                    m.last_sync_y = m.y;
+                    m.last_sync_z = m.z;
+                    m.last_sync_ground = m.on_ground;
+                } else if rot_changed {
+                    java_packets::encode_move_entity_rot(jmob_wire, m.entity_id, m.yaw, m.head_pitch, m.on_ground);
+                    m.last_sync_yaw = m.yaw;
+                    m.last_sync_pitch = m.head_pitch;
+                    m.last_sync_ground = m.on_ground;
+                }
+                if head_changed {
+                    java_packets::encode_rotate_head(jmob_wire, m.entity_id, m.head_yaw);
+                    m.last_sync_head_yaw = m.head_yaw;
+                }
+                if pos_changed || rot_changed || head_changed {
+                    var bmv: u8[>..] = [];
+                    bedrock_packets::encode_move_actor_absolute_rot(
+                        bmv,
+                        m.entity_id as! u64,
+                        m.x as f32,
+                        m.y as f32,
+                        m.z as f32,
+                        m.head_pitch,
+                        m.yaw,
+                        m.head_yaw,
+                        m.on_ground,
+                    );
+                    bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                }
                 let on_fire = m.fire_ticks > 0;
                 let ignited = m.fuse_progress > 0;
                 let angry = mob::is_mob_angry(m);

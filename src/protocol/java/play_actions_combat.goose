@@ -9,6 +9,7 @@ import gameplay.anticheat;
 import entity.drops;
 import entity.player;
 import entity.mob;
+import entity.combat_sim;
 import entity.boat;
 import entity.vehicle.minecart;
 import plugin.plugin;
@@ -283,6 +284,51 @@ fn handle_java_use_item(
     }
     let held = pmgr.players[c.player_idx].inventory[slot];
     if !item::is_empty(held) {
+        let pot_item = item::id_by_name("minecraft:potion");
+        let splash_item = item::id_by_name("minecraft:splash_potion");
+        let linger_item = item::id_by_name("minecraft:lingering_potion");
+        if held.item_id == pot_item {
+            let _ = player::apply_potion_effects(pmgr.players[c.player_idx], held.potion_id, false, false);
+            if pmgr.players[c.player_idx].gamemode != GM_CREATIVE {
+                let bottle_id = item::id_by_name("minecraft:glass_bottle");
+                if pmgr.players[c.player_idx].inventory[slot].count <= 1 {
+                    pmgr.players[c.player_idx].inventory[slot] = item::ItemStack { item_id: bottle_id, count: 1 };
+                } else {
+                    pmgr.players[c.player_idx].inventory[slot].count--;
+                    let _ = player::give_item(pmgr.players[c.player_idx], item::ItemStack { item_id: bottle_id, count: 1 });
+                }
+                sync_hotbar(c, pmgr.players[c.player_idx]);
+            }
+            var hpkt: u8[>..] = [];
+            let p = pmgr.players[c.player_idx];
+            java_packets::encode_set_health(hpkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+            send_conn(c, hpkt);
+            return;
+        }
+        if held.item_id == splash_item || held.item_id == linger_item {
+            let p = pmgr.players[c.player_idx];
+            let _ = combat_sim::spawn_thrown_potion(
+                combat_sim::g_projectiles,
+                p.entity_id,
+                p.x,
+                p.y + combat_sim::PLAYER_EYE_HEIGHT,
+                p.z,
+                p.yaw,
+                p.pitch,
+                held.potion_id,
+                held.item_id == linger_item,
+            );
+            if pmgr.players[c.player_idx].gamemode != GM_CREATIVE {
+                if pmgr.players[c.player_idx].inventory[slot].count <= 1 {
+                    pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
+                    pmgr.players[c.player_idx].attack_ticks = 0;
+                } else {
+                    pmgr.players[c.player_idx].inventory[slot].count--;
+                }
+                sync_hotbar(c, pmgr.players[c.player_idx]);
+            }
+            return;
+        }
         let pr = item::props(held.item_id);
         let always = item::always_edible(held.item_id);
         if pr.food_points > 0 && (pmgr.players[c.player_idx].hunger_state.food < 20 || always || pmgr.players[c.player_idx].gamemode == GM_CREATIVE) {

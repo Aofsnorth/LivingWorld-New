@@ -161,7 +161,7 @@ fn give_item_remainder(p: Player&, stack: item::ItemStack) -> u8 {
     var rem: i32 = stack.count;
     // Pass 1: merge into existing stacks
     for i in MAIN_INVENTORY_SIZE {
-        if p.inventory[i].item_id == stack.item_id && p.inventory[i].count < max_st {
+        if p.inventory[i].item_id == stack.item_id && p.inventory[i].potion_id == stack.potion_id && p.inventory[i].count < max_st {
             let space = (max_st as i32) - p.inventory[i].count;
             let add = if rem < space { rem } else { space };
             p.inventory[i].count = (p.inventory[i].count + add) as u8;
@@ -173,7 +173,12 @@ fn give_item_remainder(p: Player&, stack: item::ItemStack) -> u8 {
     for i in MAIN_INVENTORY_SIZE {
         if item::is_empty(p.inventory[i]) {
             let add = if rem < max_st { rem } else { max_st as i32 };
-            p.inventory[i] = item::ItemStack { item_id: stack.item_id, count: add as u8, durability: stack.durability };
+            p.inventory[i] = item::ItemStack {
+                item_id:    stack.item_id,
+                count:      add as u8,
+                durability: stack.durability,
+                potion_id:  stack.potion_id,
+            };
             rem -= add;
             if rem <= 0 { return 0; }
         }

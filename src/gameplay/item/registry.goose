@@ -78,6 +78,7 @@ struct ItemStack {
     item_id:    u16 = 0,
     count:      u8  = 0,
     durability: i16 = 0,
+    potion_id:  i16 = -1,
 }
 
 // Native 1,658-item 26.3 lookup FFI (src/native/data/lw_block_table_26_3.c)
@@ -100,7 +101,7 @@ extern fn c_item_always_edible(id: u16) -> bool = "lw_item_always_edible";
 extern fn c_item_is_hoe(id: u16) -> bool = "lw_item_is_hoe";
 
 fn empty_stack() -> ItemStack {
-    return ItemStack { item_id: 0, count: 0, durability: 0 };
+    return ItemStack { item_id: 0, count: 0, durability: 0, potion_id: -1 };
 }
 
 fn is_empty(s: ItemStack) -> bool {

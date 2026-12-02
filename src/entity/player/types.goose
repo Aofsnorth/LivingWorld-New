@@ -94,10 +94,14 @@ const MAX_AIR_SUPPLY:          i16 = 300;
 const VOID_DAMAGE_Y:           f64 = -64.0;
 const STEP_DISTANCE_THRESHOLD: f64 = 1.67;
 
+const EFFECT_DURATION_INFINITE: i32 = -1;
+
 struct StatusEffect {
-    effect_id:      u8  = 0,
-    amplifier:      u8  = 0,
-    duration_ticks: i32 = 0,
+    effect_id:      u8   = 0,
+    amplifier:      u8   = 0,
+    duration_ticks: i32  = 0,
+    show_particles: bool = true,
+    infinite:       bool = false,
 }
 
 // Command-granted Java instant health is ticked, unlike direct splash healing.
@@ -289,6 +293,7 @@ struct Player {
 
 root struct Manager {
     next_entity_id: i32                 = 100,
+    tick_count:     u64                 = 0,
     players:        Player[>..]         = [],
     skins:          PlayerSkinData[>..] = [],
     skin_free:      i32[>..<]           = [],

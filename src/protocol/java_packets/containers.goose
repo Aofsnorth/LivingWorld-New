@@ -60,14 +60,22 @@ fn write_slot_stack(body: u8[>..]&, st: item::ItemStack) {
     } else {
         codec::write_i32(body, st.count);
         codec::write_i32(body, st.item_id);
-        if st.durability > 0 {
-            codec::write_i32(body, 1); // components_to_add
-            codec::write_i32(body, 0); // components_to_remove
+        let has_dmg = st.durability > 0;
+        let has_pot = st.potion_id >= 0;
+        let added: i32 = (if has_dmg { 1 } else { 0 }) + (if has_pot { 1 } else { 0 });
+        codec::write_i32(body, added); // components_to_add
+        codec::write_i32(body, 0);     // components_to_remove
+        if has_dmg {
             codec::write_i32(body, DATA_COMP_DAMAGE_ID);
             codec::write_i32(body, st.durability);
-        } else {
-            codec::write_i32(body, 0); // components_to_add
-            codec::write_i32(body, 0); // components_to_remove
+        }
+        if has_pot {
+            codec::write_i32(body, DATA_COMP_POTION_CONTENTS_ID);
+            body.push(1); // has_potion = true
+            codec::write_i32(body, st.potion_id);
+            body.push(0); // has_custom_color = false
+            codec::write_i32(body, 0); // custom_effects count = 0
+            body.push(0); // has_custom_name = false
         }
     }
 }

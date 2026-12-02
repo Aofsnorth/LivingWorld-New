@@ -170,8 +170,11 @@ fn send_absorption_metadata(s: Server&, p: player::Player&) {
 }
 
 fn send_absorption_mob_effect(s: Server&, entity_id: i32, amplifier: i32, duration_ticks: i32, remove: bool) {
-    send_mob_effect_flags(
-        s, entity_id, java_packets::MOB_EFFECT_ABSORPTION, amplifier, duration_ticks, remove, java_packets::COMMAND_EFFECT_FLAGS);
+    send_absorption_mob_effect_flags(s, entity_id, amplifier, duration_ticks, remove, java_packets::COMMAND_EFFECT_FLAGS);
+}
+
+fn send_absorption_mob_effect_flags(s: Server&, entity_id: i32, amplifier: i32, duration_ticks: i32, remove: bool, flags: u8) {
+    send_mob_effect_flags(s, entity_id, java_packets::MOB_EFFECT_ABSORPTION, amplifier, duration_ticks, remove, flags);
 }
 
 fn send_absorption_grant_sync(s: Server&, p: player::Player&) {

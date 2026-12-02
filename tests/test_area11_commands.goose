@@ -1270,6 +1270,23 @@ fn test_w13_p10_entity_cmd_parity() {
     assert(!command::dispatch("Steve", false, "/effect give Steve speed 10 256", w, pmgr, perms).ok);
     assert(!command::dispatch("Steve", false, "/effect give Steve speed 10 0 maybe", w, pmgr, perms).ok);
 
+    // 2b. ICR-W13-P10-01/02: /effect give ... infinite ... true & /give potion_contents structured potion_id
+    player::clear_effects(pmgr.players[s_idx]);
+    let ef_inf = command::dispatch("Steve", false, "/effect give Steve speed infinite 1 true", w, pmgr, perms);
+    assert(ef_inf.ok && pmgr.players[s_idx].effects.len == 1);
+    assert(pmgr.players[s_idx].effects[0].infinite && !pmgr.players[s_idx].effects[0].show_particles);
+    assert(pmgr.players[s_idx].effects[0].duration_ticks == player::EFFECT_DURATION_INFINITE);
+    let gv_tm = command::dispatch("Steve", false, "/give Steve minecraft:potion[potion_contents={potion:\"minecraft:turtle_master\"}] 1", w, pmgr, perms);
+    let gv_sw = command::dispatch("Steve", false, "/give Steve minecraft:potion[potion_contents={potion:\"minecraft:swiftness\"}] 1", w, pmgr, perms);
+    assert(gv_tm.ok && gv_sw.ok);
+    var found_tm = false;
+    var found_sw = false;
+    for sl in pmgr.players[s_idx].inventory {
+        if sl.count > 0 && sl.potion_id == 19 { found_tm = true; }
+        if sl.count > 0 && sl.potion_id == 13 { found_sw = true; }
+    }
+    assert(found_tm && found_sw);
+
     // 3. /tp single-destination check, yaw/pitch copy, fall_distance reset, and rotation args
     assert(!command::dispatch("Steve", false, "/tp @a", w, pmgr, perms).ok);
     assert(!command::dispatch("Steve", false, "/tp Steve @a", w, pmgr, perms).ok);

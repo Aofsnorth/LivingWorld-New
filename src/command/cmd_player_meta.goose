@@ -229,10 +229,12 @@ fn dispatch_player_meta(
         }
         let is_instant = eid == player::EFFECT_INSTANT_HEALTH || eid == player::EFFECT_INSTANT_DAMAGE;
         var secs: i64 = if is_instant && !combat::is_bedrock_mechanics() { 1 } else { 30 };
+        var is_infinite = false;
         if nargs >= sec_idx_arg {
             let stok = lower_copy32(args.tokens[sec_idx_arg]);
             if stok == "infinite" {
                 secs = 1000000;
+                is_infinite = true;
             } else {
                 let s, ok = parse_strict_i64(args.tokens[sec_idx_arg]);
                 if !ok || s < 1 || s > 1000000 {
@@ -253,6 +255,7 @@ fn dispatch_player_meta(
             }
             amp = a;
         }
+        var hide_particles = false;
         if nargs >= amp_idx_arg + 1 {
             let hide_tok = lower_copy32(args.tokens[amp_idx_arg + 1]);
             if hide_tok != "true" && hide_tok != "false" {
@@ -260,6 +263,7 @@ fn dispatch_player_meta(
                 set_out(res, "Expected true or false for hideParticles");
                 return true;
             }
+            hide_particles = hide_tok == "true";
         }
         for pidx in targets.indices {
             let p .= pmgr.players[pidx];
@@ -271,7 +275,8 @@ fn dispatch_player_meta(
                 let duration = if nargs >= sec_idx_arg { secs as i32 } else { 1 };
                 let _ = player::apply_effect(p, eid, amp as u8, duration);
             } else {
-                let _ = player::apply_effect(p, eid, amp as u8, (secs * 20) as i32);
+                let dur_ticks = if is_infinite { player::EFFECT_DURATION_INFINITE } else { (secs * 20) as i32 };
+                let _ = player::apply_effect_opts(p, eid, amp as u8, dur_ticks, !hide_particles, is_infinite);
             }
         }
         let first_p = targets.indices[0];

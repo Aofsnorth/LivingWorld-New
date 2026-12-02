@@ -121,6 +121,40 @@ fn encode_spawn_position_delta(out: u8[>..]&, entity_id: i32, on_ground: bool) {
     codec::frame_java_packet(out, CB_PLAY_MOVE_ENTITY_POS, body);
 }
 
+// Delta position update (Java 26.3 ClientboundMoveEntityPacket.Pos, ID 54):
+// dx, dy, dz are fixed-point deltas scaled by 4096 (valid when |delta| < 8 blocks).
+fn encode_move_entity_pos(out: u8[>..]&, entity_id: i32, dx: i16, dy: i16, dz: i16, on_ground: bool) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    binary::write_i16be(body, dx);
+    binary::write_i16be(body, dy);
+    binary::write_i16be(body, dz);
+    body.push(if on_ground { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_MOVE_ENTITY_POS, body);
+}
+
+// Delta position + rotation update (Java 26.3 ClientboundMoveEntityPacket.PosRot, ID 55).
+fn encode_move_entity_pos_rot(
+    out:       u8[>..]&,
+    entity_id: i32,
+    dx:        i16,
+    dy:        i16,
+    dz:        i16,
+    yaw:       f32,
+    pitch:     f32,
+    on_ground: bool,
+) {
+    var body: u8[>..] = [];
+    codec::write_i32(body, entity_id);
+    binary::write_i16be(body, dx);
+    binary::write_i16be(body, dy);
+    binary::write_i16be(body, dz);
+    body.push(deg_to_angle(yaw));
+    body.push(deg_to_angle(pitch));
+    body.push(if on_ground { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_MOVE_ENTITY_POS_ROT, body);
+}
+
 // Smooth body yaw + pitch rotation without position change (Java 26.3 ClientboundMoveEntityPacket.Rot, ID 57).
 fn encode_move_entity_rot(out: u8[>..]&, entity_id: i32, yaw: f32, pitch: f32, on_ground: bool) {
     var body: u8[>..] = [];
