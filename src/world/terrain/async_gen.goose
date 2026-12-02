@@ -124,6 +124,10 @@ fn async_gen_completed_count(q: AsyncChunkGenQueue&) -> i32 {
     return q.completed.len as i32;
 }
 
+fn async_gen_has_work(q: AsyncChunkGenQueue&) -> bool {
+    return q.pending.len > 0 || q.completed.len > 0;
+}
+
 fn async_gen_stats(q: AsyncChunkGenQueue&) -> AsyncGenStats {
     return AsyncGenStats {
         pending:             q.pending.len as i32,
@@ -307,6 +311,32 @@ fn async_gen_poll(q: AsyncChunkGenQueue&, out_chunk: chunk::Chunk&, out_meta: As
     out_chunk = q.completed[0].chunk_data;
     out_meta = q.completed[0].meta;
     var i: i64 = 0;
+    while i + 1 < q.completed.len {
+        q.completed[i] = q.completed[i + 1];
+        i++;
+    }
+    let _ = q.completed.pop();
+    q.total_drained++;
+    return true;
+}
+
+// Extracts a specific already-completed `(seed, cx, cz)` chunk if present in `q.completed`,
+// transferring sparse section pool ownership to `out_chunk` so callers (e.g. `ensure_chunk_dim`)
+// reuse completed async terrain without regenerating it.
+fn async_gen_take_completed(
+    q:         AsyncChunkGenQueue&,
+    seed:      i64,
+    cx:        i32,
+    cz:        i32,
+    out_chunk: chunk::Chunk&,
+    out_meta:  AsyncGenMeta&,
+) -> bool {
+    let idx = async_gen_find_completed(q, seed, cx, cz);
+    if idx < 0 { return false; }
+    chunk::release_sections(out_chunk);
+    out_chunk = q.completed[idx].chunk_data;
+    out_meta = q.completed[idx].meta;
+    var i = idx;
     while i + 1 < q.completed.len {
         q.completed[i] = q.completed[i + 1];
         i++;

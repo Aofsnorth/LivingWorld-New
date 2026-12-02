@@ -29,7 +29,7 @@ var g_steel_last_use_ns:        i64  = 0;
 // chunk generation has been idle for `idle_ns` nanoseconds.
 fn release_steel_if_idle(idle_ns: i64) {
     if !g_steel_inited { return; }
-    if g_steel_last_use_ns > 0 && (clock_ns() - g_steel_last_use_ns) >= idle_ns {
+    if idle_ns <= 0 || (g_steel_last_use_ns > 0 && (clock_ns() - g_steel_last_use_ns) >= idle_ns) {
         blocks::steel_shutdown();
         g_steel_inited = false;
         g_steel_chunks_since_reset = 0;
@@ -305,4 +305,26 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
         }
     }
     generate_overworld_fallback(c, seed, cx, cz);
+}
+
+// Per-worker-handle Overworld generation for thread-safe async SteelMC workers (ICR-BS06-01).
+// Uses an opaque context handle created via `blocks::steel_ctx_create`; falls back cleanly to
+// `generate_overworld_fallback` when `handle == 0` or native generation fails. Returns true
+// when generated via SteelMC native, false when fallback was used.
+fn generate_overworld_with_ctx(c: chunk::Chunk&, handle: u64, seed: i64, cx: i32, cz: i32) -> bool {
+    c.cx = cx;
+    c.cz = cz;
+    if handle != 0 {
+        var tmp_blocks: u16[98304] = [0; 98304];
+        if blocks::steel_ctx_generate_chunk(handle, cx, cz, tmp_blocks, c.biomes) {
+            chunk::load_from_flat_blocks(c, tmp_blocks);
+            chunk::recompute_heightmap(c);
+            c.generated = true;
+            c.dirty = false;
+            c.light_dirty = true;
+            return true;
+        }
+    }
+    generate_overworld_fallback(c, seed, cx, cz);
+    return false;
 }

@@ -165,6 +165,9 @@ fn tick_once(
             let _ = crossplay::sync_locator_bar(java_srv, players, true);
         }
     }
+    if world::async_chunk_gen_has_work() && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
+        let _ = world::tick_async_chunk_gen_default(w);
+    }
     tick_maintenance_phase(rt, w, players, mobs, containers, perms, java_srv, has_online, tick_start_ns);
     if java_srv.conns.len > 0 {
         java_proto::flush_all_tx(java_srv);
