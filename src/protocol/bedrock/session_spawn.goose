@@ -179,16 +179,30 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
     // and broadcast them to any other already-spawned Bedrock peers.
     let self_uuid = if s.peers[peer_idx].has_client_uuid { s.peers[peer_idx].client_uuid } else { p.uuid };
     g_spawn_pkt.clear();
-    bedrock_packets::encode_player_list_add_skin(
-        g_spawn_pkt,
-        self_uuid,
-        p.entity_id,
-        p.username,
-        p.skin_rgba,
-        p.skin_width,
-        p.skin_height,
-        p.skin_slim,
-    );
+    if player::has_skin_slot(pmgr, pidx) {
+        let sslot = pmgr.players[pidx].skin_slot;
+        bedrock_packets::encode_player_list_add_skin(
+            g_spawn_pkt,
+            self_uuid,
+            p.entity_id,
+            p.username,
+            pmgr.skins[sslot].skin_rgba,
+            pmgr.skins[sslot].skin_width,
+            pmgr.skins[sslot].skin_height,
+            pmgr.skins[sslot].skin_slim,
+        );
+    } else {
+        bedrock_packets::encode_player_list_add_skin(
+            g_spawn_pkt,
+            self_uuid,
+            p.entity_id,
+            p.username,
+            "",
+            0,
+            0,
+            false,
+        );
+    }
     send_reliable(s, peer_idx, g_spawn_pkt);
     broadcast_game_packet_except(s, peer_idx, g_spawn_pkt);
     g_spawn_pkt.clear();
@@ -207,16 +221,30 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
                 }
             }
             g_spawn_pkt.clear();
-            bedrock_packets::encode_player_list_add_skin(
-                g_spawn_pkt,
-                op_uuid,
-                op.entity_id,
-                op.username,
-                op.skin_rgba,
-                op.skin_width,
-                op.skin_height,
-                op.skin_slim,
-            );
+            if player::has_skin_slot(pmgr, oi) {
+                let oslot = pmgr.players[oi].skin_slot;
+                bedrock_packets::encode_player_list_add_skin(
+                    g_spawn_pkt,
+                    op_uuid,
+                    op.entity_id,
+                    op.username,
+                    pmgr.skins[oslot].skin_rgba,
+                    pmgr.skins[oslot].skin_width,
+                    pmgr.skins[oslot].skin_height,
+                    pmgr.skins[oslot].skin_slim,
+                );
+            } else {
+                bedrock_packets::encode_player_list_add_skin(
+                    g_spawn_pkt,
+                    op_uuid,
+                    op.entity_id,
+                    op.username,
+                    "",
+                    0,
+                    0,
+                    false,
+                );
+            }
             send_reliable(s, peer_idx, g_spawn_pkt);
             g_spawn_pkt.clear();
             bedrock_packets::encode_add_player(g_spawn_pkt, op_uuid, op.username, op.entity_id, op.x as f32, op.y as f32, op.z as f32, op.pitch, op.yaw, op.gamemode);
@@ -243,11 +271,22 @@ fn send_spawn_bootstrap(s: Server&, peer_idx: i64, w: world::World&, pmgr: playe
                 );
                 send_reliable(s, peer_idx, g_spawn_pkt);
             }
-            if op.skin_rgba.len >= 16384 && op.skin_width > 0 && op.skin_height > 0 {
-                g_spawn_pkt.clear();
-                bedrock_packets::encode_player_skin(g_spawn_pkt, op_uuid, op.entity_id, op.skin_rgba, op.skin_width, op.skin_height, op.skin_slim);
-                if g_spawn_pkt.len > 0 {
-                    send_reliable(s, peer_idx, g_spawn_pkt);
+            if player::has_skin_slot(pmgr, oi) {
+                let oslot = pmgr.players[oi].skin_slot;
+                if pmgr.skins[oslot].skin_rgba.len >= 16384 && pmgr.skins[oslot].skin_width > 0 && pmgr.skins[oslot].skin_height > 0 {
+                    g_spawn_pkt.clear();
+                    bedrock_packets::encode_player_skin(
+                        g_spawn_pkt,
+                        op_uuid,
+                        op.entity_id,
+                        pmgr.skins[oslot].skin_rgba,
+                        pmgr.skins[oslot].skin_width,
+                        pmgr.skins[oslot].skin_height,
+                        pmgr.skins[oslot].skin_slim,
+                    );
+                    if g_spawn_pkt.len > 0 {
+                        send_reliable(s, peer_idx, g_spawn_pkt);
+                    }
                 }
             }
             pmgr.players[oi].bedrock_spawned = true;

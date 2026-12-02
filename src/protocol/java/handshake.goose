@@ -315,30 +315,26 @@ fn handle_pre_play(
                         s.skin_source, uname, tval, tsig, srgba, crgba,
                     );
                     if skin_ok {
-                        if tval.len <= 1024 {
-                            pmgr.players[pidx].skin_tex_val.clear();
-                            for i in tval.len { pmgr.players[pidx].skin_tex_val.push(tval[i]); }
-                        }
-                        if tsig.len <= 1024 {
-                            pmgr.players[pidx].skin_tex_sig.clear();
-                            for i in tsig.len { pmgr.players[pidx].skin_tex_sig.push(tsig[i]); }
+                        if tval.len <= 1024 && tsig.len <= 1024 {
+                            let _ = player::set_skin_textures(pmgr, pidx, tval, tsig);
+                        } else if tval.len <= 1024 {
+                            let _ = player::set_skin_textures(pmgr, pidx, tval, "");
+                        } else if tsig.len <= 1024 {
+                            let _ = player::set_skin_textures(pmgr, pidx, "", tsig);
                         }
                         if srgba.len > 0 && sw > 0 && sh > 0 {
                             var norm_rgba: u8[>..] = [];
                             if skinbridge::normalize_java_skin_rgba(srgba, sw as i32, sh as i32, norm_rgba) && norm_rgba.len == 16384 {
-                                pmgr.players[pidx].skin_rgba.clear();
-                                for i in norm_rgba.len { pmgr.players[pidx].skin_rgba.push(norm_rgba[i]); }
-                                pmgr.players[pidx].skin_width = 64;
-                                pmgr.players[pidx].skin_height = 64;
+                                let _ = player::set_skin_rgba(pmgr, pidx, norm_rgba, 64, 64, slim);
                             }
                         }
                         if crgba.len > 0 && crgba.len <= 8192 && cw > 0 && ch > 0 {
-                            pmgr.players[pidx].cape_rgba.clear();
-                            for i in crgba.len { pmgr.players[pidx].cape_rgba.push(crgba[i]); }
-                            pmgr.players[pidx].cape_width = cw;
-                            pmgr.players[pidx].cape_height = ch;
+                            let _ = player::set_cape_rgba(pmgr, pidx, crgba, cw, ch, "");
                         }
-                        pmgr.players[pidx].skin_slim = slim;
+                        let slim_slot = player::ensure_skin_slot(pmgr, pidx);
+                        if slim_slot >= 0 {
+                            pmgr.skins[slim_slot].skin_slim = slim;
+                        }
                         var sklog: u8[>..] = [];
                         format(sklog, "Loaded Java skin for ", uname, " (val=", tval.len, ", sig=", tsig.len, ", rgba=", sw, "x", sh, ", cape=", cw, "x", ch, ")");
                         logging::info("java", sklog);
@@ -362,13 +358,14 @@ fn handle_pre_play(
                 var body: u8[>..] = [];
                 for i in 16 { body.push(pmgr.players[pidx].uuid[i]); }
                 codec::write_string(body, uname);
-                if pmgr.players[pidx].skin_tex_val.len > 0 {
+                if player::has_skin_slot(pmgr, pidx) && pmgr.skins[pmgr.players[pidx].skin_slot].skin_tex_val.len > 0 {
+                    let sslot = pmgr.players[pidx].skin_slot;
                     codec::write_i32(body, 1);
                     codec::write_string(body, "textures");
-                    codec::write_string(body, pmgr.players[pidx].skin_tex_val);
-                    if pmgr.players[pidx].skin_tex_sig.len > 0 {
+                    codec::write_string(body, pmgr.skins[sslot].skin_tex_val);
+                    if pmgr.skins[sslot].skin_tex_sig.len > 0 {
                         body.push(1);
-                        codec::write_string(body, pmgr.players[pidx].skin_tex_sig);
+                        codec::write_string(body, pmgr.skins[sslot].skin_tex_sig);
                     } else {
                         body.push(0);
                     }
