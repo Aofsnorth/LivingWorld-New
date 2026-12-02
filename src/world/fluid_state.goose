@@ -228,67 +228,56 @@ fn bubble_column_push_vy(block_id: u16, current_vy: f64, at_surface: bool) -> f6
     return current_vy;
 }
 
-// Non-solid fragile blocks washed away by flowing water/lava (torches, crops, redstone, rails, plants, carpets).
+// Vanilla FlowingFluid.canHoldFluid / canHoldAnyFluid wash-away rules:
+// - Non-solid blocks are washed away unless excluded by Vanilla (doors, signs, banners,
+//   pressure plates, ladders, sugar cane, bubble columns, portals, structure void,
+//   scaffolding, powder snow) or currently waterlogged.
+// - Specific fragile blocks that carry FLAG_SOLID in the block table (end rods, mob heads/skulls
+//   except piston_head, sulfur spikes, flower pots/potted plants, repeaters, comparators, snow
+//   layers) are also washed away, matching Vanilla Java 26.3.
 fn is_washable(id: u16) -> bool {
-    if blocks::is_air_like(id) || blocks::is_fluid(id) || blocks::is_solid(id) { return false; }
-    if id == blocks::TORCH || id == blocks::REDSTONE_TORCH || id == blocks::REDSTONE_WIRE ||
-       id == blocks::WHEAT || id == blocks::SHORT_GRASS || id == blocks::SUGAR_CANE ||
-       id == blocks::SNOW || id == blocks::RED_SHRUB {
-        return true;
+    if blocks::is_air_like(id) || blocks::is_fluid(id) || blocks::is_waterlogged(id) {
+        return false;
     }
     var name: u8[>..] = [];
     blocks::append_name(id, name);
-    return str_has_sub(name, "torch") ||
-           name == "minecraft:redstone_wire" ||
+    if !blocks::is_solid(id) {
+        if str_ends_with(name, "_door") ||
+           str_ends_with(name, "_sign") ||
+           str_ends_with(name, "_banner") ||
+           str_ends_with(name, "_pressure_plate") ||
+           name == "minecraft:ladder" ||
+           name == "minecraft:sugar_cane" ||
+           name == "minecraft:bubble_column" ||
+           name == "minecraft:nether_portal" ||
+           name == "minecraft:end_portal" ||
+           name == "minecraft:end_gateway" ||
+           name == "minecraft:structure_void" ||
+           name == "minecraft:scaffolding" ||
+           name == "minecraft:powder_snow" {
+            return false;
+        }
+        return true;
+    }
+    return name == "minecraft:end_rod" ||
+           name == "minecraft:sulfur_spike" ||
+           name == "minecraft:flower_pot" ||
+           str_has_sub(name, "potted_") ||
+           ((str_ends_with(name, "_head") || str_ends_with(name, "_skull")) && name != "minecraft:piston_head") ||
            name == "minecraft:repeater" ||
            name == "minecraft:comparator" ||
-           name == "minecraft:lever" ||
-           str_ends_with(name, "_button") ||
-           str_has_sub(name, "tripwire") ||
-           str_has_sub(name, "rail") ||
-           name == "minecraft:wheat" ||
-           name == "minecraft:carrots" ||
-           name == "minecraft:potatoes" ||
-           name == "minecraft:beetroots" ||
-           name == "minecraft:nether_wart" ||
-           str_has_sub(name, "_stem") ||
-           str_has_sub(name, "_crop") ||
-           str_ends_with(name, "_sapling") ||
-           str_ends_with(name, "_propagule") ||
-           str_ends_with(name, "_carpet") ||
-           str_has_sub(name, "flower") ||
-           str_has_sub(name, "tulip") ||
-           name == "minecraft:poppy" ||
-           name == "minecraft:dandelion" ||
-           name == "minecraft:blue_orchid" ||
-           name == "minecraft:allium" ||
-           name == "minecraft:azure_bluet" ||
-           name == "minecraft:oxeye_daisy" ||
-           name == "minecraft:lily_of_the_valley" ||
-           name == "minecraft:wither_rose" ||
-           str_has_sub(name, "fern") ||
-           str_has_sub(name, "mushroom") ||
-           str_has_sub(name, "bush") ||
-           name == "minecraft:red_shrub" ||
-           name == "minecraft:cobweb" ||
-           name == "minecraft:vine" ||
-           name == "minecraft:fire" ||
-           name == "minecraft:soul_fire" ||
-           name == "minecraft:pink_petals" ||
-           name == "minecraft:leaf_litter" ||
-           name == "minecraft:flower_pot" ||
-           str_has_sub(name, "potted_");
+           name == "minecraft:snow";
 }
 
 fn can_flow_into(id: u16, is_lava: bool) -> bool {
     if blocks::is_air_like(id) { return true; }
     if is_lava && is_lava_liquid(id) { return true; }
     if !is_lava && is_water_liquid(id) { return true; }
-    if blocks::is_replaceable(id) && !blocks::is_fluid(id) && !blocks::is_solid(id) {
+    if blocks::is_fluid(id) || blocks::is_waterlogged(id) { return false; }
+    if blocks::is_replaceable(id) && !blocks::is_solid(id) {
         return true;
     }
-    if is_washable(id) { return true; }
-    return false;
+    return is_washable(id);
 }
 
 fn is_water_hole(below: u16, is_lava: bool) -> bool {
