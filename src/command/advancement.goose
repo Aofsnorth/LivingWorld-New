@@ -94,6 +94,7 @@ fn trigger_inventory_changed(store: AdvancementStore&, username: const u8[:], ra
     if item_name == "crafting_table" || item_name == "oak_log" || item_name == "spruce_log"
         || item_name == "birch_log" || item_name == "jungle_log" || item_name == "acacia_log"
         || item_name == "dark_oak_log" || item_name == "mangrove_log" || item_name == "cherry_log"
+        || item_name == "pale_oak_log" || item_name == "poplar_log"
     {
         adv_or_bit(lo, hi, 0); // story/root
     }
@@ -140,7 +141,13 @@ fn trigger_inventory_changed(store: AdvancementStore&, username: const u8[:], ra
     if item_name == "netherite_helmet" || item_name == "netherite_chestplate"
         || item_name == "netherite_leggings" || item_name == "netherite_boots"
     {
-        adv_or_bit(lo, hi, 27); // nether/netherite_armor
+        // Vanilla Java 26.3: nether/netherite_armor requires all 4 netherite armor pieces.
+        let had_before = adv_has(store, username, "minecraft:nether/netherite_armor");
+        let _ = adv_grant_criterion(store, username, 27, item_name);
+        if !had_before && adv_has(store, username, "minecraft:nether/netherite_armor") {
+            return 1;
+        }
+        return 0;
     }
     if item_name == "wither_skeleton_skull" {
         adv_or_bit(lo, hi, 28); // nether/get_wither_skull
@@ -224,7 +231,8 @@ fn is_hostile_mob_name(mob_name: const u8[:]) -> bool {
         || mob_name == "hoglin" || mob_name == "zoglin" || mob_name == "shulker"
         || mob_name == "guardian" || mob_name == "elder_guardian" || mob_name == "silverfish"
         || mob_name == "endermite" || mob_name == "vex" || mob_name == "warden"
-        || mob_name == "wither";
+        || mob_name == "wither" || mob_name == "creaking" || mob_name == "piglin"
+        || mob_name == "zombified_piglin";
 }
 
 fn trigger_entity_killed(store: AdvancementStore&, username: const u8[:], raw_mob: const u8[:]) -> i32 {

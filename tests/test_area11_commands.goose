@@ -300,6 +300,68 @@ fn test_advancements_and_recipe_book() {
     let a_bad = command::dispatch("Steve", false, "/advancement grant Alex only minecraft:fake/adv", w, pmgr, perms);
     assert(!a_bad.ok);
 
+    // W13-P09: Bitmask clamping, pending revoke tracking, per-criterion progress, triggers, and vanilla feedback.
+    command::reset_advancements();
+    let clamped = command::adv_apply_masks(command::g_advancements, "ClampUser", ~(0 as u64), ~(0 as u64), true);
+    assert(clamped == command::ADV_COUNT as i32);
+    assert(command::adv_completed_count(command::g_advancements, "ClampUser") == command::ADV_COUNT as i32);
+    let _, _ = command::adv_take_pending(command::g_advancements, "ClampUser");
+    let rev_lo, rev_hi, ok_only = command::adv_mode_masks("only", 40);
+    assert(ok_only && command::adv_mode_count("only", 40) == 1);
+    assert(command::adv_apply_masks(command::g_advancements, "ClampUser", rev_lo, rev_hi, false) == 1);
+    assert(command::has_pending_revokes(command::g_advancements));
+    let pr_lo, pr_hi = command::adv_take_pending_revokes(command::g_advancements, "ClampUser");
+    assert(command::adv_has_bit(pr_lo, pr_hi, 40) && !command::has_pending_revokes(command::g_advancements));
+
+    // Criterion tracking: any_of (story/obtain_armor = 4) and all_of (nether/netherite_armor = 27)
+    assert(command::adv_is_valid_criterion(4, "iron_helmet"));
+    assert(!command::adv_is_valid_criterion(4, "bogus_criterion"));
+    assert(command::adv_grant_criterion(command::g_advancements, "CritUser", 4, "iron_helmet"));
+    assert(!command::adv_grant_criterion(command::g_advancements, "CritUser", 4, "iron_helmet"));
+    assert(command::adv_has(command::g_advancements, "CritUser", "story/obtain_armor"));
+    assert(command::adv_grant_criterion(command::g_advancements, "CritUser", 4, "iron_boots"));
+    assert(command::adv_revoke_criterion(command::g_advancements, "CritUser", 4, "iron_helmet"));
+    assert(command::adv_has(command::g_advancements, "CritUser", "story/obtain_armor"));
+    assert(command::adv_revoke_criterion(command::g_advancements, "CritUser", 4, "iron_boots"));
+    assert(!command::adv_has(command::g_advancements, "CritUser", "story/obtain_armor"));
+
+    // All-of netherite armor via trigger_inventory_changed (requires all 4 pieces)
+    assert(command::trigger_inventory_changed(command::g_advancements, "CritUser", "netherite_helmet") == 0);
+    assert(command::trigger_inventory_changed(command::g_advancements, "CritUser", "netherite_chestplate") == 0);
+    assert(command::trigger_inventory_changed(command::g_advancements, "CritUser", "netherite_leggings") == 0);
+    assert(!command::adv_has(command::g_advancements, "CritUser", "nether/netherite_armor"));
+    assert(command::adv_granted_criteria_count(command::g_advancements, "CritUser", 27) == 3);
+    assert(command::trigger_inventory_changed(command::g_advancements, "CritUser", "netherite_boots") == 1);
+    assert(command::adv_has(command::g_advancements, "CritUser", "nether/netherite_armor"));
+    // Revoking 1 criterion from a whole-advancement grant materializes the remaining criteria and un-completes it
+    let nlo, nhi = command::adv_bit_at(27);
+    let _ = command::adv_apply_masks(command::g_advancements, "WholeUser", nlo, nhi, true);
+    assert(command::adv_has_criterion(command::g_advancements, "WholeUser", 27, "netherite_helmet"));
+    assert(command::adv_revoke_criterion(command::g_advancements, "WholeUser", 27, "netherite_helmet"));
+    assert(!command::adv_has(command::g_advancements, "WholeUser", "nether/netherite_armor"));
+    assert(command::adv_granted_criteria_count(command::g_advancements, "WholeUser", 27) == 3);
+
+    // 26.3 Wilderness Bound / hostile mob trigger additions
+    assert(command::trigger_inventory_changed(command::g_advancements, "WbUser", "poplar_log") == 1);
+    assert(command::adv_has(command::g_advancements, "WbUser", "story/root"));
+    assert(command::trigger_entity_killed(command::g_advancements, "WbUser", "minecraft:creaking") == 2);
+    assert(command::adv_has(command::g_advancements, "WbUser", "adventure/kill_a_mob"));
+
+    // Vanilla Java 26.3 /advancement feedback formatting
+    var fb: u8[>..] = [];
+    assert(command::adv_format_feedback(fb, true, "only", 9, "", 1, 1, "Steve"));
+    assert(fb == "Granted the advancement [Diamonds!] to Steve");
+    assert(!command::adv_format_feedback(fb, true, "only", 9, "", 0, 1, "Steve"));
+    assert(fb == "Couldn't grant advancement [Diamonds!] to Steve as they already have it");
+    assert(command::adv_format_feedback(fb, false, "only", 4, "iron_helmet", 1, 1, "Alex"));
+    assert(fb == "Revoked criterion 'iron_helmet' of advancement [Suit Up] from Alex");
+    assert(!command::adv_format_feedback(fb, false, "only", 4, "iron_helmet", 0, 2, "Alex"));
+    assert(fb == "Couldn't revoke criterion 'iron_helmet' of advancement [Suit Up] from 2 players as they don't have it");
+    assert(command::adv_format_feedback(fb, true, "everything", -1, "", 126, 1, "Steve"));
+    assert(fb == "Granted 126 advancements to Steve");
+    assert(!command::adv_format_feedback(fb, false, "everything", -1, "", 0, 2, "Steve"));
+    assert(fb == "Couldn't revoke 126 advancements from 2 players as they don't have them");
+
     // Statistics tracking (PL7)
     command::reset_stats();
     command::stat_add(command::g_stats, "Steve", "minecraft:mined", "minecraft:stone", 12);
