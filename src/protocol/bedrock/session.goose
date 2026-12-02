@@ -70,10 +70,11 @@ fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) 
         let idx = s.peers[peer_idx].chunk_q_head;
         let cx = s.peers[peer_idx].chunk_q_cx[idx];
         let cz = s.peers[peer_idx].chunk_q_cz[idx];
-        let already_loaded = world::find_chunk(w, cx, cz) >= 0;
+        let dim = s.peers[peer_idx].current_dim;
+        let already_loaded = world::find_chunk_dim(w, dim, cx, cz) >= 0;
         if !already_loaded && new_gen >= BEDROCK_MAX_NEW_CHUNKS_PER_BATCH && sent > 0 { break; }
         s.peers[peer_idx].chunk_q_head++;
-        let cidx = world::ensure_chunk(w, cx, cz);
+        let cidx = world::ensure_chunk_dim(w, dim, cx, cz);
         if !already_loaded { new_gen++; }
         g_sess_lc.clear();
         bedrock_packets::encode_level_chunk_subchunk_mode(g_sess_lc, w.chunks[cidx]);

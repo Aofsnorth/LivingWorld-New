@@ -114,6 +114,7 @@ const PK_REQUEST_ABILITY:             i32 = 0xB8;
 const PK_TOAST_REQUEST:               i32 = 0xBA;
 const PK_UPDATE_ABILITIES:            i32 = 0xBB;
 const PK_REQUEST_NETWORK_SETTINGS:    i32 = 0xC1;
+const PK_SERVERBOUND_LOADING_SCREEN:  i32 = 312;
 const PK_JIGSAW_STRUCTURE_DATA:       i32 = 313;
 const PK_VOXEL_SHAPES:                i32 = 337;
 // Optional Bedrock 26.66 (Protocol 2225) packet IDs (353..360)
@@ -159,25 +160,36 @@ const TEXT_TYPE_WHISPER:      u8 = 7;
 const TEXT_TYPE_ANNOUNCEMENT: u8 = 8;
 
 // PlayerAction action type constants (Protocol 2225 / v1.26.66)
-const PLAYER_ACTION_START_BREAK:      i32 = 0;
-const PLAYER_ACTION_ABORT_BREAK:      i32 = 1;
-const PLAYER_ACTION_STOP_BREAK:       i32 = 2;
-const PLAYER_ACTION_DROP_ITEM:        i32 = 4;
-const PLAYER_ACTION_RESPAWN:          i32 = 7;
-const PLAYER_ACTION_JUMP:             i32 = 8;
-const PLAYER_ACTION_START_SPRINT:     i32 = 9;
-const PLAYER_ACTION_STOP_SPRINT:      i32 = 10;
-const PLAYER_ACTION_START_SNEAK:      i32 = 11;
-const PLAYER_ACTION_STOP_SNEAK:       i32 = 12;
-const PLAYER_ACTION_CREATIVE_DESTROY: i32 = 13;
-const PLAYER_ACTION_CRACK_BREAK:      i32 = 18;
-const PLAYER_ACTION_START_SWIM:       i32 = 21;
-const PLAYER_ACTION_STOP_SWIM:        i32 = 22;
-const PLAYER_ACTION_PREDICT_DESTROY:  i32 = 26;
-const PLAYER_ACTION_CONTINUE_DESTROY: i32 = 27;
-const PLAYER_ACTION_MISSED_SWING:     i32 = 31;
-const PLAYER_ACTION_START_FLYING:     i32 = 34;
-const PLAYER_ACTION_STOP_FLYING:      i32 = 35;
+const PLAYER_ACTION_START_BREAK:          i32 = 0;
+const PLAYER_ACTION_ABORT_BREAK:          i32 = 1;
+const PLAYER_ACTION_STOP_BREAK:           i32 = 2;
+const PLAYER_ACTION_DROP_ITEM:            i32 = 4;
+const PLAYER_ACTION_RESPAWN:              i32 = 7;
+const PLAYER_ACTION_JUMP:                 i32 = 8;
+const PLAYER_ACTION_START_SPRINT:         i32 = 9;
+const PLAYER_ACTION_STOP_SPRINT:          i32 = 10;
+const PLAYER_ACTION_START_SNEAK:          i32 = 11;
+const PLAYER_ACTION_STOP_SNEAK:           i32 = 12;
+const PLAYER_ACTION_CREATIVE_DESTROY:     i32 = 13;
+const PLAYER_ACTION_CHANGE_DIMENSION_ACK: i32 = 14;
+const PLAYER_ACTION_CRACK_BREAK:          i32 = 18;
+const PLAYER_ACTION_START_SWIM:           i32 = 21;
+const PLAYER_ACTION_STOP_SWIM:            i32 = 22;
+const PLAYER_ACTION_PREDICT_DESTROY:      i32 = 26;
+const PLAYER_ACTION_CONTINUE_DESTROY:     i32 = 27;
+const PLAYER_ACTION_MISSED_SWING:         i32 = 31;
+const PLAYER_ACTION_START_FLYING:         i32 = 34;
+const PLAYER_ACTION_STOP_FLYING:          i32 = 35;
+
+// Bedrock 26.66 (Protocol 2225) dimension wire IDs (ChangeDimension 0x3D)
+const BEDROCK_DIM_OVERWORLD: i32 = 0;
+const BEDROCK_DIM_NETHER:    i32 = 1;
+const BEDROCK_DIM_END:       i32 = 2;
+
+// ServerboundLoadingScreenPacket (312) packet type constants
+const LOADING_SCREEN_TYPE_UNKNOWN: i32 = 0;
+const LOADING_SCREEN_TYPE_START:   i32 = 1;
+const LOADING_SCREEN_TYPE_END:     i32 = 2;
 
 // LevelEvent IDs for block breaking, weather, and cracking
 const LEVEL_EVENT_DESTROY_BLOCK:       i32 = 2001;

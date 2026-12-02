@@ -210,6 +210,7 @@
 | `src/protocol/bedrock/nethernet/stun.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/types.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/play.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
+| `src/protocol/bedrock/play_dimension.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BS08` |
 | `src/protocol/bedrock/play_blocks.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/play_blocks_interact.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/play_blocks_items.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |

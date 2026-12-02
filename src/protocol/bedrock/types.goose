@@ -2,12 +2,6 @@
 // Handles RakNet Unconnected Ping/Pong MOTD, OpenConnection 1/2, FrameSet ACK,
 // ConnectedPing/Pong, ConnectionRequest/Accepted, NewIncomingConnection, and full
 // GamePacket (0xFE) Login -> ResourcePacks -> StartGame -> LevelChunk -> Play loop.
-//
-// Invariants:
-// - Retransmission ring is fixed at `RETX_SLOTS` (512, mask 511) x 1500 B per peer; split
-//   reassembly is capped at `REASM_SLOTS` (2) x `MAX_SPLIT_PARTS` (128) x `SPLIT_PART_CAP` (1500 B).
-// - Peer lifecycle flags advance monotonically (`connected -> logged_in -> rp_stack_sent ->
-//   start_game_sent -> spawned`); `PackDownload.mask` (16 x u64 = 1024 bits) bounds pack chunks.
 namespace bedrock_proto;
 
 import std;
@@ -15,9 +9,26 @@ import os;
 import binary;
 import math;
 import core.net;
+import core.auth;
+import core.version;
 import core.config;
 import core.logging;
+import gameplay.blocks;
 import gameplay.item;
+import gameplay.combat;
+import gameplay.loot;
+import entity.drops;
+import gameplay.permission;
+import command.command;
+import world.world;
+import world.redstone;
+import world.crack;
+import protocol.codec;
+import protocol.bedrock_packets;
+import protocol.bedrock.nethernet.change_dimension;
+import entity.player;
+import entity.mob;
+import entity.combat_sim;
 
 const RAKNET_MAGIC: u8[16] = [
     0x00, 0xFF, 0xFF, 0x00, 0xFE, 0xFE, 0xFE, 0xFE,
@@ -77,58 +88,62 @@ struct PackDownload {
 }
 
 struct BedrockPeer {
-    host:                 u8[..64]           = "",
-    port:                 i32                = 0,
-    mtu:                  u16                = 1400,
-    send_seq:             u32                = 0,
-    msg_idx:              u32                = 0,
-    order_idx:            u32                = 0,
-    next_split:           u16                = 0,
-    last_cx:              i32                = 0,
-    last_cz:              i32                = 0,
-    view_dist:            i32                = 4,
-    connected:            bool               = false,
-    logged_in:            bool               = false,
-    rp_stack_sent:        bool               = false,
-    start_game_sent:      bool               = false,
-    spawned:              bool               = false,
-    initial_radius_sent:  bool               = false,
-    inv_opened:           bool               = false,
-    open_window_id:       u8                 = 0,
-    open_container_type:  u8                 = 0,
-    open_bx:              i32                = 0,
-    open_by:              i32                = 0,
-    open_bz:              i32                = 0,
-    cursor_item:          item::ItemStack    = item::ItemStack {},
-    craft_grid:           item::ItemStack[9] = [item::ItemStack {}; 9],
-    created_output:       item::ItemStack    = item::ItemStack {},
-    client_uuid:          u8[16]             = [0; 16],
-    has_client_uuid:      bool               = false,
-    breaking:             bool               = false,
-    break_x:              i32                = 0,
-    break_y:              i32                = 0,
-    break_z:              i32                = 0,
-    break_ticks:          i32                = 0,
-    break_elapsed:        i32                = 0,
-    break_stage:          i32                = -1,
-    player_idx:           i64                = -1,
-    entity_id:            i32                = 0,
-    active:               bool               = true,
-    chunk_q_cx:           i32[..512]         = [],
-    chunk_q_cz:           i32[..512]         = [],
-    chunk_q_head:         i64                = 0,
-    has_auth_tick:        bool               = false,
-    last_auth_tick:       u64                = 0,
-    is_nethernet:         bool               = false,
-    nn_slot:              i64                = -1,
-    compression_enabled:  bool               = false,
-    last_recv_ns:         i64                = 0,
-    death_sent:           bool               = false,
-    pending_disconnect:   bool               = false,
-    pack_downloads:       PackDownload[..32] = [],
-    cooldown_hud_enabled: bool               = false,
-    cooldown_hud_active:  bool               = false,
-    cooldown_hud_step:    i32                = -1,
+    host:                 u8[..64]             = "",
+    port:                 i32                  = 0,
+    mtu:                  u16                  = 1400,
+    send_seq:             u32                  = 0,
+    msg_idx:              u32                  = 0,
+    order_idx:            u32                  = 0,
+    next_split:           u16                  = 0,
+    last_cx:              i32                  = 0,
+    last_cz:              i32                  = 0,
+    view_dist:            i32                  = 4,
+    connected:            bool                 = false,
+    logged_in:            bool                 = false,
+    rp_stack_sent:        bool                 = false,
+    start_game_sent:      bool                 = false,
+    spawned:              bool                 = false,
+    initial_radius_sent:  bool                 = false,
+    inv_opened:           bool                 = false,
+    open_window_id:       u8                   = 0,
+    open_container_type:  u8                   = 0,
+    open_bx:              i32                  = 0,
+    open_by:              i32                  = 0,
+    open_bz:              i32                  = 0,
+    cursor_item:          item::ItemStack      = item::ItemStack {},
+    craft_grid:           item::ItemStack[9]   = [item::ItemStack {}; 9],
+    created_output:       item::ItemStack      = item::ItemStack {},
+    client_uuid:          u8[16]               = [0; 16],
+    has_client_uuid:      bool                 = false,
+    breaking:             bool                 = false,
+    break_x:              i32                  = 0,
+    break_y:              i32                  = 0,
+    break_z:              i32                  = 0,
+    break_ticks:          i32                  = 0,
+    break_elapsed:        i32                  = 0,
+    break_stage:          i32                  = -1,
+    player_idx:           i64                  = -1,
+    entity_id:            i32                  = 0,
+    active:               bool                 = true,
+    chunk_q_cx:           i32[..512]           = [],
+    chunk_q_cz:           i32[..512]           = [],
+    chunk_q_head:         i64                  = 0,
+    has_auth_tick:        bool                 = false,
+    last_auth_tick:       u64                  = 0,
+    is_nethernet:         bool                 = false,
+    nn_slot:              i64                  = -1,
+    compression_enabled:  bool                 = false,
+    last_recv_ns:         i64                  = 0,
+    death_sent:           bool                 = false,
+    pending_disconnect:   bool                 = false,
+    pack_downloads:       PackDownload[..32]   = [],
+    cooldown_hud_enabled: bool                 = false,
+    cooldown_hud_active:  bool                 = false,
+    cooldown_hud_step:    i32                  = -1,
+    current_dim:          i32                  = world::DIM_OVERWORLD,
+    dim_change:           ChangeDimensionState = ChangeDimensionState {},
+    portal_ticks:         i32                  = 0,
+    portal_cooldown:      i32                  = 0,
 }
 
 struct BedrockBlockRelay {
