@@ -54,12 +54,26 @@ fn is_stem_name(name: const u8[:]) -> bool {
     return name == "minecraft:melon_stem" || name == "minecraft:pumpkin_stem";
 }
 
+// Vanilla BlockTags.MAINTAINS_FARMLAND (Java 26.3): dry farmland beneath these never reverts to dirt.
 fn is_farmland_maintaining_crop(name: const u8[:]) -> bool {
     return is_crop_name(name) || is_stem_name(name) ||
            name == "minecraft:attached_melon_stem" ||
            name == "minecraft:attached_pumpkin_stem" ||
            name == "minecraft:torchflower_crop" ||
-           name == "minecraft:pitcher_crop";
+           name == "minecraft:torchflower" ||
+           name == "minecraft:pitcher_crop" ||
+           name == "minecraft:pitcher_plant";
+}
+
+// Vanilla FarmBlock.canSurvive: solid blocks above turn farmland to dirt, except fence gates and moving pistons.
+fn is_farmland_solid_blocker(id: u16) -> bool {
+    if !blocks::is_solid(id) { return false; }
+    var aname: u8[>..] = [];
+    blocks::append_name(id, aname);
+    if ends_with(aname, "_fence_gate") || aname == "minecraft:moving_piston" {
+        return false;
+    }
+    return true;
 }
 
 fn is_fruit_soil(name: const u8[:]) -> bool {
@@ -164,7 +178,7 @@ fn tick_farmland(w: world::World&, x: i32, y: i32, z: i32) -> bool {
     let id, ok = world::get_block_if_loaded(w, x, y, z);
     if !ok || !is_farmland_state(id) { return false; }
     let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
-    if aok && blocks::is_solid(above) {
+    if aok && is_farmland_solid_blocker(above) {
         world::set_block(w, x, y, z, blocks::DIRT);
         return true;
     }
@@ -378,6 +392,9 @@ fn tick_crop(w: world::World&, r: rng&, x: i32, y: i32, z: i32, bname: const u8[
     if attached_id < 0 { return false; }
 
     world::set_block(w, tx, y, tz, fruit_id);
+    if is_farmland_state(soil) {
+        let _ = turn_farmland_to_dirt(w, tx, y - 1, tz);
+    }
     world::set_block(w, x, y, z, attached_id as u16);
     return true;
 }
