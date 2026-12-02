@@ -110,61 +110,62 @@ fn tick_primed_tnt(
     var detonated: i32 = 0;
     let initial_len = store.items.len;
     var i: i64 = 0;
-    while i < initial_len {
-        if !store.items[i].alive {
+    while i < initial_len && i < store.items.len {
+        let t .= store.items[i];
+        if !t.alive {
             i++;
             continue;
         }
         // 1. Gravity
-        store.items[i].vy -= TNT_GRAVITY;
+        t.vy -= TNT_GRAVITY;
 
         // 2. Axis-separated solid-block AABB collision (Y, X, Z)
-        let ny = store.items[i].y + store.items[i].vy;
-        if tnt_aabb_hits_solid(w, store.items[i].x, ny, store.items[i].z) {
-            if store.items[i].vy < 0.0 {
+        let ny = t.y + t.vy;
+        if tnt_aabb_hits_solid(w, t.x, ny, t.z) {
+            if t.vy < 0.0 {
                 let landed_y = floor(ny) + 1.0;
-                if !tnt_aabb_hits_solid(w, store.items[i].x, landed_y, store.items[i].z) {
-                    store.items[i].y = landed_y;
+                if !tnt_aabb_hits_solid(w, t.x, landed_y, t.z) {
+                    t.y = landed_y;
                 }
-                store.items[i].on_ground = true;
+                t.on_ground = true;
             }
-            store.items[i].vy = 0.0;
+            t.vy = 0.0;
         } else {
-            store.items[i].y = ny;
-            store.items[i].on_ground = false;
+            t.y = ny;
+            t.on_ground = false;
         }
 
-        let nx = store.items[i].x + store.items[i].vx;
-        if tnt_aabb_hits_solid(w, nx, store.items[i].y, store.items[i].z) {
-            store.items[i].vx = 0.0;
+        let nx = t.x + t.vx;
+        if tnt_aabb_hits_solid(w, nx, t.y, t.z) {
+            t.vx = 0.0;
         } else {
-            store.items[i].x = nx;
+            t.x = nx;
         }
 
-        let nz = store.items[i].z + store.items[i].vz;
-        if tnt_aabb_hits_solid(w, store.items[i].x, store.items[i].y, nz) {
-            store.items[i].vz = 0.0;
+        let nz = t.z + t.vz;
+        if tnt_aabb_hits_solid(w, t.x, t.y, nz) {
+            t.vz = 0.0;
         } else {
-            store.items[i].z = nz;
+            t.z = nz;
         }
 
         // 3. Air drag & ground friction
-        store.items[i].vx *= TNT_AIR_DRAG;
-        store.items[i].vy *= TNT_AIR_DRAG;
-        store.items[i].vz *= TNT_AIR_DRAG;
-        if store.items[i].on_ground {
-            store.items[i].vx *= TNT_GROUND_FRICTION;
-            store.items[i].vz *= TNT_GROUND_FRICTION;
-            store.items[i].vy *= -0.5;
+        t.vx *= TNT_AIR_DRAG;
+        t.vy *= TNT_AIR_DRAG;
+        t.vz *= TNT_AIR_DRAG;
+        if t.on_ground {
+            t.vx *= TNT_GROUND_FRICTION;
+            t.vz *= TNT_GROUND_FRICTION;
+            t.vy *= -0.5;
         }
 
         // 4. Fuse countdown & detonation
-        store.items[i].fuse_ticks--;
-        if store.items[i].fuse_ticks <= 0 {
-            let ex = store.items[i].x;
-            let ey = store.items[i].y + 0.0625;
-            let ez = store.items[i].z;
-            store.items[i].alive = false;
+        t.fuse_ticks--;
+        if t.fuse_ticks <= 0 {
+            let ex = t.x;
+            let ey = t.y + 0.0625;
+            let ez = t.z;
+            t.alive = false;
             let res = explode_detailed(w, pmgr, mstore, ex, ey, ez, TNT_POWER, true);
             for tnt_hit in res.tnt_ignitions {
                 let _ = spawn_primed_tnt_chain(store, w, tnt_hit.x, tnt_hit.y, tnt_hit.z);

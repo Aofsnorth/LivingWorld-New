@@ -54,14 +54,19 @@ fn md5(data: const u8[:]) -> u8[16] {
     var d0: u32 = 0x10325476;
 
     var off: i64 = 0;
-    while off < msg.len {
+    while off + 64 <= msg.len {
         var m: u32[16] = [0; 16];
         for j in 16 {
-            let p = off + j * 4;
-            m[j] = msg[p]
-                 | ((msg[p + 1] as u32) << 8)
-                 | ((msg[p + 2] as u32) << 16)
-                 | ((msg[p + 3] as u32) << 24);
+            let p0 = off + j * 4;
+            let p1 = p0 + 1;
+            let p2 = p0 + 2;
+            let p3 = p0 + 3;
+            if p0 >= 0 && p1 >= 0 && p2 >= 0 && p3 >= 0 && p0 < msg.len && p1 < msg.len && p2 < msg.len && p3 < msg.len {
+                m[j] = msg[p0]
+                     | ((msg[p1] as u32) << 8)
+                     | ((msg[p2] as u32) << 16)
+                     | ((msg[p3] as u32) << 24);
+            }
         }
 
         var a = a0;
@@ -123,12 +128,12 @@ fn offline_uuid(username: const u8[:]) -> u8[16] {
 }
 
 fn format_uuid(u: const u8[16], out: u8[>..]&) {
-    let hex = "0123456789abcdef";
+    let hex: u8[16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'];
     for i in 16 {
         if i == 4 || i == 6 || i == 8 || i == 10 {
             out.push('-');
         }
-        out.push(hex[(u[i] >> 4) & 0x0F]);
-        out.push(hex[u[i] & 0x0F]);
+        out.push(hex[((u[i] >> 4) & 0x0F) as i64]);
+        out.push(hex[(u[i] & 0x0F) as i64]);
     }
 }

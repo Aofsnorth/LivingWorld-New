@@ -32,70 +32,75 @@ fn is_raining_at(w: world::World&, x: f64, y: f64, z: f64) -> bool {
 }
 
 fn sunburn_system(s: Store&, idx: i64, def: MobDef, w: world::World&, is_day: bool) -> bool {
-    let fx = floor(s.mobs[idx].x) as i32;
-    let fy = floor(s.mobs[idx].y) as i32;
-    let fz = floor(s.mobs[idx].z) as i32;
+    if idx < 0 || idx >= s.mobs.len { return false; }
+    let m .= s.mobs[idx];
+    let fx = floor(m.x) as i32;
+    let fy = floor(m.y) as i32;
+    let fz = floor(m.z) as i32;
     let wet = is_block_wet(world::get_block(w, fx, fy, fz))
         || is_block_wet(world::get_block(w, fx, fy + 1, fz))
-        || is_raining_at(w, s.mobs[idx].x, s.mobs[idx].y, s.mobs[idx].z);
+        || is_raining_at(w, m.x, m.y, m.z);
     if wet {
-        if !def.fire_immune && s.mobs[idx].fire_ticks > 0 {
-            s.mobs[idx].fire_ticks = 0;
-            s.mobs[idx].burn_tick = 0;
+        if !def.fire_immune && m.fire_ticks > 0 {
+            m.fire_ticks = 0;
+            m.burn_tick = 0;
         }
         return false;
     }
     if !def.burns_in_daylight || def.fire_immune || !is_day { return false; }
-    if s.mobs[idx].has_helmet { return false; }
-    if !is_sky_exposed(w, s.mobs[idx].x, s.mobs[idx].y, s.mobs[idx].z) { return false; }
+    if m.has_helmet { return false; }
+    if !is_sky_exposed(w, m.x, m.y, m.z) { return false; }
 
-    if s.mobs[idx].fire_ticks < 60 { s.mobs[idx].fire_ticks = 60; }
+    if m.fire_ticks < 60 { m.fire_ticks = 60; }
     return false;
 }
 
 // Vanilla lava contact (4.0 HP every 10t via invuln_ticks + 300t fire) and general fire burn (1.0 HP every 20t).
 fn lava_and_fire_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
-    if def.fire_immune { return false; }
-    let fx = floor(s.mobs[idx].x) as i32;
-    let fy = floor(s.mobs[idx].y) as i32;
-    let fz = floor(s.mobs[idx].z) as i32;
+    if def.fire_immune || idx < 0 || idx >= s.mobs.len { return false; }
+    let m .= s.mobs[idx];
+    let fx = floor(m.x) as i32;
+    let fy = floor(m.y) as i32;
+    let fz = floor(m.z) as i32;
     let in_lava = blocks::is_lava(world::get_block(w, fx, fy, fz))
-        || blocks::is_lava(world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz));
+        || blocks::is_lava(world::get_block(w, fx, floor(m.y + 0.4) as i32, fz));
     if in_lava {
-        if s.mobs[idx].fire_ticks < LAVA_FIRE_TICKS {
-            s.mobs[idx].fire_ticks = LAVA_FIRE_TICKS;
+        if m.fire_ticks < LAVA_FIRE_TICKS {
+            m.fire_ticks = LAVA_FIRE_TICKS;
         }
-        if s.mobs[idx].invuln_ticks == 0 {
+        if m.invuln_ticks == 0 {
             let _ = damage_mob(s, idx, LAVA_DAMAGE);
-            if !s.mobs[idx].alive { return true; }
+            if !m.alive { return true; }
         }
     }
-    if s.mobs[idx].fire_ticks > 0 {
-        s.mobs[idx].burn_tick++;
-        if s.mobs[idx].burn_tick >= 20 {
-            s.mobs[idx].burn_tick = 0;
-            s.mobs[idx].health -= 1.0;
-            s.mobs[idx].hurt_ticks = 10;
-            if s.mobs[idx].health <= 0.0 {
-                s.mobs[idx].health = 0.0;
-                s.mobs[idx].alive = false;
-                s.mobs[idx].despawn = true;
+    if m.fire_ticks > 0 {
+        m.burn_tick++;
+        if m.burn_tick >= 20 {
+            m.burn_tick = 0;
+            m.health -= 1.0;
+            m.hurt_ticks = 10;
+            if m.health <= 0.0 {
+                m.health = 0.0;
+                m.alive = false;
+                m.despawn = true;
                 release_mob_path(s, idx);
-                push_sound(s, s.mobs[idx], def, sound::SoundKind.Death, 1.0, 1.0);
+                push_sound(s, m, def, sound::SoundKind.Death, 1.0, 1.0);
                 return true;
             }
-            push_sound(s, s.mobs[idx], def, sound::SoundKind.Hurt, 1.0, 1.0);
+            push_sound(s, m, def, sound::SoundKind.Hurt, 1.0, 1.0);
         }
     } else {
-        s.mobs[idx].burn_tick = 0;
+        m.burn_tick = 0;
     }
     return false;
 }
 
 // Enderman random safe teleport (up to 32 attempts within +/-16..32 blocks XZ, requiring 3 blocks of dry clearance).
 fn teleport_enderman_random(s: Store&, idx: i64, w: world::World&, r: rng&) -> bool {
-    let ox = floor(s.mobs[idx].x) as i32;
-    let oz = floor(s.mobs[idx].z) as i32;
+    if idx < 0 || idx >= s.mobs.len { return false; }
+    let m .= s.mobs[idx];
+    let ox = floor(m.x) as i32;
+    let oz = floor(m.z) as i32;
     for attempt in 32 {
         let radius: i32 = if attempt < 16 { 32 } else { 16 };
         let span = radius * 2 + 1;
@@ -111,14 +116,14 @@ fn teleport_enderman_random(s: Store&, idx: i64, w: world::World&, r: rng&) -> b
         if blocks::is_solid(b0) || blocks::is_solid(b1) || blocks::is_solid(b2) { continue; }
         if blocks::is_fluid(b0) || blocks::is_fluid(b1) || blocks::is_fluid(b2) { continue; }
         if is_block_wet(b0) || is_block_wet(b1) || is_block_wet(b2) { continue; }
-        s.mobs[idx].x = tx + 0.5;
-        s.mobs[idx].y = sy + 1;
-        s.mobs[idx].z = tz + 0.5;
-        s.mobs[idx].vx = 0.0;
-        s.mobs[idx].vy = 0.0;
-        s.mobs[idx].vz = 0.0;
-        s.mobs[idx].on_ground = true;
-        s.mobs[idx].fall_distance = 0.0;
+        m.x = tx + 0.5;
+        m.y = sy + 1;
+        m.z = tz + 0.5;
+        m.vx = 0.0;
+        m.vy = 0.0;
+        m.vz = 0.0;
+        m.on_ground = true;
+        m.fall_distance = 0.0;
         release_mob_path(s, idx);
         return true;
     }
@@ -134,37 +139,38 @@ fn try_enderman_dodge_projectile(s: Store&, mob_idx: i64, w: world::World&, r: r
 
 // Vanilla water-sensitive mobs (Blaze, Enderman, Snow Golem) take 1.0 HP every 10 ticks (0.5s) in water or rain.
 fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rng&) -> bool {
-    if !def.water_sensitive { return false; }
-    let fx = floor(s.mobs[idx].x) as i32;
-    let fy = floor(s.mobs[idx].y) as i32;
-    let fz = floor(s.mobs[idx].z) as i32;
+    if !def.water_sensitive || idx < 0 || idx >= s.mobs.len { return false; }
+    let m .= s.mobs[idx];
+    let fx = floor(m.x) as i32;
+    let fy = floor(m.y) as i32;
+    let fz = floor(m.z) as i32;
     var wet = is_block_wet(world::get_block(w, fx, fy, fz))
         || is_block_wet(world::get_block(w, fx, fy + 1, fz));
     if !wet && def.height >= 2.0 {
         wet = is_block_wet(world::get_block(w, fx, fy + 2, fz));
     }
     if !wet {
-        wet = is_raining_at(w, s.mobs[idx].x, s.mobs[idx].y, s.mobs[idx].z);
+        wet = is_raining_at(w, m.x, m.y, m.z);
     }
     if !wet {
-        s.mobs[idx].water_dmg_tick = 0;
+        m.water_dmg_tick = 0;
         return false;
     }
-    s.mobs[idx].water_dmg_tick++;
-    if s.mobs[idx].water_dmg_tick >= WATER_DAMAGE_TICKS {
-        s.mobs[idx].water_dmg_tick = 0;
-        s.mobs[idx].health -= 1.0;
-        s.mobs[idx].hurt_ticks = 10;
-        if s.mobs[idx].health <= 0.0 {
-            s.mobs[idx].health = 0.0;
-            s.mobs[idx].alive = false;
-            s.mobs[idx].despawn = true;
+    m.water_dmg_tick++;
+    if m.water_dmg_tick >= WATER_DAMAGE_TICKS {
+        m.water_dmg_tick = 0;
+        m.health -= 1.0;
+        m.hurt_ticks = 10;
+        if m.health <= 0.0 {
+            m.health = 0.0;
+            m.alive = false;
+            m.despawn = true;
             release_mob_path(s, idx);
-            push_sound(s, s.mobs[idx], def, sound::SoundKind.Death, 1.0, 1.0);
+            push_sound(s, m, def, sound::SoundKind.Death, 1.0, 1.0);
             return true;
         }
-        push_sound(s, s.mobs[idx], def, sound::SoundKind.Hurt, 1.0, 1.0);
-        if s.mobs[idx].species == MOB_ENDERMAN {
+        push_sound(s, m, def, sound::SoundKind.Hurt, 1.0, 1.0);
+        if m.species == MOB_ENDERMAN {
             let _ = teleport_enderman_random(s, idx, w, r);
         }
     }
@@ -173,14 +179,16 @@ fn water_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&, r: rn
 
 // Vanilla Cactus contact damage: any living mob touching a cactus takes 1.0 HP every 10 ticks (invuln_ticks).
 fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
-    if s.mobs[idx].invuln_ticks > 0 { return false; }
+    if idx < 0 || idx >= s.mobs.len { return false; }
+    let m .= s.mobs[idx];
+    if m.invuln_ticks > 0 { return false; }
     let hw = def.width * 0.5 + 0.08;
-    let min_x = floor(s.mobs[idx].x - hw) as i32;
-    let max_x = floor(s.mobs[idx].x + hw) as i32;
-    let min_y = floor(s.mobs[idx].y - 0.08) as i32;
-    let max_y = floor(s.mobs[idx].y + def.height) as i32;
-    let min_z = floor(s.mobs[idx].z - hw) as i32;
-    let max_z = floor(s.mobs[idx].z + hw) as i32;
+    let min_x = floor(m.x - hw) as i32;
+    let max_x = floor(m.x + hw) as i32;
+    let min_y = floor(m.y - 0.08) as i32;
+    let max_y = floor(m.y + def.height) as i32;
+    let min_z = floor(m.z - hw) as i32;
+    let max_z = floor(m.z + hw) as i32;
     var touching = false;
     var bx = min_x;
     while bx <= max_x && !touching {
@@ -200,7 +208,7 @@ fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> b
     }
     if !touching { return false; }
     let _ = damage_mob(s, idx, 1.0);
-    return !s.mobs[idx].alive;
+    return !m.alive;
 }
 
 // Vanilla natural despawn distances: >128 blocks immediate, >32 blocks random after 600 idle ticks.

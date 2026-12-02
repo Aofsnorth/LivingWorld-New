@@ -154,6 +154,7 @@ fn is_fall_immune(def: MobDef) -> bool {
 }
 
 fn finish_mob_landing(s: Store&, idx: i64, def: MobDef, w: world::World&, land_y: f64, prev_y: f64) -> bool {
+    if idx < 0 || idx >= s.mobs.len { return false; }
     if prev_y > land_y {
         s.mobs[idx].fall_distance += prev_y - land_y;
     }
@@ -179,6 +180,7 @@ fn finish_mob_landing(s: Store&, idx: i64, def: MobDef, w: world::World&, land_y
         return false;
     }
     let _ = damage_mob(s, idx, dmg);
+    if idx >= s.mobs.len { return true; }
     return !s.mobs[idx].alive;
 }
 
@@ -195,213 +197,215 @@ fn mob_step_height(def: MobDef) -> f64 {
 }
 
 fn apply_gravity(s: Store&, idx: i64, def: MobDef, w: world::World&) -> bool {
-    let fx = floor(s.mobs[idx].x) as i32;
-    let fy = floor(s.mobs[idx].y) as i32;
-    let fz = floor(s.mobs[idx].z) as i32;
+    if idx < 0 || idx >= s.mobs.len { return false; }
+    let m .= s.mobs[idx];
+    let fx = floor(m.x) as i32;
+    let fy = floor(m.y) as i32;
+    let fz = floor(m.z) as i32;
     let feet_blk = world::get_block(w, fx, fy, fz);
-    let mid_blk = world::get_block(w, fx, floor(s.mobs[idx].y + 0.4) as i32, fz);
+    let mid_blk = world::get_block(w, fx, floor(m.y + 0.4) as i32, fz);
     let in_water = is_block_wet(feet_blk) || is_block_wet(mid_blk);
     let in_lava = !in_water && (blocks::is_lava(feet_blk) || blocks::is_lava(mid_blk));
 
     if def.movement_mode == MOVE_FLY {
         if in_water {
-            s.mobs[idx].fall_distance = 0.0;
+            m.fall_distance = 0.0;
             if def.water_sensitive {
                 // Blaze in water experiences drag and does not instantly rocket out before water damage applies.
-                s.mobs[idx].vy = s.mobs[idx].vy * WATER_DRAG - 0.01;
-                if s.mobs[idx].vy < -0.08 { s.mobs[idx].vy = -0.08; }
-                if s.mobs[idx].vy > 0.08 { s.mobs[idx].vy = 0.08; }
-                let next_y = s.mobs[idx].y + s.mobs[idx].vy;
+                m.vy = m.vy * WATER_DRAG - 0.01;
+                if m.vy < -0.08 { m.vy = -0.08; }
+                if m.vy > 0.08 { m.vy = 0.08; }
+                let next_y = m.y + m.vy;
                 let check_y = floor(next_y) as i32;
-                if s.mobs[idx].vy <= 0.0 && solid_at_footprint(w, s.mobs[idx].x, check_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
-                    s.mobs[idx].y = check_y + 1;
-                    s.mobs[idx].vy = 0.0;
-                    s.mobs[idx].on_ground = true;
+                if m.vy <= 0.0 && solid_at_footprint(w, m.x, check_y, m.z, MOB_HALF_WIDTH) {
+                    m.y = check_y + 1;
+                    m.vy = 0.0;
+                    m.on_ground = true;
                 } else {
-                    s.mobs[idx].y = next_y;
-                    s.mobs[idx].on_ground = false;
+                    m.y = next_y;
+                    m.on_ground = false;
                 }
                 return false;
             }
             // Non-water-sensitive flyers (Phantom/Bee) lift gently out of water.
-            s.mobs[idx].y += 0.06;
-            s.mobs[idx].vy = 0.0;
-            s.mobs[idx].on_ground = false;
+            m.y += 0.06;
+            m.vy = 0.0;
+            m.on_ground = false;
             return false;
         }
         // Flying mobs (Phantom/Blaze/Bee) control vertical position directly without gravity.
         // Only enforce minimum hover altitude when idle so pursuing bees/phantoms can swoop to ground targets.
-        if s.mobs[idx].target_entity_id < 0 {
+        if m.target_entity_id < 0 {
             let sy = world::surface_y(w, fx, fz) + 1;
             let min_alt = (sy as f64) + 1.5;
-            if s.mobs[idx].y < min_alt {
-                s.mobs[idx].y += 0.08;
+            if m.y < min_alt {
+                m.y += 0.08;
             }
         }
-        s.mobs[idx].vy = 0.0;
-        s.mobs[idx].on_ground = false;
-        s.mobs[idx].fall_distance = 0.0;
+        m.vy = 0.0;
+        m.on_ground = false;
+        m.fall_distance = 0.0;
         return false;
     }
 
     if in_water {
-        s.mobs[idx].fall_distance = 0.0;
-        if !def.fire_immune && s.mobs[idx].fire_ticks > 0 {
-            s.mobs[idx].fire_ticks = 0;
-            s.mobs[idx].burn_tick = 0;
+        m.fall_distance = 0.0;
+        if !def.fire_immune && m.fire_ticks > 0 {
+            m.fire_ticks = 0;
+            m.burn_tick = 0;
         }
-        s.mobs[idx].vx *= WATER_DRAG;
-        s.mobs[idx].vz *= WATER_DRAG;
-        s.mobs[idx].vy *= WATER_DRAG;
+        m.vx *= WATER_DRAG;
+        m.vz *= WATER_DRAG;
+        m.vy *= WATER_DRAG;
         if def.movement_mode == MOVE_SWIM {
             // Aquatic mobs swim smoothly in 3D underwater with minimal drift and never bounce out of water.
-            s.mobs[idx].vy -= 0.004;
-            if s.mobs[idx].vy < -0.12 { s.mobs[idx].vy = -0.12; }
-            if s.mobs[idx].vy > 0.12 { s.mobs[idx].vy = 0.12; }
+            m.vy -= 0.004;
+            if m.vy < -0.12 { m.vy = -0.12; }
+            if m.vy > 0.12 { m.vy = 0.12; }
         } else if !def.can_float || def.species_id == MOB_IRON_GOLEM {
             // Iron Golems sink to the underwater floor and walk along it without floating or drowning.
-            s.mobs[idx].vy -= 0.03;
-            if s.mobs[idx].vy < -0.16 { s.mobs[idx].vy = -0.16; }
+            m.vy -= 0.03;
+            if m.vy < -0.16 { m.vy = -0.16; }
         } else {
             // Vanilla water gravity (-0.02/tick) & drag (0.8); FloatGoal supplies +0.04 upward impulse capped at 0.16.
-            s.mobs[idx].vy -= WATER_GRAVITY;
-            if s.mobs[idx].vy < -0.12 { s.mobs[idx].vy = -0.12; }
-            if s.mobs[idx].vy > WATER_SWIM_MAX_VY { s.mobs[idx].vy = WATER_SWIM_MAX_VY; }
+            m.vy -= WATER_GRAVITY;
+            if m.vy < -0.12 { m.vy = -0.12; }
+            if m.vy > WATER_SWIM_MAX_VY { m.vy = WATER_SWIM_MAX_VY; }
         }
         // Soul Sand (upward) & Magma Block (downward) bubble column forces
         if blocks::is_bubble_up(feet_blk) || blocks::is_bubble_up(mid_blk) {
-            let above_air = !is_block_wet(world::get_block(w, fx, floor(s.mobs[idx].y + def.height) as i32, fz));
+            let above_air = !is_block_wet(world::get_block(w, fx, floor(m.y + def.height) as i32, fz));
             let max_up: f64 = if above_air { 0.72 } else { 0.55 };
-            s.mobs[idx].vy += 0.08;
-            if s.mobs[idx].vy > max_up { s.mobs[idx].vy = max_up; }
+            m.vy += 0.08;
+            if m.vy > max_up { m.vy = max_up; }
         } else if blocks::is_bubble_drag(feet_blk) || blocks::is_bubble_drag(mid_blk) {
-            s.mobs[idx].vy -= 0.06;
-            if s.mobs[idx].vy < -0.35 { s.mobs[idx].vy = -0.35; }
+            m.vy -= 0.06;
+            if m.vy < -0.35 { m.vy = -0.35; }
         }
-        var next_y = s.mobs[idx].y + s.mobs[idx].vy;
+        var next_y = m.y + m.vy;
         // Aquatic mobs stay submerged instead of bouncing above the water surface.
-        if def.movement_mode == MOVE_SWIM && s.mobs[idx].vy > 0.0 {
+        if def.movement_mode == MOVE_SWIM && m.vy > 0.0 {
             let surf_check_y = floor(next_y + def.height * 0.5) as i32;
             if !is_block_wet(world::get_block(w, fx, surf_check_y, fz)) {
-                s.mobs[idx].vy = 0.0;
-                next_y = s.mobs[idx].y;
+                m.vy = 0.0;
+                next_y = m.y;
             }
         }
         // Prevent swimming upward into solid ceilings.
-        if s.mobs[idx].vy > 0.0 {
+        if m.vy > 0.0 {
             let head_y = floor(next_y + def.height - 0.1) as i32;
-            if head_y > fy && solid_at_footprint(w, s.mobs[idx].x, head_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
-                s.mobs[idx].vy = 0.0;
-                next_y = s.mobs[idx].y;
+            if head_y > fy && solid_at_footprint(w, m.x, head_y, m.z, MOB_HALF_WIDTH) {
+                m.vy = 0.0;
+                next_y = m.y;
             }
         }
-        if s.mobs[idx].vy <= 0.0 {
+        if m.vy <= 0.0 {
             let check_y = floor(next_y) as i32;
-            if solid_at_footprint(w, s.mobs[idx].x, check_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
-                s.mobs[idx].y = check_y + 1;
-                s.mobs[idx].vy = 0.0;
-                s.mobs[idx].on_ground = true;
+            if solid_at_footprint(w, m.x, check_y, m.z, MOB_HALF_WIDTH) {
+                m.y = check_y + 1;
+                m.vy = 0.0;
+                m.on_ground = true;
                 return false;
             }
         }
-        s.mobs[idx].y = next_y;
-        s.mobs[idx].on_ground = false;
+        m.y = next_y;
+        m.on_ground = false;
         return false;
     }
 
     if in_lava {
         // Vanilla LivingEntity.travelInLava: lava halves fall_distance each tick, applies 0.5 drag & -0.02 gravity.
-        s.mobs[idx].fall_distance *= 0.5;
-        s.mobs[idx].vx *= LAVA_DRAG;
-        s.mobs[idx].vz *= LAVA_DRAG;
-        s.mobs[idx].vy = s.mobs[idx].vy * LAVA_DRAG - LAVA_GRAVITY;
-        if s.mobs[idx].vy < -0.16 { s.mobs[idx].vy = -0.16; }
-        if s.mobs[idx].vy > 0.16 { s.mobs[idx].vy = 0.16; }
-        var next_y = s.mobs[idx].y + s.mobs[idx].vy;
-        if s.mobs[idx].vy > 0.0 {
+        m.fall_distance *= 0.5;
+        m.vx *= LAVA_DRAG;
+        m.vz *= LAVA_DRAG;
+        m.vy = m.vy * LAVA_DRAG - LAVA_GRAVITY;
+        if m.vy < -0.16 { m.vy = -0.16; }
+        if m.vy > 0.16 { m.vy = 0.16; }
+        var next_y = m.y + m.vy;
+        if m.vy > 0.0 {
             let head_y = floor(next_y + def.height - 0.1) as i32;
-            if head_y > fy && solid_at_footprint(w, s.mobs[idx].x, head_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
-                s.mobs[idx].vy = 0.0;
-                next_y = s.mobs[idx].y;
+            if head_y > fy && solid_at_footprint(w, m.x, head_y, m.z, MOB_HALF_WIDTH) {
+                m.vy = 0.0;
+                next_y = m.y;
             }
         }
-        if s.mobs[idx].vy <= 0.0 {
+        if m.vy <= 0.0 {
             let check_y = floor(next_y) as i32;
-            if solid_at_footprint(w, s.mobs[idx].x, check_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
-                s.mobs[idx].y = check_y + 1;
-                s.mobs[idx].vy = 0.0;
-                s.mobs[idx].on_ground = true;
+            if solid_at_footprint(w, m.x, check_y, m.z, MOB_HALF_WIDTH) {
+                m.y = check_y + 1;
+                m.vy = 0.0;
+                m.on_ground = true;
                 return false;
             }
         }
-        s.mobs[idx].y = next_y;
-        s.mobs[idx].on_ground = false;
+        m.y = next_y;
+        m.on_ground = false;
         return false;
     }
 
     if blocks::is_fall_reset(feet_blk) {
-        s.mobs[idx].fall_distance = 0.0;
+        m.fall_distance = 0.0;
     }
 
     if def.movement_mode == MOVE_HOVER {
         // Ghast gently hovers above terrain with reduced vertical drift.
         let sy = world::surface_y(w, fx, fz) + 1;
         let desired_y = (sy as f64) + 4.0;
-        if s.mobs[idx].y < desired_y { s.mobs[idx].vy += 0.02; } else { s.mobs[idx].vy -= 0.02; }
-        if s.mobs[idx].vy > 0.08 { s.mobs[idx].vy = 0.08; }
-        if s.mobs[idx].vy < -0.08 { s.mobs[idx].vy = -0.08; }
-        s.mobs[idx].y += s.mobs[idx].vy;
-        s.mobs[idx].on_ground = false;
-        s.mobs[idx].fall_distance = 0.0;
+        if m.y < desired_y { m.vy += 0.02; } else { m.vy -= 0.02; }
+        if m.vy > 0.08 { m.vy = 0.08; }
+        if m.vy < -0.08 { m.vy = -0.08; }
+        m.y += m.vy;
+        m.on_ground = false;
+        m.fall_distance = 0.0;
         return false;
     }
 
-    let prev_y = s.mobs[idx].y;
+    let prev_y = m.y;
     // Vanilla Chicken slow-fall flapping: cap downward speed at -0.12 blocks/tick.
-    if def.species_id == MOB_CHICKEN && s.mobs[idx].vy < -0.12 {
-        s.mobs[idx].vy = -0.12;
+    if def.species_id == MOB_CHICKEN && m.vy < -0.12 {
+        m.vy = -0.12;
     }
-    s.mobs[idx].y += s.mobs[idx].vy;
+    m.y += m.vy;
     // Vanilla LivingEntity.travelInAir: gravity -0.08 followed by 0.98 vertical air drag (terminal vy = -3.92).
-    s.mobs[idx].vy = (s.mobs[idx].vy - AIR_GRAVITY) * AIR_DRAG_Y;
+    m.vy = (m.vy - AIR_GRAVITY) * AIR_DRAG_Y;
 
-    let new_head_y = (floor(s.mobs[idx].y) as i32) + 1;
-    if s.mobs[idx].vy > 0.0 && new_head_y > fy + 1 && solid_at_footprint(w, s.mobs[idx].x, new_head_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
-        s.mobs[idx].vy = 0.0;
-        s.mobs[idx].y = prev_y;
+    let new_head_y = (floor(m.y) as i32) + 1;
+    if m.vy > 0.0 && new_head_y > fy + 1 && solid_at_footprint(w, m.x, new_head_y, m.z, MOB_HALF_WIDTH) {
+        m.vy = 0.0;
+        m.y = prev_y;
     }
 
-    if s.mobs[idx].vy <= 0.0 {
+    if m.vy <= 0.0 {
         var start_y = floor(prev_y) as i32;
-        let end_y = floor(s.mobs[idx].y) as i32;
+        let end_y = floor(m.y) as i32;
         if end_y > start_y { start_y = end_y; }
         var check_y = start_y;
         while check_y >= end_y {
-            if solid_at_footprint(w, s.mobs[idx].x, check_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
+            if solid_at_footprint(w, m.x, check_y, m.z, MOB_HALF_WIDTH) {
                 return finish_mob_landing(s, idx, def, w, check_y + 1, prev_y);
             }
             check_y--;
         }
         let below_y = end_y - 1;
-        if s.mobs[idx].y <= end_y + 0.0001 && solid_at_footprint(w, s.mobs[idx].x, below_y, s.mobs[idx].z, MOB_HALF_WIDTH) {
+        if m.y <= end_y + 0.0001 && solid_at_footprint(w, m.x, below_y, m.z, MOB_HALF_WIDTH) {
             return finish_mob_landing(s, idx, def, w, below_y + 1, prev_y);
         }
     }
 
-    if s.mobs[idx].y < chunk::MIN_Y {
-        s.mobs[idx].y = chunk::MIN_Y;
-        s.mobs[idx].vy = 0.0;
-        s.mobs[idx].on_ground = true;
-        s.mobs[idx].fall_distance = 0.0;
+    if m.y < chunk::MIN_Y {
+        m.y = chunk::MIN_Y;
+        m.vy = 0.0;
+        m.on_ground = true;
+        m.fall_distance = 0.0;
         return false;
     }
-    if s.mobs[idx].y > prev_y {
-        s.mobs[idx].fall_distance = 0.0;
-    } else if s.mobs[idx].y < prev_y {
-        s.mobs[idx].fall_distance += prev_y - s.mobs[idx].y;
+    if m.y > prev_y {
+        m.fall_distance = 0.0;
+    } else if m.y < prev_y {
+        m.fall_distance += prev_y - m.y;
     }
-    if s.mobs[idx].vy != 0.0 {
-        s.mobs[idx].on_ground = false;
+    if m.vy != 0.0 {
+        m.on_ground = false;
     }
     return false;
 }

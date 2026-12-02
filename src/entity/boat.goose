@@ -196,7 +196,7 @@ fn dismount(bidx: i64, player_eid: i32, origin: u8) -> bool {
 
 fn dismount_player(player_eid: i32, origin: u8) -> i32 {
     let bidx = find_by_passenger(player_eid);
-    if bidx < 0 { return -1; }
+    if bidx < 0 || bidx >= g_boats.len { return -1; }
     let eid = g_boats[bidx].entity_id;
     let _ = dismount(bidx, player_eid, origin);
     return eid;

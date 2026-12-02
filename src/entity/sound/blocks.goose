@@ -58,7 +58,8 @@ fn str_contains(s: const u8[:], needle: const u8[:]) -> bool {
     for i in limit {
         var matched = true;
         for j in needle.len {
-            if s[i + j] != needle[j] {
+            let pos = i + j;
+            if pos < 0 || pos >= s.len || s[pos] != needle[j] {
                 matched = false;
                 break;
             }
@@ -72,7 +73,8 @@ fn block_name_is(raw: const u8[:], short_name: const u8[:]) -> bool {
     if raw == short_name { return true; }
     if str_has_prefix(raw, "minecraft:") && raw.len == 10 + short_name.len {
         for i in short_name.len {
-            if raw[10 + i] != short_name[i] { return false; }
+            let pos = 10 + i;
+            if pos >= raw.len || raw[pos] != short_name[i] { return false; }
         }
         return true;
     }
