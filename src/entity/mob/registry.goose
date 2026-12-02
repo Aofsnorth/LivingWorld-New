@@ -39,6 +39,7 @@ fn species_to_id(sp: MobSpecies) -> u8 {
         Witch => MOB_WITCH,
         Phantom => MOB_PHANTOM,
         ZombifiedPiglin => MOB_ZOMBIFIED_PIGLIN,
+        SnowGolem => MOB_SNOW_GOLEM,
     };
 }
 
@@ -73,6 +74,7 @@ fn species_from_id(id: u8) -> MobSpecies {
         MOB_WITCH => MobSpecies.Witch,
         MOB_PHANTOM => MobSpecies.Phantom,
         MOB_ZOMBIFIED_PIGLIN => MobSpecies.ZombifiedPiglin,
+        MOB_SNOW_GOLEM => MobSpecies.SnowGolem,
         _ => MobSpecies.Cow,
     };
 }
@@ -139,6 +141,7 @@ fn resolve_species_from_name(name: const u8[:]) -> u8, bool {
         return MOB_ZOMBIFIED_PIGLIN, true;
     }
     if norm == "iron_golem" || norm == "irongolem" || norm == "villager_golem" || norm == "golem" { return MOB_IRON_GOLEM, true; }
+    if norm == "snow_golem" || norm == "snowgolem" || norm == "snowman" { return MOB_SNOW_GOLEM, true; }
     if norm == "wolf" { return MOB_WOLF, true; }
     if norm == "villager" { return MOB_VILLAGER, true; }
     if norm == "horse" { return MOB_HORSE, true; }
@@ -173,6 +176,7 @@ fn canonical_short_name(species_id: u8) -> const u8[:] {
         MOB_PIGLIN => "piglin",
         MOB_ZOMBIFIED_PIGLIN => "zombified_piglin",
         MOB_IRON_GOLEM => "iron_golem",
+        MOB_SNOW_GOLEM => "snow_golem",
         MOB_WOLF => "wolf",
         MOB_VILLAGER => "villager",
         MOB_HORSE => "horse",
@@ -203,6 +207,7 @@ fn kind_from_id(kind_id: u8) -> MobKind {
         MOB_WOLF => MobKind.Wolf,
         MOB_VILLAGER => MobKind.Villager,
         MOB_IRON_GOLEM => MobKind.IronGolem,
+        MOB_SNOW_GOLEM => MobKind.IronGolem,
         MOB_HORSE => MobKind.Horse,
         MOB_BEE => MobKind.Bee,
         MOB_SPIDER => MobKind.Spider,
