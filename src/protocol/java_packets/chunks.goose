@@ -1,4 +1,10 @@
 // Java Edition Protocol 777 chunk column, 9-bit heightmap, and light encoders.
+//
+// Invariants:
+// - Emits 24 sections covering `chunk::MIN_Y..320` with 9-bit heightmaps (37 big-endian `u64`
+//   words for 256 columns, clamped to [0, 511]) for `WORLD_SURFACE` (1) and `MOTION_BLOCKING` (4).
+// - Java 26.3 (Protocol 777) `PalettedContainer` omits the redundant VarInt long-array length
+//   prefix; `java_block_entity_type` returns -1 for non-block-entity states.
 namespace java_packets;
 
 import std;

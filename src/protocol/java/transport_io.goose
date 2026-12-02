@@ -1,4 +1,11 @@
 // Java Edition TCP framing, zlib compression, non-blocking tx/rx, and recipient routing.
+//
+// Invariants:
+// - `tx_buf` is bounded by `TX_BUF_MAX_BYTES` (128 KiB); `tx_head <= tx_buf.len` always holds,
+//   compacting once `tx_head >= TX_COMPACT_THRESHOLD` (64 KiB) or clearing when fully drained.
+// - `frame_compressed_into` applies Java 26.3 zlib framing only when `plen >= threshold`, falling
+//   back to uncompressed (`DataLength = 0`) if payload is below threshold or compression fails.
+// - Module-level scratch buffers (`g_tx_zbuf`, `g_bcast_framed`, etc.) keep framing allocation-free.
 namespace java_proto;
 
 import std;

@@ -1,5 +1,11 @@
 // Built-in server command parser, quoted tokenizer, relative coordinates,
 // command aliases, RBAC guard, and structured action dispatcher.
+//
+// Invariants:
+// - `parse_strict_i64` and `parse_f64` reject overflow, empty inputs, and trailing garbage;
+//   never panic on malformed numeric tokens.
+// - `parse_coord_f64` and `parse_coord_f64_centered` enforce `[-MAX_COORD_F64, MAX_COORD_F64]`
+//   world bounds and apply Java 26.3 +0.5 block-center adjustment only to absolute integer X/Z.
 namespace command;
 
 import std;

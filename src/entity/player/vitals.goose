@@ -1,4 +1,10 @@
 // Player bed/sleep interactions, respawn, environment ticks, and per-tick vitals update.
+//
+// Invariants:
+// - Per-tick vitals and motion updates (`tick_player_motion`, `tick_elytra_motion`) are no-ops
+//   for offline or dead players and drive mechanics from server `mechanics.mode`, never edition.
+// - Elytra glide requires alive, airborne, non-swimming, non-spectator, non-levitating state
+//   with chestplate durability < 431 (1 durability remaining out of 432).
 namespace player;
 
 import std;

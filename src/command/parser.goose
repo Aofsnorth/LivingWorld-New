@@ -1,5 +1,10 @@
 // Built-in server command parser, quoted tokenizer, relative coordinates,
 // command aliases, RBAC guard, and structured action dispatcher.
+//
+// Invariants:
+// - `parse_quoted_string` bounds output to 96 bytes (`u8[..96]`), rejects unterminated quotes,
+//   invalid escape sequences, and trailing characters after a closing quote.
+// - Embedded SNBT validator is zero-allocation and enforces a strict nesting depth cap (<= 32).
 namespace command;
 
 import std;

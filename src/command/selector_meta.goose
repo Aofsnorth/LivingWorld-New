@@ -2,6 +2,11 @@
 // Supports @p, @a, @r, @s, @e, and Java 26.3 @n (nearest single entity) with bracketed filter arguments:
 //   name, gamemode, type, distance, x, y, z, dx, dy, dz, limit,
 //   sort (nearest|furthest|arbitrary|random), level, tag, team, x_rotation, y_rotation.
+//
+// Invariants:
+// - `TargetList.indices` is capped at 64 entries (`i64[..64]`).
+// - `SelectorMetaStore` stores entity tags and team memberships case-insensitively with 32-byte
+//   inline strings; `add_entity_tag` is idempotent and `remove_entity_tag` tombstones in place.
 namespace command;
 
 import std;

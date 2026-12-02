@@ -1,5 +1,10 @@
 // Vanilla Java 26.3 per-player Advancement state tracking (128-bit bitmask across all 5 tabs),
 // parent/child DAG traversal (only/from/through/until/everything), pending toast queue, and gameplay triggers.
+//
+// Invariants:
+// - `StatStore` normalizes category (<= 24 B) and stat ID (<= 64 B) by lowercasing and stripping
+//   any `minecraft:` prefix; `stat_get` returns 0 for absent entries.
+// - Gameplay triggers (`trigger_inventory_changed`, etc.) are deterministic and zero-heap.
 namespace command;
 
 import std;

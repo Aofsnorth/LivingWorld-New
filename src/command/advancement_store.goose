@@ -1,5 +1,11 @@
 // Vanilla Java 26.3 per-player Advancement state tracking (128-bit bitmask across all 5 tabs),
 // parent/child DAG traversal (only/from/through/until/everything), pending toast queue, and gameplay triggers.
+//
+// Invariants:
+// - Each player's earned and pending bits live in a 128-bit pair `(mask_lo, mask_hi)` masked by
+//   `adv_all_masks()` so out-of-range bits (`>= ADV_COUNT`) are always zero.
+// - `adv_bit_at(idx)` returns `(0, 0)` for out-of-range indices; `AdvancementStore.pending_players`
+//   tracks whether any player has un-drained pending toast notifications.
 namespace command;
 
 import std;

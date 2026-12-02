@@ -1,6 +1,10 @@
 // Bedrock Edition 26.66 (Protocol 2225) RakNet Reliability Layer & GamePacket Constants.
 // Covers RakNet Connected Ping/Pong, ConnectionRequest/Accepted, FrameSet (0x80..0x8F),
 // ACK/NACK (0xC0/0xA0), GamePacket batching (0xFE), and Protocol 2225 packet IDs & wire enums.
+//
+// Invariants:
+// - Pinned exclusively to Bedrock 26.66 (`BEDROCK_WIRE_GAME_VERSION = "1.26.66"`,
+//   `BEDROCK_PROTOCOL_VERSION = 2225`); zero legacy protocol version branches.
 namespace bedrock_packets;
 
 // RakNet connected packet IDs

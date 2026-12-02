@@ -1,4 +1,10 @@
 // Pure-Goose RFC 4960 SCTP Inbound State Machine, DCEP DataChannel, and Outbound Framing.
+//
+// Invariants:
+// - `sctp_handle_dcep` validates `payload.len >= 12` and `12 + label_len + proto_len <= payload.len`
+//   before parsing `ReliableDataChannel`/`UnreliableDataChannel` opens.
+// - `UnreliableDataChannel` rejects fragmented messages and never mutates `ReliableDataChannel`
+//   reassembly state; reliable fragment countdown must decrement by 1 and stay `<= SCTP_FRAG_BUF_CAP`.
 namespace bedrock_proto;
 
 import std;

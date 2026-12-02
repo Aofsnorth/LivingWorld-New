@@ -1,4 +1,10 @@
 // Pure-Goose SHA-1 / HMAC-SHA1 (RFC 3174 / RFC 2104) and RFC 5389 STUN Binding responder.
+//
+// Invariants:
+// - `nn_is_stun_packet` verifies `data.len >= 20`, top two bits zero (`(data[0] & 0xC0) == 0`),
+//   and RFC 5389 magic cookie `0x2112A442` at bytes 4..8 before any attribute parsing.
+// - All STUN Binding responses append `MESSAGE-INTEGRITY` (HMAC-SHA1) and `FINGERPRINT`
+//   (CRC-32 XOR `0x5354554E`) per RFC 5389.
 namespace bedrock_proto;
 
 import std;

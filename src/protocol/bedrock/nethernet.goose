@@ -1,4 +1,10 @@
 // NetherNet Facade & UDP Demux (STUN / DTLS 1.2 / SCTP DataChannel) for Bedrock 26.66 (Protocol 2225).
+//
+// Invariants:
+// - Demultiplexes inbound UDP datagrams strictly by RFC 7983 first-byte ranges: STUN (0x00..0x03
+//   with magic cookie 0x2112A442), DTLS 1.2 (20..63), falling through to RakNet otherwise.
+// - `nethernet_release_slot` resets both DTLS state (`dtls_reset_slot`) and `g_nn.peers[nn_slot]`
+//   for any valid `nn_slot` in `[0, NN_MAX_PEERS)`.
 namespace bedrock_proto;
 
 import std;

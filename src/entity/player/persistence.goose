@@ -1,6 +1,11 @@
 // Atomic per-player JSON persistence using Goose stdlib `json` with exact float precision,
 // full 46-slot inventory, XP, hunger/exhaustion, active status effects, and corrupt-file quarantine.
 // 1:1 schema compatibility with LivingWorld worlds/playerdata/<uuid>.json (internal/player/persistence.go).
+//
+// Invariants:
+// - Always serializes all `INVENTORY_SIZE` (46) slots in order and omits default-valued optional
+//   fields to keep clean saves byte-compatible with the LivingWorld schema.
+// - Persists via atomic write-and-rename and quarantines malformed JSON rather than truncating.
 namespace player_persistence;
 
 import std;

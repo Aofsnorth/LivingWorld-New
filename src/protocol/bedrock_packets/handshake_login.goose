@@ -1,4 +1,10 @@
 // Bedrock Edition Protocol 2225 login handshake, disconnect, network settings, and resource pack codecs.
+//
+// Invariants:
+// - `encode_network_settings` and `encode_disconnect_raw` use `wrap_game_batch_raw` (no compression
+//   algorithm byte) because they are sent prior to `NetworkSettings` compression negotiation.
+// - `encode_resource_pack_stack` always emits wildcard `"*"` for `BaseGameVersion`, sets
+//   `Experiments = 0`, and never injects synthetic/unregistered built-in pack IDs.
 namespace bedrock_packets;
 
 import std;

@@ -1,4 +1,11 @@
 // Minecraft VarInt, VarLong, ZigZag, UTF-8 String, and 64-bit Block Position codecs.
+//
+// Invariants:
+// - `read_i32` caps VarInt decoding at 5 bytes and `read_i64` caps VarLong at 10 bytes; truncated,
+//   out-of-bounds (`at < 0 || at >= data.len`), or overlong inputs return `(0, 0, false)`.
+// - `read_string` validates `0 <= slen <= max_len` and `at + vn + slen <= data.len` before slicing,
+//   so malformed packets never panic or allocate.
+// - `pack_pos`/`unpack_pos` use signed 26-bit X, 26-bit Z, and 12-bit Y (Java 26.3 layout).
 namespace codec;
 
 import std;

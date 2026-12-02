@@ -3,6 +3,13 @@
 // (walk/hop/fly/hover/climb/swim, gravity, water buoyancy, step-up, door breaking), ranged
 // projectile queue, Creeper swell/detonation queue, natural despawn, and structured sound events.
 // Mirrors LivingWorld internal/mobs/* (defs, store, sound, ai/*).
+//
+// Invariants:
+// - `Store.mobs` slots are stable while alive or awaiting network despawn; dead slots are recycled
+//   in place only after `!alive && (!spawned_net || despawn_notified) && dead_ticks >= 2`.
+// - Pooled A* paths (`Store.paths` + `path_free`) must be released via `release_mob_path` before
+//   slot reuse; `MobEntity.path_slot` is -1 or an exclusively owned index in `[0, paths.len)`.
+// - Per-tick event queues (`pending_*`) are bounded by `MAX_QUEUE_LEN` (1024) and drained each tick.
 namespace mob;
 
 import std;

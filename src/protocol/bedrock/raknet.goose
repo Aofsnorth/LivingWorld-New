@@ -1,4 +1,10 @@
 // RakNet v11 MTU splitting, 1024-slot retransmission ring with timeout resend, ACK/NACK, and reassembler.
+//
+// Invariants:
+// - `retx_store` ignores frames > 1500 B and indexes `g_retx[peer_idx]` via `seq & RETX_MASK` (511).
+// - `tick_retx` resends un-ACKed RakNet frames after 250 ms, caps resends at 16 frames/peer/tick,
+//   and evicts entries after 24 retries; NetherNet peers bypass RakNet via `dtls_send_nethernet_reliable`.
+// - `send_reliable` clamps MTU split chunk size to [400, 1350] bytes.
 namespace bedrock_proto;
 
 import std;

@@ -1,4 +1,10 @@
 // 3D A* pathfinder with NavProfile support and line-of-sight smoothing.
+//
+// Invariants:
+// - `find_path_into_scratch` clears all `AStarScratch` buffers on entry and writes the resulting
+//   smoothed waypoint sequence into `sc.smoothed`.
+// - Terminates within `budget` node expansions (falling back to the closest explored node when
+//   `budget_hit == true`), enforcing `prof.max_step_up` headroom checks for non-flying profiles.
 namespace pathfind;
 
 import std;

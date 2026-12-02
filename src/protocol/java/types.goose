@@ -1,6 +1,12 @@
 // Native Minecraft: Java Edition TCP Server (Java 26.3 / Protocol 777).
 // Full Login -> Configuration (32 vanilla 26.3 registries + tags) -> Play loop:
 // chunk streaming, KeepAlive, movement, block break/place + prediction ack, chat, commands, entity sync.
+//
+// Invariants:
+// - Connection state progresses strictly along `Handshake -> Status|Login -> Configuration -> Play -> Closed`;
+//   `JavaConn.player_idx` is valid in `[0, pmgr.players.len)` iff `state == ConnState.Play`.
+// - Per-connection buffers are fixed-capacity inline arrays (`rx_buf`: 32 KiB, `tx_buf`: 128 KiB,
+//   `loaded_chunks`/`chunk_queue`: 1024 entries) so connections cannot grow unboundedly.
 namespace java_proto;
 
 import std;

@@ -1,5 +1,10 @@
 // Vanilla Java 26.3 GameRules state, defaults, typed query/set, and world synchronization.
 // Supports both canonical Java 26.3 snake_case (with optional minecraft: prefix) and Bedrock/legacy camelCase aliases.
+//
+// Invariants:
+// - `GAMERULE_COUNT == 42`; every index in `[0, GAMERULE_COUNT)` maps to both a legacy/Bedrock
+//   camelCase name (`gamerule_name_at`) and a canonical Java 26.3 snake_case name.
+// - `reset_gamerules` restores all 42 fields to exact vanilla Java 26.3 defaults.
 namespace command;
 
 import std;
