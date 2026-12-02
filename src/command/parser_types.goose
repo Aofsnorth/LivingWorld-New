@@ -4,9 +4,14 @@ namespace command;
 
 import std;
 import math;
+import core.version;
+import core.config;
 import gameplay.permission;
 import gameplay.experience;
+import gameplay.item;
+import gameplay.blocks;
 import world.world;
+import world.weather;
 import entity.player;
 
 const MAX_FILL_VOLUME: i32 = 32768;
@@ -251,6 +256,7 @@ fn canonical_command(raw: const u8[:]) -> u8[..32] {
     if lc == "ver" { return lower_copy32("lwversion"); }
     if lc == "tell" || lc == "w" { return lower_copy32("msg"); }
     if lc == "experience" { return lower_copy32("xp"); }
+    if lc == "tm" { return lower_copy32("teammsg"); }
     if lc == "perms" || lc == "permission" { return lower_copy32("perm"); }
     return lc;
 }

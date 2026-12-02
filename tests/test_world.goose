@@ -7,6 +7,7 @@ namespace test_world;
 import std;
 import os;
 import lw.core.config;
+import lw.core.java_rng;
 import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
@@ -35,12 +36,48 @@ fn run_all() {
     test_weather_and_hunger();
     test_randomticks_redstone_and_support();
     test_disabled_random_ticks();
+    test_grass_mycelium_java_rng_and_light();
     test_mobspawn_director();
     test_lwr2_region_and_anvil_roundtrip();
     test_world_ticks_events_and_eviction();
     test_fluid_flow_mechanics();
     test_dripleaf_and_functional_blocks();
+    test_paletted_section_compaction();
     print("[PASS] test_world");
+}
+
+fn test_grass_mycelium_java_rng_and_light() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26305);
+    assert(w.java_rng.state == java_rng::from_seed(26305).state);
+
+    let _ = world::ensure_chunk(w, 0, 0);
+    world::set_daytime(w, 18000); // midnight -> sky_darkness == 11
+    world::set_block(w, 6, -60, 6, blocks::GRASS_BLOCK);
+    world::set_block(w, 6, -59, 6, blocks::AIR);
+    world::set_block(w, 7, -60, 6, blocks::DIRT);
+    world::set_block(w, 7, -59, 6, blocks::AIR);
+    let _ = world::process_dirty_light(w, 8);
+    assert(randomticks::max_local_raw_brightness(w, 6, -59, 6) == 4);
+
+    // Night-time without block light: 0 w.java_rng draws, no spread.
+    let st_night = w.java_rng.state;
+    var r = rng { 42 };
+    randomticks::tick_block(w, r, 6, -60, 6);
+    assert(w.java_rng.state == st_night);
+
+    // Add torch -> live process_dirty_light lifts brightness >= 9 -> consumes exact 12 w.java_rng draws.
+    world::set_block(w, 6, -59, 5, blocks::TORCH);
+    let _ = world::process_dirty_light(w, 8);
+    assert(randomticks::max_local_raw_brightness(w, 6, -59, 6) >= 9);
+    var jr_ref = w.java_rng;
+    for _ in 4 {
+        let _ = java_rng::next_int(jr_ref, 3);
+        let _ = java_rng::next_int(jr_ref, 5);
+        let _ = java_rng::next_int(jr_ref, 3);
+    }
+    randomticks::tick_block(w, r, 6, -60, 6);
+    assert(w.java_rng.state == jr_ref.state);
 }
 
 fn test_disabled_random_ticks() {
@@ -82,8 +119,8 @@ fn test_terrain_and_chunk() {
         assert(c1.motion_blocking[i] == c2.motion_blocking[i]);
     }
     for i in chunk::BIOME_COUNT {
-        assert(c1.biomes[i] == c2.biomes[i]);
-        assert(c1.biomes[i] < 67);
+        assert(chunk::get_biome_cell(c1, i) == chunk::get_biome_cell(c2, i));
+        assert(chunk::get_biome_cell(c1, i) < 67);
     }
     assert(chunk::non_air_count(c1) > 10000);
 }
@@ -180,15 +217,15 @@ fn test_weather_and_hunger() {
     assert(hunger::eat_item(hs, item::ITEM_COOKED_BEEF));
     assert(hs.food == 18);
 
-    // Hard-mode 50-tick starvation
+    // Hard-mode 80-tick starvation (Vanilla Java 26.3 FoodData.tick)
     var hs_hard = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0, tick_timer: 0 };
     assert(!hunger::can_sprint(hs_hard));
     var dmg_ticks: i32 = 0;
-    for t in 50 {
+    for t in 80 {
         let r2 = hunger::tick(hs_hard, 2.0, 20.0, 3);
         if r2.health_delta < 0.0 { dmg_ticks = (t as i32) + 1; }
     }
-    assert(dmg_ticks == 50);
+    assert(dmg_ticks == 80);
 }
 
 fn test_randomticks_redstone_and_support() {
@@ -443,7 +480,7 @@ fn test_lwr2_region_and_anvil_roundtrip() {
     chunk::clear_blocks(v6_src);
     chunk::fill_biomes(v6_src, terrain::BIOME_PLAINS);
     // Section 0 (Y=-64..-49): uniform non-air section (mode 0 -> 3 bytes)
-    v6_src.block_secs[0] = chunk::encode_uniform_block(blocks::STONE);
+    chunk::set_section_uniform_block(v6_src, 0, blocks::STONE);
     // Section 1 (Y=-48..-33): paletted section (mode 1, 3 unique blocks)
     chunk::set_block(v6_src, 0, -48, 0, blocks::DIRT);
     chunk::set_block(v6_src, 1, -48, 0, blocks::GRASS_BLOCK);
@@ -454,10 +491,8 @@ fn test_lwr2_region_and_anvil_roundtrip() {
         chunk::set_block_idx(v6_src, sec2_base + j, (j + 1) as u16);
     }
     // Uniform biome in section 0 (DESERT), mixed biome in section 1 (PLAINS + DESERT)
-    for j in 64 {
-        v6_src.biomes[j] = terrain::BIOME_DESERT;
-    }
-    v6_src.biomes[64 + 17] = terrain::BIOME_DESERT;
+    chunk::set_section_uniform_biome(v6_src, 0, terrain::BIOME_DESERT);
+    chunk::set_biome_cell(v6_src, 64 + 17, terrain::BIOME_DESERT);
 
     var raw_v6: u8[>..] = [];
     var raw_v5: u8[>..] = [];
@@ -481,8 +516,8 @@ fn test_lwr2_region_and_anvil_roundtrip() {
         assert(chunk::get_block_idx(dec_v6, sec2_base + j) == ((j + 1) as u16));
     }
     assert(chunk::get_block_idx(dec_v6, sec2_base + 300) == blocks::AIR);
-    assert(dec_v6.biomes[0] == terrain::BIOME_DESERT && dec_v6.biomes[63] == terrain::BIOME_DESERT);
-    assert(dec_v6.biomes[64] == terrain::BIOME_PLAINS && dec_v6.biomes[64 + 17] == terrain::BIOME_DESERT);
+    assert(chunk::get_biome_cell(dec_v6, 0) == terrain::BIOME_DESERT && chunk::get_biome_cell(dec_v6, 63) == terrain::BIOME_DESERT);
+    assert(chunk::get_biome_cell(dec_v6, 64) == terrain::BIOME_PLAINS && chunk::get_biome_cell(dec_v6, 64 + 17) == terrain::BIOME_DESERT);
 
     // Legacy v5 backward compatibility through unified decode_chunk & decode_chunk_lwr2_at
     var dec_v5 = chunk::Chunk {};
@@ -490,7 +525,7 @@ fn test_lwr2_region_and_anvil_roundtrip() {
     assert(chunk::get_block(dec_v5, 8, -56, 8) == blocks::STONE);
     assert(chunk::get_block(dec_v5, 2, -48, 0) == blocks::DIAMOND_ORE);
     assert(chunk::get_block_idx(dec_v5, sec2_base + 299) == 300);
-    assert(dec_v5.biomes[0] == terrain::BIOME_DESERT && dec_v5.biomes[64 + 17] == terrain::BIOME_DESERT);
+    assert(chunk::get_biome_cell(dec_v5, 0) == terrain::BIOME_DESERT && chunk::get_biome_cell(dec_v5, 64 + 17) == terrain::BIOME_DESERT);
     var dec_v5_lwr = chunk::Chunk {};
     assert(persistence::decode_chunk_lwr2_at(raw_v5, 7, -4, dec_v5_lwr));
     assert(chunk::get_block(dec_v5_lwr, 8, -56, 8) == blocks::STONE);
@@ -825,4 +860,146 @@ fn test_dripleaf_and_functional_blocks() {
 
     let w_jt, w_bt, _, w_ok = interact::workstation_menu_info("minecraft:anvil");
     assert(w_ok && w_jt == 8 && w_bt == 5);
+}
+
+fn test_paletted_section_compaction() {
+    let b4_0 = chunk::pool_active_block4_sections();
+    let b8_0 = chunk::pool_active_block8_sections();
+    let b16_0 = chunk::pool_active_block16_sections();
+    let sky_0 = chunk::pool_active_sky_sections();
+    let blk_0 = chunk::pool_active_blk_sections();
+    let bio_0 = chunk::pool_active_biome_sections();
+
+    var c = chunk::Chunk {};
+    assert(chunk::chunk_memory_bytes(c) == chunk::CHUNK_HEADER_BYTES);
+    assert(chunk::section_block_tier(c, 0) == -1);
+    assert(chunk::non_air_count(c) == 0);
+    assert(c.non_empty_mask == 0);
+
+    // 1. Uniform -> Tier4 (<= 16 unique states)
+    for i in 15 {
+        chunk::set_block_idx(c, i, (i + 1) as u16);
+    }
+    assert(chunk::section_block_tier(c, 0) == chunk::BLOCK_TIER_4);
+    assert(chunk::pool_active_block4_sections() == b4_0 + 1);
+    assert(chunk::section_non_air(c, 0) == 15);
+    assert((c.non_empty_mask & 1) == 1);
+    for i in 15 {
+        assert(chunk::get_block_idx(c, i) == ((i + 1) as u16));
+    }
+    assert(chunk::get_block_idx(c, 15) == blocks::AIR);
+
+    // 2. Tier4 -> Tier8 promotion (17th unique state)
+    chunk::set_block_idx(c, 15, 16);
+    assert(chunk::section_block_tier(c, 0) == chunk::BLOCK_TIER_8);
+    assert(chunk::pool_active_block4_sections() == b4_0);
+    assert(chunk::pool_active_block8_sections() == b8_0 + 1);
+    for i in 16 {
+        assert(chunk::get_block_idx(c, i) == ((i + 1) as u16));
+    }
+
+    // 3. Tier8 -> Tier16 promotion (> 256 unique states)
+    for i in 16..270 {
+        chunk::set_block_idx(c, i, (i + 1) as u16);
+    }
+    assert(chunk::section_block_tier(c, 0) == chunk::BLOCK_TIER_16);
+    assert(chunk::pool_active_block8_sections() == b8_0);
+    assert(chunk::pool_active_block16_sections() == b16_0 + 1);
+    assert(chunk::section_non_air(c, 0) == 270);
+    for i in 270 {
+        assert(chunk::get_block_idx(c, i) == ((i + 1) as u16));
+    }
+
+    // 4. Demotion Tier16 -> Tier8 -> Tier4 -> Uniform via compact_block_sections
+    for i in 20..270 {
+        chunk::set_block_idx(c, i, blocks::AIR);
+    }
+    chunk::compact_block_sections(c);
+    assert(chunk::section_block_tier(c, 0) == chunk::BLOCK_TIER_8);
+    assert(chunk::pool_active_block16_sections() == b16_0);
+    assert(chunk::pool_active_block8_sections() == b8_0 + 1);
+    assert(chunk::section_non_air(c, 0) == 20);
+
+    for i in 5..20 {
+        chunk::set_block_idx(c, i, blocks::AIR);
+    }
+    chunk::compact_block_sections(c);
+    assert(chunk::section_block_tier(c, 0) == chunk::BLOCK_TIER_4);
+    assert(chunk::pool_active_block8_sections() == b8_0);
+    assert(chunk::pool_active_block4_sections() == b4_0 + 1);
+    assert(chunk::section_non_air(c, 0) == 5);
+
+    for i in 5 {
+        chunk::set_block_idx(c, i, blocks::AIR);
+    }
+    chunk::compact_block_sections(c);
+    assert(chunk::section_block_tier(c, 0) == -1);
+    assert(chunk::pool_active_block4_sections() == b4_0);
+    assert(chunk::section_non_air(c, 0) == 0);
+    assert(c.non_empty_mask == 0);
+
+    // 5. Fluid counter tracking
+    chunk::set_block(c, 2, -64, 2, blocks::WATER);
+    assert(chunk::section_fluid_count(c, 0) == 1);
+    chunk::set_block(c, 2, -64, 2, blocks::AIR);
+    assert(chunk::section_fluid_count(c, 0) == 0);
+
+    // 6. Split 4-bit sky/block light pools (even & odd nibble offsets + independent compaction)
+    assert(!chunk::section_has_block_light(c, 4));
+    chunk::set_sky_light_idx(c, 4 * 4096 + 0, 7);
+    chunk::set_sky_light_idx(c, 4 * 4096 + 1, 11);
+    assert(chunk::pool_active_sky_sections() == sky_0 + 1);
+    assert(chunk::pool_active_blk_sections() == blk_0);
+    assert(!chunk::section_has_block_light(c, 4));
+    assert(chunk::get_sky_light_idx(c, 4 * 4096 + 0) == 7);
+    assert(chunk::get_sky_light_idx(c, 4 * 4096 + 1) == 11);
+    assert(chunk::get_sky_light_idx(c, 4 * 4096 + 2) == 15);
+    assert(chunk::get_block_light_idx(c, 4 * 4096 + 0) == 0);
+
+    chunk::set_block_light_idx(c, 4 * 4096 + 0, 14);
+    chunk::set_block_light_idx(c, 4 * 4096 + 1, 9);
+    assert(chunk::pool_active_blk_sections() == blk_0 + 1);
+    assert(chunk::section_has_block_light(c, 4));
+    assert(chunk::get_light_idx(c, 4 * 4096 + 0) == ((7 << 4) | 14));
+    assert(chunk::get_light_idx(c, 4 * 4096 + 1) == ((11 << 4) | 9));
+
+    chunk::clear_block_light(c);
+    assert(chunk::pool_active_blk_sections() == blk_0);
+    assert(!chunk::section_has_block_light(c, 4));
+    chunk::set_section_sky_light(c, 4, 15);
+    assert(chunk::pool_active_sky_sections() == sky_0);
+
+    // 7. Pooled 64B biome sections + compaction
+    chunk::set_biome_sec_cell(c, 3, 5, terrain::BIOME_DESERT);
+    assert(chunk::pool_active_biome_sections() == bio_0 + 1);
+    assert(chunk::get_biome_sec_cell(c, 3, 5) == terrain::BIOME_DESERT);
+    assert(chunk::get_biome_sec_cell(c, 3, 6) == chunk::BIOME_PLAINS);
+    chunk::set_biome_sec_cell(c, 3, 5, chunk::BIOME_PLAINS);
+    chunk::compact_biome_sections(c);
+    assert(chunk::pool_active_biome_sections() == bio_0);
+
+    chunk::release_sections(c);
+    assert(chunk::pool_active_block_sections() == b4_0 + b8_0 + b16_0);
+    assert(chunk::pool_active_light_sections() == sky_0 + blk_0);
+    assert(chunk::pool_active_biome_sections() == bio_0);
+
+    // 8. Live generated chunk memory verification (Superflat & Overworld)
+    var sf = chunk::Chunk {};
+    terrain::generate_superflat(sf, 0, 0);
+    light::recompute_all(sf);
+    let sf_bytes = chunk::chunk_memory_bytes(sf);
+    assert(sf_bytes < 10000);
+    chunk::release_sections(sf);
+
+    var ow = chunk::Chunk {};
+    terrain::generate_overworld(ow, 42, 0, 0);
+    light::recompute_all(ow);
+    let ow_bytes = chunk::chunk_memory_bytes(ow);
+    // Must be dramatically smaller than legacy ~105 KiB typical Overworld footprint
+    assert(ow_bytes > 10000 && ow_bytes < 75000);
+    chunk::release_sections(ow);
+
+    assert(chunk::pool_active_block_sections() == b4_0 + b8_0 + b16_0);
+    assert(chunk::pool_active_light_sections() == sky_0 + blk_0);
+    assert(chunk::pool_active_biome_sections() == bio_0);
 }

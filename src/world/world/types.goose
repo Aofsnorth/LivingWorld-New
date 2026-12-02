@@ -9,6 +9,7 @@ namespace world;
 import std;
 import dictionary;
 import core.config;
+import core.java_rng;
 import gameplay.blocks;
 import world.chunk;
 import world.weather;
@@ -55,6 +56,7 @@ root struct World {
     day_night_cycle:             bool                  = true,
     natural_health_regeneration: bool                  = true,
     fall_damage:                 bool                  = true,
+    drowning_damage:             bool                  = true,
     random_tick_speed:           i32                   = 3,
     always_day:                  bool                  = false,
     difficulty:                  i32                   = 2, // 0=peaceful, 1=easy, 2=normal, 3=hard
@@ -64,6 +66,7 @@ root struct World {
     weather_state:               weather::WeatherState = weather::WeatherState {},
     weather_changed:             bool                  = false,
     rng_state:                   rng                   = rng { 1337 },
+    java_rng:                    java_rng::JavaRng     = java_rng::from_seed(1337),
     chunks:                      chunk::Chunk[>..]     = [],
     chunk_index:                 dictionary<i64, i64>  = dictionary<i64, i64> {},
     last_chunk_dim:              i32                   = 0,
@@ -124,6 +127,7 @@ fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
     w.weather_state.cycle_enabled = cfg.weather_cycle;
     w.weather_state.durations = cfg.weather_durations;
     w.rng_state = rng { w.seed as! u64 };
+    w.java_rng = java_rng::from_seed(w.seed);
     w.spawn_computed = false;
     w.weather_changed = false;
     w.tick_rate = 20.0;
@@ -132,6 +136,10 @@ fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
     w.tick_sprint_remaining = 0;
     w.tick_state_dirty = false;
     w.last_chunk_idx = -1;
+}
+
+fn set_java_rng_seed(w: World&, seed: i64) {
+    w.java_rng = java_rng::from_seed(seed);
 }
 
 fn floor_div16(v: i32) -> i32 {

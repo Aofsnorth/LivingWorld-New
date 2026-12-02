@@ -35,7 +35,10 @@ def find_java_reports_dir() -> Path:
 class TestJava263Codegen(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.reports_dir = find_java_reports_dir()
+        try:
+            cls.reports_dir = find_java_reports_dir()
+        except FileNotFoundError as exc:
+            raise unittest.SkipTest(f"Offline CI: {exc}") from exc
         cls.regs_json = json.loads((cls.reports_dir / "registries.json").read_text(encoding="utf-8"))
         cls.blocks_json = json.loads((cls.reports_dir / "blocks.json").read_text(encoding="utf-8"))
         cls.packets_json = json.loads((cls.reports_dir / "packets.json").read_text(encoding="utf-8"))

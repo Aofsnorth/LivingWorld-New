@@ -13,6 +13,7 @@ import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.permission;
 import lw.entity.drops;
+import lw.entity.falling;
 import lw.gameplay.container;
 import lw.world.world;
 import lw.entity.player;
@@ -29,6 +30,7 @@ import lw.plugin.plugin;
 import lw.server.server;
 import lw.server.tick_state;
 import lw.server.tick_boss_raid;
+import lw.server.tick_world;
 
 fn run_all() {
     test_plugin_bus();
@@ -36,6 +38,7 @@ fn run_all() {
     test_player_persistence_access_and_packs();
     test_server_lifecycle_and_commands();
     test_w13b_09_mob_attrs_boss_raid_and_wire();
+    test_anvil_impact_helmet_mobs_dims_and_level_event();
     test_headless_cross_edition_smoke();
     print("[PASS] test_server");
 }
@@ -504,4 +507,97 @@ fn test_w13b_09_mob_attrs_boss_raid_and_wire() {
     server::tick_boss_raid_and_spawners(st, rt, w, pmgr, mstore, jsrv, true);
     assert(st.dragon_bar_added && st.wither_bar_added && st.raid_bar_added);
     assert(st.boss_bar_events >= 3);
+}
+
+fn test_anvil_impact_helmet_mobs_dims_and_level_event() {
+    assert(java_packets::LEVEL_EVENT_SOUND_ANVIL_BROKEN == 1029);
+    assert(java_packets::LEVEL_EVENT_SOUND_ANVIL_LAND == 1031);
+    assert(bedrock_packets::LEVEL_EVENT_SOUND_ANVIL_BROKEN == 1020);
+    assert(bedrock_packets::LEVEL_EVENT_SOUND_ANVIL_LAND == 1022);
+
+    var rt = server::Runtime {};
+    var players = player::Manager {};
+    var mobs = mob::Store {};
+    var java_srv = java_proto::Server {};
+
+    // 1. Helmeted player receives 25% reduced damage and max(1, floor(raw / 4)) durability loss
+    let p_helm = player::spawn_player(players, "AnvilHelm", version::Edition.Java, 5.5, 64.0, 5.5, 0);
+    let iron_helm = item::id_by_name("minecraft:iron_helmet");
+    assert(iron_helm != item::ITEM_AIR);
+    players.players[p_helm].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: iron_helm, count: 1, durability: 0 };
+
+    // 2. Nearly-broken leather helmet breaks on anvil impact (durability 52 + 4 >= 55)
+    let p_brk = player::spawn_player(players, "AnvilBreak", version::Edition.Java, 10.5, 64.0, 10.5, 0);
+    let leather_helm = item::id_by_name("minecraft:leather_helmet");
+    assert(leather_helm != item::ITEM_AIR);
+    players.players[p_brk].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: leather_helm, count: 1, durability: 52 };
+
+    // 3. Creative player takes 0 damage and 0 helmet wear
+    let p_cre = player::spawn_player(players, "AnvilCreative", version::Edition.Java, 15.5, 64.0, 15.5, 1);
+    players.players[p_cre].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: iron_helm, count: 1, durability: 0 };
+
+    // 4. Unhelmeted player in Nether (dim = -1) still takes full anvil damage (dim restriction removed)
+    let p_nether = player::spawn_player(players, "AnvilNether", version::Edition.Bedrock, 20.5, 64.0, 20.5, 0);
+
+    // 5. Intersecting mob in End (dim = 1) takes anvil damage and I-frames
+    let mob_id = mob::spawn_by_id(mobs, mob::MOB_ZOMBIE, 25.5, 64.0, 25.5);
+    assert(mob_id > 0 && mobs.mobs.len == 1);
+    let mob_hp_before = mobs.mobs[0].health;
+
+    var impacts: falling::AnvilImpact[>..] = [];
+    impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 5, y: 64, z: 5, fall_distance: 9.0, damage: 16.0, degraded: false, destroyed: false });
+    impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 10, y: 64, z: 10, fall_distance: 9.0, damage: 16.0, degraded: true, destroyed: true });
+    impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 15, y: 64, z: 15, fall_distance: 9.0, damage: 16.0, degraded: false, destroyed: false });
+    impacts.push(falling::AnvilImpact { dim: world::DIM_NETHER, x: 20, y: 64, z: 20, fall_distance: 5.0, damage: 8.0, degraded: false, destroyed: false });
+    impacts.push(falling::AnvilImpact { dim: world::DIM_END, x: 25, y: 64, z: 25, fall_distance: 6.0, damage: 10.0, degraded: true, destroyed: false });
+
+    server::dispatch_anvil_impacts(rt, players, mobs, java_srv, impacts);
+
+    assert(players.players[p_helm].health == 8.0);
+    assert(players.players[p_helm].inventory[player::SLOT_HELMET].durability == 4);
+    assert(players.players[p_brk].health == 8.0);
+    assert(item::is_empty(players.players[p_brk].inventory[player::SLOT_HELMET]));
+    assert(players.players[p_cre].health == 20.0);
+    assert(players.players[p_cre].inventory[player::SLOT_HELMET].durability == 0);
+    assert(players.players[p_nether].health == 12.0 && players.players[p_nether].pending_hurt);
+    assert(mobs.mobs[0].health == mob_hp_before - 10.0 && mobs.mobs[0].invuln_ticks == 10);
+
+    // 6. Verify Java LevelEvent 1031 (land) and 1029 (broken) wire broadcast
+    var wire_srv = java_proto::Server {};
+    let lfd = net::tcp_listen("127.0.0.1", 26610);
+    assert(lfd >= 0);
+    let cfd = net::tcp_connect("127.0.0.1", 26610);
+    assert(cfd >= 0);
+    var sfd: i64 = -1;
+    for _ in 50 {
+        let afd = net::tcp_accept(lfd);
+        if afd >= 0 { sfd = afd; break; }
+        sleep_ms(1);
+    }
+    assert(sfd >= 0);
+    wire_srv.conns.push(java_proto::JavaConn { fd: sfd, state: java_proto::ConnState.Play });
+
+    var ev_impacts: falling::AnvilImpact[>..] = [];
+    ev_impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 3, y: 64, z: 4, fall_distance: 5.0, damage: 0.0, degraded: false, destroyed: false });
+    ev_impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 3, y: 64, z: 4, fall_distance: 20.0, damage: 0.0, degraded: true, destroyed: true });
+    server::dispatch_anvil_impacts(rt, players, mobs, wire_srv, ev_impacts);
+    java_proto::flush_all_tx(wire_srv);
+
+    var rx: u8[>..] = [];
+    for _ in 50 {
+        let got = net::tcp_recv(cfd, rx, 1024);
+        if got > 0 && rx.len >= 38 { break; }
+        sleep_ms(1);
+    }
+    var expected_land: u8[>..] = [];
+    java_packets::encode_level_event(expected_land, java_packets::LEVEL_EVENT_SOUND_ANVIL_LAND, 3, 64, 4, 0, false);
+    var expected_broken: u8[>..] = [];
+    java_packets::encode_level_event(expected_broken, java_packets::LEVEL_EVENT_SOUND_ANVIL_BROKEN, 3, 64, 4, 0, false);
+    assert(rx.len == expected_land.len + expected_broken.len);
+    assert(rx[..expected_land.len] == expected_land);
+    assert(rx[expected_land.len..] == expected_broken);
+
+    net::close(cfd);
+    net::close(sfd);
+    net::close(lfd);
 }

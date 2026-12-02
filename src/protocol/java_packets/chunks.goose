@@ -243,80 +243,85 @@ fn encode_chunk_data_with_light(out: u8[>..]&, c: chunk::Chunk&) {
                 }
             }
         }
-        // Real per-section 3D 4x4x4 biome palette from chunk.biomes[1536] (26.3 format)
-        let bbase = (s as i64) * 64;
-        var bpal: u8[>..] = [];
-        for bi in 64 {
-            let b = c.biomes[bbase + bi];
-            var seen = false;
-            for pi in bpal.len {
-                if bpal[pi] == b {
-                    seen = true;
-                    break;
-                }
-            }
-            if !seen { bpal.push(b); }
-        }
-        if bpal.len <= 1 {
+        // Real per-section 3D 4x4x4 biome palette from pooled chunk biome sections (26.3 format)
+        let b_uni, b_uval = chunk::is_section_uniform_biome(c, s);
+        if b_uni {
             sec_data.push(0);
-            codec::write_i32(sec_data, if bpal.len == 1 { bpal[0] } else { 41 });
-        } else if bpal.len > 8 {
-            // Direct palette (bbits = 7 covers all 67 biomes without truncation)
-            let bbits: u8 = 7;
-            sec_data.push(bbits);
-            let b_per_long: i32 = 64 / (bbits as i32);
-            let bmask:      u64 = ((1 as u64) << bbits) - 1;
-            var bcur: u64 = 0;
-            var bpos: u64 = 0;
-            var bcnt: i32 = 0;
-            for bi in 64 {
-                let b = c.biomes[bbase + bi] as u64;
-                bcur = bcur | ((b & bmask) << bpos);
-                bpos += bbits;
-                bcnt++;
-                if bcnt == b_per_long {
-                    binary::write_u64be(sec_data, bcur);
-                    bcur = 0;
-                    bpos = 0;
-                    bcnt = 0;
-                }
-            }
-            if bcnt > 0 { binary::write_u64be(sec_data, bcur); }
+            codec::write_i32(sec_data, b_uval);
         } else {
-            var bbits: u8 = 1;
-            if bpal.len > 4 {
-                bbits = 3;
-            } else if bpal.len > 2 {
-                bbits = 2;
-            }
-            sec_data.push(bbits);
-            codec::write_i32(sec_data, bpal.len as i32);
-            for pi in bpal.len { codec::write_i32(sec_data, bpal[pi]); }
-            let b_per_long: i32 = 64 / (bbits as i32);
-            let bmask:      u64 = ((1 as u64) << bbits) - 1;
-            var bcur: u64 = 0;
-            var bpos: u64 = 0;
-            var bcnt: i32 = 0;
+            var bpal: u8[>..] = [];
             for bi in 64 {
-                let b = c.biomes[bbase + bi];
-                var pidx: u64 = 0;
+                let b = chunk::get_biome_sec_cell(c, s, bi);
+                var seen = false;
                 for pi in bpal.len {
                     if bpal[pi] == b {
-                        pidx = pi as u64;
+                        seen = true;
                         break;
                     }
                 }
-                bcur = bcur | ((pidx & bmask) << bpos);
-                bpos += bbits;
-                bcnt++;
-                if bcnt == b_per_long {
-                    binary::write_u64be(sec_data, bcur);
-                    bcur = 0;
-                    bpos = 0;
-                    bcnt = 0;
-                }
+                if !seen { bpal.push(b); }
             }
-            if bcnt > 0 { binary::write_u64be(sec_data, bcur); }
+            if bpal.len <= 1 {
+                sec_data.push(0);
+                codec::write_i32(sec_data, if bpal.len == 1 { bpal[0] } else { 41 });
+            } else if bpal.len > 8 {
+                // Direct palette (bbits = 7 covers all 67 biomes without truncation)
+                let bbits: u8 = 7;
+                sec_data.push(bbits);
+                let b_per_long: i32 = 64 / (bbits as i32);
+                let bmask:      u64 = ((1 as u64) << bbits) - 1;
+                var bcur: u64 = 0;
+                var bpos: u64 = 0;
+                var bcnt: i32 = 0;
+                for bi in 64 {
+                    let b = chunk::get_biome_sec_cell(c, s, bi) as u64;
+                    bcur = bcur | ((b & bmask) << bpos);
+                    bpos += bbits;
+                    bcnt++;
+                    if bcnt == b_per_long {
+                        binary::write_u64be(sec_data, bcur);
+                        bcur = 0;
+                        bpos = 0;
+                        bcnt = 0;
+                    }
+                }
+                if bcnt > 0 { binary::write_u64be(sec_data, bcur); }
+            } else {
+                var bbits: u8 = 1;
+                if bpal.len > 4 {
+                    bbits = 3;
+                } else if bpal.len > 2 {
+                    bbits = 2;
+                }
+                sec_data.push(bbits);
+                codec::write_i32(sec_data, bpal.len as i32);
+                for pi in bpal.len { codec::write_i32(sec_data, bpal[pi]); }
+                let b_per_long: i32 = 64 / (bbits as i32);
+                let bmask:      u64 = ((1 as u64) << bbits) - 1;
+                var bcur: u64 = 0;
+                var bpos: u64 = 0;
+                var bcnt: i32 = 0;
+                for bi in 64 {
+                    let b = chunk::get_biome_sec_cell(c, s, bi);
+                    var pidx: u64 = 0;
+                    for pi in bpal.len {
+                        if bpal[pi] == b {
+                            pidx = pi as u64;
+                            break;
+                        }
+                    }
+                    bcur = bcur | ((pidx & bmask) << bpos);
+                    bpos += bbits;
+                    bcnt++;
+                    if bcnt == b_per_long {
+                        binary::write_u64be(sec_data, bcur);
+                        bcur = 0;
+                        bpos = 0;
+                        bcnt = 0;
+                    }
+                }
+                if bcnt > 0 { binary::write_u64be(sec_data, bcur); }
+            }
         }
     }
 

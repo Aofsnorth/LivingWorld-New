@@ -8,6 +8,7 @@
 namespace fire;
 
 import std;
+import core.java_rng;
 import gameplay.blocks;
 
 // Vanilla Java FireBlock constants.
@@ -16,57 +17,30 @@ const FIRE_TICK_BASE_DELAY:       i32 = 30;
 const FIRE_TICK_JITTER:           i32 = 10;
 const DEFAULT_FIRE_SPREAD_RADIUS: i32 = 128;
 
-// Java java.util.Random / Minecraft LegacyRandomSource LCG constants.
-const JAVA_LCG_MULT: u64 = 0x5DEECE66D;
-const JAVA_LCG_ADD:  u64 = 0xB;
-const JAVA_LCG_MASK: u64 = 0xFFFFFFFFFFFF;
-
-// Deterministic 48-bit Java LCG (bit-exact with java.util.Random / LegacyRandomSource).
-struct JavaRng {
-    state: u64 = 0,
+// Thin compatibility wrappers over shared `core.java_rng` (48-bit LegacyRandomSource).
+fn java_rng_from_seed(seed: i64) -> java_rng::JavaRng {
+    return java_rng::from_seed(seed);
 }
 
-fn java_rng_from_seed(seed: i64) -> JavaRng {
-    let raw = (seed as! u64) ^ JAVA_LCG_MULT;
-    return JavaRng { state: raw & JAVA_LCG_MASK };
+fn java_rng_next(r: java_rng::JavaRng&, bits: i32) -> i32 {
+    return java_rng::next(r, bits);
 }
 
-fn java_rng_next(r: JavaRng&, bits: i32) -> i32 {
-    r.state = (r.state * JAVA_LCG_MULT + JAVA_LCG_ADD) & JAVA_LCG_MASK;
-    let shift = (48 - bits) as u64;
-    return (r.state >> shift) as! i32;
+fn java_rng_next_int(r: java_rng::JavaRng&, bound: i32) -> i32 {
+    return java_rng::next_int(r, bound);
 }
 
-fn java_rng_next_int(r: JavaRng&, bound: i32) -> i32 {
-    if bound <= 0 { return 0; }
-    if (bound & (bound - 1)) == 0 {
-        let n: i64 = java_rng_next(r, 31);
-        return ((bound * n) >> 31) as! i32;
-    }
-    var bits: i32 = 0;
-    var val:  i32 = 0;
-    while true {
-        bits = java_rng_next(r, 31);
-        val = bits % bound;
-        if bits - val + (bound - 1) >= 0 {
-            return val;
-        }
-    }
-    return 0;
+fn java_rng_next_float(r: java_rng::JavaRng&) -> f32 {
+    return java_rng::next_float(r);
 }
 
-fn java_rng_next_float(r: JavaRng&) -> f32 {
-    let n: f32 = java_rng_next(r, 24);
-    return n / 16777216.0;
-}
-
-fn java_rng_next_bool(r: JavaRng&) -> bool {
-    return java_rng_next(r, 1) != 0;
+fn java_rng_next_bool(r: java_rng::JavaRng&) -> bool {
+    return java_rng::next_bool(r);
 }
 
 // Vanilla FireBlock.getFireTickDelay(random): 30 + random.nextInt(10).
-fn next_fire_tick_delay(r: JavaRng&) -> i32 {
-    return FIRE_TICK_BASE_DELAY + java_rng_next_int(r, FIRE_TICK_JITTER);
+fn next_fire_tick_delay(r: java_rng::JavaRng&) -> i32 {
+    return FIRE_TICK_BASE_DELAY + java_rng::next_int(r, FIRE_TICK_JITTER);
 }
 
 // Vanilla encouragement (ignite_odds / spread chance) and flammability (burn_odds / destroy chance).

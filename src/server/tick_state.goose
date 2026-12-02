@@ -44,7 +44,6 @@ const AUTOSAVE_MAX_CHUNKS_TICK: i64 = 4;
 const AUTOSAVE_BUDGET_NS:       i64 = 4000000; // 4 ms per tick incremental autosave budget
 const EVICT_MAX_CHUNKS_TICK:    i64 = 4;
 const EVICT_BUDGET_NS:          i64 = 4000000; // 4 ms per tick incremental eviction budget
-const FIRE_RNG_SEED:            i64 = 1337;
 
 var g_cracks = crack::Tracker {};
 var g_falling = falling::Store {};
@@ -55,7 +54,6 @@ var g_due_fire:        world::ScheduledTick[>..]        = [];
 var g_fire_players:    fire::PlayerPos[>..]             = [];
 var g_ignited_tnt:     fire::IgnitedTnt[>..]            = [];
 var g_anvil_impacts:   falling::AnvilImpact[>..]        = [];
-var g_fire_rng:        fire::JavaRng                    = fire::java_rng_from_seed(FIRE_RNG_SEED);
 var g_tnt_expls:       combat_sim::ExplosionResult[>..] = [];
 var g_dripleaf_events: interact::DripleafEvent[>..]     = [];
 var g_prev_hp:         f32[>..<]                        = [];

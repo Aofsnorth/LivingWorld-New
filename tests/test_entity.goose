@@ -15,6 +15,7 @@ import lw.gameplay.combat;
 import lw.gameplay.container;
 import lw.world.world;
 import lw.world.hunger;
+import lw.command.gamerule;
 import lw.entity.player;
 import lw.entity.player.persistence;
 import lw.entity.pathfind;
@@ -69,8 +70,37 @@ fn test_vitals_regen_starvation_and_effects_edge_cases() {
     for _ in 10 { player::tick_all_with_rules(pmgr, 2, true); }
     assert(abs(p.health - 16.0) < 0.001);
     for _ in 70 { player::tick_all_with_rules(pmgr, 2, true); }
-    assert(abs(p.health - 17.0) < 0.001);
+    assert(abs(p.health - 17.0) < 0.001 && abs(p.hunger_state.exhaustion - 3.0) < 0.001);
     combat::set_bedrock_mechanics(false);
+
+    // ICR-W13-P03-01: Exhaustion threshold (> 4.0 Java vs >= 4.0 Bedrock), Hard 80-tick starvation, Peaceful cadence
+    var j_ex = hunger::HungerState { food: 20, saturation: 1.0, exhaustion: 4.0 };
+    assert(!hunger::tick(j_ex, 20.0, 20.0, 2).changed && abs(j_ex.saturation - 1.0) < 0.001);
+    hunger::add_exhaustion(j_ex, 0.01);
+    assert(hunger::tick(j_ex, 20.0, 20.0, 2).changed && abs(j_ex.saturation) < 0.001);
+
+    var b_ex = hunger::HungerState { food: 20, saturation: 1.0, exhaustion: 4.0 };
+    assert(hunger::tick_with_mode(b_ex, 20.0, 20.0, 2, true).changed && abs(b_ex.saturation) < 0.001);
+
+    var hard_hs = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
+    var hard_50: f32 = 0.0;
+    for _ in 50 { hard_50 += hunger::tick(hard_hs, 2.0, 20.0, 3).health_delta; }
+    assert(hard_50 == 0.0);
+    var hard_30: f32 = 0.0;
+    for _ in 30 { hard_30 += hunger::tick(hard_hs, 2.0, 20.0, 3).health_delta; }
+    assert(abs(hard_30 + 1.0) < 0.001);
+
+    var peace_hs = hunger::HungerState { food: 18, saturation: 0.0, exhaustion: 0.0 };
+    for _ in 9 { assert(!hunger::tick_with_rules(peace_hs, 16.0, 20.0, 0, false, true).changed); }
+    let p10 = hunger::tick_with_rules(peace_hs, 16.0, 20.0, 0, false, true);
+    assert(p10.changed && peace_hs.food == 19 && p10.health_delta == 0.0);
+    for _ in 9 { let _ = hunger::tick_with_rules(peace_hs, 16.0, 20.0, 0, false, true); }
+    let p20 = hunger::tick_with_rules(peace_hs, 16.0, 20.0, 0, false, true);
+    assert(p20.changed && peace_hs.food == 20 && abs(p20.health_delta - 1.0) < 0.001 && peace_hs.tick_timer == 0);
+    // Timer resets when food is full and health is full or natural_regeneration is disabled
+    peace_hs.tick_timer = 15;
+    let _ = hunger::tick_with_rules(peace_hs, 16.0, 20.0, 0, false, false);
+    assert(peace_hs.tick_timer == 0);
 
     // Starvation respects Resistance, Absorption, and sets hurt/invuln/meta_dirty
     p.health = 10.0;
@@ -131,6 +161,21 @@ fn test_java_drowning_recovery() {
     let hit = player::tick_player_environment(p, w);
     assert(hit.drowning_only && !hit.died && hit.damage == 2.0);
     assert(p.air_supply == 0 && p.health == 18.0);
+
+    // ICR-W13-P03-02: drowning_damage gamerule mirrored to world::World blocks drowning damage while preserving air ticks
+    var gr = command::GameRules {};
+    assert(command::gamerule_set_bool(gr, 10, false));
+    command::sync_gamerule_to_world(gr, w, 10);
+    assert(!w.drowning_damage);
+    for _ in 20 {
+        let env_nodmg = player::tick_player_environment(p, w);
+        assert(env_nodmg.damage == 0.0 && !env_nodmg.drowning_only);
+    }
+    assert(p.air_supply == 0 && p.health == 18.0);
+    assert(command::gamerule_set_bool(gr, 10, true));
+    command::sync_gamerule_to_world(gr, w, 10);
+    assert(w.drowning_damage);
+
     for _ in 4 { let _ = player::tick_player_environment(p, w); }
     assert(p.air_supply == -4);
     world::set_block(w, 0, 64, 0, blocks::AIR);

@@ -29,6 +29,9 @@ fn handle_play_player_action(
     drop_store: drops::Store&,
     containers: container::Store&,
 ) {
+    let pidx = c.player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let p .= pmgr.players[pidx];
     let status, bx, by, bz, _, seq, ok = java_packets::decode_player_action(payload);
     if !ok { return; }
     // Exact 26.3 ordinals: 0=START_DESTROY, 1=CHANGE_DESTROY_DIR, 2=ABORT_DESTROY, 3=STOP_DESTROY,
@@ -39,26 +42,26 @@ fn handle_play_player_action(
         send_conn(c, ack);
     }
     if status == 0 || status == 3 {
-        pmgr.players[c.player_idx].pending_swing = true;
+        p.pending_swing = true;
         var sw_anim: u8[>..] = [];
-        java_packets::encode_entity_animation(sw_anim, pmgr.players[c.player_idx].entity_id, 0);
+        java_packets::encode_entity_animation(sw_anim, p.entity_id, 0);
         broadcast_play_except(s, c.fd, sw_anim);
     }
     let cur_blk = world::get_block(w, bx, by, bz);
     let instant_zero = !blocks::is_air_like(cur_blk) && blocks::hardness(cur_blk) == 0.0;
-    if status == 3 || (status == 0 && (pmgr.players[c.player_idx].gamemode == 1 || instant_zero)) {
-        if !blocks::is_air_like(cur_blk) && (pmgr.players[c.player_idx].gamemode == 1 || cur_blk != blocks::BEDROCK) {
+    if status == 3 || (status == 0 && (p.gamemode == 1 || instant_zero)) {
+        if !blocks::is_air_like(cur_blk) && (p.gamemode == 1 || cur_blk != blocks::BEDROCK) {
             let reach_ok = anticheat::check_player_block_reach(
-                pmgr.players[c.player_idx].x,
-                pmgr.players[c.player_idx].y,
-                pmgr.players[c.player_idx].z,
+                p.x,
+                p.y,
+                p.z,
                 bx,
                 by,
                 bz,
-                pmgr.players[c.player_idx].gamemode == 1,
-                pmgr.players[c.player_idx].ac_profile,
+                p.gamemode == 1,
+                p.ac_profile,
             );
-            if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, pmgr.players[c.player_idx].username, bx, by, bz, cur_blk) {
+            if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, bx, by, bz, cur_blk) {
                 var rb: u8[>..] = [];
                 java_packets::encode_block_update(rb, bx, by, bz, cur_blk);
                 send_conn(c, rb);
@@ -112,9 +115,10 @@ fn handle_play_player_action(
             }
             if cur_blk == blocks::CHEST {
                 let cidx = container::find_chest(containers, bx, by, bz);
-                if cidx >= 0 {
+                if cidx >= 0 && cidx < containers.chests.len {
+                    let ch .= containers.chests[cidx];
                     for si in 27 {
-                        let st = containers.chests[cidx].slots[si];
+                        let st = ch.slots[si];
                         if !item::is_empty(st) {
                             let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, st);
                         }
@@ -123,43 +127,42 @@ fn handle_play_player_action(
                 }
             } else if cur_blk == blocks::FURNACE || cur_blk == blocks::FURNACE_LIT || container::find_furnace(containers, bx, by, bz) >= 0 {
                 let fidx = container::find_furnace(containers, bx, by, bz);
-                if fidx >= 0 {
-                    if !item::is_empty(containers.furnaces[fidx].input) {
-                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].input);
+                if fidx >= 0 && fidx < containers.furnaces.len {
+                    let fn_ent .= containers.furnaces[fidx];
+                    if !item::is_empty(fn_ent.input) {
+                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, fn_ent.input);
                     }
-                    if !item::is_empty(containers.furnaces[fidx].fuel) {
-                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].fuel);
+                    if !item::is_empty(fn_ent.fuel) {
+                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, fn_ent.fuel);
                     }
-                    if !item::is_empty(containers.furnaces[fidx].output) {
-                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, containers.furnaces[fidx].output);
+                    if !item::is_empty(fn_ent.output) {
+                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, fn_ent.output);
                     }
                     let fxp = container::extract_furnace_xp(containers, fidx, w.rng_state);
                     if fxp > 0 {
-                        let prev_lvl = pmgr.players[c.player_idx].xp_state.level;
-                        pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, fxp);
-                        let xs = pmgr.players[c.player_idx].xp_state;
-                        let xp_p = pmgr.players[c.player_idx];
+                        let prev_lvl = p.xp_state.level;
+                        p.xp_state = experience::add_points(p.xp_state, fxp);
+                        let xs = p.xp_state;
                         var fxpk: u8[>..] = [];
                         java_packets::encode_set_experience(fxpk, xs.progress, xs.level, xs.total_xp);
                         if xs.level > prev_lvl {
-                            java_packets::encode_sound(fxpk, "minecraft:entity.player.levelup", 7, xp_p.x, xp_p.y, xp_p.z, 0.75, 1.0, 0);
+                            java_packets::encode_sound(fxpk, "minecraft:entity.player.levelup", 7, p.x, p.y, p.z, 0.75, 1.0, 0);
                         } else {
-                            java_packets::encode_sound(fxpk, "minecraft:entity.experience_orb.pickup", 7, xp_p.x, xp_p.y, xp_p.z, 0.2, 1.0, 0);
+                            java_packets::encode_sound(fxpk, "minecraft:entity.experience_orb.pickup", 7, p.x, p.y, p.z, 0.2, 1.0, 0);
                         }
                         send_conn(c, fxpk);
                     }
                     let _ = container::remove_furnace(containers, bx, by, bz);
                 }
             }
-            if pmgr.players[c.player_idx].gamemode != 1 {
-                var brk_bname: u8[>..] = [];
-                blocks::append_name(cur_blk, brk_bname);
+            if p.gamemode != 1 {
+                let brk_bname = blocks::props(cur_blk).name;
                 if brk_bname == "minecraft:bee_nest" || brk_bname == "minecraft:beehive" {
-                    mob::queue_bee_hive_anger(bx, by, bz, pmgr.players[c.player_idx].entity_id, 2);
+                    mob::queue_bee_hive_anger(bx, by, bz, p.entity_id, 2);
                 }
-                hunger::exhaust_break_block(pmgr.players[c.player_idx].hunger_state);
-                let sel_slot = pmgr.players[c.player_idx].selected_slot as i64;
-                let held = pmgr.players[c.player_idx].inventory[sel_slot];
+                hunger::exhaust_break_block(p.hunger_state);
+                let sel_slot = if p.selected_slot < player::HOTBAR_SIZE { p.selected_slot as i64 } else { 0 };
+                let held = p.inventory[sel_slot];
                 var tk = blocks::ToolKind.None;
                 var tier: u8 = 0;
                 var with_shears = false;
@@ -178,8 +181,8 @@ fn handle_play_player_action(
                         }
                     }
                     if xp > 0 {
-                        pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, xp);
-                        let xs = pmgr.players[c.player_idx].xp_state;
+                        p.xp_state = experience::add_points(p.xp_state, xp);
+                        let xs = p.xp_state;
                         var xpkt: u8[>..] = [];
                         java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
                         send_conn(c, xpkt);
@@ -196,7 +199,7 @@ fn handle_play_player_action(
                     };
                     if is_tool_or_weapon && (blocks::hardness(cur_blk) > 0.0 || with_shears) {
                         let wear: u16 = match tk { Sword => 2, _ => 1 };
-                        let broke = item::damage_tool(pmgr.players[c.player_idx].inventory[sel_slot], wear);
+                        let broke = item::damage_tool(p.inventory[sel_slot], wear);
                         c.state_id++;
                         var spkt: u8[>..] = [];
                         java_packets::encode_set_container_slot_stack(
@@ -204,17 +207,16 @@ fn handle_play_player_action(
                             0,
                             c.state_id,
                             (36 + sel_slot) as i16,
-                            pmgr.players[c.player_idx].inventory[sel_slot],
+                            p.inventory[sel_slot],
                         );
                         send_conn(c, spkt);
                         if broke {
-                            pmgr.players[c.player_idx].attack_ticks = 0;
-                            let bp = pmgr.players[c.player_idx];
+                            p.attack_ticks = 0;
                             var bsnd: u8[>..] = [];
-                            java_packets::encode_sound(bsnd, "minecraft:entity.item.break", 7, bp.x, bp.y + 1.0, bp.z, 0.8, 0.9, 0);
+                            java_packets::encode_sound(bsnd, "minecraft:entity.item.break", 7, p.x, p.y + 1.0, p.z, 0.8, 0.9, 0);
                             broadcast_play(s, bsnd);
                             var beq: u8[>..] = [];
-                            java_packets::encode_set_equipment(beq, bp.entity_id, 0, item::empty_stack());
+                            java_packets::encode_set_equipment(beq, p.entity_id, 0, item::empty_stack());
                             broadcast_play_except(s, c.fd, beq);
                         }
                     }
@@ -223,12 +225,11 @@ fn handle_play_player_action(
         }
     } else if status == 4 || status == 5 {
         // 4 = DROP_ALL_ITEMS (Ctrl+Q), 5 = DROP_ITEM (Q)
-        let slot = pmgr.players[c.player_idx].selected_slot as i64;
-        let held = pmgr.players[c.player_idx].inventory[slot];
+        let slot = if p.selected_slot < player::HOTBAR_SIZE { p.selected_slot as i64 } else { 0 };
+        let held = p.inventory[slot];
         if !item::is_empty(held) {
             let drop_cnt: u8 = if status == 4 { held.count } else { 1 };
             let dstack = item::ItemStack { item_id: held.item_id, count: drop_cnt, durability: held.durability };
-            let p = pmgr.players[c.player_idx];
             let _ = drops::spawn_from_player(
                 drop_store,
                 p.x,
@@ -239,38 +240,38 @@ fn handle_play_player_action(
                 dstack,
             );
             if drop_cnt >= held.count {
-                pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
-                pmgr.players[c.player_idx].attack_ticks = 0;
+                p.inventory[slot] = item::empty_stack();
+                p.attack_ticks = 0;
             } else {
-                pmgr.players[c.player_idx].inventory[slot].count -= drop_cnt;
+                p.inventory[slot].count -= drop_cnt;
             }
-            sync_hotbar(c, pmgr.players[c.player_idx]);
-            pmgr.players[c.player_idx].pending_swing = true;
+            sync_hotbar(c, p);
+            p.pending_swing = true;
             var drop_vis: u8[>..] = [];
-            java_packets::encode_set_equipment(drop_vis, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[slot]);
-            java_packets::encode_entity_animation(drop_vis, pmgr.players[c.player_idx].entity_id, 0);
+            java_packets::encode_set_equipment(drop_vis, p.entity_id, 0, p.inventory[slot]);
+            java_packets::encode_entity_animation(drop_vis, p.entity_id, 0);
             broadcast_play_except(s, c.fd, drop_vis);
         }
     } else if status == 7 {
         // 7 = SWAP_ITEM_WITH_OFFHAND (F)
-        let slot = pmgr.players[c.player_idx].selected_slot as i64;
-        let tmp = pmgr.players[c.player_idx].inventory[slot];
-        let off = pmgr.players[c.player_idx].inventory[40];
-        pmgr.players[c.player_idx].inventory[slot] = off;
-        pmgr.players[c.player_idx].inventory[40] = tmp;
+        let slot = if p.selected_slot < player::HOTBAR_SIZE { p.selected_slot as i64 } else { 0 };
+        let tmp = p.inventory[slot];
+        let off = p.inventory[40];
+        p.inventory[slot] = off;
+        p.inventory[40] = tmp;
         if tmp.item_id != off.item_id || tmp.count != off.count || tmp.durability != off.durability {
-            pmgr.players[c.player_idx].attack_ticks = 0;
+            p.attack_ticks = 0;
         }
-        sync_hotbar(c, pmgr.players[c.player_idx]);
+        sync_hotbar(c, p);
         var eq: u8[>..] = [];
-        java_packets::encode_set_equipment(eq, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[slot]);
-        java_packets::encode_set_equipment(eq, pmgr.players[c.player_idx].entity_id, 1, pmgr.players[c.player_idx].inventory[40]);
+        java_packets::encode_set_equipment(eq, p.entity_id, 0, p.inventory[slot]);
+        java_packets::encode_set_equipment(eq, p.entity_id, 1, p.inventory[40]);
         broadcast_play_except(s, c.fd, eq);
     } else if status == 8 {
         // 8 = STAB
-        pmgr.players[c.player_idx].pending_swing = true;
+        p.pending_swing = true;
         var anim: u8[>..] = [];
-        java_packets::encode_entity_animation(anim, pmgr.players[c.player_idx].entity_id, 0);
+        java_packets::encode_entity_animation(anim, p.entity_id, 0);
         broadcast_play_except(s, c.fd, anim);
     }
 }

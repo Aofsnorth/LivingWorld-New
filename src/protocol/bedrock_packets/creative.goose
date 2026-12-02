@@ -13,7 +13,7 @@ import protocol.bedrock_packets.raknet;
 // Creative Output container alias.
 const CONTAINER_CREATIVE_OUTPUT: u8 = CONTAINER_CREATED_OUTPUT;
 
-// Vanilla Bedrock CreativeCategory IDs (gophertunnel v1.62.0 protocol/creative.go).
+// Vanilla Bedrock CreativeCategory IDs (Protocol 2225 / v1.26.66 CreativeContentPacketPayload).
 const CREATIVE_CAT_CONSTRUCTION: i32 = 1;
 const CREATIVE_CAT_NATURE:       i32 = 2;
 const CREATIVE_CAT_EQUIPMENT:    i32 = 3;
