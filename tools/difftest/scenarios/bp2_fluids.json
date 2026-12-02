@@ -8,7 +8,8 @@
       {"action": "command", "cmd": "setblock 6 64 6 minecraft:water"},
       {"action": "command", "cmd": "setblock 16 64 10 minecraft:water"},
       {"action": "command", "cmd": "setblock 18 64 10 minecraft:water"},
-      {"action": "wait", "seconds": 2.5}
+      {"action": "wait", "seconds": 2.5},
+      {"action": "command", "cmd": "fill -3 63 -3 27 64 19 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -22,7 +23,8 @@
       {"action": "command", "cmd": "setblock 39 62 7 minecraft:air"},
       {"action": "command", "cmd": "setblock 39 63 7 minecraft:air"},
       {"action": "command", "cmd": "setblock 35 64 7 minecraft:water"},
-      {"action": "wait", "seconds": 1.5}
+      {"action": "wait", "seconds": 1.5},
+      {"action": "command", "cmd": "fill 29 61 0 46 64 14 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -34,7 +36,8 @@
       {"action": "command", "cmd": "setblock 8 63 32 minecraft:soul_soil"},
       {"action": "command", "cmd": "setblock 9 64 32 minecraft:blue_ice"},
       {"action": "command", "cmd": "setblock 8 64 32 minecraft:lava"},
-      {"action": "wait", "seconds": 1.0}
+      {"action": "wait", "seconds": 1.0},
+      {"action": "command", "cmd": "fill 5 62 29 12 65 35 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -45,7 +48,8 @@
     "steps": [
       {"action": "command", "cmd": "fill 11 63 30 25 63 44 minecraft:stone"},
       {"action": "command", "cmd": "setblock 18 64 37 minecraft:oak_slab[type=bottom,waterlogged=true]"},
-      {"action": "wait", "seconds": 2.5}
+      {"action": "wait", "seconds": 2.5},
+      {"action": "command", "cmd": "fill 10 63 29 26 64 45 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -61,7 +65,8 @@
       {"action": "command", "cmd": "setblock 28 63 32 minecraft:magma_block"},
       {"action": "command", "cmd": "setblock 28 64 32 minecraft:water"},
       {"action": "command", "cmd": "setblock 28 65 32 minecraft:water"},
-      {"action": "wait", "seconds": 1.0}
+      {"action": "wait", "seconds": 1.0},
+      {"action": "command", "cmd": "fill 25 63 31 29 65 33 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -76,7 +81,9 @@
       {"action": "command", "cmd": "setblock 12 65 22 minecraft:water"},
       {"action": "command", "cmd": "setblock 16 64 22 minecraft:water"},
       {"action": "command", "cmd": "setblock 16 65 22 minecraft:lava"},
-      {"action": "wait", "seconds": 5.0}
+      {"action": "wait", "seconds": 5.0},
+      {"action": "command", "cmd": "fill 3 1 14 21 66 30 minecraft:air"},
+      {"action": "command", "cmd": "fill 3 -60 14 21 0 30 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   }

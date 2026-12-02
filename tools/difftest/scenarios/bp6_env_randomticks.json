@@ -11,7 +11,8 @@
       {"action": "wait", "seconds": 1.0, "ticks": 20},
       {"action": "command", "cmd": "gamerule random_tick_speed 64"},
       {"action": "wait", "seconds": 1.5, "ticks": 30},
-      {"action": "command", "cmd": "gamerule random_tick_speed 3"}
+      {"action": "command", "cmd": "gamerule random_tick_speed 3"},
+      {"action": "command", "cmd": "fill 4 -61 4 6 -58 4 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -26,7 +27,8 @@
       {"action": "command", "cmd": "setblock 14 -58 4 minecraft:oak_log"},
       {"action": "command", "cmd": "setblock 15 -58 4 minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]"},
       {"action": "wait", "seconds": 2.0, "ticks": 40},
-      {"action": "command", "cmd": "gamerule random_tick_speed 3"}
+      {"action": "command", "cmd": "gamerule random_tick_speed 3"},
+      {"action": "command", "cmd": "fill 10 -58 4 15 -58 4 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -45,7 +47,8 @@
       {"action": "command", "cmd": "setblock 14 -60 12 minecraft:mycelium"},
       {"action": "command", "cmd": "setblock 14 -59 12 minecraft:stone"},
       {"action": "wait", "seconds": 2.0, "ticks": 40},
-      {"action": "command", "cmd": "gamerule random_tick_speed 3"}
+      {"action": "command", "cmd": "gamerule random_tick_speed 3"},
+      {"action": "command", "cmd": "fill 4 -60 12 14 -59 12 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -66,7 +69,8 @@
       {"action": "command", "cmd": "setblock 10 -60 20 minecraft:snow[layers=4]"},
       {"action": "command", "cmd": "setblock 16 -60 20 minecraft:snow[layers=2]"},
       {"action": "wait", "seconds": 2.0, "ticks": 40},
-      {"action": "command", "cmd": "gamerule random_tick_speed 3"}
+      {"action": "command", "cmd": "gamerule random_tick_speed 3"},
+      {"action": "command", "cmd": "fill 3 -60 19 16 -59 21 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -80,7 +84,8 @@
       {"action": "command", "cmd": "setblock 10 -60 28 minecraft:waxed_copper_block"},
       {"action": "command", "cmd": "setblock 16 -60 28 minecraft:weathered_copper"},
       {"action": "wait", "seconds": 2.0, "ticks": 40},
-      {"action": "command", "cmd": "gamerule random_tick_speed 3"}
+      {"action": "command", "cmd": "gamerule random_tick_speed 3"},
+      {"action": "command", "cmd": "fill 4 -60 28 16 -60 28 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -99,7 +104,8 @@
       {"action": "command", "cmd": "setblock 18 -60 34 minecraft:sculk"},
       {"action": "command", "cmd": "setblock 18 -59 34 minecraft:sculk_vein[down=true]"},
       {"action": "wait", "seconds": 2.0, "ticks": 40},
-      {"action": "command", "cmd": "gamerule random_tick_speed 3"}
+      {"action": "command", "cmd": "gamerule random_tick_speed 3"},
+      {"action": "command", "cmd": "fill 3 -60 33 19 -44 36 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   }

@@ -10,7 +10,8 @@
       {"action": "command", "cmd": "setblock 9 -61 4 minecraft:farmland[moisture=0]"},
       {"action": "command", "cmd": "setblock 20 -61 20 minecraft:farmland[moisture=7]"},
       {"action": "wait", "seconds": 1.0, "ticks": 20},
-      {"action": "command", "cmd": "gamerule random_tick_speed 3"}
+      {"action": "command", "cmd": "gamerule random_tick_speed 3"},
+      {"action": "command", "cmd": "fill 4 -61 4 20 -60 20 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -35,7 +36,8 @@
       {"action": "command", "cmd": "setblock 20 -60 10 minecraft:pumpkin_stem[age=7]"},
       {"action": "command", "cmd": "setblock 21 -61 10 minecraft:dirt"},
       {"action": "wait", "seconds": 1.5, "ticks": 30},
-      {"action": "command", "cmd": "gamerule random_tick_speed 3"}
+      {"action": "command", "cmd": "gamerule random_tick_speed 3"},
+      {"action": "command", "cmd": "fill 9 -61 9 22 -60 11 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -60,7 +62,8 @@
       {"action": "command", "cmd": "setblock 41 -61 4 minecraft:grass_block"},
       {"action": "command", "cmd": "setblock 41 -60 4 minecraft:sweet_berry_bush[age=0]"},
       {"action": "wait", "seconds": 1.5, "ticks": 30},
-      {"action": "command", "cmd": "gamerule random_tick_speed 3"}
+      {"action": "command", "cmd": "gamerule random_tick_speed 3"},
+      {"action": "command", "cmd": "fill 24 -61 3 42 -44 5 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   },
@@ -77,7 +80,8 @@
       {"action": "command", "cmd": "setblock 24 -61 24 minecraft:exposed_copper"},
       {"action": "command", "cmd": "setblock 25 -61 24 minecraft:copper_block"},
       {"action": "wait", "seconds": 1.5, "ticks": 30},
-      {"action": "command", "cmd": "gamerule random_tick_speed 3"}
+      {"action": "command", "cmd": "gamerule random_tick_speed 3"},
+      {"action": "command", "cmd": "fill 1 -61 21 26 -50 27 minecraft:air"}
     ],
     "expect": {"logged_in": true}
   }
