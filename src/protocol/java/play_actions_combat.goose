@@ -5,7 +5,6 @@ import math;
 import gameplay.item;
 import gameplay.combat;
 import gameplay.loot;
-import gameplay.experience;
 import gameplay.anticheat;
 import entity.drops;
 import entity.player;
@@ -160,11 +159,7 @@ fn handle_java_attack(
                     }
                 }
                 if xp > 0 {
-                    pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, xp);
-                    let xs = pmgr.players[c.player_idx].xp_state;
-                    var xpkt: u8[>..] = [];
-                    java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
-                    send_conn(c, xpkt);
+                    let _ = drops::spawn_xp_split(drop_store, xp, mobs.mobs[midx].x, mobs.mobs[midx].y + 0.5, mobs.mobs[midx].z);
                 }
             }
             if is_sweep {
@@ -194,11 +189,7 @@ fn handle_java_attack(
                                     }
                                 }
                                 if sxp > 0 {
-                                    pmgr.players[c.player_idx].xp_state = experience::add_points(pmgr.players[c.player_idx].xp_state, sxp);
-                                    let xs = pmgr.players[c.player_idx].xp_state;
-                                    var xpkt: u8[>..] = [];
-                                    java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
-                                    send_conn(c, xpkt);
+                                    let _ = drops::spawn_xp_split(drop_store, sxp, mobs.mobs[si].x, mobs.mobs[si].y + 0.5, mobs.mobs[si].z);
                                 }
                             }
                         }
