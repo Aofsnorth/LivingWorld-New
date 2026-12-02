@@ -326,7 +326,8 @@ fn sctp_retx_record(ring: SctpRetxRing&, assoc: SctpAssoc&, tsn: u32, sctp_pkt: 
 }
 
 fn sctp_tsn_add(base: u32, delta: u32) -> u32 {
-    return (base + delta) & 0xFFFFFFFF;
+    let sum: u64 = (base as u64) + delta;
+    return (sum & 0xFFFFFFFF) as u32;
 }
 
 fn sctp_process_sack(assoc: SctpAssoc&, ring: SctpRetxRing&, chunk: const u8[:], now_ns: i64) -> i32 {

@@ -202,6 +202,8 @@
 | `src/protocol/bedrock/nethernet/dtls_dispatch.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/dtls_handshake.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/sctp.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
+| `src/protocol/bedrock/nethernet/sctp_cc.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BS02` |
+| `src/protocol/bedrock/nethernet/sctp_sack.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BS03` |
 | `src/protocol/bedrock/nethernet/sctp_chunks.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/signaling.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/signaling_http.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |

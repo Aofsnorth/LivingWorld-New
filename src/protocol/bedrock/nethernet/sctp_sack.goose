@@ -59,11 +59,6 @@ fn sctp_tsn_dec(v: u32) -> u32 {
     return v - 1;
 }
 
-fn sctp_tsn_add(tsn: u32, delta: u32) -> u32 {
-    let sum: u64 = (tsn as u64) + delta;
-    return (sum & 0xFFFFFFFF) as u32;
-}
-
 fn sctp_tsn_sub(a: u32, b: u32) -> u32 {
     if a >= b { return a - b; }
     let diff: u64 = ((0xFFFFFFFF - b) as u64) + a + 1;
