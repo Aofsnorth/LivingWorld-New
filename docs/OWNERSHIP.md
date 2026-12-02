@@ -45,6 +45,9 @@
 | `src/command/cmd_player_meta_score.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/cmd_player_meta_store.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/cmd_world.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/cmd_parity_player.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
+| `src/command/cmd_parity_store.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
+| `src/command/cmd_parity_world.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
 | `src/command/cmd_world_blocks.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/cmd_world_border.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/command.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
@@ -211,6 +214,8 @@
 | `src/protocol/bedrock/nethernet/stun.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/nethernet/types.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/play.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
+| `src/protocol/bedrock/chunk_queue.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BL04` |
+| `src/protocol/bedrock_packets/subchunk_enc.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BL03` |
 | `src/protocol/bedrock/play_dimension.goose` | Area 02: Bedrock Protocol | Squad 8: Wire & Crossplay | `W13-BS08` |
 | `src/protocol/bedrock/play_blocks.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/bedrock/play_blocks_interact.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |

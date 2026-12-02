@@ -316,8 +316,10 @@ fn generate_overworld_with_ctx(c: chunk::Chunk&, handle: u64, seed: i64, cx: i32
     c.cz = cz;
     if handle != 0 {
         var tmp_blocks: u16[98304] = [0; 98304];
-        if blocks::steel_ctx_generate_chunk(handle, cx, cz, tmp_blocks, c.biomes) {
+        var tmp_biomes: u8[1536]   = [41; 1536];
+        if blocks::steel_ctx_generate_chunk(handle, cx, cz, tmp_blocks, tmp_biomes) {
             chunk::load_from_flat_blocks(c, tmp_blocks);
+            chunk::load_from_flat_biomes(c, tmp_biomes);
             chunk::recompute_heightmap(c);
             c.generated = true;
             c.dirty = false;
