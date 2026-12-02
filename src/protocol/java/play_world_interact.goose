@@ -245,6 +245,25 @@ fn handle_play_use_item_on_inner(
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
+        if tname == "minecraft:brewing_stand" {
+            close_open_barrel_for_conn(s, c, w);
+            let wid = next_container_window_id(c);
+            c.open_window_id = wid;
+            c.open_window_type = MENU_TYPE_BREWING_STAND;
+            c.open_bx = bx;
+            c.open_by = by;
+            c.open_bz = bz;
+            c.state_id++;
+            let bidx = ensure_java_brewing_stand(bx, by, bz);
+            var open_pkt: u8[>..] = [];
+            java_packets::encode_open_screen(open_pkt, wid, MENU_TYPE_BREWING_STAND, "Brewing Stand");
+            encode_brewing_stand_content(open_pkt, wid, c.state_id, g_java_brewing_stands[bidx], pmgr.players[c.player_idx], c.cursor);
+            java_packets::encode_set_container_data(open_pkt, wid, 0, g_java_brewing_stands[bidx].data.brew_ticks as i16);
+            java_packets::encode_set_container_data(open_pkt, wid, 1, g_java_brewing_stands[bidx].data.fuel_uses as i16);
+            send_conn(c, open_pkt);
+            send_use_item_on_resync(c, w, bx, by, bz, face);
+            return;
+        }
         let ws_jtype, _, ws_title, is_ws = interact::workstation_menu_info(tname);
         if is_ws {
             close_open_barrel_for_conn(s, c, w);
