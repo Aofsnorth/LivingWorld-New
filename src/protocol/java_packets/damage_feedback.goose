@@ -98,6 +98,13 @@ fn encode_level_particles_with_override(
             binary::write_i32be(body, 16777215);
             codec::write_i32(body, 1);
         },
+        Geyser => {
+            binary::write_i32be(body, 1);
+        },
+        GeyserBase => {
+            binary::write_i32be(body, 1);
+            binary::write_f32be(body, 1.0);
+        },
         None => {},
     }
     body.push(if override_limiter { 1 } else { 0 });
