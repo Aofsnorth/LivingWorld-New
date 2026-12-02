@@ -264,13 +264,17 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                 var iv = 25 >> shift;
                 if iv < 1 { iv = 1; }
                 if eff.duration_ticks % iv == 0 && p.health > 1.0 && p.gamemode != 1 && p.gamemode != 3 {
-                    if p.absorption > 0.0 {
-                        let _ = apply_absorbed_health_loss(p, 1.0);
-                        if p.health < 1.0 { p.health = 1.0; }
-                    } else {
-                        p.health -= 1.0;
-                        if p.health < 1.0 { p.health = 1.0; }
-                        p.last_damage_absorbed_only = false;
+                    let dmg = combat::after_resistance(1.0, resistance_level(p));
+                    if dmg > 0.0 {
+                        if p.absorption > 0.0 {
+                            let _ = apply_absorbed_health_loss(p, dmg as f32);
+                            if p.health < 1.0 { p.health = 1.0; }
+                        } else {
+                            p.health -= dmg as f32;
+                            if p.health < 1.0 { p.health = 1.0; }
+                            p.last_damage_absorbed_only = false;
+                        }
+                        p.meta_dirty = true;
                     }
                 }
             } else if eff.effect_id == EFFECT_ABSORPTION {
@@ -283,7 +287,10 @@ fn tick_all_with_rules(mgr: Manager&, difficulty: i32, natural_regeneration: boo
                 var iv = 40 >> shift;
                 if iv < 1 { iv = 1; }
                 if eff.duration_ticks % iv == 0 && p.gamemode != 1 && p.gamemode != 3 {
-                    let _ = apply_env_damage(p, 1.0, "wither", false);
+                    let dmg = combat::after_resistance(1.0, resistance_level(p));
+                    if dmg > 0.0 {
+                        let _ = apply_env_damage(p, dmg as f32, "wither", false);
+                    }
                 }
             } else if eff.effect_id == EFFECT_HUNGER {
                 if can_hunger {

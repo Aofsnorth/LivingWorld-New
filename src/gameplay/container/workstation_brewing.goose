@@ -192,6 +192,90 @@ fn potion_id_by_name(name: const u8[:]) -> i32 {
     return -1;
 }
 
+// Canonical Java 26.3 / Bedrock 26.66 status effect payload for any of the 46 minecraft:potion types.
+// Primary effect is always populated when count >= 1; Turtle Master populates secondary (count == 2).
+struct PotionEffectSpec {
+    count:          i32         = 0,
+    effect1:        const u8[:] = "",
+    amplifier1:     u8          = 0,
+    duration_ticks: i32         = 0,
+    is_instant:     bool        = false,
+    effect2:        const u8[:] = "",
+    amplifier2:     u8          = 0,
+}
+
+// Vanilla Java 26.3 potion duration scaling:
+// - Drinkable & Splash: 1x base_ticks
+// - Lingering: 1/4 base_ticks (instant stays 1)
+// - Tipped Arrow: 1/8 base_ticks (instant stays 1)
+fn potion_duration_scaled(base_ticks: i32, is_instant: bool, is_lingering: bool, is_tipped_arrow: bool) -> i32 {
+    if base_ticks <= 0 { return 0; }
+    if is_instant { return 1; }
+    if is_tipped_arrow {
+        let d = base_ticks / 8;
+        return if d > 0 { d } else { 1 };
+    }
+    if is_lingering {
+        let d = base_ticks / 4;
+        return if d > 0 { d } else { 1 };
+    }
+    return base_ticks;
+}
+
+// Canonical Java 26.3 effect durations (ticks) and amplifiers for all 46 minecraft:potion entries.
+fn potion_effect_spec(slot: PotionSlot) -> PotionEffectSpec {
+    let pid = potion_protocol_id(slot);
+    var spec = match pid {
+        4 => PotionEffectSpec { count: 1, effect1: "night_vision", amplifier1: 0, duration_ticks: 3600 },
+        5 => PotionEffectSpec { count: 1, effect1: "night_vision", amplifier1: 0, duration_ticks: 9600 },
+        6 => PotionEffectSpec { count: 1, effect1: "invisibility", amplifier1: 0, duration_ticks: 3600 },
+        7 => PotionEffectSpec { count: 1, effect1: "invisibility", amplifier1: 0, duration_ticks: 9600 },
+        8 => PotionEffectSpec { count: 1, effect1: "jump_boost", amplifier1: 0, duration_ticks: 3600 },
+        9 => PotionEffectSpec { count: 1, effect1: "jump_boost", amplifier1: 0, duration_ticks: 9600 },
+        10 => PotionEffectSpec { count: 1, effect1: "jump_boost", amplifier1: 1, duration_ticks: 1800 },
+        11 => PotionEffectSpec { count: 1, effect1: "fire_resistance", amplifier1: 0, duration_ticks: 3600 },
+        12 => PotionEffectSpec { count: 1, effect1: "fire_resistance", amplifier1: 0, duration_ticks: 9600 },
+        13 => PotionEffectSpec { count: 1, effect1: "speed", amplifier1: 0, duration_ticks: 3600 },
+        14 => PotionEffectSpec { count: 1, effect1: "speed", amplifier1: 0, duration_ticks: 9600 },
+        15 => PotionEffectSpec { count: 1, effect1: "speed", amplifier1: 1, duration_ticks: 1800 },
+        16 => PotionEffectSpec { count: 1, effect1: "slowness", amplifier1: 0, duration_ticks: 1800 },
+        17 => PotionEffectSpec { count: 1, effect1: "slowness", amplifier1: 0, duration_ticks: 4800 },
+        18 => PotionEffectSpec { count: 1, effect1: "slowness", amplifier1: 3, duration_ticks: 400 },
+        19 => PotionEffectSpec { count: 2, effect1: "slowness", amplifier1: 3, duration_ticks: 400, effect2: "resistance", amplifier2: 2 },
+        20 => PotionEffectSpec { count: 2, effect1: "slowness", amplifier1: 3, duration_ticks: 800, effect2: "resistance", amplifier2: 2 },
+        21 => PotionEffectSpec { count: 2, effect1: "slowness", amplifier1: 5, duration_ticks: 400, effect2: "resistance", amplifier2: 3 },
+        22 => PotionEffectSpec { count: 1, effect1: "water_breathing", amplifier1: 0, duration_ticks: 3600 },
+        23 => PotionEffectSpec { count: 1, effect1: "water_breathing", amplifier1: 0, duration_ticks: 9600 },
+        24 => PotionEffectSpec { count: 1, effect1: "instant_health", amplifier1: 0, duration_ticks: 1, is_instant: true },
+        25 => PotionEffectSpec { count: 1, effect1: "instant_health", amplifier1: 1, duration_ticks: 1, is_instant: true },
+        26 => PotionEffectSpec { count: 1, effect1: "instant_damage", amplifier1: 0, duration_ticks: 1, is_instant: true },
+        27 => PotionEffectSpec { count: 1, effect1: "instant_damage", amplifier1: 1, duration_ticks: 1, is_instant: true },
+        28 => PotionEffectSpec { count: 1, effect1: "poison", amplifier1: 0, duration_ticks: 900 },
+        29 => PotionEffectSpec { count: 1, effect1: "poison", amplifier1: 0, duration_ticks: 1800 },
+        30 => PotionEffectSpec { count: 1, effect1: "poison", amplifier1: 1, duration_ticks: 432 },
+        31 => PotionEffectSpec { count: 1, effect1: "regeneration", amplifier1: 0, duration_ticks: 900 },
+        32 => PotionEffectSpec { count: 1, effect1: "regeneration", amplifier1: 0, duration_ticks: 1800 },
+        33 => PotionEffectSpec { count: 1, effect1: "regeneration", amplifier1: 1, duration_ticks: 450 },
+        34 => PotionEffectSpec { count: 1, effect1: "strength", amplifier1: 0, duration_ticks: 3600 },
+        35 => PotionEffectSpec { count: 1, effect1: "strength", amplifier1: 0, duration_ticks: 9600 },
+        36 => PotionEffectSpec { count: 1, effect1: "strength", amplifier1: 1, duration_ticks: 1800 },
+        37 => PotionEffectSpec { count: 1, effect1: "weakness", amplifier1: 0, duration_ticks: 1800 },
+        38 => PotionEffectSpec { count: 1, effect1: "weakness", amplifier1: 0, duration_ticks: 4800 },
+        39 => PotionEffectSpec { count: 1, effect1: "luck", amplifier1: 0, duration_ticks: 6000 },
+        40 => PotionEffectSpec { count: 1, effect1: "slow_falling", amplifier1: 0, duration_ticks: 1800 },
+        41 => PotionEffectSpec { count: 1, effect1: "slow_falling", amplifier1: 0, duration_ticks: 4800 },
+        42 => PotionEffectSpec { count: 1, effect1: "wind_charged", amplifier1: 0, duration_ticks: 3600 },
+        43 => PotionEffectSpec { count: 1, effect1: "weaving", amplifier1: 0, duration_ticks: 3600 },
+        44 => PotionEffectSpec { count: 1, effect1: "oozing", amplifier1: 0, duration_ticks: 3600 },
+        45 => PotionEffectSpec { count: 1, effect1: "infested", amplifier1: 0, duration_ticks: 3600 },
+        _ => PotionEffectSpec {},
+    };
+    if spec.count > 0 && slot.is_lingering {
+        spec.duration_ticks = potion_duration_scaled(spec.duration_ticks, spec.is_instant, true, false);
+    }
+    return spec;
+}
+
 struct BrewingStandData {
     x:          i32             = 0,
     y:          i32             = 0,

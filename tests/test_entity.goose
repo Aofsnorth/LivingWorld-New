@@ -25,6 +25,7 @@ import lw.entity.vehicle.minecart;
 fn run_all() {
     test_player_lifecycle_and_md5_uuid();
     test_all_20_status_effects();
+    test_w13_p10_status_effect_parity();
     test_absorption_lifecycle_and_damage();
     test_player_crit_environment_and_death_messages();
     test_java_drowning_recovery();
@@ -1212,4 +1213,57 @@ fn test_minecart_rail_placement_physics_mount_and_break() {
     let hit_c, brk_c = minecart::attack_minecart(mstore, cid_asc, 1.0, true, dstore, pmgr);
     assert(hit_c && brk_c && !mstore.items[aidx].alive);
     assert(dstore.items.len == 1); // no extra drop in Creative
+}
+
+fn test_w13_p10_status_effect_parity() {
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "W13EffBot", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let p .= pmgr.players[idx];
+
+    // 1. Instant Health / Instant Damage amp >= 5 scaling (4 << 5 = 128, 6 << 5 = 192)
+    p.max_health = 200.0;
+    p.health = 10.0;
+    assert(player::apply_effect(p, player::EFFECT_INSTANT_HEALTH, 5, 1));
+    assert(abs((p.health as f64) - 138.0) < 0.01);
+    p.health = 200.0;
+    assert(player::apply_effect(p, player::EFFECT_INSTANT_DAMAGE, 5, 1));
+    assert(abs((p.health as f64) - 8.0) < 0.01);
+    p.max_health = 20.0;
+    p.health = 20.0;
+
+    // 2. Non-downgrading effect merge (MobEffectInstance.update parity)
+    assert(player::apply_effect(p, player::EFFECT_SPEED, 1, 200));
+    assert(!player::apply_effect(p, player::EFFECT_SPEED, 0, 600));
+    assert(player::effect_amplifier(p, player::EFFECT_SPEED) == 1);
+    assert(!player::apply_effect(p, player::EFFECT_SPEED, 1, 100));
+    assert(player::apply_effect(p, player::EFFECT_SPEED, 1, 400));
+    assert(player::apply_effect(p, player::EFFECT_SPEED, 2, 50));
+    assert(player::effect_amplifier(p, player::EFFECT_SPEED) == 2);
+
+    // 3. Absorption shield does not shrink when a weaker absorption is applied
+    assert(player::apply_effect(p, player::EFFECT_ABSORPTION, 1, 200)); // 8 HP
+    assert(abs((p.absorption as f64) - 8.0) < 0.01);
+    assert(!player::apply_effect(p, player::EFFECT_ABSORPTION, 0, 400));
+    assert(abs((p.absorption as f64) - 8.0) < 0.01);
+    player::clear_effects(p);
+
+    // 4. Poison & Wither respect Resistance (amp 4 = Resistance V -> 100% reduction)
+    p.health = 20.0;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 4, 200));
+    assert(player::apply_effect(p, player::EFFECT_POISON, 1, 48));
+    assert(player::apply_effect(p, player::EFFECT_WITHER, 1, 40));
+    for _ in 40 { player::tick_all_with_rules(pmgr, 2, false); }
+    assert(p.alive && abs((p.health as f64) - 20.0) < 0.01);
+
+    // Resistance II (amp 1 -> 40% reduction): Wither deals 0.6 HP per 40t tick
+    player::clear_effects(p);
+    p.health = 10.0;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 100));
+    assert(player::apply_effect(p, player::EFFECT_WITHER, 0, 40));
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(abs((p.health as f64) - 9.4) < 0.02);
+
+    // 5. finalize_player_death cleanly empties p.effects
+    player::finalize_player_death(p);
+    assert(!p.alive && p.effects.len == 0);
 }
