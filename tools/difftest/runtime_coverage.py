@@ -811,7 +811,7 @@ def _decode_packet_observations(name, raw, target, packet_keys, damage_types, so
                                 entity_types=None, particles=None, block_states=None, *,
                                 items=None, potions=None, enchantments=None, recipes=None,
                                 loot_tables=None, advancements=None, commands=None,
-                                biomes=None, structures=None, comp_ids=None):
+                                biomes=None, structures=None, comp_ids=None, sound_names=None):
     found = set()
     key = 'play/clientbound/' + name
     if key not in packet_keys:
@@ -830,9 +830,23 @@ def _decode_packet_observations(name, raw, target, packet_keys, damage_types, so
             found.add(('damage_type', damage_types[damage]))
     elif name == 'minecraft:sound':
         holder, off = vi(raw)
-        # Direct sound holders (0) have a different layout and
-        # are intentionally not credited as registry observations.
-        if holder > 0 and holder - 1 in sounds:
+        if holder == 0:
+            sname, off = vstr(raw, off)
+            if off >= len(raw) or raw[off] not in (0, 1):
+                raise ValueError('malformed direct sound fixed_range flag')
+            has_range = raw[off]
+            off += 1
+            if has_range:
+                if off + 4 > len(raw):
+                    raise ValueError('truncated direct sound fixed_range')
+                off += 4
+            _, off = vi(raw, off)  # sound source category
+            if len(raw) - off != struct.calcsize('>iiiffq'):
+                raise ValueError('malformed direct sound payload')
+            valid_names = sound_names if sound_names is not None else set(sounds.values())
+            if sname in valid_names:
+                found.add(('sound', sname))
+        elif holder > 0 and holder - 1 in sounds:
             _, off = vi(raw, off)
             if len(raw) - off != struct.calcsize('>iiiffq'):
                 raise ValueError('malformed registered sound payload')
@@ -987,8 +1001,10 @@ def scripted_observations(capture, packet_keys, damage_types, sounds, effects,
                           entity_types=None, particles=None, block_states=None, *,
                           items=None, potions=None, enchantments=None, recipes=None,
                           loot_tables=None, advancements=None, commands=None,
-                          biomes=None, structures=None, comp_ids=None):
+                          biomes=None, structures=None, comp_ids=None, sound_names=None):
     seen = set()
+    if sound_names is None:
+        sound_names = set(sounds.values())
     mapping(capture, 'scripted capture')
     snap = mapping(capture.get('snapshot'), 'scripted snapshot')
     if snap.get('complete') is not True or snap.get('logged_in') is not True:
@@ -1014,7 +1030,7 @@ def scripted_observations(capture, packet_keys, damage_types, sounds, effects,
             entity_types=entity_types, particles=particles, block_states=block_states,
             items=items, potions=potions, enchantments=enchantments, recipes=recipes,
             loot_tables=loot_tables, advancements=advancements, commands=commands,
-            biomes=biomes, structures=structures, comp_ids=comp_ids,
+            biomes=biomes, structures=structures, comp_ids=comp_ids, sound_names=sound_names,
         ))
     return seen
 
@@ -1023,8 +1039,10 @@ def observations(capture, packet_keys, damage_types, sounds, effects, driver=Non
                  entity_types=None, particles=None, block_states=None, *,
                  items=None, potions=None, enchantments=None, recipes=None,
                  loot_tables=None, advancements=None, commands=None,
-                 biomes=None, structures=None, comp_ids=None):
+                 biomes=None, structures=None, comp_ids=None, sound_names=None):
     seen = set()
+    if sound_names is None:
+        sound_names = set(sounds.values())
     mapping(capture, 'capture')
     windows = list_value(capture.get('windows'), 'windows')
     if (('complete' in capture and capture['complete'] is not True)
@@ -1061,7 +1079,7 @@ def observations(capture, packet_keys, damage_types, sounds, effects, driver=Non
                     entity_types=entity_types, particles=particles, block_states=block_states,
                     items=items, potions=potions, enchantments=enchantments, recipes=recipes,
                     loot_tables=loot_tables, advancements=advancements, commands=commands,
-                    biomes=biomes, structures=structures, comp_ids=comp_ids,
+                    biomes=biomes, structures=structures, comp_ids=comp_ids, sound_names=sound_names,
                 ))
     if not all(packet_counts.values()):
         raise ValueError('empty raw capture for a recipient')
@@ -1099,6 +1117,7 @@ def runtime_report(paths, inventory, reports_dir, data_dir, candidate_sha256=Non
                 if commands_path.is_file() else set())
 
     sounds, effects = ids('minecraft:sound_event'), ids('minecraft:mob_effect')
+    sound_names = set(sounds.values())
     entity_types = ids('minecraft:entity_type')
     particles = ids('minecraft:particle_type')
     items = ids('minecraft:item')
@@ -1134,6 +1153,7 @@ def runtime_report(paths, inventory, reports_dir, data_dir, candidate_sha256=Non
         biomes=biomes,
         structures=structures,
         comp_ids=comp_ids,
+        sound_names=sound_names,
     )
 
     groups, rejected, excluded = {}, [], []
