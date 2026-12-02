@@ -311,17 +311,23 @@ checkfree fn motion_blocking_y(c: Chunk&, lx: i32, lz: i32) -> i32 {
 }
 
 checkfree fn get_biome_3d(c: Chunk&, lx: i32, y: i32, lz: i32) -> u8 {
-    return c.biomes[biome_index(lx, y, lz)];
+    let idx = biome_index(lx, y, lz);
+    if idx < 0 || idx >= c.biomes.len { return BIOME_PLAINS; }
+    return c.biomes[idx];
 }
 
 checkfree fn set_biome_3d(c: Chunk&, lx: i32, y: i32, lz: i32, biome_id: u8) {
-    c.biomes[biome_index(lx, y, lz)] = biome_id;
+    let idx = biome_index(lx, y, lz);
+    if idx < 0 || idx >= c.biomes.len { return; }
+    c.biomes[idx] = biome_id;
 }
 
 // Compatibility 2D biome accessor: samples the 3D biome at surface height (or Y=64).
 checkfree fn get_biome(c: Chunk&, lx: i32, lz: i32) -> u8 {
     if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 { return BIOME_PLAINS; }
-    let sy = c.heightmap[(lz * 16 + lx) as i64] as i32;
+    let hi = (lz * 16 + lx) as i64;
+    if hi < 0 || hi >= c.heightmap.len { return BIOME_PLAINS; }
+    let sy = c.heightmap[hi] as i32;
     let y = if sy > MIN_Y { sy } else { 64 };
     return get_biome_3d(c, lx, y, lz);
 }
