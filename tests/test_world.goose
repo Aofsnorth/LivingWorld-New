@@ -216,15 +216,15 @@ fn test_weather_and_hunger() {
     assert(hunger::eat_item(hs, item::ITEM_COOKED_BEEF));
     assert(hs.food == 18);
 
-    // Hard-mode 50-tick starvation
+    // Hard-mode 80-tick starvation (Vanilla Java 26.3 FoodData.tick)
     var hs_hard = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0, tick_timer: 0 };
     assert(!hunger::can_sprint(hs_hard));
     var dmg_ticks: i32 = 0;
-    for t in 50 {
+    for t in 80 {
         let r2 = hunger::tick(hs_hard, 2.0, 20.0, 3);
         if r2.health_delta < 0.0 { dmg_ticks = (t as i32) + 1; }
     }
-    assert(dmg_ticks == 50);
+    assert(dmg_ticks == 80);
 }
 
 fn test_randomticks_redstone_and_support() {

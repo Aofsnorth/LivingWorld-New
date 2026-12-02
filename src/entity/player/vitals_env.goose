@@ -159,8 +159,10 @@ fn tick_player_environment_cached(
         p.air_supply--;
         if p.air_supply <= -20 {
             p.air_supply = 0;
-            dmg += 2.0;
-            copy_cause(cause, "drown");
+            if w.drowning_damage {
+                dmg += 2.0;
+                copy_cause(cause, "drown");
+            }
             out.meta_changed = true;
         } else if p.air_supply >= 0 && (p.air_supply % 10) == 0 {
             out.meta_changed = true;
