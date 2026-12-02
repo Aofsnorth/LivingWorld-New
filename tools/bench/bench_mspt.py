@@ -11,6 +11,8 @@ Examples (run an instrumented binary on an otherwise idle host):
   python tools/bench/bench_mspt.py --binary ./livingworld.exe --scenario world_io
   python tools/bench/bench_mspt.py --binary ./livingworld.exe --workload lava --lava-trials 3
   python tools/bench/bench_mspt.py --compare-reports baseline.json candidate.json
+  python tools/bench/bench_mspt.py --binary ./livingworld.exe --scenario idle --run-oracle
+  python tools/bench/bench_mspt.py --lw-report lw_idle.json --run-oracle --oracle-out java263_idle.json
   python tools/bench/bench_mspt.py --self-test
 
 Work MSPT is the elapsed time inside tick_once, excluding pacing sleep and
@@ -628,6 +630,171 @@ def build_oracle_report(engine: str, workload_spec: dict, metrics: dict,
     }
     report.update(metrics)
     return report
+
+
+def oracle_level_type_for_world(world_type: str) -> str:
+    """Map LivingWorld world_type names to Vanilla Java 26.3 server.properties level-type."""
+    return "minecraft:normal" if world_type == "overworld" else "minecraft:flat"
+
+
+def build_java_oracle_report_from_telemetry(
+    tick_query_output: str,
+    workload_spec: dict,
+    startup_seconds: float | None = None,
+    log_text: str | None = None,
+    rss_samples: list[int] | None = None,
+    peak_rss_bytes: int | None = None,
+    jar_path: str | None = None,
+    execution_slot: str = "exclusive",
+) -> dict:
+    """Normalize Java 26.3 `/tick query`, startup, and RSS telemetry into an oracle report."""
+    parsed = parse_java_oracle_tick_query(tick_query_output)
+    boot_sec = startup_seconds
+    if boot_sec is None and log_text:
+        boot_sec = parse_startup_seconds_from_log(log_text, engine="java_26.3_oracle")
+    if boot_sec is not None and (not math.isfinite(boot_sec) or boot_sec < 0):
+        raise ValueError("startup_seconds must be finite and non-negative")
+
+    mean_ms = parsed["mspt_mean"]
+    effective_tps = round(min(20.0, 1000.0 / mean_ms), 4) if mean_ms > 0 else 20.0
+    metrics: dict = {
+        "mspt_mean": parsed["mspt_mean"],
+        "mspt_p50": parsed["mspt_p50"],
+        "mspt_p95": parsed["mspt_p95"],
+        "mspt_p99": parsed["mspt_p99"],
+        "sample_count": parsed["sample_count"],
+        "effective_tps": effective_tps,
+        "tick_query_measurement_mode": parsed["measurement_mode"],
+    }
+    if boot_sec is not None:
+        startup_ms = round(boot_sec * 1000.0, 3)
+        metrics["startup_time_ms"] = startup_ms
+        metrics["world_io"] = summarize_world_io(
+            startup_time_ms=startup_ms,
+            world_load_ms=startup_ms,
+            world_save_ms=None,
+            saved_dirty_chunks=None,
+            persistence=bool(workload_spec.get("persistence", False)),
+        )
+    if rss_samples or peak_rss_bytes is not None:
+        mem_summary = summarize_rss(
+            rss_samples or [],
+            peak_bytes=peak_rss_bytes,
+            chunk_source="oracle_process",
+        )
+        metrics["memory_summary"] = mem_summary
+        if mem_summary["rss_peak_bytes"] is not None:
+            metrics["rss_peak_bytes"] = mem_summary["rss_peak_bytes"]
+    return build_oracle_report(
+        "java_26.3_oracle",
+        workload_spec,
+        metrics,
+        binary_path=jar_path,
+        execution_slot=execution_slot,
+    )
+
+
+def capture_java_oracle_report(
+    workload_spec: dict,
+    jar_path: str | None = None,
+    port: int = 39657,
+    seed: int = 12345,
+    world_type: str = "superflat",
+    memory: str = "1G",
+    java_bin: str = "java",
+    settle_sec: float = 6.0,
+    execution_slot: str = "exclusive",
+    boot_timeout: float = 90.0,
+) -> dict:
+    """Launch official Java 26.3 server.jar via run_java_oracle.py and capture /tick query telemetry."""
+    if not math.isfinite(settle_sec) or settle_sec < 0:
+        raise ValueError("--oracle-settle-sec must be finite and non-negative")
+    oracle_dir = str(Path(__file__).resolve().parents[1] / "oracle")
+    if oracle_dir not in sys.path:
+        sys.path.insert(0, oracle_dir)
+    from run_java_oracle import JavaOracleServer  # noqa: E402
+
+    level_type = oracle_level_type_for_world(world_type)
+    rss_samples: list[int] = []
+    peak_rss: int | None = None
+
+    with JavaOracleServer(
+        jar_path=jar_path,
+        seed=seed,
+        port=port,
+        level_type=level_type,
+        gamemode="creative",
+        difficulty="normal",
+        memory=memory,
+        java_bin=java_bin,
+        boot_timeout=boot_timeout,
+    ) as oracle:
+        deadline = time.monotonic() + settle_sec
+        while True:
+            if oracle.proc is not None:
+                rss = sample_process_rss_bytes(oracle.proc.pid)
+                if rss is not None:
+                    rss_samples.append(rss[0])
+                    peak_rss = max(peak_rss or 0, rss[1])
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.5, remaining))
+
+        tick_out = oracle.send_command("tick query", wait_pattern=JAVA_TICK_PCT_RE, timeout=15.0)
+        if oracle.proc is not None:
+            rss = sample_process_rss_bytes(oracle.proc.pid)
+            if rss is not None:
+                rss_samples.append(rss[0])
+                peak_rss = max(peak_rss or 0, rss[1])
+        boot_sec = oracle.boot_seconds
+        resolved_jar = oracle.jar_path
+        full_log = "\n".join(oracle.logs)
+
+    return build_java_oracle_report_from_telemetry(
+        tick_query_output=tick_out,
+        workload_spec=workload_spec,
+        startup_seconds=boot_sec,
+        log_text=full_log,
+        rss_samples=rss_samples,
+        peak_rss_bytes=peak_rss,
+        jar_path=resolved_jar,
+        execution_slot=execution_slot,
+    )
+
+
+def run_oracle_comparison_pipeline(
+    lw_report: dict,
+    oracle_capture_fn,
+    regression_threshold: float = DEFAULT_REGRESSION_THRESHOLD,
+    allow_shared_load: bool = False,
+) -> dict:
+    """Run Java 26.3 oracle capture and compare against a LivingWorld report."""
+    if not isinstance(lw_report, dict) or not lw_report.get("ok"):
+        err = lw_report.get("error") if isinstance(lw_report, dict) else "invalid LivingWorld report"
+        raise ValueError(f"Cannot run oracle comparison against failed LivingWorld report: {err}")
+    spec = lw_report.get("workload_spec")
+    if not isinstance(spec, dict) or workload_fingerprint(spec) != lw_report.get("workload_fingerprint"):
+        raise ValueError("LivingWorld report lacks a valid workload_spec/workload_fingerprint for oracle capture")
+    oracle_report = oracle_capture_fn(spec)
+    comparison = compare_reports(
+        oracle_report,
+        lw_report,
+        regression_threshold=regression_threshold,
+        require_workload_match=True,
+        allow_shared_load=allow_shared_load,
+    )
+    return {
+        "ok": comparison["ok"],
+        "mode": "run_oracle_side_by_side",
+        "comparison_mode": comparison["comparison_mode"],
+        "gate_status": comparison["gate_status"],
+        "timing_gate_valid": comparison["timing_gate_valid"],
+        "workload_fingerprint": comparison["workload_fingerprint"],
+        "comparison": comparison,
+        "oracle_report": oracle_report,
+        "livingworld_report": lw_report,
+    }
 
 
 def _extract_comparable_metrics(report: dict) -> dict[str, float]:
@@ -2077,6 +2244,39 @@ def run_self_test() -> dict:
     cmp_shared = compare_reports(lw_rep, lw_shared)
     assert cmp_shared["gate_status"] == "pending_exclusive_slot" and not cmp_shared["timing_gate_valid"]
 
+    # Validate --run-oracle report builder & comparator pipeline deterministically without spawning a JVM.
+    assert oracle_level_type_for_world("superflat") == "minecraft:flat"
+    assert oracle_level_type_for_world("overworld") == "minecraft:normal"
+    java_boot_log = '[01:02:03] [Server thread/INFO]: Done (1.842s)! For help, type "help"\n'
+
+    def _fake_oracle_capture(wspec: dict) -> dict:
+        return build_java_oracle_report_from_telemetry(
+            tick_query_output=java_tick_out,
+            workload_spec=wspec,
+            log_text=java_boot_log,
+            rss_samples=[380_000_000, 400_000_000],
+            peak_rss_bytes=405_000_000,
+            execution_slot="exclusive",
+        )
+
+    oracle_pipeline_pass = run_oracle_comparison_pipeline(lw_rep, _fake_oracle_capture)
+    assert oracle_pipeline_pass["ok"] is True
+    assert oracle_pipeline_pass["mode"] == "run_oracle_side_by_side"
+    assert oracle_pipeline_pass["comparison_mode"] == "livingworld_vs_java_26.3_oracle"
+    assert oracle_pipeline_pass["gate_status"] == "pass_oracle_target"
+    assert oracle_pipeline_pass["workload_fingerprint"] == lw_rep["workload_fingerprint"]
+    captured_oracle = oracle_pipeline_pass["oracle_report"]
+    assert captured_oracle["provenance"]["engine"] == "java_26.3_oracle"
+    assert captured_oracle["mspt_mean"] == 2.4 and captured_oracle["mspt_p95"] == 3.4
+    assert captured_oracle["startup_time_ms"] == 1842.0
+    assert captured_oracle["rss_peak_bytes"] == 405_000_000
+
+    lw_slow = dict(lw_rep, mspt_p95=5.0)
+    oracle_pipeline_miss = run_oracle_comparison_pipeline(lw_slow, _fake_oracle_capture)
+    assert oracle_pipeline_miss["ok"] is False
+    assert oracle_pipeline_miss["gate_status"] == "below_oracle_target"
+    assert "mspt_p95" in oracle_pipeline_miss["comparison"]["oracle_misses"]
+
     schedule = lava_schedule(200, 32)
     assert schedule[200][1] == "gamemode survival BenchBot0"
     assert schedule[232][1] == "gamemode creative BenchBot0"
@@ -2150,6 +2350,8 @@ def run_self_test() -> dict:
         lambda: parse_java_oracle_tick_query("not tick output"),
         lambda: build_provenance(engine="unknown_engine"),
         lambda: compare_reports(oracle_rep, dict(lw_rep, workload_fingerprint="mismatch")),
+        lambda: run_oracle_comparison_pipeline({"ok": False, "error": "boom"}, _fake_oracle_capture),
+        lambda: build_java_oracle_report_from_telemetry(java_tick_out, spec, startup_seconds=-1.0),
     ):
         try:
             invalid()
@@ -2201,8 +2403,25 @@ def run_self_test() -> dict:
         max_bots=MAX_BENCH_BOTS,
         rss_sampler_available=rss_self is not None,
         selector_dispatch_self_test=dispatch_bench,
+        run_oracle_self_test={
+            "ok": True,
+            "comparison_mode": oracle_pipeline_pass["comparison_mode"],
+            "gate_status": oracle_pipeline_pass["gate_status"],
+            "oracle_miss_detected": (not oracle_pipeline_miss["ok"])
+            and ("mspt_p95" in oracle_pipeline_miss["comparison"]["oracle_misses"]),
+        },
     )
     return stats
+
+
+def _strip_raw_samples(report: dict) -> dict:
+    raw_keys = ("tick_samples", "movement_dispatches", "packet_traces", "trials", "profile_samples_ns")
+    concise = {k: v for k, v in report.items() if k not in raw_keys}
+    if isinstance(concise.get("livingworld_report"), dict):
+        concise["livingworld_report"] = {
+            k: v for k, v in concise["livingworld_report"].items() if k not in raw_keys
+        }
+    return concise
 
 
 def main():
@@ -2233,6 +2452,22 @@ def main():
                     help="Require the same offered movement workload as this scheduled benchmark JSON")
     ap.add_argument("--compare-reports", nargs=2, metavar=("BASELINE", "CANDIDATE"), type=Path,
                     help="Compare two benchmark JSON reports (main baseline, Java 26.3 oracle, or BDS oracle)")
+    ap.add_argument("--run-oracle", action="store_true",
+                    help="Run side-by-side Java 26.3 server.jar oracle capture (/tick query -> build_oracle_report -> compare_reports)")
+    ap.add_argument("--oracle-jar", default=None,
+                    help="Optional path to official Java 26.3 server.jar (default: .cache/mc-26.3/server.jar)")
+    ap.add_argument("--oracle-port", type=int, default=None,
+                    help="TCP port for the Java 26.3 oracle server (default: --java-port + 2)")
+    ap.add_argument("--oracle-memory", default="1G",
+                    help="JVM -Xmx/-Xms heap size for --run-oracle (default: 1G)")
+    ap.add_argument("--oracle-java", default="java",
+                    help="Path to java executable for --run-oracle (default: java)")
+    ap.add_argument("--oracle-settle-sec", type=float, default=6.0,
+                    help="Seconds to let Java 26.3 oracle tick before /tick query (default: 6.0)")
+    ap.add_argument("--oracle-out", default="",
+                    help="Optional path to write the standalone normalized Java 26.3 oracle JSON report")
+    ap.add_argument("--lw-report", type=Path, default=None,
+                    help="Optional existing LivingWorld JSON report to compare against --run-oracle without re-running LivingWorld")
     ap.add_argument("--regression-threshold", type=float, default=DEFAULT_REGRESSION_THRESHOLD,
                     help="Max allowed relative regression for LivingWorld-vs-LivingWorld comparisons (default 0.05)")
     ap.add_argument("--allow-shared-load", action="store_true",
@@ -2253,6 +2488,10 @@ def main():
     try:
         if not math.isfinite(args.budget_p95) or args.budget_p95 < 0:
             raise ValueError("--budget-p95 must be finite and non-negative")
+        if args.lw_report and not args.run_oracle:
+            raise ValueError("--lw-report requires --run-oracle")
+        if args.run_oracle and (args.compare_reports or args.self_test):
+            raise ValueError("--run-oracle cannot be combined with --compare-reports or --self-test")
         if args.compare_reports:
             base_doc = json.loads(args.compare_reports[0].read_text(encoding="utf-8"))
             cand_doc = json.loads(args.compare_reports[1].read_text(encoding="utf-8"))
@@ -2267,49 +2506,84 @@ def main():
                 verify_workload_match(reference, reference)
             if args.self_test:
                 report = run_self_test()
-            elif workload == "lava":
-                if args.profile_tick:
-                    raise ValueError("Phase profiling is currently supported for movement workload only")
-                if bots not in (0, 2):
-                    raise ValueError("Lava workload uses exactly two clients: victim and observer")
-                lava_ticks = args.ticks if args.ticks is not None else args.lava_ticks
-                report = benchmark_lava(args.binary, lava_ticks, args.lava_trials,
-                                        world_type, args.java_port, args.bedrock_port, warmup_ticks,
-                                        execution_slot=execution_slot)
-            elif workload == "world_io":
-                report = benchmark_world_io(
-                    args.binary, ticks=ticks, world_type=world_type,
-                    java_port=args.java_port, bedrock_port=args.bedrock_port,
-                    warmup_ticks=warmup_ticks, seed=args.seed,
-                    view_distance=args.view_distance, simulation_distance=args.simulation_distance,
-                    execution_slot=execution_slot,
-                )
             else:
-                report = benchmark_binary(
-                    args.binary, ticks, world_type, args.java_port, args.bedrock_port,
-                    bots, warmup_ticks, profile=args.profile_tick,
-                    chunkgen_mode=(workload == "chunkgen"), persistence=persistence,
-                    seed=args.seed, view_distance=args.view_distance,
-                    simulation_distance=args.simulation_distance,
-                    execution_slot=execution_slot,
-                )
-            if report.get("ok") and "mspt_p95" in report and report["mspt_p95"] > args.budget_p95:
-                report.update(ok=False, error=f"Work MSPT p95 exceeded {args.budget_p95} ms")
-            if reference is not None and "workload_fingerprint" in report:
-                try:
-                    verify_workload_match(report, reference)
-                    report["workload_matches_reference"] = True
-                except ValueError as exc:
-                    report.update(ok=False, error=str(exc), workload_matches_reference=False)
-    except (OSError, ValueError) as exc:
+                if args.run_oracle and args.lw_report:
+                    lw_report = json.loads(args.lw_report.read_text(encoding="utf-8"))
+                elif workload == "lava":
+                    if args.profile_tick:
+                        raise ValueError("Phase profiling is currently supported for movement workload only")
+                    if bots not in (0, 2):
+                        raise ValueError("Lava workload uses exactly two clients: victim and observer")
+                    lava_ticks = args.ticks if args.ticks is not None else args.lava_ticks
+                    lw_report = benchmark_lava(args.binary, lava_ticks, args.lava_trials,
+                                               world_type, args.java_port, args.bedrock_port, warmup_ticks,
+                                               execution_slot=execution_slot)
+                elif workload == "world_io":
+                    lw_report = benchmark_world_io(
+                        args.binary, ticks=ticks, world_type=world_type,
+                        java_port=args.java_port, bedrock_port=args.bedrock_port,
+                        warmup_ticks=warmup_ticks, seed=args.seed,
+                        view_distance=args.view_distance, simulation_distance=args.simulation_distance,
+                        execution_slot=execution_slot,
+                    )
+                else:
+                    lw_report = benchmark_binary(
+                        args.binary, ticks, world_type, args.java_port, args.bedrock_port,
+                        bots, warmup_ticks, profile=args.profile_tick,
+                        chunkgen_mode=(workload == "chunkgen"), persistence=persistence,
+                        seed=args.seed, view_distance=args.view_distance,
+                        simulation_distance=args.simulation_distance,
+                        execution_slot=execution_slot,
+                    )
+                if lw_report.get("ok") and "mspt_p95" in lw_report and lw_report["mspt_p95"] > args.budget_p95:
+                    lw_report.update(ok=False, error=f"Work MSPT p95 exceeded {args.budget_p95} ms")
+                if reference is not None and "workload_fingerprint" in lw_report:
+                    try:
+                        verify_workload_match(lw_report, reference)
+                        lw_report["workload_matches_reference"] = True
+                    except ValueError as exc:
+                        lw_report.update(ok=False, error=str(exc), workload_matches_reference=False)
+
+                if args.run_oracle:
+                    if not lw_report.get("ok"):
+                        report = lw_report
+                    else:
+                        lw_spec = lw_report.get("workload_spec") or {}
+                        oracle_port = args.oracle_port if args.oracle_port is not None else args.java_port + 2
+                        oracle_world_type = args.world_type or lw_spec.get("world_type", world_type)
+                        oracle_seed = lw_spec.get("seed", args.seed)
+                        report = run_oracle_comparison_pipeline(
+                            lw_report,
+                            lambda wspec: capture_java_oracle_report(
+                                workload_spec=wspec,
+                                jar_path=args.oracle_jar,
+                                port=oracle_port,
+                                seed=oracle_seed,
+                                world_type=oracle_world_type,
+                                memory=args.oracle_memory,
+                                java_bin=args.oracle_java,
+                                settle_sec=args.oracle_settle_sec,
+                                execution_slot=execution_slot,
+                            ),
+                            regression_threshold=args.regression_threshold,
+                            allow_shared_load=args.allow_shared_load,
+                        )
+                        if args.oracle_out:
+                            Path(args.oracle_out).parent.mkdir(parents=True, exist_ok=True)
+                            Path(args.oracle_out).write_text(
+                                json.dumps(report["oracle_report"], indent=2) + "\n",
+                                encoding="utf-8",
+                            )
+                else:
+                    report = lw_report
+    except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
         report = {"ok": False, "error": str(exc)}
     output = json.dumps(report, indent=2)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(output + "\n", encoding="utf-8")
     # Raw samples remain available in the JSON file; keep terminal output concise.
-    print(json.dumps({k: v for k, v in report.items()
-                      if k not in ("tick_samples", "movement_dispatches", "packet_traces", "trials", "profile_samples_ns")}, indent=2))
+    print(json.dumps(_strip_raw_samples(report), indent=2))
     return 0 if report.get("ok") else 1
 
 
