@@ -116,13 +116,64 @@ fn test_hunger_and_starvation_parity() {
     }
     assert(abs(fast_healed - (5.0 / 6.0)) < 0.001);
 
-    // Normal regen when food == 18 && saturation == 0 (every 80 ticks)
+    // Normal regen when food == 18 && saturation == 0 (every 80 ticks, 6.0 exhaustion -> drains food to 17 and halts)
     var slow_hs = hunger::HungerState { food: 18, saturation: 0.0 };
     var slow_healed: f32 = 0.0;
     for _ in 80 {
         slow_healed += hunger::tick(slow_hs, 16.0, 20.0, 2).health_delta;
     }
     assert(abs(slow_healed - 1.0) < 0.001);
+    assert(abs(slow_hs.exhaustion - 6.0) < 0.001 && slow_hs.food == 18);
+    let slow_drain = hunger::tick(slow_hs, 17.0, 20.0, 2);
+    assert(slow_drain.changed && slow_hs.food == 17 && abs(slow_hs.exhaustion - 2.0) < 0.001);
+    var post_halt_healed: f32 = 0.0;
+    for _ in 160 {
+        post_halt_healed += hunger::tick(slow_hs, 17.0, 20.0, 2).health_delta;
+    }
+    assert(post_halt_healed == 0.0 && slow_hs.food == 17);
+
+    // Full Vanilla Java 26.3 natural regen saturation + food drain trajectory (bp1_anvil_fall_damage_on_player):
+    // 8.0 anvil damage -> 12.0 HP, food=20, sat=5.0, exh=0.1 -> fast regen to 14.0 (30t) -> Creative mode continues
+    // FoodData.tick -> fast regen exhausts saturation at 15.333 HP -> slow regen heals to 17.333 draining food 20 -> 17 and halts.
+    var pmgr = player::Manager {};
+    let r_idx = player::spawn_player(pmgr, "RegenDrainBot", version::Edition.Java, 30.5, -60.0, 4.5, 0);
+    let rp .= pmgr.players[r_idx];
+    let anvil_dmg = player::apply_damage(rp, 8.0, false, false);
+    assert(abs(anvil_dmg - 8.0) < 0.001 && abs(rp.health - 12.0) < 0.001);
+    assert(abs(rp.hunger_state.exhaustion - 0.1) < 0.001);
+
+    // 30 ticks in Survival: fast regen heals 5/6 + 4/6 + 3/6 = 2.0 HP -> 14.0 HP
+    for _ in 30 {
+        player::tick_all_with_rules(pmgr, 2, true);
+    }
+    assert(abs(rp.health - 14.0) < 0.001 && rp.hunger_state.food == 20);
+
+    // Switch to Creative (gamemode=1) as at end of bp1_anvil_fall_damage_on_player; FoodData.tick continues
+    assert(player::set_player_gamemode(rp, 1));
+    // 61 more ticks finish draining saturation (5.0 -> 0.0) while healing 2/6 + 2/6 + 4*(1/6) = 8/6 = 1.3333 HP -> 15.3333 HP
+    for _ in 61 {
+        player::tick_all_with_rules(pmgr, 2, true);
+    }
+    assert(abs(rp.health - (12.0 + 20.0 / 6.0)) < 0.001);
+    assert(rp.hunger_state.food == 20 && abs(rp.hunger_state.saturation) < 0.001);
+
+    // Slow regen (every 80 ticks, +1.0 HP, +6.0 exhaustion): 2 cycles -> 17.3333 HP, food 20 -> 19 -> 17
+    for _ in 162 {
+        player::tick_all_with_rules(pmgr, 2, true);
+    }
+    assert(abs(rp.health - (12.0 + 20.0 / 6.0 + 2.0)) < 0.001);
+    assert(rp.hunger_state.food == 17 && abs(rp.hunger_state.saturation) < 0.001);
+
+    // Further ticks must NOT heal past 17.3333 HP once food < 18
+    for _ in 200 {
+        player::tick_all_with_rules(pmgr, 2, true);
+    }
+    assert(abs(rp.health - (12.0 + 20.0 / 6.0 + 2.0)) < 0.001 && rp.hunger_state.food == 17);
+
+    // Saturation status effect in Creative restores food & saturation (matching Vanilla SaturationMobEffect)
+    assert(player::apply_effect(rp, player::EFFECT_SATURATION, 20, 1));
+    player::tick_all_with_rules(pmgr, 2, true);
+    assert(rp.hunger_state.food == 20 && rp.hunger_state.saturation > 0.0);
 
     // Bedrock mechanics mode: no 10-tick fast saturation burst; heals 1 HP every 80 ticks even at food==20 & saturation>0
     var br_hs = hunger::HungerState { food: 20, saturation: 5.0 };
