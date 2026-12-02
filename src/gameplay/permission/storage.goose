@@ -1,4 +1,8 @@
 // RBAC Permission JSON persistence (encode/decode/save/load).
+//
+// Public invariants:
+// - Versioned JSON schema (`DOCUMENT_VERSION = 1`); `decode_json` parses into a fresh `Engine` and replaces `eng`
+//   only on success, enforcing `MAX_GROUP_PARENTS`, `MAX_GROUP_PERMS`, `MAX_USER_GROUPS`, and `MAX_USER_PERMS`.
 namespace permission;
 
 import std;

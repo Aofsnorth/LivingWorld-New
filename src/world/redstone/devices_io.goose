@@ -1,4 +1,9 @@
 // Vanilla Java 26.3 redstone device & container I/O helpers (acyclic leaf below propagate/ticks/interact).
+//
+// Public invariants:
+// - Fixed vanilla device timings: `DISPENSER_TRIGGER_DELAY = 4`t, `LAMP_TURNOFF_DELAY = 4`t (0t turn-on),
+//   `TNT_REDSTONE_FUSE_TICKS = 80`t, `NOTE_BLOCK_PITCH_COUNT = 25` (`0..24`).
+// - Zero hardcoded raw block IDs: all classifiers query `blocks::append_name`.
 namespace redstone;
 
 import std;

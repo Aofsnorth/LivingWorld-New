@@ -3,6 +3,10 @@
 // Campfire & Soul Campfire, Candles, Respawn Anchor, Bell, Jukebox, Dragon Egg, Sweet Berry Bush, Cave Vines,
 // Beehive & Bee Nest, End Portal Frame, Flower Pot & Potted Plants, Lectern, Chiseled Bookshelf, Redstone Ore,
 // Hoe tilling, Shovel pathing, Axe log stripping & copper de-waxing, Honeycomb copper waxing, and Workstation menus.
+//
+// Public invariants:
+// - Sneaking (`sneaking == true`) or air-like target blocks short-circuit immediately with `handled = false`.
+// - Dispatches deterministically in fixed order (`part1 -> part2 -> part3`), returning on the first `handled` match.
 namespace interact;
 
 import std;

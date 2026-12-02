@@ -1,5 +1,9 @@
 // Vanilla 26.3 block (all 1,124 entries + shears) & mob (all 28 species) loot evaluator.
 // Supports Silk Touch, Fortune, Shears, exclusive pools, and multi-drop rolling.
+//
+// Public invariants:
+// - Deterministic given caller RNG state; backed by generated `lw_block_table_26_3.c` tables.
+// - Drop probabilities use basis points (`LOOT_BPS_SCALE = 10000` == 100%); Fortune modes are classified in `[0..5]`.
 namespace loot;
 
 import std;

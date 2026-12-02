@@ -1,4 +1,9 @@
 // Overworld & Superflat chunk generation: SteelMC native Rust backend + pure-Goose fallback.
+//
+// Public invariants:
+// - Selects `steelmc-native` when available unless `LW_WORLDGEN` is `"fast"`/`"pure"`, falling back seamlessly to pure-Goose.
+// - `ensure_steel_ready` reinitializes the native generator whenever `seed` changes; `release_steel_if_idle` frees
+//   native halo cache after `idle_ns` without affecting future regeneration determinism.
 namespace terrain;
 
 import std;

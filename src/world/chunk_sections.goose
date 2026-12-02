@@ -2,6 +2,11 @@
 // uniform-section compression, 3D 4x4x4 biomes, and WORLD_SURFACE / MOTION_BLOCKING heightmaps.
 // Uniform sections (all air, all stone, full sky light, pitch dark) take 0 backing bytes,
 // cutting active Overworld chunk RAM by ~3.5-4x compared to dense flat arrays.
+//
+// Public invariants:
+// - Fixed vertical bounds `MIN_Y = -64`..`MAX_Y = 319` (`SECTIONS = 24`, `SECTION_VOLUME = 4096`, `BIOME_COUNT = 1536`).
+// - Negative section tags encode uniform sections with 0 backing bytes; non-negative tags index `g_block_secs`/`g_light_secs`
+//   and are recycled via LIFO freelists on release.
 namespace chunk;
 
 import std;

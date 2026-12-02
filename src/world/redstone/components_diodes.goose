@@ -1,5 +1,9 @@
 // Redstone component evaluation & scheduling: torches, repeaters, comparators, observers,
 // daylight detectors, target blocks, buttons, and pressure plates.
+//
+// Public invariants:
+// - TickPriority follows Java 26.3 ordering (`-3` ExtremelyHigh .. `0` Normal; lower runs earlier on the same tick).
+// - Torch burnout table caps at 128 entries (evicting slot 0 when full) and triggers on `>= 8` toggles within `60` ticks.
 namespace redstone;
 
 import std;

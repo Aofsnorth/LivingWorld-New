@@ -1,4 +1,9 @@
 // Native DTLS 1.2 (TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256) and SCTP crypto primitives.
+//
+// Public invariants:
+// - Thin FFI wrappers over `lw_dtls_crypto.c`; all `out` buffers receive appended bytes.
+// - Exact key/nonce/signature lengths are required by the C shims: AES-128-GCM takes 16-byte key
+//   and 12-byte nonce; P-384 takes 48-byte private key, 96-byte uncompressed public key, and 96-byte raw sig.
 namespace auth;
 
 extern fn random_bytes(n: i64, out: u8[>..]&) = "lw_random_bytes";

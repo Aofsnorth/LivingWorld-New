@@ -1,4 +1,8 @@
 // Deterministic 2D/3D value noise, Xoroshiro PRNG, climate/biome sampling, and structure locators.
+//
+// Public invariants:
+// - Pure deterministic math with zero global mutable state: `noise_unit`/`noise_unit3`/`value_noise_2d`/`value_noise_3d`
+//   produce values strictly in `[0.0, 1.0]` for any `(seed, x, y, z)`.
 namespace terrain;
 
 import std;

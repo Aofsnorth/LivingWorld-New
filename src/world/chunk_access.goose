@@ -1,4 +1,8 @@
 // Chunk block/light accessors and heightmap recomputation.
+//
+// Public invariants:
+// - Flat block/light index `idx` must lie within `[0..CHUNK_VOLUME - 1]` (`0 <= (idx >> 12) < SECTIONS`).
+// - Uniform sections remain 0-byte tagged until a write differs from the uniform value, at which point a pool slot is materialized.
 namespace chunk;
 
 import std;

@@ -1,5 +1,10 @@
 // Edition-agnostic vanilla 26.3 Brewing Stand workstation engine:
 // 400-tick brew, blaze powder fuel = 20 uses, all 46 vanilla 26.3 potions.
+//
+// Public invariants:
+// - Deterministic 20 Hz brewing cadence: `BREW_TIME_TICKS = 400` (20 s), `BLAZE_POWDER_FUEL_USES = 20`.
+// - `potion_protocol_id` and `potion_slot_from_protocol_id` form a bijection over all `POTION_REGISTRY_COUNT = 46`
+//   Java 26.3 potion IDs (`0..45`), with `PotionKind.Empty` mapping to `-1`.
 namespace container;
 
 import std;

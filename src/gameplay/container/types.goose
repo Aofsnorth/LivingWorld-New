@@ -1,5 +1,9 @@
 // Edition-agnostic persistent Chest (single + double-chest helpers) &
 // Furnace / Blast Furnace / Smoker smelting engine with LWC1/LWC2 binary persistence.
+//
+// Public invariants:
+// - Fixed inline slot capacities (`CHEST=27`, `HOPPER=5`, `DISPENSER=9`, `CAMPFIRE=4`, `BOOKSHELF=6`, `SHULKER=27`).
+// - `furnace_kind_from_u8` maps unknown discriminator bytes safely to `FurnaceKind.Regular`.
 namespace container;
 
 import std;

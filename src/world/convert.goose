@@ -1,5 +1,10 @@
 // World format converter: Anvil (.mca) zlib/uncompressed region parser/writer,
 // Bedrock (.mcworld) subchunk v9 codec, and LWR2 interoperability.
+//
+// Public invariants:
+// - Anvil `.mca` framing uses 4096-byte sectors (`ANVIL_HEADER_BYTES = 8192`), `ANVIL_DATA_VERSION = 5023` (Java 26.3),
+//   and Euclidean `floor_mod32` chunk slot indexing (`0..1023`).
+// - Falls back to uncompressed (`ANVIL_COMP_RAW`) only if zlib compression fails.
 namespace worldconvert;
 
 import std;

@@ -1,4 +1,8 @@
 // Redstone power queries, strong vs weak power conduction, wire connections, and support checks.
+//
+// Public invariants:
+// - `set_comparator_output` clamps stored analog power to `[0..15]` keyed by `(dim, x, y, z)`; missing entries read as `0`.
+// - Block classifiers use canonical `blocks::*` constants/names with zero hardcoded raw state IDs.
 namespace redstone;
 
 import std;

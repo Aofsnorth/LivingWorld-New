@@ -9,6 +9,7 @@ import core.auth.crypto;
 // ==================== In-Memory Username Skin & Cape Fetch Cache ====================
 // Public invariants:
 // - FIFO ring eviction capped at SKIN_FETCH_CACHE_MAX (64) entries; case-insensitive ASCII username lookup.
+// - Usernames are validated to 1..16 `[A-Za-z0-9_]` characters; `"auto"` tries Mojang then clears outputs for Ely.by.
 // - Entries exceeding inline buffer caps (tex 1024 B, skin RGBA 16384 B, cape RGBA 8192 B) are skipped.
 // - All external HTTP fetches use SKIN_HTTP_TIMEOUT_MS (5000 ms) so offline/local joins never stall.
 

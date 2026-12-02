@@ -1,4 +1,8 @@
 // Starlight-style 3x3 cross-chunk full skylight and blocklight recomputation.
+//
+// Public invariants:
+// - Bounds-checks `grid[4]` and all 8 neighbor slots against `chunks.len`; clears reusable BFS queues before each pass.
+// - Pure-air sections above `col_start_sec` are filled to uniform `sky=15` in O(1); returns true iff `light_fingerprint` changed.
 namespace light;
 
 import std;

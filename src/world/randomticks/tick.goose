@@ -1,4 +1,8 @@
 // Random tick per-block execution and Overworld loaded-chunk driver.
+//
+// Public invariants:
+// - Strictly loaded-chunk-only: `tick_block_collect_drops` and all neighbor checks use `get_block_if_loaded`.
+// - Preserves exact vanilla RNG draw count/order when reusing sampled states; grass/mycelium spread requires light `>= 9`.
 namespace randomticks;
 
 import std;

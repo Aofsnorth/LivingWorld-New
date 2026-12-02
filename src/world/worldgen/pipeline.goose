@@ -1,5 +1,10 @@
 // WG11 + WG12+WG13: Java 26.3 ChunkStatus Pipeline, Exact Heightmaps, Per-Section Counters,
 // Chunk Order-Invariance, and Bedrock 26.66 Structural/Statistical Worldgen Parity Helpers.
+//
+// Public invariants:
+// - `ChunkStatus` advances strictly one stage at a time (`0..11`, `STATUS_EMPTY`..`STATUS_FULL`).
+// - `compute_section_counts` returns zeroed counts for out-of-range `sec` (`< 0 || >= 24`); heightmap helpers
+//   return `y + 1` of the highest matching block or `chunk::MIN_Y` (`-64`) when empty.
 namespace worldgen;
 
 import std;

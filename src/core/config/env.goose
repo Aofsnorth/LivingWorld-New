@@ -1,4 +1,10 @@
 // Environment variable overrides, ops.txt merging, and config file loader.
+//
+// Public invariants:
+// - Precedence order: `default_config()` -> YAML file -> sibling `ops.txt` merge -> `LIVINGWORLD_*`
+//   (falling back to `LW_*`) environment overrides; empty env values are ignored.
+// - `load_or_create_file` atomically writes default YAML only when the config file cannot be read.
+// - `ensure_parent_dir` skips bare Windows drive roots (`X:`).
 namespace config;
 
 import std;

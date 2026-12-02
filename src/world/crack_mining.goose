@@ -1,5 +1,9 @@
 // Block mining crack-stage manager (0..9), vanilla Java 26.3 break speed / tool tiers / harvest gating,
 // and BFS block support cascade rules.
+//
+// Public invariants:
+// - Pure deterministic Java 26.3 mining math: `ITEM_AIR` classifies as `(ToolKind.None, TIER_HAND, 1.0)`.
+// - Gold tools mine at `SPEED_GOLD (12.0)` but enforce `TIER_WOOD (1)` harvest gating.
 namespace crack;
 
 import std;

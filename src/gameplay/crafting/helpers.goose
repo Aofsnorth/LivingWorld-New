@@ -1,6 +1,9 @@
 // Edition-agnostic 2x2 and 3x3 vanilla survival crafting recipe helpers (Java 26.3).
 // Uses symbolic item constants and item::id_by_name lookups so recipes scale automatically
 // across all 16 dye colors, wood variants (including Wilderness Bound poplar_*), and pottery sherds.
+//
+// Public invariants:
+// - Pure deterministic helpers with zero hardcoded variant IDs; `ITEM_AIR` inputs always return `false` / `ITEM_AIR` / empty stack.
 namespace crafting;
 
 import std;

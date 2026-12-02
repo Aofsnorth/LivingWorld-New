@@ -1,4 +1,9 @@
 // Incremental cross-chunk Darkness-BFS + Propagation-BFS relighting on single block edits.
+//
+// Public invariants:
+// - Validates `grid[4]` and `chunk::in_bounds(lx, y, lz)` before mutating; short-circuits when `old_state`/`new_state`
+//   have identical light opacity and emission.
+// - Reuses cleared global BFS queues and sets bit `slot` (`0..8`) in `touched_mask` for every chunk whose light changed.
 namespace light;
 
 import std;

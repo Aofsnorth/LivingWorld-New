@@ -1,4 +1,9 @@
 // Edition-agnostic Java 26.3 48-bit LCG, item enchantability, table level costs, and rolling.
+//
+// Public invariants:
+// - Exact Java 26.3 48-bit LCG (`state = (state * 0x5DEECE66D + 11) & ((1<<48)-1)`) with unbiased rejection
+//   sampling in `java_random_next_int` (`bound <= 0` returns `0`).
+// - `item_enchantability` returns `0` for `ITEM_AIR` and non-enchantable items; bookshelf counts cap at `MAX_ENCHANT_BOOKSHELVES = 15`.
 namespace enchant;
 
 import std;

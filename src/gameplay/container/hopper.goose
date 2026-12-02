@@ -1,4 +1,9 @@
 // Vanilla Hopper container & 8-tick transfer engine (chest & furnace routing + redstone lock).
+//
+// Public invariants:
+// - Hoppers (`5` slots) and dispensers/droppers (`9` slots) are keyed by `(x, y, z)` with inactive-slot reuse and `s.dirty` tracking.
+// - Transfer cadence is bounded by `HOPPER_TRANSFER_COOLDOWN = 8` ticks (2.5 items/sec); redstone-locked hoppers perform no transfers.
+// - `hopper_insert_one` rejects `ITEM_AIR` and merges matching `(item_id, durability)` stacks before filling empty slots.
 namespace container;
 
 import std;

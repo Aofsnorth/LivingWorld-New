@@ -1,4 +1,8 @@
 // Java 26.3 Chunk Ticket & Load-Level Engine (EntityTicking <=31, BlockTicking 32, Border 33, Unloaded >=34).
+//
+// Public invariants:
+// - Load levels follow strict monotonic bands (`<= 31` EntityTicking, `32` BlockTicking, `33` Border, `>= 34` Inaccessible).
+// - `player_ticket_level` clamps `sim_distance` to `[2..32]`; `ttl_ticks == 0` marks permanent tickets (`Portal = 300t`, `Unknown = 1t`).
 namespace persistence;
 
 import std;

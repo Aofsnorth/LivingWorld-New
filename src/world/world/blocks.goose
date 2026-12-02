@@ -1,5 +1,10 @@
 // World Manager block queries, block mutation with lava/gravity/fluid/observer/support hooks,
 // and safe spawn search.
+//
+// Public invariants:
+// - `get_block_if_loaded*` and `get_*_light_if_loaded` never load or generate chunks; out-of-range Y (`< -64 || > 319`)
+//   returns `(AIR, false)` / sky `15` / block light `0`.
+// - `try_react_lava_at` inspects only the 5 non-DOWN loaded neighbors (UP, ±X, ±Z) before mutating lava to obsidian/cobblestone/basalt.
 namespace world;
 
 import std;
