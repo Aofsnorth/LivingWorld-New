@@ -1,25 +1,25 @@
 # Bedrock 26.66 (Protocol 2225) Statistical Equivalence Benchmark Report
 
-- **Generated (UTC):** `2026-12-01T18:14:06Z`
-- **Binary Tested:** `livingworld.exe` (`6,371,840` bytes, mtime `2026-12-02 01:13:18`)
+- **Generated (UTC):** `2026-12-02T20:23:06Z`
+- **Binary Tested:** `../../tmp/W13-BS09/livingworld.exe` (`6,561,280` bytes, mtime `2026-12-03 03:22:21`, commit `e95f1fc`)
 - **Target Protocol:** Minecraft: Bedrock Edition `1.26.66` / `26.66` (Protocol `2225`)
-- **Ephemeral Server Ports:** Bedrock UDP/TCP `127.0.0.1:27020`, Java TCP `127.0.0.1:27021`
+- **Ephemeral Server Ports:** Bedrock UDP/TCP `127.0.0.1:23400`, Java TCP `127.0.0.1:23401`
 - **Total Trials Recorded:** **`1,100`** (`>= 1,000` requirement satisfied)
 - **Overall Pass Rate:** **`1,100 / 1,100` (`100.000%`)**
 - **Wilson 95% Confidence Interval:** `[99.652%, 100.000%]`
-- **Total Benchmark Wall Time:** `16.26s`
+- **Total Benchmark Wall Time:** `22.94s`
 - **Verdict:** **PASS — Statistically Equivalent**
 
 ## Per-Suite Results & Latency Percentiles
 
 | Suite | Trials | Passed | Failed | Pass Rate | 95% Wilson CI | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) |
 | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
-| RakNet v11 UnconnectedPing MOTD (13-Field) | 250 | 250 | 0 | 100.00% | [98.49%, 100.00%] | 10.704 | 11.094 | 11.336 | 11.637 |
-| RakNet v11 Handshake + Play Join / Move / Block / Container | 120 | 120 | 0 | 100.00% | [96.90%, 100.00%] | 0.236 | 25.578 | 27.297 | 48.350 |
-| NetherNet HTTP /v1/join + TLS Fast-Reject + SDP ES384 Identity | 150 | 150 | 0 | 100.00% | [97.50%, 100.00%] | 16.495 | 157.784 | 184.169 | 190.255 |
-| NetherNet UDP STUN + DTLS 1.2 + RFC 4960 SCTP/DCEP | 180 | 180 | 0 | 100.00% | [97.91%, 100.00%] | 3.074 | 77.863 | 91.247 | 106.369 |
-| Official Bedrock 1.26.66 (2225) Schema & Registry ID Parity | 400 | 400 | 0 | 100.00% | [99.05%, 100.00%] | 0.001 | 0.637 | 1.051 | 1.130 |
-| **TOTAL / OVERALL** | **1100** | **1100** | **0** | **100.00%** | **[99.65%, 100.00%]** | **3.074** | **157.784** | **184.169** | **190.255** |
+| RakNet v11 UnconnectedPing MOTD (13-Field) | 250 | 250 | 0 | 100.00% | [98.49%, 100.00%] | 10.458 | 11.701 | 12.522 | 13.122 |
+| RakNet v11 Handshake + Play Join / Move / Block / Container | 120 | 120 | 0 | 100.00% | [96.90%, 100.00%] | 0.441 | 34.375 | 40.437 | 61.268 |
+| NetherNet HTTP /v1/join + TLS Fast-Reject + SDP ES384 Identity | 150 | 150 | 0 | 100.00% | [97.50%, 100.00%] | 4.651 | 299.152 | 342.005 | 391.205 |
+| NetherNet UDP STUN + DTLS 1.2 + RFC 4960 SCTP/DCEP | 180 | 180 | 0 | 100.00% | [97.91%, 100.00%] | 3.509 | 133.914 | 168.668 | 180.722 |
+| Official Bedrock 1.26.66 (2225) Schema & Registry ID Parity | 400 | 400 | 0 | 100.00% | [99.05%, 100.00%] | 0.001 | 0.210 | 0.562 | 1.667 |
+| **TOTAL / OVERALL** | **1100** | **1100** | **0** | **100.00%** | **[99.65%, 100.00%]** | **3.509** | **299.152** | **342.005** | **391.205** |
 
 ## Coverage & Methodology
 
