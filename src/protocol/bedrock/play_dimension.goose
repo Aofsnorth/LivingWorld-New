@@ -1,0 +1,513 @@
+// Bedrock Edition 26.66 (Protocol 2225) ChangeDimension (0x3D) & Nether/End Portal Transition Handler.
+// Bridges LivingWorld internal dimensions (world::DIM_*) with Bedrock wire dimensions
+// (bedrock_packets::BEDROCK_DIM_*), coordinates 1:8 / 8:1 Nether portal scaling & arrival construction,
+// End spawn platform arrival, ServerboundLoadingScreen (312), and PlayerAction(ChangeDimensionAck = 14).
+namespace bedrock_proto;
+
+import std;
+import math;
+import core.logging;
+import gameplay.blocks;
+import gameplay.permission;
+import world.world;
+import world.chunk;
+import world.dimension;
+import entity.player;
+import command.advancement;
+import protocol.bedrock_packets;
+import protocol.bedrock.types;
+import protocol.bedrock.raknet;
+import protocol.bedrock.session;
+import protocol.bedrock.nethernet.change_dimension;
+
+// Vanilla portal search, delay, cooldown, and world-border clamping constants.
+const NETHER_PORTAL_SEARCH_RADIUS_OVERWORLD: i32 = 128;
+const NETHER_PORTAL_SEARCH_RADIUS_NETHER:    i32 = 16;
+const NETHER_PORTAL_SURVIVAL_DELAY_TICKS:    i32 = 80;
+const NETHER_PORTAL_CREATIVE_DELAY_TICKS:    i32 = 0;
+const NETHER_PORTAL_COOLDOWN_TICKS:          i32 = 300;
+const WORLD_BORDER_PORTAL_CLAMP:             f64 = 29999968.0; // 29,999,984 - 16-block margin
+const PORTAL_SEARCH_MIN_Y_OVERWORLD:         i32 = -60;
+const PORTAL_SEARCH_MAX_Y_OVERWORLD:         i32 = 316;
+const PORTAL_SEARCH_MIN_Y_NETHER:            i32 = 4;
+const PORTAL_SEARCH_MAX_Y_NETHER:            i32 = 124;
+
+// Reusable scratch buffers for zero-allocation hot-path packet encoding & block name checks.
+var g_bdim_pkt:   u8[>..] = [];
+var g_bdim_ack:   u8[>..] = [];
+var g_bdim_bname: u8[>..] = [];
+
+fn is_valid_world_dim(world_dim: i32) -> bool {
+    return world_dim == world::DIM_OVERWORLD || world_dim == world::DIM_NETHER || world_dim == world::DIM_END;
+}
+
+fn is_valid_bedrock_dim(bedrock_dim: i32) -> bool {
+    return bedrock_dim == bedrock_packets::BEDROCK_DIM_OVERWORLD
+        || bedrock_dim == bedrock_packets::BEDROCK_DIM_NETHER
+        || bedrock_dim == bedrock_packets::BEDROCK_DIM_END;
+}
+
+// Converts LivingWorld internal dimension IDs (0=Overworld, -1=Nether, 1=End)
+// to Bedrock 26.66 wire IDs (0=Overworld, 1=Nether, 2=End).
+fn world_dim_to_bedrock_dim(world_dim: i32) -> i32, bool {
+    if world_dim == world::DIM_OVERWORLD { return bedrock_packets::BEDROCK_DIM_OVERWORLD, true; }
+    if world_dim == world::DIM_NETHER { return bedrock_packets::BEDROCK_DIM_NETHER, true; }
+    if world_dim == world::DIM_END { return bedrock_packets::BEDROCK_DIM_END, true; }
+    return bedrock_packets::BEDROCK_DIM_OVERWORLD, false;
+}
+
+// Converts Bedrock 26.66 wire dimension IDs (0=Overworld, 1=Nether, 2=End)
+// to LivingWorld internal dimension IDs (0=Overworld, -1=Nether, 1=End).
+fn bedrock_dim_to_world_dim(bedrock_dim: i32) -> i32, bool {
+    if bedrock_dim == bedrock_packets::BEDROCK_DIM_OVERWORLD { return world::DIM_OVERWORLD, true; }
+    if bedrock_dim == bedrock_packets::BEDROCK_DIM_NETHER { return world::DIM_NETHER, true; }
+    if bedrock_dim == bedrock_packets::BEDROCK_DIM_END { return world::DIM_END, true; }
+    return world::DIM_OVERWORLD, false;
+}
+
+fn world_dim_to_kind(world_dim: i32) -> dimension::DimensionKind, bool {
+    if world_dim == world::DIM_OVERWORLD { return dimension::DimensionKind.Overworld, true; }
+    if world_dim == world::DIM_NETHER { return dimension::DimensionKind.Nether, true; }
+    if world_dim == world::DIM_END { return dimension::DimensionKind.End, true; }
+    return dimension::DimensionKind.Overworld, false;
+}
+
+fn is_nether_portal_block(state: u16) -> bool {
+    if state == blocks::AIR { return false; }
+    g_bdim_bname.clear();
+    blocks::append_name(state, g_bdim_bname);
+    return g_bdim_bname == "minecraft:nether_portal";
+}
+
+fn is_end_portal_block(state: u16) -> bool {
+    if state == blocks::AIR { return false; }
+    g_bdim_bname.clear();
+    blocks::append_name(state, g_bdim_bname);
+    return g_bdim_bname == "minecraft:end_portal";
+}
+
+fn clamp_portal_coord(v: f64) -> f64 {
+    if v < -WORLD_BORDER_PORTAL_CLAMP { return -WORLD_BORDER_PORTAL_CLAMP; }
+    if v > WORLD_BORDER_PORTAL_CLAMP { return WORLD_BORDER_PORTAL_CLAMP; }
+    return v;
+}
+
+// Computes target coordinates for a Nether (1:8 / 8:1 scaled & clamped) or End portal transition.
+// Returns (tx, ty, tz, ok). Rejects invalid dimensions or same-dimension transitions.
+fn compute_portal_destination(
+    from_world_dim: i32,
+    to_world_dim:   i32,
+    x:              f64,
+    y:              f64,
+    z:              f64,
+) -> f64, f64, f64, bool {
+    if from_world_dim == to_world_dim { return x, y, z, false; }
+    let from_kind, ok_f = world_dim_to_kind(from_world_dim);
+    let to_kind, ok_t = world_dim_to_kind(to_world_dim);
+    if !ok_f || !ok_t { return x, y, z, false; }
+
+    let _, tx_raw, ty_raw, tz_raw = dimension::portal_transition(from_kind, to_kind, x, y, z);
+    let tx = clamp_portal_coord(tx_raw);
+    let tz = clamp_portal_coord(tz_raw);
+    return tx, ty_raw, tz, true;
+}
+
+// Searches already-loaded chunks in `target_dim` within `radius` blocks of `(center_x, center_z)`
+// for the nearest existing `minecraft:nether_portal` block. Never triggers synchronous chunkgen.
+fn find_existing_nether_portal(
+    w:          world::World&,
+    target_dim: i32,
+    center_x:   i32,
+    center_z:   i32,
+    radius:     i32,
+) -> i32, i32, i32, bool {
+    if !is_valid_world_dim(target_dim) || radius < 0 { return 0, 0, 0, false; }
+    let min_cx = world::floor_div16(center_x - radius);
+    let max_cx = world::floor_div16(center_x + radius);
+    let min_cz = world::floor_div16(center_z - radius);
+    let max_cz = world::floor_div16(center_z + radius);
+    let min_y = if target_dim == world::DIM_NETHER { PORTAL_SEARCH_MIN_Y_NETHER } else { PORTAL_SEARCH_MIN_Y_OVERWORLD };
+    let max_y = if target_dim == world::DIM_NETHER { PORTAL_SEARCH_MAX_Y_NETHER } else { PORTAL_SEARCH_MAX_Y_OVERWORLD };
+    let r_sq: i64 = (radius as i64) * radius;
+
+    var found = false;
+    var best_dist_sq: i64 = 0x7FFFFFFFFFFFFFFF;
+    var best_x:       i32 = 0;
+    var best_y:       i32 = 0;
+    var best_z:       i32 = 0;
+
+    for &c in w.chunks {
+        if c.dim != target_dim { continue; }
+        if c.cx < min_cx || c.cx > max_cx || c.cz < min_cz || c.cz > max_cz { continue; }
+        for sec in chunk::SECTIONS {
+            let base_y = chunk::MIN_Y + sec * 16;
+            if base_y + 15 < min_y || base_y > max_y { continue; }
+            let is_uni, uni_blk = chunk::is_section_uniform_block(c, sec);
+            if is_uni && !is_nether_portal_block(uni_blk) { continue; }
+            for dy in 16 {
+                let wy = base_y + (dy as i32);
+                if wy < min_y || wy > max_y { continue; }
+                for lz in 16 {
+                    let wz = c.cz * 16 + (lz as i32);
+                    let dz = (wz - center_z) as i64;
+                    if dz * dz > r_sq { continue; }
+                    for lx in 16 {
+                        let wx = c.cx * 16 + (lx as i32);
+                        let dx = (wx - center_x) as i64;
+                        let dist_sq = dx * dx + dz * dz;
+                        if dist_sq > r_sq || (found && dist_sq >= best_dist_sq) { continue; }
+                        let bid = chunk::get_block(c, lx as i32, wy, lz as i32);
+                        if is_nether_portal_block(bid) {
+                            found = true;
+                            best_dist_sq = dist_sq;
+                            best_x = wx;
+                            best_y = wy;
+                            best_z = wz;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return best_x, best_y, best_z, found;
+}
+
+// Ensures a safe arrival 2x3 obsidian Nether portal + landing pad exists at (ax, ay, az) in `target_dim`.
+fn ensure_arrival_nether_portal(w: world::World&, target_dim: i32, ax: i32, ay: i32, az: i32) {
+    if !is_valid_world_dim(target_dim) { return; }
+    let portal_state = blocks::id_by_name("minecraft:nether_portal");
+    var y0 = ay;
+    if target_dim == world::DIM_NETHER {
+        if y0 < 34 { y0 = 34; }
+        if y0 > 118 { y0 = 118; }
+    } else {
+        if y0 < chunk::MIN_Y + 4 { y0 = chunk::MIN_Y + 4; }
+        if y0 > chunk::MAX_Y - 6 { y0 = chunk::MAX_Y - 6; }
+    }
+
+    // Build landing floor and clear head room on both sides (z-1..z+1).
+    var dz: i32 = -1;
+    while dz <= 1 {
+        for dx in 2 {
+            let wx = ax + (dx as i32);
+            let wz = az + dz;
+            let _ = world::set_block_dim_raw(w, target_dim, wx, y0 - 1, wz, blocks::OBSIDIAN);
+            for dy in 3 {
+                let fill = if dz == 0 && portal_state != blocks::AIR { portal_state } else { blocks::AIR };
+                let _ = world::set_block_dim_raw(w, target_dim, wx, y0 + (dy as i32), wz, fill);
+            }
+        }
+        dz++;
+    }
+    // Complete obsidian portal top bar and side pillars on z = az.
+    for dx in 2 {
+        let _ = world::set_block_dim_raw(w, target_dim, ax + (dx as i32), y0 + 3, az, blocks::OBSIDIAN);
+    }
+    for dy in 3 {
+        let wy = y0 + (dy as i32);
+        let _ = world::set_block_dim_raw(w, target_dim, ax - 1, wy, az, blocks::OBSIDIAN);
+        let _ = world::set_block_dim_raw(w, target_dim, ax + 2, wy, az, blocks::OBSIDIAN);
+    }
+}
+
+// Ensures the vanilla 5x5 End obsidian spawn platform at x=98..102, y=48, z=-2..2
+// with 3 blocks of air clearance above (y=49..51) in `world::DIM_END`.
+fn ensure_end_spawn_platform(w: world::World&) {
+    var dx: i32 = -2;
+    while dx <= 2 {
+        var dz: i32 = -2;
+        while dz <= 2 {
+            let wx = 100 + dx;
+            let wz = dz;
+            let _ = world::set_block_dim_raw(w, world::DIM_END, wx, 48, wz, blocks::OBSIDIAN);
+            let _ = world::set_block_dim_raw(w, world::DIM_END, wx, 49, wz, blocks::AIR);
+            let _ = world::set_block_dim_raw(w, world::DIM_END, wx, 50, wz, blocks::AIR);
+            let _ = world::set_block_dim_raw(w, world::DIM_END, wx, 51, wz, blocks::AIR);
+            dz++;
+        }
+        dx++;
+    }
+}
+
+// Enqueues and streams chunks around (cx, cz) in the peer's active dimension.
+fn enqueue_dimension_chunks(s: Server&, peer_idx: i64, w: world::World&, cx: i32, cz: i32, y_block: i32, pump_now: i32) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
+    s.peers[peer_idx].chunk_q_cx.clear();
+    s.peers[peer_idx].chunk_q_cz.clear();
+    s.peers[peer_idx].chunk_q_head = 0;
+    s.peers[peer_idx].last_cx = cx;
+    s.peers[peer_idx].last_cz = cz;
+
+    let r = if s.peers[peer_idx].view_dist > 10 { 10 } else if s.peers[peer_idx].view_dist < 2 { 2 } else { s.peers[peer_idx].view_dist };
+    g_bdim_pkt.clear();
+    bedrock_packets::encode_network_chunk_publisher_update(
+        g_bdim_pkt,
+        cx * 16 + 8,
+        y_block,
+        cz * 16 + 8,
+        ((r + 2) * 16) as u32,
+    );
+    send_reliable(s, peer_idx, g_bdim_pkt);
+
+    var dz = -r;
+    while dz <= r {
+        var dx = -r;
+        while dx <= r {
+            enqueue_peer_chunk(s, peer_idx, cx + dx, cz + dz);
+            dx++;
+        }
+        dz++;
+    }
+    if pump_now > 0 {
+        pump_peer_chunks(s, peer_idx, w, pump_now);
+    }
+}
+
+// Initiates a Bedrock 26.66 ChangeDimension (0x3D) transition for a connected peer:
+// validates `target_world_dim`, updates peer & player state, sends ChangeDimension (0x3D),
+// triggers dimension-change advancements, and queues destination dimension chunks.
+fn initiate_bedrock_dimension_change(
+    s:                Server&,
+    peer_idx:         i64,
+    w:                world::World&,
+    pmgr:             player::Manager&,
+    target_world_dim: i32,
+    tx:               f64,
+    ty:               f64,
+    tz:               f64,
+    respawn:          bool,
+) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
+    let pidx = s.peers[peer_idx].player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+
+    let bedrock_dim, ok_dim = world_dim_to_bedrock_dim(target_world_dim);
+    if !ok_dim { return false; }
+
+    let cx_pos = clamp_portal_coord(tx);
+    let cz_pos = clamp_portal_coord(tz);
+    g_bdim_pkt.clear();
+    if !begin_bedrock_change_dimension(
+        s.peers[peer_idx].dim_change,
+        bedrock_dim,
+        cx_pos as f32,
+        ty as f32,
+        cz_pos as f32,
+        respawn,
+        g_bdim_pkt,
+    ) {
+        return false;
+    }
+
+    s.peers[peer_idx].current_dim = target_world_dim;
+    s.peers[peer_idx].has_auth_tick = false;
+    s.peers[peer_idx].last_auth_tick = 0;
+
+    pmgr.players[pidx].x = cx_pos;
+    pmgr.players[pidx].y = ty;
+    pmgr.players[pidx].z = cz_pos;
+    pmgr.players[pidx].fall_distance = 0.0;
+    pmgr.players[pidx].motion_x = 0.0;
+    pmgr.players[pidx].motion_y = 0.0;
+    pmgr.players[pidx].motion_z = 0.0;
+    player::mark_server_teleport(pmgr.players[pidx], cx_pos, ty, cz_pos, 1000000000);
+
+    let _ = command::trigger_dimension_changed(command::g_advancements, pmgr.players[pidx].username, target_world_dim);
+    send_reliable(s, peer_idx, g_bdim_pkt);
+
+    let ncx = world::floor_div16(floor(cx_pos) as i32);
+    let ncz = world::floor_div16(floor(cz_pos) as i32);
+    enqueue_dimension_chunks(s, peer_idx, w, ncx, ncz, floor(ty) as i32, 4);
+    return true;
+}
+
+// Executes a Bedrock Nether portal transition (Overworld <-> Nether) with 1:8 / 8:1 scaling,
+// existing arrival portal search, fallback arrival portal construction, and ChangeDimension (0x3D).
+fn trigger_bedrock_nether_portal(
+    s:        Server&,
+    peer_idx: i64,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
+    let pidx = s.peers[peer_idx].player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+
+    let from_dim = s.peers[peer_idx].current_dim;
+    let to_dim = if from_dim == world::DIM_NETHER { world::DIM_OVERWORLD } else { world::DIM_NETHER };
+    let p = pmgr.players[pidx];
+    let sx, sy, sz, ok_dst = compute_portal_destination(from_dim, to_dim, p.x, p.y, p.z);
+    if !ok_dst { return false; }
+
+    let search_r = if to_dim == world::DIM_NETHER { NETHER_PORTAL_SEARCH_RADIUS_NETHER } else { NETHER_PORTAL_SEARCH_RADIUS_OVERWORLD };
+    let fx, fy, fz, found = find_existing_nether_portal(w, to_dim, floor(sx) as i32, floor(sz) as i32, search_r);
+    var dest_x = sx;
+    var dest_y = sy;
+    var dest_z = sz;
+    if found {
+        dest_x = fx + 0.5;
+        dest_y = fy;
+        dest_z = fz + 0.5;
+    } else {
+        let ax = floor(sx) as i32;
+        let ay = floor(sy) as i32;
+        let az = floor(sz) as i32;
+        ensure_arrival_nether_portal(w, to_dim, ax, ay, az);
+        dest_x = ax + 0.5;
+        dest_y = ay;
+        dest_z = az + 0.5;
+    }
+
+    s.peers[peer_idx].portal_ticks = 0;
+    s.peers[peer_idx].portal_cooldown = NETHER_PORTAL_COOLDOWN_TICKS;
+    return initiate_bedrock_dimension_change(s, peer_idx, w, pmgr, to_dim, dest_x, dest_y, dest_z, false);
+}
+
+// Executes a Bedrock End portal transition (Overworld -> End platform, or End -> Overworld spawn).
+fn trigger_bedrock_end_portal(
+    s:        Server&,
+    peer_idx: i64,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
+    let pidx = s.peers[peer_idx].player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+
+    let from_dim = s.peers[peer_idx].current_dim;
+    var to_dim = world::DIM_END;
+    var dest_x: f64 = 0.0;
+    var dest_y: f64 = 64.0;
+    var dest_z: f64 = 0.0;
+
+    if from_dim == world::DIM_END {
+        to_dim = world::DIM_OVERWORLD;
+        let p = pmgr.players[pidx];
+        if p.has_respawn_point {
+            dest_x = p.respawn_x;
+            dest_y = p.respawn_y;
+            dest_z = p.respawn_z;
+        } else {
+            let sx, sy, sz = world::find_safe_spawn(w);
+            dest_x = sx + 0.5;
+            dest_y = sy;
+            dest_z = sz + 0.5;
+        }
+    } else {
+        to_dim = world::DIM_END;
+        ensure_end_spawn_platform(w);
+        let ex, ey, ez = dimension::end_spawn_platform();
+        dest_x = ex;
+        dest_y = ey;
+        dest_z = ez;
+    }
+
+    s.peers[peer_idx].portal_ticks = 0;
+    s.peers[peer_idx].portal_cooldown = NETHER_PORTAL_COOLDOWN_TICKS;
+    return initiate_bedrock_dimension_change(s, peer_idx, w, pmgr, to_dim, dest_x, dest_y, dest_z, false);
+}
+
+// Per-tick portal check for a spawned Bedrock peer: tracks Survival 80-tick / Creative 0-tick
+// Nether portal dwell time, 300-tick exit cooldown, and immediate End portal entry.
+fn tick_bedrock_portal_transition(
+    s:        Server&,
+    peer_idx: i64,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return false; }
+    if !s.peers[peer_idx].active || !s.peers[peer_idx].spawned { return false; }
+    if s.peers[peer_idx].dim_change.in_progress { return false; }
+    let pidx = s.peers[peer_idx].player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len || !pmgr.players[pidx].alive { return false; }
+
+    let p = pmgr.players[pidx];
+    let dim = s.peers[peer_idx].current_dim;
+    let bx = floor(p.x) as i32;
+    let by = floor(p.y) as i32;
+    let bz = floor(p.z) as i32;
+    let blk, loaded = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
+
+    let in_nether = loaded && is_nether_portal_block(blk);
+    let in_end = loaded && is_end_portal_block(blk);
+
+    if !in_nether && !in_end {
+        s.peers[peer_idx].portal_ticks = 0;
+        if s.peers[peer_idx].portal_cooldown > 0 {
+            s.peers[peer_idx].portal_cooldown--;
+        }
+        return false;
+    }
+
+    if s.peers[peer_idx].portal_cooldown > 0 {
+        return false;
+    }
+
+    if in_end {
+        return trigger_bedrock_end_portal(s, peer_idx, w, pmgr);
+    }
+
+    // Nether portal dwell check: Creative = 0 ticks (instant), Survival/Adventure = 80 ticks.
+    let delay = if p.gamemode == 1 { NETHER_PORTAL_CREATIVE_DELAY_TICKS } else { NETHER_PORTAL_SURVIVAL_DELAY_TICKS };
+    if delay <= 0 {
+        return trigger_bedrock_nether_portal(s, peer_idx, w, pmgr);
+    }
+    s.peers[peer_idx].portal_ticks++;
+    if s.peers[peer_idx].portal_ticks >= delay {
+        return trigger_bedrock_nether_portal(s, peer_idx, w, pmgr);
+    }
+    return false;
+}
+
+// Handles C->S ServerboundLoadingScreenPacket (312) safely with bounds & loadingScreenId validation.
+fn handle_bedrock_serverbound_loading_screen(s: Server&, peer_idx: i64, body: const u8[:]) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
+    let ok = handle_bedrock_loading_screen(s.peers[peer_idx].dim_change, body);
+    if !ok {
+        logging::warn("bedrock", "Rejected malformed or unexpected ServerboundLoadingScreen packet");
+    }
+    return ok;
+}
+
+// Handles C->S PlayerAction(ChangeDimensionAck = 14): completes the dimension transition state,
+// emits PlayStatus(PLAYER_SPAWN) + S->C PlayerAction(ChangeDimensionAck) + MovePlayer teleport
+// + SetTime + UpdateAbilities, and pumps destination chunks.
+fn handle_bedrock_dimension_change_ack(
+    s:        Server&,
+    peer_idx: i64,
+    pidx:     i64,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+    perms:    permission::Engine&,
+) -> bool {
+    if peer_idx < 0 || peer_idx >= s.peers.len || !s.peers[peer_idx].active { return false; }
+    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+
+    let eid = pmgr.players[pidx].entity_id as! u64;
+    g_bdim_pkt.clear();
+    g_bdim_ack.clear();
+    if !handle_bedrock_change_dimension_ack(s.peers[peer_idx].dim_change, eid, g_bdim_pkt, g_bdim_ack) {
+        return false;
+    }
+
+    send_reliable(s, peer_idx, g_bdim_pkt);
+    send_reliable(s, peer_idx, g_bdim_ack);
+
+    let p = pmgr.players[pidx];
+    let eye_y: f32 = (p.y + 1.62) as f32;
+    g_bdim_pkt.clear();
+    bedrock_packets::encode_move_player_teleport(g_bdim_pkt, eid, p.x as f32, eye_y, p.z as f32, p.pitch, p.yaw);
+    send_reliable(s, peer_idx, g_bdim_pkt);
+
+    g_bdim_pkt.clear();
+    bedrock_packets::encode_set_time(g_bdim_pkt, w.daytime as i32);
+    send_reliable(s, peer_idx, g_bdim_pkt);
+
+    let is_op = permission::is_op(perms, p.username);
+    g_bdim_pkt.clear();
+    bedrock_packets::encode_update_abilities(g_bdim_pkt, p.entity_id, p.gamemode, is_op);
+    send_reliable(s, peer_idx, g_bdim_pkt);
+
+    pump_peer_chunks(s, peer_idx, w, 12);
+    return true;
+}

@@ -22,5 +22,6 @@ import protocol.bedrock.play_movement;
 import protocol.bedrock.play_combat_melee;
 import protocol.bedrock.play_combat;
 import protocol.bedrock.play_commands;
+import protocol.bedrock.play_dimension;
 import protocol.bedrock.play;
 import protocol.bedrock.poll;
