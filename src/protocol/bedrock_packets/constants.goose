@@ -211,7 +211,8 @@ const CONTAINER_CRAFTING_INPUT:           u8 = 13;
 const CONTAINER_FURNACE_FUEL:             u8 = 24;
 const CONTAINER_FURNACE_INGREDIENT:       u8 = 25;
 const CONTAINER_FURNACE_RESULT:           u8 = 26;
-const CONTAINER_HOTBAR_AND_INVENTORY:     u8 = 27;
+const CONTAINER_HORSE_EQUIP:              u8 = 27;
+const CONTAINER_HOTBAR_AND_INVENTORY:     u8 = CONTAINER_COMBINED; // CombinedHotbarAndInventoryContainer = 12 (27 is HorseEquipContainer)
 const CONTAINER_HOTBAR:                   u8 = 28;
 const CONTAINER_INVENTORY:                u8 = 29;
 const CONTAINER_SHULKER_BOX:              u8 = 30;
