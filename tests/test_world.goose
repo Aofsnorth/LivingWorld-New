@@ -11,6 +11,7 @@ import lw.core.java_rng;
 import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.gameplay.container;
 import lw.world.chunk;
 import lw.world.terrain;
 import lw.world.light;
@@ -319,6 +320,45 @@ fn test_randomticks_redstone_and_support() {
         let _ = redstone::tick_scheduled(w);
     }
     assert(world::get_block(w, 9, -60, 10) == blocks::REDSTONE_LAMP);
+
+    // ICR-W13-P07-01: tick_scheduled_with_containers fires persistent dropper on 4-tick schedule
+    // and tick_all_hoppers_with_redstone transfers items between persistent chests.
+    var cstore = container::Store {};
+    let drop_east_i = blocks::id_by_state_str("minecraft:dropper[facing=east,triggered=false]");
+    let rb_id = blocks::id_by_name("minecraft:redstone_block");
+    let iron_id = item::id_by_name("minecraft:iron_ingot");
+    assert(drop_east_i >= 0 && rb_id != blocks::AIR && iron_id != item::ITEM_AIR);
+    world::set_block(w, 20, -60, 10, drop_east_i as u16);
+    world::set_block(w, 21, -60, 10, blocks::CHEST);
+    let did = container::ensure_dispenser(cstore, 20, -60, 10, true);
+    let dst_cid = container::ensure_chest(cstore, 21, -60, 10);
+    assert(did >= 0 && dst_cid >= 0);
+    assert(container::dispenser_set_slot(cstore, did, 0, item::ItemStack { item_id: iron_id, count: 2 }));
+    cstore.dirty = false;
+    world::set_block(w, 19, -60, 10, rb_id);
+    let _ = redstone::propagate_from(w, 19, -60, 10);
+    for _ in 4 {
+        world::tick(w);
+        let _ = redstone::tick_scheduled_with_containers(w, cstore);
+    }
+    assert(cstore.dirty);
+    assert(container::dispenser_get_slot(cstore, did, 0).count == 1);
+    assert(cstore.chests[dst_cid].slots[0].item_id == iron_id);
+    assert(cstore.chests[dst_cid].slots[0].count == 1);
+
+    let hop_down_i = blocks::id_by_state_str("minecraft:hopper[enabled=true,facing=down]");
+    assert(hop_down_i >= 0);
+    world::set_block(w, 24, -58, 10, blocks::CHEST);
+    world::set_block(w, 24, -59, 10, hop_down_i as u16);
+    world::set_block(w, 24, -60, 10, blocks::CHEST);
+    let hsrc = container::ensure_chest(cstore, 24, -58, 10);
+    let hid = container::ensure_hopper(cstore, 24, -59, 10);
+    let hdst = container::ensure_chest(cstore, 24, -60, 10);
+    assert(hsrc >= 0 && hid >= 0 && hdst >= 0);
+    cstore.chests[hsrc].slots[0] = item::ItemStack { item_id: iron_id, count: 3 };
+    let moved_h = redstone::tick_all_hoppers_with_redstone(w, cstore);
+    assert(moved_h >= 1);
+    assert(cstore.chests[hsrc].slots[0].count == 2);
 
     // Support cascade: breaking stone under torch pops torch with exact coords
     world::set_block(w, 10, 4, 10, blocks::STONE);
