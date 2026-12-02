@@ -47,7 +47,7 @@ fn send_initial_play(
     drop_store: drops::Store&,
 ) {
     if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
-    let p = pmgr.players[c.player_idx];
+    let p .= pmgr.players[c.player_idx];
     let scx = world::floor_div16(floor(p.x) as i32);
     let scz = world::floor_div16(floor(p.z) as i32);
     c.last_cx = scx;

@@ -30,8 +30,11 @@ fn try_place_java_minecart(
     w:    world::World&,
     pmgr: player::Manager&,
 ) -> bool {
+    let pidx = c.player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+    let p .= pmgr.players[pidx];
     if slot < 0 || slot >= player::HOTBAR_SIZE { return false; }
-    let held = pmgr.players[c.player_idx].inventory[slot];
+    let held = p.inventory[slot];
     if item::is_empty(held) { return false; }
     var iname: u8[>..] = [];
     item::append_name(held.item_id, iname);
@@ -46,17 +49,17 @@ fn try_place_java_minecart(
     if eid < 0 { return true; }
 
     var sw_pkt: u8[>..] = [];
-    java_packets::encode_entity_animation(sw_pkt, pmgr.players[c.player_idx].entity_id, ANIM_SWING_MAIN_HAND);
+    java_packets::encode_entity_animation(sw_pkt, p.entity_id, ANIM_SWING_MAIN_HAND);
     broadcast_play_except(s, c.fd, sw_pkt);
-    pmgr.players[c.player_idx].pending_swing = true;
+    p.pending_swing = true;
 
-    if pmgr.players[c.player_idx].gamemode != GM_CREATIVE && pmgr.players[c.player_idx].inventory[slot].count > 0 {
-        pmgr.players[c.player_idx].inventory[slot].count--;
-        if pmgr.players[c.player_idx].inventory[slot].count == 0 {
-            pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
+    if p.gamemode != GM_CREATIVE && p.inventory[slot].count > 0 {
+        p.inventory[slot].count--;
+        if p.inventory[slot].count == 0 {
+            p.inventory[slot] = item::empty_stack();
         }
         c.state_id++;
-        sync_hotbar(c, pmgr.players[c.player_idx]);
+        sync_hotbar(c, p);
     }
     return true;
 }
@@ -73,11 +76,13 @@ fn try_place_java_boat(
     w:         world::World&,
     pmgr:      player::Manager&,
 ) -> bool {
+    let pidx = c.player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+    let p .= pmgr.players[pidx];
     if slot < 0 || slot >= player::HOTBAR_SIZE { return false; }
-    let held = pmgr.players[c.player_idx].inventory[slot];
+    let held = p.inventory[slot];
     if item::is_empty(held) || !item::is_boat_item(held.item_id) { return false; }
 
-    let p = pmgr.players[c.player_idx];
     let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
     var sx:  f64 = 0.0;
     var sy:  f64 = 0.0;
@@ -173,8 +178,11 @@ fn try_use_java_spawn_egg(
     pmgr: player::Manager&,
     mobs: mob::Store&,
 ) -> bool {
+    let pidx = c.player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+    let p .= pmgr.players[pidx];
     if slot < 0 || slot >= player::HOTBAR_SIZE { return false; }
-    let held = pmgr.players[c.player_idx].inventory[slot];
+    let held = p.inventory[slot];
     if item::is_empty(held) { return false; }
 
     var mob_name: u8[>..] = [];
@@ -183,13 +191,13 @@ fn try_use_java_spawn_egg(
     let sp = mob::species_from_name(mob_name);
     let def = mob::def_by_id(sp);
     if def.name != mob_name {
-        sync_hotbar(c, pmgr.players[c.player_idx]);
+        sync_hotbar(c, p);
         return true;
     }
 
     // Peaceful difficulty (0): do not spawn hostile mobs and do not consume the egg.
     if w.difficulty == DIFFICULTY_PEACEFUL && def.hostile {
-        sync_hotbar(c, pmgr.players[c.player_idx]);
+        sync_hotbar(c, p);
         return true;
     }
 
@@ -204,28 +212,27 @@ fn try_use_java_spawn_egg(
         pz = oz;
     }
 
-    let p = pmgr.players[c.player_idx];
     let reach_ok = anticheat::check_player_block_reach(
-        p.x, p.y, p.z, px, py, pz, p.gamemode == GM_CREATIVE, pmgr.players[c.player_idx].ac_profile,
+        p.x, p.y, p.z, px, py, pz, p.gamemode == GM_CREATIVE, p.ac_profile,
     );
     if !reach_ok {
-        sync_hotbar(c, pmgr.players[c.player_idx]);
+        sync_hotbar(c, p);
         return true;
     }
 
     let _ = mob::spawn_by_id(mobs, sp, px + 0.5, py, pz + 0.5);
 
-    pmgr.players[c.player_idx].pending_swing = true;
+    p.pending_swing = true;
     var anim: u8[>..] = [];
     java_packets::encode_entity_animation(anim, p.entity_id, ANIM_SWING_MAIN_HAND);
     broadcast_play(s, anim);
 
-    if pmgr.players[c.player_idx].gamemode != GM_CREATIVE && pmgr.players[c.player_idx].inventory[slot].count > 0 {
-        pmgr.players[c.player_idx].inventory[slot].count--;
-        if pmgr.players[c.player_idx].inventory[slot].count == 0 {
-            pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
+    if p.gamemode != GM_CREATIVE && p.inventory[slot].count > 0 {
+        p.inventory[slot].count--;
+        if p.inventory[slot].count == 0 {
+            p.inventory[slot] = item::empty_stack();
         }
-        sync_hotbar(c, pmgr.players[c.player_idx]);
+        sync_hotbar(c, p);
     }
     return true;
 }
@@ -246,8 +253,11 @@ fn try_use_java_bucket(
     if try_place_java_boat(s, c, slot, has_block, bx, by, bz, face, w, pmgr) {
         return true;
     }
+    let pidx = c.player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+    let p .= pmgr.players[pidx];
     if slot < 0 || slot >= player::HOTBAR_SIZE { return false; }
-    let held = pmgr.players[c.player_idx].inventory[slot];
+    let held = p.inventory[slot];
     if item::is_empty(held) { return false; }
     var iname: u8[>..] = [];
     item::append_name(held.item_id, iname);
@@ -278,16 +288,16 @@ fn try_use_java_bucket(
         }
         let place_blk = if is_lava_b { blocks::LAVA } else { blocks::WATER };
         let reach_ok = anticheat::check_player_block_reach(
-            pmgr.players[c.player_idx].x,
-            pmgr.players[c.player_idx].y,
-            pmgr.players[c.player_idx].z,
+            p.x,
+            p.y,
+            p.z,
             px,
             py,
             pz,
-            pmgr.players[c.player_idx].gamemode == GM_CREATIVE,
-            pmgr.players[c.player_idx].ac_profile,
+            p.gamemode == GM_CREATIVE,
+            p.ac_profile,
         );
-        if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[c.player_idx].username, px, py, pz, place_blk) {
+        if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockPlace, p.username, px, py, pz, place_blk) {
             var rb: u8[>..] = [];
             java_packets::encode_block_update(rb, px, py, pz, existing);
             send_conn(c, rb);
@@ -299,15 +309,14 @@ fn try_use_java_bucket(
         let sname: const u8[:] = if is_lava_b { "minecraft:item.bucket.empty_lava" } else { "minecraft:item.bucket.empty" };
         java_packets::encode_sound(snd, sname, SOUND_CAT_BLOCKS, px + 0.5, py + 0.5, pz + 0.5, 1.0, 1.0, 0);
         broadcast_play(s, snd);
-        if pmgr.players[c.player_idx].gamemode != GM_CREATIVE {
+        if p.gamemode != GM_CREATIVE {
             let empty_id = item::id_by_name("minecraft:bucket");
-            pmgr.players[c.player_idx].inventory[slot] = item::ItemStack { item_id: empty_id, count: 1 };
-            sync_hotbar(c, pmgr.players[c.player_idx]);
+            p.inventory[slot] = item::ItemStack { item_id: empty_id, count: 1 };
+            sync_hotbar(c, p);
         }
         return true;
     }
 
-    let p = pmgr.players[c.player_idx];
     let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
     var fx, fy, fz, fblk, found = fluid::raycast_source(w, p.x, p.y + eye_off, p.z, p.yaw, p.pitch, 5.0);
     if !found && has_block {
@@ -324,7 +333,7 @@ fn try_use_java_bucket(
     }
     if !found { return false; }
     let reach_ok = anticheat::check_player_block_reach(
-        p.x, p.y, p.z, fx, fy, fz, p.gamemode == GM_CREATIVE, pmgr.players[c.player_idx].ac_profile,
+        p.x, p.y, p.z, fx, fy, fz, p.gamemode == GM_CREATIVE, p.ac_profile,
     );
     if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, fx, fy, fz, fblk) {
         var rb: u8[>..] = [];
@@ -338,18 +347,18 @@ fn try_use_java_bucket(
     let fsname: const u8[:] = if fblk == blocks::LAVA { "minecraft:item.bucket.fill_lava" } else { "minecraft:item.bucket.fill" };
     java_packets::encode_sound(fsnd, fsname, SOUND_CAT_BLOCKS, fx + 0.5, fy + 0.5, fz + 0.5, 1.0, 1.0, 0);
     broadcast_play(s, fsnd);
-    if pmgr.players[c.player_idx].gamemode != GM_CREATIVE {
+    if p.gamemode != GM_CREATIVE {
         let filled_id = item::id_by_name(if fblk == blocks::LAVA { "minecraft:lava_bucket" } else { "minecraft:water_bucket" });
-        if pmgr.players[c.player_idx].inventory[slot].count <= 1 {
-            pmgr.players[c.player_idx].inventory[slot] = item::ItemStack { item_id: filled_id, count: 1 };
+        if p.inventory[slot].count <= 1 {
+            p.inventory[slot] = item::ItemStack { item_id: filled_id, count: 1 };
         } else {
-            pmgr.players[c.player_idx].inventory[slot].count--;
+            p.inventory[slot].count--;
             let filled_st = item::ItemStack { item_id: filled_id, count: 1 };
-            if !player::give_item(pmgr.players[c.player_idx], filled_st) {
+            if !player::give_item(p, filled_st) {
                 let _ = drops::spawn(drop_store, p.x, p.y + 0.5, p.z, filled_st);
             }
         }
-        sync_hotbar(c, pmgr.players[c.player_idx]);
+        sync_hotbar(c, p);
     }
     return true;
 }
