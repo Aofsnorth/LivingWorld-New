@@ -41,9 +41,10 @@ fn apply_damage_with_epf_cause(
 
     if cause.len > 0 { record_damage_cause(p, cause, ""); }
     let _ = apply_absorbed_health_loss(p, dmg as f32);
+    p.meta_dirty = true;
     p.invuln_ticks = combat::INVULN_TICKS;
     p.hurt_time = combat::HURT_TIME_TICKS;
-    if p.gamemode == 0 {
+    if p.gamemode == 0 || p.gamemode == 2 {
         hunger::add_exhaustion(p.hunger_state, 0.1);
     }
     if p.health <= 0.0 {
@@ -104,7 +105,7 @@ fn consume_attack_cooldown(p: Player&) -> f64 {
 // Apply melee damage with vanilla offhand/mainhand shield blocking & 100-tick axe disable cooldown.
 // Returns (dealt_damage, was_blocked).
 fn apply_melee_damage(p: Player&, raw_damage: f64, is_crit: bool, attacker_item_id: u16) -> f64, bool {
-    if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return 0.0, false; }
+    if !p.alive || raw_damage <= 0.0 || p.gamemode == 1 || p.gamemode == 3 { return 0.0, false; }
     if p.invuln_ticks > 0 { return 0.0, false; }
     let has_shield = combat::is_shield_item(offhand_item(p).item_id) || combat::is_shield_item(held_item(p).item_id);
     let axe_disable = combat::disables_shield(attacker_item_id);
@@ -128,7 +129,8 @@ fn apply_env_damage(p: Player&, amount: f32, cause: const u8[:], allow_creative:
     if p.gamemode == 3 { return false; }
     record_damage_cause(p, cause, "");
     let _ = apply_absorbed_health_loss(p, amount);
-    if p.gamemode == 0 {
+    p.meta_dirty = true;
+    if p.gamemode == 0 || p.gamemode == 2 {
         hunger::add_exhaustion(p.hunger_state, 0.1);
     }
     if p.health <= 0.0 {
