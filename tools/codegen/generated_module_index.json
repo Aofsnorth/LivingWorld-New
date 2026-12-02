@@ -1,5 +1,5 @@
 {
-  "index_sha256": "0762ee92732686da9e96deb51c743b203e106e5c27e531f98f3138a4fc134e9d",
+  "index_sha256": "3f8500397a46e8851e4cd7447b4939d8557348b815adb8014eb56af161f25cd0",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -475,8 +475,9 @@
       "tests/test_server.goose",
       "tests/test_vanilla_parity.goose",
       "tests/test_vitals_combat.goose",
+      "tests/test_w13_bl01_heightmap_cache.goose",
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 457
+  "total_goose_files": 458
 }

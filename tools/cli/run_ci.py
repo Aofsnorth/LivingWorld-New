@@ -65,6 +65,8 @@ STANDALONE_GOOSE_TESTS: tuple[str, ...] = (
     "tests/test_area13_fx3_anim_meta.goose",
     "tests/test_area13_sounds_hud.goose",
     "tests/test_area14_crossplay.goose",
+    "tests/test_bedrock_chunk_queue.goose",
+    "tests/test_bedrock_subchunk_enc.goose",
     "tests/test_bp11_devices.goose",
     "tests/test_bp12_14_interact.goose",
     "tests/test_bp3_fire.goose",
@@ -75,6 +77,7 @@ STANDALONE_GOOSE_TESTS: tuple[str, ...] = (
     "tests/test_door_parity.goose",
     "tests/test_fluid_parity.goose",
     "tests/test_vitals_combat.goose",
+    "tests/test_w13_bl01_heightmap_cache.goose",
 )
 
 
