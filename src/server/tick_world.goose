@@ -135,25 +135,26 @@ fn tick_random_ticks_phase(
     }
 }
 
-fn tick_falling_blocks_phase(
-    rt:         Runtime&,
-    w:          world::World&,
-    players:    player::Manager&,
-    drop_store: drops::Store&,
-    java_srv:   java_proto::Server&,
+fn dispatch_anvil_impacts(
+    rt:       Runtime&,
+    players:  player::Manager&,
+    mobs:     mob::Store&,
+    java_srv: java_proto::Server&,
+    impacts:  const falling::AnvilImpact[:],
 ) {
-    if falling::active_count(g_falling) == 0 { return; }
-    crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
-    falling::tick_world(g_falling, w, drop_store);
-    g_anvil_impacts.clear();
-    falling::drain_anvil_impacts(g_falling, g_anvil_impacts);
-    for &imp in g_anvil_impacts {
-        if imp.damage <= 0.0 || imp.dim != 0 { continue; }
+    for imp in impacts {
+        crossplay::broadcast_anvil_impact_sound(java_srv, rt.bedrock_srv, imp.x, imp.y, imp.z, imp.destroyed);
+        if imp.damage <= 0.0 { continue; }
         for pi in players.players.len {
             let p = players.players[pi];
-            if !p.online || !p.alive { continue; }
+            if !p.online || !p.alive || p.gamemode == 1 || p.gamemode == 3 { continue; }
             if p.x >= imp.x - 0.3 && p.x <= imp.x + 1.3 && p.z >= imp.z - 0.3 && p.z <= imp.z + 1.3 && p.y >= imp.y - 1.8 && p.y <= imp.y + 1.1 {
-                let died = player::apply_env_damage(players.players[pi], imp.damage as f32, "falling_anvil", false);
+                let has_helmet = !item::is_empty(players.players[pi].inventory[player::SLOT_HELMET]);
+                let dmg, helm_loss = falling::anvil_helmet_mitigation(imp.damage, has_helmet);
+                if helm_loss > 0 {
+                    let _ = item::damage_tool(players.players[pi].inventory[player::SLOT_HELMET], helm_loss as u16);
+                }
+                let died = player::apply_env_damage(players.players[pi], dmg as f32, "falling_anvil", false);
                 if players.players[pi].edition == version::Edition.Java {
                     if died {
                         java_proto::sync_player_env_fatal_damage(java_srv, players, pi, "falling_anvil");
@@ -165,6 +166,39 @@ fn tick_falling_blocks_phase(
                 }
             }
         }
+        for mi in mobs.mobs.len {
+            if !mobs.mobs[mi].alive || mobs.mobs[mi].invuln_ticks > 0 { continue; }
+            let def = mob::def_by_id(mobs.mobs[mi].species);
+            let mw, mh = mob::mob_hitbox_size(mobs.mobs[mi], def);
+            let hw = mw * 0.5;
+            let mx = mobs.mobs[mi].x;
+            let my = mobs.mobs[mi].y;
+            let mz = mobs.mobs[mi].z;
+            if mx + hw >= imp.x && mx - hw <= imp.x + 1.0
+                && mz + hw >= imp.z && mz - hw <= imp.z + 1.0
+                && my + mh >= imp.y && my <= imp.y + 1.1 {
+                mobs.mobs[mi].invuln_ticks = 10;
+                let _ = mob::damage_mob(mobs, mi, imp.damage as f32);
+            }
+        }
+    }
+}
+
+fn tick_falling_blocks_phase(
+    rt:         Runtime&,
+    w:          world::World&,
+    players:    player::Manager&,
+    mobs:       mob::Store&,
+    drop_store: drops::Store&,
+    java_srv:   java_proto::Server&,
+) {
+    if falling::active_count(g_falling) == 0 { return; }
+    crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
+    falling::tick_world(g_falling, w, drop_store);
+    g_anvil_impacts.clear();
+    falling::drain_anvil_impacts(g_falling, g_anvil_impacts);
+    if g_anvil_impacts.len > 0 {
+        dispatch_anvil_impacts(rt, players, mobs, java_srv, g_anvil_impacts);
     }
     if w.block_changes.len > 0 {
         crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);

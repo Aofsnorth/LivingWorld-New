@@ -55,6 +55,7 @@ root struct World {
     day_night_cycle:             bool                  = true,
     natural_health_regeneration: bool                  = true,
     fall_damage:                 bool                  = true,
+    drowning_damage:             bool                  = true,
     random_tick_speed:           i32                   = 3,
     always_day:                  bool                  = false,
     difficulty:                  i32                   = 2, // 0=peaceful, 1=easy, 2=normal, 3=hard

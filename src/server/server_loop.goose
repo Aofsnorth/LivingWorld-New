@@ -95,7 +95,7 @@ fn tick_once(
             crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
             w.block_changes.clear();
         }
-        tick_falling_blocks_phase(rt, w, players, drop_store, java_srv);
+        tick_falling_blocks_phase(rt, w, players, mobs, drop_store, java_srv);
         if g_cracks.entries.len > 0 {
             crack::tick(g_cracks);
         }

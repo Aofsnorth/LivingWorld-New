@@ -98,15 +98,22 @@ fn test_attack_cooldown_and_combat_formulas() {
 }
 
 fn test_hunger_and_starvation_parity() {
-    // Exhaustion threshold 4.0 -> drains 1 saturation first, then 1 food
+    // Exhaustion threshold: Java strictly > 4.0, Bedrock >= 4.0 -> drains 1 saturation first, then 1 food
     var hs = hunger::HungerState { food: 20, saturation: 1.0, exhaustion: 0.0 };
     hunger::add_exhaustion(hs, 4.0);
+    let r0 = hunger::tick(hs, 20.0, 20.0, 2);
+    assert(!r0.changed && abs(hs.saturation - 1.0) < 0.001 && hs.food == 20);
+    hunger::add_exhaustion(hs, 0.01);
     let r1 = hunger::tick(hs, 20.0, 20.0, 2);
-    assert(r1.changed && abs(hs.saturation) < 0.001 && hs.food == 20 && abs(hs.exhaustion) < 0.001);
+    assert(r1.changed && abs(hs.saturation) < 0.001 && hs.food == 20 && abs(hs.exhaustion - 0.01) < 0.001);
 
     hunger::add_exhaustion(hs, 4.0);
     let r2 = hunger::tick(hs, 20.0, 20.0, 2);
     assert(r2.changed && hs.food == 19);
+
+    var br_ex = hunger::HungerState { food: 20, saturation: 1.0, exhaustion: 4.0 };
+    let r_br = hunger::tick_with_mode(br_ex, 20.0, 20.0, 2, true);
+    assert(r_br.changed && abs(br_ex.saturation) < 0.001 && abs(br_ex.exhaustion) < 0.001);
 
     // Fast regen when food == 20 && saturation > 0 (every 10 ticks, heals min(sat, 6.0)/6.0)
     var fast_hs = hunger::HungerState { food: 20, saturation: 5.0 };
@@ -186,9 +193,9 @@ fn test_hunger_and_starvation_parity() {
     for _ in 70 {
         br_80 += hunger::tick_with_mode(br_hs, 16.0, 20.0, 2, true).health_delta;
     }
-    assert(abs(br_80 - 1.0) < 0.001);
+    assert(abs(br_80 - 1.0) < 0.001 && abs(br_hs.exhaustion - 3.0) < 0.001);
 
-    // Starvation caps: Easy=10 HP, Normal=1 HP, Hard=0 HP
+    // Starvation caps: Easy=10 HP, Normal=1 HP, Hard=0 HP (all 80-tick interval)
     var easy_hs = hunger::HungerState { food: 0, saturation: 0.0 };
     var easy_dmg: f32 = 0.0;
     for _ in 80 { easy_dmg += hunger::tick(easy_hs, 10.0, 20.0, 1).health_delta; }
@@ -200,9 +207,12 @@ fn test_hunger_and_starvation_parity() {
     assert(norm_dmg == 0.0); // capped at 1 HP on Normal
 
     var hard_hs = hunger::HungerState { food: 0, saturation: 0.0 };
+    var hard_50: f32 = 0.0;
+    for _ in 50 { hard_50 += hunger::tick(hard_hs, 1.0, 20.0, 3).health_delta; }
+    assert(hard_50 == 0.0);
     var hard_dmg: f32 = 0.0;
-    for _ in 50 { hard_dmg += hunger::tick(hard_hs, 1.0, 20.0, 3).health_delta; }
-    assert(abs(hard_dmg + 1.0) < 0.001); // lethal down to 0 HP on Hard
+    for _ in 30 { hard_dmg += hunger::tick(hard_hs, 1.0, 20.0, 3).health_delta; }
+    assert(abs(hard_dmg + 1.0) < 0.001); // lethal down to 0 HP on Hard at 80 ticks
 }
 
 fn test_status_effects_26_3_registry() {
@@ -1244,14 +1254,16 @@ fn test_w13_p03_vitals_regen_edge_cases() {
     assert(abs(p.health - 16.0) < 0.001);
     combat::set_bedrock_mechanics(false);
 
-    // 3. Peaceful mode: restores food to 20, heals +1 HP every 20 ticks when naturalRegeneration=true,
+    // 3. Peaceful mode: restores +1 food every 10 ticks, heals +1 HP every 20 ticks when naturalRegeneration=true,
     //    blocks heal when naturalRegeneration=false, and never deals starvation damage
     p.health = 14.0;
     p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
     for _ in 20 { player::tick_all_with_rules(pmgr, 0, false); }
-    assert(p.hunger_state.food == 20 && abs(p.health - 14.0) < 0.001);
+    assert(p.hunger_state.food == 2 && abs(p.health - 14.0) < 0.001);
     for _ in 20 { player::tick_all_with_rules(pmgr, 0, true); }
-    assert(abs(p.health - 15.0) < 0.001);
+    assert(p.hunger_state.food == 4 && abs(p.health - 15.0) < 0.001);
+    for _ in 160 { player::tick_all_with_rules(pmgr, 0, false); }
+    assert(p.hunger_state.food == 20 && abs(p.health - 15.0) < 0.001);
 
     // 4. Starvation: Easy cap 10 HP, Normal cap 1 HP, Hard lethal + death msg, hurt/invuln frames,
     //    Resistance reduction & Absorption shielding, Creative/Spectator immunity

@@ -191,7 +191,9 @@ const LOADING_SCREEN_TYPE_UNKNOWN: i32 = 0;
 const LOADING_SCREEN_TYPE_START:   i32 = 1;
 const LOADING_SCREEN_TYPE_END:     i32 = 2;
 
-// LevelEvent IDs for block breaking, weather, and cracking
+// LevelEvent IDs for block breaking, anvil impacts, weather, and cracking
+const LEVEL_EVENT_SOUND_ANVIL_BROKEN:  i32 = 1020;
+const LEVEL_EVENT_SOUND_ANVIL_LAND:    i32 = 1022;
 const LEVEL_EVENT_DESTROY_BLOCK:       i32 = 2001;
 const LEVEL_EVENT_START_RAIN:          i32 = 3001;
 const LEVEL_EVENT_START_THUNDER:       i32 = 3002;
