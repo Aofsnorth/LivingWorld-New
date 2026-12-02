@@ -13,6 +13,7 @@ import test_area01_java_protocol;
 import test_raknet_window;
 import test_bedrock_dimension;
 import test_bedrock_portal_loop;
+import test_bedrock_session_coalesce;
 import test_vanilla_parity;
 import test_sctp_retx;
 import test_sctp_cc;
@@ -34,6 +35,7 @@ fn main() {
     test_raknet_window::run_all();
     test_bedrock_dimension::run_all();
     test_bedrock_portal_loop::run_all();
+    test_bedrock_session_coalesce::run_all();
     test_vanilla_parity::run_all();
     test_sctp_retx::run_all();
     test_sctp_cc::run_all();

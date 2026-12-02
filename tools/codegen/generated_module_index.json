@@ -1,5 +1,5 @@
 {
-  "index_sha256": "3213353357a07b0b5aef6c8e590fd23e86fd62b024bb6673a06f9ced028e6ce3",
+  "index_sha256": "0762ee92732686da9e96deb51c743b203e106e5c27e531f98f3138a4fc134e9d",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -451,6 +451,7 @@
       "tests/test_bedrock_chunk_queue.goose",
       "tests/test_bedrock_dimension.goose",
       "tests/test_bedrock_portal_loop.goose",
+      "tests/test_bedrock_session_coalesce.goose",
       "tests/test_bedrock_subchunk_enc.goose",
       "tests/test_bp11_devices.goose",
       "tests/test_bp12_14_interact.goose",
@@ -477,5 +478,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 456
+  "total_goose_files": 457
 }
