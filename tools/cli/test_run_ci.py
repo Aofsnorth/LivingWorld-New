@@ -214,6 +214,164 @@ class RunCiTests(unittest.TestCase):
             self.assertEqual(rc2, 1)
             self.assertFalse(json.loads(buf2.getvalue())["ok"])
 
+    def test_assemble_ci_steps_includes_ownership_check_when_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            out_bin = root / ".scratch" / "livingworld.exe"
+            write_tree(
+                root,
+                {
+                    "tools/cli/check_deps.py": "",
+                    "tools/cli/wp_status.py": "",
+                },
+            )
+            steps = run_ci.assemble_ci_steps(root, out_bin, python_exe="python3", skip_py_tests=True)
+            by_name = {s.name: s for s in steps}
+            self.assertIn("ownership_check", by_name)
+            self.assertEqual(
+                by_name["ownership_check"].cmd,
+                ["python3", str(root / "tools" / "cli" / "wp_status.py"), "--check-ownership"],
+            )
+
+            # Skipping ownership check omits the step.
+            steps_skipped = run_ci.assemble_ci_steps(
+                root,
+                out_bin,
+                python_exe="python3",
+                skip_py_tests=True,
+                skip_ownership_check=True,
+            )
+            self.assertNotIn("ownership_check", [s.name for s in steps_skipped])
+
+            # Removing wp_status.py gracefully omits the step.
+            (root / "tools" / "cli" / "wp_status.py").unlink()
+            steps_absent = run_ci.assemble_ci_steps(root, out_bin, python_exe="python3", skip_py_tests=True)
+            self.assertNotIn("ownership_check", [s.name for s in steps_absent])
+
+    def test_check_line_caps_boundary_and_generated_lut_exemption(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_tree(
+                root,
+                {
+                    "src/core/exact.goose": "x\n" * 2000,
+                    "src/native/shim.c": "int a = 0;\n" * 1500,
+                    "src/native/shim.h": "#define X 1\n" * 500,
+                    "src/native/data/lw_generated_lut.c": "0,\n" * 5000,
+                    "src/README.md": "doc\n" * 3000,
+                },
+            )
+            res = run_ci.check_line_caps(root)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["returncode"], 0)
+            self.assertEqual(res["checked_files"], 3)
+            self.assertEqual(res["exempt_files"], 1)
+            self.assertEqual(res["max_seen_lines"], 2000)
+            self.assertEqual(res["max_seen_file"], "src/core/exact.goose")
+            self.assertEqual(res["hits"], [])
+
+    def test_check_line_caps_detects_oversized_goose_c_and_h_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_tree(
+                root,
+                {
+                    "src/core/too_big.goose": "x\n" * 2001,
+                    "src/native/too_big.c": "int a;\n" * 2005,
+                    "src/native/too_big.h": "#define Y 2\n" * 2010,
+                    "src/native/data/lw_generated_lut.c": "0,\n" * 4000,
+                },
+            )
+            res = run_ci.check_line_caps(root)
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["returncode"], 1)
+            self.assertEqual(res["checked_files"], 3)
+            self.assertEqual(res["exempt_files"], 1)
+            self.assertEqual(len(res["hits"]), 3)
+            joined = "\n".join(res["hits"])
+            self.assertIn("src/core/too_big.goose: 2001 lines", joined)
+            self.assertIn("src/native/too_big.c: 2005 lines", joined)
+            self.assertIn("src/native/too_big.h: 2010 lines", joined)
+            self.assertNotIn("lw_generated_lut.c", joined)
+
+    def test_main_enforces_line_cap_and_allow_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            write_tree(
+                root,
+                {
+                    "livingworld.goose": "const VER = 26.3;\n",
+                    "src/core/oversized.goose": "x\n" * 15,
+                    "src/native/data/lut.c": "0,\n" * 100,
+                },
+            )
+
+            def passing_run_step(name: str, cmd: list[str], cwd: Path, env: dict[str, str], timeout: int = 300) -> dict:
+                return {
+                    "name": name,
+                    "ok": True,
+                    "returncode": 0,
+                    "duration_s": 0.01,
+                    "output_tail": "",
+                }
+
+            buf_fail = io.StringIO()
+            with mock.patch.object(run_ci, "run_step", side_effect=passing_run_step):
+                with contextlib.redirect_stdout(buf_fail):
+                    rc_fail = run_ci.main(["--cwd", str(root), "--max-lines", "10", "--json"])
+            self.assertEqual(rc_fail, 1)
+            summary_fail = json.loads(buf_fail.getvalue())
+            self.assertFalse(summary_fail["ok"])
+            cap_step = next(s for s in summary_fail["steps"] if s["name"] == "line_cap_check")
+            self.assertFalse(cap_step["ok"])
+            self.assertEqual(len(cap_step["hits"]), 1)
+
+            buf_allow = io.StringIO()
+            with mock.patch.object(run_ci, "run_step", side_effect=passing_run_step):
+                with contextlib.redirect_stdout(buf_allow):
+                    rc_allow = run_ci.main(
+                        ["--cwd", str(root), "--max-lines", "10", "--allow-line-cap", "--json"]
+                    )
+            self.assertEqual(rc_allow, 0)
+            summary_allow = json.loads(buf_allow.getvalue())
+            self.assertTrue(summary_allow["ok"])
+
+    def test_ownership_check_subprocess_fixture_pass_and_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            write_tree(
+                root,
+                {
+                    "tools/cli/wp_status.py": (
+                        "import sys\n"
+                        "if '--check-ownership' not in sys.argv:\n"
+                        "    sys.exit(2)\n"
+                        "print('PASS: fixture ownership ok')\n"
+                        "sys.exit(0)\n"
+                    ),
+                },
+            )
+            steps = run_ci.assemble_ci_steps(root, root / "out.exe", python_exe=sys.executable, skip_py_tests=True)
+            own_spec = next(s for s in steps if s.name == "ownership_check")
+            res_ok = run_ci.run_step(own_spec.name, own_spec.cmd, root, {})
+            self.assertTrue(res_ok["ok"])
+            self.assertIn("PASS: fixture ownership ok", res_ok["output_tail"])
+
+            write_tree(
+                root,
+                {
+                    "tools/cli/wp_status.py": (
+                        "import sys\n"
+                        "print('ERROR: orphan file', file=sys.stderr)\n"
+                        "sys.exit(1)\n"
+                    ),
+                },
+            )
+            res_fail = run_ci.run_step(own_spec.name, own_spec.cmd, root, {})
+            self.assertFalse(res_fail["ok"])
+            self.assertEqual(res_fail["returncode"], 1)
+            self.assertIn("orphan file", res_fail["output_tail"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
