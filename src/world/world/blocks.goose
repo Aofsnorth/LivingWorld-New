@@ -509,206 +509,65 @@ fn surface_y(w: World&, x: i32, z: i32) -> i32 {
     return surface_y_dim(w, DIM_OVERWORLD, x, z);
 }
 
-const SPAWN_MIN_GROUND_Y:    i32 = chunk::MIN_Y;
-const SPAWN_MAX_GROUND_Y:    i32 = chunk::MAX_Y - 2;
-const SPAWN_MIN_FEET_Y:      i32 = chunk::MIN_Y + 1;
-const SPAWN_MAX_FEET_Y:      i32 = chunk::MAX_Y - 1;
-const SPAWN_MAX_COLUMN_SCAN: i32 = SPAWN_MAX_GROUND_Y - SPAWN_MIN_GROUND_Y + 1;
-const SPAWN_SPIRAL_RADIUS:   i32 = 256;
-const SPAWN_SPIRAL_STEP:     i32 = 8;
-const SPAWN_EYE_HEIGHT:      f64 = 1.62;
-
-fn clamp_spawn_feet_y(y: f64) -> f64 {
-    if y != y {
-        return terrain::SEA_LEVEL + 1;
-    }
-    let lo: f64 = SPAWN_MIN_FEET_Y;
-    let hi: f64 = SPAWN_MAX_FEET_Y;
-    if y < lo { return lo; }
-    if y > hi { return hi; }
-    return y;
-}
-
-// Canonical feet-Y <-> Bedrock wire eye-Y conversions (Java uses canonical feet Y directly;
-// Bedrock StartGame/MovePlayer/Respawn/PlayerAuthInput use eye Y = feet Y + 1.62).
-fn spawn_feet_to_eye_y(feet_y: f64) -> f64 {
-    return clamp_spawn_feet_y(feet_y) + SPAWN_EYE_HEIGHT;
-}
-
-fn spawn_eye_to_feet_y(eye_y: f64) -> f64 {
-    return clamp_spawn_feet_y(eye_y - SPAWN_EYE_HEIGHT);
-}
-
-fn is_hazardous_spawn_block(state: u16) -> bool {
-    if blocks::is_air_like(state) { return false; }
-    if blocks::is_fluid(state) || blocks::is_lava(state) || blocks::is_water(state) || blocks::is_bubble_column(state) {
-        return true;
-    }
-    if state == blocks::MAGMA_BLOCK || is_cactus_block(state) { return true; }
-    // Fast-path common safe terrain/foliage blocks without registry name lookup.
-    if state == blocks::STONE
-        || state == blocks::GRANITE
-        || state == blocks::DIORITE
-        || state == blocks::ANDESITE
-        || state == blocks::GRASS_BLOCK
-        || state == blocks::DIRT
-        || state == blocks::COBBLESTONE
-        || state == blocks::BEDROCK
-        || state == blocks::SAND
-        || state == blocks::RED_SAND
-        || state == blocks::GRAVEL
-        || state == blocks::DEEPSLATE
-        || state == blocks::OAK_PLANKS
-        || state == blocks::OAK_LOG
-        || state == blocks::SHORT_GRASS
-        || state == blocks::TORCH
-        || state == blocks::SNOW_BLOCK
-        || state == blocks::NETHERRACK
-        || state == blocks::END_STONE {
-        return false;
-    }
-    var name: u8[>..] = [];
-    blocks::append_name(state, name);
-    return name == "minecraft:fire"
-        || name == "minecraft:soul_fire"
-        || name == "minecraft:campfire"
-        || name == "minecraft:soul_campfire"
-        || name == "minecraft:sweet_berry_bush"
-        || name == "minecraft:wither_rose"
-        || name == "minecraft:powder_snow"
-        || name == "minecraft:pointed_dripstone"
-        || name == "minecraft:cobweb";
-}
-
 fn is_valid_spawn_surface(top: u16) -> bool {
-    if blocks::is_air_like(top) || is_hazardous_spawn_block(top) { return false; }
-    if top == blocks::ICE { return false; }
+    if blocks::is_air_like(top) || blocks::is_fluid(top) { return false; }
+    if top == blocks::ICE || top == blocks::CACTUS || top == blocks::LAVA || top == blocks::WATER { return false; }
     return blocks::is_solid(top);
-}
-
-// Clearance check for the 2-block player body volume (feet = ground + 1, head = ground + 2).
-fn is_safe_spawn_clearance(state: u16) -> bool {
-    if blocks::is_air_like(state) { return true; }
-    if blocks::is_solid(state) || is_hazardous_spawn_block(state) { return false; }
-    return true;
-}
-
-fn is_safe_spawn_standing_spot_dim(w: World&, dim: i32, x: i32, ground_y: i32, z: i32) -> bool {
-    if ground_y < SPAWN_MIN_GROUND_Y || ground_y > SPAWN_MAX_GROUND_Y { return false; }
-    if !is_valid_spawn_surface(get_block_dim(w, dim, x, ground_y, z)) { return false; }
-    if !is_safe_spawn_clearance(get_block_dim(w, dim, x, ground_y + 1, z)) { return false; }
-    return is_safe_spawn_clearance(get_block_dim(w, dim, x, ground_y + 2, z));
-}
-
-// Deterministically resolves the highest safe canonical feet Y in column (x, z) within [-63..318]
-// (solid non-hazardous ground in [-64..317] + 2 passable non-hazardous blocks in [-63..319]).
-// Fast-paths O(1) on open-sky terrain and bounds downward cavern scans to SPAWN_MAX_COLUMN_SCAN steps.
-fn resolve_safe_spawn_y_dim(w: World&, dim: i32, x: i32, z: i32) -> f64, bool {
-    let raw_top = surface_y_dim(w, dim, x, z);
-    if raw_top < SPAWN_MIN_GROUND_Y {
-        return 0.0, false;
-    }
-    var start_y = raw_top;
-    if start_y > SPAWN_MAX_GROUND_Y {
-        start_y = SPAWN_MAX_GROUND_Y;
-    }
-    if is_safe_spawn_standing_spot_dim(w, dim, x, start_y, z) {
-        return start_y + 1, true;
-    }
-    var head = get_block_dim(w, dim, x, start_y + 2, z);
-    var feet = get_block_dim(w, dim, x, start_y + 1, z);
-    var y = start_y;
-    var steps: i32 = 0;
-    while y >= SPAWN_MIN_GROUND_Y && steps < SPAWN_MAX_COLUMN_SCAN {
-        let ground = get_block_dim(w, dim, x, y, z);
-        if is_valid_spawn_surface(ground)
-            && is_safe_spawn_clearance(feet)
-            && is_safe_spawn_clearance(head) {
-            return y + 1, true;
-        }
-        head = feet;
-        feet = ground;
-        y--;
-        steps++;
-    }
-    return 0.0, false;
-}
-
-fn resolve_safe_spawn_y(w: World&, x: i32, z: i32) -> f64, bool {
-    return resolve_safe_spawn_y_dim(w, DIM_OVERWORLD, x, z);
 }
 
 // Refresh the landing height at an already selected world spawn column.
 fn safe_respawn_y(w: World&, x: i32, z: i32, fallback: f64) -> f64 {
-    let ry, ok = resolve_safe_spawn_y(w, x, z);
-    if ok {
-        return ry;
+    let top = surface_y(w, x, z);
+    if is_valid_spawn_surface(get_block(w, x, top, z))
+        && !blocks::is_solid(get_block(w, x, top + 1, z))
+        && !blocks::is_solid(get_block(w, x, top + 2, z)) {
+        return top + 1;
     }
-    return clamp_spawn_feet_y(fallback);
+    return fallback;
 }
 
-// Compute safe dry spawn once and cache it. Accepts any valid non-water/non-lava/non-ice solid
-// surface > SEA_LEVEL with 2 clear passable blocks strictly within [-64..319], falling back to
-// the first safe lower-elevation pocket if no dry surface > SEA_LEVEL exists in the spiral.
+// Compute safe dry spawn once and cache it. Accepts any valid non-water/non-ice solid surface > SEA_LEVEL.
 fn find_safe_spawn(w: World&) -> i32, f64, i32 {
     if w.spawn_computed {
         return w.spawn_x, w.spawn_y, w.spawn_z;
     }
     if w.is_superflat {
         w.spawn_x = 0;
-        w.spawn_y = clamp_spawn_feet_y(terrain::SUPERFLAT_SPAWN_Y);
+        w.spawn_y = terrain::SUPERFLAT_SPAWN_Y;
         w.spawn_z = 0;
         w.spawn_computed = true;
         return w.spawn_x, w.spawn_y, w.spawn_z;
     }
-    var has_low_fallback = false;
-    var low_x: i32 = 0;
-    var low_y: f64 = terrain::SEA_LEVEL + 1;
-    var low_z: i32 = 0;
-    var r:     i32 = 0;
-    while r <= SPAWN_SPIRAL_RADIUS {
+    var r: i32 = 0;
+    while r <= 256 {
         var dz = -r;
         while dz <= r {
             var dx = -r;
             while dx <= r {
                 if abs_i32(dx) == r || abs_i32(dz) == r {
-                    let ry, ok = resolve_safe_spawn_y(w, dx, dz);
-                    if ok {
-                        if ry > terrain::SEA_LEVEL {
+                    let sy = surface_y(w, dx, dz);
+                    let top = get_block(w, dx, sy, dz);
+                    if sy > terrain::SEA_LEVEL && is_valid_spawn_surface(top) {
+                        let feet = get_block(w, dx, sy + 1, dz);
+                        let head = get_block(w, dx, sy + 2, dz);
+                        if !blocks::is_solid(feet) && !blocks::is_solid(head) {
                             w.spawn_x = dx;
-                            w.spawn_y = ry;
+                            w.spawn_y = sy + 1;
                             w.spawn_z = dz;
                             w.spawn_computed = true;
                             return w.spawn_x, w.spawn_y, w.spawn_z;
                         }
-                        if !has_low_fallback {
-                            has_low_fallback = true;
-                            low_x = dx;
-                            low_y = ry;
-                            low_z = dz;
-                        }
                     }
                 }
-                dx += SPAWN_SPIRAL_STEP;
+                dx += 8;
             }
-            dz += SPAWN_SPIRAL_STEP;
+            dz += 8;
         }
-        r += SPAWN_SPIRAL_STEP;
-    }
-    if has_low_fallback {
-        w.spawn_x = low_x;
-        w.spawn_y = low_y;
-        w.spawn_z = low_z;
-        w.spawn_computed = true;
-        return w.spawn_x, w.spawn_y, w.spawn_z;
+        r += 8;
     }
     let sy0 = surface_y(w, 0, 0);
     w.spawn_x = 0;
-    w.spawn_y = if sy0 >= SPAWN_MIN_GROUND_Y && sy0 <= SPAWN_MAX_GROUND_Y {
-        sy0 + 1
-    } else {
-        clamp_spawn_feet_y(terrain::SEA_LEVEL + 1)
-    };
+    w.spawn_y = sy0 + 1;
     w.spawn_z = 0;
     w.spawn_computed = true;
     return w.spawn_x, w.spawn_y, w.spawn_z;

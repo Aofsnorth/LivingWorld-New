@@ -13,7 +13,6 @@ import plugin.plugin;
 import world.world;
 import entity.player;
 import entity.mob;
-import entity.sound;
 import protocol.codec;
 import protocol.java_packets;
 import protocol.java.types;
@@ -424,71 +423,25 @@ fn handle_java_chat_cmd(
     }
     if command::g_pl9_store.sound_events.len > 0 {
         for ev in command::g_pl9_store.sound_events {
+            var spkt: u8[>..] = [];
             if ev.stop {
-                var spkt: u8[>..] = [];
                 let src_id: i32 = if ev.source.len > 0 && ev.source != "*" { ev.source_id } else { -1 };
                 java_packets::encode_stop_sound(spkt, src_id, ev.sound);
-                if ev.target.len > 0 {
-                    let tidx = player::find_by_name(pmgr, ev.target);
-                    if tidx >= 0 && pmgr.players[tidx].online {
-                        for &tc in s.conns {
-                            if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
-                                send_conn(tc, spkt);
-                                break;
-                            }
-                        }
-                    }
-                } else {
-                    broadcast_play(s, spkt);
-                }
-            } else if ev.target.len > 0 {
+            } else {
+                java_packets::encode_direct_sound(spkt, ev.sound, ev.source_id, ev.x, ev.y, ev.z, ev.volume, ev.pitch, 0);
+            }
+            if ev.target.len > 0 {
                 let tidx = player::find_by_name(pmgr, ev.target);
                 if tidx >= 0 && pmgr.players[tidx].online {
-                    let tp = pmgr.players[tidx];
-                    let delivery = sound::resolve_playsound_delivery(ev.x, ev.y, ev.z, tp.x, tp.y, tp.z, ev.volume, ev.min_volume);
-                    if delivery.audible {
-                        var spkt: u8[>..] = [];
-                        java_packets::encode_direct_sound(
-                            spkt,
-                            ev.sound,
-                            ev.source_id,
-                            delivery.x,
-                            delivery.y,
-                            delivery.z,
-                            delivery.volume,
-                            ev.pitch,
-                            0,
-                        );
-                        for &tc in s.conns {
-                            if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
-                                send_conn(tc, spkt);
-                                break;
-                            }
+                    for &tc in s.conns {
+                        if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
+                            send_conn(tc, spkt);
+                            break;
                         }
                     }
                 }
             } else {
-                for &tc in s.conns {
-                    if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx >= 0 && tc.player_idx < pmgr.players.len {
-                        let tp = pmgr.players[tc.player_idx];
-                        let delivery = sound::resolve_playsound_delivery(ev.x, ev.y, ev.z, tp.x, tp.y, tp.z, ev.volume, ev.min_volume);
-                        if delivery.audible {
-                            var spkt: u8[>..] = [];
-                            java_packets::encode_direct_sound(
-                                spkt,
-                                ev.sound,
-                                ev.source_id,
-                                delivery.x,
-                                delivery.y,
-                                delivery.z,
-                                delivery.volume,
-                                ev.pitch,
-                                0,
-                            );
-                            send_conn(tc, spkt);
-                        }
-                    }
-                }
+                broadcast_play(s, spkt);
             }
         }
         command::pl9_clear_sound_events();

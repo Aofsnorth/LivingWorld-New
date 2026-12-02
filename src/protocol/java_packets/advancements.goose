@@ -123,27 +123,6 @@ fn encode_update_advancements_delta(
     codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
 }
 
-// Clientbound UpdateAdvancements (Protocol 777 ID 133): incremental removal of revoked advancements.
-fn encode_update_advancements_revoke(out: u8[>..]&, revoke_lo: u64, revoke_hi: u64) {
-    var count: i32 = 0;
-    for i in command::ADV_COUNT {
-        if adv_mask_has(revoke_lo, revoke_hi, i) { count++; }
-    }
-    if count == 0 { return; }
-    var body: u8[>..] = [];
-    body.push(0); // shouldReset = false
-    codec::write_i32(body, 0); // added count = 0
-    codec::write_i32(body, count); // removed count
-    for i in command::ADV_COUNT {
-        if !adv_mask_has(revoke_lo, revoke_hi, i) { continue; }
-        let sp = command::advancement_spec_at(i);
-        codec::write_string(body, sp.id);
-    }
-    codec::write_i32(body, 0); // progress count = 0
-    body.push(0); // showAdvancements = false (revokes never show toasts)
-    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
-}
-
 // Clientbound UpdateAdvancements (Protocol 777 ID 133): minimal entry for a recipe advancement
 // (`minecraft:recipes/*`) with no DisplayInfo and showAdvancements=false (suppresses toasts).
 fn encode_update_advancements_recipe(

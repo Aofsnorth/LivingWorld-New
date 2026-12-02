@@ -5,7 +5,6 @@ import std;
 import gameplay.permission;
 import world.world;
 import entity.player;
-import entity.sound;
 import command.parser;
 import command.selector;
 import command.advancement;
@@ -71,17 +70,16 @@ struct BossbarRecord {
 }
 
 struct SoundCmdEvent {
-    target:     u8[..32]  = "",
-    sound:      u8[..128] = "",
-    source:     u8[..24]  = "master",
-    source_id:  i32       = 0,
-    stop:       bool      = false,
-    x:          f64       = 0.0,
-    y:          f64       = 0.0,
-    z:          f64       = 0.0,
-    volume:     f32       = 1.0,
-    pitch:      f32       = 1.0,
-    min_volume: f32       = 0.0,
+    target:    u8[..32]  = "",
+    sound:     u8[..128] = "",
+    source:    u8[..24]  = "master",
+    source_id: i32       = 0,
+    stop:      bool      = false,
+    x:         f64       = 0.0,
+    y:         f64       = 0.0,
+    z:         f64       = 0.0,
+    volume:    f32       = 1.0,
+    pitch:     f32       = 1.0,
 }
 
 struct ParticleCmdEvent {
@@ -176,7 +174,19 @@ fn copy_m128(dst: u8[..128]&, src: const u8[:]) {
 }
 
 fn sound_source_category_id(src: const u8[:]) -> i32 {
-    return sound::sound_category_id(sound::sound_category_from_name(src));
+    let s = lower_copy32(src);
+    if s == "master" { return 0; }
+    if s == "music" { return 1; }
+    if s == "record" || s == "records" { return 2; }
+    if s == "weather" { return 3; }
+    if s == "block" || s == "blocks" { return 4; }
+    if s == "hostile" { return 5; }
+    if s == "neutral" { return 6; }
+    if s == "player" || s == "players" { return 7; }
+    if s == "ambient" { return 8; }
+    if s == "voice" { return 9; }
+    if s == "ui" { return 10; }
+    return 0;
 }
 
 fn normalize_sound_id(dst: u8[..128]&, raw: const u8[:]) {
@@ -464,12 +474,10 @@ fn dispatch_player_meta_audio(
         return fail_cmd(res, "Usage: /bossbar <list|add|remove|get|set> ...");
     }
 
-    // --- /playsound <sound> <source> <targets> [x y z] [vol] [pitch] [minVolume] ----
+    // --- /playsound <sound> <source> <targets> [x y z] [vol] [pitch] ----------------
     if cmd == "playsound" {
         if !check_perm_level(sender, is_console, perms, "playsound", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "playsound"); return true; }
-        if nargs < 3 { return fail_cmd(res, "Usage: /playsound <sound> <source> <targets> [x y z] [volume] [pitch] [minVolume]"); }
-        let cat, ok_cat = sound::sound_category_try_from_name(args.tokens[2]);
-        if !ok_cat { return fail_cmd(res, "Unknown sound source"); }
+        if nargs < 3 { return fail_cmd(res, "Usage: /playsound <sound> <source> <targets> [x y z] [volume] [pitch]"); }
         let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[3]);
         if !ok_sel || targets.indices.len == 0 { return fail_cmd(res, "No player was found"); }
         var sx, sy, sz = sender_pos(pmgr, sender);
@@ -480,25 +488,19 @@ fn dispatch_player_meta_audio(
             if !ox || !oy || !oz { return fail_cmd(res, "Invalid coordinates for /playsound"); }
             sx = nx; sy = ny; sz = nz;
         }
-        var vol:     f32 = 1.0;
-        var pit:     f32 = 1.0;
-        var min_vol: f32 = 0.0;
+        var vol: f32 = 1.0;
+        var pit: f32 = 1.0;
         if nargs >= 7 {
             let v, ok = parse_f64(args.tokens[7]);
-            if !ok || !sound::is_valid_playsound_volume(v as f32) { return fail_cmd(res, "Invalid volume"); }
+            if !ok || v < 0.0 { return fail_cmd(res, "Invalid volume"); }
             vol = v as f32;
         }
         if nargs >= 8 {
             let p, ok = parse_f64(args.tokens[8]);
-            if !ok || !sound::is_valid_playsound_pitch(p as f32) { return fail_cmd(res, "Invalid pitch (0..2)"); }
+            if !ok || p < 0.0 || p > 2.0 { return fail_cmd(res, "Invalid pitch (0..2)"); }
             pit = p as f32;
         }
-        if nargs >= 9 {
-            let mv, ok = parse_f64(args.tokens[9]);
-            if !ok || !sound::is_valid_playsound_min_volume(mv as f32) { return fail_cmd(res, "Invalid minVolume (0..1)"); }
-            min_vol = mv as f32;
-        }
-        let cat_id = sound::sound_category_id(cat);
+        let cat_id = sound_source_category_id(args.tokens[2]);
         for pidx in targets.indices {
             var ev = SoundCmdEvent {};
             copy_m32(ev.target, pmgr.players[pidx].username);
@@ -507,7 +509,7 @@ fn dispatch_player_meta_audio(
             ev.source_id = cat_id;
             ev.stop = false;
             ev.x = sx; ev.y = sy; ev.z = sz;
-            ev.volume = vol; ev.pitch = pit; ev.min_volume = min_vol;
+            ev.volume = vol; ev.pitch = pit;
             g_pl9_store.sound_events.push(ev);
         }
         res.arg_i32 = targets.indices.len as i32;
@@ -521,14 +523,9 @@ fn dispatch_player_meta_audio(
         if nargs < 1 { return fail_cmd(res, "Usage: /stopsound <targets> [source] [sound]"); }
         let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[1]);
         if !ok_sel || targets.indices.len == 0 { return fail_cmd(res, "No player was found"); }
-        let src: const u8[:] = if nargs >= 2 { args.tokens[2] } else { "*" };
-        let snd: const u8[:] = if nargs >= 3 { args.tokens[3] } else { "" };
-        var cat_id: i32 = -1;
-        if src.len > 0 && src != "*" {
-            let cat, ok_cat = sound::sound_category_try_from_name(src);
-            if !ok_cat { return fail_cmd(res, "Unknown sound source"); }
-            cat_id = sound::sound_category_id(cat);
-        }
+        let src:    const u8[:] = if nargs >= 2 { args.tokens[2] } else { "*" };
+        let snd:    const u8[:] = if nargs >= 3 { args.tokens[3] } else { "" };
+        let cat_id: i32         = if src.len > 0 && src != "*" { sound_source_category_id(src) } else { -1 };
         for pidx in targets.indices {
             var ev = SoundCmdEvent {};
             copy_m32(ev.target, pmgr.players[pidx].username);
