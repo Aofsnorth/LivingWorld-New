@@ -222,12 +222,25 @@ fn handle_player_or_crafting_click(
                         }
                         sync_player_inv_and_cursor(c, pmgr.players[c.player_idx]);
                     } else {
-                        // Crafting table player inventory: main <-> hotbar
-                        if inv_idx < player::HOTBAR_SIZE {
-                            let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], player::HOTBAR_SIZE, player::MAIN_INVENTORY_SIZE, false);
-                        } else {
-                            let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], 0, player::HOTBAR_SIZE, false);
+                        // Crafting table player inventory (Vanilla CraftingMenu.quickMoveStack):
+                        // Move into 3x3 crafting grid (1..9) first; if grid is full, fall back to hotbar <-> main.
+                        if !quick_move_to_craft_grid(c, 9, pmgr.players[c.player_idx].inventory[inv_idx]) {
+                            if inv_idx < player::HOTBAR_SIZE {
+                                let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], player::HOTBAR_SIZE, player::MAIN_INVENTORY_SIZE, false);
+                            } else {
+                                let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], 0, player::HOTBAR_SIZE, false);
+                            }
                         }
+                        if inv_idx == pmgr.players[c.player_idx].selected_slot {
+                            broadcast_player_equipment(s, c, pmgr.players[c.player_idx]);
+                        }
+                        let preview = crafting::preview_stacks(c.craft_grid[..9], 3, 3);
+                        var spkt: u8[>..] = [];
+                        java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, 0, preview);
+                        for gi in 9 {
+                            java_packets::encode_set_container_slot_stack(spkt, win_id, c.state_id, (gi + 1) as i16, c.craft_grid[gi]);
+                        }
+                        send_conn(c, spkt);
                         sync_open_window_player_inv(c, win_id, 10, 37, pmgr.players[c.player_idx]);
                     }
                     return;

@@ -221,6 +221,19 @@ fn quick_move_to_chest(chest: container::ChestData&, src: item::ItemStack&) -> b
     return moved;
 }
 
+fn quick_move_to_craft_grid(c: JavaConn&, grid_cnt: i64, src: item::ItemStack&) -> bool {
+    var moved = false;
+    for gi in grid_cnt {
+        if item::is_empty(src) { break; }
+        if merge_into_slot(c.craft_grid[gi], src) { moved = true; }
+    }
+    for gi in grid_cnt {
+        if item::is_empty(src) { break; }
+        if place_into_empty_slot(c.craft_grid[gi], src) { moved = true; }
+    }
+    return moved;
+}
+
 fn sync_player_inv_and_cursor(c: JavaConn&, p: player::Player&) {
     sync_hotbar(c, p);
     var cpkt: u8[>..] = [];

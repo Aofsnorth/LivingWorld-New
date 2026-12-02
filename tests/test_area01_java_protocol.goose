@@ -993,14 +993,22 @@ fn test_java_shift_click_quick_move_and_double_click() {
     assert(item::is_empty(pmgr.players[pidx].inventory[7]));
     assert(containers.chests[cidx].slots[3].item_id == dirt && containers.chests[cidx].slots[3].count == 22);
 
-    // 10. Crafting Table (win_id=2, type=12): player hotbar (Java 45 = inv[8]) -> main (inv[9]), cursor stays empty
+    // 10. Crafting Table (win_id=2, type=12): Vanilla 26.3 CraftingMenu.quickMoveStack moves
+    //     player inv/hotbar (10..45) into 3x3 crafting grid (1..9) first; falls back to hotbar <-> main when grid is full.
     c.open_window_id = 2;
     c.open_window_type = 12;
+    for gi in 9 { c.craft_grid[gi] = item::empty_stack(); }
     var p10: u8[>..] = [];
     encode_click_payload(p10, 2, c.state_id, 45, 0, 1);
     java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p10, w, pmgr, perms, drop_store, mobs, containers);
     assert(item::is_empty(c.cursor));
     assert(item::is_empty(pmgr.players[pidx].inventory[8]));
+    assert(c.craft_grid[0].item_id == stick && c.craft_grid[0].count == 4);
+    // Shift-click back out of crafting grid slot 1 -> main (inv[9]), clearing craft_grid[0] (no duplication)
+    var p10b: u8[>..] = [];
+    encode_click_payload(p10b, 2, c.state_id, 1, 0, 1);
+    java_proto::handle_play_actions(jsrv, c, java_packets::SB_PLAY_CONTAINER_CLICK, p10b, w, pmgr, perms, drop_store, mobs, containers);
+    assert(item::is_empty(c.craft_grid[0]));
     assert(pmgr.players[pidx].inventory[9].item_id == stick && pmgr.players[pidx].inventory[9].count == 4);
 
     // 11. Furnace (win_id=3, type=14): smeltable -> input (0), fuel -> fuel (1)
