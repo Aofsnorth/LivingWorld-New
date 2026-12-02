@@ -73,6 +73,12 @@ fn tick_bamboo_sapling(w: world::World&, r: rng&, x: i32, y: i32, z: i32) -> boo
     return true;
 }
 
+fn bamboo_leaves_from_state(st: const u8[:]) -> const u8[:] {
+    if has_sub(st, "leaves=large") { return "large"; }
+    if has_sub(st, "leaves=small") { return "small"; }
+    return "none";
+}
+
 // Vanilla BambooStalkBlock.randomTick: stage=0, 1/3 chance, light>=9, max height 12..16, leaf/age progression.
 fn tick_bamboo(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bool {
     var st: u8[>..] = [];
@@ -109,14 +115,14 @@ fn tick_bamboo(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bo
                 if below_cnt >= 2 {
                     let b2, b2ok = world::get_block_if_loaded(w, x, y - 2, z);
                     if b2ok && is_bamboo_state(b2) {
-                        let b1_age = parse_int_prop(st1, "age=", 0);
+                        let b1_age = if new_age == 1 { 1 } else { parse_int_prop(st1, "age=", 0) };
                         let b1_upd = make_bamboo_state(b1_age, "small", 0);
                         if b1_upd >= 0 {
                             world::set_block(w, x, y - 1, z, b1_upd as u16);
                         }
                         var st2: u8[>..] = [];
                         blocks::append_canonical_state(b2, st2);
-                        let b2_age = parse_int_prop(st2, "age=", 0);
+                        let b2_age = if new_age == 1 { 1 } else { parse_int_prop(st2, "age=", 0) };
                         let b2_upd = make_bamboo_state(b2_age, "none", 0);
                         if b2_upd >= 0 {
                             world::set_block(w, x, y - 2, z, b2_upd as u16);
@@ -136,6 +142,27 @@ fn tick_bamboo(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16) -> bo
     let top_id = make_bamboo_state(new_age, top_leaves, new_stage);
     if top_id < 0 { return false; }
     world::set_block(w, x, y + 1, z, top_id as u16);
+
+    // Vanilla BambooStalkBlock.updateShape: placing an age=1 (thick) stalk cascades age=1 downward.
+    if new_age == 1 {
+        var k: i32 = 0;
+        while k <= below_cnt {
+            let cy = y - k;
+            let cb, cok = world::get_block_if_loaded(w, x, cy, z);
+            if !cok || !is_bamboo_state(cb) { break; }
+            var cst: u8[>..] = [];
+            blocks::append_canonical_state(cb, cst);
+            if parse_int_prop(cst, "age=", 0) == 0 {
+                let c_leaves = bamboo_leaves_from_state(cst);
+                let c_stage = parse_int_prop(cst, "stage=", 0);
+                let thick_id = make_bamboo_state(1, c_leaves, c_stage);
+                if thick_id >= 0 && thick_id as u16 != cb {
+                    world::set_block(w, x, cy, z, thick_id as u16);
+                }
+            }
+            k++;
+        }
+    }
     return true;
 }
 

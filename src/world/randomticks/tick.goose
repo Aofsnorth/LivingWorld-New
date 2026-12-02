@@ -92,8 +92,8 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
         let bl = block_light_with_fallback_dim(w, world::DIM_OVERWORLD, x, y, z);
         if bl > 11 {
             world::set_block(w, x, y, z, blocks::AIR);
+            let _ = sync_snowy_dirt_dim(w, world::DIM_OVERWORLD, x, y - 1, z);
         }
-        let _ = sync_snowy_dirt_dim(w, world::DIM_OVERWORLD, x, y - 1, z);
     } else if tick_growth_block(w, r, x, y, z) {
         return;
     } else {
@@ -129,8 +129,6 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
             let _ = try_spread_vine_dim(w, world::DIM_OVERWORLD, r, x, y, z, id);
         } else if bname == "minecraft:weeping_vines" || bname == "minecraft:twisting_vines" || bname == "minecraft:cave_vines" {
             let _ = try_grow_vine_head_dim(w, world::DIM_OVERWORLD, r, x, y, z, id, bname);
-        } else if copper_oxidation_stage(bname) >= 0 {
-            let _ = try_oxidize_copper_dim(w, world::DIM_OVERWORLD, r, x, y, z, id, bname);
         }
     }
 }
@@ -163,13 +161,23 @@ fn tick_block_dim_collect_drops(
         let bl = block_light_with_fallback_dim(w, dim, x, y, z);
         if bl > 11 {
             world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+            let _ = sync_snowy_dirt_dim(w, dim, x, y - 1, z);
         }
-        let _ = sync_snowy_dirt_dim(w, dim, x, y - 1, z);
     } else {
         var bname: u8[>..] = [];
         blocks::append_name(id, bname);
         if is_sculk_block(bname) {
             return;
+        } else if bname == "minecraft:nether_wart" {
+            var st: u8[>..] = [];
+            blocks::append_canonical_state(id, st);
+            let cur_age = parse_int_prop(st, "age=", 0);
+            if cur_age < 3 && r.rand_int(10) == 0 {
+                let next_id, ok_nw = advance_crop_age(id, 3);
+                if ok_nw && next_id != id {
+                    world::set_block_dim(w, dim, x, y, z, next_id);
+                }
+            }
         } else if bname == "minecraft:budding_amethyst" {
             let _ = try_grow_amethyst_bud_dim(w, dim, r, x, y, z);
         } else if bname == "minecraft:vine" {
