@@ -89,8 +89,8 @@ fn test_overworld_biomes_and_determinism() {
     assert(c1.generated && c2.generated);
     assert(chunk::get_block(c1, 0, -64, 0) == blocks::BEDROCK);
     for i in chunk::BIOME_COUNT {
-        assert(c1.biomes[i] == c2.biomes[i]);
-        assert(c1.biomes[i] < 67);
+        assert(chunk::get_biome_cell(c1, i) == chunk::get_biome_cell(c2, i));
+        assert(chunk::get_biome_cell(c1, i) < 67);
     }
     for i in 256 {
         assert(c1.heightmap[i] == c2.heightmap[i]);
@@ -105,7 +105,7 @@ fn test_overworld_biomes_and_determinism() {
     terrain::generate_overworld_fallback(f1, 77777, 0, 0);
     terrain::generate_overworld_fallback(f2, 77777, 0, 0);
     for i in 256 { assert(f1.heightmap[i] == f2.heightmap[i]); }
-    for i in chunk::BIOME_COUNT { assert(f1.biomes[i] == f2.biomes[i]); }
+    for i in chunk::BIOME_COUNT { assert(chunk::get_biome_cell(f1, i) == chunk::get_biome_cell(f2, i)); }
 
     var saw_dappled = false;
     var sx: i32 = -4000;
@@ -236,7 +236,7 @@ fn test_nether_invariants_and_biomes() {
         }
     }
     for i in chunk::BIOME_COUNT {
-        assert(nc1.biomes[i] == nc2.biomes[i]);
+        assert(chunk::get_biome_cell(nc1, i) == chunk::get_biome_cell(nc2, i));
     }
     assert(chunk::get_biome_3d(nc1, 4, 64, 4) == dimension::BIOME_NETHER_WASTES);
 
@@ -450,7 +450,7 @@ fn test_end_invariants_pillars_and_outer_islands() {
                 }
             }
             for i in chunk::BIOME_COUNT {
-                let bi = eo.biomes[i];
+                let bi = chunk::get_biome_cell(eo, i);
                 if bi == dimension::BIOME_END_HIGHLANDS || bi == dimension::BIOME_END_MIDLANDS || bi == dimension::BIOME_END_BARRENS {
                     saw_outer_biome = true;
                 }

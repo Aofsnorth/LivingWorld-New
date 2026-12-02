@@ -1,4 +1,8 @@
 // Redstone core types, constants, runtime state, direction/blockstate helpers, and block classifiers.
+//
+// Public invariants:
+// - Direction constants span `0..5` (`DIR_NORTH`..`DIR_DOWN`) with `DIR_NONE = 255`; wire connections are `0..2`.
+// - Vanilla Java 26.3 limits: `TORCH_BURNOUT_LIMIT = 8` toggles in `60`t (`160`t cooldown), `PISTON_PUSH_LIMIT = 12`.
 namespace redstone;
 
 import std;

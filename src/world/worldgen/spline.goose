@@ -1,4 +1,9 @@
 // Exact Java 26.3 CubicSpline evaluator (constant, multipoint cubic Hermite, linear extrapolation, arbitrary nesting).
+//
+// Public invariants:
+// - Fixed-capacity inline arena (`nodes[..128]`, `points[..512]`); `spline_add_multipoint` asserts non-empty
+//   equal-length `(locs, val_nodes, derivs)` slices with `locs` sorted strictly ascending.
+// - `spline_eval` is pure and deterministic, using linear extrapolation outside `[locs[0], locs[n-1]]`.
 namespace worldgen;
 
 import std;

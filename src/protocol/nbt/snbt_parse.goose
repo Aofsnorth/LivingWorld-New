@@ -1,4 +1,10 @@
 // SNBT Parser (Java 26.3: typed suffixes, arrays, escaping, heterogeneous lists).
+//
+// Invariants:
+// - `parse_i64_exact` and `parse_f64_exact` enforce exact signed integer bounds and finite float
+//   syntax (`<= SNBT_FLOAT_BUF_CAP` = 64 bytes), rejecting NaN/Inf and integer overflow cleanly.
+// - Escaped strings write directly into `doc.strings` and fail cleanly with diagnostic text in
+//   `err_out` on unterminated quotes or unknown escape sequences.
 namespace nbt;
 
 import std;

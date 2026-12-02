@@ -13,6 +13,10 @@
  * DEFLATE/zlib and PNG codec primitives live in lw_net.c.
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "goose.h"
 #include <stdint.h>
 #include <stdbool.h>
@@ -36,6 +40,7 @@ typedef SOCKET lw_sock_t;
 #else
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -111,6 +116,50 @@ void lw_local_time_hms(gs_rref out) {
     if (n > 0) gs_bld_append(out, buf, (size_t)n);
 }
 
+#ifdef MSG_NOSIGNAL
+#define LW_SEND_FLAGS MSG_NOSIGNAL
+#else
+#define LW_SEND_FLAGS 0
+#endif
+
+#define LW_MAX_HOST_LEN           80
+#define LW_MAX_TCP_IO_BYTES       (16 * 1024 * 1024)
+#define LW_MAX_UDP_DATAGRAM_BYTES 65507
+#define LW_MAX_BATCH_BYTES        (4 * 1024 * 1024)
+#define LW_TCP_RECV_CHUNK         32768
+#define LW_TCP_RECV_DEFAULT_READS 16
+#define LW_TCP_RECV_MAX_READS     64
+#define LW_TCP_BATCH_IOV_MAX      32
+#define LW_UDP_RECV_BUF_BYTES     4096
+#define LW_UDP_MMSG_CHUNK         16
+#define LW_UDP_BATCH_HARD_CAP     64
+#define LW_UDP_FD_CACHE_CAP       16
+#define LW_UDP_PEER_CACHE_CAP     32
+#define LW_MIN_SOCK_BUF_BYTES     4096
+#define LW_MAX_SOCK_BUF_BYTES     (16 * 1024 * 1024)
+#define LW_TCP_LISTEN_BACKLOG     128
+
+static inline uint16_t lw_rd_u16_le(const uint8_t *p) {
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+
+static inline uint32_t lw_rd_u32_le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline void lw_wr_u16_le(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static inline void lw_wr_u32_le(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
 static void lw_set_nonblocking(lw_sock_t fd) {
 #ifdef _WIN32
     u_long mode = 1;
@@ -131,6 +180,104 @@ static void lw_close_raw(lw_sock_t fd) {
 #endif
 }
 
+static void lw_set_sock_buf_best_effort(lw_sock_t fd, int optname, int target, int fallback) {
+    if (setsockopt(fd, SOL_SOCKET, optname, (const char *)&target, sizeof(target)) != 0 && fallback > 0) {
+        setsockopt(fd, SOL_SOCKET, optname, (const char *)&fallback, sizeof(fallback));
+    }
+}
+
+static void lw_tune_tcp_socket(lw_sock_t fd) {
+    int nodelay = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
+#ifdef SO_NOSIGPIPE
+    int nosig = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&nosig, sizeof(nosig));
+#endif
+    lw_set_sock_buf_best_effort(fd, SO_SNDBUF, 1024 * 1024, 256 * 1024);
+    lw_set_sock_buf_best_effort(fd, SO_RCVBUF, 1024 * 1024, 256 * 1024);
+    lw_set_nonblocking(fd);
+}
+
+static bool lw_is_wouldblock_tcp(void) {
+#ifdef _WIN32
+    return WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+    return errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR;
+#endif
+}
+
+static bool lw_is_transient_udp(void) {
+#ifdef _WIN32
+    int err = WSAGetLastError();
+    return err == WSAEWOULDBLOCK || err == WSAECONNRESET || err == WSAECONNREFUSED ||
+           err == WSAEHOSTUNREACH || err == WSAENETUNREACH || err == WSAECONNABORTED ||
+           err == WSAEMSGSIZE;
+#else
+    return errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR ||
+           errno == ECONNRESET || errno == ECONNREFUSED || errno == EHOSTUNREACH ||
+           errno == ENETUNREACH;
+#endif
+}
+
+/* Fixed-size zero-allocation caches eliminating per-datagram getsockname() & inet_pton(). */
+typedef struct {
+    int64_t fd;
+    uint8_t valid;
+    uint8_t is_v6;
+} lw_udp_fd_entry;
+
+static lw_udp_fd_entry g_lw_udp_fd_cache[LW_UDP_FD_CACHE_CAP];
+static uint32_t g_lw_udp_fd_next = 0;
+
+static void lw_udp_fd_cache_set(int64_t fd, bool is_v6) {
+    for (int i = 0; i < LW_UDP_FD_CACHE_CAP; i++) {
+        if (g_lw_udp_fd_cache[i].valid && g_lw_udp_fd_cache[i].fd == fd) {
+            g_lw_udp_fd_cache[i].is_v6 = is_v6 ? 1 : 0;
+            return;
+        }
+    }
+    uint32_t slot = g_lw_udp_fd_next % LW_UDP_FD_CACHE_CAP;
+    g_lw_udp_fd_next++;
+    g_lw_udp_fd_cache[slot].fd = fd;
+    g_lw_udp_fd_cache[slot].valid = 1;
+    g_lw_udp_fd_cache[slot].is_v6 = is_v6 ? 1 : 0;
+}
+
+static void lw_udp_fd_cache_evict(int64_t fd) {
+    for (int i = 0; i < LW_UDP_FD_CACHE_CAP; i++) {
+        if (g_lw_udp_fd_cache[i].valid && g_lw_udp_fd_cache[i].fd == fd) {
+            g_lw_udp_fd_cache[i].valid = 0;
+        }
+    }
+}
+
+static bool lw_udp_fd_is_v6(int64_t fd) {
+    for (int i = 0; i < LW_UDP_FD_CACHE_CAP; i++) {
+        if (g_lw_udp_fd_cache[i].valid && g_lw_udp_fd_cache[i].fd == fd) {
+            return g_lw_udp_fd_cache[i].is_v6 != 0;
+        }
+    }
+    struct sockaddr_storage local_ss;
+    socklen_t local_len = sizeof(local_ss);
+    bool is_v6 = (getsockname((lw_sock_t)fd, (struct sockaddr *)&local_ss, &local_len) == 0 &&
+                  local_ss.ss_family == AF_INET6);
+    lw_udp_fd_cache_set(fd, is_v6);
+    return is_v6;
+}
+
+typedef struct {
+    uint8_t valid;
+    uint8_t is_v6;
+    uint16_t port;
+    uint16_t host_len;
+    char host[LW_MAX_HOST_LEN];
+    struct sockaddr_storage ss;
+    socklen_t ss_len;
+} lw_udp_peer_entry;
+
+static lw_udp_peer_entry g_lw_udp_peer_cache[LW_UDP_PEER_CACHE_CAP];
+static uint32_t g_lw_udp_peer_next = 0;
+
 static int lw_parse_ipv4(lw_sl_u8 host, struct in_addr *out) {
     char buf[64];
     if (host.len <= 0 || host.len >= (int64_t)sizeof(buf)) {
@@ -150,7 +297,105 @@ static int lw_parse_ipv4(lw_sl_u8 host, struct in_addr *out) {
     return inet_pton(AF_INET, buf, out) == 1;
 }
 
+static bool lw_resolve_udp_peer(
+    bool is_v6,
+    const uint8_t *host,
+    int64_t host_len,
+    int32_t port,
+    struct sockaddr_storage *out_ss,
+    socklen_t *out_len
+) {
+    if (host == NULL || host_len <= 0 || host_len >= LW_MAX_HOST_LEN) return false;
+    if (port <= 0 || port > 65535) return false;
+
+    uint8_t v6_flag = is_v6 ? 1 : 0;
+    uint16_t uport = (uint16_t)port;
+    uint16_t ulen = (uint16_t)host_len;
+
+    for (int i = 0; i < LW_UDP_PEER_CACHE_CAP; i++) {
+        const lw_udp_peer_entry *e = &g_lw_udp_peer_cache[i];
+        if (e->valid && e->is_v6 == v6_flag && e->port == uport &&
+            e->host_len == ulen && memcmp(e->host, host, (size_t)ulen) == 0) {
+            *out_ss = e->ss;
+            *out_len = e->ss_len;
+            return true;
+        }
+    }
+
+    lw_sl_u8 host_sl = { host, host_len };
+    memset(out_ss, 0, sizeof(*out_ss));
+    if (is_v6) {
+        struct sockaddr_in6 *to6 = (struct sockaddr_in6 *)out_ss;
+        to6->sin6_family = AF_INET6;
+        to6->sin6_port = htons(uport);
+        struct in_addr v4;
+        if (lw_parse_ipv4(host_sl, &v4)) {
+            /* IPv4-mapped IPv6 address ::ffff:a.b.c.d */
+            to6->sin6_addr.s6_addr[10] = 0xFF;
+            to6->sin6_addr.s6_addr[11] = 0xFF;
+            memcpy(&to6->sin6_addr.s6_addr[12], &v4, 4);
+        } else {
+            char hbuf[LW_MAX_HOST_LEN];
+            memcpy(hbuf, host, (size_t)host_len);
+            hbuf[host_len] = '\0';
+            char *pct = strchr(hbuf, '%');
+            if (pct != NULL) {
+                *pct = '\0';
+                to6->sin6_scope_id = (uint32_t)strtoul(pct + 1, NULL, 10);
+            }
+            if (inet_pton(AF_INET6, hbuf, &to6->sin6_addr) != 1) return false;
+        }
+        *out_len = (socklen_t)sizeof(struct sockaddr_in6);
+    } else {
+        struct sockaddr_in *to = (struct sockaddr_in *)out_ss;
+        to->sin_family = AF_INET;
+        to->sin_port = htons(uport);
+        if (!lw_parse_ipv4(host_sl, &to->sin_addr)) return false;
+        *out_len = (socklen_t)sizeof(struct sockaddr_in);
+    }
+
+    uint32_t slot = g_lw_udp_peer_next % LW_UDP_PEER_CACHE_CAP;
+    g_lw_udp_peer_next++;
+    lw_udp_peer_entry *dst = &g_lw_udp_peer_cache[slot];
+    dst->valid = 1;
+    dst->is_v6 = v6_flag;
+    dst->port = uport;
+    dst->host_len = ulen;
+    memcpy(dst->host, host, (size_t)ulen);
+    dst->ss = *out_ss;
+    dst->ss_len = *out_len;
+    return true;
+}
+
+static int lw_format_peer(const struct sockaddr_storage *from, char peer[128]) {
+    if (from->ss_family == AF_INET) {
+        const struct sockaddr_in *sin4 = (const struct sockaddr_in *)from;
+        char ip[INET_ADDRSTRLEN];
+        if (inet_ntop(AF_INET, &sin4->sin_addr, ip, sizeof(ip)) == NULL) return 0;
+        return snprintf(peer, 128, "%s:%u", ip, (unsigned)ntohs(sin4->sin_port));
+    }
+    if (from->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)from;
+        if (IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr)) {
+            struct in_addr v4;
+            memcpy(&v4, &sin6->sin6_addr.s6_addr[12], 4);
+            char ip[INET_ADDRSTRLEN];
+            if (inet_ntop(AF_INET, &v4, ip, sizeof(ip)) == NULL) return 0;
+            return snprintf(peer, 128, "%s:%u", ip, (unsigned)ntohs(sin6->sin6_port));
+        }
+        char ip6[INET6_ADDRSTRLEN];
+        if (inet_ntop(AF_INET6, &sin6->sin6_addr, ip6, sizeof(ip6)) == NULL) return 0;
+        if (sin6->sin6_scope_id != 0) {
+            return snprintf(peer, 128, "[%s%%%u]:%u", ip6,
+                            (unsigned)sin6->sin6_scope_id, (unsigned)ntohs(sin6->sin6_port));
+        }
+        return snprintf(peer, 128, "[%s]:%u", ip6, (unsigned)ntohs(sin6->sin6_port));
+    }
+    return 0;
+}
+
 int64_t lw_tcp_listen(lw_sl_u8 host, int32_t port) {
+    if (port < 0 || port > 65535) return -1;
     if (lw_net_init() != 0) return -1;
 
     char hbuf[64];
@@ -180,7 +425,7 @@ int64_t lw_tcp_listen(lw_sl_u8 host, int32_t port) {
                 addr6.sin6_port = htons((uint16_t)port);
                 addr6.sin6_addr = in6addr_any;
                 if (bind(fd6, (struct sockaddr *)&addr6, sizeof(addr6)) == 0 &&
-                    listen(fd6, 64) == 0) {
+                    listen(fd6, LW_TCP_LISTEN_BACKLOG) == 0) {
                     lw_set_nonblocking(fd6);
                     return (int64_t)fd6;
                 }
@@ -208,7 +453,7 @@ int64_t lw_tcp_listen(lw_sl_u8 host, int32_t port) {
         lw_close_raw(fd);
         return -1;
     }
-    if (listen(fd, 64) != 0) {
+    if (listen(fd, LW_TCP_LISTEN_BACKLOG) != 0) {
         lw_close_raw(fd);
         return -1;
     }
@@ -223,16 +468,12 @@ int64_t lw_tcp_accept(int64_t listen_fd) {
     lw_sock_t cfd = accept((lw_sock_t)listen_fd, (struct sockaddr *)&client_addr, &len);
     if (cfd == LW_INVALID_SOCK) return -1;
 
-    int nodelay = 1;
-    setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
-    int buf_sz = 1024 * 1024;
-    setsockopt(cfd, SOL_SOCKET, SO_SNDBUF, (const char *)&buf_sz, sizeof(buf_sz));
-    setsockopt(cfd, SOL_SOCKET, SO_RCVBUF, (const char *)&buf_sz, sizeof(buf_sz));
-    lw_set_nonblocking(cfd);
+    lw_tune_tcp_socket(cfd);
     return (int64_t)cfd;
 }
 
 int64_t lw_tcp_connect(lw_sl_u8 host, int32_t port) {
+    if (port <= 0 || port > 65535) return -1;
     if (lw_net_init() != 0) return -1;
     lw_sock_t fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd == LW_INVALID_SOCK) return -1;
@@ -250,53 +491,199 @@ int64_t lw_tcp_connect(lw_sl_u8 host, int32_t port) {
         lw_close_raw(fd);
         return -1;
     }
-    int nodelay = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
-    int buf_sz = 1024 * 1024;
-    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, (const char *)&buf_sz, sizeof(buf_sz));
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&buf_sz, sizeof(buf_sz));
-    lw_set_nonblocking(fd);
+    lw_tune_tcp_socket(fd);
     return (int64_t)fd;
+}
+
+/* Drains up to max_bytes across up to max_reads non-blocking recv() calls in one FFI crossing.
+ * Returns >0 total bytes appended, 0 if would-block on first read, -1 if closed/error with 0 bytes read. */
+int64_t lw_tcp_recv_batch(int64_t fd, gs_rref out, int64_t max_bytes, int32_t max_reads) {
+    if (fd < 0 || max_bytes <= 0) return -1;
+    int64_t cap = max_bytes > LW_MAX_TCP_IO_BYTES ? LW_MAX_TCP_IO_BYTES : max_bytes;
+    int32_t reads = max_reads;
+    if (reads <= 0) reads = 1;
+    if (reads > LW_TCP_RECV_MAX_READS) reads = LW_TCP_RECV_MAX_READS;
+
+    uint8_t buf[LW_TCP_RECV_CHUNK];
+    int64_t total = 0;
+
+    for (int32_t r = 0; r < reads && total < cap; r++) {
+        int64_t rem = cap - total;
+        int64_t want = rem < (int64_t)sizeof(buf) ? rem : (int64_t)sizeof(buf);
+        int n = (int)recv((lw_sock_t)fd, (char *)buf, (int)want, 0);
+        if (n > 0) {
+            gs_bld_append(out, buf, (size_t)n);
+            total += (int64_t)n;
+            /* Short read indicates kernel receive queue is drained; avoid an extra EWOULDBLOCK syscall. */
+            if (n < (int)want) break;
+            continue;
+        }
+        if (n == 0) {
+            return total > 0 ? total : -1;
+        }
+        if (lw_is_wouldblock_tcp()) {
+            return total;
+        }
+        return total > 0 ? total : -1;
+    }
+    return total;
 }
 
 /* Returns >0 bytes appended, 0 if would-block, -1 if closed/error. */
 int64_t lw_tcp_recv(int64_t fd, gs_rref out, int64_t max_bytes) {
-    if (fd < 0 || max_bytes <= 0) return -1;
-    uint8_t buf[4096];
-    int64_t want = max_bytes < (int64_t)sizeof(buf) ? max_bytes : (int64_t)sizeof(buf);
-    int n = (int)recv((lw_sock_t)fd, (char *)buf, (int)want, 0);
-    if (n > 0) {
-        gs_bld_append(out, buf, (size_t)n);
-        return (int64_t)n;
-    }
-    if (n == 0) return -1;
-#ifdef _WIN32
-    int err = WSAGetLastError();
-    if (err == WSAEWOULDBLOCK) return 0;
-#else
-    if (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR) return 0;
-#endif
-    return -1;
+    return lw_tcp_recv_batch(fd, out, max_bytes, LW_TCP_RECV_DEFAULT_READS);
 }
 
 int64_t lw_tcp_send(int64_t fd, lw_sl_u8 data) {
     if (fd < 0) return -1;
     if (data.len <= 0) return 0;
-    int n = (int)send((lw_sock_t)fd, (const char *)data.data, (int)data.len, 0);
+    if (data.data == NULL || data.len > LW_MAX_TCP_IO_BYTES) return -1;
+    int n = (int)send((lw_sock_t)fd, (const char *)data.data, (int)data.len, LW_SEND_FLAGS);
     if (n >= 0) return (int64_t)n;
-#ifdef _WIN32
-    if (WSAGetLastError() == WSAEWOULDBLOCK) return 0;
-#else
-    if (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR) return 0;
-#endif
+    if (lw_is_wouldblock_tcp()) return 0;
     return -1;
 }
 
+/* Single-syscall vectored TCP write (WSASend on Windows, sendmsg+MSG_NOSIGNAL on POSIX). */
+static int64_t lw_tcp_send_iov(lw_sock_t fd, const uint8_t *const *ptrs, const int64_t *lens, int count) {
+    if (count <= 0) return 0;
+    if (count > LW_TCP_BATCH_IOV_MAX) count = LW_TCP_BATCH_IOV_MAX;
+#ifdef _WIN32
+    WSABUF bufs[LW_TCP_BATCH_IOV_MAX];
+    DWORD nbufs = 0;
+    for (int i = 0; i < count; i++) {
+        if (lens[i] <= 0) continue;
+        bufs[nbufs].buf = (CHAR *)(uintptr_t)ptrs[i];
+        bufs[nbufs].len = (ULONG)lens[i];
+        nbufs++;
+    }
+    if (nbufs == 0) return 0;
+    DWORD sent = 0;
+    int rc = WSASend(fd, bufs, nbufs, &sent, 0, NULL, NULL);
+    if (rc == 0) return (int64_t)sent;
+    if (WSAGetLastError() == WSAEWOULDBLOCK) return 0;
+    return -1;
+#else
+    struct iovec iov[LW_TCP_BATCH_IOV_MAX];
+    size_t nvecs = 0;
+    for (int i = 0; i < count; i++) {
+        if (lens[i] <= 0) continue;
+        iov[nvecs].iov_base = (void *)(uintptr_t)ptrs[i];
+        iov[nvecs].iov_len = (size_t)lens[i];
+        nvecs++;
+    }
+    if (nvecs == 0) return 0;
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_iov = iov;
+    msg.msg_iovlen = nvecs;
+    ssize_t n = sendmsg(fd, &msg, LW_SEND_FLAGS);
+    if (n >= 0) return (int64_t)n;
+    if (lw_is_wouldblock_tcp()) return 0;
+    return -1;
+#endif
+}
+
+/* Sends two slices in a single vectored syscall with zero intermediate copy. */
+int64_t lw_tcp_send_pair(int64_t fd, lw_sl_u8 first, lw_sl_u8 second) {
+    if (fd < 0) return -1;
+    if (first.len < 0 || second.len < 0) return -1;
+    if (first.len > LW_MAX_TCP_IO_BYTES || second.len > LW_MAX_TCP_IO_BYTES - first.len) return -1;
+    if (first.len == 0 && second.len == 0) return 0;
+    if ((first.len > 0 && first.data == NULL) || (second.len > 0 && second.data == NULL)) return -1;
+
+    const uint8_t *ptrs[2];
+    int64_t lens[2];
+    int n = 0;
+    if (first.len > 0) {
+        ptrs[n] = first.data;
+        lens[n] = first.len;
+        n++;
+    }
+    if (second.len > 0) {
+        ptrs[n] = second.data;
+        lens[n] = second.len;
+        n++;
+    }
+    return lw_tcp_send_iov((lw_sock_t)fd, ptrs, lens, n);
+}
+
+/* Sends a length-prefixed batch ([u32_le len][bytes]...) using vectored I/O (up to 32 frames/syscall).
+ * Validates all frame boundaries up front before touching the socket.
+ * Returns total payload bytes sent (>=0), or -1 on error / malformed batch. */
+int64_t lw_tcp_send_batch(int64_t fd, lw_sl_u8 batch) {
+    if (fd < 0) return -1;
+    if (batch.len == 0) return 0;
+    if (batch.data == NULL || batch.len < 0 || batch.len > LW_MAX_BATCH_BYTES) return -1;
+
+    /* Pass 1: strict full-batch bounds validation. */
+    int64_t pos = 0;
+    while (pos < batch.len) {
+        if (batch.len - pos < 4) return -1;
+        uint32_t flen = lw_rd_u32_le(batch.data + pos);
+        pos += 4;
+        if ((int64_t)flen > batch.len - pos) return -1;
+        pos += (int64_t)flen;
+    }
+
+    /* Pass 2: gather up to LW_TCP_BATCH_IOV_MAX frames per vectored syscall. */
+    int64_t total_sent = 0;
+    pos = 0;
+    while (pos < batch.len) {
+        const uint8_t *ptrs[LW_TCP_BATCH_IOV_MAX];
+        int64_t lens[LW_TCP_BATCH_IOV_MAX];
+        int count = 0;
+        int64_t chunk_bytes = 0;
+        while (pos < batch.len && count < LW_TCP_BATCH_IOV_MAX) {
+            uint32_t flen = lw_rd_u32_le(batch.data + pos);
+            pos += 4;
+            if (flen > 0) {
+                ptrs[count] = batch.data + pos;
+                lens[count] = (int64_t)flen;
+                count++;
+                chunk_bytes += (int64_t)flen;
+            }
+            pos += (int64_t)flen;
+        }
+        if (count == 0) continue;
+        int64_t sent = lw_tcp_send_iov((lw_sock_t)fd, ptrs, lens, count);
+        if (sent < 0) {
+            return total_sent > 0 ? total_sent : -1;
+        }
+        total_sent += sent;
+        if (sent < chunk_bytes) {
+            break;
+        }
+    }
+    return total_sent;
+}
+
+bool lw_sock_set_buffers(int64_t fd, int32_t rcv_bytes, int32_t snd_bytes) {
+    if (fd < 0) return false;
+    if (rcv_bytes < LW_MIN_SOCK_BUF_BYTES || rcv_bytes > LW_MAX_SOCK_BUF_BYTES) return false;
+    if (snd_bytes < LW_MIN_SOCK_BUF_BYTES || snd_bytes > LW_MAX_SOCK_BUF_BYTES) return false;
+    int r = (int)rcv_bytes;
+    int s = (int)snd_bytes;
+    int rc1 = setsockopt((lw_sock_t)fd, SOL_SOCKET, SO_RCVBUF, (const char *)&r, sizeof(r));
+    int rc2 = setsockopt((lw_sock_t)fd, SOL_SOCKET, SO_SNDBUF, (const char *)&s, sizeof(s));
+    return rc1 == 0 && rc2 == 0;
+}
+
+bool lw_sock_set_nodelay(int64_t fd, bool enabled) {
+    if (fd < 0) return false;
+    int opt = enabled ? 1 : 0;
+    return setsockopt((lw_sock_t)fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&opt, sizeof(opt)) == 0;
+}
+
 void lw_sock_close(int64_t fd) {
-    if (fd >= 0) lw_close_raw((lw_sock_t)fd);
+    if (fd >= 0) {
+        lw_udp_fd_cache_evict(fd);
+        lw_close_raw((lw_sock_t)fd);
+    }
 }
 
 int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
+    if (port < 0 || port > 65535) return -1;
     if (lw_net_init() != 0) return -1;
 
     char hbuf[64];
@@ -324,9 +711,8 @@ int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
 #else
                 setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
 #endif
-                int udp_buf = 512 * 1024;
-                setsockopt(fd6, SOL_SOCKET, SO_SNDBUF, (const char *)&udp_buf, sizeof(udp_buf));
-                setsockopt(fd6, SOL_SOCKET, SO_RCVBUF, (const char *)&udp_buf, sizeof(udp_buf));
+                lw_set_sock_buf_best_effort(fd6, SO_SNDBUF, 2 * 1024 * 1024, 512 * 1024);
+                lw_set_sock_buf_best_effort(fd6, SO_RCVBUF, 2 * 1024 * 1024, 512 * 1024);
 #ifdef _WIN32
                 BOOL connreset_behavior = FALSE;
                 DWORD bytes_returned = 0;
@@ -340,6 +726,7 @@ int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
                 addr6.sin6_addr = in6addr_any;
                 if (bind(fd6, (struct sockaddr *)&addr6, sizeof(addr6)) == 0) {
                     lw_set_nonblocking(fd6);
+                    lw_udp_fd_cache_set((int64_t)fd6, true);
                     return (int64_t)fd6;
                 }
             }
@@ -356,9 +743,8 @@ int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
 #else
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
 #endif
-    int udp_buf = 512 * 1024;
-    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, (const char *)&udp_buf, sizeof(udp_buf));
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&udp_buf, sizeof(udp_buf));
+    lw_set_sock_buf_best_effort(fd, SO_SNDBUF, 2 * 1024 * 1024, 512 * 1024);
+    lw_set_sock_buf_best_effort(fd, SO_RCVBUF, 2 * 1024 * 1024, 512 * 1024);
 
 #ifdef _WIN32
     /* Disable Windows UDP ICMP Port Unreachable -> WSAECONNRESET reporting. */
@@ -381,6 +767,7 @@ int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
         return -1;
     }
     lw_set_nonblocking(fd);
+    lw_udp_fd_cache_set((int64_t)fd, false);
     return (int64_t)fd;
 }
 
@@ -388,103 +775,211 @@ int64_t lw_udp_bind(lw_sl_u8 host, int32_t port) {
  * Returns >0 bytes, 0 would-block/transient, -1 error. */
 int64_t lw_udp_recvfrom(int64_t fd, gs_rref peer_out, gs_rref data_out) {
     if (fd < 0) return -1;
-    uint8_t buf[4096];
+    uint8_t buf[LW_UDP_RECV_BUF_BYTES];
     struct sockaddr_storage from;
     socklen_t from_len = sizeof(from);
     int n = (int)recvfrom((lw_sock_t)fd, (char *)buf, (int)sizeof(buf), 0,
                           (struct sockaddr *)&from, &from_len);
     if (n > 0) {
         char peer[128];
-        int plen = 0;
-        if (from.ss_family == AF_INET) {
-            struct sockaddr_in *sin4 = (struct sockaddr_in *)&from;
-            char ip[INET_ADDRSTRLEN];
-            inet_ntop(AF_INET, &sin4->sin_addr, ip, sizeof(ip));
-            plen = snprintf(peer, sizeof(peer), "%s:%u", ip, (unsigned)ntohs(sin4->sin_port));
-        } else if (from.ss_family == AF_INET6) {
-            struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&from;
-            if (IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr)) {
-                struct in_addr v4;
-                memcpy(&v4, &sin6->sin6_addr.s6_addr[12], 4);
-                char ip[INET_ADDRSTRLEN];
-                inet_ntop(AF_INET, &v4, ip, sizeof(ip));
-                plen = snprintf(peer, sizeof(peer), "%s:%u", ip, (unsigned)ntohs(sin6->sin6_port));
-            } else {
-                char ip6[INET6_ADDRSTRLEN];
-                inet_ntop(AF_INET6, &sin6->sin6_addr, ip6, sizeof(ip6));
-                if (sin6->sin6_scope_id != 0) {
-                    plen = snprintf(peer, sizeof(peer), "[%s%%%u]:%u", ip6,
-                                    (unsigned)sin6->sin6_scope_id, (unsigned)ntohs(sin6->sin6_port));
-                } else {
-                    plen = snprintf(peer, sizeof(peer), "[%s]:%u", ip6, (unsigned)ntohs(sin6->sin6_port));
-                }
-            }
-        }
+        int plen = lw_format_peer(&from, peer);
         if (plen > 0) gs_bld_append(peer_out, peer, (size_t)plen);
         gs_bld_append(data_out, buf, (size_t)n);
         return (int64_t)n;
     }
     if (n == 0) return 0;
-#ifdef _WIN32
-    int err = WSAGetLastError();
-    if (err == WSAEWOULDBLOCK || err == WSAECONNRESET || err == WSAECONNREFUSED ||
-        err == WSAEHOSTUNREACH || err == WSAENETUNREACH || err == WSAECONNABORTED ||
-        err == WSAEMSGSIZE) {
-        return 0;
-    }
-#else
-    if (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR ||
-        errno == ECONNRESET || errno == ECONNREFUSED || errno == EHOSTUNREACH ||
-        errno == ENETUNREACH) {
-        return 0;
-    }
-#endif
+    if (lw_is_transient_udp()) return 0;
     return -1;
 }
 
-int64_t lw_udp_sendto(int64_t fd, lw_sl_u8 host, int32_t port, lw_sl_u8 data) {
-    if (fd < 0 || data.len <= 0) return -1;
-    struct sockaddr_storage local_ss;
-    socklen_t local_len = sizeof(local_ss);
-    bool is_v6_sock = (getsockname((lw_sock_t)fd, (struct sockaddr *)&local_ss, &local_len) == 0 &&
-                       local_ss.ss_family == AF_INET6);
+/* Receives up to max_pkts datagrams in one FFI crossing (recvmmsg on Linux, tight drain loop on Windows/macOS).
+ * Appends framed records [u16_le peer_len][u32_le data_len][peer_bytes][data_bytes] to out.
+ * Returns >=0 datagram count received, or -1 on fatal socket error. */
+int64_t lw_udp_recv_batch(int64_t fd, gs_rref out, int32_t max_pkts) {
+    if (fd < 0) return -1;
+    int32_t limit = max_pkts;
+    if (limit <= 0) return 0;
+    if (limit > LW_UDP_BATCH_HARD_CAP) limit = LW_UDP_BATCH_HARD_CAP;
 
-    if (is_v6_sock) {
-        struct sockaddr_in6 to6;
-        memset(&to6, 0, sizeof(to6));
-        to6.sin6_family = AF_INET6;
-        to6.sin6_port = htons((uint16_t)port);
-        struct in_addr v4;
-        if (lw_parse_ipv4(host, &v4)) {
-            /* IPv4-mapped IPv6 address ::ffff:a.b.c.d */
-            to6.sin6_addr.s6_addr[10] = 0xFF;
-            to6.sin6_addr.s6_addr[11] = 0xFF;
-            memcpy(&to6.sin6_addr.s6_addr[12], &v4, 4);
-        } else {
-            char hbuf[80];
-            if (host.len <= 0 || host.len >= (int64_t)sizeof(hbuf)) return -1;
-            memcpy(hbuf, host.data, (size_t)host.len);
-            hbuf[host.len] = '\0';
-            char *pct = strchr(hbuf, '%');
-            if (pct != NULL) {
-                *pct = '\0';
-                to6.sin6_scope_id = (uint32_t)strtoul(pct + 1, NULL, 10);
-            }
-            if (inet_pton(AF_INET6, hbuf, &to6.sin6_addr) != 1) return -1;
+    int64_t count = 0;
+
+#if defined(__linux__)
+    while (count < (int64_t)limit) {
+        int32_t chunk = (int32_t)((int64_t)limit - count);
+        if (chunk > LW_UDP_MMSG_CHUNK) chunk = LW_UDP_MMSG_CHUNK;
+
+        uint8_t bufs[LW_UDP_MMSG_CHUNK][LW_UDP_RECV_BUF_BYTES];
+        struct sockaddr_storage addrs[LW_UDP_MMSG_CHUNK];
+        struct iovec iovs[LW_UDP_MMSG_CHUNK];
+        struct mmsghdr msgs[LW_UDP_MMSG_CHUNK];
+        memset(msgs, 0, sizeof(msgs));
+
+        for (int32_t i = 0; i < chunk; i++) {
+            iovs[i].iov_base = bufs[i];
+            iovs[i].iov_len = sizeof(bufs[i]);
+            msgs[i].msg_hdr.msg_name = &addrs[i];
+            msgs[i].msg_hdr.msg_namelen = sizeof(addrs[i]);
+            msgs[i].msg_hdr.msg_iov = &iovs[i];
+            msgs[i].msg_hdr.msg_iovlen = 1;
         }
-        int n = (int)sendto((lw_sock_t)fd, (const char *)data.data, (int)data.len, 0,
-                            (struct sockaddr *)&to6, sizeof(to6));
-        return (int64_t)n;
+
+        int got = recvmmsg((lw_sock_t)fd, msgs, (unsigned int)chunk, MSG_DONTWAIT, NULL);
+        if (got < 0) {
+            if (lw_is_transient_udp()) break;
+            return count > 0 ? count : -1;
+        }
+        if (got == 0) break;
+
+        for (int i = 0; i < got; i++) {
+            unsigned int dlen = msgs[i].msg_len;
+            if (dlen == 0) continue;
+            char peer[128];
+            int plen = lw_format_peer(&addrs[i], peer);
+            if (plen < 0 || plen > 127) plen = 0;
+            uint8_t hdr[6];
+            lw_wr_u16_le(hdr, (uint16_t)plen);
+            lw_wr_u32_le(hdr + 2, (uint32_t)dlen);
+            gs_bld_append(out, hdr, 6);
+            if (plen > 0) gs_bld_append(out, peer, (size_t)plen);
+            gs_bld_append(out, bufs[i], (size_t)dlen);
+            count++;
+        }
+        if (got < chunk) break;
+    }
+#else
+    uint8_t buf[LW_UDP_RECV_BUF_BYTES];
+    for (int32_t i = 0; i < limit; i++) {
+        struct sockaddr_storage from;
+        socklen_t from_len = sizeof(from);
+        int n = (int)recvfrom((lw_sock_t)fd, (char *)buf, (int)sizeof(buf), 0,
+                              (struct sockaddr *)&from, &from_len);
+        if (n > 0) {
+            char peer[128];
+            int plen = lw_format_peer(&from, peer);
+            if (plen < 0 || plen > 127) plen = 0;
+            uint8_t hdr[6];
+            lw_wr_u16_le(hdr, (uint16_t)plen);
+            lw_wr_u32_le(hdr + 2, (uint32_t)n);
+            gs_bld_append(out, hdr, 6);
+            if (plen > 0) gs_bld_append(out, peer, (size_t)plen);
+            gs_bld_append(out, buf, (size_t)n);
+            count++;
+            continue;
+        }
+        if (n == 0) break;
+        if (lw_is_transient_udp()) break;
+        return count > 0 ? count : -1;
+    }
+#endif
+    return count;
+}
+
+int64_t lw_udp_sendto(int64_t fd, lw_sl_u8 host, int32_t port, lw_sl_u8 data) {
+    if (fd < 0 || data.len <= 0 || data.len > LW_MAX_UDP_DATAGRAM_BYTES || data.data == NULL) return -1;
+    bool is_v6_sock = lw_udp_fd_is_v6(fd);
+    struct sockaddr_storage to_ss;
+    socklen_t to_len = 0;
+    if (!lw_resolve_udp_peer(is_v6_sock, host.data, host.len, port, &to_ss, &to_len)) {
+        return -1;
+    }
+    int n = (int)sendto((lw_sock_t)fd, (const char *)data.data, (int)data.len, LW_SEND_FLAGS,
+                        (struct sockaddr *)&to_ss, to_len);
+    if (n >= 0) return (int64_t)n;
+    if (lw_is_wouldblock_tcp()) return 0;
+    return -1;
+}
+
+/* Sends a batch of framed UDP datagrams ([u16_le host_len][u16_le port_le][u32_le data_len][host][data]...)
+ * in one FFI crossing (sendmmsg on Linux, cached-peer sendto loop on Windows/macOS).
+ * Validates all record headers up front. Returns >=0 datagrams sent, or -1 on error / malformed batch. */
+int64_t lw_udp_send_batch(int64_t fd, lw_sl_u8 batch) {
+    if (fd < 0) return -1;
+    if (batch.len == 0) return 0;
+    if (batch.data == NULL || batch.len < 0 || batch.len > LW_MAX_BATCH_BYTES) return -1;
+
+    /* Pass 1: strict full-batch bounds & field validation. */
+    int64_t pos = 0;
+    while (pos < batch.len) {
+        if (batch.len - pos < 8) return -1;
+        uint16_t hlen = lw_rd_u16_le(batch.data + pos);
+        uint16_t port = lw_rd_u16_le(batch.data + pos + 2);
+        uint32_t dlen = lw_rd_u32_le(batch.data + pos + 4);
+        pos += 8;
+        if (hlen == 0 || hlen >= LW_MAX_HOST_LEN) return -1;
+        if (port == 0) return -1;
+        if (dlen == 0 || dlen > LW_MAX_UDP_DATAGRAM_BYTES) return -1;
+        if ((int64_t)hlen > batch.len - pos) return -1;
+        pos += (int64_t)hlen;
+        if ((int64_t)dlen > batch.len - pos) return -1;
+        pos += (int64_t)dlen;
     }
 
-    struct sockaddr_in to;
-    memset(&to, 0, sizeof(to));
-    to.sin_family = AF_INET;
-    to.sin_port = htons((uint16_t)port);
-    if (!lw_parse_ipv4(host, &to.sin_addr)) return -1;
-    int n = (int)sendto((lw_sock_t)fd, (const char *)data.data, (int)data.len, 0,
-                        (struct sockaddr *)&to, sizeof(to));
-    return (int64_t)n;
+    bool is_v6_sock = lw_udp_fd_is_v6(fd);
+    int64_t sent_pkts = 0;
+    pos = 0;
+
+#if defined(__linux__)
+    while (pos < batch.len) {
+        struct sockaddr_storage addrs[LW_UDP_MMSG_CHUNK];
+        struct iovec iovs[LW_UDP_MMSG_CHUNK];
+        struct mmsghdr msgs[LW_UDP_MMSG_CHUNK];
+        memset(msgs, 0, sizeof(msgs));
+        int chunk = 0;
+
+        while (pos < batch.len && chunk < LW_UDP_MMSG_CHUNK) {
+            uint16_t hlen = lw_rd_u16_le(batch.data + pos);
+            uint16_t port = lw_rd_u16_le(batch.data + pos + 2);
+            uint32_t dlen = lw_rd_u32_le(batch.data + pos + 4);
+            const uint8_t *host = batch.data + pos + 8;
+            const uint8_t *data = host + hlen;
+            pos += 8 + (int64_t)hlen + (int64_t)dlen;
+
+            socklen_t alen = 0;
+            if (!lw_resolve_udp_peer(is_v6_sock, host, (int64_t)hlen, (int32_t)port, &addrs[chunk], &alen)) {
+                return sent_pkts > 0 ? sent_pkts : -1;
+            }
+            iovs[chunk].iov_base = (void *)(uintptr_t)data;
+            iovs[chunk].iov_len = (size_t)dlen;
+            msgs[chunk].msg_hdr.msg_name = &addrs[chunk];
+            msgs[chunk].msg_hdr.msg_namelen = alen;
+            msgs[chunk].msg_hdr.msg_iov = &iovs[chunk];
+            msgs[chunk].msg_hdr.msg_iovlen = 1;
+            chunk++;
+        }
+
+        int rc = sendmmsg((lw_sock_t)fd, msgs, (unsigned int)chunk, MSG_DONTWAIT | LW_SEND_FLAGS);
+        if (rc < 0) {
+            if (lw_is_wouldblock_tcp()) break;
+            return sent_pkts > 0 ? sent_pkts : -1;
+        }
+        sent_pkts += (int64_t)rc;
+        if (rc < chunk) break;
+    }
+#else
+    while (pos < batch.len) {
+        uint16_t hlen = lw_rd_u16_le(batch.data + pos);
+        uint16_t port = lw_rd_u16_le(batch.data + pos + 2);
+        uint32_t dlen = lw_rd_u32_le(batch.data + pos + 4);
+        const uint8_t *host = batch.data + pos + 8;
+        const uint8_t *data = host + hlen;
+        pos += 8 + (int64_t)hlen + (int64_t)dlen;
+
+        struct sockaddr_storage to_ss;
+        socklen_t to_len = 0;
+        if (!lw_resolve_udp_peer(is_v6_sock, host, (int64_t)hlen, (int32_t)port, &to_ss, &to_len)) {
+            return sent_pkts > 0 ? sent_pkts : -1;
+        }
+        int n = (int)sendto((lw_sock_t)fd, (const char *)data, (int)dlen, LW_SEND_FLAGS,
+                            (struct sockaddr *)&to_ss, to_len);
+        if (n >= 0) {
+            sent_pkts++;
+            continue;
+        }
+        if (lw_is_wouldblock_tcp()) break;
+        return sent_pkts > 0 ? sent_pkts : -1;
+    }
+#endif
+    return sent_pkts;
 }
 
 /* Discovers the primary local non-loopback IPv4 interface address without sending any packets. */

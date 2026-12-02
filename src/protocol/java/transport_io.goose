@@ -1,4 +1,11 @@
 // Java Edition TCP framing, zlib compression, non-blocking tx/rx, and recipient routing.
+//
+// Invariants:
+// - `tx_buf` is bounded by `TX_BUF_MAX_BYTES` (128 KiB); `tx_head <= tx_buf.len` always holds,
+//   compacting once `tx_head >= TX_COMPACT_THRESHOLD` (64 KiB) or clearing when fully drained.
+// - `frame_compressed_into` applies Java 26.3 zlib framing only when `plen >= threshold`, falling
+//   back to uncompressed (`DataLength = 0`) if payload is below threshold or compression fails.
+// - Module-level scratch buffers (`g_tx_zbuf`, `g_bcast_framed`, etc.) keep framing allocation-free.
 namespace java_proto;
 
 import std;
@@ -34,7 +41,10 @@ fn compact_tx_buf(c: JavaConn&) {
     let keep = c.tx_buf.len - c.tx_head;
     let head = c.tx_head;
     for i in keep {
-        c.tx_buf[i] = c.tx_buf[head + i];
+        let src = head + i;
+        if src < c.tx_buf.len {
+            c.tx_buf[i] = c.tx_buf[src];
+        }
     }
     c.tx_buf.resize(keep);
     c.tx_head = 0;
@@ -45,8 +55,11 @@ fn frame_compressed_into(out: u8[>..]&, raw_frames: const u8[:], threshold: i32)
     var pos: i64 = 0;
     while pos < raw_frames.len {
         let plen, vn, ok = codec::read_i32(raw_frames, pos);
-        if !ok || plen <= 0 || pos + vn + plen > raw_frames.len { break; }
-        let body = raw_frames[pos + vn..pos + vn + plen];
+        if !ok || plen <= 0 || vn <= 0 { break; }
+        let start = pos + vn;
+        let end = start + plen;
+        if start < 0 || end < start || end > raw_frames.len { break; }
+        let body = raw_frames[start..end];
         if plen >= threshold {
             g_tx_zbuf.clear();
             if net::zlib_compress(body, g_tx_zbuf) && g_tx_zbuf.len > 0 {
@@ -64,19 +77,20 @@ fn frame_compressed_into(out: u8[>..]&, raw_frames: const u8[:], threshold: i32)
             out.push(0);
             out.append(body);
         }
-        pos += vn + plen;
+        pos = end;
     }
 }
 
 fn flush_tx(c: JavaConn&) {
     if c.fd < 0 { return; }
+    if c.tx_head < 0 { c.tx_head = 0; }
     if c.tx_head >= c.tx_buf.len {
         if c.tx_buf.len > 0 { c.tx_buf.clear(); }
         c.tx_head = 0;
         return;
     }
     var tries = 0;
-    while c.tx_head < c.tx_buf.len && tries < TX_FLUSH_MAX_RETRIES {
+    while c.tx_head >= 0 && c.tx_head < c.tx_buf.len && tries < TX_FLUSH_MAX_RETRIES {
         let n = net::tcp_send(c.fd, c.tx_buf[c.tx_head..]);
         if n < 0 {
             c.tx_error = true;
@@ -99,6 +113,10 @@ fn flush_tx(c: JavaConn&) {
 }
 
 fn tx_append(c: JavaConn&, data: const u8[:]) {
+    if c.tx_buf.len + data.len <= TX_BUF_MAX_BYTES {
+        c.tx_buf.append(data);
+        return;
+    }
     var pos: i64 = 0;
     while pos < data.len {
         if c.tx_buf.len >= TX_BUF_MAX_BYTES {
@@ -111,6 +129,8 @@ fn tx_append(c: JavaConn&, data: const u8[:]) {
                     compact_tx_buf(c);
                 }
                 if c.tx_buf.len >= TX_BUF_MAX_BYTES {
+                    if c.tx_head < 0 { c.tx_head = 0; }
+                    if c.tx_head >= c.tx_buf.len { return; }
                     let n = net::tcp_send(c.fd, c.tx_buf[c.tx_head..]);
                     if n > 0 {
                         c.tx_head += n;
@@ -122,10 +142,13 @@ fn tx_append(c: JavaConn&, data: const u8[:]) {
             }
         }
         let avail = TX_BUF_MAX_BYTES - c.tx_buf.len;
+        if avail <= 0 { return; }
         let rem_len = data.len - pos;
         let take = if rem_len < avail { rem_len } else { avail };
-        c.tx_buf.append(data[pos..pos + take]);
-        pos += take;
+        let end = pos + take;
+        if end > data.len { return; }
+        c.tx_buf.append(data[pos..end]);
+        pos = end;
     }
 }
 
@@ -142,8 +165,11 @@ fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
     var pos: i64 = 0;
     while pos < raw_frames.len {
         let plen, vn, ok = codec::read_i32(raw_frames, pos);
-        if !ok || plen <= 0 || pos + vn + plen > raw_frames.len { break; }
-        let body = raw_frames[pos + vn..pos + vn + plen];
+        if !ok || plen <= 0 || vn <= 0 { break; }
+        let start = pos + vn;
+        let end = start + plen;
+        if start < 0 || end < start || end > raw_frames.len { break; }
+        let body = raw_frames[start..end];
         g_tx_hdr.clear();
         if plen >= c.compression_threshold {
             g_tx_zbuf.clear();
@@ -165,7 +191,7 @@ fn send_conn(c: JavaConn&, raw_frames: const u8[:]) {
             tx_append(c, g_tx_hdr);
             tx_append(c, body);
         }
-        pos += vn + plen;
+        pos = end;
     }
     flush_tx(c);
 }

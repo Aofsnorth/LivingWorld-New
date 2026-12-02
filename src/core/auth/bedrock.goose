@@ -1,4 +1,11 @@
 // Bedrock Edition 26.66 Login JWT & Certificate Chain Parsing (Protocol 2225).
+//
+// Public invariants:
+// - `parse_bedrock_login_payload_with_cape` resets `out_id` and `out_cd` before parsing, rejects
+//   `AuthenticationType == 1` (Guest) and truncated/negative LE32 frames without panicking.
+// - All extracted identity/client strings are bounded-copied into fixed inline buffers; base64url
+//   decoding caps `SkinData` at 524,288 bytes and `CapeData` at 131,072 bytes before decoding.
+// - Falls back to deterministic offline UUID v3 when identity is parsed without an explicit UUID.
 namespace auth;
 
 import std;

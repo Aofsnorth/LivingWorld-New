@@ -1,4 +1,10 @@
 // Bedrock Edition Protocol 2225 SubChunk v8/v9, 3D biomes, and LevelChunk codecs.
+//
+// Invariants:
+// - `encode_subchunk_v8` and `encode_subchunk_v9` map canonical Java 26.3 block states to Bedrock
+//   26.66 runtime IDs via `blockconv`, emitting layer-1 waterlogging in v9 when present.
+// - Module-level scratch buffers (`g_bc_body`, `g_bc_palette`, `g_bc_indices`) are cleared on use
+//   so chunk serialization stays allocation-free on the hot path.
 namespace bedrock_packets;
 
 import std;
@@ -223,10 +229,10 @@ fn encode_subchunk_v9(out: u8[>..]&, c: chunk::Chunk&, section_idx: i32) {
     }
 }
 
-// Encode Bedrock 24-section 3D biomes into `payload` using chunk.biomes[1536].
+// Encode Bedrock 24-section 3D biomes into `payload` using pooled chunk biome sections.
 fn encode_bedrock_biomes_24(payload: u8[>..]&, c: chunk::Chunk&) {
     for s in 24 {
-        let b0 = blockconv::java_biome_to_bedrock(c.biomes[s * 64]);
+        let b0 = blockconv::java_biome_to_bedrock(chunk::get_biome_sec_cell(c, s as i32, 0));
         payload.push(0x01); // 0-bit uniform section biome
         codec::write_zigzag32(payload, b0 as! i32);
     }

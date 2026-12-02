@@ -176,13 +176,16 @@ jobs:
           )
           PY
 
-      - name: Enforce layered DAG, edition isolation & module index
+      - name: Enforce layered DAG, edition isolation, ownership & module index
         shell: bash
         run: |
-          python3 tools/cli/check_deps.py
-          python3 -m unittest tools/cli/test_check_deps.py
-          python3 tools/codegen/gen_indexes.py --check
-          python3 -m unittest tools/codegen/test_gen_indexes.py
+          python3 -X utf8 tools/cli/check_deps.py
+          python3 -X utf8 tools/codegen/gen_indexes.py --check
+          python3 -X utf8 tools/cli/wp_status.py --check-ownership
+
+      - name: Run Python unit tests (cli, codegen, difftest, oracle)
+        shell: bash
+        run: python3 -X utf8 tools/cli/run_ci.py --only-py-tests
 
       - name: Enforce old-version & stale protocol guardrail
         shell: bash
@@ -214,7 +217,7 @@ jobs:
   static-typecheck:
     name: Static typecheck (server, tests & CLI tools)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -245,14 +248,13 @@ jobs:
         shell: bash
         run: echo "$HOME/.local/goose/goose-${GOOSE_VERSION}-linux-x64" >> "$GITHUB_PATH"
 
-      - name: Typecheck server, tests, and CLI tools
+      - name: Typecheck server, tests, standalone suites, and CLI tools
         shell: bash
         run: |
           set -euo pipefail
           goose check livingworld.goose
           goose check tests/run_tests.goose
-          goose check tests/test_fluid_parity.goose
-          goose check tests/test_door_parity.goose
+          python3 -X utf8 tools/cli/run_ci.py --only-check-standalone-tests
           shopt -s nullglob
           cli_tools=(tools/cli/*.goose)
           if [ ${#cli_tools[@]} -eq 0 ]; then
@@ -340,7 +342,7 @@ jobs:
   build-and-test:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
@@ -425,11 +427,8 @@ jobs:
       - name: Run master test suite
         run: goose run tests/run_tests.goose
 
-      - name: Run standalone parity tests
-        run: |
-          goose run tests/test_area13_sounds_hud.goose
-          goose run tests/test_fluid_parity.goose
-          goose run tests/test_door_parity.goose
+      - name: Run all standalone Goose test suites
+        run: python -X utf8 tools/cli/run_ci.py --only-standalone-tests
 
       - name: Build native executable
         run: goose build -o livingworld livingworld.goose

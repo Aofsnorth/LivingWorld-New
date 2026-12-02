@@ -160,7 +160,10 @@ fn compact_rx_buf(c: JavaConn&) {
     let keep = c.rx_buf.len - c.rx_head;
     let head = c.rx_head;
     for i in keep {
-        c.rx_buf[i] = c.rx_buf[head + i];
+        let src = head + i;
+        if src < c.rx_buf.len {
+            c.rx_buf[i] = c.rx_buf[src];
+        }
     }
     c.rx_buf.resize(keep);
     c.rx_head = 0;
@@ -241,7 +244,7 @@ fn poll(
 
     for &c in s.conns {
         if c.fd < 0 { continue; }
-        flush_tx(c);
+        if tx_pending_len(c) > 0 { flush_tx(c); }
         match c.state {
             Configuration => {
                 if !c.cfg_registries_sent {
@@ -258,27 +261,28 @@ fn poll(
                 }
             },
             Play => {
-                if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
-                    let pidx = c.player_idx;
+                let pidx = c.player_idx;
+                if pidx >= 0 && pidx < pmgr.players.len {
                     if c.respawn_tick >= 0 {
                         sync_player_respawn(s, c, pmgr, mobs, drop_store);
                     }
+                    let p .= pmgr.players[pidx];
                     if c.pending_death_health {
                         c.pending_death_health = false;
                         g_poll_pkt.clear();
-                        java_packets::encode_set_health(g_poll_pkt, 0.0, pmgr.players[pidx].hunger_state.food, pmgr.players[pidx].hunger_state.saturation);
+                        java_packets::encode_set_health(g_poll_pkt, 0.0, p.hunger_state.food, p.hunger_state.saturation);
                         send_conn(c, g_poll_pkt);
                     }
-                    if (!pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0) && !c.death_sent {
+                    if (!p.alive || p.health <= 0.0) && !c.death_sent {
                         c.death_sent = true;
                         g_poll_pkt.clear();
-                        java_packets::encode_set_health(g_poll_pkt, 0.0, pmgr.players[pidx].hunger_state.food, pmgr.players[pidx].hunger_state.saturation);
-                        let kill_msg: const u8[:] = if pmgr.players[pidx].pending_death_msg.len > 0 { pmgr.players[pidx].pending_death_msg } else { "You died!" };
-                        java_packets::encode_player_combat_kill(g_poll_pkt, pmgr.players[pidx].entity_id, kill_msg);
+                        java_packets::encode_set_health(g_poll_pkt, 0.0, p.hunger_state.food, p.hunger_state.saturation);
+                        let kill_msg: const u8[:] = if p.pending_death_msg.len > 0 { p.pending_death_msg } else { "You died!" };
+                        java_packets::encode_player_combat_kill(g_poll_pkt, p.entity_id, kill_msg);
                         send_conn(c, g_poll_pkt);
                         g_poll_pkt.clear();
-                        java_packets::encode_entity_event(g_poll_pkt, pmgr.players[pidx].entity_id, java_packets::ENTITY_EVENT_DEATH);
-                        send_observers_then_owner(s, pmgr.players[pidx].entity_id, g_poll_pkt);
+                        java_packets::encode_entity_event(g_poll_pkt, p.entity_id, java_packets::ENTITY_EVENT_DEATH);
+                        send_observers_then_owner(s, p.entity_id, g_poll_pkt);
                     }
                 }
                 if send_ka {
@@ -316,7 +320,7 @@ fn poll(
                 c.rx_buf.append(g_rx_tmp);
             }
         }
-        var consumed:     i64 = c.rx_head;
+        var consumed:     i64 = if c.rx_head < 0 { 0 } else { c.rx_head };
         var pkts_handled: i32 = 0;
         while consumed < c.rx_buf.len && pkts_handled < MAX_PACKETS_PER_TICK {
             let plen, vn, ok = codec::read_i32(c.rx_buf, consumed);
@@ -327,27 +331,29 @@ fn poll(
                 }
                 break;
             }
-            if plen <= 0 || plen > 32768 {
+            if plen <= 0 || plen > 32768 || vn <= 0 {
                 disconnect_java_conn(s, c, w, pmgr, drop_store, "invalid packet length");
                 consumed = c.rx_buf.len;
                 break;
             }
-            if consumed + vn + plen > c.rx_buf.len { break; }
-            let raw_frame = c.rx_buf[consumed + vn..consumed + vn + plen];
+            let frame_start = consumed + vn;
+            let frame_end = frame_start + plen;
+            if frame_start < 0 || frame_end < frame_start || frame_end > c.rx_buf.len { break; }
+            let raw_frame = c.rx_buf[frame_start..frame_end];
             if c.compression_threshold >= 0 {
                 let data_len, dvn, dok = codec::read_i32(raw_frame, 0);
-                if dok {
+                if dok && dvn >= 0 && dvn <= raw_frame.len {
                     if data_len == 0 {
                         let inner = raw_frame[dvn..];
                         let pid, idn, idok = codec::read_i32(inner, 0);
-                        if idok {
+                        if idok && idn >= 0 && idn <= inner.len {
                             handle_packet(s, c, pid, inner[idn..], w, pmgr, perms, drop_store, mobs, containers);
                         }
                     } else if data_len > 0 {
                         g_rx_decomp.clear();
                         if net::zlib_decompress(raw_frame[dvn..], g_rx_decomp) && g_rx_decomp.len > 0 {
                             let pid, idn, idok = codec::read_i32(g_rx_decomp, 0);
-                            if idok {
+                            if idok && idn >= 0 && idn <= g_rx_decomp.len {
                                 handle_packet(s, c, pid, g_rx_decomp[idn..], w, pmgr, perms, drop_store, mobs, containers);
                             }
                         }
@@ -355,7 +361,7 @@ fn poll(
                 }
             } else {
                 let pid, idn, idok = codec::read_i32(raw_frame, 0);
-                if idok {
+                if idok && idn >= 0 && idn <= raw_frame.len {
                     handle_packet(s, c, pid, raw_frame[idn..], w, pmgr, perms, drop_store, mobs, containers);
                 }
             }
@@ -363,7 +369,7 @@ fn poll(
                 consumed = c.rx_buf.len;
                 break;
             }
-            consumed += vn + plen;
+            consumed = frame_end;
             pkts_handled++;
         }
         c.rx_head = consumed;
@@ -373,10 +379,13 @@ fn poll(
         } else if c.rx_head >= 16384 {
             compact_rx_buf(c);
         }
-        flush_tx(c);
+        if c.state != ConnState.Play || tx_pending_len(c) >= 65536 {
+            flush_tx(c);
+        }
         if c.fd >= 0 && c.state == ConnState.Play && c.chunk_q_head < c.chunk_queue.len && tx_pending_len(c) < 65536 {
             pump_chunk_queue(c, w, 4);
             flush_tx(c);
         }
     }
+    flush_all_tx(s);
 }

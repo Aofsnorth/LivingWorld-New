@@ -1,4 +1,10 @@
 // YAML configuration parser & primitive value parsers.
+//
+// Public invariants:
+// - Total, panic-free parsers: invalid integers, floats, or booleans return caller-provided `fallback`.
+// - `parse_i64` guards against signed 64-bit overflow (including `i64::MIN`); `parse_f64` caps exponent loops at 308.
+// - `parse_yaml` starts from `default_config()`, caps `resource_packs.entries` at 32, normalizes
+//   `mechanics_mode`/`spawn_mode` to `"bedrock"` or `"java"`, and applies environment overrides last.
 namespace config;
 
 import std;

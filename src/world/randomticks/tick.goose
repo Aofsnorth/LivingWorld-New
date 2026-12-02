@@ -1,16 +1,18 @@
 // Random tick per-block execution and Overworld loaded-chunk driver.
+//
+// Public invariants:
+// - Strictly loaded-chunk-only: `tick_block_collect_drops` and all neighbor checks use `get_block_if_loaded`.
+// - Preserves exact vanilla RNG draw count/order when reusing sampled states; grass/mycelium spread requires light `>= 9`.
 namespace randomticks;
 
 import std;
 import os;
 import gameplay.blocks;
-import gameplay.item;
-import gameplay.loot;
 import world.chunk;
-import world.weather;
 import world.world;
 import world.fire;
 import world.randomticks.helpers;
+import world.randomticks.grass;
 import world.randomticks.growth;
 
 import world.randomticks.tick_helpers;
@@ -26,31 +28,8 @@ fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, o
 fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16, out_drops: LeafDrop[>..]&) {
     if id == blocks::STONE || id == blocks::DIRT || id == blocks::BEDROCK || blocks::is_air_like(id) { return; }
 
-    let is_grass = id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1;
-    let is_mycel = id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;
-    if is_grass || is_mycel {
-        if !can_be_grass_at(w, x, y, z) {
-            world::set_block(w, x, y, z, blocks::DIRT);
-            return;
-        }
-        let light_above = effective_light(w, x, y + 1, z);
-        // Spread grass/mycelium only when source light >= 9
-        if light_above >= 9 {
-            let spread_base = if is_mycel { blocks::MYCELIUM } else { blocks::GRASS_BLOCK };
-            for _ in 4 {
-                let nx = x + (r.rand_int(3) as i32) - 1;
-                let ny = y + (r.rand_int(5) as i32) - 3;
-                let nz = z + (r.rand_int(3) as i32) - 1;
-                let nb, nb_ok = world::get_block_if_loaded(w, nx, ny, nz);
-                if nb_ok && nb == blocks::DIRT && can_propagate_grass_at(w, nx, ny, nz) {
-                    let nabove, na_ok = world::get_block_if_loaded(w, nx, ny + 1, nz);
-                    if na_ok {
-                        let placed = if is_snowy_top(nabove) { spread_base - 1 } else { spread_base };
-                        world::set_block(w, nx, ny, nz, placed);
-                    }
-                }
-            }
-        }
+    if is_spreading_snowy_dirt(id) {
+        let _ = tick_spreading_snowy_dirt_world_dim(w, world::DIM_OVERWORLD, x, y, z, id);
     } else if blocks::is_leaves(id) {
         // Decay unsupported non-persistent leaves (distance == 7 && !persistent) and emit vanilla loot drops.
         let _ = try_decay_leaf_dim(w, world::DIM_OVERWORLD, r, x, y, z, out_drops);
@@ -100,11 +79,12 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
         var bname: u8[>..] = [];
         blocks::append_name(id, bname);
         if bname == "minecraft:fire" || bname == "minecraft:soul_fire" {
-            var jrng = fire::java_rng_from_seed(r.rand_int(2147483647) ^ w.age);
+            var jrng = w.java_rng;
             let rules = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
             let empty_players: fire::PlayerPos[>..] = [];
             var ignited_tnt: fire::IgnitedTnt[>..] = [];
             let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, x, y, z, jrng, rules, empty_players, ignited_tnt);
+            w.java_rng = jrng;
         } else if bname == "minecraft:brown_mushroom" || bname == "minecraft:red_mushroom" {
             if effective_light(w, x, y + 1, z) >= 13 { return; }
             if r.rand_int(25) != 0 { return; }
@@ -148,7 +128,9 @@ fn tick_block_dim_collect_drops(
     }
     let id, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
     if !ok || blocks::is_air_like(id) { return; }
-    if blocks::is_leaves(id) {
+    if is_spreading_snowy_dirt(id) {
+        let _ = tick_spreading_snowy_dirt_world_dim(w, dim, x, y, z, id);
+    } else if blocks::is_leaves(id) {
         let _ = try_decay_leaf_dim(w, dim, r, x, y, z, out_drops);
     } else if id == blocks::ICE {
         let opacity = blocks::light_opacity(id) as i32;

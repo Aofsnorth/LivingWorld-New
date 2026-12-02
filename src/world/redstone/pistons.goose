@@ -1,4 +1,8 @@
 // Vanilla Java 26.3 Pistons, Sticky Pistons, Slime/Honey Structure Resolver, QC & B36 Moving Blocks.
+//
+// Public invariants:
+// - `register_moving_piston` deduplicates by `(dim, x, y, z)`, recycles inactive slots, and caps active entries
+//   at `MAX_MOVING_PISTONS` (256) with zero unbounded growth.
 namespace redstone;
 
 import std;

@@ -3,6 +3,9 @@
 // Campfire & Soul Campfire, Candles, Respawn Anchor, Bell, Jukebox, Dragon Egg, Sweet Berry Bush, Cave Vines,
 // Beehive & Bee Nest, End Portal Frame, Flower Pot & Potted Plants, Lectern, Chiseled Bookshelf, Redstone Ore,
 // Hoe tilling, Shovel pathing, Axe log stripping & copper de-waxing, Honeycomb copper waxing, and Workstation menus.
+//
+// Public invariants:
+// - Edition-agnostic part-1 block handlers and note-block instrument lookup (air/unrecognized blocks default to `"harp"`).
 namespace interact;
 
 import std;
@@ -10,7 +13,6 @@ import math;
 import gameplay.blocks;
 import gameplay.item;
 import world.world;
-import world.weather;
 import world.redstone;
 
 import world.interact.functional_types;

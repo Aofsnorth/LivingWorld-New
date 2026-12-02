@@ -1,4 +1,10 @@
 // Java Edition progressive nearest-first chunk streaming, batch pacing, and unload.
+//
+// Invariants:
+// - Per-tick chunk streaming is time-capped at `CHUNK_PUMP_BUDGET_NS` (6 ms) and new terrain
+//   generation at `MAX_NEW_CHUNKS_PER_TICK` (1, or 2 during initial spawn) to protect 20 Hz MSPT.
+// - `record_chunk_batch_received` rejects NaN and clamps client pacing to [1, 64]; `effective_view_dist`
+//   clamps radius to [1, 12] and `update_chunk_window` unloads chunks beyond `r + 1`.
 namespace java_proto;
 
 import std;
@@ -66,17 +72,6 @@ fn has_loaded_chunk(c: JavaConn&, key: i64) -> bool {
         if k == key { return true; }
     }
     return false;
-}
-
-fn remove_loaded_chunk(c: JavaConn&, key: i64) {
-    for i in c.loaded_chunks.len {
-        if c.loaded_chunks[i] == key {
-            let last = c.loaded_chunks.len - 1;
-            c.loaded_chunks[i] = c.loaded_chunks[last];
-            c.loaded_chunks.pop();
-            return;
-        }
-    }
 }
 
 fn effective_view_dist(s: Server&, c: JavaConn&) -> i32 {

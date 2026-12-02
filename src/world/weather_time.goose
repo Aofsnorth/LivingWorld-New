@@ -1,5 +1,9 @@
 // Vanilla Overworld time-of-day, monotonic dayTime progression, moon phases, and wake-up math.
 // Matches Java 26.3 (Protocol 777 / ClockTimeMarker) and Bedrock 26.66 (Protocol 2225).
+//
+// Public invariants:
+// - `DAY_LENGTH_TICKS = 24000`, `MOON_PHASE_COUNT = 8`; `day_number` clamps negative `day_time` to `0`.
+// - `next_morning_time` advances strictly forward to the next `24000`-tick boundary so day count and moon phase never regress.
 namespace weather;
 
 import std;

@@ -1,4 +1,10 @@
 // Format-aware binary NBT decoder (Java Disk BE, Java Network, Bedrock Disk LE, Bedrock Network).
+//
+// Invariants:
+// - Bounds-checks every string (`<= MAX_STRING_LEN`), array length, remaining byte count, and
+//   nesting depth (`<= MAX_NESTING_DEPTH`), returning `false` on malformed or truncated inputs.
+// - Dispatches endianness and integer coding strictly by `fmt`: Java Disk/Network (big-endian;
+//   Java Network uses nameless root compound), Bedrock Disk (LE), Bedrock Network (VarUInt32/ZigZag).
 namespace nbt;
 
 import std;

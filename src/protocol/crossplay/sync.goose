@@ -1,4 +1,10 @@
 // Cross-edition event flushing (Java <-> Bedrock blocks, chat, effects, boats, shared containers, PL9).
+//
+// Invariants:
+// - `flush_cross_edition_events` always drains `pending_blocks`, `pending_chats`, and
+//   `pending_effects` on both servers even when the opposite edition has no active viewers,
+//   preventing unbounded queue buildup.
+// - Uses module-level scratch buffers (`g_sync_jpkt`, `g_sync_bpkt`) for allocation-free relay.
 namespace crossplay;
 
 import protocol.java;

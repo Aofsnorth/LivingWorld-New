@@ -3,6 +3,12 @@
 // daylight/skylight & block-light checks, biome-aware hostile species selection,
 // 1..4 pack spawning with per-member collision validation, 24-block exclusion across
 // all players, and strict loaded-chunk-only guard.
+//
+// Invariants:
+// - Never generates or forces chunks: all block and light queries use `*_if_loaded` guards.
+// - Every spawn candidate must be >= `SPAWN_MIN_RADIUS` (24.0) from all online players and
+//   <= `SPAWN_MAX_RADIUS` (128.0) from at least one online player.
+// - Hostile Overworld spawns require `block_light == 0 && (is_night || sky_light == 0)`.
 namespace mobspawn;
 
 import std;

@@ -1,5 +1,10 @@
 // Edition-agnostic vanilla 26.3 Anvil workstation engine:
 // repair, combine enchants, conflicts, prior work 2^n - 1, rename +1, 40 cap.
+//
+// Public invariants:
+// - Pure deterministic calculation: prior work penalty `2^n - 1` clamps `prior_work <= 0` to `0` and
+//   `>= ANVIL_MAX_PRIOR_WORK (15)` to `ANVIL_MAX_PRIOR_PENALTY (32767)`.
+// - Survival operations with total level cost `>= ANVIL_TOO_EXPENSIVE (40)` set `too_expensive = true`.
 namespace container;
 
 import std;

@@ -5,7 +5,7 @@
  * pure-Goose NetherNet DTLS 1.2 (TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, 0xC02B)
  * and RFC 4960 SCTP:
  *   - OS CSPRNG random bytes (lw_random_bytes)
- *   - Castagnoli CRC-32C, poly 0x82F63B78 (lw_crc32c)
+ *   - Castagnoli CRC-32C, poly 0x82F63B78 (lw_crc32c, lw_crc32c_sctp_packet)
  *   - RFC 2104 HMAC-SHA256 (lw_hmac_sha256)
  *   - RFC 5246 s5 TLS 1.2 PRF P_SHA256 (lw_tls12_prf_sha256)
  *   - NIST SP 800-38D AES-128-GCM encrypt/decrypt (lw_aes128_gcm_encrypt/decrypt)

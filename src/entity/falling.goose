@@ -1,5 +1,11 @@
 // Edition-agnostic FallingBlock entity store & vanilla 20Hz gravity physics
 // (sand, red sand, gravel, concrete powder, anvil, dragon egg, etc.).
+//
+// Invariants:
+// - Entity IDs start at `Store.next_id = 70000`; entities expire after `MAX_FALLING_TICKS` (600)
+//   or below `VOID_Y` (-64.0).
+// - Anvil impact damage is clamped to `ANVIL_MAX_DAMAGE` (40.0) and degradation probability to
+//   [0, 100]%; `degrade_anvil_state` preserves block facing across anvil -> chipped -> damaged -> AIR.
 namespace falling;
 
 import std;
@@ -11,11 +17,13 @@ import world.chunk;
 import world.world;
 import entity.drops;
 
-const FALLING_GRAVITY:   f64 = 0.04;
-const FALLING_AIR_DRAG:  f64 = 0.98;
-const MAX_FALLING_TICKS: i32 = 600;
-const VOID_Y:            f64 = -64.0;
-const ANVIL_MAX_DAMAGE:  f64 = 40.0;
+const FALLING_GRAVITY:          f64 = 0.04;
+const FALLING_AIR_DRAG:         f64 = 0.98;
+const MAX_FALLING_TICKS:        i32 = 600;
+const VOID_Y:                   f64 = -64.0;
+const ANVIL_DAMAGE_PER_BLOCK:   f64 = 2.0;
+const ANVIL_MAX_DAMAGE:         f64 = 40.0;
+const ANVIL_HELMET_DAMAGE_MULT: f64 = 0.75;
 
 struct FallingBlock {
     id:               i64,
@@ -40,6 +48,8 @@ struct AnvilImpact {
     z:             i32,
     fall_distance: f64,
     damage:        f64,
+    degraded:      bool = false,
+    destroyed:     bool = false,
 }
 
 struct PendingPop {
@@ -82,16 +92,41 @@ fn is_anvil(block_state: u16) -> bool {
 // Vanilla anvil entity fall damage: min(40, ceil(fall_distance - 1.0) * 2.0) for falls > 1 block.
 fn anvil_fall_damage(block_state: u16, fall_distance: f64) -> f64 {
     if !is_anvil(block_state) || fall_distance <= 1.0 { return 0.0; }
-    let raw = ceil(fall_distance - 1.0) * 2.0;
+    if fall_distance >= 21.0 { return ANVIL_MAX_DAMAGE; }
+    let raw = ceil(fall_distance - 1.0) * ANVIL_DAMAGE_PER_BLOCK;
     return if raw > ANVIL_MAX_DAMAGE { ANVIL_MAX_DAMAGE } else { raw };
 }
 
+// Vanilla Java #minecraft:damages_helmet mitigation (LivingEntity.hurtServer + doHurtEquipment):
+// wearing a helmet reduces falling_anvil damage by 25% (* 0.75) and deals max(1, floor(raw / 4))
+// durability loss to the helmet (computed from pre-mitigation raw_damage).
+fn anvil_helmet_mitigation(raw_damage: f64, has_helmet: bool) -> f64, i32 {
+    if raw_damage <= 0.0 { return 0.0, 0; }
+    if !has_helmet { return raw_damage, 0; }
+    let dur_raw = floor(raw_damage / 4.0);
+    let dur_loss: i32 = if dur_raw < 1.0 {
+        1
+    } else if dur_raw > 1000.0 {
+        1000
+    } else {
+        dur_raw as i32
+    };
+    return raw_damage * ANVIL_HELMET_DAMAGE_MULT, dur_loss;
+}
+
 // Vanilla anvil degradation probability percentage: 5% + ceil(fall_distance - 1.0) * 5% for falls > 1 block.
+// Matches FallingBlockEntity.causeFallDamage: 0.05F + (float)i * 0.05F where i = ceil(fallDistance - 1.0).
 fn anvil_degrade_chance_pct(block_state: u16, fall_distance: f64) -> i32 {
     if !is_anvil(block_state) || fall_distance <= 1.0 { return 0; }
+    if fall_distance >= 20.0 { return 100; }
     let steps = ceil(fall_distance - 1.0) as i32;
     let pct = 5 + steps * 5;
     return if pct > 100 { 100 } else { pct };
+}
+
+// Floating-point probability in [0.0, 1.0] equivalent to anvil_degrade_chance_pct / 100.0.
+fn anvil_degrade_chance(block_state: u16, fall_distance: f64) -> f64 {
+    return anvil_degrade_chance_pct(block_state, fall_distance) / 100.0;
 }
 
 fn is_suspicious_block(block_state: u16) -> bool {
@@ -409,6 +444,14 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
                 if is_anvil(fb.block_state) && fall_dist > 1.0 {
                     let dmg = anvil_fall_damage(fb.block_state, fall_dist);
                     fb.impact_damage = dmg;
+                    let degrade_pct = anvil_degrade_chance_pct(fb.block_state, fall_dist);
+                    var anvil_degraded = false;
+                    if (w.rng_state.rand_int(100) as i32) < degrade_pct {
+                        let next_anvil, survived = degrade_anvil_state(fb.block_state);
+                        placed_state = next_anvil;
+                        anvil_degraded = true;
+                        anvil_destroyed = !survived;
+                    }
                     s.last_impacts.push(AnvilImpact {
                         dim:           fb.dim,
                         x:             bx,
@@ -416,13 +459,9 @@ fn tick_world(s: Store&, w: world::World&, drop_store: drops::Store&) {
                         z:             bz,
                         fall_distance: fall_dist,
                         damage:        dmg,
+                        degraded:      anvil_degraded,
+                        destroyed:     anvil_destroyed,
                     });
-                    let degrade_pct = anvil_degrade_chance_pct(fb.block_state, fall_dist);
-                    if (w.rng_state.rand_int(100) as i32) < degrade_pct {
-                        let next_anvil, survived = degrade_anvil_state(fb.block_state);
-                        placed_state = next_anvil;
-                        anvil_destroyed = !survived;
-                    }
                 } else if is_powder && touches_water(w, fb.dim, bx, land_y, bz) {
                     placed_state = concrete_id;
                 }

@@ -162,7 +162,7 @@ fn tick_primed_tnt(
         store.items[i].fuse_ticks--;
         if store.items[i].fuse_ticks <= 0 {
             let ex = store.items[i].x;
-            let ey = store.items[i].y + 0.0625;
+            let ey = store.items[i].y + TNT_HEIGHT * 0.0625;
             let ez = store.items[i].z;
             store.items[i].alive = false;
             let res = explode_detailed(w, pmgr, mstore, ex, ey, ez, TNT_POWER, true);
