@@ -463,6 +463,21 @@ def generate_fuzz_scenario(
     }
 
 
+def _build_isolation_reset_commands(spawn_y: int) -> list[str]:
+    """Build deterministic pre-scenario reset commands to eliminate FLK-02 shared-world carryover."""
+    return [
+        "clear @s",
+        "xp set @s 0 levels",
+        "xp set @s 0 points",
+        f"tp @s 0.5 {spawn_y} 0.5",
+        f"fill -12 {spawn_y} -12 12 {spawn_y + 2} 12 minecraft:air",
+        f"fill -12 {spawn_y - 1} -12 12 {spawn_y - 1} 12 minecraft:grass_block",
+        "kill @e[type=!player,distance=..32]",
+        "time set day",
+        "weather clear",
+    ]
+
+
 def run_fuzz_scenario_on_bot(
     bot: FuzzJava263Bot,
     scenario: dict,
@@ -470,6 +485,7 @@ def run_fuzz_scenario_on_bot(
     oracle_step_ticks: int = 0,
     step_delay: float = 0.02,
     initial_pump: bool = True,
+    isolate_state: bool = False,
 ) -> dict:
     """Execute a fuzz scenario on an already-logged-in FuzzJava263Bot."""
     def _advance(default_sec: float, explicit_ticks: int | None = None, force_step: bool = False):
@@ -496,6 +512,16 @@ def run_fuzz_scenario_on_bot(
             if bot.spawn_y is None:
                 bot.spawn_y = float(bot.pos[1])
         spawn_y = float(bot.spawn_y) if bot.spawn_y is not None else float(bot.pos[1])
+        if isolate_state and bot.state == "play" and not bot.socket_closed_unexpectedly:
+            sy_i = int(round(spawn_y))
+            for reset_cmd in _build_isolation_reset_commands(sy_i):
+                bot.send_command(reset_cmd)
+            bot.select_hotbar_slot(0)
+            _advance(max(0.15, step_delay * 5), explicit_ticks=4, force_step=(oracle is not None))
+            bot.block_updates.clear()
+            bot.open_windows.clear()
+            bot.containers.clear()
+            bot.chat_messages.clear()
         base_y = int(scenario.get("base_y", DEFAULT_BASE_Y))
         steps_to_run = _rebase_steps_y(scenario.get("steps", []), base_y, spawn_y)
         seq = 1
@@ -601,6 +627,7 @@ def run_fuzz_scenario_on_port(
     oracle: JavaOracleServer | None = None,
     oracle_step_ticks: int = 0,
     step_delay: float = 0.02,
+    isolate_state: bool = False,
 ) -> dict:
     """Execute a fuzz scenario using FuzzJava263Bot (reusing Java263Bot protocol core)."""
     try:
@@ -632,6 +659,7 @@ def run_fuzz_scenario_on_port(
             oracle_step_ticks=oracle_step_ticks,
             step_delay=step_delay,
             initial_pump=True,
+            isolate_state=isolate_state,
         )
     except (OSError, EOFError, ValueError, struct.error) as exc:
         return {"ok": False, "error": f"Protocol/socket error: {exc}", "snapshot": bot.snapshot()}
@@ -863,6 +891,7 @@ def main() -> None:
     ap.add_argument("--actions-per-scenario", type=int, default=0, help="Override action count per scenario (0 = auto)")
     ap.add_argument("--connect-existing", action="store_true", help="Connect to an already-running LivingWorld server")
     ap.add_argument("--reuse-session", action="store_true", help="Reuse a persistent Play session across scenarios (auto-reconnects on failure)")
+    ap.add_argument("--no-isolate-state", action="store_true", help="Disable per-scenario world/inventory/position reset commands when sharing servers")
     ap.add_argument("--dry-run", action="store_true", help="Validate deterministic generation and shrinker without a server")
     ap.add_argument(
         "--out-dir",
@@ -912,6 +941,9 @@ def main() -> None:
             sc0_again = generate_fuzz_scenario(0, verify_rng.randrange(0, 2**32), args.ticks, args.actions_per_scenario)
             if scenarios and sc0_again != scenarios[0]:
                 raise RuntimeError("Determinism self-check failed: regenerated scenario 0 differed")
+            reset_cmds = _build_isolation_reset_commands(-60)
+            if len(reset_cmds) < 5 or "clear @s" not in reset_cmds or "fill -12 -60 -12 12 -58 12 minecraft:air" not in reset_cmds:
+                raise RuntimeError("Isolation reset command self-check failed")
             passed = len(scenarios)
             if args.shrink and scenarios:
                 # Exercise delta-debugging shrinker on a synthetic 2-action trigger
@@ -996,6 +1028,8 @@ def main() -> None:
                 except OSError:
                     return None
 
+            isolate_state = (not args.no_isolate_state) and (args.use_oracle or args.shrink)
+
             def _evaluate(sc_template: dict, cand_steps: list[dict], allow_reuse: bool = False) -> tuple[list[dict], dict, dict | None]:
                 nonlocal shared_bot
                 cand_sc = dict(sc_template)
@@ -1008,6 +1042,7 @@ def main() -> None:
                             cand_sc,
                             step_delay=args.step_delay,
                             initial_pump=False,
+                            isolate_state=isolate_state,
                         )
                     else:
                         lw_res = run_fuzz_scenario_on_port(
@@ -1015,6 +1050,7 @@ def main() -> None:
                             cand_sc,
                             host=args.host,
                             step_delay=args.step_delay,
+                            isolate_state=isolate_state,
                         )
                 else:
                     lw_res = run_fuzz_scenario_on_port(
@@ -1022,6 +1058,7 @@ def main() -> None:
                         cand_sc,
                         host=args.host,
                         step_delay=args.step_delay,
+                        isolate_state=isolate_state,
                     )
                 issues = check_livingworld_invariants(cand_sc, lw_res, lw_proc=lw_proc)
                 if issues and allow_reuse and shared_bot is not None:
@@ -1036,6 +1073,7 @@ def main() -> None:
                         oracle=oracle,
                         oracle_step_ticks=args.oracle_step,
                         step_delay=args.step_delay,
+                        isolate_state=isolate_state,
                     )
                     issues.extend(diff_snapshots(van_res, lw_res))
                 return issues, lw_res, van_res
