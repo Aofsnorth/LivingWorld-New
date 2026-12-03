@@ -75,6 +75,26 @@ fn drain_relit_chunks(w: World&, out: DirtyChunk[>..]&) {
     w.relit_chunks.clear();
 }
 
+fn drain_relit_chunks_budgeted(w: World&, out: DirtyChunk[>..]&, max_chunks: i32) {
+    if max_chunks <= 0 || w.relit_chunks.len == 0 { return; }
+    let limit: i64 = max_chunks;
+    let n = if limit < w.relit_chunks.len { limit } else { w.relit_chunks.len };
+    for i in n {
+        out.push(w.relit_chunks[i]);
+    }
+    if n >= w.relit_chunks.len {
+        w.relit_chunks.clear();
+    } else {
+        let rem = w.relit_chunks.len - n;
+        for i in rem {
+            w.relit_chunks[i] = w.relit_chunks[n + i];
+        }
+        for _ in n {
+            let _ = w.relit_chunks.pop();
+        }
+    }
+}
+
 fn drain_block_changes(w: World&, out: BlockChange[>..]&) {
     for bc in w.block_changes { out.push(bc); }
     w.block_changes.clear();
