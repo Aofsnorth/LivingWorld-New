@@ -224,6 +224,11 @@ fn feed_split_fragment(
     }
 }
 
+fn poll_nethernet_http(s: Server&, pmgr: player::Manager&) {
+    if s.udp_fd < 0 { return; }
+    nethernet_poll_http(s, pmgr);
+}
+
 fn poll(
     s:          Server&,
     w:          world::World&,
