@@ -419,8 +419,9 @@ fn test_config_known_packs_handshake_and_keep_alive() {
         let got = net::tcp_recv(cli, reg_resp, 8192);
         if got > 0 {
             idle_polls = 0;
-        } else if reg_resp.len > 3000 {
-            idle_polls++;
+        } else {
+            if reg_resp.len > 3000 { idle_polls++; }
+            sleep_ms(1);
         }
         tries++;
     }
@@ -841,12 +842,13 @@ fn test_use_item_on_resync_and_window_id_increment() {
     var rx: u8[>..] = [];
     var rx_tries = 0;
     var rx_idle = 0;
-    while rx_tries < 1000 && rx_idle < 50 {
+    while rx_tries < 500 && rx_idle < 30 {
         let got = net::tcp_recv(cli, rx, 8192);
         if got > 0 {
             rx_idle = 0;
-        } else if rx.len > 0 {
-            rx_idle++;
+        } else {
+            if rx.len > 0 { rx_idle++; }
+            sleep_ms(1);
         }
         rx_tries++;
     }
@@ -1083,7 +1085,17 @@ fn test_contact_delta_movement_and_t1_motion_sync() {
     var obs_rx:   u8[>..] = [];
     var idle:     i32     = 0;
     tries = 0;
-    while tries < 1000 && idle < 50 { let g1 = net::tcp_recv(owner_cli, owner_rx, 1024); let g2 = net::tcp_recv(obs_cli, obs_rx, 1024); if g1 > 0 || g2 > 0 { idle = 0; } else if owner_rx.len > 0 && obs_rx.len > 0 { idle++; } tries++; }
+    while tries < 500 && idle < 30 {
+        let g1 = net::tcp_recv(owner_cli, owner_rx, 1024);
+        let g2 = net::tcp_recv(obs_cli, obs_rx, 1024);
+        if g1 > 0 || g2 > 0 {
+            idle = 0;
+        } else {
+            if owner_rx.len > 0 && obs_rx.len > 0 { idle++; }
+            sleep_ms(1);
+        }
+        tries++;
+    }
     let want_magma_body: u8[6] = [0xf9, 0xff, 0x7f, 0xfe, 0xeb, 0xed];
     assert(owner_rx.len == obs_rx.len && owner_rx.len >= 9);
     let mlen, mvn, mok = codec::read_i32(obs_rx, 0);
@@ -1102,7 +1114,17 @@ fn test_contact_delta_movement_and_t1_motion_sync() {
     assert(jsrv.conns[0].tracked_motion[1] == -0.02);
     idle = 0;
     tries = 0;
-    while tries < 1000 && idle < 50 { let g1 = net::tcp_recv(owner_cli, owner_rx, 1024); let g2 = net::tcp_recv(obs_cli, obs_rx, 1024); if g1 > 0 || g2 > 0 { idle = 0; } else if owner_rx.len > 0 && obs_rx.len > 0 { idle++; } tries++; }
+    while tries < 500 && idle < 30 {
+        let g1 = net::tcp_recv(owner_cli, owner_rx, 1024);
+        let g2 = net::tcp_recv(obs_cli, obs_rx, 1024);
+        if g1 > 0 || g2 > 0 {
+            idle = 0;
+        } else {
+            if owner_rx.len > 0 && obs_rx.len > 0 { idle++; }
+            sleep_ms(1);
+        }
+        tries++;
+    }
     let want_lava_body: u8[6] = [0xf9, 0xff, 0x7f, 0xfe, 0xfa, 0xdd];
     let llen, lvn, lok = codec::read_i32(obs_rx, 0);
     assert(lok && lvn + llen == obs_rx.len);
@@ -1426,8 +1448,9 @@ fn test_java_26_3_gamemode_player_info_and_respawn_bundles() {
         let got = net::tcp_recv(cli, rx, 16384);
         if got > 0 {
             rx_idle = 0;
-        } else if rx.len > 0 {
-            rx_idle++;
+        } else {
+            if rx.len > 0 { rx_idle++; }
+            sleep_ms(1);
         }
         rx_tries++;
     }

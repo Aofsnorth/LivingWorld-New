@@ -2907,8 +2907,9 @@ fn test_xt3_crossplay_inventory_and_ui_wire() {
         let got = net::tcp_recv(cli_fd, rx, 8192);
         if got > 0 {
             rx_idle = 0;
-        } else if rx.len > 0 {
-            rx_idle++;
+        } else {
+            if rx.len > 0 { rx_idle++; }
+            sleep_ms(1);
         }
         rx_tries++;
     }
