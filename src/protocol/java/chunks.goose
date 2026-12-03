@@ -88,6 +88,38 @@ fn effective_view_dist(s: Server&, c: JavaConn&) -> i32 {
     return r;
 }
 
+// Cancel pending async worldgen requests from `c.chunk_queue` that are now outside
+// `(center_cx, center_cz)` view distance + 1 and not needed by any other Play client.
+fn prune_stale_async_chunks(s: Server&, c: JavaConn&, w: world::World&, center_cx: i32, center_cz: i32) {
+    if w.is_superflat || c.chunk_q_head >= c.chunk_queue.len { return; }
+    let r = effective_view_dist(s, c);
+    var i: i64 = c.chunk_q_head;
+    while i < c.chunk_queue.len {
+        let key = c.chunk_queue[i];
+        let kcx = (key >> 32) as i32;
+        let kcz = (key & 0xFFFFFFFF) as i32;
+        let dx = if kcx > center_cx { kcx - center_cx } else { center_cx - kcx };
+        let dz = if kcz > center_cz { kcz - center_cz } else { center_cz - kcz };
+        if dx > r + 1 || dz > r + 1 {
+            var needed_elsewhere = false;
+            for &o in s.conns {
+                if o.fd < 0 || o.fd == c.fd || o.state != ConnState.Play { continue; }
+                let orad = effective_view_dist(s, o) + 1;
+                let odx = if kcx > o.last_cx { kcx - o.last_cx } else { o.last_cx - kcx };
+                let odz = if kcz > o.last_cz { kcz - o.last_cz } else { o.last_cz - kcz };
+                if odx <= orad && odz <= orad {
+                    needed_elsewhere = true;
+                    break;
+                }
+            }
+            if !needed_elsewhere {
+                let _ = world::cancel_chunk_async(w, kcx, kcz);
+            }
+        }
+        i++;
+    }
+}
+
 // Re-queue chunks in radius sorted nearest-first and unload chunks outside radius.
 fn update_chunk_window(s: Server&, c: JavaConn&, center_cx: i32, center_cz: i32) {
     let r = effective_view_dist(s, c);

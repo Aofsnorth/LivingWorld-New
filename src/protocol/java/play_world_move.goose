@@ -524,6 +524,7 @@ fn finish_java_move(
         if ncx != c.last_cx || ncz != c.last_cz {
             c.last_cx = ncx;
             c.last_cz = ncz;
+            prune_stale_async_chunks(s, c, w, ncx, ncz);
             update_chunk_window(s, c, ncx, ncz);
             pump_chunk_queue(c, w, 4);
         }
