@@ -593,12 +593,13 @@ fn drain_loopback_packet_ids(cli_fd: i64, ids: i32[>..]&) {
     var rx:    u8[>..] = [];
     var tries: i32     = 0;
     var idle:  i32     = 0;
-    while tries < 1000 && idle < 50 {
+    while tries < 500 && idle < 30 {
         let got = net::tcp_recv(cli_fd, rx, 8192);
         if got > 0 {
             idle = 0;
-        } else if rx.len > 0 {
-            idle++;
+        } else {
+            if rx.len > 0 { idle++; }
+            sleep_ms(1);
         }
         tries++;
     }

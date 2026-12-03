@@ -114,28 +114,31 @@ fn encode_respawn_position_sync(out: u8[>..]&, p: player::Player&) {
     codec::frame_java_packet(out, CB_PLAY_ENTITY_POS_SYNC, body);
 }
 
-// The first post-respawn position delta establishes the tracked ground state.
+// The first post-respawn position delta establishes the tracked ground state
+// (Java 26.3 ClientboundMoveEntityPacket.Pos, ID 54: entityId, packedProperties, VecDelta).
 fn encode_spawn_position_delta(out: u8[>..]&, entity_id: i32, on_ground: bool) {
     var body: u8[>..] = [];
     codec::write_i32(body, entity_id);
+    codec::write_i32(body, if on_ground { 1 } else { 0 }); // packProperties(onGround, stepCount=0)
     for _ in 3 { binary::write_i16be(body, 0); }
-    body.push(if on_ground { 1 } else { 0 });
     codec::frame_java_packet(out, CB_PLAY_MOVE_ENTITY_POS, body);
 }
 
 // Delta position update (Java 26.3 ClientboundMoveEntityPacket.Pos, ID 54):
-// dx, dy, dz are fixed-point deltas scaled by 4096 (valid when |delta| < 8 blocks).
+// entityId (VarInt), packedProperties = (onGround ? 1 : 0) | (stepCount << 1) (VarInt),
+// VecDelta.Linear(dx, dy, dz) as 3x i16be scaled by 4096 (valid when |delta| < 8 blocks).
 fn encode_move_entity_pos(out: u8[>..]&, entity_id: i32, dx: i16, dy: i16, dz: i16, on_ground: bool) {
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, entity_id);
+    codec::write_i32(g_jp_ent_body, if on_ground { 1 } else { 0 }); // packProperties(onGround, stepCount=0)
     binary::write_i16be(g_jp_ent_body, dx);
     binary::write_i16be(g_jp_ent_body, dy);
     binary::write_i16be(g_jp_ent_body, dz);
-    g_jp_ent_body.push(if on_ground { 1 } else { 0 });
     codec::frame_java_packet(out, CB_PLAY_MOVE_ENTITY_POS, g_jp_ent_body);
 }
 
-// Delta position + rotation update (Java 26.3 ClientboundMoveEntityPacket.PosRot, ID 55).
+// Delta position + rotation update (Java 26.3 ClientboundMoveEntityPacket.PosRot, ID 55):
+// entityId (VarInt), packedProperties (VarInt), VecDelta.Linear(dx, dy, dz), yRot (i8), xRot (i8).
 fn encode_move_entity_pos_rot(
     out:       u8[>..]&,
     entity_id: i32,
@@ -148,12 +151,12 @@ fn encode_move_entity_pos_rot(
 ) {
     g_jp_ent_body.clear();
     codec::write_i32(g_jp_ent_body, entity_id);
+    codec::write_i32(g_jp_ent_body, if on_ground { 1 } else { 0 }); // packProperties(onGround, stepCount=0)
     binary::write_i16be(g_jp_ent_body, dx);
     binary::write_i16be(g_jp_ent_body, dy);
     binary::write_i16be(g_jp_ent_body, dz);
     g_jp_ent_body.push(deg_to_angle(yaw));
     g_jp_ent_body.push(deg_to_angle(pitch));
-    g_jp_ent_body.push(if on_ground { 1 } else { 0 });
     codec::frame_java_packet(out, CB_PLAY_MOVE_ENTITY_POS_ROT, g_jp_ent_body);
 }
 

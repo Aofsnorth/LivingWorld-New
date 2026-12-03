@@ -145,6 +145,37 @@ fn clear_peer_crack(s: Server&, peer_idx: i64, pmgr: player::Manager&, pidx: i64
     }
 }
 
+fn refresh_peer_crack_on_tool_change(s: Server&, peer_idx: i64, pidx: i64, w: world::World&, pmgr: player::Manager&) {
+    if !s.peers[peer_idx].breaking { return; }
+    let bx = s.peers[peer_idx].break_x;
+    let by = s.peers[peer_idx].break_y;
+    let bz = s.peers[peer_idx].break_z;
+    let cur_blk = world::get_block(w, bx, by, bz);
+    if cur_blk == blocks::AIR {
+        clear_peer_crack(s, peer_idx, pmgr, pidx);
+        return;
+    }
+    let bt = bedrock_break_ticks(w, pmgr.players[pidx], cur_blk);
+    if bt <= 0 {
+        clear_peer_crack(s, peer_idx, pmgr, pidx);
+        return;
+    }
+    s.peers[peer_idx].break_ticks = bt;
+    s.peers[peer_idx].break_elapsed = 0;
+    s.peers[peer_idx].break_stage = 0;
+    var speed: i32 = 65535 / bt;
+    if speed < 1 { speed = 1; }
+    var stop_ev: u8[>..] = [];
+    bedrock_packets::encode_level_event(stop_ev, bedrock_packets::LEVEL_EVENT_STOP_CRACK, bx, by, bz, 0);
+    broadcast_game_packet(s, stop_ev);
+    var start_ev: u8[>..] = [];
+    bedrock_packets::encode_level_event(start_ev, bedrock_packets::LEVEL_EVENT_START_CRACK, bx, by, bz, speed);
+    broadcast_game_packet(s, start_ev);
+    if s.pending_effects.len < 32 {
+        s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: 0 });
+    }
+}
+
 fn break_block_bedrock(
     s:          Server&,
     pidx:       i64,
@@ -454,6 +485,9 @@ fn handle_bedrock_break_action_with_sync(
                 s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: 0 });
             }
         } else {
+            if s.peers[peer_idx].break_ticks > 0 && bt != s.peers[peer_idx].break_ticks {
+                s.peers[peer_idx].break_elapsed = (s.peers[peer_idx].break_elapsed * bt) / s.peers[peer_idx].break_ticks;
+            }
             s.peers[peer_idx].break_ticks = bt;
             s.peers[peer_idx].break_elapsed++;
             var upd_ev: u8[>..] = [];
@@ -478,15 +512,29 @@ fn handle_bedrock_break_action_with_sync(
             var chip_ev: u8[>..] = [];
             bedrock_packets::encode_level_event(chip_ev, 3603 + f, bx + 0.5, by + 0.5, bz + 0.5, brid);
             broadcast_game_packet(s, chip_ev);
-            if s.peers[peer_idx].breaking && s.peers[peer_idx].break_ticks > 0 {
-                s.peers[peer_idx].break_elapsed++;
-                var st: i32 = (s.peers[peer_idx].break_elapsed * 10) / s.peers[peer_idx].break_ticks;
-                if st < 0 { st = 0; }
-                if st > 9 { st = 9; }
-                if st != s.peers[peer_idx].break_stage {
-                    s.peers[peer_idx].break_stage = st;
-                    if s.pending_effects.len < 32 {
-                        s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: st });
+            if s.peers[peer_idx].breaking {
+                let bt = bedrock_break_ticks(w, pmgr.players[pidx], cur_blk);
+                if bt > 0 && bt != s.peers[peer_idx].break_ticks {
+                    if s.peers[peer_idx].break_ticks > 0 {
+                        s.peers[peer_idx].break_elapsed = (s.peers[peer_idx].break_elapsed * bt) / s.peers[peer_idx].break_ticks;
+                    }
+                    s.peers[peer_idx].break_ticks = bt;
+                    var speed: i32 = 65535 / bt;
+                    if speed < 1 { speed = 1; }
+                    var upd_ev: u8[>..] = [];
+                    bedrock_packets::encode_level_event(upd_ev, bedrock_packets::LEVEL_EVENT_UPDATE_CRACK, bx, by, bz, speed);
+                    broadcast_game_packet(s, upd_ev);
+                }
+                if s.peers[peer_idx].break_ticks > 0 {
+                    s.peers[peer_idx].break_elapsed++;
+                    var st: i32 = (s.peers[peer_idx].break_elapsed * 10) / s.peers[peer_idx].break_ticks;
+                    if st < 0 { st = 0; }
+                    if st > 9 { st = 9; }
+                    if st != s.peers[peer_idx].break_stage {
+                        s.peers[peer_idx].break_stage = st;
+                        if s.pending_effects.len < 32 {
+                            s.pending_effects.push(BedrockEffectRelay { kind: 1, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: st });
+                        }
                     }
                 }
             }

@@ -198,10 +198,14 @@ fn handle_single_game_packet(
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         let hslot, wid, ok_me = bedrock_packets::decode_mob_equipment_slot(body);
         if ok_me && wid == WINDOW_ID_INVENTORY && hslot < 9 {
-            if pmgr.players[pidx].selected_slot != hslot {
+            let slot_changed = pmgr.players[pidx].selected_slot != hslot;
+            if slot_changed {
                 pmgr.players[pidx].attack_ticks = 0;
             }
             pmgr.players[pidx].selected_slot = hslot;
+            if slot_changed {
+                refresh_peer_crack_on_tool_change(s, peer_idx, pidx, w, pmgr);
+            }
             let st = pmgr.players[pidx].inventory[hslot];
             var eq_pkt: u8[>..] = [];
             bedrock_packets::encode_mob_equipment(eq_pkt, pmgr.players[pidx].entity_id as! u64, st.item_id, st.count, hslot, hslot, WINDOW_ID_INVENTORY);

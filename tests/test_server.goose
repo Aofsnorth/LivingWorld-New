@@ -540,15 +540,23 @@ fn test_w13b_09_mob_attrs_boss_raid_and_wire() {
 
     var dpos: u8[>..] = [];
     java_packets::encode_move_entity_pos(dpos, zid, 512, 0, -256, true);
-    let _, dpoff, dpok = codec::read_i32(dpos, 0);
-    let dppid, _, dppok = codec::read_i32(dpos, dpoff);
-    assert(dpok && dppok && dppid == java_packets::CB_PLAY_MOVE_ENTITY_POS);
+    let dplen, dpoff, dpok = codec::read_i32(dpos, 0);
+    let dppid, dppn, dppok = codec::read_i32(dpos, dpoff);
+    let dpeid, dpen, dpeok = codec::read_i32(dpos, dpoff + dppn);
+    let dpprop, dpprn, dpprok = codec::read_i32(dpos, dpoff + dppn + dpen);
+    assert(dpok && dppok && dpeok && dpprok && dppid == java_packets::CB_PLAY_MOVE_ENTITY_POS);
+    assert(dpeid == zid && dpprop == 1); // packProperties(onGround=true, stepCount=0)
+    assert(dplen == dppn + dpen + dpprn + 6); // VecDelta.Linear: 3x i16be, no trailing bool
 
     var dposrot: u8[>..] = [];
     java_packets::encode_move_entity_pos_rot(dposrot, zid, 512, 0, -256, 90.0, 15.0, true);
-    let _, droff, drok = codec::read_i32(dposrot, 0);
-    let drpid, _, drpok = codec::read_i32(dposrot, droff);
-    assert(drok && drpok && drpid == java_packets::CB_PLAY_MOVE_ENTITY_POS_ROT);
+    let drlen, droff, drok = codec::read_i32(dposrot, 0);
+    let drpid, drpn, drpok = codec::read_i32(dposrot, droff);
+    let dreid, dren, dreok = codec::read_i32(dposrot, droff + drpn);
+    let drprop, drprn, drprok = codec::read_i32(dposrot, droff + drpn + dren);
+    assert(drok && drpok && dreok && drprok && drpid == java_packets::CB_PLAY_MOVE_ENTITY_POS_ROT);
+    assert(dreid == zid && drprop == 1); // packProperties(onGround=true, stepCount=0)
+    assert(drlen == drpn + dren + drprn + 8); // VecDelta.Linear (6) + yRot (1) + xRot (1)
 
     // 2. Java Slot potion_contents component (53) & infinite/hideParticles MobEffect wire
     let pot_iid = item::id_by_name("minecraft:potion");
