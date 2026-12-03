@@ -15,11 +15,18 @@ import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
 
-const BEDROCK_CHUNK_PUMP_BUDGET_NS:     i64 = 8000000;  // 8ms max per batch so 20 Hz tick never starves
-const BEDROCK_MAX_NEW_CHUNKS_PER_BATCH: i32 = 2;        // cap brand-new terrain chunk generations per tick batch
-const BEDROCK_PUMP_MIN_INTERVAL_NS:     i64 = 40000000; // 40ms cooldown (~1 pump per 50ms 20 Hz tick across 2ms poll slices)
-const BEDROCK_TX_COALESCE_MAX_BYTES:    i64 = 16384;    // 16 KiB uncompressed cap per coalesced 0xFE batch
-const BEDROCK_TX_COALESCE_MAX_PKTS:     i32 = 16;       // max sub-packets coalesced per flush
+const BEDROCK_CHUNK_PUMP_BUDGET_NS:       i64 = 8000000;  // 8ms max per batch so 20 Hz tick never starves
+const BEDROCK_MAX_NEW_CHUNKS_PER_BATCH:   i32 = 2;        // cap brand-new terrain chunk generations per tick batch
+const BEDROCK_PUMP_MIN_INTERVAL_NS:       i64 = 40000000; // 40ms cooldown (~1 pump per 50ms 20 Hz tick across 2ms poll slices)
+const BEDROCK_TX_COALESCE_MAX_BYTES:      i64 = 16384;    // 16 KiB uncompressed cap per coalesced 0xFE batch
+const BEDROCK_TX_COALESCE_MAX_PKTS:       i32 = 16;       // max sub-packets coalesced per flush
+const BEDROCK_ASYNC_DRAIN_MAX_PER_PUMP:   i32 = 4;        // max completed async chunks installed per Bedrock pump
+const BEDROCK_ASYNC_DRAIN_BUDGET_NS:      i64 = 2000000;  // 2ms cap for draining completed async chunks in pump
+const BEDROCK_ASYNC_PREFETCH_LOOKAHEAD:   i64 = 32;       // queued entries scanned ahead for async SteelMC prefetch
+const BEDROCK_ASYNC_PREFETCH_MAX_ENQUEUE: i32 = 16;       // max new async chunk requests submitted per pump
+const BEDROCK_ASYNC_MAX_DEFER_SCAN:       i32 = 32;       // max deferred unloaded entries scanned per pump
+const BEDROCK_ASYNC_ENQUEUE_OK:           u8  = 1;        // matches terrain::ASYNC_ENQUEUE_OK
+const BEDROCK_ASYNC_ENQUEUE_FULL:         u8  = 3;        // matches terrain::ASYNC_ENQUEUE_FULL
 
 // Bedrock container window IDs used across session, inventory, block interaction, and combat handlers.
 const WINDOW_ID_INVENTORY:   u8 = 0;
@@ -64,6 +71,9 @@ var g_sess_stat_tx_bytes_raw:      u64 = 0;
 var g_sess_stat_tx_bytes_wire:     u64 = 0;
 var g_sess_stat_pump_calls:        u64 = 0;
 var g_sess_stat_pump_coalesced:    u64 = 0;
+var g_sess_stat_async_prefetched:  u64 = 0;
+var g_sess_stat_async_drained:     u64 = 0;
+var g_sess_stat_async_deferred:    u64 = 0;
 
 fn reset_session_tx_state() {
     g_sess_batch_framed.clear();
@@ -81,6 +91,9 @@ fn reset_session_tx_state() {
     g_sess_stat_tx_bytes_wire = 0;
     g_sess_stat_pump_calls = 0;
     g_sess_stat_pump_coalesced = 0;
+    g_sess_stat_async_prefetched = 0;
+    g_sess_stat_async_drained = 0;
+    g_sess_stat_async_deferred = 0;
 }
 
 fn sess_batch_begin() {
@@ -198,6 +211,48 @@ fn enqueue_peer_chunk(s: Server&, peer_idx: i64, cx: i32, cz: i32) {
     s.peers[peer_idx].chunk_q_cz.push(cz);
 }
 
+fn sess_chebyshev_dist(cx: i32, cz: i32, ref_cx: i32, ref_cz: i32) -> i32 {
+    var dx = cx - ref_cx;
+    if dx < 0 { dx = -dx; }
+    var dz = cz - ref_cz;
+    if dz < 0 { dz = -dz; }
+    if dx > dz { return dx; }
+    return dz;
+}
+
+// Submits upcoming queued Overworld chunks to the non-blocking async SteelMC queue
+// prioritized by Chebyshev distance from the peer chunk (0 allocs).
+fn prefetch_peer_chunks_async(s: Server&, peer_idx: i64, w: world::World&) {
+    if peer_idx < 0 || peer_idx >= s.peers.len { return; }
+    let dim = s.peers[peer_idx].current_dim;
+    if dim != world::DIM_OVERWORLD || w.is_superflat { return; }
+    let head = s.peers[peer_idx].chunk_q_head;
+    let total = s.peers[peer_idx].chunk_q_cx.len;
+    if head >= total { return; }
+    let limit = if head + BEDROCK_ASYNC_PREFETCH_LOOKAHEAD < total {
+        head + BEDROCK_ASYNC_PREFETCH_LOOKAHEAD
+    } else {
+        total
+    };
+    let ref_cx = s.peers[peer_idx].last_cx;
+    let ref_cz = s.peers[peer_idx].last_cz;
+    var enqueued: i32 = 0;
+    var idx = head;
+    while idx < limit && enqueued < BEDROCK_ASYNC_PREFETCH_MAX_ENQUEUE {
+        let cx = s.peers[peer_idx].chunk_q_cx[idx];
+        let cz = s.peers[peer_idx].chunk_q_cz[idx];
+        let prio = sess_chebyshev_dist(cx, cz, ref_cx, ref_cz);
+        let st = world::request_chunk_dim_async(w, dim, cx, cz, prio);
+        if st == BEDROCK_ASYNC_ENQUEUE_OK {
+            g_sess_stat_async_prefetched++;
+            enqueued++;
+        } else if st == BEDROCK_ASYNC_ENQUEUE_FULL {
+            break;
+        }
+        idx++;
+    }
+}
+
 fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) {
     if peer_idx < 0 || peer_idx >= s.peers.len { return; }
     if !s.peers[peer_idx].active || !s.peers[peer_idx].spawned { return; }
@@ -216,27 +271,87 @@ fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) 
             return;
         }
     }
-    var sent:    i32 = 0;
-    var new_gen: i32 = 0;
+    let dim = s.peers[peer_idx].current_dim;
+    let use_async_overworld = max_send < 25 && dim == world::DIM_OVERWORLD && !w.is_superflat;
+    if dim == world::DIM_OVERWORLD && !w.is_superflat && world::async_chunk_gen_has_work() {
+        let drained = world::drain_async_chunks_budgeted(
+            w,
+            BEDROCK_ASYNC_DRAIN_MAX_PER_PUMP,
+            BEDROCK_ASYNC_DRAIN_BUDGET_NS,
+        );
+        if drained > 0 {
+            g_sess_stat_async_drained += drained as! u64;
+        }
+    }
+    let head = s.peers[peer_idx].chunk_q_head;
+    let orig_len = s.peers[peer_idx].chunk_q_cx.len;
+    let ref_cx = s.peers[peer_idx].last_cx;
+    let ref_cz = s.peers[peer_idx].last_cz;
+    var scan = head;
+    var keep = head;
+    var sent:     i32 = 0;
+    var new_gen:  i32 = 0;
+    var deferred: i32 = 0;
     sess_batch_begin();
-    while sent < max_send && s.peers[peer_idx].chunk_q_head < s.peers[peer_idx].chunk_q_cx.len {
+    while sent < max_send && scan < orig_len {
         if sent > 0 && (clock_ns() - t_start) >= BEDROCK_CHUNK_PUMP_BUDGET_NS { break; }
-        let idx = s.peers[peer_idx].chunk_q_head;
-        let cx = s.peers[peer_idx].chunk_q_cx[idx];
-        let cz = s.peers[peer_idx].chunk_q_cz[idx];
-        let dim = s.peers[peer_idx].current_dim;
-        let already_loaded = world::find_chunk_dim(w, dim, cx, cz) >= 0;
-        if !already_loaded && new_gen >= BEDROCK_MAX_NEW_CHUNKS_PER_BATCH && sent > 0 { break; }
-        s.peers[peer_idx].chunk_q_head++;
+        let cx = s.peers[peer_idx].chunk_q_cx[scan];
+        let cz = s.peers[peer_idx].chunk_q_cz[scan];
+        let existing = world::find_chunk_dim(w, dim, cx, cz);
+        if existing >= 0 {
+            scan++;
+            g_sess_lc.clear();
+            bedrock_packets::encode_level_chunk_subchunk_mode(g_sess_lc, w.chunks[existing]);
+            sess_batch_push_peer(s, peer_idx, g_sess_lc);
+            sent++;
+            continue;
+        }
+        if use_async_overworld {
+            let prio = sess_chebyshev_dist(cx, cz, ref_cx, ref_cz);
+            let req_st = world::request_chunk_dim_async(w, dim, cx, cz, prio);
+            if req_st == BEDROCK_ASYNC_ENQUEUE_OK {
+                g_sess_stat_async_prefetched++;
+            }
+            if req_st != world::CHUNK_ASYNC_SYNC_FALLBACK {
+                s.peers[peer_idx].chunk_q_cx[keep] = cx;
+                s.peers[peer_idx].chunk_q_cz[keep] = cz;
+                keep++;
+                scan++;
+                deferred++;
+                g_sess_stat_async_deferred++;
+                if deferred >= BEDROCK_ASYNC_MAX_DEFER_SCAN { break; }
+                continue;
+            }
+        }
+        if new_gen >= BEDROCK_MAX_NEW_CHUNKS_PER_BATCH && sent > 0 { break; }
+        scan++;
         let cidx = world::ensure_chunk_dim(w, dim, cx, cz);
-        if !already_loaded { new_gen++; }
+        new_gen++;
         g_sess_lc.clear();
         bedrock_packets::encode_level_chunk_subchunk_mode(g_sess_lc, w.chunks[cidx]);
         sess_batch_push_peer(s, peer_idx, g_sess_lc);
         sent++;
     }
     sess_batch_flush_peer(s, peer_idx);
-    if sent > 0 && peer_idx < 32 {
+    if keep == head {
+        s.peers[peer_idx].chunk_q_head = scan;
+    } else if keep < scan {
+        var dst = keep;
+        var src = scan;
+        while src < orig_len {
+            s.peers[peer_idx].chunk_q_cx[dst] = s.peers[peer_idx].chunk_q_cx[src];
+            s.peers[peer_idx].chunk_q_cz[dst] = s.peers[peer_idx].chunk_q_cz[src];
+            dst++;
+            src++;
+        }
+        var to_pop = orig_len - dst;
+        while to_pop > 0 {
+            let _ = s.peers[peer_idx].chunk_q_cx.pop();
+            let _ = s.peers[peer_idx].chunk_q_cz.pop();
+            to_pop--;
+        }
+    }
+    if (sent > 0 || deferred > 0) && peer_idx < 32 {
         g_sess_last_pump_ns[peer_idx] = clock_ns();
         g_sess_last_pump_eid[peer_idx] = s.peers[peer_idx].entity_id;
     }
@@ -244,6 +359,8 @@ fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) 
         s.peers[peer_idx].chunk_q_cx.clear();
         s.peers[peer_idx].chunk_q_cz.clear();
         s.peers[peer_idx].chunk_q_head = 0;
+    } else if s.peers[peer_idx].chunk_q_head < s.peers[peer_idx].chunk_q_cx.len {
+        prefetch_peer_chunks_async(s, peer_idx, w);
     }
 }
 

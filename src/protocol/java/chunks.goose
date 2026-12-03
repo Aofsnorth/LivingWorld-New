@@ -17,6 +17,9 @@ import protocol.java.transport;
 const CHUNK_PUMP_BUDGET_NS:    i64 = 6000000; // 6ms max per tick across all Java chunk streaming so 20 Hz tick never stalls
 const MAX_NEW_CHUNKS_PER_TICK: i32 = 1;       // cap brand-new terrain generation to 1 chunk/tick during exploration
 const MAX_NEW_CHUNKS_INITIAL:  i32 = 2;       // allow 2 new chunks on initial spawn batch (loaded_chunks == 0)
+const ASYNC_PREFETCH_PER_PUMP: i32 = 16;      // bounded nearest-first async SteelMC prefetch requests per pump call
+const MAX_SCAN_PER_PUMP:       i32 = 64;      // cap per-pump queue scans so deferred chunks never stall Phase 0
+const ASYNC_QUEUE_FULL:        u8  = 3;       // matches terrain::ASYNC_ENQUEUE_FULL without extra layer import
 
 struct ChunkBatchPace {
     fd:                i64 = -1,
@@ -28,6 +31,7 @@ var g_chunk_tick_gen: i32                  = 0;
 var g_chunk_hdr:      u8[>..]              = [];
 var g_chunk_batch:    u8[>..]              = [];
 var g_chunk_pkt:      u8[>..]              = [];
+var g_chunk_defer:    i64[..1024]          = [];
 var g_chunk_paces:    ChunkBatchPace[..64] = [];
 
 fn record_chunk_batch_received(fd: i64, chunks_per_tick: f32) {
@@ -137,12 +141,16 @@ fn update_chunk_window(s: Server&, c: JavaConn&, center_cx: i32, center_cz: i32)
     }
 }
 
+fn chunk_ring_dist(cx: i32, cz: i32, center_cx: i32, center_cz: i32) -> i32 {
+    let dx = if cx > center_cx { cx - center_cx } else { center_cx - cx };
+    let dz = if cz > center_cz { cz - center_cz } else { center_cz - cz };
+    return if dx > dz { dx } else { dz };
+}
+
 fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
     if c.chunk_q_head >= c.chunk_queue.len || c.fd < 0 { return; }
     let is_initial = c.loaded_chunks.len == 0;
-    // Backpressure: pause streaming while TCP send buffer is congested (except initial spawn chunk).
     if !is_initial && tx_pending_len(c) >= 65536 { return; }
-    // Global per-tick time budget guard across all Java chunk pumping (prevents 150-500ms walk/fly stalls).
     if !is_initial && g_chunk_tick_ns >= CHUNK_PUMP_BUDGET_NS { return; }
     let max_new: i32 = if is_initial { MAX_NEW_CHUNKS_INITIAL } else { MAX_NEW_CHUNKS_PER_TICK };
     let paced_max = desired_chunks_for_fd(c.fd, max_per_batch);
@@ -154,28 +162,95 @@ fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
         paced_max
     };
     let t_start = clock_ns();
-    var count: i32 = 0;
+    var count:      i32  = 0;
+    var scanned:    i32  = 0;
+    var prefetched: i32  = 0;
+    var queue_full: bool = false;
     g_chunk_batch.clear();
+    g_chunk_defer.clear();
     java_packets::encode_chunk_batch_start(g_chunk_batch);
     var idx: i64 = c.chunk_q_head;
-    while idx < c.chunk_queue.len && count < eff_batch_limit {
+    while idx < c.chunk_queue.len && count < eff_batch_limit && scanned < MAX_SCAN_PER_PUMP {
         let elapsed = clock_ns() - t_start;
         if (count > 0 || !is_initial) && (g_chunk_tick_ns + elapsed) >= CHUNK_PUMP_BUDGET_NS { break; }
         let key = c.chunk_queue[idx];
+        idx++;
+        scanned++;
+        if has_loaded_chunk(c, key) { continue; }
         let cx = (key >> 32) as i32;
         let cz = (key & 0xFFFFFFFF) as i32;
-        let already_loaded = world::find_chunk(w, cx, cz) >= 0;
-        if !already_loaded && g_chunk_tick_gen >= max_new && (count > 0 || !is_initial) { break; }
-        let cidx = world::ensure_chunk(w, cx, cz);
-        if !already_loaded { g_chunk_tick_gen++; }
-        java_packets::encode_chunk_data_with_light(g_chunk_batch, w.chunks[cidx]);
-        if c.loaded_chunks.len < 1024 { c.loaded_chunks.push(key); }
-        count++;
-        idx++;
+        let existing_idx = world::find_chunk(w, cx, cz);
+        if existing_idx >= 0 {
+            java_packets::encode_chunk_data_with_light(g_chunk_batch, w.chunks[existing_idx]);
+            if c.loaded_chunks.len < 1024 { c.loaded_chunks.push(key); }
+            count++;
+            continue;
+        }
+        var req_res: u8 = ASYNC_QUEUE_FULL;
+        if !queue_full && prefetched < ASYNC_PREFETCH_PER_PUMP {
+            let ring = chunk_ring_dist(cx, cz, c.last_cx, c.last_cz);
+            req_res = world::request_chunk_async(w, cx, cz, ring);
+            if req_res == ASYNC_QUEUE_FULL {
+                queue_full = true;
+            } else if req_res != world::CHUNK_ASYNC_SYNC_FALLBACK && req_res != world::CHUNK_ASYNC_ALREADY_LOADED {
+                prefetched++;
+            }
+        }
+        if req_res == world::CHUNK_ASYNC_ALREADY_LOADED {
+            let ready_idx = world::find_chunk(w, cx, cz);
+            if ready_idx >= 0 {
+                java_packets::encode_chunk_data_with_light(g_chunk_batch, w.chunks[ready_idx]);
+                if c.loaded_chunks.len < 1024 { c.loaded_chunks.push(key); }
+                count++;
+                continue;
+            }
+        }
+        let allow_sync = (req_res == world::CHUNK_ASYNC_SYNC_FALLBACK && (g_chunk_tick_gen < max_new || (is_initial && count == 0))) || (is_initial && count == 0);
+        if allow_sync {
+            let cidx = world::ensure_chunk(w, cx, cz);
+            g_chunk_tick_gen++;
+            java_packets::encode_chunk_data_with_light(g_chunk_batch, w.chunks[cidx]);
+            if c.loaded_chunks.len < 1024 { c.loaded_chunks.push(key); }
+            count++;
+        } else if g_chunk_defer.len < 1024 {
+            g_chunk_defer.push(key);
+        }
+    }
+    if !queue_full && prefetched < ASYNC_PREFETCH_PER_PUMP && idx < c.chunk_queue.len {
+        var pidx = idx;
+        var pscan: i32 = 0;
+        while pidx < c.chunk_queue.len && prefetched < ASYNC_PREFETCH_PER_PUMP && pscan < MAX_SCAN_PER_PUMP {
+            let elapsed = clock_ns() - t_start;
+            if (g_chunk_tick_ns + elapsed) >= CHUNK_PUMP_BUDGET_NS { break; }
+            let pkey = c.chunk_queue[pidx];
+            pidx++;
+            pscan++;
+            if has_loaded_chunk(c, pkey) { continue; }
+            let pcx = (pkey >> 32) as i32;
+            let pcz = (pkey & 0xFFFFFFFF) as i32;
+            if world::find_chunk(w, pcx, pcz) >= 0 { continue; }
+            let pring = chunk_ring_dist(pcx, pcz, c.last_cx, c.last_cz);
+            let pres = world::request_chunk_async(w, pcx, pcz, pring);
+            if pres == world::CHUNK_ASYNC_SYNC_FALLBACK || pres == ASYNC_QUEUE_FULL { break; }
+            if pres != world::CHUNK_ASYNC_ALREADY_LOADED { prefetched++; }
+        }
     }
     if count > 0 {
         java_packets::encode_chunk_batch_finished(g_chunk_batch, count);
         send_conn(c, g_chunk_batch);
+    }
+    if g_chunk_defer.len > 0 {
+        var tail = idx;
+        while tail < c.chunk_queue.len && g_chunk_defer.len < 1024 {
+            g_chunk_defer.push(c.chunk_queue[tail]);
+            tail++;
+        }
+        c.chunk_queue.clear();
+        for j in g_chunk_defer.len {
+            c.chunk_queue.push(g_chunk_defer[j]);
+        }
+        c.chunk_q_head = 0;
+    } else {
         c.chunk_q_head = idx;
         if c.chunk_q_head >= c.chunk_queue.len {
             c.chunk_queue.clear();
