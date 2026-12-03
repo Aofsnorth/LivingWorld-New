@@ -1,8 +1,9 @@
 // Vanilla Java 26.3 official Recipe Registry table (part B: indices 1024..2041, sorted tail).
 // Synced 1:1 with official Java 26.3 server data/minecraft/recipe/*.json (2,042 recipes).
+// Chunked into 64-arm match blocks to stay well below MSVC C1026 else-if nesting limits.
 namespace command;
 
-fn recipe_id_at_b(idx: i64) -> const u8[:] {
+fn recipe_id_b_0(idx: i64) -> const u8[:] {
     return match idx {
         1024 => "minecraft:green_banner_duplicate",
         1025 => "minecraft:green_bed",
@@ -68,6 +69,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1085 => "minecraft:jungle_door",
         1086 => "minecraft:jungle_fence",
         1087 => "minecraft:jungle_fence_gate",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_1(idx: i64) -> const u8[:] {
+    return match idx {
         1088 => "minecraft:jungle_hanging_sign",
         1089 => "minecraft:jungle_planks",
         1090 => "minecraft:jungle_pressure_plate",
@@ -132,6 +139,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1149 => "minecraft:light_gray_concrete_powder",
         1150 => "minecraft:light_gray_concrete_slab",
         1151 => "minecraft:light_gray_concrete_slab_from_light_gray_concrete_stonecutting",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_2(idx: i64) -> const u8[:] {
+    return match idx {
         1152 => "minecraft:light_gray_concrete_stairs",
         1153 => "minecraft:light_gray_concrete_stairs_from_light_gray_concrete_stonecutting",
         1154 => "minecraft:light_gray_cushion",
@@ -196,6 +209,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1213 => "minecraft:magenta_dye_from_purple_and_pink",
         1214 => "minecraft:magenta_glazed_terracotta",
         1215 => "minecraft:magenta_harness",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_3(idx: i64) -> const u8[:] {
+    return match idx {
         1216 => "minecraft:magenta_shulker_box",
         1217 => "minecraft:magenta_stained_glass",
         1218 => "minecraft:magenta_stained_glass_pane",
@@ -260,6 +279,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1277 => "minecraft:nether_brick_slab",
         1278 => "minecraft:nether_brick_slab_from_nether_bricks_stonecutting",
         1279 => "minecraft:nether_brick_stairs",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_4(idx: i64) -> const u8[:] {
+    return match idx {
         1280 => "minecraft:nether_brick_stairs_from_nether_bricks_stonecutting",
         1281 => "minecraft:nether_brick_wall",
         1282 => "minecraft:nether_brick_wall_from_nether_bricks_stonecutting",
@@ -324,6 +349,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1341 => "minecraft:orange_wool_slab",
         1342 => "minecraft:orange_wool_stairs",
         1343 => "minecraft:oxidized_chiseled_copper",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_5(idx: i64) -> const u8[:] {
+    return match idx {
         1344 => "minecraft:oxidized_chiseled_copper_from_oxidized_copper_stonecutting",
         1345 => "minecraft:oxidized_chiseled_copper_from_oxidized_cut_copper_stonecutting",
         1346 => "minecraft:oxidized_copper_bulb",
@@ -388,6 +419,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1405 => "minecraft:polished_andesite_slab",
         1406 => "minecraft:polished_andesite_slab_from_andesite_stonecutting",
         1407 => "minecraft:polished_andesite_slab_from_polished_andesite_stonecutting",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_6(idx: i64) -> const u8[:] {
+    return match idx {
         1408 => "minecraft:polished_andesite_stairs",
         1409 => "minecraft:polished_andesite_stairs_from_andesite_stonecutting",
         1410 => "minecraft:polished_andesite_stairs_from_polished_andesite_stonecutting",
@@ -452,6 +489,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1469 => "minecraft:polished_diorite_slab",
         1470 => "minecraft:polished_diorite_slab_from_diorite_stonecutting",
         1471 => "minecraft:polished_diorite_slab_from_polished_diorite_stonecutting",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_7(idx: i64) -> const u8[:] {
+    return match idx {
         1472 => "minecraft:polished_diorite_stairs",
         1473 => "minecraft:polished_diorite_stairs_from_diorite_stonecutting",
         1474 => "minecraft:polished_diorite_stairs_from_polished_diorite_stonecutting",
@@ -516,6 +559,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1533 => "minecraft:prismarine_wall",
         1534 => "minecraft:prismarine_wall_from_prismarine_stonecutting",
         1535 => "minecraft:pumpkin_pie",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_8(idx: i64) -> const u8[:] {
+    return match idx {
         1536 => "minecraft:pumpkin_seeds",
         1537 => "minecraft:purple_banner",
         1538 => "minecraft:purple_banner_duplicate",
@@ -580,6 +629,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1597 => "minecraft:red_concrete_slab",
         1598 => "minecraft:red_concrete_slab_from_red_concrete_stonecutting",
         1599 => "minecraft:red_concrete_stairs",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_9(idx: i64) -> const u8[:] {
+    return match idx {
         1600 => "minecraft:red_concrete_stairs_from_red_concrete_stonecutting",
         1601 => "minecraft:red_cushion",
         1602 => "minecraft:red_dye_from_beetroot",
@@ -644,6 +699,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1661 => "minecraft:sentry_armor_trim_smithing_template",
         1662 => "minecraft:sentry_armor_trim_smithing_template_smithing_trim",
         1663 => "minecraft:shaper_armor_trim_smithing_template",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_10(idx: i64) -> const u8[:] {
+    return match idx {
         1664 => "minecraft:shaper_armor_trim_smithing_template_smithing_trim",
         1665 => "minecraft:shears",
         1666 => "minecraft:shield_decoration",
@@ -708,6 +769,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1725 => "minecraft:stone_brick_slab",
         1726 => "minecraft:stone_brick_slab_from_stone_bricks_stonecutting",
         1727 => "minecraft:stone_brick_slab_from_stone_stonecutting",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_11(idx: i64) -> const u8[:] {
+    return match idx {
         1728 => "minecraft:stone_brick_stairs",
         1729 => "minecraft:stone_brick_stairs_from_stone_bricks_stonecutting",
         1730 => "minecraft:stone_brick_stairs_from_stone_stonecutting",
@@ -772,6 +839,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1789 => "minecraft:suspicious_stew_from_golden_dandelion",
         1790 => "minecraft:suspicious_stew_from_lily_of_the_valley",
         1791 => "minecraft:suspicious_stew_from_open_eyeblossom",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_12(idx: i64) -> const u8[:] {
+    return match idx {
         1792 => "minecraft:suspicious_stew_from_orange_tulip",
         1793 => "minecraft:suspicious_stew_from_oxeye_daisy",
         1794 => "minecraft:suspicious_stew_from_pink_tulip",
@@ -836,6 +909,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1853 => "minecraft:waxed_chiseled_copper_from_waxed_cut_copper_stonecutting",
         1854 => "minecraft:waxed_copper_bars_from_honeycomb",
         1855 => "minecraft:waxed_copper_block_from_honeycomb",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_13(idx: i64) -> const u8[:] {
+    return match idx {
         1856 => "minecraft:waxed_copper_bulb",
         1857 => "minecraft:waxed_copper_bulb_from_honeycomb",
         1858 => "minecraft:waxed_copper_chain_from_honeycomb",
@@ -900,6 +979,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1917 => "minecraft:waxed_oxidized_copper_door_from_honeycomb",
         1918 => "minecraft:waxed_oxidized_copper_from_honeycomb",
         1919 => "minecraft:waxed_oxidized_copper_golem_statue_from_honeycomb",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_14(idx: i64) -> const u8[:] {
+    return match idx {
         1920 => "minecraft:waxed_oxidized_copper_grate",
         1921 => "minecraft:waxed_oxidized_copper_grate_from_honeycomb",
         1922 => "minecraft:waxed_oxidized_copper_grate_from_waxed_oxidized_copper_stonecutting",
@@ -964,6 +1049,12 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         1981 => "minecraft:weathered_cut_copper_stairs_from_weathered_cut_copper_stonecutting",
         1982 => "minecraft:wheat",
         1983 => "minecraft:white_banner",
+        _ => "",
+    };
+}
+
+fn recipe_id_b_15(idx: i64) -> const u8[:] {
+    return match idx {
         1984 => "minecraft:white_banner_duplicate",
         1985 => "minecraft:white_bundle",
         1986 => "minecraft:white_candle",
@@ -1022,6 +1113,29 @@ fn recipe_id_at_b(idx: i64) -> const u8[:] {
         2039 => "minecraft:yellow_terracotta",
         2040 => "minecraft:yellow_wool_slab",
         2041 => "minecraft:yellow_wool_stairs",
+        _ => "",
+    };
+}
+
+fn recipe_id_at_b(idx: i64) -> const u8[:] {
+    let bucket = (idx - 1024) / 64;
+    return match bucket {
+        0 => recipe_id_b_0(idx),
+        1 => recipe_id_b_1(idx),
+        2 => recipe_id_b_2(idx),
+        3 => recipe_id_b_3(idx),
+        4 => recipe_id_b_4(idx),
+        5 => recipe_id_b_5(idx),
+        6 => recipe_id_b_6(idx),
+        7 => recipe_id_b_7(idx),
+        8 => recipe_id_b_8(idx),
+        9 => recipe_id_b_9(idx),
+        10 => recipe_id_b_10(idx),
+        11 => recipe_id_b_11(idx),
+        12 => recipe_id_b_12(idx),
+        13 => recipe_id_b_13(idx),
+        14 => recipe_id_b_14(idx),
+        15 => recipe_id_b_15(idx),
         _ => "",
     };
 }

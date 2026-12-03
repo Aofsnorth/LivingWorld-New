@@ -1,8 +1,9 @@
 // Vanilla Java 26.3 official Recipe Registry table (part A: indices 0..1023, original 43 at 0..42 + sorted tail).
 // Synced 1:1 with official Java 26.3 server data/minecraft/recipe/*.json (2,042 recipes).
+// Chunked into 64-arm match blocks to stay well below MSVC C1026 else-if nesting limits.
 namespace command;
 
-fn recipe_id_at_a(idx: i64) -> const u8[:] {
+fn recipe_id_a_0(idx: i64) -> const u8[:] {
     return match idx {
         0 => "minecraft:oak_planks",
         1 => "minecraft:stick",
@@ -68,6 +69,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         61 => "minecraft:andesite_slab",
         62 => "minecraft:andesite_slab_from_andesite_stonecutting",
         63 => "minecraft:andesite_stairs",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_1(idx: i64) -> const u8[:] {
+    return match idx {
         64 => "minecraft:andesite_stairs_from_andesite_stonecutting",
         65 => "minecraft:andesite_wall",
         66 => "minecraft:andesite_wall_from_andesite_stonecutting",
@@ -132,6 +139,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         125 => "minecraft:black_stained_glass",
         126 => "minecraft:black_stained_glass_pane",
         127 => "minecraft:black_stained_glass_pane_from_glass_pane",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_2(idx: i64) -> const u8[:] {
+    return match idx {
         128 => "minecraft:black_terracotta",
         129 => "minecraft:black_wool_slab",
         130 => "minecraft:black_wool_stairs",
@@ -196,6 +209,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         189 => "minecraft:brewing/lingering_potion_healing_fermented_spider_eye",
         190 => "minecraft:brewing/lingering_potion_healing_glowstone_dust",
         191 => "minecraft:brewing/lingering_potion_invisibility_redstone",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_3(idx: i64) -> const u8[:] {
+    return match idx {
         192 => "minecraft:brewing/lingering_potion_leaping_fermented_spider_eye",
         193 => "minecraft:brewing/lingering_potion_leaping_glowstone_dust",
         194 => "minecraft:brewing/lingering_potion_leaping_redstone",
@@ -260,6 +279,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         253 => "minecraft:brewing/potion_harming_glowstone_dust",
         254 => "minecraft:brewing/potion_harming_gunpowder",
         255 => "minecraft:brewing/potion_healing_fermented_spider_eye",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_4(idx: i64) -> const u8[:] {
+    return match idx {
         256 => "minecraft:brewing/potion_healing_glowstone_dust",
         257 => "minecraft:brewing/potion_healing_gunpowder",
         258 => "minecraft:brewing/potion_infested_gunpowder",
@@ -324,6 +349,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         317 => "minecraft:brewing/potion_thick_gunpowder",
         318 => "minecraft:brewing/potion_turtle_master_glowstone_dust",
         319 => "minecraft:brewing/potion_turtle_master_gunpowder",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_5(idx: i64) -> const u8[:] {
+    return match idx {
         320 => "minecraft:brewing/potion_turtle_master_redstone",
         321 => "minecraft:brewing/potion_water_blaze_powder",
         322 => "minecraft:brewing/potion_water_breathing_gunpowder",
@@ -388,6 +419,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         381 => "minecraft:brewing/splash_potion_long_regeneration_dragon_breath",
         382 => "minecraft:brewing/splash_potion_long_slow_falling_dragon_breath",
         383 => "minecraft:brewing/splash_potion_long_slowness_dragon_breath",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_6(idx: i64) -> const u8[:] {
+    return match idx {
         384 => "minecraft:brewing/splash_potion_long_strength_dragon_breath",
         385 => "minecraft:brewing/splash_potion_long_swiftness_dragon_breath",
         386 => "minecraft:brewing/splash_potion_long_swiftness_fermented_spider_eye",
@@ -452,6 +489,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         445 => "minecraft:brewing/splash_potion_water_stone",
         446 => "minecraft:brewing/splash_potion_water_sugar",
         447 => "minecraft:brewing/splash_potion_weakness_dragon_breath",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_7(idx: i64) -> const u8[:] {
+    return match idx {
         448 => "minecraft:brewing/splash_potion_weakness_redstone",
         449 => "minecraft:brewing/splash_potion_weaving_dragon_breath",
         450 => "minecraft:brewing/splash_potion_wind_charged_dragon_breath",
@@ -516,6 +559,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         509 => "minecraft:chiseled_copper",
         510 => "minecraft:chiseled_copper_from_copper_block_stonecutting",
         511 => "minecraft:chiseled_copper_from_cut_copper_stonecutting",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_8(idx: i64) -> const u8[:] {
+    return match idx {
         512 => "minecraft:chiseled_deepslate",
         513 => "minecraft:chiseled_deepslate_from_cobbled_deepslate_stonecutting",
         514 => "minecraft:chiseled_deepslate_from_deepslate_stonecutting",
@@ -580,6 +629,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         573 => "minecraft:cobbled_deepslate_slab_from_deepslate_stonecutting",
         574 => "minecraft:cobbled_deepslate_stairs",
         575 => "minecraft:cobbled_deepslate_stairs_from_cobbled_deepslate_stonecutting",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_9(idx: i64) -> const u8[:] {
+    return match idx {
         576 => "minecraft:cobbled_deepslate_stairs_from_deepslate_stonecutting",
         577 => "minecraft:cobbled_deepslate_wall",
         578 => "minecraft:cobbled_deepslate_wall_from_cobbled_deepslate_stonecutting",
@@ -644,6 +699,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         637 => "minecraft:cracked_deepslate_bricks",
         638 => "minecraft:cracked_deepslate_tiles",
         639 => "minecraft:cracked_nether_bricks",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_10(idx: i64) -> const u8[:] {
+    return match idx {
         640 => "minecraft:cracked_polished_blackstone_bricks",
         641 => "minecraft:cracked_stone_bricks",
         642 => "minecraft:crafter",
@@ -708,6 +769,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         701 => "minecraft:dark_oak_button",
         702 => "minecraft:dark_oak_chest_boat",
         703 => "minecraft:dark_oak_door",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_11(idx: i64) -> const u8[:] {
+    return match idx {
         704 => "minecraft:dark_oak_fence",
         705 => "minecraft:dark_oak_fence_gate",
         706 => "minecraft:dark_oak_hanging_sign",
@@ -772,6 +839,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         765 => "minecraft:detector_rail",
         766 => "minecraft:diamond",
         767 => "minecraft:diamond_axe",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_12(idx: i64) -> const u8[:] {
+    return match idx {
         768 => "minecraft:diamond_block",
         769 => "minecraft:diamond_boots",
         770 => "minecraft:diamond_chestplate",
@@ -836,6 +909,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         829 => "minecraft:dye_gray_harness",
         830 => "minecraft:dye_gray_wool",
         831 => "minecraft:dye_gray_wool_slab",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_13(idx: i64) -> const u8[:] {
+    return match idx {
         832 => "minecraft:dye_gray_wool_stairs",
         833 => "minecraft:dye_green_bed",
         834 => "minecraft:dye_green_carpet",
@@ -900,6 +979,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         893 => "minecraft:dye_red_wool",
         894 => "minecraft:dye_red_wool_slab",
         895 => "minecraft:dye_red_wool_stairs",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_14(idx: i64) -> const u8[:] {
+    return match idx {
         896 => "minecraft:dye_white_bed",
         897 => "minecraft:dye_white_carpet",
         898 => "minecraft:dye_white_cushion",
@@ -964,6 +1049,12 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         957 => "minecraft:flow_armor_trim_smithing_template_smithing_trim",
         958 => "minecraft:flower_banner_pattern",
         959 => "minecraft:flower_pot",
+        _ => "",
+    };
+}
+
+fn recipe_id_a_15(idx: i64) -> const u8[:] {
+    return match idx {
         960 => "minecraft:furnace_minecart",
         961 => "minecraft:glass",
         962 => "minecraft:glass_bottle",
@@ -1028,6 +1119,29 @@ fn recipe_id_at_a(idx: i64) -> const u8[:] {
         1021 => "minecraft:gray_wool_slab",
         1022 => "minecraft:gray_wool_stairs",
         1023 => "minecraft:green_banner",
+        _ => "",
+    };
+}
+
+fn recipe_id_at_a(idx: i64) -> const u8[:] {
+    let bucket = (idx - 0) / 64;
+    return match bucket {
+        0 => recipe_id_a_0(idx),
+        1 => recipe_id_a_1(idx),
+        2 => recipe_id_a_2(idx),
+        3 => recipe_id_a_3(idx),
+        4 => recipe_id_a_4(idx),
+        5 => recipe_id_a_5(idx),
+        6 => recipe_id_a_6(idx),
+        7 => recipe_id_a_7(idx),
+        8 => recipe_id_a_8(idx),
+        9 => recipe_id_a_9(idx),
+        10 => recipe_id_a_10(idx),
+        11 => recipe_id_a_11(idx),
+        12 => recipe_id_a_12(idx),
+        13 => recipe_id_a_13(idx),
+        14 => recipe_id_a_14(idx),
+        15 => recipe_id_a_15(idx),
         _ => "",
     };
 }

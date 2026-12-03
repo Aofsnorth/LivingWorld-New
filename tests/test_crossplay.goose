@@ -2532,8 +2532,10 @@ fn test_wolf_peaceful_death_anim_and_bedrock_stack_resp() {
     crossplay::sync_mobs(jsrv, bsrv, mobs);
     assert(mobs.mobs[widx].despawn_notified);
 
-    // 3. Bedrock CONTAINER_HOTBAR_AND_INVENTORY (27) mapping + grouped ItemStackResponse OK & Error
-    assert(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY == 27);
+    // 3. Bedrock CONTAINER_HOTBAR_AND_INVENTORY (12 = CONTAINER_COMBINED) & CONTAINER_HORSE_EQUIP (27) + grouped ItemStackResponse OK & Error
+    assert(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY == bedrock_packets::CONTAINER_COMBINED);
+    assert(bedrock_packets::CONTAINER_HORSE_EQUIP == 27);
+    assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HORSE_EQUIP, 0) == -1);
     assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY, 0) == 0);
     assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY, 8) == 8);
     assert(bedrock_proto::bedrock_internal_slot(bedrock_packets::CONTAINER_HOTBAR_AND_INVENTORY, 35) == 35);

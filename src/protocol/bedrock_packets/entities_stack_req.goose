@@ -432,7 +432,7 @@ fn encode_item_stack_response_ok(out: u8[>..]&, request_id: i32, slots: const St
                 body.push(sl.slot);
                 body.push(sl.slot); // HotbarSlot = Slot
                 body.push(sl.count);
-                if sl.stack_net_id > 0 {
+                if sl.count > 0 && sl.stack_net_id > 0 {
                     body.push(1);
                     codec::write_zigzag32(body, sl.stack_net_id);
                 } else {
