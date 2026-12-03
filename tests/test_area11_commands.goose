@@ -1674,6 +1674,87 @@ fn test_w18_t01_long_token_args() {
     assert(evs.len == 1 && evs[0].granted && evs[0].adv_id.len == 97 && evs[0].adv_id == id97);
 }
 
+fn test_w18_t02_summon_all_vanilla_26_3_entities() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 12345);
+    w.difficulty = 2; // Normal
+    var pmgr = player::Manager {};
+    let _ = player::spawn_player(pmgr, "Steve", version::Edition.Java, 10.0, 64.0, 20.0, 1);
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_GAMEMASTER);
+
+    // 1. Complete 161-entry Java 26.3 entity_type bijection (ID -> short name -> ID, with/without minecraft:)
+    var mobs = mob::Store {};
+    var summonable_count: i32 = 0;
+    var vid:              i32 = 0;
+    while vid < mob::VANILLA_ENTITY_COUNT {
+        let sname = mob::vanilla_entity_short_name(vid);
+        assert(sname.len > 0);
+        let r_id, r_ok = mob::resolve_vanilla_entity_id(sname);
+        assert(r_ok && r_id == vid);
+
+        var full: u8[>..] = [];
+        format(full, "minecraft:", sname);
+        let rf_id, rf_ok = mob::resolve_vanilla_entity_id(full);
+        assert(rf_ok && rf_id == vid);
+
+        var cmd: u8[>..] = [];
+        format(cmd, "/summon minecraft:", sname, " 2 64 4");
+        let res = command::dispatch("Steve", false, cmd, w, pmgr, perms);
+        if mob::is_vanilla_entity_summonable(vid) {
+            assert(res.ok);
+            let is_sum = match res.action { SummonMob => true, _ => false };
+            assert(is_sum);
+            assert(res.target_name == sname);
+            assert(res.extra_text == full);
+            assert(abs(res.fx - 2.5) < 0.0001 && abs(res.fy - 64.0) < 0.0001 && abs(res.fz - 4.5) < 0.0001);
+            if vid != 52 {
+                // Non-falling_block entities spawn through mob::spawn_by_name with exact vanilla_entity_id
+                assert(res.arg_i32 == vid);
+                let eid = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                let midx = mob::find_by_entity_id(mobs, eid);
+                assert(midx >= 0);
+                assert(mobs.mobs[midx].vanilla_entity_id == vid);
+
+                // Verify Java 26.3 AddEntity wire packet encodes the exact entity_type VarInt (never fallback Cow=30)
+                var pkt: u8[>..] = [];
+                java_packets::encode_spawn_mob(pkt, mobs.mobs[midx]);
+                let plen, n0, ok0 = codec::read_i32(pkt, 0);
+                assert(ok0 && plen > 0);
+                let pid, n1, ok1 = codec::read_i32(pkt, n0);
+                assert(ok1 && pid == java_packets::CB_PLAY_SPAWN_ENTITY);
+                let wire_eid, n2, ok2 = codec::read_i32(pkt, n0 + n1);
+                assert(ok2 && wire_eid == eid);
+                let wire_type, _, ok3 = codec::read_i32(pkt, n0 + n1 + n2 + 16); // skip 16-byte UUID
+                assert(ok3 && wire_type == vid);
+            }
+            summonable_count++;
+        } else {
+            // Non-summonable entities (player=159, fishing_bobber=160) rejected
+            assert(!res.ok);
+            assert(res.i18n_key == "commands.summon.failed");
+        }
+        vid++;
+    }
+    assert(summonable_count == 159);
+
+    // 2. Unknown entity is rejected cleanly
+    let r_unk = command::dispatch("Steve", false, "/summon minecraft:not_a_real_entity 0 64 0", w, pmgr, perms);
+    assert(!r_unk.ok);
+
+    // 3. Peaceful difficulty rejects hostile mobs (including newly supported ones) and allows non-hostile/non-living
+    w.difficulty = 0;
+    assert(!command::dispatch("Steve", false, "/summon minecraft:warden 0 64 0", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/summon minecraft:breeze 0 64 0", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/summon minecraft:creaking 0 64 0", w, pmgr, perms).ok);
+    assert(!command::dispatch("Steve", false, "/summon minecraft:wither 0 64 0", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/summon minecraft:allay 0 64 0", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/summon minecraft:copper_golem 0 64 0", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/summon minecraft:acacia_boat 0 64 0", w, pmgr, perms).ok);
+    assert(command::dispatch("Steve", false, "/summon minecraft:command_block_minecart 0 64 0", w, pmgr, perms).ok);
+}
+
 fn run_all() {
     test_parser_coords_and_target_selectors();
     test_gamerules_vanilla_26_3();
@@ -1681,6 +1762,7 @@ fn run_all() {
     test_rbac_op_levels_0_to_4();
     test_core_vanilla_commands_dispatch();
     test_summon_zombie_id_and_centering();
+    test_w18_t02_summon_all_vanilla_26_3_entities();
     test_tick_freeze_step_rate_and_packets();
     test_pl8_brigadier_parser();
     test_pl8_selectors_26_3();

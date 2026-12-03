@@ -155,12 +155,17 @@ fn mob_kind_to_java_type(k: mob::MobKind) -> i32 {
     };
 }
 
-// Spawn a non-player mob entity (exact Java 26.3 AddEntity wire layout).
+// Spawn a non-player mob/entity (exact Java 26.3 AddEntity wire layout).
 fn encode_spawn_mob(out: u8[>..]&, m: mob::MobEntity&) {
     var body: u8[>..] = [];
     codec::write_i32(body, m.entity_id);
     write_pseudo_uuid(body, m.entity_id, 31);
-    codec::write_i32(body, mob_kind_to_java_type(m.kind));
+    let jtype = if m.vanilla_entity_id >= 0 {
+        m.vanilla_entity_id
+    } else {
+        mob::species_to_vanilla_entity_id(m.species)
+    };
+    codec::write_i32(body, jtype);
     binary::write_f64be(body, m.x);
     binary::write_f64be(body, m.y);
     binary::write_f64be(body, m.z);

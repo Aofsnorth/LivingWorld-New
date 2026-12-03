@@ -51,19 +51,58 @@ fn spawn_with_options(s: Store&, species_id: u8, x: f64, y: f64, z: f64, size: u
         hp = (eff_size as f32) * eff_size;
     }
     let fresh = MobEntity {
-        entity_id:  id,
-        kind:       kind_from_id(species_id),
-        species:    species_id,
-        size:       eff_size,
-        x:          x,
-        y:          y,
-        z:          z,
-        health:     hp,
-        max_health: hp,
-        baby:       is_baby,
-        age_ticks:  if is_baby { -BABY_GROWTH_TICKS } else { 0 },
+        entity_id:         id,
+        kind:              kind_from_id(species_id),
+        species:           species_id,
+        vanilla_entity_id: species_to_vanilla_entity_id(species_id),
+        is_living:         true,
+        size:              eff_size,
+        x:                 x,
+        y:                 y,
+        z:                 z,
+        health:            hp,
+        max_health:        hp,
+        baby:              is_baby,
+        age_ticks:         if is_baby { -BABY_GROWTH_TICKS } else { 0 },
     };
     // Recycle settled dead/despawned slots (>= 2 ticks after death & net removal) to bound stack growth.
+    for i in s.mobs.len {
+        if i >= s.mobs.len { break; }
+        let m .= s.mobs[i];
+        if !m.alive && (!m.spawned_net || m.despawn_notified) && m.dead_ticks >= 2 {
+            release_mob_path(s, i);
+            m = fresh;
+            return id;
+        }
+    }
+    s.mobs.push(fresh);
+    return id;
+}
+
+fn spawn_vanilla_entity(s: Store&, vanilla_id: i32, x: f64, y: f64, z: f64) -> i32 {
+    if vanilla_id < 0 || vanilla_id >= VANILLA_ENTITY_COUNT {
+        return -1;
+    }
+    let sp = vanilla_entity_id_to_species(vanilla_id);
+    if sp != MOB_VANILLA_GENERIC {
+        return spawn_by_id(s, sp, x, y, z);
+    }
+    let id = s.next_id;
+    s.next_id++;
+    let living = is_vanilla_entity_living(vanilla_id);
+    let fresh = MobEntity {
+        entity_id:         id,
+        kind:              MobKind.Cow,
+        species:           MOB_VANILLA_GENERIC,
+        vanilla_entity_id: vanilla_id,
+        is_living:         living,
+        size:              1,
+        x:                 x,
+        y:                 y,
+        z:                 z,
+        health:            20.0,
+        max_health:        20.0,
+    };
     for i in s.mobs.len {
         if i >= s.mobs.len { break; }
         let m .= s.mobs[i];
@@ -86,6 +125,10 @@ fn spawn_species(s: Store&, sp: MobSpecies, x: f64, y: f64, z: f64) -> i32 {
 }
 
 fn spawn_by_name(s: Store&, name: const u8[:], x: f64, y: f64, z: f64) -> i32 {
+    let vid, ok = resolve_vanilla_entity_id(name);
+    if ok && is_vanilla_entity_summonable(vid) {
+        return spawn_vanilla_entity(s, vid, x, y, z);
+    }
     return spawn_by_id(s, species_from_name(name), x, y, z);
 }
 
@@ -109,7 +152,12 @@ fn spawn_with_difficulty(s: Store&, w: world::World&, species_id: u8, x: f64, y:
 // Immediately despawns a single hostile mob when the world is in Peaceful difficulty (0).
 fn despawn_mob_if_peaceful(m: MobEntity&, difficulty: i32) -> bool {
     if difficulty > 0 || !m.alive { return false; }
-    if !is_hostile_mob(m.species) { return false; }
+    let hostile = if m.species == MOB_VANILLA_GENERIC {
+        is_vanilla_entity_hostile(m.vanilla_entity_id)
+    } else {
+        is_hostile_mob(m.species)
+    };
+    if !hostile { return false; }
     m.alive = false;
     m.despawn = true;
     m.target_entity_id = -1;

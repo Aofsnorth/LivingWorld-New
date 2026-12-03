@@ -38,6 +38,10 @@ fn tick_single_mob_with_scratch(
 ) {
     if idx < 0 || idx >= s.mobs.len { return; }
     let m .= s.mobs[idx];
+    if !m.is_living {
+        m.ai_tick++;
+        return;
+    }
     let def = def_by_id(m.species);
     if m.rider_entity_id > 0 {
         let ridx = player::find_by_entity_id(pmgr, m.rider_entity_id);
