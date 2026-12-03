@@ -1,0 +1,344 @@
+[
+  {
+    "name": "w17_t02_cluster1_chest_open_holding_cobblestone",
+    "area": "fuzz_regression",
+    "seed": 1529412287,
+    "base_y": -60,
+    "username": "DiffW17A",
+    "bounds": [
+      -4,
+      -64,
+      -4,
+      10,
+      -54,
+      10
+    ],
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "tp @s 0.5 -60 0.5",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "give @s cobblestone 4",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "fill -1 -60 -2 5 -58 5 minecraft:air",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "setblock 3 -60 3 minecraft:chest",
+        "ticks": 2
+      },
+      {
+        "action": "slot",
+        "slot": 0,
+        "ticks": 1
+      },
+      {
+        "action": "interact",
+        "x": 3,
+        "y": -60,
+        "z": 3,
+        "face": 1,
+        "ticks": 5
+      }
+    ],
+    "expect": {
+      "logged_in": true,
+      "min_open_windows": 1
+    }
+  },
+  {
+    "name": "w17_t02_cluster1_chest_blocked_above",
+    "area": "fuzz_regression",
+    "seed": 1529412287,
+    "base_y": -60,
+    "username": "DiffW17B",
+    "bounds": [
+      -4,
+      -64,
+      -4,
+      10,
+      -54,
+      10
+    ],
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "tp @s 0.5 -60 0.5",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "give @s cobblestone 4",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "fill -1 -60 -2 5 -58 5 minecraft:air",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "setblock 3 -60 3 minecraft:chest",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "setblock 3 -59 3 minecraft:cobblestone",
+        "ticks": 2
+      },
+      {
+        "action": "slot",
+        "slot": 0,
+        "ticks": 1
+      },
+      {
+        "action": "interact",
+        "x": 3,
+        "y": -60,
+        "z": 3,
+        "face": 1,
+        "ticks": 5
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "w17_t02_cluster1_chest_blocked_above_side_face",
+    "area": "fuzz_regression",
+    "seed": 1529412287,
+    "base_y": -60,
+    "username": "DiffW17F",
+    "bounds": [
+      -4,
+      -64,
+      -4,
+      10,
+      -54,
+      10
+    ],
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "tp @s 0.5 -60 0.5",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "give @s cobblestone 4",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "fill -1 -60 -2 5 -58 5 minecraft:air",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "setblock 3 -60 3 minecraft:chest",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "setblock 3 -59 3 minecraft:cobblestone",
+        "ticks": 2
+      },
+      {
+        "action": "slot",
+        "slot": 0,
+        "ticks": 1
+      },
+      {
+        "action": "interact",
+        "x": 3,
+        "y": -60,
+        "z": 3,
+        "face": 2,
+        "ticks": 5
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "w17_t02_cluster1_furnace_open_holding_cobblestone",
+    "area": "fuzz_regression",
+    "seed": 1529412287,
+    "base_y": -60,
+    "username": "DiffW17C",
+    "bounds": [
+      -4,
+      -64,
+      -4,
+      10,
+      -54,
+      10
+    ],
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "tp @s 0.5 -60 0.5",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "give @s cobblestone 4",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "fill -1 -60 -2 5 -58 5 minecraft:air",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "setblock 3 -60 3 minecraft:furnace",
+        "ticks": 2
+      },
+      {
+        "action": "slot",
+        "slot": 0,
+        "ticks": 1
+      },
+      {
+        "action": "interact",
+        "x": 3,
+        "y": -60,
+        "z": 3,
+        "face": 1,
+        "ticks": 5
+      }
+    ],
+    "expect": {
+      "logged_in": true,
+      "min_open_windows": 1
+    }
+  },
+  {
+    "name": "w17_t02_cluster2_place_against_air_1_m60_m1",
+    "area": "fuzz_regression",
+    "seed": 3163119785,
+    "base_y": -60,
+    "username": "DiffW17D",
+    "bounds": [
+      -4,
+      -64,
+      -4,
+      10,
+      -54,
+      10
+    ],
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "tp @s 0.5 -60 0.5",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "give @s cobblestone 4",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "fill -1 -60 -2 5 -58 5 minecraft:air",
+        "ticks": 2
+      },
+      {
+        "action": "place",
+        "x": 1,
+        "y": -60,
+        "z": -1,
+        "face": 3,
+        "slot": 0,
+        "ticks": 5
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  },
+  {
+    "name": "w17_t02_cluster2_place_against_air_2_m60_2",
+    "area": "fuzz_regression",
+    "seed": 2340505846,
+    "base_y": -60,
+    "username": "DiffW17E",
+    "bounds": [
+      -4,
+      -64,
+      -4,
+      10,
+      -54,
+      10
+    ],
+    "steps": [
+      {
+        "action": "command",
+        "cmd": "tp @s 0.5 -60 0.5",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "clear @s",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "give @s cobblestone 4",
+        "ticks": 2
+      },
+      {
+        "action": "command",
+        "cmd": "fill -1 -60 -2 5 -58 5 minecraft:air",
+        "ticks": 2
+      },
+      {
+        "action": "place",
+        "x": 2,
+        "y": -60,
+        "z": 2,
+        "face": 3,
+        "slot": 0,
+        "ticks": 5
+      }
+    ],
+    "expect": {
+      "logged_in": true
+    }
+  }
+]
