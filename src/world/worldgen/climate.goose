@@ -175,3 +175,76 @@ fn select_biome_nearest(pts: const ClimatePoint[:], target: ClimateTarget, fallb
 fn is_valid_263_biome(biome_id: u8) -> bool {
     return biome_id < terrain::BIOME_COUNT;
 }
+
+// Exact Java 26.3 LinearCongruentialGenerator.next(seed, salt) & BiomeManager 3D Voronoi zoom.
+fn biome_lcg_next(seed: i64, salt: i64) -> i64 {
+    let s = (seed as! u64) * ((seed as! u64) * 6364136223846793005 + 1442695040888963407) + (salt as! u64);
+    return s as! i64;
+}
+
+fn biome_zoom_fiddle(seed: i64) -> f64 {
+    let shifted = seed >> 24;
+    var rem = shifted % 1024;
+    if rem < 0 { rem += 1024; }
+    return (rem / 1024.0 - 0.5) * 0.9;
+}
+
+fn biome_zoom_fiddled_dist(biome_seed: i64, qx: i32, qy: i32, qz: i32, fx: f64, fy: f64, fz: f64) -> f64 {
+    var s = biome_lcg_next(biome_seed, qx);
+    s = biome_lcg_next(s, qy);
+    s = biome_lcg_next(s, qz);
+    s = biome_lcg_next(s, qx);
+    s = biome_lcg_next(s, qy);
+    s = biome_lcg_next(s, qz);
+    let dx = fx + biome_zoom_fiddle(s);
+    s = biome_lcg_next(s, biome_seed);
+    let dy = fy + biome_zoom_fiddle(s);
+    s = biome_lcg_next(s, biome_seed);
+    let dz = fz + biome_zoom_fiddle(s);
+    return dx * dx + dy * dy + dz * dz;
+}
+
+struct QuartPos {
+    qx: i32 = 0,
+    qy: i32 = 0,
+    qz: i32 = 0,
+}
+
+// Exact Java 26.3 BiomeManager.getBiome quart-cell selector (Voronoi 3D zoom from block coords).
+fn biome_zoom_quart_coord(biome_seed: i64, bx: i32, by: i32, bz: i32) -> QuartPos {
+    let sx = bx - 2;
+    let sy = by - 2;
+    let sz = bz - 2;
+    let qx0 = sx >> 2;
+    let qy0 = sy >> 2;
+    let qz0 = sz >> 2;
+    let fx = ((sx & 3) as f64) / 4.0;
+    let fy = ((sy & 3) as f64) / 4.0;
+    let fz = ((sz & 3) as f64) / 4.0;
+    var best_mask: i32 = 0;
+    var best_dist: f64 = 1.0e30;
+    for mask in 8 {
+        let m = mask as i32;
+        let ox = (m & 4) >> 2;
+        let oy = (m & 2) >> 1;
+        let oz = m & 1;
+        let d = biome_zoom_fiddled_dist(
+            biome_seed,
+            qx0 + ox,
+            qy0 + oy,
+            qz0 + oz,
+            fx - ox,
+            fy - oy,
+            fz - oz,
+        );
+        if d < best_dist {
+            best_dist = d;
+            best_mask = m;
+        }
+    }
+    return QuartPos {
+        qx: qx0 + ((best_mask & 4) >> 2),
+        qy: qy0 + ((best_mask & 2) >> 1),
+        qz: qz0 + (best_mask & 1),
+    };
+}

@@ -35,6 +35,7 @@ const DF_SHIFT_B:              i32 = 17;
 const DF_SHIFTED_NOISE:        i32 = 18;
 const DF_SPLINE:               i32 = 19;
 const DF_WEIRD_SCALED_SAMPLER: i32 = 20;
+const DF_RANGE_CHOICE:         i32 = 21;
 
 const RARITY_TYPE1: i32 = 1;
 const RARITY_TYPE2: i32 = 2;
@@ -194,6 +195,24 @@ fn df_weird_scaled_sampler(g: DensityGraph&, input_node: i32, noise_id: i32, rar
     });
 }
 
+fn df_range_choice(
+    g:             DensityGraph&,
+    input_node:    i32,
+    min_inclusive: f32,
+    max_exclusive: f32,
+    when_in_range: i32,
+    when_out:      i32,
+) -> i32 {
+    return df_push(g, DensityNode {
+        kind: DF_RANGE_CHOICE,
+        a:    input_node,
+        b:    when_in_range,
+        c:    when_out,
+        f0:   min_inclusive,
+        f1:   max_exclusive,
+    });
+}
+
 fn rarity_mapper(rarity_type: i32, v: f32) -> f64 {
     if rarity_type == RARITY_TYPE1 {
         if v < -0.5 { return 0.75; }
@@ -314,6 +333,13 @@ recursive fn df_sample(g: DensityGraph, node_id: i32, x: i32, y: i32, z: i32) ->
         );
         let av = if nv < 0.0 { -nv } else { nv };
         return (r as f32) * av;
+    }
+    if k == DF_RANGE_CHOICE {
+        let v = df_sample(g, n.a, x, y, z);
+        if v >= n.f0 && v < n.f1 {
+            return df_sample(g, n.b, x, y, z);
+        }
+        return df_sample(g, n.c, x, y, z);
     }
     return 0.0;
 }

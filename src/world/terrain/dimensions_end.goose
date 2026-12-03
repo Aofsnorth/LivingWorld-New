@@ -229,7 +229,10 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             let z = lz as i32;
             let wx = cx * 16 + x;
             let wz = cz * 16 + z;
-            let dist = sqrt((wx * wx + wz * wz) as f64);
+            let wx64 = wx as i64;
+            let wz64 = wz as i64;
+            let r2_64 = wx64 * wx64 + wz64 * wz64;
+            let dist = sqrt(r2_64 as f64);
 
             var col_biome = BIOME_THE_END;
             if dist <= 64.0 {
@@ -279,14 +282,13 @@ fn generate_end(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                 }
 
                 // Central exit portal fountain at (0, 65, 0) with bedrock basin, pillar & wall_torch ring
-                let r2 = wx * wx + wz * wz;
-                if r2 <= 9 {
+                if r2_64 <= 9 {
                     let portal_y: i32 = 65;
                     if wx == 0 && wz == 0 {
                         for dy in 4 {
                             chunk::set_block_idx(c, chunk::block_index(x, portal_y + (dy as i32), z), blocks::BEDROCK);
                         }
-                    } else if r2 >= 5 {
+                    } else if r2_64 >= 5 {
                         chunk::set_block_idx(c, chunk::block_index(x, portal_y - 1, z), blocks::BEDROCK);
                         chunk::set_block_idx(c, chunk::block_index(x, portal_y, z), blocks::BEDROCK);
                     } else {
