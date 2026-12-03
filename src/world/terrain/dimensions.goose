@@ -72,9 +72,9 @@ fn generate_nether(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                 if y == 0 || y == 127 {
                     blk = blocks::BEDROCK;
                 } else if y < 5 || y > 122 {
-                    let roll = xoroshiro_next(prng) & 3;
+                    let roll = (xoroshiro_next(prng) % 5) as i32;
                     let dist_edge = if y < 5 { y } else { 127 - y };
-                    blk = if (roll as i32) >= dist_edge { blocks::BEDROCK } else { blocks::NETHERRACK };
+                    blk = if roll >= dist_edge { blocks::BEDROCK } else { blocks::NETHERRACK };
                 } else {
                     let n3 = value_noise_3d(seed + 419, wx * 0.035, y * 0.05, wz * 0.035) * 0.7 +
                              value_noise_3d(seed + 827, wx * 0.08, y * 0.08, wz * 0.08) * 0.3;

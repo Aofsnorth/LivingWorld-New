@@ -1,6 +1,6 @@
 # LivingWorld-New Project Risk Register (`D14` §23.1)
 
-- **Baseline Commit:** `2d33fde` (`staging/w8-batch1`)
+- **Baseline Commit:** `be4614c` (`main`)
 - **Last Verified:** `2026-12-03`
 
 | ID | Category | Risk Description | Likelihood | Impact | Severity | Owner | Mitigation & Current Status |

@@ -320,21 +320,29 @@ fn test_vitals_drowning_fall_straw_bed_and_iframes() {
     }
     assert(pmgr.players[idx].health == hp_before);
 
-    // Straw bed sleep, respawn point, and Java 26.3 times_slept_in_straw_bed stat
+    // Java 26.3 Straw Bed: sleeps without setting spawn point while incrementing times_slept_in_straw_bed
     let straw_bed_id = blocks::id_by_name("minecraft:straw_bed");
-    assert(straw_bed_id != blocks::AIR);
+    let red_bed_id = blocks::id_by_name("minecraft:red_bed");
+    assert(straw_bed_id != blocks::AIR && red_bed_id != blocks::AIR);
     assert(player::is_straw_bed_block(straw_bed_id));
-    // Daytime click sets respawn point without sleeping
+    assert(!player::is_straw_bed_block(red_bed_id));
+    // Daytime click on straw_bed does NOT set respawn point
     assert(!player::start_sleep(pmgr.players[idx], 10, 64, 12, straw_bed_id, false));
-    assert(pmgr.players[idx].has_respawn_point);
-    assert(abs(pmgr.players[idx].respawn_x - 10.5) < 0.001);
+    assert(!pmgr.players[idx].has_respawn_point);
     assert(pmgr.players[idx].times_slept_in_straw_bed == 0);
-    // Nighttime sleep increments times_slept_in_straw_bed
+    // Nighttime sleep on straw_bed increments times_slept_in_straw_bed without setting respawn point
     assert(player::start_sleep(pmgr.players[idx], 10, 64, 12, straw_bed_id, true));
     assert(pmgr.players[idx].sleeping && pmgr.players[idx].sleeping_in_straw_bed);
+    assert(!pmgr.players[idx].has_respawn_point);
     assert(pmgr.players[idx].times_slept_in_straw_bed == 1);
     player::wake_up(pmgr.players[idx]);
     assert(!pmgr.players[idx].sleeping);
+    player::respawn_at_spawn_or_bed(pmgr.players[idx], 0.0, 64.0, 0.0);
+    assert(abs(pmgr.players[idx].x - 0.0) < 0.001 && abs(pmgr.players[idx].z - 0.0) < 0.001);
+    // Regular colored bed sets respawn point even on daytime click
+    assert(!player::start_sleep(pmgr.players[idx], 10, 64, 12, red_bed_id, false));
+    assert(pmgr.players[idx].has_respawn_point);
+    assert(abs(pmgr.players[idx].respawn_x - 10.5) < 0.001);
     player::respawn_at_spawn_or_bed(pmgr.players[idx], 0.0, 64.0, 0.0);
     assert(abs(pmgr.players[idx].x - 10.5) < 0.001 && abs(pmgr.players[idx].z - 12.5) < 0.001);
 }

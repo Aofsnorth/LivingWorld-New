@@ -302,6 +302,16 @@ fn mount_passenger(bidx: i64, entity_eid: i32, origin: u8) -> bool {
     if g_boats[bidx].is_chest_boat || g_boats[bidx].second_passenger_id > 0 { return false; }
     if g_boats[bidx].passenger_id == entity_eid { return false; }
     g_boats[bidx].second_passenger_id = entity_eid;
+    push_event(SyncEvent {
+        kind:         EV_MOUNT,
+        origin:       origin,
+        entity_id:    g_boats[bidx].entity_id,
+        passenger_id: entity_eid,
+        x:            g_boats[bidx].x,
+        y:            g_boats[bidx].y,
+        z:            g_boats[bidx].z,
+        yaw:          g_boats[bidx].yaw,
+    });
     return true;
 }
 

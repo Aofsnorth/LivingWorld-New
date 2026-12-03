@@ -19,7 +19,7 @@
 | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` | `27000-27999` | 126 |
 | Squad 9: Fuzzing & Coverage Closure (Area 16) | `VER* (tools/docs only)` | `28000-28999` | 0 |
 | Squad 10: Server, Spatial & Perf (Area 15) | `PERF* / REL*` | `29000-29999` | 9 |
-| **Total** | — | — | **391** |
+| **Total** | — | — | **407** |
 
 *(Note: Squad 9 owns `tools/difftest/scenarios/**` and verification reports under `docs/`, so it holds `0` source files under `src/`.)*
 
@@ -47,6 +47,7 @@
 | `src/command/cmd_world.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/cmd_parity_player.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
 | `src/command/cmd_parity_store.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
+| `src/command/cmd_parity_ops.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
 | `src/command/cmd_parity_world.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
 | `src/command/cmd_world_blocks.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/cmd_world_border.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |

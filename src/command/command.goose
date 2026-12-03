@@ -16,4 +16,5 @@ import command.cmd_damage;
 import command.cmd_parity_store;
 import command.cmd_parity_player;
 import command.cmd_parity_world;
+import command.cmd_parity_ops;
 import command.dispatch;

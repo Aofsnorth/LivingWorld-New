@@ -173,12 +173,22 @@ _PLAY_CB_PACKET_NAMES_CACHE: dict[int, str] | None = None
 def _get_play_cb_packet_names() -> dict[int, str]:
     global _PLAY_CB_PACKET_NAMES_CACHE
     if _PLAY_CB_PACKET_NAMES_CACHE is None:
-        candidates = [
+        candidates = []
+        env_reports = os.environ.get("LW_JAVA_REPORTS_DIR", "").strip()
+        if env_reports:
+            candidates.append(os.path.join(env_reports, "packets.json"))
+        env_jar = os.environ.get("LW_JAVA_ORACLE_JAR", "").strip()
+        if env_jar:
+            candidates.append(
+                os.path.join(os.path.dirname(os.path.abspath(env_jar)), "generated", "reports", "packets.json")
+            )
+        candidates.extend([
             os.path.join(os.getcwd(), ".cache", "mc-26.3", "generated", "reports", "packets.json"),
             os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".cache", "mc-26.3", "generated", "reports", "packets.json")),
             os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", ".cache", "mc-26.3", "generated", "reports", "packets.json")),
             os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "..", ".cache", "mc-26.3", "generated", "reports", "packets.json")),
-        ]
+            os.path.join(tempfile.gettempdir(), "lw-oracle", "java-26.3", "generated", "reports", "packets.json"),
+        ])
         pkt_path = next((p for p in candidates if os.path.isfile(p)), "")
         if pkt_path:
             with open(pkt_path, "r", encoding="utf-8") as f:

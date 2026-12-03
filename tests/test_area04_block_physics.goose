@@ -8,6 +8,7 @@ import lw.gameplay.item;
 import lw.world.chunk;
 import lw.world.weather;
 import lw.world.world;
+import lw.world.terrain;
 import lw.world.fire;
 import lw.world.fluid;
 import lw.world.randomticks;
@@ -774,12 +775,56 @@ fn test_anvil_fall_damage_and_degrade_parity() {
     assert(dstore.items.len == drops_s1 + 1 && dstore.items[drops_s1].stack.item_id == chipped_item);
 }
 
+fn test_fire_target_humidity_border_parity() {
+    // Vanilla Java 26.3 FireBlock.tick Step 8 evaluates humidity at the target cell (nx, ny, nz).
+    // Across a Plains (chunk 0,0) / Jungle (chunk 1,0) border, fire at x=15 (Plains) spreading
+    // into x=16 (Jungle) takes the humid penalty, whereas fire at x=16 (Jungle) spreading into
+    // x=15 (Plains) does not.
+    var w = world::World {};
+    init_superflat_world(w, 26303);
+    let c_plains = world::find_chunk_dim(w, world::DIM_OVERWORLD, 0, 0);
+    let c_jungle = world::find_chunk_dim(w, world::DIM_OVERWORLD, 1, 0);
+    assert(c_plains >= 0 && c_jungle >= 0);
+    chunk::fill_biomes(w.chunks[c_plains], terrain::BIOME_PLAINS);
+    chunk::fill_biomes(w.chunks[c_jungle], terrain::BIOME_JUNGLE);
+    assert(!fire::is_humid_at(w, world::DIM_OVERWORLD, 15, 65, 8));
+    assert(fire::is_humid_at(w, world::DIM_OVERWORLD, 16, 65, 8));
+
+    let hay = blocks::id_by_name("minecraft:hay_block");
+    let f0 = fire::fire_state_id(0, false, false, false, false, false);
+    let rules = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
+    var players: fire::PlayerPos[>..]  = [];
+    var tnt_out: fire::IgnitedTnt[>..] = [];
+    w.difficulty = 2;
+    var plains_to_jungle: i32 = 0;
+    var jungle_to_plains: i32 = 0;
+    var r1 = fire::java_rng_from_seed(424242);
+    var r2 = fire::java_rng_from_seed(424242);
+    for _ in 200 {
+        world::set_block(w, 15, 64, 8, blocks::NETHERRACK);
+        world::set_block(w, 16, 64, 8, hay);
+        world::set_block(w, 15, 65, 8, f0);
+        world::set_block(w, 16, 65, 8, blocks::AIR);
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 15, 65, 8, r1, rules, players, tnt_out);
+        if fire::is_normal_fire(world::get_block(w, 16, 65, 8)) { plains_to_jungle++; }
+
+        world::set_block(w, 16, 64, 12, blocks::NETHERRACK);
+        world::set_block(w, 15, 64, 12, hay);
+        world::set_block(w, 16, 65, 12, f0);
+        world::set_block(w, 15, 65, 12, blocks::AIR);
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 16, 65, 12, r2, rules, players, tnt_out);
+        if fire::is_normal_fire(world::get_block(w, 15, 65, 12)) { jungle_to_plains++; }
+    }
+    assert(jungle_to_plains > plains_to_jungle);
+}
+
 fn run_all() {
     test_falling_blocks_parity();
     test_anvil_fall_damage_and_degrade_parity();
     test_fluid_flow_and_washing();
     test_fire_and_random_ticks();
     test_wilderness_bound_26_3_blocks_and_support();
+    test_fire_target_humidity_border_parity();
     print("[PASS] test_area04_block_physics");
 }
 

@@ -1820,6 +1820,52 @@ fn test_w18_t02_summon_all_vanilla_26_3_entities() {
     assert(command::dispatch("Steve", false, "/summon minecraft:command_block_minecart 0 64 0", w, pmgr, perms).ok);
 }
 
+fn test_w19_s06_java_26_3_commands_parity() {
+    var w = world::World { seed: 42 };
+    world::init(w, config::WorldConfig { world_type: "superflat" }, 42);
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    var perms = permission::Engine {};
+    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_OWNER);
+    command::g_parity_store.swing_events.clear();
+
+    // 1. Java 26.3 /item fill (fills empty slot only) and /item override
+    let r_fill1 = command::dispatch("Steve", false, "/item fill entity @s hotbar.0 with minecraft:diamond_sword 1", w, pmgr, perms);
+    assert(r_fill1.ok && r_fill1.arg_i32 == 1);
+    let sword_id = item::id_by_name("minecraft:diamond_sword");
+    let apple_id = item::id_by_name("minecraft:apple");
+    assert(pmgr.players[idx].inventory[0].item_id == sword_id);
+    let r_fill2 = command::dispatch("Steve", false, "/item fill entity @s hotbar.0 with minecraft:apple 4", w, pmgr, perms);
+    assert(r_fill2.ok && r_fill2.arg_i32 == 0);
+    assert(pmgr.players[idx].inventory[0].item_id == sword_id);
+    let r_ovr = command::dispatch("Steve", false, "/item override entity @s hotbar.0 with minecraft:apple 4", w, pmgr, perms);
+    assert(r_ovr.ok && r_ovr.arg_i32 == 1);
+    assert(pmgr.players[idx].inventory[0].item_id == apple_id && pmgr.players[idx].inventory[0].count == 4);
+
+    // 2. Java 26.3 /execute if|unless slots (exact slot, wildcard hotbar.*, empty slot)
+    let r_sl1 = command::dispatch("Steve", false, "/execute if slots entity @s hotbar.0 minecraft:apple run say has_apple", w, pmgr, perms);
+    assert(r_sl1.ok && r_sl1.action != command::CommandActionKind.None);
+    let r_sl2 = command::dispatch("Steve", false, "/execute if slots entity @s hotbar.* minecraft:apple run say any_hotbar", w, pmgr, perms);
+    assert(r_sl2.ok && r_sl2.action != command::CommandActionKind.None);
+    let r_sl3 = command::dispatch("Steve", false, "/execute unless slots entity @s hotbar.1 * run say slot1_empty", w, pmgr, perms);
+    assert(r_sl3.ok && r_sl3.action != command::CommandActionKind.None);
+    let r_sl4 = command::dispatch("Steve", false, "/execute if slots entity @s hotbar.0 minecraft:diamond_sword run say no_sword", w, pmgr, perms);
+    assert(r_sl4.action == command::CommandActionKind.None);
+
+    // 3. Guard against short /execute if score args (no OOB panic)
+    let r_bad_score = command::dispatch("Steve", false, "/execute if score @s obj", w, pmgr, perms);
+    assert(!r_bad_score.ok);
+
+    // 4. Java 26.3 /swing optional duration/animation does NOT reset attack cooldown
+    pmgr.players[idx].attack_ticks = 17;
+    let r_sw = command::dispatch("Steve", false, "/swing @s mainhand 12 stab", w, pmgr, perms);
+    assert(r_sw.ok && command::g_parity_store.swing_events.len == 1);
+    assert(command::g_parity_store.swing_events[0].duration_ticks == 12);
+    assert(pmgr.players[idx].attack_ticks == 17);
+    let r_sw_bad = command::dispatch("Steve", false, "/swing @s mainhand 0", w, pmgr, perms);
+    assert(!r_sw_bad.ok);
+}
+
 fn run_all() {
     test_parser_coords_and_target_selectors();
     test_gamerules_vanilla_26_3();
@@ -1839,6 +1885,7 @@ fn run_all() {
     test_w14_cmd_cap_unpublish_and_root_children_128();
     test_w13_p10_entity_cmd_parity();
     test_w18_t01_long_token_args();
+    test_w19_s06_java_26_3_commands_parity();
     print("[PASS] test_area11_commands");
 }
 

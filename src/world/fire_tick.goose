@@ -424,7 +424,7 @@ fn tick_fire_block(
                         let enc = max_neighbor_encouragement(w, dim, nx, ny, nz);
                         if enc > 0 {
                             var spread_chance = (enc + 40 + w.difficulty * 7) / (age + 30);
-                            if humid { spread_chance /= 2; }
+                            if is_humid_at(w, dim, nx, ny, nz) { spread_chance /= 2; }
                             if spread_chance > 0
                                 && java_rng_next_int(r, threshold) <= spread_chance
                                 && (!is_raining_world || !is_near_rain(w, dim, nx, ny, nz)) {

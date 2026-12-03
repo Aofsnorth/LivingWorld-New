@@ -62,8 +62,10 @@ struct TriggerAccess {
 }
 
 struct SwingCmdEvent {
-    target: u8[..32] = "",
-    hand:   u8[..16] = "mainhand",
+    target:         u8[..32] = "",
+    hand:           u8[..16] = "mainhand",
+    duration_ticks: i32      = 6,
+    animation:      u8[..32] = "",
 }
 
 struct DialogCmdEvent {

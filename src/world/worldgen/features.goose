@@ -30,12 +30,19 @@ fn sample_uniform_height(r: LegacyRandom&, min_y: i32, max_y: i32) -> i32 {
     return min_y + legacy_next_int_bound(r, max_y - min_y + 1);
 }
 
-fn sample_triangle_height(r: LegacyRandom&, min_y: i32, max_y: i32) -> i32 {
+fn sample_trapezoid_height(r: LegacyRandom&, min_y: i32, max_y: i32, plateau: i32) -> i32 {
     if min_y >= max_y { return min_y; }
     let range = max_y - min_y;
-    let half_a = range / 2;
-    let half_b = range - half_a;
-    return min_y + legacy_next_int_bound(r, half_a + 1) + legacy_next_int_bound(r, half_b + 1);
+    if range <= plateau {
+        return min_y + legacy_next_int_bound(r, range + 1);
+    }
+    let slope = (range - plateau) / 2;
+    let span = range - slope;
+    return min_y + legacy_next_int_bound(r, span + 1) + legacy_next_int_bound(r, slope + 1);
+}
+
+fn sample_triangle_height(r: LegacyRandom&, min_y: i32, max_y: i32) -> i32 {
+    return sample_trapezoid_height(r, min_y, max_y, 0);
 }
 
 // Exact Java 26.3 OreFeature.shouldSkipAirCheck(random, discardChanceOnAirExposure).

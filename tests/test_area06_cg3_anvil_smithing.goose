@@ -23,5 +23,20 @@ fn main() {
     var r = rng { 42 };
     assert(!container::anvil_should_damage(true, r));
 
+    // W19-S04: grindstone keeps enchanted_book when a curse remains; netherite upgrade supports diamond_spear
+    let ebk = item::id_by_name("minecraft:enchanted_book");
+    var cursed_bk_ench = enchant::EnchantSet {};
+    let _ = enchant::set_enchant(cursed_bk_ench, enchant::ENCH_SHARPNESS, 2);
+    let _ = enchant::set_enchant(cursed_bk_ench, enchant::ENCH_BINDING_CURSE, 1);
+    let gs = container::grindstone_process(item::ItemStack { item_id: ebk, count: 1 }, cursed_bk_ench, item::empty_stack(), empty_e, r);
+    assert(gs.ok && gs.output.item_id == ebk);
+    assert(enchant::has_enchant(gs.enchants, enchant::ENCH_BINDING_CURSE));
+    assert(!enchant::has_enchant(gs.enchants, enchant::ENCH_SHARPNESS));
+    let d_spear = item::id_by_name("minecraft:diamond_spear");
+    let n_spear = item::id_by_name("minecraft:netherite_spear");
+    if d_spear != item::ITEM_AIR && n_spear != item::ITEM_AIR {
+        assert(container::netherite_upgrade_target(d_spear) == n_spear);
+    }
+
     print("[PASS] test_area06_cg3_anvil_smithing\n");
 }

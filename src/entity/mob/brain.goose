@@ -15,6 +15,7 @@ import entity.player;
 import entity.spatial;
 import entity.pathfind;
 import entity.sound;
+import entity.piglin;
 import entity.mob.types;
 import entity.mob.registry;
 import entity.mob.lifecycle;
@@ -148,6 +149,45 @@ fn tick_single_mob_with_scratch(
         if m.age_ticks >= 0 {
             m.age_ticks = 0;
             m.baby = false;
+        }
+    }
+    if m.species == MOB_PIGLIN && !m.baby {
+        if m.admiring_gold {
+            var ps = piglin::PiglinState {
+                id:            m.entity_id,
+                x:             m.x,
+                y:             m.y,
+                z:             m.z,
+                is_baby:       m.baby,
+                admiring_gold: m.admiring_gold,
+                admire_ticks:  m.admire_ticks,
+                barters_done:  m.barters_done,
+            };
+            let br, bartered = piglin::tick_piglin(ps, r);
+            m.admiring_gold = ps.admiring_gold;
+            m.admire_ticks = ps.admire_ticks;
+            m.barters_done = ps.barters_done;
+            if bartered {
+                if s.pending_barters.len >= MAX_QUEUE_LEN { s.pending_barters.clear(); }
+                s.pending_barters.push(QueuedBarter {
+                    mob_id:                  m.entity_id,
+                    x:                       m.x,
+                    y:                       m.y,
+                    z:                       m.z,
+                    item_id:                 br.item_id,
+                    count:                   br.count,
+                    is_fire_resistance:      br.is_fire_resistance,
+                    is_soul_speed_enchanted: br.is_soul_speed_enchanted,
+                });
+            }
+        }
+        if piglin::tick_nether_zombification(m.zombify_ticks, m.dim == world::DIM_NETHER, m.immune_zombify) {
+            m.species = MOB_ZOMBIFIED_PIGLIN;
+            m.kind = MobKind.Zombie;
+            m.max_health = 20.0;
+            if m.health > 20.0 { m.health = 20.0; }
+            m.admiring_gold = false;
+            m.admire_ticks = 0;
         }
     }
 

@@ -322,6 +322,12 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
     c.cx = cx;
     c.cz = cz;
     chunk::clear_blocks(c);
+    let ds_diamond_raw = blocks::id_by_name("minecraft:deepslate_diamond_ore");
+    let ds_diamond = if ds_diamond_raw != blocks::AIR { ds_diamond_raw } else { blocks::DIAMOND_ORE };
+    let ds_gold_raw = blocks::id_by_name("minecraft:deepslate_gold_ore");
+    let ds_gold = if ds_gold_raw != blocks::AIR { ds_gold_raw } else { blocks::GOLD_ORE };
+    let ds_iron_raw = blocks::id_by_name("minecraft:deepslate_iron_ore");
+    let ds_iron = if ds_iron_raw != blocks::AIR { ds_iron_raw } else { blocks::IRON_ORE };
 
     for lz in 16 {
         for lx in 16 {
@@ -341,7 +347,7 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                 var blk = blocks::STONE;
                 if y == chunk::MIN_Y {
                     blk = blocks::BEDROCK;
-                } else if y < chunk::MIN_Y + 4 && (hash2d(seed + y, wx, wz) & 3) == 0 {
+                } else if y < chunk::MIN_Y + 5 && ((hash3d(seed + 13, wx, y, wz) % 5) as i32) >= (y - chunk::MIN_Y) {
                     blk = blocks::BEDROCK;
                 } else if y < h - 3 && y > chunk::MIN_Y + 4 {
                     let c1 = value_noise_3d(seed + 777, wx * 0.045, y * 0.06, wz * 0.045);
@@ -352,9 +358,9 @@ fn generate_overworld_fallback(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
                 }
 
                 if blk == blocks::STONE {
-                    if y < 0 {
+                    if y < 0 || (y < 8 && ((hash3d(seed + 29, wx, y, wz) & 7) as i32) >= y) {
                         let oh = hash3d(seed + 31, wx, y, wz) & 255;
-                        if oh == 0 && y < -16 { blk = blocks::DIAMOND_ORE; } else if oh < 4 { blk = blocks::GOLD_ORE; } else if oh < 10 { blk = blocks::IRON_ORE; } else { blk = blocks::DEEPSLATE; }
+                        if oh == 0 && y < -16 { blk = ds_diamond; } else if oh < 4 && y < 0 { blk = ds_gold; } else if oh < 10 && y < 0 { blk = ds_iron; } else { blk = blocks::DEEPSLATE; }
                     } else if y == h {
                         if biome == BIOME_DESERT || biome == BIOME_BEACH {
                             blk = blocks::SAND;

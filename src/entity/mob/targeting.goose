@@ -7,6 +7,7 @@ import gameplay.item;
 import world.world;
 import entity.player;
 import entity.sound;
+import entity.piglin;
 import entity.mob.types;
 import entity.mob.registry;
 import entity.mob.lifecycle;
@@ -22,6 +23,11 @@ fn is_valid_combat_target(p: player::Player&) -> bool {
 fn is_spider_bright_daylight(m: MobEntity&, def: MobDef, w: world::World&, is_day: bool) -> bool {
     if !def.aggressive_at_night || !is_day { return false; }
     return is_sky_exposed(w, m.x, m.y, m.z);
+}
+
+fn player_wearing_gold_for_piglin(p: player::Player&) -> bool {
+    if player::wearing_gold(p) { return true; }
+    return piglin::is_wearing_gold_armor(p.inventory[player::SLOT_HELMET].item_id, p.inventory[player::SLOT_CHESTPLATE].item_id, p.inventory[player::SLOT_LEGGINGS].item_id, p.inventory[player::SLOT_BOOTS].item_id);
 }
 
 // Enderman gaze sensor: returns player index if a survival/adventure player (without carved pumpkin)
@@ -172,6 +178,10 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
             m.target_entity_id = -1;
             return -1;
         }
+        if def.aggressive_unless_gold && (m.baby || m.admiring_gold) && !m.provoked {
+            m.target_entity_id = -1;
+            return -1;
+        }
 
         // Keep existing valid target if within follow_range + 4 and either visible or within unseen memory TTL (60t)
         if m.target_entity_id >= 0 {
@@ -179,7 +189,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
             if cur_idx >= 0 && cur_idx < pmgr.players.len {
                 let cp .= pmgr.players[cur_idx];
                 if is_valid_combat_target(cp) {
-                    let keep_gold_ok = !def.aggressive_unless_gold || !player::wearing_gold(cp) || m.provoked;
+                    let keep_gold_ok = !def.aggressive_unless_gold || !player_wearing_gold_for_piglin(cp) || m.provoked;
                     let dx = cp.x - m.x;
                     let dz = cp.z - m.z;
                     let max_r = def.follow_range + 4.0;
@@ -221,7 +231,7 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
             if i >= pmgr.players.len { break; }
             let p .= pmgr.players[i];
             if !is_valid_combat_target(p) { continue; }
-            if def.aggressive_unless_gold && player::wearing_gold(p) && !m.provoked {
+            if def.aggressive_unless_gold && player_wearing_gold_for_piglin(p) && !m.provoked {
                 continue;
             }
             var mod: f64 = 1.0;

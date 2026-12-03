@@ -275,6 +275,21 @@ fn storage_block_for_9(mat: u16) -> u16 {
     return item::ITEM_AIR;
 }
 
+// Vanilla container remainder item left behind in a crafting slot (e.g., milk_bucket -> bucket, honey_bottle -> glass_bottle).
+fn crafting_remaining_item(item_id: u16) -> u16 {
+    if item_id == item::ITEM_AIR { return item::ITEM_AIR; }
+    var name: u8[>..] = [];
+    item::append_name(item_id, name);
+    if name == "minecraft:milk_bucket" || name == "minecraft:water_bucket"
+        || name == "minecraft:lava_bucket" || name == "minecraft:powder_snow_bucket" {
+        return item::id_by_name("minecraft:bucket");
+    }
+    if name == "minecraft:honey_bottle" || name == "minecraft:dragon_breath" {
+        return item::id_by_name("minecraft:glass_bottle");
+    }
+    return item::ITEM_AIR;
+}
+
 fn unpack_storage_block(blk: u16) -> u16 {
     if is_named(blk, "minecraft:iron_block") { return item::ITEM_IRON_INGOT; }
     if is_named(blk, "minecraft:gold_block") { return item::ITEM_GOLD_INGOT; }
