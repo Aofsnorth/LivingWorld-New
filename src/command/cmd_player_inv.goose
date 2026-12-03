@@ -404,11 +404,13 @@ fn dispatch_player_inv(
         return true;
     }
 
-    // --- /item replace entity <targets> <slot> with <item> [count] ------------------
+    // --- /item <replace|override|fill> entity <targets> <slot> with <item> [count] --
     if cmd == "item" {
         if !check_perm_level(sender, is_console, perms, "item", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "item"); return true; }
-        if nargs < 6 || lower_copy32(args.tokens[1]) != "replace" || lower_copy32(args.tokens[2]) != "entity" || lower_copy32(args.tokens[5]) != "with" {
-            return fail_cmd(res, "Usage: /item replace entity <targets> <slot> with <item> [count]");
+        let mode = if nargs >= 1 { lower_copy32(args.tokens[1]) } else { lower_copy32("") };
+        let valid_mode = mode == "replace" || mode == "override" || mode == "fill";
+        if nargs < 6 || !valid_mode || lower_copy32(args.tokens[2]) != "entity" || lower_copy32(args.tokens[5]) != "with" {
+            return fail_cmd(res, "Usage: /item <replace|override|fill> entity <targets> <slot> with <item> [count]");
         }
         let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[3]);
         if !ok_sel || targets.indices.len == 0 {
@@ -430,16 +432,25 @@ fn dispatch_player_inv(
             }
             cnt = parsed;
         }
+        var modified: i32 = 0;
         for pidx in targets.indices {
             let idx_slot = if slot_idx < 0 { pmgr.players[pidx].selected_slot as i64 } else { slot_idx };
+            if mode == "fill" {
+                let cur = pmgr.players[pidx].inventory[idx_slot];
+                if cur.item_id != item::ITEM_AIR && cur.count > 0 {
+                    continue;
+                }
+            }
             pmgr.players[pidx].inventory[idx_slot] = item::ItemStack { item_id: iid, count: cnt as u8 };
+            modified++;
         }
         res.action = CommandActionKind.GiveItem;
         set_target(res, pmgr.players[targets.indices[0]].username);
         res.block_id = iid;
-        res.arg_i32 = targets.indices.len as i32;
+        res.arg_i32 = modified;
         var buf: u8[>..] = [];
-        format(buf, "Replaced slot ", args.tokens[4], " on ", targets.indices.len, " player(s)");
+        let verb: const u8[:] = if mode == "fill" { "Filled" } else if mode == "override" { "Overrode" } else { "Replaced" };
+        format(buf, verb, " slot ", args.tokens[4], " on ", modified, " player(s)");
         set_out(res, buf);
         return true;
     }

@@ -6,6 +6,7 @@ import std;
 import math;
 import core.config;
 import gameplay.blocks;
+import gameplay.item;
 import gameplay.permission;
 import world.world;
 import entity.player;
@@ -15,10 +16,12 @@ import command.selector;
 import command.cmd_admin;
 import command.cmd_world;
 import command.cmd_player;
+import command.cmd_player_inv;
 import command.cmd_player_meta;
 import command.cmd_damage;
 import command.cmd_parity_player;
 import command.cmd_parity_world;
+import command.cmd_parity_ops;
 
 // =============================================================================
 // Lightweight Command-Layer Scoreboard Store (for /execute if score & store)
@@ -218,6 +221,7 @@ fn dispatch_inner(
     if dispatch_damage(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     if dispatch_parity_player(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     if dispatch_parity_world(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
+    if dispatch_parity_ops(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     return false;
 }
 
@@ -293,6 +297,57 @@ fn build_run_args(args: ArgList&, run_idx: i64, ctx: ExecuteContext&) -> ArgList
         i++;
     }
     return out, true;
+}
+
+fn slot_matches_item(st: item::ItemStack, match_any: bool, want_air: bool, want_id: u16) -> bool {
+    if match_any { return st.item_id != item::ITEM_AIR && st.count > 0; }
+    if want_air { return st.item_id == item::ITEM_AIR || st.count == 0; }
+    return st.item_id == want_id && st.count > 0;
+}
+
+fn eval_player_slots_cond(p: player::Player&, slot_tok: const u8[:], item_tok: const u8[:]) -> bool, bool {
+    let match_any = item_tok == "*";
+    var want_air = false;
+    var want_id: u16 = item::ITEM_AIR;
+    if !match_any {
+        let item_lc = lower_copy96(strip_item_components(item_tok));
+        let stripped = strip_minecraft_prefix(item_lc);
+        if stripped == "air" {
+            want_air = true;
+        } else {
+            want_id = item::id_by_name(item_lc);
+            if want_id == item::ITEM_AIR { return false, false; }
+        }
+    }
+    let sp = lower_copy32(slot_tok);
+    if sp == "hotbar.*" {
+        for i in 9 { if slot_matches_item(p.inventory[i], match_any, want_air, want_id) { return true, true; } }
+        return false, true;
+    }
+    if sp == "inventory.*" {
+        for i in 27 { if slot_matches_item(p.inventory[9 + i], match_any, want_air, want_id) { return true, true; } }
+        return false, true;
+    }
+    if sp == "armor.*" {
+        if slot_matches_item(p.inventory[player::SLOT_BOOTS], match_any, want_air, want_id) { return true, true; }
+        if slot_matches_item(p.inventory[player::SLOT_LEGGINGS], match_any, want_air, want_id) { return true, true; }
+        if slot_matches_item(p.inventory[player::SLOT_CHESTPLATE], match_any, want_air, want_id) { return true, true; }
+        if slot_matches_item(p.inventory[player::SLOT_HELMET], match_any, want_air, want_id) { return true, true; }
+        return false, true;
+    }
+    if sp == "weapon.*" {
+        if slot_matches_item(p.inventory[p.selected_slot as i64], match_any, want_air, want_id) { return true, true; }
+        if slot_matches_item(p.inventory[player::SLOT_OFFHAND], match_any, want_air, want_id) { return true, true; }
+        return false, true;
+    }
+    if sp == "container.*" || sp == "*" {
+        for i in player::INVENTORY_SIZE { if slot_matches_item(p.inventory[i], match_any, want_air, want_id) { return true, true; } }
+        return false, true;
+    }
+    let sidx, ok_s = resolve_item_slot_name(slot_tok);
+    if !ok_s { return false, false; }
+    let real_idx = if sidx < 0 { p.selected_slot as i64 } else { sidx };
+    return slot_matches_item(p.inventory[real_idx], match_any, want_air, want_id), true;
 }
 
 fn eval_execute_if_unless(
@@ -402,7 +457,7 @@ fn eval_execute_if_unless(
     }
 
     if cond == "score" {
-        if idx + 5 >= args.tokens.len { let _ = fail_cmd(res, "Usage: if|unless score <target> <obj> (<|<=|=|>=|> <src> <srcObj> | matches <range>)"); }
+        if idx + 5 >= args.tokens.len { let _ = fail_cmd(res, "Usage: if|unless score <target> <obj> (<|<=|=|>=|> <src> <srcObj> | matches <range>)"); return false; }
         let t_tok = args.tokens[idx + 2];
         let t_obj = args.tokens[idx + 3];
         let op = lower_copy32(args.tokens[idx + 4]);
@@ -464,6 +519,40 @@ fn eval_execute_if_unless(
         }
         ctxs = next;
         idx += 7;
+        return true;
+    }
+
+    if cond == "slots" {
+        if idx + 5 >= args.tokens.len {
+            let _ = fail_cmd(res, "Usage: if|unless slots entity <targets> <slots> <item_predicate>");
+            return false;
+        }
+        if lower_copy32(args.tokens[idx + 2]) != "entity" {
+            let _ = fail_cmd(res, "Expected 'entity' in /execute if|unless slots");
+            return false;
+        }
+        let tgt_tok = args.tokens[idx + 3];
+        let slot_tok = args.tokens[idx + 4];
+        let item_tok = args.tokens[idx + 5];
+        var next: ExecuteContext[..64] = [];
+        for c in ctxs {
+            let tgts, ok_t = resolve_targets_at(pmgr, c.sender, tgt_tok, c.x, c.y, c.z);
+            if !ok_t { let _ = fail_cmd(res, "Invalid entity selector in /execute if|unless slots"); return false; }
+            var matched = false;
+            for ti in tgts.indices {
+                let hit, valid = eval_player_slots_cond(pmgr.players[ti], slot_tok, item_tok);
+                if !valid { let _ = fail_cmd(res, "Invalid slot or item predicate in /execute if|unless slots"); return false; }
+                if hit { matched = true; break; }
+            }
+            let pass = if negate { !matched } else { matched };
+            if pass {
+                next.push(c);
+            } else if c.store_mode != EXEC_STORE_NONE {
+                set_score(c.store_tgt, c.store_obj, 0);
+            }
+        }
+        ctxs = next;
+        idx += 6;
         return true;
     }
 
