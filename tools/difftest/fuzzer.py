@@ -470,8 +470,9 @@ def _build_isolation_reset_commands(spawn_y: int) -> list[str]:
         "xp set @s 0 levels",
         "xp set @s 0 points",
         f"tp @s 0.5 {spawn_y} 0.5",
-        f"fill -12 {spawn_y} -12 12 {spawn_y + 2} 12 minecraft:air",
+        f"fill -12 {spawn_y} -12 12 {spawn_y + 8} 12 minecraft:air",
         f"fill -12 {spawn_y - 1} -12 12 {spawn_y - 1} 12 minecraft:grass_block",
+        f"fill -12 {spawn_y - 2} -12 12 {spawn_y - 2} 12 minecraft:dirt",
         "kill @e[type=!player,distance=..32]",
         "time set day",
         "weather clear",
@@ -945,7 +946,8 @@ def main() -> None:
             if (
                 len(reset_cmds) < 6
                 or "clear @s" not in reset_cmds
-                or "fill -12 -60 -12 12 -58 12 minecraft:air" not in reset_cmds
+                or "fill -12 -60 -12 12 -52 12 minecraft:air" not in reset_cmds
+                or "fill -12 -61 -12 12 -61 12 minecraft:grass_block" not in reset_cmds
                 or "fill -12 -62 -12 12 -62 12 minecraft:dirt" not in reset_cmds
             ):
                 raise RuntimeError("Isolation reset command self-check failed")
