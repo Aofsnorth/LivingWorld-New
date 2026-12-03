@@ -284,7 +284,7 @@ fn handle_container_close(
 ) {
     // Return any held cursor, crafting grid, or enchanting table items back to player inventory,
     // dropping exact leftovers into the world when full, and explicitly clear client cursor/crafting slots.
-    let p_cl = pmgr.players[c.player_idx];
+    let p_cl .= pmgr.players[c.player_idx];
     if !item::is_empty(c.cursor) {
         let rem = player::give_item_remainder(pmgr.players[c.player_idx], c.cursor);
         if rem > 0 {
@@ -345,7 +345,7 @@ fn handle_set_creative_slot(
     };
     if wslot == -1 {
         if !item::is_empty(stack) {
-            let p = pmgr.players[c.player_idx];
+            let p .= pmgr.players[c.player_idx];
             let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, stack);
         }
     } else {
@@ -446,7 +446,7 @@ fn handle_brewing_stand_container_click(
             if !item::is_empty(st) {
                 let dcnt: u8 = if button == 1 || st.count <= 1 { st.count } else { 1 };
                 let dstack = item::ItemStack { item_id: st.item_id, count: dcnt, durability: st.durability };
-                let p = pmgr.players[c.player_idx];
+                let p .= pmgr.players[c.player_idx];
                 let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                 if dcnt >= st.count {
                     g_java_brewing_stands[bidx].bottle_items[bi] = item::empty_stack();

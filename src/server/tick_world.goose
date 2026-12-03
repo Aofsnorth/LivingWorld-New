@@ -163,23 +163,23 @@ fn dispatch_anvil_impacts(
         crossplay::broadcast_anvil_impact_sound(java_srv, rt.bedrock_srv, imp.x, imp.y, imp.z, imp.destroyed);
         if imp.damage <= 0.0 { continue; }
         for pi in players.players.len {
-            let p = players.players[pi];
+            let p .= players.players[pi];
             if !p.online || !p.alive || p.gamemode == 1 || p.gamemode == 3 { continue; }
             if p.x >= imp.x - 0.3 && p.x <= imp.x + 1.3 && p.z >= imp.z - 0.3 && p.z <= imp.z + 1.3 && p.y >= imp.y - 1.8 && p.y <= imp.y + 1.1 {
-                let has_helmet = !item::is_empty(players.players[pi].inventory[player::SLOT_HELMET]);
+                let has_helmet = !item::is_empty(p.inventory[player::SLOT_HELMET]);
                 let dmg, helm_loss = falling::anvil_helmet_mitigation(imp.damage, has_helmet);
                 if helm_loss > 0 {
-                    let _ = item::damage_tool(players.players[pi].inventory[player::SLOT_HELMET], helm_loss as u16);
+                    let _ = item::damage_tool(p.inventory[player::SLOT_HELMET], helm_loss as u16);
                 }
-                let died = player::apply_env_damage(players.players[pi], dmg as f32, "falling_anvil", false);
-                if players.players[pi].edition == version::Edition.Java {
+                let died = player::apply_env_damage(p, dmg as f32, "falling_anvil", false);
+                if p.edition == version::Edition.Java {
                     if died {
                         java_proto::sync_player_env_fatal_damage(java_srv, players, pi, "falling_anvil");
                     } else {
                         java_proto::sync_player_contact_damage(java_srv, players, pi, "falling_anvil");
                     }
                 } else {
-                    players.players[pi].pending_hurt = true;
+                    p.pending_hurt = true;
                 }
             }
         }
@@ -281,12 +281,18 @@ fn tick_entities_phase(
         w.block_changes.clear();
     }
     if has_online {
-        crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
+        var need_combat_sync = false;
         for &p in players.players {
+            if p.online && (p.pending_kb || p.pending_hurt || p.pending_crit || p.pending_shield_block) {
+                need_combat_sync = true;
+            }
             if p.pending_death_msg.len > 0 {
                 crossplay::broadcast_system_message(java_srv, rt.bedrock_srv, p.pending_death_msg);
                 p.pending_death_msg.clear();
             }
+        }
+        if need_combat_sync {
+            crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
         }
     }
     if has_online && rt.cfg.world.spawn_mobs && (rt.ticks_executed % MOB_SPAWN_PERIOD_TICKS) == MOB_SPAWN_PHASE && (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {

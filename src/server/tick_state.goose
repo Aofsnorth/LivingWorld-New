@@ -3,6 +3,7 @@ namespace server;
 
 import std;
 import core.config;
+import core.version;
 import world.world;
 import world.fire;
 import world.randomticks;
@@ -44,6 +45,7 @@ const AUTOSAVE_MAX_CHUNKS_TICK: i64 = 4;
 const AUTOSAVE_BUDGET_NS:       i64 = 4000000; // 4 ms per tick incremental autosave budget
 const EVICT_MAX_CHUNKS_TICK:    i64 = 4;
 const EVICT_BUDGET_NS:          i64 = 4000000; // 4 ms per tick incremental eviction budget
+const BEDROCK_IDLE_POLL_PERIOD: i64 = 4;       // poll idle Bedrock UDP/NetherNet at 5 Hz when 0 peers connected
 
 var g_cracks = crack::Tracker {};
 var g_falling = falling::Store {};
@@ -81,6 +83,7 @@ struct Runtime {
     evict_pending:      bool                  = false,
     autosave_pending:   bool                  = false,
     autosave_saved_acc: i64                   = 0,
+    last_online_count:  i32                   = 0,
 }
 
 fn record_tick_work(rt: Runtime&, work_ns: i64) {
@@ -110,6 +113,24 @@ fn count_online_players(players: player::Manager&) -> i32 {
         if p.online { count++; }
     }
     return count;
+}
+
+fn scan_player_presence(players: player::Manager&) -> i32, bool, bool {
+    var count: i32 = 0;
+    var has_bedrock = false;
+    var has_combat = false;
+    for &p in players.players {
+        if p.edition == version::Edition.Bedrock {
+            has_bedrock = true;
+        }
+        if p.online {
+            count++;
+            if p.pending_kb || p.pending_hurt || p.pending_crit || p.pending_shield_block {
+                has_combat = true;
+            }
+        }
+    }
+    return count, has_bedrock, has_combat;
 }
 
 fn save_all_players(rt: Runtime&, players: player::Manager&) {

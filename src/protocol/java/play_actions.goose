@@ -25,6 +25,8 @@ import protocol.java.play_actions_vehicles;
 
 const CLIENT_CMD_PERFORM_RESPAWN: i32 = 0;
 
+var g_pa_pkt: u8[>..] = [];
+
 fn handle_play_actions(
     s:          Server&,
     c:          JavaConn&,
@@ -37,7 +39,23 @@ fn handle_play_actions(
     mobs:       mob::Store&,
     containers: container::Store&,
 ) {
-    if pid == java_packets::SB_PLAY_CONTAINER_CLOSE {
+    if pid == java_packets::SB_PLAY_KEEP_ALIVE {
+        c.keep_alive_tick = s.tick_count;
+    } else if pid == java_packets::SB_PLAY_SET_HELD {
+        let pidx = c.player_idx;
+        if pidx < 0 || pidx >= pmgr.players.len { return; }
+        let slot, ok = binary::read_i16be(payload, 0);
+        if ok && slot >= 0 && slot < player::HOTBAR_SIZE {
+            let p .= pmgr.players[pidx];
+            if p.selected_slot != slot as u8 {
+                p.attack_ticks = -1;
+            }
+            p.selected_slot = slot as u8;
+            g_pa_pkt.clear();
+            java_packets::encode_set_equipment(g_pa_pkt, p.entity_id, 0, p.inventory[slot as i64]);
+            broadcast_play_except(s, c.fd, g_pa_pkt);
+        }
+    } else if pid == java_packets::SB_PLAY_CONTAINER_CLOSE {
         close_open_barrel_for_conn(s, c, w);
         handle_container_close(c, pmgr, drop_store);
     } else if pid == java_packets::SB_PLAY_CONTAINER_BTN_CLICK {
@@ -57,20 +75,11 @@ fn handle_play_actions(
     } else if pid == java_packets::SB_PLAY_PUNCH {
         handle_java_punch(s, c, payload, pmgr);
     } else if pid == java_packets::SB_PLAY_CLIENT_CMD {
+        let pidx = c.player_idx;
+        if pidx < 0 || pidx >= pmgr.players.len { return; }
         let action, _, ok = codec::read_i32(payload, 0);
-        if ok && action == CLIENT_CMD_PERFORM_RESPAWN && (!pmgr.players[c.player_idx].alive || pmgr.players[c.player_idx].health <= 0.0) {
+        if ok && action == CLIENT_CMD_PERFORM_RESPAWN && (!pmgr.players[pidx].alive || pmgr.players[pidx].health <= 0.0) {
             begin_player_respawn(s, c, w, pmgr, perms);
-        }
-    } else if pid == java_packets::SB_PLAY_SET_HELD {
-        let slot, ok = binary::read_i16be(payload, 0);
-        if ok && slot >= 0 && slot < player::HOTBAR_SIZE {
-            if pmgr.players[c.player_idx].selected_slot != slot as u8 {
-                pmgr.players[c.player_idx].attack_ticks = -1;
-            }
-            pmgr.players[c.player_idx].selected_slot = slot as u8;
-            var eq: u8[>..] = [];
-            java_packets::encode_set_equipment(eq, pmgr.players[c.player_idx].entity_id, 0, pmgr.players[c.player_idx].inventory[slot as i64]);
-            broadcast_play_except(s, c.fd, eq);
         }
     } else if pid == java_packets::SB_PLAY_INTERACT {
         handle_java_entity_interact(s, c, payload, pmgr, mobs);
@@ -82,8 +91,6 @@ fn handle_play_actions(
         handle_java_vehicle_input(s, c, payload, w, pmgr, mobs);
     } else if pid == java_packets::SB_PLAY_PICK_ITEM_FROM_BLOCK {
         handle_java_pick_block(s, c, payload, w, pmgr);
-    } else if pid == java_packets::SB_PLAY_KEEP_ALIVE {
-        c.keep_alive_tick = s.tick_count;
     }
 }
 
@@ -117,9 +124,7 @@ fn handle_java_pick_block(
     let bx, by, bz = codec::unpack_pos(packed);
     let blk = world::get_block(w, bx, by, bz);
     if blocks::is_air(blk) { return; }
-    var bname: u8[>..] = [];
-    blocks::append_name(blk, bname);
-    let item_id = block_name_to_pick_item_id(bname);
+    let item_id = block_name_to_pick_item_id(blocks::props(blk).name);
     if item_id == item::ITEM_AIR { return; }
 
     let pidx = c.player_idx;
@@ -132,12 +137,12 @@ fn handle_java_pick_block(
                 p.attack_ticks = 0;
             }
             p.selected_slot = i as u8;
-            var hp: u8[>..] = [];
-            java_packets::encode_set_held_slot(hp, i as i32);
-            send_conn(c, hp);
-            var eq: u8[>..] = [];
-            java_packets::encode_set_equipment(eq, p.entity_id, 0, p.inventory[i]);
-            broadcast_play_except(s, c.fd, eq);
+            g_pa_pkt.clear();
+            java_packets::encode_set_held_slot(g_pa_pkt, i as i32);
+            send_conn(c, g_pa_pkt);
+            g_pa_pkt.clear();
+            java_packets::encode_set_equipment(g_pa_pkt, p.entity_id, 0, p.inventory[i]);
+            broadcast_play_except(s, c.fd, g_pa_pkt);
             return;
         }
     }
@@ -154,13 +159,13 @@ fn handle_java_pick_block(
         p.inventory[hslot] = item::ItemStack { item_id: item_id, count: 1 };
         p.selected_slot = hslot as u8;
         p.attack_ticks = 0;
-        var pkt: u8[>..] = [];
-        java_packets::encode_set_container_slot_stack(pkt, 0, 1, (36 + hslot) as i16, p.inventory[hslot]);
-        java_packets::encode_set_held_slot(pkt, hslot as i32);
-        send_conn(c, pkt);
-        var eq: u8[>..] = [];
-        java_packets::encode_set_equipment(eq, p.entity_id, 0, p.inventory[hslot]);
-        broadcast_play_except(s, c.fd, eq);
+        g_pa_pkt.clear();
+        java_packets::encode_set_container_slot_stack(g_pa_pkt, 0, 1, (36 + hslot) as i16, p.inventory[hslot]);
+        java_packets::encode_set_held_slot(g_pa_pkt, hslot as i32);
+        send_conn(c, g_pa_pkt);
+        g_pa_pkt.clear();
+        java_packets::encode_set_equipment(g_pa_pkt, p.entity_id, 0, p.inventory[hslot]);
+        broadcast_play_except(s, c.fd, g_pa_pkt);
         return;
     }
 
@@ -172,13 +177,13 @@ fn handle_java_pick_block(
             p.inventory[hslot] = p.inventory[i];
             p.inventory[i] = tmp;
             p.attack_ticks = 0;
-            var pkt: u8[>..] = [];
-            java_packets::encode_set_container_slot_stack(pkt, 0, 1, (36 + hslot) as i16, p.inventory[hslot]);
-            java_packets::encode_set_container_slot_stack(pkt, 0, 1, i as i16, p.inventory[i]);
-            send_conn(c, pkt);
-            var eq: u8[>..] = [];
-            java_packets::encode_set_equipment(eq, p.entity_id, 0, p.inventory[hslot]);
-            broadcast_play_except(s, c.fd, eq);
+            g_pa_pkt.clear();
+            java_packets::encode_set_container_slot_stack(g_pa_pkt, 0, 1, (36 + hslot) as i16, p.inventory[hslot]);
+            java_packets::encode_set_container_slot_stack(g_pa_pkt, 0, 1, i as i16, p.inventory[i]);
+            send_conn(c, g_pa_pkt);
+            g_pa_pkt.clear();
+            java_packets::encode_set_equipment(g_pa_pkt, p.entity_id, 0, p.inventory[hslot]);
+            broadcast_play_except(s, c.fd, g_pa_pkt);
             return;
         }
     }

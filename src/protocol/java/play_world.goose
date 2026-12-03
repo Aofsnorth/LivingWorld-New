@@ -198,8 +198,6 @@ fn handle_play_world(
                 record_chunk_batch_received(c.fd, cpt);
             }
         }
-    } else if pid == SB_PLAY_CLIENT_TICK_END || pid == SB_PLAY_PLAYER_LOADED {
-        // SB 13 (0x0D): minecraft:client_tick_end, SB 44 (0x2C): minecraft:player_loaded
     } else if pid == java_packets::SB_PLAY_CLIENT_INFO {
         let _, n1, ok1 = codec::read_string(payload, 0, 32);
         if ok1 && n1 >= 0 && n1 < payload.len {
@@ -236,17 +234,16 @@ fn handle_play_world(
         }
         handle_play_player_action(s, c, payload, w, pmgr, drop_store, containers);
         if act_ok && !blocks::is_air_like(prev_blk) && world::get_block(w, abx, aby, abz) == blocks::AIR {
-            g_pw_str.clear();
-            blocks::append_name(prev_blk, g_pw_str);
+            let prev_name = blocks::props(prev_blk).name;
             let p .= pmgr.players[pidx];
-            if g_pw_str == "minecraft:stone" {
+            if prev_name == "minecraft:stone" {
                 let _ = command::trigger_inventory_changed(command::g_advancements, p.username, "cobblestone");
-            } else if g_pw_str == "minecraft:deepslate" {
+            } else if prev_name == "minecraft:deepslate" {
                 let _ = command::trigger_inventory_changed(command::g_advancements, p.username, "cobbled_deepslate");
-            } else if g_pw_str == "minecraft:diamond_ore" || g_pw_str == "minecraft:deepslate_diamond_ore" {
+            } else if prev_name == "minecraft:diamond_ore" || prev_name == "minecraft:deepslate_diamond_ore" {
                 let _ = command::trigger_inventory_changed(command::g_advancements, p.username, "diamond");
             } else {
-                let _ = command::trigger_inventory_changed(command::g_advancements, p.username, g_pw_str);
+                let _ = command::trigger_inventory_changed(command::g_advancements, p.username, prev_name);
             }
         }
     } else if pid == java_packets::SB_PLAY_USE_ITEM_ON {
