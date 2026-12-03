@@ -242,6 +242,7 @@ fn check_packet_rate(prof: Profile&) -> bool {
 
 // Global runtime anticheat engine shared across Java, Bedrock, and server tick.
 var g_engine = Engine {};
+var g_ac_outs: Outcome[>..] = [];
 
 fn make_ctx(
     key:       const u8[:],
@@ -298,8 +299,8 @@ fn check_player_move_dt(
         dt:      eff_dt,
         real_dt: eff_dt,
     };
-    var outs: Outcome[>..] = [];
-    let _ = handle_move_scaled(g_engine, ctx, ev, speed_mult, outs);
+    g_ac_outs.clear();
+    let _ = handle_move_scaled(g_engine, ctx, ev, speed_mult, g_ac_outs);
     if ev.cancelled {
         reset_check_score(g_engine, key, CHECK_SPEED);
         return false;
@@ -343,8 +344,8 @@ fn check_player_attack(
         target_pos: Vec3 { x: tx, y: ty, z: tz },
         interval:   0.25,
     };
-    var outs: Outcome[>..] = [];
-    let _ = handle_attack(g_engine, ctx, ev, outs);
+    g_ac_outs.clear();
+    let _ = handle_attack(g_engine, ctx, ev, g_ac_outs);
     return !ev.cancelled;
 }
 
