@@ -1,5 +1,22 @@
 # Benchmark results
 
+## 2026-12-03 — Wave 14 Deterministic Proxy Suite & Post-`6620bbf` Rebase Perf Proxies (`staging/w8-batch1` @ `580053d`, 61/61 W13 + 6/6 W14 Merged)
+
+> **Measurement Policy (`docs/SUBAGENT_RULES.md` §3)**: The table below records **deterministic proxies** (compiler BCE counts, chunk/packet wire sizes, scratch allocations, and synthetic loss/fuzz harnesses) from `W14-V02` (`8e59ada` on `6620bbf`) and the post-`6620bbf` Wave 13 perf/payload rebases merged up to `580053d`. They are **not** new exclusive-slot MSPT or RSS runs. The latest exclusive-slot `bench_mspt.py` baseline remains **`9dd04e4`** (recorded directly below).
+
+| WP / Commit | Scope | Metric / Tool | Baseline / Before | After (`6620bbf..580053d`) | Delta / Status |
+|---|---|---|---:|---:|---|
+| `W14-V02` (`8e59ada`) | NetherNet SCTP loss harness (`sctp_loss_harness.py`) | Delivery across 4 loss/reorder profiles + unit tests | — | `4/4` profiles `100.00%` (`0` CRC fail), `13/13` unit tests | **PASS** |
+| `W14-V02` (`8e59ada`) | Pooled chunk memory (`bench_chunk_mem.py`) | Overworld Typical chunk / 10k-chunk RSS | `102.73 KiB` / `1,009.3 MiB` | `38.95 KiB` / `386.4 MiB` | **`2.64x` smaller** |
+| `W14-V02` (`8e59ada`) | Hot net codecs (`bench_net_codec.py`) | Local `u8[>..]` / reuse / BCE / deflate `malloc()` | — | `0` across `8/8` files / `1.000` reuse / `332` elided (`81.37%`, `76` kept) / `0` `malloc()` | **PASS** |
+| `W14-V02` (`8e59ada`) | Whole-program BCE (`profile_bce.py` on `6620bbf`) | Elided / total checks (`kept` / stack regions) | — | `12,065 / 18,214` elided (`66.24%`, `6,149` kept, `278` stack regions) | **Baseline recorded** |
+| `W13-PF02` (`05bf6e8`) | `src/entity/` BCE audit (`profile_bce.py`) | Kept BCE in `src/entity/` (`24` files) | `357` | `20` (`20/24` files at `0`) | **`-337 (-94.4%)`** |
+| `W13-BL01` (`50c38cc`) | Heightmap dirty-tracking & inline `skylight_hm` cache | Clean chunk / 1-col / sparse tall pillar reads | `80,841` pillar reads | Clean `100%` avoided; 1-col `256x` fewer scans; `7,401` pillar reads | **`-90.8%` pillar reads** |
+| `W13-BL02` (`ffff754`) | Bedrock SubChunk v9 adaptive `0..16` bpb | Overworld chunk `(5,7)` wire payload | `34,290 B` | `19,553 B` | **`-43.0%` wire bytes** |
+| `W13-BL06` (`883fedc`) | NetherNet CRC-32C + DTLS 1.2 AES-GCM | CRC loop / GHASH / `gs_bld_append` per 1200 B GCM | `76` appends/pkt | Slicing-by-8 (`8x`), 4-bit Shoup (`4x`), `1` append/pkt, fused record crypto | **Zero-copy CRC + fused GCM** |
+
+- **Remaining Open Exclusive-Slot Perf Gates**: Post-`580053d` exclusive-slot `bench_mspt.py` refresh (including `bots20` mean vs `0.5 ms` Java `26.3`, `bots300`, and `chunkgen`) plus full 1-hour (`--duration-sec 3600`) exclusive `bench_soak.py`.
+
 ## 2026-12-03 — Wave 13 Exclusive-Slot Benchmark (`staging/w8-batch1` @ `9dd04e4`, 52/61 W13 WPs Merged)
 
 Measured in exclusive host slot (`--execution-slot exclusive`, 0 competing workers, `livingworld.exe` SHA-256 `7ea59c1988ae0cbc16f22ad08bb834459212a2f9d3a88468c2ebe87a8684364e`, Windows 11 AMD64 Ryzen 7 7435HS 16 logical cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/bench_w13_9dd04e4/{idle,bots20,world_io,bots100}.json`.
