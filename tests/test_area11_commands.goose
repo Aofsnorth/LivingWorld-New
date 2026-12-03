@@ -650,6 +650,18 @@ fn test_core_vanilla_commands_dispatch() {
     assert(contains_substr(cmd_pkt, "save-all"));
     assert(contains_substr(cmd_pkt, "reload"));
     assert(contains_substr(cmd_pkt, "perf"));
+    // Regression: Java 26.3 server-only worldgen registries must use minecraft:resource_key (47),
+    // never minecraft:resource (46), or retail clients throw IllegalStateException on join.
+    var bad_feat: u8[>..] = [];
+    bad_feat.push(java_packets::JCMD_PARSER_RESOURCE as u8);
+    bad_feat.push(37);
+    for ch in "minecraft:worldgen/configured_feature" { bad_feat.push(ch); }
+    assert(!contains_substr(cmd_pkt, bad_feat));
+    var ok_feat: u8[>..] = [];
+    ok_feat.push(java_packets::JCMD_PARSER_RESOURCE_KEY as u8);
+    ok_feat.push(37);
+    for ch in "minecraft:worldgen/configured_feature" { ok_feat.push(ch); }
+    assert(contains_substr(cmd_pkt, ok_feat));
 }
 
 fn test_summon_zombie_id_and_centering() {

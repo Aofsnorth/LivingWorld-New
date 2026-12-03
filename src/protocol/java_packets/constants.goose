@@ -136,6 +136,7 @@ const JCMD_PARSER_RESOURCE_LOCATION:   i32 = 36; // minecraft:resource_location
 const JCMD_PARSER_GAMEMODE:            i32 = 42; // minecraft:gamemode
 const JCMD_PARSER_RESOURCE_OR_TAG_KEY: i32 = 45; // minecraft:resource_or_tag_key
 const JCMD_PARSER_RESOURCE:            i32 = 46; // minecraft:resource
+const JCMD_PARSER_RESOURCE_KEY:        i32 = 47; // minecraft:resource_key
 
 // Handshake, Status & Login Packet IDs and Intents (exact 26.3 / Protocol 777)
 const SB_HS_INTENTION:    i32 = 0;

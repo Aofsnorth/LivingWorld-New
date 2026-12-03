@@ -491,6 +491,8 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  {h}")
                 elif s.get("output_tail"):
                     print(s["output_tail"])
+                else:
+                    print(f"  (exited with code {s['returncode']}, no output)")
         print(f"OVERALL: {'PASS' if all_ok else 'FAIL'}")
 
     return 0 if all_ok else 1

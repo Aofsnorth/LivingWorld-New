@@ -341,6 +341,7 @@ fn test_vitals_drowning_fall_straw_bed_and_iframes() {
 
 fn test_projectiles_and_explosions() {
     var w = world::World { seed: 99 };
+    world::init(w, config::WorldConfig { world_type: "superflat" }, 99);
     var pmgr = player::Manager {};
     var pstore = combat_sim::ProjectileStore {};
     var mstore = mob::Store {};

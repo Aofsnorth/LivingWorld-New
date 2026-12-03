@@ -128,6 +128,10 @@ fn jcmd_add_resource(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], r
     return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_RESOURCE, 0, registry, exec);
 }
 
+fn jcmd_add_resource_key(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], registry: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_RESOURCE_KEY, 0, registry, exec);
+}
+
 fn jcmd_add_res_or_tag_key(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], registry: const u8[:], exec: bool) -> i32 {
     return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_RESOURCE_OR_TAG_KEY, 0, registry, exec);
 }
