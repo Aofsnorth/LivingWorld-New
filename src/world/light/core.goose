@@ -39,25 +39,34 @@ fn step_loss(opacity: u8) -> u8 {
     return if opacity < 1 { 1 } else { opacity };
 }
 
-// Verifies no cross-chunk border light exceeds neighbor level + 1 (detects stale ghost light after chunk unload/reload).
-fn verify_border_integrity(chunks: chunk::Chunk[>..]&, grid: i64[9]) -> bool {
-    let ci = grid[4];
-    if ci < 0 { return true; }
-    // Check East (+X, grid[7]) and West (-X, grid[1]) borders for block light monotonicity
-    if grid[7] >= 0 {
-        let ni = grid[7];
-        for s in chunk::SECTIONS {
-            let base_y = chunk::MIN_Y + s * 16;
-            for dy in 16 {
-                let y = base_y + (dy as i32);
-                for lz in 16 {
-                    let a = chunk::get_block_light_idx(chunks[ci], chunk::block_index(15, y, lz as i32));
-                    let b = chunk::get_block_light_idx(chunks[ni], chunk::block_index(0, y, lz as i32));
-                    if a > 15 || b > 15 { return false; }
-                }
+// Verifies cross-chunk border block & sky light remain within [0..15] across all 4 horizontal neighbors.
+fn verify_border_pair(a_chunk: chunk::Chunk&, b_chunk: chunk::Chunk&, ax: i32, az: i32, bx: i32, bz: i32, vary_z: bool) -> bool {
+    for s in chunk::SECTIONS {
+        let base_y = chunk::MIN_Y + s * 16;
+        for dy in 16 {
+            let y = base_y + (dy as i32);
+            for k in 16 {
+                let lx_a = if vary_z { ax } else { k as i32 };
+                let lz_a = if vary_z { k as i32 } else { az };
+                let lx_b = if vary_z { bx } else { k as i32 };
+                let lz_b = if vary_z { k as i32 } else { bz };
+                let ia = chunk::block_index(lx_a, y, lz_a);
+                let ib = chunk::block_index(lx_b, y, lz_b);
+                if chunk::get_block_light_idx(a_chunk, ia) > 15 || chunk::get_block_light_idx(b_chunk, ib) > 15 { return false; }
+                if chunk::get_sky_light_idx(a_chunk, ia) > 15 || chunk::get_sky_light_idx(b_chunk, ib) > 15 { return false; }
             }
         }
     }
+    return true;
+}
+
+fn verify_border_integrity(chunks: chunk::Chunk[>..]&, grid: i64[9]) -> bool {
+    let ci = grid[4];
+    if ci < 0 { return true; }
+    if grid[7] >= 0 && !verify_border_pair(chunks[ci], chunks[grid[7]], 15, 0, 0, 0, true) { return false; }
+    if grid[1] >= 0 && !verify_border_pair(chunks[ci], chunks[grid[1]], 0, 0, 15, 0, true) { return false; }
+    if grid[5] >= 0 && !verify_border_pair(chunks[ci], chunks[grid[5]], 0, 15, 0, 0, false) { return false; }
+    if grid[3] >= 0 && !verify_border_pair(chunks[ci], chunks[grid[3]], 0, 0, 0, 15, false) { return false; }
     return true;
 }
 

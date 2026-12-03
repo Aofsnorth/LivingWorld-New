@@ -63,5 +63,15 @@ fn pose_name(pose_id: i32) -> const u8[:] {
     if pose_id == ENTITY_POSE_CROUCHING { return "crouching"; }
     if pose_id == ENTITY_POSE_LONG_JUMPING { return "long_jumping"; }
     if pose_id == ENTITY_POSE_DYING { return "dying"; }
+    if pose_id == ENTITY_POSE_CROAKING { return "croaking"; }
+    if pose_id == ENTITY_POSE_USING_TONGUE { return "using_tongue"; }
+    if pose_id == ENTITY_POSE_SITTING { return "sitting"; }
+    if pose_id == ENTITY_POSE_ROARING { return "roaring"; }
+    if pose_id == ENTITY_POSE_SNIFFING { return "sniffing"; }
+    if pose_id == ENTITY_POSE_EMERGING { return "emerging"; }
+    if pose_id == ENTITY_POSE_DIGGING { return "digging"; }
+    if pose_id == ENTITY_POSE_SLIDING { return "sliding"; }
+    if pose_id == ENTITY_POSE_SHOOTING { return "shooting"; }
+    if pose_id == ENTITY_POSE_INHALING { return "inhaling"; }
     return "other";
 }
