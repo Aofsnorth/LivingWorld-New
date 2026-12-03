@@ -155,10 +155,10 @@ fn encode_change_dimension_ack(out: u8[>..]&, runtime_id: u64) {
     codec::write_zigzag32(body, PLAYER_ACTION_CHANGE_DIMENSION_ACK);
     // Block Position (0, 0, 0) + Result Pos (0, 0, 0) + Face (0)
     codec::write_zigzag32(body, 0);
-    codec::write_u32(body, 0);
     codec::write_zigzag32(body, 0);
     codec::write_zigzag32(body, 0);
-    codec::write_u32(body, 0);
+    codec::write_zigzag32(body, 0);
+    codec::write_zigzag32(body, 0);
     codec::write_zigzag32(body, 0);
     codec::write_zigzag32(body, 0);
     bedrock_packets::wrap_game_batch(out, bedrock_packets::PK_PLAYER_ACTION, body);

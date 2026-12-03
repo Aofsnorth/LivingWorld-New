@@ -31,9 +31,11 @@ import protocol.bedrock.raknet;
 import protocol.bedrock.session;
 import protocol.bedrock.session_spawn;
 
-const SUBCHUNK_RESULT_SUCCESS:       u8 = 1;
-const SUBCHUNK_RESULT_OUT_OF_BOUNDS: u8 = 5;
-const SUBCHUNK_RESULT_ALL_AIR:       u8 = 6;
+const SUBCHUNK_RESULT_SUCCESS:       u8  = 1;
+const SUBCHUNK_RESULT_OUT_OF_BOUNDS: u8  = 5;
+const SUBCHUNK_RESULT_ALL_AIR:       u8  = 6;
+const MIN_CHUNK_RADIUS:              i32 = 2;
+const DEFAULT_CHUNK_RADIUS:          i32 = 4;
 
 fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:]) {
     if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || s.peers[peer_idx].logged_in || s.peers[peer_idx].compression_enabled { return; }
@@ -279,8 +281,22 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
 
 fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&, perms: permission::Engine&, drop_store: drops::Store&, mobs: mob::Store&) {
     if !s.peers[peer_idx].start_game_sent { return; }
-    let req_r, _, ok_r = codec::read_zigzag32(body, 0);
-    let radius = if ok_r && req_r >= 2 && req_r <= s.view_dist { req_r } else if s.view_dist < 4 { s.view_dist } else { 4 };
+    let req_r, n_r, ok_r = codec::read_zigzag32(body, 0);
+    if !ok_r { return; }
+    // Protocol 2225 RequestChunkRadius: #0 ChunkRadius (ZigZag32) + #1 MaxChunkRadius (u8) + exact EOF.
+    // Retain compact single-field fallback (n_r == body.len) for legacy unit tests/bots.
+    var max_r: i32 = s.view_dist;
+    if body.len == n_r + 1 {
+        let cli_max = body[n_r] as i32;
+        if cli_max >= MIN_CHUNK_RADIUS && cli_max < max_r {
+            max_r = cli_max;
+        }
+    } else if body.len != n_r {
+        return;
+    }
+    let fallback_r = min(s.view_dist, DEFAULT_CHUNK_RADIUS);
+    let raw_r = if req_r >= MIN_CHUNK_RADIUS && req_r <= max_r { req_r } else { min(fallback_r, max_r) };
+    let radius = max(raw_r, min(MIN_CHUNK_RADIUS, max_r));
     s.peers[peer_idx].view_dist = radius;
     var cru: u8[>..] = [];
     bedrock_packets::encode_chunk_radius_updated(cru, radius);
