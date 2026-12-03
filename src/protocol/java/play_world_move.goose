@@ -5,6 +5,7 @@ import math;
 import binary;
 import gameplay.blocks;
 import gameplay.anticheat;
+import world.chunk;
 import world.world;
 import world.redstone;
 import world.interact;
@@ -120,6 +121,25 @@ fn broadcast_move_pos_sync_fast(
     let max_plen: i32 = (codec::varint_len_u32(java_packets::CB_PLAY_ENTITY_POS_SYNC as! u32)
         + codec::varint_len_u32(entity_id as! u32)
         + 34) as i32;
+    if g_move_batch_active && !g_damage_trace_enabled && (g_move_batch_thresh < 0 || g_move_batch_thresh > max_plen) {
+        for k in g_move_batch_fds.len {
+            if g_move_batch_fds[k] == exclude_fd {
+                flush_move_batch(s);
+                break;
+            }
+        }
+        let start = g_move_batch_wire.len;
+        let comp_uncomp = g_move_batch_thresh >= 0;
+        append_entity_pos_sync_frame(g_move_batch_wire, entity_id, nx, ny, nz, yaw, pitch, on_ground, comp_uncomp);
+        if with_head {
+            append_rotate_head_frame(g_move_batch_wire, entity_id, yaw, comp_uncomp);
+        }
+        let end = g_move_batch_wire.len;
+        g_move_batch_fds.push(exclude_fd);
+        g_move_batch_starts.push(start);
+        g_move_batch_ends.push(end);
+        return;
+    }
     var raw_ready = false;
     var comp_ready = false;
     var sent_cnt:   i32 = 0;
@@ -194,6 +214,23 @@ fn broadcast_move_rot_fast(
     let max_plen: i32 = (codec::varint_len_u32(java_packets::CB_PLAY_MOVE_ENTITY_ROT as! u32)
         + codec::varint_len_u32(entity_id as! u32)
         + 3) as i32;
+    if g_move_batch_active && !g_damage_trace_enabled && (g_move_batch_thresh < 0 || g_move_batch_thresh > max_plen) {
+        for k in g_move_batch_fds.len {
+            if g_move_batch_fds[k] == exclude_fd {
+                flush_move_batch(s);
+                break;
+            }
+        }
+        let start = g_move_batch_wire.len;
+        let comp_uncomp = g_move_batch_thresh >= 0;
+        append_move_entity_rot_frame(g_move_batch_wire, entity_id, yaw, pitch, on_ground, comp_uncomp);
+        append_rotate_head_frame(g_move_batch_wire, entity_id, yaw, comp_uncomp);
+        let end = g_move_batch_wire.len;
+        g_move_batch_fds.push(exclude_fd);
+        g_move_batch_starts.push(start);
+        g_move_batch_ends.push(end);
+        return;
+    }
     var raw_ready = false;
     var comp_ready = false;
     var sent_cnt:   i32 = 0;
@@ -434,14 +471,15 @@ fn check_java_big_dripleaf(
     py2:         i32,
     pz:          i32,
     feet_blk:    u16,
+    below_blk:   u16,
     can_trigger: bool,
     pos_changed: bool,
     w:           world::World&,
     pmgr:        player::Manager&,
 ) {
     g_pw_dripleaf_evs.clear();
-    // Step-off check on previous cell (and exact feet cell)
-    if pos_changed {
+    // Step-off check on previous cell (skip world lookup when no tilted dripleafs are active)
+    if pos_changed && interact::dripleaf_active_count() > 0 {
         let ox = floor(old_x) as i32;
         let oy = floor(old_y - 0.1) as i32;
         let oz = floor(old_z) as i32;
@@ -453,9 +491,8 @@ fn check_java_big_dripleaf(
         }
     }
 
-    // Step-on check (skip spectators / dead players); reuse already-fetched feet_blk for py2.
+    // Step-on check (skip spectators / dead players); reuse already-fetched below_blk and feet_blk.
     if can_trigger {
-        let below_blk = if py == py2 { feet_blk } else { world::get_block_or_air(w, px, py, pz) };
         if below_blk != blocks::AIR && interact::is_big_dripleaf(below_blk) {
             let _ = interact::step_big_dripleaf(w, px, py, pz, true, g_pw_dripleaf_evs);
         } else if py2 != py && feet_blk != blocks::AIR && interact::is_big_dripleaf(feet_blk) {
@@ -503,16 +540,41 @@ fn finish_java_move(
     }
     let px = floor(nx) as i32;
     let pz = floor(nz) as i32;
+    let ncx = world::floor_div16(px);
+    let ncz = world::floor_div16(pz);
     let feet_y = floor(ny + 0.05) as i32;
     let below_y = floor(ny - 0.1) as i32;
     let can_trigger = p.gamemode != GM_SPECTATOR && p.alive && p.health > 0.0;
-    let feet_blk = if can_trigger { world::get_block_or_air(w, px, feet_y, pz) } else { blocks::AIR };
+    let col_cidx = if can_trigger { world::find_chunk(w, ncx, ncz) } else { -1 };
+    let col_lx = px - ncx * 16;
+    let col_lz = pz - ncz * 16;
+    let feet_blk = if col_cidx >= 0 && col_cidx < w.chunks.len && feet_y >= chunk::MIN_Y && feet_y <= chunk::MAX_Y {
+        chunk::get_block(w.chunks[col_cidx], col_lx, feet_y, col_lz)
+    } else {
+        blocks::AIR
+    };
+    let below_blk = if !can_trigger {
+        blocks::AIR
+    } else if below_y == feet_y {
+        feet_blk
+    } else if col_cidx >= 0 && col_cidx < w.chunks.len && below_y >= chunk::MIN_Y && below_y <= chunk::MAX_Y {
+        chunk::get_block(w.chunks[col_cidx], col_lx, below_y, col_lz)
+    } else {
+        blocks::AIR
+    };
     check_java_pressure_plate(s, old_x, old_y, old_z, ny, px, feet_y, pz, feet_blk, can_trigger, pos_changed, w, pmgr);
-    check_java_big_dripleaf(s, old_x, old_y, old_z, px, below_y, feet_y, pz, feet_blk, can_trigger, pos_changed, w, pmgr);
+    check_java_big_dripleaf(s, old_x, old_y, old_z, px, below_y, feet_y, pz, feet_blk, below_blk, can_trigger, pos_changed, w, pmgr);
     if player::advance_step_distance(p, old_x, old_z, nx, nz, on_ground) {
-        let step_blk = player::step_block_under_feet(w, nx, ny, nz);
+        let step_y = floor(ny - 0.2) as i32;
+        let step_blk = if can_trigger && step_y == below_y && below_blk != blocks::AIR {
+            below_blk
+        } else {
+            player::step_block_under_feet(w, nx, ny, nz)
+        };
         if step_blk != blocks::AIR {
-            let step_snd = sound::block_step_sound(blocks::props(step_blk).name);
+            g_pw_str.clear();
+            blocks::append_name(step_blk, g_pw_str);
+            let step_snd = sound::block_step_sound(g_pw_str);
             g_pw_pkt.clear();
             java_packets::encode_sound(g_pw_pkt, step_snd, SOUND_CAT_PLAYERS, nx, ny, nz, 0.15, 1.0, 0);
             broadcast_play_except(s, c.fd, g_pw_pkt);
@@ -533,8 +595,6 @@ fn finish_java_move(
         sync_player_fall_damage(s, pmgr, pidx, fdmg, fall_blk);
     }
     if nx != old_x || nz != old_z {
-        let ncx = world::floor_div16(px);
-        let ncz = world::floor_div16(pz);
         if ncx != c.last_cx || ncz != c.last_cz {
             c.last_cx = ncx;
             c.last_cz = ncz;

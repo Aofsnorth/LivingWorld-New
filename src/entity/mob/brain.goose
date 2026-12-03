@@ -110,7 +110,7 @@ fn tick_single_mob_with_scratch(
     if has_online && min_xz_sq > SIM_DIST_SQ {
         m.ai_tick++;
         expire_brain_memories(m, def, pmgr);
-        let _ = despawn_system(m, def, pmgr, r);
+        let _ = despawn_system_with_dist(m, def, has_online, min_dist_sq, r);
         return;
     }
 
@@ -154,7 +154,7 @@ fn tick_single_mob_with_scratch(
     if lava_and_fire_damage_system(s, idx, def, w) { return; }
     if water_damage_system(s, idx, def, w, r) { return; }
     if cactus_damage_system(s, idx, def, w) { return; }
-    if despawn_system(m, def, pmgr, r) { return; }
+    if despawn_system_with_dist(m, def, has_online, min_dist_sq, r) { return; }
 
     // 3. PaperMC-style Entity Activation Range (EAR) throttling
     if has_online && min_dist_sq > 1024.0 {

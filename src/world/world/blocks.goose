@@ -26,7 +26,7 @@ fn get_block_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u16, bool {
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = find_chunk(w, cx, cz);
-    if idx < 0 { return blocks::AIR, false; }
+    if idx < 0 || idx >= w.chunks.len { return blocks::AIR, false; }
     return chunk::get_block(w.chunks[idx], x - cx * 16, y, z - cz * 16), true;
 }
 
@@ -42,7 +42,7 @@ fn get_sky_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = find_chunk(w, cx, cz);
-    if idx < 0 { return 15; }
+    if idx < 0 || idx >= w.chunks.len { return 15; }
     return chunk::get_sky_light_idx(w.chunks[idx], chunk::block_index(x - cx * 16, y, z - cz * 16));
 }
 
@@ -51,7 +51,7 @@ fn get_block_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = find_chunk(w, cx, cz);
-    if idx < 0 { return 0; }
+    if idx < 0 || idx >= w.chunks.len { return 0; }
     return chunk::get_block_light_idx(w.chunks[idx], chunk::block_index(x - cx * 16, y, z - cz * 16));
 }
 
