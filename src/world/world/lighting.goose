@@ -66,21 +66,24 @@ fn relight_block_edit_3x3(w: World&, bc: BlockChange) -> bool {
     return changed;
 }
 
-fn process_dirty_light(w: World&, max_chunks: i32) -> i32 {
+fn process_dirty_light_budgeted(w: World&, max_chunks: i32, budget_ns: i64) -> i32 {
     var processed: i32 = 0;
-    let t_start = clock_ns();
+    let use_time_budget = budget_ns > 0;
+    let t_start: i64 = if use_time_budget { clock_ns() } else { 0 };
+    var did_work = false;
     // 1. Process incremental block-change light edits in FIFO order (accurate cross-chunk removal & relight)
     if w.pending_light_edits.len > 0 {
         let edit_budget: i64 = (if max_chunks > 0 { max_chunks } else { 4 }) * 32;
         var consumed: i64 = 0;
         while consumed < w.pending_light_edits.len && consumed < edit_budget {
-            if consumed > 0 && (clock_ns() - t_start) >= LIGHT_EDIT_BUDGET_NS {
+            if use_time_budget && consumed > 0 && (clock_ns() - t_start) >= budget_ns {
                 break;
             }
             if relight_block_edit_3x3(w, w.pending_light_edits[consumed]) {
                 processed++;
             }
             consumed++;
+            did_work = true;
         }
         if consumed >= w.pending_light_edits.len {
             w.pending_light_edits.clear();
@@ -98,7 +101,7 @@ fn process_dirty_light(w: World&, max_chunks: i32) -> i32 {
     // 2. Process any full-chunk dirty light requests
     var chunk_done: i32 = 0;
     while w.dirty_light.len > 0 && chunk_done < max_chunks {
-        if (processed > 0 || chunk_done > 0) && (clock_ns() - t_start) >= LIGHT_EDIT_BUDGET_NS {
+        if use_time_budget && (did_work || chunk_done > 0) && (clock_ns() - t_start) >= budget_ns {
             break;
         }
         let item = w.dirty_light.pop();
@@ -109,4 +112,8 @@ fn process_dirty_light(w: World&, max_chunks: i32) -> i32 {
         processed++;
     }
     return processed;
+}
+
+fn process_dirty_light(w: World&, max_chunks: i32) -> i32 {
+    return process_dirty_light_budgeted(w, max_chunks, 0);
 }

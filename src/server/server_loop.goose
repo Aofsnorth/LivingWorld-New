@@ -57,7 +57,7 @@ fn tick_once(
 
     let sim_paused = world::is_simulation_paused(w);
     if players.players.len > 0 {
-        tick_command_instant_health(java_srv, players, !sim_paused);
+        tick_command_instant_health(java_srv, players, true);
     }
     let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
     let online_cnt, has_bedrock_player, has_pending_combat = scan_player_presence(players);
@@ -114,21 +114,26 @@ fn tick_once(
         if g_cracks.entries.len > 0 {
             crack::tick(g_cracks);
         }
-        if has_online {
-            tick_players_phase(rt, w, players, java_srv, online_cnt);
-            if rt.bedrock_srv.peers.len > 0 {
-                for pi in rt.bedrock_srv.peers.len {
-                    if rt.bedrock_srv.peers[pi].active && rt.bedrock_srv.peers[pi].spawned {
-                        let _ = bedrock_proto::tick_bedrock_portal_transition(rt.bedrock_srv, pi, w, players);
-                    }
+        if has_online && rt.bedrock_srv.peers.len > 0 {
+            for pi in rt.bedrock_srv.peers.len {
+                if rt.bedrock_srv.peers[pi].active && rt.bedrock_srv.peers[pi].spawned {
+                    let _ = bedrock_proto::tick_bedrock_portal_transition(rt.bedrock_srv, pi, w, players);
                 }
             }
         }
-        if rt.bench_profile {
-            let now = clock_ns();
-            rt.profile_ns[3] = now - phase_start;
-            phase_start = now;
-        }
+    }
+    // Phase 3: Players (Vanilla Java 26.3 TickRateManager.isEntityFrozen(Player) == false;
+    // players continue ticking vitals, hunger/regen, and status effects while /tick freeze is active).
+    if has_online {
+        tick_players_phase(rt, w, players, java_srv, online_cnt);
+    }
+    if rt.bench_profile {
+        let now = clock_ns();
+        rt.profile_ns[3] = now - phase_start;
+        phase_start = now;
+    }
+    // Phase 4: Non-player entities (skipped when tick-frozen).
+    if !sim_paused {
         tick_entities_phase(rt, w, players, mobs, drop_store, java_srv, has_online, tick_start_ns);
     }
     if rt.bench_profile {
