@@ -30,11 +30,11 @@ Java Edition `26.3` (Protocol `777`, Data Version `5023`, Data Pack `121.0`) · 
 
 ## 🚧 Project Status & Known Issues
 
-Strict vanilla parity remains a work in progress (reconciled against `staging/w8-batch1 @ e95f1fc`; `main` GitHub Actions **7/7 GREEN**). See [oracle evidence and phase checklist](docs/PROGRESS.md), [parity matrix](docs/PARITY.md), [open blockers](docs/BLOCKERS.md), and [benchmark results](bench/RESULTS.md). Registry references, passing unit tests, and paired runtime observations are not proof of full per-tick vanilla equivalence.
+Strict vanilla parity remains a work in progress (reconciled against `main @ be4614c`; `main` GitHub Actions **7/7 GREEN**). See [oracle evidence and phase checklist](docs/PROGRESS.md), [parity matrix](docs/PARITY.md), [open blockers](docs/BLOCKERS.md), and [benchmark results](bench/RESULTS.md). Registry references, passing unit tests, and paired runtime observations are not proof of full per-tick vanilla equivalence.
 
 **Exclusive protocol targets (zero legacy compatibility):** Java Edition **`26.3`** (protocol `777`, data version `5023`, data pack `121.0`) and Bedrock Edition **`26.66`** (`1.26.66`, protocol `2225`).
 
-| Subsystem | Current Status | Verified Notes (`staging/w8-batch1 @ e95f1fc`) |
+| Subsystem | Current Status | Verified Notes (`main @ be4614c`) |
 | :--- | :--- | :--- |
 | **Core Architecture & CI** | 🟢 Working | Strictly acyclic 7-layer DAG (`check_deps.py`: `383` `.goose` files, `2,191` edges, `0` cycles/violations), `gen_indexes.py --check` (`434` `.goose` files), `6/6` hand-written C99 shims `< 1,400` LOC (max `1,339`), `54`-step local CI (`run_ci.py` incl. `42` standalone Goose suites), 7/7 GitHub Actions jobs on `main`, ~6.26 MiB (`6,562,816 B`) native C99 FFI binary |
 | **Java Edition (`26.3`, `777`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End), movement, Java 1.9+ tool attack cooldown & combat, containers & quick-move, redstone/pistons/devices (`5_redstone` `18/18` PASS), fluids (`bp2_fluids` `6/6`), boats & minecarts, smooth weather, Locator Bar (`Waypoint`), `64`-command `CB_PLAY_COMMANDS` tree (`6da0716`), `128/128` paired particles (`d6a55ed`), **`46/60` (`76.7%`)** live Java `26.3` gameplay suite 0-diff PASS (`f8af5ec`) |
