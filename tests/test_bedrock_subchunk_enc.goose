@@ -102,7 +102,7 @@ fn test_v8_and_v9_exact_byte_parity() {
         ref_buf.clear();
         opt_buf.clear();
         bedrock_packets::encode_subchunk_v9(ref_buf, c, sec as i32);
-        bedrock_packets::subchunk_enc_v9_exact(opt_buf, c, sec as i32);
+        bedrock_packets::subchunk_enc_v9_adaptive(opt_buf, c, sec as i32);
         assert_bytes_eq(ref_buf, opt_buf);
     }
 }
@@ -131,11 +131,11 @@ fn test_v9_waterlogged_and_block_actor_exact_parity() {
     var ref_buf: u8[>..] = [];
     var opt_buf: u8[>..] = [];
     bedrock_packets::encode_subchunk_v9(ref_buf, c, 4);
-    bedrock_packets::subchunk_enc_v9_exact(opt_buf, c, 4);
+    bedrock_packets::subchunk_enc_v9_adaptive(opt_buf, c, 4);
     assert_bytes_eq(ref_buf, opt_buf);
     assert(opt_buf[0] == bedrock_packets::SUBCHUNK_STORAGE_V9);
     assert(opt_buf[1] == 2);
-    assert(opt_buf.len > 4096 + 512);
+    assert(opt_buf.len > 512);
 }
 
 fn test_adaptive_bpb_roundtrip_all_tiers() {

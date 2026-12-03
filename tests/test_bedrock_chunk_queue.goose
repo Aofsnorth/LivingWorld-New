@@ -233,7 +233,3 @@ fn run_all() {
     test_peer_adapter_half_compaction_and_dedup();
     print("[PASS] test_bedrock_chunk_queue (W13-BL04)");
 }
-
-fn main() {
-    run_all();
-}
