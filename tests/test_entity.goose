@@ -1583,7 +1583,9 @@ fn test_w13b_09_effect_opts_and_potions() {
 
     // 3. Thrown splash potion & tipped arrow carrying structured potion_id
     var w = world::World {};
-    world::init(w, config::default_config().world, 1234);
+    var wc = config::default_config().world;
+    wc.level_type = "superflat";
+    world::init(w, wc, 1234);
     let victim_idx = player::spawn_player(pmgr, "ArrowVictim", version::Edition.Java, 5.0, 64.0, 0.0, 0);
     var pstore = combat_sim::ProjectileStore {};
     let _ = combat_sim::spawn_tipped_arrow(pstore, p.entity_id, 4.5, 65.0, 0.0, 1.0, 0.0, 0.0, 2.0, tm_id as i16);
