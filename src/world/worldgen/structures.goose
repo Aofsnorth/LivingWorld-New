@@ -261,3 +261,32 @@ fn compute_stronghold_rings(world_seed: i64) -> ChunkCoord[128] {
     }
     return out;
 }
+
+// Exact Java 26.3 BoundingBox (inclusive min..max) & chunk-boundary clipping helpers for Jigsaw/Structures.
+struct StructureBoundingBox {
+    min_x: i32 = 0,
+    min_y: i32 = 0,
+    min_z: i32 = 0,
+    max_x: i32 = 0,
+    max_y: i32 = 0,
+    max_z: i32 = 0,
+}
+
+fn bbox_intersects(a: StructureBoundingBox, b: StructureBoundingBox) -> bool {
+    return a.max_x >= b.min_x && a.min_x <= b.max_x
+        && a.max_y >= b.min_y && a.min_y <= b.max_y
+        && a.max_z >= b.min_z && a.min_z <= b.max_z;
+}
+
+fn bbox_contains(bb: StructureBoundingBox, x: i32, y: i32, z: i32) -> bool {
+    return x >= bb.min_x && x <= bb.max_x
+        && y >= bb.min_y && y <= bb.max_y
+        && z >= bb.min_z && z <= bb.max_z;
+}
+
+fn bbox_intersects_chunk(bb: StructureBoundingBox, cx: i32, cz: i32) -> bool {
+    let min_x = cx * 16;
+    let min_z = cz * 16;
+    return bb.max_x >= min_x && bb.min_x <= min_x + 15
+        && bb.max_z >= min_z && bb.min_z <= min_z + 15;
+}

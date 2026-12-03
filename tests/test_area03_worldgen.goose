@@ -40,6 +40,7 @@ fn main() {
     test_nether_invariants_and_biomes();
     test_end_invariants_pillars_and_outer_islands();
     test_portal_scaling_and_dimension_specs();
+    test_w19_s02_worldgen_parity_regressions();
     print("[PASS] test_area03_worldgen (all Area 03 worldgen/biome/dimension checks passed)");
 }
 
@@ -1266,4 +1267,118 @@ fn test_multi_order_chunk_invariance_and_mc263_wiring() {
         chunk::release_sections(ce);
         j--;
     }
+}
+
+// Wave 19 Squad 2 (W19-S02) regression tests for A02..A08 worldgen parity fixes.
+fn test_w19_s02_worldgen_parity_regressions() {
+    // 1. A07: Nether 5-layer bedrock floor (y=1..4) & roof (y=123..126) gradients
+    var br_y4:   i32 = 0;
+    var br_y123: i32 = 0;
+    for cx in 4 {
+        var nc = chunk::Chunk {};
+        dimension::generate_nether(nc, 12345, cx as i32, 0);
+        for lz in 16 {
+            for lx in 16 {
+                if chunk::get_block(nc, lx as i32, 4, lz as i32) == blocks::BEDROCK { br_y4++; }
+                if chunk::get_block(nc, lx as i32, 123, lz as i32) == blocks::BEDROCK { br_y123++; }
+            }
+        }
+        chunk::release_sections(nc);
+    }
+    assert(br_y4 > 0 && br_y4 < 1024);
+    assert(br_y123 > 0 && br_y123 < 1024);
+
+    // 2. A08: End far-coordinate 64-bit distance safety (|wx| >= 32768)
+    var ec_far = chunk::Chunk {};
+    dimension::generate_end(ec_far, 12345, 2500, 0);
+    var far_bedrock: i32 = 0;
+    for lz in 16 {
+        for lx in 16 {
+            var y: i32 = 0;
+            while y <= 100 {
+                if chunk::get_block(ec_far, lx as i32, y, lz as i32) == blocks::BEDROCK { far_bedrock++; }
+                y++;
+            }
+        }
+    }
+    chunk::release_sections(ec_far);
+    assert(far_bedrock == 0);
+
+    // 3. A03: Overworld fallback 5-layer bedrock, y=0..7 deepslate gradient & deepslate ores
+    let ds_diam = blocks::id_by_name("minecraft:deepslate_diamond_ore");
+    let ds_gold = blocks::id_by_name("minecraft:deepslate_gold_ore");
+    let ds_iron = blocks::id_by_name("minecraft:deepslate_iron_ore");
+    var ow_br_m60: i32 = 0;
+    var saw_grad_stone = false;
+    var saw_grad_deepslate = false;
+    var saw_ds_ore = false;
+    for cx in 4 {
+        var oc = chunk::Chunk {};
+        terrain::generate_overworld_fallback(oc, 12345, cx as i32, 0);
+        for lz in 16 {
+            for lx in 16 {
+                assert(chunk::get_block(oc, lx as i32, -64, lz as i32) == blocks::BEDROCK);
+                if chunk::get_block(oc, lx as i32, -60, lz as i32) == blocks::BEDROCK { ow_br_m60++; }
+                let b4 = chunk::get_block(oc, lx as i32, 4, lz as i32);
+                if b4 == blocks::STONE { saw_grad_stone = true; }
+                if b4 == blocks::DEEPSLATE { saw_grad_deepslate = true; }
+                var y: i32 = -58;
+                while y < 0 {
+                    let b = chunk::get_block(oc, lx as i32, y, lz as i32);
+                    if (ds_diam != blocks::AIR && b == ds_diam) || (ds_gold != blocks::AIR && b == ds_gold) || (ds_iron != blocks::AIR && b == ds_iron) { saw_ds_ore = true; }
+                    y++;
+                }
+            }
+        }
+        chunk::release_sections(oc);
+    }
+    assert(ow_br_m60 > 0 && ow_br_m60 < 1024);
+    assert(saw_grad_stone && saw_grad_deepslate && saw_ds_ore);
+
+    // 4. A02: DF_RANGE_CHOICE [min_inclusive, max_exclusive)
+    var g = worldgen::DensityGraph {};
+    let c_in = worldgen::df_constant(g, 0.25);
+    let c_yes = worldgen::df_constant(g, 10.0);
+    let c_no = worldgen::df_constant(g, -5.0);
+    let rc_in = worldgen::df_range_choice(g, c_in, 0.0, 0.5, c_yes, c_no);
+    let rc_min = worldgen::df_range_choice(g, c_in, 0.25, 0.5, c_yes, c_no);
+    let rc_max = worldgen::df_range_choice(g, c_in, 0.0, 0.25, c_yes, c_no);
+    assert(worldgen::df_sample(g, rc_in, 0, 0, 0) == 10.0);
+    assert(worldgen::df_sample(g, rc_min, 0, 0, 0) == 10.0);
+    assert(worldgen::df_sample(g, rc_max, 0, 0, 0) == -5.0);
+
+    // 5. A04: Trapezoid height distribution
+    var lr = worldgen::legacy_from_seed(12345);
+    var saw_neg = false;
+    var saw_pos = false;
+    for _ in 64 {
+        let hy = worldgen::sample_trapezoid_height(lr, -64, 64, 32);
+        assert(hy >= -64 && hy <= 64);
+        if hy < 0 { saw_neg = true; }
+        if hy > 0 { saw_pos = true; }
+    }
+    assert(saw_neg && saw_pos);
+
+    // 6. A05: BiomeManager 3D Voronoi quart zoom determinism
+    let qp1 = worldgen::biome_zoom_quart_coord(123456789, -17, -33, 45);
+    let qp2 = worldgen::biome_zoom_quart_coord(123456789, -17, -33, 45);
+    assert(qp1.qx == qp2.qx && qp1.qy == qp2.qy && qp1.qz == qp2.qz);
+    let bx0 = (-17 - 2) >> 2;
+    let by0 = (-33 - 2) >> 2;
+    let bz0 = (45 - 2) >> 2;
+    assert(qp1.qx >= bx0 && qp1.qx <= bx0 + 1);
+    assert(qp1.qy >= by0 && qp1.qy <= by0 + 1);
+    assert(qp1.qz >= bz0 && qp1.qz <= bz0 + 1);
+
+    // 7. A06: StructureBoundingBox helpers
+    let bb_a = worldgen::StructureBoundingBox { min_x: -10, min_y: 40, min_z: -5, max_x: 20, max_y: 80, max_z: 10 };
+    let bb_b = worldgen::StructureBoundingBox { min_x: 15, min_y: 60, min_z: 5, max_x: 35, max_y: 90, max_z: 25 };
+    let bb_c = worldgen::StructureBoundingBox { min_x: 21, min_y: 40, min_z: -5, max_x: 40, max_y: 80, max_z: 10 };
+    assert(worldgen::bbox_intersects(bb_a, bb_b));
+    assert(!worldgen::bbox_intersects(bb_a, bb_c));
+    assert(worldgen::bbox_contains(bb_a, 0, 64, 0));
+    assert(!worldgen::bbox_contains(bb_a, 21, 64, 0));
+    assert(worldgen::bbox_intersects_chunk(bb_a, -1, -1));
+    assert(worldgen::bbox_intersects_chunk(bb_a, 1, 0));
+    assert(!worldgen::bbox_intersects_chunk(bb_a, 2, 0));
 }
