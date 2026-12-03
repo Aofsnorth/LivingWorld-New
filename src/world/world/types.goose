@@ -93,7 +93,7 @@ root struct World {
     tick_state_dirty:            bool                  = false,
 }
 
-fn pack_chunk_key(dim: i32, cx: i32, cz: i32) -> i64 {
+checkfree inline fn pack_chunk_key(dim: i32, cx: i32, cz: i32) -> i64 {
     let d = ((dim + 2) as u64) & 0xF;
     let ux = (cx as! u64) & 0x3FFFFFFF;
     let uz = (cz as! u64) & 0x3FFFFFFF;
@@ -142,11 +142,11 @@ fn set_java_rng_seed(w: World&, seed: i64) {
     w.java_rng = java_rng::from_seed(seed);
 }
 
-fn floor_div16(v: i32) -> i32 {
+checkfree inline fn floor_div16(v: i32) -> i32 {
     return if v >= 0 { v / 16 } else { (v - 15) / 16 };
 }
 
-fn abs_i32(v: i32) -> i32 {
+checkfree inline fn abs_i32(v: i32) -> i32 {
     return if v < 0 { -v } else { v };
 }
 
@@ -164,7 +164,7 @@ fn find_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
     }
     let key = pack_chunk_key(dim, cx, cz);
     let slot = dict_probe(w.chunk_index, key);
-    if slot >= 0 {
+    if slot >= 0 && slot < w.chunk_index.slots.len {
         let idx = w.chunk_index.slots[slot].val;
         if idx >= 0 && idx < w.chunks.len && w.chunks[idx].dim == dim && w.chunks[idx].cx == cx && w.chunks[idx].cz == cz {
             w.last_chunk_dim = dim;

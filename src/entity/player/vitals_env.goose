@@ -5,6 +5,7 @@ import std;
 import math;
 import gameplay.blocks;
 import gameplay.combat;
+import world.chunk;
 import world.world;
 import entity.player.types;
 import entity.player.effects;
@@ -17,17 +18,38 @@ fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOu
         let bx = floor(p.x) as i32;
         let by = floor(p.y) as i32;
         let bz = floor(p.z) as i32;
-        let feet_id = world::get_block_or_air(w, bx, by, bz);
         let mid_y = floor(p.y + 0.9) as i32;
-        let mid_id = if mid_y == by { feet_id } else { world::get_block_or_air(w, bx, mid_y, bz) };
         let head_y = floor(p.y + 1.62) as i32;
-        let head_id = if head_y == mid_y {
-            mid_id
-        } else if head_y == by {
-            feet_id
-        } else {
-            world::get_block_or_air(w, bx, head_y, bz)
-        };
+        let cx = world::floor_div16(bx);
+        let cz = world::floor_div16(bz);
+        let cidx = world::find_chunk(w, cx, cz);
+        var feet_id: u16 = blocks::AIR;
+        var mid_id:  u16 = blocks::AIR;
+        var head_id: u16 = blocks::AIR;
+        if cidx >= 0 && cidx < w.chunks.len {
+            let c .= w.chunks[cidx];
+            let lx = bx - cx * 16;
+            let lz = bz - cz * 16;
+            if by >= chunk::MIN_Y && by <= chunk::MAX_Y {
+                feet_id = chunk::get_block(c, lx, by, lz);
+            }
+            mid_id = if mid_y == by {
+                feet_id
+            } else if mid_y >= chunk::MIN_Y && mid_y <= chunk::MAX_Y {
+                chunk::get_block(c, lx, mid_y, lz)
+            } else {
+                blocks::AIR
+            };
+            head_id = if head_y == mid_y {
+                mid_id
+            } else if head_y == by {
+                feet_id
+            } else if head_y >= chunk::MIN_Y && head_y <= chunk::MAX_Y {
+                chunk::get_block(c, lx, head_y, lz)
+            } else {
+                blocks::AIR
+            };
+        }
         apply_player_motion_from_column(p, feet_id, mid_id, head_id);
         return tick_player_environment_cached(p, w, true, by, feet_id, mid_y, mid_id, head_y, head_id);
     }
@@ -232,10 +254,12 @@ fn tick_player_environment_cached(
     var cause: u8[..24] = "";
 
     // 2. Underwater air supply & drowning (bubble columns refill air)
-    let can_breathe_underwater = has_effect(p, EFFECT_WATER_BREATHING)
+    let can_breathe_underwater = eye_in_water && (
+        has_effect(p, EFFECT_WATER_BREATHING)
         || has_effect(p, EFFECT_CONDUIT_POWER)
         || has_effect(p, EFFECT_BREATH_OF_THE_NAUTILUS)
-        || blocks::is_bubble_column(eye_id);
+        || blocks::is_bubble_column(eye_id)
+    );
     if eye_in_water && !can_breathe_underwater {
         if p.breathing {
             p.breathing = false;

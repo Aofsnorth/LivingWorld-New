@@ -35,6 +35,7 @@ var g_rx_tmp:    u8[>..] = [];
 var g_rx_decomp: u8[>..] = [];
 
 fn sync_open_furnaces(s: Server&, containers: container::Store&) {
+    begin_move_batch(s);
     for &c in s.conns {
         let is_furn_win = c.open_window_type == 14 || c.open_window_type == 10 || c.open_window_type == 22;
         if c.fd < 0 || c.open_window_id <= 0 || !is_furn_win { continue; }
@@ -170,11 +171,17 @@ fn compact_rx_buf(c: JavaConn&) {
 }
 
 fn flush_all_tx(s: Server&) {
+    if !g_any_tx_pending { return; }
+    var still_pending = false;
     for &c in s.conns {
         if c.fd >= 0 && tx_pending_len(c) > 0 {
             flush_tx(c);
+            if c.fd >= 0 && tx_pending_len(c) > 0 {
+                still_pending = true;
+            }
         }
     }
+    g_any_tx_pending = still_pending;
 }
 
 fn poll(
@@ -384,8 +391,8 @@ fn poll(
         }
         if c.fd >= 0 && c.state == ConnState.Play && c.chunk_q_head < c.chunk_queue.len && tx_pending_len(c) < 65536 {
             pump_chunk_queue(c, w, 4);
-            flush_tx(c);
         }
     }
+    end_move_batch(s);
     flush_all_tx(s);
 }

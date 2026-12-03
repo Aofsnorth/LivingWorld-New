@@ -49,22 +49,29 @@ fn tick_player_push(
     if active_cnt < 2 { return; }
     let push_rad_sq: f64 = PLAYER_PUSH_RADIUS * PLAYER_PUSH_RADIUS;
     for i in n {
-        if !pmgr.players[i].online || !pmgr.players[i].alive || pmgr.players[i].gamemode == GAMEMODE_SPECTATOR { continue; }
-        let pi_ground = pmgr.players[i].on_ground;
+        let pi .= pmgr.players[i];
+        if !pi.online || !pi.alive || pi.gamemode == GAMEMODE_SPECTATOR { continue; }
+        let pi_ground = pi.on_ground;
+        let pi_x = pi.x;
+        let pi_y = pi.y;
+        let pi_z = pi.z;
+        let pi_eid = pi.entity_id;
+        let pi_ed = pi.edition;
         var j = i + 1;
         while j < n {
-            if !pmgr.players[j].online || !pmgr.players[j].alive || pmgr.players[j].gamemode == GAMEMODE_SPECTATOR {
+            let pj .= pmgr.players[j];
+            if !pj.online || !pj.alive || pj.gamemode == GAMEMODE_SPECTATOR {
                 j++;
                 continue;
             }
-            if !pi_ground && !pmgr.players[j].on_ground {
+            if !pi_ground && !pj.on_ground {
                 j++;
                 continue;
             }
-            let dy = abs(pmgr.players[j].y - pmgr.players[i].y);
+            let dy = abs(pj.y - pi_y);
             if dy < PLAYER_PUSH_VERT_RANGE {
-                let dx = pmgr.players[j].x - pmgr.players[i].x;
-                let dz = pmgr.players[j].z - pmgr.players[i].z;
+                let dx = pj.x - pi_x;
+                let dz = pj.z - pi_z;
                 if abs(dx) < PLAYER_PUSH_RADIUS && abs(dz) < PLAYER_PUSH_RADIUS {
                     let dsq = dx * dx + dz * dz;
                     if dsq < push_rad_sq && dsq >= PLAYER_PUSH_DIST_SQ_EPS {
@@ -76,15 +83,15 @@ fn tick_player_push(
                             if vx > PLAYER_PUSH_MAX_SPEED { vx = PLAYER_PUSH_MAX_SPEED; } else if vx < -PLAYER_PUSH_MAX_SPEED { vx = -PLAYER_PUSH_MAX_SPEED; }
                             if vz > PLAYER_PUSH_MAX_SPEED { vz = PLAYER_PUSH_MAX_SPEED; } else if vz < -PLAYER_PUSH_MAX_SPEED { vz = -PLAYER_PUSH_MAX_SPEED; }
                             if pi_ground {
-                                match pmgr.players[i].edition {
-                                    Java => { java_proto::send_player_motion(jsrv, pmgr.players[i].entity_id, -vx, 0.0, -vz); },
-                                    Bedrock => { bedrock_proto::send_player_motion(bsrv, pmgr.players[i].entity_id, (-vx) as f32, 0.0, (-vz) as f32, tick); },
+                                match pi_ed {
+                                    Java => { java_proto::send_player_motion(jsrv, pi_eid, -vx, 0.0, -vz); },
+                                    Bedrock => { bedrock_proto::send_player_motion(bsrv, pi_eid, (-vx) as f32, 0.0, (-vz) as f32, tick); },
                                 }
                             }
-                            if pmgr.players[j].on_ground {
-                                match pmgr.players[j].edition {
-                                    Java => { java_proto::send_player_motion(jsrv, pmgr.players[j].entity_id, vx, 0.0, vz); },
-                                    Bedrock => { bedrock_proto::send_player_motion(bsrv, pmgr.players[j].entity_id, vx as f32, 0.0, vz as f32, tick); },
+                            if pj.on_ground {
+                                match pj.edition {
+                                    Java => { java_proto::send_player_motion(jsrv, pj.entity_id, vx, 0.0, vz); },
+                                    Bedrock => { bedrock_proto::send_player_motion(bsrv, pj.entity_id, vx as f32, 0.0, vz as f32, tick); },
                                 }
                             }
                         }

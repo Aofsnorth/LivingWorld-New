@@ -9,7 +9,8 @@ import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
 
-var g_waypoint_pkt: u8[>..] = [];
+var g_waypoint_pkt:    u8[>..] = [];
+var g_waypoint_framed: u8[>..] = [];
 
 // The player manager keeps append-only slots, so each entry keeps the same target.
 fn ensure_waypoint_slots(s: Server&, pmgr: player::Manager&) {
@@ -19,12 +20,29 @@ fn ensure_waypoint_slots(s: Server&, pmgr: player::Manager&) {
 }
 
 fn send_waypoint_delta(s: Server&, target_idx: i64) -> i32 {
-    var sent: i32 = 0;
+    var sent:          i32  = 0;
+    var framed_ready:  bool = false;
+    var shared_thresh: i32  = -2;
     for &c in s.conns {
         if c.fd < 0 || c.state != ConnState.Play || !c.receives_waypoints || c.player_idx == target_idx {
             continue;
         }
-        send_conn(c, g_waypoint_pkt);
+        if !framed_ready {
+            shared_thresh = c.compression_threshold;
+            if shared_thresh >= 0 {
+                frame_compressed_into(g_waypoint_framed, g_waypoint_pkt, shared_thresh);
+            }
+            framed_ready = true;
+        }
+        if c.compression_threshold == shared_thresh {
+            if shared_thresh >= 0 {
+                tx_append(c, g_waypoint_framed);
+            } else {
+                tx_append(c, g_waypoint_pkt);
+            }
+        } else {
+            send_conn(c, g_waypoint_pkt);
+        }
         sent++;
     }
     return sent;

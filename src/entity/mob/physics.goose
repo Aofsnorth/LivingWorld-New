@@ -209,20 +209,8 @@ fn cactus_damage_system(s: Store&, idx: i64, def: MobDef, w: world::World&) -> b
 }
 
 // Vanilla natural despawn distances: >128 blocks immediate, >32 blocks random after 600 idle ticks.
-fn despawn_system(m: MobEntity&, def: MobDef, pmgr: player::Manager&, r: rng&) -> bool {
-    if def.spawn_cat != SPAWN_CAT_HOSTILE || m.persistence_required { return false; }
-    var has_online = false;
-    var nearest_sq: f64 = 1.0e18;
-    for p in pmgr.players {
-        if !p.online { continue; }
-        has_online = true;
-        let dx = p.x - m.x;
-        let dy = p.y - m.y;
-        let dz = p.z - m.z;
-        let sq = dx * dx + dy * dy + dz * dz;
-        if sq < nearest_sq { nearest_sq = sq; }
-    }
-    if !has_online { return false; }
+fn despawn_system_with_dist(m: MobEntity&, def: MobDef, has_online: bool, nearest_sq: f64, r: rng&) -> bool {
+    if def.spawn_cat != SPAWN_CAT_HOSTILE || m.persistence_required || !has_online { return false; }
 
     let imm_sq = DESPAWN_IMMEDIATE_DIST * DESPAWN_IMMEDIATE_DIST;
     if nearest_sq > imm_sq {
@@ -244,6 +232,22 @@ fn despawn_system(m: MobEntity&, def: MobDef, pmgr: player::Manager&, r: rng&) -
         return true;
     }
     return false;
+}
+
+fn despawn_system(m: MobEntity&, def: MobDef, pmgr: player::Manager&, r: rng&) -> bool {
+    if def.spawn_cat != SPAWN_CAT_HOSTILE || m.persistence_required { return false; }
+    var has_online = false;
+    var nearest_sq: f64 = 1.0e18;
+    for &p in pmgr.players {
+        if !p.online { continue; }
+        has_online = true;
+        let dx = p.x - m.x;
+        let dy = p.y - m.y;
+        let dz = p.z - m.z;
+        let sq = dx * dx + dy * dy + dz * dz;
+        if sq < nearest_sq { nearest_sq = sq; }
+    }
+    return despawn_system_with_dist(m, def, has_online, nearest_sq, r);
 }
 
 fn try_nudge_xz(m: MobEntity&, w: world::World&, dx: f64, dz: f64) {

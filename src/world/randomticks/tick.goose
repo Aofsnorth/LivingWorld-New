@@ -203,17 +203,18 @@ fn tick_world_near_players_collect_drops(
     var scanned: i64 = 0;
     var ci = g_rt_cursor;
     while scanned < nchunks {
-        if scanned > 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
+        if scanned > 0 && (scanned & 7) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
             break;
         }
+        if ci < 0 || ci >= w.chunks.len { break; }
         let dim = w.chunks[ci].dim;
         let cx = w.chunks[ci].cx;
         let cz = w.chunks[ci].cz;
-        if is_chunk_near_any_player(cx, cz, centers, radius) {
+        let non_empty_mask = w.chunks[ci].non_empty_mask;
+        if non_empty_mask != 0 && is_chunk_near_any_player(cx, cz, centers, radius) {
             var exhausted = false;
             for sec in chunk::SECTIONS {
-                let unif, ublk = chunk::is_section_uniform_block(w.chunks[ci], sec);
-                if unif && blocks::is_air_like(ublk) { continue; }
+                if (non_empty_mask & ((1 as u32) << (sec as u32))) == 0 { continue; }
                 for sample in speed {
                     // High operator-configured speeds must not bypass the
                     // existing per-tick work budget inside a single section.
@@ -225,7 +226,13 @@ fn tick_world_near_players_collect_drops(
                     let wy = chunk::MIN_Y + sec * 16 + ly_off;
                     let wx = cx * 16 + lx;
                     let wz = cz * 16 + lz;
-                    tick_block_dim_collect_drops(w, dim, r, wx, wy, wz, out_drops);
+                    if dim == world::DIM_OVERWORLD && ci >= 0 && ci < w.chunks.len {
+                        let id = chunk::get_section_block_at(w.chunks[ci], sec, ((ly_off as i64) << 8) | ((lz as i64) << 4) | lx);
+                        if id == blocks::STONE || id == blocks::DIRT || id == blocks::BEDROCK || blocks::is_air_like(id) { continue; }
+                        tick_block_state_collect_drops(w, r, wx, wy, wz, id, out_drops);
+                    } else {
+                        tick_block_dim_collect_drops(w, dim, r, wx, wy, wz, out_drops);
+                    }
                 }
                 if exhausted { break; }
             }
@@ -246,28 +253,37 @@ fn tick_world_collect_drops(w: world::World&, r: rng&, speed: i32, out_drops: Le
     var scanned: i64 = 0;
     var ci = g_rt_cursor;
     while scanned < nchunks {
-        if scanned > 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
+        if scanned > 0 && (scanned & 7) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
             break;
         }
+        if ci < 0 || ci >= w.chunks.len { break; }
         let dim = w.chunks[ci].dim;
         let cx = w.chunks[ci].cx;
         let cz = w.chunks[ci].cz;
+        let non_empty_mask = w.chunks[ci].non_empty_mask;
         var exhausted = false;
-        for sec in chunk::SECTIONS {
-            let unif, ublk = chunk::is_section_uniform_block(w.chunks[ci], sec);
-            if unif && blocks::is_air_like(ublk) { continue; }
-            for sample in speed {
-                if speed > 64 && (sample & 63) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
-                    exhausted = true;
-                    break;
+        if non_empty_mask != 0 {
+            for sec in chunk::SECTIONS {
+                if (non_empty_mask & ((1 as u32) << (sec as u32))) == 0 { continue; }
+                for sample in speed {
+                    if speed > 64 && (sample & 63) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
+                        exhausted = true;
+                        break;
+                    }
+                    let lx, ly_off, lz = next_section_lcg_pos(g_lcg_rand_value);
+                    let wy = chunk::MIN_Y + sec * 16 + ly_off;
+                    let wx = cx * 16 + lx;
+                    let wz = cz * 16 + lz;
+                    if dim == world::DIM_OVERWORLD && ci >= 0 && ci < w.chunks.len {
+                        let id = chunk::get_section_block_at(w.chunks[ci], sec, ((ly_off as i64) << 8) | ((lz as i64) << 4) | lx);
+                        if id == blocks::STONE || id == blocks::DIRT || id == blocks::BEDROCK || blocks::is_air_like(id) { continue; }
+                        tick_block_state_collect_drops(w, r, wx, wy, wz, id, out_drops);
+                    } else {
+                        tick_block_dim_collect_drops(w, dim, r, wx, wy, wz, out_drops);
+                    }
                 }
-                let lx, ly_off, lz = next_section_lcg_pos(g_lcg_rand_value);
-                let wy = chunk::MIN_Y + sec * 16 + ly_off;
-                let wx = cx * 16 + lx;
-                let wz = cz * 16 + lz;
-                tick_block_dim_collect_drops(w, dim, r, wx, wy, wz, out_drops);
+                if exhausted { break; }
             }
-            if exhausted { break; }
         }
         ci++;
         if ci >= nchunks { ci = 0; }

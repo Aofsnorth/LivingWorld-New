@@ -166,6 +166,7 @@ fn tick_players_phase(
         g_prev_food.push(p.hunger_state.food);
     }
     player::tick_all_with_rules(players, w.difficulty, w.natural_health_regeneration);
+    assert(g_prev_hp.len == players.players.len && g_prev_food.len == players.players.len);
     for pi in players.players.len {
         let p .= players.players[pi];
         if !p.online { continue; }
