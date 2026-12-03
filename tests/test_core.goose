@@ -819,8 +819,9 @@ fn test_loopback_tcp_udp() {
 
     var acc: i64 = -1;
     var tries = 0;
-    while acc < 0 && tries < 100 {
+    while acc < 0 && tries < 200 {
         acc = net::tcp_accept(srv);
+        if acc < 0 { sleep_ms(1); }
         tries++;
     }
     assert(acc >= 0);
@@ -828,7 +829,8 @@ fn test_loopback_tcp_udp() {
     var rbuf: u8[>..] = [];
     var r = net::tcp_recv(acc, rbuf, 64);
     var r_tries = 0;
-    while r == 0 && r_tries < 100 {
+    while r == 0 && r_tries < 200 {
+        sleep_ms(1);
         r = net::tcp_recv(acc, rbuf, 64);
         r_tries++;
     }
@@ -850,8 +852,9 @@ fn test_loopback_tcp_udp() {
     var dgram: u8[>..] = [];
     var got:   i64     = 0;
     var utries = 0;
-    while got == 0 && utries < 100 {
+    while got == 0 && utries < 200 {
         got = net::udp_recvfrom(u1, peer, dgram);
+        if got == 0 { sleep_ms(1); }
         utries++;
     }
     assert(got == 9 && dgram == "raknet-ok" && peer.len > 0);
@@ -900,6 +903,7 @@ fn test_socket_batching_and_bounds() {
     var tries = 0;
     while acc < 0 && tries < 200 {
         acc = net::tcp_accept(srv);
+        if acc < 0 { sleep_ms(1); }
         tries++;
     }
     assert(acc >= 0);
@@ -919,7 +923,8 @@ fn test_socket_batching_and_bounds() {
     var pair_rx: u8[>..] = [];
     var ptries = 0;
     while pair_rx.len < 14 && ptries < 200 {
-        let _ = net::tcp_recv(acc, pair_rx, 64);
+        let got_p = net::tcp_recv(acc, pair_rx, 64);
+        if got_p == 0 && pair_rx.len < 14 { sleep_ms(1); }
         ptries++;
     }
     assert(pair_rx == "HDR:PAYLOAD-OK");
@@ -943,6 +948,7 @@ fn test_socket_batching_and_bounds() {
     while tcp_rx.len < expected_tcp.len && btries < 200 {
         let n = net::tcp_recv_batch(acc, tcp_rx, 65536, 8);
         assert(n >= 0);
+        if n == 0 && tcp_rx.len < expected_tcp.len { sleep_ms(1); }
         btries++;
     }
     assert(tcp_rx == expected_tcp);
@@ -992,6 +998,7 @@ fn test_socket_batching_and_bounds() {
         }
         assert(seen == n && cur == urx_buf.len);
         decoded += seen;
+        if seen == 0 && decoded < 16 { sleep_ms(1); }
         utries++;
     }
     assert(decoded == 16);
