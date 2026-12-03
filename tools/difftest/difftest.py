@@ -38,6 +38,15 @@ for _p in (_SCRIPT_DIR, _ORACLE_DIR):
 
 from bedrock_bot import BEDROCK_PROTOCOL, BEDROCK_VERSION, run_bedrock_scenario  # noqa: E402
 from run_java_oracle import DEFAULT_JAR as DEFAULT_ORACLE_JAR, JavaOracleServer  # noqa: E402
+from tick_lockstep import (  # noqa: E402
+    CB_PLAY_TICKING_STATE,
+    CB_PLAY_TICKING_STEP,
+    DEFAULT_LOCKSTEP_ACTION_TICKS,
+    TickLockstepDriver,
+    compute_step_ticks,
+    decode_ticking_state_packet,
+    decode_ticking_step_packet,
+)
 
 
 JAVA_PROTOCOL = 777
@@ -232,6 +241,10 @@ class Java263Bot:
         self.chunks_received = 0
         self.disconnected_reason: str | None = None
         self._sent_player_loaded = False
+        self.tick_rate = 20.0
+        self.tick_frozen = False
+        self.tick_step_remaining = 0
+        self.tick_step_events: list[int] = []
 
     @staticmethod
     def _connect_with_retry(
@@ -554,6 +567,18 @@ class Java263Bot:
                 self.containers[str(wid)] = count
             except Exception:
                 pass
+        elif pid == CB_PLAY_TICKING_STATE:  # TickingState (130 / 0x82)
+            try:
+                self.tick_rate, self.tick_frozen = decode_ticking_state_packet(data)
+            except Exception:
+                pass
+        elif pid == CB_PLAY_TICKING_STEP:  # TickingStep (131 / 0x83)
+            try:
+                step_ticks = decode_ticking_step_packet(data)
+                self.tick_step_remaining = step_ticks
+                self.tick_step_events.append(step_ticks)
+            except Exception:
+                pass
 
     def move_to(self, x: float, y: float, z: float, on_ground: bool = True):
         # SB MovePlayerPos (30 = 0x1E in 777)
@@ -650,6 +675,8 @@ def run_scenario_on_port(
     burst_size: int = DEFAULT_BURST_SIZE,
     burst_cooldown: float = DEFAULT_BURST_COOLDOWN_SEC,
     connect_retries: int = DEFAULT_CONNECT_RETRIES,
+    tick_lockstep: bool = False,
+    tick_lockstep_ticks: int = DEFAULT_LOCKSTEP_ACTION_TICKS,
 ) -> dict:
     username = scenario.get("username", "DiffBot")
     attempts = max(1, int(connect_retries))
@@ -683,9 +710,23 @@ def run_scenario_on_port(
         time.sleep(min(1.5, DEFAULT_CONNECT_BACKOFF_SEC * (attempt + 1)))
 
     assert bot is not None
+    lockstep: TickLockstepDriver | None = (
+        TickLockstepDriver(
+            bot,
+            oracle=oracle,
+            action_ticks=max(1, int(tick_lockstep_ticks)),
+        )
+        if tick_lockstep
+        else None
+    )
 
     def _advance(seconds: float = 0.25, explicit_ticks: int | None = None):
         if bot.state != "play":
+            return
+        if lockstep is not None:
+            ticks = explicit_ticks if explicit_ticks is not None else lockstep.action_ticks
+            if ticks > 0:
+                lockstep.step(ticks)
             return
         if oracle is not None and (oracle_step_ticks > 0 or explicit_ticks is not None):
             ticks = explicit_ticks if explicit_ticks is not None else max(1, oracle_step_ticks)
@@ -701,11 +742,15 @@ def run_scenario_on_port(
                 oracle.send_command(f"op {bot.username}")
             except Exception:
                 pass
-            if oracle_step_ticks > 0:
+            if lockstep is None and oracle_step_ticks > 0:
                 if not oracle.frozen:
                     oracle.tick_freeze()
                 oracle.tick_step(max(2, oracle_step_ticks))
-        bot.pump(0.8)
+        if lockstep is not None:
+            lockstep.freeze()
+            lockstep.step(max(2, lockstep.action_ticks))
+        else:
+            bot.pump(0.8)
         seq = 1
         cmd_burst_count = 0
         for step in scenario.get("steps", []):
@@ -717,19 +762,26 @@ def run_scenario_on_port(
                 if act == "wait":
                     cmd_burst_count = 0
                     wait_sec = float(step.get("seconds", 0.25))
-                    if oracle is not None and oracle_step_ticks > 0:
+                    if lockstep is not None:
+                        ticks = compute_step_ticks(step, lockstep.action_ticks)
+                        _advance(wait_sec, explicit_ticks=ticks)
+                    elif oracle is not None and oracle_step_ticks > 0:
                         ticks = step_ticks if step_ticks is not None else max(oracle_step_ticks, round(wait_sec * 20))
                         _advance(wait_sec, explicit_ticks=ticks)
                     else:
                         bot.pump(wait_sec)
                 elif act == "tick_step":
                     cmd_burst_count = 0
-                    ticks = step_ticks if step_ticks is not None else max(1, oracle_step_ticks or 1)
-                    if oracle is not None:
-                        oracle.tick_step(ticks)
-                        bot.pump(0.15)
+                    if lockstep is not None:
+                        ticks = compute_step_ticks(step, lockstep.action_ticks)
+                        lockstep.step(ticks)
                     else:
-                        bot.pump(ticks * 0.05)
+                        ticks = step_ticks if step_ticks is not None else max(1, oracle_step_ticks or 1)
+                        if oracle is not None:
+                            oracle.tick_step(ticks)
+                            bot.pump(0.15)
+                        else:
+                            bot.pump(ticks * 0.05)
                 elif act == "move":
                     cmd_burst_count = 0
                     bot.move_to(step["x"], step["y"], step["z"], step.get("on_ground", True))
@@ -771,12 +823,12 @@ def run_scenario_on_port(
                 elif act == "command":
                     if cmd_burst_count > 0:
                         bot.drain()
-                        if command_delay > 0:
+                        if lockstep is None and command_delay > 0:
                             time.sleep(command_delay)
                     bot.send_command(step["cmd"])
                     cmd_burst_count += 1
                     _advance(0.25, explicit_ticks=step_ticks)
-                    if burst_size > 0 and cmd_burst_count % burst_size == 0 and bot.state == "play":
+                    if lockstep is None and burst_size > 0 and cmd_burst_count % burst_size == 0 and bot.state == "play":
                         if burst_cooldown > 0:
                             bot.pump(burst_cooldown)
                         else:
@@ -789,12 +841,20 @@ def run_scenario_on_port(
                     break
                 raise
         if bot.state == "play":
-            _advance(0.3)
+            if lockstep is not None:
+                lockstep.step(max(2, lockstep.action_ticks))
+            else:
+                _advance(0.3)
         res = {"ok": bot.state == "play", "snapshot": bot.snapshot()}
+        if lockstep is not None:
+            lockstep.unfreeze()
+            res["lockstep"] = lockstep.summary()
         if bot.state != "play":
             res["error"] = bot.disconnected_reason or "Disconnected during scenario"
         return res
     finally:
+        if lockstep is not None and lockstep.frozen:
+            lockstep.unfreeze()
         bot.close()
 
 
@@ -1334,6 +1394,15 @@ def main():
         metavar="TICKS",
         help="Deterministically freeze and step the Java 26.3 oracle (/tick freeze + /tick step <N>) after each step (implies --use-oracle; default 5 when flag passed without value)",
     )
+    ap.add_argument(
+        "--tick-lockstep",
+        nargs="?",
+        const=DEFAULT_LOCKSTEP_ACTION_TICKS,
+        default=0,
+        type=int,
+        metavar="TICKS",
+        help="Opt-in deterministic /tick freeze + /tick step lockstep on BOTH Java 26.3 oracle and LivingWorld (eliminates FLK-01 wall-clock drift; default 2 ticks per action step when flag passed without value)",
+    )
     ap.add_argument("--oracle-jar", default=DEFAULT_ORACLE_JAR, help="Path to official Minecraft 26.3 server.jar")
     ap.add_argument("--oracle-seed", default="", help="Override fixed world seed for JavaOracleServer")
     ap.add_argument("--oracle-level-type", default="minecraft:flat", help="World level-type for JavaOracleServer")
@@ -1506,7 +1575,7 @@ def main():
                 from drowning_feedback import capture, focused, registry, strict_compare, VICTIM, OBSERVER
                 if (sc.get("username"), sc.get("observer_username")) != (VICTIM, OBSERVER):
                     raise ValueError("Drowning fixture requires dedicated accounts")
-                if args.oracle_step:
+                if args.oracle_step or args.tick_lockstep:
                     raise ValueError("Physical drowning requires continuous player ticks")
                 names, damage_id, sound_id = registry()
                 for label, enabled, port, server, failure_key in (
@@ -1627,6 +1696,8 @@ def main():
                         burst_size=args.burst_size,
                         burst_cooldown=args.burst_cooldown,
                         connect_retries=args.connect_retries,
+                        tick_lockstep=bool(args.tick_lockstep > 0),
+                        tick_lockstep_ticks=args.tick_lockstep or DEFAULT_LOCKSTEP_ACTION_TICKS,
                     )
                 if args.mode in ("both", "livingworld-only"):
                     entry["livingworld"] = run_scenario_on_port(
@@ -1638,6 +1709,8 @@ def main():
                         burst_size=args.burst_size,
                         burst_cooldown=args.burst_cooldown,
                         connect_retries=args.connect_retries,
+                        tick_lockstep=bool(args.tick_lockstep > 0),
+                        tick_lockstep_ticks=args.tick_lockstep or DEFAULT_LOCKSTEP_ACTION_TICKS,
                     )
                     entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
                     total_diffs += len(entry["expect_failures"])
@@ -1763,6 +1836,10 @@ def main():
         "bedrock_protocol": BEDROCK_PROTOCOL,
         "bedrock_version": BEDROCK_VERSION,
         "oracle": oracle_meta,
+        "tick_lockstep": {
+            "enabled": bool(args.tick_lockstep > 0),
+            "action_ticks": args.tick_lockstep,
+        },
         "damage_trace_dir": trace_dir,
         "total_scenarios": len(results),
         "total_diffs": total_diffs,
