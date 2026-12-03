@@ -38,6 +38,7 @@ fn run_all() {
     test_inventory_coalesce_exact_order();
     test_chunk_pump_coalesce_and_subtick_cooldown();
     test_broadcast_cap_split_exact_order();
+    test_chunk_enqueue_dedup_and_compaction();
     print("[PASS] test_bedrock_session_coalesce");
 }
 
@@ -285,4 +286,28 @@ fn test_broadcast_cap_split_exact_order() {
         count++;
     }
     assert(count == 4);
+}
+
+fn test_chunk_enqueue_dedup_and_compaction() {
+    var srv = bedrock_proto::Server {};
+    srv.peers.push(bedrock_proto::BedrockPeer {
+        host:      "127.0.0.1",
+        port:      27701,
+        spawned:   true,
+        entity_id: 77,
+        active:    true,
+    });
+    // Duplicate (cx, cz) enqueues must be deduplicated in-place.
+    bedrock_proto::enqueue_peer_chunk(srv, 0, 3, -4);
+    bedrock_proto::enqueue_peer_chunk(srv, 0, 3, -4);
+    bedrock_proto::enqueue_peer_chunk(srv, 0, 4, -4);
+    assert(srv.peers[0].chunk_q_cx.len == 2);
+    assert(srv.peers[0].chunk_q_cz.len == 2);
+
+    // Advance head past half-capacity and verify compaction reclaims dead prefix.
+    srv.peers[0].chunk_q_head = 1;
+    bedrock_proto::enqueue_peer_chunk(srv, 0, 5, -4);
+    assert(srv.peers[0].chunk_q_head == 0);
+    assert(srv.peers[0].chunk_q_cx.len == 2);
+    assert(srv.peers[0].chunk_q_cx[0] == 4 && srv.peers[0].chunk_q_cx[1] == 5);
 }

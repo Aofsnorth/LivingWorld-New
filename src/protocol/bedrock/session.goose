@@ -14,6 +14,7 @@ import entity.combat_sim;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
+import protocol.bedrock.chunk_queue;
 
 const BEDROCK_CHUNK_PUMP_BUDGET_NS:       i64 = 8000000;  // 8ms max per batch so 20 Hz tick never starves
 const BEDROCK_MAX_NEW_CHUNKS_PER_BATCH:   i32 = 2;        // cap brand-new terrain chunk generations per tick batch
@@ -200,20 +201,7 @@ fn sess_batch_push_broadcast(s: Server&, wrapped_pkt: const u8[:]) {
 
 fn enqueue_peer_chunk(s: Server&, peer_idx: i64, cx: i32, cz: i32) {
     if peer_idx < 0 || peer_idx >= s.peers.len { return; }
-    let peer .= s.peers[peer_idx];
-    if peer.chunk_q_cx.len >= 512 && peer.chunk_q_head > 0 {
-        let keep = peer.chunk_q_cx.len - peer.chunk_q_head;
-        for i in keep {
-            peer.chunk_q_cx[i] = peer.chunk_q_cx[peer.chunk_q_head + i];
-            peer.chunk_q_cz[i] = peer.chunk_q_cz[peer.chunk_q_head + i];
-        }
-        peer.chunk_q_cx.resize(keep);
-        peer.chunk_q_cz.resize(keep);
-        peer.chunk_q_head = 0;
-    }
-    if peer.chunk_q_cx.len >= 512 { return; }
-    peer.chunk_q_cx.push(cx);
-    peer.chunk_q_cz.push(cz);
+    let _ = peer_chunk_q_enqueue(s.peers[peer_idx], cx, cz);
 }
 
 fn begin_chunk_tick(s: Server&) {
