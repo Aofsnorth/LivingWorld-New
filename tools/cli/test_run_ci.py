@@ -478,6 +478,48 @@ class RunCiTests(unittest.TestCase):
         self.assertIn("tools/cli/run_ci.py --only-check-standalone-tests", ci_yml)
         self.assertIn("tools/cli/run_ci.py --only-standalone-tests", ci_yml)
 
+    def test_run_step_native_fallback_on_posix_signal(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(list(cmd))
+            if len(calls) == 1:
+                return mock.Mock(returncode=-11, stdout="", stderr="")
+            if len(calls) == 2:
+                return mock.Mock(returncode=0, stdout="built", stderr="")
+            return mock.Mock(returncode=0, stdout="[PASS] native", stderr="")
+
+        with mock.patch.object(run_ci.subprocess, "run", side_effect=fake_run):
+            res = run_ci.run_step(
+                "test_area03_worldgen",
+                ["goose", "run", "tests/test_area03_worldgen.goose"],
+                run_ci.ROOT,
+                {},
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["returncode"], 0)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[1][:2], ["goose", "build"])
+        self.assertEqual(calls[1][-1], "tests/test_area03_worldgen.goose")
+
+    def test_run_step_does_not_fallback_on_normal_failure(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(list(cmd))
+            return mock.Mock(returncode=1, stdout="ASSERT FAILED", stderr="")
+
+        with mock.patch.object(run_ci.subprocess, "run", side_effect=fake_run):
+            res = run_ci.run_step(
+                "test_area10_player",
+                ["goose", "run", "tests/test_area10_player.goose"],
+                run_ci.ROOT,
+                {},
+            )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["returncode"], 1)
+        self.assertEqual(len(calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
