@@ -1,5 +1,5 @@
 {
-  "index_sha256": "9b28e126d6aebc2443b96c53ceae36ad4ddd750fbfe25e82a17941ea5ee10e96",
+  "index_sha256": "8d60db324a66579afb2643e05c6a83f8d5a581b6fbd513dc05bc52c3334c5d90",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -34,6 +34,8 @@
       "src/command/parser_coords.goose",
       "src/command/parser_types.goose",
       "src/command/recipe_book.goose",
+      "src/command/recipe_book_data_a.goose",
+      "src/command/recipe_book_data_b.goose",
       "src/command/registry.goose",
       "src/command/selector.goose",
       "src/command/selector_meta.goose",
@@ -480,5 +482,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 459
+  "total_goose_files": 461
 }

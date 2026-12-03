@@ -59,6 +59,8 @@
 | `src/command/parser_coords.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/parser_types.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/recipe_book.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/recipe_book_data_a.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/recipe_book_data_b.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/registry.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/selector.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/selector_meta.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |

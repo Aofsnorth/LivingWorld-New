@@ -408,18 +408,69 @@ fn test_advancements_and_recipe_book() {
     assert(command::stat_get(command::g_stats, "Steve", "custom", "play_time") == 2400);
     assert(command::stat_get(command::g_stats, "Alex", "mined", "stone") == 0);
 
-    // Verify all 43 canonical recipes (including Java 26.3 copper recipes 32..42)
-    assert(command::RECIPE_BOOK_COUNT == 43);
+    // Verify all 2,042 official Java 26.3 recipes (original 43 at 0..42 + 1,999 sorted tail)
+    assert(command::RECIPE_BOOK_COUNT == 2042);
     for i in command::RECIPE_BOOK_COUNT {
         let rid = command::recipe_id_at(i);
         assert(rid.len > 0 && command::find_recipe_index(rid) == i);
     }
 
-    // /recipe give|take (single + wildcard across @a)
+    // /recipe give|take (single + wildcard across @a, including official Java 26.3 recipes beyond original 43)
     let r1 = command::dispatch("Steve", false, "/recipe give Alex minecraft:straw_bed", w, pmgr, perms);
     assert(r1.ok && r1.arg_i32 == 1 && command::recipe_has(command::g_recipe_book, "Alex", "straw_bed"));
     let r1_cu = command::dispatch("Steve", false, "/recipe give Alex minecraft:copper_pickaxe", w, pmgr, perms);
     assert(r1_cu.ok && r1_cu.arg_i32 == 1 && command::recipe_has(command::g_recipe_book, "Alex", "copper_pickaxe"));
+
+    // Official Java 26.3 recipes beyond original 43: top-level, stonecutting, brewing subdir, case-insensitive, prefix-optional
+    let r_self_1 = command::dispatch("Steve", false, "/recipe give @s minecraft:acacia_boat", w, pmgr, perms);
+    assert(r_self_1.ok && r_self_1.arg_i32 == 1 && command::recipe_has(command::g_recipe_book, "Steve", "acacia_boat"));
+    let r_self_1_dup = command::dispatch("Steve", false, "/recipe give @s acacia_boat", w, pmgr, perms);
+    assert(r_self_1_dup.ok && r_self_1_dup.arg_i32 == 0);
+    let r_self_2 = command::dispatch(
+        "Steve",
+        false,
+        "/recipe give @s MINECRAFT:Waxed_Weathered_Cut_Copper_Stairs_From_Waxed_Weathered_Cut_Copper_Stonecutting",
+        w,
+        pmgr,
+        perms,
+    );
+    assert(
+        r_self_2.ok
+            && r_self_2.arg_i32 == 1
+            && command::recipe_has(
+                command::g_recipe_book,
+                "Steve",
+                "waxed_weathered_cut_copper_stairs_from_waxed_weathered_cut_copper_stonecutting",
+            ),
+    );
+    let r_self_3 = command::dispatch(
+        "Steve",
+        false,
+        "/recipe give @s minecraft:brewing/potion_awkward_blaze_powder",
+        w,
+        pmgr,
+        perms,
+    );
+    assert(
+        r_self_3.ok
+            && r_self_3.arg_i32 == 1
+            && command::recipe_has(command::g_recipe_book, "Steve", "brewing/potion_awkward_blaze_powder"),
+    );
+    let r_self_4 = command::dispatch("Steve", false, "/recipe give @s yellow_wool_stairs", w, pmgr, perms);
+    assert(
+        r_self_4.ok
+            && r_self_4.arg_i32 == 1
+            && command::recipe_has(command::g_recipe_book, "Steve", "minecraft:yellow_wool_stairs"),
+    );
+    assert(command::recipe_unlocked_count(command::g_recipe_book, "Steve") == 4);
+
+    let r_take_self = command::dispatch("Steve", false, "/recipe take @s brewing/potion_awkward_blaze_powder", w, pmgr, perms);
+    assert(
+        r_take_self.ok
+            && r_take_self.arg_i32 == 1
+            && !command::recipe_has(command::g_recipe_book, "Steve", "minecraft:brewing/potion_awkward_blaze_powder"),
+    );
+    assert(command::recipe_unlocked_count(command::g_recipe_book, "Steve") == 3);
 
     let r2 = command::dispatch("Steve", false, "/recipe give @a *", w, pmgr, perms);
     assert(r2.ok && command::recipe_unlocked_count(command::g_recipe_book, "Steve") == command::RECIPE_BOOK_COUNT as i32);
@@ -433,6 +484,8 @@ fn test_advancements_and_recipe_book() {
 
     let r_bad = command::dispatch("Steve", false, "/recipe give Alex minecraft:nonexistent_recipe", w, pmgr, perms);
     assert(!r_bad.ok);
+    let r_bad_ns = command::dispatch("Steve", false, "/recipe give @s custom:oak_planks", w, pmgr, perms);
+    assert(!r_bad_ns.ok);
 }
 
 fn test_rbac_op_levels_0_to_4() {
