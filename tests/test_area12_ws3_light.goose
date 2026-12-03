@@ -47,6 +47,7 @@ fn test_cross_chunk_block_light_and_darkness() {
     assert(chunk::get_block_light_idx(chunks[0], cidx) == 0);
     assert(chunk::get_block_light_idx(chunks[1], chunk::block_index(0, 65, 8)) == 0);
     assert(chunk::get_block_light_idx(chunks[1], chunk::block_index(1, 65, 8)) == 0);
+    assert(light::verify_border_integrity(chunks, grid));
 }
 
 fn test_skylight_roof_and_semi_transparent_restore() {

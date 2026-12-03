@@ -55,6 +55,17 @@ fn test_poses_and_player_hitboxes() {
 
     let dy = sound::player_pose_dimensions(sound::ENTITY_POSE_DYING);
     assert(dy.width == 0.2 && dy.height == 0.2);
+
+    assert(sound::pose_name(sound::ENTITY_POSE_CROAKING) == "croaking");
+    assert(sound::pose_name(sound::ENTITY_POSE_USING_TONGUE) == "using_tongue");
+    assert(sound::pose_name(sound::ENTITY_POSE_SITTING) == "sitting");
+    assert(sound::pose_name(sound::ENTITY_POSE_ROARING) == "roaring");
+    assert(sound::pose_name(sound::ENTITY_POSE_SNIFFING) == "sniffing");
+    assert(sound::pose_name(sound::ENTITY_POSE_EMERGING) == "emerging");
+    assert(sound::pose_name(sound::ENTITY_POSE_DIGGING) == "digging");
+    assert(sound::pose_name(sound::ENTITY_POSE_SLIDING) == "sliding");
+    assert(sound::pose_name(sound::ENTITY_POSE_SHOOTING) == "shooting");
+    assert(sound::pose_name(sound::ENTITY_POSE_INHALING) == "inhaling");
 }
 
 fn test_java_26_3_synched_data_indices() {
