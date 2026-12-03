@@ -78,5 +78,21 @@ class TestDifftestCore(unittest.TestCase):
         self.assertEqual(minimized, [{"op": "place", "block": "chest"}, {"op": "open", "block": "chest"}])
 
 
+
+    def test_play_cb_packet_names_env_override(self) -> None:
+        import json, os, tempfile
+        import difftest as dt
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'packets.json').write_text(json.dumps({'play': {'clientbound': {'minecraft:keep_alive': {'protocol_id': 43}}}}), encoding='utf-8')
+            old_env, old_cache = os.environ.get('LW_JAVA_REPORTS_DIR'), dt._PLAY_CB_PACKET_NAMES_CACHE
+            try:
+                os.environ['LW_JAVA_REPORTS_DIR'] = tmp
+                dt._PLAY_CB_PACKET_NAMES_CACHE = None
+                self.assertEqual(dt._get_play_cb_packet_names(), {43: 'minecraft:keep_alive'})
+            finally:
+                dt._PLAY_CB_PACKET_NAMES_CACHE = old_cache
+                os.environ.pop('LW_JAVA_REPORTS_DIR', None) if old_env is None else os.environ.__setitem__('LW_JAVA_REPORTS_DIR', old_env)
+
+
 if __name__ == "__main__":
     unittest.main()
