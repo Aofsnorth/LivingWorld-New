@@ -53,5 +53,12 @@ fn main() {
     assert(bedrock_proto::move_bedrock_stacks_ext(bs, 0, pmgr, pidx, 2, player::SLOT_HELMET, 1, cstore));
     assert(pmgr.players[pidx].inventory[player::SLOT_HELMET].item_id == item::ITEM_DIAMOND_HELMET);
 
+    // W19-S04: mob skulls & heads are equippable in SLOT_HELMET
+    let sk = item::id_by_name("minecraft:skeleton_skull");
+    let ch = item::id_by_name("minecraft:creeper_head");
+    assert(java_proto::armor_slot_for_item(sk) == player::SLOT_HELMET);
+    assert(java_proto::armor_slot_for_item(ch) == player::SLOT_HELMET);
+    assert(java_proto::can_place_in_armor_slot(player::SLOT_HELMET, sk));
+
     print("[PASS] test_area06_cg910_inv_clicks\n");
 }

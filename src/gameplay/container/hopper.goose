@@ -200,9 +200,10 @@ fn hopper_push_to_furnace(s: Store&, h: HopperData&, furnace_idx: i64, from_side
         let st = h.slots[i];
         if item::is_empty(st) { continue; }
         if from_side {
-            // Side insertion only accepts valid fuel (or empty bucket if already matching)
-            if fuel_burn_ticks(st.item_id) <= 0 { continue; }
+            // Vanilla Java 26.3 AbstractFurnaceBlockEntity: side insertion accepts valid fuel or empty bucket into empty fuel slot
+            let is_empty_bucket = is_named(st.item_id, "minecraft:bucket");
             let cur = s.furnaces[furnace_idx].fuel;
+            if fuel_burn_ticks(st.item_id) <= 0 && !(is_empty_bucket && item::is_empty(cur)) { continue; }
             let max_st = item::props(st.item_id).max_stack;
             if item::is_empty(cur) {
                 s.furnaces[furnace_idx].fuel = item::ItemStack { item_id: st.item_id, count: 1, durability: st.durability };
@@ -247,7 +248,7 @@ fn hopper_pull_from_furnace(s: Store&, h: HopperData&, furnace_idx: i64) -> bool
         return true;
     }
     let fl = s.furnaces[furnace_idx].fuel;
-    if !item::is_empty(fl) && is_named(fl.item_id, "minecraft:bucket")
+    if !item::is_empty(fl) && (is_named(fl.item_id, "minecraft:bucket") || is_named(fl.item_id, "minecraft:water_bucket"))
         && hopper_insert_one(h, fl.item_id, fl.durability) {
         if fl.count <= 1 {
             s.furnaces[furnace_idx].fuel = item::empty_stack();

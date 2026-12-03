@@ -246,5 +246,8 @@ fn main() {
     test_lcg_and_enchantability();
     test_protocol_enchant_offers_and_seed();
     test_enchant_button_click_lapis_xp_and_reroll();
+    // W19-S04: enchant_table_prepare returns zero costs for non-enchantable items
+    let non_ench = container::enchant_table_prepare(42, 15, item::ITEM_COBBLESTONE);
+    assert(non_ench.slot_levels[0] == 0 && non_ench.slot_levels[1] == 0 && non_ench.slot_levels[2] == 0);
     print("[PASS] test_area06_cg2_enchant\n");
 }

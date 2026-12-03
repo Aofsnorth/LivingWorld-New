@@ -39,5 +39,16 @@ fn main() {
     assert(container::potion_duration_scaled(3600, false, false, true) == 450);
     assert(container::potion_duration_scaled(1, true, true, false) == 1);
 
+    // W19-S04: dragon_breath brewing leaves glass_bottle remainder when count == 1
+    var bs2 = container::BrewingStandData { active: true, fuel_uses: 5 };
+    bs2.bottles[0] = container::PotionSlot { kind: container::PotionKind.Swiftness, is_splash: true };
+    bs2.ingredient = item::ItemStack { item_id: item::id_by_name("minecraft:dragon_breath"), count: 1 };
+    var brewed = false;
+    for _ in 400 {
+        if container::tick_brewing_stand(bs2) { brewed = true; }
+    }
+    assert(brewed && bs2.bottles[0].is_lingering);
+    assert(bs2.ingredient.item_id == item::id_by_name("minecraft:glass_bottle") && bs2.ingredient.count == 1);
+
     print("[PASS] test_area06_cg4_brewing\n");
 }

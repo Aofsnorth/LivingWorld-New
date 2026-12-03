@@ -80,7 +80,7 @@ fn qm_ends_with(hay: const u8[:], suffix: const u8[:]) -> bool {
 fn armor_slot_for_item(item_id: u16) -> i64 {
     if item_id == item::ITEM_AIR { return -1; }
     let nm = item::props(item_id).name;
-    if qm_ends_with(nm, "_helmet") || nm == "minecraft:turtle_helmet" || nm == "minecraft:carved_pumpkin" {
+    if qm_ends_with(nm, "_helmet") || nm == "minecraft:turtle_helmet" || nm == "minecraft:carved_pumpkin" || qm_ends_with(nm, "_skull") || qm_ends_with(nm, "_head") {
         return player::SLOT_HELMET;
     }
     if qm_ends_with(nm, "_chestplate") || nm == "minecraft:elytra" {

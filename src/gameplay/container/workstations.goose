@@ -49,7 +49,7 @@ fn enchant_table_prepare(seed: u64, bookshelves: i32, item_id: u16) -> EnchantTa
         seed:        seed,
         slot_lapis:  [1, 2, 3],
     };
-    if item_id == item::ITEM_AIR { return offer; }
+    if item_id == item::ITEM_AIR || enchant::item_enchantability(item_id) <= 0 { return offer; }
 
     var r = rng { seed };
     offer.slot_levels = enchant::enchant_table_costs(bs, r);
@@ -171,9 +171,9 @@ fn grindstone_process(
         min_xp = xp1;
         if total_stripped == 0 { return res; }
 
-        // Enchanted book disenchants into a normal book
+        // Enchanted book disenchants into a normal book only when no curses remain
         var out_id = single.item_id;
-        if is_named(single.item_id, "minecraft:enchanted_book") {
+        if is_named(single.item_id, "minecraft:enchanted_book") && enchant::enchant_count(out_ench) == 0 {
             let book_id = item::id_by_name("minecraft:book");
             if book_id != item::ITEM_AIR { out_id = book_id; }
         }
@@ -210,6 +210,7 @@ fn netherite_upgrade_target(diamond_id: u16) -> u16 {
     if diamond_id == item::ITEM_DIAMOND_AXE { return item::id_by_name("minecraft:netherite_axe"); }
     if diamond_id == item::ITEM_DIAMOND_SHOVEL { return item::id_by_name("minecraft:netherite_shovel"); }
     if is_named(diamond_id, "minecraft:diamond_hoe") { return item::id_by_name("minecraft:netherite_hoe"); }
+    if is_named(diamond_id, "minecraft:diamond_spear") { return item::id_by_name("minecraft:netherite_spear"); }
     if diamond_id == item::ITEM_DIAMOND_HELMET { return item::id_by_name("minecraft:netherite_helmet"); }
     if diamond_id == item::ITEM_DIAMOND_CHESTPLATE { return item::id_by_name("minecraft:netherite_chestplate"); }
     if diamond_id == item::ITEM_DIAMOND_LEGGINGS { return item::id_by_name("minecraft:netherite_leggings"); }

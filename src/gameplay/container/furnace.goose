@@ -458,6 +458,13 @@ fn tick_furnaces(s: Store&) -> i32 {
                 } else {
                     f.output.count++;
                 }
+                if is_named(smelted_input, "minecraft:wet_sponge") && !item::is_empty(f.fuel)
+                    && is_named(f.fuel.item_id, "minecraft:bucket") && f.fuel.count == 1 {
+                    let wb = item::id_by_name("minecraft:water_bucket");
+                    if wb != item::ITEM_AIR {
+                        f.fuel = item::ItemStack { item_id: wb, count: 1 };
+                    }
+                }
                 f.stored_xp += smelt_xp(smelted_input);
                 smelted++;
                 s.dirty = true;
