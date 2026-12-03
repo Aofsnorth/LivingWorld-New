@@ -50,6 +50,9 @@ fn handle_play_use_item_on_inner(
         send_use_item_on_resync(c, w, bx, by, bz, face);
         return;
     }
+    if by < chunk::MIN_Y || by > chunk::MAX_Y {
+        return;
+    }
     if !within_block_interact_reach(pmgr.players[c.player_idx], bx, by, bz) {
         // Vanilla Java 26.3 ServerGamePacketListenerImpl.handleUseItemOn returns immediately
         // when out of interact reach without emitting BlockUpdate resync packets (ICR-S9-01).
@@ -77,6 +80,14 @@ fn handle_play_use_item_on_inner(
         let is_shulker = tname.len >= 11 && tname[tname.len - 11..] == "shulker_box";
         if target_blk == blocks::CHEST || tname == "minecraft:chest" || tname == "minecraft:trapped_chest" || tname == "minecraft:barrel" || tname == "minecraft:ender_chest" || is_shulker {
             let is_barrel = tname == "minecraft:barrel";
+            let is_lid_chest = !is_barrel && !is_shulker;
+            if is_lid_chest && by < chunk::MAX_Y && blocks::is_redstone_solid(world::get_block(w, bx, by + 1, bz)) {
+                // Vanilla Java 26.3 ChestBlock.isChestBlockedAt / EnderChestBlock.useWithoutItem:
+                // A redstone-conducting solid block directly above blocks opening the chest,
+                // while still consuming the interaction (no OpenScreen, no held-block placement).
+                send_use_item_on_resync(c, w, bx, by, bz, face);
+                return;
+            }
             let same_open_barrel = is_barrel && c.open_window_id > 0 && c.open_bx == bx && c.open_by == by && c.open_bz == bz;
             if !same_open_barrel {
                 close_open_barrel_for_conn(s, c, w);
@@ -206,6 +217,10 @@ fn handle_play_use_item_on_inner(
             java_packets::encode_open_screen(open_pkt, wid, MENU_TYPE_ENCHANTMENT, "Enchant");
             encode_refresh_enchant_offers(c, w, open_pkt);
             send_conn(c, open_pkt);
+            send_use_item_on_resync(c, w, bx, by, bz, face);
+            return;
+        }
+        if pmgr.players[c.player_idx].gamemode == GM_SPECTATOR {
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
@@ -420,6 +435,10 @@ fn handle_play_use_item_on_inner(
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
+    }
+    if pmgr.players[c.player_idx].gamemode == GM_SPECTATOR {
+        send_use_item_on_resync(c, w, bx, by, bz, face);
+        return;
     }
     let slot = pmgr.players[c.player_idx].selected_slot as i64;
     if target_blk == blocks::TNT && slot >= 0 && slot < player::HOTBAR_SIZE {
