@@ -124,7 +124,7 @@ Measured in **exclusive host slots** on Windows 11 AMD64 (Ryzen 7 7435HS 8C/16T,
 
 ## 12. Reliability & Observability Results (`D10`, `D11`)
 
-- **Operational Runbooks (`afa1707`):** [`docs/operations/RUNBOOK.md`](operations/RUNBOOK.md), [`docs/operations/RECOVERY.md`](operations/RECOVERY.md), [`docs/operations/BACKUP_RESTORE.md`](operations/BACKUP_RESTORE.md), [`docs/operations/OBSERVABILITY.md`](operations/OBSERVABILITY.md).
+- **Operational Runbooks (`afa1707`):** [`docs/operations/RUNBOOK.md`](operations/RUNBOOK.md) (incl. observability & diagnostics), [`docs/operations/RECOVERY.md`](operations/RECOVERY.md), [`docs/operations/BACKUP_RESTORE.md`](operations/BACKUP_RESTORE.md).
 - **Persistence & Diagnostics:** Anvil/NBT `DataVersion 5023` (`"26.3"`), `--bench-metrics` & `--bench-profile` per-tick phase telemetry, `--debug-chunks`, `--trace-damage`, and graceful shutdown flush verified across unit & `world_io` suites.
 
 ---
