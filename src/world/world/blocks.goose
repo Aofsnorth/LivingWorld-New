@@ -30,6 +30,13 @@ fn get_block_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u16, bool {
     return chunk::get_block(w.chunks[idx], x - cx * 16, y, z - cz * 16), true;
 }
 
+// Non-loading block read returning AIR when the target chunk is not yet loaded.
+// Matches vanilla Level.getBlockStateIfLoaded() so player/mob movement never stalls 20 Hz on sync worldgen.
+fn get_block_or_air(w: World&, x: i32, y: i32, z: i32) -> u16 {
+    let b, _ = get_block_if_loaded(w, x, y, z);
+    return b;
+}
+
 fn get_sky_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
     if y < chunk::MIN_Y || y > chunk::MAX_Y { return 15; }
     let cx = floor_div16(x);

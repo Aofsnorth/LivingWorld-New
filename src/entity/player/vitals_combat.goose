@@ -193,7 +193,7 @@ fn is_water_at_offset(w: world::World&, x: f64, y: f64, z: f64, y_offset: f64) -
     while bx <= max_x {
         var bz = min_z;
         while bz <= max_z {
-            if blocks::is_water(world::get_block(w, bx, by, bz)) {
+            if blocks::is_water(world::get_block_or_air(w, bx, by, bz)) {
                 return true;
             }
             bz++;
@@ -216,10 +216,10 @@ fn is_player_in_water(w: world::World&, x: f64, y: f64, z: f64) -> bool {
     while bx <= max_x {
         var bz = min_z;
         while bz <= max_z {
-            if blocks::is_water(world::get_block(w, bx, y0, bz)) { return true; }
-            if y1 != y0 && blocks::is_water(world::get_block(w, bx, y1, bz)) { return true; }
-            if y2 != y1 && y2 != y0 && blocks::is_water(world::get_block(w, bx, y2, bz)) { return true; }
-            if y3 != y2 && y3 != y1 && y3 != y0 && blocks::is_water(world::get_block(w, bx, y3, bz)) { return true; }
+            if blocks::is_water(world::get_block_or_air(w, bx, y0, bz)) { return true; }
+            if y1 != y0 && blocks::is_water(world::get_block_or_air(w, bx, y1, bz)) { return true; }
+            if y2 != y1 && y2 != y0 && blocks::is_water(world::get_block_or_air(w, bx, y2, bz)) { return true; }
+            if y3 != y2 && y3 != y1 && y3 != y0 && blocks::is_water(world::get_block_or_air(w, bx, y3, bz)) { return true; }
             bz++;
         }
         bx++;
@@ -280,7 +280,7 @@ fn can_crit_at_ns(p: Player&, w: world::World&, now_ns: i64) -> bool {
     if is_player_in_water(w, p.x, p.y, p.z) {
         return false;
     }
-    let feet = world::get_block(w, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32);
+    let feet = world::get_block_or_air(w, floor(p.x) as i32, floor(p.y) as i32, floor(p.z) as i32);
     if is_crit_blocking_block(feet) {
         return false;
     }
@@ -399,7 +399,7 @@ fn touches_fall_reset_along(w: world::World&, x: f64, prev_y: f64, ny: f64, z: f
         while bx <= max_bx {
             var bz = min_bz;
             while bz <= max_bz {
-                if is_fall_cushioned_block(world::get_block(w, bx, by, bz)) {
+                if is_fall_cushioned_block(world::get_block_or_air(w, bx, by, bz)) {
                     return true;
                 }
                 bz++;

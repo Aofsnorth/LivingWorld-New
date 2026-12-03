@@ -368,7 +368,7 @@ fn check_java_pressure_plate(
         let oz = floor(old_z) as i32;
         let old_touch = (old_y - oy) < 0.25;
         if old_touch && (!new_touch || ox != px || oy != py || oz != pz) {
-            let old_blk = world::get_block(w, ox, oy, oz);
+            let old_blk = world::get_block_or_air(w, ox, oy, oz);
             if old_blk != blocks::AIR && redstone::is_pressure_plate(old_blk) {
                 let rem = count_java_players_on_plate(pmgr, ox, oy, oz);
                 if redstone::release_pressure_plate(w, ox, oy, oz, rem, true) {
@@ -432,7 +432,7 @@ fn check_java_big_dripleaf(
         let oy = floor(old_y - 0.1) as i32;
         let oz = floor(old_z) as i32;
         if ox != px || oy != py || oz != pz {
-            let ob = world::get_block(w, ox, oy, oz);
+            let ob = world::get_block_or_air(w, ox, oy, oz);
             if ob != blocks::AIR && interact::is_big_dripleaf(ob) && count_java_players_on_dripleaf(pmgr, ox, oy, oz) == 0 {
                 let _ = interact::step_big_dripleaf(w, ox, oy, oz, false, g_pw_dripleaf_evs);
             }
@@ -441,7 +441,7 @@ fn check_java_big_dripleaf(
 
     // Step-on check (skip spectators / dead players); reuse already-fetched feet_blk for py2.
     if can_trigger {
-        let below_blk = if py == py2 { feet_blk } else { world::get_block(w, px, py, pz) };
+        let below_blk = if py == py2 { feet_blk } else { world::get_block_or_air(w, px, py, pz) };
         if below_blk != blocks::AIR && interact::is_big_dripleaf(below_blk) {
             let _ = interact::step_big_dripleaf(w, px, py, pz, true, g_pw_dripleaf_evs);
         } else if py2 != py && feet_blk != blocks::AIR && interact::is_big_dripleaf(feet_blk) {
@@ -492,7 +492,7 @@ fn finish_java_move(
     let feet_y = floor(ny + 0.05) as i32;
     let below_y = floor(ny - 0.1) as i32;
     let can_trigger = p.gamemode != GM_SPECTATOR && p.alive && p.health > 0.0;
-    let feet_blk = if can_trigger { world::get_block(w, px, feet_y, pz) } else { blocks::AIR };
+    let feet_blk = if can_trigger { world::get_block_or_air(w, px, feet_y, pz) } else { blocks::AIR };
     check_java_pressure_plate(s, old_x, old_y, old_z, ny, px, feet_y, pz, feet_blk, can_trigger, pos_changed, w, pmgr);
     check_java_big_dripleaf(s, old_x, old_y, old_z, px, below_y, feet_y, pz, feet_blk, can_trigger, pos_changed, w, pmgr);
     if player::advance_step_distance(p, old_x, old_z, nx, nz, on_ground) {

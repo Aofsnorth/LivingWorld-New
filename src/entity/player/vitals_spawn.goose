@@ -182,7 +182,7 @@ fn is_player_touching_cactus(w: world::World&, x: f64, y: f64, z: f64) -> bool {
         while by <= max_y {
             var bz = min_z;
             while bz <= max_z {
-                if is_cactus_state(world::get_block(w, bx, by, bz)) {
+                if is_cactus_state(world::get_block_or_air(w, bx, by, bz)) {
                     return true;
                 }
                 bz++;
@@ -220,7 +220,7 @@ fn is_player_touching_fire(w: world::World&, x: f64, y: f64, z: f64) -> bool {
         while by <= max_y {
             var bz = min_z;
             while bz <= max_z {
-                if is_fire_state(world::get_block(w, bx, by, bz)) { return true; }
+                if is_fire_state(world::get_block_or_air(w, bx, by, bz)) { return true; }
                 bz++;
             }
             by++;

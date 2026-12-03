@@ -17,16 +17,16 @@ fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOu
         let bx = floor(p.x) as i32;
         let by = floor(p.y) as i32;
         let bz = floor(p.z) as i32;
-        let feet_id = world::get_block(w, bx, by, bz);
+        let feet_id = world::get_block_or_air(w, bx, by, bz);
         let mid_y = floor(p.y + 0.9) as i32;
-        let mid_id = if mid_y == by { feet_id } else { world::get_block(w, bx, mid_y, bz) };
+        let mid_id = if mid_y == by { feet_id } else { world::get_block_or_air(w, bx, mid_y, bz) };
         let head_y = floor(p.y + 1.62) as i32;
         let head_id = if head_y == mid_y {
             mid_id
         } else if head_y == by {
             feet_id
         } else {
-            world::get_block(w, bx, head_y, bz)
+            world::get_block_or_air(w, bx, head_y, bz)
         };
         apply_player_motion_from_column(p, feet_id, mid_id, head_id);
         return tick_player_environment_cached(p, w, true, by, feet_id, mid_y, mid_id, head_y, head_id);
@@ -104,7 +104,7 @@ fn tick_player_environment_cached(
     let feet_id = if has_col_cache && feet_y == cached_feet_y {
         cached_feet_id
     } else {
-        world::get_block(w, bx, feet_y, bz)
+        world::get_block_or_air(w, bx, feet_y, bz)
     };
     let body_id = if body_y == feet_y {
         feet_id
@@ -113,7 +113,7 @@ fn tick_player_environment_cached(
     } else if has_col_cache && body_y == cached_head_y {
         cached_head_id
     } else {
-        world::get_block(w, bx, body_y, bz)
+        world::get_block_or_air(w, bx, body_y, bz)
     };
     let eye_id = if eye_y == body_y {
         body_id
@@ -124,7 +124,7 @@ fn tick_player_environment_cached(
     } else if has_col_cache && eye_y == cached_mid_y {
         cached_mid_id
     } else {
-        world::get_block(w, bx, eye_y, bz)
+        world::get_block_or_air(w, bx, eye_y, bz)
     };
 
     let in_lava = blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id);
@@ -193,10 +193,10 @@ fn tick_player_environment_cached(
                             } else if has_col_cache && sy == cached_head_y {
                                 blk = cached_head_id;
                             } else {
-                                blk = world::get_block(w, sx, sy, sz);
+                                blk = world::get_block_or_air(w, sx, sy, sz);
                             }
                         } else {
-                            blk = world::get_block(w, sx, sy, sz);
+                            blk = world::get_block_or_air(w, sx, sy, sz);
                         }
                         if blk != blocks::AIR {
                             if need_w && blocks::is_water(blk) { in_water = true; }
@@ -383,7 +383,7 @@ fn tick_player_environment_cached(
     // 7. Magma block floor damage (1.0 HP every 10 ticks unless sneaking or Fire Resistance)
     if dmg == 0.0 && p.invuln_ticks <= 0 && p.on_ground && !p.sneaking && !has_fire_res {
         let under_y = floor(p.y - 0.08) as i32;
-        let under_blk = if under_y == feet_y { feet_id } else { world::get_block(w, bx, under_y, bz) };
+        let under_blk = if under_y == feet_y { feet_id } else { world::get_block_or_air(w, bx, under_y, bz) };
         if under_blk == blocks::MAGMA_BLOCK {
             dmg += 1.0;
             p.invuln_ticks = 10;
