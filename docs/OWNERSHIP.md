@@ -47,6 +47,7 @@
 | `src/command/cmd_world.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/cmd_parity_player.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
 | `src/command/cmd_parity_store.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
+| `src/command/cmd_parity_ops.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
 | `src/command/cmd_parity_world.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
 | `src/command/cmd_world_blocks.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/cmd_world_border.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
