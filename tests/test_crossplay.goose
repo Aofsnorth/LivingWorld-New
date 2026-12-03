@@ -2050,12 +2050,20 @@ fn test_block_placement_hitbox_and_falling_blocks() {
     assert(player::can_place_block_at(pmgr, 10, 4, 8, blocks::OAK_PLANKS));
 
     // Drain placement packets from UDP socket before testing FallingBlock wire sync
-    var peer_s: u8[>..] = [];
-    var drain:  u8[>..] = [];
-    for _ in 32 {
+    var peer_s:  u8[>..] = [];
+    var drain:   u8[>..] = [];
+    var d_idle:  i32     = 0;
+    var d_tries: i32     = 0;
+    while d_tries < 100 && d_idle < 10 {
         peer_s.clear();
         drain.clear();
-        if net::udp_recvfrom(cli, peer_s, drain) <= 0 { break; }
+        if net::udp_recvfrom(cli, peer_s, drain) > 0 {
+            d_idle = 0;
+        } else {
+            d_idle++;
+            sleep_ms(1);
+        }
+        d_tries++;
     }
 
     // 2. FallingBlock entity: sand placed in mid-air detaches into a real FallingBlock entity,
@@ -2159,6 +2167,8 @@ fn test_block_placement_hitbox_and_falling_blocks() {
                     if ok_pl && pid_l == bedrock_packets::PK_REMOVE_ACTOR { saw_remove = true; }
                 }
             }
+        } else {
+            sleep_ms(1);
         }
         rm_tries++;
     }
