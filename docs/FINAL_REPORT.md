@@ -1,11 +1,11 @@
 # LivingWorld-New — Final Evidence-Backed Engineering & Parity Report (`D15`)
 
-> **Checkpoint:** `staging/w8-batch1 @ 5d38ecb` (2026-12-03)  
+> **Checkpoint:** `main @ ea4d48c` (2026-12-03 — Waves 8–18 + User Retail Bedrock Edits Merged, 59/59 CI PASS)  
 > **Exclusive Targets (No Multi-Version Support):**
 > - **Minecraft: Java Edition `26.3`** ("Wilderness Bound" — Protocol `777`, Data Version `5023`, Data Pack `121.0`, Resource Pack `97.1`)
 > - **Minecraft: Bedrock Edition `26.66`** (`1.26.66`, Protocol `2225`, Official BDS `1.26.66.1` NetherNet-only transport, `Mojang/bedrock-protocol-docs` tag `v1.26.66`)
 > - **Excluded:** Java `26.4` prerelease, Bedrock `26.70` Preview, experimental Ice Caves.
-> - **Root Repository Safety:** Root `D:\LivingWorld-New` (`main @ be2cd46`, 31 staged user files) remains 100% untouched pending explicit user reconciliation approval.
+> - **Root Repository Reconciliation:** Root `main` preserved all local retail Bedrock `v2.5.0` edits (`9aafd3a`), merged `staging/w8-batch1` (Waves 8–17) + all 6 Wave 18 WPs (`W18-T01..T06`), and passed **59/59** `tools/cli/run_ci.py` checks on `main @ ea4d48c`.
 
 ---
 
@@ -17,7 +17,7 @@
 | **M1 — Foundation & Architecture (`F1–F13`, `R1–R6`)** | Java `26.3/777` & Bedrock `26.66/2225` protocol codecs + NetherNet signaling/STUN/DTLS/SCTP, official Java/Bedrock generated registries, oracle & differential testing harness (`tools/difftest`), headless bots, benchmark harness (`tools/bench`), `docs/ARCHITECTURE.md` (27 verified URLs), full old-version sweep (`0` legacy hits). | Waves 1–6 (`e008fcc`) |
 | **M2–M3 — Core & Parity Implementation (Waves 7–13)** | Core RNG, tick scheduler, collision, NBT/codecs, paletted chunk storage (`W13B-12` 2.64× compaction), entities/mobs/villagers/bosses, block physics/redstone, containers/GUIs, items/enchantments, commands (`94` advertised), cross-edition translation. Wave 11 (`10/10`), Wave 12 (`3/3`), Wave 13A+13B (**`61/61` WPs**). | `9dd04e4`, `59191dd`, `580053d` |
 | **M4 — Global Verification, Fuzzing & Optimization (Waves 14–16)** | Wave 14 (`6/6` WPs incl. `1,000/1,000` headless fuzz `cec083d`, deterministic proxies `8e59ada`); Wave 15A live Java `26.3` oracle re-verification (`W15-P01..04`); Wave 15B perf/infra (`W15-PF01..04`, **first exclusive `bots300` PASS** `95541aa`, 65 worktrees pruned `30d9805`); Wave 16 async SteelMC offload (`e501f82`), `4 ms`/tick lighting budget (`e0b2bc8`), non-loading `world::get_block_or_air` (**first `chunkgen` PASS** `ca6951b`), standalone CI fixes (`c463b67`), `/effect` `SetHealth` sync (`2d33fde`), anticheat & movement hot-path optimizations (`624c8bd`, `34a3503`, `b6f84ac`), 17 governance docs (`afa1707`), and `FLK-02` fuzzer per-scenario state isolation (`ee8fce8`). | `e501f82..5d38ecb` |
-| **M5 — Final Gate & Soak (In Progress)** | Active 1-hour exclusive multi-bot soak (`PID 27052`, ~42m/60m elapsed, flat RSS ~11.47–13.46 MiB, completes `~04:12Z`), followed by post-soak `59/59` `run_ci.py`, exclusive `bots20`/`chunkgen` re-bench, and live Java `26.3` oracle verification of `2d33fde` + `ee8fce8`. | Active (`5d38ecb+`) |
+| **M5 — Final Gate, Wave 17–18 & `main` Merge (Complete)** | Verified 1-hour exclusive soak PASS (`3600.219s`, `72,002` ticks, `0` >50 ms, flat RSS), Wave 17 (`13/13` WPs incl. D9/D10 security/recovery, `nethernet_smoke` `4/4`, `UseItemOn` `12/12`, `--tick-lockstep`), Wave 18 (`6/6` WPs: `160B` parser tokens, `161`-entity `/summon`, `2,042`-recipe `/recipe`, `FLK-02` `spawn_y+8` fuzzer fix, tools/worktree hygiene), full `main` merge preserving `9aafd3a`, and **59/59 `run_ci.py` PASS**. | `main @ ea4d48c` |
 
 ---
 

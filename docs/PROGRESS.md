@@ -3,6 +3,21 @@
 > **Program Targets (re-verified 2026-12-03 against `staging/w8-batch1 @ 33a97eb`)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
 > **Rules**: `AGENTS.md` + `docs/SUBAGENT_RULES.md`. Every WP has its brief + final report in `docs/work/<WP>.md`.
 
+## 2026-12-03 — Wave 18 Completion & Final `main` Integration Checkpoint (`main` @ `ea4d48c`, 6/6 W18 WPs + User Retail Bedrock Edits Merged)
+
+- [x] **All 6 Wave 18 WPs & User Retail Bedrock Edits Integrated onto `main` (`9aafd3a` -> `ea4d48c`)**:
+  - **User Retail Bedrock Edits Preserved (`9aafd3a`)**: Committed local `main` retail Bedrock `v2.5.0` HUD, Windows `ENABLE_QUICK_EDIT_MODE` guard (ported into `src/native/lw_net_transport.c`), stall diagnostics, `StackAction.hotbar_slot`, and `StackRespSlot.durability_correction` before merging `staging/w8-batch1`.
+  - **`W18-T01` (`668459c`)**: Raised `ArgList` token capacity `96B -> 160B`, closing all 41 long-ID stonecutting advancements (`1,866/1,866` 100%).
+  - **`W18-T02` (`e92d096`)**: Full 161-entity Java `26.3` `/summon` registry parity (`158/158` vanilla-wire, `0` missing vs vanilla).
+  - **`W18-T03` (`98fbaec` + `ea4d48c`)**: Full **2,042-recipe** Java `26.3` `/recipe` registry parity (`1,763` top-level + `279` brewing, zero-heap `u64[32]` bitset, O(log N) binary search, 64-arm chunked match dispatch for clean MSVC `/O2` builds).
+  - **`W18-T04` (`2444e24`)**: Expanded `tools/difftest/fuzzer.py` `FLK-02` isolation air-clear ceiling to `spawn_y + 8` + dirt restore with unit tests (`tools/difftest/test_fuzzer.py`).
+  - **`W18-T05` (`1906976`)**: Verified `player_spawn_inventory.json` `4/4` PASS under `--tick-lockstep` and `seed=1701` live oracle fuzz `20/20` PASS (`0` divergences).
+  - **`W18-T06` (`b5bfe39`)**: Fixed stale `tools/worldconvert.goose` paths, documented `71/71` tools in `tools/README.md`, and pruned cleanly merged worktrees (`wt_w18/*`, `wt_w17/W17-T01`).
+  - **Post-Merge Integration Fixes (`cdb669f`, `ea4d48c`)**: Restored `StackAction.hotbar_slot` & `StackRespSlot.durability_correction` alongside `W17-T05` `ICR-BS07-01` (`sl.count > 0`) & `CONTAINER_HOTBAR_AND_INVENTORY = 12`, and chunked `recipe_book_data_a/b.goose` into 64-arm `match` buckets to resolve MSVC `C1026`.
+- [x] **Full Local CI Verification on `main @ ea4d48c` — `59/59` PASS (`OVERALL: PASS`, exit `0`)**:
+  - `goose_format` (`2.519s`), `goose_check_main` (`13.25s`), `goose_check_tests` (`17.111s`), `dag_check` (`1.232s`), `goose_test_suite` (`109.597s`), `goose_build` (`89.033s`, MSVC `/O2` binary verified & cleaned), **45/45** standalone Goose tests, `gen_indexes_check` (`0.172s`), `ownership_check` (`0.223s`), **4/4** Python test suites (`tools/cli`, `tools/codegen`, `tools/difftest`, `tools/oracle`), `line_cap_check` (`0.13s`), `old_version_grep` (`0.247s`).
+- [ ] **Remaining Honest External / Upstream Blockers**: (1) Official BDS `1.26.66.1` authenticated Xbox Live / PlayFab `GameServerToken` (`RSK-01`); (2) Upstream `steel_bridge.dll` Overworld-only FFI & `~0.28%` residual block-state delta (`RSK-02`); (3) Manual retail Java `26.3` + Bedrock `26.66` GUI visual smoke test (`docs/MANUAL_SMOKE_TEST.md`).
+
 ## 2026-12-03 — Wave 17 Full 100-Subagent Swarm Completion Checkpoint (`staging/w8-batch1` @ `33a97eb`, 13/13 W17 WPs/Fixes Merged)
 
 - [x] **All 13 Wave 17 WPs & Follow-Up Fixes Integrated (`ea204a1` → `33a97eb`, 2 Full Pro Accounts `[10,10,10,10,10]` × 2 = 100 Subagents, 0 Merge Conflicts)**:
