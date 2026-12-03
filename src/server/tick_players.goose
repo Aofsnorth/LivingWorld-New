@@ -93,6 +93,14 @@ fn apply_console_command_result(
             OpChange => {
                 crossplay::sync_player_op_change(java_srv, rt.bedrock_srv, players, res.target_name, res.arg_i32 as u8, res.extra_text);
             },
+            EffectChange => {
+                if res.target_name.len > 0 {
+                    let tidx = player::find_by_name(players, res.target_name);
+                    if tidx >= 0 && players.players[tidx].online && players.players[tidx].edition == version::Edition.Java {
+                        java_proto::sync_player_health(java_srv, players.players[tidx].entity_id, players.players[tidx]);
+                    }
+                }
+            },
             _ => {},
         }
     }
