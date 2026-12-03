@@ -69,7 +69,9 @@ fn handle_play_world(
         if ok {
             let yaw = pmgr.players[pidx].yaw;
             let pitch = pmgr.players[pidx].pitch;
-            if !validate_java_move(c, nx, ny, nz, yaw, pitch, on_ground, w, pmgr) {
+            if w.tick_frozen && !pmgr.players[pidx].tp_pending {
+                pmgr.players[pidx].last_move_ns = clock_ns();
+            } else if !validate_java_move(c, nx, ny, nz, yaw, pitch, on_ground, w, pmgr) {
                 return true;
             }
             finish_java_move(s, c, nx, ny, nz, on_ground, false, w, pmgr);
@@ -77,7 +79,9 @@ fn handle_play_world(
     } else if pid == java_packets::SB_PLAY_MOVE_POS_ROT {
         let nx, ny, nz, yaw, pitch, on_ground, ok = java_packets::decode_move_pos_rot(payload);
         if ok {
-            if !validate_java_move(c, nx, ny, nz, yaw, pitch, on_ground, w, pmgr) {
+            if w.tick_frozen && !pmgr.players[pidx].tp_pending {
+                pmgr.players[pidx].last_move_ns = clock_ns();
+            } else if !validate_java_move(c, nx, ny, nz, yaw, pitch, on_ground, w, pmgr) {
                 return true;
             }
             let p .= pmgr.players[pidx];
