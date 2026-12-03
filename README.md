@@ -75,12 +75,12 @@ Measured on Windows x64 (`livingworld.exe` built with `goose build -o livingworl
 | **Native Binary Size** | **~5.57 MiB** (`5.84 MB` / `5,843,456 B`) | Single standalone Windows x64 executable (`livingworld.exe`) including baked Java `26.3` + Bedrock `2225` LUTs, NetherNet DTLS/SCTP, and pure-Goose worldgen (zero JVM) |
 | **Idle Superflat Working Set (RSS)** | **~8.3–9.1 MiB** *(Peak: 9.31 MiB)* | Measured in exclusive slot (`bench_mspt.py` 250 ticks & `bench_soak.py` 60s flat-RSS soak, 0 players, `--no-tui`) |
 | **Active Load RSS (`20` Java Bots)** | **~15.93 MiB** *(Peak: 15.95 MiB)* | Exclusive-slot `bench_mspt.py` (`bots20`, superflat, `view_distance=4`, mean MSPT `3.05 ms`, 0 ticks > 50 ms) |
-| **Overworld Live RSS (`steel_bridge.dll`)** | **~100–160 MiB** | Live Overworld with native `steel_bridge.dll` (`40.6 MB`) + `viewDistance=10` loaded chunks (`terrain::release_steel_if_idle` unloads bridge after 3s idle) |
+| **Overworld Live RSS (`steel_bridge.dll`)** | **~100–160 MiB** | Live Overworld with native `steel_bridge.dll` (`40.6 MB`) + `viewDistance=10` loaded chunks (the native context releases after 3s without chunk generation once no players are online) |
 | **Per Loaded Chunk (`bench_chunk_mem.py`)** | **~102.7 KiB** *(Overworld typical)* | `2,767 B` chunk header + inline 24-section storage (`16×16×384`); projected RSS `16.0 / 106.3 / 1009.3 MiB` at `100 / 1k / 10k` chunks |
 | **Packed Entity Layouts** | **`MobEntity` 336 B · `Villager` 578 B** | Reduced from `941 B` / `818 B` in Wave 5 (`+577 B` pooled `MobPath` only while actively pathing) |
 
 **Built-in Memory & Tick-Loop Optimization**:
-- **Lazy Worldgen & Idle SteelMC Unload**: Chunks and `steel_bridge.dll` are not loaded at boot (cold startup `< 50 ms`); `terrain::release_steel_if_idle` unloads the bridge after 3 seconds of idle time.
+- **Lazy Worldgen & Idle SteelMC Release**: The server creates the native worldgen context on the first Overworld chunk request. SteelMC manages bounded cache epochs while players explore. The server releases the context after 3 seconds without chunk generation once no players are online.
 - **Automatic Chunk Eviction**: `world::evict_far_chunks` runs every 200 ticks (10 seconds) to evict out-of-range chunks when players move or disconnect.
 - **Budgeted 20 Hz Tick Loop**: Work-only MSPT measurement (excluding inter-tick sleep), rate-limited Java chunk generation (`8 ms` / max 2 newly generated chunks per batch with TCP backpressure), budgeted 3×3 lighting (`2` chunks / `64` edits per tick), coalesced multi-player TX, and zero-work fast-paths for empty subsystems or editions with 0 active viewers.
 
@@ -334,9 +334,9 @@ resourcePacks:
 
 Java downloads use TCP `25567` by default (`resourcePacks.javaBaseUrl` overrides the public origin when behind a reverse proxy). Bedrock downloads use its existing game connection. Restart LivingWorld after changing packs.
 
-### Bedrock-Only Java Attack Indicator (BossEvent v2.3.0 vs. Quarantined v1.0.4/v1.0.5)
+### Bedrock Java-Style Attack Cooldown
 
-- **Opt-In BossEvent Cooldown HUD Candidate (`v2.3.0`, commit `49d7972`)**: Generate locally with `python tools/codegen/gen_bedrock_cooldown_pack.py --boss --download` to produce `.cache/bedrock-cooldown-boss/livingworld_bedrock_boss_cooldown.mcpack` (UUID `8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51`, sourced from the SHA-1-verified official Java `26.3` client sprites). Verified in `tools/difftest/bedrock_cooldown_fixture.py --boss` (zero Java pack offers, fresh + cached boss markers). Both the Java client JAR and generated archives stay out of Git and are never auto-installed.
+- **Opt-In BossEvent Cooldown HUD (`v2.4.9`)** uses the server's Java combat timer for the HUD and defaults to the Crosshair layout. Axes use slot-bound models with separate first-person and third-person geometry. Generate the pack with `python tools/codegen/gen_bedrock_cooldown_pack.py --boss --download` and verify its transfer and HUD markers with `python tools/difftest/bedrock_cooldown_fixture.py --boss`. The pack is written to `.cache/bedrock-cooldown-boss/livingworld_bedrock_boss_cooldown.mcpack`. The Java client JAR and generated pack stay out of Git.
 - **Quarantined Legacy Packs (`v1.0.4` & `v1.0.5`)**: Running `python tools/codegen/gen_bedrock_cooldown_pack.py --download` reproduces the historical `v1.0.5` archive at `.cache/bedrock-cooldown-v2/livingworld_bedrock_cooldown.mcpack` solely for standalone quarantine tests (`test_area13_sounds_hud.goose`, `bedrock_hud_quarantine.py`). `v1.0.4` displayed controller glyphs and `v1.0.5` shared the native tip channel without proving isolation; its reserved UUID is unconditionally rejected even if renamed or explicitly configured, and the server sends no synthetic tip-channel cooldown messages.
 
 ### Plugin Migration

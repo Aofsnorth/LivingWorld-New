@@ -28,7 +28,7 @@ BOSS_PACK_NAME = "livingworld_bedrock_boss_cooldown.mcpack"
 BOSS_OUTPUT = ROOT / ".cache/bedrock-cooldown-boss" / BOSS_PACK_NAME
 BOSS_PACK_UUID = "8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51"
 BOSS_MODULE_UUID = "4a7e9b2c-1f3d-48b6-a5e0-7d9c2b1e8f64"
-BOSS_PACK_VERSION = [2, 3, 0]
+BOSS_PACK_VERSION = [2, 5, 0]
 JAVA_SPRITES = "assets/minecraft/textures/gui/sprites/hud/crosshair_attack_indicator_"
 JAVA_HOTBAR_SPRITES = "assets/minecraft/textures/gui/sprites/hud/hotbar_attack_indicator_"
 TEXTURE_ROOT = "textures/ui/livingworld_cooldown"
@@ -38,6 +38,23 @@ HOTBAR_SIZE = 18
 TOP_OFFSET = 9
 READY = WIDTH + 1
 CLEAR = "LWCD:off"
+TOOL_TIERS = (
+    ("wooden", "wood"),
+    ("stone", "stone"),
+    ("copper", "copper"),
+    ("iron", "iron"),
+    ("golden", "gold"),
+    ("diamond", "diamond"),
+    ("netherite", "netherite"),
+)
+COOLDOWN_TOOL_TEXTURES = {
+    **{
+        f"{item_tier}_{kind}": f"{tex_tier}_{kind}"
+        for kind in ("axe", "sword", "pickaxe", "shovel", "hoe")
+        for item_tier, tex_tier in TOOL_TIERS
+    },
+    "mace": "mace",
+}
 
 
 def marker(step):
@@ -161,7 +178,7 @@ def boss_manifest():
         "format_version": 2,
         "header": {
             "name": "LivingWorld Bedrock - Java Attack Indicator (BossEvent)",
-            "description": "Java 26.3 crosshair & hotbar cooldown overlay via isolated BossEvent transport.",
+            "description": "Java-style attack cooldown crosshair and hotbar HUD for LivingWorld.",
             "uuid": BOSS_PACK_UUID,
             "version": BOSS_PACK_VERSION,
             "min_engine_version": [1, 26, 65],
@@ -170,14 +187,14 @@ def boss_manifest():
             {"type": "resources", "uuid": BOSS_MODULE_UUID, "version": BOSS_PACK_VERSION}
         ],
         "subpacks": [
-            {"folder_name": "crosshair", "name": "Crosshair (Java Default)", "memory_tier": 0},
             {"folder_name": "hotbar", "name": "Hotbar (18x18)", "memory_tier": 0},
+            {"folder_name": "crosshair", "name": "Crosshair (Java Default)", "memory_tier": 1},
         ],
     }
 
 
-def boss_sprite(texture, width, height, condition, layer, offset=None, anchor="top_middle", alpha=1.0):
-    ctrl = {
+def boss_sprite(texture, width, height, condition, layer, offset=None, anchor="top_middle"):
+    return {
         "type": "image",
         "texture": f"{TEXTURE_ROOT}/{texture}",
         "size": [width, height],
@@ -190,9 +207,6 @@ def boss_sprite(texture, width, height, condition, layer, offset=None, anchor="t
         "visible": False,
         "bindings": boss_visibility(condition),
     }
-    if alpha < 1.0:
-        ctrl["alpha"] = alpha
-    return ctrl
 
 
 def boss_hud(hotbar=False):
@@ -214,17 +228,17 @@ def boss_hud(hotbar=False):
         grid_offset = [106, -2]
     else:
         controls.append(
-            {"lw_background": boss_sprite("background", WIDTH, BAR_HEIGHT, recharging, 30, alpha=0.45)}
+            {"lw_background": boss_sprite("background", WIDTH, BAR_HEIGHT, recharging, 30)}
         )
         for step in range(1, WIDTH + 1):
-            progress = boss_sprite(f"progress_{step:02}", WIDTH, BAR_HEIGHT, boss_matches(step), 31, alpha=0.90)
+            progress = boss_sprite(f"progress_{step:02}", WIDTH, BAR_HEIGHT, boss_matches(step), 31)
             controls.append({f"lw_progress_{step:02}": progress})
-        controls.append({"lw_ready": boss_sprite("full", WIDTH, WIDTH, boss_matches(READY), 31, alpha=0.90)})
-        # Java 26.3 Gui.renderCrosshair: centered 16x4 sword 2px below the + crosshair.
+        controls.append({"lw_ready": boss_sprite("full", WIDTH, WIDTH, boss_matches(READY), 31)})
+        # Java Hud.extractCrosshair draws the indicator at (center_x - 8, center_y + 9).
         grid_anchor_from = "center"
         grid_anchor_to = "top_middle"
         grid_size = [WIDTH, WIDTH]
-        grid_offset = [0, TOP_OFFSET + 1]
+        grid_offset = [0, TOP_OFFSET]
     is_normal_boss = "((#bossName - 'LWCD:') = #bossName)"
     return {
         "namespace": "hud",
@@ -505,23 +519,295 @@ def pack_icon_png():
     )
 
 
-def _style_java_crosshair_rgba(rgba, is_bg=False):
-    """Approximate Java's inverse-blend crosshair sword palette for Bedrock alpha-blended JSON UI."""
+def _gray(rgb):
+    red, green, blue = rgb
+    return round(0.2126 * red + 0.7152 * green + 0.0722 * blue)
+
+
+def _style_java_crosshair_rgba(rgba, is_background=False):
+    """Use a translucent gray fill with subtle shading against the charcoal silhouette."""
     out = bytearray(len(rgba))
     for i in range(0, len(rgba), 4):
-        r, g, b, a = rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]
-        if a == 0:
+        if not rgba[i + 3]:
             continue
-        if is_bg:
-            # Soft translucent silhouette matching Java's unfilled crosshair sword
-            out[i : i + 4] = bytes((124, 130, 142, 110))
-        elif r > 180 and g > 180 and b > 180:
-            # Blade pixels: crisp light silver-grey instead of glaring opaque white
-            out[i : i + 4] = bytes((196, 202, 212, 230))
-        else:
-            # Handle / crossguard pixels: warm Java sword brown-grey
-            out[i : i + 4] = bytes((min(255, r + 18), min(255, g + 14), max(0, b - 4), 235))
+        if is_background:
+            out[i : i + 4] = bytes((42, 42, 42, 165))
+            continue
+        r, g, b = rgba[i], rgba[i + 1], rgba[i + 2]
+        luma = _gray((r, g, b))
+        if luma == 0:
+            continue
+        shade = round(99 + luma * 0.20)
+        out[i : i + 4] = bytes((shade, shade, shade, 204))
     return bytes(out)
+
+
+def attack_recovery_animations():
+    # Override animation.player.first_person.swap_item, which vanilla 1.21.130+/1.26.65
+    # maps in player.entity.json and runs every first-person frame while not blocking
+    # (unlike first_person_breathing_bob, which 1.21.130 removed from player.entity.json).
+    tiers = ("wooden", "stone", "copper", "iron", "golden", "diamond", "netherite")
+    # Java 26.3 base attack cooldown periods in ticks, matching gameplay/combat/weapons.goose.
+    # Spears are intentionally omitted: Java 26.3 piercing attacks use resetOnlyAttackStrengthTicker()
+    # and Bedrock 1.26.65 plays its dedicated first_person_melee_spear_attack animation.
+    periods = (
+        (25, ("wooden_axe", "stone_axe", "copper_axe")),
+        (20 / 0.9, ("iron_axe",)),
+        (20, ("golden_axe", "diamond_axe", "netherite_axe", "wooden_hoe", "golden_hoe")),
+        (20, tuple(f"{tier}_shovel" for tier in tiers)),
+        (12.5, tuple(f"{tier}_sword" for tier in tiers)),
+        (20 / 1.2, tuple(f"{tier}_pickaxe" for tier in tiers)),
+        (10, ("stone_hoe", "copper_hoe")),
+        (20 / 3, ("iron_hoe",)),
+        (5, ("diamond_hoe", "netherite_hoe")),
+        (20 / 1.1, ("trident",)),
+        (20 / 0.6, ("mace",)),
+    )
+    motion = ["t.item_name = q.get_equipped_item_name;", "t.period = 0.0;"]
+    for ticks, items in periods:
+        # Match vanilla 1.21.130+/1.26.65 player_firstperson / player.animation_controllers
+        # item checks directly and stay well below the 4 KB Molang expression budget.
+        cond = " || ".join(f"t.item_name == '{name}'" for name in items)
+        motion.append(f"t.period = ({cond}) ? {ticks / 20:.7f} : t.period;")
+    motion.extend((
+        "t.now = q.life_time;",
+        "t.dt = math.clamp(t.now - (v.lw_cd_time ?? t.now), 0.0, 0.1);",
+        "v.lw_cd_time = t.now;",
+        "t.swing = (variable.attack_time ?? 0.0);",
+        "t.last_swing = (v.lw_cd_swing ?? 0.0);",
+        "v.lw_cd_swing = t.swing;",
+        "t.arm_h = (variable.player_arm_height ?? 1.0);",
+        "t.inited = (v.lw_cd_init ?? 0.0);",
+        "t.last_arm_h = t.inited ? (v.lw_cd_arm_h ?? t.arm_h) : t.arm_h;",
+        "v.lw_cd_arm_h = t.arm_h;",
+        "v.lw_cd_init = 1.0;",
+        "t.using_map = q.get_equipped_item_name('off_hand') == 'filled_map';",
+        "t.using_item = (variable.item_use_normalized ?? 0.0) > 0.0;",
+        "t.enabled = t.period > 0.0 && !t.using_item && !q.blocking && !t.using_map && !(variable.is_using_vr ?? 0.0) && !(variable.melee_spear_equipped ?? 0.0);",
+        "t.same_tool = t.period == (v.lw_cd_period ?? 0.0);",
+        "v.lw_cd_period = t.period;",
+        "t.attack_restart = t.swing > 0.0 && (t.last_swing <= 0.0 || t.swing + 0.001 < t.last_swing);",
+        "t.swap_restart = t.arm_h + 0.001 < t.last_arm_h || (!t.same_tool && t.inited);",
+        "t.restart = t.enabled && (t.attack_restart || t.swap_restart);",
+        "t.keep = t.enabled && (v.lw_cd_active ?? 0.0) && t.same_tool;",
+        "v.lw_cd_active = t.restart || t.keep;",
+        "v.lw_cd_elapsed = t.restart ? 0.0 : (v.lw_cd_active ? ((v.lw_cd_elapsed ?? 0.0) + t.dt) : 99.0);",
+        "t.charge = math.clamp((v.lw_cd_elapsed + 0.05) / math.max(0.05, t.period), 0.0, 1.0);",
+        "t.target_h = math.pow(t.charge, 3.0);",
+        "t.cur_h = t.keep ? (v.lw_cd_height ?? 1.0) : 1.0;",
+        "t.cur_h = (t.enabled && t.swap_restart) ? math.min(t.cur_h, t.arm_h) : t.cur_h;",
+        "t.step = 8.0 * t.dt;",
+        "v.lw_cd_height = v.lw_cd_active ? math.clamp(t.cur_h + math.clamp(t.target_h - t.cur_h, -t.step, t.step), 0.0, 1.0) : 1.0;",
+        "v.lw_cd_dip = v.lw_cd_active ? (1.0 - v.lw_cd_height) : 0.0;",
+        "v.lw_cd_active = v.lw_cd_active && (t.charge < 1.0 || v.lw_cd_height < 0.999);",
+        "t.dip_ease = math.clamp(((v.lw_cd_elapsed ?? 0.0) - 0.08) / 0.14, 0.0, 1.0);",
+        "t.vanilla_dip = math.clamp(1.0 - t.arm_h, 0.0, 1.0);",
+        "return -math.max(7.0 * v.lw_cd_dip * t.dip_ease, 10.0 * t.vanilla_dip);",
+    ))
+    arm_init = (
+        "t.is_t = (v.lw_cd_period ?? 0.0) > 0.0 && q.get_equipped_item_name != 'trident'; "
+        "t.a = math.clamp((variable.attack_time ?? 0.0), 0.0, 1.0); "
+        "t.rf = (variable.first_person_item_rotation_factor ?? 1.0); "
+    )
+    item_init = (
+        "t.is_t = (v.lw_cd_period ?? 0.0) > 0.0 && q.get_equipped_item_name != 'trident'; "
+        "t.a = math.clamp((variable.attack_time ?? 0.0), 0.0, 1.0); "
+        "t.g = math.sin(math.sqrt(t.a) * 180.0); "
+        "t.f = math.sin(t.a * t.a * 180.0); "
+    )
+    return {
+        "format_version": "1.8.0",
+        "animations": {
+            # For cooldown tool attachables, suppress bare-fist rightarm punch and apply
+            # a fixed, snappy 180/360-degree version of Mojang's rightitem swing
+            # (fixing Mojang's unfinished math.pi radian/degree mix in attack_rotation_item
+            # that made rotations crawl in slow-motion and positions overshoot).
+            "animation.player.first_person.attack_rotation": {
+                "loop": True,
+                "bones": {
+                    "rightarm": {
+                        "position": [
+                            arm_init + "return t.is_t ? 0.0 : (math.clamp(-15.5 * math.sin(t.rf * t.a * 112.0), -7.0, 999.0) * math.sin(t.rf * t.a * 112.0));",
+                            arm_init + "t.sa = (variable.short_arm_offset_right ?? 0.0); return t.is_t ? 0.0 : (math.sin(t.rf * (1.0 - t.a) * (1.0 - t.a) * 200.0) * 7.5 - t.rf * t.a * 15.0 + t.sa);",
+                            arm_init + "return t.is_t ? 0.0 : (math.sin(t.rf * t.a * 120.0) * 1.75);",
+                        ],
+                        "rotation": [
+                            arm_init + "return t.is_t ? 0.0 : (math.sin(t.rf * (1.0 - t.a) * (1.0 - t.a) * 280.0) * -60.0);",
+                            arm_init + "return t.is_t ? 0.0 : (math.sin(t.rf * (1.0 - t.a) * (1.0 - t.a) * 280.0) * 40.0);",
+                            arm_init + "return t.is_t ? 0.0 : (math.sin(t.rf * (1.0 - t.a) * (1.0 - t.a) * 280.0) * 20.0);",
+                        ],
+                    },
+                    "rightitem": {
+                        "position": [
+                            item_init + "return t.is_t ? (1.91 * t.g + 2.05 * math.sin(math.sqrt(t.a) * 360.0) - 2.26 * math.sin(t.a * 180.0)) : 0.0;",
+                            item_init + "return t.is_t ? (-2.41 * t.g - 1.93 * math.sin(math.sqrt(t.a) * 360.0) - 2.25 * math.sin(t.a * 180.0)) : 0.0;",
+                            item_init + "return t.is_t ? (-5.61 * t.g + 1.53 * math.sin(math.sqrt(t.a) * 360.0) + 0.20 * math.sin(t.a * 180.0)) : 0.0;",
+                        ],
+                        "rotation": [
+                            item_init + "return t.is_t ? (51.0 * t.g) : 0.0;",
+                            item_init + "return t.is_t ? (23.0 * t.g - 14.0 * t.f) : 0.0;",
+                            item_init + "return t.is_t ? (-52.0 * t.g) : 0.0;",
+                        ],
+                    },
+                },
+            },
+            "animation.player.first_person.swap_item": {
+                "loop": True,
+                "bones": {
+                    "leftarm": {
+                        "position": [
+                            0.0,
+                            "(query.get_equipped_item_name('off_hand') == 'filled_map' || query.get_equipped_item_name('off_hand') == 'shield') ? 0.0 : -10.0 * (1.0 - context.player_offhand_arm_height)",
+                            0.0,
+                        ]
+                    },
+                    # Apply both vanilla swap dip and Java attack-cooldown recovery
+                    # on rightarm's vertical axis.
+                    "rightarm": {
+                        "position": [0.0, " ".join(motion), 0.0],
+                    },
+                },
+            },
+        },
+    }
+
+
+def axe_attachment_files():
+    """Bind vanilla cooldown tool textures using Java 26.3 handheld.json display transforms."""
+    geometry_name = "geometry.livingworld.cooldown_tool"
+    controller_name = "controller.render.livingworld.cooldown_tool"
+    wield_animation = "animation.livingworld.cooldown_tool.wield"
+    files = {
+        "models/entity/livingworld.cooldown_tool.geo.json": {
+            "format_version": "1.16.0",
+            "minecraft:geometry": [{
+                "description": {
+                    "identifier": geometry_name,
+                    "texture_width": 16,
+                    "texture_height": 16,
+                    "visible_bounds_width": 4,
+                    "visible_bounds_height": 4.5,
+                    "visible_bounds_offset": [0, 0.75, 0],
+                },
+                "bones": [
+                    {
+                        "name": "lw_tool",
+                        "binding": "q.item_slot_to_bone_name(c.item_slot)",
+                        "pivot": [0, 8, 0],
+                    },
+                    {
+                        "name": "lw_tool_x",
+                        "parent": "lw_tool",
+                        "pivot": [0, 8, 0],
+                    },
+                    {
+                        "name": "lw_tool_y",
+                        "parent": "lw_tool_x",
+                        "pivot": [0, 8, 0],
+                    },
+                    {
+                        "name": "lw_tool_z",
+                        "parent": "lw_tool_y",
+                        "pivot": [0, 8, 0],
+                        "texture_meshes": [{
+                            "texture": "default",
+                            "position": [0, 8, 0],
+                            "rotation": [90, 0, -180],
+                            "local_pivot": [8, 0.5, 8],
+                            "use_pixel_depth": True,
+                        }],
+                    },
+                ],
+            }],
+        },
+        # Exact Java 26.3 FirstPersonHandsAndItemsRenderer (swingArm + applyItemArmAttackTransform)
+        # fitted as ZYX Euler angles on lw_tool_x inside the proven 4-bone chain:
+        #   swingArm:  translate(+4.27*g, +2.13*sin(sqrt(a)*360), +2.13*sin(a*180)) in lw_tool space
+        #   attack:    R_y(+45 - 20*f) * R_z(+20*g) * R_x(+80*g) * R_y(-45)
+        #              ~= ZYX Euler [62*g + 12*f, 36*g - 25*f, -28.5*g - 4*f]
+        "animations/livingworld.cooldown_tool.animation.json": {
+            "format_version": "1.10.0",
+            "animations": {
+                wield_animation: {
+                    "loop": True,
+                    "bones": {
+                        "lw_tool": {
+                            "rotation": [
+                                90.0,
+                                "c.is_first_person ? 60.0 : 0.0",
+                                "c.is_first_person ? -40.0 : 0.0",
+                            ],
+                            "position": [
+                                "c.is_first_person ? 4.0 : 0.0",
+                                "c.is_first_person ? 10.0 : 13.0",
+                                "c.is_first_person ? 4.0 : -3.0",
+                            ],
+                            "scale": [
+                                "c.is_first_person ? 1.5 : 1.0",
+                                "c.is_first_person ? 1.5 : 1.0",
+                                "c.is_first_person ? 1.5 : 1.0",
+                            ],
+                        },
+                        "lw_tool_x": {
+                            "position": [
+                                "c.is_first_person ? -3.4 : 0.0",
+                                "c.is_first_person ? 0.4 : 4.0",
+                                "c.is_first_person ? -1.6 : 0.5",
+                            ],
+                            "scale": [
+                                "c.is_first_person ? 1.15 : 0.85",
+                                "c.is_first_person ? 1.15 : 0.85",
+                                "c.is_first_person ? 1.15 : 0.85",
+                            ],
+                        },
+                        "lw_tool_y": {
+                            "rotation": [
+                                0.0,
+                                "c.is_first_person ? 76.0 : 90.0",
+                                0.0,
+                            ],
+                        },
+                        "lw_tool_z": {
+                            "rotation": [
+                                0.0,
+                                0.0,
+                                "c.is_first_person ? 26.0 : 55.0",
+                            ],
+                        },
+                    },
+                },
+            },
+        },
+        "render_controllers/livingworld.cooldown_tool.render_controllers.json": {
+            "format_version": "1.8.0",
+            "render_controllers": {
+                controller_name: {
+                    "geometry": "Geometry.default",
+                    "materials": [{"*": "v.is_enchanted ? Material.enchanted : Material.default"}],
+                    "textures": ["Texture.default", "Texture.enchanted"],
+                }
+            },
+        },
+    }
+    for name, texture in COOLDOWN_TOOL_TEXTURES.items():
+        item = f"minecraft:{name}"
+        files[f"attachables/livingworld.{name}.json"] = {
+            "format_version": "1.20.30",
+            "minecraft:attachable": {"description": {
+                "identifier": item,
+                "item": {item: "q.is_owner_identifier_any('minecraft:player')"},
+                "geometry": {"default": geometry_name},
+                "materials": {"default": "entity_alphatest", "enchanted": "entity_alphatest_glint"},
+                "textures": {
+                    "default": f"textures/items/{texture}",
+                    "enchanted": "textures/misc/enchanted_item_glint",
+                },
+                "animations": {"wield": wield_animation},
+                "scripts": {"animate": ["wield"]},
+                "render_controllers": [controller_name],
+            }},
+        }
+    return {name: json.dumps(data, separators=(",", ":")).encode() for name, data in files.items()}
 
 
 def archive_bytes(client, boss=False):
@@ -533,6 +819,8 @@ def archive_bytes(client, boss=False):
         "ui/hud_screen.json": json.dumps(pack_hud, ensure_ascii=False, indent=2).encode(),
     }
     if boss:
+        # Leave vanilla Bedrock 2D C++ item rendering and swing animations completely untouched
+        # for 1:1 vanilla pose, sway, and swing; provide Java cooldown via Crosshair/Hotbar HUD.
         files["subpacks/crosshair/ui/hud_screen.json"] = json.dumps(
             boss_hud(hotbar=False), ensure_ascii=False, indent=2
         ).encode()
@@ -540,34 +828,28 @@ def archive_bytes(client, boss=False):
             boss_hud(hotbar=True), ensure_ascii=False, indent=2
         ).encode()
     with ZipFile(client) as jar:
-        for name, dimensions in {
+        crosshair_dimensions = {
             "background": (WIDTH, BAR_HEIGHT),
             "progress": (WIDTH, BAR_HEIGHT),
             "full": (WIDTH, WIDTH),
-        }.items():
+        }
+        crosshair_sprites = {}
+        for name, dimensions in crosshair_dimensions.items():
             image = jar.read(f"{JAVA_SPRITES}{name}.png")
             if png_size(image) != dimensions:
                 raise ValueError(f"Unexpected Java sprite dimensions: {name}")
-            if boss and name == "background":
-                bw, bh, brgba = _decode_png_rgba(image)
-                files[f"{TEXTURE_ROOT}/{name}.png"] = _encode_png_rgba(
-                    bw, bh, _style_java_crosshair_rgba(brgba, is_bg=True)
-                )
-            elif boss and name == "progress":
-                pw, ph, prgba = _decode_png_rgba(image)
-                styled = _style_java_crosshair_rgba(prgba, is_bg=False)
-                for step in range(1, WIDTH + 1):
-                    files[f"{TEXTURE_ROOT}/progress_{step:02}.png"] = _crop_horizontal_rgba(
-                        pw, ph, styled, step
-                    )
-            elif boss and name == "full":
-                fw, fh, frgba = _decode_png_rgba(image)
-                files[f"{TEXTURE_ROOT}/{name}.png"] = _encode_png_rgba(
-                    fw, fh, _style_java_crosshair_rgba(frgba, is_bg=False)
-                )
-            else:
-                files[f"{TEXTURE_ROOT}/{name}.png"] = image
+            crosshair_sprites[name] = image
         if boss:
+            bw, bh, brgba = _decode_png_rgba(crosshair_sprites["background"])
+            files[f"{TEXTURE_ROOT}/background.png"] = _encode_png_rgba(
+                bw, bh, _style_java_crosshair_rgba(brgba, is_background=True)
+            )
+            pw, ph, prgba = _decode_png_rgba(crosshair_sprites["progress"])
+            styled = _style_java_crosshair_rgba(prgba)
+            for step in range(1, WIDTH + 1):
+                files[f"{TEXTURE_ROOT}/progress_{step:02}.png"] = _crop_horizontal_rgba(pw, ph, styled, step)
+            fw, fh, frgba = _decode_png_rgba(crosshair_sprites["full"])
+            files[f"{TEXTURE_ROOT}/full.png"] = _encode_png_rgba(fw, fh, _style_java_crosshair_rgba(frgba))
             for name in ("background", "progress"):
                 image = jar.read(f"{JAVA_HOTBAR_SPRITES}{name}.png")
                 if png_size(image) != (HOTBAR_SIZE, HOTBAR_SIZE):
@@ -581,6 +863,9 @@ def archive_bytes(client, boss=False):
                         files[f"{TEXTURE_ROOT}/hotbar_progress_{step:02}.png"] = _crop_bottom_up_rgba(
                             hw, hh, hrgba, keep_rows
                         )
+        else:
+            for name, image in crosshair_sprites.items():
+                files[f"{TEXTURE_ROOT}/{name}.png"] = image
     output = io.BytesIO()
     with ZipFile(output, "w") as pack:
         for name, data in sorted(files.items()):
@@ -597,7 +882,7 @@ def main():
     parser.add_argument("--client-jar", type=Path, default=CLIENT_JAR)
     parser.add_argument("--download", action="store_true", help="fetch the pinned client if absent")
     parser.add_argument("--check", action="store_true", help="verify the existing local pack")
-    parser.add_argument("--boss", action="store_true", help="generate/verify the v2.0.1 BossEvent pack")
+    parser.add_argument("--boss", action="store_true", help="generate/verify the BossEvent pack")
     parser.add_argument("--out", type=Path, default=None, help="override output .mcpack path")
     args = parser.parse_args()
     get_client(args.client_jar, args.download)

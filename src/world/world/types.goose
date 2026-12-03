@@ -61,6 +61,8 @@ root struct World {
     rng_state:                   rng                   = rng { 1337 },
     chunks:                      chunk::Chunk[>..]     = [],
     chunk_index:                 dictionary<i64, i64>  = dictionary<i64, i64> {},
+    autosave_chunk_cursor:       i64                   = 0,
+    eviction_chunk_cursor:       i64                   = 0,
     last_chunk_dim:              i32                   = 0,
     last_chunk_cx:               i32                   = 0,
     last_chunk_cz:               i32                   = 0,
@@ -126,6 +128,8 @@ fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
     w.tick_step_remaining = 0;
     w.tick_sprint_remaining = 0;
     w.tick_state_dirty = false;
+    w.autosave_chunk_cursor = 0;
+    w.eviction_chunk_cursor = 0;
     w.last_chunk_idx = -1;
 }
 

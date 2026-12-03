@@ -25,9 +25,11 @@ import protocol.bedrock.raknet;
 import protocol.bedrock.session;
 import protocol.bedrock.session_spawn;
 
-const SUBCHUNK_RESULT_SUCCESS:       u8 = 1;
-const SUBCHUNK_RESULT_OUT_OF_BOUNDS: u8 = 5;
-const SUBCHUNK_RESULT_ALL_AIR:       u8 = 6;
+const SUBCHUNK_RESULT_SUCCESS:         u8 = 1;
+const SUBCHUNK_RESULT_MISSING_CHUNK:   u8 = 2;
+const SUBCHUNK_RESULT_WRONG_DIMENSION: u8 = 3;
+const SUBCHUNK_RESULT_OUT_OF_BOUNDS:   u8 = 5;
+const SUBCHUNK_RESULT_ALL_AIR:         u8 = 6;
 
 fn handle_request_network_settings(s: Server&, peer_idx: i64, body: const u8[:]) {
     if !s.peers[peer_idx].active || s.peers[peer_idx].pending_disconnect || s.peers[peer_idx].logged_in || s.peers[peer_idx].compression_enabled { return; }
@@ -231,13 +233,93 @@ fn handle_login(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, 
     send_reliable(s, peer_idx, rpi);
 }
 
+const SUBCHUNK_BATCH_MAX: i64 = 32;
+
 fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&) {
+    if !s.peers[peer_idx].spawned { return; }
     var dxs: i8[>..] = [];
     var dys: i8[>..] = [];
     var dzs: i8[>..] = [];
     let dim, cx, cy, cz, ok_sc = bedrock_packets::decode_subchunk_request_header(body, dxs, dys, dzs);
     if !ok_sc || dxs.len == 0 { return; }
-    var sc_body: u8[>..] = [];
+    let pcx = s.peers[peer_idx].last_cx as i64;
+    let pcz = s.peers[peer_idx].last_cz as i64;
+    let peer_r = if s.peers[peer_idx].view_dist > 10 { 10 } else { s.peers[peer_idx].view_dist };
+    let max_r = (peer_r + 3) as i64;
+    var hm:      i16[256] = [0; 256];
+    var hm_cidx: i64      = -1;
+    var raw_sc:  u8[>..]  = [];
+    var sc_body: u8[>..]  = [];
+    var sc_pkt:  u8[>..]  = [];
+    var start:   i64      = 0;
+    while start < dxs.len {
+        let end = if start + SUBCHUNK_BATCH_MAX < dxs.len { start + SUBCHUNK_BATCH_MAX } else { dxs.len };
+        sc_body.clear();
+        sc_body.push(0); // CacheEnabled = false
+        codec::write_zigzag32(sc_body, dim);
+        binary::write_i32le(sc_body, cx);
+        binary::write_i32le(sc_body, cy);
+        binary::write_i32le(sc_body, cz);
+        codec::write_u32(sc_body, (end - start) as u32);
+        var i = start;
+        while i < end {
+            let dx = dxs[i];
+            let dy = dys[i];
+            let dz = dzs[i];
+            raw_sc.clear();
+            if dim != world::DIM_OVERWORLD {
+                bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_WRONG_DIMENSION, raw_sc);
+                i++;
+                continue;
+            }
+            let abs_x = (cx as i64) + dx;
+            let abs_z = (cz as i64) + dz;
+            let section = (cy as i64) + dy - (chunk::MIN_Y / 16);
+            if section < 0 || section >= chunk::SECTIONS {
+                bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_OUT_OF_BOUNDS, raw_sc);
+                i++;
+                continue;
+            }
+            var cidx = world::find_chunk(w, abs_x as! i32, abs_z as! i32);
+            if (cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z)
+                && abs_x >= pcx - max_r && abs_x <= pcx + max_r
+                && abs_z >= pcz - max_r && abs_z <= pcz + max_r {
+                cidx = world::ensure_chunk(w, abs_x as! i32, abs_z as! i32);
+            }
+            if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
+                bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_MISSING_CHUNK, raw_sc);
+                i++;
+                continue;
+            }
+            if cidx != hm_cidx {
+                bedrock_packets::compute_bedrock_heightmap(w.chunks[cidx], hm);
+                hm_cidx = cidx;
+            }
+            let sec_idx = section as i32;
+            let is_uni, uni_blk = chunk::is_section_uniform_block(w.chunks[cidx], sec_idx);
+            let all_air = is_uni && uni_blk == blocks::AIR;
+            if !all_air { bedrock_packets::encode_subchunk_v9(raw_sc, w.chunks[cidx], sec_idx); }
+            let result = if all_air { SUBCHUNK_RESULT_ALL_AIR } else { SUBCHUNK_RESULT_SUCCESS };
+            bedrock_packets::encode_subchunk_entry_from_heightmap(sc_body, dx, dy, dz, hm, sec_idx, result, raw_sc);
+            i++;
+        }
+        sc_pkt.clear();
+        bedrock_packets::wrap_game_batch(sc_pkt, bedrock_packets::PK_SUB_CHUNK, sc_body);
+        if sc_pkt.len > 0 { send_reliable(s, peer_idx, sc_pkt); }
+        start = end;
+    }
+}
+
+fn encode_sub_chunk_response(w: world::World&, request: const u8[:], out: u8[>..]&) {
+    var dxs: i8[>..] = [];
+    var dys: i8[>..] = [];
+    var dzs: i8[>..] = [];
+    let dim, cx, cy, cz, ok_sc = bedrock_packets::decode_subchunk_request_header(request, dxs, dys, dzs);
+    if !ok_sc || dxs.len == 0 { return; }
+    var hm:      i16[256] = [0; 256];
+    var hm_cidx: i64      = -1;
+    var raw_sc:  u8[>..]  = [];
+    var sc_body: u8[>..]  = [];
     sc_body.push(0); // CacheEnabled = false
     codec::write_zigzag32(sc_body, dim);
     // Protocol 2225 SubChunkPos is 3x fixed little-endian int32 (12 bytes).
@@ -246,29 +328,39 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
     binary::write_i32le(sc_body, cz);
     codec::write_u32(sc_body, dxs.len as u32);
     for i in dxs.len {
-        let abs_x = cx + dxs[i];
-        let abs_y = cy + dys[i];
-        let abs_z = cz + dzs[i];
-        let sec_idx = abs_y + 4; // Overworld MIN_Y=-64 -> sec 0 = subchunk Y -4
-        if sec_idx < 0 || sec_idx >= 24 {
-            var empty_raw: u8[>..] = [];
-            bedrock_packets::encode_subchunk_entry_into(sc_body, dxs[i], dys[i], dzs[i], SUBCHUNK_RESULT_OUT_OF_BOUNDS, empty_raw);
-        } else {
-            let cidx = world::ensure_chunk(w, abs_x, abs_z);
-            let is_uni, uni_blk = chunk::is_section_uniform_block(w.chunks[cidx], sec_idx);
-            if is_uni && uni_blk == blocks::AIR {
-                var empty_raw: u8[>..] = [];
-                bedrock_packets::encode_subchunk_entry_with_heightmap(sc_body, dxs[i], dys[i], dzs[i], w.chunks[cidx], sec_idx, SUBCHUNK_RESULT_ALL_AIR, empty_raw);
-            } else {
-                var raw_sc: u8[>..] = [];
-                bedrock_packets::encode_subchunk_v9(raw_sc, w.chunks[cidx], sec_idx);
-                bedrock_packets::encode_subchunk_entry_with_heightmap(sc_body, dxs[i], dys[i], dzs[i], w.chunks[cidx], sec_idx, SUBCHUNK_RESULT_SUCCESS, raw_sc);
-            }
+        let dx = dxs[i];
+        let dy = dys[i];
+        let dz = dzs[i];
+        raw_sc.clear();
+        if dim != world::DIM_OVERWORLD {
+            bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_WRONG_DIMENSION, raw_sc);
+            continue;
         }
+        let abs_x = (cx as i64) + dx;
+        let abs_z = (cz as i64) + dz;
+        let section = (cy as i64) + dy - (chunk::MIN_Y / 16);
+        if section < 0 || section >= chunk::SECTIONS {
+            bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_OUT_OF_BOUNDS, raw_sc);
+            continue;
+        }
+        let cidx = world::find_chunk(w, abs_x as! i32, abs_z as! i32);
+        // LevelChunk advertises columns after the paced chunk pump loads them.
+        if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
+            bedrock_packets::encode_subchunk_entry_into(sc_body, dx, dy, dz, SUBCHUNK_RESULT_MISSING_CHUNK, raw_sc);
+            continue;
+        }
+        if cidx != hm_cidx {
+            bedrock_packets::compute_bedrock_heightmap(w.chunks[cidx], hm);
+            hm_cidx = cidx;
+        }
+        let sec_idx = section as i32;
+        let is_uni, uni_blk = chunk::is_section_uniform_block(w.chunks[cidx], sec_idx);
+        let all_air = is_uni && uni_blk == blocks::AIR;
+        if !all_air { bedrock_packets::encode_subchunk_v9(raw_sc, w.chunks[cidx], sec_idx); }
+        let result = if all_air { SUBCHUNK_RESULT_ALL_AIR } else { SUBCHUNK_RESULT_SUCCESS };
+        bedrock_packets::encode_subchunk_entry_from_heightmap(sc_body, dx, dy, dz, hm, sec_idx, result, raw_sc);
     }
-    var sc_pkt: u8[>..] = [];
-    bedrock_packets::wrap_game_batch(sc_pkt, bedrock_packets::PK_SUB_CHUNK, sc_body);
-    send_reliable(s, peer_idx, sc_pkt);
+    bedrock_packets::wrap_game_batch(out, bedrock_packets::PK_SUB_CHUNK, sc_body);
 }
 
 fn handle_request_chunk_radius(s: Server&, peer_idx: i64, body: const u8[:], w: world::World&, pmgr: player::Manager&, perms: permission::Engine&, drop_store: drops::Store&, mobs: mob::Store&) {

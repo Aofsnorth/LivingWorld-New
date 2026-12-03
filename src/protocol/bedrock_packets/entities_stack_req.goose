@@ -14,13 +14,15 @@ struct StackSlotRef {
 }
 
 struct StackAction {
-    kind:          u8           = 0,
-    count:         u8           = 0,
-    src:           StackSlotRef = StackSlotRef {},
-    dst:           StackSlotRef = StackSlotRef {},
-    recipe_net_id: u32          = 0,
-    times_crafted: u8           = 0,
-    results_slot:  u8           = 0,
+    kind:                 u8           = 0,
+    count:                u8           = 0,
+    src:                  StackSlotRef = StackSlotRef {},
+    dst:                  StackSlotRef = StackSlotRef {},
+    recipe_net_id:        u32          = 0,
+    times_crafted:        u8           = 0,
+    results_slot:         u8           = 0,
+    hotbar_slot:          i32          = 0,
+    predicted_durability: i32          = 0,
 }
 
 struct StackRequest {
@@ -29,10 +31,11 @@ struct StackRequest {
 }
 
 struct StackRespSlot {
-    container_id: u8  = 0,
-    slot:         u8  = 0,
-    count:        u8  = 0,
-    stack_net_id: i32 = 0,
+    container_id:          u8  = 0,
+    slot:                  u8  = 0,
+    count:                 u8  = 0,
+    stack_net_id:          i32 = 0,
+    durability_correction: i32 = 0,
 }
 
 fn read_stack_slot_ref(payload: const u8[:], pos: i64) -> StackSlotRef, i64, bool {
@@ -212,6 +215,51 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
             if req.actions.len < 24 {
                 req.actions.push(StackAction { kind: aid, results_slot: rslot });
             }
+        } else if aid == STACK_ACT_LAB_TABLE_COMBINE {
+            // Empty action body in Protocol 2225.
+        } else if aid == STACK_ACT_BEACON_PAYMENT {
+            let _, n1b, ok1b = codec::read_zigzag32(payload, p);
+            if !ok1b {
+                parsed_all = false;
+                break;
+            }
+            p += n1b;
+            let _, n2b, ok2b = codec::read_zigzag32(payload, p);
+            if !ok2b {
+                parsed_all = false;
+                break;
+            }
+            p += n2b;
+        } else if aid == STACK_ACT_MINE_BLOCK {
+            // Protocol 2225 ItemStackRequestMineBlockAction (ScreenHUDMineBlock = 11):
+            // Slot(ZigZag32), PredictedDurability(ZigZag32), NetIdVariant(i32le).
+            let hslot, nhs, okhs = codec::read_zigzag32(payload, p);
+            if !okhs {
+                parsed_all = false;
+                break;
+            }
+            p += nhs;
+            let pred_dur, npd, okpd = codec::read_zigzag32(payload, p);
+            if !okpd || p + npd + 4 > payload.len {
+                parsed_all = false;
+                break;
+            }
+            p += npd;
+            let snid, oksn = binary::read_i32le(payload, p);
+            if !oksn {
+                parsed_all = false;
+                break;
+            }
+            p += 4;
+            if req.actions.len < 24 {
+                let s_u8: u8 = if hslot >= 0 && hslot <= 255 { hslot as u8 } else { 255 };
+                req.actions.push(StackAction {
+                    kind:                 aid,
+                    src:                  StackSlotRef { container_id: CONTAINER_HOTBAR, slot: s_u8, stack_net_id: snid },
+                    hotbar_slot:          hslot,
+                    predicted_durability: pred_dur,
+                });
+            }
         } else if aid == STACK_ACT_CRAFT_RECIPE {
             let rnid, nr, okr = codec::read_i32(payload, p);
             if !okr || p + nr >= payload.len {
@@ -264,7 +312,35 @@ fn decode_single_item_stack_request(payload: const u8[:], at: i64) -> StackReque
             if req.actions.len < 24 {
                 req.actions.push(StackAction { kind: aid, recipe_net_id: cnid as! u32, times_crafted: times });
             }
-        } else if aid == STACK_ACT_CRAFT_RESULTS_DEPRECATED_ALT || aid == STACK_ACT_CRAFT_RESULTS_DEPRECATED {
+        } else if aid == STACK_ACT_CRAFT_RECIPE_OPTIONAL {
+            let _, nr, okr = codec::read_i32(payload, p);
+            if !okr || p + nr + 4 > payload.len {
+                parsed_all = false;
+                break;
+            }
+            p += nr + 4; // RecipeNetId(Varuint32) + FilteredStringIndex(i32le)
+        } else if aid == STACK_ACT_CRAFT_GRINDSTONE {
+            if p + 5 > payload.len {
+                parsed_all = false;
+                break;
+            }
+            p += 5; // RecipeNetId(i32le) + NumberOfCrafts(u8)
+            let _, nc, okc = codec::read_zigzag32(payload, p);
+            if !okc {
+                parsed_all = false;
+                break;
+            }
+            p += nc;
+        } else if aid == STACK_ACT_CRAFT_LOOM || aid == STACK_ACT_CRAFT_RESERVED {
+            let _, ns, oks = codec::read_string(payload, p, 256);
+            if !oks || p + ns >= payload.len {
+                parsed_all = false;
+                break;
+            }
+            p += ns + 1; // Pattern/ReservedId(string) + NumCrafts(u8)
+        } else if aid == STACK_ACT_CRAFT_RESULTS_DEPRECATED_ALT {
+            // CraftNonImplementedDeprecated (19): empty body in Protocol 2225.
+        } else if aid == STACK_ACT_CRAFT_RESULTS_DEPRECATED {
             let rcnt, nr, okr = codec::read_i32(payload, p);
             if !okr || rcnt < 0 || rcnt > 16 {
                 parsed_all = false;
@@ -364,7 +440,10 @@ fn encode_item_stack_response_ok(out: u8[>..]&, request_id: i32, slots: const St
                 }
                 codec::write_string(body, ""); // CustomName = ""
                 body.push(0);                  // Optional[FilteredCustomName] = absent
-                codec::write_zigzag32(body, 0); // DurabilityCorrection = 0
+                var dur_corr = sl.durability_correction;
+                if dur_corr < -32768 { dur_corr = -32768; }
+                if dur_corr > 32767 { dur_corr = 32767; }
+                codec::write_zigzag32(body, dur_corr);
             }
         }
     }
@@ -377,5 +456,6 @@ fn encode_item_stack_response_err(out: u8[>..]&, request_id: i32) {
     codec::write_u32(body, 1); // Responses count = 1
     body.push(STACK_RESP_STATUS_ERROR);
     codec::write_zigzag32(body, request_id);
+    body.push(0); // Optional[ContainerInfo] = absent (always written in Cereal v1.26.66)
     wrap_game_batch(out, PK_ITEM_STACK_RESPONSE, body);
 }

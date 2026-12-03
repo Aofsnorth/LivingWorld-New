@@ -56,6 +56,18 @@ fn handle_single_game_packet(
         logging::info("bedrock", "Bedrock client finished spawn initialization");
         let pidx = s.peers[peer_idx].player_idx;
         if pidx >= 0 && pidx < pmgr.players.len {
+            let p_init = pmgr.players[pidx];
+            let send_r = if s.peers[peer_idx].view_dist > 10 { 10 } else { s.peers[peer_idx].view_dist };
+            let pub_r = ((send_r + 4) * 16) as u32;
+            var pub_pkt: u8[>..] = [];
+            bedrock_packets::encode_network_chunk_publisher_update(
+                pub_pkt,
+                s.peers[peer_idx].last_cx * 16 + 8,
+                floor(p_init.y) as i32,
+                s.peers[peer_idx].last_cz * 16 + 8,
+                if pub_r < 96 { 96 } else { pub_r },
+            );
+            send_reliable(s, peer_idx, pub_pkt);
             var sk_pkt: u8[>..] = [];
             for oi in pmgr.players.len {
                 if oi == pidx || !pmgr.players[oi].online { continue; }

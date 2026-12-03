@@ -282,9 +282,29 @@ fn handle_player_auth_input(
         bedrock_packets::encode_move_player_tick(g_bmv_pkt, pmgr.players[pidx].entity_id as! u64, ai.x, ai.y, ai.z, ai.pitch, ai.yaw, on_ground, w.age as! u64);
         broadcast_game_packet_except(s, peer_idx, g_bmv_pkt);
     }
+    // Pre-decode embedded ItemStackRequest (InputFlagPerformItemStackRequest = bit 36) so
+    // ServerAuthoritativeBlockBreaking coordinates tool durability wear with MineBlock ItemStackResponse.
+    var has_emb_req = false;
+    var emb_req = bedrock_packets::StackRequest {};
+    var has_mine_block_req = false;
+    var mine_block_slot: i64 = -1;
+    if ai.stack_req_off >= 0 {
+        let dec_req, _, ok_sr = bedrock_packets::decode_single_item_stack_request(body, ai.stack_req_off);
+        if ok_sr {
+            has_emb_req = true;
+            emb_req = dec_req;
+            for act in emb_req.actions {
+                if act.kind == bedrock_packets::STACK_ACT_MINE_BLOCK && act.hotbar_slot >= 0 && act.hotbar_slot < 9 {
+                    has_mine_block_req = true;
+                    mine_block_slot = act.hotbar_slot;
+                }
+            }
+        }
+    }
+    let sync_tool_slot = !(has_mine_block_req && mine_block_slot == pmgr.players[pidx].selected_slot);
     // Process ServerAuthoritativeBlockBreaking actions from PlayerAuthInput.BlockActions
     for ba in ai.block_actions {
-        handle_bedrock_break_action(s, peer_idx, pidx, ba.action, ba.x, ba.y, ba.z, ba.face, w, pmgr, perms, drop_store, containers);
+        handle_bedrock_break_action_with_sync(s, peer_idx, pidx, ba.action, ba.x, ba.y, ba.z, ba.face, sync_tool_slot, w, pmgr, perms, drop_store, containers);
     }
     // Process embedded ItemInteractionData (InputFlagPerformItemInteraction = bit 34)
     if ai.has_item_tx {
@@ -308,12 +328,9 @@ fn handle_player_auth_input(
         }
     }
     // Process embedded ItemStackRequest (InputFlagPerformItemStackRequest = bit 36)
-    if ai.stack_req_off >= 0 {
-        let req, _, ok_sr = bedrock_packets::decode_single_item_stack_request(body, ai.stack_req_off);
-        if ok_sr {
-            apply_item_stack_request_in_world(s, peer_idx, pidx, req, pmgr, drop_store, containers, w.rng_state, w.age as! u64);
-            broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
-        }
+    if has_emb_req {
+        apply_item_stack_request_in_world(s, peer_idx, pidx, emb_req, pmgr, drop_store, containers, w.rng_state, w.age as! u64);
+        broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
     }
 }
 

@@ -100,7 +100,7 @@ fn tick_retx(s: Server&) {
             g_retx[pi].entries[slot].retries++;
             let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, g_retx[pi].entries[slot].data[..flen]);
             resent++;
-            if resent >= 16 { break; }
+            if resent >= 32 { break; }
         }
     }
 }

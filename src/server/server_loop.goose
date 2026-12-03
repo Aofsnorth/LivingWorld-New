@@ -43,6 +43,7 @@ fn tick_once(
 
     java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
     resourcepack::poll_pack_http();
+    bedrock_proto::begin_chunk_tick(rt.bedrock_srv);
     bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
 
     let sim_paused = world::is_simulation_paused(w);

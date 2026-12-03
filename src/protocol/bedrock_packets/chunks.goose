@@ -334,6 +334,20 @@ fn encode_subchunk_entry_with_heightmap(
     result:      u8,
     raw_payload: const u8[:],
 ) {
+    compute_bedrock_heightmap(c, g_bc_hm);
+    encode_subchunk_entry_from_heightmap(body, dx, dy, dz, g_bc_hm, sec_idx, result, raw_payload);
+}
+
+fn encode_subchunk_entry_from_heightmap(
+    body:        u8[>..]&,
+    dx:          i8,
+    dy:          i8,
+    dz:          i8,
+    hm:          const i16[256],
+    sec_idx:     i32,
+    result:      u8,
+    raw_payload: const u8[:],
+) {
     body.push(dx as! u8);
     body.push(dy as! u8);
     body.push(dz as! u8);
@@ -346,12 +360,11 @@ fn encode_subchunk_entry_with_heightmap(
         body.push(0); // Optional RawPayload absent
     }
 
-    compute_bedrock_heightmap(c, g_bc_hm);
     var higher = true;
     var lower = true;
     let min_ind: i32 = chunk::MIN_Y >> 4; // -4
     for i in 256 {
-        let y = g_bc_hm[i] as i32;
+        let y = hm[i] as i32;
         let other_ind = (y >> 4) - min_ind;
         if other_ind > sec_idx {
             g_bc_sub_map[i] = 16;
@@ -392,7 +405,7 @@ fn decode_subchunk_request_header(body: const u8[:], out_dx: i8[>..]&, out_dy: i
     let dim, n1, ok1 = codec::read_zigzag32(body, 0);
     if !ok1 { return 0, 0, 0, 0, false; }
     let cnt, n2, ok2 = codec::read_i32(body, n1);
-    if !ok2 || cnt < 0 || cnt > 256 { return 0, 0, 0, 0, false; }
+    if !ok2 || cnt < 0 || cnt > 4096 { return 0, 0, 0, 0, false; }
     var off = n1 + n2;
     if off + (cnt as i64) * 3 > body.len { return 0, 0, 0, 0, false; }
     for _ in cnt {

@@ -2181,12 +2181,17 @@ bool lw_tui_init(void) {
     if (!GetConsoleMode(hin, &g_lw_orig_in_mode) || !GetConsoleMode(hout, &g_lw_orig_out_mode)) {
         return false;
     }
+    DWORD out_mode = g_lw_orig_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    if (!SetConsoleMode(hout, out_mode)) return false;
+    /* Console text selection can suspend stdout writes on the server tick thread. */
+    DWORD in_mode = (g_lw_orig_in_mode | ENABLE_EXTENDED_FLAGS) &
+                    ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_QUICK_EDIT_MODE);
+    if (!SetConsoleMode(hin, in_mode)) {
+        SetConsoleMode(hout, g_lw_orig_out_mode);
+        return false;
+    }
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
-    DWORD out_mode = g_lw_orig_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-    SetConsoleMode(hout, out_mode);
-    DWORD in_mode = g_lw_orig_in_mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
-    SetConsoleMode(hin, in_mode);
 #else
     if (!isatty(0) || !isatty(1)) return false;
     if (tcgetattr(0, &g_lw_orig_termios) != 0) return false;

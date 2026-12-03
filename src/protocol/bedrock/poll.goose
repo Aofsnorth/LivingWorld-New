@@ -403,9 +403,7 @@ fn poll(
                     send_reliable(s, pi, g_poll_pkt);
                 }
             }
-            if s.peers[pi].chunk_q_head < s.peers[pi].chunk_q_cx.len {
-                pump_peer_chunks(s, pi, w, 16);
-            }
         }
     }
+    pump_queued_chunks(s, w);
 }

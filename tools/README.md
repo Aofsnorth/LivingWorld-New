@@ -35,7 +35,7 @@ The Python migration inspector inventories external plugin packages without load
 | :--- | :--- | :--- |
 | `gen_registries.py` | Regenerates Java 26.3 (`src/native/data/lw_block_table_26_3.c`) and Bedrock 2225 (`src/native/data/lw_bedrock_26_66_data.c`) registry/state tables from Mojang reports and Bedrock NBT data. | `python tools/codegen/gen_registries.py [--java-reports .cache/mc-26.3/generated/reports] [--bedrock-data .cache/bedrock-2225-data]` |
 | `bedrock_skin_assets.json` | Default Bedrock skin asset metadata consumed by `gen_registries.py`. | *(data file)* |
-| `gen_bedrock_cooldown_pack.py` | Reproduces the quarantined historical Bedrock-only attack indicator experiment under `.cache/bedrock-cooldown-v2/`. Official assets remain ignored by Git. | `python tools/codegen/gen_bedrock_cooldown_pack.py --download` (`--check` verifies; `--install` explicitly opts into manual retail testing) |
+| `gen_bedrock_cooldown_pack.py` | Generates the opt-in BossEvent pack with the attack HUD and first-person recovery animation. Running without `--boss` reproduces the quarantined historical archive. | `python tools/codegen/gen_bedrock_cooldown_pack.py --boss --download` (`--check` verifies the generated archive) |
 
 ---
 

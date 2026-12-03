@@ -1,5 +1,9 @@
 # LivingWorld-New Engineering Decisions
 
+## Bedrock First-Person Attack Recovery
+
+BossEvent pack `v2.4.9` uses translucent gray for the Crosshair fill. The axe resting offset uses the first-person `rightarm` swap axis. The recovery offset uses `rightitem`. Seven axe attachables bind to their equipped slot and use vanilla textures. Conditional render controllers select geometry with separate first-person blade angles and third-person grip positions. Recovery uses local swings and Java base attack periods, so its timing can differ from the authoritative HUD during attack-speed effects or mining.
+
 ## 2026-12-01 — Bedrock NetherNet, Mushroom Block States, HUD v2.3.0 & CI Decisions (`main` @ `49d7972`)
 
 - **BDS `1.26.66.1` NetherNet `a=identity` SDP Format (`fca6cb4`)**: In `src/protocol/bedrock/nethernet/signaling.goose` (`nn_build_identity_attr`), match official BDS `1.26.66.1` byte-for-byte for the WebRTC/NetherNet `a=identity` attribute: omit `"typ":"JWT"` from the self-signed ES384 server identity JWT header (`{"alg":"ES384","x5u":"..."}`), omit `"iss":"livingworld"` from the JWT payload (`{"cpk":{...},"exp":...,"iat":...}`), order the inner assertion as `{"fingerprints":"...","token":"..."}`, and serialize the outer RFC 8827 envelope with `"assertion"` before `"idp":{"domain":"self","protocol":"default"}`.

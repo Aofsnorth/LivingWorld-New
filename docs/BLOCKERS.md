@@ -1,5 +1,7 @@
 # LivingWorld-New Known Blockers & Upstream Limitations
 
+A retail test of BossEvent pack `v2.4.6` reported visible axe recovery alongside a high and detached grip. The `v2.4.7` attachable pose animations had no visible effect in the next user test. The `v2.4.8` screenshot showed a narrower blade and a higher grip. `v2.4.9` moves the resting position through the first-person arm swap axis. The revised alignment still needs retail verification. The headless fixture covers pack delivery and HUD messages.
+
 > **Reconciled: 2026-12-01 against `main @ 49d7972`** (GitHub Actions 7/7 GREEN; Java Edition `26.3` / Protocol `777` / Data Version `5023`, Bedrock Edition `26.66` / `1.26.66` / Protocol `2225`).
 
 ## Active Blockers & Open Gaps on `49d7972` (Authoritative Summary)

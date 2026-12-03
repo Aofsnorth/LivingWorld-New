@@ -29,16 +29,18 @@ fn is_double_plant(block_id: u16) -> bool {
     return blocks::is_double_plant(block_id);
 }
 
-// Apply survival durability wear to a Bedrock player's hotbar tool slot, sync the updated slot
-// (with Damage NBT for the client durability bar), and play random.break + broadcast equipment on break.
-fn apply_bedrock_tool_wear(
-    s:        Server&,
-    peer_idx: i64,
-    pidx:     i64,
-    hslot:    i64,
-    wear:     i32,
-    w:        world::World&,
-    pmgr:     player::Manager&,
+// Apply survival durability wear to a Bedrock player's hotbar tool slot, optionally sync the updated slot
+// (skipped when an embedded MineBlock ItemStackResponse on the same tick carries DurabilityCorrection),
+// and play random.break + broadcast equipment on break.
+fn apply_bedrock_tool_wear_ex(
+    s:              Server&,
+    peer_idx:       i64,
+    pidx:           i64,
+    hslot:          i64,
+    wear:           i32,
+    send_slot_sync: bool,
+    w:              world::World&,
+    pmgr:           player::Manager&,
 ) {
     if wear <= 0 || hslot < 0 || hslot >= 9 { return; }
     if pmgr.players[pidx].gamemode == 1 { return; }
@@ -58,7 +60,7 @@ fn apply_bedrock_tool_wear(
             }
         }
     }
-    if target_peer >= 0 && target_peer < s.peers.len {
+    if send_slot_sync && target_peer >= 0 && target_peer < s.peers.len {
         var spkt: u8[>..] = [];
         bedrock_packets::encode_inventory_slot_damaged(
             spkt,
@@ -90,6 +92,18 @@ fn apply_bedrock_tool_wear(
             broadcast_bedrock_equipment(s, target_peer, pmgr.players[pidx]);
         }
     }
+}
+
+fn apply_bedrock_tool_wear(
+    s:        Server&,
+    peer_idx: i64,
+    pidx:     i64,
+    hslot:    i64,
+    wear:     i32,
+    w:        world::World&,
+    pmgr:     player::Manager&,
+) {
+    apply_bedrock_tool_wear_ex(s, peer_idx, pidx, hslot, wear, true, w, pmgr);
 }
 
 fn bedrock_break_ticks(w: world::World&, p: player::Player&, block_id: u16) -> i32 {
@@ -141,6 +155,21 @@ fn break_block_bedrock(
     pmgr:       player::Manager&,
     drop_store: drops::Store&,
     containers: container::Store&,
+) {
+    break_block_bedrock_with_sync(s, pidx, bx, by, bz, true, w, pmgr, drop_store, containers);
+}
+
+fn break_block_bedrock_with_sync(
+    s:              Server&,
+    pidx:           i64,
+    bx:             i32,
+    by:             i32,
+    bz:             i32,
+    sync_tool_slot: bool,
+    w:              world::World&,
+    pmgr:           player::Manager&,
+    drop_store:     drops::Store&,
+    containers:     container::Store&,
 ) {
     let cur_blk = world::get_block(w, bx, by, bz);
     if cur_blk == blocks::AIR { return; }
@@ -328,7 +357,7 @@ fn break_block_bedrock(
             }
         }
         if tool_wear > 0 {
-            apply_bedrock_tool_wear(s, -1, pidx, hslot, tool_wear, w, pmgr);
+            apply_bedrock_tool_wear_ex(s, -1, pidx, hslot, tool_wear, sync_tool_slot, w, pmgr);
         }
     }
 }
@@ -348,6 +377,25 @@ fn handle_bedrock_break_action(
     drop_store: drops::Store&,
     containers: container::Store&,
 ) {
+    handle_bedrock_break_action_with_sync(s, peer_idx, pidx, act, bx, by, bz, face, true, w, pmgr, perms, drop_store, containers);
+}
+
+fn handle_bedrock_break_action_with_sync(
+    s:              Server&,
+    peer_idx:       i64,
+    pidx:           i64,
+    act:            i32,
+    bx:             i32,
+    by:             i32,
+    bz:             i32,
+    face:           i32,
+    sync_tool_slot: bool,
+    w:              world::World&,
+    pmgr:           player::Manager&,
+    perms:          permission::Engine&,
+    drop_store:     drops::Store&,
+    containers:     container::Store&,
+) {
     if act == bedrock_packets::PLAYER_ACTION_START_BREAK {
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         let cur_blk = world::get_block(w, bx, by, bz);
@@ -355,7 +403,7 @@ fn handle_bedrock_break_action(
         let h = blocks::hardness(cur_blk);
         if pmgr.players[pidx].gamemode == 1 || h == 0.0 {
             clear_peer_crack(s, peer_idx, pmgr, pidx);
-            break_block_bedrock(s, pidx, bx, by, bz, w, pmgr, drop_store, containers);
+            break_block_bedrock_with_sync(s, pidx, bx, by, bz, sync_tool_slot, w, pmgr, drop_store, containers);
             return;
         }
         let bt = bedrock_break_ticks(w, pmgr.players[pidx], cur_blk);
@@ -455,6 +503,8 @@ fn handle_bedrock_break_action(
     } else if act == bedrock_packets::PLAYER_ACTION_STOP_BREAK {
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         if s.peers[peer_idx].breaking {
+            let ready_to_break = s.peers[peer_idx].break_ticks > 0
+                && s.peers[peer_idx].break_elapsed + 1 >= s.peers[peer_idx].break_ticks;
             var tx = bx;
             var ty = by;
             var tz = bz;
@@ -464,12 +514,14 @@ fn handle_bedrock_break_action(
                 tz = s.peers[peer_idx].break_z;
             }
             clear_peer_crack(s, peer_idx, pmgr, pidx);
-            break_block_bedrock(s, pidx, tx, ty, tz, w, pmgr, drop_store, containers);
+            if ready_to_break {
+                break_block_bedrock_with_sync(s, pidx, tx, ty, tz, sync_tool_slot, w, pmgr, drop_store, containers);
+            }
         }
     } else if act == bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY || act == bedrock_packets::PLAYER_ACTION_CREATIVE_DESTROY {
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         clear_peer_crack(s, peer_idx, pmgr, pidx);
-        break_block_bedrock(s, pidx, bx, by, bz, w, pmgr, drop_store, containers);
+        break_block_bedrock_with_sync(s, pidx, bx, by, bz, sync_tool_slot, w, pmgr, drop_store, containers);
     } else if act == bedrock_packets::PLAYER_ACTION_DROP_ITEM {
         drop_held_bedrock_item(s, peer_idx, pidx, pmgr, drop_store);
     } else if act == bedrock_packets::PLAYER_ACTION_MISSED_SWING {

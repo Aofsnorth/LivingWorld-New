@@ -1332,7 +1332,8 @@ fn test_bedrock_udp_raknet_ping() {
     assert(bdrop.items[drops_pre_wood + 1].stack.item_id == item::ITEM_OAK_PLANKS && bdrop.items[drops_pre_wood + 1].stack.count == 1);
     assert(bdrop.items[drops_pre_wood + 2].stack.item_id == item::ITEM_CRAFTING_TABLE && bdrop.items[drops_pre_wood + 2].stack.count == 1);
 
-    // PlayerAuthInput BlockActions: StopBreak (2) carries no BlockPos/Face and must not corrupt trailing PredictDestroy
+    // PlayerAuthInput BlockActions: Protocol 2225 Cereal StopBreak (2) serializes default BlockPos(0,0,0)+Face(0)
+    // and must not corrupt trailing PredictDestroy or tail vectors.
     var pai_sb: u8[>..] = [];
     for _ in 8 { binary::write_f32le(pai_sb, 0.0); }
     codec::write_u32(pai_sb, 1);
@@ -1349,6 +1350,10 @@ fn test_bedrock_udp_raknet_ping() {
     pai_sb.push(1); // Optional[BlockActions] = present
     codec::write_u32(pai_sb, 2);
     codec::write_zigzag32(pai_sb, bedrock_packets::PLAYER_ACTION_STOP_BREAK);
+    codec::write_zigzag32(pai_sb, 0);
+    codec::write_zigzag32(pai_sb, 0);
+    codec::write_zigzag32(pai_sb, 0);
+    codec::write_zigzag32(pai_sb, 0);
     codec::write_zigzag32(pai_sb, bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY);
     codec::write_zigzag32(pai_sb, 5);
     codec::write_zigzag32(pai_sb, 64);
@@ -1358,6 +1363,149 @@ fn test_bedrock_udp_raknet_ping() {
     assert(ok_sb && ai_sb.block_actions.len == 2);
     assert(ai_sb.block_actions[0].action == bedrock_packets::PLAYER_ACTION_STOP_BREAK && ai_sb.block_actions[0].x == 0);
     assert(ai_sb.block_actions[1].action == bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY && ai_sb.block_actions[1].x == 5 && ai_sb.block_actions[1].y == 64 && ai_sb.block_actions[1].z == -3);
+
+    // End-to-end Bedrock 2225 ServerAuthoritativeBlockBreaking with an axe on oak_log:
+    // Client embeds ItemStackRequest(MineBlock variant=9, legacyID=11) BEFORE PlayerBlockActions(PredictDestroyBlock).
+    world::set_block(bw, 1, 4, 0, blocks::OAK_LOG);
+    bpmgr.players[bpidx].x = 0.5;
+    bpmgr.players[bpidx].y = 4.0;
+    bpmgr.players[bpidx].z = 0.5;
+    bpmgr.players[bpidx].on_ground = true;
+    bpmgr.players[bpidx].inventory[1] = item::ItemStack { item_id: item::ITEM_IRON_AXE, count: 1, durability: 0 };
+    bpmgr.players[bpidx].selected_slot = 1;
+    var axe_srv = bedrock_proto::Server {};
+    axe_srv.udp_fd = -1;
+    axe_srv.peers.push(bedrock_proto::BedrockPeer {
+        last_cx:    0,
+        last_cz:    0,
+        view_dist:  4,
+        connected:  true,
+        logged_in:  true,
+        spawned:    true,
+        player_idx: bpidx,
+        entity_id:  bpmgr.players[bpidx].entity_id,
+        active:     true,
+    });
+    var axe_perms = permission::Engine {};
+    var pai_axe: u8[>..] = [];
+    binary::write_f32le(pai_axe, 0.0);  // pitch
+    binary::write_f32le(pai_axe, 0.0);  // yaw
+    binary::write_f32le(pai_axe, 0.5);  // x
+    binary::write_f32le(pai_axe, 5.62); // y (eye = 4.0 + 1.62)
+    binary::write_f32le(pai_axe, 0.5);  // z
+    binary::write_f32le(pai_axe, 0.0);  // moveX
+    binary::write_f32le(pai_axe, 0.0);  // moveZ
+    binary::write_f32le(pai_axe, 0.0);  // headYaw
+    codec::write_u32(pai_axe, 2);       // 2 flags
+    codec::write_zigzag32(pai_axe, 35); // InputFlagPerformBlockActions
+    codec::write_zigzag32(pai_axe, 36); // InputFlagPerformItemStackRequest
+    codec::write_u32(pai_axe, 1);       // InputMode = Mouse
+    codec::write_u32(pai_axe, 0);       // PlayMode = Normal
+    codec::write_zigzag32(pai_axe, 1);  // InteractionModel = Crosshair
+    binary::write_f32le(pai_axe, 0.0);
+    binary::write_f32le(pai_axe, 0.0);
+    codec::write_i64(pai_axe, 600); // Tick
+    for _ in 3 { binary::write_f32le(pai_axe, 0.0); }
+    pai_axe.push(0); // #11 ItemInteractionData absent
+    pai_axe.push(1); // #12 ItemStackRequest present (MineBlock)
+    codec::write_zigzag32(pai_axe, -1); // negative odd ClientRequestId
+    codec::write_u32(pai_axe, 1);       // 1 action
+    codec::write_u32(pai_axe, 9);       // variant 9 -> MineBlock (ScreenHUDMineBlock = 11)
+    pai_axe.push(bedrock_packets::STACK_ACT_MINE_BLOCK);
+    codec::write_zigzag32(pai_axe, 1);  // HotbarSlot = 1
+    codec::write_zigzag32(pai_axe, 1);  // PredictedDurability = 1
+    binary::write_i32le(pai_axe, 2);    // StackNetworkID = 2 (slot 1 + 1)
+    codec::write_u32(pai_axe, 0);       // FilterStrings count = 0
+    binary::write_i32le(pai_axe, 0);    // FilterCause = 0
+    pai_axe.push(1);                    // #13 BlockActions present
+    codec::write_u32(pai_axe, 3);       // ContinueDestroy + PredictDestroy + StopDestroy
+    codec::write_zigzag32(pai_axe, bedrock_packets::PLAYER_ACTION_CONTINUE_DESTROY);
+    codec::write_zigzag32(pai_axe, 1);
+    codec::write_zigzag32(pai_axe, 4);
+    codec::write_zigzag32(pai_axe, 0);
+    codec::write_zigzag32(pai_axe, 4);
+    codec::write_zigzag32(pai_axe, bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY);
+    codec::write_zigzag32(pai_axe, 1);
+    codec::write_zigzag32(pai_axe, 4);
+    codec::write_zigzag32(pai_axe, 0);
+    codec::write_zigzag32(pai_axe, 4);
+    codec::write_zigzag32(pai_axe, bedrock_packets::PLAYER_ACTION_STOP_BREAK);
+    codec::write_zigzag32(pai_axe, 0);
+    codec::write_zigzag32(pai_axe, 0);
+    codec::write_zigzag32(pai_axe, 0);
+    codec::write_zigzag32(pai_axe, 0);
+    pai_axe.push(0); // #14 VehicleRotation absent
+    pai_axe.push(0); // #15 ClientPredictedVehicle absent
+    for _ in 7 { binary::write_f32le(pai_axe, 0.0); } // #16..#18 tail vectors
+
+    let ai_axe, ok_axe = bedrock_packets::decode_player_auth_input(pai_axe);
+    assert(ok_axe && ai_axe.stack_req_off >= 0 && ai_axe.block_actions.len == 3 && ai_axe.has_tail_vectors);
+    assert(ai_axe.block_actions[1].action == bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY && ai_axe.block_actions[1].x == 1);
+    let mb_req, _, ok_mbr = bedrock_packets::decode_single_item_stack_request(pai_axe, ai_axe.stack_req_off);
+    assert(ok_mbr && mb_req.request_id == -1 && mb_req.actions.len == 1);
+    assert(mb_req.actions[0].kind == bedrock_packets::STACK_ACT_MINE_BLOCK && mb_req.actions[0].hotbar_slot == 1);
+    assert(mb_req.actions[0].predicted_durability == 1 && mb_req.actions[0].src.stack_net_id == 2);
+
+    var axe_drop = drops::Store {};
+    bedrock_proto::handle_player_auth_input(axe_srv, 0, pai_axe, bw, bpmgr, axe_perms, axe_drop, bcont);
+    assert(world::get_block(bw, 1, 4, 0) == blocks::AIR);
+    assert(axe_drop.items.len == 1 && axe_drop.items[0].stack.item_id == item::ITEM_OAK_LOG && axe_drop.items[0].stack.count == 1);
+    assert(bpmgr.players[bpidx].inventory[1].item_id == item::ITEM_IRON_AXE && bpmgr.players[bpidx].inventory[1].durability == 1);
+    assert(!axe_srv.peers[0].breaking);
+
+    // Final-durability axe break: iron_axe (max 250) at durability 249 breaks cleanly via MineBlock + PredictDestroyBlock.
+    world::set_block(bw, 1, 4, 0, blocks::OAK_LOG);
+    bpmgr.players[bpidx].inventory[1] = item::ItemStack { item_id: item::ITEM_IRON_AXE, count: 1, durability: 249 };
+    var pai_axe_brk: u8[>..] = [];
+    binary::write_f32le(pai_axe_brk, 0.0);
+    binary::write_f32le(pai_axe_brk, 0.0);
+    binary::write_f32le(pai_axe_brk, 0.5);
+    binary::write_f32le(pai_axe_brk, 5.62);
+    binary::write_f32le(pai_axe_brk, 0.5);
+    binary::write_f32le(pai_axe_brk, 0.0);
+    binary::write_f32le(pai_axe_brk, 0.0);
+    binary::write_f32le(pai_axe_brk, 0.0);
+    codec::write_u32(pai_axe_brk, 2);
+    codec::write_zigzag32(pai_axe_brk, 35);
+    codec::write_zigzag32(pai_axe_brk, 36);
+    codec::write_u32(pai_axe_brk, 1);
+    codec::write_u32(pai_axe_brk, 0);
+    codec::write_zigzag32(pai_axe_brk, 1);
+    binary::write_f32le(pai_axe_brk, 0.0);
+    binary::write_f32le(pai_axe_brk, 0.0);
+    codec::write_i64(pai_axe_brk, 601);
+    for _ in 3 { binary::write_f32le(pai_axe_brk, 0.0); }
+    pai_axe_brk.push(0); // #11 absent
+    pai_axe_brk.push(1); // #12 MineBlock present
+    codec::write_zigzag32(pai_axe_brk, -3);
+    codec::write_u32(pai_axe_brk, 1);
+    codec::write_u32(pai_axe_brk, 9);
+    pai_axe_brk.push(bedrock_packets::STACK_ACT_MINE_BLOCK);
+    codec::write_zigzag32(pai_axe_brk, 1);
+    codec::write_zigzag32(pai_axe_brk, 250);
+    binary::write_i32le(pai_axe_brk, 2);
+    codec::write_u32(pai_axe_brk, 0);
+    binary::write_i32le(pai_axe_brk, 0);
+    pai_axe_brk.push(1); // #13 PredictDestroyBlock present
+    codec::write_u32(pai_axe_brk, 1);
+    codec::write_zigzag32(pai_axe_brk, bedrock_packets::PLAYER_ACTION_PREDICT_DESTROY);
+    codec::write_zigzag32(pai_axe_brk, 1);
+    codec::write_zigzag32(pai_axe_brk, 4);
+    codec::write_zigzag32(pai_axe_brk, 0);
+    codec::write_zigzag32(pai_axe_brk, 4);
+    pai_axe_brk.push(0);
+    pai_axe_brk.push(0);
+    for _ in 7 { binary::write_f32le(pai_axe_brk, 0.0); }
+    bedrock_proto::handle_player_auth_input(axe_srv, 0, pai_axe_brk, bw, bpmgr, axe_perms, axe_drop, bcont);
+    assert(world::get_block(bw, 1, 4, 0) == blocks::AIR);
+    assert(item::is_empty(bpmgr.players[bpidx].inventory[1]));
+
+    // Early StopDestroyBlock before break completion must clear crack without insta-breaking.
+    world::set_block(bw, 1, 4, 0, blocks::OAK_LOG);
+    bedrock_proto::handle_bedrock_break_action(axe_srv, 0, bpidx, bedrock_packets::PLAYER_ACTION_START_BREAK, 1, 4, 0, 4, bw, bpmgr, axe_perms, axe_drop, bcont);
+    assert(axe_srv.peers[0].breaking);
+    bedrock_proto::handle_bedrock_break_action(axe_srv, 0, bpidx, bedrock_packets::PLAYER_ACTION_STOP_BREAK, 0, 0, 0, 0, bw, bpmgr, axe_perms, axe_drop, bcont);
+    assert(!axe_srv.peers[0].breaking && world::get_block(bw, 1, 4, 0) == blocks::OAK_LOG);
 
     // 18. Bedrock PlayerSkin (0x5D) encode/decode roundtrip & offhand equipment helper
     var sk_rgba: u8[>..] = [];
@@ -2441,8 +2589,52 @@ fn test_wolf_peaceful_death_anim_and_bedrock_stack_resp() {
     let erc, en1, eb1 = codec::read_i32(err_body, 0);
     assert(eb1 && erc == 1);
     assert(err_body[en1] == 1); // Status = Error (1)
-    let ereq_id, _, eb2 = codec::read_zigzag32(err_body, en1 + 1);
+    let ereq_id, en2, eb2 = codec::read_zigzag32(err_body, en1 + 1);
     assert(eb2 && ereq_id == 77);
+    assert(en1 + 1 + en2 + 1 == err_body.len && err_body[en1 + 1 + en2] == 0); // Optional[ContainerInfo] = absent
+
+    // Verify ItemStackResponse OK encodes DurabilityCorrection for MineBlock hotbar tool wear.
+    var mb_slots: bedrock_packets::StackRespSlot[1] = [bedrock_packets::StackRespSlot {
+        container_id:          bedrock_packets::CONTAINER_HOTBAR,
+        slot:                  1,
+        count:                 1,
+        stack_net_id:          2,
+        durability_correction: 7,
+    }];
+    var mb_batch: u8[>..] = [];
+    bedrock_packets::encode_item_stack_response_ok(mb_batch, -1, mb_slots);
+    var mb_inner: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(mb_batch, mb_inner));
+    let mb_pid, mb_off, mb_len, _, mb_u = bedrock_packets::unwrap_game_batch_at(mb_inner, 0);
+    assert(mb_u && mb_pid == bedrock_packets::PK_ITEM_STACK_RESPONSE && mb_len > 0);
+    let mb_body = mb_inner[mb_off..mb_off + mb_len];
+    let mb_rc, mn1, mb1 = codec::read_i32(mb_body, 0);
+    assert(mb1 && mb_rc == 1 && mb_body[mn1] == 0);
+    let mb_req_id, mn2, mb2 = codec::read_zigzag32(mb_body, mn1 + 1);
+    assert(mb2 && mb_req_id == -1);
+    var mp = mn1 + 1 + mn2;
+    assert(mb_body[mp] == 1); // Optional[ContainerInfo] present
+    mp++;
+    let mb_cc, mn3, mb3 = codec::read_i32(mb_body, mp);
+    assert(mb3 && mb_cc == 1);
+    mp += mn3;
+    assert(mb_body[mp] == bedrock_packets::CONTAINER_HOTBAR && mb_body[mp + 1] == 0);
+    mp += 2;
+    let mb_sc, mn4, mb4 = codec::read_i32(mb_body, mp);
+    assert(mb4 && mb_sc == 1);
+    mp += mn4;
+    assert(mb_body[mp] == 1 && mb_body[mp + 1] == 1 && mb_body[mp + 2] == 1 && mb_body[mp + 3] == 1);
+    mp += 4;
+    let mb_nid, mn5, mb5 = codec::read_zigzag32(mb_body, mp);
+    assert(mb5 && mb_nid == 2);
+    mp += mn5;
+    let _, mn6, mb6 = codec::read_string(mb_body, mp, 64);
+    assert(mb6);
+    mp += mn6;
+    assert(mb_body[mp] == 0); // FilteredCustomName absent
+    mp++;
+    let mb_dc, mn7, mb7 = codec::read_zigzag32(mb_body, mp);
+    assert(mb7 && mb_dc == 7 && mp + mn7 == mb_body.len);
 }
 
 fn rp_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {

@@ -64,7 +64,7 @@
 | Priority | Feature / Requirement | Official 26.3 Target | Status | Verification Criteria |
 | :--- | :--- | :--- | :--- | :--- |
 | **P0** | Overworld Native Worldgen (`SteelMC`) | `SteelMC 0.16.0+mc26.3` (`steel_bridge.dll`) generates `Y=-64..319`, `67` biomes incl. `dappled_forest` (index `8`), poplars, `abandoned_camp` | In Progress | Pure-Goose WG1–WG13 `100×100` multi-dim RNG/structures/biomes/pillars match Java `26.3` `0` diffs (`docs/WORLDGEN_PARITY_REPORT.md`); upstream `steel_bridge.dll` retains `~0.28%` residual block-state delta (`99.6833%` exact / `99.7266%` `cave_air`/`void_air`-normalized, `100.0000%` 3D biomes, `15/125` exact chunk SHA-256 on live wire diff; `docs/BLOCKERS.md`) |
-| **P1** | Lazy Boot & Idle Unload | Zero worldgen at boot (`< 50 ms` startup, `~5.6 MB` RSS); `release_steel_if_idle` unloads after `3 s` | Verified | `tests/test_world.goose` + `--ticks 80` RSS benchmark |
+| **P1** | Lazy Boot & Idle Release | Zero worldgen at boot (`< 50 ms` startup, `~5.6 MB` RSS). The native context releases after `3 s` without chunk generation once no players are online. | Verified | `tests/test_world.goose` + `--ticks 80` RSS benchmark |
 | **P1** | Nether & End Dimensions | Vanilla-consistent Nether (`Y=0..127`) & End (`Y=0..255`) terrain and portal coordinate scaling (`8:1`) | Verified | `tests/test_world.goose` dimension tests; upstream SteelMC limits logged in `docs/BLOCKERS.md` if applicable |
 | **P2** | Structure Metadata & Explorer Maps | `abandoned_camp` placement & explorer map target lookup | Verified | `tests/test_area03_worldgen.goose`, `tests/test_area09_villagers_bosses.goose`, `tests/test_area13_sounds_hud.goose` |
 
@@ -180,6 +180,7 @@
 | **P1** | SkinBridge & Multi-Source Skins | Mojang + Ely.by + `skinSource="none"` fast-path; HD RGBA downscaler (`128×128`/`256×256` → `64×64`) | Verified | `tests/test_crossplay.goose` skinbridge & `skinSource` tests |
 | **P1** | Cross-Edition Sound & Particle Relay | Java named sounds ↔ Bedrock `LevelSoundEvent` (`0x7B`) / `PlaySound` (`0x56`), block place/break/crack/destroy effects | Verified | `tests/test_crossplay.goose` cases 10 & 11 |
 | **P2** | Live Resource Pack Serving (`g_packs`) | Java Configuration `resource_pack_push`/`resource_pack` (`9`/`6`) & Bedrock `ResourcePacksInfo`/`ResourcePackDataInfo`/`ResourcePackChunkRequest`/`ResourcePackChunkData` (`0x06`/`0x52`/`0x54`/`0x53`) | Verified | `tests/test_area13_sounds_hud.goose` `test_live_resource_pack_serving()` |
+| **P2** | Bedrock first-person attack recovery | Approximate the Java hand dip and rise using each held tool's base attack period | Partial | Retail testing reported axe movement in `v2.4.6`. The revised axe grip in `v2.4.9` still needs visual verification. |
 
 ---
 

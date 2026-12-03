@@ -44,8 +44,8 @@ const ID_UNCONNECTED_PONG:      u8 = 0x1C;
 
 const MAX_SPLIT_PARTS: i64 = 128;
 const SPLIT_PART_CAP:  i64 = 1500;
-const RETX_SLOTS:      i64 = 512;
-const RETX_MASK:       u32 = 511;
+const RETX_SLOTS:      i64 = 2048;
+const RETX_MASK:       u32 = 2047;
 const REASM_SLOTS:     i64 = 2;
 
 struct RetxEntry {
@@ -58,7 +58,7 @@ struct RetxEntry {
 }
 
 struct PeerRetx {
-    entries: RetxEntry[512] = [RetxEntry {}; 512],
+    entries: RetxEntry[2048] = [RetxEntry {}; 2048],
 }
 
 struct SplitReassembly {
@@ -173,6 +173,9 @@ struct Server {
     auth_disabled:           bool                            = true,
     skin_source:             u8[..16]                        = "auto",
     peers:                   BedrockPeer[..32]               = [],
+    chunk_pump_ns:           i64                             = 0,
+    chunk_pump_loads:        i32                             = 0,
+    chunk_pump_cursor:       i64                             = 0,
     pending_blocks:          BedrockBlockRelay[..32]         = [],
     pending_chats:           BedrockChatRelay[..16]          = [],
     pending_effects:         BedrockEffectRelay[..32]        = [],

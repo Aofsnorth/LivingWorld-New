@@ -1505,6 +1505,25 @@ fn test_level_chunk_and_subchunk_2225_schema_difftest() {
     assert(eo + 1 == entry.len && entry[eo] == 0); // BlobId absent, exact EOF
 }
 
+fn test_subchunk_response_uses_loaded_columns() {
+    var w = world::World { is_superflat: true };
+    let _ = world::ensure_chunk(w, 3, -5);
+    var request: u8[>..] = [0, 2, 0, 0, 0, 1, 0, 0];
+    binary::write_i32le(request, 3);
+    binary::write_i32le(request, 10);
+    binary::write_i32le(request, -5);
+
+    var batch: u8[>..] = [];
+    bedrock_proto::encode_sub_chunk_response(w, request, batch);
+    assert(w.chunks.len == 1 && world::find_chunk(w, 4, -5) < 0);
+
+    var body: u8[>..] = [];
+    unwrap_body(batch, bedrock_packets::PK_SUB_CHUNK, body);
+    assert(body.len == 35 && body[14] == 2);
+    assert(body[15] == 0 && body[18] == bedrock_proto::SUBCHUNK_RESULT_ALL_AIR);
+    assert(body[25] == 1 && body[28] == bedrock_proto::SUBCHUNK_RESULT_MISSING_CHUNK);
+}
+
 fn test_move_player_2225_schema_difftest() {
     // 1. Normal mode: Teleport Data absent (#7 = 0), Tick = 42
     var b1: u8[>..] = [];
@@ -1735,6 +1754,7 @@ fn run_all() {
     test_start_game_2225_schema_difftest();
     test_level_chunk_client_biome_update_flag();
     test_level_chunk_and_subchunk_2225_schema_difftest();
+    test_subchunk_response_uses_loaded_columns();
     test_move_player_2225_schema_difftest();
     test_player_auth_input_2225_schema_difftest();
     test_inventory_transaction_and_slot_2225_schema_difftest();

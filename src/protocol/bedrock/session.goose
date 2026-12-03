@@ -15,8 +15,8 @@ import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;
 
-const BEDROCK_CHUNK_PUMP_BUDGET_NS:     i64 = 8000000; // 8ms max per batch so 20 Hz tick never starves
-const BEDROCK_MAX_NEW_CHUNKS_PER_BATCH: i32 = 2;       // cap brand-new terrain chunk generations per tick batch
+const BEDROCK_CHUNK_PUMP_BUDGET_NS:     i64 = 8000000;
+const BEDROCK_MAX_CHUNK_LOADS_PER_TICK: i32 = 2;
 
 // Bedrock container window IDs used across session, inventory, block interaction, and combat handlers.
 const WINDOW_ID_INVENTORY:   u8 = 0;
@@ -47,43 +47,83 @@ var g_bed_rs_tnt:     redstone::ChangedBlock[>..] = [];
 
 fn enqueue_peer_chunk(s: Server&, peer_idx: i64, cx: i32, cz: i32) {
     if peer_idx < 0 || peer_idx >= s.peers.len { return; }
-    // Compact queue if head has advanced past half
-    if s.peers[peer_idx].chunk_q_head > 0 && s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len {
-        s.peers[peer_idx].chunk_q_cx.clear();
-        s.peers[peer_idx].chunk_q_cz.clear();
-        s.peers[peer_idx].chunk_q_head = 0;
+    let peer .= s.peers[peer_idx];
+    if peer.chunk_q_cx.len >= 512 && peer.chunk_q_head > 0 {
+        let keep = peer.chunk_q_cx.len - peer.chunk_q_head;
+        for i in keep {
+            peer.chunk_q_cx[i] = peer.chunk_q_cx[peer.chunk_q_head + i];
+            peer.chunk_q_cz[i] = peer.chunk_q_cz[peer.chunk_q_head + i];
+        }
+        peer.chunk_q_cx.resize(keep);
+        peer.chunk_q_cz.resize(keep);
+        peer.chunk_q_head = 0;
     }
-    if s.peers[peer_idx].chunk_q_cx.len >= 512 { return; }
-    s.peers[peer_idx].chunk_q_cx.push(cx);
-    s.peers[peer_idx].chunk_q_cz.push(cz);
+    if peer.chunk_q_cx.len >= 512 { return; }
+    peer.chunk_q_cx.push(cx);
+    peer.chunk_q_cz.push(cz);
+}
+
+fn begin_chunk_tick(s: Server&) {
+    s.chunk_pump_ns = 0;
+    s.chunk_pump_loads = 0;
 }
 
 fn pump_peer_chunks(s: Server&, peer_idx: i64, w: world::World&, max_send: i32) {
     if peer_idx < 0 || peer_idx >= s.peers.len { return; }
-    if !s.peers[peer_idx].active || !s.peers[peer_idx].spawned { return; }
-    if s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len { return; }
+    let peer .= s.peers[peer_idx];
+    if !peer.active || !peer.spawned || peer.chunk_q_head >= peer.chunk_q_cx.len { return; }
+    if s.chunk_pump_ns >= BEDROCK_CHUNK_PUMP_BUDGET_NS { return; }
     let t_start = clock_ns();
-    var sent:    i32 = 0;
-    var new_gen: i32 = 0;
-    while sent < max_send && s.peers[peer_idx].chunk_q_head < s.peers[peer_idx].chunk_q_cx.len {
-        if sent > 0 && (clock_ns() - t_start) >= BEDROCK_CHUNK_PUMP_BUDGET_NS { break; }
-        let idx = s.peers[peer_idx].chunk_q_head;
-        let cx = s.peers[peer_idx].chunk_q_cx[idx];
-        let cz = s.peers[peer_idx].chunk_q_cz[idx];
-        let already_loaded = world::find_chunk(w, cx, cz) >= 0;
-        if !already_loaded && new_gen >= BEDROCK_MAX_NEW_CHUNKS_PER_BATCH && sent > 0 { break; }
-        s.peers[peer_idx].chunk_q_head++;
-        let cidx = world::ensure_chunk(w, cx, cz);
-        if !already_loaded { new_gen++; }
+    var sent: i32 = 0;
+    while sent < max_send && peer.chunk_q_head < peer.chunk_q_cx.len {
+        if s.chunk_pump_ns + clock_ns() - t_start >= BEDROCK_CHUNK_PUMP_BUDGET_NS { break; }
+        let cx = peer.chunk_q_cx[peer.chunk_q_head];
+        let cz = peer.chunk_q_cz[peer.chunk_q_head];
+        var cidx = world::find_chunk(w, cx, cz);
+        if cidx < 0 {
+            if s.chunk_pump_loads >= BEDROCK_MAX_CHUNK_LOADS_PER_TICK { break; }
+            cidx = world::ensure_chunk(w, cx, cz);
+            s.chunk_pump_loads++;
+        }
+        peer.chunk_q_head++;
         g_sess_lc.clear();
         bedrock_packets::encode_level_chunk_subchunk_mode(g_sess_lc, w.chunks[cidx]);
         send_reliable(s, peer_idx, g_sess_lc);
         sent++;
     }
-    if s.peers[peer_idx].chunk_q_head >= s.peers[peer_idx].chunk_q_cx.len && s.peers[peer_idx].chunk_q_cx.len > 0 {
-        s.peers[peer_idx].chunk_q_cx.clear();
-        s.peers[peer_idx].chunk_q_cz.clear();
-        s.peers[peer_idx].chunk_q_head = 0;
+    if peer.chunk_q_head >= peer.chunk_q_cx.len {
+        peer.chunk_q_cx.clear();
+        peer.chunk_q_cz.clear();
+        peer.chunk_q_head = 0;
+        if sent > 0 {
+            let send_r = if peer.view_dist > 10 { 10 } else { peer.view_dist };
+            let pub_r = ((send_r + 4) * 16) as u32;
+            g_sess_lc.clear();
+            bedrock_packets::encode_network_chunk_publisher_update(
+                g_sess_lc,
+                peer.last_cx * 16 + 8,
+                64,
+                peer.last_cz * 16 + 8,
+                if pub_r < 96 { 96 } else { pub_r },
+            );
+            send_reliable(s, peer_idx, g_sess_lc);
+        }
+    }
+    s.chunk_pump_ns += clock_ns() - t_start;
+}
+
+fn pump_queued_chunks(s: Server&, w: world::World&) {
+    let count = s.peers.len;
+    if count == 0 { return; }
+    let first = s.chunk_pump_cursor % count;
+    for i in count {
+        if s.chunk_pump_ns >= BEDROCK_CHUNK_PUMP_BUDGET_NS { break; }
+        let peer_idx = (first + i) % count;
+        let loads_before = s.chunk_pump_loads;
+        pump_peer_chunks(s, peer_idx, w, 16);
+        if s.chunk_pump_loads > loads_before || s.chunk_pump_ns >= BEDROCK_CHUNK_PUMP_BUDGET_NS {
+            s.chunk_pump_cursor = (peer_idx + 1) % count;
+        }
     }
 }
 

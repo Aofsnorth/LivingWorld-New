@@ -157,6 +157,12 @@ fn apply_item_stack_request_in_world(
                 took_furnace_output = true;
             }
             record_touched_slot(touched_cid, touched_slot, act.src.container_id, act.src.slot);
+        } else if act.kind == bedrock_packets::STACK_ACT_MINE_BLOCK {
+            if act.hotbar_slot < 0 || act.hotbar_slot >= 9 {
+                req_failed = true;
+                break;
+            }
+            record_touched_slot(touched_cid, touched_slot, bedrock_packets::CONTAINER_HOTBAR, act.hotbar_slot as u8);
         } else if act.kind == bedrock_packets::STACK_ACT_DESTROY || act.kind == bedrock_packets::STACK_ACT_CONSUME {
             if src_i < 0 || act.count == 0 {
                 req_failed = true;
@@ -196,8 +202,15 @@ fn apply_item_stack_request_in_world(
         let sl = touched_slot[ti];
         let islot = bedrock_internal_slot(cid, sl);
         let st = get_bedrock_slot_ext(s, peer_idx, pmgr, pidx, islot, containers);
-        let nid: i32 = if !item::is_empty(st) && islot >= 0 { (islot as i32) + 1 } else { 0 };
-        rslots.push(bedrock_packets::StackRespSlot { container_id: cid, slot: sl, count: st.count, stack_net_id: nid });
+        let nid:      i32 = if !item::is_empty(st) && islot >= 0 { (islot as i32) + 1 } else { 0 };
+        let dur_corr: i32 = if !item::is_empty(st) && st.durability > 0 { st.durability } else { 0 };
+        rslots.push(bedrock_packets::StackRespSlot {
+            container_id:          cid,
+            slot:                  sl,
+            count:                 st.count,
+            stack_net_id:          nid,
+            durability_correction: dur_corr,
+        });
     }
     var resp: u8[>..] = [];
     bedrock_packets::encode_item_stack_response_ok(resp, req.request_id, rslots);

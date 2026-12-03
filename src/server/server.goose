@@ -286,13 +286,20 @@ fn run_loop(
             logging::tui_active = false;
         }
     }
+    let ms_ns:                 i64 = 1000000;
+    let stall_threshold_ns:    i64 = 250 * ms_ns;
+    let stall_log_interval_ns: i64 = 5000 * ms_ns;
+    var next_stall_log_ns: i64 = 0;
     var next_tick_ns = clock_ns();
     while !net::stop_requested() {
+        let loop_start_ns = clock_ns();
+        var tui_ns: i64 = 0;
         if tui_st.active {
             var tui_res = command::CommandResult {};
             if tui::poll_input(tui_st, w, players, perms, tui_res) {
                 apply_console_command_result(tui_res, rt, w, players, mobs, perms, java_srv);
             }
+            tui_ns = clock_ns() - loop_start_ns;
         }
         tick_once(rt, w, players, mobs, drop_store, containers, perms, java_srv);
         let online = player::online_count(players);
@@ -304,8 +311,10 @@ fn run_loop(
             print("LW_BENCH tick=", rt.ticks_executed, " work_ns=", rt.last_tick_work_ns, " online=", online, " end_ns=", clock_ns());
         }
         if tui_st.active {
+            let render_start_ns = clock_ns();
             tui::set_work_mspt(tui_st, current_mspt_x10(rt));
             tui::render(tui_st, rt.cfg, online, rt.ticks_executed);
+            tui_ns += clock_ns() - render_start_ns;
         }
         if max_ticks > 0 && rt.ticks_executed >= max_ticks {
             break;
@@ -313,6 +322,7 @@ fn run_loop(
         // Fixed-cadence pacing (default 50.0ms / 20.0 Hz, adjustable via /tick rate & /tick sprint)
         // using monotonic clock_ns() without oversleep drift or busy-spinning.
         let step_ns = world::tick_interval_ns(w);
+        var subtick_network_ns: i64 = 0;
         if step_ns <= 0 {
             next_tick_ns = clock_ns();
         } else {
@@ -334,11 +344,13 @@ fn run_loop(
                         let rem_ms = (next_tick_ns - cur_ns) / 1000000;
                         if rem_ms <= 0 { break; }
                         sleep_ms(if rem_ms > slice_ms { slice_ms } else { rem_ms });
-                        if clock_ns() >= next_tick_ns { break; }
+                        let poll_start_ns = clock_ns();
+                        if poll_start_ns >= next_tick_ns { break; }
                         bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
                         if java_srv.conns.len > 0 {
                             java_proto::flush_all_tx(java_srv);
                         }
+                        subtick_network_ns += clock_ns() - poll_start_ns;
                     }
                 } else {
                     let rem_ns = next_tick_ns - now_after;
@@ -349,6 +361,16 @@ fn run_loop(
             } else if now_after - next_tick_ns > step_ns * 5 {
                 next_tick_ns = now_after;
             }
+        }
+        let loop_end_ns = clock_ns();
+        let loop_elapsed_ns = loop_end_ns - loop_start_ns;
+        if loop_end_ns >= next_stall_log_ns && loop_elapsed_ns >= step_ns + stall_threshold_ns {
+            next_stall_log_ns = loop_end_ns + stall_log_interval_ns;
+            var msg: u8[>..] = [];
+            format(msg, "Slow server loop at tick ", rt.ticks_executed, " (", loop_elapsed_ns / ms_ns,
+                " ms, tick work ", rt.last_tick_work_ns / ms_ns, " ms, console ", tui_ns / ms_ns,
+                " ms, between-tick network ", subtick_network_ns / ms_ns, " ms)");
+            logging::warn("Server", msg);
         }
     }
     if tui_st.active {

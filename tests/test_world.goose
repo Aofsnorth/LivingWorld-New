@@ -38,6 +38,7 @@ fn run_all() {
     test_mobspawn_director();
     test_lwr2_region_and_anvil_roundtrip();
     test_world_ticks_events_and_eviction();
+    test_failed_chunk_writes_stay_budgeted_and_loaded();
     test_fluid_flow_mechanics();
     test_dripleaf_and_functional_blocks();
     print("[PASS] test_world");
@@ -550,6 +551,50 @@ fn advance_fluid_ticks(w: world::World&, n: i32) {
         world::tick(w);
         let _ = fluid::tick_scheduled(w);
     }
+}
+
+fn test_failed_chunk_writes_stay_budgeted_and_loaded() {
+    let tmp = "worlds_save_budget_tmp";
+    let blocked_dir = "worlds_save_budget_tmp/nether";
+    let budget_ns: i64 = 1000000000;
+    let _ = make_dir(tmp);
+    assert(write_file_atomic(blocked_dir, "block directory creation"));
+    var w = world::World {};
+    let cfg = config::WorldConfig { world_type: "superflat", persistence: true, directory: "worlds_save_budget_tmp" };
+    world::init(w, cfg, 505);
+    let nether = world::ensure_chunk_dim(w, world::DIM_NETHER, 2, -1);
+    let overworld = world::ensure_chunk(w, 3, -1);
+    chunk::set_block(w.chunks[nether], 3, 5, 6, blocks::DIAMOND_ORE);
+    chunk::set_block(w.chunks[overworld], 3, 5, 6, blocks::DIAMOND_ORE);
+
+    let failed, autosave_pending = world::save_dirty_chunks_budgeted(w, 1, budget_ns);
+    assert(failed == 0 && autosave_pending);
+    assert(w.chunks[nether].dirty && w.chunks[overworld].dirty);
+    let saved, autosave_remaining = world::save_dirty_chunks_budgeted(w, 1, budget_ns);
+    assert(saved == 1 && !autosave_remaining);
+    assert(w.chunks[nether].dirty && !w.chunks[overworld].dirty);
+
+    assert(!world::unload_chunk_dim(w, world::DIM_NETHER, 2, -1));
+    let retained, eviction_pending = world::evict_far_chunks_budgeted(w, 0, 0, 1, 1, budget_ns);
+    assert(retained == 0 && eviction_pending && w.chunks.len == 2);
+    let evicted, eviction_remaining = world::evict_far_chunks_budgeted(w, 0, 0, 1, 1, budget_ns);
+    assert(evicted == 1 && !eviction_remaining && w.chunks.len == 1);
+    assert(world::find_chunk_dim(w, world::DIM_NETHER, 2, -1) == nether);
+    assert(w.chunks[nether].dirty && chunk::get_block(w.chunks[nether], 3, 5, 6) == blocks::DIAMOND_ORE);
+
+    assert(delete_file(blocked_dir));
+    assert(world::unload_chunk_dim(w, world::DIM_NETHER, 2, -1));
+    let reloaded = world::ensure_chunk_dim(w, world::DIM_NETHER, 2, -1);
+    assert(!w.chunks[reloaded].dirty && chunk::get_block(w.chunks[reloaded], 3, 5, 6) == blocks::DIAMOND_ORE);
+    assert(world::unload_chunk_dim(w, world::DIM_NETHER, 2, -1));
+
+    let _ = delete_file("worlds_save_budget_tmp/nether/region/r.0.-1.lwr");
+    let _ = delete_dir("worlds_save_budget_tmp/nether/region");
+    let _ = delete_dir(blocked_dir);
+    let _ = delete_file("worlds_save_budget_tmp/dimensions/region/r.0.-1.lwr");
+    let _ = delete_dir("worlds_save_budget_tmp/dimensions/region");
+    let _ = delete_dir("worlds_save_budget_tmp/dimensions");
+    let _ = delete_dir(tmp);
 }
 
 fn test_fluid_flow_mechanics() {

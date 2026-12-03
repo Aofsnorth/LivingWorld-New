@@ -206,7 +206,7 @@ const CONTAINER_BARREL:                   u8 = 58;
 const CONTAINER_CURSOR:                   u8 = 59;
 const CONTAINER_CREATED_OUTPUT:           u8 = 60;
 
-// StackRequestAction IDs and Response statuses
+// StackRequestAction IDs and Response statuses (Protocol 2225 / v1.26.66)
 const STACK_ACT_TAKE:                         u8 = 0;
 const STACK_ACT_PLACE:                        u8 = 1;
 const STACK_ACT_SWAP:                         u8 = 2;
@@ -214,10 +214,17 @@ const STACK_ACT_DROP:                         u8 = 3;
 const STACK_ACT_DESTROY:                      u8 = 4;
 const STACK_ACT_CONSUME:                      u8 = 5;
 const STACK_ACT_CREATE:                       u8 = 6;
+const STACK_ACT_LAB_TABLE_COMBINE:            u8 = 9;
+const STACK_ACT_BEACON_PAYMENT:               u8 = 10;
+const STACK_ACT_MINE_BLOCK:                   u8 = 11;
 const STACK_ACT_CRAFT_RECIPE:                 u8 = 12;
 const STACK_ACT_CRAFT_RECIPE_AUTO:            u8 = 13;
 const STACK_ACT_CRAFT_CREATIVE:               u8 = 14;
-const STACK_ACT_CRAFT_RESULTS_DEPRECATED_ALT: u8 = 19;
+const STACK_ACT_CRAFT_RECIPE_OPTIONAL:        u8 = 15;
+const STACK_ACT_CRAFT_GRINDSTONE:             u8 = 16;
+const STACK_ACT_CRAFT_LOOM:                   u8 = 17;
+const STACK_ACT_CRAFT_RESERVED:               u8 = 18;
+const STACK_ACT_CRAFT_RESULTS_DEPRECATED_ALT: u8 = 19; // CraftNonImplementedDeprecated (0 bytes)
 const STACK_ACT_CRAFT_RESULTS_DEPRECATED:     u8 = 20;
 const STACK_RESP_STATUS_OK:                   u8 = 0;
 const STACK_RESP_STATUS_ERROR:                u8 = 1;

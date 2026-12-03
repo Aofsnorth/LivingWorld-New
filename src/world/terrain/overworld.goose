@@ -14,20 +14,18 @@ import world.worldgen.carver;
 import world.worldgen.features;
 import world.worldgen.mc263_content;
 
-var g_steel_inited:             bool = false;
-var g_steel_seed:               i64  = 0;
-var g_steel_ok:                 bool = false;
-var g_steel_chunks_since_reset: i32  = 0;
-var g_steel_last_use_ns:        i64  = 0;
+var g_steel_inited:      bool = false;
+var g_steel_seed:        i64  = 0;
+var g_steel_ok:          bool = false;
+var g_steel_last_use_ns: i64  = 0;
 
-// Periodically release SteelMC's internal Rust world/halo cache (~60-120 MB) once
-// chunk generation has been idle for `idle_ns` nanoseconds.
+// Release the native world context after chunk generation has been idle.
+// The server only calls this when no players are online.
 fn release_steel_if_idle(idle_ns: i64) {
     if !g_steel_inited { return; }
     if g_steel_last_use_ns > 0 && (clock_ns() - g_steel_last_use_ns) >= idle_ns {
         blocks::steel_shutdown();
         g_steel_inited = false;
-        g_steel_chunks_since_reset = 0;
         g_steel_last_use_ns = 0;
     }
 }
@@ -283,16 +281,8 @@ fn generate_overworld(c: chunk::Chunk&, seed: i64, cx: i32, cz: i32) {
             c.generated = true;
             c.dirty = false;
             c.light_dirty = true;
-            g_steel_chunks_since_reset++;
+            // The native streaming host bounds its cache through epoch rollover.
             g_steel_last_use_ns = clock_ns();
-            // Recycle SteelMC's streaming Epoch every 512 chunks (far below SteelMC's
-            // default 16,384-chunk / 1.3 GB limit) without stalling mid-join, while
-            // `release_steel_if_idle` drops the entire Rust cache 3s after streaming ends.
-            if g_steel_chunks_since_reset >= 512 {
-                blocks::steel_shutdown();
-                g_steel_inited = false;
-                g_steel_chunks_since_reset = 0;
-            }
             return;
         }
     }
