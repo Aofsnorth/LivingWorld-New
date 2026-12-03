@@ -11,8 +11,10 @@ import std;
 import math;
 import world.world;
 import entity.sound;
+import entity.piglin;
 import entity.mob.types;
 import entity.mob.registry;
+import entity.mob.passive_taming;
 
 // --- Queue Management & Sound Emission ---
 
@@ -23,6 +25,7 @@ fn clear_queues(s: Store&) {
     s.pending_hit_effects.clear();
     s.pending_door_breaks.clear();
     s.pending_throws.clear();
+    s.pending_barters.clear();
 }
 
 fn mob_voice_pitch() -> f32 {
@@ -498,4 +501,75 @@ fn damage_mob(s: Store&, mob_idx: i64, dmg: f32) -> i32 {
     }
     push_sound(s, m, def, sound::SoundKind.Hurt, 1.0, mob_voice_pitch());
     return 0;
+}
+
+// --- Piglin Bartering & Guard Aggro + Wolf Taming Wiring ---
+
+fn give_piglin_gold(s: Store&, mob_idx: i64, item_id: u16) -> bool {
+    if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return false; }
+    let m .= s.mobs[mob_idx];
+    if m.species != MOB_PIGLIN || m.baby { return false; }
+    var ps = piglin::PiglinState {
+        id:            m.entity_id,
+        x:             m.x,
+        y:             m.y,
+        z:             m.z,
+        is_baby:       m.baby,
+        admiring_gold: m.admiring_gold,
+        admire_ticks:  m.admire_ticks,
+        barters_done:  m.barters_done,
+    };
+    if !piglin::give_gold_ingot(ps, item_id) { return false; }
+    m.admiring_gold = ps.admiring_gold;
+    m.admire_ticks = ps.admire_ticks;
+    return true;
+}
+
+fn notify_piglin_block_break(s: Store&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:]) -> i32 {
+    var angered: i32 = 0;
+    for i in s.mobs.len {
+        let m .= s.mobs[i];
+        if !m.alive || m.species != MOB_PIGLIN || m.baby { continue; }
+        var ps = piglin::PiglinState { id: m.entity_id, x: m.x, y: m.y, z: m.z, is_baby: m.baby };
+        if piglin::on_player_break_block(ps, player_id, bx, by, bz, block_name) {
+            m.provoked = true;
+            m.anger_target_id = player_id as i32;
+            m.anger_expire_tick = m.ai_tick + NEUTRAL_ANGER_TICKS;
+            angered++;
+        }
+    }
+    return angered;
+}
+
+fn notify_piglin_container_open(s: Store&, player_id: i64, bx: f64, by: f64, bz: f64, block_name: const u8[:]) -> i32 {
+    var angered: i32 = 0;
+    for i in s.mobs.len {
+        let m .= s.mobs[i];
+        if !m.alive || m.species != MOB_PIGLIN || m.baby { continue; }
+        var ps = piglin::PiglinState { id: m.entity_id, x: m.x, y: m.y, z: m.z, is_baby: m.baby };
+        if piglin::on_player_open_container(ps, player_id, bx, by, bz, block_name) {
+            m.provoked = true;
+            m.anger_target_id = player_id as i32;
+            m.anger_expire_tick = m.ai_tick + NEUTRAL_ANGER_TICKS;
+            angered++;
+        }
+    }
+    return angered;
+}
+
+fn try_tame_wolf_in_store(s: Store&, mob_idx: i64, player_id: i64, r: rng&) -> bool {
+    if mob_idx < 0 || mob_idx >= s.mobs.len || !s.mobs[mob_idx].alive { return false; }
+    let m .= s.mobs[mob_idx];
+    if m.species != MOB_WOLF || m.tamed { return false; }
+    var tw = TamedWolf { tamed: m.tamed, sitting: m.sitting, owner_id: m.owner_entity_id, health: m.health, max_health: m.max_health };
+    if !try_tame_wolf(tw, player_id, r) { return false; }
+    m.tamed = true;
+    m.sitting = tw.sitting;
+    m.owner_entity_id = player_id as i32;
+    m.max_health = tw.max_health;
+    m.health = tw.health;
+    m.persistence_required = true;
+    m.provoked = false;
+    m.anger_target_id = -1;
+    return true;
 }

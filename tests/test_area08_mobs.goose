@@ -38,6 +38,7 @@ fn run_all() {
     test_water_physics_iron_golem_water_damage_and_vanilla_ai();
     test_ai_goal_priority_and_mutex_flags();
     test_brain_sensors_and_memory_expiration();
+    test_wired_piglin_wolf_boat_parity();
     test_astar_3d_node_costs_doors_fences_climbs_and_malus();
     test_mb1_air_drag_lava_physics_step_height_and_pumpkin_gaze();
     test_mb2_danger_malus_unlit_campfire_step_down_and_zero_alloc_scratch();
@@ -1252,4 +1253,42 @@ fn test_mb12_mb13_loot_predicates_boats_and_mounts() {
     assert(minecart::strider_move_speed(true, false) > minecart::strider_move_speed(false, false));
     assert(minecart::trigger_camel_dash(mt, true) && mt.dash_cooldown == 55);
     assert(!minecart::trigger_camel_dash(mt, true));
+}
+
+fn test_wired_piglin_wolf_boat_parity() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 910);
+    var r = rng { 707 };
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "PiglinTester", version::Edition.Java, 0.5, -60.0, 0.5, 0);
+    let peid = pmgr.players[pidx].entity_id;
+    var s = mob::Store {};
+    let pig_eid = mob::spawn_by_id(s, mob::MOB_PIGLIN, 4.5, -60.0, 0.5);
+    let pig_idx = mob::find_by_entity_id(s, pig_eid);
+    s.mobs[pig_idx].dim = world::DIM_NETHER;
+    let gold_id = item::id_by_name("minecraft:gold_ingot");
+    assert(mob::give_piglin_gold(s, pig_idx, gold_id));
+    assert(s.mobs[pig_idx].admiring_gold);
+    for _ in 120 { mob::tick_all(s, w, pmgr, r); }
+    assert(!s.mobs[pig_idx].admiring_gold && s.mobs[pig_idx].barters_done == 1 && s.pending_barters.len == 1);
+    let aggro_blk = mob::notify_piglin_block_break(s, peid, 5.0, -60.0, 0.5, "minecraft:gold_block");
+    assert(aggro_blk == 1 && s.mobs[pig_idx].provoked && s.mobs[pig_idx].anger_target_id == peid);
+    s.mobs[pig_idx].provoked = false; s.mobs[pig_idx].anger_target_id = -1;
+    let aggro_cnt = mob::notify_piglin_container_open(s, peid, 5.0, -60.0, 0.5, "minecraft:chest");
+    assert(aggro_cnt == 1 && s.mobs[pig_idx].provoked && s.mobs[pig_idx].anger_target_id == peid);
+    s.mobs[pig_idx].dim = world::DIM_OVERWORLD; s.mobs[pig_idx].provoked = false; s.mobs[pig_idx].anger_target_id = -1;
+    for _ in 305 { mob::tick_all(s, w, pmgr, r); }
+    assert(s.mobs[pig_idx].species == mob::MOB_ZOMBIFIED_PIGLIN && s.mobs[pig_idx].max_health == 20.0);
+    let wolf_eid = mob::spawn_by_id(s, mob::MOB_WOLF, 8.5, -60.0, 0.5);
+    let widx = mob::find_by_entity_id(s, wolf_eid);
+    var wolf_tamed = false;
+    for _ in 30 { if mob::try_tame_wolf_in_store(s, widx, peid, r) { wolf_tamed = true; break; } }
+    assert(wolf_tamed && s.mobs[widx].tamed && s.mobs[widx].owner_entity_id == peid && s.mobs[widx].sitting && s.mobs[widx].max_health == 40.0);
+    boat::reset();
+    let beid = boat::spawn(item::id_by_name("minecraft:oak_boat"), false, 0, 0.0, 64.0, 0.0, 0.0, boat::ORIGIN_JAVA);
+    let bidx = boat::find_by_entity_id(beid);
+    boat::g_sync_events.clear();
+    assert(boat::mount_passenger(bidx, 201, boat::ORIGIN_JAVA));
+    assert(boat::mount_passenger(bidx, 202, boat::ORIGIN_JAVA));
+    assert(boat::g_sync_events.len >= 2);
 }

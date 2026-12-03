@@ -322,6 +322,17 @@ struct QueuedThrow {
     vy:        f64,
 }
 
+struct QueuedBarter {
+    mob_id:                  i32,
+    x:                       f64,
+    y:                       f64,
+    z:                       f64,
+    item_id:                 u16,
+    count:                   u8,
+    is_fire_resistance:      bool = false,
+    is_soul_speed_enchanted: bool = false,
+}
+
 struct MobPath {
     nodes: pathfind::Waypoint[..48] = [],
 }
@@ -430,6 +441,12 @@ struct MobEntity {
     sheared:             bool     = false,
     eat_grass_cd:        i16      = 0,
     teleport_cd:         i16      = 0,
+    dim:                 i32      = 0,
+    admiring_gold:       bool     = false,
+    admire_ticks:        i32      = 0,
+    barters_done:        i32      = 0,
+    zombify_ticks:       i32      = 0,
+    immune_zombify:      bool     = false,
 }
 
 root struct Store {
@@ -443,6 +460,7 @@ root struct Store {
     pending_hit_effects: QueuedHitEffect[>..<]  = [],
     pending_door_breaks: QueuedDoorBreak[>..<]  = [],
     pending_throws:      QueuedThrow[>..<]      = [],
+    pending_barters:     QueuedBarter[>..<]     = [],
     push_bodies:         spatial::Body[>..<]    = [],
     push_next:           i32[>..<]              = [],
 }
