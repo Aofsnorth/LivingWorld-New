@@ -942,7 +942,12 @@ def main() -> None:
             if scenarios and sc0_again != scenarios[0]:
                 raise RuntimeError("Determinism self-check failed: regenerated scenario 0 differed")
             reset_cmds = _build_isolation_reset_commands(-60)
-            if len(reset_cmds) < 5 or "clear @s" not in reset_cmds or "fill -12 -60 -12 12 -58 12 minecraft:air" not in reset_cmds:
+            if (
+                len(reset_cmds) < 6
+                or "clear @s" not in reset_cmds
+                or "fill -12 -60 -12 12 -58 12 minecraft:air" not in reset_cmds
+                or "fill -12 -62 -12 12 -62 12 minecraft:dirt" not in reset_cmds
+            ):
                 raise RuntimeError("Isolation reset command self-check failed")
             passed = len(scenarios)
             if args.shrink and scenarios:
