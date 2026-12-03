@@ -44,6 +44,7 @@ fn run_all() {
     test_java_26_3_world_clocks_set_time();
     test_java_26_3_chunk_batching_and_received_ack();
     test_java_26_3_gamemode_player_info_and_respawn_bundles();
+    test_java_compression_decoder_security_limits();
     print("[PASS] test_area01_java_protocol");
 }
 
@@ -887,6 +888,85 @@ fn test_use_item_on_resync_and_window_id_increment() {
     net::close(cli);
     net::close(srv_fd);
     net::close(lfd);
+}
+
+fn send_compressed_frame_and_expect_disconnect(port: i32, data_len: i32, payload: const u8[:]) {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat" }, 42);
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+    var jsrv = java_proto::Server {};
+
+    let p1 = player::spawn_player(pmgr, "ZlibPeer", version::Edition.Java, 0.5, 4.0, 0.5, 1);
+    assert(p1 >= 0);
+
+    let lfd = net::tcp_listen("127.0.0.1", port);
+    assert(lfd >= 0);
+    let cli = net::tcp_connect("127.0.0.1", port);
+    assert(cli >= 0);
+    var srv_fd: i64 = -1;
+    var tries:  i32 = 0;
+    while srv_fd < 0 && tries < 200 {
+        srv_fd = net::tcp_accept(lfd);
+        tries++;
+    }
+    assert(srv_fd >= 0);
+    jsrv.listen_fd = lfd;
+
+    var c = java_proto::JavaConn {
+        fd:                    srv_fd,
+        state:                 java_proto::ConnState.Play,
+        username:              "ZlibPeer",
+        player_idx:            p1,
+        entity_id:             pmgr.players[p1].entity_id,
+        compression_threshold: 256,
+    };
+    jsrv.conns.push(c);
+
+    var frame: u8[>..] = [];
+    codec::write_i32(frame, data_len);
+    frame.append(payload);
+
+    var wire: u8[>..] = [];
+    codec::write_i32(wire, frame.len as i32);
+    wire.append(frame);
+
+    let sent = net::tcp_send(cli, wire);
+    assert(sent == wire.len);
+
+    var poll_tries = 0;
+    while poll_tries < 50 && jsrv.conns[0].fd >= 0 {
+        sleep_ms(2);
+        java_proto::poll(jsrv, w, pmgr, perms, drop_store, mobs, containers);
+        poll_tries++;
+    }
+    assert(jsrv.conns[0].fd < 0);
+    assert(jsrv.conns[0].state == java_proto::ConnState.Closed);
+
+    net::close(cli);
+    net::close(lfd);
+}
+
+fn test_java_compression_decoder_security_limits() {
+    // 1. Oversized data_len > MAXIMUM_UNCOMPRESSED_LENGTH (8388608) must disconnect immediately.
+    var dummy_zlib: u8[>..] = [];
+    assert(net::zlib_compress([0x00, 0x01, 0x02, 0x03], dummy_zlib));
+    send_compressed_frame_and_expect_disconnect(27152, 8388609, dummy_zlib);
+
+    // 2. Below-threshold 0 < data_len < compression_threshold (256) must disconnect immediately.
+    var small_plain: u8[>..] = [0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    var small_zlib:  u8[>..] = [];
+    assert(net::zlib_compress(small_plain, small_zlib));
+    send_compressed_frame_and_expect_disconnect(27153, 10, small_zlib);
+
+    // 3. Decompressed length mismatch (data_len = 300 >= 256, actual decompressed len = 4) must disconnect.
+    send_compressed_frame_and_expect_disconnect(27154, 300, dummy_zlib);
+
+    // 4. Malformed zlib stream (data_len = 300 >= 256, corrupt bytes) must disconnect.
+    send_compressed_frame_and_expect_disconnect(27155, 300, [0xFF, 0xFE, 0xFD, 0xFC, 0xFB, 0xFA, 0x01, 0x02]);
 }
 
 fn test_java_shift_click_quick_move_and_double_click() {

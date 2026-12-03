@@ -48,3 +48,11 @@ status: completed
 - `python tools/cli/check_deps.py` — **PASS** (`397` files, `2150+` edges, `0` violations, `0` cycles)
 - `python tools/codegen/gen_indexes.py --check` — **PASS** (`461` `.goose` files)
 - `python -X utf8 tools/cli/wp_status.py --check-ownership` — **PASS** (`407/407` mapped, `0` orphans, `0` duplicates, `0` stale)
+
+## Follow-Up Security Fix (`ICR-W19-S10-JAVA-ZLIB`)
+- `src/protocol/java/poll.goose`:
+  - Added `MAXIMUM_UNCOMPRESSED_LENGTH: i32 = 8388608` (8 MiB) parity limit.
+  - Rejected malformed `data_len` VarInts, negative/oversized `data_len > 8388608`, compressed frames below `compression_threshold` (`0 < data_len < c.compression_threshold`), zlib decompression errors (`zlib_decompress_limit` bounded by `data_len`), decompressed length mismatches (`g_rx_decomp.len != data_len`), and malformed packet IDs with immediate `disconnect_java_conn(...)` instead of silent skip.
+- `tests/test_area01_java_protocol.goose`:
+  - Added `test_java_compression_decoder_security_limits()` covering oversized `data_len > 8388608`, below-threshold `0 < data_len < 256`, decompressed length mismatch (`data_len = 300` vs 4-byte payload), and malformed zlib stream bytes.
+
