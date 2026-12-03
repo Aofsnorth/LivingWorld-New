@@ -74,6 +74,7 @@ root struct AsyncChunkGenQueue {
     max_completed:       i32                     = ASYNC_GEN_DEFAULT_MAX_COMPLETED,
     next_seq:            u64                     = 1,
     pending:             ChunkGenRequest[>..<]   = [],
+    inflight:            ChunkGenRequest[>..<]   = [],
     completed:           ChunkGenCompleted[>..<] = [],
     total_enqueued:      u64                     = 0,
     total_deduped:       u64                     = 0,
@@ -113,7 +114,9 @@ fn async_gen_reset(q: AsyncChunkGenQueue&) {
         chunk::release_sections(q.completed[i].chunk_data);
     }
     q.completed.clear();
+    q.inflight.clear();
     q.pending.clear();
+    blocks::steel_async_reset();
 }
 
 fn async_gen_pending_count(q: AsyncChunkGenQueue&) -> i32 {
@@ -125,7 +128,7 @@ fn async_gen_completed_count(q: AsyncChunkGenQueue&) -> i32 {
 }
 
 fn async_gen_has_work(q: AsyncChunkGenQueue&) -> bool {
-    return q.pending.len > 0 || q.completed.len > 0;
+    return q.pending.len > 0 || q.inflight.len > 0 || q.completed.len > 0;
 }
 
 fn async_gen_stats(q: AsyncChunkGenQueue&) -> AsyncGenStats {
@@ -160,8 +163,33 @@ fn async_gen_find_completed(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32)
     return -1;
 }
 
+fn async_gen_find_inflight(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> i64 {
+    for i in q.inflight.len {
+        if q.inflight[i].seed == seed && q.inflight[i].cx == cx && q.inflight[i].cz == cz {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn async_gen_take_inflight_coords(q: AsyncChunkGenQueue&, cx: i32, cz: i32) -> ChunkGenRequest, bool {
+    for i in q.inflight.len {
+        if q.inflight[i].cx == cx && q.inflight[i].cz == cz {
+            let req = q.inflight[i];
+            var j = i;
+            while j + 1 < q.inflight.len {
+                q.inflight[j] = q.inflight[j + 1];
+                j++;
+            }
+            let _ = q.inflight.pop();
+            return req, true;
+        }
+    }
+    return ChunkGenRequest {}, false;
+}
+
 fn async_gen_has_inflight(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32) -> bool {
-    return async_gen_find_pending(q, seed, cx, cz) >= 0 || async_gen_find_completed(q, seed, cx, cz) >= 0;
+    return async_gen_find_pending(q, seed, cx, cz) >= 0 || async_gen_find_inflight(q, seed, cx, cz) >= 0 || async_gen_find_completed(q, seed, cx, cz) >= 0;
 }
 
 // Strict deterministic ordering: lower priority first, then lower submission sequence number.
@@ -181,7 +209,7 @@ fn async_gen_enqueue(q: AsyncChunkGenQueue&, seed: i64, cx: i32, cz: i32, priori
         q.total_deduped++;
         return ASYNC_ENQUEUE_DUPLICATE;
     }
-    if async_gen_find_completed(q, seed, cx, cz) >= 0 {
+    if async_gen_find_inflight(q, seed, cx, cz) >= 0 || async_gen_find_completed(q, seed, cx, cz) >= 0 {
         q.total_deduped++;
         return ASYNC_ENQUEUE_DUPLICATE;
     }
@@ -299,6 +327,88 @@ fn async_gen_step_budgeted(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns: i
         q.total_generated++;
         q.total_gen_ns += entry.meta.gen_ns;
         done++;
+    }
+    return done;
+}
+
+// Non-blocking background SteelMC tick step for the 20 Hz server loop:
+// polls completed SWG1 buffers from `lw_steel_bridge.c`'s background worker thread
+// and submits new pending chunks without ever blocking the tick thread on Rust worldgen.
+// Falls back to `async_gen_step_budgeted` when running in pure-Goose fallback mode.
+fn async_gen_step_nonblocking(q: AsyncChunkGenQueue&, max_chunks: i32, budget_ns: i64) -> i32 {
+    if max_chunks <= 0 || (q.pending.len == 0 && q.inflight.len == 0) {
+        return 0;
+    }
+    if worldgen_backend_name() != "steelmc-native" {
+        return async_gen_step_budgeted(q, max_chunks, budget_ns);
+    }
+    let comp_cap = if q.max_completed > 0 {
+        q.max_completed as i64
+    } else {
+        ASYNC_GEN_DEFAULT_MAX_COMPLETED as i64
+    };
+    let start_ns = clock_ns();
+    var done: i32 = 0;
+
+    // 1. Poll any already-completed background SteelMC chunks (non-blocking).
+    if q.inflight.len > 0 && q.completed.len < comp_cap {
+        var coords:     i32[2]     = [0; 2];
+        var tmp_blocks: u16[98304] = [0; 98304];
+        var tmp_biomes: u8[1536]   = [0; 1536];
+        while done < max_chunks && q.completed.len < comp_cap {
+            if done > 0 && budget_ns > 0 && (clock_ns() - start_ns) >= budget_ns {
+                break;
+            }
+            let t0 = clock_ns();
+            let st = blocks::steel_async_poll(coords, tmp_blocks, tmp_biomes);
+            if st == 0 { break; }
+            let req, found = async_gen_take_inflight_coords(q, coords[0], coords[1]);
+            if !found { continue; }
+            var entry = ChunkGenCompleted {
+                meta: AsyncGenMeta {
+                    seq:          req.seq,
+                    seed:         req.seed,
+                    cx:           req.cx,
+                    cz:           req.cz,
+                    priority:     req.priority,
+                    used_steelmc: false,
+                    gen_ns:       0,
+                },
+                chunk_data: chunk::Chunk { cx: req.cx, cz: req.cz },
+            };
+            if st > 0 && steel_validate_decoded_chunk(tmp_blocks, tmp_biomes) {
+                chunk::load_from_flat_blocks(entry.chunk_data, tmp_blocks);
+                chunk::load_from_flat_biomes(entry.chunk_data, tmp_biomes);
+                chunk::recompute_heightmap(entry.chunk_data);
+                entry.chunk_data.generated = true;
+                entry.chunk_data.dirty = false;
+                entry.chunk_data.light_dirty = true;
+                entry.meta.used_steelmc = true;
+            } else {
+                generate_overworld_fallback(entry.chunk_data, req.seed, req.cx, req.cz);
+                entry.meta.used_steelmc = false;
+            }
+            let elapsed = clock_ns() - t0;
+            entry.meta.gen_ns = if elapsed > 0 { elapsed } else { 0 };
+            async_gen_insert_completed(q, entry);
+            q.total_generated++;
+            q.total_gen_ns += entry.meta.gen_ns;
+            done++;
+        }
+    }
+
+    // 2. Submit highest-priority pending requests to the C background worker (non-blocking).
+    var det_buf: u8[>..] = [];
+    let det = env("LW_WORLDGEN_DETERMINISTIC", det_buf) && (det_buf == "1" || det_buf == "true");
+    while q.pending.len > 0 && q.inflight.len < 16 {
+        let req, ok = async_gen_pop_next_pending(q);
+        if !ok { break; }
+        if blocks::steel_async_submit(req.seed, req.cx, req.cz, det) {
+            q.inflight.push(req);
+        } else {
+            q.pending.push(req);
+            break;
+        }
     }
     return done;
 }

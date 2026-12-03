@@ -20,7 +20,7 @@ import plugin.plugin;
 const TICK_INTERVAL_NS:         i64 = 50000000;   // 20 Hz = 50 ms
 const RANDOM_TICK_BUDGET_NS:    i64 = 20000000;   // skip random ticks if tick work already exceeds 20 ms
 const MAINTENANCE_BUDGET_NS:    i64 = 25000000;   // defer non-critical maintenance if tick work > 25 ms
-const WORLD_LIGHT_PRESSURE_NS:  i64 = 15000000;   // halve light budget when pre-world work >= 15 ms
+const WORLD_LIGHT_PRESSURE_NS:  i64 = 8000000;    // halve light budget when pre-world work >= 8 ms
 const MSPT_SAMPLE_WINDOW:       i64 = 10;         // rolling tick window for work MSPT average
 const TENTHS_MS_NS:             i64 = 100000;     // 0.1 ms in nanoseconds
 const TICKS_PER_SECOND:         i64 = 20;

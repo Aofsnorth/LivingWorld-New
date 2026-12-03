@@ -1048,3 +1048,333 @@ bool lw_steel_ctx_generate_chunk(
     lw_steel_unlock();
     return true;
 }
+
+/* ============================================================================
+ * Non-blocking background SteelMC chunk prefetch queue (W15 chunkgen offload)
+ * Runs g_fn_gen_chunk on a dedicated 8 MiB-stack worker thread owning its own
+ * SteelContext so the 20 Hz server tick loop never blocks on Rust worldgen.
+ * ============================================================================ */
+
+typedef struct {
+    int32_t *data;
+    int64_t len;
+} lw_sb_sl_i32;
+
+#define LW_STEEL_ASYNC_CAP     64u
+#define LW_STEEL_ASYNC_RECYCLE 512u
+
+typedef struct {
+    int64_t seed;
+    int32_t cx;
+    int32_t cz;
+    bool det;
+    uint64_t epoch;
+} lw_steel_async_req_t;
+
+typedef struct {
+    int64_t seed;
+    int32_t cx;
+    int32_t cz;
+    bool ok;
+    SteelBuffer buf;
+} lw_steel_async_done_t;
+
+static lw_steel_async_req_t  g_a_pend[LW_STEEL_ASYNC_CAP];
+static uint32_t              g_a_pend_head = 0u;
+static uint32_t              g_a_pend_count = 0u;
+
+static lw_steel_async_done_t g_a_done[LW_STEEL_ASYNC_CAP];
+static uint32_t              g_a_done_head = 0u;
+static uint32_t              g_a_done_count = 0u;
+
+static uint64_t              g_a_epoch = 1u;
+static bool                  g_a_started = false;
+
+static SteelContext         *g_a_ctx = NULL;
+static int64_t               g_a_ctx_seed = 0;
+static bool                  g_a_ctx_det = false;
+static uint32_t              g_a_ctx_chunks = 0u;
+
+#ifdef _WIN32
+static volatile LONG g_a_spin = 0;
+static HANDLE        g_a_ev_req = NULL;
+static HANDLE        g_a_thread = NULL;
+
+static void lw_a_lock(void) {
+    while (InterlockedCompareExchange(&g_a_spin, 1, 0) != 0) {
+        Sleep(0);
+    }
+}
+static void lw_a_unlock(void) {
+    InterlockedExchange(&g_a_spin, 0);
+}
+#else
+static pthread_mutex_t g_a_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_a_cv_req = PTHREAD_COND_INITIALIZER;
+
+static void lw_a_lock(void) { pthread_mutex_lock(&g_a_mu); }
+static void lw_a_unlock(void) { pthread_mutex_unlock(&g_a_mu); }
+#endif
+
+static void lw_steel_async_exec_one(
+    lw_steel_async_req_t req,
+    lw_steel_ctx_new_fn fn_new,
+    lw_steel_gen_chunk_fn fn_gen,
+    lw_steel_ctx_free_fn fn_cfree,
+    lw_steel_buf_free_fn fn_bfree,
+    bool *out_ok,
+    SteelBuffer *out_buf
+) {
+    *out_ok = false;
+    out_buf->data = NULL;
+    out_buf->len = 0u;
+    out_buf->failed = 1u;
+    if (!fn_new || !fn_gen || !fn_cfree || !fn_bfree) return;
+
+    if (g_a_ctx != NULL && (g_a_ctx_seed != req.seed || g_a_ctx_det != req.det || g_a_ctx_chunks >= LW_STEEL_ASYNC_RECYCLE)) {
+        fn_cfree(g_a_ctx);
+        g_a_ctx = NULL;
+        g_a_ctx_chunks = 0u;
+    }
+    if (g_a_ctx == NULL) {
+        SteelBuffer err_buf;
+        err_buf.data = NULL;
+        err_buf.len = 0u;
+        err_buf.failed = 0u;
+        SteelContext *ctx = fn_new(req.seed, lw_steel_normalize_workers(1u), lw_steel_normalize_cache(4u), req.det ? 1u : 0u, &err_buf);
+        uint8_t init_failed = err_buf.failed;
+        if (err_buf.data != NULL) {
+            fn_bfree(err_buf);
+        }
+        if (!ctx || init_failed != 0u) {
+            if (ctx != NULL) fn_cfree(ctx);
+            return;
+        }
+        g_a_ctx = ctx;
+        g_a_ctx_seed = req.seed;
+        g_a_ctx_det = req.det;
+        g_a_ctx_chunks = 0u;
+    }
+
+    SteelBuffer buf = fn_gen(g_a_ctx, req.cx, req.cz);
+    g_a_ctx_chunks++;
+    if (!buf.failed && buf.data != NULL && buf.len >= 8u && buf.len <= LW_STEEL_MAX_SWG1_BYTES) {
+        *out_ok = true;
+        *out_buf = buf;
+    } else {
+        if (buf.data != NULL) fn_bfree(buf);
+    }
+}
+
+#ifdef _WIN32
+static DWORD WINAPI lw_steel_async_worker_main(LPVOID arg) {
+    (void)arg;
+    for (;;) {
+        lw_a_lock();
+        if (g_a_pend_count == 0u) {
+            lw_a_unlock();
+            WaitForSingleObject(g_a_ev_req, 50);
+            continue;
+        }
+        lw_steel_async_req_t req = g_a_pend[g_a_pend_head];
+        g_a_pend_head = (g_a_pend_head + 1u) % LW_STEEL_ASYNC_CAP;
+        g_a_pend_count--;
+        uint64_t cur_epoch = g_a_epoch;
+        lw_a_unlock();
+
+        if (req.epoch != cur_epoch) continue;
+
+        lw_steel_lock();
+        lw_steel_ctx_new_fn fn_new = g_fn_ctx_new;
+        lw_steel_gen_chunk_fn fn_gen = g_fn_gen_chunk;
+        lw_steel_ctx_free_fn fn_cfree = g_fn_ctx_free;
+        lw_steel_buf_free_fn fn_bfree = g_fn_buf_free;
+        lw_steel_unlock();
+
+        bool ok = false;
+        SteelBuffer buf;
+        lw_steel_async_exec_one(req, fn_new, fn_gen, fn_cfree, fn_bfree, &ok, &buf);
+
+        lw_a_lock();
+        if (req.epoch == g_a_epoch && g_a_done_count < LW_STEEL_ASYNC_CAP) {
+            uint32_t tail = (g_a_done_head + g_a_done_count) % LW_STEEL_ASYNC_CAP;
+            g_a_done[tail].seed = req.seed;
+            g_a_done[tail].cx = req.cx;
+            g_a_done[tail].cz = req.cz;
+            g_a_done[tail].ok = ok;
+            g_a_done[tail].buf = buf;
+            g_a_done_count++;
+            lw_a_unlock();
+        } else {
+            lw_a_unlock();
+            if (buf.data != NULL && fn_bfree != NULL) fn_bfree(buf);
+        }
+    }
+    return 0;
+}
+
+static bool lw_steel_async_ensure_started(void) {
+    if (g_a_started) return true;
+    g_a_ev_req = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!g_a_ev_req) return false;
+    g_a_thread = CreateThread(NULL, LW_STEEL_WORKER_STACK_BYTES, lw_steel_async_worker_main, NULL, 0, NULL);
+    if (!g_a_thread) {
+        CloseHandle(g_a_ev_req);
+        g_a_ev_req = NULL;
+        return false;
+    }
+    g_a_started = true;
+    return true;
+}
+#else
+static void *lw_steel_async_worker_main(void *arg) {
+    (void)arg;
+    for (;;) {
+        lw_a_lock();
+        while (g_a_pend_count == 0u) {
+            pthread_cond_wait(&g_a_cv_req, &g_a_mu);
+        }
+        lw_steel_async_req_t req = g_a_pend[g_a_pend_head];
+        g_a_pend_head = (g_a_pend_head + 1u) % LW_STEEL_ASYNC_CAP;
+        g_a_pend_count--;
+        uint64_t cur_epoch = g_a_epoch;
+        lw_a_unlock();
+
+        if (req.epoch != cur_epoch) continue;
+
+        lw_steel_lock();
+        lw_steel_ctx_new_fn fn_new = g_fn_ctx_new;
+        lw_steel_gen_chunk_fn fn_gen = g_fn_gen_chunk;
+        lw_steel_ctx_free_fn fn_cfree = g_fn_ctx_free;
+        lw_steel_buf_free_fn fn_bfree = g_fn_buf_free;
+        lw_steel_unlock();
+
+        bool ok = false;
+        SteelBuffer buf;
+        lw_steel_async_exec_one(req, fn_new, fn_gen, fn_cfree, fn_bfree, &ok, &buf);
+
+        lw_a_lock();
+        if (req.epoch == g_a_epoch && g_a_done_count < LW_STEEL_ASYNC_CAP) {
+            uint32_t tail = (g_a_done_head + g_a_done_count) % LW_STEEL_ASYNC_CAP;
+            g_a_done[tail].seed = req.seed;
+            g_a_done[tail].cx = req.cx;
+            g_a_done[tail].cz = req.cz;
+            g_a_done[tail].ok = ok;
+            g_a_done[tail].buf = buf;
+            g_a_done_count++;
+            lw_a_unlock();
+        } else {
+            lw_a_unlock();
+            if (buf.data != NULL && fn_bfree != NULL) fn_bfree(buf);
+        }
+    }
+    return NULL;
+}
+
+static bool lw_steel_async_ensure_started(void) {
+    if (g_a_started) return true;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    (void)pthread_attr_setstacksize(&attr, LW_STEEL_WORKER_STACK_BYTES);
+    pthread_t th;
+    int rc = pthread_create(&th, &attr, lw_steel_async_worker_main, NULL);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) return false;
+    pthread_detach(th);
+    g_a_started = true;
+    return true;
+}
+#endif
+
+bool lw_steel_async_submit(int64_t seed, int32_t cx, int32_t cz, bool deterministic) {
+    lw_steel_lock();
+    bool loaded = lw_steel_ensure_loaded_locked();
+    bool open = lw_steel_circuit_open_locked(lw_steel_now_ms());
+    bool ready = loaded && !open && g_fn_ctx_new && g_fn_gen_chunk && g_fn_ctx_free && g_fn_buf_free;
+    lw_steel_unlock();
+    if (!ready) return false;
+
+    lw_a_lock();
+    if (!lw_steel_async_ensure_started()) {
+        lw_a_unlock();
+        return false;
+    }
+    if (g_a_pend_count >= LW_STEEL_ASYNC_CAP) {
+        lw_a_unlock();
+        return false;
+    }
+    uint32_t tail = (g_a_pend_head + g_a_pend_count) % LW_STEEL_ASYNC_CAP;
+    g_a_pend[tail].seed = seed;
+    g_a_pend[tail].cx = cx;
+    g_a_pend[tail].cz = cz;
+    g_a_pend[tail].det = deterministic;
+    g_a_pend[tail].epoch = g_a_epoch;
+    g_a_pend_count++;
+#ifdef _WIN32
+    SetEvent(g_a_ev_req);
+#else
+    pthread_cond_signal(&g_a_cv_req);
+#endif
+    lw_a_unlock();
+    return true;
+}
+
+int32_t lw_steel_async_poll(
+    lw_sb_sl_i32 out_coords,
+    lw_sb_sl_u16 out_blocks,
+    lw_sb_sl_u8 out_biomes
+) {
+    if (!out_coords.data || out_coords.len < 2) return 0;
+    if (!out_blocks.data || out_blocks.len < (int64_t)LW_STEEL_BLOCK_COUNT) return 0;
+    if (!out_biomes.data || out_biomes.len < (int64_t)LW_STEEL_BIOME_COUNT) return 0;
+
+    lw_a_lock();
+    if (g_a_done_count == 0u) {
+        lw_a_unlock();
+        return 0;
+    }
+    lw_steel_async_done_t item = g_a_done[g_a_done_head];
+    g_a_done_head = (g_a_done_head + 1u) % LW_STEEL_ASYNC_CAP;
+    g_a_done_count--;
+    lw_a_unlock();
+
+    out_coords.data[0] = item.cx;
+    out_coords.data[1] = item.cz;
+
+    bool decoded = false;
+    if (item.ok && item.buf.data != NULL && item.buf.len >= 8u && item.buf.len <= LW_STEEL_MAX_SWG1_BYTES) {
+        decoded = lw_steel_decode_swg1(item.buf.data, item.buf.len, out_blocks.data, out_biomes.data);
+    }
+    if (item.buf.data != NULL) {
+        lw_steel_lock();
+        lw_steel_buf_free_fn f_bfree = g_fn_buf_free;
+        lw_steel_unlock();
+        if (f_bfree) f_bfree(item.buf);
+    }
+    if (!decoded) {
+        lw_steel_zero_outputs(out_blocks, out_biomes);
+        return -1;
+    }
+    return 1;
+}
+
+void lw_steel_async_reset(void) {
+    lw_steel_lock();
+    lw_steel_buf_free_fn f_bfree = g_fn_buf_free;
+    lw_steel_unlock();
+
+    lw_a_lock();
+    g_a_epoch++;
+    g_a_pend_head = 0u;
+    g_a_pend_count = 0u;
+    while (g_a_done_count > 0u) {
+        lw_steel_async_done_t item = g_a_done[g_a_done_head];
+        g_a_done_head = (g_a_done_head + 1u) % LW_STEEL_ASYNC_CAP;
+        g_a_done_count--;
+        if (item.buf.data != NULL && f_bfree != NULL) {
+            f_bfree(item.buf);
+        }
+    }
+    lw_a_unlock();
+}
+

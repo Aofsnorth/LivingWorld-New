@@ -25,7 +25,7 @@ const CHUNK_ASYNC_ALREADY_LOADED:      u8  = 0;
 const CHUNK_ASYNC_SYNC_FALLBACK:       u8  = 4;
 const ASYNC_CHUNK_GEN_MAX_STEP_TICK:   i32 = 1;
 const ASYNC_CHUNK_GEN_STEP_BUDGET_NS:  i64 = 3000000; // 3 ms per 20 Hz tick (ICR-BS06-02: 2-4 ms)
-const ASYNC_CHUNK_GEN_MAX_DRAIN_TICK:  i32 = 2;
+const ASYNC_CHUNK_GEN_MAX_DRAIN_TICK:  i32 = 1;
 const ASYNC_CHUNK_GEN_DRAIN_BUDGET_NS: i64 = 2000000; // 2 ms per 20 Hz tick for 3x3 relight + spring scan
 
 // Module-owned async chunk generation queue (Goose v1 disallows nested owning `root struct` fields).
@@ -199,13 +199,13 @@ fn tick_async_chunk_gen(
 }
 
 fn tick_async_chunk_gen_default(w: World&) -> i32 {
-    return tick_async_chunk_gen(
-        w,
-        ASYNC_CHUNK_GEN_MAX_STEP_TICK,
-        ASYNC_CHUNK_GEN_STEP_BUDGET_NS,
+    if !async_chunk_gen_has_work() { return 0; }
+    let _ = terrain::async_gen_step_nonblocking(
+        g_async_chunk_gen,
         ASYNC_CHUNK_GEN_MAX_DRAIN_TICK,
-        ASYNC_CHUNK_GEN_DRAIN_BUDGET_NS,
+        ASYNC_CHUNK_GEN_STEP_BUDGET_NS,
     );
+    return drain_async_chunks_budgeted(w, ASYNC_CHUNK_GEN_MAX_DRAIN_TICK, ASYNC_CHUNK_GEN_DRAIN_BUDGET_NS);
 }
 
 fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {

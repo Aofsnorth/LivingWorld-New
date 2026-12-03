@@ -1,10 +1,10 @@
 # LivingWorld-New Manual Smoke-Test Checklist (Java 26.3 & Bedrock 26.66)
 
-> **Baseline:** `staging/w8-batch1 @ e95f1fc`  
+> **Baseline:** `staging/w8-batch1 @ 874b31c`  
 > **Exclusive Targets:**
 > - **Minecraft: Java Edition `26.3`** ("Wilderness Bound" — Protocol `777`, Data Version `5023`, Data Pack `121.0`, Resource Pack `97.1`)
 > - **Minecraft: Bedrock Edition `26.66`** (`1.26.66` — Protocol `2225`, NetherNet HTTP/UDP signaling + STUN/DTLS 1.2/SCTP primary retail transport; RakNet v11 LAN ping & bot transport)
-> - **Opt-In Bedrock Cooldown HUD Pack:** BossEvent HUD **`v2.3.0`** (`livingworld_bedrock_boss_cooldown.mcpack`, UUID `8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51`, Module UUID `4a7e9b2c-1f3d-48b6-a5e0-7d9c2b1e8f64`)
+> - **Opt-In Bedrock Cooldown HUD Pack:** BossEvent HUD **`v2.5.0`** (`livingworld_bedrock_boss_cooldown.mcpack`, UUID `8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51`, Module UUID `4a7e9b2c-1f3d-48b6-a5e0-7d9c2b1e8f64`)
 >
 > **Note:** Desktop GUI automation is not used in CI. Run this checklist manually with retail Java `26.3` and Bedrock `26.66` clients against a fresh native build. See [README.md](../README.md), [PARITY.md](PARITY.md), [BEDROCK_E2E_REPORT.md](BEDROCK_E2E_REPORT.md), [BLOCKERS.md](BLOCKERS.md), and [tools/README.md](../tools/README.md) for automated verification context.
 
@@ -86,7 +86,7 @@ To override settings without dirtying tracked `config/config.yml`, pass environm
 ### 1A. Retail Java Edition `26.3` Login (Protocol `777`, Data Version `5023`)
 - [ ] **Server List Ping:** Add `localhost:25565` in Multiplayer; server appears online as `26.3` with a green compatibility checkmark and configured MOTD.
 - [ ] **Login & Configuration:** Connect via Direct Connection (`localhost:25565`). Client completes Login + Configuration (`KnownPacks`, `32` synchronized registries, `15` tag sections / `773` tags per `src/protocol/java_registries.goose`) with no disconnect or registry mismatch error.
-- [ ] **Spawn, Tab List & Command Tree:** World chunks render around spawn on solid ground, player appears in Tab list with name and ping, initial inventory/hotbar is responsive, and typing `/` shows Brigadier tab-completion (`64` advertised commands, including `/place`, `/fillbiome`, `/locate`, `/loot`, `/save-all`, `/reload`, `/perf`).
+- [ ] **Spawn, Tab List & Command Tree:** World chunks render around spawn on solid ground, player appears in Tab list with name and ping, initial inventory/hotbar is responsive, and typing `/` shows Brigadier tab-completion (`94` advertised commands, including `/place`, `/fillbiome`, `/locate`, `/loot`, `/save-all`, `/reload`, `/perf`).
 
 ### 1B. Retail Bedrock Edition `26.66` Login (`1.26.66`, Protocol `2225`)
 
@@ -156,13 +156,13 @@ This section specifically validates Bedrock climbing (`CAN_CLIMB` actor flag in 
 
 ---
 
-## 6. BossEvent Cooldown HUD (`v2.3.0`, `livingworld_bedrock_boss_cooldown.mcpack`)
+## 6. BossEvent Cooldown HUD (`v2.5.0`, `livingworld_bedrock_boss_cooldown.mcpack`)
 
-> **Quarantine Warning:** Only test the **opt-in BossEvent `v2.3.0`** pack (`livingworld_bedrock_boss_cooldown.mcpack`, UUID `8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51`, Module UUID `4a7e9b2c-1f3d-48b6-a5e0-7d9c2b1e8f64`). **Never** place historical quarantined `v1.0.4` / `v1.0.5` packs (`livingworld_bedrock_cooldown.mcpack`, UUID `7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47`) in `packs/` — `src/protocol/resourcepack_cooldown.goose` and `src/protocol/resourcepack_auto.goose` unconditionally reject them (even if renamed). Keep `packs/` empty when committing.
+> **Quarantine Warning:** Only test the **opt-in BossEvent `v2.5.0`** pack (`livingworld_bedrock_boss_cooldown.mcpack`, UUID `8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51`, Module UUID `4a7e9b2c-1f3d-48b6-a5e0-7d9c2b1e8f64`). **Never** place historical quarantined `v1.0.4` / `v1.0.5` packs (`livingworld_bedrock_cooldown.mcpack`, UUID `7c2f4b8e-91d4-4e6a-b5c3-2a8f0d1e9b47`) in `packs/` — `src/protocol/resourcepack_cooldown.goose` and `src/protocol/resourcepack_auto.goose` unconditionally reject them (even if renamed). Keep `packs/` empty when committing.
 
 ### Pack Generation & Opt-In Setup
 
-1. Generate the BossEvent `v2.3.0` pack locally from the SHA-1-verified official Java `26.3` client sprites (`e877b6a07acd633fb3bb475002175cec036e7b87`) via [`tools/codegen/gen_bedrock_cooldown_pack.py`](../tools/codegen/gen_bedrock_cooldown_pack.py):
+1. Generate the BossEvent `v2.5.0` pack locally from the SHA-1-verified official Java `26.3` client sprites (`e877b6a07acd633fb3bb475002175cec036e7b87`) via [`tools/codegen/gen_bedrock_cooldown_pack.py`](../tools/codegen/gen_bedrock_cooldown_pack.py):
    ```powershell
    python -X utf8 tools/codegen/gen_bedrock_cooldown_pack.py --boss --download
    python -X utf8 tools/codegen/gen_bedrock_cooldown_pack.py --boss --check
@@ -227,7 +227,7 @@ python -X utf8 tools/difftest/bedrock_bot.py --host 127.0.0.1 --port 19132 --smo
 # Automated Java + Bedrock crossplay E2E (login, move, blocks, chest/furnace, restart persistence)
 python -X utf8 tools/difftest/crossplay_e2e_fixture.py
 
-# Verify v1.0.5 HUD quarantine and v2.3.0 BossEvent pack delivery
+# Verify v1.0.5 HUD quarantine and v2.5.0 BossEvent pack delivery
 python -X utf8 tools/difftest/bedrock_hud_quarantine.py
 python -X utf8 tools/difftest/bedrock_cooldown_fixture.py --boss
 ```
@@ -241,12 +241,12 @@ python -X utf8 tools/difftest/bedrock_cooldown_fixture.py --boss
 | **Port already in use (`25565`, `19132`, or `25567`)** | Stale `livingworld.exe` or another Minecraft server is bound to the port. | On Windows: `Get-NetTCPConnection -LocalPort 25565,19132,25567` and `Get-NetUDPEndpoint -LocalPort 19132`; stop the conflicting process or override ports via `LW_JAVA_PORT` / `LW_BEDROCK_PORT` (or `resourcePacks.javaHttpPort` in a local config copy). |
 | **Bedrock on Windows cannot reach `127.0.0.1:19132`** | Windows UWP/GDK loopback isolation blocks local connections. | Run `CheckNetIsolation LoopbackExempt -a -n="Microsoft.MinecraftUWP_8wekyb3d8bbwe"` in an elevated PowerShell (or connect via the host LAN IPv4 address). |
 | **Remote LAN Bedrock client stalls after `POST /v1/join`** | Multi-NIC host advertised a non-routable ICE candidate IP in the SDP answer. | Set `bedrock.advertiseIp: <host-LAN-IPv4>` in a local config copy and restart. |
-| **Bedrock `Rabbit` / `InitialConnection-58` error** | Outdated binary or corrupted/legacy resource pack in `packs/`. | Rebuild from `e95f1fc` (`goose build -o livingworld.exe livingworld.goose`), confirm `packs/` has no quarantined `v1.0.4`/`v1.0.5` `.mcpack`, and retry. |
+| **Bedrock `Rabbit` / `InitialConnection-58` error** | Outdated binary or corrupted/legacy resource pack in `packs/`. | Rebuild from `874b31c` (`goose build -o livingworld.exe livingworld.goose`), confirm `packs/` has no quarantined `v1.0.4`/`v1.0.5` `.mcpack`, and retry. |
 | **Bedrock chunk loading stalls at spawn** | High `bedrock.viewDistance` (`10`) during synchronous SteelMC (`steel_bridge.dll`) Overworld generation. | Lower `bedrock.viewDistance` to `6`–`8` in a local config copy, or test `world.type: superflat` first to isolate transport vs worldgen latency. |
 | **No hostile mobs / no drowning damage** | Default [`config/config.yml`](../config/config.yml) sets `world.difficulty: peaceful`. | Launch with `LW_DIFFICULTY=normal` (PowerShell: `$env:LW_DIFFICULTY="normal"`). |
 | **3rd player rejected ("Server is full")** | Default [`config/config.yml`](../config/config.yml) sets `java.maxPlayers: 2` and `bedrock.maxPlayers: 2`. | Increase `maxPlayers` in a local config copy (do not commit local overrides). |
-| **BossEvent cooldown HUD does not appear on Bedrock** | Pack not placed in `packs/` / `resourcePacks.entries`, server not restarted, or `mechanics.mode` set to `bedrock`. | Verify `packs/livingworld_bedrock_boss_cooldown.mcpack` exists, `mechanics.mode` is `java` (`LW_MECHANICS_MODE=java`), and restart `livingworld.exe`. Confirm the pack is `v2.3.0` (`--boss --check`), not quarantined `v1.0.5`. |
-| **Vines invisible on Bedrock or player cannot climb** | Running a binary built before `01daa74` / `c0cff80`. | Rebuild from `e95f1fc` or later (`git log -1 --oneline`). |
+| **BossEvent cooldown HUD does not appear on Bedrock** | Pack not placed in `packs/` / `resourcePacks.entries`, server not restarted, or `mechanics.mode` set to `bedrock`. | Verify `packs/livingworld_bedrock_boss_cooldown.mcpack` exists, `mechanics.mode` is `java` (`LW_MECHANICS_MODE=java`), and restart `livingworld.exe`. Confirm the pack is `v2.5.0` (`--boss --check`), not quarantined `v1.0.5`. |
+| **Vines invisible on Bedrock or player cannot climb** | Running a binary built before `01daa74` / `c0cff80`. | Rebuild from `874b31c` or later (`git log -1 --oneline`). |
 
 ---
 
@@ -255,9 +255,9 @@ python -X utf8 tools/difftest/bedrock_cooldown_fixture.py --boss
 | Field | Value |
 | :--- | :--- |
 | **Date / Tester** | *(fill in)* |
-| **Git Commit SHA** | `e95f1fc` *(or tested SHA)* |
+| **Git Commit SHA** | `874b31c` *(or tested SHA)* |
 | **Java Retail Client** | `26.3` (Protocol `777`, Data Version `5023`) — `[ ] PASS` / `[ ] FAIL` |
 | **Bedrock Retail Client** | `26.66` / `1.26.66` (Protocol `2225`, NetherNet) — `[ ] PASS` / `[ ] FAIL` |
-| **BossEvent Cooldown HUD `v2.3.0`** | `[ ] PASS` / `[ ] FAIL` / `[ ] SKIPPED` |
+| **BossEvent Cooldown HUD `v2.5.0`** | `[ ] PASS` / `[ ] FAIL` / `[ ] SKIPPED` |
 | **Crossplay & Persistence** | `[ ] PASS` / `[ ] FAIL` |
 | **Notes / Issues Filed** | *(fill in)* |

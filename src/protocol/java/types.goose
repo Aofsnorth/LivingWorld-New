@@ -73,6 +73,7 @@ struct JavaConn {
     loaded_chunks:         i64[..1024]        = [],
     chunk_queue:           i64[..1024]        = [],
     chunk_q_head:          i64                = 0,
+    initial_chunk_sent:    bool               = false,
     rx_buf:                u8[..32768]        = [],
     rx_head:               i64                = 0,
     tx_buf:                u8[..131072]       = [],

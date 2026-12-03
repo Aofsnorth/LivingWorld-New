@@ -149,7 +149,7 @@ fn chunk_ring_dist(cx: i32, cz: i32, center_cx: i32, center_cz: i32) -> i32 {
 
 fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
     if c.chunk_q_head >= c.chunk_queue.len || c.fd < 0 { return; }
-    let is_initial = c.loaded_chunks.len == 0;
+    let is_initial = !c.initial_chunk_sent && c.loaded_chunks.len == 0;
     if !is_initial && tx_pending_len(c) >= 65536 { return; }
     if !is_initial && g_chunk_tick_ns >= CHUNK_PUMP_BUDGET_NS { return; }
     let max_new: i32 = if is_initial { MAX_NEW_CHUNKS_INITIAL } else { MAX_NEW_CHUNKS_PER_TICK };
@@ -264,6 +264,9 @@ fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
             c.chunk_queue.resize(keep);
             c.chunk_q_head = 0;
         }
+    }
+    if count > 0 {
+        c.initial_chunk_sent = true;
     }
     g_chunk_tick_ns += (clock_ns() - t_start);
 }

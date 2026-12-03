@@ -165,6 +165,9 @@ extern fn c_steel_shutdown() = "lw_steel_shutdown";
 extern fn c_steel_ctx_create(seed: i64, workers: u32, cache_chunks: u32, deterministic: bool) -> u64 = "lw_steel_ctx_create";
 extern fn c_steel_ctx_generate_chunk(handle: u64, cx: i32, cz: i32, out_blocks: u16[:], out_biomes: u8[:]) -> bool = "lw_steel_ctx_generate_chunk";
 extern fn c_steel_ctx_destroy(handle: u64) = "lw_steel_ctx_destroy";
+extern fn c_steel_async_submit(seed: i64, cx: i32, cz: i32, deterministic: bool) -> bool = "lw_steel_async_submit";
+extern fn c_steel_async_poll(out_coords: i32[:], out_blocks: u16[:], out_biomes: u8[:]) -> i32 = "lw_steel_async_poll";
+extern fn c_steel_async_reset() = "lw_steel_async_reset";
 
 fn tool_kind_from_u8(v: u8) -> ToolKind {
     return match v {
@@ -450,6 +453,13 @@ fn steel_ctx_generate_chunk(handle: u64, cx: i32, cz: i32, out_blocks: u16[:], o
     return c_steel_ctx_generate_chunk(handle, cx, cz, out_blocks, out_biomes);
 }
 fn steel_ctx_destroy(handle: u64) { c_steel_ctx_destroy(handle); }
+fn steel_async_submit(seed: i64, cx: i32, cz: i32, deterministic: bool) -> bool {
+    return c_steel_async_submit(seed, cx, cz, deterministic);
+}
+fn steel_async_poll(out_coords: i32[:], out_blocks: u16[:], out_biomes: u8[:]) -> i32 {
+    return c_steel_async_poll(out_coords, out_blocks, out_biomes);
+}
+fn steel_async_reset() { c_steel_async_reset(); }
 
 fn can_harvest(id: u16, tool: ToolKind, tier: u8) -> bool {
     let h = hardness(id);
