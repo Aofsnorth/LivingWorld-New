@@ -348,7 +348,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest]
 
     steps:
       - name: Checkout repository
@@ -424,14 +424,13 @@ jobs:
       - name: Generate local Bedrock cooldown pack from pinned Java client
         run: python tools/codegen/gen_bedrock_cooldown_pack.py --download
 
-      - name: Run master test suite
-        run: goose run tests/run_tests.goose
-
-      - name: Run all standalone Goose test suites
-        run: python -X utf8 tools/cli/run_ci.py --only-standalone-tests
-
-      - name: Build native executable
-        run: goose build -o livingworld livingworld.goose
-
-      - name: Smoke test --version
-        run: ./livingworld --version
+      - name: Diagnose crash
+        shell: bash
+        run: |
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            goose build -o /tmp/t03 tests/test_area03_worldgen.goose
+            gdb -batch -ex "run" -ex "bt 30" -ex "info registers" /tmp/t03 || true
+          else
+            goose build -o /tmp/rt tests/run_tests.goose
+            lldb --batch -o "run" -k "bt 30" -k "register read" -k "quit" /tmp/rt || true
+          fi

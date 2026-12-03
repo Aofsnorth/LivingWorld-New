@@ -24,15 +24,25 @@ import lw.world.weather;
 import lw.entity.player;
 
 fn run_all() {
+    print("  [diag] 1 blocks_and_items");
     test_blocks_and_items();
+    print("  [diag] 2 combat_math");
     test_combat_math();
+    print("  [diag] 3 experience_curves");
     test_experience_curves();
+    print("  [diag] 4 rbac_permissions");
     test_rbac_permissions();
+    print("  [diag] 5 loot_and_drops");
     test_loot_and_drops();
+    print("  [diag] 6 anticheat");
     test_anticheat();
+    print("  [diag] 7 commands");
     test_commands();
+    print("  [diag] 8 crafting");
     test_crafting();
+    print("  [diag] 9 containers_and_furnace");
     test_containers_and_furnace();
+    print("  [diag] 10 enchanting");
     test_enchanting();
     print("[PASS] test_gameplay");
 }
