@@ -1580,6 +1580,100 @@ fn test_w13_p10_entity_cmd_parity() {
     assert(pmgr.players[a_idx].pending_death_msg == "Alex fell out of the world");
 }
 
+fn make_long_token(target_len: i64, out: u8[>..]&) {
+    out.clear();
+    let alpha = "abcdefghijklmnopqrstuvwxyz0123456789_";
+    for i in target_len {
+        out.push(alpha[i % alpha.len]);
+    }
+}
+
+fn test_w18_t01_long_token_args() {
+    // 1. Exact 112-byte max vanilla 26.3 stonecutting recipe advancement ID
+    let id112 = "minecraft:recipes/building_blocks/waxed_weathered_cut_copper_stairs_from_waxed_weathered_cut_copper_stonecutting";
+    assert(id112.len == 112);
+    var cmd112: u8[>..] = [];
+    format(cmd112, "/advancement grant @s only ", id112);
+    let t112 = command::tokenize_args(cmd112);
+    assert(t112.tokens.len == 5);
+    assert(t112.tokens[0] == "/advancement" && t112.tokens[1] == "grant" && t112.tokens[2] == "@s" && t112.tokens[3] == "only");
+    assert(t112.tokens[4].len == 112 && t112.tokens[4] == id112);
+
+    // 2. Boundary lengths: 96, 97, 112, 160 bytes exact; 200-byte token safely clamped to MAX_ARG_TOKEN_LEN (160)
+    let lens: i64[4] = [96, 97, 112, 160];
+    var tok_buf:  u8[>..] = [];
+    var line_buf: u8[>..] = [];
+    for li in lens.len {
+        let want_len = lens[li];
+        make_long_token(want_len, tok_buf);
+        line_buf.clear();
+        format(line_buf, "cmd ", tok_buf, " tail");
+        let parsed = command::tokenize_args(line_buf);
+        assert(parsed.tokens.len == 3);
+        assert(parsed.tokens[1].len == want_len && parsed.tokens[1] == tok_buf);
+        assert(parsed.tokens[2] == "tail");
+    }
+    make_long_token(200, tok_buf);
+    line_buf.clear();
+    format(line_buf, "cmd ", tok_buf, " after");
+    let clamped = command::tokenize_args(line_buf);
+    assert(clamped.tokens.len == 3);
+    assert(clamped.tokens[1].len == command::MAX_ARG_TOKEN_LEN);
+    assert(clamped.tokens[1] == tok_buf[0..command::MAX_ARG_TOKEN_LEN]);
+    assert(clamped.tokens[2] == "after");
+
+    // 3. Quoted (>96B) token with escape past byte 96 & bracketed/braced SNBT >96B
+    var dq_line: u8[>..] = [];
+    make_long_token(100, tok_buf);
+    format(dq_line, "say \"", tok_buf, "_\\\"ok\\\"_end\" tail");
+    let dq = command::tokenize_args(dq_line);
+    assert(dq.tokens.len == 3 && dq.tokens[1].len == 109 && dq.tokens[2] == "tail");
+    assert(dq.tokens[1][101] == 34 && dq.tokens[1][108] == 100);
+
+    let snbt_line = "/give Steve minecraft:potion[potion_contents={potion:\"minecraft:long_turtle_master\",custom_color:16711680},custom_name='{\"text\":\"Long\"}'] 1";
+    let snbt = command::tokenize_args(snbt_line);
+    assert(snbt.tokens.len == 4 && snbt.tokens[2].len > 120 && snbt.tokens[3] == "1");
+    assert(snbt.tokens[2][snbt.tokens[2].len - 1] == 93);
+
+    // 4. Multiple long tokens in one line + join_args round-trip
+    let id97 = "minecraft:recipes/building_blocks/waxed_exposed_cut_copper_from_waxed_exposed_copper_stonecutting";
+    let id111 = "minecraft:recipes/building_blocks/polished_blackstone_brick_stairs_from_polished_blackstone_bricks_stonecutting";
+    assert(id97.len == 97 && id111.len == 111);
+    line_buf.clear();
+    format(line_buf, "cmd ", id97, " ", id111, " ", id112);
+    let multi = command::tokenize_args(line_buf);
+    assert(multi.tokens.len == 4);
+    assert(multi.tokens[1] == id97 && multi.tokens[2] == id111 && multi.tokens[3] == id112);
+    var joined: u8[>..] = [];
+    command::join_args(multi, 1, joined);
+    assert(joined.len == 97 + 1 + 111 + 1 + 112);
+
+    // 5. End-to-end /advancement grant @s only <97..112B stonecutting ID> queues full untruncated ID
+    command::reset_pl9_stores();
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26318);
+    var pmgr = player::Manager {};
+    let _s_idx = player::spawn_player(pmgr, "Steve", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    var perms = permission::Engine {};
+    permission::init_defaults(perms);
+    permission::set_op_level(perms, "Steve", permission::OP_LEVEL_GAMEMASTER);
+    var drain: command::RecipeAdvEvent[>..] = [];
+    command::take_pending_recipe_advancements("Steve", drain);
+
+    let grant112 = command::dispatch("Steve", false, cmd112, w, pmgr, perms);
+    assert(grant112.ok && command::has_pending_recipe_advancements());
+    var evs: command::RecipeAdvEvent[>..] = [];
+    command::take_pending_recipe_advancements("Steve", evs);
+    assert(evs.len == 1 && evs[0].granted && evs[0].adv_id.len == 112 && evs[0].adv_id == id112);
+
+    var cmd97: u8[>..] = [];
+    format(cmd97, "/advancement grant @s only ", id97);
+    let grant97 = command::dispatch("Steve", false, cmd97, w, pmgr, perms);
+    assert(grant97.ok && command::has_pending_recipe_advancements());
+    command::take_pending_recipe_advancements("Steve", evs);
+    assert(evs.len == 1 && evs[0].granted && evs[0].adv_id.len == 97 && evs[0].adv_id == id97);
+}
+
 fn run_all() {
     test_parser_coords_and_target_selectors();
     test_gamerules_vanilla_26_3();
@@ -1597,6 +1691,7 @@ fn run_all() {
     test_w13b_14_vanilla_26_3_command_parity();
     test_w14_cmd_cap_unpublish_and_root_children_128();
     test_w13_p10_entity_cmd_parity();
+    test_w18_t01_long_token_args();
     print("[PASS] test_area11_commands");
 }
 
