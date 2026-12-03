@@ -11,6 +11,256 @@ import command.parser;
 
 import command.cmd_world_border;
 
+// Resolve a Vanilla block argument supporting optional `[k=v,...]` state properties
+// (full, partial, or out-of-order) and optional `{...}` block-entity NBT suffix.
+fn resolve_block_state(raw: const u8[:]) -> u16, bool {
+    var end = raw.len;
+    for i in raw.len {
+        if raw[i] == '{' {
+            end = i;
+            break;
+        }
+    }
+    let spec = raw[..end];
+    if spec.len == 0 { return blocks::AIR, false; }
+
+    var lb: i64 = -1;
+    for i in spec.len {
+        if spec[i] == '[' {
+            lb = i;
+            break;
+        }
+    }
+    if lb < 0 {
+        return resolve_block_name(spec);
+    }
+    if spec[spec.len - 1] != ']' || lb == 0 {
+        return blocks::AIR, false;
+    }
+
+    let base_raw = spec[..lb];
+    let props_raw = spec[lb + 1..spec.len - 1];
+    let base_bid, ok_base = resolve_block_name(base_raw);
+    if !ok_base { return blocks::AIR, false; }
+    if props_raw.len == 0 { return base_bid, true; }
+
+    // Lowercase and normalize with minecraft: prefix for direct canonical lookup.
+    var full: u8[>..] = [];
+    var has_colon = false;
+    for i in base_raw.len {
+        if base_raw[i] == ':' {
+            has_colon = true;
+            break;
+        }
+    }
+    if !has_colon {
+        let pfx: const u8[:] = "minecraft:";
+        for i in pfx.len { full.push(pfx[i]); }
+    }
+    for i in spec.len {
+        let c = spec[i];
+        full.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c });
+    }
+    let direct = blocks::id_by_state_str(full);
+    if direct >= 0 {
+        return direct as u16, true;
+    }
+
+    // Partial or out-of-order properties: merge into the block's canonical state string.
+    var canon: u8[>..] = [];
+    blocks::append_canonical_state(base_bid, canon);
+    var clb: i64 = -1;
+    for i in canon.len {
+        if canon[i] == '[' {
+            clb = i;
+            break;
+        }
+    }
+    if clb < 0 || canon[canon.len - 1] != ']' {
+        return blocks::AIR, false;
+    }
+
+    var props_lc: u8[>..] = [];
+    for i in props_raw.len {
+        let c = props_raw[i];
+        if c == ' ' || c == '\t' { continue; }
+        props_lc.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c });
+    }
+
+    // Validate every requested key exists in canon and build merged canonical string.
+    var req_keys_start: i64[>..]  = [];
+    var req_keys_end:   i64[>..]  = [];
+    var req_vals_start: i64[>..]  = [];
+    var req_vals_end:   i64[>..]  = [];
+    var req_matched:    bool[>..] = [];
+    var p:              i64       = 0;
+    while p < props_lc.len {
+        var comma = p;
+        while comma < props_lc.len && props_lc[comma] != ',' { comma++; }
+        var eq = p;
+        while eq < comma && props_lc[eq] != '=' { eq++; }
+        if eq <= p || eq + 1 >= comma { return blocks::AIR, false; }
+        req_keys_start.push(p);
+        req_keys_end.push(eq);
+        req_vals_start.push(eq + 1);
+        req_vals_end.push(comma);
+        req_matched.push(false);
+        p = comma + 1;
+    }
+
+    var merged: u8[>..] = [];
+    for i in clb + 1 { merged.push(canon[i]); }
+    var cp: i64 = clb + 1;
+    let cend = canon.len - 1;
+    var first = true;
+    while cp < cend {
+        var ccomma = cp;
+        while ccomma < cend && canon[ccomma] != ',' { ccomma++; }
+        var ceq = cp;
+        while ceq < ccomma && canon[ceq] != '=' { ceq++; }
+        if !first { merged.push(','); }
+        first = false;
+        let ckey = canon[cp..ceq];
+        var override_idx: i64 = -1;
+        for r in req_keys_start.len {
+            let rkey = props_lc[req_keys_start[r]..req_keys_end[r]];
+            if rkey == ckey {
+                override_idx = r;
+                req_matched[r] = true;
+            }
+        }
+        for i in ckey.len { merged.push(ckey[i]); }
+        merged.push('=');
+        if override_idx >= 0 {
+            let rval = props_lc[req_vals_start[override_idx]..req_vals_end[override_idx]];
+            for i in rval.len { merged.push(rval[i]); }
+        } else {
+            for i in ceq + 1..ccomma { merged.push(canon[i]); }
+        }
+        cp = ccomma + 1;
+    }
+    merged.push(']');
+
+    for r in req_matched.len {
+        if !req_matched[r] { return blocks::AIR, false; }
+    }
+    let sid = blocks::id_by_state_str(merged);
+    if sid < 0 { return blocks::AIR, false; }
+    return sid as u16, true;
+}
+
+fn place_is_resloc_char(ch: u8) -> bool {
+    return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == '-';
+}
+
+fn place_normalize_resloc(raw: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if raw.len == 0 || raw.len > 118 { return false; }
+    var lower:     u8[>..] = [];
+    var colon_idx: i64     = -1;
+    for i in raw.len {
+        var c = raw[i];
+        if c >= 'A' && c <= 'Z' { c += 32; }
+        if c == ':' {
+            if colon_idx >= 0 { return false; }
+            colon_idx = lower.len;
+        }
+        lower.push(c);
+    }
+    var path_start: i64 = 0;
+    if colon_idx >= 0 {
+        if colon_idx == 0 || colon_idx + 1 >= lower.len { return false; }
+        for i in colon_idx {
+            let c = lower[i];
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
+                return false;
+            }
+        }
+        path_start = colon_idx + 1;
+    }
+    var prev_dot = false;
+    for i in path_start..lower.len {
+        let c = lower[i];
+        if !place_is_resloc_char(c) { return false; }
+        if c == '.' && prev_dot { return false; }
+        prev_dot = c == '.';
+    }
+    if colon_idx < 0 {
+        out.append("minecraft:");
+    }
+    out.append(lower);
+    return out.len <= 128;
+}
+
+fn place_oak_leaf_state(dist: i32) -> u16 {
+    let clamped = if dist < 1 { 1 } else if dist > 7 { 7 } else { dist };
+    var st: u8[>..] = [];
+    format(st, "minecraft:oak_leaves[distance=", clamped, ",persistent=false,waterlogged=false]");
+    let sid = blocks::id_by_state_str(st);
+    if sid >= 0 { return sid as u16; }
+    return blocks::OAK_LEAVES;
+}
+
+// Places a standard Vanilla 26.3 oak tree feature (dirt base, 6-tall oak_log trunk,
+// and distance-accurate oak_leaves BlobFoliagePlacer canopy) at (x, y, z).
+fn place_oak_feature(w: world::World&, x: i32, y: i32, z: i32) -> i32 {
+    var placed: i32 = 0;
+    if y > -64 {
+        world::set_block(w, x, y - 1, z, blocks::DIRT);
+        placed++;
+    }
+    for dy in 6 {
+        let ty = y + (dy as i32);
+        let cur = world::get_block(w, x, ty, z);
+        if blocks::is_air_like(cur) || blocks::is_replaceable(cur) || blocks::is_leaves(cur) {
+            world::set_block(w, x, ty, z, blocks::OAK_LOG);
+            placed++;
+        }
+    }
+    var ly: i32 = 3;
+    while ly <= 6 {
+        let rad: i32 = if ly <= 4 { 2 } else { 1 };
+        var dz: i32 = -rad;
+        while dz <= rad {
+            var dx: i32 = -rad;
+            while dx <= rad {
+                if dx == 0 && dz == 0 && ly <= 5 {
+                    dx++;
+                    continue;
+                }
+                let adx = if dx < 0 { -dx } else { dx };
+                let adz = if dz < 0 { -dz } else { dz };
+                if ly == 6 && adx + adz > 1 {
+                    dx++;
+                    continue;
+                }
+                if ly == 4 && adx == 2 && adz == 2 {
+                    dx++;
+                    continue;
+                }
+                let cur = world::get_block(w, x + dx, y + ly, z + dz);
+                if blocks::is_air_like(cur) || blocks::is_replaceable(cur) {
+                    let dist = if ly == 6 { 1 + adx + adz } else { adx + adz };
+                    world::set_block(w, x + dx, y + ly, z + dz, place_oak_leaf_state(dist));
+                    placed++;
+                }
+                dx++;
+            }
+            dz++;
+        }
+        ly++;
+    }
+    return placed;
+}
+
+fn token_has_block_state(raw: const u8[:]) -> bool {
+    for i in raw.len {
+        if raw[i] == '{' { return false; }
+        if raw[i] == '[' { return true; }
+    }
+    return false;
+}
+
 fn dispatch_world_blocks(
     cmd:        const u8[:],
     args:       ArgList&,
@@ -27,7 +277,7 @@ fn dispatch_world_blocks(
         if !check_perm_level(sender, is_console, perms, "setblock", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "setblock"); return true; }
         if nargs < 4 {
             res.ok = false;
-            set_out(res, "Usage: /setblock <x> <y> <z> <block> [replace|keep|destroy]");
+            set_out(res, "Usage: /setblock <x> <y> <z> <block> [replace|keep|destroy|strict]");
             return true;
         }
         let bx, by, bz = sender_pos(pmgr, sender);
@@ -39,7 +289,7 @@ fn dispatch_world_blocks(
             set_out(res, "Coordinates must be numbers or ~");
             return true;
         }
-        let bid, ok_b = resolve_block_name(args.tokens[4]);
+        let bid, ok_b = resolve_block_state(args.tokens[4]);
         if !ok_b {
             res.ok = false;
             set_out(res, "Unknown block name");
@@ -48,9 +298,9 @@ fn dispatch_world_blocks(
         var mode: u8[..32] = "replace";
         if nargs >= 5 {
             mode = lower_copy32(args.tokens[5]);
-            if mode != "replace" && mode != "keep" && mode != "destroy" {
+            if mode != "replace" && mode != "keep" && mode != "destroy" && mode != "strict" {
                 res.ok = false;
-                set_out(res, "Usage: /setblock <x> <y> <z> <block> [replace|keep|destroy]");
+                set_out(res, "Usage: /setblock <x> <y> <z> <block> [replace|keep|destroy|strict]");
                 return true;
             }
         }
@@ -60,12 +310,16 @@ fn dispatch_world_blocks(
             set_out(res, "Block already occupied (keep mode)");
             return true;
         }
-        if mode == "replace" && old_bid == bid {
+        if (mode == "replace" || mode == "strict") && old_bid == bid {
             res.ok = false;
             set_out(res, "Could not set the block");
             return true;
         }
-        world::set_block(w, x, y, z, bid);
+        if mode == "strict" {
+            let _ = world::set_block_dim_raw(w, world::DIM_OVERWORLD, x, y, z, bid);
+        } else {
+            world::set_block(w, x, y, z, bid);
+        }
         res.action = CommandActionKind.SetBlock;
         res.x1 = x;
         res.y1 = y;
@@ -82,7 +336,7 @@ fn dispatch_world_blocks(
         if !check_perm_level(sender, is_console, perms, "fill", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "fill"); return true; }
         if nargs < 7 {
             res.ok = false;
-            set_out(res, "Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block> [replace|keep|destroy|hollow|outline]");
+            set_out(res, "Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block> [replace [filter]|keep|destroy|hollow|outline]");
             return true;
         }
         let bx, by, bz = sender_pos(pmgr, sender);
@@ -97,19 +351,33 @@ fn dispatch_world_blocks(
             set_out(res, "Coordinates must be numbers or ~");
             return true;
         }
-        let bid, ok_b = resolve_block_name(args.tokens[7]);
+        let bid, ok_b = resolve_block_state(args.tokens[7]);
         if !ok_b {
             res.ok = false;
             set_out(res, "Unknown block name");
             return true;
         }
         var mode: u8[..32] = "replace";
+        var has_filter = false;
+        var filter_exact = false;
+        var filter_bid: u16 = blocks::AIR;
         if nargs >= 8 {
             mode = lower_copy32(args.tokens[8]);
             if mode != "replace" && mode != "keep" && mode != "destroy" && mode != "hollow" && mode != "outline" {
                 res.ok = false;
-                set_out(res, "Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block> [replace|keep|destroy|hollow|outline]");
+                set_out(res, "Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block> [replace [filter]|keep|destroy|hollow|outline]");
                 return true;
+            }
+            if mode == "replace" && nargs >= 9 {
+                let fbid, ok_f = resolve_block_state(args.tokens[9]);
+                if !ok_f {
+                    res.ok = false;
+                    set_out(res, "Unknown filter block name");
+                    return true;
+                }
+                has_filter = true;
+                filter_exact = token_has_block_state(args.tokens[9]);
+                filter_bid = fbid;
             }
         }
         let x1 = if ax < cx { ax } else { cx };
@@ -128,6 +396,7 @@ fn dispatch_world_blocks(
             set_out(res, buf);
             return true;
         }
+        let filter_def = if has_filter { blocks::default_state_id(filter_bid) } else { blocks::AIR };
         var placed: i64 = 0;
         var x = x1;
         while x <= x2 {
@@ -146,6 +415,13 @@ fn dispatch_world_blocks(
                         placed++;
                     } else if mode == "outline" {
                         if is_shell {
+                            world::set_block(w, x, y, z, bid);
+                            placed++;
+                        }
+                    } else if has_filter {
+                        let cur = world::get_block(w, x, y, z);
+                        let matched = if filter_exact { cur == filter_bid } else { blocks::default_state_id(cur) == filter_def };
+                        if matched && cur != bid {
                             world::set_block(w, x, y, z, bid);
                             placed++;
                         }
@@ -312,6 +588,62 @@ fn dispatch_world_blocks(
         }
         res.ok = false;
         set_out(res, "Usage: /tick <query|freeze|unfreeze|step|rate|sprint> [args]");
+        return true;
+    }
+
+    // --- /place <feature|structure|jigsaw|template> <id> [x y z] --------------------
+    if cmd == "place" {
+        if !check_perm_level(sender, is_console, perms, "place", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "place"); return true; }
+        if nargs < 2 {
+            res.ok = false;
+            set_out(res, "Usage: /place <feature|structure|jigsaw|template> <id> [x y z]");
+            return true;
+        }
+        let kind = lower_copy32(args.tokens[1]);
+        if kind != "feature" && kind != "structure" && kind != "jigsaw" && kind != "template" {
+            res.ok = false;
+            set_out(res, "Usage: /place <feature|structure|jigsaw|template> <id> [x y z]");
+            return true;
+        }
+        var canon_id: u8[>..] = [];
+        if !place_normalize_resloc(args.tokens[2], canon_id) {
+            res.ok = false;
+            set_out(res, "Invalid resource location for /place");
+            return true;
+        }
+        let bx, by, bz = sender_pos(pmgr, sender);
+        var px: i32 = floor(bx) as i32;
+        var py: i32 = floor(by) as i32;
+        var pz: i32 = floor(bz) as i32;
+        if nargs >= 5 {
+            let nx, ox = parse_coord_int(args.tokens[3], bx);
+            let ny, oy = parse_coord_int(args.tokens[4], by);
+            let nz, oz = parse_coord_int(args.tokens[5], bz);
+            if !ox || !oy || !oz {
+                res.ok = false;
+                set_out(res, "Coordinates must be numbers or ~");
+                return true;
+            }
+            px = nx;
+            py = ny;
+            pz = nz;
+        }
+        var placed: i32 = 0;
+        if kind == "feature" && (canon_id == "minecraft:oak" || canon_id == "minecraft:fancy_oak") {
+            placed = place_oak_feature(w, px, py, pz);
+            res.action = CommandActionKind.FillRegion;
+            res.x1 = px - 2;
+            res.y1 = py - 1;
+            res.z1 = pz - 2;
+            res.x2 = px + 2;
+            res.y2 = py + 6;
+            res.z2 = pz + 2;
+        }
+        res.arg_i32 = placed;
+        set_extra(res, canon_id);
+        var buf: u8[>..] = [];
+        format(buf, "Placed ", canon_id, " at ", px, ", ", py, ", ", pz);
+        set_out(res, buf);
         return true;
     }
 

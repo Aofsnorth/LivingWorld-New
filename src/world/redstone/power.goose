@@ -1,4 +1,9 @@
 // Redstone power queries, strong vs weak power conduction, wire connections, and support checks.
+//
+// Public invariants:
+// - All power queries return bounded `[0..15]`; air-like blocks emit `0`.
+// - `strong_only` enforces vanilla conduction rules (e.g., redstone blocks never emit strong power; torches emit
+//   strong power only `DIR_UP`; levers/buttons only into their attached block; plates only `DIR_DOWN`).
 namespace redstone;
 
 import std;

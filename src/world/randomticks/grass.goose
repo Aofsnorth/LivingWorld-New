@@ -1,0 +1,195 @@
+// Vanilla Java 26.3 SpreadingSnowyDirtBlock (grass_block / mycelium) random-tick logic,
+// local raw brightness gating, survival/propagation predicates, and deterministic 48-bit JavaRng wiring.
+//
+// Public invariants:
+// - `GRASS_SPREAD_ATTEMPTS = 4`, `GRASS_SPREAD_MIN_LIGHT = 9`.
+// - `tick_spreading_snowy_dirt_world_dim` consumes `w.java_rng` (0 draws on decay or light < 9;
+//   exactly 4 x 3 = 12 draws in `(dx, dy, dz)` order when spreading).
+// - Strictly loaded-chunk-only neighbor reads; build-ceiling (`y >= chunk::MAX_Y`) treated as void air above.
+namespace randomticks;
+
+import std;
+import core.java_rng;
+import gameplay.blocks;
+import world.chunk;
+import world.world;
+import world.randomticks.helpers;
+
+const GRASS_SPREAD_ATTEMPTS:  i32 = 4;
+const GRASS_SPREAD_MIN_LIGHT: u8  = 9;
+
+// Vanilla Level.getMaxLocalRawBrightness(pos):
+// Overworld: max(max(0, sky_light - sky_darkness), block_light).
+// Nether/End: block_light only (no sky light).
+// Used by SpreadingSnowyDirtBlock (grass/mycelium spread), which stops spreading at night
+// unless block light >= 9 (unlike crops which use raw brightness with skyDarken = 0).
+fn max_local_raw_brightness_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
+    let bl = world::get_block_light_if_loaded_dim(w, dim, x, y, z) as i32;
+    if dim != world::DIM_OVERWORLD {
+        return bl as u8;
+    }
+    let sl_raw = world::get_sky_light_if_loaded_dim(w, dim, x, y, z) as i32;
+    let darken = world::sky_darkness(w);
+    let sl = if sl_raw > darken { sl_raw - darken } else { 0 };
+    return (if sl > bl { sl } else { bl }) as u8;
+}
+
+fn max_local_raw_brightness(w: world::World&, x: i32, y: i32, z: i32) -> u8 {
+    return max_local_raw_brightness_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+// Vanilla FluidState.getAmount() == 8: water/lava source (level 0), falling full fluid (level >= 8),
+// waterlogged blocks, or bubble columns. Shallow flowing water/lava (level 1..7) has amount < 8.
+fn is_full_fluid(id: u16) -> bool {
+    if blocks::is_waterlogged(id) || blocks::is_bubble_column(id) { return true; }
+    if id >= blocks::WATER && id <= blocks::WATER + 15 {
+        let lvl = (id - blocks::WATER) as i32;
+        return lvl == 0 || lvl >= 8;
+    }
+    if id >= blocks::LAVA && id <= blocks::LAVA + 15 {
+        let lvl = (id - blocks::LAVA) as i32;
+        return lvl == 0 || lvl >= 8;
+    }
+    return false;
+}
+
+// Vanilla SpreadingSnowyDirtBlock.canBeGrass (Java 26.3):
+// - Above world build ceiling (y >= MAX_Y) is void air -> always survives.
+// - Air-like blocks above always allow survival.
+// - 1-layer snow survives; snow layers 2..8 kill grass/mycelium.
+// - Full fluid (amount == 8: source/falling water or lava, waterlogged, bubble column) kills grass/mycelium;
+//   shallow flowing water/lava (level 1..7) does NOT kill existing grass/mycelium.
+// - Light-blocking blocks above (light_opacity >= 15) kill grass/mycelium.
+// - Darkness alone (light < 4 with non-occluding block/air above) does NOT kill grass/mycelium in Vanilla Java 26.3.
+fn can_be_grass_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if y >= chunk::MAX_Y { return true; }
+    let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
+    if !aok { return true; }
+    if blocks::is_air_like(above) { return true; }
+    if is_snow_layer(above) {
+        return snow_layers(above) == 1;
+    }
+    if is_full_fluid(above) { return false; }
+    if blocks::light_opacity(above) >= 15 { return false; }
+    return true;
+}
+
+fn can_be_grass_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return can_be_grass_at_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+// Vanilla SpreadingSnowyDirtBlock.canPropagate (Java 26.3):
+// Target dirt must satisfy canBeGrass AND must not have any water (FluidTags.WATER) directly above.
+fn can_propagate_grass_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if !can_be_grass_at_dim(w, dim, x, y, z) { return false; }
+    if y >= chunk::MAX_Y { return true; }
+    let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
+    if !aok { return false; }
+    return !blocks::is_water(above) && !blocks::is_waterlogged(above) && !blocks::is_bubble_column(above);
+}
+
+fn can_propagate_grass_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return can_propagate_grass_at_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+fn is_spreading_snowy_dirt(id: u16) -> bool {
+    return id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1 ||
+           id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;
+}
+
+fn try_spread_grass_target_dim(w: world::World&, dim: i32, spread_base: u16, nx: i32, ny: i32, nz: i32) -> bool {
+    let nb, nb_ok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
+    if !(nb_ok && nb == blocks::DIRT && can_propagate_grass_at_dim(w, dim, nx, ny, nz)) {
+        return false;
+    }
+    var snowy = false;
+    if ny < chunk::MAX_Y {
+        let nabove, na_ok = world::get_block_if_loaded_dim(w, dim, nx, ny + 1, nz);
+        if !na_ok { return false; }
+        snowy = is_snowy_top(nabove);
+    }
+    let placed = if snowy { spread_base - 1 } else { spread_base };
+    world::set_block_dim(w, dim, nx, ny, nz, placed);
+    return true;
+}
+
+// Bit-exact Vanilla Java 26.3 LegacyRandomSource (48-bit LCG) SpreadingSnowyDirtBlock.randomTick:
+// 1. If !canBeGrass -> decay to DIRT and return (-1) without consuming RNG.
+// 2. If getMaxLocalRawBrightness(pos.above()) < 9 -> return (0) without consuming RNG.
+// 3. Otherwise perform exactly 4 spread attempts consuming (dx, dy, dz) =
+//    (nextInt(3) - 1, nextInt(5) - 3, nextInt(3) - 1) in order without short-circuiting.
+fn tick_spreading_snowy_dirt_java_rng_dim(
+    w:   world::World&,
+    dim: i32,
+    jr:  java_rng::JavaRng&,
+    x:   i32,
+    y:   i32,
+    z:   i32,
+    id:  u16,
+) -> i32 {
+    if !can_be_grass_at_dim(w, dim, x, y, z) {
+        world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
+        return -1;
+    }
+    if max_local_raw_brightness_dim(w, dim, x, y + 1, z) < GRASS_SPREAD_MIN_LIGHT {
+        return 0;
+    }
+    let is_mycel = id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;
+    let spread_base = if is_mycel { blocks::MYCELIUM } else { blocks::GRASS_BLOCK };
+    var spread_count: i32 = 0;
+    for _ in GRASS_SPREAD_ATTEMPTS {
+        let nx = x + java_rng::next_int(jr, 3) - 1;
+        let ny = y + java_rng::next_int(jr, 5) - 3;
+        let nz = z + java_rng::next_int(jr, 3) - 1;
+        if try_spread_grass_target_dim(w, dim, spread_base, nx, ny, nz) {
+            spread_count++;
+        }
+    }
+    return spread_count;
+}
+
+// Authoritative World-wired entry point using `w.java_rng` (shared 48-bit LegacyRandomSource).
+fn tick_spreading_snowy_dirt_world_dim(
+    w:   world::World&,
+    dim: i32,
+    x:   i32,
+    y:   i32,
+    z:   i32,
+    id:  u16,
+) -> i32 {
+    var jr = w.java_rng;
+    let res = tick_spreading_snowy_dirt_java_rng_dim(w, dim, jr, x, y, z, id);
+    w.java_rng = jr;
+    return res;
+}
+
+// Legacy `rng&` entry point retained for callers passing an explicit Goose `rng`.
+fn tick_spreading_snowy_dirt_dim(
+    w:   world::World&,
+    dim: i32,
+    r:   rng&,
+    x:   i32,
+    y:   i32,
+    z:   i32,
+    id:  u16,
+) -> i32 {
+    if !can_be_grass_at_dim(w, dim, x, y, z) {
+        world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
+        return -1;
+    }
+    if max_local_raw_brightness_dim(w, dim, x, y + 1, z) < GRASS_SPREAD_MIN_LIGHT {
+        return 0;
+    }
+    let is_mycel = id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;
+    let spread_base = if is_mycel { blocks::MYCELIUM } else { blocks::GRASS_BLOCK };
+    var spread_count: i32 = 0;
+    for _ in GRASS_SPREAD_ATTEMPTS {
+        let nx = x + (r.rand_int(3) as i32) - 1;
+        let ny = y + (r.rand_int(5) as i32) - 3;
+        let nz = z + (r.rand_int(3) as i32) - 1;
+        if try_spread_grass_target_dim(w, dim, spread_base, nx, ny, nz) {
+            spread_count++;
+        }
+    }
+    return spread_count;
+}

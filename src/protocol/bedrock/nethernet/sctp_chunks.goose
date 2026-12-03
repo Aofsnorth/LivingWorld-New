@@ -4,15 +4,22 @@ namespace bedrock_proto;
 import std;
 import binary;
 
-const SCTP_HEADER_LEN:   i64 = 12;
-const SCTP_DATA_HDR_LEN: i64 = 16;
-const SCTP_INIT_MIN_LEN: i64 = 20;
-const SCTP_SACK_LEN:     i64 = 16;
-const SCTP_A_RWND:       u32 = 262144;
-const SCTP_NUM_STREAMS:  u16 = 1024;
-const SCTP_FRAG_BUF_CAP: i64 = 262144;
-const SCTP_MAX_SEG_SIZE: i64 = 10000;
-const SCTP_CRC32C_POLY:  u32 = 0x82F63B78;
+const SCTP_HEADER_LEN:       i64 = 12;
+const SCTP_DATA_HDR_LEN:     i64 = 16;
+const SCTP_INIT_MIN_LEN:     i64 = 20;
+const SCTP_SACK_LEN:         i64 = 16;
+const SCTP_A_RWND:           u32 = 262144;
+const SCTP_NUM_STREAMS:      u16 = 1024;
+const SCTP_FRAG_BUF_CAP:     i64 = 262144;
+const SCTP_MAX_SEG_SIZE:     i64 = 10000;
+const SCTP_CRC32C_POLY:      u32 = 0x82F63B78;
+const SCTP_RETX_SLOTS:       i64 = 128;
+const SCTP_RETX_MASK:        u32 = 127;
+const SCTP_RETX_PKT_CAP:     i64 = 1280;
+const SCTP_FAST_RETX_THRESH: u8  = 3;
+const SCTP_RTO_INIT_NS:      i64 = 250000000;
+const SCTP_RTO_MAX_NS:       i64 = 3000000000;
+const SCTP_MAX_RETRIES:      u8  = 12;
 
 // RFC 4960 Section 3.2 Chunk Types
 const SCTP_CHUNK_DATA:              u8 = 0;
@@ -51,22 +58,20 @@ const SCTP_PPID_BINARY_EMPTY: u32 = 57;
 const DCEP_MSG_ACK:  u8 = 0x02;
 const DCEP_MSG_OPEN: u8 = 0x03;
 
-struct SctpAssoc {
-    established:       bool         = false,
-    local_tag:         u32          = 0,
-    remote_tag:        u32          = 0,
-    local_tsn:         u32          = 0,
-    remote_tsn:        u32          = 0,
-    has_remote_tsn:    bool         = false,
-    reliable_stream:   u16          = 0,
-    unreliable_stream: u16          = 1,
-    reliable_ssn:      u16          = 0,
-    unreliable_ssn:    u16          = 0,
-    reliable_open:     bool         = false,
-    unreliable_open:   bool         = false,
-    frag_active:       bool         = false,
-    sctp_seg_rem:      u8           = 0,
-    frag_buf:          u8[..262144] = [],
+struct SctpRetxEntry {
+    valid:     bool     = false,
+    acked:     bool     = false,
+    fast_retx: bool     = false,
+    tsn:       u32      = 0,
+    len:       u16      = 0,
+    miss_cnt:  u8       = 0,
+    retries:   u8       = 0,
+    sent_ns:   i64      = 0,
+    data:      u8[1280] = [0; 1280],
+}
+
+struct SctpRetxRing {
+    entries: SctpRetxEntry[128] = [SctpRetxEntry {}; 128],
 }
 
 // --- Pure-Goose Castagnoli CRC-32C (RFC 4960 Section 6.8 / Appendix B) ---
@@ -155,28 +160,6 @@ fn sctp_pad_chunk(out: u8[>..]&, chunk_len: i64) {
 }
 
 // --- Chunk Encoders ---
-
-fn sctp_append_init_ack(out: u8[>..]&, assoc: SctpAssoc&) {
-    // 20-byte INIT-ACK fixed header + 8-byte State Cookie TLV + 4-byte Forward-TSN-Supported TLV
-    let chunk_len: u16 = 32;
-    out.push(SCTP_CHUNK_INIT_ACK);
-    out.push(0);
-    binary::write_u16be(out, chunk_len);
-    binary::write_u32be(out, assoc.local_tag);
-    binary::write_u32be(out, SCTP_A_RWND);
-    binary::write_u16be(out, SCTP_NUM_STREAMS);
-    binary::write_u16be(out, SCTP_NUM_STREAMS);
-    binary::write_u32be(out, assoc.local_tsn);
-
-    // Minimal State Cookie parameter (type 0x0007)
-    binary::write_u16be(out, SCTP_PARAM_STATE_COOKIE);
-    binary::write_u16be(out, 8);
-    binary::write_u32be(out, assoc.local_tag ^ assoc.remote_tag ^ 0x4C574E4E);
-
-    // RFC 3758 / RFC 8831 Forward-TSN-Supported parameter (type 0xC000, len 4)
-    binary::write_u16be(out, SCTP_PARAM_FORWARD_TSN_SUPPORT);
-    binary::write_u16be(out, 4);
-}
 
 fn sctp_append_simple_chunk(out: u8[>..]&, chunk_type: u8) {
     out.push(chunk_type);

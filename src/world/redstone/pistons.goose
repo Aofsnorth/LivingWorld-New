@@ -1,4 +1,8 @@
 // Vanilla Java 26.3 Pistons, Sticky Pistons, Slime/Honey Structure Resolver, QC & B36 Moving Blocks.
+//
+// Public invariants:
+// - `register_moving_piston` deduplicates by `(dim, x, y, z)`, recycles inactive slots, and caps active entries
+//   at `MAX_MOVING_PISTONS` (256) with zero unbounded growth.
 namespace redstone;
 
 import std;
@@ -130,10 +134,23 @@ fn finalize_piston_b36(
     return any;
 }
 
+// Deactivates all active B36 entries owned by piston `(px, py, pz)` for the given direction.
+fn clear_piston_b36_entries(dim: i32, px: i32, py: i32, pz: i32, extending: bool) {
+    for i in g_moving_pistons.len {
+        if g_moving_pistons[i].active &&
+           g_moving_pistons[i].dim == dim &&
+           g_moving_pistons[i].piston_x == px &&
+           g_moving_pistons[i].piston_y == py &&
+           g_moving_pistons[i].piston_z == pz &&
+           g_moving_pistons[i].extending == extending {
+            g_moving_pistons[i].active = false;
+        }
+    }
+}
+
 // Scheduled tick handler for a single B36 (`minecraft:moving_piston`) block finishing its 2-tick lifecycle.
 fn tick_moving_piston(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cur = world::get_block_dim(w, dim, x, y, z);
-    if !is_moving_piston(cur) { return false; }
 
     var idx: i64 = -1;
     for i in g_moving_pistons.len {
@@ -146,6 +163,27 @@ fn tick_moving_piston(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
             break;
         }
     }
+
+    if !is_moving_piston(cur) {
+        if idx >= 0 && idx < g_moving_pistons.len {
+            let e = g_moving_pistons[idx];
+            g_moving_pistons[idx].active = false;
+            // If an extending piston's head B36 was overwritten/destroyed (e.g. /fill),
+            // break the orphaned extended piston base to match Vanilla PistonHeadBlock.onRemove.
+            if e.is_head && e.extending && !is_piston_head(cur) {
+                let pblk = world::get_block_dim(w, dim, e.piston_x, e.piston_y, e.piston_z);
+                if is_any_piston(pblk) && get_prop_bool(pblk, "extended") {
+                    world::set_block_dim(w, dim, e.piston_x, e.piston_y, e.piston_z, blocks::AIR);
+                    if dim == world::DIM_OVERWORLD {
+                        let _ = notify_observers(w, e.piston_x, e.piston_y, e.piston_z);
+                    }
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     if idx < 0 || idx >= g_moving_pistons.len {
         world::set_block_dim(w, dim, x, y, z, blocks::AIR);
         return true;
@@ -385,6 +423,21 @@ fn update_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: ChangedBl
     let f = get_facing(cur);
     let powered = is_piston_powered(w, px, py, pz, f);
     let extended = get_prop_bool(cur, "extended");
+    // If this piston extended via B36 and its head position was overwritten/destroyed
+    // (e.g. by /fill before B36 completed), break the orphaned extended base to AIR.
+    if extended && f != DIR_NONE && has_active_b36_for_piston(w, world::DIM_OVERWORLD, px, py, pz, true) {
+        let hx = px + dir_dx(f);
+        let hy = py + dir_dy(f);
+        let hz = pz + dir_dz(f);
+        let hblk = world::get_block(w, hx, hy, hz);
+        if !is_moving_piston(hblk) && !is_piston_head(hblk) {
+            clear_piston_b36_entries(world::DIM_OVERWORLD, px, py, pz, true);
+            world::set_block(w, px, py, pz, blocks::AIR);
+            changed.push(ChangedBlock { x: px, y: py, z: pz, state: blocks::AIR });
+            let _ = notify_observers(w, px, py, pz);
+            return;
+        }
+    }
     if powered && !extended {
         let _ = try_extend_piston(w, px, py, pz, changed);
     } else if !powered && extended {

@@ -38,6 +38,15 @@ for _p in (_SCRIPT_DIR, _ORACLE_DIR):
 
 from bedrock_bot import BEDROCK_PROTOCOL, BEDROCK_VERSION, run_bedrock_scenario  # noqa: E402
 from run_java_oracle import DEFAULT_JAR as DEFAULT_ORACLE_JAR, JavaOracleServer  # noqa: E402
+from tick_lockstep import (  # noqa: E402
+    CB_PLAY_TICKING_STATE,
+    CB_PLAY_TICKING_STEP,
+    DEFAULT_LOCKSTEP_ACTION_TICKS,
+    TickLockstepDriver,
+    compute_step_ticks,
+    decode_ticking_state_packet,
+    decode_ticking_step_packet,
+)
 
 
 JAVA_PROTOCOL = 777
@@ -232,6 +241,10 @@ class Java263Bot:
         self.chunks_received = 0
         self.disconnected_reason: str | None = None
         self._sent_player_loaded = False
+        self.tick_rate = 20.0
+        self.tick_frozen = False
+        self.tick_step_remaining = 0
+        self.tick_step_events: list[int] = []
 
     @staticmethod
     def _connect_with_retry(
@@ -554,6 +567,18 @@ class Java263Bot:
                 self.containers[str(wid)] = count
             except Exception:
                 pass
+        elif pid == CB_PLAY_TICKING_STATE:  # TickingState (130 / 0x82)
+            try:
+                self.tick_rate, self.tick_frozen = decode_ticking_state_packet(data)
+            except Exception:
+                pass
+        elif pid == CB_PLAY_TICKING_STEP:  # TickingStep (131 / 0x83)
+            try:
+                step_ticks = decode_ticking_step_packet(data)
+                self.tick_step_remaining = step_ticks
+                self.tick_step_events.append(step_ticks)
+            except Exception:
+                pass
 
     def move_to(self, x: float, y: float, z: float, on_ground: bool = True):
         # SB MovePlayerPos (30 = 0x1E in 777)
@@ -650,6 +675,8 @@ def run_scenario_on_port(
     burst_size: int = DEFAULT_BURST_SIZE,
     burst_cooldown: float = DEFAULT_BURST_COOLDOWN_SEC,
     connect_retries: int = DEFAULT_CONNECT_RETRIES,
+    tick_lockstep: bool = False,
+    tick_lockstep_ticks: int = DEFAULT_LOCKSTEP_ACTION_TICKS,
 ) -> dict:
     username = scenario.get("username", "DiffBot")
     attempts = max(1, int(connect_retries))
@@ -683,9 +710,23 @@ def run_scenario_on_port(
         time.sleep(min(1.5, DEFAULT_CONNECT_BACKOFF_SEC * (attempt + 1)))
 
     assert bot is not None
+    lockstep: TickLockstepDriver | None = (
+        TickLockstepDriver(
+            bot,
+            oracle=oracle,
+            action_ticks=max(1, int(tick_lockstep_ticks)),
+        )
+        if tick_lockstep
+        else None
+    )
 
     def _advance(seconds: float = 0.25, explicit_ticks: int | None = None):
         if bot.state != "play":
+            return
+        if lockstep is not None:
+            ticks = explicit_ticks if explicit_ticks is not None else lockstep.action_ticks
+            if ticks > 0:
+                lockstep.step(ticks)
             return
         if oracle is not None and (oracle_step_ticks > 0 or explicit_ticks is not None):
             ticks = explicit_ticks if explicit_ticks is not None else max(1, oracle_step_ticks)
@@ -701,11 +742,15 @@ def run_scenario_on_port(
                 oracle.send_command(f"op {bot.username}")
             except Exception:
                 pass
-            if oracle_step_ticks > 0:
+            if lockstep is None and oracle_step_ticks > 0:
                 if not oracle.frozen:
                     oracle.tick_freeze()
                 oracle.tick_step(max(2, oracle_step_ticks))
-        bot.pump(0.8)
+        if lockstep is not None:
+            lockstep.freeze()
+            lockstep.step(max(2, lockstep.action_ticks))
+        else:
+            bot.pump(0.8)
         seq = 1
         cmd_burst_count = 0
         for step in scenario.get("steps", []):
@@ -717,19 +762,26 @@ def run_scenario_on_port(
                 if act == "wait":
                     cmd_burst_count = 0
                     wait_sec = float(step.get("seconds", 0.25))
-                    if oracle is not None and oracle_step_ticks > 0:
+                    if lockstep is not None:
+                        ticks = compute_step_ticks(step, lockstep.action_ticks)
+                        _advance(wait_sec, explicit_ticks=ticks)
+                    elif oracle is not None and oracle_step_ticks > 0:
                         ticks = step_ticks if step_ticks is not None else max(oracle_step_ticks, round(wait_sec * 20))
                         _advance(wait_sec, explicit_ticks=ticks)
                     else:
                         bot.pump(wait_sec)
                 elif act == "tick_step":
                     cmd_burst_count = 0
-                    ticks = step_ticks if step_ticks is not None else max(1, oracle_step_ticks or 1)
-                    if oracle is not None:
-                        oracle.tick_step(ticks)
-                        bot.pump(0.15)
+                    if lockstep is not None:
+                        ticks = compute_step_ticks(step, lockstep.action_ticks)
+                        lockstep.step(ticks)
                     else:
-                        bot.pump(ticks * 0.05)
+                        ticks = step_ticks if step_ticks is not None else max(1, oracle_step_ticks or 1)
+                        if oracle is not None:
+                            oracle.tick_step(ticks)
+                            bot.pump(0.15)
+                        else:
+                            bot.pump(ticks * 0.05)
                 elif act == "move":
                     cmd_burst_count = 0
                     bot.move_to(step["x"], step["y"], step["z"], step.get("on_ground", True))
@@ -771,12 +823,12 @@ def run_scenario_on_port(
                 elif act == "command":
                     if cmd_burst_count > 0:
                         bot.drain()
-                        if command_delay > 0:
+                        if lockstep is None and command_delay > 0:
                             time.sleep(command_delay)
                     bot.send_command(step["cmd"])
                     cmd_burst_count += 1
                     _advance(0.25, explicit_ticks=step_ticks)
-                    if burst_size > 0 and cmd_burst_count % burst_size == 0 and bot.state == "play":
+                    if lockstep is None and burst_size > 0 and cmd_burst_count % burst_size == 0 and bot.state == "play":
                         if burst_cooldown > 0:
                             bot.pump(burst_cooldown)
                         else:
@@ -789,16 +841,109 @@ def run_scenario_on_port(
                     break
                 raise
         if bot.state == "play":
-            _advance(0.3)
+            if lockstep is not None:
+                lockstep.step(max(2, lockstep.action_ticks))
+            else:
+                _advance(0.3)
         res = {"ok": bot.state == "play", "snapshot": bot.snapshot()}
+        if lockstep is not None:
+            lockstep.unfreeze()
+            res["lockstep"] = lockstep.summary()
         if bot.state != "play":
             res["error"] = bot.disconnected_reason or "Disconnected during scenario"
         return res
     finally:
+        if lockstep is not None and lockstep.frozen:
+            lockstep.unfreeze()
         bot.close()
 
 
-def diff_snapshots(reference: dict, candidate: dict, cross_edition: bool = False) -> list[dict]:
+def _parse_abs_coord(tok: str) -> int | None:
+    """Parse an absolute numeric coordinate token (ignoring relative ~ / ^ coordinates)."""
+    if not tok or tok[0] in ("~", "^"):
+        return None
+    try:
+        return int(float(tok))
+    except ValueError:
+        return None
+
+
+def compute_scenario_bounds(
+    scenario: dict,
+    pad: int = 8,
+) -> tuple[int, int, int, int, int, int] | None:
+    """Compute an axis-aligned (min_x, min_y, min_z, max_x, max_y, max_z) box for a scenario.
+
+    Honors an explicit 6-element `scenario["bounds"]` list when present; otherwise derives
+    the padded bounding box from all absolute block/position coordinates referenced in
+    scenario steps and commands. Returns None if no coordinates are found.
+    """
+    explicit = scenario.get("bounds")
+    if isinstance(explicit, (list, tuple)) and len(explicit) == 6:
+        x0, y0, z0, x1, y1, z1 = (int(v) for v in explicit)
+        return (min(x0, x1), min(y0, y1), min(z0, z1), max(x0, x1), max(y0, y1), max(z0, z1))
+
+    xs: list[int] = []
+    ys: list[int] = []
+    zs: list[int] = []
+
+    def _add(x: int | None, y: int | None, z: int | None) -> None:
+        if x is not None and y is not None and z is not None:
+            xs.append(x)
+            ys.append(y)
+            zs.append(z)
+
+    for step in scenario.get("steps", []):
+        if "x" in step and "y" in step and "z" in step:
+            try:
+                _add(int(float(step["x"])), int(float(step["y"])), int(float(step["z"])))
+            except (TypeError, ValueError):
+                pass
+        cmd = str(step.get("cmd", "")).strip()
+        if not cmd:
+            continue
+        if cmd.startswith("/"):
+            cmd = cmd[1:].strip()
+        parts = cmd.split()
+        if not parts:
+            continue
+        head = parts[0].lower()
+        if head == "setblock" and len(parts) >= 4:
+            _add(_parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]))
+        elif head == "fill" and len(parts) >= 7:
+            _add(_parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]))
+            _add(_parse_abs_coord(parts[4]), _parse_abs_coord(parts[5]), _parse_abs_coord(parts[6]))
+        elif head == "clone" and len(parts) >= 10:
+            _add(_parse_abs_coord(parts[1]), _parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]))
+            _add(_parse_abs_coord(parts[4]), _parse_abs_coord(parts[5]), _parse_abs_coord(parts[6]))
+            _add(_parse_abs_coord(parts[7]), _parse_abs_coord(parts[8]), _parse_abs_coord(parts[9]))
+        elif head in ("summon", "tp", "teleport") and len(parts) >= 5:
+            _add(_parse_abs_coord(parts[2]), _parse_abs_coord(parts[3]), _parse_abs_coord(parts[4]))
+
+    if not xs:
+        return None
+    p = max(0, int(pad))
+    return (min(xs) - p, min(ys) - p, min(zs) - p, max(xs) + p, max(ys) + p, max(zs) + p)
+
+
+def _pos_in_bounds(pos_k: str, bounds: tuple[int, int, int, int, int, int]) -> bool:
+    parts = pos_k.split(",")
+    if len(parts) != 3:
+        return True
+    try:
+        x, y, z = int(parts[0]), int(parts[1]), int(parts[2])
+    except ValueError:
+        return True
+    min_x, min_y, min_z, max_x, max_y, max_z = bounds
+    return min_x <= x <= max_x and min_y <= y <= max_y and min_z <= z <= max_z
+
+
+def diff_snapshots(
+    reference: dict,
+    candidate: dict,
+    cross_edition: bool = False,
+    scenario_bounds: tuple[int, int, int, int, int, int] | None = None,
+) -> list[dict]:
     diffs = []
     vs = reference.get("snapshot", {})
     ls = candidate.get("snapshot", {})
@@ -812,6 +957,8 @@ def diff_snapshots(reference: dict, candidate: dict, cross_edition: bool = False
     vb = vs.get("block_updates", {})
     lb = ls.get("block_updates", {})
     for pos_k in sorted(set(vb.keys()) | set(lb.keys())):
+        if scenario_bounds is not None and not _pos_in_bounds(pos_k, scenario_bounds):
+            continue
         if cross_edition:
             if (pos_k in vb) != (pos_k in lb):
                 diffs.append({"field": f"block[{pos_k}]", "reference": vb.get(pos_k), "candidate": lb.get(pos_k)})
@@ -942,6 +1089,266 @@ def _prepare_lw_workdir(
     return work_dir
 
 
+_RANDOM_TICK_OPT_IN_TOKENS = ("crop", "randomtick", "random_tick", "bp4_", "bp5_", "bp6_")
+_MOB_SPAWN_OPT_IN_TOKENS = ("mobspawn", "mob_spawn")
+_WEATHER_OPT_IN_TOKENS = ("weather", "rain", "thunder", "storm")
+
+
+def _scenario_uses_random_ticks(scenario: dict) -> bool:
+    """Return True if a scenario explicitly opts in to Vanilla random ticks."""
+    if scenario.get("allow_random_ticks"):
+        return True
+    name_and_src = f"{scenario.get('name', '')} {scenario.get('_source', '')}".lower()
+    if any(tok in name_and_src for tok in _RANDOM_TICK_OPT_IN_TOKENS):
+        return True
+    for step in scenario.get("steps", []):
+        cmd = str(step.get("cmd", "")).lower()
+        if "random_tick_speed" in cmd or "randomtickspeed" in cmd:
+            return True
+    return False
+
+
+def _scenario_uses_mob_spawning(scenario: dict) -> bool:
+    """Return True if a scenario explicitly opts in to ambient mob spawning."""
+    if scenario.get("allow_mob_spawning"):
+        return True
+    name_and_src = f"{scenario.get('name', '')} {scenario.get('_source', '')}".lower()
+    if any(tok in name_and_src for tok in _MOB_SPAWN_OPT_IN_TOKENS):
+        return True
+    for step in scenario.get("steps", []):
+        cmd = " ".join(str(step.get("cmd", "")).lower().split())
+        if "gamerule spawn_mobs true" in cmd or "gamerule domobspawning true" in cmd:
+            return True
+    return False
+
+
+def _scenario_uses_weather_cycle(scenario: dict) -> bool:
+    """Return True only if a scenario explicitly opts in to natural weather cycling."""
+    if scenario.get("allow_weather_cycle"):
+        return True
+    for step in scenario.get("steps", []):
+        cmd = " ".join(str(step.get("cmd", "")).lower().split())
+        if "gamerule advance_weather true" in cmd or "gamerule doweathercycle true" in cmd:
+            return True
+    return False
+
+
+def _scenario_uses_weather(scenario: dict) -> bool:
+    """Return True if a scenario explicitly tests weather/rain/thunder."""
+    if scenario.get("allow_weather") or _scenario_uses_weather_cycle(scenario):
+        return True
+    # Match only the scenario name (not _source filename like biomes_weather_world.json)
+    # so non-weather scenarios sharing a suite file (e.g. fillbiome_and_locate_biomes) stay isolated.
+    name = str(scenario.get("name", "")).lower()
+    if any(tok in name for tok in _WEATHER_OPT_IN_TOKENS):
+        return True
+    for step in scenario.get("steps", []):
+        cmd = " ".join(str(step.get("cmd", "")).lower().split())
+        if (
+            "weather rain" in cmd
+            or "weather thunder" in cmd
+            or "gamerule advance_weather true" in cmd
+            or "gamerule doweathercycle true" in cmd
+        ):
+            return True
+    return False
+
+
+def _configure_oracle_isolation(oracle: JavaOracleServer, scenarios: list[dict]) -> dict[str, bool]:
+    """Apply deterministic Vanilla oracle gamerules and initial entity cleanup (ICR-W8-ADV-01, W9-ISO-01, W11-ISO-WEATHER-01)."""
+    allow_mobs = any(_scenario_uses_mob_spawning(sc) for sc in scenarios)
+    allow_random_ticks = any(_scenario_uses_random_ticks(sc) for sc in scenarios)
+    # Explicit /weather rain|thunder commands still work when advance_weather is false;
+    # only disable weather cycle isolation if a scenario explicitly opts in to natural weather cycling.
+    allow_weather_cycle = any(_scenario_uses_weather_cycle(sc) for sc in scenarios)
+    first_uses_weather_cycle = bool(scenarios) and _scenario_uses_weather_cycle(scenarios[0])
+    if not allow_mobs:
+        oracle.send_command("gamerule spawn_mobs false")
+    if not allow_random_ticks:
+        oracle.send_command("gamerule random_tick_speed 0")
+    if not allow_weather_cycle or not first_uses_weather_cycle:
+        oracle.send_command("gamerule advance_weather false")
+        oracle.send_command("weather clear")
+    if not allow_mobs:
+        oracle.send_command("kill @e[type=!minecraft:player]")
+    return {
+        "spawn_mobs_disabled": not allow_mobs,
+        "random_tick_speed_zero": not allow_random_ticks,
+        "weather_cycle_disabled": not allow_weather_cycle,
+        "entities_cleared": not allow_mobs,
+    }
+
+
+def _pump_until_vitals_restored(
+    bot: Java263Bot,
+    *,
+    oracle: JavaOracleServer | None = None,
+    min_wait: float = 0.15,
+    max_wait: float = 0.50,
+    step_sec: float = 0.05,
+) -> bool:
+    """Pump socket (and step frozen oracle) until player health>=20 and food>=20."""
+    if oracle is not None and getattr(oracle, "frozen", False):
+        oracle.tick_step(2)
+        bot.pump(min_wait)
+        if bot.health < 20.0 or bot.food < 20:
+            oracle.tick_step(2)
+            bot.pump(min_wait)
+        return bot.health >= 20.0 and bot.food >= 20
+
+    deadline = time.monotonic() + max(min_wait, max_wait)
+    min_deadline = time.monotonic() + min_wait
+    while True:
+        bot.pump(step_sec)
+        now = time.monotonic()
+        if now >= min_deadline and bot.health >= 20.0 and bot.food >= 20:
+            return True
+        if now >= deadline:
+            return bot.health >= 20.0 and bot.food >= 20
+
+
+def _cleanup_oracle_player_vitals(
+    host: str,
+    port: int,
+    oracle: JavaOracleServer,
+    *,
+    username: str = "DiffBot",
+    connect_retries: int = DEFAULT_CONNECT_RETRIES,
+    reset_vitals: bool = True,
+) -> bool:
+    """Connect the player bot to the Vanilla oracle so effect clear/heal/saturation apply to an online player."""
+    if not reset_vitals:
+        return True
+    bot = Java263Bot(
+        host,
+        port,
+        username=username,
+        connect_retries=min(2, max(1, int(connect_retries))),
+    )
+    try:
+        if not bot.login():
+            return False
+        bot.pump(0.10)
+        oracle.send_command(f"effect clear {username}")
+        oracle.send_command(f"effect give {username} minecraft:instant_health 1 10 true")
+        oracle.send_command(f"effect give {username} minecraft:saturation 1 20 true")
+        _pump_until_vitals_restored(bot, oracle=oracle)
+        oracle.send_command(f"effect clear {username}")
+        if getattr(oracle, "frozen", False):
+            oracle.tick_step(1)
+        bot.pump(0.10)
+        return True
+    except (EOFError, OSError):
+        return False
+    finally:
+        bot.close()
+
+
+def _cleanup_lw_non_player_entities(
+    host: str,
+    port: int,
+    connect_retries: int = DEFAULT_CONNECT_RETRIES,
+    *,
+    username: str = "DiffBot",
+    reset_vitals: bool = True,
+    clear_weather: bool = True,
+    disable_weather_cycle: bool = True,
+) -> bool:
+    """Best-effort inter-scenario cleanup of non-player entities, player vitals, and weather on LivingWorld."""
+    bot = Java263Bot(host, port, username=username, connect_retries=connect_retries)
+    try:
+        if not bot.login():
+            return False
+        bot.pump(0.10)
+        bot.send_command("kill @e[type=!minecraft:player]")
+        if reset_vitals:
+            bot.send_command("effect clear @s")
+            bot.send_command("effect give @s minecraft:instant_health 1 10 true")
+            bot.send_command("effect give @s minecraft:saturation 1 20 true")
+            _pump_until_vitals_restored(bot)
+            bot.send_command("effect clear @s")
+        bot.send_command("gamerule advance_weather false" if disable_weather_cycle else "gamerule advance_weather true")
+        if clear_weather:
+            bot.send_command("weather clear")
+        bot.pump(0.10)
+        return True
+    except (EOFError, OSError):
+        return False
+    finally:
+        bot.close()
+
+
+def _cleanup_between_scripted_scenarios(
+    *,
+    mode: str,
+    host: str,
+    lw_port: int,
+    oracle: JavaOracleServer | None,
+    vanilla_port: int | None = None,
+    connect_retries: int = DEFAULT_CONNECT_RETRIES,
+    username: str = "DiffBot",
+    next_scenario: dict | None = None,
+) -> None:
+    """Reset entities, player health/food/saturation/effects, and weather between sequential scripted Java scenarios."""
+    clear_weather = next_scenario is None or not _scenario_uses_weather(next_scenario)
+    disable_weather_cycle = next_scenario is None or not _scenario_uses_weather_cycle(next_scenario)
+    if mode in ("both", "vanilla-only"):
+        if oracle is not None:
+            try:
+                oracle.send_command("kill @e[type=!minecraft:player]")
+                oracle.send_command(
+                    "gamerule advance_weather false" if disable_weather_cycle else "gamerule advance_weather true"
+                )
+                if clear_weather:
+                    oracle.send_command("weather clear")
+                target_port = vanilla_port if vanilla_port is not None else getattr(oracle, "port", None)
+                cleaned_online = False
+                if isinstance(target_port, int) and target_port > 0:
+                    cleaned_online = _cleanup_oracle_player_vitals(
+                        host,
+                        target_port,
+                        oracle,
+                        username=username,
+                        connect_retries=connect_retries,
+                        reset_vitals=True,
+                    )
+                if not cleaned_online:
+                    oracle.send_command(f"effect clear {username}")
+                    oracle.send_command(f"effect give {username} minecraft:instant_health 1 10 true")
+                    oracle.send_command(f"effect give {username} minecraft:saturation 1 20 true")
+                    if getattr(oracle, "frozen", False):
+                        oracle.tick_step(2)
+                    oracle.send_command(f"effect clear {username}")
+            except Exception:
+                pass
+        elif isinstance(vanilla_port, int) and vanilla_port > 0:
+            try:
+                _cleanup_lw_non_player_entities(
+                    host,
+                    vanilla_port,
+                    connect_retries=connect_retries,
+                    username=username,
+                    reset_vitals=True,
+                    clear_weather=clear_weather,
+                    disable_weather_cycle=disable_weather_cycle,
+                )
+            except Exception:
+                pass
+    if mode in ("both", "livingworld-only"):
+        try:
+            _cleanup_lw_non_player_entities(
+                host,
+                lw_port,
+                connect_retries=connect_retries,
+                username=username,
+                reset_vitals=True,
+                clear_weather=clear_weather,
+                disable_weather_cycle=disable_weather_cycle,
+            )
+        except Exception:
+            pass
+
+
 def _pick_free_udp_port(host: str, preferred: int | None = None) -> int:
     """Return preferred UDP port if bindable, otherwise an OS-assigned free UDP port."""
     if preferred is not None and 1024 <= preferred <= 65535:
@@ -987,6 +1394,15 @@ def main():
         metavar="TICKS",
         help="Deterministically freeze and step the Java 26.3 oracle (/tick freeze + /tick step <N>) after each step (implies --use-oracle; default 5 when flag passed without value)",
     )
+    ap.add_argument(
+        "--tick-lockstep",
+        nargs="?",
+        const=DEFAULT_LOCKSTEP_ACTION_TICKS,
+        default=0,
+        type=int,
+        metavar="TICKS",
+        help="Opt-in deterministic /tick freeze + /tick step lockstep on BOTH Java 26.3 oracle and LivingWorld (eliminates FLK-01 wall-clock drift; default 2 ticks per action step when flag passed without value)",
+    )
     ap.add_argument("--oracle-jar", default=DEFAULT_ORACLE_JAR, help="Path to official Minecraft 26.3 server.jar")
     ap.add_argument("--oracle-seed", default="", help="Override fixed world seed for JavaOracleServer")
     ap.add_argument("--oracle-level-type", default="minecraft:flat", help="World level-type for JavaOracleServer")
@@ -1031,6 +1447,17 @@ def main():
         type=int,
         default=DEFAULT_CONNECT_RETRIES,
         help="Retries on transient TCP connect/reset errors like WinError 10054/10061 (default: 5)",
+    )
+    ap.add_argument(
+        "--scope-scenario-bounds",
+        action="store_true",
+        help="Filter block[x,y,z] diffs to each scenario's padded coordinate bounding box (W9-ISO-01)",
+    )
+    ap.add_argument(
+        "--bounds-pad",
+        type=int,
+        default=8,
+        help="Block padding added around derived scenario bounding boxes when --scope-scenario-bounds is active (default: 8)",
     )
     ap.add_argument("--out", default="")
     args = ap.parse_args()
@@ -1095,6 +1522,7 @@ def main():
                 jvm_args=jvm_args,
             )
             boot_sec = oracle.start()
+            oracle_isolation = _configure_oracle_isolation(oracle, scenarios)
             if args.oracle_step > 0:
                 oracle.tick_freeze()
             oracle_meta = {
@@ -1106,6 +1534,7 @@ def main():
                 "boot_seconds": boot_sec,
                 "frozen": oracle.frozen,
                 "step_ticks": args.oracle_step,
+                "isolation": oracle_isolation,
             }
 
         if args.lw_bin and args.mode in ("both", "livingworld-only"):
@@ -1146,7 +1575,7 @@ def main():
                 from drowning_feedback import capture, focused, registry, strict_compare, VICTIM, OBSERVER
                 if (sc.get("username"), sc.get("observer_username")) != (VICTIM, OBSERVER):
                     raise ValueError("Drowning fixture requires dedicated accounts")
-                if args.oracle_step:
+                if args.oracle_step or args.tick_lockstep:
                     raise ValueError("Physical drowning requires continuous player ticks")
                 names, damage_id, sound_id = registry()
                 for label, enabled, port, server, failure_key in (
@@ -1238,7 +1667,23 @@ def main():
                     total_diffs += len(entry["diffs"])
                 results.append(entry)
                 continue
+            sc_bounds = (
+                compute_scenario_bounds(sc, pad=args.bounds_pad)
+                if (args.scope_scenario_bounds or sc.get("bounds"))
+                else None
+            )
             if args.edition == "java":
+                if sc_idx > 0:
+                    _cleanup_between_scripted_scenarios(
+                        mode=args.mode,
+                        host=args.host,
+                        lw_port=args.lw_port,
+                        vanilla_port=args.vanilla_port,
+                        oracle=oracle,
+                        connect_retries=args.connect_retries,
+                        username=sc.get("username", "DiffBot"),
+                        next_scenario=sc,
+                    )
                 if args.mode in ("both", "vanilla-only"):
                     entry["vanilla"] = run_scenario_on_port(
                         args.vanilla_port,
@@ -1251,6 +1696,8 @@ def main():
                         burst_size=args.burst_size,
                         burst_cooldown=args.burst_cooldown,
                         connect_retries=args.connect_retries,
+                        tick_lockstep=bool(args.tick_lockstep > 0),
+                        tick_lockstep_ticks=args.tick_lockstep or DEFAULT_LOCKSTEP_ACTION_TICKS,
                     )
                 if args.mode in ("both", "livingworld-only"):
                     entry["livingworld"] = run_scenario_on_port(
@@ -1262,11 +1709,17 @@ def main():
                         burst_size=args.burst_size,
                         burst_cooldown=args.burst_cooldown,
                         connect_retries=args.connect_retries,
+                        tick_lockstep=bool(args.tick_lockstep > 0),
+                        tick_lockstep_ticks=args.tick_lockstep or DEFAULT_LOCKSTEP_ACTION_TICKS,
                     )
                     entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
                     total_diffs += len(entry["expect_failures"])
                 if args.mode == "both":
-                    entry["diffs"] = diff_snapshots(entry["vanilla"], entry["livingworld"])
+                    entry["diffs"] = diff_snapshots(
+                        entry["vanilla"],
+                        entry["livingworld"],
+                        scenario_bounds=sc_bounds,
+                    )
                     total_diffs += len(entry["diffs"])
             elif args.edition == "bedrock":
                 if args.mode in ("both", "vanilla-only"):
@@ -1276,12 +1729,21 @@ def main():
                     entry["expect_failures"] = check_expectations(sc, entry["livingworld"])
                     total_diffs += len(entry["expect_failures"])
                 if args.mode == "both":
-                    entry["diffs"] = diff_snapshots(entry["bds"], entry["livingworld"])
+                    entry["diffs"] = diff_snapshots(
+                        entry["bds"],
+                        entry["livingworld"],
+                        scenario_bounds=sc_bounds,
+                    )
                     total_diffs += len(entry["diffs"])
             else:  # crossplay: Java 26.3/777 vs Bedrock 26.66/2225 on LivingWorld
                 entry["java"] = run_scenario_on_port(args.lw_port, sc, host=args.host)
                 entry["bedrock"] = run_bedrock_scenario(args.host, args.bedrock_port, sc)
-                entry["diffs"] = diff_snapshots(entry["java"], entry["bedrock"], cross_edition=True)
+                entry["diffs"] = diff_snapshots(
+                    entry["java"],
+                    entry["bedrock"],
+                    cross_edition=True,
+                    scenario_bounds=sc_bounds,
+                )
                 total_diffs += len(entry["diffs"])
             results.append(entry)
     finally:
@@ -1374,6 +1836,10 @@ def main():
         "bedrock_protocol": BEDROCK_PROTOCOL,
         "bedrock_version": BEDROCK_VERSION,
         "oracle": oracle_meta,
+        "tick_lockstep": {
+            "enabled": bool(args.tick_lockstep > 0),
+            "action_ticks": args.tick_lockstep,
+        },
         "damage_trace_dir": trace_dir,
         "total_scenarios": len(results),
         "total_diffs": total_diffs,

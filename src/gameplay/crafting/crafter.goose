@@ -1,4 +1,9 @@
 // Vanilla Crafter automated 3x3 workstation (disabled slot bitmask, comparator signal, redstone pulse).
+//
+// Public invariants:
+// - Fixed 9-slot grid with `disabled_mask` bits `0..8`; out-of-range slot indices (`< 0 || >= 9`) are treated as disabled.
+// - Only empty slots may toggle disabled state; comparator output is always bounded in `[0..9]`.
+// - `crafter_pulse` crafts strictly on rising redstone edges (`!was_powered && redstone_powered`).
 namespace crafting;
 
 import std;

@@ -31,10 +31,11 @@ fn broadcast_block_change(
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
 }
 
-// Drain relit chunks from Starlight 3x3 lighting and push refreshed chunks to Java clients.
+// Drain relit chunks from Starlight 3x3 lighting and push refreshed chunks to Java clients
+// (bounded to 2 chunks/tick so cascading fluid/explosion relights never stall 20 Hz MSPT).
 fn sync_relit_chunks(jsrv: java_proto::Server&, w: world::World&) -> i32 {
     var relit: world::DirtyChunk[>..] = [];
-    world::drain_relit_chunks(w, relit);
+    world::drain_relit_chunks_budgeted(w, relit, 2);
     for dc in relit {
         java_proto::broadcast_chunk_update(jsrv, w, dc.cx, dc.cz);
     }

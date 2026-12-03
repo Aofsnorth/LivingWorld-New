@@ -1,9 +1,15 @@
 // O(N) Cache-Friendly Spatial Hash Grid (CSR) for collision pushing and interest-management queries.
+//
+// Invariants:
+// - `grid_build_bodies` rebuilds CSR ranges in O(N); for every bucket b in [0, GRID_BUCKETS),
+//   0 <= starts[b] <= ends[b] <= entries.len and `occ` has bit b set iff starts[b] < ends[b].
+// - `grid_query_radius_xz` and `grid_query_aabb_xz` clear `out` first, allocate zero heap/stack
+//   memory, deduplicate hashed buckets via a 256-bit visited mask, and fall back to a linear
+//   scan when cell span >= GRID_BUCKETS.
 namespace spatial;
 
 import std;
 import math;
-import entity.player;
 
 import entity.spatial_push;
 

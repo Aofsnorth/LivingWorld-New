@@ -16,6 +16,51 @@ import command.recipe_book;
 // =============================================================================
 
 import command.cmd_player_meta_store;
+import command.cmd_parity_store;
+
+// Canonical Vanilla Java 26.3 default base values for player attributes.
+fn default_player_attribute_base(attr: const u8[:], p: player::Player&) -> f64 {
+    if attr == "max_health" || attr == "generic.max_health" { return p.max_health; }
+    if attr == "movement_speed" || attr == "generic.movement_speed" { return 0.1; }
+    if attr == "attack_damage" || attr == "generic.attack_damage" { return 1.0; }
+    if attr == "attack_speed" || attr == "generic.attack_speed" { return 4.0; }
+    if attr == "scale" || attr == "generic.scale" { return 1.0; }
+    if attr == "gravity" || attr == "generic.gravity" { return 0.08; }
+    if attr == "step_height" || attr == "generic.step_height" { return 0.6; }
+    if attr == "block_interaction_range" || attr == "player.block_interaction_range" { return 4.5; }
+    if attr == "entity_interaction_range" || attr == "player.entity_interaction_range" { return 3.0; }
+    if attr == "jump_strength" || attr == "generic.jump_strength" { return 0.42; }
+    if attr == "safe_fall_distance" || attr == "generic.safe_fall_distance" { return 3.0; }
+    if attr == "fall_damage_multiplier" || attr == "generic.fall_damage_multiplier" { return 1.0; }
+    if attr == "block_break_speed" || attr == "player.block_break_speed" { return 1.0; }
+    if attr == "sneaking_speed" || attr == "player.sneaking_speed" { return 0.3; }
+    if attr == "submerged_mining_speed" || attr == "player.submerged_mining_speed" { return 0.2; }
+    if attr == "burning_time" || attr == "generic.burning_time" { return 1.0; }
+    if attr == "max_absorption" || attr == "generic.max_absorption" { return p.max_absorption; }
+    return 0.0;
+}
+
+fn effective_player_attribute_value(attr: const u8[:], base_val: f64, p: player::Player&) -> f64 {
+    if attr == "movement_speed" || attr == "generic.movement_speed" {
+        return base_val * player::movement_speed_multiplier(p);
+    }
+    if attr == "attack_speed" || attr == "generic.attack_speed" {
+        return base_val * player::attack_speed_multiplier(p);
+    }
+    if attr == "attack_damage" || attr == "generic.attack_damage" {
+        let v = base_val + player::melee_damage_modifier(p);
+        return if v > 0.0 { v } else { 0.0 };
+    }
+    if attr == "luck" || attr == "generic.luck" {
+        var v = base_val;
+        let lk = player::effect_amplifier(p, player::EFFECT_LUCK);
+        if lk >= 0 { v += lk + 1; }
+        let ul = player::effect_amplifier(p, player::EFFECT_UNLUCK);
+        if ul >= 0 { v -= ul + 1; }
+        return v;
+    }
+    return base_val;
+}
 
 fn dispatch_player_meta_score(
     cmd:        const u8[:],
@@ -28,11 +73,11 @@ fn dispatch_player_meta_score(
     perms:      permission::Engine&,
     res:        CommandResult&,
 ) -> bool {
-    // --- /attribute <target> <attribute> <get|base get|base set <value>> ------------
+    // --- /attribute <target> <attribute> <get|base get|base set <value>|base reset> -
     if cmd == "attribute" {
         if !check_perm_level(sender, is_console, perms, "attribute", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "attribute"); return true; }
         if nargs < 3 {
-            return fail_cmd(res, "Usage: /attribute <target> <attribute> <get|base get|base set <value>>");
+            return fail_cmd(res, "Usage: /attribute <target> <attribute> <get|base get|base set <value>|base reset>");
         }
         let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[1]);
         if !ok_sel || targets.indices.len != 1 {
@@ -51,16 +96,46 @@ fn dispatch_player_meta_score(
             }
         }
         if sub == "get" || (sub == "base" && nargs >= 4 && lower_copy32(args.tokens[4]) == "get") {
-            let cur_val = if aidx >= 0 {
+            let is_base = sub == "base";
+            let base_val = if aidx >= 0 {
                 g_pl9_store.attrs[aidx].base
-            } else if attr == "max_health" || attr == "generic.max_health" {
-                pmgr.players[pidx].max_health
             } else {
-                0.0
+                default_player_attribute_base(attr, pmgr.players[pidx])
             };
-            res.arg_i32 = cur_val as i32;
+            let cur_val = if is_base {
+                base_val
+            } else {
+                effective_player_attribute_value(attr, base_val, pmgr.players[pidx])
+            };
+            var scale: f64 = 1.0;
+            let scale_arg: i64 = if is_base { 5 } else { 4 };
+            if nargs >= scale_arg {
+                let sc, ok_sc = parse_f64(args.tokens[scale_arg]);
+                if !ok_sc { return fail_cmd(res, "Invalid attribute scale"); }
+                scale = sc;
+            }
+            res.arg_i32 = (cur_val * scale) as i32;
             var buf: u8[>..] = [];
             format(buf, "Attribute ", attr, " for ", uname, " is ", cur_val);
+            set_out(res, buf);
+            return true;
+        }
+        if sub == "base" && nargs >= 4 && lower_copy32(args.tokens[4]) == "reset" {
+            if aidx >= 0 {
+                let last = g_pl9_store.attrs.len - 1;
+                if aidx != last { g_pl9_store.attrs[aidx] = g_pl9_store.attrs[last]; }
+                let _ = g_pl9_store.attrs.pop();
+            }
+            if attr == "max_health" || attr == "generic.max_health" {
+                pmgr.players[pidx].max_health = 20.0;
+                if pmgr.players[pidx].health > pmgr.players[pidx].max_health {
+                    pmgr.players[pidx].health = pmgr.players[pidx].max_health;
+                }
+            }
+            let def_v = default_player_attribute_base(attr, pmgr.players[pidx]);
+            res.arg_i32 = def_v as i32;
+            var buf: u8[>..] = [];
+            format(buf, "Base value of ", attr, " for ", uname, " reset to ", def_v);
             set_out(res, buf);
             return true;
         }
@@ -77,7 +152,12 @@ fn dispatch_player_meta_score(
                 g_pl9_store.attrs.push(rec);
             }
             if attr == "max_health" || attr == "generic.max_health" {
-                if v >= 1.0 { pmgr.players[pidx].max_health = v as f32; }
+                if v >= 1.0 {
+                    pmgr.players[pidx].max_health = v as f32;
+                    if pmgr.players[pidx].health > pmgr.players[pidx].max_health {
+                        pmgr.players[pidx].health = pmgr.players[pidx].max_health;
+                    }
+                }
             }
             res.arg_i32 = v as i32;
             var buf: u8[>..] = [];
@@ -85,7 +165,7 @@ fn dispatch_player_meta_score(
             set_out(res, buf);
             return true;
         }
-        return fail_cmd(res, "Usage: /attribute <target> <attribute> <get|base get|base set <value>>");
+        return fail_cmd(res, "Usage: /attribute <target> <attribute> <get|base get|base set <value>|base reset>");
     }
 
     // --- /tag <targets> <add <name>|remove <name>|list> -----------------------------
@@ -302,6 +382,22 @@ fn dispatch_player_meta_score(
                     }
                 }
                 set_out(res, "Reset score");
+                return true;
+            }
+            if sub == "enable" && nargs >= 4 {
+                let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[3]);
+                if !ok_sel || targets.indices.len == 0 { return fail_cmd(res, "No player was found"); }
+                let obj = args.tokens[4];
+                let oi = pl9_find_objective(obj);
+                if oi < 0 { return fail_cmd(res, "Unknown objective"); }
+                if !eq_ci(g_pl9_store.objectives[oi].criteria, "trigger") {
+                    return fail_cmd(res, "You can only enable trigger objectives");
+                }
+                for tidx in targets.indices {
+                    parity_enable_trigger(pmgr.players[tidx].username, obj);
+                }
+                res.arg_i32 = targets.indices.len as i32;
+                set_out(res, "Enabled trigger");
                 return true;
             }
             if sub == "list" {

@@ -3,6 +3,7 @@ namespace command;
 
 import std;
 import gameplay.item;
+import gameplay.container;
 import gameplay.permission;
 import gameplay.experience;
 import world.world;
@@ -16,6 +17,120 @@ fn strip_item_components(tok: const u8[:]) -> const u8[:] {
         if tok[i] == '[' { return tok[..i]; }
     }
     return tok;
+}
+
+fn copy_tok192(src: const u8[:]) -> u8[..192] {
+    var out: u8[..192] = "";
+    let n = if src.len < 192 { src.len } else { 192 };
+    for i in n { out.push(src[i]); }
+    return out;
+}
+
+fn lower_copy192(src: const u8[:]) -> u8[..192] {
+    var out: u8[..192] = "";
+    let n = if src.len < 192 { src.len } else { 192 };
+    for i in n {
+        let c = src[i];
+        if c >= 'A' && c <= 'Z' {
+            out.push(c + 32);
+        } else {
+            out.push(c);
+        }
+    }
+    return out;
+}
+
+fn canonical_minecraft_id(id: const u8[:]) -> u8[..96] {
+    let bare = strip_minecraft_prefix(id);
+    var out: u8[..96] = "minecraft:";
+    for i in bare.len {
+        if out.len < 96 { out.push(bare[i]); }
+    }
+    return out;
+}
+
+fn match_at(hay: const u8[:], pos: i64, needle: const u8[:]) -> bool {
+    if pos < 0 || pos + needle.len > hay.len { return false; }
+    for j in needle.len {
+        if hay[pos + j] != needle[j] { return false; }
+    }
+    return true;
+}
+
+// Extracts the potion ID from item component specs such as:
+//   potion[potion_contents={potion:"minecraft:long_turtle_master"}]
+//   splash_potion[minecraft:potion_contents={potion:'swiftness'}]
+//   lingering_potion[potion_contents="minecraft:healing"]
+fn extract_potion_contents_id(tok: const u8[:]) -> u8[..96], bool {
+    let lc = lower_copy192(tok);
+    var lb: i64 = -1;
+    for i in lc.len {
+        if lc[i] == '[' {
+            lb = i;
+            break;
+        }
+    }
+    if lb < 0 { return "", false; }
+
+    let key = "potion_contents";
+    var pos: i64 = -1;
+    var i:   i64 = lb + 1;
+    while i + key.len <= lc.len {
+        if match_at(lc, i, key) {
+            pos = i + key.len;
+            break;
+        }
+        i++;
+    }
+    if pos < 0 { return "", false; }
+
+    while pos < lc.len && (lc[pos] == ' ' || lc[pos] == '\t') { pos++; }
+    if pos >= lc.len || lc[pos] != '=' { return "", false; }
+    pos++;
+    while pos < lc.len && (lc[pos] == ' ' || lc[pos] == '\t') { pos++; }
+    if pos >= lc.len { return "", false; }
+
+    if lc[pos] == '{' {
+        pos++;
+        let pkey = "potion";
+        var found: i64 = -1;
+        while pos < lc.len && lc[pos] != '}' {
+            let prev = lc[pos - 1];
+            let boundary = prev == '{' || prev == ',' || prev == ' ' || prev == '\t';
+            if boundary && match_at(lc, pos, pkey) {
+                var after = pos + pkey.len;
+                while after < lc.len && (lc[after] == ' ' || lc[after] == '\t') { after++; }
+                if after < lc.len && lc[after] == ':' {
+                    found = after + 1;
+                    break;
+                }
+            }
+            pos++;
+        }
+        if found < 0 { return "", false; }
+        pos = found;
+        while pos < lc.len && (lc[pos] == ' ' || lc[pos] == '\t') { pos++; }
+        if pos >= lc.len { return "", false; }
+    }
+
+    var quote: u8 = 0;
+    if lc[pos] == '"' || lc[pos] == '\'' {
+        quote = lc[pos];
+        pos++;
+    }
+    var out: u8[..96] = "";
+    while pos < lc.len {
+        let c = lc[pos];
+        if quote != 0 {
+            if c == quote { break; }
+        } else {
+            if c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' { break; }
+        }
+        if out.len < 96 { out.push(c); }
+        pos++;
+    }
+    if out.len == 0 { return "", false; }
+    return out, true;
 }
 
 fn dispatch_player_inv(
@@ -38,24 +153,24 @@ fn dispatch_player_inv(
             return true;
         }
         var targets = TargetList {};
-        var item_tok: u8[..96] = "";
-        var cnt_tok:  u8[..96] = "";
+        var item_tok: u8[..192] = "";
+        var cnt_tok:  u8[..96]  = "";
         if nargs == 1 {
             let sidx = find_player_ci(pmgr, sender);
             if sidx >= 0 { targets.indices.push(sidx); }
-            item_tok = args.tokens[1];
+            item_tok = copy_tok192(args.tokens[1]);
         } else {
             let t_try, ok_try = resolve_targets(pmgr, sender, args.tokens[1]);
             if ok_try && t_try.indices.len > 0 {
                 targets = t_try;
-                item_tok = args.tokens[2];
+                item_tok = copy_tok192(args.tokens[2]);
                 if nargs >= 3 { cnt_tok = args.tokens[3]; }
             } else {
                 let direct_item = item::id_by_name(lower_copy96(strip_item_components(args.tokens[1])));
                 if direct_item != item::ITEM_AIR {
                     let sidx = find_player_ci(pmgr, sender);
                     if sidx >= 0 { targets.indices.push(sidx); }
-                    item_tok = args.tokens[1];
+                    item_tok = copy_tok192(args.tokens[1]);
                     cnt_tok = args.tokens[2];
                 }
             }
@@ -71,6 +186,19 @@ fn dispatch_player_inv(
             set_out(res, "Unknown item name");
             return true;
         }
+        let pot_id, has_pot = extract_potion_contents_id(item_tok);
+        var pot_canon: u8[..96] = "";
+        var pot_proto: i16      = -1;
+        if has_pot {
+            if !item::is_valid_potion_type(pot_id) {
+                res.ok = false;
+                set_out(res, "Unknown potion type");
+                return true;
+            }
+            pot_canon = canonical_minecraft_id(pot_id);
+            let resolved_pid = container::potion_id_by_name(pot_canon);
+            if resolved_pid >= 0 { pot_proto = resolved_pid as i16; }
+        }
         var cnt: i64 = 1;
         if cnt_tok.len > 0 {
             let parsed, ok_cnt = parse_strict_i64(cnt_tok);
@@ -82,9 +210,18 @@ fn dispatch_player_inv(
             cnt = parsed;
         }
         if cnt < 1 { cnt = 1; }
-        if cnt > 64 { cnt = 64; }
+        if cnt > 2304 { cnt = 2304; }
         for pidx in targets.indices {
-            let _ = player::give_item(pmgr.players[pidx], item::ItemStack { item_id: iid, count: cnt as u8 });
+            var rem = cnt;
+            while rem > 0 {
+                let stack_cnt = if rem > 64 { 64 } else { rem };
+                let _ = player::give_item(pmgr.players[pidx], item::ItemStack {
+                    item_id:   iid,
+                    count:     stack_cnt as u8,
+                    potion_id: pot_proto,
+                });
+                rem -= stack_cnt;
+            }
         }
         let first_p = targets.indices[0];
         res.action = CommandActionKind.GiveItem;
@@ -93,9 +230,17 @@ fn dispatch_player_inv(
         res.arg_i32 = cnt as i32;
         var buf: u8[>..] = [];
         if targets.indices.len == 1 {
-            format(buf, "Gave ", cnt, "x ", item_tok, " to ", pmgr.players[first_p].username);
+            if has_pot {
+                format(buf, "Gave ", cnt, "x ", item_tok, " (", pot_canon, ") to ", pmgr.players[first_p].username);
+            } else {
+                format(buf, "Gave ", cnt, "x ", item_tok, " to ", pmgr.players[first_p].username);
+            }
         } else {
-            format(buf, "Gave ", cnt, "x ", item_tok, " to ", targets.indices.len, " player(s)");
+            if has_pot {
+                format(buf, "Gave ", cnt, "x ", item_tok, " (", pot_canon, ") to ", targets.indices.len, " player(s)");
+            } else {
+                format(buf, "Gave ", cnt, "x ", item_tok, " to ", targets.indices.len, " player(s)");
+            }
         }
         set_out(res, buf);
         return true;
@@ -212,7 +357,7 @@ fn dispatch_player_inv(
         var filter_item = false;
         var filter_iid: u16 = item::ITEM_AIR;
         if nargs >= 2 {
-            let iid = item::id_by_name(lower_copy96(args.tokens[2]));
+            let iid = item::id_by_name(lower_copy96(strip_item_components(args.tokens[2])));
             if iid == item::ITEM_AIR {
                 return fail_cmd(res, "Unknown item name");
             }
@@ -248,6 +393,10 @@ fn dispatch_player_inv(
                 }
             }
         }
+        if max_cnt != 0 && total_removed > 0 {
+            res.action = CommandActionKind.GiveItem;
+            set_target(res, pmgr.players[targets.indices[0]].username);
+        }
         res.arg_i32 = total_removed;
         var buf: u8[>..] = [];
         format(buf, "Cleared ", total_removed, " item(s)");
@@ -269,7 +418,7 @@ fn dispatch_player_inv(
         if !ok_slot {
             return fail_cmd(res, "Unknown inventory slot");
         }
-        let iid = item::id_by_name(lower_copy96(args.tokens[6]));
+        let iid = item::id_by_name(lower_copy96(strip_item_components(args.tokens[6])));
         if iid == item::ITEM_AIR {
             return fail_cmd(res, "Unknown item name");
         }
@@ -285,6 +434,9 @@ fn dispatch_player_inv(
             let idx_slot = if slot_idx < 0 { pmgr.players[pidx].selected_slot as i64 } else { slot_idx };
             pmgr.players[pidx].inventory[idx_slot] = item::ItemStack { item_id: iid, count: cnt as u8 };
         }
+        res.action = CommandActionKind.GiveItem;
+        set_target(res, pmgr.players[targets.indices[0]].username);
+        res.block_id = iid;
         res.arg_i32 = targets.indices.len as i32;
         var buf: u8[>..] = [];
         format(buf, "Replaced slot ", args.tokens[4], " on ", targets.indices.len, " player(s)");
@@ -336,7 +488,7 @@ fn dispatch_player_inv(
         }
         res.arg_i32 = applied;
         var buf: u8[>..] = [];
-        format(buf, "Applied enchantment ", ench, " ", lvl, " to ", applied, " entity(ies)");
+        format(buf, "Applied enchantment minecraft:", ench, " ", lvl, " to ", applied, " entity(ies)");
         set_out(res, buf);
         return true;
     }
@@ -440,6 +592,10 @@ fn resolve_item_slot_name(raw: const u8[:]) -> i64, bool {
     if s.len > 10 && s[..10] == "inventory." {
         let n, ok = parse_strict_i64(s[10..]);
         if ok && n >= 0 && n <= 26 { return 9 + n, true; }
+    }
+    if s.len > 10 && s[..10] == "container." {
+        let n, ok = parse_strict_i64(s[10..]);
+        if ok && n >= 0 && n <= 35 { return n, true; }
     }
     return 0, false;
 }

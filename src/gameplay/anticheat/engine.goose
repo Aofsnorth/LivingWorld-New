@@ -1,4 +1,9 @@
 // Anti-cheat engine state, violation scoring, decay, and legacy check adapters.
+//
+// Public invariants:
+// - Player profile slots are keyed by up to 40-byte IDs and recycled via the `active` flag on `forget`/`decay_all`.
+// - `decay_per_tick` outside `(0.0, 1.0]` defaults to `1.0` (no decay); out-of-range check IDs (`< 0 || >= NUM_CHECKS`) are safe no-ops.
+// - `decay_all` automatically frees cleared non-exempt slots so idle player tables stay bounded.
 namespace anticheat;
 
 import std;
@@ -237,6 +242,7 @@ fn check_packet_rate(prof: Profile&) -> bool {
 
 // Global runtime anticheat engine shared across Java, Bedrock, and server tick.
 var g_engine = Engine {};
+var g_ac_outs: Outcome[>..] = [];
 
 fn make_ctx(
     key:       const u8[:],
@@ -286,6 +292,19 @@ fn check_player_move_dt(
     var eff_dt = dt;
     if eff_dt < 0.05 { eff_dt = 0.05; }
     if eff_dt > 1.00 { eff_dt = 1.00; }
+    // Fast path: legal horizontal speed produces zero Speed & Timer violations
+    // (ev.dt == ev.real_dt => timer ratio == 1.0 <= TIMER_MAX_RATIO), so skip
+    // PlayerCtx construction, O(N) slot scan, and sqrt. Strict `<` preserves
+    // boundary and NaN behavior identically to inspect_speed_scaled.
+    let dx = tx - fx;
+    let dz = tz - fz;
+    let dy = ty - fy;
+    let mult = if speed_mult > 1.0 { speed_mult } else { 1.0 };
+    let base_limit = if sprinting || !on_ground || dy > 0.05 { 13.5 } else { 8.5 };
+    let max_dist = base_limit * mult * eff_dt;
+    if dx * dx + dz * dz < max_dist * max_dist {
+        return true;
+    }
     let ctx = make_ctx(key, fx, fy, fz, yaw, pitch, sprinting, on_ground, exempt);
     var ev = MoveEvent {
         from:    Vec3 { x: fx, y: fy, z: fz },
@@ -293,8 +312,8 @@ fn check_player_move_dt(
         dt:      eff_dt,
         real_dt: eff_dt,
     };
-    var outs: Outcome[>..] = [];
-    let _ = handle_move_scaled(g_engine, ctx, ev, speed_mult, outs);
+    g_ac_outs.clear();
+    let _ = handle_move_scaled(g_engine, ctx, ev, speed_mult, g_ac_outs);
     if ev.cancelled {
         reset_check_score(g_engine, key, CHECK_SPEED);
         return false;
@@ -338,8 +357,8 @@ fn check_player_attack(
         target_pos: Vec3 { x: tx, y: ty, z: tz },
         interval:   0.25,
     };
-    var outs: Outcome[>..] = [];
-    let _ = handle_attack(g_engine, ctx, ev, outs);
+    g_ac_outs.clear();
+    let _ = handle_attack(g_engine, ctx, ev, g_ac_outs);
     return !ev.cancelled;
 }
 

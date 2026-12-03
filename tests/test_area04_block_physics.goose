@@ -273,22 +273,35 @@ fn test_fire_and_random_ticks() {
     var r = rng { 4242 };
 
     // 1. Fire spread, burnout, infiniburn on netherrack, and rain extinguish
+    // Vanilla Java 26.3: fire ticks exclusively via scheduled TICK_KIND_FIRE (not random ticks).
     let fire_id = blocks::id_by_name("minecraft:fire");
     assert(fire_id != blocks::AIR);
 
-    // Fire spreads onto adjacent oak_planks under vanilla Java 26.3 FireBlock odds
+    // Random ticks must NOT tick or spread fire (ICR-W13-P04-03)
     world::set_block(w, 4, 3, 4, blocks::OAK_PLANKS);
     world::set_block(w, 5, 3, 4, blocks::OAK_PLANKS);
     world::set_block(w, 4, 4, 4, fire_id);
+    for _ in 20 {
+        randomticks::tick_block(w, r, 4, 4, 4);
+    }
+    assert(world::get_block(w, 4, 4, 4) == fire_id);
+    assert(world::get_block(w, 5, 4, 4) == blocks::AIR);
+    assert(world::get_block(w, 5, 3, 4) == blocks::OAK_PLANKS);
+
+    // Fire spreads onto adjacent oak_planks under vanilla Java 26.3 FireBlock scheduled-tick odds
+    var jrng = fire::java_rng_from_seed(4242);
+    let frules = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
+    let empty_players: fire::PlayerPos[>..] = [];
+    var ignited_tnt: fire::IgnitedTnt[>..] = [];
     var spread_ok = false;
     for _ in 200 {
-        if world::get_block(w, 4, 3, 4) == blocks::AIR {
+        if world::get_block(w, 4, 3, 4) != blocks::OAK_PLANKS {
             world::set_block(w, 4, 3, 4, blocks::OAK_PLANKS);
         }
         if world::get_block(w, 4, 4, 4) == blocks::AIR {
             world::set_block(w, 4, 4, 4, fire_id);
         }
-        randomticks::tick_block(w, r, 4, 4, 4);
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 4, 4, 4, jrng, frules, empty_players, ignited_tnt);
         if fire::is_normal_fire(world::get_block(w, 5, 4, 4)) || world::get_block(w, 5, 3, 4) != blocks::OAK_PLANKS {
             spread_ok = true;
             break;
@@ -301,7 +314,7 @@ fn test_fire_and_random_ticks() {
     world::set_block(w, 8, 4, 4, fire_id);
     weather::set_phase(w.weather_state, weather::Phase.Rain, 6000);
     for _ in 40 {
-        randomticks::tick_block(w, r, 8, 4, 4);
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 8, 4, 4, jrng, frules, empty_players, ignited_tnt);
     }
     assert(fire::is_normal_fire(world::get_block(w, 8, 4, 4)));
 
@@ -310,7 +323,7 @@ fn test_fire_and_random_ticks() {
     world::set_block(w, 10, 4, 4, fire_id);
     for _ in 40 {
         if world::get_block(w, 10, 4, 4) == blocks::AIR { break; }
-        randomticks::tick_block(w, r, 10, 4, 4);
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 10, 4, 4, jrng, frules, empty_players, ignited_tnt);
     }
     assert(world::get_block(w, 10, 4, 4) == blocks::AIR);
 
@@ -550,8 +563,220 @@ fn test_wilderness_bound_26_3_blocks_and_support() {
     assert(world::get_block(w, 11, 5, 6) == blocks::AIR);
 }
 
+fn test_anvil_fall_damage_and_degrade_parity() {
+    let anvil_n = blocks::id_by_state_str("minecraft:anvil[facing=north]") as u16;
+    let anvil_s = blocks::id_by_state_str("minecraft:anvil[facing=south]") as u16;
+    let anvil_e = blocks::id_by_state_str("minecraft:anvil[facing=east]") as u16;
+    let anvil_w = blocks::id_by_state_str("minecraft:anvil[facing=west]") as u16;
+    let chipped_n = blocks::id_by_state_str("minecraft:chipped_anvil[facing=north]") as u16;
+    let chipped_s = blocks::id_by_state_str("minecraft:chipped_anvil[facing=south]") as u16;
+    let chipped_e = blocks::id_by_state_str("minecraft:chipped_anvil[facing=east]") as u16;
+    let chipped_w = blocks::id_by_state_str("minecraft:chipped_anvil[facing=west]") as u16;
+    let damaged_n = blocks::id_by_state_str("minecraft:damaged_anvil[facing=north]") as u16;
+    let damaged_s = blocks::id_by_state_str("minecraft:damaged_anvil[facing=south]") as u16;
+    let damaged_e = blocks::id_by_state_str("minecraft:damaged_anvil[facing=east]") as u16;
+    let damaged_w = blocks::id_by_state_str("minecraft:damaged_anvil[facing=west]") as u16;
+    let anvil_item = item::id_by_name("minecraft:anvil");
+    let chipped_item = item::id_by_name("minecraft:chipped_anvil");
+    assert(anvil_item != 0 && chipped_item != 0);
+
+    // 1. All 3 anvil tiers are recognized as anvils with gravity
+    assert(falling::is_anvil(anvil_n) && falling::is_anvil(chipped_s) && falling::is_anvil(damaged_w));
+    assert(!falling::is_anvil(blocks::AIR) && !falling::is_anvil(blocks::SAND) && !falling::is_anvil(blocks::STONE));
+    assert(blocks::has_gravity(anvil_n) && blocks::has_gravity(chipped_s) && blocks::has_gravity(damaged_w));
+
+    // 2. Fall height thresholds, fractional ceiling, and 40.0 damage cap (no overflow on extreme heights)
+    assert(falling::anvil_fall_damage(blocks::AIR, 10.0) == 0.0);
+    assert(falling::anvil_fall_damage(blocks::SAND, 10.0) == 0.0);
+    assert(falling::anvil_fall_damage(anvil_n, -5.0) == 0.0);
+    assert(falling::anvil_fall_damage(anvil_n, 0.0) == 0.0);
+    assert(falling::anvil_fall_damage(anvil_n, 0.5) == 0.0);
+    assert(falling::anvil_fall_damage(anvil_n, 1.0) == 0.0);
+    assert(falling::anvil_fall_damage(anvil_n, 1.01) == 2.0);
+    assert(falling::anvil_fall_damage(anvil_n, 1.5) == 2.0);
+    assert(falling::anvil_fall_damage(anvil_n, 2.0) == 2.0);
+    assert(falling::anvil_fall_damage(anvil_n, 2.01) == 4.0);
+    assert(falling::anvil_fall_damage(anvil_n, 5.0) == 8.0);
+    assert(falling::anvil_fall_damage(chipped_s, 5.0) == 8.0);
+    assert(falling::anvil_fall_damage(damaged_w, 5.0) == 8.0);
+    assert(falling::anvil_fall_damage(anvil_n, 20.0) == 38.0);
+    assert(falling::anvil_fall_damage(anvil_n, 20.5) == 40.0);
+    assert(falling::anvil_fall_damage(anvil_n, 21.0) == 40.0);
+    assert(falling::anvil_fall_damage(anvil_n, 100.0) == 40.0);
+    assert(falling::anvil_fall_damage(anvil_n, 1000000000.0) == 40.0);
+
+    // 3. Java helmet 25% damage reduction (* 0.75) & durability loss max(1, floor(raw / 4))
+    let md0, dl0 = falling::anvil_helmet_mitigation(0.0, true);
+    assert(md0 == 0.0 && dl0 == 0);
+    let md_neg, dl_neg = falling::anvil_helmet_mitigation(-4.0, true);
+    assert(md_neg == 0.0 && dl_neg == 0);
+    let md_no_helm, dl_no_helm = falling::anvil_helmet_mitigation(8.0, false);
+    assert(md_no_helm == 8.0 && dl_no_helm == 0);
+    let md_2, dl_2 = falling::anvil_helmet_mitigation(2.0, true);
+    assert(md_2 == 1.5 && dl_2 == 1);
+    let md_8, dl_8 = falling::anvil_helmet_mitigation(8.0, true);
+    assert(md_8 == 6.0 && dl_8 == 2);
+    let md_10, dl_10 = falling::anvil_helmet_mitigation(10.0, true);
+    assert(md_10 == 7.5 && dl_10 == 2);
+    let md_40, dl_40 = falling::anvil_helmet_mitigation(40.0, true);
+    assert(md_40 == 30.0 && dl_40 == 10);
+
+    // 4. Degrade probability thresholds & cap (5% + ceil(fall_distance - 1.0) * 5%, safe on extreme heights)
+    assert(falling::anvil_degrade_chance_pct(blocks::SAND, 20.0) == 0);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, -2.0) == 0);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 0.0) == 0);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 1.0) == 0);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 1.01) == 10);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 2.0) == 10);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 5.0) == 25);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 6.0) == 30);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 19.0) == 95);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 19.01) == 100);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 20.0) == 100);
+    assert(falling::anvil_degrade_chance_pct(anvil_n, 1000000000.0) == 100);
+    assert(falling::anvil_degrade_chance(anvil_n, 1.0) == 0.0);
+    assert(falling::anvil_degrade_chance(anvil_n, 5.0) == 0.25);
+    assert(falling::anvil_degrade_chance(anvil_n, 20.0) == 1.0);
+
+    // 5. Degrade state machine preserves all 4 facings (north, south, east, west) & non-anvil passthrough
+    let anvils:   u16[4] = [anvil_n, anvil_s, anvil_e, anvil_w];
+    let chippeds: u16[4] = [chipped_n, chipped_s, chipped_e, chipped_w];
+    let damageds: u16[4] = [damaged_n, damaged_s, damaged_e, damaged_w];
+    for i in 4 {
+        let s1, ok1 = falling::degrade_anvil_state(anvils[i]);
+        assert(ok1 && s1 == chippeds[i]);
+        let s2, ok2 = falling::degrade_anvil_state(s1);
+        assert(ok2 && s2 == damageds[i]);
+        let s3, ok3 = falling::degrade_anvil_state(s2);
+        assert(!ok3 && s3 == blocks::AIR);
+    }
+    let passthrough, ok_p = falling::degrade_anvil_state(blocks::SAND);
+    assert(ok_p && passthrough == blocks::SAND);
+
+    // 6. Live world anvil drops: 1-block safe fall, 20-block deterministic 100% degrade/shatter, 21-block cap
+    var w = world::World {};
+    init_superflat_world(w, 505);
+    w.falling_entities_enabled = true;
+    var fstore = falling::Store {};
+    var dstore = drops::Store {};
+    var impacts: falling::AnvilImpact[>..] = [];
+
+    // 6a. 1-block fall (y=-59 -> land_y=-60, fall_dist=1.0): no damage, no degrade, no impact event
+    world::set_block(w, 2, -59, 8, anvil_s);
+    for _ in 30 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    falling::drain_anvil_impacts(fstore, impacts);
+    assert(impacts.len == 0);
+    assert(world::get_block(w, 2, -60, 8) == anvil_s);
+
+    // 6b. 20-block fall (y=-40 -> land_y=-60, fall_dist=20.0, 100% degrade): anvil[south] -> chipped_anvil[south]
+    world::set_block(w, 4, -40, 8, anvil_s);
+    for _ in 70 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    impacts.clear();
+    falling::drain_anvil_impacts(fstore, impacts);
+    assert(impacts.len == 1);
+    assert(impacts[0].fall_distance == 20.0 && impacts[0].damage == 38.0);
+    assert(impacts[0].degraded && !impacts[0].destroyed);
+    assert(world::get_block(w, 4, -60, 8) == chipped_s);
+
+    // 6c. 20-block fall of chipped_anvil[west] -> damaged_anvil[west]
+    world::set_block(w, 6, -40, 8, chipped_w);
+    for _ in 70 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    impacts.clear();
+    falling::drain_anvil_impacts(fstore, impacts);
+    assert(impacts.len == 1 && impacts[0].degraded && !impacts[0].destroyed);
+    assert(world::get_block(w, 6, -60, 8) == damaged_w);
+
+    // 6d. 20-block fall of damaged_anvil[east] -> shattered completely (AIR, zero item drops)
+    let drops_before_shatter = dstore.items.len;
+    world::set_block(w, 8, -40, 8, damaged_e);
+    for _ in 70 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    impacts.clear();
+    falling::drain_anvil_impacts(fstore, impacts);
+    assert(impacts.len == 1 && impacts[0].degraded && impacts[0].destroyed);
+    assert(world::get_block(w, 8, -60, 8) == blocks::AIR);
+    assert(dstore.items.len == drops_before_shatter);
+
+    // 6e. 21-block fall (y=-39 -> land_y=-60, fall_dist=21.0): damage capped at 40.0
+    world::set_block(w, 10, -39, 8, anvil_n);
+    for _ in 75 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    impacts.clear();
+    falling::drain_anvil_impacts(fstore, impacts);
+    assert(impacts.len == 1 && impacts[0].fall_distance == 21.0 && impacts[0].damage == 40.0);
+
+    // 7. Anvil landing on non-replaceable obstacle (torch) & partial solid support (bottom slab)
+    // 7a. 1-block fall onto torch -> drops intact minecraft:anvil item
+    let drops_t1 = dstore.items.len;
+    world::set_block(w, 12, -60, 8, blocks::TORCH);
+    world::set_block(w, 12, -59, 8, anvil_n);
+    for _ in 30 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(world::get_block(w, 12, -60, 8) == blocks::TORCH);
+    assert(dstore.items.len == drops_t1 + 1 && dstore.items[drops_t1].stack.item_id == anvil_item);
+
+    // 7b. 20-block fall of anvil onto torch (100% degrade) -> drops minecraft:chipped_anvil item
+    let drops_t2 = dstore.items.len;
+    world::set_block(w, 14, -60, 8, blocks::TORCH);
+    world::set_block(w, 14, -40, 8, anvil_n);
+    for _ in 75 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(world::get_block(w, 14, -60, 8) == blocks::TORCH);
+    assert(dstore.items.len == drops_t2 + 1 && dstore.items[drops_t2].stack.item_id == chipped_item);
+
+    // 7c. 20-block fall of damaged_anvil onto torch (100% shatter) -> drops NOTHING
+    let drops_t3 = dstore.items.len;
+    world::set_block(w, 16, -60, 8, blocks::TORCH);
+    world::set_block(w, 16, -40, 8, damaged_n);
+    for _ in 75 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(world::get_block(w, 16, -60, 8) == blocks::TORCH);
+    assert(dstore.items.len == drops_t3);
+
+    // 7d. 20-block fall of anvil onto bottom slab (100% degrade) -> drops minecraft:chipped_anvil at sy + 0.5
+    let bottom_slab = blocks::id_by_state_str("minecraft:stone_slab[type=bottom,waterlogged=false]") as u16;
+    let drops_s1 = dstore.items.len;
+    world::set_block(w, 18, -60, 8, bottom_slab);
+    world::set_block(w, 18, -39, 8, anvil_n);
+    for _ in 75 {
+        world::tick(w);
+        let _ = falling::spawn_due_from_world(fstore, w);
+        falling::tick_world(fstore, w, dstore);
+    }
+    assert(world::get_block(w, 18, -59, 8) == blocks::AIR);
+    assert(dstore.items.len == drops_s1 + 1 && dstore.items[drops_s1].stack.item_id == chipped_item);
+}
+
 fn run_all() {
     test_falling_blocks_parity();
+    test_anvil_fall_damage_and_degrade_parity();
     test_fluid_flow_and_washing();
     test_fire_and_random_ticks();
     test_wilderness_bound_26_3_blocks_and_support();

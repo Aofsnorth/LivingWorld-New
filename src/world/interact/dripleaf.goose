@@ -5,6 +5,10 @@
 //   - Stepping off while unstable or partial resets immediately to tilt=none.
 //   - While tilt=full, the leaf has no top collision (player falls through) and resets after 100 ticks (5s).
 //   - Any redstone power locks the leaf at tilt=none (and immediately resets a tilted leaf).
+//
+// Public invariants:
+// - Active tilted leaves are tracked in a bounded inline table `g_dripleafs: DripleafEntry[..128]` (zero heap growth).
+// - `reset_dripleaf_state()` clears all active entries for deterministic world/test resets.
 namespace interact;
 
 import std;
@@ -43,7 +47,9 @@ struct DripleafEntry {
     occupied:  bool = false,
 }
 
-var g_dripleafs: DripleafEntry[..128] = [];
+var g_dripleafs:                 DripleafEntry[..128] = [];
+var g_big_dripleaf_default_id:   u16                  = 0;
+var g_big_dripleaf_default_init: bool                 = false;
 
 fn reset_dripleaf_state() {
     g_dripleafs.clear();
@@ -55,9 +61,11 @@ fn dripleaf_active_count() -> i64 {
 
 fn is_big_dripleaf(id: u16) -> bool {
     if blocks::is_air_like(id) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(id, name);
-    return name == "minecraft:big_dripleaf";
+    if !g_big_dripleaf_default_init {
+        g_big_dripleaf_default_id = blocks::default_state_id(blocks::id_by_name("minecraft:big_dripleaf"));
+        g_big_dripleaf_default_init = true;
+    }
+    return g_big_dripleaf_default_id != 0 && blocks::default_state_id(id) == g_big_dripleaf_default_id;
 }
 
 fn get_dripleaf_tilt_stage(id: u16) -> u8 {

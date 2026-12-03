@@ -1,6 +1,12 @@
 // Native Minecraft: Java Edition TCP Server (Java 26.3 / Protocol 777).
 // Full Login -> Configuration (32 vanilla 26.3 registries + tags) -> Play loop:
 // chunk streaming, KeepAlive, movement, block break/place + prediction ack, chat, commands, entity sync.
+//
+// Invariants:
+// - Connection state progresses strictly along `Handshake -> Status|Login -> Configuration -> Play -> Closed`;
+//   `JavaConn.player_idx` is valid in `[0, pmgr.players.len)` iff `state == ConnState.Play`.
+// - Per-connection buffers are fixed-capacity inline arrays (`rx_buf`: 32 KiB, `tx_buf`: 128 KiB,
+//   `loaded_chunks`/`chunk_queue`: 1024 entries) so connections cannot grow unboundedly.
 namespace java_proto;
 
 import std;
@@ -11,27 +17,8 @@ import core.net;
 import core.version;
 import core.config;
 import core.logging;
-import gameplay.blocks;
 import gameplay.item;
-import gameplay.crafting;
-import gameplay.container;
-import gameplay.combat;
-import gameplay.experience;
-import gameplay.loot;
-import entity.drops;
-import gameplay.permission;
-import command.command;
 import world.world;
-import world.weather;
-import world.hunger;
-import world.redstone;
-import world.crack;
-import protocol.codec;
-import protocol.java_packets;
-import protocol.java_registries;
-import entity.player;
-import entity.mob;
-import entity.combat_sim;
 
 enum ConnState {
     Handshake,
@@ -86,6 +73,7 @@ struct JavaConn {
     loaded_chunks:         i64[..1024]        = [],
     chunk_queue:           i64[..1024]        = [],
     chunk_q_head:          i64                = 0,
+    initial_chunk_sent:    bool               = false,
     rx_buf:                u8[..32768]        = [],
     rx_head:               i64                = 0,
     tx_buf:                u8[..131072]       = [],

@@ -2,15 +2,17 @@
 namespace server;
 
 import std;
+import math;
 import core.version;
 import core.logging;
 import core.net;
+import gameplay.blocks;
 import gameplay.permission;
 import gameplay.container;
-import gameplay.anticheat;
 import command.command;
 import world.world;
 import world.terrain;
+import entity.falling;
 import entity.player;
 import entity.mob;
 import protocol.java;
@@ -18,6 +20,7 @@ import protocol.bedrock;
 import protocol.crossplay;
 import plugin.plugin;
 import server.tick_state;
+import server.tick_boss_raid;
 
 fn apply_console_command_result(
     res:      command::CommandResult,
@@ -63,17 +66,40 @@ fn apply_console_command_result(
                 crossplay::broadcast_weather(java_srv, rt.bedrock_srv, w.weather_state);
             },
             SetBlock => {
-                crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
+                if w.block_changes.len > 0 {
+                    crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
+                    w.block_changes.clear();
+                } else {
+                    crossplay::broadcast_block_change(java_srv, rt.bedrock_srv, res.x1, res.y1, res.z1, res.block_id);
+                }
             },
             FillRegion => {
                 crossplay::broadcast_block_changes(java_srv, rt.bedrock_srv, w.block_changes);
                 w.block_changes.clear();
             },
             SummonMob => {
-                let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                if res.target_name == "falling_block" {
+                    let bstate = if res.block_id != blocks::AIR { res.block_id } else { blocks::SAND };
+                    let _ = falling::spawn(g_falling, floor(res.fx) as i32, floor(res.fy) as i32, floor(res.fz) as i32, bstate);
+                    crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
+                } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
+                    start_wither(g_boss_raid, res.fx, res.fy, res.fz);
+                } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
+                    start_ender_dragon(g_boss_raid, false);
+                } else {
+                    let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                }
             },
             OpChange => {
                 crossplay::sync_player_op_change(java_srv, rt.bedrock_srv, players, res.target_name, res.arg_i32 as u8, res.extra_text);
+            },
+            EffectChange => {
+                if res.target_name.len > 0 {
+                    let tidx = player::find_by_name(players, res.target_name);
+                    if tidx >= 0 && players.players[tidx].online && players.players[tidx].edition == version::Edition.Java {
+                        java_proto::sync_player_health(java_srv, players.players[tidx].entity_id, players.players[tidx]);
+                    }
+                }
             },
             _ => {},
         }
@@ -86,6 +112,13 @@ fn apply_console_command_result(
 // Authoritative command-effect phase after polling and before ordinary vitals
 // snapshots. The Java adapter only publishes the accepted domain transitions.
 fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::Manager&, simulate: bool) {
+    if java_proto::has_pending_falling_summons() {
+        var pending: java_proto::PendingFallingSummon[>..] = [];
+        java_proto::drain_pending_falling_summons(pending);
+        for pf in pending {
+            let _ = falling::spawn(g_falling, pf.x, pf.y, pf.z, pf.block_state);
+        }
+    }
     if players.players.len == 0 { return; }
     for &p in players.players {
         let state .= p.command_instant_health;
@@ -133,44 +166,45 @@ fn tick_players_phase(
         g_prev_food.push(p.hunger_state.food);
     }
     player::tick_all_with_rules(players, w.difficulty, w.natural_health_regeneration);
+    assert(g_prev_hp.len == players.players.len && g_prev_food.len == players.players.len);
     for pi in players.players.len {
-        if !players.players[pi].online { continue; }
-        if !players.players[pi].alive {
-            if players.players[pi].edition == version::Edition.Java && g_prev_hp[pi] > 0.0 {
-                let tick_cause: const u8[:] = if players.players[pi].hunger_state.food == 0 {
+        let p .= players.players[pi];
+        if !p.online { continue; }
+        if !p.alive {
+            if p.edition == version::Edition.Java && g_prev_hp[pi] > 0.0 {
+                let tick_cause: const u8[:] = if p.hunger_state.food == 0 {
                     "starve"
                 } else {
                     "generic"
                 };
                 java_proto::sync_player_env_fatal_damage(java_srv, players, pi, tick_cause);
-                players.players[pi].pending_hurt = false;
+                p.pending_hurt = false;
                 continue;
             }
-            if players.players[pi].death_ticks < DEATH_POOF_TICKS {
-                players.players[pi].death_ticks++;
-                if players.players[pi].death_ticks == DEATH_POOF_TICKS && players.players[pi].edition == version::Edition.Java {
-                    java_proto::sync_player_death_poof(java_srv, players.players[pi].entity_id);
+            if p.death_ticks < DEATH_POOF_TICKS {
+                p.death_ticks++;
+                if p.death_ticks == DEATH_POOF_TICKS && p.edition == version::Edition.Java {
+                    java_proto::sync_player_death_poof(java_srv, p.entity_id);
                     java_proto::remove_player_waypoints(java_srv, players, pi);
                 }
             }
             continue;
         }
-        let was_on_fire = players.players[pi].on_fire;
-        let prev_air = players.players[pi].air_supply;
-        let prev_breathing = players.players[pi].breathing;
-        let prev_swimming = players.players[pi].swimming;
+        let was_on_fire = p.on_fire;
+        let prev_air = p.air_supply;
+        let prev_breathing = p.breathing;
+        let prev_swimming = p.swimming;
         if java_proto::g_damage_trace_enabled {
-            java_proto::damage_trace_player(players.players[pi], "environment:before");
+            java_proto::damage_trace_player(p, "environment:before");
         }
-        let env = player::tick_player_motion_and_environment(players.players[pi], w);
+        let env = player::tick_player_motion_and_environment(p, w);
         if java_proto::g_damage_trace_enabled {
-            java_proto::damage_trace_player(players.players[pi], "environment:after");
+            java_proto::damage_trace_player(p, "environment:after");
         }
-        let hp_changed = players.players[pi].health != g_prev_hp[pi];
-        let food_changed = players.players[pi].hunger_state.food != g_prev_food[pi];
-        let took_dmg = players.players[pi].health < g_prev_hp[pi] || env.damage > 0.0;
+        let hp_changed = p.health != g_prev_hp[pi];
+        let food_changed = p.hunger_state.food != g_prev_food[pi];
+        let took_dmg = p.health < g_prev_hp[pi] || env.damage > 0.0;
         let send_health = hp_changed || food_changed || env.damage > 0.0;
-        let p .= players.players[pi];
         if p.edition == version::Edition.Java && env.fire_extinguished {
             java_proto::sync_player_fire_extinguished(java_srv, players, pi);
         }
@@ -221,9 +255,9 @@ fn tick_players_phase(
             crossplay::sync_player_contact_damage(java_srv, rt.bedrock_srv, players, pi, w.age as! u64, env.damage_cause);
         }
         if env.meta_changed || (send_health && !contact_feedback) {
-            match players.players[pi].edition {
+            match p.edition {
                 Bedrock => {
-                    bedrock_proto::sync_player_vitals(rt.bedrock_srv, players.players[pi], w.age as! u64, env.meta_changed, send_health && !contact_feedback);
+                    bedrock_proto::sync_player_vitals(rt.bedrock_srv, p, w.age as! u64, env.meta_changed, send_health && !contact_feedback);
                 },
                 Java => {
                     let fire_only = env.meta_changed && p.on_fire != was_on_fire
@@ -252,6 +286,7 @@ fn tick_maintenance_phase(
     perms:         permission::Engine&,
     java_srv:      java_proto::Server&,
     has_online:    bool,
+    online_cnt:    i32,
     tick_start_ns: i64,
 ) {
     if !has_online && (rt.ticks_executed % TIME_SYNC_PERIOD_TICKS) == IDLE_WORLDGEN_PHASE {
@@ -287,20 +322,6 @@ fn tick_maintenance_phase(
         if w.chunks.len == 0 {
             rt.evict_pending = false;
         } else if (clock_ns() - tick_start_ns) < MAINTENANCE_BUDGET_NS {
-            var found_p = false;
-            var pcx:        i32 = 0;
-            var pcz:        i32 = 0;
-            var online_cnt: i32 = 0;
-            for &p in players.players {
-                if p.online {
-                    online_cnt++;
-                    if !found_p {
-                        pcx = world::floor_div16(p.x as i32);
-                        pcz = world::floor_div16(p.z as i32);
-                        found_p = true;
-                    }
-                }
-            }
             var evict_more = false;
             if online_cnt == 0 {
                 let _, more = world::evict_far_chunks_budgeted(
@@ -313,6 +334,15 @@ fn tick_maintenance_phase(
                 );
                 evict_more = more;
             } else if online_cnt == 1 {
+                var pcx: i32 = 0;
+                var pcz: i32 = 0;
+                for &p in players.players {
+                    if p.online {
+                        pcx = world::floor_div16(p.x as i32);
+                        pcz = world::floor_div16(p.z as i32);
+                        break;
+                    }
+                }
                 let keep_r = (if rt.cfg.java.view_distance > rt.cfg.bedrock.view_distance { rt.cfg.java.view_distance } else { rt.cfg.bedrock.view_distance }) + CHUNK_EVICT_KEEP_MARGIN;
                 let _, more = world::evict_far_chunks_budgeted(w, pcx, pcz, keep_r, EVICT_MAX_CHUNKS_TICK, EVICT_BUDGET_NS);
                 evict_more = more;

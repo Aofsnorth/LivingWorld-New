@@ -9,15 +9,15 @@ import binary;
 import protocol.codec;
 import protocol.bedrock_packets;
 
-const PK_CHANGE_DIMENSION_WIRE:           i32 = 0x3D; // 61
-const PK_SERVERBOUND_LOADING_SCREEN_WIRE: i32 = 312;
-const PLAYER_ACTION_CHANGE_DIMENSION_ACK: i32 = 14;
-const LOADING_SCREEN_TYPE_UNKNOWN:        i32 = 0;
-const LOADING_SCREEN_TYPE_START:          i32 = 1;
-const LOADING_SCREEN_TYPE_END:            i32 = 2;
-const BEDROCK_DIM_OVERWORLD:              i32 = 0;
-const BEDROCK_DIM_NETHER:                 i32 = 1;
-const BEDROCK_DIM_END:                    i32 = 2;
+const PK_CHANGE_DIMENSION_WIRE:           i32 = bedrock_packets::PK_CHANGE_DIMENSION;
+const PK_SERVERBOUND_LOADING_SCREEN_WIRE: i32 = bedrock_packets::PK_SERVERBOUND_LOADING_SCREEN;
+const PLAYER_ACTION_CHANGE_DIMENSION_ACK: i32 = bedrock_packets::PLAYER_ACTION_CHANGE_DIMENSION_ACK;
+const LOADING_SCREEN_TYPE_UNKNOWN:        i32 = bedrock_packets::LOADING_SCREEN_TYPE_UNKNOWN;
+const LOADING_SCREEN_TYPE_START:          i32 = bedrock_packets::LOADING_SCREEN_TYPE_START;
+const LOADING_SCREEN_TYPE_END:            i32 = bedrock_packets::LOADING_SCREEN_TYPE_END;
+const BEDROCK_DIM_OVERWORLD:              i32 = bedrock_packets::BEDROCK_DIM_OVERWORLD;
+const BEDROCK_DIM_NETHER:                 i32 = bedrock_packets::BEDROCK_DIM_NETHER;
+const BEDROCK_DIM_END:                    i32 = bedrock_packets::BEDROCK_DIM_END;
 const LOADING_SCREEN_ID_MAX:              u32 = 0xFFFFFFFF;
 
 struct ChangeDimensionPayload {
@@ -155,10 +155,10 @@ fn encode_change_dimension_ack(out: u8[>..]&, runtime_id: u64) {
     codec::write_zigzag32(body, PLAYER_ACTION_CHANGE_DIMENSION_ACK);
     // Block Position (0, 0, 0) + Result Pos (0, 0, 0) + Face (0)
     codec::write_zigzag32(body, 0);
-    codec::write_u32(body, 0);
     codec::write_zigzag32(body, 0);
     codec::write_zigzag32(body, 0);
-    codec::write_u32(body, 0);
+    codec::write_zigzag32(body, 0);
+    codec::write_zigzag32(body, 0);
     codec::write_zigzag32(body, 0);
     codec::write_zigzag32(body, 0);
     bedrock_packets::wrap_game_batch(out, bedrock_packets::PK_PLAYER_ACTION, body);

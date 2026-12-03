@@ -244,7 +244,7 @@ fn try_spawn_patrol(
     return pat, true;
 }
 
-// Vanilla 1.21+ / 26.3 raid/patrol captain death loot: drops Ominous Banner + Ominous Bottle (level 1..5).
+// Vanilla 26.3 raid/patrol captain death loot: drops Ominous Banner + Ominous Bottle (level 1..5).
 fn on_patrol_captain_killed(m: PatrolMember, r: rng&) -> CaptainDrop {
     if !m.is_captain {
         return CaptainDrop {};

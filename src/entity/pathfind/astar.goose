@@ -1,4 +1,10 @@
 // 3D A* pathfinder with NavProfile support and line-of-sight smoothing.
+//
+// Invariants:
+// - `find_path_into_scratch` clears all `AStarScratch` buffers on entry and writes the resulting
+//   smoothed waypoint sequence into `sc.smoothed`.
+// - Terminates within `budget` node expansions (falling back to the closest explored node when
+//   `budget_hit == true`), enforcing `prof.max_step_up` headroom checks for non-flying profiles.
 namespace pathfind;
 
 import std;
@@ -68,6 +74,7 @@ fn find_path_into_scratch(
 
     while sc.open.len > 0 && expansions < budget {
         let cur_idx = heap_pop(sc.open, sc.nodes);
+        if cur_idx < 0 || cur_idx >= sc.nodes.len { break; }
         sc.nodes[cur_idx].open = false;
         sc.nodes[cur_idx].closed = true;
         let cur = sc.nodes[cur_idx];
@@ -153,14 +160,18 @@ fn find_path_into_scratch(
                 eidx = existing_ref;
             }
             if has_existing {
-                if sc.nodes[eidx].closed || ng >= sc.nodes[eidx].g_cost { continue; }
-                sc.nodes[eidx].g_cost = ng;
-                sc.nodes[eidx].f_cost = ng + heuristic(nx, ny, nz, gx, gy, gz);
-                sc.nodes[eidx].parent = cur_idx;
-                if sc.nodes[eidx].open && sc.nodes[eidx].heap_idx >= 0 {
-                    heap_sift_up(sc.open, sc.nodes, sc.nodes[eidx].heap_idx);
+                let ei = eidx as i64;
+                if ei < 0 || ei >= sc.nodes.len { continue; }
+                if sc.nodes[ei].closed || ng >= sc.nodes[ei].g_cost { continue; }
+                sc.nodes[ei].g_cost = ng;
+                sc.nodes[ei].f_cost = ng + heuristic(nx, ny, nz, gx, gy, gz);
+                sc.nodes[ei].parent = cur_idx;
+                let was_open = sc.nodes[ei].open;
+                let hidx = sc.nodes[ei].heap_idx;
+                if was_open && hidx >= 0 {
+                    heap_sift_up(sc.open, sc.nodes, hidx);
                 } else {
-                    sc.nodes[eidx].open = true;
+                    sc.nodes[ei].open = true;
                     heap_push(sc.open, sc.nodes, eidx);
                 }
             } else {
@@ -201,14 +212,18 @@ fn find_path_into_scratch(
                     eidx = existing_ref;
                 }
                 if has_existing {
-                    if sc.nodes[eidx].closed || ng >= sc.nodes[eidx].g_cost { continue; }
-                    sc.nodes[eidx].g_cost = ng;
-                    sc.nodes[eidx].f_cost = ng + heuristic(cur.x, ny, cur.z, gx, gy, gz);
-                    sc.nodes[eidx].parent = cur_idx;
-                    if sc.nodes[eidx].open && sc.nodes[eidx].heap_idx >= 0 {
-                        heap_sift_up(sc.open, sc.nodes, sc.nodes[eidx].heap_idx);
+                    let ei = eidx as i64;
+                    if ei < 0 || ei >= sc.nodes.len { continue; }
+                    if sc.nodes[ei].closed || ng >= sc.nodes[ei].g_cost { continue; }
+                    sc.nodes[ei].g_cost = ng;
+                    sc.nodes[ei].f_cost = ng + heuristic(cur.x, ny, cur.z, gx, gy, gz);
+                    sc.nodes[ei].parent = cur_idx;
+                    let was_open = sc.nodes[ei].open;
+                    let hidx = sc.nodes[ei].heap_idx;
+                    if was_open && hidx >= 0 {
+                        heap_sift_up(sc.open, sc.nodes, hidx);
                     } else {
-                        sc.nodes[eidx].open = true;
+                        sc.nodes[ei].open = true;
                         heap_push(sc.open, sc.nodes, eidx);
                     }
                 } else {
@@ -235,8 +250,8 @@ fn find_path_into_scratch(
         budget_hit = true;
     }
 
-    var trace = if goal_idx >= 0 { goal_idx } else { best_idx };
-    while trace >= 0 {
+    var trace: i64 = if goal_idx >= 0 { goal_idx } else { best_idx };
+    while trace >= 0 && trace < sc.nodes.len {
         let n = sc.nodes[trace];
         sc.rev.push(Waypoint { x: n.x, y: n.y, z: n.z });
         trace = n.parent;

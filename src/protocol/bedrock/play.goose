@@ -25,6 +25,7 @@ import protocol.bedrock.play_break;
 import protocol.bedrock.play_movement;
 import protocol.bedrock.play_combat;
 import protocol.bedrock.play_commands;
+import protocol.bedrock.play_dimension;
 
 fn handle_single_game_packet(
     s:          Server&,
@@ -226,6 +227,8 @@ fn handle_single_game_packet(
         if !ok_pa { return; }
         if act == bedrock_packets::PLAYER_ACTION_RESPAWN {
             handle_bedrock_respawn(s, peer_idx, pidx, w, pmgr, perms);
+        } else if act == bedrock_packets::PLAYER_ACTION_CHANGE_DIMENSION_ACK {
+            let _ = handle_bedrock_dimension_change_ack(s, peer_idx, pidx, w, pmgr, perms);
         } else if act == bedrock_packets::PLAYER_ACTION_START_SNEAK || act == bedrock_packets::PLAYER_ACTION_STOP_SNEAK
             || act == bedrock_packets::PLAYER_ACTION_START_SPRINT || act == bedrock_packets::PLAYER_ACTION_STOP_SPRINT
             || act == bedrock_packets::PLAYER_ACTION_START_SWIM || act == bedrock_packets::PLAYER_ACTION_STOP_SWIM {
@@ -287,6 +290,8 @@ fn handle_single_game_packet(
         } else if body.len >= 13 && body[12] == bedrock_packets::RESPAWN_CLIENT_READY {
             handle_bedrock_respawn(s, peer_idx, pidx, w, pmgr, perms);
         }
+    } else if pk_id == bedrock_packets::PK_SERVERBOUND_LOADING_SCREEN {
+        let _ = handle_bedrock_serverbound_loading_screen(s, peer_idx, body);
     } else if pk_id == bedrock_packets::PK_PACKET_VIOLATION_WARNING {
         let vtype, n1, ok1 = codec::read_zigzag32(body, 0);
         let sev, n2, ok2 = codec::read_zigzag32(body, n1);

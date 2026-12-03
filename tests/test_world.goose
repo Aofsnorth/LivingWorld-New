@@ -7,9 +7,11 @@ namespace test_world;
 import std;
 import os;
 import lw.core.config;
+import lw.core.java_rng;
 import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.gameplay.container;
 import lw.world.chunk;
 import lw.world.terrain;
 import lw.world.light;
@@ -17,6 +19,7 @@ import lw.world.weather;
 import lw.world.hunger;
 import lw.world.persistence;
 import lw.world.world;
+import lw.world.fire;
 import lw.world.randomticks;
 import lw.world.redstone;
 import lw.world.interact;
@@ -35,13 +38,51 @@ fn run_all() {
     test_weather_and_hunger();
     test_randomticks_redstone_and_support();
     test_disabled_random_ticks();
+    test_grass_mycelium_java_rng_and_light();
     test_mobspawn_director();
     test_lwr2_region_and_anvil_roundtrip();
     test_world_ticks_events_and_eviction();
     test_failed_chunk_writes_stay_budgeted_and_loaded();
+    test_safe_spawn_y_resolution();
     test_fluid_flow_mechanics();
     test_dripleaf_and_functional_blocks();
+    test_paletted_section_compaction();
+    test_steelmc_ffi_hardening_and_fallback();
     print("[PASS] test_world");
+}
+
+fn test_grass_mycelium_java_rng_and_light() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26305);
+    assert(w.java_rng.state == java_rng::from_seed(26305).state);
+
+    let _ = world::ensure_chunk(w, 0, 0);
+    world::set_daytime(w, 18000); // midnight -> sky_darkness == 11
+    world::set_block(w, 6, -60, 6, blocks::GRASS_BLOCK);
+    world::set_block(w, 6, -59, 6, blocks::AIR);
+    world::set_block(w, 7, -60, 6, blocks::DIRT);
+    world::set_block(w, 7, -59, 6, blocks::AIR);
+    let _ = world::process_dirty_light(w, 8);
+    assert(randomticks::max_local_raw_brightness(w, 6, -59, 6) == 4);
+
+    // Night-time without block light: 0 w.java_rng draws, no spread.
+    let st_night = w.java_rng.state;
+    var r = rng { 42 };
+    randomticks::tick_block(w, r, 6, -60, 6);
+    assert(w.java_rng.state == st_night);
+
+    // Add torch -> live process_dirty_light lifts brightness >= 9 -> consumes exact 12 w.java_rng draws.
+    world::set_block(w, 6, -59, 5, blocks::TORCH);
+    let _ = world::process_dirty_light(w, 8);
+    assert(randomticks::max_local_raw_brightness(w, 6, -59, 6) >= 9);
+    var jr_ref = w.java_rng;
+    for _ in 4 {
+        let _ = java_rng::next_int(jr_ref, 3);
+        let _ = java_rng::next_int(jr_ref, 5);
+        let _ = java_rng::next_int(jr_ref, 3);
+    }
+    randomticks::tick_block(w, r, 6, -60, 6);
+    assert(w.java_rng.state == jr_ref.state);
 }
 
 fn test_disabled_random_ticks() {
@@ -83,8 +124,8 @@ fn test_terrain_and_chunk() {
         assert(c1.motion_blocking[i] == c2.motion_blocking[i]);
     }
     for i in chunk::BIOME_COUNT {
-        assert(c1.biomes[i] == c2.biomes[i]);
-        assert(c1.biomes[i] < 67);
+        assert(chunk::get_biome_cell(c1, i) == chunk::get_biome_cell(c2, i));
+        assert(chunk::get_biome_cell(c1, i) < 67);
     }
     assert(chunk::non_air_count(c1) > 10000);
 }
@@ -181,15 +222,15 @@ fn test_weather_and_hunger() {
     assert(hunger::eat_item(hs, item::ITEM_COOKED_BEEF));
     assert(hs.food == 18);
 
-    // Hard-mode 50-tick starvation
+    // Hard-mode 80-tick starvation (Vanilla Java 26.3 FoodData.tick)
     var hs_hard = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0, tick_timer: 0 };
     assert(!hunger::can_sprint(hs_hard));
     var dmg_ticks: i32 = 0;
-    for t in 50 {
+    for t in 80 {
         let r2 = hunger::tick(hs_hard, 2.0, 20.0, 3);
         if r2.health_delta < 0.0 { dmg_ticks = (t as i32) + 1; }
     }
-    assert(dmg_ticks == 50);
+    assert(dmg_ticks == 80);
 }
 
 fn test_randomticks_redstone_and_support() {
@@ -223,23 +264,43 @@ fn test_randomticks_redstone_and_support() {
     for _ in 60 { randomticks::tick_block(w, r, 1, 4, 1); }
     assert(world::get_block(w, 1, 4, 1) != wheat0);
 
-    // Random tick: fire extinguishes over repeated random ticks
+    // Fire: vanilla Java 26.3 fire ignores random ticks and extinguishes via scheduled fire::tick_fire_block
     let fire_id = blocks::id_by_name("minecraft:fire");
     assert(fire_id != blocks::AIR);
     world::set_block(w, 2, 4, 10, fire_id);
     for _ in 40 { randomticks::tick_block(w, r, 2, 4, 10); }
+    assert(world::get_block(w, 2, 4, 10) == fire_id);
+    var frng = fire::java_rng_from_seed(3);
+    let frules = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
+    let empty_players: fire::PlayerPos[>..] = [];
+    var ignited_tnt: fire::IgnitedTnt[>..] = [];
+    for _ in 40 {
+        if world::get_block(w, 2, 4, 10) == blocks::AIR { break; }
+        let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, 2, 4, 10, frng, frules, empty_players, ignited_tnt);
+    }
     assert(world::get_block(w, 2, 4, 10) == blocks::AIR);
 
-    // Redstone: torch -> wire -> lamp lights lamp & powers adjacent TNT
+    // Redstone: torch -> wire -> lamp lights lamp & powers adjacent TNT (both unstable=false & unstable=true, ICR-BP11-05)
     world::set_block(w, 5, -60, 5, blocks::REDSTONE_TORCH);
     world::set_block(w, 6, -60, 5, blocks::REDSTONE_WIRE);
     world::set_block(w, 7, -60, 5, blocks::REDSTONE_LAMP);
     world::set_block(w, 6, -60, 6, blocks::TNT);
+    let tnt_u_i = blocks::id_by_state_str("minecraft:tnt[unstable=true]");
+    assert(tnt_u_i >= 0);
+    let tnt_unstable = tnt_u_i as u16;
+    world::set_block(w, 6, -60, 4, tnt_unstable);
     var r_chg: redstone::ChangedBlock[>..] = [];
     var r_tnt: redstone::ChangedBlock[>..] = [];
     let updated = redstone::propagate_collect(w, 5, -60, 5, r_chg, r_tnt);
     assert(updated == 1 && r_chg.len == 2 && world::get_block(w, 7, -60, 5) == blocks::REDSTONE_LAMP_LIT && world::get_block(w, 6, -60, 5) != blocks::REDSTONE_WIRE);
-    assert(r_tnt.len == 1 && r_tnt[0].x == 6 && r_tnt[0].z == 6);
+    assert(r_tnt.len == 2);
+    var saw_std_tnt = false;
+    var saw_uns_tnt = false;
+    for t in r_tnt {
+        if t.x == 6 && t.y == -60 && t.z == 6 && t.state == blocks::TNT { saw_std_tnt = true; }
+        if t.x == 6 && t.y == -60 && t.z == 4 && t.state == tnt_unstable { saw_uns_tnt = true; }
+    }
+    assert(saw_std_tnt && saw_uns_tnt);
 
     // Redstone interact: lever toggle
     let lever_off = blocks::id_by_name("minecraft:lever");
@@ -272,6 +333,45 @@ fn test_randomticks_redstone_and_support() {
         let _ = redstone::tick_scheduled(w);
     }
     assert(world::get_block(w, 9, -60, 10) == blocks::REDSTONE_LAMP);
+
+    // ICR-W13-P07-01: tick_scheduled_with_containers fires persistent dropper on 4-tick schedule
+    // and tick_all_hoppers_with_redstone transfers items between persistent chests.
+    var cstore = container::Store {};
+    let drop_east_i = blocks::id_by_state_str("minecraft:dropper[facing=east,triggered=false]");
+    let rb_id = blocks::id_by_name("minecraft:redstone_block");
+    let iron_id = item::id_by_name("minecraft:iron_ingot");
+    assert(drop_east_i >= 0 && rb_id != blocks::AIR && iron_id != item::ITEM_AIR);
+    world::set_block(w, 20, -60, 10, drop_east_i as u16);
+    world::set_block(w, 21, -60, 10, blocks::CHEST);
+    let did = container::ensure_dispenser(cstore, 20, -60, 10, true);
+    let dst_cid = container::ensure_chest(cstore, 21, -60, 10);
+    assert(did >= 0 && dst_cid >= 0);
+    assert(container::dispenser_set_slot(cstore, did, 0, item::ItemStack { item_id: iron_id, count: 2 }));
+    cstore.dirty = false;
+    world::set_block(w, 19, -60, 10, rb_id);
+    let _ = redstone::propagate_from(w, 19, -60, 10);
+    for _ in 4 {
+        world::tick(w);
+        let _ = redstone::tick_scheduled_with_containers(w, cstore);
+    }
+    assert(cstore.dirty);
+    assert(container::dispenser_get_slot(cstore, did, 0).count == 1);
+    assert(cstore.chests[dst_cid].slots[0].item_id == iron_id);
+    assert(cstore.chests[dst_cid].slots[0].count == 1);
+
+    let hop_down_i = blocks::id_by_state_str("minecraft:hopper[enabled=true,facing=down]");
+    assert(hop_down_i >= 0);
+    world::set_block(w, 24, -58, 10, blocks::CHEST);
+    world::set_block(w, 24, -59, 10, hop_down_i as u16);
+    world::set_block(w, 24, -60, 10, blocks::CHEST);
+    let hsrc = container::ensure_chest(cstore, 24, -58, 10);
+    let hid = container::ensure_hopper(cstore, 24, -59, 10);
+    let hdst = container::ensure_chest(cstore, 24, -60, 10);
+    assert(hsrc >= 0 && hid >= 0 && hdst >= 0);
+    cstore.chests[hsrc].slots[0] = item::ItemStack { item_id: iron_id, count: 3 };
+    let moved_h = redstone::tick_all_hoppers_with_redstone(w, cstore);
+    assert(moved_h >= 1);
+    assert(cstore.chests[hsrc].slots[0].count == 2);
 
     // Support cascade: breaking stone under torch pops torch with exact coords
     world::set_block(w, 10, 4, 10, blocks::STONE);
@@ -433,7 +533,7 @@ fn test_lwr2_region_and_anvil_roundtrip() {
     chunk::clear_blocks(v6_src);
     chunk::fill_biomes(v6_src, terrain::BIOME_PLAINS);
     // Section 0 (Y=-64..-49): uniform non-air section (mode 0 -> 3 bytes)
-    v6_src.block_secs[0] = chunk::encode_uniform_block(blocks::STONE);
+    chunk::set_section_uniform_block(v6_src, 0, blocks::STONE);
     // Section 1 (Y=-48..-33): paletted section (mode 1, 3 unique blocks)
     chunk::set_block(v6_src, 0, -48, 0, blocks::DIRT);
     chunk::set_block(v6_src, 1, -48, 0, blocks::GRASS_BLOCK);
@@ -444,10 +544,8 @@ fn test_lwr2_region_and_anvil_roundtrip() {
         chunk::set_block_idx(v6_src, sec2_base + j, (j + 1) as u16);
     }
     // Uniform biome in section 0 (DESERT), mixed biome in section 1 (PLAINS + DESERT)
-    for j in 64 {
-        v6_src.biomes[j] = terrain::BIOME_DESERT;
-    }
-    v6_src.biomes[64 + 17] = terrain::BIOME_DESERT;
+    chunk::set_section_uniform_biome(v6_src, 0, terrain::BIOME_DESERT);
+    chunk::set_biome_cell(v6_src, 64 + 17, terrain::BIOME_DESERT);
 
     var raw_v6: u8[>..] = [];
     var raw_v5: u8[>..] = [];
@@ -471,8 +569,8 @@ fn test_lwr2_region_and_anvil_roundtrip() {
         assert(chunk::get_block_idx(dec_v6, sec2_base + j) == ((j + 1) as u16));
     }
     assert(chunk::get_block_idx(dec_v6, sec2_base + 300) == blocks::AIR);
-    assert(dec_v6.biomes[0] == terrain::BIOME_DESERT && dec_v6.biomes[63] == terrain::BIOME_DESERT);
-    assert(dec_v6.biomes[64] == terrain::BIOME_PLAINS && dec_v6.biomes[64 + 17] == terrain::BIOME_DESERT);
+    assert(chunk::get_biome_cell(dec_v6, 0) == terrain::BIOME_DESERT && chunk::get_biome_cell(dec_v6, 63) == terrain::BIOME_DESERT);
+    assert(chunk::get_biome_cell(dec_v6, 64) == terrain::BIOME_PLAINS && chunk::get_biome_cell(dec_v6, 64 + 17) == terrain::BIOME_DESERT);
 
     // Legacy v5 backward compatibility through unified decode_chunk & decode_chunk_lwr2_at
     var dec_v5 = chunk::Chunk {};
@@ -480,7 +578,7 @@ fn test_lwr2_region_and_anvil_roundtrip() {
     assert(chunk::get_block(dec_v5, 8, -56, 8) == blocks::STONE);
     assert(chunk::get_block(dec_v5, 2, -48, 0) == blocks::DIAMOND_ORE);
     assert(chunk::get_block_idx(dec_v5, sec2_base + 299) == 300);
-    assert(dec_v5.biomes[0] == terrain::BIOME_DESERT && dec_v5.biomes[64 + 17] == terrain::BIOME_DESERT);
+    assert(chunk::get_biome_cell(dec_v5, 0) == terrain::BIOME_DESERT && chunk::get_biome_cell(dec_v5, 64 + 17) == terrain::BIOME_DESERT);
     var dec_v5_lwr = chunk::Chunk {};
     assert(persistence::decode_chunk_lwr2_at(raw_v5, 7, -4, dec_v5_lwr));
     assert(chunk::get_block(dec_v5_lwr, 8, -56, 8) == blocks::STONE);
@@ -859,4 +957,406 @@ fn test_dripleaf_and_functional_blocks() {
 
     let w_jt, w_bt, _, w_ok = interact::workstation_menu_info("minecraft:anvil");
     assert(w_ok && w_jt == 8 && w_bt == 5);
+}
+
+fn test_steelmc_ffi_hardening_and_fallback() {
+    terrain::steel_reset_health_state();
+
+    // 1. Timeout bounds check
+    let t_ns = terrain::steel_timeout_ns();
+    assert(t_ns >= terrain::STEEL_MIN_TIMEOUT_NS && t_ns <= terrain::STEEL_MAX_TIMEOUT_NS);
+
+    // 2. Circuit breaker transitions: closed -> 2 failures (still closed) -> 3rd failure (open 30s)
+    let base_ns: i64 = 1000000000000;
+    assert(!terrain::steel_circuit_is_open_at(base_ns));
+    terrain::steel_record_failure_at(base_ns, false);
+    assert(!terrain::steel_circuit_is_open_at(base_ns + 1));
+    assert(terrain::steel_circuit_trip_count() == 0);
+    terrain::steel_record_failure_at(base_ns + 10, false);
+    assert(!terrain::steel_circuit_is_open_at(base_ns + 11));
+    assert(terrain::steel_circuit_trip_count() == 0);
+    terrain::steel_record_failure_at(base_ns + 20, false);
+    assert(terrain::steel_circuit_trip_count() == 1);
+    assert(terrain::steel_failure_count() == 3);
+    assert(terrain::steel_timeout_count() == 0);
+    assert(terrain::steel_circuit_is_open_at(base_ns + 20 + terrain::STEEL_COOLDOWN_NS - 1));
+    assert(!terrain::steel_circuit_is_open_at(base_ns + 20 + terrain::STEEL_COOLDOWN_NS));
+
+    // 3. Hard timeout immediately trips circuit with exponential backoff (60s -> 120s -> 240s -> 300s)
+    let t_half = base_ns + 20 + terrain::STEEL_COOLDOWN_NS;
+    terrain::steel_record_failure_at(t_half, true);
+    assert(terrain::steel_circuit_trip_count() == 2);
+    assert(terrain::steel_timeout_count() == 1);
+    assert(terrain::steel_circuit_is_open_at(t_half + terrain::STEEL_COOLDOWN_NS * 2 - 1));
+    assert(!terrain::steel_circuit_is_open_at(t_half + terrain::STEEL_COOLDOWN_NS * 2));
+    assert(terrain::steel_cooldown_for_trip(1) == terrain::STEEL_COOLDOWN_NS);
+    assert(terrain::steel_cooldown_for_trip(2) == terrain::STEEL_COOLDOWN_NS * 2);
+    assert(terrain::steel_cooldown_for_trip(3) == terrain::STEEL_COOLDOWN_NS * 4);
+    assert(terrain::steel_cooldown_for_trip(4) == terrain::STEEL_COOLDOWN_NS * 8);
+    assert(terrain::steel_cooldown_for_trip(5) == terrain::STEEL_MAX_COOLDOWN_NS);
+
+    // 4. Success resets failure streak, trip count, and open deadline
+    terrain::steel_record_success();
+    assert(!terrain::steel_circuit_is_open_at(t_half + 1));
+    assert(terrain::steel_circuit_trip_count() == 0);
+
+    // 5. Decoded buffer validator: rejects partial/short, all-air floor, invalid biome, invalid block state
+    var short_blks: u16[16] = [blocks::BEDROCK; 16];
+    var short_bio:  u8[16]  = [terrain::BIOME_PLAINS; 16];
+    assert(!terrain::steel_validate_decoded_chunk(short_blks, short_bio));
+
+    var val_blks: u16[98304] = [0; 98304];
+    var val_bio:  u8[1536]   = [terrain::BIOME_PLAINS; 1536];
+    assert(!terrain::steel_validate_decoded_chunk(val_blks, val_bio));
+    val_blks[0] = blocks::BEDROCK;
+    assert(terrain::steel_validate_decoded_chunk(val_blks, val_bio));
+    val_bio[500] = 67;
+    assert(!terrain::steel_validate_decoded_chunk(val_blks, val_bio));
+    val_bio[500] = terrain::BIOME_PLAINS;
+    val_blks[1000] = terrain::STEEL_BLOCK_STATE_LIMIT;
+    assert(!terrain::steel_validate_decoded_chunk(val_blks, val_bio));
+    val_blks[1000] = blocks::STONE;
+    assert(terrain::steel_validate_decoded_chunk(val_blks, val_bio));
+
+    // 6. C FFI undersized-slice & null-handle guards: return false and zero buffers without crashing
+    assert(!blocks::steel_generate_chunk(0, 0, short_blks, short_bio));
+    assert(short_blks[0] == 0 && short_bio[0] == 0);
+    short_blks[0] = blocks::BEDROCK;
+    short_bio[0] = terrain::BIOME_PLAINS;
+    assert(!blocks::steel_ctx_generate_chunk(0, 0, 0, short_blks, short_bio));
+    assert(short_blks[0] == 0 && short_bio[0] == 0);
+
+    // 7. Open circuit forces deterministic pure-Goose fallback identical to generate_overworld_fallback
+    //    for both global `generate_overworld` and per-worker `generate_overworld_with_ctx`.
+    let b_before = chunk::pool_active_block_sections();
+    let bio_before = chunk::pool_active_biome_sections();
+    terrain::steel_reset_health_state();
+    terrain::steel_record_failure_at(clock_ns(), true);
+    assert(terrain::steel_circuit_is_open());
+    assert(terrain::worldgen_backend_name() == "pure-goose-fallback");
+
+    var c_open = chunk::Chunk {};
+    var c_ctx = chunk::Chunk {};
+    var c_ref = chunk::Chunk {};
+    terrain::generate_overworld(c_open, 123456, 3, -2);
+    assert(!terrain::generate_overworld_with_ctx(c_ctx, 1, 123456, 3, -2));
+    terrain::generate_overworld_fallback(c_ref, 123456, 3, -2);
+    assert(c_open.generated && c_ctx.generated && c_ref.generated);
+    assert(terrain::steel_fallback_count() >= 2);
+    for i in 256 {
+        assert(c_open.heightmap[i] == c_ref.heightmap[i]);
+        assert(c_open.motion_blocking[i] == c_ref.motion_blocking[i]);
+        assert(c_ctx.heightmap[i] == c_ref.heightmap[i]);
+        assert(c_ctx.motion_blocking[i] == c_ref.motion_blocking[i]);
+    }
+    for i in chunk::BIOME_COUNT {
+        assert(chunk::get_biome_cell(c_open, i) == chunk::get_biome_cell(c_ref, i));
+        assert(chunk::get_biome_cell(c_ctx, i) == chunk::get_biome_cell(c_ref, i));
+    }
+    for ly in 16 {
+        assert(chunk::get_block(c_open, 5, -64 + (ly as i32), 9) == chunk::get_block(c_ref, 5, -64 + (ly as i32), 9));
+        assert(chunk::get_block(c_ctx, 5, -64 + (ly as i32), 9) == chunk::get_block(c_ref, 5, -64 + (ly as i32), 9));
+    }
+    chunk::release_sections(c_open);
+    chunk::release_sections(c_ctx);
+    chunk::release_sections(c_ref);
+    assert(chunk::pool_active_block_sections() == b_before);
+    assert(chunk::pool_active_biome_sections() == bio_before);
+
+    // Restore clean health state for subsequent tests
+    terrain::steel_reset_health_state();
+}
+
+fn test_paletted_section_compaction() {
+    let b4_0 = chunk::pool_active_block4_sections();
+    let b8_0 = chunk::pool_active_block8_sections();
+    let b16_0 = chunk::pool_active_block16_sections();
+    let sky_0 = chunk::pool_active_sky_sections();
+    let blk_0 = chunk::pool_active_blk_sections();
+    let bio_0 = chunk::pool_active_biome_sections();
+
+    var c = chunk::Chunk {};
+    assert(chunk::chunk_memory_bytes(c) == chunk::CHUNK_HEADER_BYTES);
+    assert(chunk::section_block_tier(c, 0) == -1);
+    assert(chunk::non_air_count(c) == 0);
+    assert(c.non_empty_mask == 0);
+
+    // 1. Uniform -> Tier4 (<= 16 unique states)
+    for i in 15 {
+        chunk::set_block_idx(c, i, (i + 1) as u16);
+    }
+    assert(chunk::section_block_tier(c, 0) == chunk::BLOCK_TIER_4);
+    assert(chunk::pool_active_block4_sections() == b4_0 + 1);
+    assert(chunk::section_non_air(c, 0) == 15);
+    assert((c.non_empty_mask & 1) == 1);
+    for i in 15 {
+        assert(chunk::get_block_idx(c, i) == ((i + 1) as u16));
+    }
+    assert(chunk::get_block_idx(c, 15) == blocks::AIR);
+
+    // 2. Tier4 -> Tier8 promotion (17th unique state)
+    chunk::set_block_idx(c, 15, 16);
+    assert(chunk::section_block_tier(c, 0) == chunk::BLOCK_TIER_8);
+    assert(chunk::pool_active_block4_sections() == b4_0);
+    assert(chunk::pool_active_block8_sections() == b8_0 + 1);
+    for i in 16 {
+        assert(chunk::get_block_idx(c, i) == ((i + 1) as u16));
+    }
+
+    // 3. Tier8 -> Tier16 promotion (> 256 unique states)
+    for i in 16..270 {
+        chunk::set_block_idx(c, i, (i + 1) as u16);
+    }
+    assert(chunk::section_block_tier(c, 0) == chunk::BLOCK_TIER_16);
+    assert(chunk::pool_active_block8_sections() == b8_0);
+    assert(chunk::pool_active_block16_sections() == b16_0 + 1);
+    assert(chunk::section_non_air(c, 0) == 270);
+    for i in 270 {
+        assert(chunk::get_block_idx(c, i) == ((i + 1) as u16));
+    }
+
+    // 4. Demotion Tier16 -> Tier8 -> Tier4 -> Uniform via compact_block_sections
+    for i in 20..270 {
+        chunk::set_block_idx(c, i, blocks::AIR);
+    }
+    chunk::compact_block_sections(c);
+    assert(chunk::section_block_tier(c, 0) == chunk::BLOCK_TIER_8);
+    assert(chunk::pool_active_block16_sections() == b16_0);
+    assert(chunk::pool_active_block8_sections() == b8_0 + 1);
+    assert(chunk::section_non_air(c, 0) == 20);
+
+    for i in 5..20 {
+        chunk::set_block_idx(c, i, blocks::AIR);
+    }
+    chunk::compact_block_sections(c);
+    assert(chunk::section_block_tier(c, 0) == chunk::BLOCK_TIER_4);
+    assert(chunk::pool_active_block8_sections() == b8_0);
+    assert(chunk::pool_active_block4_sections() == b4_0 + 1);
+    assert(chunk::section_non_air(c, 0) == 5);
+
+    for i in 5 {
+        chunk::set_block_idx(c, i, blocks::AIR);
+    }
+    chunk::compact_block_sections(c);
+    assert(chunk::section_block_tier(c, 0) == -1);
+    assert(chunk::pool_active_block4_sections() == b4_0);
+    assert(chunk::section_non_air(c, 0) == 0);
+    assert(c.non_empty_mask == 0);
+
+    // 5. Fluid counter tracking
+    chunk::set_block(c, 2, -64, 2, blocks::WATER);
+    assert(chunk::section_fluid_count(c, 0) == 1);
+    chunk::set_block(c, 2, -64, 2, blocks::AIR);
+    assert(chunk::section_fluid_count(c, 0) == 0);
+
+    // 6. Split 4-bit sky/block light pools (even & odd nibble offsets + independent compaction)
+    assert(!chunk::section_has_block_light(c, 4));
+    chunk::set_sky_light_idx(c, 4 * 4096 + 0, 7);
+    chunk::set_sky_light_idx(c, 4 * 4096 + 1, 11);
+    assert(chunk::pool_active_sky_sections() == sky_0 + 1);
+    assert(chunk::pool_active_blk_sections() == blk_0);
+    assert(!chunk::section_has_block_light(c, 4));
+    assert(chunk::get_sky_light_idx(c, 4 * 4096 + 0) == 7);
+    assert(chunk::get_sky_light_idx(c, 4 * 4096 + 1) == 11);
+    assert(chunk::get_sky_light_idx(c, 4 * 4096 + 2) == 15);
+    assert(chunk::get_block_light_idx(c, 4 * 4096 + 0) == 0);
+
+    chunk::set_block_light_idx(c, 4 * 4096 + 0, 14);
+    chunk::set_block_light_idx(c, 4 * 4096 + 1, 9);
+    assert(chunk::pool_active_blk_sections() == blk_0 + 1);
+    assert(chunk::section_has_block_light(c, 4));
+    assert(chunk::get_light_idx(c, 4 * 4096 + 0) == ((7 << 4) | 14));
+    assert(chunk::get_light_idx(c, 4 * 4096 + 1) == ((11 << 4) | 9));
+
+    chunk::clear_block_light(c);
+    assert(chunk::pool_active_blk_sections() == blk_0);
+    assert(!chunk::section_has_block_light(c, 4));
+    chunk::set_section_sky_light(c, 4, 15);
+    assert(chunk::pool_active_sky_sections() == sky_0);
+
+    // 7. Pooled 64B biome sections + compaction
+    chunk::set_biome_sec_cell(c, 3, 5, terrain::BIOME_DESERT);
+    assert(chunk::pool_active_biome_sections() == bio_0 + 1);
+    assert(chunk::get_biome_sec_cell(c, 3, 5) == terrain::BIOME_DESERT);
+    assert(chunk::get_biome_sec_cell(c, 3, 6) == chunk::BIOME_PLAINS);
+    chunk::set_biome_sec_cell(c, 3, 5, chunk::BIOME_PLAINS);
+    chunk::compact_biome_sections(c);
+    assert(chunk::pool_active_biome_sections() == bio_0);
+
+    chunk::release_sections(c);
+    assert(chunk::pool_active_block_sections() == b4_0 + b8_0 + b16_0);
+    assert(chunk::pool_active_light_sections() == sky_0 + blk_0);
+    assert(chunk::pool_active_biome_sections() == bio_0);
+
+    // 8. Live generated chunk memory verification (Superflat & Overworld)
+    var sf = chunk::Chunk {};
+    terrain::generate_superflat(sf, 0, 0);
+    light::recompute_all(sf);
+    let sf_bytes = chunk::chunk_memory_bytes(sf);
+    assert(sf_bytes < 10000);
+    chunk::release_sections(sf);
+
+    var ow = chunk::Chunk {};
+    terrain::generate_overworld(ow, 42, 0, 0);
+    light::recompute_all(ow);
+    let ow_bytes = chunk::chunk_memory_bytes(ow);
+    // Must be dramatically smaller than legacy ~105 KiB typical Overworld footprint
+    assert(ow_bytes > 10000 && ow_bytes < 75000);
+    chunk::release_sections(ow);
+
+    assert(chunk::pool_active_block_sections() == b4_0 + b8_0 + b16_0);
+    assert(chunk::pool_active_light_sections() == sky_0 + blk_0);
+    assert(chunk::pool_active_biome_sections() == bio_0);
+}
+
+fn clear_column(w: world::World&, x: i32, z: i32) {
+    var y = chunk::MIN_Y;
+    while y <= chunk::MAX_Y {
+        world::set_block(w, x, y, z, blocks::AIR);
+        y++;
+    }
+}
+
+fn fill_column(w: world::World&, x: i32, z: i32, y_lo: i32, y_hi: i32, state: u16) {
+    var y = y_lo;
+    while y <= y_hi {
+        world::set_block(w, x, y, z, state);
+        y++;
+    }
+}
+
+fn test_safe_spawn_y_resolution() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 4242);
+    let _ = world::ensure_chunk(w, 0, 0);
+
+    // 1. Void column: all AIR from -64..319 must never return a safe spawn Y;
+    //    safe_respawn_y must clamp out-of-bounds fallbacks into [-63.0, 318.0].
+    clear_column(w, 1, 1);
+    let _, ok_void = world::resolve_safe_spawn_y(w, 1, 1);
+    assert(!ok_void);
+    assert(world::safe_respawn_y(w, 1, 1, -100.0) == -63.0);
+    assert(world::safe_respawn_y(w, 1, 1, 400.0) == 318.0);
+    assert(world::safe_respawn_y(w, 1, 1, 64.0) == 64.0);
+
+    // 2. Solid pillar from -64..319: must reject (never spawn at Y=320 out of bounds or suffocate).
+    fill_column(w, 2, 1, chunk::MIN_Y, chunk::MAX_Y, blocks::STONE);
+    let _, ok_pillar = world::resolve_safe_spawn_y(w, 2, 1);
+    assert(!ok_pillar);
+
+    // 3. Heightmap bounds:
+    //    (a) Lower bound: solid bedrock at Y=-64 with 2 air blocks (-63, -62) -> Y=-63.0.
+    clear_column(w, 3, 1);
+    world::set_block(w, 3, chunk::MIN_Y, 1, blocks::BEDROCK);
+    let y_lo, ok_lo = world::resolve_safe_spawn_y(w, 3, 1);
+    assert(ok_lo && y_lo == -63.0);
+
+    //    (b) Upper bound valid: solid stone up to Y=317, air at 318..319 -> Y=318.0.
+    fill_column(w, 4, 1, chunk::MIN_Y, chunk::MAX_Y - 2, blocks::STONE);
+    world::set_block(w, 4, chunk::MAX_Y - 1, 1, blocks::AIR);
+    world::set_block(w, 4, chunk::MAX_Y, 1, blocks::AIR);
+    let y_hi, ok_hi = world::resolve_safe_spawn_y(w, 4, 1);
+    assert(ok_hi && y_hi == 318.0);
+    // Bedrock eye height at upper bound stays within world head block Y=319.
+    let eye_hi = world::spawn_feet_to_eye_y(y_hi);
+    assert(floor(eye_hi) as i32 == chunk::MAX_Y);
+
+    //    (c) Upper bound overflow: solid stone up to Y=318, air only at 319 -> rejected.
+    fill_column(w, 5, 1, chunk::MIN_Y, chunk::MAX_Y - 1, blocks::STONE);
+    world::set_block(w, 5, chunk::MAX_Y, 1, blocks::AIR);
+    let _, ok_over = world::resolve_safe_spawn_y(w, 5, 1);
+    assert(!ok_over);
+
+    // 4. Water, lava, and hazardous surfaces/clearance (isolated columns so water/lava never react):
+    //    (a) Open water column -> rejected.
+    clear_column(w, 1, 5);
+    fill_column(w, 1, 5, chunk::MIN_Y, 50, blocks::STONE);
+    fill_column(w, 1, 5, 51, 62, blocks::WATER);
+    let _, ok_water = world::resolve_safe_spawn_y(w, 1, 5);
+    assert(!ok_water);
+
+    //    (b) Lava pool on solid ground -> rejected.
+    clear_column(w, 4, 5);
+    fill_column(w, 4, 5, chunk::MIN_Y, 60, blocks::STONE);
+    world::set_block(w, 4, 61, 5, blocks::LAVA);
+    let _, ok_lava = world::resolve_safe_spawn_y(w, 4, 5);
+    assert(!ok_lava);
+
+    //    (c) Lava at head height (ground=60, feet=61 AIR, head=62 LAVA) -> rejected.
+    clear_column(w, 7, 5);
+    fill_column(w, 7, 5, chunk::MIN_Y, 60, blocks::STONE);
+    world::set_block(w, 7, 62, 5, blocks::LAVA);
+    let _, ok_head_lava = world::resolve_safe_spawn_y(w, 7, 5);
+    assert(!ok_head_lava);
+
+    //    (d) Magma block, ice, cactus surfaces -> rejected.
+    clear_column(w, 10, 5);
+    fill_column(w, 10, 5, chunk::MIN_Y, 59, blocks::STONE);
+    world::set_block(w, 10, 60, 5, blocks::MAGMA_BLOCK);
+    let _, ok_magma = world::resolve_safe_spawn_y(w, 10, 5);
+    assert(!ok_magma);
+    world::set_block(w, 10, 60, 5, blocks::ICE);
+    let _, ok_ice = world::resolve_safe_spawn_y(w, 10, 5);
+    assert(!ok_ice);
+    world::set_block(w, 10, 60, 5, blocks::CACTUS);
+    let _, ok_cactus = world::resolve_safe_spawn_y(w, 10, 5);
+    assert(!ok_cactus);
+
+    //    (e) Fire at feet height -> rejected.
+    clear_column(w, 13, 5);
+    fill_column(w, 13, 5, chunk::MIN_Y, 60, blocks::STONE);
+    let fire_id = blocks::id_by_name("minecraft:fire");
+    world::set_block(w, 13, 61, 5, fire_id);
+    let _, ok_fire = world::resolve_safe_spawn_y(w, 13, 5);
+    assert(!ok_fire);
+
+    //    (f) Passable non-solid foliage (short grass) at feet height on grass block -> accepted.
+    clear_column(w, 1, 9);
+    world::set_block(w, 1, 60, 9, blocks::GRASS_BLOCK);
+    world::set_block(w, 1, 61, 9, blocks::SHORT_GRASS);
+    let y_grass, ok_grass = world::resolve_safe_spawn_y(w, 1, 9);
+    assert(ok_grass && y_grass == 61.0);
+
+    // 5. Roofed cavern (suffocation prevention):
+    //    Solid column up to MAX_Y=319 with a 1-block pocket at Y=100 (must skip)
+    //    and a 2-block-tall cavern at Y=65..66 above stone floor Y=64 -> resolves to Y=65.0.
+    fill_column(w, 4, 9, chunk::MIN_Y, chunk::MAX_Y, blocks::STONE);
+    world::set_block(w, 4, 100, 9, blocks::AIR);
+    world::set_block(w, 4, 65, 9, blocks::AIR);
+    world::set_block(w, 4, 66, 9, blocks::AIR);
+    let y_cav, ok_cav = world::resolve_safe_spawn_y(w, 4, 9);
+    assert(ok_cav && y_cav == 65.0);
+    assert(world::safe_respawn_y(w, 4, 9, 120.0) == 65.0);
+
+    //    Roofed cavern with lava sitting on top of the roof (Y=91) -> skips lava roof, lands at Y=51.0.
+    clear_column(w, 7, 9);
+    fill_column(w, 7, 9, chunk::MIN_Y, 50, blocks::STONE);
+    fill_column(w, 7, 9, 53, 90, blocks::STONE);
+    world::set_block(w, 7, 91, 9, blocks::LAVA);
+    let y_lcav, ok_lcav = world::resolve_safe_spawn_y(w, 7, 9);
+    assert(ok_lcav && y_lcav == 51.0);
+
+    // 6. Bedrock eye-height / Java feet-offset roundtrip consistency.
+    let samples: f64[4] = [-63.0, -60.0, 64.0, 318.0];
+    for i in 4 {
+        let fy = samples[i];
+        let ey = world::spawn_feet_to_eye_y(fy);
+        let back = world::spawn_eye_to_feet_y(ey);
+        let diff = if back >= fy { back - fy } else { fy - back };
+        assert(diff < 0.000001);
+        assert((floor(ey) as i32) == (floor(fy) as i32) + 1);
+    }
+
+    // 7. Determinism & safety invariants on Overworld find_safe_spawn.
+    var ow1 = world::World {};
+    var ow2 = world::World {};
+    let ow_cfg = config::WorldConfig { world_type: "normal", persistence: false };
+    world::init(ow1, ow_cfg, 777777);
+    world::init(ow2, ow_cfg, 777777);
+    let sx1, sy1, sz1 = world::find_safe_spawn(ow1);
+    let sx2, sy2, sz2 = world::find_safe_spawn(ow2);
+    assert(sx1 == sx2 && sy1 == sy2 && sz1 == sz2);
+    assert(sy1 >= world::SPAWN_MIN_FEET_Y && sy1 <= world::SPAWN_MAX_FEET_Y);
+    let gy = (floor(sy1) as i32) - 1;
+    assert(world::is_safe_spawn_standing_spot_dim(ow1, world::DIM_OVERWORLD, sx1, gy, sz1));
 }

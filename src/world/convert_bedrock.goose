@@ -1,4 +1,9 @@
 // Bedrock 26.66 (1.26.66 / Protocol 2225) LevelDB key encoding, level.dat header, and cross-edition metadata bridge.
+//
+// Public invariants:
+// - LevelDB chunk keys are 9/10 bytes for Overworld (`dim_id == 0`) and 13/14 bytes for Nether/End (`dim_id != 0`).
+// - `decode_leveldat_header` strictly validates `storage_version == BEDROCK_LEVELDAT_STORAGE_VERSION (10)`,
+//   non-negative `payload_len`, and `8 + payload_len <= raw.len`.
 namespace worldconvert_bedrock;
 
 import std;

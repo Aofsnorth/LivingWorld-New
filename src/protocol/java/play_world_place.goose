@@ -21,10 +21,25 @@ const FURNACE_CONTENT_SLOT_COUNT: i32 = 39; // 3 furnace + 27 main + 9 hotbar
 
 fn within_block_interact_reach(p: player::Player&, bx: i32, by: i32, bz: i32) -> bool {
     let eye_off = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
-    let dx = (bx + 0.5) - p.x;
-    let dy = (by + 0.5) - (p.y + eye_off);
-    let dz = (bz + 0.5) - p.z;
-    return dx * dx + dy * dy + dz * dz <= 36.0;
+    let ex = p.x;
+    let ey = p.y + eye_off;
+    let ez = p.z;
+    let min_x = bx as f64;
+    let max_x = (bx + 1) as f64;
+    let min_y = by as f64;
+    let max_y = (by + 1) as f64;
+    let min_z = bz as f64;
+    let max_z = (bz + 1) as f64;
+    let cx = if ex < min_x { min_x } else if ex > max_x { max_x } else { ex };
+    let cy = if ey < min_y { min_y } else if ey > max_y { max_y } else { ey };
+    let cz = if ez < min_z { min_z } else if ez > max_z { max_z } else { ez };
+    let dx = cx - ex;
+    let dy = cy - ey;
+    let dz = cz - ez;
+    // Vanilla Java 26.3 ServerPlayer.canInteractWithBlock(pos, 1.0):
+    // Creative BLOCK_INTERACTION_RANGE (5.0) + 1.0 = 6.0; Survival (4.5) + 1.0 = 5.5.
+    let max_range = if p.gamemode == GM_CREATIVE { 6.0 } else { 5.5 };
+    return dx * dx + dy * dy + dz * dz < max_range * max_range;
 }
 
 fn next_container_window_id(c: JavaConn&) -> i32 {
@@ -208,6 +223,15 @@ fn place_java_block(
     containers: container::Store&,
 ) {
     if slot < 0 || slot >= player::HOTBAR_SIZE { return; }
+    let gm = pmgr.players[c.player_idx].gamemode;
+    if gm == GM_SPECTATOR || gm == GM_ADVENTURE {
+        reject_java_placement(c, w, pmgr, bx, by, bz, bx, by, bz, false, 0, 0, 0);
+        return;
+    }
+    if face < 0 || face > 5 {
+        reject_java_placement(c, w, pmgr, bx, by, bz, bx, by, bz, false, 0, 0, 0);
+        return;
+    }
     let held = pmgr.players[c.player_idx].inventory[slot];
     let base_place = if !item::is_empty(held) { item::props(held.item_id).places_block } else { blocks::AIR };
     if base_place == blocks::AIR { return; }

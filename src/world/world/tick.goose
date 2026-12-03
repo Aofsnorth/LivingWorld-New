@@ -1,4 +1,8 @@
 // World Manager time/day-night cycle, weather/sleep helpers, and main world tick loop.
+//
+// Public invariants:
+// - `set_daytime` normalizes `daytime` into `[0..DAY_LENGTH_TICKS - 1]`; `sky_darkness` returns bounded `[0..11]`.
+// - `is_simulation_paused` holds iff `tick_frozen && tick_step_remaining <= 0`; `skip_night_sleep` is a no-op outside valid sleep windows.
 namespace world;
 
 import std;
@@ -141,7 +145,7 @@ fn tick_budgeted(w: World&, max_scheduled: i32, max_light_chunks: i32) {
     // Relight up to max_light_chunks dirty chunks (and incremental block-light edits) per tick
     // so rapid block edits or explosions spread lighting smoothly within the 50ms budget.
     if max_light_chunks > 0 && w.chunks.len > 0 && (w.pending_light_edits.len > 0 || w.dirty_light.len > 0) {
-        let _ = process_dirty_light(w, max_light_chunks);
+        let _ = process_dirty_light_budgeted(w, max_light_chunks, LIGHT_EDIT_BUDGET_NS);
     }
 }
 

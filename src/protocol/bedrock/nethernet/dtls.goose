@@ -1,8 +1,14 @@
 // Pure-Goose DTLS 1.2 Record Layer, AES-128-GCM Crypto, Key Derivation, and Reliable Transport
 // Cipher suite: TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 (0xC02B) on secp384r1 (P-384).
+//
+// Invariants:
+// - `g_dtls` grows lazily up to `NN_MAX_PEERS` via `dtls_ensure_slot`; idle servers allocate 0 sessions.
+// - Handshake state advances `INIT (0) -> HELLO_SENT (1) -> CCS_RX (2) -> ESTABLISHED (3)` with
+//   bounded buffers (`DTLS_TRANSCRIPT_CAP = 12288`, `DTLS_FLIGHT4_CAP = 4096`, `DTLS_REASM_CAP = 4096`).
 namespace bedrock_proto;
 
 import std;
+import os;
 import binary;
 import core.net;
 import core.auth;
@@ -103,12 +109,16 @@ struct DtlsSession {
 }
 
 // Lazily grown per active NetherNet peer slot so idle servers allocate 0 bytes.
-var g_dtls: DtlsSession[>..] = [];
+var g_dtls:      DtlsSession[>..]  = [];
+var g_sctp_retx: SctpRetxRing[>..] = [];
 
 fn dtls_ensure_slot(slot: i64) -> bool {
     if slot < 0 || slot >= NN_MAX_PEERS { return false; }
     while g_dtls.len <= slot {
         g_dtls.push(DtlsSession {});
+    }
+    while g_sctp_retx.len <= slot {
+        g_sctp_retx.push(SctpRetxRing {});
     }
     return true;
 }
@@ -116,6 +126,10 @@ fn dtls_ensure_slot(slot: i64) -> bool {
 fn dtls_reset_slot(slot: i64) {
     if slot >= 0 && slot < g_dtls.len {
         g_dtls[slot] = DtlsSession {};
+    }
+    if slot >= 0 && slot < g_sctp_retx.len {
+        var dummy = SctpAssoc {};
+        sctp_retx_reset(g_sctp_retx[slot], dummy);
     }
 }
 
@@ -324,9 +338,14 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
     let dst_port = g_dtls[nn_slot].sctp_dst_port;
     // NetherNet drops the RakNet 0xFE GamePacket batch prefix; strip it when callers pass 0xFE-wrapped batches.
     let wire = if payload.len > 1 && payload[0] == RAK_GAME_BATCH_PREFIX { payload[1..] } else { payload };
+    let now_ns = time_ns();
     if wire.len == 0 {
         var sctp_pkt: u8[>..] = [];
+        let seg_tsn = g_dtls[nn_slot].sctp.local_tsn;
         if sctp_build_data_packet(g_dtls[nn_slot].sctp, src_port, dst_port, true, 0, wire, sctp_pkt) {
+            if nn_slot < g_sctp_retx.len {
+                let _ = sctp_retx_record(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, seg_tsn, sctp_pkt, now_ns);
+            }
             var dtls_pkt: u8[>..] = [];
             if dtls_encrypt_app_data(g_dtls[nn_slot], sctp_pkt, dtls_pkt) {
                 let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, dtls_pkt);
@@ -347,7 +366,11 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
         };
         let remaining = (total_segs - 1 - seg_idx) as u8;
         var sctp_pkt: u8[>..] = [];
+        let seg_tsn = g_dtls[nn_slot].sctp.local_tsn;
         if sctp_build_data_packet(g_dtls[nn_slot].sctp, src_port, dst_port, true, remaining, wire[pos..end], sctp_pkt) {
+            if nn_slot < g_sctp_retx.len {
+                let _ = sctp_retx_record(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, seg_tsn, sctp_pkt, now_ns);
+            }
             var dtls_pkt: u8[>..] = [];
             if dtls_encrypt_app_data(g_dtls[nn_slot], sctp_pkt, dtls_pkt) {
                 let _ = net::udp_sendto(s.udp_fd, s.peers[peer_idx].host, s.peers[peer_idx].port, dtls_pkt);
@@ -355,5 +378,48 @@ fn dtls_send_nethernet_reliable(s: Server&, peer_idx: i64, payload: const u8[:])
         }
         pos = end;
         seg_idx++;
+    }
+}
+
+fn dtls_flush_sctp_fast_retx(s: Server&, nn_slot: i64, host: const u8[:], rport: i32, now_ns: i64) {
+    if s.udp_fd < 0 || nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len { return; }
+    if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established { return; }
+    var retx_pkt: u8[>..] = [];
+    var dtls_pkt: u8[>..] = [];
+    var sent:     i32     = 0;
+    while sent < 8 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, retx_pkt) {
+        dtls_pkt.clear();
+        if dtls_encrypt_app_data(g_dtls[nn_slot], retx_pkt, dtls_pkt) {
+            let _ = net::udp_sendto(s.udp_fd, host, rport, dtls_pkt);
+        }
+        sent++;
+    }
+}
+
+fn dtls_tick_sctp_retx(s: Server&) {
+    if s.udp_fd < 0 { return; }
+    let now_ns = time_ns();
+    var retx_pkt: u8[>..] = [];
+    var dtls_pkt: u8[>..] = [];
+    for pi in s.peers.len {
+        if !s.peers[pi].active || !s.peers[pi].is_nethernet || s.peers[pi].port <= 0 { continue; }
+        let nn_slot = s.peers[pi].nn_slot;
+        if nn_slot < 0 || nn_slot >= g_dtls.len || nn_slot >= g_sctp_retx.len { continue; }
+        if g_dtls[nn_slot].state != DTLS_STATE_ESTABLISHED || !g_dtls[nn_slot].sctp.established { continue; }
+        var sent: i32 = 0;
+        while sent < 8 && sctp_pop_fast_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, retx_pkt) {
+            dtls_pkt.clear();
+            if dtls_encrypt_app_data(g_dtls[nn_slot], retx_pkt, dtls_pkt) {
+                let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, dtls_pkt);
+            }
+            sent++;
+        }
+        while sent < 16 && sctp_pop_rto_retx(g_sctp_retx[nn_slot], g_dtls[nn_slot].sctp, now_ns, retx_pkt) {
+            dtls_pkt.clear();
+            if dtls_encrypt_app_data(g_dtls[nn_slot], retx_pkt, dtls_pkt) {
+                let _ = net::udp_sendto(s.udp_fd, s.peers[pi].host, s.peers[pi].port, dtls_pkt);
+            }
+            sent++;
+        }
     }
 }

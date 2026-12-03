@@ -207,13 +207,6 @@ fn encode_set_local_player_init(out: u8[>..]&, runtime_id: u64) {
     wrap_game_batch(out, PK_SET_LOCAL_PLAYER_INIT, body);
 }
 
-fn encode_creative_content_empty(out: u8[>..]&) {
-    var body: u8[>..] = [];
-    codec::write_u32(body, 0); // Groups count = 0
-    codec::write_u32(body, 0); // Items count = 0
-    wrap_game_batch(out, PK_CREATIVE_CONTENT, body);
-}
-
 fn encode_set_commands_enabled(out: u8[>..]&, enabled: bool) {
     var body: u8[>..] = [];
     body.push(if enabled { 1 } else { 0 });

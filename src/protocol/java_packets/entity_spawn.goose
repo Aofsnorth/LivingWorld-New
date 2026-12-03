@@ -22,20 +22,25 @@ fn write_pseudo_uuid(body: u8[>..]&, entity_id: i32, stride: i32) {
 // Matches Vanilla 26.3 full join action bitmask 0xFF:
 // 0x01 AddPlayer | 0x02 InitChat | 0x04 UpdateGameMode | 0x08 UpdateListed |
 // 0x10 UpdateLatency | 0x20 UpdateDisplayName | 0x40 UpdateListOrder | 0x80 UpdateHat.
-fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
+fn encode_player_info_add_with_skin(
+    out:     u8[>..]&,
+    p:       player::Player&,
+    tex_val: const u8[:],
+    tex_sig: const u8[:],
+) {
     var body: u8[>..] = [];
     body.push(PLAYER_INFO_ACTION_ALL);
     codec::write_i32(body, 1); // 1 player entry
     for i in 16 { body.push(p.uuid[i]); }
     let name_len = if p.username.len > 16 { 16 } else { p.username.len };
     codec::write_string(body, p.username[0..name_len]);
-    if p.skin_tex_val.len > 0 {
+    if tex_val.len > 0 {
         codec::write_i32(body, 1); // 1 property ("textures")
         codec::write_string(body, "textures");
-        codec::write_string(body, p.skin_tex_val);
-        if p.skin_tex_sig.len > 0 {
+        codec::write_string(body, tex_val);
+        if tex_sig.len > 0 {
             body.push(1); // isSigned = true
-            codec::write_string(body, p.skin_tex_sig);
+            codec::write_string(body, tex_sig);
         } else {
             body.push(0); // isSigned = false
         }
@@ -50,6 +55,25 @@ fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
     codec::write_i32(body, 0);  // 0x40 UpdateListOrder: list_order = 0
     body.push(1);               // 0x80 UpdateHat: show_hat = true
     codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+}
+
+fn encode_player_info_add_pooled(out: u8[>..]&, pmgr: player::Manager&, pidx: i64) {
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    if player::has_skin_slot(pmgr, pidx) {
+        let sslot = pmgr.players[pidx].skin_slot;
+        encode_player_info_add_with_skin(
+            out,
+            pmgr.players[pidx],
+            pmgr.skins[sslot].skin_tex_val,
+            pmgr.skins[sslot].skin_tex_sig,
+        );
+    } else {
+        encode_player_info_add_with_skin(out, pmgr.players[pidx], "", "");
+    }
+}
+
+fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
+    encode_player_info_add_with_skin(out, p, "", "");
 }
 
 fn encode_player_info_gamemode(out: u8[>..]&, uuid: const u8[16], gamemode: i32) {
@@ -131,12 +155,17 @@ fn mob_kind_to_java_type(k: mob::MobKind) -> i32 {
     };
 }
 
-// Spawn a non-player mob entity (exact Java 26.3 AddEntity wire layout).
+// Spawn a non-player mob/entity (exact Java 26.3 AddEntity wire layout).
 fn encode_spawn_mob(out: u8[>..]&, m: mob::MobEntity&) {
     var body: u8[>..] = [];
     codec::write_i32(body, m.entity_id);
     write_pseudo_uuid(body, m.entity_id, 31);
-    codec::write_i32(body, mob_kind_to_java_type(m.kind));
+    let jtype = if m.vanilla_entity_id >= 0 {
+        m.vanilla_entity_id
+    } else {
+        mob::species_to_vanilla_entity_id(m.species)
+    };
+    codec::write_i32(body, jtype);
     binary::write_f64be(body, m.x);
     binary::write_f64be(body, m.y);
     binary::write_f64be(body, m.z);

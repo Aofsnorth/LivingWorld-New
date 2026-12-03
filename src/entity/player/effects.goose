@@ -4,6 +4,7 @@ namespace player;
 import std;
 import math;
 import gameplay.combat;
+import gameplay.container;
 import entity.player.types;
 
 // --- All 40 Vanilla Java 26.3 Status Effects ---
@@ -42,7 +43,7 @@ fn compact_expired_effects(p: Player&) {
     var absorption_expired = false;
     var health_boost_expired = false;
     for i in p.effects.len {
-        if p.effects[i].duration_ticks > 0 && p.effects[i].effect_id != EFFECT_NONE {
+        if (p.effects[i].infinite || p.effects[i].duration_ticks > 0) && p.effects[i].effect_id != EFFECT_NONE {
             if write_idx != i {
                 p.effects[write_idx] = p.effects[i];
             }
@@ -172,11 +173,7 @@ fn finalize_player_death(p: Player&) {
     p.last_fall_distance = 0.0;
     p.last_airborne_ns = 0;
     cancel_command_instant_health(p);
-    for &eff in p.effects {
-        eff.effect_id = EFFECT_NONE;
-        eff.amplifier = 0;
-        eff.duration_ticks = 0;
-    }
+    p.effects.clear();
     var msg: u8[>..] = [];
     format_death_message(p.username, p.last_damage_cause, p.last_attacker, msg);
     copy_death_msg(p.pending_death_msg, msg);
@@ -256,12 +253,23 @@ fn cancel_command_instant_health(p: Player&) {
 }
 
 fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -> bool {
+    return apply_effect_opts(p, effect_id, amplifier, duration_ticks, true, false);
+}
+
+fn apply_effect_opts(
+    p:              Player&,
+    effect_id:      u8,
+    amplifier:      u8,
+    duration_ticks: i32,
+    show_particles: bool,
+    infinite:       bool,
+) -> bool {
     if effect_id == EFFECT_NONE || effect_id > EFFECT_MAX { return false; }
 
     // Instant Health / Instant Damage resolve immediately and do not enter the effect bag.
     if effect_id == EFFECT_INSTANT_HEALTH {
         if !p.alive || p.health <= 0.0 { return false; }
-        let shift = if amplifier > 4 { 4 } else { amplifier as i32 };
+        let shift = if amplifier > 20 { 20 } else { amplifier as i32 };
         let heal = (4 << shift) as f32;
         p.health += heal;
         if p.health > p.max_health { p.health = p.max_health; }
@@ -270,7 +278,7 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
     }
     if effect_id == EFFECT_INSTANT_DAMAGE {
         if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return false; }
-        let shift = if amplifier > 4 { 4 } else { amplifier as i32 };
+        let shift = if amplifier > 20 { 20 } else { amplifier as i32 };
         var dmg = (6 << shift) as f64;
         dmg = combat::after_resistance(dmg, resistance_level(p));
         if dmg > 0.0 {
@@ -281,22 +289,40 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
         return true;
     }
 
-    if duration_ticks <= 0 { return false; }
+    if !infinite && duration_ticks <= 0 { return false; }
+    let stored_dur = if infinite { EFFECT_DURATION_INFINITE } else { duration_ticks };
     var applied = false;
     for &eff in p.effects {
-        if eff.effect_id == effect_id {
-            eff.amplifier = amplifier;
-            eff.duration_ticks = duration_ticks;
-            applied = true;
+        if eff.effect_id == effect_id && (eff.infinite || eff.duration_ticks > 0) {
+            let upgrades_dur = (infinite && !eff.infinite)
+                || (!eff.infinite && !infinite && stored_dur > eff.duration_ticks)
+                || (eff.infinite && infinite && eff.show_particles != show_particles);
+            if amplifier > eff.amplifier {
+                eff.amplifier = amplifier;
+                eff.duration_ticks = stored_dur;
+                eff.show_particles = show_particles;
+                eff.infinite = infinite;
+                applied = true;
+            } else if amplifier == eff.amplifier && upgrades_dur {
+                eff.duration_ticks = stored_dur;
+                eff.show_particles = show_particles;
+                eff.infinite = infinite;
+                applied = true;
+            } else {
+                // Vanilla 26.3 MobEffectInstance.update: never downgrade an active stronger/longer effect.
+                return false;
+            }
             break;
         }
     }
     if !applied {
         for &eff in p.effects {
-            if eff.duration_ticks <= 0 {
+            if !eff.infinite && eff.duration_ticks <= 0 {
                 eff.effect_id = effect_id;
                 eff.amplifier = amplifier;
-                eff.duration_ticks = duration_ticks;
+                eff.duration_ticks = stored_dur;
+                eff.show_particles = show_particles;
+                eff.infinite = infinite;
                 applied = true;
                 break;
             }
@@ -306,20 +332,44 @@ fn apply_effect(p: Player&, effect_id: u8, amplifier: u8, duration_ticks: i32) -
         p.effects.push(StatusEffect {
             effect_id:      effect_id,
             amplifier:      amplifier,
-            duration_ticks: duration_ticks,
+            duration_ticks: stored_dur,
+            show_particles: show_particles,
+            infinite:       infinite,
         });
         applied = true;
     }
     if applied && effect_id == EFFECT_ABSORPTION {
         let bonus = (4 * ((amplifier as i32) + 1)) as f32;
-        p.max_absorption = bonus;
-        p.absorption = bonus;
+        if bonus > p.max_absorption { p.max_absorption = bonus; }
+        if bonus > p.absorption { p.absorption = bonus; }
     }
     if applied && effect_id == EFFECT_HEALTH_BOOST {
         p.max_health = 20.0 + 4 * ((amplifier as i32) + 1);
         if p.health > p.max_health { p.health = p.max_health; }
     }
     return applied;
+}
+
+// Apply canonical Java 26.3 potion effects from a structured minecraft:potion protocol_id (0..45)
+// for drinkable, lingering (1/4), or tipped-arrow (1/8) delivery.
+fn apply_potion_effects(p: Player&, potion_id: i16, is_lingering: bool, is_tipped_arrow: bool) -> bool {
+    if potion_id < 0 || potion_id >= container::POTION_REGISTRY_COUNT { return false; }
+    let slot = container::potion_slot_from_protocol_id(potion_id);
+    let spec = container::potion_effect_spec(slot);
+    if spec.count <= 0 { return false; }
+    let dur = container::potion_duration_scaled(spec.duration_ticks, spec.is_instant, is_lingering, is_tipped_arrow);
+    var any = false;
+    let eid1 = effect_id_by_name(spec.effect1);
+    if eid1 != EFFECT_NONE {
+        if apply_effect(p, eid1, spec.amplifier1, dur) { any = true; }
+    }
+    if spec.count >= 2 {
+        let eid2 = effect_id_by_name(spec.effect2);
+        if eid2 != EFFECT_NONE {
+            if apply_effect(p, eid2, spec.amplifier2, dur) { any = true; }
+        }
+    }
+    return any;
 }
 
 fn clear_effects(p: Player&) {

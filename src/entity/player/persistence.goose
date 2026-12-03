@@ -1,6 +1,11 @@
 // Atomic per-player JSON persistence using Goose stdlib `json` with exact float precision,
 // full 46-slot inventory, XP, hunger/exhaustion, active status effects, and corrupt-file quarantine.
 // 1:1 schema compatibility with LivingWorld worlds/playerdata/<uuid>.json (internal/player/persistence.go).
+//
+// Invariants:
+// - Always serializes all `INVENTORY_SIZE` (46) slots in order and omits default-valued optional
+//   fields to keep clean saves byte-compatible with the LivingWorld schema.
+// - Persists via atomic write-and-rename and quarantines malformed JSON rather than truncating.
 namespace player_persistence;
 
 import std;
@@ -88,7 +93,7 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
     }
     var has_eff = false;
     for eff in p.effects {
-        if eff.effect_id != player::EFFECT_NONE && eff.duration_ticks > 0 {
+        if eff.effect_id != player::EFFECT_NONE && (eff.infinite || eff.duration_ticks > 0) {
             has_eff = true;
             break;
         }
@@ -99,13 +104,17 @@ fn write_player_json(p: player::Player&, out: u8[>..]&) {
         out.push('[');
         var first_eff = true;
         for eff in p.effects {
-            if eff.effect_id == player::EFFECT_NONE || eff.duration_ticks <= 0 { continue; }
+            if eff.effect_id == player::EFFECT_NONE || (!eff.infinite && eff.duration_ticks <= 0) { continue; }
             if !first_eff { out.push(','); }
             first_eff = false;
             out.push('{');
             json::format_key(out, "id"); json::format_int(out, eff.effect_id); out.push(',');
             json::format_key(out, "amplifier"); json::format_int(out, eff.amplifier); out.push(',');
-            json::format_key(out, "duration"); json::format_int(out, eff.duration_ticks);
+            json::format_key(out, "duration"); json::format_int(out, if eff.infinite { player::EFFECT_DURATION_INFINITE } else { eff.duration_ticks });
+            if !eff.show_particles {
+                out.push(',');
+                json::format_key(out, "show_particles"); json::format_bool(out, false);
+            }
             out.push('}');
         }
         out.push(']');
@@ -336,10 +345,16 @@ fn apply_player_json(raw: u8[:], p: player::Player&) -> bool {
             let eid = read_i64_field(elem, "id", 0);
             let amp = read_i64_field(elem, "amplifier", 0);
             let dur = read_i64_field(elem, "duration", 0);
-            if eid > 0 && eid <= player::EFFECT_MAX && dur > 0 {
+            let sp_val, sp_ok = json::as_bool(json::member(elem, "show_particles"));
+            let show_p = if sp_ok { sp_val } else { true };
+            if eid > 0 && eid <= player::EFFECT_MAX && (dur == player::EFFECT_DURATION_INFINITE || dur > 0) {
                 let a = if amp < 0 { 0 } else if amp > 255 { 255 } else { amp };
-                let d = clamp_i32(dur, 1, 2147483647);
-                let _ = player::apply_effect(p, eid as u8, a as u8, d);
+                if dur == player::EFFECT_DURATION_INFINITE {
+                    let _ = player::apply_effect_opts(p, eid as u8, a as u8, player::EFFECT_DURATION_INFINITE, show_p, true);
+                } else {
+                    let d = clamp_i32(dur, 1, 2147483647);
+                    let _ = player::apply_effect_opts(p, eid as u8, a as u8, d, show_p, false);
+                }
             }
             elem .= elem.next;
         }

@@ -3,14 +3,17 @@ namespace java_proto;
 
 import std;
 import math;
+import binary;
 import core.net;
 import core.logging;
+import gameplay.blocks;
 import gameplay.permission;
 import command.command;
 import plugin.plugin;
 import world.world;
 import entity.player;
 import entity.mob;
+import entity.sound;
 import protocol.codec;
 import protocol.java_packets;
 import protocol.java.types;
@@ -18,8 +21,172 @@ import protocol.java.transport;
 import protocol.java.chunks;
 import protocol.java.play_actions_quickmove;
 
-const TP_GRACE_NS_COMMAND: i64 = 1000000000;
-const TP_ID_COMMAND:       i32 = 2;
+const TP_GRACE_NS_COMMAND:   i64 = 1000000000;
+const TP_ID_COMMAND:         i32 = 2;
+const CB_PLAY_CHUNKS_BIOMES: i32 = 13; // MC 26.3 play/clientbound/minecraft:chunks_biomes
+
+// Encode one 4x4x4 (64-cell) biome PalettedContainer matching Java 26.3 & chunks.goose:240-314.
+fn append_chunk_biomes_section(sec_data: u8[>..]&, c: chunk::Chunk&, sec: i32) {
+    let b_uni, b_uval = chunk::is_section_uniform_biome(c, sec);
+    if b_uni {
+        sec_data.push(0);
+        codec::write_i32(sec_data, b_uval);
+        return;
+    }
+    var bpal: u8[>..] = [];
+    for bi in 64 {
+        let b = chunk::get_biome_sec_cell(c, sec, bi);
+        var seen = false;
+        for pi in bpal.len {
+            if bpal[pi] == b {
+                seen = true;
+                break;
+            }
+        }
+        if !seen { bpal.push(b); }
+    }
+    if bpal.len <= 1 {
+        sec_data.push(0);
+        codec::write_i32(sec_data, if bpal.len == 1 { bpal[0] } else { 41 });
+    } else if bpal.len > 8 {
+        let bbits: u8 = 7;
+        sec_data.push(bbits);
+        let b_per_long: i32 = 64 / (bbits as i32);
+        let bmask:      u64 = ((1 as u64) << bbits) - 1;
+        var bcur: u64 = 0;
+        var bpos: u64 = 0;
+        var bcnt: i32 = 0;
+        for bi in 64 {
+            let b = chunk::get_biome_sec_cell(c, sec, bi) as u64;
+            bcur = bcur | ((b & bmask) << bpos);
+            bpos += bbits;
+            bcnt++;
+            if bcnt == b_per_long {
+                binary::write_u64be(sec_data, bcur);
+                bcur = 0;
+                bpos = 0;
+                bcnt = 0;
+            }
+        }
+        if bcnt > 0 { binary::write_u64be(sec_data, bcur); }
+    } else {
+        var bbits: u8 = 1;
+        if bpal.len > 4 {
+            bbits = 3;
+        } else if bpal.len > 2 {
+            bbits = 2;
+        }
+        sec_data.push(bbits);
+        codec::write_i32(sec_data, bpal.len as i32);
+        for pi in bpal.len { codec::write_i32(sec_data, bpal[pi]); }
+        let b_per_long: i32 = 64 / (bbits as i32);
+        let bmask:      u64 = ((1 as u64) << bbits) - 1;
+        var bcur: u64 = 0;
+        var bpos: u64 = 0;
+        var bcnt: i32 = 0;
+        for bi in 64 {
+            let b = chunk::get_biome_sec_cell(c, sec, bi);
+            var pidx: u64 = 0;
+            for pi in bpal.len {
+                if bpal[pi] == b {
+                    pidx = pi as u64;
+                    break;
+                }
+            }
+            bcur = bcur | ((pidx & bmask) << bpos);
+            bpos += bbits;
+            bcnt++;
+            if bcnt == b_per_long {
+                binary::write_u64be(sec_data, bcur);
+                bcur = 0;
+                bpos = 0;
+                bcnt = 0;
+            }
+        }
+        if bcnt > 0 { binary::write_u64be(sec_data, bcur); }
+    }
+}
+
+// Broadcast ClientboundChunksBiomesPacket (CB 13) for chunks mutated by /fillbiome.
+fn broadcast_fillbiome_chunks(
+    s:       Server&,
+    c:       JavaConn&,
+    w:       world::World&,
+    pmgr:    player::Manager&,
+    cmd_str: const u8[:],
+) {
+    let args = command::tokenize_args(cmd_str);
+    if args.tokens.len < 8 { return; }
+    let sx = pmgr.players[c.player_idx].x;
+    let sz = pmgr.players[c.player_idx].z;
+    let x1, ox1 = command::parse_coord_int(args.tokens[1], sx);
+    let z1, oz1 = command::parse_coord_int(args.tokens[3], sz);
+    let x2, ox2 = command::parse_coord_int(args.tokens[4], sx);
+    let z2, oz2 = command::parse_coord_int(args.tokens[6], sz);
+    if !ox1 || !oz1 || !ox2 || !oz2 { return; }
+    let min_cx = world::floor_div16(min(x1, x2));
+    let max_cx = world::floor_div16(max(x1, x2));
+    let min_cz = world::floor_div16(min(z1, z2));
+    let max_cz = world::floor_div16(max(z1, z2));
+
+    var cxs:   i32[..64] = [];
+    var czs:   i32[..64] = [];
+    var cidxs: i64[..64] = [];
+    var cz = min_cz;
+    while cz <= max_cz && cidxs.len < 64 {
+        var cx = min_cx;
+        while cx <= max_cx && cidxs.len < 64 {
+            let cidx = world::find_chunk(w, cx, cz);
+            if cidx >= 0 {
+                cxs.push(cx);
+                czs.push(cz);
+                cidxs.push(cidx);
+            }
+            cx++;
+        }
+        cz++;
+    }
+    if cidxs.len == 0 { return; }
+
+    var body: u8[>..] = [];
+    codec::write_i32(body, cidxs.len as i32);
+    for i in cidxs.len {
+        let cx = cxs[i];
+        let cz = czs[i];
+        let cidx = cidxs[i];
+        let packed_pos: u64 = (((cz as! u32) as u64) << 32) | (cx as! u32);
+        binary::write_u64be(body, packed_pos);
+        var sec_data: u8[>..] = [];
+        for sec in chunk::SECTIONS {
+            append_chunk_biomes_section(sec_data, w.chunks[cidx], sec);
+        }
+        codec::write_i32(body, sec_data.len as i32);
+        body.append(sec_data);
+    }
+    var pkt: u8[>..] = [];
+    codec::frame_java_packet(pkt, CB_PLAY_CHUNKS_BIOMES, body);
+    broadcast_play(s, pkt);
+}
+
+struct PendingFallingSummon {
+    x:           i32,
+    y:           i32,
+    z:           i32,
+    block_state: u16,
+}
+
+var g_pending_falling_summons: PendingFallingSummon[>..] = [];
+
+fn has_pending_falling_summons() -> bool {
+    return g_pending_falling_summons.len > 0;
+}
+
+fn drain_pending_falling_summons(out: PendingFallingSummon[>..]&) {
+    for item in g_pending_falling_summons {
+        out.push(item);
+    }
+    g_pending_falling_summons.clear();
+}
 
 fn handle_java_chat_msg(s: Server&, c: JavaConn&, payload: const u8[:]) {
     let msg, _, ok = codec::read_string(payload, 0, 256);
@@ -53,10 +220,16 @@ fn handle_java_chat_cmd(
     var cl: u8[>..] = [];
     format(cl, c.username, " issued command: /", cmd_str);
     logging::info("java", cl);
-    var prev_gms: i32[..64] = [];
+    var prev_gms:     i32[..64] = [];
+    var prev_hps:     f32[..64] = [];
+    var prev_max_hps: f32[..64] = [];
+    var prev_abs:     f32[..64] = [];
     let gm_snap_n = if pmgr.players.len < 64 { pmgr.players.len } else { 64 };
     for pi in gm_snap_n {
         prev_gms.push(pmgr.players[pi].gamemode);
+        prev_hps.push(pmgr.players[pi].health);
+        prev_max_hps.push(pmgr.players[pi].max_health);
+        prev_abs.push(pmgr.players[pi].absorption);
     }
     let prev_x = pmgr.players[c.player_idx].x;
     let prev_y = pmgr.players[c.player_idx].y;
@@ -99,8 +272,8 @@ fn handle_java_chat_cmd(
         }
     }
     if pmgr.players[c.player_idx].x != prev_x || pmgr.players[c.player_idx].y != prev_y || pmgr.players[c.player_idx].z != prev_z {
-        let p = pmgr.players[c.player_idx];
-        player::mark_server_teleport(pmgr.players[c.player_idx], p.x, p.y, p.z, TP_GRACE_NS_COMMAND);
+        let p .= pmgr.players[c.player_idx];
+        player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_COMMAND);
         var tp_pkt: u8[>..] = [];
         java_packets::encode_sync_player_pos(tp_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_COMMAND);
         send_conn(c, tp_pkt);
@@ -122,7 +295,19 @@ fn handle_java_chat_cmd(
     if res.ok {
         match res.action {
             SummonMob => {
-                let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                if res.target_name == "falling_block" {
+                    let bstate = if res.block_id != blocks::AIR { res.block_id } else { blocks::SAND };
+                    if g_pending_falling_summons.len < 64 {
+                        g_pending_falling_summons.push(PendingFallingSummon {
+                            x:           floor(res.fx) as i32,
+                            y:           floor(res.fy) as i32,
+                            z:           floor(res.fz) as i32,
+                            block_state: bstate,
+                        });
+                    }
+                } else {
+                    let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
+                }
             },
             SetBlock => {
                 if w.block_changes.len > 0 {
@@ -157,7 +342,7 @@ fn handle_java_chat_cmd(
             PrivateMessage => {
                 let tidx = player::find_by_name(pmgr, res.target_name);
                 if tidx >= 0 && pmgr.players[tidx].online {
-                    let tp = pmgr.players[tidx];
+                    let tp .= pmgr.players[tidx];
                     match tp.edition {
                         Java => {
                             var pm_pkt: u8[>..] = [];
@@ -181,7 +366,7 @@ fn handle_java_chat_cmd(
                 }
             },
             XpChange => {
-                let xp_p = pmgr.players[c.player_idx];
+                let xp_p .= pmgr.players[c.player_idx];
                 var xp_pkt: u8[>..] = [];
                 java_packets::encode_set_experience(xp_pkt, xp_p.xp_state.progress, xp_p.xp_state.level, xp_p.xp_state.total_xp);
                 send_conn(c, xp_pkt);
@@ -200,7 +385,7 @@ fn handle_java_chat_cmd(
             OpChange => {
                 let tidx = player::find_by_name(pmgr, res.target_name);
                 if tidx >= 0 && pmgr.players[tidx].online {
-                    let tp = pmgr.players[tidx];
+                    let tp .= pmgr.players[tidx];
                     let lvl: u8 = if res.arg_i32 < 0 { 0 } else if res.arg_i32 > 4 { 4 } else { res.arg_i32 as u8 };
                     let is_op = lvl > 0;
                     let msg: const u8[:] = if res.extra_text.len > 0 {
@@ -234,8 +419,141 @@ fn handle_java_chat_cmd(
                     }
                 }
             },
+            DamageTarget => {
+                sync_player_command_damage(s, pmgr, res.target_name, res.extra_text, res.x1, res.y1);
+            },
+            EffectChange => {
+                for pi in prev_hps.len {
+                    if pi < pmgr.players.len && pmgr.players[pi].online {
+                        let tp .= pmgr.players[pi];
+                        if tp.health != prev_hps[pi] || tp.max_health != prev_max_hps[pi] || tp.absorption != prev_abs[pi] {
+                            sync_player_health(s, tp.entity_id, tp);
+                        }
+                    }
+                }
+            },
             _ => {},
         }
+        if res.arg_i32 > 0 && cmd_str.len >= 10 && cmd_str[..10] == "fillbiome " {
+            broadcast_fillbiome_chunks(s, c, w, pmgr, cmd_str);
+        }
+    }
+    if command::g_pl9_store.sound_events.len > 0 {
+        for ev in command::g_pl9_store.sound_events {
+            if ev.stop {
+                var spkt: u8[>..] = [];
+                let src_id: i32 = if ev.source.len > 0 && ev.source != "*" { ev.source_id } else { -1 };
+                java_packets::encode_stop_sound(spkt, src_id, ev.sound);
+                if ev.target.len > 0 {
+                    let tidx = player::find_by_name(pmgr, ev.target);
+                    if tidx >= 0 && pmgr.players[tidx].online {
+                        for &tc in s.conns {
+                            if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
+                                send_conn(tc, spkt);
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    broadcast_play(s, spkt);
+                }
+            } else if ev.target.len > 0 {
+                let tidx = player::find_by_name(pmgr, ev.target);
+                if tidx >= 0 && pmgr.players[tidx].online {
+                    let tp .= pmgr.players[tidx];
+                    let delivery = sound::resolve_playsound_delivery(ev.x, ev.y, ev.z, tp.x, tp.y, tp.z, ev.volume, ev.min_volume);
+                    if delivery.audible {
+                        var spkt: u8[>..] = [];
+                        java_packets::encode_direct_sound(
+                            spkt,
+                            ev.sound,
+                            ev.source_id,
+                            delivery.x,
+                            delivery.y,
+                            delivery.z,
+                            delivery.volume,
+                            ev.pitch,
+                            0,
+                        );
+                        for &tc in s.conns {
+                            if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
+                                send_conn(tc, spkt);
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else {
+                for &tc in s.conns {
+                    if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx >= 0 && tc.player_idx < pmgr.players.len {
+                        let tp .= pmgr.players[tc.player_idx];
+                        let delivery = sound::resolve_playsound_delivery(ev.x, ev.y, ev.z, tp.x, tp.y, tp.z, ev.volume, ev.min_volume);
+                        if delivery.audible {
+                            var spkt: u8[>..] = [];
+                            java_packets::encode_direct_sound(
+                                spkt,
+                                ev.sound,
+                                ev.source_id,
+                                delivery.x,
+                                delivery.y,
+                                delivery.z,
+                                delivery.volume,
+                                ev.pitch,
+                                0,
+                            );
+                            send_conn(tc, spkt);
+                        }
+                    }
+                }
+            }
+        }
+        command::pl9_clear_sound_events();
+    }
+    if command::g_pl9_store.particle_events.len > 0 {
+        for ev in command::g_pl9_store.particle_events {
+            let pid = if ev.particle_id >= 0 { ev.particle_id } else { command::particle_type_protocol_id(ev.name) };
+            if pid >= 0 {
+                var ppkt: u8[>..] = [];
+                java_packets::encode_level_particles_with_override(
+                    ppkt,
+                    pid,
+                    ev.force,
+                    false,
+                    ev.x,
+                    ev.y,
+                    ev.z,
+                    ev.dx as f32,
+                    ev.dy as f32,
+                    ev.dz as f32,
+                    ev.speed as f32,
+                    0.0,
+                    0.0,
+                    ev.count,
+                );
+                if ev.viewers.len > 0 {
+                    if ev.viewers == "@s" {
+                        send_conn(c, ppkt);
+                    } else if ev.viewers == "@a" {
+                        broadcast_play(s, ppkt);
+                    } else {
+                        let tidx = player::find_by_name(pmgr, ev.viewers);
+                        if tidx >= 0 && pmgr.players[tidx].online {
+                            for &tc in s.conns {
+                                if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
+                                    send_conn(tc, ppkt);
+                                    break;
+                                }
+                            }
+                        } else {
+                            broadcast_play(s, ppkt);
+                        }
+                    }
+                } else {
+                    broadcast_play(s, ppkt);
+                }
+            }
+        }
+        command::pl9_clear_particle_events();
     }
     if res.request_stop {
         net::request_stop();

@@ -3,6 +3,10 @@
 // - Biomes: dappled_forest (8), sulfur_caves (54)
 // - Structure Set: abandoned_camp (spacing=37, separation=8, salt=91231127, 18 biome variants)
 // - Features: red/orange/yellow/fallen poplar trees, red_shrub, sulfur_pool/spike/spring
+//
+// Public invariants:
+// - Pure static lookup tables and predicates (`MC263_ABANDONED_CAMP_VARIANT_COUNT = 18`); `select_poplar_variant`
+//   returns deterministic `[0..2]` (`POPLAR_VARIANT_RED..YELLOW`) from caller `LegacyRandom`.
 namespace worldgen;
 
 import std;

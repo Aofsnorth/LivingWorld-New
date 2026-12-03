@@ -2,19 +2,25 @@
 // RFC 1321 MD5 v3 offline UUIDs, crit detection, environment ticking (swim/air/fire/lava/void),
 // death message formatting, and Manager.
 // Mirrors LivingWorld internal/player/* (types, player, state, effects, armor, inventory, manager).
+//
+// Invariants:
+// - `Manager.players` is append-only during a session so player indices (`pidx`) remain stable;
+//   disconnected players set `online = false` rather than swap-removing slots.
+// - Skin buffers live in `Manager.skins` with free-list recycling (`skin_free`); `Player.skin_slot`
+//   is either -1 or a valid index in `[0, skins.len)` exclusively owned by that player.
+// - Inventory is fixed 46 slots: [0..9) hotbar, [0..36) main, [36..40) armor, 45 offhand.
+// - Status effect IDs are 1..40 (`EFFECT_MAX = 40`, protocol ID = `effect_id - 1`).
 namespace player;
 
 import std;
 import math;
 import os;
 import core.version;
-import gameplay.blocks;
 import gameplay.item;
 import gameplay.combat;
 import gameplay.experience;
 import gameplay.anticheat;
 import world.hunger;
-import world.world;
 
 // Vanilla Java 26.3 status effect IDs (1..40, protocol_id = id - 1 = 0..39).
 const EFFECT_NONE:                   u8  = 0;
@@ -88,10 +94,14 @@ const MAX_AIR_SUPPLY:          i16 = 300;
 const VOID_DAMAGE_Y:           f64 = -64.0;
 const STEP_DISTANCE_THRESHOLD: f64 = 1.67;
 
+const EFFECT_DURATION_INFINITE: i32 = -1;
+
 struct StatusEffect {
-    effect_id:      u8  = 0,
-    amplifier:      u8  = 0,
-    duration_ticks: i32 = 0,
+    effect_id:      u8   = 0,
+    amplifier:      u8   = 0,
+    duration_ticks: i32  = 0,
+    show_particles: bool = true,
+    infinite:       bool = false,
 }
 
 // Command-granted Java instant health is ticked, unlike direct splash healing.
@@ -153,6 +163,7 @@ struct Player {
     uuid:                      u8[16]           = [0; 16],
     username:                  u8[..32]         = "",
     edition:                   version::Edition = version::Edition.Java,
+    dim:                       i32              = 0,
     x:                         f64              = 0.0,
     y:                         f64              = 64.0,
     z:                         f64              = 0.0,
@@ -283,6 +294,7 @@ struct Player {
 
 root struct Manager {
     next_entity_id: i32                 = 100,
+    tick_count:     u64                 = 0,
     players:        Player[>..]         = [],
     skins:          PlayerSkinData[>..] = [],
     skin_free:      i32[>..<]           = [],
@@ -327,46 +339,50 @@ fn has_skin_slot(mgr: Manager&, pidx: i64) -> bool {
 
 fn ensure_skin_slot(mgr: Manager&, pidx: i64) -> i32 {
     if pidx < 0 || pidx >= mgr.players.len { return -1; }
-    let cur = mgr.players[pidx].skin_slot;
+    let p .= mgr.players[pidx];
+    let cur = p.skin_slot;
     if cur >= 0 && cur < mgr.skins.len {
         return cur;
     }
     let slot = alloc_skin_slot(mgr);
-    mgr.players[pidx].skin_slot = slot;
+    p.skin_slot = slot;
     return slot;
 }
 
 fn release_skin_slot(mgr: Manager&, pidx: i64) {
     if pidx < 0 || pidx >= mgr.players.len { return; }
-    let slot = mgr.players[pidx].skin_slot;
+    let p .= mgr.players[pidx];
+    let slot = p.skin_slot;
     if slot >= 0 && slot < mgr.skins.len {
         reset_skin_data(mgr.skins[slot]);
         mgr.skin_free.push(slot);
     }
-    mgr.players[pidx].skin_slot = -1;
+    p.skin_slot = -1;
 }
 
 fn set_skin_textures(mgr: Manager&, pidx: i64, tex_val: const u8[:], tex_sig: const u8[:]) -> i32 {
     let slot = ensure_skin_slot(mgr, pidx);
-    if slot < 0 { return -1; }
-    mgr.skins[slot].skin_tex_val.clear();
+    if slot < 0 || slot >= mgr.skins.len { return -1; }
+    let sd .= mgr.skins[slot];
+    sd.skin_tex_val.clear();
     let nv = if tex_val.len < 1024 { tex_val.len } else { 1024 };
-    for i in nv { mgr.skins[slot].skin_tex_val.push(tex_val[i]); }
-    mgr.skins[slot].skin_tex_sig.clear();
+    for i in nv { sd.skin_tex_val.push(tex_val[i]); }
+    sd.skin_tex_sig.clear();
     let ns = if tex_sig.len < 1024 { tex_sig.len } else { 1024 };
-    for i in ns { mgr.skins[slot].skin_tex_sig.push(tex_sig[i]); }
+    for i in ns { sd.skin_tex_sig.push(tex_sig[i]); }
     return slot;
 }
 
 fn set_skin_rgba(mgr: Manager&, pidx: i64, rgba: const u8[:], width: u32, height: u32, slim: bool) -> i32 {
     let slot = ensure_skin_slot(mgr, pidx);
-    if slot < 0 { return -1; }
-    mgr.skins[slot].skin_rgba.clear();
+    if slot < 0 || slot >= mgr.skins.len { return -1; }
+    let sd .= mgr.skins[slot];
+    sd.skin_rgba.clear();
     let n = if rgba.len < 16384 { rgba.len } else { 16384 };
-    for i in n { mgr.skins[slot].skin_rgba.push(rgba[i]); }
-    mgr.skins[slot].skin_width = width;
-    mgr.skins[slot].skin_height = height;
-    mgr.skins[slot].skin_slim = slim;
+    for i in n { sd.skin_rgba.push(rgba[i]); }
+    sd.skin_width = width;
+    sd.skin_height = height;
+    sd.skin_slim = slim;
     return slot;
 }
 
@@ -379,15 +395,16 @@ fn set_cape_rgba(
     cape_id: const u8[:],
 ) -> i32 {
     let slot = ensure_skin_slot(mgr, pidx);
-    if slot < 0 { return -1; }
-    mgr.skins[slot].cape_rgba.clear();
+    if slot < 0 || slot >= mgr.skins.len { return -1; }
+    let sd .= mgr.skins[slot];
+    sd.cape_rgba.clear();
     let n = if rgba.len < 8192 { rgba.len } else { 8192 };
-    for i in n { mgr.skins[slot].cape_rgba.push(rgba[i]); }
-    mgr.skins[slot].cape_width = width;
-    mgr.skins[slot].cape_height = height;
-    mgr.skins[slot].cape_id.clear();
+    for i in n { sd.cape_rgba.push(rgba[i]); }
+    sd.cape_width = width;
+    sd.cape_height = height;
+    sd.cape_id.clear();
     let nc = if cape_id.len < 64 { cape_id.len } else { 64 };
-    for i in nc { mgr.skins[slot].cape_id.push(cape_id[i]); }
+    for i in nc { sd.cape_id.push(cape_id[i]); }
     return slot;
 }
 

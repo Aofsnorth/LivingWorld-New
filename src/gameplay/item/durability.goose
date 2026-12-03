@@ -1,4 +1,8 @@
 // Edition-agnostic vanilla Java 26.3 item durability, fire resistance, Unbreaking, and Mending.
+//
+// Public invariants:
+// - Pure deterministic queries: `ITEM_AIR` and out-of-range IDs (`>= c_item_count()`) return `0` durability and `false`.
+// - `MENDING_DURABILITY_PER_XP = 2`; `is_fire_resistant` explicitly excludes `minecraft:netherite_upgrade_smithing_template`.
 namespace item;
 
 import std;

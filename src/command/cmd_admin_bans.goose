@@ -3,7 +3,6 @@
 namespace command;
 
 import std;
-import core.version;
 import core.access;
 import gameplay.permission;
 import world.world;
@@ -351,7 +350,9 @@ fn dispatch_admin_server(
         if nargs >= 1 && !is_flush {
             return fail_cmd(res, "Usage: /save-all [flush]");
         }
-        let _ = w.seed;
+        if w.persistence_on {
+            let _ = world::save_dirty_chunks(w);
+        }
         g_admin_save_requests++;
         res.arg_i32 = if is_flush { 2 } else { 1 };
         set_out(res, "Saved the game");

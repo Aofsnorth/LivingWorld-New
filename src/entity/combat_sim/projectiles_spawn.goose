@@ -3,10 +3,6 @@ namespace combat_sim;
 
 import std;
 import math;
-import gameplay.blocks;
-import gameplay.combat;
-import world.world;
-import entity.player;
 import entity.mob;
 import entity.combat_sim.types;
 
@@ -52,7 +48,22 @@ fn gravity_for_kind(kind: u8) -> f64 {
 fn drag_for_kind(kind: u8) -> f64 {
     return match kind {
         PROJ_FIREBALL => 1.0,
-        _ => 0.99,
+        _ => PROJ_AIR_DRAG,
+    };
+}
+
+// Vanilla Java 26.3 underwater inertia per projectile kind:
+// Arrow/SpectralArrow = 0.6, Trident = 0.99, Snowball/Egg/SplashPotion/Fireball = 0.8.
+fn water_drag_for_kind(kind: u8) -> f64 {
+    return match kind {
+        PROJ_ARROW => ARROW_WATER_DRAG,
+        PROJ_SPECTRAL_ARROW => ARROW_WATER_DRAG,
+        PROJ_TRIDENT => TRIDENT_WATER_DRAG,
+        PROJ_SNOWBALL => THROWABLE_WATER_DRAG,
+        PROJ_EGG => THROWABLE_WATER_DRAG,
+        PROJ_SPLASH_POTION => THROWABLE_WATER_DRAG,
+        PROJ_FIREBALL => THROWABLE_WATER_DRAG,
+        _ => ARROW_WATER_DRAG,
     };
 }
 
@@ -198,6 +209,76 @@ fn spawn_projectile_aimed(
         effect_id:      effect_id,
         effect_amp:     effect_amp,
         effect_ticks:   effect_ticks,
+    });
+    return id;
+}
+
+// Spawn a thrown splash or lingering potion carrying a structured Java 26.3 potion_id (0..45).
+fn spawn_thrown_potion(
+    s:            ProjectileStore&,
+    shooter:      i32,
+    x:            f64,
+    y:            f64,
+    z:            f64,
+    yaw_deg:      f64,
+    pitch_deg:    f64,
+    potion_id:    i16,
+    is_lingering: bool,
+) -> i32 {
+    let spd = default_speed_for_kind(PROJ_SPLASH_POTION, 0.0);
+    let yr = yaw_deg * DEG_TO_RAD;
+    let pr = pitch_deg * DEG_TO_RAD;
+    let vx = -sin(yr) * cos(pr) * spd;
+    let vy = -sin(pr) * spd;
+    let vz = cos(yr) * cos(pr) * spd;
+    let id = s.next_id;
+    s.next_id++;
+    let _ = store_projectile_slot(s, Projectile {
+        id:           id,
+        shooter:      shooter,
+        kind:         PROJ_SPLASH_POTION,
+        x:            x,
+        y:            y,
+        z:            z,
+        vx:           vx,
+        vy:           vy,
+        vz:           vz,
+        yaw:          yaw_deg as f32,
+        pitch:        pitch_deg as f32,
+        damage:       0.0,
+        potion_id:    potion_id,
+        is_lingering: is_lingering,
+    });
+    return id;
+}
+
+// Spawn a tipped arrow carrying a structured Java 26.3 potion_id (0..45, 1/8 duration scaling on hit).
+fn spawn_tipped_arrow(
+    s:         ProjectileStore&,
+    shooter:   i32,
+    x:         f64,
+    y:         f64,
+    z:         f64,
+    vx:        f64,
+    vy:        f64,
+    vz:        f64,
+    damage:    f64,
+    potion_id: i16,
+) -> i32 {
+    let id = s.next_id;
+    s.next_id++;
+    let _ = store_projectile_slot(s, Projectile {
+        id:        id,
+        shooter:   shooter,
+        kind:      PROJ_ARROW,
+        x:         x,
+        y:         y,
+        z:         z,
+        vx:        vx,
+        vy:        vy,
+        vz:        vz,
+        damage:    damage,
+        potion_id: potion_id,
     });
     return id;
 }

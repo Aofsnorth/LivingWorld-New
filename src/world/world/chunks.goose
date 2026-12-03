@@ -1,4 +1,13 @@
-// World Manager chunk loading, generation, LWR2 persistence, unloading, and eviction.
+// World Manager chunk loading, generation, LWR2 persistence, unloading, eviction,
+// and bounded asynchronous SteelMC chunk generation wiring (ICR-BS06-02).
+//
+// Public invariants:
+// - `w.chunk_index` maps `pack_chunk_key(dim, cx, cz)` -> index in `w.chunks`; `ensure_chunk_dim` loads persisted LWR2
+//   chunks before generating new terrain and relights loaded chunks in 3x3 mode.
+// - `schedule_initial_chunk_springs` caps queued fluid ticks at `64` per freshly generated chunk.
+// - Async Overworld generation (`request_chunk_async` -> `tick_async_chunk_gen` -> `drain_async_chunks_budgeted`)
+//   preserves deterministic `(priority asc, seq asc)` order and shares `finalize_generated_chunk` with sync
+//   `ensure_chunk_dim`, guaranteeing 0-diff worldgen, lighting, and initial fluid tick parity.
 namespace world;
 
 import std;
@@ -11,6 +20,74 @@ import world.persistence;
 import world.world.types;
 import world.world.scheduler;
 import world.world.lighting;
+
+const CHUNK_ASYNC_ALREADY_LOADED:      u8  = 0;
+const CHUNK_ASYNC_SYNC_FALLBACK:       u8  = 4;
+const ASYNC_CHUNK_GEN_MAX_STEP_TICK:   i32 = 1;
+const ASYNC_CHUNK_GEN_STEP_BUDGET_NS:  i64 = 3000000; // 3 ms per 20 Hz tick (ICR-BS06-02: 2-4 ms)
+const ASYNC_CHUNK_GEN_MAX_DRAIN_TICK:  i32 = 1;
+const ASYNC_CHUNK_GEN_DRAIN_BUDGET_NS: i64 = 2000000; // 2 ms per 20 Hz tick for 3x3 relight + spring scan
+
+// Module-owned async chunk generation queue (Goose v1 disallows nested owning `root struct` fields).
+var g_async_chunk_gen = terrain::AsyncChunkGenQueue {};
+var g_async_chunk_gen_inited: bool = false;
+
+fn ensure_async_chunk_gen_ready() {
+    if !g_async_chunk_gen_inited {
+        terrain::async_gen_init(
+            g_async_chunk_gen,
+            terrain::ASYNC_GEN_DEFAULT_MAX_PENDING,
+            terrain::ASYNC_GEN_DEFAULT_MAX_COMPLETED,
+        );
+        g_async_chunk_gen_inited = true;
+    }
+}
+
+fn init_async_chunk_gen(max_pending: i32, max_completed: i32) {
+    terrain::async_gen_init(g_async_chunk_gen, max_pending, max_completed);
+    g_async_chunk_gen_inited = true;
+}
+
+// Gracefully drains/releases all undrained pooled chunk sections and resets the async queue.
+fn shutdown_async_chunk_gen() {
+    terrain::async_gen_reset(g_async_chunk_gen);
+    g_async_chunk_gen_inited = false;
+    terrain::release_steel_if_idle(0);
+}
+
+fn async_chunk_gen_has_work() -> bool {
+    return terrain::async_gen_has_work(g_async_chunk_gen);
+}
+
+fn async_chunk_gen_stats() -> terrain::AsyncGenStats {
+    return terrain::async_gen_stats(g_async_chunk_gen);
+}
+
+// Submits a non-blocking async chunk generation request for an Overworld chunk.
+// Returns `CHUNK_ASYNC_ALREADY_LOADED` if loaded, `CHUNK_ASYNC_SYNC_FALLBACK` for Nether/End/superflat
+// (callers may generate those via `ensure_chunk_dim`), or `terrain::ASYNC_ENQUEUE_{OK,DUPLICATE,FULL}`.
+fn request_chunk_dim_async(w: World&, dim: i32, cx: i32, cz: i32, priority: i32) -> u8 {
+    if find_chunk_dim(w, dim, cx, cz) >= 0 {
+        return CHUNK_ASYNC_ALREADY_LOADED;
+    }
+    if dim != DIM_OVERWORLD || w.is_superflat {
+        return CHUNK_ASYNC_SYNC_FALLBACK;
+    }
+    ensure_async_chunk_gen_ready();
+    return terrain::async_gen_enqueue(g_async_chunk_gen, w.seed, cx, cz, priority);
+}
+
+fn request_chunk_async(w: World&, cx: i32, cz: i32, priority: i32) -> u8 {
+    return request_chunk_dim_async(w, DIM_OVERWORLD, cx, cz, priority);
+}
+
+fn cancel_chunk_async(w: World&, cx: i32, cz: i32) -> bool {
+    return terrain::async_gen_cancel(g_async_chunk_gen, w.seed, cx, cz);
+}
+
+fn is_chunk_pending_async(w: World&, cx: i32, cz: i32) -> bool {
+    return terrain::async_gen_has_inflight(g_async_chunk_gen, w.seed, cx, cz);
+}
 
 // Schedule fluid ticks for exposed natural water/lava springs in freshly generated chunks.
 fn schedule_initial_chunk_springs(w: World&, dim: i32, idx: i64, cx: i32, cz: i32) {
@@ -51,6 +128,86 @@ fn schedule_initial_chunk_springs(w: World&, dim: i32, idx: i64, cx: i32, cz: i3
     }
 }
 
+// Shared post-generation finalization (dimension tag, 3x3 relighting, initial spring scan)
+// used identically by sync `ensure_chunk_dim` and async `drain_async_chunks_budgeted`.
+fn finalize_generated_chunk(w: World&, dim: i32, idx: i64, cx: i32, cz: i32) {
+    w.chunks[idx].dim = dim;
+    let _ = relight_chunk_3x3(w, dim, cx, cz);
+    if !w.is_superflat && dim != DIM_END {
+        schedule_initial_chunk_springs(w, dim, idx, cx, cz);
+    }
+}
+
+// Drains up to `max_drain` completed async chunks within `budget_ns` in deterministic
+// `(priority asc, seq asc)` order, installing them into `w` with 3x3 relighting and spring scans.
+fn drain_async_chunks_budgeted(w: World&, max_drain: i32, budget_ns: i64) -> i32 {
+    if max_drain <= 0 || terrain::async_gen_completed_count(g_async_chunk_gen) == 0 {
+        return 0;
+    }
+    let start_ns = clock_ns();
+    var installed: i32     = 0;
+    var dim_dir:   u8[>..] = [];
+    while installed < max_drain && terrain::async_gen_completed_count(g_async_chunk_gen) > 0 {
+        if installed > 0 && budget_ns > 0 && (clock_ns() - start_ns) >= budget_ns {
+            break;
+        }
+        var c = chunk::Chunk {};
+        var meta = terrain::AsyncGenMeta {};
+        if !terrain::async_gen_poll(g_async_chunk_gen, c, meta) {
+            break;
+        }
+        // Discard stale-seed or already-loaded chunks without leaking sparse section pool slots.
+        if meta.seed != w.seed || find_chunk_dim(w, DIM_OVERWORLD, meta.cx, meta.cz) >= 0 {
+            chunk::release_sections(c);
+            continue;
+        }
+        let idx = w.chunks.len;
+        w.chunks.push(c);
+        let _ = insert(w.chunk_index, pack_chunk_key(DIM_OVERWORLD, meta.cx, meta.cz), idx);
+        w.last_chunk_idx = -1;
+
+        if w.persistence_on {
+            dim_dir.clear();
+            dimension_dir(w, DIM_OVERWORLD, dim_dir);
+            if persistence::load_chunk_file(dim_dir, meta.cx, meta.cz, w.chunks[idx]) {
+                w.chunks[idx].dim = DIM_OVERWORLD;
+                let _ = relight_chunk_3x3(w, DIM_OVERWORLD, meta.cx, meta.cz);
+                installed++;
+                continue;
+            }
+        }
+        finalize_generated_chunk(w, DIM_OVERWORLD, idx, meta.cx, meta.cz);
+        installed++;
+    }
+    return installed;
+}
+
+// Bounded per-tick async chunkgen step + deterministic drain into `w`.
+// Returns the number of newly installed chunks in `w` on this tick.
+fn tick_async_chunk_gen(
+    w:               World&,
+    max_step:        i32,
+    step_budget_ns:  i64,
+    max_drain:       i32,
+    drain_budget_ns: i64,
+) -> i32 {
+    if !async_chunk_gen_has_work() { return 0; }
+    if max_step > 0 && terrain::async_gen_pending_count(g_async_chunk_gen) > 0 {
+        let _ = terrain::async_gen_step_budgeted(g_async_chunk_gen, max_step, step_budget_ns);
+    }
+    return drain_async_chunks_budgeted(w, max_drain, drain_budget_ns);
+}
+
+fn tick_async_chunk_gen_default(w: World&) -> i32 {
+    if !async_chunk_gen_has_work() { return 0; }
+    let _ = terrain::async_gen_step_nonblocking(
+        g_async_chunk_gen,
+        ASYNC_CHUNK_GEN_MAX_DRAIN_TICK,
+        ASYNC_CHUNK_GEN_STEP_BUDGET_NS,
+    );
+    return drain_async_chunks_budgeted(w, ASYNC_CHUNK_GEN_MAX_DRAIN_TICK, ASYNC_CHUNK_GEN_DRAIN_BUDGET_NS);
+}
+
 fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
     let existing = find_chunk_dim(w, dim, cx, cz);
     if existing >= 0 { return existing; }
@@ -58,11 +215,15 @@ fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
     let idx = w.chunks.len;
     w.chunks.push(chunk::Chunk { dim: dim, cx: cx, cz: cz });
     let _ = insert(w.chunk_index, pack_chunk_key(dim, cx, cz), idx);
+    w.last_chunk_idx = -1;
 
     var dim_dir: u8[>..] = [];
     dimension_dir(w, dim, dim_dir);
 
     if w.persistence_on && persistence::load_chunk_file(dim_dir, cx, cz, w.chunks[idx]) {
+        if dim == DIM_OVERWORLD {
+            let _ = terrain::async_gen_cancel(g_async_chunk_gen, w.seed, cx, cz);
+        }
         w.chunks[idx].dim = dim;
         let _ = relight_chunk_3x3(w, dim, cx, cz);
         return idx;
@@ -75,13 +236,13 @@ fn ensure_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
     } else if w.is_superflat {
         terrain::generate_superflat(w.chunks[idx], cx, cz);
     } else {
-        terrain::generate_overworld(w.chunks[idx], w.seed, cx, cz);
+        var ready_meta = terrain::AsyncGenMeta {};
+        if !terrain::async_gen_take_completed(g_async_chunk_gen, w.seed, cx, cz, w.chunks[idx], ready_meta) {
+            let _ = terrain::async_gen_cancel(g_async_chunk_gen, w.seed, cx, cz);
+            terrain::generate_overworld(w.chunks[idx], w.seed, cx, cz);
+        }
     }
-    w.chunks[idx].dim = dim;
-    let _ = relight_chunk_3x3(w, dim, cx, cz);
-    if !w.is_superflat && dim != DIM_END {
-        schedule_initial_chunk_springs(w, dim, idx, cx, cz);
-    }
+    finalize_generated_chunk(w, dim, idx, cx, cz);
     return idx;
 }
 

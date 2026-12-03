@@ -500,6 +500,13 @@ fn test_fire_tick_scheduling_and_drain() {
         }
     }
     assert(fired_at >= 30 && fired_at <= 39);
+
+    // ICR-W13-P04-04: silent age increment (normal fire -> normal fire via set_block_dim_raw)
+    // must NOT enqueue a duplicate TICK_KIND_FIRE tick.
+    assert(!world::has_scheduled_tick(w, world::DIM_OVERWORLD, 6, 65, 6, world::TICK_KIND_FIRE));
+    let fire_age1 = must_state("minecraft:fire[age=1,east=false,north=false,south=false,up=false,west=false]");
+    assert(world::set_block_dim_raw(w, world::DIM_OVERWORLD, 6, 65, 6, fire_age1));
+    assert(!world::has_scheduled_tick(w, world::DIM_OVERWORLD, 6, 65, 6, world::TICK_KIND_FIRE));
 }
 
 fn test_set_block_observer_and_support_cascade() {

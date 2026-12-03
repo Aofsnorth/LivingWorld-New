@@ -1,4 +1,10 @@
 // O(N) Cache-Friendly Spatial Hash Grid (CSR) for collision pushing and interest-management queries.
+//
+// Invariants:
+// - `GRID_BUCKETS` (256) is a power of two (`GRID_MASK = 255`, `OCC_WORDS = 4`), so `cell_hash`
+//   always maps any signed (cx, cz) into [0, GRID_BUCKETS) with zero 3x3 neighborhood collisions.
+// - `resolve_pushes_csr` requires `sorted.len == bodies.len` and resolves each unordered pair
+//   (i < j) symmetrically once; `PlayerPushScratch` is reused across ticks without allocation.
 namespace spatial;
 
 import std;

@@ -1,4 +1,8 @@
 // Edition-agnostic vanilla enchantment IDs, types, metadata, and compatibility rules.
+//
+// Public invariants:
+// - Canonical IDs are dense `1..ENCH_COUNT` (`43`) with `ENCH_NONE = 0`; unknown IDs report `max_level == 0`.
+// - `EnchantSet` is a fixed-capacity inline array (`EnchantEntry[..8]`, `MAX_ITEM_ENCHANTS = 8`) with zero dynamic allocation.
 namespace enchant;
 
 import std;

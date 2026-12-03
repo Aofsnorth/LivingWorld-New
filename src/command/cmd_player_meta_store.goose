@@ -2,10 +2,10 @@
 namespace command;
 
 import std;
-import core.version;
 import gameplay.permission;
 import world.world;
 import entity.player;
+import entity.sound;
 import command.parser;
 import command.selector;
 import command.advancement;
@@ -71,27 +71,32 @@ struct BossbarRecord {
 }
 
 struct SoundCmdEvent {
-    target: u8[..32] = "",
-    sound:  u8[..64] = "",
-    source: u8[..24] = "master",
-    stop:   bool     = false,
-    x:      f64      = 0.0,
-    y:      f64      = 0.0,
-    z:      f64      = 0.0,
-    volume: f32      = 1.0,
-    pitch:  f32      = 1.0,
+    target:     u8[..32]  = "",
+    sound:      u8[..128] = "",
+    source:     u8[..24]  = "master",
+    source_id:  i32       = 0,
+    stop:       bool      = false,
+    x:          f64       = 0.0,
+    y:          f64       = 0.0,
+    z:          f64       = 0.0,
+    volume:     f32       = 1.0,
+    pitch:      f32       = 1.0,
+    min_volume: f32       = 0.0,
 }
 
 struct ParticleCmdEvent {
-    name:  u8[..64] = "",
-    x:     f64      = 0.0,
-    y:     f64      = 0.0,
-    z:     f64      = 0.0,
-    dx:    f64      = 0.0,
-    dy:    f64      = 0.0,
-    dz:    f64      = 0.0,
-    speed: f64      = 0.0,
-    count: i32      = 1,
+    name:        u8[..64] = "",
+    particle_id: i32      = -1,
+    x:           f64      = 0.0,
+    y:           f64      = 0.0,
+    z:           f64      = 0.0,
+    dx:          f64      = 0.0,
+    dy:          f64      = 0.0,
+    dz:          f64      = 0.0,
+    speed:       f64      = 0.0,
+    count:       i32      = 1,
+    force:       bool     = false,
+    viewers:     u8[..32] = "",
 }
 
 root struct Pl9DomainStore {
@@ -168,6 +173,183 @@ fn copy_m128(dst: u8[..128]&, src: const u8[:]) {
     dst.clear();
     let n = if src.len < 128 { src.len } else { 128 };
     for i in n { dst.push(src[i]); }
+}
+
+fn sound_source_category_id(src: const u8[:]) -> i32 {
+    return sound::sound_category_id(sound::sound_category_from_name(src));
+}
+
+fn normalize_sound_id(dst: u8[..128]&, raw: const u8[:]) {
+    dst.clear();
+    if raw.len == 0 { return; }
+    var has_colon = false;
+    for i in raw.len {
+        if raw[i] == ':' {
+            has_colon = true;
+            break;
+        }
+    }
+    if !has_colon {
+        let pfx: const u8[:] = "minecraft:";
+        for i in pfx.len {
+            if dst.len < 128 { dst.push(pfx[i]); }
+        }
+    }
+    for i in raw.len {
+        if dst.len < 128 { dst.push(raw[i]); }
+    }
+}
+
+fn strip_particle_options(raw: const u8[:]) -> const u8[:] {
+    for i in raw.len {
+        if raw[i] == '{' { return raw[..i]; }
+    }
+    return raw;
+}
+
+// Canonical Java 26.3 (Protocol 777) minecraft:particle_type registry IDs (0..127).
+fn particle_type_protocol_id(raw: const u8[:]) -> i32 {
+    let stripped = strip_particle_options(raw);
+    let base: const u8[:] = if stripped.len >= 10 && stripped[..10] == "minecraft:" {
+        stripped[10..]
+    } else {
+        stripped
+    };
+    var name: u8[..64] = "";
+    let n = if base.len < 64 { base.len } else { 64 };
+    for i in n {
+        let ch = base[i];
+        name.push(if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch });
+    }
+    if name == "angry_villager" { return 0; }
+    if name == "block" { return 1; }
+    if name == "block_marker" { return 2; }
+    if name == "bubble" { return 3; }
+    if name == "sulfur_bubbles" { return 4; }
+    if name == "noxious_gas" { return 5; }
+    if name == "noxious_gas_cloud" { return 6; }
+    if name == "geyser" { return 7; }
+    if name == "geyser_base" { return 8; }
+    if name == "geyser_poof" { return 9; }
+    if name == "geyser_plume" { return 10; }
+    if name == "cloud" { return 11; }
+    if name == "copper_fire_flame" { return 12; }
+    if name == "crit" { return 13; }
+    if name == "damage_indicator" { return 14; }
+    if name == "dragon_breath" { return 15; }
+    if name == "dripping_lava" { return 16; }
+    if name == "falling_lava" { return 17; }
+    if name == "landing_lava" { return 18; }
+    if name == "dripping_water" { return 19; }
+    if name == "falling_water" { return 20; }
+    if name == "dust" { return 21; }
+    if name == "dust_color_transition" { return 22; }
+    if name == "effect" { return 23; }
+    if name == "elder_guardian" { return 24; }
+    if name == "enchanted_hit" { return 25; }
+    if name == "enchant" { return 26; }
+    if name == "end_rod" { return 27; }
+    if name == "entity_effect" { return 28; }
+    if name == "explosion_emitter" { return 29; }
+    if name == "explosion" { return 30; }
+    if name == "gust" { return 31; }
+    if name == "small_gust" { return 32; }
+    if name == "gust_emitter_large" { return 33; }
+    if name == "gust_emitter_small" { return 34; }
+    if name == "sonic_boom" { return 35; }
+    if name == "falling_dust" { return 36; }
+    if name == "firework" { return 37; }
+    if name == "fishing" { return 38; }
+    if name == "flame" { return 39; }
+    if name == "infested" { return 40; }
+    if name == "cherry_leaves" { return 41; }
+    if name == "pale_oak_leaves" { return 42; }
+    if name == "red_poplar_leaves" { return 43; }
+    if name == "orange_poplar_leaves" { return 44; }
+    if name == "yellow_poplar_leaves" { return 45; }
+    if name == "tinted_leaves" { return 46; }
+    if name == "sculk_soul" { return 47; }
+    if name == "sculk_charge" { return 48; }
+    if name == "sculk_charge_pop" { return 49; }
+    if name == "soul_fire_flame" { return 50; }
+    if name == "soul" { return 51; }
+    if name == "flash" { return 52; }
+    if name == "happy_villager" || name == "villager_happy" { return 53; }
+    if name == "composter" { return 54; }
+    if name == "heart" { return 55; }
+    if name == "instant_effect" { return 56; }
+    if name == "item" { return 57; }
+    if name == "vibration" { return 58; }
+    if name == "trail" { return 59; }
+    if name == "pause_mob_growth" { return 60; }
+    if name == "reset_mob_growth" { return 61; }
+    if name == "item_slime" { return 62; }
+    if name == "item_cobweb" { return 63; }
+    if name == "item_snowball" { return 64; }
+    if name == "large_smoke" { return 65; }
+    if name == "lava" { return 66; }
+    if name == "mycelium" { return 67; }
+    if name == "note" { return 68; }
+    if name == "poof" { return 69; }
+    if name == "portal" { return 70; }
+    if name == "rain" { return 71; }
+    if name == "smoke" { return 72; }
+    if name == "white_smoke" { return 73; }
+    if name == "sneeze" { return 74; }
+    if name == "spit" { return 75; }
+    if name == "squid_ink" { return 76; }
+    if name == "sweep_attack" { return 77; }
+    if name == "totem_of_undying" { return 78; }
+    if name == "underwater" { return 79; }
+    if name == "splash" { return 80; }
+    if name == "witch" { return 81; }
+    if name == "bubble_pop" { return 82; }
+    if name == "current_down" { return 83; }
+    if name == "bubble_column_up" { return 84; }
+    if name == "nautilus" { return 85; }
+    if name == "dolphin" { return 86; }
+    if name == "campfire_cosy_smoke" { return 87; }
+    if name == "campfire_signal_smoke" { return 88; }
+    if name == "dripping_honey" { return 89; }
+    if name == "falling_honey" { return 90; }
+    if name == "landing_honey" { return 91; }
+    if name == "falling_nectar" { return 92; }
+    if name == "falling_spore_blossom" { return 93; }
+    if name == "ash" { return 94; }
+    if name == "crimson_spore" { return 95; }
+    if name == "warped_spore" { return 96; }
+    if name == "spore_blossom_air" { return 97; }
+    if name == "dripping_obsidian_tear" { return 98; }
+    if name == "falling_obsidian_tear" { return 99; }
+    if name == "landing_obsidian_tear" { return 100; }
+    if name == "reverse_portal" { return 101; }
+    if name == "white_ash" { return 102; }
+    if name == "small_flame" { return 103; }
+    if name == "snowflake" { return 104; }
+    if name == "dripping_dripstone_lava" { return 105; }
+    if name == "falling_dripstone_lava" { return 106; }
+    if name == "dripping_dripstone_water" { return 107; }
+    if name == "falling_dripstone_water" { return 108; }
+    if name == "glow_squid_ink" { return 109; }
+    if name == "glow" { return 110; }
+    if name == "wax_on" { return 111; }
+    if name == "wax_off" { return 112; }
+    if name == "electric_spark" { return 113; }
+    if name == "scrape" { return 114; }
+    if name == "shriek" { return 115; }
+    if name == "egg_crack" { return 116; }
+    if name == "dust_plume" { return 117; }
+    if name == "trial_spawner_detection" { return 118; }
+    if name == "trial_spawner_detection_ominous" { return 119; }
+    if name == "vault_connection" { return 120; }
+    if name == "dust_pillar" { return 121; }
+    if name == "ominous_spawning" { return 122; }
+    if name == "raid_omen" { return 123; }
+    if name == "trial_omen" { return 124; }
+    if name == "block_crumble" { return 125; }
+    if name == "firefly" { return 126; }
+    if name == "sulfur_cube_goo" { return 127; }
+    return -1;
 }
 
 fn pl9_find_objective(name: const u8[:]) -> i64 {
@@ -282,10 +464,12 @@ fn dispatch_player_meta_audio(
         return fail_cmd(res, "Usage: /bossbar <list|add|remove|get|set> ...");
     }
 
-    // --- /playsound <sound> <source> <targets> [x y z] [vol] [pitch] ----------------
+    // --- /playsound <sound> <source> <targets> [x y z] [vol] [pitch] [minVolume] ----
     if cmd == "playsound" {
         if !check_perm_level(sender, is_console, perms, "playsound", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "playsound"); return true; }
-        if nargs < 3 { return fail_cmd(res, "Usage: /playsound <sound> <source> <targets> [x y z] [volume] [pitch]"); }
+        if nargs < 3 { return fail_cmd(res, "Usage: /playsound <sound> <source> <targets> [x y z] [volume] [pitch] [minVolume]"); }
+        let cat, ok_cat = sound::sound_category_try_from_name(args.tokens[2]);
+        if !ok_cat { return fail_cmd(res, "Unknown sound source"); }
         let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[3]);
         if !ok_sel || targets.indices.len == 0 { return fail_cmd(res, "No player was found"); }
         var sx, sy, sz = sender_pos(pmgr, sender);
@@ -296,26 +480,34 @@ fn dispatch_player_meta_audio(
             if !ox || !oy || !oz { return fail_cmd(res, "Invalid coordinates for /playsound"); }
             sx = nx; sy = ny; sz = nz;
         }
-        var vol: f32 = 1.0;
-        var pit: f32 = 1.0;
+        var vol:     f32 = 1.0;
+        var pit:     f32 = 1.0;
+        var min_vol: f32 = 0.0;
         if nargs >= 7 {
             let v, ok = parse_f64(args.tokens[7]);
-            if !ok || v < 0.0 { return fail_cmd(res, "Invalid volume"); }
+            if !ok || !sound::is_valid_playsound_volume(v as f32) { return fail_cmd(res, "Invalid volume"); }
             vol = v as f32;
         }
         if nargs >= 8 {
             let p, ok = parse_f64(args.tokens[8]);
-            if !ok || p < 0.0 || p > 2.0 { return fail_cmd(res, "Invalid pitch (0..2)"); }
+            if !ok || !sound::is_valid_playsound_pitch(p as f32) { return fail_cmd(res, "Invalid pitch (0..2)"); }
             pit = p as f32;
         }
+        if nargs >= 9 {
+            let mv, ok = parse_f64(args.tokens[9]);
+            if !ok || !sound::is_valid_playsound_min_volume(mv as f32) { return fail_cmd(res, "Invalid minVolume (0..1)"); }
+            min_vol = mv as f32;
+        }
+        let cat_id = sound::sound_category_id(cat);
         for pidx in targets.indices {
             var ev = SoundCmdEvent {};
             copy_m32(ev.target, pmgr.players[pidx].username);
-            copy_m64(ev.sound, args.tokens[1]);
+            normalize_sound_id(ev.sound, args.tokens[1]);
             copy_m24(ev.source, args.tokens[2]);
+            ev.source_id = cat_id;
             ev.stop = false;
             ev.x = sx; ev.y = sy; ev.z = sz;
-            ev.volume = vol; ev.pitch = pit;
+            ev.volume = vol; ev.pitch = pit; ev.min_volume = min_vol;
             g_pl9_store.sound_events.push(ev);
         }
         res.arg_i32 = targets.indices.len as i32;
@@ -331,11 +523,18 @@ fn dispatch_player_meta_audio(
         if !ok_sel || targets.indices.len == 0 { return fail_cmd(res, "No player was found"); }
         let src: const u8[:] = if nargs >= 2 { args.tokens[2] } else { "*" };
         let snd: const u8[:] = if nargs >= 3 { args.tokens[3] } else { "" };
+        var cat_id: i32 = -1;
+        if src.len > 0 && src != "*" {
+            let cat, ok_cat = sound::sound_category_try_from_name(src);
+            if !ok_cat { return fail_cmd(res, "Unknown sound source"); }
+            cat_id = sound::sound_category_id(cat);
+        }
         for pidx in targets.indices {
             var ev = SoundCmdEvent {};
             copy_m32(ev.target, pmgr.players[pidx].username);
             copy_m24(ev.source, src);
-            copy_m64(ev.sound, snd);
+            ev.source_id = cat_id;
+            normalize_sound_id(ev.sound, snd);
             ev.stop = true;
             g_pl9_store.sound_events.push(ev);
         }
@@ -344,12 +543,14 @@ fn dispatch_player_meta_audio(
         return true;
     }
 
-    // --- /particle <name> [x y z] [dx dy dz] [speed] [count] ------------------------
+    // --- /particle <name> [x y z] [dx dy dz] [speed] [count] [force|normal] [viewers]
     if cmd == "particle" {
         if !check_perm_level(sender, is_console, perms, "particle", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "particle"); return true; }
         if nargs < 1 { return fail_cmd(res, "Usage: /particle <name> [x y z] [dx dy dz] [speed] [count]"); }
         var ev = ParticleCmdEvent {};
-        copy_m64(ev.name, args.tokens[1]);
+        let base_name = strip_particle_options(args.tokens[1]);
+        copy_m64(ev.name, base_name);
+        ev.particle_id = particle_type_protocol_id(base_name);
         let sx, sy, sz = sender_pos(pmgr, sender);
         ev.x = sx; ev.y = sy; ev.z = sz;
         if nargs >= 4 {
@@ -367,6 +568,13 @@ fn dispatch_player_meta_audio(
             let cnt, o5 = parse_strict_i64(args.tokens[9]);
             if !o1 || !o2 || !o3 || !o4 || !o5 || cnt < 0 { return fail_cmd(res, "Invalid /particle parameters"); }
             ev.dx = dx; ev.dy = dy; ev.dz = dz; ev.speed = sp; ev.count = cnt as i32;
+        }
+        if nargs >= 10 {
+            let mode = lower_copy32(args.tokens[10]);
+            ev.force = mode == "force";
+        }
+        if nargs >= 11 {
+            copy_m32(ev.viewers, args.tokens[11]);
         }
         g_pl9_store.particle_events.push(ev);
         res.arg_i32 = ev.count;

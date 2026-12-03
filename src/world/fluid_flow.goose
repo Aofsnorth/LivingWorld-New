@@ -4,6 +4,11 @@
 // step-by-step draining when sources are removed, waterlogging rules, bubble columns
 // (soul sand upward / magma downward), and water+lava/basalt mixing.
 // Strict loaded-chunk-only guard: never triggers new chunk generation.
+//
+// Public invariants:
+// - All neighbor reads use `get_block_if_loaded_dim` so fluid ticks never load or generate unloaded chunks.
+// - Fluid mixing is deterministic: water onto lava yields obsidian (source) or cobblestone (flowing);
+//   falling lava onto pure water yields stone; lava over soul_soil adjacent to blue_ice yields basalt.
 namespace fluid;
 
 import std;
@@ -275,12 +280,14 @@ fn tick_fluid_at(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
             return true;
         }
         if target_lvl != cur_lvl {
-            let was_stronger = (cur_lvl >= FLUID_LEVEL_FALLING && target_lvl < FLUID_LEVEL_FALLING)
-                || (cur_lvl < FLUID_LEVEL_FALLING && target_lvl > cur_lvl);
+            // Only treat actual weakening (falling -> horizontal 1..7, or horizontal -> higher level 2..7)
+            // as a draining step; strengthening (1..7 -> 8 falling, or 8 -> 0 infinite source) must spread.
+            let is_weakening = (cur_lvl >= FLUID_LEVEL_FALLING && target_lvl > FLUID_LEVEL_SOURCE && target_lvl < FLUID_LEVEL_FALLING)
+                || (cur_lvl > FLUID_LEVEL_SOURCE && cur_lvl < FLUID_LEVEL_FALLING && target_lvl > cur_lvl && target_lvl < FLUID_LEVEL_FALLING);
             world::set_block_dim(w, dim, x, y, z, fluid_state(is_lava, target_lvl));
             cur_lvl = target_lvl;
             changed = true;
-            if was_stronger {
+            if is_weakening {
                 // Draining step: let neighbors decay progressively on subsequent fluid ticks.
                 return true;
             }

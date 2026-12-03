@@ -1,5 +1,10 @@
 // World Manager block queries, block mutation with lava/gravity/fluid/observer/support hooks,
 // and safe spawn search.
+//
+// Public invariants:
+// - `get_block_if_loaded*` and `get_*_light_if_loaded` never load or generate chunks; out-of-range Y (`< -64 || > 319`)
+//   returns `(AIR, false)` / sky `15` / block light `0`.
+// - `try_react_lava_at` inspects only the 5 non-DOWN loaded neighbors (UP, ±X, ±Z) before mutating lava to obsidian/cobblestone/basalt.
 namespace world;
 
 import std;
@@ -21,8 +26,15 @@ fn get_block_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u16, bool {
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = find_chunk(w, cx, cz);
-    if idx < 0 { return blocks::AIR, false; }
+    if idx < 0 || idx >= w.chunks.len { return blocks::AIR, false; }
     return chunk::get_block(w.chunks[idx], x - cx * 16, y, z - cz * 16), true;
+}
+
+// Non-loading block read returning AIR when the target chunk is not yet loaded.
+// Matches vanilla Level.getBlockStateIfLoaded() so player/mob movement never stalls 20 Hz on sync worldgen.
+fn get_block_or_air(w: World&, x: i32, y: i32, z: i32) -> u16 {
+    let b, _ = get_block_if_loaded(w, x, y, z);
+    return b;
 }
 
 fn get_sky_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
@@ -30,7 +42,7 @@ fn get_sky_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = find_chunk(w, cx, cz);
-    if idx < 0 { return 15; }
+    if idx < 0 || idx >= w.chunks.len { return 15; }
     return chunk::get_sky_light_idx(w.chunks[idx], chunk::block_index(x - cx * 16, y, z - cz * 16));
 }
 
@@ -39,7 +51,7 @@ fn get_block_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
     let cx = floor_div16(x);
     let cz = floor_div16(z);
     let idx = find_chunk(w, cx, cz);
-    if idx < 0 { return 0; }
+    if idx < 0 || idx >= w.chunks.len { return 0; }
     return chunk::get_block_light_idx(w.chunks[idx], chunk::block_index(x - cx * 16, y, z - cz * 16));
 }
 
@@ -134,12 +146,306 @@ fn update_bubble_column_at(w: World&, dim: i32, x: i32, y: i32, z: i32) {
     }
 }
 
+fn is_snowy_top_state(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    if (id >= blocks::SNOW && id <= blocks::SNOW + 7) || id == blocks::SNOW_BLOCK { return true; }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    return name == "minecraft:powder_snow";
+}
+
+// Vanilla SnowyDirtBlock.updateShape: sync snowy=true/false on grass_block, mycelium,
+// and podzol directly below (x, y, z) whenever the block above changes.
+fn sync_snowy_dirt_below_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, above: u16) {
+    if y <= chunk::MIN_Y { return; }
+    let below, ok = get_block_if_loaded_dim(w, dim, x, y - 1, z);
+    if !ok { return; }
+    let is_grass = below == blocks::GRASS_BLOCK || below == blocks::GRASS_BLOCK - 1;
+    let is_mycel = below == blocks::MYCELIUM || below == blocks::MYCELIUM - 1;
+    var is_podzol = false;
+    if !is_grass && !is_mycel {
+        if blocks::is_air_like(below) || below == blocks::STONE || below == blocks::DIRT || below == blocks::BEDROCK {
+            return;
+        }
+        var bname: u8[>..] = [];
+        blocks::append_name(below, bname);
+        if bname == "minecraft:podzol" {
+            is_podzol = true;
+        } else {
+            return;
+        }
+    }
+    let want_snowy = is_snowy_top_state(above);
+    var target: u16 = below;
+    if is_grass {
+        target = if want_snowy { blocks::GRASS_BLOCK - 1 } else { blocks::GRASS_BLOCK };
+    } else if is_mycel {
+        target = if want_snowy { blocks::MYCELIUM - 1 } else { blocks::MYCELIUM };
+    } else if is_podzol {
+        let tid = blocks::id_by_state_str(
+            if want_snowy { "minecraft:podzol[snowy=true]" } else { "minecraft:podzol[snowy=false]" },
+        );
+        if tid >= 0 {
+            target = tid as u16;
+        }
+    }
+    if target != below {
+        let _ = set_block_dim_raw(w, dim, x, y - 1, z, target);
+        let _ = trigger_adjacent_observers_dim(w, dim, x, y - 1, z);
+    }
+}
+
+// ============================================================================
+// Vanilla Neighbor Connection updateShape (Panes/Bars, Fences, Walls, Scaffolding)
+// ============================================================================
+// Kind codes: 0=none, 1=pane/bars, 2=wood_fence, 3=nether_brick_fence, 4=wall, 5=scaffolding.
+fn connectable_block_kind(id: u16) -> u8 {
+    if blocks::is_air_like(id) || blocks::is_fluid(id) || blocks::is_leaves(id) { return 0; }
+    if id == blocks::STONE || id == blocks::DIRT || id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1
+        || id == blocks::BEDROCK || id == blocks::COBBLESTONE || id == blocks::OAK_PLANKS
+        || id == blocks::SAND || id == blocks::GRAVEL || id == blocks::DEEPSLATE
+        || id == blocks::NETHERRACK || id == blocks::END_STONE {
+        return 0;
+    }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    if sup_str_ends_with(name, "_pane") || sup_str_ends_with(name, "_bars") { return 1; }
+    if sup_str_ends_with(name, "_fence") {
+        return if name == "minecraft:nether_brick_fence" { 3 } else { 2 };
+    }
+    if sup_str_ends_with(name, "_wall") { return 4; }
+    if name == "minecraft:scaffolding" { return 5; }
+    return 0;
+}
+
+fn is_connection_exception_name(name: const u8[:]) -> bool {
+    return name == "minecraft:barrier"
+        || name == "minecraft:carved_pumpkin"
+        || name == "minecraft:jack_o_lantern"
+        || name == "minecraft:melon"
+        || name == "minecraft:pumpkin"
+        || sup_str_ends_with(name, "shulker_box");
+}
+
+fn is_sturdy_connect_face(id: u16) -> bool {
+    if blocks::is_air_like(id) || blocks::is_fluid(id) || blocks::is_leaves(id) { return false; }
+    if id == blocks::STONE || id == blocks::DIRT || id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1
+        || id == blocks::COBBLESTONE || id == blocks::OAK_PLANKS || id == blocks::BEDROCK
+        || id == blocks::SAND || id == blocks::RED_SAND || id == blocks::GRAVEL
+        || id == blocks::OAK_LOG || id == blocks::OBSIDIAN || id == blocks::NETHERRACK
+        || id == blocks::DEEPSLATE || id == blocks::SNOW_BLOCK || id == blocks::GLOWSTONE
+        || id == blocks::END_STONE || id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1 {
+        return true;
+    }
+    var name: u8[>..] = [];
+    blocks::append_name(id, name);
+    if is_connection_exception_name(name) { return false; }
+    if is_full_solid_block(id) { return true; }
+    return name == "minecraft:glass"
+        || name == "minecraft:tinted_glass"
+        || sup_str_ends_with(name, "_stained_glass")
+        || name == "minecraft:ice"
+        || name == "minecraft:packed_ice"
+        || name == "minecraft:blue_ice"
+        || name == "minecraft:slime_block"
+        || name == "minecraft:honey_block";
+}
+
+fn fence_gate_connects_axis(nb: u16, along_x: bool) -> bool {
+    if blocks::is_air_like(nb) || blocks::is_fluid(nb) { return false; }
+    var name: u8[>..] = [];
+    blocks::append_name(nb, name);
+    if !sup_str_ends_with(name, "_fence_gate") { return false; }
+    var st: u8[>..] = [];
+    blocks::append_canonical_state(nb, st);
+    if along_x {
+        return sup_str_has_sub(st, "facing=north") || sup_str_has_sub(st, "facing=south");
+    }
+    return sup_str_has_sub(st, "facing=east") || sup_str_has_sub(st, "facing=west");
+}
+
+fn pane_connects_to(nb: u16) -> bool {
+    if blocks::is_air_like(nb) || blocks::is_fluid(nb) || blocks::is_leaves(nb) { return false; }
+    let k = connectable_block_kind(nb);
+    if k == 1 || k == 4 { return true; }
+    return is_sturdy_connect_face(nb);
+}
+
+fn fence_connects_to(my_kind: u8, nb: u16, along_x: bool) -> bool {
+    if blocks::is_air_like(nb) || blocks::is_fluid(nb) || blocks::is_leaves(nb) { return false; }
+    let k = connectable_block_kind(nb);
+    if k == my_kind { return true; }
+    if fence_gate_connects_axis(nb, along_x) { return true; }
+    return is_sturdy_connect_face(nb);
+}
+
+fn wall_connects_to(nb: u16, along_x: bool) -> bool {
+    if blocks::is_air_like(nb) || blocks::is_fluid(nb) || blocks::is_leaves(nb) { return false; }
+    let k = connectable_block_kind(nb);
+    if k == 4 || k == 1 { return true; }
+    if fence_gate_connects_axis(nb, along_x) { return true; }
+    return is_sturdy_connect_face(nb);
+}
+
+fn wall_side_shape(connected: bool, above: u16, dir_none: const u8[:], dir_false: const u8[:]) -> const u8[:] {
+    if !connected { return "none"; }
+    if !blocks::is_air_like(above) && !blocks::is_fluid(above) {
+        if is_sturdy_connect_face(above) { return "tall"; }
+        let ak = connectable_block_kind(above);
+        if ak == 4 || ak == 1 {
+            var ast: u8[>..] = [];
+            blocks::append_canonical_state(above, ast);
+            if ak == 4 && !sup_str_has_sub(ast, dir_none) { return "tall"; }
+            if ak == 1 && !sup_str_has_sub(ast, dir_false) { return "tall"; }
+        }
+    }
+    return "low";
+}
+
+fn scaffolding_distance_of(id: u16) -> i32 {
+    if connectable_block_kind(id) != 5 { return -1; }
+    var st: u8[>..] = [];
+    blocks::append_canonical_state(id, st);
+    if sup_str_has_sub(st, "distance=0") { return 0; }
+    if sup_str_has_sub(st, "distance=1") { return 1; }
+    if sup_str_has_sub(st, "distance=2") { return 2; }
+    if sup_str_has_sub(st, "distance=3") { return 3; }
+    if sup_str_has_sub(st, "distance=4") { return 4; }
+    if sup_str_has_sub(st, "distance=5") { return 5; }
+    if sup_str_has_sub(st, "distance=6") { return 6; }
+    return 7;
+}
+
+fn update_connectable_at_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) {
+    let cur, ok = get_block_if_loaded_dim(w, dim, x, y, z);
+    if !ok { return; }
+    let kind = connectable_block_kind(cur);
+    if kind == 0 { return; }
+
+    var name: u8[>..] = [];
+    blocks::append_name(cur, name);
+    var cur_st: u8[>..] = [];
+    blocks::append_canonical_state(cur, cur_st);
+    let wl = if sup_str_has_sub(cur_st, "waterlogged=true") { "true" } else { "false" };
+
+    let nb_e, ok_e = get_block_if_loaded_dim(w, dim, x + 1, y, z);
+    let nb_w, ok_w = get_block_if_loaded_dim(w, dim, x - 1, y, z);
+    let nb_n, ok_n = get_block_if_loaded_dim(w, dim, x, y, z - 1);
+    let nb_s, ok_s = get_block_if_loaded_dim(w, dim, x, y, z + 1);
+    let e_id: u16 = if ok_e { nb_e } else { blocks::AIR };
+    let w_id: u16 = if ok_w { nb_w } else { blocks::AIR };
+    let n_id: u16 = if ok_n { nb_n } else { blocks::AIR };
+    let s_id: u16 = if ok_s { nb_s } else { blocks::AIR };
+
+    var target_st: u8[>..] = [];
+    if kind == 1 || kind == 2 || kind == 3 {
+        let ce = if kind == 1 { pane_connects_to(e_id) } else { fence_connects_to(kind, e_id, true) };
+        let cw = if kind == 1 { pane_connects_to(w_id) } else { fence_connects_to(kind, w_id, true) };
+        let cn = if kind == 1 { pane_connects_to(n_id) } else { fence_connects_to(kind, n_id, false) };
+        let cs = if kind == 1 { pane_connects_to(s_id) } else { fence_connects_to(kind, s_id, false) };
+        format(
+            target_st,
+            name,
+            "[east=", if ce { "true" } else { "false" },
+            ",north=", if cn { "true" } else { "false" },
+            ",south=", if cs { "true" } else { "false" },
+            ",waterlogged=", wl,
+            ",west=", if cw { "true" } else { "false" },
+            "]",
+        );
+    } else if kind == 4 {
+        let nb_u, ok_u = get_block_if_loaded_dim(w, dim, x, y + 1, z);
+        let u_id: u16 = if ok_u { nb_u } else { blocks::AIR };
+        let ce = wall_connects_to(e_id, true);
+        let cw = wall_connects_to(w_id, true);
+        let cn = wall_connects_to(n_id, false);
+        let cs = wall_connects_to(s_id, false);
+        let se = wall_side_shape(ce, u_id, "east=none", "east=false");
+        let sw = wall_side_shape(cw, u_id, "west=none", "west=false");
+        let sn = wall_side_shape(cn, u_id, "north=none", "north=false");
+        let ss = wall_side_shape(cs, u_id, "south=none", "south=false");
+        let straight = (cn && cs && !ce && !cw) || (ce && cw && !cn && !cs);
+        var raise_up = !straight;
+        if straight && !blocks::is_air_like(u_id) && !blocks::is_fluid(u_id) {
+            if connectable_block_kind(u_id) == 4 {
+                var ust: u8[>..] = [];
+                blocks::append_canonical_state(u_id, ust);
+                raise_up = sup_str_has_sub(ust, "up=true");
+            } else if !is_sturdy_connect_face(u_id) {
+                raise_up = true;
+            }
+        }
+        format(
+            target_st,
+            name,
+            "[east=", se,
+            ",north=", sn,
+            ",south=", ss,
+            ",up=", if raise_up { "true" } else { "false" },
+            ",waterlogged=", wl,
+            ",west=", sw,
+            "]",
+        );
+    } else if kind == 5 {
+        let nb_d, ok_d = get_block_if_loaded_dim(w, dim, x, y - 1, z);
+        let d_id: u16 = if ok_d { nb_d } else { blocks::AIR };
+        let d_scaff = scaffolding_distance_of(d_id);
+        let d_solid = is_full_solid_block(d_id);
+        var dist: i32 = 7;
+        if d_scaff >= 0 {
+            dist = d_scaff;
+        } else if d_solid {
+            dist = 0;
+        } else {
+            let h_ids: u16[4] = [e_id, w_id, n_id, s_id];
+            for hi in 4 {
+                let hd = scaffolding_distance_of(h_ids[hi]);
+                if hd >= 0 && hd + 1 < dist {
+                    dist = hd + 1;
+                }
+            }
+        }
+        let is_bottom = dist > 0 && d_scaff < 0 && !d_solid;
+        format(
+            target_st,
+            name,
+            "[bottom=", if is_bottom { "true" } else { "false" },
+            ",distance=", dist,
+            ",waterlogged=", wl,
+            "]",
+        );
+    }
+
+    if target_st.len > 0 {
+        let tid = blocks::id_by_state_str(target_st);
+        if tid >= 0 && (tid as u16) != cur {
+            let _ = set_block_dim_raw(w, dim, x, y, z, tid as u16);
+            let _ = trigger_adjacent_observers_dim(w, dim, x, y, z);
+        }
+    }
+}
+
+fn sync_connectable_neighbors_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) {
+    update_connectable_at_dim(w, dim, x, y, z);
+    let order = neighbor_update_order();
+    for d in 6 {
+        let off = order[d];
+        update_connectable_at_dim(w, dim, x + off.dx, y + off.dy, z + off.dz);
+    }
+}
+
 fn set_block_dim(w: World&, dim: i32, x: i32, y: i32, z: i32, state: u16) {
     let old_state, _ = get_block_if_loaded_dim(w, dim, x, y, z);
     if !set_block_dim_raw(w, dim, x, y, z, state) { return; }
 
     // Notify observers watching (x, y, z) in exact vanilla WEST, EAST, DOWN, UP, NORTH, SOUTH order.
     let _ = trigger_adjacent_observers_dim(w, dim, x, y, z);
+
+    // Vanilla SnowyDirtBlock.updateShape on (x, y - 1, z) when block above changes.
+    sync_snowy_dirt_below_dim(w, dim, x, y, z, state);
+
+    // Vanilla neighbor connection updateShape for panes/bars, fences, walls, and scaffolding.
+    sync_connectable_neighbors_dim(w, dim, x, y, z);
 
     // Update Soul Sand / Magma Block bubble columns above or at this cell.
     if state == blocks::SOUL_SAND || state == blocks::MAGMA_BLOCK || state == blocks::WATER || blocks::is_bubble_column(state) {
@@ -210,65 +516,206 @@ fn surface_y(w: World&, x: i32, z: i32) -> i32 {
     return surface_y_dim(w, DIM_OVERWORLD, x, z);
 }
 
+const SPAWN_MIN_GROUND_Y:    i32 = chunk::MIN_Y;
+const SPAWN_MAX_GROUND_Y:    i32 = chunk::MAX_Y - 2;
+const SPAWN_MIN_FEET_Y:      i32 = chunk::MIN_Y + 1;
+const SPAWN_MAX_FEET_Y:      i32 = chunk::MAX_Y - 1;
+const SPAWN_MAX_COLUMN_SCAN: i32 = SPAWN_MAX_GROUND_Y - SPAWN_MIN_GROUND_Y + 1;
+const SPAWN_SPIRAL_RADIUS:   i32 = 256;
+const SPAWN_SPIRAL_STEP:     i32 = 8;
+const SPAWN_EYE_HEIGHT:      f64 = 1.62;
+
+fn clamp_spawn_feet_y(y: f64) -> f64 {
+    if y != y {
+        return terrain::SEA_LEVEL + 1;
+    }
+    let lo: f64 = SPAWN_MIN_FEET_Y;
+    let hi: f64 = SPAWN_MAX_FEET_Y;
+    if y < lo { return lo; }
+    if y > hi { return hi; }
+    return y;
+}
+
+// Canonical feet-Y <-> Bedrock wire eye-Y conversions (Java uses canonical feet Y directly;
+// Bedrock StartGame/MovePlayer/Respawn/PlayerAuthInput use eye Y = feet Y + 1.62).
+fn spawn_feet_to_eye_y(feet_y: f64) -> f64 {
+    return clamp_spawn_feet_y(feet_y) + SPAWN_EYE_HEIGHT;
+}
+
+fn spawn_eye_to_feet_y(eye_y: f64) -> f64 {
+    return clamp_spawn_feet_y(eye_y - SPAWN_EYE_HEIGHT);
+}
+
+fn is_hazardous_spawn_block(state: u16) -> bool {
+    if blocks::is_air_like(state) { return false; }
+    if blocks::is_fluid(state) || blocks::is_lava(state) || blocks::is_water(state) || blocks::is_bubble_column(state) {
+        return true;
+    }
+    if state == blocks::MAGMA_BLOCK || is_cactus_block(state) { return true; }
+    // Fast-path common safe terrain/foliage blocks without registry name lookup.
+    if state == blocks::STONE
+        || state == blocks::GRANITE
+        || state == blocks::DIORITE
+        || state == blocks::ANDESITE
+        || state == blocks::GRASS_BLOCK
+        || state == blocks::DIRT
+        || state == blocks::COBBLESTONE
+        || state == blocks::BEDROCK
+        || state == blocks::SAND
+        || state == blocks::RED_SAND
+        || state == blocks::GRAVEL
+        || state == blocks::DEEPSLATE
+        || state == blocks::OAK_PLANKS
+        || state == blocks::OAK_LOG
+        || state == blocks::SHORT_GRASS
+        || state == blocks::TORCH
+        || state == blocks::SNOW_BLOCK
+        || state == blocks::NETHERRACK
+        || state == blocks::END_STONE {
+        return false;
+    }
+    var name: u8[>..] = [];
+    blocks::append_name(state, name);
+    return name == "minecraft:fire"
+        || name == "minecraft:soul_fire"
+        || name == "minecraft:campfire"
+        || name == "minecraft:soul_campfire"
+        || name == "minecraft:sweet_berry_bush"
+        || name == "minecraft:wither_rose"
+        || name == "minecraft:powder_snow"
+        || name == "minecraft:pointed_dripstone"
+        || name == "minecraft:cobweb";
+}
+
 fn is_valid_spawn_surface(top: u16) -> bool {
-    if blocks::is_air_like(top) || blocks::is_fluid(top) { return false; }
-    if top == blocks::ICE || top == blocks::CACTUS || top == blocks::LAVA || top == blocks::WATER { return false; }
+    if blocks::is_air_like(top) || is_hazardous_spawn_block(top) { return false; }
+    if top == blocks::ICE { return false; }
     return blocks::is_solid(top);
+}
+
+// Clearance check for the 2-block player body volume (feet = ground + 1, head = ground + 2).
+fn is_safe_spawn_clearance(state: u16) -> bool {
+    if blocks::is_air_like(state) { return true; }
+    if blocks::is_solid(state) || is_hazardous_spawn_block(state) { return false; }
+    return true;
+}
+
+fn is_safe_spawn_standing_spot_dim(w: World&, dim: i32, x: i32, ground_y: i32, z: i32) -> bool {
+    if ground_y < SPAWN_MIN_GROUND_Y || ground_y > SPAWN_MAX_GROUND_Y { return false; }
+    if !is_valid_spawn_surface(get_block_dim(w, dim, x, ground_y, z)) { return false; }
+    if !is_safe_spawn_clearance(get_block_dim(w, dim, x, ground_y + 1, z)) { return false; }
+    return is_safe_spawn_clearance(get_block_dim(w, dim, x, ground_y + 2, z));
+}
+
+// Deterministically resolves the highest safe canonical feet Y in column (x, z) within [-63..318]
+// (solid non-hazardous ground in [-64..317] + 2 passable non-hazardous blocks in [-63..319]).
+// Fast-paths O(1) on open-sky terrain and bounds downward cavern scans to SPAWN_MAX_COLUMN_SCAN steps.
+fn resolve_safe_spawn_y_dim(w: World&, dim: i32, x: i32, z: i32) -> f64, bool {
+    let raw_top = surface_y_dim(w, dim, x, z);
+    if raw_top < SPAWN_MIN_GROUND_Y {
+        return 0.0, false;
+    }
+    var start_y = raw_top;
+    if start_y > SPAWN_MAX_GROUND_Y {
+        start_y = SPAWN_MAX_GROUND_Y;
+    }
+    if is_safe_spawn_standing_spot_dim(w, dim, x, start_y, z) {
+        return start_y + 1, true;
+    }
+    var head = get_block_dim(w, dim, x, start_y + 2, z);
+    var feet = get_block_dim(w, dim, x, start_y + 1, z);
+    var y = start_y;
+    var steps: i32 = 0;
+    while y >= SPAWN_MIN_GROUND_Y && steps < SPAWN_MAX_COLUMN_SCAN {
+        let ground = get_block_dim(w, dim, x, y, z);
+        if is_valid_spawn_surface(ground)
+            && is_safe_spawn_clearance(feet)
+            && is_safe_spawn_clearance(head) {
+            return y + 1, true;
+        }
+        head = feet;
+        feet = ground;
+        y--;
+        steps++;
+    }
+    return 0.0, false;
+}
+
+fn resolve_safe_spawn_y(w: World&, x: i32, z: i32) -> f64, bool {
+    return resolve_safe_spawn_y_dim(w, DIM_OVERWORLD, x, z);
 }
 
 // Refresh the landing height at an already selected world spawn column.
 fn safe_respawn_y(w: World&, x: i32, z: i32, fallback: f64) -> f64 {
-    let top = surface_y(w, x, z);
-    if is_valid_spawn_surface(get_block(w, x, top, z))
-        && !blocks::is_solid(get_block(w, x, top + 1, z))
-        && !blocks::is_solid(get_block(w, x, top + 2, z)) {
-        return top + 1;
+    let ry, ok = resolve_safe_spawn_y(w, x, z);
+    if ok {
+        return ry;
     }
-    return fallback;
+    return clamp_spawn_feet_y(fallback);
 }
 
-// Compute safe dry spawn once and cache it. Accepts any valid non-water/non-ice solid surface > SEA_LEVEL.
+// Compute safe dry spawn once and cache it. Accepts any valid non-water/non-lava/non-ice solid
+// surface > SEA_LEVEL with 2 clear passable blocks strictly within [-64..319], falling back to
+// the first safe lower-elevation pocket if no dry surface > SEA_LEVEL exists in the spiral.
 fn find_safe_spawn(w: World&) -> i32, f64, i32 {
     if w.spawn_computed {
         return w.spawn_x, w.spawn_y, w.spawn_z;
     }
     if w.is_superflat {
         w.spawn_x = 0;
-        w.spawn_y = terrain::SUPERFLAT_SPAWN_Y;
+        w.spawn_y = clamp_spawn_feet_y(terrain::SUPERFLAT_SPAWN_Y);
         w.spawn_z = 0;
         w.spawn_computed = true;
         return w.spawn_x, w.spawn_y, w.spawn_z;
     }
-    var r: i32 = 0;
-    while r <= 256 {
+    var has_low_fallback = false;
+    var low_x: i32 = 0;
+    var low_y: f64 = terrain::SEA_LEVEL + 1;
+    var low_z: i32 = 0;
+    var r:     i32 = 0;
+    while r <= SPAWN_SPIRAL_RADIUS {
         var dz = -r;
         while dz <= r {
             var dx = -r;
             while dx <= r {
                 if abs_i32(dx) == r || abs_i32(dz) == r {
-                    let sy = surface_y(w, dx, dz);
-                    let top = get_block(w, dx, sy, dz);
-                    if sy > terrain::SEA_LEVEL && is_valid_spawn_surface(top) {
-                        let feet = get_block(w, dx, sy + 1, dz);
-                        let head = get_block(w, dx, sy + 2, dz);
-                        if !blocks::is_solid(feet) && !blocks::is_solid(head) {
+                    let ry, ok = resolve_safe_spawn_y(w, dx, dz);
+                    if ok {
+                        if ry > terrain::SEA_LEVEL {
                             w.spawn_x = dx;
-                            w.spawn_y = sy + 1;
+                            w.spawn_y = ry;
                             w.spawn_z = dz;
                             w.spawn_computed = true;
                             return w.spawn_x, w.spawn_y, w.spawn_z;
                         }
+                        if !has_low_fallback {
+                            has_low_fallback = true;
+                            low_x = dx;
+                            low_y = ry;
+                            low_z = dz;
+                        }
                     }
                 }
-                dx += 8;
+                dx += SPAWN_SPIRAL_STEP;
             }
-            dz += 8;
+            dz += SPAWN_SPIRAL_STEP;
         }
-        r += 8;
+        r += SPAWN_SPIRAL_STEP;
+    }
+    if has_low_fallback {
+        w.spawn_x = low_x;
+        w.spawn_y = low_y;
+        w.spawn_z = low_z;
+        w.spawn_computed = true;
+        return w.spawn_x, w.spawn_y, w.spawn_z;
     }
     let sy0 = surface_y(w, 0, 0);
     w.spawn_x = 0;
-    w.spawn_y = sy0 + 1;
+    w.spawn_y = if sy0 >= SPAWN_MIN_GROUND_Y && sy0 <= SPAWN_MAX_GROUND_Y {
+        sy0 + 1
+    } else {
+        clamp_spawn_feet_y(terrain::SEA_LEVEL + 1)
+    };
     w.spawn_z = 0;
     w.spawn_computed = true;
     return w.spawn_x, w.spawn_y, w.spawn_z;

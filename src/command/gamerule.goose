@@ -1,12 +1,19 @@
 // Vanilla Java 26.3 GameRules state, defaults, typed query/set, and world synchronization.
 // Supports both canonical Java 26.3 snake_case (with optional minecraft: prefix) and Bedrock/legacy camelCase aliases.
+//
+// Invariants:
+// - `GAMERULE_COUNT == 42`; every index in `[0, GAMERULE_COUNT)` maps to both a legacy/Bedrock
+//   camelCase name (`gamerule_name_at`) and a canonical Java 26.3 snake_case name.
+// - `reset_gamerules` restores all 42 fields to exact vanilla Java 26.3 defaults.
 namespace command;
 
 import std;
 import world.world;
 import command.parser;
 
-const GAMERULE_COUNT: i64 = 42;
+const GAMERULE_COUNT:                  i64 = 42;
+const GAMERULE_IDX_FIRE_SPREAD_RADIUS: i64 = 5;
+const FIRE_SPREAD_RADIUS_DEFAULT:      i32 = 128;
 
 struct GameRules {
     do_daylight_cycle:                   bool = true,
@@ -15,6 +22,7 @@ struct GameRules {
     mob_griefing:                        bool = true,
     do_mob_spawning:                     bool = true,
     do_fire_tick:                        bool = true,
+    fire_spread_radius_around_player:    i32  = FIRE_SPREAD_RADIUS_DEFAULT,
     do_tile_drops:                       bool = true,
     natural_regeneration:                bool = true,
     fall_damage:                         bool = true,
@@ -156,8 +164,16 @@ fn gamerule_java_26_3_name_at(idx: i64) -> const u8[:] {
 }
 
 fn gamerule_is_int(idx: i64) -> bool {
-    return idx == 11 || idx == 14 || idx == 15 || idx == 16
+    return idx == GAMERULE_IDX_FIRE_SPREAD_RADIUS || idx == 11 || idx == 14 || idx == 15 || idx == 16
         || idx == 37 || idx == 38 || idx == 39 || idx == 40 || idx == 41;
+}
+
+fn is_legacy_do_fire_tick_alias(name: const u8[:]) -> bool {
+    var clean = name;
+    if clean.len > 10 && eq_ci(clean[..10], "minecraft:") {
+        clean = clean[10..];
+    }
+    return eq_ci(clean, "doFireTick") || eq_ci(clean, "do_fire_tick");
 }
 
 fn find_gamerule_index(name: const u8[:]) -> i64 {
@@ -235,6 +251,7 @@ fn gamerule_get_bool(gr: GameRules&, idx: i64) -> bool {
 
 fn gamerule_get_int(gr: GameRules&, idx: i64) -> i32 {
     return match idx {
+        5 => gr.fire_spread_radius_around_player,
         11 => gr.random_tick_speed,
         14 => gr.spawn_radius,
         15 => gr.players_sleeping_percentage,
@@ -254,7 +271,11 @@ fn gamerule_set_bool(gr: GameRules&, idx: i64, val: bool) -> bool {
     if idx == 2 { gr.keep_inventory = val; return true; }
     if idx == 3 { gr.mob_griefing = val; return true; }
     if idx == 4 { gr.do_mob_spawning = val; return true; }
-    if idx == 5 { gr.do_fire_tick = val; return true; }
+    if idx == 5 {
+        gr.do_fire_tick = val;
+        gr.fire_spread_radius_around_player = if val { FIRE_SPREAD_RADIUS_DEFAULT } else { 0 };
+        return true;
+    }
     if idx == 6 { gr.do_tile_drops = val; return true; }
     if idx == 7 { gr.natural_regeneration = val; return true; }
     if idx == 8 { gr.fall_damage = val; return true; }
@@ -286,6 +307,12 @@ fn gamerule_set_bool(gr: GameRules&, idx: i64, val: bool) -> bool {
 }
 
 fn gamerule_set_int(gr: GameRules&, idx: i64, val: i32) -> bool {
+    if idx == GAMERULE_IDX_FIRE_SPREAD_RADIUS {
+        if val < -1 { return false; }
+        gr.fire_spread_radius_around_player = val;
+        gr.do_fire_tick = val != 0;
+        return true;
+    }
     if val < 0 { return false; }
     if idx == 11 { gr.random_tick_speed = val; return true; }
     if idx == 14 { gr.spawn_radius = val; return true; }
@@ -328,6 +355,8 @@ fn sync_gamerule_to_world(gr: GameRules&, w: world::World&, idx: i64) {
         w.natural_health_regeneration = gr.natural_regeneration;
     } else if idx == 8 {
         w.fall_damage = gr.fall_damage;
+    } else if idx == 10 {
+        w.drowning_damage = gr.drowning_damage;
     } else if idx == 11 {
         w.random_tick_speed = gr.random_tick_speed;
     }

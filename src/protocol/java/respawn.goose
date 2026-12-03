@@ -63,6 +63,7 @@ fn begin_player_respawn(
     let spawn_y = floor(sy) as i32;
     java_packets::encode_set_default_spawn(owner, sx, spawn_y, sz, 0.0);
     java_packets::encode_change_difficulty(owner, s.difficulty, false);
+    java_packets::encode_set_health(owner, p.health, p.hunger_state.food, p.hunger_state.saturation);
     java_packets::encode_set_experience(owner, p.xp_state.progress, p.xp_state.level, p.xp_state.total_xp);
     java_packets::encode_empty_post_effects(owner);
     java_packets::encode_default_border(owner);

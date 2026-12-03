@@ -1,5 +1,9 @@
 // Dimension registry, portal transition scaling, Xoroshiro128++ 3D-noise Nether (0..127),
 // and End (main island + 10 obsidian pillars + radius-1000 outer End islands).
+//
+// Public invariants:
+// - Canonical vertical/scale specs: Overworld (`-64..319`, scale `1.0`), Nether (`0..127`, scale `8.0`), End (`0..255`, scale `1.0`).
+// - `portal_transition` scales `(x, z)` by `from.scale / to.scale`, clamps Nether Y to `[34..120]`, and routes End to `end_spawn_platform()`.
 namespace dimension;
 
 import std;

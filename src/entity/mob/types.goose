@@ -3,14 +3,17 @@
 // (walk/hop/fly/hover/climb/swim, gravity, water buoyancy, step-up, door breaking), ranged
 // projectile queue, Creeper swell/detonation queue, natural despawn, and structured sound events.
 // Mirrors LivingWorld internal/mobs/* (defs, store, sound, ai/*).
+//
+// Invariants:
+// - `Store.mobs` slots are stable while alive or awaiting network despawn; dead slots are recycled
+//   in place only after `!alive && (!spawned_net || despawn_notified) && dead_ticks >= 2`.
+// - Pooled A* paths (`Store.paths` + `path_free`) must be released via `release_mob_path` before
+//   slot reuse; `MobEntity.path_slot` is -1 or an exclusively owned index in `[0, paths.len)`.
+// - Per-tick event queues (`pending_*`) are bounded by `MAX_QUEUE_LEN` (1024) and drained each tick.
 namespace mob;
 
 import std;
 import math;
-import gameplay.blocks;
-import gameplay.item;
-import world.world;
-import world.chunk;
 import entity.player;
 import entity.spatial;
 import entity.pathfind;
@@ -48,8 +51,13 @@ const MOB_MAGMA_CUBE:       u8 = 25;
 const MOB_WITCH:            u8 = 26;
 const MOB_PHANTOM:          u8 = 27;
 const MOB_ZOMBIFIED_PIGLIN: u8 = 28;
+const MOB_SNOW_GOLEM:       u8 = 29;
+const MOB_VANILLA_GENERIC:  u8 = 250;
 
-const MOB_SPECIES_COUNT: i32 = 29;
+const MOB_SPECIES_COUNT:             i32 = 29;
+const VANILLA_ENTITY_COUNT:          i32 = 161;
+const VANILLA_ENTITY_PLAYER:         i32 = 159;
+const VANILLA_ENTITY_FISHING_BOBBER: i32 = 160;
 
 // Vanilla spawn categories for mob caps (70 hostile / 10 creature / 15 ambient / 5 water).
 const SPAWN_CAT_HOSTILE:  u8 = 0;
@@ -178,6 +186,7 @@ enum MobSpecies {
     Witch,
     Phantom,
     ZombifiedPiglin,
+    SnowGolem,
 }
 
 enum AIState {
@@ -321,6 +330,8 @@ struct MobEntity {
     entity_id:            i32     = 0,
     kind:                 MobKind = MobKind.Cow,
     species:              u8      = MOB_COW,
+    vanilla_entity_id:    i32     = -1,
+    is_living:            bool    = true,
     size:                 u8      = 2, // slime/magma_cube size (1, 2, 4)
     x:                    f64     = 0.0,
     y:                    f64     = 0.0,
@@ -353,6 +364,13 @@ struct MobEntity {
     last_on_fire_net:     bool    = false,
     last_ignited_net:     bool    = false,
     last_angry_net:       bool    = false,
+    last_sync_x:          f64     = 0.0,
+    last_sync_y:          f64     = 0.0,
+    last_sync_z:          f64     = 0.0,
+    last_sync_yaw:        f32     = 0.0,
+    last_sync_head_yaw:   f32     = 0.0,
+    last_sync_pitch:      f32     = 0.0,
+    last_sync_ground:     bool    = true,
     death_notified:       bool    = false,
     death_anim_ticks:     i32     = 0,
     dead_ticks:           i32     = 0,
@@ -432,8 +450,10 @@ root struct Store {
 fn alloc_mob_path(s: Store&) -> i32 {
     if s.path_free.len > 0 {
         let slot = s.path_free.pop();
-        s.paths[slot].nodes.clear();
-        return slot;
+        if slot >= 0 && slot < s.paths.len {
+            s.paths[slot].nodes.clear();
+            return slot;
+        }
     }
     let slot = s.paths.len as i32;
     s.paths.push(MobPath {});

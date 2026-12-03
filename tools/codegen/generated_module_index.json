@@ -1,5 +1,5 @@
 {
-  "index_sha256": "e08400771f1429fb2778f7e47a0df19911ea4de5bedda464158783a6518dc7b6",
+  "index_sha256": "9b28e126d6aebc2443b96c53ceae36ad4ddd750fbfe25e82a17941ea5ee10e96",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -14,6 +14,9 @@
       "src/command/cmd_admin_bans.goose",
       "src/command/cmd_damage.goose",
       "src/command/cmd_damage_types.goose",
+      "src/command/cmd_parity_player.goose",
+      "src/command/cmd_parity_store.goose",
+      "src/command/cmd_parity_world.goose",
       "src/command/cmd_player.goose",
       "src/command/cmd_player_inv.goose",
       "src/command/cmd_player_meta.goose",
@@ -48,6 +51,7 @@
       "src/core/config/env.goose",
       "src/core/config/parser.goose",
       "src/core/config/types.goose",
+      "src/core/java_rng.goose",
       "src/core/logging.goose",
       "src/core/net.goose",
       "src/core/version.goose"
@@ -168,6 +172,7 @@
     ],
     "src/protocol": [
       "src/protocol/bedrock.goose",
+      "src/protocol/bedrock/chunk_queue.goose",
       "src/protocol/bedrock/cooldown_hud.goose",
       "src/protocol/bedrock/handshake.goose",
       "src/protocol/bedrock/handshake_packs.goose",
@@ -177,7 +182,9 @@
       "src/protocol/bedrock/nethernet/dtls_dispatch.goose",
       "src/protocol/bedrock/nethernet/dtls_handshake.goose",
       "src/protocol/bedrock/nethernet/sctp.goose",
+      "src/protocol/bedrock/nethernet/sctp_cc.goose",
       "src/protocol/bedrock/nethernet/sctp_chunks.goose",
+      "src/protocol/bedrock/nethernet/sctp_sack.goose",
       "src/protocol/bedrock/nethernet/signaling.goose",
       "src/protocol/bedrock/nethernet/signaling_http.goose",
       "src/protocol/bedrock/nethernet/stun.goose",
@@ -191,6 +198,7 @@
       "src/protocol/bedrock/play_combat.goose",
       "src/protocol/bedrock/play_combat_melee.goose",
       "src/protocol/bedrock/play_commands.goose",
+      "src/protocol/bedrock/play_dimension.goose",
       "src/protocol/bedrock/play_inventory.goose",
       "src/protocol/bedrock/play_inventory_requests.goose",
       "src/protocol/bedrock/play_movement.goose",
@@ -221,6 +229,7 @@
       "src/protocol/bedrock_packets/handshake_commands.goose",
       "src/protocol/bedrock_packets/handshake_login.goose",
       "src/protocol/bedrock_packets/raknet.goose",
+      "src/protocol/bedrock_packets/subchunk_enc.goose",
       "src/protocol/blockconv.goose",
       "src/protocol/codec.goose",
       "src/protocol/crossplay.goose",
@@ -308,6 +317,7 @@
     "src/server": [
       "src/server/server.goose",
       "src/server/server_loop.goose",
+      "src/server/tick_boss_raid.goose",
       "src/server/tick_players.goose",
       "src/server/tick_state.goose",
       "src/server/tick_world.goose",
@@ -349,6 +359,7 @@
       "src/world/persistence/tickets.goose",
       "src/world/persistence_upgrade.goose",
       "src/world/randomticks.goose",
+      "src/world/randomticks/grass.goose",
       "src/world/randomticks/growth.goose",
       "src/world/randomticks/growth_crops.goose",
       "src/world/randomticks/helpers.goose",
@@ -368,6 +379,7 @@
       "src/world/redstone/ticks.goose",
       "src/world/redstone/types.goose",
       "src/world/terrain.goose",
+      "src/world/terrain/async_gen.goose",
       "src/world/terrain/biomes.goose",
       "src/world/terrain/dimensions.goose",
       "src/world/terrain/dimensions_end.goose",
@@ -436,6 +448,12 @@
       "tests/test_area13_fx3_anim_meta.goose",
       "tests/test_area13_sounds_hud.goose",
       "tests/test_area14_crossplay.goose",
+      "tests/test_async_terrain.goose",
+      "tests/test_bedrock_chunk_queue.goose",
+      "tests/test_bedrock_dimension.goose",
+      "tests/test_bedrock_portal_loop.goose",
+      "tests/test_bedrock_session_coalesce.goose",
+      "tests/test_bedrock_subchunk_enc.goose",
       "tests/test_bp11_devices.goose",
       "tests/test_bp12_14_interact.goose",
       "tests/test_bp3_fire.goose",
@@ -449,11 +467,18 @@
       "tests/test_entity.goose",
       "tests/test_fluid_parity.goose",
       "tests/test_gameplay.goose",
+      "tests/test_mirror_coverage.goose",
+      "tests/test_raknet_window.goose",
       "tests/test_registries.goose",
+      "tests/test_sctp_cc.goose",
+      "tests/test_sctp_retx.goose",
+      "tests/test_sctp_sack.goose",
       "tests/test_server.goose",
       "tests/test_vanilla_parity.goose",
+      "tests/test_vitals_combat.goose",
+      "tests/test_w13_bl01_heightmap_cache.goose",
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 434
+  "total_goose_files": 459
 }

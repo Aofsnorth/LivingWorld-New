@@ -103,6 +103,17 @@ fn encode_respawn_player_attributes(out: u8[>..]&, p: player::Player&, pairing: 
     codec::frame_java_packet(out, CB_PLAY_UPDATE_ATTRIBUTES, body);
 }
 
+// Encode Java 26.3 UpdateAttributes (134) on mob spawn with canonical max_health and movement_speed.
+fn encode_mob_attributes(out: u8[>..]&, m: mob::MobEntity&) {
+    let def = mob::def_by_id(m.species);
+    var body: u8[>..] = [];
+    codec::write_i32(body, m.entity_id);
+    codec::write_i32(body, 2);
+    write_player_attribute(body, ATTRIBUTE_MAX_HEALTH, m.max_health);
+    write_player_attribute(body, ATTRIBUTE_MOVEMENT_SPEED, def.move_speed);
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ATTRIBUTES, body);
+}
+
 // Clientbound SetHeldSlot (Java 26.3 Protocol 777 ID 107): slot (VarInt 0..8).
 fn encode_set_held_slot(out: u8[>..]&, slot: i32) {
     var body: u8[>..] = [];

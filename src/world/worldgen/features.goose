@@ -1,5 +1,9 @@
 // WG4+WG5: Exact Java 26.3 GenerationStep.Decoration Order, Ores, Leaf Distance BFS,
 // and Aquatic Flora Placement Rules.
+//
+// Public invariants:
+// - Decoration steps are strictly ordered `0..10` (`DECORATION_STEP_COUNT = 11`); height samplers clamp `min_y >= max_y` to `min_y`.
+// - `leaf_neighbor_distance` maps logs to `0`, leaves to `[1..7]`, and all other blocks to `7`.
 namespace worldgen;
 
 import std;

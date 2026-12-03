@@ -1,5 +1,10 @@
 // Edition-agnostic vanilla EnchantSet attachment/query helpers, item applicability,
 // and anvil combining rules.
+//
+// Public invariants:
+// - `set_enchant` clamps levels to `[1..max_level(id)]`, rejects `level == 0` or unknown IDs, enforces
+//   `are_compatible` mutual exclusions, and caps entries at `MAX_ITEM_ENCHANTS = 8`.
+// - `remove_enchant` preserves remaining entry order via left-shift; `is_applicable_to_item` rejects `ITEM_AIR`.
 namespace enchant;
 
 import std;

@@ -1,4 +1,10 @@
 // Java Edition Protocol 777 Handshake, Status, Login, Configuration, and Play handlers.
+//
+// Invariants:
+// - Strictly enforces Java 26.3 (Protocol 777) during Handshake/Login and sends the full 32-registry
+//   Configuration sequence before transitioning to `ConnState.Play`.
+// - `send_initial_play` requires `c.player_idx` in `[0, pmgr.players.len)`, emits the initial Play
+//   bootstrap sequence before streaming the 3x3 spawn chunk batch, and synchronizes existing players.
 namespace java_proto;
 
 import std;
@@ -11,26 +17,17 @@ import core.config;
 import core.access;
 import core.logging;
 import core.auth;
-import gameplay.blocks;
 import gameplay.item;
-import gameplay.combat;
-import gameplay.loot;
 import entity.drops;
-import gameplay.permission;
 import command.command;
 import command.advancement;
-import gameplay.crafting;
-import gameplay.container;
 import plugin.plugin;
 import world.world;
-import world.crack;
 import world.weather;
-import world.redstone;
 import entity.player;
 import entity.player.persistence;
 import entity.mob;
 import entity.boat;
-import entity.combat_sim;
 import protocol.codec;
 import protocol.skinbridge;
 import protocol.resourcepack;
@@ -50,7 +47,7 @@ fn send_initial_play(
     drop_store: drops::Store&,
 ) {
     if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
-    let p = pmgr.players[c.player_idx];
+    let p .= pmgr.players[c.player_idx];
     let scx = world::floor_div16(floor(p.x) as i32);
     let scz = world::floor_div16(floor(p.z) as i32);
     c.last_cx = scx;

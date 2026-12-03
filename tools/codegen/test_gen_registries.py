@@ -35,7 +35,10 @@ def find_java_reports_dir() -> Path:
 class TestJava263Codegen(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.reports_dir = find_java_reports_dir()
+        try:
+            cls.reports_dir = find_java_reports_dir()
+        except FileNotFoundError as exc:
+            raise unittest.SkipTest(f"Offline CI: {exc}") from exc
         cls.regs_json = json.loads((cls.reports_dir / "registries.json").read_text(encoding="utf-8"))
         cls.blocks_json = json.loads((cls.reports_dir / "blocks.json").read_text(encoding="utf-8"))
         cls.packets_json = json.loads((cls.reports_dir / "packets.json").read_text(encoding="utf-8"))
@@ -124,6 +127,46 @@ class TestJava263Codegen(unittest.TestCase):
             text=True,
         )
         self.assertEqual(proc.returncode, 0, f"CLI --check failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+
+    def test_07_moving_piston_and_piston_head_opacity_and_flags(self):
+        """ICR-S3-BP8-01: moving_piston (12 states) and piston_head (24 states) have opacity=0 and no FLAG_REDSTONE_SOLID."""
+        original = self.block_table_c.read_text(encoding="utf-8")
+        light_vals = gen_registries._extract_c_ints(original, "k_bstate_light")
+        flag_vals = gen_registries._extract_c_ints(original, "k_bstate_flags")
+
+        moving_sids = [st["id"] for st in self.blocks_json["minecraft:moving_piston"]["states"]]
+        head_sids = [st["id"] for st in self.blocks_json["minecraft:piston_head"]["states"]]
+        self.assertEqual(len(moving_sids), 12)
+        self.assertEqual(len(head_sids), 24)
+
+        for sid in moving_sids + head_sids:
+            self.assertEqual(light_vals[sid] & 0x0F, 0, f"Expected light_opacity=0 for state {sid}")
+            self.assertEqual(flag_vals[sid] & 0x0800, 0, f"Expected FLAG_REDSTONE_SOLID=0 for state {sid}")
+
+        # Verify --check catches and patch mode repairs a regressed moving_piston entry.
+        with tempfile.TemporaryDirectory() as td:
+            copy_c = Path(td) / "lw_block_table_26_3.c"
+            bad_light = list(light_vals)
+            bad_flags = list(flag_vals)
+            for sid in moving_sids:
+                bad_light[sid] = (bad_light[sid] & 0xF0) | 15
+                bad_flags[sid] |= 0x0800
+
+            m_light = re.search(r"(static const uint8_t k_bstate_light\[35723\] = \{\n)(.*?)(\n\};)", original, re.S)
+            self.assertIsNotNone(m_light)
+            mutated = original[:m_light.start(2)] + gen_registries.fmt_c_array(bad_light, per_line=24) + original[m_light.end(2):]
+            m_flags = re.search(r"(static const uint16_t k_bstate_flags\[35723\] = \{\n)(.*?)(\n\};)", mutated, re.S)
+            self.assertIsNotNone(m_flags)
+            mutated = mutated[:m_flags.start(2)] + gen_registries.fmt_c_array(bad_flags, per_line=16) + mutated[m_flags.end(2):]
+            self.assertNotEqual(mutated, original)
+            copy_c.write_text(mutated, encoding="utf-8", newline="\n")
+
+            with self.assertRaises(ValueError):
+                gen_registries.patch_java_block_table(str(self.reports_dir), str(copy_c), check=True)
+
+            gen_registries.patch_java_block_table(str(self.reports_dir), str(copy_c), check=False)
+            gen_registries.patch_java_block_table(str(self.reports_dir), str(copy_c), check=True)
+            self.assertEqual(copy_c.read_text(encoding="utf-8"), original)
 
 
 if __name__ == "__main__":

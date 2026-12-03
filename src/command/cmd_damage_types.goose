@@ -4,9 +4,6 @@ namespace command;
 
 import std;
 import math;
-import gameplay.permission;
-import gameplay.combat;
-import world.world;
 import entity.player;
 import entity.mob;
 import command.parser;
@@ -14,59 +11,65 @@ import command.selector;
 
 const DAMAGE_USAGE: const u8[:] = "Usage: /damage <target> <amount> [<damageType>] [at <location> | by <entity> [from <cause>]]";
 
-// Canonical 51 vanilla Java 26.3 damage types (verified against data/minecraft/damage_type/*.json).
+// Canonical 51 vanilla Java 26.3 damage types -> protocol IDs 0..50
+// (verified against data/minecraft/damage_type/*.json alphabetical order).
+fn damage_type_protocol_id(dtype: const u8[:]) -> i32 {
+    if dtype == "arrow" { return 0; }
+    if dtype == "bad_respawn_point" { return 1; }
+    if dtype == "cactus" { return 2; }
+    if dtype == "campfire" { return 3; }
+    if dtype == "cramming" { return 4; }
+    if dtype == "dragon_breath" { return 5; }
+    if dtype == "drown" { return 6; }
+    if dtype == "dry_out" { return 7; }
+    if dtype == "ender_pearl" { return 8; }
+    if dtype == "explosion" { return 9; }
+    if dtype == "fall" { return 10; }
+    if dtype == "falling_anvil" { return 11; }
+    if dtype == "falling_block" { return 12; }
+    if dtype == "falling_stalactite" { return 13; }
+    if dtype == "fireball" { return 14; }
+    if dtype == "fireworks" { return 15; }
+    if dtype == "fly_into_wall" { return 16; }
+    if dtype == "freeze" { return 17; }
+    if dtype == "generic" { return 18; }
+    if dtype == "generic_kill" { return 19; }
+    if dtype == "hot_floor" { return 20; }
+    if dtype == "in_fire" { return 21; }
+    if dtype == "in_wall" { return 22; }
+    if dtype == "indirect_magic" { return 23; }
+    if dtype == "lava" { return 24; }
+    if dtype == "lightning_bolt" { return 25; }
+    if dtype == "mace_smash" { return 26; }
+    if dtype == "magic" { return 27; }
+    if dtype == "mob_attack" { return 28; }
+    if dtype == "mob_attack_no_aggro" { return 29; }
+    if dtype == "mob_projectile" { return 30; }
+    if dtype == "on_fire" { return 31; }
+    if dtype == "out_of_world" { return 32; }
+    if dtype == "outside_border" { return 33; }
+    if dtype == "player_attack" { return 34; }
+    if dtype == "player_explosion" { return 35; }
+    if dtype == "sonic_boom" { return 36; }
+    if dtype == "spear" { return 37; }
+    if dtype == "spit" { return 38; }
+    if dtype == "stalagmite" { return 39; }
+    if dtype == "starve" { return 40; }
+    if dtype == "sting" { return 41; }
+    if dtype == "sulfur_cube_hot" { return 42; }
+    if dtype == "sweet_berry_bush" { return 43; }
+    if dtype == "thorns" { return 44; }
+    if dtype == "thrown" { return 45; }
+    if dtype == "trident" { return 46; }
+    if dtype == "unattributed_fireball" { return 47; }
+    if dtype == "wind_charge" { return 48; }
+    if dtype == "wither" { return 49; }
+    if dtype == "wither_skull" { return 50; }
+    return -1;
+}
+
 fn is_valid_damage_type(dtype: const u8[:]) -> bool {
-    return dtype == "arrow"
-        || dtype == "bad_respawn_point"
-        || dtype == "cactus"
-        || dtype == "campfire"
-        || dtype == "cramming"
-        || dtype == "dragon_breath"
-        || dtype == "drown"
-        || dtype == "dry_out"
-        || dtype == "ender_pearl"
-        || dtype == "explosion"
-        || dtype == "fall"
-        || dtype == "falling_anvil"
-        || dtype == "falling_block"
-        || dtype == "falling_stalactite"
-        || dtype == "fireball"
-        || dtype == "fireworks"
-        || dtype == "fly_into_wall"
-        || dtype == "freeze"
-        || dtype == "generic"
-        || dtype == "generic_kill"
-        || dtype == "hot_floor"
-        || dtype == "in_fire"
-        || dtype == "in_wall"
-        || dtype == "indirect_magic"
-        || dtype == "lava"
-        || dtype == "lightning_bolt"
-        || dtype == "mace_smash"
-        || dtype == "magic"
-        || dtype == "mob_attack"
-        || dtype == "mob_attack_no_aggro"
-        || dtype == "mob_projectile"
-        || dtype == "on_fire"
-        || dtype == "out_of_world"
-        || dtype == "outside_border"
-        || dtype == "player_attack"
-        || dtype == "player_explosion"
-        || dtype == "sonic_boom"
-        || dtype == "spear"
-        || dtype == "spit"
-        || dtype == "stalagmite"
-        || dtype == "starve"
-        || dtype == "sting"
-        || dtype == "sulfur_cube_hot"
-        || dtype == "sweet_berry_bush"
-        || dtype == "thorns"
-        || dtype == "thrown"
-        || dtype == "trident"
-        || dtype == "unattributed_fireball"
-        || dtype == "wind_charge"
-        || dtype == "wither"
-        || dtype == "wither_skull";
+    return damage_type_protocol_id(dtype) >= 0;
 }
 
 // Vanilla Java 26.3 #minecraft:bypasses_armor tag (19 damage types).

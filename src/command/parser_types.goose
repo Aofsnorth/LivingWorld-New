@@ -14,10 +14,12 @@ import world.world;
 import world.weather;
 import entity.player;
 
-const MAX_FILL_VOLUME: i32 = 32768;
-const MAX_COORD_INT:   i64 = 30000000;
-const MAX_COORD_F64:   f64 = 30000000.0;
-const MAX_I64_DIV10:   i64 = 922337203685477580;
+const MAX_FILL_VOLUME:   i32 = 32768;
+const MAX_COORD_INT:     i64 = 30000000;
+const MAX_COORD_F64:     f64 = 30000000.0;
+const MAX_I64_DIV10:     i64 = 922337203685477580;
+const MAX_ARG_TOKEN_LEN: i64 = 160;
+const MAX_ARG_TOKENS:    i64 = 32;
 
 enum CommandActionKind {
     None,
@@ -88,7 +90,7 @@ struct CommandResult {
 }
 
 struct ArgList {
-    tokens: u8[..96][..32] = [],
+    tokens: u8[..160][..32] = [],
 }
 
 fn set_out(res: CommandResult&, text: const u8[:]) {
@@ -168,17 +170,17 @@ fn eq_ci(a: const u8[:], b: const u8[:]) -> bool {
 // with backslash escapes, and keeping [...] / {...} Brigadier arguments intact as single tokens.
 fn tokenize_args(line: const u8[:]) -> ArgList {
     var out = ArgList {};
-    var cur:           u8[..96] = "";
-    var quote_ch:      u8       = 0;
-    var bracket_depth: i32      = 0;
-    var brace_depth:   i32      = 0;
+    var cur:           u8[..160] = "";
+    var quote_ch:      u8        = 0;
+    var bracket_depth: i32       = 0;
+    var brace_depth:   i32       = 0;
     var escaped = false;
     var has_token = false;
 
     for i in line.len {
         let c = line[i];
         if escaped {
-            if cur.len < 96 { cur.push(c); }
+            if cur.len < MAX_ARG_TOKEN_LEN { cur.push(c); }
             escaped = false;
             has_token = true;
             continue;
@@ -187,15 +189,15 @@ fn tokenize_args(line: const u8[:]) -> ArgList {
             if c == '\\' {
                 escaped = true;
                 if bracket_depth > 0 || brace_depth > 0 {
-                    if cur.len < 96 { cur.push(c); }
+                    if cur.len < MAX_ARG_TOKEN_LEN { cur.push(c); }
                 }
             } else if c == quote_ch {
                 if bracket_depth > 0 || brace_depth > 0 {
-                    if cur.len < 96 { cur.push(c); }
+                    if cur.len < MAX_ARG_TOKEN_LEN { cur.push(c); }
                 }
                 quote_ch = 0;
             } else {
-                if cur.len < 96 { cur.push(c); }
+                if cur.len < MAX_ARG_TOKEN_LEN { cur.push(c); }
             }
             continue;
         }
@@ -203,36 +205,36 @@ fn tokenize_args(line: const u8[:]) -> ArgList {
             quote_ch = c;
             has_token = true;
             if bracket_depth > 0 || brace_depth > 0 {
-                if cur.len < 96 { cur.push(c); }
+                if cur.len < MAX_ARG_TOKEN_LEN { cur.push(c); }
             }
         } else if c == '[' {
             bracket_depth++;
             has_token = true;
-            if cur.len < 96 { cur.push(c); }
+            if cur.len < MAX_ARG_TOKEN_LEN { cur.push(c); }
         } else if c == ']' {
             if bracket_depth > 0 { bracket_depth--; }
             has_token = true;
-            if cur.len < 96 { cur.push(c); }
+            if cur.len < MAX_ARG_TOKEN_LEN { cur.push(c); }
         } else if c == '{' {
             brace_depth++;
             has_token = true;
-            if cur.len < 96 { cur.push(c); }
+            if cur.len < MAX_ARG_TOKEN_LEN { cur.push(c); }
         } else if c == '}' {
             if brace_depth > 0 { brace_depth--; }
             has_token = true;
-            if cur.len < 96 { cur.push(c); }
+            if cur.len < MAX_ARG_TOKEN_LEN { cur.push(c); }
         } else if (c == ' ' || c == '\t') && bracket_depth == 0 && brace_depth == 0 {
             if cur.len > 0 || has_token {
-                if out.tokens.len < 32 { out.tokens.push(cur); }
+                if out.tokens.len < MAX_ARG_TOKENS { out.tokens.push(cur); }
                 cur.clear();
                 has_token = false;
             }
         } else {
             has_token = true;
-            if cur.len < 96 { cur.push(c); }
+            if cur.len < MAX_ARG_TOKEN_LEN { cur.push(c); }
         }
     }
-    if (cur.len > 0 || has_token) && out.tokens.len < 32 {
+    if (cur.len > 0 || has_token) && out.tokens.len < MAX_ARG_TOKENS {
         out.tokens.push(cur);
     }
     return out;
@@ -256,6 +258,7 @@ fn canonical_command(raw: const u8[:]) -> u8[..32] {
     if lc == "ver" { return lower_copy32("lwversion"); }
     if lc == "tell" || lc == "w" { return lower_copy32("msg"); }
     if lc == "experience" { return lower_copy32("xp"); }
+    if lc == "tm" { return lower_copy32("teammsg"); }
     if lc == "perms" || lc == "permission" { return lower_copy32("perm"); }
     return lc;
 }

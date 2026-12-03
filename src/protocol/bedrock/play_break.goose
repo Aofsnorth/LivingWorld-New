@@ -522,8 +522,6 @@ fn handle_bedrock_break_action_with_sync(
         broadcast_player_swing(s, peer_idx, pmgr, pidx);
         clear_peer_crack(s, peer_idx, pmgr, pidx);
         break_block_bedrock_with_sync(s, pidx, bx, by, bz, sync_tool_slot, w, pmgr, drop_store, containers);
-    } else if act == bedrock_packets::PLAYER_ACTION_DROP_ITEM {
-        drop_held_bedrock_item(s, peer_idx, pidx, pmgr, drop_store);
     } else if act == bedrock_packets::PLAYER_ACTION_MISSED_SWING {
         handle_bedrock_missed_swing(s, peer_idx, pmgr, pidx);
     } else if act == bedrock_packets::PLAYER_ACTION_JUMP {

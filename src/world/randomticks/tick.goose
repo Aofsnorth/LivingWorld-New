@@ -1,16 +1,18 @@
 // Random tick per-block execution and Overworld loaded-chunk driver.
+//
+// Public invariants:
+// - Strictly loaded-chunk-only: `tick_block_collect_drops` and all neighbor checks use `get_block_if_loaded`.
+// - Preserves exact vanilla RNG draw count/order when reusing sampled states; grass/mycelium spread requires light `>= 9`.
 namespace randomticks;
 
 import std;
 import os;
 import gameplay.blocks;
-import gameplay.item;
-import gameplay.loot;
 import world.chunk;
-import world.weather;
 import world.world;
 import world.fire;
 import world.randomticks.helpers;
+import world.randomticks.grass;
 import world.randomticks.growth;
 
 import world.randomticks.tick_helpers;
@@ -26,31 +28,8 @@ fn tick_block_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, o
 fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: i32, id: u16, out_drops: LeafDrop[>..]&) {
     if id == blocks::STONE || id == blocks::DIRT || id == blocks::BEDROCK || blocks::is_air_like(id) { return; }
 
-    let is_grass = id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1;
-    let is_mycel = id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;
-    if is_grass || is_mycel {
-        if !can_be_grass_at(w, x, y, z) {
-            world::set_block(w, x, y, z, blocks::DIRT);
-            return;
-        }
-        let light_above = effective_light(w, x, y + 1, z);
-        // Spread grass/mycelium only when source light >= 9
-        if light_above >= 9 {
-            let spread_base = if is_mycel { blocks::MYCELIUM } else { blocks::GRASS_BLOCK };
-            for _ in 4 {
-                let nx = x + (r.rand_int(3) as i32) - 1;
-                let ny = y + (r.rand_int(5) as i32) - 3;
-                let nz = z + (r.rand_int(3) as i32) - 1;
-                let nb, nb_ok = world::get_block_if_loaded(w, nx, ny, nz);
-                if nb_ok && nb == blocks::DIRT && can_be_grass_at(w, nx, ny, nz) {
-                    let nabove, na_ok = world::get_block_if_loaded(w, nx, ny + 1, nz);
-                    if na_ok && !blocks::is_fluid(nabove) {
-                        let placed = if is_snowy_top(nabove) { spread_base - 1 } else { spread_base };
-                        world::set_block(w, nx, ny, nz, placed);
-                    }
-                }
-            }
-        }
+    if is_spreading_snowy_dirt(id) {
+        let _ = tick_spreading_snowy_dirt_world_dim(w, world::DIM_OVERWORLD, x, y, z, id);
     } else if blocks::is_leaves(id) {
         // Decay unsupported non-persistent leaves (distance == 7 && !persistent) and emit vanilla loot drops.
         let _ = try_decay_leaf_dim(w, world::DIM_OVERWORLD, r, x, y, z, out_drops);
@@ -92,19 +71,16 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
         let bl = block_light_with_fallback_dim(w, world::DIM_OVERWORLD, x, y, z);
         if bl > 11 {
             world::set_block(w, x, y, z, blocks::AIR);
+            let _ = sync_snowy_dirt_dim(w, world::DIM_OVERWORLD, x, y - 1, z);
         }
-        let _ = sync_snowy_dirt_dim(w, world::DIM_OVERWORLD, x, y - 1, z);
     } else if tick_growth_block(w, r, x, y, z) {
         return;
     } else {
         var bname: u8[>..] = [];
         blocks::append_name(id, bname);
         if bname == "minecraft:fire" || bname == "minecraft:soul_fire" {
-            var jrng = fire::java_rng_from_seed(r.rand_int(2147483647) ^ w.age);
-            let rules = fire::FireRules { do_fire_tick: true, fire_spread_radius_around_player: -1 };
-            let empty_players: fire::PlayerPos[>..] = [];
-            var ignited_tnt: fire::IgnitedTnt[>..] = [];
-            let _ = fire::tick_fire_block(w, world::DIM_OVERWORLD, x, y, z, jrng, rules, empty_players, ignited_tnt);
+            // Vanilla Java 26.3: fire ticks exclusively via scheduled TICK_KIND_FIRE ticks (30 + nextInt(10)).
+            return;
         } else if bname == "minecraft:brown_mushroom" || bname == "minecraft:red_mushroom" {
             if effective_light(w, x, y + 1, z) >= 13 { return; }
             if r.rand_int(25) != 0 { return; }
@@ -129,8 +105,6 @@ fn tick_block_state_collect_drops(w: world::World&, r: rng&, x: i32, y: i32, z: 
             let _ = try_spread_vine_dim(w, world::DIM_OVERWORLD, r, x, y, z, id);
         } else if bname == "minecraft:weeping_vines" || bname == "minecraft:twisting_vines" || bname == "minecraft:cave_vines" {
             let _ = try_grow_vine_head_dim(w, world::DIM_OVERWORLD, r, x, y, z, id, bname);
-        } else if copper_oxidation_stage(bname) >= 0 {
-            let _ = try_oxidize_copper_dim(w, world::DIM_OVERWORLD, r, x, y, z, id, bname);
         }
     }
 }
@@ -150,7 +124,9 @@ fn tick_block_dim_collect_drops(
     }
     let id, ok = world::get_block_if_loaded_dim(w, dim, x, y, z);
     if !ok || blocks::is_air_like(id) { return; }
-    if blocks::is_leaves(id) {
+    if is_spreading_snowy_dirt(id) {
+        let _ = tick_spreading_snowy_dirt_world_dim(w, dim, x, y, z, id);
+    } else if blocks::is_leaves(id) {
         let _ = try_decay_leaf_dim(w, dim, r, x, y, z, out_drops);
     } else if id == blocks::ICE {
         let opacity = blocks::light_opacity(id) as i32;
@@ -163,13 +139,23 @@ fn tick_block_dim_collect_drops(
         let bl = block_light_with_fallback_dim(w, dim, x, y, z);
         if bl > 11 {
             world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+            let _ = sync_snowy_dirt_dim(w, dim, x, y - 1, z);
         }
-        let _ = sync_snowy_dirt_dim(w, dim, x, y - 1, z);
     } else {
         var bname: u8[>..] = [];
         blocks::append_name(id, bname);
         if is_sculk_block(bname) {
             return;
+        } else if bname == "minecraft:nether_wart" {
+            var st: u8[>..] = [];
+            blocks::append_canonical_state(id, st);
+            let cur_age = parse_int_prop(st, "age=", 0);
+            if cur_age < 3 && r.rand_int(10) == 0 {
+                let next_id, ok_nw = advance_crop_age(id, 3);
+                if ok_nw && next_id != id {
+                    world::set_block_dim(w, dim, x, y, z, next_id);
+                }
+            }
         } else if bname == "minecraft:budding_amethyst" {
             let _ = try_grow_amethyst_bud_dim(w, dim, r, x, y, z);
         } else if bname == "minecraft:vine" {
@@ -217,17 +203,18 @@ fn tick_world_near_players_collect_drops(
     var scanned: i64 = 0;
     var ci = g_rt_cursor;
     while scanned < nchunks {
-        if scanned > 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
+        if scanned > 0 && (scanned & 7) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
             break;
         }
+        if ci < 0 || ci >= w.chunks.len { break; }
         let dim = w.chunks[ci].dim;
         let cx = w.chunks[ci].cx;
         let cz = w.chunks[ci].cz;
-        if is_chunk_near_any_player(cx, cz, centers, radius) {
+        let non_empty_mask = w.chunks[ci].non_empty_mask;
+        if non_empty_mask != 0 && is_chunk_near_any_player(cx, cz, centers, radius) {
             var exhausted = false;
             for sec in chunk::SECTIONS {
-                let unif, ublk = chunk::is_section_uniform_block(w.chunks[ci], sec);
-                if unif && blocks::is_air_like(ublk) { continue; }
+                if (non_empty_mask & ((1 as u32) << (sec as u32))) == 0 { continue; }
                 for sample in speed {
                     // High operator-configured speeds must not bypass the
                     // existing per-tick work budget inside a single section.
@@ -239,7 +226,13 @@ fn tick_world_near_players_collect_drops(
                     let wy = chunk::MIN_Y + sec * 16 + ly_off;
                     let wx = cx * 16 + lx;
                     let wz = cz * 16 + lz;
-                    tick_block_dim_collect_drops(w, dim, r, wx, wy, wz, out_drops);
+                    if dim == world::DIM_OVERWORLD && ci >= 0 && ci < w.chunks.len {
+                        let id = chunk::get_section_block_at(w.chunks[ci], sec, ((ly_off as i64) << 8) | ((lz as i64) << 4) | lx);
+                        if id == blocks::STONE || id == blocks::DIRT || id == blocks::BEDROCK || blocks::is_air_like(id) { continue; }
+                        tick_block_state_collect_drops(w, r, wx, wy, wz, id, out_drops);
+                    } else {
+                        tick_block_dim_collect_drops(w, dim, r, wx, wy, wz, out_drops);
+                    }
                 }
                 if exhausted { break; }
             }
@@ -260,28 +253,37 @@ fn tick_world_collect_drops(w: world::World&, r: rng&, speed: i32, out_drops: Le
     var scanned: i64 = 0;
     var ci = g_rt_cursor;
     while scanned < nchunks {
-        if scanned > 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
+        if scanned > 0 && (scanned & 7) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
             break;
         }
+        if ci < 0 || ci >= w.chunks.len { break; }
         let dim = w.chunks[ci].dim;
         let cx = w.chunks[ci].cx;
         let cz = w.chunks[ci].cz;
+        let non_empty_mask = w.chunks[ci].non_empty_mask;
         var exhausted = false;
-        for sec in chunk::SECTIONS {
-            let unif, ublk = chunk::is_section_uniform_block(w.chunks[ci], sec);
-            if unif && blocks::is_air_like(ublk) { continue; }
-            for sample in speed {
-                if speed > 64 && (sample & 63) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
-                    exhausted = true;
-                    break;
+        if non_empty_mask != 0 {
+            for sec in chunk::SECTIONS {
+                if (non_empty_mask & ((1 as u32) << (sec as u32))) == 0 { continue; }
+                for sample in speed {
+                    if speed > 64 && (sample & 63) == 0 && (clock_ns() - t_start) >= RANDOM_TICK_WORK_BUDGET_NS {
+                        exhausted = true;
+                        break;
+                    }
+                    let lx, ly_off, lz = next_section_lcg_pos(g_lcg_rand_value);
+                    let wy = chunk::MIN_Y + sec * 16 + ly_off;
+                    let wx = cx * 16 + lx;
+                    let wz = cz * 16 + lz;
+                    if dim == world::DIM_OVERWORLD && ci >= 0 && ci < w.chunks.len {
+                        let id = chunk::get_section_block_at(w.chunks[ci], sec, ((ly_off as i64) << 8) | ((lz as i64) << 4) | lx);
+                        if id == blocks::STONE || id == blocks::DIRT || id == blocks::BEDROCK || blocks::is_air_like(id) { continue; }
+                        tick_block_state_collect_drops(w, r, wx, wy, wz, id, out_drops);
+                    } else {
+                        tick_block_dim_collect_drops(w, dim, r, wx, wy, wz, out_drops);
+                    }
                 }
-                let lx, ly_off, lz = next_section_lcg_pos(g_lcg_rand_value);
-                let wy = chunk::MIN_Y + sec * 16 + ly_off;
-                let wx = cx * 16 + lx;
-                let wz = cz * 16 + lz;
-                tick_block_dim_collect_drops(w, dim, r, wx, wy, wz, out_drops);
+                if exhausted { break; }
             }
-            if exhausted { break; }
         }
         ci++;
         if ci >= nchunks { ci = 0; }

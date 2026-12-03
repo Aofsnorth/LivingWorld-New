@@ -50,6 +50,9 @@ fn handle_play_use_item_on_inner(
         send_use_item_on_resync(c, w, bx, by, bz, face);
         return;
     }
+    if by < chunk::MIN_Y || by > chunk::MAX_Y {
+        return;
+    }
     if !within_block_interact_reach(pmgr.players[c.player_idx], bx, by, bz) {
         // Vanilla Java 26.3 ServerGamePacketListenerImpl.handleUseItemOn returns immediately
         // when out of interact reach without emitting BlockUpdate resync packets (ICR-S9-01).
@@ -77,6 +80,14 @@ fn handle_play_use_item_on_inner(
         let is_shulker = tname.len >= 11 && tname[tname.len - 11..] == "shulker_box";
         if target_blk == blocks::CHEST || tname == "minecraft:chest" || tname == "minecraft:trapped_chest" || tname == "minecraft:barrel" || tname == "minecraft:ender_chest" || is_shulker {
             let is_barrel = tname == "minecraft:barrel";
+            let is_lid_chest = !is_barrel && !is_shulker;
+            if is_lid_chest && by < chunk::MAX_Y && blocks::is_redstone_solid(world::get_block(w, bx, by + 1, bz)) {
+                // Vanilla Java 26.3 ChestBlock.isChestBlockedAt / EnderChestBlock.useWithoutItem:
+                // A redstone-conducting solid block directly above blocks opening the chest,
+                // while still consuming the interaction (no OpenScreen, no held-block placement).
+                send_use_item_on_resync(c, w, bx, by, bz, face);
+                return;
+            }
             let same_open_barrel = is_barrel && c.open_window_id > 0 && c.open_bx == bx && c.open_by == by && c.open_bz == bz;
             if !same_open_barrel {
                 close_open_barrel_for_conn(s, c, w);
@@ -209,6 +220,10 @@ fn handle_play_use_item_on_inner(
             send_use_item_on_resync(c, w, bx, by, bz, face);
             return;
         }
+        if pmgr.players[c.player_idx].gamemode == GM_SPECTATOR {
+            send_use_item_on_resync(c, w, bx, by, bz, face);
+            return;
+        }
         if player::is_bed_block(target_blk) {
             let tod = w.daytime % world::DAY_LENGTH_TICKS;
             let is_night = (tod >= 12541 && tod <= 23458) || w.weather_state.phase == weather::Phase.Thunder;
@@ -311,7 +326,7 @@ fn handle_play_use_item_on_inner(
                 hunger::eat(pmgr.players[c.player_idx].hunger_state, fres.add_food, fres.add_saturation);
                 let _ = command::trigger_consume_food(command::g_advancements, pmgr.players[c.player_idx].username);
                 var hpkt: u8[>..] = [];
-                let p_f = pmgr.players[c.player_idx];
+                let p_f .= pmgr.players[c.player_idx];
                 java_packets::encode_set_health(hpkt, p_f.health, p_f.hunger_state.food, p_f.hunger_state.saturation);
                 send_conn(c, hpkt);
             }
@@ -345,7 +360,7 @@ fn handle_play_use_item_on_inner(
                         pmgr.players[c.player_idx].inventory[fslot].count--;
                         let rep_st = item::ItemStack { item_id: fres.replace_held_id, count: 1 };
                         if !player::give_item(pmgr.players[c.player_idx], rep_st) {
-                            let p_r = pmgr.players[c.player_idx];
+                            let p_r .= pmgr.players[c.player_idx];
                             let _ = drops::spawn(drop_store, p_r.x, p_r.y + 0.5, p_r.z, rep_st);
                         }
                     }
@@ -421,6 +436,10 @@ fn handle_play_use_item_on_inner(
             return;
         }
     }
+    if pmgr.players[c.player_idx].gamemode == GM_SPECTATOR {
+        send_use_item_on_resync(c, w, bx, by, bz, face);
+        return;
+    }
     let slot = pmgr.players[c.player_idx].selected_slot as i64;
     if target_blk == blocks::TNT && slot >= 0 && slot < player::HOTBAR_SIZE {
         let held_ign = pmgr.players[c.player_idx].inventory[slot];
@@ -469,26 +488,9 @@ fn handle_play_use_item_on_inner(
         {
             let _ = command::trigger_plant_seed(command::g_advancements, pmgr.players[c.player_idx].username);
         }
-        send_use_item_on_resync(c, w, bx, by, bz, face);
     }
-}
-
-fn handle_play_use_item_on(
-    s:          Server&,
-    c:          JavaConn&,
-    payload:    const u8[:],
-    w:          world::World&,
-    pmgr:       player::Manager&,
-    drop_store: drops::Store&,
-    mobs:       mob::Store&,
-    containers: container::Store&,
-) {
-    let hand, bx, by, bz, face, cy, seq, ok = java_packets::decode_use_item_on_full(payload);
-    if !ok { return; }
-    handle_play_use_item_on_inner(s, c, hand, bx, by, bz, face, cy, w, pmgr, drop_store, mobs, containers);
-    // Send BlockChangedAck AFTER all BlockUpdate / container / inventory sync packets so
-    // the Java 1.19+ BlockStatePredictionHandler confirms placed blocks instead of rolling them back.
-    g_pw_pkt.clear();
-    java_packets::encode_block_changed_ack(g_pw_pkt, seq);
-    send_conn(c, g_pw_pkt);
+    // Vanilla Java 26.3 ServerGamePacketListenerImpl.handleUseItemOn always sends
+    // BlockUpdate resync packets for both target and face-adjacent blocks on any
+    // in-reach UseItemOn, including empty-hand non-interactive hits (ICR-W7-05-A).
+    send_use_item_on_resync(c, w, bx, by, bz, face);
 }

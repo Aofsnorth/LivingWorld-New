@@ -1,5 +1,10 @@
 // XT3: Cross-Edition Inventory & UI Translation (Java 26.3/777 <-> Bedrock 26.66/2225)
 // plus live shared container slot, furnace state, and force-close broadcasts.
+//
+// Invariants:
+// - `java_menu_to_bedrock_container_type` returns `-9` (NONE) for unknown Java menu IDs and
+//   `bedrock_container_type_to_java_menu` returns `-2` for unsupported Bedrock container types.
+// - Furnace property IDs translate bijectively for burn_ticks/burn_max/cook_ticks (`-1` otherwise).
 namespace crossplay;
 
 import protocol.codec;

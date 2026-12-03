@@ -2,6 +2,10 @@
 // weighted decaying violation profiles, latency/TPS compensation,
 // staged mitigation actions (log -> warn -> setback -> kick -> ban),
 // pure checks (Speed, Reach, Timer, Autoclicker, KillAura), and exemptions.
+//
+// Public invariants:
+// - `Profile` is a fixed-size inline struct (`scores: f64[5]` for `NUM_CHECKS = 5`) with zero dynamic allocation.
+// - Check IDs are dense `[0..NUM_CHECKS - 1]`; unknown IDs map to `"Unknown"` in `check_name`.
 namespace anticheat;
 
 import std;

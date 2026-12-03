@@ -13,8 +13,11 @@ import lw.gameplay.blocks;
 import lw.gameplay.item;
 import lw.gameplay.permission;
 import lw.entity.drops;
+import lw.entity.falling;
 import lw.gameplay.container;
 import lw.world.world;
+import lw.world.fire;
+import lw.command.command;
 import lw.entity.player;
 import lw.entity.player.persistence;
 import lw.entity.combat_sim;
@@ -27,12 +30,18 @@ import lw.protocol.bedrock_packets;
 import lw.protocol.resourcepack;
 import lw.plugin.plugin;
 import lw.server.server;
+import lw.server.tick_state;
+import lw.server.tick_boss_raid;
+import lw.server.tick_world;
 
 fn run_all() {
     test_plugin_bus();
     test_projectiles_and_explosions();
     test_player_persistence_access_and_packs();
     test_server_lifecycle_and_commands();
+    test_fire_tick_wiring_icrs();
+    test_w13b_09_mob_attrs_boss_raid_and_wire();
+    test_anvil_impact_helmet_mobs_dims_and_level_event();
     test_headless_cross_edition_smoke();
     print("[PASS] test_server");
 }
@@ -440,4 +449,233 @@ fn test_headless_cross_edition_smoke() {
     net::close(jcli);
     bedrock_proto::stop(bsrv);
     java_proto::stop(jsrv);
+}
+
+fn test_fire_tick_wiring_icrs() {
+    command::reset_gamerules();
+    combat_sim::g_primed_tnt.items.clear();
+
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 26701);
+    var drain0: world::ScheduledTick[>..] = [];
+    world::drain_due_fire(w, drain0);
+
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "FireWatcher", version::Edition.Java, 10.5, 65.0, 10.5, 0);
+    pmgr.players[pidx].dim = world::DIM_OVERWORLD;
+
+    let fire_id = blocks::id_by_name("minecraft:fire");
+    assert(fire_id != blocks::AIR);
+
+    // 1. Live gamerule fire_spread_radius_around_player=0 skips fire ticking while rescheduling.
+    assert(command::gamerule_set_int(command::g_gamerules, 5, 0));
+    world::set_block(w, 6, 64, 6, blocks::STONE);
+    world::set_block(w, 6, 65, 6, fire_id);
+    for _ in 45 {
+        world::tick(w);
+        server::tick_due_fire(w, pmgr);
+    }
+    assert(world::get_block(w, 6, 65, 6) == fire_id);
+    assert(world::has_scheduled_tick(w, world::DIM_OVERWORLD, 6, 65, 6, world::TICK_KIND_FIRE));
+
+    // 2. Player dimension (fp.dim) gates Nether fire when fire_spread_radius_around_player > 0.
+    assert(command::gamerule_set_int(command::g_gamerules, 5, 64));
+    world::set_block_dim(w, world::DIM_NETHER, 10, 64, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 10, 65, 10, fire_id);
+    for _ in 120 {
+        world::tick(w);
+        server::tick_due_fire(w, pmgr);
+    }
+    // Player is still in Overworld -> Nether fire remained skipped at age 0.
+    assert(world::get_block_dim(w, world::DIM_NETHER, 10, 65, 10) == fire_id);
+
+    // Move player into Nether -> Nether fire now ticks and ages/burns out.
+    pmgr.players[pidx].dim = world::DIM_NETHER;
+    var nether_changed = false;
+    for _ in 600 {
+        world::tick(w);
+        server::tick_due_fire(w, pmgr);
+        if world::get_block_dim(w, world::DIM_NETHER, 10, 65, 10) != fire_id {
+            nether_changed = true;
+            break;
+        }
+    }
+    assert(nether_changed);
+
+    // 3. Fire burning TNT spawns primed TNT entities into combat_sim::g_primed_tnt.
+    assert(command::gamerule_set_int(command::g_gamerules, 5, -1));
+    world::set_block(w, 20, 64, 20, blocks::NETHERRACK);
+    world::set_block(w, 20, 65, 20, fire_id);
+    world::set_block(w, 21, 65, 20, blocks::TNT);
+    world::set_block(w, 19, 65, 20, blocks::TNT);
+    world::set_block(w, 20, 65, 21, blocks::TNT);
+    world::set_block(w, 20, 65, 19, blocks::TNT);
+    world::set_block(w, 20, 66, 20, blocks::TNT);
+    var tnt_spawned = false;
+    for _ in 1200 {
+        world::tick(w);
+        server::tick_due_fire(w, pmgr);
+        if combat_sim::g_primed_tnt.items.len > 0 {
+            tnt_spawned = true;
+            break;
+        }
+    }
+    assert(tnt_spawned);
+
+    combat_sim::g_primed_tnt.items.clear();
+    command::reset_gamerules();
+}
+
+fn test_w13b_09_mob_attrs_boss_raid_and_wire() {
+    // 1. Java UpdateAttributes (134) on mob spawn & delta movement packets (54 / 55)
+    var mstore = mob::Store {};
+    let zid = mob::spawn_by_id(mstore, mob::MOB_ZOMBIE, 10.0, 64.0, 10.0);
+    assert(zid > 0 && mstore.mobs.len == 1);
+    var attr_pkt: u8[>..] = [];
+    java_packets::encode_mob_attributes(attr_pkt, mstore.mobs[0]);
+    let alen, aoff, aok = codec::read_i32(attr_pkt, 0);
+    assert(aok && alen > 0);
+    let apid, _, apok = codec::read_i32(attr_pkt, aoff);
+    assert(apok && apid == java_packets::CB_PLAY_UPDATE_ATTRIBUTES);
+
+    var dpos: u8[>..] = [];
+    java_packets::encode_move_entity_pos(dpos, zid, 512, 0, -256, true);
+    let _, dpoff, dpok = codec::read_i32(dpos, 0);
+    let dppid, _, dppok = codec::read_i32(dpos, dpoff);
+    assert(dpok && dppok && dppid == java_packets::CB_PLAY_MOVE_ENTITY_POS);
+
+    var dposrot: u8[>..] = [];
+    java_packets::encode_move_entity_pos_rot(dposrot, zid, 512, 0, -256, 90.0, 15.0, true);
+    let _, droff, drok = codec::read_i32(dposrot, 0);
+    let drpid, _, drpok = codec::read_i32(dposrot, droff);
+    assert(drok && drpok && drpid == java_packets::CB_PLAY_MOVE_ENTITY_POS_ROT);
+
+    // 2. Java Slot potion_contents component (53) & infinite/hideParticles MobEffect wire
+    let pot_iid = item::id_by_name("minecraft:potion");
+    var slot_pkt: u8[>..] = [];
+    java_packets::encode_set_container_slot_stack(
+        slot_pkt, 0, 1, 36,
+        item::ItemStack { item_id: pot_iid, count: 1, potion_id: 19 },
+    );
+    assert(slot_pkt.len > 12);
+
+    var j_eff: u8[>..] = [];
+    java_packets::encode_update_mob_effect(j_eff, 101, 0, 1, -1, 0x04);
+    assert(j_eff.len > 8 && j_eff[j_eff.len - 1] == 0x04);
+    var b_eff: u8[>..] = [];
+    bedrock_packets::encode_mob_effect(b_eff, 101, 1, 1, 1, false, -1, 10);
+    assert(b_eff.len > 8);
+
+    // 3. Server-loop Boss (EnderDragon & Wither) + Raid BossBar + Spawners wiring
+    var st = server::BossRaidState {};
+    var rt = server::Runtime {};
+    rt.cfg = config::default_config();
+    var w = world::World {};
+    world::init(w, rt.cfg.world, 2603);
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "BossHero", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let _ = mob::spawn_by_id(mstore, mob::MOB_VILLAGER, 2.0, 64.0, 2.0);
+    var jsrv = java_proto::Server {};
+
+    server::start_ender_dragon(st, false);
+    server::start_wither(st, 5.0, 66.0, 5.0);
+    let ridx = server::start_village_raid(st, pmgr.players[pidx].entity_id, 0.0, 64.0, 0.0, 2, 1, 2);
+    assert(ridx >= 0);
+
+    server::tick_boss_raid_and_spawners(st, rt, w, pmgr, mstore, jsrv, true);
+    assert(st.dragon_bar_added && st.wither_bar_added && st.raid_bar_added);
+    assert(st.boss_bar_events >= 3);
+}
+
+fn test_anvil_impact_helmet_mobs_dims_and_level_event() {
+    assert(java_packets::LEVEL_EVENT_SOUND_ANVIL_BROKEN == 1029);
+    assert(java_packets::LEVEL_EVENT_SOUND_ANVIL_LAND == 1031);
+    assert(bedrock_packets::LEVEL_EVENT_SOUND_ANVIL_BROKEN == 1020);
+    assert(bedrock_packets::LEVEL_EVENT_SOUND_ANVIL_LAND == 1022);
+
+    var rt = server::Runtime {};
+    var players = player::Manager {};
+    var mobs = mob::Store {};
+    var java_srv = java_proto::Server {};
+
+    // 1. Helmeted player receives 25% reduced damage and max(1, floor(raw / 4)) durability loss
+    let p_helm = player::spawn_player(players, "AnvilHelm", version::Edition.Java, 5.5, 64.0, 5.5, 0);
+    let iron_helm = item::id_by_name("minecraft:iron_helmet");
+    assert(iron_helm != item::ITEM_AIR);
+    players.players[p_helm].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: iron_helm, count: 1, durability: 0 };
+
+    // 2. Nearly-broken leather helmet breaks on anvil impact (durability 52 + 4 >= 55)
+    let p_brk = player::spawn_player(players, "AnvilBreak", version::Edition.Java, 10.5, 64.0, 10.5, 0);
+    let leather_helm = item::id_by_name("minecraft:leather_helmet");
+    assert(leather_helm != item::ITEM_AIR);
+    players.players[p_brk].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: leather_helm, count: 1, durability: 52 };
+
+    // 3. Creative player takes 0 damage and 0 helmet wear
+    let p_cre = player::spawn_player(players, "AnvilCreative", version::Edition.Java, 15.5, 64.0, 15.5, 1);
+    players.players[p_cre].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: iron_helm, count: 1, durability: 0 };
+
+    // 4. Unhelmeted player in Nether (dim = -1) still takes full anvil damage (dim restriction removed)
+    let p_nether = player::spawn_player(players, "AnvilNether", version::Edition.Bedrock, 20.5, 64.0, 20.5, 0);
+
+    // 5. Intersecting mob in End (dim = 1) takes anvil damage and I-frames
+    let mob_id = mob::spawn_by_id(mobs, mob::MOB_ZOMBIE, 25.5, 64.0, 25.5);
+    assert(mob_id > 0 && mobs.mobs.len == 1);
+    let mob_hp_before = mobs.mobs[0].health;
+
+    var impacts: falling::AnvilImpact[>..] = [];
+    impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 5, y: 64, z: 5, fall_distance: 9.0, damage: 16.0, degraded: false, destroyed: false });
+    impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 10, y: 64, z: 10, fall_distance: 9.0, damage: 16.0, degraded: true, destroyed: true });
+    impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 15, y: 64, z: 15, fall_distance: 9.0, damage: 16.0, degraded: false, destroyed: false });
+    impacts.push(falling::AnvilImpact { dim: world::DIM_NETHER, x: 20, y: 64, z: 20, fall_distance: 5.0, damage: 8.0, degraded: false, destroyed: false });
+    impacts.push(falling::AnvilImpact { dim: world::DIM_END, x: 25, y: 64, z: 25, fall_distance: 6.0, damage: 10.0, degraded: true, destroyed: false });
+
+    server::dispatch_anvil_impacts(rt, players, mobs, java_srv, impacts);
+
+    assert(players.players[p_helm].health == 8.0);
+    assert(players.players[p_helm].inventory[player::SLOT_HELMET].durability == 4);
+    assert(players.players[p_brk].health == 8.0);
+    assert(item::is_empty(players.players[p_brk].inventory[player::SLOT_HELMET]));
+    assert(players.players[p_cre].health == 20.0);
+    assert(players.players[p_cre].inventory[player::SLOT_HELMET].durability == 0);
+    assert(players.players[p_nether].health == 12.0 && players.players[p_nether].pending_hurt);
+    assert(mobs.mobs[0].health == mob_hp_before - 10.0 && mobs.mobs[0].invuln_ticks == 10);
+
+    // 6. Verify Java LevelEvent 1031 (land) and 1029 (broken) wire broadcast
+    var wire_srv = java_proto::Server {};
+    let lfd = net::tcp_listen("127.0.0.1", 26610);
+    assert(lfd >= 0);
+    let cfd = net::tcp_connect("127.0.0.1", 26610);
+    assert(cfd >= 0);
+    var sfd: i64 = -1;
+    for _ in 50 {
+        let afd = net::tcp_accept(lfd);
+        if afd >= 0 { sfd = afd; break; }
+        sleep_ms(1);
+    }
+    assert(sfd >= 0);
+    wire_srv.conns.push(java_proto::JavaConn { fd: sfd, state: java_proto::ConnState.Play });
+
+    var ev_impacts: falling::AnvilImpact[>..] = [];
+    ev_impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 3, y: 64, z: 4, fall_distance: 5.0, damage: 0.0, degraded: false, destroyed: false });
+    ev_impacts.push(falling::AnvilImpact { dim: world::DIM_OVERWORLD, x: 3, y: 64, z: 4, fall_distance: 20.0, damage: 0.0, degraded: true, destroyed: true });
+    server::dispatch_anvil_impacts(rt, players, mobs, wire_srv, ev_impacts);
+    java_proto::flush_all_tx(wire_srv);
+
+    var rx: u8[>..] = [];
+    for _ in 50 {
+        let got = net::tcp_recv(cfd, rx, 1024);
+        if got > 0 && rx.len >= 38 { break; }
+        sleep_ms(1);
+    }
+    var expected_land: u8[>..] = [];
+    java_packets::encode_level_event(expected_land, java_packets::LEVEL_EVENT_SOUND_ANVIL_LAND, 3, 64, 4, 0, false);
+    var expected_broken: u8[>..] = [];
+    java_packets::encode_level_event(expected_broken, java_packets::LEVEL_EVENT_SOUND_ANVIL_BROKEN, 3, 64, 4, 0, false);
+    assert(rx.len == expected_land.len + expected_broken.len);
+    assert(rx[..expected_land.len] == expected_land);
+    assert(rx[expected_land.len..] == expected_broken);
+
+    net::close(cfd);
+    net::close(sfd);
+    net::close(lfd);
 }

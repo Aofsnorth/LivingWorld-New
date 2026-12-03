@@ -1,13 +1,17 @@
 // Edition-agnostic Minecart vehicle entity store, rail placement, 20 Hz rail physics,
 // passenger mount/dismount, and hurt/break mechanics.
+//
+// Invariants:
+// - Rail motion projects velocity onto the active `RailShape` chord, clamps horizontal movement
+//   to `[-MINECART_MAX_SPEED, MINECART_MAX_SPEED]`, and halts against solid walls on flat rails.
+// - Powered rails accelerate moving carts (or launch stationary carts away from a single solid
+//   end block); unpowered powered rails apply braking and snap speeds < 0.03 to zero.
 namespace minecart;
 
 import std;
 import math;
 import gameplay.blocks;
-import gameplay.item;
 import world.world;
-import entity.drops;
 import entity.player;
 import entity.vehicle.mount;
 

@@ -182,7 +182,7 @@ fn handle_player_or_crafting_click(
                 if !item::is_empty(st) {
                     let dcnt: u8 = if button == 1 { st.count } else { 1 };
                     let dstack = item::ItemStack { item_id: st.item_id, count: dcnt, durability: st.durability };
-                    let p = pmgr.players[c.player_idx];
+                    let p .= pmgr.players[c.player_idx];
                     let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                     if dcnt >= st.count {
                         pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
@@ -321,7 +321,7 @@ fn handle_container_click(
     if slot == CONTAINER_SLOT_OUTSIDE && mode == CLICK_MODE_PICKUP && !item::is_empty(c.cursor) {
         let drop_cnt: u8 = if button == 1 { 1 } else { c.cursor.count };
         let dstack = item::ItemStack { item_id: c.cursor.item_id, count: drop_cnt, durability: c.cursor.durability };
-        let p = pmgr.players[c.player_idx];
+        let p .= pmgr.players[c.player_idx];
         let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
         if drop_cnt >= c.cursor.count {
             c.cursor = item::empty_stack();

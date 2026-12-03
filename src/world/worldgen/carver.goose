@@ -1,5 +1,9 @@
 // WG3: Exact Java 26.3 WorldgenRandom Seed Derivation, Cave/Canyon Carvers & Aquifers.
 // Matches net.minecraft.world.level.levelgen.WorldgenRandom, WorldCarver, and NoiseBasedAquifer.
+//
+// Public invariants:
+// - Bit-exact Java 26.3 `WorldgenRandom` seed derivation (`setDecorationSeed`, `setFeatureSeed`, `setLargeFeatureSeed`,
+//   `setLargeFeatureWithSalt`); `carver_replacement_state` returns `LAVA` for `y <= -54`, `AIR` if sky-exposed, else `CAVE_AIR`.
 namespace worldgen;
 
 import std;

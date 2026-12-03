@@ -1,5 +1,9 @@
 // Vanilla sleep eligibility windows, 100-tick deep sleep timer, and playersSleepingPercentage logic.
 // Matches Java 26.3 SleepStatus.java / Player.java / ServerLevel.java and Bedrock 26.66.
+//
+// Public invariants:
+// - Sleep windows: Thunder = always; Rain = `[12010..23991]`; Clear = `[12542..23459]`; deep sleep requires `>= 100` ticks.
+// - `sleepers_needed` always returns `>= 1`; spectators are excluded from `SleepStatus.active_players`.
 namespace weather;
 
 import std;

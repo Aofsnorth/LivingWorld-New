@@ -3,6 +3,7 @@ namespace server;
 
 import std;
 import core.config;
+import core.version;
 import world.world;
 import world.fire;
 import world.randomticks;
@@ -19,7 +20,7 @@ import plugin.plugin;
 const TICK_INTERVAL_NS:         i64 = 50000000;   // 20 Hz = 50 ms
 const RANDOM_TICK_BUDGET_NS:    i64 = 20000000;   // skip random ticks if tick work already exceeds 20 ms
 const MAINTENANCE_BUDGET_NS:    i64 = 25000000;   // defer non-critical maintenance if tick work > 25 ms
-const WORLD_LIGHT_PRESSURE_NS:  i64 = 15000000;   // halve light budget when pre-world work >= 15 ms
+const WORLD_LIGHT_PRESSURE_NS:  i64 = 8000000;    // halve light budget when pre-world work >= 8 ms
 const MSPT_SAMPLE_WINDOW:       i64 = 10;         // rolling tick window for work MSPT average
 const TENTHS_MS_NS:             i64 = 100000;     // 0.1 ms in nanoseconds
 const TICKS_PER_SECOND:         i64 = 20;
@@ -44,9 +45,8 @@ const AUTOSAVE_MAX_CHUNKS_TICK: i64 = 4;
 const AUTOSAVE_BUDGET_NS:       i64 = 4000000; // 4 ms per tick incremental autosave budget
 const EVICT_MAX_CHUNKS_TICK:    i64 = 4;
 const EVICT_BUDGET_NS:          i64 = 4000000; // 4 ms per tick incremental eviction budget
-const FIRE_RNG_SEED:            i64 = 1337;
+const BEDROCK_IDLE_POLL_PERIOD: i64 = 4;       // poll idle Bedrock UDP/NetherNet at 5 Hz when 0 peers connected
 
-var g_projectiles = combat_sim::ProjectileStore {};
 var g_cracks = crack::Tracker {};
 var g_falling = falling::Store {};
 var g_rt_drops:        randomticks::LeafDrop[>..]       = [];
@@ -56,7 +56,6 @@ var g_due_fire:        world::ScheduledTick[>..]        = [];
 var g_fire_players:    fire::PlayerPos[>..]             = [];
 var g_ignited_tnt:     fire::IgnitedTnt[>..]            = [];
 var g_anvil_impacts:   falling::AnvilImpact[>..]        = [];
-var g_fire_rng:        fire::JavaRng                    = fire::java_rng_from_seed(FIRE_RNG_SEED);
 var g_tnt_expls:       combat_sim::ExplosionResult[>..] = [];
 var g_dripleaf_events: interact::DripleafEvent[>..]     = [];
 var g_prev_hp:         f32[>..<]                        = [];
@@ -84,6 +83,7 @@ struct Runtime {
     evict_pending:      bool                  = false,
     autosave_pending:   bool                  = false,
     autosave_saved_acc: i64                   = 0,
+    last_online_count:  i32                   = 0,
 }
 
 fn record_tick_work(rt: Runtime&, work_ns: i64) {
@@ -113,6 +113,24 @@ fn count_online_players(players: player::Manager&) -> i32 {
         if p.online { count++; }
     }
     return count;
+}
+
+fn scan_player_presence(players: player::Manager&) -> i32, bool, bool {
+    var count: i32 = 0;
+    var has_bedrock = false;
+    var has_combat = false;
+    for &p in players.players {
+        if p.edition == version::Edition.Bedrock {
+            has_bedrock = true;
+        }
+        if p.online {
+            count++;
+            if p.pending_kb || p.pending_hurt || p.pending_crit || p.pending_shield_block {
+                has_combat = true;
+            }
+        }
+    }
+    return count, has_bedrock, has_combat;
 }
 
 fn save_all_players(rt: Runtime&, players: player::Manager&) {

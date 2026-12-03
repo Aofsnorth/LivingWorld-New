@@ -5,6 +5,7 @@ import std;
 import math;
 import gameplay.blocks;
 import gameplay.combat;
+import gameplay.container;
 import world.world;
 import entity.player;
 import entity.mob;
@@ -47,20 +48,35 @@ fn segment_hits_aabb(
     return true;
 }
 
-fn apply_splash_potion(pmgr: player::Manager&, cx: f64, cy: f64, cz: f64, eff_id: u8, eff_amp: u8, eff_ticks: i32, dmg: f64) {
+fn apply_splash_potion(
+    pmgr:             player::Manager&,
+    cx:               f64,
+    cy:               f64,
+    cz:               f64,
+    eff_id:           u8,
+    eff_amp:          u8,
+    eff_ticks:        i32,
+    dmg:              f64,
+    direct_target_id: i32,
+) {
     let r2 = SPLASH_RADIUS * SPLASH_RADIUS;
     for &p in pmgr.players {
-        if !p.online || !p.alive { continue; }
+        if !p.online || !p.alive || p.gamemode == 3 { continue; }
         let dx = p.x - cx;
         let dy = (p.y + 0.9) - cy;
         let dz = p.z - cz;
         let d2 = dx * dx + dy * dy + dz * dz;
         if d2 > r2 { continue; }
-        let dist = sqrt(d2);
-        let scale = 1.0 - (dist / SPLASH_RADIUS);
+        let scale = if direct_target_id >= 0 && p.entity_id == direct_target_id {
+            1.0
+        } else {
+            1.0 - (sqrt(d2) / SPLASH_RADIUS)
+        };
         if eff_id != player::EFFECT_NONE {
             let scaled_ticks = if eff_ticks > 0 { (eff_ticks * scale) as i32 } else { 1 };
-            let _ = player::apply_effect(p, eff_id, eff_amp, if scaled_ticks > 0 { scaled_ticks } else { 1 });
+            if eff_ticks <= 1 || scaled_ticks >= 20 {
+                let _ = player::apply_effect(p, eff_id, eff_amp, if scaled_ticks > 0 { scaled_ticks } else { 1 });
+            }
         }
         if dmg > 0.0 {
             player::record_damage_cause(p, "magic", "");
@@ -71,6 +87,65 @@ fn apply_splash_potion(pmgr: player::Manager&, cx: f64, cy: f64, cz: f64, eff_id
             }
         }
     }
+}
+
+fn apply_splash_potion_by_id(
+    pmgr:             player::Manager&,
+    cx:               f64,
+    cy:               f64,
+    cz:               f64,
+    potion_id:        i16,
+    is_lingering:     bool,
+    direct_target_id: i32,
+) {
+    if potion_id < 0 || potion_id >= container::POTION_REGISTRY_COUNT { return; }
+    let slot = container::potion_slot_from_protocol_id(potion_id);
+    let spec = container::potion_effect_spec(slot);
+    if spec.count <= 0 { return; }
+    let base_dur = container::potion_duration_scaled(spec.duration_ticks, spec.is_instant, is_lingering, false);
+    let eid1 = player::effect_id_by_name(spec.effect1);
+    let eid2 = if spec.count >= 2 { player::effect_id_by_name(spec.effect2) } else { player::EFFECT_NONE };
+    let r2 = SPLASH_RADIUS * SPLASH_RADIUS;
+    for &p in pmgr.players {
+        if !p.online || !p.alive || p.gamemode == 3 { continue; }
+        let dx = p.x - cx;
+        let dy = (p.y + 0.9) - cy;
+        let dz = p.z - cz;
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 > r2 { continue; }
+        let scale = if direct_target_id >= 0 && p.entity_id == direct_target_id {
+            1.0
+        } else {
+            1.0 - (sqrt(d2) / SPLASH_RADIUS)
+        };
+        if eid1 != player::EFFECT_NONE {
+            let scaled = if spec.is_instant { 1 } else { (base_dur * scale) as i32 };
+            if spec.is_instant || scaled >= 20 {
+                let _ = player::apply_effect(p, eid1, spec.amplifier1, if scaled > 0 { scaled } else { 1 });
+            }
+        }
+        if eid2 != player::EFFECT_NONE {
+            let scaled = if spec.is_instant { 1 } else { (base_dur * scale) as i32 };
+            if spec.is_instant || scaled >= 20 {
+                let _ = player::apply_effect(p, eid2, spec.amplifier2, if scaled > 0 { scaled } else { 1 });
+            }
+        }
+    }
+}
+
+fn projectile_already_pierced(pr: const Projectile&, entity_id: i32) -> bool {
+    for pid in pr.pierced_ids {
+        if pid == entity_id { return true; }
+    }
+    return false;
+}
+
+fn projectile_record_pierce(pr: Projectile&, entity_id: i32) -> bool {
+    if pr.pierced_ids.len < 8 {
+        pr.pierced_ids.push(entity_id);
+    }
+    pr.pierced_count++;
+    return pr.pierce_level > 0 && pr.pierced_count <= pr.pierce_level;
 }
 
 fn tick_projectiles_internal(
@@ -92,7 +167,6 @@ fn tick_projectiles_internal(
         }
 
         let grav = gravity_for_kind(pr.kind);
-        let drag = drag_for_kind(pr.kind);
         let sub_dx = pr.vx / PROJ_SUBSTEPS;
         let sub_dy = pr.vy / PROJ_SUBSTEPS;
         let sub_dz = pr.vz / PROJ_SUBSTEPS;
@@ -132,26 +206,38 @@ fn tick_projectiles_internal(
                 if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
                     let _ = explode_internal(w, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
                 } else if pr.kind == PROJ_SPLASH_POTION {
-                    apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, pr.damage);
+                    if pr.potion_id >= 0 {
+                        apply_splash_potion_by_id(pmgr, nx, ny, nz, pr.potion_id, pr.is_lingering, -1);
+                    } else {
+                        apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, pr.damage, -1);
+                    }
                 }
                 break;
             }
 
             // 3. Swept AABB Player collision
-            var hit_player = false;
+            var stopped_on_player = false;
             for &p in pmgr.players {
                 if !p.online || !p.alive || p.gamemode == 3 || p.entity_id == pr.shooter { continue; }
+                if projectile_already_pierced(pr, p.entity_id) { continue; }
                 let hit = segment_hits_aabb(
                     pr.x, pr.y, pr.z, nx, ny, nz,
                     p.x, p.y + 0.9, p.z,
                     PLAYER_HALF_WIDTH, PLAYER_HEIGHT * 0.5 + PLAYER_INFLATE_Y, PLAYER_HALF_WIDTH,
                 );
                 if hit {
-                    var eff_dmg = pr.damage;
+                    var eff_dmg = pr.damage + (if pr.is_crit { pr.crit_bonus } else { 0.0 });
                     if pr.kind == PROJ_SPLASH_POTION {
-                        apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, pr.damage);
-                    } else {
-                        let blockable = pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW || pr.kind == PROJ_TRIDENT;
+                        if pr.potion_id >= 0 {
+                            apply_splash_potion_by_id(pmgr, nx, ny, nz, pr.potion_id, pr.is_lingering, p.entity_id);
+                        } else {
+                            apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, eff_dmg, p.entity_id);
+                        }
+                    } else if p.gamemode != 1 {
+                        // Vanilla Java 26.3: Piercing (>0) bypasses shields; axe-disabled shields cannot block.
+                        let blockable = (pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW || pr.kind == PROJ_TRIDENT)
+                            && pr.pierce_level == 0
+                            && p.shield_disable_ticks == 0;
                         let has_shield = combat::is_shield_item(player::offhand_item(p).item_id)
                             || combat::is_shield_item(player::held_item(p).item_id);
                         let rem, blocked = combat::apply_shield_block(eff_dmg, has_shield && blockable, p.sneaking);
@@ -159,18 +245,21 @@ fn tick_projectiles_internal(
                             eff_dmg = rem;
                             p.pending_shield_block = true;
                         } else {
+                            let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
+                            let punch_h = if pr.punch_level > 0 { pr.punch_level * PUNCH_KB_PER_LEVEL } else { 0.0 };
+                            let kb_h = BASE_PROJ_KB_HORIZ + punch_h;
+                            let kb_y = if pr.punch_level > 0 { 0.4 + PUNCH_KB_UPWARD } else { 0.4 };
                             if eff_dmg > 0.0 {
                                 player::record_damage_cause(p, "projectile", "");
                                 let dealt = player::apply_damage_with_epf(p, eff_dmg, false, false, p.projectile_protection_epf);
                                 if dealt > 0.0 {
                                     p.pending_hurt = true;
                                     p.pending_hurt_yaw = 0.0;
-                                    let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
                                     if hlen > 0.001 {
                                         p.pending_kb = true;
-                                        p.pending_kb_x = (pr.vx / hlen) * 0.35;
-                                        p.pending_kb_y = 0.25;
-                                        p.pending_kb_z = (pr.vz / hlen) * 0.35;
+                                        p.pending_kb_x = (pr.vx / hlen) * kb_h;
+                                        p.pending_kb_y = kb_y;
+                                        p.pending_kb_z = (pr.vz / hlen) * kb_h;
                                     }
                                 }
                             }
@@ -180,30 +269,28 @@ fn tick_projectiles_internal(
                             if pr.effect_id != player::EFFECT_NONE {
                                 let _ = player::apply_effect(p, pr.effect_id, pr.effect_amp, pr.effect_ticks);
                             }
-                            if pr.kind == PROJ_FIREBALL {
+                            if pr.potion_id >= 0 {
+                                let _ = player::apply_potion_effects(p, pr.potion_id, false, true);
+                            }
+                            if pr.flame || pr.kind == PROJ_FIREBALL {
                                 if !player::has_effect(p, player::EFFECT_FIRE_RESISTANCE) {
-                                    p.fire_ticks = 100;
+                                    p.fire_ticks = FLAME_BURN_TICKS;
                                     p.on_fire = true;
                                 }
-                                if pr.blast_power > 0.0 {
-                                    let _ = explode_internal(w, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
-                                }
+                            }
+                            if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
+                                let _ = explode_internal(w, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
                             }
                             // Knockback impulse along projectile travel direction
-                            let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
                             if hlen > 0.001 {
-                                p.push_vx += (pr.vx / hlen) * 0.35;
-                                p.push_vy += 0.1;
-                                p.push_vz += (pr.vz / hlen) * 0.35;
+                                p.push_vx += (pr.vx / hlen) * kb_h;
+                                p.push_vy += if pr.punch_level > 0 { PUNCH_KB_UPWARD } else { 0.1 };
+                                p.push_vz += (pr.vz / hlen) * kb_h;
                             }
                         }
+                    } else {
+                        eff_dmg = 0.0;
                     }
-                    pr.x = nx;
-                    pr.y = ny;
-                    pr.z = nz;
-                    pr.alive = false;
-                    impacted = true;
-                    hit_player = true;
                     entity_hits++;
                     s.hits.push(ProjectileHit {
                         proj_id:     pr.id,
@@ -216,62 +303,89 @@ fn tick_projectiles_internal(
                         z:           nz,
                         damage:      eff_dmg,
                     });
-                    break;
-                }
-            }
-            if hit_player { break; }
-
-            // 4. Swept AABB Mob collision (when tick_projectiles_full is used)
-            if check_mobs {
-                var hit_mob = false;
-                for mi in mstore.mobs.len {
-                    if !mstore.mobs[mi].alive || mstore.mobs[mi].entity_id == pr.shooter { continue; }
-                    let def = mob::def_by_id(mstore.mobs[mi].species);
-                    let mw, mh = mob::mob_hitbox_size(mstore.mobs[mi], def);
-                    let hit = segment_hits_aabb(
-                        pr.x, pr.y, pr.z, nx, ny, nz,
-                        mstore.mobs[mi].x, mstore.mobs[mi].y + mh * 0.5, mstore.mobs[mi].z,
-                        mw * 0.5 + 0.3, mh * 0.5 + 0.3, mw * 0.5 + 0.3,
-                    );
-                    if hit {
-                        var kb_x: f64 = 0.0;
-                        var kb_z: f64 = 0.0;
-                        let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
-                        if hlen > 0.001 {
-                            kb_x = (pr.vx / hlen) * 0.4;
-                            kb_z = (pr.vz / hlen) * 0.4;
-                        }
-                        var dmg = pr.damage;
-                        // Vanilla: snowballs deal 3.0 damage to Blazes!
-                        if pr.kind == PROJ_SNOWBALL && mstore.mobs[mi].species == mob::MOB_BLAZE {
-                            dmg = 3.0;
-                        }
-                        let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg as f32, kb_x, kb_z);
-                        if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
-                            let _ = explode_internal(w, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
-                        }
+                    let keep_piercing = (pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW)
+                        && projectile_record_pierce(pr, p.entity_id);
+                    if !keep_piercing {
                         pr.x = nx;
                         pr.y = ny;
                         pr.z = nz;
                         pr.alive = false;
                         impacted = true;
-                        hit_mob = true;
+                        stopped_on_player = true;
+                        break;
+                    }
+                }
+            }
+            if stopped_on_player { break; }
+
+            // 4. Swept AABB Mob collision (when tick_projectiles_full is used)
+            if check_mobs {
+                var stopped_on_mob = false;
+                for mi in mstore.mobs.len {
+                    if mi >= mstore.mobs.len { break; }
+                    let m .= mstore.mobs[mi];
+                    if !m.alive || m.entity_id == pr.shooter { continue; }
+                    if projectile_already_pierced(pr, m.entity_id) { continue; }
+                    let def = mob::def_by_id(m.species);
+                    let mw, mh = mob::mob_hitbox_size(m, def);
+                    let hit = segment_hits_aabb(
+                        pr.x, pr.y, pr.z, nx, ny, nz,
+                        m.x, m.y + mh * 0.5, m.z,
+                        mw * 0.5 + 0.3, mh * 0.5 + 0.3, mw * 0.5 + 0.3,
+                    );
+                    if hit {
+                        let mob_eid = m.entity_id;
+                        var kb_x: f64 = 0.0;
+                        var kb_z: f64 = 0.0;
+                        let hlen = sqrt(pr.vx * pr.vx + pr.vz * pr.vz);
+                        let kb_h = BASE_PROJ_KB_HORIZ
+                            + (if pr.punch_level > 0 { pr.punch_level * PUNCH_KB_PER_LEVEL } else { 0.0 });
+                        if hlen > 0.001 {
+                            kb_x = (pr.vx / hlen) * kb_h;
+                            kb_z = (pr.vz / hlen) * kb_h;
+                        }
+                        var dmg = pr.damage + (if pr.is_crit { pr.crit_bonus } else { 0.0 });
+                        // Vanilla: snowballs deal 3.0 damage to Blazes!
+                        if pr.kind == PROJ_SNOWBALL && m.species == mob::MOB_BLAZE {
+                            dmg = 3.0;
+                        }
+                        if pr.kind == PROJ_SPLASH_POTION {
+                            if pr.potion_id >= 0 {
+                                apply_splash_potion_by_id(pmgr, nx, ny, nz, pr.potion_id, pr.is_lingering, -1);
+                            } else {
+                                apply_splash_potion(pmgr, nx, ny, nz, pr.effect_id, pr.effect_amp, pr.effect_ticks, dmg, -1);
+                            }
+                        }
+                        let _, _, _ = mob::damage_mob_by_attacker(mstore, mi, pr.shooter, dmg as f32, kb_x, kb_z);
+                        if pr.kind == PROJ_FIREBALL && pr.blast_power > 0.0 {
+                            let _ = explode_internal(w, pmgr, mstore, nx, ny, nz, pr.blast_power, true, check_mobs);
+                        }
                         entity_hits++;
                         s.hits.push(ProjectileHit {
                             proj_id:     pr.id,
                             proj_kind:   pr.kind,
                             shooter_id:  pr.shooter,
                             target_kind: HitTargetKind.Mob,
-                            target_id:   mstore.mobs[mi].entity_id,
+                            target_id:   mob_eid,
                             x:           nx,
                             y:           ny,
                             z:           nz,
                             damage:      dmg,
                         });
-                        break;
+                        let keep_piercing = (pr.kind == PROJ_ARROW || pr.kind == PROJ_SPECTRAL_ARROW)
+                            && projectile_record_pierce(pr, mob_eid);
+                        if !keep_piercing {
+                            pr.x = nx;
+                            pr.y = ny;
+                            pr.z = nz;
+                            pr.alive = false;
+                            impacted = true;
+                            stopped_on_mob = true;
+                            break;
+                        }
                     }
                 }
-                if hit_mob { break; }
+                if stopped_on_mob { break; }
             }
 
             pr.x = nx;
@@ -280,9 +394,13 @@ fn tick_projectiles_internal(
         }
 
         if !impacted {
-            pr.vy -= grav;
+            // Vanilla Java 26.3 order: scale all 3 axes by air/water drag, THEN apply gravity.
+            let in_water = world::get_block(w, floor(pr.x) as i32, floor(pr.y) as i32, floor(pr.z) as i32) == blocks::WATER;
+            let drag = if in_water { water_drag_for_kind(pr.kind) } else { drag_for_kind(pr.kind) };
             pr.vx *= drag;
+            pr.vy *= drag;
             pr.vz *= drag;
+            pr.vy -= grav;
         }
     }
 
@@ -306,6 +424,52 @@ fn bow_power_for_ticks(charge_ticks: i32) -> f64 {
     let f = (charge_ticks as f64) / 20.0;
     let p = (f * f + f * 2.0) / 3.0;
     return if p > 1.0 { 1.0 } else { p };
+}
+
+// Vanilla Java 26.3 bow launch speed: power * 3.0 blocks/tick (0.0 if power < 0.1).
+fn bow_launch_speed(charge_ticks: i32) -> f64 {
+    let p = bow_power_for_ticks(charge_ticks);
+    if p < BOW_MIN_POWER { return 0.0; }
+    return p * BOW_MAX_SPEED;
+}
+
+// Vanilla Java 26.3 arrow base damage with Power enchantment:
+// base = 2.0; if power > 0 -> 2.0 + power * 0.5 + 0.5 (Power I=3.0, Power V=5.0).
+fn arrow_base_damage(power_level: i32) -> f64 {
+    if power_level <= 0 { return ARROW_BASE_DAMAGE; }
+    return ARROW_BASE_DAMAGE + power_level * 0.5 + 0.5;
+}
+
+// Vanilla Java 26.3 arrow impact damage bounds [min_dmg, max_dmg] for a given base_damage and speed.
+// Base int = ceil(max(0.0, speed * base_damage)); crit adds random.nextInt(base_int / 2 + 2) -> [0, base_int/2 + 1].
+fn arrow_crit_damage_bounds(base_damage: f64, speed: f64) -> i32, i32 {
+    let raw = if speed * base_damage > 0.0 { speed * base_damage } else { 0.0 };
+    let lo = ceil(raw) as i32;
+    let hi = lo + (lo / 2) + 1;
+    return lo, hi;
+}
+
+// Deterministic vanilla Java 26.3 arrow impact damage with explicit crit_roll in [0, base/2 + 1].
+fn arrow_impact_damage(base_damage: f64, speed: f64, is_crit: bool, crit_roll: i32) -> f64 {
+    let raw = if speed * base_damage > 0.0 { speed * base_damage } else { 0.0 };
+    var dmg = ceil(raw) as i32;
+    if is_crit {
+        let max_bonus = (dmg / 2) + 1;
+        let bonus = if crit_roll < 0 { 0 } else if crit_roll > max_bonus { max_bonus } else { crit_roll };
+        dmg += bonus;
+    }
+    return dmg;
+}
+
+// RNG-driven vanilla Java 26.3 arrow impact damage: crit adds r.rand_int(dmg / 2 + 2).
+fn arrow_impact_damage_rng(base_damage: f64, speed: f64, is_crit: bool, r: rng&) -> f64 {
+    let raw = if speed * base_damage > 0.0 { speed * base_damage } else { 0.0 };
+    var dmg = ceil(raw) as i32;
+    if is_crit {
+        let span = (dmg / 2) + 2;
+        dmg += r.rand_int(span) as i32;
+    }
+    return dmg;
 }
 
 // Vanilla Java 26.3 fishing bobber base wait range in ticks (100..600 reduced by 100*lure).

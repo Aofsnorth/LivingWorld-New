@@ -1,11 +1,18 @@
 // World Manager 3x3 cross-chunk lighting dispatch and dirty light processing.
+//
+// Public invariants:
+// - Relight passes assemble a 3x3 neighbor index grid (`grid[4]` = center) and require `grid[4] >= 0`; skylight is
+//   enabled strictly for `DIM_OVERWORLD`.
+// - `process_dirty_light` drains incremental `pending_light_edits` in FIFO order bounded by `max_chunks * 32` per call.
 namespace world;
 
 import std;
-import world.chunk;
+import os;
 import world.light;
 import world.world.types;
 import world.world.scheduler;
+
+const LIGHT_EDIT_BUDGET_NS: i64 = 4000000; // 4 ms cap per tick so cascading fluid/explosion relights never stall 20 Hz MSPT
 
 fn relight_chunk_3x3(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
     var grid: i64[9] = [-1; 9];
@@ -59,17 +66,24 @@ fn relight_block_edit_3x3(w: World&, bc: BlockChange) -> bool {
     return changed;
 }
 
-fn process_dirty_light(w: World&, max_chunks: i32) -> i32 {
+fn process_dirty_light_budgeted(w: World&, max_chunks: i32, budget_ns: i64) -> i32 {
     var processed: i32 = 0;
+    let use_time_budget = budget_ns > 0;
+    let t_start: i64 = if use_time_budget { clock_ns() } else { 0 };
+    var did_work = false;
     // 1. Process incremental block-change light edits in FIFO order (accurate cross-chunk removal & relight)
     if w.pending_light_edits.len > 0 {
         let edit_budget: i64 = (if max_chunks > 0 { max_chunks } else { 4 }) * 32;
         var consumed: i64 = 0;
         while consumed < w.pending_light_edits.len && consumed < edit_budget {
+            if use_time_budget && consumed > 0 && (clock_ns() - t_start) >= budget_ns {
+                break;
+            }
             if relight_block_edit_3x3(w, w.pending_light_edits[consumed]) {
                 processed++;
             }
             consumed++;
+            did_work = true;
         }
         if consumed >= w.pending_light_edits.len {
             w.pending_light_edits.clear();
@@ -87,6 +101,9 @@ fn process_dirty_light(w: World&, max_chunks: i32) -> i32 {
     // 2. Process any full-chunk dirty light requests
     var chunk_done: i32 = 0;
     while w.dirty_light.len > 0 && chunk_done < max_chunks {
+        if use_time_budget && (did_work || chunk_done > 0) && (clock_ns() - t_start) >= budget_ns {
+            break;
+        }
         let item = w.dirty_light.pop();
         if relight_chunk_3x3(w, item.dim, item.cx, item.cz) {
             push_relit_unique(w, item.dim, item.cx, item.cz);
@@ -95,4 +112,8 @@ fn process_dirty_light(w: World&, max_chunks: i32) -> i32 {
         processed++;
     }
     return processed;
+}
+
+fn process_dirty_light(w: World&, max_chunks: i32) -> i32 {
+    return process_dirty_light_budgeted(w, max_chunks, 0);
 }

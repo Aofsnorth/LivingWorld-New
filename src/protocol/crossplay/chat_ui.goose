@@ -5,7 +5,6 @@ import std;
 import binary;
 import protocol.codec;
 import protocol.java;
-import protocol.java_packets;
 import protocol.bedrock;
 import protocol.bedrock_packets;
 

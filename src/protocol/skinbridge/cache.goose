@@ -1,4 +1,9 @@
 // SkinBridge shared constants, bounded FIFO texture cache, and SHA-256 key helpers.
+//
+// Invariants:
+// - `SkinCache` is strictly bounded to `MAX_CACHE_ENTRIES` (256) via FIFO eviction, with inline
+//   caps `CACHE_SHA_MAX` (64 B) and `CACHE_TEX_MAX` (1024 B) so cache memory never grows unboundedly.
+// - `cache_lookup` returns -1 when absent; `cache_store` updates existing SHA-256 entries in place.
 namespace skinbridge;
 
 import core.net;

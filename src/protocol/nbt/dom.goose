@@ -1,4 +1,10 @@
 // Flat-arena NBT DOM (zero-GC, recursion-safe) and shared NBT format constants.
+//
+// Invariants:
+// - All nodes and payloads live in flat growable arenas (`nodes`, `strings`, `bytes`, `ints`,
+//   `longs`) indexed by `i64`; `-1` denotes null/absent links (`root_idx`, `first_child`, `next_sibling`).
+// - Decoding bounds are enforced globally by `MAX_NESTING_DEPTH` (512), `MAX_STRING_LEN` (65535),
+//   `MAX_ARRAY_LEN` (4194304), and `MAX_NODES` (1048576).
 namespace nbt;
 
 import std;
@@ -181,7 +187,7 @@ fn compound_put(doc: NbtDoc&, comp_idx: i64, key: const u8[:], child_idx: i64) {
     compound_put_named_slice(doc, comp_idx, off, len, child_idx);
 }
 
-// Java 1.21.5+/26.3 heterogeneous list wrapper predicate: compound with single empty key "".
+// Java 26.3 heterogeneous list wrapper predicate: compound with single empty key "".
 fn is_hetero_wrapper(doc: NbtDoc&, idx: i64) -> bool {
     if doc.nodes[idx].tag != TAG_COMPOUND || doc.nodes[idx].child_count != 1 { return false; }
     let c = doc.nodes[idx].first_child;

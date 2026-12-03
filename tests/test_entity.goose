@@ -11,7 +11,11 @@ import lw.core.version;
 import lw.core.config;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.gameplay.combat;
+import lw.gameplay.container;
 import lw.world.world;
+import lw.world.hunger;
+import lw.command.gamerule;
 import lw.entity.player;
 import lw.entity.player.persistence;
 import lw.entity.pathfind;
@@ -25,7 +29,10 @@ import lw.entity.vehicle.minecart;
 fn run_all() {
     test_player_lifecycle_and_md5_uuid();
     test_all_20_status_effects();
+    test_w13_p10_status_effect_parity();
+    test_w13b_09_effect_opts_and_potions();
     test_absorption_lifecycle_and_damage();
+    test_vitals_regen_starvation_and_effects_edge_cases();
     test_player_crit_environment_and_death_messages();
     test_java_drowning_recovery();
     test_java_interrupted_fire_contact();
@@ -36,8 +43,107 @@ fn run_all() {
     test_all_24_mob_species_and_sounds();
     test_mob_ai_goals_ranged_and_behaviors();
     test_projectiles_7_kinds_and_explosions();
+    test_java_26_3_projectile_and_explosion_parity();
     test_minecart_rail_placement_physics_mount_and_break();
     print("[PASS] test_entity");
+}
+
+fn test_vitals_regen_starvation_and_effects_edge_cases() {
+    let prev_bedrock = combat::is_bedrock_mechanics();
+    combat::set_bedrock_mechanics(false);
+
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "VitalsCoreBot", version::Edition.Java, 0.5, 64.0, 0.5, 0);
+    let p .= pmgr.players[idx];
+
+    // Java fast regen vs Bedrock 80-tick regen + naturalRegeneration gamerule
+    p.health = 16.0;
+    p.hunger_state = hunger::HungerState { food: 20, saturation: 8.0, exhaustion: 0.0 };
+    for _ in 10 { player::tick_all_with_rules(pmgr, 2, false); }
+    assert(abs(p.health - 16.0) < 0.001);
+    for _ in 10 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 17.0) < 0.001 && abs(p.hunger_state.exhaustion - 6.0) < 0.001);
+
+    combat::set_bedrock_mechanics(true);
+    p.health = 16.0;
+    p.hunger_state = hunger::HungerState { food: 20, saturation: 8.0, exhaustion: 0.0 };
+    for _ in 10 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 16.0) < 0.001);
+    for _ in 70 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 17.0) < 0.001 && abs(p.hunger_state.exhaustion - 3.0) < 0.001);
+    combat::set_bedrock_mechanics(false);
+
+    // ICR-W13-P03-01: Exhaustion threshold (> 4.0 Java vs >= 4.0 Bedrock), Hard 80-tick starvation, Peaceful cadence
+    var j_ex = hunger::HungerState { food: 20, saturation: 1.0, exhaustion: 4.0 };
+    assert(!hunger::tick(j_ex, 20.0, 20.0, 2).changed && abs(j_ex.saturation - 1.0) < 0.001);
+    hunger::add_exhaustion(j_ex, 0.01);
+    assert(hunger::tick(j_ex, 20.0, 20.0, 2).changed && abs(j_ex.saturation) < 0.001);
+
+    var b_ex = hunger::HungerState { food: 20, saturation: 1.0, exhaustion: 4.0 };
+    assert(hunger::tick_with_mode(b_ex, 20.0, 20.0, 2, true).changed && abs(b_ex.saturation) < 0.001);
+
+    var hard_hs = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
+    var hard_50: f32 = 0.0;
+    for _ in 50 { hard_50 += hunger::tick(hard_hs, 2.0, 20.0, 3).health_delta; }
+    assert(hard_50 == 0.0);
+    var hard_30: f32 = 0.0;
+    for _ in 30 { hard_30 += hunger::tick(hard_hs, 2.0, 20.0, 3).health_delta; }
+    assert(abs(hard_30 + 1.0) < 0.001);
+
+    var peace_hs = hunger::HungerState { food: 18, saturation: 0.0, exhaustion: 0.0 };
+    for _ in 9 { assert(!hunger::tick_with_rules(peace_hs, 16.0, 20.0, 0, false, true).changed); }
+    let p10 = hunger::tick_with_rules(peace_hs, 16.0, 20.0, 0, false, true);
+    assert(p10.changed && peace_hs.food == 19 && p10.health_delta == 0.0);
+    for _ in 9 { let _ = hunger::tick_with_rules(peace_hs, 16.0, 20.0, 0, false, true); }
+    let p20 = hunger::tick_with_rules(peace_hs, 16.0, 20.0, 0, false, true);
+    assert(p20.changed && peace_hs.food == 20 && abs(p20.health_delta - 1.0) < 0.001 && peace_hs.tick_timer == 0);
+    // Timer resets when food is full and health is full or natural_regeneration is disabled
+    peace_hs.tick_timer = 15;
+    let _ = hunger::tick_with_rules(peace_hs, 16.0, 20.0, 0, false, false);
+    assert(peace_hs.tick_timer == 0);
+
+    // Starvation respects Resistance, Absorption, and sets hurt/invuln/meta_dirty
+    p.health = 10.0;
+    p.invuln_ticks = 0;
+    p.pending_hurt = false;
+    p.meta_dirty = false;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 200));
+    p.hunger_state = hunger::HungerState { food: 0, saturation: 0.0, exhaustion: 0.0 };
+    for _ in 80 { player::tick_all_with_rules(pmgr, 2, true); }
+    assert(abs(p.health - 9.4) < 0.001 && p.meta_dirty && p.pending_hurt && p.invuln_ticks == combat::INVULN_TICKS);
+    player::clear_effects(p);
+
+    // Poison & Wither respect Resistance and I-frames
+    p.health = 10.0;
+    p.invuln_ticks = 0;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 200));
+    assert(player::apply_effect(p, player::EFFECT_POISON, 0, 25));
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(abs(p.health - 9.4) < 0.001 && p.invuln_ticks == combat::INVULN_TICKS);
+    player::clear_effects(p);
+
+    p.health = 10.0;
+    p.invuln_ticks = 0;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 200));
+    assert(player::apply_effect(p, player::EFFECT_WITHER, 0, 40));
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(abs(p.health - 9.4) < 0.001 && p.invuln_ticks == combat::INVULN_TICKS);
+    player::clear_effects(p);
+
+    // Exhaustion guards (flying/offline) and Blindness/low-food sprint cancel
+    p.hunger_state = hunger::HungerState { food: 20, saturation: 5.0, exhaustion: 0.0 };
+    p.sprinting = true;
+    p.flying = true;
+    player::exhaust_player_move(p, 10.0);
+    player::exhaust_player_jump(p);
+    assert(abs(p.hunger_state.exhaustion) < 0.001);
+    p.flying = false;
+    p.meta_dirty = false;
+    p.hunger_state.food = 6;
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(!p.sprinting && p.meta_dirty);
+
+    combat::set_bedrock_mechanics(prev_bedrock);
 }
 
 fn test_java_drowning_recovery() {
@@ -55,6 +161,21 @@ fn test_java_drowning_recovery() {
     let hit = player::tick_player_environment(p, w);
     assert(hit.drowning_only && !hit.died && hit.damage == 2.0);
     assert(p.air_supply == 0 && p.health == 18.0);
+
+    // ICR-W13-P03-02: drowning_damage gamerule mirrored to world::World blocks drowning damage while preserving air ticks
+    var gr = command::GameRules {};
+    assert(command::gamerule_set_bool(gr, 10, false));
+    command::sync_gamerule_to_world(gr, w, 10);
+    assert(!w.drowning_damage);
+    for _ in 20 {
+        let env_nodmg = player::tick_player_environment(p, w);
+        assert(env_nodmg.damage == 0.0 && !env_nodmg.drowning_only);
+    }
+    assert(p.air_supply == 0 && p.health == 18.0);
+    assert(command::gamerule_set_bool(gr, 10, true));
+    command::sync_gamerule_to_world(gr, w, 10);
+    assert(w.drowning_damage);
+
     for _ in 4 { let _ = player::tick_player_environment(p, w); }
     assert(p.air_supply == -4);
     world::set_block(w, 0, 64, 0, blocks::AIR);
@@ -1127,9 +1248,166 @@ fn test_projectiles_7_kinds_and_explosions() {
     assert(world::get_block(w, 40, 11, 41) == blocks::OBSIDIAN); // obsidian preserved
     assert(world::get_block(w, 40, 11, 39) == blocks::BEDROCK);  // bedrock preserved
     assert(world::get_block(w, 38, 10, 40) == blocks::WATER);    // water preserved
-    // Chain-ignited TNT spawned with 10..30 tick fuse
+    // Chain-ignited TNT spawned with 10..29 tick fuse (Java 26.3: nextInt(20) + 10)
     assert(tnt_store.items.len == 2 && tnt_store.items[1].alive);
     assert(tnt_store.items[1].fuse_ticks >= combat_sim::TNT_CHAIN_MIN_FUSE && tnt_store.items[1].fuse_ticks <= combat_sim::TNT_CHAIN_MAX_FUSE);
+}
+
+fn test_java_26_3_projectile_and_explosion_parity() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", persistence: false }, 263);
+    var pmgr = player::Manager {};
+    var mstore = mob::Store {};
+
+    // 1. Air & Water Drag + Y-axis drag applied BEFORE gravity (Java 26.3 AbstractArrow / ThrowableProjectile)
+    var phys = combat_sim::ProjectileStore {};
+    let _ = combat_sim::spawn_projectile_kind(
+        phys, 999, false, combat_sim::PROJ_ARROW,
+        0.0, 20.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, player::EFFECT_NONE, 0, 0,
+    );
+    let _ = combat_sim::spawn_projectile_kind(
+        phys, 999, false, combat_sim::PROJ_SNOWBALL,
+        0.0, 20.0, 4.0, 1.0, 0.0, 0.0, 0.0, 0.0, player::EFFECT_NONE, 0, 0,
+    );
+    let _ = combat_sim::tick_projectiles_full(phys, w, pmgr, mstore);
+    assert(abs(phys.items[0].vx - 0.99) < 1e-9);
+    assert(abs(phys.items[0].vy - (-0.05)) < 1e-9);
+    assert(abs(phys.items[1].vx - 0.99) < 1e-9);
+    assert(abs(phys.items[1].vy - (-0.03)) < 1e-9);
+    let _ = combat_sim::tick_projectiles_full(phys, w, pmgr, mstore);
+    // Tick 2 proves Y-axis drag (0.99) is applied BEFORE subtracting gravity!
+    assert(abs(phys.items[0].vx - 0.9801) < 1e-9);
+    assert(abs(phys.items[0].vy - (-0.05 * 0.99 - 0.05)) < 1e-9);
+    assert(abs(phys.items[1].vy - (-0.03 * 0.99 - 0.03)) < 1e-9);
+
+    // Water drag per projectile kind: Arrow=0.6, Trident=0.99, Snowball=0.8
+    assert(abs(combat_sim::water_drag_for_kind(combat_sim::PROJ_ARROW) - 0.6) < 1e-9);
+    assert(abs(combat_sim::water_drag_for_kind(combat_sim::PROJ_SPECTRAL_ARROW) - 0.6) < 1e-9);
+    assert(abs(combat_sim::water_drag_for_kind(combat_sim::PROJ_TRIDENT) - 0.99) < 1e-9);
+    assert(abs(combat_sim::water_drag_for_kind(combat_sim::PROJ_SNOWBALL) - 0.8) < 1e-9);
+    assert(abs(combat_sim::water_drag_for_kind(combat_sim::PROJ_EGG) - 0.8) < 1e-9);
+    assert(abs(combat_sim::water_drag_for_kind(combat_sim::PROJ_SPLASH_POTION) - 0.8) < 1e-9);
+    for wx in 10..15 {
+        for wz in 0..8 {
+            world::set_block(w, wx as i32, 20, wz as i32, blocks::WATER);
+        }
+    }
+    var wphys = combat_sim::ProjectileStore {};
+    let _ = combat_sim::spawn_projectile_kind(
+        wphys, 999, false, combat_sim::PROJ_ARROW,
+        10.5, 20.5, 1.5, 1.0, 0.0, 0.0, 2.0, 0.0, player::EFFECT_NONE, 0, 0,
+    );
+    let _ = combat_sim::spawn_projectile_kind(
+        wphys, 999, false, combat_sim::PROJ_TRIDENT,
+        10.5, 20.5, 3.5, 1.0, 0.0, 0.0, 8.0, 0.0, player::EFFECT_NONE, 0, 0,
+    );
+    let _ = combat_sim::spawn_projectile_kind(
+        wphys, 999, false, combat_sim::PROJ_SNOWBALL,
+        10.5, 20.5, 5.5, 1.0, 0.0, 0.0, 0.0, 0.0, player::EFFECT_NONE, 0, 0,
+    );
+    let _ = combat_sim::tick_projectiles_full(wphys, w, pmgr, mstore);
+    assert(abs(wphys.items[0].vx - 0.6) < 1e-9);
+    assert(abs(wphys.items[1].vx - 0.99) < 1e-9);
+    assert(abs(wphys.items[2].vx - 0.8) < 1e-9);
+
+    // 2. Bow launch speed, Power enchantment, velocity damage & crit roll bounds
+    assert(combat_sim::bow_launch_speed(2) == 0.0);
+    assert(abs(combat_sim::bow_launch_speed(20) - 3.0) < 1e-9);
+    assert(abs(combat_sim::arrow_base_damage(0) - 2.0) < 1e-9);
+    assert(abs(combat_sim::arrow_base_damage(1) - 3.0) < 1e-9);
+    assert(abs(combat_sim::arrow_base_damage(5) - 5.0) < 1e-9);
+    let lo_un, hi_un = combat_sim::arrow_crit_damage_bounds(2.0, 3.0);
+    assert(lo_un == 6 && hi_un == 10);
+    let lo_p5, hi_p5 = combat_sim::arrow_crit_damage_bounds(combat_sim::arrow_base_damage(5), 3.0);
+    assert(lo_p5 == 15 && hi_p5 == 23);
+    assert(abs(combat_sim::arrow_impact_damage(2.0, 3.0, false, 99) - 6.0) < 1e-9);
+    assert(abs(combat_sim::arrow_impact_damage(2.0, 3.0, true, 0) - 6.0) < 1e-9);
+    assert(abs(combat_sim::arrow_impact_damage(2.0, 3.0, true, 4) - 10.0) < 1e-9);
+    var r_crit = rng { 263 };
+    for _ in 64 {
+        let d = combat_sim::arrow_impact_damage_rng(2.0, 3.0, true, r_crit);
+        assert(d >= 6.0 && d <= 10.0);
+    }
+
+    // 3. Shield-disable cooldown, Piercing shield bypass & multi-target penetration, Punch & Flame, Creative guard
+    var cpmgr = player::Manager {};
+    let shield_id = item::id_by_name("minecraft:shield");
+    let p_dis = player::spawn_player(cpmgr, "DisabledShield", version::Edition.Java, 4.0, 4.0, 20.0, 0);
+    cpmgr.players[p_dis].inventory[player::SLOT_OFFHAND] = item::ItemStack { item_id: shield_id, count: 1 };
+    cpmgr.players[p_dis].sneaking = true;
+    cpmgr.players[p_dis].shield_disable_ticks = 100;
+
+    let p_pierce1 = player::spawn_player(cpmgr, "PierceShield", version::Edition.Java, 4.0, 4.0, 24.0, 0);
+    cpmgr.players[p_pierce1].inventory[player::SLOT_OFFHAND] = item::ItemStack { item_id: shield_id, count: 1 };
+    cpmgr.players[p_pierce1].sneaking = true;
+    let p_pierce2 = player::spawn_player(cpmgr, "PierceBack1", version::Edition.Java, 6.0, 4.0, 24.0, 0);
+    let p_pierce3 = player::spawn_player(cpmgr, "PierceBack2", version::Edition.Java, 8.0, 4.0, 24.0, 0);
+    let p_pierce4 = player::spawn_player(cpmgr, "PierceBack3", version::Edition.Java, 10.0, 4.0, 24.0, 0);
+    let p_creative = player::spawn_player(cpmgr, "CreativeTarget", version::Edition.Java, 4.0, 4.0, 28.0, 1);
+
+    var cpstore = combat_sim::ProjectileStore {};
+    // 3a. Disabled shield cannot block arrow; Punch II + Flame apply exact knockback & 100t burn
+    let _ = combat_sim::spawn_projectile_kind(
+        cpstore, 999, false, combat_sim::PROJ_ARROW,
+        2.0, 4.9, 20.0, 1.5, 0.0, 0.0, 5.0, 0.0, player::EFFECT_NONE, 0, 0,
+    );
+    cpstore.items[0].punch_level = 2;
+    cpstore.items[0].flame = true;
+    // 3b. Piercing II arrow bypasses active shield and hits 3 players (stops before 4th)
+    let _ = combat_sim::spawn_projectile_kind(
+        cpstore, 999, false, combat_sim::PROJ_ARROW,
+        2.0, 4.9, 24.0, 2.0, 0.0, 0.0, 4.0, 0.0, player::EFFECT_NONE, 0, 0,
+    );
+    cpstore.items[1].pierce_level = 2;
+    // 3c. Arrow hitting Creative player deals 0 damage and 0 knockback
+    let _ = combat_sim::spawn_projectile_kind(
+        cpstore, 999, false, combat_sim::PROJ_ARROW,
+        2.0, 4.9, 28.0, 1.5, 0.0, 0.0, 6.0, 0.0, player::EFFECT_NONE, 0, 0,
+    );
+
+    for _ in 6 {
+        let _ = combat_sim::tick_projectiles_full(cpstore, w, cpmgr, mstore);
+    }
+    assert(cpmgr.players[p_dis].health == 15.0 && !cpmgr.players[p_dis].pending_shield_block);
+    assert(abs(cpmgr.players[p_dis].pending_kb_x - 1.6) < 1e-6); // 0.4 base + 2 * 0.6 Punch II
+    assert(cpmgr.players[p_dis].on_fire && cpmgr.players[p_dis].fire_ticks == combat_sim::FLAME_BURN_TICKS);
+
+    assert(cpmgr.players[p_pierce1].health == 16.0 && !cpmgr.players[p_pierce1].pending_shield_block);
+    assert(cpmgr.players[p_pierce2].health == 16.0);
+    assert(cpmgr.players[p_pierce3].health == 16.0);
+    assert(cpmgr.players[p_pierce4].health == 20.0); // Piercing II caps at 3 targets (pierce_level + 1)
+    assert(!cpstore.items[1].alive);
+
+    assert(cpmgr.players[p_creative].health == 20.0 && cpmgr.players[p_creative].push_vx == 0.0);
+
+    // 4. Java 26.3 Explosion damage formula, difficulty scaling, Blast Protection KB, and 3-phase shielding
+    assert(abs((combat_sim::compute_explosion_damage(4.0, 0.0) as f64) - 57.0) < 1e-6);
+    assert(combat_sim::compute_explosion_damage(4.0, 8.0) == 0.0);
+    assert(abs((combat_sim::compute_explosion_damage_with_exposure(4.0, 0.0, 0.5) as f64) - 22.0) < 1e-6);
+    assert(combat_sim::scale_explosion_damage_for_difficulty(57.0, 0) == 0.0);
+    assert(abs(combat_sim::scale_explosion_damage_for_difficulty(57.0, 1) - 29.5) < 1e-6);
+    assert(abs(combat_sim::scale_explosion_damage_for_difficulty(57.0, 2) - 57.0) < 1e-6);
+    assert(abs(combat_sim::scale_explosion_damage_for_difficulty(57.0, 3) - 85.5) < 1e-6);
+    assert(abs(combat_sim::explosion_knockback_scale(0) - 1.0) < 1e-9);
+    assert(abs(combat_sim::explosion_knockback_scale(8) - 0.4) < 1e-9);
+    assert(abs(combat_sim::explosion_knockback_scale(14) - 0.0) < 1e-9);
+    assert(combat_sim::TNT_CHAIN_MIN_FUSE == 10 && combat_sim::TNT_CHAIN_MAX_FUSE == 29);
+
+    // 3-phase explosion parity: a destructible stone wall shields the player during Phase 2 (hurtEntities)
+    // even though the wall itself is broken in Phase 3 (interactWithBlocks).
+    var epmgr = player::Manager {};
+    let p_wall = player::spawn_player(epmgr, "BehindStone", version::Edition.Java, 60.5, 4.0, 60.5, 0);
+    for wy in 4..7 {
+        for wz in 58..63 {
+            world::set_block(w, 62, wy as i32, wz as i32, blocks::DIRT);
+        }
+    }
+    var emobs = mob::Store {};
+    let eres = combat_sim::explode_detailed(w, epmgr, emobs, 63.5, 4.5, 60.5, 4.0, true);
+    assert(eres.destroyed > 0);
+    assert(world::get_block(w, 62, 4, 60) == blocks::AIR); // Dirt wall WAS destroyed in Phase 3
+    assert(epmgr.players[p_wall].health == 20.0);          // Player behind wall took ZERO damage in Phase 2!
+    assert(epmgr.players[p_wall].push_vx == 0.0);
 }
 
 fn test_minecart_rail_placement_physics_mount_and_break() {
@@ -1212,4 +1490,112 @@ fn test_minecart_rail_placement_physics_mount_and_break() {
     let hit_c, brk_c = minecart::attack_minecart(mstore, cid_asc, 1.0, true, dstore, pmgr);
     assert(hit_c && brk_c && !mstore.items[aidx].alive);
     assert(dstore.items.len == 1); // no extra drop in Creative
+}
+
+fn test_w13_p10_status_effect_parity() {
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "W13EffBot", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let p .= pmgr.players[idx];
+
+    // 1. Instant Health / Instant Damage amp >= 5 scaling (4 << 5 = 128, 6 << 5 = 192)
+    p.max_health = 200.0;
+    p.health = 10.0;
+    assert(player::apply_effect(p, player::EFFECT_INSTANT_HEALTH, 5, 1));
+    assert(abs((p.health as f64) - 138.0) < 0.01);
+    p.health = 200.0;
+    assert(player::apply_effect(p, player::EFFECT_INSTANT_DAMAGE, 5, 1));
+    assert(abs((p.health as f64) - 8.0) < 0.01);
+    p.max_health = 20.0;
+    p.health = 20.0;
+
+    // 2. Non-downgrading effect merge (MobEffectInstance.update parity)
+    assert(player::apply_effect(p, player::EFFECT_SPEED, 1, 200));
+    assert(!player::apply_effect(p, player::EFFECT_SPEED, 0, 600));
+    assert(player::effect_amplifier(p, player::EFFECT_SPEED) == 1);
+    assert(!player::apply_effect(p, player::EFFECT_SPEED, 1, 100));
+    assert(player::apply_effect(p, player::EFFECT_SPEED, 1, 400));
+    assert(player::apply_effect(p, player::EFFECT_SPEED, 2, 50));
+    assert(player::effect_amplifier(p, player::EFFECT_SPEED) == 2);
+
+    // 3. Absorption shield does not shrink when a weaker absorption is applied
+    assert(player::apply_effect(p, player::EFFECT_ABSORPTION, 1, 200)); // 8 HP
+    assert(abs((p.absorption as f64) - 8.0) < 0.01);
+    assert(!player::apply_effect(p, player::EFFECT_ABSORPTION, 0, 400));
+    assert(abs((p.absorption as f64) - 8.0) < 0.01);
+    player::clear_effects(p);
+
+    // 4. Poison & Wither respect Resistance (amp 4 = Resistance V -> 100% reduction)
+    p.health = 20.0;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 4, 200));
+    assert(player::apply_effect(p, player::EFFECT_POISON, 1, 48));
+    assert(player::apply_effect(p, player::EFFECT_WITHER, 1, 40));
+    for _ in 40 { player::tick_all_with_rules(pmgr, 2, false); }
+    assert(p.alive && abs((p.health as f64) - 20.0) < 0.01);
+
+    // Resistance II (amp 1 -> 40% reduction): Wither deals 0.6 HP per 40t tick
+    player::clear_effects(p);
+    p.health = 10.0;
+    assert(player::apply_effect(p, player::EFFECT_RESISTANCE, 1, 100));
+    assert(player::apply_effect(p, player::EFFECT_WITHER, 0, 40));
+    player::tick_all_with_rules(pmgr, 2, false);
+    assert(abs((p.health as f64) - 9.4) < 0.02);
+
+    // 5. finalize_player_death cleanly empties p.effects
+    player::finalize_player_death(p);
+    assert(!p.alive && p.effects.len == 0);
+}
+
+fn test_w13b_09_effect_opts_and_potions() {
+    var pmgr = player::Manager {};
+    let idx = player::spawn_player(pmgr, "PotionTester", version::Edition.Java, 0.0, 64.0, 0.0, 0);
+    let p .= pmgr.players[idx];
+
+    // 1. Infinite status effect with hideParticles (show_particles = false, duration_ticks = -1)
+    assert(player::apply_effect_opts(p, player::EFFECT_SPEED, 1, player::EFFECT_DURATION_INFINITE, false, true));
+    assert(player::has_effect(p, player::EFFECT_SPEED));
+    assert(player::effect_amplifier(p, player::EFFECT_SPEED) == 1);
+    assert(p.effects.len == 1 && p.effects[0].infinite && !p.effects[0].show_particles && p.effects[0].duration_ticks == -1);
+
+    // Infinite regeneration ticks periodically without expiring
+    p.health = 10.0;
+    assert(player::apply_effect_opts(p, player::EFFECT_REGEN, 0, player::EFFECT_DURATION_INFINITE, true, true));
+    for _ in 60 { player::tick_all_with_rules(pmgr, 2, false); }
+    assert(player::has_effect(p, player::EFFECT_SPEED));
+    assert(player::has_effect(p, player::EFFECT_REGEN));
+    assert(p.health > 10.0);
+
+    // 2. Structured potion_id -> drinkable / lingering (1/4) / tipped-arrow (1/8) Turtle Master (dual-effect)
+    let tm_id = container::potion_id_by_name("minecraft:turtle_master");
+    assert(tm_id == 19);
+    player::clear_effects(p);
+    assert(player::apply_potion_effects(p, tm_id as i16, false, false));
+    assert(player::effect_amplifier(p, player::EFFECT_SLOWNESS) == 3);
+    assert(player::effect_amplifier(p, player::EFFECT_RESISTANCE) == 2);
+    assert(p.effects[0].duration_ticks == 400);
+
+    player::clear_effects(p);
+    assert(player::apply_potion_effects(p, tm_id as i16, true, false));
+    assert(p.effects[0].duration_ticks == 100); // 1/4 lingering scaling
+
+    player::clear_effects(p);
+    assert(player::apply_potion_effects(p, tm_id as i16, false, true));
+    assert(p.effects[0].duration_ticks == 50); // 1/8 tipped-arrow scaling
+
+    // 3. Thrown splash potion & tipped arrow carrying structured potion_id
+    var w = world::World {};
+    world::init(w, config::default_config().world, 1234);
+    let victim_idx = player::spawn_player(pmgr, "ArrowVictim", version::Edition.Java, 5.0, 64.0, 0.0, 0);
+    var pstore = combat_sim::ProjectileStore {};
+    let _ = combat_sim::spawn_tipped_arrow(pstore, p.entity_id, 4.5, 65.0, 0.0, 1.0, 0.0, 0.0, 2.0, tm_id as i16);
+    let hits = combat_sim::tick_projectiles(pstore, w, pmgr);
+    assert(hits >= 1);
+    assert(player::effect_amplifier(pmgr.players[victim_idx], player::EFFECT_SLOWNESS) == 3);
+    assert(player::effect_amplifier(pmgr.players[victim_idx], player::EFFECT_RESISTANCE) == 2);
+
+    player::clear_effects(pmgr.players[victim_idx]);
+    let spd_id = container::potion_id_by_name("minecraft:swiftness");
+    let _ = combat_sim::spawn_thrown_potion(pstore, p.entity_id, 5.0, 65.0, 0.0, 0.0, 0.0, spd_id as i16, true);
+    let sh = combat_sim::tick_projectiles(pstore, w, pmgr);
+    assert(sh >= 1);
+    assert(player::has_effect(pmgr.players[victim_idx], player::EFFECT_SPEED));
 }

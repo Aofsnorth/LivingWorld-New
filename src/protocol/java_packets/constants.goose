@@ -1,4 +1,10 @@
 // Java Edition 26.3 (Protocol 777) wire packet constants, registry IDs, and shared helpers.
+//
+// Invariants:
+// - All packet IDs, entity metadata indices/types, entity type IDs, attribute registry IDs, and
+//   Brigadier command argument parser IDs are pinned exclusively to Java 26.3 (Protocol 777).
+// - Zero legacy multi-version constants; callers must reference these named constants rather than
+//   hardcoding raw wire IDs.
 namespace java_packets;
 
 // Java 26.3 Entity Metadata Indices (Avatar class between LivingEntity & Player)
@@ -65,6 +71,7 @@ const PLAYER_INFO_ACTION_ALL:      u8 = 0xFF;
 // Registry IDs from the official Java 26.3 attribute report & effect feedback colors
 const ATTRIBUTE_BLOCK_INTERACTION_RANGE:  i32 = 8;
 const ATTRIBUTE_ENTITY_INTERACTION_RANGE: i32 = 13;
+const ATTRIBUTE_MAX_HEALTH:               i32 = 23;
 const ATTRIBUTE_MOVEMENT_SPEED:           i32 = 26;
 const ATTRIBUTE_MOD_OP_ADD_VALUE:         u8  = 0;
 
@@ -95,7 +102,8 @@ const GAME_EVENT_RAIN_LEVEL:    u8 = 7;
 const GAME_EVENT_THUNDER_LEVEL: u8 = 8;
 
 // Containers, data components, recipe book, and advancement flags
-const DATA_COMP_DAMAGE_ID: i32 = 3;
+const DATA_COMP_DAMAGE_ID:          i32 = 3;
+const DATA_COMP_POTION_CONTENTS_ID: i32 = 53;
 
 const JAVA_RBC_BUILDING_BLOCKS: i32 = 0;
 const JAVA_RBC_REDSTONE:        i32 = 1;
@@ -210,6 +218,8 @@ const CB_PLAY_INITIALIZE_BORDER:       i32 = 44;
 const CB_PLAY_KEEP_ALIVE:              i32 = 45;
 const CB_PLAY_CHUNK_DATA:              i32 = 46;
 const CB_PLAY_LEVEL_EVENT:             i32 = 47;
+const LEVEL_EVENT_SOUND_ANVIL_BROKEN:  i32 = 1029;
+const LEVEL_EVENT_SOUND_ANVIL_LAND:    i32 = 1031;
 const CB_PLAY_LEVEL_PARTICLES:         i32 = 48;
 const CB_PLAY_LOGIN:                   i32 = 50;
 const CB_PLAY_MOVE_ENTITY_POS:         i32 = 54;

@@ -123,6 +123,68 @@ fn encode_update_advancements_delta(
     codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
 }
 
+// Clientbound UpdateAdvancements (Protocol 777 ID 133): incremental removal of revoked advancements.
+fn encode_update_advancements_revoke(out: u8[>..]&, revoke_lo: u64, revoke_hi: u64) {
+    var count: i32 = 0;
+    for i in command::ADV_COUNT {
+        if adv_mask_has(revoke_lo, revoke_hi, i) { count++; }
+    }
+    if count == 0 { return; }
+    var body: u8[>..] = [];
+    body.push(0); // shouldReset = false
+    codec::write_i32(body, 0); // added count = 0
+    codec::write_i32(body, count); // removed count
+    for i in command::ADV_COUNT {
+        if !adv_mask_has(revoke_lo, revoke_hi, i) { continue; }
+        let sp = command::advancement_spec_at(i);
+        codec::write_string(body, sp.id);
+    }
+    codec::write_i32(body, 0); // progress count = 0
+    body.push(0); // showAdvancements = false (revokes never show toasts)
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
+}
+
+// Clientbound UpdateAdvancements (Protocol 777 ID 133): minimal entry for a recipe advancement
+// (`minecraft:recipes/*`) with no DisplayInfo and showAdvancements=false (suppresses toasts).
+fn encode_update_advancements_recipe(
+    out:     u8[>..]&,
+    adv_id:  const u8[:],
+    granted: bool,
+    now_ms:  i64,
+) {
+    if adv_id.len == 0 { return; }
+    var body: u8[>..] = [];
+    body.push(0); // shouldReset = false
+    if granted {
+        codec::write_i32(body, 1); // added count = 1
+        codec::write_string(body, adv_id);
+        body.push(0); // has_parent = false
+        body.push(0); // has_display = false
+        // AdvancementRequirements: [[ "done" ]]
+        codec::write_i32(body, 1);
+        codec::write_i32(body, 1);
+        codec::write_string(body, "done");
+        body.push(0); // sendsTelemetryEvent = false
+        // PositionedAdvancement trailing x, y floats (MC 26.3)
+        binary::write_f32be(body, 0.0);
+        binary::write_f32be(body, 0.0);
+        codec::write_i32(body, 0); // removed count = 0
+        codec::write_i32(body, 1); // progress count = 1
+        codec::write_string(body, adv_id);
+        codec::write_i32(body, 1); // criteria map size = 1
+        codec::write_string(body, "done");
+        body.push(1); // criterion achieved = true
+        binary::write_i64be(body, now_ms);
+    } else {
+        codec::write_i32(body, 0); // added count = 0
+        codec::write_i32(body, 1); // removed count = 1
+        codec::write_string(body, adv_id);
+        codec::write_i32(body, 0); // progress count = 0
+    }
+    body.push(0); // showAdvancements = false (recipe advancements never show toasts)
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
+}
+
 // Clientbound SelectAdvancementsTab (Protocol 777 ID 87): Optional<Identifier> tab_id.
 fn encode_select_advancements_tab(out: u8[>..]&, tab_id: const u8[:]) {
     var body: u8[>..] = [];

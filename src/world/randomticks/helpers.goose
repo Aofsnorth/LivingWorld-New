@@ -1,4 +1,8 @@
 // Random tick constants, drop/BFS types, block/biome predicates, and neighborhood queries.
+//
+// Public invariants:
+// - `DEFAULT_RANDOM_TICK_SPEED = 3`, `VANILLA_LCG_ADDEND = 1013904223`, copper oxidation base chance `64 / 1125`.
+// - Leaf sapling lookup uses symbolic `item::id_by_name` and returns `ITEM_AIR` for unrecognized leaf states.
 namespace randomticks;
 
 import std;
@@ -408,19 +412,6 @@ fn block_light_with_fallback_dim(w: world::World&, dim: i32, x: i32, y: i32, z: 
         }
     }
     return best;
-}
-
-// Vanilla SpreadingSnowyDirtBlock.canBeGrass:
-// 1-layer snow survives; snow layers 2..8, fluids, opaque blocks, and low light (< 4) kill grass/mycelium.
-fn can_be_grass_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let above, aok = world::get_block_if_loaded(w, x, y + 1, z);
-    if !aok { return true; }
-    if is_snow_layer(above) {
-        return snow_layers(above) == 1;
-    }
-    if blocks::is_fluid(above) { return false; }
-    if blocks::light_opacity(above) >= 15 { return false; }
-    return effective_light(w, x, y + 1, z) >= 4;
 }
 
 // Vanilla WeatheringCopper oxidation stage:

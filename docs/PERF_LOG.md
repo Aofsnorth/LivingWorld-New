@@ -1,5 +1,33 @@
 # Performance change log
 
+## 2026-12-03 — Wave 15–16 Exclusive-Slot Breakthroughs (`bots300` & `chunkgen` FIRST PASS, `staging/w8-batch1` @ `30d9805..34a3503`)
+
+- **Wave 15 Exclusive-Slot `bench_mspt.py` Suite (`30d9805`, `livingworld.exe` SHA-256 `a7c8d4fc...`, `bench/RESULTS.md`)**:
+  - **`idle`**: mean `0.0709 ms`, p50 `0.0679 ms`, p95 `0.0990 ms`, p99 `0.1181 ms`, max `0.1706 ms`, `19.9999` TPS, `0` ticks `>50 ms`, Peak RSS **`9.45 MiB`** (`>110×` lower RSS than Java `26.3` `1,124.91 MiB`).
+  - **`bots20`**: mean **`0.6649 ms`** (`-5.7%` vs W13 `0.7054 ms`), p50 `0.6258 ms` (`-11.3%`), p95 `0.9368 ms`, p99 **`1.0211 ms`** (beats Vanilla Java `26.3` `1.20 ms`), max `1.1626 ms`, `19.9976` TPS, `0` ticks `>50 ms`, Peak RSS **`16.21 MiB`** (`66.9×` lower than Java `1,083.79 MiB`), startup `31.64 ms` (`16.3×` faster).
+  - **`bots100`**: mean `11.4151 ms`, p95 `13.0732 ms`, p99 `14.0327 ms`, max `19.8874 ms`, `20.0103` TPS, `0` ticks `>50 ms`, Peak RSS `33.29 MiB`.
+  - **`bots300` (FIRST EXCLUSIVE PASS — `W15-PF03`)**: mean **`21.4675 ms`**, p50 `21.0882 ms`, p95 `26.7066 ms`, p99 `30.7881 ms`, max **`33.9557 ms`** (`< 50 ms` budget), **`20.0002` TPS**, `0` ticks `>50 ms`, Peak RSS **`73.40 MiB`** (`300/300` live moving bots).
+  - **`world_io`**: mean `0.0607 ms`, p95 `0.0872 ms`, p99 `0.0925 ms`, `0` ticks `>50 ms`, Peak RSS `9.36 MiB`.
+- **Lighting Budget Cap & Sync-Worldgen Stall Elimination (`e0b2bc8`, `ca6951b` — FIRST `chunkgen` PASS)**:
+  - Capped per-tick lighting edits to `4 ms` (`src/world/world/lighting.goose`) and relit broadcasts to `2` chunks/tick (`src/world/world/scheduler.goose`, `src/protocol/crossplay/blocks.goose`).
+  - Added non-loading `world::get_block_or_air` (`src/world/world/blocks.goose`, `play_world_move.goose`, `vitals*.goose`), eliminating `305–343 ms` Phase-0 `input` sync-worldgen stalls.
+  - Exclusive `chunkgen` (`ca6951b`, 200 ticks, overworld seed `12345`, 2 sprinting bots, `vd=4`): mean **`1.4278 ms`**, p50 `0.3999 ms`, p95 `4.5344 ms`, p99 `5.4343 ms`, max **`5.9320 ms`**, **`19.9983` TPS**, **`0` ticks `>50 ms`**, Peak RSS `186.82 MiB`.
+- **Wave 16 Hot-Path Follow-Ups (`624c8bd`, `34a3503`) — Pending Post-Soak Exclusive Re-Bench**:
+  - `624c8bd`: Reused module-level anticheat `g_ac_outs` buffer on 20 Hz move/attack hot paths (`src/gameplay/anticheat/engine.goose`).
+  - `34a3503`: Added `prune_stale_async_chunks` on Java chunk-window crossings (`src/protocol/java/chunks.goose`, `src/protocol/java/play_world_move.goose`).
+- **1-Hour Exclusive Multi-Bot Soak (`D8`/`D12`) — PASS (`soak-1h-e0b2bc8.json`, SHA-256 `a81283bac24585f4112eab741a2bf4e23d3a89f5ebab4413ae6f341b417e3de7`)**: `bench_soak.py --duration-sec 3600 --bots 4 --port 29600` completed **`3600.219s`** (`ok: true`, `crashed: false`, `4/4` bots ready, `0` disconnects, `28,588` moves sent, `0` errors); **`72,002` ticks** at mean **`0.3742 ms`**, p50 **`0.3541 ms`**, p95 **`0.5943 ms`**, p99 **`0.6846 ms`**, max **`13.9741 ms`**, **`0` ticks `>50 ms`**; flat RSS across `709` post-warmup samples (`12.793 -> 9.879 MiB`, peak **`13.484 MiB`**, drift **`-2.914 MiB`**, slope **`-63.268 KiB/min`**, `private_drift=+0.387 MiB`, `private_slope=+1.444 KiB/min`).
+- **Post-Soak Exclusive Profiled Re-Check (`a09de7f`, `--profile-tick`, `.cache/tmp/excl_w16/{bots20,chunkgen}.json`)**: `bots20` `0.7162 ms` mean / `1.0319` p95 / `1.2277` p99 / `19.9994` TPS / `0` >50 ms; `chunkgen` `1.5701 ms` mean / `5.2303` p95 / `6.1930` max / `20.0056` TPS / `0` >50 ms. (`W17-T04` actively targeting `< 0.50 ms` unprofiled `bots20` mean.)
+
+## 2026-12-03 — Wave 11–14 Exclusive-Slot Baselines & Deterministic Proxies (`f8af5ec`, `9dd04e4`, `580053d`)
+
+- **Wave 11 Exclusive Side-by-Side vs Java `26.3` (`f8af5ec`)**: `idle` `0.0523 ms` mean / `9.04 MiB` RSS vs Java `0.4 ms` / `1,031.46 MiB` (`7.65×` faster, `114×` lower RSS); `bots20` `0.7230 ms` mean / `1.0754 ms` p99 / `16.64 MiB` RSS vs Java `0.5 ms` mean / `1.2 ms` p99 / `1,018.58 MiB` (`61×` lower RSS, faster p99); `bots100` `11.3171 ms` mean / `13.2488 ms` p95 / `33.62 MiB` RSS.
+- **Wave 13–14 Memory, BCE, Payload & Crypto Wins (`9dd04e4..580053d`)**:
+  - `W13B-12` (`59191dd`): 3-tier pooled `BlockSec4/8/16`, split `LightNibbleSec`, pooled `BiomeSec` — Overworld Typical chunk **`102.73 → 38.95 KiB` (`2.64×`)**, 10k-chunk RSS `1,009.3 → 386.4 MiB`.
+  - `W13-PF02` (`05bf6e8`): `src/entity/` kept BCE **`357 → 20` (`-94.4%`, `20/24` files at `0`)**.
+  - `W13-BL01` (`50c38cc`): Heightmap dirty-tracking + inline `skylight_hm` cache (`-90.8%` sparse pillar reads).
+  - `W13-BL02` (`ffff754`): Adaptive `0..16` bpb Bedrock SubChunk v9 (`-43.0%` wire payload on `(5,7)`: `34,290 → 19,553 B`).
+  - `W13-BL06` (`883fedc`): Slicing-by-8 CRC-32C + AES-128 T-tables + 4-bit Shoup GHASH + fused DTLS GCM (`76 → 1` `gs_bld_append`/pkt).
+
 ## 2026-12-01 — Wave 6 Exclusive-Slot Benchmark & `lw_net.c` Zero-Malloc Deflate (`main` @ `e008fcc`)
 
 - **`W6-MEM-01` (`3776ef4`) — Deflate & player memory**: Replaced per-call `malloc`/`free` inside `src/c/lw_net.c` zlib deflate with thread-local scratch (`3 → 0` mallocs/call, `393,216 B → 0 B`); added pooled `PlayerSkinData` storage in `player::Manager` (5-file protocol callsite migration tracked as follow-up ICR).

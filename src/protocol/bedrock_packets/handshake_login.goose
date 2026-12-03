@@ -1,4 +1,10 @@
 // Bedrock Edition Protocol 2225 login handshake, disconnect, network settings, and resource pack codecs.
+//
+// Invariants:
+// - `encode_network_settings` and `encode_disconnect_raw` use `wrap_game_batch_raw` (no compression
+//   algorithm byte) because they are sent prior to `NetworkSettings` compression negotiation.
+// - `encode_resource_pack_stack` always emits wildcard `"*"` for `BaseGameVersion`, sets
+//   `Experiments = 0`, and never injects synthetic/unregistered built-in pack IDs.
 namespace bedrock_packets;
 
 import std;
@@ -20,11 +26,12 @@ fn encode_play_status(out: u8[>..]&, status: i32) {
     wrap_game_batch(out, PK_PLAY_STATUS, body);
 }
 
-// Protocol 2225 Disconnect (0x05): Reason(VarInt) + HideDisconnectionScreen(bool) + Message(string) + FilteredMessage(string)
+// Protocol 2225 Disconnect (0x05, v1.26.66 DisconnectPacketPayload):
+//   Reason(ZigZag32) + Messages oneOf(VarUInt32 0=present: Message + FilteredMessage).
 fn encode_disconnect(out: u8[>..]&, message: const u8[:]) {
     var body: u8[>..] = [];
     codec::write_zigzag32(body, 0);
-    body.push(0); // HideDisconnectionScreen = false
+    body.push(0); // Messages oneOf selector = 0 (DisconnectPacketMessages present)
     codec::write_string(body, message);
     codec::write_string(body, message);
     wrap_game_batch(out, PK_DISCONNECT, body);
@@ -34,7 +41,7 @@ fn encode_disconnect(out: u8[>..]&, message: const u8[:]) {
 fn encode_disconnect_raw(out: u8[>..]&, message: const u8[:]) {
     var body: u8[>..] = [];
     codec::write_zigzag32(body, 0);
-    body.push(0); // HideDisconnectionScreen = false
+    body.push(0); // Messages oneOf selector = 0 (DisconnectPacketMessages present)
     codec::write_string(body, message);
     codec::write_string(body, message);
     wrap_game_batch_raw(out, PK_DISCONNECT, body);
@@ -103,7 +110,7 @@ fn encode_resource_pack_stack(out: u8[>..]&) {
         codec::write_string(body, pk.version);
         codec::write_string(body, pk.subpack);
     }
-    codec::write_string(body, "*"); // BaseGameVersion wildcard (matches BDS & accepts 1.26.65/1.26.66 Protocol 2225)
+    codec::write_string(body, "*"); // BaseGameVersion wildcard (matches BDS 1.26.66 / Protocol 2225)
     binary::write_u32le(body, 0);   // Experiments count = 0 (matches StartGame)
     body.push(0);                   // ExperimentsEverToggled = false
     body.push(0);                   // IncludeEditorPacks = false

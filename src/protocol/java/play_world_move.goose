@@ -2,16 +2,20 @@
 namespace java_proto;
 
 import math;
+import binary;
 import gameplay.blocks;
 import gameplay.anticheat;
+import world.chunk;
 import world.world;
 import world.redstone;
 import world.interact;
 import entity.player;
 import entity.sound;
+import protocol.codec;
 import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
+import protocol.java.damage_trace;
 import protocol.java.chunks;
 import protocol.java.play_actions_quickmove;
 
@@ -21,8 +25,266 @@ const EFFECT_RELAY_STEP_SOUND: u8  = 3;
 
 // Module-level reusable scratch buffers for 20 Hz Java movement hot paths.
 var g_pw_pkt:          u8[>..]                      = [];
+var g_pw_framed:       u8[>..]                      = [];
 var g_pw_str:          u8[>..]                      = [];
 var g_pw_dripleaf_evs: interact::DripleafEvent[>..] = [];
+
+fn append_entity_pos_sync_frame(
+    out:               u8[>..]&,
+    entity_id:         i32,
+    x:                 f64,
+    y:                 f64,
+    z:                 f64,
+    yaw:               f32,
+    pitch:             f32,
+    on_ground:         bool,
+    compressed_uncomp: bool,
+) {
+    let pid_len = codec::varint_len_u32(java_packets::CB_PLAY_ENTITY_POS_SYNC as! u32);
+    let eid_len = codec::varint_len_u32(entity_id as! u32);
+    let plen = (pid_len + eid_len + 34) as i32;
+    if compressed_uncomp {
+        codec::write_i32(out, 1 + plen);
+        out.push(0);
+    } else {
+        codec::write_i32(out, plen);
+    }
+    codec::write_i32(out, java_packets::CB_PLAY_ENTITY_POS_SYNC);
+    codec::write_i32(out, entity_id);
+    out.push(0); // PositionPath.Type.LINEAR
+    binary::write_f64be(out, x);
+    binary::write_f64be(out, y);
+    binary::write_f64be(out, z);
+    binary::write_f32be(out, yaw);
+    binary::write_f32be(out, pitch);
+    out.push(if on_ground { 1 } else { 0 });
+}
+
+fn append_rotate_head_frame(
+    out:               u8[>..]&,
+    entity_id:         i32,
+    head_yaw:          f32,
+    compressed_uncomp: bool,
+) {
+    let pid_len = codec::varint_len_u32(java_packets::CB_PLAY_ROTATE_HEAD as! u32);
+    let eid_len = codec::varint_len_u32(entity_id as! u32);
+    let plen = (pid_len + eid_len + 1) as i32;
+    if compressed_uncomp {
+        codec::write_i32(out, 1 + plen);
+        out.push(0);
+    } else {
+        codec::write_i32(out, plen);
+    }
+    codec::write_i32(out, java_packets::CB_PLAY_ROTATE_HEAD);
+    codec::write_i32(out, entity_id);
+    out.push(java_packets::deg_to_angle(head_yaw));
+}
+
+fn append_move_entity_rot_frame(
+    out:               u8[>..]&,
+    entity_id:         i32,
+    yaw:               f32,
+    pitch:             f32,
+    on_ground:         bool,
+    compressed_uncomp: bool,
+) {
+    let pid_len = codec::varint_len_u32(java_packets::CB_PLAY_MOVE_ENTITY_ROT as! u32);
+    let eid_len = codec::varint_len_u32(entity_id as! u32);
+    let plen = (pid_len + eid_len + 3) as i32;
+    if compressed_uncomp {
+        codec::write_i32(out, 1 + plen);
+        out.push(0);
+    } else {
+        codec::write_i32(out, plen);
+    }
+    codec::write_i32(out, java_packets::CB_PLAY_MOVE_ENTITY_ROT);
+    codec::write_i32(out, entity_id);
+    out.push(if on_ground { 1 } else { 0 });
+    out.push(java_packets::deg_to_angle(yaw));
+    out.push(java_packets::deg_to_angle(pitch));
+}
+
+// Single-pass, zero-allocation movement broadcast that frames directly into g_pw_framed / g_pw_pkt
+// once on the first Play observer instead of double-scanning s.conns and re-parsing VarInt headers.
+fn broadcast_move_pos_sync_fast(
+    s:          Server&,
+    exclude_fd: i64,
+    entity_id:  i32,
+    nx:         f64,
+    ny:         f64,
+    nz:         f64,
+    yaw:        f32,
+    pitch:      f32,
+    on_ground:  bool,
+    with_head:  bool,
+) {
+    let max_plen: i32 = (codec::varint_len_u32(java_packets::CB_PLAY_ENTITY_POS_SYNC as! u32)
+        + codec::varint_len_u32(entity_id as! u32)
+        + 34) as i32;
+    if g_move_batch_active && !g_damage_trace_enabled && (g_move_batch_thresh < 0 || g_move_batch_thresh > max_plen) {
+        for k in g_move_batch_fds.len {
+            if g_move_batch_fds[k] == exclude_fd {
+                flush_move_batch(s);
+                break;
+            }
+        }
+        let start = g_move_batch_wire.len;
+        let comp_uncomp = g_move_batch_thresh >= 0;
+        append_entity_pos_sync_frame(g_move_batch_wire, entity_id, nx, ny, nz, yaw, pitch, on_ground, comp_uncomp);
+        if with_head {
+            append_rotate_head_frame(g_move_batch_wire, entity_id, yaw, comp_uncomp);
+        }
+        let end = g_move_batch_wire.len;
+        g_move_batch_fds.push(exclude_fd);
+        g_move_batch_starts.push(start);
+        g_move_batch_ends.push(end);
+        return;
+    }
+    var raw_ready = false;
+    var comp_ready = false;
+    var sent_cnt:   i32 = 0;
+    var single_idx: i64 = -1;
+    for i in s.conns.len {
+        let c .= s.conns[i];
+        if c.fd < 0 || c.fd == exclude_fd || c.state != ConnState.Play { continue; }
+        let thresh = c.compression_threshold;
+        if thresh < 0 {
+            if !raw_ready {
+                g_pw_pkt.clear();
+                append_entity_pos_sync_frame(g_pw_pkt, entity_id, nx, ny, nz, yaw, pitch, on_ground, false);
+                if with_head {
+                    append_rotate_head_frame(g_pw_pkt, entity_id, yaw, false);
+                }
+                raw_ready = true;
+            }
+            if g_damage_trace_enabled { damage_trace_frames(c, g_pw_pkt); }
+            tx_append(c, g_pw_pkt);
+            sent_cnt++;
+            single_idx = i;
+        } else if thresh > max_plen {
+            if !comp_ready {
+                g_pw_framed.clear();
+                append_entity_pos_sync_frame(g_pw_framed, entity_id, nx, ny, nz, yaw, pitch, on_ground, true);
+                if with_head {
+                    append_rotate_head_frame(g_pw_framed, entity_id, yaw, true);
+                }
+                comp_ready = true;
+            }
+            if g_damage_trace_enabled {
+                if !raw_ready {
+                    g_pw_pkt.clear();
+                    append_entity_pos_sync_frame(g_pw_pkt, entity_id, nx, ny, nz, yaw, pitch, on_ground, false);
+                    if with_head {
+                        append_rotate_head_frame(g_pw_pkt, entity_id, yaw, false);
+                    }
+                    raw_ready = true;
+                }
+                damage_trace_frames(c, g_pw_pkt);
+            }
+            tx_append(c, g_pw_framed);
+            sent_cnt++;
+            single_idx = i;
+        } else {
+            if !raw_ready {
+                g_pw_pkt.clear();
+                append_entity_pos_sync_frame(g_pw_pkt, entity_id, nx, ny, nz, yaw, pitch, on_ground, false);
+                if with_head {
+                    append_rotate_head_frame(g_pw_pkt, entity_id, yaw, false);
+                }
+                raw_ready = true;
+            }
+            send_conn(c, g_pw_pkt);
+            sent_cnt++;
+            single_idx = -1;
+        }
+    }
+    if sent_cnt == 1 && single_idx >= 0 && single_idx < s.conns.len {
+        flush_tx(s.conns[single_idx]);
+    }
+}
+
+fn broadcast_move_rot_fast(
+    s:          Server&,
+    exclude_fd: i64,
+    entity_id:  i32,
+    yaw:        f32,
+    pitch:      f32,
+    on_ground:  bool,
+) {
+    let max_plen: i32 = (codec::varint_len_u32(java_packets::CB_PLAY_MOVE_ENTITY_ROT as! u32)
+        + codec::varint_len_u32(entity_id as! u32)
+        + 3) as i32;
+    if g_move_batch_active && !g_damage_trace_enabled && (g_move_batch_thresh < 0 || g_move_batch_thresh > max_plen) {
+        for k in g_move_batch_fds.len {
+            if g_move_batch_fds[k] == exclude_fd {
+                flush_move_batch(s);
+                break;
+            }
+        }
+        let start = g_move_batch_wire.len;
+        let comp_uncomp = g_move_batch_thresh >= 0;
+        append_move_entity_rot_frame(g_move_batch_wire, entity_id, yaw, pitch, on_ground, comp_uncomp);
+        append_rotate_head_frame(g_move_batch_wire, entity_id, yaw, comp_uncomp);
+        let end = g_move_batch_wire.len;
+        g_move_batch_fds.push(exclude_fd);
+        g_move_batch_starts.push(start);
+        g_move_batch_ends.push(end);
+        return;
+    }
+    var raw_ready = false;
+    var comp_ready = false;
+    var sent_cnt:   i32 = 0;
+    var single_idx: i64 = -1;
+    for i in s.conns.len {
+        let c .= s.conns[i];
+        if c.fd < 0 || c.fd == exclude_fd || c.state != ConnState.Play { continue; }
+        let thresh = c.compression_threshold;
+        if thresh < 0 {
+            if !raw_ready {
+                g_pw_pkt.clear();
+                append_move_entity_rot_frame(g_pw_pkt, entity_id, yaw, pitch, on_ground, false);
+                append_rotate_head_frame(g_pw_pkt, entity_id, yaw, false);
+                raw_ready = true;
+            }
+            if g_damage_trace_enabled { damage_trace_frames(c, g_pw_pkt); }
+            tx_append(c, g_pw_pkt);
+            sent_cnt++;
+            single_idx = i;
+        } else if thresh > max_plen {
+            if !comp_ready {
+                g_pw_framed.clear();
+                append_move_entity_rot_frame(g_pw_framed, entity_id, yaw, pitch, on_ground, true);
+                append_rotate_head_frame(g_pw_framed, entity_id, yaw, true);
+                comp_ready = true;
+            }
+            if g_damage_trace_enabled {
+                if !raw_ready {
+                    g_pw_pkt.clear();
+                    append_move_entity_rot_frame(g_pw_pkt, entity_id, yaw, pitch, on_ground, false);
+                    append_rotate_head_frame(g_pw_pkt, entity_id, yaw, false);
+                    raw_ready = true;
+                }
+                damage_trace_frames(c, g_pw_pkt);
+            }
+            tx_append(c, g_pw_framed);
+            sent_cnt++;
+            single_idx = i;
+        } else {
+            if !raw_ready {
+                g_pw_pkt.clear();
+                append_move_entity_rot_frame(g_pw_pkt, entity_id, yaw, pitch, on_ground, false);
+                append_rotate_head_frame(g_pw_pkt, entity_id, yaw, false);
+                raw_ready = true;
+            }
+            send_conn(c, g_pw_pkt);
+            sent_cnt++;
+            single_idx = -1;
+        }
+    }
+    if sent_cnt == 1 && single_idx >= 0 && single_idx < s.conns.len {
+        flush_tx(s.conns[single_idx]);
+    }
+}
 
 fn validate_java_move(
     c:         JavaConn&,
@@ -35,58 +297,76 @@ fn validate_java_move(
     w:         world::World&,
     pmgr:      player::Manager&,
 ) -> bool {
+    let pidx = c.player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return false; }
+    let p .= pmgr.players[pidx];
     let now_ns = clock_ns();
     var just_acked_tp = false;
-    if pmgr.players[c.player_idx].tp_pending {
-        let tdx = nx - pmgr.players[c.player_idx].tp_x;
-        let tdy = ny - pmgr.players[c.player_idx].tp_y;
-        let tdz = nz - pmgr.players[c.player_idx].tp_z;
+    if p.tp_pending {
+        let tdx = nx - p.tp_x;
+        let tdy = ny - p.tp_y;
+        let tdz = nz - p.tp_z;
         let near_tp = (tdx * tdx + tdy * tdy + tdz * tdz) <= 4.0;
-        let ac_ex_tp = pmgr.players[c.player_idx].gamemode == GM_CREATIVE
-            || pmgr.players[c.player_idx].gamemode == GM_SPECTATOR
-            || pmgr.players[c.player_idx].ac_profile.exempt;
+        let ac_ex_tp = p.gamemode == GM_CREATIVE
+            || p.gamemode == GM_SPECTATOR
+            || p.ac_profile.exempt;
         if near_tp || ac_ex_tp {
-            pmgr.players[c.player_idx].tp_pending = false;
-            pmgr.players[c.player_idx].last_move_ns = now_ns;
+            p.tp_pending = false;
+            p.last_move_ns = now_ns;
             just_acked_tp = true;
-        } else if now_ns < pmgr.players[c.player_idx].tp_grace_until_ns {
+        } else if now_ns < p.tp_grace_until_ns {
             return false;
         } else {
-            pmgr.players[c.player_idx].tp_pending = false;
+            p.tp_pending = false;
         }
     }
-    let p0 = pmgr.players[c.player_idx];
     // Vanilla Java 26.3 ServerGamePacketListenerImpl.handleMovePlayer "moved too quickly!"
     // snap-back: reject single-packet survival/adventure moves > 100 block^2/tick (> 300 when elytra flying).
-    if !just_acked_tp && !p0.ac_profile.exempt && (p0.gamemode == GM_SURVIVAL || p0.gamemode == GM_ADVENTURE) && !p0.flying {
-        let mdx = nx - p0.x;
-        let mdy = ny - p0.y;
-        let mdz = nz - p0.z;
+    if !just_acked_tp && !p.ac_profile.exempt && (p.gamemode == GM_SURVIVAL || p.gamemode == GM_ADVENTURE) && !p.flying {
+        let mdx = nx - p.x;
+        let mdy = ny - p.y;
+        let mdz = nz - p.z;
         let dist_sq = mdx * mdx + mdy * mdy + mdz * mdz;
-        let max_dist_sq: f64 = if p0.elytra_flying { 300.0 } else { 100.0 };
+        let max_dist_sq: f64 = if p.elytra_flying { 300.0 } else { 100.0 };
         if !(dist_sq <= max_dist_sq) {
-            player::mark_server_teleport(pmgr.players[c.player_idx], p0.x, p0.y, p0.z, TP_GRACE_NS_SNAPBACK);
+            player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
             g_pw_pkt.clear();
-            java_packets::encode_sync_player_pos(g_pw_pkt, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, TP_ID_SNAPBACK);
+            java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
             send_conn(c, g_pw_pkt);
             return false;
         }
     }
-    var move_dt: f64 = 0.05;
-    if p0.last_move_ns > 0 && now_ns > p0.last_move_ns {
-        let real_dt = ((now_ns - p0.last_move_ns) as f64) / 1000000000.0;
-        if real_dt > move_dt { move_dt = real_dt; }
+    let ac_exempt = p.gamemode == GM_CREATIVE || p.gamemode == GM_SPECTATOR || p.ac_profile.exempt;
+    if !just_acked_tp && !ac_exempt {
+        var move_dt: f64 = 0.05;
+        if p.last_move_ns > 0 && now_ns > p.last_move_ns {
+            let real_dt = ((now_ns - p.last_move_ns) as f64) / 1000000000.0;
+            if real_dt > move_dt { move_dt = real_dt; }
+        }
+        // Fast path: movement_anticheat_mult >= 1.0, so any move strictly within
+        // the base legal speed envelope (1.0x) cannot trigger a Speed violation.
+        // Skipping movement_anticheat_mult avoids per-packet status-effect scans
+        // and ice-block chunk lookups on 20 Hz movement.
+        let adx = nx - p.x;
+        let adz = nz - p.z;
+        let ady = ny - p.y;
+        let ac_on_ground = p.on_ground && on_ground;
+        var eff_dt = move_dt;
+        if eff_dt > 1.00 { eff_dt = 1.00; }
+        let base_limit = if p.sprinting || !ac_on_ground || ady > 0.05 { 13.5 } else { 8.5 };
+        let base_dist = base_limit * eff_dt;
+        if !(adx * adx + adz * adz < base_dist * base_dist) {
+            let ac_mult = player::movement_anticheat_mult(p, w);
+            if !anticheat::check_player_move_dt(p.username, p.x, p.y, p.z, nx, ny, nz, yaw, pitch, p.sprinting, ac_on_ground, false, move_dt, ac_mult) {
+                player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
+                g_pw_pkt.clear();
+                java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
+                send_conn(c, g_pw_pkt);
+                return false;
+            }
+        }
     }
-    let ac_exempt = p0.gamemode == GM_CREATIVE || p0.gamemode == GM_SPECTATOR || p0.ac_profile.exempt;
-    let ac_mult = player::movement_anticheat_mult(pmgr.players[c.player_idx], w);
-    if !just_acked_tp && !anticheat::check_player_move_dt(p0.username, p0.x, p0.y, p0.z, nx, ny, nz, yaw, pitch, p0.sprinting, p0.on_ground && on_ground, ac_exempt, move_dt, ac_mult) {
-        player::mark_server_teleport(pmgr.players[c.player_idx], p0.x, p0.y, p0.z, TP_GRACE_NS_SNAPBACK);
-        g_pw_pkt.clear();
-        java_packets::encode_sync_player_pos(g_pw_pkt, p0.x, p0.y, p0.z, p0.yaw, p0.pitch, TP_ID_SNAPBACK);
-        send_conn(c, g_pw_pkt);
-        return false;
-    }
-    pmgr.players[c.player_idx].last_move_ns = now_ns;
+    p.last_move_ns = now_ns;
     return true;
 }
 
@@ -105,56 +385,53 @@ fn count_java_players_on_plate(pmgr: player::Manager&, bx: i32, by: i32, bz: i32
 }
 
 fn java_plate_sound(blk: u16, on: bool) -> const u8[:] {
-    g_pw_str.clear();
-    blocks::append_name(blk, g_pw_str);
-    if g_pw_str == "minecraft:light_weighted_pressure_plate" || g_pw_str == "minecraft:heavy_weighted_pressure_plate" {
+    let bname = blocks::props(blk).name;
+    if bname == "minecraft:light_weighted_pressure_plate" || bname == "minecraft:heavy_weighted_pressure_plate" {
         return if on { "minecraft:block.metal_pressure_plate.click_on" } else { "minecraft:block.metal_pressure_plate.click_off" };
     }
-    if g_pw_str == "minecraft:stone_pressure_plate" || g_pw_str == "minecraft:polished_blackstone_pressure_plate" {
+    if bname == "minecraft:stone_pressure_plate" || bname == "minecraft:polished_blackstone_pressure_plate" {
         return if on { "minecraft:block.stone_pressure_plate.click_on" } else { "minecraft:block.stone_pressure_plate.click_off" };
     }
     return if on { "minecraft:block.wooden_pressure_plate.click_on" } else { "minecraft:block.wooden_pressure_plate.click_off" };
 }
 
 fn check_java_pressure_plate(
-    s:     Server&,
-    c:     JavaConn&,
-    old_x: f64,
-    old_y: f64,
-    old_z: f64,
-    nx:    f64,
-    ny:    f64,
-    nz:    f64,
-    w:     world::World&,
-    pmgr:  player::Manager&,
+    s:           Server&,
+    old_x:       f64,
+    old_y:       f64,
+    old_z:       f64,
+    ny:          f64,
+    px:          i32,
+    py:          i32,
+    pz:          i32,
+    feet_blk:    u16,
+    can_trigger: bool,
+    pos_changed: bool,
+    w:           world::World&,
+    pmgr:        player::Manager&,
 ) {
-    let ox = floor(old_x) as i32;
-    let oy = floor(old_y + 0.05) as i32;
-    let oz = floor(old_z) as i32;
-    let old_touch = (old_y - oy) < 0.25;
-
-    let px = floor(nx) as i32;
-    let py = floor(ny + 0.05) as i32;
-    let pz = floor(nz) as i32;
     let new_touch = (ny - py) < 0.25;
 
     // Step-off check: if the player left a pressure plate cell, schedule vanilla release when unoccupied.
-    if old_touch && (!new_touch || ox != px || oy != py || oz != pz) {
-        let old_blk = world::get_block(w, ox, oy, oz);
-        if redstone::is_pressure_plate(old_blk) {
-            let rem = count_java_players_on_plate(pmgr, ox, oy, oz);
-            if redstone::release_pressure_plate(w, ox, oy, oz, rem, true) {
-                broadcast_block_update(s, ox, oy, oz, world::get_block(w, ox, oy, oz));
-                trigger_redstone_and_tnt(s, w, pmgr, ox, oy, oz);
+    if pos_changed {
+        let ox = floor(old_x) as i32;
+        let oy = floor(old_y + 0.05) as i32;
+        let oz = floor(old_z) as i32;
+        let old_touch = (old_y - oy) < 0.25;
+        if old_touch && (!new_touch || ox != px || oy != py || oz != pz) {
+            let old_blk = world::get_block_or_air(w, ox, oy, oz);
+            if old_blk != blocks::AIR && redstone::is_pressure_plate(old_blk) {
+                let rem = count_java_players_on_plate(pmgr, ox, oy, oz);
+                if redstone::release_pressure_plate(w, ox, oy, oz, rem, true) {
+                    broadcast_block_update(s, ox, oy, oz, world::get_block(w, ox, oy, oz));
+                    trigger_redstone_and_tnt(s, w, pmgr, ox, oy, oz);
+                }
             }
         }
     }
 
     // Step-on check: spectators/dead players do not depress pressure plates.
-    let p_cur = pmgr.players[c.player_idx];
-    if !new_touch || p_cur.gamemode == GM_SPECTATOR || !p_cur.alive || p_cur.health <= 0.0 { return; }
-    let new_blk = world::get_block(w, px, py, pz);
-    if !redstone::is_pressure_plate(new_blk) { return; }
+    if !new_touch || !can_trigger || feet_blk == blocks::AIR || !redstone::is_pressure_plate(feet_blk) { return; }
 
     let cnt = count_java_players_on_plate(pmgr, px, py, pz);
     let eff_cnt: i32 = if cnt > 0 { cnt } else { 1 };
@@ -185,42 +462,41 @@ fn count_java_players_on_dripleaf(pmgr: player::Manager&, bx: i32, by: i32, bz: 
 }
 
 fn check_java_big_dripleaf(
-    s:     Server&,
-    c:     JavaConn&,
-    old_x: f64,
-    old_y: f64,
-    old_z: f64,
-    nx:    f64,
-    ny:    f64,
-    nz:    f64,
-    w:     world::World&,
-    pmgr:  player::Manager&,
+    s:           Server&,
+    old_x:       f64,
+    old_y:       f64,
+    old_z:       f64,
+    px:          i32,
+    py:          i32,
+    py2:         i32,
+    pz:          i32,
+    feet_blk:    u16,
+    below_blk:   u16,
+    can_trigger: bool,
+    pos_changed: bool,
+    w:           world::World&,
+    pmgr:        player::Manager&,
 ) {
-    let ox = floor(old_x) as i32;
-    let oy = floor(old_y - 0.1) as i32;
-    let oz = floor(old_z) as i32;
-    let px = floor(nx) as i32;
-    let py = floor(ny - 0.1) as i32;
-    let pz = floor(nz) as i32;
-
     g_pw_dripleaf_evs.clear();
-    // Step-off check on previous cell (and exact feet cell)
-    if ox != px || oy != py || oz != pz {
-        if interact::is_big_dripleaf(world::get_block(w, ox, oy, oz)) && count_java_players_on_dripleaf(pmgr, ox, oy, oz) == 0 {
-            let _ = interact::step_big_dripleaf(w, ox, oy, oz, false, g_pw_dripleaf_evs);
+    // Step-off check on previous cell (skip world lookup when no tilted dripleafs are active)
+    if pos_changed && interact::dripleaf_active_count() > 0 {
+        let ox = floor(old_x) as i32;
+        let oy = floor(old_y - 0.1) as i32;
+        let oz = floor(old_z) as i32;
+        if ox != px || oy != py || oz != pz {
+            let ob = world::get_block_or_air(w, ox, oy, oz);
+            if ob != blocks::AIR && interact::is_big_dripleaf(ob) && count_java_players_on_dripleaf(pmgr, ox, oy, oz) == 0 {
+                let _ = interact::step_big_dripleaf(w, ox, oy, oz, false, g_pw_dripleaf_evs);
+            }
         }
     }
 
-    // Step-on check (skip spectators / dead players)
-    let p_cur = pmgr.players[c.player_idx];
-    if p_cur.gamemode != GM_SPECTATOR && p_cur.alive && p_cur.health > 0.0 {
-        if interact::is_big_dripleaf(world::get_block(w, px, py, pz)) {
+    // Step-on check (skip spectators / dead players); reuse already-fetched below_blk and feet_blk.
+    if can_trigger {
+        if below_blk != blocks::AIR && interact::is_big_dripleaf(below_blk) {
             let _ = interact::step_big_dripleaf(w, px, py, pz, true, g_pw_dripleaf_evs);
-        } else {
-            let py2 = floor(ny + 0.05) as i32;
-            if py2 != py && interact::is_big_dripleaf(world::get_block(w, px, py2, pz)) {
-                let _ = interact::step_big_dripleaf(w, px, py2, pz, true, g_pw_dripleaf_evs);
-            }
+        } else if py2 != py && feet_blk != blocks::AIR && interact::is_big_dripleaf(feet_blk) {
+            let _ = interact::step_big_dripleaf(w, px, py2, pz, true, g_pw_dripleaf_evs);
         }
     }
 
@@ -245,13 +521,16 @@ fn finish_java_move(
     w:         world::World&,
     pmgr:      player::Manager&,
 ) {
-    if !pmgr.players[c.player_idx].alive { return; }
-    let old_x = pmgr.players[c.player_idx].x;
-    let old_y = pmgr.players[c.player_idx].y;
-    let old_z = pmgr.players[c.player_idx].z;
-    let was_on_ground = pmgr.players[c.player_idx].on_ground;
-    let fdmg = player::update_movement_in_world(pmgr.players[c.player_idx], w, nx, ny, nz, on_ground);
-    let p .= pmgr.players[c.player_idx];
+    let pidx = c.player_idx;
+    if pidx < 0 || pidx >= pmgr.players.len { return; }
+    let p .= pmgr.players[pidx];
+    if !p.alive { return; }
+    let old_x = p.x;
+    let old_y = p.y;
+    let old_z = p.z;
+    let was_on_ground = p.on_ground;
+    let pos_changed = nx != old_x || ny != old_y || nz != old_z;
+    let fdmg = player::update_movement_in_world(p, w, nx, ny, nz, on_ground);
     // A positive vertical position delta from the grounded state produces the
     // measured Java jump velocity even when the PlayerInput jump bit is clear.
     if p.edition == version::Edition.Java && was_on_ground && !on_ground && ny > old_y && !p.flying {
@@ -259,10 +538,39 @@ fn finish_java_move(
         p.motion_y = jump_velocity;
         queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, false);
     }
-    check_java_pressure_plate(s, c, old_x, old_y, old_z, nx, ny, nz, w, pmgr);
-    check_java_big_dripleaf(s, c, old_x, old_y, old_z, nx, ny, nz, w, pmgr);
-    if player::advance_step_distance(pmgr.players[c.player_idx], old_x, old_z, nx, nz, on_ground) {
-        let step_blk = player::step_block_under_feet(w, nx, ny, nz);
+    let px = floor(nx) as i32;
+    let pz = floor(nz) as i32;
+    let ncx = world::floor_div16(px);
+    let ncz = world::floor_div16(pz);
+    let feet_y = floor(ny + 0.05) as i32;
+    let below_y = floor(ny - 0.1) as i32;
+    let can_trigger = p.gamemode != GM_SPECTATOR && p.alive && p.health > 0.0;
+    let col_cidx = if can_trigger { world::find_chunk(w, ncx, ncz) } else { -1 };
+    let col_lx = px - ncx * 16;
+    let col_lz = pz - ncz * 16;
+    let feet_blk = if col_cidx >= 0 && col_cidx < w.chunks.len && feet_y >= chunk::MIN_Y && feet_y <= chunk::MAX_Y {
+        chunk::get_block(w.chunks[col_cidx], col_lx, feet_y, col_lz)
+    } else {
+        blocks::AIR
+    };
+    let below_blk = if !can_trigger {
+        blocks::AIR
+    } else if below_y == feet_y {
+        feet_blk
+    } else if col_cidx >= 0 && col_cidx < w.chunks.len && below_y >= chunk::MIN_Y && below_y <= chunk::MAX_Y {
+        chunk::get_block(w.chunks[col_cidx], col_lx, below_y, col_lz)
+    } else {
+        blocks::AIR
+    };
+    check_java_pressure_plate(s, old_x, old_y, old_z, ny, px, feet_y, pz, feet_blk, can_trigger, pos_changed, w, pmgr);
+    check_java_big_dripleaf(s, old_x, old_y, old_z, px, below_y, feet_y, pz, feet_blk, below_blk, can_trigger, pos_changed, w, pmgr);
+    if player::advance_step_distance(p, old_x, old_z, nx, nz, on_ground) {
+        let step_y = floor(ny - 0.2) as i32;
+        let step_blk = if can_trigger && step_y == below_y && below_blk != blocks::AIR {
+            below_blk
+        } else {
+            player::step_block_under_feet(w, nx, ny, nz)
+        };
         if step_blk != blocks::AIR {
             g_pw_str.clear();
             blocks::append_name(step_blk, g_pw_str);
@@ -273,10 +581,10 @@ fn finish_java_move(
             if s.pending_effects.len < 32 {
                 s.pending_effects.push(JavaEffectRelay {
                     kind:      EFFECT_RELAY_STEP_SOUND,
-                    entity_id: pmgr.players[c.player_idx].entity_id,
-                    x:         floor(nx) as i32,
+                    entity_id: p.entity_id,
+                    x:         px,
                     y:         floor(ny) as i32,
-                    z:         floor(nz) as i32,
+                    z:         pz,
                     data:      step_blk,
                 });
             }
@@ -284,22 +592,17 @@ fn finish_java_move(
     }
     if fdmg > 0.0 {
         let fall_blk = player::step_block_under_feet(w, nx, ny, nz);
-        sync_player_fall_damage(s, pmgr, c.player_idx, fdmg, fall_blk);
+        sync_player_fall_damage(s, pmgr, pidx, fdmg, fall_blk);
     }
-    let ncx = world::floor_div16(floor(nx) as i32);
-    let ncz = world::floor_div16(floor(nz) as i32);
-    if ncx != c.last_cx || ncz != c.last_cz {
-        c.last_cx = ncx;
-        c.last_cz = ncz;
-        update_chunk_window(s, c, ncx, ncz);
-        pump_chunk_queue(c, w, 4);
+    if nx != old_x || nz != old_z {
+        if ncx != c.last_cx || ncz != c.last_cz {
+            c.last_cx = ncx;
+            c.last_cz = ncz;
+            prune_stale_async_chunks(s, c, w, ncx, ncz);
+            update_chunk_window(s, c, ncx, ncz);
+            pump_chunk_queue(c, w, 4);
+        }
     }
-    if nx == old_x && ny == old_y && nz == old_z && on_ground == was_on_ground && !with_head { return; }
-    g_pw_pkt.clear();
-    let p_end = pmgr.players[c.player_idx];
-    java_packets::encode_entity_position_sync(g_pw_pkt, p_end.entity_id, nx, ny, nz, p_end.yaw, p_end.pitch, on_ground);
-    if with_head {
-        java_packets::encode_rotate_head(g_pw_pkt, p_end.entity_id, p_end.yaw);
-    }
-    broadcast_play_except(s, c.fd, g_pw_pkt);
+    if !pos_changed && on_ground == was_on_ground && !with_head { return; }
+    broadcast_move_pos_sync_fast(s, c.fd, p.entity_id, nx, ny, nz, p.yaw, p.pitch, on_ground, with_head);
 }

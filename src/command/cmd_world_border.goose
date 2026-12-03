@@ -146,7 +146,22 @@ fn dispatch_world_border_data(
                     let bid = snap[si];
                     si++;
                     if !(masked && bid == blocks::AIR) {
-                        world::set_block(w, dx + (x - x1), dy + (y - y1), dz + (z - z1), bid);
+                        let tx = dx + (x - x1);
+                        let ty = dy + (y - y1);
+                        let tz = dz + (z - z1);
+                        let prev = world::get_block(w, tx, ty, tz);
+                        world::set_block(w, tx, ty, tz, bid);
+                        if prev == bid {
+                            // Match Vanilla /clone barrier+state broadcast even when dest already held bid.
+                            w.block_changes.push(world::BlockChange {
+                                dim:       world::DIM_OVERWORLD,
+                                x:         tx,
+                                y:         ty,
+                                z:         tz,
+                                old_state: prev,
+                                new_state: bid,
+                            });
+                        }
                         copied++;
                     }
                     z++;
@@ -155,6 +170,13 @@ fn dispatch_world_border_data(
             }
             x++;
         }
+        res.action = CommandActionKind.FillRegion;
+        res.x1 = dx;
+        res.y1 = dy;
+        res.z1 = dz;
+        res.x2 = dx + (x2 - x1);
+        res.y2 = dy + (y2 - y1);
+        res.z2 = dz + (z2 - z1);
         res.arg_i32 = copied;
         var buf: u8[>..] = [];
         format(buf, "Cloned ", copied, " block(s)");

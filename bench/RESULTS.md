@@ -1,5 +1,76 @@
 # Benchmark results
 
+## 2026-12-03 — Wave 17 Post-Integration Exclusive-Slot Benchmark (`staging/w8-batch1` @ `21cac60`)
+
+Measured in exclusive host slot (`--execution-slot exclusive`, `livingworld.exe` `7,107,072` B, SHA-256 `6bc0b24fe273a712971f95cf5aea18c186c6580dd4e23b0833fdc161b9fce417`, Windows 11 AMD64 16 cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`, `200` warmup + `250` measured ticks, `0` competing workers). Raw JSON saved uncommitted in `.cache/tmp/w17_final_{bots20,idle}.json`.
+
+| Scenario | Ticks | Startup (ms) | Mean MSPT (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | TPS | Ticks >50 ms | RSS Mean / Peak (MiB) | Extra Metrics |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `idle` | 250 | 29.20 | 0.0700 | 0.0658 | 0.1078 | 0.1406 | 0.1940 | 20.0004 | 0 | 9.45 / 9.62 | 0 bots; `nethernet_poll_http` 20 Hz active |
+| `bots20` | 250 | 34.39 | 0.7591 | 0.7419 | 1.0532 | 1.2454 | 3.8283 | 19.9994 | 0 | 16.38 / 16.62 | 20 live moving bots; `chunks_during_measurement=0`; join p50 `320.18 ms` / p95 `322.49 ms`; dispatch max lag `0.8313 ms` |
+
+- **Honest Gate Note**: `bots20` passes the 50 ms budget with `0` >50 ms ticks, `19.9994` TPS, `0` in-measurement chunks, and `16.62 MiB` Peak RSS, but exclusive-slot mean (`0.7591 ms`) remains above the `0.50 ms` Vanilla Java `26.3` target and requires A/B/B/A attribution against `a09de7f` (`0.6649 ms`) to isolate any overhead from `14ba521` / `W17-T11` vs `W17-T04`.
+
+## 2026-12-03 — Wave 15 Exclusive-Slot Benchmark (`staging/w8-batch1` @ `30d9805`, 8/8 W15 WPs + Async SteelMC Offload Merged)
+
+Measured in exclusive host slot (`--execution-slot exclusive`, `0` competing workers, `livingworld.exe` SHA-256 `a7c8d4fc76429ce8a342c7ae31e9ec9b0f71b801920f3a58d3af0ca6682a8f52`, Windows 11 AMD64 Ryzen 7 7435HS 16 logical cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/tmp/excl_30d9805/{idle,bots20_clean,bots100,bots300,world_io}.json`.
+
+| Scenario | Ticks | Mean MSPT (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | TPS | Ticks >50 ms | Peak RSS (MiB) | Extra Metrics |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `idle` | 250 | **0.0709** | 0.0679 | 0.0990 | 0.1181 | 0.1706 | 19.9999 | 0 | **9.45** | >110× lower RSS than Java `26.3` (`1,124.91 MiB`) |
+| `bots20` | 250 | **0.6649** | **0.6258** | 0.9368 | **1.0211** | **1.1626** | 19.9976 | 0 | **16.21** | Mean `-5.7%` / p50 `-11.3%` / max `-8.2%` vs W13 (`9dd04e4`); beats Java `26.3` p99 (`1.2 ms`), startup `31.64 ms` (`16.3×` faster), `66.9×` lower RSS; dispatch lag `0.637 ms` |
+| `bots100` | 250 | **11.4151** | 11.3229 | 13.0732 | 14.0327 | 19.8874 | 20.0103 | 0 | **33.29** | 100 live moving bots; join p50 `680.1 ms` / p95 `1,092.1 ms` |
+| `bots300` | 250 | **21.4675** | **21.0882** | **26.7066** | **30.7881** | **33.9557** | **20.0002** | **0** | **73.40** | **FIRST EXCLUSIVE `bots300` PASS** (`300/300` live moving bots at `20.00 TPS`, max `33.96 ms` < 50 ms budget, join p50 `1,831.7 ms`, `W15-PF03` multi-worker dispatch) |
+| `chunkgen` | 200 | **1.4278** | **0.3999** | **4.5344** | **5.4343** | **5.9320** | **19.9983** | **0** | **186.82** | **FIRST `chunkgen` PASS** (`e0b2bc8` + `world::get_block_or_air`, SHA-256 `6998899b...`, `.cache/bench_580053d/chunkgen_fixed.json`; overworld seed `12345`, 2 sprinting bots, `vd=4`; lighting edits capped `4 ms`/tick + relit broadcasts `2` chunks/tick + non-loading `get_block_or_air` eliminated `305–343 ms` sync-worldgen stalls; `movement_next_tick_lead_upper_min_ms=42.24 ms`) |
+| `world_io` | 200 | **0.0607** | 0.0579 | 0.0872 | 0.0925 | 0.1044 | 19.9992 | 0 | **9.36** | Persistence enabled; `0` ticks >50 ms |
+
+- **Background SteelMC Offload & Sync-Worldgen Stall Elimination (`e501f82`, `e0b2bc8`, `world::get_block_or_air`)**: Offloaded `lw_steel_async_submit` / `lw_steel_async_poll` onto a dedicated 8 MiB worker thread (`src/native/lw_steel_bridge.c` + `src/world/terrain/async_gen.goose`), capped per-tick lighting edits to `4 ms` and relit broadcasts to `2` chunks/tick (`e0b2bc8`, cutting `scheduled` from `39.95 ms` to `3.25 ms`), and switched read-only player movement/vitals/collision block probes to non-loading `world::get_block_or_air` (matching vanilla `Level.getBlockStateIfLoaded()`), eliminating the `305–343 ms` Phase-0 `input` sync-worldgen stalls (`chunkgen` now `1.4278 ms` mean / `5.9320 ms` max / `0` ticks `>50 ms`). Follow-up note: `chunks_during_measurement_total=0` in `chunkgen_fixed.json` indicates stale out-of-range pending chunks behind fast-moving bots should be pruned in `update_chunk_window` so newly entered chunks stream immediately.
+- **1-Hour Exclusive Multi-Bot Soak (`D8`/`D12`) — VERIFIED PASS (`soak-1h-e0b2bc8.json`, SHA-256 `a81283ba...`)**: `bench_soak.py --duration-sec 3600 --bots 4 --port 29600` completed **`3600.219s`** (`warmup_sec=60.0s`, **`ok: true`**, **`crashed: false`**): `4/4` bots ready, **`0` disconnects**, **`28,588` moves sent**, `0` errors; flat RSS across `709` post-warmup samples (`721` total): start **`12.793 MiB`** -> end **`9.879 MiB`** (peak **`13.484 MiB`**, drift **`-2.914 MiB`** `<= 16.0`, slope **`-63.268 KiB/min`** `<= 64.0`, `private_drift=+0.387 MiB`, `private_slope=+1.444 KiB/min`); **`72,002` ticks**: mean **`0.3742 ms`**, p50 **`0.3541 ms`**, p95 **`0.5943 ms`**, p99 **`0.6846 ms`**, max **`13.9741 ms`**, **`ticks_over_50ms=0`**.
+- **Post-Soak Exclusive Profiled Re-Check (`a09de7f`, `.cache/tmp/excl_w16/{bots20,chunkgen}.json`, `--profile-tick`)**: `bots20` `ok: true` (`0.7162 ms` mean / `0.6746` p50 / `1.0319` p95 / `1.2277` p99 / `2.8588` max / `19.9994` TPS / `0` >50 ms); `chunkgen` `ok: true` (`1.5701 ms` mean / `0.4616` p50 / `5.2303` p95 / `6.0393` p99 / `6.1930` max / `20.0056` TPS / `0` >50 ms). Wave 17 `W17-T04` actively targeting `< 0.50 ms` unprofiled `bots20` mean.
+
+## 2026-12-03 — Wave 14 Deterministic Proxy Suite & Post-`6620bbf` Rebase Perf Proxies (`staging/w8-batch1` @ `580053d`, 61/61 W13 + 6/6 W14 Merged)
+
+> **Measurement Policy (`docs/SUBAGENT_RULES.md` §3)**: The table below records **deterministic proxies** (compiler BCE counts, chunk/packet wire sizes, scratch allocations, and synthetic loss/fuzz harnesses) from `W14-V02` (`8e59ada` on `6620bbf`) and the post-`6620bbf` Wave 13 perf/payload rebases merged up to `580053d`. They are **not** new exclusive-slot MSPT or RSS runs. The latest exclusive-slot `bench_mspt.py` baseline remains **`9dd04e4`** (recorded directly below).
+
+| WP / Commit | Scope | Metric / Tool | Baseline / Before | After (`6620bbf..580053d`) | Delta / Status |
+|---|---|---|---:|---:|---|
+| `W14-V02` (`8e59ada`) | NetherNet SCTP loss harness (`sctp_loss_harness.py`) | Delivery across 4 loss/reorder profiles + unit tests | — | `4/4` profiles `100.00%` (`0` CRC fail), `13/13` unit tests | **PASS** |
+| `W14-V02` (`8e59ada`) | Pooled chunk memory (`bench_chunk_mem.py`) | Overworld Typical chunk / 10k-chunk RSS | `102.73 KiB` / `1,009.3 MiB` | `38.95 KiB` / `386.4 MiB` | **`2.64x` smaller** |
+| `W14-V02` (`8e59ada`) | Hot net codecs (`bench_net_codec.py`) | Local `u8[>..]` / reuse / BCE / deflate `malloc()` | — | `0` across `8/8` files / `1.000` reuse / `332` elided (`81.37%`, `76` kept) / `0` `malloc()` | **PASS** |
+| `W14-V02` (`8e59ada`) | Whole-program BCE (`profile_bce.py` on `6620bbf`) | Elided / total checks (`kept` / stack regions) | — | `12,065 / 18,214` elided (`66.24%`, `6,149` kept, `278` stack regions) | **Baseline recorded** |
+| `W13-PF02` (`05bf6e8`) | `src/entity/` BCE audit (`profile_bce.py`) | Kept BCE in `src/entity/` (`24` files) | `357` | `20` (`20/24` files at `0`) | **`-337 (-94.4%)`** |
+| `W13-BL01` (`50c38cc`) | Heightmap dirty-tracking & inline `skylight_hm` cache | Clean chunk / 1-col / sparse tall pillar reads | `80,841` pillar reads | Clean `100%` avoided; 1-col `256x` fewer scans; `7,401` pillar reads | **`-90.8%` pillar reads** |
+| `W13-BL02` (`ffff754`) | Bedrock SubChunk v9 adaptive `0..16` bpb | Overworld chunk `(5,7)` wire payload | `34,290 B` | `19,553 B` | **`-43.0%` wire bytes** |
+| `W13-BL06` (`883fedc`) | NetherNet CRC-32C + DTLS 1.2 AES-GCM | CRC loop / GHASH / `gs_bld_append` per 1200 B GCM | `76` appends/pkt | Slicing-by-8 (`8x`), 4-bit Shoup (`4x`), `1` append/pkt, fused record crypto | **Zero-copy CRC + fused GCM** |
+
+- **Remaining Open Exclusive-Slot Perf Gates**: Post-`580053d` exclusive-slot `bench_mspt.py` refresh (including `bots20` mean vs `0.5 ms` Java `26.3`, `bots300`, and `chunkgen`) plus full 1-hour (`--duration-sec 3600`) exclusive `bench_soak.py`.
+
+## 2026-12-03 — Wave 13 Exclusive-Slot Benchmark (`staging/w8-batch1` @ `9dd04e4`, 52/61 W13 WPs Merged)
+
+Measured in exclusive host slot (`--execution-slot exclusive`, 0 competing workers, `livingworld.exe` SHA-256 `7ea59c1988ae0cbc16f22ad08bb834459212a2f9d3a88468c2ebe87a8684364e`, Windows 11 AMD64 Ryzen 7 7435HS 16 logical cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/bench_w13_9dd04e4/{idle,bots20,world_io,bots100}.json`.
+
+| Scenario | Ticks | Mean MSPT (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | TPS | Ticks >50 ms | Peak RSS (MiB) | Extra Metrics |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `idle` | 200 | 0.0583 | 0.0581 | 0.0860 | 0.1022 | 0.1117 | 20.0008 | 0 | 9.74 | Startup `37.30 ms`; >100x lower RSS than Java `26.3` (`1,031 MiB`) |
+| `bots20` | 200 | 0.7054 | 0.7059 | 0.9202 | 0.9935 | 1.2664 | 20.0004 | 0 | 16.12 | p95 `-5.9%` / p99 `-7.6%` vs W11 (`0.978 / 1.075 ms`); beats Java p99 (`1.2 ms`); 63x lower RSS |
+| `world_io` | 200 | 0.0555 | 0.0534 | 0.0882 | 0.1051 | 0.1199 | 20.0005 | 0 | 9.29 | World load `19.51 ms`, save `14.55 ms` |
+| `bots100` | 200 | 11.3593 | 11.4318 | 13.0051 | 13.8256 | 13.9203 | 19.9929 | 0 | 32.12 | p95 `-10.5%` vs W6 (`14.53 ms`); max `13.92 ms` (<28% of 50 ms budget); RSS `-1.50 MiB` vs W11 |
+
+- **Deterministic Memory Proxy (`W13B-12`, `59191dd`)**: 3-tier pooled `BlockSec4/8/16`, split `LightNibbleSec`, and pooled `BiomeSec` reduced Overworld Typical chunk footprint `102.73 -> 38.95 KiB` (**2.64x**), 10k-chunk projected RSS `1,009.3 -> 386.4 MiB`.
+- **Remaining Open Perf Gates**: Full 1-hour (`--duration-sec 3600`) soak (`bench_soak.py`), exclusive `bots300` & `chunkgen` runs, and bringing `bots20` mean (`0.705 ms`) below Vanilla Java `26.3` (`0.5 ms`).
+
+## 2026-12-02 — Wave 11 Exclusive-Slot Side-by-Side Benchmark vs. Official Java 26.3 (`staging/w8-batch1`, 10/10 W11 WPs Merged)
+
+Measured in exclusive host slot (`--execution-slot exclusive`, `livingworld.exe` SHA-256 `6d15da6e3b694cef7e0ea5cb63878d861ee7b5d55cc6e1320dd08b4f3bfedc99` vs official Java `26.3` `server.jar` SHA-256 `d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64`, Windows 11 AMD64, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/w11_bench/{idle_lw,idle_java263,bots20_lw,bots20_java263,bots100_lw}.json`.
+
+| Scenario | Engine | Mean MSPT (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | TPS | Ticks >50 ms | RSS Mean / Peak (MiB) | Notes |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `idle` | **LivingWorld** | **0.0523** | 0.0512 | **0.0735** | **0.0813** | 0.0934 | 20.0014 | 0 | **9.04 / 9.23** | **7.65× faster mean / 9.53× faster p95 / 114× lower RSS** vs Java `26.3` (`pass_oracle_target`) |
+| `idle` | Vanilla Java `26.3` | 0.4 | 0.4 | 0.7 | 0.9 | — | 20.0 | — | 1,031.46 / 1,124.91 | Startup `619.0 ms`, `sample_count=100` |
+| `bots20` | **LivingWorld** | **0.7230** | 0.6508 | 0.9778 | **1.0754** | 1.1806 | 19.9996 | 0 | **16.64 / 16.91** | Beats Java `26.3` on **p99 (`1.075` vs `1.2 ms`)** and **61× lower RSS** |
+| `bots20` | Vanilla Java `26.3` | 0.5 | 0.4 | 0.8 | 1.2 | — | 20.0 | — | 1,018.58 / 1,083.79 | Startup `517.0 ms`, `sample_count=100` |
+| `bots100` | **LivingWorld** | **11.3171** | 11.2292 | **13.2488** | **13.8533** | 14.7080 | 19.9992 | 0 | **33.62 / 33.79** | **-5.7% mean / -8.8% p95** vs Wave 6 (`12.00 / 14.53 ms`), 100 live moving bots |
+
 ## 2026-12-01 — Wave 6 Exclusive-Slot Benchmark (`main` @ `e008fcc`, 18/18 W6 WPs Merged)
 
 Measured in exclusive host slot (`--execution-slot exclusive`, `livingworld.exe` SHA-256 `30bbb2182f78434215addfce2423f88dd38ffac675f508fe96d3e390ce49f520`, Windows 11 AMD64 16 cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/bench_w6_e008fcc/{idle,bots20,bots100,world_io}.json`.

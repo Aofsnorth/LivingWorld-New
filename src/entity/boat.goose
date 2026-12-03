@@ -1,4 +1,10 @@
 // Edition-agnostic Boat & Chest Boat entity store (boarding, steering, dismounting, breaking, crossplay sync).
+//
+// Invariants:
+// - Boat entity IDs start at `BOAT_EID_START` (90000); active store is bounded to 128 boats
+//   (`g_boats: Boat[..128]`) and 64 queued crossplay sync events (`g_sync_events: SyncEvent[..64]`).
+// - `push_event` coalesces repeated `EV_MOVE` updates per `(entity_id, origin)` in place to avoid
+//   overflowing the 64-entry sync queue; `find_by_entity_id`/`find_by_passenger` ignore dead boats.
 namespace boat;
 
 import gameplay.item;
@@ -196,7 +202,7 @@ fn dismount(bidx: i64, player_eid: i32, origin: u8) -> bool {
 
 fn dismount_player(player_eid: i32, origin: u8) -> i32 {
     let bidx = find_by_passenger(player_eid);
-    if bidx < 0 { return -1; }
+    if bidx < 0 || bidx >= g_boats.len { return -1; }
     let eid = g_boats[bidx].entity_id;
     let _ = dismount(bidx, player_eid, origin);
     return eid;

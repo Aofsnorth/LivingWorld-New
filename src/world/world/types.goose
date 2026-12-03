@@ -1,9 +1,15 @@
 // World Manager core types, constants, initialization, and chunk index helpers.
+//
+// Public invariants:
+// - `World` is a `root struct` owning all reusable per-tick queues (`scheduled` min-heap, `due_*`, `block_changes`,
+//   `pending_light_edits`, `dirty_light`) cleared each tick to keep 20 Hz simulation allocation-free.
+// - Dimension IDs are fixed (`DIM_OVERWORLD = 0`, `DIM_NETHER = -1`, `DIM_END = 1`); `last_chunk_idx == -1` invalidates the 1-entry cache.
 namespace world;
 
 import std;
 import dictionary;
 import core.config;
+import core.java_rng;
 import gameplay.blocks;
 import world.chunk;
 import world.weather;
@@ -50,6 +56,7 @@ root struct World {
     day_night_cycle:             bool                  = true,
     natural_health_regeneration: bool                  = true,
     fall_damage:                 bool                  = true,
+    drowning_damage:             bool                  = true,
     random_tick_speed:           i32                   = 3,
     always_day:                  bool                  = false,
     difficulty:                  i32                   = 2, // 0=peaceful, 1=easy, 2=normal, 3=hard
@@ -59,6 +66,7 @@ root struct World {
     weather_state:               weather::WeatherState = weather::WeatherState {},
     weather_changed:             bool                  = false,
     rng_state:                   rng                   = rng { 1337 },
+    java_rng:                    java_rng::JavaRng     = java_rng::from_seed(1337),
     chunks:                      chunk::Chunk[>..]     = [],
     chunk_index:                 dictionary<i64, i64>  = dictionary<i64, i64> {},
     autosave_chunk_cursor:       i64                   = 0,
@@ -87,7 +95,7 @@ root struct World {
     tick_state_dirty:            bool                  = false,
 }
 
-fn pack_chunk_key(dim: i32, cx: i32, cz: i32) -> i64 {
+checkfree inline fn pack_chunk_key(dim: i32, cx: i32, cz: i32) -> i64 {
     let d = ((dim + 2) as u64) & 0xF;
     let ux = (cx as! u64) & 0x3FFFFFFF;
     let uz = (cz as! u64) & 0x3FFFFFFF;
@@ -121,6 +129,7 @@ fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
     w.weather_state.cycle_enabled = cfg.weather_cycle;
     w.weather_state.durations = cfg.weather_durations;
     w.rng_state = rng { w.seed as! u64 };
+    w.java_rng = java_rng::from_seed(w.seed);
     w.spawn_computed = false;
     w.weather_changed = false;
     w.tick_rate = 20.0;
@@ -133,11 +142,15 @@ fn init(w: World&, cfg: config::WorldConfig, seed_override: i64) {
     w.last_chunk_idx = -1;
 }
 
-fn floor_div16(v: i32) -> i32 {
+fn set_java_rng_seed(w: World&, seed: i64) {
+    w.java_rng = java_rng::from_seed(seed);
+}
+
+checkfree inline fn floor_div16(v: i32) -> i32 {
     return if v >= 0 { v / 16 } else { (v - 15) / 16 };
 }
 
-fn abs_i32(v: i32) -> i32 {
+checkfree inline fn abs_i32(v: i32) -> i32 {
     return if v < 0 { -v } else { v };
 }
 
@@ -155,7 +168,7 @@ fn find_chunk_dim(w: World&, dim: i32, cx: i32, cz: i32) -> i64 {
     }
     let key = pack_chunk_key(dim, cx, cz);
     let slot = dict_probe(w.chunk_index, key);
-    if slot >= 0 {
+    if slot >= 0 && slot < w.chunk_index.slots.len {
         let idx = w.chunk_index.slots[slot].val;
         if idx >= 0 && idx < w.chunks.len && w.chunks[idx].dim == dim && w.chunks[idx].cx == cx && w.chunks[idx].cz == cz {
             w.last_chunk_dim = dim;

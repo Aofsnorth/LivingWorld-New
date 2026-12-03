@@ -3,8 +3,6 @@
 // with exact parent DAG, display metadata, canonical item icons, and XP rewards.
 namespace command;
 
-import gameplay.item;
-
 import command.advancement_data_story_nether;
 import command.advancement_data_end_adv_a;
 import command.advancement_data_adv_b;

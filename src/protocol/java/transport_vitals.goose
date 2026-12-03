@@ -170,8 +170,11 @@ fn send_absorption_metadata(s: Server&, p: player::Player&) {
 }
 
 fn send_absorption_mob_effect(s: Server&, entity_id: i32, amplifier: i32, duration_ticks: i32, remove: bool) {
-    send_mob_effect_flags(
-        s, entity_id, java_packets::MOB_EFFECT_ABSORPTION, amplifier, duration_ticks, remove, java_packets::COMMAND_EFFECT_FLAGS);
+    send_absorption_mob_effect_flags(s, entity_id, amplifier, duration_ticks, remove, java_packets::COMMAND_EFFECT_FLAGS);
+}
+
+fn send_absorption_mob_effect_flags(s: Server&, entity_id: i32, amplifier: i32, duration_ticks: i32, remove: bool, flags: u8) {
+    send_mob_effect_flags(s, entity_id, java_packets::MOB_EFFECT_ABSORPTION, amplifier, duration_ticks, remove, flags);
 }
 
 fn send_absorption_grant_sync(s: Server&, p: player::Player&) {
@@ -303,6 +306,7 @@ fn kick_player(s: Server&, pmgr: player::Manager&, username: const u8[:], reason
             send_conn(c, g_transport_pkt);
             if c.player_idx >= 0 && c.player_idx < pmgr.players.len {
                 pmgr.players[c.player_idx].online = false;
+                player::release_skin_slot(pmgr, c.player_idx);
             }
             net::close(c.fd);
             c.fd = -1;

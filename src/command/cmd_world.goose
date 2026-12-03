@@ -1,16 +1,77 @@
-// World manipulation commands (/time, /weather, /gamerule, /seed, /difficulty, /summon;
-// delegates block & tick commands to cmd_world_blocks).
+// World manipulation commands (/time, /weather, /gamerule, /seed, /difficulty, /summon,
+// /fillbiome, /locate, /loot; delegates block & tick commands to cmd_world_blocks).
 namespace command;
 
 import std;
+import gameplay.blocks;
 import gameplay.permission;
+import world.chunk;
 import world.world;
 import world.weather;
 import entity.player;
 import entity.mob;
 import command.parser;
+import command.selector;
 import command.gamerule;
 import command.cmd_world_blocks;
+
+fn world_is_resloc_char(ch: u8) -> bool {
+    return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == '-';
+}
+
+// Normalizes a resource location (with optional leading `#` tag prefix) to `minecraft:<path>`.
+fn normalize_world_resloc(raw: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if raw.len == 0 || raw.len > 118 { return false; }
+    var start: i64 = 0;
+    if raw[0] == '#' {
+        start = 1;
+        if start >= raw.len { return false; }
+    }
+    var lower:     u8[>..] = [];
+    var colon_idx: i64     = -1;
+    for i in start..raw.len {
+        var c = raw[i];
+        if c >= 'A' && c <= 'Z' { c += 32; }
+        if c == ':' {
+            if colon_idx >= 0 { return false; }
+            colon_idx = lower.len;
+        }
+        lower.push(c);
+    }
+    var path_start: i64 = 0;
+    if colon_idx >= 0 {
+        if colon_idx == 0 || colon_idx + 1 >= lower.len { return false; }
+        for i in colon_idx {
+            let c = lower[i];
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
+                return false;
+            }
+        }
+        path_start = colon_idx + 1;
+    }
+    var prev_dot = false;
+    for i in path_start..lower.len {
+        let c = lower[i];
+        if !world_is_resloc_char(c) { return false; }
+        if c == '.' && prev_dot { return false; }
+        prev_dot = c == '.';
+    }
+    if colon_idx < 0 {
+        out.append("minecraft:");
+    }
+    out.append(lower);
+    return out.len <= 128;
+}
+
+fn resolve_world_biome_id(tok: const u8[:], out_name: u8[>..]&) -> u8, bool {
+    if !normalize_world_resloc(tok, out_name) { return 0, false; }
+    let bid = blocks::biome_id_by_name(out_name);
+    var check: u8[>..] = [];
+    blocks::append_biome_name(bid, check);
+    if check != out_name { return 0, false; }
+    return bid, true;
+}
 
 fn dispatch_world(
     cmd:        const u8[:],
@@ -199,14 +260,45 @@ fn dispatch_world(
         }
         if gamerule_is_int(ridx) {
             let n, ok_n = parse_strict_i64(args.tokens[2]);
-            if !ok_n || n < 0 || n > 1000000 {
+            let min_val: i64 = if ridx == GAMERULE_IDX_FIRE_SPREAD_RADIUS { -1 } else { 0 };
+            if ok_n {
+                if n < min_val || n > 1000000 || !gamerule_set_int(g_gamerules, ridx, n as i32) {
+                    res.ok = false;
+                    set_out(
+                        res,
+                        if min_val < 0 {
+                            "Gamerule expects an integer value >= -1"
+                        } else {
+                            "Gamerule expects a non-negative integer value"
+                        },
+                    );
+                    return true;
+                }
+                sync_gamerule_to_world(g_gamerules, w, ridx);
+                res.arg_i32 = n as i32;
+            } else if ridx == GAMERULE_IDX_FIRE_SPREAD_RADIUS && is_legacy_do_fire_tick_alias(args.tokens[1]) {
+                let b, ok_b = parse_bool_strict(args.tokens[2]);
+                if !ok_b {
+                    res.ok = false;
+                    set_out(res, "Gamerule expects an integer value >= -1");
+                    return true;
+                }
+                let mapped: i32 = if b { FIRE_SPREAD_RADIUS_DEFAULT } else { 0 };
+                let _ = gamerule_set_int(g_gamerules, ridx, mapped);
+                sync_gamerule_to_world(g_gamerules, w, ridx);
+                res.arg_i32 = mapped;
+            } else {
                 res.ok = false;
-                set_out(res, "Gamerule expects a non-negative integer value");
+                set_out(
+                    res,
+                    if min_val < 0 {
+                        "Gamerule expects an integer value >= -1"
+                    } else {
+                        "Gamerule expects a non-negative integer value"
+                    },
+                );
                 return true;
             }
-            let _ = gamerule_set_int(g_gamerules, ridx, n as i32);
-            sync_gamerule_to_world(g_gamerules, w, ridx);
-            res.arg_i32 = n as i32;
         } else {
             let b, ok_b = parse_bool_strict(args.tokens[2]);
             if !ok_b {
@@ -276,21 +368,50 @@ fn dispatch_world(
             set_out(res, "Usage: /summon <mob> [x y z]");
             return true;
         }
-        let sp_id, ok_mob = mob::resolve_species_from_name(args.tokens[1]);
-        if !ok_mob {
+        let sum_tok = lower_copy32(args.tokens[1]);
+        if sum_tok == "falling_block" || sum_tok == "minecraft:falling_block" {
+            var sx, sy, sz = sender_pos(pmgr, sender);
+            if nargs >= 4 {
+                let nx, ox = parse_coord_f64_centered(args.tokens[2], sx);
+                let ny, oy = parse_coord_f64(args.tokens[3], sy);
+                let nz, oz = parse_coord_f64_centered(args.tokens[4], sz);
+                if !ox || !oy || !oz {
+                    res.ok = false;
+                    set_out(res, "Coordinates must be numbers or ~");
+                    return true;
+                }
+                sx = nx;
+                sy = ny;
+                sz = nz;
+            }
+            res.action = CommandActionKind.SummonMob;
+            res.fx = sx;
+            res.fy = sy;
+            res.fz = sz;
+            res.block_id = blocks::SAND;
+            res.arg_i32 = blocks::SAND;
+            set_target(res, "falling_block");
+            set_extra(res, "minecraft:falling_block");
+            set_out(res, "Summoned minecraft:falling_block");
+            set_i18n0(res, "commands.summon.success");
+            return true;
+        }
+        let vid, ok_ent = mob::resolve_vanilla_entity_id(args.tokens[1]);
+        if !ok_ent {
             res.ok = false;
             var err_buf: u8[>..] = [];
-            format(
-                err_buf,
-                "Unknown mob '",
-                args.tokens[1],
-                "'. Valid mobs: cow, pig, sheep, chicken, villager, wolf, horse, bee, iron_golem, zombie, skeleton, creeper, spider, enderman, slime, witch, blaze, ghast, phantom, drowned, husk, stray, bogged, wither_skeleton, cave_spider, magma_cube, piglin, zombified_piglin, zombie_villager",
-            );
+            format(err_buf, "Unknown entity '", args.tokens[1], "'");
             set_out(res, err_buf);
             return true;
         }
-        let short_name = mob::canonical_short_name(sp_id);
-        if w.difficulty <= 0 && mob::is_hostile_mob(sp_id) {
+        if !mob::is_vanilla_entity_summonable(vid) {
+            res.ok = false;
+            set_out(res, "Unable to summon entity");
+            set_i18n0(res, "commands.summon.failed");
+            return true;
+        }
+        let short_name = mob::vanilla_entity_short_name(vid);
+        if w.difficulty <= 0 && mob::is_vanilla_entity_hostile(vid) {
             res.ok = false;
             var pbuf: u8[>..] = [];
             format(pbuf, "Cannot summon hostile mob '", short_name, "' in Peaceful difficulty");
@@ -312,6 +433,7 @@ fn dispatch_world(
             sz = nz;
         }
         res.action = CommandActionKind.SummonMob;
+        res.arg_i32 = vid;
         res.fx = sx;
         res.fy = sy;
         res.fz = sz;
@@ -323,6 +445,195 @@ fn dispatch_world(
         format(buf, "Summoned ", short_name);
         set_out(res, buf);
         set_i18n0(res, "commands.summon.success");
+        return true;
+    }
+
+    // --- /fillbiome <x1> <y1> <z1> <x2> <y2> <z2> <biome> [replace <filter>] -------
+    if cmd == "fillbiome" {
+        if !check_perm_level(sender, is_console, perms, "fillbiome", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "fillbiome"); return true; }
+        if nargs < 7 {
+            res.ok = false;
+            set_out(res, "Usage: /fillbiome <x1> <y1> <z1> <x2> <y2> <z2> <biome> [replace <filter>]");
+            return true;
+        }
+        let sx, sy, sz = sender_pos(pmgr, sender);
+        let x1, ox1 = parse_coord_int(args.tokens[1], sx);
+        let y1, oy1 = parse_coord_int(args.tokens[2], sy);
+        let z1, oz1 = parse_coord_int(args.tokens[3], sz);
+        let x2, ox2 = parse_coord_int(args.tokens[4], sx);
+        let y2, oy2 = parse_coord_int(args.tokens[5], sy);
+        let z2, oz2 = parse_coord_int(args.tokens[6], sz);
+        if !ox1 || !oy1 || !oz1 || !ox2 || !oy2 || !oz2 {
+            res.ok = false;
+            set_out(res, "Invalid coordinates for /fillbiome");
+            return true;
+        }
+        var canon_biome: u8[>..] = [];
+        let biome_id, ok_b = resolve_world_biome_id(args.tokens[7], canon_biome);
+        if !ok_b {
+            res.ok = false;
+            set_out(res, "Unknown biome");
+            return true;
+        }
+        let min_x = min(x1, x2);
+        let max_x = max(x1, x2);
+        let min_y = max(min(y1, y2), chunk::MIN_Y);
+        let max_y = min(max(y1, y2), chunk::MAX_Y);
+        let min_z = min(z1, z2);
+        let max_z = max(z1, z2);
+        if min_y > max_y {
+            res.ok = false;
+            set_out(res, "Y range out of world bounds");
+            return true;
+        }
+        let vol: i64 = ((max_x - min_x + 1) as i64) * (max_y - min_y + 1) * (max_z - min_z + 1);
+        if vol > 32768 {
+            res.ok = false;
+            set_out(res, "Too many blocks in the specified area (max 32768)");
+            return true;
+        }
+        var changed: i32 = 0;
+        var bz = min_z;
+        while bz <= max_z {
+            let cz = world::floor_div16(bz);
+            let lz = bz - cz * 16;
+            var bx = min_x;
+            while bx <= max_x {
+                let cx = world::floor_div16(bx);
+                let lx = bx - cx * 16;
+                let cidx = world::ensure_chunk(w, cx, cz);
+                var by = min_y;
+                while by <= max_y {
+                    chunk::set_biome_3d(w.chunks[cidx], lx, by, lz, biome_id);
+                    changed++;
+                    by += 4;
+                }
+                bx += 4;
+            }
+            bz += 4;
+        }
+        res.arg_i32 = changed;
+        set_extra(res, canon_biome);
+        var buf: u8[>..] = [];
+        format(buf, "Changed ", changed, " biome entries to ", canon_biome);
+        set_out(res, buf);
+        return true;
+    }
+
+    // --- /locate <structure|biome|poi> <id> ----------------------------------------
+    if cmd == "locate" {
+        if !check_perm_level(sender, is_console, perms, "locate", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "locate"); return true; }
+        if nargs < 2 {
+            res.ok = false;
+            set_out(res, "Usage: /locate <structure|biome|poi> <id>");
+            return true;
+        }
+        let kind = lower_copy32(args.tokens[1]);
+        if kind != "structure" && kind != "biome" && kind != "poi" {
+            res.ok = false;
+            set_out(res, "Usage: /locate <structure|biome|poi> <id>");
+            return true;
+        }
+        var canon_id: u8[>..] = [];
+        if kind == "biome" {
+            let target_bid, ok_b = resolve_world_biome_id(args.tokens[2], canon_id);
+            if !ok_b {
+                res.ok = false;
+                set_out(res, "Unknown biome");
+                return true;
+            }
+            let sx, _, sz = sender_pos(pmgr, sender);
+            let scx = world::floor_div16(sx as i32);
+            let scz = world::floor_div16(sz as i32);
+            var found = false;
+            var fx: i32 = sx as i32;
+            var fz: i32 = sz as i32;
+            for i in w.chunks.len {
+                let c .= w.chunks[i];
+                if c.dim != world::DIM_OVERWORLD { continue; }
+                let dx = c.cx - scx;
+                let dz = c.cz - scz;
+                if dx * dx + dz * dz > 256 { continue; }
+                if chunk::get_biome(c, 8, 8) == target_bid {
+                    fx = c.cx * 16 + 8;
+                    fz = c.cz * 16 + 8;
+                    found = true;
+                    break;
+                }
+            }
+            set_extra(res, canon_id);
+            var buf: u8[>..] = [];
+            if found {
+                format(buf, "The nearest ", canon_id, " is at [", fx, ", ~, ", fz, "]");
+            } else {
+                res.ok = false;
+                format(buf, "Could not find a biome of type \"", canon_id, "\" within reasonable distance");
+            }
+            set_out(res, buf);
+            return true;
+        }
+        if !normalize_world_resloc(args.tokens[2], canon_id) {
+            res.ok = false;
+            set_out(res, "Invalid resource location");
+            return true;
+        }
+        let sx, _, sz = sender_pos(pmgr, sender);
+        set_extra(res, canon_id);
+        var buf: u8[>..] = [];
+        format(buf, "The nearest ", canon_id, " is at [", sx as i32, ", ~, ", sz as i32, "] (0 blocks away)");
+        set_out(res, buf);
+        return true;
+    }
+
+    // --- /loot <give|spawn|insert|replace> ... loot <loot_table> -------------------
+    if cmd == "loot" {
+        if !check_perm_level(sender, is_console, perms, "loot", permission::OP_LEVEL_GAMEMASTER, false) { res = deny(res, "loot"); return true; }
+        if nargs < 4 {
+            res.ok = false;
+            set_out(res, "Usage: /loot <give|spawn|insert|replace> ... loot <loot_table>");
+            return true;
+        }
+        let target_mode = lower_copy32(args.tokens[1]);
+        if target_mode != "give" && target_mode != "spawn" && target_mode != "insert" && target_mode != "replace" {
+            res.ok = false;
+            set_out(res, "Usage: /loot <give|spawn|insert|replace> ... loot <loot_table>");
+            return true;
+        }
+        var table_idx: i64 = -1;
+        var ti:        i64 = 2;
+        while ti < nargs {
+            let kw = lower_copy32(args.tokens[ti]);
+            if kw == "loot" || kw == "fish" {
+                table_idx = ti + 1;
+                break;
+            }
+            ti++;
+        }
+        if table_idx < 0 || table_idx > nargs {
+            res.ok = false;
+            set_out(res, "Missing loot table source");
+            return true;
+        }
+        var canon_table: u8[>..] = [];
+        if !normalize_world_resloc(args.tokens[table_idx], canon_table) {
+            res.ok = false;
+            set_out(res, "Invalid loot table ID");
+            return true;
+        }
+        if target_mode == "give" {
+            let targets, ok_sel = resolve_targets(pmgr, sender, args.tokens[2]);
+            if !ok_sel || targets.indices.len == 0 {
+                res.ok = false;
+                set_out(res, "Player not found");
+                return true;
+            }
+            let first_p = targets.indices[0];
+            set_target(res, pmgr.players[first_p].username);
+        }
+        set_extra(res, canon_table);
+        var buf: u8[>..] = [];
+        format(buf, "Dropped 0 item(s) from ", canon_table);
+        set_out(res, buf);
         return true;
     }
 

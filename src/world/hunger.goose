@@ -1,5 +1,10 @@
 // Vanilla hunger, saturation, exhaustion, all 40 foods (from item.goose), sprint gating,
-// natural health regen, and Hard-mode 50-tick starvation engine.
+// natural health regen, and 80-tick starvation engine.
+//
+// Public invariants:
+// - `food` is bounded to `[0..20]`, `saturation` to `[0.0..food]`, and `exhaustion` to `[0.0..40.0]`
+//   (drains 1 per `4.0`: strictly `> 4.0` in Java 26.3, `>= 4.0` in Bedrock 26.66).
+// - `can_sprint` requires `food > 6`; `eat_item` rejects non-foods and full food (`>= 20`) unless `always_edible`.
 namespace hunger;
 
 import std;
@@ -73,24 +78,32 @@ fn tick_with_mode(h: HungerState&, health: f32, max_health: f32, difficulty: i32
 fn tick_with_rules(h: HungerState&, health: f32, max_health: f32, difficulty: i32, bedrock_mode: bool, natural_regeneration: bool) -> HungerTickResult {
     var res = HungerTickResult {};
 
-    // Peaceful: rapid regen and full hunger
+    // Peaceful: restore +1 food every 10 ticks and +1.0 HP every 20 ticks (when natural_regeneration is enabled).
     if difficulty == 0 {
-        if h.food < 20 {
-            h.food = 20;
+        let need_food = h.food < 20;
+        let need_heal = natural_regeneration && health < max_health && health > 0.0;
+        if !need_food && !need_heal {
+            h.tick_timer = 0;
+            return res;
+        }
+        h.tick_timer++;
+        if need_food && (h.tick_timer % 10) == 0 {
+            h.food++;
             res.changed = true;
         }
-        if natural_regeneration && health < max_health {
-            h.tick_timer++;
-            if h.tick_timer >= 20 {
-                h.tick_timer = 0;
-                res.health_delta = 1.0;
-            }
+        if need_heal && h.tick_timer >= 20 {
+            res.health_delta = 1.0;
+            res.changed = true;
+        }
+        if h.tick_timer >= 20 {
+            h.tick_timer = 0;
         }
         return res;
     }
 
-    // Drain exhaustion
-    if h.exhaustion >= 4.0 {
+    // Drain exhaustion: Java 26.3 drains strictly > 4.0; Bedrock 26.66 drains >= 4.0.
+    let should_drain = if bedrock_mode { h.exhaustion >= 4.0 } else { h.exhaustion > 4.0 };
+    if should_drain {
         h.exhaustion -= 4.0;
         if h.saturation > 0.0 {
             h.saturation -= 1.0;
@@ -102,23 +115,32 @@ fn tick_with_rules(h: HungerState&, health: f32, max_health: f32, difficulty: i3
     }
 
     // Natural regeneration when food >= 18
-    // Java 1.9+: fast regen (10 ticks, 1.5 exhaustion) when food==20 && saturation>0; else 80 ticks, 6.0 exhaustion.
-    // Bedrock Edition: no 10-tick saturation burst; always 80 ticks (4s), 6.0 exhaustion when food >= 18.
-    if natural_regeneration && h.food >= 18 && health < max_health && health > 0.0 {
+    // Vanilla Java 26.3 FoodData.tick:
+    // - Fast regen (food >= 20 && saturation > 0, !bedrock_mode): every 10 ticks,
+    //   f = min(saturation, 6.0), heal(f / 6.0), addExhaustion(f).
+    // - Normal regen (food >= 18, or Bedrock mode): every 80 ticks, heal(1.0),
+    //   addExhaustion(6.0 in Java / 3.0 in Bedrock).
+    if natural_regeneration && !bedrock_mode && h.food >= 20 && h.saturation > 0.0 && health < max_health && health > 0.0 {
         h.tick_timer++;
-        let fast = !bedrock_mode && h.food == 20 && h.saturation > 0.0;
-        let interval = if fast { 10 } else { 80 };
-        if h.tick_timer >= interval {
+        if h.tick_timer >= 10 {
+            h.tick_timer = 0;
+            let f: f32 = if h.saturation > 6.0 { 6.0 } else { h.saturation };
+            res.health_delta = f / 6.0;
+            add_exhaustion(h, f);
+            res.changed = true;
+        }
+    } else if natural_regeneration && h.food >= 18 && health < max_health && health > 0.0 {
+        h.tick_timer++;
+        if h.tick_timer >= 80 {
             h.tick_timer = 0;
             res.health_delta = 1.0;
-            add_exhaustion(h, if fast { 1.5 } else { 6.0 });
+            add_exhaustion(h, if bedrock_mode { 3.0 } else { 6.0 });
             res.changed = true;
         }
     } else if h.food <= 0 {
-        // Starvation: 80 ticks on Easy/Normal, 50 ticks on Hard
+        // Starvation: 80 ticks across all difficulties (Easy floor 10 HP, Normal floor 1 HP, Hard lethal 0 HP).
         h.tick_timer++;
-        let starve_interval = if difficulty >= 3 { 50 } else { 80 };
-        if h.tick_timer >= starve_interval {
+        if h.tick_timer >= 80 {
             h.tick_timer = 0;
             let min_hp: f32 = if difficulty == 1 { 10.0 } else if difficulty == 2 { 1.0 } else { 0.0 };
             if health > min_hp {

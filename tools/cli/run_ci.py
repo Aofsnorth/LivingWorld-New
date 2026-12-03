@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parents[2]
 OLD_VERSION_PATTERN = re.compile(
     r"(?:2193|26\.50|26\.51|26\.52|26_50|1\.26\.40|1\.26\.50|lw_br2193|v26-B)"
 )
+LINE_CAP_MAX: int = 2000
+LINE_CAP_EXTENSIONS: tuple[str, ...] = (".goose", ".c", ".h")
+# Generated static C LUTs from tools/codegen/gen_registries.py (never hand-edited).
+LINE_CAP_EXEMPT_PREFIXES: tuple[str, ...] = ("src/native/data/",)
 PY_TEST_DIRS: tuple[str, ...] = (
     "tools/cli",
     "tools/codegen",
@@ -61,6 +65,7 @@ STANDALONE_GOOSE_TESTS: tuple[str, ...] = (
     "tests/test_area13_fx3_anim_meta.goose",
     "tests/test_area13_sounds_hud.goose",
     "tests/test_area14_crossplay.goose",
+    "tests/test_bedrock_subchunk_enc.goose",
     "tests/test_bp11_devices.goose",
     "tests/test_bp12_14_interact.goose",
     "tests/test_bp3_fire.goose",
@@ -70,6 +75,8 @@ STANDALONE_GOOSE_TESTS: tuple[str, ...] = (
     "tests/test_bp9_bp10_redstone.goose",
     "tests/test_door_parity.goose",
     "tests/test_fluid_parity.goose",
+    "tests/test_vitals_combat.goose",
+    "tests/test_w13_bl01_heightmap_cache.goose",
 )
 
 
@@ -133,12 +140,53 @@ def discover_standalone_goose_tests(
     return found
 
 
+def assemble_standalone_goose_steps(
+    cwd: Path,
+    check_only: bool = False,
+) -> list[StepSpec]:
+    """Assemble standalone tests/test_*.goose run or check steps."""
+    subcmd = "check" if check_only else "run"
+    prefix = "goose_check_standalone" if check_only else "goose_standalone"
+    timeout = 90 if check_only else 120
+    steps: list[StepSpec] = []
+    for rel_path in discover_standalone_goose_tests(cwd):
+        stem = Path(rel_path).stem
+        steps.append(
+            StepSpec(
+                f"{prefix}:{stem}",
+                ["goose", subcmd, rel_path],
+                timeout=timeout,
+            )
+        )
+    return steps
+
+
+def assemble_py_test_steps(
+    cwd: Path,
+    python_exe: str | None = None,
+) -> list[StepSpec]:
+    """Assemble unittest discovery steps across all 4 Python test directories."""
+    py = python_exe or sys.executable
+    steps: list[StepSpec] = []
+    for rel_dir, _ in discover_py_test_dirs(cwd):
+        full_dir = cwd / Path(*rel_dir.split("/"))
+        steps.append(
+            StepSpec(
+                f"py_tests:{rel_dir}",
+                [py, "-m", "unittest", "discover", "-s", str(full_dir), "-p", "test_*.py"],
+                timeout=180,
+            )
+        )
+    return steps
+
+
 def assemble_ci_steps(
     cwd: Path,
     out_bin: Path,
     python_exe: str | None = None,
     skip_py_tests: bool = False,
     skip_standalone_tests: bool = False,
+    skip_ownership_check: bool = False,
 ) -> list[StepSpec]:
     """Assemble the ordered list of CI verification commands for a repo or worktree."""
     py = python_exe or sys.executable
@@ -158,20 +206,12 @@ def assemble_ci_steps(
         StepSpec(
             "goose_build",
             ["goose", "build", "-o", str(out_bin), "livingworld.goose"],
-            timeout=240,
+            timeout=420,
         ),
     ]
 
     if not skip_standalone_tests:
-        for rel_path in discover_standalone_goose_tests(cwd):
-            stem = Path(rel_path).stem
-            steps.append(
-                StepSpec(
-                    f"goose_standalone:{stem}",
-                    ["goose", "run", rel_path],
-                    timeout=120,
-                )
-            )
+        steps.extend(assemble_standalone_goose_steps(cwd, check_only=False))
 
     gen_indexes_script = cwd / "tools" / "codegen" / "gen_indexes.py"
     gen_indexes_json = cwd / "tools" / "codegen" / "generated_module_index.json"
@@ -180,16 +220,17 @@ def assemble_ci_steps(
             StepSpec("gen_indexes_check", [py, str(gen_indexes_script), "--check"])
         )
 
-    if not skip_py_tests:
-        for rel_dir, _ in discover_py_test_dirs(cwd):
-            full_dir = cwd / Path(*rel_dir.split("/"))
-            steps.append(
-                StepSpec(
-                    f"py_tests:{rel_dir}",
-                    [py, "-m", "unittest", "discover", "-s", str(full_dir), "-p", "test_*.py"],
-                    timeout=180,
-                )
+    wp_status_script = cwd / "tools" / "cli" / "wp_status.py"
+    if not skip_ownership_check and wp_status_script.is_file():
+        steps.append(
+            StepSpec(
+                "ownership_check",
+                [py, str(wp_status_script), "--check-ownership"],
             )
+        )
+
+    if not skip_py_tests:
+        steps.extend(assemble_py_test_steps(cwd, python_exe=py))
 
     return steps
 
@@ -262,6 +303,62 @@ def check_old_versions(cwd: Path) -> dict:
     }
 
 
+def check_line_caps(
+    cwd: Path,
+    max_lines: int = LINE_CAP_MAX,
+    extensions: tuple[str, ...] = LINE_CAP_EXTENSIONS,
+    exempt_prefixes: tuple[str, ...] = LINE_CAP_EXEMPT_PREFIXES,
+) -> dict:
+    """Enforce the per-file line cap on hand-written .goose/.c/.h files under src/.
+
+    Generated static C LUTs under ``src/native/data/`` are exempt by default.
+    """
+    t0 = time.perf_counter()
+    src_dir = cwd / "src"
+    hits: list[str] = []
+    checked_files = 0
+    exempt_files = 0
+    max_seen_lines = 0
+    max_seen_file = ""
+
+    if src_dir.is_dir():
+        ext_set = {e.lower() for e in extensions}
+        for path in sorted(src_dir.rglob("*")):
+            if not path.is_file() or path.suffix.lower() not in ext_set:
+                continue
+            rel_posix = path.relative_to(cwd).as_posix()
+            if any(rel_posix.startswith(prefix) for prefix in exempt_prefixes):
+                exempt_files += 1
+                continue
+            try:
+                line_count = len(
+                    path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                )
+            except OSError:
+                continue
+            checked_files += 1
+            if line_count > max_seen_lines:
+                max_seen_lines = line_count
+                max_seen_file = rel_posix
+            if line_count > max_lines:
+                hits.append(
+                    f"{rel_posix}: {line_count} lines (exceeds {max_lines}-line cap)"
+                )
+
+    return {
+        "name": "line_cap_check",
+        "ok": len(hits) == 0,
+        "returncode": 0 if not hits else 1,
+        "duration_s": round(time.perf_counter() - t0, 3),
+        "max_lines": max_lines,
+        "checked_files": checked_files,
+        "exempt_files": exempt_files,
+        "max_seen_lines": max_seen_lines,
+        "max_seen_file": max_seen_file,
+        "hits": hits,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run LivingWorld-New CI verification gate.")
     parser.add_argument("--cwd", default=str(ROOT), help="Repo or worktree directory")
@@ -278,9 +375,41 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip standalone tests/test_*.goose suites",
     )
     parser.add_argument(
+        "--skip-ownership-check",
+        action="store_true",
+        help="Skip wp_status.py --check-ownership",
+    )
+    parser.add_argument(
+        "--max-lines",
+        type=int,
+        default=LINE_CAP_MAX,
+        help="Maximum line count for hand-written .goose/.c/.h files under src/",
+    )
+    parser.add_argument(
+        "--allow-line-cap",
+        action="store_true",
+        help="Do not fail on line cap check",
+    )
+    parser.add_argument(
         "--allow-old-versions",
         action="store_true",
         help="Do not fail on old-version grep",
+    )
+    only_group = parser.add_mutually_exclusive_group()
+    only_group.add_argument(
+        "--only-standalone-tests",
+        action="store_true",
+        help="Run only standalone tests/test_*.goose suites",
+    )
+    only_group.add_argument(
+        "--only-check-standalone-tests",
+        action="store_true",
+        help="Typecheck (goose check) only standalone tests/test_*.goose suites",
+    )
+    only_group.add_argument(
+        "--only-py-tests",
+        action="store_true",
+        help="Run only Python unittest discovery across tools/{cli,codegen,difftest,oracle}",
     )
     parser.add_argument("--json", action="store_true", help="Print JSON summary")
     args = parser.parse_args(argv)
@@ -295,35 +424,57 @@ def main(argv: list[str] | None = None) -> int:
         goose_home.mkdir(parents=True, exist_ok=True)
         env["GOOSE_HOME"] = str(goose_home)
 
-    with contextlib.ExitStack() as stack:
-        temp_dir: Path | None = None
-        if not args.out_bin:
-            temp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="lw_ci_build_")))
-        out_bin, used_temp_bin = resolve_out_bin(cwd, args.out_bin, temp_dir=temp_dir)
-        out_bin.parent.mkdir(parents=True, exist_ok=True)
+    subset_mode = (
+        args.only_standalone_tests
+        or args.only_check_standalone_tests
+        or args.only_py_tests
+    )
 
-        step_specs = assemble_ci_steps(
-            cwd=cwd,
-            out_bin=out_bin,
-            python_exe=sys.executable,
-            skip_py_tests=args.skip_py_tests,
-            skip_standalone_tests=args.skip_standalone_tests,
-        )
+    with contextlib.ExitStack() as stack:
+        out_bin: Path | None = None
+        used_temp_bin = False
+        if args.only_standalone_tests:
+            step_specs = assemble_standalone_goose_steps(cwd, check_only=False)
+        elif args.only_check_standalone_tests:
+            step_specs = assemble_standalone_goose_steps(cwd, check_only=True)
+        elif args.only_py_tests:
+            step_specs = assemble_py_test_steps(cwd, python_exe=sys.executable)
+        else:
+            temp_dir: Path | None = None
+            if not args.out_bin:
+                temp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="lw_ci_build_")))
+            out_bin, used_temp_bin = resolve_out_bin(cwd, args.out_bin, temp_dir=temp_dir)
+            out_bin.parent.mkdir(parents=True, exist_ok=True)
+            step_specs = assemble_ci_steps(
+                cwd=cwd,
+                out_bin=out_bin,
+                python_exe=sys.executable,
+                skip_py_tests=args.skip_py_tests,
+                skip_standalone_tests=args.skip_standalone_tests,
+                skip_ownership_check=args.skip_ownership_check,
+            )
+
         steps = [
             run_step(spec.name, spec.cmd, cwd, env, timeout=spec.timeout)
             for spec in step_specs
         ]
 
-        old_ver = check_old_versions(cwd)
-        if args.allow_old_versions:
-            old_ver["advisory_only"] = True
-        steps.append(old_ver)
+        if not subset_mode:
+            line_cap = check_line_caps(cwd, max_lines=args.max_lines)
+            if args.allow_line_cap:
+                line_cap["advisory_only"] = True
+            steps.append(line_cap)
 
-    all_ok = all(s["ok"] or s.get("advisory_only") for s in steps)
+            old_ver = check_old_versions(cwd)
+            if args.allow_old_versions:
+                old_ver["advisory_only"] = True
+            steps.append(old_ver)
+
+    all_ok = bool(steps) and all(s["ok"] or s.get("advisory_only") for s in steps)
     summary = {
         "ok": all_ok,
         "cwd": str(cwd),
-        "out_bin": str(out_bin),
+        "out_bin": str(out_bin) if out_bin is not None else "",
         "temp_out_bin": used_temp_bin,
         "steps": steps,
     }
