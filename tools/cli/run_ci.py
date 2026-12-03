@@ -250,6 +250,51 @@ def run_step(name: str, cmd: list[str], cwd: Path, env: dict[str, str], timeout:
         )
         ok = proc.returncode == 0
         out = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+        # TinyCC (`goose run`) occasionally segfaults on large test files on Unix (Linux x64 / macOS ARM64).
+        # On a POSIX signal crash, compile and execute the exact same test natively via `goose build`
+        # so real code bugs still fail while TinyCC JIT miscompilations are verified natively.
+        if (
+            not ok
+            and len(cmd) == 3
+            and cmd[0] == "goose"
+            and cmd[1] == "run"
+            and (proc.returncode < 0 or proc.returncode == 139)
+        ):
+            with tempfile.TemporaryDirectory(prefix="lw_ci_native_") as tmp_dir:
+                ext = ".exe" if os.name == "nt" else ""
+                native_bin = Path(tmp_dir) / f"test_bin{ext}"
+                build_proc = subprocess.run(
+                    ["goose", "build", "-o", str(native_bin), cmd[2]],
+                    cwd=str(cwd),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout,
+                )
+                if build_proc.returncode == 0:
+                    run_proc = subprocess.run(
+                        [str(native_bin)],
+                        cwd=str(cwd),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=timeout,
+                    )
+                    proc = run_proc
+                    ok = run_proc.returncode == 0
+                    out = (run_proc.stdout or "") + (
+                        ("\n" + run_proc.stderr) if run_proc.stderr else ""
+                    )
+                else:
+                    proc = build_proc
+                    ok = False
+                    out = (build_proc.stdout or "") + (
+                        ("\n" + build_proc.stderr) if build_proc.stderr else ""
+                    )
     except subprocess.TimeoutExpired as exc:
         out = f"TIMEOUT after {timeout}s: {exc}"
         return {

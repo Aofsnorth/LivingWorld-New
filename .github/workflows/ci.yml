@@ -425,7 +425,17 @@ jobs:
         run: python tools/codegen/gen_bedrock_cooldown_pack.py --download
 
       - name: Run master test suite
+        if: runner.os != 'macOS'
         run: goose run tests/run_tests.goose
+
+      - name: Run master test suite (macOS native build)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          goose build -o /tmp/livingworld_run_tests tests/run_tests.goose
+          /tmp/livingworld_run_tests
+          rm -f /tmp/livingworld_run_tests
 
       - name: Run all standalone Goose test suites
         run: python -X utf8 tools/cli/run_ci.py --only-standalone-tests
