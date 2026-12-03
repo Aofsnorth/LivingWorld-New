@@ -396,21 +396,22 @@ fn dispatch_world(
             set_i18n0(res, "commands.summon.success");
             return true;
         }
-        let sp_id, ok_mob = mob::resolve_species_from_name(args.tokens[1]);
-        if !ok_mob {
+        let vid, ok_ent = mob::resolve_vanilla_entity_id(args.tokens[1]);
+        if !ok_ent {
             res.ok = false;
             var err_buf: u8[>..] = [];
-            format(
-                err_buf,
-                "Unknown mob '",
-                args.tokens[1],
-                "'. Valid mobs: cow, pig, sheep, chicken, villager, wolf, horse, bee, iron_golem, zombie, skeleton, creeper, spider, enderman, slime, witch, blaze, ghast, phantom, drowned, husk, stray, bogged, wither_skeleton, cave_spider, magma_cube, piglin, zombified_piglin, zombie_villager",
-            );
+            format(err_buf, "Unknown entity '", args.tokens[1], "'");
             set_out(res, err_buf);
             return true;
         }
-        let short_name = mob::canonical_short_name(sp_id);
-        if w.difficulty <= 0 && mob::is_hostile_mob(sp_id) {
+        if !mob::is_vanilla_entity_summonable(vid) {
+            res.ok = false;
+            set_out(res, "Unable to summon entity");
+            set_i18n0(res, "commands.summon.failed");
+            return true;
+        }
+        let short_name = mob::vanilla_entity_short_name(vid);
+        if w.difficulty <= 0 && mob::is_vanilla_entity_hostile(vid) {
             res.ok = false;
             var pbuf: u8[>..] = [];
             format(pbuf, "Cannot summon hostile mob '", short_name, "' in Peaceful difficulty");
@@ -432,6 +433,7 @@ fn dispatch_world(
             sz = nz;
         }
         res.action = CommandActionKind.SummonMob;
+        res.arg_i32 = vid;
         res.fx = sx;
         res.fy = sy;
         res.fz = sz;

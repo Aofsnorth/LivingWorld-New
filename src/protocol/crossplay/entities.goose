@@ -35,8 +35,10 @@ fn sync_mobs(
         if m.alive {
             if !m.spawned_net {
                 java_packets::encode_spawn_mob(g_sync_jmob_wire, m);
-                java_packets::encode_mob_attributes(g_sync_jmob_wire, m);
-                java_packets::encode_rotate_head(g_sync_jmob_wire, m.entity_id, m.head_yaw);
+                if m.is_living {
+                    java_packets::encode_mob_attributes(g_sync_jmob_wire, m);
+                    java_packets::encode_rotate_head(g_sync_jmob_wire, m.entity_id, m.head_yaw);
+                }
                 let on_fire = m.fire_ticks > 0;
                 let ignited = m.fuse_progress > 0;
                 let angry = mob::is_mob_angry(m);
@@ -45,7 +47,11 @@ fn sync_mobs(
                 }
                 if has_bedrock {
                     var btype: u8[>..] = [];
-                    ensure_mc_prefix(mob::def_by_id(m.species).name, btype);
+                    if m.vanilla_entity_id >= 0 {
+                        ensure_mc_prefix(mob::vanilla_entity_short_name(m.vanilla_entity_id), btype);
+                    } else {
+                        ensure_mc_prefix(mob::def_by_id(m.species).name, btype);
+                    }
                     var bsp: u8[>..] = [];
                     bedrock_packets::encode_add_actor_mob(
                         bsp,

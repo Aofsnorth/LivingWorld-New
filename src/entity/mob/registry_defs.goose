@@ -244,6 +244,12 @@ fn def_by_id(species_id: u8) -> MobDef {
             hostile:    false, neutral: false, move_speed: 0.20, wander_speed: 0.20, chase_speed: 0.20,
             attack_dmg: 0.0, attack_range_sq: 100.0, attack_cooldown: 20, follow_range: 16.0, xp_drop: 0,
         },
+        MOB_VANILLA_GENERIC => MobDef {
+            species_id: MOB_VANILLA_GENERIC, name: "minecraft:marker", max_health: 20.0,
+            width:      0.6, height: 1.8, eye_height: 1.6,
+            hostile:    false, neutral: false, move_speed: 0.25, wander_speed: 0.20, chase_speed: 0.25,
+            attack_dmg: 0.0, attack_range_sq: 4.0, attack_cooldown: 20, follow_range: 16.0, xp_drop: 0,
+        },
         _ => MobDef {
             species_id: MOB_COW, name: "minecraft:cow", max_health: 10.0,
             width:      0.9, height: 1.4, eye_height: 1.05,
