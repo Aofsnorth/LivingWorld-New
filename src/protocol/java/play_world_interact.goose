@@ -311,7 +311,7 @@ fn handle_play_use_item_on_inner(
                 hunger::eat(pmgr.players[c.player_idx].hunger_state, fres.add_food, fres.add_saturation);
                 let _ = command::trigger_consume_food(command::g_advancements, pmgr.players[c.player_idx].username);
                 var hpkt: u8[>..] = [];
-                let p_f = pmgr.players[c.player_idx];
+                let p_f .= pmgr.players[c.player_idx];
                 java_packets::encode_set_health(hpkt, p_f.health, p_f.hunger_state.food, p_f.hunger_state.saturation);
                 send_conn(c, hpkt);
             }
@@ -345,7 +345,7 @@ fn handle_play_use_item_on_inner(
                         pmgr.players[c.player_idx].inventory[fslot].count--;
                         let rep_st = item::ItemStack { item_id: fres.replace_held_id, count: 1 };
                         if !player::give_item(pmgr.players[c.player_idx], rep_st) {
-                            let p_r = pmgr.players[c.player_idx];
+                            let p_r .= pmgr.players[c.player_idx];
                             let _ = drops::spawn(drop_store, p_r.x, p_r.y + 0.5, p_r.z, rep_st);
                         }
                     }

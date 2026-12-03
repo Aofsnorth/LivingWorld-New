@@ -99,7 +99,7 @@ fn handle_chest_container_click(
             if !item::is_empty(st) {
                 let dcnt: u8 = if button == 1 { st.count } else { 1 };
                 let dstack = item::ItemStack { item_id: st.item_id, count: dcnt, durability: st.durability };
-                let p = pmgr.players[c.player_idx];
+                let p .= pmgr.players[c.player_idx];
                 let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                 if dcnt >= st.count {
                     containers.chests[cidx].slots[slot] = item::empty_stack();
@@ -154,7 +154,7 @@ fn handle_chest_container_click(
             if !item::is_empty(st) {
                 let dcnt: u8 = if button == 1 { st.count } else { 1 };
                 let dstack = item::ItemStack { item_id: st.item_id, count: dcnt, durability: st.durability };
-                let p = pmgr.players[c.player_idx];
+                let p .= pmgr.players[c.player_idx];
                 let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                 if dcnt >= st.count {
                     pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
@@ -240,7 +240,7 @@ fn handle_furnace_container_click(
             } else if mode == CLICK_MODE_THROW {
                 let drop_cnt: u8 = if button == 1 || out_st.count <= 1 { out_st.count } else { 1 };
                 let dstack = item::ItemStack { item_id: out_st.item_id, count: drop_cnt, durability: out_st.durability };
-                let p = pmgr.players[c.player_idx];
+                let p .= pmgr.players[c.player_idx];
                 let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                 if drop_cnt >= out_st.count {
                     containers.furnaces[fidx].output = item::empty_stack();

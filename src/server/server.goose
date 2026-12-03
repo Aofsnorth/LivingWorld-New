@@ -295,7 +295,7 @@ fn run_loop(
             }
         }
         tick_once(rt, w, players, mobs, drop_store, containers, perms, java_srv);
-        let online = player::online_count(players);
+        let online = rt.last_online_count;
         if rt.bench_profile {
             print("LW_PROFILE tick=", rt.ticks_executed, " input=", rt.profile_ns[0], " scheduled=", rt.profile_ns[1],
                 " random=", rt.profile_ns[2], " players=", rt.profile_ns[3], " entities=", rt.profile_ns[4], " tail=", rt.profile_ns[5]);
@@ -319,9 +319,6 @@ fn run_loop(
             next_tick_ns += step_ns;
             let now_after = clock_ns();
             if now_after < next_tick_ns {
-                if java_srv.conns.len > 0 {
-                    java_proto::flush_all_tx(java_srv);
-                }
                 if max_ticks == 0 || rt.bench_metrics {
                     // Adaptive sub-tick network polling:
                     // - 2ms slices when players, Bedrock peers, or Java clients are active (keeps NetherNet
@@ -335,7 +332,9 @@ fn run_loop(
                         if rem_ms <= 0 { break; }
                         sleep_ms(if rem_ms > slice_ms { slice_ms } else { rem_ms });
                         if clock_ns() >= next_tick_ns { break; }
-                        bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
+                        if rt.bedrock_srv.peers.len > 0 {
+                            bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
+                        }
                         if java_srv.conns.len > 0 {
                             java_proto::flush_all_tx(java_srv);
                         }

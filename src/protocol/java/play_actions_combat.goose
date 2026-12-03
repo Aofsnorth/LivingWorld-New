@@ -22,6 +22,8 @@ import protocol.java.transport;
 import protocol.java.play_actions_quickmove;
 import protocol.java.play_world_items;
 
+var g_combat_pkt: u8[>..] = [];
+
 fn can_java_crit_hit(p: player::Player&, w: world::World&, cd_strength: f64) -> bool {
     if !combat::is_bedrock_mechanics() && cd_strength <= combat::ATTACK_COOLDOWN_CRIT_THRESHOLD {
         return false;
@@ -308,25 +310,23 @@ fn handle_java_use_item(
         let splash_item = item::id_by_name("minecraft:splash_potion");
         let linger_item = item::id_by_name("minecraft:lingering_potion");
         if held.item_id == pot_item {
-            let _ = player::apply_potion_effects(pmgr.players[c.player_idx], held.potion_id, false, false);
-            if pmgr.players[c.player_idx].gamemode != GM_CREATIVE {
+            let _ = player::apply_potion_effects(p, held.potion_id, false, false);
+            if p.gamemode != GM_CREATIVE {
                 let bottle_id = item::id_by_name("minecraft:glass_bottle");
-                if pmgr.players[c.player_idx].inventory[slot].count <= 1 {
-                    pmgr.players[c.player_idx].inventory[slot] = item::ItemStack { item_id: bottle_id, count: 1 };
+                if p.inventory[slot].count <= 1 {
+                    p.inventory[slot] = item::ItemStack { item_id: bottle_id, count: 1 };
                 } else {
-                    pmgr.players[c.player_idx].inventory[slot].count--;
-                    let _ = player::give_item(pmgr.players[c.player_idx], item::ItemStack { item_id: bottle_id, count: 1 });
+                    p.inventory[slot].count--;
+                    let _ = player::give_item(p, item::ItemStack { item_id: bottle_id, count: 1 });
                 }
-                sync_hotbar(c, pmgr.players[c.player_idx]);
+                sync_hotbar(c, p);
             }
-            var hpkt: u8[>..] = [];
-            let p = pmgr.players[c.player_idx];
-            java_packets::encode_set_health(hpkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
-            send_conn(c, hpkt);
+            g_combat_pkt.clear();
+            java_packets::encode_set_health(g_combat_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+            send_conn(c, g_combat_pkt);
             return;
         }
         if held.item_id == splash_item || held.item_id == linger_item {
-            let p = pmgr.players[c.player_idx];
             let _ = combat_sim::spawn_thrown_potion(
                 combat_sim::g_projectiles,
                 p.entity_id,
@@ -338,14 +338,14 @@ fn handle_java_use_item(
                 held.potion_id,
                 held.item_id == linger_item,
             );
-            if pmgr.players[c.player_idx].gamemode != GM_CREATIVE {
-                if pmgr.players[c.player_idx].inventory[slot].count <= 1 {
-                    pmgr.players[c.player_idx].inventory[slot] = item::empty_stack();
-                    pmgr.players[c.player_idx].attack_ticks = 0;
+            if p.gamemode != GM_CREATIVE {
+                if p.inventory[slot].count <= 1 {
+                    p.inventory[slot] = item::empty_stack();
+                    p.attack_ticks = 0;
                 } else {
-                    pmgr.players[c.player_idx].inventory[slot].count--;
+                    p.inventory[slot].count--;
                 }
-                sync_hotbar(c, pmgr.players[c.player_idx]);
+                sync_hotbar(c, p);
             }
             return;
         }
@@ -365,9 +365,9 @@ fn handle_java_use_item(
                 }
                 sync_hotbar(c, p);
             }
-            var hpkt: u8[>..] = [];
-            java_packets::encode_set_health(hpkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
-            send_conn(c, hpkt);
+            g_combat_pkt.clear();
+            java_packets::encode_set_health(g_combat_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+            send_conn(c, g_combat_pkt);
         }
     }
 }
@@ -382,7 +382,7 @@ fn handle_java_punch(s: Server&, c: JavaConn&, payload: const u8[:], pmgr: playe
     let p .= pmgr.players[pidx];
     p.attack_ticks = 0;
     p.pending_swing = true;
-    var anim: u8[>..] = [];
-    java_packets::encode_entity_animation(anim, p.entity_id, ANIM_SWING_MAIN_HAND);
-    broadcast_play_except(s, c.fd, anim);
+    g_combat_pkt.clear();
+    java_packets::encode_entity_animation(g_combat_pkt, p.entity_id, ANIM_SWING_MAIN_HAND);
+    broadcast_play_except(s, c.fd, g_combat_pkt);
 }

@@ -230,18 +230,28 @@ fn tick_boss_raid_and_spawners(
     java_srv:   java_proto::Server&,
     has_online: bool,
 ) {
+    let has_active_boss = (st.has_dragon && st.dragon.alive) || (st.has_wither && st.wither.alive);
+    let run_spawners = has_online && rt.cfg.world.spawn_mobs;
+    let need_bars = st.has_dragon || st.dragon_bar_added || st.has_wither || st.wither_bar_added || st.raid_bar_added || st.raid_mgr.raids.len > 0;
+    let need_villagers = mobs.mobs.len > 0 && (!command::g_gamerules.disable_raids || st.raid_mgr.raids.len > 0 || run_spawners);
+    if !has_active_boss && !need_bars && !run_spawners && !need_villagers && st.raid_mgr.raids.len == 0 {
+        return;
+    }
+
     // Locate first online player (for boss targeting & world spawners) and count alive villagers.
     var has_target = false;
     var tx: f64 = 0.0;
     var ty: f64 = 64.0;
     var tz: f64 = 0.0;
-    for &p in players.players {
-        if p.online && p.alive {
-            has_target = true;
-            tx = p.x;
-            ty = p.y;
-            tz = p.z;
-            break;
+    if has_active_boss || run_spawners {
+        for &p in players.players {
+            if p.online && p.alive {
+                has_target = true;
+                tx = p.x;
+                ty = p.y;
+                tz = p.z;
+                break;
+            }
         }
     }
 
@@ -249,14 +259,16 @@ fn tick_boss_raid_and_spawners(
     var vx:           f64 = 0.0;
     var vy:           f64 = 64.0;
     var vz:           f64 = 0.0;
-    for &m in mobs.mobs {
-        if m.alive && m.species == mob::MOB_VILLAGER {
-            if villager_cnt == 0 {
-                vx = m.x;
-                vy = m.y;
-                vz = m.z;
+    if need_villagers {
+        for &m in mobs.mobs {
+            if m.alive && m.species == mob::MOB_VILLAGER {
+                if villager_cnt == 0 {
+                    vx = m.x;
+                    vy = m.y;
+                    vz = m.z;
+                }
+                villager_cnt++;
             }
-            villager_cnt++;
         }
     }
 
@@ -299,7 +311,7 @@ fn tick_boss_raid_and_spawners(
     }
 
     // 3. Sync Boss & Raid boss bars to Java (9) & Bedrock (0x4A).
-    if has_online || st.dragon_bar_added || st.wither_bar_added || st.raid_bar_added {
+    if need_bars && (has_online || st.dragon_bar_added || st.wither_bar_added || st.raid_bar_added) {
         sync_boss_and_raid_bars(st, java_srv, rt.bedrock_srv);
     }
 

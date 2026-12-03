@@ -266,8 +266,8 @@ fn handle_java_chat_cmd(
         }
     }
     if pmgr.players[c.player_idx].x != prev_x || pmgr.players[c.player_idx].y != prev_y || pmgr.players[c.player_idx].z != prev_z {
-        let p = pmgr.players[c.player_idx];
-        player::mark_server_teleport(pmgr.players[c.player_idx], p.x, p.y, p.z, TP_GRACE_NS_COMMAND);
+        let p .= pmgr.players[c.player_idx];
+        player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_COMMAND);
         var tp_pkt: u8[>..] = [];
         java_packets::encode_sync_player_pos(tp_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_COMMAND);
         send_conn(c, tp_pkt);
@@ -336,7 +336,7 @@ fn handle_java_chat_cmd(
             PrivateMessage => {
                 let tidx = player::find_by_name(pmgr, res.target_name);
                 if tidx >= 0 && pmgr.players[tidx].online {
-                    let tp = pmgr.players[tidx];
+                    let tp .= pmgr.players[tidx];
                     match tp.edition {
                         Java => {
                             var pm_pkt: u8[>..] = [];
@@ -360,7 +360,7 @@ fn handle_java_chat_cmd(
                 }
             },
             XpChange => {
-                let xp_p = pmgr.players[c.player_idx];
+                let xp_p .= pmgr.players[c.player_idx];
                 var xp_pkt: u8[>..] = [];
                 java_packets::encode_set_experience(xp_pkt, xp_p.xp_state.progress, xp_p.xp_state.level, xp_p.xp_state.total_xp);
                 send_conn(c, xp_pkt);
@@ -379,7 +379,7 @@ fn handle_java_chat_cmd(
             OpChange => {
                 let tidx = player::find_by_name(pmgr, res.target_name);
                 if tidx >= 0 && pmgr.players[tidx].online {
-                    let tp = pmgr.players[tidx];
+                    let tp .= pmgr.players[tidx];
                     let lvl: u8 = if res.arg_i32 < 0 { 0 } else if res.arg_i32 > 4 { 4 } else { res.arg_i32 as u8 };
                     let is_op = lvl > 0;
                     let msg: const u8[:] = if res.extra_text.len > 0 {
@@ -444,7 +444,7 @@ fn handle_java_chat_cmd(
             } else if ev.target.len > 0 {
                 let tidx = player::find_by_name(pmgr, ev.target);
                 if tidx >= 0 && pmgr.players[tidx].online {
-                    let tp = pmgr.players[tidx];
+                    let tp .= pmgr.players[tidx];
                     let delivery = sound::resolve_playsound_delivery(ev.x, ev.y, ev.z, tp.x, tp.y, tp.z, ev.volume, ev.min_volume);
                     if delivery.audible {
                         var spkt: u8[>..] = [];
@@ -470,7 +470,7 @@ fn handle_java_chat_cmd(
             } else {
                 for &tc in s.conns {
                     if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx >= 0 && tc.player_idx < pmgr.players.len {
-                        let tp = pmgr.players[tc.player_idx];
+                        let tp .= pmgr.players[tc.player_idx];
                         let delivery = sound::resolve_playsound_delivery(ev.x, ev.y, ev.z, tp.x, tp.y, tp.z, ev.volume, ev.min_volume);
                         if delivery.audible {
                             var spkt: u8[>..] = [];
