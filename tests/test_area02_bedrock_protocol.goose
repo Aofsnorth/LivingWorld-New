@@ -11,6 +11,8 @@ import lw.entity.mob;
 import lw.entity.drops;
 import lw.gameplay.permission;
 import lw.gameplay.container;
+import lw.gameplay.item;
+import lw.core.version;
 import lw.core.auth;
 import lw.protocol.codec;
 import lw.protocol.blockconv;
@@ -2513,7 +2515,117 @@ fn run_all() {
     test_w13_bs07_entity_motion_attrs_2225_schemas();
     test_w13_bs07_containers_abilities_misc_2225_schemas();
     test_w13b_02_bs07_wire_drift_fixes();
+    test_w17_t05_icr_bs07_04_fixes();
     print("[PASS] test_area02_bedrock_protocol");
+}
+
+fn test_w17_t05_icr_bs07_04_fixes() {
+    // 1. ICR-BS07-04 Fix 1: encode_change_dimension_ack (PlayerAction 0x24) encodes
+    //    BlockPosition (3x ZigZag32) + ResultPos (3x ZigZag32) + Face (ZigZag32) with exact EOF.
+    var ack_batch: u8[>..] = [];
+    bedrock_proto::encode_change_dimension_ack(ack_batch, 42);
+    var ack_body: u8[>..] = [];
+    unwrap_body(ack_batch, bedrock_packets::PK_PLAYER_ACTION, ack_body);
+    var off: i64 = 0;
+    let rid, n_rid, ok_rid = codec::read_i64(ack_body, off);
+    assert(ok_rid && rid == 42);
+    off += n_rid;
+    let act, n_act, ok_act = codec::read_zigzag32(ack_body, off);
+    assert(ok_act && act == bedrock_packets::PLAYER_ACTION_CHANGE_DIMENSION_ACK);
+    off += n_act;
+    // 7 consecutive ZigZag32(0) fields: BlockPos(x,y,z), ResultPos(x,y,z), Face
+    for _ in 7 {
+        let zval, nz, okz = codec::read_zigzag32(ack_body, off);
+        assert(okz && zval == 0 && nz == 1);
+        off += nz;
+    }
+    assert(off == ack_body.len);
+    let d_act, d_bx, d_by, d_bz, d_ok = bedrock_packets::decode_player_action(ack_body);
+    assert(d_ok && d_act == bedrock_packets::PLAYER_ACTION_CHANGE_DIMENSION_ACK && d_bx == 0 && d_by == 0 && d_bz == 0);
+
+    // 2. ICR-BS07-04 Fix 2: handle_request_chunk_radius parses #0 ChunkRadius (ZigZag32)
+    //    + #1 MaxChunkRadius (u8) + exact EOF (with legacy 1-field fallback).
+    var srv = bedrock_proto::Server { view_dist: 8 };
+    srv.peers.push(bedrock_proto::BedrockPeer {
+        host:                "127.0.0.1",
+        port:                27510,
+        view_dist:           0,
+        start_game_sent:     true,
+        initial_radius_sent: true,
+        player_idx:          -1,
+        active:              true,
+    });
+    var w = world::World {};
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+
+    // 2a. Valid 2-field Protocol 2225 payload (ChunkRadius=6, MaxChunkRadius=8)
+    var rcr_2f: u8[>..] = [];
+    codec::write_zigzag32(rcr_2f, 6);
+    rcr_2f.push(8);
+    bedrock_proto::handle_request_chunk_radius(srv, 0, rcr_2f, w, pmgr, perms, drop_store, mobs);
+    assert(srv.peers[0].view_dist == 6);
+
+    // 2b. Client MaxChunkRadius (3) caps negotiated radius below server view_dist (8)
+    var rcr_cap: u8[>..] = [];
+    codec::write_zigzag32(rcr_cap, 3);
+    rcr_cap.push(3);
+    bedrock_proto::handle_request_chunk_radius(srv, 0, rcr_cap, w, pmgr, perms, drop_store, mobs);
+    assert(srv.peers[0].view_dist == 3);
+
+    // 2c. Request exceeding client MaxChunkRadius (req=7, max=3) clamps to <= 3
+    var rcr_over: u8[>..] = [];
+    codec::write_zigzag32(rcr_over, 7);
+    rcr_over.push(3);
+    bedrock_proto::handle_request_chunk_radius(srv, 0, rcr_over, w, pmgr, perms, drop_store, mobs);
+    assert(srv.peers[0].view_dist == 3);
+
+    // 2d. Legacy 1-field fallback (ChunkRadius=5, exact EOF)
+    var rcr_legacy: u8[>..] = [];
+    codec::write_zigzag32(rcr_legacy, 5);
+    bedrock_proto::handle_request_chunk_radius(srv, 0, rcr_legacy, w, pmgr, perms, drop_store, mobs);
+    assert(srv.peers[0].view_dist == 5);
+
+    // 2e. Strict EOF rejects trailing bytes without mutating view_dist
+    var rcr_trail: u8[>..] = [];
+    codec::write_zigzag32(rcr_trail, 6);
+    rcr_trail.push(8);
+    rcr_trail.push(0xFF);
+    bedrock_proto::handle_request_chunk_radius(srv, 0, rcr_trail, w, pmgr, perms, drop_store, mobs);
+    assert(srv.peers[0].view_dist == 5);
+
+    // 2f. Empty payload rejected without mutating view_dist
+    var rcr_empty: u8[>..] = [];
+    bedrock_proto::handle_request_chunk_radius(srv, 0, rcr_empty, w, pmgr, perms, drop_store, mobs);
+    assert(srv.peers[0].view_dist == 5);
+
+    // 3. ICR-BS07-04 Fix 3: handle_bedrock_break_action ignores PLAYER_ACTION_DROP_ITEM (4);
+    //    Bedrock item drops are handled solely through InventoryTransaction (0x1E).
+    var containers = container::Store {};
+    let pidx = player::spawn_player(pmgr, "DropAudit", version::Edition.Bedrock, 0.5, 64.0, 0.5, 0);
+    srv.peers[0].player_idx = pidx;
+    srv.peers[0].entity_id = pmgr.players[pidx].entity_id;
+    pmgr.players[pidx].selected_slot = 0;
+    pmgr.players[pidx].inventory[0] = item::ItemStack { item_id: 1, count: 16 };
+    bedrock_proto::handle_bedrock_break_action(
+        srv,
+        0,
+        pidx,
+        bedrock_packets::PLAYER_ACTION_DROP_ITEM,
+        0,
+        64,
+        0,
+        1,
+        w,
+        pmgr,
+        perms,
+        drop_store,
+        containers,
+    );
+    assert(pmgr.players[pidx].inventory[0].item_id == 1 && pmgr.players[pidx].inventory[0].count == 16);
+    assert(drop_store.items.len == 0);
 }
 
 fn main() {
