@@ -51,8 +51,12 @@ fn tick_once(
     if resourcepack::g_pack_http_fd >= 0 {
         resourcepack::poll_pack_http();
     }
-    if rt.bedrock_srv.udp_fd >= 0 && (rt.bedrock_srv.peers.len > 0 || (rt.ticks_executed % BEDROCK_IDLE_POLL_PERIOD) == 0) {
-        bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
+    if rt.bedrock_srv.udp_fd >= 0 {
+        if rt.bedrock_srv.peers.len > 0 || (rt.ticks_executed % BEDROCK_IDLE_POLL_PERIOD) == 0 {
+            bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
+        } else {
+            bedrock_proto::poll_nethernet_http(rt.bedrock_srv, players);
+        }
     }
 
     let sim_paused = world::is_simulation_paused(w);
