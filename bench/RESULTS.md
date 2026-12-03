@@ -1,5 +1,20 @@
 # Benchmark results
 
+## 2026-12-03 — Wave 15 Exclusive-Slot Benchmark (`staging/w8-batch1` @ `30d9805`, 8/8 W15 WPs + Async SteelMC Offload Merged)
+
+Measured in exclusive host slot (`--execution-slot exclusive`, `0` competing workers, `livingworld.exe` SHA-256 `a7c8d4fc76429ce8a342c7ae31e9ec9b0f71b801920f3a58d3af0ca6682a8f52`, Windows 11 AMD64 Ryzen 7 7435HS 16 logical cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/tmp/excl_30d9805/{idle,bots20_clean,bots100,bots300,world_io}.json`.
+
+| Scenario | Ticks | Mean MSPT (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | TPS | Ticks >50 ms | Peak RSS (MiB) | Extra Metrics |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `idle` | 250 | **0.0709** | 0.0679 | 0.0990 | 0.1181 | 0.1706 | 19.9999 | 0 | **9.45** | >110× lower RSS than Java `26.3` (`1,124.91 MiB`) |
+| `bots20` | 250 | **0.6649** | **0.6258** | 0.9368 | **1.0211** | **1.1626** | 19.9976 | 0 | **16.21** | Mean `-5.7%` / p50 `-11.3%` / max `-8.2%` vs W13 (`9dd04e4`); beats Java `26.3` p99 (`1.2 ms`), startup `31.64 ms` (`16.3×` faster), `66.9×` lower RSS; dispatch lag `0.637 ms` |
+| `bots100` | 250 | **11.4151** | 11.3229 | 13.0732 | 14.0327 | 19.8874 | 20.0103 | 0 | **33.29** | 100 live moving bots; join p50 `680.1 ms` / p95 `1,092.1 ms` |
+| `bots300` | 250 | **21.4675** | **21.0882** | **26.7066** | **30.7881** | **33.9557** | **20.0002** | **0** | **73.40** | **FIRST EXCLUSIVE `bots300` PASS** (`300/300` live moving bots at `20.00 TPS`, max `33.96 ms` < 50 ms budget, join p50 `1,831.7 ms`, `W15-PF03` multi-worker dispatch) |
+| `world_io` | 200 | **0.0607** | 0.0579 | 0.0872 | 0.0925 | 0.1044 | 19.9992 | 0 | **9.36** | Persistence enabled; `0` ticks >50 ms |
+
+- **Background SteelMC Offload (`e501f82`)**: Offloaded `lw_steel_async_submit` / `lw_steel_async_poll` onto a dedicated 8 MiB worker thread in `src/native/lw_steel_bridge.c` + `src/world/terrain/async_gen.goose`, cutting `chunkgen` Phase-5 `tail` spikes from `30–227 ms` down to `< 6 ms` (`0.02–6.05 ms`); a residual Phase-0 `input` spike on tick 33 (`chunkgen` +16 blocks/tick sprint) remains open for targeted profiling.
+- **1-Hour Multi-Bot Soak (`D8`)**: Launched on `30d9805` (`bench_soak.py --duration-sec 3600 --bots 4 --port 29600 --out .cache/soak-1h-30d9805.json`); results will be appended upon completion.
+
 ## 2026-12-03 — Wave 14 Deterministic Proxy Suite & Post-`6620bbf` Rebase Perf Proxies (`staging/w8-batch1` @ `580053d`, 61/61 W13 + 6/6 W14 Merged)
 
 > **Measurement Policy (`docs/SUBAGENT_RULES.md` §3)**: The table below records **deterministic proxies** (compiler BCE counts, chunk/packet wire sizes, scratch allocations, and synthetic loss/fuzz harnesses) from `W14-V02` (`8e59ada` on `6620bbf`) and the post-`6620bbf` Wave 13 perf/payload rebases merged up to `580053d`. They are **not** new exclusive-slot MSPT or RSS runs. The latest exclusive-slot `bench_mspt.py` baseline remains **`9dd04e4`** (recorded directly below).
