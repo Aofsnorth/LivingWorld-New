@@ -28,6 +28,7 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         if is_any_plank(c[0]) { return wood_variant_stack(c[0], true, "_button", 1); }
         if c[0] == item::ITEM_STONE { return stack_named("minecraft:stone_button", 1); }
         if is_named(c[0], "minecraft:sugar_cane") { return stack_named("minecraft:sugar", 1); }
+        if is_named(c[0], "minecraft:honey_bottle") { return stack_named("minecraft:sugar", 3); }
         if is_named(c[0], "minecraft:bone") { return stack_named("minecraft:bone_meal", 3); }
         if is_named(c[0], "minecraft:blaze_rod") { return stack_named("minecraft:blaze_powder", 2); }
     }
@@ -85,6 +86,9 @@ fn match_grid(grid: const u16[:], width: i32, height: i32) -> item::ItemStack {
         }
         if is_named(c[0], "minecraft:snowball") && c[1] == c[0] && c[2] == c[0] && c[3] == c[0] {
             return stack_named("minecraft:snow_block", 1);
+        }
+        if is_named(c[0], "minecraft:honey_bottle") && c[1] == c[0] && c[2] == c[0] && c[3] == c[0] {
+            return stack_named("minecraft:honey_block", 1);
         }
         if is_named(c[0], "minecraft:clay_ball") && c[1] == c[0] && c[2] == c[0] && c[3] == c[0] {
             return stack_named("minecraft:clay", 1);
@@ -448,8 +452,14 @@ fn craft_once(grid: item::ItemStack[:], width: i32, height: i32) -> item::ItemSt
     let total = (width as i64) * height;
     for i in total {
         if !item::is_empty(grid[i]) {
+            let consumed_id = grid[i].item_id;
             if grid[i].count <= 1 {
-                grid[i] = item::empty_stack();
+                let rem = crafting_remaining_item(consumed_id);
+                grid[i] = if rem != item::ITEM_AIR {
+                    item::ItemStack { item_id: rem, count: 1 }
+                } else {
+                    item::empty_stack()
+                };
             } else {
                 grid[i].count--;
             }

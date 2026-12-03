@@ -506,7 +506,16 @@ fn tick_brewing_stand(b: BrewingStandData&) -> bool {
         if ok { b.bottles[i] = next; }
     }
     if b.ingredient.count <= 1 {
-        b.ingredient = item::empty_stack();
+        if is_named(ing, "minecraft:dragon_breath") {
+            let gb = item::id_by_name("minecraft:glass_bottle");
+            b.ingredient = if gb != item::ITEM_AIR {
+                item::ItemStack { item_id: gb, count: 1 }
+            } else {
+                item::empty_stack()
+            };
+        } else {
+            b.ingredient = item::empty_stack();
+        }
     } else {
         b.ingredient.count--;
     }
