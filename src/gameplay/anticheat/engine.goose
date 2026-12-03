@@ -292,6 +292,19 @@ fn check_player_move_dt(
     var eff_dt = dt;
     if eff_dt < 0.05 { eff_dt = 0.05; }
     if eff_dt > 1.00 { eff_dt = 1.00; }
+    // Fast path: legal horizontal speed produces zero Speed & Timer violations
+    // (ev.dt == ev.real_dt => timer ratio == 1.0 <= TIMER_MAX_RATIO), so skip
+    // PlayerCtx construction, O(N) slot scan, and sqrt. Strict `<` preserves
+    // boundary and NaN behavior identically to inspect_speed_scaled.
+    let dx = tx - fx;
+    let dz = tz - fz;
+    let dy = ty - fy;
+    let mult = if speed_mult > 1.0 { speed_mult } else { 1.0 };
+    let base_limit = if sprinting || !on_ground || dy > 0.05 { 13.5 } else { 8.5 };
+    let max_dist = base_limit * mult * eff_dt;
+    if dx * dx + dz * dz < max_dist * max_dist {
+        return true;
+    }
     let ctx = make_ctx(key, fx, fy, fz, yaw, pitch, sprinting, on_ground, exempt);
     var ev = MoveEvent {
         from:    Vec3 { x: fx, y: fy, z: fz },

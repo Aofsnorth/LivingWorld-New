@@ -306,13 +306,27 @@ fn validate_java_move(
             let real_dt = ((now_ns - p.last_move_ns) as f64) / 1000000000.0;
             if real_dt > move_dt { move_dt = real_dt; }
         }
-        let ac_mult = player::movement_anticheat_mult(p, w);
-        if !anticheat::check_player_move_dt(p.username, p.x, p.y, p.z, nx, ny, nz, yaw, pitch, p.sprinting, p.on_ground && on_ground, false, move_dt, ac_mult) {
-            player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
-            g_pw_pkt.clear();
-            java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
-            send_conn(c, g_pw_pkt);
-            return false;
+        // Fast path: movement_anticheat_mult >= 1.0, so any move strictly within
+        // the base legal speed envelope (1.0x) cannot trigger a Speed violation.
+        // Skipping movement_anticheat_mult avoids per-packet status-effect scans
+        // and ice-block chunk lookups on 20 Hz movement.
+        let adx = nx - p.x;
+        let adz = nz - p.z;
+        let ady = ny - p.y;
+        let ac_on_ground = p.on_ground && on_ground;
+        var eff_dt = move_dt;
+        if eff_dt > 1.00 { eff_dt = 1.00; }
+        let base_limit = if p.sprinting || !ac_on_ground || ady > 0.05 { 13.5 } else { 8.5 };
+        let base_dist = base_limit * eff_dt;
+        if !(adx * adx + adz * adz < base_dist * base_dist) {
+            let ac_mult = player::movement_anticheat_mult(p, w);
+            if !anticheat::check_player_move_dt(p.username, p.x, p.y, p.z, nx, ny, nz, yaw, pitch, p.sprinting, ac_on_ground, false, move_dt, ac_mult) {
+                player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_SNAPBACK);
+                g_pw_pkt.clear();
+                java_packets::encode_sync_player_pos(g_pw_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_SNAPBACK);
+                send_conn(c, g_pw_pkt);
+                return false;
+            }
         }
     }
     p.last_move_ns = now_ns;

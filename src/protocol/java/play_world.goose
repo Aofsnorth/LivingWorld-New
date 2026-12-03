@@ -105,10 +105,7 @@ fn handle_play_world(
             } else {
                 p.on_ground = on_ground;
             }
-            g_pw_pkt.clear();
-            java_packets::encode_move_entity_rot(g_pw_pkt, eid, yaw, pitch, on_ground);
-            java_packets::encode_rotate_head(g_pw_pkt, eid, yaw);
-            broadcast_play_except(s, c.fd, g_pw_pkt);
+            broadcast_move_rot_fast(s, c.fd, eid, yaw, pitch, on_ground);
         }
     } else if pid == java_packets::SB_PLAY_MOVE_STATUS {
         let og, ok = java_packets::decode_move_status(payload);
