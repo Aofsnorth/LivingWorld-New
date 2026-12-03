@@ -466,10 +466,33 @@ fn dispatch_parity_player(
         if hand != "mainhand" && hand != "offhand" {
             return fail_cmd(res, "Expected 'mainhand' or 'offhand' in /swing");
         }
+        var dur:      i32      = 6;
+        var anim_buf: u8[..32] = "";
+        if nargs >= 3 {
+            let d_val, ok_d = parse_strict_i64(args.tokens[3]);
+            if ok_d {
+                if d_val < 1 || d_val > 1000 {
+                    return fail_cmd(res, "Invalid duration in /swing (1..1000)");
+                }
+                dur = d_val as i32;
+                if nargs >= 4 { copy_p32(anim_buf, args.tokens[4]); }
+            } else {
+                copy_p32(anim_buf, args.tokens[3]);
+                if nargs >= 4 {
+                    let d2, ok_d2 = parse_strict_i64(args.tokens[4]);
+                    if !ok_d2 || d2 < 1 || d2 > 1000 {
+                        return fail_cmd(res, "Invalid duration in /swing (1..1000)");
+                    }
+                    dur = d2 as i32;
+                }
+            }
+        }
+        // Java 26.3: /swing triggers arm animation without resetting attack cooldown.
         for tidx in targets.indices {
-            var ev = SwingCmdEvent {};
+            var ev = SwingCmdEvent { duration_ticks: dur };
             copy_p32(ev.target, pmgr.players[tidx].username);
             copy_p16(ev.hand, hand);
+            if anim_buf.len > 0 { copy_p32(ev.animation, anim_buf); }
             g_parity_store.swing_events.push(ev);
         }
         res.arg_i32 = targets.indices.len as i32;

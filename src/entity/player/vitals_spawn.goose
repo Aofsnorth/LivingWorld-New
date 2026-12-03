@@ -22,8 +22,8 @@ fn is_bed_block(id: u16) -> bool {
 }
 
 // Vanilla 26.3 bed / straw_bed sleep interaction:
-// Always sets the player's respawn point; enters sleep when night/storm & alive & non-spectator,
-// incrementing the Java 26.3 `times_slept_in_straw_bed` stat when sleeping in a straw_bed.
+// Regular beds set respawn point; Java 26.3 straw_bed sleeps without setting spawn point
+// while incrementing `times_slept_in_straw_bed`.
 fn start_sleep(
     p:                 Player&,
     bed_x:             i32,
@@ -33,16 +33,18 @@ fn start_sleep(
     is_night_or_storm: bool,
 ) -> bool {
     if !is_bed_block(block_id) { return false; }
-    p.has_respawn_point = true;
-    p.respawn_x = bed_x + 0.5;
-    p.respawn_y = bed_y + 1.0;
-    p.respawn_z = bed_z + 0.5;
+    let is_straw = is_straw_bed_block(block_id);
+    if !is_straw {
+        p.has_respawn_point = true;
+        p.respawn_x = bed_x + 0.5;
+        p.respawn_y = bed_y + 1.0;
+        p.respawn_z = bed_z + 0.5;
+    }
     if !p.alive || p.gamemode == 3 || !is_night_or_storm {
         return false;
     }
     p.sleeping = true;
     p.sleep_ticks = 0;
-    let is_straw = is_straw_bed_block(block_id);
     p.sleeping_in_straw_bed = is_straw;
     if is_straw {
         p.times_slept_in_straw_bed++;
