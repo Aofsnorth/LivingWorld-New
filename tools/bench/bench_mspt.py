@@ -35,6 +35,7 @@ from pathlib import Path
 import platform
 import queue
 import re
+import select
 import selectors
 import socket
 import statistics
@@ -977,30 +978,103 @@ class ScheduledJavaBot(Java263Bot):
         self.tx_bytes = 0
         self.rx_packets = 0
         self.rx_bytes = 0
+        self._rx_off = 0
+        self._rx_yielded = False
         super().__init__(*args, **kwargs)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        try:
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
+        except OSError:
+            pass
 
     def net_snapshot(self) -> dict[str, int]:
-        with self.net_lock:
-            return {
-                "tx_packets": self.tx_packets,
-                "tx_bytes": self.tx_bytes,
-                "rx_packets": self.rx_packets,
-                "rx_bytes": self.rx_bytes,
-            }
+        return {
+            "tx_packets": self.tx_packets,
+            "tx_bytes": self.tx_bytes,
+            "rx_packets": self.rx_packets,
+            "rx_bytes": self.rx_bytes,
+        }
+
+    @staticmethod
+    def encode_move_coalesced_wire(x: float, y: float, z: float, on_ground: bool = True,
+                                   compression_threshold: int = -1) -> bytes:
+        """Encode MovePlayerPos (0x1E) + ClientTickEnd (0x0D) into one coalesced wire buffer."""
+        flags = 1 if on_ground else 0
+        payload = struct.pack(">dddB", x, y, z, flags)
+        if compression_threshold < 0:
+            return b"\x1a\x1e" + payload + b"\x01\x0d"
+        move_inner = b"\x1e" + payload
+        if len(move_inner) >= compression_threshold:
+            move_frame = encode_varint(len(move_inner)) + zlib.compress(move_inner)
+        else:
+            move_frame = b"\x00" + move_inner
+        move_wire = encode_varint(len(move_frame)) + move_frame
+        tick_inner = b"\x0d"
+        if 1 >= compression_threshold:
+            tick_frame = b"\x01" + zlib.compress(tick_inner)
+        else:
+            tick_frame = b"\x00\x0d"
+        tick_wire = encode_varint(len(tick_frame)) + tick_frame
+        return move_wire + tick_wire
 
     def _send_all_nonblocking_safe(self, data: bytes):
         view = memoryview(data)
         total = len(data)
         sent = 0
+        sock = self.sock
+        send_fn = sock.send
         while sent < total:
             try:
-                n = self.sock.send(view[sent:])
+                n = send_fn(view[sent:])
                 if n <= 0:
                     raise EOFError("Socket closed during send")
                 sent += n
             except BlockingIOError:
-                time.sleep(0.0002)
+                select.select([], [sock], [], 0.001)
+
+    def send_wire_nonblocking_try(self, wire: bytes, packet_count: int = 2) -> memoryview | None:
+        """Attempt one non-blocking write of pre-encoded wire bytes.
+
+        Returns None when the full buffer is sent, or a remaining memoryview if the socket
+        accepted a partial write or raised BlockingIOError so a batched dispatcher can retry
+        without sleeping inside the per-bot loop.
+        """
+        with self.send_lock:
+            sock = self.sock
+            send_fn = getattr(sock, "send", None)
+            if send_fn is None:
+                sock.sendall(wire)
+                self.tx_packets += packet_count
+                self.tx_bytes += len(wire)
+                return None
+            total = len(wire)
+            try:
+                n = send_fn(wire)
+            except BlockingIOError:
+                return memoryview(wire)
+            if n <= 0:
+                raise EOFError("Socket closed during send")
+            if n == total:
+                self.tx_packets += packet_count
+                self.tx_bytes += total
+                return None
+            return memoryview(wire)[n:]
+
+    def send_wire_remaining_try(self, rem: memoryview, total_len: int,
+                                packet_count: int = 2) -> memoryview | None:
+        """Attempt to flush remaining bytes of an in-flight pre-encoded write."""
+        with self.send_lock:
+            try:
+                n = self.sock.send(rem)
+            except BlockingIOError:
+                return rem
+            if n <= 0:
+                raise EOFError("Socket closed during send")
+            if n == len(rem):
+                self.tx_packets += packet_count
+                self.tx_bytes += total_len
+                return None
+            return rem[n:]
 
     def send_packet(self, pid: int, payload: bytes = b""):
         with self.send_lock:
@@ -1024,11 +1098,7 @@ class ScheduledJavaBot(Java263Bot):
 
     def send_move_coalesced(self, x: float, y: float, z: float, on_ground: bool = True):
         """Send MovePlayerPos (0x1E) + ClientTickEnd (0x0D) in a single coalesced write."""
-        if self.compression_threshold >= 0:
-            self.move_to(x, y, z, on_ground)
-            return
-        flags = 1 if on_ground else 0
-        wire = b"\x1a\x1e" + struct.pack(">dddB", x, y, z, flags) + b"\x01\x0d"
+        wire = self.encode_move_coalesced_wire(x, y, z, on_ground, self.compression_threshold)
         with self.send_lock:
             if hasattr(self.sock, "send"):
                 self._send_all_nonblocking_safe(wire)
@@ -1041,83 +1111,188 @@ class ScheduledJavaBot(Java263Bot):
 
     _FAST_PLAY_PIDS = frozenset((0x20, 0x2D, 0x3E, 0x0B, 0x32, 0x49, 0x2E))
 
-    def drain_nonblocking(self) -> int:
-        """Read all available socket bytes and process complete frames with O(1) cursor slicing."""
-        drained = 0
+    def drain_nonblocking(self, pause_flag: list[bool] | None = None,
+                          max_packets: int = 4096) -> int:
+        """Read available socket bytes and process complete frames with cooperative TX yield."""
         rx_buf = self.rx_buf
+        recv_fn = self.sock.recv
         while True:
+            if pause_flag is not None and pause_flag[0]:
+                self._rx_yielded = True
+                break
             try:
-                chunk = self.sock.recv(65536)
+                chunk = recv_fn(262144)
             except BlockingIOError:
                 break
             if not chunk:
                 raise EOFError("Connection closed by server")
             rx_buf.extend(chunk)
+            if len(chunk) < 262144:
+                break
         buf_len = len(rx_buf)
-        if buf_len == 0:
+        off = self._rx_off
+        if off >= buf_len:
+            if buf_len:
+                rx_buf.clear()
+                self._rx_off = 0
+            self._rx_yielded = False
             return 0
-        off = 0
-        rx_packets = 0
-        rx_bytes = 0
+        start_off = off
+        drained = 0
         comp_thresh = self.compression_threshold
         fast_pids = self._FAST_PLAY_PIDS
-        while off < buf_len:
-            # Inline VarInt frame length decode without slicing rx_buf.
-            frame_len = 0
-            shift = 0
-            pos = off
-            complete = False
-            while pos < buf_len and shift < 35:
-                b = rx_buf[pos]
-                pos += 1
-                frame_len |= (b & 0x7F) << shift
-                if not (b & 0x80):
-                    complete = True
+        self._rx_yielded = False
+        if comp_thresh >= 0:
+            while off < buf_len and drained < max_packets:
+                if pause_flag is not None and (drained & 127) == 0 and pause_flag[0]:
+                    self._rx_yielded = True
                     break
-                shift += 7
-            if not complete:
-                if pos - off >= 5:
-                    raise ValueError("Frame length VarInt too long")
-                break
-            if not 0 < frame_len <= 8 * 1024 * 1024:
-                raise ValueError(f"Invalid frame length {frame_len}")
-            end = pos + frame_len
-            if end > buf_len:
-                break
-            total_len = end - off
-            rx_packets += 1
-            rx_bytes += total_len
-            if comp_thresh >= 0:
-                frame = bytes(rx_buf[pos:end])
-                data_len, dpos = decode_varint_from_buf(frame, 0)
-                raw = frame[dpos:] if data_len == 0 else zlib.decompress(frame[dpos:])
-                pid, ppos = decode_varint_from_buf(raw, 0)
-                if pid in fast_pids:
-                    self._handle_play_packet(pid, raw[ppos:])
-            else:
-                # Uncompressed fast path: decode packet ID directly from rx_buf without copying.
-                pid = 0
-                pshift = 0
-                ppos = pos
-                while ppos < end and pshift < 35:
-                    pb = rx_buf[ppos]
-                    ppos += 1
-                    pid |= (pb & 0x7F) << pshift
-                    if not (pb & 0x80):
+                b0 = rx_buf[off]
+                if b0 < 0x80:
+                    end = off + 1 + b0
+                    if end > buf_len:
                         break
-                    pshift += 7
-                if pid == 0x2E:  # LevelChunkWithLight: increment without copying chunk bytes
-                    self.chunks_received += 1
-                elif pid in fast_pids:
-                    self._handle_play_packet(pid, bytes(rx_buf[ppos:end]))
-            off = end
-            drained += 1
-        if off > 0:
+                    pos = off + 1
+                    if rx_buf[pos] == 0:
+                        pb0 = rx_buf[pos + 1]
+                        if pb0 < 0x80:
+                            if pb0 == 0x2E:
+                                self.chunks_received += 1
+                            elif pb0 in fast_pids:
+                                self._handle_play_packet(pb0, bytes(rx_buf[pos + 2:end]))
+                        else:
+                            pid = 0
+                            pshift = 0
+                            ppos = pos + 1
+                            while ppos < end and pshift < 35:
+                                pb = rx_buf[ppos]
+                                ppos += 1
+                                pid |= (pb & 0x7F) << pshift
+                                if not (pb & 0x80):
+                                    break
+                                pshift += 7
+                            if pid == 0x2E:
+                                self.chunks_received += 1
+                            elif pid in fast_pids:
+                                self._handle_play_packet(pid, bytes(rx_buf[ppos:end]))
+                    else:
+                        frame = bytes(rx_buf[pos:end])
+                        data_len, dpos = decode_varint_from_buf(frame, 0)
+                        raw = frame[dpos:] if data_len == 0 else zlib.decompress(frame[dpos:])
+                        pid, ppos = decode_varint_from_buf(raw, 0)
+                        if pid == 0x2E:
+                            self.chunks_received += 1
+                        elif pid in fast_pids:
+                            self._handle_play_packet(pid, raw[ppos:])
+                    off = end
+                    drained += 1
+                    continue
+                frame_len = 0
+                shift = 0
+                pos = off
+                complete = False
+                while pos < buf_len and shift < 35:
+                    b = rx_buf[pos]
+                    pos += 1
+                    frame_len |= (b & 0x7F) << shift
+                    if not (b & 0x80):
+                        complete = True
+                        break
+                    shift += 7
+                if not complete:
+                    if pos - off >= 5:
+                        raise ValueError("Frame length VarInt too long")
+                    break
+                if not 0 < frame_len <= 8 * 1024 * 1024:
+                    raise ValueError(f"Invalid frame length {frame_len}")
+                end = pos + frame_len
+                if end > buf_len:
+                    break
+                if rx_buf[pos] == 0:
+                    pb0 = rx_buf[pos + 1]
+                    if pb0 < 0x80:
+                        if pb0 == 0x2E:
+                            self.chunks_received += 1
+                        elif pb0 in fast_pids:
+                            self._handle_play_packet(pb0, bytes(rx_buf[pos + 2:end]))
+                    else:
+                        pid, ppos = decode_varint_from_buf(rx_buf, pos + 1)
+                        if pid == 0x2E:
+                            self.chunks_received += 1
+                        elif pid in fast_pids:
+                            self._handle_play_packet(pid, bytes(rx_buf[ppos:end]))
+                else:
+                    frame = bytes(rx_buf[pos:end])
+                    data_len, dpos = decode_varint_from_buf(frame, 0)
+                    raw = frame[dpos:] if data_len == 0 else zlib.decompress(frame[dpos:])
+                    pid, ppos = decode_varint_from_buf(raw, 0)
+                    if pid == 0x2E:
+                        self.chunks_received += 1
+                    elif pid in fast_pids:
+                        self._handle_play_packet(pid, raw[ppos:])
+                off = end
+                drained += 1
+        else:
+            while off < buf_len and drained < max_packets:
+                if pause_flag is not None and (drained & 127) == 0 and pause_flag[0]:
+                    self._rx_yielded = True
+                    break
+                b0 = rx_buf[off]
+                if b0 < 0x80:
+                    end = off + 1 + b0
+                    if end > buf_len:
+                        break
+                    pos = off + 1
+                else:
+                    frame_len = 0
+                    shift = 0
+                    pos = off
+                    complete = False
+                    while pos < buf_len and shift < 35:
+                        b = rx_buf[pos]
+                        pos += 1
+                        frame_len |= (b & 0x7F) << shift
+                        if not (b & 0x80):
+                            complete = True
+                            break
+                        shift += 7
+                    if not complete:
+                        if pos - off >= 5:
+                            raise ValueError("Frame length VarInt too long")
+                        break
+                    if not 0 < frame_len <= 8 * 1024 * 1024:
+                        raise ValueError(f"Invalid frame length {frame_len}")
+                    end = pos + frame_len
+                    if end > buf_len:
+                        break
+                pb0 = rx_buf[pos]
+                if pb0 < 0x80:
+                    if pb0 == 0x2E:
+                        self.chunks_received += 1
+                    elif pb0 in fast_pids:
+                        self._handle_play_packet(pb0, bytes(rx_buf[pos + 1:end]))
+                else:
+                    pid, ppos = decode_varint_from_buf(rx_buf, pos)
+                    if pid == 0x2E:
+                        self.chunks_received += 1
+                    elif pid in fast_pids:
+                        self._handle_play_packet(pid, bytes(rx_buf[ppos:end]))
+                off = end
+                drained += 1
+        if drained >= max_packets and off < buf_len:
+            self._rx_yielded = True
+        consumed = off - start_off
+        if off >= buf_len:
+            rx_buf.clear()
+            self._rx_off = 0
+        elif off >= 262144 and (off << 1) >= buf_len:
             del rx_buf[:off]
-        if rx_packets:
-            with self.net_lock:
-                self.rx_packets += rx_packets
-                self.rx_bytes += rx_bytes
+            self._rx_off = 0
+        else:
+            self._rx_off = off
+        if drained:
+            self.rx_packets += drained
+            self.rx_bytes += consumed
         return drained
 
     def recv_packet(self) -> tuple[int, bytes]:
@@ -1152,6 +1327,9 @@ class SelectorBotSlot:
         self.login_done_ns: int = 0
         self.ready_ns: int = 0
         self._alive = True
+        self._wire_cache_key: tuple[tuple[float, float, float], int] | None = None
+        self._wire_pair: tuple[bytes, bytes] | None = None
+        self._pos_pair: tuple[list[float], list[float]] | None = None
 
     def is_alive(self) -> bool:
         return self._alive and self.error is None
@@ -1173,14 +1351,48 @@ class SelectorBotSlot:
             "join_total_ms": round(total_ms, 3),
         }
 
-    def send_movement_fast(self, step: int) -> int:
+    def preencode_movement_wires(self):
+        """Pre-encode alternating movement + ClientTickEnd frames once anchor is known."""
+        if self.chunkgen_mode or self.anchor is None or self.bot is None:
+            return
+        comp = self.bot.compression_threshold
+        key = (self.anchor, comp)
+        if self._wire_cache_key == key:
+            return
+        p0 = movement_position(self.anchor, 0)
+        p1 = movement_position(self.anchor, 1)
+        w0 = ScheduledJavaBot.encode_move_coalesced_wire(*p0, True, comp)
+        w1 = ScheduledJavaBot.encode_move_coalesced_wire(*p1, True, comp)
+        self._wire_pair = (w0, w1)
+        self._pos_pair = (
+            [round(p0[0], 3), round(p0[1], 3), round(p0[2], 3)],
+            [round(p1[0], 3), round(p1[1], 3), round(p1[2], 3)],
+        )
+        self._wire_cache_key = key
+
+    def get_movement_wire(self, step: int) -> tuple[bytes, list[float]]:
         if not self.ready.is_set() or self.anchor is None or self.bot is None:
             raise RuntimeError(f"{self.name}: not ready for scheduled movement")
-        if self.chunkgen_mode:
-            pos = chunkgen_position(self.anchor, step, self.index)
-        else:
-            pos = movement_position(self.anchor, step)
-        self.bot.send_move_coalesced(*pos)
+        if not self.chunkgen_mode:
+            comp = self.bot.compression_threshold
+            if self._wire_cache_key != (self.anchor, comp):
+                self.preencode_movement_wires()
+            idx = step & 1
+            return self._wire_pair[idx], self._pos_pair[idx]
+        pos = chunkgen_position(self.anchor, step, self.index)
+        wire = ScheduledJavaBot.encode_move_coalesced_wire(*pos, True, self.bot.compression_threshold)
+        return wire, [round(pos[0], 3), round(pos[1], 3), round(pos[2], 3)]
+
+    def send_movement_fast(self, step: int) -> int:
+        wire, pos_list = self.get_movement_wire(step)
+        bot = self.bot
+        rem = bot.send_wire_nonblocking_try(wire, 2)
+        if rem is not None:
+            total_len = len(wire)
+            while rem is not None:
+                select.select([], [bot.sock], [], 0.001)
+                rem = bot.send_wire_remaining_try(rem, total_len, 2)
+        bot.pos = pos_list
         self.moves += 1
         return time.perf_counter_ns()
 
@@ -1189,15 +1401,31 @@ class SelectorBotSlot:
             self.bot.close()
 
 
+def _set_current_thread_priority(priority: int) -> None:
+    """Best-effort Win32 thread priority hint so telemetry reader & TX beat background RX."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.SetThreadPriority(k32.GetCurrentThread(), int(priority))
+    except Exception:
+        pass
+
+
 class BotSelectorPool:
-    """Sharded non-blocking selector RX + batched thread-pool TX dispatcher for 1..300 bots.
+    """Sharded non-blocking selector RX + pre-encoded single-thread batched TX dispatcher.
 
     Eliminates CPython GIL thrashing from spawning 100-300 per-bot polling threads by
-    multiplexing up to 60 sockets per DefaultSelector thread and dispatching per-tick
-    movement frames in parallel batches of coalesced 28-byte writes.
+    multiplexing up to 60 sockets per DefaultSelector thread, pre-encoding alternating
+    coalesced movement + ClientTickEnd wire frames, cooperatively yielding RX decoding
+    during tick-boundary TX bursts, and dispatching non-blocking socket writes directly
+    without barrier wakeup or inter-worker GIL contention.
     """
 
-    SOCKETS_PER_SELECTOR = 60
+    SOCKETS_PER_SELECTOR = 320
+    BOTS_PER_TX_WORKER = 48
+    MAX_TX_WORKERS = 8
 
     def __init__(self, port: int, count: int, stop: threading.Event,
                  chunkgen_mode: bool = False):
@@ -1209,9 +1437,97 @@ class BotSelectorPool:
             SelectorBotSlot(port, i, chunkgen_mode=chunkgen_mode) for i in range(count)
         ]
         self._selector_threads: list[threading.Thread] = []
+        # Single-thread pre-encoded non-blocking dispatch avoids CPython GIL ping-pong and
+        # Windows barrier wakeup overhead (~1.5-2.0ms vs ~5.9ms for 7 barrier workers).
         self._dispatch_workers = 1
+        self._prev_switch_interval: float | None = None
         self._dispatching = False
+        self._dispatch_flag: list[bool] = [False]
+        self._rx_resume_event = threading.Event()
+        self._rx_resume_event.set()
         self._connect_thread: threading.Thread | None = None
+        self._tx_stop = False
+        self._tx_threads: list[threading.Thread] = []
+        self._tx_slices: list[tuple[int, list[SelectorBotSlot]]] = []
+        self._tx_start_barrier: threading.Barrier | None = None
+        self._tx_done_barrier: threading.Barrier | None = None
+        self._tx_step: int = 0
+        self._tx_sent_ns: list[int] = []
+        self._tx_errors: list[BaseException | None] = []
+        if self._dispatch_workers > 1:
+            self._init_tx_workers()
+
+    def _init_tx_workers(self):
+        n = self.count
+        w = self._dispatch_workers
+        chunk = math.ceil(n / w)
+        slices: list[tuple[int, list[SelectorBotSlot]]] = []
+        for idx in range(0, n, chunk):
+            slices.append((idx, self.clients[idx:idx + chunk]))
+        self._dispatch_workers = len(slices)
+        self._tx_slices = slices
+        self._tx_errors = [None] * self._dispatch_workers
+        if self._dispatch_workers <= 1:
+            return
+        self._tx_start_barrier = threading.Barrier(self._dispatch_workers)
+        self._tx_done_barrier = threading.Barrier(self._dispatch_workers)
+        for worker_idx in range(1, self._dispatch_workers):
+            start_idx, slot_slice = slices[worker_idx]
+            t = threading.Thread(
+                target=self._tx_worker_loop,
+                args=(worker_idx, start_idx, slot_slice),
+                name=f"lw_tx_{worker_idx}",
+                daemon=True,
+            )
+            self._tx_threads.append(t)
+            t.start()
+
+    def _dispatch_slice(self, start_idx: int, slot_slice: list[SelectorBotSlot],
+                        step: int, sent_ns: list[int]):
+        pending: list[tuple[SelectorBotSlot, memoryview, int, list[float], int]] = []
+        perf_ns = time.perf_counter_ns
+        for offset, slot in enumerate(slot_slice):
+            wire, pos_list = slot.get_movement_wire(step)
+            rem = slot.bot.send_wire_nonblocking_try(wire, 2)
+            if rem is None:
+                slot.bot.pos = pos_list
+                slot.moves += 1
+                sent_ns[start_idx + offset] = perf_ns()
+            else:
+                pending.append((slot, rem, len(wire), pos_list, start_idx + offset))
+        while pending:
+            socks = [item[0].bot.sock for item in pending]
+            select.select([], socks, [], 0.001)
+            still_pending: list[tuple[SelectorBotSlot, memoryview, int, list[float], int]] = []
+            for slot, rem, total_len, pos_list, target_idx in pending:
+                rem2 = slot.bot.send_wire_remaining_try(rem, total_len, 2)
+                if rem2 is None:
+                    slot.bot.pos = pos_list
+                    slot.moves += 1
+                    sent_ns[target_idx] = perf_ns()
+                else:
+                    still_pending.append((slot, rem2, total_len, pos_list, target_idx))
+            pending = still_pending
+
+    def _tx_worker_loop(self, worker_idx: int, start_idx: int, slot_slice: list[SelectorBotSlot]):
+        start_b = self._tx_start_barrier
+        done_b = self._tx_done_barrier
+        while not self._tx_stop:
+            try:
+                start_b.wait()
+            except threading.BrokenBarrierError:
+                return
+            if self._tx_stop:
+                return
+            try:
+                self._dispatch_slice(start_idx, slot_slice, self._tx_step, self._tx_sent_ns)
+                self._tx_errors[worker_idx] = None
+            except BaseException as exc:
+                self._tx_errors[worker_idx] = exc
+            try:
+                done_b.wait()
+            except threading.BrokenBarrierError:
+                return
 
     @property
     def selector_thread_count(self) -> int:
@@ -1246,6 +1562,8 @@ class BotSelectorPool:
     def _serve_shard(self, shard: list[SelectorBotSlot]):
         sel = selectors.DefaultSelector()
         registered: list[SelectorBotSlot] = []
+        dispatch_flag = self._dispatch_flag
+        resume_ev = self._rx_resume_event
         try:
             for slot in shard:
                 if slot.bot is not None and slot.error is None:
@@ -1258,15 +1576,36 @@ class BotSelectorPool:
             # Drain any packets already buffered during login before waiting.
             for slot in registered:
                 self._process_readable(slot, sel)
+            pending_buffered: list[SelectorBotSlot] = []
             while not self.stop.is_set() and sel.get_map():
-                if self._dispatching:
-                    time.sleep(0.0005)
+                if dispatch_flag[0]:
+                    resume_ev.wait(timeout=0.05)
                     continue
-                events = sel.select(timeout=0.01)
-                for key, _ in events:
-                    if self._dispatching:
-                        break
-                    self._process_readable(key.data, sel)
+                events = sel.select(timeout=0.0 if pending_buffered else 0.005)
+                if pending_buffered:
+                    seen: set[int] = set()
+                    work: list[SelectorBotSlot] = []
+                    for slot in pending_buffered:
+                        sid = slot.index
+                        if sid not in seen:
+                            seen.add(sid)
+                            work.append(slot)
+                    for key, _ in events:
+                        slot = key.data
+                        sid = slot.index
+                        if sid not in seen:
+                            seen.add(sid)
+                            work.append(slot)
+                    pending_buffered = []
+                else:
+                    work = [key.data for key, _ in events]
+                for slot in work:
+                    if dispatch_flag[0]:
+                        pending_buffered.append(slot)
+                        continue
+                    self._process_readable(slot, sel)
+                    if slot.bot is not None and getattr(slot.bot, "_rx_yielded", False):
+                        pending_buffered.append(slot)
         finally:
             try:
                 sel.close()
@@ -1282,13 +1621,14 @@ class BotSelectorPool:
         if bot is None or slot.error is not None:
             return
         try:
-            bot.drain_nonblocking()
+            bot.drain_nonblocking(self._dispatch_flag)
             if bot.state != "play":
                 raise RuntimeError(f"disconnected: {bot.disconnected_reason}")
             slot.chunks_received = bot.chunks_received
             if slot.anchor is None:
                 if bot.player_eid >= 0 and bot._sent_player_loaded and slot.chunks_received > 0:
                     slot.anchor = tuple(bot.pos)
+                    slot.preencode_movement_wires()
                     slot.ready_ns = time.perf_counter_ns()
                     slot.ready.set()
         except Exception as exc:
@@ -1313,21 +1653,58 @@ class BotSelectorPool:
             self._selector_threads.append(t)
             t.start()
 
-    def dispatch_movements(self, step: int) -> tuple[int, ...]:
-        """Dispatch one coalesced movement + ClientTickEnd per bot without GIL contention."""
-        # Yield selector RX threads briefly (~2-8ms) so tick-boundary TX dispatch gets
-        # uncontested GIL and completes well inside MAX_DISPATCH_LAG_NS for bots100/bots300.
+    def pause_rx(self):
+        """Cooperatively pause selector RX threads so telemetry wakeup + TX run uncontended."""
         self._dispatching = True
+        self._dispatch_flag[0] = True
+        self._rx_resume_event.clear()
+
+    def resume_rx(self):
+        """Resume selector RX threads after tick-boundary processing/dispatch completes."""
+        self._dispatching = False
+        self._dispatch_flag[0] = False
+        self._rx_resume_event.set()
+
+    def dispatch_movements(self, step: int) -> tuple[int, ...]:
+        """Dispatch one pre-encoded coalesced movement + ClientTickEnd per bot."""
+        # Cooperatively pause selector RX threads so tick-boundary TX dispatch runs with
+        # minimal GIL contention and completes well inside next-tick lead bounds.
+        self.pause_rx()
         try:
             sent_ns = [0] * self.count
-            for i, slot in enumerate(self.clients):
-                sent_ns[i] = slot.send_movement_fast(step)
+            if self._dispatch_workers <= 1:
+                self._dispatch_slice(0, self.clients, step, sent_ns)
+                return tuple(sent_ns)
+            self._tx_step = step
+            self._tx_sent_ns = sent_ns
+            self._tx_start_barrier.wait()
+            try:
+                start0, slice0 = self._tx_slices[0]
+                self._dispatch_slice(start0, slice0, step, sent_ns)
+                self._tx_errors[0] = None
+            except BaseException as exc:
+                self._tx_errors[0] = exc
+            self._tx_done_barrier.wait()
+            for err in self._tx_errors:
+                if err is not None:
+                    raise err
+            sent_ns.sort()
             return tuple(sent_ns)
         finally:
-            self._dispatching = False
+            self.resume_rx()
 
     def close(self):
         self.stop.set()
+        self._dispatching = False
+        self._dispatch_flag[0] = False
+        self._rx_resume_event.set()
+        self._tx_stop = True
+        if self._tx_start_barrier is not None:
+            self._tx_start_barrier.abort()
+        if self._tx_done_barrier is not None:
+            self._tx_done_barrier.abort()
+        for t in self._tx_threads:
+            t.join(timeout=2)
         if self._connect_thread is not None:
             self._connect_thread.join(timeout=5)
         for t in self._selector_threads:
@@ -1335,6 +1712,12 @@ class BotSelectorPool:
         for slot in self.clients:
             if slot.bot is not None:
                 slot.bot.close()
+        if self._prev_switch_interval is not None:
+            try:
+                sys.setswitchinterval(self._prev_switch_interval)
+            except Exception:
+                pass
+            self._prev_switch_interval = None
 
 
 class LoadBot(threading.Thread):
@@ -1574,7 +1957,7 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
     clients: list[LoadBot | SelectorBotSlot] = []
     bot_pool: BotSelectorPool | None = None
     tail = deque(maxlen=40)
-    lines: queue.Queue = queue.Queue()
+    lines: queue.SimpleQueue = queue.SimpleQueue()
     total_ticks = warmup_ticks + ticks + TAIL_TICKS
     movement_warmup = min(MOVEMENT_WARMUP_TICKS, warmup_ticks // 2)
     movement_start = warmup_ticks - movement_warmup
@@ -1599,16 +1982,21 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
             text=True, encoding="utf-8", errors="replace", bufsize=1,
         )
 
+        bot_pool: BotSelectorPool | None = None
+
         def read_output():
+            _set_current_thread_priority(2)  # THREAD_PRIORITY_HIGHEST
             try:
                 for line in proc.stdout:
-                    lines.put((line, time.perf_counter_ns()))
+                    ts = time.perf_counter_ns()
+                    if bot_pool is not None and line.startswith("LW_BENCH "):
+                        bot_pool.pause_rx()
+                    lines.put((line, ts))
             finally:
                 lines.put(None)
 
         reader = threading.Thread(target=read_output, daemon=True)
         reader.start()
-        bot_pool: BotSelectorPool | None = None
         previous = None
         preceding = None
         samples: list[TickSample] = []
@@ -1628,6 +2016,12 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
         last_tick_received_ns: int | None = None
         shutdown_saved_ns: int | None = None
         saved_dirty_chunks: int | None = None
+        import gc
+        gc_was_enabled = gc.isenabled()
+        if bots > 0:
+            _set_current_thread_priority(2)  # THREAD_PRIORITY_HIGHEST
+            gc.collect()
+            gc.disable()
         try:
             deadline = time.monotonic() + max(60, total_ticks * 0.25 + 30 + bots * 0.5)
             while True:
@@ -1658,84 +2052,91 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                     profile_rows[tick] = values
                 sample = parse_tick(line)
                 if sample is None:
+                    if bot_pool is not None and line.startswith("LW_BENCH "):
+                        bot_pool.resume_rx()
                     continue
-                if previous is None:
-                    if sample.tick != 1:
-                        raise ValueError("Benchmark telemetry must begin at tick 1")
-                    first_tick_received_ns = received_ns
-                    if bots > 0 and not lava_trial:
-                        bot_pool = BotSelectorPool(java_port, bots, stop, chunkgen_mode=chunkgen_mode)
-                        clients.extend(bot_pool.clients)
-                        bot_pool.start()
-                    else:
-                        for i in range(bots):
-                            client = LoadBot(java_port, i, stop, capture=lava_trial, chunkgen_mode=chunkgen_mode)
-                            clients.append(client)
-                            client.start()
-                elif sample.tick != previous.tick + 1 or sample.end_ns <= previous.end_ns:
-                    raise ValueError(f"Missing, duplicate, or non-monotonic tick: {sample}")
-                previous = sample
-                last_tick_received_ns = received_ns
-                if sample.tick <= keep_online_until:
-                    offset = received_ns - sample.end_ns
-                    clock_offset_upper_ns = (offset if clock_offset_upper_ns is None
-                                             else min(clock_offset_upper_ns, offset))
-                    check_bots(clients, require_ready=sample.tick >= ready_tick)
-                if pending_dispatch is not None:
-                    validate_dispatch(pending_dispatch, sample, received_ns, clock_offset_upper_ns,
-                                      1 if lava_trial else bots, max_lag_ns=max_lag_ns)
-                    dispatches.append((pending_dispatch, sample, received_ns))
-                    pending_dispatch = None
-                if ready_tick <= sample.tick <= keep_online_until and sample.online != bots:
-                    raise RuntimeError(f"Tick {sample.tick}: expected {bots} online players, "
-                                       f"observed {sample.online}")
-                if sample.tick == warmup_ticks:
-                    preceding = sample
-                    initial_chunks = [bot.chunks_received for bot in clients]
-                    initial_net = [bot.net_snapshot() for bot in clients]
-                elif warmup_ticks < sample.tick <= measurement_end:
-                    samples.append(sample)
-                    if (sample.tick - warmup_ticks) % 10 == 0 or sample.tick == measurement_end:
+                try:
+                    if previous is None:
+                        if sample.tick != 1:
+                            raise ValueError("Benchmark telemetry must begin at tick 1")
+                        first_tick_received_ns = received_ns
+                        if bots > 0 and not lava_trial:
+                            bot_pool = BotSelectorPool(java_port, bots, stop, chunkgen_mode=chunkgen_mode)
+                            clients.extend(bot_pool.clients)
+                            bot_pool.start()
+                        else:
+                            for i in range(bots):
+                                client = LoadBot(java_port, i, stop, capture=lava_trial, chunkgen_mode=chunkgen_mode)
+                                clients.append(client)
+                                client.start()
+                    elif sample.tick != previous.tick + 1 or sample.end_ns <= previous.end_ns:
+                        raise ValueError(f"Missing, duplicate, or non-monotonic tick: {sample}")
+                    previous = sample
+                    last_tick_received_ns = received_ns
+                    if sample.tick <= keep_online_until:
+                        offset = received_ns - sample.end_ns
+                        clock_offset_upper_ns = (offset if clock_offset_upper_ns is None
+                                                 else min(clock_offset_upper_ns, offset))
+                        check_bots(clients, require_ready=sample.tick >= ready_tick)
+                    if pending_dispatch is not None:
+                        validate_dispatch(pending_dispatch, sample, received_ns, clock_offset_upper_ns,
+                                          1 if lava_trial else bots, max_lag_ns=max_lag_ns)
+                        dispatches.append((pending_dispatch, sample, received_ns))
+                        pending_dispatch = None
+                    if ready_tick <= sample.tick <= keep_online_until and sample.online != bots:
+                        raise RuntimeError(f"Tick {sample.tick}: expected {bots} online players, "
+                                           f"observed {sample.online}")
+                    if sample.tick == warmup_ticks:
+                        preceding = sample
+                        initial_chunks = [bot.chunks_received for bot in clients]
+                        initial_net = [bot.net_snapshot() for bot in clients]
+                    elif warmup_ticks < sample.tick <= measurement_end:
+                        samples.append(sample)
+                    if lava_trial and sample.tick in schedule:
+                        if commands:
+                            last = commands[-1]
+                            if command_reply(clients[last["sender"]].snapshot_trace(), last["received_ns"],
+                                             last["expected_reply"]) is None:
+                                raise ValueError(f"No confirmed reply to {last['command']}")
+                        if sample.tick == warmup_ticks:
+                            for client, expected in zip(clients, ((0.5, 100.0, 0.5), (2.0, 100.0, 0.5))):
+                                if client.bot is None or tuple(client.bot.pos) != expected:
+                                    raise ValueError(f"{client.name}: fixture teleport not confirmed")
+                                fixture_positions.append(list(client.bot.pos))
+                            initial_hp = observed_health(clients[0].snapshot_trace())
+                            if not initial_hp or initial_hp[-1]["hp"] != 20.0:
+                                raise ValueError("Fresh victim must have observed full health before exposure")
+                        sender, command, expected_reply = schedule[sample.tick]
+                        if time.perf_counter_ns() - received_ns > max_lag_ns:
+                            raise RuntimeError(f"Telemetry backlog at command tick {sample.tick}")
+                        sent_ns = clients[sender].send_command(command)
+                        commands.append({"after_tick": sample.tick, "sender": sender, "command": command,
+                                         "expected_reply": expected_reply, "received_ns": received_ns,
+                                         "sent_ns": sent_ns})
+                        pending_dispatch = MovementDispatch(sample.tick, received_ns, (sent_ns,))
+                    elif not lava_trial and bots and movement_start <= sample.tick < measurement_end:
+                        if time.perf_counter_ns() - received_ns > max_lag_ns:
+                            raise RuntimeError(f"Telemetry backlog at tick {sample.tick}")
+                        step = sample.tick - movement_start
+                        if bot_pool is not None:
+                            sent_ns = bot_pool.dispatch_movements(step)
+                        else:
+                            sent_ns = tuple(bot.send_movement(step) for bot in clients)
+                        pending_dispatch = MovementDispatch(sample.tick, received_ns, sent_ns)
+                    if (warmup_ticks < sample.tick <= measurement_end
+                            and ((sample.tick - warmup_ticks) % 10 == 0 or sample.tick == measurement_end)):
                         rss_info = sample_process_rss_bytes(proc.pid)
                         if rss_info is not None:
                             rss_samples.append(rss_info[0])
                             rss_peak_observed = max(rss_peak_observed or 0, rss_info[1])
-                if lava_trial and sample.tick in schedule:
-                    if commands:
-                        last = commands[-1]
-                        if command_reply(clients[last["sender"]].snapshot_trace(), last["received_ns"],
-                                         last["expected_reply"]) is None:
-                            raise ValueError(f"No confirmed reply to {last['command']}")
-                    if sample.tick == warmup_ticks:
-                        for client, expected in zip(clients, ((0.5, 100.0, 0.5), (2.0, 100.0, 0.5))):
-                            if client.bot is None or tuple(client.bot.pos) != expected:
-                                raise ValueError(f"{client.name}: fixture teleport not confirmed")
-                            fixture_positions.append(list(client.bot.pos))
-                        initial_hp = observed_health(clients[0].snapshot_trace())
-                        if not initial_hp or initial_hp[-1]["hp"] != 20.0:
-                            raise ValueError("Fresh victim must have observed full health before exposure")
-                    sender, command, expected_reply = schedule[sample.tick]
-                    if time.perf_counter_ns() - received_ns > max_lag_ns:
-                        raise RuntimeError(f"Telemetry backlog at command tick {sample.tick}")
-                    sent_ns = clients[sender].send_command(command)
-                    commands.append({"after_tick": sample.tick, "sender": sender, "command": command,
-                                     "expected_reply": expected_reply, "received_ns": received_ns,
-                                     "sent_ns": sent_ns})
-                    pending_dispatch = MovementDispatch(sample.tick, received_ns, (sent_ns,))
-                elif not lava_trial and bots and movement_start <= sample.tick < measurement_end:
-                    if time.perf_counter_ns() - received_ns > max_lag_ns:
-                        raise RuntimeError(f"Telemetry backlog at tick {sample.tick}")
-                    step = sample.tick - movement_start
+                    if sample.tick == measurement_end:
+                        final_chunks = [bot.chunks_received for bot in clients]
+                        final_net = [bot.net_snapshot() for bot in clients]
+                    if sample.tick == keep_online_until:
+                        stop.set()
+                finally:
                     if bot_pool is not None:
-                        sent_ns = bot_pool.dispatch_movements(step)
-                    else:
-                        sent_ns = tuple(bot.send_movement(step) for bot in clients)
-                    pending_dispatch = MovementDispatch(sample.tick, received_ns, sent_ns)
-                if sample.tick == measurement_end:
-                    final_chunks = [bot.chunks_received for bot in clients]
-                    final_net = [bot.net_snapshot() for bot in clients]
-                if sample.tick == keep_online_until:
-                    stop.set()
+                        bot_pool.resume_rx()
             if proc.wait(timeout=15) != 0:
                 raise RuntimeError(f"Server exited with code {proc.returncode}")
             proc_exit_ns = time.perf_counter_ns()
@@ -1959,6 +2360,10 @@ def benchmark_binary(binary: str, ticks: int = 250, world_type: str = "superflat
                                                  following_received_ns=received)
                                             for d, following, received in dispatches]}
         finally:
+            if bots > 0:
+                _set_current_thread_priority(0)  # THREAD_PRIORITY_NORMAL
+                if gc_was_enabled:
+                    gc.enable()
             stop.set()
             if proc.poll() is None:
                 proc.kill()
