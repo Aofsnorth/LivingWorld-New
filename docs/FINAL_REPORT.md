@@ -132,7 +132,7 @@ Measured in **exclusive host slots** on Windows 11 AMD64 (Ryzen 7 7435HS 8C/16T,
 
 ## 13. Outstanding Limitations
 
-1. **Active 1-Hour Soak & Post-Soak Gate Execution:** Waiting ~16 min (`~04:12Z`) for `soak-1h-e0b2bc8.json` to finish before running full `59/59` `run_ci.py`, exclusive `bots20`/`chunkgen` re-bench, and live Java `26.3` oracle verification of `2d33fde` & `ee8fce8`.
+1. **Post-Soak Gate Execution:** `soak-1h-e0b2bc8.json` completed PASS (`3600.219s`, `72,002` ticks, `0` >50 ms); Wave 17–18 re-verified `2d33fde`, `ee8fce8`, and `59/59` `run_ci.py` on `main @ ea4d48c` (baseline `be4614c`).
 2. **Official BDS `1.26.66.1` Authenticated Login (`RSK-01`):** Requires Xbox Live / PlayFab `GameServerToken` credentials.
 3. **Upstream `steel_bridge.dll` (`RSK-02`):** Overworld-only FFI and `~0.28%` residual block-state delta vs. Java `26.3`.
 4. **Full 17-Registry Paired Runtime Closure:** `2,923 / 46,955` paired runtime observations complete (`100%` static scenario mapped).

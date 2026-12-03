@@ -3,7 +3,7 @@
 > **Program Targets (re-verified 2026-12-03 against `staging/w8-batch1 @ 33a97eb`)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
 > **Rules**: `AGENTS.md` + `docs/SUBAGENT_RULES.md`. Every WP has its brief + final report in `docs/work/<WP>.md`.
 
-## 2026-12-03 — Wave 18 Completion & Final `main` Integration Checkpoint (`main` @ `ea4d48c`, 6/6 W18 WPs + User Retail Bedrock Edits Merged)
+## 2026-12-03 — Wave 18 Completion & Final `main` Integration Checkpoint (`main` @ `be4614c`, 6/6 W18 WPs + User Retail Bedrock Edits Merged)
 
 - [x] **All 6 Wave 18 WPs & User Retail Bedrock Edits Integrated onto `main` (`9aafd3a` -> `ea4d48c`)**:
   - **User Retail Bedrock Edits Preserved (`9aafd3a`)**: Committed local `main` retail Bedrock `v2.5.0` HUD, Windows `ENABLE_QUICK_EDIT_MODE` guard (ported into `src/native/lw_net_transport.c`), stall diagnostics, `StackAction.hotbar_slot`, and `StackRespSlot.durability_correction` before merging `staging/w8-batch1`.

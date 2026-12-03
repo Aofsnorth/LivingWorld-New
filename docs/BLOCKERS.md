@@ -2,9 +2,9 @@
 
 A retail test of BossEvent pack `v2.4.6` reported visible axe recovery alongside a high and detached grip. The `v2.4.7` attachable pose animations had no visible effect in the next user test. The `v2.4.8` screenshot showed a narrower blade and a higher grip. `v2.4.9` moves the resting position through the first-person arm swap axis. The revised alignment still needs retail verification. The headless fixture covers pack delivery and HUD messages.
 
-> **Reconciled: 2026-12-03 against `staging/w8-batch1 @ 4b0808b`** (Waves 8–14 + Wave 15 `W15-P01..04` & `W15-PF01..04` + Wave 16 `e0b2bc8..4b0808b` merged; exclusive-slot `bots300` & `chunkgen` PASS in `bench/RESULTS.md`; 1-hour multi-bot soak actively running on PID `27052`; Java Edition `26.3` / Protocol `777` / Data Version `5023`, Bedrock Edition `26.66` / `1.26.66` / Protocol `2225`).
+> **Reconciled: 2026-12-03 against `main @ be4614c`** (Waves 8–18 + User Retail Bedrock Edits merged; exclusive-slot `bots300`, `chunkgen`, and 1-hour multi-bot soak PASS in `bench/RESULTS.md`; Java Edition `26.3` / Protocol `777` / Data Version `5023`, Bedrock Edition `26.66` / `1.26.66` / Protocol `2225`).
 
-## Active Blockers & Open Gaps on `4b0808b` (Authoritative Summary)
+## Active Blockers & Open Gaps on `be4614c` (Authoritative Summary)
 
 1. **Official BDS `1.26.66.1` Authenticated NetherNet Login (`packetId: 1`) [OPEN — External Auth (`RSK-01`)]**: Official BDS `1.26.66.1` logs `NetherNet is the only supported transport type` and rejects all unauthenticated/synthetic offline `Login` payloads (`readNoHeader failed! packetId: 1`, 6 saved attempts). Unblocking automated authenticated BDS gameplay diffs requires a licensed, service-authenticated Xbox Live / PlayFab `GameServerToken` (`docs/BEDROCK_LOGIN_EVIDENCE.md`).
 2. **Upstream `steel_bridge.dll` Overworld-Only FFI & `0.2771%` (`~0.28%`) Residual Block-State Delta [OPEN — Upstream (`RSK-02`)]**: Prebuilt `src/native/steel_bridge.dll` (`SteelMC 0.16.0+mc26.3`, 4 C ABI exports, no Nether/End FFI) yields `99.7229%` Overworld block-state agreement (`0.2771%` residual delta, `8/500` exact chunk SHA-256 matches) against Java `26.3`. `100%` live Overworld chunk SHA-256 requires upstream SteelMC updates or full pure-Goose NoiseRouter + Jigsaw cutover.
