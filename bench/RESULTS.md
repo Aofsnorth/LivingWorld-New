@@ -1,5 +1,16 @@
 # Benchmark results
 
+## 2026-12-03 — Wave 17 Post-Integration Exclusive-Slot Benchmark (`staging/w8-batch1` @ `21cac60`)
+
+Measured in exclusive host slot (`--execution-slot exclusive`, `livingworld.exe` `7,107,072` B, SHA-256 `6bc0b24fe273a712971f95cf5aea18c186c6580dd4e23b0833fdc161b9fce417`, Windows 11 AMD64 16 cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`, `200` warmup + `250` measured ticks, `0` competing workers). Raw JSON saved uncommitted in `.cache/tmp/w17_final_{bots20,idle}.json`.
+
+| Scenario | Ticks | Startup (ms) | Mean MSPT (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | TPS | Ticks >50 ms | RSS Mean / Peak (MiB) | Extra Metrics |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `idle` | 250 | 29.20 | 0.0700 | 0.0658 | 0.1078 | 0.1406 | 0.1940 | 20.0004 | 0 | 9.45 / 9.62 | 0 bots; `nethernet_poll_http` 20 Hz active |
+| `bots20` | 250 | 34.39 | 0.7591 | 0.7419 | 1.0532 | 1.2454 | 3.8283 | 19.9994 | 0 | 16.38 / 16.62 | 20 live moving bots; `chunks_during_measurement=0`; join p50 `320.18 ms` / p95 `322.49 ms`; dispatch max lag `0.8313 ms` |
+
+- **Honest Gate Note**: `bots20` passes the 50 ms budget with `0` >50 ms ticks, `19.9994` TPS, `0` in-measurement chunks, and `16.62 MiB` Peak RSS, but exclusive-slot mean (`0.7591 ms`) remains above the `0.50 ms` Vanilla Java `26.3` target and requires A/B/B/A attribution against `a09de7f` (`0.6649 ms`) to isolate any overhead from `14ba521` / `W17-T11` vs `W17-T04`.
+
 ## 2026-12-03 — Wave 15 Exclusive-Slot Benchmark (`staging/w8-batch1` @ `30d9805`, 8/8 W15 WPs + Async SteelMC Offload Merged)
 
 Measured in exclusive host slot (`--execution-slot exclusive`, `0` competing workers, `livingworld.exe` SHA-256 `a7c8d4fc76429ce8a342c7ae31e9ec9b0f71b801920f3a58d3af0ca6682a8f52`, Windows 11 AMD64 Ryzen 7 7435HS 16 logical cores, superflat seed `12345`, `view_distance=4`, `simulation_distance=4`). Raw JSON saved in `.cache/tmp/excl_30d9805/{idle,bots20_clean,bots100,bots300,world_io}.json`.

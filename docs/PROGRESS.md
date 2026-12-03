@@ -1,7 +1,28 @@
 # LivingWorld-New Program Progress & Work Package Table
 
-> **Program Targets (re-verified 2026-12-03 against `staging/w8-batch1 @ 4b0808b`)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
+> **Program Targets (re-verified 2026-12-03 against `staging/w8-batch1 @ 33a97eb`)**: Java `26.3` (protocol `777`, data version `5023`, data pack `121.0`, resource pack `97.1`) and Bedrock `26.66` (`1.26.66`, protocol `2225`, `Mojang/bedrock-protocol-docs` tag `v1.26.66`).
 > **Rules**: `AGENTS.md` + `docs/SUBAGENT_RULES.md`. Every WP has its brief + final report in `docs/work/<WP>.md`.
+
+## 2026-12-03 — Wave 17 Full 100-Subagent Swarm Completion Checkpoint (`staging/w8-batch1` @ `33a97eb`, 13/13 W17 WPs/Fixes Merged)
+
+- [x] **All 13 Wave 17 WPs & Follow-Up Fixes Integrated (`ea204a1` → `33a97eb`, 2 Full Pro Accounts `[10,10,10,10,10]` × 2 = 100 Subagents, 0 Merge Conflicts)**:
+  - **`W17-T10` (`75d7f18` → `ea204a1`)**: Independent Wave 15–16 code review & codebase health audit.
+  - **`W17-T09` (`700e9d2` → `015b02e`)**: Live D9 security resilience (`4/4` PASS: VarInt overflow, `16 MiB` zlib bomb, `400 pkt/tick` burst, malformed Bedrock UDP/HTTP) + D10 backup/restore (`6/6`, `DataVersion 5023`) & abrupt kill recovery (`3/3`) PASS (`tools/difftest/security_recovery_verify.py`).
+  - **`W17-T05` (`d60125a` → `800db50`)**: 3 `ICR-BS07-04` Bedrock `26.66` (`2225`) fixes + `test_w17_t05_icr_bs07_04_fixes` (`6/7` E2E PASS; surfaced `ICR-W17-T05-NETHERNET-POLL`).
+  - **`W17-T03` (`f08085e` → `eedcbb9`)**: Opt-in deterministic `--tick-lockstep` (`/tick freeze` + `/tick step`, `FLK-01`) in `tools/difftest/tick_lockstep.py` (`80/80` `tools/difftest` unit tests PASS; zero comparator relaxation).
+  - **`W17-T02` (`f5d7763` → `5adea8c`)**: Cluster 1–2 `UseItemOn` parity fixes (`play_world_interact.goose`, `play_world_place.goose`, `regression_w17_use_item_on.json`) — **`12/12` live Java `26.3` oracle scenarios PASS (`0` diffs)**.
+  - **`W17-T01` (`21315ac` → `b3aa143`)**: Verified `2d33fde` (`/effect clear @s` `SetHealth`: **`4/4` PASS, `0` diffs**) & `ee8fce8` (`FLK-02` isolation reset: **`15/20` PASS**, `0` crashes, `0` cascade); `run_ci.py` `58/59` surfacing deterministic `test_area12_world_systems:243`.
+  - **`W17-T04` (`df525c2` → `081761e`)**: 16-file `bots20` hot-path optimizations (20 Hz movement batching, fast light packing, `non_empty_mask` random ticks, waypoints coalescing, zero-copy despawn; paired proxy `-24.4%` mean / `-89.3%` p99).
+  - **`fix/w17-nethernet-poll-saveall` (`14ba521` → `3941060`)**: Closed `ICR-W17-T05-NETHERNET-POLL` (`bedrock_proto::poll_nethernet_http` at 20 Hz when idle) + synchronous `/save-all` dirty-chunk flush.
+  - **`W17-T12` (`da79bbe` → `6eb6785`)**: Codebase health audit (`395` `.goose` files, `0` >1,000 LOC, `0` empty dirs, `0` broken doc links) + safely pruned `8` merged W15 worktrees (`24 → 16`).
+  - **`W17-T11` (`9f97fda` → `dd50303`)**: Fixed `test_area12_world_systems.goose:243` (**PASS**, test untouched) via `process_dirty_light_budgeted` split + fixed both `W17-T03` `--tick-lockstep` freeze parity bugs (`tick_players_phase` during freeze + frozen snap-back guard).
+  - **`W17-T06` (`f1cb050` → `21cac60`), `W17-T07` (`753ed9e` → `74c0284`), `W17-T08` (`e589cab` → `4bf0523`)**: Live paired Java `26.3` runtime coverage sweeps (`--oracle-memory 768M`): **`sound` `1,991/1,991` (`100.00%`, `0` diffs)**, **`structure` `52/52` (`100.00%`)**, **`biome` `67/67` (`100.00%`)**, **`advancement` `1,825/1,866` (`97.80%`)**, **`block` `1,249/1,286` (`97.12%`)**, **`block_state` `1,875/35,723` (`5.25%`)**, **`registry_blocks_items` `62` diffs (`-99.74%` vs W7)**, `entity_type` `19/161`, `packet` `43/260`, `recipe` `1,025/2,042`.
+- [x] **Post-Merge Live Verification (`21cac60`, `w17_final_lw.exe` `7,107,072` B, SHA-256 `6bc0b24f...`, deleted pre-commit)**:
+  - **`nethernet_smoke.py`**: **`4/4` PASS (`exit 0`)**, `tls_clienthello_fast_reject` **`26.91 ms`** (`< 100 ms`, `ICR-W17-T05-NETHERNET-POLL` **CLOSED**).
+  - **`security_recovery_verify.py`**: **OVERALL PASS (`exit 0`, `20.36s`)** (`D9.1..D9.4` + `D10.1` `6/6` + `D10.2` `3/3`, `DataVersion 5023`).
+  - **Exclusive-Slot `bench_mspt.py`**: `bots20` `ok=True`, mean `0.7591 ms`, p50 `0.7419 ms`, p95 `1.0532 ms`, p99 `1.2454 ms`, `0` >50 ms, `19.9994` TPS, Peak RSS `16.62 MiB`, `chunks_during_measurement=0`; `idle` `ok=True`, mean `0.0700 ms`, p95 `0.1078 ms`, `0` >50 ms, `20.0004` TPS, Peak RSS `9.62 MiB`, startup `29.20 ms`.
+  - **Static Gates (`33a97eb`)**: `check_deps.py` PASS (`395` files, `2,148` edges, `0` cycles), `gen_indexes.py --check` PASS (`459` files), `wp_status.py --check-ownership` PASS (`405/405`).
+- [ ] **Remaining Honest Open Items (`D1–D16`)**: (1) Official BDS `1.26.66.1` authenticated Xbox Live / PlayFab `GameServerToken` (`RSK-01`); (2) Upstream `steel_bridge.dll` Overworld-only FFI & `~0.28%` residual block-state delta (`RSK-02`); (3) Full paired runtime coverage closure (`entity_type` `19/161` `/summon` gap, `recipe` `/recipe give` gap, `block_state` `1,875/35,723`, 41 long-ID `>96B` stonecutting advancements) + `1,000`-scenario `--use-oracle` fuzz sweep; (4) Closing exclusive-slot `bots20` mean (`0.7591 ms` vs Vanilla `0.50 ms` target); (5) Full sequential `59/59` `run_ci.py` re-run on `33a97eb+` after `W17-T11` fix; (6) Manual retail Java `26.3` + Bedrock `26.66` GUI smoke test (`docs/MANUAL_SMOKE_TEST.md`) & user approval to reconcile `staging/w8-batch1` with root `main @ be2cd46`.
 
 ## 2026-12-03 — Wave 15–16 Breakthroughs, Governance Docs & Active 1-Hour Soak Checkpoint (`staging/w8-batch1` @ `4b0808b`)
 
