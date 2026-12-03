@@ -108,9 +108,10 @@ Measured in **exclusive host slots** on Windows 11 AMD64 (Ryzen 7 7435HS 8C/16T,
 
 ## 10. Soak Results (`D12`)
 
-- **Status:** **ACTIVE LIVE RUN** (`bench_soak.py --port 29600 --duration-sec 3600 --bots 4 --out .cache/soak-1h-e0b2bc8.json`, started `2026-12-03T03:11:54Z`, expected completion `~04:12Z`).
-- **Live Telemetry (`2026-12-03T03:53:55Z`, ~42m / 60m elapsed):** `livingworld.exe` PID `27052` flat working set at **`11,748 K` (~11.47 MiB)** (peaked ~13.46 MiB earlier, zero growth trend), `python.exe` PID `18520` active.
-- **Post-Soak Action:** Final 60-minute RSS slope (`KiB/min`), drift (`MiB`), p50/p95/p99/max MSPT, TPS, and crash/disconnect counts will be populated directly from `.cache/soak-1h-e0b2bc8.json` immediately upon completion.
+- **Status:** **VERIFIED PASS** (`bench_soak.py --port 29600 --duration-sec 3600 --bots 4 --out .cache/soak-1h-e0b2bc8.json`, SHA-256 `a81283bac24585f4112eab741a2bf4e23d3a89f5ebab4413ae6f341b417e3de7`).
+- **Stability & Bots:** Completed **`3600.219s`** (`warmup_sec=60.0s`, **`ok: true`**, **`crashed: false`**); `4/4` bots connected and ready, **`0` disconnects**, **`28,588` moves sent**, **`0` errors**.
+- **Memory Flatness (`709` post-warmup samples / `721` total):** RSS start **`12.793 MiB`** -> end **`9.879 MiB`** (peak **`13.484 MiB`**, drift **`-2.914 MiB`** vs `16.0 MiB` cap, slope **`-63.268 KiB/min`** vs `64.0 KiB/min` cap; `private_drift=+0.387 MiB`, `private_slope=+1.444 KiB/min`, `drift_ok: true`, `slope_ok: true`).
+- **Tick Performance (`72,002` ticks):** Mean **`0.3742 ms`**, p50 **`0.3541 ms`**, p95 **`0.5943 ms`**, p99 **`0.6846 ms`**, max **`13.9741 ms`**, **`ticks_over_50ms: 0`**.
 
 ---
 

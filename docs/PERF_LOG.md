@@ -15,7 +15,8 @@
 - **Wave 16 Hot-Path Follow-Ups (`624c8bd`, `34a3503`) — Pending Post-Soak Exclusive Re-Bench**:
   - `624c8bd`: Reused module-level anticheat `g_ac_outs` buffer on 20 Hz move/attack hot paths (`src/gameplay/anticheat/engine.goose`).
   - `34a3503`: Added `prune_stale_async_chunks` on Java chunk-window crossings (`src/protocol/java/chunks.goose`, `src/protocol/java/play_world_move.goose`).
-- **1-Hour Multi-Bot Soak (`D8`)**: Running live (`bench_soak.py --duration-sec 3600 --bots 4 --port 29600 --out .cache/soak-1h-e0b2bc8.json`, PID `27052`, flat RSS `~13.45 MiB`); final metrics will be appended immediately upon completion.
+- **1-Hour Exclusive Multi-Bot Soak (`D8`/`D12`) — PASS (`soak-1h-e0b2bc8.json`, SHA-256 `a81283bac24585f4112eab741a2bf4e23d3a89f5ebab4413ae6f341b417e3de7`)**: `bench_soak.py --duration-sec 3600 --bots 4 --port 29600` completed **`3600.219s`** (`ok: true`, `crashed: false`, `4/4` bots ready, `0` disconnects, `28,588` moves sent, `0` errors); **`72,002` ticks** at mean **`0.3742 ms`**, p50 **`0.3541 ms`**, p95 **`0.5943 ms`**, p99 **`0.6846 ms`**, max **`13.9741 ms`**, **`0` ticks `>50 ms`**; flat RSS across `709` post-warmup samples (`12.793 -> 9.879 MiB`, peak **`13.484 MiB`**, drift **`-2.914 MiB`**, slope **`-63.268 KiB/min`**, `private_drift=+0.387 MiB`, `private_slope=+1.444 KiB/min`).
+- **Post-Soak Exclusive Profiled Re-Check (`a09de7f`, `--profile-tick`, `.cache/tmp/excl_w16/{bots20,chunkgen}.json`)**: `bots20` `0.7162 ms` mean / `1.0319` p95 / `1.2277` p99 / `19.9994` TPS / `0` >50 ms; `chunkgen` `1.5701 ms` mean / `5.2303` p95 / `6.1930` max / `20.0056` TPS / `0` >50 ms. (`W17-T04` actively targeting `< 0.50 ms` unprofiled `bots20` mean.)
 
 ## 2026-12-03 — Wave 11–14 Exclusive-Slot Baselines & Deterministic Proxies (`f8af5ec`, `9dd04e4`, `580053d`)
 

@@ -1,6 +1,6 @@
 # LivingWorld-New Manual Smoke-Test Checklist (Java 26.3 & Bedrock 26.66)
 
-> **Baseline:** `staging/w8-batch1 @ 874b31c`  
+> **Baseline:** `staging/w8-batch1 @ a09de7f+` (1-Hour Exclusive Soak PASS)  
 > **Exclusive Targets:**
 > - **Minecraft: Java Edition `26.3`** ("Wilderness Bound" — Protocol `777`, Data Version `5023`, Data Pack `121.0`, Resource Pack `97.1`)
 > - **Minecraft: Bedrock Edition `26.66`** (`1.26.66` — Protocol `2225`, NetherNet HTTP/UDP signaling + STUN/DTLS 1.2/SCTP primary retail transport; RakNet v11 LAN ping & bot transport)
