@@ -131,7 +131,7 @@ jobs:
           set -euo pipefail
           mkdir -p "dist/${TARGET}"
           goose build -o "dist/${TARGET}/livingworld" livingworld.goose
-          goose build -o "dist/${TARGET}/worldconvert" tools/worldconvert.goose
+          goose build -o "dist/${TARGET}/worldconvert" tools/cli/worldconvert.goose
           goose build -o "dist/${TARGET}/packconvert" tools/packconvert.goose
           goose build -o "dist/${TARGET}/worldstat" tools/worldstat.goose
           "./dist/${TARGET}/livingworld" --version
@@ -146,7 +146,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Force -Path "dist\$env:TARGET" | Out-Null
           goose build -o "dist\$env:TARGET\livingworld.exe" livingworld.goose
-          goose build -o "dist\$env:TARGET\worldconvert.exe" tools/worldconvert.goose
+          goose build -o "dist\$env:TARGET\worldconvert.exe" tools/cli/worldconvert.goose
           goose build -o "dist\$env:TARGET\packconvert.exe" tools/packconvert.goose
           goose build -o "dist\$env:TARGET\worldstat.exe" tools/worldstat.goose
           & ".\dist\$env:TARGET\livingworld.exe" --version

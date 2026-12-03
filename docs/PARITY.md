@@ -151,7 +151,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **P0** | `LWR2` Region Persistence | CRC-32 verified chunk read/write, clean shutdown flush, corrupt-header rejection | Verified | `tests/test_world.goose` LWR2 round-trip & CRC check |
 | **P1** | `DataVersion` & `version_history` | `level.json` & Anvil exports write `DataVersion: 5023` (Java `26.3`) and `version_history` metadata | Verified | `tests/test_world.goose` level metadata serialization test |
-| **P1** | Anvil `.mca` Conversion | Bidirectional `.mca` ↔ `LWR2` chunk conversion (`src/world/convert.goose`, `tools/worldconvert.goose`) | Verified | `tests/test_world.goose` Anvil round-trip tests |
+| **P1** | Anvil `.mca` Conversion | Bidirectional `.mca` ↔ `LWR2` chunk conversion (`src/world/convert.goose`, `tools/cli/worldconvert.goose`) | Verified | `tests/test_world.goose` Anvil round-trip tests |
 | **P2** | Automatic Chunk Eviction | `world::evict_far_chunks` every `200` ticks (`10 s`) when players move or disconnect | Verified | `tests/test_world.goose` eviction assertions |
 
 ---

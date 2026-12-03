@@ -1,9 +1,9 @@
 # LivingWorld Tools
 
-All commands below are intended to be run from the repository root (`D:\LivingWorld-New` or an isolated worktree). Reconciled against `staging/w8-batch1 @ e95f1fc` (Java Edition `26.3` / Protocol `777`, Bedrock Edition `26.66` / Protocol `2225`).
+All commands below are intended to be run from the repository root (`D:\LivingWorld-New` or an isolated worktree). Reconciled against `staging/w8-batch1 @ 32e043f` (Java Edition `26.3` / Protocol `777`, Bedrock Edition `26.66` / Protocol `2225`).
 
 - **Bedrock Cooldown HUD Generator (`tools/codegen/gen_bedrock_cooldown_pack.py`)**: `--boss --download` generates the opt-in `BossEvent` (`0x4A`) cooldown HUD pack (`v2.3.0`, UUID `8f3c5a1b-4d2e-49a7-9c12-6e8b3f4a0d51`) under `.cache/bedrock-cooldown-boss/`. Default `--download` / `--check` reproduces and verifies the quarantined historical `v1.0.5` archive under `.cache/bedrock-cooldown-v2/` solely for quarantine tests. Never place `v1.0.4`/`v1.0.5` in active `packs/`.
-- **Clean Layout Rule**: Keep scripts inside `tools/{cli,codegen,bench,oracle,difftest}/` with zero loose `.goose`/`.py` files at `tools/` root; all Python scripts must pass `py_compile` (`ci.yml`).
+- **Clean Layout Rule**: Keep scripts inside `tools/{cli,codegen,bench,oracle,difftest,wp}/` with zero loose `.goose`/`.py` files at `tools/` root; all Python scripts must pass `py_compile` (`ci.yml`).
 
 ## Directory Overview
 
@@ -12,6 +12,7 @@ All commands below are intended to be run from the repository root (`D:\LivingWo
 - `tools/bench/` — Server tick-rate (MSPT), soak, chunk memory, net codec, Bedrock cooldown, and BCE profiler benchmarks.
 - `tools/oracle/` — Official Vanilla Java `26.3` & BDS `1.26.66.1` oracle runners/pools, trace cache, bytecode trace agent, and SteelMC worldgen parity verifier.
 - `tools/difftest/` — Live differential test harness, fuzzer, Java/Bedrock protocol bots, focused parity fixtures, static/runtime coverage & parity doc generators, and `59` JSON scenario suites (`scenarios/`).
+- `tools/wp/` — Windows convenience wrapper (`status.cmd`) forwarding to `tools/cli/wp_status.py`.
 
 ---
 
@@ -28,7 +29,7 @@ All commands below are intended to be run from the repository root (`D:\LivingWo
 | `run_ci.py` | Unified local CI & pre-merge gate (`54` checks: format, typecheck, DAG, master + `42` standalone Goose suites, build, index check, Python `unittest`, `old_version_grep`). | `python -X utf8 tools/cli/run_ci.py` |
 | `check_deps.py` | Enforces the 7-layer acyclic dependency graph (DAG), edition isolation, and `src/lw.build` paths (`383` `.goose` files, `2,191` edges, `0` cycles). | `python -X utf8 tools/cli/check_deps.py` |
 | `merge_queue.py` | Dependency-ordered worktree/branch merge queue automation with gate enforcement. | `python -X utf8 tools/cli/merge_queue.py --help` |
-| `wp_status.py` | Audits `docs/OWNERSHIP.md` file ownership coverage (`393/393` mapped) and WP status. | `python -X utf8 tools/cli/wp_status.py --check-ownership` |
+| `wp_status.py` (`tools/wp/status.cmd`) | Audits `docs/OWNERSHIP.md` file ownership coverage (`405/405` mapped) and WP status (`tools/wp/status.cmd` provides a Windows shortcut wrapper). | `python -X utf8 tools/cli/wp_status.py --check-ownership` |
 | `plugin_migration.py` | Inventories external Paper/Bukkit, Nukkit, PocketMine-MP, Dragonfly, and proxy plugin packages without loading code. | `python -B tools/cli/plugin_migration.py <plugin-directory>` |
 | `test_*.py` | Unit tests for `check_deps.py`, `merge_queue.py`, and `run_ci.py`. | `python -X utf8 -m unittest discover -s tools/cli -p "test_*.py"` |
 
@@ -56,6 +57,7 @@ All commands below are intended to be run from the repository root (`D:\LivingWo
 | `bench_chunk_mem.py` | Deterministic chunk memory layout and multi-chunk RSS projection proxy. | `python -X utf8 tools/bench/bench_chunk_mem.py` |
 | `bench_net_codec.py` | Audits `lw_net.c` deflate `malloc` count and Goose transport/poll local scratch allocations. | `python -X utf8 tools/bench/bench_net_codec.py` |
 | `bench_bedrock_cooldown.py` | Sequential A/B/B/A MSPT benchmark comparing `--boss` cooldown HUD vs `--no-pack` on a headless Bedrock `2225` bot. | `python -X utf8 tools/bench/bench_bedrock_cooldown.py --help` |
+| `bench_bedrock_latency.py` | Bedrock `26.66` (Protocol `2225`) latency, chunk streaming & queue-pacing verifier supporting offline `--self-test` and live `--binary` server benchmarks. | `python -X utf8 tools/bench/bench_bedrock_latency.py --self-test` |
 | `profile_bce.py` | Deterministic compiler bounds-check elimination (BCE) and global data-stack proxy. | `python -X utf8 tools/bench/profile_bce.py --entry livingworld.goose` |
 
 ---
@@ -86,6 +88,9 @@ All commands below are intended to be run from the repository root (`D:\LivingWo
 | `java_bot.py` / `bedrock_bot.py` | Headless Java `26.3` (`777`) and Bedrock `26.66` (`2225`) protocol client bots for smoke tests and scenario execution. | `python -X utf8 tools/difftest/bedrock_bot.py --host 127.0.0.1 --port 19132 --smoke` |
 | `bedrock_stats.py` | Audits Bedrock `26.66` (`2225`) protocol/registry parity across `1,100` trials (RakNet MOTD/Play, NetherNet HTTP/SDP/STUN/DTLS/SCTP, Schema/Registry). | `python -X utf8 tools/difftest/bedrock_stats.py` |
 | `nethernet_smoke.py` | Live smoke test for Bedrock NetherNet HTTP `/v1/join`, TLS fast-reject, ES384 SDP, and UDP STUN. | `python -X utf8 tools/difftest/nethernet_smoke.py` |
+| `sctp_loss_harness.py` | Deterministic RFC 4960 SCTP / NetherNet packet-loss, burst, reorder, duplication, and MTU truncation harness (Bedrock `26.66` / Protocol `2225`). | `python -X utf8 tools/difftest/sctp_loss_harness.py --seed 42 --loss 0.05 --reorder 0.15 --packets 100` |
+| `security_recovery_verify.py` | Live D9 security resilience (malformed handshake, `16 MiB` zlib bomb, rate-limit burst, malformed UDP/HTTP) and D10 backup-restore / abrupt kill recovery verifier. | `python -X utf8 tools/difftest/security_recovery_verify.py --binary ./livingworld.exe` |
+| `tick_lockstep.py` | Deterministic `/tick freeze` + `/tick step` lockstep controller (Java `26.3` Protocol `777` `ticking_state` `0x82` / `ticking_step` `0x83`) used by `difftest.py --tick-lockstep`. | *(library module; invoked via `difftest.py --tick-lockstep`)* |
 | `crossplay_e2e_fixture.py` | 5-step simultaneous Java `26.3` + Bedrock `26.66` E2E fixture (login, visibility, bidirectional blocks, containers, `/stop` reload). | `python -X utf8 tools/difftest/crossplay_e2e_fixture.py --help` |
 | `bedrock_cooldown_fixture.py` | Live Protocol `2225` `BossEvent` (`--boss`) cooldown HUD E2E fixture (currently pinned to `'2.3.0'`; `ICR-W12-BEDROCK-COOLDOWN-VER` open). | `python -X utf8 tools/difftest/bedrock_cooldown_fixture.py --boss` |
 | `bedrock_hud_quarantine.py` | Verifies fail-closed quarantine rejection of historical `v1.0.4`/`v1.0.5` HUD packs in default and `--explicit` modes. | `python -X utf8 tools/difftest/bedrock_hud_quarantine.py` |
