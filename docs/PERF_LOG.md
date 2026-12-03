@@ -99,3 +99,9 @@ Seven 32-tick fresh-server trials per binary compare pre-lava and fire-flag buil
 The adapter now builds reusable packet batches for owner, nearby observers and other connections. The previous duplicate hurt animations are removed for accepted nonlethal cactus hits. Simulation RNG is not consumed by audio seed generation; the exact vanilla sound RNG remains unresolved.
 
 Existing idle benchmark, fixed seed 12345, superflat, 200 ticks and two batches: before p50/p95/p99 49.4626/49.4656/49.4659 ms; after 49.4366/49.4512/49.4525 ms. Both measured 20.06 effective TPS. These are wall-clock tick intervals, not actual tick work MSPT; they provide only a limited idle smoke check. No throughput, load, RSS or vanilla performance budget is established by these numbers. See `bench/RESULTS.md`.
+
+## 2026-12-04 — Wave 19 Integrated Exclusive Benchmark (staging/w19-integration `2d1e118` -> `main` `ebf8909`)
+
+Exclusive-slot `tools/bench/bench_mspt.py` (`--execution-slot exclusive`, 250 measured ticks after 200 warmup ticks, zero competing worker tabs):
+- `idle`: mean `0.0568 ms`, p50 `0.0549 ms`, p95 `0.0737 ms`, p99 `0.0895 ms`, max `0.1005 ms`, `20.0005` effective TPS, `0` ticks > 50 ms (`-18.8%` vs `21cac60` `0.0700 ms`).
+- `bots20`: mean `0.7276 ms`, p50 `0.7563 ms`, p95 `0.9115 ms`, p99 `0.9781 ms`, max `1.0606 ms`, `20.0000` effective TPS, `0` ticks > 50 ms (`-4.1%` vs `21cac60` `0.7591 ms`; p99 beats Vanilla Java 26.3 `1.20 ms`, mean remains above `0.50 ms` target).
