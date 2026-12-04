@@ -467,13 +467,30 @@ class RuntimeCoverageTest(unittest.TestCase):
         self.assertEqual(set(result['details']['particle']['observed_on_both']),
                          {'minecraft:flame'})
 
-        # Truncated MC 26.3 level_particles (<47B) must be rejected fail-closed
-        bad_part = packet('minecraft:level_particles', (encode_vi(3) + b'\x00' * 40).hex())
-        bad_entry = entry('bad_part', scripted_side(1, [bad_part]),
-                          scripted_side(99, [bad_part]), driver='scripted')
-        bad_entry['diffs'] = []
-        bad_res = self.run_report([self.save('bad_part', report(A, [bad_entry]))])
-        self.assertTrue(bad_res['rejected'])
+        malformed_packets = (
+            ('particles_short', 'level_particles', encode_vi(3) + b'\x00' * 40),
+            ('particles_before_fixed_fields_end', 'level_particles', b'\x00' * 46),
+            ('particles_multibyte_type_truncated', 'level_particles', encode_vi(128) + b'\x00' * 51),
+            ('slot_truncated', 'container_set_slot', b'\x00' * 3),
+            ('recipe_book_bad_trailer', 'recipe_book_add', encode_vi(0) + b'\x02'),
+            ('recipes_negative_count', 'update_recipes', encode_vi(-1)),
+            ('advancements_truncated', 'update_advancements', b'\x01\x00'),
+            ('advancements_tab_trailing_byte', 'select_advancements_tab', b'\x00\x00'),
+            ('commands_bad_root', 'commands', encode_vi(1) + b'\x00\x00' + encode_vi(5)),
+            ('biomes_truncated', 'chunks_biomes', encode_vi(1) + b'\x00' * 4),
+            ('chunk_light_truncated', 'level_chunk_with_light', b'\x00' * 8),
+            ('block_entity_trailing_byte', 'block_entity_data', bytes.fromhex(p_be['payload']) + b'\xff'),
+            ('chat_missing_overlay', 'system_chat', bytes.fromhex(p_chat['payload'])[:-1]),
+        )
+        for name, packet_name, payload in malformed_packets:
+            with self.subTest(name=name):
+                bad_packet = packet(f'minecraft:{packet_name}', payload.hex())
+                bad_entry = entry(name, scripted_side(1, [bad_packet]),
+                                  scripted_side(99, [bad_packet]), driver='scripted')
+                bad_entry['diffs'] = []
+                bad_result = self.run_report([self.save(name, report(A, [bad_entry]))])
+                self.assertEqual(len(bad_result['rejected']), 1)
+                self.assertFalse(bad_result['executions'])
 
     def test_registered_sound_payload(self):
         raw = '0107' + '00' * 28
