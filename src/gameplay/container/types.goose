@@ -264,6 +264,7 @@ fn chest_insert_stack(s: Store&, chest_idx: i64, stack: item::ItemStack) -> u8 {
     var rem = stack.count as i32;
     for i in 27 {
         if s.chests[chest_idx].slots[i].item_id == stack.item_id
+            && s.chests[chest_idx].slots[i].durability == stack.durability
             && s.chests[chest_idx].slots[i].count < max_st {
             let space = max_st - s.chests[chest_idx].slots[i].count;
             let add = if rem < space { rem } else { space };
