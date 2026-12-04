@@ -79,6 +79,13 @@ fn start_wither(st: BossRaidState&, x: f64, y: f64, z: f64) {
     st.wither_last_ratio = -1.0;
 }
 
+fn start_wither_summoned(st: BossRaidState&, x: f64, y: f64, z: f64) {
+    st.wither = boss::spawn_wither_summoned(x, y, z);
+    st.has_wither = true;
+    st.wither_bar_added = false;
+    st.wither_last_ratio = -1.0;
+}
+
 fn start_village_raid(
     st:              BossRaidState&,
     player_id:       i64,

@@ -316,7 +316,7 @@ jobs:
                       errors.append(f"{path.as_posix()}[{idx}]: missing non-empty list 'steps' or string 'driver'")
               total_scenarios += len(data)
 
-          for doc_rel in ("docs/PARITY.md", "tools/README.md"):
+          for doc_rel in ("docs/PARITY.md", "docs/COMPATIBILITY_MATRIX.md", "tools/README.md"):
               doc_path = pathlib.Path(doc_rel)
               if not doc_path.is_file() or doc_path.stat().st_size == 0:
                   errors.append(f"Required documentation file missing or empty: {doc_rel}")

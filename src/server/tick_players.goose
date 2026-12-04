@@ -85,7 +85,7 @@ fn apply_console_command_result(
                     let _ = falling::spawn(g_falling, floor(res.fx) as i32, floor(res.fy) as i32, floor(res.fz) as i32, bstate);
                     crossplay::sync_new_falling_blocks(java_srv, rt.bedrock_srv, g_falling);
                 } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
-                    start_wither(g_boss_raid, res.fx, res.fy, res.fz);
+                    start_wither_summoned(g_boss_raid, res.fx, res.fy, res.fz);
                 } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
                     start_ender_dragon(g_boss_raid, false);
                 } else {
@@ -134,7 +134,7 @@ fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::M
         boss::drain_pending_boss_summons(pending_boss);
         for pb in pending_boss {
             if pb.kind == boss::BOSS_SUMMON_WITHER {
-                start_wither(g_boss_raid, pb.x, pb.y, pb.z);
+                start_wither_summoned(g_boss_raid, pb.x, pb.y, pb.z);
             } else if pb.kind == boss::BOSS_SUMMON_ENDER_DRAGON {
                 start_ender_dragon(g_boss_raid, false);
             }

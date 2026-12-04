@@ -17,8 +17,8 @@
 | **M6** | Java Mod Loaders (Fabric/Quilt, Forge/NeoForge) | `src/plugin/{fabric_quilt_compat,forge_neoforge_compat}.goose`, `tools/hosts/mod_loader_bridge/mod_host.py` | Verified (`test_m5_m6_m7_m8.goose`, `mod_host.py` PASS) |
 | **M7** | Cross-Edition Pack Translation & Resource Pack Host | `src/plugin/{cross_edition,pack_translator,resource_pack_host}.goose` | Verified (`test_m5_m6_m7_m8.goose`, `test_datapack_script_pack.goose` 68/68 PASS) |
 | **M8** | Multi-Ecosystem Coexistence & Conflict Resolution | `src/plugin/{coexistence,resolver}.goose` | Verified (`test_m5_m6_m7_m8.goose`) |
-| **M9** | Fail-Closed Security, Circuit Breaker, Fuzzing & Telemetry | `src/plugin/{security,telemetry}.goose`, `docs/SECURITY_EXTENSION_MODEL.md`, `tests/test_security_fault_injection.goose`, `tests/test_parser_fuzz.goose`, `tests/test_persistence_telemetry.goose` | Verified (Security/fault-injection, parser fuzz & telemetry tests + `/extensions metrics`) |
-| **M10** | Conformance Harness, Overhead Bench, CI Wiring, Examples & Operator Docs | `tools/cli/run_ci.py`, `tools/bench/extension_overhead_bench.py`, `tools/difftest/{extension_conformance,server_mode_smoke,crossplay_e2e_fixture}.py`, `docs/OPERATOR_EXTENSION_GUIDE.md`, `docs/COMPATIBILITY_MATRIX.md` | Verified (`extension_conformance.py --quick` 19/19 PASS, `crossplay_e2e_fixture.py` 5/5 PASS, `server_mode_smoke.py` 4/4 PASS, 554k frames/s bench) |
+| **M9** | Fail-Closed Security, Circuit Breaker, Fuzzing & Telemetry | `src/plugin/{security,telemetry}.goose`, `docs/SECURITY_EXTENSION_MODEL.md`, `tests/test_security_fault_injection.goose`, `tests/test_parser_fuzz.goose`, `tests/test_persistence_telemetry.goose`, `tools/difftest/test_ipc_framing_fuzz.py` | Verified (Security/fault-injection, parser fuzz, IPC framing fuzz 274/274 PASS & telemetry tests + `/extensions metrics`) |
+| **M10** | Conformance Harness, Overhead Bench, CI Wiring, Examples & Operator Docs | `tools/cli/run_ci.py`, `tools/bench/extension_overhead_bench.py`, `tools/difftest/{extension_conformance,server_mode_smoke,crossplay_e2e_fixture,test_ipc_framing_fuzz}.py`, `docs/OPERATOR_EXTENSION_GUIDE.md`, `docs/COMPATIBILITY_MATRIX.md` | Verified (`extension_conformance.py --quick` 20/20 PASS, `crossplay_e2e_fixture.py` 5/5 PASS, `server_mode_smoke.py` 4/4 PASS, `test_ipc_framing_fuzz.py` 274/274 PASS, 554k frames/s bench) |
 
 ## 2. Ecosystem-by-Ecosystem Compatibility Matrix
 
@@ -45,7 +45,8 @@
 - **Crossplay E2E Fixture:** `python tools/difftest/crossplay_e2e_fixture.py` — 5/5 PASS.
 - **Event Bus Suite:** `tests/test_event_bus.goose` — 44/44 PASS.
 - **Discovery & Sponge/Folia Suite:** `tests/test_discovery_sponge_folia.goose` — 80/80 PASS.
-- **Extension Conformance Harness:** `python tools/difftest/extension_conformance.py --quick` — 19/19 PASS.
+- **Extension Conformance Harness:** `python tools/difftest/extension_conformance.py --quick` — 20/20 PASS.
+- **IPC Framing Fuzz Suite:** `python tools/difftest/test_ipc_framing_fuzz.py` — 274/274 adversarial checks PASS (wired into `tools/cli/run_ci.py` as `py_ipc_framing_fuzz`).
 - **Extension Overhead Benchmark:** `python tools/bench/extension_overhead_bench.py` — 554k frames/s ABI v1 IPC throughput.
 - **Parser Fuzz Suite:** `tests/test_parser_fuzz.goose` — malformed manifest, path, and compatibility parser fuzzing.
 - **Native C99 Bridge Tests:** `test_lw_ext_bridge.c` — 4/4 PASS.

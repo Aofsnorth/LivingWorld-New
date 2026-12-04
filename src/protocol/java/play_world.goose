@@ -48,23 +48,7 @@ fn handle_play_world(
 ) -> bool {
     let pidx = c.player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return true; }
-    if pid == java_packets::SB_PLAY_ACCEPT_TELEPORT {
-        // SB 0x00: minecraft:accept_teleportation (Java 26.3 Protocol 777:
-        // VarInt id, f64 x, f64 y, f64 z, f32 yRot, f32 xRot)
-        let _, n1, ok1 = codec::read_i32(payload, 0);
-        if ok1 && n1 + 32 <= payload.len {
-            let _, ok_x = binary::read_f64be(payload, n1);
-            let _, ok_y = binary::read_f64be(payload, n1 + 8);
-            let _, ok_z = binary::read_f64be(payload, n1 + 16);
-            let _, ok_yr = binary::read_f32be(payload, n1 + 24);
-            let _, ok_xr = binary::read_f32be(payload, n1 + 28);
-            if ok_x && ok_y && ok_z && ok_yr && ok_xr {
-                let p .= pmgr.players[pidx];
-                p.tp_pending = false;
-                p.last_move_ns = clock_ns();
-            }
-        }
-    } else if pid == java_packets::SB_PLAY_MOVE_POS {
+    if pid == java_packets::SB_PLAY_MOVE_POS {
         let nx, ny, nz, on_ground, ok = java_packets::decode_move_pos(payload);
         if ok {
             let yaw = pmgr.players[pidx].yaw;
@@ -94,6 +78,7 @@ fn handle_play_world(
         let yaw, pitch, on_ground, ok = java_packets::decode_move_rot(payload);
         if ok {
             let p .= pmgr.players[pidx];
+            let rot_changed = yaw != p.yaw || pitch != p.pitch || on_ground != p.on_ground;
             p.yaw = yaw;
             p.pitch = pitch;
             let eid = p.entity_id;
@@ -109,7 +94,25 @@ fn handle_play_world(
             } else {
                 p.on_ground = on_ground;
             }
-            broadcast_move_rot_fast(s, c.fd, eid, yaw, pitch, on_ground);
+            if rot_changed {
+                broadcast_move_rot_fast(s, c.fd, eid, yaw, pitch, on_ground);
+            }
+        }
+    } else if pid == java_packets::SB_PLAY_ACCEPT_TELEPORT {
+        // SB 0x00: minecraft:accept_teleportation (Java 26.3 Protocol 777:
+        // VarInt id, f64 x, f64 y, f64 z, f32 yRot, f32 xRot)
+        let _, n1, ok1 = codec::read_i32(payload, 0);
+        if ok1 && n1 + 32 <= payload.len {
+            let _, ok_x = binary::read_f64be(payload, n1);
+            let _, ok_y = binary::read_f64be(payload, n1 + 8);
+            let _, ok_z = binary::read_f64be(payload, n1 + 16);
+            let _, ok_yr = binary::read_f32be(payload, n1 + 24);
+            let _, ok_xr = binary::read_f32be(payload, n1 + 28);
+            if ok_x && ok_y && ok_z && ok_yr && ok_xr {
+                let p .= pmgr.players[pidx];
+                p.tp_pending = false;
+                p.last_move_ns = clock_ns();
+            }
         }
     } else if pid == java_packets::SB_PLAY_MOVE_STATUS {
         let og, ok = java_packets::decode_move_status(payload);

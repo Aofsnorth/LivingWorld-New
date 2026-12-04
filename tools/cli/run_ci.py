@@ -178,7 +178,7 @@ def assemble_py_test_steps(
     cwd: Path,
     python_exe: str | None = None,
 ) -> list[StepSpec]:
-    """Assemble unittest discovery steps across all 4 Python test directories."""
+    """Assemble unittest discovery steps across all 4 Python test directories plus standalone fuzz checks."""
     py = python_exe or sys.executable
     steps: list[StepSpec] = []
     for rel_dir, _ in discover_py_test_dirs(cwd):
@@ -188,6 +188,15 @@ def assemble_py_test_steps(
                 f"py_tests:{rel_dir}",
                 [py, "-m", "unittest", "discover", "-s", str(full_dir), "-p", "test_*.py"],
                 timeout=180,
+            )
+        )
+    ipc_fuzz_script = cwd / "tools" / "difftest" / "test_ipc_framing_fuzz.py"
+    if ipc_fuzz_script.is_file():
+        steps.append(
+            StepSpec(
+                "py_ipc_framing_fuzz",
+                [py, str(ipc_fuzz_script)],
+                timeout=60,
             )
         )
     return steps
@@ -485,6 +494,40 @@ def check_generated_provenance(cwd: Path) -> dict:
     }
 
 
+def check_compatibility_matrix_drift(cwd: Path) -> dict:
+    """Verify docs/COMPATIBILITY_MATRIX.md is non-empty, free of legacy protocol drift, and covers M0-M10."""
+    t0 = time.perf_counter()
+    matrix_path = cwd / "docs" / "COMPATIBILITY_MATRIX.md"
+    hits: list[str] = []
+    checked = False
+    if matrix_path.is_file():
+        checked = True
+        try:
+            text = matrix_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError as exc:
+            hits.append(f"docs/COMPATIBILITY_MATRIX.md: unreadable ({exc})")
+            text = ""
+        if text and not text.strip():
+            hits.append("docs/COMPATIBILITY_MATRIX.md: file is empty")
+        elif not text and not hits:
+            hits.append("docs/COMPATIBILITY_MATRIX.md: file is empty")
+        else:
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if OLD_VERSION_PATTERN.search(line):
+                    hits.append(f"docs/COMPATIBILITY_MATRIX.md:{lineno}: legacy version drift: {line.strip()}")
+            for milestone in ("M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"):
+                if f"**{milestone}**" not in text:
+                    hits.append(f"docs/COMPATIBILITY_MATRIX.md: missing milestone row **{milestone}**")
+    return {
+        "name": "compatibility_matrix_drift_check",
+        "ok": len(hits) == 0,
+        "returncode": 0 if not hits else 1,
+        "duration_s": round(time.perf_counter() - t0, 3),
+        "checked": checked,
+        "hits": hits,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run LivingWorld-New CI verification gate.")
     parser.add_argument("--cwd", default=str(ROOT), help="Repo or worktree directory")
@@ -598,6 +641,7 @@ def main(argv: list[str] | None = None) -> int:
 
             steps.append(check_test_registration(cwd))
             steps.append(check_generated_provenance(cwd))
+            steps.append(check_compatibility_matrix_drift(cwd))
 
     all_ok = bool(steps) and all(s["ok"] or s.get("advisory_only") for s in steps)
     summary = {

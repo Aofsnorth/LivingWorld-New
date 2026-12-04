@@ -238,7 +238,7 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
             let b_uid: i64 = PL9_BOSS_ACTOR_ID_BASE + bi;
             let pct:   f32 = if bb.max_val > 0 { (bb.value as f32) / bb.max_val } else { 0.0 };
             if bb.visible {
-                broadcast_bossbar_add(
+                emitted += broadcast_bossbar_sync(
                     jsrv,
                     bsrv,
                     buuid,
@@ -249,7 +249,6 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
                     pl9_boss_style_id(bb.style),
                     0,
                 );
-                emitted++;
             } else {
                 broadcast_bossbar_remove(jsrv, bsrv, buuid, b_uid);
                 emitted++;

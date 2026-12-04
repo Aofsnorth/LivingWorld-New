@@ -19,6 +19,9 @@ import protocol.java.handshake;
 import protocol.java.play_world;
 import protocol.java.play_actions;
 
+// Hot-path no-op Play packet IDs (26.3: 0x0D minecraft:client_tick_end).
+const SB_PLAY_CLIENT_TICK_END_ID: i32 = 13;
+
 fn handle_packet(
     s:          Server&,
     c:          JavaConn&,
@@ -33,7 +36,11 @@ fn handle_packet(
 ) {
     match c.state {
         Play => {
+            if pid == SB_PLAY_CLIENT_TICK_END_ID { return; }
             if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
+            if handle_play_world(s, c, pid, payload, w, pmgr, drop_store, mobs, containers) {
+                return;
+            }
             if pid == java_packets::SB_PLAY_SEEN_ADVANCEMENTS {
                 var adv_tab: u8[>..] = [];
                 let _, _ = java_packets::decode_seen_advancements(payload, adv_tab);
@@ -43,9 +50,7 @@ fn handle_packet(
                 handle_java_pick_block(s, c, payload, w, pmgr);
                 return;
             }
-            if !handle_play_world(s, c, pid, payload, w, pmgr, drop_store, mobs, containers) {
-                handle_play_actions(s, c, pid, payload, w, pmgr, perms, drop_store, mobs, containers);
-            }
+            handle_play_actions(s, c, pid, payload, w, pmgr, perms, drop_store, mobs, containers);
         },
         Closed => {},
         _ => {

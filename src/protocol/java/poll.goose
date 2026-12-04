@@ -36,7 +36,6 @@ var g_rx_tmp:    u8[>..] = [];
 var g_rx_decomp: u8[>..] = [];
 
 fn sync_open_furnaces(s: Server&, containers: container::Store&) {
-    begin_move_batch(s);
     for &c in s.conns {
         let is_furn_win = c.open_window_type == 14 || c.open_window_type == 10 || c.open_window_type == 22;
         if c.fd < 0 || c.open_window_id <= 0 || !is_furn_win { continue; }
@@ -250,6 +249,7 @@ fn poll(
         }
     }
 
+    begin_move_batch(s);
     for &c in s.conns {
         if c.fd < 0 { continue; }
         if tx_pending_len(c) > 0 { flush_tx(c); }
@@ -316,6 +316,7 @@ fn poll(
             compact_rx_buf(c);
         }
         let avail = RX_BUF_CAP - c.rx_buf.len;
+        var use_tmp = false;
         if avail > 0 {
             g_rx_tmp.clear();
             let req = if avail < 16384 { avail } else { 16384 };
@@ -325,70 +326,91 @@ fn poll(
                 continue;
             }
             if n > 0 {
-                c.rx_buf.append(g_rx_tmp);
+                if c.rx_buf.len == 0 {
+                    use_tmp = true;
+                } else {
+                    c.rx_buf.append(g_rx_tmp);
+                }
             }
         }
-        var consumed:     i64 = if c.rx_head < 0 { 0 } else { c.rx_head };
+        let rx_src: const u8[:] = if use_tmp { g_rx_tmp } else { c.rx_buf };
+        var consumed:     i64 = if use_tmp || c.rx_head < 0 { 0 } else { c.rx_head };
         var pkts_handled: i32 = 0;
-        while consumed < c.rx_buf.len && pkts_handled < MAX_PACKETS_PER_TICK {
-            let plen, vn, ok = codec::read_i32(c.rx_buf, consumed);
+        while consumed < rx_src.len && pkts_handled < MAX_PACKETS_PER_TICK {
+            var plen: i32  = 0;
+            var vn:   i64  = 0;
+            var ok:   bool = false;
+            let b0 = rx_src[consumed];
+            if b0 < 0x80 {
+                plen = b0;
+                vn = 1;
+                ok = true;
+            } else {
+                plen, vn, ok = codec::read_i32(rx_src, consumed);
+            }
             if !ok {
-                if c.rx_buf.len - consumed >= 5 {
+                if rx_src.len - consumed >= 5 {
                     disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed packet length");
-                    consumed = c.rx_buf.len;
+                    consumed = rx_src.len;
                 }
                 break;
             }
             if plen <= 0 || plen > 32768 || vn <= 0 {
                 disconnect_java_conn(s, c, w, pmgr, drop_store, "invalid packet length");
-                consumed = c.rx_buf.len;
+                consumed = rx_src.len;
                 break;
             }
             let frame_start = consumed + vn;
             let frame_end = frame_start + plen;
-            if frame_start < 0 || frame_end < frame_start || frame_end > c.rx_buf.len { break; }
-            let raw_frame = c.rx_buf[frame_start..frame_end];
+            if frame_start < 0 || frame_end < frame_start || frame_end > rx_src.len { break; }
+            let raw_frame = rx_src[frame_start..frame_end];
             if c.compression_threshold >= 0 {
-                let data_len, dvn, dok = codec::read_i32(raw_frame, 0);
-                if !dok || dvn <= 0 || dvn > raw_frame.len {
-                    disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed compressed frame");
-                    consumed = c.rx_buf.len;
-                    break;
-                }
-                if data_len < 0 || data_len > MAXIMUM_UNCOMPRESSED_LENGTH {
-                    disconnect_java_conn(s, c, w, pmgr, drop_store, "oversized compressed frame");
-                    consumed = c.rx_buf.len;
-                    break;
-                }
-                if data_len == 0 {
-                    let inner = raw_frame[dvn..];
-                    let pid, idn, idok = codec::read_i32(inner, 0);
-                    if !idok || idn <= 0 || idn > inner.len {
-                        disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed packet id");
-                        consumed = c.rx_buf.len;
-                        break;
-                    }
-                    handle_packet(s, c, pid, inner[idn..], w, pmgr, perms, drop_store, mobs, containers);
+                if raw_frame.len >= 2 && raw_frame[0] == 0 && raw_frame[1] < 0x80 {
+                    handle_packet(s, c, raw_frame[1], raw_frame[2..], w, pmgr, perms, drop_store, mobs, containers);
                 } else {
-                    if data_len < c.compression_threshold {
-                        disconnect_java_conn(s, c, w, pmgr, drop_store, "compressed frame below threshold");
-                        consumed = c.rx_buf.len;
+                    let data_len, dvn, dok = codec::read_i32(raw_frame, 0);
+                    if !dok || dvn <= 0 || dvn > raw_frame.len {
+                        disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed compressed frame");
+                        consumed = rx_src.len;
                         break;
                     }
-                    g_rx_decomp.clear();
-                    if !net::zlib_decompress_limit(raw_frame[dvn..], data_len, g_rx_decomp) || g_rx_decomp.len != data_len {
-                        disconnect_java_conn(s, c, w, pmgr, drop_store, "invalid compressed frame");
-                        consumed = c.rx_buf.len;
+                    if data_len < 0 || data_len > MAXIMUM_UNCOMPRESSED_LENGTH {
+                        disconnect_java_conn(s, c, w, pmgr, drop_store, "oversized compressed frame");
+                        consumed = rx_src.len;
                         break;
                     }
-                    let pid, idn, idok = codec::read_i32(g_rx_decomp, 0);
-                    if !idok || idn <= 0 || idn > g_rx_decomp.len {
-                        disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed compressed packet id");
-                        consumed = c.rx_buf.len;
-                        break;
+                    if data_len == 0 {
+                        let inner = raw_frame[dvn..];
+                        let pid, idn, idok = codec::read_i32(inner, 0);
+                        if !idok || idn <= 0 || idn > inner.len {
+                            disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed packet id");
+                            consumed = rx_src.len;
+                            break;
+                        }
+                        handle_packet(s, c, pid, inner[idn..], w, pmgr, perms, drop_store, mobs, containers);
+                    } else {
+                        if data_len < c.compression_threshold {
+                            disconnect_java_conn(s, c, w, pmgr, drop_store, "compressed frame below threshold");
+                            consumed = rx_src.len;
+                            break;
+                        }
+                        g_rx_decomp.clear();
+                        if !net::zlib_decompress_limit(raw_frame[dvn..], data_len, g_rx_decomp) || g_rx_decomp.len != data_len {
+                            disconnect_java_conn(s, c, w, pmgr, drop_store, "invalid compressed frame");
+                            consumed = rx_src.len;
+                            break;
+                        }
+                        let pid, idn, idok = codec::read_i32(g_rx_decomp, 0);
+                        if !idok || idn <= 0 || idn > g_rx_decomp.len {
+                            disconnect_java_conn(s, c, w, pmgr, drop_store, "malformed compressed packet id");
+                            consumed = rx_src.len;
+                            break;
+                        }
+                        handle_packet(s, c, pid, g_rx_decomp[idn..], w, pmgr, perms, drop_store, mobs, containers);
                     }
-                    handle_packet(s, c, pid, g_rx_decomp[idn..], w, pmgr, perms, drop_store, mobs, containers);
                 }
+            } else if raw_frame.len >= 1 && raw_frame[0] < 0x80 {
+                handle_packet(s, c, raw_frame[0], raw_frame[1..], w, pmgr, perms, drop_store, mobs, containers);
             } else {
                 let pid, idn, idok = codec::read_i32(raw_frame, 0);
                 if idok && idn >= 0 && idn <= raw_frame.len {
@@ -396,18 +418,25 @@ fn poll(
                 }
             }
             if c.fd < 0 || c.state == ConnState.Closed {
-                consumed = c.rx_buf.len;
+                consumed = rx_src.len;
                 break;
             }
             consumed = frame_end;
             pkts_handled++;
         }
-        c.rx_head = consumed;
-        if c.rx_head >= c.rx_buf.len {
-            c.rx_buf.clear();
+        if use_tmp {
+            if c.fd >= 0 && c.state != ConnState.Closed && consumed < g_rx_tmp.len {
+                c.rx_buf.append(g_rx_tmp[consumed..]);
+            }
             c.rx_head = 0;
-        } else if c.rx_head >= 16384 {
-            compact_rx_buf(c);
+        } else {
+            c.rx_head = consumed;
+            if c.rx_head >= c.rx_buf.len {
+                c.rx_buf.clear();
+                c.rx_head = 0;
+            } else if c.rx_head >= 16384 {
+                compact_rx_buf(c);
+            }
         }
         if c.state != ConnState.Play || tx_pending_len(c) >= 65536 {
             flush_tx(c);

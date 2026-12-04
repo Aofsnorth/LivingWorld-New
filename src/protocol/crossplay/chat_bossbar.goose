@@ -8,11 +8,112 @@ import protocol.bedrock;
 import protocol.bedrock_packets;
 import protocol.crossplay.chat_ui;
 
-const JAVA_BOSS_ACT_ADD:           i32 = 0;
-const JAVA_BOSS_ACT_REMOVE:        i32 = 1;
-const JAVA_BOSS_ACT_UPDATE_HEALTH: i32 = 2;
-const JAVA_BOSS_ACT_UPDATE_TITLE:  i32 = 3;
-const JAVA_BOSS_ACT_UPDATE_STYLE:  i32 = 4;
+const JAVA_BOSS_ACT_ADD:               i32 = 0;
+const JAVA_BOSS_ACT_REMOVE:            i32 = 1;
+const JAVA_BOSS_ACT_UPDATE_HEALTH:     i32 = 2;
+const JAVA_BOSS_ACT_UPDATE_TITLE:      i32 = 3;
+const JAVA_BOSS_ACT_UPDATE_STYLE:      i32 = 4;
+const JAVA_BOSS_ACT_UPDATE_PROPERTIES: i32 = 5;
+
+const BOSS_SYNC_TITLE_CAP:   i64 = 128;
+const BOSS_SYNC_MAX_ENTRIES: i64 = 64;
+
+struct BossBarSyncEntry {
+    active:       bool      = false,
+    uuid:         u8[16]    = [0; 16],
+    health_ratio: f32       = -1.0,
+    title:        u8[..128] = "",
+    java_color:   i32       = -1,
+    overlay:      i32       = -1,
+    flags:        u8        = 0,
+}
+
+var g_bossbar_sync_cache: BossBarSyncEntry[>..] = [];
+
+fn reset_bossbar_sync_cache() {
+    g_bossbar_sync_cache.clear();
+}
+
+fn boss_uuid_eq(a: u8[16], b: u8[16]) -> bool {
+    for i in 16 {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn boss_title_eq(a: const u8[:], b: const u8[:]) -> bool {
+    let alen = if a.len < BOSS_SYNC_TITLE_CAP { a.len } else { BOSS_SYNC_TITLE_CAP };
+    let blen = if b.len < BOSS_SYNC_TITLE_CAP { b.len } else { BOSS_SYNC_TITLE_CAP };
+    if alen != blen { return false; }
+    for i in alen {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn boss_title_copy(dst: u8[..128]&, src: const u8[:]) {
+    dst.clear();
+    for i in src.len {
+        if i < BOSS_SYNC_TITLE_CAP { dst.push(src[i]); }
+    }
+}
+
+fn boss_health_changed(a: f32, b: f32) -> bool {
+    var d = a - b;
+    if d < 0.0 { d = -d; }
+    return d > 0.0001;
+}
+
+fn find_bossbar_sync_idx(boss_uuid: u8[16]) -> i64 {
+    for i in g_bossbar_sync_cache.len {
+        if boss_uuid_eq(g_bossbar_sync_cache[i].uuid, boss_uuid) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn upsert_bossbar_sync(
+    boss_uuid:  u8[16],
+    title:      const u8[:],
+    health:     f32,
+    java_color: i32,
+    overlay:    i32,
+    flags:      u8,
+) {
+    let clamped = clamp_boss_health(health);
+    let idx = find_bossbar_sync_idx(boss_uuid);
+    if idx >= 0 {
+        g_bossbar_sync_cache[idx].active = true;
+        g_bossbar_sync_cache[idx].health_ratio = clamped;
+        boss_title_copy(g_bossbar_sync_cache[idx].title, title);
+        g_bossbar_sync_cache[idx].java_color = java_color;
+        g_bossbar_sync_cache[idx].overlay = overlay;
+        g_bossbar_sync_cache[idx].flags = flags;
+        return;
+    }
+    if g_bossbar_sync_cache.len >= BOSS_SYNC_MAX_ENTRIES {
+        return;
+    }
+    var entry = BossBarSyncEntry {
+        active:       true,
+        uuid:         boss_uuid,
+        health_ratio: clamped,
+        java_color:   java_color,
+        overlay:      overlay,
+        flags:        flags,
+    };
+    boss_title_copy(entry.title, title);
+    g_bossbar_sync_cache.push(entry);
+}
+
+fn mark_bossbar_sync_removed(boss_uuid: u8[16]) {
+    let idx = find_bossbar_sync_idx(boss_uuid);
+    if idx >= 0 {
+        g_bossbar_sync_cache[idx].active = false;
+        g_bossbar_sync_cache[idx].health_ratio = -1.0;
+    }
+}
 
 const JAVA_BOSS_COLOR_PURPLE:     i32 = 5;
 const JAVA_BOSS_COLOR_WHITE:      i32 = 6;
@@ -92,6 +193,14 @@ fn encode_java_boss_update_style(out: u8[>..]&, boss_uuid: u8[16], java_color: i
     codec::frame_java_packet(out, JAVA_CB_PLAY_BOSS_EVENT, body);
 }
 
+fn encode_java_boss_update_properties(out: u8[>..]&, boss_uuid: u8[16], flags: u8) {
+    var body: u8[>..] = [];
+    for i in 16 { body.push(boss_uuid[i]); }
+    codec::write_i32(body, JAVA_BOSS_ACT_UPDATE_PROPERTIES);
+    body.push(flags);
+    codec::frame_java_packet(out, JAVA_CB_PLAY_BOSS_EVENT, body);
+}
+
 // Protocol 2225 BossEventPacket (0x4A / 74) exact 7-field Cereal ordinal layout:
 // TargetActorID(ZigZag64), EventType(VarUInt32), Name, FilteredName, HealthPercent(f32le), Color(VarUInt32), Overlay(VarUInt32).
 fn encode_bedrock_boss_event(
@@ -125,8 +234,9 @@ fn broadcast_bossbar_add(
     overlay:       i32,
     flags:         u8,
 ) {
+    let clamped = clamp_boss_health(health);
     var jpkt: u8[>..] = [];
-    encode_java_boss_add(jpkt, boss_uuid, title, health, java_color, overlay, flags);
+    encode_java_boss_add(jpkt, boss_uuid, title, clamped, java_color, overlay, flags);
     java_proto::broadcast_play(jsrv, jpkt);
 
     var bpkt: u8[>..] = [];
@@ -135,11 +245,12 @@ fn broadcast_bossbar_add(
         boss_actor_id,
         bedrock_packets::BOSS_EVENT_ADD,
         title,
-        health,
+        clamped,
         java_boss_color_to_bedrock(java_color),
         overlay,
     );
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    upsert_bossbar_sync(boss_uuid, title, clamped, java_color, overlay, flags);
 }
 
 fn broadcast_bossbar_update_health(
@@ -152,8 +263,14 @@ fn broadcast_bossbar_update_health(
     java_color:    i32,
     overlay:       i32,
 ) {
+    let clamped = clamp_boss_health(health);
+    let idx = find_bossbar_sync_idx(boss_uuid);
+    if idx >= 0 && g_bossbar_sync_cache[idx].active && !boss_health_changed(clamped, g_bossbar_sync_cache[idx].health_ratio) {
+        return;
+    }
+
     var jpkt: u8[>..] = [];
-    encode_java_boss_update_health(jpkt, boss_uuid, health);
+    encode_java_boss_update_health(jpkt, boss_uuid, clamped);
     java_proto::broadcast_play(jsrv, jpkt);
 
     var bpkt: u8[>..] = [];
@@ -162,11 +279,131 @@ fn broadcast_bossbar_update_health(
         boss_actor_id,
         bedrock_packets::BOSS_EVENT_UPDATE_PERCENT,
         title,
-        health,
+        clamped,
         java_boss_color_to_bedrock(java_color),
         overlay,
     );
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    if idx >= 0 {
+        g_bossbar_sync_cache[idx].health_ratio = clamped;
+    }
+}
+
+fn broadcast_bossbar_update_title(
+    jsrv:          java_proto::Server&,
+    bsrv:          bedrock_proto::Server&,
+    boss_uuid:     u8[16],
+    boss_actor_id: i64,
+    title:         const u8[:],
+) {
+    let idx = find_bossbar_sync_idx(boss_uuid);
+    if idx >= 0 && g_bossbar_sync_cache[idx].active && boss_title_eq(g_bossbar_sync_cache[idx].title, title) {
+        return;
+    }
+
+    var jpkt: u8[>..] = [];
+    encode_java_boss_update_title(jpkt, boss_uuid, title);
+    java_proto::broadcast_play(jsrv, jpkt);
+
+    var bpkt: u8[>..] = [];
+    bedrock_packets::encode_boss_event_update_name(bpkt, boss_actor_id, title);
+    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    if idx >= 0 {
+        boss_title_copy(g_bossbar_sync_cache[idx].title, title);
+    }
+}
+
+fn broadcast_bossbar_update_style(
+    jsrv:          java_proto::Server&,
+    bsrv:          bedrock_proto::Server&,
+    boss_uuid:     u8[16],
+    boss_actor_id: i64,
+    title:         const u8[:],
+    health:        f32,
+    java_color:    i32,
+    overlay:       i32,
+) {
+    let idx = find_bossbar_sync_idx(boss_uuid);
+    if idx >= 0 && g_bossbar_sync_cache[idx].active
+        && g_bossbar_sync_cache[idx].java_color == java_color
+        && g_bossbar_sync_cache[idx].overlay == overlay {
+        return;
+    }
+
+    var jpkt: u8[>..] = [];
+    encode_java_boss_update_style(jpkt, boss_uuid, java_color, overlay);
+    java_proto::broadcast_play(jsrv, jpkt);
+
+    var bpkt: u8[>..] = [];
+    encode_bedrock_boss_event(
+        bpkt,
+        boss_actor_id,
+        bedrock_packets::BOSS_EVENT_UPDATE_PERCENT,
+        title,
+        clamp_boss_health(health),
+        java_boss_color_to_bedrock(java_color),
+        overlay,
+    );
+    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    if idx >= 0 {
+        g_bossbar_sync_cache[idx].java_color = java_color;
+        g_bossbar_sync_cache[idx].overlay = overlay;
+    }
+}
+
+fn broadcast_bossbar_update_properties(
+    jsrv:      java_proto::Server&,
+    boss_uuid: u8[16],
+    flags:     u8,
+) {
+    let idx = find_bossbar_sync_idx(boss_uuid);
+    if idx >= 0 && g_bossbar_sync_cache[idx].active && g_bossbar_sync_cache[idx].flags == flags {
+        return;
+    }
+
+    var jpkt: u8[>..] = [];
+    encode_java_boss_update_properties(jpkt, boss_uuid, flags);
+    java_proto::broadcast_play(jsrv, jpkt);
+    if idx >= 0 {
+        g_bossbar_sync_cache[idx].flags = flags;
+    }
+}
+
+fn broadcast_bossbar_sync(
+    jsrv:          java_proto::Server&,
+    bsrv:          bedrock_proto::Server&,
+    boss_uuid:     u8[16],
+    boss_actor_id: i64,
+    title:         const u8[:],
+    health:        f32,
+    java_color:    i32,
+    overlay:       i32,
+    flags:         u8,
+) -> i32 {
+    let clamped = clamp_boss_health(health);
+    let idx = find_bossbar_sync_idx(boss_uuid);
+    if idx < 0 || !g_bossbar_sync_cache[idx].active {
+        broadcast_bossbar_add(jsrv, bsrv, boss_uuid, boss_actor_id, title, clamped, java_color, overlay, flags);
+        return 1;
+    }
+    var emitted: i32 = 0;
+    if boss_health_changed(clamped, g_bossbar_sync_cache[idx].health_ratio) {
+        broadcast_bossbar_update_health(jsrv, bsrv, boss_uuid, boss_actor_id, title, clamped, java_color, overlay);
+        emitted++;
+    }
+    if !boss_title_eq(g_bossbar_sync_cache[idx].title, title) {
+        broadcast_bossbar_update_title(jsrv, bsrv, boss_uuid, boss_actor_id, title);
+        emitted++;
+    }
+    if g_bossbar_sync_cache[idx].java_color != java_color || g_bossbar_sync_cache[idx].overlay != overlay {
+        broadcast_bossbar_update_style(jsrv, bsrv, boss_uuid, boss_actor_id, title, clamped, java_color, overlay);
+        emitted++;
+    }
+    if g_bossbar_sync_cache[idx].flags != flags {
+        broadcast_bossbar_update_properties(jsrv, boss_uuid, flags);
+        emitted++;
+    }
+    return emitted;
 }
 
 fn broadcast_bossbar_remove(
@@ -182,4 +419,5 @@ fn broadcast_bossbar_remove(
     var bpkt: u8[>..] = [];
     encode_bedrock_boss_event(bpkt, boss_actor_id, bedrock_packets::BOSS_EVENT_REMOVE, "", 0.0, 0, 0);
     bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    mark_bossbar_sync_removed(boss_uuid);
 }

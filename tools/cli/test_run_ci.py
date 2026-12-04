@@ -520,6 +520,52 @@ class RunCiTests(unittest.TestCase):
         self.assertEqual(res["returncode"], 1)
         self.assertEqual(len(calls), 1)
 
+    def test_assemble_py_test_steps_includes_ipc_framing_fuzz_when_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            write_tree(
+                root,
+                {
+                    "tools/difftest/test_ipc_framing_fuzz.py": "print('PASS')\n",
+                },
+            )
+            steps = run_ci.assemble_py_test_steps(root, python_exe="python3")
+            by_name = {s.name: s for s in steps}
+            self.assertIn("py_ipc_framing_fuzz", by_name)
+            self.assertEqual(
+                by_name["py_ipc_framing_fuzz"].cmd,
+                ["python3", str(root / "tools" / "difftest" / "test_ipc_framing_fuzz.py")],
+            )
+
+        # Real repository wires py_ipc_framing_fuzz in --only-py-tests.
+        repo_steps = run_ci.assemble_py_test_steps(run_ci.ROOT, python_exe="python3")
+        self.assertIn("py_ipc_framing_fuzz", [s.name for s in repo_steps])
+
+    def test_check_compatibility_matrix_drift_pass_and_fail(self) -> None:
+        # Real repository docs/COMPATIBILITY_MATRIX.md must pass cleanly.
+        real_res = run_ci.check_compatibility_matrix_drift(run_ci.ROOT)
+        self.assertTrue(real_res["checked"])
+        self.assertTrue(real_res["ok"], f"Unexpected drift hits: {real_res['hits']}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            all_milestones = "\n".join(f"| **{m}** | ok |" for m in ("M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"))
+            write_tree(root, {"docs/COMPATIBILITY_MATRIX.md": all_milestones + "\n"})
+            clean = run_ci.check_compatibility_matrix_drift(root)
+            self.assertTrue(clean["ok"])
+
+            # Legacy protocol drift must fail.
+            write_tree(root, {"docs/COMPATIBILITY_MATRIX.md": all_milestones + "\nLegacy 1.26.50\n"})
+            drifted = run_ci.check_compatibility_matrix_drift(root)
+            self.assertFalse(drifted["ok"])
+            self.assertEqual(len(drifted["hits"]), 1)
+
+            # Missing milestone row must fail.
+            write_tree(root, {"docs/COMPATIBILITY_MATRIX.md": "| **M0** | ok |\n"})
+            missing = run_ci.check_compatibility_matrix_drift(root)
+            self.assertFalse(missing["ok"])
+            self.assertIn("missing milestone row **M9**", "\n".join(missing["hits"]))
+
     def test_check_test_registration_and_generated_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -24,6 +24,22 @@ fn spawn_wither(x: f64, y: f64, z: f64) -> Wither {
     };
 }
 
+// Vanilla Java 26.3 `/summon minecraft:wither` spawns at full 300.0 HP with invuln_ticks = 0
+// (unlike soul-sand construction via spawn_wither which charges 100 -> 300 HP over 220 ticks).
+fn spawn_wither_summoned(x: f64, y: f64, z: f64) -> Wither {
+    return Wither {
+        health:         WITHER_MAX_HP,
+        max_health:     WITHER_MAX_HP,
+        x:              x,
+        y:              y,
+        z:              z,
+        invuln_ticks:   0,
+        spawn_exploded: true,
+        skull_cooldown: WITHER_SKULL_COOLDOWN,
+        alive:          true,
+    };
+}
+
 fn is_wither_invulnerable(w: Wither&) -> bool {
     return w.alive && w.invuln_ticks > 0;
 }

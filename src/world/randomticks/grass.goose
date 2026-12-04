@@ -61,10 +61,7 @@ fn is_full_fluid(id: u16) -> bool {
 //   shallow flowing water/lava (level 1..7) does NOT kill existing grass/mycelium.
 // - Light-blocking blocks above (light_opacity >= 15) kill grass/mycelium.
 // - Darkness alone (light < 4 with non-occluding block/air above) does NOT kill grass/mycelium in Vanilla Java 26.3.
-fn can_be_grass_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    if y >= chunk::MAX_Y { return true; }
-    let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
-    if !aok { return true; }
+fn can_be_grass_above(above: u16) -> bool {
     if blocks::is_air_like(above) { return true; }
     if is_snow_layer(above) {
         return snow_layers(above) == 1;
@@ -72,6 +69,13 @@ fn can_be_grass_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bo
     if is_full_fluid(above) { return false; }
     if blocks::light_opacity(above) >= 15 { return false; }
     return true;
+}
+
+fn can_be_grass_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if y >= chunk::MAX_Y { return true; }
+    let above, aok = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
+    if !aok { return true; }
+    return can_be_grass_above(above);
 }
 
 fn can_be_grass_at(w: world::World&, x: i32, y: i32, z: i32) -> bool {
@@ -99,13 +103,14 @@ fn is_spreading_snowy_dirt(id: u16) -> bool {
 
 fn try_spread_grass_target_dim(w: world::World&, dim: i32, spread_base: u16, nx: i32, ny: i32, nz: i32) -> bool {
     let nb, nb_ok = world::get_block_if_loaded_dim(w, dim, nx, ny, nz);
-    if !(nb_ok && nb == blocks::DIRT && can_propagate_grass_at_dim(w, dim, nx, ny, nz)) {
-        return false;
-    }
+    if !nb_ok || nb != blocks::DIRT { return false; }
     var snowy = false;
     if ny < chunk::MAX_Y {
         let nabove, na_ok = world::get_block_if_loaded_dim(w, dim, nx, ny + 1, nz);
-        if !na_ok { return false; }
+        if !na_ok || !can_be_grass_above(nabove) { return false; }
+        if blocks::is_water(nabove) || blocks::is_waterlogged(nabove) || blocks::is_bubble_column(nabove) {
+            return false;
+        }
         snowy = is_snowy_top(nabove);
     }
     let placed = if snowy { spread_base - 1 } else { spread_base };
@@ -145,6 +150,79 @@ fn tick_spreading_snowy_dirt_java_rng_dim(
             spread_count++;
         }
     }
+    return spread_count;
+}
+
+// Fast-path for callers that already hold the chunk index `cidx` (`base_x = cx*16`, `base_z = cz*16`).
+// Eliminates redundant chunk hash lookups while preserving bit-exact `w.java_rng` draws and mutations.
+fn tick_spreading_snowy_dirt_world_in_chunk_dim(
+    w:      world::World&,
+    dim:    i32,
+    cidx:   i64,
+    base_x: i32,
+    base_z: i32,
+    x:      i32,
+    y:      i32,
+    z:      i32,
+    id:     u16,
+) -> i32 {
+    if cidx < 0 || cidx >= w.chunks.len {
+        return tick_spreading_snowy_dirt_world_dim(w, dim, x, y, z, id);
+    }
+    let lx = x - base_x;
+    let lz = z - base_z;
+    if y < chunk::MAX_Y {
+        let above = chunk::get_block(w.chunks[cidx], lx, y + 1, lz);
+        if !can_be_grass_above(above) {
+            world::set_block_dim(w, dim, x, y, z, blocks::DIRT);
+            return -1;
+        }
+        let ab_idx = chunk::block_index(lx, y + 1, lz);
+        let bl = chunk::get_block_light_idx(w.chunks[cidx], ab_idx) as i32;
+        var bright = bl;
+        if dim == world::DIM_OVERWORLD {
+            let sl_raw = chunk::get_sky_light_idx(w.chunks[cidx], ab_idx) as i32;
+            let darken = world::sky_darkness(w);
+            let sl = if sl_raw > darken { sl_raw - darken } else { 0 };
+            if sl > bright { bright = sl; }
+        }
+        if bright < GRASS_SPREAD_MIN_LIGHT {
+            return 0;
+        }
+    } else if max_local_raw_brightness_dim(w, dim, x, y + 1, z) < GRASS_SPREAD_MIN_LIGHT {
+        return 0;
+    }
+
+    let is_mycel = id == blocks::MYCELIUM || id == blocks::MYCELIUM - 1;
+    let spread_base = if is_mycel { blocks::MYCELIUM } else { blocks::GRASS_BLOCK };
+    var jr = w.java_rng;
+    var spread_count: i32 = 0;
+    for _ in GRASS_SPREAD_ATTEMPTS {
+        let nx = x + java_rng::next_int(jr, 3) - 1;
+        let ny = y + java_rng::next_int(jr, 5) - 3;
+        let nz = z + java_rng::next_int(jr, 3) - 1;
+        if nx >= base_x && nx < base_x + 16 && nz >= base_z && nz < base_z + 16 {
+            if ny < chunk::MIN_Y || ny > chunk::MAX_Y { continue; }
+            let nlx = nx - base_x;
+            let nlz = nz - base_z;
+            if chunk::get_block(w.chunks[cidx], nlx, ny, nlz) != blocks::DIRT { continue; }
+            var snowy = false;
+            if ny < chunk::MAX_Y {
+                let nabove = chunk::get_block(w.chunks[cidx], nlx, ny + 1, nlz);
+                if !can_be_grass_above(nabove) { continue; }
+                if blocks::is_water(nabove) || blocks::is_waterlogged(nabove) || blocks::is_bubble_column(nabove) {
+                    continue;
+                }
+                snowy = is_snowy_top(nabove);
+            }
+            let placed = if snowy { spread_base - 1 } else { spread_base };
+            world::set_block_dim(w, dim, nx, ny, nz, placed);
+            spread_count++;
+        } else if try_spread_grass_target_dim(w, dim, spread_base, nx, ny, nz) {
+            spread_count++;
+        }
+    }
+    w.java_rng = jr;
     return spread_count;
 }
 

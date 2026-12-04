@@ -64,13 +64,20 @@ fn flush_move_batch(s: Server&) {
     if wlen == 0 { return; }
     let nbatch = g_move_batch_fds.len;
     assert(g_move_batch_starts.len == nbatch && g_move_batch_ends.len == nbatch);
+    var next_k: i64 = 0;
     for &c in s.conns {
         if c.fd < 0 || c.state != ConnState.Play { continue; }
         var self_k: i64 = -1;
-        for k in nbatch {
-            if g_move_batch_fds[k] == c.fd {
-                self_k = k;
-                break;
+        if next_k < nbatch && g_move_batch_fds[next_k] == c.fd {
+            self_k = next_k;
+            next_k++;
+        } else {
+            for k in nbatch {
+                if g_move_batch_fds[k] == c.fd {
+                    self_k = k;
+                    if k >= next_k { next_k = k + 1; }
+                    break;
+                }
             }
         }
         if self_k < 0 {
@@ -126,6 +133,20 @@ fn frame_compressed_into(out: u8[>..]&, raw_frames: const u8[:], threshold: i32)
     out.clear();
     var pos: i64 = 0;
     while pos < raw_frames.len {
+        let b0 = raw_frames[pos];
+        if b0 < 0x80 {
+            let plen = b0 as i32;
+            let start = pos + 1;
+            let end = start + plen;
+            if plen <= 0 || end > raw_frames.len { break; }
+            if plen < threshold && plen < 127 {
+                out.push((1 + plen) as u8);
+                out.push(0);
+                out.append(raw_frames[start..end]);
+                pos = end;
+                continue;
+            }
+        }
         let plen, vn, ok = codec::read_i32(raw_frames, pos);
         if !ok || plen <= 0 || vn <= 0 { break; }
         let start = pos + vn;
@@ -410,9 +431,13 @@ fn broadcast_play_nearby(
     pkt:               const u8[:],
 ) {
     if pkt.len == 0 { return; }
-    var near_cnt:      i32 = 0;
-    var shared_thresh: i32 = -1;
-    for &c in s.conns {
+    var sent_cnt:      i32  = 0;
+    var single_idx:    i64  = -1;
+    var framed_ready:  bool = false;
+    var shared_thresh: i32  = -2;
+    let trace_on = g_damage_trace_enabled;
+    for i in s.conns.len {
+        let c .= s.conns[i];
         if c.fd < 0 || c.state != ConnState.Play
             || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
             || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
@@ -420,62 +445,30 @@ fn broadcast_play_nearby(
         let dx = viewer.x - x;
         let dy = viewer.y - y;
         let dz = viewer.z - z;
-        if dx * dx + dy * dy + dz * dz < radius_sq {
-            if near_cnt == 0 { shared_thresh = c.compression_threshold; }
-            near_cnt++;
-        }
-    }
-    if near_cnt == 0 { return; }
-    if near_cnt >= 2 && shared_thresh >= 0 {
-        frame_compressed_into(g_bcast_framed, pkt, shared_thresh);
-        for &c in s.conns {
-            if c.fd < 0 || c.state != ConnState.Play
-                || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
-                || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-            let viewer .= pmgr.players[c.player_idx];
-            let dx = viewer.x - x;
-            let dy = viewer.y - y;
-            let dz = viewer.z - z;
-            if dx * dx + dy * dy + dz * dz < radius_sq {
-                if c.compression_threshold == shared_thresh {
-                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
-                    tx_append(c, g_bcast_framed);
-                } else {
-                    send_conn(c, pkt);
-                }
+        if dx * dx + dy * dy + dz * dz >= radius_sq { continue; }
+        if !framed_ready {
+            shared_thresh = c.compression_threshold;
+            if shared_thresh >= 0 {
+                frame_compressed_into(g_bcast_framed, pkt, shared_thresh);
             }
+            framed_ready = true;
         }
-        return;
-    }
-    if near_cnt >= 2 && shared_thresh < 0 {
-        for &c in s.conns {
-            if c.fd < 0 || c.state != ConnState.Play
-                || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
-                || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-            let viewer .= pmgr.players[c.player_idx];
-            let dx = viewer.x - x;
-            let dy = viewer.y - y;
-            let dz = viewer.z - z;
-            if dx * dx + dy * dy + dz * dz < radius_sq {
-                if c.compression_threshold < 0 {
-                    if g_damage_trace_enabled { damage_trace_frames(c, pkt); }
-                    tx_append(c, pkt);
-                } else {
-                    send_conn(c, pkt);
-                }
+        if c.compression_threshold == shared_thresh {
+            if trace_on { damage_trace_frames(c, pkt); }
+            if shared_thresh >= 0 {
+                tx_append(c, g_bcast_framed);
+            } else {
+                tx_append(c, pkt);
             }
+            if sent_cnt == 0 { single_idx = i; }
+            sent_cnt++;
+        } else {
+            send_conn(c, pkt);
+            sent_cnt += 2;
         }
-        return;
     }
-    for &c in s.conns {
-        if c.fd < 0 || c.state != ConnState.Play
-            || (exclude_entity_id >= 0 && c.entity_id == exclude_entity_id)
-            || c.player_idx < 0 || c.player_idx >= pmgr.players.len { continue; }
-        let viewer .= pmgr.players[c.player_idx];
-        let dx = viewer.x - x;
-        let dy = viewer.y - y;
-        let dz = viewer.z - z;
-        if dx * dx + dy * dy + dz * dz < radius_sq { send_conn(c, pkt); }
+    if sent_cnt == 1 && single_idx >= 0 && single_idx < s.conns.len {
+        flush_tx(s.conns[single_idx]);
     }
 }
 
