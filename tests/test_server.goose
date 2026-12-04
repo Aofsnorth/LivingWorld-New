@@ -98,7 +98,11 @@ fn test_player_persistence_access_and_packs() {
 
     var ops = access::AccessList {};
     assert(access::load_file(ops, "config/ops.txt"));
-    assert(access::contains(ops, "Aofsnorth"));
+    assert(write_file_atomic("worlds_test_tmp_ops.txt", "TestOperator\n"));
+    var ops_fixture = access::AccessList {};
+    assert(access::load_file(ops_fixture, "worlds_test_tmp_ops.txt"));
+    assert(access::contains(ops_fixture, "TestOperator"));
+    let _ = delete_file("worlds_test_tmp_ops.txt");
 
     var packs = resourcepack::Registry {};
     resourcepack::register_bytes(packs, "11111111-2222-3333-4444-555555555555", "1.0.0", "pack-bytes", true);
