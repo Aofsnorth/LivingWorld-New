@@ -33,6 +33,7 @@
 
 ## 4. Residual Risks & Follow-Up
 
-1. **Offline-Mode Deployments**: Local difftest/benchmark runs use `online_mode: false`; production deployments MUST enable `online_mode: true` and restrict bind interfaces when exposed to untrusted networks.
+1. **Offline-mode exposure**. The checked-in configuration binds both listeners to `0.0.0.0`, with `java.onlineMode: false` and `bedrock.authDisabled: true`. Set both bind addresses to `127.0.0.1` for same-machine evaluation. Keep offline-mode listeners on trusted test networks. [Checked-in configuration](../../config/config.yml)
 2. **External FFI (`steel_bridge.dll`)**: Prebuilt native worldgen bridge runs in-process; binary integrity and provenance must be pinned before public release (`docs/security/DEPENDENCY_AUDIT.md`).
 3. **Malformed-Packet Fuzzing Expansion**: Dedicated negative-input fuzzing for malformed Java/Bedrock wire frames and truncated NBT payloads is tracked alongside `tools/difftest/fuzzer.py` (`docs/testing/TEST_STRATEGY.md`).
+4. **Cryptographic assurance**. The Java and NetherNet implementations include in-tree C cryptographic primitives. The repository records test vectors and internal memory-safety and parser reviews. Independent review of the cryptographic implementation is undocumented. The project remains experimental. [Cryptography tests](../../tests/test_core.goose) · [Wave 19 review](../work/W19-S10-PERF-SEC-ARCH-REVIEW.md)

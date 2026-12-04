@@ -2,7 +2,7 @@
 
 # ⬢ LivingWorld *(Goose Edition)*
 
-**Experimental Zero-Heap, Memory-Safe Native Cross-Play Minecraft Server in [Goose](https://aardappel.github.io/goose/)**
+**Experimental Native Cross-Play Minecraft Server in [Goose](https://aardappel.github.io/goose/)**
 
 Java Edition `26.3` (Protocol `777`, Data Version `5023`, Data Pack `121.0`) · Bedrock Edition `26.66` (`1.26.66`, Protocol `2225`) · Native Cross-Play · Zero JVM · Zero GC
 
@@ -30,25 +30,26 @@ Java Edition `26.3` (Protocol `777`, Data Version `5023`, Data Pack `121.0`) · 
 
 ## 🚧 Project Status & Known Issues
 
-Strict vanilla parity remains a work in progress (reconciled against `main @ be4614c`; `main` GitHub Actions **7/7 GREEN**). See [oracle evidence and phase checklist](docs/PROGRESS.md), [parity matrix](docs/PARITY.md), [open blockers](docs/BLOCKERS.md), and [benchmark results](bench/RESULTS.md). Registry references, passing unit tests, and paired runtime observations are not proof of full per-tick vanilla equivalence.
+Strict vanilla parity remains a work in progress. See [oracle evidence and phase checklist](docs/PROGRESS.md), [parity matrix](docs/PARITY.md), [open blockers](docs/BLOCKERS.md), and [benchmark results](bench/RESULTS.md).
 
 **Exclusive protocol targets (zero legacy compatibility):** Java Edition **`26.3`** (protocol `777`, data version `5023`, data pack `121.0`) and Bedrock Edition **`26.66`** (`1.26.66`, protocol `2225`).
 
-| Subsystem | Current Status | Verified Notes (`main @ be4614c`) |
+| Subsystem | Current Status | Verified Notes |
 | :--- | :--- | :--- |
-| **Core Architecture & CI** | 🟢 Working | Strictly acyclic 7-layer DAG (`check_deps.py`: `383` `.goose` files, `2,191` edges, `0` cycles/violations), `gen_indexes.py --check` (`434` `.goose` files), `6/6` hand-written C99 shims `< 1,400` LOC (max `1,339`), `54`-step local CI (`run_ci.py` incl. `42` standalone Goose suites), 7/7 GitHub Actions jobs on `main`, ~6.26 MiB (`6,562,816 B`) native C99 FFI binary |
-| **Java Edition (`26.3`, `777`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End), movement, Java 1.9+ tool attack cooldown & combat, containers & quick-move, redstone/pistons/devices (`5_redstone` `18/18` PASS), fluids (`bp2_fluids` `6/6`), boats & minecarts, smooth weather, Locator Bar (`Waypoint`), `64`-command `CB_PLAY_COMMANDS` tree (`6da0716`), `128/128` paired particles (`d6a55ed`), **`46/60` (`76.7%`)** live Java `26.3` gameplay suite 0-diff PASS (`f8af5ec`) |
+| **Core Architecture & CI** | 🟢 Working | The 7-layer DAG enforces edition isolation. The Wave 19 merge (`ebf8909`) records **`59/59`** local CI checks passed. [Current GitHub workflow runs](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml) |
+| **Java Edition (`26.3`, `777`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End), movement, tool attack cooldown and combat, containers and quick-move, redstone, fluids, boats, minecarts, weather, and the Locator Bar. The Wave 15 live Java `26.3` run had **`45/60`** scenarios with zero diffs. [Wave 15 gameplay comparison](docs/work/W15-P01.md) |
 | **Bedrock Edition (`26.66`, `2225`)** | 🟢 Playable *(BDS auth open)* | NetherNet + RakNet v11; retail Bedrock `1.26.65` connects & spawns in-game (`fca6cb4`, `69be6f9`); `huge_mushroom_bits` mapped (`49d7972`); post-Wave-11 live verification (`4220a86`): `bedrock_stats.py` **`1,100/1,100` (`100.000%`)**, `nethernet_smoke.py` `4/4`, `bedrock_version_fixture.py` `5/5`, `bedrock_pack_lifecycle.py` `5/5`, `bedrock_hud_quarantine.py` `2/2` |
 | **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, **`5/5`** simultaneous Java + Bedrock E2E steps PASS (`4220a86`: login, visibility, bidirectional block edits, chest/furnace sync, `/stop` persistence reload), `SkinBridge` 4.5s main-thread join stall eliminated (`996c66f`), Ely.by + Mojang + HD RGBA downscaler |
-| **Performance & Memory** | 🟢 Working | Exclusive-slot vs Java `26.3` (`f8af5ec`, `bench/RESULTS.md`): `idle` **`0.0523 ms`** / **`9.04 MiB`** RSS (**7.65× faster, 114× lower RAM**), `bots20` **`0.7230 ms`** / **`1.075 ms` p99** / **`16.64 MiB`** RSS (**faster p99, 61× lower RAM**), `bots100` **`11.32 ms`** / **`33.62 MiB`** RSS (`0` ticks `>50 ms`); `367 → 0` kept BCE in owned `src/world/` kernels; `MobEntity` `336 B`, `Villager` `578 B` |
+| **Performance & Memory** | 🟢 Working | Wave 19 exclusive-slot benchmark at `2d1e118` measured **`0.0568 ms`** idle mean and **`0.7276 ms`** mean / **`0.9781 ms`** p99 with 20 bots. Both scenarios had `0` ticks above `50 ms`. [Performance log](docs/PERF_LOG.md) |
 | **Resource Packs & Cooldown HUD** | 🟢 Working *(Opt-in HUD)* | Unified Java (HTTP + SHA-1) and Bedrock (pure-Goose STORED ZIP / `.mcpack` + Protocol `2225` handshake) serving; opt-in BossEvent cooldown HUD **v2.3.0** (`gen_bedrock_cooldown_pack.py --boss --download`, distinct UUID, Java-styled crosshair alpha) verified independently from quarantined `v1.0.4`/`v1.0.5` |
 
 ### Honest Limitations & Open Gaps
 
-- **Worldgen (`steel_bridge.dll`)**: The native SteelMC FFI bridge is **Overworld-only** and retains a **~0.28%** (`0.2771%` `cave_air`/`void_air`-normalized; `0.3167%` raw) block-state delta vs vanilla Java `26.3` across 125 live chunks (`100.0000%` 3D biome match). Nether and End run pure-Goose generators (`100×100` multi-dim RNG/structures/Nether biomes/End pillars at `0` diffs), and `abandoned_camp` has 100/100 seed locator parity without physical jigsaw placement in `generate_overworld_fallback`.
+- **Overworld parity** remains partial. In a live comparison against vanilla Java `26.3`, SteelMC matched **`99.6833%`** of raw block states, **`100%`** of sampled 3D biomes, and **`15/125`** whole chunks. The built-in Pure-Goose Overworld generator still approximates terrain and structure placement. [Worldgen parity report](docs/WORLDGEN_PARITY_REPORT.md) · [Pure-Goose worldgen audit](docs/work/W19-S02-WORLDGEN.md)
 - **Bedrock Oracle (BDS `1.26.66.1`)**: Official BDS `1.26.66.1` is NetherNet-only and rejects unauthenticated connections at **Xbox Live / PlayFab Login** (`docs/BEDROCK_LOGIN_EVIDENCE.md`, `docs/BLOCKERS.md`). LivingWorld's RakNet/NetherNet tests and retail `1.26.65` spawn do not prove authenticated BDS `1.26.66.1` gameplay parity.
-- **1-Hour Soak & `bots20` Mean MSPT**: Wave 11 exclusive-slot `bench_mspt.py` completed side-by-side vs Vanilla Java `26.3` (`bench/RESULTS.md`: `idle` 7.65× faster, `bots20` faster p99 `1.075` vs `1.2 ms` but mean `0.723` vs `0.5 ms` remains open). Only `60s` `--bots 4` soaks have run; the full **1-hour (`3600s`)** `bench_soak.py` run remains pending.
-- **Remaining Gameplay Diffs & Runtime Coverage**: Live Java `26.3` 60-scenario suite stands at **`46/60` (`76.7%`)** 0-diff PASS with **`311`** remaining diffs across `14` scenarios: `304/311` (`97.7%`) are stochastic `grass_block ↔ dirt` RNG variance in `bp4`/`bp5`/`bp6` exposed dirt pits, `4` are `bp3_*` fire RNG diffs, and `3` are anvil/vitals timing diffs. Paired runtime coverage closed `particle` (`128/128`), `potion` (`46/46`), `biome` (`67/67`), `damage_type` (`51/51`), and `structure` (`52/52`), while `enchantment` (`8/43`), `mob_effect` (`39/40`), `command` (`61/94` wire-advertised), consolidated `e95f1fc` re-capture, and strict raw packet/tick parity remain open.
+- **20-bot mean MSPT** remains above the vanilla Java `26.3` target of `0.50 ms`. [Wave 19 performance log](docs/PERF_LOG.md)
+- **Gameplay diffs and runtime coverage** remain open. The Wave 15 gameplay run found **`259`** diffs, led by random-tick variance. Later focused checks and registry sweeps cover additional behavior. Full paired registry coverage and strict raw packet and tick parity remain open. [Wave 15 gameplay comparison](docs/work/W15-P01.md) · [Progress and verification checkpoints](docs/PROGRESS.md)
+- **Cryptographic assurance** remains open. Java online mode and Bedrock NetherNet use native C cryptography maintained in this repository. The repository documents test vectors, FFI memory-safety checks, and protocol parser checks. Independent review of the cryptography remains undocumented. [Cryptography tests](tests/test_core.goose) · [Wave 19 review](docs/work/W19-S10-PERF-SEC-ARCH-REVIEW.md) · [Threat model](docs/security/THREAT_MODEL.md)
 - **Open ICRs & Manual Retail Smoke**: Open cross-layer ICRs (`ICR-W12-BEDROCK-COOLDOWN-VER`, `ICR-W9-VITALS-01-02`, `ICR-S3-BP8-01`, `ICR-BP11-04/05`, `S5` mob `UpdateAttributes`/boss/raid server-loop wiring, `W5-PERF-03` `ICR-01`) and manual retail Java `26.3` + Bedrock `26.66` visual walkthrough (`docs/MANUAL_SMOKE_TEST.md`) remain open.
 
 ---
@@ -68,20 +69,24 @@ Grounded in `staging/w8-batch1 @ e95f1fc`, Wave 11–12 reports ([W11 Reverify &
 
 ## 📊 Memory & Footprint (RAM Usage)
 
-Measured on Windows x64 (`livingworld.exe` built with `goose build -o livingworld.exe livingworld.goose`, `--no-tui`, Wave 11 exclusive-slot benchmark `f8af5ec`):
+The Windows x64 executable was measured from a fresh clone at `58cd51a` using Goose `v2026.4`, MSVC `19.44.35229`, and `goose build -o livingworld.exe livingworld.goose`. The superflat RSS figures come from the Wave 11 benchmark at `f8af5ec`. [Benchmark results](bench/RESULTS.md)
 
 | Metric | Measured Value | Notes |
 | :--- | :--- | :--- |
-| **Native Binary Size** | **~6.26 MiB** (`6,562,816 B`) | Single standalone Windows x64 executable (`livingworld.exe`, MSVC `19.44`) including baked Java `26.3` + Bedrock `2225` LUTs, NetherNet DTLS/SCTP, and pure-Goose worldgen (zero JVM) |
+| **Server executable on disk** | **7.04 MiB** (`7,383,040 B`) | `livingworld.exe` includes the Java and Bedrock registry tables, networking, and built-in Pure-Goose worldgen. |
+| **Optional SteelMC library on disk** | **38.72 MiB** (`40,600,064 B`) | Size of the separate Windows x64 `steel_bridge.dll` used in the [worldgen parity report](docs/WORLDGEN_PARITY_REPORT.md). |
 | **Idle Superflat Working Set (RSS)** | **9.04 MiB** *(Peak: 9.23 MiB)* | Exclusive-slot `bench_mspt.py` (`idle`, mean MSPT `0.0523 ms`, vs Vanilla Java `26.3` `1,031.46 MiB` — **114× lower RAM**) |
 | **Active Load RSS (`20` Java Bots)** | **16.64 MiB** *(Peak: 16.91 MiB)* | Exclusive-slot `bench_mspt.py` (`bots20`, superflat, `view_distance=4`, mean MSPT `0.7230 ms` / p99 `1.0754 ms`, `0` ticks `>50 ms`, vs Java `1,018.58 MiB` — **61× lower RAM**) |
 | **Active Load RSS (`100` Java Bots)** | **33.62 MiB** *(Peak: 33.79 MiB)* | Exclusive-slot `bench_mspt.py` (`bots100`, superflat, `view_distance=4`, mean MSPT `11.32 ms` / p95 `13.25 ms`, `0` ticks `>50 ms`) |
-| **Overworld Live RSS (`steel_bridge.dll`)** | **~100–160 MiB** | Live Overworld with native `steel_bridge.dll` (`40.6 MB`) + `viewDistance=10` loaded chunks (`terrain::release_steel_if_idle` unloads bridge after 3s idle) |
-| **Per Loaded Chunk (`bench_chunk_mem.py`)** | **~102.7 KiB** *(Overworld typical)* | `2,767 B` chunk header + inline 24-section storage (`16×16×384`); projected RSS `16.0 / 106.3 / 1009.3 MiB` at `100 / 1k / 10k` chunks |
+| **Overworld chunk-generation peak RSS** | **186.82 MiB** | Historical `chunkgen` run at `e0b2bc8` with two sprinting bots and a view distance of `4`. [Benchmark results](bench/RESULTS.md) |
+| **Pooled chunk memory model** | **38.95 KiB** *(typical Overworld chunk)* | Historical Wave 14 model estimate with section pooling. [Benchmark results](bench/RESULTS.md) |
 | **Packed Entity Layouts** | **`MobEntity` 336 B · `Villager` 578 B** | Reduced from `941 B` / `818 B` in Wave 5 (`+577 B` pooled `MobPath` only while actively pathing) |
 
-**Built-in Memory & Tick-Loop Optimization**:
-- **Lazy Worldgen & Idle SteelMC Unload**: Chunks and `steel_bridge.dll` are not loaded at boot (cold startup `< 50 ms`); `terrain::release_steel_if_idle` unloads the bridge after 3 seconds of idle time.
+The four-bot exclusive soak on `e0b2bc8` ran for **`3,600.219 s`** and recorded **`72,002` ticks** with `0` ticks above `50 ms`. [Soak results](bench/RESULTS.md)
+
+**Built-in Memory & Tick-Loop Optimization**
+
+- **Lazy Worldgen and SteelMC Cache Cleanup**. Chunks generate on demand. The server can load the SteelMC library at startup to identify the backend, and it releases the synchronous generation context and cache after an idle period.
 - **Automatic Chunk Eviction**: `world::evict_far_chunks` runs every 200 ticks (10 seconds) to evict out-of-range chunks when players move or disconnect.
 - **Budgeted 20 Hz Tick Loop**: Work-only MSPT measurement (excluding inter-tick sleep), rate-limited Java chunk generation (`8 ms` / max 2 newly generated chunks per batch with TCP backpressure), budgeted 3×3 lighting (`2` chunks / `64` edits per tick), coalesced multi-player TX, and zero-work fast-paths for empty subsystems or editions with 0 active viewers.
 
@@ -89,21 +94,21 @@ Measured on Windows x64 (`livingworld.exe` built with `goose build -o livingworl
 
 ## 📖 Overview
 
-**LivingWorld (Goose Edition)** is a from-scratch rewrite of [LivingWorld](https://github.com/Aofsnorth/LivingWorld) (originally written in Go) into the [Goose](https://aardappel.github.io/goose/) systems programming language. It is **not** a Paper, Spigot, or Nukkit fork, requires **no JVM**, and runs **Minecraft: Java Edition** and **Minecraft: Bedrock Edition** players together in one server-authoritative world without Geyser, Floodgate, or an external translation proxy.
+**LivingWorld (Goose Edition)** is a from-scratch rewrite of the original Go server. It runs **Minecraft: Java Edition** and **Minecraft: Bedrock Edition** players together in one server-authoritative world, with native protocol adapters and no JVM requirement. [Original LivingWorld repository](https://github.com/Aofsnorth/LivingWorld) · [Goose language](https://aardappel.github.io/goose/)
 
 Every 20 Hz tick — movement validation, block updates, combat math, hunger/exhaustion, weather transitions, redstone updates, random ticks, and mob AI — is simulated once in an **edition-agnostic domain core** and projected outward to both protocol adapters.
 
 ### ⚡ Why Goose?
 
-[Goose](https://aardappel.github.io/goose/) is a memory-safe systems language with **no heap allocator (`malloc`/`free`)**, **no garbage collector**, and **no lifetime annotations**. It compiles to C and native machine code, placing dynamic values inline on compiler-managed data stacks:
+Goose compiles to C and native machine code and places dynamic values on compiler-managed data stacks. The server also uses native C shims and supports an optional Rust worldgen bridge. [Goose language](https://aardappel.github.io/goose/) · [Native FFI review](docs/work/W19-S10-PERF-SEC-ARCH-REVIEW.md)
 
 | Characteristic | Traditional JVM Server | LivingWorld *(Goose Edition)* |
 | :--- | :--- | :--- |
 | **Runtime** | JVM + JIT + Garbage Collector | Single native executable |
-| **Memory Model** | Heap-allocated objects with GC pauses | Zero-heap, inline data-oriented layouts |
+| **Memory Model** | Heap-allocated objects with GC pauses | Compiler-managed data stacks in Goose, with separate allocations in native C and Rust |
 | **Cross-Play** | Requires external Geyser / Floodgate proxy | Native Java TCP + Bedrock NetherNet / RakNet built in |
 | **Cold Startup** | Several seconds | Near-instantaneous (`< 50 ms`) |
-| **Tick Determinism** | Subject to GC stop-the-world spikes | Pause-free 20 Hz (`50 ms`) loop |
+| **Tick Loop** | Subject to GC stop-the-world spikes | Targets 20 Hz (`50 ms` per tick) |
 
 ---
 
@@ -142,7 +147,7 @@ Layer 2  world/     ──▶ [gameplay, core]                           (Chunks
                              │
 Layer 1  gameplay/  ──▶ [core]                                     (Blocks, Items, Crafting, Containers, Combat, RBAC, Anti-Cheat)
                              │
-Layer 0  core/ · plugin/ ──▶ []                                    (Zero Internal Dependencies + Audited C99 FFI)
+Layer 0  core/ · plugin/ ──▶ []                                    (Zero Internal Dependencies + Native C99 FFI)
 ```
 
 ### Repository Layout
@@ -169,13 +174,13 @@ LivingWorld-New/
 ├── src/                           # Self-contained Goose package (`lw`)
 │   ├── lw.goose                   # Package root entry & version metadata
 │   ├── lw.build                   # Package native C99 build manifest
-│   ├── native/                    # Hand-written C99 FFI shims (all 6 < 1,400 LOC)
-│   │   ├── lw_net.c               # DEFLATE/zlib compression & RGBA8888 PNG codecs (1,339 LOC)
-│   │   ├── lw_net_transport.c     # Cross-platform TCP/UDP, signals, CRC-32, SHA-256, WinHTTP, TUI (979 LOC)
-│   │   ├── lw_crypto.c            # Symmetric hashes (MD5/SHA-1/256/384), AES-128-CFB8/256-CTR, Base64 (626 LOC)
-│   │   ├── lw_crypto_asym.c       # CSPRNG, BigInt/Montgomery, NIST P-384 ES384/ECDH, RSA-1024 (1,038 LOC)
-│   │   ├── lw_dtls_crypto.c       # DTLS 1.2 / WebRTC crypto primitives for Bedrock NetherNet (1,158 LOC)
-│   │   ├── lw_steel_bridge.c      # SteelMC dynamic worldgen loader & SWG1 decoder (342 LOC)
+│   ├── native/                    # Hand-written C99 FFI shims
+│   │   ├── lw_net.c               # DEFLATE/zlib compression & RGBA8888 PNG codecs
+│   │   ├── lw_net_transport.c     # Cross-platform TCP/UDP, signals, CRC-32, SHA-256, WinHTTP, TUI
+│   │   ├── lw_crypto.c            # Symmetric hashes (MD5/SHA-1/256/384), AES-128-CFB8/256-CTR, Base64
+│   │   ├── lw_crypto_asym.c       # CSPRNG, BigInt/Montgomery, NIST P-384 ES384/ECDH, RSA-1024
+│   │   ├── lw_dtls_crypto.c       # DTLS 1.2 / WebRTC crypto primitives for Bedrock NetherNet
+│   │   ├── lw_steel_bridge.c      # SteelMC dynamic worldgen loader & SWG1 decoder
 │   │   └── data/                  # Baked/generated static protocol & registry LUTs
 │   │       ├── lw_block_table_26_3.c    # 35,723 canonical Java 26.3 block states & items
 │   │       ├── lw_bedrock_26_66_data.c  # Bedrock 2225 runtime IDs (incl. huge_mushroom_bits) & registries
@@ -213,7 +218,7 @@ LivingWorld-New/
 ## ✨ Implemented Modules
 
 - **Configurable Mechanics Mode (`mechanics.mode: java | bedrock`)**: Defaults to `java` — enabling Java attack cooldown across both editions without sending synthetic tip-channel overlay packets. Setting `mechanics.mode: bedrock` switches to Bedrock-oriented combat, damage, and regeneration rules without attack cooldown; strict oracle parity remains unverified.
-- **World Format (`LWR2 v6` Paletted) & Worldgen (`src/world/`)**: Flat 24-section inline chunks (`16×16×384`, `Y = -64..319`), CRC-32 verified **`LWR2 v6` paletted** region persistence + Anvil `.mca` conversion, SteelMC native Rust bridge (`worldgen=steelmc-native`, Overworld-only), plus pure-Goose **Nether** and **End** generators, BCE-free hot chunk/light/redstone kernels, smooth weather transitions, pistons/pressure plates/TNT, interactive blocks (`dripleaf`, `functional`), and gravity/fluid flow.
+- **World Format and Worldgen**. The Overworld stores blocks in 24 vertical sections (`16×16×384`, `Y = -64..319`). The server uses CRC-32-verified **`LWR2 v6`** paletted region storage, supports Anvil `.mca` conversion, and includes Pure-Goose generators for the **Overworld**, **Nether**, and **End**. A compatible SteelMC bridge can generate the **Overworld**. The world layer also handles hot chunk, light, and redstone kernels, weather, pistons, interactive blocks, and gravity and fluid flow. [Worldgen setup](#world-generation-and-steelmc)
 - **Unified Resource Pack System (`src/protocol/resourcepack.goose`)**:
   - **Java Edition (`26.3`, Protocol `777`)**: Pushes validated HTTP/HTTPS resource pack URLs with 40-char hex SHA-1 digest, `mandatory` enforcement, and optional prompt text during Configuration via `CB_CFG_RESOURCE_PACK_PUSH` (`0x09`).
   - **Bedrock Edition (`26.66`, Protocol `2225`)**: Loads unpacked folder packs (auto-packaged on the fly with a built-in pure-Goose **STORED ZIP** packager) or pre-packaged `.zip` / `.mcpack` archives and streams them in 128 KiB chunks with SHA-256 verification over the Protocol `2225` handshake (`ResourcePacksInfo` → `ResourcePackDataInfo` → `ResourcePackChunkData` → `ResourcePackStack` with wildcard `"*"` `BaseGameVersion`).
@@ -254,6 +259,8 @@ goose run tests/run_tests.goose
 
 ### 3. Build & Run Native Binary
 
+The checked-in configuration listens on all IPv4 interfaces with authentication disabled for both editions. For same-machine testing, set `java.bind` and `bedrock.bind` to `127.0.0.1` in `config/config.yml` before starting the server. [Configuration](config/config.yml) · [Threat model](docs/security/THREAT_MODEL.md)
+
 **Windows (PowerShell):**
 ```powershell
 goose build -o livingworld.exe livingworld.goose
@@ -269,6 +276,7 @@ goose build -o livingworld livingworld.goose
 ```
 
 ### 4. Connect Clients
+
 - **Java Edition (`26.3`)**: Multiplayer → Direct Connection → `localhost:25565`
 - **Bedrock Edition (`26.66`, retail `1.26.65`+)**: Servers → Add Server → `127.0.0.1` · Port `19132`
 
@@ -278,10 +286,28 @@ goose build -o livingworld livingworld.goose
 goose run tools/cli/versioncheck.goose    # Print supported LWVersion protocol matrix
 goose run tools/cli/worldstat.goose       # Inspect saved level.json world metadata
 goose run tools/cli/worldview.goose       # Inspect Bedrock subchunk & runtime ID mapping
-goose run tools/cli/worldconvert.goose    # Convert between Anvil .mca and LWR2 regions
+goose run tools/cli/worldconvert.goose    # Convert chunk (0,0) between Anvil .mca and LWR2
 goose run tools/cli/packconvert.goose     # Convert Java <-> Bedrock resource packs
 goose run tools/cli/regdump.goose         # Dump canonical block/item registry mappings
 ```
+
+### World Generation and SteelMC
+
+A fresh clone builds with the Pure-Goose generator included. With the stock `world.type: overworld` config and no SteelMC library available, the startup log reports `worldgen=pure-goose-fallback` and the server generates chunks as players join and explore. The Nether and End always use Pure Goose.
+
+To use SteelMC, keep `world.type: overworld` and supply a compatible bridge built for your platform and CPU architecture. The server build includes the loader and expects the bridge as a separate file. A bridge package is currently unavailable from this project's release page. [GitHub Releases](https://github.com/Aofsnorth/LivingWorld-New/releases)
+
+On Windows, run this from the checkout root after building. Replace the example path with the path to your DLL.
+
+```powershell
+Remove-Item Env:LW_WORLDGEN -ErrorAction SilentlyContinue
+$env:LW_STEEL_BRIDGE_PATH = 'C:\path\to\steel_bridge.dll'
+.\livingworld.exe --config config/config.yml --no-tui
+```
+
+On Linux or macOS, leave `LW_WORLDGEN` unset and set `LW_STEEL_BRIDGE_PATH` to the absolute path of your compatible `libsteel_bridge.so` or `libsteel_bridge.dylib` before launching `./livingworld`.
+
+The startup log reports `worldgen=steelmc-native` when the bridge loads. The server can still use Pure Goose for a chunk if native generation fails. When switching from an existing Pure-Goose world, choose a new `world.directory` if you want a world generated entirely with the new backend. Existing saved chunks keep their terrain and may form visible borders with newly generated chunks.
 
 ---
 
@@ -312,7 +338,7 @@ Server settings are loaded from [`config/config.yml`](./config/config.yml) and c
 | Environment Variable | YAML Path | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `LW_DEFAULT_GAMEMODE` | `defaultGamemode` | `0` | Default gamemode on first join (`0`=Survival, `1`=Creative, `2`=Adventure, `3`=Spectator) |
-| `LW_DIFFICULTY` | `world.difficulty` | `normal` | World difficulty (`peaceful`, `easy`, `normal`, `hard`) |
+| `LW_DIFFICULTY` | `world.difficulty` | `peaceful` in the checked-in config | The auto-generated config uses `normal`. Supported values are `peaceful`, `easy`, `normal`, and `hard`. |
 | `LW_ONLINE_MODE` | `java.onlineMode` | `false` | Enable Mojang session authentication & encryption for Java clients |
 | `LW_SKIN_MODE` | `java.skinSource` | `auto` | Skin lookup provider (`auto`, `mojang`, `ely`, `off`, `none`) |
 | — | `mechanics.mode` | `java` | Combat/gameplay mechanics profile: `java` (attack cooldown) or `bedrock` (Bedrock-oriented combat/damage/regen without cooldown; parity unverified) |
@@ -362,18 +388,20 @@ Run the full pre-merge verification gate in one command (builds into a temporary
 python -X utf8 tools/cli/run_ci.py
 ```
 
-`run_ci.py` executes (`54` total checks):
+The local verification gate covers the following checks. [Local CI runner](tools/cli/run_ci.py)
+
 1. `goose format --check src tests tools livingworld.goose`
 2. `goose check livingworld.goose` & `goose check tests/run_tests.goose`
 3. `python tools/cli/check_deps.py` (7-layer DAG & protocol isolation enforcement)
-4. `goose run tests/run_tests.goose` (9 master suites)
+4. `goose run tests/run_tests.goose`
 5. `goose build -o <temp>/livingworld livingworld.goose`
-6. `42` standalone `tests/test_*.goose` area & parity suites
+6. Standalone Goose area and parity suites registered in the runner
 7. `python tools/codegen/gen_indexes.py --check`
-8. Python `unittest` suites across `tools/{cli,codegen,difftest,oracle}`
-9. `old_version_grep` (ensures zero legacy protocol/version strings in `src/` and `livingworld.goose`)
+8. `python -X utf8 tools/cli/wp_status.py --check-ownership`
+9. Python `unittest` suites across `tools/{cli,codegen,difftest,oracle}`
+10. Source line caps and legacy protocol or version strings
 
-### GitHub Actions Workflow (7/7 GREEN on `main @ 49d7972`)
+### GitHub Actions Workflow
 
 Every push to `main` and pull request runs 7 hardened jobs in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) (40-char SHA-pinned actions, least-privilege permissions, SHA-256 verified Goose `v2026.4` downloads):
 
@@ -394,7 +422,7 @@ All human contributors and AI coding agents must follow [`AGENTS.md`](./AGENTS.m
 1. **Strict Acyclic Layering & Protocol Isolation**: Never introduce upward/cyclic imports across `src/` layers, and never import `src/protocol/*` from domain layers.
 2. **Self-Contained Package Layout**: Keep all Goose modules and native C99 shims/data inside `src/` with package-relative paths in `src/lw.build`.
 3. **Conventional Commits 1.0.0**: Every commit must follow `<type>(<scope>): <imperative summary>`.
-4. **Pre-Commit Verification Gate**: Pass `python -X utf8 tools/cli/run_ci.py` (or the 5 Goose gates: `format --check`, `check livingworld.goose`, `check tests/run_tests.goose`, `run tests/run_tests.goose`, `build`) before committing, and never commit binaries, `.cache/`, or Mojang assets.
+4. **Pre-Commit Verification Gate**. Pass all applicable checks in `AGENTS.md` before committing. Keep binaries, `.cache/`, and Mojang assets out of Git. [Engineering contract](AGENTS.md)
 
 ---
 
