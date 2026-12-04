@@ -27,7 +27,7 @@ fn read_le32(buf: const u8[:], off: i64) -> i32, bool {
 }
 
 // Split compact JWS into strictly 3 non-empty dot-separated parts (header.payload.signature).
-fn split_jwt_parts(jwt: const u8[:], require_sig: bool) -> i64, i64, bool {
+fn split_jwt_parts_ex(jwt: const u8[:], require_sig: bool) -> i64, i64, bool {
     var dot1: i64 = -1;
     var dot2: i64 = -1;
     for i in jwt.len {
@@ -39,6 +39,10 @@ fn split_jwt_parts(jwt: const u8[:], require_sig: bool) -> i64, i64, bool {
     }
     if dot1 <= 0 || dot2 <= dot1 + 1 || (require_sig && dot2 + 1 >= jwt.len) { return -1, -1, false; }
     return dot1, dot2, true;
+}
+
+fn split_jwt_parts(jwt: const u8[:]) -> i64, i64, bool {
+    return split_jwt_parts_ex(jwt, true);
 }
 
 fn decode_jwt_part(part: const u8[:], out: u8[>..]&) -> bool {
@@ -97,7 +101,7 @@ fn decode_p384_spki_b64(spki_b64: const u8[:], out_pub96: u8[>..]&) -> bool {
 
 // Verify Bedrock ES384 JWS (`alg == "ES384"`, on-curve P-384 SPKI, 96B raw R||S sig over `hdr.pay`).
 fn verify_bedrock_jwt_es384(jwt: const u8[:], spki_b64: const u8[:]) -> bool {
-    let dot1, dot2, ok = split_jwt_parts(jwt, true);
+    let dot1, dot2, ok = split_jwt_parts_ex(jwt, true);
     if !ok { return false; }
     var unused_x5u: u8[>..] = [];
     if !validate_jwt_header(jwt[..dot1], true, unused_x5u) { return false; }
@@ -125,7 +129,7 @@ fn verify_bedrock_certificate_chain_es384(
         if link_count >= MAX_CERT_CHAIN_LEN { return false; }
         let jwt_s, ok_s = json::as_string(cur);
         if !ok_s || jwt_s.len == 0 { return false; }
-        let dot1, dot2, ok_jwt = split_jwt_parts(jwt_s, true);
+        let dot1, dot2, ok_jwt = split_jwt_parts_ex(jwt_s, true);
         if !ok_jwt { return false; }
 
         var hdr_x5u: u8[>..] = [];
@@ -166,7 +170,7 @@ fn verify_bedrock_client_data_es384(raw_token: const u8[:], client_pub_spki_b64:
 
 // Unverified structural parser for Bedrock Xbox Live / OIDC JWT (displayName/xname, XUID/xid).
 fn parse_bedrock_jwt_identity(jwt: const u8[:], out_display_name: u8[>..]&, out_xuid: u8[>..]&) -> bool {
-    let dot1, dot2, ok = split_jwt_parts(jwt, false);
+    let dot1, dot2, ok = split_jwt_parts_ex(jwt, false);
     if !ok { return false; }
     var unused_x5u: u8[>..] = [];
     if !validate_jwt_header(jwt[..dot1], false, unused_x5u) { return false; }
@@ -221,7 +225,7 @@ fn parse_certificate_chain_array(chain_node: json::Node?, out_id: BedrockIdentit
         if count >= MAX_CERT_CHAIN_LEN { return false; }
         let jwt_s, ok_s = json::as_string(cur);
         if !ok_s || jwt_s.len == 0 { return false; }
-        let dot1, dot2, ok_jwt = split_jwt_parts(jwt_s, false);
+        let dot1, dot2, ok_jwt = split_jwt_parts_ex(jwt_s, false);
         if !ok_jwt { return false; }
 
         var hdr_x5u: u8[>..] = [];
@@ -276,7 +280,7 @@ fn parse_bedrock_client_data_jwt(
     out_skin_rgba: u8[>..]&,
     out_cape_rgba: u8[>..]&,
 ) -> bool {
-    let dot1, dot2, ok = split_jwt_parts(raw_token, false);
+    let dot1, dot2, ok = split_jwt_parts_ex(raw_token, false);
     if !ok { return false; }
     var unused_x5u: u8[>..] = [];
     if !validate_jwt_header(raw_token[..dot1], false, unused_x5u) { return false; }
@@ -388,7 +392,7 @@ fn parse_bedrock_login_payload_with_cape(
     var got_identity = false;
     let tok_s, ok_tok = json::as_string(json::member(root, "Token"));
     if ok_tok && tok_s.len > 0 {
-        let dot1, dot2, ok_jwt = split_jwt_parts(tok_s, false);
+        let dot1, dot2, ok_jwt = split_jwt_parts_ex(tok_s, false);
         var tok_x5u: u8[>..] = [];
         if ok_jwt
             && validate_jwt_header(tok_s[..dot1], false, tok_x5u)
