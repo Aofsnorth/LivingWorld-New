@@ -109,6 +109,7 @@
 | `src/entity/mob/physics.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
 | `src/entity/mob/physics_motion.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
 | `src/entity/mob/registry.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
+| `src/entity/mob/vanilla_registry.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
 | `src/entity/mob/registry_defs.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
 | `src/entity/mob/targeting.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
 | `src/entity/mob/types.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
@@ -166,6 +167,7 @@
 | `src/gameplay/container/furnace.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/gameplay/container/hopper.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/gameplay/container/types.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
+| `src/gameplay/container/structure_loot.goose` | Squad 4: Containers & Items (Area 06-07) | `IT*` |
 | `src/gameplay/container/workstation_anvil.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/gameplay/container/workstation_brewing.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/gameplay/container/workstations.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
@@ -290,6 +292,7 @@
 | `src/protocol/java/play_actions_enchant.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/java/play_actions_quickmove.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/protocol/java/play_actions_slots.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
+| `src/protocol/java/play_actions_brewing.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `F1 / BP*` |
 | `src/protocol/java/play_actions_vehicles.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/java/play_world.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/java/play_world_break.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
@@ -351,6 +354,7 @@
 | `src/world/chunk.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/chunk_access.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/chunk_sections.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
+| `src/world/chunk_compact.goose` | Squad 2: Worldgen Parity (Area 03) | `CG*` |
 | `src/world/convert.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
 | `src/world/convert_bedrock.goose` | Squad 7: World Systems & FX (Area 12-13) | `WS* / FX*` |
 | `src/world/crack.goose` | Squad 3: Block Physics & Redstone (Area 04-05) | `BP*` |

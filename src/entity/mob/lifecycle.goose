@@ -14,6 +14,7 @@ import entity.sound;
 import entity.piglin;
 import entity.mob.types;
 import entity.mob.registry;
+import entity.mob.vanilla_registry;
 import entity.mob.passive_taming;
 
 // --- Queue Management & Sound Emission ---

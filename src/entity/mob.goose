@@ -3,6 +3,7 @@ namespace mob;
 
 import entity.mob.types;
 import entity.mob.registry;
+import entity.mob.vanilla_registry;
 import entity.mob.lifecycle;
 import entity.mob.physics;
 import entity.mob.movement;

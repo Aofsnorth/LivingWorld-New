@@ -1,5 +1,5 @@
 {
-  "index_sha256": "deccc70bf8fcdf06f92cb90177a7d4fc7f340ba6df7b466a804ddfda1684b8d7",
+  "index_sha256": "4003829d603203f6012041c0d1bb6b0446b0722efa801304f73b7004aa132cff",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -90,6 +90,7 @@
       "src/entity/mob/registry_defs.goose",
       "src/entity/mob/targeting.goose",
       "src/entity/mob/types.goose",
+      "src/entity/mob/vanilla_registry.goose",
       "src/entity/mobspawn.goose",
       "src/entity/pathfind.goose",
       "src/entity/pathfind/astar.goose",
@@ -145,6 +146,7 @@
       "src/gameplay/container/codec_v3.goose",
       "src/gameplay/container/furnace.goose",
       "src/gameplay/container/hopper.goose",
+      "src/gameplay/container/structure_loot.goose",
       "src/gameplay/container/types.goose",
       "src/gameplay/container/workstation_anvil.goose",
       "src/gameplay/container/workstation_brewing.goose",
@@ -257,6 +259,7 @@
       "src/protocol/java/handlers.goose",
       "src/protocol/java/handshake.goose",
       "src/protocol/java/play_actions.goose",
+      "src/protocol/java/play_actions_brewing.goose",
       "src/protocol/java/play_actions_chat.goose",
       "src/protocol/java/play_actions_combat.goose",
       "src/protocol/java/play_actions_container_workstations.goose",
@@ -329,6 +332,7 @@
     "src/world": [
       "src/world/chunk.goose",
       "src/world/chunk_access.goose",
+      "src/world/chunk_compact.goose",
       "src/world/chunk_sections.goose",
       "src/world/convert.goose",
       "src/world/convert_bedrock.goose",
@@ -483,5 +487,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 462
+  "total_goose_files": 466
 }

@@ -5,4 +5,5 @@
 namespace chunk;
 
 import world.chunk_sections;
+import world.chunk_compact;
 import world.chunk_access;

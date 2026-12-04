@@ -15,6 +15,7 @@ import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.play_actions_quickmove;
 import protocol.java.play_actions_slots;
+import protocol.java.play_actions_brewing;
 import protocol.java.play_actions_container_workstations;
 
 // Toggle a minecraft:barrel block's `open` blockstate property (preserving facing) and

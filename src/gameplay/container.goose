@@ -6,6 +6,7 @@
 namespace container;
 
 import gameplay.container.types;
+import gameplay.container.structure_loot;
 import gameplay.container.furnace;
 import gameplay.container.codec_v3;
 import gameplay.container.codec;
