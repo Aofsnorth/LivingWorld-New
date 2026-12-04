@@ -227,7 +227,7 @@ fn is_connection_exception_name(name: const u8[:]) -> bool {
         || sup_str_ends_with(name, "shulker_box");
 }
 
-fn is_sturdy_connect_face(id: u16) -> bool {
+fn is_sturdy_connect_face_dir(id: u16, face_dir: u8) -> bool {
     if blocks::is_air_like(id) || blocks::is_fluid(id) || blocks::is_leaves(id) { return false; }
     if id == blocks::STONE || id == blocks::DIRT || id == blocks::GRASS_BLOCK || id == blocks::GRASS_BLOCK - 1
         || id == blocks::COBBLESTONE || id == blocks::OAK_PLANKS || id == blocks::BEDROCK
@@ -240,6 +240,9 @@ fn is_sturdy_connect_face(id: u16) -> bool {
     var name: u8[>..] = [];
     blocks::append_name(id, name);
     if is_connection_exception_name(name) { return false; }
+    if sup_str_ends_with(name, "_stairs") {
+        return is_stair_sturdy_side_face(id, face_dir);
+    }
     if is_full_solid_block(id) { return true; }
     return name == "minecraft:glass"
         || name == "minecraft:tinted_glass"
@@ -247,8 +250,11 @@ fn is_sturdy_connect_face(id: u16) -> bool {
         || name == "minecraft:ice"
         || name == "minecraft:packed_ice"
         || name == "minecraft:blue_ice"
-        || name == "minecraft:slime_block"
-        || name == "minecraft:honey_block";
+        || name == "minecraft:slime_block";
+}
+
+fn is_sturdy_connect_face(id: u16) -> bool {
+    return is_sturdy_connect_face_dir(id, NEIGHBOR_DIR_DOWN);
 }
 
 fn fence_gate_connects_axis(nb: u16, along_x: bool) -> bool {
@@ -264,27 +270,29 @@ fn fence_gate_connects_axis(nb: u16, along_x: bool) -> bool {
     return sup_str_has_sub(st, "facing=east") || sup_str_has_sub(st, "facing=west");
 }
 
-fn pane_connects_to(nb: u16) -> bool {
+fn pane_connects_to(nb: u16, face_dir: u8) -> bool {
     if blocks::is_air_like(nb) || blocks::is_fluid(nb) || blocks::is_leaves(nb) { return false; }
     let k = connectable_block_kind(nb);
     if k == 1 || k == 4 { return true; }
-    return is_sturdy_connect_face(nb);
+    return is_sturdy_connect_face_dir(nb, face_dir);
 }
 
-fn fence_connects_to(my_kind: u8, nb: u16, along_x: bool) -> bool {
+fn fence_connects_to(my_kind: u8, nb: u16, face_dir: u8) -> bool {
     if blocks::is_air_like(nb) || blocks::is_fluid(nb) || blocks::is_leaves(nb) { return false; }
     let k = connectable_block_kind(nb);
     if k == my_kind { return true; }
+    let along_x = face_dir == NEIGHBOR_DIR_WEST || face_dir == NEIGHBOR_DIR_EAST;
     if fence_gate_connects_axis(nb, along_x) { return true; }
-    return is_sturdy_connect_face(nb);
+    return is_sturdy_connect_face_dir(nb, face_dir);
 }
 
-fn wall_connects_to(nb: u16, along_x: bool) -> bool {
+fn wall_connects_to(nb: u16, face_dir: u8) -> bool {
     if blocks::is_air_like(nb) || blocks::is_fluid(nb) || blocks::is_leaves(nb) { return false; }
     let k = connectable_block_kind(nb);
     if k == 4 || k == 1 { return true; }
+    let along_x = face_dir == NEIGHBOR_DIR_WEST || face_dir == NEIGHBOR_DIR_EAST;
     if fence_gate_connects_axis(nb, along_x) { return true; }
-    return is_sturdy_connect_face(nb);
+    return is_sturdy_connect_face_dir(nb, face_dir);
 }
 
 fn wall_side_shape(connected: bool, above: u16, dir_none: const u8[:], dir_false: const u8[:]) -> const u8[:] {
@@ -339,10 +347,10 @@ fn update_connectable_at_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) {
 
     var target_st: u8[>..] = [];
     if kind == 1 || kind == 2 || kind == 3 {
-        let ce = if kind == 1 { pane_connects_to(e_id) } else { fence_connects_to(kind, e_id, true) };
-        let cw = if kind == 1 { pane_connects_to(w_id) } else { fence_connects_to(kind, w_id, true) };
-        let cn = if kind == 1 { pane_connects_to(n_id) } else { fence_connects_to(kind, n_id, false) };
-        let cs = if kind == 1 { pane_connects_to(s_id) } else { fence_connects_to(kind, s_id, false) };
+        let ce = if kind == 1 { pane_connects_to(e_id, NEIGHBOR_DIR_WEST) } else { fence_connects_to(kind, e_id, NEIGHBOR_DIR_WEST) };
+        let cw = if kind == 1 { pane_connects_to(w_id, NEIGHBOR_DIR_EAST) } else { fence_connects_to(kind, w_id, NEIGHBOR_DIR_EAST) };
+        let cn = if kind == 1 { pane_connects_to(n_id, NEIGHBOR_DIR_SOUTH) } else { fence_connects_to(kind, n_id, NEIGHBOR_DIR_SOUTH) };
+        let cs = if kind == 1 { pane_connects_to(s_id, NEIGHBOR_DIR_NORTH) } else { fence_connects_to(kind, s_id, NEIGHBOR_DIR_NORTH) };
         format(
             target_st,
             name,
@@ -356,10 +364,10 @@ fn update_connectable_at_dim(w: World&, dim: i32, x: i32, y: i32, z: i32) {
     } else if kind == 4 {
         let nb_u, ok_u = get_block_if_loaded_dim(w, dim, x, y + 1, z);
         let u_id: u16 = if ok_u { nb_u } else { blocks::AIR };
-        let ce = wall_connects_to(e_id, true);
-        let cw = wall_connects_to(w_id, true);
-        let cn = wall_connects_to(n_id, false);
-        let cs = wall_connects_to(s_id, false);
+        let ce = wall_connects_to(e_id, NEIGHBOR_DIR_WEST);
+        let cw = wall_connects_to(w_id, NEIGHBOR_DIR_EAST);
+        let cn = wall_connects_to(n_id, NEIGHBOR_DIR_SOUTH);
+        let cs = wall_connects_to(s_id, NEIGHBOR_DIR_NORTH);
         let se = wall_side_shape(ce, u_id, "east=none", "east=false");
         let sw = wall_side_shape(cw, u_id, "west=none", "west=false");
         let sn = wall_side_shape(cn, u_id, "north=none", "north=false");

@@ -61,6 +61,22 @@ fn neighbor_dir_opposite(dir: u8) -> u8 {
     return NEIGHBOR_DIR_NORTH;
 }
 
+fn neighbor_dir_cw(dir: u8) -> u8 {
+    if dir == NEIGHBOR_DIR_NORTH { return NEIGHBOR_DIR_EAST; }
+    if dir == NEIGHBOR_DIR_EAST { return NEIGHBOR_DIR_SOUTH; }
+    if dir == NEIGHBOR_DIR_SOUTH { return NEIGHBOR_DIR_WEST; }
+    if dir == NEIGHBOR_DIR_WEST { return NEIGHBOR_DIR_NORTH; }
+    return dir;
+}
+
+fn neighbor_dir_ccw(dir: u8) -> u8 {
+    if dir == NEIGHBOR_DIR_NORTH { return NEIGHBOR_DIR_WEST; }
+    if dir == NEIGHBOR_DIR_WEST { return NEIGHBOR_DIR_SOUTH; }
+    if dir == NEIGHBOR_DIR_SOUTH { return NEIGHBOR_DIR_EAST; }
+    if dir == NEIGHBOR_DIR_EAST { return NEIGHBOR_DIR_NORTH; }
+    return dir;
+}
+
 fn neighbor_dir_name(dir: u8) -> const u8[:] {
     if dir == NEIGHBOR_DIR_WEST { return "west"; }
     if dir == NEIGHBOR_DIR_EAST { return "east"; }
@@ -414,10 +430,35 @@ fn is_full_solid_block(id: u16) -> bool {
         || name == "minecraft:chorus_plant"
         || name == "minecraft:chorus_flower"
         || name == "minecraft:end_portal_frame"
+        || name == "minecraft:honey_block"
         || name == "minecraft:barrier" {
         return false;
     }
     return true;
+}
+
+// Vanilla Java 26.3 StairBlock.getShape -> SupportType.FULL (Block.isFaceFull) on horizontal `face_dir`:
+// - shape=straight:    full face is `facing`
+// - shape=inner_right: full faces are `facing` and `cw(facing)`
+// - shape=inner_left:  full faces are `facing` and `ccw(facing)`
+// - shape=outer_left / outer_right: no full horizontal face
+// Identical for half=bottom and half=top (INVERT_Y preserves full vertical faces).
+fn is_stair_sturdy_side_face(id: u16, face_dir: u8) -> bool {
+    if face_dir == NEIGHBOR_DIR_UP || face_dir == NEIGHBOR_DIR_DOWN { return false; }
+    var st: u8[>..] = [];
+    blocks::append_canonical_state(id, st);
+    let facing, ok = neighbor_dir_from_state(st);
+    if !ok { return false; }
+    if sup_str_has_sub(st, "shape=straight") {
+        return face_dir == facing;
+    }
+    if sup_str_has_sub(st, "shape=inner_right") {
+        return face_dir == facing || face_dir == neighbor_dir_cw(facing);
+    }
+    if sup_str_has_sub(st, "shape=inner_left") {
+        return face_dir == facing || face_dir == neighbor_dir_ccw(facing);
+    }
+    return false;
 }
 
 fn is_sturdy_top_support(id: u16) -> bool {

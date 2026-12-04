@@ -3,6 +3,7 @@
 // - Vanilla Neighbor-Update Direction Order (WEST, EAST, DOWN, UP, NORTH, SOUTH)
 // - Observer 2-Tick Pulse Trigger Helper
 // - Block Support Rules (`can_survive`) for all 10 required block families
+// - Fence connection updates when a neighboring stair or slab changes
 // Zero hardcoded raw block IDs: all block states resolved via `blocks::*`.
 import std;
 import lw from "../src";
@@ -541,6 +542,82 @@ fn test_set_block_observer_and_support_cascade() {
     assert(world::get_block(w, 44, 65, 4) == blocks::AIR);
 }
 
+fn test_fence_updates_against_stair_faces() {
+    var w = world::World {};
+    init_test_world(w, 1009);
+
+    let isolated = must_state("minecraft:oak_fence[east=false,north=false,south=false,waterlogged=false,west=false]");
+    let connected_east = must_state("minecraft:oak_fence[east=true,north=false,south=false,waterlogged=false,west=false]");
+    let connected_north = must_state("minecraft:oak_fence[east=false,north=true,south=false,waterlogged=false,west=false]");
+    let stair_front = must_state("minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]");
+    let stair_back = must_state("minecraft:oak_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]");
+    let stair_back_top = must_state("minecraft:oak_stairs[facing=west,half=top,shape=straight,waterlogged=false]");
+    let stair_side = must_state("minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]");
+    let stair_inner_left_hit = must_state("minecraft:oak_stairs[facing=north,half=bottom,shape=inner_left,waterlogged=false]");
+    let stair_inner_right_miss = must_state("minecraft:oak_stairs[facing=north,half=bottom,shape=inner_right,waterlogged=false]");
+    let stair_inner_right_hit = must_state("minecraft:oak_stairs[facing=south,half=top,shape=inner_right,waterlogged=false]");
+    let stair_outer_left = must_state("minecraft:oak_stairs[facing=west,half=bottom,shape=outer_left,waterlogged=false]");
+    let stair_outer_right = must_state("minecraft:oak_stairs[facing=west,half=top,shape=outer_right,waterlogged=false]");
+    let stair_south_back = must_state("minecraft:oak_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]");
+    let slab_bottom = must_state("minecraft:stone_slab[type=bottom,waterlogged=false]");
+    let slab_top = must_state("minecraft:stone_slab[type=top,waterlogged=false]");
+    let slab_double = must_state("minecraft:stone_slab[type=double,waterlogged=false]");
+
+    // Live Java 26.3 block-state observations with the neighbor east of the fence (touching face = WEST).
+    world::set_block(w, 8, 161, 7, isolated);
+    world::set_block(w, 9, 161, 7, stair_front);
+    assert(world::get_block(w, 8, 161, 7) == isolated);
+    world::set_block(w, 9, 161, 7, stair_side);
+    assert(world::get_block(w, 8, 161, 7) == isolated);
+    world::set_block(w, 9, 161, 7, stair_back);
+    assert(world::get_block(w, 8, 161, 7) == connected_east);
+    world::set_block(w, 9, 161, 7, stair_back_top);
+    assert(world::get_block(w, 8, 161, 7) == connected_east);
+    world::set_block(w, 9, 161, 7, stair_inner_left_hit);
+    assert(world::get_block(w, 8, 161, 7) == connected_east);
+    world::set_block(w, 9, 161, 7, stair_inner_right_miss);
+    assert(world::get_block(w, 8, 161, 7) == isolated);
+    world::set_block(w, 9, 161, 7, stair_inner_right_hit);
+    assert(world::get_block(w, 8, 161, 7) == connected_east);
+    world::set_block(w, 9, 161, 7, stair_outer_left);
+    assert(world::get_block(w, 8, 161, 7) == isolated);
+    world::set_block(w, 9, 161, 7, stair_outer_right);
+    assert(world::get_block(w, 8, 161, 7) == isolated);
+    world::set_block(w, 9, 161, 7, slab_bottom);
+    assert(world::get_block(w, 8, 161, 7) == isolated);
+    world::set_block(w, 9, 161, 7, slab_top);
+    assert(world::get_block(w, 8, 161, 7) == isolated);
+    world::set_block(w, 9, 161, 7, slab_double);
+    assert(world::get_block(w, 8, 161, 7) == connected_east);
+    world::set_block(w, 9, 161, 7, must_block("minecraft:honey_block"));
+    assert(world::get_block(w, 8, 161, 7) == isolated);
+    world::set_block(w, 9, 161, 7, blocks::AIR);
+    assert(world::get_block(w, 8, 161, 7) == isolated);
+
+    // North neighbor (touching face = SOUTH): straight stair facing south connects north.
+    world::set_block(w, 8, 161, 6, stair_south_back);
+    assert(world::get_block(w, 8, 161, 7) == connected_north);
+    world::set_block(w, 8, 161, 6, blocks::AIR);
+    assert(world::get_block(w, 8, 161, 7) == isolated);
+
+    // Same directional sturdy-face contract applies to panes/bars and walls (IronBarsBlock / WallBlock).
+    let pane_iso = must_state("minecraft:glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]");
+    let pane_east = must_state("minecraft:glass_pane[east=true,north=false,south=false,waterlogged=false,west=false]");
+    world::set_block(w, 12, 161, 7, pane_iso);
+    world::set_block(w, 13, 161, 7, stair_front);
+    assert(world::get_block(w, 12, 161, 7) == pane_iso);
+    world::set_block(w, 13, 161, 7, stair_back);
+    assert(world::get_block(w, 12, 161, 7) == pane_east);
+
+    let wall_iso = must_state("minecraft:cobblestone_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]");
+    let wall_east = must_state("minecraft:cobblestone_wall[east=low,north=none,south=none,up=true,waterlogged=false,west=none]");
+    world::set_block(w, 16, 161, 7, wall_iso);
+    world::set_block(w, 17, 161, 7, stair_front);
+    assert(world::get_block(w, 16, 161, 7) == wall_iso);
+    world::set_block(w, 17, 161, 7, stair_back);
+    assert(world::get_block(w, 16, 161, 7) == wall_east);
+}
+
 fn main() {
     test_tick_priority_and_pq_fifo_dedup();
     test_world_scheduler_fifo_and_priority();
@@ -551,5 +628,6 @@ fn main() {
     test_cascading_survival_break_vanilla_order();
     test_fire_tick_scheduling_and_drain();
     test_set_block_observer_and_support_cascade();
+    test_fence_updates_against_stair_faces();
     print("[PASS] test_bp7_support\n");
 }
