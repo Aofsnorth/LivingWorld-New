@@ -6,7 +6,7 @@ import gameplay.blocks;
 import gameplay.item;
 import entity.drops;
 import gameplay.container;
-import command.advancement;
+import command.state.advancement;
 import world.world;
 import entity.player;
 import entity.mob;

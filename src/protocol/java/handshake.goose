@@ -20,7 +20,7 @@ import core.auth;
 import gameplay.item;
 import entity.drops;
 import command.command;
-import command.advancement;
+import command.state.advancement;
 import plugin.plugin;
 import world.world;
 import world.weather;

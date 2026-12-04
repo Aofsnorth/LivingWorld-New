@@ -10,8 +10,8 @@ namespace java_packets;
 import protocol.codec;
 import protocol.java_packets.constants;
 import protocol.java_packets.commands_builders;
-import command.registry;
-import command.gamerule;
+import command.state.registry;
+import command.state.gamerule;
 
 fn jcmd_attach_spec_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, sp: command::CommandSpec) {
     let nm = sp.name;

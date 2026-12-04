@@ -8,8 +8,8 @@ import protocol.bedrock;
 import protocol.bedrock_packets;
 import protocol.crossplay.chat_ui;
 import protocol.crossplay.chat_bossbar;
-import command.cmd_player_meta;
-import command.cmd_world_blocks;
+import command.handlers.player_meta;
+import command.handlers.world_blocks;
 
 const DEFAULT_WORLDBORDER_DIAMETER: f64 = 59999968.0;
 const DEFAULT_WORLDBORDER_WARN_D:   i32 = 5;

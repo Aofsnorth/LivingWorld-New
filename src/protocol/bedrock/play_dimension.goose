@@ -13,7 +13,7 @@ import world.world;
 import world.chunk;
 import world.dimension;
 import entity.player;
-import command.advancement;
+import command.state.advancement;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;

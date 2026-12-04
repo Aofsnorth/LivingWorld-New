@@ -1,0 +1,296 @@
+// Vanilla Minecraft 26.3 target selector parser & player resolver
+// Supports @p, @a, @r, @s, @e, and Java 26.3 @n (nearest single entity) with bracketed filter arguments:
+//   name, gamemode, type, distance, x, y, z, dx, dy, dz, limit,
+//   sort (nearest|furthest|arbitrary|random), level, tag, team, x_rotation, y_rotation.
+//
+// Invariants:
+// - `apply_selector_kv` rejects empty keys, malformed quoted names, invalid gamemodes, or
+//   unrecognized keys by returning `false` without panicking.
+// - Supports up to 5 concurrent `tag=` predicates per selector (1 primary + 4 `extra_tags`) and
+//   truncates tag/team/name values safely to 32 bytes.
+namespace command;
+
+import std;
+import math;
+import command.parser.parser;
+
+import command.selector.meta;
+
+fn apply_selector_kv(f: SelectorFilter&, key_raw: const u8[:], val_raw: const u8[:]) -> bool {
+    let key = lower_copy32(trim_slice(key_raw));
+    let val = trim_slice(val_raw);
+    if key.len == 0 { return false; }
+
+    if key == "tag" {
+        var is_neg = false;
+        var is_empty = false;
+        var tag_val: u8[..32] = "";
+        if val.len == 0 {
+            is_empty = true;
+        } else if val == "!" {
+            is_neg = true;
+            is_empty = true;
+        } else {
+            var v = val;
+            if v[0] == '!' {
+                is_neg = true;
+                v = v[1..];
+            }
+            if v.len == 0 { return false; }
+            copy_u8_32(tag_val, v);
+        }
+        if !f.has_tag {
+            f.has_tag = true;
+            f.tag_neg = is_neg;
+            f.tag_empty = is_empty;
+            f.tag = tag_val;
+        } else if f.extra_tag_count < 4 {
+            let slot = f.extra_tag_count;
+            f.extra_tag_negs[slot] = is_neg;
+            f.extra_tag_empties[slot] = is_empty;
+            f.extra_tags[slot] = tag_val;
+            f.extra_tag_count++;
+        }
+        return true;
+    }
+
+    if key == "team" {
+        f.has_team = true;
+        if val.len == 0 {
+            f.team_neg = false;
+            f.team_empty = true;
+            f.team.clear();
+            return true;
+        }
+        if val == "!" {
+            f.team_neg = true;
+            f.team_empty = true;
+            f.team.clear();
+            return true;
+        }
+        var v = val;
+        if v[0] == '!' {
+            f.team_neg = true;
+            v = v[1..];
+        } else {
+            f.team_neg = false;
+        }
+        if v.len == 0 { return false; }
+        f.team_empty = false;
+        copy_u8_32(f.team, v);
+        return true;
+    }
+
+    if val.len == 0 { return false; }
+
+    if key == "name" {
+        var v = val;
+        if v[0] == '!' {
+            f.name_neg = true;
+            v = v[1..];
+        } else {
+            f.name_neg = false;
+        }
+        if v.len == 0 { return false; }
+        if v[0] == '"' || v[0] == '\'' {
+            let unq, ok_q = parse_quoted_string(v);
+            if !ok_q || unq.len == 0 { return false; }
+            f.has_name = true;
+            f.name = lower_copy32(unq);
+            return true;
+        }
+        f.has_name = true;
+        f.name = lower_copy32(v);
+        return true;
+    }
+
+    if key == "gamemode" || key == "m" {
+        var v = val;
+        if v[0] == '!' {
+            f.gamemode_neg = true;
+            v = v[1..];
+        } else {
+            f.gamemode_neg = false;
+        }
+        let gm, ok = parse_gamemode(v);
+        if !ok { return false; }
+        f.has_gamemode = true;
+        f.gamemode = gm;
+        return true;
+    }
+
+    if key == "type" {
+        var v = val;
+        if v[0] == '!' {
+            f.type_neg = true;
+            v = v[1..];
+        } else {
+            f.type_neg = false;
+        }
+        if v.len == 0 { return false; }
+        let lc = lower_copy32(v);
+        let stripped = strip_minecraft_prefix(lc);
+        f.has_type = true;
+        f.entity_type = lower_copy32(stripped);
+        return true;
+    }
+
+    if key == "distance" {
+        let hlo, lo, hhi, hi, ok = parse_f64_range(val);
+        if !ok { return false; }
+        f.has_dist_min = hlo;
+        f.dist_min = lo;
+        f.has_dist_max = hhi;
+        f.dist_max = hi;
+        return true;
+    }
+
+    if key == "x" {
+        let v, ok = parse_f64(val);
+        if !ok { return false; }
+        f.has_x = true;
+        f.ox = v;
+        return true;
+    }
+    if key == "y" {
+        let v, ok = parse_f64(val);
+        if !ok { return false; }
+        f.has_y = true;
+        f.oy = v;
+        return true;
+    }
+    if key == "z" {
+        let v, ok = parse_f64(val);
+        if !ok { return false; }
+        f.has_z = true;
+        f.oz = v;
+        return true;
+    }
+    if key == "dx" {
+        let v, ok = parse_f64(val);
+        if !ok { return false; }
+        f.has_dx = true;
+        f.dx = v;
+        return true;
+    }
+    if key == "dy" {
+        let v, ok = parse_f64(val);
+        if !ok { return false; }
+        f.has_dy = true;
+        f.dy = v;
+        return true;
+    }
+    if key == "dz" {
+        let v, ok = parse_f64(val);
+        if !ok { return false; }
+        f.has_dz = true;
+        f.dz = v;
+        return true;
+    }
+
+    if key == "limit" || key == "c" {
+        let n, ok = parse_strict_i64(val);
+        if !ok || n < 1 { return false; }
+        f.has_limit = true;
+        f.limit = if n > 64 { 64 } else { n as i32 };
+        return true;
+    }
+
+    if key == "sort" {
+        let sm = lower_copy32(val);
+        if sm == "nearest" { f.sort_mode = SELECTOR_SORT_NEAREST; return true; }
+        if sm == "furthest" { f.sort_mode = SELECTOR_SORT_FURTHEST; return true; }
+        if sm == "arbitrary" { f.sort_mode = SELECTOR_SORT_ARBITRARY; return true; }
+        if sm == "random" { f.sort_mode = SELECTOR_SORT_RANDOM; return true; }
+        return false;
+    }
+
+    if key == "level" {
+        let hlo, lo, hhi, hi, ok = parse_i32_range(val);
+        if !ok || (hlo && lo < 0) || (hhi && hi < 0) { return false; }
+        f.has_level_min = hlo;
+        f.level_min = lo;
+        f.has_level_max = hhi;
+        f.level_max = hi;
+        return true;
+    }
+
+    if key == "x_rotation" {
+        let hlo, lo, hhi, hi, ok = parse_signed_f64_range(val, false);
+        if !ok { return false; }
+        f.has_xrot_min = hlo;
+        f.xrot_min = lo;
+        f.has_xrot_max = hhi;
+        f.xrot_max = hi;
+        return true;
+    }
+
+    if key == "y_rotation" {
+        let hlo, lo, hhi, hi, ok = parse_signed_f64_range(val, true);
+        if !ok { return false; }
+        f.has_yrot_min = hlo;
+        f.yrot_min = lo;
+        f.has_yrot_max = hhi;
+        f.yrot_max = hi;
+        return true;
+    }
+
+    return false;
+}
+
+// Parse a vanilla target selector token (@p, @a, @r, @s, @e, @n with optional [k=v,...]).
+fn parse_selector(token: const u8[:]) -> SelectorFilter, bool {
+    var f = SelectorFilter {};
+    if token.len < 2 || token[0] != '@' { return f, false; }
+    let k = ascii_lower(token[1]);
+    if k != 'p' && k != 'a' && k != 'r' && k != 's' && k != 'e' && k != 'n' {
+        return f, false;
+    }
+    f.kind = k;
+    if token.len == 2 { return f, true; }
+    if token[2] != '[' || token[token.len - 1] != ']' {
+        return f, false;
+    }
+    let inner = trim_slice(token[3..token.len - 1]);
+    if inner.len == 0 { return f, true; }
+
+    var pos: i64 = 0;
+    while pos < inner.len {
+        var end = pos;
+        var in_q: u8 = 0;
+        while end < inner.len {
+            let ch = inner[end];
+            if in_q != 0 {
+                if ch == '\\' && end + 1 < inner.len {
+                    end += 2;
+                    continue;
+                }
+                if ch == in_q { in_q = 0; }
+            } else {
+                if ch == '"' || ch == '\'' {
+                    in_q = ch;
+                } else if ch == ',' {
+                    break;
+                }
+            }
+            end++;
+        }
+        let part = trim_slice(inner[pos..end]);
+        if part.len > 0 {
+            var eq_idx: i64 = -1;
+            for i in part.len {
+                if part[i] == '=' {
+                    eq_idx = i;
+                    break;
+                }
+            }
+            if eq_idx <= 0 { return f, false; }
+            let val_part: const u8[:] = if eq_idx + 1 < part.len { part[eq_idx + 1..] } else { "" };
+            if !apply_selector_kv(f, part[..eq_idx], val_part) {
+                return f, false;
+            }
+        }
+        pos = end + 1;
+    }
+    return f, true;
+}

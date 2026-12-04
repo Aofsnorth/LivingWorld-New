@@ -28,44 +28,44 @@
 | File | Area / Squad | WP Owner |
 | :--- | :--- | :--- |
 | `livingworld.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
-| `src/command/advancement.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/advancement_data.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/advancement_data_adv_b.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/advancement_data_end_adv_a.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/advancement_data_husbandry.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/advancement_data_story_nether.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/advancement_store.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_admin.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_admin_bans.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_damage.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_damage_types.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_player.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_player_inv.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_player_meta.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_player_meta_score.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_player_meta_store.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_world.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_parity_player.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
-| `src/command/cmd_parity_store.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
-| `src/command/cmd_parity_ops.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
-| `src/command/cmd_parity_world.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
-| `src/command/cmd_world_blocks.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/cmd_world_border.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/state/advancement.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/data/advancement_data.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/data/advancement_adv_b.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/data/advancement_end_adv_a.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/data/advancement_husbandry.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/data/advancement_story_nether.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/state/advancement_store.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/handlers/admin.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/handlers/admin_bans.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/handlers/damage.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/handlers/damage_types.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/handlers/player.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/handlers/player_inv.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/handlers/player_meta.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/handlers/player_meta_score.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/state/player_meta_store.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/handlers/world.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/handlers/parity_player.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
+| `src/command/state/parity_store.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
+| `src/command/handlers/parity_ops.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
+| `src/command/handlers/parity_world.goose` | Area 11: Commands | Squad 6: Player & Commands | `W13B-14` |
+| `src/command/handlers/world_blocks.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/handlers/world_border.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/command/command.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/dispatch.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/dispatch_exec_cond.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/dispatch_execute.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/gamerule.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/parser.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/parser_coords.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/parser_types.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/recipe_book.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/recipe_book_data_a.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/recipe_book_data_b.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/registry.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/selector.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/selector_meta.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
-| `src/command/selector_parse.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/engine/dispatch.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/engine/dispatch_exec_cond.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/engine/dispatch_execute.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/state/gamerule.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/parser/parser.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/parser/coords.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/parser/types.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/state/recipe_book.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/data/recipe_book_a.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/data/recipe_book_b.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/state/registry.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/selector/selector.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/selector/meta.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
+| `src/command/selector/parse.goose` | Squad 6: Player & Commands (Area 10-11) | `PL*` |
 | `src/core/access.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/auth.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |
 | `src/core/auth/bedrock.goose` | Squad 1: Foundation & Core (Area 00) | `F1 / Core` |

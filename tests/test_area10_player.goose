@@ -16,7 +16,7 @@ import lw.gameplay.anticheat;
 import lw.gameplay.container;
 import lw.gameplay.permission;
 import lw.command.command;
-import lw.command.gamerule;
+import lw.command.state.gamerule;
 import lw.world.world;
 import lw.world.hunger;
 import lw.entity.player;

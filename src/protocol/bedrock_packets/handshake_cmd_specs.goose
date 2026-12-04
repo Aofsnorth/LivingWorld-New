@@ -4,7 +4,7 @@ namespace bedrock_packets;
 import std;
 import binary;
 import protocol.codec;
-import command.registry;
+import command.state.registry;
 
 // Exact Protocol 2225 (v1.26.66) CommandArgType symbols.
 const BCMD_ARG_INT:      u32 = 0x100001; // CommandArgValid | CommandArgTypeInt (1)

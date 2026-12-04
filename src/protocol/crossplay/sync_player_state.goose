@@ -11,10 +11,10 @@ import protocol.crossplay.common;
 import protocol.crossplay.sync_world;
 import entity.player;
 import gameplay.experience;
-import command.advancement;
-import command.advancement_data;
-import command.cmd_player_meta;
-import command.gamerule;
+import command.state.advancement;
+import command.data.advancement_data;
+import command.handlers.player_meta;
+import command.state.gamerule;
 
 const GAMEMODE_SPECTATOR:        u8  = 3;
 const PLAYER_PUSH_RADIUS:        f64 = 0.9;

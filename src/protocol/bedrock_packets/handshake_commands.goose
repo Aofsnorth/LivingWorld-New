@@ -8,8 +8,8 @@ import protocol.bedrock_packets.raknet;
 import protocol.bedrock_packets.handshake_cmd_specs;
 import gameplay.blocks;
 import gameplay.item;
-import command.registry;
-import command.gamerule;
+import command.state.registry;
+import command.state.gamerule;
 
 // Protocol 2225 AvailableCommands (0x4C, v1.26.66):
 // advertises LivingWorld commands from command::registry filtered by OP level with full vanilla enums & overloads.

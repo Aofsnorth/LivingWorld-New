@@ -13,7 +13,7 @@ import world.redstone;
 import world.interact;
 import entity.player;
 import entity.sound;
-import command.advancement;
+import command.state.advancement;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
 import protocol.bedrock.raknet;

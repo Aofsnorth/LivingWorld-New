@@ -6,7 +6,7 @@ namespace java_packets;
 
 import std;
 import binary;
-import command.advancement;
+import command.state.advancement;
 import protocol.codec;
 import protocol.nbt;
 import protocol.java_packets.constants;

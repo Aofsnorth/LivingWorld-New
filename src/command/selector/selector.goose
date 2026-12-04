@@ -1,0 +1,224 @@
+// Vanilla Minecraft 26.3 target selector parser & player resolver
+// Supports @p, @a, @r, @s, @e, and Java 26.3 @n (nearest single entity) with bracketed filter arguments:
+//   name, gamemode, type, distance, x, y, z, dx, dy, dz, limit,
+//   sort (nearest|furthest|arbitrary|random), level, tag, team, x_rotation, y_rotation.
+//
+// Invariants:
+// - `resolve_targets_at` returns `(TargetList, true)` with at most 64 indices (`i64[..64]`), only
+//   matching players with `online == true`, and returns `(empty, false)` on malformed syntax.
+// - Filter evaluation is pure with respect to world/player state; `@r` uses deterministic hashing
+//   (`deterministic_pick_index`) when no external RNG is supplied.
+namespace command;
+
+import std;
+import math;
+import entity.player;
+import command.parser.parser;
+
+import command.selector.meta;
+import command.selector.parse;
+
+fn single_tag_matches(entity: const u8[:], is_neg: bool, is_empty: bool, tag: const u8[:]) -> bool {
+    if is_empty {
+        let has_any = entity_tag_count(entity) > 0;
+        if is_neg { return has_any; }
+        return !has_any;
+    }
+    let matched = has_entity_tag(entity, tag);
+    if is_neg { return !matched; }
+    return matched;
+}
+
+fn entity_matches_tags_and_team(entity: const u8[:], f: SelectorFilter&) -> bool {
+    if f.has_tag {
+        if !single_tag_matches(entity, f.tag_neg, f.tag_empty, f.tag) { return false; }
+        for i in f.extra_tag_count {
+            if !single_tag_matches(entity, f.extra_tag_negs[i], f.extra_tag_empties[i], f.extra_tags[i]) {
+                return false;
+            }
+        }
+    }
+    if f.has_team {
+        let cur_team = get_entity_team(entity);
+        if f.team_empty {
+            let on_team = cur_team.len > 0;
+            if f.team_neg {
+                if !on_team { return false; }
+            } else {
+                if on_team { return false; }
+            }
+        } else {
+            let matched = cur_team.len > 0 && eq_ci(cur_team, f.team);
+            if f.team_neg {
+                if matched { return false; }
+            } else {
+                if !matched { return false; }
+            }
+        }
+    }
+    return true;
+}
+
+fn player_matches_filter(p: player::Player&, f: SelectorFilter&, ox: f64, oy: f64, oz: f64) -> bool {
+    if !p.online { return false; }
+    if f.has_type {
+        let is_player = f.entity_type == "player";
+        if f.type_neg {
+            if is_player { return false; }
+        } else {
+            if !is_player { return false; }
+        }
+    }
+    if f.has_name {
+        let matched = eq_ci(p.username, f.name);
+        if f.name_neg {
+            if matched { return false; }
+        } else {
+            if !matched { return false; }
+        }
+    }
+    if f.has_gamemode {
+        let matched = p.gamemode == f.gamemode;
+        if f.gamemode_neg {
+            if matched { return false; }
+        } else {
+            if !matched { return false; }
+        }
+    }
+    if !entity_matches_tags_and_team(p.username, f) { return false; }
+    if f.has_level_min && p.xp_state.level < f.level_min { return false; }
+    if f.has_level_max && p.xp_state.level > f.level_max { return false; }
+    if !pos_in_selector_box(p.x, p.y, p.z, ox, oy, oz, f) { return false; }
+    if !rot_matches_filter(p.yaw, p.pitch, f) { return false; }
+    if f.has_dist_min || f.has_dist_max {
+        let dx = p.x - ox;
+        let dy = p.y - oy;
+        let dz = p.z - oz;
+        let d = sqrt(dx * dx + dy * dy + dz * dz);
+        if f.has_dist_min && d < f.dist_min { return false; }
+        if f.has_dist_max && d > f.dist_max { return false; }
+    }
+    return true;
+}
+
+fn deterministic_pick_index(sender: const u8[:], count: i64) -> i64 {
+    if count <= 1 { return 0; }
+    var h: u64 = 1469598103934665603;
+    for i in sender.len {
+        h = (h ^ sender[i]) * 1099511628211;
+    }
+    return (h % (count as u64)) as i64;
+}
+
+// Resolve a selector (@p, @a, @r, @s, @e, @n with optional args) or username using explicit origin.
+fn resolve_targets_at(
+    pmgr:   player::Manager&,
+    sender: const u8[:],
+    token:  const u8[:],
+    base_x: f64,
+    base_y: f64,
+    base_z: f64,
+) -> TargetList, bool {
+    var out = TargetList {};
+    if token.len == 0 { return out, false; }
+
+    if token[0] != '@' {
+        let idx = find_player_ci(pmgr, token);
+        if idx >= 0 { out.indices.push(idx); }
+        return out, true;
+    }
+
+    let f, ok = parse_selector(token);
+    if !ok { return out, false; }
+
+    var ox = base_x;
+    var oy = base_y;
+    var oz = base_z;
+    if f.has_x { ox = f.ox; }
+    if f.has_y { oy = f.oy; }
+    if f.has_z { oz = f.oz; }
+
+    if f.kind == 's' {
+        let sidx = find_player_ci(pmgr, sender);
+        if sidx >= 0 && player_matches_filter(pmgr.players[sidx], f, ox, oy, oz) {
+            out.indices.push(sidx);
+        }
+        return out, true;
+    }
+
+    // Collect all matching online players + their squared distance to origin.
+    var cand_idx:   i64[..64] = [];
+    var cand_dist2: f64[..64] = [];
+    for i in pmgr.players.len {
+        if !player_matches_filter(pmgr.players[i], f, ox, oy, oz) { continue; }
+        if cand_idx.len >= 64 { break; }
+        let dx = pmgr.players[i].x - ox;
+        let dy = pmgr.players[i].y - oy;
+        let dz = pmgr.players[i].z - oz;
+        cand_idx.push(i);
+        cand_dist2.push(dx * dx + dy * dy + dz * dz);
+    }
+
+    if cand_idx.len == 0 { return out, true; }
+
+    // Determine effective sort mode & limit.
+    var sort_m = f.sort_mode;
+    if sort_m == SELECTOR_SORT_DEFAULT {
+        if f.kind == 'p' || f.kind == 'n' {
+            sort_m = SELECTOR_SORT_NEAREST;
+        } else if f.kind == 'r' {
+            sort_m = SELECTOR_SORT_RANDOM;
+        } else {
+            sort_m = SELECTOR_SORT_ARBITRARY;
+        }
+    }
+
+    if sort_m == SELECTOR_SORT_NEAREST || sort_m == SELECTOR_SORT_FURTHEST {
+        var i: i64 = 1;
+        while i < cand_idx.len {
+            let ki = cand_idx[i];
+            let kd = cand_dist2[i];
+            var j = i - 1;
+            while j >= 0 {
+                let swap = if sort_m == SELECTOR_SORT_NEAREST {
+                    cand_dist2[j] > kd
+                } else {
+                    cand_dist2[j] < kd
+                };
+                if !swap { break; }
+                cand_idx[j + 1] = cand_idx[j];
+                cand_dist2[j + 1] = cand_dist2[j];
+                j--;
+            }
+            cand_idx[j + 1] = ki;
+            cand_dist2[j + 1] = kd;
+            i++;
+        }
+    } else if sort_m == SELECTOR_SORT_RANDOM && cand_idx.len > 1 {
+        let pick = deterministic_pick_index(sender, cand_idx.len);
+        if pick != 0 {
+            let tmp = cand_idx[0];
+            cand_idx[0] = cand_idx[pick];
+            cand_idx[pick] = tmp;
+        }
+    }
+
+    var max_out = cand_idx.len;
+    if f.has_limit {
+        if f.limit < max_out { max_out = f.limit; }
+    } else if f.kind == 'p' || f.kind == 'r' || f.kind == 'n' {
+        if max_out > 1 { max_out = 1; }
+    }
+
+    for i in max_out {
+        out.indices.push(cand_idx[i]);
+    }
+    return out, true;
+}
+
+// Resolve a selector (@p, @a, @r, @s, @e, @n with optional args) or username into 0..N player indices.
+// Returns (TargetList, selector_valid). selector_valid is false only on malformed @selector syntax.
+fn resolve_targets(pmgr: player::Manager&, sender: const u8[:], token: const u8[:]) -> TargetList, bool {
+    let sx, sy, sz = sender_pos(pmgr, sender);
+    return resolve_targets_at(pmgr, sender, token, sx, sy, sz);
+}

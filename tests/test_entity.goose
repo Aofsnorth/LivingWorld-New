@@ -15,7 +15,7 @@ import lw.gameplay.combat;
 import lw.gameplay.container;
 import lw.world.world;
 import lw.world.hunger;
-import lw.command.gamerule;
+import lw.command.state.gamerule;
 import lw.entity.player;
 import lw.entity.player.persistence;
 import lw.entity.pathfind;
