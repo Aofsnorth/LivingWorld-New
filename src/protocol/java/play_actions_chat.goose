@@ -13,6 +13,7 @@ import plugin.plugin;
 import world.world;
 import entity.player;
 import entity.mob;
+import entity.boss;
 import entity.sound;
 import protocol.codec;
 import protocol.java_packets;
@@ -223,13 +224,11 @@ fn handle_java_chat_cmd(
     var prev_gms:     i32[..64] = [];
     var prev_hps:     f32[..64] = [];
     var prev_max_hps: f32[..64] = [];
-    var prev_abs:     f32[..64] = [];
     let gm_snap_n = if pmgr.players.len < 64 { pmgr.players.len } else { 64 };
     for pi in gm_snap_n {
         prev_gms.push(pmgr.players[pi].gamemode);
         prev_hps.push(pmgr.players[pi].health);
         prev_max_hps.push(pmgr.players[pi].max_health);
-        prev_abs.push(pmgr.players[pi].absorption);
     }
     let prev_x = pmgr.players[c.player_idx].x;
     let prev_y = pmgr.players[c.player_idx].y;
@@ -305,6 +304,10 @@ fn handle_java_chat_cmd(
                             block_state: bstate,
                         });
                     }
+                } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
+                    let _ = boss::enqueue_boss_summon(boss::BOSS_SUMMON_WITHER, res.fx, res.fy, res.fz);
+                } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
+                    let _ = boss::enqueue_boss_summon(boss::BOSS_SUMMON_ENDER_DRAGON, res.fx, res.fy, res.fz);
                 } else {
                     let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
                 }
@@ -426,7 +429,7 @@ fn handle_java_chat_cmd(
                 for pi in prev_hps.len {
                     if pi < pmgr.players.len && pmgr.players[pi].online {
                         let tp .= pmgr.players[pi];
-                        if tp.health != prev_hps[pi] || tp.max_health != prev_max_hps[pi] || tp.absorption != prev_abs[pi] {
+                        if tp.health != prev_hps[pi] || tp.max_health != prev_max_hps[pi] {
                             sync_player_health(s, tp.entity_id, tp);
                         }
                     }

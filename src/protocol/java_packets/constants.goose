@@ -240,6 +240,7 @@ const CB_PLAY_POST_EFFECTS:            i32 = 83;
 const CB_PLAY_RESPAWN:                 i32 = 84;
 const CB_PLAY_ROTATE_HEAD:             i32 = 85;
 const CB_PLAY_SELECT_ADVANCEMENTS_TAB: i32 = 87;
+const CB_PLAY_SET_BORDER_SIZE:         i32 = 92;
 const CB_PLAY_SET_CHUNK_CENTER:        i32 = 96;
 const CB_PLAY_SET_CHUNK_RADIUS:        i32 = 97;
 const CB_PLAY_SET_CURSOR_ITEM:         i32 = 98;

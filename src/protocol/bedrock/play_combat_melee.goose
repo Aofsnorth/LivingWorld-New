@@ -147,6 +147,12 @@ fn handle_bedrock_attack_entity(
     let held = p_atk.inventory[hslot];
     let held_id = if !item::is_empty(held) { held.item_id } else { item::ITEM_AIR };
     let base_dmg = combat::weapon_damage(held_id);
+    if pmgr.players[pidx].swing_saved_tick >= 0
+        && (w.age - pmgr.players[pidx].swing_saved_tick) <= 2
+        && pmgr.players[pidx].swing_saved_attack_ticks > pmgr.players[pidx].attack_ticks {
+        pmgr.players[pidx].attack_ticks = pmgr.players[pidx].swing_saved_attack_ticks;
+    }
+    pmgr.players[pidx].swing_saved_tick = -1;
     let cd_strength = player::attack_cooldown_strength_for_item(pmgr.players[pidx], held_id);
     let cd_mult = player::attack_cooldown_multiplier_for_item(pmgr.players[pidx], held_id);
     let scaled_dmg = base_dmg * cd_mult;
@@ -325,36 +331,7 @@ fn handle_bedrock_attack_entity(
                             apply_bedrock_tool_wear(s, peer_idx, pidx, hslot, wear, w, pmgr);
                         }
                     }
-                    // Broadcast hurt/crit/knockback immediately to Bedrock peers without waiting for tick sync
-                    var bhurt: u8[>..] = [];
-                    bedrock_packets::encode_actor_event(bhurt, target_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-                    broadcast_game_packet(s, bhurt);
-                    if !pmgr.players[ti].alive || pmgr.players[ti].health <= 0.0 {
-                        var bdie: u8[>..] = [];
-                        bedrock_packets::encode_actor_event(bdie, target_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
-                        broadcast_game_packet(s, bdie);
-                    }
-                    if is_crit {
-                        var bcrit: u8[>..] = [];
-                        bedrock_packets::encode_animate(bcrit, ANIMATE_CRITICAL_HIT, target_id as! u64, "");
-                        broadcast_game_packet(s, bcrit);
-                    }
-                    var bkb: u8[>..] = [];
-                    bedrock_packets::encode_set_actor_motion(
-                        bkb,
-                        target_id as! u64,
-                        kb.x as f32,
-                        kb.y as f32,
-                        kb.z as f32,
-                        w.age as! u64,
-                    );
-                    broadcast_game_packet(s, bkb);
-                    match pmgr.players[ti].edition {
-                        Bedrock => {
-                            sync_player_vitals(s, pmgr.players[ti], w.age as! u64, false, true);
-                        },
-                        _ => {},
-                    }
+                    // Queue PvP hurt/crit/knockback/vitals for unified single-delivery broadcast in crossplay::sync_player_combat
                     pmgr.players[ti].pending_kb = true;
                     pmgr.players[ti].pending_kb_x = kb.x;
                     pmgr.players[ti].pending_kb_y = kb.y;
@@ -380,21 +357,6 @@ fn handle_bedrock_attack_entity(
                                 player::record_damage_cause(pmgr.players[oi], "player", p_atk.username);
                                 let sdealt, _ = player::apply_melee_damage(pmgr.players[oi], sw_dmg, false, held_id);
                                 if sdealt > 0.0 {
-                                    let oeid = pmgr.players[oi].entity_id;
-                                    var shurt: u8[>..] = [];
-                                    bedrock_packets::encode_actor_event(shurt, oeid as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-                                    broadcast_game_packet(s, shurt);
-                                    if !pmgr.players[oi].alive || pmgr.players[oi].health <= 0.0 {
-                                        var sdie: u8[>..] = [];
-                                        bedrock_packets::encode_actor_event(sdie, oeid as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
-                                        broadcast_game_packet(s, sdie);
-                                    }
-                                    match pmgr.players[oi].edition {
-                                        Bedrock => {
-                                            sync_player_vitals(s, pmgr.players[oi], w.age as! u64, false, true);
-                                        },
-                                        _ => {},
-                                    }
                                     pmgr.players[oi].pending_hurt = true;
                                     pmgr.players[oi].pending_hurt_yaw = pmgr.players[pidx].yaw;
                                 }

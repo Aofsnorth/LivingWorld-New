@@ -1,0 +1,486 @@
+// Java Edition 26.3 (Protocol 777) typed Brigadier subtrees for /damage, /execute, and PL9/PL10 commands.
+namespace java_packets;
+
+import protocol.java_packets.constants;
+import protocol.java_packets.commands_builders;
+
+fn jcmd_attach_damage_tree(nodes: JavaCmdNode[>..]&, root_idx: i32) {
+    let c = jcmd_add_lit(nodes, root_idx, "damage", false);
+    let target = jcmd_add_entity(nodes, c, "target", false);
+    let amount = jcmd_add_float_min(nodes, target, "amount", 0.0, true);
+    let dtype = jcmd_add_resource(nodes, amount, "damageType", "minecraft:damage_type", true);
+    let at_lit = jcmd_add_lit(nodes, dtype, "at", false);
+    let _ = jcmd_add_vec3(nodes, at_lit, "location", true);
+    let by_lit = jcmd_add_lit(nodes, dtype, "by", false);
+    let by_ent = jcmd_add_entity(nodes, by_lit, "entity", true);
+    let from_lit = jcmd_add_lit(nodes, by_ent, "from", false);
+    let _ = jcmd_add_entity(nodes, from_lit, "cause", true);
+}
+
+fn jcmd_attach_execute_cond(nodes: JavaCmdNode[>..]&, cond_lit: i32, exec_node: i32) {
+    let ent_lit = jcmd_add_lit(nodes, cond_lit, "entity", false);
+    let ent_arg = jcmd_add_entities(nodes, ent_lit, "entities", true);
+    jcmd_set_redirect(nodes, ent_arg, exec_node);
+
+    let blk_lit = jcmd_add_lit(nodes, cond_lit, "block", false);
+    let blk_pos = jcmd_add_block_pos(nodes, blk_lit, "pos", false);
+    let blk_pred = jcmd_add_block_pred(nodes, blk_pos, "block", true);
+    jcmd_set_redirect(nodes, blk_pred, exec_node);
+
+    let blks_lit = jcmd_add_lit(nodes, cond_lit, "blocks", false);
+    let b_start = jcmd_add_block_pos(nodes, blks_lit, "start", false);
+    let b_end = jcmd_add_block_pos(nodes, b_start, "end", false);
+    let b_dst = jcmd_add_block_pos(nodes, b_end, "destination", false);
+    let b_all = jcmd_add_lit(nodes, b_dst, "all", true);
+    let b_masked = jcmd_add_lit(nodes, b_dst, "masked", true);
+    jcmd_set_redirect(nodes, b_all, exec_node);
+    jcmd_set_redirect(nodes, b_masked, exec_node);
+
+    let sc_lit = jcmd_add_lit(nodes, cond_lit, "score", false);
+    let sc_tgt = jcmd_add_score_holder(nodes, sc_lit, "target", false, false);
+    let sc_obj = jcmd_add_objective(nodes, sc_tgt, "targetObjective", false);
+    let sc_match = jcmd_add_lit(nodes, sc_obj, "matches", false);
+    let sc_rng = jcmd_add_int_range(nodes, sc_match, "range", true);
+    jcmd_set_redirect(nodes, sc_rng, exec_node);
+    let op_eq = jcmd_add_lit(nodes, sc_obj, "=", false);
+    let op_lt = jcmd_add_lit(nodes, sc_obj, "<", false);
+    let op_le = jcmd_add_lit(nodes, sc_obj, "<=", false);
+    let op_gt = jcmd_add_lit(nodes, sc_obj, ">", false);
+    let op_ge = jcmd_add_lit(nodes, sc_obj, ">=", false);
+    let sc_src = jcmd_add_score_holder(nodes, op_eq, "source", false, false);
+    jcmd_add_child(nodes, op_lt, sc_src); jcmd_add_child(nodes, op_le, sc_src);
+    jcmd_add_child(nodes, op_gt, sc_src); jcmd_add_child(nodes, op_ge, sc_src);
+    let sc_sobj = jcmd_add_objective(nodes, sc_src, "sourceObjective", true);
+    jcmd_set_redirect(nodes, sc_sobj, exec_node);
+
+    let dim_lit = jcmd_add_lit(nodes, cond_lit, "dimension", false);
+    jcmd_set_redirect(nodes, jcmd_add_dimension(nodes, dim_lit, "dimension", true), exec_node);
+    let load_lit = jcmd_add_lit(nodes, cond_lit, "loaded", false);
+    jcmd_set_redirect(nodes, jcmd_add_block_pos(nodes, load_lit, "pos", true), exec_node);
+    let bio_lit = jcmd_add_lit(nodes, cond_lit, "biome", false);
+    let bio_pos = jcmd_add_block_pos(nodes, bio_lit, "pos", false);
+    jcmd_set_redirect(nodes, jcmd_add_res_or_tag_key(nodes, bio_pos, "biome", "minecraft:worldgen/biome", true), exec_node);
+    let pred_lit = jcmd_add_lit(nodes, cond_lit, "predicate", false);
+    jcmd_set_redirect(nodes, jcmd_add_res_loc(nodes, pred_lit, "name", true), exec_node);
+}
+
+fn jcmd_attach_execute_tree(nodes: JavaCmdNode[>..]&, root_idx: i32) {
+    let c = jcmd_add_lit(nodes, root_idx, "execute", false);
+    jcmd_set_redirect(nodes, jcmd_add_lit(nodes, c, "run", false), root_idx);
+    jcmd_set_redirect(nodes, jcmd_add_entities(nodes, jcmd_add_lit(nodes, c, "as", false), "targets", false), c);
+    jcmd_set_redirect(nodes, jcmd_add_entities(nodes, jcmd_add_lit(nodes, c, "at", false), "targets", false), c);
+
+    let pos_lit = jcmd_add_lit(nodes, c, "positioned", false);
+    jcmd_set_redirect(nodes, jcmd_add_vec3(nodes, pos_lit, "pos", false), c);
+    jcmd_set_redirect(nodes, jcmd_add_entities(nodes, jcmd_add_lit(nodes, pos_lit, "as", false), "targets", false), c);
+    jcmd_set_redirect(nodes, jcmd_add_heightmap(nodes, jcmd_add_lit(nodes, pos_lit, "over", false), "heightmap", false), c);
+
+    let rot_lit = jcmd_add_lit(nodes, c, "rotated", false);
+    jcmd_set_redirect(nodes, jcmd_add_rotation(nodes, rot_lit, "rot", false), c);
+    jcmd_set_redirect(nodes, jcmd_add_entities(nodes, jcmd_add_lit(nodes, rot_lit, "as", false), "targets", false), c);
+
+    let fac_lit = jcmd_add_lit(nodes, c, "facing", false);
+    jcmd_set_redirect(nodes, jcmd_add_vec3(nodes, fac_lit, "pos", false), c);
+    let fac_tgt = jcmd_add_entities(nodes, jcmd_add_lit(nodes, fac_lit, "entity", false), "targets", false);
+    jcmd_set_redirect(nodes, jcmd_add_entity_anchor(nodes, fac_tgt, "anchor", false), c);
+
+    jcmd_set_redirect(nodes, jcmd_add_swizzle(nodes, jcmd_add_lit(nodes, c, "align", false), "axes", false), c);
+    jcmd_set_redirect(nodes, jcmd_add_entity_anchor(nodes, jcmd_add_lit(nodes, c, "anchored", false), "anchor", false), c);
+    jcmd_set_redirect(nodes, jcmd_add_dimension(nodes, jcmd_add_lit(nodes, c, "in", false), "dimension", false), c);
+
+    let on_lit = jcmd_add_lit(nodes, c, "on", false);
+    let on_names: const u8[:][8] = ["attacker", "controller", "leasher", "origin", "owner", "passengers", "target", "vehicle"];
+    for oi in 8 { jcmd_set_redirect(nodes, jcmd_add_lit(nodes, on_lit, on_names[oi], false), c); }
+
+    let sum_lit = jcmd_add_lit(nodes, c, "summon", false);
+    jcmd_set_redirect(nodes, jcmd_add_resource(nodes, sum_lit, "entity", "minecraft:entity_type", false), c);
+
+    jcmd_attach_execute_cond(nodes, jcmd_add_lit(nodes, c, "if", false), c);
+    jcmd_attach_execute_cond(nodes, jcmd_add_lit(nodes, c, "unless", false), c);
+
+    let st_lit = jcmd_add_lit(nodes, c, "store", false);
+    let st_res = jcmd_add_lit(nodes, st_lit, "result", false);
+    let st_suc = jcmd_add_lit(nodes, st_lit, "success", false);
+    let st_sc = jcmd_add_lit(nodes, st_res, "score", false);
+    jcmd_add_child(nodes, st_suc, st_sc);
+    let st_sc_t = jcmd_add_score_holder(nodes, st_sc, "targets", true, false);
+    jcmd_set_redirect(nodes, jcmd_add_objective(nodes, st_sc_t, "objective", false), c);
+    let st_bb = jcmd_add_lit(nodes, st_res, "bossbar", false);
+    jcmd_add_child(nodes, st_suc, st_bb);
+    let st_bb_id = jcmd_add_res_loc(nodes, st_bb, "id", false);
+    jcmd_set_redirect(nodes, jcmd_add_lit(nodes, st_bb_id, "value", false), c);
+    jcmd_set_redirect(nodes, jcmd_add_lit(nodes, st_bb_id, "max", false), c);
+    let st_sto = jcmd_add_lit(nodes, st_res, "storage", false);
+    jcmd_add_child(nodes, st_suc, st_sto);
+    let st_sto_p = jcmd_add_nbt_path(nodes, jcmd_add_res_loc(nodes, st_sto, "target", false), "path", false);
+    let st_t0 = jcmd_add_lit(nodes, st_sto_p, "byte", false);
+    let st_t1 = jcmd_add_lit(nodes, st_sto_p, "short", false);
+    let st_t2 = jcmd_add_lit(nodes, st_sto_p, "int", false);
+    let st_t3 = jcmd_add_lit(nodes, st_sto_p, "long", false);
+    let st_t4 = jcmd_add_lit(nodes, st_sto_p, "float", false);
+    let st_t5 = jcmd_add_lit(nodes, st_sto_p, "double", false);
+    let st_scale = jcmd_add_double(nodes, st_t0, "scale", false);
+    jcmd_add_child(nodes, st_t1, st_scale); jcmd_add_child(nodes, st_t2, st_scale);
+    jcmd_add_child(nodes, st_t3, st_scale); jcmd_add_child(nodes, st_t4, st_scale);
+    jcmd_add_child(nodes, st_t5, st_scale);
+    jcmd_set_redirect(nodes, st_scale, c);
+}
+
+fn jcmd_attach_scoreboard_tree(nodes: JavaCmdNode[>..]&, root_idx: i32) {
+    let c = jcmd_add_lit(nodes, root_idx, "scoreboard", false);
+    let objs = jcmd_add_lit(nodes, c, "objectives", false);
+    let _ = jcmd_add_lit(nodes, objs, "list", true);
+    let o_add = jcmd_add_lit(nodes, objs, "add", false);
+    let o_aname = jcmd_add_word(nodes, o_add, "objective", false);
+    let o_acrit = jcmd_add_objective_criteria(nodes, o_aname, "criteria", true);
+    let _ = jcmd_add_component(nodes, o_acrit, "displayName", true);
+    let o_rem = jcmd_add_lit(nodes, objs, "remove", false);
+    let _ = jcmd_add_objective(nodes, o_rem, "objective", true);
+    let o_disp = jcmd_add_lit(nodes, objs, "setdisplay", false);
+    let o_slot = jcmd_add_scoreboard_slot(nodes, o_disp, "slot", true);
+    let _ = jcmd_add_objective(nodes, o_slot, "objective", true);
+
+    let plrs = jcmd_add_lit(nodes, c, "players", false);
+    let p_list = jcmd_add_lit(nodes, plrs, "list", true);
+    let _ = jcmd_add_score_holder(nodes, p_list, "target", false, true);
+    let p_get = jcmd_add_lit(nodes, plrs, "get", false);
+    let p_gt = jcmd_add_score_holder(nodes, p_get, "target", false, false);
+    let _ = jcmd_add_objective(nodes, p_gt, "objective", true);
+    let p_set = jcmd_add_lit(nodes, plrs, "set", false);
+    let p_add = jcmd_add_lit(nodes, plrs, "add", false);
+    let p_rem = jcmd_add_lit(nodes, plrs, "remove", false);
+    let p_mt = jcmd_add_score_holder(nodes, p_set, "targets", true, false);
+    jcmd_add_child(nodes, p_add, p_mt);
+    jcmd_add_child(nodes, p_rem, p_mt);
+    let p_mo = jcmd_add_objective(nodes, p_mt, "objective", false);
+    let _ = jcmd_add_int(nodes, p_mo, "score", true);
+    let p_rst = jcmd_add_lit(nodes, plrs, "reset", false);
+    let p_rt = jcmd_add_score_holder(nodes, p_rst, "targets", true, true);
+    let _ = jcmd_add_objective(nodes, p_rt, "objective", true);
+    let p_en = jcmd_add_lit(nodes, plrs, "enable", false);
+    let p_et = jcmd_add_score_holder(nodes, p_en, "targets", true, false);
+    let _ = jcmd_add_objective(nodes, p_et, "objective", true);
+    let p_op = jcmd_add_lit(nodes, plrs, "operation", false);
+    let p_ot = jcmd_add_score_holder(nodes, p_op, "targets", true, false);
+    let p_oo = jcmd_add_objective(nodes, p_ot, "targetObjective", false);
+    let p_oop = jcmd_add_operation(nodes, p_oo, "operation", false);
+    let p_os = jcmd_add_score_holder(nodes, p_oop, "source", true, false);
+    let _ = jcmd_add_objective(nodes, p_os, "sourceObjective", true);
+}
+
+fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]) -> bool {
+    if nm == "damage" {
+        jcmd_attach_damage_tree(nodes, root_idx);
+        return true;
+    }
+    if nm == "execute" {
+        jcmd_attach_execute_tree(nodes, root_idx);
+        return true;
+    }
+    if nm == "scoreboard" {
+        jcmd_attach_scoreboard_tree(nodes, root_idx);
+        return true;
+    }
+    if nm == "tag" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let t = jcmd_add_entities(nodes, c, "targets", false);
+        let a = jcmd_add_lit(nodes, t, "add", false);
+        let r = jcmd_add_lit(nodes, t, "remove", false);
+        let name_arg = jcmd_add_word(nodes, a, "name", true);
+        jcmd_add_child(nodes, r, name_arg);
+        let _ = jcmd_add_lit(nodes, t, "list", true);
+        return true;
+    }
+    if nm == "team" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let l = jcmd_add_lit(nodes, c, "list", true);
+        let _ = jcmd_add_team(nodes, l, "team", true);
+        let a = jcmd_add_lit(nodes, c, "add", false);
+        let an = jcmd_add_word(nodes, a, "team", true);
+        let _ = jcmd_add_component(nodes, an, "displayName", true);
+        let r = jcmd_add_lit(nodes, c, "remove", false);
+        let _ = jcmd_add_team(nodes, r, "team", true);
+        let e = jcmd_add_lit(nodes, c, "empty", false);
+        let _ = jcmd_add_team(nodes, e, "team", true);
+        let j = jcmd_add_lit(nodes, c, "join", false);
+        let jt = jcmd_add_team(nodes, j, "team", true);
+        let _ = jcmd_add_score_holder(nodes, jt, "members", true, true);
+        let lv = jcmd_add_lit(nodes, c, "leave", false);
+        let _ = jcmd_add_score_holder(nodes, lv, "members", true, true);
+        let m = jcmd_add_lit(nodes, c, "modify", false);
+        let mt = jcmd_add_team(nodes, m, "team", false);
+        let mo = jcmd_add_word(nodes, mt, "option", false);
+        let _ = jcmd_add_greedy(nodes, mo, "value", true);
+        return true;
+    }
+    if nm == "bossbar" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_lit(nodes, c, "list", true);
+        let a = jcmd_add_lit(nodes, c, "add", false);
+        let aid = jcmd_add_res_loc(nodes, a, "id", false);
+        let _ = jcmd_add_component(nodes, aid, "name", true);
+        let g = jcmd_add_lit(nodes, c, "get", false);
+        let gid = jcmd_add_res_loc(nodes, g, "id", false);
+        let _ = jcmd_add_lit(nodes, gid, "max", true);
+        let _ = jcmd_add_lit(nodes, gid, "players", true);
+        let _ = jcmd_add_lit(nodes, gid, "value", true);
+        let _ = jcmd_add_lit(nodes, gid, "visible", true);
+        let r = jcmd_add_lit(nodes, c, "remove", false);
+        let _ = jcmd_add_res_loc(nodes, r, "id", true);
+        let s = jcmd_add_lit(nodes, c, "set", false);
+        let sid = jcmd_add_res_loc(nodes, s, "id", false);
+        let sv = jcmd_add_lit(nodes, sid, "value", false);
+        let _ = jcmd_add_int_min(nodes, sv, "value", 0, true);
+        let sm = jcmd_add_lit(nodes, sid, "max", false);
+        let _ = jcmd_add_int_min(nodes, sm, "max", 1, true);
+        let svis = jcmd_add_lit(nodes, sid, "visible", false);
+        let _ = jcmd_add_bool(nodes, svis, "visible", true);
+        let sname = jcmd_add_lit(nodes, sid, "name", false);
+        let _ = jcmd_add_component(nodes, sname, "name", true);
+        let spl = jcmd_add_lit(nodes, sid, "players", true);
+        let _ = jcmd_add_players(nodes, spl, "targets", true);
+        let scol = jcmd_add_lit(nodes, sid, "color", false);
+        let _ = jcmd_add_word(nodes, scol, "color", true);
+        let ssty = jcmd_add_lit(nodes, sid, "style", false);
+        let _ = jcmd_add_word(nodes, ssty, "style", true);
+        return true;
+    }
+    if nm == "attribute" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let t = jcmd_add_entity(nodes, c, "target", false);
+        let attr = jcmd_add_resource(nodes, t, "attribute", "minecraft:attribute", false);
+        let g = jcmd_add_lit(nodes, attr, "get", true);
+        let _ = jcmd_add_double(nodes, g, "scale", true);
+        let b = jcmd_add_lit(nodes, attr, "base", false);
+        let bg = jcmd_add_lit(nodes, b, "get", true);
+        let _ = jcmd_add_double(nodes, bg, "scale", true);
+        let bs = jcmd_add_lit(nodes, b, "set", false);
+        let _ = jcmd_add_double(nodes, bs, "value", true);
+        let _ = jcmd_add_lit(nodes, b, "reset", true);
+        let m = jcmd_add_lit(nodes, attr, "modifier", false);
+        let ma = jcmd_add_lit(nodes, m, "add", false);
+        let maid = jcmd_add_res_loc(nodes, ma, "id", false);
+        let maval = jcmd_add_double(nodes, maid, "value", false);
+        let _ = jcmd_add_lit(nodes, maval, "add_value", true);
+        let _ = jcmd_add_lit(nodes, maval, "add_multiplied_base", true);
+        let _ = jcmd_add_lit(nodes, maval, "add_multiplied_total", true);
+        let mr = jcmd_add_lit(nodes, m, "remove", false);
+        let _ = jcmd_add_res_loc(nodes, mr, "id", true);
+        return true;
+    }
+    if nm == "item" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let rep = jcmd_add_lit(nodes, c, "replace", false);
+        let rb = jcmd_add_lit(nodes, rep, "block", false);
+        let rbp = jcmd_add_block_pos(nodes, rb, "pos", false);
+        let re = jcmd_add_lit(nodes, rep, "entity", false);
+        let ret = jcmd_add_entities(nodes, re, "targets", false);
+        let slot = jcmd_add_item_slot(nodes, rbp, "slot", false);
+        jcmd_add_child(nodes, ret, slot);
+        let w = jcmd_add_lit(nodes, slot, "with", false);
+        let it = jcmd_add_item_stack(nodes, w, "item", true);
+        let _ = jcmd_add_int_bounds(nodes, it, "count", 1, 99, true);
+        let fr = jcmd_add_lit(nodes, slot, "from", false);
+        let fb = jcmd_add_lit(nodes, fr, "block", false);
+        let fbp = jcmd_add_block_pos(nodes, fb, "source", false);
+        let fe = jcmd_add_lit(nodes, fr, "entity", false);
+        let fet = jcmd_add_entity(nodes, fe, "source", false);
+        let fslot = jcmd_add_item_slot(nodes, fbp, "sourceSlot", true);
+        jcmd_add_child(nodes, fet, fslot);
+        return true;
+    }
+    if nm == "ride" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let t = jcmd_add_entity(nodes, c, "target", false);
+        let m = jcmd_add_lit(nodes, t, "mount", false);
+        let _ = jcmd_add_entity(nodes, m, "vehicle", true);
+        let _ = jcmd_add_lit(nodes, t, "dismount", true);
+        return true;
+    }
+    if nm == "stopsound" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let t = jcmd_add_players(nodes, c, "targets", true);
+        let src = jcmd_add_word(nodes, t, "source", true);
+        let _ = jcmd_add_res_loc(nodes, src, "sound", true);
+        return true;
+    }
+    if nm == "worldborder" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_lit(nodes, c, "get", true);
+        let s = jcmd_add_lit(nodes, c, "set", false);
+        let sd = jcmd_add_double(nodes, s, "distance", true);
+        let _ = jcmd_add_int_min(nodes, sd, "time", 0, true);
+        let a = jcmd_add_lit(nodes, c, "add", false);
+        let ad = jcmd_add_double(nodes, a, "distance", true);
+        let _ = jcmd_add_int_min(nodes, ad, "time", 0, true);
+        let ctr = jcmd_add_lit(nodes, c, "center", false);
+        let _ = jcmd_add_vec2(nodes, ctr, "pos", true);
+        let dmg = jcmd_add_lit(nodes, c, "damage", false);
+        let da = jcmd_add_lit(nodes, dmg, "amount", false);
+        let _ = jcmd_add_float_min(nodes, da, "damagePerBlock", 0.0, true);
+        let db = jcmd_add_lit(nodes, dmg, "buffer", false);
+        let _ = jcmd_add_float_min(nodes, db, "distance", 0.0, true);
+        let wrn = jcmd_add_lit(nodes, c, "warning", false);
+        let wd = jcmd_add_lit(nodes, wrn, "distance", false);
+        let _ = jcmd_add_int_min(nodes, wd, "distance", 0, true);
+        let wt = jcmd_add_lit(nodes, wrn, "time", false);
+        let _ = jcmd_add_int_min(nodes, wt, "time", 0, true);
+        return true;
+    }
+    if nm == "tellraw" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let t = jcmd_add_players(nodes, c, "targets", false);
+        let _ = jcmd_add_component(nodes, t, "message", true);
+        return true;
+    }
+    if nm == "forceload" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let a = jcmd_add_lit(nodes, c, "add", false);
+        let af = jcmd_add_vec2(nodes, a, "from", true);
+        let _ = jcmd_add_vec2(nodes, af, "to", true);
+        let r = jcmd_add_lit(nodes, c, "remove", false);
+        let _ = jcmd_add_lit(nodes, r, "all", true);
+        let rf = jcmd_add_vec2(nodes, r, "from", true);
+        let _ = jcmd_add_vec2(nodes, rf, "to", true);
+        let q = jcmd_add_lit(nodes, c, "query", true);
+        let _ = jcmd_add_vec2(nodes, q, "pos", true);
+        return true;
+    }
+    if nm == "random" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let v = jcmd_add_lit(nodes, c, "value", false);
+        let r = jcmd_add_lit(nodes, c, "roll", false);
+        let rng = jcmd_add_int_range(nodes, v, "range", true);
+        jcmd_add_child(nodes, r, rng);
+        let _ = jcmd_add_res_loc(nodes, rng, "sequence", true);
+        let rst = jcmd_add_lit(nodes, c, "reset", false);
+        let r_all = jcmd_add_lit(nodes, rst, "*", true);
+        let r_seq = jcmd_add_res_loc(nodes, rst, "sequence", true);
+        let r_seed = jcmd_add_int(nodes, r_all, "seed", true);
+        jcmd_add_child(nodes, r_seq, r_seed);
+        return true;
+    }
+    if nm == "defaultgamemode" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_gamemode(nodes, c, "gamemode", true);
+        return true;
+    }
+    if nm == "setidletimeout" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_int_min(nodes, c, "minutes", 0, true);
+        return true;
+    }
+    if nm == "return" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_int(nodes, c, "value", true);
+        let _ = jcmd_add_lit(nodes, c, "fail", true);
+        let r = jcmd_add_lit(nodes, c, "run", false);
+        jcmd_set_redirect(nodes, r, root_idx);
+        return true;
+    }
+    if nm == "function" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_function(nodes, c, "name", true);
+        return true;
+    }
+    if nm == "datapack" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let l = jcmd_add_lit(nodes, c, "list", true);
+        let _ = jcmd_add_lit(nodes, l, "available", true);
+        let _ = jcmd_add_lit(nodes, l, "enabled", true);
+        let e = jcmd_add_lit(nodes, c, "enable", false);
+        let _ = jcmd_add_word(nodes, e, "name", true);
+        let d = jcmd_add_lit(nodes, c, "disable", false);
+        let _ = jcmd_add_word(nodes, d, "name", true);
+        return true;
+    }
+    if nm == "spectate" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, true);
+        let t = jcmd_add_entity(nodes, c, "target", true);
+        let _ = jcmd_add_player(nodes, t, "player", true);
+        return true;
+    }
+    if nm == "trigger" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let o = jcmd_add_objective(nodes, c, "objective", true);
+        let a = jcmd_add_lit(nodes, o, "add", false);
+        let s = jcmd_add_lit(nodes, o, "set", false);
+        let v = jcmd_add_int(nodes, a, "value", true);
+        jcmd_add_child(nodes, s, v);
+        return true;
+    }
+    if nm == "rotate" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let t = jcmd_add_entity(nodes, c, "target", false);
+        let _ = jcmd_add_rotation(nodes, t, "rotation", true);
+        let f = jcmd_add_lit(nodes, t, "facing", false);
+        let _ = jcmd_add_vec3(nodes, f, "facingLocation", true);
+        let fe = jcmd_add_lit(nodes, f, "entity", false);
+        let fet = jcmd_add_entity(nodes, fe, "facingEntity", true);
+        let _ = jcmd_add_entity_anchor(nodes, fet, "facingAnchor", true);
+        return true;
+    }
+    if nm == "data" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let g = jcmd_add_lit(nodes, c, "get", false);
+        let m = jcmd_add_lit(nodes, c, "merge", false);
+        let r = jcmd_add_lit(nodes, c, "remove", false);
+        let tb = jcmd_add_lit(nodes, g, "block", false);
+        let te = jcmd_add_lit(nodes, g, "entity", false);
+        let ts = jcmd_add_lit(nodes, g, "storage", false);
+        jcmd_add_child(nodes, m, tb); jcmd_add_child(nodes, m, te); jcmd_add_child(nodes, m, ts);
+        jcmd_add_child(nodes, r, tb); jcmd_add_child(nodes, r, te); jcmd_add_child(nodes, r, ts);
+        let bp = jcmd_add_block_pos(nodes, tb, "targetPos", true);
+        let en = jcmd_add_entity(nodes, te, "target", true);
+        let st = jcmd_add_res_loc(nodes, ts, "target", true);
+        let pth = jcmd_add_nbt_path(nodes, bp, "path", true);
+        jcmd_add_child(nodes, en, pth); jcmd_add_child(nodes, st, pth);
+        let nbt = jcmd_add_nbt_compound(nodes, bp, "nbt", true);
+        jcmd_add_child(nodes, en, nbt); jcmd_add_child(nodes, st, nbt);
+        return true;
+    }
+    if nm == "schedule" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let f = jcmd_add_lit(nodes, c, "function", false);
+        let fn_arg = jcmd_add_function(nodes, f, "function", false);
+        let _ = jcmd_add_word(nodes, fn_arg, "time", true);
+        let cl = jcmd_add_lit(nodes, c, "clear", false);
+        let _ = jcmd_add_word(nodes, cl, "function", true);
+        return true;
+    }
+    if nm == "tell" || nm == "w" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let p = jcmd_add_players(nodes, c, "targets", false);
+        let _ = jcmd_add_message(nodes, p, "message", true);
+        return true;
+    }
+    if nm == "teammsg" || nm == "tm" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_message(nodes, c, "message", true);
+        return true;
+    }
+    if nm == "teleport" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let _ = jcmd_add_vec3(nodes, c, "location", true);
+        let t = jcmd_add_entities(nodes, c, "targets", true);
+        let _ = jcmd_add_entity(nodes, t, "destination", true);
+        let _ = jcmd_add_vec3(nodes, t, "location", true);
+        return true;
+    }
+    if nm == "experience" {
+        let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let a = jcmd_add_lit(nodes, c, "add", false);
+        let s = jcmd_add_lit(nodes, c, "set", false);
+        let q = jcmd_add_lit(nodes, c, "query", false);
+        let t_as = jcmd_add_players(nodes, a, "targets", false);
+        jcmd_add_child(nodes, s, t_as);
+        let amt = jcmd_add_int(nodes, t_as, "amount", true);
+        let _ = jcmd_add_lit(nodes, amt, "points", true);
+        let _ = jcmd_add_lit(nodes, amt, "levels", true);
+        let t_q = jcmd_add_player(nodes, q, "targets", true);
+        let _ = jcmd_add_lit(nodes, t_q, "points", true);
+        let _ = jcmd_add_lit(nodes, t_q, "levels", true);
+        return true;
+    }
+    return false;
+}

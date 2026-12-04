@@ -1,5 +1,5 @@
 {
-  "index_sha256": "3656d41b3f410537f5121a986b471ad8770b7801a43e4ea6a8bb7d956af8c566",
+  "index_sha256": "72f402a0f73017d703f039cf6c1cb0f611ec6b2bb26640c4d9529a12506aab78",
   "schema_version": 1,
   "subsystems": {
     "src/command": [
@@ -65,6 +65,7 @@
       "src/entity/boss.goose",
       "src/entity/boss/dragon.goose",
       "src/entity/boss/end_mobs.goose",
+      "src/entity/boss/pending_summon.goose",
       "src/entity/boss/wither.goose",
       "src/entity/combat_sim.goose",
       "src/entity/combat_sim/explosions.goose",
@@ -318,6 +319,7 @@
       "src/protocol/java_packets/chunks.goose",
       "src/protocol/java_packets/commands.goose",
       "src/protocol/java_packets/commands_builders.goose",
+      "src/protocol/java_packets/commands_ext.goose",
       "src/protocol/java_packets/constants.goose",
       "src/protocol/java_packets/containers.goose",
       "src/protocol/java_packets/damage_feedback.goose",
@@ -492,6 +494,7 @@
       "tests/test_bedrock_portal_loop.goose",
       "tests/test_bedrock_session_coalesce.goose",
       "tests/test_bedrock_subchunk_enc.goose",
+      "tests/test_boss_summon_event.goose",
       "tests/test_bp11_devices.goose",
       "tests/test_bp12_14_interact.goose",
       "tests/test_bp3_fire.goose",
@@ -530,5 +533,5 @@
       "tests/test_world.goose"
     ]
   },
-  "total_goose_files": 509
+  "total_goose_files": 512
 }

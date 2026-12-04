@@ -249,6 +249,8 @@ struct Player {
     invuln_ticks:              i32                 = 0,
     hurt_time:                 i32                 = 0,
     attack_ticks:              i32                 = 20,
+    swing_saved_attack_ticks:  i32                 = 0,
+    swing_saved_tick:          i64                 = -1,
     protection_epf:            i32                 = 0,
     blast_protection_epf:      i32                 = 0,
     projectile_protection_epf: i32                 = 0,

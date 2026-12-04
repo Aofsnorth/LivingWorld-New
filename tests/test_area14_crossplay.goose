@@ -4,6 +4,7 @@
 import std;
 import binary;
 import lw from "../src";
+import lw.core.auth;
 import lw.core.net;
 import lw.core.version;
 import lw.gameplay.blocks;
@@ -116,6 +117,24 @@ fn test_skinbridge_normalization() {
     // Head base pixel (10, 4) must be sanitized to opaque alpha 255.
     let head_idx = ((4 as i64) * 64 + 10) * 4 + 3;
     assert(out[head_idx] == 255);
+
+    // Default Steve (slim=false) and Alex (slim=true) skins must have 100% opaque pixels across all 6 body parts.
+    var steve: u8[>..] = [];
+    var alex:  u8[>..] = [];
+    skinbridge::generate_default_skin_rgba(false, steve);
+    skinbridge::generate_default_skin_rgba(true, alex);
+    assert(steve.len == skinbridge::JAVA_SKIN_BYTES && alex.len == skinbridge::JAVA_SKIN_BYTES);
+    var base_px: i32 = 0;
+    for y in 64 {
+        for x in 64 {
+            if skinbridge::is_base_layer_uv(x as i32, y as i32) {
+                let a_idx = (y * 64 + x) * 4 + 3;
+                assert(steve[a_idx] == 255 && alex[a_idx] == 255);
+                base_px++;
+            }
+        }
+    }
+    assert(base_px > 1600);
 }
 
 fn test_xt1_exhaustive_block_and_item_lut_parity() {
@@ -625,6 +644,72 @@ fn test_java_drop_pickup_vanilla_packet_order() {
     net::close(lfd);
 }
 
+fn test_async_java_skin_applies_and_broadcasts_to_bedrock() {
+    var jsrv = java_proto::Server { online_mode: true, skin_source: "mojang", port: 25565 };
+    var bsrv = bedrock_proto::Server {};
+    let srv_udp = net::udp_bind("127.0.0.1", 0);
+    let rx_port: i32 = 39474;
+    let rx_udp = net::udp_bind("127.0.0.1", rx_port);
+    assert(srv_udp >= 0 && rx_udp >= 0);
+    bsrv.udp_fd = srv_udp;
+    let bpi = bedrock_proto::ensure_peer(bsrv, "127.0.0.1", rx_port);
+    bsrv.peers[bpi].spawned = true;
+
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "AsyncSkinJava", version::Edition.Java, 4.5, 64.0, 4.5, 0);
+    pmgr.players[pidx].bedrock_spawned = true;
+    pmgr.players[pidx].last_sync_x = pmgr.players[pidx].x;
+    pmgr.players[pidx].last_sync_y = pmgr.players[pidx].y;
+    pmgr.players[pidx].last_sync_z = pmgr.players[pidx].z;
+    pmgr.players[pidx].last_sync_yaw = pmgr.players[pidx].yaw;
+    pmgr.players[pidx].last_sync_pitch = pmgr.players[pidx].pitch;
+    pmgr.players[pidx].last_sync_ground = pmgr.players[pidx].on_ground;
+    pmgr.players[pidx].meta_dirty = false;
+    assert(pmgr.players[pidx].skin_slot < 0);
+
+    // Populate cached async Java skin + cape (base pixel alpha=0 to verify normalization to 255).
+    var raw_skin: u8[>..] = [];
+    for _ in 64 * 64 {
+        raw_skin.push(12);
+        raw_skin.push(34);
+        raw_skin.push(56);
+        raw_skin.push(0);
+    }
+    var raw_cape: u8[>..] = [];
+    for _ in 64 * 32 {
+        raw_cape.push(200);
+        raw_cape.push(10);
+        raw_cape.push(10);
+        raw_cape.push(255);
+    }
+    auth::skin_fetch_cache_store(
+        auth::g_skin_fetch_cache, "mojang", "AsyncSkinJava",
+        "dGVzdF92YWw=", "dGVzdF9zaWc=",
+        raw_skin, 64, 64, true,
+        raw_cape, 64, 32,
+    );
+
+    let seq_before = bsrv.peers[bpi].send_seq;
+    crossplay::sync_player_positions(jsrv, bsrv, pmgr, 1);
+    let sslot = pmgr.players[pidx].skin_slot;
+    assert(sslot >= 0 && sslot < pmgr.skins.len);
+    assert(pmgr.skins[sslot].skin_rgba.len == skinbridge::JAVA_SKIN_BYTES);
+    assert(pmgr.skins[sslot].skin_width == 64 && pmgr.skins[sslot].skin_height == 64 && pmgr.skins[sslot].skin_slim);
+    let head_off = ((4 as i64) * 64 + 10) * 4;
+    assert(pmgr.skins[sslot].skin_rgba[head_off] == 12 && pmgr.skins[sslot].skin_rgba[head_off + 3] == 255);
+    assert(pmgr.skins[sslot].cape_rgba.len == 8192 && pmgr.skins[sslot].cape_width == 64 && pmgr.skins[sslot].cape_height == 32);
+    assert(pmgr.skins[sslot].skin_tex_val == "dGVzdF92YWw=" && pmgr.skins[sslot].skin_tex_sig == "dGVzdF9zaWc=");
+    let seq_after = bsrv.peers[bpi].send_seq;
+    assert(seq_after >= seq_before + 2);
+
+    // Subsequent tick with no movement must NOT re-broadcast skin packets.
+    crossplay::sync_player_positions(jsrv, bsrv, pmgr, 2);
+    assert(bsrv.peers[bpi].send_seq == seq_after);
+
+    net::close(rx_udp);
+    net::close(srv_udp);
+}
+
 fn main() {
     test_version_matrix_26_3_and_26_66();
     test_blockconv_2225_rids_and_assets();
@@ -636,5 +721,6 @@ fn main() {
     test_xt3_inventory_ui_translation();
     test_s8_pl9_and_mob_metadata();
     test_java_drop_pickup_vanilla_packet_order();
+    test_async_java_skin_applies_and_broadcasts_to_bedrock();
     print("[PASS] test_area14_crossplay");
 }

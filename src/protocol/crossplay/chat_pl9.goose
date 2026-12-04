@@ -258,22 +258,30 @@ fn sync_pl9_domain_store(jsrv: java_proto::Server&, bsrv: bedrock_proto::Server&
         g_pl9_last_boss_len = cur_boss_len;
     }
 
-    // 6. /worldborder state (Java InitializeBorder on change)
+    // 6. /worldborder state (Java SetBorderSize for size changes, InitializeBorder for other changes)
     let wb = command::g_worldborder;
-    if wb.center_x != g_pl9_last_wb_cx
+    let wb_other_changed = wb.center_x != g_pl9_last_wb_cx
         || wb.center_z != g_pl9_last_wb_cz
-        || wb.diameter != g_pl9_last_wb_diam
         || wb.warning_dist != g_pl9_last_wb_warn_d
-        || wb.warning_time != g_pl9_last_wb_warn_t {
+        || wb.warning_time != g_pl9_last_wb_warn_t;
+    let wb_size_changed = wb.diameter != g_pl9_last_wb_diam;
+    if wb_other_changed || wb_size_changed {
         g_pl9_java_pkt.clear();
-        java_packets::encode_initialize_border(
-            g_pl9_java_pkt,
-            wb.center_x,
-            wb.center_z,
-            wb.diameter,
-            wb.warning_dist,
-            wb.warning_time,
-        );
+        if wb_size_changed && !wb_other_changed {
+            java_packets::encode_set_border_size(g_pl9_java_pkt, wb.diameter);
+        } else {
+            java_packets::encode_initialize_border(
+                g_pl9_java_pkt,
+                wb.center_x,
+                wb.center_z,
+                wb.diameter,
+                wb.warning_dist,
+                wb.warning_time,
+            );
+            if wb_size_changed {
+                java_packets::encode_set_border_size(g_pl9_java_pkt, wb.diameter);
+            }
+        }
         java_proto::broadcast_play(jsrv, g_pl9_java_pkt);
         g_pl9_last_wb_cx = wb.center_x;
         g_pl9_last_wb_cz = wb.center_z;

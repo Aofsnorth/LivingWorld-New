@@ -177,7 +177,16 @@ fn test_animate_hand_field() {
     var crit_body: u8[>..] = [];
     unwrap_body(crit_batch, bedrock_packets::PK_ANIMATE, crit_body);
     assert(crit_body.len == 8);
-    assert(crit_body[0] == 4 && crit_body[6] == 0 && crit_body[7] == 0);
+    var exp55: u8[>..] = [];
+    binary::write_f32le(exp55, 55.0);
+    assert(crit_body[0] == 4 && crit_body[2..6] == exp55[0..4] && crit_body[6] == 0 && crit_body[7] == 0);
+
+    var mcrit_batch: u8[>..] = [];
+    bedrock_packets::encode_animate(mcrit_batch, 5, 42, "");
+    var mcrit_body: u8[>..] = [];
+    unwrap_body(mcrit_batch, bedrock_packets::PK_ANIMATE, mcrit_body);
+    assert(mcrit_body.len == 8);
+    assert(mcrit_body[0] == 5 && mcrit_body[2..6] == exp55[0..4] && mcrit_body[6] == 0 && mcrit_body[7] == 0);
 }
 
 fn test_inventory_transaction_hand_fields() {
@@ -2543,6 +2552,7 @@ fn run_all() {
     test_w13_bs07_containers_abilities_misc_2225_schemas();
     test_w13b_02_bs07_wire_drift_fixes();
     test_w17_t05_icr_bs07_04_fixes();
+    test_bedrock_swing_then_attack_full_damage_and_crit();
     print("[PASS] test_area02_bedrock_protocol");
 }
 
@@ -2653,6 +2663,82 @@ fn test_w17_t05_icr_bs07_04_fixes() {
     );
     assert(pmgr.players[pidx].inventory[0].item_id == 1 && pmgr.players[pidx].inventory[0].count == 16);
     assert(drop_store.items.len == 0);
+}
+
+fn test_bedrock_swing_then_attack_full_damage_and_crit() {
+    var srv = bedrock_proto::Server { view_dist: 8 };
+    var w = world::World {};
+    var pmgr = player::Manager {};
+    var perms = permission::Engine {};
+    var drop_store = drops::Store {};
+    var mobs = mob::Store {};
+    var containers = container::Store {};
+
+    let atk_idx = player::spawn_player(pmgr, "BedrockAtk", version::Edition.Bedrock, 0.5, 64.0, 0.5, 0);
+    let vic_idx = player::spawn_player(pmgr, "JavaVic", version::Edition.Java, 0.5, 64.0, 2.5, 0);
+    pmgr.players[atk_idx].selected_slot = 0;
+    pmgr.players[atk_idx].inventory[0] = item::ItemStack { item_id: item::ITEM_DIAMOND_SWORD, count: 1 };
+    pmgr.players[atk_idx].attack_ticks = 20;
+    pmgr.players[atk_idx].on_ground = true;
+    pmgr.players[atk_idx].yaw = 0.0;
+    pmgr.players[atk_idx].pitch = 0.0;
+    pmgr.players[vic_idx].health = 20.0;
+    pmgr.players[vic_idx].invuln_ticks = 0;
+
+    srv.peers.push(bedrock_proto::BedrockPeer {
+        host:                "127.0.0.1",
+        port:                27520,
+        view_dist:           8,
+        start_game_sent:     true,
+        initial_radius_sent: true,
+        player_idx:          atk_idx,
+        entity_id:           pmgr.players[atk_idx].entity_id,
+        active:              true,
+    });
+
+    // Build PK_ANIMATE(SWING_ARM) body and PK_INVENTORY_TRANSACTION(UseItemOnActor Attack) body.
+    var an_body: u8[>..] = [];
+    an_body.push(bedrock_packets::ANIMATE_SWING_ARM);
+    codec::write_i64(an_body, pmgr.players[atk_idx].entity_id);
+
+    var tx_body: u8[>..] = [];
+    codec::write_zigzag32(tx_body, 0);
+    tx_body.push(0);
+    codec::write_u32(tx_body, 3);
+    codec::write_u32(tx_body, 0);
+    codec::write_i64(tx_body, pmgr.players[vic_idx].entity_id);
+    codec::write_zigzag32(tx_body, 1);
+    codec::write_zigzag32(tx_body, 0);
+    tx_body.push(0);
+
+    // 1. Standing hit: PK_ANIMATE(SWING_ARM) resets attack_ticks for air-swing HUD while saving full charge for UseItemOnActor(Attack).
+    bedrock_proto::handle_single_game_packet(srv, 0, bedrock_packets::PK_ANIMATE, an_body, w, pmgr, perms, drop_store, mobs, containers);
+    assert(pmgr.players[atk_idx].attack_ticks == 0);
+    assert(pmgr.players[atk_idx].swing_saved_attack_ticks == 20);
+    assert(pmgr.players[atk_idx].swing_saved_tick == w.age);
+    assert(pmgr.players[atk_idx].pending_swing);
+    bedrock_proto::handle_single_game_packet(srv, 0, bedrock_packets::PK_INVENTORY_TRANSACTION, tx_body, w, pmgr, perms, drop_store, mobs, containers);
+    assert(pmgr.players[vic_idx].health == 13.0);
+    assert(!pmgr.players[vic_idx].pending_crit);
+    assert(pmgr.players[atk_idx].attack_ticks == 0);
+    assert(pmgr.players[atk_idx].swing_saved_tick == -1);
+
+    // 2. Falling critical hit: full 10.5 damage (7.0 * 1.5) and pending_crit == true.
+    pmgr.players[vic_idx].health = 20.0;
+    pmgr.players[vic_idx].invuln_ticks = 0;
+    pmgr.players[vic_idx].pending_crit = false;
+    pmgr.players[atk_idx].attack_ticks = 20;
+    pmgr.players[atk_idx].on_ground = false;
+    pmgr.players[atk_idx].fall_distance = 0.5;
+    pmgr.players[atk_idx].sprinting = false;
+
+    bedrock_proto::handle_single_game_packet(srv, 0, bedrock_packets::PK_ANIMATE, an_body, w, pmgr, perms, drop_store, mobs, containers);
+    assert(pmgr.players[atk_idx].attack_ticks == 0);
+    assert(pmgr.players[atk_idx].swing_saved_attack_ticks == 20);
+    bedrock_proto::handle_single_game_packet(srv, 0, bedrock_packets::PK_INVENTORY_TRANSACTION, tx_body, w, pmgr, perms, drop_store, mobs, containers);
+    assert(pmgr.players[vic_idx].health == 9.5);
+    assert(pmgr.players[vic_idx].pending_crit);
+    assert(pmgr.players[atk_idx].attack_ticks == 0);
 }
 
 fn main() {

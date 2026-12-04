@@ -44,6 +44,7 @@ fn run_all() {
     test_java_26_3_world_clocks_set_time();
     test_java_26_3_chunk_batching_and_received_ack();
     test_java_26_3_gamemode_player_info_and_respawn_bundles();
+    test_java_26_3_commands_damage_and_execute_redirects();
     test_java_compression_decoder_security_limits();
     print("[PASS] test_area01_java_protocol");
 }
@@ -1548,4 +1549,154 @@ fn test_java_26_3_gamemode_player_info_and_respawn_bundles() {
     net::close(cli);
     net::close(srv_fd);
     net::close(lfd);
+}
+
+fn test_java_26_3_commands_damage_and_execute_redirects() {
+    var pkt: u8[>..] = [];
+    java_packets::encode_commands_for_level(pkt, 4);
+    let plen, n0, ok0 = codec::read_i32(pkt, 0);
+    assert(ok0 && n0 + plen == pkt.len);
+    let pid, n1, ok1 = codec::read_i32(pkt, n0);
+    assert(ok1 && pid == java_packets::CB_PLAY_COMMANDS);
+
+    var pos = n0 + n1;
+    let node_count, nc_n, ok_nc = codec::read_i32(pkt, pos);
+    assert(ok_nc && node_count > 100);
+    pos += nc_n;
+
+    var node_flags:      u8[>..]  = [];
+    var node_redir:      i32[>..] = [];
+    var root_children:   i32[>..] = [];
+    var exec_children:   i32[>..] = [];
+    var ret_children:    i32[>..] = [];
+    var damage_idx:      i32      = -1;
+    var execute_idx:     i32      = -1;
+    var ret_idx:         i32      = -1;
+    var exec_run_idx:    i32      = -1;
+    var damage_amt_ok:   bool     = false;
+    var damage_res_ok:   bool     = false;
+    var return_run_ok:   bool     = false;
+    var exec_mod_redirs: i32      = 0;
+
+    for i in node_count {
+        assert(pos < pkt.len);
+        let fl = pkt[pos];
+        pos++;
+        node_flags.push(fl);
+
+        let cc, cc_n, ok_cc = codec::read_i32(pkt, pos);
+        assert(ok_cc && cc >= 0 && cc <= 128);
+        pos += cc_n;
+        var this_children: i32[>..] = [];
+        for _ in cc {
+            let ch, ch_n, ok_ch = codec::read_i32(pkt, pos);
+            assert(ok_ch && ch >= 0 && ch < node_count);
+            pos += ch_n;
+            this_children.push(ch);
+            if i == 0 { root_children.push(ch); }
+        }
+
+        var redir: i32 = -1;
+        if (fl & 0x08) != 0 {
+            let rd, rd_n, ok_rd = codec::read_i32(pkt, pos);
+            assert(ok_rd && rd >= 0 && rd < node_count);
+            pos += rd_n;
+            redir = rd;
+        }
+        node_redir.push(redir);
+
+        let ntype = fl & 0x03;
+        if ntype == 1 {
+            let nm, nm_n, ok_nm = codec::read_string(pkt, pos, 256);
+            assert(ok_nm);
+            pos += nm_n;
+            for rc in root_children {
+                if rc == i && nm == "damage" { damage_idx = i; }
+                if rc == i && nm == "execute" {
+                    execute_idx = i;
+                    for tc in this_children { exec_children.push(tc); }
+                }
+                if rc == i && nm == "return" {
+                    ret_idx = i;
+                    for tc in this_children { ret_children.push(tc); }
+                }
+            }
+            for ec in exec_children {
+                if ec == i && nm == "run" { exec_run_idx = i; }
+            }
+            for rtc in ret_children {
+                if rtc == i && nm == "run" && redir == 0 { return_run_ok = true; }
+            }
+        } else if ntype == 2 {
+            let nm, nm_n, ok_nm = codec::read_string(pkt, pos, 256);
+            assert(ok_nm);
+            pos += nm_n;
+            let pid_arg, pa_n, ok_pa = codec::read_i32(pkt, pos);
+            assert(ok_pa && pid_arg >= 0 && pid_arg <= 61);
+            pos += pa_n;
+
+            if pid_arg == java_packets::JCMD_PARSER_FLOAT {
+                assert(pos < pkt.len);
+                let bflags = pkt[pos];
+                pos++;
+                var min_f: f32 = -1.0;
+                if (bflags & 0x01) != 0 {
+                    assert(pos + 4 <= pkt.len);
+                    min_f = binary::read_f32be(pkt, pos);
+                    pos += 4;
+                }
+                if (bflags & 0x02) != 0 {
+                    assert(pos + 4 <= pkt.len);
+                    pos += 4;
+                }
+                if nm == "amount" && (fl & 0x04) != 0 && bflags == 0x01 && min_f == 0.0 {
+                    damage_amt_ok = true;
+                }
+            } else if pid_arg == java_packets::JCMD_PARSER_INT {
+                assert(pos < pkt.len);
+                let bflags = pkt[pos];
+                pos++;
+                if (bflags & 0x01) != 0 { assert(pos + 4 <= pkt.len); pos += 4; }
+                if (bflags & 0x02) != 0 { assert(pos + 4 <= pkt.len); pos += 4; }
+            } else if pid_arg == java_packets::JCMD_PARSER_DOUBLE {
+                assert(pos < pkt.len);
+                let bflags = pkt[pos];
+                pos++;
+                if (bflags & 0x01) != 0 { assert(pos + 8 <= pkt.len); pos += 8; }
+                if (bflags & 0x02) != 0 { assert(pos + 8 <= pkt.len); pos += 8; }
+            } else if pid_arg == java_packets::JCMD_PARSER_STRING {
+                let st, st_n, ok_st = codec::read_i32(pkt, pos);
+                assert(ok_st && st >= 0 && st <= 2);
+                pos += st_n;
+            } else if pid_arg == java_packets::JCMD_PARSER_ENTITY || pid_arg == java_packets::JCMD_PARSER_SCORE_HOLDER {
+                assert(pos < pkt.len);
+                pos++;
+            } else if pid_arg == java_packets::JCMD_PARSER_RESOURCE
+                || pid_arg == java_packets::JCMD_PARSER_RESOURCE_KEY
+                || pid_arg == java_packets::JCMD_PARSER_RESOURCE_OR_TAG_KEY {
+                let reg, reg_n, ok_reg = codec::read_string(pkt, pos, 256);
+                assert(ok_reg);
+                pos += reg_n;
+                if nm == "damageType" && reg == "minecraft:damage_type" && (fl & 0x04) != 0 {
+                    damage_res_ok = true;
+                }
+            }
+        }
+        if execute_idx >= 0 && redir == execute_idx {
+            exec_mod_redirs++;
+        }
+    }
+
+    let root_idx, r_n, ok_r = codec::read_i32(pkt, pos);
+    assert(ok_r && root_idx == 0);
+    pos += r_n;
+    assert(pos == pkt.len);
+
+    assert(damage_idx > 0);
+    assert(damage_amt_ok);
+    assert(damage_res_ok);
+    assert(execute_idx > 0);
+    assert(exec_run_idx > 0 && (node_flags[exec_run_idx] & 0x08) != 0 && node_redir[exec_run_idx] == 0);
+    assert(exec_mod_redirs >= 20);
+    assert(return_run_ok);
 }

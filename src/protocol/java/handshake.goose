@@ -91,6 +91,12 @@ fn send_initial_play(
     java_packets::encode_game_event(wire, 13, 0.0); // start waiting for level chunks
     let wsx, wsy, wsz = world::find_safe_spawn(w);
     java_packets::encode_set_default_spawn(wire, wsx, floor(wsy) as i32, wsz, 0.0);
+    let wb = command::g_worldborder;
+    if wb.diameter > 0.0 {
+        java_packets::encode_initialize_border(wire, wb.center_x, wb.center_z, wb.diameter, wb.warning_dist, wb.warning_time);
+    } else {
+        java_packets::encode_default_border(wire);
+    }
     java_packets::encode_update_time(wire, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
     java_packets::encode_ticking_state(wire, w.tick_rate, w.tick_frozen);
     if w.tick_step_remaining > 0 {
@@ -149,6 +155,7 @@ fn send_initial_play(
     for &m in mobs.mobs {
         if m.alive {
             java_packets::encode_spawn_mob(ent_wire, m);
+            java_packets::encode_mob_metadata(ent_wire, m);
             if m.species == mob::MOB_WOLF && mob::is_mob_angry(m) {
                 java_packets::encode_wolf_anger_metadata(ent_wire, m.entity_id, true);
             }

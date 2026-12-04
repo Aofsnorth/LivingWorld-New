@@ -3,13 +3,53 @@ namespace java_packets;
 
 import protocol.java_packets.constants;
 
+// Additional Java 26.3 (Protocol 777) command_argument_type parser IDs.
+const JCMD_PARSER_DOUBLE:             i32 = 2;  // brigadier:double
+const JCMD_PARSER_VEC2:               i32 = 11; // minecraft:vec2
+const JCMD_PARSER_BLOCK_PREDICATE:    i32 = 13; // minecraft:block_predicate
+const JCMD_PARSER_COMPONENT:          i32 = 18; // minecraft:component
+const JCMD_PARSER_NBT_COMPOUND_TAG:   i32 = 21; // minecraft:nbt_compound_tag
+const JCMD_PARSER_NBT_PATH:           i32 = 23; // minecraft:nbt_path
+const JCMD_PARSER_OBJECTIVE:          i32 = 24; // minecraft:objective
+const JCMD_PARSER_OBJECTIVE_CRITERIA: i32 = 25; // minecraft:objective_criteria
+const JCMD_PARSER_OPERATION:          i32 = 26; // minecraft:operation
+const JCMD_PARSER_ROTATION:           i32 = 29; // minecraft:rotation
+const JCMD_PARSER_SCOREBOARD_SLOT:    i32 = 30; // minecraft:scoreboard_slot
+const JCMD_PARSER_SCORE_HOLDER:       i32 = 31; // minecraft:score_holder
+const JCMD_PARSER_SWIZZLE:            i32 = 32; // minecraft:swizzle
+const JCMD_PARSER_TEAM:               i32 = 33; // minecraft:team
+const JCMD_PARSER_ITEM_SLOT:          i32 = 34; // minecraft:item_slot
+const JCMD_PARSER_FUNCTION:           i32 = 37; // minecraft:function
+const JCMD_PARSER_ENTITY_ANCHOR:      i32 = 38; // minecraft:entity_anchor
+const JCMD_PARSER_INT_RANGE:          i32 = 39; // minecraft:int_range
+const JCMD_PARSER_DIMENSION:          i32 = 41; // minecraft:dimension
+const JCMD_PARSER_HEIGHTMAP:          i32 = 51; // minecraft:heightmap
+
+const JCMD_FLAG_EXECUTABLE: u8 = 0x04;
+const JCMD_FLAG_REDIRECT:   u8 = 0x08;
+const JCMD_BOUND_MIN:       u8 = 0x01;
+const JCMD_BOUND_MAX:       u8 = 0x02;
+
 struct JavaCmdNode {
-    flags:     u8          = 0,
-    children:  i32[..128]  = [],
-    name:      const u8[:] = "",
-    parser_id: i32         = -1,
-    prop_i32:  i32         = 0,
-    prop_str:  const u8[:] = "",
+    flags:         u8          = 0,
+    children:      i32[..128]  = [],
+    redirect_node: i32         = -1,
+    name:          const u8[:] = "",
+    parser_id:     i32         = -1,
+    prop_i32:      i32         = 0,
+    prop_str:      const u8[:] = "",
+    bounds_flags:  u8          = 0,
+    min_f32:       f32         = 0.0,
+    max_f32:       f32         = 0.0,
+    min_i32:       i32         = 0,
+    max_i32:       i32         = 0,
+}
+
+fn jcmd_set_redirect(nodes: JavaCmdNode[>..]&, idx: i32, target: i32) {
+    if idx >= 0 && idx < nodes.len && target >= 0 && target < nodes.len {
+        nodes[idx].flags = nodes[idx].flags | JCMD_FLAG_REDIRECT;
+        nodes[idx].redirect_node = target;
+    }
 }
 
 fn jcmd_add_child(nodes: JavaCmdNode[>..]&, parent: i32, child: i32) {
@@ -134,4 +174,115 @@ fn jcmd_add_resource_key(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:
 
 fn jcmd_add_res_or_tag_key(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], registry: const u8[:], exec: bool) -> i32 {
     return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_RESOURCE_OR_TAG_KEY, 0, registry, exec);
+}
+
+fn jcmd_add_float_min(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_val: f32, exec: bool) -> i32 {
+    let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_FLOAT, 0, "", exec);
+    nodes[idx].bounds_flags = JCMD_BOUND_MIN;
+    nodes[idx].min_f32 = min_val;
+    return idx;
+}
+
+fn jcmd_add_float_bounds(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_val: f32, max_val: f32, exec: bool) -> i32 {
+    let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_FLOAT, 0, "", exec);
+    nodes[idx].bounds_flags = JCMD_BOUND_MIN | JCMD_BOUND_MAX;
+    nodes[idx].min_f32 = min_val;
+    nodes[idx].max_f32 = max_val;
+    return idx;
+}
+
+fn jcmd_add_int_min(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_val: i32, exec: bool) -> i32 {
+    let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_INT, 0, "", exec);
+    nodes[idx].bounds_flags = JCMD_BOUND_MIN;
+    nodes[idx].min_i32 = min_val;
+    return idx;
+}
+
+fn jcmd_add_int_bounds(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], min_val: i32, max_val: i32, exec: bool) -> i32 {
+    let idx = jcmd_add_arg(nodes, parent, name, JCMD_PARSER_INT, 0, "", exec);
+    nodes[idx].bounds_flags = JCMD_BOUND_MIN | JCMD_BOUND_MAX;
+    nodes[idx].min_i32 = min_val;
+    nodes[idx].max_i32 = max_val;
+    return idx;
+}
+
+fn jcmd_add_double(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_DOUBLE, 0, "", exec);
+}
+
+fn jcmd_add_vec2(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_VEC2, 0, "", exec);
+}
+
+fn jcmd_add_block_pred(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_BLOCK_PREDICATE, 0, "", exec);
+}
+
+fn jcmd_add_component(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_COMPONENT, 0, "", exec);
+}
+
+fn jcmd_add_nbt_compound(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_NBT_COMPOUND_TAG, 0, "", exec);
+}
+
+fn jcmd_add_nbt_path(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_NBT_PATH, 0, "", exec);
+}
+
+fn jcmd_add_objective(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_OBJECTIVE, 0, "", exec);
+}
+
+fn jcmd_add_objective_criteria(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_OBJECTIVE_CRITERIA, 0, "", exec);
+}
+
+fn jcmd_add_operation(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_OPERATION, 0, "", exec);
+}
+
+fn jcmd_add_rotation(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_ROTATION, 0, "", exec);
+}
+
+fn jcmd_add_scoreboard_slot(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_SCOREBOARD_SLOT, 0, "", exec);
+}
+
+fn jcmd_add_score_holder(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], multiple: bool, exec: bool) -> i32 {
+    let flags: i32 = if multiple { 1 } else { 0 };
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_SCORE_HOLDER, flags, "", exec);
+}
+
+fn jcmd_add_swizzle(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_SWIZZLE, 0, "", exec);
+}
+
+fn jcmd_add_team(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_TEAM, 0, "", exec);
+}
+
+fn jcmd_add_item_slot(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_ITEM_SLOT, 0, "", exec);
+}
+
+fn jcmd_add_function(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_FUNCTION, 0, "", exec);
+}
+
+fn jcmd_add_entity_anchor(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_ENTITY_ANCHOR, 0, "", exec);
+}
+
+fn jcmd_add_int_range(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_INT_RANGE, 0, "", exec);
+}
+
+fn jcmd_add_dimension(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_DIMENSION, 0, "", exec);
+}
+
+fn jcmd_add_heightmap(nodes: JavaCmdNode[>..]&, parent: i32, name: const u8[:], exec: bool) -> i32 {
+    return jcmd_add_arg(nodes, parent, name, JCMD_PARSER_HEIGHTMAP, 0, "", exec);
 }

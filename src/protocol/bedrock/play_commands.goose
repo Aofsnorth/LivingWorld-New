@@ -12,6 +12,7 @@ import command.command;
 import world.world;
 import entity.player;
 import entity.mob;
+import entity.boss;
 import protocol.skinbridge;
 import protocol.bedrock_packets;
 import protocol.bedrock.types;
@@ -148,6 +149,10 @@ fn handle_bedrock_command_request(
                             block_state: bstate,
                         });
                     }
+                } else if res.target_name == "wither" || res.target_name == "minecraft:wither" {
+                    let _ = boss::enqueue_boss_summon(boss::BOSS_SUMMON_WITHER, res.fx, res.fy, res.fz);
+                } else if res.target_name == "ender_dragon" || res.target_name == "minecraft:ender_dragon" {
+                    let _ = boss::enqueue_boss_summon(boss::BOSS_SUMMON_ENDER_DRAGON, res.fx, res.fy, res.fz);
                 } else {
                     let _ = mob::spawn_by_name(mobs, res.target_name, res.fx, res.fy, res.fz);
                 }

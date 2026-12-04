@@ -85,6 +85,7 @@
 | `src/entity/boss.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
 | `src/entity/boss/dragon.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
 | `src/entity/boss/end_mobs.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
+| `src/entity/boss/pending_summon.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
 | `src/entity/boss/wither.goose` | Squad 5: Mobs & AI (Area 08-09) | `MB*` |
 | `src/entity/combat_sim.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
 | `src/entity/combat_sim/explosions.goose` | Squad 4: Containers & Items (Area 06-07) | `CG* / IT*` |
@@ -318,6 +319,7 @@
 | `src/protocol/java_packets/chunks.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/java_packets/commands.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/java_packets/commands_builders.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
+| `src/protocol/java_packets/commands_ext.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/java_packets/constants.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/java_packets/containers.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |
 | `src/protocol/java_packets/damage_feedback.goose` | Squad 8: Wire & Crossplay (Area 01-02, 14) | `Wire / XT*` |

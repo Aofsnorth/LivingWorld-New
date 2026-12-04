@@ -7,9 +7,11 @@
 //   command visibility is filtered by caller op level via `command::registry`.
 namespace java_packets;
 
+import binary;
 import protocol.codec;
 import protocol.java_packets.constants;
 import protocol.java_packets.commands_builders;
+import protocol.java_packets.commands_ext;
 import command.state.registry;
 import command.state.gamerule;
 
@@ -431,6 +433,9 @@ fn jcmd_attach_spec_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, sp: command::C
         let _ = jcmd_add_word(nodes, s2, "time", true);
         return;
     }
+    if jcmd_attach_ext_tree(nodes, root_idx, nm) {
+        return;
+    }
     let c = jcmd_add_lit(nodes, root_idx, nm, sp.optional_args);
     let _ = jcmd_add_greedy(nodes, c, "args", true);
 }
@@ -454,18 +459,29 @@ fn encode_commands_for_level(out: u8[>..]&, op_level: u8) {
         for ci in n.children.len {
             codec::write_i32(body, n.children[ci]);
         }
+        if (n.flags & JCMD_FLAG_REDIRECT) != 0 {
+            codec::write_i32(body, n.redirect_node);
+        }
         let ntype = n.flags & 0x03;
         if ntype == 1 {
             codec::write_string(body, n.name);
         } else if ntype == 2 {
             codec::write_string(body, n.name);
             codec::write_i32(body, n.parser_id);
-            if n.parser_id == JCMD_PARSER_FLOAT || n.parser_id == JCMD_PARSER_INT {
+            if n.parser_id == JCMD_PARSER_FLOAT {
+                body.push(n.bounds_flags);
+                if (n.bounds_flags & JCMD_BOUND_MIN) != 0 { binary::write_f32be(body, n.min_f32); }
+                if (n.bounds_flags & JCMD_BOUND_MAX) != 0 { binary::write_f32be(body, n.max_f32); }
+            } else if n.parser_id == JCMD_PARSER_INT {
+                body.push(n.bounds_flags);
+                if (n.bounds_flags & JCMD_BOUND_MIN) != 0 { binary::write_i32be(body, n.min_i32); }
+                if (n.bounds_flags & JCMD_BOUND_MAX) != 0 { binary::write_i32be(body, n.max_i32); }
+            } else if n.parser_id == JCMD_PARSER_DOUBLE {
                 body.push(0x00); // no min/max bounds
             } else if n.parser_id == JCMD_PARSER_STRING {
                 codec::write_i32(body, n.prop_i32); // 0 = SINGLE_WORD, 1 = QUOTABLE, 2 = GREEDY_PHRASE
-            } else if n.parser_id == JCMD_PARSER_ENTITY {
-                body.push(n.prop_i32 as u8); // 0x01 = single, 0x02 = playersOnly
+            } else if n.parser_id == JCMD_PARSER_ENTITY || n.parser_id == JCMD_PARSER_SCORE_HOLDER {
+                body.push(n.prop_i32 as u8); // entity: 0x01=single,0x02=playersOnly; score_holder: 0x01=multi
             } else if n.parser_id == JCMD_PARSER_RESOURCE || n.parser_id == JCMD_PARSER_RESOURCE_KEY || n.parser_id == JCMD_PARSER_RESOURCE_OR_TAG_KEY {
                 codec::write_string(body, n.prop_str);
             }

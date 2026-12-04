@@ -259,6 +259,12 @@ fn encode_initialize_border(
     codec::frame_java_packet(out, CB_PLAY_INITIALIZE_BORDER, body);
 }
 
+fn encode_set_border_size(out: u8[>..]&, diameter: f64) {
+    var body: u8[>..] = [];
+    binary::write_f64be(body, diameter);
+    codec::frame_java_packet(out, CB_PLAY_SET_BORDER_SIZE, body);
+}
+
 fn encode_clear_titles(out: u8[>..]&, reset: bool) {
     let body: u8[1] = [if reset { 1 } else { 0 }];
     codec::frame_java_packet(out, CB_PLAY_CLEAR_TITLES, body);

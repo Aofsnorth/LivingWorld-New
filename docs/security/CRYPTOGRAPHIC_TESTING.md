@@ -1,0 +1,39 @@
+# LivingWorld-New Cryptographic Testing & Verification
+
+- **Repository Snapshot:** `af2406a` (`LivingWorld-New`)
+- **Last Verified:** `2026-12-05`
+
+## 1. Existing Automated Cryptographic & Protocol Tests
+
+| Suite / Tool | Covered Functions / Scenarios | Verification Scope | Status |
+| :--- | :--- | :--- | :--- |
+| `tests/test_core.goose` (via `tests/run_tests.goose`) | `test_md5_and_offline_uuid`, `test_online_crypto_and_auth`, `test_aes256_ctr_and_bedrock_mac`, `test_p384_ecdh_es384_and_rsa1024`, `test_crypto_and_crc`, `test_crc32c_and_dtls_gcm` | Unit tests and known-answer vectors for MD5, SHA-1 (`mc_sha1_hex`), SHA-256, SHA-384, AES-128-CFB8, AES-256-CTR + Bedrock 8-byte MAC, P-384 ECDH/ES384/SPKI, RSA-1024 PKCS#1 v1.5, Base64/Base64URL, CRC-32C, HMAC-SHA256, TLS 1.2 PRF, and AES-128-GCM. | **VERIFIED** (integrated in `goose run tests/run_tests.goose`) |
+| `tests/test_area02_bedrock_protocol.goose` | `test_nethernet_dtls12_handshake_and_sctp_roundtrip`, `test_nethernet_stun_rebind_and_dtls_epoch_guard`, `test_nethernet_sctp_vtag_and_dtls_stun_hardening` | In-process DTLS 1.2 handshake, P-384 ECDHE + ES384 ServerKeyExchange, X.509 DER generation, AES-128-GCM record roundtrip, epoch guard, and STUN `MESSAGE-INTEGRITY` HMAC-SHA256. | **VERIFIED** (standalone Goose suite) |
+| `tests/test_security_fault_injection.goose` | `test_sha256_validation`, `test_path_traversal_rejection` | SHA-256 validation & negative fault-injection checks. | **VERIFIED** (standalone Goose suite) |
+| `tools/difftest/nethernet_smoke.py` | Live `./livingworld.exe` NetherNet signaling + STUN smoke | Verifies `GET /v1/join`, TLS ClientHello fast-reject (`< 100 ms`), `POST /v1/join` SDP with P-384 ES384 detached JWS signature validation (checked independently in Python) matching SDP `sha-256` fingerprint, and UDP STUN Binding `0x0101` with `MESSAGE-INTEGRITY` + `FINGERPRINT`. | **VERIFIED** (live binary smoke) |
+| `tools/difftest/bedrock_pack_lifecycle.py` | Live `./livingworld.exe` protocol-2225 resource-pack SHA-256 & transfer lifecycle | Verifies pack SHA-256 integrity, cancel/reconnect isolation, out-of-order chunk handling, and spawn completion. | **VERIFIED** (live binary smoke) |
+
+## 2. Independent Known-Answer & Differential Testing Status
+
+| Category | Required Standard / Reference | Current Status | Notes |
+| :--- | :--- | :--- | :--- |
+| **SHA-1 / SHA-256 / SHA-384** | FIPS 180-4 | **PARTIALLY VERIFIED** | Core test vectors exist in `tests/test_core.goose`; full multi-length boundary differential suite against independent OpenSSL/Python `hashlib` not yet automated as a standalone crypto gate. |
+| **AES-128-CFB8 / AES-256-CTR / AES-128-GCM** | FIPS 197, NIST SP 800-38A, NIST SP 800-38D | **PARTIALLY VERIFIED** | Roundtrip, tampered-tag rejection, and core vectors in `tests/test_core.goose`; full NIST Wycheproof / CAVP vector suite (including empty AAD/plaintext, non-96-bit IV rejection, counter wrap boundaries) not yet integrated. |
+| **P-384 ECDH & ECDSA (ES384)** | SEC 1, RFC 7515 / RFC 7518 | **PARTIALLY VERIFIED** | End-to-end keygen/ECDH/ES384 roundtrips in `tests/test_core.goose` and independent Python ES384 verification of NetherNet SDP JWS in `tools/difftest/nethernet_smoke.py`; Wycheproof invalid-curve, point-at-infinity, and malformed-DER negative suites not yet automated. |
+| **RSA-1024 PKCS#1 v1.5** | RFC 8017 | **PARTIALLY VERIFIED** | Keygen and encrypt/decrypt roundtrip in `tests/test_core.goose`; dedicated Bleichenbacher malformed-padding oracle test suite not yet automated. |
+| **DTLS 1.2 & X.509 v3 DER** | RFC 5246, RFC 5288, RFC 6347, RFC 5280 | **PARTIALLY VERIFIED** | Local in-process DTLS 1.2 + live signaling/STUN smoke pass; live BDS `1.26.66.1` full gameplay oracle remains blocked by Xbox Live authentication (`docs/BLOCKERS.md`). |
+
+## 3. Fuzzing, Sanitizers & Side-Channel Assessment
+
+| Verification Area | Status | Honest Gap Summary |
+| :--- | :--- | :--- |
+| **AddressSanitizer / UBSan / TSan** | **NOT IMPLEMENTED** | No C sanitizer build target or CI job has been executed against `lw_crypto.c`, `lw_crypto_asym.c`, `lw_dtls_crypto.c`, or `lw_dtls_x509.c` yet. |
+| **Dedicated Cryptographic Fuzzing** | **NOT IMPLEMENTED** | `tests/test_parser_fuzz.goose` covers protocol/persistence parsers, not dedicated libFuzzer/AFL harnesses for DER, X.509, AES-GCM, RSA ciphertext, P-384 public keys, or JWT signatures. |
+| **Side-Channel Assessment (`dudect` / ASM)** | **NOT IMPLEMENTED** | Constant-time behavior (`lw_aes_sbox_ct`, `p384_scalar_mul`, `lw_rsa1024_pkcs1_decrypt`, `lw_ct_memeq`) has been reviewed at the C source level only. No compiler-generated assembly audit or statistical timing (`dudect`) report exists, and GHASH (`lw_dtls_crypto.c`) still uses a 4-bit lookup table (`CRYPTO-02`). |
+| **Controlled A/B/B/A Crypto Benchmarks** | **NOT IMPLEMENTED** | Required before and after any future backend migration (e.g., mbed TLS) per `plan/Crypto-Changer.md` §10. |
+
+## 4. Required Next Verification Milestones
+
+1. Add a standalone C test/sanitizer runner compiling `lw_crypto*.c` and `lw_dtls_*.c` under `-fsanitize=address,undefined` (and TSan for `lw_call_once` / `lw_os_csprng_fill`).
+2. Add independent Wycheproof/NIST KAT and Python `cryptography`-backed differential tests covering valid, empty, boundary, and malformed inputs (tampered GCM tag/AAD, off-curve P-384 points, invalid DER/PKCS#1 v1.5 padding, invalid ES384 JWTs).
+3. Run assembly inspection and `dudect` timing checks on secret-bearing paths after resolving `CRYPTO-02` (table-based GHASH).

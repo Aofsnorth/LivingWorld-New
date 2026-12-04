@@ -66,6 +66,7 @@ STANDALONE_GOOSE_TESTS: tuple[str, ...] = (
     "tests/test_area13_sounds_hud.goose",
     "tests/test_area14_crossplay.goose",
     "tests/test_bedrock_subchunk_enc.goose",
+    "tests/test_boss_summon_event.goose",
     "tests/test_bp11_devices.goose",
     "tests/test_bp12_14_interact.goose",
     "tests/test_bp3_fire.goose",

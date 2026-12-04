@@ -48,7 +48,7 @@ fn flush_cross_edition_events(
         && jsrv.pending_effects.len == 0
         && bsrv.pending_effects.len == 0
         && boat::g_sync_events.len == 0 {
-        return 0;
+        return sync_pl9_domain_store(jsrv, bsrv);
     }
 
     let j_active = has_active_java(jsrv);

@@ -216,10 +216,14 @@ fn handle_single_game_packet(
         if pidx < 0 || pidx >= pmgr.players.len { return; }
         let act, ok_an = bedrock_packets::decode_animate_action(body);
         if ok_an && act == bedrock_packets::ANIMATE_SWING_ARM {
+            pmgr.players[pidx].pending_swing = true;
             if pmgr.players[pidx].alive && pmgr.players[pidx].gamemode != 3 {
+                if pmgr.players[pidx].attack_ticks > 1 {
+                    pmgr.players[pidx].swing_saved_attack_ticks = pmgr.players[pidx].attack_ticks;
+                    pmgr.players[pidx].swing_saved_tick = w.age;
+                }
                 pmgr.players[pidx].attack_ticks = 0;
             }
-            pmgr.players[pidx].pending_swing = true;
             var an_pkt: u8[>..] = [];
             bedrock_packets::encode_animate(an_pkt, bedrock_packets::ANIMATE_SWING_ARM, pmgr.players[pidx].entity_id as! u64, "attack");
             broadcast_game_packet_except(s, peer_idx, an_pkt);

@@ -6,6 +6,7 @@ client watching. Only the vanilla server supports deterministic tick stepping
 here. Candidate wall-clock samples are explicitly marked as such.
 """
 import argparse
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import time
 import select
+import zipfile
 
 from difftest import (
     Java263Bot, JavaOracleServer, _prepare_lw_workdir, _wait_for_tcp_port,
@@ -251,6 +253,41 @@ def check_contact_feedback(trace, damage_id, sound_id):
     return failures
 
 
+def _load_damage_type_names(reports):
+    damage_dir = reports.parent / "data/minecraft/damage_type"
+    damage_files = sorted(damage_dir.glob("*.json"))
+    if damage_files:
+        return [p.stem for p in damage_files]
+    jar_path = reports.parents[1] / "server.jar"
+    if not jar_path.is_file():
+        raise FileNotFoundError(
+            f"Missing damage_type data under {damage_dir} and fallback jar {jar_path}"
+        )
+    prefix = "data/minecraft/damage_type/"
+    with zipfile.ZipFile(jar_path) as outer:
+        names = [
+            Path(n).stem
+            for n in outer.namelist()
+            if n.startswith(prefix) and n.endswith(".json")
+        ]
+        if names:
+            return sorted(names)
+        inner_candidates = [
+            n for n in outer.namelist()
+            if n.startswith("META-INF/versions/") and n.endswith(".jar")
+        ]
+        for inner_name in sorted(inner_candidates):
+            with zipfile.ZipFile(io.BytesIO(outer.read(inner_name))) as inner:
+                inner_names = [
+                    Path(n).stem
+                    for n in inner.namelist()
+                    if n.startswith(prefix) and n.endswith(".json")
+                ]
+                if inner_names:
+                    return sorted(inner_names)
+    raise ValueError(f"No {prefix}*.json entries found in {jar_path}")
+
+
 def load_feedback_registry(hazard="cactus"):
     reports = Path(".cache/mc-26.3/generated/reports")
     packets = json.loads((reports / "packets.json").read_text(encoding="utf-8"))
@@ -258,8 +295,8 @@ def load_feedback_registry(hazard="cactus"):
     registries = json.loads((reports / "registries.json").read_text(encoding="utf-8"))
     sound = "minecraft:entity.player.hurt_on_fire" if hazard in ("magma", "lava") else "minecraft:entity.player.hurt"
     sound_id = registries["minecraft:sound_event"]["entries"][sound]["protocol_id"]
-    damage_types = sorted((reports.parent / "data/minecraft/damage_type").glob("*.json"))
-    damage_id = [p.stem for p in damage_types].index({"magma": "hot_floor", "lava": "lava"}.get(hazard, "cactus"))
+    damage_types = _load_damage_type_names(reports)
+    damage_id = damage_types.index({"magma": "hot_floor", "lava": "lava"}.get(hazard, "cactus"))
     return names, damage_id, sound_id
 
 

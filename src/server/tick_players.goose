@@ -15,6 +15,7 @@ import world.terrain;
 import entity.falling;
 import entity.player;
 import entity.mob;
+import entity.boss;
 import protocol.java;
 import protocol.bedrock;
 import protocol.crossplay;
@@ -95,10 +96,18 @@ fn apply_console_command_result(
                 crossplay::sync_player_op_change(java_srv, rt.bedrock_srv, players, res.target_name, res.arg_i32 as u8, res.extra_text);
             },
             EffectChange => {
-                if res.target_name.len > 0 {
+                let eid = res.arg_i32;
+                let affects_hp = eid == player::EFFECT_INSTANT_HEALTH
+                    || eid == player::EFFECT_INSTANT_DAMAGE
+                    || eid == player::EFFECT_HEALTH_BOOST
+                    || eid == 0;
+                if affects_hp && res.target_name.len > 0 {
                     let tidx = player::find_by_name(players, res.target_name);
                     if tidx >= 0 && players.players[tidx].online && players.players[tidx].edition == version::Edition.Java {
-                        java_proto::sync_player_health(java_srv, players.players[tidx].entity_id, players.players[tidx]);
+                        let tp .= players.players[tidx];
+                        if eid != 0 || tp.absorption == tp.synced_absorption {
+                            java_proto::sync_player_health(java_srv, tp.entity_id, tp);
+                        }
                     }
                 }
             },
@@ -118,6 +127,17 @@ fn tick_command_instant_health(java_srv: java_proto::Server&, players: player::M
         java_proto::drain_pending_falling_summons(pending);
         for pf in pending {
             let _ = falling::spawn(g_falling, pf.x, pf.y, pf.z, pf.block_state);
+        }
+    }
+    if boss::has_pending_boss_summons() {
+        var pending_boss: boss::PendingBossSummon[>..] = [];
+        boss::drain_pending_boss_summons(pending_boss);
+        for pb in pending_boss {
+            if pb.kind == boss::BOSS_SUMMON_WITHER {
+                start_wither(g_boss_raid, pb.x, pb.y, pb.z);
+            } else if pb.kind == boss::BOSS_SUMMON_ENDER_DRAGON {
+                start_ender_dragon(g_boss_raid, false);
+            }
         }
     }
     if players.players.len == 0 { return; }
@@ -172,6 +192,9 @@ fn tick_players_phase(
         let p .= players.players[pi];
         if !p.online { continue; }
         if !p.alive {
+            if java_proto::g_damage_trace_enabled {
+                java_proto::damage_trace_player(p, "environment:before");
+            }
             if p.edition == version::Edition.Java && g_prev_hp[pi] > 0.0 {
                 let tick_cause: const u8[:] = if p.hunger_state.food == 0 {
                     "starve"
@@ -180,14 +203,15 @@ fn tick_players_phase(
                 };
                 java_proto::sync_player_env_fatal_damage(java_srv, players, pi, tick_cause);
                 p.pending_hurt = false;
-                continue;
-            }
-            if p.death_ticks < DEATH_POOF_TICKS {
+            } else if p.death_ticks < DEATH_POOF_TICKS {
                 p.death_ticks++;
                 if p.death_ticks == DEATH_POOF_TICKS && p.edition == version::Edition.Java {
                     java_proto::sync_player_death_poof(java_srv, p.entity_id);
                     java_proto::remove_player_waypoints(java_srv, players, pi);
                 }
+            }
+            if java_proto::g_damage_trace_enabled {
+                java_proto::damage_trace_player(p, "environment:after");
             }
             continue;
         }

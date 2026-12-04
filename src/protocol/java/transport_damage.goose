@@ -170,6 +170,7 @@ fn sync_player_command_damage(
         return;
     }
     sync_post_damage_vitals(s, p);
+    queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, true);
 }
 
 // Verified Java 26.3 fatal death tail sequence:
@@ -228,6 +229,7 @@ fn sync_player_drowning(s: Server&, pmgr: player::Manager&, idx: i64) {
         return;
     }
     sync_player_health(s, p.entity_id, p);
+    queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, true);
 }
 
 // Contact damage feedback (both nonlethal and fatal): the victim plays its sound
@@ -268,6 +270,7 @@ fn sync_player_contact_damage(s: Server&, pmgr: player::Manager&, idx: i64, caus
         return;
     }
     sync_post_damage_vitals(s, p);
+    queue_player_motion(s, p.entity_id, p.motion_x, p.motion_y, p.motion_z, true);
 }
 
 // Unified Java 26.3 fatal environmental death feedback (void, starve, or fallback causes).

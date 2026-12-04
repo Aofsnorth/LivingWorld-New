@@ -7,6 +7,7 @@
 namespace crossplay;
 
 import std;
+import core.auth;
 import core.logging;
 import protocol.java;
 import protocol.java_packets;
@@ -27,6 +28,67 @@ fn encode_java_player_equipment(out: u8[>..]&, p: player::Player&) {
     java_packets::encode_set_equipment(out, p.entity_id, JAVA_EQUIP_HELMET, p.inventory[ARMOR_SLOT_HELMET]);
 }
 
+fn try_apply_pending_java_skin(
+    jsrv: java_proto::Server&,
+    bsrv: bedrock_proto::Server&,
+    pmgr: player::Manager&,
+    pidx: i64,
+) {
+    let sslot0 = pmgr.players[pidx].skin_slot;
+    if sslot0 >= 0 && sslot0 < pmgr.skins.len && pmgr.skins[sslot0].skin_rgba.len > 0 { return; }
+    var tval:  u8[>..] = [];
+    var tsig:  u8[>..] = [];
+    var srgba: u8[>..] = [];
+    var crgba: u8[>..] = [];
+    let sw, sh, slim, cw, ch, ok = auth::lookup_cached_skin_and_cape(
+        jsrv.skin_source, pmgr.players[pidx].username, tval, tsig, srgba, crgba,
+    );
+    if !ok { return; }
+    if tval.len <= SKIN_TEX_MAX_BYTES && tsig.len <= SKIN_TEX_MAX_BYTES {
+        let _ = player::set_skin_textures(pmgr, pidx, tval, tsig);
+    } else if tval.len <= SKIN_TEX_MAX_BYTES {
+        let _ = player::set_skin_textures(pmgr, pidx, tval, "");
+    } else if tsig.len <= SKIN_TEX_MAX_BYTES {
+        let _ = player::set_skin_textures(pmgr, pidx, "", tsig);
+    }
+    var applied_rgba = false;
+    if srgba.len > 0 && sw > 0 && sh > 0 {
+        var norm_rgba: u8[>..] = [];
+        if skinbridge::normalize_java_skin_rgba(srgba, sw as i32, sh as i32, norm_rgba) && norm_rgba.len == skinbridge::JAVA_SKIN_BYTES {
+            applied_rgba = player::set_skin_rgba(pmgr, pidx, norm_rgba, 64, 64, slim) >= 0;
+        }
+    }
+    if crgba.len > 0 && crgba.len <= 8192 && cw > 0 && ch > 0 {
+        let _ = player::set_cape_rgba(pmgr, pidx, crgba, cw, ch, "");
+    }
+    let sslot = player::ensure_skin_slot(pmgr, pidx);
+    if sslot >= 0 && sslot < pmgr.skins.len {
+        pmgr.skins[sslot].skin_slim = slim;
+    }
+    if !applied_rgba { return; }
+    var sklog: u8[>..] = [];
+    format(sklog, "SkinBridge applied async Java skin for ", pmgr.players[pidx].username, " -> Bedrock (rgba=", sw, "x", sh, ", cape=", cw, "x", ch, ")");
+    logging::info("crossplay", sklog);
+    if pmgr.players[pidx].bedrock_spawned && sslot >= 0 && sslot < pmgr.skins.len {
+        let p .= pmgr.players[pidx];
+        let sk .= pmgr.skins[sslot];
+        var bpl: u8[>..] = [];
+        bedrock_packets::encode_player_list_add_full(
+            bpl, p.uuid, p.entity_id, p.username, p.xuid, p.playfab_id,
+            sk.skin_rgba, sk.skin_width, sk.skin_height, sk.skin_slim,
+            sk.cape_rgba, sk.cape_width, sk.cape_height, sk.cape_id,
+        );
+        bedrock_proto::broadcast_game_packet(bsrv, bpl);
+        var bsk: u8[>..] = [];
+        bedrock_packets::encode_player_skin_full(
+            bsk, p.uuid, p.entity_id,
+            sk.skin_rgba, sk.skin_width, sk.skin_height, sk.skin_slim,
+            sk.cape_rgba, sk.cape_width, sk.cape_height, sk.cape_id,
+        );
+        if bsk.len > 0 { bedrock_proto::broadcast_game_packet(bsrv, bsk); }
+    }
+}
+
 // Synchronize cross-edition player visibility (join/leave), smooth 20Hz positions,
 // and pose/metadata flags (sneaking, sprinting, swimming, on_fire):
 // Java clients see Bedrock players, Bedrock clients see Java players.
@@ -38,13 +100,32 @@ fn sync_player_positions(
 ) {
     let keepalive_sync = (tick % POSITION_KEEPALIVE_TICKS) == 0;
     let java_present = has_active_java(jsrv);
+    let bedrock_present = has_active_bedrock(bsrv);
+    let skip_java_skin = jsrv.skin_source == "none" || jsrv.skin_source == "off"
+        || (!jsrv.online_mode && jsrv.skin_source == "auto" && jsrv.port != JAVA_DEFAULT_PORT);
+    if !skip_java_skin {
+        var polled_java_skins = false;
+        for pi in pmgr.players.len {
+            if !pmgr.players[pi].online { continue; }
+            match pmgr.players[pi].edition {
+                Java => {
+                    if !polled_java_skins {
+                        let _ = auth::poll_skin_async_jobs();
+                        polled_java_skins = true;
+                    }
+                    try_apply_pending_java_skin(jsrv, bsrv, pmgr, pi);
+                },
+                _ => {},
+            }
+        }
+    }
     for &p in pmgr.players {
         match p.edition {
             Bedrock => {
                 if p.online {
                     let sslot = p.skin_slot;
                     if sslot >= 0 && sslot < pmgr.skins.len {
-                        let skip_mineskin = jsrv.skin_source == "none"
+                        let skip_mineskin = jsrv.skin_source == "none" || jsrv.skin_source == "off"
                             || (!jsrv.online_mode && jsrv.skin_source == "auto" && jsrv.port != JAVA_DEFAULT_PORT);
                         if pmgr.skins[sslot].skin_java_pending && skip_mineskin {
                             pmgr.skins[sslot].skin_java_pending = false;
@@ -230,6 +311,7 @@ fn sync_player_positions(
             },
             Java => {
                 if p.online {
+                    if !bedrock_present { continue; }
                     if !p.bedrock_spawned {
                         let sslot = p.skin_slot;
                         var bpl: u8[>..] = [];
@@ -379,17 +461,19 @@ fn sync_player_positions(
                         }
                     }
                 } else if p.bedrock_spawned {
-                    var brem: u8[>..] = [];
-                    bedrock_packets::encode_remove_actor(brem, p.entity_id);
-                    bedrock_proto::broadcast_game_packet(bsrv, brem);
-                    var bplr: u8[>..] = [];
-                    bedrock_packets::encode_player_list_remove(bplr, p.uuid);
-                    bedrock_proto::broadcast_game_packet(bsrv, bplr);
-                    var blmsg: u8[>..] = [];
-                    format(blmsg, "§e", p.username, " left the game");
-                    var btxt: u8[>..] = [];
-                    bedrock_packets::encode_text(btxt, bedrock_packets::TEXT_MESSAGE_ONLY, "", blmsg);
-                    bedrock_proto::broadcast_game_packet(bsrv, btxt);
+                    if bedrock_present {
+                        var brem: u8[>..] = [];
+                        bedrock_packets::encode_remove_actor(brem, p.entity_id);
+                        bedrock_proto::broadcast_game_packet(bsrv, brem);
+                        var bplr: u8[>..] = [];
+                        bedrock_packets::encode_player_list_remove(bplr, p.uuid);
+                        bedrock_proto::broadcast_game_packet(bsrv, bplr);
+                        var blmsg: u8[>..] = [];
+                        format(blmsg, "§e", p.username, " left the game");
+                        var btxt: u8[>..] = [];
+                        bedrock_packets::encode_text(btxt, bedrock_packets::TEXT_MESSAGE_ONLY, "", blmsg);
+                        bedrock_proto::broadcast_game_packet(bsrv, btxt);
+                    }
                     p.bedrock_spawned = false;
                 }
             },

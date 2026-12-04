@@ -151,7 +151,8 @@ fn encode_animate(out: u8[>..]&, action_type: u8, runtime_id: u64, swing_source:
     var body: u8[>..] = [];
     body.push(action_type);
     codec::write_i64(body, runtime_id as! i64);
-    binary::write_f32le(body, 0.0);
+    let anim_data: f32 = if action_type == 4 || action_type == 5 { 55.0 } else { 0.0 };
+    binary::write_f32le(body, anim_data);
     if swing_source.len > 0 {
         body.push(1);
         codec::write_string(body, normalize_swing_source(swing_source));
