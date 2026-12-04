@@ -1,8 +1,35 @@
 // Event-driven cancellable plugin bus (100% edition-agnostic) with all 17 Go
-// LivingWorld event types, per-event handler subscriptions, and Host capability API.
+// LivingWorld event types, per-event handler subscriptions, Host capability API,
+// and facade re-exports for M2 extension core modules (`types`, `manifest`,
+// `resolver`, `lifecycle`, `registry`, `scheduler`, `security`), Wave 4
+// M5-M8 adapters (`nukkit_compat`, `pmmp_compat`, `bedrock_hosts_compat`,
+// `fabric_quilt_compat`, `forge_neoforge_compat`, `cross_edition`, `coexistence`),
+// and Wave 6/8/10 runtime modules (`persistence`, `telemetry`, `sponge_folia_compat`,
+// `discovery`, `event_bus`, `reload_manager`, `resource_pack_host`).
 namespace plugin;
 
 import std;
+import plugin.types;
+import plugin.manifest;
+import plugin.resolver;
+import plugin.lifecycle;
+import plugin.registry;
+import plugin.scheduler;
+import plugin.security;
+import plugin.nukkit_compat;
+import plugin.pmmp_compat;
+import plugin.bedrock_hosts_compat;
+import plugin.fabric_quilt_compat;
+import plugin.forge_neoforge_compat;
+import plugin.cross_edition;
+import plugin.coexistence;
+import plugin.persistence;
+import plugin.telemetry;
+import plugin.sponge_folia_compat;
+import plugin.discovery;
+import plugin.event_bus;
+import plugin.reload_manager;
+import plugin.resource_pack_host;
 
 enum EventKind {
     ServerStart,
@@ -251,4 +278,169 @@ fn emit_attack(actor: const u8[:], target: const u8[:], damage: f32) -> bool {
     copy_actor(ev.actor, actor);
     copy_actor(ev.target, target);
     return dispatch(g_bus, ev);
+}
+
+// ==================== Wave 4 (M5-M8) Ecosystem Adapter Facade ====================
+
+struct Wave4AdapterSummary {
+    adapter_count:          u8  = 7,
+    cross_edition_mappings: i32 = 0,
+    coexistence_subs:       u16 = 0,
+    coexistence_routes:     u16 = 0,
+    coexistence_collisions: u32 = 0,
+}
+
+fn facade_nukkit_manifest(text: const u8[:], out: ExtensionManifest&) -> bool {
+    var meta = NukkitPluginMeta {};
+    if !parse_nukkit_plugin_yml(text, meta) { return false; }
+    return nukkit_meta_to_manifest(meta, out);
+}
+
+fn facade_pmmp_manifest(text: const u8[:], out: ExtensionManifest&) -> bool {
+    var meta = PmmpPluginMeta {};
+    if !parse_pmmp_plugin_yml(text, meta) { return false; }
+    return pmmp_meta_to_manifest(meta, out);
+}
+
+fn facade_endstone_manifest(text: const u8[:], out: ExtensionManifest&) -> bool {
+    var meta = EndstonePluginMeta {};
+    if !parse_endstone_pyproject(text, meta) { return false; }
+    return endstone_meta_to_manifest(meta, out);
+}
+
+fn facade_dragonfly_manifest(meta: DragonflyModuleMeta&, out: ExtensionManifest&) -> bool {
+    return dragonfly_meta_to_manifest(meta, out);
+}
+
+fn facade_levilamina_manifest(
+    json_text:  const u8[:],
+    out:        ExtensionManifest&,
+    reason_out: u8[..128]&,
+) -> bool {
+    var meta = LeviLaminaMeta {};
+    if !parse_levilamina_manifest(json_text, meta) {
+        copy_ext_128(reason_out, "rejected: malformed LeviLamina manifest");
+        return false;
+    }
+    return levilamina_meta_to_manifest(meta, out, reason_out);
+}
+
+fn facade_fabric_quilt_manifest(
+    json_text: const u8[:],
+    out:       ExtensionManifest&,
+    tier_out:  u8&,
+) -> bool {
+    var meta = FabricModMeta {};
+    tier_out = FABRIC_TIER_UNSUPPORTED;
+    if !parse_fabric_mod_json(json_text, meta) { return false; }
+    tier_out = fabric_classify_compat_tier(meta);
+    return fabric_meta_to_manifest(meta, out);
+}
+
+fn facade_forge_neoforge_manifest(
+    toml_text:   const u8[:],
+    is_neoforge: bool,
+    out:         ExtensionManifest&,
+    tier_out:    u8&,
+) -> bool {
+    var meta = ForgeModMeta {};
+    tier_out = FORGE_TIER_UNSUPPORTED;
+    if !parse_mods_toml(toml_text, is_neoforge, meta) { return false; }
+    tier_out = forge_classify_compat_tier(meta);
+    return forge_meta_to_manifest(meta, out);
+}
+
+fn facade_negotiate_edition_caps(edition: u8, has_rp: bool, has_bp: bool) -> u32 {
+    return negotiate_client_caps(edition, has_rp, has_bp);
+}
+
+fn facade_cross_edition_active_count(tr: CrossEditionTranslator&) -> i32 {
+    var count: i32 = 0;
+    for i in tr.mappings.len {
+        if tr.mappings[i].active { count++; }
+    }
+    return count;
+}
+
+fn facade_wave4_summary(
+    tr:  CrossEditionTranslator&,
+    arb: CoexistenceArbiter&,
+) -> Wave4AdapterSummary {
+    return Wave4AdapterSummary {
+        adapter_count:          7,
+        cross_edition_mappings: facade_cross_edition_active_count(tr),
+        coexistence_subs:       arb.sub_count,
+        coexistence_routes:     arb.route_count,
+        coexistence_collisions: arb.collision_count,
+    };
+}
+
+// ==================== Wave 6, 8 & 10 Runtime Module Facade ====================
+
+struct PluginFacadeCatalog {
+    module_count:         u8  = 21,
+    kv_schema_version:    u16 = PERSIST_SCHEMA_VERSION,
+    kv_active_entries:    u16 = 0,
+    telemetry_budget_us:  u64 = TELEMETRY_TICK_BUDGET_US,
+    telemetry_overruns:   u64 = 0,
+    folia_executed_tasks: u64 = 0,
+}
+
+fn facade_module_catalog() -> PluginFacadeCatalog {
+    return PluginFacadeCatalog {};
+}
+
+fn facade_sponge_manifest(json_text: const u8[:], out: SpongePluginMeta&) -> bool {
+    return parse_sponge_plugins_json(json_text, out);
+}
+
+fn facade_runtime_health(
+    kv:    ExtKvStore&,
+    tel:   ExtensionTelemetryStore&,
+    folia: FoliaRegionScheduler&,
+) -> PluginFacadeCatalog {
+    return PluginFacadeCatalog {
+        module_count:         21,
+        kv_schema_version:    kv.schema_version,
+        kv_active_entries:    kv.active_count,
+        telemetry_budget_us:  tel.tick_budget_us,
+        telemetry_overruns:   tel.total_overruns,
+        folia_executed_tasks: folia.total_executed,
+    };
+}
+
+fn facade_detect_provider(filename: const u8[:]) -> u8 {
+    return discovery_detect_provider(filename);
+}
+
+fn facade_discover_extension(
+    t:           DiscoveryTable&,
+    id:          const u8[:],
+    path:        const u8[:],
+    filename:    const u8[:],
+    server_mode: const u8[:],
+) -> i32 {
+    return discovery_register(t, id, path, filename, server_mode);
+}
+
+fn facade_event_bus_register(
+    bus:              EventBus&,
+    ext_id:           const u8[:],
+    event_kind:       u16,
+    priority:         u8,
+    ignore_cancelled: bool,
+) -> i32 {
+    return event_bus_register(bus, ext_id, event_kind, priority, ignore_cancelled);
+}
+
+fn facade_reload_phase(tx: const ReloadTransaction&) -> const u8[:] {
+    return reload_phase_name(tx.phase);
+}
+
+fn facade_hosted_pack_count(cat: const ResourcePackCatalog&) -> i32 {
+    var count: i32 = 0;
+    for i in cat.packs.len {
+        if cat.packs[i].active { count++; }
+    }
+    return count;
 }

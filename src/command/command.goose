@@ -17,4 +17,5 @@ import command.state.parity_store;
 import command.handlers.parity_player;
 import command.handlers.parity_world;
 import command.handlers.parity_ops;
+import command.ext_commands;
 import command.engine.dispatch;

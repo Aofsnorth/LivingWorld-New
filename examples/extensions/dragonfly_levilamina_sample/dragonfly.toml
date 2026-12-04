@@ -1,0 +1,11 @@
+[plugin]
+id = "lw_dragonfly_sample"
+name = "LivingWorld Dragonfly Sample"
+version = "1.0.0"
+provider = "dragonfly"
+api_version = "0.9.19"
+handler = "github.com/livingworld/sample.NewHandler"
+
+[capabilities]
+events = ["player_join", "block_break"]
+commands = { dfstatus = "lw.dragonfly.status" }

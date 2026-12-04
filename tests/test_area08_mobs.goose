@@ -47,6 +47,7 @@ fn run_all() {
     test_mb5_mb6_passive_shearing_milking_taming();
     test_mb11_caps_despawn_slime_chunks_and_spawners();
     test_mb12_mb13_loot_predicates_boats_and_mounts();
+    test_wired_hostile_b_witch_and_enderman_parity();
     print("[PASS] test_area08_mobs");
 }
 
@@ -1112,6 +1113,47 @@ fn test_mb3_hostile_overworld_a() {
     assert(exp_pwr == 6.0);
     assert(!mob::is_spider_hostile(12, false) && mob::is_spider_hostile(12, true));
     assert(mob::cave_spider_poison_ticks(1) == 0 && mob::cave_spider_poison_ticks(2) == 140 && mob::cave_spider_poison_ticks(3) == 300);
+
+    // Live AI/tick wiring: Skeleton Hard 20t cooldown, Tiny Slime 0 dmg, Cave Spider Easy=0 / Hard=300 poison.
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "hard", persistence: false }, 303);
+    w.daytime = 18000;
+    var r = rng { 77 };
+
+    var sk_store = mob::Store {};
+    let _ = mob::spawn_by_id(sk_store, mob::MOB_SKELETON, 0.5, -60.0, 0.5);
+    var sk_pmgr = player::Manager {};
+    let _ = player::spawn_player(sk_pmgr, "Target", version::Edition.Java, 8.5, -60.0, 0.5, 0);
+    var fired_cd: i32 = 0;
+    for _ in 30 {
+        mob::tick_all(sk_store, w, sk_pmgr, r);
+        if sk_store.pending_projectiles.len > 0 && fired_cd == 0 {
+            fired_cd = sk_store.mobs[0].attack_cooldown;
+        }
+    }
+    assert(fired_cd == 20);
+
+    var sl_store = mob::Store {};
+    let _ = mob::spawn_with_options(sl_store, mob::MOB_SLIME, 0.5, -60.0, 0.5, 1, false);
+    var sl_pmgr = player::Manager {};
+    let slp = player::spawn_player(sl_pmgr, "TinyTarget", version::Edition.Java, 1.0, -60.0, 0.5, 0);
+    for _ in 5 { mob::tick_all(sl_store, w, sl_pmgr, r); }
+    assert(sl_pmgr.players[slp].health == 20.0);
+
+    var cs_store = mob::Store {};
+    let _ = mob::spawn_by_id(cs_store, mob::MOB_CAVE_SPIDER, 0.5, -60.0, 0.5);
+    var cs_pmgr = player::Manager {};
+    let _ = player::spawn_player(cs_pmgr, "VenomTarget", version::Edition.Java, 1.0, -60.0, 0.5, 0);
+    for _ in 5 { mob::tick_all(cs_store, w, cs_pmgr, r); }
+    assert(cs_store.pending_hit_effects.len > 0 && cs_store.pending_hit_effects[0].ticks == 300);
+
+    w.difficulty = 1; // Easy: Cave Spider must not inflict poison
+    var cs_easy = mob::Store {};
+    let _ = mob::spawn_by_id(cs_easy, mob::MOB_CAVE_SPIDER, 0.5, -60.0, 0.5);
+    var cs_easy_pmgr = player::Manager {};
+    let _ = player::spawn_player(cs_easy_pmgr, "EasyTarget", version::Edition.Java, 1.0, -60.0, 0.5, 0);
+    for _ in 5 { mob::tick_all(cs_easy, w, cs_easy_pmgr, r); }
+    assert(cs_easy.pending_hit_effects.len == 0);
 }
 
 fn test_mb4_hostile_overworld_b() {
@@ -1291,4 +1333,81 @@ fn test_wired_piglin_wolf_boat_parity() {
     assert(boat::mount_passenger(bidx, 201, boat::ORIGIN_JAVA));
     assert(boat::mount_passenger(bidx, 202, boat::ORIGIN_JAVA));
     assert(boat::g_sync_events.len >= 2);
+}
+
+fn test_wired_hostile_b_witch_and_enderman_parity() {
+    var w = world::World {};
+    world::init(w, config::WorldConfig { world_type: "superflat", difficulty: "normal", persistence: false }, 911);
+    w.daytime = 18000;
+    var r = rng { 808 };
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "WitchTarget", version::Edition.Java, 10.5, -60.0, 0.5, 0);
+    var s = mob::Store {};
+    let weid = mob::spawn_by_id(s, mob::MOB_WITCH, 0.5, -60.0, 0.5);
+    let widx = mob::find_by_entity_id(s, weid);
+
+    // 1. Witch attack potion: >= 8 blocks away (dist_sq >= 64) -> Slowness splash potion.
+    for _ in 30 {
+        s.mobs[widx].x = 0.5; s.mobs[widx].z = 0.5;
+        mob::tick_all(s, w, pmgr, r);
+        if s.pending_projectiles.len > 0 { break; }
+    }
+    assert(s.pending_projectiles.len >= 1);
+    assert(s.pending_projectiles[0].ranged_kind == mob::RANGED_SPLASH_POTION);
+    assert(s.pending_projectiles[0].effect_id == player::EFFECT_SLOWNESS && s.pending_projectiles[0].damage == 0.0);
+
+    // 2. Witch attack potion: close (< 8 blocks), healthy (>= 8 HP), not poisoned -> Poison splash potion.
+    s.pending_projectiles.clear();
+    s.mobs[widx].attack_cooldown = 0;
+    s.mobs[widx].draw_ticks = 0;
+    pmgr.players[pidx].x = 5.5;
+    for _ in 30 {
+        s.mobs[widx].x = 0.5; s.mobs[widx].z = 0.5;
+        mob::tick_all(s, w, pmgr, r);
+        if s.pending_projectiles.len > 0 { break; }
+    }
+    assert(s.pending_projectiles.len >= 1);
+    assert(s.pending_projectiles[0].effect_id == player::EFFECT_POISON && s.pending_projectiles[0].damage == 0.0);
+
+    // 3. Witch attack potion: low HP (< 8 HP) at medium range (> 3 blocks) -> Harming (6.0 damage).
+    s.pending_projectiles.clear();
+    s.mobs[widx].attack_cooldown = 0;
+    s.mobs[widx].draw_ticks = 0;
+    pmgr.players[pidx].health = 6.0;
+    for _ in 30 {
+        s.mobs[widx].x = 0.5; s.mobs[widx].z = 0.5;
+        mob::tick_all(s, w, pmgr, r);
+        if s.pending_projectiles.len > 0 { break; }
+    }
+    assert(s.pending_projectiles.len >= 1);
+    assert(s.pending_projectiles[0].effect_id == player::EFFECT_INSTANT_DAMAGE && s.pending_projectiles[0].damage == 6.0);
+
+    // 4. Witch self-defense potions: FireResistance extinguishes fire, Healing restores HP.
+    s.mobs[widx].fire_ticks = 200;
+    var extinguished = false;
+    for _ in 40 {
+        mob::tick_all(s, w, pmgr, r);
+        if s.mobs[widx].fire_ticks == 0 { extinguished = true; break; }
+    }
+    assert(extinguished);
+
+    s.mobs[widx].health = 10.0;
+    var healed = false;
+    for _ in 80 {
+        mob::tick_all(s, w, pmgr, r);
+        if s.mobs[widx].health > 10.0 { healed = true; break; }
+    }
+    assert(healed && s.mobs[widx].health <= s.mobs[widx].max_health);
+
+    // 5. Enderman gaze wired through enderman_is_stared_at: bare head triggers, carved pumpkin blocks.
+    let eeid = mob::spawn_by_id(s, mob::MOB_ENDERMAN, 10.5, -60.0, 0.5);
+    let eidx = mob::find_by_entity_id(s, eeid);
+    pmgr.players[pidx].x = 0.5;
+    pmgr.players[pidx].y = -60.0;
+    pmgr.players[pidx].z = 0.5;
+    pmgr.players[pidx].yaw = -90.0;
+    pmgr.players[pidx].pitch = 0.0;
+    assert(mob::find_staring_player(s.mobs[eidx], w, pmgr) == pidx);
+    pmgr.players[pidx].inventory[player::SLOT_HELMET] = item::ItemStack { item_id: item::id_by_name("minecraft:carved_pumpkin"), count: 1 };
+    assert(mob::find_staring_player(s.mobs[eidx], w, pmgr) == -1);
 }

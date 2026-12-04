@@ -1,0 +1,17 @@
+name: LwPmmpSample
+main: LivingWorld\Sample\Main
+version: 1.0.0
+api: 5.0.0
+description: Sample PocketMine-MP API 5.x plugin manifest for LivingWorld ABI v1 bridge testing.
+author: LivingWorld Examples
+
+commands:
+  welcome:
+    description: Send a PocketMine-MP welcome greeting.
+    usage: /welcome
+    permission: lwpmmp.welcome
+
+permissions:
+  lwpmmp.welcome:
+    description: Allows using the /welcome command.
+    default: true

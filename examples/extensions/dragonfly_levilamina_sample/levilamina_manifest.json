@@ -1,0 +1,21 @@
+{
+  "name": "lw_levilamina_sample",
+  "entry": "lw_levilamina_sample.dll",
+  "type": "native",
+  "version": "1.0.0",
+  "author": "LivingWorld",
+  "description": "Reference LeviLamina native Bedrock plugin descriptor for LivingWorld M5 ABI v1 bridge.",
+  "dependencies": [
+    {
+      "name": "LeviLamina",
+      "version": ">=1.0.0"
+    }
+  ],
+  "livingworld": {
+    "provider": "levilamina",
+    "events": ["player_join", "block_break"],
+    "commands": {
+      "llstatus": "lw.levilamina.status"
+    }
+  }
+}

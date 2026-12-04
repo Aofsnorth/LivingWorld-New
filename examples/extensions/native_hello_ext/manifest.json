@@ -1,0 +1,21 @@
+{
+  "id": "example.hello",
+  "name": "Native Hello Extension",
+  "version": "1.0.0",
+  "apiVersion": "1.0",
+  "provider": "native",
+  "entrypoint": "hello_ext.goose",
+  "capabilities": [
+    "commands",
+    "events",
+    "scheduler"
+  ],
+  "depends": [],
+  "softDepends": [],
+  "conflicts": [],
+  "persistence": {
+    "keys": [
+      "ext:hello:visits"
+    ]
+  }
+}

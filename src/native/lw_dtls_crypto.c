@@ -14,18 +14,7 @@
  */
 
 #include "goose.h"
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <string.h>
-
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
+#include "lw_crypto_ct.h"
 
 typedef struct {
     const uint8_t *data;
@@ -35,59 +24,25 @@ typedef struct {
 /* ==================== OS CSPRNG ==================== */
 
 bool dtls_csprng_fill(uint8_t *buf, size_t len) {
-    if (len == 0) return true;
-#ifdef _WIN32
-    typedef BOOLEAN (WINAPI *pfn_RtlGenRandom)(PVOID, ULONG);
-    static pfn_RtlGenRandom fnRtl = NULL;
-    static int inited = 0;
-    if (!inited) {
-        inited = 1;
-        HMODULE adv = LoadLibraryA("advapi32.dll");
-        if (adv) fnRtl = (pfn_RtlGenRandom)GetProcAddress(adv, "SystemFunction036");
-    }
-    if (fnRtl && fnRtl(buf, (ULONG)len)) return true;
-
-    typedef LONG (WINAPI *pfn_BCryptGenRandom)(PVOID, PUCHAR, ULONG, ULONG);
-    static pfn_BCryptGenRandom fnBcr = NULL;
-    static int bcr_inited = 0;
-    if (!bcr_inited) {
-        bcr_inited = 1;
-        HMODULE bcr = LoadLibraryA("bcrypt.dll");
-        if (bcr) fnBcr = (pfn_BCryptGenRandom)GetProcAddress(bcr, "BCryptGenRandom");
-    }
-    if (fnBcr && fnBcr(NULL, buf, (ULONG)len, 2u /* BCRYPT_USE_SYSTEM_PREFERRED_RNG */) == 0) {
-        return true;
-    }
-    return false;
-#else
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd < 0) return false;
-    size_t got = 0;
-    while (got < len) {
-        ssize_t r = read(fd, buf + got, len - got);
-        if (r <= 0) {
-            close(fd);
-            return false;
-        }
-        got += (size_t)r;
-    }
-    close(fd);
-    return true;
-#endif
+    return lw_os_csprng_fill(buf, len);
 }
 
 void lw_random_bytes(int64_t n, gs_rref out) {
     if (n <= 0) return;
     if (n > 4096) n = 4096;
     uint8_t buf[4096];
-    if (!dtls_csprng_fill(buf, (size_t)n)) return;
+    if (!dtls_csprng_fill(buf, (size_t)n)) {
+        lw_secure_zero(buf, (size_t)n);
+        return;
+    }
     gs_bld_append(out, buf, (size_t)n);
+    lw_secure_zero(buf, (size_t)n);
 }
 
 /* ==================== Castagnoli CRC-32C (RFC 4960 SCTP, Slicing-by-8) ==================== */
 
 static uint32_t g_crc32c_slice8[8][256];
-static int g_crc32c_ready = 0;
+static lw_once_t g_crc32c_once = LW_ONCE_INIT;
 
 static inline uint32_t dtls_load_le32(const uint8_t *p) {
     return (uint32_t)p[0]
@@ -111,7 +66,6 @@ static inline void dtls_store_be32(uint8_t *p, uint32_t v) {
 }
 
 static void dtls_crc32c_init_table(void) {
-    if (g_crc32c_ready) return;
     for (uint32_t i = 0; i < 256u; i++) {
         uint32_t c = i;
         for (int b = 0; b < 8; b++) {
@@ -125,7 +79,6 @@ static void dtls_crc32c_init_table(void) {
             g_crc32c_slice8[k][i] = (prev >> 8) ^ g_crc32c_slice8[0][prev & 0xFFu];
         }
     }
-    g_crc32c_ready = 1;
 }
 
 static uint32_t dtls_crc32c_update(uint32_t crc, const uint8_t *p, int64_t n) {
@@ -152,13 +105,13 @@ static uint32_t dtls_crc32c_update(uint32_t crc, const uint8_t *p, int64_t n) {
 
 uint32_t lw_crc32c(lw_csl_u8 data) {
     if (data.len <= 0 || !data.data) return 0u;
-    dtls_crc32c_init_table();
+    lw_call_once(&g_crc32c_once, dtls_crc32c_init_table);
     return ~dtls_crc32c_update(0xFFFFFFFFu, data.data, data.len);
 }
 
 uint32_t lw_crc32c_sctp_packet(lw_csl_u8 pkt) {
     if (pkt.len <= 0 || !pkt.data) return 0u;
-    dtls_crc32c_init_table();
+    lw_call_once(&g_crc32c_once, dtls_crc32c_init_table);
     if (pkt.len < 12) {
         return ~dtls_crc32c_update(0xFFFFFFFFu, pkt.data, pkt.len);
     }
@@ -222,6 +175,7 @@ static void dtls_sha256_block(uint32_t state[8], const uint8_t blk[64]) {
     }
     state[0] += a; state[1] += b; state[2] += c; state[3] += d;
     state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+    lw_secure_zero(w, sizeof(w));
 }
 
 static void dtls_sha256_init(dtls_sha256_ctx *ctx) {
@@ -277,6 +231,7 @@ static void dtls_sha256_final(dtls_sha256_ctx *ctx, uint8_t out[32]) {
         out[i * 4 + 2] = (uint8_t)(ctx->state[i] >> 8);
         out[i * 4 + 3] = (uint8_t)(ctx->state[i]);
     }
+    lw_secure_zero(ctx, sizeof(*ctx));
 }
 
 /* ==================== RFC 2104 HMAC-SHA256 ==================== */
@@ -305,6 +260,8 @@ static void dtls_hmac_sha256_init(dtls_hmac_sha256_ctx *hctx, const uint8_t *key
     }
     dtls_sha256_init(&hctx->inner);
     dtls_sha256_update(&hctx->inner, ipad, 64);
+    lw_secure_zero(k0, sizeof(k0));
+    lw_secure_zero(ipad, sizeof(ipad));
 }
 
 static void dtls_hmac_sha256_update(dtls_hmac_sha256_ctx *hctx, const uint8_t *data, size_t len) {
@@ -319,6 +276,8 @@ static void dtls_hmac_sha256_final(dtls_hmac_sha256_ctx *hctx, uint8_t out[32]) 
     dtls_sha256_update(&outer, hctx->opad, 64);
     dtls_sha256_update(&outer, inner_digest, 32);
     dtls_sha256_final(&outer, out);
+    lw_secure_zero(inner_digest, sizeof(inner_digest));
+    lw_secure_zero(hctx, sizeof(*hctx));
 }
 
 void lw_hmac_sha256(lw_csl_u8 key, lw_csl_u8 data, gs_rref out) {
@@ -330,6 +289,7 @@ void lw_hmac_sha256(lw_csl_u8 key, lw_csl_u8 data, gs_rref out) {
     uint8_t mac[32];
     dtls_hmac_sha256_final(&hctx, mac);
     gs_bld_append(out, mac, 32);
+    lw_secure_zero(mac, sizeof(mac));
 }
 
 /* ==================== RFC 5246 s5 TLS 1.2 PRF (P_SHA256) ==================== */
@@ -367,6 +327,7 @@ void lw_tls12_prf_sha256(lw_csl_u8 secret, lw_csl_u8 label, lw_csl_u8 seed, int6
         int64_t take = out_len - produced;
         if (take > 32) take = 32;
         memcpy(result + produced, block, (size_t)take);
+        lw_secure_zero(block, sizeof(block));
         produced += take;
 
         if (produced < out_len) {
@@ -377,60 +338,52 @@ void lw_tls12_prf_sha256(lw_csl_u8 secret, lw_csl_u8 label, lw_csl_u8 seed, int6
         }
     }
     gs_bld_append(out, result, (size_t)out_len);
+    lw_secure_zero(result, sizeof(result));
+    lw_secure_zero(a_cur, sizeof(a_cur));
+    lw_secure_zero(&hctx, sizeof(hctx));
 }
 
 /* ==================== FIPS-197 AES-128 & NIST SP 800-38D AES-128-GCM ==================== */
 
-static const uint8_t k_dtls_aes_sbox[256] = {
-    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
-    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
-    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
-    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
-    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
-    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
-    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
-    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
-    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
-    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
-    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
-    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
-    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
-    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
-    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
-    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
-};
-
 static inline uint8_t dtls_xtime(uint8_t x) {
-    return (uint8_t)((x << 1) ^ (((x >> 7) & 1u) * 0x1bu));
+    uint8_t mask = (uint8_t)(0u - ((x >> 7) & 1u));
+    return (uint8_t)((x << 1) ^ (mask & 0x1bu));
 }
 
-static uint32_t g_aes_te0[256];
-static uint32_t g_aes_te1[256];
-static uint32_t g_aes_te2[256];
-static uint32_t g_aes_te3[256];
-static int g_aes_te_ready = 0;
-
-static void dtls_aes_init_tables(void) {
-    if (g_aes_te_ready) return;
-    for (int i = 0; i < 256; i++) {
-        uint8_t s1 = k_dtls_aes_sbox[i];
-        uint8_t s2 = dtls_xtime(s1);
-        uint8_t s3 = (uint8_t)(s2 ^ s1);
-        uint32_t t0 = ((uint32_t)s2 << 24)
-                    | ((uint32_t)s1 << 16)
-                    | ((uint32_t)s1 << 8)
-                    |  (uint32_t)s3;
-        g_aes_te0[i] = t0;
-        g_aes_te1[i] = dtls_rotr32(t0, 8u);
-        g_aes_te2[i] = dtls_rotr32(t0, 16u);
-        g_aes_te3[i] = dtls_rotr32(t0, 24u);
+/* Constant-time GF(2^8) multiply mod (x^8 + x^4 + x^3 + x + 1). */
+static inline uint8_t dtls_gf_mul(uint8_t a, uint8_t b) {
+    uint8_t p = 0;
+    for (int i = 0; i < 8; i++) {
+        uint8_t mask = (uint8_t)(0u - ((b >> i) & 1u));
+        p ^= (uint8_t)(a & mask);
+        a = dtls_xtime(a);
     }
-    g_aes_te_ready = 1;
+    return p;
+}
+
+/* Constant-time FIPS-197 AES S-box via GF(2^8) inversion (x^254) + affine map (no secret table lookup). */
+static inline uint8_t dtls_aes_sbox_ct(uint8_t x) {
+    uint8_t x2   = dtls_gf_mul(x, x);
+    uint8_t x3   = dtls_gf_mul(x2, x);
+    uint8_t x6   = dtls_gf_mul(x3, x3);
+    uint8_t x12  = dtls_gf_mul(x6, x6);
+    uint8_t x15  = dtls_gf_mul(x12, x3);
+    uint8_t x30  = dtls_gf_mul(x15, x15);
+    uint8_t x60  = dtls_gf_mul(x30, x30);
+    uint8_t x120 = dtls_gf_mul(x60, x60);
+    uint8_t x126 = dtls_gf_mul(x120, x6);
+    uint8_t x252 = dtls_gf_mul(x126, x126);
+    uint8_t inv  = dtls_gf_mul(x252, x2);
+    uint8_t s = inv;
+    s ^= (uint8_t)((inv << 1) | (inv >> 7));
+    s ^= (uint8_t)((inv << 2) | (inv >> 6));
+    s ^= (uint8_t)((inv << 3) | (inv >> 5));
+    s ^= (uint8_t)((inv << 4) | (inv >> 4));
+    return (uint8_t)(s ^ 0x63u);
 }
 
 static void dtls_aes128_expand(const uint8_t key[16], uint32_t rk[44]) {
     static const uint8_t rcon[10] = { 0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36 };
-    dtls_aes_init_tables();
     rk[0] = dtls_load_be32(key);
     rk[1] = dtls_load_be32(key + 4);
     rk[2] = dtls_load_be32(key + 8);
@@ -438,10 +391,10 @@ static void dtls_aes128_expand(const uint8_t key[16], uint32_t rk[44]) {
     for (int i = 4; i < 44; i++) {
         uint32_t temp = rk[i - 1];
         if ((i & 3) == 0) {
-            temp = ((uint32_t)k_dtls_aes_sbox[(temp >> 16) & 0xFFu] << 24)
-                 | ((uint32_t)k_dtls_aes_sbox[(temp >> 8)  & 0xFFu] << 16)
-                 | ((uint32_t)k_dtls_aes_sbox[ temp        & 0xFFu] << 8)
-                 |  (uint32_t)k_dtls_aes_sbox[(temp >> 24)        ];
+            temp = ((uint32_t)dtls_aes_sbox_ct((uint8_t)((temp >> 16) & 0xFFu)) << 24)
+                 | ((uint32_t)dtls_aes_sbox_ct((uint8_t)((temp >> 8)  & 0xFFu)) << 16)
+                 | ((uint32_t)dtls_aes_sbox_ct((uint8_t)( temp        & 0xFFu)) << 8)
+                 |  (uint32_t)dtls_aes_sbox_ct((uint8_t)((temp >> 24) & 0xFFu));
             temp ^= ((uint32_t)rcon[(i >> 2) - 1] << 24);
         }
         rk[i] = rk[i - 4] ^ temp;
@@ -449,57 +402,43 @@ static void dtls_aes128_expand(const uint8_t key[16], uint32_t rk[44]) {
 }
 
 static void dtls_aes128_encrypt_block(const uint32_t rk[44], const uint8_t in[16], uint8_t out[16]) {
-    uint32_t s0 = dtls_load_be32(in)      ^ rk[0];
-    uint32_t s1 = dtls_load_be32(in + 4)  ^ rk[1];
-    uint32_t s2 = dtls_load_be32(in + 8)  ^ rk[2];
-    uint32_t s3 = dtls_load_be32(in + 12) ^ rk[3];
-
-    for (int r = 1; r < 10; r++) {
-        const uint32_t *k = rk + (r * 4);
-        uint32_t t0 = g_aes_te0[(s0 >> 24)]
-                    ^ g_aes_te1[(s1 >> 16) & 0xFFu]
-                    ^ g_aes_te2[(s2 >> 8)  & 0xFFu]
-                    ^ g_aes_te3[ s3        & 0xFFu]
-                    ^ k[0];
-        uint32_t t1 = g_aes_te0[(s1 >> 24)]
-                    ^ g_aes_te1[(s2 >> 16) & 0xFFu]
-                    ^ g_aes_te2[(s3 >> 8)  & 0xFFu]
-                    ^ g_aes_te3[ s0        & 0xFFu]
-                    ^ k[1];
-        uint32_t t2 = g_aes_te0[(s2 >> 24)]
-                    ^ g_aes_te1[(s3 >> 16) & 0xFFu]
-                    ^ g_aes_te2[(s0 >> 8)  & 0xFFu]
-                    ^ g_aes_te3[ s1        & 0xFFu]
-                    ^ k[2];
-        uint32_t t3 = g_aes_te0[(s3 >> 24)]
-                    ^ g_aes_te1[(s0 >> 16) & 0xFFu]
-                    ^ g_aes_te2[(s1 >> 8)  & 0xFFu]
-                    ^ g_aes_te3[ s2        & 0xFFu]
-                    ^ k[3];
-        s0 = t0; s1 = t1; s2 = t2; s3 = t3;
+    uint8_t s[16];
+    uint8_t t[16];
+    for (int c = 0; c < 4; c++) {
+        uint32_t w = rk[c];
+        s[c * 4]     = (uint8_t)(in[c * 4]     ^ (uint8_t)(w >> 24));
+        s[c * 4 + 1] = (uint8_t)(in[c * 4 + 1] ^ (uint8_t)(w >> 16));
+        s[c * 4 + 2] = (uint8_t)(in[c * 4 + 2] ^ (uint8_t)(w >> 8));
+        s[c * 4 + 3] = (uint8_t)(in[c * 4 + 3] ^ (uint8_t)(w));
     }
-
-    uint32_t o0 = (((uint32_t)k_dtls_aes_sbox[(s0 >> 24)]        << 24)
-                 | ((uint32_t)k_dtls_aes_sbox[(s1 >> 16) & 0xFFu] << 16)
-                 | ((uint32_t)k_dtls_aes_sbox[(s2 >> 8)  & 0xFFu] << 8)
-                 |  (uint32_t)k_dtls_aes_sbox[ s3        & 0xFFu]) ^ rk[40];
-    uint32_t o1 = (((uint32_t)k_dtls_aes_sbox[(s1 >> 24)]        << 24)
-                 | ((uint32_t)k_dtls_aes_sbox[(s2 >> 16) & 0xFFu] << 16)
-                 | ((uint32_t)k_dtls_aes_sbox[(s3 >> 8)  & 0xFFu] << 8)
-                 |  (uint32_t)k_dtls_aes_sbox[ s0        & 0xFFu]) ^ rk[41];
-    uint32_t o2 = (((uint32_t)k_dtls_aes_sbox[(s2 >> 24)]        << 24)
-                 | ((uint32_t)k_dtls_aes_sbox[(s3 >> 16) & 0xFFu] << 16)
-                 | ((uint32_t)k_dtls_aes_sbox[(s0 >> 8)  & 0xFFu] << 8)
-                 |  (uint32_t)k_dtls_aes_sbox[ s1        & 0xFFu]) ^ rk[42];
-    uint32_t o3 = (((uint32_t)k_dtls_aes_sbox[(s3 >> 24)]        << 24)
-                 | ((uint32_t)k_dtls_aes_sbox[(s0 >> 16) & 0xFFu] << 16)
-                 | ((uint32_t)k_dtls_aes_sbox[(s1 >> 8)  & 0xFFu] << 8)
-                 |  (uint32_t)k_dtls_aes_sbox[ s2        & 0xFFu]) ^ rk[43];
-
-    dtls_store_be32(out,      o0);
-    dtls_store_be32(out + 4,  o1);
-    dtls_store_be32(out + 8,  o2);
-    dtls_store_be32(out + 12, o3);
+    for (int r = 1; r <= 10; r++) {
+        for (int i = 0; i < 16; i++) t[i] = dtls_aes_sbox_ct(s[i]);
+        s[0]=t[0];  s[4]=t[4];  s[8]=t[8];   s[12]=t[12];
+        s[1]=t[5];  s[5]=t[9];  s[9]=t[13];  s[13]=t[1];
+        s[2]=t[10]; s[6]=t[14]; s[10]=t[2];  s[14]=t[6];
+        s[3]=t[15]; s[7]=t[3];  s[11]=t[7];  s[15]=t[11];
+        if (r < 10) {
+            for (int c = 0; c < 4; c++) {
+                uint8_t a0 = s[c * 4], a1 = s[c * 4 + 1], a2 = s[c * 4 + 2], a3 = s[c * 4 + 3];
+                uint8_t u = (uint8_t)(a0 ^ a1 ^ a2 ^ a3);
+                s[c * 4]     = (uint8_t)(a0 ^ u ^ dtls_xtime((uint8_t)(a0 ^ a1)));
+                s[c * 4 + 1] = (uint8_t)(a1 ^ u ^ dtls_xtime((uint8_t)(a1 ^ a2)));
+                s[c * 4 + 2] = (uint8_t)(a2 ^ u ^ dtls_xtime((uint8_t)(a2 ^ a3)));
+                s[c * 4 + 3] = (uint8_t)(a3 ^ u ^ dtls_xtime((uint8_t)(a3 ^ a0)));
+            }
+        }
+        const uint32_t *k = rk + (r * 4);
+        for (int c = 0; c < 4; c++) {
+            uint32_t w = k[c];
+            s[c * 4]     ^= (uint8_t)(w >> 24);
+            s[c * 4 + 1] ^= (uint8_t)(w >> 16);
+            s[c * 4 + 2] ^= (uint8_t)(w >> 8);
+            s[c * 4 + 3] ^= (uint8_t)(w);
+        }
+    }
+    memcpy(out, s, 16);
+    lw_secure_zero(t, sizeof(t));
+    lw_secure_zero(s, sizeof(s));
 }
 
 static inline uint64_t dtls_load_be64(const uint8_t p[8]) {
@@ -592,10 +531,13 @@ static void dtls_ghash_update(const dtls_ghash_ctx *g, uint64_t *yh, uint64_t *y
         *yh ^= dtls_load_be64(tail);
         *yl ^= dtls_load_be64(tail + 8);
         dtls_ghash_mul(g, yh, yl);
+        lw_secure_zero(tail, sizeof(tail));
     }
 }
 
 #define DTLS_GCM_OUT_CHUNK 1536
+/* NIST SP 800-38D s5.2.1.1: max plaintext/ciphertext length = (2^32 - 2) * 16 bytes. */
+#define DTLS_GCM_MAX_BYTES 68719476704LL
 
 static void dtls_aes128_gcm_encrypt_core(const uint8_t key16[16], const uint8_t nonce12[12],
                                          const uint8_t *aad, int64_t aad_len,
@@ -624,6 +566,8 @@ static void dtls_aes128_gcm_encrypt_core(const uint8_t key16[16], const uint8_t 
     if (aad_len > 0) dtls_ghash_update(&gctx, &yh, &yl, aad, aad_len);
 
     uint8_t out_buf[DTLS_GCM_OUT_CHUNK];
+    uint8_t ks[16];
+    memset(ks, 0, sizeof(ks));
     size_t out_used = 0;
     if (prefix_len > 0) {
         memcpy(out_buf, prefix, prefix_len);
@@ -639,7 +583,6 @@ static void dtls_aes128_gcm_encrypt_core(const uint8_t key16[16], const uint8_t 
         }
         ctr32 += 1u;
         dtls_store_be32(ctr + 12, ctr32);
-        uint8_t ks[16];
         dtls_aes128_encrypt_block(rk, ctr, ks);
         uint64_t c0 = dtls_load_be64(plain + pos)     ^ dtls_load_be64(ks);
         uint64_t c1 = dtls_load_be64(plain + pos + 8) ^ dtls_load_be64(ks + 8);
@@ -659,7 +602,7 @@ static void dtls_aes128_gcm_encrypt_core(const uint8_t key16[16], const uint8_t 
         }
         ctr32 += 1u;
         dtls_store_be32(ctr + 12, ctr32);
-        uint8_t ks[16], tail[16];
+        uint8_t tail[16];
         dtls_aes128_encrypt_block(rk, ctr, ks);
         memset(tail, 0, sizeof(tail));
         for (size_t i = 0; i < take; i++) {
@@ -671,6 +614,7 @@ static void dtls_aes128_gcm_encrypt_core(const uint8_t key16[16], const uint8_t 
         yh ^= dtls_load_be64(tail);
         yl ^= dtls_load_be64(tail + 8);
         dtls_ghash_mul(&gctx, &yh, &yl);
+        lw_secure_zero(tail, sizeof(tail));
     }
 
     yh ^= (uint64_t)aad_len * 8ULL;
@@ -685,12 +629,21 @@ static void dtls_aes128_gcm_encrypt_core(const uint8_t key16[16], const uint8_t 
     dtls_store_be64(out_buf + out_used + 8, yl ^ dtls_load_be64(ej0 + 8));
     out_used += 16;
     gs_bld_append(out, out_buf, out_used);
+
+    lw_secure_zero(rk, sizeof(rk));
+    lw_secure_zero(h, sizeof(h));
+    lw_secure_zero(&gctx, sizeof(gctx));
+    lw_secure_zero(ctr, sizeof(ctr));
+    lw_secure_zero(ej0, sizeof(ej0));
+    lw_secure_zero(ks, sizeof(ks));
+    lw_secure_zero(out_buf, sizeof(out_buf));
 }
 
 static bool dtls_aes128_gcm_decrypt_core(const uint8_t key16[16], const uint8_t nonce12[12],
                                          const uint8_t *aad, int64_t aad_len,
                                          const uint8_t *cipher, int64_t cipher_len,
                                          const uint8_t tag_in[16], gs_rref out) {
+    bool ok = false;
     uint32_t rk[44];
     dtls_aes128_expand(key16, rk);
 
@@ -717,12 +670,18 @@ static bool dtls_aes128_gcm_decrypt_core(const uint8_t key16[16], const uint8_t 
     yl ^= (uint64_t)cipher_len * 8ULL;
     dtls_ghash_mul(&gctx, &yh, &yl);
 
-    uint64_t exp_h = yh ^ dtls_load_be64(ej0);
-    uint64_t exp_l = yl ^ dtls_load_be64(ej0 + 8);
-    uint64_t diff = (exp_h ^ dtls_load_be64(tag_in)) | (exp_l ^ dtls_load_be64(tag_in + 8));
-    if (diff != 0ULL) return false;
+    uint8_t exp_tag[16];
+    dtls_store_be64(exp_tag,     yh ^ dtls_load_be64(ej0));
+    dtls_store_be64(exp_tag + 8, yl ^ dtls_load_be64(ej0 + 8));
 
     uint8_t out_buf[DTLS_GCM_OUT_CHUNK];
+    uint8_t ks[16];
+    memset(ks, 0, sizeof(ks));
+
+    if (!lw_ct_memeq(exp_tag, tag_in, 16)) {
+        goto cleanup;
+    }
+
     size_t out_used = 0;
     uint32_t ctr32 = 1u;
     int64_t pos = 0;
@@ -733,7 +692,6 @@ static bool dtls_aes128_gcm_decrypt_core(const uint8_t key16[16], const uint8_t 
         }
         ctr32 += 1u;
         dtls_store_be32(ctr + 12, ctr32);
-        uint8_t ks[16];
         dtls_aes128_encrypt_block(rk, ctr, ks);
         dtls_store_be64(out_buf + out_used,     dtls_load_be64(cipher + pos)     ^ dtls_load_be64(ks));
         dtls_store_be64(out_buf + out_used + 8, dtls_load_be64(cipher + pos + 8) ^ dtls_load_be64(ks + 8));
@@ -748,7 +706,6 @@ static bool dtls_aes128_gcm_decrypt_core(const uint8_t key16[16], const uint8_t 
         }
         ctr32 += 1u;
         dtls_store_be32(ctr + 12, ctr32);
-        uint8_t ks[16];
         dtls_aes128_encrypt_block(rk, ctr, ks);
         for (size_t i = 0; i < take; i++) {
             out_buf[out_used + i] = (uint8_t)(cipher[pos + (int64_t)i] ^ ks[i]);
@@ -756,13 +713,24 @@ static bool dtls_aes128_gcm_decrypt_core(const uint8_t key16[16], const uint8_t 
         out_used += take;
     }
     if (out_used > 0) gs_bld_append(out, out_buf, out_used);
-    return true;
+    ok = true;
+
+cleanup:
+    lw_secure_zero(rk, sizeof(rk));
+    lw_secure_zero(h, sizeof(h));
+    lw_secure_zero(&gctx, sizeof(gctx));
+    lw_secure_zero(ctr, sizeof(ctr));
+    lw_secure_zero(ej0, sizeof(ej0));
+    lw_secure_zero(exp_tag, sizeof(exp_tag));
+    lw_secure_zero(ks, sizeof(ks));
+    lw_secure_zero(out_buf, sizeof(out_buf));
+    return ok;
 }
 
 bool lw_aes128_gcm_encrypt(lw_csl_u8 key16, lw_csl_u8 nonce12, lw_csl_u8 aad, lw_csl_u8 plain, gs_rref out) {
     if (key16.len != 16 || !key16.data) return false;
     if (nonce12.len != 12 || !nonce12.data) return false;
-    if (aad.len < 0 || plain.len < 0) return false;
+    if (aad.len < 0 || plain.len < 0 || plain.len > DTLS_GCM_MAX_BYTES) return false;
     if ((aad.len > 0 && !aad.data) || (plain.len > 0 && !plain.data)) return false;
     dtls_aes128_gcm_encrypt_core(key16.data, nonce12.data, aad.data, aad.len,
                                  plain.data, plain.len, NULL, 0, out);
@@ -776,6 +744,7 @@ bool lw_aes128_gcm_decrypt(lw_csl_u8 key16, lw_csl_u8 nonce12, lw_csl_u8 aad, lw
     if ((aad.len > 0 && !aad.data) || !cipher_and_tag.data) return false;
 
     int64_t cipher_len = cipher_and_tag.len - 16;
+    if (cipher_len > DTLS_GCM_MAX_BYTES) return false;
     return dtls_aes128_gcm_decrypt_core(key16.data, nonce12.data, aad.data, aad.len,
                                         cipher_and_tag.data, cipher_len,
                                         cipher_and_tag.data + cipher_len, out);
@@ -823,6 +792,10 @@ bool lw_dtls12_record_encrypt(lw_csl_u8 key16, lw_csl_u8 iv4, uint8_t ct, uint16
 
     dtls_aes128_gcm_encrypt_core(key16.data, nonce, aad, 13,
                                  plain.data, plain.len, prefix, sizeof(prefix), out);
+    lw_secure_zero(nonce, sizeof(nonce));
+    lw_secure_zero(aad, sizeof(aad));
+    lw_secure_zero(explicit_nonce, sizeof(explicit_nonce));
+    lw_secure_zero(prefix, sizeof(prefix));
     return true;
 }
 
@@ -852,7 +825,10 @@ bool lw_dtls12_record_decrypt(lw_csl_u8 key16, lw_csl_u8 iv4, uint8_t ct, uint8_
     aad[11] = (uint8_t)((plain_len >> 8) & 0xFF);
     aad[12] = (uint8_t)(plain_len & 0xFF);
 
-    return dtls_aes128_gcm_decrypt_core(key16.data, nonce, aad, 13,
-                                        frag.data + 8, plain_len,
-                                        frag.data + 8 + plain_len, plain_out);
+    bool ok = dtls_aes128_gcm_decrypt_core(key16.data, nonce, aad, 13,
+                                           frag.data + 8, plain_len,
+                                           frag.data + 8 + plain_len, plain_out);
+    lw_secure_zero(nonce, sizeof(nonce));
+    lw_secure_zero(aad, sizeof(aad));
+    return ok;
 }

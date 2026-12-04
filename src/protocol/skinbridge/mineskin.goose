@@ -136,6 +136,86 @@ fn upload_mineskin_png(
     return false;
 }
 
+const MINESKIN_ASYNC_PENDING: i32 = 0;
+const MINESKIN_ASYNC_OK:      i32 = 1;
+const MINESKIN_ASYNC_ERR:     i32 = -1;
+
+// Starts a non-blocking MineSkin PNG upload on a background thread.
+// Returns (cache_hit, job_id): when cache_hit is true, out_val/out_sig are populated immediately
+// with zero network I/O; otherwise job_id > 0 can be polled via poll_mineskin_png_async().
+fn start_mineskin_png_async(
+    cache:   SkinCache&,
+    rgba:    const u8[:],
+    width:   i32,
+    height:  i32,
+    slim:    bool,
+    api_key: const u8[:],
+    out_sha: u8[>..]&,
+    out_val: u8[>..]&,
+    out_sig: u8[>..]&,
+) -> bool, i64 {
+    out_sha.clear();
+    var norm64: u8[>..] = [];
+    if !compress_bedrock_skin_rgba(rgba, width, height, norm64) || norm64.len != JAVA_SKIN_BYTES {
+        return false, -1;
+    }
+    var png: u8[>..] = [];
+    if !encode_skin_png(norm64, png) || png.len == 0 {
+        return false, -1;
+    }
+    var key_in: u8[>..] = [];
+    key_in.append(png);
+    key_in.append(if slim { "|slim" } else { "|classic" });
+    net::sha256_hex(key_in, out_sha);
+
+    let existing = cache_lookup(cache, out_sha);
+    if existing >= 0 && cache.entries[existing].value.len > 0 && cache.entries[existing].signature.len > 0 {
+        out_val.clear();
+        out_val.append(cache.entries[existing].value);
+        out_sig.clear();
+        out_sig.append(cache.entries[existing].signature);
+        return true, 0;
+    }
+
+    var mp_body: u8[>..] = [];
+    build_mineskin_multipart(png, slim, mp_body);
+    var hdrs: u8[>..] = [];
+    format(hdrs,
+        "Content-Type: multipart/form-data; boundary=", MINESKIN_BOUNDARY, "\r\n",
+        "User-Agent: LivingWorld-SkinBridge/1.0\r\n",
+        "Accept: application/json\r\n",
+    );
+    if api_key.len > 0 {
+        format(hdrs, "Authorization: Bearer ", api_key, "\r\n");
+    }
+    let job_id = net::http_async_post("https://api.mineskin.org/generate/upload", hdrs, mp_body, MINESKIN_TIMEOUT_MS);
+    return false, job_id;
+}
+
+// Polls an in-flight async MineSkin upload without blocking the tick loop.
+// Returns MINESKIN_ASYNC_PENDING (0), MINESKIN_ASYNC_OK (1), or MINESKIN_ASYNC_ERR (-1).
+fn poll_mineskin_png_async(
+    cache:   SkinCache&,
+    job_id:  i64,
+    sha:     const u8[:],
+    out_val: u8[>..]&,
+    out_sig: u8[>..]&,
+) -> i32 {
+    if job_id <= 0 { return MINESKIN_ASYNC_ERR; }
+    var resp: u8[>..] = [];
+    let status = net::http_async_poll(job_id, resp);
+    if status == net::HTTP_ASYNC_PENDING {
+        return MINESKIN_ASYNC_PENDING;
+    }
+    if (status == HTTP_STATUS_OK || status == HTTP_STATUS_CREATED) && parse_mineskin_texture_json(resp, out_val, out_sig) {
+        if sha.len > 0 {
+            cache_store(cache, sha, out_val, out_sig);
+        }
+        return MINESKIN_ASYNC_OK;
+    }
+    return MINESKIN_ASYNC_ERR;
+}
+
 // Uploads a 64x64 skin URL to MineSkin v2 API (when `api_key` is non-empty) and caches the result.
 fn upload_mineskin_url(
     cache:    SkinCache&,

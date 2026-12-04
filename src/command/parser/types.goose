@@ -260,6 +260,7 @@ fn canonical_command(raw: const u8[:]) -> u8[..32] {
     if lc == "experience" { return lower_copy32("xp"); }
     if lc == "tm" { return lower_copy32("teammsg"); }
     if lc == "perms" || lc == "permission" { return lower_copy32("perm"); }
+    if lc == "ext" { return lower_copy32("extensions"); }
     return lc;
 }
 

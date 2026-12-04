@@ -1,0 +1,36 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "LivingWorld Sample Add-On (BP)",
+    "description": "Reference Bedrock Behavior Pack with @minecraft/server 2.0.0 script module and RP pairing.",
+    "uuid": "3a7f2c10-4b8e-4d91-9e2a-112233445501",
+    "version": [1, 0, 0],
+    "min_engine_version": [1, 21, 50]
+  },
+  "modules": [
+    {
+      "description": "LivingWorld sample behavior data module",
+      "type": "data",
+      "uuid": "3a7f2c10-4b8e-4d91-9e2a-112233445511",
+      "version": [1, 0, 0]
+    },
+    {
+      "description": "LivingWorld sample JavaScript script module",
+      "type": "script",
+      "language": "javascript",
+      "uuid": "3a7f2c10-4b8e-4d91-9e2a-112233445512",
+      "version": [1, 0, 0],
+      "entry": "scripts/main.js"
+    }
+  ],
+  "dependencies": [
+    {
+      "uuid": "7c9e4a20-8f1b-4c62-a3d5-112233445502",
+      "version": [1, 0, 0]
+    },
+    {
+      "module_name": "@minecraft/server",
+      "version": "2.0.0"
+    }
+  ]
+}

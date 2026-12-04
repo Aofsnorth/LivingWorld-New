@@ -442,3 +442,34 @@
 | `src/world/worldgen/rng.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/worldgen/spline.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
 | `src/world/worldgen/structures.goose` | Squad 2: Worldgen Parity (Area 03) | `WG*` |
+| `src/command/ext_commands.goose` | Squad 6: Player & Commands (Area 10-11) | `M0-M10` |
+| `src/plugin/bedrock_addon.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/bedrock_hosts_compat.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/bedrock_script_runtime.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/bridge.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/bukkit_compat.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/coexistence.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/cross_edition.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/datapack_loader.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/datapack_runtime.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/discovery.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/event_bus.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/fabric_quilt_compat.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/forge_neoforge_compat.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/lifecycle.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/manifest.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/nukkit_compat.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/pack_translator.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/persistence.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/pmmp_compat.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/registry.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/reload_manager.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/resolver.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/resource_pack_host.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/scheduler.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/security.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/sponge_folia_compat.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/telemetry.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/plugin/types.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |
+| `src/native/lw_ext_bridge.c` | Squad 1: Foundation & Core (Area 00) | `F1 / Native` |
+| `src/server/extension_host.goose` | Squad 8: Networking & Crossplay (Area 01-02/14) | `M0-M10` |

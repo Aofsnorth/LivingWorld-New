@@ -20,6 +20,7 @@ const MAX_TCP_BATCH_READS:    i32 = 64;
 const MAX_UDP_BATCH_PKTS:     i32 = 64;
 const MIN_SOCK_BUF_BYTES:     i32 = 4096;
 const MAX_SOCK_BUF_BYTES:     i32 = 16777216;
+const HTTP_ASYNC_PENDING:     i32 = -2;
 
 // Zero-copy slice bounds for a single datagram decoded from udp_recv_batch().
 struct UdpBatchItem {
@@ -72,6 +73,16 @@ extern fn http_request_raw(
     timeout_ms: i32,
     resp_out:   u8[>..]&,
 ) -> i32 = "lw_http_request";
+
+extern fn http_async_start_raw(
+    method:     const u8[:],
+    url:        const u8[:],
+    headers:    const u8[:],
+    body:       const u8[:],
+    timeout_ms: i32,
+) -> i64 = "lw_http_async_start";
+
+extern fn http_async_poll_raw(job_id: i64, resp_out: u8[>..]&) -> i32 = "lw_http_async_poll";
 
 extern fn png_encode_rgba(rgba: const u8[:], width: i32, height: i32, out: u8[>..]&) -> bool = "lw_png_encode_rgba";
 extern fn png_decode_rgba(png: const u8[:], out_rgba: u8[>..]&) -> i64 = "lw_png_decode_rgba";
@@ -152,6 +163,27 @@ fn http_get(url: const u8[:], headers: const u8[:], timeout_ms: i32, resp_out: u
 
 fn http_post(url: const u8[:], headers: const u8[:], body: const u8[:], timeout_ms: i32, resp_out: u8[>..]&) -> i32 {
     return http_request("POST", url, headers, body, timeout_ms, resp_out);
+}
+
+fn http_async_start(
+    method:     const u8[:],
+    url:        const u8[:],
+    headers:    const u8[:],
+    body:       const u8[:],
+    timeout_ms: i32,
+) -> i64 {
+    if method.len == 0 || method.len > 16 || url.len == 0 || url.len > 4096 { return -1; }
+    let tmo = if timeout_ms > 0 { timeout_ms } else { 10000 };
+    return http_async_start_raw(method, url, headers, body, tmo);
+}
+
+fn http_async_post(url: const u8[:], headers: const u8[:], body: const u8[:], timeout_ms: i32) -> i64 {
+    return http_async_start("POST", url, headers, body, timeout_ms);
+}
+
+fn http_async_poll(job_id: i64, resp_out: u8[>..]&) -> i32 {
+    if job_id <= 0 { return -1; }
+    return http_async_poll_raw(job_id, resp_out);
 }
 
 fn push_u16_le(out: u8[>..]&, v: i32) {

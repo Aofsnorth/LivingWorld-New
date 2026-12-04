@@ -1,0 +1,7 @@
+name: LwNukkitSample
+version: "1.0.0"
+api: ["1.0.14"]
+main: dev.livingworld.sample.LwNukkitSample
+load: POSTWORLD
+author: LivingWorld
+description: Reference Nukkit/PowerNukkitX sample plugin for LivingWorld M5 ABI v1 bridge.

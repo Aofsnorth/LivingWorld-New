@@ -1,0 +1,26 @@
+name: GreeterSample
+version: 1.0.0
+main: com.example.greeter.GreeterPlugin
+description: Sample Bukkit/Paper/Folia plugin manifest for the LivingWorld ABI v1 bridge demo.
+api-version: '1.21'
+folia-supported: true
+authors:
+  - LivingWorld Examples
+
+commands:
+  greet:
+    description: Greet a player or broadcast a welcome message.
+    usage: /greet [player]
+    permission: greeter.use
+    aliases:
+      - hi
+
+permissions:
+  greeter.use:
+    description: Allows using the /greet command.
+    default: true
+  greeter.admin:
+    description: Allows managing GreeterSample settings and reloading.
+    default: op
+    children:
+      greeter.use: true

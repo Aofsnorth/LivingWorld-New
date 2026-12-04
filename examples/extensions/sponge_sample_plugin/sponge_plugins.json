@@ -1,0 +1,36 @@
+{
+  "loader": {
+    "name": "java_plain",
+    "version": "1.0"
+  },
+  "license": "MIT",
+  "global": {
+    "version": "1.0.0",
+    "links": {
+      "homepage": "https://livingworld.example/extensions/sponge"
+    }
+  },
+  "plugins": [
+    {
+      "id": "lw_sponge_sample",
+      "name": "LivingWorld Sponge Sample",
+      "version": "1.0.0",
+      "entrypoint": "org.livingworld.examples.sponge.LwSpongeSamplePlugin",
+      "description": "Sample Sponge API 11+ plugin manifest for LivingWorld compatibility validation.",
+      "dependencies": [
+        {
+          "id": "spongeapi",
+          "version": "11.0.0",
+          "load-order": "after",
+          "optional": false
+        },
+        {
+          "id": "lw_core_hooks",
+          "version": "1.0.0",
+          "load-order": "after",
+          "optional": true
+        }
+      ]
+    }
+  ]
+}

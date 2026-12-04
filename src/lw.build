@@ -9,6 +9,7 @@ c_sources = [
     "native/lw_dtls_crypto.c",
     "native/lw_dtls_x509.c",
     "native/lw_steel_bridge.c",
+    "native/lw_ext_bridge.c",
     "native/data/lw_java_26_3_sync.c",
     "native/data/lw_block_table_26_3.c",
     "native/data/lw_bedrock_26_66_data.c"

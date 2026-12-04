@@ -23,6 +23,7 @@ import entity.mob.physics;
 import entity.mob.movement;
 import entity.mob.targeting;
 import entity.mob.golem;
+import entity.mob.hostile_a;
 
 // --- GoalSelector Priority & Mutex Framework + Brain Memory Expiration ---
 
@@ -361,7 +362,8 @@ fn tick_single_mob_with_scratch(
                 m.draw_ticks--;
                 if m.draw_ticks == 0 && m.attack_cooldown == 0 {
                     enqueue_ranged_shot(s, idx, def, tp);
-                    m.attack_cooldown = def.attack_cooldown;
+                    let is_skel = def.species_id == MOB_SKELETON || def.species_id == MOB_STRAY || def.species_id == MOB_BOGGED;
+                    m.attack_cooldown = if is_skel { skeleton_attack_interval(def.species_id, w.difficulty) } else { def.attack_cooldown };
                 }
             }
         }

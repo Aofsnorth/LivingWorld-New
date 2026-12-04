@@ -382,18 +382,18 @@ fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
             g_nn.conns[slot].tx_buf.clear();
             g_nn.conns[slot].tx_off = 0;
             g_nn.conns[slot].closing = false;
-            g_nn.conns[slot].idle_ticks = 0;
+            g_nn.conns[slot].last_active_ns = time_ns();
         } else {
             net::close(cfd);
         }
         accepted++;
     }
 
+    let now_ns = time_ns();
     let online = player::online_count(pmgr);
     for i in NN_MAX_HTTP_CONNS {
         let fd = g_nn.conns[i].fd;
         if fd < 0 { continue; }
-        g_nn.conns[i].idle_ticks++;
 
         if !g_nn.conns[i].closing {
             var reads = 0;
@@ -410,7 +410,7 @@ fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
                 }
                 if n == 0 { break; }
                 got_any = true;
-                g_nn.conns[i].idle_ticks = 0;
+                g_nn.conns[i].last_active_ns = now_ns;
                 for b in tmp {
                     if g_nn.conns[i].rx_buf.len < NN_HTTP_RX_CAP {
                         g_nn.conns[i].rx_buf.push(b);
@@ -444,11 +444,12 @@ fn nethernet_poll_http(s: Server&, pmgr: player::Manager&) {
             }
             if sent > 0 {
                 g_nn.conns[i].tx_off += sent;
-                g_nn.conns[i].idle_ticks = 0;
+                g_nn.conns[i].last_active_ns = now_ns;
             }
         }
 
-        if (g_nn.conns[i].closing && g_nn.conns[i].tx_off >= g_nn.conns[i].tx_buf.len) || g_nn.conns[i].idle_ticks > 200 {
+        let idle_expired = g_nn.conns[i].last_active_ns > 0 && (now_ns - g_nn.conns[i].last_active_ns) > NN_HTTP_IDLE_TIMEOUT_NS;
+        if (g_nn.conns[i].closing && g_nn.conns[i].tx_off >= g_nn.conns[i].tx_buf.len) || idle_expired {
             net::close(fd);
             g_nn.conns[i].fd = -1;
             g_nn.conns[i].rx_buf.clear();

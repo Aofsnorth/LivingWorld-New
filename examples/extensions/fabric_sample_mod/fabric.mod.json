@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "lw_fabric_sample",
+  "version": "1.0.0",
+  "name": "LivingWorld Fabric Sample Mod",
+  "description": "Reference server-side Fabric mod exercising LivingWorld M6 ABI v1 mod_host framing.",
+  "environment": "server",
+  "entrypoints": {
+    "server": [
+      "dev.livingworld.sample.LwFabricSampleMod::onInitializeServer"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.11"
+  },
+  "custom": {
+    "livingworld": {
+      "capabilities": ["commands", "events", "custom_content"],
+      "mixins": []
+    }
+  }
+}

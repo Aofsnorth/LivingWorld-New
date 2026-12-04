@@ -1,0 +1,15 @@
+{
+  "name": "lw_endstone_welcome",
+  "version": "1.0.0",
+  "api_version": "0.5",
+  "abi_version": 1,
+  "host_kind": 7,
+  "runtime": "endstone-python",
+  "description": "LivingWorld M5 Endstone sample plugin demonstrating ABI v1 lifecycle, PlayerJoinEvent, and command dispatch",
+  "events": [
+    "PlayerJoinEvent"
+  ],
+  "commands": [
+    "welcome"
+  ]
+}

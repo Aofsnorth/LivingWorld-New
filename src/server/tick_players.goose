@@ -21,6 +21,7 @@ import protocol.crossplay;
 import plugin.plugin;
 import server.tick_state;
 import server.tick_boss_raid;
+import server.extension_host;
 
 fn apply_console_command_result(
     res:      command::CommandResult,
@@ -314,6 +315,7 @@ fn tick_maintenance_phase(
             }
         }
     }
+    if rt.cfg.extensions.enabled { let _ = tick_extensions_for_config(rt.cfg, rt.ticks_executed as! u64); }
     if (rt.ticks_executed % CHUNK_EVICT_PERIOD_TICKS) == CHUNK_EVICT_PHASE {
         rt.evict_pending = true;
     }

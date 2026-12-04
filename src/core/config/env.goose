@@ -68,6 +68,14 @@ fn apply_env_kv(cfg: Config&, key: const u8[:], val: const u8[:]) -> bool {
         else { copy_limited(cfg.mechanics_mode, "java"); }
         return true;
     }
+    if key == "LIVINGWORLD_SERVER_MODE" || key == "LW_SERVER_MODE" {
+        cfg.server_mode = parse_server_mode(val);
+        return true;
+    }
+    if key == "LIVINGWORLD_EXTENSIONS_ENABLED" || key == "LW_EXTENSIONS_ENABLED" {
+        cfg.extensions.enabled = parse_bool(val, cfg.extensions.enabled);
+        return true;
+    }
     return false;
 }
 
@@ -116,6 +124,14 @@ fn apply_env_overrides(cfg: Config&) {
     var b11: u8[>..] = [];
     if read_env_pair("LIVINGWORLD_MECHANICS_MODE", "LW_MECHANICS_MODE", b11) {
         let _ = apply_env_kv(cfg, "LIVINGWORLD_MECHANICS_MODE", b11);
+    }
+    var b12: u8[>..] = [];
+    if read_env_pair("LIVINGWORLD_SERVER_MODE", "LW_SERVER_MODE", b12) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_SERVER_MODE", b12);
+    }
+    var b13: u8[>..] = [];
+    if read_env_pair("LIVINGWORLD_EXTENSIONS_ENABLED", "LW_EXTENSIONS_ENABLED", b13) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_EXTENSIONS_ENABLED", b13);
     }
 }
 
@@ -178,6 +194,7 @@ fn default_yaml(out: u8[>..]&) {
     out.append("# Auto-generated default configuration.\n\n");
     out.append("serverName: LivingWorld Server\n");
     out.append("motd: LivingWorld Server\n");
+    out.append("serverMode: crossplay # crossplay | java | bedrock\n");
     out.append("pluginsDir: \"\"\n\n");
     out.append("# Default gamemode for first-time players: 0=survival, 1=creative, 2=adventure, 3=spectator\n");
     out.append("defaultGamemode: 0\n\n");
@@ -227,7 +244,35 @@ fn default_yaml(out: u8[>..]&) {
     out.append("  port: 19132\n");
     out.append("  authDisabled: true\n");
     out.append("  maxPlayers: 20\n");
-    out.append("  viewDistance: 10\n");
+    out.append("  viewDistance: 10\n\n");
+    out.append("# Extension & plugin providers (all default-off; enable selectively)\n");
+    out.append("extensions:\n");
+    out.append("  enabled: false\n");
+    out.append("  autoDiscover: true\n");
+    out.append("  directory: \"extensions\"\n");
+    out.append("  providers:\n");
+    out.append("    native:\n");
+    out.append("      enabled: false\n");
+    out.append("    bukkit:\n");
+    out.append("      enabled: false\n");
+    out.append("    fabric:\n");
+    out.append("      enabled: false\n");
+    out.append("    forge:\n");
+    out.append("      enabled: false\n");
+    out.append("    nukkit:\n");
+    out.append("      enabled: false\n");
+    out.append("    pocketmine:\n");
+    out.append("      enabled: false\n");
+    out.append("    dragonfly:\n");
+    out.append("      enabled: false\n");
+    out.append("    endstone:\n");
+    out.append("      enabled: false\n");
+    out.append("    levilamina:\n");
+    out.append("      enabled: false\n");
+    out.append("    bedrockAddons:\n");
+    out.append("      enabled: false\n");
+    out.append("    javaDataPacks:\n");
+    out.append("      enabled: false\n");
 }
 
 fn write_default_file(path: const u8[:]) -> bool {

@@ -11,6 +11,11 @@ import os;
 
 const MAX_CONFIG_OPS: i64 = 64;
 
+const SERVER_MODE_CROSSPLAY: u8 = 0;
+const SERVER_MODE_JAVA:      u8 = 1;
+const SERVER_MODE_BEDROCK:   u8 = 2;
+const SERVER_MODE_INVALID:   u8 = 255;
+
 struct WeatherDurations {
     clear_min_sec:   i32 = 600,
     clear_max_sec:   i32 = 1800,
@@ -87,9 +92,31 @@ struct ResourcePacksConfig {
     entries:        ResourcePackConfig[..32] = [],
 }
 
+struct ExtensionsProvidersConfig {
+    native_enabled:          bool = false,
+    bukkit_enabled:          bool = false,
+    fabric_enabled:          bool = false,
+    forge_enabled:           bool = false,
+    nukkit_enabled:          bool = false,
+    pocketmine_enabled:      bool = false,
+    dragonfly_enabled:       bool = false,
+    endstone_enabled:        bool = false,
+    levilamina_enabled:      bool = false,
+    bedrock_addons_enabled:  bool = false,
+    java_data_packs_enabled: bool = false,
+}
+
+struct ExtensionsConfig {
+    enabled:       bool                      = false,
+    auto_discover: bool                      = true,
+    directory:     u8[..128]                 = "extensions",
+    providers:     ExtensionsProvidersConfig = ExtensionsProvidersConfig {},
+}
+
 struct Config {
     server_name:      u8[..64]            = "LivingWorld Server",
     motd:             u8[..128]           = "LivingWorld Server (Goose)",
+    server_mode:      u8                  = SERVER_MODE_CROSSPLAY,
     plugins_dir:      u8[..128]           = "",
     default_gamemode: i32                 = 0,
     mechanics_mode:   u8[..16]            = "java",
@@ -99,6 +126,7 @@ struct Config {
     java:             JavaConfig          = JavaConfig {},
     bedrock:          BedrockConfig       = BedrockConfig {},
     resource_packs:   ResourcePacksConfig = ResourcePacksConfig {},
+    extensions:       ExtensionsConfig    = ExtensionsConfig {},
 }
 
 fn default_config() -> Config {
@@ -184,4 +212,33 @@ fn is_op(cfg: Config&, username: const u8[:]) -> bool {
         return eq_ignore_case(cfg.default_op, clean);
     }
     return false;
+}
+
+fn parse_server_mode(s: const u8[:]) -> u8 {
+    let clean = trim_ws(s);
+    if eq_ignore_case(clean, "crossplay") || eq_ignore_case(clean, "both") {
+        return SERVER_MODE_CROSSPLAY;
+    }
+    if eq_ignore_case(clean, "java") || eq_ignore_case(clean, "java-only") || eq_ignore_case(clean, "java_only") {
+        return SERVER_MODE_JAVA;
+    }
+    if eq_ignore_case(clean, "bedrock") || eq_ignore_case(clean, "bedrock-only") || eq_ignore_case(clean, "bedrock_only") {
+        return SERVER_MODE_BEDROCK;
+    }
+    return SERVER_MODE_INVALID;
+}
+
+fn server_mode_name(mode: u8) -> const u8[:] {
+    if mode == SERVER_MODE_CROSSPLAY { return "crossplay"; }
+    if mode == SERVER_MODE_JAVA { return "java"; }
+    if mode == SERVER_MODE_BEDROCK { return "bedrock"; }
+    return "invalid";
+}
+
+fn java_enabled(cfg: Config&) -> bool {
+    return cfg.server_mode == SERVER_MODE_CROSSPLAY || cfg.server_mode == SERVER_MODE_JAVA;
+}
+
+fn bedrock_enabled(cfg: Config&) -> bool {
+    return cfg.server_mode == SERVER_MODE_CROSSPLAY || cfg.server_mode == SERVER_MODE_BEDROCK;
 }

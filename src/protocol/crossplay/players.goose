@@ -48,20 +48,54 @@ fn sync_player_positions(
                             || (!jsrv.online_mode && jsrv.skin_source == "auto" && jsrv.port != JAVA_DEFAULT_PORT);
                         if pmgr.skins[sslot].skin_java_pending && skip_mineskin {
                             pmgr.skins[sslot].skin_java_pending = false;
+                            pmgr.skins[sslot].skin_java_job_id = 0;
                         }
-                        if pmgr.skins[sslot].skin_java_pending && tick >= pmgr.skins[sslot].skin_java_next_tick && pmgr.skins[sslot].skin_rgba.len > 0 && pmgr.skins[sslot].skin_width > 0 && pmgr.skins[sslot].skin_height > 0 && java_present {
-                            var tval: u8[>..] = [];
-                            var tsig: u8[>..] = [];
-                            if skinbridge::upload_mineskin_png(
-                                skinbridge::g_cache,
-                                pmgr.skins[sslot].skin_rgba,
-                                pmgr.skins[sslot].skin_width as i32,
-                                pmgr.skins[sslot].skin_height as i32,
-                                pmgr.skins[sslot].skin_slim,
-                                jsrv.mineskin_api_key,
-                                tval,
-                                tsig,
-                            ) && tval.len > 0 && tval.len <= SKIN_TEX_MAX_BYTES && tsig.len <= SKIN_TEX_MAX_BYTES {
+                        if pmgr.skins[sslot].skin_java_pending && java_present {
+                            var tval:    u8[>..] = [];
+                            var tsig:    u8[>..] = [];
+                            var got_tex: bool    = false;
+                            var failed:  bool    = false;
+                            if pmgr.skins[sslot].skin_java_job_id > 0 {
+                                let pst = skinbridge::poll_mineskin_png_async(
+                                    skinbridge::g_cache,
+                                    pmgr.skins[sslot].skin_java_job_id,
+                                    pmgr.skins[sslot].skin_java_sha,
+                                    tval,
+                                    tsig,
+                                );
+                                if pst == skinbridge::MINESKIN_ASYNC_OK {
+                                    pmgr.skins[sslot].skin_java_job_id = 0;
+                                    got_tex = tval.len > 0 && tval.len <= SKIN_TEX_MAX_BYTES && tsig.len <= SKIN_TEX_MAX_BYTES;
+                                    if !got_tex { failed = true; }
+                                } else if pst == skinbridge::MINESKIN_ASYNC_ERR {
+                                    pmgr.skins[sslot].skin_java_job_id = 0;
+                                    failed = true;
+                                }
+                            } else if tick >= pmgr.skins[sslot].skin_java_next_tick && pmgr.skins[sslot].skin_rgba.len > 0 && pmgr.skins[sslot].skin_width > 0 && pmgr.skins[sslot].skin_height > 0 {
+                                var sha_buf: u8[>..] = [];
+                                let cached, jid = skinbridge::start_mineskin_png_async(
+                                    skinbridge::g_cache,
+                                    pmgr.skins[sslot].skin_rgba,
+                                    pmgr.skins[sslot].skin_width as i32,
+                                    pmgr.skins[sslot].skin_height as i32,
+                                    pmgr.skins[sslot].skin_slim,
+                                    jsrv.mineskin_api_key,
+                                    sha_buf,
+                                    tval,
+                                    tsig,
+                                );
+                                if cached && tval.len > 0 && tval.len <= SKIN_TEX_MAX_BYTES && tsig.len <= SKIN_TEX_MAX_BYTES {
+                                    got_tex = true;
+                                } else if jid > 0 {
+                                    pmgr.skins[sslot].skin_java_job_id = jid;
+                                    pmgr.skins[sslot].skin_java_sha.clear();
+                                    let slen = if sha_buf.len < 64 { sha_buf.len } else { 64 };
+                                    for si in slen { pmgr.skins[sslot].skin_java_sha.push(sha_buf[si]); }
+                                } else {
+                                    failed = true;
+                                }
+                            }
+                            if got_tex {
                                 pmgr.skins[sslot].skin_java_pending = false;
                                 pmgr.skins[sslot].skin_java_retries = 0;
                                 pmgr.skins[sslot].skin_tex_val.clear();
@@ -82,7 +116,7 @@ fn sync_player_positions(
                                     encode_java_player_equipment(jref, p);
                                     java_proto::broadcast_play(jsrv, jref);
                                 }
-                            } else {
+                            } else if failed {
                                 pmgr.skins[sslot].skin_java_retries++;
                                 if pmgr.skins[sslot].skin_java_retries >= SKIN_UPLOAD_MAX_RETRIES {
                                     pmgr.skins[sslot].skin_java_pending = false;

@@ -31,7 +31,7 @@ ALLOWED_CROSS_LAYER_DEPS: dict[str, frozenset[str]] = {
     "gameplay": frozenset({"core"}),
     "world": frozenset({"core", "gameplay"}),
     "entity": frozenset({"core", "gameplay", "world"}),
-    "command": frozenset({"core", "gameplay", "world", "entity"}),
+    "command": frozenset({"core", "plugin", "gameplay", "world", "entity"}),
     "protocol": frozenset({"core", "plugin", "gameplay", "world", "entity", "command"}),
     "server": frozenset(
         {"core", "plugin", "gameplay", "world", "entity", "command", "protocol"}

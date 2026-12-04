@@ -5,6 +5,7 @@
  */
 
 #include "goose.h"
+#include "lw_crypto_ct.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -123,6 +124,7 @@ static void dtls_sha384_block(uint64_t state[8], const uint8_t blk[128]) {
     }
     state[0] += a; state[1] += b; state[2] += c; state[3] += d;
     state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+    lw_secure_zero(w, sizeof(w));
 }
 
 static void dtls_sha384_bytes(const uint8_t *data, size_t len, uint8_t out[48]) {
@@ -152,6 +154,8 @@ static void dtls_sha384_bytes(const uint8_t *data, size_t len, uint8_t out[48]) 
     for (int i = 0; i < 6; i++) {
         dtls_store_be64(out + i * 8, state[i]);
     }
+    lw_secure_zero(state, sizeof(state));
+    lw_secure_zero(tail, sizeof(tail));
 }
 
 static const uint32_t k_dtls_p384_p[12] = {
@@ -185,25 +189,36 @@ static const uint32_t k_dtls_p384_gy[12] = {
     0x9292dc29u, 0x5d9e98bfu, 0x96262c6fu, 0x3617de4au
 };
 
-static int g_dtls_p384_ready = 0;
+static lw_once_t g_dtls_p384_once = LW_ONCE_INIT;
 static uint32_t g_dtls_pinv = 0;
 static uint32_t g_dtls_pr2[12];
 static uint32_t g_dtls_pone[12];
 static uint32_t g_dtls_ninv = 0;
 static uint32_t g_dtls_nr2[12];
 
-static bool dtls_bn_is_zero(const uint32_t a[12]) {
+static uint32_t dtls_bn_is_zero_mask(const uint32_t a[12]) {
     uint32_t v = 0;
     for (int i = 0; i < 12; i++) v |= a[i];
-    return v == 0;
+    return lw_ct_is_zero_u32(v);
+}
+
+static bool dtls_bn_is_zero(const uint32_t a[12]) {
+    return dtls_bn_is_zero_mask(a) != 0u;
 }
 
 static int dtls_bn_cmp(const uint32_t a[12], const uint32_t b[12]) {
+    uint32_t gt = 0;
+    uint32_t lt = 0;
     for (int i = 11; i >= 0; i--) {
-        if (a[i] < b[i]) return -1;
-        if (a[i] > b[i]) return 1;
+        uint64_t diff_ab = (uint64_t)a[i] - (uint64_t)b[i];
+        uint64_t diff_ba = (uint64_t)b[i] - (uint64_t)a[i];
+        uint32_t a_lt_b = (uint32_t)((diff_ab >> 63) & 1u);
+        uint32_t a_gt_b = (uint32_t)((diff_ba >> 63) & 1u);
+        uint32_t undecided = (gt | lt) ^ 1u;
+        lt |= a_lt_b & undecided;
+        gt |= a_gt_b & undecided;
     }
-    return 0;
+    return (int)gt - (int)lt;
 }
 
 static uint32_t dtls_bn_add(uint32_t r[12], const uint32_t a[12], const uint32_t b[12]) {
@@ -227,12 +242,27 @@ static uint32_t dtls_bn_sub(uint32_t r[12], const uint32_t a[12], const uint32_t
 }
 
 static void dtls_bn_mod_add(uint32_t r[12], const uint32_t a[12], const uint32_t b[12], const uint32_t m[12]) {
-    uint32_t c = dtls_bn_add(r, a, b);
-    if (c || dtls_bn_cmp(r, m) >= 0) dtls_bn_sub(r, r, m);
+    uint32_t sum[12], sub[12];
+    uint32_t c = dtls_bn_add(sum, a, b);
+    uint32_t borrow = dtls_bn_sub(sub, sum, m);
+    uint32_t reduce_mask = lw_ct_mask_from_bit(c | (borrow ^ 1u));
+    for (int i = 0; i < 12; i++) {
+        r[i] = lw_ct_select_u32(reduce_mask, sub[i], sum[i]);
+    }
+    lw_secure_zero(sum, sizeof(sum));
+    lw_secure_zero(sub, sizeof(sub));
 }
 
 static void dtls_bn_mod_sub(uint32_t r[12], const uint32_t a[12], const uint32_t b[12], const uint32_t m[12]) {
-    if (dtls_bn_sub(r, a, b)) dtls_bn_add(r, r, m);
+    uint32_t diff[12], added[12];
+    uint32_t borrow = dtls_bn_sub(diff, a, b);
+    dtls_bn_add(added, diff, m);
+    uint32_t mask = lw_ct_mask_from_bit(borrow);
+    for (int i = 0; i < 12; i++) {
+        r[i] = lw_ct_select_u32(mask, added[i], diff[i]);
+    }
+    lw_secure_zero(diff, sizeof(diff));
+    lw_secure_zero(added, sizeof(added));
 }
 
 static void dtls_bn_from_be48(uint32_t dst[12], const uint8_t src[48]) {
@@ -291,15 +321,17 @@ static void dtls_mont_mul(uint32_t r[12], const uint32_t a[12], const uint32_t b
         t[12] = t[13] + (uint32_t)(s2 >> 32);
         t[13] = 0;
     }
-    if (t[12] || dtls_bn_cmp(t, m) >= 0) {
-        dtls_bn_sub(r, t, m);
-    } else {
-        memcpy(r, t, 12 * sizeof(uint32_t));
+    uint32_t sub[12];
+    uint32_t borrow = dtls_bn_sub(sub, t, m);
+    uint32_t need_sub = lw_ct_is_nonzero_u32(t[12]) | lw_ct_mask_from_bit(borrow ^ 1u);
+    for (int i = 0; i < 12; i++) {
+        r[i] = lw_ct_select_u32(need_sub, sub[i], t[i]);
     }
+    lw_secure_zero(t, sizeof(t));
+    lw_secure_zero(sub, sizeof(sub));
 }
 
-static void dtls_p384_init_mont(void) {
-    if (g_dtls_p384_ready) return;
+static void dtls_p384_init_mont_once(void) {
     g_dtls_pinv = dtls_mont_inv32(k_dtls_p384_p[0]);
     dtls_mont_r2(g_dtls_pr2, k_dtls_p384_p);
     uint32_t one[12];
@@ -308,7 +340,10 @@ static void dtls_p384_init_mont(void) {
     dtls_mont_mul(g_dtls_pone, one, g_dtls_pr2, k_dtls_p384_p, g_dtls_pinv);
     g_dtls_ninv = dtls_mont_inv32(k_dtls_p384_n[0]);
     dtls_mont_r2(g_dtls_nr2, k_dtls_p384_n);
-    g_dtls_p384_ready = 1;
+}
+
+static void dtls_p384_init_mont(void) {
+    lw_call_once(&g_dtls_p384_once, dtls_p384_init_mont_once);
 }
 
 static inline void dtls_fe_add(uint32_t r[12], const uint32_t a[12], const uint32_t b[12]) {
@@ -334,17 +369,24 @@ static void dtls_fe_inv_mont(uint32_t r[12], const uint32_t a_mont[12]) {
         }
     }
     memcpy(r, acc, sizeof(acc));
+    lw_secure_zero(acc, sizeof(acc));
 }
 
 typedef struct {
     uint32_t x[12];
     uint32_t y[12];
     uint32_t z[12];
-    bool inf;
+    uint32_t inf;
 } dtls_p384_jac;
 
+static void dtls_jac_ct_select(dtls_p384_jac *dst, const dtls_p384_jac *src, uint32_t mask) {
+    lw_ct_cond_copy_u32(mask, dst->x, src->x, 12);
+    lw_ct_cond_copy_u32(mask, dst->y, src->y, 12);
+    lw_ct_cond_copy_u32(mask, dst->z, src->z, 12);
+    dst->inf = lw_ct_select_u32(mask, src->inf, dst->inf);
+}
+
 static void dtls_p384_jac_dbl(dtls_p384_jac *r, const dtls_p384_jac *p) {
-    if (p->inf || dtls_bn_is_zero(p->y)) { r->inf = true; return; }
     uint32_t delta[12], gamma[12], beta[12], alpha[12];
     uint32_t t1[12], t2[12], x3[12], y3[12], z3[12];
 
@@ -377,18 +419,33 @@ static void dtls_p384_jac_dbl(dtls_p384_jac *r, const dtls_p384_jac *p) {
     dtls_fe_add(t2, t2, t2);
     dtls_fe_sub(y3, y3, t2);
 
-    memcpy(r->x, x3, sizeof(x3));
-    memcpy(r->y, y3, sizeof(y3));
-    memcpy(r->z, z3, sizeof(z3));
-    r->inf = false;
+    uint32_t is_inf = p->inf | dtls_bn_is_zero_mask(p->y);
+    uint32_t keep = ~is_inf;
+    for (int i = 0; i < 12; i++) {
+        r->x[i] = x3[i] & keep;
+        r->y[i] = y3[i] & keep;
+        r->z[i] = z3[i] & keep;
+    }
+    r->inf = is_inf;
+
+    lw_secure_zero(delta, sizeof(delta));
+    lw_secure_zero(gamma, sizeof(gamma));
+    lw_secure_zero(beta, sizeof(beta));
+    lw_secure_zero(alpha, sizeof(alpha));
+    lw_secure_zero(t1, sizeof(t1));
+    lw_secure_zero(t2, sizeof(t2));
+    lw_secure_zero(x3, sizeof(x3));
+    lw_secure_zero(y3, sizeof(y3));
+    lw_secure_zero(z3, sizeof(z3));
 }
 
 static void dtls_p384_jac_add(dtls_p384_jac *r, const dtls_p384_jac *p, const dtls_p384_jac *q) {
-    if (p->inf) { *r = *q; return; }
-    if (q->inf) { *r = *p; return; }
     uint32_t z1z1[12], z2z2[12], u1[12], u2[12], s1[12], s2[12];
     uint32_t h[12], i[12], j[12], rr[12], v[12], t1[12], t2[12];
     uint32_t x3[12], y3[12], z3[12];
+    dtls_p384_jac dbl_p, out;
+
+    dtls_p384_jac_dbl(&dbl_p, p);
 
     dtls_fe_sqr(z1z1, p->z);
     dtls_fe_sqr(z2z2, q->z);
@@ -401,11 +458,6 @@ static void dtls_p384_jac_add(dtls_p384_jac *r, const dtls_p384_jac *p, const dt
 
     dtls_fe_sub(h, u2, u1);
     dtls_fe_sub(t1, s2, s1);
-    if (dtls_bn_is_zero(h)) {
-        if (dtls_bn_is_zero(t1)) dtls_p384_jac_dbl(r, p);
-        else r->inf = true;
-        return;
-    }
 
     dtls_fe_add(i, h, h);
     dtls_fe_sqr(i, i);
@@ -430,37 +482,87 @@ static void dtls_p384_jac_add(dtls_p384_jac *r, const dtls_p384_jac *p, const dt
     dtls_fe_sub(z3, z3, z2z2);
     dtls_fe_mul(z3, z3, h);
 
-    memcpy(r->x, x3, sizeof(x3));
-    memcpy(r->y, y3, sizeof(y3));
-    memcpy(r->z, z3, sizeof(z3));
-    r->inf = false;
+    memcpy(out.x, x3, sizeof(x3));
+    memcpy(out.y, y3, sizeof(y3));
+    memcpy(out.z, z3, sizeof(z3));
+    out.inf = 0u;
+
+    uint32_t p_inf = p->inf;
+    uint32_t q_inf = q->inf;
+    uint32_t h_zero = dtls_bn_is_zero_mask(h);
+    uint32_t t1_zero = dtls_bn_is_zero_mask(t1);
+    uint32_t both_finite = (~p_inf) & (~q_inf);
+    uint32_t is_dbl = both_finite & h_zero & t1_zero;
+    uint32_t is_neg = both_finite & h_zero & (~t1_zero);
+
+    dtls_jac_ct_select(&out, &dbl_p, is_dbl);
+    out.inf = lw_ct_select_u32(is_neg, 0xFFFFFFFFu, out.inf);
+    dtls_jac_ct_select(&out, p, q_inf);
+    dtls_jac_ct_select(&out, q, p_inf);
+
+    *r = out;
+
+    lw_secure_zero(z1z1, sizeof(z1z1));
+    lw_secure_zero(z2z2, sizeof(z2z2));
+    lw_secure_zero(u1, sizeof(u1));
+    lw_secure_zero(u2, sizeof(u2));
+    lw_secure_zero(s1, sizeof(s1));
+    lw_secure_zero(s2, sizeof(s2));
+    lw_secure_zero(h, sizeof(h));
+    lw_secure_zero(i, sizeof(i));
+    lw_secure_zero(j, sizeof(j));
+    lw_secure_zero(rr, sizeof(rr));
+    lw_secure_zero(v, sizeof(v));
+    lw_secure_zero(t1, sizeof(t1));
+    lw_secure_zero(t2, sizeof(t2));
+    lw_secure_zero(x3, sizeof(x3));
+    lw_secure_zero(y3, sizeof(y3));
+    lw_secure_zero(z3, sizeof(z3));
+    lw_secure_zero(&dbl_p, sizeof(dbl_p));
+    lw_secure_zero(&out, sizeof(out));
 }
 
 static bool dtls_p384_scalar_mul_g(uint32_t out_x[12], const uint32_t k[12]) {
     dtls_p384_init_mont();
-    dtls_p384_jac base, acc;
+    dtls_p384_jac base, acc, sum;
+    memset(&base, 0, sizeof(base));
+    memset(&acc, 0, sizeof(acc));
+    memset(&sum, 0, sizeof(sum));
+
     dtls_fe_mul(base.x, k_dtls_p384_gx, g_dtls_pr2);
     dtls_fe_mul(base.y, k_dtls_p384_gy, g_dtls_pr2);
     memcpy(base.z, g_dtls_pone, sizeof(base.z));
-    base.inf = false;
-    acc.inf = true;
+    base.inf = 0u;
+    acc.inf = 0xFFFFFFFFu;
 
     for (int i = 11; i >= 0; i--) {
         for (int b = 31; b >= 0; b--) {
-            if (!acc.inf) dtls_p384_jac_dbl(&acc, &acc);
-            if ((k[i] >> b) & 1u) dtls_p384_jac_add(&acc, &acc, &base);
+            dtls_p384_jac_dbl(&acc, &acc);
+            dtls_p384_jac_add(&sum, &acc, &base);
+            uint32_t bit_mask = lw_ct_mask_from_bit((k[i] >> b) & 1u);
+            dtls_jac_ct_select(&acc, &sum, bit_mask);
         }
     }
-    if (acc.inf || dtls_bn_is_zero(acc.z)) return false;
 
-    uint32_t zinv[12], zinv2[12], xm[12], one[12];
-    dtls_fe_inv_mont(zinv, acc.z);
-    dtls_fe_sqr(zinv2, zinv);
-    dtls_fe_mul(xm, acc.x, zinv2);
-    memset(one, 0, sizeof(one));
-    one[0] = 1;
-    dtls_fe_mul(out_x, xm, one);
-    return true;
+    bool ok = (acc.inf == 0u) && !dtls_bn_is_zero(acc.z);
+    if (ok) {
+        uint32_t zinv[12], zinv2[12], xm[12], one[12];
+        dtls_fe_inv_mont(zinv, acc.z);
+        dtls_fe_sqr(zinv2, zinv);
+        dtls_fe_mul(xm, acc.x, zinv2);
+        memset(one, 0, sizeof(one));
+        one[0] = 1;
+        dtls_fe_mul(out_x, xm, one);
+        lw_secure_zero(zinv, sizeof(zinv));
+        lw_secure_zero(zinv2, sizeof(zinv2));
+        lw_secure_zero(xm, sizeof(xm));
+        lw_secure_zero(one, sizeof(one));
+    }
+
+    lw_secure_zero(&base, sizeof(base));
+    lw_secure_zero(&acc, sizeof(acc));
+    lw_secure_zero(&sum, sizeof(sum));
+    return ok;
 }
 
 static void dtls_sc_mul(uint32_t r[12], const uint32_t a[12], const uint32_t b[12]) {
@@ -471,6 +573,10 @@ static void dtls_sc_mul(uint32_t r[12], const uint32_t a[12], const uint32_t b[1
     dtls_mont_mul(bm, b, g_dtls_nr2, k_dtls_p384_n, g_dtls_ninv);
     dtls_mont_mul(rm, am, bm, k_dtls_p384_n, g_dtls_ninv);
     dtls_mont_mul(r, rm, one, k_dtls_p384_n, g_dtls_ninv);
+    lw_secure_zero(am, sizeof(am));
+    lw_secure_zero(bm, sizeof(bm));
+    lw_secure_zero(rm, sizeof(rm));
+    lw_secure_zero(one, sizeof(one));
 }
 
 static void dtls_sc_inv(uint32_t r[12], const uint32_t a[12]) {
@@ -488,49 +594,94 @@ static void dtls_sc_inv(uint32_t r[12], const uint32_t a[12]) {
         }
     }
     dtls_mont_mul(r, acc, one, k_dtls_p384_n, g_dtls_ninv);
+    lw_secure_zero(am, sizeof(am));
+    lw_secure_zero(acc, sizeof(acc));
+    lw_secure_zero(one, sizeof(one));
 }
 
 static bool dtls_p384_random_scalar(uint32_t k[12]) {
     uint8_t raw[48];
     for (int tries = 0; tries < 64; tries++) {
-        if (!dtls_csprng_fill(raw, 48)) return false;
+        if (!dtls_csprng_fill(raw, 48)) {
+            lw_secure_zero(raw, sizeof(raw));
+            lw_secure_zero(k, 12 * sizeof(uint32_t));
+            return false;
+        }
         dtls_bn_from_be48(k, raw);
-        if (!dtls_bn_is_zero(k) && dtls_bn_cmp(k, k_dtls_p384_n) < 0) return true;
+        if (!dtls_bn_is_zero(k) && dtls_bn_cmp(k, k_dtls_p384_n) < 0) {
+            lw_secure_zero(raw, sizeof(raw));
+            return true;
+        }
     }
+    lw_secure_zero(raw, sizeof(raw));
+    lw_secure_zero(k, 12 * sizeof(uint32_t));
     return false;
 }
 
 static bool dtls_p384_sign_es384_raw(const uint8_t priv48[48], const uint8_t *msg, size_t msg_len, uint8_t sig96[96]) {
     dtls_p384_init_mont();
+    bool ok = false;
     uint32_t d[12];
-    dtls_bn_from_be48(d, priv48);
-    if (dtls_bn_is_zero(d) || dtls_bn_cmp(d, k_dtls_p384_n) >= 0) return false;
-
     uint8_t hash[48];
-    dtls_sha384_bytes(msg, msg_len, hash);
     uint32_t z[12];
+    memset(hash, 0, sizeof(hash));
+    memset(z, 0, sizeof(z));
+
+    dtls_bn_from_be48(d, priv48);
+    if (dtls_bn_is_zero(d) || dtls_bn_cmp(d, k_dtls_p384_n) >= 0) {
+        goto cleanup;
+    }
+
+    dtls_sha384_bytes(msg, msg_len, hash);
     dtls_bn_from_be48(z, hash);
     while (dtls_bn_cmp(z, k_dtls_p384_n) >= 0) dtls_bn_sub(z, z, k_dtls_p384_n);
 
     for (int attempt = 0; attempt < 16; attempt++) {
         uint32_t k[12], rx[12], r[12], s[12], kinv[12], rd[12], sum[12];
-        if (!dtls_p384_random_scalar(k)) return false;
-        if (!dtls_p384_scalar_mul_g(rx, k)) continue;
-        memcpy(r, rx, sizeof(r));
-        while (dtls_bn_cmp(r, k_dtls_p384_n) >= 0) dtls_bn_sub(r, r, k_dtls_p384_n);
-        if (dtls_bn_is_zero(r)) continue;
+        memset(k, 0, sizeof(k));
+        memset(rx, 0, sizeof(rx));
+        memset(r, 0, sizeof(r));
+        memset(s, 0, sizeof(s));
+        memset(kinv, 0, sizeof(kinv));
+        memset(rd, 0, sizeof(rd));
+        memset(sum, 0, sizeof(sum));
 
-        dtls_sc_mul(rd, r, d);
-        dtls_bn_mod_add(sum, z, rd, k_dtls_p384_n);
-        dtls_sc_inv(kinv, k);
-        dtls_sc_mul(s, kinv, sum);
-        if (dtls_bn_is_zero(s)) continue;
+        if (!dtls_p384_random_scalar(k)) {
+            lw_secure_zero(k, sizeof(k));
+            break;
+        }
+        if (dtls_p384_scalar_mul_g(rx, k)) {
+            memcpy(r, rx, sizeof(r));
+            while (dtls_bn_cmp(r, k_dtls_p384_n) >= 0) dtls_bn_sub(r, r, k_dtls_p384_n);
+            if (!dtls_bn_is_zero(r)) {
+                dtls_sc_mul(rd, r, d);
+                dtls_bn_mod_add(sum, z, rd, k_dtls_p384_n);
+                dtls_sc_inv(kinv, k);
+                dtls_sc_mul(s, kinv, sum);
+                if (!dtls_bn_is_zero(s)) {
+                    dtls_bn_to_be48(sig96, r);
+                    dtls_bn_to_be48(sig96 + 48, s);
+                    ok = true;
+                }
+            }
+        }
 
-        dtls_bn_to_be48(sig96, r);
-        dtls_bn_to_be48(sig96 + 48, s);
-        return true;
+        lw_secure_zero(k, sizeof(k));
+        lw_secure_zero(rx, sizeof(rx));
+        lw_secure_zero(r, sizeof(r));
+        lw_secure_zero(s, sizeof(s));
+        lw_secure_zero(kinv, sizeof(kinv));
+        lw_secure_zero(rd, sizeof(rd));
+        lw_secure_zero(sum, sizeof(sum));
+        if (ok) break;
     }
-    return false;
+
+cleanup:
+    if (!ok) lw_secure_zero(sig96, 96);
+    lw_secure_zero(d, sizeof(d));
+    lw_secure_zero(hash, sizeof(hash));
+    lw_secure_zero(z, sizeof(z));
+    return ok;
 }
 
 /* ==================== X.509 v3 Self-Signed P-384 DER Certificate ==================== */

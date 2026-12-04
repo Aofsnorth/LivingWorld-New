@@ -1,0 +1,24 @@
+modLoader = "javafml"
+loaderName = "javafml"
+loaderVersion = "[4,)"
+license = "MIT"
+
+[[mods]]
+modId = "lw_neoforge_sample"
+version = "1.0.0"
+displayName = "LivingWorld NeoForge Sample Mod"
+description = "Reference M6 NeoForge mod demonstrating ABI v1 handshake, FMLCommonSetupEvent, mixin policy gate, and custom registry sync."
+
+[[dependencies.lw_neoforge_sample]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1,)"
+ordering = "NONE"
+side = "SERVER"
+
+[[dependencies.lw_neoforge_sample]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21,)"
+ordering = "NONE"
+side = "SERVER"

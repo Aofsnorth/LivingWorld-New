@@ -178,7 +178,7 @@ fn nethernet_start_with_advertise(bind_host: const u8[:], port: i32, advertise_i
         g_nn.conns[i].tx_buf.clear();
         g_nn.conns[i].tx_off = 0;
         g_nn.conns[i].closing = false;
-        g_nn.conns[i].idle_ticks = 0;
+        g_nn.conns[i].last_active_ns = 0;
     }
     nn_reset_peers();
     nn_copy_u8_64(g_nn.advertise_ip, advertise_ip);

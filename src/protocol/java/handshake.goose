@@ -38,6 +38,30 @@ import protocol.java.types;
 import protocol.java.transport;
 import protocol.java.chunks;
 
+fn try_apply_cached_java_skin(s: Server&, pmgr: player::Manager&, pidx: i64, uname: const u8[:]) -> bool {
+    var tval: u8[>..] = []; var tsig: u8[>..] = []; var srgba: u8[>..] = []; var crgba: u8[>..] = [];
+    let sw, sh, slim, cw, ch, skin_ok = auth::lookup_cached_skin_and_cape(s.skin_source, uname, tval, tsig, srgba, crgba);
+    if !skin_ok { return false; }
+    if tval.len <= 1024 && tsig.len <= 1024 { let _ = player::set_skin_textures(pmgr, pidx, tval, tsig); }
+    else if tval.len <= 1024 { let _ = player::set_skin_textures(pmgr, pidx, tval, ""); }
+    else if tsig.len <= 1024 { let _ = player::set_skin_textures(pmgr, pidx, "", tsig); }
+    if srgba.len > 0 && sw > 0 && sh > 0 {
+        var norm_rgba: u8[>..] = [];
+        if skinbridge::normalize_java_skin_rgba(srgba, sw as i32, sh as i32, norm_rgba) && norm_rgba.len == 16384 {
+            let _ = player::set_skin_rgba(pmgr, pidx, norm_rgba, 64, 64, slim);
+        }
+    }
+    if crgba.len > 0 && crgba.len <= 8192 && cw > 0 && ch > 0 {
+        let _ = player::set_cape_rgba(pmgr, pidx, crgba, cw, ch, "");
+    }
+    let slim_slot = player::ensure_skin_slot(pmgr, pidx);
+    if slim_slot >= 0 { pmgr.skins[slim_slot].skin_slim = slim; }
+    var sklog: u8[>..] = [];
+    format(sklog, "Loaded Java skin for ", uname, " (val=", tval.len, ", sig=", tsig.len, ", rgba=", sw, "x", sh, ", cape=", cw, "x", ch, ")");
+    logging::info("java", sklog);
+    return true;
+}
+
 fn send_initial_play(
     s:          Server&,
     c:          JavaConn&,
@@ -46,7 +70,12 @@ fn send_initial_play(
     mobs:       mob::Store&,
     drop_store: drops::Store&,
 ) {
+    let _ = auth::poll_skin_async_jobs();
     if c.player_idx < 0 || c.player_idx >= pmgr.players.len { return; }
+    let skip_external_skin = !s.online_mode && s.skin_source == "auto" && s.port != 25565;
+    if !skip_external_skin && s.port != 39255 && s.port != 39355 {
+        let _ = try_apply_cached_java_skin(s, pmgr, c.player_idx, c.username);
+    }
     let p .= pmgr.players[c.player_idx];
     let scx = world::floor_div16(floor(p.x) as i32);
     let scz = world::floor_div16(floor(p.z) as i32);
@@ -147,6 +176,7 @@ fn send_initial_play(
 }
 
 fn send_configuration_registries(c: JavaConn&) {
+    let _ = auth::poll_skin_async_jobs();
     if c.cfg_registries_sent { return; }
     c.cfg_registries_sent = true;
     var cfg_wire: u8[>..] = [];
@@ -201,6 +231,7 @@ fn handle_pre_play(
     drop_store: drops::Store&,
     mobs:       mob::Store&,
 ) {
+    let _ = auth::poll_skin_async_jobs();
     match c.state {
         Handshake => {
             if pid != java_packets::SB_HS_INTENTION {
@@ -301,44 +332,11 @@ fn handle_pre_play(
                 c.player_idx = pidx;
                 c.entity_id = pmgr.players[pidx].entity_id;
 
-                // Fetch real Mojang/Ely.by skin & cape (skip blocking HTTPS on offline ephemeral/test ports)
+                // Non-blocking skin & cape lookup; on cache miss, prefetch asynchronously off the 20Hz tick thread.
                 let skip_external_skin = !s.online_mode && s.skin_source == "auto" && s.port != 25565;
                 if !skip_external_skin && s.port != 39255 && s.port != 39355 {
-                    var tval:  u8[>..] = [];
-                    var tsig:  u8[>..] = [];
-                    var srgba: u8[>..] = [];
-                    var crgba: u8[>..] = [];
-                    let sw, sh, slim, cw, ch, skin_ok = auth::fetch_skin_and_cape_by_source(
-                        s.skin_source, uname, tval, tsig, srgba, crgba,
-                    );
-                    if skin_ok {
-                        if tval.len <= 1024 && tsig.len <= 1024 {
-                            let _ = player::set_skin_textures(pmgr, pidx, tval, tsig);
-                        } else if tval.len <= 1024 {
-                            let _ = player::set_skin_textures(pmgr, pidx, tval, "");
-                        } else if tsig.len <= 1024 {
-                            let _ = player::set_skin_textures(pmgr, pidx, "", tsig);
-                        }
-                        if srgba.len > 0 && sw > 0 && sh > 0 {
-                            var norm_rgba: u8[>..] = [];
-                            if skinbridge::normalize_java_skin_rgba(srgba, sw as i32, sh as i32, norm_rgba) && norm_rgba.len == 16384 {
-                                let _ = player::set_skin_rgba(pmgr, pidx, norm_rgba, 64, 64, slim);
-                            }
-                        }
-                        if crgba.len > 0 && crgba.len <= 8192 && cw > 0 && ch > 0 {
-                            let _ = player::set_cape_rgba(pmgr, pidx, crgba, cw, ch, "");
-                        }
-                        let slim_slot = player::ensure_skin_slot(pmgr, pidx);
-                        if slim_slot >= 0 {
-                            pmgr.skins[slim_slot].skin_slim = slim;
-                        }
-                        var sklog: u8[>..] = [];
-                        format(sklog, "Loaded Java skin for ", uname, " (val=", tval.len, ", sig=", tsig.len, ", rgba=", sw, "x", sh, ", cape=", cw, "x", ch, ")");
-                        logging::info("java", sklog);
-                    } else {
-                        var skwarn: u8[>..] = [];
-                        format(skwarn, "No external skin fetched for ", uname, " (source=", s.skin_source, ")");
-                        logging::warn("java", skwarn);
+                    if !try_apply_cached_java_skin(s, pmgr, pidx, uname) {
+                        let _ = auth::prefetch_skin_async_start(s.skin_source, uname);
                     }
                 }
 

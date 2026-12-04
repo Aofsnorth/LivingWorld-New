@@ -152,6 +152,8 @@ struct PlayerSkinData {
     skin_java_pending:   bool        = false,
     skin_java_retries:   u8          = 0,
     skin_java_next_tick: u64         = 0,
+    skin_java_job_id:    i64         = 0,
+    skin_java_sha:       u8[..64]    = "",
     cape_rgba:           u8[..8192]  = [],
     cape_width:          u32         = 0,
     cape_height:         u32         = 0,
@@ -312,6 +314,8 @@ fn reset_skin_data(sd: PlayerSkinData&) {
     sd.skin_java_pending = false;
     sd.skin_java_retries = 0;
     sd.skin_java_next_tick = 0;
+    sd.skin_java_job_id = 0;
+    sd.skin_java_sha.clear();
     sd.cape_rgba.clear();
     sd.cape_width = 0;
     sd.cape_height = 0;

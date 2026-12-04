@@ -22,6 +22,7 @@ import command.handlers.damage;
 import command.handlers.parity_player;
 import command.handlers.parity_world;
 import command.handlers.parity_ops;
+import command.ext_commands;
 
 // =============================================================================
 // Lightweight Command-Layer Scoreboard Store (for /execute if score & store)
@@ -222,6 +223,7 @@ fn dispatch_inner(
     if dispatch_parity_player(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     if dispatch_parity_world(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
     if dispatch_parity_ops(cmd, args, nargs, sender, is_console, w, pmgr, perms, res) { return true; }
+    if dispatch_extensions(cmd, args, nargs, sender, is_console, perms, res) { return true; }
     return false;
 }
 

@@ -2,19 +2,21 @@
 namespace bedrock_proto;
 
 import std;
+import os;
 import core.version;
 
-const NN_MAX_HTTP_CONNS: i64 = 16;
-const NN_HTTP_RX_CAP:    i64 = 16384;
-const NN_MAX_PEERS:      i64 = 16;
+const NN_MAX_HTTP_CONNS:       i64 = 16;
+const NN_HTTP_RX_CAP:          i64 = 16384;
+const NN_HTTP_IDLE_TIMEOUT_NS: i64 = 10000000000;
+const NN_MAX_PEERS:            i64 = 16;
 
 struct NetherNetHttpConn {
-    fd:         i64         = -1,
-    rx_buf:     u8[..16384] = [],
-    tx_buf:     u8[..8192]  = [],
-    tx_off:     i64         = 0,
-    closing:    bool        = false,
-    idle_ticks: i32         = 0,
+    fd:             i64         = -1,
+    rx_buf:         u8[..16384] = [],
+    tx_buf:         u8[..8192]  = [],
+    tx_off:         i64         = 0,
+    closing:        bool        = false,
+    last_active_ns: i64         = 0,
 }
 
 struct NetherNetPeer {
@@ -203,4 +205,19 @@ fn nn_find_or_alloc_peer_by_addr(host: const u8[:], port: i32) -> i64 {
         }
     }
     return -1;
+}
+
+// Returns true when any NetherNet HTTP signaling connection is open or a NetherNet peer
+// was active within the last 30s (so STUN/DTLS/SCTP handshakes poll at 2ms instead of 200ms).
+fn has_active_nethernet_activity() -> bool {
+    for i in NN_MAX_HTTP_CONNS {
+        if g_nn.conns[i].fd >= 0 { return true; }
+    }
+    let now_ns = time_ns();
+    for i in NN_MAX_PEERS {
+        if g_nn.peers[i].active && (g_nn.peers[i].last_active_ns == 0 || (now_ns - g_nn.peers[i].last_active_ns) < 30000000000) {
+            return true;
+        }
+    }
+    return false;
 }

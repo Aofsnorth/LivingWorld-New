@@ -30,6 +30,7 @@ import protocol.resourcepack_http;
 import plugin.plugin;
 import server.tui;
 import server.server_loop;
+import server.extension_host;
 
 fn init_server(
     rt:    Runtime&,
@@ -127,6 +128,10 @@ fn init_server(
         format(msg, "World initialized (type=", cfg.world.world_type, ", seed=", w.seed, ", worldgen=", terrain::worldgen_backend_name(), ")");
     }
     logging::info("Server", msg);
+    if ext_runtime_init(g_ext_runtime, cfg) {
+        command::sync_extension_command_state(g_ext_runtime.manager, cfg);
+        command::sync_extension_telemetry(g_ext_runtime.telemetry);
+    }
 }
 
 fn start_server(
@@ -139,19 +144,39 @@ fn start_server(
         logging::err("server", "network subsystem init failed");
         return false;
     }
-    if !java_proto::start(java_srv, rt.cfg) { return false; }
-    if !bedrock_proto::start(rt.bedrock_srv, rt.cfg) {
-        java_proto::stop(java_srv);
+    let java_on = config::java_enabled(rt.cfg);
+    let bedrock_on = config::bedrock_enabled(rt.cfg);
+    if !java_on && !bedrock_on {
+        logging::err("server", "invalid serverMode: neither Java nor Bedrock edition is enabled");
         return false;
     }
+    if java_on {
+        if !java_proto::start(java_srv, rt.cfg) { return false; }
+    }
+    if bedrock_on {
+        if !bedrock_proto::start(rt.bedrock_srv, rt.cfg) {
+            if java_on { java_proto::stop(java_srv); }
+            return false;
+        }
+    }
     load_server_resource_packs(rt.cfg);
-    bedrock_proto::nethernet_start_with_advertise(rt.cfg.bedrock.bind, rt.cfg.bedrock.port, rt.cfg.bedrock.advertise_ip);
+    if bedrock_on {
+        bedrock_proto::nethernet_start_with_advertise(rt.cfg.bedrock.bind, rt.cfg.bedrock.port, rt.cfg.bedrock.advertise_ip);
+    }
     rt.started = true;
     rt.stopped = false;
     var ev = plugin::Event { kind: plugin::EventKind.ServerStart };
     let _ = plugin::dispatch(plugins, ev);
     let _ = plugin::dispatch(plugin::g_bus, ev);
-    logging::info("server", "LivingWorld (Goose Edition) started — Java + Bedrock cross-play active");
+    var start_msg: u8[>..] = [];
+    if java_on && bedrock_on {
+        format(start_msg, "LivingWorld (Goose Edition) started — serverMode=", config::server_mode_name(rt.cfg.server_mode), " (Java + Bedrock cross-play active)");
+    } else if java_on {
+        format(start_msg, "LivingWorld (Goose Edition) started — serverMode=", config::server_mode_name(rt.cfg.server_mode), " (Java-only active)");
+    } else {
+        format(start_msg, "LivingWorld (Goose Edition) started — serverMode=", config::server_mode_name(rt.cfg.server_mode), " (Bedrock-only active)");
+    }
+    logging::info("server", start_msg);
     return true;
 }
 
@@ -175,19 +200,25 @@ fn load_server_resource_packs(cfg: config::Config) {
         resourcepack::prepare_local_pack(resourcepack::g_packs, entry, base);
     }
     resourcepack::discover_local_packs(resourcepack::g_packs, settings, base, cfg.bedrock.resource_pack_path);
-    load_server_bedrock_pack(cfg.bedrock);
+    let java_on = config::java_enabled(cfg);
+    let bedrock_on = config::bedrock_enabled(cfg);
+    if bedrock_on {
+        load_server_bedrock_pack(cfg.bedrock);
+    }
 
-    for pack in resourcepack::g_packs.packs {
-        if !pack.java_only || pack.data_len == 0 { continue; }
-        var message: u8[>..] = [];
-        if resourcepack::start_pack_http(cfg.java.bind, settings.java_http_port) {
-            format(message, "Java pack downloads available at ", base, "/resourcepacks/");
-            logging::info("resourcepack", message);
-        } else {
-            format(message, "Could not bind Java resource pack HTTP port ", settings.java_http_port);
-            logging::warn("resourcepack", message);
+    if java_on {
+        for pack in resourcepack::g_packs.packs {
+            if !pack.java_only || pack.data_len == 0 { continue; }
+            var message: u8[>..] = [];
+            if resourcepack::start_pack_http(cfg.java.bind, settings.java_http_port) {
+                format(message, "Java pack downloads available at ", base, "/resourcepacks/");
+                logging::info("resourcepack", message);
+            } else {
+                format(message, "Could not bind Java resource pack HTTP port ", settings.java_http_port);
+                logging::warn("resourcepack", message);
+            }
+            break;
         }
-        break;
     }
 }
 
@@ -232,11 +263,18 @@ fn stop_server(
     var ev = plugin::Event { kind: plugin::EventKind.ServerStop };
     let _ = plugin::dispatch(plugins, ev);
     let _ = plugin::dispatch(plugin::g_bus, ev);
+    ext_runtime_shutdown(g_ext_runtime);
 
-    java_proto::stop(java_srv);
-    bedrock_proto::nethernet_stop();
-    resourcepack::stop_pack_http();
-    bedrock_proto::stop(rt.bedrock_srv);
+    if config::java_enabled(rt.cfg) {
+        java_proto::stop(java_srv);
+        if resourcepack::g_pack_http_fd >= 0 {
+            resourcepack::stop_pack_http();
+        }
+    }
+    if config::bedrock_enabled(rt.cfg) {
+        bedrock_proto::nethernet_stop();
+        bedrock_proto::stop(rt.bedrock_srv);
+    }
     world::shutdown_async_chunk_gen();
 
     if rt.cfg.world.persistence {
@@ -334,7 +372,13 @@ fn run_loop(
                     // - 2ms slices when players, Bedrock peers, or Java clients are active (keeps NetherNet
                     //   HTTP/STUN/DTLS/SCTP, SubChunkRequest, and Java TX drains under 2ms)
                     // - 10ms slices when completely idle (cuts idle wakeup overhead 5x)
-                    let slice_ms: i64 = if online > 0 || rt.bedrock_srv.peers.len > 0 || java_srv.conns.len > 0 { 2 } else { 10 };
+                    let java_on = config::java_enabled(rt.cfg);
+                    let bedrock_on = config::bedrock_enabled(rt.cfg);
+                    let nn_active = if bedrock_on { bedrock_proto::has_active_nethernet_activity() } else { false };
+                    let has_net_activity = online > 0
+                        || (bedrock_on && (rt.bedrock_srv.peers.len > 0 || nn_active))
+                        || (java_on && java_srv.conns.len > 0);
+                    let slice_ms: i64 = if has_net_activity { 2 } else { 10 };
                     while !net::stop_requested() {
                         let cur_ns = clock_ns();
                         if cur_ns >= next_tick_ns { break; }
@@ -343,10 +387,14 @@ fn run_loop(
                         sleep_ms(if rem_ms > slice_ms { slice_ms } else { rem_ms });
                         let poll_start_ns = clock_ns();
                         if poll_start_ns >= next_tick_ns { break; }
-                        if rt.bedrock_srv.peers.len > 0 {
-                            bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
+                        if bedrock_on {
+                            if rt.bedrock_srv.peers.len > 0 || bedrock_proto::has_active_nethernet_activity() {
+                                bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
+                            } else if rt.bedrock_srv.udp_fd >= 0 {
+                                bedrock_proto::poll_nethernet_http(rt.bedrock_srv, players);
+                            }
                         }
-                        if java_srv.conns.len > 0 {
+                        if java_on && java_srv.conns.len > 0 {
                             java_proto::flush_all_tx(java_srv);
                         }
                         subtick_network_ns += clock_ns() - poll_start_ns;

@@ -15,6 +15,8 @@ import entity.mob.physics;
 import entity.mob.movement;
 import entity.mob.targeting;
 import entity.mob.golem;
+import entity.mob.hostile_a;
+import entity.mob.hostile_b;
 
 // --- GoalSelector Priority & Mutex Framework + Brain Memory Expiration ---
 
@@ -135,6 +137,19 @@ fn tick_mob_melee_and_passive_goals(
     if idx < 0 || idx >= s.mobs.len { return; }
     let m .= s.mobs[idx];
 
+    // Vanilla 26.3 Witch self-defense potion drinking (FireResistance / Healing).
+    if def.species_id == MOB_WITCH && m.alive {
+        let in_water = is_block_wet(world::get_block(w, floor(m.x) as i32, floor(m.y + 1.0) as i32, floor(m.z) as i32));
+        let t_sq = if target_idx >= 0 && target_idx < pmgr.players.len { nearest_sq } else { 0.0 };
+        let self_pot = witch_choose_self_potion(in_water, m.fire_ticks > 0, m.health, m.max_health, t_sq, false, r);
+        if self_pot == WitchPotionKind.FireResistance {
+            m.fire_ticks = 0;
+        } else if self_pot == WitchPotionKind.Healing {
+            m.health += 4.0;
+            if m.health > m.max_health { m.health = m.max_health; }
+        }
+    }
+
     // Goal Priority 3b: MeleeAttackGoal (including Creeper approach, Iron Golem throw, and on-hit effects)
     if target_idx >= 0 && target_idx < pmgr.players.len && w.difficulty > 0 && (def.attack_dmg > 0.0 || def.throw_damage > 0.0 || def.has_explosion)
         && try_acquire_goal(m, GoalKind.MeleeAttack) {
@@ -199,13 +214,20 @@ fn tick_mob_melee_and_passive_goals(
                 player::record_damage_cause(tp, "mob", def.name);
                 // Vanilla difficulty scaling for mob melee damage: Easy = min(d/2+1, d), Normal = d, Hard = d*1.5
                 var eff_dmg = def.attack_dmg;
+                if def.species_id == MOB_SLIME || def.species_id == MOB_MAGMA_CUBE {
+                    eff_dmg = slime_attack_damage(def.species_id, m.size);
+                }
                 if def.species_id == MOB_IRON_GOLEM {
                     eff_dmg = iron_golem_roll_attack_damage(w.difficulty as u8, r);
-                } else if w.difficulty == 1 {
+                } else if eff_dmg > 0.0 && w.difficulty == 1 {
                     let easy_d = eff_dmg * 0.5 + 1.0;
                     if easy_d < eff_dmg { eff_dmg = easy_d; }
-                } else if w.difficulty >= 3 {
+                } else if eff_dmg > 0.0 && w.difficulty >= 3 {
                     eff_dmg = eff_dmg * 1.5;
+                }
+                if eff_dmg <= 0.0 {
+                    m.attack_cooldown = def.attack_cooldown;
+                    return;
                 }
                 let dealt, blocked = player::apply_melee_damage(tp, eff_dmg, false, 0);
                 if dealt > 0.0 {
@@ -231,9 +253,16 @@ fn tick_mob_melee_and_passive_goals(
                     s.pending_throws.push(QueuedThrow { mob_id: m.entity_id, target_id: tp.entity_id, damage: eff_dmg as f32, vy: fling_vy });
                 }
                 if !blocked && def.on_hit_effect != player::EFFECT_NONE {
-                    let _ = player::apply_effect(tp, def.on_hit_effect, def.on_hit_effect_amp, def.on_hit_effect_ticks);
-                    if s.pending_hit_effects.len >= MAX_QUEUE_LEN { s.pending_hit_effects.clear(); }
-                    s.pending_hit_effects.push(QueuedHitEffect { mob_id: m.entity_id, target_id: tp.entity_id, effect_id: def.on_hit_effect, amplifier: def.on_hit_effect_amp, ticks: def.on_hit_effect_ticks });
+                    let eff_ticks = if def.species_id == MOB_CAVE_SPIDER {
+                        cave_spider_poison_ticks(w.difficulty)
+                    } else {
+                        def.on_hit_effect_ticks
+                    };
+                    if eff_ticks > 0 {
+                        let _ = player::apply_effect(tp, def.on_hit_effect, def.on_hit_effect_amp, eff_ticks);
+                        if s.pending_hit_effects.len >= MAX_QUEUE_LEN { s.pending_hit_effects.clear(); }
+                        s.pending_hit_effects.push(QueuedHitEffect { mob_id: m.entity_id, target_id: tp.entity_id, effect_id: def.on_hit_effect, amplifier: def.on_hit_effect_amp, ticks: eff_ticks });
+                    }
                 }
                 // Vanilla Bee sting: inflicts Poison (10s Normal / 18s Hard), loses stinger, clears aggro, dies 50-60s later
                 if !blocked && def.species_id == MOB_BEE && !m.has_stung {

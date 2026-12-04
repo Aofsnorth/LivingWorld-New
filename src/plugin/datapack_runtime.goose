@@ -1,0 +1,358 @@
+// Milestone 4 Java Data Pack runtime: bounded .mcfunction execution queue,
+// #minecraft:load / #minecraft:tick tag scheduler, recipe & loot-table index,
+// and deterministic execution statistics.
+//
+// Public invariants:
+// - Hard DAG rule: leaf `plugin` package only (`std`, `plugin.types`, `plugin.datapack_loader`);
+//   zero cross-layer `src/` imports.
+// - Zero heap allocation: all queues, stacks, tag lists, and lookup tables use fixed capacity.
+// - Execution depth is strictly bounded at `DP_MAX_CALL_DEPTH` (16) using an iterative call stack.
+// - Per-tick command scheduling is strictly bounded at `DP_MAX_CMDS_PER_TICK` (256).
+namespace plugin;
+
+import std;
+import plugin.types;
+import plugin.datapack_loader;
+
+const DP_MAX_CALL_DEPTH:    i32 = 16;
+const DP_MAX_CMDS_PER_TICK: i32 = 256;
+const DP_MAX_FUNCTIONS:     i64 = 32;
+const DP_MAX_TAG_ENTRIES:   i64 = 32;
+const DP_MAX_EXEC_QUEUE:    i64 = 256;
+const DP_MAX_RECIPES:       i64 = 64;
+const DP_MAX_LOOT_TABLES:   i64 = 64;
+
+const DP_TAG_LOAD: u8 = 0;
+const DP_TAG_TICK: u8 = 1;
+
+struct DatapackExecStats {
+    ticks_run:             u64 = 0,
+    loads_run:             u64 = 0,
+    functions_invoked:     u64 = 0,
+    commands_queued:       u64 = 0,
+    commands_executed:     u64 = 0,
+    depth_limit_hits:      u32 = 0,
+    tick_budget_hits:      u32 = 0,
+    missing_function_hits: u32 = 0,
+    last_tick_commands:    u16 = 0,
+}
+
+struct DatapackFunctionEntry {
+    id:     u8[..64]         = "",
+    script: McFunctionScript = McFunctionScript {},
+}
+
+struct DatapackExecItem {
+    command:         u8[..128] = "",
+    depth:           u8        = 0,
+    source_func_idx: i16       = -1,
+}
+
+struct DatapackExecFrame {
+    func_idx:  i16 = -1,
+    next_line: i16 = 0,
+    depth:     u8  = 0,
+}
+
+struct DatapackRecipeEntry {
+    id:           u8[..64] = "",
+    recipe_type:  u8[..48] = "",
+    result_item:  u8[..64] = "",
+    result_count: u16      = 1,
+    pack_id:      u8[..64] = "",
+}
+
+struct DatapackLootEntry {
+    id:         u8[..64] = "",
+    loot_type:  u8[..48] = "",
+    pool_count: u16      = 0,
+    pack_id:    u8[..64] = "",
+}
+
+struct DatapackRuntime {
+    functions:   DatapackFunctionEntry[..32] = [],
+    load_tag:    u8[..64][..32]              = [],
+    tick_tag:    u8[..64][..32]              = [],
+    exec_queue:  DatapackExecItem[..256]     = [],
+    exec_head:   i64                         = 0,
+    recipes:     DatapackRecipeEntry[..64]   = [],
+    loot_tables: DatapackLootEntry[..64]     = [],
+    stats:       DatapackExecStats           = DatapackExecStats {},
+}
+
+// ==================== Internal Helpers ====================
+
+fn dpr_eq(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn dpr_copy_48(dst: u8[..48]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len < 48 { src.len } else { 48 };
+    for i in n { dst.push(src[i]); }
+}
+
+fn dpr_extract_subfunction(cmd: const u8[:], out_id: u8[..64]&) -> bool {
+    out_id.clear();
+    var pos: i64 = 0;
+    while pos < cmd.len && (cmd[pos] == 32 || cmd[pos] == 9) { pos++; }
+    if pos < cmd.len && cmd[pos] == 47 { pos++; }
+    let prefix = "function ";
+    if cmd.len - pos < prefix.len { return false; }
+    for i in prefix.len {
+        if cmd[pos + i] != prefix[i] { return false; }
+    }
+    pos += prefix.len;
+    while pos < cmd.len && (cmd[pos] == 32 || cmd[pos] == 9) { pos++; }
+    if pos >= cmd.len { return false; }
+    while pos < cmd.len {
+        let ch = cmd[pos];
+        if ch == 32 || ch == 9 || ch == 10 || ch == 13 { break; }
+        if out_id.len < 64 { out_id.push(ch); }
+        pos++;
+    }
+    return out_id.len > 0;
+}
+
+// ==================== Function & Tag Registration ====================
+
+fn datapack_runtime_reset(rt: DatapackRuntime&) {
+    rt = DatapackRuntime {};
+}
+
+fn datapack_find_function(rt: DatapackRuntime&, func_id: const u8[:]) -> i64 {
+    for i in rt.functions.len {
+        if dpr_eq(rt.functions[i].id, func_id) { return i; }
+    }
+    return -1;
+}
+
+fn datapack_register_function(rt: DatapackRuntime&, func_id: const u8[:], script: McFunctionScript&) -> bool {
+    if func_id.len == 0 { return false; }
+    let existing = datapack_find_function(rt, func_id);
+    if existing >= 0 {
+        rt.functions[existing].script = script;
+        return true;
+    }
+    if rt.functions.len >= DP_MAX_FUNCTIONS { return false; }
+    var entry = DatapackFunctionEntry {};
+    copy_ext_64(entry.id, func_id);
+    entry.script = script;
+    rt.functions.push(entry);
+    return true;
+}
+
+fn datapack_add_tag_entry(rt: DatapackRuntime&, tag_kind: u8, func_id: const u8[:]) -> bool {
+    if func_id.len == 0 { return false; }
+    var id_buf: u8[..64] = "";
+    copy_ext_64(id_buf, func_id);
+    if tag_kind == DP_TAG_LOAD {
+        for i in rt.load_tag.len {
+            if dpr_eq(rt.load_tag[i], id_buf) { return true; }
+        }
+        if rt.load_tag.len >= DP_MAX_TAG_ENTRIES { return false; }
+        rt.load_tag.push(id_buf);
+        return true;
+    }
+    if tag_kind == DP_TAG_TICK {
+        for i in rt.tick_tag.len {
+            if dpr_eq(rt.tick_tag[i], id_buf) { return true; }
+        }
+        if rt.tick_tag.len >= DP_MAX_TAG_ENTRIES { return false; }
+        rt.tick_tag.push(id_buf);
+        return true;
+    }
+    return false;
+}
+
+// ==================== Bounded .mcfunction Execution Queue ====================
+
+fn datapack_queue_function(rt: DatapackRuntime&, func_id: const u8[:], budget_used: i32&) -> i32 {
+    let root_idx = datapack_find_function(rt, func_id);
+    if root_idx < 0 {
+        rt.stats.missing_function_hits += 1;
+        return 0;
+    }
+    var stack: DatapackExecFrame[..16] = [];
+    stack.push(DatapackExecFrame {
+        func_idx:  root_idx as i16,
+        next_line: 0,
+        depth:     0,
+    });
+    rt.stats.functions_invoked += 1;
+
+    var queued_now: i32      = 0;
+    var sub_id:     u8[..64] = "";
+    while stack.len > 0 {
+        let top = stack.len - 1;
+        let f_idx:    i64 = stack[top].func_idx;
+        let line_idx: i64 = stack[top].next_line;
+        let cur_depth = stack[top].depth;
+
+        if f_idx < 0 || f_idx >= rt.functions.len || line_idx >= rt.functions[f_idx].script.lines.len {
+            stack.pop();
+            continue;
+        }
+        stack[top].next_line = (line_idx + 1) as i16;
+
+        let line_text = rt.functions[f_idx].script.lines[line_idx].text;
+        if line_text.len == 0 { continue; }
+
+        if dpr_extract_subfunction(line_text, sub_id) {
+            if (cur_depth as i32) + 1 >= DP_MAX_CALL_DEPTH {
+                rt.stats.depth_limit_hits += 1;
+                continue;
+            }
+            let target_idx = datapack_find_function(rt, sub_id);
+            if target_idx < 0 {
+                rt.stats.missing_function_hits += 1;
+                continue;
+            }
+            if stack.len < DP_MAX_CALL_DEPTH {
+                stack.push(DatapackExecFrame {
+                    func_idx:  target_idx as i16,
+                    next_line: 0,
+                    depth:     cur_depth + 1,
+                });
+                rt.stats.functions_invoked += 1;
+            } else {
+                rt.stats.depth_limit_hits += 1;
+            }
+            continue;
+        }
+
+        if budget_used >= DP_MAX_CMDS_PER_TICK || rt.exec_queue.len >= DP_MAX_EXEC_QUEUE {
+            rt.stats.tick_budget_hits += 1;
+            break;
+        }
+        var item = DatapackExecItem {};
+        copy_ext_128(item.command, line_text);
+        item.depth = cur_depth;
+        item.source_func_idx = f_idx as i16;
+        rt.exec_queue.push(item);
+        rt.stats.commands_queued += 1;
+        budget_used += 1;
+        queued_now += 1;
+    }
+    return queued_now;
+}
+
+fn datapack_run_load_tag(rt: DatapackRuntime&) -> i32 {
+    rt.stats.loads_run += 1;
+    var budget_used: i32 = 0;
+    var total:       i32 = 0;
+    for i in rt.load_tag.len {
+        if budget_used >= DP_MAX_CMDS_PER_TICK {
+            rt.stats.tick_budget_hits += 1;
+            break;
+        }
+        total += datapack_queue_function(rt, rt.load_tag[i], budget_used);
+    }
+    return total;
+}
+
+fn datapack_run_tick_tag(rt: DatapackRuntime&) -> i32 {
+    rt.stats.ticks_run += 1;
+    var budget_used: i32 = 0;
+    var total:       i32 = 0;
+    for i in rt.tick_tag.len {
+        if budget_used >= DP_MAX_CMDS_PER_TICK {
+            rt.stats.tick_budget_hits += 1;
+            break;
+        }
+        total += datapack_queue_function(rt, rt.tick_tag[i], budget_used);
+    }
+    rt.stats.last_tick_commands = total as u16;
+    return total;
+}
+
+fn datapack_pending_commands(rt: DatapackRuntime&) -> i64 {
+    if rt.exec_head >= rt.exec_queue.len { return 0; }
+    return rt.exec_queue.len - rt.exec_head;
+}
+
+fn datapack_pop_exec_command(rt: DatapackRuntime&, out_cmd: DatapackExecItem&) -> bool {
+    if rt.exec_head >= rt.exec_queue.len {
+        rt.exec_queue.clear();
+        rt.exec_head = 0;
+        return false;
+    }
+    out_cmd = rt.exec_queue[rt.exec_head];
+    rt.exec_head += 1;
+    rt.stats.commands_executed += 1;
+    if rt.exec_head >= rt.exec_queue.len {
+        rt.exec_queue.clear();
+        rt.exec_head = 0;
+    }
+    return true;
+}
+
+// ==================== Recipe & Loot-Table Lookup Index ====================
+
+fn datapack_find_recipe(rt: DatapackRuntime&, recipe_id: const u8[:]) -> i64 {
+    for i in rt.recipes.len {
+        if dpr_eq(rt.recipes[i].id, recipe_id) { return i; }
+    }
+    return -1;
+}
+
+fn datapack_register_recipe(
+    rt:           DatapackRuntime&,
+    recipe_id:    const u8[:],
+    recipe_type:  const u8[:],
+    result_item:  const u8[:],
+    result_count: u16,
+    pack_id:      const u8[:],
+) -> bool {
+    if recipe_id.len == 0 || result_item.len == 0 { return false; }
+    var entry = DatapackRecipeEntry {};
+    copy_ext_64(entry.id, recipe_id);
+    dpr_copy_48(entry.recipe_type, recipe_type);
+    copy_ext_64(entry.result_item, result_item);
+    entry.result_count = if result_count == 0 { 1 } else { result_count };
+    copy_ext_64(entry.pack_id, pack_id);
+
+    let existing = datapack_find_recipe(rt, recipe_id);
+    if existing >= 0 {
+        rt.recipes[existing] = entry;
+        return true;
+    }
+    if rt.recipes.len >= DP_MAX_RECIPES { return false; }
+    rt.recipes.push(entry);
+    return true;
+}
+
+fn datapack_find_loot_table(rt: DatapackRuntime&, loot_id: const u8[:]) -> i64 {
+    for i in rt.loot_tables.len {
+        if dpr_eq(rt.loot_tables[i].id, loot_id) { return i; }
+    }
+    return -1;
+}
+
+fn datapack_register_loot_table(
+    rt:         DatapackRuntime&,
+    loot_id:    const u8[:],
+    loot_type:  const u8[:],
+    pool_count: u16,
+    pack_id:    const u8[:],
+) -> bool {
+    if loot_id.len == 0 { return false; }
+    var entry = DatapackLootEntry {};
+    copy_ext_64(entry.id, loot_id);
+    dpr_copy_48(entry.loot_type, loot_type);
+    entry.pool_count = pool_count;
+    copy_ext_64(entry.pack_id, pack_id);
+
+    let existing = datapack_find_loot_table(rt, loot_id);
+    if existing >= 0 {
+        rt.loot_tables[existing] = entry;
+        return true;
+    }
+    if rt.loot_tables.len >= DP_MAX_LOOT_TABLES { return false; }
+    rt.loot_tables.push(entry);
+    return true;
+}

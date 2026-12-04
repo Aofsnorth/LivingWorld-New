@@ -127,9 +127,10 @@ fn parse_bool(s: const u8[:], fallback: bool) -> bool {
 
 fn parse_yaml(text: const u8[:]) -> Config {
     var cfg = default_config();
-    var section: i32 = 0;    // 0=root, 1=world, 2=java, 3=bedrock, 4=mechanics, 5=resourcePacks
-    var subsec:  i32 = 0;    // 0=none, 1=ops, 2=world.spawn, 3=world.weatherDurations
+    var section: i32 = 0;    // 0=root, 1=world, 2=java, 3=bedrock, 4=mechanics, 5=resourcePacks, 6=extensions
+    var subsec:  i32 = 0;    // 0=none, 1=ops, 2=world.spawn, 3=world.weatherDurations, 100..111=extensions.providers
     var saw_ops = false;
+    var saw_ext_dir = false;
     var pos: i64 = 0;
 
     while pos < text.len {
@@ -170,6 +171,7 @@ fn parse_yaml(text: const u8[:]) -> Config {
             if key == "bedrock" { section = 3; continue; }
             if key == "mechanics" { section = 4; continue; }
             if key == "resourcePacks" { section = 5; continue; }
+            if key == "extensions" { section = 6; continue; }
             section = 0;
             if key == "ops" {
                 subsec = 1;
@@ -192,8 +194,14 @@ fn parse_yaml(text: const u8[:]) -> Config {
                 }
             } else if key == "serverName" { copy_limited64(cfg.server_name, val); }
             else if key == "motd" { copy_limited128(cfg.motd, val); }
-            else if key == "pluginsDir" { copy_limited128(cfg.plugins_dir, val); }
-            else if key == "defaultGamemode" { cfg.default_gamemode = parse_i64(val, 0) as i32; }
+            else if key == "serverMode" || key == "server_mode" {
+                if val.len > 0 { cfg.server_mode = parse_server_mode(val); }
+            } else if key == "pluginsDir" {
+                copy_limited128(cfg.plugins_dir, val);
+                if val.len > 0 && !saw_ext_dir {
+                    copy_limited128(cfg.extensions.directory, val);
+                }
+            } else if key == "defaultGamemode" { cfg.default_gamemode = parse_i64(val, 0) as i32; }
             else if key == "mechanics_mode" || key == "mechanicsMode" {
                 if eq_ignore_case(val, "bedrock") { copy_limited(cfg.mechanics_mode, "bedrock"); }
                 else { copy_limited(cfg.mechanics_mode, "java"); }
@@ -295,6 +303,64 @@ fn parse_yaml(text: const u8[:]) -> Config {
             if key == "mode" {
                 if eq_ignore_case(val, "bedrock") { copy_limited(cfg.mechanics_mode, "bedrock"); }
                 else { copy_limited(cfg.mechanics_mode, "java"); }
+            }
+        } else if section == 6 {
+            if indent <= 2 {
+                subsec = 0;
+                if key == "providers" && val.len == 0 { subsec = 100; continue; }
+                if key == "enabled" { cfg.extensions.enabled = parse_bool(val, false); }
+                else if key == "autoDiscover" { cfg.extensions.auto_discover = parse_bool(val, true); }
+                else if key == "directory" {
+                    copy_limited128(cfg.extensions.directory, val);
+                    saw_ext_dir = true;
+                }
+            } else if indent <= 4 && subsec >= 100 {
+                if key == "native" {
+                    subsec = 101;
+                    if val.len > 0 { cfg.extensions.providers.native_enabled = parse_bool(val, false); }
+                } else if key == "bukkit" {
+                    subsec = 102;
+                    if val.len > 0 { cfg.extensions.providers.bukkit_enabled = parse_bool(val, false); }
+                } else if key == "fabric" {
+                    subsec = 103;
+                    if val.len > 0 { cfg.extensions.providers.fabric_enabled = parse_bool(val, false); }
+                } else if key == "forge" {
+                    subsec = 104;
+                    if val.len > 0 { cfg.extensions.providers.forge_enabled = parse_bool(val, false); }
+                } else if key == "nukkit" {
+                    subsec = 105;
+                    if val.len > 0 { cfg.extensions.providers.nukkit_enabled = parse_bool(val, false); }
+                } else if key == "pocketmine" {
+                    subsec = 106;
+                    if val.len > 0 { cfg.extensions.providers.pocketmine_enabled = parse_bool(val, false); }
+                } else if key == "dragonfly" {
+                    subsec = 107;
+                    if val.len > 0 { cfg.extensions.providers.dragonfly_enabled = parse_bool(val, false); }
+                } else if key == "endstone" {
+                    subsec = 108;
+                    if val.len > 0 { cfg.extensions.providers.endstone_enabled = parse_bool(val, false); }
+                } else if key == "levilamina" {
+                    subsec = 109;
+                    if val.len > 0 { cfg.extensions.providers.levilamina_enabled = parse_bool(val, false); }
+                } else if key == "bedrockAddons" {
+                    subsec = 110;
+                    if val.len > 0 { cfg.extensions.providers.bedrock_addons_enabled = parse_bool(val, false); }
+                } else if key == "javaDataPacks" {
+                    subsec = 111;
+                    if val.len > 0 { cfg.extensions.providers.java_data_packs_enabled = parse_bool(val, false); }
+                }
+            } else if indent > 4 && subsec >= 101 && subsec <= 111 && key == "enabled" {
+                if subsec == 101 { cfg.extensions.providers.native_enabled = parse_bool(val, false); }
+                else if subsec == 102 { cfg.extensions.providers.bukkit_enabled = parse_bool(val, false); }
+                else if subsec == 103 { cfg.extensions.providers.fabric_enabled = parse_bool(val, false); }
+                else if subsec == 104 { cfg.extensions.providers.forge_enabled = parse_bool(val, false); }
+                else if subsec == 105 { cfg.extensions.providers.nukkit_enabled = parse_bool(val, false); }
+                else if subsec == 106 { cfg.extensions.providers.pocketmine_enabled = parse_bool(val, false); }
+                else if subsec == 107 { cfg.extensions.providers.dragonfly_enabled = parse_bool(val, false); }
+                else if subsec == 108 { cfg.extensions.providers.endstone_enabled = parse_bool(val, false); }
+                else if subsec == 109 { cfg.extensions.providers.levilamina_enabled = parse_bool(val, false); }
+                else if subsec == 110 { cfg.extensions.providers.bedrock_addons_enabled = parse_bool(val, false); }
+                else if subsec == 111 { cfg.extensions.providers.java_data_packs_enabled = parse_bool(val, false); }
             }
         }
     }

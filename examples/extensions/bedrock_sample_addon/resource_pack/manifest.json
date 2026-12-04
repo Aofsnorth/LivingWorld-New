@@ -1,0 +1,18 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "LivingWorld Sample Add-On (RP)",
+    "description": "Reference Bedrock Resource Pack paired with the LivingWorld Sample Behavior Pack.",
+    "uuid": "7c9e4a20-8f1b-4c62-a3d5-112233445502",
+    "version": [1, 0, 0],
+    "min_engine_version": [1, 21, 50]
+  },
+  "modules": [
+    {
+      "description": "LivingWorld sample client resources module",
+      "type": "resources",
+      "uuid": "7c9e4a20-8f1b-4c62-a3d5-112233445521",
+      "version": [1, 0, 0]
+    }
+  ]
+}

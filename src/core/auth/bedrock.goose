@@ -1,17 +1,20 @@
-// Bedrock Edition 26.66 Login JWT & Certificate Chain Parsing (Protocol 2225).
-//
-// Public invariants:
-// - `parse_bedrock_login_payload_with_cape` resets `out_id` and `out_cd` before parsing, rejects
-//   `AuthenticationType == 1` (Guest) and truncated/negative LE32 frames without panicking.
-// - All extracted identity/client strings are bounded-copied into fixed inline buffers; base64url
-//   decoding caps `SkinData` at 524,288 bytes and `CapeData` at 131,072 bytes before decoding.
-// - Falls back to deterministic offline UUID v3 when identity is parsed without an explicit UUID.
+// Bedrock Edition 26.66 Login JWT & Certificate Chain Parsing & ES384 Verification (Protocol 2225).
+// Invariants: `parse_*` functions are structural/claim parsers ONLY (never crypto auth); callers needing
+// authenticity MUST call `verify_bedrock_*_es384` (`alg == "ES384"`, on-curve P-384 SPKI, 96B R||S sig).
+// `parse_bedrock_login_payload_with_cape` resets outputs, rejects Guest (`AuthenticationType == 1`) and
+// truncated/negative LE32 frames, caps SkinData (512 KiB) / CapeData (128 KiB), and falls back to offline UUID v3.
 namespace auth;
 
 import std;
 import json;
 import core.auth.crypto;
 import core.auth.types;
+
+const MAX_JWT_PART_LEN:   i64 = 2097152; // 2 MiB ceiling (covers ClientData with 512 KiB skin + 128 KiB cape)
+const MAX_JWT_HDR_LEN:    i64 = 16384;   // 16 KiB ceiling for JWT header / signature / identity JWT segments
+const MAX_CERT_CHAIN_LEN: i64 = 8;       // Bedrock chains have 1-3 links; cap at 8 to prevent chain-flood DoS
+const ES384_SIG_LEN:      i64 = 96;      // Raw R(48) || S(48) JWS ES384 signature length
+const P384_SPKI_DER_LEN:  i64 = 120;     // SubjectPublicKeyInfo DER length for uncompressed P-384 key
 
 fn read_le32(buf: const u8[:], off: i64) -> i32, bool {
     if off < 0 || off + 4 > buf.len { return 0, false; }
@@ -23,146 +26,244 @@ fn read_le32(buf: const u8[:], off: i64) -> i32, bool {
     return v as! i32, true;
 }
 
+// Split compact JWS into strictly 3 non-empty dot-separated parts (header.payload.signature).
 fn split_jwt_parts(jwt: const u8[:]) -> i64, i64, bool {
     var dot1: i64 = -1;
     var dot2: i64 = -1;
     for i in jwt.len {
         if jwt[i] == '.' {
             if dot1 < 0 { dot1 = i; }
-            else { dot2 = i; break; }
+            else if dot2 < 0 { dot2 = i; }
+            else { return -1, -1, false; }
         }
     }
-    if dot1 <= 0 || dot2 <= dot1 + 1 { return -1, -1, false; }
+    if dot1 <= 0 || dot2 <= dot1 + 1 || dot2 + 1 >= jwt.len { return -1, -1, false; }
     return dot1, dot2, true;
 }
 
 fn decode_jwt_part(part: const u8[:], out: u8[>..]&) -> bool {
-    if part.len == 0 { return false; }
-    return base64url_decode(part, out);
+    if part.len == 0 || part.len > MAX_JWT_PART_LEN { return false; }
+    let before = out.len;
+    if !base64url_decode(part, out) { return false; }
+    return out.len > before;
 }
 
-fn extract_json_string(raw_json: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
-    var buf: u8[>..] = [];
-    buf.append(raw_json);
-    var doc:     json::Node[>..] = [];
-    var decoded: u8[>..]         = [];
-    let root, _ = json::parse(buf, doc, decoded);
-    if root {
-        var kbuf: u8[>..] = [];
-        kbuf.append(key);
-        let s, ok = json::as_string(json::member(root, kbuf));
-        if ok && s.len > 0 {
-            out.append(s);
-            return true;
-        }
-    }
-    // Fallback substring scan for partial/nested JSON snippets (backwards compat).
-    var needle: u8[>..] = [];
-    format(needle, "\"", key, "\":\"");
-    if raw_json.len < needle.len { return false; }
-    var pos: i64 = -1;
-    var i:   i64 = 0;
-    while i + needle.len <= raw_json.len {
-        if raw_json[i..i + needle.len] == needle {
-            pos = i + needle.len;
-            break;
-        }
-        i++;
-    }
-    if pos < 0 { return false; }
-    var end = pos;
-    while end < raw_json.len && raw_json[end] != '"' { end++; }
-    if end <= pos { return false; }
-    out.append(raw_json[pos..end]);
+fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { return b + 32; }
+    return b;
+}
+
+fn is_alg_none(alg: const u8[:]) -> bool {
+    if alg.len != 4 { return false; }
+    return ascii_lower(alg[0]) == 'n'
+        && ascii_lower(alg[1]) == 'o'
+        && ascii_lower(alg[2]) == 'n'
+        && ascii_lower(alg[3]) == 'e';
+}
+
+// Validate compact JWS header Base64URL/JSON and `alg` (rejects empty/`"none"`); optionally extracts `x5u`.
+fn validate_jwt_header(hdr_part: const u8[:], require_es384: bool, out_x5u: u8[>..]&) -> bool {
+    if hdr_part.len == 0 || hdr_part.len > MAX_JWT_HDR_LEN { return false; }
+    var hdr_buf: u8[>..] = [];
+    if !decode_jwt_part(hdr_part, hdr_buf) { return false; }
+    var hdoc: json::Node[>..] = [];
+    var hdec: u8[>..]         = [];
+    let hroot, _ = json::parse(hdr_buf, hdoc, hdec);
+    guard hroot else { return false; }
+    let alg, ok_alg = json::as_string(json::member(hroot, "alg"));
+    if !ok_alg || alg.len == 0 || is_alg_none(alg) { return false; }
+    if require_es384 && alg != "ES384" { return false; }
+    let x5u, ok_x = json::as_string(json::member(hroot, "x5u"));
+    if ok_x && x5u.len > 0 { out_x5u.append(x5u); }
     return true;
 }
 
-// Parse Bedrock Xbox Live JWT (header.payload.signature) to extract displayName/xname and XUID/xid claims.
+// Structural check that JWS signature segment is bounded, non-empty Base64URL (not crypto verification).
+fn validate_jwt_sig_encoding(sig_part: const u8[:]) -> bool {
+    if sig_part.len == 0 || sig_part.len > MAX_JWT_HDR_LEN { return false; }
+    var sig_buf: u8[>..] = [];
+    return decode_jwt_part(sig_part, sig_buf);
+}
+
+// Decode a Base64-encoded X.509 SPKI DER P-384 public key into a validated 96-byte on-curve key.
+fn decode_p384_spki_b64(spki_b64: const u8[:], out_pub96: u8[>..]&) -> bool {
+    if spki_b64.len == 0 || spki_b64.len > 256 { return false; }
+    var der: u8[>..] = [];
+    if !decode_jwt_part(spki_b64, der) { return false; }
+    if der.len != P384_SPKI_DER_LEN { return false; }
+    return p384_spki_to_pub(der, out_pub96);
+}
+
+// Verify Bedrock ES384 JWS (`alg == "ES384"`, on-curve P-384 SPKI, 96B raw R||S sig over `hdr.pay`).
+fn verify_bedrock_jwt_es384(jwt: const u8[:], spki_b64: const u8[:]) -> bool {
+    let dot1, dot2, ok = split_jwt_parts(jwt);
+    if !ok { return false; }
+    var unused_x5u: u8[>..] = [];
+    if !validate_jwt_header(jwt[..dot1], true, unused_x5u) { return false; }
+    var pub96: u8[>..] = [];
+    if !decode_p384_spki_b64(spki_b64, pub96) { return false; }
+    var sig: u8[>..] = [];
+    if !decode_jwt_part(jwt[dot2 + 1..], sig) { return false; }
+    if sig.len != ES384_SIG_LEN { return false; }
+    return p384_verify_es384(pub96, jwt[..dot2], sig);
+}
+
+// Verify Bedrock certificate `chain` (1..MAX_CERT_CHAIN_LEN ES384 links, x5u continuity, optional trusted root)
+// and append the final leaf `identityPublicKey` (Base64 SPKI) into `out_leaf_pub_b64`.
+fn verify_bedrock_certificate_chain_es384(
+    chain_node:            json::Node?,
+    trusted_root_spki_b64: const u8[:],
+    out_leaf_pub_b64:      u8[>..]&,
+) -> bool {
+    guard chain_node else { return false; }
+    var prev_ipk:     u8[..192] = "";
+    var link_count:   i64       = 0;
+    var matched_root: bool      = (trusted_root_spki_b64.len == 0);
+    var cur = chain_node.first;
+    while cur {
+        if link_count >= MAX_CERT_CHAIN_LEN { return false; }
+        let jwt_s, ok_s = json::as_string(cur);
+        if !ok_s || jwt_s.len == 0 { return false; }
+        let dot1, dot2, ok_jwt = split_jwt_parts(jwt_s);
+        if !ok_jwt { return false; }
+
+        var hdr_x5u: u8[>..] = [];
+        if !validate_jwt_header(jwt_s[..dot1], true, hdr_x5u) { return false; }
+        if hdr_x5u.len == 0 { return false; }
+
+        if link_count > 0 && hdr_x5u != prev_ipk { return false; }
+        if !verify_bedrock_jwt_es384(jwt_s, hdr_x5u) { return false; }
+        if trusted_root_spki_b64.len > 0 && hdr_x5u == trusted_root_spki_b64 {
+            matched_root = true;
+        }
+
+        var pay_buf: u8[>..] = [];
+        if !decode_jwt_part(jwt_s[dot1 + 1..dot2], pay_buf) { return false; }
+        var pdoc: json::Node[>..] = [];
+        var pdec: u8[>..]         = [];
+        let proot, _ = json::parse(pay_buf, pdoc, pdec);
+        guard proot else { return false; }
+
+        let ipk, ok_ipk = json::as_string(json::member(proot, "identityPublicKey"));
+        if !ok_ipk || ipk.len == 0 || ipk.len > 192 { return false; }
+        var ipk_pub_check: u8[>..] = [];
+        if !decode_p384_spki_b64(ipk, ipk_pub_check) { return false; }
+
+        copy_s192(prev_ipk, ipk);
+        link_count++;
+        cur .= cur.next;
+    }
+    if link_count == 0 || prev_ipk.len == 0 || !matched_root { return false; }
+    out_leaf_pub_b64.append(prev_ipk);
+    return true;
+}
+
+// Cryptographically verify a Bedrock ClientData RawToken JWT with the verified client leaf P-384 key.
+fn verify_bedrock_client_data_es384(raw_token: const u8[:], client_pub_spki_b64: const u8[:]) -> bool {
+    return verify_bedrock_jwt_es384(raw_token, client_pub_spki_b64);
+}
+
+// Unverified structural parser for Bedrock Xbox Live / OIDC JWT (displayName/xname, XUID/xid).
 fn parse_bedrock_jwt_identity(jwt: const u8[:], out_display_name: u8[>..]&, out_xuid: u8[>..]&) -> bool {
     let dot1, dot2, ok = split_jwt_parts(jwt);
     if !ok { return false; }
+    var unused_x5u: u8[>..] = [];
+    if !validate_jwt_header(jwt[..dot1], false, unused_x5u) { return false; }
+    if !validate_jwt_sig_encoding(jwt[dot2 + 1..]) { return false; }
+    if dot2 - (dot1 + 1) > MAX_JWT_HDR_LEN { return false; }
+
     var payload_json: u8[>..] = [];
     if !decode_jwt_part(jwt[dot1 + 1..dot2], payload_json) { return false; }
 
     var doc:     json::Node[>..] = [];
     var decoded: u8[>..]         = [];
     let root, _ = json::parse(payload_json, doc, decoded);
-    if root {
-        // Modern 1.26.x OIDC claims (xname, xid)
-        let xname, has_xname = json::as_string(json::member(root, "xname"));
-        if has_xname && xname.len > 0 {
-            out_display_name.append(xname);
-            let xid, has_xid = json::as_string(json::member(root, "xid"));
-            if has_xid { out_xuid.append(xid); }
-            return true;
-        }
-        // Flat top-level displayName / XUID
-        let flat_dn, has_flat = json::as_string(json::member(root, "displayName"));
-        if has_flat && flat_dn.len > 0 {
-            out_display_name.append(flat_dn);
-            let x, has_x = json::as_string(json::member(root, "XUID"));
-            if has_x { out_xuid.append(x); }
+    guard root else { return false; }
+
+    // Modern 1.26.x OIDC claims (xname, xid)
+    let xname, has_xname = json::as_string(json::member(root, "xname"));
+    if has_xname && xname.len > 0 {
+        out_display_name.append(xname);
+        let xid, has_xid = json::as_string(json::member(root, "xid"));
+        if has_xid { out_xuid.append(xid); }
+        return true;
+    }
+    // Flat top-level displayName / XUID
+    let flat_dn, has_flat = json::as_string(json::member(root, "displayName"));
+    if has_flat && flat_dn.len > 0 {
+        out_display_name.append(flat_dn);
+        let x, has_x = json::as_string(json::member(root, "XUID"));
+        if has_x { out_xuid.append(x); }
+        return true;
+    }
+    // Nested legacy extraData.{displayName, XUID}
+    let extra = json::member(root, "extraData");
+    if extra {
+        let edn, has_edn = json::as_string(json::member(extra, "displayName"));
+        if has_edn && edn.len > 0 {
+            out_display_name.append(edn);
+            let ex, has_ex = json::as_string(json::member(extra, "XUID"));
+            if has_ex { out_xuid.append(ex); }
             return true;
         }
     }
-    let ok1 = extract_json_string(payload_json, "displayName", out_display_name);
-    let _ = extract_json_string(payload_json, "XUID", out_xuid);
-    return ok1;
+    return false;
 }
 
+// Unverified structural parser for Bedrock certificate `chain` JSON array (call verify_* for crypto auth).
 fn parse_certificate_chain_array(chain_node: json::Node?, out_id: BedrockIdentityData&, merge_title_only: bool) -> bool {
     guard chain_node else { return false; }
     var found = false;
+    var count: i64 = 0;
     var cur = chain_node.first;
     while cur {
+        if count >= MAX_CERT_CHAIN_LEN { return false; }
         let jwt_s, ok_s = json::as_string(cur);
-        if ok_s && jwt_s.len > 0 {
-            let dot1, dot2, ok_jwt = split_jwt_parts(jwt_s);
-            if ok_jwt {
-                if !merge_title_only && out_id.client_pub_b64.len == 0 {
-                    var hdr_buf: u8[>..] = [];
-                    if decode_jwt_part(jwt_s[..dot1], hdr_buf) {
-                        var hdoc: json::Node[>..] = [];
-                        var hdec: u8[>..]         = [];
-                        let hroot, _ = json::parse(hdr_buf, hdoc, hdec);
-                        let x5u, ok_x = json::as_string(json::member(hroot, "x5u"));
-                        if ok_x && x5u.len > 0 { copy_s192(out_id.client_pub_b64, x5u); }
-                    }
+        if !ok_s || jwt_s.len == 0 { return false; }
+        let dot1, dot2, ok_jwt = split_jwt_parts(jwt_s);
+        if !ok_jwt { return false; }
+
+        var hdr_x5u: u8[>..] = [];
+        if !validate_jwt_header(jwt_s[..dot1], false, hdr_x5u) { return false; }
+        if !validate_jwt_sig_encoding(jwt_s[dot2 + 1..]) { return false; }
+        if dot2 - (dot1 + 1) > MAX_JWT_HDR_LEN { return false; }
+
+        if !merge_title_only && out_id.client_pub_b64.len == 0 && hdr_x5u.len > 0 {
+            copy_s192(out_id.client_pub_b64, hdr_x5u);
+        }
+
+        var pay_buf: u8[>..] = [];
+        if !decode_jwt_part(jwt_s[dot1 + 1..dot2], pay_buf) { return false; }
+        var pdoc: json::Node[>..] = [];
+        var pdec: u8[>..]         = [];
+        let proot, _ = json::parse(pay_buf, pdoc, pdec);
+        guard proot else { return false; }
+
+        if !merge_title_only {
+            let ipk, ok_ipk = json::as_string(json::member(proot, "identityPublicKey"));
+            if ok_ipk && ipk.len > 0 { copy_s192(out_id.client_pub_b64, ipk); }
+        }
+        let extra = json::member(proot, "extraData");
+        if extra {
+            let tid, ok_tid = json::as_string(json::member(extra, "titleId"));
+            let xuid, ok_x = json::as_string(json::member(extra, "XUID"));
+            if merge_title_only {
+                if ok_tid && tid.len > 0 && (!ok_x || xuid == out_id.xuid) {
+                    copy_s24(out_id.title_id, tid);
                 }
-                var pay_buf: u8[>..] = [];
-                if decode_jwt_part(jwt_s[dot1 + 1..dot2], pay_buf) {
-                    var pdoc: json::Node[>..] = [];
-                    var pdec: u8[>..]         = [];
-                    let proot, _ = json::parse(pay_buf, pdoc, pdec);
-                    if proot {
-                        if !merge_title_only {
-                            let ipk, ok_ipk = json::as_string(json::member(proot, "identityPublicKey"));
-                            if ok_ipk && ipk.len > 0 { copy_s192(out_id.client_pub_b64, ipk); }
-                        }
-                        let extra = json::member(proot, "extraData");
-                        if extra {
-                            let tid, ok_tid = json::as_string(json::member(extra, "titleId"));
-                            let xuid, ok_x = json::as_string(json::member(extra, "XUID"));
-                            if merge_title_only {
-                                if ok_tid && tid.len > 0 && (!ok_x || xuid == out_id.xuid) {
-                                    copy_s24(out_id.title_id, tid);
-                                }
-                            } else {
-                                let dn, ok_dn = json::as_string(json::member(extra, "displayName"));
-                                let idu, ok_idu = json::as_string(json::member(extra, "identity"));
-                                if ok_dn && dn.len > 0 {
-                                    copy_s32(out_id.display_name, dn);
-                                    found = true;
-                                }
-                                if ok_idu && idu.len > 0 { copy_s40(out_id.identity_uuid, idu); }
-                                if ok_x && xuid.len > 0 { copy_s32(out_id.xuid, xuid); }
-                                if ok_tid && tid.len > 0 { copy_s24(out_id.title_id, tid); }
-                            }
-                        }
-                    }
+            } else {
+                let dn, ok_dn = json::as_string(json::member(extra, "displayName"));
+                let idu, ok_idu = json::as_string(json::member(extra, "identity"));
+                if ok_dn && dn.len > 0 {
+                    copy_s32(out_id.display_name, dn);
+                    found = true;
                 }
+                if ok_idu && idu.len > 0 { copy_s40(out_id.identity_uuid, idu); }
+                if ok_x && xuid.len > 0 { copy_s32(out_id.xuid, xuid); }
+                if ok_tid && tid.len > 0 { copy_s24(out_id.title_id, tid); }
             }
         }
+        count++;
         cur .= cur.next;
     }
     return found;
@@ -176,6 +277,9 @@ fn parse_bedrock_client_data_jwt(
 ) -> bool {
     let dot1, dot2, ok = split_jwt_parts(raw_token);
     if !ok { return false; }
+    var unused_x5u: u8[>..] = [];
+    if !validate_jwt_header(raw_token[..dot1], false, unused_x5u) { return false; }
+    if !validate_jwt_sig_encoding(raw_token[dot2 + 1..]) { return false; }
     var pay: u8[>..] = [];
     if !decode_jwt_part(raw_token[dot1 + 1..dot2], pay) { return false; }
 
@@ -284,7 +388,12 @@ fn parse_bedrock_login_payload_with_cape(
     let tok_s, ok_tok = json::as_string(json::member(root, "Token"));
     if ok_tok && tok_s.len > 0 {
         let dot1, dot2, ok_jwt = split_jwt_parts(tok_s);
-        if ok_jwt {
+        var tok_x5u: u8[>..] = [];
+        if ok_jwt
+            && validate_jwt_header(tok_s[..dot1], false, tok_x5u)
+            && validate_jwt_sig_encoding(tok_s[dot2 + 1..])
+            && dot2 - (dot1 + 1) <= MAX_JWT_HDR_LEN
+        {
             var pay: u8[>..] = [];
             if decode_jwt_part(tok_s[dot1 + 1..dot2], pay) {
                 var tdoc: json::Node[>..] = [];
@@ -326,9 +435,11 @@ fn parse_bedrock_login_payload_with_cape(
         var cdoc: json::Node[>..] = [];
         var cdec: u8[>..]         = [];
         let croot, _ = json::parse(cbuf, cdoc, cdec);
-        let chain_arr = json::member(croot, "chain");
-        if parse_certificate_chain_array(chain_arr, out_id, got_identity) {
-            got_identity = true;
+        if croot {
+            let chain_arr = json::member(croot, "chain");
+            if parse_certificate_chain_array(chain_arr, out_id, got_identity) {
+                got_identity = true;
+            }
         }
     } else {
         let cert_obj = json::member(root, "Certificate");

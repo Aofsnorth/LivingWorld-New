@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "quilt_loader": {
+    "group": "dev.livingworld.examples",
+    "id": "lw_quilt_sample",
+    "version": "1.0.0",
+    "metadata": {
+      "name": "LivingWorld Quilt Sample Mod",
+      "description": "Reference M6 Quilt mod demonstrating ABI v1 handshake, mixin gate, onInitialize/onInitializeServer lifecycle, and custom registry sync."
+    },
+    "intermediate_mappings": "net.fabricmc:intermediary",
+    "entrypoints": {
+      "init": [
+        "dev.livingworld.quilt.LwQuiltSampleMod"
+      ]
+    },
+    "depends": [
+      { "id": "quilt_loader", "versions": ">=0.26.0" },
+      { "id": "minecraft", "versions": ">=1.21" }
+    ]
+  }
+}

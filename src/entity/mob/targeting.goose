@@ -13,6 +13,8 @@ import entity.mob.registry;
 import entity.mob.lifecycle;
 import entity.mob.physics;
 import entity.mob.movement;
+import entity.mob.hostile_a;
+import entity.mob.hostile_b;
 
 // --- Target Acquisition Goals (TargetSelector) ---
 
@@ -44,9 +46,7 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
         let p .= pmgr.players[i];
         if !is_valid_combat_target(p) { continue; }
         let helm = p.inventory[player::SLOT_HELMET];
-        if !item::is_empty(helm) && pumpkin_id != 0 && helm.item_id == pumpkin_id {
-            continue;
-        }
+        let wearing_pumpkin = !item::is_empty(helm) && pumpkin_id != 0 && helm.item_id == pumpkin_id;
         let ex = p.x;
         let ey = p.y + 1.6;
         let ez = p.z;
@@ -62,8 +62,9 @@ fn find_staring_player(m: MobEntity&, w: world::World&, pmgr: player::Manager&) 
         let ly = -sin(pitch_r);
         let lz = cos(yaw_r) * cos(pitch_r);
         let dot = (dx * lx + dy * ly + dz * lz) / dist;
-        if dot <= (1.0 - 0.025 / dist) { continue; }
-        if !has_line_of_sight(w, ex, ey, ez, hx, hy, hz) { continue; }
+        if !enderman_is_stared_at(wearing_pumpkin, dot, dist, has_line_of_sight(w, ex, ey, ez, hx, hy, hz)) {
+            continue;
+        }
         best_idx = i;
         best_dist_sq = dist_sq;
     }
@@ -174,9 +175,12 @@ fn run_target_selector(m: MobEntity&, def: MobDef, w: world::World&, pmgr: playe
 
     // Priority 2c: NearestAttackableTargetGoal (with Spider daylight neutrality & Piglin gold neutrality)
     if def.hostile || (def.neutral && m.provoked) {
-        if is_spider_bright_daylight(m, def, w, is_day) && !m.provoked {
-            m.target_entity_id = -1;
-            return -1;
+        if def.aggressive_at_night {
+            let sp_light: i32 = if is_spider_bright_daylight(m, def, w, is_day) { 15 } else { 0 };
+            if !is_spider_hostile(sp_light, m.provoked) {
+                m.target_entity_id = -1;
+                return -1;
+            }
         }
         if def.aggressive_unless_gold && (m.baby || m.admiring_gold) && !m.provoked {
             m.target_entity_id = -1;
@@ -317,8 +321,32 @@ fn enqueue_ranged_shot(s: Store&, idx: i64, def: MobDef, target_p: player::Playe
         eff_id = player::EFFECT_POISON;
         eff_ticks = 100;
     } else if def.ranged_proj_kind == RANGED_SPLASH_POTION {
-        eff_id = player::EFFECT_POISON;
-        eff_ticks = 160;
+        var wr = rng { ((m.entity_id as u64) * 2654435761) ^ ((m.ai_tick as u64) + 1) };
+        let pot = witch_choose_attack_potion(
+            dx * dx + dz * dz,
+            target_p.health,
+            player::has_effect(target_p, player::EFFECT_SLOWNESS),
+            player::has_effect(target_p, player::EFFECT_POISON),
+            player::has_effect(target_p, player::EFFECT_WEAKNESS),
+            wr,
+        );
+        if pot == WitchPotionKind.Slowness {
+            eff_id = player::EFFECT_SLOWNESS;
+            eff_ticks = 1800;
+            dmg = 0.0;
+        } else if pot == WitchPotionKind.Poison {
+            eff_id = player::EFFECT_POISON;
+            eff_ticks = 900;
+            dmg = 0.0;
+        } else if pot == WitchPotionKind.Weakness {
+            eff_id = player::EFFECT_WEAKNESS;
+            eff_ticks = 1800;
+            dmg = 0.0;
+        } else {
+            eff_id = player::EFFECT_INSTANT_DAMAGE;
+            eff_ticks = 1;
+            dmg = 6.0;
+        }
     }
 
     s.pending_projectiles.push(QueuedProjectile {

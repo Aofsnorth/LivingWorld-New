@@ -17,6 +17,8 @@ import lw.protocol.java.damage_trace;
 import lw.plugin.plugin;
 import lw.server.server;
 
+extern fn exit_process(code: i32) = "exit";
+
 fn main() {
     let argv = args();
     var config_path: u8[..128] = "config/config.yml";
@@ -26,6 +28,10 @@ fn main() {
     var bench_metrics = false;
     var bench_profile = false;
     var max_ticks: i64 = 0;
+    var cli_mode_set = false;
+    var cli_mode:     u8       = config::SERVER_MODE_CROSSPLAY;
+    var cli_mode_raw: u8[..64] = "";
+    var cli_mode_missing = false;
 
     var i: i64 = 1;
     while i < argv.len {
@@ -52,12 +58,45 @@ fn main() {
         } else if a == "--ticks" && i + 1 < argv.len {
             i++;
             max_ticks = config::parse_i64(argv[i], 0);
+        } else if a == "--mode" {
+            if i + 1 < argv.len {
+                i++;
+                cli_mode_set = true;
+                cli_mode = config::parse_server_mode(argv[i]);
+                cli_mode_raw.clear();
+                let m = argv[i];
+                let n = if m.len < 64 { m.len } else { 64 };
+                for k in n { cli_mode_raw.push(m[k]); }
+            } else {
+                cli_mode_missing = true;
+            }
+        } else if a.len >= 7 && a[..7] == "--mode=" {
+            cli_mode_set = true;
+            let val = a[7..];
+            cli_mode = config::parse_server_mode(val);
+            cli_mode_raw.clear();
+            let n = if val.len < 64 { val.len } else { 64 };
+            for k in n { cli_mode_raw.push(val[k]); }
         }
         i++;
     }
 
     if show_version {
         version::print_version_matrix(lw::LW_APP_VERSION, lw::LW_BUILD_DATE);
+        return;
+    }
+    if cli_mode_missing {
+        logging::err("Server", "missing value for --mode (expected: java, bedrock, or crossplay)");
+        flush_stdout();
+        exit_process(1);
+        return;
+    }
+    if cli_mode_set && cli_mode == config::SERVER_MODE_INVALID {
+        var emsg: u8[>..] = [];
+        format(emsg, "invalid --mode value '", cli_mode_raw, "' (expected: java, bedrock, or crossplay)");
+        logging::err("Server", emsg);
+        flush_stdout();
+        exit_process(1);
         return;
     }
 
@@ -84,6 +123,16 @@ fn main() {
         logging::warn("Server", "failed to load or generate config file, using built-in defaults");
     }
     cfg.java.debug_chunks = debug_chunks;
+    if cli_mode_set {
+        cfg.server_mode = cli_mode;
+    }
+    if cfg.server_mode == config::SERVER_MODE_INVALID {
+        logging::tui_active = false;
+        logging::err("Server", "invalid serverMode in configuration (expected: java, bedrock, or crossplay)");
+        flush_stdout();
+        exit_process(1);
+        return;
+    }
 
     var rt = server::Runtime {};
     var w = world::World {};

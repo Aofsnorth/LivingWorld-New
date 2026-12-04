@@ -1,5 +1,6 @@
 serverName: LivingWorld Server
 motd: LivingWorld Server
+serverMode: crossplay # crossplay | java | bedrock
 pluginsDir: ""
 
 # Default gamemode assigned to brand-new players on first join. 0=survival,
@@ -77,3 +78,32 @@ resourcePacks:
   autoDiscover: true
   javaHttpPort: 25567
   entries:
+
+# Extension & plugin providers (all default-off; enable selectively)
+extensions:
+  enabled: false
+  autoDiscover: true
+  directory: "extensions"
+  providers:
+    native:
+      enabled: false
+    bukkit:
+      enabled: false
+    fabric:
+      enabled: false
+    forge:
+      enabled: false
+    nukkit:
+      enabled: false
+    pocketmine:
+      enabled: false
+    dragonfly:
+      enabled: false
+    endstone:
+      enabled: false
+    levilamina:
+      enabled: false
+    bedrockAddons:
+      enabled: false
+    javaDataPacks:
+      enabled: false

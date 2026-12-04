@@ -427,3 +427,60 @@ Raw local captures: `.cache/damage-vanilla.json`, `.cache/damage-vanilla-clean.j
 - [ ] Phase 5: profile-driven optimization, all same-hardware vanilla performance budgets, one-hour flat-RSS soak, final verification and smoke tests.
 
 Prior parity percentages, static coverage references, spec checks and existing unit tests are evidence of limited scope, not proof of full parity. No phase acceptance criterion is waived.
+
+## 2026-12-04 — Waves 1–3: Crossplay Fixes & Universal Extension Architecture (M0–M4, M10)
+
+- [x] **M0 Audit, Matrix & ADR**: Documented Hexagonal Universal Extension Architecture in `docs/adr/ADR-extension-architecture.md` (leaf `src/plugin/` DAG preservation, orthogonal `serverMode` vs. `extensions.providers.*`, native Goose data-driven engines vs. supervised IPC sidecar hosts, default-off zero overhead, and default-deny capability model) and added `tools/difftest/extension_conformance.py` for isolated server-mode listener conformance checks.
+- [x] **M1 Independent Server Modes**: Decoupled `serverMode` (`java` | `bedrock` | `crossplay`) listener binding from extension provider configuration and registered `tests/test_server_modes.goose` in `tools/cli/run_ci.py`.
+- [x] **M2 Universal Extension Core & C99 Bridge**: Established Hexagonal extension ports/adapters under `src/plugin/` with C99 IPC bridge scaffolding, default-off fast path, and capability guards; registered `tests/test_extension_core.goose` in `tools/cli/run_ci.py`.
+- [x] **Crossplay Fixes (#3 & #4)**: Replaced tick-rate-dependent NetherNet HTTP `idle_ticks` with wall-clock `last_active_ns` / `NN_HTTP_IDLE_TIMEOUT_NS` (10s) and `has_active_nethernet_activity()`, and added Async Java Skin Fetch (Crossplay Fix #4) to keep skin resolution off the synchronous tick path.
+- [x] **M3/M4 Foundations & CI Wiring**: Landed initial native Goose Java Data Pack (M3) and Bedrock Add-on (M4) foundations and registered `tests/test_m3_m4_ecosystems.goose` in `STANDALONE_GOOSE_TESTS` (`tools/cli/run_ci.py`). Full `run_ci.py` execution and live conformance runs remain pending final integration verification.
+
+## 2026-12-04 — Waves 4–5: Multi-Ecosystem Compat (M5–M8), Deep Runtimes & Security/Conformance (M9–M10)
+
+- [x] **Wave 4 (M5–M8 Multi-Ecosystem Compatibility)**: Added leaf-package compatibility layers in `src/plugin/` preserving zero cross-layer `src/` imports and zero-heap value types: `pmmp_compat.goose` (M5 PocketMine-MP API 5.x `plugin.yml`, Phar `__HALT_COMPILER();` stub check, `PROVIDER_POCKETMINE` manifest translator, 17-event mapper; 285 lines, `goose check` PASS with 0 warnings), `fabric_quilt_compat.goose`, `forge_neoforge_compat.goose`, `nukkit_compat.goose`, `bedrock_hosts_compat.goose`, `coexistence.goose`, and `cross_edition.goose`.
+- [x] **Wave 5 (Deep Runtimes, `/extensions`, Endstone Host)**: Extended deep runtime integration, Endstone sidecar host support, and the `/extensions` operator inspection command for live extension state and capability visibility.
+- [x] **Wave 5 (M9 Security & M10 Conformance Docs)**: Published `docs/SECURITY_EXTENSION_MODEL.md` codifying the fail-closed capability model (`src/plugin/security.goose`), threat boundaries, SHA-256 supply-chain verification, relative path-traversal guards, sidecar process isolation, 3-failure/30s circuit breaker, and 2ms tick-budget SLA alongside `tools/difftest/extension_conformance.py`. Full `python -X utf8 tools/cli/run_ci.py` and live multi-mode conformance runs remain pending final integration gate execution.
+
+## 2026-12-04 — Wave 6: Build, E2E Fixtures, Native Bridge, Persistence/Telemetry & Operator Guide (M9–M10)
+
+- [x] **Wave 6 Verified Build & Test Evidence**:
+  - `livingworld.exe` (7.4 MB) build PASS.
+  - `crossplay_e2e_fixture.py` 5/5 PASS.
+  - Native C99 `test_lw_ext_bridge.c` 4/4 PASS.
+  - `test_datapack_script_pack.goose` 68/68 PASS.
+  - Sidecar hosts `mod_host.py` & `bedrock_host.py` PASS.
+  - Extension module size compliance: 31/31 files `LOC <= 500`.
+- [x] **Wave 6 Runtime & Operator Additions**: Added `src/plugin/persistence.goose`, `src/plugin/telemetry.goose`, and `docs/OPERATOR_EXTENSION_GUIDE.md`.
+- [x] **Extension Documentation Suite** (`docs/INDEX.md` not present in repository):
+  - `docs/research/EXTENSION_ECOSYSTEM_MATRIX.md`
+  - `docs/adr/ADR-extension-architecture.md`
+  - `docs/SDK_REFERENCE.md`
+  - `docs/SECURITY_EXTENSION_MODEL.md`
+  - `docs/OPERATOR_EXTENSION_GUIDE.md`
+
+## 2026-12-04 — Wave 7: Live 3-Mode Smoke, Telemetry/Persistence Wiring, Reference Examples & Compatibility Matrix (M1, M2, M9, M10)
+
+- [x] **M1 Live Binary 3-Mode Smoke Test**: Added `tools/difftest/server_mode_smoke.py` (245 LOC, Python stdlib only) and verified `python tools/difftest/server_mode_smoke.py --lw-bin D:/LivingWorld-New/livingworld.exe` — **4/4 PASS** (`mode_invalid`, `mode_java`, `mode_bedrock`, `mode_crossplay`) with clean `stdin_stop` shutdown (`rc=0`); documented caveat that `--mode invalid` fails closed without binding listeners but currently exits `rc=0` from void `fn main()`.
+- [x] **M2/M9 Telemetry, Persistence & `/extensions metrics`**: Wired telemetry and persistence in `src/server/extension_host.goose`, added `/extensions metrics` subcommand in `src/command/ext_commands.goose`, and added `tests/test_persistence_telemetry.goose`.
+- [x] **Runnable Extension Reference Examples**: Added sample packages under `examples/extensions/`: `native_hello_ext/`, `java_sample_datapack/`, `bedrock_sample_addon/`, `bukkit_sample_plugin/`, and `endstone_sample_plugin/`.
+- [x] **M10 CI, Conformance & Compatibility Matrix**: Registered Wave 6–7 suites in `tools/cli/run_ci.py` and `tools/difftest/extension_conformance.py`, and published `docs/COMPATIBILITY_MATRIX.md` summarizing M0–M10 ecosystem coverage, exact modules/hosts/tests/examples, and known caveats.
+
+## 2026-12-04 — Wave 8: Fail-Closed CLI Exit, Discovery/Sponge-Folia Modules, Fuzzing & Overhead Bench (M1, M2, M6, M9, M10)
+
+- [x] **M1 Fail-Closed `--mode invalid` Exit Code**: Updated `livingworld.goose` to call `exit_process(1)` on invalid/missing `--mode` flags so CLI validation exits non-zero without binding listeners.
+- [x] **M2/M3/M8 Extension Modules**: Added `src/plugin/discovery.goose` and `src/plugin/sponge_folia_compat.goose` (preserving leaf-package Hard DAG invariants and `LOC <= 500`).
+- [x] **M6/M5 Reference Examples**: Added `examples/extensions/fabric_sample_mod/` alongside `examples/extensions/endstone_sample_plugin/`.
+- [x] **M9/M10 Fuzzing, Overhead Benchmark & Matrix Sync**: Added `tests/test_parser_fuzz.goose` and `tools/bench/extension_overhead_bench.py` (554k frames/s ABI v1 IPC throughput), and synced `docs/COMPATIBILITY_MATRIX.md` with Wave 8 evidence.
+
+## 2026-12-04 — Wave 9: Event Bus, Discovery/Sponge-Folia Suite, Sample Plugins & Rebuilt Binary Verification (M1, M2, M5, M6, M10)
+
+- [x] **Live Binary Rebuild & Verification**: Rebuilt `livingworld.exe` (7.42 MB) PASS; verified `tools/difftest/server_mode_smoke.py` **4/4 PASS** (including `rc=1` fail-closed exit on `--mode invalid`) and `tools/difftest/crossplay_e2e_fixture.py` **5/5 PASS**.
+- [x] **M2 Event Bus & Discovery/Sponge-Folia Tests**: Added `src/plugin/event_bus.goose` (27 leaf modules under `src/plugin/`) and verified `tests/test_discovery_sponge_folia.goose` **80/80 PASS**.
+- [x] **Additional Runnable Reference Examples**: Added `examples/extensions/sponge_sample_plugin/`, `examples/extensions/forge_sample_mod/`, and `examples/extensions/nukkit_sample_plugin/`, and synced `docs/COMPATIBILITY_MATRIX.md` with Wave 9 evidence.
+
+## 2026-12-04 — Wave 10: Reload/Resource-Pack Modules, Event Bus Suite, Discovery Fix & Conformance Pass (M2, M5, M6, M7, M10)
+
+- [x] **M2/M7 Leaf Modules & Discovery Fix**: Fixed `discovery_detect_provider` in `src/plugin/discovery.goose`, added `src/plugin/reload_manager.goose` and `src/plugin/resource_pack_host.goose` (bringing `src/plugin/` to 29 leaf modules with zero cross-layer `src/` imports and `LOC <= 500`), and verified `tests/test_event_bus.goose` **44/44 PASS**.
+- [x] **M5/M6 Reference Examples**: Added `examples/extensions/pmmp_sample_plugin/`, `examples/extensions/quilt_sample_mod/`, and `examples/extensions/dragonfly_levilamina_sample/`.
+- [x] **M10 Quick Conformance & Matrix Sync**: Verified `python tools/difftest/extension_conformance.py --quick` **19/19 PASS** and synced `docs/COMPATIBILITY_MATRIX.md` with Wave 10 modules, tests, and sample coverage.

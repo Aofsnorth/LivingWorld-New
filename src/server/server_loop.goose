@@ -2,6 +2,7 @@
 namespace server;
 
 import std;
+import core.config;
 import gameplay.permission;
 import gameplay.container;
 import gameplay.anticheat;
@@ -33,27 +34,33 @@ fn tick_once(
     if rt.bench_profile { rt.profile_ns = [0; 6]; }
     if java_proto::g_damage_trace_enabled { java_proto::g_damage_trace_tick = rt.ticks_executed + 1; }
 
-    // Phase 0: Flush deferred contact/air/motion/vitals queues and poll network adapters.
-    if java_srv.pending_contact_metadata.len > 0 || java_srv.pending_fire_flags.len > 0 {
-        java_proto::flush_contact_metadata(java_srv);
-    }
-    if java_srv.pending_air_metadata.len > 0 {
-        java_proto::flush_player_air_metadata(java_srv);
-    }
-    if java_srv.pending_motion.len > 0 {
-        java_proto::flush_player_motion(java_srv);
-    }
-    if java_srv.pending_melee_vitals.len > 0 {
-        java_proto::flush_player_melee_vitals(java_srv);
-    }
+    let java_on = config::java_enabled(rt.cfg);
+    let bedrock_on = config::bedrock_enabled(rt.cfg);
+    let crossplay_on = java_on && bedrock_on;
 
-    java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
-    if resourcepack::g_pack_http_fd >= 0 {
-        resourcepack::poll_pack_http();
+    // Phase 0: Flush deferred contact/air/motion/vitals queues and poll network adapters.
+    if java_on {
+        if java_srv.pending_contact_metadata.len > 0 || java_srv.pending_fire_flags.len > 0 {
+            java_proto::flush_contact_metadata(java_srv);
+        }
+        if java_srv.pending_air_metadata.len > 0 {
+            java_proto::flush_player_air_metadata(java_srv);
+        }
+        if java_srv.pending_motion.len > 0 {
+            java_proto::flush_player_motion(java_srv);
+        }
+        if java_srv.pending_melee_vitals.len > 0 {
+            java_proto::flush_player_melee_vitals(java_srv);
+        }
+
+        java_proto::poll(java_srv, w, players, perms, drop_store, mobs, containers);
+        if resourcepack::g_pack_http_fd >= 0 {
+            resourcepack::poll_pack_http();
+        }
     }
-    if rt.bedrock_srv.udp_fd >= 0 {
+    if bedrock_on && rt.bedrock_srv.udp_fd >= 0 {
         bedrock_proto::begin_chunk_tick(rt.bedrock_srv);
-        if rt.bedrock_srv.peers.len > 0 || (rt.ticks_executed % BEDROCK_IDLE_POLL_PERIOD) == 0 {
+        if rt.bedrock_srv.peers.len > 0 || bedrock_proto::has_active_nethernet_activity() || (rt.ticks_executed % BEDROCK_IDLE_POLL_PERIOD) == 0 {
             bedrock_proto::poll(rt.bedrock_srv, w, players, perms, drop_store, mobs, containers);
         } else {
             bedrock_proto::poll_nethernet_http(rt.bedrock_srv, players);
@@ -64,7 +71,9 @@ fn tick_once(
     if players.players.len > 0 {
         tick_command_instant_health(java_srv, players, true);
     }
-    let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
+    if crossplay_on {
+        let _ = crossplay::flush_cross_edition_events(java_srv, rt.bedrock_srv);
+    }
     let online_cnt, has_bedrock_player, has_pending_combat = scan_player_presence(players);
     rt.last_online_count = online_cnt;
     let has_online = online_cnt > 0;
@@ -72,7 +81,7 @@ fn tick_once(
         if has_pending_combat {
             crossplay::sync_player_combat(java_srv, rt.bedrock_srv, players, w.age as! u64);
         }
-        if rt.bedrock_srv.peers.len > 0 {
+        if bedrock_on && rt.bedrock_srv.peers.len > 0 {
             bedrock_proto::sync_cooldown_hud(rt.bedrock_srv, players, mobs, w);
         }
         if drop_store.has_new_drops {
@@ -119,7 +128,7 @@ fn tick_once(
         if g_cracks.entries.len > 0 {
             crack::tick(g_cracks);
         }
-        if has_online && rt.bedrock_srv.peers.len > 0 {
+        if bedrock_on && has_online && rt.bedrock_srv.peers.len > 0 {
             for pi in rt.bedrock_srv.peers.len {
                 if rt.bedrock_srv.peers[pi].active && rt.bedrock_srv.peers[pi].spawned {
                     let _ = bedrock_proto::tick_bedrock_portal_transition(rt.bedrock_srv, pi, w, players);
@@ -161,7 +170,7 @@ fn tick_once(
     rt.ticks_executed++;
 
     if has_online {
-        if rt.bedrock_srv.peers.len > 0 || has_bedrock_player {
+        if crossplay_on && (rt.bedrock_srv.peers.len > 0 || has_bedrock_player) {
             crossplay::sync_player_positions(java_srv, rt.bedrock_srv, players, w.age as! u64);
         }
         crossplay::flush_advancement_notifications(java_srv, rt.bedrock_srv, players);
@@ -175,10 +184,10 @@ fn tick_once(
     if containers.furnaces.len > 0 && (rt.ticks_executed % FURNACE_SYNC_PERIOD) == FURNACE_SYNC_PHASE {
         let _ = crossplay::sync_furnace_block_states(containers, w, java_srv, rt.bedrock_srv);
         if has_online {
-            if java_srv.conns.len > 0 {
+            if java_on && java_srv.conns.len > 0 {
                 java_proto::sync_open_furnaces(java_srv, containers);
             }
-            if rt.bedrock_srv.peers.len > 0 {
+            if bedrock_on && rt.bedrock_srv.peers.len > 0 {
                 bedrock_proto::sync_open_furnaces(rt.bedrock_srv, containers);
             }
         }
@@ -188,7 +197,7 @@ fn tick_once(
     }
     if has_online && (rt.ticks_executed % TIME_SYNC_PERIOD_TICKS) == 0 {
         crossplay::broadcast_time(java_srv, rt.bedrock_srv, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
-        if rt.cfg.world.locator_bar && players.players.len >= 2 && java_srv.conns.len > 0 {
+        if java_on && rt.cfg.world.locator_bar && players.players.len >= 2 && java_srv.conns.len > 0 {
             let _ = crossplay::sync_locator_bar(java_srv, players, true);
         }
     }
@@ -196,7 +205,7 @@ fn tick_once(
         let _ = world::tick_async_chunk_gen_default(w);
     }
     tick_maintenance_phase(rt, w, players, mobs, containers, perms, java_srv, has_online, online_cnt, tick_start_ns);
-    if java_srv.conns.len > 0 {
+    if java_on && java_srv.conns.len > 0 {
         java_proto::flush_all_tx(java_srv);
     }
     let tick_end_ns = clock_ns();
