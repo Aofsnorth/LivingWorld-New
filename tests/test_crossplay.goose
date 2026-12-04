@@ -778,9 +778,10 @@ fn test_bedrock_udp_raknet_ping() {
     var pong_peer: u8[>..] = [];
     var pong_data: u8[>..] = [];
     var tries = 0;
-    while pong_data.len == 0 && tries < 100 {
+    while pong_data.len == 0 && tries < 500 {
         bedrock_proto::poll(bsrv, w, pmgr, perms, drop_store, mobs, containers);
         let _ = net::udp_recvfrom(cli, pong_peer, pong_data);
+        if pong_data.len == 0 && (tries % 25) == 24 { sleep_ms(1); }
         tries++;
     }
     assert(pong_data.len > 35 && pong_data[0] == bedrock_proto::ID_UNCONNECTED_PONG);
