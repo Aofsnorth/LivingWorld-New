@@ -1,43 +1,42 @@
 # LivingWorld-New Codebase Health & Hygiene Report (`D7` / `D8`)
 
-- **Audit Date:** `2026-12-03`
-- **Baseline Commit:** `32e043f` (`wp/w18-t06-hygiene-prune-w17`; worktree merge checks against `staging/w8-batch1` at `bea8dad`)
+- **Audit Date:** `2026-12-04`
+- **Baseline Branch:** `refactor/modular-architecture` (ADR-0006 modular refactoring & architecture quality gates)
 - **Automated Checks:**
-  - `python -X utf8 tools/cli/check_deps.py` — **`PASS`** (exit `0`; `395` `.goose` files, `2,148` edges, **`0` violations**, **`0` cycles**)
-  - `python -X utf8 tools/codegen/gen_indexes.py --check` — **`PASS`** (exit `0`; `459` `.goose` files, `sha256=9b28e126d6ae`)
-  - `python -X utf8 tools/cli/wp_status.py --check-ownership` — **`PASS`** (exit `0`; `405/405` mapped, **`0` orphans**, **`0` duplicates**, **`0` stale**)
-  - Internal `docs/` Markdown Link Audit — **`PASS`** (`402` `.md` files scanned, `39/39` internal links valid, **`0` broken links**)
+  - `python -X utf8 tools/cli/check_deps.py` — **`PASS`** (exit `0`; `402` `.goose` files, `2,190` edges, **`0` violations**, **`0` cycles**, bijective `src/lw.build` C check, **`0` empty directories**)
+  - `python -X utf8 tools/codegen/gen_indexes.py --check` — **`PASS`** (exit `0`; `466` `.goose` files, `sha256=4003829d6032`)
+  - `python -X utf8 tools/cli/wp_status.py --check-ownership` — **`PASS`** (exit `0`; `415/415` mapped, **`0` orphans**, **`0` duplicates**, **`0` stale**)
+  - `python -X utf8 tools/cli/run_ci.py` — **`PASS`** (`61/61` CI steps passing, including `test_registration_check` `64/64` and `generated_provenance_check` `3/3`)
 
 ## 1. Source File Size Governance (`src/**/*.goose`)
 
-Total `.goose` source files audited: **`395`** (`114,119` total LOC across `src/`).
+Total `.goose` source files audited: **`402`** (`118,248` total LOC across `src/`).
 
 | Size Bucket (LOC) | File Count | Policy Status |
 | :--- | ---: | :--- |
-| `<= 300` LOC (Preferred) | `196` | **Healthy** (`49.6%` of codebase) |
-| `301 – 500` LOC (Acceptable cohesive) | `166` | **Healthy** (`42.0%` of codebase) |
-| `501 – 800` LOC (Review band) | `31` | **Monitored** (includes `async_gen.goose` `522` LOC) |
-| `801 – 1,000` LOC (Justification & refactor assessment required) | `2` | **Assessed below** |
-| `> 1,000` LOC (Decompose) | **`0`** | **100% Compliant** (hard `2,000` LOC cap & `1,000` LOC target both satisfied) |
-| `> 10,000` LOC (Prohibited) | **`0`** | **100% Compliant** |
+| `<= 300` LOC (Preferred) | `197` | **Healthy** (`49.0%` of codebase) |
+| `301 – 500` LOC (Acceptable cohesive) | `167` | **Healthy** (`41.5%` of codebase) |
+| `501 – 800` LOC (Review band) | `36` | **Monitored** (`max` logic file = `737` LOC in `src/world/chunk_access.goose`) |
+| `801 – 1,000` LOC (Justification & refactor assessment required) | **`0`** | **100% Resolved** (all prior `801–1,000` LOC logic files split in ADR-0006) |
+| `> 1,000` LOC (Pure data tables only; `<= 2,000` hard cap) | `2` | **Compliant** (`src/command/data/recipe_book_a.goose` `1,112` LOC, `recipe_book_b.goose` `1,106` LOC — pure recipe catalog tables) |
+| `> 2,000` LOC (Prohibited) | **`0`** | **100% Compliant** (`line_cap_check` PASS) |
 
 ### Native C Sidecar (`src/native/**/*.c`), `tests/`, & `tools/` Summary
 
 | Scope | Extension | Files | Total LOC | `> 500` LOC | `> 1,000` LOC | Notes |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- |
-| `src/` | `.goose` | `395` | `114,119` | `33` | **`0`** | **100% Compliant** (`max = 902` LOC) |
-| `src/native/data/` | `.c` (auto-gen) | `3` | `52,569` | `3` | `3` | Exempt auto-generated lookup tables (`lw_block_table_26_3.c`, `lw_bedrock_26_66_data.c`, `lw_java_26_3_sync.c`) |
-| `src/native/` | `.c` (manual) | `6` | `7,311` | `6` | `5` | Monitored refactor candidates (`lw_net_transport.c` `1,474`, `lw_dtls_crypto.c` `1,454`, `lw_steel_bridge.c` `1,380`, `lw_net.c` `1,339`, `lw_crypto_asym.c` `1,038`; `lw_crypto.c` `626`) |
-| `tests/` | `.goose` | `65` | `35,343` | `26` | `11` | Integration/parity test suites (`max = 2,746` LOC in `tests/test_crossplay.goose`) |
+| `src/` | `.goose` | `402` | `118,248` | `38` | `2` | **100% Compliant** (`max` logic = `737` LOC; `2` pure recipe data tables `<= 1,112` LOC) |
+| `src/native/data/` | `.c` (auto-gen) | `3` | `52,570` | `3` | `3` | Exempt auto-generated lookup tables (`lw_block_table_26_3.c`, `lw_bedrock_26_66_data.c`, `lw_java_26_3_sync.c`); provenance verified by CI |
+| `src/native/` | `.c` (manual) | `9` | `7,405` | `7` | `4` | Decomposed in ADR-0006 (`lw_png.c` `264`, `lw_net_console_http.c` `408`, `lw_dtls_x509.c` `632` extracted; max = `lw_steel_bridge.c` `1,380` LOC) |
+| `tests/` | `.goose` | `65` | `35,343` | `26` | `11` | `64/64` `test_*.goose` suites verified registered in CI (`test_registration_check` PASS) |
 | `tools/` | `.goose` | `6` | `266` | **`0`** | **`0`** | All CLI `.goose` tools `<= 500` LOC |
-| `tools/` | `.py` | `88` | `39,389` | `30` | `9` | Harnesses/codegen/benchmarks (`max = 2,996` LOC in `tools/bench/bench_mspt.py`) |
+| `tools/` | `.py` | `88` | `39,572` | `30` | `9` | Harnesses/codegen/benchmarks (`36/36` `tools/cli` unit tests PASS) |
 
 ## 2. Files Requiring Explicit Assessment (`801–1,000` LOC in `src/**/*.goose`)
 
-| File | LOC | Responsibility | Assessment & Refactoring Plan |
-| :--- | ---: | :--- | :--- |
-| `src/world/chunk_sections.goose` | `902` | Paletted chunk section storage (`0..23`), bit-packing, indirect/direct palette promotion, block/sky light nibbles | **Cohesive hot kernel** — Tightly coupled data-oriented bit-packed layout; keep unified until `bots20`/soak benchmarks finalize, then evaluate splitting lighting nibble helpers (`~250` LOC) into `chunk_sections_light.goose` with zero parity/perf regression. |
-| `src/command/cmd_parity_world.goose` | `848` | Vanilla `26.3` world/gamerule/weather/time/difficulty/tick command handlers | **Refactor candidate** — Cohesive command dispatch module, but can be cleanly decomposed into `cmd_parity_world_time.goose` and `cmd_parity_world_rules.goose` in a dedicated behavior-preserving refactor WP. |
+**None (`0` files).** Both previously flagged files were cleanly decomposed under ADR-0006:
+- `src/world/chunk_sections.goose` (`902` -> `558` LOC) — serialization/compaction helpers extracted to `src/world/chunk_compact.goose` (`355` LOC).
+- `src/command/cmd_parity_world.goose` (`848` LOC) — reorganized into `src/command/handlers/` alongside the full `data/parser/selector/state/handlers/engine` command package split.
 
 ## 3. Largest Monitored `.goose` Files (`501–800` LOC — Top 10)
 

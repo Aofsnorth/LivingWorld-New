@@ -128,7 +128,7 @@ LivingWorld uses a unified `LWVersion` capability matrix (`--version` / `/lwvers
 The codebase is organized around four foundational software engineering principles and the official [Goose package specification](https://github.com/aardappel/goose/blob/master/docs/packages.md):
 
 1. **Information Hiding (Parnas, 1972)** — Each module encapsulates a single design decision likely to change (wire formats, chunk storage, C99 FFI shims, baked protocol LUTs, mob AI).
-2. **Acyclic Dependencies Principle (Martin, Clean Architecture)** — Top-level packages under `src/` form a **strictly acyclic directed graph (DAG)** enforced by `tools/cli/check_deps.py` (`383` `.goose` files, `2,191` edges, `0` cycles or upward violations).
+2. **Acyclic Dependencies Principle (Martin, Clean Architecture)** — Top-level packages under `src/` form a **strictly acyclic directed graph (DAG)** enforced by `tools/cli/check_deps.py` (`402` `.goose` files, `2,190` edges, `0` cycles or upward violations, bijective `src/lw.build` C source manifest, and `0` empty directories).
 3. **Hexagonal Architecture / Ports & Adapters (Cockburn, 2005)** — Core domain layers (`core`, `plugin`, `gameplay`, `world`, `entity`, `command`) never import `src/protocol/*`; `protocol/java` and `protocol/bedrock` act strictly as replaceable outer adapters.
 4. **Self-Contained Goose Package Layout** — `src/` is a self-contained Goose package (`src/lw.goose`, `src/lw.build`, `src/native/`) with zero parent-directory (`../`) escapes, separating hand-written C99 runtime shims (`src/native/`) from baked/generated protocol data tables (`src/native/data/`).
 
@@ -175,11 +175,14 @@ LivingWorld-New/
 │   ├── lw.goose                   # Package root entry & version metadata
 │   ├── lw.build                   # Package native C99 build manifest
 │   ├── native/                    # Hand-written C99 FFI shims
-│   │   ├── lw_net.c               # DEFLATE/zlib compression & RGBA8888 PNG codecs
-│   │   ├── lw_net_transport.c     # Cross-platform TCP/UDP, signals, CRC-32, SHA-256, WinHTTP, TUI
+│   │   ├── lw_net.c               # DEFLATE/zlib compression codec
+│   │   ├── lw_png.c               # RGBA8888 PNG encoder/decoder
+│   │   ├── lw_net_transport.c     # Cross-platform TCP/UDP, signals, CRC-32, SHA-256
+│   │   ├── lw_net_console_http.c  # WinHTTP/POSIX HTTPS client & interactive console TUI helpers
 │   │   ├── lw_crypto.c            # Symmetric hashes (MD5/SHA-1/256/384), AES-128-CFB8/256-CTR, Base64
 │   │   ├── lw_crypto_asym.c       # CSPRNG, BigInt/Montgomery, NIST P-384 ES384/ECDH, RSA-1024
-│   │   ├── lw_dtls_crypto.c       # DTLS 1.2 / WebRTC crypto primitives for Bedrock NetherNet
+│   │   ├── lw_dtls_crypto.c       # DTLS 1.2 / WebRTC symmetric & handshake crypto primitives
+│   │   ├── lw_dtls_x509.c         # Ephemeral X.509/ECDSA P-256 certificate & DER/ASN.1 builder
 │   │   ├── lw_steel_bridge.c      # SteelMC dynamic worldgen loader & SWG1 decoder
 │   │   └── data/                  # Baked/generated static protocol & registry LUTs
 │   │       ├── lw_block_table_26_3.c    # 35,723 canonical Java 26.3 block states & items
@@ -194,7 +197,7 @@ LivingWorld-New/
 │   │                              #          redstone/, interact/, crack, world
 │   ├── entity/                    # Layer 3: player/, boat, vehicle/minecart, mob/, villager/, boss/,
 │   │                              #          mobspawn, drops/, pathfind/ (A*), spatial, sound/, combat_sim/
-│   ├── command/                   # Layer 4: parser, cmd_admin, cmd_world*, cmd_player*, dispatch
+│   ├── command/                   # Layer 4: command.goose facade + data/, parser/, selector/, state/, handlers/, engine/
 │   ├── protocol/                  # Layer 5: codec, nbt, blockconv, crossplay/, skinbridge, resourcepack,
 │   │                              #          java/, java_packets/, java_registries, bedrock/ (incl. nethernet/), bedrock_packets/
 │   └── server/                    # Layer 6: composition root (server.goose) & interactive TUI (tui.goose)

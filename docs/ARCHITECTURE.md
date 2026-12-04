@@ -1,7 +1,7 @@
 # LivingWorld-New Architecture & Research Reference
 
-> **Status**: FROZEN (Gate 2 Ready — 2026-12-01) — Verified against `docs/research/r1..r6*.md` (14 opened sources) and `tools/cli/check_deps.py` (0 cycles)  
-> **Date**: 2026-12-01  
+> **Status**: ACTIVE (Synced — 2026-12-04) — Verified against `docs/research/r1..r7*.md`, `docs/adr/ADR-0006-modular-subsystem-decomposition-and-quality-gates.md`, and `tools/cli/check_deps.py` (`402` `.goose` files, `2,190` edges, `0` cycles)  
+> **Date**: 2026-12-04  
 > **Exclusive Targets**: Minecraft: Java Edition `26.3` ("Wilderness Bound", Protocol `777`, Data Version `5023`, Data Pack `121.0`, Resource Pack `97.1`) and Minecraft: Bedrock Edition `26.66` (`1.26.66`, Protocol `2225`). No multi-version compatibility layers.  
 > **Implementation Language**: [Goose](https://aardappel.github.io/goose/) (compiles to C/native; zero heap allocator, zero garbage collector, compiler-managed data stacks).
 
@@ -87,13 +87,13 @@ LivingWorld-New enforces a strict, compile-checked directed acyclic graph across
 | `src/gameplay/*` | `core` | Canonical 35,723-state block/item tables (`blocks.goose`, `item.goose`), configurable `mechanics.mode` (`java` vs `bedrock`), combat/XP/enchant/loot, containers & workstations (`container/*`), crafting/crafter (`crafting/*`), RBAC (`permission/*`), anticheat (`anticheat/*`). |
 | `src/world/*` | `core`, `gameplay` | Authoritative world state & 20 Hz tick (`world/*`), paletted chunks (`chunk.goose`), terrain generators (`terrain/*`, `dimension.goose`), cross-chunk BFS lighting (`light/*`), fluids (`fluid.goose`), random ticks (`randomticks/*`), redstone/pistons (`redstone/*`), interactive blocks (`interact/*`), weather, LWR2 v6 + DataVersion `5023` persistence (`persistence/*`, `convert.goose`). |
 | `src/entity/*` | `core`, `gameplay`, `world` | Players (`player/*`), mobs & AI (`mob/*`, `mobspawn.goose`, `villager/*`, `raid.goose`, `piglin.goose`, `boss/*`), 3D A* pathfinding (`pathfind/*`), spatial hash grid (`spatial.goose`), item drops (`drops/*`), falling blocks, projectiles & explosions (`combat_sim/*`), boats/minecarts, sounds/particles (`sound/*`). |
-| `src/command/*` | `core`, `gameplay`, `world`, `entity` | Command registry, parser, target selectors (`@p/@a/@r/@s/@e`), gamerules, advancements, recipe book, player/world/admin dispatch (`cmd_*.goose`). |
+| `src/command/*` | `core`, `gameplay`, `world`, `entity` | Public facade (`command.goose`) over strictly acyclic subpackages: `data/` (advancements, recipe book), `parser/` (tokenizer, Brigadier types), `selector/` (`@p/@a/@r/@s/@e`), `state/` (registry, gamerules, scoreboard, bossbar, teams), `handlers/` (admin/world/player/entity/parity), and `engine/` (dispatch, execute, datapack). |
 | `src/protocol/*` | `core`, `plugin`, `gameplay`, `world`, `entity`, `command` | Wire codecs (`codec.goose`, `nbt.goose`), Java `26.3`/`777` (`java/*`, `java_packets/*`, `java_registries.goose`), Bedrock `26.66`/`2225` (`bedrock/*`, `bedrock_packets/*`, `bedrock/nethernet/*`), Java↔Bedrock LUTs (`blockconv.goose`), crossplay relay (`crossplay/*`), SkinBridge, Unified Resource Pack System (`resourcepack*.goose`). |
 | `src/server/*` | All layers above | Top-level runtime loop (`server.goose`, `server_loop.goose`), opt-in `--bench-metrics` phase telemetry, interactive TUI (`tui.goose`). |
 
 ### 2.2 Native C & Generated Data Isolation (`src/native/`)
 
-- **C FFI Shim Boundary**: `src/native/` contains only thin C shims declared via package-relative paths in `src/lw.build` (no `../` path escapes): `lw_net.c` (TCP/UDP/NetherNet socket I/O), `lw_crypto.c` / `lw_dtls_crypto.c` (AES/RSA/ECDH/DTLS), and `lw_steel_bridge.c` (`steel_bridge.dll` SteelMC Overworld generator bridge). All buffer lengths are validated in `src/core/net.goose`; raw C pointers are never exposed to `gameplay`, `world`, `entity`, or `command`.
+- **C FFI Shim Boundary**: `src/native/` contains only thin C shims declared bijectively via package-relative paths in `src/lw.build` (no `../` path escapes, verified by `tools/cli/check_deps.py`): `lw_net.c` (DEFLATE/zlib), `lw_png.c` (RGBA8888 PNG), `lw_net_transport.c` (TCP/UDP/signals/CRC-32/SHA-256), `lw_net_console_http.c` (WinHTTP/POSIX HTTPS & console TUI), `lw_crypto.c` / `lw_crypto_asym.c` (AES/RSA/ECDH/P-384), `lw_dtls_crypto.c` / `lw_dtls_x509.c` (DTLS 1.2 & ephemeral X.509/ECDSA P-256), and `lw_steel_bridge.c` (`steel_bridge.dll` SteelMC Overworld generator bridge). All buffer lengths are validated in `src/core/net.goose`; raw C pointers are never exposed to `gameplay`, `world`, `entity`, or `command`.
 - **Generated Static LUTs (`src/native/data/`)**: `lw_block_table_26_3.c` (~3.4 MB), `lw_bedrock_26_66_data.c` (~1.1 MB), and `lw_java_26_3_sync.c` (~244 KB) are generated exclusively by `tools/codegen/gen_registries.py` from official Java `26.3` and Bedrock `1.26.66` data exports. They are linked as read-only static C tables (`const`) so Goose code accesses canonical block properties, default states, and Java↔Bedrock runtime IDs in $O(1)$ with zero startup parsing and zero heap allocations.
 
 ---
