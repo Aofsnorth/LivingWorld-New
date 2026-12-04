@@ -205,7 +205,7 @@ def find_cycles(graph: dict[str, list[str]]) -> list[Cycle]:
 
 
 def check_lw_build(src_dir: Path) -> list[Violation]:
-    """Verify src/lw.build contains no '../' or '..\\' path escapes."""
+    """Verify src/lw.build has no path escapes and stays bijective with src/native/**/*.c."""
     build_file = src_dir / "lw.build"
     if not build_file.is_file():
         return []
@@ -213,6 +213,7 @@ def check_lw_build(src_dir: Path) -> list[Violation]:
     violations: list[Violation] = []
     text = build_file.read_text(encoding="utf-8")
     cleaned = strip_comments_preserve_lines(text)
+    declared_c_sources: dict[str, int] = {}
     for lineno, line in enumerate(cleaned.splitlines(), start=1):
         for match in STRING_LITERAL_RE.finditer(line):
             raw = match.group(1)
@@ -233,6 +234,63 @@ def check_lw_build(src_dir: Path) -> list[Violation]:
                         ),
                     )
                 )
+            elif normalized.endswith(".c"):
+                declared_c_sources[normalized] = lineno
+
+    native_dir = src_dir / "native"
+    if native_dir.is_dir():
+        for rel_c, lineno in sorted(declared_c_sources.items()):
+            if not (src_dir / rel_c).is_file():
+                violations.append(
+                    Violation(
+                        kind="lw_build_missing_c",
+                        file="src/lw.build",
+                        line=lineno,
+                        source_layer="build",
+                        target_module=rel_c,
+                        target_layer="native",
+                        message=(
+                            f"src/lw.build:{lineno}: c_sources entry {rel_c!r} does not exist "
+                            f"at src/{rel_c}"
+                        ),
+                    )
+                )
+        for disk_c in sorted(native_dir.rglob("*.c")):
+            rel_c = disk_c.relative_to(src_dir).as_posix()
+            if rel_c not in declared_c_sources:
+                violations.append(
+                    Violation(
+                        kind="lw_build_unregistered_c",
+                        file=f"src/{rel_c}",
+                        line=0,
+                        source_layer="native",
+                        target_module=rel_c,
+                        target_layer="build",
+                        message=(
+                            f"src/{rel_c}: native C file is not listed in src/lw.build c_sources"
+                        ),
+                    )
+                )
+    return violations
+
+
+def check_empty_dirs(src_dir: Path) -> list[Violation]:
+    """Detect empty directories under src/ that indicate incomplete cleanups or dead stubs."""
+    violations: list[Violation] = []
+    for path in sorted(p for p in src_dir.rglob("*") if p.is_dir()):
+        if not any(child.is_file() for child in path.rglob("*")):
+            rel_posix = path.relative_to(src_dir).as_posix()
+            violations.append(
+                Violation(
+                    kind="empty_dir",
+                    file=f"src/{rel_posix}",
+                    line=0,
+                    source_layer="structure",
+                    target_module="",
+                    target_layer="structure",
+                    message=f"src/{rel_posix}: empty directory under src/ (remove dead stub)",
+                )
+            )
     return violations
 
 
@@ -317,6 +375,7 @@ def check_repository(root: Path) -> CheckReport:
 
     report.cycles = find_cycles(graph)
     report.violations.extend(check_lw_build(src_dir))
+    report.violations.extend(check_empty_dirs(src_dir))
     return report
 
 

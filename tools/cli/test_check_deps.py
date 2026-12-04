@@ -181,6 +181,31 @@ class CheckDepsTests(unittest.TestCase):
                 rc = check_deps.main(["--root", str(root)])
             self.assertEqual(rc, 1)
 
+    def test_lw_build_bijective_c_sources_and_empty_dir_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_tree(
+                root,
+                {
+                    "src/core/a.goose": "import std;\n",
+                    "src/native/present.c": "int x = 1;\n",
+                    "src/native/unregistered.c": "int y = 2;\n",
+                    "src/lw.build": (
+                        'c_sources = [\n'
+                        '    "native/present.c",\n'
+                        '    "native/missing.c"\n'
+                        '];\n'
+                    ),
+                },
+            )
+            (root / "src" / "dead_stub").mkdir(parents=True, exist_ok=True)
+            report = check_deps.check_repository(root)
+            self.assertFalse(report.ok)
+            kinds = [v.kind for v in report.violations]
+            self.assertIn("lw_build_missing_c", kinds)
+            self.assertIn("lw_build_unregistered_c", kinds)
+            self.assertIn("empty_dir", kinds)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
