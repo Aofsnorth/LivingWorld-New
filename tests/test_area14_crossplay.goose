@@ -4,9 +4,11 @@
 import std;
 import binary;
 import lw from "../src";
+import lw.core.net;
 import lw.core.version;
 import lw.gameplay.blocks;
 import lw.gameplay.item;
+import lw.entity.drops;
 import lw.entity.player;
 import lw.entity.mob;
 import lw.entity.vehicle.minecart;
@@ -531,6 +533,98 @@ fn test_s8_pl9_and_mob_metadata() {
     crossplay::reset_pl9_protocol_sync();
 }
 
+fn test_java_drop_pickup_vanilla_packet_order() {
+    // Regression test: on Java drop pickup, TakeItemEntity + RemoveEntities MUST be sent
+    // BEFORE SetContainerSlot (with incremented state_id), followed by SetEquipment when
+    // the picked-up stack lands in the player's selected hotbar slot.
+    let lfd = net::tcp_listen("127.0.0.1", 27411);
+    assert(lfd >= 0);
+    let cli = net::tcp_connect("127.0.0.1", 27411);
+    assert(cli >= 0);
+    var srv_fd: i64 = -1;
+    var tries:  i32 = 0;
+    while srv_fd < 0 && tries < 200 {
+        srv_fd = net::tcp_accept(lfd);
+        if srv_fd < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(srv_fd >= 0);
+
+    var pmgr = player::Manager {};
+    let pidx = player::spawn_player(pmgr, "JavaPicker", version::Edition.Java, 4.5, 64.0, 4.5, 0);
+    pmgr.players[pidx].selected_slot = 0;
+
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    srv_fd,
+        state:                 java_proto::ConnState.Play,
+        username:              "JavaPicker",
+        player_idx:            pidx,
+        entity_id:             pmgr.players[pidx].entity_id,
+        compression_threshold: -1,
+        state_id:              5,
+    });
+    var bsrv = bedrock_proto::Server {};
+
+    var drop_store = drops::Store {};
+    let did = drops::spawn_with_vel(
+        drop_store,
+        4.5,
+        64.0,
+        4.5,
+        0.0,
+        0.0,
+        0.0,
+        item::ItemStack { item_id: item::ITEM_DIRT, count: 1 },
+        0,
+    );
+    assert(did > 0);
+    drop_store.items[0].spawned_net = true;
+
+    crossplay::sync_drops(jsrv, bsrv, drop_store, pmgr);
+    assert(pmgr.players[pidx].inventory[0].item_id == item::ITEM_DIRT && pmgr.players[pidx].inventory[0].count == 1);
+    assert(jsrv.conns[0].state_id == 6);
+
+    var rx: u8[>..] = [];
+    var rx_tries = 0;
+    var rx_idle = 0;
+    while rx_tries < 400 && rx_idle < 20 {
+        let got = net::tcp_recv(cli, rx, 16384);
+        if got > 0 {
+            rx_idle = 0;
+        } else {
+            if rx.len > 0 { rx_idle++; }
+            sleep_ms(1);
+        }
+        rx_tries++;
+    }
+    assert(rx.len > 0);
+
+    var idx_take:   i64 = -1;
+    var idx_remove: i64 = -1;
+    var idx_slot:   i64 = -1;
+    var idx_equip:  i64 = -1;
+    var pkt_i:      i64 = 0;
+    var off:        i64 = 0;
+    while off < rx.len {
+        let flen, nl, okl = codec::read_i32(rx, off);
+        assert(okl && flen > 0 && off + nl + flen <= rx.len);
+        let pid, _, okp = codec::read_i32(rx, off + nl);
+        assert(okp);
+        if pid == java_packets::CB_PLAY_TAKE_ITEM_ENTITY && idx_take < 0 { idx_take = pkt_i; }
+        if pid == java_packets::CB_PLAY_REMOVE_ENTITIES && idx_remove < 0 { idx_remove = pkt_i; }
+        if pid == java_packets::CB_PLAY_SET_SLOT && idx_slot < 0 { idx_slot = pkt_i; }
+        if pid == java_packets::CB_PLAY_SET_EQUIPMENT && idx_equip < 0 { idx_equip = pkt_i; }
+        off += nl + flen;
+        pkt_i++;
+    }
+    assert(idx_take >= 0 && idx_remove > idx_take && idx_slot > idx_remove && idx_equip > idx_slot);
+
+    net::close(cli);
+    net::close(srv_fd);
+    net::close(lfd);
+}
+
 fn main() {
     test_version_matrix_26_3_and_26_66();
     test_blockconv_2225_rids_and_assets();
@@ -541,5 +635,6 @@ fn main() {
     test_xt2_motion_combat_and_vehicles();
     test_xt3_inventory_ui_translation();
     test_s8_pl9_and_mob_metadata();
+    test_java_drop_pickup_vanilla_packet_order();
     print("[PASS] test_area14_crossplay");
 }

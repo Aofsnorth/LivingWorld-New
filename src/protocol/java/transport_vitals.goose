@@ -125,6 +125,7 @@ fn sync_player_hotbar(s: Server&, entity_id: i32, p: player::Player&) {
         if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == entity_id {
             match c.state {
                 Play => {
+                    c.state_id++;
                     sync_hotbar(c, p);
                     return;
                 },

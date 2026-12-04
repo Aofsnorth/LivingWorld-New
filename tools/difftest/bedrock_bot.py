@@ -66,6 +66,8 @@ PK_TEXT = 0x09
 PK_START_GAME = 0x0B
 PK_ADD_PLAYER = 0x0C
 PK_ADD_ACTOR = 0x0D
+PK_REMOVE_ACTOR = 0x0E
+PK_TAKE_ITEM_ACTOR = 0x11
 PK_MOVE_PLAYER = 0x13
 PK_UPDATE_BLOCK = 0x15
 PK_UPDATE_ATTRIBUTES = 0x1D
@@ -79,6 +81,7 @@ PK_REQUEST_CHUNK_RADIUS = 0x45
 PK_CHUNK_RADIUS_UPDATED = 0x46
 PK_BOSS_EVENT = 0x4A
 PK_COMMAND_REQUEST = 0x4D
+PK_PLAY_SOUND = 0x56
 PK_SET_LOCAL_PLAYER_INIT = 0x71
 PK_NETWORK_SETTINGS = 0x8F
 PK_PLAYER_AUTH_INPUT = 0x90
@@ -292,6 +295,9 @@ class Bedrock2666Bot:
         self.chunks_received = 0
         self.block_updates: dict[str, int] = {}
         self.entities: dict[str, dict] = {}
+        self.animate_packets: list[dict] = []
+        self.animate_decode_errors: list[str] = []
+        self.cereal_decode_errors: list[str] = []
         self.open_windows: list[dict] = []
         self.containers: dict[str, int] = {}
         self.chat_messages: list[str] = []
@@ -615,10 +621,55 @@ class Bedrock2666Bot:
                 x, pos = decode_zigzag32(body, 0)
                 y, pos = decode_zigzag32(body, pos)
                 z, pos = decode_zigzag32(body, pos)
-                rid, _ = decode_varuint32(body, pos)
+                rid, pos = decode_varuint32(body, pos)
+                _flags, pos = decode_varuint32(body, pos)
+                _layer, pos = decode_varuint32(body, pos)
+                if pos != len(body):
+                    self.cereal_decode_errors.append(f"UpdateBlock trailing bytes: {len(body) - pos}B")
                 self.block_updates[f"{x},{y},{z}"] = rid
-            except Exception:
-                pass
+            except Exception as exc:
+                self.cereal_decode_errors.append(f"UpdateBlock: {exc}")
+        elif pid == PK_REMOVE_ACTOR:
+            try:
+                _uid, pos = decode_zigzag64(body, 0)
+                if pos != len(body):
+                    self.cereal_decode_errors.append(f"RemoveActor trailing bytes: {len(body) - pos}B")
+            except Exception as exc:
+                self.cereal_decode_errors.append(f"RemoveActor: {exc}")
+        elif pid == PK_TAKE_ITEM_ACTOR:
+            try:
+                _item_rid, pos = decode_varuint64(body, 0)
+                _actor_rid, pos = decode_varuint64(body, pos)
+                if pos != len(body):
+                    self.cereal_decode_errors.append(f"TakeItemActor trailing bytes: {len(body) - pos}B")
+            except Exception as exc:
+                self.cereal_decode_errors.append(f"TakeItemActor: {exc}")
+        elif pid == PK_PLAY_SOUND:
+            try:
+                _name, pos = decode_string(body, 0)
+                _x, pos = decode_zigzag32(body, pos)
+                _y, pos = decode_zigzag32(body, pos)
+                _z, pos = decode_zigzag32(body, pos)
+                pos += 8  # Volume(f32le) + Pitch(f32le)
+                _loop_cnt, pos = decode_zigzag32(body, pos)
+                _bypass = body[pos]
+                pos += 1
+                has_handle = body[pos]
+                pos += 1
+                if has_handle == 1:
+                    pos += 8
+                elif has_handle != 0:
+                    raise ValueError(f"invalid Opt<Handle> bool: {has_handle}")
+                has_play_pos = body[pos]
+                pos += 1
+                if has_play_pos == 1:
+                    pos += 4
+                elif has_play_pos != 0:
+                    raise ValueError(f"invalid Opt<PlaybackPos> bool: {has_play_pos}")
+                if pos != len(body):
+                    self.cereal_decode_errors.append(f"PlaySound trailing bytes: {len(body) - pos}B")
+            except Exception as exc:
+                self.cereal_decode_errors.append(f"PlaySound: {exc}")
         elif pid == PK_CONTAINER_OPEN and len(body) >= 2:
             wid = body[0]
             wtype = body[1]
@@ -640,6 +691,36 @@ class Bedrock2666Bot:
                     self.entities[str(rid)] = {"type": etype, "pos": [round(x, 2), round(y, 2), round(z, 2)]}
             except Exception:
                 pass
+        elif pid == PK_ANIMATE:
+            try:
+                if len(body) < 7:
+                    raise ValueError(f"AnimatePacket truncated: {len(body)}B")
+                action = body[0]
+                rid, pos = decode_varuint64(body, 1)
+                data = struct.unpack_from("<f", body, pos)[0]
+                pos += 4
+                has_src = body[pos]
+                pos += 1
+                swing_src = None
+                if has_src == 1:
+                    swing_src, pos = decode_string(body, pos)
+                elif has_src != 0:
+                    raise ValueError(f"AnimatePacket invalid Optional[SwingSource] bool: {has_src}")
+                if pos >= len(body):
+                    raise ValueError("AnimatePacket missing non-optional Hand byte")
+                hand = body[pos]
+                pos += 1
+                if pos != len(body):
+                    raise ValueError(f"AnimatePacket trailing unread bytes: {len(body) - pos}B (pos={pos}, len={len(body)})")
+                self.animate_packets.append({
+                    "action": action,
+                    "runtime_id": rid,
+                    "data": data,
+                    "swing_source": swing_src,
+                    "hand": hand,
+                })
+            except Exception as exc:
+                self.animate_decode_errors.append(str(exc))
         elif pid == PK_TEXT:
             self.chat_messages.append(body.decode("utf-8", "ignore"))
 

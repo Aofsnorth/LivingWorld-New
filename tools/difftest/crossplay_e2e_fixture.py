@@ -484,6 +484,9 @@ def run_crossplay_e2e(
             and (b_placed_6 is not None)
             and (j_broke_6 == 0)
             and (b_saw_j_break_6 is not None and b_saw_j_break_6 != b_placed_6)
+            and (len(bbot.animate_decode_errors) == 0)
+            and (len(bbot.animate_packets) >= 1)
+            and (len(bbot.cereal_decode_errors) == 0)
         )
         report["steps"]["3_block_break_place_crossplay"] = {
             "passed": s3_pass,
@@ -491,6 +494,9 @@ def run_crossplay_e2e(
             "bedrock_break_5_64_4": {"java_state": j_saw_b_break_5, "bedrock_rid": b_broke_5},
             "bedrock_place_6_64_4": {"java_state": j_saw_b_place_6, "bedrock_rid": b_placed_6},
             "java_break_6_64_4": {"java_state": j_broke_6, "bedrock_rid": b_saw_j_break_6},
+            "bedrock_animate_packets": len(bbot.animate_packets),
+            "bedrock_animate_decode_errors": list(bbot.animate_decode_errors),
+            "bedrock_cereal_decode_errors": list(bbot.cereal_decode_errors),
         }
 
         # ------------------------------------------------------------------

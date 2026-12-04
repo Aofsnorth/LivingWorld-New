@@ -108,10 +108,18 @@ fn sync_drops(
                     before_dmg[si] = p.inventory[si].durability;
                 }
             }
+            let sel_slot = if p.selected_slot < player::HOTBAR_SIZE { p.selected_slot as i64 } else { 0 };
+            let before_held = p.inventory[sel_slot];
             if player::give_item(p, picked) {
                 drops::claim_drop_at(drop_store, pidx);
                 if has_java {
+                    // Vanilla Java order: TakeItemEntity + RemoveEntities FIRST, then SetContainerSlot
+                    // and SetEquipment, so the pickup particle & ground entity removal never lag behind
+                    // the inventory slot update.
                     java_packets::encode_take_item_entity(g_jdrop_wire, drop_id as i32, p.entity_id, picked.count);
+                    java_packets::encode_remove_entity(g_jdrop_wire, drop_id as i32);
+                    java_proto::broadcast_play(jsrv, g_jdrop_wire);
+                    g_jdrop_wire.clear();
                 }
                 if has_bedrock {
                     g_bdrop_pkt.clear();
@@ -123,7 +131,13 @@ fn sync_drops(
                     bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
                 }
                 match p.edition {
-                    Java => { java_proto::sync_player_hotbar(jsrv, p.entity_id, p); },
+                    Java => {
+                        java_proto::sync_player_hotbar(jsrv, p.entity_id, p);
+                        let after_held = p.inventory[sel_slot];
+                        if after_held.item_id != before_held.item_id || after_held.count != before_held.count || after_held.durability != before_held.durability {
+                            java_packets::encode_set_equipment(g_jdrop_wire, p.entity_id, 0, after_held);
+                        }
+                    },
                     Bedrock => {
                         for si in PLAYER_MAIN_INV_SLOTS {
                             let st = p.inventory[si];

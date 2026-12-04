@@ -157,20 +157,27 @@ fn test_animate_hand_field() {
     bedrock_packets::encode_animate(batch, 1, 42, "attack");
     var body: u8[>..] = [];
     unwrap_body(batch, bedrock_packets::PK_ANIMATE, body);
-    // Protocol 2225 AnimatePacketPayload:
+    // Protocol 2225 AnimatePacketPayload (non-optional HandSlot u8, no presence bool):
     //   [0]=Action(1), [1]=RuntimeID(42), [2..6]=Data(0.0f), [6]=HasSwingSource(1),
-    //   [7]=len(6), [8..14]="attack", [14]=HasHand(1), [15]=Hand(0=Mainhand)
-    assert(body.len == 16);
+    //   [7]=len(6), [8..14]="attack", [14]=Hand(0=Mainhand)
+    assert(body.len == 15);
     assert(body[0] == 1 && body[1] == 42);
     assert(body[6] == 1 && body[7] == 6 && body[8..14] == "attack");
-    assert(body[14] == 1 && body[15] == 0);
+    assert(body[14] == 0);
+
+    var use_batch: u8[>..] = [];
+    bedrock_packets::encode_animate(use_batch, 1, 42, "use_item");
+    var use_body: u8[>..] = [];
+    unwrap_body(use_batch, bedrock_packets::PK_ANIMATE, use_body);
+    assert(use_body.len == 16);
+    assert(use_body[6] == 1 && use_body[7] == 7 && use_body[8..15] == "useitem" && use_body[15] == 0);
 
     var crit_batch: u8[>..] = [];
     bedrock_packets::encode_animate(crit_batch, 4, 42, "");
     var crit_body: u8[>..] = [];
     unwrap_body(crit_batch, bedrock_packets::PK_ANIMATE, crit_body);
-    assert(crit_body.len == 9);
-    assert(crit_body[0] == 4 && crit_body[6] == 0 && crit_body[7] == 1 && crit_body[8] == 0);
+    assert(crit_body.len == 8);
+    assert(crit_body[0] == 4 && crit_body[6] == 0 && crit_body[7] == 0);
 }
 
 fn test_inventory_transaction_hand_fields() {

@@ -133,17 +133,20 @@ fn encode_mob_effect(
 // Validate Protocol 2225 ActorSwingSource string (AnimatePacketPayload.json — Cereal string enum).
 fn normalize_swing_source(swing_source: const u8[:]) -> const u8[:] {
     if swing_source == "build" || swing_source == "mine" || swing_source == "interact"
-        || swing_source == "attack" || swing_source == "use_item"
-        || swing_source == "throw_item" || swing_source == "drop_item"
+        || swing_source == "attack" || swing_source == "useitem"
+        || swing_source == "throwitem" || swing_source == "dropitem"
         || swing_source == "event" || swing_source == "none" {
         return swing_source;
     }
+    if swing_source == "use_item" { return "useitem"; }
+    if swing_source == "throw_item" { return "throwitem"; }
+    if swing_source == "drop_item" { return "dropitem"; }
     return "none";
 }
 
-// Protocol 2225 Animate (0x2C, AnimatePacketPayload.json):
+// Protocol 2225 Animate (0x2C, AnimatePacketPayload.json / gophertunnel packet/animate.go):
 //   ActionType(u8), EntityRuntimeID(VarUInt64), Data(f32le),
-//   Optional[SwingSource(ActorSwingSource string)], Optional[Hand(HandSlot u8)].
+//   Optional[SwingSource(ActorSwingSource string)], Hand(non-optional HandSlot u8: 0=Mainhand, 1=Offhand).
 fn encode_animate(out: u8[>..]&, action_type: u8, runtime_id: u64, swing_source: const u8[:]) {
     var body: u8[>..] = [];
     body.push(action_type);
@@ -155,8 +158,7 @@ fn encode_animate(out: u8[>..]&, action_type: u8, runtime_id: u64, swing_source:
     } else {
         body.push(0);
     }
-    body.push(1); // Optional[Hand] = present
-    body.push(0); // Hand = 0 (Mainhand, Protocol 2225)
+    body.push(0); // Hand = 0 (Mainhand, non-optional HandSlot u8 in Protocol 2225)
     wrap_game_batch(out, PK_ANIMATE, body);
 }
 
