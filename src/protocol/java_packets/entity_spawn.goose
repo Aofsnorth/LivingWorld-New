@@ -10,6 +10,10 @@ import protocol.codec;
 import protocol.java_packets.constants;
 import protocol.java_packets.entity_meta;
 
+// Reusable non-aliasing per-packet scratch buffers (cleared before reuse).
+var g_jspawn_body: u8[>..] = [];
+var g_jspawn_meta: u8[>..] = [];
+
 // Deterministic v4-variant pseudo-UUID from entity_id and per-kind byte stride.
 fn write_pseudo_uuid(body: u8[>..]&, entity_id: i32, stride: i32) {
     for i in 16 {
@@ -28,33 +32,33 @@ fn encode_player_info_add_with_skin(
     tex_val: const u8[:],
     tex_sig: const u8[:],
 ) {
-    var body: u8[>..] = [];
-    body.push(PLAYER_INFO_ACTION_ALL);
-    codec::write_i32(body, 1); // 1 player entry
-    for i in 16 { body.push(p.uuid[i]); }
+    g_jspawn_body.clear();
+    g_jspawn_body.push(PLAYER_INFO_ACTION_ALL);
+    codec::write_i32(g_jspawn_body, 1); // 1 player entry
+    for i in 16 { g_jspawn_body.push(p.uuid[i]); }
     let name_len = if p.username.len > 16 { 16 } else { p.username.len };
-    codec::write_string(body, p.username[0..name_len]);
+    codec::write_string(g_jspawn_body, p.username[0..name_len]);
     if tex_val.len > 0 {
-        codec::write_i32(body, 1); // 1 property ("textures")
-        codec::write_string(body, "textures");
-        codec::write_string(body, tex_val);
+        codec::write_i32(g_jspawn_body, 1); // 1 property ("textures")
+        codec::write_string(g_jspawn_body, "textures");
+        codec::write_string(g_jspawn_body, tex_val);
         if tex_sig.len > 0 {
-            body.push(1); // isSigned = true
-            codec::write_string(body, tex_sig);
+            g_jspawn_body.push(1); // isSigned = true
+            codec::write_string(g_jspawn_body, tex_sig);
         } else {
-            body.push(0); // isSigned = false
+            g_jspawn_body.push(0); // isSigned = false
         }
     } else {
-        codec::write_i32(body, 0); // properties count
+        codec::write_i32(g_jspawn_body, 0); // properties count
     }
-    body.push(0);               // 0x02 InitChat: has_signature = false
-    codec::write_i32(body, p.gamemode); // 0x04 UpdateGameMode
-    body.push(1);               // 0x08 UpdateListed: listed = true
-    codec::write_i32(body, 20); // 0x10 UpdateLatency: latency ms
-    body.push(0);               // 0x20 UpdateDisplayName: has_display_name = false
-    codec::write_i32(body, 0);  // 0x40 UpdateListOrder: list_order = 0
-    body.push(1);               // 0x80 UpdateHat: show_hat = true
-    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+    g_jspawn_body.push(0);               // 0x02 InitChat: has_signature = false
+    codec::write_i32(g_jspawn_body, p.gamemode); // 0x04 UpdateGameMode
+    g_jspawn_body.push(1);               // 0x08 UpdateListed: listed = true
+    codec::write_i32(g_jspawn_body, 20); // 0x10 UpdateLatency: latency ms
+    g_jspawn_body.push(0);               // 0x20 UpdateDisplayName: has_display_name = false
+    codec::write_i32(g_jspawn_body, 0);  // 0x40 UpdateListOrder: list_order = 0
+    g_jspawn_body.push(1);               // 0x80 UpdateHat: show_hat = true
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, g_jspawn_body);
 }
 
 fn encode_player_info_add_pooled(out: u8[>..]&, pmgr: player::Manager&, pidx: i64) {
@@ -77,37 +81,37 @@ fn encode_player_info_add(out: u8[>..]&, p: player::Player&) {
 }
 
 fn encode_player_info_gamemode(out: u8[>..]&, uuid: const u8[16], gamemode: i32) {
-    var body: u8[>..] = [];
-    body.push(PLAYER_INFO_ACTION_GAMEMODE);
-    codec::write_i32(body, 1);
-    for i in 16 { body.push(uuid[i]); }
-    codec::write_i32(body, gamemode);
-    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+    g_jspawn_body.clear();
+    g_jspawn_body.push(PLAYER_INFO_ACTION_GAMEMODE);
+    codec::write_i32(g_jspawn_body, 1);
+    for i in 16 { g_jspawn_body.push(uuid[i]); }
+    codec::write_i32(g_jspawn_body, gamemode);
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, g_jspawn_body);
 }
 
 fn encode_player_info_listed(out: u8[>..]&, uuid: const u8[16], listed: bool) {
-    var body: u8[>..] = [];
-    body.push(PLAYER_INFO_ACTION_LISTED);
-    codec::write_i32(body, 1);
-    for i in 16 { body.push(uuid[i]); }
-    body.push(if listed { 1 } else { 0 });
-    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+    g_jspawn_body.clear();
+    g_jspawn_body.push(PLAYER_INFO_ACTION_LISTED);
+    codec::write_i32(g_jspawn_body, 1);
+    for i in 16 { g_jspawn_body.push(uuid[i]); }
+    g_jspawn_body.push(if listed { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, g_jspawn_body);
 }
 
 fn encode_player_info_latency(out: u8[>..]&, uuid: const u8[16], latency_ms: i32) {
-    var body: u8[>..] = [];
-    body.push(PLAYER_INFO_ACTION_LATENCY);
-    codec::write_i32(body, 1);
-    for i in 16 { body.push(uuid[i]); }
-    codec::write_i32(body, latency_ms);
-    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, body);
+    g_jspawn_body.clear();
+    g_jspawn_body.push(PLAYER_INFO_ACTION_LATENCY);
+    codec::write_i32(g_jspawn_body, 1);
+    for i in 16 { g_jspawn_body.push(uuid[i]); }
+    codec::write_i32(g_jspawn_body, latency_ms);
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_ADD, g_jspawn_body);
 }
 
 fn encode_player_info_remove(out: u8[>..]&, uuid: const u8[16]) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, 1);
-    for i in 16 { body.push(uuid[i]); }
-    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_REM, body);
+    g_jspawn_body.clear();
+    codec::write_i32(g_jspawn_body, 1);
+    for i in 16 { g_jspawn_body.push(uuid[i]); }
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_INFO_REM, g_jspawn_body);
 }
 
 fn encode_bundle_delimiter(out: u8[>..]&) {
@@ -116,19 +120,19 @@ fn encode_bundle_delimiter(out: u8[>..]&) {
 
 // Spawn a remote player entity (type ID 159 = minecraft:player in Java 26.3 / Protocol 777)
 fn encode_spawn_player_entity(out: u8[>..]&, p: player::Player&) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, p.entity_id);
-    for i in 16 { body.push(p.uuid[i]); }
-    codec::write_i32(body, ENTITY_TYPE_PLAYER);
-    binary::write_f64be(body, p.x);
-    binary::write_f64be(body, p.y);
-    binary::write_f64be(body, p.z);
-    body.push(0); // lpVec3 zero velocity byte in 26.3
-    body.push(deg_to_angle(p.pitch));
-    body.push(deg_to_angle(p.yaw));
-    body.push(deg_to_angle(p.yaw)); // head yaw
-    codec::write_i32(body, 0); // data
-    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+    g_jspawn_body.clear();
+    codec::write_i32(g_jspawn_body, p.entity_id);
+    for i in 16 { g_jspawn_body.push(p.uuid[i]); }
+    codec::write_i32(g_jspawn_body, ENTITY_TYPE_PLAYER);
+    binary::write_f64be(g_jspawn_body, p.x);
+    binary::write_f64be(g_jspawn_body, p.y);
+    binary::write_f64be(g_jspawn_body, p.z);
+    g_jspawn_body.push(0); // lpVec3 zero velocity byte in 26.3
+    g_jspawn_body.push(deg_to_angle(p.pitch));
+    g_jspawn_body.push(deg_to_angle(p.yaw));
+    g_jspawn_body.push(deg_to_angle(p.yaw)); // head yaw
+    codec::write_i32(g_jspawn_body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, g_jspawn_body);
 }
 
 // Map edition-agnostic MobKind to exact Java 26.3 (Protocol 777) entity type ID.
@@ -157,24 +161,24 @@ fn mob_kind_to_java_type(k: mob::MobKind) -> i32 {
 
 // Spawn a non-player mob/entity (exact Java 26.3 AddEntity wire layout).
 fn encode_spawn_mob(out: u8[>..]&, m: mob::MobEntity&) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, m.entity_id);
-    write_pseudo_uuid(body, m.entity_id, 31);
+    g_jspawn_body.clear();
+    codec::write_i32(g_jspawn_body, m.entity_id);
+    write_pseudo_uuid(g_jspawn_body, m.entity_id, 31);
     let jtype = if m.vanilla_entity_id >= 0 {
         m.vanilla_entity_id
     } else {
         mob::species_to_vanilla_entity_id(m.species)
     };
-    codec::write_i32(body, jtype);
-    binary::write_f64be(body, m.x);
-    binary::write_f64be(body, m.y);
-    binary::write_f64be(body, m.z);
-    body.push(0); // lpVec3 zero velocity byte in 26.3
-    body.push(0); // pitch
-    body.push(deg_to_angle(m.yaw));
-    body.push(deg_to_angle(m.yaw)); // head yaw
-    codec::write_i32(body, 0); // data
-    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+    codec::write_i32(g_jspawn_body, jtype);
+    binary::write_f64be(g_jspawn_body, m.x);
+    binary::write_f64be(g_jspawn_body, m.y);
+    binary::write_f64be(g_jspawn_body, m.z);
+    g_jspawn_body.push(0); // lpVec3 zero velocity byte in 26.3
+    g_jspawn_body.push(0); // pitch
+    g_jspawn_body.push(deg_to_angle(m.yaw));
+    g_jspawn_body.push(deg_to_angle(m.yaw)); // head yaw
+    codec::write_i32(g_jspawn_body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, g_jspawn_body);
 }
 
 // Atomic bundled remote player spawn (Vanilla 26.3: BundleDelimiter + AddEntity + SetEntityData + BundleDelimiter).
@@ -197,78 +201,78 @@ fn encode_spawn_player_equip_bundle(out: u8[>..]&, p: player::Player&, main_hand
 // Spawn a dropped item entity (type 72 = minecraft:item in 26.3) + ItemStack metadata in a bundle.
 fn encode_spawn_item_entity(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, stack: item::ItemStack) {
     encode_bundle_delimiter(out);
-    var body: u8[>..] = [];
-    codec::write_i32(body, entity_id);
-    write_pseudo_uuid(body, entity_id, 17);
-    codec::write_i32(body, ENTITY_TYPE_ITEM);
-    binary::write_f64be(body, x);
-    binary::write_f64be(body, y);
-    binary::write_f64be(body, z);
-    body.push(0); // lpVec3 zero velocity
-    body.push(0);
-    body.push(0);
-    body.push(0);
-    codec::write_i32(body, 0);
-    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+    g_jspawn_body.clear();
+    codec::write_i32(g_jspawn_body, entity_id);
+    write_pseudo_uuid(g_jspawn_body, entity_id, 17);
+    codec::write_i32(g_jspawn_body, ENTITY_TYPE_ITEM);
+    binary::write_f64be(g_jspawn_body, x);
+    binary::write_f64be(g_jspawn_body, y);
+    binary::write_f64be(g_jspawn_body, z);
+    g_jspawn_body.push(0); // lpVec3 zero velocity
+    g_jspawn_body.push(0);
+    g_jspawn_body.push(0);
+    g_jspawn_body.push(0);
+    codec::write_i32(g_jspawn_body, 0);
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, g_jspawn_body);
 
     // Follow up immediately with Entity Metadata (index 8 = ItemStack, type 7)
-    var meta: u8[>..] = [];
-    codec::write_i32(meta, entity_id);
-    meta.push(META_INDEX_ITEM_ENTITY);
-    codec::write_i32(meta, META_TYPE_ITEM_STACK);
-    codec::write_i32(meta, stack.count);
-    codec::write_i32(meta, stack.item_id);
-    codec::write_i32(meta, 0); // components_to_add = 0
-    codec::write_i32(meta, 0); // components_to_remove = 0
-    meta.push(META_TERMINATOR);
-    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, meta);
+    g_jspawn_meta.clear();
+    codec::write_i32(g_jspawn_meta, entity_id);
+    g_jspawn_meta.push(META_INDEX_ITEM_ENTITY);
+    codec::write_i32(g_jspawn_meta, META_TYPE_ITEM_STACK);
+    codec::write_i32(g_jspawn_meta, stack.count);
+    codec::write_i32(g_jspawn_meta, stack.item_id);
+    codec::write_i32(g_jspawn_meta, 0); // components_to_add = 0
+    codec::write_i32(g_jspawn_meta, 0); // components_to_remove = 0
+    g_jspawn_meta.push(META_TERMINATOR);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, g_jspawn_meta);
     encode_bundle_delimiter(out);
 }
 
 // Spawn a falling block entity (type 52 = minecraft:falling_block in Java 26.3, data = Java block state ID).
 fn encode_spawn_falling_block(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, java_block_state: i32) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, entity_id);
-    write_pseudo_uuid(body, entity_id, 23);
-    codec::write_i32(body, ENTITY_TYPE_FALLING_BLOCK);
-    binary::write_f64be(body, x);
-    binary::write_f64be(body, y);
-    binary::write_f64be(body, z);
-    body.push(0); // lpVec3 zero velocity
-    body.push(0);
-    body.push(0);
-    body.push(0);
-    codec::write_i32(body, java_block_state);
-    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+    g_jspawn_body.clear();
+    codec::write_i32(g_jspawn_body, entity_id);
+    write_pseudo_uuid(g_jspawn_body, entity_id, 23);
+    codec::write_i32(g_jspawn_body, ENTITY_TYPE_FALLING_BLOCK);
+    binary::write_f64be(g_jspawn_body, x);
+    binary::write_f64be(g_jspawn_body, y);
+    binary::write_f64be(g_jspawn_body, z);
+    g_jspawn_body.push(0); // lpVec3 zero velocity
+    g_jspawn_body.push(0);
+    g_jspawn_body.push(0);
+    g_jspawn_body.push(0);
+    codec::write_i32(g_jspawn_body, java_block_state);
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, g_jspawn_body);
 }
 
 // Update Primed TNT fuse metadata (Java 26.3 PrimedTnt DATA_FUSE_ID = index 8, VarInt).
 fn encode_tnt_fuse_meta(out: u8[>..]&, entity_id: i32, fuse_ticks: i32) {
-    var meta: u8[>..] = [];
-    codec::write_i32(meta, entity_id);
-    meta.push(META_INDEX_TNT_FUSE);
-    codec::write_i32(meta, META_TYPE_VARINT);
-    codec::write_i32(meta, fuse_ticks);
-    meta.push(META_TERMINATOR);
-    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, meta);
+    g_jspawn_meta.clear();
+    codec::write_i32(g_jspawn_meta, entity_id);
+    g_jspawn_meta.push(META_INDEX_TNT_FUSE);
+    codec::write_i32(g_jspawn_meta, META_TYPE_VARINT);
+    codec::write_i32(g_jspawn_meta, fuse_ticks);
+    g_jspawn_meta.push(META_TERMINATOR);
+    codec::frame_java_packet(out, CB_PLAY_ENTITY_META, g_jspawn_meta);
 }
 
 // Spawn a Primed TNT entity (type 136 = minecraft:tnt in Java 26.3) + fuse metadata in a bundle.
 fn encode_spawn_tnt(out: u8[>..]&, entity_id: i32, x: f64, y: f64, z: f64, fuse_ticks: i32) {
     encode_bundle_delimiter(out);
-    var body: u8[>..] = [];
-    codec::write_i32(body, entity_id);
-    write_pseudo_uuid(body, entity_id, 29);
-    codec::write_i32(body, ENTITY_TYPE_TNT);
-    binary::write_f64be(body, x);
-    binary::write_f64be(body, y);
-    binary::write_f64be(body, z);
-    body.push(0); // lpVec3 zero velocity (followed by SetEntityMotion)
-    body.push(0); // pitch
-    body.push(0); // yaw
-    body.push(0); // head yaw
-    codec::write_i32(body, 0); // data
-    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+    g_jspawn_body.clear();
+    codec::write_i32(g_jspawn_body, entity_id);
+    write_pseudo_uuid(g_jspawn_body, entity_id, 29);
+    codec::write_i32(g_jspawn_body, ENTITY_TYPE_TNT);
+    binary::write_f64be(g_jspawn_body, x);
+    binary::write_f64be(g_jspawn_body, y);
+    binary::write_f64be(g_jspawn_body, z);
+    g_jspawn_body.push(0); // lpVec3 zero velocity (followed by SetEntityMotion)
+    g_jspawn_body.push(0); // pitch
+    g_jspawn_body.push(0); // yaw
+    g_jspawn_body.push(0); // head yaw
+    codec::write_i32(g_jspawn_body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, g_jspawn_body);
     encode_tnt_fuse_meta(out, entity_id, fuse_ticks);
     encode_bundle_delimiter(out);
 }
@@ -309,19 +313,19 @@ fn encode_spawn_java_boat(
     z:           f64,
     yaw:         f32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, entity_id);
-    write_pseudo_uuid(body, entity_id, 29);
-    codec::write_i32(body, entity_type);
-    binary::write_f64be(body, x);
-    binary::write_f64be(body, y);
-    binary::write_f64be(body, z);
-    body.push(0); // lpVec3 zero velocity byte in 26.3
-    body.push(0); // pitch
-    body.push(deg_to_angle(yaw));
-    body.push(deg_to_angle(yaw));
-    codec::write_i32(body, 0);
-    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+    g_jspawn_body.clear();
+    codec::write_i32(g_jspawn_body, entity_id);
+    write_pseudo_uuid(g_jspawn_body, entity_id, 29);
+    codec::write_i32(g_jspawn_body, entity_type);
+    binary::write_f64be(g_jspawn_body, x);
+    binary::write_f64be(g_jspawn_body, y);
+    binary::write_f64be(g_jspawn_body, z);
+    g_jspawn_body.push(0); // lpVec3 zero velocity byte in 26.3
+    g_jspawn_body.push(0); // pitch
+    g_jspawn_body.push(deg_to_angle(yaw));
+    g_jspawn_body.push(deg_to_angle(yaw));
+    codec::write_i32(g_jspawn_body, 0);
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, g_jspawn_body);
 }
 
 // Exact Java 26.3 (Protocol 777) minecraft:entity_type IDs for all minecart variants.
@@ -337,17 +341,17 @@ fn java_minecart_entity_type(kind: minecart::MinecartKind) -> i32 {
 
 // Spawn a minecart entity (Java 26.3 AddEntity wire layout).
 fn encode_spawn_minecart(out: u8[>..]&, m: minecart::Minecart&) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, m.id);
-    write_pseudo_uuid(body, m.id, 37);
-    codec::write_i32(body, java_minecart_entity_type(m.kind));
-    binary::write_f64be(body, m.x);
-    binary::write_f64be(body, m.y);
-    binary::write_f64be(body, m.z);
-    body.push(0); // lpVec3 zero velocity byte in 26.3
-    body.push(deg_to_angle(m.pitch));
-    body.push(deg_to_angle(m.yaw));
-    body.push(deg_to_angle(m.yaw)); // head yaw
-    codec::write_i32(body, 0); // data
-    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, body);
+    g_jspawn_body.clear();
+    codec::write_i32(g_jspawn_body, m.id);
+    write_pseudo_uuid(g_jspawn_body, m.id, 37);
+    codec::write_i32(g_jspawn_body, java_minecart_entity_type(m.kind));
+    binary::write_f64be(g_jspawn_body, m.x);
+    binary::write_f64be(g_jspawn_body, m.y);
+    binary::write_f64be(g_jspawn_body, m.z);
+    g_jspawn_body.push(0); // lpVec3 zero velocity byte in 26.3
+    g_jspawn_body.push(deg_to_angle(m.pitch));
+    g_jspawn_body.push(deg_to_angle(m.yaw));
+    g_jspawn_body.push(deg_to_angle(m.yaw)); // head yaw
+    codec::write_i32(g_jspawn_body, 0); // data
+    codec::frame_java_packet(out, CB_PLAY_SPAWN_ENTITY, g_jspawn_body);
 }

@@ -8,33 +8,37 @@ import protocol.blockconv;
 import protocol.java_packets.constants;
 import protocol.java_packets.commands;
 
+// Hoisted module-level scratch buffers to eliminate per-packet heap allocations.
+var g_play_state_body:  u8[>..] = [];
+var g_play_state_empty: u8[>..] = [];
+
 fn encode_known_packs(out: u8[>..]&) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, 1);
-    codec::write_string(body, "minecraft");
-    codec::write_string(body, "core");
-    codec::write_string(body, "26.3");
-    codec::frame_java_packet(out, CB_CFG_KNOWN_PACKS, body);
+    g_play_state_body.clear();
+    codec::write_i32(g_play_state_body, 1);
+    codec::write_string(g_play_state_body, "minecraft");
+    codec::write_string(g_play_state_body, "core");
+    codec::write_string(g_play_state_body, "26.3");
+    codec::frame_java_packet(out, CB_CFG_KNOWN_PACKS, g_play_state_body);
 }
 
 fn encode_config_keep_alive(out: u8[>..]&, keep_alive_id: i64) {
-    var body: u8[>..] = [];
-    binary::write_i64be(body, keep_alive_id);
-    codec::frame_java_packet(out, CB_CFG_KEEP_ALIVE, body);
+    g_play_state_body.clear();
+    binary::write_i64be(g_play_state_body, keep_alive_id);
+    codec::frame_java_packet(out, CB_CFG_KEEP_ALIVE, g_play_state_body);
 }
 
 fn encode_config_ping(out: u8[>..]&, id: i32) {
-    var body: u8[>..] = [];
-    binary::write_i32be(body, id);
-    codec::frame_java_packet(out, CB_CFG_PING, body);
+    g_play_state_body.clear();
+    binary::write_i32be(g_play_state_body, id);
+    codec::frame_java_packet(out, CB_CFG_PING, g_play_state_body);
 }
 
 fn encode_config_disconnect(out: u8[>..]&, reason: const u8[:]) {
-    var body: u8[>..] = [];
-    body.push(nbt::TAG_STRING);
-    binary::write_u16be(body, reason.len as u16);
-    body.append(reason);
-    codec::frame_java_packet(out, CB_CFG_DISCONNECT, body);
+    g_play_state_body.clear();
+    g_play_state_body.push(nbt::TAG_STRING);
+    binary::write_u16be(g_play_state_body, reason.len as u16);
+    g_play_state_body.append(reason);
+    codec::frame_java_packet(out, CB_CFG_DISCONNECT, g_play_state_body);
 }
 
 fn encode_config_resource_pack_push(
@@ -45,25 +49,24 @@ fn encode_config_resource_pack_push(
     forced:   bool,
     prompt:   const u8[:],
 ) {
-    var body: u8[>..] = [];
-    for i in 16 { body.push(uuid[i]); }
-    codec::write_string(body, url);
-    codec::write_string(body, hash_hex);
-    body.push(if forced { 1 } else { 0 });
+    g_play_state_body.clear();
+    for i in 16 { g_play_state_body.push(uuid[i]); }
+    codec::write_string(g_play_state_body, url);
+    codec::write_string(g_play_state_body, hash_hex);
+    g_play_state_body.push(if forced { 1 } else { 0 });
     if prompt.len > 0 {
-        body.push(1);
-        body.push(nbt::TAG_STRING);
-        binary::write_u16be(body, prompt.len as u16);
-        body.append(prompt);
+        g_play_state_body.push(1);
+        g_play_state_body.push(nbt::TAG_STRING);
+        binary::write_u16be(g_play_state_body, prompt.len as u16);
+        g_play_state_body.append(prompt);
     } else {
-        body.push(0);
+        g_play_state_body.push(0);
     }
-    codec::frame_java_packet(out, CB_CFG_RESOURCE_PACK_PUSH, body);
+    codec::frame_java_packet(out, CB_CFG_RESOURCE_PACK_PUSH, g_play_state_body);
 }
 
 fn encode_finish_configuration(out: u8[>..]&) {
-    var empty: u8[>..] = [];
-    codec::frame_java_packet(out, CB_CFG_FINISH, empty);
+    codec::frame_java_packet(out, CB_CFG_FINISH, g_play_state_empty);
 }
 
 // Exact Protocol 777 (26.3) ClientboundGameLogin wire layout.
@@ -77,31 +80,31 @@ fn encode_login_play(
     hashed_seed: i64,
     online_mode: bool,
 ) {
-    var body: u8[>..] = [];
-    binary::write_i32be(body, entity_id);
-    body.push(0); // isHardcore
-    codec::write_i32(body, 1); // worldNames count
-    codec::write_string(body, "minecraft:overworld");
-    codec::write_i32(body, max_players);
-    codec::write_i32(body, view_dist);
-    codec::write_i32(body, sim_dist);
-    body.push(0); // reducedDebugInfo
-    body.push(1); // enableRespawnScreen
-    body.push(0); // doLimitedCrafting
+    g_play_state_body.clear();
+    binary::write_i32be(g_play_state_body, entity_id);
+    g_play_state_body.push(0); // isHardcore
+    codec::write_i32(g_play_state_body, 1); // worldNames count
+    codec::write_string(g_play_state_body, "minecraft:overworld");
+    codec::write_i32(g_play_state_body, max_players);
+    codec::write_i32(g_play_state_body, view_dist);
+    codec::write_i32(g_play_state_body, sim_dist);
+    g_play_state_body.push(0); // reducedDebugInfo
+    g_play_state_body.push(1); // enableRespawnScreen
+    g_play_state_body.push(0); // doLimitedCrafting
     // SpawnInfo
-    codec::write_i32(body, 0); // dimension type ID in registry
-    codec::write_string(body, "minecraft:overworld");
-    binary::write_i64be(body, hashed_seed);
-    codec::write_i32(body, gamemode); // GameType.STREAM_CODEC = VarInt
-    codec::write_i32(body, 0); // previousGamemode (OPTIONAL_VAR_INT: 0 = empty)
-    body.push(0); // isDebug
-    body.push(0); // isFlat
-    body.push(0); // hasLastDeathLocation
-    codec::write_i32(body, 0); // portalCooldown
-    codec::write_i32(body, 63); // seaLevel
-    body.push(if online_mode { 1 } else { 0 }); // onlineMode (26.3)
-    body.push(0); // enforcesSecureChat
-    codec::frame_java_packet(out, CB_PLAY_LOGIN, body);
+    codec::write_i32(g_play_state_body, 0); // dimension type ID in registry
+    codec::write_string(g_play_state_body, "minecraft:overworld");
+    binary::write_i64be(g_play_state_body, hashed_seed);
+    codec::write_i32(g_play_state_body, gamemode); // GameType.STREAM_CODEC = VarInt
+    codec::write_i32(g_play_state_body, 0); // previousGamemode (OPTIONAL_VAR_INT: 0 = empty)
+    g_play_state_body.push(0); // isDebug
+    g_play_state_body.push(0); // isFlat
+    g_play_state_body.push(0); // hasLastDeathLocation
+    codec::write_i32(g_play_state_body, 0); // portalCooldown
+    codec::write_i32(g_play_state_body, 63); // seaLevel
+    g_play_state_body.push(if online_mode { 1 } else { 0 }); // onlineMode (26.3)
+    g_play_state_body.push(0); // enforcesSecureChat
+    codec::frame_java_packet(out, CB_PLAY_LOGIN, g_play_state_body);
 }
 
 fn encode_player_abilities(out: u8[>..]&, gamemode: i32) {
@@ -111,83 +114,83 @@ fn encode_player_abilities(out: u8[>..]&, gamemode: i32) {
     } else if gamemode == 3 {
         flags = ABILITY_FLAGS_SPECTATOR;
     }
-    var body: u8[>..] = [];
-    body.push(flags);
-    binary::write_f32be(body, DEFAULT_FLYING_SPEED);
-    binary::write_f32be(body, DEFAULT_WALKING_SPEED);
-    codec::frame_java_packet(out, CB_PLAY_PLAYER_ABILITIES, body);
+    g_play_state_body.clear();
+    g_play_state_body.push(flags);
+    binary::write_f32be(g_play_state_body, DEFAULT_FLYING_SPEED);
+    binary::write_f32be(g_play_state_body, DEFAULT_WALKING_SPEED);
+    codec::frame_java_packet(out, CB_PLAY_PLAYER_ABILITIES, g_play_state_body);
 }
 
 fn encode_set_chunk_cache_radius(out: u8[>..]&, radius: i32) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, radius);
-    codec::frame_java_packet(out, CB_PLAY_SET_CHUNK_RADIUS, body);
+    g_play_state_body.clear();
+    codec::write_i32(g_play_state_body, radius);
+    codec::frame_java_packet(out, CB_PLAY_SET_CHUNK_RADIUS, g_play_state_body);
 }
 
 fn encode_set_simulation_distance(out: u8[>..]&, dist: i32) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, dist);
-    codec::frame_java_packet(out, CB_PLAY_SET_SIM_DIST, body);
+    g_play_state_body.clear();
+    codec::write_i32(g_play_state_body, dist);
+    codec::frame_java_packet(out, CB_PLAY_SET_SIM_DIST, g_play_state_body);
 }
 
 fn encode_set_chunk_cache_center(out: u8[>..]&, cx: i32, cz: i32) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, cx);
-    codec::write_i32(body, cz);
-    codec::frame_java_packet(out, CB_PLAY_SET_CHUNK_CENTER, body);
+    g_play_state_body.clear();
+    codec::write_i32(g_play_state_body, cx);
+    codec::write_i32(g_play_state_body, cz);
+    codec::frame_java_packet(out, CB_PLAY_SET_CHUNK_CENTER, g_play_state_body);
 }
 
 // Java 26.3 SetDefaultSpawnPosition: RespawnData = GlobalPos{Identifier, Position} + yaw + pitch
 fn encode_set_default_spawn(out: u8[>..]&, x: i32, y: i32, z: i32, angle: f32) {
-    var body: u8[>..] = [];
-    codec::write_string(body, "minecraft:overworld");
-    binary::write_u64be(body, codec::pack_pos(x, y, z));
-    binary::write_f32be(body, angle);
-    binary::write_f32be(body, 0.0);
-    codec::frame_java_packet(out, CB_PLAY_SET_DEFAULT_SPAWN, body);
+    g_play_state_body.clear();
+    codec::write_string(g_play_state_body, "minecraft:overworld");
+    binary::write_u64be(g_play_state_body, codec::pack_pos(x, y, z));
+    binary::write_f32be(g_play_state_body, angle);
+    binary::write_f32be(g_play_state_body, 0.0);
+    codec::frame_java_packet(out, CB_PLAY_SET_DEFAULT_SPAWN, g_play_state_body);
 }
 
 fn encode_block_changed_ack(out: u8[>..]&, sequence: i32) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, sequence);
-    codec::frame_java_packet(out, CB_PLAY_BLOCK_CHANGED_ACK, body);
+    g_play_state_body.clear();
+    codec::write_i32(g_play_state_body, sequence);
+    codec::frame_java_packet(out, CB_PLAY_BLOCK_CHANGED_ACK, g_play_state_body);
 }
 
 fn encode_sync_player_pos(out: u8[>..]&, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, teleport_id: i32) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, teleport_id);
-    binary::write_f64be(body, x);
-    binary::write_f64be(body, y);
-    binary::write_f64be(body, z);
-    binary::write_f64be(body, 0.0);
-    binary::write_f64be(body, 0.0);
-    binary::write_f64be(body, 0.0);
-    binary::write_f32be(body, yaw);
-    binary::write_f32be(body, pitch);
-    binary::write_i32be(body, 0);
-    codec::frame_java_packet(out, CB_PLAY_SYNC_POS, body);
+    g_play_state_body.clear();
+    codec::write_i32(g_play_state_body, teleport_id);
+    binary::write_f64be(g_play_state_body, x);
+    binary::write_f64be(g_play_state_body, y);
+    binary::write_f64be(g_play_state_body, z);
+    binary::write_f64be(g_play_state_body, 0.0);
+    binary::write_f64be(g_play_state_body, 0.0);
+    binary::write_f64be(g_play_state_body, 0.0);
+    binary::write_f32be(g_play_state_body, yaw);
+    binary::write_f32be(g_play_state_body, pitch);
+    binary::write_i32be(g_play_state_body, 0);
+    codec::frame_java_packet(out, CB_PLAY_SYNC_POS, g_play_state_body);
 }
 
 fn encode_keep_alive(out: u8[>..]&, keep_alive_id: i64) {
-    var body: u8[>..] = [];
-    binary::write_i64be(body, keep_alive_id);
-    codec::frame_java_packet(out, CB_PLAY_KEEP_ALIVE, body);
+    g_play_state_body.clear();
+    binary::write_i64be(g_play_state_body, keep_alive_id);
+    codec::frame_java_packet(out, CB_PLAY_KEEP_ALIVE, g_play_state_body);
 }
 
 fn encode_set_health(out: u8[>..]&, health: f32, food: i32, saturation: f32) {
-    var body: u8[>..] = [];
-    binary::write_f32be(body, health);
-    codec::write_i32(body, food);
-    binary::write_f32be(body, saturation);
-    codec::frame_java_packet(out, CB_PLAY_SET_HEALTH, body);
+    g_play_state_body.clear();
+    binary::write_f32be(g_play_state_body, health);
+    codec::write_i32(g_play_state_body, food);
+    binary::write_f32be(g_play_state_body, saturation);
+    codec::frame_java_packet(out, CB_PLAY_SET_HEALTH, g_play_state_body);
 }
 
 fn encode_set_experience(out: u8[>..]&, progress: f32, level: i32, total_xp: i32) {
-    var body: u8[>..] = [];
-    binary::write_f32be(body, progress);
-    codec::write_i32(body, level);
-    codec::write_i32(body, total_xp);
-    codec::frame_java_packet(out, CB_PLAY_SET_EXPERIENCE, body);
+    g_play_state_body.clear();
+    binary::write_f32be(g_play_state_body, progress);
+    codec::write_i32(g_play_state_body, level);
+    codec::write_i32(g_play_state_body, total_xp);
+    codec::frame_java_packet(out, CB_PLAY_SET_EXPERIENCE, g_play_state_body);
 }
 
 // Java 26.3 SetTime (WorldClock map format, CB 115 / 0x73):
@@ -200,31 +203,31 @@ fn encode_update_time_clocks(
     end_ticks: i64,
     end_rate:  f32,
 ) {
-    var body: u8[>..] = [];
-    binary::write_i64be(body, world_age);
-    codec::write_i32(body, 2);
-    codec::write_i32(body, WORLD_CLOCK_OVERWORLD);
-    codec::write_i64(body, ow_ticks);
-    binary::write_f32be(body, 0.0);
-    binary::write_f32be(body, ow_rate);
-    codec::write_i32(body, WORLD_CLOCK_THE_END);
-    codec::write_i64(body, end_ticks);
-    binary::write_f32be(body, 0.0);
-    binary::write_f32be(body, end_rate);
-    codec::frame_java_packet(out, CB_PLAY_UPDATE_TIME, body);
+    g_play_state_body.clear();
+    binary::write_i64be(g_play_state_body, world_age);
+    codec::write_i32(g_play_state_body, 2);
+    codec::write_i32(g_play_state_body, WORLD_CLOCK_OVERWORLD);
+    codec::write_i64(g_play_state_body, ow_ticks);
+    binary::write_f32be(g_play_state_body, 0.0);
+    binary::write_f32be(g_play_state_body, ow_rate);
+    codec::write_i32(g_play_state_body, WORLD_CLOCK_THE_END);
+    codec::write_i64(g_play_state_body, end_ticks);
+    binary::write_f32be(g_play_state_body, 0.0);
+    binary::write_f32be(g_play_state_body, end_rate);
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_TIME, g_play_state_body);
 }
 
 fn encode_respawn_world_clocks(out: u8[>..]&, world_age: i64, daytime: i64, advance: bool) {
-    var body: u8[>..] = [];
-    binary::write_i64be(body, world_age);
-    codec::write_i32(body, 2);
+    g_play_state_body.clear();
+    binary::write_i64be(g_play_state_body, world_age);
+    codec::write_i32(g_play_state_body, 2);
     for id in 2 {
-        codec::write_i32(body, id as i32);
-        codec::write_i64(body, daytime);
-        binary::write_f32be(body, 0.0);
-        binary::write_f32be(body, if advance { 1.0 } else { 0.0 });
+        codec::write_i32(g_play_state_body, id as i32);
+        codec::write_i64(g_play_state_body, daytime);
+        binary::write_f32be(g_play_state_body, 0.0);
+        binary::write_f32be(g_play_state_body, if advance { 1.0 } else { 0.0 });
     }
-    codec::frame_java_packet(out, CB_PLAY_UPDATE_TIME, body);
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_TIME, g_play_state_body);
 }
 
 // The current Overworld has a static default border.
@@ -247,22 +250,22 @@ fn encode_initialize_border(
     warning_blocks: i32,
     warning_time:   i32,
 ) {
-    var body: u8[>..] = [];
-    binary::write_f64be(body, center_x);
-    binary::write_f64be(body, center_z);
-    binary::write_f64be(body, diameter);
-    binary::write_f64be(body, diameter);
-    codec::write_i64(body, 0); // no active resize
-    codec::write_i32(body, BORDER_MAX_COORD);
-    codec::write_i32(body, warning_blocks);
-    codec::write_i32(body, warning_time);
-    codec::frame_java_packet(out, CB_PLAY_INITIALIZE_BORDER, body);
+    g_play_state_body.clear();
+    binary::write_f64be(g_play_state_body, center_x);
+    binary::write_f64be(g_play_state_body, center_z);
+    binary::write_f64be(g_play_state_body, diameter);
+    binary::write_f64be(g_play_state_body, diameter);
+    codec::write_i64(g_play_state_body, 0); // no active resize
+    codec::write_i32(g_play_state_body, BORDER_MAX_COORD);
+    codec::write_i32(g_play_state_body, warning_blocks);
+    codec::write_i32(g_play_state_body, warning_time);
+    codec::frame_java_packet(out, CB_PLAY_INITIALIZE_BORDER, g_play_state_body);
 }
 
 fn encode_set_border_size(out: u8[>..]&, diameter: f64) {
-    var body: u8[>..] = [];
-    binary::write_f64be(body, diameter);
-    codec::frame_java_packet(out, CB_PLAY_SET_BORDER_SIZE, body);
+    g_play_state_body.clear();
+    binary::write_f64be(g_play_state_body, diameter);
+    codec::frame_java_packet(out, CB_PLAY_SET_BORDER_SIZE, g_play_state_body);
 }
 
 fn encode_clear_titles(out: u8[>..]&, reset: bool) {
@@ -271,18 +274,18 @@ fn encode_clear_titles(out: u8[>..]&, reset: bool) {
 }
 
 fn encode_stop_sound(out: u8[>..]&, source_id: i32, sound_name: const u8[:]) {
-    var body:  u8[>..] = [];
-    var flags: u8      = 0;
+    g_play_state_body.clear();
+    var flags: u8 = 0;
     if source_id >= 0 { flags = flags | 0x01; }
     if sound_name.len > 0 { flags = flags | 0x02; }
-    body.push(flags);
+    g_play_state_body.push(flags);
     if source_id >= 0 {
-        codec::write_i32(body, source_id);
+        codec::write_i32(g_play_state_body, source_id);
     }
     if sound_name.len > 0 {
-        codec::write_string(body, sound_name);
+        codec::write_string(g_play_state_body, sound_name);
     }
-    codec::frame_java_packet(out, CB_PLAY_STOP_SOUND, body);
+    codec::frame_java_packet(out, CB_PLAY_STOP_SOUND, g_play_state_body);
 }
 
 fn encode_empty_post_effects(out: u8[>..]&) {
@@ -291,10 +294,10 @@ fn encode_empty_post_effects(out: u8[>..]&) {
 }
 
 fn encode_update_time_game_only(out: u8[>..]&, world_age: i64) {
-    var body: u8[>..] = [];
-    binary::write_i64be(body, world_age);
-    codec::write_i32(body, 0);
-    codec::frame_java_packet(out, CB_PLAY_UPDATE_TIME, body);
+    g_play_state_body.clear();
+    binary::write_i64be(g_play_state_body, world_age);
+    codec::write_i32(g_play_state_body, 0);
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_TIME, g_play_state_body);
 }
 
 fn encode_update_time(out: u8[>..]&, world_age: i64, daytime: i64, advance: bool) {
@@ -304,43 +307,43 @@ fn encode_update_time(out: u8[>..]&, world_age: i64, daytime: i64, advance: bool
 
 // Java 26.3 ClientboundTickingStatePacket (ID 130 / 0x82): Float tickRate + Boolean isFrozen
 fn encode_ticking_state(out: u8[>..]&, tick_rate: f32, is_frozen: bool) {
-    var body: u8[>..] = [];
-    binary::write_f32be(body, tick_rate);
-    body.push(if is_frozen { 1 } else { 0 });
-    codec::frame_java_packet(out, CB_PLAY_TICKING_STATE, body);
+    g_play_state_body.clear();
+    binary::write_f32be(g_play_state_body, tick_rate);
+    g_play_state_body.push(if is_frozen { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_TICKING_STATE, g_play_state_body);
 }
 
 // Java 26.3 ClientboundTickingStepPacket (ID 131 / 0x83): VarInt tickSteps
 fn encode_ticking_step(out: u8[>..]&, step_ticks: i32) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, step_ticks);
-    codec::frame_java_packet(out, CB_PLAY_TICKING_STEP, body);
+    g_play_state_body.clear();
+    codec::write_i32(g_play_state_body, step_ticks);
+    codec::frame_java_packet(out, CB_PLAY_TICKING_STEP, g_play_state_body);
 }
 
 fn encode_game_event(out: u8[>..]&, event: u8, value: f32) {
-    var body: u8[>..] = [];
-    body.push(event);
-    binary::write_f32be(body, value);
-    codec::frame_java_packet(out, CB_PLAY_GAME_EVENT, body);
+    g_play_state_body.clear();
+    g_play_state_body.push(event);
+    binary::write_f32be(g_play_state_body, value);
+    codec::frame_java_packet(out, CB_PLAY_GAME_EVENT, g_play_state_body);
 }
 
 fn encode_block_update(out: u8[>..]&, x: i32, y: i32, z: i32, canonical_state: u16) {
-    var body: u8[>..] = [];
-    binary::write_u64be(body, codec::pack_pos(x, y, z));
-    codec::write_i32(body, blockconv::canonical_to_java(canonical_state));
-    codec::frame_java_packet(out, CB_PLAY_BLOCK_UPDATE, body);
+    g_play_state_body.clear();
+    binary::write_u64be(g_play_state_body, codec::pack_pos(x, y, z));
+    codec::write_i32(g_play_state_body, blockconv::canonical_to_java(canonical_state));
+    codec::frame_java_packet(out, CB_PLAY_BLOCK_UPDATE, g_play_state_body);
 }
 
 fn encode_system_chat_colored(out: u8[>..]&, message: const u8[:], color: const u8[:], overlay: bool) {
-    var body: u8[>..] = [];
-    nbt::begin_network_compound(body);
-    nbt::write_string(body, "text", message);
+    g_play_state_body.clear();
+    nbt::begin_network_compound(g_play_state_body);
+    nbt::write_string(g_play_state_body, "text", message);
     if color.len > 0 {
-        nbt::write_string(body, "color", color);
+        nbt::write_string(g_play_state_body, "color", color);
     }
-    nbt::end_compound(body);
-    body.push(if overlay { 1 } else { 0 });
-    codec::frame_java_packet(out, CB_PLAY_SYSTEM_CHAT, body);
+    nbt::end_compound(g_play_state_body);
+    g_play_state_body.push(if overlay { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_SYSTEM_CHAT, g_play_state_body);
 }
 
 fn encode_system_chat(out: u8[>..]&, message: const u8[:], overlay: bool) {
@@ -348,42 +351,41 @@ fn encode_system_chat(out: u8[>..]&, message: const u8[:], overlay: bool) {
 }
 
 fn encode_system_chat_translate(out: u8[>..]&, key: const u8[:], arg_text: const u8[:], overlay: bool) {
-    var body: u8[>..] = [];
-    nbt::write_translate_component(body, key, arg_text);
-    body.push(if overlay { 1 } else { 0 });
-    codec::frame_java_packet(out, CB_PLAY_SYSTEM_CHAT, body);
+    g_play_state_body.clear();
+    nbt::write_translate_component(g_play_state_body, key, arg_text);
+    g_play_state_body.push(if overlay { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_SYSTEM_CHAT, g_play_state_body);
 }
 
 fn encode_login_compression(out: u8[>..]&, threshold: i32) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, threshold);
-    codec::frame_java_packet(out, CB_LOGIN_COMPRESSION, body);
+    g_play_state_body.clear();
+    codec::write_i32(g_play_state_body, threshold);
+    codec::frame_java_packet(out, CB_LOGIN_COMPRESSION, g_play_state_body);
 }
 
 fn encode_chunk_batch_start(out: u8[>..]&) {
-    var empty: u8[>..] = [];
-    codec::frame_java_packet(out, CB_PLAY_CHUNK_BATCH_START, empty);
+    codec::frame_java_packet(out, CB_PLAY_CHUNK_BATCH_START, g_play_state_empty);
 }
 
 fn encode_chunk_batch_finished(out: u8[>..]&, batch_size: i32) {
-    var body: u8[>..] = [];
-    codec::write_i32(body, batch_size);
-    codec::frame_java_packet(out, CB_PLAY_CHUNK_BATCH_FIN, body);
+    g_play_state_body.clear();
+    codec::write_i32(g_play_state_body, batch_size);
+    codec::frame_java_packet(out, CB_PLAY_CHUNK_BATCH_FIN, g_play_state_body);
 }
 
 // ForgetLevelChunk (ID 38): single packed ChunkPos.toLong() = (z << 32) | (x & 0xFFFFFFFF)
 fn encode_forget_chunk(out: u8[>..]&, cx: i32, cz: i32) {
-    var body: u8[>..] = [];
+    g_play_state_body.clear();
     let packed: i64 = ((cz as i64) << 32) | ((cx as i64) & 0xFFFFFFFF);
-    binary::write_i64be(body, packed);
-    codec::frame_java_packet(out, CB_PLAY_FORGET_CHUNK, body);
+    binary::write_i64be(g_play_state_body, packed);
+    codec::frame_java_packet(out, CB_PLAY_FORGET_CHUNK, g_play_state_body);
 }
 
 fn encode_change_difficulty(out: u8[>..]&, difficulty: u8, locked: bool) {
-    var body: u8[>..] = [];
-    body.push(difficulty);
-    body.push(if locked { 1 } else { 0 });
-    codec::frame_java_packet(out, CB_PLAY_CHANGE_DIFFICULTY, body);
+    g_play_state_body.clear();
+    g_play_state_body.push(difficulty);
+    g_play_state_body.push(if locked { 1 } else { 0 });
+    codec::frame_java_packet(out, CB_PLAY_CHANGE_DIFFICULTY, g_play_state_body);
 }
 
 fn encode_weather(out: u8[>..]&, raining: bool, rain_level: f32, thunder_level: f32) {
