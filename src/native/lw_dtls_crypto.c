@@ -455,61 +455,44 @@ static inline void dtls_store_be64(uint8_t p[8], uint64_t v) {
     p[6] = (uint8_t)(v >> 8);  p[7] = (uint8_t)v;
 }
 
-/* Shoup 4-bit table GF(2^128) GHASH per NIST SP 800-38D (32 nibble steps/block). */
-static const uint16_t k_dtls_ghash_rem[16] = {
-    0x0000u, 0x1c20u, 0x3840u, 0x2460u,
-    0x7080u, 0x6ca0u, 0x48c0u, 0x54e0u,
-    0xe100u, 0xfd20u, 0xd940u, 0xc560u,
-    0x9180u, 0x8da0u, 0xa9c0u, 0xb5e0u
-};
-
+/* Branchless, tableless constant-time GF(2^128) GHASH per NIST SP 800-38D s6.3.
+ * Uses 128-step bit-serial multiplication with unsigned bitmasks (0ULL - bit):
+ * zero secret-dependent memory indexing and zero secret-dependent branches. */
 typedef struct {
-    uint64_t hh[16];
-    uint64_t hl[16];
+    uint64_t hh;
+    uint64_t hl;
 } dtls_ghash_ctx;
 
 static void dtls_ghash_init(dtls_ghash_ctx *g, const uint8_t h[16]) {
-    g->hh[0] = 0ULL;
-    g->hl[0] = 0ULL;
-    g->hh[8] = dtls_load_be64(h);
-    g->hl[8] = dtls_load_be64(h + 8);
-    for (int i = 4; i > 0; i >>= 1) {
-        uint64_t lsb = g->hl[i << 1] & 1ULL;
-        g->hl[i] = (g->hl[i << 1] >> 1) | (g->hh[i << 1] << 63);
-        g->hh[i] = (g->hh[i << 1] >> 1) ^ ((0ULL - lsb) & 0xE100000000000000ULL);
-    }
-    for (int i = 2; i < 16; i <<= 1) {
-        for (int j = 1; j < i; j++) {
-            g->hh[i + j] = g->hh[i] ^ g->hh[j];
-            g->hl[i + j] = g->hl[i] ^ g->hl[j];
-        }
-    }
+    g->hh = dtls_load_be64(h);
+    g->hl = dtls_load_be64(h + 8);
 }
 
 static void dtls_ghash_mul(const dtls_ghash_ctx *g, uint64_t *yh, uint64_t *yl) {
-    uint64_t ylo = *yl;
     uint64_t yhi = *yh;
-    unsigned int nib = (unsigned int)(ylo & 0x0Fu);
-    uint64_t zh = g->hh[nib];
-    uint64_t zl = g->hl[nib];
-    ylo >>= 4;
-    for (int i = 1; i < 16; i++) {
-        unsigned int rem = (unsigned int)(zl & 0x0Fu);
-        zl = (zl >> 4) | (zh << 60);
-        zh = (zh >> 4) ^ ((uint64_t)k_dtls_ghash_rem[rem] << 48);
-        nib = (unsigned int)(ylo & 0x0Fu);
-        zh ^= g->hh[nib];
-        zl ^= g->hl[nib];
-        ylo >>= 4;
+    uint64_t ylo = *yl;
+    uint64_t zh = 0ULL;
+    uint64_t zl = 0ULL;
+    uint64_t vh = g->hh;
+    uint64_t vl = g->hl;
+
+    for (int i = 0; i < 64; i++) {
+        uint64_t bit = (yhi >> (63 - i)) & 1ULL;
+        uint64_t mask = 0ULL - bit;
+        zh ^= vh & mask;
+        zl ^= vl & mask;
+        uint64_t lsb = vl & 1ULL;
+        vl = (vl >> 1) | (vh << 63);
+        vh = (vh >> 1) ^ ((0ULL - lsb) & 0xE100000000000000ULL);
     }
-    for (int i = 0; i < 16; i++) {
-        unsigned int rem = (unsigned int)(zl & 0x0Fu);
-        zl = (zl >> 4) | (zh << 60);
-        zh = (zh >> 4) ^ ((uint64_t)k_dtls_ghash_rem[rem] << 48);
-        nib = (unsigned int)(yhi & 0x0Fu);
-        zh ^= g->hh[nib];
-        zl ^= g->hl[nib];
-        yhi >>= 4;
+    for (int i = 0; i < 64; i++) {
+        uint64_t bit = (ylo >> (63 - i)) & 1ULL;
+        uint64_t mask = 0ULL - bit;
+        zh ^= vh & mask;
+        zl ^= vl & mask;
+        uint64_t lsb = vl & 1ULL;
+        vl = (vl >> 1) | (vh << 63);
+        vh = (vh >> 1) ^ ((0ULL - lsb) & 0xE100000000000000ULL);
     }
     *yh = zh;
     *yl = zl;

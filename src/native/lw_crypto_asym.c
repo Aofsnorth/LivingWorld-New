@@ -40,18 +40,29 @@ static void bn_copy(uint32_t *dst, const uint32_t *src, int n) {
     memcpy(dst, src, (size_t)n * sizeof(uint32_t));
 }
 
-static bool bn_is_zero(const uint32_t *a, int n) {
+static uint32_t bn_is_zero_mask(const uint32_t *a, int n) {
     uint32_t acc = 0;
     for (int i = 0; i < n; i++) acc |= a[i];
-    return acc == 0;
+    return lw_ct_is_zero_u32(acc);
+}
+
+static bool bn_is_zero(const uint32_t *a, int n) {
+    return bn_is_zero_mask(a, n) != 0u;
 }
 
 static int bn_cmp(const uint32_t *a, const uint32_t *b, int n) {
+    uint32_t gt = 0;
+    uint32_t lt = 0;
     for (int i = n - 1; i >= 0; i--) {
-        if (a[i] < b[i]) return -1;
-        if (a[i] > b[i]) return 1;
+        uint64_t diff_ab = (uint64_t)a[i] - (uint64_t)b[i];
+        uint64_t diff_ba = (uint64_t)b[i] - (uint64_t)a[i];
+        uint32_t a_lt_b = (uint32_t)((diff_ab >> 63) & 1u);
+        uint32_t a_gt_b = (uint32_t)((diff_ba >> 63) & 1u);
+        uint32_t undecided = (gt | lt) ^ 1u;
+        lt |= a_lt_b & undecided;
+        gt |= a_gt_b & undecided;
     }
-    return 0;
+    return (int)gt - (int)lt;
 }
 
 static uint32_t bn_add(uint32_t *r, const uint32_t *a, const uint32_t *b, int n) {
@@ -99,16 +110,27 @@ static void bn_to_be(uint8_t *dst, size_t len, const uint32_t *src, int n) {
 }
 
 static void bn_mod_add(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *m, int n) {
-    uint32_t c = bn_add(r, a, b, n);
-    if (c || bn_cmp(r, m, n) >= 0) {
-        bn_sub(r, r, m, n);
+    uint32_t sum[BN_MAX_LIMBS], sub[BN_MAX_LIMBS];
+    uint32_t c = bn_add(sum, a, b, n);
+    uint32_t borrow = bn_sub(sub, sum, m, n);
+    uint32_t reduce_mask = lw_ct_mask_from_bit(c | (borrow ^ 1u));
+    for (int i = 0; i < n; i++) {
+        r[i] = lw_ct_select_u32(reduce_mask, sub[i], sum[i]);
     }
+    lw_secure_zero(sum, sizeof(sum));
+    lw_secure_zero(sub, sizeof(sub));
 }
 
 static void bn_mod_sub(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *m, int n) {
-    if (bn_sub(r, a, b, n)) {
-        bn_add(r, r, m, n);
+    uint32_t diff[BN_MAX_LIMBS], added[BN_MAX_LIMBS];
+    uint32_t borrow = bn_sub(diff, a, b, n);
+    bn_add(added, diff, m, n);
+    uint32_t mask = lw_ct_mask_from_bit(borrow);
+    for (int i = 0; i < n; i++) {
+        r[i] = lw_ct_select_u32(mask, added[i], diff[i]);
     }
+    lw_secure_zero(diff, sizeof(diff));
+    lw_secure_zero(added, sizeof(added));
 }
 
 /* Compute -m[0]^(-1) mod 2^32 for odd modulus m. */
@@ -159,12 +181,14 @@ static void bn_mont_mul(uint32_t *r, const uint32_t *a, const uint32_t *b,
         t[n] = t[n + 1] + (uint32_t)(s2 >> 32);
         t[n + 1] = 0;
     }
-    if (t[n] || bn_cmp(t, m, n) >= 0) {
-        bn_sub(r, t, m, n);
-    } else {
-        bn_copy(r, t, n);
+    uint32_t sub[BN_MAX_LIMBS];
+    uint32_t borrow = bn_sub(sub, t, m, n);
+    uint32_t need_sub = lw_ct_is_nonzero_u32(t[n]) | lw_ct_mask_from_bit(borrow ^ 1u);
+    for (int i = 0; i < n; i++) {
+        r[i] = lw_ct_select_u32(need_sub, sub[i], t[i]);
     }
     lw_secure_zero(t, sizeof(t));
+    lw_secure_zero(sub, sizeof(sub));
 }
 
 /* r = base^exp mod m (odd m). base, exp, m, r all n limbs. */
@@ -306,18 +330,25 @@ static void fe_inv_mont(uint32_t r[12], const uint32_t a_mont[12]) {
         }
     }
     bn_copy(r, acc, P384_LIMBS);
+    lw_secure_zero(acc, sizeof(acc));
 }
 
 typedef struct {
     uint32_t x[12];
     uint32_t y[12];
     uint32_t z[12];
-    bool inf;
+    uint32_t inf;
 } p384_jac;
 
-/* Jacobian point doubling for a = -3 (EFD dbl-2001-b, in Montgomery domain). */
+static void p384_jac_ct_select(p384_jac *dst, const p384_jac *src, uint32_t mask) {
+    lw_ct_cond_copy_u32(mask, dst->x, src->x, 12);
+    lw_ct_cond_copy_u32(mask, dst->y, src->y, 12);
+    lw_ct_cond_copy_u32(mask, dst->z, src->z, 12);
+    dst->inf = lw_ct_select_u32(mask, src->inf, dst->inf);
+}
+
+/* Constant-time Jacobian point doubling for a = -3 (EFD dbl-2001-b, in Montgomery domain). */
 static void p384_jac_dbl(p384_jac *r, const p384_jac *p) {
-    if (p->inf || bn_is_zero(p->y, 12)) { r->inf = true; return; }
     uint32_t delta[12], gamma[12], beta[12], alpha[12];
     uint32_t t1[12], t2[12], x3[12], y3[12], z3[12];
 
@@ -350,19 +381,34 @@ static void p384_jac_dbl(p384_jac *r, const p384_jac *p) {
     fe_add(t2, t2, t2);               /* 8*gamma^2 */
     fe_sub(y3, y3, t2);               /* Y3 = alpha*(4*beta - X3) - 8*gamma^2 */
 
-    bn_copy(r->x, x3, 12);
-    bn_copy(r->y, y3, 12);
-    bn_copy(r->z, z3, 12);
-    r->inf = false;
+    uint32_t is_inf = p->inf | bn_is_zero_mask(p->y, 12);
+    uint32_t keep = ~is_inf;
+    for (int i = 0; i < 12; i++) {
+        r->x[i] = x3[i] & keep;
+        r->y[i] = y3[i] & keep;
+        r->z[i] = z3[i] & keep;
+    }
+    r->inf = is_inf;
+
+    lw_secure_zero(delta, sizeof(delta));
+    lw_secure_zero(gamma, sizeof(gamma));
+    lw_secure_zero(beta, sizeof(beta));
+    lw_secure_zero(alpha, sizeof(alpha));
+    lw_secure_zero(t1, sizeof(t1));
+    lw_secure_zero(t2, sizeof(t2));
+    lw_secure_zero(x3, sizeof(x3));
+    lw_secure_zero(y3, sizeof(y3));
+    lw_secure_zero(z3, sizeof(z3));
 }
 
-/* Jacobian point addition (EFD add-2007-bl, in Montgomery domain). */
+/* Constant-time Jacobian point addition (EFD add-2007-bl, in Montgomery domain). */
 static void p384_jac_add(p384_jac *r, const p384_jac *p, const p384_jac *q) {
-    if (p->inf) { *r = *q; return; }
-    if (q->inf) { *r = *p; return; }
     uint32_t z1z1[12], z2z2[12], u1[12], u2[12], s1[12], s2[12];
     uint32_t h[12], i[12], j[12], rr[12], v[12], t1[12], t2[12];
     uint32_t x3[12], y3[12], z3[12];
+    p384_jac dbl_p, out;
+
+    p384_jac_dbl(&dbl_p, p);
 
     fe_sqr(z1z1, p->z);
     fe_sqr(z2z2, q->z);
@@ -375,14 +421,6 @@ static void p384_jac_add(p384_jac *r, const p384_jac *p, const p384_jac *q) {
 
     fe_sub(h, u2, u1);
     fe_sub(t1, s2, s1);
-    if (bn_is_zero(h, 12)) {
-        if (bn_is_zero(t1, 12)) {
-            p384_jac_dbl(r, p);
-        } else {
-            r->inf = true;
-        }
-        return;
-    }
 
     fe_add(i, h, h);
     fe_sqr(i, i);                     /* I = (2*H)^2 */
@@ -397,9 +435,9 @@ static void p384_jac_add(p384_jac *r, const p384_jac *p, const p384_jac *q) {
 
     fe_sub(t2, v, x3);
     fe_mul(y3, rr, t2);
-    fe_mul(t1, s1, j);
-    fe_add(t1, t1, t1);
-    fe_sub(y3, y3, t1);               /* Y3 = r*(V - X3) - 2*S1*J */
+    fe_mul(t2, s1, j);
+    fe_add(t2, t2, t2);
+    fe_sub(y3, y3, t2);               /* Y3 = r*(V - X3) - 2*S1*J */
 
     fe_add(z3, p->z, q->z);
     fe_sqr(z3, z3);
@@ -407,14 +445,48 @@ static void p384_jac_add(p384_jac *r, const p384_jac *p, const p384_jac *q) {
     fe_sub(z3, z3, z2z2);
     fe_mul(z3, z3, h);                /* Z3 = ((Z1 + Z2)^2 - Z1Z1 - Z2Z2)*H */
 
-    bn_copy(r->x, x3, 12);
-    bn_copy(r->y, y3, 12);
-    bn_copy(r->z, z3, 12);
-    r->inf = false;
+    bn_copy(out.x, x3, 12);
+    bn_copy(out.y, y3, 12);
+    bn_copy(out.z, z3, 12);
+    out.inf = 0u;
+
+    uint32_t p_inf = p->inf;
+    uint32_t q_inf = q->inf;
+    uint32_t h_zero = bn_is_zero_mask(h, 12);
+    uint32_t t1_zero = bn_is_zero_mask(t1, 12);
+    uint32_t both_finite = (~p_inf) & (~q_inf);
+    uint32_t is_dbl = both_finite & h_zero & t1_zero;
+    uint32_t is_neg = both_finite & h_zero & (~t1_zero);
+
+    p384_jac_ct_select(&out, &dbl_p, is_dbl);
+    out.inf = lw_ct_select_u32(is_neg, 0xFFFFFFFFu, out.inf);
+    p384_jac_ct_select(&out, p, q_inf);
+    p384_jac_ct_select(&out, q, p_inf);
+
+    *r = out;
+
+    lw_secure_zero(z1z1, sizeof(z1z1));
+    lw_secure_zero(z2z2, sizeof(z2z2));
+    lw_secure_zero(u1, sizeof(u1));
+    lw_secure_zero(u2, sizeof(u2));
+    lw_secure_zero(s1, sizeof(s1));
+    lw_secure_zero(s2, sizeof(s2));
+    lw_secure_zero(h, sizeof(h));
+    lw_secure_zero(i, sizeof(i));
+    lw_secure_zero(j, sizeof(j));
+    lw_secure_zero(rr, sizeof(rr));
+    lw_secure_zero(v, sizeof(v));
+    lw_secure_zero(t1, sizeof(t1));
+    lw_secure_zero(t2, sizeof(t2));
+    lw_secure_zero(x3, sizeof(x3));
+    lw_secure_zero(y3, sizeof(y3));
+    lw_secure_zero(z3, sizeof(z3));
+    lw_secure_zero(&dbl_p, sizeof(dbl_p));
+    lw_secure_zero(&out, sizeof(out));
 }
 
 static bool p384_jac_to_affine(uint32_t out_x[12], uint32_t out_y[12], const p384_jac *p) {
-    if (p->inf || bn_is_zero(p->z, 12)) return false;
+    if (p->inf != 0u || bn_is_zero(p->z, 12)) return false;
     uint32_t zinv[12], zinv2[12], zinv3[12], xm[12], ym[12];
     fe_inv_mont(zinv, p->z);
     fe_sqr(zinv2, zinv);
@@ -467,18 +539,15 @@ static bool p384_scalar_mul(uint32_t out_x[12], uint32_t out_y[12],
     fe_to_mont(base.x, px);
     fe_to_mont(base.y, py);
     bn_copy(base.z, g_p384_pone, 12);
-    base.inf = false;
-    acc.inf = true;
+    base.inf = 0u;
+    acc.inf = 0xFFFFFFFFu;
 
     for (int i = 11; i >= 0; i--) {
         for (int b = 31; b >= 0; b--) {
             uint32_t mask = lw_ct_mask_from_bit((k[i] >> b) & 1u);
             p384_jac_dbl(&acc, &acc);
             p384_jac_add(&sum, &acc, &base);
-            lw_ct_cond_copy_u32(mask, acc.x, sum.x, 12);
-            lw_ct_cond_copy_u32(mask, acc.y, sum.y, 12);
-            lw_ct_cond_copy_u32(mask, acc.z, sum.z, 12);
-            acc.inf = (bool)lw_ct_select_u8((uint8_t)mask, (uint8_t)sum.inf, (uint8_t)acc.inf);
+            p384_jac_ct_select(&acc, &sum, mask);
         }
     }
     bool ok = p384_jac_to_affine(out_x, out_y, &acc);
@@ -610,24 +679,39 @@ static void sc_mul(uint32_t r[12], const uint32_t a[12], const uint32_t b[12]) {
 }
 
 static void sc_inv(uint32_t r[12], const uint32_t a[12]) {
-    bn_mod_exp(r, a, k_p384_n_minus2, 12, k_p384_n, 12);
+    uint32_t am[12], acc[12], one[12];
+    bn_zero(one, 12);
+    one[0] = 1;
+    bn_mont_mul(acc, one, g_p384_nr2, k_p384_n, g_p384_ninv, 12);
+    bn_mont_mul(am, a, g_p384_nr2, k_p384_n, g_p384_ninv, 12);
+    for (int i = 11; i >= 0; i--) {
+        for (int b = 31; b >= 0; b--) {
+            bn_mont_mul(acc, acc, acc, k_p384_n, g_p384_ninv, 12);
+            if ((k_p384_n_minus2[i] >> b) & 1u) {
+                bn_mont_mul(acc, acc, am, k_p384_n, g_p384_ninv, 12);
+            }
+        }
+    }
+    bn_mont_mul(r, acc, one, k_p384_n, g_p384_ninv, 12);
+    lw_secure_zero(am, sizeof(am));
+    lw_secure_zero(acc, sizeof(acc));
+    lw_secure_zero(one, sizeof(one));
 }
 
-/* Signs message using ECDSA P-384 + SHA-384, appending 96-byte JWS ES384 (R || S) raw signature. */
-bool lw_p384_sign_es384(lw_csl_u8 priv48, lw_csl_u8 msg, gs_rref sig_out) {
-    if (priv48.len != 48 || !priv48.data || msg.len < 0 || (msg.len > 0 && !msg.data)) return false;
+/* Internal C helper: signs message using ECDSA P-384 + SHA-384, writing 96-byte (R || S) to sig96. Returns 1 on success, 0 on failure. */
+int lw_p384_sign_es384_raw(const uint8_t priv48[48], const uint8_t *msg, int64_t msg_len, uint8_t sig96[96]) {
+    if (!priv48 || !sig96 || msg_len < 0 || (msg_len > 0 && !msg)) return 0;
     p384_init_mont();
     bool ok = false;
     uint32_t d[12], z[12];
-    uint8_t hash[48], sig[96];
+    uint8_t hash[48];
     memset(z, 0, sizeof(z));
     memset(hash, 0, sizeof(hash));
-    memset(sig, 0, sizeof(sig));
 
-    bn_from_be(d, 12, priv48.data, 48);
+    bn_from_be(d, 12, priv48, 48);
     if (bn_is_zero(d, 12) || bn_cmp(d, k_p384_n, 12) >= 0) goto cleanup;
 
-    lw_sha384_bytes(msg.data, msg.len, hash);
+    lw_sha384_bytes(msg, msg_len, hash);
     bn_from_be(z, 12, hash, 48);
     while (bn_cmp(z, k_p384_n, 12) >= 0) bn_sub(z, z, k_p384_n, 12);
 
@@ -650,9 +734,8 @@ bool lw_p384_sign_es384(lw_csl_u8 priv48, lw_csl_u8 msg, gs_rref sig_out) {
                 sc_inv(kinv, k);
                 sc_mul(s, kinv, sum);
                 if (!bn_is_zero(s, 12)) {
-                    bn_to_be(sig, 48, r, 12);
-                    bn_to_be(sig + 48, 48, s, 12);
-                    gs_bld_append(sig_out, sig, 96);
+                    bn_to_be(sig96, 48, r, 12);
+                    bn_to_be(sig96 + 48, 48, s, 12);
                     ok = true;
                 }
             }
@@ -668,9 +751,19 @@ bool lw_p384_sign_es384(lw_csl_u8 priv48, lw_csl_u8 msg, gs_rref sig_out) {
         if (!gen_ok || ok) break;
     }
 cleanup:
+    if (!ok) lw_secure_zero(sig96, 96);
     lw_secure_zero(d, sizeof(d));
     lw_secure_zero(z, sizeof(z));
     lw_secure_zero(hash, sizeof(hash));
+    return ok ? 1 : 0;
+}
+
+/* Signs message using ECDSA P-384 + SHA-384, appending 96-byte JWS ES384 (R || S) raw signature. */
+bool lw_p384_sign_es384(lw_csl_u8 priv48, lw_csl_u8 msg, gs_rref sig_out) {
+    if (priv48.len != 48 || !priv48.data || msg.len < 0 || (msg.len > 0 && !msg.data)) return false;
+    uint8_t sig[96];
+    bool ok = lw_p384_sign_es384_raw(priv48.data, msg.data, msg.len, sig) != 0;
+    if (ok) gs_bld_append(sig_out, sig, 96);
     lw_secure_zero(sig, sizeof(sig));
     return ok;
 }
@@ -708,9 +801,12 @@ bool lw_p384_verify_es384(lw_csl_u8 pub, lw_csl_u8 msg, lw_csl_u8 sig96) {
     bool ok1 = p384_scalar_mul(p1x, p1y, u1, k_p384_gx, k_p384_gy);
     bool ok2 = p384_scalar_mul(p2x, p2y, u2, qx, qy);
     p384_jac j1, j2, jsum;
-    j1.inf = !ok1;
+    memset(&j1, 0, sizeof(j1));
+    memset(&j2, 0, sizeof(j2));
+    memset(&jsum, 0, sizeof(jsum));
+    j1.inf = ok1 ? 0u : 0xFFFFFFFFu;
     if (ok1) { fe_to_mont(j1.x, p1x); fe_to_mont(j1.y, p1y); bn_copy(j1.z, g_p384_pone, 12); }
-    j2.inf = !ok2;
+    j2.inf = ok2 ? 0u : 0xFFFFFFFFu;
     if (ok2) { fe_to_mont(j2.x, p2x); fe_to_mont(j2.y, p2y); bn_copy(j2.z, g_p384_pone, 12); }
     p384_jac_add(&jsum, &j1, &j2);
 
@@ -1058,19 +1154,36 @@ cleanup:
     return ok;
 }
 
-/* Decrypts 128-byte RSA-1024 PKCS#1 v1.5 ciphertext using 448B CRT private key blob. */
+/* Decrypts 128-byte RSA-1024 PKCS#1 v1.5 ciphertext using 448B CRT private key blob
+ * with multiplicative RSA blinding (c' = c * r^e mod n, m = m' * r^-1 mod n) and
+ * constant-time PKCS#1 v1.5 padding validation (CRYPTO-06). */
 bool lw_rsa1024_pkcs1_decrypt(lw_csl_u8 priv448, lw_csl_u8 cipher128, gs_rref plain_out) {
     if (priv448.len != 448 || cipher128.len != 128 || !priv448.data || !cipher128.data) return false;
     bool ok = false;
     uint32_t n[RSA_FULL_LIMBS], c[RSA_FULL_LIMBS];
     uint32_t p[RSA_HALF_LIMBS], q[RSA_HALF_LIMBS];
     uint32_t dp[RSA_HALF_LIMBS], dq[RSA_HALF_LIMBS], qinv[RSA_HALF_LIMBS];
+    uint32_t r[RSA_FULL_LIMBS], rp[RSA_HALF_LIMBS], rq[RSA_HALF_LIMBS];
+    uint32_t r_e[RSA_FULL_LIMBS], n_r2[RSA_FULL_LIMBS];
+    uint32_t c_mont[RSA_FULL_LIMBS], c_blind[RSA_FULL_LIMBS];
     uint32_t cp[RSA_HALF_LIMBS], cq[RSA_HALF_LIMBS];
     uint32_t m1[RSA_HALF_LIMBS], m2[RSA_HALF_LIMBS];
     uint32_t m2_mod_p[RSA_HALF_LIMBS], diff[RSA_HALF_LIMBS];
     uint32_t prod_hq[RSA_FULL_LIMBS], h[RSA_HALF_LIMBS];
-    uint32_t hq[RSA_FULL_LIMBS], m2_full[RSA_FULL_LIMBS], m[RSA_FULL_LIMBS];
-    uint8_t em[128];
+    uint32_t hq[RSA_FULL_LIMBS], m2_full[RSA_FULL_LIMBS], m_blind[RSA_FULL_LIMBS];
+    uint32_t two[RSA_HALF_LIMBS], pm2[RSA_HALF_LIMBS], qm2[RSA_HALF_LIMBS];
+    uint32_t rp_inv[RSA_HALF_LIMBS], rq_inv[RSA_HALF_LIMBS], rq_inv_mod_p[RSA_HALF_LIMBS];
+    uint32_t r_diff[RSA_HALF_LIMBS], r_prod_hq[RSA_FULL_LIMBS], r_h[RSA_HALF_LIMBS];
+    uint32_t r_hq[RSA_FULL_LIMBS], rq_inv_full[RSA_FULL_LIMBS], r_inv[RSA_FULL_LIMBS];
+    uint32_t m_mont[RSA_FULL_LIMBS], m[RSA_FULL_LIMBS];
+    uint8_t r_raw[128], em[128];
+    memset(r, 0, sizeof(r));
+    memset(rp, 0, sizeof(rp));
+    memset(rq, 0, sizeof(rq));
+    memset(r_e, 0, sizeof(r_e));
+    memset(n_r2, 0, sizeof(n_r2));
+    memset(c_mont, 0, sizeof(c_mont));
+    memset(c_blind, 0, sizeof(c_blind));
     memset(cp, 0, sizeof(cp));
     memset(cq, 0, sizeof(cq));
     memset(m1, 0, sizeof(m1));
@@ -1081,7 +1194,22 @@ bool lw_rsa1024_pkcs1_decrypt(lw_csl_u8 priv448, lw_csl_u8 cipher128, gs_rref pl
     memset(h, 0, sizeof(h));
     memset(hq, 0, sizeof(hq));
     memset(m2_full, 0, sizeof(m2_full));
+    memset(m_blind, 0, sizeof(m_blind));
+    memset(two, 0, sizeof(two));
+    memset(pm2, 0, sizeof(pm2));
+    memset(qm2, 0, sizeof(qm2));
+    memset(rp_inv, 0, sizeof(rp_inv));
+    memset(rq_inv, 0, sizeof(rq_inv));
+    memset(rq_inv_mod_p, 0, sizeof(rq_inv_mod_p));
+    memset(r_diff, 0, sizeof(r_diff));
+    memset(r_prod_hq, 0, sizeof(r_prod_hq));
+    memset(r_h, 0, sizeof(r_h));
+    memset(r_hq, 0, sizeof(r_hq));
+    memset(rq_inv_full, 0, sizeof(rq_inv_full));
+    memset(r_inv, 0, sizeof(r_inv));
+    memset(m_mont, 0, sizeof(m_mont));
     memset(m, 0, sizeof(m));
+    memset(r_raw, 0, sizeof(r_raw));
     memset(em, 0, sizeof(em));
 
     bn_from_be(n,    RSA_FULL_LIMBS, priv448.data + 0,   128);
@@ -1096,49 +1224,114 @@ bool lw_rsa1024_pkcs1_decrypt(lw_csl_u8 priv448, lw_csl_u8 cipher128, gs_rref pl
     if (bn_is_zero(p, RSA_HALF_LIMBS) || bn_is_zero(q, RSA_HALF_LIMBS)) goto cleanup;
     if (bn_cmp(c, n, RSA_FULL_LIMBS) >= 0) goto cleanup;
 
-    /* CRT: cp = c mod p, cq = c mod q; m1 = cp^dp mod p, m2 = cq^dq mod q */
-    bn_mod_2n(cp, c, p, RSA_HALF_LIMBS);
-    bn_mod_2n(cq, c, q, RSA_HALF_LIMBS);
-    bn_mod_exp(m1, cp, dp, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
-    bn_mod_exp(m2, cq, dq, RSA_HALF_LIMBS, q, RSA_HALF_LIMBS);
+    /* Multiplicative RSA blinding: sample random r in [2, n - 1] with gcd(r, n) == 1. */
+    {
+        uint32_t one_full[RSA_FULL_LIMBS];
+        bn_zero(one_full, RSA_FULL_LIMBS);
+        one_full[0] = 1u;
+        bool r_ok = false;
+        for (int tries = 0; tries < 64; tries++) {
+            if (!lw_os_csprng_fill(r_raw, sizeof(r_raw))) break;
+            bn_from_be(r, RSA_FULL_LIMBS, r_raw, sizeof(r_raw));
+            if (bn_cmp(r, one_full, RSA_FULL_LIMBS) <= 0) continue;
+            if (bn_cmp(r, n, RSA_FULL_LIMBS) >= 0) continue;
+            bn_mod_2n(rp, r, p, RSA_HALF_LIMBS);
+            bn_mod_2n(rq, r, q, RSA_HALF_LIMBS);
+            if (bn_is_zero(rp, RSA_HALF_LIMBS) || bn_is_zero(rq, RSA_HALF_LIMBS)) continue;
+            r_ok = true;
+            break;
+        }
+        if (!r_ok) goto cleanup;
+    }
 
-    /* h = qinv * (m1 - m2 mod p) mod p */
-    bn_copy(m2_mod_p, m2, RSA_HALF_LIMBS);
-    while (bn_cmp(m2_mod_p, p, RSA_HALF_LIMBS) >= 0) bn_sub(m2_mod_p, m2_mod_p, p, RSA_HALF_LIMBS);
-    bn_mod_sub(diff, m1, m2_mod_p, p, RSA_HALF_LIMBS);
+    /* Blind ciphertext: c' = c * r^65537 mod n. */
+    {
+        uint32_t e_val[1] = { 65537u };
+        uint32_t n_inv = bn_mont_inv32(n[0]);
+        bn_mont_r2(n_r2, n, RSA_FULL_LIMBS);
+        bn_mod_exp(r_e, r, e_val, 1, n, RSA_FULL_LIMBS);
+        bn_mont_mul(c_mont, c, n_r2, n, n_inv, RSA_FULL_LIMBS);
+        bn_mont_mul(c_blind, c_mont, r_e, n, n_inv, RSA_FULL_LIMBS);
 
-    bn_mul_full(prod_hq, qinv, diff, RSA_HALF_LIMBS);
-    bn_mod_2n(h, prod_hq, p, RSA_HALF_LIMBS);
+        /* CRT on blinded ciphertext: m' = (c')^d mod n = (m * r) mod n. */
+        bn_mod_2n(cp, c_blind, p, RSA_HALF_LIMBS);
+        bn_mod_2n(cq, c_blind, q, RSA_HALF_LIMBS);
+        bn_mod_exp(m1, cp, dp, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
+        bn_mod_exp(m2, cq, dq, RSA_HALF_LIMBS, q, RSA_HALF_LIMBS);
 
-    /* m = m2 + h * q */
-    bn_mul_full(hq, h, q, RSA_HALF_LIMBS);
-    bn_zero(m2_full, RSA_FULL_LIMBS);
-    bn_copy(m2_full, m2, RSA_HALF_LIMBS);
-    bn_add(m, hq, m2_full, RSA_FULL_LIMBS);
+        /* h = qinv * (m1 - m2 mod p) mod p */
+        bn_copy(m2_mod_p, m2, RSA_HALF_LIMBS);
+        while (bn_cmp(m2_mod_p, p, RSA_HALF_LIMBS) >= 0) bn_sub(m2_mod_p, m2_mod_p, p, RSA_HALF_LIMBS);
+        bn_mod_sub(diff, m1, m2_mod_p, p, RSA_HALF_LIMBS);
+
+        bn_mul_full(prod_hq, qinv, diff, RSA_HALF_LIMBS);
+        bn_mod_2n(h, prod_hq, p, RSA_HALF_LIMBS);
+
+        /* m_blind = m2 + h * q */
+        bn_mul_full(hq, h, q, RSA_HALF_LIMBS);
+        bn_zero(m2_full, RSA_FULL_LIMBS);
+        bn_copy(m2_full, m2, RSA_HALF_LIMBS);
+        bn_add(m_blind, hq, m2_full, RSA_FULL_LIMBS);
+
+        /* Compute r^-1 mod n via CRT (Fermat's Little Theorem on prime factors p and q). */
+        two[0] = 2u;
+        bn_sub(pm2, p, two, RSA_HALF_LIMBS);
+        bn_sub(qm2, q, two, RSA_HALF_LIMBS);
+        bn_mod_exp(rp_inv, rp, pm2, RSA_HALF_LIMBS, p, RSA_HALF_LIMBS);
+        bn_mod_exp(rq_inv, rq, qm2, RSA_HALF_LIMBS, q, RSA_HALF_LIMBS);
+
+        bn_copy(rq_inv_mod_p, rq_inv, RSA_HALF_LIMBS);
+        while (bn_cmp(rq_inv_mod_p, p, RSA_HALF_LIMBS) >= 0) bn_sub(rq_inv_mod_p, rq_inv_mod_p, p, RSA_HALF_LIMBS);
+        bn_mod_sub(r_diff, rp_inv, rq_inv_mod_p, p, RSA_HALF_LIMBS);
+        bn_mul_full(r_prod_hq, qinv, r_diff, RSA_HALF_LIMBS);
+        bn_mod_2n(r_h, r_prod_hq, p, RSA_HALF_LIMBS);
+        bn_mul_full(r_hq, r_h, q, RSA_HALF_LIMBS);
+        bn_zero(rq_inv_full, RSA_FULL_LIMBS);
+        bn_copy(rq_inv_full, rq_inv, RSA_HALF_LIMBS);
+        bn_add(r_inv, r_hq, rq_inv_full, RSA_FULL_LIMBS);
+
+        /* Unblind: m = m_blind * r^-1 mod n. */
+        bn_mont_mul(m_mont, m_blind, n_r2, n, n_inv, RSA_FULL_LIMBS);
+        bn_mont_mul(m, m_mont, r_inv, n, n_inv, RSA_FULL_LIMBS);
+    }
 
     bn_to_be(em, 128, m, RSA_FULL_LIMBS);
     {
-        /* Constant-time PKCS#1 v1.5 padding scan (0x00 || 0x02 || >=8 non-zero PS || 0x00 || M). */
-        uint32_t bad = (uint32_t)(em[0] ^ 0x00u) | (uint32_t)(em[1] ^ 0x02u);
+        /* Constant-time PKCS#1 v1.5 padding validation (0x00 || 0x02 || >=8 non-zero PS || 0x00 || M).
+         * Combines all Bleichenbacher conditions into a single mask with no secret-dependent early return. */
+        uint32_t hdr_ok = lw_ct_eq_u32((uint32_t)em[0], 0x00u) & lw_ct_eq_u32((uint32_t)em[1], 0x02u);
+        uint32_t ps_nonzero = 0xFFFFFFFFu;
         uint32_t found = 0u;
         uint32_t sep_idx = 0u;
         for (uint32_t i = 2u; i < 128u; i++) {
             uint32_t is_zero = lw_ct_is_zero_u32((uint32_t)em[i]);
+            uint32_t in_min_ps = lw_ct_mask_from_bit((uint32_t)(i < 10u));
+            ps_nonzero &= (~in_min_ps) | (~is_zero);
             uint32_t first_zero = is_zero & ~found;
             sep_idx = lw_ct_select_u32(first_zero, i, sep_idx);
             found |= is_zero;
         }
-        if (bad != 0u || found == 0u || sep_idx < 10u) goto cleanup;
-        int plen = 128 - (int)(sep_idx + 1u);
-        if (plen > 0) gs_bld_append(plain_out, em + sep_idx + 1u, (size_t)plen);
+        uint32_t valid_mask = hdr_ok & ps_nonzero & found;
+        uint32_t msg_start = lw_ct_select_u32(valid_mask, sep_idx + 1u, 128u);
+        uint32_t plen = 128u - msg_start;
+        ok = (valid_mask != 0u);
+        if (ok && plen > 0u) {
+            gs_bld_append(plain_out, em + msg_start, (size_t)plen);
+        }
     }
-    ok = true;
 cleanup:
     lw_secure_zero(p, sizeof(p));
     lw_secure_zero(q, sizeof(q));
     lw_secure_zero(dp, sizeof(dp));
     lw_secure_zero(dq, sizeof(dq));
     lw_secure_zero(qinv, sizeof(qinv));
+    lw_secure_zero(r, sizeof(r));
+    lw_secure_zero(rp, sizeof(rp));
+    lw_secure_zero(rq, sizeof(rq));
+    lw_secure_zero(r_e, sizeof(r_e));
+    lw_secure_zero(n_r2, sizeof(n_r2));
+    lw_secure_zero(c_mont, sizeof(c_mont));
+    lw_secure_zero(c_blind, sizeof(c_blind));
     lw_secure_zero(cp, sizeof(cp));
     lw_secure_zero(cq, sizeof(cq));
     lw_secure_zero(m1, sizeof(m1));
@@ -1149,7 +1342,22 @@ cleanup:
     lw_secure_zero(h, sizeof(h));
     lw_secure_zero(hq, sizeof(hq));
     lw_secure_zero(m2_full, sizeof(m2_full));
+    lw_secure_zero(m_blind, sizeof(m_blind));
+    lw_secure_zero(two, sizeof(two));
+    lw_secure_zero(pm2, sizeof(pm2));
+    lw_secure_zero(qm2, sizeof(qm2));
+    lw_secure_zero(rp_inv, sizeof(rp_inv));
+    lw_secure_zero(rq_inv, sizeof(rq_inv));
+    lw_secure_zero(rq_inv_mod_p, sizeof(rq_inv_mod_p));
+    lw_secure_zero(r_diff, sizeof(r_diff));
+    lw_secure_zero(r_prod_hq, sizeof(r_prod_hq));
+    lw_secure_zero(r_h, sizeof(r_h));
+    lw_secure_zero(r_hq, sizeof(r_hq));
+    lw_secure_zero(rq_inv_full, sizeof(rq_inv_full));
+    lw_secure_zero(r_inv, sizeof(r_inv));
+    lw_secure_zero(m_mont, sizeof(m_mont));
     lw_secure_zero(m, sizeof(m));
+    lw_secure_zero(r_raw, sizeof(r_raw));
     lw_secure_zero(em, sizeof(em));
     return ok;
 }

@@ -5,16 +5,19 @@
  *  1. lw_crypto_ct.h   — lw_ct_memeq, lw_secure_zero, CT masks/selects/swaps, lw_os_csprng_fill
  *  2. lw_crypto.c      — FIPS 180-4 SHA-1 (+ Minecraft signed-hex), SHA-256 (+ Bedrock MAC),
  *                        SHA-384, NIST SP 800-38A AES-128-CFB8 & AES-256-CTR (+ offset)
- *  3. lw_dtls_crypto.c — NIST SP 800-38D AES-128-GCM (TC1/TC2/TC4 + tamper/truncation),
+ *  3. lw_dtls_crypto.c — NIST SP 800-38D AES-128-GCM (TC1/TC2/TC3/TC4, GMAC, >1536B multi-chunk,
+ *                        trailing-0x00 length-block, 0xE1 reduction edge + tamper/truncation),
  *                        DTLS 1.2 record encrypt/decrypt, RFC 4231 HMAC-SHA256, RFC 5246 PRF
  *  4. lw_crypto_asym.c — NIST P-384 ECDH valid KATs (96B/97B/120B SPKI) + off-curve/zero/
  *                        out-of-range scalar & point rejection, P-384 ECDSA ES384 sign/verify
+ *  5. lw_dtls_x509.c   — X.509 v3 self-signed P-384 DER generation, ASN.1 structure & signature verify
  *
  * Standalone compile (supply a minimal goose.h shim in a temp include dir defining
  * `typedef void *gs_rref; void gs_bld_append(gs_rref out, const void *data, size_t len);`):
  *   gcc -std=c99 -Wall -Wextra -Isrc/native -I<tmp_shim_dir> \
  *       tests/c/test_lw_crypto_kat.c src/native/lw_crypto.c \
- *       src/native/lw_crypto_asym.c src/native/lw_dtls_crypto.c -o <tmp_exe>
+ *       src/native/lw_crypto_asym.c src/native/lw_dtls_crypto.c \
+ *       src/native/lw_dtls_x509.c -o <tmp_exe>
  */
 
 #include "lw_crypto_ct.h"
@@ -35,7 +38,7 @@ typedef struct {
 } lw_csl_u8;
 
 typedef struct {
-    uint8_t data[2048];
+    uint8_t data[4096];
     size_t len;
     bool overflow;
 } lw_test_buf;
@@ -87,6 +90,9 @@ extern bool lw_p384_spki_to_pub(lw_csl_u8 der120, gs_rref pub_out);
 extern bool lw_p384_shared_secret(lw_csl_u8 priv48, lw_csl_u8 peer_pub, gs_rref secret_out);
 extern bool lw_p384_sign_es384(lw_csl_u8 priv48, lw_csl_u8 msg, gs_rref sig_out);
 extern bool lw_p384_verify_es384(lw_csl_u8 pub, lw_csl_u8 msg, lw_csl_u8 sig96);
+
+/* lw_dtls_x509.c */
+extern bool lw_p384_self_signed_cert_der(lw_csl_u8 priv48, lw_csl_u8 pub96, gs_rref out);
 
 /* ==================== Test Harness Helpers ==================== */
 
@@ -438,6 +444,34 @@ static void test_dtls_gcm_hmac_prf_kats(void) {
                      "ab6e47d42cec13bdf53a67b21257bddf"),
           "AES-128-GCM NIST SP 800-38D TC2 CT||Tag KAT");
 
+    /* NIST SP 800-38D Test Case 3: 64-byte PT + 0-byte AAD */
+    uint8_t k3[16], iv3[12], pt3[64];
+    hex_decode("feffe9928665731c6d6a8f9467308308", k3, sizeof(k3));
+    hex_decode("cafebabefacedbaddecaf888", iv3, sizeof(iv3));
+    hex_decode("d9313225f88406e5a55909c5aff5269a"
+               "86a7a9531534f7da2e4c303d8a318a72"
+               "1c3c0c95956809532fcf0e2449a6b525"
+               "b16aedf5aa0de657ba637b391aafd255",
+               pt3, sizeof(pt3));
+
+    tbuf_reset(&out);
+    CHECK(lw_aes128_gcm_encrypt(sl_bytes(k3, 16), sl_bytes(iv3, 12),
+                                sl_bytes(NULL, 0), sl_bytes(pt3, 64), &out),
+          "AES-128-GCM TC3 encrypt succeeds");
+    CHECK(buf_eq_hex(out.data, out.len,
+                     "42831ec2217774244b7221b784d0d49c"
+                     "e3aa212f2c02a4e035c17e2329aca12e"
+                     "21d514b25466931c7d8f6a5aac84aa05"
+                     "1ba30b396a0aac973d58e091473f5985"
+                     "4d5c2af327cd64a62cf35abd2ba6fab4"),
+          "AES-128-GCM NIST SP 800-38D TC3 CT||Tag KAT (64B PT / 0B AAD)");
+
+    tbuf_reset(&dec);
+    CHECK(lw_aes128_gcm_decrypt(sl_bytes(k3, 16), sl_bytes(iv3, 12),
+                                sl_bytes(NULL, 0), sl_bytes(out.data, (int64_t)out.len), &dec) &&
+              dec.len == 64 && memcmp(dec.data, pt3, 64) == 0,
+          "AES-128-GCM TC3 decrypt roundtrip matches 64B plaintext");
+
     /* NIST SP 800-38D Test Case 4: 60-byte PT + 20-byte AAD */
     uint8_t k4[16], iv4[12], pt4[60], aad4[20];
     hex_decode("feffe9928665731c6d6a8f9467308308", k4, sizeof(k4));
@@ -513,6 +547,99 @@ static void test_dtls_gcm_hmac_prf_kats(void) {
     CHECK(!lw_aes128_gcm_encrypt(sl_bytes(k4, 16), sl_bytes(iv4, 12),
                                  sl_bytes(NULL, 4), sl_bytes(pt4, 16), &out),
           "AES-128-GCM encrypt rejects NULL AAD with nonzero len");
+
+    /* (b) AAD-only GMAC (0B PT, 20B AAD) + tamper rejection */
+    tbuf_reset(&out);
+    CHECK(lw_aes128_gcm_encrypt(sl_bytes(k4, 16), sl_bytes(iv4, 12),
+                                sl_bytes(aad4, 20), sl_bytes(NULL, 0), &out) && out.len == 16,
+          "AES-128-GCM AAD-only GMAC produces 16B tag");
+    tbuf_reset(&dec);
+    CHECK(lw_aes128_gcm_decrypt(sl_bytes(k4, 16), sl_bytes(iv4, 12),
+                                sl_bytes(aad4, 20), sl_bytes(out.data, 16), &dec) && dec.len == 0,
+          "AES-128-GCM AAD-only GMAC decrypt verifies cleanly with 0B output");
+    aad4[19] ^= 0x01u;
+    tbuf_reset(&dec);
+    CHECK(!lw_aes128_gcm_decrypt(sl_bytes(k4, 16), sl_bytes(iv4, 12),
+                                 sl_bytes(aad4, 20), sl_bytes(out.data, 16), &dec) && dec.len == 0,
+          "AES-128-GCM AAD-only GMAC rejects flipped last AAD bit");
+    aad4[19] ^= 0x01u;
+
+    /* (c) Multi-chunk boundary sizes (>1536B DTLS_GCM_OUT_CHUNK) with partial tail */
+    uint8_t big_pt[3100];
+    for (size_t i = 0; i < sizeof(big_pt); i++) {
+        big_pt[i] = (uint8_t)((i * 37u + 13u) & 0xFFu);
+    }
+    const size_t chunk_lens[2] = { 1537u, 3100u };
+    for (int ci = 0; ci < 2; ci++) {
+        size_t clen = chunk_lens[ci];
+        tbuf_reset(&out);
+        CHECK(lw_aes128_gcm_encrypt(sl_bytes(k4, 16), sl_bytes(iv4, 12),
+                                    sl_bytes(aad4, 20), sl_bytes(big_pt, (int64_t)clen), &out) &&
+                  !out.overflow && out.len == clen + 16u,
+              "AES-128-GCM multi-chunk (>1536B) encrypt succeeds with exact length");
+        tbuf_reset(&dec);
+        CHECK(lw_aes128_gcm_decrypt(sl_bytes(k4, 16), sl_bytes(iv4, 12),
+                                    sl_bytes(aad4, 20), sl_bytes(out.data, (int64_t)out.len), &dec) &&
+                  !dec.overflow && dec.len == clen && memcmp(dec.data, big_pt, clen) == 0,
+              "AES-128-GCM multi-chunk (>1536B) decrypt roundtrip matches plaintext");
+        out.data[clen - 1u] ^= 0x01u;
+        tbuf_reset(&dec);
+        CHECK(!lw_aes128_gcm_decrypt(sl_bytes(k4, 16), sl_bytes(iv4, 12),
+                                     sl_bytes(aad4, 20), sl_bytes(out.data, (int64_t)out.len), &dec) &&
+                  dec.len == 0,
+              "AES-128-GCM multi-chunk (>1536B) rejects tampered tail byte without leaking");
+    }
+
+    /* (d) Trailing-0x00 length-block sensitivity (15B vs 16B zero PT and AAD must produce distinct tags) */
+    lw_test_buf out_z15, out_z16;
+    tbuf_reset(&out_z15);
+    tbuf_reset(&out_z16);
+    CHECK(lw_aes128_gcm_encrypt(sl_bytes(z16, 16), sl_bytes(z12, 12),
+                                sl_bytes(NULL, 0), sl_bytes(z16, 15), &out_z15) && out_z15.len == 31u,
+          "AES-128-GCM 15B trailing-0x00 PT encrypt succeeds");
+    CHECK(lw_aes128_gcm_encrypt(sl_bytes(z16, 16), sl_bytes(z12, 12),
+                                sl_bytes(NULL, 0), sl_bytes(z16, 16), &out_z16) && out_z16.len == 32u,
+          "AES-128-GCM 16B trailing-0x00 PT encrypt succeeds");
+    CHECK(!lw_ct_memeq(out_z15.data + 15, out_z16.data + 16, 16),
+          "AES-128-GCM 15B vs 16B zero-PT tags differ (length-block sensitivity)");
+
+    tbuf_reset(&out_z15);
+    tbuf_reset(&out_z16);
+    CHECK(lw_aes128_gcm_encrypt(sl_bytes(z16, 16), sl_bytes(z12, 12),
+                                sl_bytes(z16, 15), sl_bytes(NULL, 0), &out_z15) && out_z15.len == 16u,
+          "AES-128-GCM 15B trailing-0x00 AAD encrypt succeeds");
+    CHECK(lw_aes128_gcm_encrypt(sl_bytes(z16, 16), sl_bytes(z12, 12),
+                                sl_bytes(z16, 16), sl_bytes(NULL, 0), &out_z16) && out_z16.len == 16u,
+          "AES-128-GCM 16B trailing-0x00 AAD encrypt succeeds");
+    CHECK(!lw_ct_memeq(out_z15.data, out_z16.data, 16),
+          "AES-128-GCM 15B vs 16B zero-AAD tags differ (length-block sensitivity)");
+
+    /* (e) High-bit 0xE1 reduction edge vector (all-0xFF key/IV/AAD/PT exercising 0xE1 polynomial reduction) */
+    uint8_t ff_key[16], ff_iv[12], ff_aad[16], ff_pt[32];
+    memset(ff_key, 0xFF, sizeof(ff_key));
+    memset(ff_iv, 0xFF, sizeof(ff_iv));
+    memset(ff_aad, 0xFF, sizeof(ff_aad));
+    memset(ff_pt, 0xFF, sizeof(ff_pt));
+    tbuf_reset(&out);
+    CHECK(lw_aes128_gcm_encrypt(sl_bytes(ff_key, 16), sl_bytes(ff_iv, 12),
+                                sl_bytes(ff_aad, 16), sl_bytes(ff_pt, 32), &out) && out.len == 48u,
+          "AES-128-GCM 0xE1 high-bit reduction edge vector encrypt succeeds");
+    tbuf_reset(&dec);
+    CHECK(lw_aes128_gcm_decrypt(sl_bytes(ff_key, 16), sl_bytes(ff_iv, 12),
+                                sl_bytes(ff_aad, 16), sl_bytes(out.data, 48), &dec) &&
+              dec.len == 32u && memcmp(dec.data, ff_pt, 32) == 0,
+          "AES-128-GCM 0xE1 high-bit reduction edge vector decrypt roundtrip matches");
+    out.data[31] ^= 0x80u;
+    tbuf_reset(&dec);
+    CHECK(!lw_aes128_gcm_decrypt(sl_bytes(ff_key, 16), sl_bytes(ff_iv, 12),
+                                 sl_bytes(ff_aad, 16), sl_bytes(out.data, 48), &dec) && dec.len == 0,
+          "AES-128-GCM 0xE1 edge vector rejects MSB flip");
+    out.data[31] ^= 0x80u;
+    out.data[31] ^= 0x01u;
+    tbuf_reset(&dec);
+    CHECK(!lw_aes128_gcm_decrypt(sl_bytes(ff_key, 16), sl_bytes(ff_iv, 12),
+                                 sl_bytes(ff_aad, 16), sl_bytes(out.data, 48), &dec) && dec.len == 0,
+          "AES-128-GCM 0xE1 edge vector rejects LSB flip");
 
     /* DTLS 1.2 fused record encrypt/decrypt + tamper rejection */
     uint8_t dtls_iv4[4] = {0x11, 0x22, 0x33, 0x44};
@@ -733,6 +860,103 @@ static void test_p384_ecdh_and_es384(void) {
           "P-384 ES384 rejects off-curve public key");
     CHECK(!lw_p384_sign_es384(sl_bytes(zero_priv, 48), sl_str(jwt_msg), &out),
           "P-384 ES384 sign rejects zero private scalar");
+
+    /* 7. X.509 v3 self-signed P-384 DER roundtrip & cryptographic signature verification */
+    lw_test_buf cert;
+    tbuf_reset(&cert);
+    CHECK(lw_p384_self_signed_cert_der(sl_bytes(priv1.data, 48), sl_bytes(pub1.data, 96), &cert) &&
+              !cert.overflow && cert.len > 300u,
+          "X.509 P-384 self-signed DER generation succeeds (>300B)");
+
+    /* Verify outer ASN.1 SEQUENCE tag & length == cert.len */
+    size_t pos = 0, outer_len = 0;
+    bool der_ok = (cert.len >= 4u && cert.data[0] == 0x30u);
+    if (der_ok) {
+        if ((cert.data[1] & 0x80u) == 0u) {
+            outer_len = cert.data[1];
+            pos = 2u;
+        } else if (cert.data[1] == 0x81u && cert.len >= 3u) {
+            outer_len = cert.data[2];
+            pos = 3u;
+        } else if (cert.data[1] == 0x82u && cert.len >= 4u) {
+            outer_len = ((size_t)cert.data[2] << 8) | cert.data[3];
+            pos = 4u;
+        } else {
+            der_ok = false;
+        }
+    }
+    CHECK(der_ok && pos + outer_len == cert.len,
+          "X.509 DER outer ASN.1 SEQUENCE length matches exact buffer size");
+
+    /* Extract TBSCertificate SEQUENCE slice */
+    size_t tbs_start = pos, tbs_len = 0;
+    bool tbs_ok = (der_ok && pos + 4u <= cert.len && cert.data[pos] == 0x30u);
+    if (tbs_ok) {
+        size_t hdr = 0, body = 0;
+        if ((cert.data[pos + 1u] & 0x80u) == 0u) {
+            body = cert.data[pos + 1u]; hdr = 2u;
+        } else if (cert.data[pos + 1u] == 0x81u) {
+            body = cert.data[pos + 2u]; hdr = 3u;
+        } else if (cert.data[pos + 1u] == 0x82u) {
+            body = ((size_t)cert.data[pos + 2u] << 8) | cert.data[pos + 3u]; hdr = 4u;
+        } else {
+            tbs_ok = false;
+        }
+        tbs_len = hdr + body;
+        if (tbs_start + tbs_len > cert.len) tbs_ok = false;
+    }
+    CHECK(tbs_ok && tbs_len > 150u,
+          "X.509 DER contains valid TBSCertificate SEQUENCE");
+
+    /* Verify signatureAlgorithm OID = ecdsa-with-SHA384 (1.2.840.10045.4.3.3) */
+    static const uint8_t k_alg_ecdsa_sha384[12] = {
+        0x30, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x03
+    };
+    size_t alg_pos = tbs_start + tbs_len;
+    bool alg_ok = (tbs_ok && alg_pos + 12u <= cert.len &&
+                   memcmp(cert.data + alg_pos, k_alg_ecdsa_sha384, 12u) == 0);
+    CHECK(alg_ok, "X.509 DER signatureAlgorithm matches ecdsa-with-SHA384 OID");
+
+    /* Extract BIT STRING -> DER SEQUENCE { INTEGER r, INTEGER s } -> raw 96B R||S and verify ES384 */
+    size_t bs_pos = alg_pos + 12u;
+    uint8_t cert_sig96[96];
+    memset(cert_sig96, 0, sizeof(cert_sig96));
+    bool sig_parse_ok = (alg_ok && bs_pos + 6u <= cert.len && cert.data[bs_pos] == 0x03u);
+    if (sig_parse_ok) {
+        size_t bs_hdr = (cert.data[bs_pos + 1u] == 0x81u) ? 3u : 2u;
+        size_t p = bs_pos + bs_hdr;
+        if (p + 3u >= cert.len || cert.data[p] != 0x00u || cert.data[p + 1u] != 0x30u) {
+            sig_parse_ok = false;
+        } else {
+            p += 1u; /* skip unused-bits byte 0x00 */
+            p += (cert.data[p + 1u] == 0x81u) ? 3u : 2u; /* skip signature SEQUENCE header */
+            for (int part = 0; part < 2 && sig_parse_ok; part++) {
+                if (p + 2u > cert.len || cert.data[p] != 0x02u) { sig_parse_ok = false; break; }
+                size_t ilen = cert.data[p + 1u];
+                p += 2u;
+                if (p + ilen > cert.len || ilen == 0u || ilen > 49u) { sig_parse_ok = false; break; }
+                if (ilen == 49u && cert.data[p] == 0x00u) { p += 1u; ilen = 48u; }
+                if (ilen > 48u) { sig_parse_ok = false; break; }
+                memcpy(cert_sig96 + (size_t)part * 48u + (48u - ilen), cert.data + p, ilen);
+                p += ilen;
+            }
+            if (p != cert.len) sig_parse_ok = false;
+        }
+    }
+    CHECK(sig_parse_ok, "X.509 DER signature BIT STRING parses to valid ECDSA (r, s)");
+    CHECK(sig_parse_ok &&
+              lw_p384_verify_es384(sl_bytes(pub1.data, 96),
+                                   sl_bytes(cert.data + tbs_start, (int64_t)tbs_len),
+                                   sl_bytes(cert_sig96, 96)),
+          "X.509 P-384 self-signed DER signature cryptographically verifies over TBSCertificate");
+
+    tbuf_reset(&cert);
+    CHECK(!lw_p384_self_signed_cert_der(sl_bytes(priv1.data, 47), sl_bytes(pub1.data, 96), &cert) &&
+              cert.len == 0u,
+          "X.509 P-384 self-signed DER rejects 47-byte private key");
+    CHECK(!lw_p384_self_signed_cert_der(sl_bytes(priv1.data, 48), sl_bytes(pub1.data, 95), &cert) &&
+              cert.len == 0u,
+          "X.509 P-384 self-signed DER rejects 95-byte public key");
 }
 
 int main(void) {
