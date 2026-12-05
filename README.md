@@ -14,7 +14,7 @@ Java Edition `26.3` (Protocol `777`, Data Version `5023`, Data Pack `121.0`) · 
 [![Bedrock Edition](https://img.shields.io/badge/Bedrock%20Edition-26.66%20(2225)-38bdf8?style=flat-square)](#-protocol-compatibility)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](./LICENSE)
 
-[AI Disclosure](#-ai-development-disclosure) · [Status & Known Issues](#-project-status--known-issues) · [Recent Parity Waves](#-recent-parity-waves-wave-7482) · [Wave 0–12 Highlights](#-wave-012-verified-highlights) · [RAM & Footprint](#-memory--footprint-ram-usage) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [CI & Verification](#-verification-gate--ci)
+[AI Disclosure](#-ai-development-disclosure) · [Status & Known Issues](#-project-status--known-issues) · [Recent Parity Waves](#-recent-parity-waves-wave-7486) · [Wave 0–12 Highlights](#-wave-012-verified-highlights) · [RAM & Footprint](#-memory--footprint-ram-usage) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [CI & Verification](#-verification-gate--ci)
 
 </div>
 
@@ -30,13 +30,13 @@ Java Edition `26.3` (Protocol `777`, Data Version `5023`, Data Pack `121.0`) · 
 
 ## 🚧 Project Status & Known Issues
 
-Strict vanilla parity remains a work in progress. See [oracle evidence and phase checklist](docs/PROGRESS.md), [parity matrix](docs/PARITY.md), [open blockers](docs/BLOCKERS.md), and [benchmark results](bench/RESULTS.md).
+Strict vanilla parity remains a work in progress. See [oracle evidence and phase checklist](docs/PROGRESS.md), [parity matrix](docs/PARITY.md), [open blockers](docs/BLOCKERS.md), and [performance log](docs/PERF_LOG.md).
 
 **Exclusive protocol targets (zero legacy compatibility):** Java Edition **`26.3`** (protocol `777`, data version `5023`, data pack `121.0`) and Bedrock Edition **`26.66`** (`1.26.66`, protocol `2225`).
 
 | Subsystem | Current Status | Verified Notes |
 | :--- | :--- | :--- |
-| **Core Architecture & CI** | 🟢 Working | The 9-layer DAG enforces edition isolation (`436` `.goose` files, `2,298` edges, `450` mapped source files, `0` violations) on **Goose `v2026.5`** (`3079648`). Through Wave 82 (`cf61920`, CI `47528351437` 7/7) plus the PvP push/knockback fix (`c5423fb`), local & GitHub CI gates pass cleanly. [Current GitHub workflow runs](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml) |
+| **Core Architecture & CI** | 🟢 Working | The 9-layer DAG enforces edition isolation (`436` `.goose` files, `2,298` edges, `450` mapped source files, `0` violations) on **Goose `v2026.5`** (`3079648`). Through Wave 85a (`a8041b2`, CI `47535033591` 7/7), GitHub CI gates pass cleanly (`7/7`); Wave 85b–86 (`74ea7d1`, `c11a2a4`) pass all local gates and 6/7 CI jobs (`47537067452`: Ubuntu/Windows green, `macos-latest` failed at `test_area01_java_protocol.goose:400`). [Current GitHub workflow runs](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml) |
 | **Java Edition (`26.3`, `777`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End), movement, tool attack cooldown and combat, containers and quick-move, redstone, fluids, boats, minecarts, weather, and the Locator Bar. The Wave 15 live Java `26.3` run had **`45/60`** scenarios with zero diffs. [Wave 15 gameplay comparison](docs/work/W15-P01.md) |
 | **Bedrock Edition (`26.66`, `2225`)** | 🟢 Playable *(BDS auth open)* | NetherNet + RakNet v11; retail Bedrock `1.26.65` connects & spawns in-game (`fca6cb4`, `69be6f9`); `huge_mushroom_bits` mapped (`49d7972`); post-Wave-11 live verification (`4220a86`): `bedrock_stats.py` **`1,100/1,100` (`100.000%`)**, `nethernet_smoke.py` `4/4`, `bedrock_version_fixture.py` `5/5`, `bedrock_pack_lifecycle.py` `5/5`, `bedrock_hud_quarantine.py` `2/2` |
 | **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, **`5/5`** simultaneous Java + Bedrock E2E steps PASS (`4220a86`: login, visibility, bidirectional block edits, chest/furnace sync, `/stop` persistence reload), `SkinBridge` 4.5s main-thread join stall eliminated (`996c66f`), Ely.by + Mojang + HD RGBA downscaler |
@@ -54,11 +54,17 @@ Strict vanilla parity remains a work in progress. See [oracle evidence and phase
 
 ---
 
-## 🌊 Recent Parity Waves (Wave 74–82)
+## 🌊 Recent Parity Waves (Wave 74–86)
 
 Recent verified commits on `main` (Goose **`v2026.5`** toolchain, cross-edition Java `26.3` / Bedrock `26.66`):
 
-- **Cross-Edition PvP Push & Knockback Fix (`c5423fb`)**: Eliminated Java/Bedrock "velcro" sticking and same-tick PvP knockback overwrites by stopping server `SetEntityMotion` push overrides on Java clients (preserving native additive `LocalPlayer.pushEntities()`), switching Bedrock push to 10 Hz additive horizontal separation at vanilla `0.6` block width with knockback/hurt/jump/moving-away grace guards, isolating dimensions, adding deterministic exact-overlap tiebreakers, and exempting overlapping melee hitboxes (`<= 0.65` block horizontal) from false-positive KillAura angle cancels.
+- **Wave 86 (`c11a2a4`, CI [`47537067452`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47537067452) 6/7 — `macos-latest` failed at `test_area01_java_protocol.goose:400`)**: Multi-dimension chunk streaming, Bedrock cooldown HUD raycast & biome broadcast (+ 5 external protocol/crossplay callers).
+- **Wave 85b (`74ea7d1`)**: Multi-dimension drops & XP spawning callers (`68/70` sites migrated across 20 files).
+- **Wave 85a (`a8041b2`, CI [`47535033591`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47535033591) 7/7)**: Multi-dimension drops store & crossplay pickup isolation.
+- **Wave 84 (`5ba2036`, CI [`47535033591`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47535033591) 7/7)**: Multi-dimension redstone propagation, ticks, interact & Java/Bedrock protocol callers.
+- **Wave 83 (`fad1846`, CI [`47532955062`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47532955062) 7/7)**: Multi-dimension redstone power, diodes, components, pistons, devices & dripleaf.
+- **Wave 82b (`e6ecba2`, CI [`47532955062`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47532955062) 7/7)**: Multi-dimension natural mob spawning.
+- **Cross-Edition PvP Push & Knockback Fix (`c5423fb`, CI [`47529534208`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47529534208) 7/7)**: Eliminated Java/Bedrock "velcro" sticking and same-tick PvP knockback overwrites by stopping server `SetEntityMotion` push overrides on Java clients (preserving native additive `LocalPlayer.pushEntities()`), switching Bedrock push to 10 Hz additive horizontal separation at vanilla `0.6` block width with knockback/hurt/jump/moving-away grace guards, isolating dimensions, adding deterministic exact-overlap tiebreakers, and exempting overlapping melee hitboxes (`<= 0.65` block horizontal) from false-positive KillAura angle cancels.
 - **Wave 82 (`cf61920`, CI [`47528351437`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47528351437) 7/7)**: Multi-dimension `entity` pathfinding, minecart rails/physics, item drops/XP physics, mob physics/movement/brain/golem/targeting, and server/protocol callers.
 - **Wave 81 (`329fcda`, CI [`47524333432`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47524333432) 7/7)**: Multi-dimension `randomticks` growth, crops, helpers, tick dispatch, and Nether portal checks.
 - **Wave 80 (`e696734`, CI [`47522262769`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47522262769) 7/7)**: Multi-dimension `get_block_or_air_dim`, player vitals, Java movement/dripleaf, `/clone`, and `/place`.
@@ -77,7 +83,7 @@ Grounded in `staging/w8-batch1 @ e95f1fc`, Wave 11–12 reports ([W11 Reverify &
 
 - **Live Java `26.3` 60-Scenario Gameplay Suite (`W11-REVERIFY-AND-BENCH-01`, `f8af5ec`)**: Reduced total diffs from **`2,417` (W7) → `407` (W10) → `311` (W11, `-87.1%` vs W7)** and raised 0-diff PASS from **`12/60` → `17/60` → `46/60` (`76.7%`)** (`47/60` 0-block-diff; `food` `39→0`, `health` `40→2`). Suites at **100% 0-diff PASS**: `5_redstone` (`18/18`), `bp2_fluids` (`6/6`), `bp7_support` (`5/5`), `biomes_weather_world` (`3/3`), `bp12_14_interact` (`3/3`), `s5_mobs_ai_vehicles_paired` (`1/1`), `combat_mobs` (`1/1`).
 - **Paired Runtime Coverage & `CB_PLAY_COMMANDS` (`W11-PARTICLE-SCEN-01`, `W11-COV-VERIFY-01`, `W12-CMD-TREE-01`)**: Closed paired live Java `26.3` coverage to **100%** for `particle` (**`128/128`**, `d6a55ed`), `potion` (**`46/46`**), `biome` (**`67/67`**), `damage_type` (**`51/51`**), and `structure` (**`52/52`**) (`46,955 / 46,955` static scenario coverage). Expanded `CB_PLAY_COMMANDS` & Bedrock `AvailableCommands` from `52 → 64` specs (`6da0716`, `61/94` canonical Java commands).
-- **Exclusive-Slot Side-by-Side Benchmark vs. Java `26.3` (`f8af5ec`, `bench/RESULTS.md`)**: `idle` **`0.0523 ms`** mean / **`9.04 MiB`** RSS vs Java `0.4 ms` / `1,031.46 MiB` (**7.65× faster, 114× lower RAM**); `bots20` **`0.7230 ms`** mean / **`1.0754 ms` p99** / **`16.64 MiB`** RSS vs Java `0.5 ms` / `1.2 ms` p99 / `1,018.58 MiB` (**faster p99, 61× lower RAM**); `bots100` **`11.32 ms`** mean / **`13.25 ms` p95** / **`33.62 MiB`** RSS (`0` ticks `>50 ms`).
+- **Exclusive-Slot Side-by-Side Benchmark vs. Java `26.3` (`f8af5ec`, see [performance log](docs/PERF_LOG.md))**: `idle` **`0.0523 ms`** mean / **`9.04 MiB`** RSS vs Java `0.4 ms` / `1,031.46 MiB` (**7.65× faster, 114× lower RAM**); `bots20` **`0.7230 ms`** mean / **`1.0754 ms` p99** / **`16.64 MiB`** RSS vs Java `0.5 ms` / `1.2 ms` p99 / `1,018.58 MiB` (**faster p99, 61× lower RAM**); `bots100` **`11.32 ms`** mean / **`13.25 ms` p95** / **`33.62 MiB`** RSS (`0` ticks `>50 ms`).
 - **Native C99 Hygiene, BCE & Entity Memory (`4c0d050`, `9e59594`, `W5_TAB3_PERF_SOAK.md`)**: Split `lw_net.c` (`2,296 → 1,339` LOC) + `lw_net_transport.c` (`979` LOC) and `lw_crypto.c` (`1,640 → 626` LOC) + `lw_crypto_asym.c` (`1,038` LOC) so all `6/6` hand-written C99 shims are `< 1,400` LOC; `367 → 0` kept BCE across owned `src/world/` kernels; `MobEntity` `941 → 336 B` (-64.3%) and `Villager` `818 → 578 B` (-29.3%); `0` stale version/protocol comments (`1e75cdc`); `393/393` ownership mapped.
 - **Bedrock `26.66` & Cross-Edition Live Verification (`4220a86`, `996c66f`, `69be6f9`, `fca6cb4`)**: Re-verified post-Wave-11 with `0` server regressions: **`1,100 / 1,100`** (`100.000%`, Wilson 95% CI `[99.652%, 100.000%]`) `bedrock_stats.py` trials PASS, **`4/4`** `nethernet_smoke.py`, **`5/5`** `crossplay_e2e_fixture.py`, **`5/5`** `bedrock_version_fixture.py`, **`5/5`** `bedrock_pack_lifecycle.py`, **`2/2`** `bedrock_hud_quarantine.py`; retail Bedrock `1.26.65` connects & spawns in-game.
 - **Worldgen & Stability Sweeps (`W5_TAB2_FUZZ_VERIFY.md`, `W6_TAB2_ORACLE_FUZZ_VERIFY.md`)**: **`30,000`-chunk** multi-dimension worldgen sweep (`100` seeds × `100` chunks × `3` dims: `0` crashes, `100%` bedrock/biome invariants, `100%` FNV-1a determinism); **`1,000 / 1,000`** LivingWorld stability fuzz scenarios (`5,000,000` ticks, `0` crashes); `60s` `--bots 4` `bench_soak.py` smoke PASS (`0` ticks > 50 ms, `+0.012 MiB` RSS drift).
@@ -86,7 +92,7 @@ Grounded in `staging/w8-batch1 @ e95f1fc`, Wave 11–12 reports ([W11 Reverify &
 
 ## 📊 Memory & Footprint (RAM Usage)
 
-The Windows x64 executable was measured from a fresh clone at `58cd51a` using Goose `v2026.4`, MSVC `19.44.35229`, and `goose build -o livingworld.exe livingworld.goose`. The superflat RSS figures come from the Wave 11 benchmark at `f8af5ec`. [Benchmark results](bench/RESULTS.md)
+The Windows x64 executable was measured from a fresh clone at `58cd51a` using Goose `v2026.4`, MSVC `19.44.35229`, and `goose build -o livingworld.exe livingworld.goose`. The superflat RSS figures come from the historical Wave 11 benchmark at `f8af5ec`. [Performance log](docs/PERF_LOG.md)
 
 | Metric | Measured Value | Notes |
 | :--- | :--- | :--- |
@@ -95,11 +101,11 @@ The Windows x64 executable was measured from a fresh clone at `58cd51a` using Go
 | **Idle Superflat Working Set (RSS)** | **9.04 MiB** *(Peak: 9.23 MiB)* | Exclusive-slot `bench_mspt.py` (`idle`, mean MSPT `0.0523 ms`, vs Vanilla Java `26.3` `1,031.46 MiB` — **114× lower RAM**) |
 | **Active Load RSS (`20` Java Bots)** | **16.64 MiB** *(Peak: 16.91 MiB)* | Exclusive-slot `bench_mspt.py` (`bots20`, superflat, `view_distance=4`, mean MSPT `0.7230 ms` / p99 `1.0754 ms`, `0` ticks `>50 ms`, vs Java `1,018.58 MiB` — **61× lower RAM**) |
 | **Active Load RSS (`100` Java Bots)** | **33.62 MiB** *(Peak: 33.79 MiB)* | Exclusive-slot `bench_mspt.py` (`bots100`, superflat, `view_distance=4`, mean MSPT `11.32 ms` / p95 `13.25 ms`, `0` ticks `>50 ms`) |
-| **Overworld chunk-generation peak RSS** | **186.82 MiB** | Historical `chunkgen` run at `e0b2bc8` with two sprinting bots and a view distance of `4`. [Benchmark results](bench/RESULTS.md) |
-| **Pooled chunk memory model** | **38.95 KiB** *(typical Overworld chunk)* | Historical Wave 14 model estimate with section pooling. [Benchmark results](bench/RESULTS.md) |
+| **Overworld chunk-generation peak RSS** | **186.82 MiB** | Historical `chunkgen` run at `e0b2bc8` with two sprinting bots and a view distance of `4`. [Performance log](docs/PERF_LOG.md) |
+| **Pooled chunk memory model** | **38.95 KiB** *(typical Overworld chunk)* | Historical Wave 14 model estimate with section pooling. [Performance log](docs/PERF_LOG.md) |
 | **Packed Entity Layouts** | **`MobEntity` 336 B · `Villager` 578 B** | Reduced from `941 B` / `818 B` in Wave 5 (`+577 B` pooled `MobPath` only while actively pathing) |
 
-The four-bot exclusive soak on `e0b2bc8` ran for **`3,600.219 s`** and recorded **`72,002` ticks** with `0` ticks above `50 ms`. [Soak results](bench/RESULTS.md)
+The four-bot exclusive soak on `e0b2bc8` ran for **`3,600.219 s`** and recorded **`72,002` ticks** with `0` ticks above `50 ms`. [Performance log](docs/PERF_LOG.md)
 
 **Built-in Memory & Tick-Loop Optimization**
 
@@ -177,8 +183,6 @@ LivingWorld-New/
 ├── README.md                      # Project documentation
 ├── LICENSE                        # MIT License
 ├── .github/workflows/ci.yml       # 7-job GitHub Actions CI (Ubuntu / Windows / macOS)
-├── bench/
-│   └── RESULTS.md                 # Recorded benchmark & footprint baselines
 ├── config/
 │   ├── config.yml                 # Server YAML configuration (with LW_* env overrides)
 │   └── ops.txt                    # Operator allowlist (persisted via /op & /deop)
