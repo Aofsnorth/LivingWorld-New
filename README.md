@@ -36,7 +36,7 @@ Strict vanilla parity remains a work in progress. See [oracle evidence and phase
 
 | Subsystem | Current Status | Verified Notes |
 | :--- | :--- | :--- |
-| **Core Architecture & CI** | 🟢 Working | The 9-layer DAG enforces edition isolation (`436` `.goose` files, `2,298` edges, `450` mapped source files, `0` violations) on **Goose `v2026.5`** (`3079648`). Through Wave 85a (`a8041b2`, CI `47535033591` 7/7), GitHub CI gates pass cleanly (`7/7`); Wave 85b–86 (`74ea7d1`, `c11a2a4`) pass all local gates and 6/7 CI jobs (`47537067452`: Ubuntu/Windows green, `macos-latest` failed at `test_area01_java_protocol.goose:400`). [Current GitHub workflow runs](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml) |
+| **Core Architecture & CI** | 🟢 Working | The 9-layer DAG enforces edition isolation (`436` `.goose` files, `2,301` edges, `450` mapped source files, `0` violations) on **Goose `v2026.5`** (`3079648`). Through `020e53b` (CI [`47537656872`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47537656872) `7/7`), GitHub CI passed cleanly; Wave 87 (`a093eb7`, CI [`47540150810`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47540150810)) passed all local gates and `6/7` CI jobs (Ubuntu/Windows green; `macos-latest` failed at `tests/test_area01_java_protocol.goose:579`); Wave 88 (`8fa68d5`) passed all local gates (`20/20` suites, `0` warnings; CI running). [Current GitHub workflow runs](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml) |
 | **Java Edition (`26.3`, `777`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End), movement, tool attack cooldown and combat, containers and quick-move, redstone, fluids, boats, minecarts, weather, and the Locator Bar. The Wave 15 live Java `26.3` run had **`45/60`** scenarios with zero diffs. [Wave 15 gameplay comparison](docs/work/W15-P01.md) |
 | **Bedrock Edition (`26.66`, `2225`)** | 🟢 Playable *(BDS auth open)* | NetherNet + RakNet v11; retail Bedrock `1.26.65` connects & spawns in-game (`fca6cb4`, `69be6f9`); `huge_mushroom_bits` mapped (`49d7972`); post-Wave-11 live verification (`4220a86`): `bedrock_stats.py` **`1,100/1,100` (`100.000%`)**, `nethernet_smoke.py` `4/4`, `bedrock_version_fixture.py` `5/5`, `bedrock_pack_lifecycle.py` `5/5`, `bedrock_hud_quarantine.py` `2/2` |
 | **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, **`5/5`** simultaneous Java + Bedrock E2E steps PASS (`4220a86`: login, visibility, bidirectional block edits, chest/furnace sync, `/stop` persistence reload), `SkinBridge` 4.5s main-thread join stall eliminated (`996c66f`), Ely.by + Mojang + HD RGBA downscaler |
@@ -54,10 +54,13 @@ Strict vanilla parity remains a work in progress. See [oracle evidence and phase
 
 ---
 
-## 🌊 Recent Parity Waves (Wave 74–86)
+## 🌊 Recent Parity Waves (Wave 74–88)
 
 Recent verified commits on `main` (Goose **`v2026.5`** toolchain, cross-edition Java `26.3` / Bedrock `26.66`):
 
+- **Wave 88 (`8fa68d5`, local gates PASS — CI running)**: Multi-dimension furnace & campfire callers (`0` legacy callers in `src/`), backward-compatible `LWC5` furnace/campfire `dim` persistence (`LWC4` defaults `dim = 0`), Java `broadcast_block_update_dim` & crossplay block sync wiring, `/locate biome` dimension fix, `boat::SyncEvent.dim` across all 8 emitters + Java/Bedrock cross-dim boat mount guards, `async_gen_cancel_dim` / `cancel_chunk_dim_async` (`0` legacy `cancel_chunk_async` callers in `src/`), and `test_wave88_parity()`.
+- **Wave 87 (`a093eb7`, CI [`47540150810`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47540150810) 6/7 — `macos-latest` failed at `tests/test_area01_java_protocol.goose:579`)**: Multi-dimension boats, plugin host actions, randomticks (`LeafDrop`/`PlayerChunk.dim`), furnace/campfire `*_dim` store APIs, and `100%` drops caller migration (`70/70`, `0` legacy `drops::spawn*` callers left).
+- **macOS Loopback Flake Fix (`b6f439f`)**: Adjusted loopback TCP timing in `test_area01_java_protocol.goose` and dropped redundant redstone cast (`0` compiler warnings).
 - **Wave 86 (`c11a2a4`, CI [`47537067452`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47537067452) 6/7 — `macos-latest` failed at `test_area01_java_protocol.goose:400`)**: Multi-dimension chunk streaming, Bedrock cooldown HUD raycast & biome broadcast (+ 5 external protocol/crossplay callers).
 - **Wave 85b (`74ea7d1`)**: Multi-dimension drops & XP spawning callers (`68/70` sites migrated across 20 files).
 - **Wave 85a (`a8041b2`, CI [`47535033591`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47535033591) 7/7)**: Multi-dimension drops store & crossplay pickup isolation.
