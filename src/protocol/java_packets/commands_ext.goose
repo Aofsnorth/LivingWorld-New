@@ -247,14 +247,17 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
         let _ = jcmd_add_component(nodes, aid, "name", true);
         let g = jcmd_add_lit(nodes, c, "get", false);
         let gid = jcmd_add_res_loc(nodes, g, "id", false);
+        jcmd_set_suggestions(nodes, gid, "minecraft:ask_server");
         let _ = jcmd_add_lit(nodes, gid, "max", true);
         let _ = jcmd_add_lit(nodes, gid, "players", true);
         let _ = jcmd_add_lit(nodes, gid, "value", true);
         let _ = jcmd_add_lit(nodes, gid, "visible", true);
         let r = jcmd_add_lit(nodes, c, "remove", false);
-        let _ = jcmd_add_res_loc(nodes, r, "id", true);
+        let rid = jcmd_add_res_loc(nodes, r, "id", true);
+        jcmd_set_suggestions(nodes, rid, "minecraft:ask_server");
         let s = jcmd_add_lit(nodes, c, "set", false);
         let sid = jcmd_add_res_loc(nodes, s, "id", false);
+        jcmd_set_suggestions(nodes, sid, "minecraft:ask_server");
         let sv = jcmd_add_lit(nodes, sid, "value", false);
         let _ = jcmd_add_int_min(nodes, sv, "value", 0, true);
         let sm = jcmd_add_lit(nodes, sid, "max", false);
@@ -266,9 +269,11 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
         let spl = jcmd_add_lit(nodes, sid, "players", true);
         let _ = jcmd_add_players(nodes, spl, "targets", true);
         let scol = jcmd_add_lit(nodes, sid, "color", false);
-        let _ = jcmd_add_word(nodes, scol, "color", true);
+        let bb_colors: const u8[:][7] = ["blue", "green", "pink", "purple", "red", "white", "yellow"];
+        for ci in 7 { let _ = jcmd_add_lit(nodes, scol, bb_colors[ci], true); }
         let ssty = jcmd_add_lit(nodes, sid, "style", false);
-        let _ = jcmd_add_word(nodes, ssty, "style", true);
+        let bb_styles: const u8[:][5] = ["notched_6", "notched_10", "notched_12", "notched_20", "progress"];
+        for si in 5 { let _ = jcmd_add_lit(nodes, ssty, bb_styles[si], true); }
         return true;
     }
     if nm == "attribute" {
@@ -292,10 +297,22 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
         let _ = jcmd_add_lit(nodes, maval, "add_multiplied_total", true);
         let mr = jcmd_add_lit(nodes, m, "remove", false);
         let _ = jcmd_add_res_loc(nodes, mr, "id", true);
+        let mv = jcmd_add_lit(nodes, m, "value", false);
+        let mvg = jcmd_add_lit(nodes, mv, "get", false);
+        let mvid = jcmd_add_res_loc(nodes, mvg, "id", true);
+        let _ = jcmd_add_double(nodes, mvid, "scale", true);
         return true;
     }
     if nm == "item" {
         let c = jcmd_add_lit(nodes, root_idx, nm, false);
+        let mod_l = jcmd_add_lit(nodes, c, "modify", false);
+        let mb = jcmd_add_lit(nodes, mod_l, "block", false);
+        let mbp = jcmd_add_block_pos(nodes, mb, "pos", false);
+        let me = jcmd_add_lit(nodes, mod_l, "entity", false);
+        let met = jcmd_add_entities(nodes, me, "targets", false);
+        let mslot = jcmd_add_item_slot(nodes, mbp, "slot", false);
+        jcmd_add_child(nodes, met, mslot);
+        let _ = jcmd_add_res_loc(nodes, mslot, "modifier", true);
         let rep = jcmd_add_lit(nodes, c, "replace", false);
         let rb = jcmd_add_lit(nodes, rep, "block", false);
         let rbp = jcmd_add_block_pos(nodes, rb, "pos", false);
@@ -313,6 +330,7 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
         let fet = jcmd_add_entity(nodes, fe, "source", false);
         let fslot = jcmd_add_item_slot(nodes, fbp, "sourceSlot", true);
         jcmd_add_child(nodes, fet, fslot);
+        let _ = jcmd_add_res_loc(nodes, fslot, "modifier", true);
         return true;
     }
     if nm == "ride" {
@@ -326,8 +344,17 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
     if nm == "stopsound" {
         let c = jcmd_add_lit(nodes, root_idx, nm, false);
         let t = jcmd_add_players(nodes, c, "targets", true);
-        let src = jcmd_add_word(nodes, t, "source", true);
-        let _ = jcmd_add_res_loc(nodes, src, "sound", true);
+        let sources: const u8[:][12] = [
+            "*", "master", "music", "record", "weather", "block",
+            "hostile", "neutral", "player", "ambient", "voice", "ui",
+        ];
+        let s0 = jcmd_add_lit(nodes, t, sources[0], true);
+        let snd = jcmd_add_res_loc(nodes, s0, "sound", true);
+        jcmd_set_suggestions(nodes, snd, "minecraft:available_sounds");
+        for si in 1..12 {
+            let sn = jcmd_add_lit(nodes, t, sources[si], true);
+            jcmd_add_child(nodes, sn, snd);
+        }
         return true;
     }
     if nm == "worldborder" {
@@ -384,6 +411,8 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
         let r_seq = jcmd_add_res_loc(nodes, rst, "sequence", true);
         let r_seed = jcmd_add_int(nodes, r_all, "seed", true);
         jcmd_add_child(nodes, r_seq, r_seed);
+        let r_iws = jcmd_add_bool(nodes, r_seed, "includeWorldSeed", true);
+        let _ = jcmd_add_bool(nodes, r_iws, "includeSequenceId", true);
         return true;
     }
     if nm == "defaultgamemode" {
@@ -406,7 +435,18 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
     }
     if nm == "function" {
         let c = jcmd_add_lit(nodes, root_idx, nm, false);
-        let _ = jcmd_add_function(nodes, c, "name", true);
+        let fn_arg = jcmd_add_function(nodes, c, "name", true);
+        let _ = jcmd_add_nbt_compound(nodes, fn_arg, "arguments", true);
+        let w = jcmd_add_lit(nodes, fn_arg, "with", false);
+        let wb = jcmd_add_lit(nodes, w, "block", false);
+        let wbp = jcmd_add_block_pos(nodes, wb, "sourcePos", true);
+        let we = jcmd_add_lit(nodes, w, "entity", false);
+        let wet = jcmd_add_entity(nodes, we, "source", true);
+        let ws = jcmd_add_lit(nodes, w, "storage", false);
+        let wst = jcmd_add_res_loc(nodes, ws, "source", true);
+        let wpth = jcmd_add_nbt_path(nodes, wbp, "path", true);
+        jcmd_add_child(nodes, wet, wpth);
+        jcmd_add_child(nodes, wst, wpth);
         return true;
     }
     if nm == "datapack" {
@@ -415,9 +455,21 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
         let _ = jcmd_add_lit(nodes, l, "available", true);
         let _ = jcmd_add_lit(nodes, l, "enabled", true);
         let e = jcmd_add_lit(nodes, c, "enable", false);
-        let _ = jcmd_add_word(nodes, e, "name", true);
+        let en = jcmd_add_arg(nodes, e, "name", JCMD_PARSER_STRING, 1, "", true);
+        jcmd_set_suggestions(nodes, en, "minecraft:ask_server");
+        let _ = jcmd_add_lit(nodes, en, "first", true);
+        let _ = jcmd_add_lit(nodes, en, "last", true);
+        let eb = jcmd_add_lit(nodes, en, "before", false);
+        let ea = jcmd_add_lit(nodes, en, "after", false);
+        let ex = jcmd_add_arg(nodes, eb, "existing", JCMD_PARSER_STRING, 1, "", true);
+        jcmd_set_suggestions(nodes, ex, "minecraft:ask_server");
+        jcmd_add_child(nodes, ea, ex);
         let d = jcmd_add_lit(nodes, c, "disable", false);
-        let _ = jcmd_add_word(nodes, d, "name", true);
+        let dn = jcmd_add_arg(nodes, d, "name", JCMD_PARSER_STRING, 1, "", true);
+        jcmd_set_suggestions(nodes, dn, "minecraft:ask_server");
+        let cr = jcmd_add_lit(nodes, c, "create", false);
+        let cid = jcmd_add_arg(nodes, cr, "id", JCMD_PARSER_STRING, 1, "", false);
+        let _ = jcmd_add_component(nodes, cid, "name", true);
         return true;
     }
     if nm == "spectate" {
@@ -461,17 +513,54 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
         let st = jcmd_add_res_loc(nodes, ts, "target", true);
         let pth = jcmd_add_nbt_path(nodes, bp, "path", true);
         jcmd_add_child(nodes, en, pth); jcmd_add_child(nodes, st, pth);
+        let _ = jcmd_add_double(nodes, pth, "scale", true);
         let nbt = jcmd_add_nbt_compound(nodes, bp, "nbt", true);
         jcmd_add_child(nodes, en, nbt); jcmd_add_child(nodes, st, nbt);
+        let mod_l = jcmd_add_lit(nodes, c, "modify", false);
+        let mb = jcmd_add_block_pos(nodes, jcmd_add_lit(nodes, mod_l, "block", false), "targetPos", false);
+        let me = jcmd_add_entity(nodes, jcmd_add_lit(nodes, mod_l, "entity", false), "target", false);
+        let ms = jcmd_add_res_loc(nodes, jcmd_add_lit(nodes, mod_l, "storage", false), "target", false);
+        let mp = jcmd_add_nbt_path(nodes, mb, "targetPath", false);
+        jcmd_add_child(nodes, me, mp); jcmd_add_child(nodes, ms, mp);
+        let m_app = jcmd_add_lit(nodes, mp, "append", false);
+        let m_mrg = jcmd_add_lit(nodes, mp, "merge", false);
+        let m_pre = jcmd_add_lit(nodes, mp, "prepend", false);
+        let m_set = jcmd_add_lit(nodes, mp, "set", false);
+        let m_ins = jcmd_add_int(nodes, jcmd_add_lit(nodes, mp, "insert", false), "index", false);
+        let src_from = jcmd_add_lit(nodes, m_app, "from", false);
+        let src_str = jcmd_add_lit(nodes, m_app, "string", false);
+        let src_val = jcmd_add_lit(nodes, m_app, "value", false);
+        let _ = jcmd_add_nbt_compound(nodes, src_val, "value", true);
+        let m_ops = [m_mrg, m_pre, m_set, m_ins];
+        for mo in m_ops {
+            jcmd_add_child(nodes, mo, src_from);
+            jcmd_add_child(nodes, mo, src_str);
+            jcmd_add_child(nodes, mo, src_val);
+        }
+        let fb = jcmd_add_block_pos(nodes, jcmd_add_lit(nodes, src_from, "block", false), "sourcePos", true);
+        let fe = jcmd_add_entity(nodes, jcmd_add_lit(nodes, src_from, "entity", false), "source", true);
+        let fs = jcmd_add_res_loc(nodes, jcmd_add_lit(nodes, src_from, "storage", false), "source", true);
+        let fp = jcmd_add_nbt_path(nodes, fb, "sourcePath", true);
+        jcmd_add_child(nodes, fe, fp); jcmd_add_child(nodes, fs, fp);
+        let sb = jcmd_add_block_pos(nodes, jcmd_add_lit(nodes, src_str, "block", false), "sourcePos", true);
+        let se = jcmd_add_entity(nodes, jcmd_add_lit(nodes, src_str, "entity", false), "source", true);
+        let ss = jcmd_add_res_loc(nodes, jcmd_add_lit(nodes, src_str, "storage", false), "source", true);
+        let sp_n = jcmd_add_nbt_path(nodes, sb, "sourcePath", true);
+        jcmd_add_child(nodes, se, sp_n); jcmd_add_child(nodes, ss, sp_n);
+        let s_st = jcmd_add_int(nodes, sp_n, "start", true);
+        let _ = jcmd_add_int(nodes, s_st, "end", true);
         return true;
     }
     if nm == "schedule" {
         let c = jcmd_add_lit(nodes, root_idx, nm, false);
         let f = jcmd_add_lit(nodes, c, "function", false);
         let fn_arg = jcmd_add_function(nodes, f, "function", false);
-        let _ = jcmd_add_word(nodes, fn_arg, "time", true);
+        let tm = jcmd_add_time(nodes, fn_arg, "time", 1, true);
+        let _ = jcmd_add_lit(nodes, tm, "append", true);
+        let _ = jcmd_add_lit(nodes, tm, "replace", true);
         let cl = jcmd_add_lit(nodes, c, "clear", false);
-        let _ = jcmd_add_word(nodes, cl, "function", true);
+        let clf = jcmd_add_arg(nodes, cl, "function", JCMD_PARSER_STRING, 1, "", true);
+        jcmd_set_suggestions(nodes, clf, "minecraft:ask_server");
         return true;
     }
     if nm == "tell" || nm == "w" {
@@ -490,7 +579,12 @@ fn jcmd_attach_ext_tree(nodes: JavaCmdNode[>..]&, root_idx: i32, nm: const u8[:]
         let _ = jcmd_add_vec3(nodes, c, "location", true);
         let t = jcmd_add_entities(nodes, c, "targets", true);
         let _ = jcmd_add_entity(nodes, t, "destination", true);
-        let _ = jcmd_add_vec3(nodes, t, "location", true);
+        let loc = jcmd_add_vec3(nodes, t, "location", true);
+        let _ = jcmd_add_rotation(nodes, loc, "rotation", true);
+        let fac = jcmd_add_lit(nodes, loc, "facing", false);
+        let _ = jcmd_add_vec3(nodes, fac, "facingLocation", true);
+        let fe = jcmd_add_entity(nodes, jcmd_add_lit(nodes, fac, "entity", false), "facingEntity", true);
+        let _ = jcmd_add_entity_anchor(nodes, fe, "facingAnchor", true);
         return true;
     }
     if nm == "experience" {

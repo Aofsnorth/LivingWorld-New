@@ -9,30 +9,38 @@ import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 import protocol.bedrock_packets.entities_stack_req;
 
+// Hard upper bound on untrusted NetworkItemStackDescriptor itemUserData ByteSlice (DoS/OOM guard).
+const ITEM_USERDATA_MAX_BYTES: i32 = 16384;
+
 // Read a Protocol 2225 NetworkItemStackDescriptor (v1.26.66):
 // NetworkID(i16le), Count(u16le), Metadata(u32), HasNetID(bool), [StackNetID(zz32)], BlockRID(u32), UserData(ByteSlice).
 fn read_item_instance(payload: const u8[:], at: i64) -> i32, u16, i64, bool {
+    // Minimum 8 bytes: NetworkID(2) + Count(2) + Metadata(>=1) + HasNetID(1) + BlockRID(>=1) + UserDataLen(>=1).
+    if at < 0 || at + 8 > payload.len { return 0, 0, at, false; }
     let nid, ok1 = binary::read_i16le(payload, at);
     if !ok1 { return 0, 0, at, false; }
     let cnt, ok2 = binary::read_u16le(payload, at + 2);
     if !ok2 { return 0, 0, at, false; }
     var off = at + 4;
     let _, nm, okm = codec::read_i32(payload, off); // MetadataValue
-    if !okm { return 0, 0, off, false; }
+    if !okm || nm <= 0 || off + nm >= payload.len { return 0, 0, off, false; }
     off += nm;
-    if off >= payload.len { return 0, 0, off, false; }
     let has_nid = payload[off];
+    if has_nid > 1 { return 0, 0, off, false; }
     off++;
     if has_nid != 0 {
         let _, nn, okn = codec::read_zigzag32(payload, off);
-        if !okn { return 0, 0, off, false; }
+        if !okn || nn <= 0 || off + nn >= payload.len { return 0, 0, off, false; }
         off += nn;
     }
     let _, nb, okb = codec::read_i32(payload, off); // BlockRuntimeID
-    if !okb { return 0, 0, off, false; }
+    if !okb || nb <= 0 || off + nb >= payload.len { return 0, 0, off, false; }
     off += nb;
     let ulen, nu, oku = codec::read_i32(payload, off); // itemUserData ByteSlice len
-    if !oku || ulen < 0 || off + nu + ulen > payload.len {
+    if !oku || nu <= 0 || ulen < 0 || ulen > ITEM_USERDATA_MAX_BYTES {
+        return 0, 0, off, false;
+    }
+    if ulen > payload.len - (off + nu) {
         return 0, 0, off, false;
     }
     off += nu + ulen;
@@ -209,18 +217,20 @@ fn encode_mob_equipment(
 // Parses #0 TargetRuntimeID(VarUInt64), #1 Item(NetworkItemStackDescriptor),
 // #2 Slot(VarUInt32 u8), #3 SelectedSlot(VarUInt32 u8), #4 ContainerID(VarUInt32 u8), and exact EOF.
 fn decode_mob_equipment_slot(payload: const u8[:]) -> u8, u8, bool {
+    // Minimum 12 bytes: RuntimeID(>=1) + ItemInstance(>=8) + Slot(>=1) + SelectedSlot(>=1) + ContainerID(>=1).
+    if payload.len < 12 { return 0, 0, false; }
     let _, n0, ok0 = codec::read_i64(payload, 0);
-    if !ok0 { return 0, 0, false; }
+    if !ok0 || n0 <= 0 || n0 >= payload.len { return 0, 0, false; }
     let _, _, off1, ok1 = read_item_instance(payload, n0);
-    if !ok1 { return 0, 0, false; }
+    if !ok1 || off1 <= n0 || off1 >= payload.len { return 0, 0, false; }
     let inv_slot, n2, ok2 = codec::read_i32(payload, off1);
-    if !ok2 || inv_slot < 0 || inv_slot > 255 { return 0, 0, false; }
+    if !ok2 || n2 <= 0 || inv_slot < 0 || inv_slot > 255 || off1 + n2 >= payload.len { return 0, 0, false; }
     let off2 = off1 + n2;
     let hotbar_slot, n3, ok3 = codec::read_i32(payload, off2);
-    if !ok3 || hotbar_slot < 0 || hotbar_slot > 255 { return 0, 0, false; }
+    if !ok3 || n3 <= 0 || hotbar_slot < 0 || hotbar_slot > 255 || off2 + n3 >= payload.len { return 0, 0, false; }
     let off3 = off2 + n3;
     let window_id, n4, ok4 = codec::read_i32(payload, off3);
-    if !ok4 || window_id < 0 || window_id > 255 || off3 + n4 != payload.len { return 0, 0, false; }
+    if !ok4 || n4 <= 0 || window_id < 0 || window_id > 255 || off3 + n4 != payload.len { return 0, 0, false; }
     return hotbar_slot as u8, window_id as u8, true;
 }
 
@@ -245,19 +255,21 @@ fn encode_mob_armour_equipment(
 }
 
 // Decode Protocol 2225 BlockPickRequest (0x22, v1.26.66):
-//   Position(x: ZigZag32, y: ZigZag32, z: ZigZag32), AddBlockNBT(bool), HotBarSlot(u8).
+//   Position(x: ZigZag32, y: ZigZag32, z: ZigZag32), AddBlockNBT(bool), HotBarSlot(u8), and exact EOF.
 fn decode_block_pick_request(payload: const u8[:]) -> i32, i32, i32, bool, u8, bool {
+    // Minimum 5 bytes: x(>=1) + y(>=1) + z(>=1) + AddBlockNBT(1) + HotBarSlot(1).
+    if payload.len < 5 { return 0, 0, 0, false, 0, false; }
     var off: i64 = 0;
     let bx, n1, ok1 = codec::read_zigzag32(payload, off);
-    if !ok1 { return 0, 0, 0, false, 0, false; }
+    if !ok1 || n1 <= 0 || off + n1 >= payload.len { return 0, 0, 0, false, 0, false; }
     off += n1;
     let by, n2, ok2 = codec::read_zigzag32(payload, off);
-    if !ok2 { return 0, 0, 0, false, 0, false; }
+    if !ok2 || n2 <= 0 || off + n2 >= payload.len { return 0, 0, 0, false, 0, false; }
     off += n2;
     let bz, n3, ok3 = codec::read_zigzag32(payload, off);
-    if !ok3 { return 0, 0, 0, false, 0, false; }
+    if !ok3 || n3 <= 0 || off + n3 + 2 != payload.len { return 0, 0, 0, false, 0, false; }
     off += n3;
-    if off + 2 > payload.len { return 0, 0, 0, false, 0, false; }
+    if payload[off] > 1 { return 0, 0, 0, false, 0, false; }
     let add_user_data = payload[off] != 0;
     let hotbar_slot = payload[off + 1];
     return bx, by, bz, add_user_data, hotbar_slot, true;
