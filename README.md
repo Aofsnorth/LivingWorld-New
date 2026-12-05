@@ -14,7 +14,7 @@ Java Edition `26.3` (Protocol `777`, Data Version `5023`, Data Pack `121.0`) · 
 [![Bedrock Edition](https://img.shields.io/badge/Bedrock%20Edition-26.66%20(2225)-38bdf8?style=flat-square)](#-protocol-compatibility)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](./LICENSE)
 
-[AI Disclosure](#-ai-development-disclosure) · [Status & Known Issues](#-project-status--known-issues) · [Wave 0–12 Highlights](#-wave-012-verified-highlights) · [RAM & Footprint](#-memory--footprint-ram-usage) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [CI & Verification](#-verification-gate--ci)
+[AI Disclosure](#-ai-development-disclosure) · [Status & Known Issues](#-project-status--known-issues) · [Recent Parity Waves](#-recent-parity-waves-wave-7482) · [Wave 0–12 Highlights](#-wave-012-verified-highlights) · [RAM & Footprint](#-memory--footprint-ram-usage) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [CI & Verification](#-verification-gate--ci)
 
 </div>
 
@@ -36,7 +36,7 @@ Strict vanilla parity remains a work in progress. See [oracle evidence and phase
 
 | Subsystem | Current Status | Verified Notes |
 | :--- | :--- | :--- |
-| **Core Architecture & CI** | 🟢 Working | The 9-layer DAG enforces edition isolation. The Wave 19 merge (`ebf8909`) records **`59/59`** local CI checks passed. [Current GitHub workflow runs](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml) |
+| **Core Architecture & CI** | 🟢 Working | The 9-layer DAG enforces edition isolation (`436` `.goose` files, `2,298` edges, `450` mapped source files, `0` violations) on **Goose `v2026.5`** (`3079648`). Through Wave 82 (`cf61920`, CI `47528351437` 7/7) plus the PvP push/knockback fix (`c5423fb`), local & GitHub CI gates pass cleanly. [Current GitHub workflow runs](https://github.com/Aofsnorth/LivingWorld-New/actions/workflows/ci.yml) |
 | **Java Edition (`26.3`, `777`)** | 🟢 Playable | Join, rate-limited terrain streaming (Overworld + Nether/End), movement, tool attack cooldown and combat, containers and quick-move, redstone, fluids, boats, minecarts, weather, and the Locator Bar. The Wave 15 live Java `26.3` run had **`45/60`** scenarios with zero diffs. [Wave 15 gameplay comparison](docs/work/W15-P01.md) |
 | **Bedrock Edition (`26.66`, `2225`)** | 🟢 Playable *(BDS auth open)* | NetherNet + RakNet v11; retail Bedrock `1.26.65` connects & spawns in-game (`fca6cb4`, `69be6f9`); `huge_mushroom_bits` mapped (`49d7972`); post-Wave-11 live verification (`4220a86`): `bedrock_stats.py` **`1,100/1,100` (`100.000%`)**, `nethernet_smoke.py` `4/4`, `bedrock_version_fixture.py` `5/5`, `bedrock_pack_lifecycle.py` `5/5`, `bedrock_hud_quarantine.py` `2/2` |
 | **Cross-Play Sync** | 🟢 Playable | `35,723`-state block mapping, **`5/5`** simultaneous Java + Bedrock E2E steps PASS (`4220a86`: login, visibility, bidirectional block edits, chest/furnace sync, `/stop` persistence reload), `SkinBridge` 4.5s main-thread join stall eliminated (`996c66f`), Ely.by + Mojang + HD RGBA downscaler |
@@ -51,6 +51,23 @@ Strict vanilla parity remains a work in progress. See [oracle evidence and phase
 - **Gameplay diffs and runtime coverage** remain open. The Wave 15 gameplay run found **`259`** diffs, led by random-tick variance. Later focused checks and registry sweeps cover additional behavior. Full paired registry coverage and strict raw packet and tick parity remain open. [Wave 15 gameplay comparison](docs/work/W15-P01.md) · [Progress and verification checkpoints](docs/PROGRESS.md)
 - **Cryptographic assurance** remains open. Java online mode and Bedrock NetherNet use native C cryptography maintained in this repository. The repository documents test vectors, FFI memory-safety checks, and protocol parser checks. Independent review of the cryptography remains undocumented. [Cryptography tests](tests/test_core.goose) · [Wave 19 review](docs/work/W19-S10-PERF-SEC-ARCH-REVIEW.md) · [Threat model](docs/security/THREAT_MODEL.md)
 - **Open ICRs & Manual Retail Smoke**: Open cross-layer ICRs (`ICR-W12-BEDROCK-COOLDOWN-VER`, `ICR-W9-VITALS-01-02`, `ICR-S3-BP8-01`, `ICR-BP11-04/05`, `S5` mob `UpdateAttributes`/boss/raid server-loop wiring, `W5-PERF-03` `ICR-01`) and manual retail Java `26.3` + Bedrock `26.66` visual walkthrough (`docs/MANUAL_SMOKE_TEST.md`) remain open.
+
+---
+
+## 🌊 Recent Parity Waves (Wave 74–82)
+
+Recent verified commits on `main` (Goose **`v2026.5`** toolchain, cross-edition Java `26.3` / Bedrock `26.66`):
+
+- **Cross-Edition PvP Push & Knockback Fix (`c5423fb`)**: Eliminated Java/Bedrock "velcro" sticking and same-tick PvP knockback overwrites by stopping server `SetEntityMotion` push overrides on Java clients (preserving native additive `LocalPlayer.pushEntities()`), switching Bedrock push to 10 Hz additive horizontal separation at vanilla `0.6` block width with knockback/hurt/jump/moving-away grace guards, isolating dimensions, adding deterministic exact-overlap tiebreakers, and exempting overlapping melee hitboxes (`<= 0.65` block horizontal) from false-positive KillAura angle cancels.
+- **Wave 82 (`cf61920`, CI [`47528351437`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47528351437) 7/7)**: Multi-dimension `entity` pathfinding, minecart rails/physics, item drops/XP physics, mob physics/movement/brain/golem/targeting, and server/protocol callers.
+- **Wave 81 (`329fcda`, CI [`47524333432`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47524333432) 7/7)**: Multi-dimension `randomticks` growth, crops, helpers, tick dispatch, and Nether portal checks.
+- **Wave 80 (`e696734`, CI [`47522262769`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47522262769) 7/7)**: Multi-dimension `get_block_or_air_dim`, player vitals, Java movement/dripleaf, `/clone`, and `/place`.
+- **Wave 79 (`c5c7e3a`, CI [`47519039049`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47519039049) 7/7)**: Multi-dimension `crack_support`, Java & Bedrock protocol block operations, and Bedrock spectator break guard.
+- **Wave 78 (`6a3728f`, CI [`47516769887`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47516769887) 7/7)**: Container/hopper `potion_id` preservation, multi-dimension block interaction (67 sites), and hopper/dispenser/bookshelf/pot break drops.
+- **Wave 77 (`555c236`, CI [`47514667278`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47514667278) 7/7)**: `potion_id` preservation (22 sites), Bedrock workstation & beacon pyramid scan, `StartGame` dimension sync, and chest/jukebox/lectern break drops.
+- **Wave 76 (`19bea24`, CI [`47513402880`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47513402880) 7/7)**: Per-player ender chest, Bedrock double-chest pair NBT/filter, campfire interact/break, and player dimension persistence.
+- **Toolchain Upgrade (`3079648`, CI [`47508867993`](https://github.com/Aofsnorth/LivingWorld-New/actions/runs/47508867993) 7/7)**: Upgraded pinned Goose compiler from `v2026.4` to `v2026.5`.
+- **Wave 74–75 (`a4604b7`, `f9cb176`)**: Multi-dimension explosions, buckets, `/setblock`, `/fill`, TNT, projectiles, broadcasts, LWC4 `potion_id`, campfire cook/tick, mob I-frame delta, and Bedrock double-chest/workstation support.
 
 ---
 
@@ -128,7 +145,7 @@ LivingWorld uses a unified `LWVersion` capability matrix (`--version` / `/lwvers
 The codebase is organized around four foundational software engineering principles and the official [Goose package specification](https://github.com/aardappel/goose/blob/master/docs/packages.md):
 
 1. **Information Hiding (Parnas, 1972)** — Each module encapsulates a single design decision likely to change (wire formats, chunk storage, C99 FFI shims, baked protocol LUTs, mob AI).
-2. **Acyclic Dependencies Principle (Martin, Clean Architecture)** — Top-level packages under `src/` form a **strictly acyclic directed graph (DAG)** enforced by `tools/cli/check_deps.py` (`402` `.goose` files, `2,190` edges, `0` cycles or upward violations, bijective `src/lw.build` C source manifest, and `0` empty directories).
+2. **Acyclic Dependencies Principle (Martin, Clean Architecture)** — Top-level packages under `src/` form a **strictly acyclic directed graph (DAG)** enforced by `tools/cli/check_deps.py` (`436` `.goose` files, `2,298` edges, `0` cycles or upward violations, bijective `src/lw.build` C source manifest, and `0` empty directories).
 3. **Hexagonal Architecture / Ports & Adapters (Cockburn, 2005)** — Core domain layers (`core`, `plugin`, `gameplay`, `world`, `entity`, `command`) never import `src/protocol/*`; `protocol/java` and `protocol/bedrock` act strictly as replaceable outer adapters.
 4. **Self-Contained Goose Package Layout** — `src/` is a self-contained Goose package (`src/lw.goose`, `src/lw.build`, `src/native/`) with zero parent-directory (`../`) escapes, separating hand-written C99 runtime shims (`src/native/`) from baked/generated protocol data tables (`src/native/data/`).
 
