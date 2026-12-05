@@ -11,11 +11,13 @@ import lw.world.weather;
 import lw.world.crack;
 import lw.world.fluid_flow;
 import lw.world.interact;
+import lw.world.redstone;
 import lw.entity.player;
 import lw.entity.player.persistence;
 import lw.entity.drops;
 import lw.entity.mob;
 import lw.entity.mob.vanilla_registry;
+import lw.entity.mobspawn;
 import lw.entity.pathfind;
 import lw.entity.vehicle.minecart;
 import lw.entity.combat_sim;
@@ -46,6 +48,8 @@ fn run_all() {
     test_wave80_parity();
     test_wave81_parity();
     test_wave82_parity();
+    test_wave82b_parity();
+    test_wave83_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -1203,4 +1207,130 @@ fn test_wave82_parity() {
     assert(!mob::despawn_system(mstore.mobs[dm_idx], zdef, d_pmgr, r));
     d_pmgr.players[0].dim = world::DIM_NETHER;
     assert(mob::despawn_system(mstore.mobs[dm_idx], zdef, d_pmgr, r));
+}
+
+fn test_wave82b_parity() {
+    var w = world::World { is_superflat: true };
+    var r = rng { 8283 };
+    var mstore = mob::Store {};
+
+    // 1. mob::spawn_natural_dim sets dimension and mobspawn::count_by_category_dim isolates per dim.
+    let z_eid = mob::spawn_natural_dim(mstore, world::DIM_NETHER, mob::MOB_ZOMBIE, 10.5, 140.0, 10.5, r);
+    assert(z_eid > 0);
+    let z_idx = mob::find_by_entity_id(mstore, z_eid);
+    assert(mstore.mobs[z_idx].dim == world::DIM_NETHER);
+    let h_ne, p_ne, a_ne, w_ne = mobspawn::count_by_category_dim(mstore, world::DIM_NETHER);
+    let h_ow, p_ow, a_ow, w_ow = mobspawn::count_by_category_dim(mstore, world::DIM_OVERWORLD);
+    assert(h_ne + p_ne + a_ne + w_ne == 1);
+    assert(h_ow + p_ow + a_ow + w_ow == 0);
+
+    // 2. within_spawn_sphere_dim isolates players by dimension.
+    var pmgr = player::Manager {};
+    pmgr.players.push(player::Player { dim: world::DIM_NETHER, x: 10.5, y: 140.0, z: 10.5, alive: true, online: true });
+    assert(mobspawn::within_spawn_sphere_dim(pmgr, world::DIM_NETHER, 40.5, 140.0, 10.5));
+    assert(!mobspawn::within_spawn_sphere_dim(pmgr, world::DIM_OVERWORLD, 40.5, 140.0, 10.5));
+    assert(!mobspawn::within_spawn_sphere_dim(pmgr, world::DIM_END, 40.5, 140.0, 10.5));
+
+    // 3. is_valid_spawn_col_dim and can_hostile_spawn_at_dim inspect the requested dimension only.
+    world::set_block_dim(w, world::DIM_END, 20, 139, 20, blocks::STONE);
+    world::set_block_dim(w, world::DIM_END, 20, 140, 20, blocks::AIR);
+    world::set_block_dim(w, world::DIM_END, 20, 141, 20, blocks::AIR);
+    assert(mobspawn::is_valid_spawn_col_dim(w, world::DIM_END, 20, 140, 20));
+    assert(!mobspawn::is_valid_spawn_col_dim(w, world::DIM_OVERWORLD, 20, 140, 20));
+    assert(mobspawn::can_hostile_spawn_at_dim(w, world::DIM_END, 20, 140, 20, false));
+    assert(!mobspawn::can_hostile_spawn_at_dim(w, world::DIM_OVERWORLD, 20, 140, 20, false));
+}
+
+fn test_wave83_parity() {
+    var w = world::World { is_superflat: true };
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    let rep = blocks::id_by_name("minecraft:repeater[delay=1,facing=west,locked=false,powered=false]");
+    let comp = blocks::id_by_name("minecraft:comparator[facing=west,mode=compare,powered=false]");
+    let piston_e = blocks::id_by_name("minecraft:piston[extended=false,facing=east]");
+    let bulb = blocks::id_by_name("minecraft:copper_bulb[lit=false,powered=false]");
+    let dripleaf = blocks::id_by_name("minecraft:big_dripleaf");
+    assert(rb != blocks::AIR && rep != blocks::AIR && comp != blocks::AIR);
+    assert(piston_e != blocks::AIR && bulb != blocks::AIR && dripleaf != blocks::AIR);
+
+    // 1. get_power_into_component_dim isolates Nether from Overworld.
+    world::set_block_dim(w, world::DIM_NETHER, 11, 140, 10, rb);
+    assert(redstone::get_power_into_component_dim(w, world::DIM_NETHER, 10, 140, 10, redstone::DIR_NONE) == 15);
+    assert(redstone::get_power_into_component_dim(w, world::DIM_OVERWORLD, 10, 140, 10, redstone::DIR_NONE) == 0);
+
+    // 2. compute_wire_connections_dim isolates neighbor wires per dimension.
+    world::set_block_dim(w, world::DIM_NETHER, 20, 139, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 21, 139, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 20, 140, 10, blocks::REDSTONE_WIRE);
+    world::set_block_dim(w, world::DIM_NETHER, 21, 140, 10, blocks::REDSTONE_WIRE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 20, 139, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 20, 140, 10, blocks::REDSTONE_WIRE);
+    let cn_ne, cs_ne, ce_ne, cw_ne = redstone::compute_wire_connections_dim(w, world::DIM_NETHER, 20, 140, 10);
+    let cn_ow, cs_ow, ce_ow, cw_ow = redstone::compute_wire_connections_dim(w, world::DIM_OVERWORLD, 20, 140, 10);
+    assert(cn_ne != redstone::WIRE_NONE || cs_ne != redstone::WIRE_NONE || ce_ne != redstone::WIRE_NONE || cw_ne != redstone::WIRE_NONE);
+    assert(cn_ow == redstone::WIRE_NONE && cs_ow == redstone::WIRE_NONE && ce_ow == redstone::WIRE_NONE && cw_ow == redstone::WIRE_NONE);
+
+    // 3. diode_back_input_power_dim & update_repeater_state_dim isolate target dimension (schedules tick only in Nether).
+    world::set_block_dim(w, world::DIM_NETHER, 30, 139, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 139, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 30, 140, 10, rep);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 140, 10, rep);
+    world::set_block_dim(w, world::DIM_NETHER, 29, 140, 10, rb);
+    assert(redstone::diode_back_input_power_dim(w, world::DIM_NETHER, 30, 140, 10, redstone::DIR_WEST) == 15);
+    assert(redstone::diode_back_input_power_dim(w, world::DIM_OVERWORLD, 30, 140, 10, redstone::DIR_WEST) == 0);
+    var changed: redstone::ChangedBlock[>..] = [];
+    assert(!redstone::update_repeater_state_dim(w, world::DIM_OVERWORLD, 30, 140, 10, changed));
+    assert(!world::has_scheduled_tick(w, world::DIM_OVERWORLD, 30, 140, 10, world::TICK_KIND_REDSTONE));
+    assert(!redstone::update_repeater_state_dim(w, world::DIM_NETHER, 30, 140, 10, changed));
+    assert(world::has_scheduled_tick(w, world::DIM_NETHER, 30, 140, 10, world::TICK_KIND_REDSTONE));
+    assert(!world::has_scheduled_tick(w, world::DIM_OVERWORLD, 30, 140, 10, world::TICK_KIND_REDSTONE));
+
+    // 4. compute_comparator_output_dim isolates rear signal per dimension.
+    world::set_block_dim(w, world::DIM_NETHER, 40, 140, 10, comp);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 40, 140, 10, comp);
+    world::set_block_dim(w, world::DIM_NETHER, 39, 140, 10, rb);
+    assert(redstone::compute_comparator_output_dim(w, world::DIM_NETHER, 40, 140, 10, comp, -1) == 15);
+    assert(redstone::compute_comparator_output_dim(w, world::DIM_OVERWORLD, 40, 140, 10, comp, -1) == 0);
+
+    // 5. try_extend_piston_dim extends in End without modifying Overworld.
+    world::set_block_dim(w, world::DIM_END, 50, 140, 10, piston_e);
+    world::set_block_dim(w, world::DIM_END, 51, 140, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 50, 140, 10, piston_e);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 51, 140, 10, blocks::STONE);
+    changed.clear();
+    assert(redstone::try_extend_piston_dim(w, world::DIM_END, 50, 140, 10, changed));
+    assert(world::get_block_dim(w, world::DIM_END, 50, 140, 10) != piston_e);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 50, 140, 10) == piston_e);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 52, 140, 10) == blocks::AIR);
+
+    // 6. update_copper_bulb_dim toggles lit/powered only in Nether.
+    world::set_block_dim(w, world::DIM_NETHER, 60, 140, 10, bulb);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 60, 140, 10, bulb);
+    world::set_block_dim(w, world::DIM_NETHER, 59, 140, 10, rb);
+    assert(redstone::update_copper_bulb_dim(w, world::DIM_NETHER, 60, 140, 10));
+    assert(redstone::get_prop_bool(world::get_block_dim(w, world::DIM_NETHER, 60, 140, 10), "lit"));
+    assert(!redstone::get_prop_bool(world::get_block_dim(w, world::DIM_OVERWORLD, 60, 140, 10), "lit"));
+
+    // 7. update_redstone_lamp_dim lights lamp only in Nether.
+    world::set_block_dim(w, world::DIM_NETHER, 70, 140, 10, blocks::REDSTONE_LAMP);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 70, 140, 10, blocks::REDSTONE_LAMP);
+    world::set_block_dim(w, world::DIM_NETHER, 69, 140, 10, rb);
+    assert(redstone::update_redstone_lamp_dim(w, world::DIM_NETHER, 70, 140, 10));
+    assert(world::get_block_dim(w, world::DIM_NETHER, 70, 140, 10) == blocks::REDSTONE_LAMP_LIT);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 70, 140, 10) == blocks::REDSTONE_LAMP);
+
+    // 8. check_tnt_redstone_ignition_dim records ig.dim and keeps Overworld TNT intact.
+    world::set_block_dim(w, world::DIM_NETHER, 80, 140, 10, blocks::TNT);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 80, 140, 10, blocks::TNT);
+    world::set_block_dim(w, world::DIM_NETHER, 81, 140, 10, rb);
+    let ig = redstone::check_tnt_redstone_ignition_dim(w, world::DIM_NETHER, 80, 140, 10);
+    assert(ig.ignited && ig.dim == world::DIM_NETHER && ig.fuse_ticks == 80);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 80, 140, 10) == blocks::AIR);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 80, 140, 10) == blocks::TNT);
+
+    // 9. interact::is_dripleaf_powered_dim isolates End from Overworld.
+    world::set_block_dim(w, world::DIM_END, 90, 140, 10, dripleaf);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 90, 140, 10, dripleaf);
+    world::set_block_dim(w, world::DIM_END, 91, 140, 10, rb);
+    assert(interact::is_dripleaf_powered_dim(w, world::DIM_END, 90, 140, 10));
+    assert(!interact::is_dripleaf_powered_dim(w, world::DIM_OVERWORLD, 90, 140, 10));
 }

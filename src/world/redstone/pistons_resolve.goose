@@ -243,14 +243,18 @@ fn add_unique_destroy(list: BlockPos[>..]&, x: i32, y: i32, z: i32) {
     }
 }
 
-fn can_push_block_at(w: world::World&, x: i32, y: i32, z: i32, allow_destroy: bool, extending: bool) -> bool {
+fn can_push_block_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, allow_destroy: bool, extending: bool) -> bool {
     if y < -64 || y > 319 { return false; }
-    let blk = world::get_block(w, x, y, z);
+    let blk = world::get_block_dim(w, dim, x, y, z);
     if blocks::is_air_like(blk) { return true; }
     if is_immovable_by_piston(blk) { return false; }
     if is_destroyable_by_piston(blk) { return allow_destroy; }
     if is_push_only_by_piston(blk) { return extending; }
     return true;
+}
+
+fn can_push_block_at(w: world::World&, x: i32, y: i32, z: i32, allow_destroy: bool, extending: bool) -> bool {
+    return can_push_block_at_dim(w, world::DIM_OVERWORLD, x, y, z, allow_destroy, extending);
 }
 
 // Reorders `to_push` when a newly traced line collides with an earlier entry (matches vanilla reorderListAtCollision).
@@ -279,8 +283,9 @@ fn reorder_push_at_collision(to_push: BlockPos[>..]&, added_count: i64, collisio
 
 // Traces a line of blocks along `push_dir` starting at `(ox, oy, oz)` (pulling sticky blocks behind
 // and pushing blocks ahead up to PISTON_PUSH_LIMIT).
-fn add_block_line(
+fn add_block_line_dim(
     w:          world::World&,
+    dim:        i32,
     px:         i32,
     py:         i32,
     pz:         i32,
@@ -291,9 +296,9 @@ fn add_block_line(
     to_push:    BlockPos[>..]&,
     to_destroy: BlockPos[>..]&,
 ) -> bool {
-    let start_blk = world::get_block(w, ox, oy, oz);
+    let start_blk = world::get_block_dim(w, dim, ox, oy, oz);
     if blocks::is_air_like(start_blk) { return true; }
-    if !can_push_block_at(w, ox, oy, oz, false, true) { return true; }
+    if !can_push_block_at_dim(w, dim, ox, oy, oz, false, true) { return true; }
     if ox == px && oy == py && oz == pz { return true; }
     if find_pos_in_list(to_push, ox, oy, oz) >= 0 { return true; }
 
@@ -313,10 +318,10 @@ fn add_block_line(
             let by = oy - dy * back_count;
             let bz = oz - dz * back_count;
             let prev_blk = cur_blk;
-            cur_blk = world::get_block(w, bx, by, bz);
+            cur_blk = world::get_block_dim(w, dim, bx, by, bz);
             if blocks::is_air_like(cur_blk) ||
                !can_stick_to_each_other(prev_blk, cur_blk) ||
-               !can_push_block_at(w, bx, by, bz, false, false) ||
+               !can_push_block_at_dim(w, dim, bx, by, bz, false, false) ||
                (bx == px && by == py && bz == pz) ||
                find_pos_in_list(to_push, bx, by, bz) >= 0 {
                 break;
@@ -353,7 +358,7 @@ fn add_block_line(
             return true;
         }
         if fy < -64 || fy > 319 { return false; }
-        let fblk = world::get_block(w, fx, fy, fz);
+        let fblk = world::get_block_dim(w, dim, fx, fy, fz);
         if blocks::is_air_like(fblk) { return true; }
         if is_destroyable_by_piston(fblk) {
             add_unique_destroy(to_destroy, fx, fy, fz);
@@ -372,9 +377,25 @@ fn add_block_line(
     return true;
 }
 
-// Resolves all blocks to move (`to_push`) and break (`to_destroy`) for a piston at `(px, py, pz)`.
-fn resolve_piston_structure(
+fn add_block_line(
     w:          world::World&,
+    px:         i32,
+    py:         i32,
+    pz:         i32,
+    push_dir:   u8,
+    ox:         i32,
+    oy:         i32,
+    oz:         i32,
+    to_push:    BlockPos[>..]&,
+    to_destroy: BlockPos[>..]&,
+) -> bool {
+    return add_block_line_dim(w, world::DIM_OVERWORLD, px, py, pz, push_dir, ox, oy, oz, to_push, to_destroy);
+}
+
+// Resolves all blocks to move (`to_push`) and break (`to_destroy`) for a piston at `(px, py, pz)`.
+fn resolve_piston_structure_dim(
+    w:          world::World&,
+    dim:        i32,
     px:         i32,
     py:         i32,
     pz:         i32,
@@ -395,7 +416,7 @@ fn resolve_piston_structure(
     let start_z = if extending { pz + fdz } else { pz + fdz * 2 };
 
     if start_y < -64 || start_y > 319 { return false; }
-    let start_blk = world::get_block(w, start_x, start_y, start_z);
+    let start_blk = world::get_block_dim(w, dim, start_x, start_y, start_z);
     if blocks::is_air_like(start_blk) { return true; }
 
     if is_destroyable_by_piston(start_blk) {
@@ -407,11 +428,11 @@ fn resolve_piston_structure(
         return false;
     }
 
-    if !can_push_block_at(w, start_x, start_y, start_z, false, extending) {
+    if !can_push_block_at_dim(w, dim, start_x, start_y, start_z, false, extending) {
         return false;
     }
 
-    if !add_block_line(w, px, py, pz, push_dir, start_x, start_y, start_z, to_push, to_destroy) {
+    if !add_block_line_dim(w, dim, px, py, pz, push_dir, start_x, start_y, start_z, to_push, to_destroy) {
         return false;
     }
 
@@ -429,7 +450,7 @@ fn resolve_piston_structure(
             idx++;
             if find_pos_in_list(expanded, bp.x, bp.y, bp.z) >= 0 { continue; }
             expanded.push(bp);
-            let blk = world::get_block(w, bp.x, bp.y, bp.z);
+            let blk = world::get_block_dim(w, dim, bp.x, bp.y, bp.z);
             if !is_sticky_block(blk) { continue; }
 
             let prev_len = to_push.len;
@@ -441,12 +462,12 @@ fn resolve_piston_structure(
                 let nz = bp.z + dir_dz(dir);
                 if nx == px && ny == py && nz == pz { continue; }
                 if ny < -64 || ny > 319 { continue; }
-                let nblk = world::get_block(w, nx, ny, nz);
+                let nblk = world::get_block_dim(w, dim, nx, ny, nz);
                 if blocks::is_air_like(nblk) { continue; }
                 if !can_stick_to_each_other(blk, nblk) { continue; }
                 if is_destroyable_by_piston(nblk) { continue; }
                 if is_immovable_by_piston(nblk) { return false; }
-                if !add_block_line(w, px, py, pz, push_dir, nx, ny, nz, to_push, to_destroy) {
+                if !add_block_line_dim(w, dim, px, py, pz, push_dir, nx, ny, nz, to_push, to_destroy) {
                     return false;
                 }
             }
@@ -456,6 +477,19 @@ fn resolve_piston_structure(
         }
     }
     return true;
+}
+
+fn resolve_piston_structure(
+    w:          world::World&,
+    px:         i32,
+    py:         i32,
+    pz:         i32,
+    facing:     u8,
+    extending:  bool,
+    to_push:    BlockPos[>..]&,
+    to_destroy: BlockPos[>..]&,
+) -> bool {
+    return resolve_piston_structure_dim(w, world::DIM_OVERWORLD, px, py, pz, facing, extending, to_push, to_destroy);
 }
 
 // --- B36 Pool Management -----------------------------------------------------------

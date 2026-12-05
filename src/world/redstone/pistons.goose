@@ -124,9 +124,7 @@ fn finalize_piston_b36(
                 let final_state = if discard_head && e.is_head { blocks::AIR } else { e.moved_state };
                 world::set_block_dim(w, dim, e.x, e.y, e.z, final_state);
                 changed.push(ChangedBlock { x: e.x, y: e.y, z: e.z, state: final_state });
-                if dim == world::DIM_OVERWORLD {
-                    let _ = notify_observers(w, e.x, e.y, e.z);
-                }
+                let _ = notify_observers_dim(w, dim, e.x, e.y, e.z);
             }
             any = true;
         }
@@ -174,9 +172,7 @@ fn tick_moving_piston(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
                 let pblk = world::get_block_dim(w, dim, e.piston_x, e.piston_y, e.piston_z);
                 if is_any_piston(pblk) && get_prop_bool(pblk, "extended") {
                     world::set_block_dim(w, dim, e.piston_x, e.piston_y, e.piston_z, blocks::AIR);
-                    if dim == world::DIM_OVERWORLD {
-                        let _ = notify_observers(w, e.piston_x, e.piston_y, e.piston_z);
-                    }
+                    let _ = notify_observers_dim(w, dim, e.piston_x, e.piston_y, e.piston_z);
                     return true;
                 }
             }
@@ -197,9 +193,7 @@ fn tick_moving_piston(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
 
     g_moving_pistons[idx].active = false;
     world::set_block_dim(w, dim, x, y, z, e.moved_state);
-    if dim == world::DIM_OVERWORLD {
-        let _ = notify_observers(w, x, y, z);
-    }
+    let _ = notify_observers_dim(w, dim, x, y, z);
     return true;
 }
 
@@ -208,14 +202,18 @@ fn tick_moving_piston(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
 // Vanilla Java 26.3 PistonBaseBlock.getNeighborSignal:
 // 1) Any of the 5 faces of `(px, py, pz)` except `facing` is powered, OR
 // 2) Quasi-connectivity: any of the 5 faces of `(px, py + 1, pz)` except DOWN is powered.
-fn is_piston_powered(w: world::World&, px: i32, py: i32, pz: i32, facing: u8) -> bool {
-    if get_power_into_component(w, px, py, pz, facing) > 0 {
+fn is_piston_powered_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, facing: u8) -> bool {
+    if get_power_into_component_dim(w, dim, px, py, pz, facing) > 0 {
         return true;
     }
-    if get_power_into_component(w, px, py + 1, pz, DIR_DOWN) > 0 {
+    if get_power_into_component_dim(w, dim, px, py + 1, pz, DIR_DOWN) > 0 {
         return true;
     }
     return false;
+}
+
+fn is_piston_powered(w: world::World&, px: i32, py: i32, pz: i32, facing: u8) -> bool {
+    return is_piston_powered_dim(w, world::DIM_OVERWORLD, px, py, pz, facing);
 }
 
 // --- Piston Extension & Retraction (with B36 2-Tick Lifecycle) ---------------------
@@ -223,13 +221,13 @@ fn is_piston_powered(w: world::World&, px: i32, py: i32, pz: i32, facing: u8) ->
 // Attempts to extend piston/sticky_piston at `(px, py, pz)`.
 // Enforces 12-block push limit, immovable blocks, destroyable blocks, slime/honey adhesion,
 // and 2-tick B36 (`moving_piston`) transition.
-fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: ChangedBlock[>..]&) -> bool {
-    let cur = world::get_block(w, px, py, pz);
+fn try_extend_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, changed: ChangedBlock[>..]&) -> bool {
+    let cur = world::get_block_dim(w, dim, px, py, pz);
     if !is_any_piston(cur) || get_prop_bool(cur, "extended") { return false; }
 
     // If a previous retraction B36 is still in flight for this piston, finish it first
-    if has_active_b36_for_piston(w, world::DIM_OVERWORLD, px, py, pz, false) {
-        let _ = finalize_piston_b36(w, world::DIM_OVERWORLD, px, py, pz, false, false, changed);
+    if has_active_b36_for_piston(w, dim, px, py, pz, false) {
+        let _ = finalize_piston_b36(w, dim, px, py, pz, false, false, changed);
     }
 
     let f = get_facing(cur);
@@ -241,7 +239,7 @@ fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chang
 
     var to_push:    BlockPos[>..] = [];
     var to_destroy: BlockPos[>..] = [];
-    if !resolve_piston_structure(w, px, py, pz, f, true, to_push, to_destroy) {
+    if !resolve_piston_structure_dim(w, dim, px, py, pz, f, true, to_push, to_destroy) {
         return false;
     }
 
@@ -251,15 +249,15 @@ fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chang
     var orig_states: u16[12] = [blocks::AIR; 12];
     for i in pslice.len {
         if i < 12 {
-            orig_states[i] = world::get_block(w, pslice[i].x, pslice[i].y, pslice[i].z);
+            orig_states[i] = world::get_block_dim(w, dim, pslice[i].x, pslice[i].y, pslice[i].z);
         }
     }
 
     // 1. Break all destroyable blocks (torches, flowers, wire, levers, buttons, etc.) to air
     for dp in to_destroy {
-        world::set_block(w, dp.x, dp.y, dp.z, blocks::AIR);
+        world::set_block_dim(w, dim, dp.x, dp.y, dp.z, blocks::AIR);
         changed.push(ChangedBlock { x: dp.x, y: dp.y, z: dp.z, state: blocks::AIR });
-        let _ = notify_observers(w, dp.x, dp.y, dp.z);
+        let _ = notify_observers_dim(w, dim, dp.x, dp.y, dp.z);
     }
 
     let b36_state, b36_ok = build_moving_piston_state(f, sticky);
@@ -267,9 +265,9 @@ fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chang
 
     // 2. Clear source positions to air first (so vacated cells become air)
     for bp in pslice {
-        world::set_block(w, bp.x, bp.y, bp.z, blocks::AIR);
+        world::set_block_dim(w, dim, bp.x, bp.y, bp.z, blocks::AIR);
         changed.push(ChangedBlock { x: bp.x, y: bp.y, z: bp.z, state: blocks::AIR });
-        let _ = notify_observers(w, bp.x, bp.y, bp.z);
+        let _ = notify_observers_dim(w, dim, bp.x, bp.y, bp.z);
     }
 
     // 3. Place B36 (`moving_piston`) at each destination and schedule 2-tick completion
@@ -281,12 +279,12 @@ fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chang
         let dest_z = pslice[i].z + dz;
         let moved = orig_states[i];
         if b36_ok {
-            world::set_block(w, dest_x, dest_y, dest_z, b36_state);
+            world::set_block_dim(w, dim, dest_x, dest_y, dest_z, b36_state);
             changed.push(ChangedBlock { x: dest_x, y: dest_y, z: dest_z, state: b36_state });
-            register_moving_piston(world::DIM_OVERWORLD, dest_x, dest_y, dest_z, px, py, pz, moved, f, true, false, finish_tick);
-            world::schedule_tick(w, world::DIM_OVERWORLD, dest_x, dest_y, dest_z, PISTON_B36_TICKS, world::TICK_KIND_REDSTONE, 1);
+            register_moving_piston(dim, dest_x, dest_y, dest_z, px, py, pz, moved, f, true, false, finish_tick);
+            world::schedule_tick(w, dim, dest_x, dest_y, dest_z, PISTON_B36_TICKS, world::TICK_KIND_REDSTONE, 1);
         } else {
-            world::set_block(w, dest_x, dest_y, dest_z, moved);
+            world::set_block_dim(w, dim, dest_x, dest_y, dest_z, moved);
             changed.push(ChangedBlock { x: dest_x, y: dest_y, z: dest_z, state: moved });
         }
     }
@@ -298,12 +296,12 @@ fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chang
     let head_id, hok = build_piston_head_state(f, sticky);
     if hok {
         if b36_ok {
-            world::set_block(w, hx, hy, hz, b36_state);
+            world::set_block_dim(w, dim, hx, hy, hz, b36_state);
             changed.push(ChangedBlock { x: hx, y: hy, z: hz, state: b36_state });
-            register_moving_piston(world::DIM_OVERWORLD, hx, hy, hz, px, py, pz, head_id, f, true, true, finish_tick);
-            world::schedule_tick(w, world::DIM_OVERWORLD, hx, hy, hz, PISTON_B36_TICKS, world::TICK_KIND_REDSTONE, 1);
+            register_moving_piston(dim, hx, hy, hz, px, py, pz, head_id, f, true, true, finish_tick);
+            world::schedule_tick(w, dim, hx, hy, hz, PISTON_B36_TICKS, world::TICK_KIND_REDSTONE, 1);
         } else {
-            world::set_block(w, hx, hy, hz, head_id);
+            world::set_block_dim(w, dim, hx, hy, hz, head_id);
             changed.push(ChangedBlock { x: hx, y: hy, z: hz, state: head_id });
         }
     }
@@ -311,18 +309,22 @@ fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chang
     // 5. Mark piston base `extended=true`
     let ext_id, eok = set_bool_prop(cur, "extended", true);
     if eok {
-        world::set_block(w, px, py, pz, ext_id);
+        world::set_block_dim(w, dim, px, py, pz, ext_id);
         changed.push(ChangedBlock { x: px, y: py, z: pz, state: ext_id });
     }
-    let _ = notify_observers(w, hx, hy, hz);
+    let _ = notify_observers_dim(w, dim, hx, hy, hz);
     return true;
+}
+
+fn try_extend_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: ChangedBlock[>..]&) -> bool {
+    return try_extend_piston_dim(w, world::DIM_OVERWORLD, px, py, pz, changed);
 }
 
 // Retracts an extended piston/sticky_piston at `(px, py, pz)`.
 // - On 1-tick / 2-game-tick pulse (extension B36 still active): spits out pushed block without pulling!
 // - Otherwise: sticky piston resolves slime/honey structure and pulls via 2-tick B36 (ignoring PUSH_ONLY).
-fn try_retract_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: ChangedBlock[>..]&) -> bool {
-    let cur = world::get_block(w, px, py, pz);
+fn try_retract_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, changed: ChangedBlock[>..]&) -> bool {
+    let cur = world::get_block_dim(w, dim, px, py, pz);
     if !is_any_piston(cur) || !get_prop_bool(cur, "extended") { return false; }
 
     let f = get_facing(cur);
@@ -336,24 +338,24 @@ fn try_retract_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chan
     let hz = pz + dz;
 
     // 1-tick / 2-game-tick pulse block spitting: extension B36 is still in flight!
-    if has_active_b36_for_piston(w, world::DIM_OVERWORLD, px, py, pz, true) {
-        let _ = finalize_piston_b36(w, world::DIM_OVERWORLD, px, py, pz, true, true, changed);
-        if is_piston_head(world::get_block(w, hx, hy, hz)) {
-            world::set_block(w, hx, hy, hz, blocks::AIR);
+    if has_active_b36_for_piston(w, dim, px, py, pz, true) {
+        let _ = finalize_piston_b36(w, dim, px, py, pz, true, true, changed);
+        if is_piston_head(world::get_block_dim(w, dim, hx, hy, hz)) {
+            world::set_block_dim(w, dim, hx, hy, hz, blocks::AIR);
             changed.push(ChangedBlock { x: hx, y: hy, z: hz, state: blocks::AIR });
         }
         let ret_id, rok = set_bool_prop(cur, "extended", false);
         if rok {
-            world::set_block(w, px, py, pz, ret_id);
+            world::set_block_dim(w, dim, px, py, pz, ret_id);
             changed.push(ChangedBlock { x: px, y: py, z: pz, state: ret_id });
         }
-        let _ = notify_observers(w, hx, hy, hz);
+        let _ = notify_observers_dim(w, dim, hx, hy, hz);
         return true;
     }
 
     // Remove extended piston_head at `(hx, hy, hz)`
-    if is_piston_head(world::get_block(w, hx, hy, hz)) {
-        world::set_block(w, hx, hy, hz, blocks::AIR);
+    if is_piston_head(world::get_block_dim(w, dim, hx, hy, hz)) {
+        world::set_block_dim(w, dim, hx, hy, hz, blocks::AIR);
         changed.push(ChangedBlock { x: hx, y: hy, z: hz, state: blocks::AIR });
     }
 
@@ -361,27 +363,27 @@ fn try_retract_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chan
     if sticky {
         var to_pull:    BlockPos[>..] = [];
         var to_destroy: BlockPos[>..] = [];
-        if resolve_piston_structure(w, px, py, pz, f, false, to_pull, to_destroy) && to_pull.len > 0 && to_pull.len <= 12 {
+        if resolve_piston_structure_dim(w, dim, px, py, pz, f, false, to_pull, to_destroy) && to_pull.len > 0 && to_pull.len <= 12 {
             let pslice: const BlockPos[:] = to_pull;
             var orig_states: u16[12] = [blocks::AIR; 12];
             for i in pslice.len {
                 if i < 12 {
-                    orig_states[i] = world::get_block(w, pslice[i].x, pslice[i].y, pslice[i].z);
+                    orig_states[i] = world::get_block_dim(w, dim, pslice[i].x, pslice[i].y, pslice[i].z);
                 }
             }
 
             // Destroy any destroyable blocks crushed by pulled slime/honey wings
             for dp in to_destroy {
-                world::set_block(w, dp.x, dp.y, dp.z, blocks::AIR);
+                world::set_block_dim(w, dim, dp.x, dp.y, dp.z, blocks::AIR);
                 changed.push(ChangedBlock { x: dp.x, y: dp.y, z: dp.z, state: blocks::AIR });
-                let _ = notify_observers(w, dp.x, dp.y, dp.z);
+                let _ = notify_observers_dim(w, dim, dp.x, dp.y, dp.z);
             }
 
             // Clear old positions to air
             for bp in pslice {
-                world::set_block(w, bp.x, bp.y, bp.z, blocks::AIR);
+                world::set_block_dim(w, dim, bp.x, bp.y, bp.z, blocks::AIR);
                 changed.push(ChangedBlock { x: bp.x, y: bp.y, z: bp.z, state: blocks::AIR });
-                let _ = notify_observers(w, bp.x, bp.y, bp.z);
+                let _ = notify_observers_dim(w, dim, bp.x, bp.y, bp.z);
             }
 
             let pull_dir = dir_opposite(f);
@@ -396,12 +398,12 @@ fn try_retract_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chan
                 let dest_z = pslice[i].z - dz;
                 let moved = orig_states[i];
                 if b36_ok {
-                    world::set_block(w, dest_x, dest_y, dest_z, b36_state);
+                    world::set_block_dim(w, dim, dest_x, dest_y, dest_z, b36_state);
                     changed.push(ChangedBlock { x: dest_x, y: dest_y, z: dest_z, state: b36_state });
-                    register_moving_piston(world::DIM_OVERWORLD, dest_x, dest_y, dest_z, px, py, pz, moved, pull_dir, false, false, finish_tick);
-                    world::schedule_tick(w, world::DIM_OVERWORLD, dest_x, dest_y, dest_z, PISTON_B36_TICKS, world::TICK_KIND_REDSTONE, 1);
+                    register_moving_piston(dim, dest_x, dest_y, dest_z, px, py, pz, moved, pull_dir, false, false, finish_tick);
+                    world::schedule_tick(w, dim, dest_x, dest_y, dest_z, PISTON_B36_TICKS, world::TICK_KIND_REDSTONE, 1);
                 } else {
-                    world::set_block(w, dest_x, dest_y, dest_z, moved);
+                    world::set_block_dim(w, dim, dest_x, dest_y, dest_z, moved);
                     changed.push(ChangedBlock { x: dest_x, y: dest_y, z: dest_z, state: moved });
                 }
             }
@@ -410,37 +412,45 @@ fn try_retract_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: Chan
 
     let ret_id, rok = set_bool_prop(cur, "extended", false);
     if rok {
-        world::set_block(w, px, py, pz, ret_id);
+        world::set_block_dim(w, dim, px, py, pz, ret_id);
         changed.push(ChangedBlock { x: px, y: py, z: pz, state: ret_id });
     }
-    let _ = notify_observers(w, hx, hy, hz);
+    let _ = notify_observers_dim(w, dim, hx, hy, hz);
     return true;
 }
 
-fn update_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: ChangedBlock[>..]&) {
-    let cur = world::get_block(w, px, py, pz);
+fn try_retract_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: ChangedBlock[>..]&) -> bool {
+    return try_retract_piston_dim(w, world::DIM_OVERWORLD, px, py, pz, changed);
+}
+
+fn update_piston_dim(w: world::World&, dim: i32, px: i32, py: i32, pz: i32, changed: ChangedBlock[>..]&) {
+    let cur = world::get_block_dim(w, dim, px, py, pz);
     if !is_any_piston(cur) { return; }
     let f = get_facing(cur);
-    let powered = is_piston_powered(w, px, py, pz, f);
+    let powered = is_piston_powered_dim(w, dim, px, py, pz, f);
     let extended = get_prop_bool(cur, "extended");
     // If this piston extended via B36 and its head position was overwritten/destroyed
     // (e.g. by /fill before B36 completed), break the orphaned extended base to AIR.
-    if extended && f != DIR_NONE && has_active_b36_for_piston(w, world::DIM_OVERWORLD, px, py, pz, true) {
+    if extended && f != DIR_NONE && has_active_b36_for_piston(w, dim, px, py, pz, true) {
         let hx = px + dir_dx(f);
         let hy = py + dir_dy(f);
         let hz = pz + dir_dz(f);
-        let hblk = world::get_block(w, hx, hy, hz);
+        let hblk = world::get_block_dim(w, dim, hx, hy, hz);
         if !is_moving_piston(hblk) && !is_piston_head(hblk) {
-            clear_piston_b36_entries(world::DIM_OVERWORLD, px, py, pz, true);
-            world::set_block(w, px, py, pz, blocks::AIR);
+            clear_piston_b36_entries(dim, px, py, pz, true);
+            world::set_block_dim(w, dim, px, py, pz, blocks::AIR);
             changed.push(ChangedBlock { x: px, y: py, z: pz, state: blocks::AIR });
-            let _ = notify_observers(w, px, py, pz);
+            let _ = notify_observers_dim(w, dim, px, py, pz);
             return;
         }
     }
     if powered && !extended {
-        let _ = try_extend_piston(w, px, py, pz, changed);
+        let _ = try_extend_piston_dim(w, dim, px, py, pz, changed);
     } else if !powered && extended {
-        let _ = try_retract_piston(w, px, py, pz, changed);
+        let _ = try_retract_piston_dim(w, dim, px, py, pz, changed);
     }
+}
+
+fn update_piston(w: world::World&, px: i32, py: i32, pz: i32, changed: ChangedBlock[>..]&) {
+    update_piston_dim(w, world::DIM_OVERWORLD, px, py, pz, changed);
 }

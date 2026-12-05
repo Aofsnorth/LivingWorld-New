@@ -43,6 +43,7 @@ struct TntIgnition {
     y:          i32  = 0,
     z:          i32  = 0,
     fuse_ticks: i32  = 0,
+    dim:        i32  = 0,
 }
 
 struct NoteBlockTrigger {
@@ -163,36 +164,44 @@ fn comparator_hopper_signal(h: container::HopperData&) -> u8 {
 
 // Returns true if (x, y, z) receives direct/conducted power OR quasi-connectivity power
 // at (x, y + 1, z), matching Java 26.3 DispenserBlock/DropperBlock hasNeighborSignal.
+fn is_qc_powered_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0 { return true; }
+    return get_power_into_component_dim(w, dim, x, y + 1, z, DIR_NONE) > 0;
+}
+
 fn is_qc_powered(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    if get_power_into_component(w, x, y, z, DIR_NONE) > 0 { return true; }
-    return get_power_into_component(w, x, y + 1, z, DIR_NONE) > 0;
+    return is_qc_powered_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // Updates dispenser/dropper `triggered` state on rising/falling redstone edge (with QC).
 // On rising edge, schedules a 4-tick delayed TICK_KIND_REDSTONE execution and returns true.
-fn update_dispenser_or_dropper(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let cur = world::get_block(w, x, y, z);
+fn update_dispenser_or_dropper_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_dispenser_or_dropper(cur) { return false; }
 
-    let powered = is_qc_powered(w, x, y, z);
+    let powered = is_qc_powered_dim(w, dim, x, y, z);
     let was_triggered = get_prop_bool(cur, "triggered");
     if powered && !was_triggered {
         let next, ok = set_bool_prop(cur, "triggered", true);
         if ok {
-            world::set_block(w, x, y, z, next);
-            let _ = notify_observers(w, x, y, z);
+            world::set_block_dim(w, dim, x, y, z, next);
+            let _ = notify_observers_dim(w, dim, x, y, z);
         }
-        world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, DISPENSER_TRIGGER_DELAY, world::TICK_KIND_REDSTONE, 0);
+        world::schedule_tick(w, dim, x, y, z, DISPENSER_TRIGGER_DELAY, world::TICK_KIND_REDSTONE, 0);
         return true;
     }
     if !powered && was_triggered {
         let next, ok = set_bool_prop(cur, "triggered", false);
         if ok {
-            world::set_block(w, x, y, z, next);
-            let _ = notify_observers(w, x, y, z);
+            world::set_block_dim(w, dim, x, y, z, next);
+            let _ = notify_observers_dim(w, dim, x, y, z);
         }
     }
     return false;
+}
+
+fn update_dispenser_or_dropper(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return update_dispenser_or_dropper_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // Vanilla DispenserBlockEntity.getRandomSlot reservoir sampling over 9 slots.
@@ -216,8 +225,9 @@ fn select_random_non_empty_slot(inv: DispenserInventory&, rng_state: u64&) -> i3
 // Executes the 4-tick delayed dispense/drop action for a dispenser or dropper at (x, y, z).
 // Dropper facing a chest inserts 1 item into the chest (without consuming if full);
 // dispenser (or dropper facing non-container) ejects 1 item toward its facing target.
-fn execute_dispenser_or_dropper_tick(
+fn execute_dispenser_or_dropper_tick_dim(
     w:         world::World&,
+    dim:       i32,
     cstore:    container::Store&,
     x:         i32,
     y:         i32,
@@ -226,7 +236,7 @@ fn execute_dispenser_or_dropper_tick(
     rng_state: u64&,
 ) -> DispenseResult {
     var res = DispenseResult {};
-    let cur = world::get_block(w, x, y, z);
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_dispenser_or_dropper(cur) { return res; }
 
     let is_drop = is_dropper(cur);
@@ -278,29 +288,70 @@ fn execute_dispenser_or_dropper_tick(
     return res;
 }
 
+fn execute_dispenser_or_dropper_tick(
+    w:         world::World&,
+    cstore:    container::Store&,
+    x:         i32,
+    y:         i32,
+    z:         i32,
+    inv:       DispenserInventory&,
+    rng_state: u64&,
+) -> DispenseResult {
+    return execute_dispenser_or_dropper_tick_dim(w, world::DIM_OVERWORLD, cstore, x, y, z, inv, rng_state);
+}
+
 // 2. Hopper: redstone-lock when powered (`enabled=false` + `h.locked=true`) & 8-tick transfer cooldown.
 
 // Synchronizes hopper `enabled` blockstate against redstone power at (x, y, z).
 // Returns true if the hopper blockstate changed.
-fn update_hopper_blockstate_lock(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let cur = world::get_block(w, x, y, z);
+fn update_hopper_blockstate_lock_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_hopper(cur) { return false; }
 
-    let powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    let powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     let want_enabled = !powered;
     if want_enabled != get_prop_bool(cur, "enabled") {
         let next, ok = set_bool_prop(cur, "enabled", want_enabled);
         if ok {
-            world::set_block(w, x, y, z, next);
-            let _ = notify_observers(w, x, y, z);
+            world::set_block_dim(w, dim, x, y, z, next);
+            let _ = notify_observers_dim(w, dim, x, y, z);
             return true;
         }
     }
     return false;
 }
 
+fn update_hopper_blockstate_lock(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return update_hopper_blockstate_lock_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
 // Synchronizes hopper `enabled` blockstate and `h.locked` against redstone power at (x, y, z).
 // Returns true if the hopper blockstate changed.
+fn update_hopper_redstone_lock_dim(
+    w:   world::World&,
+    dim: i32,
+    x:   i32,
+    y:   i32,
+    z:   i32,
+    h:   container::HopperData&,
+) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_hopper(cur) { return false; }
+
+    let powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
+    h.locked = powered;
+    let want_enabled = !powered;
+    if want_enabled != get_prop_bool(cur, "enabled") {
+        let next, ok = set_bool_prop(cur, "enabled", want_enabled);
+        if ok {
+            world::set_block_dim(w, dim, x, y, z, next);
+            let _ = notify_observers_dim(w, dim, x, y, z);
+            return true;
+        }
+    }
+    return false;
+}
+
 fn update_hopper_redstone_lock(
     w: world::World&,
     x: i32,
@@ -308,25 +359,30 @@ fn update_hopper_redstone_lock(
     z: i32,
     h: container::HopperData&,
 ) -> bool {
-    let cur = world::get_block(w, x, y, z);
-    if !is_hopper(cur) { return false; }
-
-    let powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
-    h.locked = powered;
-    let want_enabled = !powered;
-    if want_enabled != get_prop_bool(cur, "enabled") {
-        let next, ok = set_bool_prop(cur, "enabled", want_enabled);
-        if ok {
-            world::set_block(w, x, y, z, next);
-            let _ = notify_observers(w, x, y, z);
-            return true;
-        }
-    }
-    return false;
+    return update_hopper_redstone_lock_dim(w, world::DIM_OVERWORLD, x, y, z, h);
 }
 
 // Advances a hopper by 1 tick: updates redstone lock, resolves chest above & chest in
 // facing direction, and runs vanilla's 8-tick transfer cooldown engine.
+fn tick_hopper_with_redstone_dim(
+    w:      world::World&,
+    dim:    i32,
+    cstore: container::Store&,
+    x:      i32,
+    y:      i32,
+    z:      i32,
+    h:      container::HopperData&,
+) -> i32 {
+    let cur = world::get_block_dim(w, dim, x, y, z);
+    if !is_hopper(cur) { return 0; }
+
+    let _ = update_hopper_redstone_lock_dim(w, dim, x, y, z, h);
+    let src_chest = container::find_chest(cstore, x, y + 1, z);
+    let f = get_facing(cur);
+    let dst_chest = container::find_chest(cstore, x + dir_dx(f), y + dir_dy(f), z + dir_dz(f));
+    return container::tick_hopper_chests(cstore, h, src_chest, dst_chest);
+}
+
 fn tick_hopper_with_redstone(
     w:      world::World&,
     cstore: container::Store&,
@@ -335,14 +391,7 @@ fn tick_hopper_with_redstone(
     z:      i32,
     h:      container::HopperData&,
 ) -> i32 {
-    let cur = world::get_block(w, x, y, z);
-    if !is_hopper(cur) { return 0; }
-
-    let _ = update_hopper_redstone_lock(w, x, y, z, h);
-    let src_chest = container::find_chest(cstore, x, y + 1, z);
-    let f = get_facing(cur);
-    let dst_chest = container::find_chest(cstore, x + dir_dx(f), y + dir_dy(f), z + dir_dz(f));
-    return container::tick_hopper_chests(cstore, h, src_chest, dst_chest);
+    return tick_hopper_with_redstone_dim(w, world::DIM_OVERWORLD, cstore, x, y, z, h);
 }
 
 // 3. Redstone Lamp: instant turn-on (0t), 4-tick turn-off delay.
@@ -350,20 +399,24 @@ fn tick_hopper_with_redstone(
 // Evaluates a redstone lamp at (x, y, z).
 // Turns ON immediately when powered; schedules a 4-tick delayed turn-off when unpowered.
 // Returns true if the lamp changed state immediately (i.e. turned ON).
-fn update_redstone_lamp(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let cur = world::get_block(w, x, y, z);
+fn update_redstone_lamp_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_redstone_lamp(cur) { return false; }
 
-    let powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    let powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     if cur == blocks::REDSTONE_LAMP && powered {
-        world::set_block(w, x, y, z, blocks::REDSTONE_LAMP_LIT);
-        let _ = notify_observers(w, x, y, z);
+        world::set_block_dim(w, dim, x, y, z, blocks::REDSTONE_LAMP_LIT);
+        let _ = notify_observers_dim(w, dim, x, y, z);
         return true;
     }
     if cur == blocks::REDSTONE_LAMP_LIT && !powered {
-        world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, LAMP_TURNOFF_DELAY, world::TICK_KIND_REDSTONE, 0);
+        world::schedule_tick(w, dim, x, y, z, LAMP_TURNOFF_DELAY, world::TICK_KIND_REDSTONE, 0);
     }
     return false;
+}
+
+fn update_redstone_lamp(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return update_redstone_lamp_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // Scheduled 4-tick turn-off handler for a redstone lamp.
@@ -371,12 +424,10 @@ fn update_redstone_lamp(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 fn tick_redstone_lamp(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cur = world::get_block_dim(w, dim, x, y, z);
     if cur != blocks::REDSTONE_LAMP_LIT { return false; }
-    if get_power_into_component(w, x, y, z, DIR_NONE) > 0 { return false; }
+    if get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0 { return false; }
 
     world::set_block_dim(w, dim, x, y, z, blocks::REDSTONE_LAMP);
-    if dim == world::DIM_OVERWORLD {
-        let _ = notify_observers(w, x, y, z);
-    }
+    let _ = notify_observers_dim(w, dim, x, y, z);
     return true;
 }
 
@@ -384,16 +435,16 @@ fn tick_redstone_lamp(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> boo
 
 // Checks if TNT at (x, y, z) is powered by redstone. If so, clears the TNT block to air,
 // notifies observers, and returns a TntIgnition record with Java 26.3's 80-tick fuse.
-fn check_tnt_redstone_ignition(w: world::World&, x: i32, y: i32, z: i32) -> TntIgnition {
+fn check_tnt_redstone_ignition_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> TntIgnition {
     var res = TntIgnition {};
-    let cur = world::get_block(w, x, y, z);
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_tnt(cur) { return res; }
 
-    var powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    var powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     if !powered {
         for d in 6 {
             let dir = d as u8;
-            let nb = world::get_block(w, x + dir_dx(dir), y + dir_dy(dir), z + dir_dz(dir));
+            let nb = world::get_block_dim(w, dim, x + dir_dx(dir), y + dir_dy(dir), z + dir_dz(dir));
             if is_redstone_wire(nb) && wire_power_of(nb) > 0 {
                 powered = true;
                 break;
@@ -402,14 +453,19 @@ fn check_tnt_redstone_ignition(w: world::World&, x: i32, y: i32, z: i32) -> TntI
     }
     if !powered { return res; }
 
-    world::set_block(w, x, y, z, blocks::AIR);
-    let _ = notify_observers(w, x, y, z);
+    world::set_block_dim(w, dim, x, y, z, blocks::AIR);
+    let _ = notify_observers_dim(w, dim, x, y, z);
     res.ignited = true;
     res.x = x;
     res.y = y;
     res.z = z;
     res.fuse_ticks = TNT_REDSTONE_FUSE_TICKS;
+    res.dim = dim;
     return res;
+}
+
+fn check_tnt_redstone_ignition(w: world::World&, x: i32, y: i32, z: i32) -> TntIgnition {
+    return check_tnt_redstone_ignition_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // 5. Note Block: instrument lookup from block below + 25-pitch cycle (0..24) + redstone edge.

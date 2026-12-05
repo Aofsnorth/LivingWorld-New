@@ -230,8 +230,8 @@ fn wire_connects_to_neighbor(nb: u16, d: u8) -> bool {
 }
 
 // Computes vanilla directional connections (north, east, south, west) for wire at (x, y, z).
-fn compute_wire_connections(w: world::World&, x: i32, y: i32, z: i32) -> u8, u8, u8, u8 {
-    let above = world::get_block(w, x, y + 1, z);
+fn compute_wire_connections_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8, u8, u8, u8 {
+    let above = world::get_block_dim(w, dim, x, y + 1, z);
     let above_opaque = is_opaque_conductor(above);
     let dirs: u8[4] = [DIR_NORTH, DIR_EAST, DIR_SOUTH, DIR_WEST];
     var conns: u8[4] = [WIRE_NONE; 4];
@@ -240,9 +240,9 @@ fn compute_wire_connections(w: world::World&, x: i32, y: i32, z: i32) -> u8, u8,
         let d = dirs[i];
         let nx = x + dir_dx(d);
         let nz = z + dir_dz(d);
-        let nb = world::get_block(w, nx, y, nz);
-        let nb_up = world::get_block(w, nx, y + 1, nz);
-        let nb_down = world::get_block(w, nx, y - 1, nz);
+        let nb = world::get_block_dim(w, dim, nx, y, nz);
+        let nb_up = world::get_block_dim(w, dim, nx, y + 1, nz);
+        let nb_down = world::get_block_dim(w, dim, nx, y - 1, nz);
 
         if !above_opaque && is_redstone_wire(nb_up) && has_sturdy_top_face(nb) {
             conns[i] = WIRE_UP;
@@ -257,7 +257,7 @@ fn compute_wire_connections(w: world::World&, x: i32, y: i32, z: i32) -> u8, u8,
     // - Preserve an already-isolated dot (was_dot && 0 connections).
     // - Otherwise extend any axis with no connections on the perpendicular axis:
     //   1 connection -> straight line; 0 connections on a formerly connected wire -> 4-way cross.
-    let cur_blk = world::get_block(w, x, y, z);
+    let cur_blk = world::get_block_dim(w, dim, x, y, z);
     let was_dot = is_redstone_wire(cur_blk) && is_wire_dot(cur_blk);
     let has_n = conns[0] != WIRE_NONE;
     let has_e = conns[1] != WIRE_NONE;
@@ -272,6 +272,10 @@ fn compute_wire_connections(w: world::World&, x: i32, y: i32, z: i32) -> u8, u8,
         if !has_s && not_ew { conns[2] = WIRE_SIDE; }
     }
     return conns[0], conns[1], conns[2], conns[3];
+}
+
+fn compute_wire_connections(w: world::World&, x: i32, y: i32, z: i32) -> u8, u8, u8, u8 {
+    return compute_wire_connections_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 fn build_wire_state(n: u8, e: u8, s: u8, w_conn: u8, power: u8) -> u16, bool {

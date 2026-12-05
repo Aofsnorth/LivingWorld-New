@@ -74,7 +74,7 @@ fn comparator_fullness_signal(fill_sum: f64, total_slots: i32, has_any: bool) ->
 
 // Vanilla Java 26.3 container fullness formula:
 //   empty -> 0; otherwise floor((sum(count / max_stack) / total_slots) * 14) + 1  (1..15).
-fn comparator_container_signal(cstore: container::Store&, w: world::World&, x: i32, y: i32, z: i32) -> u8 {
+fn comparator_container_signal_dim(cstore: container::Store&, w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> u8 {
     let cid = container::find_chest(cstore, x, y, z);
     if cid >= 0 {
         let partner = container::find_adjacent_chest(cstore, x, y, z);
@@ -167,18 +167,22 @@ fn comparator_container_signal(cstore: container::Store&, w: world::World&, x: i
         return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
     }
 
-    let blk = world::get_block(w, x, y, z);
+    let blk = world::get_block_dim(w, dim, x, y, z);
     return comparator_blockstate_signal(blk);
 }
 
-fn comparator_side_input(w: world::World&, x: i32, y: i32, z: i32, f: u8) -> u8 {
+fn comparator_container_signal(cstore: container::Store&, w: world::World&, x: i32, y: i32, z: i32) -> u8 {
+    return comparator_container_signal_dim(cstore, w, world::DIM_OVERWORLD, x, y, z);
+}
+
+fn comparator_side_input_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, f: u8) -> u8 {
     var best: u8 = 0;
     let sides: u8[2] = [dir_left(f), dir_right(f)];
     for s in sides {
         if s == DIR_NONE { continue; }
         let sx = x + dir_dx(s);
         let sz = z + dir_dz(s);
-        let sb = world::get_block(w, sx, y, sz);
+        let sb = world::get_block_dim(w, dim, sx, y, sz);
         var p: u8 = 0;
         if is_redstone_wire(sb) {
             p = wire_power_of(sb);
@@ -187,7 +191,7 @@ fn comparator_side_input(w: world::World&, x: i32, y: i32, z: i32, f: u8) -> u8 
         } else if is_repeater(sb) && get_facing(sb) == s && get_prop_bool(sb, "powered") {
             p = 15;
         } else if is_comparator(sb) && get_facing(sb) == s {
-            p = get_comparator_output(world::DIM_OVERWORLD, sx, y, sz);
+            p = get_comparator_output(dim, sx, y, sz);
             if p == 0 && get_prop_bool(sb, "powered") { p = 15; }
         }
         if p > best { best = p; }
@@ -195,27 +199,31 @@ fn comparator_side_input(w: world::World&, x: i32, y: i32, z: i32, f: u8) -> u8 
     return best;
 }
 
-fn compute_comparator_output(w: world::World&, x: i32, y: i32, z: i32, id: u16, container_rear: i32) -> u8 {
+fn comparator_side_input(w: world::World&, x: i32, y: i32, z: i32, f: u8) -> u8 {
+    return comparator_side_input_dim(w, world::DIM_OVERWORLD, x, y, z, f);
+}
+
+fn compute_comparator_output_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, id: u16, container_rear: i32) -> u8 {
     let f = get_facing(id);
-    var rear = diode_back_input_power(w, x, y, z, f);
+    var rear = diode_back_input_power_dim(w, dim, x, y, z, f);
     if container_rear >= 0 {
         let cr: u8 = if container_rear > 15 { 15 } else { container_rear as u8 };
         if cr > rear { rear = cr; }
     } else {
         let bx = x + dir_dx(f);
         let bz = z + dir_dz(f);
-        let back = world::get_block(w, bx, y, bz);
+        let back = world::get_block_dim(w, dim, bx, y, bz);
         let bs = comparator_blockstate_signal(back);
         if bs > rear { rear = bs; }
         // Vanilla: comparator also reads a container through 1 opaque block behind it
         if is_opaque_conductor(back) && rear < 15 {
-            let b2 = world::get_block(w, bx + dir_dx(f), y, bz + dir_dz(f));
+            let b2 = world::get_block_dim(w, dim, bx + dir_dx(f), y, bz + dir_dz(f));
             let bs2 = comparator_blockstate_signal(b2);
             if bs2 > rear { rear = bs2; }
         }
     }
 
-    let side = comparator_side_input(w, x, y, z, f);
+    let side = comparator_side_input_dim(w, dim, x, y, z, f);
     var st: u8[>..] = [];
     blocks::append_canonical_state(id, st);
     var mode_val: u8[>..] = [];
@@ -228,16 +236,24 @@ fn compute_comparator_output(w: world::World&, x: i32, y: i32, z: i32, id: u16, 
     return if rear >= side { rear } else { 0 };
 }
 
-fn schedule_comparator_check(w: world::World&, x: i32, y: i32, z: i32) {
-    let cur = world::get_block(w, x, y, z);
+fn compute_comparator_output(w: world::World&, x: i32, y: i32, z: i32, id: u16, container_rear: i32) -> u8 {
+    return compute_comparator_output_dim(w, world::DIM_OVERWORLD, x, y, z, id, container_rear);
+}
+
+fn schedule_comparator_check_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) {
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_comparator(cur) { return; }
-    let want_out = compute_comparator_output(w, x, y, z, cur, -1);
-    let cur_out = get_comparator_output(world::DIM_OVERWORLD, x, y, z);
+    let want_out = compute_comparator_output_dim(w, dim, x, y, z, cur, -1);
+    let cur_out = get_comparator_output(dim, x, y, z);
     let cur_powered = get_prop_bool(cur, "powered");
     if want_out != cur_out || (want_out > 0) != cur_powered {
-        let prio = diode_tick_priority(w, x, y, z, cur);
-        world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, 2, world::TICK_KIND_REDSTONE, prio);
+        let prio = diode_tick_priority_dim(w, dim, x, y, z, cur);
+        world::schedule_tick(w, dim, x, y, z, 2, world::TICK_KIND_REDSTONE, prio);
     }
+}
+
+fn schedule_comparator_check(w: world::World&, x: i32, y: i32, z: i32) {
+    schedule_comparator_check_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // --- Observer Notification ---------------------------------------------------------

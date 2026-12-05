@@ -89,8 +89,12 @@ fn big_dripleaf_has_collision(id: u16) -> bool {
     return get_dripleaf_tilt_stage(id) != DRIPLEAF_FULL;
 }
 
+fn is_dripleaf_powered_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    return redstone::get_power_into_component_dim(w, dim, x, y, z, redstone::DIR_NONE) > 0;
+}
+
 fn is_dripleaf_powered(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    return redstone::get_power_into_component(w, x, y, z, redstone::DIR_NONE) > 0;
+    return is_dripleaf_powered_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 fn find_dripleaf_entry(dim: i32, x: i32, y: i32, z: i32) -> i64 {
@@ -159,7 +163,7 @@ fn on_dripleaf_redstone_change(
         if idx >= 0 { remove_dripleaf_entry(idx); }
         return false;
     }
-    if !is_dripleaf_powered(w, x, y, z) {
+    if !is_dripleaf_powered_dim(w, dim, x, y, z) {
         return false;
     }
     if idx >= 0 { remove_dripleaf_entry(idx); }
@@ -195,7 +199,7 @@ fn step_big_dripleaf_dim(
     let cur_stage = get_dripleaf_tilt_stage(cur);
 
     // Redstone power locks big_dripleaf upright (tilt=none).
-    if is_dripleaf_powered(w, x, y, z) {
+    if is_dripleaf_powered_dim(w, dim, x, y, z) {
         if idx >= 0 { remove_dripleaf_entry(idx); }
         if cur_stage != DRIPLEAF_NONE {
             let next, ok = redstone::set_prop_str(cur, "tilt", "none");
@@ -304,7 +308,7 @@ fn tick_big_dripleaf(w: world::World&, out_events: DripleafEvent[>..]&) -> i32 {
             i--;
             continue;
         }
-        if is_dripleaf_powered(w, e.x, e.y, e.z) {
+        if is_dripleaf_powered_dim(w, e.dim, e.x, e.y, e.z) {
             if get_dripleaf_tilt_stage(cur) != DRIPLEAF_NONE {
                 let next, ok = redstone::set_prop_str(cur, "tilt", "none");
                 if ok {

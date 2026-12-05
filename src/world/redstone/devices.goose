@@ -101,14 +101,14 @@ fn note_block_instrument_from_below(below_id: u16) -> const u8[:] {
 
 // Updates note block `instrument` (from block below) and `powered` state on redstone/neighbor change.
 // Plays on rising edge ONLY when the block directly above (x, y + 1, z) is air-like.
-fn update_note_block_redstone(w: world::World&, x: i32, y: i32, z: i32) -> NoteBlockTrigger {
+fn update_note_block_redstone_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> NoteBlockTrigger {
     var res = NoteBlockTrigger {};
-    let cur = world::get_block(w, x, y, z);
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_note_block(cur) { return res; }
 
-    let want_powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    let want_powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     let was_powered = get_prop_bool(cur, "powered");
-    let inst = note_block_instrument_from_below(world::get_block(w, x, y - 1, z));
+    let inst = note_block_instrument_from_below(world::get_block_dim(w, dim, x, y - 1, z));
 
     var updated = cur;
     let s1, ok1 = set_prop_str(updated, "instrument", inst);
@@ -118,33 +118,37 @@ fn update_note_block_redstone(w: world::World&, x: i32, y: i32, z: i32) -> NoteB
         if ok2 { updated = s2; }
     }
     if updated != cur {
-        world::set_block(w, x, y, z, updated);
-        let _ = notify_observers(w, x, y, z);
+        world::set_block_dim(w, dim, x, y, z, updated);
+        let _ = notify_observers_dim(w, dim, x, y, z);
     }
 
     res.note = get_prop_int(updated, "note", 0);
     for i in inst.len {
         if i < 32 { res.instrument.push(inst[i]); }
     }
-    if want_powered && !was_powered && blocks::is_air_like(world::get_block(w, x, y + 1, z)) {
+    if want_powered && !was_powered && blocks::is_air_like(world::get_block_dim(w, dim, x, y + 1, z)) {
         res.played = true;
     }
     return res;
+}
+
+fn update_note_block_redstone(w: world::World&, x: i32, y: i32, z: i32) -> NoteBlockTrigger {
+    return update_note_block_redstone_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // 6 & 7. Iron door/trapdoor redstone-only opening & wooden/copper door/trapdoor/fence gate toggle.
 
 // Edge-triggered redstone update for doors (both halves synced), trapdoors, and fence gates.
 // Preserves manual hand-toggled `open` state on wooden/copper openables when redstone does not change.
-fn update_openable_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let cur = world::get_block(w, x, y, z);
+fn update_openable_redstone_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if is_door(cur) {
-        let powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+        let powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
         var st: u8[>..] = [];
         blocks::append_canonical_state(cur, st);
         let other_y = if has_sub(st, "half=lower") { y + 1 } else { y - 1 };
-        let other = world::get_block(w, x, other_y, z);
-        let other_powered = is_door(other) && get_power_into_component(w, x, other_y, z, DIR_NONE) > 0;
+        let other = world::get_block_dim(w, dim, x, other_y, z);
+        let other_powered = is_door(other) && get_power_into_component_dim(w, dim, x, other_y, z, DIR_NONE) > 0;
         let want_powered = powered || other_powered;
         let cur_powered = get_prop_bool(cur, "powered");
         let other_cur_powered = is_door(other) && get_prop_bool(other, "powered");
@@ -158,8 +162,8 @@ fn update_openable_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
         let p2, ok2 = set_bool_prop(nb, "open", want_powered);
         if ok2 { nb = p2; }
         if nb != cur {
-            world::set_block(w, x, y, z, nb);
-            let _ = notify_observers(w, x, y, z);
+            world::set_block_dim(w, dim, x, y, z, nb);
+            let _ = notify_observers_dim(w, dim, x, y, z);
             changed = true;
         }
         if is_door(other) {
@@ -169,8 +173,8 @@ fn update_openable_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
             let o2, ook2 = set_bool_prop(no, "open", want_powered);
             if ook2 { no = o2; }
             if no != other {
-                world::set_block(w, x, other_y, z, no);
-                let _ = notify_observers(w, x, other_y, z);
+                world::set_block_dim(w, dim, x, other_y, z, no);
+                let _ = notify_observers_dim(w, dim, x, other_y, z);
                 changed = true;
             }
         }
@@ -178,7 +182,7 @@ fn update_openable_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
     }
 
     if is_trapdoor(cur) || is_fence_gate(cur) {
-        let want_powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+        let want_powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
         let cur_powered = get_prop_bool(cur, "powered");
         if want_powered == cur_powered { return false; }
         var nb = cur;
@@ -187,32 +191,40 @@ fn update_openable_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
         let p2, ok2 = set_bool_prop(nb, "open", want_powered);
         if ok2 { nb = p2; }
         if nb != cur {
-            world::set_block(w, x, y, z, nb);
-            let _ = notify_observers(w, x, y, z);
+            world::set_block_dim(w, dim, x, y, z, nb);
+            let _ = notify_observers_dim(w, dim, x, y, z);
             return true;
         }
     }
     return false;
 }
 
+fn update_openable_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return update_openable_redstone_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
 // 8. Bell: ring strictly on redstone rising edge (`powered`: false -> true).
 
 // Updates bell `powered` state and returns true ONLY on the rising edge (bell rings).
-fn update_bell_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let cur = world::get_block(w, x, y, z);
+fn update_bell_redstone_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_bell(cur) { return false; }
 
-    let want_powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    let want_powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     let was_powered = get_prop_bool(cur, "powered");
     if want_powered != was_powered {
         let next, ok = set_bool_prop(cur, "powered", want_powered);
         if ok && next != cur {
-            world::set_block(w, x, y, z, next);
-            let _ = notify_observers(w, x, y, z);
+            world::set_block_dim(w, dim, x, y, z, next);
+            let _ = notify_observers_dim(w, dim, x, y, z);
         }
         return want_powered && !was_powered;
     }
     return false;
+}
+
+fn update_bell_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return update_bell_redstone_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // 9. Copper Bulb: toggle `lit` on rising edge (T-flip-flop) + comparator signal 15 when lit.
@@ -220,11 +232,11 @@ fn update_bell_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
 // Updates a copper bulb (any oxidation/waxed variant) at (x, y, z).
 // On rising edge (`powered`: false -> true), toggles `lit`; on falling edge, clears `powered`
 // while preserving `lit`. Returns true if blockstate changed.
-fn update_copper_bulb(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let cur = world::get_block(w, x, y, z);
+fn update_copper_bulb_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_copper_bulb(cur) { return false; }
 
-    let want_powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    let want_powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     let was_powered = get_prop_bool(cur, "powered");
     if want_powered == was_powered { return false; }
 
@@ -237,11 +249,15 @@ fn update_copper_bulb(w: world::World&, x: i32, y: i32, z: i32) -> bool {
         if ok2 { nb = p2; }
     }
     if nb != cur {
-        world::set_block(w, x, y, z, nb);
-        let _ = notify_observers(w, x, y, z);
+        world::set_block_dim(w, dim, x, y, z, nb);
+        let _ = notify_observers_dim(w, dim, x, y, z);
         return true;
     }
     return false;
+}
+
+fn update_copper_bulb(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return update_copper_bulb_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // 10. Crafter: redstone neighbor update (`triggered` state, 4-tick craft delay, no QC)
@@ -261,38 +277,43 @@ fn is_crafter(id: u16) -> bool {
 // signal only — vanilla CrafterBlock does not use quasi-connectivity).
 // On rising edge (`triggered`: false -> true), schedules a 4-tick TICK_KIND_REDSTONE craft tick.
 // Returns true if the blockstate changed.
-fn update_crafter_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let cur = world::get_block(w, x, y, z);
+fn update_crafter_redstone_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_crafter(cur) { return false; }
 
-    let powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    let powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     let was_triggered = get_prop_bool(cur, "triggered");
     if powered == was_triggered { return false; }
 
     let next, ok = set_bool_prop(cur, "triggered", powered);
     if ok && next != cur {
-        world::set_block(w, x, y, z, next);
-        let _ = notify_observers(w, x, y, z);
+        world::set_block_dim(w, dim, x, y, z, next);
+        let _ = notify_observers_dim(w, dim, x, y, z);
     }
     if powered && !was_triggered {
-        world::schedule_tick(w, world::DIM_OVERWORLD, x, y, z, CRAFTER_TRIGGER_DELAY, world::TICK_KIND_REDSTONE, 0);
+        world::schedule_tick(w, dim, x, y, z, CRAFTER_TRIGGER_DELAY, world::TICK_KIND_REDSTONE, 0);
     }
     return ok && next != cur;
 }
 
+fn update_crafter_redstone(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return update_crafter_redstone_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
 // Updates a crafter block's `triggered`/`crafting` properties and invokes `crafting::crafter_pulse`
 // on the rising edge of redstone power. Returns the crafted stack and whether crafting succeeded.
-fn pulse_crafter_redstone(
-    w: world::World&,
-    x: i32,
-    y: i32,
-    z: i32,
-    c: crafting::CrafterData&,
+fn pulse_crafter_redstone_dim(
+    w:   world::World&,
+    dim: i32,
+    x:   i32,
+    y:   i32,
+    z:   i32,
+    c:   crafting::CrafterData&,
 ) -> item::ItemStack, bool {
-    let cur = world::get_block(w, x, y, z);
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_crafter(cur) { return item::empty_stack(), false; }
 
-    let powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    let powered = get_power_into_component_dim(w, dim, x, y, z, DIR_NONE) > 0;
     let was_triggered = get_prop_bool(cur, "triggered");
     let out, crafted = crafting::crafter_pulse(c, powered);
 
@@ -305,16 +326,26 @@ fn pulse_crafter_redstone(
         let s2, ok2 = set_bool_prop(nb, "crafting", true);
         if ok2 { nb = s2; }
         world::schedule_tick(
-            w, world::DIM_OVERWORLD, x, y, z, CRAFTER_CRAFTING_RESET_DELAY, world::TICK_KIND_REDSTONE, 0);
+            w, dim, x, y, z, CRAFTER_CRAFTING_RESET_DELAY, world::TICK_KIND_REDSTONE, 0);
     } else if !powered && get_prop_bool(nb, "crafting") {
         let s3, ok3 = set_bool_prop(nb, "crafting", false);
         if ok3 { nb = s3; }
     }
     if nb != cur {
-        world::set_block(w, x, y, z, nb);
-        let _ = notify_observers(w, x, y, z);
+        world::set_block_dim(w, dim, x, y, z, nb);
+        let _ = notify_observers_dim(w, dim, x, y, z);
     }
     return out, crafted;
+}
+
+fn pulse_crafter_redstone(
+    w: world::World&,
+    x: i32,
+    y: i32,
+    z: i32,
+    c: crafting::CrafterData&,
+) -> item::ItemStack, bool {
+    return pulse_crafter_redstone_dim(w, world::DIM_OVERWORLD, x, y, z, c);
 }
 
 // Dimension-aware crafter pulse that uses `crafting::crafter_pulse_eject` to insert/drop
@@ -369,7 +400,7 @@ fn pulse_crafter_eject_redstone(
     has_container: bool,
     dst:           item::ItemStack[:],
 ) -> crafting::CrafterEjectResult {
-    let powered = get_power_into_component(w, x, y, z, DIR_NONE) > 0;
+    let powered = get_power_into_component_dim(w, world::DIM_OVERWORLD, x, y, z, DIR_NONE) > 0;
     return pulse_crafter_eject_redstone_dim(
         w, world::DIM_OVERWORLD, x, y, z, c, powered, facing, has_container, dst);
 }
@@ -392,14 +423,14 @@ fn tick_crafter_reset_crafting(w: world::World&, dim: i32, x: i32, y: i32, z: i3
 
 // Synchronizes both hopper blockstate `enabled` and persistent `container::Store.hoppers`
 // `locked` state at (x, y, z). Falls back to blockstate-only update when no HopperData exists.
-fn sync_hopper_store_lock(w: world::World&, cstore: container::Store&, x: i32, y: i32, z: i32) -> bool {
+fn sync_hopper_store_lock_dim(w: world::World&, dim: i32, cstore: container::Store&, x: i32, y: i32, z: i32) -> bool {
     let idx = container::find_hopper(cstore, x, y, z);
     if idx < 0 {
-        return update_hopper_blockstate_lock(w, x, y, z);
+        return update_hopper_blockstate_lock_dim(w, dim, x, y, z);
     }
     var h = cstore.hoppers[idx];
     let prev_locked = h.locked;
-    let changed = update_hopper_redstone_lock(w, x, y, z, h);
+    let changed = update_hopper_redstone_lock_dim(w, dim, x, y, z, h);
     cstore.hoppers[idx] = h;
     if h.locked != prev_locked {
         cstore.dirty = true;
@@ -407,20 +438,24 @@ fn sync_hopper_store_lock(w: world::World&, cstore: container::Store&, x: i32, y
     return changed;
 }
 
+fn sync_hopper_store_lock(w: world::World&, cstore: container::Store&, x: i32, y: i32, z: i32) -> bool {
+    return sync_hopper_store_lock_dim(w, world::DIM_OVERWORLD, cstore, x, y, z);
+}
+
 // Advances all active persistent hoppers in `container::Store` by 1 tick with vanilla's
 // redstone lock and 8-tick transfer cooldown. Returns total item transfers performed.
-fn tick_all_hoppers_with_redstone(w: world::World&, cstore: container::Store&) -> i32 {
+fn tick_all_hoppers_with_redstone_dim(w: world::World&, dim: i32, cstore: container::Store&) -> i32 {
     var total_moved: i32 = 0;
     for i in cstore.hoppers.len {
         if !cstore.hoppers[i].active { continue; }
         let hx = cstore.hoppers[i].x;
         let hy = cstore.hoppers[i].y;
         let hz = cstore.hoppers[i].z;
-        if !is_hopper(world::get_block(w, hx, hy, hz)) { continue; }
+        if !is_hopper(world::get_block_dim(w, dim, hx, hy, hz)) { continue; }
         var h = cstore.hoppers[i];
         let prev_locked = h.locked;
         let prev_cd = h.cooldown_ticks;
-        let moved = tick_hopper_with_redstone(w, cstore, hx, hy, hz, h);
+        let moved = tick_hopper_with_redstone_dim(w, dim, cstore, hx, hy, hz, h);
         cstore.hoppers[i] = h;
         if moved > 0 || h.locked != prev_locked || h.cooldown_ticks != prev_cd {
             cstore.dirty = true;
@@ -430,17 +465,22 @@ fn tick_all_hoppers_with_redstone(w: world::World&, cstore: container::Store&) -
     return total_moved;
 }
 
+fn tick_all_hoppers_with_redstone(w: world::World&, cstore: container::Store&) -> i32 {
+    return tick_all_hoppers_with_redstone_dim(w, world::DIM_OVERWORLD, cstore);
+}
+
 // Executes a 4-tick delayed dispense/drop tick directly against the persistent `DispenserData`
 // entry in `container::Store` at (x, y, z), persisting slot updates and marking `cstore.dirty`.
-fn execute_persistent_dispenser_or_dropper_tick(
+fn execute_persistent_dispenser_or_dropper_tick_dim(
     w:         world::World&,
+    dim:       i32,
     cstore:    container::Store&,
     x:         i32,
     y:         i32,
     z:         i32,
     rng_state: u64&,
 ) -> DispenseResult {
-    let cur = world::get_block(w, x, y, z);
+    let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_dispenser_or_dropper(cur) { return DispenseResult {}; }
     let idx = container::find_dispenser(cstore, x, y, z);
     if idx < 0 { return DispenseResult {}; }
@@ -449,7 +489,7 @@ fn execute_persistent_dispenser_or_dropper_tick(
     for i in 9 {
         inv.slots[i] = cstore.dispensers[idx].slots[i];
     }
-    let res = execute_dispenser_or_dropper_tick(w, cstore, x, y, z, inv, rng_state);
+    let res = execute_dispenser_or_dropper_tick_dim(w, dim, cstore, x, y, z, inv, rng_state);
     if res.fired {
         for i in 9 {
             cstore.dispensers[idx].slots[i] = inv.slots[i];
@@ -457,6 +497,18 @@ fn execute_persistent_dispenser_or_dropper_tick(
         cstore.dirty = true;
     }
     return res;
+}
+
+fn execute_persistent_dispenser_or_dropper_tick(
+    w:         world::World&,
+    cstore:    container::Store&,
+    x:         i32,
+    y:         i32,
+    z:         i32,
+    rng_state: u64&,
+) -> DispenseResult {
+    return execute_persistent_dispenser_or_dropper_tick_dim(
+        w, world::DIM_OVERWORLD, cstore, x, y, z, rng_state);
 }
 
 // Comparator analog output (0..15) for a persistent hopper in `container::Store` at (x, y, z).
