@@ -16,6 +16,7 @@ import world.hunger;
 import world.redstone;
 import world.crack;
 import world.randomticks;
+import world.interact;
 import entity.player;
 import entity.mob;
 import protocol.blockconv;
@@ -310,7 +311,7 @@ fn break_block_bedrock_with_sync(
             mob::queue_bee_hive_anger(bx, by, bz, pmgr.players[pidx].entity_id, 2);
         }
     }
-    if cur_blk == blocks::CHEST {
+    if cur_blk == blocks::CHEST || container::find_chest(containers, bx, by, bz) >= 0 {
         let cidx = container::find_chest(containers, bx, by, bz);
         if cidx >= 0 {
             for si in 27 {
@@ -359,6 +360,20 @@ fn break_block_bedrock_with_sync(
             }
         }
         let _ = container::remove_campfire(containers, bx, by, bz);
+    } else {
+        g_bbrk_str.clear();
+        blocks::append_name(cur_blk, g_bbrk_str);
+        if g_bbrk_str == "minecraft:jukebox" && redstone::get_prop_bool(cur_blk, "has_record") {
+            let disc_id = interact::take_jukebox_disc(bx, by, bz);
+            if disc_id != item::ITEM_AIR {
+                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: disc_id, count: 1 });
+            }
+        } else if g_bbrk_str == "minecraft:lectern" && redstone::get_prop_bool(cur_blk, "has_book") {
+            let book_id = interact::take_lectern_book(bx, by, bz);
+            if book_id != item::ITEM_AIR {
+                let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: book_id, count: 1 });
+            }
+        }
     }
     if pmgr.players[pidx].gamemode != 1 {
         hunger::exhaust_break_block(pmgr.players[pidx].hunger_state);

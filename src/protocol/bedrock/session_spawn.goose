@@ -26,6 +26,14 @@ fn spawn_wire_gamemode(internal_gm: i32) -> i32 {
     return 0;
 }
 
+// Maps internal Player.dim (0=Overworld, -1=Nether, 1=End) to Bedrock 26.66 wire
+// dimension ID (0=Overworld, 1=Nether, 2=End) without importing `play_dimension`.
+fn spawn_wire_bedrock_dim(world_dim: i32) -> i32 {
+    if world_dim == world::DIM_NETHER { return bedrock_packets::BEDROCK_DIM_NETHER; }
+    if world_dim == world::DIM_END { return bedrock_packets::BEDROCK_DIM_END; }
+    return bedrock_packets::BEDROCK_DIM_OVERWORLD;
+}
+
 // Phase 1 of Bedrock 26.66 (Protocol 2225) startGame sequence (v1.26.66):
 // sends JigsawStructureData -> VoxelShapes -> StartGame -> ItemRegistry, then waits for
 // the client's RequestChunkRadius before sending ChunkRadiusUpdated + PlayerSpawn + chunks.
@@ -50,7 +58,7 @@ fn send_start_game_sequence(s: Server&, peer_idx: i64, w: world::World&, pmgr: p
     let sg_rain:    f32 = w.weather_state.rain_level;
     let sg_thunder: f32 = w.weather_state.thunder_level;
     g_spawn_pkt.clear();
-    bedrock_packets::encode_start_game_with_weather(g_spawn_pkt, p.entity_id, spawn_wire_gamemode(p.gamemode), p.x as f32, eye_y, p.z as f32, w.seed, s.world_name, sg_rain, sg_thunder);
+    bedrock_packets::encode_start_game_with_weather_dim(g_spawn_pkt, p.entity_id, spawn_wire_gamemode(p.gamemode), p.x as f32, eye_y, p.z as f32, w.seed, s.world_name, sg_rain, sg_thunder, spawn_wire_bedrock_dim(p.dim));
     send_reliable(s, peer_idx, g_spawn_pkt);
 
     g_spawn_pkt.clear();

@@ -95,7 +95,7 @@ fn disconnect_java_conn(
         if !item::is_empty(c.cursor) {
             let rem = player::give_item_remainder(pmgr.players[pidx], c.cursor);
             if rem > 0 {
-                let dstack = item::ItemStack { item_id: c.cursor.item_id, count: rem, durability: c.cursor.durability };
+                let dstack = item::ItemStack { item_id: c.cursor.item_id, count: rem, durability: c.cursor.durability, potion_id: c.cursor.potion_id };
                 let _ = drops::spawn_from_player(drop_store, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
             }
             c.cursor = item::empty_stack();
@@ -104,7 +104,7 @@ fn disconnect_java_conn(
             if !item::is_empty(c.craft_grid[gi]) {
                 let rem = player::give_item_remainder(pmgr.players[pidx], c.craft_grid[gi]);
                 if rem > 0 {
-                    let dstack = item::ItemStack { item_id: c.craft_grid[gi].item_id, count: rem, durability: c.craft_grid[gi].durability };
+                    let dstack = item::ItemStack { item_id: c.craft_grid[gi].item_id, count: rem, durability: c.craft_grid[gi].durability, potion_id: c.craft_grid[gi].potion_id };
                     let _ = drops::spawn_from_player(drop_store, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
                 }
                 c.craft_grid[gi] = item::empty_stack();
@@ -114,7 +114,7 @@ fn disconnect_java_conn(
             if !item::is_empty(c.enchant_slots[ei]) {
                 let rem = player::give_item_remainder(pmgr.players[pidx], c.enchant_slots[ei]);
                 if rem > 0 {
-                    let dstack = item::ItemStack { item_id: c.enchant_slots[ei].item_id, count: rem, durability: c.enchant_slots[ei].durability };
+                    let dstack = item::ItemStack { item_id: c.enchant_slots[ei].item_id, count: rem, durability: c.enchant_slots[ei].durability, potion_id: c.enchant_slots[ei].potion_id };
                     let _ = drops::spawn_from_player(drop_store, dc_x, dc_y, dc_z, dc_pitch, dc_yaw, dstack);
                 }
                 c.enchant_slots[ei] = item::empty_stack();

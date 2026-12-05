@@ -87,7 +87,7 @@ fn encode_network_chunk_publisher_update(out: u8[>..]&, x: i32, y: i32, z: i32, 
 }
 
 // Exact Protocol 2225 (v1.26.66) StartGame packet wire layout.
-fn encode_start_game_with_weather(
+fn encode_start_game_with_weather_dim(
     out:             u8[>..]&,
     entity_id:       i64,
     gamemode:        i32,
@@ -98,6 +98,7 @@ fn encode_start_game_with_weather(
     level_name:      const u8[:],
     rain_level:      f32,
     lightning_level: f32,
+    bedrock_dim:     i32,
 ) {
     var body: u8[>..] = [];
     let wire_gm = handshake_wire_gamemode(gamemode);
@@ -112,7 +113,7 @@ fn encode_start_game_with_weather(
     binary::write_i64le(body, seed);              // WorldSeed (int64 LE)
     binary::write_i16le(body, 0);                 // SpawnBiomeType
     codec::write_string(body, "plains");          // UserDefinedBiomeName
-    codec::write_zigzag32(body, 0);               // Dimension = Overworld
+    codec::write_zigzag32(body, bedrock_dim);     // Dimension (0=Overworld, 1=Nether, 2=End)
     codec::write_zigzag32(body, 1);               // Generator = Overworld
     codec::write_zigzag32(body, wire_gm);         // WorldGameMode
     body.push(0);                                 // Hardcore = false
@@ -196,6 +197,21 @@ fn encode_start_game_with_weather(
     codec::write_string(body, "");                // WorldID
     codec::write_string(body, "");                // OwnerID
     wrap_game_batch(out, PK_START_GAME, body);
+}
+
+fn encode_start_game_with_weather(
+    out:             u8[>..]&,
+    entity_id:       i64,
+    gamemode:        i32,
+    x:               f32,
+    y:               f32,
+    z:               f32,
+    seed:            i64,
+    level_name:      const u8[:],
+    rain_level:      f32,
+    lightning_level: f32,
+) {
+    encode_start_game_with_weather_dim(out, entity_id, gamemode, x, y, z, seed, level_name, rain_level, lightning_level, 0);
 }
 
 fn encode_start_game(

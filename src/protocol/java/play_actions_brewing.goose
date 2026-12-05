@@ -94,7 +94,7 @@ fn handle_brewing_stand_container_click(
             let st = g_java_brewing_stands[bidx].bottle_items[bi];
             if !item::is_empty(st) {
                 let dcnt: u8 = if button == 1 || st.count <= 1 { st.count } else { 1 };
-                let dstack = item::ItemStack { item_id: st.item_id, count: dcnt, durability: st.durability };
+                let dstack = jslots_with_count(st, dcnt);
                 let p .= pmgr.players[c.player_idx];
                 let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                 if dcnt >= st.count {
@@ -125,11 +125,7 @@ fn handle_brewing_stand_container_click(
                 apply_slot_click(g_java_brewing_stands[bidx].bottle_items[bi], c.cursor, button);
                 sync_brewing_stand_block_state(s, w, bidx);
             } else if is_brewing_bottle_item(c.cursor.item_id) && item::is_empty(g_java_brewing_stands[bidx].bottle_items[bi]) {
-                g_java_brewing_stands[bidx].bottle_items[bi] = item::ItemStack {
-                    item_id:    c.cursor.item_id,
-                    count:      1,
-                    durability: c.cursor.durability,
-                };
+                g_java_brewing_stands[bidx].bottle_items[bi] = jslots_with_count(c.cursor, 1);
                 if c.cursor.count <= 1 {
                     c.cursor = item::empty_stack();
                 } else {
@@ -203,11 +199,7 @@ fn handle_brewing_stand_container_click(
                         if item::is_empty(pmgr.players[c.player_idx].inventory[inv_idx]) { break; }
                         if item::is_empty(g_java_brewing_stands[bidx].bottle_items[bi]) {
                             let cur_st = pmgr.players[c.player_idx].inventory[inv_idx];
-                            g_java_brewing_stands[bidx].bottle_items[bi] = item::ItemStack {
-                                item_id:    cur_st.item_id,
-                                count:      1,
-                                durability: cur_st.durability,
-                            };
+                            g_java_brewing_stands[bidx].bottle_items[bi] = jslots_with_count(cur_st, 1);
                             if cur_st.count <= 1 {
                                 pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
                             } else {

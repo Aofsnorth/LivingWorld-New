@@ -106,7 +106,7 @@ fn can_place_in_armor_slot(inv_idx: i64, item_id: u16) -> bool {
 
 fn merge_into_slot(dst: item::ItemStack&, src: item::ItemStack&) -> bool {
     if item::is_empty(src) || item::is_empty(dst) || dst.item_id != src.item_id
-        || dst.durability != src.durability { return false; }
+        || dst.durability != src.durability || dst.potion_id != src.potion_id { return false; }
     let max_st = item::props(src.item_id).max_stack as i32;
     let space = max_st - dst.count;
     if space <= 0 { return false; }
@@ -125,7 +125,7 @@ fn place_into_empty_slot(dst: item::ItemStack&, src: item::ItemStack&) -> bool {
     let max_st = item::props(src.item_id).max_stack as i32;
     let mv = if src.count < max_st { src.count as i32 } else { max_st };
     if mv <= 0 { return false; }
-    dst = item::ItemStack { item_id: src.item_id, count: mv as u8, durability: src.durability };
+    dst = item::ItemStack { item_id: src.item_id, count: mv as u8, durability: src.durability, potion_id: src.potion_id };
     if mv >= src.count {
         src = item::empty_stack();
     } else {

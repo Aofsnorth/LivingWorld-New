@@ -12,6 +12,7 @@ import lw.entity.drops;
 import lw.gameplay.permission;
 import lw.gameplay.container;
 import lw.gameplay.item;
+import lw.gameplay.blocks;
 import lw.core.version;
 import lw.core.auth;
 import lw.protocol.codec;
@@ -2554,7 +2555,48 @@ fn run_all() {
     test_w17_t05_icr_bs07_04_fixes();
     test_bedrock_swing_then_attack_full_damage_and_crit();
     test_crypto04_bedrock_es384_fail_closed_login();
+    test_wave77_bedrock_beacon_pyramid();
     print("[PASS] test_area02_bedrock_protocol");
+}
+
+fn test_wave77_bedrock_beacon_pyramid() {
+    var w = world::World {};
+    let iron = blocks::id_by_name("minecraft:iron_block");
+    let gold = blocks::id_by_name("minecraft:gold_block");
+    assert(iron != blocks::AIR && gold != blocks::AIR);
+    let bx: i32 = 8;
+    let by: i32 = 70;
+    let bz: i32 = 8;
+    assert(bedrock_proto::compute_beacon_pyramid_level(w, world::DIM_OVERWORLD, bx, by, bz) == 0);
+    // Layer 1 (3x3 iron at y=69)
+    var dx: i32 = -1;
+    while dx <= 1 {
+        var dz: i32 = -1;
+        while dz <= 1 {
+            world::set_block_dim(w, world::DIM_OVERWORLD, bx + dx, by - 1, bz + dz, iron);
+            dz++;
+        }
+        dx++;
+    }
+    assert(bedrock_proto::compute_beacon_pyramid_level(w, world::DIM_OVERWORLD, bx, by, bz) == 1);
+    // Tier 1 Speed allowed, Tier 3 Strength rejected at level 1.
+    assert(bedrock_proto::validate_bedrock_beacon_payment(1, player::EFFECT_SPEED, 0, item::ITEM_IRON_INGOT));
+    assert(!bedrock_proto::validate_bedrock_beacon_payment(1, player::EFFECT_STRENGTH, 0, item::ITEM_IRON_INGOT));
+    // Layer 2 (5x5 gold at y=68) -> level 2; removing one corner drops back to level 1.
+    dx = -2;
+    while dx <= 2 {
+        var dz: i32 = -2;
+        while dz <= 2 {
+            world::set_block_dim(w, world::DIM_OVERWORLD, bx + dx, by - 2, bz + dz, gold);
+            dz++;
+        }
+        dx++;
+    }
+    assert(bedrock_proto::compute_beacon_pyramid_level(w, world::DIM_OVERWORLD, bx, by, bz) == 2);
+    world::set_block_dim(w, world::DIM_OVERWORLD, bx + 2, by - 2, bz + 2, blocks::AIR);
+    assert(bedrock_proto::compute_beacon_pyramid_level(w, world::DIM_OVERWORLD, bx, by, bz) == 1);
+    // Nether dimension isolation: pyramid in Overworld must read level 0 in Nether.
+    assert(bedrock_proto::compute_beacon_pyramid_level(w, world::DIM_NETHER, bx, by, bz) == 0);
 }
 
 fn test_w17_t05_icr_bs07_04_fixes() {

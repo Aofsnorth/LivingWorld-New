@@ -8,6 +8,7 @@ import lw.world.world;
 import lw.world.fluid_flow;
 import lw.entity.player;
 import lw.entity.player.persistence;
+import lw.entity.drops;
 import lw.entity.mob;
 import lw.entity.mob.vanilla_registry;
 import lw.entity.combat_sim;
@@ -32,6 +33,7 @@ fn run_all() {
     test_wave74_75_mob_iframe_and_multidim();
     test_wave74_75_bedrock_and_player_json();
     test_wave76_parity();
+    test_wave77_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -609,4 +611,81 @@ fn test_wave76_parity() {
     assert(n_pop == 1 && popped.len == 1 && popped[0].item.item_id == beef && popped[0].item.count == 1);
     assert(container::remove_campfire(cs, 4, 65, 9));
     assert(container::find_campfire(cs, 4, 65, 9) < 0);
+}
+
+fn test_wave77_parity() {
+    // 1. Ground drop spawn & merge preserve and isolate distinct potion_id values.
+    let tipped = item::id_by_name("minecraft:tipped_arrow");
+    assert(tipped != item::ITEM_AIR);
+    var ds = drops::Store {};
+    let id_a = drops::spawn(ds, 10.5, 64.0, 10.5, item::ItemStack { item_id: tipped, count: 2, durability: 0, potion_id: 5 });
+    let id_b = drops::spawn(ds, 10.5, 64.0, 10.5, item::ItemStack { item_id: tipped, count: 4, durability: 0, potion_id: 9 });
+    assert(id_a > 0 && id_b > 0 && id_a != id_b);
+    let id_a2 = drops::spawn(ds, 10.5, 64.0, 10.5, item::ItemStack { item_id: tipped, count: 3, durability: 0, potion_id: 5 });
+    assert(id_a2 == id_a);
+    var cnt_p5:  i32 = 0;
+    var cnt_p9:  i32 = 0;
+    var alive_n: i32 = 0;
+    for d in ds.items {
+        if !d.alive { continue; }
+        alive_n++;
+        if d.stack.potion_id == 5 { cnt_p5 += d.stack.count; }
+        if d.stack.potion_id == 9 { cnt_p9 += d.stack.count; }
+    }
+    assert(alive_n == 2 && cnt_p5 == 5 && cnt_p9 == 4);
+
+    // Distinct potion_id drops must stay separate across drops::merge_nearby_drops, while matching ones merge.
+    let id_b2 = drops::spawn(ds, 20.5, 64.0, 20.5, item::ItemStack { item_id: tipped, count: 6, durability: 0, potion_id: 9 });
+    assert(id_b2 != id_b);
+    for &d in ds.items {
+        if d.id == id_b2 {
+            d.x = 10.5;
+            d.y = 64.0;
+            d.z = 10.5;
+        }
+    }
+    drops::merge_nearby_drops(ds);
+    cnt_p5 = 0;
+    cnt_p9 = 0;
+    alive_n = 0;
+    for d in ds.items {
+        if !d.alive { continue; }
+        alive_n++;
+        if d.stack.potion_id == 5 { cnt_p5 += d.stack.count; }
+        if d.stack.potion_id == 9 { cnt_p9 += d.stack.count; }
+    }
+    assert(alive_n == 2 && cnt_p5 == 5 && cnt_p9 == 10);
+
+    // 2. Bedrock StartGame encodes requested wire dimension (0=Overworld, 1=Nether, 2=End).
+    var sg_def:    u8[>..] = [];
+    var sg_ow:     u8[>..] = [];
+    var sg_nether: u8[>..] = [];
+    var sg_end:    u8[>..] = [];
+    bedrock_packets::encode_start_game_with_weather(sg_def, 7, 0, 1.0, 65.0, 2.0, 12345, "LW", 0.0, 0.0);
+    bedrock_packets::encode_start_game_with_weather_dim(sg_ow, 7, 0, 1.0, 65.0, 2.0, 12345, "LW", 0.0, 0.0, 0);
+    bedrock_packets::encode_start_game_with_weather_dim(sg_nether, 7, 0, 1.0, 65.0, 2.0, 12345, "LW", 0.0, 0.0, 1);
+    bedrock_packets::encode_start_game_with_weather_dim(sg_end, 7, 0, 1.0, 65.0, 2.0, 12345, "LW", 0.0, 0.0, 2);
+    assert(sg_def.len == sg_ow.len);
+    for i in sg_def.len { assert(sg_def[i] == sg_ow[i]); }
+
+    var b_ow: u8[>..] = [];
+    var b_ne: u8[>..] = [];
+    var b_en: u8[>..] = [];
+    let pk_ow, ok_ow = unwrap_bedrock_packet(sg_ow, b_ow);
+    let pk_ne, ok_ne = unwrap_bedrock_packet(sg_nether, b_ne);
+    let pk_en, ok_en = unwrap_bedrock_packet(sg_end, b_en);
+    assert(ok_ow && pk_ow == bedrock_packets::PK_START_GAME);
+    assert(ok_ne && pk_ne == bedrock_packets::PK_START_GAME);
+    assert(ok_en && pk_en == bedrock_packets::PK_START_GAME);
+    var marker: u8[>..] = [];
+    codec::write_string(marker, "plains");
+    let pos_ow = w76_find_bytes(b_ow, marker);
+    let pos_ne = w76_find_bytes(b_ne, marker);
+    let pos_en = w76_find_bytes(b_en, marker);
+    assert(pos_ow > 0 && pos_ne == pos_ow && pos_en == pos_ow);
+    let dim_off = pos_ow + marker.len;
+    // zigzag32(0)=0, zigzag32(1)=2, zigzag32(2)=4
+    assert(b_ow[dim_off] == 0);
+    assert(b_ne[dim_off] == 2);
+    assert(b_en[dim_off] == 4);
 }

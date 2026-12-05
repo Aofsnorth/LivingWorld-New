@@ -163,7 +163,7 @@ fn spawn(s: Store&, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
 
     // Try merging into nearby compatible drops (supporting partial fills across stacks).
     for &d in s.items {
-        if !d.alive || d.stack.item_id != stack.item_id || d.stack.durability != stack.durability { continue; }
+        if !d.alive || d.stack.item_id != stack.item_id || d.stack.durability != stack.durability || d.stack.potion_id != stack.potion_id { continue; }
         let dx = d.x - x;
         let dy = d.y - y;
         let dz = d.z - z;

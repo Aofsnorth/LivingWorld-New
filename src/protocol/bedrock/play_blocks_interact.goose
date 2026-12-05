@@ -309,6 +309,14 @@ fn try_interact_bedrock_block(
     blocks::append_name(target_blk, g_bint_name);
     if g_bint_name == "minecraft:enchanting_table" {
         s.peers[peer_idx].inv_opened = true;
+        s.peers[peer_idx].open_window_id = WINDOW_ID_WORKSTATION;
+        s.peers[peer_idx].open_container_type = CONTAINER_TYPE_ENCHANTMENT;
+        s.peers[peer_idx].open_bx = bx;
+        s.peers[peer_idx].open_by = by;
+        s.peers[peer_idx].open_bz = bz;
+        s.peers[peer_idx].open_is_ender_chest = false;
+        s.peers[peer_idx].open_partner_checked = false;
+        s.peers[peer_idx].open_has_partner = false;
         g_bint_pkt.clear();
         bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_WORKSTATION, CONTAINER_TYPE_ENCHANTMENT, bx, by, bz, -1);
         send_reliable(s, peer_idx, g_bint_pkt);
@@ -317,6 +325,14 @@ fn try_interact_bedrock_block(
     let _, ws_btype, _, is_ws = interact::workstation_menu_info(g_bint_name);
     if is_ws {
         s.peers[peer_idx].inv_opened = true;
+        s.peers[peer_idx].open_window_id = WINDOW_ID_WORKSTATION;
+        s.peers[peer_idx].open_container_type = ws_btype;
+        s.peers[peer_idx].open_bx = bx;
+        s.peers[peer_idx].open_by = by;
+        s.peers[peer_idx].open_bz = bz;
+        s.peers[peer_idx].open_is_ender_chest = false;
+        s.peers[peer_idx].open_partner_checked = false;
+        s.peers[peer_idx].open_has_partner = false;
         g_bint_pkt.clear();
         bedrock_packets::encode_container_open(g_bint_pkt, WINDOW_ID_WORKSTATION, ws_btype, bx, by, bz, -1);
         send_reliable(s, peer_idx, g_bint_pkt);

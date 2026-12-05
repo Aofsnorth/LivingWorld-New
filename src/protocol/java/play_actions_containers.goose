@@ -85,7 +85,7 @@ fn give_or_drop_craft_remainders(
             added_to_inv = true;
         }
         if leftover > 0 {
-            let dstack = item::ItemStack { item_id: r.item_id, count: leftover, durability: r.durability };
+            let dstack = item::ItemStack { item_id: r.item_id, count: leftover, durability: r.durability, potion_id: r.potion_id };
             let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
         }
     }
@@ -223,7 +223,7 @@ fn handle_player_or_crafting_click(
                 let st = pmgr.players[c.player_idx].inventory[inv_idx];
                 if !item::is_empty(st) {
                     let dcnt: u8 = if button == 1 { st.count } else { 1 };
-                    let dstack = item::ItemStack { item_id: st.item_id, count: dcnt, durability: st.durability };
+                    let dstack = item::ItemStack { item_id: st.item_id, count: dcnt, durability: st.durability, potion_id: st.potion_id };
                     let p .= pmgr.players[c.player_idx];
                     let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
                     if dcnt >= st.count {
@@ -247,7 +247,7 @@ fn handle_player_or_crafting_click(
                             // Main (9..35) or hotbar (0..8): equip armor into matching empty armor slot first
                             let arm = armor_slot_for_item(st.item_id);
                             if arm >= 0 && item::is_empty(pmgr.players[c.player_idx].inventory[arm]) {
-                                pmgr.players[c.player_idx].inventory[arm] = item::ItemStack { item_id: st.item_id, count: 1, durability: st.durability };
+                                pmgr.players[c.player_idx].inventory[arm] = item::ItemStack { item_id: st.item_id, count: 1, durability: st.durability, potion_id: st.potion_id };
                                 if st.count <= 1 {
                                     pmgr.players[c.player_idx].inventory[inv_idx] = item::empty_stack();
                                 } else {
@@ -362,7 +362,7 @@ fn handle_container_click(
     // Drop cursor outside window (slot == -999)
     if slot == CONTAINER_SLOT_OUTSIDE && mode == CLICK_MODE_PICKUP && !item::is_empty(c.cursor) {
         let drop_cnt: u8 = if button == 1 { 1 } else { c.cursor.count };
-        let dstack = item::ItemStack { item_id: c.cursor.item_id, count: drop_cnt, durability: c.cursor.durability };
+        let dstack = item::ItemStack { item_id: c.cursor.item_id, count: drop_cnt, durability: c.cursor.durability, potion_id: c.cursor.potion_id };
         let p .= pmgr.players[c.player_idx];
         let _ = drops::spawn_from_player(drop_store, p.x, p.y + 1.32, p.z, p.pitch, p.yaw, dstack);
         if drop_cnt >= c.cursor.count {

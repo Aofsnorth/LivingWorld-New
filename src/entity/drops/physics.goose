@@ -68,11 +68,12 @@ fn merge_nearby_drops(s: Store&) {
         if !s.items[i].alive { continue; }
         let iid = s.items[i].stack.item_id;
         let dur = s.items[i].stack.durability;
+        let pid = s.items[i].stack.potion_id;
         let max_st = item::props(iid).max_stack as i32;
         if s.items[i].stack.count >= max_st { continue; }
         var j = i + 1;
         while j < n {
-            if s.items[j].alive && s.items[j].stack.item_id == iid && s.items[j].stack.durability == dur {
+            if s.items[j].alive && s.items[j].stack.item_id == iid && s.items[j].stack.durability == dur && s.items[j].stack.potion_id == pid {
                 let dx = s.items[i].x - s.items[j].x;
                 let dy = s.items[i].y - s.items[j].y;
                 let dz = s.items[i].z - s.items[j].z;

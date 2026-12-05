@@ -467,7 +467,7 @@ fn move_bedrock_stacks_ext(
         }
         return true;
     }
-    if dst.item_id == src.item_id && dst.durability == src.durability {
+    if dst.item_id == src.item_id && dst.durability == src.durability && dst.potion_id == src.potion_id {
         let max_st = item::props(src.item_id).max_stack;
         if dst.count < max_st {
             let space = max_st - dst.count;

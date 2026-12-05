@@ -298,7 +298,7 @@ fn handle_single_game_packet(
                 let rem = player::give_item_remainder(pmgr.players[pidx], cur);
                 if rem > 0 {
                     let p = pmgr.players[pidx];
-                    let dstack = item::ItemStack { item_id: cur.item_id, count: rem, durability: cur.durability };
+                    let dstack = item::ItemStack { item_id: cur.item_id, count: rem, durability: cur.durability, potion_id: cur.potion_id };
                     let _ = drops::spawn(drop_store, p.x, p.y + 1.3, p.z, dstack);
                 }
                 returned_items = true;
@@ -310,7 +310,7 @@ fn handle_single_game_packet(
                     let rem = player::give_item_remainder(pmgr.players[pidx], gst);
                     if rem > 0 {
                         let p = pmgr.players[pidx];
-                        let dstack = item::ItemStack { item_id: gst.item_id, count: rem, durability: gst.durability };
+                        let dstack = item::ItemStack { item_id: gst.item_id, count: rem, durability: gst.durability, potion_id: gst.potion_id };
                         let _ = drops::spawn(drop_store, p.x, p.y + 1.3, p.z, dstack);
                     }
                     returned_items = true;

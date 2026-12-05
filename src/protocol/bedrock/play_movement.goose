@@ -331,7 +331,8 @@ fn handle_player_auth_input(
     }
     // Process embedded ItemStackRequest (InputFlagPerformItemStackRequest = bit 36)
     if has_emb_req {
-        apply_item_stack_request_in_world(s, peer_idx, pidx, emb_req, pmgr, drop_store, containers, w.rng_state, w.age as! u64);
+        let beacon_lvl = peer_beacon_pyramid_level(s, peer_idx, w, pmgr.players[pidx].dim);
+        apply_item_stack_request_in_world_ex(s, peer_idx, pidx, emb_req, pmgr, drop_store, containers, w.rng_state, w.age as! u64, beacon_lvl);
         broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
     }
 }

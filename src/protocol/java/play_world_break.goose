@@ -14,6 +14,7 @@ import world.crack;
 import world.hunger;
 import world.redstone;
 import world.randomticks;
+import world.interact;
 import entity.player;
 import entity.mob;
 import protocol.java_packets;
@@ -131,7 +132,7 @@ fn handle_play_player_action(
             if randomticks::is_log_block(cur_blk) {
                 randomticks::notify_log_broken(w, p.dim, bx, by, bz);
             }
-            if cur_blk == blocks::CHEST {
+            if cur_blk == blocks::CHEST || container::find_chest(containers, bx, by, bz) >= 0 {
                 let cidx = container::find_chest(containers, bx, by, bz);
                 if cidx >= 0 && cidx < containers.chests.len {
                     let ch .= containers.chests[cidx];
@@ -182,6 +183,19 @@ fn handle_play_player_action(
                     }
                 }
                 let _ = container::remove_campfire(containers, bx, by, bz);
+            } else {
+                let be_name = blocks::props(cur_blk).name;
+                if be_name == "minecraft:jukebox" && redstone::get_prop_bool(cur_blk, "has_record") {
+                    let disc_id = interact::take_jukebox_disc(bx, by, bz);
+                    if disc_id != item::ITEM_AIR {
+                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: disc_id, count: 1 });
+                    }
+                } else if be_name == "minecraft:lectern" && redstone::get_prop_bool(cur_blk, "has_book") {
+                    let book_id = interact::take_lectern_book(bx, by, bz);
+                    if book_id != item::ITEM_AIR {
+                        let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, item::ItemStack { item_id: book_id, count: 1 });
+                    }
+                }
             }
             if p.gamemode != 1 {
                 let brk_bname = blocks::props(cur_blk).name;
@@ -263,7 +277,7 @@ fn handle_play_player_action(
         let held = p.inventory[slot];
         if !item::is_empty(held) {
             let drop_cnt: u8 = if status == 4 { held.count } else { 1 };
-            let dstack = item::ItemStack { item_id: held.item_id, count: drop_cnt, durability: held.durability };
+            let dstack = item::ItemStack { item_id: held.item_id, count: drop_cnt, durability: held.durability, potion_id: held.potion_id };
             let _ = drops::spawn_from_player(
                 drop_store,
                 p.x,

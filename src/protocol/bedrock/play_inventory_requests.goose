@@ -76,16 +76,57 @@ fn is_bedrock_banner_item(item_id: u16) -> bool {
         && !item::has_suffix(g_br_inv_item_name, "_wall_banner");
 }
 
-fn apply_item_stack_request_in_world(
-    s:          Server&,
-    peer_idx:   i64,
-    pidx:       i64,
-    req:        bedrock_packets::StackRequest,
-    pmgr:       player::Manager&,
-    drop_store: drops::Store&,
-    containers: container::Store&,
-    r:          rng&,
-    tick:       u64,
+// Scan 1..4 solid mineral pyramid layers (3x3 through 9x9) beneath a beacon in `dim`.
+fn compute_beacon_pyramid_level(w: world::World&, dim: i32, bx: i32, by: i32, bz: i32) -> i32 {
+    var level: i32 = 0;
+    var layer: i32 = 1;
+    while layer <= 4 {
+        let ly = by - layer;
+        var ok = true;
+        var dx = -layer;
+        while dx <= layer && ok {
+            var dz = -layer;
+            while dz <= layer {
+                if !container::is_beacon_base_block(world::get_block_dim(w, dim, bx + dx, ly, bz + dz)) {
+                    ok = false;
+                    break;
+                }
+                dz++;
+            }
+            dx++;
+        }
+        if !ok { break; }
+        level = layer;
+        layer++;
+    }
+    return level;
+}
+
+fn peer_beacon_pyramid_level(s: Server&, peer_idx: i64, w: world::World&, dim: i32) -> i32 {
+    if s.peers[peer_idx].open_window_id == WINDOW_ID_WORKSTATION
+        && s.peers[peer_idx].open_container_type == BEDROCK_WS_TYPE_BEACON {
+        return compute_beacon_pyramid_level(
+            w,
+            dim,
+            s.peers[peer_idx].open_bx,
+            s.peers[peer_idx].open_by,
+            s.peers[peer_idx].open_bz,
+        );
+    }
+    return 0;
+}
+
+fn apply_item_stack_request_in_world_ex(
+    s:            Server&,
+    peer_idx:     i64,
+    pidx:         i64,
+    req:          bedrock_packets::StackRequest,
+    pmgr:         player::Manager&,
+    drop_store:   drops::Store&,
+    containers:   container::Store&,
+    r:            rng&,
+    tick:         u64,
+    beacon_level: i32,
 ) {
     var touched_cid:  u8[..32] = [];
     var touched_slot: u8[..32] = [];
@@ -162,7 +203,7 @@ fn apply_item_stack_request_in_world(
             let secondary_id: i32 = act.secondary_effect;
             if !is_beacon_open
                 || !container::is_beacon_payment_item(pay_id)
-                || !validate_bedrock_beacon_payment(4, primary_id, secondary_id, pay_id) {
+                || !validate_bedrock_beacon_payment(beacon_level, primary_id, secondary_id, pay_id) {
                 s.peers[peer_idx].created_output = item::empty_stack();
                 req_failed = true;
                 break;
@@ -351,6 +392,20 @@ fn apply_item_stack_request_in_world(
     send_reliable(s, peer_idx, g_br_inv_req_pkt);
 }
 
+fn apply_item_stack_request_in_world(
+    s:          Server&,
+    peer_idx:   i64,
+    pidx:       i64,
+    req:        bedrock_packets::StackRequest,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+    containers: container::Store&,
+    r:          rng&,
+    tick:       u64,
+) {
+    apply_item_stack_request_in_world_ex(s, peer_idx, pidx, req, pmgr, drop_store, containers, r, tick, 4);
+}
+
 fn apply_item_stack_request(
     s:          Server&,
     peer_idx:   i64,
@@ -377,8 +432,9 @@ fn handle_item_stack_request(
     if pidx < 0 || pidx >= pmgr.players.len { return; }
     g_br_inv_reqs.clear();
     if !bedrock_packets::decode_item_stack_requests(body, g_br_inv_reqs) { return; }
+    let beacon_lvl = peer_beacon_pyramid_level(s, peer_idx, w, pmgr.players[pidx].dim);
     for req in g_br_inv_reqs {
-        apply_item_stack_request_in_world(s, peer_idx, pidx, req, pmgr, drop_store, containers, w.rng_state, w.age as! u64);
+        apply_item_stack_request_in_world_ex(s, peer_idx, pidx, req, pmgr, drop_store, containers, w.rng_state, w.age as! u64, beacon_lvl);
     }
     // Sync held/offhand/armor items visually without sending full InventoryContent (which resets crafting/cursor state).
     broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
