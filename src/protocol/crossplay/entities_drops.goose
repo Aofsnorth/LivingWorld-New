@@ -90,7 +90,7 @@ fn sync_drops(
     g_jdrop_wire.clear();
     for &p in pmgr.players {
         if !p.online || !p.alive { continue; }
-        let pidx = drops::find_pickup_index(drop_store, p.x, p.y, p.z);
+        let pidx = drops::find_pickup_index_dim(drop_store, p.dim, p.x, p.y, p.z);
         if pidx >= 0 {
             let drop_id = drop_store.items[pidx].id;
             let picked = drop_store.items[pidx].stack;
@@ -152,7 +152,7 @@ fn sync_drops(
                 drop_store.items[pidx].pickup_delay = DROP_FULL_RETRY_TICKS;
             }
         }
-        let xp_got = drops::tick_orbs_for_player(drop_store, p.x, p.y, p.z);
+        let xp_got = drops::tick_orbs_for_player_dim(drop_store, p.dim, p.x, p.y, p.z);
         if xp_got > 0 {
             p.xp_state = experience::add_points(p.xp_state, xp_got);
             match p.edition {

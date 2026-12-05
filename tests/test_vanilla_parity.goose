@@ -50,6 +50,8 @@ fn run_all() {
     test_wave82_parity();
     test_wave82b_parity();
     test_wave83_parity();
+    test_wave84_parity();
+    test_wave85a_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -1333,4 +1335,174 @@ fn test_wave83_parity() {
     world::set_block_dim(w, world::DIM_END, 91, 140, 10, rb);
     assert(interact::is_dripleaf_powered_dim(w, world::DIM_END, 90, 140, 10));
     assert(!interact::is_dripleaf_powered_dim(w, world::DIM_OVERWORLD, 90, 140, 10));
+}
+
+fn test_wave84_parity() {
+    var w = world::World { is_superflat: true };
+    let rb = blocks::id_by_name("minecraft:redstone_block");
+    let lever_off = blocks::id_by_name("minecraft:lever[face=floor,facing=north,powered=false]");
+    let stone_plate = blocks::id_by_name("minecraft:stone_pressure_plate[powered=false]");
+    let oak_plate = blocks::id_by_name("minecraft:oak_pressure_plate[powered=false]");
+    assert(rb != blocks::AIR && lever_off != blocks::AIR && stone_plate != blocks::AIR && oak_plate != blocks::AIR);
+
+    // 1. propagate_collect_dim lights lamp & records tnt_hits in Nether only; Overworld stays unlit & unhit.
+    var x: i32 = 10;
+    while x < 14 {
+        world::set_block_dim(w, world::DIM_NETHER, x, 139, 10, blocks::STONE);
+        world::set_block_dim(w, world::DIM_OVERWORLD, x, 139, 10, blocks::STONE);
+        x++;
+    }
+    world::set_block_dim(w, world::DIM_NETHER, 12, 139, 11, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 12, 139, 11, blocks::STONE);
+
+    world::set_block_dim(w, world::DIM_NETHER, 10, 140, 10, rb);
+    world::set_block_dim(w, world::DIM_NETHER, 11, 140, 10, blocks::REDSTONE_WIRE);
+    world::set_block_dim(w, world::DIM_NETHER, 12, 140, 10, blocks::REDSTONE_WIRE);
+    world::set_block_dim(w, world::DIM_NETHER, 13, 140, 10, blocks::REDSTONE_LAMP);
+    world::set_block_dim(w, world::DIM_NETHER, 12, 140, 11, blocks::TNT);
+
+    world::set_block_dim(w, world::DIM_OVERWORLD, 11, 140, 10, blocks::REDSTONE_WIRE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 12, 140, 10, blocks::REDSTONE_WIRE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 13, 140, 10, blocks::REDSTONE_LAMP);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 12, 140, 11, blocks::TNT);
+
+    var ch_ow:  redstone::ChangedBlock[>..] = [];
+    var tnt_ow: redstone::ChangedBlock[>..] = [];
+    let _ = redstone::propagate_collect_dim(w, world::DIM_OVERWORLD, 10, 140, 10, ch_ow, tnt_ow);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 13, 140, 10) == blocks::REDSTONE_LAMP);
+    assert(tnt_ow.len == 0);
+
+    var ch_ne:  redstone::ChangedBlock[>..] = [];
+    var tnt_ne: redstone::ChangedBlock[>..] = [];
+    let _ = redstone::propagate_collect_dim(w, world::DIM_NETHER, 10, 140, 10, ch_ne, tnt_ne);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 13, 140, 10) == blocks::REDSTONE_LAMP_LIT);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 13, 140, 10) == blocks::REDSTONE_LAMP);
+    assert(tnt_ne.len == 1 && tnt_ne[0].x == 12 && tnt_ne[0].y == 140 && tnt_ne[0].z == 11);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 12, 140, 11) == blocks::TNT);
+
+    // 2. interact_block_dim toggles lever in End while Overworld lever stays unpowered.
+    world::set_block_dim(w, world::DIM_END, 20, 139, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 20, 139, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_END, 20, 140, 10, lever_off);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 20, 140, 10, lever_off);
+    assert(redstone::interact_block_dim(w, world::DIM_END, 20, 140, 10));
+    assert(redstone::get_prop_bool(world::get_block_dim(w, world::DIM_END, 20, 140, 10), "powered"));
+    assert(!redstone::get_prop_bool(world::get_block_dim(w, world::DIM_OVERWORLD, 20, 140, 10), "powered"));
+
+    // 3. press_pressure_plate_dim & release_pressure_plate_dim isolate Nether from Overworld.
+    var rel_clear: redstone::ReleasedPlate[>..] = [];
+    redstone::drain_released_plates_dim(rel_clear);
+    var rel_ow_clear: redstone::BlockPos[>..] = [];
+    redstone::drain_released_plates(rel_ow_clear);
+
+    world::set_block_dim(w, world::DIM_NETHER, 30, 139, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 139, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 31, 139, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 31, 139, 10, blocks::STONE);
+    world::set_block_dim(w, world::DIM_NETHER, 30, 140, 10, stone_plate);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 30, 140, 10, stone_plate);
+    world::set_block_dim(w, world::DIM_NETHER, 31, 140, 10, oak_plate);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 31, 140, 10, oak_plate);
+
+    assert(!redstone::press_pressure_plate_dim(w, world::DIM_NETHER, 30, 140, 10, 1, false));
+    assert(redstone::press_pressure_plate_dim(w, world::DIM_NETHER, 30, 140, 10, 1, true));
+    assert(redstone::press_pressure_plate_dim(w, world::DIM_NETHER, 31, 140, 10, 1, false));
+    assert(redstone::get_prop_bool(world::get_block_dim(w, world::DIM_NETHER, 30, 140, 10), "powered"));
+    assert(redstone::get_prop_bool(world::get_block_dim(w, world::DIM_NETHER, 31, 140, 10), "powered"));
+    assert(!redstone::get_prop_bool(world::get_block_dim(w, world::DIM_OVERWORLD, 30, 140, 10), "powered"));
+    assert(!redstone::get_prop_bool(world::get_block_dim(w, world::DIM_OVERWORLD, 31, 140, 10), "powered"));
+    assert(redstone::is_plate_occupied(world::DIM_NETHER, 30, 140, 10));
+    assert(!redstone::is_plate_occupied(world::DIM_OVERWORLD, 30, 140, 10));
+
+    assert(!redstone::release_pressure_plate_dim(w, world::DIM_NETHER, 30, 140, 10, 0, false));
+    assert(!redstone::release_pressure_plate_dim(w, world::DIM_NETHER, 31, 140, 10, 0, false));
+    assert(!redstone::is_plate_occupied(world::DIM_NETHER, 30, 140, 10));
+    assert(!redstone::is_plate_occupied(world::DIM_NETHER, 31, 140, 10));
+
+    for _ in 21 {
+        world::tick(w);
+        let _ = redstone::tick_scheduled(w);
+    }
+    assert(!redstone::get_prop_bool(world::get_block_dim(w, world::DIM_NETHER, 30, 140, 10), "powered"));
+    assert(!redstone::get_prop_bool(world::get_block_dim(w, world::DIM_NETHER, 31, 140, 10), "powered"));
+    assert(!redstone::get_prop_bool(world::get_block_dim(w, world::DIM_OVERWORLD, 30, 140, 10), "powered"));
+    assert(!redstone::get_prop_bool(world::get_block_dim(w, world::DIM_OVERWORLD, 31, 140, 10), "powered"));
+
+    var rel_dim: redstone::ReleasedPlate[>..] = [];
+    redstone::drain_released_plates_dim(rel_dim);
+    assert(rel_dim.len == 2);
+    assert(rel_dim[0].dim == world::DIM_NETHER && rel_dim[1].dim == world::DIM_NETHER);
+    var rel_ow: redstone::BlockPos[>..] = [];
+    redstone::drain_released_plates(rel_ow);
+    assert(rel_ow.len == 0);
+
+    // 4. queue_pending_tnt_hit + drain_pending_tnt_ignitions ignite only Nether TNT & clear to AIR.
+    var stray_igns: redstone::TntIgnition[>..] = [];
+    redstone::drain_pending_tnt_ignitions(w, stray_igns);
+    world::set_block_dim(w, world::DIM_NETHER, 40, 140, 10, blocks::TNT);
+    world::set_block_dim(w, world::DIM_OVERWORLD, 40, 140, 10, blocks::TNT);
+    world::set_block_dim(w, world::DIM_NETHER, 41, 140, 10, rb);
+    redstone::queue_pending_tnt_hit(world::DIM_NETHER, 40, 140, 10);
+    redstone::queue_pending_tnt_hit(world::DIM_OVERWORLD, 40, 140, 10);
+
+    var igns: redstone::TntIgnition[>..] = [];
+    redstone::drain_pending_tnt_ignitions(w, igns);
+    assert(igns.len == 1);
+    assert(igns[0].ignited && igns[0].dim == world::DIM_NETHER && igns[0].x == 40 && igns[0].y == 140 && igns[0].z == 10);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 40, 140, 10) == blocks::AIR);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 40, 140, 10) == blocks::TNT);
+}
+
+fn test_wave85a_parity() {
+    var ds = drops::Store {};
+    let st3 = item::ItemStack { item_id: item::ITEM_DIAMOND, count: 3 };
+    let st4 = item::ItemStack { item_id: item::ITEM_DIAMOND, count: 4 };
+
+    // 1. spawn_dim keeps identical drops at identical coords separate across dimensions (no cross-dim merge).
+    let id_ne = drops::spawn_dim(ds, world::DIM_NETHER, 10.5, 140.0, 10.5, st3);
+    let id_ow = drops::spawn_dim(ds, world::DIM_OVERWORLD, 10.5, 140.0, 10.5, st3);
+    assert(id_ne != 0 && id_ow != 0 && id_ne != id_ow);
+    let idx_ne = drops::find_drop(ds, id_ne);
+    let idx_ow = drops::find_drop(ds, id_ow);
+    assert(idx_ne >= 0 && idx_ow >= 0 && idx_ne != idx_ow);
+    assert(ds.items[idx_ne].dim == world::DIM_NETHER && ds.items[idx_ne].stack.count == 3);
+    assert(ds.items[idx_ow].dim == world::DIM_OVERWORLD && ds.items[idx_ow].stack.count == 3);
+
+    // 2. Spawning a second compatible drop in Nether merges into Nether only, leaving Overworld untouched.
+    let id_ne2 = drops::spawn_dim(ds, world::DIM_NETHER, 10.5, 140.0, 10.5, st4);
+    assert(id_ne2 == id_ne);
+    assert(ds.items[drops::find_drop(ds, id_ne)].stack.count == 7);
+    assert(ds.items[drops::find_drop(ds, id_ow)].stack.count == 3);
+
+    // 3. find_pickup_index_dim isolates pickup candidates by dimension.
+    ds.items[drops::find_drop(ds, id_ne)].pickup_delay = 0;
+    ds.items[drops::find_drop(ds, id_ow)].pickup_delay = 0;
+    assert(drops::find_pickup_index_dim(ds, world::DIM_NETHER, 10.5, 140.0, 10.5) == drops::find_drop(ds, id_ne));
+    assert(drops::find_pickup_index_dim(ds, world::DIM_OVERWORLD, 10.5, 140.0, 10.5) == drops::find_drop(ds, id_ow));
+    assert(drops::find_pickup_index_dim(ds, world::DIM_END, 10.5, 140.0, 10.5) == -1);
+
+    // 4. spawn_xp_dim & tick_orbs_for_player_dim keep XP orb merging and pickup isolated per dimension.
+    let orb_ne = drops::spawn_xp_dim(ds, world::DIM_NETHER, 5, 20.5, 140.5, 20.5);
+    let orb_ow = drops::spawn_xp_dim(ds, world::DIM_OVERWORLD, 9, 20.5, 140.5, 20.5);
+    assert(orb_ne != 0 && orb_ow != 0 && orb_ne != orb_ow);
+    let oidx_ne = drops::find_orb(ds, orb_ne);
+    let oidx_ow = drops::find_orb(ds, orb_ow);
+    assert(oidx_ne >= 0 && oidx_ow >= 0 && oidx_ne != oidx_ow);
+    assert(ds.orbs[oidx_ne].dim == world::DIM_NETHER && ds.orbs[oidx_ne].experience == 5);
+    assert(ds.orbs[oidx_ow].dim == world::DIM_OVERWORLD && ds.orbs[oidx_ow].experience == 9);
+
+    let orb_ne2 = drops::spawn_xp_dim(ds, world::DIM_NETHER, 6, 20.5, 140.5, 20.5);
+    assert(orb_ne2 == orb_ne);
+    assert(ds.orbs[drops::find_orb(ds, orb_ne)].experience == 11);
+    assert(ds.orbs[drops::find_orb(ds, orb_ow)].experience == 9);
+
+    ds.orbs[drops::find_orb(ds, orb_ne)].pickup_delay = 0;
+    ds.orbs[drops::find_orb(ds, orb_ow)].pickup_delay = 0;
+    assert(drops::tick_orbs_for_player_dim(ds, world::DIM_END, 20.5, 140.0, 20.5) == 0);
+    assert(drops::tick_orbs_for_player_dim(ds, world::DIM_NETHER, 20.5, 140.0, 20.5) == 11);
+    assert(drops::find_orb(ds, orb_ne) == -1);
+    assert(drops::find_orb(ds, orb_ow) >= 0);
+    assert(drops::tick_orbs_for_player_dim(ds, world::DIM_NETHER, 20.5, 140.0, 20.5) == 0);
+    assert(drops::tick_orbs_for_player_dim(ds, world::DIM_OVERWORLD, 20.5, 140.0, 20.5) == 9);
+    assert(drops::find_orb(ds, orb_ow) == -1);
 }

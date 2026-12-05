@@ -157,7 +157,7 @@ fn scatter_vel(id: i64) -> f64, f64 {
 }
 
 // Spawn a broken-block or loot drop with vanilla upward scatter pop and nearby stack merging.
-fn spawn(s: Store&, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
+fn spawn_dim(s: Store&, dim: i32, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
     if item::is_empty(stack) { return 0; }
     let max_st = item::props(stack.item_id).max_stack;
     var rem:       i32 = stack.count;
@@ -165,7 +165,7 @@ fn spawn(s: Store&, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
 
     // Try merging into nearby compatible drops (supporting partial fills across stacks).
     for &d in s.items {
-        if !d.alive || d.stack.item_id != stack.item_id || d.stack.durability != stack.durability || d.stack.potion_id != stack.potion_id { continue; }
+        if !d.alive || d.dim != dim || d.stack.item_id != stack.item_id || d.stack.durability != stack.durability || d.stack.potion_id != stack.potion_id { continue; }
         let dx = d.x - x;
         let dy = d.y - y;
         let dz = d.z - z;
@@ -197,12 +197,17 @@ fn spawn(s: Store&, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
         vz:           vz,
         stack:        out_stack,
         pickup_delay: DEFAULT_PICKUP_DELAY,
+        dim:          dim,
     });
     if merged_id != 0 && rem == 0 { return merged_id; }
     return id;
 }
 
-fn spawn_with_vel(s: Store&, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, stack: item::ItemStack, delay: i32) -> i64 {
+fn spawn(s: Store&, x: f64, y: f64, z: f64, stack: item::ItemStack) -> i64 {
+    return spawn_dim(s, 0, x, y, z, stack);
+}
+
+fn spawn_with_vel_dim(s: Store&, dim: i32, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, stack: item::ItemStack, delay: i32) -> i64 {
     if item::is_empty(stack) { return 0; }
     let id = s.next_id;
     s.next_id++;
@@ -216,14 +221,20 @@ fn spawn_with_vel(s: Store&, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, 
         vz:           vz,
         stack:        stack,
         pickup_delay: delay,
+        dim:          dim,
     });
     return id;
 }
 
+fn spawn_with_vel(s: Store&, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, stack: item::ItemStack, delay: i32) -> i64 {
+    return spawn_with_vel_dim(s, 0, x, y, z, vx, vy, vz, stack, delay);
+}
+
 // Player-thrown drop (Q / Ctrl+Q): vanilla 3D look-vector throw arc (0.3 b/t + 0.1 upward)
 // and 40-tick (2.0s) pickup delay so the thrower does not immediately re-collect it.
-fn spawn_from_player(
+fn spawn_from_player_dim(
     s:         Store&,
+    dim:       i32,
     x:         f64,
     y:         f64,
     z:         f64,
@@ -241,14 +252,26 @@ fn spawn_from_player(
     let throw_x = -sin_yaw * cos_pitch * 0.3;
     let throw_y = -sin_pitch * 0.3 + 0.1;
     let throw_z = cos_yaw * cos_pitch * 0.3;
-    return spawn_with_vel(s, x, y, z, throw_x, throw_y, throw_z, stack, PLAYER_THROW_DELAY);
+    return spawn_with_vel_dim(s, dim, x, y, z, throw_x, throw_y, throw_z, stack, PLAYER_THROW_DELAY);
+}
+
+fn spawn_from_player(
+    s:         Store&,
+    x:         f64,
+    y:         f64,
+    z:         f64,
+    pitch_deg: f64,
+    yaw_deg:   f64,
+    stack:     item::ItemStack,
+) -> i64 {
+    return spawn_from_player_dim(s, 0, x, y, z, pitch_deg, yaw_deg, stack);
 }
 
 // Spawn an experience orb with vanilla scatter velocity, merging into nearby orbs.
-fn spawn_xp(s: Store&, amount: i32, x: f64, y: f64, z: f64) -> i64 {
+fn spawn_xp_dim(s: Store&, dim: i32, amount: i32, x: f64, y: f64, z: f64) -> i64 {
     if amount <= 0 { return 0; }
     for &o in s.orbs {
-        if !o.alive { continue; }
+        if !o.alive || o.dim != dim { continue; }
         let dx = o.x - x;
         let dy = o.y - y;
         let dz = o.z - z;
@@ -271,13 +294,18 @@ fn spawn_xp(s: Store&, amount: i32, x: f64, y: f64, z: f64) -> i64 {
         vy:           0.2,
         vz:           vz,
         pickup_delay: DEFAULT_PICKUP_DELAY,
+        dim:          dim,
     });
     return id;
 }
 
+fn spawn_xp(s: Store&, amount: i32, x: f64, y: f64, z: f64) -> i64 {
+    return spawn_xp_dim(s, 0, amount, x, y, z);
+}
+
 // Spawn vanilla-split experience orbs (using experience::split_into_orbs) without merging them together.
 // Returns the number of orbs spawned.
-fn spawn_xp_split(s: Store&, total_xp: i32, x: f64, y: f64, z: f64) -> i32 {
+fn spawn_xp_split_dim(s: Store&, dim: i32, total_xp: i32, x: f64, y: f64, z: f64) -> i32 {
     if total_xp <= 0 { return 0; }
     let sizes = experience::split_into_orbs(total_xp);
     var spawned: i32 = 0;
@@ -295,10 +323,15 @@ fn spawn_xp_split(s: Store&, total_xp: i32, x: f64, y: f64, z: f64) -> i32 {
             vy:           0.2,
             vz:           vz,
             pickup_delay: DEFAULT_PICKUP_DELAY,
+            dim:          dim,
         });
         spawned++;
     }
     return spawned;
+}
+
+fn spawn_xp_split(s: Store&, total_xp: i32, x: f64, y: f64, z: f64) -> i32 {
+    return spawn_xp_split_dim(s, 0, total_xp, x, y, z);
 }
 
 fn find_drop(s: Store&, id: i64) -> i64 {
