@@ -48,9 +48,19 @@ fn handle_play_player_action(
         broadcast_play_except(s, c.fd, sw_anim);
     }
     let cur_blk = world::get_block(w, bx, by, bz);
-    let instant_zero = !blocks::is_air_like(cur_blk) && blocks::hardness(cur_blk) == 0.0;
+    let blk_hardness = blocks::hardness(cur_blk);
+    let instant_zero = !blocks::is_air_like(cur_blk) && blk_hardness == 0.0;
     if status == 3 || (status == 0 && (p.gamemode == 1 || instant_zero)) {
-        if !blocks::is_air_like(cur_blk) && (p.gamemode == 1 || cur_blk != blocks::BEDROCK) {
+        if !blocks::is_air_like(cur_blk) {
+            // Adventure (2) and Spectator (3) cannot break blocks; non-Creative cannot break unbreakable blocks (hardness < 0.0).
+            let can_break_mode = p.gamemode == 1
+                || (p.gamemode != 2 && p.gamemode != 3 && blk_hardness >= 0.0 && cur_blk != blocks::BEDROCK);
+            if !can_break_mode {
+                var rb: u8[>..] = [];
+                java_packets::encode_block_update(rb, bx, by, bz, cur_blk);
+                send_conn(c, rb);
+                return;
+            }
             let reach_ok = anticheat::check_player_block_reach(
                 p.x,
                 p.y,
@@ -111,7 +121,7 @@ fn handle_play_player_action(
                 trigger_redstone_and_tnt(s, w, pmgr, bx, by, bz);
             }
             if randomticks::is_log_block(cur_blk) {
-                randomticks::notify_log_broken(w, world::DIM_OVERWORLD, bx, by, bz);
+                randomticks::notify_log_broken(w, p.dim, bx, by, bz);
             }
             if cur_blk == blocks::CHEST {
                 let cidx = container::find_chest(containers, bx, by, bz);
@@ -181,10 +191,16 @@ fn handle_play_player_action(
                         }
                     }
                     if xp > 0 {
+                        let prev_lvl = p.xp_state.level;
                         p.xp_state = experience::add_points(p.xp_state, xp);
                         let xs = p.xp_state;
                         var xpkt: u8[>..] = [];
                         java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
+                        if xs.level > prev_lvl {
+                            java_packets::encode_sound(xpkt, "minecraft:entity.player.levelup", 7, p.x, p.y, p.z, 0.75, 1.0, 0);
+                        } else {
+                            java_packets::encode_sound(xpkt, "minecraft:entity.experience_orb.pickup", 7, p.x, p.y, p.z, 0.2, 1.0, 0);
+                        }
                         send_conn(c, xpkt);
                     }
                 }

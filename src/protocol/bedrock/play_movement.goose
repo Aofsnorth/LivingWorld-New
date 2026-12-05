@@ -137,25 +137,28 @@ fn handle_player_auth_input(
         }
     }
 
-    let p0 = pmgr.players[pidx];
-    let ascending = (feet_y > p0.y + 0.02) || (p0.fall_distance == 0.0 && flag_start_jump);
+    let prev_x = pmgr.players[pidx].x;
+    let prev_y = pmgr.players[pidx].y;
+    let prev_z = pmgr.players[pidx].z;
+    let ascending = (feet_y > prev_y + 0.02) || (pmgr.players[pidx].fall_distance == 0.0 && flag_start_jump);
     let solid_below = is_solid_ground_at(w, ai.x, feet_y, ai.z);
-    let on_ground = !ascending && solid_below && (flag_vert_coll || feet_y <= p0.y + 0.02);
+    let on_ground = !ascending && solid_below && (flag_vert_coll || feet_y <= prev_y + 0.02);
 
     var move_dt = (tick_delta as f64) * 0.05;
-    if p0.last_move_ns > 0 && now_ns > p0.last_move_ns {
-        let real_dt = ((now_ns - p0.last_move_ns) as f64) / 1000000000.0;
+    let last_move_ns = pmgr.players[pidx].last_move_ns;
+    if last_move_ns > 0 && now_ns > last_move_ns {
+        let real_dt = ((now_ns - last_move_ns) as f64) / 1000000000.0;
         if real_dt > move_dt { move_dt = real_dt; }
     }
-    let ac_exempt = p0.gamemode == 1 || p0.gamemode == 3 || p0.ac_profile.exempt;
-    let ac_sprinting = flag_sprint || flag_sprint_down || p0.sprinting;
-    let ac_grounded = p0.on_ground && on_ground && !flag_jump_input;
+    let ac_exempt = pmgr.players[pidx].gamemode == 1 || pmgr.players[pidx].gamemode == 3 || pmgr.players[pidx].ac_profile.exempt;
+    let ac_sprinting = flag_sprint || flag_sprint_down || pmgr.players[pidx].sprinting;
+    let ac_grounded = pmgr.players[pidx].on_ground && on_ground && !flag_jump_input;
     let ac_mult = player::movement_anticheat_mult(pmgr.players[pidx], w);
     if !just_acked_tp && !anticheat::check_player_move_dt(
-        p0.username,
-        p0.x,
-        p0.y,
-        p0.z,
+        pmgr.players[pidx].username,
+        prev_x,
+        prev_y,
+        prev_z,
         ai.x,
         feet_y,
         ai.z,
@@ -167,16 +170,16 @@ fn handle_player_auth_input(
         move_dt,
         ac_mult,
     ) {
-        player::mark_server_teleport(pmgr.players[pidx], p0.x, p0.y, p0.z, 600000000);
+        player::mark_server_teleport(pmgr.players[pidx], prev_x, prev_y, prev_z, 600000000);
         g_bmv_pkt.clear();
         bedrock_packets::encode_move_player_teleport(
             g_bmv_pkt,
-            p0.entity_id as! u64,
-            p0.x as f32,
-            (p0.y + 1.62) as f32,
-            p0.z as f32,
-            p0.pitch,
-            p0.yaw,
+            pmgr.players[pidx].entity_id as! u64,
+            prev_x as f32,
+            (prev_y + 1.62) as f32,
+            prev_z as f32,
+            pmgr.players[pidx].pitch,
+            pmgr.players[pidx].yaw,
         );
         send_reliable(s, peer_idx, g_bmv_pkt);
         return;
@@ -190,8 +193,8 @@ fn handle_player_auth_input(
     pmgr.players[pidx].yaw = ai.yaw;
     pmgr.players[pidx].pitch = ai.pitch;
     let fdmg = player::update_movement_in_world(pmgr.players[pidx], w, ai.x, feet_y, ai.z, on_ground);
-    check_bedrock_pressure_plate(s, pidx, p0.x, p0.y, p0.z, ai.x, feet_y, ai.z, w, pmgr);
-    check_bedrock_big_dripleaf(s, pidx, p0.x, p0.y, p0.z, ai.x, feet_y, ai.z, w, pmgr);
+    check_bedrock_pressure_plate(s, pidx, prev_x, prev_y, prev_z, ai.x, feet_y, ai.z, w, pmgr);
+    check_bedrock_big_dripleaf(s, pidx, prev_x, prev_y, prev_z, ai.x, feet_y, ai.z, w, pmgr);
     if fdmg > 0.0 {
         sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, false, true);
         g_bmv_pkt.clear();
@@ -207,21 +210,20 @@ fn handle_player_auth_input(
         pmgr.players[pidx].swimming = new_swim;
         pmgr.players[pidx].meta_dirty = true;
         g_bmv_pkt.clear();
-        let p = pmgr.players[pidx];
         bedrock_packets::encode_set_actor_data_player(
             g_bmv_pkt,
-            p.entity_id as! u64,
-            p.air_supply,
-            p.breathing,
-            p.sneaking,
-            p.sprinting,
-            p.swimming,
-            p.on_fire,
+            pmgr.players[pidx].entity_id as! u64,
+            pmgr.players[pidx].air_supply,
+            pmgr.players[pidx].breathing,
+            pmgr.players[pidx].sneaking,
+            pmgr.players[pidx].sprinting,
+            pmgr.players[pidx].swimming,
+            pmgr.players[pidx].on_fire,
             w.age as! u64,
         );
         broadcast_game_packet_except(s, peer_idx, g_bmv_pkt);
     }
-    if player::advance_step_distance(pmgr.players[pidx], p0.x, p0.z, ai.x, ai.z, on_ground) {
+    if player::advance_step_distance(pmgr.players[pidx], prev_x, prev_z, ai.x, ai.z, on_ground) {
         let step_blk = player::step_block_under_feet(w, ai.x, feet_y, ai.z);
         if step_blk != blocks::AIR {
             g_bmv_str.clear();
@@ -389,15 +391,14 @@ fn handle_bedrock_respawn(
     sync_player_held_equipment(s, pmgr.players[pidx].entity_id, pmgr.players[pidx]);
 
     // Re-spawn player entity for other online Bedrock players
-    let rp = pmgr.players[pidx];
-    let p_uuid = if s.peers[peer_idx].has_client_uuid { s.peers[peer_idx].client_uuid } else { rp.uuid };
+    let p_uuid = if s.peers[peer_idx].has_client_uuid { s.peers[peer_idx].client_uuid } else { pmgr.players[pidx].uuid };
     var rem: u8[>..] = [];
-    bedrock_packets::encode_remove_actor(rem, rp.entity_id);
+    bedrock_packets::encode_remove_actor(rem, pmgr.players[pidx].entity_id);
     broadcast_game_packet_except(s, peer_idx, rem);
     var addp: u8[>..] = [];
-    bedrock_packets::encode_add_player(addp, p_uuid, rp.username, rp.entity_id, rx as f32, ry as f32, rz as f32, rp.pitch, rp.yaw, rp.gamemode);
+    bedrock_packets::encode_add_player(addp, p_uuid, pmgr.players[pidx].username, pmgr.players[pidx].entity_id, rx as f32, ry as f32, rz as f32, pmgr.players[pidx].pitch, pmgr.players[pidx].yaw, pmgr.players[pidx].gamemode);
     broadcast_game_packet_except(s, peer_idx, addp);
     var ad: u8[>..] = [];
-    bedrock_packets::encode_set_actor_data_player(ad, eid, rp.air_supply, rp.breathing, rp.sneaking, rp.sprinting, rp.swimming, rp.on_fire, w.age as! u64);
+    bedrock_packets::encode_set_actor_data_player(ad, eid, pmgr.players[pidx].air_supply, pmgr.players[pidx].breathing, pmgr.players[pidx].sneaking, pmgr.players[pidx].sprinting, pmgr.players[pidx].swimming, pmgr.players[pidx].on_fire, w.age as! u64);
     broadcast_game_packet_except(s, peer_idx, ad);
 }

@@ -24,6 +24,50 @@ import protocol.java.play_world_items;
 
 var g_combat_pkt: u8[>..] = [];
 
+fn apply_melee_weapon_wear(s: Server&, c: JavaConn&, p: player::Player&, atk_slot: i64) {
+    if p.gamemode == GM_CREATIVE || p.gamemode == GM_SPECTATOR { return; }
+    if atk_slot < 0 || atk_slot >= player::HOTBAR_SIZE { return; }
+    let held = p.inventory[atk_slot];
+    if item::is_empty(held) || item::max_durability(held.item_id) <= 0 { return; }
+    let tk = item::props(held.item_id).tool_kind;
+    var wear: u16 = match tk {
+        Sword => 1,
+        Axe => 2,
+        Pickaxe => 2,
+        Shovel => 2,
+        _ => 0,
+    };
+    if wear == 0 {
+        if item::is_hoe(held.item_id) {
+            wear = 2;
+        } else if held.item_id == item::id_by_name("minecraft:mace")
+            || held.item_id == item::id_by_name("minecraft:trident") {
+            wear = 1;
+        }
+    }
+    if wear == 0 { return; }
+    let broke = item::damage_tool(p.inventory[atk_slot], wear);
+    c.state_id++;
+    var spkt: u8[>..] = [];
+    java_packets::encode_set_container_slot_stack(
+        spkt,
+        0,
+        c.state_id,
+        (36 + atk_slot) as i16,
+        p.inventory[atk_slot],
+    );
+    send_conn(c, spkt);
+    if broke {
+        p.attack_ticks = 0;
+        var bsnd: u8[>..] = [];
+        java_packets::encode_sound(bsnd, "minecraft:entity.item.break", SOUND_CAT_PLAYERS, p.x, p.y + 1.0, p.z, 0.8, 0.9, 0);
+        broadcast_play(s, bsnd);
+        var beq: u8[>..] = [];
+        java_packets::encode_set_equipment(beq, p.entity_id, 0, item::empty_stack());
+        broadcast_play_except(s, c.fd, beq);
+    }
+}
+
 fn can_java_crit_hit(p: player::Player&, w: world::World&, cd_strength: f64) -> bool {
     if !combat::is_bedrock_mechanics() && cd_strength <= combat::ATTACK_COOLDOWN_CRIT_THRESHOLD {
         return false;
@@ -154,10 +198,11 @@ fn handle_java_attack(
             pmgr.players[c.player_idx].meta_dirty = true;
         }
         let _, dealt, killed = mob::damage_mob_by_attacker(mobs, midx, p_atk.entity_id, final_dmg as f32, kb.x, kb.z);
-        let is_knockback = p_atk.sprinting && cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD;
-        let is_sweep = dealt && combat::is_sweep_attack(held_id, cd_strength, p_atk.on_ground, is_crit, p_atk.sprinting);
+        let is_knockback = atk_sprinting && cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD;
+        let is_sweep = dealt && combat::is_sweep_attack(held_id, cd_strength, atk_on_ground, is_crit, atk_sprinting);
         broadcast_player_attack_sound(s, pmgr, c.player_idx, dealt, is_crit, is_knockback, is_sweep, cd_strength);
         if dealt {
+            apply_melee_weapon_wear(s, c, pmgr.players[c.player_idx], atk_slot);
             var hurt: u8[>..] = [];
             java_packets::encode_hurt_animation(hurt, target_id, 0.0);
             if is_crit {
@@ -240,6 +285,7 @@ fn handle_java_attack(
                 let dealt, _ = player::apply_melee_damage(pmgr.players[ti], scaled_dmg, is_crit, held_id);
                 let is_knockback = atk_sprinting && cd_strength > combat::ATTACK_COOLDOWN_CRIT_THRESHOLD;
                 if dealt > 0.0 {
+                    apply_melee_weapon_wear(s, c, pmgr.players[pidx], atk_slot);
                     let is_sweep = combat::is_sweep_attack(held_id, cd_strength, atk_on_ground, is_crit, atk_sprinting);
                     if pmgr.players[ti].edition == version::Edition.Java {
                         // Grounded non-sprint knockback uses the direction between the
@@ -353,8 +399,16 @@ fn handle_java_use_item(
         let always = item::always_edible(held.item_id);
         if pr.food_points > 0 && (p.hunger_state.food < 20 || always || p.gamemode == GM_CREATIVE) {
             hunger::eat(p.hunger_state, pr.food_points, pr.food_saturation);
-            if held.item_id == item::id_by_name("golden_apple") || held.item_id == item::id_by_name("enchanted_golden_apple") {
+            if held.item_id == item::id_by_name("minecraft:enchanted_golden_apple") {
+                // Vanilla Java 26.3 Enchanted Golden Apple: Regen II (20s), Resistance I (5m), Fire Res I (5m), Absorption IV (2m)
+                let _ = player::apply_effect(p, player::EFFECT_REGENERATION, 1, 400);
+                let _ = player::apply_effect(p, player::EFFECT_RESISTANCE, 0, 6000);
+                let _ = player::apply_effect(p, player::EFFECT_FIRE_RESISTANCE, 0, 6000);
+                let _ = player::apply_effect(p, player::EFFECT_ABSORPTION, 3, 2400);
+            } else if held.item_id == item::id_by_name("minecraft:golden_apple") {
+                // Vanilla Java 26.3 Golden Apple: Regen II (5s), Absorption I (2m)
                 let _ = player::apply_effect(p, player::EFFECT_REGENERATION, 1, 100);
+                let _ = player::apply_effect(p, player::EFFECT_ABSORPTION, 0, 2400);
             }
             if p.gamemode != GM_CREATIVE {
                 if p.inventory[slot].count <= 1 {
