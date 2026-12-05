@@ -86,6 +86,7 @@ fn test_advancements_128bit_and_wire_packets() {
     assert(jdelta[jdelta.len - 1] == 1); // show_advancements = true
 
     // ICR-W13-P09-03: CB_PLAY_UPDATE_ADVANCEMENTS incremental revoke packet wire layout
+    // Vanilla Java 26.3 sends removed=0 and an empty criteria progress map so tree nodes remain visible.
     var jrev: u8[>..] = [];
     java_packets::encode_update_advancements_revoke(jrev, 1, 0);
     let rlen, rn1, rok1 = codec::read_i32(jrev, 0);
@@ -99,14 +100,17 @@ fn test_advancements_128bit_and_wire_packets() {
     assert(rok3 && r_added == 0);
     rpos += rn3;
     let r_removed, rn4, rok4 = codec::read_i32(jrev, rpos);
-    assert(rok4 && r_removed == 1);
+    assert(rok4 && r_removed == 0);
     rpos += rn4;
-    let r_id, rn5, rok5 = codec::read_string(jrev, rpos, 128);
-    assert(rok5 && r_id == command::advancement_spec_at(0).id);
+    let r_prog, rn5, rok5 = codec::read_i32(jrev, rpos);
+    assert(rok5 && r_prog == 1);
     rpos += rn5;
-    let r_prog, rn6, rok6 = codec::read_i32(jrev, rpos);
-    assert(rok6 && r_prog == 0);
+    let r_id, rn6, rok6 = codec::read_string(jrev, rpos, 128);
+    assert(rok6 && r_id == command::advancement_spec_at(0).id);
     rpos += rn6;
+    let r_crit, rn7, rok7 = codec::read_i32(jrev, rpos);
+    assert(rok7 && r_crit == 0);
+    rpos += rn7;
     assert(rpos + 1 == jrev.len && jrev[rpos] == 0); // showAdvancements = false
 
     // Test Bedrock PK_TOAST_REQUEST (0xBA) wire encoding

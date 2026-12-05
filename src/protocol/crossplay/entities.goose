@@ -21,8 +21,14 @@ const TNT_FUSE_SYNC_THRESHOLD: i32 = 10;
 const TNT_FUSE_SYNC_INTERVAL:  i32 = 5;
 const JAVA_SOUND_CAT_BLOCKS:   i32 = 4;
 
-var g_sync_jmob_wire: u8[>..] = [];
-var g_sync_jsound:    u8[>..] = [];
+var g_sync_jmob_wire:     u8[>..] = [];
+var g_sync_bmob_type:     u8[>..] = [];
+var g_sync_bmob_pkt:      u8[>..] = [];
+var g_sync_jsound:        u8[>..] = [];
+var g_sync_bsound_pkt:    u8[>..] = [];
+var g_sync_jtnt_new_wire: u8[>..] = [];
+var g_sync_jtnt_wire:     u8[>..] = [];
+var g_sync_btnt_pkt:      u8[>..] = [];
 
 // Synchronize live mobs (spawn, teleport/head rotation, metadata transitions, despawn).
 fn sync_mobs(
@@ -49,17 +55,17 @@ fn sync_mobs(
                     java_packets::encode_wolf_anger_metadata(g_sync_jmob_wire, m.entity_id, true);
                 }
                 if has_bedrock {
-                    var btype: u8[>..] = [];
+                    g_sync_bmob_type.clear();
                     if m.vanilla_entity_id >= 0 {
-                        ensure_mc_prefix(mob::vanilla_entity_short_name(m.vanilla_entity_id), btype);
+                        ensure_mc_prefix(mob::vanilla_entity_short_name(m.vanilla_entity_id), g_sync_bmob_type);
                     } else {
-                        ensure_mc_prefix(mob::def_by_id(m.species).name, btype);
+                        ensure_mc_prefix(mob::def_by_id(m.species).name, g_sync_bmob_type);
                     }
-                    var bsp: u8[>..] = [];
+                    g_sync_bmob_pkt.clear();
                     bedrock_packets::encode_add_actor_mob(
-                        bsp,
+                        g_sync_bmob_pkt,
                         m.entity_id,
-                        btype,
+                        g_sync_bmob_type,
                         m.x as f32,
                         m.y as f32,
                         m.z as f32,
@@ -72,7 +78,7 @@ fn sync_mobs(
                         ignited,
                         angry,
                     );
-                    bedrock_proto::broadcast_game_packet(bsrv, bsp);
+                    bedrock_proto::broadcast_game_packet(bsrv, g_sync_bmob_pkt);
                 }
                 m.last_on_fire_net = on_fire;
                 m.last_ignited_net = ignited;
@@ -126,9 +132,9 @@ fn sync_mobs(
                     m.last_sync_head_yaw = m.head_yaw;
                 }
                 if has_bedrock && (pos_changed || rot_changed || head_changed) {
-                    var bmv: u8[>..] = [];
+                    g_sync_bmob_pkt.clear();
                     bedrock_packets::encode_move_actor_absolute_rot(
-                        bmv,
+                        g_sync_bmob_pkt,
                         m.entity_id as! u64,
                         m.x as f32,
                         m.y as f32,
@@ -138,7 +144,7 @@ fn sync_mobs(
                         m.head_yaw,
                         m.on_ground,
                     );
-                    bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                    bedrock_proto::broadcast_game_packet(bsrv, g_sync_bmob_pkt);
                 }
                 let on_fire = m.fire_ticks > 0;
                 let ignited = m.fuse_progress > 0;
@@ -152,13 +158,13 @@ fn sync_mobs(
                         java_packets::encode_wolf_anger_metadata(g_sync_jmob_wire, m.entity_id, angry);
                     }
                     if has_bedrock {
-                        var btype: u8[>..] = [];
-                        ensure_mc_prefix(mob::def_by_id(m.species).name, btype);
-                        var bmd: u8[>..] = [];
+                        g_sync_bmob_type.clear();
+                        ensure_mc_prefix(mob::def_by_id(m.species).name, g_sync_bmob_type);
+                        g_sync_bmob_pkt.clear();
                         bedrock_packets::encode_set_actor_data_mob(
-                            bmd,
+                            g_sync_bmob_pkt,
                             m.entity_id as! u64,
-                            btype,
+                            g_sync_bmob_type,
                             m.baby,
                             m.size,
                             on_fire,
@@ -166,7 +172,7 @@ fn sync_mobs(
                             m.ai_tick as! u64,
                             angry,
                         );
-                        bedrock_proto::broadcast_game_packet(bsrv, bmd);
+                        bedrock_proto::broadcast_game_packet(bsrv, g_sync_bmob_pkt);
                     }
                     m.last_on_fire_net = on_fire;
                     m.last_ignited_net = ignited;
@@ -183,9 +189,9 @@ fn sync_mobs(
                     java_packets::encode_mob_health_metadata(g_sync_jmob_wire, m.entity_id, 0.0);
                     java_packets::encode_entity_event(g_sync_jmob_wire, m.entity_id, java_packets::ENTITY_EVENT_DEATH);
                     if has_bedrock {
-                        var bdie: u8[>..] = [];
-                        bedrock_packets::encode_actor_event(bdie, m.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
-                        bedrock_proto::broadcast_game_packet(bsrv, bdie);
+                        g_sync_bmob_pkt.clear();
+                        bedrock_packets::encode_actor_event(g_sync_bmob_pkt, m.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
+                        bedrock_proto::broadcast_game_packet(bsrv, g_sync_bmob_pkt);
                     }
                     m.death_notified = true;
                 }
@@ -195,9 +201,9 @@ fn sync_mobs(
                 }
                 java_packets::encode_remove_entity(g_sync_jmob_wire, m.entity_id);
                 if has_bedrock {
-                    var brem: u8[>..] = [];
-                    bedrock_packets::encode_remove_actor(brem, m.entity_id);
-                    bedrock_proto::broadcast_game_packet(bsrv, brem);
+                    g_sync_bmob_pkt.clear();
+                    bedrock_packets::encode_remove_actor(g_sync_bmob_pkt, m.entity_id);
+                    bedrock_proto::broadcast_game_packet(bsrv, g_sync_bmob_pkt);
                 }
                 m.despawn_notified = true;
             }
@@ -246,9 +252,9 @@ fn publish_mob_sounds(
                 Fuse => "mob.warning",
                 _ => "ambient",
             };
-            var bpkt: u8[>..] = [];
+            g_sync_bsound_pkt.clear();
             bedrock_packets::encode_level_sound_event(
-                bpkt,
+                g_sync_bsound_pkt,
                 btype,
                 ev.x as f32,
                 ev.y as f32,
@@ -265,7 +271,7 @@ fn publish_mob_sounds(
                 let dy = viewer.y - ev.y;
                 let dz = viewer.z - ev.z;
                 if dx * dx + dy * dy + dz * dz < radius_sq {
-                    bedrock_proto::send_reliable(bsrv, pi, bpkt);
+                    bedrock_proto::send_reliable(bsrv, pi, g_sync_bsound_pkt);
                 }
             }
         }
@@ -282,35 +288,35 @@ fn sync_new_primed_tnt(
     bsrv:      bedrock_proto::Server&,
     tnt_store: combat_sim::PrimedTntStore&,
 ) {
-    var jwire: u8[>..] = [];
+    g_sync_jtnt_new_wire.clear();
     for &t in tnt_store.items {
         if !t.alive || t.spawned_net { continue; }
         // 1. Ignition fuse sound (entity.tnt.primed on Java, random.fuse + ignite on Bedrock)
-        java_packets::encode_sound(jwire, "minecraft:entity.tnt.primed", JAVA_SOUND_CAT_BLOCKS, t.x, t.y, t.z, 1.0, 1.0, 0);
+        java_packets::encode_sound(g_sync_jtnt_new_wire, "minecraft:entity.tnt.primed", JAVA_SOUND_CAT_BLOCKS, t.x, t.y, t.z, 1.0, 1.0, 0);
         // 2. Java AddEntity (minecraft:tnt) + SetEntityData (fuse_ticks) + SetEntityMotion
-        java_packets::encode_spawn_tnt(jwire, t.id, t.x, t.y, t.z, t.fuse_ticks);
-        java_packets::encode_set_entity_motion(jwire, t.id, t.vx, t.vy, t.vz);
+        java_packets::encode_spawn_tnt(g_sync_jtnt_new_wire, t.id, t.x, t.y, t.z, t.fuse_ticks);
+        java_packets::encode_set_entity_motion(g_sync_jtnt_new_wire, t.id, t.vx, t.vy, t.vz);
 
         // 3. Bedrock AddActor (minecraft:tnt, IGNITED + FuseTime) + ignition sound
-        var bsp: u8[>..] = [];
+        g_sync_btnt_pkt.clear();
         bedrock_packets::encode_add_actor_tnt(
-            bsp,
+            g_sync_btnt_pkt,
             t.id,
             t.x as f32,
             (t.y + BEDROCK_TNT_Y_OFFSET) as f32,
             t.z as f32,
             t.fuse_ticks,
         );
-        bedrock_proto::broadcast_game_packet(bsrv, bsp);
+        bedrock_proto::broadcast_game_packet(bsrv, g_sync_btnt_pkt);
 
-        var bsnd: u8[>..] = [];
-        bedrock_packets::encode_play_sound(bsnd, "random.fuse", t.x as f32, t.y as f32, t.z as f32, 1.0, 1.0);
-        bedrock_proto::broadcast_game_packet(bsrv, bsnd);
+        g_sync_btnt_pkt.clear();
+        bedrock_packets::encode_play_sound(g_sync_btnt_pkt, "random.fuse", t.x as f32, t.y as f32, t.z as f32, 1.0, 1.0);
+        bedrock_proto::broadcast_game_packet(bsrv, g_sync_btnt_pkt);
 
         t.spawned_net = true;
     }
-    if jwire.len > 0 {
-        java_proto::broadcast_play(jsrv, jwire);
+    if g_sync_jtnt_new_wire.len > 0 {
+        java_proto::broadcast_play(jsrv, g_sync_jtnt_new_wire);
     }
 }
 
@@ -323,19 +329,19 @@ fn sync_primed_tnt(
     tick:      u64,
 ) {
     sync_new_primed_tnt(jsrv, bsrv, tnt_store);
-    var jwire: u8[>..] = [];
+    g_sync_jtnt_wire.clear();
     for &t in tnt_store.items {
         if t.alive {
             // Java: position sync + velocity + periodic fuse metadata sync
-            java_packets::encode_entity_position_sync(jwire, t.id, t.x, t.y, t.z, 0.0, 0.0, t.on_ground);
-            java_packets::encode_set_entity_motion(jwire, t.id, t.vx, t.vy, t.vz);
+            java_packets::encode_entity_position_sync(g_sync_jtnt_wire, t.id, t.x, t.y, t.z, 0.0, 0.0, t.on_ground);
+            java_packets::encode_set_entity_motion(g_sync_jtnt_wire, t.id, t.vx, t.vy, t.vz);
             if t.fuse_ticks <= TNT_FUSE_SYNC_THRESHOLD || (t.fuse_ticks % TNT_FUSE_SYNC_INTERVAL) == 0 {
-                java_packets::encode_tnt_fuse_meta(jwire, t.id, t.fuse_ticks);
+                java_packets::encode_tnt_fuse_meta(g_sync_jtnt_wire, t.id, t.fuse_ticks);
             }
             // Bedrock: 20Hz MoveActorDelta (ticks=1) + SetActorData (FuseTime) for smooth flash animation
-            var bmv: u8[>..] = [];
+            g_sync_btnt_pkt.clear();
             bedrock_packets::encode_move_actor_delta_pos(
-                bmv,
+                g_sync_btnt_pkt,
                 t.id as! u64,
                 t.x as f32,
                 (t.y + BEDROCK_TNT_Y_OFFSET) as f32,
@@ -344,20 +350,20 @@ fn sync_primed_tnt(
                 false,
                 1,
             );
-            bedrock_proto::broadcast_game_packet(bsrv, bmv);
-            var bmd: u8[>..] = [];
-            bedrock_packets::encode_set_actor_data_tnt(bmd, t.id as! u64, t.fuse_ticks, tick);
-            bedrock_proto::broadcast_game_packet(bsrv, bmd);
+            bedrock_proto::broadcast_game_packet(bsrv, g_sync_btnt_pkt);
+            g_sync_btnt_pkt.clear();
+            bedrock_packets::encode_set_actor_data_tnt(g_sync_btnt_pkt, t.id as! u64, t.fuse_ticks, tick);
+            bedrock_proto::broadcast_game_packet(bsrv, g_sync_btnt_pkt);
         } else if t.spawned_net && !t.despawn_notified {
-            java_packets::encode_remove_entity(jwire, t.id);
-            var brem: u8[>..] = [];
-            bedrock_packets::encode_remove_actor(brem, t.id);
-            bedrock_proto::broadcast_game_packet(bsrv, brem);
+            java_packets::encode_remove_entity(g_sync_jtnt_wire, t.id);
+            g_sync_btnt_pkt.clear();
+            bedrock_packets::encode_remove_actor(g_sync_btnt_pkt, t.id);
+            bedrock_proto::broadcast_game_packet(bsrv, g_sync_btnt_pkt);
             t.despawn_notified = true;
         }
     }
-    if jwire.len > 0 {
-        java_proto::broadcast_play(jsrv, jwire);
+    if g_sync_jtnt_wire.len > 0 {
+        java_proto::broadcast_play(jsrv, g_sync_jtnt_wire);
     }
     combat_sim::compact_primed_tnt(tnt_store);
 }

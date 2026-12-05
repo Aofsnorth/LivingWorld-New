@@ -88,6 +88,32 @@ fn stat_add(store: StatStore&, username: const u8[:], raw_cat: const u8[:], raw_
     stat_set(store, username, raw_cat, raw_id, cur + delta);
 }
 
+// Returns a 128-bit mask of advancements that have at least one granted criterion row for `username`.
+fn adv_partial_progress_masks(store: AdvancementStore&, username: const u8[:]) -> u64, u64 {
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    for i in store.criteria.len {
+        let idx = store.criteria[i].adv_idx as i64;
+        if idx >= 0 && idx < ADV_COUNT && eq_ci(store.criteria[i].username, username) {
+            adv_or_bit(lo, hi, idx);
+        }
+    }
+    return lo, hi;
+}
+
+// Returns a bitmask of canonical criteria indices (0..adv_criterion_count-1) granted for (username, adv_idx).
+fn adv_criterion_bitmask(store: AdvancementStore&, username: const u8[:], adv_idx: i64) -> u32 {
+    let cnt = adv_criterion_count(adv_idx);
+    var mask: u32 = 0;
+    for ci in cnt {
+        if ci >= 32 { break; }
+        if adv_has_criterion(store, username, adv_idx, adv_criterion_name(adv_idx, ci)) {
+            mask = mask | ((1 as u32) << (ci as u32));
+        }
+    }
+    return mask;
+}
+
 // Comprehensive gameplay triggers (deterministic, zero-heap).
 fn trigger_inventory_changed(store: AdvancementStore&, username: const u8[:], raw_item: const u8[:]) -> i32 {
     let lc = lower_copy96(raw_item);
@@ -148,7 +174,11 @@ fn trigger_inventory_changed(store: AdvancementStore&, username: const u8[:], ra
     {
         // Vanilla Java 26.3: nether/netherite_armor requires all 4 netherite armor pieces.
         let had_before = adv_has(store, username, "minecraft:nether/netherite_armor");
-        let _ = adv_grant_criterion(store, username, 27, item_name);
+        let granted_crit = adv_grant_criterion(store, username, 27, item_name);
+        if granted_crit {
+            let pidx = ensure_adv_player(store, username);
+            store.players[pidx].trigger_count++;
+        }
         if !had_before && adv_has(store, username, "minecraft:nether/netherite_armor") {
             return 1;
         }

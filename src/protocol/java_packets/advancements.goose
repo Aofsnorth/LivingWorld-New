@@ -38,6 +38,31 @@ fn adv_write_icon_template(body: u8[>..]&, icon_item_id: u16) {
     codec::write_i32(body, 0); // removed components
 }
 
+fn adv_write_requirements(body: u8[>..]&, adv_idx: i64) {
+    let cnt = command::adv_criterion_count(adv_idx);
+    if cnt <= 0 {
+        codec::write_i32(body, 1);
+        codec::write_i32(body, 1);
+        codec::write_string(body, "completed");
+        return;
+    }
+    if command::adv_requires_all_criteria(adv_idx) {
+        // AND of all criteria: [[c0], [c1], ...]
+        codec::write_i32(body, cnt);
+        for ci in cnt {
+            codec::write_i32(body, 1);
+            codec::write_string(body, command::adv_criterion_name(adv_idx, ci));
+        }
+    } else {
+        // OR of any criterion: [[c0, c1, ...]]
+        codec::write_i32(body, 1);
+        codec::write_i32(body, cnt);
+        for ci in cnt {
+            codec::write_string(body, command::adv_criterion_name(adv_idx, ci));
+        }
+    }
+}
+
 fn adv_write_progress_entries(body: u8[>..]&, mask_lo: u64, mask_hi: u64, now_ms: i64) {
     var count: i32 = 0;
     for i in command::ADV_COUNT {
@@ -48,10 +73,55 @@ fn adv_write_progress_entries(body: u8[>..]&, mask_lo: u64, mask_hi: u64, now_ms
         if !adv_mask_has(mask_lo, mask_hi, i) { continue; }
         let sp = command::advancement_spec_at(i);
         codec::write_string(body, sp.id);
-        codec::write_i32(body, 1); // criteria map size = 1
-        codec::write_string(body, "done");
-        body.push(1); // criterion achieved = true
-        binary::write_i64be(body, now_ms);
+        let cnt = command::adv_criterion_count(i);
+        codec::write_i32(body, cnt); // criteria map size = all canonical criteria
+        for ci in cnt {
+            codec::write_string(body, command::adv_criterion_name(i, ci));
+            body.push(1); // criterion achieved = true
+            binary::write_i64be(body, now_ms);
+        }
+    }
+}
+
+fn adv_write_player_progress_entries(
+    body:     u8[>..]&,
+    store:    command::AdvancementStore&,
+    username: const u8[:],
+    mask_lo:  u64,
+    mask_hi:  u64,
+    now_ms:   i64,
+) {
+    let part_lo, part_hi = command::adv_partial_progress_masks(store, username);
+    let eff_lo = mask_lo | part_lo;
+    let eff_hi = mask_hi | part_hi;
+    var count: i32 = 0;
+    for i in command::ADV_COUNT {
+        if adv_mask_has(eff_lo, eff_hi, i) { count++; }
+    }
+    codec::write_i32(body, count);
+    for i in command::ADV_COUNT {
+        if !adv_mask_has(eff_lo, eff_hi, i) { continue; }
+        let sp = command::advancement_spec_at(i);
+        codec::write_string(body, sp.id);
+        let cnt = command::adv_criterion_count(i);
+        let crit_mask = command::adv_criterion_bitmask(store, username, i);
+        let in_mask = adv_mask_has(mask_lo, mask_hi, i);
+        var granted: i32 = 0;
+        for ci in cnt {
+            let bit = (1 as u32) << (ci as u32);
+            if (crit_mask & bit) != 0 || (in_mask && crit_mask == 0) {
+                granted++;
+            }
+        }
+        codec::write_i32(body, granted);
+        for ci in cnt {
+            let bit = (1 as u32) << (ci as u32);
+            if (crit_mask & bit) != 0 || (in_mask && crit_mask == 0) {
+                codec::write_string(body, command::adv_criterion_name(i, ci));
+                body.push(1); // criterion achieved = true
+                binary::write_i64be(body, now_ms);
+            }
+        }
     }
 }
 
@@ -90,10 +160,8 @@ fn encode_update_advancements_initial(out: u8[>..]&, mask_lo: u64, mask_hi: u64,
         if has_bg {
             codec::write_string(body, sp.background);
         }
-        // AdvancementRequirements: [[ "done" ]]
-        codec::write_i32(body, 1);
-        codec::write_i32(body, 1);
-        codec::write_string(body, "done");
+        // AdvancementRequirements: canonical Java 26.3 CNF criteria list
+        adv_write_requirements(body, i);
         // sendsTelemetryEvent = false
         body.push(0);
         // PositionedAdvancement trailing x, y floats (MC 26.3)
@@ -123,7 +191,9 @@ fn encode_update_advancements_delta(
     codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
 }
 
-// Clientbound UpdateAdvancements (Protocol 777 ID 133): incremental removal of revoked advancements.
+// Clientbound UpdateAdvancements (Protocol 777 ID 133): incremental progress reset for revoked advancements.
+// Sends updated (empty) criterion progress maps instead of `removed` IDs so advancement tree nodes
+// remain visible in the client UI (vanilla Java 26.3 parity).
 fn encode_update_advancements_revoke(out: u8[>..]&, revoke_lo: u64, revoke_hi: u64) {
     var count: i32 = 0;
     for i in command::ADV_COUNT {
@@ -133,14 +203,80 @@ fn encode_update_advancements_revoke(out: u8[>..]&, revoke_lo: u64, revoke_hi: u
     var body: u8[>..] = [];
     body.push(0); // shouldReset = false
     codec::write_i32(body, 0); // added count = 0
-    codec::write_i32(body, count); // removed count
+    codec::write_i32(body, 0); // removed count = 0 (never delete advancement tree nodes on revoke)
+    codec::write_i32(body, count); // progress count = revoked advancements
     for i in command::ADV_COUNT {
         if !adv_mask_has(revoke_lo, revoke_hi, i) { continue; }
         let sp = command::advancement_spec_at(i);
         codec::write_string(body, sp.id);
+        codec::write_i32(body, 0); // empty criteria progress map -> all criteria unachieved
     }
-    codec::write_i32(body, 0); // progress count = 0
     body.push(0); // showAdvancements = false (revokes never show toasts)
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
+}
+
+// Clientbound UpdateAdvancements (Protocol 777 ID 133): player-aware revoke packet sending remaining
+// partial criterion progress (or empty progress map when fully revoked) without deleting tree nodes.
+fn encode_update_advancements_revoke_for_player(
+    out:       u8[>..]&,
+    store:     command::AdvancementStore&,
+    username:  const u8[:],
+    revoke_lo: u64,
+    revoke_hi: u64,
+    now_ms:    i64,
+) {
+    var count: i32 = 0;
+    for i in command::ADV_COUNT {
+        if adv_mask_has(revoke_lo, revoke_hi, i) { count++; }
+    }
+    if count == 0 { return; }
+    var body: u8[>..] = [];
+    body.push(0); // shouldReset = false
+    codec::write_i32(body, 0); // added count = 0
+    codec::write_i32(body, 0); // removed count = 0 (never delete advancement tree nodes on revoke)
+    codec::write_i32(body, count); // progress count = revoked advancements
+    for i in command::ADV_COUNT {
+        if !adv_mask_has(revoke_lo, revoke_hi, i) { continue; }
+        let sp = command::advancement_spec_at(i);
+        codec::write_string(body, sp.id);
+        let cnt = command::adv_criterion_count(i);
+        let crit_mask = command::adv_criterion_bitmask(store, username, i);
+        var granted: i32 = 0;
+        for ci in cnt {
+            if (crit_mask & ((1 as u32) << (ci as u32))) != 0 {
+                granted++;
+            }
+        }
+        codec::write_i32(body, granted);
+        for ci in cnt {
+            if (crit_mask & ((1 as u32) << (ci as u32))) != 0 {
+                codec::write_string(body, command::adv_criterion_name(i, ci));
+                body.push(1); // criterion achieved = true
+                binary::write_i64be(body, now_ms);
+            }
+        }
+    }
+    body.push(0); // showAdvancements = false (revokes never show toasts)
+    codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
+}
+
+// Clientbound UpdateAdvancements (Protocol 777 ID 133): player-aware delta packet including partial
+// multi-criterion progress (e.g. 1/4..3/4 nether/netherite_armor).
+fn encode_update_advancements_delta_for_player(
+    out:        u8[>..]&,
+    store:      command::AdvancementStore&,
+    username:   const u8[:],
+    delta_lo:   u64,
+    delta_hi:   u64,
+    now_ms:     i64,
+    show_toast: bool,
+) {
+    var body: u8[>..] = [];
+    body.push(0); // shouldReset = false
+    codec::write_i32(body, 0); // added count = 0
+    codec::write_i32(body, 0); // removed count = 0
+    adv_write_player_progress_entries(body, store, username, delta_lo, delta_hi, now_ms);
+    body.push(if show_toast { 1 } else { 0 });
     codec::frame_java_packet(out, CB_PLAY_UPDATE_ADVANCEMENTS, body);
 }
 

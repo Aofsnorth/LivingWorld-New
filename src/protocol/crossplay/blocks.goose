@@ -16,6 +16,18 @@ const BEDROCK_FALLING_Y_OFFSET: f64 = 0.49;
 const CRACK_STAGE_CLEAR:        u8  = 10;
 const BEDROCK_CRACK_STAGE_STEP: i32 = 6553;
 const FURNACE_STATE_SPAN:       u16 = 7;
+const SMOKER_LIT:               u16 = 24111; // facing=north, lit=true (24111..24118: N/S/W/E x lit=true/false)
+const BLAST_FURNACE_LIT:        u16 = 24119; // facing=north, lit=true (24119..24126: N/S/W/E x lit=true/false)
+
+// Reusable non-aliasing scratch buffers for zero-allocation block & falling-block wire sync.
+var g_blk_update_bpkt:    u8[>..]                = [];
+var g_blk_relit:          world::DirtyChunk[>..] = [];
+var g_blk_crack_jpkt:     u8[>..]                = [];
+var g_blk_crack_bpkt:     u8[>..]                = [];
+var g_blk_new_fall_jwire: u8[>..]                = [];
+var g_blk_new_fall_bpkt:  u8[>..]                = [];
+var g_blk_fall_jwire:     u8[>..]                = [];
+var g_blk_fall_bpkt:      u8[>..]                = [];
 
 fn broadcast_block_change(
     jsrv:            java_proto::Server&,
@@ -26,20 +38,20 @@ fn broadcast_block_change(
     canonical_state: u16,
 ) {
     java_proto::broadcast_block_update(jsrv, x, y, z, canonical_state);
-    var bpkt: u8[>..] = [];
-    bedrock_packets::encode_update_block(bpkt, x, y, z, canonical_state);
-    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    g_blk_update_bpkt.clear();
+    bedrock_packets::encode_update_block(g_blk_update_bpkt, x, y, z, canonical_state);
+    bedrock_proto::broadcast_game_packet(bsrv, g_blk_update_bpkt);
 }
 
 // Drain relit chunks from Starlight 3x3 lighting and push refreshed chunks to Java clients
 // (bounded to 2 chunks/tick so cascading fluid/explosion relights never stall 20 Hz MSPT).
 fn sync_relit_chunks(jsrv: java_proto::Server&, w: world::World&) -> i32 {
-    var relit: world::DirtyChunk[>..] = [];
-    world::drain_relit_chunks_budgeted(w, relit, 2);
-    for dc in relit {
+    g_blk_relit.clear();
+    world::drain_relit_chunks_budgeted(w, g_blk_relit, 2);
+    for dc in g_blk_relit {
         java_proto::broadcast_chunk_update(jsrv, w, dc.cx, dc.cz);
     }
-    return relit.len as i32;
+    return g_blk_relit.len as i32;
 }
 
 fn broadcast_block_crack(
@@ -51,19 +63,19 @@ fn broadcast_block_crack(
     z:          i32,
     stage:      u8,
 ) {
-    var jpkt: u8[>..] = [];
-    java_packets::encode_block_destruction(jpkt, breaker_id, x, y, z, stage);
-    java_proto::broadcast_play(jsrv, jpkt);
+    g_blk_crack_jpkt.clear();
+    java_packets::encode_block_destruction(g_blk_crack_jpkt, breaker_id, x, y, z, stage);
+    java_proto::broadcast_play(jsrv, g_blk_crack_jpkt);
 
-    var bpkt: u8[>..] = [];
+    g_blk_crack_bpkt.clear();
     let ev_id: i32 = if stage >= CRACK_STAGE_CLEAR {
         bedrock_packets::LEVEL_EVENT_STOP_CRACK
     } else {
         bedrock_packets::LEVEL_EVENT_START_CRACK
     };
     let data: i32 = if stage >= CRACK_STAGE_CLEAR { 0 } else { (stage as i32 + 1) * BEDROCK_CRACK_STAGE_STEP };
-    bedrock_packets::encode_level_event(bpkt, ev_id, x, y, z, data);
-    bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+    bedrock_packets::encode_level_event(g_blk_crack_bpkt, ev_id, x, y, z, data);
+    bedrock_proto::broadcast_game_packet(bsrv, g_blk_crack_bpkt);
 }
 
 // Broadcast newly spawned FallingBlock entities (sand, gravel, concrete powder, anvil)
@@ -73,25 +85,25 @@ fn sync_new_falling_blocks(
     bsrv:   bedrock_proto::Server&,
     fstore: falling::Store&,
 ) {
-    var jwire: u8[>..] = [];
+    g_blk_new_fall_jwire.clear();
     for &fb in fstore.blocks {
         if !fb.alive || fb.spawned_net { continue; }
         let jstate = blockconv::canonical_to_java(fb.block_state);
-        java_packets::encode_spawn_falling_block(jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
-        var bpkt: u8[>..] = [];
+        java_packets::encode_spawn_falling_block(g_blk_new_fall_jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
+        g_blk_new_fall_bpkt.clear();
         bedrock_packets::encode_add_actor_falling_block(
-            bpkt,
+            g_blk_new_fall_bpkt,
             fb.id,
             fb.block_state,
             fb.x as f32,
             (fb.y + BEDROCK_FALLING_Y_OFFSET) as f32,
             fb.z as f32,
         );
-        bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+        bedrock_proto::broadcast_game_packet(bsrv, g_blk_new_fall_bpkt);
         fb.spawned_net = true;
     }
-    if jwire.len > 0 {
-        java_proto::broadcast_play(jsrv, jwire);
+    if g_blk_new_fall_jwire.len > 0 {
+        java_proto::broadcast_play(jsrv, g_blk_new_fall_jwire);
     }
 }
 
@@ -102,27 +114,27 @@ fn sync_falling_blocks(
     bsrv:   bedrock_proto::Server&,
     fstore: falling::Store&,
 ) {
-    var jwire: u8[>..] = [];
+    g_blk_fall_jwire.clear();
     for &fb in fstore.blocks {
         if fb.alive {
             if !fb.spawned_net {
                 let jstate = blockconv::canonical_to_java(fb.block_state);
-                java_packets::encode_spawn_falling_block(jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
-                var bpkt: u8[>..] = [];
+                java_packets::encode_spawn_falling_block(g_blk_fall_jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
+                g_blk_fall_bpkt.clear();
                 bedrock_packets::encode_add_actor_falling_block(
-                    bpkt,
+                    g_blk_fall_bpkt,
                     fb.id,
                     fb.block_state,
                     fb.x as f32,
                     (fb.y + BEDROCK_FALLING_Y_OFFSET) as f32,
                     fb.z as f32,
                 );
-                bedrock_proto::broadcast_game_packet(bsrv, bpkt);
+                bedrock_proto::broadcast_game_packet(bsrv, g_blk_fall_bpkt);
                 fb.spawned_net = true;
             } else {
-                var bmv: u8[>..] = [];
+                g_blk_fall_bpkt.clear();
                 bedrock_packets::encode_move_actor_delta_pos(
-                    bmv,
+                    g_blk_fall_bpkt,
                     fb.id as! u64,
                     fb.x as f32,
                     (fb.y + BEDROCK_FALLING_Y_OFFSET) as f32,
@@ -131,23 +143,38 @@ fn sync_falling_blocks(
                     false,
                     1,
                 );
-                bedrock_proto::broadcast_game_packet(bsrv, bmv);
+                bedrock_proto::broadcast_game_packet(bsrv, g_blk_fall_bpkt);
             }
         } else if fb.spawned_net && !fb.despawn_notified {
-            java_packets::encode_remove_entity(jwire, fb.id as i32);
-            var brem: u8[>..] = [];
-            bedrock_packets::encode_remove_actor(brem, fb.id);
-            bedrock_proto::broadcast_game_packet(bsrv, brem);
+            java_packets::encode_remove_entity(g_blk_fall_jwire, fb.id as i32);
+            g_blk_fall_bpkt.clear();
+            bedrock_packets::encode_remove_actor(g_blk_fall_bpkt, fb.id);
+            bedrock_proto::broadcast_game_packet(bsrv, g_blk_fall_bpkt);
             fb.despawn_notified = true;
         }
     }
-    if jwire.len > 0 {
-        java_proto::broadcast_play(jsrv, jwire);
+    if g_blk_fall_jwire.len > 0 {
+        java_proto::broadcast_play(jsrv, g_blk_fall_jwire);
     }
 }
 
-// Keep Furnace lit/unlit visual block states synchronized across both Java and Bedrock editions
-// while preserving horizontal facing (Java furnace states 6883..6890: N/S/W/E x lit=true/false).
+fn furnace_lit_base(cur: u16) -> u16 {
+    let furn_lit_base = blocks::FURNACE_LIT;
+    if cur >= furn_lit_base && cur <= furn_lit_base + FURNACE_STATE_SPAN {
+        return furn_lit_base;
+    }
+    if cur >= BLAST_FURNACE_LIT && cur <= BLAST_FURNACE_LIT + FURNACE_STATE_SPAN {
+        return BLAST_FURNACE_LIT;
+    }
+    if cur >= SMOKER_LIT && cur <= SMOKER_LIT + FURNACE_STATE_SPAN {
+        return SMOKER_LIT;
+    }
+    return 0;
+}
+
+// Keep Furnace, Blast Furnace, and Smoker lit/unlit visual block states synchronized across
+// both Java and Bedrock editions while preserving horizontal facing (N/S/W/E x lit=true/false:
+// furnace 6883..6890, smoker 24111..24118, blast_furnace 24119..24126).
 fn sync_furnace_block_states(
     containers: container::Store&,
     w:          world::World&,
@@ -155,13 +182,12 @@ fn sync_furnace_block_states(
     bsrv:       bedrock_proto::Server&,
 ) -> i32 {
     var transitions: i32 = 0;
-    let furn_lit_base = blocks::FURNACE_LIT;
-    let furn_max = furn_lit_base + FURNACE_STATE_SPAN;
     for f in containers.furnaces {
         if !f.active { continue; }
         let cur = world::get_block(w, f.x, f.y, f.z);
-        if cur < furn_lit_base || cur > furn_max { continue; }
-        let is_unlit = ((cur - furn_lit_base) & 1) == 1;
+        let lit_base = furnace_lit_base(cur);
+        if lit_base == 0 { continue; }
+        let is_unlit = ((cur - lit_base) & 1) == 1;
         if f.burn_ticks > 0 && is_unlit {
             let next_lit = cur - 1;
             world::set_block(w, f.x, f.y, f.z, next_lit);

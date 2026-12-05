@@ -35,6 +35,12 @@ const JAVA_EQUIP_HELMET:            u8  = 5;
 const BEDROCK_WINDOW_MAINHAND:      u8  = 0;
 const BEDROCK_WINDOW_OFFHAND:       u8  = 119;
 
+// Reusable non-aliasing scratch buffers for zero-allocation combat packet encoding.
+var g_combat_jpkt:       u8[>..] = [];
+var g_combat_bpkt:       u8[>..] = [];
+var g_combat_bdeath:     u8[>..] = [];
+var g_combat_bdeath_pkt: u8[>..] = [];
+
 fn armor_sig(p: player::Player&) -> u64 {
     let b: u64 = p.inventory[ARMOR_SLOT_BOOTS].item_id;
     let l: u64 = p.inventory[ARMOR_SLOT_LEGGINGS].item_id;
@@ -99,8 +105,8 @@ fn encode_combat_feedback_crossplay(
     }
 }
 
-// Consume a nonlethal contact hit once. The shared simulation supplies the
-// accepted damage; each adapter publishes its own feedback.
+// Consume a contact damage hit once (nonlethal or lethal). The shared simulation supplies
+// the accepted damage; each adapter publishes its own hurt/death feedback.
 fn sync_player_contact_damage(
     jsrv:  java_proto::Server&,
     bsrv:  bedrock_proto::Server&,
@@ -111,13 +117,18 @@ fn sync_player_contact_damage(
 ) {
     java_proto::sync_player_contact_damage(jsrv, pmgr, idx, cause);
     let p .= pmgr.players[idx];
-    var bhurt: u8[>..] = [];
-    bedrock_packets::encode_actor_event(bhurt, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-    bedrock_proto::broadcast_game_packet(bsrv, bhurt);
-    if p.edition == version::Edition.Bedrock {
-        if !p.alive || p.health <= 0.0 {
+    g_combat_bpkt.clear();
+    bedrock_packets::encode_actor_event(g_combat_bpkt, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
+    bedrock_proto::broadcast_game_packet(bsrv, g_combat_bpkt);
+    if !p.alive || p.health <= 0.0 {
+        g_combat_bdeath.clear();
+        bedrock_packets::encode_actor_event(g_combat_bdeath, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
+        bedrock_proto::broadcast_game_packet(bsrv, g_combat_bdeath);
+        if p.edition == version::Edition.Bedrock {
             send_bedrock_death_info(bsrv, p, cause);
         }
+    }
+    if p.edition == version::Edition.Bedrock {
         bedrock_proto::sync_player_vitals(bsrv, p, tick, false, true);
     }
     p.pending_hurt = false;
@@ -145,12 +156,12 @@ fn send_bedrock_death_info(bsrv: bedrock_proto::Server&, p: player::Player&, cau
         for i in mlen { msg_buf.push(p.pending_death_msg[i]); }
         msg_list.push(msg_buf);
     }
-    var bdeath: u8[>..] = [];
-    bedrock_packets::encode_death_info(bdeath, attack_name, msg_list);
+    g_combat_bdeath_pkt.clear();
+    bedrock_packets::encode_death_info(g_combat_bdeath_pkt, attack_name, msg_list);
     for bi in bsrv.peers.len {
         if !bsrv.peers[bi].active || !bsrv.peers[bi].spawned { continue; }
         if bsrv.peers[bi].entity_id == p.entity_id {
-            bedrock_proto::send_reliable(bsrv, bi, bdeath);
+            bedrock_proto::send_reliable(bsrv, bi, g_combat_bdeath_pkt);
             return;
         }
     }
@@ -167,54 +178,54 @@ fn sync_player_combat(
         if !p.online { continue; }
         if !p.pending_kb && !p.pending_hurt && !p.pending_crit && !p.pending_shield_block { continue; }
         if p.pending_hurt {
-            var jhurt: u8[>..] = [];
-            java_packets::encode_hurt_animation(jhurt, p.entity_id, p.pending_hurt_yaw);
-            java_proto::broadcast_play(jsrv, jhurt);
-            var bhurt: u8[>..] = [];
-            bedrock_packets::encode_actor_event(bhurt, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-            bedrock_proto::broadcast_game_packet(bsrv, bhurt);
+            g_combat_jpkt.clear();
+            java_packets::encode_hurt_animation(g_combat_jpkt, p.entity_id, p.pending_hurt_yaw);
+            java_proto::broadcast_play(jsrv, g_combat_jpkt);
+            g_combat_bpkt.clear();
+            bedrock_packets::encode_actor_event(g_combat_bpkt, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
+            bedrock_proto::broadcast_game_packet(bsrv, g_combat_bpkt);
             if !p.alive || p.health <= 0.0 {
-                var jdie: u8[>..] = [];
-                java_packets::encode_entity_event(jdie, p.entity_id, java_packets::ENTITY_EVENT_DEATH);
-                java_proto::broadcast_play(jsrv, jdie);
-                var bdie: u8[>..] = [];
-                bedrock_packets::encode_actor_event(bdie, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
-                bedrock_proto::broadcast_game_packet(bsrv, bdie);
+                g_combat_jpkt.clear();
+                java_packets::encode_entity_event(g_combat_jpkt, p.entity_id, java_packets::ENTITY_EVENT_DEATH);
+                java_proto::broadcast_play(jsrv, g_combat_jpkt);
+                g_combat_bdeath.clear();
+                bedrock_packets::encode_actor_event(g_combat_bdeath, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
+                bedrock_proto::broadcast_game_packet(bsrv, g_combat_bdeath);
                 if p.edition == version::Edition.Bedrock {
                     send_bedrock_death_info(bsrv, p, p.last_damage_cause);
                 }
             }
         }
         if p.pending_crit {
-            var jcrit: u8[>..] = [];
-            java_packets::encode_animate_effect(jcrit, p.entity_id, JAVA_ANIMATE_CRIT);
-            java_proto::broadcast_play(jsrv, jcrit);
-            var bcrit: u8[>..] = [];
-            bedrock_packets::encode_animate(bcrit, BEDROCK_ANIMATE_CRIT, p.entity_id as! u64, "");
-            bedrock_proto::broadcast_game_packet(bsrv, bcrit);
+            g_combat_jpkt.clear();
+            java_packets::encode_animate_effect(g_combat_jpkt, p.entity_id, JAVA_ANIMATE_CRIT);
+            java_proto::broadcast_play(jsrv, g_combat_jpkt);
+            g_combat_bpkt.clear();
+            bedrock_packets::encode_animate(g_combat_bpkt, BEDROCK_ANIMATE_CRIT, p.entity_id as! u64, "");
+            bedrock_proto::broadcast_game_packet(bsrv, g_combat_bpkt);
         }
         if p.pending_shield_block {
-            var jblk: u8[>..] = [];
-            java_packets::encode_entity_event(jblk, p.entity_id, JAVA_ENTITY_EVENT_SHIELD_BLK);
-            java_proto::broadcast_play(jsrv, jblk);
-            var bblk: u8[>..] = [];
-            bedrock_packets::encode_play_sound(bblk, "item.shield.block", p.x as f32, p.y as f32, p.z as f32, 1.0, 1.0);
-            bedrock_proto::broadcast_game_packet(bsrv, bblk);
+            g_combat_jpkt.clear();
+            java_packets::encode_entity_event(g_combat_jpkt, p.entity_id, JAVA_ENTITY_EVENT_SHIELD_BLK);
+            java_proto::broadcast_play(jsrv, g_combat_jpkt);
+            g_combat_bpkt.clear();
+            bedrock_packets::encode_play_sound(g_combat_bpkt, "item.shield.block", p.x as f32, p.y as f32, p.z as f32, 1.0, 1.0);
+            bedrock_proto::broadcast_game_packet(bsrv, g_combat_bpkt);
         }
         if p.pending_kb {
-            var jkb: u8[>..] = [];
-            java_packets::encode_set_entity_motion(jkb, p.entity_id, p.pending_kb_x, p.pending_kb_y, p.pending_kb_z);
-            java_proto::broadcast_play(jsrv, jkb);
-            var bkb: u8[>..] = [];
+            g_combat_jpkt.clear();
+            java_packets::encode_set_entity_motion(g_combat_jpkt, p.entity_id, p.pending_kb_x, p.pending_kb_y, p.pending_kb_z);
+            java_proto::broadcast_play(jsrv, g_combat_jpkt);
+            g_combat_bpkt.clear();
             bedrock_packets::encode_set_actor_motion(
-                bkb,
+                g_combat_bpkt,
                 p.entity_id as! u64,
                 p.pending_kb_x as f32,
                 p.pending_kb_y as f32,
                 p.pending_kb_z as f32,
                 tick,
             );
-            bedrock_proto::broadcast_game_packet(bsrv, bkb);
+            bedrock_proto::broadcast_game_packet(bsrv, g_combat_bpkt);
         }
         if p.pending_hurt {
             match p.edition {
