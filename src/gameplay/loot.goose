@@ -36,9 +36,84 @@ const LOOT_BPS_SCALE:        i32 = 10000;
 const GRAVEL_FLINT_BASE_BPS: i32 = 1000;
 
 // Hoisted non-aliasing scratch buffers to avoid per-block-break and per-mob-kill heap allocations.
-var g_block_name_buf:    u8[>..]              = [];
 var g_single_drop_buf:   item::ItemStack[>..] = [];
 var g_mob_raw_drops_buf: item::ItemStack[>..] = [];
+
+// Lazily cached item and block default-state IDs to avoid repeated per-drop / per-kill string lookups.
+var g_loot_ids_init:              bool = false;
+var g_item_snow_block:            u16  = 0;
+var g_item_snow:                  u16  = 0;
+var g_item_snowball:              u16  = 0;
+var g_item_bee_nest:              u16  = 0;
+var g_blk_bee_nest:               u16  = 0;
+var g_blk_redstone_ore:           u16  = 0;
+var g_blk_deepslate_redstone_ore: u16  = 0;
+var g_blk_glowstone:              u16  = 0;
+var g_blk_sea_lantern:            u16  = 0;
+var g_blk_melon:                  u16  = 0;
+var g_blk_short_grass:            u16  = 0;
+var g_blk_tall_grass:             u16  = 0;
+var g_blk_fern:                   u16  = 0;
+var g_blk_large_fern:             u16  = 0;
+var g_item_beef:                  u16  = 0;
+var g_item_cooked_beef:           u16  = 0;
+var g_item_porkchop:              u16  = 0;
+var g_item_cooked_porkchop:       u16  = 0;
+var g_item_mutton:                u16  = 0;
+var g_item_cooked_mutton:         u16  = 0;
+var g_item_chicken:               u16  = 0;
+var g_item_cooked_chicken:        u16  = 0;
+var g_item_rabbit:                u16  = 0;
+var g_item_cooked_rabbit:         u16  = 0;
+var g_item_cod:                   u16  = 0;
+var g_item_cooked_cod:            u16  = 0;
+var g_item_salmon:                u16  = 0;
+var g_item_cooked_salmon:         u16  = 0;
+var g_item_potato:                u16  = 0;
+var g_item_baked_potato:          u16  = 0;
+var g_item_blaze_rod:             u16  = 0;
+var g_item_spider_eye:            u16  = 0;
+var g_item_rabbit_foot:           u16  = 0;
+var g_item_wither_skeleton_skull: u16  = 0;
+
+fn ensure_loot_ids() {
+    if g_loot_ids_init { return; }
+    g_item_snow_block = item::id_by_name("minecraft:snow_block");
+    g_item_snow = item::id_by_name("minecraft:snow");
+    g_item_snowball = item::id_by_name("minecraft:snowball");
+    g_item_bee_nest = item::id_by_name("minecraft:bee_nest");
+    g_blk_bee_nest = blocks::id_by_name("minecraft:bee_nest");
+    g_blk_redstone_ore = blocks::id_by_name("minecraft:redstone_ore");
+    g_blk_deepslate_redstone_ore = blocks::id_by_name("minecraft:deepslate_redstone_ore");
+    g_blk_glowstone = blocks::id_by_name("minecraft:glowstone");
+    g_blk_sea_lantern = blocks::id_by_name("minecraft:sea_lantern");
+    g_blk_melon = blocks::id_by_name("minecraft:melon");
+    g_blk_short_grass = blocks::id_by_name("minecraft:short_grass");
+    g_blk_tall_grass = blocks::id_by_name("minecraft:tall_grass");
+    g_blk_fern = blocks::id_by_name("minecraft:fern");
+    g_blk_large_fern = blocks::id_by_name("minecraft:large_fern");
+    g_item_beef = item::id_by_name("minecraft:beef");
+    g_item_cooked_beef = item::id_by_name("minecraft:cooked_beef");
+    g_item_porkchop = item::id_by_name("minecraft:porkchop");
+    g_item_cooked_porkchop = item::id_by_name("minecraft:cooked_porkchop");
+    g_item_mutton = item::id_by_name("minecraft:mutton");
+    g_item_cooked_mutton = item::id_by_name("minecraft:cooked_mutton");
+    g_item_chicken = item::id_by_name("minecraft:chicken");
+    g_item_cooked_chicken = item::id_by_name("minecraft:cooked_chicken");
+    g_item_rabbit = item::id_by_name("minecraft:rabbit");
+    g_item_cooked_rabbit = item::id_by_name("minecraft:cooked_rabbit");
+    g_item_cod = item::id_by_name("minecraft:cod");
+    g_item_cooked_cod = item::id_by_name("minecraft:cooked_cod");
+    g_item_salmon = item::id_by_name("minecraft:salmon");
+    g_item_cooked_salmon = item::id_by_name("minecraft:cooked_salmon");
+    g_item_potato = item::id_by_name("minecraft:potato");
+    g_item_baked_potato = item::id_by_name("minecraft:baked_potato");
+    g_item_blaze_rod = item::id_by_name("minecraft:blaze_rod");
+    g_item_spider_eye = item::id_by_name("minecraft:spider_eye");
+    g_item_rabbit_foot = item::id_by_name("minecraft:rabbit_foot");
+    g_item_wither_skeleton_skull = item::id_by_name("minecraft:wither_skeleton_skull");
+    g_loot_ids_init = true;
+}
 
 fn block_table_count() -> i32 { return c_block_table_count(); }
 fn mob_table_count() -> i32 { return c_mob_table_count(); }
@@ -90,16 +165,17 @@ fn gravel_flint_chance_bps(fortune_level: i32) -> i32 {
 // 4 = uniform bonus +[0..L], capped at 9 (melon)
 // 5 = uniform bonus +[0..2*L] on seed drop (short_grass, tall_grass, fern, large_fern)
 fn block_fortune_mode(block_id: u16) -> u8 {
-    g_block_name_buf.clear();
-    blocks::append_name(block_id, g_block_name_buf);
-    if g_block_name_buf == "minecraft:redstone_ore" || g_block_name_buf == "minecraft:deepslate_redstone_ore" { return 1; }
-    if g_block_name_buf == "minecraft:glowstone" { return 2; }
-    if g_block_name_buf == "minecraft:sea_lantern" { return 3; }
-    if g_block_name_buf == "minecraft:melon" { return 4; }
-    if g_block_name_buf == "minecraft:short_grass"
-        || g_block_name_buf == "minecraft:tall_grass"
-        || g_block_name_buf == "minecraft:fern"
-        || g_block_name_buf == "minecraft:large_fern" {
+    let def_id = blocks::default_state_id(block_id);
+    if def_id == blocks::AIR { return 0; }
+    ensure_loot_ids();
+    if def_id == g_blk_redstone_ore || def_id == g_blk_deepslate_redstone_ore { return 1; }
+    if def_id == g_blk_glowstone { return 2; }
+    if def_id == g_blk_sea_lantern { return 3; }
+    if def_id == g_blk_melon { return 4; }
+    if def_id == g_blk_short_grass
+        || def_id == g_blk_tall_grass
+        || def_id == g_blk_fern
+        || def_id == g_blk_large_fern {
         return 5;
     }
     return 0;
@@ -129,37 +205,31 @@ fn eval_block_loot_with_tool(
     // Snow layers (layers=1..8, states blocks::SNOW..blocks::SNOW+7):
     // Without Silk Touch: drops `layers` snowballs; with Silk Touch: 8 layers -> 1 snow_block, else `layers` snow.
     if block_id >= blocks::SNOW && block_id < blocks::SNOW + 8 {
+        ensure_loot_ids();
         let layers = ((block_id - blocks::SNOW) + 1) as i32;
         if silk_touch {
             if layers >= 8 {
-                let sb = item::id_by_name("minecraft:snow_block");
-                if sb != item::ITEM_AIR {
-                    out_drops.push(item::ItemStack { item_id: sb, count: 1 });
+                if g_item_snow_block != item::ITEM_AIR {
+                    out_drops.push(item::ItemStack { item_id: g_item_snow_block, count: 1 });
                 }
             } else {
-                let sn = item::id_by_name("minecraft:snow");
-                if sn != item::ITEM_AIR {
-                    out_drops.push(item::ItemStack { item_id: sn, count: layers as u8 });
+                if g_item_snow != item::ITEM_AIR {
+                    out_drops.push(item::ItemStack { item_id: g_item_snow, count: layers as u8 });
                 }
             }
         } else {
-            let sball = item::id_by_name("minecraft:snowball");
-            if sball != item::ITEM_AIR {
-                out_drops.push(item::ItemStack { item_id: sball, count: layers as u8 });
+            if g_item_snowball != item::ITEM_AIR {
+                out_drops.push(item::ItemStack { item_id: g_item_snowball, count: layers as u8 });
             }
         }
         return 0;
     }
 
     // Bee Nest drops nothing without Silk Touch (vanilla 1:1); with Silk Touch drops 1 bee_nest.
-    g_block_name_buf.clear();
-    blocks::append_name(block_id, g_block_name_buf);
-    if g_block_name_buf == "minecraft:bee_nest" {
-        if silk_touch {
-            let bn_item = item::id_by_name("minecraft:bee_nest");
-            if bn_item != item::ITEM_AIR {
-                out_drops.push(item::ItemStack { item_id: bn_item, count: 1 });
-            }
+    ensure_loot_ids();
+    if g_blk_bee_nest != blocks::AIR && blocks::default_state_id(block_id) == g_blk_bee_nest {
+        if silk_touch && g_item_bee_nest != item::ITEM_AIR {
+            out_drops.push(item::ItemStack { item_id: g_item_bee_nest, count: 1 });
         }
         return 0;
     }
@@ -356,31 +426,27 @@ fn eval_mob_loot(kind_id: u8, r: rng&) -> LootDrop {
 const EQUIP_BASE_DROP_BPS:    i32 = 850; // 8.5%
 const EQUIP_LOOTING_STEP_BPS: i32 = 100; // +1% per Looting level
 
-var g_loot_name_buf: u8[>..] = [];
-
 fn smelt_food_item(item_id: u16) -> u16 {
     if item_id == item::ITEM_AIR { return item_id; }
-    g_loot_name_buf.clear();
-    item::append_name(item_id, g_loot_name_buf);
-    if g_loot_name_buf == "minecraft:beef" { return item::id_by_name("minecraft:cooked_beef"); }
-    if g_loot_name_buf == "minecraft:porkchop" { return item::id_by_name("minecraft:cooked_porkchop"); }
-    if g_loot_name_buf == "minecraft:mutton" { return item::id_by_name("minecraft:cooked_mutton"); }
-    if g_loot_name_buf == "minecraft:chicken" { return item::id_by_name("minecraft:cooked_chicken"); }
-    if g_loot_name_buf == "minecraft:rabbit" { return item::id_by_name("minecraft:cooked_rabbit"); }
-    if g_loot_name_buf == "minecraft:cod" { return item::id_by_name("minecraft:cooked_cod"); }
-    if g_loot_name_buf == "minecraft:salmon" { return item::id_by_name("minecraft:cooked_salmon"); }
-    if g_loot_name_buf == "minecraft:potato" { return item::id_by_name("minecraft:baked_potato"); }
+    ensure_loot_ids();
+    if item_id == g_item_beef { return g_item_cooked_beef; }
+    if item_id == g_item_porkchop { return g_item_cooked_porkchop; }
+    if item_id == g_item_mutton { return g_item_cooked_mutton; }
+    if item_id == g_item_chicken { return g_item_cooked_chicken; }
+    if item_id == g_item_rabbit { return g_item_cooked_rabbit; }
+    if item_id == g_item_cod { return g_item_cooked_cod; }
+    if item_id == g_item_salmon { return g_item_cooked_salmon; }
+    if item_id == g_item_potato { return g_item_baked_potato; }
     return item_id;
 }
 
 fn is_player_kill_only_item(item_id: u16) -> bool {
     if item_id == item::ITEM_AIR { return false; }
-    g_loot_name_buf.clear();
-    item::append_name(item_id, g_loot_name_buf);
-    return g_loot_name_buf == "minecraft:blaze_rod"
-        || g_loot_name_buf == "minecraft:spider_eye"
-        || g_loot_name_buf == "minecraft:rabbit_foot"
-        || g_loot_name_buf == "minecraft:wither_skeleton_skull";
+    ensure_loot_ids();
+    return item_id == g_item_blaze_rod
+        || item_id == g_item_spider_eye
+        || item_id == g_item_rabbit_foot
+        || item_id == g_item_wither_skeleton_skull;
 }
 
 // Vanilla 26.3 equipment drop roll: 100% if picked up from ground, else 8.5% + 1% per Looting level.

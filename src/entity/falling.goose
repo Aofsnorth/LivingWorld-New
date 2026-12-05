@@ -67,6 +67,12 @@ root struct Store {
     pending_pops: PendingPop[>..<]   = [],
 }
 
+// Module-level reusable scratch buffers for zero-allocation falling-block physics hot paths.
+var g_fall_name:   u8[>..]                   = [];
+var g_fall_state:  u8[>..]                   = [];
+var g_fall_target: u8[>..]                   = [];
+var g_fall_due:    world::ScheduledTick[>..] = [];
+
 fn str_has_sub(hay: const u8[:], needle: const u8[:]) -> bool {
     if needle.len == 0 || hay.len < needle.len { return false; }
     let limit = hay.len - needle.len + 1;
@@ -96,9 +102,9 @@ fn str_ends_with(hay: const u8[:], suf: const u8[:]) -> bool {
 
 fn is_anvil(block_state: u16) -> bool {
     if blocks::is_air_like(block_state) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(block_state, name);
-    return name == "minecraft:anvil" || name == "minecraft:chipped_anvil" || name == "minecraft:damaged_anvil";
+    g_fall_name.clear();
+    blocks::append_name(block_state, g_fall_name);
+    return g_fall_name == "minecraft:anvil" || g_fall_name == "minecraft:chipped_anvil" || g_fall_name == "minecraft:damaged_anvil";
 }
 
 // Vanilla anvil entity fall damage: min(40, ceil(fall_distance - 1.0) * 2.0) for falls > 1 block.
@@ -143,34 +149,34 @@ fn anvil_degrade_chance(block_state: u16, fall_distance: f64) -> f64 {
 
 fn is_suspicious_block(block_state: u16) -> bool {
     if blocks::is_air_like(block_state) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(block_state, name);
-    return name == "minecraft:suspicious_sand" || name == "minecraft:suspicious_gravel";
+    g_fall_name.clear();
+    blocks::append_name(block_state, g_fall_name);
+    return g_fall_name == "minecraft:suspicious_sand" || g_fall_name == "minecraft:suspicious_gravel";
 }
 
 // Degrades anvil by one vanilla damage tier preserving facing: anvil -> chipped -> damaged -> destroyed (AIR).
 fn degrade_anvil_state(state: u16) -> u16, bool {
-    var name: u8[>..] = [];
-    blocks::append_name(state, name);
+    g_fall_name.clear();
+    g_fall_state.clear();
+    g_fall_target.clear();
+    blocks::append_name(state, g_fall_name);
     var next_name: const u8[:] = "";
-    if name == "minecraft:anvil" {
+    if g_fall_name == "minecraft:anvil" {
         next_name = "minecraft:chipped_anvil";
-    } else if name == "minecraft:chipped_anvil" {
+    } else if g_fall_name == "minecraft:chipped_anvil" {
         next_name = "minecraft:damaged_anvil";
-    } else if name == "minecraft:damaged_anvil" {
+    } else if g_fall_name == "minecraft:damaged_anvil" {
         return blocks::AIR, false;
     } else {
         return state, true;
     }
-    var st: u8[>..] = [];
-    blocks::append_canonical_state(state, st);
+    blocks::append_canonical_state(state, g_fall_state);
     var facing: const u8[:] = "north";
-    if str_has_sub(st, "facing=south") { facing = "south"; }
-    else if str_has_sub(st, "facing=west") { facing = "west"; }
-    else if str_has_sub(st, "facing=east") { facing = "east"; }
-    var target: u8[>..] = [];
-    format(target, next_name, "[facing=", facing, "]");
-    let sid = blocks::id_by_state_str(target);
+    if str_has_sub(g_fall_state, "facing=south") { facing = "south"; }
+    else if str_has_sub(g_fall_state, "facing=west") { facing = "west"; }
+    else if str_has_sub(g_fall_state, "facing=east") { facing = "east"; }
+    format(g_fall_target, next_name, "[facing=", facing, "]");
+    let sid = blocks::id_by_state_str(g_fall_target);
     if sid >= 0 { return sid as u16, true; }
     return blocks::id_by_name(next_name), true;
 }
@@ -178,13 +184,13 @@ fn degrade_anvil_state(state: u16) -> u16, bool {
 // Maps any *_concrete_powder block state to its matching *_concrete block state.
 fn concrete_powder_to_concrete(state: u16) -> u16, bool {
     if blocks::is_air_like(state) { return blocks::AIR, false; }
-    var name: u8[>..] = [];
-    blocks::append_name(state, name);
-    if !str_ends_with(name, "_concrete_powder") || name.len < 7 { return blocks::AIR, false; }
-    var concrete_name: u8[>..] = [];
-    let keep_len = name.len - 7;
-    for i in keep_len { concrete_name.push(name[i]); } // strip "_powder"
-    let cid = blocks::id_by_name(concrete_name);
+    g_fall_name.clear();
+    blocks::append_name(state, g_fall_name);
+    if !str_ends_with(g_fall_name, "_concrete_powder") || g_fall_name.len < 7 { return blocks::AIR, false; }
+    g_fall_target.clear();
+    let keep_len = g_fall_name.len - 7;
+    for i in keep_len { g_fall_target.push(g_fall_name[i]); } // strip "_powder"
+    let cid = blocks::id_by_name(g_fall_target);
     if cid == blocks::AIR { return blocks::AIR, false; }
     return cid, true;
 }
@@ -210,51 +216,51 @@ fn touches_water(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
 // a falling block whose blockPosition lands inside that cell to shatter into an item drop.
 fn is_partial_break_support(state: u16) -> bool {
     if !blocks::is_solid(state) { return false; }
-    var name: u8[>..] = [];
-    blocks::append_name(state, name);
-    if str_ends_with(name, "_slab") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        return str_has_sub(st, "type=bottom");
+    g_fall_name.clear();
+    blocks::append_name(state, g_fall_name);
+    if str_ends_with(g_fall_name, "_slab") {
+        g_fall_state.clear();
+        blocks::append_canonical_state(state, g_fall_state);
+        return str_has_sub(g_fall_state, "type=bottom");
     }
-    if str_ends_with(name, "_trapdoor") {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        return str_has_sub(st, "half=bottom") && str_has_sub(st, "open=false");
+    if str_ends_with(g_fall_name, "_trapdoor") {
+        g_fall_state.clear();
+        blocks::append_canonical_state(state, g_fall_state);
+        return str_has_sub(g_fall_state, "half=bottom") && str_has_sub(g_fall_state, "open=false");
     }
-    if name == "minecraft:snow" {
-        var st: u8[>..] = [];
-        blocks::append_canonical_state(state, st);
-        return !str_has_sub(st, "layers=8");
+    if g_fall_name == "minecraft:snow" {
+        g_fall_state.clear();
+        blocks::append_canonical_state(state, g_fall_state);
+        return !str_has_sub(g_fall_state, "layers=8");
     }
-    if str_ends_with(name, "_bed") || str_ends_with(name, "_carpet")
-        || str_ends_with(name, "_pressure_plate") || str_ends_with(name, "_head")
-        || str_ends_with(name, "_skull") || str_ends_with(name, "_amethyst_bud") {
+    if str_ends_with(g_fall_name, "_bed") || str_ends_with(g_fall_name, "_carpet")
+        || str_ends_with(g_fall_name, "_pressure_plate") || str_ends_with(g_fall_name, "_head")
+        || str_ends_with(g_fall_name, "_skull") || str_ends_with(g_fall_name, "_amethyst_bud") {
         return true;
     }
-    return name == "minecraft:soul_sand"
-        || name == "minecraft:mud"
-        || name == "minecraft:farmland"
-        || name == "minecraft:dirt_path"
-        || name == "minecraft:chest"
-        || name == "minecraft:trapped_chest"
-        || name == "minecraft:ender_chest"
-        || name == "minecraft:enchanting_table"
-        || name == "minecraft:end_portal_frame"
-        || name == "minecraft:daylight_detector"
-        || name == "minecraft:cake"
-        || name == "minecraft:stonecutter"
-        || name == "minecraft:campfire"
-        || name == "minecraft:soul_campfire"
-        || name == "minecraft:sculk_sensor"
-        || name == "minecraft:calibrated_sculk_sensor"
-        || name == "minecraft:amethyst_cluster"
-        || name == "minecraft:conduit"
-        || name == "minecraft:lantern"
-        || name == "minecraft:soul_lantern"
-        || name == "minecraft:flower_pot"
-        || name == "minecraft:brewing_stand"
-        || name == "minecraft:lily_pad";
+    return g_fall_name == "minecraft:soul_sand"
+        || g_fall_name == "minecraft:mud"
+        || g_fall_name == "minecraft:farmland"
+        || g_fall_name == "minecraft:dirt_path"
+        || g_fall_name == "minecraft:chest"
+        || g_fall_name == "minecraft:trapped_chest"
+        || g_fall_name == "minecraft:ender_chest"
+        || g_fall_name == "minecraft:enchanting_table"
+        || g_fall_name == "minecraft:end_portal_frame"
+        || g_fall_name == "minecraft:daylight_detector"
+        || g_fall_name == "minecraft:cake"
+        || g_fall_name == "minecraft:stonecutter"
+        || g_fall_name == "minecraft:campfire"
+        || g_fall_name == "minecraft:soul_campfire"
+        || g_fall_name == "minecraft:sculk_sensor"
+        || g_fall_name == "minecraft:calibrated_sculk_sensor"
+        || g_fall_name == "minecraft:amethyst_cluster"
+        || g_fall_name == "minecraft:conduit"
+        || g_fall_name == "minecraft:lantern"
+        || g_fall_name == "minecraft:soul_lantern"
+        || g_fall_name == "minecraft:flower_pot"
+        || g_fall_name == "minecraft:brewing_stand"
+        || g_fall_name == "minecraft:lily_pad";
 }
 
 fn drain_anvil_impacts(s: Store&, out: AnvilImpact[>..]&) {
@@ -363,10 +369,10 @@ fn pop_adjacent_cactus_on_land(w: world::World&, drop_store: drops::Store&, dim:
 // Convert due scheduled gravity ticks into live FallingBlock entities.
 // Solidifies concrete powder immediately if touching water; otherwise sets source cell to AIR and spawns FallingBlock.
 fn spawn_due_from_world(s: Store&, w: world::World&) -> i32 {
-    var due: world::ScheduledTick[>..] = [];
-    world::drain_due_gravity(w, due);
+    g_fall_due.clear();
+    world::drain_due_gravity(w, g_fall_due);
     var spawned: i32 = 0;
-    for st in due {
+    for st in g_fall_due {
         if st.y <= chunk::MIN_Y { continue; }
         let cur = world::get_block_dim(w, st.dim, st.x, st.y, st.z);
         if !blocks::has_gravity(cur) { continue; }
@@ -389,9 +395,9 @@ fn spawn_due_from_world(s: Store&, w: world::World&) -> i32 {
 // drops gravel, never flint; suspicious_sand/gravel shatter with no drop).
 fn drop_broken_falling_block(w: world::World&, drop_store: drops::Store&, bx: i32, drop_y: f64, bz: i32, block_state: u16) {
     if is_suspicious_block(block_state) { return; }
-    var name: u8[>..] = [];
-    blocks::append_name(block_state, name);
-    let direct_id = item::id_by_name(name);
+    g_fall_name.clear();
+    blocks::append_name(block_state, g_fall_name);
+    let direct_id = item::id_by_name(g_fall_name);
     if direct_id != 0 {
         let _ = drops::spawn(drop_store, bx + 0.5, drop_y, bz + 0.5, item::ItemStack { item_id: direct_id, count: 1 });
         return;
