@@ -32,8 +32,12 @@ import lw.command.state.advancement;
 import lw.command.state.gamerule;
 import lw.protocol.codec;
 import lw.protocol.skinbridge;
+import lw.core.net;
+import lw.protocol.java;
 import lw.protocol.java_packets;
+import lw.protocol.bedrock;
 import lw.protocol.bedrock_packets;
+import lw.protocol.crossplay;
 
 fn run_all() {
     test_advancements_128bit_and_wire_packets();
@@ -63,6 +67,7 @@ fn run_all() {
     test_wave90_parity();
     test_wave91_parity();
     test_wave92_parity();
+    test_wave93_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -2204,4 +2209,157 @@ fn test_wave92_parity() {
     assert(!container::decode_lwc(buf7[0..buf7.len - 1], bad1));
     var bad2 = container::Store {};
     assert(!container::decode_lwc(buf7[0..buf7.len - 2], bad2));
+}
+
+fn test_wave93_parity() {
+    // 1. BedrockEffectRelay.dim default (Overworld) and explicit dim stamps.
+    let fx_def = bedrock_proto::BedrockEffectRelay {};
+    let fx_ow = bedrock_proto::BedrockEffectRelay {
+        kind:      crossplay::RELAY_EFFECT_CRACK,
+        entity_id: 1,
+        x:         10,
+        y:         64,
+        z:         20,
+        data:      4,
+        dim:       world::DIM_OVERWORLD,
+    };
+    let fx_ne = bedrock_proto::BedrockEffectRelay {
+        kind:      crossplay::RELAY_EFFECT_DESTROY,
+        entity_id: 0,
+        x:         11,
+        y:         65,
+        z:         21,
+        data:      blocks::STONE,
+        dim:       world::DIM_NETHER,
+    };
+    let fx_en = bedrock_proto::BedrockEffectRelay {
+        kind:      crossplay::RELAY_EFFECT_BELL,
+        entity_id: 0,
+        x:         12,
+        y:         66,
+        z:         22,
+        data:      2,
+        dim:       world::DIM_END,
+    };
+    assert(fx_def.dim == world::DIM_OVERWORLD);
+    assert(fx_ow.dim == world::DIM_OVERWORLD && fx_ne.dim == world::DIM_NETHER && fx_en.dim == world::DIM_END);
+
+    // 2. spawn_primed_tnt_default_dim stamps per-dim metadata and removes TNT strictly in target dim.
+    var w = world::World {};
+    world::set_block_dim(w, world::DIM_OVERWORLD, 16, 64, 16, blocks::TNT);
+    world::set_block_dim(w, world::DIM_NETHER, 16, 64, 16, blocks::TNT);
+    world::set_block_dim(w, world::DIM_END, 16, 64, 16, blocks::TNT);
+    var tstore = combat_sim::PrimedTntStore { next_id: 93001 };
+
+    let tid_ne = combat_sim::spawn_primed_tnt_default_dim(tstore, w, world::DIM_NETHER, 16, 64, 16);
+    assert(combat_sim::primed_tnt_dim(tid_ne) == world::DIM_NETHER);
+    assert(world::get_block_dim(w, world::DIM_NETHER, 16, 64, 16) == blocks::AIR);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 16, 64, 16) == blocks::TNT);
+    assert(world::get_block_dim(w, world::DIM_END, 16, 64, 16) == blocks::TNT);
+
+    let tid_en = combat_sim::spawn_primed_tnt_default_dim(tstore, w, world::DIM_END, 16, 64, 16);
+    assert(combat_sim::primed_tnt_dim(tid_en) == world::DIM_END);
+    assert(world::get_block_dim(w, world::DIM_END, 16, 64, 16) == blocks::AIR);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 16, 64, 16) == blocks::TNT);
+
+    let tid_ow = combat_sim::spawn_primed_tnt_default_dim(tstore, w, world::DIM_OVERWORLD, 16, 64, 16);
+    assert(combat_sim::primed_tnt_dim(tid_ow) == world::DIM_OVERWORLD);
+    assert(world::get_block_dim(w, world::DIM_OVERWORLD, 16, 64, 16) == blocks::AIR);
+    assert(tstore.items.len == 3);
+    var ti: i32 = 0;
+    while ti < 3 {
+        assert(tstore.items[ti].fuse_ticks == combat_sim::TNT_DEFAULT_FUSE);
+        ti++;
+    }
+
+    // 3. broadcast_game_packet_dim scopes Bedrock packets strictly to matching-dim peers.
+    let udp_fd = net::udp_bind("127.0.0.1", 0);
+    assert(udp_fd >= 0);
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = udp_fd;
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39711, spawned: true, entity_id: 931, active: true, current_dim: world::DIM_OVERWORLD });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39712, spawned: true, entity_id: 932, active: true, current_dim: world::DIM_NETHER });
+    bsrv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39713, spawned: true, entity_id: 933, active: true, current_dim: world::DIM_END });
+
+    var bpkt: u8[>..] = [];
+    bedrock_packets::encode_play_sound(bpkt, "block.bell.hit", 1.5, 64.5, 2.5, 1.0, 1.0);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, world::DIM_NETHER, bpkt);
+    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 1 && bsrv.peers[2].send_seq == 0);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, world::DIM_END, bpkt);
+    assert(bsrv.peers[0].send_seq == 0 && bsrv.peers[1].send_seq == 1 && bsrv.peers[2].send_seq == 1);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, world::DIM_OVERWORLD, bpkt);
+    assert(bsrv.peers[0].send_seq == 1 && bsrv.peers[1].send_seq == 1 && bsrv.peers[2].send_seq == 1);
+
+    // 4. broadcast_named_sound_dim scopes both Java and Bedrock sounds strictly by dim.
+    var jsrv = java_proto::Server {};
+    var pmgr = player::Manager {};
+    let lfd = net::tcp_listen("127.0.0.1", 27824);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27824);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 {
+        ow_srv = net::tcp_accept(lfd);
+        if ow_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(ow_srv >= 0);
+    let ne_cli = net::tcp_connect("127.0.0.1", 27824);
+    assert(ne_cli >= 0);
+    var ne_srv: i64 = -1;
+    tries = 0;
+    while ne_srv < 0 && tries < 500 {
+        ne_srv = net::tcp_accept(lfd);
+        if ne_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(ne_srv >= 0);
+
+    pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_NETHER, online: true });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    ow_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            0,
+        compression_threshold: -1,
+    });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    ne_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            1,
+        compression_threshold: -1,
+    });
+
+    crossplay::broadcast_named_sound_dim(jsrv, bsrv, pmgr, world::DIM_NETHER, "minecraft:block.big_dripleaf.tilt_down", "tilt_down.big_dripleaf", 4.5, 65.5, 4.5, 1.0, 1.0);
+    assert(bsrv.peers[0].send_seq == 1 && bsrv.peers[1].send_seq == 2 && bsrv.peers[2].send_seq == 1);
+    var ow_rx: u8[>..] = [];
+    var ne_rx: u8[>..] = [];
+    tries = 0;
+    while ne_rx.len == 0 && tries < 500 {
+        let g = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        if g <= 0 && ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    assert(ne_rx.len > 0 && ow_rx.len == 0);
+
+    ow_rx.clear();
+    ne_rx.clear();
+    crossplay::broadcast_named_sound_dim(jsrv, bsrv, pmgr, world::DIM_END, "minecraft:block.big_dripleaf.tilt_up", "tilt_up.big_dripleaf", 4.5, 65.5, 4.5, 1.0, 1.0);
+    assert(bsrv.peers[0].send_seq == 1 && bsrv.peers[1].send_seq == 2 && bsrv.peers[2].send_seq == 2);
+    sleep_ms(5);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+    assert(ow_rx.len == 0 && ne_rx.len == 0);
+
+    net::close(ow_cli);
+    net::close(ow_srv);
+    net::close(ne_cli);
+    net::close(ne_srv);
+    net::close(lfd);
+    net::close(udp_fd);
 }

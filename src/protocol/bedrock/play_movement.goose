@@ -213,7 +213,7 @@ fn handle_player_auth_input(
         sync_player_vitals(s, pmgr.players[pidx], w.age as! u64, false, true);
         g_bmv_pkt.clear();
         bedrock_packets::encode_actor_event(g_bmv_pkt, pmgr.players[pidx].entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-        broadcast_game_packet(s, g_bmv_pkt);
+        broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_bmv_pkt);
     }
     // Sync sneaking/sprinting/swimming state decoded from PlayerAuthInput flags above.
     var new_swim = pmgr.players[pidx].swimming;
@@ -245,7 +245,7 @@ fn handle_player_auth_input(
             let bsnd = sound::bedrock_block_step_sound(g_bmv_str);
             g_bmv_pkt.clear();
             bedrock_packets::encode_play_sound(g_bmv_pkt, bsnd, ai.x, feet_y as f32, ai.z, 0.25, 1.0);
-            broadcast_game_packet(s, g_bmv_pkt);
+            broadcast_game_packet_dim(s, pmgr.players[pidx].dim, g_bmv_pkt);
             if s.pending_effects.len < 32 {
                 s.pending_effects.push(BedrockEffectRelay {
                     kind:      3,
@@ -254,6 +254,7 @@ fn handle_player_auth_input(
                     y:         floor(feet_y) as i32,
                     z:         floor(ai.z) as i32,
                     data:      step_blk,
+                    dim:       pmgr.players[pidx].dim,
                 });
             }
         }

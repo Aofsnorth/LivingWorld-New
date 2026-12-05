@@ -111,7 +111,7 @@ fn encode_boat_event_to_java(ev: boat::SyncEvent) {
     }
 }
 
-// Dimension-filtered cross-edition event flush (filters boat lifecycle and Bedrock->Java block relays by dim).
+// Dimension-filtered cross-edition event flush (filters boat lifecycle and Bedrock->Java block/effect relays by dim).
 fn flush_cross_edition_events_dim(
     jsrv: java_proto::Server&,
     bsrv: bedrock_proto::Server&,
@@ -153,6 +153,49 @@ fn flush_cross_edition_events_dim(
             relayed += bsrv.pending_blocks.len as i32;
         }
         bsrv.pending_blocks.clear();
+    }
+    if bsrv.pending_effects.len > 0 {
+        if has_active_java(jsrv) {
+            for be in bsrv.pending_effects {
+                g_sync_jpkt.clear();
+                if be.kind == RELAY_EFFECT_CRACK {
+                    java_packets::encode_block_destruction(g_sync_jpkt, be.entity_id, be.x, be.y, be.z, be.data as u8);
+                    relayed++;
+                } else if be.kind == RELAY_EFFECT_DESTROY {
+                    java_packets::encode_level_event(g_sync_jpkt, JAVA_LEVEL_EVENT_DESTROY, be.x, be.y, be.z, be.data, false);
+                    relayed++;
+                } else if be.kind == RELAY_EFFECT_STEP {
+                    g_sync_iname.clear();
+                    blocks::append_name(be.data as u16, g_sync_iname);
+                    let jsnd = sound::block_step_sound(g_sync_iname);
+                    java_packets::encode_sound(g_sync_jpkt, jsnd, JAVA_SOUND_CAT_PLAYER, be.x + 0.5, be.y, be.z + 0.5, 0.15, 1.0, 0);
+                    relayed++;
+                } else if be.kind == RELAY_EFFECT_BELL {
+                    java_packets::encode_block_event(g_sync_jpkt, be.x, be.y, be.z, JAVA_BLOCK_EVENT_BELL_RING, be.data as u8, java_packets::JAVA_BLOCK_ID_BELL);
+                    java_packets::encode_sound(g_sync_jpkt, "minecraft:block.bell.use", SYNC_SOUND_CAT_BLOCKS, be.x + 0.5, be.y + 0.5, be.z + 0.5, 2.0, 1.0, 0);
+                    relayed++;
+                } else if be.kind == RELAY_EFFECT_DOOR {
+                    g_sync_iname.clear();
+                    blocks::append_name(be.data as u16, g_sync_iname);
+                    let is_open_j = redstone::get_prop_bool(be.data as u16, "open");
+                    let jsnd_d = sound::door_toggle_sound(g_sync_iname, is_open_j);
+                    if jsnd_d.len > 0 {
+                        java_packets::encode_sound(g_sync_jpkt, jsnd_d, SYNC_SOUND_CAT_BLOCKS, be.x + 0.5, be.y + 0.5, be.z + 0.5, 1.0, 1.0, 0);
+                        relayed++;
+                    }
+                }
+                if g_sync_jpkt.len > 0 {
+                    java_proto::broadcast_play_dim(jsrv, pmgr, be.dim, g_sync_jpkt);
+                }
+            }
+        } else {
+            for be in bsrv.pending_effects {
+                if be.kind == RELAY_EFFECT_CRACK || be.kind == RELAY_EFFECT_DESTROY || be.kind == RELAY_EFFECT_STEP {
+                    relayed++;
+                }
+            }
+        }
+        bsrv.pending_effects.clear();
     }
     return relayed + flush_cross_edition_events(jsrv, bsrv);
 }

@@ -63,6 +63,7 @@ fn run_all() {
     test_wave90_bedrock_relay_dim();
     test_wave91_emit_block_change_dim();
     test_wave92_batch_broadcast_dim();
+    test_wave93_bedrock_effect_relay_dim();
     print("[PASS] test_crossplay");
 }
 
@@ -3326,4 +3327,190 @@ fn test_wave92_batch_broadcast_dim() {
     assert(srv.peers[0].send_seq == 1 && srv.peers[1].send_seq == 1 && srv.peers[2].send_seq == 1);
     bedrock_proto::reset_session_tx_state();
     net::close(srv_fd);
+}
+
+fn test_wave93_bedrock_effect_relay_dim() {
+    var jsrv = java_proto::Server {};
+    var bsrv = bedrock_proto::Server {};
+    var pmgr = player::Manager {};
+
+    let lfd = net::tcp_listen("127.0.0.1", 27823);
+    assert(lfd >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27823);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    var tries:  i32 = 0;
+    while ow_srv < 0 && tries < 500 {
+        ow_srv = net::tcp_accept(lfd);
+        if ow_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(ow_srv >= 0);
+
+    let neth_cli = net::tcp_connect("127.0.0.1", 27823);
+    assert(neth_cli >= 0);
+    var neth_srv: i64 = -1;
+    tries = 0;
+    while neth_srv < 0 && tries < 500 {
+        neth_srv = net::tcp_accept(lfd);
+        if neth_srv < 0 { sleep_ms(1); }
+        tries++;
+    }
+    assert(neth_srv >= 0);
+
+    pmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, online: true });
+    pmgr.players.push(player::Player { dim: world::DIM_NETHER, online: true });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    ow_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            0,
+        compression_threshold: -1,
+    });
+    jsrv.conns.push(java_proto::JavaConn {
+        fd:                    neth_srv,
+        state:                 java_proto::ConnState.Play,
+        player_idx:            1,
+        compression_threshold: -1,
+    });
+
+    let oak_door = blocks::id_by_state_str("minecraft:oak_door[facing=north,half=lower,hinge=left,open=true,powered=false]");
+    assert(oak_door > 0);
+    let kinds: u8[5] = [
+        crossplay::RELAY_EFFECT_CRACK,
+        crossplay::RELAY_EFFECT_DESTROY,
+        crossplay::RELAY_EFFECT_STEP,
+        crossplay::RELAY_EFFECT_BELL,
+        crossplay::RELAY_EFFECT_DOOR,
+    ];
+    let eids:  i32[5] = [42, 0, 0, 0, 0];
+    let datas: i32[5] = [5, blocks::STONE, blocks::STONE, 2, oak_door];
+
+    var ow_rx:   u8[>..] = [];
+    var neth_rx: u8[>..] = [];
+
+    // 1. All 5 BedrockEffectRelay kinds stamped Nether (-1) deliver strictly to Nether Java client.
+    var i: i32 = 0;
+    while i < 5 {
+        ow_rx.clear();
+        neth_rx.clear();
+        bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay {
+            kind:      kinds[i],
+            entity_id: eids[i],
+            x:         10 + i,
+            y:         65,
+            z:         -2,
+            data:      datas[i],
+            dim:       world::DIM_NETHER,
+        });
+        let r_ne = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+        assert(r_ne == 1 && bsrv.pending_effects.len == 0);
+        tries = 0;
+        while neth_rx.len == 0 && tries < 500 {
+            let g = net::tcp_recv(neth_cli, neth_rx, 2048);
+            let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+            if g <= 0 && neth_rx.len == 0 { sleep_ms(1); }
+            tries++;
+        }
+        sleep_ms(2);
+        let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        assert(neth_rx.len > 0);
+        assert(ow_rx.len == 0);
+        i++;
+    }
+
+    // 2. All 5 BedrockEffectRelay kinds stamped Overworld (0) deliver strictly to Overworld Java client.
+    i = 0;
+    while i < 5 {
+        ow_rx.clear();
+        neth_rx.clear();
+        bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay {
+            kind:      kinds[i],
+            entity_id: eids[i],
+            x:         -10 - i,
+            y:         64,
+            z:         8,
+            data:      datas[i],
+            dim:       world::DIM_OVERWORLD,
+        });
+        let r_ow = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+        assert(r_ow == 1 && bsrv.pending_effects.len == 0);
+        tries = 0;
+        while ow_rx.len == 0 && tries < 500 {
+            let g = net::tcp_recv(ow_cli, ow_rx, 2048);
+            let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
+            if g <= 0 && ow_rx.len == 0 { sleep_ms(1); }
+            tries++;
+        }
+        sleep_ms(2);
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
+        assert(ow_rx.len > 0);
+        assert(neth_rx.len == 0);
+        i++;
+    }
+
+    // 3. End (1) relay must reach neither Overworld nor Nether Java clients.
+    ow_rx.clear();
+    neth_rx.clear();
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay {
+        kind:      crossplay::RELAY_EFFECT_CRACK,
+        entity_id: 77,
+        x:         0,
+        y:         60,
+        z:         0,
+        data:      3,
+        dim:       world::DIM_END,
+    });
+    let r_end = crossplay::flush_cross_edition_events_dim(jsrv, bsrv, pmgr);
+    assert(r_end == 1 && bsrv.pending_effects.len == 0);
+    sleep_ms(5);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    let _ = net::tcp_recv(neth_cli, neth_rx, 2048);
+    assert(ow_rx.len == 0 && neth_rx.len == 0);
+
+    net::close(ow_cli);
+    net::close(ow_srv);
+    net::close(neth_cli);
+    net::close(neth_srv);
+    net::close(lfd);
+
+    // 4. !j_active count semantics: CRACK/DESTROY/STEP increment, BELL/DOOR do not; queue clears.
+    var jsrv_idle = java_proto::Server {};
+    i = 0;
+    while i < 5 {
+        bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay {
+            kind:      kinds[i],
+            entity_id: eids[i],
+            x:         i,
+            y:         70,
+            z:         i,
+            data:      datas[i],
+            dim:       if i % 2 == 0 { world::DIM_NETHER } else { world::DIM_OVERWORLD },
+        });
+        i++;
+    }
+    let r_idle = crossplay::flush_cross_edition_events_dim(jsrv_idle, bsrv, pmgr);
+    assert(r_idle == 3 && bsrv.pending_effects.len == 0);
+
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay {
+        kind:      crossplay::RELAY_EFFECT_BELL,
+        entity_id: 0,
+        x:         1,
+        y:         70,
+        z:         1,
+        data:      1,
+        dim:       world::DIM_NETHER,
+    });
+    bsrv.pending_effects.push(bedrock_proto::BedrockEffectRelay {
+        kind:      crossplay::RELAY_EFFECT_DOOR,
+        entity_id: 0,
+        x:         2,
+        y:         70,
+        z:         2,
+        data:      oak_door,
+        dim:       world::DIM_OVERWORLD,
+    });
+    let r_idle_bd = crossplay::flush_cross_edition_events_dim(jsrv_idle, bsrv, pmgr);
+    assert(r_idle_bd == 0 && bsrv.pending_effects.len == 0);
 }

@@ -307,7 +307,7 @@ fn handle_play_player_action(
                             p.attack_ticks = 0;
                             _jbreak_pkt_buf.clear();
                             java_packets::encode_sound(_jbreak_pkt_buf, "minecraft:entity.item.break", 7, p.x, p.y + 1.0, p.z, 0.8, 0.9, 0);
-                            broadcast_play(s, _jbreak_pkt_buf);
+                            broadcast_play_dim(s, pmgr, p.dim, _jbreak_pkt_buf);
                             _jbreak_pkt_buf.clear();
                             java_packets::encode_set_equipment(_jbreak_pkt_buf, p.entity_id, 0, item::empty_stack());
                             broadcast_play_except(s, c.fd, _jbreak_pkt_buf);

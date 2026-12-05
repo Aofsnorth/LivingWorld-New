@@ -246,7 +246,7 @@ fn tick_world_phase(
         for &ev in g_dripleaf_events {
             crossplay::broadcast_block_change_dim(java_srv, rt.bedrock_srv, players, ev.dim, ev.x, ev.y, ev.z, ev.new_state);
             if ev.has_sound {
-                crossplay::broadcast_named_sound(java_srv, rt.bedrock_srv, ev.java_sound, ev.bedrock_sound, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch);
+                crossplay::broadcast_named_sound_dim(java_srv, rt.bedrock_srv, players, ev.dim, ev.java_sound, ev.bedrock_sound, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch);
             }
         }
     }

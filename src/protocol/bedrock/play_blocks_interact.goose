@@ -301,18 +301,19 @@ fn try_interact_bedrock_block(
             else if name_contains(g_bint_state, "facing=west") { bell_dir = 4; }
             else if name_contains(g_bint_state, "facing=east") { bell_dir = 5; }
         }
+        let bell_dim = pmgr.players[pidx].dim;
         g_bint_pkt.clear();
         bedrock_packets::encode_block_event(g_bint_pkt, bx, by, bz, bedrock_packets::BLOCK_EVENT_BELL_RING, bell_dir);
-        broadcast_game_packet(s, g_bint_pkt);
+        broadcast_game_packet_dim(s, bell_dim, g_bint_pkt);
         g_bint_pkt.clear();
         bedrock_packets::encode_bell_block_actor_data(g_bint_pkt, bx, by, bz, bell_dir);
-        broadcast_game_packet(s, g_bint_pkt);
+        broadcast_game_packet_dim(s, bell_dim, g_bint_pkt);
         g_bint_pkt.clear();
         bedrock_packets::encode_play_sound(g_bint_pkt, "block.bell.hit", bx + 0.5, by + 0.5, bz + 0.5, 2.0, 1.0);
-        broadcast_game_packet(s, g_bint_pkt);
+        broadcast_game_packet_dim(s, bell_dim, g_bint_pkt);
         broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
         if s.pending_effects.len < 32 {
-            s.pending_effects.push(BedrockEffectRelay { kind: 4, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: bell_dir });
+            s.pending_effects.push(BedrockEffectRelay { kind: 4, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: bell_dir, dim: bell_dim });
         }
         return true;
     }
@@ -389,7 +390,7 @@ fn try_interact_bedrock_block(
         if fres.has_sound && fres.bedrock_sound.len > 0 {
             g_bint_pkt.clear();
             bedrock_packets::encode_play_sound(g_bint_pkt, fres.bedrock_sound, bx + 0.5, by + 0.5, bz + 0.5, fres.sound_volume, fres.sound_pitch);
-            broadcast_game_packet(s, g_bint_pkt);
+            broadcast_game_packet_dim(s, pdim, g_bint_pkt);
         }
         if fres.add_food > 0 {
             hunger::eat(pmgr.players[pidx].hunger_state, fres.add_food, fres.add_saturation);
@@ -479,7 +480,7 @@ fn try_interact_bedrock_block(
                 ez as f32,
                 "minecraft:huge_explosion_emitter",
             );
-            broadcast_game_packet(s, g_bint_pkt);
+            broadcast_game_packet_dim(s, pdim, g_bint_pkt);
             if !fres.has_sound || fres.bedrock_sound.len == 0 {
                 g_bint_pkt.clear();
                 bedrock_packets::encode_level_sound_event(
@@ -492,7 +493,7 @@ fn try_interact_bedrock_block(
                     "",
                     -1,
                 );
-                broadcast_game_packet(s, g_bint_pkt);
+                broadcast_game_packet_dim(s, pdim, g_bint_pkt);
             }
             for hi in eres.players.len {
                 let hp_idx = eres.players[hi].player_idx;
@@ -543,9 +544,9 @@ fn try_interact_bedrock_block(
         if sname.len > 0 {
             g_bint_pkt.clear();
             bedrock_packets::encode_play_sound(g_bint_pkt, sname, bx + 0.5, by + 0.5, bz + 0.5, 1.0, 1.0);
-            broadcast_game_packet(s, g_bint_pkt);
+            broadcast_game_packet_dim(s, rdim, g_bint_pkt);
             if s.pending_effects.len < 32 {
-                s.pending_effects.push(BedrockEffectRelay { kind: 5, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: new_st });
+                s.pending_effects.push(BedrockEffectRelay { kind: 5, entity_id: pmgr.players[pidx].entity_id, x: bx, y: by, z: bz, data: new_st, dim: rdim });
             }
         }
         broadcast_player_build_swing(s, peer_idx, pmgr, pidx);

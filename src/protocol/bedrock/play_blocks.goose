@@ -105,7 +105,7 @@ fn handle_bedrock_click_block(
         let held_ign = pmgr.players[pidx].inventory[hslot];
         if !item::is_empty(held_ign) {
             if held_ign.item_id == item::id_by_name("minecraft:flint_and_steel") || held_ign.item_id == item::id_by_name("minecraft:fire_charge") {
-                let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, bx, by, bz);
+                let _ = combat_sim::spawn_primed_tnt_default_dim(combat_sim::g_primed_tnt, w, pdim, bx, by, bz);
                 emit_block_change_dim(s, pdim, bx, by, bz, blocks::AIR);
                 broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
                 return;
@@ -244,10 +244,10 @@ fn handle_bedrock_click_block(
                         let self_lead = px < ptx || (px == ptx && pz < ptz);
                         g_bblk_psnd.clear();
                         bedrock_packets::encode_chest_pair_block_actor_data(g_bblk_psnd, px, py, pz, ptx, ptz, self_lead);
-                        broadcast_game_packet(s, g_bblk_psnd);
+                        broadcast_game_packet_dim(s, pdim, g_bblk_psnd);
                         g_bblk_psnd.clear();
                         bedrock_packets::encode_chest_pair_block_actor_data(g_bblk_psnd, ptx, pty, ptz, px, pz, !self_lead);
-                        broadcast_game_packet(s, g_bblk_psnd);
+                        broadcast_game_packet_dim(s, pdim, g_bblk_psnd);
                     }
                 }
             }

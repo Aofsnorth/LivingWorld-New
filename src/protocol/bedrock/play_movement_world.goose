@@ -67,7 +67,7 @@ fn send_bedrock_dismount_sync(
     player::mark_server_teleport(pmgr.players[pidx], vx, safe_y, vz, 600000000);
     var ulnk: u8[>..] = [];
     bedrock_packets::encode_set_actor_link(ulnk, vehicle_id, pmgr.players[pidx].entity_id, 0);
-    broadcast_game_packet(s, ulnk);
+    broadcast_game_packet_dim(s, pmgr.players[pidx].dim, ulnk);
     var tp_pkt: u8[>..] = [];
     bedrock_packets::encode_move_player_teleport(
         tp_pkt,
@@ -112,7 +112,7 @@ fn dismount_bedrock_rider_by_entity_id(
     }
     var ulnk: u8[>..] = [];
     bedrock_packets::encode_set_actor_link(ulnk, vehicle_id, rider_eid, 0);
-    broadcast_game_packet(s, ulnk);
+    broadcast_game_packet_dim(s, rdim, ulnk);
     if rider_pidx >= 0 {
         for pi in s.peers.len {
             if s.peers[pi].active && s.peers[pi].spawned && s.peers[pi].player_idx == rider_pidx {
@@ -240,7 +240,7 @@ fn check_bedrock_pressure_plate(
         emit_block_change_dim(s, pdim, px, py, pz, new_st);
         g_bmvw_pkt.clear();
         bedrock_packets::encode_play_sound(g_bmvw_pkt, "random.click", px + 0.5, py + 0.5, pz + 0.5, 0.3, 0.6);
-        broadcast_game_packet(s, g_bmvw_pkt);
+        broadcast_game_packet_dim(s, pdim, g_bmvw_pkt);
         trigger_redstone_and_tnt_dim(s, w, pmgr, pdim, px, py, pz);
     }
 }
@@ -304,7 +304,7 @@ fn check_bedrock_big_dripleaf(
         if ev.has_sound && ev.bedrock_sound.len > 0 {
             g_bmvw_pkt.clear();
             bedrock_packets::encode_play_sound(g_bmvw_pkt, ev.bedrock_sound, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch);
-            broadcast_game_packet(s, g_bmvw_pkt);
+            broadcast_game_packet_dim(s, pdim, g_bmvw_pkt);
         }
     }
 }

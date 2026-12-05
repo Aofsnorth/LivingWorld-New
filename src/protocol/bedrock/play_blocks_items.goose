@@ -100,7 +100,7 @@ fn try_place_bedrock_boat(
 
     var pkt: u8[>..] = [];
     bedrock_packets::encode_add_actor_boat(pkt, eid, is_chest, variant, sx as f32, sy as f32, sz as f32, p.yaw);
-    broadcast_game_packet(s, pkt);
+    broadcast_game_packet_dim(s, p.dim, pkt);
 
     broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
 
