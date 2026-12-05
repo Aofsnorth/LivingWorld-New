@@ -17,6 +17,9 @@ const PERM_LEVEL_CUSTOM:   i32 = 3;
 // Bounded message list cap for DeathInfo (0xBD)
 const DEATH_INFO_MAX_MESSAGES: i64 = 16;
 
+// Reusable per-packet scratch buffer (cleared before each encode; non-aliasing across encoders).
+var g_bpstate_body: u8[>..] = [];
+
 struct AdventureSettings {
     no_pvm:          bool = false,
     no_mvp:          bool = false,
@@ -37,12 +40,12 @@ struct RequestPermissions {
 //   #2 Reload World (bool)
 //   #3 Gatherings Configuration (Optional = absent / false)
 fn encode_transfer(out: u8[>..]&, addr: const u8[:], port: u16, reload_world: bool) {
-    var body: u8[>..] = [];
-    codec::write_string(body, addr);
-    binary::write_u16le(body, port);
-    body.push(if reload_world { 1 } else { 0 });
-    body.push(0); // Gatherings Configuration Optional = absent (hasGatherings = false)
-    wrap_game_batch(out, PK_TRANSFER, body);
+    g_bpstate_body.clear();
+    codec::write_string(g_bpstate_body, addr);
+    binary::write_u16le(g_bpstate_body, port);
+    g_bpstate_body.push(if reload_world { 1 } else { 0 });
+    g_bpstate_body.push(0); // Gatherings Configuration Optional = absent (hasGatherings = false)
+    wrap_game_batch(out, PK_TRANSFER, g_bpstate_body);
 }
 
 // Encode UpdateAdventureSettings (0xBC / 188, v1.26.66 UpdateAdventureSettingsPacketPayload):
@@ -56,13 +59,13 @@ fn encode_update_adventure_settings(
     show_name_tags:  bool,
     auto_jump:       bool,
 ) {
-    var body: u8[>..] = [];
-    body.push(if no_pvm { 1 } else { 0 });
-    body.push(if no_mvp { 1 } else { 0 });
-    body.push(if immutable_world { 1 } else { 0 });
-    body.push(if show_name_tags { 1 } else { 0 });
-    body.push(if auto_jump { 1 } else { 0 });
-    wrap_game_batch(out, PK_UPDATE_ADVENTURE_SETTINGS, body);
+    g_bpstate_body.clear();
+    g_bpstate_body.push(if no_pvm { 1 } else { 0 });
+    g_bpstate_body.push(if no_mvp { 1 } else { 0 });
+    g_bpstate_body.push(if immutable_world { 1 } else { 0 });
+    g_bpstate_body.push(if show_name_tags { 1 } else { 0 });
+    g_bpstate_body.push(if auto_jump { 1 } else { 0 });
+    wrap_game_batch(out, PK_UPDATE_ADVENTURE_SETTINGS, g_bpstate_body);
 }
 
 // Convenience wrapper encoding UpdateAdventureSettings (0xBC) from an AdventureSettings struct.
@@ -81,41 +84,41 @@ fn encode_update_adventure_settings_struct(out: u8[>..]&, cfg: AdventureSettings
 //   #0 Death Cause Attack Name (string)
 //   #1 Death Cause Message List (VarUInt32 len + string[])
 fn encode_death_info(out: u8[>..]&, attack_name: const u8[:], message_list: const u8[..64][:]) {
-    var body: u8[>..] = [];
-    codec::write_string(body, attack_name);
+    g_bpstate_body.clear();
+    codec::write_string(g_bpstate_body, attack_name);
     let count = if message_list.len > DEATH_INFO_MAX_MESSAGES {
         DEATH_INFO_MAX_MESSAGES
     } else {
         message_list.len
     };
-    codec::write_u32(body, count as u32);
+    codec::write_u32(g_bpstate_body, count as u32);
     for i in count {
-        codec::write_string(body, message_list[i]);
+        codec::write_string(g_bpstate_body, message_list[i]);
     }
-    wrap_game_batch(out, PK_DEATH_INFO, body);
+    wrap_game_batch(out, PK_DEATH_INFO, g_bpstate_body);
 }
 
 // Convenience wrapper encoding DeathInfo (0xBD) with zero or one message parameter.
 fn encode_death_info_single(out: u8[>..]&, attack_name: const u8[:], message: const u8[:]) {
-    var body: u8[>..] = [];
-    codec::write_string(body, attack_name);
+    g_bpstate_body.clear();
+    codec::write_string(g_bpstate_body, attack_name);
     if message.len > 0 {
-        codec::write_u32(body, 1);
-        codec::write_string(body, message);
+        codec::write_u32(g_bpstate_body, 1);
+        codec::write_string(g_bpstate_body, message);
     } else {
-        codec::write_u32(body, 0);
+        codec::write_u32(g_bpstate_body, 0);
     }
-    wrap_game_batch(out, PK_DEATH_INFO, body);
+    wrap_game_batch(out, PK_DEATH_INFO, g_bpstate_body);
 }
 
 // Encode RequestPermissions (0xB9 / 185, v1.26.66 RequestPermissionsPacketPayload):
 //   #0 TargetPlayerRawId (i64le), #1 PlayerPermissionLevel (ZigZag32, 0..3), #2 CustomFlags (u16le)
 fn encode_request_permissions(out: u8[>..]&, req: RequestPermissions) {
-    var body: u8[>..] = [];
-    binary::write_i64le(body, req.target_player_raw_id);
-    codec::write_zigzag32(body, req.perm_level);
-    binary::write_u16le(body, req.custom_flags);
-    wrap_game_batch(out, PK_REQUEST_PERMISSIONS, body);
+    g_bpstate_body.clear();
+    binary::write_i64le(g_bpstate_body, req.target_player_raw_id);
+    codec::write_zigzag32(g_bpstate_body, req.perm_level);
+    binary::write_u16le(g_bpstate_body, req.custom_flags);
+    wrap_game_batch(out, PK_REQUEST_PERMISSIONS, g_bpstate_body);
 }
 
 // Decode RequestPermissions (0xB9 / 185, v1.26.66 RequestPermissionsPacketPayload):

@@ -9,6 +9,8 @@ import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 import protocol.bedrock_packets.entities_attributes;
 
+var g_bents_body: u8[>..] = [];
+
 // Write Protocol 2225 mob EntityMetadata (HasCollision without HasGravity, Baby, OnFire,
 // Creeper Ignited, Angry, EntityDataKeyScale, plus EntityDataKeyVariant for Slime/MagmaCube size & Drowned trident).
 fn write_mob_entity_metadata(
@@ -85,23 +87,23 @@ fn encode_sync_actor_property_climate_sound(
     actor_type:   const u8[:],
     sound_values: const u8[:][:],
 ) {
-    var body: u8[>..] = [];
-    body.push(NBT_TAG_COMPOUND);
-    body.push(0); // empty root name (VarUInt32 = 0)
+    g_bents_body.clear();
+    g_bents_body.push(NBT_TAG_COMPOUND);
+    g_bents_body.push(0); // empty root name (VarUInt32 = 0)
     // TAG_List "properties" of TAG_Compound (2 entries)
-    body.push(NBT_TAG_LIST);
-    codec::write_string(body, "properties");
-    body.push(NBT_TAG_COMPOUND);
-    codec::write_zigzag32(body, 2);
+    g_bents_body.push(NBT_TAG_LIST);
+    codec::write_string(g_bents_body, "properties");
+    g_bents_body.push(NBT_TAG_COMPOUND);
+    codec::write_zigzag32(g_bents_body, 2);
     let climate_values: const u8[:][3] = ["temperate", "warm", "cold"];
-    write_nbt_enum_property_def(body, "minecraft:climate_variant", climate_values);
-    write_nbt_enum_property_def(body, "minecraft:sound_variant", sound_values);
+    write_nbt_enum_property_def(g_bents_body, "minecraft:climate_variant", climate_values);
+    write_nbt_enum_property_def(g_bents_body, "minecraft:sound_variant", sound_values);
     // TAG_String "type"
-    body.push(NBT_TAG_STRING);
-    codec::write_string(body, "type");
-    codec::write_string(body, actor_type);
-    body.push(NBT_TAG_END);
-    wrap_game_batch(out, PK_SYNC_ACTOR_PROPERTY, body);
+    g_bents_body.push(NBT_TAG_STRING);
+    codec::write_string(g_bents_body, "type");
+    codec::write_string(g_bents_body, actor_type);
+    g_bents_body.push(NBT_TAG_END);
+    wrap_game_batch(out, PK_SYNC_ACTOR_PROPERTY, g_bents_body);
 }
 
 fn encode_sync_actor_property_pig(out: u8[>..]&) {
@@ -153,26 +155,26 @@ fn encode_add_actor_mob(
     ignited:    bool,
     angry:      bool = false,
 ) {
-    var body: u8[>..] = [];
-    codec::write_zigzag64(body, entity_id); // unique ID (Varint64)
-    codec::write_i64(body, entity_id);      // runtime ID (Varuint64)
-    codec::write_string(body, actor_type);  // e.g. "minecraft:zombie"
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, y);
-    binary::write_f32le(body, z);
-    binary::write_f32le(body, 0.0);      // vx
-    binary::write_f32le(body, 0.0);      // vy
-    binary::write_f32le(body, 0.0);      // vz
-    binary::write_f32le(body, pitch);    // pitch
-    binary::write_f32le(body, yaw);      // yaw
-    binary::write_f32le(body, head_yaw); // head yaw
-    binary::write_f32le(body, yaw);      // body yaw
-    codec::write_u32(body, 0);           // attributes count
-    write_mob_entity_metadata(body, actor_type, baby, size, on_fire, ignited, angry);
-    write_mob_entity_properties(body, actor_type, baby);
-    codec::write_u32(body, 0);           // links count
-    body.push(0);                        // PassengerBlockData (Optional = absent, Protocol 2225)
-    wrap_game_batch(out, PK_ADD_ACTOR, body);
+    g_bents_body.clear();
+    codec::write_zigzag64(g_bents_body, entity_id); // unique ID (Varint64)
+    codec::write_i64(g_bents_body, entity_id);      // runtime ID (Varuint64)
+    codec::write_string(g_bents_body, actor_type);  // e.g. "minecraft:zombie"
+    binary::write_f32le(g_bents_body, x);
+    binary::write_f32le(g_bents_body, y);
+    binary::write_f32le(g_bents_body, z);
+    binary::write_f32le(g_bents_body, 0.0);      // vx
+    binary::write_f32le(g_bents_body, 0.0);      // vy
+    binary::write_f32le(g_bents_body, 0.0);      // vz
+    binary::write_f32le(g_bents_body, pitch);    // pitch
+    binary::write_f32le(g_bents_body, yaw);      // yaw
+    binary::write_f32le(g_bents_body, head_yaw); // head yaw
+    binary::write_f32le(g_bents_body, yaw);      // body yaw
+    codec::write_u32(g_bents_body, 0);           // attributes count
+    write_mob_entity_metadata(g_bents_body, actor_type, baby, size, on_fire, ignited, angry);
+    write_mob_entity_properties(g_bents_body, actor_type, baby);
+    codec::write_u32(g_bents_body, 0);           // links count
+    g_bents_body.push(0);                        // PassengerBlockData (Optional = absent, Protocol 2225)
+    wrap_game_batch(out, PK_ADD_ACTOR, g_bents_body);
 }
 
 // Encode Bedrock SetActorData (0x27) for mob metadata transitions (on-fire, creeper swell/ignited, angry).
@@ -187,13 +189,13 @@ fn encode_set_actor_data_mob(
     tick:       u64,
     angry:      bool = false,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    write_mob_entity_metadata(body, actor_type, baby, size, on_fire, ignited, angry);
-    codec::write_u32(body, 0); // int properties
-    codec::write_u32(body, 0); // float properties
-    codec::write_i64(body, tick as! i64);
-    wrap_game_batch(out, PK_SET_ACTOR_DATA, body);
+    g_bents_body.clear();
+    codec::write_i64(g_bents_body, runtime_id as! i64);
+    write_mob_entity_metadata(g_bents_body, actor_type, baby, size, on_fire, ignited, angry);
+    codec::write_u32(g_bents_body, 0); // int properties
+    codec::write_u32(g_bents_body, 0); // float properties
+    codec::write_i64(g_bents_body, tick as! i64);
+    wrap_game_batch(out, PK_SET_ACTOR_DATA, g_bents_body);
 }
 
 // Encode Bedrock AddActor (0x0D) for non-player mobs (64-bit unique + runtime IDs).
@@ -220,38 +222,38 @@ fn encode_add_actor_boat(
     z:             f32,
     yaw:           f32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_zigzag64(body, entity_id);
-    codec::write_i64(body, entity_id);
+    g_bents_body.clear();
+    codec::write_zigzag64(g_bents_body, entity_id);
+    codec::write_i64(g_bents_body, entity_id);
     let actor_type: const u8[:] = if is_chest_boat { "minecraft:chest_boat" } else { "minecraft:boat" };
-    codec::write_string(body, actor_type);
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, y);
-    binary::write_f32le(body, z);
-    binary::write_f32le(body, 0.0);
-    binary::write_f32le(body, 0.0);
-    binary::write_f32le(body, 0.0);
-    binary::write_f32le(body, 0.0);
-    binary::write_f32le(body, yaw);
-    binary::write_f32le(body, yaw);
-    binary::write_f32le(body, yaw);
-    codec::write_u32(body, 0); // attributes count
+    codec::write_string(g_bents_body, actor_type);
+    binary::write_f32le(g_bents_body, x);
+    binary::write_f32le(g_bents_body, y);
+    binary::write_f32le(g_bents_body, z);
+    binary::write_f32le(g_bents_body, 0.0);
+    binary::write_f32le(g_bents_body, 0.0);
+    binary::write_f32le(g_bents_body, 0.0);
+    binary::write_f32le(g_bents_body, 0.0);
+    binary::write_f32le(g_bents_body, yaw);
+    binary::write_f32le(g_bents_body, yaw);
+    binary::write_f32le(g_bents_body, yaw);
+    codec::write_u32(g_bents_body, 0); // attributes count
     // 2 metadata entries: Key 0 Flags (HasCollision) + Key 2 Variant (wood type)
-    codec::write_u32(body, 2);
-    codec::write_u32(body, ENTITY_DATA_FLAGS);
-    codec::write_u32(body, ENTITY_DATA_TYPE_INT64);
-    body.push(ENTITY_DATA_TYPE_INT64 as u8);
+    codec::write_u32(g_bents_body, 2);
+    codec::write_u32(g_bents_body, ENTITY_DATA_FLAGS);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_INT64);
+    g_bents_body.push(ENTITY_DATA_TYPE_INT64 as u8);
     let one: i64 = 1;
-    codec::write_zigzag64(body, one << ENTITY_FLAG_HAS_COLLISION);
-    codec::write_u32(body, ENTITY_DATA_VARIANT);
-    codec::write_u32(body, ENTITY_DATA_TYPE_INT32);
-    body.push(ENTITY_DATA_TYPE_INT32 as u8);
-    codec::write_zigzag32(body, wood_variant);
-    codec::write_u32(body, 0); // int properties
-    codec::write_u32(body, 0); // float properties
-    codec::write_u32(body, 0); // links count
-    body.push(0);              // PassengerBlockData absent (Protocol 2225)
-    wrap_game_batch(out, PK_ADD_ACTOR, body);
+    codec::write_zigzag64(g_bents_body, one << ENTITY_FLAG_HAS_COLLISION);
+    codec::write_u32(g_bents_body, ENTITY_DATA_VARIANT);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_INT32);
+    g_bents_body.push(ENTITY_DATA_TYPE_INT32 as u8);
+    codec::write_zigzag32(g_bents_body, wood_variant);
+    codec::write_u32(g_bents_body, 0); // int properties
+    codec::write_u32(g_bents_body, 0); // float properties
+    codec::write_u32(g_bents_body, 0); // links count
+    g_bents_body.push(0);              // PassengerBlockData absent (Protocol 2225)
+    wrap_game_batch(out, PK_ADD_ACTOR, g_bents_body);
 }
 
 // Encode Bedrock AddActor (0x0D) for a FallingBlock entity (sand, gravel, concrete powder, anvil).
@@ -264,46 +266,46 @@ fn encode_add_actor_falling_block(
     center_y:        f32,
     z:               f32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_zigzag64(body, entity_id);
-    codec::write_i64(body, entity_id);
-    codec::write_string(body, "minecraft:falling_block");
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, center_y);
-    binary::write_f32le(body, z);
-    binary::write_f32le(body, 0.0); // vx
-    binary::write_f32le(body, 0.0); // vy
-    binary::write_f32le(body, 0.0); // vz
-    binary::write_f32le(body, 0.0); // pitch
-    binary::write_f32le(body, 0.0); // yaw
-    binary::write_f32le(body, 0.0); // head yaw
-    binary::write_f32le(body, 0.0); // body yaw
-    codec::write_u32(body, 0);      // attributes count
+    g_bents_body.clear();
+    codec::write_zigzag64(g_bents_body, entity_id);
+    codec::write_i64(g_bents_body, entity_id);
+    codec::write_string(g_bents_body, "minecraft:falling_block");
+    binary::write_f32le(g_bents_body, x);
+    binary::write_f32le(g_bents_body, center_y);
+    binary::write_f32le(g_bents_body, z);
+    binary::write_f32le(g_bents_body, 0.0); // vx
+    binary::write_f32le(g_bents_body, 0.0); // vy
+    binary::write_f32le(g_bents_body, 0.0); // vz
+    binary::write_f32le(g_bents_body, 0.0); // pitch
+    binary::write_f32le(g_bents_body, 0.0); // yaw
+    binary::write_f32le(g_bents_body, 0.0); // head yaw
+    binary::write_f32le(g_bents_body, 0.0); // body yaw
+    codec::write_u32(g_bents_body, 0);      // attributes count
     // EntityMetadata: Flags (key 0, omitting HasGravity for clean 20Hz MoveActorDelta interpolation),
     // Variant (key 2 = Bedrock block runtime ID), Width (key 53 = 0.98), Height (key 54 = 0.98).
-    codec::write_u32(body, 4);
-    codec::write_u32(body, ENTITY_DATA_FLAGS);
-    codec::write_u32(body, ENTITY_DATA_TYPE_INT64);
-    body.push(ENTITY_DATA_TYPE_INT64 as u8);
+    codec::write_u32(g_bents_body, 4);
+    codec::write_u32(g_bents_body, ENTITY_DATA_FLAGS);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_INT64);
+    g_bents_body.push(ENTITY_DATA_TYPE_INT64 as u8);
     let one: i64 = 1;
-    codec::write_zigzag64(body, one << ENTITY_FLAG_HAS_COLLISION);
-    codec::write_u32(body, ENTITY_DATA_VARIANT);
-    codec::write_u32(body, ENTITY_DATA_TYPE_INT32);
-    body.push(ENTITY_DATA_TYPE_INT32 as u8);
-    codec::write_zigzag32(body, blockconv::canonical_to_bedrock(canonical_state) as! i32);
-    codec::write_u32(body, ENTITY_DATA_BB_WIDTH);
-    codec::write_u32(body, ENTITY_DATA_TYPE_FLOAT);
-    body.push(ENTITY_DATA_TYPE_FLOAT as u8);
-    binary::write_f32le(body, 0.98);
-    codec::write_u32(body, ENTITY_DATA_BB_HEIGHT);
-    codec::write_u32(body, ENTITY_DATA_TYPE_FLOAT);
-    body.push(ENTITY_DATA_TYPE_FLOAT as u8);
-    binary::write_f32le(body, 0.98);
-    codec::write_u32(body, 0); // int properties
-    codec::write_u32(body, 0); // float properties
-    codec::write_u32(body, 0); // links count
-    body.push(0);              // PassengerBlockData (Optional = absent, Protocol 2225)
-    wrap_game_batch(out, PK_ADD_ACTOR, body);
+    codec::write_zigzag64(g_bents_body, one << ENTITY_FLAG_HAS_COLLISION);
+    codec::write_u32(g_bents_body, ENTITY_DATA_VARIANT);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_INT32);
+    g_bents_body.push(ENTITY_DATA_TYPE_INT32 as u8);
+    codec::write_zigzag32(g_bents_body, blockconv::canonical_to_bedrock(canonical_state) as! i32);
+    codec::write_u32(g_bents_body, ENTITY_DATA_BB_WIDTH);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_FLOAT);
+    g_bents_body.push(ENTITY_DATA_TYPE_FLOAT as u8);
+    binary::write_f32le(g_bents_body, 0.98);
+    codec::write_u32(g_bents_body, ENTITY_DATA_BB_HEIGHT);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_FLOAT);
+    g_bents_body.push(ENTITY_DATA_TYPE_FLOAT as u8);
+    binary::write_f32le(g_bents_body, 0.98);
+    codec::write_u32(g_bents_body, 0); // int properties
+    codec::write_u32(g_bents_body, 0); // float properties
+    codec::write_u32(g_bents_body, 0); // links count
+    g_bents_body.push(0);              // PassengerBlockData (Optional = absent, Protocol 2225)
+    wrap_game_batch(out, PK_ADD_ACTOR, g_bents_body);
 }
 
 // Encode Bedrock AddActor (0x0D) for a Primed TNT entity ("minecraft:tnt").
@@ -316,46 +318,46 @@ fn encode_add_actor_tnt(
     z:          f32,
     fuse_ticks: i32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_zigzag64(body, entity_id);
-    codec::write_i64(body, entity_id);
-    codec::write_string(body, "minecraft:tnt");
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, center_y);
-    binary::write_f32le(body, z);
-    binary::write_f32le(body, 0.0); // vx (server-driven via 20Hz MoveActorDelta)
-    binary::write_f32le(body, 0.0); // vy
-    binary::write_f32le(body, 0.0); // vz
-    binary::write_f32le(body, 0.0); // pitch
-    binary::write_f32le(body, 0.0); // yaw
-    binary::write_f32le(body, 0.0); // head yaw
-    binary::write_f32le(body, 0.0); // body yaw
-    codec::write_u32(body, 0);      // attributes count
+    g_bents_body.clear();
+    codec::write_zigzag64(g_bents_body, entity_id);
+    codec::write_i64(g_bents_body, entity_id);
+    codec::write_string(g_bents_body, "minecraft:tnt");
+    binary::write_f32le(g_bents_body, x);
+    binary::write_f32le(g_bents_body, center_y);
+    binary::write_f32le(g_bents_body, z);
+    binary::write_f32le(g_bents_body, 0.0); // vx (server-driven via 20Hz MoveActorDelta)
+    binary::write_f32le(g_bents_body, 0.0); // vy
+    binary::write_f32le(g_bents_body, 0.0); // vz
+    binary::write_f32le(g_bents_body, 0.0); // pitch
+    binary::write_f32le(g_bents_body, 0.0); // yaw
+    binary::write_f32le(g_bents_body, 0.0); // head yaw
+    binary::write_f32le(g_bents_body, 0.0); // body yaw
+    codec::write_u32(g_bents_body, 0);      // attributes count
     // EntityMetadata: Flags (key 0 = HasCollision | Ignited), Width (53 = 0.98),
     // Height (54 = 0.98), FuseTime (55 = fuse_ticks).
-    codec::write_u32(body, 4);
-    codec::write_u32(body, ENTITY_DATA_FLAGS);
-    codec::write_u32(body, ENTITY_DATA_TYPE_INT64);
-    body.push(ENTITY_DATA_TYPE_INT64 as u8);
+    codec::write_u32(g_bents_body, 4);
+    codec::write_u32(g_bents_body, ENTITY_DATA_FLAGS);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_INT64);
+    g_bents_body.push(ENTITY_DATA_TYPE_INT64 as u8);
     let one: i64 = 1;
-    codec::write_zigzag64(body, (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_IGNITED));
-    codec::write_u32(body, ENTITY_DATA_BB_WIDTH);
-    codec::write_u32(body, ENTITY_DATA_TYPE_FLOAT);
-    body.push(ENTITY_DATA_TYPE_FLOAT as u8);
-    binary::write_f32le(body, 0.98);
-    codec::write_u32(body, ENTITY_DATA_BB_HEIGHT);
-    codec::write_u32(body, ENTITY_DATA_TYPE_FLOAT);
-    body.push(ENTITY_DATA_TYPE_FLOAT as u8);
-    binary::write_f32le(body, 0.98);
-    codec::write_u32(body, ENTITY_DATA_FUSE_TIME);
-    codec::write_u32(body, ENTITY_DATA_TYPE_INT32);
-    body.push(ENTITY_DATA_TYPE_INT32 as u8);
-    codec::write_zigzag32(body, fuse_ticks);
-    codec::write_u32(body, 0); // int properties
-    codec::write_u32(body, 0); // float properties
-    codec::write_u32(body, 0); // links count
-    body.push(0);              // PassengerBlockData (Optional = absent, Protocol 2225)
-    wrap_game_batch(out, PK_ADD_ACTOR, body);
+    codec::write_zigzag64(g_bents_body, (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_IGNITED));
+    codec::write_u32(g_bents_body, ENTITY_DATA_BB_WIDTH);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_FLOAT);
+    g_bents_body.push(ENTITY_DATA_TYPE_FLOAT as u8);
+    binary::write_f32le(g_bents_body, 0.98);
+    codec::write_u32(g_bents_body, ENTITY_DATA_BB_HEIGHT);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_FLOAT);
+    g_bents_body.push(ENTITY_DATA_TYPE_FLOAT as u8);
+    binary::write_f32le(g_bents_body, 0.98);
+    codec::write_u32(g_bents_body, ENTITY_DATA_FUSE_TIME);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_INT32);
+    g_bents_body.push(ENTITY_DATA_TYPE_INT32 as u8);
+    codec::write_zigzag32(g_bents_body, fuse_ticks);
+    codec::write_u32(g_bents_body, 0); // int properties
+    codec::write_u32(g_bents_body, 0); // float properties
+    codec::write_u32(g_bents_body, 0); // links count
+    g_bents_body.push(0);              // PassengerBlockData (Optional = absent, Protocol 2225)
+    wrap_game_batch(out, PK_ADD_ACTOR, g_bents_body);
 }
 
 // Encode Bedrock AddActor (0x0D) for a Minecart entity ("minecraft:minecart", "minecraft:chest_minecart", etc.).
@@ -368,41 +370,41 @@ fn encode_add_actor_minecart(
     z:          f32,
     yaw:        f32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_zigzag64(body, entity_id);
-    codec::write_i64(body, entity_id);
-    codec::write_string(body, actor_type);
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, y);
-    binary::write_f32le(body, z);
-    binary::write_f32le(body, 0.0); // vx
-    binary::write_f32le(body, 0.0); // vy
-    binary::write_f32le(body, 0.0); // vz
-    binary::write_f32le(body, 0.0); // pitch
-    binary::write_f32le(body, yaw); // yaw
-    binary::write_f32le(body, yaw); // head yaw
-    binary::write_f32le(body, yaw); // body yaw
-    codec::write_u32(body, 0);      // attributes count
+    g_bents_body.clear();
+    codec::write_zigzag64(g_bents_body, entity_id);
+    codec::write_i64(g_bents_body, entity_id);
+    codec::write_string(g_bents_body, actor_type);
+    binary::write_f32le(g_bents_body, x);
+    binary::write_f32le(g_bents_body, y);
+    binary::write_f32le(g_bents_body, z);
+    binary::write_f32le(g_bents_body, 0.0); // vx
+    binary::write_f32le(g_bents_body, 0.0); // vy
+    binary::write_f32le(g_bents_body, 0.0); // vz
+    binary::write_f32le(g_bents_body, 0.0); // pitch
+    binary::write_f32le(g_bents_body, yaw); // yaw
+    binary::write_f32le(g_bents_body, yaw); // head yaw
+    binary::write_f32le(g_bents_body, yaw); // body yaw
+    codec::write_u32(g_bents_body, 0);      // attributes count
     // 3 metadata entries: Key 0 Flags (HasCollision), Key 53 Width (0.98), Key 54 Height (0.7)
-    codec::write_u32(body, 3);
-    codec::write_u32(body, ENTITY_DATA_FLAGS);
-    codec::write_u32(body, ENTITY_DATA_TYPE_INT64);
-    body.push(ENTITY_DATA_TYPE_INT64 as u8);
+    codec::write_u32(g_bents_body, 3);
+    codec::write_u32(g_bents_body, ENTITY_DATA_FLAGS);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_INT64);
+    g_bents_body.push(ENTITY_DATA_TYPE_INT64 as u8);
     let one: i64 = 1;
-    codec::write_zigzag64(body, one << ENTITY_FLAG_HAS_COLLISION);
-    codec::write_u32(body, ENTITY_DATA_BB_WIDTH);
-    codec::write_u32(body, ENTITY_DATA_TYPE_FLOAT);
-    body.push(ENTITY_DATA_TYPE_FLOAT as u8);
-    binary::write_f32le(body, 0.98);
-    codec::write_u32(body, ENTITY_DATA_BB_HEIGHT);
-    codec::write_u32(body, ENTITY_DATA_TYPE_FLOAT);
-    body.push(ENTITY_DATA_TYPE_FLOAT as u8);
-    binary::write_f32le(body, 0.7);
-    codec::write_u32(body, 0); // int properties
-    codec::write_u32(body, 0); // float properties
-    codec::write_u32(body, 0); // links count
-    body.push(0);              // PassengerBlockData (Optional = absent, Protocol 2225)
-    wrap_game_batch(out, PK_ADD_ACTOR, body);
+    codec::write_zigzag64(g_bents_body, one << ENTITY_FLAG_HAS_COLLISION);
+    codec::write_u32(g_bents_body, ENTITY_DATA_BB_WIDTH);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_FLOAT);
+    g_bents_body.push(ENTITY_DATA_TYPE_FLOAT as u8);
+    binary::write_f32le(g_bents_body, 0.98);
+    codec::write_u32(g_bents_body, ENTITY_DATA_BB_HEIGHT);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_FLOAT);
+    g_bents_body.push(ENTITY_DATA_TYPE_FLOAT as u8);
+    binary::write_f32le(g_bents_body, 0.7);
+    codec::write_u32(g_bents_body, 0); // int properties
+    codec::write_u32(g_bents_body, 0); // float properties
+    codec::write_u32(g_bents_body, 0); // links count
+    g_bents_body.push(0);              // PassengerBlockData (Optional = absent, Protocol 2225)
+    wrap_game_batch(out, PK_ADD_ACTOR, g_bents_body);
 }
 
 // Encode Bedrock SetActorData (0x27) to keep Primed TNT fuse countdown & flash animation in sync.
@@ -412,20 +414,20 @@ fn encode_set_actor_data_tnt(
     fuse_ticks: i32,
     tick:       u64,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    codec::write_u32(body, 2);
-    codec::write_u32(body, ENTITY_DATA_FLAGS);
-    codec::write_u32(body, ENTITY_DATA_TYPE_INT64);
-    body.push(ENTITY_DATA_TYPE_INT64 as u8);
+    g_bents_body.clear();
+    codec::write_i64(g_bents_body, runtime_id as! i64);
+    codec::write_u32(g_bents_body, 2);
+    codec::write_u32(g_bents_body, ENTITY_DATA_FLAGS);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_INT64);
+    g_bents_body.push(ENTITY_DATA_TYPE_INT64 as u8);
     let one: i64 = 1;
-    codec::write_zigzag64(body, (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_IGNITED));
-    codec::write_u32(body, ENTITY_DATA_FUSE_TIME);
-    codec::write_u32(body, ENTITY_DATA_TYPE_INT32);
-    body.push(ENTITY_DATA_TYPE_INT32 as u8);
-    codec::write_zigzag32(body, fuse_ticks);
-    codec::write_u32(body, 0); // int properties
-    codec::write_u32(body, 0); // float properties
-    codec::write_i64(body, tick as! i64);
-    wrap_game_batch(out, PK_SET_ACTOR_DATA, body);
+    codec::write_zigzag64(g_bents_body, (one << ENTITY_FLAG_HAS_COLLISION) | (one << ENTITY_FLAG_IGNITED));
+    codec::write_u32(g_bents_body, ENTITY_DATA_FUSE_TIME);
+    codec::write_u32(g_bents_body, ENTITY_DATA_TYPE_INT32);
+    g_bents_body.push(ENTITY_DATA_TYPE_INT32 as u8);
+    codec::write_zigzag32(g_bents_body, fuse_ticks);
+    codec::write_u32(g_bents_body, 0); // int properties
+    codec::write_u32(g_bents_body, 0); // float properties
+    codec::write_i64(g_bents_body, tick as! i64);
+    wrap_game_batch(out, PK_SET_ACTOR_DATA, g_bents_body);
 }

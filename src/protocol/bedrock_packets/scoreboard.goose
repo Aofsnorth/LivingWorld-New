@@ -37,12 +37,14 @@ struct ScoreboardIdentityEntry {
     player_unique_id:     i64  = 0,
 }
 
+var g_bsb_body: u8[>..] = [];
+
 // Encode RemoveObjective (0x6A / 106, v1.26.66 RemoveObjectivePacketPayload):
 //   #0 Objective Name (string)
 fn encode_remove_objective(out: u8[>..]&, objective_name: const u8[:]) {
-    var body: u8[>..] = [];
-    codec::write_string(body, objective_name);
-    wrap_game_batch(out, PK_REMOVE_OBJECTIVE, body);
+    g_bsb_body.clear();
+    codec::write_string(g_bsb_body, objective_name);
+    wrap_game_batch(out, PK_REMOVE_OBJECTIVE, g_bsb_body);
 }
 
 // Encode SetDisplayObjective (0x6B / 107, v1.26.66 SetDisplayObjectivePacketPayload):
@@ -56,13 +58,13 @@ fn encode_set_display_objective(
     criteria_name:  const u8[:],
     sort_order:     i32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_string(body, display_slot);
-    codec::write_string(body, objective_name);
-    codec::write_string(body, display_name);
-    codec::write_string(body, criteria_name);
-    codec::write_zigzag32(body, sort_order);
-    wrap_game_batch(out, PK_SET_DISPLAY_OBJECTIVE, body);
+    g_bsb_body.clear();
+    codec::write_string(g_bsb_body, display_slot);
+    codec::write_string(g_bsb_body, objective_name);
+    codec::write_string(g_bsb_body, display_name);
+    codec::write_string(g_bsb_body, criteria_name);
+    codec::write_zigzag32(g_bsb_body, sort_order);
+    wrap_game_batch(out, PK_SET_DISPLAY_OBJECTIVE, g_bsb_body);
 }
 
 // Write one RemoveScore variant (oneOf index 0):
@@ -135,10 +137,10 @@ fn write_score_entry_fake_player(
 
 // Encode SetScore (0x6C / 108) with a single RemoveScore entry.
 fn encode_set_score_remove(out: u8[>..]&, scoreboard_id: i64, objective_name: const u8[:]) {
-    var body: u8[>..] = [];
-    codec::write_u32(body, 1);
-    write_score_entry_remove(body, scoreboard_id, objective_name);
-    wrap_game_batch(out, PK_SET_SCORE, body);
+    g_bsb_body.clear();
+    codec::write_u32(g_bsb_body, 1);
+    write_score_entry_remove(g_bsb_body, scoreboard_id, objective_name);
+    wrap_game_batch(out, PK_SET_SCORE, g_bsb_body);
 }
 
 // Encode SetScore (0x6C / 108) with a single ChangePlayerScore entry.
@@ -149,10 +151,10 @@ fn encode_set_score_player(
     score:            i32,
     player_unique_id: i64,
 ) {
-    var body: u8[>..] = [];
-    codec::write_u32(body, 1);
-    write_score_entry_player(body, scoreboard_id, objective_name, score, player_unique_id);
-    wrap_game_batch(out, PK_SET_SCORE, body);
+    g_bsb_body.clear();
+    codec::write_u32(g_bsb_body, 1);
+    write_score_entry_player(g_bsb_body, scoreboard_id, objective_name, score, player_unique_id);
+    wrap_game_batch(out, PK_SET_SCORE, g_bsb_body);
 }
 
 // Encode SetScore (0x6C / 108) with a single ChangeEntityScore entry.
@@ -163,10 +165,10 @@ fn encode_set_score_entity(
     score:           i32,
     actor_unique_id: i64,
 ) {
-    var body: u8[>..] = [];
-    codec::write_u32(body, 1);
-    write_score_entry_entity(body, scoreboard_id, objective_name, score, actor_unique_id);
-    wrap_game_batch(out, PK_SET_SCORE, body);
+    g_bsb_body.clear();
+    codec::write_u32(g_bsb_body, 1);
+    write_score_entry_entity(g_bsb_body, scoreboard_id, objective_name, score, actor_unique_id);
+    wrap_game_batch(out, PK_SET_SCORE, g_bsb_body);
 }
 
 // Encode SetScore (0x6C / 108) with a single ChangeFakePlayerScore entry.
@@ -177,29 +179,29 @@ fn encode_set_score_fake_player(
     score:            i32,
     fake_player_name: const u8[:],
 ) {
-    var body: u8[>..] = [];
-    codec::write_u32(body, 1);
-    write_score_entry_fake_player(body, scoreboard_id, objective_name, score, fake_player_name);
-    wrap_game_batch(out, PK_SET_SCORE, body);
+    g_bsb_body.clear();
+    codec::write_u32(g_bsb_body, 1);
+    write_score_entry_fake_player(g_bsb_body, scoreboard_id, objective_name, score, fake_player_name);
+    wrap_game_batch(out, PK_SET_SCORE, g_bsb_body);
 }
 
 // Encode SetScore (0x6C / 108) with a batch of heterogeneous ScoreEntry items.
 fn encode_set_score_entries(out: u8[>..]&, entries: const ScoreEntry[:]) {
-    var body: u8[>..] = [];
-    codec::write_u32(body, entries.len as u32);
+    g_bsb_body.clear();
+    codec::write_u32(g_bsb_body, entries.len as u32);
     for i in entries.len {
         let e = entries[i];
         if e.action == SCORE_ACTION_REMOVE {
-            write_score_entry_remove(body, e.scoreboard_id, e.objective_name);
+            write_score_entry_remove(g_bsb_body, e.scoreboard_id, e.objective_name);
         } else if e.action == SCORE_ACTION_CHANGE_PLAYER {
-            write_score_entry_player(body, e.scoreboard_id, e.objective_name, e.score, e.entity_unique_id);
+            write_score_entry_player(g_bsb_body, e.scoreboard_id, e.objective_name, e.score, e.entity_unique_id);
         } else if e.action == SCORE_ACTION_CHANGE_ENTITY {
-            write_score_entry_entity(body, e.scoreboard_id, e.objective_name, e.score, e.entity_unique_id);
+            write_score_entry_entity(g_bsb_body, e.scoreboard_id, e.objective_name, e.score, e.entity_unique_id);
         } else {
-            write_score_entry_fake_player(body, e.scoreboard_id, e.objective_name, e.score, e.fake_player_name);
+            write_score_entry_fake_player(g_bsb_body, e.scoreboard_id, e.objective_name, e.score, e.fake_player_name);
         }
     }
-    wrap_game_batch(out, PK_SET_SCORE, body);
+    wrap_game_batch(out, PK_SET_SCORE, g_bsb_body);
 }
 
 // Encode SetScoreboardIdentity (0x70 / 112, v1.26.66 SetScoreboardIdentityPacketPayload):
@@ -215,18 +217,18 @@ fn encode_set_scoreboard_identity(
     } else {
         SCOREBOARD_IDENTITY_UPDATE
     };
-    var body: u8[>..] = [];
-    body.push(ptype);
-    codec::write_u32(body, entries.len as u32);
+    g_bsb_body.clear();
+    g_bsb_body.push(ptype);
+    codec::write_u32(g_bsb_body, entries.len as u32);
     for i in entries.len {
         let e = entries[i];
-        codec::write_zigzag64(body, e.scoreboard_id);
+        codec::write_zigzag64(g_bsb_body, e.scoreboard_id);
         if ptype == SCOREBOARD_IDENTITY_UPDATE && e.has_player_unique_id {
-            body.push(1);
-            codec::write_zigzag64(body, e.player_unique_id);
+            g_bsb_body.push(1);
+            codec::write_zigzag64(g_bsb_body, e.player_unique_id);
         } else {
-            body.push(0);
+            g_bsb_body.push(0);
         }
     }
-    wrap_game_batch(out, PK_SET_SCOREBOARD_IDENTITY, body);
+    wrap_game_batch(out, PK_SET_SCOREBOARD_IDENTITY, g_bsb_body);
 }

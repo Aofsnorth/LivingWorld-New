@@ -10,6 +10,9 @@ import protocol.bedrock_packets.raknet;
 const ATTR_MAX_MOVEMENT: f32 = 3.4028235e38;
 const ATTR_MAX_XP_LEVEL: f32 = 24791.0;
 
+// Hoisted non-aliasing module-level scratch buffer for leaf actor attribute/event/effect/animate encoders.
+var g_battr_body: u8[>..] = [];
+
 fn write_attr_entry(
     body:        u8[>..]&,
     min_val:     f32,
@@ -39,15 +42,15 @@ fn encode_update_attributes(
     saturation: f32,
     tick:       u64,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    codec::write_u32(body, 4); // 4 attributes: health, movement, hunger, saturation
-    write_attr_entry(body, 0.0, max_health, health, 0.0, max_health, max_health, "minecraft:health");
-    write_attr_entry(body, 0.0, ATTR_MAX_MOVEMENT, 0.1, 0.0, ATTR_MAX_MOVEMENT, 0.1, "minecraft:movement");
-    write_attr_entry(body, 0.0, 20.0, food, 0.0, 20.0, 20.0, "minecraft:player.hunger");
-    write_attr_entry(body, 0.0, 20.0, saturation, 0.0, 20.0, 5.0, "minecraft:player.saturation");
-    codec::write_i64(body, tick as! i64);
-    wrap_game_batch(out, PK_UPDATE_ATTRIBUTES, body);
+    g_battr_body.clear();
+    codec::write_i64(g_battr_body, runtime_id as! i64);
+    codec::write_u32(g_battr_body, 4); // 4 attributes: health, movement, hunger, saturation
+    write_attr_entry(g_battr_body, 0.0, max_health, health, 0.0, max_health, max_health, "minecraft:health");
+    write_attr_entry(g_battr_body, 0.0, ATTR_MAX_MOVEMENT, 0.1, 0.0, ATTR_MAX_MOVEMENT, 0.1, "minecraft:movement");
+    write_attr_entry(g_battr_body, 0.0, 20.0, food, 0.0, 20.0, 20.0, "minecraft:player.hunger");
+    write_attr_entry(g_battr_body, 0.0, 20.0, saturation, 0.0, 20.0, 5.0, "minecraft:player.saturation");
+    codec::write_i64(g_battr_body, tick as! i64);
+    wrap_game_batch(out, PK_UPDATE_ATTRIBUTES, g_battr_body);
 }
 
 // Encode Bedrock UpdateAttributes (0x1D) for routine vitals changes (health, hunger, saturation)
@@ -61,14 +64,14 @@ fn encode_update_vitals_attributes(
     saturation: f32,
     tick:       u64,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    codec::write_u32(body, 3); // 3 attributes: health, hunger, saturation
-    write_attr_entry(body, 0.0, max_health, health, 0.0, max_health, max_health, "minecraft:health");
-    write_attr_entry(body, 0.0, 20.0, food, 0.0, 20.0, 20.0, "minecraft:player.hunger");
-    write_attr_entry(body, 0.0, 20.0, saturation, 0.0, 20.0, 5.0, "minecraft:player.saturation");
-    codec::write_i64(body, tick as! i64);
-    wrap_game_batch(out, PK_UPDATE_ATTRIBUTES, body);
+    g_battr_body.clear();
+    codec::write_i64(g_battr_body, runtime_id as! i64);
+    codec::write_u32(g_battr_body, 3); // 3 attributes: health, hunger, saturation
+    write_attr_entry(g_battr_body, 0.0, max_health, health, 0.0, max_health, max_health, "minecraft:health");
+    write_attr_entry(g_battr_body, 0.0, 20.0, food, 0.0, 20.0, 20.0, "minecraft:player.hunger");
+    write_attr_entry(g_battr_body, 0.0, 20.0, saturation, 0.0, 20.0, 5.0, "minecraft:player.saturation");
+    codec::write_i64(g_battr_body, tick as! i64);
+    wrap_game_batch(out, PK_UPDATE_ATTRIBUTES, g_battr_body);
 }
 
 // Encode Bedrock UpdateAttributes (0x1D) for player XP level and experience bar progress.
@@ -79,29 +82,29 @@ fn encode_update_xp_attributes(
     progress:   f32,
     tick:       u64,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    codec::write_u32(body, 2); // 2 attributes: player.level, player.experience
+    g_battr_body.clear();
+    codec::write_i64(g_battr_body, runtime_id as! i64);
+    codec::write_u32(g_battr_body, 2); // 2 attributes: player.level, player.experience
 
     let lvl_f: f32 = if level > 0 { level } else { 0.0 };
     var prog_f = progress;
     if prog_f < 0.0 { prog_f = 0.0; }
     else if prog_f > 1.0 { prog_f = 1.0; }
 
-    write_attr_entry(body, 0.0, ATTR_MAX_XP_LEVEL, lvl_f, 0.0, ATTR_MAX_XP_LEVEL, 0.0, "minecraft:player.level");
-    write_attr_entry(body, 0.0, 1.0, prog_f, 0.0, 1.0, 0.0, "minecraft:player.experience");
-    codec::write_i64(body, tick as! i64);
-    wrap_game_batch(out, PK_UPDATE_ATTRIBUTES, body);
+    write_attr_entry(g_battr_body, 0.0, ATTR_MAX_XP_LEVEL, lvl_f, 0.0, ATTR_MAX_XP_LEVEL, 0.0, "minecraft:player.level");
+    write_attr_entry(g_battr_body, 0.0, 1.0, prog_f, 0.0, 1.0, 0.0, "minecraft:player.experience");
+    codec::write_i64(g_battr_body, tick as! i64);
+    wrap_game_batch(out, PK_UPDATE_ATTRIBUTES, g_battr_body);
 }
 
 // Encode Bedrock ActorEvent (0x1B) — event_type 2 = HURT (v1.26.66 ActorEventPacketPayload).
 fn encode_actor_event(out: u8[>..]&, runtime_id: u64, event_type: u8, event_data: i32) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    body.push(event_type);
-    codec::write_zigzag32(body, event_data);
-    body.push(0); // Optional[FireAtPosition] = absent
-    wrap_game_batch(out, PK_ACTOR_EVENT, body);
+    g_battr_body.clear();
+    codec::write_i64(g_battr_body, runtime_id as! i64);
+    g_battr_body.push(event_type);
+    codec::write_zigzag32(g_battr_body, event_data);
+    g_battr_body.push(0); // Optional[FireAtPosition] = absent
+    wrap_game_batch(out, PK_ACTOR_EVENT, g_battr_body);
 }
 
 // Protocol 2225 MobEffect (0x1C):
@@ -118,16 +121,16 @@ fn encode_mob_effect(
     duration_sec: i32,
     tick:         u64,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    body.push(operation);
-    codec::write_zigzag32(body, effect_type);
-    codec::write_zigzag32(body, amplifier);
-    body.push(if particles { 1 } else { 0 });
-    codec::write_zigzag32(body, duration_sec);
-    codec::write_i64(body, tick as! i64);
-    body.push(0); // Ambient = false
-    wrap_game_batch(out, PK_MOB_EFFECT, body);
+    g_battr_body.clear();
+    codec::write_i64(g_battr_body, runtime_id as! i64);
+    g_battr_body.push(operation);
+    codec::write_zigzag32(g_battr_body, effect_type);
+    codec::write_zigzag32(g_battr_body, amplifier);
+    g_battr_body.push(if particles { 1 } else { 0 });
+    codec::write_zigzag32(g_battr_body, duration_sec);
+    codec::write_i64(g_battr_body, tick as! i64);
+    g_battr_body.push(0); // Ambient = false
+    wrap_game_batch(out, PK_MOB_EFFECT, g_battr_body);
 }
 
 // Validate Protocol 2225 ActorSwingSource string (AnimatePacketPayload.json — Cereal string enum).
@@ -148,19 +151,19 @@ fn normalize_swing_source(swing_source: const u8[:]) -> const u8[:] {
 //   ActionType(u8), EntityRuntimeID(VarUInt64), Data(f32le),
 //   Optional[SwingSource(ActorSwingSource string)], Hand(non-optional HandSlot u8: 0=Mainhand, 1=Offhand).
 fn encode_animate(out: u8[>..]&, action_type: u8, runtime_id: u64, swing_source: const u8[:]) {
-    var body: u8[>..] = [];
-    body.push(action_type);
-    codec::write_i64(body, runtime_id as! i64);
+    g_battr_body.clear();
+    g_battr_body.push(action_type);
+    codec::write_i64(g_battr_body, runtime_id as! i64);
     let anim_data: f32 = if action_type == 4 || action_type == 5 { 55.0 } else { 0.0 };
-    binary::write_f32le(body, anim_data);
+    binary::write_f32le(g_battr_body, anim_data);
     if swing_source.len > 0 {
-        body.push(1);
-        codec::write_string(body, normalize_swing_source(swing_source));
+        g_battr_body.push(1);
+        codec::write_string(g_battr_body, normalize_swing_source(swing_source));
     } else {
-        body.push(0);
+        g_battr_body.push(0);
     }
-    body.push(0); // Hand = 0 (Mainhand, non-optional HandSlot u8 in Protocol 2225)
-    wrap_game_batch(out, PK_ANIMATE, body);
+    g_battr_body.push(0); // Hand = 0 (Mainhand, non-optional HandSlot u8 in Protocol 2225)
+    wrap_game_batch(out, PK_ANIMATE, g_battr_body);
 }
 
 const ANIMATE_MAX_SWING_SOURCE_LEN: i32 = 64;

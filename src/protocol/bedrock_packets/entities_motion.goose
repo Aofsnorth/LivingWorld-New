@@ -8,22 +8,25 @@ import protocol.bedrock_packets.constants;
 import protocol.bedrock_packets.raknet;
 import protocol.bedrock_packets.entities_items;
 
+// Module-level non-aliasing scratch buffer for 20 Hz movement/velocity packet bodies.
+var g_bmotion_body: u8[>..] = [];
+
 // Exact Protocol 2225 MovePlayer (0x13) with Optional[TeleportData] before Tick.
 fn encode_move_player_tick(out: u8[>..]&, runtime_id: u64, x: f32, y: f32, z: f32, pitch: f32, yaw: f32, on_ground: bool, tick: u64) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, y);
-    binary::write_f32le(body, z);
-    binary::write_f32le(body, pitch);
-    binary::write_f32le(body, yaw);
-    binary::write_f32le(body, yaw); // head yaw
-    body.push(0); // mode = normal
-    body.push(if on_ground { 1 } else { 0 });
-    codec::write_i64(body, 0); // ridden entity runtime id
-    body.push(0); // Optional[TeleportData] = absent
-    codec::write_i64(body, tick as! i64); // tick
-    wrap_game_batch(out, PK_MOVE_PLAYER, body);
+    g_bmotion_body.clear();
+    codec::write_i64(g_bmotion_body, runtime_id as! i64);
+    binary::write_f32le(g_bmotion_body, x);
+    binary::write_f32le(g_bmotion_body, y);
+    binary::write_f32le(g_bmotion_body, z);
+    binary::write_f32le(g_bmotion_body, pitch);
+    binary::write_f32le(g_bmotion_body, yaw);
+    binary::write_f32le(g_bmotion_body, yaw); // head yaw
+    g_bmotion_body.push(0); // mode = normal
+    g_bmotion_body.push(if on_ground { 1 } else { 0 });
+    codec::write_i64(g_bmotion_body, 0); // ridden entity runtime id
+    g_bmotion_body.push(0); // Optional[TeleportData] = absent
+    codec::write_i64(g_bmotion_body, tick as! i64); // tick
+    wrap_game_batch(out, PK_MOVE_PLAYER, g_bmotion_body);
 }
 
 fn encode_move_player(out: u8[>..]&, runtime_id: u64, x: f32, y: f32, z: f32, pitch: f32, yaw: f32, on_ground: bool) {
@@ -31,22 +34,22 @@ fn encode_move_player(out: u8[>..]&, runtime_id: u64, x: f32, y: f32, z: f32, pi
 }
 
 fn encode_move_player_teleport(out: u8[>..]&, runtime_id: u64, x: f32, eye_y: f32, z: f32, pitch: f32, yaw: f32) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, eye_y);
-    binary::write_f32le(body, z);
-    binary::write_f32le(body, pitch);
-    binary::write_f32le(body, yaw);
-    binary::write_f32le(body, yaw);
-    body.push(2); // MoveModeTeleport = 2
-    body.push(1); // OnGround = true
-    codec::write_i64(body, 0);
-    body.push(1); // Optional[TeleportData] = present
-    binary::write_i32le(body, 3); // TeleportCauseCommand = 3
-    binary::write_i32le(body, 0); // TeleportSourceEntityType = 0
-    codec::write_i64(body, 0); // tick
-    wrap_game_batch(out, PK_MOVE_PLAYER, body);
+    g_bmotion_body.clear();
+    codec::write_i64(g_bmotion_body, runtime_id as! i64);
+    binary::write_f32le(g_bmotion_body, x);
+    binary::write_f32le(g_bmotion_body, eye_y);
+    binary::write_f32le(g_bmotion_body, z);
+    binary::write_f32le(g_bmotion_body, pitch);
+    binary::write_f32le(g_bmotion_body, yaw);
+    binary::write_f32le(g_bmotion_body, yaw);
+    g_bmotion_body.push(2); // MoveModeTeleport = 2
+    g_bmotion_body.push(1); // OnGround = true
+    codec::write_i64(g_bmotion_body, 0);
+    g_bmotion_body.push(1); // Optional[TeleportData] = present
+    binary::write_i32le(g_bmotion_body, 3); // TeleportCauseCommand = 3
+    binary::write_i32le(g_bmotion_body, 0); // TeleportSourceEntityType = 0
+    codec::write_i64(g_bmotion_body, 0); // tick
+    wrap_game_batch(out, PK_MOVE_PLAYER, g_bmotion_body);
 }
 
 // Encode Bedrock Protocol 2225 MoveActorDelta (0x6F) position update with explicit interpolation
@@ -61,23 +64,23 @@ fn encode_move_actor_delta_pos(
     force_move: bool,
     ticks:      u64,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    body.push(1); // Optional[PositionX] = present
-    binary::write_f32le(body, x);
-    body.push(1); // Optional[PositionY] = present
-    binary::write_f32le(body, y);
-    body.push(1); // Optional[PositionZ] = present
-    binary::write_f32le(body, z);
-    body.push(0); // Optional[RotationX] = absent
-    body.push(0); // Optional[RotationY] = absent
-    body.push(0); // Optional[RotationYHead] = absent
-    body.push(if on_ground { 1 } else { 0 });
-    body.push(if force_move { 1 } else { 0 });
-    body.push(0); // ForceMoveLocalEntity = false
-    body.push(0); // ForceCompletion = false
-    codec::write_i64(body, ticks as! i64);
-    wrap_game_batch(out, PK_MOVE_ACTOR_DELTA, body);
+    g_bmotion_body.clear();
+    codec::write_i64(g_bmotion_body, runtime_id as! i64);
+    g_bmotion_body.push(1); // Optional[PositionX] = present
+    binary::write_f32le(g_bmotion_body, x);
+    g_bmotion_body.push(1); // Optional[PositionY] = present
+    binary::write_f32le(g_bmotion_body, y);
+    g_bmotion_body.push(1); // Optional[PositionZ] = present
+    binary::write_f32le(g_bmotion_body, z);
+    g_bmotion_body.push(0); // Optional[RotationX] = absent
+    g_bmotion_body.push(0); // Optional[RotationY] = absent
+    g_bmotion_body.push(0); // Optional[RotationYHead] = absent
+    g_bmotion_body.push(if on_ground { 1 } else { 0 });
+    g_bmotion_body.push(if force_move { 1 } else { 0 });
+    g_bmotion_body.push(0); // ForceMoveLocalEntity = false
+    g_bmotion_body.push(0); // ForceCompletion = false
+    codec::write_i64(g_bmotion_body, ticks as! i64);
+    wrap_game_batch(out, PK_MOVE_ACTOR_DELTA, g_bmotion_body);
 }
 
 // Encode Bedrock MoveActorAbsolute (0x12) with independent pitch, body yaw, and head yaw
@@ -93,16 +96,16 @@ fn encode_move_actor_absolute_rot(
     head_yaw:   f32,
     on_ground:  bool,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    body.push(if on_ground { 0x01 } else { 0x00 });
-    binary::write_f32le(body, x);
-    binary::write_f32le(body, y);
-    binary::write_f32le(body, z);
-    body.push(((((pitch * 256.0) / 360.0) as i32) & 0xFF) as u8);
-    body.push(((((yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
-    body.push(((((head_yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
-    wrap_game_batch(out, PK_MOVE_ACTOR_ABS, body);
+    g_bmotion_body.clear();
+    codec::write_i64(g_bmotion_body, runtime_id as! i64);
+    g_bmotion_body.push(if on_ground { 0x01 } else { 0x00 });
+    binary::write_f32le(g_bmotion_body, x);
+    binary::write_f32le(g_bmotion_body, y);
+    binary::write_f32le(g_bmotion_body, z);
+    g_bmotion_body.push(((((pitch * 256.0) / 360.0) as i32) & 0xFF) as u8);
+    g_bmotion_body.push(((((yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
+    g_bmotion_body.push(((((head_yaw * 256.0) / 360.0) as i32) & 0xFF) as u8);
+    wrap_game_batch(out, PK_MOVE_ACTOR_ABS, g_bmotion_body);
 }
 
 fn encode_move_actor_absolute(
@@ -120,13 +123,13 @@ fn encode_move_actor_absolute(
 
 // Encode Bedrock SetActorMotion (0x28) to apply knockback/velocity to an entity (v1.26.66 SetActorMotionPacketPayload).
 fn encode_set_actor_motion(out: u8[>..]&, runtime_id: u64, vx: f32, vy: f32, vz: f32, tick: u64) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    binary::write_f32le(body, vx);
-    binary::write_f32le(body, vy);
-    binary::write_f32le(body, vz);
-    codec::write_i64(body, tick as! i64);
-    wrap_game_batch(out, PK_SET_ACTOR_MOTION, body);
+    g_bmotion_body.clear();
+    codec::write_i64(g_bmotion_body, runtime_id as! i64);
+    binary::write_f32le(g_bmotion_body, vx);
+    binary::write_f32le(g_bmotion_body, vy);
+    binary::write_f32le(g_bmotion_body, vz);
+    codec::write_i64(g_bmotion_body, tick as! i64);
+    wrap_game_batch(out, PK_SET_ACTOR_MOTION, g_bmotion_body);
 }
 
 struct PlayerAction {

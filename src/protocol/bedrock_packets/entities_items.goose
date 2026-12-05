@@ -12,6 +12,11 @@ import protocol.bedrock_packets.entities_stack_req;
 // Hard upper bound on untrusted NetworkItemStackDescriptor itemUserData ByteSlice (DoS/OOM guard).
 const ITEM_USERDATA_MAX_BYTES: i32 = 16384;
 
+// Module-level non-aliasing scratch buffers for inventory/equipment bodies and item NBT user data.
+var g_bitems_body:       u8[>..]  = [];
+var g_bitems_ud:         u8[>..]  = [];
+var g_bitems_empty_dmgs: i16[>..] = [];
+
 // Read a Protocol 2225 NetworkItemStackDescriptor (v1.26.66):
 // NetworkID(i16le), Count(u16le), Metadata(u32), HasNetID(bool), [StackNetID(zz32)], BlockRID(u32), UserData(ByteSlice).
 fn read_item_instance(payload: const u8[:], at: i64) -> i32, u16, i64, bool {
@@ -80,20 +85,20 @@ fn write_item_instance_damaged(
         // [nbt_len=-1 (i16le)][nbt_ver=1 (u8)][TAG_Compound=10][root_name_len=0 (u16le)]
         // [TAG_Int=3][name_len=6 (u16le)]["Damage"][damage (i32le)][TAG_End=0]
         // [canBePlacedOn=0 (u32le)][canBreak=0 (u32le)]
-        var ud: u8[>..] = [];
-        binary::write_i16le(ud, -1);
-        ud.push(1);
-        ud.push(NBT_TAG_COMPOUND);
-        binary::write_u16le(ud, 0);
-        ud.push(NBT_TAG_INT);
-        binary::write_u16le(ud, 6);
-        ud.append("Damage");
-        binary::write_i32le(ud, damage);
-        ud.push(NBT_TAG_END);
-        binary::write_u32le(ud, 0);
-        binary::write_u32le(ud, 0);
-        codec::write_u32(out, ud.len as u32);
-        out.append(ud);
+        g_bitems_ud.clear();
+        binary::write_i16le(g_bitems_ud, -1);
+        g_bitems_ud.push(1);
+        g_bitems_ud.push(NBT_TAG_COMPOUND);
+        binary::write_u16le(g_bitems_ud, 0);
+        g_bitems_ud.push(NBT_TAG_INT);
+        binary::write_u16le(g_bitems_ud, 6);
+        g_bitems_ud.append("Damage");
+        binary::write_i32le(g_bitems_ud, damage);
+        g_bitems_ud.push(NBT_TAG_END);
+        binary::write_u32le(g_bitems_ud, 0);
+        binary::write_u32le(g_bitems_ud, 0);
+        codec::write_u32(out, g_bitems_ud.len as u32);
+        out.append(g_bitems_ud);
     } else {
         // itemUserData when present (non-shield): [len=10][nbt_len=0 (i16le)][canBePlacedOn=0 (u32le)][canBreak=0 (u32le)]
         codec::write_u32(out, 10);
@@ -122,21 +127,21 @@ fn encode_inventory_content_damaged(
     damages:     const i16[:],
     base_net_id: i32,
 ) {
-    var body: u8[>..] = [];
-    codec::write_u32(body, window_id);
+    g_bitems_body.clear();
+    codec::write_u32(g_bitems_body, window_id);
     let n = if item_ids.len < counts.len { item_ids.len } else { counts.len };
-    codec::write_u32(body, n as u32);
+    codec::write_u32(g_bitems_body, n as u32);
     for i in n {
         let nid: i32 = if item_ids[i] != 0 && counts[i] > 0 { base_net_id + (i as i32) + 1 } else { 0 };
         let dmg: i32 = if i < damages.len && damages[i] > 0 { damages[i] } else { 0 };
-        write_item_instance_damaged(body, item_ids[i], counts[i], nid, dmg);
+        write_item_instance_damaged(g_bitems_body, item_ids[i], counts[i], nid, dmg);
     }
     // FullContainerName: ContainerID(u8) + DynamicContainerID Optional(0)
-    body.push(0);
-    body.push(0);
+    g_bitems_body.push(0);
+    g_bitems_body.push(0);
     // StorageItem: empty ItemInstance
-    write_item_instance_damaged(body, 0, 0, 0, 0);
-    wrap_game_batch(out, PK_INVENTORY_CONTENT, body);
+    write_item_instance_damaged(g_bitems_body, 0, 0, 0, 0);
+    wrap_game_batch(out, PK_INVENTORY_CONTENT, g_bitems_body);
 }
 
 // Encode Bedrock InventoryContent (0x31) with real items and deterministic StackNetworkIDs (base_net_id + i + 1).
@@ -147,8 +152,7 @@ fn encode_inventory_content(
     counts:      const u8[:],
     base_net_id: i32,
 ) {
-    var empty_dmgs: i16[>..] = [];
-    encode_inventory_content_damaged(out, window_id, item_ids, counts, empty_dmgs, base_net_id);
+    encode_inventory_content_damaged(out, window_id, item_ids, counts, g_bitems_empty_dmgs, base_net_id);
 }
 
 // Encode Bedrock InventorySlot (0x32) to sync a single player inventory slot with StackNetworkID and Damage NBT.
@@ -161,14 +165,14 @@ fn encode_inventory_slot_damaged(
     stack_net_id: i32,
     damage:       i32,
 ) {
-    var body: u8[>..] = [];
+    g_bitems_body.clear();
     // Protocol 2225 InventorySlotPacketPayload #0 Container Id is uint8 + Compression (VarUInt32).
-    codec::write_u32(body, window_id & 0xFF);
-    codec::write_u32(body, slot);
-    body.push(0); // Optional FullContainerName = absent
-    body.push(0); // Optional StorageItem = absent
-    write_item_instance_damaged(body, java_item_id, count, stack_net_id, damage);
-    wrap_game_batch(out, PK_INVENTORY_SLOT, body);
+    codec::write_u32(g_bitems_body, window_id & 0xFF);
+    codec::write_u32(g_bitems_body, slot);
+    g_bitems_body.push(0); // Optional FullContainerName = absent
+    g_bitems_body.push(0); // Optional StorageItem = absent
+    write_item_instance_damaged(g_bitems_body, java_item_id, count, stack_net_id, damage);
+    wrap_game_batch(out, PK_INVENTORY_SLOT, g_bitems_body);
 }
 
 // Encode Bedrock InventorySlot (0x32) to sync a single player inventory slot.
@@ -187,15 +191,15 @@ fn encode_mob_equipment_damaged(
     hotbar_slot:  u8,
     window_id:    u8,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    write_item_instance_damaged(body, java_item_id, count, 0, damage);
+    g_bitems_body.clear();
+    codec::write_i64(g_bitems_body, runtime_id as! i64);
+    write_item_instance_damaged(g_bitems_body, java_item_id, count, 0, damage);
     // Protocol 2225 MobEquipmentPacketPayload #2 Slot, #3 Selected Slot, #4 Container ID
     // are uint8 + Compression (VarUInt32).
-    codec::write_u32(body, inv_slot);
-    codec::write_u32(body, hotbar_slot);
-    codec::write_u32(body, window_id);
-    wrap_game_batch(out, PK_MOB_EQUIPMENT, body);
+    codec::write_u32(g_bitems_body, inv_slot);
+    codec::write_u32(g_bitems_body, hotbar_slot);
+    codec::write_u32(g_bitems_body, window_id);
+    wrap_game_batch(out, PK_MOB_EQUIPMENT, g_bitems_body);
 }
 
 // Protocol 2225 MobEquipment (0x1F, v1.26.66 MobEquipmentPacketPayload):
@@ -244,14 +248,14 @@ fn encode_mob_armour_equipment(
     legs_id:    u16,
     boots_id:   u16,
 ) {
-    var body: u8[>..] = [];
-    codec::write_i64(body, runtime_id as! i64);
-    write_item_instance(body, helm_id, if helm_id != 0 { 1 } else { 0 });
-    write_item_instance(body, chest_id, if chest_id != 0 { 1 } else { 0 });
-    write_item_instance(body, legs_id, if legs_id != 0 { 1 } else { 0 });
-    write_item_instance(body, boots_id, if boots_id != 0 { 1 } else { 0 });
-    write_item_instance(body, 0, 0); // Body (horse/wolf armor) = empty
-    wrap_game_batch(out, PK_MOB_ARMOUR_EQUIPMENT, body);
+    g_bitems_body.clear();
+    codec::write_i64(g_bitems_body, runtime_id as! i64);
+    write_item_instance(g_bitems_body, helm_id, if helm_id != 0 { 1 } else { 0 });
+    write_item_instance(g_bitems_body, chest_id, if chest_id != 0 { 1 } else { 0 });
+    write_item_instance(g_bitems_body, legs_id, if legs_id != 0 { 1 } else { 0 });
+    write_item_instance(g_bitems_body, boots_id, if boots_id != 0 { 1 } else { 0 });
+    write_item_instance(g_bitems_body, 0, 0); // Body (horse/wolf armor) = empty
+    wrap_game_batch(out, PK_MOB_ARMOUR_EQUIPMENT, g_bitems_body);
 }
 
 // Decode Protocol 2225 BlockPickRequest (0x22, v1.26.66):
