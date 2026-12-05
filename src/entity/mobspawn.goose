@@ -63,10 +63,36 @@ fn count_by_hostility(s: mob::Store&) -> i32, i32 {
     return creature + ambient + water, hostile;
 }
 
-fn too_close_to_any_player(pmgr: player::Manager&, x: f64, y: f64, z: f64) -> bool {
+fn count_by_category_dim(s: mob::Store&, dim: i32) -> i32, i32, i32, i32 {
+    var hostile:  i32 = 0;
+    var creature: i32 = 0;
+    var ambient:  i32 = 0;
+    var water:    i32 = 0;
+    for &m in s.mobs {
+        if !m.alive || m.dim != dim { continue; }
+        let cat = mob::mob_entity_def(m).spawn_cat;
+        if cat == mob::SPAWN_CAT_HOSTILE {
+            hostile++;
+        } else if cat == mob::SPAWN_CAT_AMBIENT {
+            ambient++;
+        } else if cat == mob::SPAWN_CAT_WATER {
+            water++;
+        } else {
+            creature++;
+        }
+    }
+    return hostile, creature, ambient, water;
+}
+
+fn count_by_hostility_dim(s: mob::Store&, dim: i32) -> i32, i32 {
+    let hostile, creature, ambient, water = count_by_category_dim(s, dim);
+    return creature + ambient + water, hostile;
+}
+
+fn too_close_to_any_player_dim(pmgr: player::Manager&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let min_sq = SPAWN_MIN_RADIUS * SPAWN_MIN_RADIUS;
     for &p in pmgr.players {
-        if !p.online { continue; }
+        if !p.online || p.dim != dim { continue; }
         let dx = p.x - x;
         let dy = p.y - y;
         let dz = p.z - z;
@@ -75,13 +101,17 @@ fn too_close_to_any_player(pmgr: player::Manager&, x: f64, y: f64, z: f64) -> bo
     return false;
 }
 
+fn too_close_to_any_player(pmgr: player::Manager&, x: f64, y: f64, z: f64) -> bool {
+    return too_close_to_any_player_dim(pmgr, world::DIM_OVERWORLD, x, y, z);
+}
+
 // Vanilla 24..128 block spawn sphere: must be >=24 from all players and <=128 from at least one player.
-fn within_spawn_sphere(pmgr: player::Manager&, x: f64, y: f64, z: f64) -> bool {
+fn within_spawn_sphere_dim(pmgr: player::Manager&, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let min_sq = SPAWN_MIN_RADIUS * SPAWN_MIN_RADIUS;
     let max_sq = SPAWN_MAX_RADIUS * SPAWN_MAX_RADIUS;
     var in_range = false;
     for &p in pmgr.players {
-        if !p.online { continue; }
+        if !p.online || p.dim != dim { continue; }
         let dx = p.x - x;
         let dy = p.y - y;
         let dz = p.z - z;
@@ -92,21 +122,33 @@ fn within_spawn_sphere(pmgr: player::Manager&, x: f64, y: f64, z: f64) -> bool {
     return in_range;
 }
 
+fn within_spawn_sphere(pmgr: player::Manager&, x: f64, y: f64, z: f64) -> bool {
+    return within_spawn_sphere_dim(pmgr, world::DIM_OVERWORLD, x, y, z);
+}
+
 // Vanilla 26.3 Overworld hostile light rule: block light == 0 and darkness (nighttime or sky light == 0).
-fn can_hostile_spawn_at(w: world::World&, x: i32, y: i32, z: i32, is_night: bool) -> bool {
-    let bl = world::get_block_light_if_loaded(w, x, y, z);
-    let sl = world::get_sky_light_if_loaded(w, x, y, z);
+fn can_hostile_spawn_at_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, is_night: bool) -> bool {
+    let bl = world::get_block_light_if_loaded_dim(w, dim, x, y, z);
+    let sl = world::get_sky_light_if_loaded_dim(w, dim, x, y, z);
     return bl == 0 && (is_night || sl == 0);
 }
 
-fn is_valid_spawn_col(w: world::World&, x: i32, y: i32, z: i32) -> bool {
-    let ground, ok_g = world::get_block_if_loaded(w, x, y - 1, z);
-    let feet, ok_f = world::get_block_if_loaded(w, x, y, z);
-    let head, ok_h = world::get_block_if_loaded(w, x, y + 1, z);
+fn can_hostile_spawn_at(w: world::World&, x: i32, y: i32, z: i32, is_night: bool) -> bool {
+    return can_hostile_spawn_at_dim(w, world::DIM_OVERWORLD, x, y, z, is_night);
+}
+
+fn is_valid_spawn_col_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let ground, ok_g = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
+    let feet, ok_f = world::get_block_if_loaded_dim(w, dim, x, y, z);
+    let head, ok_h = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
     if !ok_g || !ok_f || !ok_h { return false; }
     if !blocks::is_solid(ground) || blocks::is_solid(feet) || blocks::is_solid(head) { return false; }
     if blocks::is_fluid(feet) || blocks::is_fluid(head) { return false; }
     return true;
+}
+
+fn is_valid_spawn_col(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return is_valid_spawn_col_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 fn is_drowned_biome(biome: u8) -> bool {
@@ -147,24 +189,32 @@ fn is_overworld_hostile_biome(biome: u8) -> bool {
     return true;
 }
 
-fn is_valid_water_spawn_col(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+fn is_valid_water_spawn_col_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     if y <= chunk::MIN_Y || y >= chunk::MAX_Y { return false; }
-    let below, ok_b = world::get_block_if_loaded(w, x, y - 1, z);
-    let feet, ok_f = world::get_block_if_loaded(w, x, y, z);
-    let head, ok_h = world::get_block_if_loaded(w, x, y + 1, z);
+    let below, ok_b = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
+    let feet, ok_f = world::get_block_if_loaded_dim(w, dim, x, y, z);
+    let head, ok_h = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
     if !ok_b || !ok_f || !ok_h { return false; }
     if !blocks::is_water(feet) || !blocks::is_water(head) { return false; }
     return blocks::is_solid(below) || blocks::is_water(below);
 }
 
-fn is_valid_air_spawn_col(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+fn is_valid_water_spawn_col(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return is_valid_water_spawn_col_dim(w, world::DIM_OVERWORLD, x, y, z);
+}
+
+fn is_valid_air_spawn_col_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     if y <= chunk::MIN_Y || y >= chunk::MAX_Y { return false; }
-    let feet, ok_f = world::get_block_if_loaded(w, x, y, z);
-    let head, ok_h = world::get_block_if_loaded(w, x, y + 1, z);
+    let feet, ok_f = world::get_block_if_loaded_dim(w, dim, x, y, z);
+    let head, ok_h = world::get_block_if_loaded_dim(w, dim, x, y + 1, z);
     if !ok_f || !ok_h { return false; }
     if blocks::is_solid(feet) || blocks::is_solid(head) { return false; }
     if blocks::is_fluid(feet) || blocks::is_fluid(head) { return false; }
     return true;
+}
+
+fn is_valid_air_spawn_col(w: world::World&, x: i32, y: i32, z: i32) -> bool {
+    return is_valid_air_spawn_col_dim(w, world::DIM_OVERWORLD, x, y, z);
 }
 
 // Vanilla Slime spawn rules:
@@ -223,7 +273,7 @@ fn pick_hostile_species_at(w: world::World&, r: rng&, biome: u8, ground: u16, cx
 }
 
 // Probes up to 8 blocks downward from a random deep Y (< 48) for a valid loaded cave floor.
-fn find_underground_spawn_y(w: world::World&, x: i32, z: i32, surface_y: i32, r: rng&) -> i32, bool {
+fn find_underground_spawn_y_dim(w: world::World&, dim: i32, x: i32, z: i32, surface_y: i32, r: rng&) -> i32, bool {
     if surface_y <= 48 { return 0, false; }
     let min_y = chunk::MIN_Y + 2;
     let max_y: i32 = 47;
@@ -232,15 +282,20 @@ fn find_underground_spawn_y(w: world::World&, x: i32, z: i32, surface_y: i32, r:
     for dy in 8 {
         let cy = start_y - (dy as i32);
         if cy < min_y { break; }
-        if is_valid_spawn_col(w, x, cy, z) {
+        if is_valid_spawn_col_dim(w, dim, x, cy, z) {
             return cy, true;
         }
     }
     return 0, false;
 }
 
-fn try_spawn_ground_hostile(
+fn find_underground_spawn_y(w: world::World&, x: i32, z: i32, surface_y: i32, r: rng&) -> i32, bool {
+    return find_underground_spawn_y_dim(w, world::DIM_OVERWORLD, x, z, surface_y, r);
+}
+
+fn try_spawn_ground_hostile_dim(
     w:               world::World&,
+    dim:             i32,
     pmgr:            player::Manager&,
     mstore:          mob::Store&,
     r:               rng&,
@@ -274,8 +329,8 @@ fn try_spawn_ground_hostile(
             if !use_bedrock && hostile_cnt + spawned_hostile + added >= eff_hostile_cap { break; }
             let ox = sx + pi - 1;
             let oz = sz + (pi & 1);
-            if within_spawn_sphere(pmgr, ox + 0.5, sy, oz + 0.5) && is_valid_spawn_col(w, ox, sy, oz) {
-                let _ = mob::spawn_natural(mstore, sp, ox + 0.5, sy, oz + 0.5, r);
+            if within_spawn_sphere_dim(pmgr, dim, ox + 0.5, sy, oz + 0.5) && is_valid_spawn_col_dim(w, dim, ox, sy, oz) {
+                let _ = mob::spawn_natural_dim(mstore, dim, sp, ox + 0.5, sy, oz + 0.5, r);
                 added++;
             }
         }
@@ -293,13 +348,13 @@ fn try_spawn_ground_hostile(
             let oz = sz + (pi & 1);
             let ocx = world::floor_div16(ox);
             let ocz = world::floor_div16(oz);
-            let obl = world::get_block_light_if_loaded(w, ox, sy, oz);
-            let osl = world::get_sky_light_if_loaded(w, ox, sy, oz);
+            let obl = world::get_block_light_if_loaded_dim(w, dim, ox, sy, oz);
+            let osl = world::get_sky_light_if_loaded_dim(w, dim, ox, sy, oz);
             if can_slime_spawn_at(w.seed, ocx, ocz, sy, biome, obl, osl, is_night)
-                && within_spawn_sphere(pmgr, ox + 0.5, sy, oz + 0.5)
-                && is_valid_spawn_col(w, ox, sy, oz)
+                && within_spawn_sphere_dim(pmgr, dim, ox + 0.5, sy, oz + 0.5)
+                && is_valid_spawn_col_dim(w, dim, ox, sy, oz)
             {
-                let _ = mob::spawn_natural(mstore, mob::MOB_SLIME, ox + 0.5, sy, oz + 0.5, r);
+                let _ = mob::spawn_natural_dim(mstore, dim, mob::MOB_SLIME, ox + 0.5, sy, oz + 0.5, r);
                 added++;
             }
         }
@@ -307,9 +362,38 @@ fn try_spawn_ground_hostile(
     return added;
 }
 
-// Aquatic Drowned spawn: strictly inside loaded water columns in river/ocean biomes, never on dry land.
-fn try_spawn_drowned(
+fn try_spawn_ground_hostile(
     w:               world::World&,
+    pmgr:            player::Manager&,
+    mstore:          mob::Store&,
+    r:               rng&,
+    sx:              i32,
+    sy:              i32,
+    sz:              i32,
+    cx:              i32,
+    cz:              i32,
+    biome:           u8,
+    ground:          u16,
+    bl:              u8,
+    sl:              u8,
+    is_night:        bool,
+    use_bedrock:     bool,
+    total_cnt:       i32,
+    hostile_cnt:     i32,
+    eff_hostile_cap: i32,
+    spawned_total:   i32,
+    spawned_hostile: i32,
+) -> i32 {
+    return try_spawn_ground_hostile_dim(
+        w, world::DIM_OVERWORLD, pmgr, mstore, r, sx, sy, sz, cx, cz, biome, ground, bl, sl,
+        is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, spawned_total, spawned_hostile,
+    );
+}
+
+// Aquatic Drowned spawn: strictly inside loaded water columns in river/ocean biomes, never on dry land.
+fn try_spawn_drowned_dim(
+    w:               world::World&,
+    dim:             i32,
     pmgr:            player::Manager&,
     mstore:          mob::Store&,
     r:               rng&,
@@ -330,8 +414,8 @@ fn try_spawn_drowned(
     if use_bedrock && total_cnt + spawned_total >= BE_STATIC_CAP { return 0; }
     if !use_bedrock && hostile_cnt + spawned_hostile >= eff_hostile_cap { return 0; }
 
-    let feet, ok_f = world::get_block_if_loaded(w, sx, sy, sz);
-    let ground, ok_g = world::get_block_if_loaded(w, sx, sy - 1, sz);
+    let feet, ok_f = world::get_block_if_loaded_dim(w, dim, sx, sy, sz);
+    let ground, ok_g = world::get_block_if_loaded_dim(w, dim, sx, sy - 1, sz);
     var wy = sy;
     if ok_f && blocks::is_water(feet) {
         wy = sy;
@@ -345,9 +429,9 @@ fn try_spawn_drowned(
 
     let biome = chunk::get_biome_3d(w.chunks[cidx], lx, wy, lz);
     if !is_drowned_biome(biome) { return 0; }
-    if !within_spawn_sphere(pmgr, sx + 0.5, wy, sz + 0.5) { return 0; }
-    if !is_valid_water_spawn_col(w, sx, wy, sz) { return 0; }
-    if !can_hostile_spawn_at(w, sx, wy, sz, is_night) { return 0; }
+    if !within_spawn_sphere_dim(pmgr, dim, sx + 0.5, wy, sz + 0.5) { return 0; }
+    if !is_valid_water_spawn_col_dim(w, dim, sx, wy, sz) { return 0; }
+    if !can_hostile_spawn_at_dim(w, dim, sx, wy, sz, is_night) { return 0; }
 
     var added: i32 = 0;
     let pack = 1 + (r.rand_int(2) as i32); // 1..2 drowned pack
@@ -356,15 +440,40 @@ fn try_spawn_drowned(
         if !use_bedrock && hostile_cnt + spawned_hostile + added >= eff_hostile_cap { break; }
         let ox = sx + pi;
         let oz = sz + (pi & 1);
-        if within_spawn_sphere(pmgr, ox + 0.5, wy, oz + 0.5)
-            && is_valid_water_spawn_col(w, ox, wy, oz)
-            && can_hostile_spawn_at(w, ox, wy, oz, is_night)
+        if within_spawn_sphere_dim(pmgr, dim, ox + 0.5, wy, oz + 0.5)
+            && is_valid_water_spawn_col_dim(w, dim, ox, wy, oz)
+            && can_hostile_spawn_at_dim(w, dim, ox, wy, oz, is_night)
         {
-            let _ = mob::spawn_natural(mstore, mob::MOB_DROWNED, ox + 0.5, wy, oz + 0.5, r);
+            let _ = mob::spawn_natural_dim(mstore, dim, mob::MOB_DROWNED, ox + 0.5, wy, oz + 0.5, r);
             added++;
         }
     }
     return added;
+}
+
+fn try_spawn_drowned(
+    w:               world::World&,
+    pmgr:            player::Manager&,
+    mstore:          mob::Store&,
+    r:               rng&,
+    cidx:            i64,
+    sx:              i32,
+    sy:              i32,
+    sz:              i32,
+    lx:              i32,
+    lz:              i32,
+    is_night:        bool,
+    use_bedrock:     bool,
+    total_cnt:       i32,
+    hostile_cnt:     i32,
+    eff_hostile_cap: i32,
+    spawned_total:   i32,
+    spawned_hostile: i32,
+) -> i32 {
+    return try_spawn_drowned_dim(
+        w, world::DIM_OVERWORLD, pmgr, mstore, r, cidx, sx, sy, sz, lx, lz,
+        is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, spawned_total, spawned_hostile,
+    );
 }
 
 // Nighttime Overworld open-sky Phantom spawn above a non-sleeping player.
@@ -397,7 +506,7 @@ fn try_spawn_phantom_for_player(
     let px = floor(px_f) as i32;
     let py = floor(py_f) as i32;
     let pz = floor(pz_f) as i32;
-    if world::get_sky_light_if_loaded(w, px, py + 1, pz) < 15 { return 0; }
+    if world::get_sky_light_if_loaded_dim(w, p_dim, px, py + 1, pz) < 15 { return 0; }
 
     let ox = px + (r.rand_int(21) as i32) - 10;
     let oz = pz + (r.rand_int(21) as i32) - 10;
@@ -406,19 +515,19 @@ fn try_spawn_phantom_for_player(
 
     let cx = world::floor_div16(ox);
     let cz = world::floor_div16(oz);
-    let cidx = world::find_chunk(w, cx, cz);
+    let cidx = world::find_chunk_dim(w, p_dim, cx, cz);
     if cidx < 0 || cidx >= w.chunks.len { return 0; }
     let lx = ox - cx * 16;
     let lz = oz - cz * 16;
     let biome = chunk::get_biome_3d(w.chunks[cidx], lx, oy, lz);
     if !is_overworld_hostile_biome(biome) { return 0; }
 
-    if !within_spawn_sphere(pmgr, ox + 0.5, oy, oz + 0.5) { return 0; }
-    if !is_valid_air_spawn_col(w, ox, oy, oz) { return 0; }
-    if world::get_block_light_if_loaded(w, ox, oy, oz) != 0 { return 0; }
-    if world::get_sky_light_if_loaded(w, ox, oy, oz) < 15 { return 0; }
+    if !within_spawn_sphere_dim(pmgr, p_dim, ox + 0.5, oy, oz + 0.5) { return 0; }
+    if !is_valid_air_spawn_col_dim(w, p_dim, ox, oy, oz) { return 0; }
+    if world::get_block_light_if_loaded_dim(w, p_dim, ox, oy, oz) != 0 { return 0; }
+    if world::get_sky_light_if_loaded_dim(w, p_dim, ox, oy, oz) < 15 { return 0; }
 
-    let _ = mob::spawn_natural(mstore, mob::MOB_PHANTOM, ox + 0.5, oy, oz + 0.5, r);
+    let _ = mob::spawn_natural_dim(mstore, p_dim, mob::MOB_PHANTOM, ox + 0.5, oy, oz + 0.5, r);
     return 1;
 }
 
@@ -448,37 +557,29 @@ fn pick_passive_species(r: rng&) -> u8 {
     return pick_passive_species_for_biome(r, terrain::BIOME_PLAINS);
 }
 
-var g_spawn_seen_cx: i32[>..] = [];
-var g_spawn_seen_cz: i32[>..] = [];
+var g_spawn_seen_dim: i32[>..] = [];
+var g_spawn_seen_cx:  i32[>..] = [];
+var g_spawn_seen_cz:  i32[>..] = [];
+
+fn count_loaded_chunks_dim(w: world::World&, dim: i32) -> i32 {
+    var cnt: i32 = 0;
+    for &c in w.chunks {
+        if c.dim == dim { cnt++; }
+    }
+    if cnt > 0 { return cnt; }
+    return 1;
+}
 
 // Runs one spawning cycle (~4 Hz). Returns number of mobs spawned.
 fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: rng&, bedrock_cap_mode: bool) -> i32 {
     if player::online_count(pmgr) == 0 { return 0; }
     let use_bedrock = bedrock_cap_mode || w.spawn_mode == "bedrock";
-    let passive_cnt, hostile_cnt = count_by_hostility(mstore);
-    let total_cnt = passive_cnt + hostile_cnt;
-    if use_bedrock && total_cnt >= BE_STATIC_CAP { return 0; }
 
-    // Java chunk-scaled caps: cap * max(1, loaded_chunks) / 289 (clamped to at least base cap / 4)
-    let loaded = if w.chunks.len > 0 { w.chunks.len as i32 } else { 1 };
-    var eff_hostile_cap = CAP_HOSTILE;
-    var eff_passive_cap = CAP_PASSIVE;
-    if !use_bedrock {
-        let scaled_h = (CAP_HOSTILE * loaded) / 289;
-        let scaled_p = (CAP_PASSIVE * loaded) / 289;
-        eff_hostile_cap = if scaled_h > 10 { scaled_h } else { 10 };
-        eff_passive_cap = if scaled_p > 4 { scaled_p } else { 4 };
-    }
-
-    var spawned:         i32 = 0;
-    var hostile_spawned: i32 = 0;
-    var passive_spawned: i32 = 0;
+    var spawned: i32 = 0;
     let is_night = w.daytime >= 13000 && w.daytime <= 23000;
     let is_peaceful = w.difficulty <= 0;
-    if !use_bedrock && (is_peaceful || hostile_cnt >= eff_hostile_cap) && (is_night || passive_cnt >= eff_passive_cap) {
-        return 0;
-    }
 
+    g_spawn_seen_dim.clear();
     g_spawn_seen_cx.clear();
     g_spawn_seen_cz.clear();
     for &p in pmgr.players {
@@ -492,22 +593,49 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
         let pcz = world::floor_div16(floor(pz_f) as i32);
         var dup = false;
         for si in g_spawn_seen_cx.len {
-            if si < g_spawn_seen_cz.len && g_spawn_seen_cx[si] == pcx && g_spawn_seen_cz[si] == pcz {
+            if si < g_spawn_seen_dim.len && si < g_spawn_seen_cz.len
+                && g_spawn_seen_dim[si] == p_dim && g_spawn_seen_cx[si] == pcx && g_spawn_seen_cz[si] == pcz
+            {
                 dup = true;
                 break;
             }
         }
         if dup { continue; }
+        g_spawn_seen_dim.push(p_dim);
         g_spawn_seen_cx.push(pcx);
         g_spawn_seen_cz.push(pcz);
+
+        // Per-dimension mob caps (recounted per player cycle so prior spawns in the same dimension apply).
+        let passive_cnt, hostile_cnt = count_by_hostility_dim(mstore, p_dim);
+        let total_cnt = passive_cnt + hostile_cnt;
+        if use_bedrock && total_cnt >= BE_STATIC_CAP { continue; }
+
+        // Java chunk-scaled caps: cap * max(1, loaded_chunks_in_dim) / 289 (clamped to at least base cap / 4)
+        let loaded = count_loaded_chunks_dim(w, p_dim);
+        var eff_hostile_cap = CAP_HOSTILE;
+        var eff_passive_cap = CAP_PASSIVE;
+        if !use_bedrock {
+            let scaled_h = (CAP_HOSTILE * loaded) / 289;
+            let scaled_p = (CAP_PASSIVE * loaded) / 289;
+            eff_hostile_cap = if scaled_h > 10 { scaled_h } else { 10 };
+            eff_passive_cap = if scaled_p > 4 { scaled_p } else { 4 };
+            if (is_peaceful || hostile_cnt >= eff_hostile_cap) && (is_night || passive_cnt >= eff_passive_cap) {
+                continue;
+            }
+        }
+
+        var dim_spawned:         i32 = 0;
+        var dim_hostile_spawned: i32 = 0;
+        var dim_passive_spawned: i32 = 0;
 
         if !is_peaceful && is_night {
             let ps = try_spawn_phantom_for_player(
                 w, pmgr, mstore, r, px_f, py_f, pz_f, p_dim, p_sleeping,
-                is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, spawned, hostile_spawned,
+                is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, dim_spawned, dim_hostile_spawned,
             );
             spawned += ps;
-            hostile_spawned += ps;
+            dim_spawned += ps;
+            dim_hostile_spawned += ps;
         }
 
         for attempt in 4 {
@@ -519,7 +647,7 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
             // Strict loaded-chunk-only guard
             let cx = world::floor_div16(sx);
             let cz = world::floor_div16(sz);
-            let cidx = world::find_chunk(w, cx, cz);
+            let cidx = world::find_chunk_dim(w, p_dim, cx, cz);
             if cidx < 0 || cidx >= w.chunks.len { continue; }
 
             let lx = sx - cx * 16;
@@ -527,43 +655,46 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
             let hidx = ((lz * 16 + lx) as i64) & 255;
             let sy = (w.chunks[cidx].heightmap[hidx] as i32) + 1;
 
-            if !is_valid_spawn_col(w, sx, sy, sz) {
+            if !is_valid_spawn_col_dim(w, p_dim, sx, sy, sz) {
                 if !is_peaceful {
-                    let ds = try_spawn_drowned(
-                        w, pmgr, mstore, r, cidx, sx, sy, sz, lx, lz,
-                        is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, spawned, hostile_spawned,
+                    let ds = try_spawn_drowned_dim(
+                        w, p_dim, pmgr, mstore, r, cidx, sx, sy, sz, lx, lz,
+                        is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, dim_spawned, dim_hostile_spawned,
                     );
                     spawned += ds;
-                    hostile_spawned += ds;
+                    dim_spawned += ds;
+                    dim_hostile_spawned += ds;
                 }
-            } else if within_spawn_sphere(pmgr, sx + 0.5, sy, sz + 0.5) {
-                let ground, _ = world::get_block_if_loaded(w, sx, sy - 1, sz);
+            } else if within_spawn_sphere_dim(pmgr, p_dim, sx + 0.5, sy, sz + 0.5) {
+                let ground, _ = world::get_block_if_loaded_dim(w, p_dim, sx, sy - 1, sz);
                 let biome = chunk::get_biome_3d(w.chunks[cidx], lx, sy, lz);
-                let bl = world::get_block_light_if_loaded(w, sx, sy, sz);
-                let sl = world::get_sky_light_if_loaded(w, sx, sy, sz);
+                let bl = world::get_block_light_if_loaded_dim(w, p_dim, sx, sy, sz);
+                let sl = world::get_sky_light_if_loaded_dim(w, p_dim, sx, sy, sz);
                 var hs: i32 = 0;
                 if !is_peaceful {
-                    hs = try_spawn_ground_hostile(
-                        w, pmgr, mstore, r, sx, sy, sz, cx, cz, biome, ground, bl, sl,
-                        is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, spawned, hostile_spawned,
+                    hs = try_spawn_ground_hostile_dim(
+                        w, p_dim, pmgr, mstore, r, sx, sy, sz, cx, cz, biome, ground, bl, sl,
+                        is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, dim_spawned, dim_hostile_spawned,
                     );
                     spawned += hs;
-                    hostile_spawned += hs;
+                    dim_spawned += hs;
+                    dim_hostile_spawned += hs;
                 }
-                if hs == 0 && !is_night && ground == blocks::GRASS_BLOCK && (sl >= 9 || bl >= 9) && (use_bedrock || passive_cnt + passive_spawned < eff_passive_cap) {
+                if hs == 0 && !is_night && ground == blocks::GRASS_BLOCK && (sl >= 9 || bl >= 9) && (use_bedrock || passive_cnt + dim_passive_spawned < eff_passive_cap) {
                     let sp = pick_passive_species_for_biome(r, biome);
                     if !(is_peaceful && mob::is_hostile_mob(sp)) {
                         let pack = 1 + (r.rand_int(4) as i32); // 1..4 passive pack
                         for pi in pack {
-                            if use_bedrock && total_cnt + spawned >= BE_STATIC_CAP { break; }
-                            if !use_bedrock && passive_cnt + passive_spawned >= eff_passive_cap { break; }
+                            if use_bedrock && total_cnt + dim_spawned >= BE_STATIC_CAP { break; }
+                            if !use_bedrock && passive_cnt + dim_passive_spawned >= eff_passive_cap { break; }
                             let ox = sx + pi - 1;
                             let oz = sz + (pi & 1);
-                            let pg, ok_pg = world::get_block_if_loaded(w, ox, sy - 1, oz);
-                            if ok_pg && pg == blocks::GRASS_BLOCK && within_spawn_sphere(pmgr, ox + 0.5, sy, oz + 0.5) && is_valid_spawn_col(w, ox, sy, oz) {
-                                let _ = mob::spawn_natural(mstore, sp, ox + 0.5, sy, oz + 0.5, r);
+                            let pg, ok_pg = world::get_block_if_loaded_dim(w, p_dim, ox, sy - 1, oz);
+                            if ok_pg && pg == blocks::GRASS_BLOCK && within_spawn_sphere_dim(pmgr, p_dim, ox + 0.5, sy, oz + 0.5) && is_valid_spawn_col_dim(w, p_dim, ox, sy, oz) {
+                                let _ = mob::spawn_natural_dim(mstore, p_dim, sp, ox + 0.5, sy, oz + 0.5, r);
                                 spawned++;
-                                passive_spawned++;
+                                dim_spawned++;
+                                dim_passive_spawned++;
                             }
                         }
                     }
@@ -573,22 +704,23 @@ fn spawn_tick(w: world::World&, pmgr: player::Manager&, mstore: mob::Store&, r: 
             // One zero-allocation underground probe per player cycle when terrain rises above Y=48,
             // allowing deep cave_spider (Y < 48) and slime-chunk (Y < 40) spawns beneath full-height terrain.
             if attempt == 0 && !is_peaceful && sy > 48 {
-                let under_cap = (use_bedrock && total_cnt + spawned < BE_STATIC_CAP)
-                    || (!use_bedrock && hostile_cnt + hostile_spawned < eff_hostile_cap);
+                let under_cap = (use_bedrock && total_cnt + dim_spawned < BE_STATIC_CAP)
+                    || (!use_bedrock && hostile_cnt + dim_hostile_spawned < eff_hostile_cap);
                 if under_cap {
-                    let uy, ok_u = find_underground_spawn_y(w, sx, sz, sy, r);
-                    if ok_u && within_spawn_sphere(pmgr, sx + 0.5, uy, sz + 0.5) {
-                        let uground, ok_ug = world::get_block_if_loaded(w, sx, uy - 1, sz);
+                    let uy, ok_u = find_underground_spawn_y_dim(w, p_dim, sx, sz, sy, r);
+                    if ok_u && within_spawn_sphere_dim(pmgr, p_dim, sx + 0.5, uy, sz + 0.5) {
+                        let uground, ok_ug = world::get_block_if_loaded_dim(w, p_dim, sx, uy - 1, sz);
                         if ok_ug {
                             let ubiome = chunk::get_biome_3d(w.chunks[cidx], lx, uy, lz);
-                            let ubl = world::get_block_light_if_loaded(w, sx, uy, sz);
-                            let usl = world::get_sky_light_if_loaded(w, sx, uy, sz);
-                            let us = try_spawn_ground_hostile(
-                                w, pmgr, mstore, r, sx, uy, sz, cx, cz, ubiome, uground, ubl, usl,
-                                is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, spawned, hostile_spawned,
+                            let ubl = world::get_block_light_if_loaded_dim(w, p_dim, sx, uy, sz);
+                            let usl = world::get_sky_light_if_loaded_dim(w, p_dim, sx, uy, sz);
+                            let us = try_spawn_ground_hostile_dim(
+                                w, p_dim, pmgr, mstore, r, sx, uy, sz, cx, cz, ubiome, uground, ubl, usl,
+                                is_night, use_bedrock, total_cnt, hostile_cnt, eff_hostile_cap, dim_spawned, dim_hostile_spawned,
                             );
                             spawned += us;
-                            hostile_spawned += us;
+                            dim_spawned += us;
+                            dim_hostile_spawned += us;
                         }
                     }
                 }

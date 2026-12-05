@@ -138,10 +138,21 @@ fn spawn_by_name(s: Store&, name: const u8[:], x: f64, y: f64, z: f64) -> i32 {
     return spawn_by_id(s, species_from_name(name), x, y, z);
 }
 
-fn spawn_natural(s: Store&, species_id: u8, x: f64, y: f64, z: f64, r: rng&) -> i32 {
+fn spawn_natural_dim(s: Store&, dim: i32, species_id: u8, x: f64, y: f64, z: f64, r: rng&) -> i32 {
     let def = def_by_id(species_id);
     let is_baby = def.baby_chance > 0.0 && (r.rand_f32() < def.baby_chance);
-    return spawn_with_options(s, species_id, x, y, z, 0, is_baby);
+    let id = spawn_with_options(s, species_id, x, y, z, 0, is_baby);
+    if id >= 0 {
+        let mi = find_by_entity_id(s, id);
+        if mi >= 0 && mi < s.mobs.len {
+            s.mobs[mi].dim = dim;
+        }
+    }
+    return id;
+}
+
+fn spawn_natural(s: Store&, species_id: u8, x: f64, y: f64, z: f64, r: rng&) -> i32 {
+    return spawn_natural_dim(s, world::DIM_OVERWORLD, species_id, x, y, z, r);
 }
 
 fn spawn(s: Store&, k: MobKind, x: f64, y: f64, z: f64) -> i32 {
