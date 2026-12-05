@@ -179,7 +179,7 @@ fn chunk_ring_dist(cx: i32, cz: i32, center_cx: i32, center_cz: i32) -> i32 {
     return if dx > dz { dx } else { dz };
 }
 
-fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
+fn pump_chunk_queue_dim(c: JavaConn&, w: world::World&, dim: i32, max_per_batch: i32) {
     if c.chunk_q_head >= c.chunk_queue.len || c.fd < 0 { return; }
     let is_initial = !c.initial_chunk_sent && c.loaded_chunks.len == 0;
     if !is_initial && tx_pending_len(c) >= 65536 { return; }
@@ -211,7 +211,7 @@ fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
         if has_loaded_chunk(c, key) { continue; }
         let cx = (key >> 32) as i32;
         let cz = (key & 0xFFFFFFFF) as i32;
-        let existing_idx = world::find_chunk(w, cx, cz);
+        let existing_idx = world::find_chunk_dim(w, dim, cx, cz);
         if existing_idx >= 0 {
             java_packets::encode_chunk_data_with_light(g_chunk_batch, w.chunks[existing_idx]);
             if c.loaded_chunks.len < 1024 { c.loaded_chunks.push(key); }
@@ -221,7 +221,7 @@ fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
         var req_res: u8 = ASYNC_QUEUE_FULL;
         if !queue_full && prefetched < ASYNC_PREFETCH_PER_PUMP {
             let ring = chunk_ring_dist(cx, cz, c.last_cx, c.last_cz);
-            req_res = world::request_chunk_async(w, cx, cz, ring);
+            req_res = world::request_chunk_dim_async(w, dim, cx, cz, ring);
             if req_res == ASYNC_QUEUE_FULL {
                 queue_full = true;
             } else if req_res != world::CHUNK_ASYNC_SYNC_FALLBACK && req_res != world::CHUNK_ASYNC_ALREADY_LOADED {
@@ -229,7 +229,7 @@ fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
             }
         }
         if req_res == world::CHUNK_ASYNC_ALREADY_LOADED {
-            let ready_idx = world::find_chunk(w, cx, cz);
+            let ready_idx = world::find_chunk_dim(w, dim, cx, cz);
             if ready_idx >= 0 {
                 java_packets::encode_chunk_data_with_light(g_chunk_batch, w.chunks[ready_idx]);
                 if c.loaded_chunks.len < 1024 { c.loaded_chunks.push(key); }
@@ -239,7 +239,7 @@ fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
         }
         let allow_sync = (req_res == world::CHUNK_ASYNC_SYNC_FALLBACK && (g_chunk_tick_gen < max_new || (is_initial && count == 0))) || (is_initial && count == 0);
         if allow_sync {
-            let cidx = world::ensure_chunk(w, cx, cz);
+            let cidx = world::ensure_chunk_dim(w, dim, cx, cz);
             g_chunk_tick_gen++;
             java_packets::encode_chunk_data_with_light(g_chunk_batch, w.chunks[cidx]);
             if c.loaded_chunks.len < 1024 { c.loaded_chunks.push(key); }
@@ -260,9 +260,9 @@ fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
             if has_loaded_chunk(c, pkey) { continue; }
             let pcx = (pkey >> 32) as i32;
             let pcz = (pkey & 0xFFFFFFFF) as i32;
-            if world::find_chunk(w, pcx, pcz) >= 0 { continue; }
+            if world::find_chunk_dim(w, dim, pcx, pcz) >= 0 { continue; }
             let pring = chunk_ring_dist(pcx, pcz, c.last_cx, c.last_cz);
-            let pres = world::request_chunk_async(w, pcx, pcz, pring);
+            let pres = world::request_chunk_dim_async(w, dim, pcx, pcz, pring);
             if pres == world::CHUNK_ASYNC_SYNC_FALLBACK || pres == ASYNC_QUEUE_FULL { break; }
             if pres != world::CHUNK_ASYNC_ALREADY_LOADED { prefetched++; }
         }
@@ -303,7 +303,11 @@ fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
     g_chunk_tick_ns += (clock_ns() - t_start);
 }
 
-fn broadcast_chunk_update(s: Server&, w: world::World&, cx: i32, cz: i32) {
+fn pump_chunk_queue(c: JavaConn&, w: world::World&, max_per_batch: i32) {
+    pump_chunk_queue_dim(c, w, world::DIM_OVERWORLD, max_per_batch);
+}
+
+fn broadcast_chunk_update_dim(s: Server&, w: world::World&, dim: i32, cx: i32, cz: i32) {
     let key = pack_chunk_key(cx, cz);
     var viewers:       i32 = 0;
     var shared_thresh: i32 = -1;
@@ -316,7 +320,7 @@ fn broadcast_chunk_update(s: Server&, w: world::World&, cx: i32, cz: i32) {
         }
     }
     if viewers == 0 { return; }
-    let cidx = world::find_chunk(w, cx, cz);
+    let cidx = world::find_chunk_dim(w, dim, cx, cz);
     if cidx < 0 { return; }
     g_chunk_pkt.clear();
     java_packets::encode_chunk_batch_start(g_chunk_pkt);
@@ -352,4 +356,8 @@ fn broadcast_chunk_update(s: Server&, w: world::World&, cx: i32, cz: i32) {
             send_conn(c, g_chunk_pkt);
         }
     }
+}
+
+fn broadcast_chunk_update(s: Server&, w: world::World&, cx: i32, cz: i32) {
+    broadcast_chunk_update_dim(s, w, world::DIM_OVERWORLD, cx, cz);
 }

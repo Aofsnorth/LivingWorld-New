@@ -445,7 +445,8 @@ fn poll(
             flush_tx(c);
         }
         if c.fd >= 0 && c.state == ConnState.Play && c.chunk_q_head < c.chunk_queue.len && tx_pending_len(c) < 65536 {
-            pump_chunk_queue(c, w, 4);
+            let pump_dim = if c.player_idx >= 0 && c.player_idx < pmgr.players.len { pmgr.players[c.player_idx].dim } else { world::DIM_OVERWORLD };
+            pump_chunk_queue_dim(c, w, pump_dim, 4);
         }
     }
     end_move_batch(s);

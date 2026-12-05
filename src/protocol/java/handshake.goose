@@ -247,7 +247,7 @@ fn send_initial_play(
 
     // Queue full viewDistance nearest-first and send the immediate spawn batch (3x3 = 9 chunks)
     update_chunk_window(s, c, scx, scz);
-    pump_chunk_queue(c, w, 9);
+    pump_chunk_queue_dim(c, w, p.dim, 9);
 
     // Introduce existing online players to the newcomer, and broadcast newcomer to others
     g_jhs_play_wire.clear();

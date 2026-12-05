@@ -375,7 +375,7 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
                 i++;
                 continue;
             }
-            var cidx = world::find_chunk(w, abs_x as! i32, abs_z as! i32);
+            var cidx = world::find_chunk_dim(w, dim, abs_x as! i32, abs_z as! i32);
             if (cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z)
                 && abs_x >= pcx - max_r && abs_x <= pcx + max_r
                 && abs_z >= pcz - max_r && abs_z <= pcz + max_r {
@@ -383,10 +383,10 @@ fn handle_sub_chunk_request(s: Server&, peer_idx: i64, body: const u8[:], w: wor
                     let prio = sess_chebyshev_dist(abs_x as! i32, abs_z as! i32, pcx as! i32, pcz as! i32);
                     let st = world::request_chunk_dim_async(w, dim, abs_x as! i32, abs_z as! i32, prio);
                     if st == world::CHUNK_ASYNC_SYNC_FALLBACK {
-                        cidx = world::ensure_chunk(w, abs_x as! i32, abs_z as! i32);
+                        cidx = world::ensure_chunk_dim(w, dim, abs_x as! i32, abs_z as! i32);
                     }
                 } else {
-                    cidx = world::ensure_chunk(w, abs_x as! i32, abs_z as! i32);
+                    cidx = world::ensure_chunk_dim(w, dim, abs_x as! i32, abs_z as! i32);
                 }
             }
             if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
@@ -445,7 +445,7 @@ fn encode_sub_chunk_response(w: world::World&, request: const u8[:], out: u8[>..
             bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_OUT_OF_BOUNDS, g_bhs_sc_raw);
             continue;
         }
-        let cidx = world::find_chunk(w, abs_x as! i32, abs_z as! i32);
+        let cidx = world::find_chunk_dim(w, dim, abs_x as! i32, abs_z as! i32);
         // LevelChunk advertises columns after the paced chunk pump loads them.
         if cidx < 0 || w.chunks[cidx].cx != abs_x || w.chunks[cidx].cz != abs_z {
             bedrock_packets::encode_subchunk_entry_into(g_bhs_sc_body, dx, dy, dz, SUBCHUNK_RESULT_MISSING_CHUNK, g_bhs_sc_raw);

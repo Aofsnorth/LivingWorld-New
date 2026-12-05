@@ -81,7 +81,7 @@ fn begin_player_respawn(
     let _ = enable_waypoint_receiver(s, pmgr, c);
     java_packets::encode_set_container_content_player(owner, c.state_id, p, c.cursor);
     send_conn(c, owner);
-    pump_chunk_queue(c, w, 9);
+    pump_chunk_queue_dim(c, w, p.dim, 9);
 
     var observers: u8[>..] = [];
     if remove_old_entity { java_packets::encode_remove_entity(observers, p.entity_id); }

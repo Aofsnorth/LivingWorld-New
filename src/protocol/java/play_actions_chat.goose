@@ -127,6 +127,7 @@ fn broadcast_fillbiome_chunks(
 ) {
     let args = command::tokenize_args(cmd_str);
     if args.tokens.len < 8 { return; }
+    let pdim = pmgr.players[c.player_idx].dim;
     let sx = pmgr.players[c.player_idx].x;
     let sz = pmgr.players[c.player_idx].z;
     let x1, ox1 = command::parse_coord_int(args.tokens[1], sx);
@@ -146,7 +147,7 @@ fn broadcast_fillbiome_chunks(
     while cz <= max_cz && cidxs.len < 64 {
         var cx = min_cx;
         while cx <= max_cx && cidxs.len < 64 {
-            let cidx = world::find_chunk(w, cx, cz);
+            let cidx = world::find_chunk_dim(w, pdim, cx, cz);
             if cidx >= 0 {
                 cxs.push(cx);
                 czs.push(cz);
@@ -290,7 +291,7 @@ fn handle_java_chat_cmd(
         c.last_cx = ncx;
         c.last_cz = ncz;
         update_chunk_window(s, c, ncx, ncz);
-        pump_chunk_queue(c, w, 9);
+        pump_chunk_queue_dim(c, w, p.dim, 9);
     }
     if w.daytime != prev_time {
         _chat_pkt_buf.clear();

@@ -123,7 +123,7 @@ fn ray_hits_aabb(
 }
 
 fn ray_occluded_by_block(
-    w: world::World&, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, dist: f64,
+    w: world::World&, dim: i32, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, dist: f64,
 ) -> bool {
     if dist <= 0.0 { return false; }
     var t: f64 = 0.05;
@@ -131,7 +131,7 @@ fn ray_occluded_by_block(
         let bx = floor(ox + dx * t) as i32;
         let by = floor(oy + dy * t) as i32;
         let bz = floor(oz + dz * t) as i32;
-        let blk, loaded = world::get_block_if_loaded(w, bx, by, bz);
+        let blk, loaded = world::get_block_if_loaded_dim(w, dim, bx, by, bz);
         if loaded && blocks::is_solid(blk) { return true; }
         t += 0.05;
     }
@@ -214,7 +214,7 @@ fn crosshair_aiming_living_entity_in_world(
     let max_reach: f64 = if p.gamemode == 1 { 5.0 } else { 3.0 };
     let dist = crosshair_nearest_living_dist(p, pidx, pmgr, mobs, ox, oy, oz, dx, dy, dz, max_reach);
     if dist < 0.0 { return false; }
-    return !ray_occluded_by_block(w, ox, oy, oz, dx, dy, dz, dist);
+    return !ray_occluded_by_block(w, p.dim, ox, oy, oz, dx, dy, dz, dist);
 }
 
 fn desired_cooldown_hud_step(p: player::Player&, pidx: i64, pmgr: player::Manager&, mobs: mob::Store&) -> i32 {

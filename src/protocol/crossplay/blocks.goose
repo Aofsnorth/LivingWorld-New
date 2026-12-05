@@ -49,7 +49,7 @@ fn sync_relit_chunks(jsrv: java_proto::Server&, w: world::World&) -> i32 {
     g_blk_relit.clear();
     world::drain_relit_chunks_budgeted(w, g_blk_relit, 2);
     for dc in g_blk_relit {
-        java_proto::broadcast_chunk_update(jsrv, w, dc.cx, dc.cz);
+        java_proto::broadcast_chunk_update_dim(jsrv, w, dc.dim, dc.cx, dc.cz);
     }
     return g_blk_relit.len as i32;
 }

@@ -52,6 +52,8 @@ fn run_all() {
     test_wave83_parity();
     test_wave84_parity();
     test_wave85a_parity();
+    test_wave85b_parity();
+    test_wave86_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -1505,4 +1507,154 @@ fn test_wave85a_parity() {
     assert(drops::tick_orbs_for_player_dim(ds, world::DIM_NETHER, 20.5, 140.0, 20.5) == 0);
     assert(drops::tick_orbs_for_player_dim(ds, world::DIM_OVERWORLD, 20.5, 140.0, 20.5) == 9);
     assert(drops::find_orb(ds, orb_ow) == -1);
+}
+
+fn test_wave85b_parity() {
+    var ds = drops::Store {};
+    let st2 = item::ItemStack { item_id: item::ITEM_DIAMOND, count: 2 };
+    let st3 = item::ItemStack { item_id: item::ITEM_DIAMOND, count: 3 };
+    let st5 = item::ItemStack { item_id: item::ITEM_DIAMOND, count: 5 };
+
+    // 1. spawn_with_vel_dim stamps .dim across Overworld, Nether, and End with no cross-dim merge.
+    let v_ow = drops::spawn_with_vel_dim(ds, world::DIM_OVERWORLD, 30.5, 140.0, 30.5, 0.05, 0.2, 0.0, st2, 0);
+    let v_ne = drops::spawn_with_vel_dim(ds, world::DIM_NETHER, 30.5, 140.0, 30.5, 0.05, 0.2, 0.0, st3, 0);
+    let v_en = drops::spawn_with_vel_dim(ds, world::DIM_END, 30.5, 140.0, 30.5, 0.05, 0.2, 0.0, st5, 0);
+    assert(v_ow != 0 && v_ne != 0 && v_en != 0);
+    assert(v_ow != v_ne && v_ow != v_en && v_ne != v_en);
+    let vi_ow = drops::find_drop(ds, v_ow);
+    let vi_ne = drops::find_drop(ds, v_ne);
+    let vi_en = drops::find_drop(ds, v_en);
+    assert(ds.items[vi_ow].dim == world::DIM_OVERWORLD && ds.items[vi_ow].stack.count == 2);
+    assert(ds.items[vi_ne].dim == world::DIM_NETHER && ds.items[vi_ne].stack.count == 3);
+    assert(ds.items[vi_en].dim == world::DIM_END && ds.items[vi_en].stack.count == 5);
+    assert(drops::find_pickup_index_dim(ds, world::DIM_OVERWORLD, 30.5, 140.0, 30.5) == vi_ow);
+    assert(drops::find_pickup_index_dim(ds, world::DIM_NETHER, 30.5, 140.0, 30.5) == vi_ne);
+    assert(drops::find_pickup_index_dim(ds, world::DIM_END, 30.5, 140.0, 30.5) == vi_en);
+
+    // 2. spawn_from_player_dim stamps .dim across all 3 dims and isolates pickup lookup.
+    let p_ow = drops::spawn_from_player_dim(ds, world::DIM_OVERWORLD, 40.5, 140.0, 40.5, 0.0, 0.0, st2);
+    let p_ne = drops::spawn_from_player_dim(ds, world::DIM_NETHER, 40.5, 140.0, 40.5, 0.0, 0.0, st3);
+    let p_en = drops::spawn_from_player_dim(ds, world::DIM_END, 40.5, 140.0, 40.5, 0.0, 0.0, st5);
+    assert(p_ow != 0 && p_ne != 0 && p_en != 0);
+    assert(p_ow != p_ne && p_ow != p_en && p_ne != p_en);
+    let pi_ow = drops::find_drop(ds, p_ow);
+    let pi_ne = drops::find_drop(ds, p_ne);
+    let pi_en = drops::find_drop(ds, p_en);
+    assert(ds.items[pi_ow].dim == world::DIM_OVERWORLD && ds.items[pi_ow].stack.count == 2);
+    assert(ds.items[pi_ne].dim == world::DIM_NETHER && ds.items[pi_ne].stack.count == 3);
+    assert(ds.items[pi_en].dim == world::DIM_END && ds.items[pi_en].stack.count == 5);
+    assert(drops::find_pickup_index_dim(ds, world::DIM_NETHER, 40.5, 140.0, 40.5) == -1);
+    ds.items[pi_ow].pickup_delay = 0;
+    ds.items[pi_ne].pickup_delay = 0;
+    ds.items[pi_en].pickup_delay = 0;
+    assert(drops::find_pickup_index_dim(ds, world::DIM_OVERWORLD, 40.5, 140.0, 40.5) == pi_ow);
+    assert(drops::find_pickup_index_dim(ds, world::DIM_NETHER, 40.5, 140.0, 40.5) == pi_ne);
+    assert(drops::find_pickup_index_dim(ds, world::DIM_END, 40.5, 140.0, 40.5) == pi_en);
+
+    // Merging via spawn_dim in End only touches the End entry at (40.5, 140.0, 40.5).
+    let pm_en = drops::spawn_dim(ds, world::DIM_END, 40.5, 140.0, 40.5, st2);
+    assert(pm_en == p_en);
+    assert(ds.items[drops::find_drop(ds, p_en)].stack.count == 7);
+    assert(ds.items[drops::find_drop(ds, p_ow)].stack.count == 2);
+    assert(ds.items[drops::find_drop(ds, p_ne)].stack.count == 3);
+
+    // 3. spawn_xp_split_dim stamps .dim across all 3 dims without cross-dim merging,
+    // and tick_orbs_for_player_dim collects strictly per dimension.
+    let n_ow = drops::spawn_xp_split_dim(ds, world::DIM_OVERWORLD, 12, 50.5, 140.5, 50.5);
+    let n_ne = drops::spawn_xp_split_dim(ds, world::DIM_NETHER, 19, 50.5, 140.5, 50.5);
+    let n_en = drops::spawn_xp_split_dim(ds, world::DIM_END, 27, 50.5, 140.5, 50.5);
+    assert(n_ow >= 1 && n_ne >= 1 && n_en >= 1);
+    assert((ds.orbs.len as i32) == n_ow + n_ne + n_en);
+    var sum_ow: i32 = 0;
+    var sum_ne: i32 = 0;
+    var sum_en: i32 = 0;
+    for &o in ds.orbs {
+        o.pickup_delay = 0;
+        if o.dim == world::DIM_OVERWORLD {
+            sum_ow += o.experience;
+        } else if o.dim == world::DIM_NETHER {
+            sum_ne += o.experience;
+        } else if o.dim == world::DIM_END {
+            sum_en += o.experience;
+        } else {
+            assert(false);
+        }
+    }
+    assert(sum_ow == 12 && sum_ne == 19 && sum_en == 27);
+
+    assert(drops::tick_orbs_for_player_dim(ds, world::DIM_NETHER, 50.5, 140.0, 50.5) == 19);
+    assert(drops::tick_orbs_for_player_dim(ds, world::DIM_NETHER, 50.5, 140.0, 50.5) == 0);
+    var alive_after_ne: i32 = 0;
+    for o in ds.orbs {
+        if o.alive {
+            assert(o.dim != world::DIM_NETHER);
+            alive_after_ne++;
+        }
+    }
+    assert(alive_after_ne == n_ow + n_en);
+
+    assert(drops::tick_orbs_for_player_dim(ds, world::DIM_END, 50.5, 140.0, 50.5) == 27);
+    assert(drops::tick_orbs_for_player_dim(ds, world::DIM_END, 50.5, 140.0, 50.5) == 0);
+    var alive_after_en: i32 = 0;
+    for o in ds.orbs {
+        if o.alive {
+            assert(o.dim == world::DIM_OVERWORLD);
+            alive_after_en++;
+        }
+    }
+    assert(alive_after_en == n_ow);
+
+    assert(drops::tick_orbs_for_player_dim(ds, world::DIM_OVERWORLD, 50.5, 140.0, 50.5) == 12);
+    assert(drops::tick_orbs_for_player_dim(ds, world::DIM_OVERWORLD, 50.5, 140.0, 50.5) == 0);
+    for o in ds.orbs {
+        assert(!o.alive);
+    }
+}
+
+fn test_wave86_parity() {
+    var w = world::World { is_superflat: true };
+    let cx: i32 = 3;
+    let cz: i32 = -2;
+    let bx: i32 = cx * 16 + 4;
+    let by: i32 = 140;
+    let bz: i32 = cz * 16 + 7;
+
+    // Unloaded before ensure_chunk_dim in all 3 dimensions.
+    assert(world::find_chunk_dim(w, world::DIM_OVERWORLD, cx, cz) < 0);
+    assert(world::find_chunk_dim(w, world::DIM_NETHER, cx, cz) < 0);
+    assert(world::find_chunk_dim(w, world::DIM_END, cx, cz) < 0);
+    let _, pre_ok = world::get_block_if_loaded_dim(w, world::DIM_NETHER, bx, by, bz);
+    assert(!pre_ok);
+
+    // ensure_chunk_dim + find_chunk_dim maintain distinct chunk indices for identical (cx, cz).
+    let ci_ow = world::ensure_chunk_dim(w, world::DIM_OVERWORLD, cx, cz);
+    let ci_ne = world::ensure_chunk_dim(w, world::DIM_NETHER, cx, cz);
+    let ci_en = world::ensure_chunk_dim(w, world::DIM_END, cx, cz);
+    assert(ci_ow >= 0 && ci_ne >= 0 && ci_en >= 0);
+    assert(ci_ow != ci_ne && ci_ow != ci_en && ci_ne != ci_en);
+    assert(world::find_chunk_dim(w, world::DIM_OVERWORLD, cx, cz) == ci_ow);
+    assert(world::find_chunk_dim(w, world::DIM_NETHER, cx, cz) == ci_ne);
+    assert(world::find_chunk_dim(w, world::DIM_END, cx, cz) == ci_en);
+    assert(world::ensure_chunk_dim(w, world::DIM_NETHER, cx, cz) == ci_ne);
+    assert(world::find_chunk_dim(w, world::DIM_OVERWORLD, cx + 1, cz) < 0);
+
+    // get_block_if_loaded_dim returns distinct blocks per dim at identical (x, y, z).
+    let blk_ow = blocks::STONE;
+    let blk_ne = blocks::id_by_name("minecraft:netherrack");
+    let blk_en = blocks::id_by_name("minecraft:end_stone");
+    assert(blk_ne != blocks::AIR && blk_en != blocks::AIR);
+    assert(blk_ow != blk_ne && blk_ow != blk_en && blk_ne != blk_en);
+    world::set_block_dim(w, world::DIM_OVERWORLD, bx, by, bz, blk_ow);
+    world::set_block_dim(w, world::DIM_NETHER, bx, by, bz, blk_ne);
+    world::set_block_dim(w, world::DIM_END, bx, by, bz, blk_en);
+
+    let got_ow, ok_ow = world::get_block_if_loaded_dim(w, world::DIM_OVERWORLD, bx, by, bz);
+    let got_ne, ok_ne = world::get_block_if_loaded_dim(w, world::DIM_NETHER, bx, by, bz);
+    let got_en, ok_en = world::get_block_if_loaded_dim(w, world::DIM_END, bx, by, bz);
+    assert(ok_ow && got_ow == blk_ow);
+    assert(ok_ne && got_ne == blk_ne);
+    assert(ok_en && got_en == blk_en);
+
+    let _, unl_ok = world::get_block_if_loaded_dim(w, world::DIM_END, (cx + 1) * 16, by, bz);
+    assert(!unl_ok);
 }

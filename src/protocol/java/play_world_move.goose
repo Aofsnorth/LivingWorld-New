@@ -602,7 +602,7 @@ fn finish_java_move(
             c.last_cz = ncz;
             prune_stale_async_chunks(s, c, w, ncx, ncz);
             update_chunk_window(s, c, ncx, ncz);
-            pump_chunk_queue(c, w, 4);
+            pump_chunk_queue_dim(c, w, p.dim, 4);
         }
     }
     if !pos_changed && on_ground == was_on_ground && !with_head { return; }
