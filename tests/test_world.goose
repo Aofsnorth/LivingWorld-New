@@ -922,13 +922,20 @@ fn test_dripleaf_and_functional_blocks() {
     let r_ign = interact::interact_functional_block(w, 16, -60, 10, item::id_by_name("minecraft:flint_and_steel"), 20, false, false);
     assert(r_ign.handled && redstone::get_prop_bool(world::get_block(w, 16, -60, 10), "lit"));
 
-    // 9. Respawn Anchor charge & set spawn
+    // 9. Respawn Anchor charge, Overworld explosion (vanilla power 5.0), and Nether set spawn
     let ra0 = blocks::id_by_state_str("minecraft:respawn_anchor[charges=0]");
     world::set_block(w, 17, -60, 10, ra0 as u16);
     let r_ra1 = interact::interact_functional_block(w, 17, -60, 10, item::id_by_name("minecraft:glowstone"), 20, false, false);
     assert(r_ra1.handled && r_ra1.consume_held && redstone::get_prop_int(world::get_block(w, 17, -60, 10), "charges", 0) == 1);
     let r_ra2 = interact::interact_functional_block(w, 17, -60, 10, item::ITEM_AIR, 20, false, false);
-    assert(r_ra2.handled && r_ra2.set_respawn);
+    assert(r_ra2.handled && r_ra2.trigger_explosion && r_ra2.explosion_power == 5.0 && !r_ra2.set_respawn);
+    assert(world::get_block(w, 17, -60, 10) == blocks::AIR);
+    let _ = world::ensure_chunk_dim(w, world::DIM_NETHER, 1, 0);
+    world::set_block_dim(w, world::DIM_NETHER, 17, 64, 10, ra0 as u16);
+    let r_ran1 = interact::interact_functional_block_dim(w, world::DIM_NETHER, 17, 64, 10, item::id_by_name("minecraft:glowstone"), 20, false, false);
+    assert(r_ran1.handled && r_ran1.consume_held && redstone::get_prop_int(world::get_block_dim(w, world::DIM_NETHER, 17, 64, 10), "charges", 0) == 1);
+    let r_ran2 = interact::interact_functional_block_dim(w, world::DIM_NETHER, 17, 64, 10, item::ITEM_AIR, 20, false, false);
+    assert(r_ran2.handled && r_ran2.set_respawn && !r_ran2.trigger_explosion);
 
     // 10. Jukebox insert & eject
     let jb0 = blocks::id_by_state_str("minecraft:jukebox[has_record=false]");

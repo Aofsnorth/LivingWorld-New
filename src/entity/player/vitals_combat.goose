@@ -5,12 +5,148 @@ import std;
 import os;
 import math;
 import gameplay.blocks;
+import gameplay.item;
 import gameplay.combat;
 import world.world;
 import world.hunger;
 import entity.player.types;
 import entity.player.inventory;
 import entity.player.effects;
+
+// --- I-Frame Last-Hurt Tracking & Totem of Undying Helpers ---
+
+const LAST_HURT_CAP:          i64 = 128;
+const TOTEM_REGEN_AMP:        u8  = 1;   // Regeneration II (0-indexed amplifier)
+const TOTEM_REGEN_TICKS:      i32 = 900; // 45s
+const TOTEM_ABSORPTION_AMP:   u8  = 1;   // Absorption II (+8.0 HP / 4 hearts)
+const TOTEM_ABSORPTION_TICKS: i32 = 100; // 5s
+const TOTEM_FIRE_RES_AMP:     u8  = 0;   // Fire Resistance I
+const TOTEM_FIRE_RES_TICKS:   i32 = 800; // 40s
+
+// Fixed-capacity table tracking pre-mitigation damage of the active hurt I-frame window per entity_id,
+// avoiding schema changes to Player and zeroing heap allocations on the combat hotpath.
+var g_last_hurt_eids:   i32[128] = [-1; 128];
+var g_last_hurt_dmg:    f64[128] = [0.0; 128];
+var g_last_hurt_cursor: i64      = 0;
+
+// Lazily cached item ID for minecraft:totem_of_undying.
+var g_totem_id_ready: bool = false;
+var g_totem_item_id:  u16  = 0;
+
+fn last_hurt_get(entity_id: i32) -> f64, bool {
+    for i in LAST_HURT_CAP {
+        if g_last_hurt_eids[i] == entity_id {
+            return g_last_hurt_dmg[i], true;
+        }
+    }
+    return 0.0, false;
+}
+
+fn last_hurt_set(entity_id: i32, amount: f64) {
+    var free_idx: i64 = -1;
+    for i in LAST_HURT_CAP {
+        if g_last_hurt_eids[i] == entity_id {
+            g_last_hurt_dmg[i] = amount;
+            return;
+        }
+        if free_idx < 0 && g_last_hurt_eids[i] < 0 {
+            free_idx = i;
+        }
+    }
+    let slot = if free_idx >= 0 { free_idx } else { g_last_hurt_cursor };
+    if free_idx < 0 {
+        g_last_hurt_cursor = (g_last_hurt_cursor + 1) & (LAST_HURT_CAP - 1);
+    }
+    g_last_hurt_eids[slot] = entity_id;
+    g_last_hurt_dmg[slot] = amount;
+}
+
+fn last_hurt_clear(entity_id: i32) {
+    for i in LAST_HURT_CAP {
+        if g_last_hurt_eids[i] == entity_id {
+            g_last_hurt_eids[i] = -1;
+            g_last_hurt_dmg[i] = 0.0;
+            return;
+        }
+    }
+}
+
+// Vanilla LivingEntity.hurtServer I-frame check: during an active hurt invulnerability window
+// (invuln_ticks > 0 && hurt_time > 0), a strictly stronger hit deals the positive delta.
+// Spawn/synthetic invulnerability (hurt_time <= 0) blocks all non-bypassing damage.
+fn can_override_iframe(p: Player&, incoming_raw: f64) -> bool {
+    if p.hurt_time <= 0 || incoming_raw <= 0.0 { return false; }
+    let prev_raw, has_prev = last_hurt_get(p.entity_id);
+    return has_prev && incoming_raw > prev_raw;
+}
+
+fn totem_item_id() -> u16 {
+    if !g_totem_id_ready {
+        g_totem_item_id = item::id_by_name("minecraft:totem_of_undying");
+        g_totem_id_ready = true;
+    }
+    return g_totem_item_id;
+}
+
+fn damage_cause_bypasses_invuln(cause: const u8[:]) -> bool {
+    var c = cause;
+    if starts_with(c, "minecraft:") {
+        c = c[10..];
+    }
+    if c.len == 0 { return false; }
+    return combat::damage_type_flags(c).bypasses_invulnerability;
+}
+
+fn find_held_totem_slot(p: Player&) -> i64 {
+    let tid = totem_item_id();
+    if tid == item::ITEM_AIR { return -1; }
+    let main_slot: i64 = if p.selected_slot < HOTBAR_SIZE { p.selected_slot } else { 0 };
+    if !item::is_empty(p.inventory[main_slot]) && p.inventory[main_slot].item_id == tid {
+        return main_slot;
+    }
+    if !item::is_empty(p.inventory[SLOT_OFFHAND]) {
+        if p.inventory[SLOT_OFFHAND].item_id == tid { return SLOT_OFFHAND; }
+        return -1;
+    }
+    if !item::is_empty(p.inventory[SLOT_OFFHAND_LEGACY]) && p.inventory[SLOT_OFFHAND_LEGACY].item_id == tid {
+        return SLOT_OFFHAND_LEGACY;
+    }
+    return -1;
+}
+
+// Vanilla LivingEntity.checkTotemDeathProtection: saves from fatal non-void/non-/kill damage
+// when holding minecraft:totem_of_undying in mainhand or offhand.
+fn try_consume_totem_of_undying(p: Player&, cause: const u8[:]) -> bool {
+    if damage_cause_bypasses_invuln(cause) { return false; }
+    let slot = find_held_totem_slot(p);
+    if slot < 0 { return false; }
+    if p.inventory[slot].count > 1 {
+        p.inventory[slot].count -= 1;
+    } else {
+        p.inventory[slot] = item::ItemStack {};
+    }
+    p.health = 1.0;
+    clear_effects(p);
+    let _ = apply_effect(p, EFFECT_REGENERATION, TOTEM_REGEN_AMP, TOTEM_REGEN_TICKS);
+    let _ = apply_effect(p, EFFECT_ABSORPTION, TOTEM_ABSORPTION_AMP, TOTEM_ABSORPTION_TICKS);
+    let _ = apply_effect(p, EFFECT_FIRE_RESISTANCE, TOTEM_FIRE_RES_AMP, TOTEM_FIRE_RES_TICKS);
+    p.meta_dirty = true;
+    return true;
+}
+
+// Vanilla horizontal shield blocking arc (90-deg half-angle / 180-deg frontal hemisphere).
+// Minecraft yaw 0 faces +Z, 90 faces -X: horizontal forward vector is (-sin(yaw), cos(yaw)).
+fn shield_faces_attacker(p: Player&, attacker_x: f64, attacker_z: f64) -> bool {
+    let dx = attacker_x - p.x;
+    let dz = attacker_z - p.z;
+    if dx * dx + dz * dz <= 0.000001 {
+        return false;
+    }
+    let rad = p.yaw * combat::DEG_TO_RAD_F64;
+    let look_x = -sin(rad);
+    let look_z = cos(rad);
+    return (dx * look_x + dz * look_z) >= 0.0;
+}
 
 // --- Damage, Fall, Crit & Movement ---
 
@@ -59,27 +195,40 @@ fn apply_damage_with_epf_cause(
     cause:        const u8[:],
 ) -> f64 {
     if !p.alive || p.gamemode == 1 || p.gamemode == 3 { return 0.0; }
-    if p.invuln_ticks > 0 { return 0.0; }
+    let incoming_raw = if !bypass_armor && is_crit { combat::critical(raw_damage) } else { raw_damage };
+    if incoming_raw <= 0.0 { return 0.0; }
 
-    var dmg = raw_damage;
+    var effective_raw = incoming_raw;
+    let in_iframe = p.invuln_ticks > 0;
+    if in_iframe {
+        if p.hurt_time <= 0 { return 0.0; }
+        let prev_raw, has_prev = last_hurt_get(p.entity_id);
+        if !has_prev || incoming_raw <= prev_raw { return 0.0; }
+        effective_raw = incoming_raw - prev_raw;
+    }
+
+    var dmg = effective_raw;
     let total_epf = p.protection_epf + extra_epf;
     if !bypass_armor {
         let pts, tough = armor_totals(p);
         let res = resistance_level(p);
-        dmg = combat::resolve_damage_with_epf(raw_damage, is_crit, pts, tough, total_epf, res);
+        dmg = combat::resolve_damage_with_epf(effective_raw, false, pts, tough, total_epf, res);
     } else {
-        dmg = combat::after_resistance(raw_damage, resistance_level(p));
+        dmg = combat::after_resistance(effective_raw, resistance_level(p));
         if extra_epf > 0 {
             dmg = combat::after_protection(dmg, extra_epf);
         }
     }
     if dmg <= 0.0 { return 0.0; }
 
+    last_hurt_set(p.entity_id, incoming_raw);
     if cause.len > 0 { record_damage_cause(p, cause, ""); }
     let _ = apply_absorbed_health_loss(p, dmg as f32);
     p.meta_dirty = true;
-    p.invuln_ticks = combat::INVULN_TICKS;
-    p.hurt_time = combat::HURT_TIME_TICKS;
+    if !in_iframe {
+        p.invuln_ticks = combat::INVULN_TICKS;
+        p.hurt_time = combat::HURT_TIME_TICKS;
+    }
     if p.gamemode == 0 || p.gamemode == 2 {
         let exh = damage_cause_exhaustion(cause, bypass_armor);
         if exh > 0.0 {
@@ -87,7 +236,10 @@ fn apply_damage_with_epf_cause(
         }
     }
     if p.health <= 0.0 {
-        finalize_player_death(p);
+        if !try_consume_totem_of_undying(p, cause) {
+            last_hurt_clear(p.entity_id);
+            finalize_player_death(p);
+        }
     }
     return dmg;
 }
@@ -141,23 +293,52 @@ fn consume_attack_cooldown(p: Player&) -> f64 {
     return mult;
 }
 
-// Apply melee damage with vanilla offhand/mainhand shield blocking & 100-tick axe disable cooldown.
-// Returns (dealt_damage, was_blocked).
-fn apply_melee_damage(p: Player&, raw_damage: f64, is_crit: bool, attacker_item_id: u16) -> f64, bool {
+fn apply_melee_damage_impl(
+    p:                Player&,
+    raw_damage:       f64,
+    is_crit:          bool,
+    attacker_item_id: u16,
+    has_attacker_pos: bool,
+    attacker_x:       f64,
+    attacker_z:       f64,
+) -> f64, bool {
     if !p.alive || raw_damage <= 0.0 || p.gamemode == 1 || p.gamemode == 3 { return 0.0, false; }
-    if p.invuln_ticks > 0 { return 0.0, false; }
+    let incoming_raw = if is_crit { combat::critical(raw_damage) } else { raw_damage };
+    if p.invuln_ticks > 0 && !can_override_iframe(p, incoming_raw) { return 0.0, false; }
     let has_shield = combat::is_shield_item(offhand_item(p).item_id) || combat::is_shield_item(held_item(p).item_id);
+    let facing_ok = !has_attacker_pos || shield_faces_attacker(p, attacker_x, attacker_z);
     let axe_disable = combat::disables_shield(attacker_item_id);
-    if has_shield && p.sneaking && p.shield_disable_ticks <= 0 && axe_disable {
+    if has_shield && facing_ok && p.sneaking && p.shield_disable_ticks <= 0 && axe_disable {
         p.shield_disable_ticks = combat::SHIELD_DISABLE_TICKS;
     }
-    let blocking = p.sneaking && p.shield_disable_ticks <= 0 && !axe_disable;
+    let blocking = facing_ok && p.sneaking && p.shield_disable_ticks <= 0 && !axe_disable;
     let rem, blocked = combat::apply_shield_block(raw_damage, has_shield, blocking);
     if blocked {
         p.pending_shield_block = true;
         return 0.0, true;
     }
     return apply_damage(p, rem, is_crit, false), false;
+}
+
+// Apply melee damage with directional offhand/mainhand shield blocking (180-deg frontal hemisphere)
+// & 100-tick axe disable cooldown. Only frontal hits trigger axe disable or shield block.
+// Returns (dealt_damage, was_blocked).
+fn apply_melee_damage_from(
+    p:                Player&,
+    raw_damage:       f64,
+    is_crit:          bool,
+    attacker_item_id: u16,
+    attacker_x:       f64,
+    attacker_z:       f64,
+) -> f64, bool {
+    return apply_melee_damage_impl(p, raw_damage, is_crit, attacker_item_id, true, attacker_x, attacker_z);
+}
+
+// Apply melee damage with vanilla offhand/mainhand shield blocking & 100-tick axe disable cooldown
+// (direction-agnostic compatibility wrapper when attacker coordinates are unavailable).
+// Returns (dealt_damage, was_blocked).
+fn apply_melee_damage(p: Player&, raw_damage: f64, is_crit: bool, attacker_item_id: u16) -> f64, bool {
+    return apply_melee_damage_impl(p, raw_damage, is_crit, attacker_item_id, false, 0.0, 0.0);
 }
 
 // Direct damage helper for periodic environmental/status ticks that bypass armor and I-frames
@@ -176,8 +357,11 @@ fn apply_env_damage(p: Player&, amount: f32, cause: const u8[:], allow_creative:
         }
     }
     if p.health <= 0.0 {
-        finalize_player_death(p);
-        return true;
+        if !try_consume_totem_of_undying(p, cause) {
+            last_hurt_clear(p.entity_id);
+            finalize_player_death(p);
+            return true;
+        }
     }
     return false;
 }

@@ -1,8 +1,15 @@
-// Scheduled redstone tick handlers for torches, repeaters, comparators, observers, buttons, and plates.
+// Scheduled redstone tick handlers for torches, repeaters, comparators, observers, buttons, plates,
+// lamps, crafters, target blocks, pistons, and dispensers/droppers.
 //
 // Public invariants:
-// - `g_active_plates` caps at 256 entries (recycling unoccupied slots or slot 0 when full); `drain_released_plates`
-//   appends pending releases to `out` and clears the internal queue.
+// - `g_active_plates` caps at 256 entries (recycling unoccupied slots or slot 0 when full).
+// - `drain_released_plates` (Overworld `BlockPos`, cap 64), `drain_released_plates_dim` (all dims, cap 64),
+//   `drain_pending_dispenses` (fired dispenser/dropper results, cap 128), and `drain_pending_tnt_ignitions`
+//   (Overworld TNT hits validated via `check_tnt_redstone_ignition`, cap 128) append pending items to `out`
+//   and clear their internal queues.
+// - `propagate_scheduled_dim` runs `propagate_collect` only in `DIM_OVERWORLD` (since `propagate.goose` is
+//   currently Overworld-only) and falls back to `notify_observers_dim` in Nether/End to avoid corrupting
+//   Overworld blocks at non-Overworld coordinates.
 // - `tick_torch` verifies the target is still a redstone torch before toggling or recording burnout.
 namespace redstone;
 
@@ -14,8 +21,13 @@ import world.redstone.types;
 import world.redstone.power;
 import world.redstone.components;
 import world.redstone.pistons;
+import world.redstone.devices_io;
 import world.redstone.devices;
 import world.redstone.propagate;
+
+const MAX_RELEASED_PLATES:  i64 = 64;
+const MAX_PENDING_DISPENSE: i64 = 128;
+const MAX_PENDING_TNT_HITS: i64 = 128;
 
 struct ActivePlate {
     dim:      i32,
@@ -25,8 +37,38 @@ struct ActivePlate {
     occupied: bool,
 }
 
-var g_active_plates:   ActivePlate[>..] = [];
-var g_released_plates: BlockPos[>..]    = [];
+struct ReleasedPlate {
+    dim: i32,
+    x:   i32,
+    y:   i32,
+    z:   i32,
+}
+
+struct PendingDispense {
+    dim:    i32,
+    src_x:  i32,
+    src_y:  i32,
+    src_z:  i32,
+    result: DispenseResult,
+}
+
+struct PendingTntHit {
+    dim: i32,
+    x:   i32,
+    y:   i32,
+    z:   i32,
+}
+
+var g_active_plates:       ActivePlate[>..]     = [];
+var g_released_plates:     BlockPos[>..]        = [];
+var g_released_plates_dim: ReleasedPlate[>..]   = [];
+var g_pending_dispenses:   PendingDispense[>..] = [];
+var g_pending_tnt_hits:    PendingTntHit[>..]   = [];
+
+var _rstick_name_buf:    u8[>..]                   = [];
+var _rstick_changed_buf: ChangedBlock[>..]         = [];
+var _rstick_tnt_buf:     ChangedBlock[>..]         = [];
+var _rstick_due_buf:     world::ScheduledTick[>..] = [];
 
 fn set_plate_occupied(dim: i32, x: i32, y: i32, z: i32, occupied: bool) {
     for i in g_active_plates.len {
@@ -68,6 +110,72 @@ fn drain_released_plates(out: BlockPos[>..]&) {
     g_released_plates.clear();
 }
 
+fn drain_released_plates_dim(out: ReleasedPlate[>..]&) {
+    for &p in g_released_plates_dim {
+        out.push(p);
+    }
+    g_released_plates_dim.clear();
+}
+
+fn drain_pending_dispenses(out: PendingDispense[>..]&) {
+    for &d in g_pending_dispenses {
+        out.push(d);
+    }
+    g_pending_dispenses.clear();
+}
+
+fn queue_pending_tnt_hit(dim: i32, x: i32, y: i32, z: i32) {
+    for &p in g_pending_tnt_hits {
+        if p.dim == dim && p.x == x && p.y == y && p.z == z {
+            return;
+        }
+    }
+    if g_pending_tnt_hits.len < MAX_PENDING_TNT_HITS {
+        g_pending_tnt_hits.push(PendingTntHit { dim: dim, x: x, y: y, z: z });
+    }
+}
+
+// Evaluates queued Overworld TNT redstone hits via `check_tnt_redstone_ignition`,
+// clearing ignited TNT blocks to air and appending 80-tick fuse records to `out`.
+fn drain_pending_tnt_ignitions(w: world::World&, out: TntIgnition[>..]&) {
+    for i in g_pending_tnt_hits.len {
+        let h = g_pending_tnt_hits[i];
+        if h.dim == world::DIM_OVERWORLD {
+            let ign = check_tnt_redstone_ignition(w, h.x, h.y, h.z);
+            if ign.ignited {
+                out.push(ign);
+            }
+        }
+    }
+    g_pending_tnt_hits.clear();
+}
+
+// Dimension-safe propagation helper for scheduled ticks: uses `propagate_collect` (capturing
+// TNT hits and notifying observers) in Overworld, and `notify_observers_dim` in Nether/End
+// until sibling `propagate_from_dim` exists.
+fn propagate_scheduled_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32) {
+    if dim == world::DIM_OVERWORLD {
+        _rstick_changed_buf.clear();
+        _rstick_tnt_buf.clear();
+        let _ = propagate_collect(w, x, y, z, _rstick_changed_buf, _rstick_tnt_buf);
+        for i in _rstick_tnt_buf.len {
+            let h = _rstick_tnt_buf[i];
+            queue_pending_tnt_hit(dim, h.x, h.y, h.z);
+        }
+    } else {
+        let _ = notify_observers_dim(w, dim, x, y, z);
+    }
+}
+
+fn propagate_diode_dim(w: world::World&, dim: i32, x: i32, y: i32, z: i32, out_dir: u8) {
+    if dim == world::DIM_OVERWORLD {
+        propagate_scheduled_dim(w, dim, x, y, z);
+        propagate_scheduled_dim(w, dim, x + dir_dx(out_dir), y + dir_dy(out_dir), z + dir_dz(out_dir));
+    } else {
+        let _ = notify_observers_dim(w, dim, x, y, z);
+    }
+}
+
 fn tick_torch(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let cur = world::get_block_dim(w, dim, x, y, z);
     if !is_redstone_torch(cur) { return false; }
@@ -82,9 +190,7 @@ fn tick_torch(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
             if burned {
                 world::schedule_tick(w, dim, x, y, z, TORCH_BURNOUT_COOLDOWN, world::TICK_KIND_REDSTONE, 0);
             }
-            if dim == world::DIM_OVERWORLD {
-                let _ = propagate_from(w, x, y, z);
-            }
+            propagate_scheduled_dim(w, dim, x, y, z);
             return true;
         }
     } else if !cur_lit && !want_unlit {
@@ -96,9 +202,7 @@ fn tick_torch(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
         let next, ok = set_bool_prop(cur, "lit", true);
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
-            if dim == world::DIM_OVERWORLD {
-                let _ = propagate_from(w, x, y, z);
-            }
+            propagate_scheduled_dim(w, dim, x, y, z);
             return true;
         }
     }
@@ -110,11 +214,7 @@ fn tick_repeater(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     if !is_repeater(cur) { return false; }
     if !can_survive_dim(w, dim, x, y, z, cur) {
         world::set_block_dim(w, dim, x, y, z, blocks::AIR);
-        if dim == world::DIM_OVERWORLD {
-            let out_dir = dir_opposite(get_facing(cur));
-            let _ = propagate_from(w, x, y, z);
-            let _ = propagate_from(w, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
-        }
+        propagate_diode_dim(w, dim, x, y, z, dir_opposite(get_facing(cur)));
         return true;
     }
     if repeater_is_locked(w, x, y, z, cur) { return false; }
@@ -130,11 +230,7 @@ fn tick_repeater(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
         let next, ok = set_bool_prop(cur, "powered", false);
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
-            if dim == world::DIM_OVERWORLD {
-                let out_dir = dir_opposite(f);
-                let _ = propagate_from(w, x, y, z);
-                let _ = propagate_from(w, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
-            }
+            propagate_diode_dim(w, dim, x, y, z, dir_opposite(f));
             return true;
         }
     } else if !cur_powered {
@@ -145,11 +241,7 @@ fn tick_repeater(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
             if !want_powered {
                 world::schedule_tick(w, dim, x, y, z, delay_ticks, world::TICK_KIND_REDSTONE, diode_tick_priority(w, x, y, z, next));
             }
-            if dim == world::DIM_OVERWORLD {
-                let out_dir = dir_opposite(f);
-                let _ = propagate_from(w, x, y, z);
-                let _ = propagate_from(w, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
-            }
+            propagate_diode_dim(w, dim, x, y, z, dir_opposite(f));
             return true;
         }
     }
@@ -162,11 +254,7 @@ fn tick_comparator_core(w: world::World&, dim: i32, x: i32, y: i32, z: i32, cont
     if !can_survive_dim(w, dim, x, y, z, cur) {
         world::set_block_dim(w, dim, x, y, z, blocks::AIR);
         set_comparator_output(dim, x, y, z, 0);
-        if dim == world::DIM_OVERWORLD {
-            let out_dir = dir_opposite(get_facing(cur));
-            let _ = propagate_from(w, x, y, z);
-            let _ = propagate_from(w, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
-        }
+        propagate_diode_dim(w, dim, x, y, z, dir_opposite(get_facing(cur)));
         return true;
     }
     let want_out = compute_comparator_output(w, x, y, z, cur, container_rear);
@@ -183,11 +271,7 @@ fn tick_comparator_core(w: world::World&, dim: i32, x: i32, y: i32, z: i32, cont
             world::set_block_dim(w, dim, x, y, z, next);
         }
     }
-    if dim == world::DIM_OVERWORLD {
-        let out_dir = dir_opposite(get_facing(cur));
-        let _ = propagate_from(w, x, y, z);
-        let _ = propagate_from(w, x + dir_dx(out_dir), y, z + dir_dz(out_dir));
-    }
+    propagate_diode_dim(w, dim, x, y, z, dir_opposite(get_facing(cur)));
     return true;
 }
 
@@ -232,24 +316,14 @@ fn tick_observer(w: world::World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
             world::schedule_tick(w, dim, x, y, z, 2, world::TICK_KIND_REDSTONE, 0);
-            if dim == world::DIM_OVERWORLD {
-                let _ = propagate_from(w, x, y, z);
-                let _ = propagate_from(w, x + dir_dx(out_dir), y + dir_dy(out_dir), z + dir_dz(out_dir));
-            } else {
-                let _ = notify_observers_dim(w, dim, x, y, z);
-            }
+            propagate_diode_dim(w, dim, x, y, z, out_dir);
             return true;
         }
     } else {
         let next, ok = set_bool_prop(cur, "powered", false);
         if ok {
             world::set_block_dim(w, dim, x, y, z, next);
-            if dim == world::DIM_OVERWORLD {
-                let _ = propagate_from(w, x, y, z);
-                let _ = propagate_from(w, x + dir_dx(out_dir), y + dir_dy(out_dir), z + dir_dz(out_dir));
-            } else {
-                let _ = notify_observers_dim(w, dim, x, y, z);
-            }
+            propagate_diode_dim(w, dim, x, y, z, out_dir);
             return true;
         }
     }
@@ -262,10 +336,7 @@ fn tick_daylight_detector(w: world::World&, dim: i32, x: i32, y: i32, z: i32) ->
     let changed = update_daylight_detector(w, dim, x, y, z);
     schedule_daylight_detector_tick(w, dim, x, y, z);
     if changed {
-        let _ = notify_observers_dim(w, dim, x, y, z);
-        if dim == world::DIM_OVERWORLD {
-            let _ = propagate_from(w, x, y, z);
-        }
+        propagate_scheduled_dim(w, dim, x, y, z);
         return true;
     }
     return false;
@@ -276,21 +347,18 @@ fn tick_daylight_detector(w: world::World&, dim: i32, x: i32, y: i32, z: i32) ->
 fn tick_scheduled_one(w: world::World&, st: world::ScheduledTick) -> i32 {
     let cur = world::get_block_dim(w, st.dim, st.x, st.y, st.z);
     if blocks::is_air_like(cur) { return 0; }
-    var name: u8[>..] = [];
-    blocks::append_name(cur, name);
+    _rstick_name_buf.clear();
+    blocks::append_name(cur, _rstick_name_buf);
 
-    if has_sub(name, "_button") {
+    if has_sub(_rstick_name_buf, "_button") {
         let next, ok = swap_state_prop(cur, "powered=true", "powered=false");
         if ok {
             world::set_block_dim(w, st.dim, st.x, st.y, st.z, next);
-            if st.dim == world::DIM_OVERWORLD {
-                let _ = notify_observers(w, st.x, st.y, st.z);
-                let _ = propagate_from(w, st.x, st.y, st.z);
-            }
+            propagate_scheduled_dim(w, st.dim, st.x, st.y, st.z);
             return 1;
         }
-    } else if has_sub(name, "pressure_plate") {
-        let is_weighted = has_sub(name, "weighted_pressure_plate");
+    } else if has_sub(_rstick_name_buf, "pressure_plate") {
+        let is_weighted = has_sub(_rstick_name_buf, "weighted_pressure_plate");
         if is_plate_occupied(st.dim, st.x, st.y, st.z) {
             let recheck_delay: i64 = if is_weighted { 10 } else { 20 };
             world::schedule_tick(w, st.dim, st.x, st.y, st.z, recheck_delay, world::TICK_KIND_REDSTONE, 0);
@@ -311,12 +379,12 @@ fn tick_scheduled_one(w: world::World&, st: world::ScheduledTick) -> i32 {
             }
         }
         if updated {
-            if st.dim == world::DIM_OVERWORLD {
-                let _ = notify_observers(w, st.x, st.y, st.z);
-                let _ = propagate_from(w, st.x, st.y, st.z);
-                if g_released_plates.len < 64 {
-                    g_released_plates.push(BlockPos { x: st.x, y: st.y, z: st.z });
-                }
+            propagate_scheduled_dim(w, st.dim, st.x, st.y, st.z);
+            if g_released_plates_dim.len < MAX_RELEASED_PLATES {
+                g_released_plates_dim.push(ReleasedPlate { dim: st.dim, x: st.x, y: st.y, z: st.z });
+            }
+            if st.dim == world::DIM_OVERWORLD && g_released_plates.len < MAX_RELEASED_PLATES {
+                g_released_plates.push(BlockPos { x: st.x, y: st.y, z: st.z });
             }
             return 1;
         }
@@ -330,23 +398,30 @@ fn tick_scheduled_one(w: world::World&, st: world::ScheduledTick) -> i32 {
         if tick_observer(w, st.dim, st.x, st.y, st.z) { return 1; }
     } else if is_target_block(cur) {
         if reset_target_block(w, st.dim, st.x, st.y, st.z) {
-            let _ = notify_observers_dim(w, st.dim, st.x, st.y, st.z);
-            if st.dim == world::DIM_OVERWORLD {
-                let _ = propagate_from(w, st.x, st.y, st.z);
-            }
+            propagate_scheduled_dim(w, st.dim, st.x, st.y, st.z);
             return 1;
         }
     } else if is_daylight_detector(cur) {
         if tick_daylight_detector(w, st.dim, st.x, st.y, st.z) { return 1; }
     } else if cur == blocks::REDSTONE_LAMP_LIT {
-        if tick_redstone_lamp(w, st.dim, st.x, st.y, st.z) { return 1; }
+        if tick_redstone_lamp(w, st.dim, st.x, st.y, st.z) {
+            if st.dim != world::DIM_OVERWORLD {
+                let _ = notify_observers_dim(w, st.dim, st.x, st.y, st.z);
+            }
+            return 1;
+        }
+    } else if is_crafter(cur) {
+        if tick_crafter_reset_crafting(w, st.dim, st.x, st.y, st.z) {
+            if st.dim != world::DIM_OVERWORLD {
+                let _ = notify_observers_dim(w, st.dim, st.x, st.y, st.z);
+            }
+            return 1;
+        }
     } else if is_dispenser_or_dropper(cur) {
         return -1;
     } else if is_moving_piston(cur) {
         if tick_moving_piston(w, st.dim, st.x, st.y, st.z) {
-            if st.dim == world::DIM_OVERWORLD {
-                let _ = propagate_from(w, st.x, st.y, st.z);
-            }
+            propagate_scheduled_dim(w, st.dim, st.x, st.y, st.z);
             return 1;
         }
     }
@@ -354,13 +429,14 @@ fn tick_scheduled_one(w: world::World&, st: world::ScheduledTick) -> i32 {
 }
 
 // Processes due TICK_KIND_REDSTONE events popped by world::tick (buttons, pressure plates,
-// torches, repeaters, comparators, observers, daylight detectors, target blocks).
+// torches, repeaters, comparators, observers, daylight detectors, target blocks, lamps, crafters, pistons).
 fn tick_scheduled(w: world::World&) -> i32 {
     if w.due_redstone.len == 0 { return 0; }
-    var due: world::ScheduledTick[>..] = [];
-    world::drain_due_redstone(w, due);
+    _rstick_due_buf.clear();
+    world::drain_due_redstone(w, _rstick_due_buf);
     var processed: i32 = 0;
-    for st in due {
+    for i in _rstick_due_buf.len {
+        let st = _rstick_due_buf[i];
         let rc = tick_scheduled_one(w, st);
         if rc != 0 { processed++; }
     }
@@ -371,10 +447,11 @@ fn tick_scheduled(w: world::World&) -> i32 {
 // against persistent `container::Store` state (ICR-W13-P07-01).
 fn tick_scheduled_with_containers(w: world::World&, containers: container::Store&) -> i32 {
     if w.due_redstone.len == 0 { return 0; }
-    var due: world::ScheduledTick[>..] = [];
-    world::drain_due_redstone(w, due);
+    _rstick_due_buf.clear();
+    world::drain_due_redstone(w, _rstick_due_buf);
     var processed: i32 = 0;
-    for st in due {
+    for i in _rstick_due_buf.len {
+        let st = _rstick_due_buf[i];
         let cur = world::get_block_dim(w, st.dim, st.x, st.y, st.z);
         if is_comparator(cur) {
             if tick_comparator_with_containers(w, containers, st.dim, st.x, st.y, st.z) {
@@ -388,9 +465,18 @@ fn tick_scheduled_with_containers(w: world::World&, containers: container::Store
         } else if rc < 0 {
             if st.dim == world::DIM_OVERWORLD {
                 var disp_rng: u64 = ((w.rng_state.rand_int(0x7FFFFFFF) as! u64) << 31) ^ (w.rng_state.rand_int(0x7FFFFFFF) as! u64);
-                let _ = execute_persistent_dispenser_or_dropper_tick(w, containers, st.x, st.y, st.z, disp_rng);
+                let dres = execute_persistent_dispenser_or_dropper_tick(w, containers, st.x, st.y, st.z, disp_rng);
+                if dres.fired && g_pending_dispenses.len < MAX_PENDING_DISPENSE {
+                    g_pending_dispenses.push(PendingDispense {
+                        dim:    st.dim,
+                        src_x:  st.x,
+                        src_y:  st.y,
+                        src_z:  st.z,
+                        result: dres,
+                    });
+                }
+                processed++;
             }
-            processed++;
         }
     }
     return processed;

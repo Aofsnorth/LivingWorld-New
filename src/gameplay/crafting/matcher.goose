@@ -439,22 +439,42 @@ fn preview_stacks(grid: const item::ItemStack[:], width: i32, height: i32) -> it
     var ids: u16[9] = [0; 9];
     let total = (width as i64) * height;
     if total <= 0 || total > 9 || grid.len < total { return item::empty_stack(); }
+    var non_empty: i32 = 0;
     for i in total {
-        ids[i] = if item::is_empty(grid[i]) { item::ITEM_AIR } else { grid[i].item_id };
+        if item::is_empty(grid[i]) {
+            ids[i] = item::ITEM_AIR;
+        } else {
+            ids[i] = grid[i].item_id;
+            non_empty++;
+        }
+    }
+    if non_empty == 2 {
+        let repaired = match_shapeless_repair_stacks(grid, total);
+        if !item::is_empty(repaired) { return repaired; }
     }
     return match_grid(ids[..total], width, height);
 }
 
 // Craft one output stack and consume 1 item from each non-empty ingredient slot.
-fn craft_once(grid: item::ItemStack[:], width: i32, height: i32) -> item::ItemStack, bool {
+// - When an input slot has `count == 1`, any container remainder replaces the slot in-place.
+// - When an input slot has `count > 1`, the stack is decremented and any container remainder
+//   is written to `out_remainders` (up to `out_remainders.len`).
+// Returns `(output, crafted, remainder_count_written)`.
+fn craft_once_with_remainders(
+    grid:           item::ItemStack[:],
+    width:          i32,
+    height:         i32,
+    out_remainders: item::ItemStack[:],
+) -> item::ItemStack, bool, i32 {
     let result = preview_stacks(grid, width, height);
-    if item::is_empty(result) { return item::empty_stack(), false; }
+    if item::is_empty(result) { return item::empty_stack(), false, 0; }
     let total = (width as i64) * height;
+    var rem_count: i32 = 0;
     for i in total {
         if !item::is_empty(grid[i]) {
             let consumed_id = grid[i].item_id;
+            let rem = crafting_remaining_item(consumed_id);
             if grid[i].count <= 1 {
-                let rem = crafting_remaining_item(consumed_id);
                 grid[i] = if rem != item::ITEM_AIR {
                     item::ItemStack { item_id: rem, count: 1 }
                 } else {
@@ -462,8 +482,21 @@ fn craft_once(grid: item::ItemStack[:], width: i32, height: i32) -> item::ItemSt
                 };
             } else {
                 grid[i].count--;
+                if rem != item::ITEM_AIR && rem_count < out_remainders.len {
+                    out_remainders[rem_count] = item::ItemStack { item_id: rem, count: 1 };
+                    rem_count++;
+                }
             }
         }
     }
-    return result, true;
+    return result, true, rem_count;
+}
+
+// Craft one output stack and consume 1 item from each non-empty ingredient slot.
+// Backward-compatible wrapper: replaces `count == 1` slots with remainders in-place;
+// callers needing overflow remainders for `count > 1` stacks should call `craft_once_with_remainders`.
+fn craft_once(grid: item::ItemStack[:], width: i32, height: i32) -> item::ItemStack, bool {
+    var discard: item::ItemStack[1] = [item::empty_stack()];
+    let result, ok, _ = craft_once_with_remainders(grid, width, height, discard[..0]);
+    return result, ok;
 }
