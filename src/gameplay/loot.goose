@@ -35,6 +35,11 @@ const LOOT_FLAG_CLUSTER1:    u8  = 1 << 3;
 const LOOT_BPS_SCALE:        i32 = 10000;
 const GRAVEL_FLINT_BASE_BPS: i32 = 1000;
 
+// Hoisted non-aliasing scratch buffers to avoid per-block-break and per-mob-kill heap allocations.
+var g_block_name_buf:    u8[>..]              = [];
+var g_single_drop_buf:   item::ItemStack[>..] = [];
+var g_mob_raw_drops_buf: item::ItemStack[>..] = [];
+
 fn block_table_count() -> i32 { return c_block_table_count(); }
 fn mob_table_count() -> i32 { return c_mob_table_count(); }
 fn mob_kind_from_name(name: const u8[:]) -> i32 { return c_mob_kind_from_name(name); }
@@ -85,16 +90,16 @@ fn gravel_flint_chance_bps(fortune_level: i32) -> i32 {
 // 4 = uniform bonus +[0..L], capped at 9 (melon)
 // 5 = uniform bonus +[0..2*L] on seed drop (short_grass, tall_grass, fern, large_fern)
 fn block_fortune_mode(block_id: u16) -> u8 {
-    var name: u8[>..] = [];
-    blocks::append_name(block_id, name);
-    if name == "minecraft:redstone_ore" || name == "minecraft:deepslate_redstone_ore" { return 1; }
-    if name == "minecraft:glowstone" { return 2; }
-    if name == "minecraft:sea_lantern" { return 3; }
-    if name == "minecraft:melon" { return 4; }
-    if name == "minecraft:short_grass"
-        || name == "minecraft:tall_grass"
-        || name == "minecraft:fern"
-        || name == "minecraft:large_fern" {
+    g_block_name_buf.clear();
+    blocks::append_name(block_id, g_block_name_buf);
+    if g_block_name_buf == "minecraft:redstone_ore" || g_block_name_buf == "minecraft:deepslate_redstone_ore" { return 1; }
+    if g_block_name_buf == "minecraft:glowstone" { return 2; }
+    if g_block_name_buf == "minecraft:sea_lantern" { return 3; }
+    if g_block_name_buf == "minecraft:melon" { return 4; }
+    if g_block_name_buf == "minecraft:short_grass"
+        || g_block_name_buf == "minecraft:tall_grass"
+        || g_block_name_buf == "minecraft:fern"
+        || g_block_name_buf == "minecraft:large_fern" {
         return 5;
     }
     return 0;
@@ -147,9 +152,9 @@ fn eval_block_loot_with_tool(
     }
 
     // Bee Nest drops nothing without Silk Touch (vanilla 1:1); with Silk Touch drops 1 bee_nest.
-    var bee_bname: u8[>..] = [];
-    blocks::append_name(block_id, bee_bname);
-    if bee_bname == "minecraft:bee_nest" {
+    g_block_name_buf.clear();
+    blocks::append_name(block_id, g_block_name_buf);
+    if g_block_name_buf == "minecraft:bee_nest" {
         if silk_touch {
             let bn_item = item::id_by_name("minecraft:bee_nest");
             if bn_item != item::ITEM_AIR {
@@ -265,10 +270,10 @@ fn eval_leaf_decay_loot(block_id: u16, r: rng&, out_drops: item::ItemStack[>..]&
 }
 
 fn eval_block_loot(block_id: u16, silk_touch: bool, fortune_level: i32, r: rng&) -> LootDrop {
-    var drops: item::ItemStack[>..] = [];
-    let xp = eval_block_loot_with_tool(block_id, false, silk_touch, fortune_level, r, drops);
-    if drops.len > 0 {
-        return LootDrop { stack: drops[0], xp: xp };
+    g_single_drop_buf.clear();
+    let xp = eval_block_loot_with_tool(block_id, false, silk_touch, fortune_level, r, g_single_drop_buf);
+    if g_single_drop_buf.len > 0 {
+        return LootDrop { stack: g_single_drop_buf[0], xp: xp };
     }
     return LootDrop { stack: item::empty_stack(), xp: xp };
 }
@@ -333,10 +338,10 @@ fn eval_mob_loot_by_name(mob_name: const u8[:], r: rng&, out_drops: item::ItemSt
 }
 
 fn eval_mob_loot_with_looting(kind_id: u8, looting_level: i32, r: rng&) -> LootDrop {
-    var drops: item::ItemStack[>..] = [];
-    let xp = eval_mob_loot_all_with_looting(kind_id, looting_level, r, drops);
-    if drops.len > 0 {
-        return LootDrop { stack: drops[0], xp: xp };
+    g_single_drop_buf.clear();
+    let xp = eval_mob_loot_all_with_looting(kind_id, looting_level, r, g_single_drop_buf);
+    if g_single_drop_buf.len > 0 {
+        return LootDrop { stack: g_single_drop_buf[0], xp: xp };
     }
     return LootDrop { stack: item::empty_stack(), xp: xp };
 }
@@ -402,9 +407,9 @@ fn eval_mob_loot_full(
     if !do_mob_loot {
         return 0;
     }
-    var raw: item::ItemStack[>..] = [];
-    let base_xp = eval_mob_loot_all_with_looting(kind_id, looting_level, r, raw);
-    for d in raw {
+    g_mob_raw_drops_buf.clear();
+    let base_xp = eval_mob_loot_all_with_looting(kind_id, looting_level, r, g_mob_raw_drops_buf);
+    for d in g_mob_raw_drops_buf {
         if !killed_by_player && is_player_kill_only_item(d.item_id) {
             continue;
         }

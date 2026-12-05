@@ -67,7 +67,8 @@ fn crafter_insert_one(c: CrafterData&, item_id: u16) -> bool {
     return false;
 }
 
-// Vanilla container remainder item left behind in a crafting slot (e.g., milk_bucket -> bucket).
+// Vanilla container remainder item left behind in a crafting slot (e.g., milk_bucket -> bucket,
+// honey_bottle -> glass_bottle, stew/soup -> bowl).
 fn crafter_remaining_item(item_id: u16) -> u16 {
     if item_id == item::ITEM_AIR { return item::ITEM_AIR; }
     var name: u8[>..] = [];
@@ -79,7 +80,80 @@ fn crafter_remaining_item(item_id: u16) -> u16 {
     if name == "minecraft:honey_bottle" || name == "minecraft:dragon_breath" {
         return item::id_by_name("minecraft:glass_bottle");
     }
+    if name == "minecraft:mushroom_stew" || name == "minecraft:rabbit_stew"
+        || name == "minecraft:beetroot_soup" || name == "minecraft:suspicious_stew" {
+        return item::id_by_name("minecraft:bowl");
+    }
     return item::ITEM_AIR;
+}
+
+// Facing direction offset matching vanilla Direction (0=Down, 1=Up, 2=North, 3=South, 4=West, 5=East).
+fn crafter_facing_offset(facing: i32) -> i32, i32, i32 {
+    if facing == 0 { return 0, -1, 0; }
+    if facing == 1 { return 0, 1, 0; }
+    if facing == 2 { return 0, 0, -1; }
+    if facing == 3 { return 0, 0, 1; }
+    if facing == 4 { return -1, 0, 0; }
+    if facing == 5 { return 1, 0, 0; }
+    return 0, 0, 0;
+}
+
+struct CrafterEjectResult {
+    crafted:          bool               = false,
+    output:           item::ItemStack    = item::ItemStack {},
+    inserted_count:   u8                 = 0,
+    drop:             item::ItemStack    = item::ItemStack {},
+    remainder_drops:  item::ItemStack[9] = [item::ItemStack {}; 9],
+    remainder_drop_n: i32                = 0,
+    ejected_x:        i32                = 0,
+    ejected_y:        i32                = 0,
+    ejected_z:        i32                = 0,
+}
+
+// Insert stack into a facing container's slots (merging existing stacks first, then empty slots).
+// Returns the number of items inserted into `dst`.
+fn crafter_insert_into_slots(dst: item::ItemStack[:], stack: item::ItemStack) -> u8 {
+    if item::is_empty(stack) { return 0; }
+    let max_st = item::props(stack.item_id).max_stack;
+    var rem = stack.count;
+    // Pass 1: merge into existing matching stacks with same durability.
+    for i in dst.len {
+        if rem == 0 { break; }
+        if !item::is_empty(dst[i]) && dst[i].item_id == stack.item_id
+            && dst[i].durability == stack.durability && dst[i].count < max_st {
+            let space = max_st - dst[i].count;
+            let add = if rem < space { rem } else { space };
+            dst[i].count += add;
+            rem -= add;
+        }
+    }
+    // Pass 2: fill empty slots.
+    for i in dst.len {
+        if rem == 0 { break; }
+        if item::is_empty(dst[i]) {
+            let add = if rem < max_st { rem } else { max_st };
+            dst[i] = item::ItemStack {
+                item_id:    stack.item_id,
+                count:      add,
+                durability: stack.durability,
+            };
+            rem -= add;
+        }
+    }
+    return stack.count - rem;
+}
+
+// Eject a stack into a facing container (if present) and return (inserted_count, leftover_world_drop).
+fn crafter_eject_stack(has_container: bool, dst: item::ItemStack[:], stack: item::ItemStack) -> u8, item::ItemStack {
+    if item::is_empty(stack) { return 0, item::empty_stack(); }
+    if !has_container { return 0, stack; }
+    let ins = crafter_insert_into_slots(dst, stack);
+    if ins >= stack.count { return stack.count, item::empty_stack(); }
+    return ins, item::ItemStack {
+        item_id:    stack.item_id,
+        count:      stack.count - ins,
+        durability: stack.durability,
+    };
 }
 
 // Trigger automated crafting on rising-edge redstone pulse, preserving vanilla remaining items.
@@ -105,4 +179,59 @@ fn crafter_pulse(c: CrafterData&, redstone_powered: bool) -> item::ItemStack, bo
         }
     }
     return out, ok;
+}
+
+// Vanilla Crafter rising-edge pulse with facing container ejection and stacked-ingredient remainder ejection.
+// - Single-item remainders (e.g. milk_bucket -> bucket in cake) stay in the emptied grid slot.
+// - Stacked-item remainders (e.g. stacked honey_bottle -> glass_bottle) eject into `dst` or `remainder_drops`.
+fn crafter_pulse_eject(
+    c:                CrafterData&,
+    redstone_powered: bool,
+    cx:               i32,
+    cy:               i32,
+    cz:               i32,
+    facing:           i32,
+    has_container:    bool,
+    dst:              item::ItemStack[:],
+) -> CrafterEjectResult {
+    var res = CrafterEjectResult {};
+    let rising = redstone_powered && !c.powered;
+    c.powered = redstone_powered;
+    if !rising { return res; }
+
+    var prev_ids: u16[9] = [0; 9];
+    var prev_cnt: u8[9]  = [0; 9];
+    for i in 9 {
+        prev_ids[i] = c.slots[i].item_id;
+        prev_cnt[i] = c.slots[i].count;
+    }
+
+    let out, ok = craft_once(c.slots, 3, 3);
+    if !ok { return res; }
+
+    let dx, dy, dz = crafter_facing_offset(facing);
+    res.crafted = true;
+    res.output = out;
+    res.ejected_x = cx + dx;
+    res.ejected_y = cy + dy;
+    res.ejected_z = cz + dz;
+
+    let ins, drop = crafter_eject_stack(has_container, dst, out);
+    res.inserted_count = ins;
+    res.drop = drop;
+
+    for i in 9 {
+        let rem = crafter_remaining_item(prev_ids[i]);
+        if rem == item::ITEM_AIR { continue; }
+        if prev_cnt[i] == 1 && item::is_empty(c.slots[i]) {
+            c.slots[i] = item::ItemStack { item_id: rem, count: 1 };
+        } else if prev_cnt[i] > 1 && c.slots[i].count == prev_cnt[i] - 1 {
+            let _, rem_drop = crafter_eject_stack(has_container, dst, item::ItemStack { item_id: rem, count: 1 });
+            if !item::is_empty(rem_drop) && res.remainder_drop_n < 9 {
+                res.remainder_drops[res.remainder_drop_n] = rem_drop;
+                res.remainder_drop_n++;
+            }
+        }
+    }
+    return res;
 }

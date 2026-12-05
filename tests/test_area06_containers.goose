@@ -196,6 +196,62 @@ fn test_crafting_wilderness_bound_and_crafter() {
     let _, ok_hold = crafting::crafter_pulse(cr, true);
     assert(!ok_hold);
     assert(crafting::crafter_comparator_signal(cr) == 6);
+
+    // 7. Crafter container ejection (facing chest, partial overflow drop, world drop) & recipe remainders
+    var dst_slots: item::ItemStack[2] = [item::ItemStack {}, item::ItemStack {}];
+    var cr_ej = crafting::CrafterData {};
+    for sl in 3..9 { assert(crafting::crafter_toggle_slot(cr_ej, sl as i32)); }
+    for _ in 3 { assert(crafting::crafter_insert_one(cr_ej, item::ITEM_WHEAT)); }
+    // Eject east (+X) into facing container
+    let ej1 = crafting::crafter_pulse_eject(cr_ej, true, 10, 64, 20, 5, true, dst_slots);
+    assert(ej1.crafted && ej1.output.item_id == item::ITEM_BREAD && ej1.inserted_count == 1);
+    assert(item::is_empty(ej1.drop) && ej1.ejected_x == 11 && ej1.ejected_y == 64 && ej1.ejected_z == 20);
+    assert(dst_slots[0].item_id == item::ITEM_BREAD && dst_slots[0].count == 1);
+
+    // No facing container -> returns world drop info
+    let _ = crafting::crafter_pulse_eject(cr_ej, false, 10, 64, 20, 2, false, dst_slots);
+    for _ in 3 { assert(crafting::crafter_insert_one(cr_ej, item::ITEM_WHEAT)); }
+    let ej_drop = crafting::crafter_pulse_eject(cr_ej, true, 10, 64, 20, 2, false, dst_slots);
+    assert(ej_drop.crafted && ej_drop.inserted_count == 0 && ej_drop.drop.item_id == item::ITEM_BREAD && ej_drop.drop.count == 1);
+    assert(ej_drop.ejected_x == 10 && ej_drop.ejected_y == 64 && ej_drop.ejected_z == 19);
+
+    // Recipe remainder: Cake (3 milk_bucket -> 3 empty buckets left in grid slots 0..2)
+    let milk = item::id_by_name("minecraft:milk_bucket");
+    let bucket = item::id_by_name("minecraft:bucket");
+    let sugar = item::id_by_name("minecraft:sugar");
+    let egg = item::id_by_name("minecraft:egg");
+    let cake = item::id_by_name("minecraft:cake");
+    assert(crafting::crafter_remaining_item(milk) == bucket);
+    var cr_cake = crafting::CrafterData {};
+    cr_cake.slots[0] = item::ItemStack { item_id: milk, count: 1 };
+    cr_cake.slots[1] = item::ItemStack { item_id: milk, count: 1 };
+    cr_cake.slots[2] = item::ItemStack { item_id: milk, count: 1 };
+    cr_cake.slots[3] = item::ItemStack { item_id: sugar, count: 1 };
+    cr_cake.slots[4] = item::ItemStack { item_id: egg, count: 1 };
+    cr_cake.slots[5] = item::ItemStack { item_id: sugar, count: 1 };
+    cr_cake.slots[6] = item::ItemStack { item_id: item::ITEM_WHEAT, count: 1 };
+    cr_cake.slots[7] = item::ItemStack { item_id: item::ITEM_WHEAT, count: 1 };
+    cr_cake.slots[8] = item::ItemStack { item_id: item::ITEM_WHEAT, count: 1 };
+    var cake_dst: item::ItemStack[2] = [item::ItemStack {}, item::ItemStack {}];
+    let ej_cake = crafting::crafter_pulse_eject(cr_cake, true, 0, 64, 0, 1, true, cake_dst);
+    assert(ej_cake.crafted && ej_cake.output.item_id == cake && ej_cake.inserted_count == 1 && item::is_empty(ej_cake.drop));
+    assert(cake_dst[0].item_id == cake && cake_dst[0].count == 1);
+    assert(cr_cake.slots[0].item_id == bucket && cr_cake.slots[1].item_id == bucket && cr_cake.slots[2].item_id == bucket);
+    assert(item::is_empty(cr_cake.slots[4]) && ej_cake.remainder_drop_n == 0);
+
+    // Recipe remainder: Stacked honey_bottle (count=2 -> sugar + ejected glass_bottle remainder)
+    let honey = item::id_by_name("minecraft:honey_bottle");
+    let bottle = item::id_by_name("minecraft:glass_bottle");
+    assert(crafting::crafter_remaining_item(honey) == bottle);
+    var cr_honey = crafting::CrafterData {};
+    cr_honey.slots[0] = item::ItemStack { item_id: honey, count: 2 };
+    var honey_dst: item::ItemStack[1] = [item::ItemStack {}];
+    let ej_honey = crafting::crafter_pulse_eject(cr_honey, true, 0, 64, 0, 0, true, honey_dst);
+    assert(ej_honey.crafted && ej_honey.output.item_id == sugar && ej_honey.inserted_count == 3);
+    assert(honey_dst[0].item_id == sugar && honey_dst[0].count == 3);
+    // Container is full of sugar (1 slot), so the glass_bottle remainder drops cleanly
+    assert(cr_honey.slots[0].item_id == honey && cr_honey.slots[0].count == 1);
+    assert(ej_honey.remainder_drop_n == 1 && ej_honey.remainder_drops[0].item_id == bottle && ej_honey.remainder_drops[0].count == 1);
 }
 
 fn test_enchanting_table() {
