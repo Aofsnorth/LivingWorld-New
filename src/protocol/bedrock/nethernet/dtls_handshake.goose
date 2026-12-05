@@ -9,17 +9,32 @@ import protocol.bedrock.nethernet.types;
 import protocol.bedrock.nethernet.signaling;
 import protocol.bedrock.nethernet.dtls;
 
+// --- Module-Level Alias-Safe Scratch Buffers ---
+
+var _dtlshs_hvr_buf:     u8[>..] = [];
+var _dtlshs_rand_buf:    u8[>..] = [];
+var _dtlshs_epriv_buf:   u8[>..] = [];
+var _dtlshs_epub_buf:    u8[>..] = [];
+var _dtlshs_msg_buf:     u8[>..] = [];
+var _dtlshs_exts_buf:    u8[>..] = [];
+var _dtlshs_params_buf:  u8[>..] = [];
+var _dtlshs_to_sign_buf: u8[>..] = [];
+var _dtlshs_raw_sig_buf: u8[>..] = [];
+var _dtlshs_der_sig_buf: u8[>..] = [];
+var _dtlshs_wlog_buf:    u8[>..] = [];
+var _dtlshs_pms_buf:     u8[>..] = [];
+
 // --- Handshake Message Handlers ---
 
 fn dtls_send_hello_verify_request(sess: DtlsSession&, out: u8[>..]&) {
-    var body: u8[>..] = [];
-    body.push(DTLS_VER_MAJOR);
-    body.push(DTLS_VER_MINOR);
-    body.push(DTLS_COOKIE_LEN as u8);
-    for i in DTLS_COOKIE_LEN { body.push(sess.cookie[i]); }
+    _dtlshs_hvr_buf.clear();
+    _dtlshs_hvr_buf.push(DTLS_VER_MAJOR);
+    _dtlshs_hvr_buf.push(DTLS_VER_MINOR);
+    _dtlshs_hvr_buf.push(DTLS_COOKIE_LEN as u8);
+    for i in DTLS_COOKIE_LEN { _dtlshs_hvr_buf.push(sess.cookie[i]); }
     // RFC 6347 s4.2.2: HelloVerifyRequest always uses message_seq = 0 even on retransmits.
     sess.msg_seq_tx = 0;
-    dtls_append_handshake_msg(sess, DTLS_HS_HELLO_VERIFY_REQ, body, false, out);
+    dtls_append_handshake_msg(sess, DTLS_HS_HELLO_VERIFY_REQ, _dtlshs_hvr_buf, false, out);
     sess.msg_seq_tx = 1;
 }
 
@@ -148,15 +163,15 @@ fn dtls_handle_client_hello(
 
     // RFC 6347 s4.2.1: Send HelloVerifyRequest on initial ClientHello without cookie.
     if cookie_len == 0 {
-        var mac: u8[>..] = [];
-        auth::hmac_sha256(g_nn.op_priv, crand, mac);
-        if mac.len >= DTLS_COOKIE_LEN {
-            for i in DTLS_COOKIE_LEN { sess.cookie[i] = mac[i]; }
+        _dtlshs_rand_buf.clear();
+        auth::hmac_sha256(g_nn.op_priv, crand, _dtlshs_rand_buf);
+        if _dtlshs_rand_buf.len >= DTLS_COOKIE_LEN {
+            for i in DTLS_COOKIE_LEN { sess.cookie[i] = _dtlshs_rand_buf[i]; }
         } else {
-            var rb: u8[>..] = [];
-            auth::random_bytes(DTLS_COOKIE_LEN, rb);
-            if rb.len == DTLS_COOKIE_LEN {
-                for i in DTLS_COOKIE_LEN { sess.cookie[i] = rb[i]; }
+            _dtlshs_rand_buf.clear();
+            auth::random_bytes(DTLS_COOKIE_LEN, _dtlshs_rand_buf);
+            if _dtlshs_rand_buf.len == DTLS_COOKIE_LEN {
+                for i in DTLS_COOKIE_LEN { sess.cookie[i] = _dtlshs_rand_buf[i]; }
             }
         }
         sess.cookie_set = true;
@@ -205,101 +220,101 @@ fn dtls_handle_client_hello(
     for i in 32 { sess.client_random[i] = crand[i]; }
     dtls_append_transcript(sess, DTLS_HS_CLIENT_HELLO, msg_seq, body);
 
-    var srand: u8[>..] = [];
-    auth::random_bytes(32, srand);
-    if srand.len != 32 { return false; }
-    for i in 32 { sess.server_random[i] = srand[i]; }
+    _dtlshs_rand_buf.clear();
+    auth::random_bytes(32, _dtlshs_rand_buf);
+    if _dtlshs_rand_buf.len != 32 { return false; }
+    for i in 32 { sess.server_random[i] = _dtlshs_rand_buf[i]; }
 
-    var epriv: u8[>..] = [];
-    var epub:  u8[>..] = [];
-    if !auth::p384_keygen(epriv, epub) || epriv.len != 48 || epub.len != 96 {
+    _dtlshs_epriv_buf.clear();
+    _dtlshs_epub_buf.clear();
+    if !auth::p384_keygen(_dtlshs_epriv_buf, _dtlshs_epub_buf) || _dtlshs_epriv_buf.len != 48 || _dtlshs_epub_buf.len != 96 {
         return false;
     }
-    for i in 48 { sess.ecdhe_priv[i] = epriv[i]; }
-    for i in 96 { sess.ecdhe_pub[i] = epub[i]; }
+    for i in 48 { sess.ecdhe_priv[i] = _dtlshs_epriv_buf[i]; }
+    for i in 96 { sess.ecdhe_pub[i] = _dtlshs_epub_buf[i]; }
 
     // 1. ServerHello (0xC02B = TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256)
-    var sh: u8[>..] = [];
-    sh.push(DTLS_VER_MAJOR);
-    sh.push(DTLS_VER_MINOR);
-    for i in 32 { sh.push(sess.server_random[i]); }
-    sh.push(0); // session_id length = 0
-    binary::write_u16be(sh, TLS_CS_ECDHE_ECDSA_AES128_GCM_SHA256);
-    sh.push(0); // compression_method = null
+    _dtlshs_msg_buf.clear();
+    _dtlshs_msg_buf.push(DTLS_VER_MAJOR);
+    _dtlshs_msg_buf.push(DTLS_VER_MINOR);
+    for i in 32 { _dtlshs_msg_buf.push(sess.server_random[i]); }
+    _dtlshs_msg_buf.push(0); // session_id length = 0
+    binary::write_u16be(_dtlshs_msg_buf, TLS_CS_ECDHE_ECDSA_AES128_GCM_SHA256);
+    _dtlshs_msg_buf.push(0); // compression_method = null
 
     // RFC 5246 s7.4.1.4: only echo extensions that the client offered in ClientHello.
-    var exts: u8[>..] = [];
+    _dtlshs_exts_buf.clear();
     if client_reneg {
-        binary::write_u16be(exts, TLS_EXT_RENEGOTIATION_INFO);
-        binary::write_u16be(exts, 1);
-        exts.push(0);
+        binary::write_u16be(_dtlshs_exts_buf, TLS_EXT_RENEGOTIATION_INFO);
+        binary::write_u16be(_dtlshs_exts_buf, 1);
+        _dtlshs_exts_buf.push(0);
     }
     if client_ec_pt_fmt {
-        binary::write_u16be(exts, TLS_EXT_EC_POINT_FORMATS);
-        binary::write_u16be(exts, 2);
-        exts.push(1);
-        exts.push(0);
+        binary::write_u16be(_dtlshs_exts_buf, TLS_EXT_EC_POINT_FORMATS);
+        binary::write_u16be(_dtlshs_exts_buf, 2);
+        _dtlshs_exts_buf.push(1);
+        _dtlshs_exts_buf.push(0);
     }
     if sess.use_ems {
-        binary::write_u16be(exts, TLS_EXT_EXTENDED_MASTER_SECRET);
-        binary::write_u16be(exts, 0);
+        binary::write_u16be(_dtlshs_exts_buf, TLS_EXT_EXTENDED_MASTER_SECRET);
+        binary::write_u16be(_dtlshs_exts_buf, 0);
     }
-    if exts.len > 0 {
-        binary::write_u16be(sh, exts.len as u16);
-        sh.append(exts);
+    if _dtlshs_exts_buf.len > 0 {
+        binary::write_u16be(_dtlshs_msg_buf, _dtlshs_exts_buf.len as u16);
+        _dtlshs_msg_buf.append(_dtlshs_exts_buf);
     }
-    dtls_append_handshake_msg(sess, DTLS_HS_SERVER_HELLO, sh, true, reply_out);
+    dtls_append_handshake_msg(sess, DTLS_HS_SERVER_HELLO, _dtlshs_msg_buf, true, reply_out);
 
     // 2. Certificate (cached self-signed X.509 v3 P-384 DER matching SDP fingerprint)
-    var cert_msg: u8[>..] = [];
-    dtls_write_u24be(cert_msg, 3 + g_nn.cert_der.len);
-    dtls_write_u24be(cert_msg, g_nn.cert_der.len);
-    cert_msg.append(g_nn.cert_der);
-    dtls_append_handshake_msg(sess, DTLS_HS_CERTIFICATE, cert_msg, true, reply_out);
+    _dtlshs_msg_buf.clear();
+    dtls_write_u24be(_dtlshs_msg_buf, 3 + g_nn.cert_der.len);
+    dtls_write_u24be(_dtlshs_msg_buf, g_nn.cert_der.len);
+    _dtlshs_msg_buf.append(g_nn.cert_der);
+    dtls_append_handshake_msg(sess, DTLS_HS_CERTIFICATE, _dtlshs_msg_buf, true, reply_out);
 
     // 3. ServerKeyExchange (ECDHE secp384r1 + ECDSA-SHA384 DER signature)
-    var params: u8[>..] = [];
-    params.push(TLS_EC_CURVE_NAMED);
-    binary::write_u16be(params, TLS_GROUP_SECP384R1);
-    params.push(97); // ECPoint length = 1 + 96
-    params.push(TLS_EC_POINT_UNCOMPRESSED);
-    for i in 96 { params.push(sess.ecdhe_pub[i]); }
+    _dtlshs_params_buf.clear();
+    _dtlshs_params_buf.push(TLS_EC_CURVE_NAMED);
+    binary::write_u16be(_dtlshs_params_buf, TLS_GROUP_SECP384R1);
+    _dtlshs_params_buf.push(97); // ECPoint length = 1 + 96
+    _dtlshs_params_buf.push(TLS_EC_POINT_UNCOMPRESSED);
+    for i in 96 { _dtlshs_params_buf.push(sess.ecdhe_pub[i]); }
 
-    var to_sign: u8[>..] = [];
-    for i in 32 { to_sign.push(sess.client_random[i]); }
-    for i in 32 { to_sign.push(sess.server_random[i]); }
-    to_sign.append(params);
+    _dtlshs_to_sign_buf.clear();
+    for i in 32 { _dtlshs_to_sign_buf.push(sess.client_random[i]); }
+    for i in 32 { _dtlshs_to_sign_buf.push(sess.server_random[i]); }
+    _dtlshs_to_sign_buf.append(_dtlshs_params_buf);
 
-    var raw_sig: u8[>..] = [];
-    if !auth::p384_sign_es384(g_nn.op_priv, to_sign, raw_sig) || raw_sig.len != 96 {
+    _dtlshs_raw_sig_buf.clear();
+    if !auth::p384_sign_es384(g_nn.op_priv, _dtlshs_to_sign_buf, _dtlshs_raw_sig_buf) || _dtlshs_raw_sig_buf.len != 96 {
         return false;
     }
-    var der_sig: u8[>..] = [];
-    if !auth::p384_raw_to_der_sig(raw_sig, der_sig) || der_sig.len == 0 {
+    _dtlshs_der_sig_buf.clear();
+    if !auth::p384_raw_to_der_sig(_dtlshs_raw_sig_buf, _dtlshs_der_sig_buf) || _dtlshs_der_sig_buf.len == 0 {
         return false;
     }
 
-    var ske: u8[>..] = [];
-    ske.append(params);
-    binary::write_u16be(ske, TLS_SIGALG_ECDSA_SECP384R1_SHA384);
-    binary::write_u16be(ske, der_sig.len as u16);
-    ske.append(der_sig);
-    dtls_append_handshake_msg(sess, DTLS_HS_SERVER_KEY_EXCHANGE, ske, true, reply_out);
+    _dtlshs_msg_buf.clear();
+    _dtlshs_msg_buf.append(_dtlshs_params_buf);
+    binary::write_u16be(_dtlshs_msg_buf, TLS_SIGALG_ECDSA_SECP384R1_SHA384);
+    binary::write_u16be(_dtlshs_msg_buf, _dtlshs_der_sig_buf.len as u16);
+    _dtlshs_msg_buf.append(_dtlshs_der_sig_buf);
+    dtls_append_handshake_msg(sess, DTLS_HS_SERVER_KEY_EXCHANGE, _dtlshs_msg_buf, true, reply_out);
 
     // 4. CertificateRequest (RFC 5246 s7.4.4 / WebRTC mutual DTLS against SDP a=fingerprint)
-    var creq: u8[>..] = [];
-    creq.push(1); // certificate_types_len = 1
-    creq.push(TLS_CERT_TYPE_ECDSA_SIGN);
-    binary::write_u16be(creq, 6); // supported_signature_algorithms_len = 6 (3 pairs)
-    binary::write_u16be(creq, TLS_SIGALG_ECDSA_SECP384R1_SHA384);
-    creq.push(0x04); creq.push(0x03); // ecdsa_secp256r1_sha256
-    creq.push(0x04); creq.push(0x01); // rsa_pkcs1_sha256
-    binary::write_u16be(creq, 0); // certificate_authorities_len = 0
-    dtls_append_handshake_msg(sess, DTLS_HS_CERTIFICATE_REQUEST, creq, true, reply_out);
+    _dtlshs_msg_buf.clear();
+    _dtlshs_msg_buf.push(1); // certificate_types_len = 1
+    _dtlshs_msg_buf.push(TLS_CERT_TYPE_ECDSA_SIGN);
+    binary::write_u16be(_dtlshs_msg_buf, 6); // supported_signature_algorithms_len = 6 (3 pairs)
+    binary::write_u16be(_dtlshs_msg_buf, TLS_SIGALG_ECDSA_SECP384R1_SHA384);
+    _dtlshs_msg_buf.push(0x04); _dtlshs_msg_buf.push(0x03); // ecdsa_secp256r1_sha256
+    _dtlshs_msg_buf.push(0x04); _dtlshs_msg_buf.push(0x01); // rsa_pkcs1_sha256
+    binary::write_u16be(_dtlshs_msg_buf, 0); // certificate_authorities_len = 0
+    dtls_append_handshake_msg(sess, DTLS_HS_CERTIFICATE_REQUEST, _dtlshs_msg_buf, true, reply_out);
 
     // 5. ServerHelloDone
-    var empty_body: u8[>..] = [];
-    dtls_append_handshake_msg(sess, DTLS_HS_SERVER_HELLO_DONE, empty_body, true, reply_out);
+    _dtlshs_msg_buf.clear();
+    dtls_append_handshake_msg(sess, DTLS_HS_SERVER_HELLO_DONE, _dtlshs_msg_buf, true, reply_out);
 
     sess.state = DTLS_STATE_HELLO_SENT;
     return true;
@@ -311,20 +326,20 @@ fn dtls_handle_client_key_exchange(sess: DtlsSession&, msg_seq: u16, body: const
         return false;
     }
     if body.len < 98 || body[0] != 97 || body[1] != TLS_EC_POINT_UNCOMPRESSED {
-        var wlog: u8[>..] = [];
-        format(wlog, "NetherNet DTLS ClientKeyExchange invalid point (len=", body.len, ")");
-        logging::warn("bedrock", wlog);
+        _dtlshs_wlog_buf.clear();
+        format(_dtlshs_wlog_buf, "NetherNet DTLS ClientKeyExchange invalid point (len=", body.len, ")");
+        logging::warn("bedrock", _dtlshs_wlog_buf);
         return false;
     }
 
     dtls_append_transcript(sess, DTLS_HS_CLIENT_KEY_EXCHANGE, msg_seq, body);
 
-    var pms: u8[>..] = [];
-    if !auth::p384_shared_secret(sess.ecdhe_priv, body[1..98], pms) || pms.len != 48 {
+    _dtlshs_pms_buf.clear();
+    if !auth::p384_shared_secret(sess.ecdhe_priv, body[1..98], _dtlshs_pms_buf) || _dtlshs_pms_buf.len != 48 {
         logging::warn("bedrock", "NetherNet DTLS P-384 ECDHE shared secret failed");
         return false;
     }
-    if !dtls_derive_keys(sess, pms) {
+    if !dtls_derive_keys(sess, _dtlshs_pms_buf) {
         logging::warn("bedrock", "NetherNet DTLS key derivation failed");
         return false;
     }

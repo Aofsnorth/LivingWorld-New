@@ -26,6 +26,15 @@ const TP_GRACE_NS_COMMAND:   i64 = 1000000000;
 const TP_ID_COMMAND:         i32 = 2;
 const CB_PLAY_CHUNKS_BIOMES: i32 = 13; // MC 26.3 play/clientbound/minecraft:chunks_biomes
 
+// Hoisted non-aliasing module-level scratch buffers for Java chat, command, and /fillbiome packet encoding.
+var _chat_bpal_buf:       u8[>..] = [];
+var _chat_biome_body_buf: u8[>..] = [];
+var _chat_biome_sec_buf:  u8[>..] = [];
+var _chat_biome_pkt_buf:  u8[>..] = [];
+var _chat_line_buf:       u8[>..] = [];
+var _chat_cmd_log_buf:    u8[>..] = [];
+var _chat_pkt_buf:        u8[>..] = [];
+
 // Encode one 4x4x4 (64-cell) biome PalettedContainer matching Java 26.3 & chunks.goose:240-314.
 fn append_chunk_biomes_section(sec_data: u8[>..]&, c: chunk::Chunk&, sec: i32) {
     let b_uni, b_uval = chunk::is_section_uniform_biome(c, sec);
@@ -34,22 +43,22 @@ fn append_chunk_biomes_section(sec_data: u8[>..]&, c: chunk::Chunk&, sec: i32) {
         codec::write_i32(sec_data, b_uval);
         return;
     }
-    var bpal: u8[>..] = [];
+    _chat_bpal_buf.clear();
     for bi in 64 {
         let b = chunk::get_biome_sec_cell(c, sec, bi);
         var seen = false;
-        for pi in bpal.len {
-            if bpal[pi] == b {
+        for pi in _chat_bpal_buf.len {
+            if _chat_bpal_buf[pi] == b {
                 seen = true;
                 break;
             }
         }
-        if !seen { bpal.push(b); }
+        if !seen { _chat_bpal_buf.push(b); }
     }
-    if bpal.len <= 1 {
+    if _chat_bpal_buf.len <= 1 {
         sec_data.push(0);
-        codec::write_i32(sec_data, if bpal.len == 1 { bpal[0] } else { 41 });
-    } else if bpal.len > 8 {
+        codec::write_i32(sec_data, if _chat_bpal_buf.len == 1 { _chat_bpal_buf[0] } else { 41 });
+    } else if _chat_bpal_buf.len > 8 {
         let bbits: u8 = 7;
         sec_data.push(bbits);
         let b_per_long: i32 = 64 / (bbits as i32);
@@ -72,14 +81,14 @@ fn append_chunk_biomes_section(sec_data: u8[>..]&, c: chunk::Chunk&, sec: i32) {
         if bcnt > 0 { binary::write_u64be(sec_data, bcur); }
     } else {
         var bbits: u8 = 1;
-        if bpal.len > 4 {
+        if _chat_bpal_buf.len > 4 {
             bbits = 3;
-        } else if bpal.len > 2 {
+        } else if _chat_bpal_buf.len > 2 {
             bbits = 2;
         }
         sec_data.push(bbits);
-        codec::write_i32(sec_data, bpal.len as i32);
-        for pi in bpal.len { codec::write_i32(sec_data, bpal[pi]); }
+        codec::write_i32(sec_data, _chat_bpal_buf.len as i32);
+        for pi in _chat_bpal_buf.len { codec::write_i32(sec_data, _chat_bpal_buf[pi]); }
         let b_per_long: i32 = 64 / (bbits as i32);
         let bmask:      u64 = ((1 as u64) << bbits) - 1;
         var bcur: u64 = 0;
@@ -88,8 +97,8 @@ fn append_chunk_biomes_section(sec_data: u8[>..]&, c: chunk::Chunk&, sec: i32) {
         for bi in 64 {
             let b = chunk::get_biome_sec_cell(c, sec, bi);
             var pidx: u64 = 0;
-            for pi in bpal.len {
-                if bpal[pi] == b {
+            for pi in _chat_bpal_buf.len {
+                if _chat_bpal_buf[pi] == b {
                     pidx = pi as u64;
                     break;
                 }
@@ -149,24 +158,24 @@ fn broadcast_fillbiome_chunks(
     }
     if cidxs.len == 0 { return; }
 
-    var body: u8[>..] = [];
-    codec::write_i32(body, cidxs.len as i32);
+    _chat_biome_body_buf.clear();
+    codec::write_i32(_chat_biome_body_buf, cidxs.len as i32);
     for i in cidxs.len {
         let cx = cxs[i];
         let cz = czs[i];
         let cidx = cidxs[i];
         let packed_pos: u64 = (((cz as! u32) as u64) << 32) | (cx as! u32);
-        binary::write_u64be(body, packed_pos);
-        var sec_data: u8[>..] = [];
+        binary::write_u64be(_chat_biome_body_buf, packed_pos);
+        _chat_biome_sec_buf.clear();
         for sec in chunk::SECTIONS {
-            append_chunk_biomes_section(sec_data, w.chunks[cidx], sec);
+            append_chunk_biomes_section(_chat_biome_sec_buf, w.chunks[cidx], sec);
         }
-        codec::write_i32(body, sec_data.len as i32);
-        body.append(sec_data);
+        codec::write_i32(_chat_biome_body_buf, _chat_biome_sec_buf.len as i32);
+        _chat_biome_body_buf.append(_chat_biome_sec_buf);
     }
-    var pkt: u8[>..] = [];
-    codec::frame_java_packet(pkt, CB_PLAY_CHUNKS_BIOMES, body);
-    broadcast_play(s, pkt);
+    _chat_biome_pkt_buf.clear();
+    codec::frame_java_packet(_chat_biome_pkt_buf, CB_PLAY_CHUNKS_BIOMES, _chat_biome_body_buf);
+    broadcast_play(s, _chat_biome_pkt_buf);
 }
 
 struct PendingFallingSummon {
@@ -193,14 +202,14 @@ fn handle_java_chat_msg(s: Server&, c: JavaConn&, payload: const u8[:]) {
     let msg, _, ok = codec::read_string(payload, 0, 256);
     if ok && msg.len > 0 {
         if !plugin::emit_message(plugin::EventKind.Chat, c.username, msg) { return; }
-        var line: u8[>..] = [];
-        format(line, "<", c.username, "> ", msg);
-        logging::info("chat", line);
-        broadcast_system_chat(s, line);
+        _chat_line_buf.clear();
+        format(_chat_line_buf, "<", c.username, "> ", msg);
+        logging::info("chat", _chat_line_buf);
+        broadcast_system_chat(s, _chat_line_buf);
         if s.pending_chats.len < 16 {
             var relay = JavaChatRelay {};
-            let n = if line.len < 160 { line.len } else { 160 };
-            for i in n { relay.text.push(line[i]); }
+            let n = if _chat_line_buf.len < 160 { _chat_line_buf.len } else { 160 };
+            for i in n { relay.text.push(_chat_line_buf[i]); }
             s.pending_chats.push(relay);
         }
     }
@@ -218,9 +227,9 @@ fn handle_java_chat_cmd(
     let cmd_str, _, ok = codec::read_string(payload, 0, 256);
     if !ok || cmd_str.len == 0 { return; }
     if !plugin::emit_message(plugin::EventKind.PlayerCommand, c.username, cmd_str) { return; }
-    var cl: u8[>..] = [];
-    format(cl, c.username, " issued command: /", cmd_str);
-    logging::info("java", cl);
+    _chat_cmd_log_buf.clear();
+    format(_chat_cmd_log_buf, c.username, " issued command: /", cmd_str);
+    logging::info("java", _chat_cmd_log_buf);
     var prev_gms:     i32[..64] = [];
     var prev_hps:     f32[..64] = [];
     var prev_max_hps: f32[..64] = [];
@@ -241,9 +250,9 @@ fn handle_java_chat_cmd(
     let res = command::dispatch(c.username, false, cmd_str, w, pmgr, perms);
     if trace_command { damage_trace_command(c.username, cmd_str, false, pmgr); }
     if res.output.len > 0 {
-        var reply: u8[>..] = [];
-        java_packets::encode_system_chat(reply, res.output, false);
-        send_conn(c, reply);
+        _chat_pkt_buf.clear();
+        java_packets::encode_system_chat(_chat_pkt_buf, res.output, false);
+        send_conn(c, _chat_pkt_buf);
     }
     if cmd_str.len >= 4 && cmd_str[..4] == "give" {
         sync_hotbar(c, pmgr.players[c.player_idx]);
@@ -252,30 +261,30 @@ fn handle_java_chat_cmd(
     for pi in prev_gms.len {
         if pi < pmgr.players.len && pmgr.players[pi].gamemode != prev_gms[pi] {
             let ngm = pmgr.players[pi].gamemode;
-            var gm_pkt: u8[>..] = [];
-            java_packets::encode_game_event(gm_pkt, GAME_EVENT_CHANGE_GAMEMODE, ngm);
-            java_packets::encode_player_abilities(gm_pkt, ngm);
+            _chat_pkt_buf.clear();
+            java_packets::encode_game_event(_chat_pkt_buf, GAME_EVENT_CHANGE_GAMEMODE, ngm);
+            java_packets::encode_player_abilities(_chat_pkt_buf, ngm);
             if pi == c.player_idx {
-                send_conn(c, gm_pkt);
+                send_conn(c, _chat_pkt_buf);
             } else {
                 for &tc in s.conns {
                     if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == pi {
-                        send_conn(tc, gm_pkt);
+                        send_conn(tc, _chat_pkt_buf);
                         break;
                     }
                 }
             }
-            var pi_gm: u8[>..] = [];
-            java_packets::encode_player_info_gamemode(pi_gm, pmgr.players[pi].uuid, ngm);
-            broadcast_play(s, pi_gm);
+            _chat_pkt_buf.clear();
+            java_packets::encode_player_info_gamemode(_chat_pkt_buf, pmgr.players[pi].uuid, ngm);
+            broadcast_play(s, _chat_pkt_buf);
         }
     }
     if pmgr.players[c.player_idx].x != prev_x || pmgr.players[c.player_idx].y != prev_y || pmgr.players[c.player_idx].z != prev_z {
         let p .= pmgr.players[c.player_idx];
         player::mark_server_teleport(p, p.x, p.y, p.z, TP_GRACE_NS_COMMAND);
-        var tp_pkt: u8[>..] = [];
-        java_packets::encode_sync_player_pos(tp_pkt, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_COMMAND);
-        send_conn(c, tp_pkt);
+        _chat_pkt_buf.clear();
+        java_packets::encode_sync_player_pos(_chat_pkt_buf, p.x, p.y, p.z, p.yaw, p.pitch, TP_ID_COMMAND);
+        send_conn(c, _chat_pkt_buf);
         let ncx = world::floor_div16(floor(p.x) as i32);
         let ncz = world::floor_div16(floor(p.z) as i32);
         c.last_cx = ncx;
@@ -284,9 +293,9 @@ fn handle_java_chat_cmd(
         pump_chunk_queue(c, w, 9);
     }
     if w.daytime != prev_time {
-        var tpkt: u8[>..] = [];
-        java_packets::encode_update_time(tpkt, w.age, w.daytime, w.day_night_cycle && !w.always_day);
-        broadcast_play(s, tpkt);
+        _chat_pkt_buf.clear();
+        java_packets::encode_update_time(_chat_pkt_buf, w.age, w.daytime, w.day_night_cycle && !w.always_day);
+        broadcast_play(s, _chat_pkt_buf);
     }
     if (res.ok && res.action == command::CommandActionKind.SetWeather) || w.weather_state.rain_level != prev_rain {
         w.weather_changed = true;
@@ -350,11 +359,11 @@ fn handle_java_chat_cmd(
                     let tp .= pmgr.players[tidx];
                     match tp.edition {
                         Java => {
-                            var pm_pkt: u8[>..] = [];
-                            java_packets::encode_system_chat(pm_pkt, res.extra_text, false);
+                            _chat_pkt_buf.clear();
+                            java_packets::encode_system_chat(_chat_pkt_buf, res.extra_text, false);
                             for &tc in s.conns {
                                 if tc.fd >= 0 && tc.entity_id == tp.entity_id {
-                                    send_conn(tc, pm_pkt);
+                                    send_conn(tc, _chat_pkt_buf);
                                     break;
                                 }
                             }
@@ -372,19 +381,19 @@ fn handle_java_chat_cmd(
             },
             XpChange => {
                 let xp_p .= pmgr.players[c.player_idx];
-                var xp_pkt: u8[>..] = [];
-                java_packets::encode_set_experience(xp_pkt, xp_p.xp_state.progress, xp_p.xp_state.level, xp_p.xp_state.total_xp);
-                send_conn(c, xp_pkt);
+                _chat_pkt_buf.clear();
+                java_packets::encode_set_experience(_chat_pkt_buf, xp_p.xp_state.progress, xp_p.xp_state.level, xp_p.xp_state.total_xp);
+                send_conn(c, _chat_pkt_buf);
             },
             KickPlayer => {
                 let _ = kick_player(s, pmgr, res.target_name, res.extra_text);
             },
             TickChange => {
-                var tick_pkt: u8[>..] = [];
-                java_packets::encode_ticking_state(tick_pkt, w.tick_rate, w.tick_frozen);
-                java_packets::encode_ticking_step(tick_pkt, w.tick_step_remaining);
-                java_packets::encode_update_time(tick_pkt, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
-                broadcast_play(s, tick_pkt);
+                _chat_pkt_buf.clear();
+                java_packets::encode_ticking_state(_chat_pkt_buf, w.tick_rate, w.tick_frozen);
+                java_packets::encode_ticking_step(_chat_pkt_buf, w.tick_step_remaining);
+                java_packets::encode_update_time(_chat_pkt_buf, w.age, w.daytime, w.day_night_cycle && !w.always_day && !w.tick_frozen);
+                broadcast_play(s, _chat_pkt_buf);
                 w.tick_state_dirty = false;
             },
             OpChange => {
@@ -402,13 +411,13 @@ fn handle_java_chat_cmd(
                     };
                     match tp.edition {
                         Java => {
-                            var op_pkt: u8[>..] = [];
-                            java_packets::encode_system_chat_colored(op_pkt, msg, if is_op { "yellow" } else { "gray" }, false);
-                            java_packets::encode_entity_event(op_pkt, tp.entity_id, ENTITY_EVENT_OP_LEVEL_BASE + lvl);
-                            java_packets::encode_commands_for_level(op_pkt, lvl);
+                            _chat_pkt_buf.clear();
+                            java_packets::encode_system_chat_colored(_chat_pkt_buf, msg, if is_op { "yellow" } else { "gray" }, false);
+                            java_packets::encode_entity_event(_chat_pkt_buf, tp.entity_id, ENTITY_EVENT_OP_LEVEL_BASE + lvl);
+                            java_packets::encode_commands_for_level(_chat_pkt_buf, lvl);
                             for &tc in s.conns {
                                 if tc.fd >= 0 && tc.entity_id == tp.entity_id {
-                                    send_conn(tc, op_pkt);
+                                    send_conn(tc, _chat_pkt_buf);
                                     break;
                                 }
                             }
@@ -446,21 +455,21 @@ fn handle_java_chat_cmd(
     if command::g_pl9_store.sound_events.len > 0 {
         for ev in command::g_pl9_store.sound_events {
             if ev.stop {
-                var spkt: u8[>..] = [];
+                _chat_pkt_buf.clear();
                 let src_id: i32 = if ev.source.len > 0 && ev.source != "*" { ev.source_id } else { -1 };
-                java_packets::encode_stop_sound(spkt, src_id, ev.sound);
+                java_packets::encode_stop_sound(_chat_pkt_buf, src_id, ev.sound);
                 if ev.target.len > 0 {
                     let tidx = player::find_by_name(pmgr, ev.target);
                     if tidx >= 0 && pmgr.players[tidx].online {
                         for &tc in s.conns {
                             if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
-                                send_conn(tc, spkt);
+                                send_conn(tc, _chat_pkt_buf);
                                 break;
                             }
                         }
                     }
                 } else {
-                    broadcast_play(s, spkt);
+                    broadcast_play(s, _chat_pkt_buf);
                 }
             } else if ev.target.len > 0 {
                 let tidx = player::find_by_name(pmgr, ev.target);
@@ -468,9 +477,9 @@ fn handle_java_chat_cmd(
                     let tp .= pmgr.players[tidx];
                     let delivery = sound::resolve_playsound_delivery(ev.x, ev.y, ev.z, tp.x, tp.y, tp.z, ev.volume, ev.min_volume);
                     if delivery.audible {
-                        var spkt: u8[>..] = [];
+                        _chat_pkt_buf.clear();
                         java_packets::encode_direct_sound(
-                            spkt,
+                            _chat_pkt_buf,
                             ev.sound,
                             ev.source_id,
                             delivery.x,
@@ -482,7 +491,7 @@ fn handle_java_chat_cmd(
                         );
                         for &tc in s.conns {
                             if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
-                                send_conn(tc, spkt);
+                                send_conn(tc, _chat_pkt_buf);
                                 break;
                             }
                         }
@@ -494,9 +503,9 @@ fn handle_java_chat_cmd(
                         let tp .= pmgr.players[tc.player_idx];
                         let delivery = sound::resolve_playsound_delivery(ev.x, ev.y, ev.z, tp.x, tp.y, tp.z, ev.volume, ev.min_volume);
                         if delivery.audible {
-                            var spkt: u8[>..] = [];
+                            _chat_pkt_buf.clear();
                             java_packets::encode_direct_sound(
-                                spkt,
+                                _chat_pkt_buf,
                                 ev.sound,
                                 ev.source_id,
                                 delivery.x,
@@ -506,7 +515,7 @@ fn handle_java_chat_cmd(
                                 ev.pitch,
                                 0,
                             );
-                            send_conn(tc, spkt);
+                            send_conn(tc, _chat_pkt_buf);
                         }
                     }
                 }
@@ -518,9 +527,9 @@ fn handle_java_chat_cmd(
         for ev in command::g_pl9_store.particle_events {
             let pid = if ev.particle_id >= 0 { ev.particle_id } else { command::particle_type_protocol_id(ev.name) };
             if pid >= 0 {
-                var ppkt: u8[>..] = [];
+                _chat_pkt_buf.clear();
                 java_packets::encode_level_particles_with_override(
-                    ppkt,
+                    _chat_pkt_buf,
                     pid,
                     ev.force,
                     false,
@@ -545,11 +554,11 @@ fn handle_java_chat_cmd(
                             let dy = vp.y - ev.y;
                             let dz = vp.z - ev.z;
                             if dx * dx + dy * dy + dz * dz < max_dist_sq {
-                                send_conn(c, ppkt);
+                                send_conn(c, _chat_pkt_buf);
                             }
                         }
                     } else if ev.viewers == "@a" {
-                        broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, ppkt);
+                        broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
                     } else {
                         let tidx = player::find_by_name(pmgr, ev.viewers);
                         if tidx >= 0 && pmgr.players[tidx].online {
@@ -560,17 +569,17 @@ fn handle_java_chat_cmd(
                             if dx * dx + dy * dy + dz * dz < max_dist_sq {
                                 for &tc in s.conns {
                                     if tc.fd >= 0 && tc.state == ConnState.Play && tc.player_idx == tidx {
-                                        send_conn(tc, ppkt);
+                                        send_conn(tc, _chat_pkt_buf);
                                         break;
                                     }
                                 }
                             }
                         } else {
-                            broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, ppkt);
+                            broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
                         }
                     }
                 } else {
-                    broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, ppkt);
+                    broadcast_play_nearby(s, pmgr, -1, ev.x, ev.y, ev.z, max_dist_sq, _chat_pkt_buf);
                 }
             }
         }

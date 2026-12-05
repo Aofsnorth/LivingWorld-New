@@ -28,6 +28,13 @@ struct PendingFallingSummon {
 
 var g_pending_falling_summons: PendingFallingSummon[>..] = [];
 
+// Reusable module-level scratch buffers (distinct to preserve Goose §5.1 alias safety).
+var _bcmd_line_buf:        u8[>..] = [];
+var _bcmd_pkt_buf:         u8[>..] = [];
+var _bcmd_skin_rgba_buf:   u8[>..] = [];
+var _bcmd_cape_rgba_buf:   u8[>..] = [];
+var _bcmd_skin_norm64_buf: u8[>..] = [];
+
 fn has_pending_falling_summons() -> bool {
     return g_pending_falling_summons.len > 0;
 }
@@ -45,16 +52,16 @@ fn handle_bedrock_text_packet(s: Server&, peer_idx: i64, body: const u8[:], pmgr
     let msg, ok_m = bedrock_packets::decode_text(body);
     if ok_m && msg.len > 0 {
         if !plugin::emit_message(plugin::EventKind.Chat, pmgr.players[pidx].username, msg) { return; }
-        var line: u8[>..] = [];
-        format(line, "<", pmgr.players[pidx].username, "> ", msg);
-        logging::info("chat", line);
-        var txt: u8[>..] = [];
-        bedrock_packets::encode_text(txt, bedrock_packets::TEXT_MESSAGE_ONLY, "", line);
-        broadcast_game_packet(s, txt);
+        _bcmd_line_buf.clear();
+        format(_bcmd_line_buf, "<", pmgr.players[pidx].username, "> ", msg);
+        logging::info("chat", _bcmd_line_buf);
+        _bcmd_pkt_buf.clear();
+        bedrock_packets::encode_text(_bcmd_pkt_buf, bedrock_packets::TEXT_MESSAGE_ONLY, "", _bcmd_line_buf);
+        broadcast_game_packet(s, _bcmd_pkt_buf);
         if s.pending_chats.len < 16 {
             var relay = BedrockChatRelay {};
-            let n = if line.len < 160 { line.len } else { 160 };
-            for i in n { relay.text.push(line[i]); }
+            let n = if _bcmd_line_buf.len < 160 { _bcmd_line_buf.len } else { 160 };
+            for i in n { relay.text.push(_bcmd_line_buf[i]); }
             s.pending_chats.push(relay);
         }
     }
@@ -76,30 +83,30 @@ fn handle_bedrock_command_request(
     if !plugin::emit_message(plugin::EventKind.PlayerCommand, pmgr.players[pidx].username, cmd_str) { return; }
     let res = command::dispatch(pmgr.players[pidx].username, false, cmd_str, w, pmgr, perms);
     if res.i18n_key.len > 0 {
-        var txt: u8[>..] = [];
-        bedrock_packets::encode_text_translation(txt, res.i18n_key, res.i18n_params);
-        send_reliable(s, peer_idx, txt);
+        _bcmd_pkt_buf.clear();
+        bedrock_packets::encode_text_translation(_bcmd_pkt_buf, res.i18n_key, res.i18n_params);
+        send_reliable(s, peer_idx, _bcmd_pkt_buf);
     } else if res.output.len > 0 {
-        var txt: u8[>..] = [];
-        bedrock_packets::encode_text(txt, bedrock_packets::TEXT_TIP, "", res.output);
-        send_reliable(s, peer_idx, txt);
+        _bcmd_pkt_buf.clear();
+        bedrock_packets::encode_text(_bcmd_pkt_buf, bedrock_packets::TEXT_TIP, "", res.output);
+        send_reliable(s, peer_idx, _bcmd_pkt_buf);
     }
     if res.ok {
         match res.action {
             SetGamemode => {
                 let gm = pmgr.players[pidx].gamemode;
-                var gt: u8[>..] = [];
-                bedrock_packets::encode_set_player_game_type(gt, gm);
-                send_reliable(s, peer_idx, gt);
-                var ab: u8[>..] = [];
-                bedrock_packets::encode_update_abilities(ab, pmgr.players[pidx].entity_id, gm, permission::is_op(perms, pmgr.players[pidx].username));
-                send_reliable(s, peer_idx, ab);
+                _bcmd_pkt_buf.clear();
+                bedrock_packets::encode_set_player_game_type(_bcmd_pkt_buf, gm);
+                send_reliable(s, peer_idx, _bcmd_pkt_buf);
+                _bcmd_pkt_buf.clear();
+                bedrock_packets::encode_update_abilities(_bcmd_pkt_buf, pmgr.players[pidx].entity_id, gm, permission::is_op(perms, pmgr.players[pidx].username));
+                send_reliable(s, peer_idx, _bcmd_pkt_buf);
             },
             Teleport => {
                 player::mark_server_teleport(pmgr.players[pidx], res.fx, res.fy, res.fz, 1000000000);
-                var tp: u8[>..] = [];
+                _bcmd_pkt_buf.clear();
                 bedrock_packets::encode_move_player_teleport(
-                    tp,
+                    _bcmd_pkt_buf,
                     pmgr.players[pidx].entity_id as! u64,
                     res.fx as f32,
                     (res.fy + 1.62) as f32,
@@ -107,12 +114,12 @@ fn handle_bedrock_command_request(
                     pmgr.players[pidx].pitch,
                     pmgr.players[pidx].yaw,
                 );
-                send_reliable(s, peer_idx, tp);
+                send_reliable(s, peer_idx, _bcmd_pkt_buf);
             },
             SetTime => {
-                var tm: u8[>..] = [];
-                bedrock_packets::encode_set_time(tm, w.daytime as i32);
-                broadcast_game_packet(s, tm);
+                _bcmd_pkt_buf.clear();
+                bedrock_packets::encode_set_time(_bcmd_pkt_buf, w.daytime as i32);
+                broadcast_game_packet(s, _bcmd_pkt_buf);
             },
             SetWeather => {
                 w.weather_changed = true;
@@ -160,9 +167,9 @@ fn handle_bedrock_command_request(
                 }
             },
             BroadcastChat => {
-                var bc: u8[>..] = [];
-                bedrock_packets::encode_text(bc, bedrock_packets::TEXT_MESSAGE_ONLY, "", res.extra_text);
-                broadcast_game_packet(s, bc);
+                _bcmd_pkt_buf.clear();
+                bedrock_packets::encode_text(_bcmd_pkt_buf, bedrock_packets::TEXT_MESSAGE_ONLY, "", res.extra_text);
+                broadcast_game_packet(s, _bcmd_pkt_buf);
                 if s.pending_chats.len < 16 {
                     var relay = BedrockChatRelay {};
                     let n = if res.extra_text.len < 160 { res.extra_text.len } else { 160 };
@@ -176,11 +183,11 @@ fn handle_bedrock_command_request(
                     let tp = pmgr.players[tidx];
                     match tp.edition {
                         Bedrock => {
-                            var pm_pkt: u8[>..] = [];
-                            bedrock_packets::encode_text(pm_pkt, bedrock_packets::TEXT_MESSAGE_ONLY, "", res.extra_text);
+                            _bcmd_pkt_buf.clear();
+                            bedrock_packets::encode_text(_bcmd_pkt_buf, bedrock_packets::TEXT_MESSAGE_ONLY, "", res.extra_text);
                             for i in s.peers.len {
                                 if s.peers[i].active && s.peers[i].player_idx == tidx {
-                                    send_reliable(s, i, pm_pkt);
+                                    send_reliable(s, i, _bcmd_pkt_buf);
                                     break;
                                 }
                             }
@@ -214,13 +221,6 @@ fn handle_bedrock_command_request(
                     };
                     match tp.edition {
                         Bedrock => {
-                            var ce: u8[>..] = [];
-                            bedrock_packets::encode_set_commands_enabled(ce, true);
-                            var ab: u8[>..] = [];
-                            bedrock_packets::encode_update_abilities(ab, tp.entity_id, tp.gamemode, is_op);
-                            var cmds: u8[>..] = [];
-                            bedrock_packets::encode_available_commands_for_level(cmds, op_lvl);
-                            var ntf: u8[>..] = [];
                             let ntf_key: const u8[:] = if res.extra_i18n_key.len > 0 {
                                 res.extra_i18n_key
                             } else if is_op {
@@ -228,13 +228,20 @@ fn handle_bedrock_command_request(
                             } else {
                                 "commands.deop.message"
                             };
-                            bedrock_packets::encode_text_translation_key(ntf, ntf_key);
                             for i in s.peers.len {
                                 if s.peers[i].active && s.peers[i].player_idx == tidx {
-                                    send_reliable(s, i, ce);
-                                    send_reliable(s, i, ab);
-                                    send_reliable(s, i, cmds);
-                                    send_reliable(s, i, ntf);
+                                    _bcmd_pkt_buf.clear();
+                                    bedrock_packets::encode_set_commands_enabled(_bcmd_pkt_buf, true);
+                                    send_reliable(s, i, _bcmd_pkt_buf);
+                                    _bcmd_pkt_buf.clear();
+                                    bedrock_packets::encode_update_abilities(_bcmd_pkt_buf, tp.entity_id, tp.gamemode, is_op);
+                                    send_reliable(s, i, _bcmd_pkt_buf);
+                                    _bcmd_pkt_buf.clear();
+                                    bedrock_packets::encode_available_commands_for_level(_bcmd_pkt_buf, op_lvl);
+                                    send_reliable(s, i, _bcmd_pkt_buf);
+                                    _bcmd_pkt_buf.clear();
+                                    bedrock_packets::encode_text_translation_key(_bcmd_pkt_buf, ntf_key);
+                                    send_reliable(s, i, _bcmd_pkt_buf);
                                     break;
                                 }
                             }
@@ -261,28 +268,28 @@ fn handle_bedrock_command_request(
 fn handle_bedrock_player_skin(s: Server&, peer_idx: i64, body: const u8[:], pmgr: player::Manager&) {
     let pidx = s.peers[peer_idx].player_idx;
     if pidx < 0 || pidx >= pmgr.players.len { return; }
-    var rgba:      u8[>..] = [];
-    var cape_rgba: u8[>..] = [];
-    let sw, sh, slim, cw, ch, ok_sk = bedrock_packets::decode_player_skin_with_cape(body, rgba, cape_rgba);
-    if ok_sk && sw > 0 && sh > 0 && rgba.len > 0 {
+    _bcmd_skin_rgba_buf.clear();
+    _bcmd_cape_rgba_buf.clear();
+    let sw, sh, slim, cw, ch, ok_sk = bedrock_packets::decode_player_skin_with_cape(body, _bcmd_skin_rgba_buf, _bcmd_cape_rgba_buf);
+    if ok_sk && sw > 0 && sh > 0 && _bcmd_skin_rgba_buf.len > 0 {
         let sslot = player::ensure_skin_slot(pmgr, pidx);
         if sslot < 0 { return; }
         pmgr.skins[sslot].skin_rgba.clear();
         var final_w = sw;
         var final_h = sh;
-        if rgba.len <= 16384 {
-            let _ = player::set_skin_rgba(pmgr, pidx, rgba, sw, sh, slim);
+        if _bcmd_skin_rgba_buf.len <= 16384 {
+            let _ = player::set_skin_rgba(pmgr, pidx, _bcmd_skin_rgba_buf, sw, sh, slim);
         } else {
-            var norm64: u8[>..] = [];
-            if skinbridge::compress_bedrock_skin_rgba(rgba, sw as i32, sh as i32, norm64) && norm64.len == 16384 {
-                let _ = player::set_skin_rgba(pmgr, pidx, norm64, 64, 64, slim);
+            _bcmd_skin_norm64_buf.clear();
+            if skinbridge::compress_bedrock_skin_rgba(_bcmd_skin_rgba_buf, sw as i32, sh as i32, _bcmd_skin_norm64_buf) && _bcmd_skin_norm64_buf.len == 16384 {
+                let _ = player::set_skin_rgba(pmgr, pidx, _bcmd_skin_norm64_buf, 64, 64, slim);
                 final_w = 64;
                 final_h = 64;
             }
         }
-        if cw > 0 && ch > 0 && cape_rgba.len > 0 && cape_rgba.len <= 8192 {
+        if cw > 0 && ch > 0 && _bcmd_cape_rgba_buf.len > 0 && _bcmd_cape_rgba_buf.len <= 8192 {
             pmgr.skins[sslot].cape_rgba.clear();
-            for b in cape_rgba { pmgr.skins[sslot].cape_rgba.push(b); }
+            for b in _bcmd_cape_rgba_buf { pmgr.skins[sslot].cape_rgba.push(b); }
             pmgr.skins[sslot].cape_width = cw;
             pmgr.skins[sslot].cape_height = ch;
         }
@@ -294,9 +301,9 @@ fn handle_bedrock_player_skin(s: Server&, peer_idx: i64, body: const u8[:], pmgr
             pmgr.skins[sslot].skin_java_retries = 0;
             pmgr.skins[sslot].skin_java_next_tick = 0;
             let sk_uuid = if s.peers[peer_idx].has_client_uuid { s.peers[peer_idx].client_uuid } else { pmgr.players[pidx].uuid };
-            var spkt: u8[>..] = [];
+            _bcmd_pkt_buf.clear();
             bedrock_packets::encode_player_skin_full(
-                spkt,
+                _bcmd_pkt_buf,
                 sk_uuid,
                 pmgr.players[pidx].entity_id,
                 pmgr.skins[sslot].skin_rgba,
@@ -308,7 +315,7 @@ fn handle_bedrock_player_skin(s: Server&, peer_idx: i64, body: const u8[:], pmgr
                 pmgr.skins[sslot].cape_height,
                 pmgr.skins[sslot].cape_id,
             );
-            broadcast_game_packet_except(s, peer_idx, spkt);
+            broadcast_game_packet_except(s, peer_idx, _bcmd_pkt_buf);
         }
     }
 }

@@ -20,6 +20,13 @@ import protocol.java_packets;
 import protocol.java.types;
 import protocol.java.transport;
 
+// Reusable alias-safe scratch buffers (cleared upfront before reuse).
+var _jbreak_pkt_buf:        u8[>..]                 = [];
+var _jbreak_cur_name_buf:   u8[>..]                 = [];
+var _jbreak_other_name_buf: u8[>..]                 = [];
+var _jbreak_popped_buf:     crack::PoppedBlock[>..] = [];
+var _jbreak_drops_buf:      item::ItemStack[>..]    = [];
+
 fn handle_play_player_action(
     s:          Server&,
     c:          JavaConn&,
@@ -37,15 +44,15 @@ fn handle_play_player_action(
     // Exact 26.3 ordinals: 0=START_DESTROY, 1=CHANGE_DESTROY_DIR, 2=ABORT_DESTROY, 3=STOP_DESTROY,
     // 4=DROP_ALL, 5=DROP_ITEM, 6=RELEASE_USE, 7=SWAP_OFFHAND, 8=STAB
     if status >= 0 && status <= 3 {
-        var ack: u8[>..] = [];
-        java_packets::encode_block_changed_ack(ack, seq);
-        send_conn(c, ack);
+        _jbreak_pkt_buf.clear();
+        java_packets::encode_block_changed_ack(_jbreak_pkt_buf, seq);
+        send_conn(c, _jbreak_pkt_buf);
     }
     if status == 0 || status == 3 {
         p.pending_swing = true;
-        var sw_anim: u8[>..] = [];
-        java_packets::encode_entity_animation(sw_anim, p.entity_id, 0);
-        broadcast_play_except(s, c.fd, sw_anim);
+        _jbreak_pkt_buf.clear();
+        java_packets::encode_entity_animation(_jbreak_pkt_buf, p.entity_id, 0);
+        broadcast_play_except(s, c.fd, _jbreak_pkt_buf);
     }
     let cur_blk = world::get_block(w, bx, by, bz);
     let blk_hardness = blocks::hardness(cur_blk);
@@ -56,9 +63,9 @@ fn handle_play_player_action(
             let can_break_mode = p.gamemode == 1
                 || (p.gamemode != 2 && p.gamemode != 3 && blk_hardness >= 0.0 && cur_blk != blocks::BEDROCK);
             if !can_break_mode {
-                var rb: u8[>..] = [];
-                java_packets::encode_block_update(rb, bx, by, bz, cur_blk);
-                send_conn(c, rb);
+                _jbreak_pkt_buf.clear();
+                java_packets::encode_block_update(_jbreak_pkt_buf, bx, by, bz, cur_blk);
+                send_conn(c, _jbreak_pkt_buf);
                 return;
             }
             let reach_ok = anticheat::check_player_block_reach(
@@ -72,9 +79,9 @@ fn handle_play_player_action(
                 p.ac_profile,
             );
             if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, bx, by, bz, cur_blk) {
-                var rb: u8[>..] = [];
-                java_packets::encode_block_update(rb, bx, by, bz, cur_blk);
-                send_conn(c, rb);
+                _jbreak_pkt_buf.clear();
+                java_packets::encode_block_update(_jbreak_pkt_buf, bx, by, bz, cur_blk);
+                send_conn(c, _jbreak_pkt_buf);
                 return;
             }
             world::set_block(w, bx, by, bz, blocks::AIR);
@@ -87,17 +94,17 @@ fn handle_play_player_action(
             }
             // Clear paired upper/lower half of 2-block-tall plants (matches Bedrock break_block_bedrock).
             if blocks::is_double_plant(cur_blk) {
-                var cur_name: u8[>..] = [];
-                blocks::append_name(cur_blk, cur_name);
+                _jbreak_cur_name_buf.clear();
+                blocks::append_name(cur_blk, _jbreak_cur_name_buf);
                 let dys: i32[2] = [1, -1];
                 for di in 2 {
                     let oy = by + dys[di];
                     if oy < -64 || oy > 319 { continue; }
                     let ob = world::get_block(w, bx, oy, bz);
                     if ob == blocks::AIR { continue; }
-                    var oname: u8[>..] = [];
-                    blocks::append_name(ob, oname);
-                    if oname == cur_name {
+                    _jbreak_other_name_buf.clear();
+                    blocks::append_name(ob, _jbreak_other_name_buf);
+                    if _jbreak_other_name_buf == _jbreak_cur_name_buf {
                         world::set_block(w, bx, oy, bz, blocks::AIR);
                         broadcast_block_update(s, bx, oy, bz, blocks::AIR);
                         if s.pending_effects.len < 32 {
@@ -106,9 +113,9 @@ fn handle_play_player_action(
                     }
                 }
             }
-            var popped_list: crack::PoppedBlock[>..] = [];
-            let _ = crack::cascade_support_break_collect(w, bx, by, bz, popped_list);
-            for pb in popped_list {
+            _jbreak_popped_buf.clear();
+            let _ = crack::cascade_support_break_collect(w, bx, by, bz, _jbreak_popped_buf);
+            for pb in _jbreak_popped_buf {
                 broadcast_block_update(s, pb.x, pb.y, pb.z, blocks::AIR);
                 if pb.drop_loot {
                     let pld = loot::eval_block_loot(pb.old_state, false, 0, w.rng_state);
@@ -153,14 +160,14 @@ fn handle_play_player_action(
                         let prev_lvl = p.xp_state.level;
                         p.xp_state = experience::add_points(p.xp_state, fxp);
                         let xs = p.xp_state;
-                        var fxpk: u8[>..] = [];
-                        java_packets::encode_set_experience(fxpk, xs.progress, xs.level, xs.total_xp);
+                        _jbreak_pkt_buf.clear();
+                        java_packets::encode_set_experience(_jbreak_pkt_buf, xs.progress, xs.level, xs.total_xp);
                         if xs.level > prev_lvl {
-                            java_packets::encode_sound(fxpk, "minecraft:entity.player.levelup", 7, p.x, p.y, p.z, 0.75, 1.0, 0);
+                            java_packets::encode_sound(_jbreak_pkt_buf, "minecraft:entity.player.levelup", 7, p.x, p.y, p.z, 0.75, 1.0, 0);
                         } else {
-                            java_packets::encode_sound(fxpk, "minecraft:entity.experience_orb.pickup", 7, p.x, p.y, p.z, 0.2, 1.0, 0);
+                            java_packets::encode_sound(_jbreak_pkt_buf, "minecraft:entity.experience_orb.pickup", 7, p.x, p.y, p.z, 0.2, 1.0, 0);
                         }
-                        send_conn(c, fxpk);
+                        send_conn(c, _jbreak_pkt_buf);
                     }
                     let _ = container::remove_furnace(containers, bx, by, bz);
                 }
@@ -183,9 +190,9 @@ fn handle_play_player_action(
                     with_shears = match tk { Shears => true, _ => false };
                 }
                 if blocks::can_harvest(cur_blk, tk, tier) {
-                    var out_drops: item::ItemStack[>..] = [];
-                    let xp = loot::eval_block_loot_with_tool(cur_blk, with_shears, false, 0, w.rng_state, out_drops);
-                    for ds in out_drops {
+                    _jbreak_drops_buf.clear();
+                    let xp = loot::eval_block_loot_with_tool(cur_blk, with_shears, false, 0, w.rng_state, _jbreak_drops_buf);
+                    for ds in _jbreak_drops_buf {
                         if !item::is_empty(ds) {
                             let _ = drops::spawn(drop_store, bx + 0.5, by + 0.5, bz + 0.5, ds);
                         }
@@ -194,14 +201,14 @@ fn handle_play_player_action(
                         let prev_lvl = p.xp_state.level;
                         p.xp_state = experience::add_points(p.xp_state, xp);
                         let xs = p.xp_state;
-                        var xpkt: u8[>..] = [];
-                        java_packets::encode_set_experience(xpkt, xs.progress, xs.level, xs.total_xp);
+                        _jbreak_pkt_buf.clear();
+                        java_packets::encode_set_experience(_jbreak_pkt_buf, xs.progress, xs.level, xs.total_xp);
                         if xs.level > prev_lvl {
-                            java_packets::encode_sound(xpkt, "minecraft:entity.player.levelup", 7, p.x, p.y, p.z, 0.75, 1.0, 0);
+                            java_packets::encode_sound(_jbreak_pkt_buf, "minecraft:entity.player.levelup", 7, p.x, p.y, p.z, 0.75, 1.0, 0);
                         } else {
-                            java_packets::encode_sound(xpkt, "minecraft:entity.experience_orb.pickup", 7, p.x, p.y, p.z, 0.2, 1.0, 0);
+                            java_packets::encode_sound(_jbreak_pkt_buf, "minecraft:entity.experience_orb.pickup", 7, p.x, p.y, p.z, 0.2, 1.0, 0);
                         }
-                        send_conn(c, xpkt);
+                        send_conn(c, _jbreak_pkt_buf);
                     }
                 }
                 if !item::is_empty(held) && item::max_durability(held.item_id) > 0 {
@@ -217,23 +224,23 @@ fn handle_play_player_action(
                         let wear: u16 = match tk { Sword => 2, _ => 1 };
                         let broke = item::damage_tool(p.inventory[sel_slot], wear);
                         c.state_id++;
-                        var spkt: u8[>..] = [];
+                        _jbreak_pkt_buf.clear();
                         java_packets::encode_set_container_slot_stack(
-                            spkt,
+                            _jbreak_pkt_buf,
                             0,
                             c.state_id,
                             (36 + sel_slot) as i16,
                             p.inventory[sel_slot],
                         );
-                        send_conn(c, spkt);
+                        send_conn(c, _jbreak_pkt_buf);
                         if broke {
                             p.attack_ticks = 0;
-                            var bsnd: u8[>..] = [];
-                            java_packets::encode_sound(bsnd, "minecraft:entity.item.break", 7, p.x, p.y + 1.0, p.z, 0.8, 0.9, 0);
-                            broadcast_play(s, bsnd);
-                            var beq: u8[>..] = [];
-                            java_packets::encode_set_equipment(beq, p.entity_id, 0, item::empty_stack());
-                            broadcast_play_except(s, c.fd, beq);
+                            _jbreak_pkt_buf.clear();
+                            java_packets::encode_sound(_jbreak_pkt_buf, "minecraft:entity.item.break", 7, p.x, p.y + 1.0, p.z, 0.8, 0.9, 0);
+                            broadcast_play(s, _jbreak_pkt_buf);
+                            _jbreak_pkt_buf.clear();
+                            java_packets::encode_set_equipment(_jbreak_pkt_buf, p.entity_id, 0, item::empty_stack());
+                            broadcast_play_except(s, c.fd, _jbreak_pkt_buf);
                         }
                     }
                 }
@@ -263,10 +270,10 @@ fn handle_play_player_action(
             }
             sync_hotbar(c, p);
             p.pending_swing = true;
-            var drop_vis: u8[>..] = [];
-            java_packets::encode_set_equipment(drop_vis, p.entity_id, 0, p.inventory[slot]);
-            java_packets::encode_entity_animation(drop_vis, p.entity_id, 0);
-            broadcast_play_except(s, c.fd, drop_vis);
+            _jbreak_pkt_buf.clear();
+            java_packets::encode_set_equipment(_jbreak_pkt_buf, p.entity_id, 0, p.inventory[slot]);
+            java_packets::encode_entity_animation(_jbreak_pkt_buf, p.entity_id, 0);
+            broadcast_play_except(s, c.fd, _jbreak_pkt_buf);
         }
     } else if status == 7 {
         // 7 = SWAP_ITEM_WITH_OFFHAND (F)
@@ -279,15 +286,15 @@ fn handle_play_player_action(
             p.attack_ticks = 0;
         }
         sync_hotbar(c, p);
-        var eq: u8[>..] = [];
-        java_packets::encode_set_equipment(eq, p.entity_id, 0, p.inventory[slot]);
-        java_packets::encode_set_equipment(eq, p.entity_id, 1, p.inventory[40]);
-        broadcast_play_except(s, c.fd, eq);
+        _jbreak_pkt_buf.clear();
+        java_packets::encode_set_equipment(_jbreak_pkt_buf, p.entity_id, 0, p.inventory[slot]);
+        java_packets::encode_set_equipment(_jbreak_pkt_buf, p.entity_id, 1, p.inventory[40]);
+        broadcast_play_except(s, c.fd, _jbreak_pkt_buf);
     } else if status == 8 {
         // 8 = STAB
         p.pending_swing = true;
-        var anim: u8[>..] = [];
-        java_packets::encode_entity_animation(anim, p.entity_id, 0);
-        broadcast_play_except(s, c.fd, anim);
+        _jbreak_pkt_buf.clear();
+        java_packets::encode_entity_animation(_jbreak_pkt_buf, p.entity_id, 0);
+        broadcast_play_except(s, c.fd, _jbreak_pkt_buf);
     }
 }
