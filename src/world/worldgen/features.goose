@@ -53,18 +53,45 @@ fn ore_should_discard_on_air(r: LegacyRandom&, discard_chance: f32, adjacent_to_
     return legacy_next_float(r) < discard_chance;
 }
 
+// Lazily cached log default state IDs for the leaf-distance chunk-generation hotpath.
+var g_feat_logs_init:    bool = false;
+var g_feat_spruce_log:   u16  = 0;
+var g_feat_birch_log:    u16  = 0;
+var g_feat_jungle_log:   u16  = 0;
+var g_feat_acacia_log:   u16  = 0;
+var g_feat_dark_oak_log: u16  = 0;
+var g_feat_mangrove_log: u16  = 0;
+var g_feat_cherry_log:   u16  = 0;
+var g_feat_pale_oak_log: u16  = 0;
+var g_feat_poplar_log:   u16  = 0;
+
+fn init_feat_log_ids() {
+    if g_feat_logs_init { return; }
+    g_feat_spruce_log = blocks::id_by_name("minecraft:spruce_log");
+    g_feat_birch_log = blocks::id_by_name("minecraft:birch_log");
+    g_feat_jungle_log = blocks::id_by_name("minecraft:jungle_log");
+    g_feat_acacia_log = blocks::id_by_name("minecraft:acacia_log");
+    g_feat_dark_oak_log = blocks::id_by_name("minecraft:dark_oak_log");
+    g_feat_mangrove_log = blocks::id_by_name("minecraft:mangrove_log");
+    g_feat_cherry_log = blocks::id_by_name("minecraft:cherry_log");
+    g_feat_pale_oak_log = blocks::id_by_name("minecraft:pale_oak_log");
+    g_feat_poplar_log = blocks::id_by_name("minecraft:poplar_log");
+    g_feat_logs_init = true;
+}
+
 fn is_log_state(state: u16) -> bool {
+    if !g_feat_logs_init { init_feat_log_ids(); }
     let d = blocks::default_state_id(state);
     return d == blocks::OAK_LOG
-        || d == blocks::id_by_name("minecraft:spruce_log")
-        || d == blocks::id_by_name("minecraft:birch_log")
-        || d == blocks::id_by_name("minecraft:jungle_log")
-        || d == blocks::id_by_name("minecraft:acacia_log")
-        || d == blocks::id_by_name("minecraft:dark_oak_log")
-        || d == blocks::id_by_name("minecraft:mangrove_log")
-        || d == blocks::id_by_name("minecraft:cherry_log")
-        || d == blocks::id_by_name("minecraft:pale_oak_log")
-        || d == blocks::id_by_name("minecraft:poplar_log");
+        || d == g_feat_spruce_log
+        || d == g_feat_birch_log
+        || d == g_feat_jungle_log
+        || d == g_feat_acacia_log
+        || d == g_feat_dark_oak_log
+        || d == g_feat_mangrove_log
+        || d == g_feat_cherry_log
+        || d == g_feat_pale_oak_log
+        || d == g_feat_poplar_log;
 }
 
 // Java 26.3 leaves state layout: 28 states = 7 distances (1..7) * 2 persistent * 2 waterlogged.

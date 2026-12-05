@@ -20,6 +20,18 @@ import world.world;
 import world.fluid_state;
 
 var g_fluid_due_scratch: world::ScheduledTick[>..] = [];
+var g_lava_react_inited: bool                      = false;
+var g_soul_soil_id:      u16                       = blocks::AIR;
+var g_blue_ice_id:       u16                       = blocks::AIR;
+var g_basalt_id:         u16                       = blocks::AIR;
+
+fn ensure_lava_react_ids() {
+    if g_lava_react_inited { return; }
+    g_soul_soil_id = blocks::id_by_name("minecraft:soul_soil");
+    g_blue_ice_id = blocks::id_by_name("minecraft:blue_ice");
+    g_basalt_id = blocks::id_by_name("minecraft:basalt");
+    g_lava_react_inited = true;
+}
 
 fn try_react_lava(w: world::World&, dim: i32, x: i32, y: i32, z: i32, cur: u16) -> bool {
     if !is_lava_liquid(cur) { return false; }
@@ -37,18 +49,14 @@ fn try_react_lava(w: world::World&, dim: i32, x: i32, y: i32, z: i32, cur: u16) 
     if y > chunk::MIN_Y {
         let below, bok = world::get_block_if_loaded_dim(w, dim, x, y - 1, z);
         if bok && below != blocks::AIR {
-            let soul_soil = blocks::id_by_name("minecraft:soul_soil");
-            if soul_soil != blocks::AIR && below == soul_soil {
-                let blue_ice = blocks::id_by_name("minecraft:blue_ice");
-                if blue_ice != blocks::AIR {
+            ensure_lava_react_ids();
+            if g_soul_soil_id != blocks::AIR && below == g_soul_soil_id {
+                if g_blue_ice_id != blocks::AIR && g_basalt_id != blocks::AIR {
                     for d in 5 {
                         let nb, nok = world::get_block_if_loaded_dim(w, dim, x + dx5[d], y + dy5[d], z + dz5[d]);
-                        if nok && nb == blue_ice {
-                            let basalt = blocks::id_by_name("minecraft:basalt");
-                            if basalt != blocks::AIR {
-                                world::set_block_dim(w, dim, x, y, z, basalt);
-                                return true;
-                            }
+                        if nok && nb == g_blue_ice_id {
+                            world::set_block_dim(w, dim, x, y, z, g_basalt_id);
+                            return true;
                         }
                     }
                 }

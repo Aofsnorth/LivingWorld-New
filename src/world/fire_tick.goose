@@ -71,9 +71,24 @@ fn clamp_age(age: i32) -> i32 {
     return age;
 }
 
+// Lazily populated 512-entry LUT for minecraft:fire[age=0..15,east,north,south,up,west]
+// keyed by (clamp_age(age) << 5) | face_mask, plus cached default fire / soul_fire IDs.
+var g_fire_state_lut:  u16[512] = [0; 512];
+var g_fire_default_id: u16      = 0;
+var g_soul_fire_id:    u16      = 0;
+
 // Resolve canonical minecraft:fire state ID for explicit age and directional faces.
 fn fire_state_id(age: i32, east: bool, north: bool, south: bool, up: bool, west: bool) -> u16 {
     let a = clamp_age(age);
+    var face_mask: i32 = 0;
+    if east { face_mask |= 1; }
+    if north { face_mask |= 2; }
+    if south { face_mask |= 4; }
+    if up { face_mask |= 8; }
+    if west { face_mask |= 16; }
+    let idx = (a << 5) | face_mask;
+    let cached = g_fire_state_lut[idx];
+    if cached != 0 { return cached; }
     var s: u8[>..] = [];
     format(
         s,
@@ -92,12 +107,24 @@ fn fire_state_id(age: i32, east: bool, north: bool, south: bool, up: bool, west:
         "]",
     );
     let sid = blocks::id_by_state_str(s);
-    if sid >= 0 { return sid as u16; }
-    return blocks::id_by_name("minecraft:fire");
+    var out: u16 = 0;
+    if sid >= 0 {
+        out = sid as u16;
+    } else {
+        if g_fire_default_id == 0 {
+            g_fire_default_id = blocks::id_by_name("minecraft:fire");
+        }
+        out = g_fire_default_id;
+    }
+    g_fire_state_lut[idx] = out;
+    return out;
 }
 
 fn soul_fire_state_id() -> u16 {
-    return blocks::id_by_name("minecraft:soul_fire");
+    if g_soul_fire_id == 0 {
+        g_soul_fire_id = blocks::id_by_name("minecraft:soul_fire");
+    }
+    return g_soul_fire_id;
 }
 
 // Vanilla FireBlock.getStateForPlacement: floor fire clears side faces when block below is

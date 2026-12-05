@@ -55,6 +55,21 @@ fn get_block_light_if_loaded(w: World&, x: i32, y: i32, z: i32) -> u8 {
     return chunk::get_block_light_idx(w.chunks[idx], chunk::block_index(x - cx * 16, y, z - cz * 16));
 }
 
+var g_lava_react_ids_inited: bool = false;
+var g_soul_soil_id:          u16  = 0;
+var g_blue_ice_id:           u16  = 0;
+var g_basalt_id:             u16  = 0;
+
+fn ensure_lava_react_ids() {
+    if g_lava_react_ids_inited { return; }
+    g_soul_soil_id = blocks::id_by_name("minecraft:soul_soil");
+    g_blue_ice_id = blocks::id_by_name("minecraft:blue_ice");
+    g_basalt_id = blocks::id_by_name("minecraft:basalt");
+    if g_soul_soil_id != blocks::AIR || g_blue_ice_id != blocks::AIR || g_basalt_id != blocks::AIR {
+        g_lava_react_ids_inited = true;
+    }
+}
+
 // Vanilla LiquidBlock.shouldSpreadLiquid: immediate lava reaction on placement or neighbor change.
 // Checks the 5 non-DOWN neighbors (UP, +X, -X, +Z, -Z):
 // - Adjacent/above water (or waterlogged block): lava source -> OBSIDIAN, flowing lava -> COBBLESTONE.
@@ -78,19 +93,16 @@ fn try_react_lava_at(w: World&, dim: i32, x: i32, y: i32, z: i32) -> bool {
     if y > chunk::MIN_Y {
         let below, bok = get_block_if_loaded_dim(w, dim, x, y - 1, z);
         if bok && below != blocks::AIR {
-            let soul_soil = blocks::id_by_name("minecraft:soul_soil");
-            if soul_soil != blocks::AIR && below == soul_soil {
-                let blue_ice = blocks::id_by_name("minecraft:blue_ice");
-                if blue_ice != blocks::AIR {
-                    for d in 5 {
-                        let nb, nok = get_block_if_loaded_dim(w, dim, x + dx5[d], y + dy5[d], z + dz5[d]);
-                        if nok && nb == blue_ice {
-                            let basalt = blocks::id_by_name("minecraft:basalt");
-                            if basalt != blocks::AIR {
-                                let _ = set_block_dim_raw(w, dim, x, y, z, basalt);
-                                return true;
-                            }
-                        }
+            ensure_lava_react_ids();
+            if g_soul_soil_id != blocks::AIR
+                && below == g_soul_soil_id
+                && g_blue_ice_id != blocks::AIR
+                && g_basalt_id != blocks::AIR {
+                for d in 5 {
+                    let nb, nok = get_block_if_loaded_dim(w, dim, x + dx5[d], y + dy5[d], z + dz5[d]);
+                    if nok && nb == g_blue_ice_id {
+                        let _ = set_block_dim_raw(w, dim, x, y, z, g_basalt_id);
+                        return true;
                     }
                 }
             }
