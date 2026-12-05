@@ -62,6 +62,7 @@ fn run_all() {
     test_wave89_multidim_relay_and_entity_sync();
     test_wave90_bedrock_relay_dim();
     test_wave91_emit_block_change_dim();
+    test_wave92_batch_broadcast_dim();
     print("[PASS] test_crossplay");
 }
 
@@ -3272,4 +3273,57 @@ fn test_wave91_emit_block_change_dim() {
     assert(bsrv.pending_blocks[0].dim == world::DIM_NETHER && bsrv.pending_blocks[0].x == 5 && bsrv.pending_blocks[0].y == 70 && bsrv.pending_blocks[0].z == 6 && bsrv.pending_blocks[0].state == 1);
     assert(bsrv.pending_blocks[1].dim == world::DIM_END && bsrv.pending_blocks[1].x == 7 && bsrv.pending_blocks[1].y == 71 && bsrv.pending_blocks[1].z == 8 && bsrv.pending_blocks[1].state == 2);
     assert(bsrv.pending_blocks[2].dim == world::DIM_OVERWORLD && bsrv.pending_blocks[2].x == 9 && bsrv.pending_blocks[2].y == 72 && bsrv.pending_blocks[2].z == 10 && bsrv.pending_blocks[2].state == 3);
+}
+
+fn test_wave92_batch_broadcast_dim() {
+    let fx_def = bedrock_proto::BedrockEffectRelay {};
+    let fx_ne = bedrock_proto::BedrockEffectRelay { kind: 4, entity_id: 0, x: 1, y: 2, z: 3, data: 2, dim: world::DIM_NETHER };
+    let fx_en = bedrock_proto::BedrockEffectRelay { kind: 4, entity_id: 0, x: 4, y: 5, z: 6, data: 1, dim: world::DIM_END };
+    assert(fx_def.dim == world::DIM_OVERWORLD && fx_ne.dim == world::DIM_NETHER && fx_en.dim == world::DIM_END);
+    let srv_fd = net::udp_bind("127.0.0.1", 0);
+    assert(srv_fd >= 0);
+    bedrock_proto::reset_session_tx_state();
+    var srv = bedrock_proto::Server {};
+    srv.udp_fd = srv_fd;
+    srv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39701, spawned: true, entity_id: 901, active: true, current_dim: world::DIM_OVERWORLD });
+    srv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39702, spawned: true, entity_id: 902, active: true, current_dim: world::DIM_NETHER });
+    srv.peers.push(bedrock_proto::BedrockPeer { host: "127.0.0.1", port: 39703, spawned: true, entity_id: 903, active: true, current_dim: world::DIM_END });
+    var pkt: u8[>..] = [];
+    bedrock_proto::sess_batch_begin();
+    bedrock_packets::encode_update_block(pkt, 101, 64, 0, blocks::STONE);
+    bedrock_proto::sess_batch_push_broadcast_dim(srv, world::DIM_OVERWORLD, pkt);
+    pkt.clear();
+    bedrock_packets::encode_update_block(pkt, 102, 64, 0, blocks::STONE);
+    bedrock_proto::sess_batch_push_broadcast_dim(srv, world::DIM_OVERWORLD, pkt);
+    assert(bedrock_proto::g_sess_stat_tx_flushes == 0 && srv.peers[0].send_seq == 0 && srv.peers[1].send_seq == 0 && srv.peers[2].send_seq == 0);
+    // Dim switch auto-flushes OW batch strictly to OW peer.
+    pkt.clear();
+    bedrock_packets::encode_update_block(pkt, 201, 64, 0, blocks::STONE);
+    bedrock_proto::sess_batch_push_broadcast_dim(srv, world::DIM_NETHER, pkt);
+    assert(bedrock_proto::g_sess_stat_tx_flushes == 1 && bedrock_proto::g_sess_stat_tx_pkts_coalesced == 1);
+    assert(srv.peers[0].send_seq == 1 && srv.peers[1].send_seq == 0 && srv.peers[2].send_seq == 0);
+    var inner: u8[>..] = [];
+    assert(bedrock_packets::decompress_game_batch(bedrock_proto::g_sess_batch_wire, inner));
+    let pk1, bo1, _, nx1, ok1 = bedrock_packets::unwrap_game_batch_at(inner, 0);
+    let pk2, bo2, _, nx2, ok2 = bedrock_packets::unwrap_game_batch_at(inner, nx1);
+    assert(ok1 && ok2 && pk1 == bedrock_packets::PK_UPDATE_BLOCK && pk2 == bedrock_packets::PK_UPDATE_BLOCK && nx2 == inner.len);
+    let bx1, _, ox1 = codec::read_zigzag32(inner, bo1);
+    let bx2, _, ox2 = codec::read_zigzag32(inner, bo2);
+    assert(ox1 && ox2 && bx1 == 101 && bx2 == 102);
+    // Coalesce second Nether packet and flush strictly to Nether peer.
+    pkt.clear();
+    bedrock_packets::encode_update_block(pkt, 202, 64, 0, blocks::STONE);
+    bedrock_proto::sess_batch_push_broadcast_dim(srv, world::DIM_NETHER, pkt);
+    bedrock_proto::sess_batch_flush_broadcast_dim(srv, world::DIM_NETHER);
+    assert(bedrock_proto::g_sess_stat_tx_flushes == 2 && bedrock_proto::g_sess_stat_tx_pkts_coalesced == 2);
+    assert(srv.peers[0].send_seq == 1 && srv.peers[1].send_seq == 1 && srv.peers[2].send_seq == 0);
+    // Stamped batch dim wins over flush dim hint (End packet must not leak to OW).
+    pkt.clear();
+    bedrock_packets::encode_update_block(pkt, 301, 64, 0, blocks::STONE);
+    bedrock_proto::sess_batch_push_broadcast_dim(srv, world::DIM_END, pkt);
+    bedrock_proto::sess_batch_flush_broadcast_dim(srv, world::DIM_OVERWORLD);
+    assert(bedrock_proto::g_sess_stat_tx_flushes == 3);
+    assert(srv.peers[0].send_seq == 1 && srv.peers[1].send_seq == 1 && srv.peers[2].send_seq == 1);
+    bedrock_proto::reset_session_tx_state();
+    net::close(srv_fd);
 }

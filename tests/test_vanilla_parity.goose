@@ -62,6 +62,7 @@ fn run_all() {
     test_wave89_parity();
     test_wave90_parity();
     test_wave91_parity();
+    test_wave92_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -2106,4 +2107,101 @@ fn test_wave91_parity() {
     let ds_ne = redstone::comparator_store_dispenser_signal_dim(st, world::DIM_NETHER, 24, 64, 24);
     let ds_en = redstone::comparator_store_dispenser_signal_dim(st, world::DIM_END, 24, 64, 24);
     assert(ds_ne > 0 && ds_en == 15 && ds_ne < ds_en);
+}
+
+fn test_wave92_parity() {
+    var st = container::Store {};
+    let px: i32 = 30;
+    let py: i32 = 64;
+    let pz: i32 = 30;
+    let si = item::id_by_name("minecraft:beef");
+    assert(si != item::ITEM_AIR);
+    let dims: i32[3] = [world::DIM_OVERWORLD, world::DIM_NETHER, world::DIM_END];
+    var di: i32 = 0;
+    while di < 3 {
+        let d = dims[di];
+        assert(container::ensure_chest_dim(st, d, px, py, pz) >= 0);
+        assert(container::ensure_hopper_dim(st, d, px, py, pz) >= 0);
+        assert(container::ensure_dispenser_dim(st, d, px, py, pz, d == world::DIM_NETHER) >= 0);
+        assert(container::ensure_furnace_kind_dim(st, d, px, py, pz, container::FurnaceKind.Regular) >= 0);
+        assert(container::ensure_campfire_dim(st, d, px, py, pz) >= 0);
+        di++;
+    }
+    let jb_ow = container::ensure_jukebox_dim(st, world::DIM_OVERWORLD, px, py, pz);
+    let jb_ne = container::ensure_jukebox_dim(st, world::DIM_NETHER, px, py, pz);
+    let jb_en = container::ensure_jukebox_dim(st, world::DIM_END, px, py, pz);
+    st.jukeboxes[jb_ow].disc_item_id = 11;
+    st.jukeboxes[jb_ne].disc_item_id = 12;
+    st.jukeboxes[jb_en].disc_item_id = 13;
+    let lc_ow = container::ensure_lectern_dim(st, world::DIM_OVERWORLD, px, py, pz);
+    let lc_ne = container::ensure_lectern_dim(st, world::DIM_NETHER, px, py, pz);
+    let lc_en = container::ensure_lectern_dim(st, world::DIM_END, px, py, pz);
+    st.lecterns[lc_ne].has_book = true; st.lecterns[lc_ne].page = 2; st.lecterns[lc_ne].total_pages = 5;
+    st.lecterns[lc_en].has_book = true; st.lecterns[lc_en].page = 4; st.lecterns[lc_en].total_pages = 9;
+    let bs_ow = container::ensure_bookshelf_dim(st, world::DIM_OVERWORLD, px, py, pz);
+    let bs_ne = container::ensure_bookshelf_dim(st, world::DIM_NETHER, px, py, pz);
+    let bs_en = container::ensure_bookshelf_dim(st, world::DIM_END, px, py, pz);
+    st.bookshelves[bs_ne].last_interacted_slot = 3;
+    st.bookshelves[bs_en].last_interacted_slot = 5;
+    let pt_ow = container::ensure_decorated_pot_dim(st, world::DIM_OVERWORLD, px, py, pz);
+    let pt_ne = container::ensure_decorated_pot_dim(st, world::DIM_NETHER, px, py, pz);
+    let pt_en = container::ensure_decorated_pot_dim(st, world::DIM_END, px, py, pz);
+    st.pots[pt_ne].item = item::ItemStack { item_id: si, count: 7 };
+    st.pots[pt_en].item = item::ItemStack { item_id: si, count: 9 };
+    assert(container::ensure_shulker_box_dim(st, world::DIM_OVERWORLD, px, py, pz, 1) >= 0);
+    assert(container::ensure_shulker_box_dim(st, world::DIM_NETHER, px, py, pz, 14) >= 0);
+    assert(container::ensure_shulker_box_dim(st, world::DIM_END, px, py, pz, 10) >= 0);
+    assert(lc_ow >= 0 && bs_ow >= 0 && pt_ow >= 0);
+    var buf7: u8[>..] = [];
+    container::encode_lwc7(st, buf7);
+    assert(buf7.len >= 4 && buf7[0..4] == "LWC7");
+    var d7 = container::Store {};
+    assert(container::decode_lwc(buf7, d7));
+    assert(d7.chests.len == 3 && d7.hoppers.len == 3 && d7.dispensers.len == 3 && d7.furnaces.len == 3 && d7.campfires.len == 3);
+    assert(d7.jukeboxes.len == 3 && d7.lecterns.len == 3 && d7.bookshelves.len == 3 && d7.pots.len == 3 && d7.shulker_boxes.len == 3);
+    di = 0;
+    while di < 3 {
+        let d = dims[di];
+        assert(container::find_chest_dim(d7, d, px, py, pz) >= 0);
+        assert(container::find_hopper_dim(d7, d, px, py, pz) >= 0);
+        assert(container::find_dispenser_dim(d7, d, px, py, pz) >= 0);
+        assert(container::find_furnace_dim(d7, d, px, py, pz) >= 0);
+        assert(container::find_campfire_dim(d7, d, px, py, pz) >= 0);
+        assert(container::find_jukebox_dim(d7, d, px, py, pz) >= 0);
+        assert(container::find_lectern_dim(d7, d, px, py, pz) >= 0);
+        assert(container::find_bookshelf_dim(d7, d, px, py, pz) >= 0);
+        assert(container::find_decorated_pot_dim(d7, d, px, py, pz) >= 0);
+        assert(container::find_shulker_box_dim(d7, d, px, py, pz) >= 0);
+        di++;
+    }
+    assert(d7.jukeboxes[container::find_jukebox_dim(d7, world::DIM_NETHER, px, py, pz)].disc_item_id == 12);
+    assert(d7.jukeboxes[container::find_jukebox_dim(d7, world::DIM_END, px, py, pz)].disc_item_id == 13);
+    assert(d7.lecterns[container::find_lectern_dim(d7, world::DIM_NETHER, px, py, pz)].page == 2);
+    assert(d7.lecterns[container::find_lectern_dim(d7, world::DIM_END, px, py, pz)].page == 4);
+    assert(d7.bookshelves[container::find_bookshelf_dim(d7, world::DIM_NETHER, px, py, pz)].last_interacted_slot == 3);
+    assert(d7.pots[container::find_decorated_pot_dim(d7, world::DIM_END, px, py, pz)].item.count == 9);
+    assert(d7.shulker_boxes[container::find_shulker_box_dim(d7, world::DIM_NETHER, px, py, pz)].color == 14);
+    assert(d7.shulker_boxes[container::find_shulker_box_dim(d7, world::DIM_END, px, py, pz)].color == 10);
+    // LWC6 backward compatibility: new 5 collections default .dim == 0; prior 5 retain .dim.
+    var buf6: u8[>..] = [];
+    container::encode_lwc6(st, buf6);
+    assert(buf6.len >= 4 && buf6[0..4] == "LWC6");
+    var d6 = container::Store {};
+    assert(container::decode_lwc(buf6, d6));
+    assert(d6.jukeboxes.len == 3 && d6.lecterns.len == 3 && d6.bookshelves.len == 3 && d6.pots.len == 3 && d6.shulker_boxes.len == 3);
+    for x in d6.jukeboxes { assert(x.dim == world::DIM_OVERWORLD); }
+    for x in d6.lecterns { assert(x.dim == world::DIM_OVERWORLD); }
+    for x in d6.bookshelves { assert(x.dim == world::DIM_OVERWORLD); }
+    for x in d6.pots { assert(x.dim == world::DIM_OVERWORLD); }
+    for x in d6.shulker_boxes { assert(x.dim == world::DIM_OVERWORLD); }
+    assert(container::find_chest_dim(d6, world::DIM_NETHER, px, py, pz) >= 0 && container::find_chest_dim(d6, world::DIM_END, px, py, pz) >= 0);
+    assert(container::find_hopper_dim(d6, world::DIM_NETHER, px, py, pz) >= 0 && container::find_hopper_dim(d6, world::DIM_END, px, py, pz) >= 0);
+    assert(container::find_dispenser_dim(d6, world::DIM_NETHER, px, py, pz) >= 0 && container::find_dispenser_dim(d6, world::DIM_END, px, py, pz) >= 0);
+    assert(container::find_furnace_dim(d6, world::DIM_NETHER, px, py, pz) >= 0 && container::find_furnace_dim(d6, world::DIM_END, px, py, pz) >= 0);
+    assert(container::find_campfire_dim(d6, world::DIM_NETHER, px, py, pz) >= 0 && container::find_campfire_dim(d6, world::DIM_END, px, py, pz) >= 0);
+    // Truncated LWC7 rejection.
+    var bad1 = container::Store {};
+    assert(!container::decode_lwc(buf7[0..buf7.len - 1], bad1));
+    var bad2 = container::Store {};
+    assert(!container::decode_lwc(buf7[0..buf7.len - 2], bad2));
 }

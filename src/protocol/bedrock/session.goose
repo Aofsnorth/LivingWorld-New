@@ -51,14 +51,16 @@ const CONTAINER_TYPE_INVENTORY:     u8 = 0xFF;
 // MobEffect operation constants.
 const MOB_EFFECT_OP_REMOVE: u8 = 3;
 
-var g_sess_lc:           u8[>..]                     = [];
-var g_sess_pkt:          u8[>..]                     = [];
-var g_sess_batch_framed: u8[>..]                     = [];
-var g_sess_batch_tmp:    u8[>..]                     = [];
-var g_sess_batch_wire:   u8[>..]                     = [];
-var g_sess_batch_pkts:   i32                         = 0;
-var g_bed_rs_changed:    redstone::ChangedBlock[>..] = [];
-var g_bed_rs_tnt:        redstone::ChangedBlock[>..] = [];
+var g_sess_lc:            u8[>..]                     = [];
+var g_sess_pkt:           u8[>..]                     = [];
+var g_sess_batch_framed:  u8[>..]                     = [];
+var g_sess_batch_tmp:     u8[>..]                     = [];
+var g_sess_batch_wire:    u8[>..]                     = [];
+var g_sess_batch_pkts:    i32                         = 0;
+var g_sess_batch_has_dim: bool                        = false;
+var g_sess_batch_dim:     i32                         = 0;
+var g_bed_rs_changed:     redstone::ChangedBlock[>..] = [];
+var g_bed_rs_tnt:         redstone::ChangedBlock[>..] = [];
 
 // Per-peer last chunk pump timestamp, entity ID & chunk center to coalesce 2ms poll pumps and detect peer movement (0 allocs).
 var g_sess_last_pump_ns:  i64[32] = [0; 32];
@@ -84,6 +86,8 @@ fn reset_session_tx_state() {
     g_sess_batch_tmp.clear();
     g_sess_batch_wire.clear();
     g_sess_batch_pkts = 0;
+    g_sess_batch_has_dim = false;
+    g_sess_batch_dim = 0;
     for i in 32 {
         g_sess_last_pump_ns[i] = 0;
         g_sess_last_pump_eid[i] = 0;
@@ -106,6 +110,8 @@ fn reset_session_tx_state() {
 fn sess_batch_begin() {
     g_sess_batch_framed.clear();
     g_sess_batch_pkts = 0;
+    g_sess_batch_has_dim = false;
+    g_sess_batch_dim = 0;
 }
 
 fn sess_batch_flush_peer(s: Server&, peer_idx: i64) {
@@ -140,6 +146,31 @@ fn sess_batch_flush_broadcast(s: Server&) {
     broadcast_game_packet(s, g_sess_batch_wire);
     g_sess_batch_framed.clear();
     g_sess_batch_pkts = 0;
+}
+
+fn sess_batch_flush_broadcast_dim(s: Server&, dim: i32) {
+    if g_sess_batch_framed.len == 0 {
+        g_sess_batch_pkts = 0;
+        g_sess_batch_has_dim = false;
+        g_sess_batch_dim = 0;
+        return;
+    }
+    var target_dim = dim;
+    if g_sess_batch_has_dim {
+        target_dim = g_sess_batch_dim;
+    }
+    g_sess_batch_wire.clear();
+    bedrock_packets::wrap_game_batch_framed(g_sess_batch_wire, g_sess_batch_framed);
+    g_sess_stat_tx_flushes++;
+    if g_sess_batch_pkts > 1 {
+        g_sess_stat_tx_pkts_coalesced += (g_sess_batch_pkts - 1) as! u64;
+    }
+    g_sess_stat_tx_bytes_wire += g_sess_batch_wire.len as! u64;
+    broadcast_game_packet_dim(s, target_dim, g_sess_batch_wire);
+    g_sess_batch_framed.clear();
+    g_sess_batch_pkts = 0;
+    g_sess_batch_has_dim = false;
+    g_sess_batch_dim = 0;
 }
 
 // Extract inner framed Bedrock packet bytes from a post-NetworkSettings 0xFE batch into `g_sess_batch_framed`,
@@ -203,6 +234,47 @@ fn sess_batch_push_broadcast(s: Server&, wrapped_pkt: const u8[:]) {
     g_sess_stat_tx_flushes++;
     g_sess_stat_tx_bytes_wire += wrapped_pkt.len as! u64;
     broadcast_game_packet(s, wrapped_pkt);
+}
+
+fn sess_batch_push_broadcast_dim(s: Server&, dim: i32, wrapped_pkt: const u8[:]) {
+    if wrapped_pkt.len == 0 { return; }
+    g_sess_stat_tx_pkts_in++;
+    g_sess_stat_tx_bytes_raw += wrapped_pkt.len as! u64;
+    if g_sess_batch_pkts > 0 {
+        if !g_sess_batch_has_dim {
+            sess_batch_flush_broadcast(s);
+        } else if g_sess_batch_dim != dim {
+            sess_batch_flush_broadcast_dim(s, g_sess_batch_dim);
+        }
+    }
+    if wrapped_pkt.len >= 2 && wrapped_pkt[0] == bedrock_packets::RAK_GAME_BATCH && wrapped_pkt[1] == 0xFF {
+        let inner = wrapped_pkt[2..];
+        if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + inner.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
+            sess_batch_flush_broadcast_dim(s, dim);
+        }
+        g_sess_batch_framed.append(inner);
+        g_sess_batch_has_dim = true;
+        g_sess_batch_dim = dim;
+        g_sess_batch_pkts++;
+        return;
+    }
+    if wrapped_pkt.len >= 2 && wrapped_pkt[0] == bedrock_packets::RAK_GAME_BATCH {
+        g_sess_batch_tmp.clear();
+        if bedrock_packets::decompress_game_batch(wrapped_pkt, g_sess_batch_tmp) && g_sess_batch_tmp.len > 0 {
+            if g_sess_batch_pkts > 0 && (g_sess_batch_pkts >= BEDROCK_TX_COALESCE_MAX_PKTS || g_sess_batch_framed.len + g_sess_batch_tmp.len > BEDROCK_TX_COALESCE_MAX_BYTES) {
+                sess_batch_flush_broadcast_dim(s, dim);
+            }
+            g_sess_batch_framed.append(g_sess_batch_tmp);
+            g_sess_batch_has_dim = true;
+            g_sess_batch_dim = dim;
+            g_sess_batch_pkts++;
+            return;
+        }
+    }
+    sess_batch_flush_broadcast_dim(s, dim);
+    g_sess_stat_tx_flushes++;
+    g_sess_stat_tx_bytes_wire += wrapped_pkt.len as! u64;
+    broadcast_game_packet_dim(s, dim, wrapped_pkt);
 }
 
 fn enqueue_peer_chunk(s: Server&, peer_idx: i64, cx: i32, cz: i32) {
@@ -720,7 +792,7 @@ fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Mana
         if can_broadcast {
             g_sess_pkt.clear();
             bedrock_packets::encode_update_block(g_sess_pkt, ch.x, ch.y, ch.z, ch.state);
-            sess_batch_push_broadcast(s, g_sess_pkt);
+            sess_batch_push_broadcast_dim(s, dim, g_sess_pkt);
         }
         if s.pending_blocks.len < 32 {
             s.pending_blocks.push(BedrockBlockRelay { x: ch.x, y: ch.y, z: ch.z, state: ch.state, dim: dim });
@@ -729,16 +801,16 @@ fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Mana
             if can_broadcast {
                 g_sess_pkt.clear();
                 bedrock_packets::encode_block_event(g_sess_pkt, ch.x, ch.y, ch.z, bedrock_packets::BLOCK_EVENT_BELL_RING, 2);
-                sess_batch_push_broadcast(s, g_sess_pkt);
+                sess_batch_push_broadcast_dim(s, dim, g_sess_pkt);
                 g_sess_pkt.clear();
                 bedrock_packets::encode_bell_block_actor_data(g_sess_pkt, ch.x, ch.y, ch.z, 2);
-                sess_batch_push_broadcast(s, g_sess_pkt);
+                sess_batch_push_broadcast_dim(s, dim, g_sess_pkt);
                 g_sess_pkt.clear();
                 bedrock_packets::encode_play_sound(g_sess_pkt, "block.bell.hit", ch.x + 0.5, ch.y + 0.5, ch.z + 0.5, 2.0, 1.0);
-                sess_batch_push_broadcast(s, g_sess_pkt);
+                sess_batch_push_broadcast_dim(s, dim, g_sess_pkt);
             }
             if s.pending_effects.len < 32 {
-                s.pending_effects.push(BedrockEffectRelay { kind: 4, entity_id: 0, x: ch.x, y: ch.y, z: ch.z, data: 2 });
+                s.pending_effects.push(BedrockEffectRelay { kind: 4, entity_id: 0, x: ch.x, y: ch.y, z: ch.z, data: 2, dim: dim });
             }
         }
     }
@@ -747,14 +819,14 @@ fn trigger_redstone_and_tnt_dim(s: Server&, w: world::World&, pmgr: player::Mana
         if can_broadcast {
             g_sess_pkt.clear();
             bedrock_packets::encode_update_block(g_sess_pkt, tnt.x, tnt.y, tnt.z, blocks::AIR);
-            sess_batch_push_broadcast(s, g_sess_pkt);
+            sess_batch_push_broadcast_dim(s, dim, g_sess_pkt);
         }
         if s.pending_blocks.len < 32 {
             s.pending_blocks.push(BedrockBlockRelay { x: tnt.x, y: tnt.y, z: tnt.z, state: blocks::AIR, dim: dim });
         }
     }
     if can_broadcast {
-        sess_batch_flush_broadcast(s);
+        sess_batch_flush_broadcast_dim(s, dim);
     }
 }
 

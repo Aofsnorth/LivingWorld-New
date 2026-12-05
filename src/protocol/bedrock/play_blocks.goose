@@ -106,7 +106,7 @@ fn handle_bedrock_click_block(
         if !item::is_empty(held_ign) {
             if held_ign.item_id == item::id_by_name("minecraft:flint_and_steel") || held_ign.item_id == item::id_by_name("minecraft:fire_charge") {
                 let _ = combat_sim::spawn_primed_tnt_default(combat_sim::g_primed_tnt, w, bx, by, bz);
-                emit_block_change(s, bx, by, bz, blocks::AIR);
+                emit_block_change_dim(s, pdim, bx, by, bz, blocks::AIR);
                 broadcast_player_build_swing(s, peer_idx, pmgr, pidx);
                 return;
             }
@@ -136,7 +136,7 @@ fn handle_bedrock_click_block(
                 return;
             }
             world::set_block_dim(w, pdim, bx, by, bz, merged as u16);
-            emit_block_change(s, bx, by, bz, merged as u16);
+            emit_block_change_dim(s, pdim, bx, by, bz, merged as u16);
             g_bblk_psnd.clear();
             bedrock_packets::encode_play_sound(g_bblk_psnd, bedrock_packets::place_sound_for_block(g_bblk_bname), bx + 0.5, by + 0.5, bz + 0.5, 1.0, 0.79);
             send_reliable(s, peer_idx, g_bblk_psnd);
@@ -223,7 +223,7 @@ fn handle_bedrock_click_block(
                 return;
             }
             world::set_block_dim(w, pdim, px, py, pz, place_id);
-            emit_block_change(s, px, py, pz, place_id);
+            emit_block_change_dim(s, pdim, px, py, pz, place_id);
             if s.udp_fd < 0 {
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py, pz);
             }
@@ -253,7 +253,7 @@ fn handle_bedrock_click_block(
             }
             if is_door {
                 world::set_block_dim(w, pdim, px, py + 1, pz, door_upper_id);
-                emit_block_change(s, px, py + 1, pz, door_upper_id);
+                emit_block_change_dim(s, pdim, px, py + 1, pz, door_upper_id);
             }
             // Guaranteed place-sound + local/foreign arm swing (mirrors Go handler_packets.go)
             g_bblk_psnd.clear();
@@ -280,7 +280,7 @@ fn handle_bedrock_click_block(
                 broadcast_bedrock_equipment(s, peer_idx, pmgr.players[pidx]);
             }
         } else {
-            emit_block_change(s, px, py, pz, existing);
+            emit_block_change_dim(s, pdim, px, py, pz, existing);
             if is_door && py + 1 <= 319 {
                 resync_block_to_peer_dim(s, peer_idx, w, pdim, px, py + 1, pz);
             }

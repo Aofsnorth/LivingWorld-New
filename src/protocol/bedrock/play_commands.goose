@@ -135,16 +135,17 @@ fn handle_bedrock_command_request(
                 w.weather_changed = true;
             },
             SetBlock => {
-                emit_block_change(s, res.x1, res.y1, res.z1, res.block_id);
+                emit_block_change_dim(s, pmgr.players[pidx].dim, res.x1, res.y1, res.z1, res.block_id);
             },
             FillRegion => {
+                let pdim = pmgr.players[pidx].dim;
                 var bz = res.z1;
                 while bz <= res.z2 {
                     var by = res.y1;
                     while by <= res.y2 {
                         var bx = res.x1;
                         while bx <= res.x2 {
-                            emit_block_change(s, bx, by, bz, res.block_id);
+                            emit_block_change_dim(s, pdim, bx, by, bz, res.block_id);
                             bx++;
                         }
                         by++;

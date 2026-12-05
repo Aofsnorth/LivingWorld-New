@@ -98,6 +98,9 @@ fn encode_lwc2(s: Store&, out: u8[>..]&) {
 }
 
 fn decode_lwc(data: const u8[:], s: Store&) -> bool {
+    if data.len >= 4 && data[0..4] == "LWC7" {
+        return decode_lwc7(data, s);
+    }
     if data.len >= 4 && data[0..4] == "LWC6" {
         return decode_lwc6(data, s);
     }
@@ -199,7 +202,7 @@ fn save_file(dir: const u8[:], s: Store&) -> bool {
     var path: u8[>..] = [];
     format(path, dir, "/containers.lwc1");
     var buf: u8[>..] = [];
-    encode_lwc6(s, buf);
+    encode_lwc7(s, buf);
     let ok = write_file_atomic(path, buf);
     if ok { s.dirty = false; }
     return ok;

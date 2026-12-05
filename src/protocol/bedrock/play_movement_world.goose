@@ -221,7 +221,7 @@ fn check_bedrock_pressure_plate(
         if redstone::is_pressure_plate(old_blk) {
             let rem = count_bedrock_players_on_plate(pmgr, pdim, ox, oy, oz);
             if redstone::release_pressure_plate_dim(w, pdim, ox, oy, oz, rem, true) {
-                emit_block_change(s, ox, oy, oz, world::get_block_dim(w, pdim, ox, oy, oz));
+                emit_block_change_dim(s, pdim, ox, oy, oz, world::get_block_dim(w, pdim, ox, oy, oz));
                 trigger_redstone_and_tnt_dim(s, w, pmgr, pdim, ox, oy, oz);
             }
         }
@@ -237,7 +237,7 @@ fn check_bedrock_pressure_plate(
     let eff_cnt: i32 = if cnt > 0 { cnt } else { 1 };
     if redstone::press_pressure_plate_dim(w, pdim, px, py, pz, eff_cnt, true) {
         let new_st = world::get_block_dim(w, pdim, px, py, pz);
-        emit_block_change(s, px, py, pz, new_st);
+        emit_block_change_dim(s, pdim, px, py, pz, new_st);
         g_bmvw_pkt.clear();
         bedrock_packets::encode_play_sound(g_bmvw_pkt, "random.click", px + 0.5, py + 0.5, pz + 0.5, 0.3, 0.6);
         broadcast_game_packet(s, g_bmvw_pkt);
@@ -300,7 +300,7 @@ fn check_bedrock_big_dripleaf(
     }
 
     for &ev in g_bmvw_dripleaf_evs {
-        emit_block_change(s, ev.x, ev.y, ev.z, ev.new_state);
+        emit_block_change_dim(s, pdim, ev.x, ev.y, ev.z, ev.new_state);
         if ev.has_sound && ev.bedrock_sound.len > 0 {
             g_bmvw_pkt.clear();
             bedrock_packets::encode_play_sound(g_bmvw_pkt, ev.bedrock_sound, ev.x + 0.5, ev.y + 0.5, ev.z + 0.5, ev.volume, ev.pitch);

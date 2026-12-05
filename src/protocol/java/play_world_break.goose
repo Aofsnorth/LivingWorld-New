@@ -207,8 +207,8 @@ fn handle_play_player_action(
                     }
                     let _ = container::remove_dispenser_dim(containers, p.dim, bx, by, bz);
                 }
-            } else if container::find_bookshelf(containers, bx, by, bz) >= 0 {
-                let bsidx = container::find_bookshelf(containers, bx, by, bz);
+            } else if container::find_bookshelf_dim(containers, p.dim, bx, by, bz) >= 0 {
+                let bsidx = container::find_bookshelf_dim(containers, p.dim, bx, by, bz);
                 if bsidx >= 0 && bsidx < containers.bookshelves.len {
                     let bs .= containers.bookshelves[bsidx];
                     for si in 6 {
@@ -217,16 +217,16 @@ fn handle_play_player_action(
                             let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, st);
                         }
                     }
-                    let _ = container::remove_bookshelf(containers, bx, by, bz);
+                    let _ = container::remove_bookshelf_dim(containers, p.dim, bx, by, bz);
                 }
-            } else if container::find_decorated_pot(containers, bx, by, bz) >= 0 {
-                let ptidx = container::find_decorated_pot(containers, bx, by, bz);
+            } else if container::find_decorated_pot_dim(containers, p.dim, bx, by, bz) >= 0 {
+                let ptidx = container::find_decorated_pot_dim(containers, p.dim, bx, by, bz);
                 if ptidx >= 0 && ptidx < containers.pots.len {
                     let st = containers.pots[ptidx].item;
                     if !item::is_empty(st) {
                         let _ = drops::spawn_dim(drop_store, p.dim, bx + 0.5, by + 0.5, bz + 0.5, st);
                     }
-                    let _ = container::remove_decorated_pot(containers, bx, by, bz);
+                    let _ = container::remove_decorated_pot_dim(containers, p.dim, bx, by, bz);
                 }
             } else {
                 let be_name = blocks::props(cur_blk).name;

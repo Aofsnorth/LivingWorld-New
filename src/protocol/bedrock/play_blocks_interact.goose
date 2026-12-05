@@ -369,13 +369,13 @@ fn try_interact_bedrock_block(
     );
     if fres.handled {
         if fres.block_changed {
-            emit_block_change(s, bx, by, bz, fres.new_state);
+            emit_block_change_dim(s, pdim, bx, by, bz, fres.new_state);
             if g_bint_name == "minecraft:campfire" || g_bint_name == "minecraft:soul_campfire" {
                 let _ = container::campfire_set_lit_dim(containers, pdim, bx, by, bz, redstone::get_prop_bool(fres.new_state, "lit"));
             }
         }
         if fres.has_second_block {
-            emit_block_change(s, fres.second_x, fres.second_y, fres.second_z, fres.second_state);
+            emit_block_change_dim(s, pdim, fres.second_x, fres.second_y, fres.second_z, fres.second_state);
         }
         // Sync extra world block changes (such as the 3x3 End Portal interior placed on ring ignition).
         let bc_after_interact = w.block_changes.len;
@@ -384,7 +384,7 @@ fn try_interact_bedrock_block(
             if bc.dim != pdim { continue; }
             if fres.block_changed && bc.x == bx && bc.y == by && bc.z == bz { continue; }
             if fres.has_second_block && bc.x == fres.second_x && bc.y == fres.second_y && bc.z == fres.second_z { continue; }
-            emit_block_change(s, bc.x, bc.y, bc.z, bc.new_state);
+            emit_block_change_dim(s, pdim, bc.x, bc.y, bc.z, bc.new_state);
         }
         if fres.has_sound && fres.bedrock_sound.len > 0 {
             g_bint_pkt.clear();
@@ -460,7 +460,7 @@ fn try_interact_bedrock_block(
             for bci in bc_before_exp..bc_after_exp {
                 let bc = w.block_changes[bci];
                 if bc.dim != pdim { continue; }
-                emit_block_change(s, bc.x, bc.y, bc.z, bc.new_state);
+                emit_block_change_dim(s, pdim, bc.x, bc.y, bc.z, bc.new_state);
             }
             let bdim: u8 = if pdim == world::DIM_NETHER {
                 bedrock_packets::BEDROCK_DIM_NETHER as u8
@@ -527,7 +527,7 @@ fn try_interact_bedrock_block(
     let rdim = pmgr.players[pidx].dim;
     if redstone::interact_block_dim(w, rdim, bx, by, bz) {
         let new_st = world::get_block_dim(w, rdim, bx, by, bz);
-        emit_block_change(s, bx, by, bz, new_st);
+        emit_block_change_dim(s, rdim, bx, by, bz, new_st);
         g_bint_name.clear();
         blocks::append_name(new_st, g_bint_name);
         g_bint_state.clear();
@@ -535,7 +535,7 @@ fn try_interact_bedrock_block(
         if is_door_name(g_bint_name) {
             let other_y = if name_contains(g_bint_state, "half=lower") { by + 1 } else { by - 1 };
             if other_y >= -64 && other_y <= 319 {
-                emit_block_change(s, bx, other_y, bz, world::get_block_dim(w, rdim, bx, other_y, bz));
+                emit_block_change_dim(s, rdim, bx, other_y, bz, world::get_block_dim(w, rdim, bx, other_y, bz));
             }
         }
         let is_open_now = name_contains(g_bint_state, "open=true");

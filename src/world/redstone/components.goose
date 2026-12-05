@@ -136,32 +136,32 @@ fn comparator_container_signal_dim(cstore: container::Store&, w: world::World&, 
         return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
     }
 
-    let sid = container::find_shulker_box(cstore, x, y, z);
+    let sid = container::find_shulker_box_dim(cstore, dim, x, y, z);
     if sid >= 0 {
         let sig = container::container_comparator_signal(cstore.shulker_boxes[sid].slots);
         return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
     }
 
-    let jid = container::find_jukebox(cstore, x, y, z);
+    let jid = container::find_jukebox_dim(cstore, dim, x, y, z);
     if jid >= 0 {
         let sig = container::jukebox_disc_comparator_signal(cstore.jukeboxes[jid].disc_item_id);
         return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
     }
 
-    let lid = container::find_lectern(cstore, x, y, z);
+    let lid = container::find_lectern_dim(cstore, dim, x, y, z);
     if lid >= 0 {
         let lt = cstore.lecterns[lid];
         let sig = container::lectern_comparator_signal(lt.has_book, lt.page, lt.total_pages);
         return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
     }
 
-    let bid = container::find_bookshelf(cstore, x, y, z);
+    let bid = container::find_bookshelf_dim(cstore, dim, x, y, z);
     if bid >= 0 {
         let sig = container::chiseled_bookshelf_comparator(cstore.bookshelves[bid].last_interacted_slot);
         return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };
     }
 
-    let pid = container::find_decorated_pot(cstore, x, y, z);
+    let pid = container::find_decorated_pot_dim(cstore, dim, x, y, z);
     if pid >= 0 {
         let sig = container::decorated_pot_comparator_signal(cstore.pots[pid].item);
         return if sig < 0 { 0 } else if sig > 15 { 15 } else { sig as u8 };

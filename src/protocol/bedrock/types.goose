@@ -201,6 +201,7 @@ struct BedrockEffectRelay {
     y:         i32 = 0,
     z:         i32 = 0,
     data:      i32 = 0,
+    dim:       i32 = 0,
 }
 
 // Lazily grown per connected Bedrock peer so idle servers allocate 0 bytes.

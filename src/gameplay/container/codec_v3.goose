@@ -1,10 +1,11 @@
-// Container binary persistence codec (LWC3 durability, LWC4 potion_id, LWC5 furnace/campfire dim, & LWC6 chest/hopper/dispenser dim formats).
+// Container binary persistence codec (LWC3 durability, LWC4 potion_id, LWC5 furnace/campfire dim, LWC6 chest/hopper/dispenser dim, & LWC7 remaining container dim formats).
 //
 // Public invariants:
 // - Fixed 48-byte little-endian header + `CRC-32`-checked payload; every `ItemStack` encodes as
-//   5 bytes in LWC3 (`item_id`, `count`, `durability`) or 7 bytes in LWC4–LWC6 (adding `potion_id: i16le`).
+//   5 bytes in LWC3 (`item_id`, `count`, `durability`) or 7 bytes in LWC4–LWC7 (adding `potion_id: i16le`).
 // - LWC5 appends `dim: i32le` to each `FurnaceData` and `CampfireData` record; legacy LWC3/LWC4 default `dim` to `0`.
 // - LWC6 additionally appends `dim: i32le` to each `ChestData`, `HopperData`, and `DispenserData` record; LWC3–LWC5 default `dim` to `0`.
+// - LWC7 additionally appends `dim: i32le` to each `JukeboxData`, `LecternData`, `ChiseledBookshelfData`, `DecoratedPotData`, and `ShulkerBoxData` record; LWC3–LWC6 default `dim` to `0`.
 // - Encoders skip inactive slots; decoders bounds-check all offsets before reading.
 namespace container;
 
@@ -61,12 +62,13 @@ fn read_stack_ver(data: const u8[:], at: i64, is_v4: bool) -> item::ItemStack, b
     return read_stack_v3(data, at);
 }
 
-// LWC3/LWC4/LWC5/LWC6 binary format persists chests, furnaces, hoppers, dispensers, campfires, jukeboxes,
+// LWC3/LWC4/LWC5/LWC6/LWC7 binary format persists chests, furnaces, hoppers, dispensers, campfires, jukeboxes,
 // lecterns, chiseled bookshelves, decorated pots, and shulker boxes.
 fn encode_lwc_ver(s: Store&, out: u8[>..]&, ver: i32) {
     let is_v4 = ver >= 4;
     let has_dim = ver >= 5;
     let has_chd_dim = ver >= 6;
+    let has_v7_dim = ver >= 7;
     var payload: u8[>..] = [];
     var c_cnt:   u32     = 0;
     for c in s.chests {
@@ -140,6 +142,7 @@ fn encode_lwc_ver(s: Store&, out: u8[>..]&, ver: i32) {
         binary::write_i32le(payload, jb.y);
         binary::write_i32le(payload, jb.z);
         binary::write_u16le(payload, jb.disc_item_id);
+        if has_v7_dim { binary::write_i32le(payload, jb.dim); }
     }
     var lc_cnt: u32 = 0;
     for lc in s.lecterns {
@@ -151,6 +154,7 @@ fn encode_lwc_ver(s: Store&, out: u8[>..]&, ver: i32) {
         payload.push(if lc.has_book { 1 } else { 0 });
         binary::write_i32le(payload, lc.page);
         binary::write_i32le(payload, lc.total_pages);
+        if has_v7_dim { binary::write_i32le(payload, lc.dim); }
     }
     var bs_cnt: u32 = 0;
     for bs in s.bookshelves {
@@ -161,6 +165,7 @@ fn encode_lwc_ver(s: Store&, out: u8[>..]&, ver: i32) {
         binary::write_i32le(payload, bs.z);
         binary::write_i32le(payload, bs.last_interacted_slot);
         for i in BOOKSHELF_SLOTS { write_stack_ver(payload, bs.slots[i], is_v4); }
+        if has_v7_dim { binary::write_i32le(payload, bs.dim); }
     }
     var pt_cnt: u32 = 0;
     for pt in s.pots {
@@ -170,6 +175,7 @@ fn encode_lwc_ver(s: Store&, out: u8[>..]&, ver: i32) {
         binary::write_i32le(payload, pt.y);
         binary::write_i32le(payload, pt.z);
         write_stack_ver(payload, pt.item, is_v4);
+        if has_v7_dim { binary::write_i32le(payload, pt.dim); }
     }
     var sb_cnt: u32 = 0;
     for sb in s.shulker_boxes {
@@ -180,9 +186,12 @@ fn encode_lwc_ver(s: Store&, out: u8[>..]&, ver: i32) {
         binary::write_i32le(payload, sb.z);
         payload.push(sb.color);
         for i in SHULKER_SLOTS { write_stack_ver(payload, sb.slots[i], is_v4); }
+        if has_v7_dim { binary::write_i32le(payload, sb.dim); }
     }
     let crc = net::crc32(payload);
-    let magic: const u8[:] = if ver >= 6 {
+    let magic: const u8[:] = if ver >= 7 {
+        "LWC7"
+    } else if ver == 6 {
         "LWC6"
     } else if ver == 5 {
         "LWC5"
@@ -222,11 +231,18 @@ fn encode_lwc6(s: Store&, out: u8[>..]&) {
     encode_lwc_ver(s, out, 6);
 }
 
+fn encode_lwc7(s: Store&, out: u8[>..]&) {
+    encode_lwc_ver(s, out, 7);
+}
+
 fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
     let is_v4 = ver >= 4;
     let has_dim = ver >= 5;
     let has_chd_dim = ver >= 6;
-    let magic: const u8[:] = if ver >= 6 {
+    let has_v7_dim = ver >= 7;
+    let magic: const u8[:] = if ver >= 7 {
+        "LWC7"
+    } else if ver == 6 {
         "LWC6"
     } else if ver == 5 {
         "LWC5"
@@ -382,7 +398,15 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
         let disc, od = binary::read_u16le(payload, off + 12);
         if !ox || !oy || !oz || !od { return false; }
         off += 14;
-        parsed.jukeboxes.push(JukeboxData { x: x, y: y, z: z, disc_item_id: disc });
+        var jb_dim: i32 = 0;
+        if has_v7_dim {
+            if off + 4 > payload.len { return false; }
+            let d_val, odim = binary::read_i32le(payload, off);
+            if !odim { return false; }
+            jb_dim = d_val;
+            off += 4;
+        }
+        parsed.jukeboxes.push(JukeboxData { x: x, y: y, z: z, disc_item_id: disc, dim: jb_dim });
     }
     for _ in lc_cnt {
         let x, ox = binary::read_i32le(payload, off);
@@ -394,7 +418,17 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
         let tp, otp = binary::read_i32le(payload, off + 17);
         if !opg || !otp { return false; }
         off += 21;
-        parsed.lecterns.push(LecternData { x: x, y: y, z: z, has_book: has_bk, page: pg, total_pages: tp });
+        var lc_dim: i32 = 0;
+        if has_v7_dim {
+            if off + 4 > payload.len { return false; }
+            let d_val, odim = binary::read_i32le(payload, off);
+            if !odim { return false; }
+            lc_dim = d_val;
+            off += 4;
+        }
+        parsed.lecterns.push(LecternData {
+            x: x, y: y, z: z, has_book: has_bk, page: pg, total_pages: tp, dim: lc_dim,
+        });
     }
     for _ in bs_cnt {
         let x, ox = binary::read_i32le(payload, off);
@@ -403,12 +437,19 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
         let last_slot, ol = binary::read_i32le(payload, off + 12);
         if !ox || !oy || !oz || !ol { return false; }
         off += 16;
-        var bs = ChiseledBookshelfData { x: x, y: y, z: z, last_interacted_slot: last_slot };
+        var bs = ChiseledBookshelfData { x: x, y: y, z: z, last_interacted_slot: last_slot, dim: 0 };
         for i in BOOKSHELF_SLOTS {
             let st, ok = read_stack_ver(payload, off, is_v4);
             if !ok { return false; }
             bs.slots[i] = st;
             off += sb;
+        }
+        if has_v7_dim {
+            if off + 4 > payload.len { return false; }
+            let d_val, odim = binary::read_i32le(payload, off);
+            if !odim { return false; }
+            bs.dim = d_val;
+            off += 4;
         }
         parsed.bookshelves.push(bs);
     }
@@ -419,7 +460,15 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
         let st, ost = read_stack_ver(payload, off + 12, is_v4);
         if !ox || !oy || !oz || !ost { return false; }
         off += 12 + sb;
-        parsed.pots.push(DecoratedPotData { x: x, y: y, z: z, item: st });
+        var pt_dim: i32 = 0;
+        if has_v7_dim {
+            if off + 4 > payload.len { return false; }
+            let d_val, odim = binary::read_i32le(payload, off);
+            if !odim { return false; }
+            pt_dim = d_val;
+            off += 4;
+        }
+        parsed.pots.push(DecoratedPotData { x: x, y: y, z: z, item: st, dim: pt_dim });
     }
     for _ in sb_cnt {
         let x, ox = binary::read_i32le(payload, off);
@@ -428,12 +477,19 @@ fn decode_lwc_ver(data: const u8[:], s: Store&, ver: i32) -> bool {
         if !ox || !oy || !oz || off + 13 > payload.len { return false; }
         let color = payload[off + 12];
         off += 13;
-        var shb = ShulkerBoxData { x: x, y: y, z: z, color: color };
+        var shb = ShulkerBoxData { x: x, y: y, z: z, color: color, dim: 0 };
         for i in SHULKER_SLOTS {
             let st, ok = read_stack_ver(payload, off, is_v4);
             if !ok { return false; }
             shb.slots[i] = st;
             off += sb;
+        }
+        if has_v7_dim {
+            if off + 4 > payload.len { return false; }
+            let d_val, odim = binary::read_i32le(payload, off);
+            if !odim { return false; }
+            shb.dim = d_val;
+            off += 4;
         }
         parsed.shulker_boxes.push(shb);
     }
@@ -476,4 +532,8 @@ fn decode_lwc5(data: const u8[:], s: Store&) -> bool {
 
 fn decode_lwc6(data: const u8[:], s: Store&) -> bool {
     return decode_lwc_ver(data, s, 6);
+}
+
+fn decode_lwc7(data: const u8[:], s: Store&) -> bool {
+    return decode_lwc_ver(data, s, 7);
 }

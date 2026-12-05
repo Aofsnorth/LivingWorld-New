@@ -225,7 +225,7 @@ fn break_block_bedrock_with_sync(
     let cur_blk = world::get_block_dim(w, pdim, bx, by, bz);
     if cur_blk == blocks::AIR { return; }
     if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
-        emit_block_change(s, bx, by, bz, cur_blk);
+        emit_block_change_dim(s, pdim, bx, by, bz, cur_blk);
         return;
     }
     if pmgr.players[pidx].gamemode != 1 && blocks::hardness(cur_blk) < 0.0 { return; }
@@ -240,11 +240,11 @@ fn break_block_bedrock_with_sync(
         pmgr.players[pidx].ac_profile,
     );
     if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, pmgr.players[pidx].username, bx, by, bz, cur_blk) {
-        emit_block_change(s, bx, by, bz, cur_blk);
+        emit_block_change_dim(s, pdim, bx, by, bz, cur_blk);
         return;
     }
     world::set_block_dim(w, pdim, bx, by, bz, blocks::AIR);
-    emit_block_change(s, bx, by, bz, blocks::AIR);
+    emit_block_change_dim(s, pdim, bx, by, bz, blocks::AIR);
     // Clear crack overlay and play native Bedrock break particles + break sound (LevelEvent 2001)
     g_bbrk_pkt.clear();
     bedrock_packets::encode_level_event(g_bbrk_pkt, bedrock_packets::LEVEL_EVENT_STOP_CRACK, bx, by, bz, 0);
@@ -279,7 +279,7 @@ fn break_block_bedrock_with_sync(
             blocks::append_name(ob, g_bbrk_str2);
             if g_bbrk_str2 == g_bbrk_str {
                 world::set_block_dim(w, pdim, bx, oy, bz, blocks::AIR);
-                emit_block_change(s, bx, oy, bz, blocks::AIR);
+                emit_block_change_dim(s, pdim, bx, oy, bz, blocks::AIR);
                 g_bbrk_pkt.clear();
                 let obrid = blockconv::canonical_to_bedrock(ob) as! i32;
                 bedrock_packets::encode_level_event(g_bbrk_pkt, bedrock_packets::LEVEL_EVENT_DESTROY_BLOCK, bx + 0.5, oy + 0.5, bz + 0.5, obrid);
@@ -294,7 +294,7 @@ fn break_block_bedrock_with_sync(
     var popped_list: crack::PoppedBlock[>..] = [];
     let _ = crack::cascade_support_break_collect_dim(w, pdim, bx, by, bz, popped_list);
     for pb in popped_list {
-        emit_block_change(s, pb.x, pb.y, pb.z, blocks::AIR);
+        emit_block_change_dim(s, pdim, pb.x, pb.y, pb.z, blocks::AIR);
         if pb.drop_loot {
             let pld = loot::eval_block_loot(pb.old_state, false, 0, w.rng_state);
             if !item::is_empty(pld.stack) {
@@ -383,8 +383,8 @@ fn break_block_bedrock_with_sync(
             }
             let _ = container::remove_dispenser_dim(containers, pdim, bx, by, bz);
         }
-    } else if container::find_bookshelf(containers, bx, by, bz) >= 0 {
-        let bsidx = container::find_bookshelf(containers, bx, by, bz);
+    } else if container::find_bookshelf_dim(containers, pdim, bx, by, bz) >= 0 {
+        let bsidx = container::find_bookshelf_dim(containers, pdim, bx, by, bz);
         if bsidx >= 0 && bsidx < containers.bookshelves.len {
             for si in 6 {
                 let st = containers.bookshelves[bsidx].slots[si];
@@ -392,16 +392,16 @@ fn break_block_bedrock_with_sync(
                     let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, st);
                 }
             }
-            let _ = container::remove_bookshelf(containers, bx, by, bz);
+            let _ = container::remove_bookshelf_dim(containers, pdim, bx, by, bz);
         }
-    } else if container::find_decorated_pot(containers, bx, by, bz) >= 0 {
-        let ptidx = container::find_decorated_pot(containers, bx, by, bz);
+    } else if container::find_decorated_pot_dim(containers, pdim, bx, by, bz) >= 0 {
+        let ptidx = container::find_decorated_pot_dim(containers, pdim, bx, by, bz);
         if ptidx >= 0 && ptidx < containers.pots.len {
             let st = containers.pots[ptidx].item;
             if !item::is_empty(st) {
                 let _ = drops::spawn_dim(drop_store, pdim, bx + 0.5, by + 0.5, bz + 0.5, st);
             }
-            let _ = container::remove_decorated_pot(containers, bx, by, bz);
+            let _ = container::remove_decorated_pot_dim(containers, pdim, bx, by, bz);
         }
     } else {
         g_bbrk_str.clear();
@@ -521,7 +521,7 @@ fn handle_bedrock_break_action_with_sync(
         let cur_blk = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
         if cur_blk == blocks::AIR { return; }
         if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
-            emit_block_change(s, bx, by, bz, cur_blk);
+            emit_block_change_dim(s, pmgr.players[pidx].dim, bx, by, bz, cur_blk);
             return;
         }
         let h = blocks::hardness(cur_blk);
@@ -555,7 +555,7 @@ fn handle_bedrock_break_action_with_sync(
         let cur_blk = world::get_block_dim(w, pmgr.players[pidx].dim, bx, by, bz);
         if cur_blk == blocks::AIR { return; }
         if pmgr.players[pidx].gamemode == 2 || pmgr.players[pidx].gamemode == 3 {
-            emit_block_change(s, bx, by, bz, cur_blk);
+            emit_block_change_dim(s, pmgr.players[pidx].dim, bx, by, bz, cur_blk);
             return;
         }
         let bt = bedrock_break_ticks(w, pmgr.players[pidx], cur_blk);

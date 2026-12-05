@@ -271,9 +271,7 @@ fn try_use_bedrock_bucket(
         }
         let existing = world::get_block_dim(w, pdim, px, py, pz);
         if !blocks::is_replaceable(existing) && !blocks::is_air_like(existing) {
-            if pdim == world::DIM_OVERWORLD {
-                emit_block_change(s, px, py, pz, existing);
-            }
+            emit_block_change_dim(s, pdim, px, py, pz, existing);
             return true;
         }
         let place_blk = if is_lava_b { blocks::LAVA } else { blocks::WATER };
@@ -288,17 +286,13 @@ fn try_use_bedrock_bucket(
             pmgr.players[pidx].ac_profile,
         );
         if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockPlace, pmgr.players[pidx].username, px, py, pz, place_blk) {
-            if pdim == world::DIM_OVERWORLD {
-                emit_block_change(s, px, py, pz, existing);
-            }
+            emit_block_change_dim(s, pdim, px, py, pz, existing);
             return true;
         }
         let evaporate = is_water_b && pdim == world::DIM_NETHER;
         if !evaporate {
             world::set_block_dim(w, pdim, px, py, pz, place_blk);
-            if pdim == world::DIM_OVERWORLD {
-                emit_block_change(s, px, py, pz, world::get_block_dim(w, pdim, px, py, pz));
-            }
+            emit_block_change_dim(s, pdim, px, py, pz, world::get_block_dim(w, pdim, px, py, pz));
         }
         var psnd: u8[>..] = [];
         let sname: const u8[:] = if evaporate {
@@ -341,15 +335,11 @@ fn try_use_bedrock_bucket(
         p.x, p.y, p.z, fx, fy, fz, p.gamemode == 1, pmgr.players[pidx].ac_profile,
     );
     if !reach_ok || !plugin::emit_block(plugin::EventKind.BlockBreak, p.username, fx, fy, fz, fblk) {
-        if pdim == world::DIM_OVERWORLD {
-            emit_block_change(s, fx, fy, fz, fblk);
-        }
+        emit_block_change_dim(s, pdim, fx, fy, fz, fblk);
         return true;
     }
     world::set_block_dim(w, pdim, fx, fy, fz, blocks::AIR);
-    if pdim == world::DIM_OVERWORLD {
-        emit_block_change(s, fx, fy, fz, blocks::AIR);
-    }
+    emit_block_change_dim(s, pdim, fx, fy, fz, blocks::AIR);
     var fsnd: u8[>..] = [];
     let fsname: const u8[:] = if fblk == blocks::LAVA { "bucket.fill_lava" } else { "bucket.fill_water" };
     bedrock_packets::encode_play_sound(fsnd, fsname, fx + 0.5, fy + 0.5, fz + 0.5, 1.0, 1.0);
