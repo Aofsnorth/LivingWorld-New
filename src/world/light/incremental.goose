@@ -195,12 +195,19 @@ fn relight_block_change_3x3(
                     }
                 }
             }
-            // If new block is semi-transparent (e.g. leaves/water), re-seed from above & neighbors
+            // If new block is semi-transparent (e.g. leaves/water), re-seed from live skylight above & neighbors
             if new_op < 15 {
-                if above_sl > new_op {
-                    let filtered = above_sl - new_op;
-                    chunk::set_sky_light_idx(cs[center_idx], cidx, filtered);
-                    touched_mask |= (1 as u16) << 4;
+                let cur_above_sl: u8 = if y >= chunk::MAX_Y {
+                    15
+                } else {
+                    chunk::get_sky_light_idx(cs[center_idx], cidx + 256)
+                };
+                let loss = step_loss(new_op);
+                if cur_above_sl > loss {
+                    let filtered = cur_above_sl - loss;
+                    if chunk::try_raise_sky_light_idx(cs[center_idx], cidx, filtered) {
+                        touched_mask |= (1 as u16) << 4;
+                    }
                     if filtered > 1 {
                         g_sky_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: filtered });
                     }
@@ -243,13 +250,16 @@ fn relight_block_change_3x3(
                     cy--;
                     col_idx -= 256;
                 }
-            } else if above_sl > new_op && new_op < 15 {
-                let filtered = above_sl - step_loss(new_op);
-                if chunk::try_raise_sky_light_idx(cs[center_idx], cidx, filtered) {
-                    touched_mask |= (1 as u16) << 4;
-                }
-                if filtered > 1 {
-                    g_sky_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: filtered });
+            } else if new_op < 15 {
+                let loss = step_loss(new_op);
+                if above_sl > loss {
+                    let filtered = above_sl - loss;
+                    if chunk::try_raise_sky_light_idx(cs[center_idx], cidx, filtered) {
+                        touched_mask |= (1 as u16) << 4;
+                    }
+                    if filtered > 1 {
+                        g_sky_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: filtered });
+                    }
                 }
             }
             for d in 6 {

@@ -12,7 +12,18 @@ import world.light;
 import world.world.types;
 import world.world.scheduler;
 
-const LIGHT_EDIT_BUDGET_NS: i64 = 4000000; // 4 ms cap per tick so cascading fluid/explosion relights never stall 20 Hz MSPT
+const LIGHT_EDIT_BUDGET_NS:        i64 = 4000000; // 4 ms cap per tick so cascading fluid/explosion relights never stall 20 Hz MSPT
+const LIGHT_EDIT_COMPACT_MIN_HEAD: i64 = 1024;
+
+// O(1) FIFO read cursor over `World.pending_light_edits` with amortized half-compaction.
+var g_light_edit_head:      i64         = 0;
+var g_light_edit_prev_len:  i64         = 0;
+var g_light_edit_last_done: BlockChange = BlockChange {};
+
+fn same_light_edit(a: BlockChange, b: BlockChange) -> bool {
+    return a.dim == b.dim && a.x == b.x && a.y == b.y && a.z == b.z
+        && a.old_state == b.old_state && a.new_state == b.new_state;
+}
 
 fn relight_chunk_3x3(w: World&, dim: i32, cx: i32, cz: i32) -> bool {
     var grid: i64[9] = [-1; 9];
@@ -71,32 +82,52 @@ fn process_dirty_light_budgeted(w: World&, max_chunks: i32, budget_ns: i64) -> i
     let use_time_budget = budget_ns > 0;
     let t_start: i64 = if use_time_budget { clock_ns() } else { 0 };
     var did_work = false;
-    // 1. Process incremental block-change light edits in FIFO order (accurate cross-chunk removal & relight)
+    // 1. Process incremental block-change light edits in FIFO order (O(1) cursor + amortized compaction)
     if w.pending_light_edits.len > 0 {
+        if g_light_edit_head > 0 {
+            if w.pending_light_edits.len < g_light_edit_prev_len
+                || g_light_edit_head >= w.pending_light_edits.len
+                || !same_light_edit(w.pending_light_edits[g_light_edit_head - 1], g_light_edit_last_done) {
+                g_light_edit_head = 0;
+                g_light_edit_prev_len = 0;
+            }
+        }
         let edit_budget: i64 = (if max_chunks > 0 { max_chunks } else { 4 }) * 32;
         var consumed: i64 = 0;
-        while consumed < w.pending_light_edits.len && consumed < edit_budget {
+        while g_light_edit_head < w.pending_light_edits.len && consumed < edit_budget {
             if use_time_budget && consumed > 0 && (clock_ns() - t_start) >= budget_ns {
                 break;
             }
-            if relight_block_edit_3x3(w, w.pending_light_edits[consumed]) {
+            let bc = w.pending_light_edits[g_light_edit_head];
+            if relight_block_edit_3x3(w, bc) {
                 processed++;
             }
+            g_light_edit_last_done = bc;
+            g_light_edit_head++;
             consumed++;
             did_work = true;
         }
-        if consumed >= w.pending_light_edits.len {
+        if g_light_edit_head >= w.pending_light_edits.len {
             w.pending_light_edits.clear();
-        } else {
-            // Compact remaining tail in-place without heap allocation
-            let rem = w.pending_light_edits.len - consumed;
+            g_light_edit_head = 0;
+            g_light_edit_prev_len = 0;
+        } else if g_light_edit_head >= LIGHT_EDIT_COMPACT_MIN_HEAD
+            && g_light_edit_head * 2 >= w.pending_light_edits.len {
+            let rem = w.pending_light_edits.len - g_light_edit_head;
             for i in rem {
-                w.pending_light_edits[i] = w.pending_light_edits[consumed + i];
+                w.pending_light_edits[i] = w.pending_light_edits[g_light_edit_head + i];
             }
-            for _ in consumed {
+            for _ in g_light_edit_head {
                 let _ = w.pending_light_edits.pop();
             }
+            g_light_edit_head = 0;
+            g_light_edit_prev_len = w.pending_light_edits.len;
+        } else {
+            g_light_edit_prev_len = w.pending_light_edits.len;
         }
+    } else if g_light_edit_head != 0 {
+        g_light_edit_head = 0;
+        g_light_edit_prev_len = 0;
     }
     // 2. Process any full-chunk dirty light requests
     var chunk_done: i32 = 0;

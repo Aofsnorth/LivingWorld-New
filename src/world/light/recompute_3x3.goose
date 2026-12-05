@@ -83,9 +83,13 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
         }
 
         // Direct vertical skylight pass on center chunk: starts at top of col_start_sec and breaks at sky==0.
+        // Track per-column lowest sky==15 and sky>1 heights so BFS seeding skips fully open-sky interior cells.
+        var col_sky15_bot: i32[256] = [321; 256];
+        var col_lit_bot:   i32[256] = [321; 256];
         let col_start_y = chunk::MIN_Y + col_start_sec * 16 + 15;
         for lz in 16 {
             for lx in 16 {
+                let col_i = lz * 16 + lx;
                 var sky: i32 = 15;
                 var y = col_start_y;
                 var idx = chunk::block_index(lx as i32, col_start_y, lz as i32);
@@ -98,11 +102,84 @@ fn recompute_3x3(chunks: chunk::Chunk[>..]&, grid: i64[9], has_skylight: bool) -
                         if sky <= 0 { break; }
                     }
                     chunk::set_sky_light_idx(cs[center_idx], idx, sky as u8);
-                    if sky > 1 && y <= scan_top {
-                        g_sky_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: sky as u8 });
+                    if sky == 15 {
+                        col_sky15_bot[col_i] = y;
+                    }
+                    if sky > 1 {
+                        col_lit_bot[col_i] = y;
                     }
                     y--;
                     idx -= 256;
+                }
+            }
+        }
+        // Seed only exposure-edge / non-15 skylight cells into BFS: a sky==15 cell whose 4 horizontal
+        // neighbors all already have sky>=14 (or sky==15 in-chunk) can never raise any neighbor.
+        let has_w = ni_w >= 0 && ni_w < cs.len;
+        let has_e = ni_e >= 0 && ni_e < cs.len;
+        let has_n = ni_n >= 0 && ni_n < cs.len;
+        let has_s = ni_s >= 0 && ni_s < cs.len;
+        for lz in 16 {
+            for lx in 16 {
+                let col_i = lz * 16 + lx;
+                let bot = col_lit_bot[col_i];
+                if bot > scan_top { continue; }
+                let self_sky15_bot = col_sky15_bot[col_i];
+                var max_adj_non15: i32 = self_sky15_bot - 1;
+                if lx > 0 {
+                    let nb = col_sky15_bot[col_i - 1] - 1;
+                    if nb > max_adj_non15 { max_adj_non15 = nb; }
+                }
+                if lx < 15 {
+                    let nb = col_sky15_bot[col_i + 1] - 1;
+                    if nb > max_adj_non15 { max_adj_non15 = nb; }
+                }
+                if lz > 0 {
+                    let nb = col_sky15_bot[col_i - 16] - 1;
+                    if nb > max_adj_non15 { max_adj_non15 = nb; }
+                }
+                if lz < 15 {
+                    let nb = col_sky15_bot[col_i + 16] - 1;
+                    if nb > max_adj_non15 { max_adj_non15 = nb; }
+                }
+                let seed_top = if max_adj_non15 < scan_top { max_adj_non15 } else { scan_top };
+                var y = seed_top;
+                while y >= bot {
+                    let sl = if y >= self_sky15_bot {
+                        15 as u8
+                    } else {
+                        chunk::get_sky_light_idx(cs[center_idx], chunk::block_index(lx as i32, y, lz as i32))
+                    };
+                    if sl > 1 {
+                        g_sky_q.push(LightNode { x: lx as i16, y: y as i16, z: lz as i16, level: sl });
+                    }
+                    y--;
+                }
+                let check_w = lx == 0 && has_w;
+                let check_e = lx == 15 && has_e;
+                let check_n = lz == 0 && has_n;
+                let check_s = lz == 15 && has_s;
+                if check_w || check_e || check_n || check_s {
+                    var by = if seed_top + 1 > bot { seed_top + 1 } else { bot };
+                    while by <= scan_top {
+                        var need = false;
+                        if check_w && chunk::get_sky_light_idx(cs[ni_w], chunk::block_index(15, by, lz as i32)) < 14 {
+                            need = true;
+                        }
+                        if !need && check_e && chunk::get_sky_light_idx(cs[ni_e], chunk::block_index(0, by, lz as i32)) < 14 {
+                            need = true;
+                        }
+                        if !need && check_n && chunk::get_sky_light_idx(cs[ni_n], chunk::block_index(lx as i32, by, 15)) < 14 {
+                            need = true;
+                        }
+                        if !need && check_s && chunk::get_sky_light_idx(cs[ni_s], chunk::block_index(lx as i32, by, 0)) < 14 {
+                            need = true;
+                        }
+                        if need {
+                            g_sky_q.push(LightNode { x: lx as i16, y: by as i16, z: lz as i16, level: 15 });
+                        }
+                        by++;
+                    }
                 }
             }
         }
