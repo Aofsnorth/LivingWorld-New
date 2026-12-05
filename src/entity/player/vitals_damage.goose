@@ -14,6 +14,15 @@ import entity.player.effects;
 
 import entity.player.vitals_combat;
 
+// Hoisted non-aliasing module-level scratch buffers for zero-allocation hot-path block checks.
+var g_place_name_buf:  u8[>..] = [];
+var g_place_state_buf: u8[>..] = [];
+var g_coll_name_buf:   u8[>..] = [];
+var g_coll_state_buf:  u8[>..] = [];
+var g_ice_name_buf:    u8[>..] = [];
+var g_suff_name_buf:   u8[>..] = [];
+var g_ps_name_buf:     u8[>..] = [];
+
 fn mark_server_teleport(p: Player&, x: f64, y: f64, z: f64, grace_ns: i64) {
     p.tp_pending = true;
     p.tp_x = x;
@@ -116,14 +125,16 @@ fn block_intersects_any_player(
 // any player's hitbox (e.g., standing on a pillar and clicking below without jumping).
 fn can_place_block_at(mgr: Manager&, bx: i32, by: i32, bz: i32, place_state: u16) -> bool {
     if !blocks::is_solid(place_state) { return true; }
-    var min_y_off: f64     = 0.0;
-    var max_y_off: f64     = 1.0;
-    var state_str: u8[>..] = [];
-    blocks::append_canonical_state(place_state, state_str);
-    if str_contains_bytes(state_str, "slab") {
-        if str_contains_bytes(state_str, "type=bottom") {
+    var min_y_off: f64 = 0.0;
+    var max_y_off: f64 = 1.0;
+    g_place_name_buf.clear();
+    blocks::append_name(place_state, g_place_name_buf);
+    if str_contains_bytes(g_place_name_buf, "slab") {
+        g_place_state_buf.clear();
+        blocks::append_canonical_state(place_state, g_place_state_buf);
+        if str_contains_bytes(g_place_state_buf, "type=bottom") {
             max_y_off = 0.5;
-        } else if str_contains_bytes(state_str, "type=top") {
+        } else if str_contains_bytes(g_place_state_buf, "type=top") {
             min_y_off = 0.5;
         }
     }
@@ -133,8 +144,10 @@ fn can_place_block_at(mgr: Manager&, bx: i32, by: i32, bz: i32, place_state: u16
 fn is_ice_block(id: u16) -> bool {
     if id == blocks::ICE { return true; }
     if blocks::is_air_like(id) { return false; }
-    let name = blocks::props(id).name;
-    return name == "minecraft:packed_ice" || name == "minecraft:blue_ice" || name == "minecraft:frosted_ice";
+    g_ice_name_buf.clear();
+    blocks::append_name(id, g_ice_name_buf);
+    return g_ice_name_buf == "minecraft:packed_ice" || g_ice_name_buf == "minecraft:blue_ice"
+        || g_ice_name_buf == "minecraft:frosted_ice";
 }
 
 // --- PL2: Java 26.3 Collision Shapes, Step-Up (0.6m), Suffocation & Entity Push ---
@@ -170,41 +183,50 @@ fn block_collision_height(
     has_leather_boots: bool,
 ) -> f64 {
     if blocks::is_air_like(id) || blocks::is_fluid(id) { return 0.0; }
-    let name = blocks::props(id).name;
-    if name == "minecraft:powder_snow" {
+    // Fast-path common full-cube non-slab terrain blocks without string lookup.
+    if id == blocks::STONE || id == blocks::GRASS_BLOCK || id == blocks::DIRT || id == blocks::COBBLESTONE
+        || id == blocks::DEEPSLATE || id == blocks::BEDROCK || id == blocks::SAND || id == blocks::GRAVEL
+        || id == blocks::OAK_PLANKS || id == blocks::NETHERRACK || id == blocks::END_STONE {
+        return 1.0;
+    }
+    g_coll_name_buf.clear();
+    blocks::append_name(id, g_coll_name_buf);
+    if g_coll_name_buf == "minecraft:powder_snow" {
         if has_leather_boots && !sneaking && player_y >= by + 1.0 - 0.001 {
             return 1.0;
         }
         return 0.0;
     }
-    if name == "minecraft:scaffolding" {
+    if g_coll_name_buf == "minecraft:scaffolding" {
         if !sneaking && player_y >= by + 1.0 - 0.001 {
             return 1.0;
         }
         return 0.0;
     }
-    if name == "minecraft:cobweb" || name == "minecraft:sweet_berry_bush" || name == "minecraft:ladder"
-        || name == "minecraft:vine" {
+    if g_coll_name_buf == "minecraft:cobweb" || g_coll_name_buf == "minecraft:sweet_berry_bush"
+        || g_coll_name_buf == "minecraft:ladder" || g_coll_name_buf == "minecraft:vine" {
         return 0.0;
     }
-    if ends_with(name, "_slab") {
-        var state_str: u8[>..] = [];
-        blocks::append_canonical_state(id, state_str);
-        if str_contains_bytes(state_str, "type=top") || str_contains_bytes(state_str, "type=double") {
+    if ends_with(g_coll_name_buf, "_slab") {
+        g_coll_state_buf.clear();
+        blocks::append_canonical_state(id, g_coll_state_buf);
+        if str_contains_bytes(g_coll_state_buf, "type=top") || str_contains_bytes(g_coll_state_buf, "type=double") {
             return 1.0;
         }
         return 0.5;
     }
     if !blocks::is_solid(id) { return 0.0; }
-    if ends_with(name, "_fence") || ends_with(name, "_wall") || ends_with(name, "_fence_gate") {
+    if ends_with(g_coll_name_buf, "_fence") || ends_with(g_coll_name_buf, "_wall")
+        || ends_with(g_coll_name_buf, "_fence_gate") {
         return 1.5;
     }
-    if name == "minecraft:soul_sand" || name == "minecraft:mud" { return 0.875; }
-    if name == "minecraft:farmland" || name == "minecraft:dirt_path" || name == "minecraft:honey_block" {
+    if g_coll_name_buf == "minecraft:soul_sand" || g_coll_name_buf == "minecraft:mud" { return 0.875; }
+    if g_coll_name_buf == "minecraft:farmland" || g_coll_name_buf == "minecraft:dirt_path"
+        || g_coll_name_buf == "minecraft:honey_block" {
         return 0.9375;
     }
-    if ends_with(name, "_carpet") { return 0.0625; }
-    if ends_with(name, "_stairs") { return 1.0; }
+    if ends_with(g_coll_name_buf, "_carpet") { return 0.0625; }
+    if ends_with(g_coll_name_buf, "_stairs") { return 1.0; }
     return 1.0;
 }
 
@@ -240,13 +262,22 @@ fn resolve_step_up(w: world::World&, p: Player&, target_x: f64, target_z: f64) -
 // Vanilla Java 26.3 full-cube suffocation predicate (excludes transparent/partial blocks).
 fn is_suffocating_block(id: u16) -> bool {
     if !blocks::is_solid(id) || blocks::is_air_like(id) || blocks::is_fluid(id) { return false; }
-    let name = blocks::props(id).name;
-    if name == "minecraft:glass" || ends_with(name, "_glass") || ends_with(name, "_glass_pane")
-        || ends_with(name, "_leaves") || ends_with(name, "_slab") || ends_with(name, "_stairs")
-        || ends_with(name, "_fence") || ends_with(name, "_wall") || ends_with(name, "_carpet")
-        || name == "minecraft:scaffolding" || name == "minecraft:powder_snow"
-        || name == "minecraft:ice" || name == "minecraft:slime_block" || name == "minecraft:honey_block"
-        || name == "minecraft:soul_sand" || name == "minecraft:farmland" || name == "minecraft:dirt_path" {
+    if id == blocks::STONE || id == blocks::GRASS_BLOCK || id == blocks::DIRT || id == blocks::COBBLESTONE
+        || id == blocks::DEEPSLATE || id == blocks::BEDROCK || id == blocks::SAND || id == blocks::GRAVEL
+        || id == blocks::OAK_PLANKS || id == blocks::NETHERRACK || id == blocks::END_STONE {
+        return true;
+    }
+    g_suff_name_buf.clear();
+    blocks::append_name(id, g_suff_name_buf);
+    if g_suff_name_buf == "minecraft:glass" || ends_with(g_suff_name_buf, "_glass")
+        || ends_with(g_suff_name_buf, "_glass_pane") || ends_with(g_suff_name_buf, "_leaves")
+        || ends_with(g_suff_name_buf, "_slab") || ends_with(g_suff_name_buf, "_stairs")
+        || ends_with(g_suff_name_buf, "_fence") || ends_with(g_suff_name_buf, "_wall")
+        || ends_with(g_suff_name_buf, "_carpet") || g_suff_name_buf == "minecraft:scaffolding"
+        || g_suff_name_buf == "minecraft:powder_snow" || g_suff_name_buf == "minecraft:ice"
+        || g_suff_name_buf == "minecraft:slime_block" || g_suff_name_buf == "minecraft:honey_block"
+        || g_suff_name_buf == "minecraft:soul_sand" || g_suff_name_buf == "minecraft:farmland"
+        || g_suff_name_buf == "minecraft:dirt_path" {
         return false;
     }
     return true;
@@ -288,6 +319,13 @@ fn tick_player_suffocation(p: Player&, w: world::World&) -> f64 {
     return apply_damage_with_epf_cause(p, 1.0, false, true, p.protection_epf, "inWall");
 }
 
+fn is_powder_snow_block(id: u16) -> bool {
+    if blocks::is_air_like(id) { return false; }
+    g_ps_name_buf.clear();
+    blocks::append_name(id, g_ps_name_buf);
+    return g_ps_name_buf == "minecraft:powder_snow";
+}
+
 // Tick powder snow freezing (Java 26.3: +1/tick up to 140, 1 HP every 40 ticks while fully frozen unless leather armor or on fire).
 fn tick_player_powder_snow_freeze(p: Player&, w: world::World&, freeze_damage_enabled: bool) -> f64 {
     if !p.online || !p.alive || p.gamemode == 1 || p.gamemode == 3 {
@@ -300,8 +338,7 @@ fn tick_player_powder_snow_freeze(p: Player&, w: world::World&, freeze_damage_en
     let bz = floor(p.z) as i32;
     let feet = world::get_block_or_air(w, bx, by, bz);
     let body = world::get_block_or_air(w, bx, floor(p.y + 0.9) as i32, bz);
-    let in_ps = (!blocks::is_air_like(feet) && blocks::props(feet).name == "minecraft:powder_snow")
-        || (!blocks::is_air_like(body) && blocks::props(body).name == "minecraft:powder_snow");
+    let in_ps = is_powder_snow_block(feet) || is_powder_snow_block(body);
     p.in_powder_snow = in_ps;
     if in_ps && !wearing_any_leather_armor(p) && !p.on_fire {
         p.frozen_ticks++;

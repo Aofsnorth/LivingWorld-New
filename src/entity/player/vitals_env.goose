@@ -51,15 +51,35 @@ fn tick_player_motion_and_environment(p: Player&, w: world::World&) -> EnvTickOu
             };
         }
         apply_player_motion_from_column(p, feet_id, mid_id, head_id);
-        return tick_player_environment_cached(p, w, true, by, feet_id, mid_y, mid_id, head_y, head_id);
+        return tick_player_environment_cached_chunk(
+            p, w, true, by, feet_id, mid_y, mid_id, head_y, head_id, true, cidx, cx, cz);
     }
-    return tick_player_environment_cached(p, w, false, 0, 0, 0, 0, 0, 0);
+    return tick_player_environment_cached_chunk(p, w, false, 0, 0, 0, 0, 0, 0, false, -1, 0, 0);
 }
 
 // Per-player environment tick: swimming AABB, air supply/drowning, fire/lava, cactus/magma, and void damage.
 // Mirrors internal/player/effects.go TickEnvironment + vanilla void damage.
 fn tick_player_environment(p: Player&, w: world::World&) -> EnvTickOutcome {
-    return tick_player_environment_cached(p, w, false, 0, 0, 0, 0, 0, 0);
+    return tick_player_environment_cached_chunk(p, w, false, 0, 0, 0, 0, 0, 0, false, -1, 0, 0);
+}
+
+fn env_get_block_fast(
+    w:         world::World&,
+    has_chunk: bool,
+    cidx:      i64,
+    cx0:       i32,
+    cx1:       i32,
+    cz0:       i32,
+    cz1:       i32,
+    sx:        i32,
+    sy:        i32,
+    sz:        i32,
+) -> u16 {
+    if sy < chunk::MIN_Y || sy > chunk::MAX_Y { return blocks::AIR; }
+    if has_chunk && sx >= cx0 && sx <= cx1 && sz >= cz0 && sz <= cz1 {
+        return chunk::get_block(w.chunks[cidx], sx - cx0, sy, sz - cz0);
+    }
+    return world::get_block_or_air(w, sx, sy, sz);
 }
 
 fn tick_player_environment_cached(
@@ -72,6 +92,26 @@ fn tick_player_environment_cached(
     cached_mid_id:  u16,
     cached_head_y:  i32,
     cached_head_id: u16,
+) -> EnvTickOutcome {
+    return tick_player_environment_cached_chunk(
+        p, w, has_col_cache, cached_feet_y, cached_feet_id, cached_mid_y, cached_mid_id,
+        cached_head_y, cached_head_id, false, -1, 0, 0);
+}
+
+fn tick_player_environment_cached_chunk(
+    p:               Player&,
+    w:               world::World&,
+    has_col_cache:   bool,
+    cached_feet_y:   i32,
+    cached_feet_id:  u16,
+    cached_mid_y:    i32,
+    cached_mid_id:   u16,
+    cached_head_y:   i32,
+    cached_head_id:  u16,
+    has_chunk_cache: bool,
+    cached_cidx:     i64,
+    cached_cx:       i32,
+    cached_cz:       i32,
 ) -> EnvTickOutcome {
     var out = EnvTickOutcome {};
     if !p.online || !p.alive || p.health <= 0.0 { return out; }
@@ -118,6 +158,15 @@ fn tick_player_environment_cached(
 
     let bx = floor(p.x) as i32;
     let bz = floor(p.z) as i32;
+    let cx = if has_chunk_cache { cached_cx } else { world::floor_div16(bx) };
+    let cz = if has_chunk_cache { cached_cz } else { world::floor_div16(bz) };
+    let cidx = if has_chunk_cache { cached_cidx } else { world::find_chunk(w, cx, cz) };
+    let has_chunk = cidx >= 0 && cidx < w.chunks.len;
+    let cx0 = cx * 16;
+    let cx1 = cx0 + 15;
+    let cz0 = cz * 16;
+    let cz1 = cz0 + 15;
+
     let feet_y = floor(p.y) as i32;
     let body_y = floor(p.y + 0.4) as i32;
     let eye_offset = if p.swimming { 0.4 } else if p.sneaking { 1.27 } else { 1.62 };
@@ -126,7 +175,7 @@ fn tick_player_environment_cached(
     let feet_id = if has_col_cache && feet_y == cached_feet_y {
         cached_feet_id
     } else {
-        world::get_block_or_air(w, bx, feet_y, bz)
+        env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, feet_y, bz)
     };
     let body_id = if body_y == feet_y {
         feet_id
@@ -135,7 +184,7 @@ fn tick_player_environment_cached(
     } else if has_col_cache && body_y == cached_head_y {
         cached_head_id
     } else {
-        world::get_block_or_air(w, bx, body_y, bz)
+        env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, body_y, bz)
     };
     let eye_id = if eye_y == body_y {
         body_id
@@ -146,7 +195,7 @@ fn tick_player_environment_cached(
     } else if has_col_cache && eye_y == cached_mid_y {
         cached_mid_id
     } else {
-        world::get_block_or_air(w, bx, eye_y, bz)
+        env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, eye_y, bz)
     };
 
     let in_lava = blocks::is_lava(feet_id) || blocks::is_lava(body_id) || blocks::is_lava(eye_id);
@@ -215,10 +264,10 @@ fn tick_player_environment_cached(
                             } else if has_col_cache && sy == cached_head_y {
                                 blk = cached_head_id;
                             } else {
-                                blk = world::get_block_or_air(w, sx, sy, sz);
+                                blk = env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, sx, sy, sz);
                             }
                         } else {
-                            blk = world::get_block_or_air(w, sx, sy, sz);
+                            blk = env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, sx, sy, sz);
                         }
                         if blk != blocks::AIR {
                             if need_w && blocks::is_water(blk) { in_water = true; }
@@ -407,7 +456,11 @@ fn tick_player_environment_cached(
     // 7. Magma block floor damage (1.0 HP every 10 ticks unless sneaking or Fire Resistance)
     if dmg == 0.0 && p.invuln_ticks <= 0 && p.on_ground && !p.sneaking && !has_fire_res {
         let under_y = floor(p.y - 0.08) as i32;
-        let under_blk = if under_y == feet_y { feet_id } else { world::get_block_or_air(w, bx, under_y, bz) };
+        let under_blk = if under_y == feet_y {
+            feet_id
+        } else {
+            env_get_block_fast(w, has_chunk, cidx, cx0, cx1, cz0, cz1, bx, under_y, bz)
+        };
         if under_blk == blocks::MAGMA_BLOCK {
             dmg += 1.0;
             p.invuln_ticks = 10;
