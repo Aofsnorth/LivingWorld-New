@@ -9,6 +9,22 @@ import math;
 import gameplay.item;
 import gameplay.combat.types;
 
+// Lazily cached item IDs for shield and non-constant sword tiers to avoid per-hit string lookups.
+var g_weapon_ids_init:    bool = false;
+var g_shield_item_id:     u16  = 0;
+var g_golden_sword_id:    u16  = 0;
+var g_copper_sword_id:    u16  = 0;
+var g_netherite_sword_id: u16  = 0;
+
+fn ensure_weapon_ids() {
+    if g_weapon_ids_init { return; }
+    g_shield_item_id = item::id_by_name("minecraft:shield");
+    g_golden_sword_id = item::id_by_name("minecraft:golden_sword");
+    g_copper_sword_id = item::id_by_name("minecraft:copper_sword");
+    g_netherite_sword_id = item::id_by_name("minecraft:netherite_sword");
+    g_weapon_ids_init = true;
+}
+
 // Reports whether item_id is any vanilla sword (excludes trident and mace).
 fn is_sword_item(item_id: u16) -> bool {
     if item_id == item::ITEM_AIR { return false; }
@@ -18,10 +34,10 @@ fn is_sword_item(item_id: u16) -> bool {
         || item_id == item::ITEM_DIAMOND_SWORD {
         return true;
     }
-    let pr = item::props(item_id);
-    return pr.name == "minecraft:golden_sword"
-        || pr.name == "minecraft:copper_sword"
-        || pr.name == "minecraft:netherite_sword";
+    ensure_weapon_ids();
+    return (g_golden_sword_id != item::ITEM_AIR && item_id == g_golden_sword_id)
+        || (g_copper_sword_id != item::ITEM_AIR && item_id == g_copper_sword_id)
+        || (g_netherite_sword_id != item::ITEM_AIR && item_id == g_netherite_sword_id);
 }
 
 // Exact Bedrock Edition melee weapon damage (total attack damage including 1.0 fist).
@@ -61,6 +77,12 @@ fn bedrock_weapon_damage(item_name: const u8[:]) -> f64 {
     if name == "iron_hoe" { return 4.0; }
     if name == "diamond_hoe" { return 5.0; }
     if name == "netherite_hoe" { return 6.0; }
+    // Spears
+    if name == "wooden_spear" || name == "golden_spear" { return 1.0; }
+    if name == "stone_spear" || name == "copper_spear" { return 2.0; }
+    if name == "iron_spear" { return 3.0; }
+    if name == "diamond_spear" { return 4.0; }
+    if name == "netherite_spear" { return 5.0; }
     // Special weapons
     if name == "trident" { return 9.0; }
     if name == "mace" { return 6.0; }
@@ -70,21 +92,26 @@ fn bedrock_weapon_damage(item_name: const u8[:]) -> f64 {
 // Vanilla Java 1.9+ / 26.3 sword attack damage (total melee damage including 1.0 base fist), or 1.0 for non-swords.
 // Uses Bedrock Edition sword damages when g_bedrock_mechanics is enabled.
 fn sword_damage(item_id: u16) -> f64 {
+    if item_id == item::ITEM_AIR { return 1.0; }
     if g_bedrock_mechanics {
-        if !is_sword_item(item_id) { return 1.0; }
-        return bedrock_weapon_damage(item::props(item_id).name);
+        if item_id == item::ITEM_WOODEN_SWORD { return 5.0; }
+        if item_id == item::ITEM_STONE_SWORD { return 6.0; }
+        if item_id == item::ITEM_IRON_SWORD { return 7.0; }
+        if item_id == item::ITEM_DIAMOND_SWORD { return 8.0; }
+        ensure_weapon_ids();
+        if g_golden_sword_id != item::ITEM_AIR && item_id == g_golden_sword_id { return 5.0; }
+        if g_copper_sword_id != item::ITEM_AIR && item_id == g_copper_sword_id { return 6.0; }
+        if g_netherite_sword_id != item::ITEM_AIR && item_id == g_netherite_sword_id { return 9.0; }
+        return 1.0;
     }
     if item_id == item::ITEM_WOODEN_SWORD { return 4.0; }
     if item_id == item::ITEM_STONE_SWORD { return 5.0; }
     if item_id == item::ITEM_IRON_SWORD { return 6.0; }
     if item_id == item::ITEM_DIAMOND_SWORD { return 7.0; }
-    if is_sword_item(item_id) {
-        let pr = item::props(item_id);
-        if pr.name == "minecraft:golden_sword" { return 4.0; }
-        if pr.name == "minecraft:copper_sword" { return 5.0; }
-        if pr.name == "minecraft:netherite_sword" { return 8.0; }
-        return if pr.attack_damage > 1.0 { pr.attack_damage } else { 1.0 };
-    }
+    ensure_weapon_ids();
+    if g_golden_sword_id != item::ITEM_AIR && item_id == g_golden_sword_id { return 4.0; }
+    if g_copper_sword_id != item::ITEM_AIR && item_id == g_copper_sword_id { return 5.0; }
+    if g_netherite_sword_id != item::ITEM_AIR && item_id == g_netherite_sword_id { return 8.0; }
     return 1.0;
 }
 
@@ -106,8 +133,8 @@ fn weapon_damage(item_id: u16) -> f64 {
 // Reports whether item_id is a vanilla shield.
 fn is_shield_item(item_id: u16) -> bool {
     if item_id == item::ITEM_AIR { return false; }
-    let sid = item::id_by_name("minecraft:shield");
-    return sid != item::ITEM_AIR && item_id == sid;
+    ensure_weapon_ids();
+    return g_shield_item_id != item::ITEM_AIR && item_id == g_shield_item_id;
 }
 
 // Reports whether an attacking weapon is an axe (which disables shields on block).

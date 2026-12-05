@@ -18,6 +18,131 @@ import entity.mob.golem;
 import entity.mob.hostile_a;
 import entity.mob.hostile_b;
 
+const GOAL_CACHE_MASK:        i64 = 255;
+const BREED_SEARCH_RANGE:     f64 = 8.0;
+const FOLLOW_PARENT_RANGE:    f64 = 8.0;
+const FOLLOW_PARENT_RANGE_SQ: f64 = 64.0;
+const FOLLOW_PARENT_STOP_SQ:  f64 = 9.0;
+
+var g_breed_owner_id:  i32[256] = [-1; 256];
+var g_breed_mate_id:   i32[256] = [-1; 256];
+var g_breed_mate_idx:  i64[256] = [-1; 256];
+var g_parent_owner_id: i32[256] = [-1; 256];
+var g_parent_mob_id:   i32[256] = [-1; 256];
+var g_parent_mob_idx:  i64[256] = [-1; 256];
+
+fn clear_breed_cache_for(eid: i32) {
+    let slot = eid & GOAL_CACHE_MASK;
+    if g_breed_owner_id[slot] == eid {
+        g_breed_mate_id[slot] = -1;
+        g_breed_mate_idx[slot] = -1;
+    }
+}
+
+fn find_breed_mate_idx(s: Store&, idx: i64, m: MobEntity&) -> i64, f64 {
+    let slot = m.entity_id & GOAL_CACHE_MASK;
+    let sp = m.species;
+    let mx = m.x;
+    let my = m.y;
+    let mz = m.z;
+    let mdim = m.dim;
+    if g_breed_owner_id[slot] == m.entity_id && g_breed_mate_id[slot] >= 0 {
+        let ci = g_breed_mate_idx[slot];
+        if ci >= 0 && ci < s.mobs.len && ci != idx {
+            let cm .= s.mobs[ci];
+            if cm.entity_id == g_breed_mate_id[slot] && cm.alive && cm.love_ticks > 0 && !cm.baby && cm.species == sp && cm.dim == mdim {
+                let mdx = cm.x - mx;
+                let mdz = cm.z - mz;
+                if mdx <= BREED_SEARCH_RANGE && mdx >= -BREED_SEARCH_RANGE && mdz <= BREED_SEARCH_RANGE && mdz >= -BREED_SEARCH_RANGE {
+                    let mdy = cm.y - my;
+                    if mdy <= BREED_SEARCH_RANGE && mdy >= -BREED_SEARCH_RANGE {
+                        let csq = mdx * mdx + mdy * mdy + mdz * mdz;
+                        if csq <= BREED_SEARCH_RANGE_SQ {
+                            return ci, csq;
+                        }
+                    }
+                }
+            }
+        }
+        g_breed_mate_id[slot] = -1;
+        g_breed_mate_idx[slot] = -1;
+    }
+    var mate_idx: i64 = -1;
+    var mate_sq = BREED_SEARCH_RANGE_SQ;
+    for mi in s.mobs.len {
+        if mi == idx { continue; }
+        let om .= s.mobs[mi];
+        if !om.alive || om.love_ticks <= 0 || om.baby || om.species != sp || om.dim != mdim { continue; }
+        let mdx = om.x - mx;
+        if mdx > BREED_SEARCH_RANGE || mdx < -BREED_SEARCH_RANGE { continue; }
+        let mdz = om.z - mz;
+        if mdz > BREED_SEARCH_RANGE || mdz < -BREED_SEARCH_RANGE { continue; }
+        let mdy = om.y - my;
+        if mdy > BREED_SEARCH_RANGE || mdy < -BREED_SEARCH_RANGE { continue; }
+        let msq = mdx * mdx + mdy * mdy + mdz * mdz;
+        if msq <= mate_sq {
+            mate_sq = msq;
+            mate_idx = mi;
+            if msq <= BREED_MATE_RANGE_SQ { break; }
+        }
+    }
+    if mate_idx >= 0 {
+        g_breed_owner_id[slot] = m.entity_id;
+        g_breed_mate_id[slot] = s.mobs[mate_idx].entity_id;
+        g_breed_mate_idx[slot] = mate_idx;
+    }
+    return mate_idx, mate_sq;
+}
+
+fn find_follow_parent_idx(s: Store&, idx: i64, m: MobEntity&) -> i64, f64 {
+    let slot = m.entity_id & GOAL_CACHE_MASK;
+    let sp = m.species;
+    let mx = m.x;
+    let mz = m.z;
+    let mdim = m.dim;
+    if g_parent_owner_id[slot] == m.entity_id && g_parent_mob_id[slot] >= 0 {
+        let ci = g_parent_mob_idx[slot];
+        if ci >= 0 && ci < s.mobs.len && ci != idx {
+            let cm .= s.mobs[ci];
+            if cm.entity_id == g_parent_mob_id[slot] && cm.alive && !cm.baby && cm.species == sp && cm.dim == mdim {
+                let pdx = cm.x - mx;
+                let pdz = cm.z - mz;
+                if pdx < FOLLOW_PARENT_RANGE && pdx > -FOLLOW_PARENT_RANGE && pdz < FOLLOW_PARENT_RANGE && pdz > -FOLLOW_PARENT_RANGE {
+                    let csq = pdx * pdx + pdz * pdz;
+                    if csq < FOLLOW_PARENT_RANGE_SQ && (csq <= FOLLOW_PARENT_STOP_SQ || ((idx + m.ai_tick) & 15) != 0) {
+                        return ci, csq;
+                    }
+                }
+            }
+        }
+        g_parent_mob_id[slot] = -1;
+        g_parent_mob_idx[slot] = -1;
+    }
+    var par_idx: i64 = -1;
+    var par_sq = FOLLOW_PARENT_RANGE_SQ;
+    for pi in s.mobs.len {
+        if pi == idx { continue; }
+        let pm .= s.mobs[pi];
+        if !pm.alive || pm.baby || pm.species != sp || pm.dim != mdim { continue; }
+        let pdx = pm.x - mx;
+        if pdx >= FOLLOW_PARENT_RANGE || pdx <= -FOLLOW_PARENT_RANGE { continue; }
+        let pdz = pm.z - mz;
+        if pdz >= FOLLOW_PARENT_RANGE || pdz <= -FOLLOW_PARENT_RANGE { continue; }
+        let psq = pdx * pdx + pdz * pdz;
+        if psq < par_sq {
+            par_sq = psq;
+            par_idx = pi;
+            if psq <= FOLLOW_PARENT_STOP_SQ { break; }
+        }
+    }
+    if par_idx >= 0 {
+        g_parent_owner_id[slot] = m.entity_id;
+        g_parent_mob_id[slot] = s.mobs[par_idx].entity_id;
+        g_parent_mob_idx[slot] = par_idx;
+    }
+    return par_idx, par_sq;
+}
+
 // --- GoalSelector Priority & Mutex Framework + Brain Memory Expiration ---
 
 fn goal_spec(kind: GoalKind) -> GoalSpec {
@@ -284,28 +409,14 @@ fn tick_mob_melee_and_passive_goals(
     }
 
     // Goal Priority 4: BreedGoal (two in-love adults of same species approach and spawn a baby)
-    if can_acquire_flags(m.active_flags, FLAG_MOVE | FLAG_LOOK) && m.love_ticks > 0 && !m.baby {
+    if m.love_ticks > 0 && !m.baby && can_acquire_flags(m.active_flags, FLAG_MOVE | FLAG_LOOK) {
         let breed_scan_due = m.ai_tick <= 4
             || m.ai_state == AIState.Follow
             || ((idx + m.ai_tick) & 3) == 0;
         if breed_scan_due {
-            var mate_idx: i64 = -1;
-            var mate_sq = BREED_SEARCH_RANGE_SQ;
-            let sp = m.species;
-            for mi in s.mobs.len {
-                let om .= s.mobs[mi];
-                if mi == idx || !om.alive || om.species != sp { continue; }
-                if om.baby || om.love_ticks <= 0 { continue; }
-                let mdx = om.x - m.x;
-                let mdy = om.y - m.y;
-                let mdz = om.z - m.z;
-                let msq = mdx * mdx + mdy * mdy + mdz * mdz;
-                if msq <= mate_sq {
-                    mate_sq = msq;
-                    mate_idx = mi;
-                }
-            }
+            let mate_idx, mate_sq = find_breed_mate_idx(s, idx, m);
             if mate_idx >= 0 && mate_idx < s.mobs.len && try_acquire_goal(m, GoalKind.Breed) {
+                let sp = m.species;
                 let mate .= s.mobs[mate_idx];
                 m.ai_state = AIState.Follow;
                 let mx = mate.x;
@@ -317,6 +428,8 @@ fn tick_mob_melee_and_passive_goals(
                     m.breed_cooldown = BREEDING_COOLDOWN_TICKS;
                     mate.love_ticks = 0;
                     mate.breed_cooldown = BREEDING_COOLDOWN_TICKS;
+                    clear_breed_cache_for(m.entity_id);
+                    clear_breed_cache_for(mate.entity_id);
                     let _ = spawn_with_options(s, sp, (m.x + mx) * 0.5, m.y, (m.z + mz) * 0.5, 0, true);
                 } else {
                     navigate_to_with_scratch(s, idx, def, w, mx, my, mz, def.wander_speed, astar_sc);
@@ -412,22 +525,9 @@ fn tick_mob_melee_and_passive_goals(
     }
 
     // Goal Priority 6b: Baby Animal FollowParentGoal (1:1 vanilla)
-    if can_acquire_flags(m.active_flags, FLAG_MOVE | FLAG_LOOK) && m.baby && !def.hostile && ((idx + m.ai_tick) & 3) == 0 {
-        var par_idx: i64 = -1;
-        var par_sq:  f64 = 64.0; // 8-block search radius
-        let sp = m.species;
-        for pi in s.mobs.len {
-            let pm .= s.mobs[pi];
-            if pi == idx || !pm.alive || pm.baby || pm.species != sp { continue; }
-            let pdx = pm.x - m.x;
-            let pdz = pm.z - m.z;
-            let psq = pdx * pdx + pdz * pdz;
-            if psq < par_sq {
-                par_sq = psq;
-                par_idx = pi;
-            }
-        }
-        if par_idx >= 0 && par_idx < s.mobs.len && par_sq > 9.0 && try_acquire_goal(m, GoalKind.FollowParent) {
+    if m.baby && !def.hostile && ((idx + m.ai_tick) & 3) == 0 && can_acquire_flags(m.active_flags, FLAG_MOVE | FLAG_LOOK) {
+        let par_idx, par_sq = find_follow_parent_idx(s, idx, m);
+        if par_idx >= 0 && par_idx < s.mobs.len && par_sq > FOLLOW_PARENT_STOP_SQ && try_acquire_goal(m, GoalKind.FollowParent) {
             let par .= s.mobs[par_idx];
             m.ai_state = AIState.Follow;
             look_at(m, def, par.x, par.y + def.eye_height, par.z, false);
