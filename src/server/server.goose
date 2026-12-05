@@ -32,6 +32,15 @@ import server.tui;
 import server.server_loop;
 import server.extension_host;
 
+// Reusable scratch buffers for server lifecycle, resource-pack URL setup, and loop logging.
+var _srv_dim_dir_buf:      u8[>..] = [];
+var _srv_loop_dim_dir_buf: u8[>..] = [];
+var _srv_level_path_buf:   u8[>..] = [];
+var _srv_sub_dir_buf:      u8[>..] = [];
+var _srv_pack_base_buf:    u8[>..] = [];
+var _srv_pack_host_buf:    u8[>..] = [];
+var _srv_log_buf:          u8[>..] = [];
+
 fn init_server(
     rt:    Runtime&,
     cfg:   config::Config,
@@ -47,21 +56,21 @@ fn init_server(
     var restored_daytime: i64 = -1;
     var restored_raining = false;
     var restored_thundering = false;
-    var dim_dir: u8[>..] = [];
-    format(dim_dir, cfg.world.directory, "/dimensions");
-    var level_path: u8[>..] = [];
-    format(level_path, dim_dir, "/level.json");
+    _srv_dim_dir_buf.clear();
+    format(_srv_dim_dir_buf, cfg.world.directory, "/dimensions");
+    _srv_level_path_buf.clear();
+    format(_srv_level_path_buf, _srv_dim_dir_buf, "/level.json");
     if cfg.world.persistence {
         let _ = make_dir(cfg.world.directory);
-        let _ = make_dir(dim_dir);
-        var region_dir: u8[>..] = [];
-        format(region_dir, dim_dir, "/region");
-        let _ = make_dir(region_dir);
-        var pdata_dir: u8[>..] = [];
-        format(pdata_dir, cfg.world.directory, "/playerdata");
-        let _ = make_dir(pdata_dir);
+        let _ = make_dir(_srv_dim_dir_buf);
+        _srv_sub_dir_buf.clear();
+        format(_srv_sub_dir_buf, _srv_dim_dir_buf, "/region");
+        let _ = make_dir(_srv_sub_dir_buf);
+        _srv_sub_dir_buf.clear();
+        format(_srv_sub_dir_buf, cfg.world.directory, "/playerdata");
+        let _ = make_dir(_srv_sub_dir_buf);
 
-        let meta, ok = persistence::load_level_meta(level_path);
+        let meta, ok = persistence::load_level_meta(_srv_level_path_buf);
         if ok {
             if seed == 0 && meta.seed != 0 { seed = meta.seed; }
             if meta.daytime > 0 { restored_daytime = meta.daytime; }
@@ -94,7 +103,7 @@ fn init_server(
             raining:    w.weather_state.phase != weather::Phase.Clear,
             thundering: w.weather_state.phase == weather::Phase.Thunder,
         };
-        let _ = persistence::save_level_meta(level_path, init_meta);
+        let _ = persistence::save_level_meta(_srv_level_path_buf, init_meta);
     }
 
     // 2. Initialize RBAC permissions, access lists (ops/whitelist), and anti-cheat engine
@@ -121,13 +130,13 @@ fn init_server(
         rt.cfg.world.spawn_y = terrain::SUPERFLAT_SPAWN_Y;
     }
 
-    var msg: u8[>..] = [];
+    _srv_log_buf.clear();
     if w.is_superflat {
-        format(msg, "World initialized (type=", cfg.world.world_type, ", seed=", w.seed, ")");
+        format(_srv_log_buf, "World initialized (type=", cfg.world.world_type, ", seed=", w.seed, ")");
     } else {
-        format(msg, "World initialized (type=", cfg.world.world_type, ", seed=", w.seed, ", worldgen=", terrain::worldgen_backend_name(), ")");
+        format(_srv_log_buf, "World initialized (type=", cfg.world.world_type, ", seed=", w.seed, ", worldgen=", terrain::worldgen_backend_name(), ")");
     }
-    logging::info("Server", msg);
+    logging::info("Server", _srv_log_buf);
     if ext_runtime_init(g_ext_runtime, cfg) {
         command::sync_extension_command_state(g_ext_runtime.manager, cfg);
         command::sync_extension_telemetry(g_ext_runtime.telemetry);
@@ -168,38 +177,38 @@ fn start_server(
     var ev = plugin::Event { kind: plugin::EventKind.ServerStart };
     let _ = plugin::dispatch(plugins, ev);
     let _ = plugin::dispatch(plugin::g_bus, ev);
-    var start_msg: u8[>..] = [];
+    _srv_log_buf.clear();
     if java_on && bedrock_on {
-        format(start_msg, "LivingWorld (Goose Edition) started — serverMode=", config::server_mode_name(rt.cfg.server_mode), " (Java + Bedrock cross-play active)");
+        format(_srv_log_buf, "LivingWorld (Goose Edition) started — serverMode=", config::server_mode_name(rt.cfg.server_mode), " (Java + Bedrock cross-play active)");
     } else if java_on {
-        format(start_msg, "LivingWorld (Goose Edition) started — serverMode=", config::server_mode_name(rt.cfg.server_mode), " (Java-only active)");
+        format(_srv_log_buf, "LivingWorld (Goose Edition) started — serverMode=", config::server_mode_name(rt.cfg.server_mode), " (Java-only active)");
     } else {
-        format(start_msg, "LivingWorld (Goose Edition) started — serverMode=", config::server_mode_name(rt.cfg.server_mode), " (Bedrock-only active)");
+        format(_srv_log_buf, "LivingWorld (Goose Edition) started — serverMode=", config::server_mode_name(rt.cfg.server_mode), " (Bedrock-only active)");
     }
-    logging::info("server", start_msg);
+    logging::info("server", _srv_log_buf);
     return true;
 }
 
 fn load_server_resource_packs(cfg: config::Config) {
     let settings = cfg.resource_packs;
-    var base: u8[>..] = [];
+    _srv_pack_base_buf.clear();
     if settings.java_base_url.len > 0 {
         var end = settings.java_base_url.len;
         while end > 0 && settings.java_base_url[end - 1] == '/' { end--; }
-        base.append(settings.java_base_url[..end]);
+        _srv_pack_base_buf.append(settings.java_base_url[..end]);
     } else {
-        var host: u8[>..] = [];
+        _srv_pack_host_buf.clear();
         if cfg.java.bind == "0.0.0.0" || cfg.java.bind == "::" || cfg.java.bind == "*" {
-            if !net::local_ipv4(host) { host.append("127.0.0.1"); }
+            if !net::local_ipv4(_srv_pack_host_buf) { _srv_pack_host_buf.append("127.0.0.1"); }
         } else {
-            host.append(cfg.java.bind);
+            _srv_pack_host_buf.append(cfg.java.bind);
         }
-        format(base, "http://", host, ":", settings.java_http_port);
+        format(_srv_pack_base_buf, "http://", _srv_pack_host_buf, ":", settings.java_http_port);
     }
     for entry in settings.entries {
-        resourcepack::prepare_local_pack(resourcepack::g_packs, entry, base);
+        resourcepack::prepare_local_pack(resourcepack::g_packs, entry, _srv_pack_base_buf);
     }
-    resourcepack::discover_local_packs(resourcepack::g_packs, settings, base, cfg.bedrock.resource_pack_path);
+    resourcepack::discover_local_packs(resourcepack::g_packs, settings, _srv_pack_base_buf, cfg.bedrock.resource_pack_path);
     let java_on = config::java_enabled(cfg);
     let bedrock_on = config::bedrock_enabled(cfg);
     if bedrock_on {
@@ -209,13 +218,13 @@ fn load_server_resource_packs(cfg: config::Config) {
     if java_on {
         for pack in resourcepack::g_packs.packs {
             if !pack.java_only || pack.data_len == 0 { continue; }
-            var message: u8[>..] = [];
+            _srv_log_buf.clear();
             if resourcepack::start_pack_http(cfg.java.bind, settings.java_http_port) {
-                format(message, "Java pack downloads available at ", base, "/resourcepacks/");
-                logging::info("resourcepack", message);
+                format(_srv_log_buf, "Java pack downloads available at ", _srv_pack_base_buf, "/resourcepacks/");
+                logging::info("resourcepack", _srv_log_buf);
             } else {
-                format(message, "Could not bind Java resource pack HTTP port ", settings.java_http_port);
-                logging::warn("resourcepack", message);
+                format(_srv_log_buf, "Could not bind Java resource pack HTTP port ", settings.java_http_port);
+                logging::warn("resourcepack", _srv_log_buf);
             }
             break;
         }
@@ -225,17 +234,18 @@ fn load_server_resource_packs(cfg: config::Config) {
 // Only non-quarantined external packs are eligible.
 fn load_server_bedrock_pack(cfg: config::BedrockConfig) {
     if cfg.resource_pack_path.len > 0 && cfg.resource_pack_path != resourcepack::COOLDOWN_PACK_PATH {
-        var msg:     u8[>..] = [];
+        _srv_log_buf.clear();
+        // Kept local so multi-MB one-time startup pack archive capacity is released immediately after registration.
         var archive: u8[>..] = [];
         if resourcepack::read_pack_archive(cfg.resource_pack_path, archive)
             && !resourcepack::is_reserved_cooldown_archive(archive)
             && resourcepack::register_native_bedrock_zip(resourcepack::g_packs, archive, cfg.resource_pack_subpack, false) {
-            format(msg, "Loaded Bedrock resource pack: ", cfg.resource_pack_path);
-            if cfg.resource_pack_subpack.len > 0 { format(msg, " (subpack ", cfg.resource_pack_subpack, ")"); }
-            logging::info("bedrock", msg);
+            format(_srv_log_buf, "Loaded Bedrock resource pack: ", cfg.resource_pack_path);
+            if cfg.resource_pack_subpack.len > 0 { format(_srv_log_buf, " (subpack ", cfg.resource_pack_subpack, ")"); }
+            logging::info("bedrock", _srv_log_buf);
         } else {
-            format(msg, "Could not load Bedrock resource pack: ", cfg.resource_pack_path);
-            logging::warn("bedrock", msg);
+            format(_srv_log_buf, "Could not load Bedrock resource pack: ", cfg.resource_pack_path);
+            logging::warn("bedrock", _srv_log_buf);
         }
         return;
     }
@@ -278,10 +288,10 @@ fn stop_server(
     world::shutdown_async_chunk_gen();
 
     if rt.cfg.world.persistence {
-        var dim_dir: u8[>..] = [];
-        format(dim_dir, rt.cfg.world.directory, "/dimensions");
+        _srv_dim_dir_buf.clear();
+        format(_srv_dim_dir_buf, rt.cfg.world.directory, "/dimensions");
         let _ = make_dir(rt.cfg.world.directory);
-        let _ = make_dir(dim_dir);
+        let _ = make_dir(_srv_dim_dir_buf);
         let saved = world::save_dirty_chunks(w);
         let meta = persistence::LevelMeta {
             seed:       w.seed,
@@ -289,12 +299,12 @@ fn stop_server(
             raining:    w.weather_state.phase != weather::Phase.Clear,
             thundering: w.weather_state.phase == weather::Phase.Thunder,
         };
-        var level_path: u8[>..] = [];
-        format(level_path, dim_dir, "/level.json");
-        let _ = persistence::save_level_meta(level_path, meta);
-        var msg: u8[>..] = [];
-        format(msg, "Shutdown complete (saved ", saved, " dirty chunks)");
-        logging::info("Server", msg);
+        _srv_level_path_buf.clear();
+        format(_srv_level_path_buf, _srv_dim_dir_buf, "/level.json");
+        let _ = persistence::save_level_meta(_srv_level_path_buf, meta);
+        _srv_log_buf.clear();
+        format(_srv_log_buf, "Shutdown complete (saved ", saved, " dirty chunks)");
+        logging::info("Server", _srv_log_buf);
     } else {
         logging::info("Server", "Shutdown complete");
     }
@@ -312,10 +322,10 @@ fn run_loop(
     plugins:    plugin::Bus&,
     max_ticks:  i64,
 ) -> bool {
-    var dim_dir: u8[>..] = [];
-    format(dim_dir, rt.cfg.world.directory, "/dimensions");
+    _srv_loop_dim_dir_buf.clear();
+    format(_srv_loop_dim_dir_buf, rt.cfg.world.directory, "/dimensions");
     if rt.cfg.world.persistence {
-        let _ = container::load_file(dim_dir, containers);
+        let _ = container::load_file(_srv_loop_dim_dir_buf, containers);
     }
     if !start_server(rt, java_srv, plugins) { return false; }
     var tui_st = tui::State {};
@@ -413,11 +423,11 @@ fn run_loop(
         let loop_elapsed_ns = loop_end_ns - loop_start_ns;
         if loop_end_ns >= next_stall_log_ns && loop_elapsed_ns >= step_ns + stall_threshold_ns {
             next_stall_log_ns = loop_end_ns + stall_log_interval_ns;
-            var msg: u8[>..] = [];
-            format(msg, "Slow server loop at tick ", rt.ticks_executed, " (", loop_elapsed_ns / ms_ns,
+            _srv_log_buf.clear();
+            format(_srv_log_buf, "Slow server loop at tick ", rt.ticks_executed, " (", loop_elapsed_ns / ms_ns,
                 " ms, tick work ", rt.last_tick_work_ns / ms_ns, " ms, console ", tui_ns / ms_ns,
                 " ms, between-tick network ", subtick_network_ns / ms_ns, " ms)");
-            logging::warn("Server", msg);
+            logging::warn("Server", _srv_log_buf);
         }
     }
     if tui_st.active {
@@ -426,7 +436,7 @@ fn run_loop(
     if rt.cfg.world.persistence {
         save_all_players(rt, players);
         if containers.dirty {
-            let _ = container::save_file(dim_dir, containers);
+            let _ = container::save_file(_srv_loop_dim_dir_buf, containers);
         }
     }
     stop_server(rt, w, java_srv, plugins);

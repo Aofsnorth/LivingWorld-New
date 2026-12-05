@@ -12,6 +12,13 @@ import os;
 import core.config.types;
 import core.config.parser;
 
+// Hoisted non-aliasing module-level scratch buffers for env/ops/config loading.
+var _env_val_buf:      u8[>..] = [];
+var _env_ops_raw_buf:  u8[>..] = [];
+var _env_yaml_buf:     u8[>..] = [];
+var _env_content_buf:  u8[>..] = [];
+var _env_ops_path_buf: u8[>..] = [];
+
 fn read_env_pair(primary: const u8[:], fallback_name: const u8[:], out: u8[>..]&) -> bool {
     if env(primary, out) && out.len > 0 { return true; }
     out.clear();
@@ -81,57 +88,57 @@ fn apply_env_kv(cfg: Config&, key: const u8[:], val: const u8[:]) -> bool {
 
 // Apply both LIVINGWORLD_* (1:1 Go parity) and LW_* environment variable overrides.
 fn apply_env_overrides(cfg: Config&) {
-    var b1: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_SERVER_NAME", "LW_SERVER_NAME", b1) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_SERVER_NAME", b1);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_SERVER_NAME", "LW_SERVER_NAME", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_SERVER_NAME", _env_val_buf);
     }
-    var b2: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_PLUGINS_DIR", "LW_PLUGINS_DIR", b2) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_PLUGINS_DIR", b2);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_PLUGINS_DIR", "LW_PLUGINS_DIR", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_PLUGINS_DIR", _env_val_buf);
     }
-    var b3: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_JAVA_PORT", "LW_JAVA_PORT", b3) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_JAVA_PORT", b3);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_JAVA_PORT", "LW_JAVA_PORT", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_JAVA_PORT", _env_val_buf);
     }
-    var b4: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_BEDROCK_PORT", "LW_BEDROCK_PORT", b4) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_BEDROCK_PORT", b4);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_BEDROCK_PORT", "LW_BEDROCK_PORT", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_BEDROCK_PORT", _env_val_buf);
     }
-    var b5: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_DEFAULT_GAMEMODE", "LW_DEFAULT_GAMEMODE", b5) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_DEFAULT_GAMEMODE", b5);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_DEFAULT_GAMEMODE", "LW_DEFAULT_GAMEMODE", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_DEFAULT_GAMEMODE", _env_val_buf);
     }
-    var b6: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_DIFFICULTY", "LW_DIFFICULTY", b6) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_DIFFICULTY", b6);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_DIFFICULTY", "LW_DIFFICULTY", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_DIFFICULTY", _env_val_buf);
     }
-    var b7: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_ONLINE_MODE", "LW_ONLINE_MODE", b7) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_ONLINE_MODE", b7);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_ONLINE_MODE", "LW_ONLINE_MODE", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_ONLINE_MODE", _env_val_buf);
     }
-    var b8: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_SKIN_MODE", "LW_SKIN_MODE", b8) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_SKIN_MODE", b8);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_SKIN_MODE", "LW_SKIN_MODE", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_SKIN_MODE", _env_val_buf);
     }
-    var b9: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_SPAWN_MODE", "LW_SPAWN_MODE", b9) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_SPAWN_MODE", b9);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_SPAWN_MODE", "LW_SPAWN_MODE", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_SPAWN_MODE", _env_val_buf);
     }
-    var b10: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_MINESKIN_API_KEY", "LW_MINESKIN_API_KEY", b10) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_MINESKIN_API_KEY", b10);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_MINESKIN_API_KEY", "LW_MINESKIN_API_KEY", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_MINESKIN_API_KEY", _env_val_buf);
     }
-    var b11: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_MECHANICS_MODE", "LW_MECHANICS_MODE", b11) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_MECHANICS_MODE", b11);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_MECHANICS_MODE", "LW_MECHANICS_MODE", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_MECHANICS_MODE", _env_val_buf);
     }
-    var b12: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_SERVER_MODE", "LW_SERVER_MODE", b12) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_SERVER_MODE", b12);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_SERVER_MODE", "LW_SERVER_MODE", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_SERVER_MODE", _env_val_buf);
     }
-    var b13: u8[>..] = [];
-    if read_env_pair("LIVINGWORLD_EXTENSIONS_ENABLED", "LW_EXTENSIONS_ENABLED", b13) {
-        let _ = apply_env_kv(cfg, "LIVINGWORLD_EXTENSIONS_ENABLED", b13);
+    _env_val_buf.clear();
+    if read_env_pair("LIVINGWORLD_EXTENSIONS_ENABLED", "LW_EXTENSIONS_ENABLED", _env_val_buf) {
+        let _ = apply_env_kv(cfg, "LIVINGWORLD_EXTENSIONS_ENABLED", _env_val_buf);
     }
 }
 
@@ -161,13 +168,13 @@ fn derive_ops_path(config_path: const u8[:], out: u8[>..]&) {
 }
 
 fn merge_ops_file(cfg: Config&, ops_path: const u8[:]) -> bool {
-    var raw: u8[>..] = [];
-    if !read_file(ops_path, raw) { return false; }
+    _env_ops_raw_buf.clear();
+    if !read_file(ops_path, _env_ops_raw_buf) { return false; }
     var pos: i64 = 0;
-    while pos < raw.len {
+    while pos < _env_ops_raw_buf.len {
         var end = pos;
-        while end < raw.len && raw[end] != '\n' { end++; }
-        let line = trim_ws(strip_comment(raw[pos..end]));
+        while end < _env_ops_raw_buf.len && _env_ops_raw_buf[end] != '\n' { end++; }
+        let line = trim_ws(strip_comment(_env_ops_raw_buf[pos..end]));
         if line.len > 0 { add_op(cfg, line); }
         pos = end + 1;
     }
@@ -277,25 +284,25 @@ fn default_yaml(out: u8[>..]&) {
 
 fn write_default_file(path: const u8[:]) -> bool {
     ensure_parent_dir(path);
-    var yaml: u8[>..] = [];
-    default_yaml(yaml);
-    return write_file_atomic(path, yaml);
+    _env_yaml_buf.clear();
+    default_yaml(_env_yaml_buf);
+    return write_file_atomic(path, _env_yaml_buf);
 }
 
 fn load_file(path: const u8[:]) -> Config, bool {
-    var content: u8[>..] = [];
-    if !read_file(path, content) {
+    _env_content_buf.clear();
+    if !read_file(path, _env_content_buf) {
         var def_cfg = default_config();
-        var ops_path: u8[>..] = [];
-        derive_ops_path(path, ops_path);
-        let _ = merge_ops_file(def_cfg, ops_path);
+        _env_ops_path_buf.clear();
+        derive_ops_path(path, _env_ops_path_buf);
+        let _ = merge_ops_file(def_cfg, _env_ops_path_buf);
         apply_env_overrides(def_cfg);
         return def_cfg, false;
     }
-    var cfg = parse_yaml(content);
-    var ops_path: u8[>..] = [];
-    derive_ops_path(path, ops_path);
-    let _ = merge_ops_file(cfg, ops_path);
+    var cfg = parse_yaml(_env_content_buf);
+    _env_ops_path_buf.clear();
+    derive_ops_path(path, _env_ops_path_buf);
+    let _ = merge_ops_file(cfg, _env_ops_path_buf);
     return cfg, true;
 }
 
