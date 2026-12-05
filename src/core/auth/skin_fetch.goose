@@ -47,6 +47,34 @@ root struct SkinFetchCache {
 
 var g_skin_fetch_cache: SkinFetchCache = SkinFetchCache {};
 
+// Hoisted non-aliasing module-level scratch buffers for transient HTTP/base64/PNG skin fetch work.
+// Note: `json::Node[>..]` parse node arrays stay local for Goose §5.1 alias safety.
+var g_sf_ely_pl:      u8[>..] = [];
+var g_sf_url:         u8[>..] = [];
+var g_sf_prof_url:    u8[>..] = [];
+var g_sf_resp:        u8[>..] = [];
+var g_sf_prof_resp:   u8[>..] = [];
+var g_sf_dec:         u8[>..] = [];
+var g_sf_tmp_id:      u8[>..] = [];
+var g_sf_tmp_name:    u8[>..] = [];
+var g_sf_tex_json:    u8[>..] = [];
+var g_sf_tdec:        u8[>..] = [];
+var g_sf_surl:        u8[>..] = [];
+var g_sf_curl:        u8[>..] = [];
+var g_sf_png_resp:    u8[>..] = [];
+var g_sf_unused_cape: u8[>..] = [];
+var g_sf_async_url:   u8[>..] = [];
+var g_sf_async_purl:  u8[>..] = [];
+var g_sf_async_resp:  u8[>..] = [];
+var g_sf_async_dec:   u8[>..] = [];
+var g_sf_async_tv:    u8[>..] = [];
+var g_sf_async_ts:    u8[>..] = [];
+var g_sf_async_tjson: u8[>..] = [];
+var g_sf_async_tdc:   u8[>..] = [];
+var g_sf_async_su:    u8[>..] = [];
+var g_sf_async_cu:    u8[>..] = [];
+var g_sf_async_rgba:  u8[>..] = [];
+
 fn ascii_eq_ignore_case(a: const u8[:], b: const u8[:]) -> bool {
     if a.len != b.len { return false; }
     for i in a.len {
@@ -124,12 +152,12 @@ fn extract_skin_cape_urls(root: json::Node?, out_skin: u8[>..]&, out_cape: u8[>.
 }
 
 fn encode_ely_tex_val(skin_url: const u8[:], cape_url: const u8[:], slim: bool, out_tex_val: u8[>..]&) {
-    var pl: u8[>..] = [];
-    if slim { format(pl, "{\"textures\":{\"SKIN\":{\"url\":\"", skin_url, "\",\"metadata\":{\"model\":\"slim\"}}"); }
-    else { format(pl, "{\"textures\":{\"SKIN\":{\"url\":\"", skin_url, "\"}}"); }
-    if cape_url.len > 0 { format(pl, ",\"CAPE\":{\"url\":\"", cape_url, "\"}"); }
-    pl.append("}}");
-    base64_std_encode(pl, true, out_tex_val);
+    g_sf_ely_pl.clear();
+    if slim { format(g_sf_ely_pl, "{\"textures\":{\"SKIN\":{\"url\":\"", skin_url, "\",\"metadata\":{\"model\":\"slim\"}}"); }
+    else { format(g_sf_ely_pl, "{\"textures\":{\"SKIN\":{\"url\":\"", skin_url, "\"}}"); }
+    if cape_url.len > 0 { format(g_sf_ely_pl, ",\"CAPE\":{\"url\":\"", cape_url, "\"}"); }
+    g_sf_ely_pl.append("}}");
+    base64_std_encode(g_sf_ely_pl, true, out_tex_val);
 }
 
 // Fetch a player's signed Mojang textures property (for Java) and decoded RGBA skin + cape (for Bedrock) by username.
@@ -144,61 +172,61 @@ fn fetch_mojang_skin_and_cape_by_username(
     if !is_valid_mc_username(username) { return 0, 0, false, 0, 0, false; }
 
     // 1. Resolve username -> Mojang UUID
-    var id_url: u8[>..] = [];
-    format(id_url, "https://api.mojang.com/users/profiles/minecraft/", username);
-    var id_resp: u8[>..] = [];
-    if net::http_get(id_url, "", SKIN_HTTP_TIMEOUT_MS, id_resp) != HTTP_STATUS_OK || id_resp.len < MIN_JSON_OBJ_LEN {
+    g_sf_url.clear();
+    format(g_sf_url, "https://api.mojang.com/users/profiles/minecraft/", username);
+    g_sf_resp.clear();
+    if net::http_get(g_sf_url, "", SKIN_HTTP_TIMEOUT_MS, g_sf_resp) != HTTP_STATUS_OK || g_sf_resp.len < MIN_JSON_OBJ_LEN {
         return 0, 0, false, 0, 0, false;
     }
     var id_doc: json::Node[>..] = [];
-    var id_dec: u8[>..]         = [];
-    let id_root, _ = json::parse(id_resp, id_doc, id_dec);
+    g_sf_dec.clear();
+    g_sf_prof_url.clear();
+    let id_root, _ = json::parse(g_sf_resp, id_doc, g_sf_dec);
     guard id_root else { return 0, 0, false, 0, 0, false; }
     let mojang_id, ok_mid = json::as_string(json::member(id_root, "id"));
     if !ok_mid || mojang_id.len < MOJANG_UUID_HEX_LEN { return 0, 0, false, 0, 0, false; }
 
     // 2. Fetch signed profile properties from sessionserver
-    var prof_url: u8[>..] = [];
-    format(prof_url, "https://sessionserver.mojang.com/session/minecraft/profile/", mojang_id, "?unsigned=false");
-    var prof_resp: u8[>..] = [];
-    if net::http_get(prof_url, "", SKIN_HTTP_TIMEOUT_MS, prof_resp) != HTTP_STATUS_OK || prof_resp.len < MIN_PROFILE_JSON_LEN {
+    format(g_sf_prof_url, "https://sessionserver.mojang.com/session/minecraft/profile/", mojang_id, "?unsigned=false");
+    g_sf_prof_resp.clear();
+    if net::http_get(g_sf_prof_url, "", SKIN_HTTP_TIMEOUT_MS, g_sf_prof_resp) != HTTP_STATUS_OK || g_sf_prof_resp.len < MIN_PROFILE_JSON_LEN {
         return 0, 0, false, 0, 0, false;
     }
-    var tmp_id:   u8[>..] = [];
-    var tmp_name: u8[>..] = [];
-    if !parse_mojang_has_joined_json(prof_resp, tmp_id, tmp_name, out_tex_val, out_tex_sig) || out_tex_val.len == 0 {
+    g_sf_tmp_id.clear();
+    g_sf_tmp_name.clear();
+    if !parse_mojang_has_joined_json(g_sf_prof_resp, g_sf_tmp_id, g_sf_tmp_name, out_tex_val, out_tex_sig) || out_tex_val.len == 0 {
         return 0, 0, false, 0, 0, false;
     }
 
     // 3. Base64-decode textures JSON to extract skin + cape PNG URLs and slim/wide model
-    var tex_json: u8[>..] = [];
-    if !base64url_decode(out_tex_val, tex_json) || tex_json.len < MIN_JSON_OBJ_LEN {
+    g_sf_tex_json.clear();
+    if !base64url_decode(out_tex_val, g_sf_tex_json) || g_sf_tex_json.len < MIN_JSON_OBJ_LEN {
         return 0, 0, false, 0, 0, true;
     }
     var tdoc: json::Node[>..] = [];
-    var tdec: u8[>..]         = [];
-    let troot, _ = json::parse(tex_json, tdoc, tdec);
+    g_sf_tdec.clear();
+    let troot, _ = json::parse(g_sf_tex_json, tdoc, g_sf_tdec);
     guard troot else { return 0, 0, false, 0, 0, true; }
     let textures_obj = json::member(troot, "textures");
     guard textures_obj else { return 0, 0, false, 0, 0, true; }
 
-    var surl: u8[>..] = []; var curl: u8[>..] = [];
-    let is_slim = extract_skin_cape_urls(textures_obj, surl, curl);
+    g_sf_surl.clear(); g_sf_curl.clear();
+    let is_slim = extract_skin_cape_urls(textures_obj, g_sf_surl, g_sf_curl);
     var sw: u32 = 0; var sh: u32 = 0; var cw: u32 = 0; var ch: u32 = 0;
-    if surl.len > 0 {
-        var png_resp: u8[>..] = [];
-        if net::http_get(surl, "", SKIN_HTTP_TIMEOUT_MS, png_resp) == HTTP_STATUS_OK { sw, sh = decode_png_dims(png_resp, out_skin_rgba); }
+    if g_sf_surl.len > 0 {
+        g_sf_png_resp.clear();
+        if net::http_get(g_sf_surl, "", SKIN_HTTP_TIMEOUT_MS, g_sf_png_resp) == HTTP_STATUS_OK { sw, sh = decode_png_dims(g_sf_png_resp, out_skin_rgba); }
     }
-    if curl.len > 0 {
-        var cape_png: u8[>..] = [];
-        if net::http_get(curl, "", SKIN_HTTP_TIMEOUT_MS, cape_png) == HTTP_STATUS_OK { cw, ch = decode_png_dims(cape_png, out_cape_rgba); }
+    if g_sf_curl.len > 0 {
+        g_sf_png_resp.clear();
+        if net::http_get(g_sf_curl, "", SKIN_HTTP_TIMEOUT_MS, g_sf_png_resp) == HTTP_STATUS_OK { cw, ch = decode_png_dims(g_sf_png_resp, out_cape_rgba); }
     }
     return sw, sh, is_slim, cw, ch, true;
 }
 
 fn fetch_mojang_skin_by_username(username: const u8[:], out_tex_val: u8[>..]&, out_tex_sig: u8[>..]&, out_skin_rgba: u8[>..]&) -> u32, u32, bool, bool {
-    var uc: u8[>..] = [];
-    let sw, sh, slim, _, _, ok = fetch_mojang_skin_and_cape_by_username(username, out_tex_val, out_tex_sig, out_skin_rgba, uc);
+    g_sf_unused_cape.clear();
+    let sw, sh, slim, _, _, ok = fetch_mojang_skin_and_cape_by_username(username, out_tex_val, out_tex_sig, out_skin_rgba, g_sf_unused_cape);
     return sw, sh, slim, ok;
 }
 
@@ -208,29 +236,30 @@ fn fetch_elyby_skin_and_cape_by_username(
 ) -> u32, u32, bool, u32, u32, bool {
     let _ = out_tex_sig;
     if !is_valid_mc_username(username) { return 0, 0, false, 0, 0, false; }
-    var url:  u8[>..] = []; format(url, "http://skinsystem.ely.by/textures/", username);
-    var resp: u8[>..] = [];
-    if net::http_get(url, "", SKIN_HTTP_TIMEOUT_MS, resp) != HTTP_STATUS_OK || resp.len < MIN_JSON_OBJ_LEN { return 0, 0, false, 0, 0, false; }
-    var doc: json::Node[>..] = []; var dec: u8[>..] = [];
-    let root, _ = json::parse(resp, doc, dec);
+    g_sf_url.clear(); format(g_sf_url, "http://skinsystem.ely.by/textures/", username);
+    g_sf_resp.clear();
+    if net::http_get(g_sf_url, "", SKIN_HTTP_TIMEOUT_MS, g_sf_resp) != HTTP_STATUS_OK || g_sf_resp.len < MIN_JSON_OBJ_LEN { return 0, 0, false, 0, 0, false; }
+    var doc: json::Node[>..] = [];
+    g_sf_dec.clear();
+    let root, _ = json::parse(g_sf_resp, doc, g_sf_dec);
     guard root else { return 0, 0, false, 0, 0, false; }
-    var surl: u8[>..] = []; var curl: u8[>..] = [];
-    let is_slim = extract_skin_cape_urls(root, surl, curl);
-    if surl.len == 0 { return 0, 0, false, 0, 0, false; }
-    encode_ely_tex_val(surl, curl, is_slim, out_tex_val);
-    var sw:       u32     = 0; var sh: u32 = 0; var cw: u32 = 0; var ch: u32 = 0;
-    var png_resp: u8[>..] = [];
-    if net::http_get(surl, "", SKIN_HTTP_TIMEOUT_MS, png_resp) == HTTP_STATUS_OK { sw, sh = decode_png_dims(png_resp, out_skin_rgba); }
-    if curl.len > 0 {
-        var cape_png: u8[>..] = [];
-        if net::http_get(curl, "", SKIN_HTTP_TIMEOUT_MS, cape_png) == HTTP_STATUS_OK { cw, ch = decode_png_dims(cape_png, out_cape_rgba); }
+    g_sf_surl.clear(); g_sf_curl.clear();
+    let is_slim = extract_skin_cape_urls(root, g_sf_surl, g_sf_curl);
+    if g_sf_surl.len == 0 { return 0, 0, false, 0, 0, false; }
+    encode_ely_tex_val(g_sf_surl, g_sf_curl, is_slim, out_tex_val);
+    var sw: u32 = 0; var sh: u32 = 0; var cw: u32 = 0; var ch: u32 = 0;
+    g_sf_png_resp.clear();
+    if net::http_get(g_sf_surl, "", SKIN_HTTP_TIMEOUT_MS, g_sf_png_resp) == HTTP_STATUS_OK { sw, sh = decode_png_dims(g_sf_png_resp, out_skin_rgba); }
+    if g_sf_curl.len > 0 {
+        g_sf_png_resp.clear();
+        if net::http_get(g_sf_curl, "", SKIN_HTTP_TIMEOUT_MS, g_sf_png_resp) == HTTP_STATUS_OK { cw, ch = decode_png_dims(g_sf_png_resp, out_cape_rgba); }
     }
     return sw, sh, is_slim, cw, ch, true;
 }
 
 fn fetch_elyby_skin_by_username(username: const u8[:], out_tex_val: u8[>..]&, out_tex_sig: u8[>..]&, out_skin_rgba: u8[>..]&) -> u32, u32, bool, bool {
-    var uc: u8[>..] = [];
-    let sw, sh, slim, _, _, ok = fetch_elyby_skin_and_cape_by_username(username, out_tex_val, out_tex_sig, out_skin_rgba, uc);
+    g_sf_unused_cape.clear();
+    let sw, sh, slim, _, _, ok = fetch_elyby_skin_and_cape_by_username(username, out_tex_val, out_tex_sig, out_skin_rgba, g_sf_unused_cape);
     return sw, sh, slim, ok;
 }
 
@@ -273,8 +302,8 @@ fn fetch_skin_and_cape_by_source(
 }
 
 fn fetch_skin_by_source(source: const u8[:], username: const u8[:], out_tex_val: u8[>..]&, out_tex_sig: u8[>..]&, out_skin_rgba: u8[>..]&) -> u32, u32, bool, bool {
-    var uc: u8[>..] = [];
-    let sw, sh, slim, _, _, ok = fetch_skin_and_cape_by_source(source, username, out_tex_val, out_tex_sig, out_skin_rgba, uc);
+    g_sf_unused_cape.clear();
+    let sw, sh, slim, _, _, ok = fetch_skin_and_cape_by_source(source, username, out_tex_val, out_tex_sig, out_skin_rgba, g_sf_unused_cape);
     return sw, sh, slim, ok;
 }
 
@@ -310,9 +339,9 @@ root struct SkinAsyncPool { jobs: SkinAsyncJob[>..] = [] }
 var g_skin_async_pool: SkinAsyncPool = SkinAsyncPool {};
 
 fn async_start_ely(j: SkinAsyncJob&) -> bool {
-    var url: u8[>..] = [];
-    format(url, "http://skinsystem.ely.by/textures/", j.username);
-    j.http_id = net::http_async_start("GET", url, "", "", SKIN_HTTP_TIMEOUT_MS);
+    g_sf_async_url.clear();
+    format(g_sf_async_url, "http://skinsystem.ely.by/textures/", j.username);
+    j.http_id = net::http_async_start("GET", g_sf_async_url, "", "", SKIN_HTTP_TIMEOUT_MS);
     j.try_ely = false;
     j.stage = if j.http_id > 0 { SKIN_JOB_ELY_JSON } else { SKIN_JOB_IDLE };
     return j.stage != SKIN_JOB_IDLE;
@@ -348,9 +377,9 @@ fn prefetch_skin_async_start(source: const u8[:], username: const u8[:]) -> bool
     for i in username.len { j.username.push(username[i]); }
     if source == "ely" || source == "elyby" || source == "ely.by" { return async_start_ely(j); }
     j.try_ely = source != "mojang";
-    var url: u8[>..] = [];
-    format(url, "https://api.mojang.com/users/profiles/minecraft/", username);
-    j.http_id = net::http_async_start("GET", url, "", "", SKIN_HTTP_TIMEOUT_MS);
+    g_sf_async_url.clear();
+    format(g_sf_async_url, "https://api.mojang.com/users/profiles/minecraft/", username);
+    j.http_id = net::http_async_start("GET", g_sf_async_url, "", "", SKIN_HTTP_TIMEOUT_MS);
     j.stage = if j.http_id > 0 { SKIN_JOB_MOJANG_ID } else { SKIN_JOB_IDLE };
     return j.stage != SKIN_JOB_IDLE;
 }
@@ -360,20 +389,21 @@ fn poll_skin_async_jobs() -> i32 {
     for i in g_skin_async_pool.jobs.len {
         let j .= g_skin_async_pool.jobs[i];
         if j.stage == SKIN_JOB_IDLE { continue; }
-        var resp: u8[>..] = [];
-        let st = net::http_async_poll(j.http_id, resp);
+        g_sf_async_resp.clear();
+        let st = net::http_async_poll(j.http_id, g_sf_async_resp);
         if st == net::HTTP_ASYNC_PENDING { continue; }
         if j.stage == SKIN_JOB_MOJANG_ID {
             var ok_id = false;
-            if st == HTTP_STATUS_OK && resp.len >= MIN_JSON_OBJ_LEN {
-                var doc: json::Node[>..] = []; var dec: u8[>..] = [];
-                let root, _ = json::parse(resp, doc, dec);
+            if st == HTTP_STATUS_OK && g_sf_async_resp.len >= MIN_JSON_OBJ_LEN {
+                var doc: json::Node[>..] = [];
+                g_sf_async_dec.clear();
+                g_sf_async_purl.clear();
+                let root, _ = json::parse(g_sf_async_resp, doc, g_sf_async_dec);
                 if root {
                     let mid, okm = json::as_string(json::member(root, "id"));
                     if okm && mid.len >= MOJANG_UUID_HEX_LEN {
-                        var purl: u8[>..] = [];
-                        format(purl, "https://sessionserver.mojang.com/session/minecraft/profile/", mid, "?unsigned=false");
-                        j.http_id = net::http_async_start("GET", purl, "", "", SKIN_HTTP_TIMEOUT_MS);
+                        format(g_sf_async_purl, "https://sessionserver.mojang.com/session/minecraft/profile/", mid, "?unsigned=false");
+                        j.http_id = net::http_async_start("GET", g_sf_async_purl, "", "", SKIN_HTTP_TIMEOUT_MS);
                         if j.http_id > 0 { j.stage = SKIN_JOB_MOJANG_PR; ok_id = true; }
                     }
                 }
@@ -381,23 +411,25 @@ fn poll_skin_async_jobs() -> i32 {
             if !ok_id { if !j.try_ely || !async_start_ely(j) { j.stage = SKIN_JOB_IDLE; } }
         } else if j.stage == SKIN_JOB_MOJANG_PR {
             var ok_pr = false;
-            if st == HTTP_STATUS_OK && resp.len >= MIN_PROFILE_JSON_LEN {
-                var tid: u8[>..] = []; var tnm: u8[>..] = []; var tv: u8[>..] = []; var ts: u8[>..] = [];
-                if parse_mojang_has_joined_json(resp, tid, tnm, tv, ts) && tv.len > 0 && tv.len <= MAX_TEX_PROP_LEN && ts.len <= MAX_TEX_PROP_LEN {
+            if st == HTTP_STATUS_OK && g_sf_async_resp.len >= MIN_PROFILE_JSON_LEN {
+                g_sf_tmp_id.clear(); g_sf_tmp_name.clear(); g_sf_async_tv.clear(); g_sf_async_ts.clear();
+                if parse_mojang_has_joined_json(g_sf_async_resp, g_sf_tmp_id, g_sf_tmp_name, g_sf_async_tv, g_sf_async_ts)
+                    && g_sf_async_tv.len > 0 && g_sf_async_tv.len <= MAX_TEX_PROP_LEN && g_sf_async_ts.len <= MAX_TEX_PROP_LEN {
                     ok_pr = true;
-                    for k in tv.len { j.tex_val.push(tv[k]); }
-                    for k in ts.len { j.tex_sig.push(ts[k]); }
-                    var tjson: u8[>..] = [];
-                    if base64url_decode(tv, tjson) && tjson.len >= MIN_JSON_OBJ_LEN {
-                        var td: json::Node[>..] = []; var tdc: u8[>..] = [];
-                        let tr, _ = json::parse(tjson, td, tdc);
+                    for k in g_sf_async_tv.len { j.tex_val.push(g_sf_async_tv[k]); }
+                    for k in g_sf_async_ts.len { j.tex_sig.push(g_sf_async_ts[k]); }
+                    g_sf_async_tjson.clear();
+                    if base64url_decode(g_sf_async_tv, g_sf_async_tjson) && g_sf_async_tjson.len >= MIN_JSON_OBJ_LEN {
+                        var td: json::Node[>..] = [];
+                        g_sf_async_tdc.clear();
+                        let tr, _ = json::parse(g_sf_async_tjson, td, g_sf_async_tdc);
                         if tr {
                             let to = json::member(tr, "textures");
                             if to {
-                                var su: u8[>..] = []; var cu: u8[>..] = [];
-                                j.is_slim = extract_skin_cape_urls(to, su, cu);
-                                if su.len <= 256 { for k in su.len { j.skin_url.push(su[k]); } }
-                                if cu.len <= 256 { for k in cu.len { j.cape_url.push(cu[k]); } }
+                                g_sf_async_su.clear(); g_sf_async_cu.clear();
+                                j.is_slim = extract_skin_cape_urls(to, g_sf_async_su, g_sf_async_cu);
+                                if g_sf_async_su.len <= 256 { for k in g_sf_async_su.len { j.skin_url.push(g_sf_async_su[k]); } }
+                                if g_sf_async_cu.len <= 256 { for k in g_sf_async_cu.len { j.cape_url.push(g_sf_async_cu[k]); } }
                             }
                         }
                     }
@@ -410,17 +442,18 @@ fn poll_skin_async_jobs() -> i32 {
             if !ok_pr { if !j.try_ely || !async_start_ely(j) { j.stage = SKIN_JOB_IDLE; } }
         } else if j.stage == SKIN_JOB_ELY_JSON {
             var ok_ely = false;
-            if st == HTTP_STATUS_OK && resp.len >= MIN_JSON_OBJ_LEN {
-                var ed: json::Node[>..] = []; var edc: u8[>..] = [];
-                let er, _ = json::parse(resp, ed, edc);
+            if st == HTTP_STATUS_OK && g_sf_async_resp.len >= MIN_JSON_OBJ_LEN {
+                var ed: json::Node[>..] = [];
+                g_sf_async_dec.clear();
+                let er, _ = json::parse(g_sf_async_resp, ed, g_sf_async_dec);
                 if er {
-                    var su: u8[>..] = []; var cu: u8[>..] = [];
-                    j.is_slim = extract_skin_cape_urls(er, su, cu);
-                    if su.len > 0 && su.len <= 256 {
-                        for k in su.len { j.skin_url.push(su[k]); }
-                        if cu.len <= 256 { for k in cu.len { j.cape_url.push(cu[k]); } }
-                        var tv: u8[>..] = []; encode_ely_tex_val(j.skin_url, j.cape_url, j.is_slim, tv);
-                        if tv.len <= MAX_TEX_PROP_LEN { for k in tv.len { j.tex_val.push(tv[k]); } }
+                    g_sf_async_su.clear(); g_sf_async_cu.clear();
+                    j.is_slim = extract_skin_cape_urls(er, g_sf_async_su, g_sf_async_cu);
+                    if g_sf_async_su.len > 0 && g_sf_async_su.len <= 256 {
+                        for k in g_sf_async_su.len { j.skin_url.push(g_sf_async_su[k]); }
+                        if g_sf_async_cu.len <= 256 { for k in g_sf_async_cu.len { j.cape_url.push(g_sf_async_cu[k]); } }
+                        g_sf_async_tv.clear(); encode_ely_tex_val(j.skin_url, j.cape_url, j.is_slim, g_sf_async_tv);
+                        if g_sf_async_tv.len <= MAX_TEX_PROP_LEN { for k in g_sf_async_tv.len { j.tex_val.push(g_sf_async_tv[k]); } }
                         j.http_id = net::http_async_start("GET", j.skin_url, "", "", SKIN_HTTP_TIMEOUT_MS);
                         if j.http_id > 0 { j.stage = SKIN_JOB_SKIN_PNG; ok_ely = true; }
                     }
@@ -429,10 +462,10 @@ fn poll_skin_async_jobs() -> i32 {
             if !ok_ely { j.stage = SKIN_JOB_IDLE; }
         } else if j.stage == SKIN_JOB_SKIN_PNG {
             if st == HTTP_STATUS_OK {
-                var rgba: u8[>..] = [];
-                let sw, sh = decode_png_dims(resp, rgba);
-                if sw > 0 && sh > 0 && rgba.len <= MAX_SKIN_RGBA_LEN {
-                    for k in rgba.len { j.skin_rgba.push(rgba[k]); }
+                g_sf_async_rgba.clear();
+                let sw, sh = decode_png_dims(g_sf_async_resp, g_sf_async_rgba);
+                if sw > 0 && sh > 0 && g_sf_async_rgba.len <= MAX_SKIN_RGBA_LEN {
+                    for k in g_sf_async_rgba.len { j.skin_rgba.push(g_sf_async_rgba[k]); }
                     j.skin_width = sw; j.skin_height = sh;
                 }
             }
@@ -443,10 +476,10 @@ fn poll_skin_async_jobs() -> i32 {
             async_finish_job(j); done++;
         } else if j.stage == SKIN_JOB_CAPE_PNG {
             if st == HTTP_STATUS_OK {
-                var crgba: u8[>..] = [];
-                let cw, ch = decode_png_dims(resp, crgba);
-                if cw > 0 && ch > 0 && crgba.len <= MAX_CAPE_RGBA_LEN {
-                    for k in crgba.len { j.cape_rgba.push(crgba[k]); }
+                g_sf_async_rgba.clear();
+                let cw, ch = decode_png_dims(g_sf_async_resp, g_sf_async_rgba);
+                if cw > 0 && ch > 0 && g_sf_async_rgba.len <= MAX_CAPE_RGBA_LEN {
+                    for k in g_sf_async_rgba.len { j.cape_rgba.push(g_sf_async_rgba[k]); }
                     j.cape_width = cw; j.cape_height = ch;
                 }
             }

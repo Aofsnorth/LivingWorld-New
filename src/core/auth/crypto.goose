@@ -51,6 +51,29 @@ const BEDROCK_IV_COUNTER_LO:  u8  = 2;
 const P384_PRIV_KEY_LEN:      i64 = 48;
 const P384_PUB_KEY_LEN:       i64 = 96;
 
+// Reusable scratch buffers (single-threaded core auth primitives; never returned/escaped).
+// Invariant: every buffer is empty (`len == 0`) on entry and cleared on every exit path AFTER
+// all `const u8[:]` input parameters finish their last use (satisfies Goose §5.1 interprocedurally).
+var g_crypto_hash_in:   u8[>..] = [];
+var g_crypto_md5_out:   u8[>..] = [];
+var g_crypto_uuid_raw:  u8[>..] = [];
+var g_crypto_json_buf:  u8[>..] = [];
+var g_crypto_json_dec:  u8[>..] = [];
+var g_crypto_http_url:  u8[>..] = [];
+var g_crypto_http_resp: u8[>..] = [];
+var g_crypto_jwt_spki:  u8[>..] = [];
+var g_crypto_jwt_x5u:   u8[>..] = [];
+var g_crypto_jwt_salt:  u8[>..] = [];
+var g_crypto_jwt_hdr:   u8[>..] = [];
+var g_crypto_jwt_pay:   u8[>..] = [];
+var g_crypto_jwt_sign:  u8[>..] = [];
+var g_crypto_jwt_sig:   u8[>..] = [];
+
+fn crypto_wipe_and_clear(buf: u8[>..]&) {
+    for i in buf.len { buf[i] = 0; }
+    buf.clear();
+}
+
 // ==================== UUID Generation (RFC 4122 v3 MD5) ====================
 
 fn push_hex_byte(out: u8[>..]&, b: u8) {
@@ -70,46 +93,46 @@ fn format_uuid_dashed(bytes16: const u8[:], out: u8[>..]&) -> bool {
 
 // Compute exact Minecraft offline-mode v3 UUID bytes: MD5("OfflinePlayer:" + username) with v3 + RFC 4122 bits.
 fn generate_offline_uuid_bytes(username: const u8[:], out: u8[>..]&) {
-    var data: u8[>..] = [];
-    format(data, "OfflinePlayer:", username);
-    var hash: u8[>..] = [];
-    md5(data, hash);
-    if hash.len == UUID_BYTE_LEN {
-        hash[6] = (hash[6] & UUID_V3_VERSION_MASK) | UUID_V3_VERSION_BITS;
-        hash[8] = (hash[8] & UUID_RFC4122_VAR_MASK) | UUID_RFC4122_VAR_BITS;
-        out.append(hash);
+    format(g_crypto_hash_in, "OfflinePlayer:", username);
+    md5(g_crypto_hash_in, g_crypto_md5_out);
+    g_crypto_hash_in.clear();
+    if g_crypto_md5_out.len == UUID_BYTE_LEN {
+        g_crypto_md5_out[6] = (g_crypto_md5_out[6] & UUID_V3_VERSION_MASK) | UUID_V3_VERSION_BITS;
+        g_crypto_md5_out[8] = (g_crypto_md5_out[8] & UUID_RFC4122_VAR_MASK) | UUID_RFC4122_VAR_BITS;
+        out.append(g_crypto_md5_out);
     }
+    g_crypto_md5_out.clear();
 }
 
 // Compute exact Minecraft offline-mode dashed UUID string matching Go GenerateOfflineUUID(username).String().
 fn generate_offline_uuid(username: const u8[:], out: u8[>..]&) {
-    var raw: u8[>..] = [];
-    generate_offline_uuid_bytes(username, raw);
-    let _ = format_uuid_dashed(raw, out);
+    generate_offline_uuid_bytes(username, g_crypto_uuid_raw);
+    let _ = format_uuid_dashed(g_crypto_uuid_raw, out);
+    g_crypto_uuid_raw.clear();
 }
 
 // Compute Bedrock 1.26.x OIDC identity UUID derived from XUID: MD5("pocket-auth-1-xuid:" + xuid) v3.
 fn bedrock_identity_from_xuid(xuid: const u8[:], out: u8[>..]&) {
-    var data: u8[>..] = [];
-    format(data, "pocket-auth-1-xuid:", xuid);
-    var hash: u8[>..] = [];
-    md5(data, hash);
-    if hash.len == UUID_BYTE_LEN {
-        hash[6] = (hash[6] & UUID_V3_VERSION_MASK) | UUID_V3_VERSION_BITS;
-        hash[8] = (hash[8] & UUID_RFC4122_VAR_MASK) | UUID_RFC4122_VAR_BITS;
-        let _ = format_uuid_dashed(hash, out);
+    format(g_crypto_hash_in, "pocket-auth-1-xuid:", xuid);
+    md5(g_crypto_hash_in, g_crypto_md5_out);
+    g_crypto_hash_in.clear();
+    if g_crypto_md5_out.len == UUID_BYTE_LEN {
+        g_crypto_md5_out[6] = (g_crypto_md5_out[6] & UUID_V3_VERSION_MASK) | UUID_V3_VERSION_BITS;
+        g_crypto_md5_out[8] = (g_crypto_md5_out[8] & UUID_RFC4122_VAR_MASK) | UUID_RFC4122_VAR_BITS;
+        let _ = format_uuid_dashed(g_crypto_md5_out, out);
     }
+    g_crypto_md5_out.clear();
 }
 
 // ==================== Java Mojang Online-Mode Helpers ====================
 
 // Compute Mojang sessionserver serverId hash from (server_id + shared_secret + pub_key_der).
 fn mc_server_hash(server_id: const u8[:], shared_secret: const u8[:], pub_key_der: const u8[:], out: u8[>..]&) {
-    var combined: u8[>..] = [];
-    combined.append(server_id);
-    combined.append(shared_secret);
-    combined.append(pub_key_der);
-    mc_sha1_hex(combined, out);
+    g_crypto_hash_in.append(server_id);
+    g_crypto_hash_in.append(shared_secret);
+    g_crypto_hash_in.append(pub_key_der);
+    mc_sha1_hex(g_crypto_hash_in, out);
+    crypto_wipe_and_clear(g_crypto_hash_in);
 }
 
 fn mojang_has_joined_url(username: const u8[:], server_hash: const u8[:], out: u8[>..]&) {
@@ -132,35 +155,39 @@ fn parse_mojang_has_joined_json(
     out_tex_val: u8[>..]&,
     out_tex_sig: u8[>..]&,
 ) -> bool {
-    var buf: u8[>..] = [];
-    buf.append(body);
-    var doc:     json::Node[>..] = [];
-    var decoded: u8[>..]         = [];
-    let root, _ = json::parse(buf, doc, decoded);
-    guard root else { return false; }
+    g_crypto_json_buf.append(body);
+    // Keep doc local: Goose §5.1 forbids clearing global buf/dec if a global Node[] may hold slices into them.
+    var doc: json::Node[>..] = [];
+    let root, _ = json::parse(g_crypto_json_buf, doc, g_crypto_json_dec);
+    var ok = false;
+    if root {
+        let id_s, ok_id = json::as_string(json::member(root, "id"));
+        let name_s, ok_name = json::as_string(json::member(root, "name"));
+        if ok_id && ok_name && id_s.len > 0 && name_s.len > 0 {
+            out_id.append(id_s);
+            out_name.append(name_s);
 
-    let id_s, ok_id = json::as_string(json::member(root, "id"));
-    let name_s, ok_name = json::as_string(json::member(root, "name"));
-    if !ok_id || !ok_name || id_s.len == 0 || name_s.len == 0 { return false; }
-    out_id.append(id_s);
-    out_name.append(name_s);
-
-    let props = json::member(root, "properties");
-    if props {
-        var cur = props.first;
-        while cur {
-            let pname, ok_p = json::as_string(json::member(cur, "name"));
-            if ok_p && pname == "textures" {
-                let pval, ok_v = json::as_string(json::member(cur, "value"));
-                if ok_v { out_tex_val.append(pval); }
-                let psig, ok_s = json::as_string(json::member(cur, "signature"));
-                if ok_s { out_tex_sig.append(psig); }
-                break;
+            let props = json::member(root, "properties");
+            if props {
+                var cur = props.first;
+                while cur {
+                    let pname, ok_p = json::as_string(json::member(cur, "name"));
+                    if ok_p && pname == "textures" {
+                        let pval, ok_v = json::as_string(json::member(cur, "value"));
+                        if ok_v { out_tex_val.append(pval); }
+                        let psig, ok_s = json::as_string(json::member(cur, "signature"));
+                        if ok_s { out_tex_sig.append(psig); }
+                        break;
+                    }
+                    cur .= cur.next;
+                }
             }
-            cur .= cur.next;
+            ok = true;
         }
     }
-    return true;
+    g_crypto_json_buf.clear();
+    g_crypto_json_dec.clear();
+    return ok;
 }
 
 // Perform live HTTPS verification against Mojang sessionserver /hasJoined.
@@ -172,12 +199,16 @@ fn verify_mojang_has_joined(
     out_tex_val: u8[>..]&,
     out_tex_sig: u8[>..]&,
 ) -> bool {
-    var url: u8[>..] = [];
-    mojang_has_joined_url(username, server_hash, url);
-    var resp: u8[>..] = [];
-    let status = net::http_get(url, "", MOJANG_HTTP_TIMEOUT_MS, resp);
-    if status != HTTP_STATUS_OK { return false; }
-    return parse_mojang_has_joined_json(resp, out_id, out_name, out_tex_val, out_tex_sig);
+    mojang_has_joined_url(username, server_hash, g_crypto_http_url);
+    let status = net::http_get(g_crypto_http_url, "", MOJANG_HTTP_TIMEOUT_MS, g_crypto_http_resp);
+    g_crypto_http_url.clear();
+    if status != HTTP_STATUS_OK {
+        g_crypto_http_resp.clear();
+        return false;
+    }
+    let ok = parse_mojang_has_joined_json(g_crypto_http_resp, out_id, out_name, out_tex_val, out_tex_sig);
+    g_crypto_http_resp.clear();
+    return ok;
 }
 
 // ==================== Bedrock Encryption & Handshake JWT ====================
@@ -185,10 +216,10 @@ fn verify_mojang_has_joined(
 // Derive 32-byte Bedrock AES-256-CTR key: SHA256(salt || shared_secret).
 fn bedrock_derive_key(salt: const u8[:], shared_secret: const u8[:], out_key32: u8[>..]&) -> bool {
     if salt.len == 0 || shared_secret.len == 0 { return false; }
-    var combined: u8[>..] = [];
-    combined.append(salt);
-    combined.append(shared_secret);
-    sha256_raw(combined, out_key32);
+    g_crypto_hash_in.append(salt);
+    g_crypto_hash_in.append(shared_secret);
+    sha256_raw(g_crypto_hash_in, out_key32);
+    crypto_wipe_and_clear(g_crypto_hash_in);
     return true;
 }
 
@@ -211,29 +242,32 @@ fn build_bedrock_handshake_jwt(
     out_jwt:       u8[>..]&,
 ) -> bool {
     if server_priv48.len != P384_PRIV_KEY_LEN || server_pub96.len != P384_PUB_KEY_LEN || salt16.len == 0 { return false; }
-    var spki: u8[>..] = [];
-    if !p384_pub_to_spki(server_pub96, spki) { return false; }
-    var x5u: u8[>..] = [];
-    base64_std_encode(spki, true, x5u);
+    if !p384_pub_to_spki(server_pub96, g_crypto_jwt_spki) {
+        g_crypto_jwt_spki.clear();
+        return false;
+    }
+    base64_std_encode(g_crypto_jwt_spki, true, g_crypto_jwt_x5u);
+    base64_std_encode(salt16, false, g_crypto_jwt_salt); // gophertunnel uses base64.RawStdEncoding
 
-    var salt_b64: u8[>..] = [];
-    base64_std_encode(salt16, false, salt_b64); // gophertunnel uses base64.RawStdEncoding
+    format(g_crypto_jwt_hdr, "{\"alg\":\"ES384\",\"x5u\":\"", g_crypto_jwt_x5u, "\"}");
+    format(g_crypto_jwt_pay, "{\"salt\":\"", g_crypto_jwt_salt, "\"}");
 
-    var hdr_json: u8[>..] = [];
-    format(hdr_json, "{\"alg\":\"ES384\",\"x5u\":\"", x5u, "\"}");
-    var pay_json: u8[>..] = [];
-    format(pay_json, "{\"salt\":\"", salt_b64, "\"}");
+    base64url_encode(g_crypto_jwt_hdr, g_crypto_jwt_sign);
+    g_crypto_jwt_sign.push('.');
+    base64url_encode(g_crypto_jwt_pay, g_crypto_jwt_sign);
 
-    var signing_input: u8[>..] = [];
-    base64url_encode(hdr_json, signing_input);
-    signing_input.push('.');
-    base64url_encode(pay_json, signing_input);
-
-    var sig96: u8[>..] = [];
-    if !p384_sign_es384(server_priv48, signing_input, sig96) { return false; }
-
-    out_jwt.append(signing_input);
-    out_jwt.push('.');
-    base64url_encode(sig96, out_jwt);
-    return true;
+    let signed = p384_sign_es384(server_priv48, g_crypto_jwt_sign, g_crypto_jwt_sig);
+    if signed {
+        out_jwt.append(g_crypto_jwt_sign);
+        out_jwt.push('.');
+        base64url_encode(g_crypto_jwt_sig, out_jwt);
+    }
+    g_crypto_jwt_spki.clear();
+    g_crypto_jwt_x5u.clear();
+    g_crypto_jwt_salt.clear();
+    g_crypto_jwt_hdr.clear();
+    g_crypto_jwt_pay.clear();
+    g_crypto_jwt_sign.clear();
+    g_crypto_jwt_sig.clear();
+    return signed;
 }
