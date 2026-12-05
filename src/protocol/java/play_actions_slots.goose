@@ -35,8 +35,10 @@ fn jslots_with_count(src: item::ItemStack, count: u8) -> item::ItemStack {
     };
 }
 
-// Broadcast mainhand, offhand, and armor equipment updates immediately to all other Java players.
-fn broadcast_player_equipment(s: Server&, c: JavaConn&, p: player::Player&) {
+// Broadcast mainhand, offhand, and armor equipment updates immediately to other Java players in the same dimension.
+fn broadcast_player_equipment(s: Server&, pmgr: player::Manager&, c: JavaConn&) {
+    let p .= pmgr.players[c.player_idx];
+    let pdim = p.dim;
     let slot = if p.selected_slot < player::HOTBAR_SIZE { p.selected_slot as i64 } else { 0 };
     g_jslots_eq_pkt.clear();
     java_packets::encode_set_equipment(g_jslots_eq_pkt, p.entity_id, 0, p.inventory[slot]);
@@ -45,7 +47,7 @@ fn broadcast_player_equipment(s: Server&, c: JavaConn&, p: player::Player&) {
     java_packets::encode_set_equipment(g_jslots_eq_pkt, p.entity_id, 3, p.inventory[player::SLOT_LEGGINGS]);
     java_packets::encode_set_equipment(g_jslots_eq_pkt, p.entity_id, 4, p.inventory[player::SLOT_CHESTPLATE]);
     java_packets::encode_set_equipment(g_jslots_eq_pkt, p.entity_id, 5, p.inventory[player::SLOT_HELMET]);
-    broadcast_play_except(s, c.fd, g_jslots_eq_pkt);
+    broadcast_play_except_dim(s, pmgr, pdim, c.fd, g_jslots_eq_pkt);
 }
 
 // Apply vanilla left-click (merge/swap) and right-click (split-half / place-1) container slot click.

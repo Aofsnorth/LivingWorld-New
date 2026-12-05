@@ -421,6 +421,16 @@ fn sync_player_death_poof(s: Server&, entity_id: i32) {
     send_observers_only(s, entity_id, g_transport_pkt);
 }
 
+fn sync_player_death_poof_dim(s: Server&, pmgr: player::Manager&, dim: i32, entity_id: i32) {
+    if s.conns.len == 0 { return; }
+    g_transport_pkt.clear();
+    java_packets::encode_entity_event(g_transport_pkt, entity_id, java_packets::ENTITY_EVENT_DEATH_POOF);
+    send_observers_then_owner_dim(s, pmgr, dim, entity_id, g_transport_pkt);
+    g_transport_pkt.clear();
+    java_packets::encode_remove_entity(g_transport_pkt, entity_id);
+    send_observers_only_dim(s, pmgr, dim, entity_id, g_transport_pkt);
+}
+
 // Water extinguish sends a generic extinguish sound to the owner and nearby
 // players. The owner creates its own splash; only observers get player.splash.
 fn sync_player_fire_extinguished(s: Server&, pmgr: player::Manager&, idx: i64) {

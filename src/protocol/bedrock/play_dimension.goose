@@ -303,6 +303,7 @@ fn initiate_bedrock_dimension_change(
     s.peers[peer_idx].has_auth_tick = false;
     s.peers[peer_idx].last_auth_tick = 0;
 
+    pmgr.players[pidx].dim = target_world_dim;
     pmgr.players[pidx].x = cx_pos;
     pmgr.players[pidx].y = ty;
     pmgr.players[pidx].z = cz_pos;

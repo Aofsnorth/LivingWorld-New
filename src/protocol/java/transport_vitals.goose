@@ -174,6 +174,15 @@ fn send_absorption_metadata(s: Server&, p: player::Player&) {
     p.synced_absorption = p.absorption;
 }
 
+fn send_absorption_metadata_dim(s: Server&, pmgr: player::Manager&, p: player::Player&) {
+    if s.conns.len > 0 {
+        g_transport_pkt.clear();
+        java_packets::encode_absorption_metadata(g_transport_pkt, p.entity_id, p.absorption);
+        send_observers_then_owner_dim(s, pmgr, p.dim, p.entity_id, g_transport_pkt);
+    }
+    p.synced_absorption = p.absorption;
+}
+
 fn send_absorption_mob_effect(s: Server&, entity_id: i32, amplifier: i32, duration_ticks: i32, remove: bool) {
     send_absorption_mob_effect_flags(s, entity_id, amplifier, duration_ticks, remove, java_packets::COMMAND_EFFECT_FLAGS);
 }
@@ -276,6 +285,61 @@ fn sync_player_vitals(s: Server&, p: player::Player&, send_meta: bool, send_heal
         }
         if g_transport_pkt.len > 0 {
             broadcast_play_except(s, owner_fd, g_transport_pkt);
+        }
+    }
+}
+
+fn sync_player_vitals_dim(s: Server&, pmgr: player::Manager&, p: player::Player&, send_meta: bool, send_health: bool, send_hurt: bool) {
+    if p.last_damage_absorbed_only && p.absorption != p.synced_absorption {
+        send_absorption_metadata_dim(s, pmgr, p);
+    }
+    if s.conns.len == 0 { return; }
+    let emit_health = send_health && !p.last_damage_absorbed_only;
+    if !send_meta && !emit_health && !send_hurt { return; }
+
+    var owner_idx: i64 = -1;
+    var owner_fd:  i64 = -1;
+    for i in s.conns.len {
+        let c .= s.conns[i];
+        if c.fd >= 0 && c.player_idx >= 0 && c.entity_id == p.entity_id {
+            match c.state {
+                Play => {
+                    owner_idx = i;
+                    owner_fd = c.fd;
+                    break;
+                },
+                _ => {},
+            }
+        }
+    }
+
+    if owner_idx >= 0 {
+        g_transport_pkt.clear();
+        if send_meta {
+            java_packets::encode_player_metadata(g_transport_pkt, p);
+        }
+        if emit_health {
+            java_packets::encode_set_health(g_transport_pkt, p.health, p.hunger_state.food, p.hunger_state.saturation);
+        }
+        if send_hurt {
+            java_packets::encode_hurt_animation(g_transport_pkt, p.entity_id, 0.0);
+        }
+        if g_transport_pkt.len > 0 {
+            send_conn(s.conns[owner_idx], g_transport_pkt);
+        }
+    }
+
+    // Observer-visible updates (entity metadata flags/pose/health + hurt animation) must reach same-dim Play clients.
+    if (send_meta || send_hurt) && (owner_idx < 0 || s.conns.len > 1) {
+        g_transport_pkt.clear();
+        if send_meta {
+            java_packets::encode_player_metadata(g_transport_pkt, p);
+        }
+        if send_hurt {
+            java_packets::encode_hurt_animation(g_transport_pkt, p.entity_id, 0.0);
+        }
+        if g_transport_pkt.len > 0 {
+            broadcast_play_except_dim(s, pmgr, p.dim, owner_fd, g_transport_pkt);
         }
     }
 }

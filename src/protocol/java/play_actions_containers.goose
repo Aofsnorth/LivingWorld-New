@@ -236,7 +236,7 @@ fn handle_player_or_crafting_click(
                         pmgr.players[c.player_idx].inventory[inv_idx].count -= dcnt;
                     }
                     if inv_idx >= player::SLOT_BOOTS || inv_idx == pmgr.players[c.player_idx].selected_slot {
-                        broadcast_player_equipment(s, c, pmgr.players[c.player_idx]);
+                        broadcast_player_equipment(s, pmgr, c);
                     }
                 }
             } else if mode == CLICK_MODE_QUICK_MOVE {
@@ -246,7 +246,7 @@ fn handle_player_or_crafting_click(
                         if inv_idx >= player::SLOT_BOOTS {
                             // Armor (5..8 -> inv[39..36]) or offhand (45 -> inv[40]) -> main (9..35) then hotbar (0..8)
                             let _ = quick_move_to_player_inv_main_first(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx]);
-                            broadcast_player_equipment(s, c, pmgr.players[c.player_idx]);
+                            broadcast_player_equipment(s, pmgr, c);
                         } else {
                             // Main (9..35) or hotbar (0..8): equip armor into matching empty armor slot first
                             let arm = armor_slot_for_item(st.item_id);
@@ -257,7 +257,7 @@ fn handle_player_or_crafting_click(
                                 } else {
                                     pmgr.players[c.player_idx].inventory[inv_idx].count--;
                                 }
-                                broadcast_player_equipment(s, c, pmgr.players[c.player_idx]);
+                                broadcast_player_equipment(s, pmgr, c);
                             } else if inv_idx < player::HOTBAR_SIZE {
                                 // Hotbar (36..44 -> inv[0..8]) -> main (9..35 -> inv[9..35])
                                 let _ = quick_move_into_inv_range(pmgr.players[c.player_idx], pmgr.players[c.player_idx].inventory[inv_idx], player::HOTBAR_SIZE, player::MAIN_INVENTORY_SIZE, false);
@@ -278,7 +278,7 @@ fn handle_player_or_crafting_click(
                             }
                         }
                         if inv_idx == pmgr.players[c.player_idx].selected_slot {
-                            broadcast_player_equipment(s, c, pmgr.players[c.player_idx]);
+                            broadcast_player_equipment(s, pmgr, c);
                         }
                         let preview = crafting::preview_stacks(c.craft_grid[..9], 3, 3);
                         var spkt: u8[>..] = [];
@@ -298,7 +298,7 @@ fn handle_player_or_crafting_click(
                     let tmp = pmgr.players[c.player_idx].inventory[inv_idx];
                     pmgr.players[c.player_idx].inventory[inv_idx] = pmgr.players[c.player_idx].inventory[hidx];
                     pmgr.players[c.player_idx].inventory[hidx] = tmp;
-                    broadcast_player_equipment(s, c, pmgr.players[c.player_idx]);
+                    broadcast_player_equipment(s, pmgr, c);
                 }
                 if is_table {
                     sync_open_window_player_inv(c, win_id, 10, 37, pmgr.players[c.player_idx]);
@@ -311,7 +311,7 @@ fn handle_player_or_crafting_click(
                 if !armor_reject {
                     apply_slot_click(pmgr.players[c.player_idx].inventory[inv_idx], c.cursor, button);
                     if inv_idx >= player::SLOT_BOOTS || inv_idx == pmgr.players[c.player_idx].selected_slot {
-                        broadcast_player_equipment(s, c, pmgr.players[c.player_idx]);
+                        broadcast_player_equipment(s, pmgr, c);
                     }
                 }
             }

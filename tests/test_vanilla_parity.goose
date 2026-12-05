@@ -70,6 +70,7 @@ fn run_all() {
     test_wave93_parity();
     test_wave94_parity();
     test_wave95_parity();
+    test_wave96_parity();
     print("[PASS] test_vanilla_parity");
 }
 
@@ -2616,4 +2617,110 @@ fn test_wave95_parity() {
     assert(ow_rx.len > 0 && mv_rx.len == 0 && ne_rx.len == 0);
 
     net::close(mv_cli); net::close(mv_srv); net::close(ow_cli); net::close(ow_srv); net::close(ne_cli); net::close(ne_srv); net::close(lfd);
+}
+
+fn test_wave96_parity() {
+    // 1. Regression: initiate_bedrock_dimension_change keeps pmgr.players[pidx].dim synced with peer.current_dim.
+    let udp_fd = net::udp_bind("127.0.0.1", 0);
+    assert(udp_fd >= 0);
+    var bsrv = bedrock_proto::Server {};
+    bsrv.udp_fd = udp_fd;
+    var w = world::World { is_superflat: true };
+    var bpmgr = player::Manager {};
+    bpmgr.players.push(player::Player { username: "W96Bedrock", dim: world::DIM_OVERWORLD, x: 16.5, y: 64.0, z: 16.5, online: true });
+    let peer_idx = bedrock_proto::ensure_peer(bsrv, "127.0.0.1", 39830);
+    assert(peer_idx >= 0);
+    bsrv.peers[peer_idx].connected = true;
+    bsrv.peers[peer_idx].spawned = true;
+    bsrv.peers[peer_idx].active = true;
+    bsrv.peers[peer_idx].player_idx = 0;
+    bsrv.peers[peer_idx].current_dim = world::DIM_OVERWORLD;
+
+    assert(bedrock_proto::initiate_bedrock_dimension_change(bsrv, peer_idx, w, bpmgr, world::DIM_NETHER, 2.5, 70.0, 2.5, false));
+    assert(bsrv.peers[peer_idx].current_dim == world::DIM_NETHER);
+    assert(bpmgr.players[0].dim == world::DIM_NETHER);
+
+    bsrv.peers[peer_idx].dim_change.in_progress = false;
+    assert(bedrock_proto::initiate_bedrock_dimension_change(bsrv, peer_idx, w, bpmgr, world::DIM_END, 100.5, 49.0, 0.5, false));
+    assert(bsrv.peers[peer_idx].current_dim == world::DIM_END);
+    assert(bpmgr.players[0].dim == world::DIM_END);
+
+    bsrv.peers[peer_idx].dim_change.in_progress = false;
+    assert(!bedrock_proto::initiate_bedrock_dimension_change(bsrv, peer_idx, w, bpmgr, 77, 0.0, 64.0, 0.0, false));
+    assert(bsrv.peers[peer_idx].current_dim == world::DIM_END && bpmgr.players[0].dim == world::DIM_END);
+
+    // 2. send_observers_only_dim excludes owner and isolates Overworld vs Nether Java observers.
+    let lfd = net::tcp_listen("127.0.0.1", 27830);
+    assert(lfd >= 0);
+    let own_cli = net::tcp_connect("127.0.0.1", 27830);
+    assert(own_cli >= 0);
+    var own_srv: i64 = -1;
+    var tries:   i32 = 0;
+    while own_srv < 0 && tries < 500 { own_srv = net::tcp_accept(lfd); if own_srv < 0 { sleep_ms(1); } tries++; }
+    assert(own_srv >= 0);
+    let ow_cli = net::tcp_connect("127.0.0.1", 27830);
+    assert(ow_cli >= 0);
+    var ow_srv: i64 = -1;
+    tries = 0;
+    while ow_srv < 0 && tries < 500 { ow_srv = net::tcp_accept(lfd); if ow_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ow_srv >= 0);
+    let ne_cli = net::tcp_connect("127.0.0.1", 27830);
+    assert(ne_cli >= 0);
+    var ne_srv: i64 = -1;
+    tries = 0;
+    while ne_srv < 0 && tries < 500 { ne_srv = net::tcp_accept(lfd); if ne_srv < 0 { sleep_ms(1); } tries++; }
+    assert(ne_srv >= 0);
+
+    var jpmgr = player::Manager {};
+    jpmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, online: true });
+    jpmgr.players.push(player::Player { dim: world::DIM_OVERWORLD, online: true });
+    jpmgr.players.push(player::Player { dim: world::DIM_NETHER, online: true });
+    var jsrv = java_proto::Server {};
+    jsrv.conns.push(java_proto::JavaConn { fd: own_srv, state: java_proto::ConnState.Play, player_idx: 0, entity_id: 9601, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: ow_srv, state: java_proto::ConnState.Play, player_idx: 1, entity_id: 9602, compression_threshold: -1 });
+    jsrv.conns.push(java_proto::JavaConn { fd: ne_srv, state: java_proto::ConnState.Play, player_idx: 2, entity_id: 9603, compression_threshold: -1 });
+
+    var pkt: u8[>..] = [];
+    java_packets::encode_level_event(pkt, java_packets::LEVEL_EVENT_SOUND_ANVIL_LAND, 4, 64, 4, 0, false);
+
+    java_proto::send_observers_only_dim(jsrv, jpmgr, world::DIM_OVERWORLD, 9601, pkt);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    java_proto::flush_tx(jsrv.conns[2]);
+    var own_rx: u8[>..] = [];
+    var ow_rx:  u8[>..] = [];
+    var ne_rx:  u8[>..] = [];
+    tries = 0;
+    while ow_rx.len == 0 && tries < 500 {
+        let g = net::tcp_recv(ow_cli, ow_rx, 2048);
+        let _ = net::tcp_recv(own_cli, own_rx, 2048);
+        let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+        if g <= 0 && ow_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(own_cli, own_rx, 2048);
+    let _ = net::tcp_recv(ne_cli, ne_rx, 2048);
+    assert(ow_rx.len > 0 && own_rx.len == 0 && ne_rx.len == 0);
+
+    // Unknown owner entity falls back to broadcast_play_dim for Nether only.
+    ow_rx.clear();
+    java_proto::send_observers_only_dim(jsrv, jpmgr, world::DIM_NETHER, 9999, pkt);
+    java_proto::flush_tx(jsrv.conns[0]);
+    java_proto::flush_tx(jsrv.conns[1]);
+    java_proto::flush_tx(jsrv.conns[2]);
+    tries = 0;
+    while ne_rx.len == 0 && tries < 500 {
+        let g = net::tcp_recv(ne_cli, ne_rx, 2048);
+        let _ = net::tcp_recv(own_cli, own_rx, 2048);
+        let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+        if g <= 0 && ne_rx.len == 0 { sleep_ms(1); }
+        tries++;
+    }
+    sleep_ms(2);
+    let _ = net::tcp_recv(own_cli, own_rx, 2048);
+    let _ = net::tcp_recv(ow_cli, ow_rx, 2048);
+    assert(ne_rx.len > 0 && own_rx.len == 0 && ow_rx.len == 0);
+
+    net::close(own_cli); net::close(own_srv); net::close(ow_cli); net::close(ow_srv); net::close(ne_cli); net::close(ne_srv); net::close(lfd); net::close(udp_fd);
 }

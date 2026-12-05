@@ -176,7 +176,7 @@ fn broadcast_fillbiome_chunks(
     }
     _chat_biome_pkt_buf.clear();
     codec::frame_java_packet(_chat_biome_pkt_buf, CB_PLAY_CHUNKS_BIOMES, _chat_biome_body_buf);
-    broadcast_play(s, _chat_biome_pkt_buf);
+    broadcast_play_dim(s, pmgr, pdim, _chat_biome_pkt_buf);
 }
 
 struct PendingFallingSummon {

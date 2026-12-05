@@ -71,9 +71,7 @@ fn sync_relit_chunks(jsrv: java_proto::Server&, w: world::World&) -> i32 {
     return g_blk_relit.len as i32;
 }
 
-fn broadcast_block_crack(
-    jsrv:       java_proto::Server&,
-    bsrv:       bedrock_proto::Server&,
+fn encode_block_crack_packets(
     breaker_id: i32,
     x:          i32,
     y:          i32,
@@ -82,7 +80,6 @@ fn broadcast_block_crack(
 ) {
     g_blk_crack_jpkt.clear();
     java_packets::encode_block_destruction(g_blk_crack_jpkt, breaker_id, x, y, z, stage);
-    java_proto::broadcast_play(jsrv, g_blk_crack_jpkt);
 
     g_blk_crack_bpkt.clear();
     let ev_id: i32 = if stage >= CRACK_STAGE_CLEAR {
@@ -92,11 +89,76 @@ fn broadcast_block_crack(
     };
     let data: i32 = if stage >= CRACK_STAGE_CLEAR { 0 } else { (stage as i32 + 1) * BEDROCK_CRACK_STAGE_STEP };
     bedrock_packets::encode_level_event(g_blk_crack_bpkt, ev_id, x, y, z, data);
+}
+
+fn broadcast_block_crack(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    breaker_id: i32,
+    x:          i32,
+    y:          i32,
+    z:          i32,
+    stage:      u8,
+) {
+    encode_block_crack_packets(breaker_id, x, y, z, stage);
+    java_proto::broadcast_play(jsrv, g_blk_crack_jpkt);
     bedrock_proto::broadcast_game_packet(bsrv, g_blk_crack_bpkt);
 }
 
+fn broadcast_block_crack_dim(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    pmgr:       player::Manager&,
+    dim:        i32,
+    breaker_id: i32,
+    x:          i32,
+    y:          i32,
+    z:          i32,
+    stage:      u8,
+) {
+    encode_block_crack_packets(breaker_id, x, y, z, stage);
+    java_proto::broadcast_play_dim(jsrv, pmgr, dim, g_blk_crack_jpkt);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, dim, g_blk_crack_bpkt);
+}
+
 // Broadcast newly spawned FallingBlock entities (sand, gravel, concrete powder, anvil)
-// right after their source block becomes AIR and before their first physics tick.
+// right after their source block becomes AIR and before their first physics tick
+// (dimension-filtered on both Java and Bedrock; flushes Java wire on dim transitions).
+fn sync_new_falling_blocks_dim(
+    jsrv:   java_proto::Server&,
+    bsrv:   bedrock_proto::Server&,
+    pmgr:   player::Manager&,
+    fstore: falling::Store&,
+) {
+    g_blk_new_fall_jwire.clear();
+    var cur_dim: i32 = 0;
+    for &fb in fstore.blocks {
+        if !fb.alive || fb.spawned_net { continue; }
+        if g_blk_new_fall_jwire.len > 0 && fb.dim != cur_dim {
+            java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_blk_new_fall_jwire);
+            g_blk_new_fall_jwire.clear();
+        }
+        cur_dim = fb.dim;
+        let jstate = blockconv::canonical_to_java(fb.block_state);
+        java_packets::encode_spawn_falling_block(g_blk_new_fall_jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
+        g_blk_new_fall_bpkt.clear();
+        bedrock_packets::encode_add_actor_falling_block(
+            g_blk_new_fall_bpkt,
+            fb.id,
+            fb.block_state,
+            fb.x as f32,
+            (fb.y + BEDROCK_FALLING_Y_OFFSET) as f32,
+            fb.z as f32,
+        );
+        bedrock_proto::broadcast_game_packet_dim(bsrv, fb.dim, g_blk_new_fall_bpkt);
+        fb.spawned_net = true;
+    }
+    if g_blk_new_fall_jwire.len > 0 {
+        java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_blk_new_fall_jwire);
+    }
+}
+
+// Legacy 3-argument wrapper retained for existing callers/tests without player::Manager.
 fn sync_new_falling_blocks(
     jsrv:   java_proto::Server&,
     bsrv:   bedrock_proto::Server&,
@@ -116,7 +178,7 @@ fn sync_new_falling_blocks(
             (fb.y + BEDROCK_FALLING_Y_OFFSET) as f32,
             fb.z as f32,
         );
-        bedrock_proto::broadcast_game_packet(bsrv, g_blk_new_fall_bpkt);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, fb.dim, g_blk_new_fall_bpkt);
         fb.spawned_net = true;
     }
     if g_blk_new_fall_jwire.len > 0 {
@@ -125,7 +187,70 @@ fn sync_new_falling_blocks(
 }
 
 // Synchronize active FallingBlock 20Hz motion (Bedrock MoveActorDelta ticks=1) and removal
-// after landing/breaking (Java simulates falling-block gravity locally from SpawnEntity).
+// after landing/breaking (Java simulates falling-block gravity locally from SpawnEntity;
+// dimension-filtered on both editions, flushing Java wire on dim transitions).
+fn sync_falling_blocks_dim(
+    jsrv:   java_proto::Server&,
+    bsrv:   bedrock_proto::Server&,
+    pmgr:   player::Manager&,
+    fstore: falling::Store&,
+) {
+    g_blk_fall_jwire.clear();
+    var cur_dim: i32 = 0;
+    for &fb in fstore.blocks {
+        if fb.alive {
+            if !fb.spawned_net {
+                if g_blk_fall_jwire.len > 0 && fb.dim != cur_dim {
+                    java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_blk_fall_jwire);
+                    g_blk_fall_jwire.clear();
+                }
+                cur_dim = fb.dim;
+                let jstate = blockconv::canonical_to_java(fb.block_state);
+                java_packets::encode_spawn_falling_block(g_blk_fall_jwire, fb.id as i32, fb.x, fb.y, fb.z, jstate);
+                g_blk_fall_bpkt.clear();
+                bedrock_packets::encode_add_actor_falling_block(
+                    g_blk_fall_bpkt,
+                    fb.id,
+                    fb.block_state,
+                    fb.x as f32,
+                    (fb.y + BEDROCK_FALLING_Y_OFFSET) as f32,
+                    fb.z as f32,
+                );
+                bedrock_proto::broadcast_game_packet_dim(bsrv, fb.dim, g_blk_fall_bpkt);
+                fb.spawned_net = true;
+            } else {
+                g_blk_fall_bpkt.clear();
+                bedrock_packets::encode_move_actor_delta_pos(
+                    g_blk_fall_bpkt,
+                    fb.id as! u64,
+                    fb.x as f32,
+                    (fb.y + BEDROCK_FALLING_Y_OFFSET) as f32,
+                    fb.z as f32,
+                    false,
+                    false,
+                    1,
+                );
+                bedrock_proto::broadcast_game_packet_dim(bsrv, fb.dim, g_blk_fall_bpkt);
+            }
+        } else if fb.spawned_net && !fb.despawn_notified {
+            if g_blk_fall_jwire.len > 0 && fb.dim != cur_dim {
+                java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_blk_fall_jwire);
+                g_blk_fall_jwire.clear();
+            }
+            cur_dim = fb.dim;
+            java_packets::encode_remove_entity(g_blk_fall_jwire, fb.id as i32);
+            g_blk_fall_bpkt.clear();
+            bedrock_packets::encode_remove_actor(g_blk_fall_bpkt, fb.id);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, fb.dim, g_blk_fall_bpkt);
+            fb.despawn_notified = true;
+        }
+    }
+    if g_blk_fall_jwire.len > 0 {
+        java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_blk_fall_jwire);
+    }
+}
+
+// Legacy 3-argument wrapper retained for existing callers/tests without player::Manager.
 fn sync_falling_blocks(
     jsrv:   java_proto::Server&,
     bsrv:   bedrock_proto::Server&,
@@ -146,7 +271,7 @@ fn sync_falling_blocks(
                     (fb.y + BEDROCK_FALLING_Y_OFFSET) as f32,
                     fb.z as f32,
                 );
-                bedrock_proto::broadcast_game_packet(bsrv, g_blk_fall_bpkt);
+                bedrock_proto::broadcast_game_packet_dim(bsrv, fb.dim, g_blk_fall_bpkt);
                 fb.spawned_net = true;
             } else {
                 g_blk_fall_bpkt.clear();
@@ -160,13 +285,13 @@ fn sync_falling_blocks(
                     false,
                     1,
                 );
-                bedrock_proto::broadcast_game_packet(bsrv, g_blk_fall_bpkt);
+                bedrock_proto::broadcast_game_packet_dim(bsrv, fb.dim, g_blk_fall_bpkt);
             }
         } else if fb.spawned_net && !fb.despawn_notified {
             java_packets::encode_remove_entity(g_blk_fall_jwire, fb.id as i32);
             g_blk_fall_bpkt.clear();
             bedrock_packets::encode_remove_actor(g_blk_fall_bpkt, fb.id);
-            bedrock_proto::broadcast_game_packet(bsrv, g_blk_fall_bpkt);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, fb.dim, g_blk_fall_bpkt);
             fb.despawn_notified = true;
         }
     }

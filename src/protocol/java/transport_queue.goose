@@ -44,6 +44,37 @@ fn flush_player_motion(s: Server&) {
     s.pending_motion.clear();
 }
 
+fn flush_player_motion_dim(s: Server&, pmgr: player::Manager&) {
+    for &motion in s.pending_motion {
+        g_transport_pkt.clear();
+        java_packets::encode_set_entity_motion(g_transport_pkt, motion.entity_id,
+            motion.motion_x, motion.motion_y, motion.motion_z);
+        var has_dim: bool = false;
+        var dim:     i32  = 0;
+        for i in pmgr.players.len {
+            if pmgr.players[i].entity_id == motion.entity_id {
+                dim = pmgr.players[i].dim;
+                has_dim = true;
+                break;
+            }
+        }
+        if has_dim {
+            if motion.include_owner { send_observers_then_owner_dim(s, pmgr, dim, motion.entity_id, g_transport_pkt); }
+            else { send_observers_only_dim(s, pmgr, dim, motion.entity_id, g_transport_pkt); }
+        } else {
+            if motion.include_owner { send_observers_then_owner(s, motion.entity_id, g_transport_pkt); }
+            else { send_observers_only(s, motion.entity_id, g_transport_pkt); }
+        }
+        for &c in s.conns {
+            if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == motion.entity_id {
+                c.tracked_motion = [motion.motion_x, motion.motion_y, motion.motion_z];
+                break;
+            }
+        }
+    }
+    s.pending_motion.clear();
+}
+
 // The owner gets transient knockback at the hit. The tracker compares the
 // victim's retained velocity for the observer update on the following tick.
 fn queue_melee_observer_motion(s: Server&, p: player::Player&) {

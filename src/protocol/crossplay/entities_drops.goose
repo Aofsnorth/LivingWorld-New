@@ -58,7 +58,7 @@ fn sync_new_drops(
                 0.0,
                 0.0,
             );
-            bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, d.dim, g_bdrop_pkt);
         }
         d.spawned_net = true;
         d.last_sync_ground = d.on_ground;
@@ -70,6 +70,64 @@ fn sync_new_drops(
     drop_store.has_new_drops = false;
     if g_jdrop_wire.len > 0 {
         java_proto::broadcast_play(jsrv, g_jdrop_wire);
+    }
+}
+
+// Dimension-scoped sibling of sync_new_drops: flushes Java wire packets per dimension so
+// simultaneous drops across dimensions never coalesce into a single broadcast.
+fn sync_new_drops_dim(
+    jsrv:       java_proto::Server&,
+    bsrv:       bedrock_proto::Server&,
+    pmgr:       player::Manager&,
+    drop_store: drops::Store&,
+) {
+    if !drop_store.has_new_drops { return; }
+    let has_java = has_active_java(jsrv);
+    let has_bedrock = has_bedrock_spawned(bsrv);
+    if !has_java && !has_bedrock { return; }
+
+    g_jdrop_wire.clear();
+    var cur_dim: i32 = 0;
+    for &d in drop_store.items {
+        if !d.alive || d.spawned_net { continue; }
+        if has_java {
+            if g_jdrop_wire.len > 0 && d.dim != cur_dim {
+                java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_jdrop_wire);
+                g_jdrop_wire.clear();
+            }
+            cur_dim = d.dim;
+            java_packets::encode_spawn_item_entity(g_jdrop_wire, d.id as i32, d.x, d.y, d.z, d.stack);
+            java_packets::encode_set_entity_motion(g_jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
+        }
+        if has_bedrock {
+            g_bdrop_pkt.clear();
+            // Zero AddItemActor velocity on Bedrock so client-side linear extrapolation never fights
+            // server-authoritative 20Hz MoveActorDelta (ticks=1) interpolation.
+            bedrock_packets::encode_add_item_actor(
+                g_bdrop_pkt,
+                d.id,
+                d.stack.item_id,
+                d.stack.count,
+                d.x as f32,
+                d.y as f32,
+                d.z as f32,
+                0.0,
+                0.0,
+                0.0,
+            );
+            bedrock_proto::broadcast_game_packet_dim(bsrv, d.dim, g_bdrop_pkt);
+        }
+        d.spawned_net = true;
+        d.last_sync_ground = d.on_ground;
+        d.settled_synced = false;
+        d.last_sync_x = d.x;
+        d.last_sync_y = d.y;
+        d.last_sync_z = d.z;
+    }
+    drop_store.has_new_drops = false;
+    if g_jdrop_wire.len > 0 {
+        java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_jdrop_wire);
+        g_jdrop_wire.clear();
     }
 }
 
@@ -118,17 +176,17 @@ fn sync_drops(
                     // the inventory slot update.
                     java_packets::encode_take_item_entity(g_jdrop_wire, drop_id as i32, p.entity_id, picked.count);
                     java_packets::encode_remove_entity(g_jdrop_wire, drop_id as i32);
-                    java_proto::broadcast_play(jsrv, g_jdrop_wire);
+                    java_proto::broadcast_play_dim(jsrv, pmgr, p.dim, g_jdrop_wire);
                     g_jdrop_wire.clear();
                 }
                 if has_bedrock {
                     g_bdrop_pkt.clear();
                     bedrock_packets::encode_take_item_actor(g_bdrop_pkt, drop_id as! u64, p.entity_id as! u64);
-                    bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                    bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_bdrop_pkt);
                     // Immediately remove the actor on Bedrock so no unpickable ghost item lingers.
                     g_bdrop_pkt.clear();
                     bedrock_packets::encode_remove_actor(g_bdrop_pkt, drop_id);
-                    bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                    bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_bdrop_pkt);
                 }
                 match p.edition {
                     Java => {
@@ -136,6 +194,8 @@ fn sync_drops(
                         let after_held = p.inventory[sel_slot];
                         if after_held.item_id != before_held.item_id || after_held.count != before_held.count || after_held.durability != before_held.durability {
                             java_packets::encode_set_equipment(g_jdrop_wire, p.entity_id, 0, after_held);
+                            java_proto::broadcast_play_dim(jsrv, pmgr, p.dim, g_jdrop_wire);
+                            g_jdrop_wire.clear();
                         }
                     },
                     Bedrock => {
@@ -189,10 +249,16 @@ fn sync_drops(
     //    - Bedrock clients do NOT simulate client-side gravity for AddItemActor; Bedrock receives
     //      20Hz Protocol 2225 MoveActorDelta (0x6F, Ticks=1) updates while airborne/moving and skips
     //      redundant broadcasts for sleeping or stationary on-ground drops.
+    var cur_dim: i32 = 0;
     for &d in drop_store.items {
         if d.alive {
             if !d.spawned_net {
                 if has_java {
+                    if g_jdrop_wire.len > 0 && d.dim != cur_dim {
+                        java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_jdrop_wire);
+                        g_jdrop_wire.clear();
+                    }
+                    cur_dim = d.dim;
                     java_packets::encode_spawn_item_entity(g_jdrop_wire, d.id as i32, d.x, d.y, d.z, d.stack);
                     java_packets::encode_set_entity_motion(g_jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
                 }
@@ -210,7 +276,7 @@ fn sync_drops(
                         0.0,
                         0.0,
                     );
-                    bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                    bedrock_proto::broadcast_game_packet_dim(bsrv, d.dim, g_bdrop_pkt);
                 }
                 d.spawned_net = true;
                 d.last_sync_ground = d.on_ground;
@@ -223,6 +289,11 @@ fn sync_drops(
                 if fell_off_ground {
                     d.settled_synced = false;
                     if has_java {
+                        if g_jdrop_wire.len > 0 && d.dim != cur_dim {
+                            java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_jdrop_wire);
+                            g_jdrop_wire.clear();
+                        }
+                        cur_dim = d.dim;
                         java_packets::encode_set_entity_motion(g_jdrop_wire, d.id as i32, d.vx, d.vy, d.vz);
                     }
                 }
@@ -239,6 +310,11 @@ fn sync_drops(
                     d.last_sync_y = d.y;
                     d.last_sync_z = d.z;
                     if has_java {
+                        if g_jdrop_wire.len > 0 && d.dim != cur_dim {
+                            java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_jdrop_wire);
+                            g_jdrop_wire.clear();
+                        }
+                        cur_dim = d.dim;
                         java_packets::encode_entity_position_sync(g_jdrop_wire, d.id as i32, d.x, d.y, d.z, 0.0, 0.0, true);
                         java_packets::encode_set_entity_motion(g_jdrop_wire, d.id as i32, 0.0, 0.0, 0.0);
                     }
@@ -254,10 +330,10 @@ fn sync_drops(
                             false,
                             1,
                         );
-                        bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                        bedrock_proto::broadcast_game_packet_dim(bsrv, d.dim, g_bdrop_pkt);
                         g_bdrop_pkt.clear();
                         bedrock_packets::encode_set_actor_motion(g_bdrop_pkt, d.id as! u64, 0.0, 0.0, 0.0, 0);
-                        bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                        bedrock_proto::broadcast_game_packet_dim(bsrv, d.dim, g_bdrop_pkt);
                     }
                 } else {
                     let dx = d.x - d.last_sync_x;
@@ -277,7 +353,7 @@ fn sync_drops(
                             false,
                             1,
                         );
-                        bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                        bedrock_proto::broadcast_game_packet_dim(bsrv, d.dim, g_bdrop_pkt);
                         d.last_sync_x = d.x;
                         d.last_sync_y = d.y;
                         d.last_sync_z = d.z;
@@ -287,12 +363,17 @@ fn sync_drops(
             }
         } else if d.spawned_net && !d.despawn_notified {
             if has_java {
+                if g_jdrop_wire.len > 0 && d.dim != cur_dim {
+                    java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_jdrop_wire);
+                    g_jdrop_wire.clear();
+                }
+                cur_dim = d.dim;
                 java_packets::encode_remove_entity(g_jdrop_wire, d.id as i32);
             }
             if has_bedrock {
                 g_bdrop_pkt.clear();
                 bedrock_packets::encode_remove_actor(g_bdrop_pkt, d.id);
-                bedrock_proto::broadcast_game_packet(bsrv, g_bdrop_pkt);
+                bedrock_proto::broadcast_game_packet_dim(bsrv, d.dim, g_bdrop_pkt);
             }
             d.despawn_notified = true;
         }
@@ -300,6 +381,7 @@ fn sync_drops(
     drop_store.has_new_drops = false;
 
     if g_jdrop_wire.len > 0 {
-        java_proto::broadcast_play(jsrv, g_jdrop_wire);
+        java_proto::broadcast_play_dim(jsrv, pmgr, cur_dim, g_jdrop_wire);
+        g_jdrop_wire.clear();
     }
 }

@@ -6,6 +6,7 @@ import protocol.java;
 import protocol.java_packets;
 import protocol.bedrock;
 import protocol.bedrock_packets;
+import entity.player;
 
 const JAVA_EFFECT_FLAG_PARTICLES: u8  = 0x02;
 const BEDROCK_MOB_EFFECT_ADD:     u8  = 1;
@@ -124,6 +125,21 @@ fn broadcast_mob_effect(
     java_proto::broadcast_play(jsrv, jpkt);
 }
 
+fn broadcast_mob_effect_dim(
+    jsrv:      java_proto::Server&,
+    pmgr:      player::Manager&,
+    dim:       i32,
+    entity_id: i32,
+    effect_id: i32,
+    amplifier: i32,
+    duration:  i32,
+    flags:     u8,
+) {
+    var jpkt: u8[>..] = [];
+    java_packets::encode_update_mob_effect(jpkt, entity_id, effect_id, amplifier, duration, flags);
+    java_proto::broadcast_play_dim(jsrv, pmgr, dim, jpkt);
+}
+
 fn broadcast_mob_effect_crossplay(
     jsrv:           java_proto::Server&,
     bsrv:           bedrock_proto::Server&,
@@ -141,6 +157,25 @@ fn broadcast_mob_effect_crossplay(
     if bpkt.len > 0 { bedrock_proto::broadcast_game_packet(bsrv, bpkt); }
 }
 
+fn broadcast_mob_effect_crossplay_dim(
+    jsrv:           java_proto::Server&,
+    bsrv:           bedrock_proto::Server&,
+    pmgr:           player::Manager&,
+    dim:            i32,
+    entity_id:      i32,
+    java_effect_id: i32,
+    amplifier:      i32,
+    duration_ticks: i32,
+    flags:          u8,
+    tick:           u64,
+) {
+    var jpkt: u8[>..] = [];
+    var bpkt: u8[>..] = [];
+    encode_mob_effect_crossplay(jpkt, bpkt, entity_id, java_effect_id, amplifier, duration_ticks, flags, tick);
+    if jpkt.len > 0 { java_proto::broadcast_play_dim(jsrv, pmgr, dim, jpkt); }
+    if bpkt.len > 0 { bedrock_proto::broadcast_game_packet_dim(bsrv, dim, bpkt); }
+}
+
 fn broadcast_remove_mob_effect_crossplay(
     jsrv:           java_proto::Server&,
     bsrv:           bedrock_proto::Server&,
@@ -153,4 +188,20 @@ fn broadcast_remove_mob_effect_crossplay(
     encode_remove_mob_effect_crossplay(jpkt, bpkt, entity_id, java_effect_id, tick);
     if jpkt.len > 0 { java_proto::broadcast_play(jsrv, jpkt); }
     if bpkt.len > 0 { bedrock_proto::broadcast_game_packet(bsrv, bpkt); }
+}
+
+fn broadcast_remove_mob_effect_crossplay_dim(
+    jsrv:           java_proto::Server&,
+    bsrv:           bedrock_proto::Server&,
+    pmgr:           player::Manager&,
+    dim:            i32,
+    entity_id:      i32,
+    java_effect_id: i32,
+    tick:           u64,
+) {
+    var jpkt: u8[>..] = [];
+    var bpkt: u8[>..] = [];
+    encode_remove_mob_effect_crossplay(jpkt, bpkt, entity_id, java_effect_id, tick);
+    if jpkt.len > 0 { java_proto::broadcast_play_dim(jsrv, pmgr, dim, jpkt); }
+    if bpkt.len > 0 { bedrock_proto::broadcast_game_packet_dim(bsrv, dim, bpkt); }
 }

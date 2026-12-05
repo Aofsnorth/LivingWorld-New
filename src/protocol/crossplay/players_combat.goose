@@ -119,11 +119,11 @@ fn sync_player_contact_damage(
     let p .= pmgr.players[idx];
     g_combat_bpkt.clear();
     bedrock_packets::encode_actor_event(g_combat_bpkt, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-    bedrock_proto::broadcast_game_packet(bsrv, g_combat_bpkt);
+    bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bpkt);
     if !p.alive || p.health <= 0.0 {
         g_combat_bdeath.clear();
         bedrock_packets::encode_actor_event(g_combat_bdeath, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
-        bedrock_proto::broadcast_game_packet(bsrv, g_combat_bdeath);
+        bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bdeath);
         if p.edition == version::Edition.Bedrock {
             send_bedrock_death_info(bsrv, p, cause);
         }
@@ -180,17 +180,17 @@ fn sync_player_combat(
         if p.pending_hurt {
             g_combat_jpkt.clear();
             java_packets::encode_hurt_animation(g_combat_jpkt, p.entity_id, p.pending_hurt_yaw);
-            java_proto::broadcast_play(jsrv, g_combat_jpkt);
+            java_proto::broadcast_play_dim(jsrv, pmgr, p.dim, g_combat_jpkt);
             g_combat_bpkt.clear();
             bedrock_packets::encode_actor_event(g_combat_bpkt, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_HURT, 0);
-            bedrock_proto::broadcast_game_packet(bsrv, g_combat_bpkt);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bpkt);
             if !p.alive || p.health <= 0.0 {
                 g_combat_jpkt.clear();
                 java_packets::encode_entity_event(g_combat_jpkt, p.entity_id, java_packets::ENTITY_EVENT_DEATH);
-                java_proto::broadcast_play(jsrv, g_combat_jpkt);
+                java_proto::broadcast_play_dim(jsrv, pmgr, p.dim, g_combat_jpkt);
                 g_combat_bdeath.clear();
                 bedrock_packets::encode_actor_event(g_combat_bdeath, p.entity_id as! u64, bedrock_packets::ACTOR_EVENT_DEATH, 0);
-                bedrock_proto::broadcast_game_packet(bsrv, g_combat_bdeath);
+                bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bdeath);
                 if p.edition == version::Edition.Bedrock {
                     send_bedrock_death_info(bsrv, p, p.last_damage_cause);
                 }
@@ -199,24 +199,24 @@ fn sync_player_combat(
         if p.pending_crit {
             g_combat_jpkt.clear();
             java_packets::encode_animate_effect(g_combat_jpkt, p.entity_id, JAVA_ANIMATE_CRIT);
-            java_proto::broadcast_play(jsrv, g_combat_jpkt);
+            java_proto::broadcast_play_dim(jsrv, pmgr, p.dim, g_combat_jpkt);
             g_combat_bpkt.clear();
             bedrock_packets::encode_animate(g_combat_bpkt, BEDROCK_ANIMATE_CRIT, p.entity_id as! u64, "");
-            bedrock_proto::broadcast_game_packet(bsrv, g_combat_bpkt);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bpkt);
         }
         if p.pending_shield_block {
             g_combat_jpkt.clear();
             java_packets::encode_entity_event(g_combat_jpkt, p.entity_id, JAVA_ENTITY_EVENT_SHIELD_BLK);
-            java_proto::broadcast_play(jsrv, g_combat_jpkt);
+            java_proto::broadcast_play_dim(jsrv, pmgr, p.dim, g_combat_jpkt);
             g_combat_bpkt.clear();
             bedrock_packets::encode_play_sound(g_combat_bpkt, "item.shield.block", p.x as f32, p.y as f32, p.z as f32, 1.0, 1.0);
-            bedrock_proto::broadcast_game_packet(bsrv, g_combat_bpkt);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bpkt);
         }
         if p.pending_kb {
             if p.kb_grace_ticks < 10 { p.kb_grace_ticks = 10; }
             g_combat_jpkt.clear();
             java_packets::encode_set_entity_motion(g_combat_jpkt, p.entity_id, p.pending_kb_x, p.pending_kb_y, p.pending_kb_z);
-            java_proto::broadcast_play(jsrv, g_combat_jpkt);
+            java_proto::broadcast_play_dim(jsrv, pmgr, p.dim, g_combat_jpkt);
             g_combat_bpkt.clear();
             bedrock_packets::encode_set_actor_motion(
                 g_combat_bpkt,
@@ -226,7 +226,7 @@ fn sync_player_combat(
                 p.pending_kb_z as f32,
                 tick,
             );
-            bedrock_proto::broadcast_game_packet(bsrv, g_combat_bpkt);
+            bedrock_proto::broadcast_game_packet_dim(bsrv, p.dim, g_combat_bpkt);
         }
         if p.pending_hurt {
             match p.edition {

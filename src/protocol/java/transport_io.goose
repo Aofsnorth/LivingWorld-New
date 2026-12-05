@@ -495,6 +495,25 @@ fn send_observers_then_owner(s: Server&, entity_id: i32, pkt: const u8[:]) {
     }
 }
 
+fn send_observers_then_owner_dim(s: Server&, pmgr: player::Manager&, dim: i32, entity_id: i32, pkt: const u8[:]) {
+    if pkt.len == 0 { return; }
+    if g_move_batch_wire.len > 0 { flush_move_batch(s); }
+    var owner_idx: i64 = -1;
+    var owner_fd:  i64 = -1;
+    for i in s.conns.len {
+        if s.conns[i].fd >= 0 && s.conns[i].state == ConnState.Play && s.conns[i].entity_id == entity_id {
+            owner_idx = i;
+            owner_fd = s.conns[i].fd;
+            break;
+        }
+    }
+    if owner_fd >= 0 { broadcast_play_except_dim(s, pmgr, dim, owner_fd, pkt); }
+    else { broadcast_play_dim(s, pmgr, dim, pkt); }
+    if owner_idx >= 0 && owner_idx < s.conns.len {
+        send_conn(s.conns[owner_idx], pkt);
+    }
+}
+
 // Broadcast a pre-encoded packet to all Play players within radius_sq of (x, y, z),
 // optionally excluding exclude_entity_id (< 0 to include all). Pre-frames once when
 // >= 2 nearby recipients share a compression threshold to avoid O(N) re-encoding.
@@ -569,4 +588,16 @@ fn send_observers_only(s: Server&, entity_id: i32, pkt: const u8[:]) {
     }
     if owner_fd >= 0 { broadcast_play_except(s, owner_fd, pkt); }
     else { broadcast_play(s, pkt); }
+}
+
+fn send_observers_only_dim(s: Server&, pmgr: player::Manager&, dim: i32, entity_id: i32, pkt: const u8[:]) {
+    var owner_fd: i64 = -1;
+    for &c in s.conns {
+        if c.fd >= 0 && c.state == ConnState.Play && c.entity_id == entity_id {
+            owner_fd = c.fd;
+            break;
+        }
+    }
+    if owner_fd >= 0 { broadcast_play_except_dim(s, pmgr, dim, owner_fd, pkt); }
+    else { broadcast_play_dim(s, pmgr, dim, pkt); }
 }

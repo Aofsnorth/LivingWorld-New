@@ -132,6 +132,7 @@ fn sync_player_positions(
         }
     }
     for &p in pmgr.players {
+        let pdim = p.dim;
         match p.edition {
             Bedrock => {
                 if p.online {
@@ -201,13 +202,17 @@ fn sync_player_positions(
                                 if p.java_spawned {
                                     g_cp_plr_java_pkt.clear();
                                     java_packets::encode_remove_entity(g_cp_plr_java_pkt, p.entity_id);
+                                    java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
+                                    g_cp_plr_java_pkt.clear();
                                     java_packets::encode_player_info_remove(g_cp_plr_java_pkt, p.uuid);
                                     java_packets::encode_player_info_add(g_cp_plr_java_pkt, p);
+                                    java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
+                                    g_cp_plr_java_pkt.clear();
                                     java_packets::encode_spawn_player_entity(g_cp_plr_java_pkt, p);
                                     java_packets::encode_player_metadata(g_cp_plr_java_pkt, p);
                                     java_packets::encode_rotate_head(g_cp_plr_java_pkt, p.entity_id, p.yaw);
                                     encode_java_player_equipment(g_cp_plr_java_pkt, p);
-                                    java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
+                                    java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
                                 }
                             } else if failed {
                                 pmgr.skins[sslot].skin_java_retries++;
@@ -225,13 +230,15 @@ fn sync_player_positions(
                     if !p.java_spawned {
                         g_cp_plr_java_pkt.clear();
                         java_packets::encode_player_info_add(g_cp_plr_java_pkt, p);
+                        java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
+                        g_cp_plr_java_pkt.clear();
                         java_packets::encode_spawn_player_entity(g_cp_plr_java_pkt, p);
                         java_packets::encode_player_metadata(g_cp_plr_java_pkt, p);
                         let hs0 = if p.selected_slot < HOTBAR_SLOTS { p.selected_slot } else { 0 };
                         let hst0 = p.inventory[hs0];
                         let off0 = player::offhand_item(p);
                         encode_java_player_equipment(g_cp_plr_java_pkt, p);
-                        java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
+                        java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
                         g_cp_plr_msg_buf.clear();
                         format(g_cp_plr_msg_buf, p.username, " joined the game");
                         java_proto::broadcast_system_chat_colored(jsrv, g_cp_plr_msg_buf, "yellow");
@@ -255,12 +262,12 @@ fn sync_player_positions(
                             g_cp_plr_java_pkt.clear();
                             java_packets::encode_entity_position_sync(g_cp_plr_java_pkt, p.entity_id, p.x, p.y, p.z, p.yaw, p.pitch, p.on_ground);
                             java_packets::encode_rotate_head(g_cp_plr_java_pkt, p.entity_id, p.yaw);
-                            java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
+                            java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
                         } else if rotated {
                             g_cp_plr_java_pkt.clear();
                             java_packets::encode_move_entity_rot(g_cp_plr_java_pkt, p.entity_id, p.yaw, p.pitch, p.on_ground);
                             java_packets::encode_rotate_head(g_cp_plr_java_pkt, p.entity_id, p.yaw);
-                            java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
+                            java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
                         }
                         if moved || rotated {
                             p.last_sync_x = p.x;
@@ -273,7 +280,7 @@ fn sync_player_positions(
                         if p.meta_dirty {
                             g_cp_plr_java_pkt.clear();
                             java_packets::encode_player_metadata(g_cp_plr_java_pkt, p);
-                            java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
+                            java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
                             p.meta_dirty = false;
                         }
                         let hsb = if p.selected_slot < HOTBAR_SLOTS { p.selected_slot } else { 0 };
@@ -281,7 +288,7 @@ fn sync_player_positions(
                         if hstb.item_id != p.last_sync_held_id || hstb.count != p.last_sync_held_cnt {
                             g_cp_plr_java_pkt.clear();
                             java_packets::encode_set_equipment(g_cp_plr_java_pkt, p.entity_id, JAVA_EQUIP_MAINHAND, hstb);
-                            java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
+                            java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
                             p.last_sync_held_id = hstb.item_id;
                             p.last_sync_held_cnt = hstb.count;
                         }
@@ -289,7 +296,7 @@ fn sync_player_positions(
                         if offb.item_id != p.last_sync_off_id || offb.count != p.last_sync_off_cnt {
                             g_cp_plr_java_pkt.clear();
                             java_packets::encode_set_equipment(g_cp_plr_java_pkt, p.entity_id, JAVA_EQUIP_OFFHAND, offb);
-                            java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
+                            java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
                             p.last_sync_off_id = offb.item_id;
                             p.last_sync_off_cnt = offb.count;
                         }
@@ -300,19 +307,21 @@ fn sync_player_positions(
                             java_packets::encode_set_equipment(g_cp_plr_java_pkt, p.entity_id, JAVA_EQUIP_LEGGINGS, p.inventory[ARMOR_SLOT_LEGGINGS]);
                             java_packets::encode_set_equipment(g_cp_plr_java_pkt, p.entity_id, JAVA_EQUIP_CHESTPLATE, p.inventory[ARMOR_SLOT_CHESTPLATE]);
                             java_packets::encode_set_equipment(g_cp_plr_java_pkt, p.entity_id, JAVA_EQUIP_HELMET, p.inventory[ARMOR_SLOT_HELMET]);
-                            java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
+                            java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
                             p.last_sync_armor_sig = asig_b;
                         }
                         if p.pending_swing {
                             g_cp_plr_java_pkt.clear();
                             java_packets::encode_entity_animation(g_cp_plr_java_pkt, p.entity_id, JAVA_ANIMATE_SWING_MAIN);
-                            java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
+                            java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
                             p.pending_swing = false;
                         }
                     }
                 } else if p.java_spawned {
                     g_cp_plr_java_pkt.clear();
                     java_packets::encode_remove_entity(g_cp_plr_java_pkt, p.entity_id);
+                    java_proto::broadcast_play_dim(jsrv, pmgr, pdim, g_cp_plr_java_pkt);
+                    g_cp_plr_java_pkt.clear();
                     java_packets::encode_player_info_remove(g_cp_plr_java_pkt, p.uuid);
                     java_proto::broadcast_play(jsrv, g_cp_plr_java_pkt);
                     g_cp_plr_msg_buf.clear();
@@ -335,7 +344,7 @@ fn sync_player_positions(
                         bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_skin_pkt);
                         g_cp_plr_bedr_pkt.clear();
                         bedrock_packets::encode_add_player(g_cp_plr_bedr_pkt, p.uuid, p.username, p.entity_id, p.x as f32, p.y as f32, p.z as f32, p.pitch, p.yaw, p.gamemode);
-                        bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                        bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                         if sslot >= 0 && sslot < pmgr.skins.len && pmgr.skins[sslot].skin_rgba.len > 0 && pmgr.skins[sslot].skin_width > 0 && pmgr.skins[sslot].skin_height > 0 {
                             g_cp_plr_skin_pkt.clear();
                             bedrock_packets::encode_player_skin_full(g_cp_plr_skin_pkt, p.uuid, p.entity_id, pmgr.skins[sslot].skin_rgba, pmgr.skins[sslot].skin_width, pmgr.skins[sslot].skin_height, pmgr.skins[sslot].skin_slim, pmgr.skins[sslot].cape_rgba, pmgr.skins[sslot].cape_width, pmgr.skins[sslot].cape_height, pmgr.skins[sslot].cape_id);
@@ -353,18 +362,18 @@ fn sync_player_positions(
                             p.on_fire,
                             tick,
                         );
-                        bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                        bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                         let hsj0 = if p.selected_slot < HOTBAR_SLOTS { p.selected_slot } else { 0 };
                         let hstj0 = p.inventory[hsj0];
                         let offj0 = player::offhand_item(p);
                         g_cp_plr_bedr_pkt.clear();
                         let hdmg0: i32 = if hstj0.durability > 0 { hstj0.durability } else { 0 };
                         bedrock_packets::encode_mob_equipment_damaged(g_cp_plr_bedr_pkt, p.entity_id as! u64, hstj0.item_id, hstj0.count, hdmg0, hsj0, hsj0, BEDROCK_WINDOW_MAINHAND);
-                        bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                        bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                         g_cp_plr_bedr_pkt.clear();
                         let odmg0: i32 = if offj0.durability > 0 { offj0.durability } else { 0 };
                         bedrock_packets::encode_mob_equipment_damaged(g_cp_plr_bedr_pkt, p.entity_id as! u64, offj0.item_id, offj0.count, odmg0, 0, 0, BEDROCK_WINDOW_OFFHAND);
-                        bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                        bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                         g_cp_plr_bedr_pkt.clear();
                         bedrock_packets::encode_mob_armour_equipment(
                             g_cp_plr_bedr_pkt,
@@ -374,7 +383,7 @@ fn sync_player_positions(
                             p.inventory[ARMOR_SLOT_LEGGINGS].item_id,
                             p.inventory[ARMOR_SLOT_BOOTS].item_id,
                         );
-                        bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                        bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                         p.bedrock_spawned = true;
                         p.meta_dirty = false;
                         p.last_sync_held_id = hstj0.item_id;
@@ -408,7 +417,7 @@ fn sync_player_positions(
                                 p.on_ground,
                                 tick,
                             );
-                            bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                            bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                             p.last_sync_x = p.x;
                             p.last_sync_y = p.y;
                             p.last_sync_z = p.z;
@@ -429,7 +438,7 @@ fn sync_player_positions(
                                 p.on_fire,
                                 tick,
                             );
-                            bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                            bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                             p.meta_dirty = false;
                         }
                         let hsj = if p.selected_slot < HOTBAR_SLOTS { p.selected_slot } else { 0 };
@@ -438,7 +447,7 @@ fn sync_player_positions(
                             g_cp_plr_bedr_pkt.clear();
                             let hdmg: i32 = if hstj.durability > 0 { hstj.durability } else { 0 };
                             bedrock_packets::encode_mob_equipment_damaged(g_cp_plr_bedr_pkt, p.entity_id as! u64, hstj.item_id, hstj.count, hdmg, hsj, hsj, BEDROCK_WINDOW_MAINHAND);
-                            bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                            bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                             p.last_sync_held_id = hstj.item_id;
                             p.last_sync_held_cnt = hstj.count;
                         }
@@ -447,7 +456,7 @@ fn sync_player_positions(
                             g_cp_plr_bedr_pkt.clear();
                             let odmg: i32 = if offj.durability > 0 { offj.durability } else { 0 };
                             bedrock_packets::encode_mob_equipment_damaged(g_cp_plr_bedr_pkt, p.entity_id as! u64, offj.item_id, offj.count, odmg, 0, 0, BEDROCK_WINDOW_OFFHAND);
-                            bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                            bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                             p.last_sync_off_id = offj.item_id;
                             p.last_sync_off_cnt = offj.count;
                         }
@@ -462,13 +471,13 @@ fn sync_player_positions(
                                 p.inventory[ARMOR_SLOT_LEGGINGS].item_id,
                                 p.inventory[ARMOR_SLOT_BOOTS].item_id,
                             );
-                            bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                            bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                             p.last_sync_armor_sig = asig_j;
                         }
                         if p.pending_swing {
                             g_cp_plr_bedr_pkt.clear();
                             bedrock_packets::encode_animate(g_cp_plr_bedr_pkt, bedrock_packets::ANIMATE_SWING_ARM, p.entity_id as! u64, "attack");
-                            bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                            bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                             p.pending_swing = false;
                         }
                     }
@@ -476,7 +485,7 @@ fn sync_player_positions(
                     if bedrock_present {
                         g_cp_plr_bedr_pkt.clear();
                         bedrock_packets::encode_remove_actor(g_cp_plr_bedr_pkt, p.entity_id);
-                        bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
+                        bedrock_proto::broadcast_game_packet_dim(bsrv, pdim, g_cp_plr_bedr_pkt);
                         g_cp_plr_bedr_pkt.clear();
                         bedrock_packets::encode_player_list_remove(g_cp_plr_bedr_pkt, p.uuid);
                         bedrock_proto::broadcast_game_packet(bsrv, g_cp_plr_bedr_pkt);
